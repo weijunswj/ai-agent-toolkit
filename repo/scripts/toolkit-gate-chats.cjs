@@ -9,7 +9,12 @@
 // chat builds one pull request (every fix round, main merge and CI fix included) and a G2 chat does one
 // review round; the check needs no governance, programme records or evidence store, on this computer
 // only; the controller marks a chat lost when it cannot reuse or find it, which frees its job for one
-// successor; an unreadable record when a G2 may post a second verdict refuses.
+// successor; an unreadable record when a G2 may post a second verdict refuses. Closing a builder's gate
+// record (`programme.cjs gate-session --closed`, INT-TK421-1705) marks its chat closed, which frees its branch
+// for one successor as lost does, so a fix round's new builder can push without a hand `lost`. A chat that
+// works on under a newer live assignment is not closed with its old one, and binding a live assignment to a
+// closed chat opens it again while no successor holds its branch (INT-TK421-1727: on 16 December 2026 three
+// builders were locked out of their own pull requests by the close of their old assignment).
 //
 // The record: one file per gate chat in `<user state>/gate-chats/<32-hex hash of the chat id>.json`,
 // schema toolkit.gate-chat.v1, written only by Toolkit (agents' edits of the user-state folder are
@@ -26,7 +31,8 @@
 // The first such effect ties the chat (a G2 to its head, a G1 to its repository and branch, a G0 to its
 // plan); an effect for another job is refused, and so is anything from a chat marked lost. A G1 or G0
 // tie that another chat on this computer already holds, open or done, is refused too (a job has one
-// chat), unless that chat was marked lost; one loss frees the job for one successor. A G2's first
+// chat), unless that chat was marked lost or its builder's gate record closed; one loss or close frees the
+// job for one successor. A G2's first
 // verdict marks it done; the same head again (an edit or a retry) passes. Effects of another gate's kind
 // (a G2 pushing, a G0 opening a pull request) are not this rule's and pass. Pushes to another repository
 // (the evidence store) are not the builder's job and pass. A chat's own tie passing refreshes its record
@@ -41,7 +47,8 @@
 // user-state folder, so this stops slips, not an attacker; a chat started before its record existed
 // ties at its first effect; a chat idle for 30 days loses its record, so it or another chat may then
 // take a job afresh; a G0's plan bind and evidence folder both use its plan name (the brief's Job plan,
-// else the first word of its Assignment line), or the second is refused; Codex runs no check yet.
+// else the first word of its Assignment line), or the second is refused; in a clone that records no default
+// branch, main and master never tie, even where the default has another name; Codex runs no check yet.
 
 const crypto = require('node:crypto');
 const fs = require('node:fs');
@@ -49,7 +56,10 @@ const path = require('node:path');
 
 const SCHEMA = 'toolkit.gate-chat.v1';
 const GATES = Object.freeze(['G0', 'G1', 'G2']);
-const STATES = Object.freeze(['open', 'done', 'lost']);
+const STATES = Object.freeze(['open', 'done', 'lost', 'closed']);
+// The states that free a chat's job for one successor and refuse the chat itself: lost (the controller cannot
+// reuse or find it) and closed (the controller closed its builder's gate record).
+const FREED = Object.freeze(['lost', 'closed']);
 const DAY_MS = 24 * 60 * 60 * 1000;
 const KEEP_MS = 30 * DAY_MS;
 const PREFIX = 'Toolkit gate chat check: ';
@@ -59,6 +69,10 @@ const HASH = /^[0-9a-f]{32}$/;
 
 const chatHash = id => crypto.createHash('sha256').update(String(id)).digest('hex').slice(0, 32);
 const short = value => String(value).slice(0, 7);
+// A fail-open note for the chat that made the call: what happened, and what that chat does about it.
+const CHECK_JOB = 'Check yourself that the call was for this chat\'s own job, and name this in your return so the controller repairs the record.';
+const CARRY_ON = 'Carry on, and name this in your return so the controller repairs the record.';
+const note = (text, step = CHECK_JOB) => ({ text: `${PREFIX}${text}`, step });
 
 // The `Job:` brief line, read default-deny: `plan <slug>` (G0), `PR <n>`, `PR new` (G1),
 // `PR <n> at <40-hex head>` (G2) or `review next` (a parked G2 spare). Anything else is no Job line.
@@ -163,7 +177,7 @@ function checkoutKey(dirs) {
 
 // A push or new pull request read as { repo, home, branches, all, base } against the checkout, or null
 // outside one: `repo` is where it goes, `home` the checkout's own repository (origin), `base` the
-// default branch, which the push floor owns and which never ties.
+// default branch (null when none is recorded), which the push floor owns and which never ties.
 function branchTarget(effect) {
   const dirs = gitDirs(effect.folder);
   if (!dirs) return null;
@@ -272,7 +286,7 @@ class GateChats {
 
   // ---- The receiver-side decision ----
 
-  // { deny } or { notes }: what a gate chat may do for its job. `chat` is { id, host, gate, job,
+  // { deny } or { notes } (each { text, step }): what a gate chat may do for its job. `chat` is { id, host, gate, job,
   // assignment, name }: job is parseJob's result (or null), assignment the brief's Assignment text.
   // Writes the tie when the call is allowed.
   judge({ chat, effects }) {
@@ -283,13 +297,14 @@ class GateChats {
     if (!wanted.ties.length) return { notes };
     const hash = chatHash(chat.id);
     const read = this.read(hash);
-    if (read.unreadable) return { notes: [...notes, `${PREFIX}this computer's gate chat record could not be read (${read.unreadable}), so this ${chat.gate} call was let through unchecked.`] };
+    if (read.unreadable) return { notes: [...notes, note(`this computer's gate chat record could not be read (${read.unreadable}), so this ${chat.gate} call was let through unchecked.`)] };
     if (read.broken) {
       if (chat.gate === 'G2') return { deny: `${PREFIX}this review chat's record (${this.fileOf(hash)}) exists but cannot be read (${read.broken}), so a verdict that may be its second is refused. Stop here and report it to the controller: a fresh G2 chat posts this review.`, notes };
-      return { notes: [...notes, `${PREFIX}this chat's record could not be read (${read.broken}), so this ${chat.gate} call was let through unchecked.`] };
+      return { notes: [...notes, note(`this chat's record could not be read (${read.broken}), so this ${chat.gate} call was let through unchecked.`)] };
     }
     const record = read.record || null;
     if (record && record.state === 'lost') return { deny: `${PREFIX}this ${record.gate} chat was marked lost${record.lost_reason ? ` (${record.lost_reason})` : ''}, so its job went to a successor chat. Stop here and report to the controller.`, notes };
+    if (record && record.state === 'closed') return { deny: `${PREFIX}this ${record.gate} chat's gate record was closed by the controller${record.closed_reason ? ` (${record.closed_reason})` : ''}, so its branch is free for a successor builder. Stop here and report to the controller: if this chat is to carry on, recording its live assignment for it again (gate-session --host-session) opens it.`, notes };
     const own = record && record.tie ? record.tie : null;
     if (record && record.state === 'done' && !own) return { deny: `${PREFIX}this ${record.gate} chat's job is marked done, so it takes no new work. Stop here and report to the controller.`, notes };
     const job = (record && record.job) || (chat.job ? chat.job.text : null);
@@ -299,7 +314,7 @@ class GateChats {
       if (sameTie(own, tie)) {
         // A chat at work keeps its record: a refresh at most once a day, so the 30-day prune never frees a live job.
         if (!(this.now() - Date.parse(record.changed_at) < DAY_MS)) {
-          try { this.write(record); } catch (error) { notes.push(`${PREFIX}this chat's record could not be refreshed (${error.code || error.message}), so it is kept 30 days from its last change.`); }
+          try { this.write(record); } catch (error) { notes.push(note(`this chat's record could not be refreshed (${error.code || error.message}), so it is kept 30 days from its last change.`, CARRY_ON)); }
         }
         return { notes };
       }
@@ -309,12 +324,13 @@ class GateChats {
     if (expected && !sameTie(expected, tie)) return { deny: PREFIX + briefMismatch(chat.gate, job, expected, tie), notes };
     let successor = null;
     if (chat.gate !== 'G2') {
-      const holders = this.list().filter(other => other.hash !== hash && other.gate === chat.gate && other.tie && sameTie(other.tie, tie));
-      // A done chat still holds its job: only a chat marked lost frees it for one successor.
-      const open = holders.find(other => other.state !== 'lost');
+      const holders = this.holders(hash, chat.gate, tie);
+      // A done chat still holds its job: only a chat marked lost, or a builder whose gate record was closed, frees
+      // it for one successor.
+      const open = holders.find(other => !FREED.includes(other.state));
       if (open) return { deny: PREFIX + heldElsewhere(chat.gate, tie, open), notes };
-      const lost = holders.find(other => other.state === 'lost');
-      if (lost) successor = lost.hash;
+      const freed = holders.find(other => FREED.includes(other.state));
+      if (freed) successor = freed.hash;
     }
     const at = new Date(this.now()).toISOString();
     const next = {
@@ -324,26 +340,89 @@ class GateChats {
       successor_of: (record && record.successor_of) || successor, lost_reason: null,
     };
     try { this.write(next); } catch (error) {
-      return { notes: [...notes, `${PREFIX}this chat's tie to ${describe(chat.gate, tie)} could not be saved (${error.code || error.message}), so later calls are not checked against it.`] };
+      return { notes: [...notes, note(`this chat's tie to ${describe(chat.gate, tie)} could not be saved (${error.code || error.message}), so later calls are not checked against it.`)] };
     }
     return { notes };
   }
 
-  // Marks a chat lost (`lost`) or done (`done`). Done keeps the job held; a lost chat stays lost. Returns the
-  // record, or throws with a plain message.
+  // The other chats of `gate` tied to the same job, freed ones included.
+  holders(hash, gate, tie) { return this.list().filter(other => other.hash !== hash && other.gate === gate && other.tie && sameTie(other.tie, tie)); }
+
+  // The builder (G1) record under `hash`, or null; throws when it cannot be read.
+  builder(hash) {
+    const read = this.read(hash);
+    if (read.unreadable || read.broken) throw Object.assign(new Error(`this computer's gate chat record could not be read (${read.unreadable || read.broken})`), { code: 'UNREADABLE' });
+    return read.record?.gate === 'G1' ? read.record : null;
+  }
+
+  // The open builder chats of `repository` (owner/name) on this computer that no gate record names: tied to one
+  // of its branches and at work in the last day, with a hash outside `recorded` (a Set). The lane count cannot
+  // see them, so whoever prints the count names them (programme-takeover-work.cjs unseenChats), never counts them.
+  unrecorded({ repository, recorded }) {
+    const repo = repoKey(repository);
+    return this.list().filter(record => record.gate === 'G1' && record.state === 'open' && record.tie?.repo === repo
+      && !recorded.has(record.hash) && this.now() - Date.parse(record.changed_at) < DAY_MS);
+  }
+
+  // Marks a chat lost (`lost`) or done (`done`). Done keeps the job held; a lost or closed chat stays as it is.
+  // Returns the record, or throws with a plain message.
   mark(value, state, reason) {
     if (!['lost', 'done'].includes(state)) throw new Error(`unknown state ${state}`);
     const found = this.find(value);
     if (!found.length) throw Object.assign(new Error(`no gate chat on this computer's record matches "${value}". A chat that never posted, pushed or saved for its job holds no job, so nothing needs freeing.`), { code: 'NOT_FOUND' });
-    const live = found.filter(record => record.state !== 'lost');
+    const live = found.filter(record => !FREED.includes(record.state));
     const record = live[0] || found[0];
     if (live.length > 1) throw Object.assign(new Error(`"${value}" names ${live.length} chats on record; name one by its id or hash: ${live.map(item => item.hash).join(', ')}`), { code: 'AMBIGUOUS' });
-    if (record.state === 'lost') return { record, unchanged: true };
+    if (FREED.includes(record.state)) return { record, unchanged: true };
     if (state === 'done' && record.state === 'done') return { record, unchanged: true };
     const at = new Date(this.now()).toISOString();
     const next = state === 'lost' ? { ...record, state, lost_reason: reason, lost_at: at } : { ...record, state, done_at: at };
     return { record: this.write(next), unchanged: false };
   }
+
+  // Ends a builder chat's hold on its branch when the controller closes its gate record (`programme.cjs
+  // gate-session --closed`, INT-TK421-1705): this computer's G1 record with `hash` (chatHash of the host session
+  // the controller recorded) turns closed, which frees its branch for one successor as lost does. Only a G1: a
+  // G2 is done at its verdict, and a G0's plan is not handed on. Returns { record, unchanged }, or null when this
+  // computer keeps no G1 record under that hash; throws when the record cannot be read or written.
+  release(hash, reason) {
+    const record = this.builder(hash);
+    if (!record) return null;
+    if (FREED.includes(record.state)) return { record, unchanged: true };
+    return { record: this.write({ ...record, state: 'closed', closed_reason: reason, closed_at: new Date(this.now()).toISOString() }), unchanged: false };
+  }
+
+  // Opens a builder chat release() closed, when the controller binds a live assignment to it: { record }, or
+  // { held } (the other builder chat that holds its branch now, so this one stays closed), or null when the
+  // chat is not a closed builder. Throws when the record cannot be read or written.
+  reopen(hash) {
+    const record = this.builder(hash);
+    if (!record || record.state !== 'closed') return null;
+    const held = record.tie && this.holders(hash, 'G1', record.tie).find(other => !FREED.includes(other.state));
+    if (held) return { held };
+    return { record: this.write({ ...record, state: 'open', closed_reason: null, closed_at: null, reopened_at: new Date(this.now()).toISOString() }) };
+  }
+}
+
+// The controller's close of a builder's gate record, on this computer: each of `hashes` is released (release)
+// in the records under `directory` (default: the user-state folder). Returns `released <n>` (the records it
+// closed now) or `not released (<why>)`; never throws, since the close itself is already recorded.
+function releaseClosed({ directory, hashes, reason, now }) {
+  try {
+    const chats = new GateChats({ directory: directory || require('./toolkit-user-state.cjs').userStateDirectory(), ...(now ? { now } : {}) });
+    return `released ${hashes.map(hash => chats.release(hash, reason)).filter(result => result && !result.unchanged).length}`;
+  } catch (error) { return `not released (${error.code || error.message})`; }
+}
+
+// The controller's binding of a live assignment to the builder chat with `hash`, on this computer: opens it
+// again where it was closed (reopen). Returns `reopened 1`, `not reopened (<why>)`, or null with nothing to
+// open; never throws, since the binding itself is already recorded.
+function reopenClosed({ directory, hash }) {
+  try {
+    const result = new GateChats({ directory: directory || require('./toolkit-user-state.cjs').userStateDirectory() }).reopen(hash);
+    if (!result) return null;
+    return result.held ? `not reopened (${result.held.name || result.held.id} holds ${describe('G1', result.held.tie)}, and a branch has one builder)` : 'reopened 1';
+  } catch (error) { return `not reopened (${error.code || error.message})`; }
 }
 
 // The ties a call wants for this chat's gate, from its effects: { ties } or { error }.
@@ -356,11 +435,14 @@ function tiesFor(chat, effects, notes) {
     if (chat.gate === 'G0' && effect.kind === 'plan' && typeof effect.plan === 'string' && effect.plan) add({ plan: effect.plan.toLowerCase() });
     if (chat.gate === 'G1' && (effect.kind === 'push' || effect.kind === 'pr-create')) {
       let target;
-      try { target = branchTarget(effect); } catch (error) { notes.push(`${PREFIX}the branch this call ${effect.kind === 'push' ? 'pushes' : 'proposes'} could not be read (${error.code || error.message}), so it was let through unchecked.`); continue; }
+      try { target = branchTarget(effect); } catch (error) { notes.push(note(`the branch this call ${effect.kind === 'push' ? 'pushes' : 'proposes'} could not be read (${error.code || error.message}), so it was let through unchecked.`)); continue; }
       // Only the checkout's own repository is the builder's job; the evidence store or another repository is not.
       if (!target || !target.repo || target.repo !== target.home) continue;
       if (target.all) return { error: `this push sends every branch of ${target.repo}. A G1 chat pushes its own pull request's branch only: push that branch by name.` };
-      for (const branch of target.branches) if (branch !== target.base) add({ repo: target.repo, branch });
+      // With no default branch recorded (a fresh clone of a new repository has no origin/HEAD and tracks no
+      // branch), main and master are taken as it, so a scratch repository's first push never ties (#1808 row 43).
+      const base = branch => (target.base ? branch === target.base : ['main', 'master'].includes(branch));
+      for (const branch of target.branches) if (!base(branch)) add({ repo: target.repo, branch });
     }
   }
   return { ties };
@@ -408,7 +490,12 @@ function briefMismatch(gate, job, expected, tie) {
 
 function heldElsewhere(gate, tie, other) {
   const who = other.name ? `${other.name} (${other.id})` : other.id;
-  return `the ${gate} chat ${who} on this computer already holds ${describe(gate, tie)}. A second chat on one job comes only when the old one cannot be reused or found (failed, stopped, gone or faulty) or a required model, effort or app switch needs one: the controller then marks it lost with \`node "${scriptPath()}" lost --chat ${other.id} --reason "<why>"\`, and this chat may go on.`;
+  return `the ${gate} chat ${who} on this computer already holds ${describe(gate, tie)}. ${gate === 'G1' ? `A builder whose gate record the controller closed (\`${closeCommand()}\`) holds nothing. ` : ''}A second chat on one job comes only when the old one cannot be reused or found (failed, stopped, gone or faulty) or a required model, effort or app switch needs one: the controller then marks it lost with \`node "${scriptPath()}" lost --chat ${other.id} --reason "<why>"\`, and this chat may go on.`;
+}
+
+// The controller's close of a gate record, as a session on this computer runs it.
+function closeCommand() {
+  try { return require('./toolkit-user-state.cjs').programmeCommand('gate-session --issue <n> --assignment <id> --closed'); } catch { return 'gate-session --issue <n> --assignment <id> --closed'; }
 }
 
 function scriptPath() {
@@ -424,7 +511,8 @@ const USAGE = `Usage:
 
 lost: the controller marks a gate chat it cannot reuse or find (failed, stopped, gone or faulty), or one a
 required model, effort or app switch replaces; that frees its job for one successor chat.
-done: marks a chat's job finished; the chat takes no new job and its job stays held (only lost frees it).
+done: marks a chat's job finished; the chat takes no new job and its job stays held (lost frees it, and so does
+the controller recording a builder's close with gate-session --closed).
 `;
 
 function option(argv, name) {
@@ -435,7 +523,7 @@ function option(argv, name) {
 
 function line(record) {
   const tie = record.tie ? describe(record.gate, record.tie) : 'no job yet';
-  return `${record.hash}  ${record.gate}  ${record.state.padEnd(4)}  ${tie}${record.job ? `  (Job: ${record.job})` : ''}${record.name ? `  ${record.name}` : ''}  ${record.id}${record.lost_reason ? `  lost: ${record.lost_reason}` : ''}`;
+  return `${record.hash}  ${record.gate}  ${record.state.padEnd(4)}  ${tie}${record.job ? `  (Job: ${record.job})` : ''}${record.name ? `  ${record.name}` : ''}  ${record.id}${record.lost_reason ? `  lost: ${record.lost_reason}` : ''}${record.closed_reason ? `  closed: ${record.closed_reason}` : ''}`;
 }
 
 function main(argv = process.argv.slice(2), { directory, now, write = text => process.stdout.write(text), error = text => process.stderr.write(text) } = {}) {
@@ -460,5 +548,5 @@ function main(argv = process.argv.slice(2), { directory, now, write = text => pr
   } catch (problem) { error(`Toolkit gate chats: ${problem.message}\n`); return 1; }
 }
 
-module.exports = Object.freeze({ SCHEMA, GATES, GateChats, branchTarget, chatHash, main, parseJob, planOf, repoKey });
+module.exports = Object.freeze({ SCHEMA, GATES, STATES, GateChats, branchTarget, chatHash, main, parseJob, planOf, releaseClosed, reopenClosed, repoKey });
 if (require.main === module) process.exitCode = main();

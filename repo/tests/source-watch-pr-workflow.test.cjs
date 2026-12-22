@@ -4,6 +4,7 @@ const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const path = require('node:path');
 const test = require('node:test');
+const { GitBash } = require('../scripts/toolkit-git-bash.cjs');
 
 const repoRoot = path.resolve(__dirname, '..', '..');
 const workflowPath = path.join(repoRoot, '.github', 'workflows', 'source-watch-pr.yml');
@@ -182,10 +183,7 @@ test('source-watch workflow only invokes the helper after report validation', ()
 });
 
 test('source-watch helper passes shell syntax validation', () => {
-  const bash = process.platform === 'win32'
-    ? ['C:\\Program Files\\Git\\bin\\bash.exe', 'C:\\Program Files\\Git\\usr\\bin\\bash.exe'].find((candidate) => fs.existsSync(candidate)) || 'bash'
-    : 'bash';
-  const result = require('node:child_process').spawnSync(bash, ['-n', helperPath], {
+  const result = require('node:child_process').spawnSync(new GitBash().find().bash, ['-n', helperPath], {
     cwd: repoRoot,
     encoding: 'utf8'
   });
@@ -339,10 +337,7 @@ exit 1
 `;
   fs.writeFileSync(path.join(binDir, 'gh'), stub);
   fs.chmodSync(path.join(binDir, 'gh'), 0o755);
-  const bash = process.platform === 'win32'
-    ? ['C:\\Program Files\\Git\\bin\\bash.exe'].find((candidate) => fs.existsSync(candidate)) || 'bash'
-    : 'bash';
-  const result = spawnSync(bash, ['-c', script], {
+  const result = spawnSync(new GitBash().find().bash, ['-c', script], {
     cwd: repoRoot,
     encoding: 'utf8',
     env: {

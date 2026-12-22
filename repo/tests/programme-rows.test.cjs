@@ -30,7 +30,7 @@ function fixture(prs, { page = PAGE } = {}) {
   const github = new FakeGitHub({ repository: 'example.test/app', store: 'example.test/store' });
   const binding = { schema: state.SCHEMA.binding, repository: github.repository, parent_issue: 1, record_prefix: 'TEST-', writer_prefix: 'TEST-',
     store: { kind: 'github', repository: github.storeRepository, branch: 'main', path: 'state/' }, required_checks: ['validate'] };
-  const outcomes = [{ issue: 2, label: 'Task 2', class: 'COMMITTED', parent: 1, order: 1 }];
+  const outcomes = [{ issue: 2, class: 'COMMITTED', parent: 1, order: 1 }];
   github.addIssue(1);
   github.addIssue(2, { parent: 1, body: page, createdAt: '2026-11-20T00:00:00Z' });
   let now = epoch;
@@ -149,7 +149,7 @@ test('the reader: every form it takes, record-only kinds only on records, and no
   assert.deepEqual(parseRowsLine('Rows #1599: none'), { task: 1599, none: true, items: [] });
   assert.deepEqual(parseRowsLine('Rows #1599: 7 (moved #1256), 8 (dropped)', { record: true }), { task: 1599, none: false, items: [{ id: 7, kind: 'moved', to: 1256 }, { id: 8, kind: 'dropped' }] });
   for (const line of ['Rows: 7 (moved #1256)', 'Rows: 8 (dropped)']) assert.equal(parseRowsLine(line), null, `${line} only in a record`);
-  const near = ['rows: 5', 'Rows 5', 'Rows:5', 'Rows: 05', 'Rows: 0', 'Rows: 1000', 'Rows: 0101', 'Rows: 5,6', 'Rows: 5, 5', 'Rows: 5 (Part)', 'Rows: none, 5', 'Rows: ', 'Rows #0: 5', 'Rows # 5: 1',
+  const near = ['rows: 5', 'Rows 5', 'Rows:5', 'Rows: 05', 'Rows: 0', 'Rows: 10000', 'Rows: 0101', 'Rows: 5,6', 'Rows: 5, 5', 'Rows: 5 (Part)', 'Rows: none, 5', 'Rows: ', 'Rows #0: 5', 'Rows # 5: 1',
     'Rows: five', 'Rows: 5.', `Rows: 5${String.fromCodePoint(0x200b)}`, `Rows: ${String.fromCodePoint(0xff15)}`, 'Rows: 5 (moved #0)', 'Rows: 5\nRows: 6', null];
   for (const line of near) assert.equal(parseRowsLine(line, { record: true }), null, JSON.stringify(line));
   hostile.expectDefaultDeny(assert, text => parseRowsLine(text, { record: true }) !== null, hostile.cases(hostile.FAMILIES, ['text']));
@@ -185,6 +185,42 @@ test('a G2 verdict comment with its Rows line on the third line still reads as t
   assert.deepEqual([pass.verdict, pass.tier, pass.route], ['PASS', 'RISKY', route]);
   const fail = g2.verdictFor([comment(`Toolkit-G2: FAIL ${SHA} tier=RISKY\n${route}\nRows: none\nCarry: body-only uat=NOT_REQUIRED\n---\nreport`)], SHA, { carryFloor: carry.carryFloor });
   assert.equal(fail.carry, 'NOT_REQUIRED');
+});
+
+// INT-TK421-1755: a row keeps its number, so a claim made before a row above it left the page, or before one was put in
+// above it, still lands on the row it meant. Red on 4479dcb: ids were places, so `Rows: 3` then named another row.
+const NUMBERED = '# TASK\n\n## DONE WHEN\n<!-- programme-rows last=4 -->\n\n- [x] **1.** Row one\n- [ ] **3.** Row three\n- [ ] **4.** Row four\n';
+test('a Rows line names a row by its fixed number in every reader, whatever stands above it', () => {
+  const { closureRows } = rows(), openPageRows = closureRows.open;
+  assert.deepEqual(openPageRows(NUMBERED), { ids: [3, 4], rows: [{ id: 3, text: 'Row three' }, { id: 4, text: 'Row four' }] });
+  assert.deepEqual([...closureRows.settled(['Closes #2\nRows: 3, 1234'], 'example.test/app', 2)], [3, 1234], 'numbers go past 999, since none is given twice');
+  const merged = page => { const f = fixture([{ number: 22, body: 'Rows: 3\nRefs #2' }], { page }); return f.pass().findings.find(entry => entry.code === 'ROWS_UNTICKED')?.detail; };
+  assert.equal(merged(NUMBERED), 'merged PR #22 settled row 3 still unticked on the page');
+  assert.equal(merged(NUMBERED.replace('- [ ] **3.**', '- [x] **3.**')), undefined, 'row 4, now the third on the page, is not the one it settled');
+  assert.equal(merged(NUMBERED.replace('- [ ] **3.** Row three\n', '')), undefined, 'a row that left the page is not another row');
+  // Put in by hand above the others: it has no number yet, so nothing settles it and no other row moves.
+  const hand = NUMBERED.replace('- [x] **1.**', '- [ ] By hand\n- [x] **1.**');
+  assert.deepEqual(openPageRows(hand).ids, [null, 3, 4]);
+  assert.equal(merged(hand), 'merged PR #22 settled row 3 still unticked on the page');
+  // Two rows with one number: which one was meant cannot be told, so the task does not close and the finding says what to do.
+  const copied = `${NUMBERED}- [ ] **3.** A copy\n`;
+  assert.match(openPageRows(copied).unreadable, /more than one of its DONE WHEN rows has the number 3/);
+  assert.match(merged(copied), /^merged PR #22 settled row 3, a number more than one row on the page has/);
+  // A page whose rows have no numbers reads by place, as every page did.
+  assert.deepEqual(openPageRows(PAGE).ids, [2]);
+});
+
+// One pull request may deliver rows of two tasks, whose numbers are the same but mean other rows: its verdict then has
+// one line per task. Red on 4479dcb: the first line stood for both.
+test('a verdict on a pull request of two tasks agrees to each task\u2019s rows by that task\u2019s own line', () => {
+  const { newestVerdict, verdictAgrees } = rows();
+  const read = (lines, options) => newestVerdict([{ author_association: 'OWNER', created_at: '2026-12-02T00:00:00Z', body: `Toolkit-G2: PASS ${SHA} tier=RISKY\n${ROUTE}\n${lines}\n---\nreport` }], options);
+  const both = task => read('Rows #2: 5\nRows #9: 5 (part), 6', { task, alone: false });
+  assert.deepEqual([both(2), both(9)].map(verdict => [5, 6].map(id => verdictAgrees(verdict, id))), [[true, false], [false, true]]);
+  assert.equal(both(3).rows, null);
+  assert.equal(read('Rows: 5', { task: 2, alone: false }).rows, null, 'a bare line names no task of two');
+  assert.deepEqual(read('Rows: 5', { task: 2, alone: true }).rows.items, [{ id: 5, kind: 'done' }]);
+  for (const lines of ['Rows #2: 5\nRows #2: 6', 'Rows: 5\nRows #2: 6']) assert.equal(read(lines, { task: 2 }).rows, null, lines);
 });
 
 // PR 1935 G2 L6: the ROWS-table branch of the closing check's page reader (programme-rows.cjs

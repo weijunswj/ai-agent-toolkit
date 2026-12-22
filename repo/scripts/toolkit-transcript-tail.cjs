@@ -15,18 +15,45 @@ const EFFORTS = Object.freeze(['low', 'medium', 'high', 'xhigh', 'max']);
 const parse = line => { try { return JSON.parse(line); } catch { return null; } };
 
 // { entries, complete } from the last `maxBytes` of `file`: the parsed entries, oldest first, and
-// whether the slice reached the start of the file. null when the file cannot be read.
-function readTail(file, maxBytes) {
+// whether the slice reached the start of the file. null when the file cannot be read. `wholeLine` (bytes)
+// also reads back to the start of the line the slice cuts, at most that far, and `maxBytes` more before
+// it, so an entry longer than the slice (such as a message with a pasted image) is read whole with the
+// entries before it; a line that starts further back stays unread.
+function readTail(file, maxBytes, { wholeLine = 0 } = {}) {
   if (typeof file !== 'string' || !file) return null;
   let size;
   try { size = fs.statSync(file).size; } catch { return null; }
-  const start = Math.max(0, size - maxBytes);
+  let start = Math.max(0, size - maxBytes);
+  if (start > 0 && wholeLine > 0) {
+    let from;
+    try { from = lineStart(file, start, wholeLine); } catch { return null; }
+    if (from !== null) start = Math.max(0, from - maxBytes);
+  }
   let text;
   try { text = readSlice(file, start, size - start); } catch { return null; }
   const lines = text.split('\n');
-  // A slice that starts mid-file starts mid-line; that partial line is never read.
+  // A slice that starts mid-file starts mid-line (or at one: a line before it is then dropped); that
+  // partial line is never read.
   if (start > 0) lines.shift();
   return { entries: lines.map(parse).filter(entry => entry && typeof entry === 'object'), complete: start === 0 };
+}
+
+// The offset where the line holding byte `offset` of `file` starts, read back at most `limit` bytes, or null.
+function lineStart(file, offset, limit) {
+  const CHUNK = 1024 * 1024;
+  const handle = fs.openSync(file, 'r');
+  try {
+    let end = offset;
+    while (end > 0 && offset - end < limit) {
+      const length = Math.min(CHUNK, end, limit - (offset - end));
+      const buffer = Buffer.alloc(length);
+      const read = fs.readSync(handle, buffer, 0, length, end - length);
+      const at = buffer.subarray(0, read).lastIndexOf(0x0a);
+      if (at >= 0) return end - length + at + 1;
+      end -= length;
+    }
+    return end === 0 ? 0 : null;
+  } finally { fs.closeSync(handle); }
 }
 
 // { model, effort } the CLI wrote on the newest main-thread assistant entry; missing parts are null.

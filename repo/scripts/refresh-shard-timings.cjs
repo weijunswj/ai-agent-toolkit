@@ -30,6 +30,7 @@ const path = require('node:path');
 const { randomBytes } = require('node:crypto');
 const { spawnSync } = require('node:child_process');
 const shards = require('./ci-test-shards.cjs');
+const { SETTING_NAMES, remoteGroupRefusal } = require('./toolkit-push-destinations.cjs');
 
 const WORKFLOW_FILE = 'toolkit-tests.yml';
 const ARTIFACT_PATTERN = 'test-summary-*';
@@ -229,10 +230,9 @@ function prBody(run, plan) {
     'This is a generated candidate. Review route: scripted carry (shard-timings). The merge train finder boards it with no G2 only while it stays a manifest-only redistribution from this bot branch (measured times and the files each named shard lists; budgets and every shard unchanged) and its required checks are green on Linux and Windows. Anything more needs the full gates: G0, a fresh G1 and a full G2. The shard manifest is RISKY: merged alone with task auto-merge on and the auto-merge check accepting it, it lands with no card and one notice after; otherwise, or in a merge train, the owner\'s merge card stays.',
     'Budget or generator changes need their own impact assessment.',
     '',
-    // The merge check reads the UAT line and the train finder the Bump line; without them the
-    // pull request can neither auto-merge nor board a train. A manifest-only change bumps nothing.
+    // The merge check and the train finder read the UAT line; without it the pull request can neither
+    // auto-merge nor board a train.
     'UAT: NOT_REQUIRED (manifest-only shard redistribution; both CI systems run every changed shard)',
-    'Bump: none',
   ].join('\n');
 }
 
@@ -287,8 +287,11 @@ function openPr(root, run, out) {
     command('git', ['add', shards.MANIFEST_REL], { cwd: tree });
     command('git', ['commit', '--quiet', '-m', `Refresh test shard timings from ${BRANCH} run ${run.databaseId}`], { cwd: tree });
     const env = publishEnv();
-    command('git', ['push', '--quiet', '-u', 'origin', branch], { cwd: tree, ...(env ? { env } : {}) });
-    const url = command('gh', ['pr', 'create', '--base', BRANCH, '--head', branch, '--title', 'Refresh test shard timings', '--body', prBody(run, plan)], { cwd: tree, ...(env ? { env } : {}) }).trim();
+    const publish = { cwd: tree, ...(env ? { env } : {}) };
+    const group = remoteGroupRefusal(command('git', SETTING_NAMES, publish).split(/\r?\n/));
+    if (group) throw new Error(`${group.stopped} Next: ${group.next}`);
+    command('git', ['push', '--quiet', '-u', 'origin', branch], publish);
+    const url = command('gh', ['pr', 'create', '--base', BRANCH, '--head', branch, '--title', 'Refresh test shard timings', '--body', prBody(run, plan)], publish).trim();
     out.write(`Opened ${url}\n`);
     command('git', ['worktree', 'remove', '--force', tree], { cwd: root });
     return 0;

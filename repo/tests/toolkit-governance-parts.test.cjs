@@ -145,7 +145,6 @@ test('P-9 a missing App or an unusable store is checked again after an hour, so 
 
 test('P-10 once the governance summary reads the App as set up and the store as usable, the next session start says nothing about them', async t => {
   const support = require('./toolkit-governed-fixture-support.cjs');
-  const { APP } = require('../scripts/toolkit-governance-app.cjs');
   const { ToolkitGovernanceCli } = require('../scripts/toolkit-governance.cjs');
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'governance-parts-bank-'));
   t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
@@ -159,17 +158,16 @@ test('P-10 once the governance summary reads the App as set up and the store as 
   const lines = () => parts.sessionLines(state, registryOptions, { startCheck: () => {} });
   assert.equal(lines().length, 2, 'precondition: both lines from the saved result');
   // The owner fixes both and opens the bank: its own reads find them set up.
-  const reader = ([url]) => url.includes('/variables') ? { ok: true, value: { total_count: 1, variables: [{ name: APP.variable }] } }
-    : url.includes('/secrets') ? { ok: true, value: { total_count: 1, secrets: [{ name: APP.secret }] } }
-      : url === 'repos/toolkit-test-fixture/store' ? { ok: true, value: { private: true, permissions: { push: true } } } : { ok: false, reason: 'gh-unavailable' };
+  const app = require('./support/governance-setup-fixture.cjs').appOnGitHub({ slug: 'toolkit-test-fixture/parts' });
+  const reader = args => args[0] === 'repos/toolkit-test-fixture/store' ? { ok: true, value: { private: true, permissions: { push: true } } } : app(args);
   let out = '';
   const cli = new ToolkitGovernanceCli({ stdout: { write: s => { out += s; return true; } }, stderr: { write: () => true }, cwd: repo, interactive: false,
     registryOptions, ask: async () => '', refresh: () => ({ refreshed: true }), hookReader: () => null, queueReader: () => null, appReader: reader,
     permissionsChecker: () => ({ checked: true, host: 'claude', missing: 0, stale: 0, update: 'x', remove: 'y' }),
     environment: { TOOLKIT_HOST_SESSION: 'parts-session' } });
   await cli.main(['setup']);
-  assert.match(out, /^\| GitHub App \| For repo automation \| ON \|/m);
-  assert.match(out, /^\| Transport Store \| To store evidence and data \| ON - toolkit-test-fixture\/store \|/m, 'the summary shows its own store read, not the saved one');
+  assert.match(out, /^\| 1\.4 \| GitHub App \| For repo automation \| ON \|/m);
+  assert.match(out, /^\| 1\.2 \| Transport Store \| To store evidence and data \| ON - toolkit-test-fixture\/store \|/m, 'the summary shows its own store read, not the saved one');
   assert.deepEqual(lines(), [], 'the session start agrees with the bank the owner just read');
   // A bank read GitHub could not answer keeps the saved result: unknown is never "fixed".
   parts.record(registryOptions, state.repository_id, { app: APP_MISSING, store: { state: 'not-private' }, storeRepository: 'toolkit-test-fixture/store' });
@@ -182,7 +180,7 @@ test('P-10 once the governance summary reads the App as set up and the store as 
 });
 
 // INT-TK421-1515: the Live lanes row reads this computer's controller settings file, never a store copy.
-test('P-13 the governance summary shows the live lanes from this computer\'s settings file, Toolkit\'s default while it has none', async t => {
+test('P-13 the governance summary shows the live lanes from this computer\'s settings file, 9 while it has none', async t => {
   const support = require('./toolkit-governed-fixture-support.cjs');
   const settings = require('../scripts/toolkit-controller-settings.cjs');
   const { ToolkitGovernanceCli } = require('../scripts/toolkit-governance.cjs');
@@ -200,18 +198,18 @@ test('P-13 the governance summary shows the live lanes from this computer\'s set
     await cli.main(['setup']);
     return out;
   };
-  // None here yet: Toolkit's default, labelled as the default (G2 L1 on PR 1734), and the summary writes nothing.
-  assert.match(await run(), /^\| Live lanes \| Tasks worked at once \| ON - 1 \(Toolkit's default until a takeover makes the file here\) \|/m);
+  // None here yet: 9, Toolkit's default, and the summary writes nothing.
+  assert.match(await run(), /^\| 1\.7 \| Live lanes \| Max pull request cycles running at once \(open PRs are capped at 9\) \| ON - 9 \|/m);
   const file = settings.localFile(state.repository_id, registryOptions);
   assert.equal(fs.existsSync(file), false, 'the summary only reads');
   const made = settings.localSettings({ repositoryId: state.repository_id, repository: state.repository, registryOptions });
   assert.equal(made.made, 'default');
   const quiet = { write: () => true };
   assert.equal(settings.main(['set', '--file', made.file, '--live-lanes', '3', '--owner-said', 'three lanes'], { stdout: quiet, stderr: quiet, environment: {} }), 0);
-  assert.match(await run(), /^\| Live lanes \| Tasks worked at once \| ON - 3 \|/m);
-  // A damaged file is never read past: not available, never the default.
+  assert.match(await run(), /^\| 1\.7 \| Live lanes \| Max pull request cycles running at once \(open PRs are capped at 9\) \| ON - 3 \|/m);
+  // A damaged file is never read past: not read, never the default.
   fs.writeFileSync(file, '{ damaged');
-  assert.match(await run(), /^\| Live lanes \| Tasks worked at once \| NOT AVAILABLE - the file here is not readable \|/m);
+  assert.match(await run(), /^\| 1\.7 \| Live lanes \| [^|]+ \| NOT READ - [^|]+ \| A\. CHECK AGAIN \| - \|$/m);
   assert.equal(fs.readFileSync(file, 'utf8'), '{ damaged');
 });
 
@@ -309,13 +307,16 @@ test('P-11 settings drift from the daily read gives one line with what drifted a
   // nothing (held for the controller's fix, or a step of the owner's) promises none.
   fx.save({ settings: [finding('RULESET_NO_FORCE_PUSH_MISSING')], settingsFix: true });
   assert.deepEqual(entry().settings, { drift: ['RULESET_NO_FORCE_PUSH_MISSING'], unread: false, fix: true });
-  assert.equal(fx.lines()[0], "Toolkit governance: acme/app's settings have drifted from what governance needs: no ruleset blocks force pushes. In your first reply, tell the user once, in one line, what drifted and that refresh governance shows it, with one question for what Toolkit can fix: their yes to that question fixes it (you run refresh governance and send their yes as its answer; they run no command). Never change these settings without that yes; nothing waits on it.");
+  const ask = /Once you have done what the user asked, run node "[^"]+toolkit-governance\.cjs" setup in this repository and end your first reply with its output as its Agents line says: it asks one question for what Toolkit can fix, and their yes to that question fixes it \(they run no command\)\. Never ask about this in your own words first, since only a reply to that question counts, and never change these settings without that yes\. In a chat another session started, only say in one line what drifted\. Nothing waits on it\.$/;
+  assert.match(fx.lines()[0], /^Toolkit governance: acme\/app's settings have drifted from what governance needs: no ruleset blocks force pushes\. /);
+  assert.match(fx.lines()[0], ask);
   fx.save({ settings: [finding('SECURITY_AUTO_MERGE')], settingsFix: false });
   assert.equal(fx.lines()[0], `Toolkit governance: acme/app's settings have drifted from what governance needs: Dependabot auto-merge is not fully set up. ${askNothing}`);
   // One kind of step only.
   fx.save({ settings: [finding('PROTECTION_CHECKS_MISMATCH')], settingsFix: true });
   // Never a command for the owner's own terminal (SQAG, 28 Nov): refresh governance asks, the agent runs it.
-  assert.match(fx.lines()[0], /: the required checks differ from the programme file\. [^]*that refresh governance shows it, with one question [^]*\. Never change/);
+  assert.match(fx.lines()[0], /: the required checks differ from the programme file\. Once you have done/);
+  assert.match(fx.lines()[0], ask);
   assert.doesNotMatch(fx.lines()[0], /migrate|own terminal/);
   // Drift is read again after an hour, so a fix made on GitHub ends the line.
   assert.equal(fx.started.length, 0);
@@ -441,7 +442,7 @@ test('P-12 rows a summary could not read are named at each session start until a
   assert.deepEqual(parts.unreadOf(fx.registryOptions, 'acme/app').unread.map(item => item.key), ['app', 'protection', 'done-when']);
   fx.save({ app: APP_SET, settings: [] });
   assert.deepEqual(parts.unreadOf(fx.registryOptions, 'acme/app'), { unread: [unread[2]], since: '2026-11-26T10:00:00.000Z' });
-  assert.match(fx.lines(3)[0], /could not read Task DONE WHEN rows on acme\/app [^]*hold for it, not a live read/);
+  assert.match(fx.lines(3)[0], /could not read Task DONE WHEN rows on acme\/app [^]*Its table says NOT READ for it, with what Toolkit's own records hold/);
   // A summary that read every row clears the rest, and the line ends.
   parts.recordUnread(fx.registryOptions, fx.state.repository_id, [], { repository: 'acme/app' });
   assert.equal(parts.unreadOf(fx.registryOptions, 'acme/app'), null);

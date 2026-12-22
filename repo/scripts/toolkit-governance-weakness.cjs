@@ -24,7 +24,7 @@ const WORDS = Object.freeze({
   skippable: {
     title: 'can be skipped and still count as passed',
     why: 'GitHub reports a skipped job as a success, so a pull request can merge while a job this check waits for failed.',
-    fix: 'Run the job with `if: always()` (or `!cancelled()`) and make it fail when any job it needs did not succeed.',
+    fix: 'Run the job with `if: always()`, make it fail when any job it needs did not succeed, and keep long work out of it, because cancelling a run does not stop it.',
   },
   trigger: {
     title: 'does not report on every pull request',
@@ -89,8 +89,9 @@ function wordsFor(finding) {
   };
 }
 
-// Text from the repository's own files, made safe for an issue: one line, no mention that notifies.
-const plain = (text, max = 200) => String(text ?? '').replace(/[\u0000-\u001f\u007f]+/g, ' ').replace(/@/g, '(at)').trim().slice(0, max);
+// Text from the repository's own files, made safe for an issue: one line, no mention that notifies
+// or comment that opens inside it and hides the rest of the page.
+const plain = (text, max = 200) => String(text ?? '').replace(/[\u0000-\u001f\u007f]+/g, ' ').replace(/@/g, '(at)').replace(/<!--/g, '< !--').trim().slice(0, max);
 
 // One key per weakness: what kind, which check, which file. The words may change between Toolkit
 // releases; the key does not, so a rerun finds the task it filed.
@@ -102,24 +103,30 @@ const markOf = key => `<!-- toolkit-weakness:${key} -->`;
 const waitsMarkOf = setting => `<!-- toolkit-weakness-waits:${String(setting).toLowerCase().replace(/\s+/g, '-').replace(/[^a-z0-9-]/g, '').slice(0, 60)} -->`;
 
 // The task for one weakness; `details` are every line found for its key (one check's weakness can be
-// said more than once, such as two missing Dependabot ecosystems).
+// said more than once, such as two missing Dependabot ecosystems). The page has the fixed parts every task page
+// has (programme-task-shape.cjs), so the programme sweep has nothing to ask of it.
 function taskFor(finding, details = [finding.detail]) {
   const words = wordsFor(finding);
   const what = finding.check ? `Required check "${plain(finding.check, 100)}"` : `${words.subject || 'Workflow'} ${plain(finding.file, 100)}`;
   const title = `CI: ${what} ${words.title}${finding.check && finding.file ? ` (${plain(finding.file, 100)})` : ''}`;
   const body = [
+    '# TASK', '', '## WHY', '', '### PROBLEM', '',
     'Toolkit\'s governance refresh found this weakness in the repository\'s own CI or files. It is the controller\'s to fix in a pull request.',
     '',
     `**File:** ${finding.file ? `\`${plain(finding.file, 150)}\`` : 'none found'}`,
     `**Job (required check):** ${finding.check ? `\`${plain(finding.check, 150)}\`` : words.subject === 'Dependabot file' ? 'none (a configuration file)' : 'the workflow as a whole'}`,
     `**Found:** ${[...new Set(details)].map(detail => plain(detail, 600)).join('; ').slice(0, 2000)}.`,
-    `**Why it matters:** ${words.why}`,
-    `**The fix:** ${words.fix}`,
-    ...(finding.waits ? [`**Waits on it:** ${plain(finding.waits, 60)} is not turned on until this fix lands, so this task goes first in the queue.`] : []),
+    ...(finding.waits ? [`**Waits on it:** ${plain(finding.waits, 60)} is not turned on until this fix lands, so the controller gives this task the lowest queue number.`] : []),
+    '', '### FIX', '',
+    words.fix,
+    '', '### IF WE SKIP', '',
+    words.why,
     '',
     '## DONE WHEN',
     '',
     '- [ ] The fix is merged in a pull request, and refresh governance no longer lists this weakness.',
+    '',
+    'Not planned yet.',
     '',
     'Keep this task open until the fix is merged: while refresh governance still finds this weakness, a closed task is filed again.',
     '',
@@ -154,6 +161,7 @@ function ghRequest(method, endpoint, input = null, { spawn = childProcess.spawnS
 const WHY = Object.freeze({
   'no-parent': 'the programme file names no parent issue',
   'no-github': 'this run does not write to GitHub',
+  'reads-only': 'this check files nothing',
   forbidden: 'GitHub refused this computer\'s sign-in',
   'issues-off': 'issues are turned off in this repository',
   'not-visible': 'GitHub does not show the repository or its parent issue to this computer\'s sign-in',
@@ -187,18 +195,31 @@ class WeaknessTasks {
   }
 
   // A task filed before and still open: named again, and linked under the parent when it has no parent
-  // at all (an earlier link failed). One under another parent stays there: the controller moved it.
+  // at all (an earlier link failed). One under another parent stays there, as `under` that issue: the
+  // controller moved it, so setup's parent record leaves it out and the first sweep never moves it back.
   #relink(repository, parent, task) {
     const open = { state: 'open', number: task.number };
     if (!Number.isSafeInteger(task.id)) return open;
     const current = this.#request('GET', `repos/${repository}/issues/${task.number}/parent`);
-    if (current.ok || current.reason !== 'not-visible') return open;
+    if (current.ok) return Number.isSafeInteger(current.value?.number) && current.value.number !== parent ? { ...open, under: current.value.number } : open;
+    if (current.reason !== 'not-visible') return open;
     const linked = this.#request('POST', `repos/${repository}/issues/${parent}/sub_issues`, { sub_issue_id: task.id });
     return linked.ok ? { state: 'relinked', number: task.number } : { state: 'unlinked', number: task.number, why: whyOf(linked.reason) };
   }
 
+  // The same answer with nothing filed, linked or changed: the task already open for each finding, else that
+  // this run files nothing.
+  find(repository, findings) {
+    const open = this.#open(repository);
+    return findings.map(finding => {
+      const task = open.reason ? null : open.found.get(keyOf(finding));
+      return { finding, ...(task ? { state: 'open', number: task.number } : { state: 'not-filed', why: whyOf(open.reason || 'reads-only') }) };
+    });
+  }
+
   // Each finding ({ kind, check, file, detail }) once: { finding, state, number?, parent, why? } with
-  // state 'filed' (new child under the parent), 'open' (filed before, still open), 'relinked' (open,
+  // state 'filed' (new child under the parent), 'open' (filed before, still open; `under` the issue the
+  // controller moved it to, where that is not the parent), 'relinked' (open,
   // and now linked under the parent), 'unlinked' (filed, but not linked under the parent) or
   // 'not-filed'. Nothing is written when the open list cannot be read.
   // Findings with the same key (one check's weakness said twice) share one task.

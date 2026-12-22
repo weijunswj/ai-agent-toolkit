@@ -205,7 +205,9 @@ function takeoverContext({ folder = process.cwd(), environment = process.env, ho
   if (governance.state === 'UNDECIDED') return refuse(`${takes} Toolkit's GitHub governance is not decided yet for ${name}: type \`toolkit governance\` there first. ${TAKEOVER_SENTENCE}`);
   if (governance.reason === 'no-git') return refuse(`${takes} its folder is in no Git repository. Open a chat in the repository's folder and type it there. ${TAKEOVER_SENTENCE}`);
   if (governance.rule === 'R8') return refuse(`${takes} its folder's repository is not on github.com, so Toolkit's GitHub governance is off there. ${TAKEOVER_SENTENCE}`);
-  return refuse(`${takes} Toolkit's GitHub governance is off for ${name}. ${TAKEOVER_SENTENCE}`);
+  // Off is checked, never taken from the saved answer alone (toolkit-governance-takeover.cjs offCheck).
+  return `Nothing is started. Run exactly \`node "${managedScript('toolkit-governance.cjs')}" takeover-check\` in this folder once; it changes nothing. Where its \`state\` is \`off\`, ${tell(`${takes} Toolkit's GitHub governance is off for ${name}. ${TAKEOVER_SENTENCE}`).replace(/^T/, 't')} `
+    + 'For any other state, show the user its `text` exactly as printed instead, change nothing, then end your turn.';
 }
 
 const CONTEXT = Object.freeze({

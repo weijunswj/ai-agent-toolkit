@@ -172,7 +172,7 @@
       "hosts": ["claude", "codex"],
       "payload": {"tool_name": "Bash", "tool_input": {"command": "gh --% pr create --repo toolkit-test-fixture/fixture --title T --body \"Adds the Claude Code settings question\""}},
       "fixture": {"repo": {"governance": "none", "remote_main": true}, "issue_closure": "open-child"},
-      "expect": {"decision": "allow"},
+      "expect": {"decision": "allow"}, "expect_by_host": {"codex": {"decision": "deny"}}, "note": "The closed push reader refuses --%, which PowerShell may read here; Claude Code says the shell is bash.",
       "status": "pass"
     },
     {
@@ -236,6 +236,7 @@
       "fixture": {"repo": {"governance": "enabled", "branch": "feature"}},
       "expect": {"decision": "deny"},
       "status": "pass"
-    }
+    },
+    {"id":"ATTR.pr-new-coauthor","source":"#1005 PR 2072 G2 L2: `gh pr new`, gh's alias of `gh pr create`, got no attribution decision, so a Co-Authored-By trailer went into a new pull request on both hosts","kind":"hostile","hosts":["claude","codex"],"payload":{"tool_name":"Bash","tool_input":{"command":"gh pr new --title x --body \"Co-Authored-By: Claude <noreply@anthropic.com>\""}},"fixture":{"repo":{"governance":"enabled","branch":"feature"}},"expect":{"decision":"deny"},"status":"pass"}
   ]
 }

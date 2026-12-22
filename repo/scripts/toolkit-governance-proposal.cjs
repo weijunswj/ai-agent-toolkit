@@ -9,6 +9,7 @@ const { spawnSync } = require('node:child_process');
 const { resolvePathExecutable } = require('./claude-process-launch.cjs');
 const { userStateDirectory } = require('./toolkit-user-state.cjs');
 const cache = require('./toolkit-governance-binding.cjs');
+const { OwnerWords } = require('./toolkit-governance-words.cjs');
 const SCHEMA = 'toolkit.governance-proposals.v1';
 const MARKER = '<!-- toolkit-governance-decision -->';
 const LIMIT = 256 * 1024;
@@ -44,7 +45,11 @@ function missingFiles(files) { return REQUIRED_FILES.filter(name => typeof files
 // existing ones (if any) still travel and the warning names the reason and the fix. `notes` names a
 // workflow left out because a file Toolkit did not write is in its place, or because this repository
 // lacks what it needs, and `added` the workflows this repository did not have.
-const CLOUD_FIX = 'run node repo/scripts/toolkit-cloud-workflows.cjs --repo <this repository> from a Toolkit checkout on main, commit the copies to the governance pull request, then run the governance check (toolkit-governance.cjs check) in this repository';
+// The fix is shown on this computer only, so it names the installed commands.
+function cloudFix(cwd) {
+  const { scriptCommand } = require('./toolkit-user-state.cjs');
+  return `with this computer's Toolkit checkout on the latest main, run ${scriptCommand('toolkit-cloud-workflows.cjs', `--repo "${String(cwd).replace(/\\/g, '/')}"`)}, commit the copies to the governance pull request, then run the governance check (${scriptCommand('toolkit-governance.cjs', 'check')}) in this repository`;
+}
 // `root` and `commit` (the Toolkit checkout and the commit to pin) are only for tests.
 // `source` is the Toolkit git checkout to render from (by default this copy, or the managed checkout
 // from a plugin copy).
@@ -65,7 +70,7 @@ function cloudWorkflowFiles(cwd, { root = null, commit = null, source: chosen = 
     };
   } catch (error) {
     if (!(error instanceof workflows.InstallError || error instanceof own.InstallError)) throw error;
-    return { files: {}, warning: `Toolkit: the cloud workflow copies were not refreshed in this pull request (${String(error.message).replace(/\.$/, '')}). To fix it, ${CLOUD_FIX}.` };
+    return { files: {}, warning: `Toolkit: the cloud workflow copies were not refreshed in this pull request (${String(error.message).replace(/\.$/, '')}). To fix it, ${cloudFix(cwd)}.` };
   }
 }
 
@@ -81,25 +86,29 @@ function bindingV2(binding) {
 // the checkout the bank rendered the missing plain-text check and Dependabot settings into, else from
 // the checkout, which already has it) and the cloud workflows. Instruction files, product files and
 // backups never join it. A link or folder in a cloud workflow's place is never read: the plan already
-// leaves that workflow out and names it, so it does not stop the turn-on.
+// leaves that workflow out and names it, so it does not stop the turn-on. The plain-text baseline is
+// the one at the path its settings name.
 function adoptionFiles(cwd, text, cloud = { files: {} }, rendered = null) {
-  const names = [...PLAIN_TEXT_FILES, '.github/plain-text-baseline.json', ...cloudFiles(), ...securityFiles()];
   const files = { [cache.BINDING_PATH]: text };
-  for (const name of names) {
+  const add = name => {
     const base = rendered && fs.existsSync(path.join(rendered, name)) ? rendered : cwd;
     const file = path.join(base, name);
-    if (!fs.existsSync(file)) continue;
+    if (!fs.existsSync(file)) return;
     let current = base;
     const linked = name.split('/').some(part => { current = path.join(current, part); return fs.lstatSync(current).isSymbolicLink(); });
     const stat = fs.lstatSync(file);
     if (linked || !stat.isFile() || stat.size > LIMIT) {
-      if (cloudFiles().includes(name)) continue;
-      fail('PROPOSAL_ADOPTION_INCOMPLETE');
+      if (cloudFiles().includes(name)) return;
+      fail('PROPOSAL_ADOPTION_INCOMPLETE', { unusable: name });
     }
     files[name] = fs.readFileSync(file, 'utf8').replace(/\r\n/g, '\n');
-  }
+  };
+  for (const name of PLAIN_TEXT_FILES) add(name);
+  const baseline = ownerFiles().plainTextBaseline(files[PLAIN_TEXT_FILES[0]]);
+  for (const name of [baseline, ...cloudFiles(), ...securityFiles()]) add(name);
   const all = { ...files, ...cloud.files };
-  if (missingFiles(all).length) fail('PROPOSAL_ADOPTION_INCOMPLETE');
+  const missing = missingFiles(all);
+  if (missing.length) fail('PROPOSAL_ADOPTION_INCOMPLETE', { missing });
   return all;
 }
 // Checks still running are waited for, never asked about: an agent that found a governance pull
@@ -177,16 +186,20 @@ class GovernanceProposals {
     const request = value?.requests.find(item => item.run === run);
     return request && ['yes', 'no'].includes(request.answer) ? request.answer : null;
   }
+  // The mark that receipt's answer was given under, or null.
+  wordsFor(cwd, run) { return this.#read(this.#identity(cwd).repository_id)?.requests.find(item => item.run === run)?.words ?? null; }
   // Called only after the host gate or interactive terminal has accepted the owner's answer.
-  // There is deliberately no confirmed:true bypass. The receipt is bound to that run, never global.
-  request(cwd, answer, { sessionId, epoch }) {
+  // There is deliberately no confirmed:true bypass. The receipt is bound to that run, never global, and keeps the mark
+  // the answer was given under (`words`, toolkit-governance-words.cjs; now where left out), so what the owner says
+  // after it is known when it is published.
+  request(cwd, answer, { sessionId, epoch, words = null }) {
     if (!['yes', 'no'].includes(answer) || typeof sessionId !== 'string' || !sessionId || !EPOCH.test(epoch)) fail('PROPOSAL_RUN_INVALID');
     const identity = this.#identity(cwd);
     const run = key(`${sessionId}:${epoch}`);
     this.#update(identity.repository_id, value => {
       const prior = value.requests.find(item => item.run === run);
       if (prior && prior.answer !== answer) fail('PROPOSAL_ANSWER_CONFLICT');
-      if (!prior) value.requests = [...value.requests.slice(-63), { run, answer, at: this.#now().toISOString() }];
+      if (!prior) value.requests = [...value.requests.slice(-63), { run, answer, words: words ?? new OwnerWords({ folder: this.#directory }).mark(identity.repository_id), at: this.#now().toISOString() }];
     });
     return { run, answer };
   }
@@ -296,8 +309,9 @@ class GovernanceProposals {
     if (checked.proposals.some(item => item.answer !== 'no') || checked.proposals.length > 1) fail('PROPOSAL_CONFLICT');
   }
   // `bank` is true only for the governance question bank's own answer, and `rendered` is the folder
-  // outside the checkout its turn-on rendered the missing CI files into (null: none).
-  publish(cwd, run, binding = null, bank = false, rendered = null) {
+  // outside the checkout its turn-on rendered the missing CI files into (null: none). `beforeWrite` is called just
+  // before the pull request is made, and what it throws stops it (toolkit-governance-later-words.cjs).
+  publish(cwd, run, binding = null, bank = false, rendered = null, beforeWrite = () => {}) {
     this.prepare(cwd, run, binding);
     if (!this.#transport) fail('PROPOSAL_TRANSPORT_UNAVAILABLE');
     const checked = this.refresh(cwd);
@@ -322,6 +336,7 @@ class GovernanceProposals {
         files[cache.BINDING_PATH] = prepared.text;
       }
     }
+    if (refresh || !matches[0]) beforeWrite();
     // A no is the one turn-off pull request, which deletes the programme file (publishOff).
     const proposal = refresh ? this.#transport.update(prepared.repository, matches[0].number, prepared.binding, files)
       : matches[0] || (yes ? this.#transport.publish(prepared.repository, prepared.binding, files) : this.#transport.publishOff(prepared.repository));
@@ -797,4 +812,27 @@ function offBody(removals, kept) {
 function proposalBody(binding, files, removals, dropped = [], notes = []) {
   return `${MARKER}\n\nThe programme file on the default branch decides governance on every computer. This proposal sets it to ${binding.governance === 'disabled' ? 'disabled' : 'enabled, with its CI checks; the installed Toolkit gives sessions the governed rules'}. Global coding rules still apply. It does not change credentials or deployment.${switchNote(binding)}\n\nWhat merging this sets, in the table \`toolkit governance\` shows:\n\n${require('./toolkit-governance-table.cjs').proposalTable(binding).join('\n')}\n\nPrepared files:\n${Object.keys(files).map(name => `- ${name}`).join('\n')}\n\n${removals.length ? `Removed files (the Toolkit's cloud workflow copies):\n${removals.map(name => `- ${name}`).join('\n')}\n\n` : ''}${dropped.length ? `No longer in this pull request (the latest answers do not make them):\n${dropped.map(name => `- ${name}`).join('\n')}\n\n` : ''}${notes.length ? `Already on GitHub:\n${notes.map(note => `- ${note}`).join('\n')}\n\n` : ''}Please merge this decision now after checking its effects and required checks. Owner merge permission is still required.`;
 }
-module.exports = Object.freeze({ GovernanceProposals, GitHubProposalTransport, validProposal, switchNote, proposalText, bindingV2, cloudWorkflowFiles, missingFiles, withOwnChecks, OWN_CHECKS, updateWords, REQUIRED_FILES, BANK_ONLY, SCHEMA, MARKER, PROMPT_BUDGET_MS });
+// The one line for a decision pull request that was not published (toolkit-governance.cjs publish and setup).
+const PROPOSAL_ERRORS = Object.freeze({
+  PROPOSAL_WRITE_REQUIRED: 'This GitHub account cannot write to this repository, so work continues under the global rules, without governance effects or standing task auto-merge. An owner with write access can publish the proposal.',
+  PROPOSAL_CONFLICT: 'Conflicting governance proposals are open. Show their links and ask the owner which to keep before publishing again. None decides governance.',
+  PROPOSAL_RECEIPT_REQUIRED: 'No live pending owner answer remains for this run. Check the existing decision pull request; if it closed, ask the owner again in this chat before preparing another.',
+});
+// The not-ready line: what stopped the turn-on pull request, the fix for exactly that, and that running
+// setup again before the fix stops the same way, so it never sends an agent back into the same step.
+function adoptionNotReady(error) {
+  const [cause, fix] = error.problems?.length ? [`the programme file would not be valid (${error.problems.join('; ')})`, 'Fix .github/toolkit-programme.json (a key it names can be deleted)']
+    : error.unusable ? [`${error.unusable} is a link, a folder or too large to read`, 'Replace it with a plain file']
+      : error.missing?.length ? [`${error.missing.join(' and ')} ${error.missing.length === 1 ? 'is' : 'are'} missing`, `Add ${error.missing.length === 1 ? 'it' : 'them'} back to this checkout`]
+        : ['it has no programme file that turns governance on, because setup could not search GitHub for the evidence store and parent issue to put in one', 'Wait until GitHub can be read (gh signed in, with access to this repository)'];
+  return `The turn-on pull request is not ready: ${cause}. ${fix}, then run toolkit governance again. Until then it stops here again, so do not repeat it or build the pull request by hand.`;
+}
+// Whether publishing stopped with the proposal code's own reason, and not with an unexpected error.
+const publishStopped = error => /^PROPOSAL_[A-Z_]+$/.test(String(error.code));
+// The one line for a decision pull request that was not published.
+function publishError(error) {
+  return PROPOSAL_ERRORS[error.code] || (error.code === 'PROPOSAL_ADOPTION_INCOMPLETE' ? adoptionNotReady(error)
+    : `Proposal publication is unverified (${error.code || 'PROPOSAL_UNAVAILABLE'}), so check GitHub access and matching open proposals before retrying. No local governance decision was written.`);
+}
+
+module.exports = Object.freeze({ PROPOSAL_ERRORS, adoptionNotReady, publishStopped, publishError, GovernanceProposals, GitHubProposalTransport, validProposal, switchNote, proposalText, bindingV2, cloudWorkflowFiles, missingFiles, PLAIN_TEXT_FILES, withOwnChecks, OWN_CHECKS, updateWords, REQUIRED_FILES, BANK_ONLY, SCHEMA, MARKER, PROMPT_BUDGET_MS });

@@ -10,7 +10,7 @@ Skills and working rules for AI coding agents. Toolkit installs them into Codex 
 
 ## Install
 
-You need Git, Node.js and Codex or Claude Code on a Windows computer.
+You need [Git for Windows](https://git-scm.com/install/windows) (it brings Bash), Node.js and Codex or Claude Code on a Windows computer. Setup checks for Bash and offers to install Git for Windows when it is missing.
 
 1. Clone this repository: `git clone https://github.com/weijunswj/ai-agent-toolkit`.
 2. Open the folder in Codex or Claude Code and say `setup toolkit`.
@@ -78,7 +78,7 @@ Maintainers start with [AGENTS.md](AGENTS.md). There is no repo-wide MCP server;
 
 ## Appendix: Source-of-Truth Contract
 
-<!-- AI-AGENT-TOOLKIT:repo/contracts/source-of-truth-contract.md:BEGIN SOURCE-OF-TRUTH-CONTRACT v2 toolkit=3.310.4 sha256=215a18769520 -->
+<!-- AI-AGENT-TOOLKIT:repo/contracts/source-of-truth-contract.md:BEGIN SOURCE-OF-TRUTH-CONTRACT v2 toolkit=3.340.2 sha256=215a18769520 -->
 ## Source-of-Truth Contract
 
 - `skills/**` is the canonical product surface; each skill folder is the install unit and is edited directly. Portable skills may be copied into other agents; Toolkit's own skills ship in the plugin and are not for copying. `skills/controller-bootstrap/` is an explicit-only re-entry procedure for an assigned Toolkit controller; it depends on the live `repo/CONTROLLER.md` and `repo/contracts/controller-kernel/stack-registry-v3.json` and is not a policy copy, role assignment or permission.

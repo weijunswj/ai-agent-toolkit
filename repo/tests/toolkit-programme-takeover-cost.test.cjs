@@ -75,16 +75,17 @@ test('real show reads stay bounded with short or long history, and only selected
   }
 });
 
-test('a takeover makes the same requests with 3 tasks and with 300, and reads no task document', () => {
-  const run = (tasks, argv) => {
+test('a takeover makes the same requests with 3 tasks and 1 live gate as with 300 and 20, and never reads the tasks one by one', () => {
+  const run = (tasks, argv, live) => {
     const github = new FakeGitHub();
     github.addIssue(12);
     const binding = state.validateBinding({ schema: state.SCHEMA.bindingV2, repository: 'acme/app', governance: 'enabled',
       parents: [{ issue: 12, record_prefix: 'INT-APP-', writer_prefix: 'INT-APP-' }],
       store: { kind: 'github', repository: 'acme/state-store', branch: 'main', path: 'state/acme/app/' }, required_checks: ['validate'] });
+    const assigned = (doc, yes) => (yes ? state.assignGate(doc, { assignment: `g1-${doc.issue}`, role: 'G1', now: '2026-10-01T00:00:00.000Z' }) : doc);
     const outcomes = Array.from({ length: tasks }, (_, index) => ({ issue: 100 + index, class: 'COMMITTED', parent: 12, order: index + 1 }));
     github.putFile('state/acme/app/parent-12.json', state.claimDocument(state.newParent({ repository: 'acme/app', parentIssue: 12, outcomes }), { session: 'desk-1', prefix: 'INT-APP-' }, {}));
-    for (const outcome of outcomes) github.files.set(`state/acme/app/issue-${outcome.issue}.json`, { text: JSON.stringify(state.newChild({ repository: 'acme/app', outcome })), sha: String(outcome.issue).padStart(40, '0') });
+    for (const outcome of outcomes) github.files.set(`state/acme/app/issue-${outcome.issue}.json`, { text: JSON.stringify(assigned(state.newChild({ repository: 'acme/app', outcome }), outcome.issue < 100 + live)), sha: String(outcome.issue).padStart(40, '0') });
     github.clock += 11 * 60 * 1000;
     const from = github.calls.length;
     let output = '';
@@ -97,10 +98,10 @@ test('a takeover makes the same requests with 3 tasks and with 300, and reads no
     return github.calls.slice(from).map(call => `${call.method} ${call.path.replace(/[0-9a-f]{40}|(?<=comments\/)\d+|(?<=ref=)c\d+/g, '*')}`);
   };
   for (const argv of [[], ['--apply', '--controller']]) {
-    const small = run(3, argv);
-    const large = run(300, argv);
+    const small = run(3, argv, 1);
+    const large = run(300, argv, 20);
     assert.deepEqual(large, small, 'the same requests, one for one');
-    assert.equal(large.some(call => /issue-\d+\.json/.test(call)), false, 'no task document is read');
+    assert.equal(large.some(call => /issue-\d+\.json/.test(call)), false, 'no task document is read on its own');
     assert.ok(large.length <= 40, `${large.length} requests`);
   }
 });

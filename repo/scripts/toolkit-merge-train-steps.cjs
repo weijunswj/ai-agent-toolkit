@@ -6,6 +6,10 @@
 const { LandingCommands } = require('./toolkit-landing-commands.cjs'); // its steps' commands, by installed path
 const commands = new LandingCommands();
 
+// Build's reason for a member that conflicts, which every reader matches by its start (landing-route.cjs
+// failedBoardings): why its generated files could not be rebuilt (`why`) comes first, as a long cell is cut.
+const CONFLICT = (why = '') => `conflicts with the train${why}; land it on its own, or rejoin once find --pr says its resolution carries or is reviewed`;
+
 // Why build or join leaves a listed pull request off: its head is already on main, already on the
 // train this one stacks on, or inside a member that boarded before it (then it is carried, not left).
 const ON_MAIN = 'already on main';
@@ -17,7 +21,7 @@ const UNLISTED_BELOW = 'inside the train this one stacks on, which does not list
 // What a joiner join dropped for conflicting with a train does next (the owner's rule): no train at
 // once, since every later train carries that train's content.
 const JOIN_CONFLICT = 'conflicts with the train';
-const CONFLICT_PATH = pr => `once this train lands, its builder merges main into #${pr}'s branch and resolves the conflict there, a delta review checks the resolution at the new head, then it boards the next train (${commands.train('find', `--pr ${pr}`)})`;
+const CONFLICT_PATH = pr => `once this train lands, its builder merges main into #${pr}'s branch and resolves the conflict there, then it boards the next train once find says the resolution carries or is reviewed (${commands.train('find', `--pr ${pr}`)})`;
 
 // A pushed train branch only moves forward: a rebuild starts again from main, so it is no fast-forward,
 // and Toolkit's guard refuses every force push in a governed repository. A rebuild of an open train
@@ -42,11 +46,11 @@ function rebuildLine(manifest, rebuild) {
 // one's base line comes from stackSteps), then the old train pull request closed. A train stacked on the
 // old branch is closed too, and its members board again from find. The old branches stay: deleting a
 // branch is the owner's.
-function replaceSteps(replaced, branch, { stacked, above = [] }) {
+function replaceSteps(replaced, branch, { stacked, above = [], defaultBranch }) {
   const close = `close train #${replaced.pr}, which this train replaces: gh pr close ${replaced.pr} --comment "Rebuilt as the train on ${branch}"`;
   return [
     stacked ? `push ${branch} (git push origin ${branch}), open its pull request as below, then ${close}`
-      : `push ${branch} (git push origin ${branch}) and open its train pull request (gh pr create --head ${branch} --base main, with the body from body), then ${close}`,
+      : `push ${branch} (git push origin ${branch}) and open its train pull request (gh pr create --head ${branch} --base ${defaultBranch}, with the body from body), then ${close}`,
     ...above.map(entry => `train #${entry.pr} is stacked on #${replaced.pr}'s old branch: close it too (gh pr close ${entry.pr} --comment "Its base train was rebuilt on ${branch}"), then run find for its members, which boards them behind this train`),
   ];
 }
@@ -60,22 +64,28 @@ function rebuildStep(pr, manifest, rebuild) {
   return `run find for it alone (${commands.train('find', `--pr ${pr} --out <file>`)}), add the member entry it writes for #${pr} to the members in ${manifest}, then rebuild the train with it on a new branch (${rebuildLine(manifest, rebuild)}), where it boards as carried, and follow build's steps to open that train's pull request and close #${rebuild.replaces}`;
 }
 
-// What to do with a train stacked on an open train: its pull request base, then the retarget.
-function stackSteps(train, branch, options) {
+// What to do with a train stacked on an open train: its pull request base, then the retarget to the
+// repository's default branch, as the open list named it.
+function stackSteps(train, branch, defaultBranch, options) {
   const manifest = options.out || options.manifest;
   return [
-    `open this train's pull request against train #${train.pr}'s branch, not main: gh pr create --head ${branch} --base ${train.branch} (with the body from body)`,
-    `once train #${train.pr} lands: gh pr edit ${branch} --base main, then ${commands.train('catchup', `--manifest ${manifest} --branch ${branch}`)}`,
+    `open this train's pull request against train #${train.pr}'s branch, not ${defaultBranch}: gh pr create --head ${branch} --base ${train.branch} (with the body from body)`,
+    `once train #${train.pr} lands: gh pr edit ${branch} --base ${defaultBranch}, then ${commands.train('catchup', `--manifest ${manifest} --branch ${branch}`)}`,
   ];
 }
 
 // Why join refuses a stacked train it cannot judge from the train under it (its manifest's onto,
 // { pr, branch, head }): no onto, it names the train being joined (`joined`, { pr, branch }), that head
-// is not here, or it is no longer under this train (`under` is that open train of ours, { head, branch },
+// is not here, the train being joined is not based on it on GitHub (`base` is what it is based on: one stacked
+// above it holds its commits, a hand-made one too), or it is no longer under this train (`under` is that open train of ours, { head, branch },
 // or null when it is no open train of ours).
 const stackSelf = (onto, joined) => `this train's manifest says it stacks on train #${onto.pr} (${onto.branch}), which is the train being joined (#${joined.pr}, ${joined.branch}), so its own commits would pass as the train below: nothing joined. The onto build writes names the train under this one: use the manifest build wrote, or close this train and run find for its members`;
-const STACK_NO_ONTO = 'this train is stacked, but its manifest does not name the train it stacks on ("onto"), so join cannot tell that train\'s commits from its own: once the train under it lands, catch this one up (catchup), then run find and join again';
-const stackAbsent = onto => `train #${onto.pr}'s head ${onto.head.slice(0, 12)}, which this train stacks on, is not here: git fetch origin ${onto.branch}, then join again`;
+const stackNotBelow = (onto, joined, base) => `this train's manifest says it stacks on train #${onto.pr} (${onto.branch}), but the train being joined (#${joined.pr}, ${joined.branch}) is based on ${typeof base === 'string' && base ? base : 'a branch that could not be read'}, so #${onto.pr} is not the train below it and its commits cannot vouch for this one's: nothing joined. Use the manifest build wrote, or close this train and run find for its members`;
+const STACK_NO_ONTO = 'this train is stacked, but its manifest does not name the train it stacks on ("onto"), so join and verify cannot tell that train\'s commits from its own: once the train under it lands, catch this one up (catchup), then run find and join again';
+const stackAbsent = (onto, command = 'join') => `train #${onto.pr}'s head ${onto.head.slice(0, 12)}, which this train stacks on, is not here: git fetch origin ${onto.branch}, then ${command} again`;
+// Why verify and land refuse a stacked train (its manifest's onto, or null): it has no bump until catchup
+// brings main in, which only works once the train below lands, so it cannot land yet (task 1030 row 145).
+const stackedLine = (onto, land = false) => `the train is stacked ${onto ? `on train #${onto.pr}` : '(built with --onto)'} and has no bump yet, so it cannot land: catch it up on main first (once ${onto ? `train #${onto.pr}` : 'the train below'} lands, run catchup on this train's branch), then verify${land ? ' and land' : ''}`;
 function stackGone(onto, under) {
   const at = `this train stacks on train #${onto.pr} at ${onto.head.slice(0, 12)}, which is not on main`;
   return under ? `${at} and not inside #${onto.pr}'s open head ${String(under.head).slice(0, 12)}: git fetch origin ${under.branch} and join again; if it still refuses, #${onto.pr} was rebuilt under this train, so close this train and run find for its members, which boards them behind the open train`
@@ -102,4 +112,17 @@ function ejectedNext(ejected = [], under = null) {
         : 'land it on its own, or rejoin the next train once its review passes the head it boards at'} (${row.reason})`);
 }
 
-module.exports = Object.freeze({ CONFLICT_PATH, INSIDE, JOIN_CONFLICT, NO_AGENT_UAT, ON_MAIN, ON_STACKED, STACK_NO_ONTO, UNLISTED_BELOW, ejectedNext, nextBranch, rebuildLine, rebuildOf, rebuildStep, replaceSteps, stackAbsent, stackGone, stackSelf, stackSteps, offBase });
+// What land names when RISKY members have no owner OK: the owner approves this train at this head, the
+// manifest records it, and land runs again. `card` is Toolkit's merge card for that head (null when the
+// manifest names no repository), which counts whether or not a refusal came first. So the approval comes
+// before the merge is ever run, and no train lands unasked where an older merge guard is installed.
+function ownerOkStep({ card, pr, head, manifest, members, blocked }) {
+  const names = members.map(number => `#${number}`).join(', ');
+  const typed = `ask them to type "merge ${pr} at ${head}" as a message of its own`;
+  const ask = card ? `show them Toolkit's merge card once, with exactly this input (where this chat has no such card, ${typed}): ${JSON.stringify(card)}` : typed;
+  let again;
+  try { again = commands.land(`--manifest "${String(manifest).replace(/\\/g, '/')}" --pr ${pr} --head ${head}`); } catch { again = commands.land(`--manifest <that manifest> --pr ${pr} --head ${head}`); }
+  return `${blocked ? 'clear the other problems first, since an OK is for one head only; then ' : ''}give the owner this train's external effects, naming RISKY ${names}, and ${ask}. Once they approve, set "owner_ok" on ${names} in ${manifest} to a link to that answer, then run ${again}`;
+}
+
+module.exports = Object.freeze({ CONFLICT, CONFLICT_PATH, INSIDE, JOIN_CONFLICT, NO_AGENT_UAT, ON_MAIN, ON_STACKED, STACK_NO_ONTO, UNLISTED_BELOW, ejectedNext, nextBranch, rebuildLine, rebuildOf, rebuildStep, replaceSteps, stackAbsent, stackedLine, stackGone, stackNotBelow, stackSelf, stackSteps, offBase, ownerOkStep });

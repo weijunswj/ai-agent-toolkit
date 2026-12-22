@@ -268,6 +268,54 @@
       "reason": "Windows-only behaviour; the test runs on the Windows leg"
     },
     {
+      "file": "repo/tests/docs-commands-use-bash.test.cjs",
+      "test": "the port check in the docs lists only the server that owns the port",
+      "systems": [
+        "linux"
+      ],
+      "reason": "Windows-only behaviour (the command reads Windows' own netstat); the test runs on the Windows leg"
+    },
+    {
+      "file": "repo/tests/hook-refusal-through-powershell.test.cjs",
+      "test": "toolkit-claude-attribution-hook refuses when started through Windows PowerShell",
+      "systems": [
+        "linux"
+      ],
+      "reason": "Windows-only behaviour (Windows PowerShell exists only on Windows); the test runs on the Windows leg"
+    },
+    {
+      "file": "repo/tests/hook-refusal-through-powershell.test.cjs",
+      "test": "toolkit-claude-env-edit-hook refuses when started through Windows PowerShell",
+      "systems": [
+        "linux"
+      ],
+      "reason": "Windows-only behaviour (Windows PowerShell exists only on Windows); the test runs on the Windows leg"
+    },
+    {
+      "file": "repo/tests/hook-refusal-through-powershell.test.cjs",
+      "test": "toolkit-governance-hook refuses when started through Windows PowerShell",
+      "systems": [
+        "linux"
+      ],
+      "reason": "Windows-only behaviour (Windows PowerShell exists only on Windows); the test runs on the Windows leg"
+    },
+    {
+      "file": "repo/tests/hook-refusal-through-powershell.test.cjs",
+      "test": "toolkit-claude-agent-hook refuses when started through Windows PowerShell",
+      "systems": [
+        "linux"
+      ],
+      "reason": "Windows-only behaviour (Windows PowerShell exists only on Windows); the test runs on the Windows leg"
+    },
+    {
+      "file": "repo/tests/hook-refusal-through-powershell.test.cjs",
+      "test": "toolkit-claude-gate-launch-hook refuses when started through Windows PowerShell",
+      "systems": [
+        "linux"
+      ],
+      "reason": "Windows-only behaviour (Windows PowerShell exists only on Windows); the test runs on the Windows leg"
+    },
+    {
       "file": "repo/tests/host-config-writes.test.cjs",
       "test": "config/read: a Codex the system refuses to start stays unverified and does not fall through to a later candidate",
       "systems": [
@@ -1141,6 +1189,14 @@
     },
     {
       "file": "repo/tests/toolkit-codex-helper-hook.test.cjs",
+      "test": "the broken Windows launcher decides a long command within the hook limit",
+      "systems": [
+        "linux"
+      ],
+      "reason": "Windows-only behaviour; the test runs on the Windows leg"
+    },
+    {
+      "file": "repo/tests/toolkit-codex-helper-hook.test.cjs",
       "test": "broken Windows launcher refuses a commit or push whose git word is spelled with quotes, escapes or capitals",
       "systems": [
         "linux"
@@ -1374,6 +1430,22 @@
     {
       "file": "repo/tests/toolkit-setup-orchestrator-4.test.cjs",
       "test": "Windows drive-letter path with spaces remains line-by-line detail input",
+      "systems": [
+        "linux"
+      ],
+      "reason": "Windows-only behaviour; the test runs on the Windows leg"
+    },
+    {
+      "file": "repo/tests/toolkit-update-lock-held.test.cjs",
+      "test": "a lock file another process is still removing is waited for, and the lock is taken",
+      "systems": [
+        "linux"
+      ],
+      "reason": "Windows-only behaviour; the test runs on the Windows leg"
+    },
+    {
+      "file": "repo/tests/toolkit-update-lock-held.test.cjs",
+      "test": "one held past the waits is refused in plain words: a hook run skips, a manual run fails, and nothing is left behind",
       "systems": [
         "linux"
       ],

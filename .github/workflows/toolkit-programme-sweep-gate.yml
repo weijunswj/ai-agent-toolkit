@@ -1,4 +1,4 @@
-# AI-AGENT-TOOLKIT:cloud-workflows:RENDERED programme-sweep-gate toolkit=b2fbfa763a9e0dd191281cc23d603d9f8d562a31 sha256=1a142b306012 layout=1
+# AI-AGENT-TOOLKIT:cloud-workflows:RENDERED programme-sweep-gate toolkit=bac7e3c04852f32b5a45d7599197595da11bebf2 sha256=9907087ca6af layout=2
 # A copy of the Toolkit's own workflow, rendered at the Toolkit commit above. It runs Toolkit main, or the commit this repository's TOOLKIT_REF variable pins. Do not edit it here: refresh the repository rules to update it.
 # Toolkit Programme Sweep Gate: starts the cloud sweep only when there is work.
 #
@@ -15,9 +15,13 @@
 # another sweep's lease, main moved, off the default branch) is not a sweep here; one paused at
 # GitHub's hourly App limit still is, so its reset wait holds. A start from activity waits until an hour
 # after the newest sweep run, one that made no pass included, except a run skipped only because the
-# governance App was not set up when the App is set up now; the hourly start then picks the change up. A closed issue starts the
-# sweep at once instead, unless the last pass paused at GitHub's hourly App limit before it reset. Activity during a running sweep
-# queues one more behind it. Nothing starts while a sweep is already queued.
+# governance App was not set up when the App is set up now. GitHub runs the hourly start many hours late,
+# so a change put off by that wait asks for one catch-up start: this workflow, started with the time in
+# `catch_up_at`, waits on its runner until then (about an hour at most), decides as the hourly start does
+# and asks for no other. It waits outside the gate's own one-at-a-time group, so it holds up no other start
+# and no pull request's check. A closed issue starts the sweep at once instead, unless the last pass
+# paused at GitHub's hourly App limit before it reset. Activity during a running sweep queues one more
+# behind it. Nothing starts while a sweep is already queued.
 #
 # Activity from bots, the sweep's own App included, is ignored before a runner starts, so the
 # sweep's own page edits never start it again. The gate checks out only the Toolkit's gate script
@@ -34,11 +38,18 @@
 # fork is skipped before a runner starts, since its token could not start the sweep. A GitHub blip (a
 # 5xx, a 429 or a dropped connection) ends the run green with a notice; the next start retries.
 name: Toolkit Programme Sweep Gate
+# The gate finds a waiting catch-up start by this title; empty leaves every other run GitHub's own title.
+run-name: ${{ inputs.catch_up_at && format('Programme Sweep catch-up at {0}', inputs.catch_up_at) || '' }}
 
 on:
   schedule:
     - cron: '41 * * * *'
   workflow_dispatch:
+    inputs:
+      catch_up_at:
+        description: Set by the gate itself for a catch-up start. Leave empty to start the gate by hand.
+        required: false
+        default: ''
   issues:
     types: [opened, edited, closed, reopened]
   issue_comment:
@@ -54,7 +65,7 @@ permissions:
   contents: read
 
 concurrency:
-  group: toolkit-programme-sweep-gate-${{ github.repository }}
+  group: toolkit-programme-sweep-gate-${{ github.repository }}${{ inputs.catch_up_at && '-catch-up' || '' }}
   cancel-in-progress: false
 
 jobs:
@@ -62,7 +73,7 @@ jobs:
     name: Start the sweep if there is work
     if: ${{ (github.ref == 'refs/heads/main' || (github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository)) && (github.event_name == 'schedule' || github.event_name == 'workflow_dispatch' || github.event.sender.type != 'Bot') }}
     runs-on: ubuntu-latest
-    timeout-minutes: 3
+    timeout-minutes: ${{ inputs.catch_up_at && 65 || 3 }}
     permissions:
       actions: write
       checks: read
@@ -87,4 +98,5 @@ jobs:
           CI_WORKFLOW: validate.yml
           # Whether the governance App is set up now, so a sweep that skipped only for want of it is passed over.
           APP_SET: ${{ vars.TOOLKIT_GOVERNANCE_APP_CLIENT_ID != '' }}
+          CATCH_UP_AT: ${{ inputs.catch_up_at }}
         run: node .toolkit/repo/scripts/toolkit-programme-sweep-gate.cjs

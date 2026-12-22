@@ -19,24 +19,25 @@
 
 // Archive contents are quotations, even when they contain old records or index markers.
 function isArchiveComment(body) { return /^<!-- programme-page-archive key=graph-(?:retired|completed|queued|now|optional|later)-[1-9][0-9]* -->\r?\n# Programme graph: (?:RETIRED|COMPLETED|QUEUED|NOW|OPTIONAL|LATER)\r?\n/.test(String(body || ''))
-    || /^<!-- programme-page-archive key=note-[0-9a-f]{12}-[1-9][0-9]* -->\r?\n# Archived notes: part [1-9][0-9]* of [1-9][0-9]*\r?\n/.test(String(body || '')); }
+    || /^<!-- programme-page-archive key=note-[0-9a-f]{12}-[1-9][0-9]* -->\r?\n# Archived notes: part [1-9][0-9]* of [1-9][0-9]*\r?\n/.test(String(body || ''))
+    || /^<!-- programme-page-archive key=rows-[0-9a-f]{12} -->\r?\n# Finished rows: [0-9]/.test(String(body || '')); }
 
 const OTHER_COMMENTS = 'Other comments';
 const TAG = /^[A-Za-z0-9][A-Za-z0-9 ._,'&/()-]{0,79}$/;
 
-function lines(body) {
-  const all = String(body || '').replace(/\r\n?/g, '\n').split('\n');
-  let first = 0;
-  while (first < all.length && !all[first].trim()) first += 1;
-  return all.slice(first);
+// The first line (spaces collapsed) and the text under the `---` that follows it, or null when no such line
+// follows. The first line may be no valid tag: a topic with a colon or `#` still stands above its comment.
+const TOPIC = /^\s*(\S[^\r\n]*)(?:\r\n?|\n)[^\S\r\n]*---[^\S\r\n]*(?:\r\n?|\n|$)/;
+function underTopic(body) {
+  const text = String(body || '');
+  const match = TOPIC.exec(text);
+  return match && { topic: match[1].trim().replace(/\s+/g, ' '), text: text.slice(match[0].length).replace(/\r\n?/g, '\n') };
 }
 
 // The tag as written (spaces collapsed), or null when the comment has none.
 function commentTagLabel(body) {
-  const [head, rule] = lines(body);
-  if (rule === undefined || rule.trim() !== '---') return null;
-  const tag = head.trim().replace(/\s+/g, ' ');
-  return TAG.test(tag) ? tag : null;
+  const topic = underTopic(body)?.topic;
+  return topic !== undefined && TAG.test(topic) ? topic : null;
 }
 
 // The comment's tag in upper case, or null when it has none.
@@ -49,7 +50,7 @@ function commentTag(body) {
 function splitTag(body) {
   const tag = commentTag(body);
   if (!tag) return { tag: null, text: String(body || '') };
-  return { tag, text: lines(body).slice(2).join('\n') };
+  return { tag, text: underTopic(body).text };
 }
 
 // Entries ({ id, created_at, ... }) in trace order: oldest first, ties broken by comment ID.
@@ -74,4 +75,4 @@ function groupByTag(entries) {
   return { tags, other };
 }
 
-module.exports = Object.freeze({ OTHER_COMMENTS, isArchiveComment, commentTag, commentTagLabel, splitTag, byTime, groupByTag });
+module.exports = Object.freeze({ OTHER_COMMENTS, isArchiveComment, commentTag, commentTagLabel, underTopic, splitTag, byTime, groupByTag });

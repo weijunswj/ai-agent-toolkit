@@ -74,7 +74,7 @@ const snapshot = (f, out, branch = 'toolkit-train/two') => ({ branch, head: f.gi
 
 // Kind: S = stacked train (runs today), P = trains side by side (later). Expect: R = refused, OK = lands.
 const MATRIX = [
-  { row: 1, kind: 'P, S', expect: 'OK', sequence: 'build, verify, land', elsewhere: ['toolkit-merge-train.test.cjs', 'a clean train boards each member at its reviewed head, bumps once at the highest level and verifies'] },
+  { row: 1, kind: 'P, S', expect: 'OK', sequence: 'build, verify, land', elsewhere: ['toolkit-merge-train.test.cjs', 'a clean train boards each member at its reviewed head, bumps once at the level of its changelog notes and verifies'] },
   { row: 2, kind: 'S', expect: 'OK', sequence: 'A lands, B catches up and lands', elsewhere: ['toolkit-merge-train.test.cjs', 'once the running train lands, catchup merges main into the stacked train, adds the bump and it lands'] },
   { row: 3, kind: 'P', expect: 'OK', sequence: 'T2 lands, T1 catches up over its replaced bump, lands', later: 'side-by-side trains' },
   { row: 4, kind: 'S', expect: 'OK', sequence: 'eject X (nothing of X on main), catch up, land', elsewhere: ['toolkit-merge-train-eject.test.cjs', 'a stacked train ejects with one revert, and land waits until the ejected pull request moves on'] },
@@ -99,10 +99,11 @@ const MATRIX = [
       f.git('revert', '--no-edit', '-m', '1', board);
       const boardRevert = f.git('rev-parse', 'HEAD');
       assert.equal(spawnSync(process.execPath, ['scripts/bump.cjs', 'patch', f.git('rev-parse', 'main')], { cwd: f.repo }).status, 0);
-      f.git('commit', '--quiet', '-am', 'Merge train: bump patch for #3');
+      f.git('add', '--all');
+      f.git('commit', '--quiet', '-m', 'Merge train: bump patch for #3');
       const manifest = JSON.parse(before.manifest);
       const byHand = f.manifestFile({ ...manifest, members: manifest.members.filter(member => member.pr !== 2),
-        ejected: [{ pr: 2, head: x2, bump: 'patch', reason: 'by hand', merge: board, reverts: [{ commit: bumpRevert, of: caught.bump }, { commit: boardRevert, of: board }] }] }, 'by-hand.json');
+        ejected: [{ pr: 2, head: x2, reason: 'by hand', merge: board, reverts: [{ commit: bumpRevert, of: caught.bump }, { commit: boardRevert, of: board }] }] }, 'by-hand.json');
       const checked = verify(f, byHand);
       assert.equal(checked.ok, false);
       assert.deepEqual(checked.problems.filter(problem => !UNEQUAL.test(problem)), [], 'only landing equivalence catches it');
@@ -231,7 +232,7 @@ const MATRIX = [
       assert.notEqual(spawnSync('git', ['merge', '--no-ff', '--no-edit', x], { cwd: f.repo }).status, 0);
       f.write('a.txt', 'one\nTWO from 2\nthree\n');
       f.git('commit', '--quiet', '-am', 'hand-resolved');
-      const manifest = f.manifestFile({ bump_command: 'none', members: [f.member(2, x, { bump: 'none' })] }, 'by-hand.json');
+      const manifest = f.manifestFile({ bump_command: 'none', members: [f.member(2, x)] }, 'by-hand.json');
       const checked = run(f, 'verify', '--manifest', manifest, '--head', 'by-hand', '--main', 'main');
       assert.ok(checked.problems.some(problem => /a fresh build of the members on main fails \(#2 does not merge cleanly onto main\): rebuild the train on main/.test(problem)), checked.problems.join('\n'));
     },

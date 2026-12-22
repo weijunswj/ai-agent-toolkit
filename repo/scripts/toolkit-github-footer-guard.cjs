@@ -155,12 +155,12 @@ function describe(object, toolKind, input) {
 
 const CLEAN_KINDS = new Set(['issue_comment', 'pull_request', 'issue']);
 const EDIT_TOOLS = new Set(['update_issue_comment', 'update_pull_request', 'update_issue']);
-// Shell writes that post a body: gh issue or pr create, comment, edit or review, and a gh api call
+// Shell writes that post a body: gh issue or pr create (or its alias new), comment, edit or review, and a gh api call
 // that is not a DELETE (or a GET). Each gh api piece runs to the next shell separator, and its method
 // is read from that piece alone, as the programme refresh trigger does, so a long command stays linear.
 const GH_API = /\bgh(?:\.exe)?\s+api\b[^\r\n;&|]*/gi;
 const GH_METHOD = /\s(?:-X|--method)[\s=]*['"]?([A-Z]+)\b/i;
-const GH_POST = /\bgh(?:\.exe)?\s+(?:issue|pr)\s+(?:create|comment|edit|review)\b/i;
+const GH_POST = /\bgh(?:\.exe)?\s+(?:issue|pr)\s+(?:create|new|comment|edit|review)\b/i;
 // gh issue or pr close pieces, each read on its own for a comment flag, so the check stays linear.
 const GH_CLOSE = /\bgh(?:\.exe)?\s+(?:issue|pr)\s+close\b[^\r\n;&|]*/gi;
 const closesWithComment = (command) => [...command.matchAll(GH_CLOSE)].some(([piece]) => /\s(?:--comment|-c)\b/.test(piece));

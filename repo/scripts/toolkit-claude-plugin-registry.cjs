@@ -32,6 +32,11 @@ function readJsonIfExists(filePath) {
   return JSON.parse(text.replace(/^﻿/, ''));
 }
 
+// The Bash a person named in Claude Code's own setting, for one it cannot find by itself, or ''.
+function namedBash(environment = process.env) {
+  return String(environment.CLAUDE_CODE_GIT_BASH_PATH || '');
+}
+
 class ClaudePluginRegistry {
   #environment; #homeDir; #state;
 
@@ -97,6 +102,7 @@ class ClaudePluginRegistry {
 
 module.exports = Object.freeze({
   ClaudePluginRegistry,
+  namedBash,
   TOOLKIT_PLUGIN_NAME,
   TOOLKIT_MARKETPLACE_NAME,
   TOOLKIT_PLUGIN_ID,

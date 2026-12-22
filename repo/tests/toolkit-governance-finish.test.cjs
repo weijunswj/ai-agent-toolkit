@@ -48,7 +48,7 @@ function cli(ctx, rulesets, created, overrides = {}) {
     stdout: { write: text => { out.push(String(text)); return true; } }, stderr: { write: text => { out.push(String(text)); return true; } }, interactive: true, cwd: ctx.repo,
     ask: async question => { throw Error(`the finish asked: ${question}`); },
     registryOptions: ctx.registryOptions,
-    rulesetReader: () => ({ ok: true, rulesets }),
+    rulesetReader: () => ({ ok: true, dependabotRules: [], rulesets }),
     rulesetCreator: () => { created.push('no-force-push'); rulesets.push(ruleset.noForcePushRulesetBody()); return { ok: true, id: 1 }; },
     stateRulesetCreator: () => ({ ok: false, reason: 'not expected' }),
     protectionReader: () => ({ ok: false, reason: 'gh-unavailable' }),
@@ -90,6 +90,26 @@ test('after the merge, finish adds the settings without asking, and stays pendin
   assert.equal(started.length, 1);
   assert.equal(finishing.sessionLines(governance.governanceState(ctx.repo, ctx.registryOptions), ctx.registryOptions, { startFinish: root => started.push(root) }).length, 1, 'the reason again, with no second start');
   assert.equal(started.length, 1);
+});
+
+// A turn-on's finish repairs Toolkit's own older ruleset, which the bank's yes covers, but never touches
+// the repository's own ruleset (INT-TK421-1398): that one is said, with refresh governance as the step.
+test('finish repairs Toolkit\'s own ruleset that stops Dependabot, and holds the repository\'s own for refresh governance', async t => {
+  const { oldShape, rulesetGitHub } = require('./support/ruleset-github.cjs');
+  const ctx = governedRepo(t), state = governance.governanceState(ctx.repo, ctx.registryOptions);
+  finishing.markPending(ctx.registryOptions, state.repository_id, { proposal: 1 });
+  const finish = async github => {
+    const run = cli(ctx, [], [], { rulesetReader: github.reader, rulesetCreator: github.creator, dependabotExclusionWriter: github.exclusionWriter });
+    await run.run();
+    return finishing.entryFor(ctx.registryOptions, state.repository_id).line;
+  };
+  const toolkits = rulesetGitHub([oldShape()]);
+  assert.match(await finish(toolkits), /On and read back: the no-force-push ruleset\./);
+  assert.deepEqual(toolkits.writes.map(([method, endpoint]) => `${method} ${endpoint.split('/').pop()}`), ['PUT 5']);
+  const both = rulesetGitHub([oldShape(), oldShape({ id: 6, name: 'protect all branches' })]);
+  const line = await finish(both);
+  assert.match(line, /the repository's own "protect all branches" also stops Dependabot updating its pull requests\. Say refresh governance/);
+  assert.deepEqual(both.writes.map(([method, endpoint]) => `${method} ${endpoint.split('/').pop()}`), ['PUT 5'], 'the repository\'s own is never written here');
 });
 
 test('a finished setup is shown once by the next session, then nothing more is said or started', t => {
@@ -284,6 +304,15 @@ test('dependency auto-merge waiting on a workflow fix for the controller waits w
   // The wait is the controller's, so it is never "Waiting for you" (PR 1584 G2 L5).
   assert.match(line, /Held for your controller's fix, some dependency and security settings: dependency auto-merge waits until your controller's workflow fix above has landed\./);
   assert.doesNotMatch(line, /change by hand|default-branch protection: |Waiting for you/, 'the workflow is not the owner\'s by hand');
+  // The files Toolkit wrote here wait for the controller's pull request, also when a later run finds them
+  // already written: never "change by hand" because the default branch does not hold them yet.
+  const WROTE = /Your controller commits \.github\/dependabot\.yml, \.github\/workflows\/dependency-auto-merge\.yml through a pull request: Toolkit wrote them in this working tree\./;
+  assert.match(line, WROTE);
+  finishing.markPending(ctx.registryOptions, state.repository_id, { proposal: 1 });
+  assert.equal(await cli(ctx, [], [], { protectionReader: protectedRead, securityReader: () => ({ ...publicSecurity(ctx)(), allow_auto_merge: true }) }).run(), 0);
+  const later = finishing.entryFor(ctx.registryOptions, state.repository_id).line;
+  assert.match(later, WROTE);
+  assert.doesNotMatch(later, /change by hand|Waiting for you/);
 });
 
 test('a security read or write GitHub did not confirm is retried, never held as a by-hand step', async t => {
@@ -343,7 +372,7 @@ test('a write GitHub refuses for this account (forbidden) is held with the admin
   const entry = finishing.entryFor(ctx.registryOptions, state.repository_id);
   assert.equal(entry.status, 'done');
   // GitHub settings steps for the admin role, then the agent asks again: never a command for the owner.
-  assert.match(entry.line, /Waiting for you, the no-force-push ruleset: GitHub refused the write for the account this computer's GitHub sign-in uses \(forbidden\): that account needs admin rights on [^ ]+\. On GitHub, an admin of the repository gives it the Admin role under Settings, then Collaborators and teams \(Collaborators on a personal account\); then say refresh governance and answer yes again\./);
+  assert.match(entry.line, /Waiting for you, the no-force-push ruleset: GitHub refused the write for the account this computer's GitHub sign-in uses \(forbidden\): that account needs admin rights on [^ ]+\. On GitHub, an admin of the repository gives it the Admin role under Settings, then Collaborators and teams \(Collaborators on a personal account\); then say refresh governance, and a yes already given to this same fix is used again \(it is asked only if the fix changed\)\./);
   assert.match(entry.line, /Waiting for you, default-branch protection: GitHub refused the write for the account this computer's GitHub sign-in uses \(forbidden\)/);
   assert.doesNotMatch(entry.line, /migrate|own terminal/);
 });

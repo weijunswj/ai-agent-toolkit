@@ -25,12 +25,12 @@ const test = require('node:test');
 const train = require('../scripts/toolkit-merge-train.cjs');
 const steps = require('../scripts/toolkit-merge-train-steps.cjs');
 const checkFacts = require('./support/check-facts.cjs');
-const { fixture, built, MEMBER_BODY } = require('./support/merge-train-fixture.cjs');
+const { fixture, built, MEMBER_BODY, routeFacts } = require('./support/merge-train-fixture.cjs');
 const { buildTrain, commitOn, onMain, openPulls, read, run } = require('./support/merge-train-carried.cjs');
 const TRAIN = new (require('../scripts/toolkit-landing-commands.cjs').LandingCommands)().script('toolkit-merge-train.cjs');
 
-const G1_STAMP = 'Route: host-verified opus-5.5/high pin=owner-claude/BUILDER';
-const G2_STAMP = 'Route: host-verified opus-5.5/xhigh pin=owner-claude/opus';
+const G1_STAMP = 'Route: host-verified opus-5.6/high pin=owner-claude/BUILDER';
+const G2_STAMP = 'Route: host-verified opus-5.6/xhigh pin=owner-claude/opus';
 const RUNNING = [{ id: 9, name: 'validate', status: 'in_progress', conclusion: null }];
 
 // find's --live facts: `ready` pull requests ([number, head]) with a G2 PASS and green checks, and open
@@ -63,7 +63,7 @@ function printedBuild(text) {
 const rebuildOn = (manifest, branch, pr) => `node "${TRAIN}" build --manifest ${manifest} --branch ${branch} --replaces ${pr} --out ${manifest}`;
 const boardStep = (n, manifest, branch, pr) => `run find for it alone (node "${TRAIN}" find --pr ${n} --out <file>), add the member entry it writes for #${n} to the members in ${manifest}, then rebuild the train with it on a new branch (${rebuildOn(manifest, branch, pr)}), where it boards as carried, and follow build's steps to open that train's pull request and close #${pr}`;
 // An open train pull request in find's --live format.
-const trainPullOf = (number, branch, head, manifest, base = 'main') => ({ number, draft: false, base: { ref: base }, head: { sha: head, ref: branch, repo: { full_name: 'example/repo' } }, body: train.body(train.checkManifest(manifest)) });
+const trainPullOf = (number, branch, head, manifest, base = 'main') => ({ number, draft: false, user: { login: 'example-builder', type: 'User' }, base: { ref: base }, head: { sha: head, ref: branch, repo: { full_name: 'example/repo' } }, body: train.body(train.checkManifest(manifest)) });
 
 test('M2: join\'s refusal for a joiner inside an earlier member prints the step that boards it, and following it carries it', t => {
   const f = fixture(t);
@@ -239,19 +239,20 @@ test('row 3: a ready land starts the landed check once, in its merge step', t =>
   const one = f.branch('pr-1', { 'b.txt': 'b\n' });
   const { result, out } = built(f, [f.member(1, one)]);
   const live = path.join(f.root, 'live.json');
-  fs.writeFileSync(live, JSON.stringify({ default_branch: 'main', ...checkFacts.live(result.head, checkFacts.GREEN), 50: { state: 'OPEN', base: 'main', head: result.head, body: MEMBER_BODY }, 1: { state: 'OPEN', head: one, body: MEMBER_BODY } }));
+  fs.writeFileSync(live, JSON.stringify({ default_branch: 'main', ...routeFacts(result.head, [[1, one]]), ...checkFacts.live(result.head, checkFacts.GREEN), 50: { state: 'OPEN', base: 'main', head: result.head, body: MEMBER_BODY }, 1: { state: 'OPEN', head: one, body: MEMBER_BODY } }));
   const landing = train.run(['land', '--manifest', out, '--pr', '50', '--head', result.head, '--main', 'main', '--live', live], f.repo, f.opts);
   assert.equal(landing.ok, true, landing.problems.join('\n'));
   const check = `start ${new (require('../scripts/toolkit-landing-commands.cjs').LandingCommands)().node('toolkit-landed-check.cjs', '--pr 50 --wait 45')} as one background wait (it reads main's push checks at the landed commit) and report a red main this turn, naming the failing jobs it names, before the next train or merge lands on it`;
+  const refused = new (require('../scripts/toolkit-landing-commands.cjs').LandingCommands)().refused(50, result.head);
   // The installed copy by its absolute path, never the checkout's repo/scripts path.
   assert.match(check, /^start node "[^"]+\/repo\/scripts\/toolkit-landed-check\.cjs" --pr 50 --wait 45 /);
   assert.equal(landing.steps.filter(step => step.includes('toolkit-landed-check.cjs')).length, 0, 'a second wait on the same commit');
-  assert.ok(landing.merge_step.endsWith(`Once it has merged, ${check}`), landing.merge_step);
+  assert.ok(landing.merge_step.endsWith(`Once it has merged, ${check}; ${refused}`), landing.merge_step);
   f.governed({ auto_merge: 'after-gates' });
   const auto = train.run(['land', '--manifest', out, '--pr', '50', '--head', result.head, '--main', 'main', '--live', live], f.repo, f.opts);
   assert.equal(auto.merge.route, 'auto', JSON.stringify(auto.merge));
   // The exact merge shape the merge hold lets through and the owner's auto mode rule names: no --repo.
-  assert.equal(auto.merge_step, `run gh pr merge 50 --merge --match-head-commit ${result.head} (alone, in this repository's folder) with no ask, then ${check}, and post one short notice once it reports: what landed, main's push checks result, its effect and how to undo it`);
+  assert.equal(auto.merge_step, `run gh pr merge 50 --merge --match-head-commit ${result.head} (alone, in this repository's folder) with no ask, then ${check}, and post one short notice once it reports: what landed, main's push checks result, its effect and how to undo it; ${refused}`);
 });
 
 // PR 1858 G2 M3: an open train's branch is pushed, and a rebuild starts again from main, so it is no
@@ -265,7 +266,7 @@ test('M3: a rebuild of an open train never moves its pushed branch: it goes on a
   onMain(f, { 'm.txt': 'main moves on\n' });
   // Train #50 is open on toolkit-train/one, and train #60 is stacked on it.
   const live = path.join(f.root, 'open.json');
-  fs.writeFileSync(live, JSON.stringify({ default_branch: 'main', pulls: [trainPullOf(50, 'toolkit-train/one', pushed, read(first.out)),
+  fs.writeFileSync(live, JSON.stringify({ default_branch: 'main', viewer: 'example-builder', pulls: [trainPullOf(50, 'toolkit-train/one', pushed, read(first.out)),
     trainPullOf(60, 'toolkit-train/two', pushed, read(first.out), 'toolkit-train/one')] }));
   const same = run(f, 'build', '--manifest', first.out, '--branch', 'toolkit-train/one', '--main', 'main', '--live', live);
   assert.equal(same.ok, false, 'build rebuilt the open train on its pushed branch');
@@ -308,7 +309,7 @@ test('L7: the rebuild of a train built beside an open train keeps the reason it 
   const made = run(f, 'build', '--manifest', f.manifestFile({ members: [f.member(2, two)] }, 'two-in.json'), '--branch', 'toolkit-train/two', '--main', 'main', '--live', besideLive, '--separate', 'train 50 waits on a red CI', '--out', out);
   assert.equal(made.ok, true, JSON.stringify(made));
   const both = path.join(f.root, 'both.json');
-  fs.writeFileSync(both, JSON.stringify({ default_branch: 'main', pulls: [...read(besideLive).pulls, trainPullOf(60, 'toolkit-train/two', made.head, read(out))] }));
+  fs.writeFileSync(both, JSON.stringify({ default_branch: 'main', viewer: 'example-builder', pulls: [...read(besideLive).pulls, trainPullOf(60, 'toolkit-train/two', made.head, read(out))] }));
   const refused = run(f, 'build', '--manifest', out, '--branch', 'toolkit-train/two', '--main', 'main', '--live', both);
   assert.equal(refused.ok, false);
   const rebuilt = run(f, ...printedBuild(refused.problems[0]), '--main', 'main', '--live', both);

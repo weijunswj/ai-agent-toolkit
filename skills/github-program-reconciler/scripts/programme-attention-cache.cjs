@@ -29,14 +29,18 @@
 //   controller disposed with its reason, as the PR number and the head it was disposed at, so the
 //   turn-end live landing read lists it no more at that head. Optional: an older cache holds none.
 // - the lanes the programme's tasks use (`lanes`: { in_use, picks }), for the free-lane half of the
-//   turn-end check (INT-TK421-1526): how many lanes the gate sessions at work take (programme-state.cjs
-//   lanesInUse) and the next tasks a free lane takes, in pick order (freeLanePick), each as its task
+//   turn-end check (INT-TK421-1526): how many pull request cycles run now, one lane each (programme-state.cjs
+//   lanesInUse), and the next tasks to
+//   start, lowest queue number first (freeLanePick), each as its task
 //   number and its open pull request's number or null, and the open tasks whose next step is a controller
 //   chore (`chores`: the first few by issue, each with its chore kind, and how many in all), and the open tasks their lanes
-//   hold (`held`: issue numbers, lowest first, programme-state.cjs heldTasks; a lane stays on its task until every row is
-//   done, for the turn-end lane-hop check), and the tasks the open-PR cap counts as builds (`builds`: each task number
+//   hold (`held`: issue numbers, lowest first, programme-state.cjs heldTasks: started, with rows
+//   left and no prerequisite, for the kept-through-compaction block), and the tasks the open-PR cap counts as builds (`builds`: each task number
 //   and the pull request number its document tracks or null, programme-state.cjs buildTasks; optional, an older cache
-//   holds none), for the turn-end free build slot check, with when they were read (`lanes_as_of`). Written with the owner steps; a list that could not be read
+//   holds none) and the tasks another open task blocks, whose work that cap leaves out (`blocked`, programme-state.cjs
+//   blockedTasks; optional as `builds` is), for the turn-end free build slot check, and the chats with live work (`working`: each task number, its queue number or null, and
+//   the host session as a hash only, programme-state.cjs workingGates), so the turn-end check asks for no close or archive
+//   of a chat that went on under a newer assignment; unknown reads as null, never none. With when they were read (`lanes_as_of`). Written with the owner steps; a list that could not be read
 //   is `lanes: null` with a reason code. Optional like `owner_steps`.
 // - the gate sessions `programme.cjs gate-session` recorded from this computer, one file per
 //   assignment: the host sessions by hash and whether the close is recorded. Only an accepted result
@@ -61,8 +65,9 @@ const OWNER_STEP_LIMIT = 200;
 const AGENT_UAT_LIMIT = 200;
 // At most this many builder entries are kept (one per task with an open pull request).
 const BUILDER_LIMIT = 200;
-// At most this many next tasks a free lane takes are kept: one per build slot (landing-route.cjs OPEN_PR_CAP),
-// so the turn-end check can name a pick for every free slot.
+// At most this many next tasks are kept, and a longer list is refused whole: one per build slot
+// (landing-route.cjs OPEN_PR_CAP) for the lowest queue numbers (programme-takeover-work.cjs lanePicks,
+// which stops there).
 const LANE_PICKS = require('./landing-route.cjs').OPEN_PR_CAP;
 // The controller's chores the lanes part holds at most (programme-state.cjs laneChores, given this limit), and
 // their kinds (programme-state.cjs CONTROLLER_CHORES; a test holds the two lists equal).
@@ -159,15 +164,19 @@ function agentUatsOf(value) {
   return out;
 }
 
-// The builders of the open pull requests, { issue, pr, builder } with `builder` a session hash
-// (gateSessionHash), one per pull request, when the list and every entry are well formed, else null.
+// The builders programme-state.cjs prBuilders lists, as the cache keeps them: each session as its hash only.
+const hashBuilders = list => list.map(({ issue, pr, session, at }) => ({ issue, pr, builder: gateSessionHash(session), at }));
+
+// The builders of the open pull requests, { issue, pr, builder, at } with `builder` a session hash
+// (gateSessionHash) and `at` when its assignment was issued, one per pull request, when the list and every
+// entry are well formed, else null.
 function buildersOf(value) {
   if (!Array.isArray(value) || value.length > BUILDER_LIMIT) return null;
   const out = [];
   for (const entry of value) {
-    if (!entry || typeof entry !== 'object' || Array.isArray(entry) || !positive(entry.issue) || !positive(entry.pr) || !/^[0-9a-f]{32}$/.test(String(entry.builder))) return null;
+    if (!entry || typeof entry !== 'object' || Array.isArray(entry) || !positive(entry.issue) || !positive(entry.pr) || !/^[0-9a-f]{32}$/.test(String(entry.builder)) || !ISO(entry.at)) return null;
     if (out.some(other => other.pr === entry.pr)) return null;
-    out.push({ issue: entry.issue, pr: entry.pr, builder: entry.builder });
+    out.push({ issue: entry.issue, pr: entry.pr, builder: entry.builder, at: entry.at });
   }
   return out;
 }
@@ -206,8 +215,9 @@ function decidedOf(value) {
 }
 
 // The lanes in use, the next tasks for a free lane, the controller's chores, the held tasks and the builds: { in_use,
-// picks: [{ issue, pr }], chores: { items: [{ issue, kind }], count }, held: [issue] or null, builds: [{ issue, pr }] or null },
-// when well formed, else null. A cache an older Toolkit wrote has no `held` or `builds`; that and null read as null (unknown, never none).
+// picks: [{ issue, pr }], chores: { items: [{ issue, kind }], count }, held: [issue] or null, builds: [{ issue, pr, since, fix }] or null,
+// blocked: [{ issue, pr, on: [issue] }] or null, working: [{ issue, session, queue }] or null }, when well formed, else null. A cache an older Toolkit wrote has no `held`, `builds`, `blocked` or
+// `working`, or no `since` and `fix` in a build, or no `queue` on a working chat; that and null read as null (unknown, never none).
 function lanesOf(value) {
   if (!value || typeof value !== 'object' || Array.isArray(value) || !Number.isSafeInteger(value.in_use) || value.in_use < 0) return null;
   if (!Array.isArray(value.picks) || value.picks.length > LANE_PICKS) return null;
@@ -224,21 +234,46 @@ function lanesOf(value) {
     if (!entry || typeof entry !== 'object' || Array.isArray(entry) || !positive(entry.issue) || !CHORE_KINDS.includes(entry.kind) || items.some(other => other.issue === entry.issue)) return null;
     items.push({ issue: entry.issue, kind: entry.kind });
   }
-  let held = null;
-  if (Object.hasOwn(value, 'held') && value.held !== null) {
-    if (!Array.isArray(value.held) || value.held.length > LANES_HELD_LIMIT || !value.held.every((issue, index) => positive(issue) && (index === 0 || issue > value.held[index - 1]))) return null;
-    held = [...value.held];
-  }
+  // A list of task numbers, lowest first: undefined when malformed, null when not known.
+  const tasks = key => {
+    const list = Object.hasOwn(value, key) ? value[key] : null;
+    if (list === null) return null;
+    return Array.isArray(list) && list.length <= LANES_HELD_LIMIT && list.every((issue, index) => positive(issue) && (index === 0 || issue > list[index - 1])) ? [...list] : undefined;
+  };
+  const held = tasks('held');
+  if (held === undefined) return null;
   let builds = null;
   if (Object.hasOwn(value, 'builds') && value.builds !== null) {
     if (!Array.isArray(value.builds) || value.builds.length > BUILDER_LIMIT) return null;
     builds = [];
     for (const entry of value.builds) {
-      if (!entry || typeof entry !== 'object' || Array.isArray(entry) || !positive(entry.issue) || !(entry.pr === null || positive(entry.pr)) || builds.some(other => other.issue === entry.issue)) return null;
-      builds.push({ issue: entry.issue, pr: entry.pr });
+      if (!entry || typeof entry !== 'object' || Array.isArray(entry) || !positive(entry.issue) || !(entry.pr === null || positive(entry.pr))) return null;
+      const { since = null, fix = null } = entry;
+      if (!(since === null || ISO(since)) || !(fix === null || positive(fix))) return null;
+      builds.push({ issue: entry.issue, pr: entry.pr, since, fix });
     }
   }
-  return { in_use: value.in_use, picks, chores: { items, count: chores.count }, held, builds };
+  let blocked = null;
+  if (Object.hasOwn(value, 'blocked') && value.blocked !== null) {
+    if (!Array.isArray(value.blocked) || value.blocked.length > BUILDER_LIMIT) return null;
+    blocked = [];
+    for (const entry of value.blocked) {
+      if (!entry || typeof entry !== 'object' || Array.isArray(entry) || !positive(entry.issue) || !(entry.pr === null || positive(entry.pr)) || blocked.some(other => other.issue === entry.issue)
+        || !Array.isArray(entry.on) || !entry.on.length || entry.on.length > LANES_HELD_LIMIT || !entry.on.every(positive)) return null;
+      blocked.push({ issue: entry.issue, pr: entry.pr, on: [...entry.on] });
+    }
+  }
+  let working = null;
+  if (Object.hasOwn(value, 'working') && value.working !== null) {
+    if (!Array.isArray(value.working) || value.working.length > BUILDER_LIMIT) return null;
+    working = [];
+    for (const entry of value.working) {
+      if (!entry || typeof entry !== 'object' || Array.isArray(entry) || !positive(entry.issue) || !/^[0-9a-f]{32}$/.test(String(entry.session)) || !(entry.queue === undefined || entry.queue === null || entry.queue === 0 || positive(entry.queue))
+        || working.some(other => other.issue === entry.issue && other.session === entry.session)) return null;
+      working.push({ issue: entry.issue, session: entry.session, queue: entry.queue ?? null });
+    }
+  }
+  return { in_use: value.in_use, picks, chores: { items, count: chores.count }, held, builds, blocked, working };
 }
 
 // The lanes part of a cache file as read: { lanes, lanes_unknown, lanes_as_of }, as ownerStepsPart.
@@ -266,7 +301,10 @@ function buildersPart(value) {
   if (!Object.hasOwn(value, 'builders')) return { builders: null, builders_unknown: 'NOT_RECORDED' };
   if (value.builders === null) return { builders: null, builders_unknown: REASON.test(String(value.builders_unknown)) ? value.builders_unknown : 'MALFORMED' };
   const list = buildersOf(value.builders);
-  return list ? { builders: list, builders_unknown: null } : { builders: null, builders_unknown: 'MALFORMED' };
+  if (list) return { builders: list, builders_unknown: null };
+  // Entries with no time are an older Toolkit's, which the next refresh replaces; nothing is damaged.
+  const older = Array.isArray(value.builders) && value.builders.some(entry => entry && typeof entry === 'object' && entry.at === undefined);
+  return { builders: null, builders_unknown: older ? 'NOT_RECORDED' : 'MALFORMED' };
 }
 
 // The waits part of a cache file as read: { waits, waits_unknown }, as buildersPart.
@@ -386,13 +424,16 @@ function writeCache(repository, { complete, net, ownerSteps, ownerStepsUnknown =
   } catch { return false; }
 }
 
-// Replaces one task's builder entries after an accepted controller write on it, as patchAgentUats does.
+// Replaces one task's builder entries after an accepted controller write on it, as patchAgentUats does. A
+// pull request another task holds too keeps that task's entry while its builder is the newer (prBuilders' rule).
 function patchBuilders(repository, issue, entries, deps = {}) {
   const file = cacheFile(repository, deps);
   const before = readCache(repository, deps);
   const own = buildersOf(entries);
   if (!file || !before || !before.builders || !positive(issue) || !own || own.some(entry => entry.issue !== issue)) return false;
-  const list = buildersOf([...before.builders.filter(entry => entry.issue !== issue && !own.some(other => other.pr === entry.pr)), ...own]);
+  const newer = (a, b) => (Date.parse(a.at) - Date.parse(b.at) || b.issue - a.issue) > 0;
+  const others = before.builders.filter(entry => entry.issue !== issue && !own.some(mine => mine.pr === entry.pr && newer(mine, entry)));
+  const list = buildersOf([...others, ...own.filter(mine => !others.some(entry => entry.pr === mine.pr))]);
   if (!list) return false;
   if (JSON.stringify(list) === JSON.stringify(before.builders)) return true;
   try {
@@ -402,17 +443,25 @@ function patchBuilders(repository, issue, entries, deps = {}) {
   } catch { return false; }
 }
 
-// After an accepted controller write on one task, that task's part of the lanes: its build (`build`: its
-// buildTasks entry, or null when it is not a build), and, once it has a live gate (`started`), it leaves the
-// picks, so the turn-end free build slot check neither names a task started this turn nor counts its slot
-// as free. Nothing is written when the cache holds no readable lanes part or no builds list: the next
-// `attention` or refresh writes a whole one. Never throws.
-function patchLanes(repository, issue, { build = null, started = false } = {}, deps = {}) {
+// After an accepted controller write on one task, that task's part of the lanes: its builds (`builds`: its
+// buildTasks entries, one per slice at build, none when nothing builds), its chats with live work (`working`: session hashes), the tasks
+// that block it (`blocked`: its blockedTasks entry, null when none does, left out to keep what is held; once the task itself is `finished` it blocks no other), and,
+// once it has a live gate (`started`), it leaves the picks, so the turn-end free build slot check neither names
+// a task started this turn nor counts its slot as free. A builds, blocked or working list the cache does not hold stays
+// unknown, and nothing is written when it holds no readable lanes part: the next `attention` or refresh writes
+// a whole one. Never throws.
+function patchLanes(repository, issue, { builds: own = [], blocked = undefined, finished = false, started = false, working = [] } = {}, deps = {}) {
   const file = cacheFile(repository, deps);
   const before = readCache(repository, deps);
-  if (!file || !before?.lanes || !Array.isArray(before.lanes.builds) || !positive(issue) || (build !== null && build?.issue !== issue)) return false;
-  const builds = [...before.lanes.builds.filter(entry => entry.issue !== issue), ...(build ? [build] : [])].sort((a, b) => a.issue - b.issue);
-  const lanes = lanesOf({ ...before.lanes, picks: started ? before.lanes.picks.filter(entry => entry.issue !== issue) : before.lanes.picks, builds });
+  if (!file || !before?.lanes || !positive(issue) || own.some(build => build?.issue !== issue) || (blocked && blocked.issue !== issue)) return false;
+  const patched = (list, mine) => (list ? [...list.filter(entry => entry.issue !== issue), ...mine].sort((a, b) => a.issue - b.issue) : null);
+  const builds = patched(before.lanes.builds, own);
+  const waits = blocked === undefined ? before.lanes.blocked : patched(before.lanes.blocked, blocked ? [blocked] : [])
+    ?.map(entry => (finished ? { ...entry, on: entry.on.filter(number => number !== issue) } : entry)).filter(entry => entry.on.length) ?? null;
+  // The task keeps the queue number the last whole write gave it; the next whole write reads it afresh.
+  const queue = before.lanes.working?.find(entry => entry.issue === issue)?.queue ?? null;
+  const atWork = patched(before.lanes.working, [...new Set(working)].map(session => ({ issue, session, queue })));
+  const lanes = lanesOf({ ...before.lanes, picks: started ? before.lanes.picks.filter(entry => entry.issue !== issue) : before.lanes.picks, builds, blocked: waits, working: atWork });
   if (!lanes) return false;
   if (JSON.stringify(lanes) === JSON.stringify(before.lanes)) return true;
   try {
@@ -581,4 +630,4 @@ function readGateSessions(repository, deps = {}) {
   return records;
 }
 
-module.exports = Object.freeze({ CACHE_SCHEMA, HOLDERS, HELD_LIMIT, LANE_PICKS, CHORES_LIMIT, LANES_HELD_LIMIT, CHORE_KINDS, lanesOf, NET_LIMIT, OWNER_STEP_LIMIT, AGENT_UAT_LIMIT, BUILDER_LIMIT, OWNER_KINDS, agentUatsOf, agentUatDecidedAt, patchAgentUats, STALE_MS, START_GAP_MS, GATE_KEEP_MS, netOf, heldLandingsOf, ownerStepsOf, cacheDir, cacheFile, readCache, writeCache, patchOwnerSteps, claimBackgroundStart, ageText, gateSessionHash, readGateSessions, writeGateSession, buildersOf, patchBuilders, patchLanes, WAIT_LIMIT, WAIT_ON_LIMIT, waitsOf, patchWaits });
+module.exports = Object.freeze({ CACHE_SCHEMA, hashBuilders, HOLDERS, HELD_LIMIT, LANE_PICKS, CHORES_LIMIT, LANES_HELD_LIMIT, CHORE_KINDS, lanesOf, NET_LIMIT, OWNER_STEP_LIMIT, AGENT_UAT_LIMIT, BUILDER_LIMIT, OWNER_KINDS, agentUatsOf, agentUatDecidedAt, patchAgentUats, STALE_MS, START_GAP_MS, GATE_KEEP_MS, netOf, heldLandingsOf, ownerStepsOf, cacheDir, cacheFile, readCache, writeCache, patchOwnerSteps, claimBackgroundStart, ageText, gateSessionHash, readGateSessions, writeGateSession, buildersOf, patchBuilders, patchLanes, WAIT_LIMIT, WAIT_ON_LIMIT, waitsOf, patchWaits });

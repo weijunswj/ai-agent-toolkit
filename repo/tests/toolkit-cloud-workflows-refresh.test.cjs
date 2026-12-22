@@ -589,6 +589,7 @@ test('refresh: an older Toolkit plain-text workflow is brought to the template; 
 // missing vendored check, and once merged the row is ON; with no baseline it adds nothing, and the
 // summary names the plain-text installer instead. Red before: the refresh had nothing to do.
 test('refresh PR: a governed repository missing only its plain-text workflow gets it, and the Guards row clears once merged', t => {
+  const { settingsOf, CONFORMANT_BRANCH } = require('./support/governance-summary-fixture.cjs');
   const summary = require(path.join(ROOT, 'repo/scripts/toolkit-governance-summary.cjs'));
   const dir = governedCheckout(t, { pinned: false, vendored: false, baseline: false, plainWorkflow: false });
   const put = (file, text) => { fs.mkdirSync(path.dirname(path.join(dir, file)), { recursive: true }); fs.writeFileSync(path.join(dir, file), text); };
@@ -600,9 +601,9 @@ test('refresh PR: a governed repository missing only its plain-text workflow get
     const files = new Set(git(dir, ['ls-tree', '-r', '--name-only', 'HEAD', '--', '.github']).split('\n').filter(Boolean));
     const facts = { plainTextReady: summary.plainTextReady(dir, git(dir, ['rev-parse', 'HEAD'])), repository: REPOSITORY, defaultBranch: 'main', store: { repository: 'acme/TRANSPORT-app', state: 'usable' }, parents: [1], task: { auto_merge: 'off', merge_train: 'off' },
       requiredChecks: ['plain-text'], finish: null, drift: null, files, permissions: { checked: true, app: 'Claude Code', missing: 0, stale: 0 }, app: { variable: 'found', secret: 'found' },
-      appCommand: 'x', copies: null, stale: null, controller: { holder: 'ctl' } };
+      appCommand: 'x', copies: null, stale: null, controller: { holder: 'ctl' }, settings: settingsOf(CONFORMANT_BRANCH) };
     const result = summary.summaryRows(facts);
-    return { row: result.rows.find(row => row[0] === 'Guards'), step: result.steps.find(step => step.row === 'Guards') };
+    return { row: result.rows.find(row => row.key === 'guards'), step: result.steps.find(step => step.row === 'Guards') };
   };
   assert.match(guards().step.text, /^The plain-text check is missing on the default branch\. Your agent opens Toolkit's refresh pull request, which adds it;/);
   const github = new FakeGitHub(dir);
@@ -614,7 +615,8 @@ test('refresh PR: a governed repository missing only its plain-text workflow get
   assert.equal(added.replace(/\n+$/, ''), source('skills/secure-ci-cd/templates/github-actions/plain-text.yml').replace(/\n+$/, ''), 'the template at the Toolkit commit');
   // Merged: the row is ON and nothing is left to do.
   github.advanceMain('.github/workflows/plain-text.yml', added);
-  assert.deepEqual(guards(), { row: ['Guards', 'Check every pull request and push', 'ON', 'A. MANDATORY', '-'], step: undefined });
+  const after = guards();
+  assert.deepEqual([after.row.status, after.row.recommended, after.step], ['ON', 'A. CURRENT', undefined]);
   github.pulls[0].state = 'closed';
   assert.equal(runRefresh(dir, github).line, 'The Toolkit copies in acme/app are current; no refresh pull request is needed.');
   // With no baseline the refresh adds neither file, and the step names the installer, never the refresh.

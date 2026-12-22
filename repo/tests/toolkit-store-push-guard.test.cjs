@@ -33,9 +33,11 @@ function fixture(t) {
   return { dir, home, registryOptions, governed, store, other, bind: () => seedMerged(governed, 'enable', { registryOptions }) };
 }
 
-const refuse = (f, command, cwd, shell = null) => guard.storePushRefusal(command, cwd, 0, f.registryOptions, shell);
+const refuse = (f, command, cwd, shell = null) => guard.storePushRefusal(command, cwd, { registryOptions: f.registryOptions, shell });
+// The refusal of a line the push reader does not wholly understand (toolkit-push-reader.cjs).
+const UNREAD = /^Toolkit could not work out exactly what the push or pull request in this command line would send/;
 
-test('raw pushes to a bound store are refused in every shape the shell walker reads', (t) => {
+test('raw pushes to a bound store are refused in every shape the push reader reads', (t) => {
   const f = fixture(t);
   f.bind();
   for (const [command, cwd] of [
@@ -46,24 +48,28 @@ test('raw pushes to a bound store are refused in every shape the shell walker re
     ['git push origin :old', f.store],
     ['git push -u origin feature', f.store],
     [`git -C "${f.store}" push origin main`, f.governed],
-    [`git -c push.default=current -C "${f.store}" push`, f.governed],
+    [`git -c core.autocrlf=false -C "${f.store}" push`, f.governed],
     [`cd "${f.store}" && git push`, f.governed],
     [`git -C "${f.store}" add archives/x && git -C "${f.store}" commit -m x && git -C "${f.store}" push`, f.governed],
-    [`bash -lc "cd '${f.store}' && git push origin main"`, f.governed],
     [`git push ${STORE} main`, f.governed],
     ['git push git@github.com:example-owner/evidence-store main', f.governed],
     ['git push backup main', f.other],
     ['git push', f.other],
     [`git push --repo=${STORE} main`, f.governed],
     [`git push --repo ${STORE} main`, f.governed],
-    [`git --git-dir="${f.store}/.git" push origin main`, f.governed],
-    [`git --git-dir "${f.store}/.git" --work-tree "${f.store}" push`, f.governed],
-    [`GIT_DIR="${f.store}/.git" git push origin main`, f.governed],
     ['git push ssh://git@github.com:22/example-owner/evidence-store.git main', f.governed],
     ['git push ssh://git@ssh.github.com:443/example-owner/evidence-store.git main', f.governed],
     ['git push https://www.github.com/example-owner/evidence-store main', f.governed],
     ['git push https://x-access-token:abc@github.com/example-owner/evidence-store.git main', f.governed],
   ]) assert.equal(refuse(f, command, cwd), guard.STORE_PUSH_MESSAGE, command);
+  // The same push in a shape the reader does not know is refused before it is judged.
+  for (const command of [
+    `git -c push.default=current -C "${f.store}" push`,
+    `bash -lc "cd '${f.store}' && git push origin main"`,
+    `git --git-dir="${f.store}/.git" push origin main`,
+    `git --git-dir "${f.store}/.git" --work-tree "${f.store}" push`,
+    `GIT_DIR="${f.store}/.git" git push origin main`,
+  ]) assert.match(refuse(f, command, f.governed, 'posix'), UNREAD, command);
   for (const command of [`Set-Location "${f.store}"; git push origin main`, `Push-Location "${f.store}"; git push origin main`, `pushd "${f.store}"; git push`]) {
     assert.equal(refuse(f, command, f.governed, 'powershell'), guard.STORE_PUSH_MESSAGE, `PowerShell: ${command}`);
   }
@@ -83,7 +89,6 @@ test('other pushes, dry runs and the store command itself are not judged here', 
     [`node "${f.dir}/tk/repo/scripts/toolkit-store.cjs" save --store "${f.store}" --path archives/x --message x`, f.store],
     ['git push https://github.com/example-owner/evidence-store-copy.git main', f.governed],
     [`git push --repo=${STORE} feature`.replace('evidence-store', 'governed'), f.governed],
-    [`git --git-dir="${f.governed}/.git" push origin main`, f.store],
     ['git push https://github.com.evil.example/example-owner/evidence-store main', f.governed],
   ]) assert.equal(refuse(f, command, cwd), '', command);
 });
@@ -94,31 +99,29 @@ test('a store push hidden from bash by backslash quoting is refused where PowerS
   const f = fixture(t);
   f.bind();
   const hidden = 'echo "a\\" ; git push origin main ; echo \\"b"';
-  for (const shell of [null, 'unset', 'powershell']) assert.equal(refuse(f, hidden, f.store, shell), guard.STORE_PUSH_MESSAGE, String(shell));
+  for (const shell of [null, 'powershell']) assert.equal(refuse(f, hidden, f.store, shell), guard.STORE_PUSH_MESSAGE, String(shell));
   assert.equal(refuse(f, hidden, f.store, 'posix'), '', 'bash cannot run the hidden push');
 });
 
 // A linked worktree's own git folder (.git/worktrees/<name>) holds no config of its own: its remotes
 // are the main repository's, which its commondir file names.
-test('a store push through a linked worktree\'s own git folder is refused, and a governed one is not', (t) => {
+test('a store push from a linked worktree is refused, and a governed one is not', (t) => {
   const f = fixture(t);
   f.bind();
   const lane = (root, name) => {
     childProcess.execFileSync('git', ['-C', root, '-c', 'user.name=Fixture', '-c', 'user.email=fixture@example.com', 'commit', '--quiet', '--allow-empty', '-m', 'base']);
     const tree = path.join(f.dir, name);
     childProcess.execFileSync('git', ['-C', root, 'worktree', 'add', '--quiet', '-b', name, tree]);
-    const gitDir = path.join(root, '.git', 'worktrees', name);
-    assert.ok(fs.existsSync(path.join(gitDir, 'commondir')), `${gitDir} is a linked worktree's git folder`);
-    return { tree, gitDir };
+    assert.ok(fs.existsSync(path.join(root, '.git', 'worktrees', name, 'commondir')), `${name} is a linked worktree`);
+    return tree;
   };
   const store = lane(f.store, 'store-lane');
   for (const command of [
-    `git --git-dir="${store.gitDir}" push origin store-lane`,
-    `git --git-dir "${store.gitDir}" --work-tree "${store.tree}" push`,
-    `GIT_DIR="${store.gitDir}" git push origin store-lane`,
+    `git -C "${store}" push origin store-lane`,
+    `cd "${store}" && git push`,
   ]) assert.equal(refuse(f, command, f.governed), guard.STORE_PUSH_MESSAGE, command);
   const governed = lane(f.governed, 'governed-lane');
-  assert.equal(refuse(f, `git --git-dir="${governed.gitDir}" push origin governed-lane`, f.store), '');
+  assert.equal(refuse(f, `git -C "${governed}" push origin governed-lane`, f.store), '');
 });
 
 test('a computer with no cached binding keeps today\'s behaviour', (t) => {
@@ -151,7 +154,7 @@ test('the merge hold shows the store-command message, not the pull request advic
     fs.writeFileSync(path.join(remotes, 'HEAD'), 'ref: refs/remotes/origin/main\n');
     childProcess.execFileSync('git', ['-C', root, 'symbolic-ref', 'HEAD', 'refs/heads/main']);
   }
-  const decide = (command, cwd) => hold.decide({ cwd, tool_name: 'Bash', tool_input: { command } }, { host: 'claude', registryOptions: f.registryOptions, environment: {} })?.deny || null;
+  const decide = (command, cwd, tool = 'Bash') => hold.decide({ cwd, tool_name: tool, tool_input: { command } }, { host: 'claude', registryOptions: f.registryOptions, environment: {} })?.deny || null;
   const pushes = [[`git push ${STORE} main`, f.governed], [`git push ${STORE} HEAD:main`, f.governed]];
   // Unbound, a store URL is only another repository's default branch: the pull request advice stands.
   for (const [command, cwd] of pushes) assert.match(decide(command, cwd) || '', /default branch `main`.*push to another branch and open one/, command);
@@ -164,9 +167,11 @@ test('the merge hold shows the store-command message, not the pull request advic
   // A store reached by Push-Location is judged in the store's own folder, whose origin is the bound
   // store: the merge hold lets it through as a store, and the guard alone refuses it with the store
   // message. Before, the merge hold judged the starting folder and gave the pull request advice.
-  for (const command of [`Push-Location "${f.store}"; git push origin main`, `Push-Location -Path "${f.store}"; git push`]) {
-    assert.equal(decide(command, f.governed), null, command);
-    assert.equal(refuse(f, command, f.governed, 'powershell'), guard.STORE_PUSH_MESSAGE, command);
+  for (const [command, refused] of [[`Push-Location "${f.store}"; git push origin main`, guard.STORE_PUSH_MESSAGE], [`Push-Location -Path "${f.store}"; git push`, UNREAD]]) {
+    assert.equal(decide(command, f.governed, 'PowerShell'), null, command);
+    // Bash has no such command, so there the push runs where the line started.
+    assert.match(decide(command, f.governed) || '', /push to another branch and open one/, command);
+    assert.ok(typeof refused === 'string' ? refuse(f, command, f.governed, 'powershell') === refused : refused.test(refuse(f, command, f.governed, 'powershell')), command);
   }
   // One command pushing both the governed default branch and the store names both reasons.
   const both = decide(`git push origin main; git push ${STORE} main`, f.governed) || '';
@@ -174,12 +179,13 @@ test('the merge hold shows the store-command message, not the pull request advic
   assert.ok(both.includes(guard.STORE_PUSH_MESSAGE), both);
 });
 
-test('the refusal shows a store command that runs as printed: --store, and --repo-root for a run outside the governed repository', () => {
+test('the refusal ends with a store command that runs as printed: --store, and --repo-root for a run outside the governed repository', () => {
   const message = guard.STORE_PUSH_MESSAGE;
-  const command = /node "<Toolkit folder>\/repo\/scripts\/toolkit-store\.cjs" save ([^(]+)\(/.exec(message);
+  const command = /node "<Toolkit folder>\/repo\/scripts\/toolkit-store\.cjs" save (.+)$/.exec(message);
   assert.ok(command, message);
   const flags = [...command[1].matchAll(/(--[a-z-]+) <[^>]+>/g)].map(([, flag]) => flag);
   assert.deepEqual(flags, ['--store', '--path', '--message', '--repo-root']);
+  assert.ok(message.endsWith(' --repo-root <governed repository folder>'), 'nothing after the command');
   // Each flag the message names is one the store command's save accepts.
   const usage = fs.readFileSync(path.join(__dirname, '..', 'scripts', 'toolkit-store.cjs'), 'utf8');
   assert.match(usage, /save: \['--store', '--repo-root', '--path', '--message'\]/);

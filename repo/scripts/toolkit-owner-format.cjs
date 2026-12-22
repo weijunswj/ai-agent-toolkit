@@ -19,6 +19,48 @@ const LETTERS = 'ABCDEFGH';
 // owner text through it (the failure it prevents: a required check named "Build. Test" made the
 // formatter throw, and toolkit governance showed no summary).
 const MAX_SENTENCES = 2;
+// The notes the turn-end owed check (toolkit-owed-check-hook.cjs) stops a controller's turn with once, when
+// its reply breaks the reply format (replyNote below).
+const REPLY_NOTES = Object.freeze({
+  DOT_ADDED: 'Toolkit owed check: your last reply put a lone "." line after other text. The "." stands alone: a turn-end reply is only "." when no step is the owner\'s, only the **Needs you:** list when one is, or a direct answer to the owner\'s question. Now reply with only "." (or only the **Needs you:** list), without restating the rest.',
+  EMPTY_NEEDS_YOU: 'Toolkit owed check: your last reply printed a **Needs you:** heading with no numbered item under it. With no owner step the reply is a bare ".", with no heading; with one, each step is a numbered item under the heading. Now reply with only "." (or only the **Needs you:** numbered list), without restating the rest.',
+  START_ASK: 'Toolkit owed check: your last reply asks the owner to say "start" or "go" for a gate. That is never their step. A parked gate gets its go-ahead from you now, as a message, in any turn; a gate nobody started is yours to start in a turn the app allows, and the owner\'s next message opens one whatever it says (this check shows them that line itself). A start the app\'s safety check or auto mode refused waits the same way and needs no yes: the owner\'s next message starts it. Only a start the owner said No to stays theirs. Do what this turn allows now, then reply with the **Needs you:** list without that item, or with only "." when nothing is left.',
+});
+// A Needs-you item that asks the owner to say a starting word for a gate, and for nothing else (asksToStart): it
+// gives a starting word to say (START_WORD) about a gate (GATE_WORD), and either the words to say start a gate
+// (SAYS_START) or the item says that they do (STARTS_GATE). Checked on 1,013 real
+// items of 20 Nov to 20 Dec 2026.
+const START_WORD = /\b(?:say|reply|type|write|answer|send|give)\b[^.;\n]{0,60}?\b(?:start|begin|proceed|go)\b/i;
+const GATE_WORD = /\b(?:G[012]|gates?|reviews?|reviewers?|rechecks?|builds?|builders?)\b/i;
+const GATE_CHAT = '\\b(?:G[012]|gates?|(?:re-?)?reviews?|reviewers?|rechecks?|builds?|builders?|sessions?|chats?)\\b';
+const SAYS_START = new RegExp(`["'\`\u201c](?:yes,? )?start\\b[^"\`\u201d\\n]{0,120}?${GATE_CHAT}`, 'i');
+const STARTS_GATE = new RegExp(`\\b(?:start|launch|open|park|begin|run|resume)(?:s|es|ing)?\\b:?[^.:;,\\n]{0,80}?${GATE_CHAT}|${GATE_CHAT}[^.:;,\\n]{0,80}?\\b(?:waits?|waiting|starts?|begins?|ready)\\b|\\bgo[- ]ahead (?:for|with|to)\\b[^.:;,\\n]{0,40}?${GATE_CHAT}`, 'i');
+// The word also approves something else here: the item is the owner's, unless the words to say name the gate's start.
+const APPROVAL_WORD = /\b(?:merg|deploy|releas|publish|delet|remov|approv|confirm)|\bland(?:ing)?\b|\blive\b|\bserver\b/i;
+// Lettered choices, a question, or money.
+const CHOICE_OR_MONEY = /\*\*[A-H]\.|\([A-H][,)]|\b[A-H](?:\/| or )[B-H]\b|\?(?=[\s*"')]|$)|\$\d|\bcosts?\b|\bpaid\b|\bspend/i;
+// A start the owner said No to: only they bring it up again. One the app's safety check or auto mode refused is no
+// such step: it waits for the owner's next message like any other (#1808 row 214, PR 2268 G2 M2).
+const OWNER_NO = /\b(?:you|the owner) (?:said no|declined|turned (?:it |this )?down|rejected)\b/i;
+// A message for another chat, or a chat of their own to open, as in an owner test.
+const THEIR_CHAT = /\bin (?:the|another|its) (?!desktop\b|app\b)[^.:;,\n]{0,60}?\b(?:chat|session)\b|\bin a (?:new|fresh) (?:\w+ )?chat,? (?:type|say|send|run|paste)\b|(?:[:.,][\s*]*|\b(?:then|and) )(?:start|open) a (?:new|fresh) (?:\w+ )?chat\b/i;
+// A limit of theirs, a standing OK, or a plan they say is right. The ask must be the limit or the OK itself: a cap they
+// raise or one the work is past, or "from now on" in the words they say. A cap with room, or a promise of the
+// controller's own, is no step of theirs (PR 2225 G2 L1).
+const STANDING_WORDS = '\\b(?:from now on|when(?:ever)? they(?:[\'\u2019]re| are) ready)\\b';
+const THEIR_LIMIT = new RegExp(`\\b(?:raise|raising|lift|increase|bump|change|past|over|above|beyond|reached|hit|exceeds?)\\b[^.:;,()\\n]{0,30}\\bcap\\b|\\bopen (?:a|another|one more)\\b[^.:;\\n]{0,20}\\blane\\b|\\bstanding (?:ok|okay|yes|permission)\\b|"[^"\\n]*?${STANDING_WORDS}[^"\\n]*"|\u201c[^\u201d\\n]*?${STANDING_WORDS}[^\u201d\\n]*\u201d|\`[^\`\\n]*?${STANDING_WORDS}[^\`\\n]*\`|\\bif (?:it|that|this|the plan) (?:is|looks) (?:right|fine|good|ok)\\b`, 'i');
+// A step only they can do, which the item opens with.
+const THEIR_STEP = /\*\*(?:Update|Install|Sign in|Log in|Trust)\b/i;
+// Always the owner's, as their own kinds (#1808 row 169: a standing OK and a short third lane were sent back as start
+// asks).
+const OWNERS_CALL = [CHOICE_OR_MONEY, OWNER_NO, THEIR_CHAT, THEIR_LIMIT, THEIR_STEP];
+// A Needs-you heading line (emptyNeedsYou): "Needs you" at the start of a line, bold or not, as a Markdown
+// heading or not, then a colon inside or after the bold; a Markdown heading may leave the colon out. The
+// groups are the heading mark, the bold mark, the colon inside the bold, and the rest of the line.
+const NEEDS_YOU = /^ {0,3}(#{1,6}[ \t]+)?(\*\*|__)?needs you(:?)([\s\S]*)$/i;
+// A numbered list item with some text (the Needs you list's items are "1. **Title:** what they do").
+const NUMBERED = /^ {0,3}\d{1,9}[.)][ \t]+\S/;
+const ATX_HEADING = /^ {0,3}#{1,6}(?:[ \t]|$)/;
 
 class OwnerFormatError extends Error {
   constructor(message) {
@@ -87,6 +129,12 @@ class OwnerFormat {
     })];
   }
 
+  // What the owner does next (INT-TK421-1738 point 8): one bold line, the last thing a setup or governance
+  // screen says, with every side note above it.
+  nextLine(text) {
+    return `**Next: ${plainLine(text, 'The next step').replace(/\.$/, '')}.**`;
+  }
+
   // The lines of owner text that break the short-text rule: more than two sentences in a line of prose,
   // a bullet, a numbered item or a question's choice, counted after any list mark and bold label (a
   // bold-led paragraph is checked too). Headings, lines bold as a whole, table rows and code are
@@ -112,18 +160,102 @@ class OwnerFormat {
     if (typeof message !== 'string') return false;
     let fence = null;
     let text = false;
-    for (const line of message.replace(/^\uFEFF/, '').split(/\r\n|\r|\n/)) {
-      const marker = /^ {0,3}(`{3,}|~{3,})/.exec(line);
-      if (fence) {
-        if (marker && marker[1][0] === fence[0] && marker[1].length >= fence.length && /^ {0,3}[`~]+[ \t]*$/.test(line)) fence = null;
-      } else if (marker) fence = marker[1];
-      else if (/^[ \t]*\.[ \t]*$/.test(line)) return text;
+    for (const line of replyLines(message)) {
+      const step = fenceStep(fence, line);
+      fence = step.fence;
+      if (!step.code && /^[ \t]*\.[ \t]*$/.test(line)) return text;
       if (line.trim()) text = true;
     }
     return false;
   }
+
+  // Whether a controller's turn-end reply prints a **Needs you:** heading with no numbered item under it
+  // (#1808 row 59, owner, 13 Dec 2026): with no owner step the reply is a bare "." with no heading, yet on
+  // 13 Dec the heading came over a "." on nearly every automated turn. A heading's items are the numbered
+  // list items after it (its own line included) up to the next Markdown heading; lines end as Markdown ends
+  // them and fenced code is skipped, as in dotAfterText.
+  emptyNeedsYou(message) {
+    if (typeof message !== 'string') return false;
+    let fence = null;
+    let open = false;
+    for (const line of replyLines(message)) {
+      const step = fenceStep(fence, line);
+      fence = step.fence;
+      if (step.code) continue;
+      const rest = needsYouRest(line);
+      if (rest !== null || ATX_HEADING.test(line)) {
+        if (open) return true;
+        // An item on the heading's own line counts, after any space or a break Markdown does not end a line on.
+        open = rest !== null && !NUMBERED.test(rest.replace(/^[\s\u0085]+/, ''));
+      } else if (open && NUMBERED.test(line)) open = false;
+    }
+    return open;
+  }
+
+  // Whether a turn-end reply asks the owner for something in a **Needs you:** list: the heading, with a numbered
+  // item under it.
+  asksOwner(message) {
+    return typeof message === 'string' && replyLines(message).some(line => needsYouRest(line) !== null) && !this.emptyNeedsYou(message);
+  }
+
+  // Whether an item of the **Needs you:** list asks the owner to say "start" or "go" for a gate (INT-TK421-1581,
+  // -1790). The failure it prevents: in December 2026 ready reviews sat until the owner typed a word nobody needed.
+  // An item is its numbered line with the lines under it. Accepted gaps: an ask in other words ("shall I run it?"),
+  // and an item that asks for a start beside something of the owner's own.
+  asksToStart(message) {
+    if (typeof message !== 'string') return false;
+    let fence = null;
+    let open = false;
+    const items = [];
+    for (const line of replyLines(message)) {
+      const step = fenceStep(fence, line);
+      fence = step.fence;
+      if (step.code) continue;
+      const rest = needsYouRest(line);
+      if (rest !== null || ATX_HEADING.test(line)) open = rest !== null;
+      if (!open) continue;
+      if (rest !== null || NUMBERED.test(line)) items.push(rest ?? line);
+      else items[items.length - 1] += ` ${line.trim()}`;
+    }
+    return items.some(item => START_WORD.test(item) && GATE_WORD.test(item) && !OWNERS_CALL.some(pattern => pattern.test(item)) &&(SAYS_START.test(item) || (STARTS_GATE.test(item) && !APPROVAL_WORD.test(item))));
+  }
+
+  // The reply-format note the owed check stops a controller's turn with, or null: { outcome, note }. An empty
+  // Needs-you heading comes first, since a heading over a lone "." breaks both rules.
+  replyNote(message) {
+    const outcome = this.emptyNeedsYou(message) ? 'EMPTY_NEEDS_YOU' : this.dotAfterText(message) ? 'DOT_ADDED' : this.asksToStart(message) ? 'START_ASK' : null;
+    return outcome ? { outcome, note: REPLY_NOTES[outcome] } : null;
+  }
+}
+
+// A reply's lines as Markdown ends them (LF, CR, CRLF), after any byte order mark.
+const replyLines = message => message.replace(/^\uFEFF/, '').split(/\r\n|\r|\n/);
+
+// One line's effect on fenced code: given the fence open before it (null for none), the fence open after it,
+// and whether the line is a fence line or inside one.
+function fenceStep(fence, line) {
+  const marker = /^ {0,3}(`{3,}|~{3,})/.exec(line);
+  if (fence) return { fence: marker && marker[1][0] === fence[0] && marker[1].length >= fence.length && /^ {0,3}[`~]+[ \t]*$/.test(line) ? null : fence, code: true };
+  return { fence: marker ? marker[1] : null, code: Boolean(marker) };
+}
+
+// The text after a Needs-you heading on its line, or null when the line is no such heading (NEEDS_YOU): a
+// bold heading closes its bold, and the colon is needed except after a Markdown heading mark. "Needs you to
+// merge" and "Needs youth:" are no headings.
+function needsYouRest(line) {
+  const match = NEEDS_YOU.exec(line);
+  if (!match) return null;
+  const [, heading, bold, inside] = match;
+  let rest = match[4];
+  if (bold) {
+    if (!rest.startsWith(bold)) return null;
+    rest = rest.slice(bold.length);
+  }
+  if (inside) return rest;
+  if (rest.startsWith(':')) return rest.slice(1);
+  return heading && /^[ \t#]*$/.test(rest) ? '' : null;
 }
 
 const ownerFormat = Object.freeze(new OwnerFormat());
 
-module.exports = Object.freeze({ LETTERS, MAX_SENTENCES, OwnerFormat, OwnerFormatError, ownerFormat });
+module.exports = Object.freeze({ ATX_HEADING, LETTERS, MAX_SENTENCES, REPLY_NOTES, OwnerFormat, OwnerFormatError, fenceStep, needsYouRest, ownerFormat, replyLines });

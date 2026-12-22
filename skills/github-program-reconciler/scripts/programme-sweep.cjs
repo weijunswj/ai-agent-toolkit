@@ -59,7 +59,7 @@ class SweepRequests {
     this.grace = 0;
     // GitHub's last reported x-ratelimit-remaining for the REST (core) limit, or null before any REST
     // response carried one. GraphQL has its own limit, named by x-ratelimit-resource, and never
-    // stands in for it: pages are drawn over REST.
+    // stands in for it: pages are written over REST, and their edit lists read over GraphQL.
     this.remaining = null;
     // GitHub's last reported x-ratelimit-limit for the same REST limit, or null.
     this.limit = null;
@@ -135,10 +135,7 @@ class SweepRequests {
   }
 
   graphql(query, variables) {
-    const response = this.request('POST', 'graphql', { query, variables });
-    state.stopIfRunsRefused(response);
-    if (response.status !== 200 || response.json?.errors?.length) throw new state.ProgrammeError('GH_GRAPHQL_FAILED', `GraphQL query failed (${response.status}).`);
-    return response.json.data;
+    return state.graphqlData(this.request('POST', 'graphql', { query, variables }));
   }
 }
 

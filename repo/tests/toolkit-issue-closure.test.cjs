@@ -2,11 +2,13 @@
 const test = require('node:test');
 const assert = require('node:assert/strict');
 const fs = require('node:fs');
+const os = require('node:os');
 const path = require('node:path');
 const { closingReferences, IssueClosureGuard } = require('../../skills/github-program-reconciler/scripts/issue-closure.cjs');
 const adapter = require('../scripts/toolkit-issue-closure.cjs');
 const { GitHubTransport } = require('../../skills/github-program-reconciler/scripts/programme-state.cjs');
 const { FakeGitHub } = require('./toolkit-programme-fake-github.cjs');
+const closing = require('./support/closing-facts.cjs');
 const SHA = 'a'.repeat(40);
 const repo = 'example.test/app';
 
@@ -178,7 +180,8 @@ function setup({ child = 'open', nested = false } = {}) {
   return { github, guard };
 }
 const keywords = ['close', 'closes', 'closed', 'fix', 'fixes', 'fixed', 'resolve', 'resolves', 'resolved'];
-const targets = ['#1', `${repo}#1`, `https://github.com/${repo}/issues/1`, `[record](https://github.com/${repo}/issues/1#issuecomment-7)`];
+const targets = ['#1', `${repo}#1`, `https://github.com/${repo}/issues/1`, `[record](https://github.com/${repo}/issues/1#issuecomment-7)`,
+  'GH-1', 'gh-1', `https://github.com/${repo}/pull/1`, `[record](https://github.com/${repo}/pull/1#discussion_r7)`];
 for (const keyword of keywords) for (const target of targets) for (const colon of ['', ':']) for (const upper of [false, true]) {
   const text = `${upper ? keyword.toUpperCase() : keyword}${colon} ${target}`;
   test(`closing grammar ${text}`, () => {
@@ -196,6 +199,49 @@ test('saved incident line and the earlier closed form are both defensive matches
     github.issues.clear(); github.addIssue(421); github.addIssue(772, { parent: 421 });
     assert.equal(new IssueClosureGuard({ transport: github, repository: github.repository }).checkTexts([text]).status, 'refused');
   }
+});
+// GitHub closed #1808 on 18 Dec 2026 from commit c6c0524, whose subject ended "the same fix" and whose body
+// began "#1808 row 132": its closing words reach across a line break, a blank line included.
+test('a closing word still closes the number after a line break (the c6c0524 commit message)', () => {
+  const incident = 'Governance items owed until read current, a yes stands for the same fix\n\n#1808 row 132: items a shown governance table hands to the controller are saved per repository.\n\n#1546 row 159: a table this chat was shown unchanged is one line.';
+  assert.deepEqual(closingReferences(incident, repo).map(ref => [ref.number, ref.wordLine, ref.line]), [[1808, 1, 3]]);
+  for (const text of ['Fixes\n#1', 'Fixes:\r\n\t#1', 'closes \n \n #1', 'RESOLVED\n\n\nother.test/app#1']) assert.deepEqual(closingReferences(text, repo).map(ref => ref.number), [1], JSON.stringify(text));
+  assert.equal(setup().guard.checkTexts(['the same fix\n\n#1 row 3: more']).status, 'refused');
+  for (const text of ['the same fix.\n\n#1 row 3', 'a fix for it\n\nRefs #1']) assert.deepEqual(closingReferences(text, repo), [], JSON.stringify(text));
+});
+// Task 1030 rows 118 and 119. Public evidence proves the line break and the /pull/ link in commit messages only, so a
+// refusal that rests on either elsewhere says it is the safe side, and one GitHub is proved to act on does not.
+test('a refusal says where GitHub is not proved to read the closing word that way', () => {
+  const LINE = / GitHub is proved to act on a closing word across a line break only in a commit message; Toolkit counts it here to be safe\.$/;
+  const LINK = / GitHub is proved to act on a \/pull\/ link after a closing word only in a commit message, where it names a pull request; Toolkit counts it here to be safe\.$/;
+  const refusal = ({ title = 'Update', body = 'Details', commit = 'Change', override }) => {
+    const transport = closing.transport(repo, () => ({ pull: { number: 7, title, body, head: SHA }, commits: [commit], issues: { [`${repo}#1`]: { state: 'open', children: [`${repo}#2`] }, [`${repo}#2`]: { state: 'open' } } }));
+    return new IssueClosureGuard({ transport, repository: repo }).checkPullRequest(7, { mergeTexts: override ? [override] : [] });
+  };
+  const split = 'the same fix\n\n#1 row 3', link = `Closes https://github.com/${repo}/pull/1`;
+  for (const [texts, doubt] of [[{ body: split }, LINE], [{ commit: split }, null], [{ override: split }, null], [{ body: link }, LINK], [{ title: link }, LINK], [{ commit: link }, LINK],
+    [{ body: 'Closes #1' }, null], [{ body: 'Closes GH-1' }, null], [{ commit: 'Fixes gh-1' }, null]]) {
+    const { status, reason } = refusal(texts);
+    assert.equal(status, 'refused', JSON.stringify(texts));
+    if (doubt) assert.match(reason, doubt); else assert.match(reason, /use Refs for parent links\.$/, JSON.stringify(texts));
+  }
+  const owed = 'UAT: OWNER_TEST_NEEDED (try it)';
+  const create = body => adapter.issueClosureDecision({ tool_name: 'mcp__github__create_pull_request', tool_input: { owner: 'example.test', repo: 'app', title: 'Update', body } }, { guard: setup().guard }).deny;
+  assert.match(create(`${owed}\n\nfixes\n#1`), LINE);
+  assert.match(create(`${owed}\n\n${link}`), LINK);
+  assert.match(create(`${owed}\n\nFixes GH-1`), /makes the line UAT: PASSED\.$/);
+});
+// Task 1030 row 133. Red before: GitHub closes issue 13 for `Fixes GH-0013`, and neither form with leading zeros was read.
+test('an issue number with leading zeros is read as the number it names', () => {
+  for (const target of ['GH-0013', 'gh-013', '#0013', `${repo}#0013`]) assert.deepEqual(closingReferences(`Fixes ${target}`, repo).map(ref => [ref.repository, ref.number]), [[repo, 13]], target);
+  for (const target of ['GH-0001', '#0001', 'GH-2, #0001']) assert.equal(setup().guard.checkTexts([`Fixes ${target}`]).status, 'refused', target);
+  for (const target of ['GH-00', '#00', '#0', 'GH-00a1', '#001a']) assert.deepEqual(closingReferences(`Fixes ${target}`, repo), [], target);
+});
+test('GH-<n> and /pull/<n> are read only as a whole number after a closing word', () => {
+  for (const text of ['Refs GH-1', 'See GH-1', 'Closes GH-1a', 'Closes GH-1-2', 'Closes XGH-1', 'Closes GH-0', `Refs https://github.com/${repo}/pull/1`, `Closes https://github.com/${repo}/pull/1/files`, `Closes https://github.com/${repo}/pulls/1`]) assert.deepEqual(closingReferences(text, repo), [], text);
+  assert.deepEqual(closingReferences('Closes GH-1, #2 and https://github.com/other.test/app/pull/3', repo).map(ref => [ref.repository, ref.number]), [[repo, 1], [repo, 2], ['other.test/app', 3]]);
+  const transport = closing.transport(repo, () => ({ pull: { number: 7, head: SHA }, issues: { [`${repo}#9`]: { state: 'open', pull: true } } }));
+  assert.equal(new IssueClosureGuard({ transport, repository: repo }).checkTexts([`Closes https://github.com/${repo}/pull/9 and GH-9`]).status, 'allowed', 'a pull request is no task to keep open');
 });
 test('controls, lists, source locations and repository identities', () => {
   for (const text of ['Refs #1', 'Enclosed #1', 'prefixes #1', 'Resolved the discussion. Refs #1', 'Closed before the record #1']) assert.deepEqual(closingReferences(text, repo), [], text);
@@ -413,12 +459,12 @@ test('command data stays inert, flags keep arity, and unrelated API writes pass'
   for (const command of [`gh pr edit 7 -R ${repo} --remove-milestone --body 'Closes #1'`, `bash -c "gh issue close 1 -R ${repo}"`, `for x in a; do gh issue close 1 -R ${repo}; done`, `& { gh issue close 1 -R ${repo} }`, `bash <<'EOF'\ngh issue close 1 -R ${repo}\nEOF`]) assert.ok(adapter.issueClosureDecision(shell(command), { guard: setup().guard })?.deny, command);
 });
 
-test('same-line boundaries terminate semicolons while comma and and remain lists', () => {
-  for (const text of ['Fixes #12abc', 'Fixes\n#1', 'Closes #1; #2 stays open']) assert.deepEqual(closingReferences(text, repo).map(r => r.number), text.startsWith('Closes') ? [1] : [], text);
+test('semicolons end a closing list while comma and and remain lists', () => {
+  for (const text of ['Fixes #12abc', 'Closes #1; #2 stays open']) assert.deepEqual(closingReferences(text, repo).map(r => r.number), text.startsWith('Closes') ? [1] : [], text);
   assert.equal(closingReferences('fixed #333333 border', repo)[0].number, 333333);
   assert.deepEqual(closingReferences('Closes #1, #2 and #3', repo).map(r => r.number), [1,2,3]);
   assert.deepEqual(closingReferences('Fixes ' + ' '.repeat(500000) + 'prose', repo), []);
-  const timed = require('./support/hostile-inputs.cjs').timing(text => closingReferences(text, repo), size => 'Fixes ' + ' '.repeat(size) + 'prose', { startSize: 16384, maxSize: 262144, minMs: 15, runs: 5 });
+  const timed = require('./support/hostile-inputs.cjs').timing(text => closingReferences(text, repo), size => 'Fixes ' + ' '.repeat(size) + 'prose', { startSize: 16384, maxSize: 262144, minMs: 15 });
   assert.ok(timed.ok, timed.message);
 });
 
@@ -512,6 +558,43 @@ test('proven refusals omit unreadable-state recovery and moved body files name t
   const moved=adapter.issueClosureDecision(shell(`cd sub && gh pr create -R ${repo} --title T --body-file f.md`),{guard:setup().guard});
   assert.match(moved.deny,/changes folder first.*absolute path/);assert.doesNotMatch(moved.deny,/may be generated/);
   const unknown=adapter.issueClosureDecision(shell(`gh issue close 1 -R ${repo}`),{guard:{assertClosable(){return {status:'unknown',reason:'unavailable'};}}});assert.match(unknown.deny,/retry when GitHub is readable/);
+});
+
+test('a refusal for text Toolkit cannot read ends with the command for that call, and that command runs', t => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'closure-step-'));
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+  const written = { text: path.join(dir, 'body.md'), json: path.join(dir, 'body.json'), query: path.join(dir, 'query.graphql') };
+  fs.writeFileSync(written.text, 'Refs #1\n');
+  fs.writeFileSync(written.json, '{"body":"Refs #1"}');
+  fs.writeFileSync(written.query, 'query { viewer { login } }');
+  const FILE = '"<absolute path of the file you wrote>"';
+  const create = `gh pr create --title "<title>" --body-file ${FILE}`;
+  const change = `gh pr edit <number> --body-file ${FILE}`;
+  const pull = `repos/${repo}/pulls/7`;
+  const cases = [
+    [`gh pr create -R ${repo} --title T --body "$(cat notes.md)"`, create, 'text'],
+    [`gh pr create -R ${repo} --title "$T" --body x`, create, 'text'],
+    [`cat notes.md | gh pr create -R ${repo} --title T --body-file -`, create, 'text'],
+    [`echo x > b.md; gh pr create -R ${repo} --title T --body-file b.md`, create, 'text'],
+    [`cd sub && gh pr create -R ${repo} --title T --body-file b.md`, create, 'text'],
+    [`gh pr create -R ${repo} --title T --body-file "${dir}/absent.md"`, create, 'text'],
+    [`gh pr create -R ${repo} --fill`, create, 'text'],
+    [`gh pr create -R ${repo} --title T`, create, 'text'],
+    [`gh pr edit 7 -R ${repo} --body "$BODY"`, change, 'text'],
+    [`gh pr edit 7 -R ${repo}`, change, 'text'],
+    [`cd sub && gh pr edit 7 -R ${repo} --body-file b.md`, change, 'text'],
+    [`gh api ${pull} -X PATCH -f body="$BODY"`, `gh api <endpoint> -X <method> -F body=@${FILE}`, 'text'],
+    [`gh api ${pull} -X PATCH -F body=@absent.md`, `gh api <endpoint> -X <method> -F body=@${FILE}`, 'text'],
+    [`echo x; gh api ${pull} -X PATCH --input b.json`, `gh api <endpoint> -X <method> --input ${FILE}`, 'json'],
+    ['gh api graphql -F query=@absent.graphql', `gh api graphql -F query=@${FILE}`, 'query'],
+  ];
+  for (const [command, step, kind] of cases) {
+    const deny = adapter.issueClosureDecision(shell(command), { guard: setup().guard })?.deny || '';
+    assert.ok(deny.endsWith(` Write the text to a file in a call of its own, then run: ${step}`), `${command}: ${deny}`);
+    const filled = step.replace(FILE, `"${written[kind].replaceAll('\\', '/')}"`).replace('<title>', 'A title').replace('<number>', `7 -R ${repo}`).replace('<endpoint>', pull).replace('<method>', 'PATCH').replace('gh pr create', `gh pr create -R ${repo}`);
+    assert.doesNotMatch(filled, /[<>]/);
+    assert.equal(adapter.issueClosureDecision(shell(filled), { guard: setup().guard }), null, filled);
+  }
 });
 
 test('query variables require an executable literal assignment before the API call',()=>{
@@ -1087,6 +1170,20 @@ test('an open native child is still a proven refusal when the timeline cannot be
   assert.equal(result.status, 'refused', 'a cloud hook allows unknown, so a later failed read must not hide the open child');
 });
 
+// PR 2215 G2 M2. Red before: cmd's words lost their quotes, so --body "Closes #1" was read as the body Closes.
+test('closing words in quotes behind cmd reach the guard whole, as one text and as an argument list', () => {
+  const reached = command => {
+    const texts = [];
+    const guard = { assertClosable() { return { status: 'allowed' }; }, checkTexts(given) { texts.push(JSON.stringify(given)); return { status: 'allowed' }; }, checkEdit(...given) { texts.push(JSON.stringify(given)); return { status: 'allowed' }; } };
+    const result = adapter.issueClosureDecision({ tool_name: 'Bash', tool_input: { command } }, { guard });
+    return Boolean(result?.deny) || texts.some(text => text.includes('Closes #1'));
+  };
+  const writes = [`gh pr edit 7 -R ${repo} --body "Closes #1"`, `gh pr create -R ${repo} --title "a b" --body "Closes #1"`, `gh api -X PATCH repos/${repo}/pulls/7 -f "body=Closes #1"`, `bash -c "gh pr edit 7 -R ${repo} --body 'Closes #1'"`,
+    `gh api graphql -f query='mutation { closeIssue(input: {issueId: "I_1"}) { clientMutationId } }'`];
+  assert.deepEqual(['/c', '//c', '/k', '//d //s //c'].flatMap(option => writes.map(write => `cmd ${option} ${write}`)).filter(command => !reached(command)), []);
+  for (const option of ['/c', '//c']) assert.ok(reached(['cmd', option, 'gh', 'pr', 'edit', '7', '-R', repo, '--body', 'Closes #1']), option);
+});
+
 // Shapes that hid a guarded gh write from the reader: each must refuse by name or reach the guard,
 // which refuses the close; the controls keep their earlier decision.
 test('hash values, data-owner groups, cmd scripts, runners and argument forms cannot hide a guarded write', () => {
@@ -1101,6 +1198,10 @@ test('hash values, data-owner groups, cmd scripts, runners and argument forms ca
     [`Write-Output @{a=$(${close})}`, all], [`echo @{a=$(${close})}`, all],
     [`cmd /c "type <# & ${close} & rem #>"`, all], [`cmd /c "type x & # & ${close}"`, all],
     [`cmd /c "echo 'x & ${close} & rem '"`, all], [`cmd /c '"a\\" & ${close} & rem "'`, all], [`cmd /c "echo {x & ${close} & rem }"`, all],
+    // What cmd hands on in quotes keeps them (PR 2215 G2 M2). Red before: a script in quotes ended at its first blank.
+    ...['/c', '//c', '//d //s //c'].flatMap(option => [`bash -c "${close}"`, `bash -lc "cd x && ${close}"`, `sh -c '${close}'`].map(inner => [`cmd ${option} ${inner}`, all])),
+    // Behind `cmd //c` any pull request text in words of its own is refused, closing words or none, as before it was read.
+    [`cmd //c gh pr edit 7 -R ${repo} --body x`, all], [`cmd //c bash -c "gh pr edit 7 -R ${repo} --body x"`, all],
     [`iex @'\n${close}\n'@`, powershell], [`iex @"\n${close}\n"@`, powershell], [`pwsh -Command @'\n${close}\n'@`, powershell],
     [`iex('${close}')`, powershell], [`Invoke-Expression ('${close}')`, powershell],
     [`sh -c '"$0" "$@"' ${close}`, all], [`bash -c '"$@"' x ${close}`, all],
@@ -1134,6 +1235,7 @@ test('hash values, data-owner groups, cmd scripts, runners and argument forms ca
     ['a=gh issue close 1', ['Bash']], ['@{a=Write-Host x}', powershell], ['$h=@{a=1}', powershell], [`sh -c 'echo "$1"' x 'gh pr view 7'`, all],
     [`$p=@{a=1}; Invoke-RestMethod @p`, powershell], ['GH_REPO=o/r gh pr view 7', all], ['echo {gh issue close 1}.txt', ['Bash']],
     [`bash -c '$@' x gh 'pr view 7'`, all], [`iex "Write-Host ('a' + 'b')"`, powershell], [`<# gh issue close 1 #> gh pr view 7`, powershell], ['cmd /c "echo gh issue close 1"', all],
+    [`cmd //c bash -c "gh issue view 1 -R ${repo}"`, all], ['cmd //c echo "gh issue close 1"', all], [`cmd //c "gh pr edit 7 -R ${repo} --body x"`, all], [`cmd /c gh pr edit 7 -R ${repo} --body x`, all], [`cmd //c gh pr view 7 -R ${repo} --json "title, body"`, all],
     [`query='query { a }'; gh api graphql -f query="$query"; gh api graphql -f query="$query"`, all],
     [`query='query { a }'; gh api graphql -F query="$query"; gh api graphql --raw-field query="$query"`, all],
   ];

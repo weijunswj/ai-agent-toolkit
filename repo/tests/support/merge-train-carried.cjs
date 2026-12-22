@@ -7,14 +7,17 @@ const fs = require('node:fs');
 const path = require('node:path');
 const { spawnSync } = require('node:child_process');
 const train = require('../../scripts/toolkit-merge-train.cjs');
+const { ADDED, FIXED, notesFile } = require('./merge-train-fixture.cjs');
 
 const run = (f, ...args) => train.run(args, f.repo, f.opts);
 const read = file => JSON.parse(fs.readFileSync(file, 'utf8'));
 
-// A commit on branch `name` made from `from`, with `files` written; returns its SHA.
-function commitOn(f, name, from, files) {
+// A commit on branch `name` made from `from`, with `files` and the branch's changelog fragment (a fix
+// unless `notes` is given) written; returns its SHA.
+function commitOn(f, name, from, files, notes = FIXED) {
   f.git('switch', '--quiet', '-C', name, from);
   for (const [rel, text] of Object.entries(files)) f.write(rel, text);
+  f.write(notesFile(name), notes);
   f.git('add', '--all');
   f.git('commit', '--quiet', '-m', `work on ${name}`);
   const head = f.git('rev-parse', 'HEAD');
@@ -65,16 +68,16 @@ function buildTrain(f, members, { name = 'one', live = f.noTrains, onto = null, 
 // The train 1695 shape (2 Dec 2026): #1 (minor) conflicts with main, which moved after it branched;
 // #2 (patch) is built on #1, merges main and resolves the conflict, so #2's head holds #1's.
 function stowedPair(f) {
-  const a = commitOn(f, 'pr-1', f.main, { 'a.txt': 'one\nTWO from 1\nthree\n' });
+  const a = commitOn(f, 'pr-1', f.main, { 'a.txt': 'one\nTWO from 1\nthree\n' }, ADDED);
   onMain(f, { 'a.txt': 'one\nTWO on main\nthree\n' });
   const b = mergedOn(f, 'pr-2', a, 'main', { 'a.txt': 'one\nTWO from 1 and main\nthree\n', 'b.txt': 'b\n' });
   return { a, b };
 }
 
-// #1 at a1 then a2 (two commits), #2 built on a2: #2 lists first, so #1 is inside the train when it comes up.
+// #1 (minor) at a1 then a2 (two commits), #2 (patch) built on a2: #2 lists first, so #1 is inside the train when it comes up.
 function stackedPair(f) {
-  const a1 = commitOn(f, 'pr-1', f.main, { 'a1.txt': 'a1\n' });
-  const a2 = commitOn(f, 'pr-1', a1, { 'a2.txt': 'a2\n' });
+  const a1 = commitOn(f, 'pr-1', f.main, { 'a1.txt': 'a1\n' }, ADDED);
+  const a2 = commitOn(f, 'pr-1', a1, { 'a2.txt': 'a2\n' }, ADDED);
   const b = commitOn(f, 'pr-2', a2, { 'b.txt': 'b\n' });
   return { a1, a2, b };
 }

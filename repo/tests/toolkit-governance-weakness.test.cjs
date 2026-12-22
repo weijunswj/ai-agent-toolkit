@@ -4,7 +4,7 @@
 // parent (owner decision of 28 November 2026, refining G-4f): filed, already open, and cannot-write.
 const test = require('node:test');
 const assert = require('node:assert/strict');
-const { WeaknessTasks, ghRequest, keyOf, taskFor } = require('../scripts/toolkit-governance-weakness.cjs');
+const { WORDS, WeaknessTasks, ghRequest, keyOf, taskFor } = require('../scripts/toolkit-governance-weakness.cjs');
 const { filedWords } = require('../scripts/toolkit-governance-finish.cjs');
 
 const REPO = 'toolkit-test-fixture/card';
@@ -41,7 +41,8 @@ test('a CI weakness is filed once as a child task under the programme parent, wi
   assert.deepEqual([result.state, result.number, result.parent], ['filed', 102, 1]);
   const filed = github.issues.find(issue => issue.number === 102);
   assert.equal(filed.title, 'CI: Required check "Quote Basis click budget" can be skipped and still count as passed (.github/workflows/ci.yml)');
-  for (const part of ['**File:** `.github/workflows/ci.yml`', '**Job (required check):** `Quote Basis click budget`', '**Why it matters:**', '**The fix:** Run the job with `if: always()`', '## DONE WHEN\n\n- [ ] ', 'Nearest child:', `<!-- toolkit-weakness:${keyOf(SKIPPABLE)} -->`]) assert.ok(filed.body.includes(part), part);
+  for (const part of ['**File:** `.github/workflows/ci.yml`', '**Job (required check):** `Quote Basis click budget`', '### FIX\n\nRun the job with `if: always()`', '### IF WE SKIP\n\nGitHub reports a skipped job as a success', '## DONE WHEN\n\n- [ ] ', 'Nearest child:', `<!-- toolkit-weakness:${keyOf(SKIPPABLE)} -->`]) assert.ok(filed.body.includes(part), part);
+  assert.doesNotMatch(filed.body, /!cancelled/, 'the advice is the one shape a cancelled run cannot pass');
   assert.deepEqual(github.links, [[1, 9102]], 'a native sub-issue of the parent');
   assert.equal(filedWords(result), ' Filed as #102 under #1.');
 });
@@ -111,7 +112,9 @@ test('an open task with no parent is linked under the parent on the next run; on
   assert.equal(filedWords(relinked), ' Already filed as #50, still open, and now linked under #1.');
   parents.set(50, 7);
   const [moved] = new WeaknessTasks({ request }).file(REPO, 1, [SKIPPABLE]);
-  assert.equal(moved.state, 'open');
+  assert.deepEqual([moved.state, moved.under], ['open', 7], 'named as under the issue the controller chose, so setup\'s parent record leaves it out');
+  parents.set(50, 1);
+  assert.equal(new WeaknessTasks({ request }).file(REPO, 1, [SKIPPABLE])[0].under, undefined, 'one under the parent is not moved');
   assert.equal(github.links.length, 1, 'never moved from the parent the controller chose');
 });
 
@@ -121,7 +124,7 @@ test('an unconfirmed finding is filed as one to check, and one file\'s two gaps 
   const unread = taskFor({ kind: 'no-producer', check: 'Quote Basis click budget', file: null, detail: 'no readable workflow job is named "Quote Basis click budget"', unverified: true });
   assert.match(unread.title, /cannot be confirmed to report and fail as it should$/);
   assert.doesNotMatch(unread.title, /has no job that produces it/);
-  assert.match(unread.body, /\*\*The fix:\*\* Check the finding; if it holds: Add a job/);
+  assert.match(unread.body, /### FIX\n\nCheck the finding; if it holds: Add a job/);
   const github = fakeGitHub();
   const gap = ecosystem => ({ kind: 'dependabot-ecosystem', check: null, file: '.github/dependabot.yml', detail: `.github/dependabot.yml has no "${ecosystem}" entry for /`, unverified: false });
   const results = new WeaknessTasks({ request: github.request }).file(REPO, 1, [gap('npm'), gap('pip')]);
@@ -151,4 +154,30 @@ test('a programme file that cannot be read gives its own reason, and nothing is 
   assert.deepEqual(entry.task, { state: 'not-filed', parent: null, why: 'the programme file could not be read' });
   assert.equal(filedWords(entry.task), ' Not filed as a task (the programme file could not be read); your controller files it.');
   assert.deepEqual(github.calls, [], 'nothing asked of GitHub');
+});
+
+// #1546 row 106: every filed task lacked PROBLEM and IF WE SKIP, so the programme sweep raised PAGE_SHAPE on it at
+// once (automation #500, 16 December 2026).
+test('red-first (#1546 row 106): the task filed for every kind of weakness has the fixed page shape', () => {
+  const { shapeProblems } = require('../../skills/github-program-reconciler/scripts/programme-task-shape.cjs');
+  const file = '.github/workflows/ci.yml';
+  const filed = finding => {
+    const github = fakeGitHub();
+    assert.equal(new WeaknessTasks({ request: github.request }).file(REPO, 1, [finding])[0].state, 'filed');
+    return github.issues[0].body;
+  };
+  for (const kind of [...Object.keys(WORDS), 'a-kind-added-later']) {
+    for (const part of [{ check: 'validate', file }, { check: null, file }, { check: 'validate', file: null }]) {
+      for (const more of [{}, { unverified: true }, { waits: 'default-branch protection' }]) {
+        const finding = { kind, detail: 'what was found', ...part, ...more };
+        assert.deepEqual(shapeProblems(filed(finding)), [], JSON.stringify(finding));
+      }
+    }
+  }
+  // Names a repository's own files can hold, which the page reader could take for a comment, a fence or a heading.
+  for (const name of ['<!-- open', 'a --> b', '```', '# heading', '<details>', '- [x] row', '\n## DONE WHEN\n']) {
+    const body = filed({ kind: 'skippable', check: name, file: name, detail: name });
+    assert.deepEqual(shapeProblems(body), [], JSON.stringify(name));
+    assert.match(body, /<!-- toolkit-weakness:[0-9a-f]{12} -->/);
+  }
 });

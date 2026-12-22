@@ -9,7 +9,7 @@ const { controllerText } = require('./support/controller-text.cjs');
 
 const SCRIPTS = path.resolve(__dirname, '../../skills/github-program-reconciler/scripts');
 const { OTHER_COMMENTS, commentTag, commentTagLabel, splitTag, groupByTag } = require(path.join(SCRIPTS, 'decision-tags.cjs'));
-const { CONFIRMATION_TAG, entriesFromComments, entriesFromLedger, analyseTrace, childHistory, renderSummary, renderProgramme, summaryOf, parseArgs } = require(path.join(SCRIPTS, 'decision-history.cjs'));
+const { CONFIRMATION_TAG, entriesFromComments, analyseTrace, childHistory, renderSummary, renderProgramme, summaryOf, parseArgs } = require(path.join(SCRIPTS, 'decision-history.cjs'));
 
 const PREFIX = 'INT-TK421-';
 let clock = 0;
@@ -151,29 +151,11 @@ test('summaries are one short plain line safe inside a link', () => {
   assert.doesNotMatch(summaryOf('<<!--x-->!-- y'), /<|>/);
 });
 
-test('a gap-audit ledger reads as untagged entries and reports issues it does not hold', () => {
-  const ledger = { schema: 'toolkit.decision-ledger.v1', issues: [{ issue: 421, comments: 2, index_comment_ids: [9], entries: [
-    { comment_id: 1, url: 'https://github.com/acme/app/issues/421#issuecomment-1', created_at: '2026-10-01T00:00:00Z', record_id: `${PREFIX}001`, supersedes: [], summary: 'First', topic: 'review' },
-    { comment_id: 2, url: 'https://github.com/acme/app/issues/421#issuecomment-2', created_at: '2026-10-02T00:00:00Z', record_id: `${PREFIX}002`, supersedes: [`${PREFIX}001`], summary: 'Second', topic: 'review' }
-  ] }] };
-  const parent = entriesFromLedger(ledger, 421);
-  assert.deepEqual(parent.entries.map(entry => [entry.tag, entry.hint]), [[null, 'review'], [null, 'review']]);
-  const missing = entriesFromLedger(ledger, 548);
-  assert.equal(missing.counts.missing, true);
-  const history = childHistory({ child: 548, parent: 421, childEntries: missing, parentEntries: parent });
-  assert.deepEqual(history.parent_trace.other_replaced.map(entry => entry.id), ['1']);
-  const text = renderSummary(history);
-  assert.match(text, /#548: not in the ledger, so not read/);
-  assert.doesNotMatch(text, /Nothing skipped/);
-  assert.match(renderProgramme(421, [{ number: 421, trace: { ...analyseTrace(parent.entries), counts: parent.counts } }, { number: 548, trace: { ...analyseTrace([]), counts: missing.counts } }]), /1 issue\(s\) not in the ledger/);
-  assert.throws(() => entriesFromLedger({ schema: 'other' }, 1), /decision-ledger/);
-});
-
 test('arguments are checked before anything is read', () => {
   assert.deepEqual(parseArgs(['--repo', 'acme/app', '--child', '548']).child, 548);
   assert.equal(parseArgs(['--repo', 'acme/app', '--programme']).programme, true);
   for (const argv of [[], ['--repo', 'bad', '--child', '1'], ['--repo', 'acme/app'], ['--repo', 'acme/app', '--child', '1', '--programme'], ['--repo', 'acme/app', '--child', 'x'],
-    ['--ledger', 'f.json', '--child', '1'], ['--ledger', 'f.json', '--child', '1', '--parent', '2', '--edits'], ['--repo', 'acme/app', '--child', '1', '--record-prefix', 'a b'],
+    ['--repo', 'acme/app', '--child', '1', '--record-prefix', 'a b'],
     ['--repo', 'acme/app', '--child', '1', '--max', '0'], ['--repo', 'acme/app', '--child', '1', '--write']]) {
     assert.throws(() => parseArgs(argv), undefined, JSON.stringify(argv));
   }

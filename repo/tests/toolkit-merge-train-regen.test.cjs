@@ -133,5 +133,5 @@ test('the rules: a history side that drops or reorders a hash, or differs outsid
   assert.match(regen.markerResolution(hunk([mark('3.262.1', 'c117d9f1e540')], [mark('3.262.0', 'c117d9f1e540')], [mark('3.262.0', '64008ff0f6df', 'OTHER')]), blocks).reason, /pairs different Toolkit blocks/);
   assert.match(regen.markerResolution(hunk([mark('3.262.1', 'c117d9f1e540')], [], [mark('3.262.0', '64008ff0f6df')]), blocks).reason, /more than Toolkit marker lines/);
   assert.match(regen.markerResolution(['x', open, mark('3.262.1', 'c117d9f1e540'), mid].join('\n'), blocks).reason, /could not be read/);
-  assert.deepEqual(Object.keys(regen.REBUILDABLE), ['README.md', BASELINE, HISTORY], 'the fixed list');
+  assert.deepEqual(Object.keys(regen.REBUILDABLE), ['README.md', BASELINE, HISTORY, 'repo/CONTROLLER.md'], 'the fixed list');
 });

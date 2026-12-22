@@ -17,11 +17,13 @@
 //   - the last sweep finished six hours ago or more, so slower facts (checks, drift) still refresh.
 // A start from activity (including a finished CI run) waits until an hour after the last sweep run
 // finished (one that made no pass included, but not one skipped only because the governance App was not
-// set up, once it is); the hourly start then picks the change up. A closed issue
-// does not wait: it starts the sweep at once, so the board stops showing it as open within minutes,
-// unless the last pass paused at GitHub's hourly App limit and the limit has not reset yet. Activity during a running sweep queues one
-// more run behind it, since the running pass may have read past the change, unless that run's
-// follow-up is already waiting to start the next one. Nothing starts while a sweep is already queued.
+// set up, once it is). GitHub runs the hourly start many hours late, so such a start asks for one
+// catch-up start, a run of this gate that waits on its runner for that hour to pass and then decides as
+// the hourly start does; it never asks for another. A closed issue does not wait: it starts the sweep at
+// once, so the board stops showing it as open within minutes, unless the last pass paused at GitHub's
+// hourly App limit and the limit has not reset yet. Activity during a running sweep queues one more run
+// behind it, since the running pass may have read past the change, unless that run's follow-up is already
+// waiting to start the next one. Nothing starts while a sweep is already queued.
 const SWEEP_WORKFLOW = 'toolkit-programme-sweep.yml';
 // The sweep workflow's follow-up job, by its name there.
 const FOLLOW_UP_JOB = 'Start the next run after an early stop';
@@ -70,6 +72,11 @@ const TITLES = Object.freeze({ held: 'Programme Sweep held', skipped: 'Programme
 const STREAK_EVENTS = Object.freeze(['schedule', 'workflow_dispatch']);
 // The code a titled warning carries: `<title> (<code>)` at the start of its message.
 const CODE = /^\(([A-Za-z0-9_,; -]{1,200})\)/;
+// A catch-up start's run title (the gate workflow's run-name) carries the time it waits for, as
+// Date.toISOString writes it: the only place GitHub's list of runs shows it.
+const CATCH_UP_TITLE = /^Programme Sweep catch-up at (\S+)$/;
+const ISO_TIME = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\.\d{3}Z$/;
+const timeOf = text => (ISO_TIME.test(String(text)) ? Date.parse(text) : NaN);
 
 // The CURRENT section's freshness line, as the sweep draws it.
 function boardLine(body) {
@@ -98,7 +105,8 @@ function parentsOf(binding) {
   return valid.length ? valid : null;
 }
 
-// What the facts say: { start, reason }.
+// What the facts say: { start, reason }, with catchUpAt (a time in milliseconds) when the hour's wait puts
+// a change off.
 function decide({ event, action = '', now, runs, lines, changedSince, followUpWaiting = false, noPass = new Set(), skipped = new Set() }) {
   if (runs.some(run => WAITING.has(run.status))) return { start: false, reason: 'a sweep is already queued' };
   // A running sweep may have read past this change: activity queues one more behind it. The hourly
@@ -118,12 +126,13 @@ function decide({ event, action = '', now, runs, lines, changedSince, followUpWa
   // Closes are rare, so the most a held lease costs is one run that queues and makes no pass.
   if (event === 'issues' && action === 'closed') return atLimit ? limitWait : { start: true, reason: 'an issue closed; the board catches up now' };
   // Activity waits an hour after the newest green run, one that made no pass included: while another
-  // holder keeps the lease, each run it starts would only queue again. The hourly start picks the
-  // change up, measured from the last sweep that did work. A run skipped for want of the App, once the App
+  // holder keeps the lease, each run it starts would only queue again. A catch-up start picks the
+  // change up, measured from the last sweep that did work, a minute past the hour: by then GitHub's App
+  // limit has reset too, however short the pass that met it. A run skipped for want of the App, once the App
   // is set up, never starts the wait: the next run may be the first that can sweep, as when the App is added
   // minutes after a new repository's first sweep skipped.
   const latest = lastSweep(runs, skipped);
-  if (ACTIVITY_EVENTS.includes(event) && latest && now - Date.parse(latest.updated_at) < HOUR_MS) return { start: false, reason: 'a sweep finished within the last hour; the hourly start picks this change up' };
+  if (ACTIVITY_EVENTS.includes(event) && latest && now - Date.parse(latest.updated_at) < HOUR_MS) return { start: false, reason: 'a sweep finished within the last hour; a catch-up start picks this change up', catchUpAt: Date.parse(latest.updated_at) + RESET_WAIT_MS };
   if (!last) return { start: true, reason: 'no sweep has finished yet' };
   const ended = Date.parse(last.updated_at);
   if (ACTIVITY_EVENTS.includes(event)) return { start: true, reason: 'activity, and no sweep within the last hour' };
@@ -232,6 +241,7 @@ async function gate({ env = process.env, fetchImpl = globalThis.fetch, now = Dat
   const verdict = decide({ event: env.EVENT_NAME || '', action: env.EVENT_ACTION || '', now, runs, lines, changedSince, followUpWaiting, noPass, skipped });
   if (verdict.start) await call('POST', `actions/workflows/${SWEEP_WORKFLOW}/dispatches`, { ref: BRANCH });
   log(`Programme Sweep gate: ${verdict.start ? 'started the sweep' : 'nothing to start'} (${verdict.reason}).`);
+  if (verdict.catchUpAt) await askCatchUp(call, verdict.catchUpAt, now, log);
   if (STREAK_EVENTS.includes(env.EVENT_NAME || '')) {
     // The start (or not) above is done: a failure from here on says so, rather than "the next start
     // tries again" as if nothing had happened. The verdict rules (blip a notice, set-up fault red)
@@ -244,6 +254,38 @@ async function gate({ env = process.env, fetchImpl = globalThis.fetch, now = Dat
     if (streak) verdict.alert = streak;
   }
   return verdict;
+}
+
+// Ask for one catch-up start at `at`, unless one will still read this change: a run not started yet, or
+// one whose time is still ahead. One that has woken may have read past it. A 422 means the gate workflow on
+// main is an older copy without the catch-up input; the hourly start stays its only way back.
+async function askCatchUp(call, at, now, log) {
+  const runs = (await call('GET', `actions/workflows/${GATE_WORKFLOW}/runs?event=workflow_dispatch&per_page=20`)).workflow_runs || [];
+  const covers = run => {
+    const time = timeOf(CATCH_UP_TITLE.exec(String(run.display_title || ''))?.[1]);
+    return Number.isFinite(time) && (WAITING.has(run.status) || (run.status === 'in_progress' && time > now));
+  };
+  if (runs.some(covers)) { log('Programme Sweep gate: a catch-up start is already waiting; it picks this change up.'); return; }
+  const time = new Date(at).toISOString();
+  try { await call('POST', `actions/workflows/${GATE_WORKFLOW}/dispatches`, { ref: BRANCH, inputs: { catch_up_at: time } }); } catch (error) {
+    if (!(error instanceof GitHubAnswerError && error.status === 422)) throw error;
+    log('::notice::Programme Sweep gate: the gate workflow on main takes no catch-up start, so the hourly start picks this change up. Fix: refresh the repository\'s Toolkit files.');
+    return;
+  }
+  log(`Programme Sweep gate: asked for a catch-up start at ${time}.`);
+}
+
+// The catch-up start: wait until CATCH_UP_AT, capped at RESET_WAIT_MS (the longest wait the gate asks
+// for), then decide as the hourly start does, on what GitHub says after the wait. A sweep running or queued
+// by then started after the change was put off, so it reads it. Its event is neither activity nor a streak
+// event, so it asks for no further catch-up and never goes red for a held streak.
+async function catchUp({ env = process.env, fetchImpl = globalThis.fetch, now = () => Date.now(), sleep = ms => new Promise(done => setTimeout(done, ms)),
+  log = line => process.stdout.write(`${line}\n`) } = {}) {
+  const at = timeOf(env.CATCH_UP_AT);
+  if (!Number.isFinite(at)) throw new SetupError('The catch-up start needs its time, such as 2026-01-31T09:00:00.000Z; leave it empty for an ordinary start.');
+  const wait = Math.min(Math.max(0, at - now()), RESET_WAIT_MS);
+  if (wait) { log(`Programme Sweep catch-up: waiting ${Math.ceil(wait / 60000)} minute(s) for the hour after the last sweep to pass.`); await sleep(wait); }
+  return gate({ env: { ...env, EVENT_NAME: 'catch_up', EVENT_ACTION: '' }, fetchImpl, now: now(), log });
 }
 
 // The titled finding (held or skipped) on one run's job, or null. A run of the wrong shape, a job
@@ -328,8 +370,8 @@ async function followUp({ env = process.env, fetchImpl = globalThis.fetch, now =
 }
 
 if (require.main === module) {
-  const which = process.argv[2] === 'follow-up' ? 'follow-up' : 'gate';
-  const run = which === 'follow-up' ? followUp() : gate();
+  const which = process.argv[2] === 'follow-up' ? 'follow-up' : process.env.CATCH_UP_AT ? 'catch-up' : 'gate';
+  const run = { 'follow-up': followUp, 'catch-up': catchUp, gate }[which]();
   run.then(verdict => {
     if (!verdict?.alert) return;
     process.stdout.write(`::error title=Programme Sweep needs action::${verdict.alert}\n`);
@@ -347,4 +389,4 @@ if (require.main === module) {
   });
 }
 
-module.exports = Object.freeze({ STREAK, TITLES, NO_PARENT_STATE, FINISH_SETUP, sweepStreak, runFinding, SWEEP_WORKFLOW, FOLLOW_UP_JOB, BRANCH, HOUR_MS, RESET_WAIT_MS, REFRESH_MS, ACTIVITY_EVENTS, boardLine, governanceOf, parentsOf, decide, gate, followUp, SetupError, GitHubAnswerError, isBlip });
+module.exports = Object.freeze({ STREAK, TITLES, NO_PARENT_STATE, FINISH_SETUP, sweepStreak, runFinding, SWEEP_WORKFLOW, FOLLOW_UP_JOB, BRANCH, HOUR_MS, RESET_WAIT_MS, REFRESH_MS, ACTIVITY_EVENTS, boardLine, governanceOf, parentsOf, decide, gate, catchUp, followUp, SetupError, GitHubAnswerError, isBlip });

@@ -24,6 +24,11 @@
             "type": "command",
             "command": "node \"${CLAUDE_PLUGIN_ROOT}/repo/scripts/toolkit-governance-hook.cjs\" --event UserPromptSubmit",
             "timeout": 10
+          },
+          {
+            "type": "command",
+            "command": "node \"${CLAUDE_PLUGIN_ROOT}/repo/scripts/toolkit-lookup-prompt-hook.cjs\"",
+            "timeout": 15
           }
         ]
       }
@@ -168,7 +173,7 @@
           {
             "type": "command",
             "command": "node \"${CLAUDE_PLUGIN_ROOT}/repo/scripts/toolkit-owed-check-hook.cjs\"",
-            "timeout": 30
+            "timeout": 60
           }
         ]
       }

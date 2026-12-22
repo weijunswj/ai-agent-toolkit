@@ -64,9 +64,9 @@ Module._load = function(request, parent, main) {
   const next = nextPatch(release);
 
   const start = send('SessionStart', { source: 'startup' });
-  assert.ok(start.includes(`Toolkit-governed rules (Toolkit ${release};`), start);
   assert.ok(start.includes(OLD_NOTE), 'the release N note at session start');
-  assert.doesNotMatch(send('UserPromptSubmit', { prompt: 'hello' }), /Toolkit changed in this chat/, 'no refresh while the copy has not moved');
+  assert.ok(send('UserPromptSubmit', { prompt: 'hello' }).includes(`Toolkit-governed rules (Toolkit ${release};`), 'the release N rules with the first message');
+  assert.doesNotMatch(send('UserPromptSubmit', { prompt: 'go on' }), /Toolkit changed in this chat|Toolkit-governed rules/, 'no refresh while the copy has not moved');
 
   // The copy moves to N+1: a new version, one new rules line and new wording for the stale-copy note.
   fs.writeFileSync(versionFile, `${JSON.stringify({ ...JSON.parse(fs.readFileSync(versionFile, 'utf8')), version: next }, null, 2)}\n`);
@@ -83,7 +83,7 @@ Module._load = function(request, parent, main) {
   fs.writeFileSync(hubState, JSON.stringify({ setup_rows_seen: { 'claude-code': ['update-source'] }, setup_rows_unset: { 'claude-code': 1 } }));
 
   const first = send('UserPromptSubmit', { prompt: 'next message' });
-  assert.ok(first.includes(`Toolkit changed in this chat from ${release} to ${next}: the Toolkit-governed rules and repository notes below replace the ones given at this session start. 1 new Claude Code Toolkit setting has no value yet: tell the user once to say refresh toolkit in Claude Code.`), first);
+  assert.ok(first.includes(`Toolkit changed in this chat from ${release} to ${next}: the Toolkit-governed rules and repository notes below replace the ones given earlier in this chat. 1 new Claude Code Toolkit setting has no value yet: tell the user once to say refresh toolkit in Claude Code.`), first);
   assert.equal(first.split('no value yet').length, 2, 'said once');
   assert.ok(first.includes(`Toolkit-governed rules (Toolkit ${next};`));
   assert.ok(first.includes(NEW_RULE));
@@ -103,6 +103,7 @@ function copyOf(version, rules) {
 const K0 = copyOf('3.200.0', '# Rules at release N');
 const K = copyOf('3.200.1', '# Rules at release N+1');
 const K_EDITED = copyOf('3.200.0', '# Rules at release N, edited with no bump');
+const K_LONG = copyOf('3.200.1', `# Rules at release N+1\n\n${'r'.repeat(6000)}`);
 const ENABLED_LINE = 'Toolkit governance: ENABLED for this repository.';
 const SESSION = 'matrix-session';
 // A repository state as toolkit-governance-state.cjs gives it: programme records bind only in an
@@ -126,7 +127,7 @@ function optionsFor(h, row, calls) {
     gate: {
       ...realGate,
       startSession() {},
-      sessionLine: () => { if (row.startThrows) throw new Error('fixture: the check crashed'); return row.startText ?? `${ENABLED_LINE}\n\n${copy.text}`; },
+      sessionLine: (cwd, { rulesAtStart }) => { if (row.startThrows) throw new Error('fixture: the check crashed'); return row.startText ?? (rulesAtStart ? `${ENABLED_LINE}\n\n${copy.text}` : ENABLED_LINE); },
       governedRulesCopy: () => { if (row.copyThrows) throw new Error('fixture: rules unreadable'); return copy; },
       PromptHold: class { decide() { return row.decision || { action: 'pass' }; } },
     },
@@ -141,15 +142,26 @@ function optionsFor(h, row, calls) {
   };
 }
 
-const HEAD = 'replace the ones given at this session start.';
+const NOTICE = require('../scripts/toolkit-governance-unavailable.cjs');
+const HEAD = 'replace the ones given earlier in this chat.';
 const ROWS = [
-  { id: '1 start ENABLED records the key', event: 'SessionStart', source: 'startup', given: null, expect: { record: K.key, context: [K.text] } },
+  { id: '1 start ENABLED leaves the rules to the next message', event: 'SessionStart', source: 'startup', given: null, expect: { record: null, context: [ENABLED_LINE], without: [K.text] } },
   { id: '2 start not ENABLED forgets', event: 'SessionStart', source: 'startup', given: K0.key, startText: 'Toolkit governance: DISABLED for this repository (no GitHub governance).', expect: { record: null, without: ['Toolkit-governed rules'] } },
   { id: '4 start crash forgets', event: 'SessionStart', source: 'startup', given: K0.key, startThrows: true, expect: { record: null, without: ['Toolkit-governed rules'] } },
   { id: '5 compact start records the key', event: 'SessionStart', source: 'compact', given: K0.key, expect: { record: K.key, context: [K.text] } },
-  { id: '5 clear start records the key', event: 'SessionStart', source: 'clear', given: K0.key, expect: { record: K.key, context: [K.text] } },
-  { id: '5 resume start records the key', event: 'SessionStart', source: 'resume', given: K0.key, expect: { record: K.key, context: [K.text] } },
-  { id: '6 prompt with no record adds nothing', event: 'UserPromptSubmit', given: null, expect: { record: null, empty: true, state: 0 } },
+  { id: '5 clear start forgets, so the next message gives them', event: 'SessionStart', source: 'clear', given: K0.key, expect: { record: null, context: [ENABLED_LINE], without: [K.text] } },
+  { id: '5 resume start forgets, so the next message gives them', event: 'SessionStart', source: 'resume', given: K.key, expect: { record: null, context: [ENABLED_LINE], without: [K.text] } },
+  { id: '5 compact start not ENABLED forgets', event: 'SessionStart', source: 'compact', given: K0.key, startText: 'Toolkit governance: DISABLED for this repository (no GitHub governance).', expect: { record: null, without: ['Toolkit-governed rules'] } },
+  { id: '5 compact start crash forgets', event: 'SessionStart', source: 'compact', given: K0.key, startThrows: true, expect: { record: null, without: ['Toolkit-governed rules'] } },
+  { id: '6 prompt with no record gives the rules once', event: 'UserPromptSubmit', given: null, expect: { record: K.key, context: [`${ENABLED_LINE} Follow`, K.text], without: ['Toolkit changed'], state: 1, notes: 0 } },
+  { id: '6 prompt with no record and little time left still gives them', event: 'UserPromptSubmit', given: null, deadline: () => require('node:perf_hooks').performance.now() + 500, expect: { record: K.key, context: [K.text] } },
+  { id: '6 prompt with no record while governed effects hold says so with the rules', event: 'UserPromptSubmit', given: null, bound: false, expect: { record: K.key, context: ['was last read over 24 hours ago', K.text] } },
+  { id: '6 prompt with no record, not ENABLED, adds nothing', event: 'UserPromptSubmit', given: null, state: 'DISABLED', expect: { record: null, empty: true } },
+  { id: '6 prompt with no record, state could not be checked, adds nothing', event: 'UserPromptSubmit', given: null, state: 'UNAVAILABLE', expect: { record: null, empty: true } },
+  { id: '6 prompt with no record, rules unreadable, adds nothing', event: 'UserPromptSubmit', given: null, copy: null, expect: { record: null, empty: true } },
+  { id: '6 prompt with no record and no room names the rules file and stays owed', event: 'UserPromptSubmit', given: null, copy: K_LONG, approvalNote: 'a'.repeat(5000), expect: { record: null, context: ['a'.repeat(5000), 'there was no room for them in this message', NOTICE.RULES_FILE], without: [K_LONG.text], within: 10000 } },
+  { id: '6 prompt with no record and no room for that line either keeps what was said', event: 'UserPromptSubmit', given: null, copy: K_LONG, approvalNote: 'a'.repeat(9990), expect: { record: null, context: ['a'.repeat(9990)], without: ['Toolkit-governed rules'], within: 10000 } },
+  { id: '6 cloud prompt with no record adds nothing', event: 'UserPromptSubmit', given: null, environment: { CLAUDE_CODE_REMOTE: 'true' }, expect: { record: null, empty: true, state: 0 } },
   { id: '7 prompt with the same key adds nothing, reads no state', event: 'UserPromptSubmit', given: K.key, expect: { record: K.key, empty: true, state: 0, notes: 0 } },
   { id: '8 prompt after a move gives rules and notes once', event: 'UserPromptSubmit', given: K0.key, expect: { record: K.key, context: [`Toolkit changed in this chat from 3.200.0 to 3.200.1: the Toolkit-governed rules and repository notes below ${HEAD}`, K.text, '⚠️ Stale Toolkit copies: a refresh would change x.yml (missing).'], notes: 1 } },
   { id: '8 prompt after a move with no stale copies says so', event: 'UserPromptSubmit', given: K0.key, notes: [], expect: { record: K.key, context: [K.text, rulesModule.NOTES_NONE] } },
@@ -157,8 +169,8 @@ const ROWS = [
   { id: '10 prompt after a move, repository no longer ENABLED, forgets', event: 'UserPromptSubmit', given: K0.key, state: 'DISABLED', expect: { record: null, empty: true, notes: 0 } },
   { id: '10 prompt after a move, state could not be checked, keeps the record', event: 'UserPromptSubmit', given: K0.key, state: 'UNAVAILABLE', expect: { record: K0.key, empty: true, notes: 0 } },
   { id: '11 prompt with the rules unreadable adds nothing, keeps the record', event: 'UserPromptSubmit', given: K0.key, copy: null, expect: { record: K0.key, empty: true, state: 0 } },
-  { id: '12 corrupt record is none', event: 'UserPromptSubmit', raw: '{"schema":"toolkit-session-rules/v1","key":', expect: { empty: true, state: 0 } },
-  { id: '12 other schema is none', event: 'UserPromptSubmit', raw: `{"schema":"toolkit-session-rules/v0","key":"${K0.key}"}\n`, expect: { empty: true, state: 0 } },
+  { id: '12 corrupt record is none', event: 'UserPromptSubmit', raw: '{"schema":"toolkit-session-rules/v1","key":', expect: { record: K.key, context: [K.text] } },
+  { id: '12 other schema is none', event: 'UserPromptSubmit', raw: `{"schema":"toolkit-session-rules/v0","key":"${K0.key}"}\n`, expect: { record: K.key, context: [K.text] } },
   { id: '13 a held message keeps its reason and the record', event: 'UserPromptSubmit', given: K0.key, decision: { action: 'block', reason: 'held for the fixture' }, expect: { record: K0.key, block: 'held for the fixture', state: 0 } },
   { id: '14 notes that cannot be read give the new-chat line', event: 'UserPromptSubmit', given: K0.key, notes: null, expect: { record: K.key, context: [K.text, rulesModule.NOTES_UNREAD] } },
   { id: '14 notes that throw give the new-chat line', event: 'UserPromptSubmit', given: K0.key, notesThrow: true, expect: { record: K.key, context: [K.text, rulesModule.NOTES_UNREAD] } },
@@ -239,6 +251,31 @@ test('a move still running at the message keeps the record for the next one, wit
   fs.rmSync(marker);
   const after = hook.respond('UserPromptSubmit', { cwd: h.dir, session_id: SESSION, prompt: 'y' }, optionsFor(h, {}, calls));
   assert.ok(after.hookSpecificOutput.additionalContext.includes(K.text), 'the next message gets it');
+});
+
+test('a first message during a move names the rules file, and the next message gives the rules', () => {
+  const h = harness();
+  const marker = path.join(h.dir, '.ai-agent-toolkit', 'update.tree-moving');
+  fs.mkdirSync(path.dirname(marker), { recursive: true });
+  fs.writeFileSync(marker, JSON.stringify({ pid: process.pid, started_at: new Date().toISOString() }));
+  const row = { deadline: () => require('node:perf_hooks').performance.now() + 1600 };
+  const send = () => hook.respond('UserPromptSubmit', { cwd: h.dir, session_id: SESSION, prompt: 'x' }, optionsFor(h, row, { state: 0, notes: 0 })).hookSpecificOutput.additionalContext;
+  const held = send();
+  assert.ok(held.includes("an update was still writing Toolkit's files") && held.includes(NOTICE.RULES_FILE), held);
+  assert.equal(h.store.given(SESSION), null);
+  fs.rmSync(marker);
+  assert.ok(send().includes(K.text));
+});
+
+// An answer the host cut off was never given, so the record is saved only once it is printed.
+test('as a command, the rules are recorded only after they are printed', () => {
+  const h = harness();
+  const write = process.stdout.write;
+  let atPrint;
+  process.stdout.write = text => { if (String(text).includes('additionalContext')) atPrint = h.store.given(SESSION); return true; };
+  try { hook.main(['--event', 'UserPromptSubmit'], () => JSON.stringify({ cwd: h.dir, session_id: SESSION, prompt: 'x' }), optionsFor(h, {}, { state: 0, notes: 0 })); } finally { process.stdout.write = write; }
+  assert.equal(atPrint, null);
+  assert.equal(h.store.given(SESSION), K.key);
 });
 
 test('row 18: an agent edit of the record file is refused by the user-state guard', () => {

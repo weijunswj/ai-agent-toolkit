@@ -15,7 +15,7 @@ function fixture(t){
  const profile=task.createTaskSessionProfile({ ...capturedStack('owner-claude'),control_root:root,cwd:root,session_id:'controlled-parent',role:'G1'});
  // The parent serves on its pinned route: the newest main-thread assistant entry names its model and effort.
  const transcript=path.join(root,'parent-transcript.jsonl');
- fs.writeFileSync(transcript,JSON.stringify({type:'assistant',effort:'high',message:{model:'claude-opus-5-5',content:[{type:'text',text:'working'}]}})+'\n');
+ fs.writeFileSync(transcript,JSON.stringify({type:'assistant',effort:'high',message:{model:'claude-opus-5-6',content:[{type:'text',text:'working'}]}})+'\n');
  const event=(id,toolInput={model:'haiku'})=>({hook_event_name:'PreToolUse',tool_name:'Agent',session_id:profile.session_id,cwd:root,tool_use_id:id,transcript_path:transcript,tool_input:toolInput});
  const pre=(e,agent_route={environment:{}})=>task.taskPrecheck(e,{profile,agent_route});
  return{root,profile,transcript,event,pre};
@@ -25,7 +25,7 @@ test('task profile binds the exact parent route and mandatory host ask, with no 
  const f=fixture(t),config=task.renderSessionConfiguration(f.profile,path.resolve(__dirname,'../scripts/toolkit-claude-agent-hook.cjs'));
  assert.equal(f.profile.schema,task.SCHEMA);assert.equal(task.SCHEMA,'toolkit.v3.claude-task-session.v3');
  assert.equal(f.profile.purpose,'QUALIFICATION_ONLY');assert.equal(f.profile.inference_authority,'NONE_FROM_PROFILE');
- assert.deepEqual(f.profile.parent,{model:'claude-opus-5-5',effort:'high'});
+ assert.deepEqual(f.profile.parent,{model:'claude-opus-5-6',effort:'high'});
  assert.match(f.profile.registry_revision,/^[a-f0-9]{64}$/);
  assert.equal(Object.hasOwn(f.profile,'helper'),false);assert.equal(Object.hasOwn(f.profile,'helper_identity'),false);
  assert.equal(Object.hasOwn(f.profile.native_control,'leaf_disallowed_tools'),false);
@@ -34,7 +34,7 @@ test('task profile binds the exact parent route and mandatory host ask, with no 
  assert.equal(JSON.stringify(f.profile).includes('broader-native'),false);
  const changed=clone(f.profile);changed.resource_control.consumption_bounds=15;assert.throws(()=>task.validateTaskSessionProfile(changed),/PROFILE_DRIFT/);
  const g0=task.createTaskSessionProfile({ ...capturedStack('owner-claude'),control_root:f.root,cwd:f.root,session_id:'controlled-parent',role:'G0'});
- assert.deepEqual(g0.parent,{model:'claude-opus-5-5',effort:'high'},'G0 leads on the discovery route');
+ assert.deepEqual(g0.parent,{model:'claude-opus-5-6',effort:'xhigh'},'G0 leads on the discovery route');
 });
 test('actual task profile file is pinned and neither raw arguments nor global profile can select it',t=>{
  const f=fixture(t),file=path.join(f.root,'profiles','claude-task-session.json');fs.mkdirSync(path.dirname(file));const bytes=Buffer.from(JSON.stringify(f.profile));fs.writeFileSync(file,bytes);

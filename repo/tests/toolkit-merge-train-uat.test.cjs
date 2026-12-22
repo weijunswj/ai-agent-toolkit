@@ -102,14 +102,14 @@ test('land names only the bad member and lists its UAT problem with every other 
 // owner-test member's own line: #n)" for #1767 and #1748, whose own bodies have no Agent UAT line. The
 // manifest each member had is rebuilt from the real train table and member body. body now refuses an
 // owner-test member with no line in the manifest, and with one it names that member's own evidence; the
-// rest of the body is the train body GitHub holds. Red on main (1eb40a2): both bodies came out PASSED.
+// rest of the body, from its Tier line on, is the train body GitHub holds. Red on main (1eb40a2): both bodies came out PASSED.
 const REAL = require('./fixtures/merge-train-agent-uat-2026-12.json');
 const ROW = /^\| #(\d+) \| `([0-9a-f]{40})` \| (LIGHT|NORMAL|RISKY) \| (none|patch|minor|major) \| (\S+) \|$/gm;
 const realManifest = real => ({
   repository: 'weijunswj/ai-agent-toolkit',
-  members: [...real.body.matchAll(ROW)].map(([, pr, head, tier, bump, g2]) => {
+  members: [...real.body.matchAll(ROW)].map(([, pr, head, tier, , g2]) => {
     const own = real.members.find(member => member.pr === Number(pr)).body;
-    return { pr: Number(pr), head, g2, tier, bump, uat: /^UAT: .*$/m.exec(own)[0].trim(), links: own.split('\n').map(line => line.trim()).filter(line => /^(?:Closes|Refs) #\d+$/.test(line)) };
+    return { pr: Number(pr), head, g2, tier, uat: /^UAT: .*$/m.exec(own)[0].trim(), links: own.split('\n').map(line => line.trim()).filter(line => /^(?:Closes|Refs) #\d+$/.test(line)) };
   }),
 });
 const EVIDENCE = { 1767: 'fresh Claude Code chat in a clone of the branch: /memory lists AGENTS.md, no CLAUDE.md', 1748: 'refresh governance in a scratch governed repository: Still left list and merge card shown' };
@@ -129,12 +129,48 @@ test('body says Agent UAT: PASSED only from each owner-test member\'s own line (
     const text = train.body(train.checkManifest(manifest));
     const agentLine = `Agent UAT: PASSED (#${owners[0]}: ${EVIDENCE[owners[0]]})`;
     assert.equal(text.match(/^Agent UAT:.*$/gm).join('\n'), agentLine);
-    // Only the Agent UAT line differs from the body the train pull request holds.
+    // From the Tier line on, only the Agent UAT line and the Bump line trains of that day wrote differ from
+    // the body the train pull request holds.
     const real4Dec = real.body.replace(/\r\n/g, '\n').trimEnd();
     assert.match(real4Dec, /^Agent UAT: PASSED \(each owner-test member's own line: #\d+\)$/m);
-    assert.equal(text.trimEnd(), real4Dec.replace(/^Agent UAT: .*$/m, agentLine));
-    assert.deepEqual(require('../scripts/toolkit-pr-body.cjs').lineProblems(text, { toolkit: true }), [], 'the pull request body check passes the train body');
+    const fromTier = body => body.trimEnd().slice(body.indexOf('\nTier: ') + 1);
+    assert.equal(fromTier(text), fromTier(real4Dec).replace(/^Bump: .*\n/m, '').replace(/^Agent UAT: .*$/m, agentLine));
+    assert.deepEqual(require('../scripts/toolkit-pr-body.cjs').lineProblems(text, {}), [], 'the pull request body check passes the train body');
   }
+});
+
+// #1030 row 116: a member's live body (or title), or the train's own, whose closing word names a task no member
+// closes would close that task when the train lands, so land refuses it and names the line.
+test('land refuses a live title or body whose closing word names a task no member closes', t => {
+  const f = fixture(t);
+  const one = f.branch('pr-1', { 'b.txt': 'b\n' });
+  const two = f.branch('pr-2', { 'c.txt': 'c\n' });
+  const { result, out } = built(f, [f.member(1, one, { links: ['Refs #1808'] }), f.member(2, two, { links: ['Closes #34'] })]);
+  assert.equal(result.ok, true, JSON.stringify(result));
+  const live = path.join(f.root, 'live.json');
+  const land = (oneFacts, trainFacts = {}) => {
+    fs.writeFileSync(live, JSON.stringify({ default_branch: 'main', ...checkFacts.live(result.head, checkFacts.GREEN), 50: { state: 'OPEN', base: 'main', head: result.head, ...trainFacts },
+      1: { state: 'OPEN', head: one, body: MEMBER_BODY, ...oneFacts }, 2: { state: 'OPEN', head: two, body: `${MEMBER_BODY}\nCloses #34\n` } }));
+    return train.run(['land', '--manifest', out, '--pr', '50', '--head', result.head, '--main', 'main', '--live', live], f.repo, f.opts);
+  };
+  const said = landing => landing.problems.filter(problem => / closes /.test(problem));
+  const SPLIT = '. GitHub is proved to act on a closing word across a line break only in a commit message; Toolkit counts it here to be safe.';
+  const tail = (target, who = '#1', its = "#1's") => `closes ${target} when the train lands (GitHub reads a closing word before a task number), but no member on the train closes ${target}: if ${who} does finish ${target}, put "Closes ${target}" on a line of its own in ${its} body and in its "links" in the manifest, then land again; otherwise edit it so no closing word comes right before the number (Refs ${target}), then land again`;
+  assert.deepEqual(said(land({ body: `Change for the same fix\n\n#1808 row 132: more.\n\n${MEMBER_BODY}Refs #1808\n` })),
+    [`#1's live body, lines 1-3 ("Change for the same fix / #1808 row 132: more."), ${tail('#1808')}${SPLIT}`]);
+  assert.deepEqual(said(land({ title: 'Fixes #77: the reader' }, { body: 'Merge train.\n\nresolved:\n#78\n' })), [
+    `#1's live title, line 1 ("Fixes #77: the reader"), ${tail('#77')}`,
+    `the train pull request's live body, lines 3-4 ("resolved: / #78"), ${tail('#78', 'a member', "that member's")}${SPLIT}`,
+  ]);
+  const LINK = '. GitHub is proved to act on a /pull/ link after a closing word only in a commit message, where it names a pull request; Toolkit counts it here to be safe.';
+  assert.deepEqual(said(land({ body: `Fixes GH-79\nCloses https://github.com/example/repo/pull/80\n\n${MEMBER_BODY}` })), [
+    `#1's live body, line 1 ("Fixes GH-79"), ${tail('#79')}`,
+    `#1's live body, line 2 ("Closes https://github.com/example/repo/pull/80"), ${tail('#80')}${LINK}`,
+  ]);
+  // #2 closes #34 itself, and a closing word apart from its number (a full stop between) closes nothing.
+  const clean = land({ title: 'Read #34 again', body: `The same fix.\n\n#1808 row 132.\n\n${MEMBER_BODY}` }, { body: 'Merge train.\n\nCloses #34 (member #2, UAT: NOT_REQUIRED)\n' });
+  assert.deepEqual(said(clean), []);
+  assert.equal(clean.ok, true, clean.problems.join('\n'));
 });
 
 test('body names each owner-test member\'s own evidence on one line, and the manifest takes only a PASSED line with evidence', t => {

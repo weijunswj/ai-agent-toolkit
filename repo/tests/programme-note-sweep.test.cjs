@@ -595,7 +595,7 @@ test('an interrupted cut settles by read-back: no second post, no replay, link k
   let landed = false, stopped = false;
   f.github.intercept(call => {
     if (call.method === 'PATCH' && /issues\/12$/.test(call.path)) landed = true;
-    if (landed && !stopped && call.method === 'GET' && /issues\/12$/.test(call.path)) {
+    if (landed && !stopped && call.body?.query?.includes('pageHistory') && call.body.variables.number === 12) {
       stopped = true; throw Object.assign(new Error('Interrupted readback'), { code: 'PASS_LOCK_LOST' });
     }
   });
@@ -764,7 +764,7 @@ test('a pass that stopped for time finishes its redraw but posts and cuts no not
   }
   // The projection itself: asked to keep notes, it names the area's parts and leaves the page whole.
   const f = pageFixture(state, { count: 3, groups: ACTIVE, hand: HAND });
-  const kept = f.make().projectBody(12, f.page(), state.renderParentBlockBody(f.parent(), f.children, f.issues, new Map(), f.facts()), [], '3.57.0', null,
+  const kept = f.make().projectBody(12, f.page(), state.renderParentBlockBody(f.parent(), f.children, f.issues, f.facts()), [], '3.57.0', null,
     state.renderCurrentBlockBody(f.parent(), f.children, f.issues, f.NOW, null, f.facts()), null, 5, { parent: f.parent(), only: false, keepNotes: true });
   assert.equal(kept.noteCut, undefined); assert.equal(kept.noteKeys.length, 1);
   assert.ok(kept.body.includes(AREA));

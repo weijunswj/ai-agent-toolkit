@@ -217,7 +217,8 @@ test('the how-to guide shows the same commands', () => {
 function prompt(decision, text, environment = {}) {
   const stubGate = { ...gate, PromptHold: class { decide() { return decision; } }, sessionIdOf: () => 'session' };
   const mergeHold = { recordPromptNote: () => ({ count: 0, note: '' }) };
-  return claudeHook.respond('UserPromptSubmit', { cwd: process.cwd(), prompt: text }, { gate: stubGate, mergeHold, environment });
+  // In no repository, so the message carries nothing but the command's line, and no governed rules.
+  return claudeHook.respond('UserPromptSubmit', { cwd: os.tmpdir(), prompt: text }, { gate: stubGate, mergeHold, environment });
 }
 const added = result => result.hookSpecificOutput?.additionalContext || '';
 

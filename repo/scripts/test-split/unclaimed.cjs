@@ -15,13 +15,18 @@
 //      unittest, manage.py test, go test, npm test, node --test and the like): tests run there run
 //      outside the engine's legs, so they would run twice or unchecked. The check follows a step into
 //      the files it calls: each tracked shell script (.sh, .ps1, .cmd and the like) whose name a CI
-//      file, a package.json script, or a script they call holds, with `/` or `\` before it; each
-//      tracked file with no extension one of them names by its repo-relative path, when its first line
-//      is a #! naming a shell (a root-level one, whose path is a bare word, only where a caller runs
-//      it: by a path such as `./test`, or after a shell, `source` or `.`); and every tracked Makefile
-//      once one of them runs make. A script in
-//      another language (a Python or JavaScript file a step runs), and a file with no extension named
-//      only by its base name (a step that changes folder and runs `./test`), are not read.
+//      file, a package.json script, or a script they call holds, with `/`, `\` or cmd's `%~dp0` or
+//      `%%~dpI` before it; each tracked file with no extension one of them names by its repo-relative
+//      path, when its first line is a #! naming a shell (a root-level one, whose path is a bare word,
+//      only where a caller runs it: by a path that can be the root such as `./test`, `$DIR/test`,
+//      `%~dp0test`, `%%~fI\test` or `%~dp$PATH:1\test`, never `src/test`; after a shell (`bash.exe`
+//      and `C:/msys64/usr/bin/bash.exe` too), `source` or `.` and its options; into a shell's input,
+//      `bash < test`, `< test bash`, `then < test sudo bash` or `cat test 2>/dev/null | tee log | bash`;
+//      or as a shell's code, `bash -c "$(cat test)"`, `eval "$(< test)"` or `bash <<< "$(cat test)"`);
+//      and every tracked Makefile once one of them runs make. A script in another language (a Python
+//      or JavaScript file a step runs), a file with no extension named only by its base name (a step
+//      that changes folder and runs `./test`), and a shell named by a path with a space in it
+//      (`"C:\Program Files\Git\bin\bash.exe" test`) are not read.
 //
 // A piece runs a tool when its id is the tool's name (node-test, unittest, pytest, go-test, vitest,
 // jest): a repository whose generic piece runs a tool gives it that tool's name, or answers the
@@ -36,10 +41,11 @@
 //
 // The reads are default-deny: a package.json that is not plain JSON is a finding, and every other
 // file is scanned whole as text (any line break, quotes and backslashes removed first; for the file
-// names Signal 4 follows, each backslash read as a folder separator instead), so a comment
-// or an odd line end cannot hide a word, and a word in a comment is a finding like any other. It
-// catches tests a repository adds and forgets to claim, not deliberate hiding; review still asks
-// whether new tests run in CI. Pure: the caller lists the tracked paths and reads the files.
+// names Signal 4 follows, each backslash read as a folder separator and each backtick as a space
+// instead), so a comment or an odd line end cannot hide a word, and a word in a comment is a
+// finding like any other. It catches tests a repository adds and forgets to claim, not deliberate
+// hiding; review still asks whether new tests run in CI. Pure: the caller lists the tracked paths
+// and reads the files.
 
 const path = require('node:path');
 
@@ -156,58 +162,253 @@ const NO_EXTENSION = /^[^.]+$/;
 const SHELL_SHEBANG = /^#!\s*(?:\S*\/)?(?:env\s+(?:-\S+\s+)*)?(?:\S*\/)?(?:(?:a|ba|da|k|z)?sh|pwsh)(?:\s|$)/;
 // A character that may sit next to a file name inside a longer name.
 const NAME_CHAR = /[A-Za-z0-9_.-]/;
+// A cmd expansion (read lowercased): `%~`, cmd's modifiers, then a batch argument's digit or a for-loop
+// variable's letter or `_`. A batch argument or a batch file's for-loop variable (`%%`) with the `p`
+// modifier and only `d` or `s` beside it (`%~dp0`, `%~p0`, `%~sdp0`, `%%~dpI`) is a folder ending in
+// a backslash, so a name may follow it with no separator (`"%~dp0ci.sh"`, `"%%~dpIci.sh"`):
+// BATCH_FOLDER_TAIL matches the end of the text before such a name (`n` and `x` add the script's own
+// name). BATCH_FOLDER_NAME matches the part rootPathBefore reads back from a `/` after `%~`, with any
+// dots after it (`%~dp0..\test`, `%~1\test`, `%%~fI\test`, `%%~R\test`, `%%~f_\test`); after cmd's
+// `$PATH:` modifier (`%~dp$PATH:1\test`) it is the variable alone (BATCH_PATH_NAME), and
+// BATCH_PATH_LEAD matches the `%~` and modifiers before the `$`.
+const BATCH_FOLDER_TAIL = /(?:%~[ds]{0,2}p[ds]{0,2}\d|%%~[ds]{0,2}p[ds]{0,2}[a-z_])$/;
+const BATCH_FOLDER_NAME = /^[fdpnxsatz]{0,12}[a-z0-9_]\.*$/;
+const BATCH_PATH_NAME = /^[a-z0-9_]\.*$/;
+const BATCH_PATH_LEAD = /%~[fdpnxsatz]{0,12}$/;
+const BATCH_FOLDER_READ = 16;
+// PowerShell's variable scopes and the drives a folder variable is read from (`$env:ROOT`,
+// `$script:Root`), read lowercased.
+const PWSH_SCOPE = /^(?:env|global|local|private|script|using|variable|workflow)$/;
+
+// Whether the text before position `at` ends with a cmd batch argument's folder (BATCH_FOLDER_TAIL).
+// It reads a fixed number of characters back, so a long line is read about once.
+const afterBatchFolder = (text, at) => BATCH_FOLDER_TAIL.test(text.slice(Math.max(0, at - BATCH_FOLDER_READ), at));
 
 // Whether a text read by pathText names a file: its base name (or, for a file with no extension, its
 // path) in any case (Windows finds `Build.cmd` as `build.cmd`), not inside a longer name. A path or a
-// folder before it, joined by `/` or `\`, does not matter, so a step's working directory cannot hide
-// the script it runs.
+// folder before it, joined by `/` or `\` or a cmd batch argument's folder (`%~dp0`), does not matter,
+// so a step's working directory cannot hide the script it runs.
 function mentions(scanned, base) {
   const text = scanned.toLowerCase();
   const name = base.toLowerCase();
   for (let at = text.indexOf(name); at !== -1; at = text.indexOf(name, at + 1)) {
     const end = at + name.length;
-    if ((at === 0 || !NAME_CHAR.test(text[at - 1])) && (end === text.length || !NAME_CHAR.test(text[end]))) return true;
+    if ((at === 0 || !NAME_CHAR.test(text[at - 1]) || afterBatchFolder(text, at)) && (end === text.length || !NAME_CHAR.test(text[end]))) return true;
   }
   return false;
 }
 
-// What runs a file named on its own: a shell (by name or absolute path), `source` or `.`, then any
-// options (read lowercased): short or long flags (`-eu`, `--norc`, `+x`), a set option with its name
-// (`-o pipefail`, `-eo pipefail`, `+o`, bash's `-O` and `+O`) or a startup file option with its file
-// (`--rcfile f`). runsFileBefore reads the words back from the file name, at most MAX_SHELL_WORDS
-// of them: past that many options it counts the file as run, so a missed follow cannot hide there.
-const RUNS_FILE = /^(?:\/(?:[a-z0-9_.-]+\/)*)?(?:(?:a|ba|da|k|z)?sh|pwsh|source|\.)$/;
-const SHELL_FLAG = /^(?:--?[a-z][a-z-]*|\+[a-z]+)$/;
-const SHELL_SET_OPTION = /^[-+][a-z]*o$/;
-const SHELL_SET_NAME = /^[a-z_]+$/;
-const SHELL_FILE_OPTION = /^--(?:rcfile|init-file)$/;
+// What runs a file named on its own: a shell (by name, absolute path or Windows drive path), `source`
+// or `.`, then any options (read lowercased): short or long flags (`-eu`, `--norc`, `+x`), the
+// end-of-options marker `--`, or an option and its value word (`-o pipefail`, `-O extglob`,
+// `--rcfile f`, pwsh's `-ExecutionPolicy Bypass`), except the word after a command option (`-c`,
+// `-ec`, pwsh's `-Command`), which is code. A file read into a shell's standard input (`bash < test`,
+// `bash -s <test`, `bash 0< test`) is run too, with the same options before the `<`, and so is one
+// whose redirection starts its command (at the line start, after a command break, a keyword such as
+// `then` or `{` (REDIRECT_START), or `exec`) when that command is a shell, past any wrappers (`sudo`,
+// `env` and the like), their flags and `NAME=value` words (`< test bash`, `{ < test sudo bash; }`);
+// a here-document (`<<`) is not. A shell may be named with Windows' `.exe` (`bash.exe`).
+// runsFileBefore reads the words back from the file name, at most MAX_SHELL_WORDS of them: past that
+// many options it counts the file as run, so a missed follow cannot hide there. Each mention reads at
+// most MAX_READ characters of its line each way, and a read that reaches that bound counts the file as
+// run too, so a long line is read a bounded amount per mention.
+const RUNS_FILE = /^(?:(?:[a-z]:)?\/(?:[a-z0-9_.-]+\/)*)?(?:(?:(?:a|ba|da|k|z)?sh|pwsh)(?:\.exe)?|source|\.)$/;
+const SHELL = /^(?:(?:[a-z]:)?\/(?:[a-z0-9_.-]+\/)*)?(?:(?:a|ba|da|k|z)?sh|pwsh)(?:\.exe)?$/;
+const CAT = /^(?:(?:[a-z]:)?\/(?:[a-z0-9_.-]+\/)*)?cat$/;
+const WRAPPER = /^(?:(?:[a-z]:)?\/(?:[a-z0-9_.-]+\/)*)?(?:sudo|doas|env|exec|command|nice|nohup|time)$/;
+const ASSIGNMENT = /^[a-z_][a-z0-9_]*=/;
+const SHELL_FLAG = /^(?:--?[a-z][a-z-]*|\+[a-z]+|--)$/;
+const COMMAND_OPTION = /^(?:-[a-z]{0,3}c[a-z]{0,3}|--?command(?:withargs)?|-encodedcommand)$/;
 const COMMAND_BREAK = /[;&|()]/;
+// A word that ends a command, or a CI step's `run:` key, so the redirection after it starts the next
+// command (`x && < test bash`, `run: < test bash`), and the keywords and `exec` that a command may
+// follow (`if x; then < test bash; fi`, `{ < test bash; }`, `exec < test bash`).
+const ENDS_COMMAND = /(?:[;&|(]|^run:)$/;
+const REDIRECT_START = /^(?:if|then|do|else|elif|while|until|\{|!|exec|time)$/;
+// A redirection's operator at the start of a word (`2>`, `2>&`, `&>`), and one that sends cat's output
+// away from the pipe (`> out`, `1>out`, `>&2`, `&>log`); `2>/dev/null` and `2>&1` do not.
+const REDIRECTION = /\d?[<>]>?&?|&>>?/y;
+const STDOUT_REDIRECT = /^(?:1|&)?>/;
 const MAX_SHELL_WORDS = 64;
+const MAX_READ = 512;
 
-// Whether text[lineStart, at), a line's text before a file name, ends with what runs that file.
-function runsFileBefore(text, lineStart, at) {
+// The words of a line read back from a position, at most MAX_READ characters: word() returns the word
+// before the last one read, '' at the line start, or null once the read reaches its bound first.
+function wordsBack(text, lineStart, at) {
+  const floor = Math.max(lineStart, at - MAX_READ);
   let pos = at;
-  if (pos === lineStart || !/\s/.test(text[pos - 1])) return false;
-  const word = () => {
-    while (pos > lineStart && /\s/.test(text[pos - 1])) pos -= 1;
+  return () => {
+    while (pos > floor && /\s/.test(text[pos - 1])) pos -= 1;
     const stop = pos;
-    while (pos > lineStart && !/\s/.test(text[pos - 1])) pos -= 1;
-    return text.slice(pos, stop);
+    while (pos > floor && !/\s/.test(text[pos - 1])) pos -= 1;
+    return pos === floor && floor > lineStart ? null : text.slice(pos, stop);
   };
-  let current = word();
+}
+
+// The words of a line read forward from a position, at most MAX_READ characters, each up to a space or
+// a command break: word() returns the next word, '' at a command break or the line end, or null once
+// the read reaches its bound first.
+function wordsAfter(text, lineEnd, from) {
+  const end = lineEnd === -1 ? text.length : lineEnd;
+  const stop = Math.min(end, from + MAX_READ);
+  let pos = from;
+  return () => {
+    while (pos < stop && /\s/.test(text[pos])) pos += 1;
+    const start = pos;
+    while (pos < stop && !/\s/.test(text[pos]) && !COMMAND_BREAK.test(text[pos])) pos += 1;
+    return pos === stop && stop < end ? null : text.slice(start, pos);
+  };
+}
+
+// Whether the command read forward (word, from wordsAfter) is a shell, past any wrappers (`sudo`,
+// `/usr/bin/env`, `exec` and the like), their flags and `NAME=value` words.
+function shellAfter(word) {
+  let wrapped = false;
   for (let read = 0; read < MAX_SHELL_WORDS; read += 1) {
+    const current = word();
+    if (current === null) return true;
     if (!current) return false;
-    const before = word();
-    if ((SHELL_SET_OPTION.test(before) && SHELL_SET_NAME.test(current)) || (SHELL_FILE_OPTION.test(before) && !COMMAND_BREAK.test(current))) current = word();
-    else if (SHELL_FLAG.test(current)) current = before;
-    else return RUNS_FILE.test(current.split(COMMAND_BREAK).at(-1));
+    if (SHELL.test(current)) return true;
+    if (WRAPPER.test(current) || ASSIGNMENT.test(current)) wrapped = true;
+    else if (!wrapped || !SHELL_FLAG.test(current)) return false;
   }
   return true;
 }
 
+// Whether the words read back (word, from wordsBack) are a shell's options and then the shell.
+function shellBefore(word) {
+  let shell = word();
+  for (let read = 0; shell !== null && SHELL_FLAG.test(shell) && read < MAX_SHELL_WORDS; read += 1) shell = word();
+  return shell === null || SHELL.test(shell.split(COMMAND_BREAK).at(-1));
+}
+
+// Whether text[lineStart, at), a line's text before a file name, ends with what runs that file; for a
+// redirection that starts its command, the words after the file name (from `end`) are that command.
+function runsFileBefore(text, lineStart, lineEnd, at, end) {
+  if (at === lineStart || !/[\s<]/.test(text[at - 1])) return false;
+  const word = wordsBack(text, lineStart, at);
+  let current = word();
+  if (current === null) return true;
+  if (current.endsWith('<')) {
+    if (current.endsWith('<<')) return false;
+    // Standard input's number before the `<` (`bash 0< test`) belongs to the redirection.
+    current = /^0?<$/.test(current) ? word() : current.slice(0, -1);
+    if (current === null) return true;
+    // `$(< test)` is the file's text, as `$(cat test)` is.
+    if (current.endsWith('$(') && substitutionRuns(current.slice(0, -2), word)) return true;
+    if (!current || ENDS_COMMAND.test(current)) return shellAfter(wordsAfter(text, lineEnd, end));
+    // A keyword may also be a shell's argument or option value (`bash -s if < test`), so with no
+    // shell after the file the words before it are read as for any other `<`.
+    if (REDIRECT_START.test(current) && shellAfter(wordsAfter(text, lineEnd, end))) return true;
+  }
+  for (let read = 0; read < MAX_SHELL_WORDS; read += 1) {
+    if (current === null) return true;
+    if (!current) return false;
+    if (SHELL_FLAG.test(current)) {
+      current = word();
+      continue;
+    }
+    if (RUNS_FILE.test(current.split(COMMAND_BREAK).at(-1))) return true;
+    if (COMMAND_BREAK.test(current)) return false;
+    // Not a flag and not what runs the file: the value of the option before it, or the end.
+    const before = word();
+    if (before === null) return true;
+    if (!SHELL_FLAG.test(before) || before === '--' || COMMAND_OPTION.test(before)) return false;
+    current = word();
+  }
+  return true;
+}
+
+// Whether a `$(...)` substitution's output is code that runs, from `prefix`, the text glued before
+// its `$(` (`<<<` or nothing), and the words read back before it (word, from wordsBack): eval's
+// argument, the code word of a shell's command option (`bash -e -c`), or a shell's here-string
+// (`bash <<< "$(cat test)"`).
+function substitutionRuns(prefix, word) {
+  let before = prefix;
+  if (!before) {
+    before = word();
+    if (before === null || before === 'eval') return true;
+    if (COMMAND_OPTION.test(before)) return shellBefore(word);
+  }
+  if (!before.endsWith('<<<')) return false;
+  const glued = before.slice(0, -3);
+  return glued ? SHELL.test(glued.split(COMMAND_BREAK).at(-1)) : shellBefore(word);
+}
+
+// Whether the file named at text[at, end) is read by cat (and its flags) into a shell on its line:
+// piped (`cat test | bash`, `cat test 2>/dev/null | sudo bash -s`, `cat test | tee log | bash`), past
+// cat's other words unless one sends its output elsewhere (STDOUT_REDIRECT), where any shell word in a
+// later piped command counts, read up to a break other than a single `|`, at most MAX_SHELL_WORDS
+// words; or as the code of a shell's command option, of eval or of a shell's here-string
+// (`bash -c "$(cat test)"`, `eval "$(cat test)"`, `bash <<< "$(cat test)"`).
+function catsIntoShell(text, lineStart, lineEnd, at, end) {
+  if (at === lineStart || !/\s/.test(text[at - 1])) return false;
+  const word = wordsBack(text, lineStart, at);
+  let current = word();
+  for (let read = 0; current !== null && SHELL_FLAG.test(current) && read < MAX_SHELL_WORDS; read += 1) current = word();
+  if (current === null) return true;
+  const command = current.split(COMMAND_BREAK).at(-1);
+  if (!CAT.test(command)) return false;
+  const glued = current.slice(0, -command.length);
+  if (glued.endsWith('$(') && substitutionRuns(glued.slice(0, -2), word)) return true;
+  const lineStop = lineEnd === -1 ? text.length : lineEnd;
+  const stop = Math.min(lineStop, end + MAX_READ);
+  let pos = end;
+  let piped = false;
+  for (let read = 0; read < MAX_SHELL_WORDS; read += 1) {
+    while (pos < stop && /\s/.test(text[pos])) pos += 1;
+    if (pos === stop) return stop < lineStop;
+    // A single `|` pipes on to the next command; `||` is a command break, which ends the read.
+    if (text[pos] === '|') {
+      if (text[pos + 1] === '|') return false;
+      piped = true;
+      pos += 1;
+      continue;
+    }
+    const start = pos;
+    // A redirection's `&` (`2>&1`, `&>log`) is part of its word, not a command break.
+    REDIRECTION.lastIndex = pos;
+    if (!piped && REDIRECTION.test(text)) pos = Math.min(stop, REDIRECTION.lastIndex);
+    while (pos < stop && !/\s/.test(text[pos]) && !COMMAND_BREAK.test(text[pos])) pos += 1;
+    if (pos === stop && stop < lineStop) return true;
+    if (pos === start) return false;
+    const current = text.slice(start, pos);
+    if (piped ? SHELL.test(current) : STDOUT_REDIRECT.test(current)) return piped;
+  }
+  return false;
+}
+
+// Whether text[lineStart, at), a line's text before a root-level file's name, ends with a path that
+// can resolve to the repository root: a `/` after nothing a name holds (`./test`, `../test`,
+// `${{ github.workspace }}/test`, `${DIR}/test`, `$(pwd)/test`, `` `pwd`/test ``, `%DIR%/test`,
+// `~/test`, `/test`) or after a variable (`$DIR/test`, a pwsh scope or drive such as `$env:DIR/test`
+// and `$script:Root/test` (PWSH_SCOPE), cmd's batch argument or for-loop variable folder
+// `%~dp0../test` or `%%~fI/test` (BATCH_FOLDER_NAME), or one after cmd's `$PATH:` modifier
+// `%~dp$PATH:1/test` (BATCH_PATH_NAME)). A folder or host name before the `/`
+// (`src/test`, `%~dp0src/test`, `https://example.com/test`, `http://$host:8080/test`, `c:root/test`)
+// names another file. The names read back stop at the `/` and the `:`, so a long line is read about
+// once.
+function rootPathBefore(text, lineStart, at) {
+  if (at === lineStart || text[at - 1] !== '/') return false;
+  let pos = at - 1;
+  while (pos > lineStart && NAME_CHAR.test(text[pos - 1])) pos -= 1;
+  const name = text.slice(pos, at - 1);
+  if (!/[^.]/.test(name)) return true;
+  if (text[pos - 1] === '$') return true;
+  if (text[pos - 1] === '~' && text[pos - 2] === '%') return BATCH_FOLDER_NAME.test(name);
+  if (text[pos - 1] !== ':') return false;
+  let scope = pos - 1;
+  while (scope > lineStart && /[a-z]/.test(text[scope - 1])) scope -= 1;
+  if (text[scope - 1] !== '$') return false;
+  const scopeName = text.slice(scope, pos - 1);
+  if (scopeName === 'path' && BATCH_PATH_LEAD.test(text.slice(Math.max(lineStart, scope - 1 - BATCH_FOLDER_READ), scope - 1))) return BATCH_PATH_NAME.test(name);
+  return PWSH_SCOPE.test(scopeName);
+}
+
 // Whether a text read by pathText runs a root-level file with no extension, whose path is its base
-// name and so any word (`echo test`, `if test -f`): named by a path (`./test`, `$DIR/test`), or after
-// what runs a file (runsFileBefore) on its line. A shell finds no such file on PATH by the bare name.
+// name and so any word (`echo test`, `if test -f`): named by a path that can be the root
+// (rootPathBefore, or right after cmd's `%~dp0`), after what runs a file (runsFileBefore), or read by
+// cat into a shell (catsIntoShell), on its line. A shell finds no such file on PATH by the bare name.
 // The line start moves forward with the matches, so a long line is read about once.
 function runsRootFile(scanned, name) {
   const text = scanned.toLowerCase();
@@ -218,8 +419,7 @@ function runsRootFile(scanned, name) {
     while (lineEnd !== -1 && lineEnd < at) { lineStart = lineEnd + 1; lineEnd = text.indexOf('\n', lineStart); }
     const end = at + base.length;
     if (end !== text.length && NAME_CHAR.test(text[end])) continue;
-    if (at > 0 && text[at - 1] === '/') return true;
-    if (runsFileBefore(text, lineStart, at)) return true;
+    if (rootPathBefore(text, lineStart, at) || afterBatchFolder(text, at) || runsFileBefore(text, lineStart, lineEnd, at, end) || catsIntoShell(text, lineStart, lineEnd, at, end)) return true;
   }
   return false;
 }
@@ -311,9 +511,10 @@ function scanText(text) {
 }
 
 // The text as Signal 4 reads the file names in it: joined, every backslash a `/` (a Windows path's
-// folder separator), then quotes gone.
+// folder separator), every backtick a space (a command substitution's edge, so `` `pwd`/test `` keeps
+// the `/` after it apart from the name before it), then quotes gone.
 function pathText(text) {
-  return joinedText(text).replace(/\\/g, '/').replace(/["'`]/g, '');
+  return joinedText(text).replace(/\\/g, '/').replace(/`/g, ' ').replace(/["']/g, '');
 }
 
 // The 1-based line of a position in a scanned text.

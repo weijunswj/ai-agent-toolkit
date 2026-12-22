@@ -894,7 +894,7 @@ test('E4: attention writes the open net findings into the cache for the turn-end
 // ---- Owner waits --------------------------------------------------------------------------------
 
 test('attention lists every task waiting on the owner, read from the children at read time, and says unknown when a child cannot be read', () => {
-  const catalogue = [423, 424, 425, 426, 427].map((issue, order) => ({ issue, class: 'COMMITTED', parent: 421, order }));
+  const catalogue = [423, 424, 425, 426, 427].map((issue, at) => ({ issue, class: 'COMMITTED', parent: 421, order: at + 1 }));
   // Agent UAT first: an owed UAT waits on the owner only once the agent's UAT passed at its head.
   const agentPassed = (doc, head) => { doc.private = { ...doc.private, agent_uat: { state: 'PASSED', at_head: head, evidence: 'evidence/agent-uat/REPORT.md' } }; };
   const fx = fixture({ catalogue });
@@ -965,9 +965,9 @@ test('attention lists every open pull request with its owner, next step and fail
   const before = hours => new Date(fx.github.clock - hours * 3600 * 1000).toISOString();
   const job = (name, conclusion) => ({ __typename: 'CheckRun', name, status: 'COMPLETED', conclusion, completedAt: before(1), databaseId: 1, checkSuite: { app: { databaseId: 15368 }, workflowRun: { event: 'pull_request', file: { path: '.github/workflows/validate.yml' } } }, isRequired: false });
   fx.github.addPr(900, { head: SHA_A, title: 'The owned slice', body: 'Refs #423', createdAt: before(30), contexts: [job('validate', 'FAILURE')] });
-  fx.github.addPr(901, { head: SHA_A, title: 'A title that runs past\u0007 the sixty characters the list keeps of it', createdAt: before(7 * 24 + 1), author: 'app/github-actions', isDraft: true });
+  fx.github.addPr(901, { head: 'd'.repeat(40), title: 'A title that runs past\u0007 the sixty characters the list keeps of it', createdAt: before(7 * 24 + 1), author: 'app/github-actions', isDraft: true });
   fx.github.addPr(902, { head: SHA_B, title: 'Refresh the shards', createdAt: before(2), contexts: [job('gate', 'FAILURE'), job('validate', 'FAILURE'), job('lint', 'SUCCESS')] });
-  fx.github.addPr(903, { head: SHA_B, title: 'A new one', createdAt: before(0.5) });
+  fx.github.addPr(903, { head: 'e'.repeat(40), title: 'A new one', createdAt: before(0.5) });
   const flaggedAfter = new Date(Date.parse(before(0.5)) + 24 * 3600 * 1000).toISOString();
   fx.github.storePulls.push({ number: 12, title: 'Store clean-up', draft: false, created_at: before(26) });
   fx.run(['refresh']);
@@ -1321,4 +1321,19 @@ test('1.11 owner steps: attention and a controller write carry a passed review a
   assert.equal(fx.ctrl(['update', '--issue', '1602', '--patch', patch]).error, null);
   assert.deepEqual(steps(), [held], 'a controller write keeps the merge OK owed');
   assert.ok(carryReads.length > 0, 'the write read the carry again');
+});
+
+// Row 201 on #1467 (SQAG takeover review B6): --next has a length cap, and both the help and the refusal name it.
+test('ack --next names its length cap in the help and in the refusal', () => {
+  const fx = fixture();
+  fx.github.addIssue(470);
+  fx.run(['refresh']);
+  const { id } = fx.parentDoc().attention[0];
+  const cap = String(state.ATTENTION_NOTE_LIMIT);
+  assert.throws(() => cli.parseArgs(['ack', '--finding', id, '--session', controller.session, '--controller']), error => error.code === 'USAGE' && error.message.includes(`at most ${cap} characters`));
+  const long = fx.ctrl(['ack', '--finding', id, '--next', 'x'.repeat(state.ATTENTION_NOTE_LIMIT + 1)]);
+  assert.match(long.error?.message || '', new RegExp(`--next <the step you will take> of at most ${cap} characters`));
+  assert.equal(fx.parentDoc().attention[0].state, 'new', 'nothing is written');
+  const header = require('node:fs').readFileSync(require.resolve('../../skills/github-program-reconciler/scripts/programme.cjs'), 'utf8');
+  assert.match(header, new RegExp(`ack --finding <id> --next <step, at most ${cap} characters>`));
 });

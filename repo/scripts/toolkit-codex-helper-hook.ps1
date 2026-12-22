@@ -59,7 +59,21 @@ try {
     $readings += ($sequenced -replace ',', ' '), ($sequenced -replace ',', '')
   }
   $command = (@($command) + @($readings | Where-Object { $_ -cne $command })) -join "`n"
-  $guardedShell = $command -match '(?s)\bgit\b.*\b(?:commit|push)\b' -or $command -match '(?s)\bgh\b.*\bpr\b.*\b(?:create|new|edit|merge)\b' -or $command -match '(?s)\bgh\b.*\bissue\b.*\bclose\b' -or $command -match '(?s)\bgh\b.*\b(?:merge|sync|alias|api)\b' -or $command -match 'merge-approvals|user-state|TOOLKIT_HOST_SESSION|toolkit-(?:merge-hold|governance-hook|codex-helper-hook)' -or $command -match '\b(?:claude|codex)\b'
+  # Words that stand in this order, each looked for from where the one before it ends, so the search is one
+  # pass over the text (WordsInOrder in toolkit-shell-call.cjs). As one pattern (git, anything, push)
+  # 180,000 characters of git words outlasted Codex's 120-second hook limit, and Codex then runs the call.
+  $guardedWords = @(@('git', 'commit|push'), @('gh', 'pr', 'create|new|edit|merge'), @('gh', 'issue', 'close'), @('gh', 'merge|sync|alias|api'))
+  $inOrder = $false
+  foreach ($words in $guardedWords) {
+    $at = 0
+    foreach ($word in $words) {
+      $found = [regex]::new("\b(?:$word)\b", [System.Text.RegularExpressions.RegexOptions]::IgnoreCase).Match($command, $at)
+      if (-not $found.Success) { break }
+      $at = $found.Index + $found.Length
+    }
+    if ($found.Success) { $inOrder = $true; break }
+  }
+  $guardedShell = $inOrder -or $command -match'merge-approvals|user-state|TOOLKIT_HOST_SESSION|toolkit-(?:merge-hold|governance-hook|codex-helper-hook)' -or $command -match '\b(?:claude|codex)\b'
   # The shell tool names Codex may report (toolkit-shell-call.cjs holds the same list).
   $shellTool = $toolName -cmatch '^(?:Bash|PowerShell|Monitor|exec_command|shell|local_shell)$'
   if ($shellTool -and -not $guardedShell) {

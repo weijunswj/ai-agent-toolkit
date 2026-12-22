@@ -9,6 +9,7 @@ const os = require('node:os');
 const path = require('node:path');
 const { spawnSync } = require('node:child_process');
 const test = require('node:test');
+const hostile = require('./support/hostile-inputs.cjs');
 const { SCOPE, check, inventory, ownerGraph, readScope } = require('../scripts/check-hook-scope.cjs');
 const { TreeReader, dataPathsOf, edgesOf } = require('../scripts/toolkit-hook-graph.cjs');
 
@@ -372,6 +373,9 @@ test('node child-process edges: node with a script path through any call, fork a
 test('launch and load forms beyond the plain ones are followed or flagged, never silent', t => {
   const root = tempRoot(t, 'forms');
   for (const name of ['a', 't', 'u']) write(root, `repo/scripts/${name}.cjs`, "'use strict';\n");
+  write(root, 'repo/scripts/child_process-helpers.mjs', 'export const x = 1;\n');
+  // a.cjs's full path as NODE_OPTIONS writes it (forward slashes inside double quotes).
+  const NODE_A = path.join(root, 'repo', 'scripts', 'a.cjs').replace(/\\/g, '/');
   const P = "const path = require('node:path');\nconst cp = require('node:child_process');\n";
   const T = "path.join(__dirname, 't.cjs')";
   const A = "path.join(__dirname, 'a.cjs')";
@@ -486,9 +490,101 @@ test('launch and load forms beyond the plain ones are followed or flagged, never
     ["require('node:process')[name] held in a spec", "const spec = { command: require('node:process')[name] };", { flagged: [/^require\('node:process'\)\[name\] held as a value/] }],
     ['const p = process; p[name]', `const p = process;\ncp.spawnSync(p[name], [${T}]);`, { spawned: [TS] }],
     ['const p = process; p[name] held in a spec', 'const p = process;\nconst spec = { command: p[name] };', { flagged: [/^p\[name\] held as a value/] }],
+    // child_process and worker_threads taken by an ESM import (`esm`: the file has no require prefix)
+    ["import cp from child_process, then cp['fork'](t)", `import cp from 'node:child_process';\ncp['fork'](${T});`, { esm: true, flagged: [/^fork used as a value \(cp\['fork'\]/] }],
+    ['import * as cp, then cp.fork.bind(cp)', `import * as cp from 'node:child_process';\nconst start = cp.fork.bind(cp);\nstart(${T});`, { esm: true, flagged: [/^fork used as a value \(cp\.fork\.bind/] }],
+    ["import cp, { spawn }, then cp['fork'](t)", `import cp, { spawn } from 'child_process';\ncp['fork'](${T});`, { esm: true, flagged: [/^fork used as a value \(cp\['fork'\]/] }],
+    ['import { fork as start }', `import { fork as start } from 'node:child_process';\nstart(${T});`, { esm: true, spawned: [TS] }],
+    ['import { Worker as W }', `import { Worker as W } from 'node:worker_threads';\nnew W(${T});`, { esm: true, spawned: [TS] }],
+    ["import wt from worker_threads, then new wt['Worker'](t)", `import wt from 'node:worker_threads';\nnew wt['Worker'](${T});`, { esm: true, flagged: [/^Worker used as a value \(wt\['Worker'\]/] }],
+    // node's own loader held as a value or read through a computed key
+    ["require('node:module')._load held in a const", `const load = require('node:module')._load;\nload(${T});`, { flagged: [/^_load used as a value \(.*\._load;.*\) loads what the check cannot follow$/] }],
+    ['_load destructured', `const { _load } = require('node:module');\n_load(${T});`, { flagged: [/^_load used as a value \(\{_load\}=require/] }],
+    ["Module['_load'](t)", `const Module = require('node:module');\nModule['_load'](${T});`, { flagged: [/^_load used as a value \(Module\['_load'\]/] }],
+    // require read through a computed key of module
+    ["module['require'](t)", `module['require'](${T});`, { flagged: [/^require used as a value \(module\['require'\]/] }],
+    ["module?.['require']('./t.cjs')", "module?.['require']('./t.cjs');", { flagged: [/^require used as a value \(module\?\.\['require'\]/] }],
+    // a node command line built from a list and held in a const, and npx with its own flags first
+    ["['node', t].join(' ') held in a const", `const line = ['node', ${T}].join(' ');\ncp.execSync(line);`, { flagged: [/^execSync\(line\) is a shell command line/] }],
+    ["an 'npx -y node t' command line", "cp.execSync('npx -y node t.cjs');", { flagged: [/^execSync\('npx -y node t\.cjs.*shell command line/] }],
+    ["an 'npx --package=x -p y node t' command line", "cp.execSync('npx --package=x -p y node t.cjs');", { flagged: [/^execSync\('npx --package=x -p y node.*shell command line/] }],
+    // a preload written as one --flag=module item, and a main script after a preload
+    ["'--import=./a.cjs', then t", `cp.spawnSync(process.execPath, ['--import=./a.cjs', ${T}]);`, { spawned: [TS], flagged: [/^spawnSync\('\.\/a\.cjs'\) is relative to the working folder$/] }],
+    ["'--require=<a's full path>', then t", `cp.spawnSync(process.execPath, [${JSON.stringify(`--require=${path.join(root, 'repo', 'scripts', 'a.cjs')}`)}, ${T}]);`, { spawned: [AS, TS] }],
+    ["'--import=./a.cjs', then a variable main script", "cp.spawnSync(process.execPath, ['--import=./a.cjs', main]);", { flagged: [/^spawnSync\('\.\/a\.cjs'\) is relative/, /names a main script after a preload the check cannot follow/] }],
+    ["'--inspect=9229' is no preload", `cp.spawnSync(process.execPath, ['--inspect=9229', ${T}]);`, { spawned: [TS] }],
+    ["['-r', a, 'main.cjs']: a relative main script after a preload", `cp.spawnSync(process.execPath, ['-r', ${A}, 'main.cjs']);`, { spawned: [AS], flagged: [/^spawnSync\('main\.cjs'\) is relative to the working folder$/] }],
+    // process held through globalThis other than as globalThis.process
+    ["const p = globalThis['process']; p[name]", `const p = globalThis['process'];\ncp.spawnSync(p[name], [${T}]);`, { spawned: [TS] }],
+    ['const p = globalThis?.process; p[name]', `const p = globalThis?.process;\ncp.spawnSync(p[name], [${T}]);`, { spawned: [TS] }],
+    ['const { process: p } = globalThis; p[name]', `const { process: p } = globalThis;\ncp.spawnSync(p[name], [${T}]);`, { spawned: [TS] }],
+    ["const p = globalThis['process'], held in a spec", "const p = globalThis['process'];\nconst spec = { command: p[name] };", { flagged: [/^p\[name\] held as a value/] }],
+    ['const { process: p } = globalThis, held in a spec', 'const { process: p } = globalThis;\nconst spec = { command: p[name] };', { flagged: [/^p\[name\] held as a value/] }],
+    // process assigned inside a ternary, where `process :` is no destructuring key
+    ['ok ? p = process : 0; p[name]', `let p;\nok ? p = process : 0;\ncp.spawnSync(p[name], [${T}]);`, { spawned: [TS] }],
+    ['ok ? p = process : 0, held in a spec', 'let p;\nok ? p = process : 0;\nconst spec = { command: p[name] };', { flagged: [/^p\[name\] held as a value/] }],
+    ["ok ? p = globalThis['process'] : 0; p[name]", `let p;\nok ? p = globalThis['process'] : 0;\ncp.spawnSync(p[name], [${T}]);`, { spawned: [TS] }],
+    // fork or Worker handed on by an export or a re-export: only an import clause names it
+    ['a required fork exported under another name', "const { fork } = require('node:child_process');\nexport { fork as run };", { flagged: [/^fork handed on by an export \(export\{fork as run\}\)/] }],
+    ['an imported fork exported under another name', "import { fork } from 'node:child_process';\nexport { fork as run };", { esm: true, flagged: [/^fork handed on by an export \(export\{fork as run\}\)/] }],
+    ['an imported fork exported as itself', "import { fork } from 'node:child_process';\nexport { fork };", { esm: true, flagged: [/^fork handed on by an export \(export\{fork\}\)/] }],
+    ['fork re-exported from child_process under another name', "export { fork as run } from 'node:child_process';", { esm: true, flagged: [/^fork handed on by an export \(export\{fork as run\}\)/] }],
+    ['Worker re-exported from worker_threads', "export { Worker } from 'node:worker_threads';", { esm: true, flagged: [/^Worker handed on by an export \(export\{Worker\}\)/] }],
+    ['everything re-exported from child_process', "export * from 'node:child_process';", { esm: true, flagged: [/^export \* from 'node:child_process' hands on fork or Worker/] }],
+    ['child_process re-exported as a namespace', "export * as cp from 'child_process';", { esm: true, flagged: [/^export \* from 'child_process' hands on fork or Worker/] }],
+    // child_process from a dynamic import: held by a name, or handed on
+    ["const dyn = await a dynamic import of child_process, then dyn['fork'](t)", `const dyn = await import('node:child_process');\ndyn['fork'](${T});`, { flagged: [/^fork used as a value \(dyn\['fork'\]/] }],
+    ['a dynamic import of child_process handed to then', "import('node:child_process').then(run);", { flagged: [/^import\('node:child_process'\) hands on child_process/] }],
+    ['a dynamic import of child_process destructured for its default', `const { default: m } = await import('child_process');\nm[name](${T});`, { flagged: [/^import\('child_process'\) hands on child_process/] }],
+    ['(await a dynamic import of child_process).fork(t)', `(await import('node:child_process')).fork(${T});`, { spawned: [TS] }],
+    // a preload set in a launch's options or environment
+    ["execArgv: ['-r', a]", `cp.fork(${T}, [], { execArgv: ['-r', ${A}] });`, { spawned: [AS, TS] }],
+    ["execArgv: ['--require', './a.cjs']", `cp.fork(${T}, [], { execArgv: ['--require', './a.cjs'] });`, { spawned: [TS], flagged: [/^execArgv\('\.\/a\.cjs'\) is relative to the working folder$/] }],
+    ['execArgv through a const list', `const FLAGS = ['--import', ${A}];\ncp.fork(${T}, [], { execArgv: FLAGS });`, { spawned: [AS, TS] }],
+    ['execArgv the check cannot evaluate', `cp.fork(${T}, [], { execArgv: flags });`, { spawned: [TS], flagged: [/^execArgv set to \(flags\) preloads what the check cannot follow$/] }],
+    ["NODE_OPTIONS: '--require \"<a's full path>\"'", `cp.spawnSync(process.execPath, [${T}], { env: { ...process.env, NODE_OPTIONS: ${JSON.stringify(`--require "${NODE_A}"`)} } });`, { spawned: [AS, TS] }],
+    ["NODE_OPTIONS: '-r ./a.cjs'", `cp.spawnSync(process.execPath, [${T}], { env: { NODE_OPTIONS: '-r ./a.cjs' } });`, { spawned: [TS], flagged: [/^NODE_OPTIONS\('\.\/a\.cjs'\) is relative to the working folder$/] }],
+    ['NODE_OPTIONS the check cannot evaluate', `cp.spawnSync(process.execPath, [${T}], { env: { NODE_OPTIONS: opts } });`, { spawned: [TS], flagged: [/^NODE_OPTIONS set to \(opts\) preloads what the check cannot follow$/] }],
+    ["process.env.NODE_OPTIONS = '--import=./a.cjs'", "process.env.NODE_OPTIONS = '--import=./a.cjs';", { flagged: [/^NODE_OPTIONS\('\.\/a\.cjs'\) is relative to the working folder$/] }],
+    ["env['NODE_OPTIONS'] += a value the check cannot evaluate", "env['NODE_OPTIONS'] += extra;", { flagged: [/^NODE_OPTIONS set to \(extra;\) preloads/] }],
+    // node on Windows reads NODE_OPTIONS in any letter case, and a literal computed key sets it too
+    ["node_options: '--require \"<a's full path>\"'", `cp.spawnSync(process.execPath, [${T}], { env: { node_options: ${JSON.stringify(`--require "${NODE_A}"`)} } });`, { spawned: [AS, TS] }],
+    ["Node_Options: '-r ./a.cjs'", `cp.spawnSync(process.execPath, [${T}], { env: { Node_Options: '-r ./a.cjs' } });`, { spawned: [TS], flagged: [/^NODE_OPTIONS\('\.\/a\.cjs'\) is relative to the working folder$/] }],
+    ["['NODE_OPTIONS']: a value the check cannot evaluate", `cp.spawnSync(process.execPath, [${T}], { env: { ...process.env, ['NODE_OPTIONS']: opts } });`, { spawned: [TS], flagged: [/^NODE_OPTIONS set to \(opts\) preloads what the check cannot follow$/] }],
+    ["process.env.node_options = '--import=./a.cjs'", "process.env.node_options = '--import=./a.cjs';", { flagged: [/^NODE_OPTIONS\('\.\/a\.cjs'\) is relative to the working folder$/] }],
+    // a shell command line that starts node after its first word
+    ["'cd x && node t.cjs'", "cp.execSync('cd x && node t.cjs');", { flagged: [/^execSync\('cd x && node t\.cjs.*shell command line/] }],
+    ["'env node t.cjs'", "cp.execSync('env node t.cjs');", { flagged: [/^execSync\('env node t\.cjs.*shell command line/] }],
+    ["'/usr/bin/node t.cjs'", "cp.execSync('/usr/bin/node t.cjs');", { flagged: [/^execSync\('\/usr\/bin\/node t\.cjs.*shell command line/] }],
+    ["'NODE_ENV=test node t.cjs'", "cp.exec('NODE_ENV=test node t.cjs');", { flagged: [/^exec\('NODE_ENV=test node t\.cjs.*shell command line/] }],
+    ["'npx node@20 t.cjs' and 'npm exec -- node t.cjs'", "cp.execSync('npx node@20 t.cjs');\ncp.execSync('npm exec -- node t.cjs');", { flagged: [/^execSync\('npx node@20/, /^execSync\('npm exec -- node/] }],
+    ['bash -c "node t.cjs"', `cp.execSync('bash -c "node t.cjs"');`, { flagged: [/^execSync\('bash -c "node t\.cjs".*shell command line/] }],
+    ["sh -c given 'cd x && node t.cjs'", "cp.spawnSync('sh', ['-c', 'cd x && node t.cjs']);", { flagged: [/^spawnSync\(\.\.\., \['cd x && node t\.cjs.*shell command line/] }],
+    // child_process itself, or fork, handed on; a string import name followed
+    ['child_process exported by its required name', 'export { cp };', { flagged: [/^child_process handed on by an export \(export\{cp\}\)/] }],
+    ['a namespace import of child_process exported', "import * as ns from 'node:child_process';\nexport { ns as run };", { esm: true, flagged: [/^child_process handed on by an export \(export\{ns as run\}\)/] }],
+    ["export { default } from 'node:child_process'", "export { default } from 'node:child_process';", { esm: true, flagged: [/^child_process handed on by an export \(export\{default\}\)/] }],
+    ["export { default as cpx } from 'node:child_process'", "export { default as cpx } from 'node:child_process';", { esm: true, flagged: [/^child_process handed on by an export \(export\{default as cpx\}\)/] }],
+    ['export default of an imported child_process', "import cpd from 'node:child_process';\nexport default cpd;", { esm: true, flagged: [/^child_process handed on \(;exportdefaultcpd;\)/] }],
+    // the same as a whole file: the import is the file's first statement
+    ['a whole file that imports child_process and exports it as default', "import cpd from 'node:child_process';\nexport default cpd;", { bare: true, flagged: [/^child_process handed on \(;exportdefaultcpd;\)/] }],
+    ['module.exports = cp', 'module.exports = cp;', { flagged: [/^child_process handed on \(\.exports=cp;\)/] }],
+    ['module.exports = { fork }', "const { fork } = cp;\nmodule.exports = { fork };", { flagged: [/^fork used as a value \(fork\};\)/] }],
+    ['module.exports = cp.fork', 'module.exports = cp.fork;', { flagged: [/^fork used as a value \(cp\.fork;\)/] }],
+    ["import { 'fork' as start }", `import { 'fork' as start } from 'node:child_process';\nstart(${T});`, { esm: true, spawned: [TS] }],
+    ["import { default as cpm }, then cpm['fork'](t)", `import { default as cpm } from 'node:child_process';\ncpm['fork'](${T});`, { esm: true, flagged: [/^fork used as a value \(cpm\['fork'\]/] }],
+    // a name bound to child_process in one function and to worker_threads in another keeps every binding
+    ['fork by a literal key, the same name later bound to worker_threads', `function a() { const m = require('node:child_process'); m['fork'](${T}); }\nfunction b() { const m = require('node:worker_threads'); m.isMainThread; }`, { flagged: [/^fork used as a value \(m\['fork'\]/] }],
+    ['fork held as a value, the same name later bound to worker_threads', "function a() { const m = require('node:child_process'); run(m.fork); }\nfunction b() { const m = require('node:worker_threads'); m.isMainThread; }", { flagged: [/^fork used as a value \(m\.fork\)/] }],
+    ['Worker by a literal key, the same name later bound to child_process', `function a() { const m = require('node:worker_threads'); new m['Worker'](${T}); }\nfunction b() { const m = require('node:child_process'); m.execFileSync; }`, { flagged: [/^Worker used as a value \(m\['Worker'\]/] }],
+    ['an ESM namespace import used by a literal key, the same name later bound to worker_threads', `import * as cpn from 'node:child_process';\ncpn['fork'](${T});\nfunction b() { const cpn = require('node:worker_threads'); return cpn.isMainThread; }`, { esm: true, flagged: [/^fork used as a value \(cpn\['fork'\]/] }],
+    ['child_process handed on, the same name later bound to one of its functions', "function a() { const m = require('node:child_process'); module.exports = m; }\nfunction b() { const m = require('node:child_process').spawn; return 1; }", { flagged: [/^child_process handed on \(\.exports=m;\)/] }],
+    // export * of a local look-alike module is loaded, not flagged
+    ["export * from './child_process-helpers.mjs'", "export * from './child_process-helpers.mjs';", { esm: true, loads: ['repo/scripts/child_process-helpers.mjs'] }],
   ];
   for (const [label, body, expected] of rows) {
-    const found = edges(body);
+    const esm = expected.bare ? body : expected.esm ? `import path from 'node:path';\n${body}` : null;
+    const found = esm ? edgesOf(new TreeReader(root), 'repo/scripts/u.cjs', esm) : edges(body);
     const flagged = [...found.unresolved, ...found.unresolvedSpawns];
     assert.deepEqual(found.spawned, expected.spawned || [], `${label}: spawned`);
     assert.deepEqual(found.loads, expected.loads || [], `${label}: loads`);
@@ -527,8 +623,71 @@ test('launch and load forms beyond the plain ones are followed or flagged, never
     'const here = import.meta.url;',
     'const table = { import: 1 };',
     "cp.spawnSync('npx', ['prettier', '--check', 'x.md']);",
+    // A process key of other data, a _load or require key of other data, npx flags before another
+    // package, and child_process imported for a non-node program.
+    'const { process: step } = report;',
+    'const table2 = { _load: 1 };',
+    "const kind = pkg['require'];",
+    "cp.execSync('npx -y prettier --check x.md');",
+    "import { spawn as run2 } from 'node:child_process';\nrun2('git', ['status']);",
+    // An export of other names, another name re-exported from child_process, and a ternary with a
+    // process key.
+    'function helper() {}\nexport { helper as run3 };',
+    "export { spawn } from 'node:child_process';",
+    'const pick = ok ? { process: 1 } : {};',
+    // This process's own preloads passed on, a preload read or destructured, an empty one, a fork key
+    // of other data, child_process destructured, and command lines that do not start node.
+    "const forkOptions = { execArgv: [...process.execArgv, '--no-warnings'], env: { NODE_OPTIONS: process.env.NODE_OPTIONS } };",
+    'const { NODE_OPTIONS } = process.env;\nconst inherited = process.env.NODE_OPTIONS;\nconst flags = process.execArgv;',
+    "const quietEnv = { NODE_OPTIONS: '', other: { NODE_OPTIONS: undefined } };",
+    "const passed = { node_options: process.env.node_options, ['NODE_OPTIONS']: process.env.NODE_OPTIONS };\nconst keys = { [NODE_OPTIONS]: 1 };",
+    'const repoFacts = { fork: false, archived: false };',
+    'const { execFile } = cp;',
+    "cp.execSync('git log --grep node');\ncp.execSync('echo node');\ncp.execSync('npm test');",
   ].join('\n'));
   assert.deepEqual({ ...quiet }, { loads: [], data: [], spawned: [], unresolved: [], unresolvedSpawns: [], specScripts: [] });
+});
+
+// A long export clause or object literal of fork names is read in one pass: an earlier walker read the
+// whole run of names again for each fork in it, so 4,000 names took 10 s and 8,000 ran out of memory,
+// and the hook failed with no word that it ran out of time. A long const command line passed to many
+// calls is read once: an earlier walker read it again for each call (380 KB took 45 s).
+test('a long export clause, object literal or const command line is read in linear time', t => {
+  const root = tempRoot(t, 'clauses');
+  write(root, 'repo/scripts/u.cjs', "'use strict';\n");
+  const reader = new TreeReader(root);
+  const names = (size, name) => Array.from({ length: Math.ceil(size / (name(0).length + 2)) }, (_, n) => name(n)).join(', ');
+  const exportClause = size => `import { fork } from 'node:child_process';\nexport { ${names(size, n => `fork as r${n}`)} };\n`;
+  const objectLiteral = size => `const { fork } = require('node:child_process');\nmodule.exports = { ${names(size, () => 'fork')} };\n`;
+  const constLine = size => `const cp = require('node:child_process');\nconst line = 'echo ${'x '.repeat(Math.ceil(size / 4))}; node t.cjs';\n${'cp.execSync(line);\n'.repeat(Math.ceil(size / 40))}`;
+  for (const [label, build] of [['an export clause', exportClause], ['an object literal', objectLiteral], ['a const command line passed to many calls', constLine]]) {
+    const read = hostile.timing(source => edgesOf(reader, 'repo/scripts/u.cjs', source), build);
+    assert.ok(read.ok, `${label}: ${read.message}`);
+  }
+  // One finding for the clause, however many names it holds.
+  assert.deepEqual(edgesOf(reader, 'repo/scripts/u.cjs', exportClause(100000)).unresolvedSpawns.length, 1);
+});
+
+// A shell command line starts node when any of its commands does, also inside a quoted part a shell
+// runs, and the reader takes one pass over the line however it is built, so a hostile line cannot stop
+// the hook. NODE_OPTIONS is split as node splits it.
+test('a shell command line or NODE_OPTIONS value is read in one pass', () => {
+  const { preloadsOf, startsNode } = require('../scripts/toolkit-hook-graph-forms.cjs');
+  for (const line of ['node t.cjs', 'git status; node t.cjs', '"C:/Program Files/nodejs/node.exe" t.cjs', 'sudo -u x node t.cjs', "sh -c 'cd x && node t.cjs'", 'x $(node t.cjs)']) assert.equal(startsNode(line), true, line);
+  for (const line of ['node', '"node"', '/usr/bin/node', 'git log --grep node', 'echo node', 'npm test', 'nodemon t.cjs', 'cd node_modules && ls']) assert.equal(startsNode(line), false, line);
+  assert.deepEqual(preloadsOf('--max-old-space-size=99 --require "C:/a b/x.cjs" -r y.cjs --import=z.mjs --inspect'), ['C:/a b/x.cjs', 'y.cjs', 'z.mjs']);
+  assert.deepEqual(preloadsOf('--require "C:\\\\x\\"y.cjs"'), ['C:\\x"y.cjs']);
+  for (const [label, build] of [
+    ['separators after a runner word', size => 'env -;'.repeat(Math.ceil(size / 6))],
+    ['quotes inside quotes', size => `sh -c "${"bash -c 'n' ".repeat(Math.ceil(size / 14))}"`],
+    ['quotes left open', size => `node "${"'".repeat(size)}`],
+    ['runner flags before node', size => `${'npx -y '.repeat(Math.ceil(size / 7))}node t.cjs`],
+  ]) {
+    const read = hostile.timing(startsNode, build, { maxSize: 1 << 18 });
+    assert.ok(read.ok, `${label}: ${read.message}`);
+  }
+  const options = hostile.timing(preloadsOf, size => '-r "x\\"'.repeat(Math.ceil(size / 7)), { maxSize: 1 << 18 });
+  assert.ok(options.ok, options.message);
 });
 
 // Data files a module a hook reaches names from its own folder (path.join(__dirname, ...), directly or
@@ -621,26 +780,16 @@ test('the scripts a declared launch spec names are in its loads', t => {
 });
 
 // The walk over the real hooks runs on every standing merge and in every hook pack merge row, so it
-// stays near the time of a plain scan of the same files (it was about 6 scans before the second
-// hook-graph review's forms, then about 12). Each walk runs between two scans and is measured against
-// their mean, and the test takes the median of those ratios, so load from other processes slows both
-// sides of a ratio alike and a burst lands in one ratio, not in the result.
+// stays near the cost of a plain scan of the same files (it was about 6 scans before the second
+// hook-graph review's forms, then about 12), measured as work against those scans, so load changes nothing.
 test('the hook graph walk over the real hooks stays within a few plain scans of the same files', () => {
   const { ownerReach } = require('../scripts/toolkit-hook-graph.cjs');
   const texts = [...ownerReach(new TreeReader(ROOT)).nodes.keys()].map(rel => fs.readFileSync(path.join(ROOT, ...rel.split('/')), 'utf8'));
-  const timed = run => { const start = performance.now(); run(); return performance.now() - start; };
-  const scan = () => texts.reduce((count, text) => count + text.match(/[\w$]+|\S/g).length, 0);
-  const ratios = [];
-  for (let round = 0; round < WALK_PAIRS; round += 1) {
-    const before = timed(scan);
-    const walk = timed(() => ownerReach(new TreeReader(ROOT)));
-    ratios.push(walk / ((before + timed(scan)) / 2));
-  }
-  const median = [...ratios].sort((a, b) => a - b)[Math.floor(WALK_PAIRS / 2)];
-  assert.ok(median <= WALK_SCANS, `the walk took a median of ${median.toFixed(1)} scans over ${WALK_PAIRS} paired rounds (${ratios.map(ratio => ratio.toFixed(1)).join(', ')}; budget ${WALK_SCANS})`);
+  const scan = text => text.match(/[\w$]+|\S/g).length;
+  const walk = hostile.pace(() => ownerReach(new TreeReader(ROOT)), texts.join('\n'), { maxPasses: WALK_SCANS, pass: scan });
+  assert.ok(walk.ok, walk.message);
 });
 const WALK_SCANS = 7;
-const WALK_PAIRS = 7;
 
 test('a boundary is not walked, and a tracked hooks.json no harness lists fails', t => {
   const files = { 'repo/scripts/c.cjs': ENTRY('./updater.cjs'), 'repo/scripts/x.cjs': ENTRY('./updater.cjs'), 'repo/scripts/updater.cjs': ENTRY('./inner.cjs'), 'repo/scripts/inner.cjs': "'use strict';\nconst SHELLS = ['Bash'];\n" };

@@ -877,7 +877,7 @@ class ToolkitEnv {
   #dropFromBackup(names) {
     if (!this.#backup || !names.length) return [];
     try {
-      if (this.#backup.exists()) this.#backup.dropForEditSave(names);
+      this.#backup.dropForEditSave(names);
       return [];
     } catch (error) {
       return [this.#backups.failure(`still holds ${names.join(', ')}`, error)];

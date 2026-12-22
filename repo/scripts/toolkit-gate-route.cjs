@@ -19,6 +19,12 @@
 // wording-only docs pull request may add `Review class: wording-only` and run at high on the pinned
 // model; its stamp boards only a pull request whose every file is a LIGHT `.md` file.
 //
+// When the registry changes a pin it keeps the old one in its `retired` list with an `until` time. The
+// failure it prevents: a Toolkit update that moves a pin (Opus 5.5 to 5.6, 22 Dec 2026) refuses every
+// gate already running on the old pin at its next tool, so each one stops mid-build or mid-review. Until
+// that time a session whose brief names the retired pin and that runs on it passes, and its stamp
+// boards; the launch check accepts only today's pin, so a gate launched after the update starts on it.
+//
 // Proof, strongest first; a model's own answer about itself never counts:
 //   host-verified      the host's record shows both: effort from the hook input's effort level or
 //                      CLAUDE_EFFORT, model from the newest assistant entry the CLI wrote to the
@@ -44,7 +50,9 @@
 // text, so a session the hook does not run in, or a body the hook cannot read (a shell variable, a
 // file written in the same command), can carry any stamp (the finder trusts only the line, and RISKY
 // pull requests need a verified or attested one); after /clear the transcript starts again without the brief; until the
-// transcript has its first assistant entry only effort is checked. Two session-context shapes no host is
+// transcript has its first assistant entry only effort is checked; a gate launched after an update by a path
+// the launch check does not see (a proposal started by id, a cloud start, a person's own chat) with a brief
+// that still names a retired pin runs on it until that pin's `until` time. Two session-context shapes no host is
 // recorded sending are read as they are, not refused: the bare `<session-context>` form with no nonce (no
 // capture has shown it; a bare close the project instructions write can still leave their text after the
 // host's context, and quoted relays around it can decide), and raw tags in a coordinator's note or a wake's
@@ -93,11 +101,18 @@ const VERDICT = /Toolkit-G2: (?:PASS|FAIL) [0-9a-f]{40} tier=(?:LIGHT|NORMAL|RIS
 
 function loadRegistry(file = REGISTRY_PATH) { return JSON.parse(fs.readFileSync(file, 'utf8')); }
 
+// The prefix a host model id carries before the registry spelling.
+const HOST_PREFIX = 'claude-';
+
 // Registry spelling of a host model id: `claude-opus-5-5[1m]` -> `opus-5.5`.
 function registryModel(id) {
   if (typeof id !== 'string' || !id.trim()) return null;
-  return id.trim().toLowerCase().replace(/\[[^\]]*\]$/, '').replace(/^claude-/, '').replace(/-\d{8}$/, '').replace(/-(\d+)-(\d+)$/, '-$1.$2');
+  const bare = id.trim().toLowerCase().replace(/\[[^\]]*\]$/, '');
+  return (bare.startsWith(HOST_PREFIX) ? bare.slice(HOST_PREFIX.length) : bare).replace(/-\d{8}$/, '').replace(/-(\d+)-(\d+)$/, '-$1.$2');
 }
+
+// The host model id a registry model is served as: registryModel's inverse.
+const hostModelId = model => `${HOST_PREFIX}${model.replace(/-(\d+)\.(\d+)$/, '-$1-$2')}`;
 
 const profileOf = (registry, profile) => registry && registry.profiles && Object.hasOwn(registry.profiles, profile) ? registry.profiles[profile] : null;
 
@@ -358,8 +373,10 @@ function readTranscript(file, parts = { brief: true, served: true }) {
 }
 
 // Whether any prompt came after the brief: a later main-thread user entry with text (a message, another
-// session's go-ahead, a continued-conversation summary). Read only on a refusal. Anything it cannot tell
-// (a brief entry with no id, a transcript longer than the head read) counts as a later prompt.
+// session's go-ahead, a continued-conversation summary), or a message that came while the gate was still
+// in its turn, which the app writes as a `queued_command` attachment (a background task's own notice, kept
+// the same way, is no message). Read only on a refusal. Anything it cannot tell (a brief entry with no id,
+// a transcript longer than the head read) counts as a later prompt.
 function promptAfterBrief(file) {
   // A failed read (a file the host holds open) must never escape: the caller is about to refuse, and an
   // error thrown here would turn that refusal into an allow.
@@ -368,18 +385,28 @@ function promptAfterBrief(file) {
     const brief = transcriptHead.firstUserEntry(file, prompt);
     if (!brief || typeof brief.uuid !== 'string' || !brief.uuid) return true;
     if (transcriptHead.firstUserEntry(file, entry => prompt(entry) && entry.uuid !== brief.uuid)) return true;
+    const queued = entry => entry.type === 'attachment' && !entry.isSidechain && entry.attachment?.type === 'queued_command' && entry.attachment.commandMode !== 'task-notification';
+    if (transcriptHead.firstEntry(file, queued)) return true;
     return fs.statSync(file).size > transcriptHead.HEAD_BYTES;
   } catch { return true; }
 }
 
 const refuse = (gate, reason) => ({ gate, deny: `Toolkit gate route check: ${reason}` });
 
+// The earlier pins of a member that still count at `now`: the registry's `retired` entries whose `until`
+// has not passed. An entry with an unreadable time never counts.
+const activeRetired = (pinned, now) => (pinned.retired || []).filter(entry => Number.isFinite(entry.until) && now < entry.until);
+
 // A gate brief's Route line read against the stack registry: { problem } saying what is wrong and the
 // fix, or { pin: { profile, member, model, effort }, registry } for the route the gate must run on.
 // The session's own route check (evaluate) and the Claude Code launch check
 // (toolkit-claude-gate-launch-hook.cjs) both call it, so a brief refused at launch is the brief the
 // started session would refuse. The registry loads only once the lines are well formed.
-function checkBriefRoute(registry, gate, brief, { settings } = {}) {
+// `retired: true` (the session's own check only) also accepts a Route line naming one of the member's
+// retired pins until its `until` time, as `pin` with `retired: true`: a gate started before the registry
+// changed its pin finishes on the route it was started on (gate rules: a newer registry never changes an
+// active run), while the launch check, which leaves it false, starts every new gate on today's pin.
+function checkBriefRoute(registry, gate, brief, { settings, retired = false, now = Date.now() } = {}) {
   if (brief.override !== null) return { problem: `the brief's Route override line "${brief.override}" is retired: every gate runs on its stack-registry pin. Launch it again without that line, on the pin.` };
   if (!brief.route) return { problem: `this ${gate} brief has no Route line, so nothing says which pin to check. Launch it again with one line \`Route: <profile> <member> <model>/<effort>\` copied from the stack registry, with model and effort pinned in the launch call.` };
   if (brief.route.malformed !== undefined) return { problem: `the brief's Route line "${brief.route.malformed}" is not \`Route: <profile> <member> <model>/<effort>\`. Launch it again with that line.` };
@@ -391,18 +418,23 @@ function checkBriefRoute(registry, gate, brief, { settings } = {}) {
   const pinned = pinFor(registry, profile, member, settings ? { settings } : {});
   if (!pinned) return { problem: `the stack registry has no route ${profile}/${brief.route.member}.${membersOf(registry, profile)} Launch again with \`Route: <profile> <member> <model>/<effort>\` naming one of them.` };
   if (gate === 'G2' ? !pinned.reviewer : pinned.reviewer || ROLE_MEMBER[gate] !== member) return { problem: `${profile}/${member} is not the ${gate} route${gate === 'G2' ? ' (a G2 names a reviewer id)' : ` (${ROLE_MEMBER[gate]})`}. Launch it again on the right route.` };
-  if (gate === 'G2' && brief.wording && brief.route.model === pinned.model && brief.route.effort === WORDING_EFFORT) {
-    return { pin: { profile, member, model: pinned.model, effort: WORDING_EFFORT }, registry };
+  // Today's pin first, then each retired pin that still counts.
+  const pins = [{ model: pinned.model, effort: pinned.effort }, ...(retired ? activeRetired(pinned, now).map(entry => ({ model: entry.model, effort: entry.effort, retired: true })) : [])];
+  const flag = candidate => (candidate.retired ? { retired: true } : {});
+  if (gate === 'G2' && brief.wording) {
+    const wording = pins.find(candidate => brief.route.model === candidate.model && brief.route.effort === WORDING_EFFORT);
+    if (wording) return { pin: { profile, member, model: wording.model, effort: WORDING_EFFORT, ...flag(wording) }, registry };
   }
-  if (brief.route.model !== pinned.model || brief.route.effort !== pinned.effort) {
+  const found = pins.find(candidate => brief.route.model === candidate.model && brief.route.effort === candidate.effort);
+  if (!found) {
     return { problem: `the brief's Route line asks for ${brief.route.model}/${brief.route.effort}, but the ${profile}/${member} pin is ${pinned.model}/${pinned.effort}. Launch it again on the pin.` };
   }
-  return { pin: { profile, member, model: pinned.model, effort: pinned.effort }, registry };
+  return { pin: { profile, member, model: found.model, effort: found.effort, ...flag(found) }, registry };
 }
 
 // The session's route decision: { gate: null, stamp: 'Route: UNVERIFIED' } for a session that is not
 // a gate; { gate, deny } for one that must not run; { gate, stamp, proof, pin } for one on its route.
-function evaluate({ input = {}, environment = process.env, registry, transcript, settings } = {}) {
+function evaluate({ input = {}, environment = process.env, registry, transcript, settings, now = Date.now() } = {}) {
   const file = typeof input.transcript_path === 'string' && input.transcript_path ? input.transcript_path : null;
   // The brief first; the served route only once the session is a gate.
   let read = transcript || (file ? readTranscript(file, { brief: true, served: false }) : { brief: null, model: null, effort: null });
@@ -414,7 +446,7 @@ function evaluate({ input = {}, environment = process.env, registry, transcript,
   if (!gate) return { gate: null, stamp: 'Route: UNVERIFIED' };
   const job = { job: brief.job, assignment: brief.assignment };
   if (brief.override === null && !brief.route && marked && !brief.gate) return { gate, stamp: 'Route: UNVERIFIED', brief: job };
-  const checked = checkBriefRoute(registry, gate, brief, { settings });
+  const checked = checkBriefRoute(registry, gate, brief, { settings, retired: true, now });
   if (checked.problem) return refuse(gate, checked.problem);
   registry = checked.registry;
   const { profile, member } = checked.pin;
@@ -472,7 +504,8 @@ function inlineBody(rest, cwd) {
 // comment post (gh pr|issue comment, or gh api with a body field), body for a pull request body
 // write. Reads (gh api with GET or no body field, gh pr view) publish nothing.
 function ghBodies(segment, cwd) {
-  const kind = /^gh\s+(?:(pr|issue)\s+(comment|create|edit)|(api))\b/.exec(segment);
+  // `new` is gh's own alias of `create`, for pull requests and issues.
+  const kind = /^gh\s+(?:(pr|issue)\s+(comment|create|new|edit)|(api))\b/.exec(segment);
   if (!kind) return null;
   const api = Boolean(kind[3]);
   if (api && /(?:^|\s)(?:-X|--method)(?:=|\s+)["']?GET\b/i.test(segment)) return null;
@@ -600,7 +633,7 @@ function preToolUse(input, { environment = process.env, registry, notes = [], ga
 // A call that may carry an effect the gate chat check reads, as written or as the shell may spell its
 // words (`programme."cjs" bind`, `program'me'.cjs bind`: mentions in toolkit-shell-call.cjs), in any
 // letter case, since Windows opens `PROGRAMME.CJS` as programme.cjs; anything else is not read further.
-const CHAT_EFFECT = /\bpush\b|\bpr\s+create\b|programme\.cjs|toolkit-store\.cjs/i;
+const CHAT_EFFECT = /\bpush\b|\bpr\s+(?:create|new)\b|programme\.cjs|toolkit-store\.cjs/i;
 const mayCarryChatEffect = (command) => typeof command === 'string' && require('./toolkit-shell-call.cjs').mentions(CHAT_EFFECT, command);
 const HOST_CHAT = /^local_[A-Za-z0-9-]{1,100}$/;
 
@@ -612,33 +645,97 @@ function chatId(input, environment) {
   return typeof (input && input.session_id) === 'string' ? input.session_id : null;
 }
 
-// The value of `--name value` or `--name=value` in a command's words, each one.
-function optionValues(words, name) {
+// The value of `--name value` or `--name=value` in a command's words, each one. `spell` reads a word as
+// the shell runs it (`--assign\ment` is `--assignment` in bash), so the option name is matched spelled;
+// each value is given as written and, where that differs, as spelled, so either reading counts.
+function optionValues(words, name, spell = (word) => word) {
   const out = [];
+  const add = (...values) => { for (const value of values) if (!out.includes(value)) out.push(value); };
   for (let index = 0; index < words.length; index += 1) {
-    if (words[index] === name && words[index + 1] !== undefined) out.push(words[++index]);
-    else if (words[index].startsWith(`${name}=`)) out.push(words[index].slice(name.length + 1));
+    const word = spell(words[index]);
+    if (word === name && words[index + 1] !== undefined) { index += 1; add(words[index], spell(words[index])); }
+    else if (word.startsWith(`${name}=`)) add(...(words[index].startsWith(`${name}=`) ? [words[index].slice(name.length + 1)] : []), word.slice(name.length + 1));
   }
   return out;
 }
 
+// The plan whose evidence folder a store save's --path is, or stands in, or null. The store saves a path
+// written with backslashes, and a folder with or without its last slash (storePath in toolkit-store.cjs), so
+// each names the plan here too. A file directly under evidence/ (evidence/notes.md) is in no plan's folder.
+function storePlan(file) {
+  const [, plan, inside] = /^\.?\/?evidence\/([^/]+)(\/?)/.exec(String(file).replace(/\\/g, '/')) || [];
+  return plan && (inside || !/\.[a-z]+$/i.test(plan)) ? plan : null;
+}
+
+// The body file a gh command posts, as it will be when that command runs. The failure it prevents: a call that writes
+// the file and then posts it (a heredoc to v.md, then --body-file v.md) was read before the write, so a second
+// verdict passed. Returns the text an earlier command of the call writes there (one literal heredoc to cat), or the
+// text in the folder a cd moved to; null when the file stands as publishedTexts reads it; throws when an earlier
+// command may write it in a way this cannot read.
+const FILE_READERS = /^(?:cat|head|tail|wc|ls|dir|test|\[|\[\[|grep|rg|stat|diff|cmp|file|echo|printf|gh|true|:|export|get-content|gc|type|test-path|select-string|get-filehash|sha256sum|write-host|write-output)$/i;
+const CHANGE_FOLDER = /^(?:cd|chdir|pushd|popd|set-location|push-location|pop-location|sl)$/i;
+function writtenBody(file, commands, index, cwd) {
+  const unread = () => { throw new Error('An earlier command of this call may write the body file.'); };
+  const native = (word) => String(word).replace(/^\/([A-Za-z])(?=\/|$)/, '$1:');
+  const program = (words) => String(words[0] || '').replace(/\\/g, '/').split('/').at(-1).replace(/\.exe$/i, '');
+  const base = (word) => native(word).replace(/\\/g, '/').split('/').at(-1).toLowerCase();
+  const name = base(file);
+  const names = (word) => String(word).toLowerCase().includes(name);
+  let folder = cwd || process.cwd(), moved = false, ran = false, text = null;
+  commands.forEach((command, at) => {
+    if (at === index || (at > index && !command.nested)) return;
+    const words = command.allWords && command.allWords.length ? command.allWords : command.words;
+    if (CHANGE_FOLDER.test(program(command.words))) {
+      const to = command.words.length === 2 && !(command.expanding && command.expanding[1]) && !/^[-~+]/.test(command.words[1]) ? native(command.words[1]) : null;
+      folder = to === null || folder === null ? null : path.resolve(folder, to);
+      moved = true;
+      return;
+    }
+    // Where this command's output goes ('> file', '>file', '2>> file'). A variable there may name the file.
+    const targets = words.flatMap((word, i) => { const redirect = /^(?:\d*|&)>{1,2}[|&]?(.*)$/.exec(word); return redirect ? [redirect[1] || words[i + 1] || ''] : []; });
+    if (targets.some((target) => base(target) === name ||/[$`]|__subst__/.test(target))) {
+      const doc = words.find((word) => /^__heredoc_\d+__$/.test(word));
+      const found = doc && command.docs && command.docs.get(doc);
+      if (program(words) !== 'cat' || words.length !== 4 || !words.includes('>') || !found || !found.literal) unread();
+      text = found.value;
+    } else if (!FILE_READERS.test(program(command.words))) {
+      ran = true;
+      const given = words.slice(1);
+      // A copy writes its last word, or a file of the same name in that folder; its own source it only reads.
+      const places = /^(?:cp|mv|install)$/.test(program(words)) && !given.some((word) => /^(?:-t|--target)/.test(word)) ? given.filter((word) => !word.startsWith('-')) : null;
+      const same = (word) => folder !== null && path.resolve(folder, native(word)).toLowerCase() === path.resolve(folder, native(file)).toLowerCase();
+      if (!places ? given.some(names) : names(places.at(-1)) ? same(places.at(-1)) || !same(places[0]) : places.some((word) => names(word) && !same(word))) unread();
+    }
+  });
+  if (text !== null) return text;
+  const absolute = path.isAbsolute(native(file));
+  if (folder === null && !absolute) unread();
+  const now = readText(native(file), folder || cwd);
+  // Not there yet, and something before may make it (or the folder was followed wrongly).
+  if (now === null && (ran || moved)) unread();
+  return moved && !absolute ? now : null;
+}
+
 // Comment bodies a shell call sends that publishedTexts does not read: `--body-file -` (or `-F -`),
-// `gh api -F body=@-` and `--input -` from their one literal heredoc, and `--body` or a `body=` field as
-// the shell reads it. { texts, unread }: unread is true when such a body is a variable, a pipe or
-// generated input, which cannot be read before the call runs.
+// `gh api -F body=@-` and `--input -` from their one literal heredoc, a body file an earlier command of
+// the call writes (writtenBody), and `--body` or a `body=` field as the shell reads it. { texts, unread }:
+// unread is true when such a body is a variable, a pipe, generated input or a file the call may write some
+// other way, which cannot be read before the call runs.
 function shellBodies(input) {
   const out = { texts: [], unread: false };
   const tool = (input && input.tool_input) || {};
   if (!SHELL.test(String(input && input.tool_name || '')) || typeof tool.command !== 'string' || !/\bgh\b/.test(tool.command)) return out;
   const shellCall = require('./toolkit-shell-call.cjs');
   const STDIN = /^(?:-|\/dev\/stdin)$/;
-  for (const command of shellCall.closureCommands(input, { host: 'claude' })) {
+  const commands = shellCall.closureCommands(input, { host: 'claude' });
+  for (const [index, command] of commands.entries()) {
     const gh = shellCall.ghCommand(command.words);
     if (!gh) continue;
     const api = gh.noun === 'api';
     if (!api && !(['pr', 'issue'].includes(gh.noun) && gh.verb === 'comment')) continue;
     if (gh.variable) { out.unread = true; continue; }
     const stdin = () => { try { return shellCall.stdinText(command); } catch { out.unread = true; return null; } };
+    const bodyFile = (file) => { if (STDIN.test(file)) return stdin(); try { return writtenBody(file, commands, index, input.cwd); } catch { out.unread = true; return null; } };
     for (let i = 0; i < gh.rest.length; i += 1) {
       const flag = (api ? /^(-F|-f|--field|--raw-field|--input)(?:=([\s\S]*))?$/ : /^(--body-file|-F|--body|-b)(?:=([\s\S]*))?$/).exec(gh.rest[i]);
       if (!flag) continue;
@@ -650,19 +747,19 @@ function shellBodies(input) {
       let text = null;
       if (flag[1] === '--input') {
         if (read.unresolved) out.unread = true;
-        else if (STDIN.test(read.value)) {
-          const raw = stdin();
+        else {
+          const raw = bodyFile(read.value);
           if (raw !== null) { try { const parsed = JSON.parse(raw); text = parsed && typeof parsed.body === 'string' ? parsed.body : null; } catch { text = raw; } }
         }
       } else if (api) {
         const field = read.unresolved ? String(command.words[at]) : read.value;
         if (!/^["']?body=/.test(field)) continue;
         if (read.unresolved) out.unread = true;
-        else if (/^body=@/.test(field)) { if (/^-F$|^--field$/.test(flag[1]) && STDIN.test(field.slice(6))) text = stdin(); }
+        else if (/^body=@/.test(field)) { if (/^-F$|^--field$/.test(flag[1])) text = bodyFile(field.slice(6)); }
         else text = field.slice(5);
       } else if (flag[1] === '--body-file' || flag[1] === '-F') {
         if (read.unresolved) out.unread = true;
-        else if (STDIN.test(read.value)) text = stdin();
+        else text = bodyFile(read.value);
       } else if (read.unresolved) out.unread = true;
       else text = read.value;
       if (text !== null) out.texts.push(text);
@@ -698,16 +795,19 @@ function chatEffects(input, verdicts) {
     else effects.push({ kind: 'push', folder: target.folder, remote: target.remote, destinations: target.destinations, all: target.all });
   }
   for (const reading of shellCall.shellReadings(shell)) {
+    // The reader keeps a backslash inside a bare word, which bash drops (`bi\nd` runs `bind`), so outside
+    // PowerShell the subcommand and option words are read as the shell runs them (commandWord).
+    const spell = reading === 'powershell' ? (word) => word : shellCall.commandWord;
     for (const { words } of shellCall.shellCommands(call.text, { powershell: reading === 'powershell', uncertainShell: reading === null })) {
       words.forEach((word, index) => {
         // The reader keeps a backslash inside a bare word, so a script word is also read as bash joins it.
-        if (shellCall.mentions(/(?:^|[\\/])programme\.cjs$/i, word) && words[index + 1] === 'bind') {
-          for (const plan of optionValues(words.slice(index + 2), '--assignment')) effects.push({ kind: 'plan', plan });
+        if (shellCall.mentions(/(?:^|[\\/])programme\.cjs$/i, word) && spell(words[index + 1] ?? '') === 'bind') {
+          for (const plan of optionValues(words.slice(index + 2), '--assignment', spell)) effects.push({ kind: 'plan', plan });
         }
-        if (shellCall.mentions(/(?:^|[\\/])toolkit-store\.cjs$/i, word) && words[index + 1] === 'save') {
-          for (const file of optionValues(words.slice(index + 2), '--path')) {
-            const under = /^\.?\/?evidence\/([^/\\]+)[/\\]/.exec(file);
-            if (under) effects.push({ kind: 'plan', plan: under[1] });
+        if (shellCall.mentions(/(?:^|[\\/])toolkit-store\.cjs$/i, word) && spell(words[index + 1] ?? '') === 'save') {
+          for (const file of optionValues(words.slice(index + 2), '--path', spell)) {
+            const plan = storePlan(file);
+            if (plan) effects.push({ kind: 'plan', plan });
           }
         }
       });
@@ -717,7 +817,7 @@ function chatEffects(input, verdicts) {
 }
 
 // Why this declared gate's call is for another job than its chat's (toolkit-gate-chats.cjs), or null.
-// The check fails open with a note in `notes`, except for a G2 comment that may be a second verdict: one
+// The check fails open with a note ({ text, step }, for this chat) in `notes`, except for a G2 comment that may be a second verdict: one
 // whose chat record exists and cannot be read (the policy), one whose body cannot be read, and a
 // verdict when the check cannot run; and except for a call that may carry a chat effect (CHAT_EFFECT)
 // whose brace expansions the shell reader cannot read in time (SHELL_BRACE_LIMIT): the reader worked,
@@ -727,7 +827,7 @@ function gateChatProblem(input, decision, { environment = process.env, notes = [
   if (!['G0', 'G1', 'G2'].includes(decision.gate)) return null;
   try {
     const verdicts = decision.gate === 'G2' ? verdictHeads(input) : null;
-    if (verdicts && verdicts.unread) return 'Toolkit gate chat check: this review chat posts a comment whose body Toolkit cannot read before it runs (a variable, a pipe or generated input), so it cannot tell whether this is a second verdict, and the call is refused. Post it with a literal --body, a $(cat <<\'EOF\' ...) heredoc, a literal heredoc on standard input or a body file.';
+    if (verdicts && verdicts.unread) return 'Toolkit gate chat check: this review chat posts a comment whose body Toolkit cannot read before it runs (a variable, a pipe, generated input or a file an earlier command of the same call may write), so it cannot tell whether this is a second verdict, and the call is refused. A literal --body, a $(cat <<\'EOF\' ...) heredoc or a literal heredoc on standard input can be read too. Write the text to a file in a call of its own, then run: gh pr comment <number> --body-file "<absolute path of the file you wrote>"';
     const effects = chatEffects(input, verdicts);
     if (!effects.length) return null;
     const policy = require('./toolkit-gate-chats.cjs');
@@ -744,7 +844,8 @@ function gateChatProblem(input, decision, { environment = process.env, notes = [
     let verdict = false;
     if (decision.gate === 'G2') { try { const read = verdictHeads(input); verdict = read.unread || read.heads.length > 0; } catch { verdict = true; } }
     if (verdict) return `Toolkit gate chat check: the check could not run (${error.message}), so a verdict that may be this review chat's second is refused. Run setup toolkit to repair the plugin; a fresh G2 chat posts this review.`;
-    notes.push(`Toolkit gate chat check: the check could not run (${error.message}), so this ${decision.gate} call was let through unchecked.`);
+    notes.push({ text: `Toolkit gate chat check: the check could not run (${error.message}), so this ${decision.gate} call was let through unchecked.`,
+      step: 'Check yourself that the call was for this chat\'s own job, and name this in your return so the controller has Toolkit repaired.' });
     return null;
   }
 }
@@ -755,18 +856,21 @@ function gateChatProblem(input, decision, { environment = process.env, notes = [
 // unverified or missing; a stamp carrying the retired ` override=` tail is off-pin. `want` is
 // 'reviewer' (a G2 verdict) or 'BUILDER' (a G1 body). `options.effort` is one more effort a reviewer
 // stamp may carry on the pinned model (the finder passes the wording-only effort for a pull request
-// of LIGHT `.md` files only).
+// of LIGHT `.md` files only). A stamp on one of the member's retired pins is on-pin until that pin's
+// `until` time (`options.now`, default the clock), so the work of a gate started before the pin changed
+// still boards.
 function stampStatus(line, want, registry, options = {}) {
   const match = typeof line === 'string' ? STAMP.exec(line.trim()) : null;
   if (!match) return { status: 'missing', stamp: null };
-  const [, proof, model, effort, profile, member, retired, attested] = match;
+  const [, proof, model, effort, profile, member, override, attested] = match;
   if (proof === 'UNVERIFIED') return { status: 'unverified', stamp: match[0] };
   if (!model || (proof === 'launcher-attested') !== Boolean(attested)) return { status: 'missing', stamp: null };
   const pinned = pinFor(registry || loadRegistry(), profile, member);
   const rightMember = pinned && (want === 'reviewer' ? pinned.reviewer : !pinned.reviewer && member === want);
-  if (!rightMember || retired) return { status: 'off-pin', stamp: match[0] };
-  const efforts = [pinned.effort, ...(pinned.reviewer && options.effort ? [options.effort] : [])];
-  return { status: model === pinned.model && efforts.includes(effort) ? 'on-pin' : 'off-pin', stamp: match[0] };
+  if (!rightMember || override) return { status: 'off-pin', stamp: match[0] };
+  const pins = [pinned, ...activeRetired(pinned, options.now ?? Date.now())];
+  const onPin = pins.some(pin => model === pin.model && [pin.effort, ...(pinned.reviewer && options.effort ? [options.effort] : [])].includes(effort));
+  return { status: onPin ? 'on-pin' : 'off-pin', stamp: match[0] };
 }
 
 // ---- Command line ----
@@ -795,5 +899,5 @@ function main(argv = process.argv.slice(2), environment = process.env, write = t
   return 0;
 }
 
-module.exports = Object.freeze({ EFFORTS, ROLE_MEMBER, WORDING_EFFORT, chatEffects, checkBriefRoute, declaredGate, evaluate, hostContexts, loadRegistry, main, membersOf, parseBrief, pinFor, preToolUse, readTranscript, registryModel, stampLines, stampStatus, transcriptFor });
+module.exports = Object.freeze({ EFFORTS, ROLE_MEMBER, WORDING_EFFORT, chatEffects, checkBriefRoute, declaredGate, evaluate, hostContexts, hostModelId, loadRegistry, main, membersOf, parseBrief, pinFor, preToolUse, readTranscript, registryModel, stampLines, stampStatus, transcriptFor });
 if (require.main === module) process.exitCode = main();

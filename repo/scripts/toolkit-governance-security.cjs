@@ -29,7 +29,7 @@
 // the owner's answer. Unreadable counts as unanswered: no auto-merge. The invariant model and closure matrix are in toolkit-governance-security.test.cjs.
 //
 // S1, S2, S4-S7 ask GitHub through the signed-in `gh` CLI; S3 and the workflow file are read from the
-// checkout. `--offline` checks only those files. Nothing here writes, except `applySecurity` (through
+// merged commit, or from the checkout where git cannot read one. `--offline` checks only those files. Nothing here writes, except `applySecurity` (through
 // `ghSecurityWriter` and `writeSecurityFiles`), which `toolkit governance security` and `migrate` call
 // for an ENABLED repository: the owner's yes to governance covers the free settings, the only ones
 // Toolkit writes. Nothing is written when GitHub cannot be read.
@@ -49,7 +49,7 @@ const MAX_OUTPUT = 1024 * 1024;
 const MAX_FILE_BYTES = 256 * 1024;
 const ROOT = path.resolve(__dirname, '..', '..');
 const WORKFLOW_TEMPLATE_REL = 'skills/secure-ci-cd/templates/github-actions/dependency-auto-merge.yml';
-const WORKFLOW_REL = '.github/workflows/dependency-auto-merge.yml';
+const WORKFLOW_REL = require('./toolkit-governance-workflows.cjs').FILES.dependencyAutoMerge;
 const DEPENDABOT_REL = '.github/dependabot.yml';
 // GitHub reads either name; Toolkit writes the first.
 const DEPENDABOT_NAMES = Object.freeze([DEPENDABOT_REL, '.github/dependabot.yaml']);
@@ -89,9 +89,61 @@ function readSmall(file) {
   } catch { return null; }
 }
 
+// The repository's files, as the checks below read them: { has(rel), read(rel), folders (the names directly
+// inside the root), workflows (whether .github/workflows holds one) }. Either this working tree, or one
+// commit (committedFiles). The failure the second prevents (INT-TK421-1738 point 9): right after the setup
+// pull request merged, the checkout setup ran in did not hold its files yet, so the security row said the
+// merged Dependabot file and auto-merge workflow were missing, and step 5 wrote them there again.
+function workingFiles(root) {
+  const at = rel => path.join(root, ...rel.split('/'));
+  const entries = rel => { try { return fs.readdirSync(at(rel), { withFileTypes: true }); } catch { return []; } };
+  return {
+    has: rel => isFile(at(rel)), read: rel => readSmall(at(rel)),
+    folders: entries('.').filter(entry => entry.isDirectory()).map(entry => entry.name),
+    workflows: entries('.github/workflows').some(entry => /\.ya?ml$/i.test(entry.name)),
+  };
+}
+
+// The files at `commit`, the merged commit the programme file was read from, or null when git cannot list
+// them there. Local only: the refresh fetched that commit.
+const COMMIT_LIST_BYTES = 64 * 1024 * 1024;
+function committedFiles(root, commit, { runGit = require('./toolkit-governance-binding.cjs').defaultRunGit } = {}) {
+  if (!/^[0-9a-f]{40}(?:[0-9a-f]{24})?$/i.test(String(commit || ''))) return null;
+  const git = args => { try { return runGit(args, { cwd: root, timeout: 20000, maxBuffer: COMMIT_LIST_BYTES }); } catch { return null; } };
+  const listed = git(['ls-tree', '-r', '-z', '--name-only', commit]);
+  if (!listed || listed.status !== 0) return null;
+  const names = new Set(String(listed.stdout).split('\0').filter(Boolean));
+  return {
+    has: rel => names.has(rel),
+    read: rel => {
+      if (!names.has(rel)) return null;
+      const shown = git(['cat-file', 'blob', `${commit}:${rel}`]);
+      return shown && shown.status === 0 && Buffer.byteLength(shown.stdout) <= MAX_FILE_BYTES ? String(shown.stdout) : null;
+    },
+    folders: [...new Set([...names].filter(name => name.includes('/')).map(name => name.slice(0, name.indexOf('/'))))],
+    workflows: [...names].some(name => /^\.github\/workflows\/[^/]+\.ya?ml$/i.test(name)),
+  };
+}
+// The files Toolkit writes for this (the Dependabot file, the auto-merge workflow) that this working tree holds
+// and `merged` does not yet: they wait for the controller's pull request.
+function unmergedFiles(root, merged, toolkitRoot) {
+  const working = workingFiles(root);
+  const dependabot = dependabotFile(merged) === null ? dependabotFile(working) : null;
+  const workflow = workflowState(working, toolkitRoot) === 'current' && workflowState(merged, toolkitRoot) !== 'current' ? WORKFLOW_REL : null;
+  return [dependabot, workflow].filter(Boolean);
+}
+// `files` with those named in `names` read from this working tree instead.
+function withWorking(files, root, names) {
+  const working = workingFiles(root);
+  return { ...files, has: rel => names.includes(rel) || files.has(rel), read: rel => (names.includes(rel) ? working : files).read(rel), workflows: files.workflows || names.includes(WORKFLOW_REL) };
+}
+// A folder's path stands for its working tree.
+const filesOf = source => (typeof source === 'string' ? workingFiles(source) : source);
+
 // Map(ecosystem -> sorted Dependabot directories such as "/" or "/webapp"), from the repository
 // root and the folders directly inside it (hidden and build folders skipped).
-function detectEcosystems(root) {
+function detectEcosystems(source) {
+  const files = filesOf(source);
   const found = new Map();
   const add = (ecosystem, directory) => {
     if (!found.has(ecosystem)) found.set(ecosystem, new Set());
@@ -99,19 +151,15 @@ function detectEcosystems(root) {
   };
   const scan = (folder, directory) => {
     for (const [ecosystem, names] of Object.entries(ECOSYSTEM_FILES)) {
-      if (names.some(name => isFile(path.join(folder, name)))) add(ecosystem, directory);
+      if (names.some(name => files.has(`${folder}${name}`))) add(ecosystem, directory);
     }
   };
-  scan(root, '/');
-  let entries = [];
-  try { entries = fs.readdirSync(root, { withFileTypes: true }); } catch { entries = []; }
-  for (const entry of entries) {
-    if (!entry.isDirectory() || entry.name.startsWith('.') || SKIP_DIRECTORIES.has(entry.name)) continue;
-    scan(path.join(root, entry.name), `/${entry.name}`);
+  scan('', '/');
+  for (const name of files.folders) {
+    if (name.startsWith('.') || SKIP_DIRECTORIES.has(name)) continue;
+    scan(`${name}/`, `/${name}`);
   }
-  try {
-    if (fs.readdirSync(path.join(root, '.github', 'workflows')).some(name => /\.ya?ml$/i.test(name))) add('github-actions', '/');
-  } catch { /* no workflows */ }
+  if (files.workflows) add('github-actions', '/');
   return new Map([...found.entries()].sort(([a], [b]) => a.localeCompare(b)).map(([ecosystem, dirs]) => [ecosystem, [...dirs].sort()]));
 }
 
@@ -121,16 +169,18 @@ function unquote(value) {
   return text;
 }
 
-// The dependabot config file present in `root` (relative path), or null.
-function dependabotFile(root) {
-  return DEPENDABOT_NAMES.find(rel => isFile(path.join(root, ...rel.split('/')))) || null;
+// The dependabot config file present there (relative path), or null.
+function dependabotFile(source) {
+  const files = filesOf(source);
+  return DEPENDABOT_NAMES.find(rel => files.has(rel)) || null;
 }
 
 // Map(ecosystem -> [directories]) from a dependabot.yml or .yaml, or null when it is missing or
 // unreadable. It reads the plain block style GitHub's examples use; inline lists are understood too.
-function readDependabotConfig(root) {
-  const rel = dependabotFile(root);
-  const text = rel === null ? null : readSmall(path.join(root, ...rel.split('/')));
+function readDependabotConfig(source) {
+  const files = filesOf(source);
+  const rel = dependabotFile(files);
+  const text = rel === null ? null : files.read(rel);
   if (text === null) return null;
   const entries = new Map();
   let current = null;
@@ -223,8 +273,8 @@ function workflowTemplate(toolkitRoot = ROOT) {
 }
 
 // 'current' | 'outdated' (Toolkit's, older) | 'foreign' (someone else's file at that path) | 'missing'.
-function workflowState(root, toolkitRoot = ROOT) {
-  const text = readSmall(path.join(root, ...WORKFLOW_REL.split('/')));
+function workflowState(source, toolkitRoot = ROOT) {
+  const text = filesOf(source).read(WORKFLOW_REL);
   if (text === null) return 'missing';
   let template;
   try { template = workflowTemplate(toolkitRoot); } catch { return 'foreign'; }
@@ -738,6 +788,12 @@ function describeOutcome(slug, root, result, outcome) {
 // protection line points nowhere: the reader of it is not always shown the protection findings (owner
 // decision INT-TK421-1574).
 const PROTECTION_WAITS = Object.freeze(['the repository does not allow auto-merge', 'the default branch is not protected the way auto-merge needs']);
+// Why protection that is on still does not count for auto-merge: the programme file on GitHub names other
+// required checks than the ones it was checked against, so it changed since this computer read it.
+const CHECKS_CHANGED = 'the programme file\'s required checks changed on GitHub since this computer read them, so the protection check does not count for auto-merge yet';
+// S7's line when default-branch protection is unconfirmed only because of the repository's own workflow
+// files, followed by those files' lines.
+const PROTECTION_UNCONFIRMED = 'dependency auto-merge waits until default-branch protection is confirmed, which the repository\'s own workflow files stop';
 // S7's one line where GitHub does not enforce default-branch protection, so auto-merge is not on the plan.
 const AUTO_MERGE_NOT_ON_PLAN = 'GitHub Free does not enforce default-branch protection on a private repository';
 
@@ -791,17 +847,23 @@ function sameValues(a, b) {
 // policy_source, pending_policy, settings, missing_ecosystems, fixes, files, unread (why GitHub could not be
 // read, or null) } for the repository at
 // `root`. Options: `offline`, `reader(slug)` (tests), `protectionResult` (the default-branch
-// verdict, for S7), `toolkitRoot`.
-function dependencySecurity(root, { offline = false, reader = ghSecurityReader, protectionResult = null, toolkitRoot = ROOT } = {}) {
+// verdict, for S7), `commit` (the merged commit its files are read at; this working tree's where git
+// cannot read one), `unmerged` (count the files Toolkit already wrote in this working tree as done, named in
+// the verdict's `unmerged_files`: the finish hands them to the controller's pull request, so they are never a
+// step for the owner by hand), `toolkitRoot`.
+function dependencySecurity(root, { offline = false, reader = ghSecurityReader, protectionResult = null, commit = null, unmerged = false, toolkitRoot = ROOT } = {}) {
   let identity;
   try { identity = governance.readIdentity(root); } catch { return verdict('unverified', 'identity-unreadable'); }
   if (governance.UNREADABLE_REPOSITORY.includes(identity.reason)) return verdict('unverified', 'identity-unreadable');
   const slug = identity.valid ? governance.remoteSlug(identity.remote) : null;
   if (!identity.valid || identity.remote.host !== 'github.com' || !slug) return verdict('not-applicable', 'not-a-github-repository');
-  const detected = detectEcosystems(root);
-  const config = readDependabotConfig(root);
+  const merged = committedFiles(root, commit) || workingFiles(root);
+  const unmergedNames = unmerged ? unmergedFiles(root, merged, toolkitRoot) : [];
+  const tree = unmergedNames.length ? withWorking(merged, root, unmergedNames) : merged;
+  const detected = detectEcosystems(tree);
+  const config = readDependabotConfig(tree);
   const missingEcosystems = uncoveredEcosystems(detected, config);
-  const workflow = workflowState(root, toolkitRoot);
+  const workflow = workflowState(tree, toolkitRoot);
   let read = null;
   if (!offline) {
     try { read = reader(slug); } catch { read = { ok: false, reason: 'reader-failed' }; }
@@ -812,10 +874,12 @@ function dependencySecurity(root, { offline = false, reader = ghSecurityReader, 
   const working = governance.workingBindingPolicy(root);
   const pendingPolicy = working && known && !sameValues(working, policy) ? working : null;
   const advanced = online ? read.advanced_codeql || null : null;
-  // Default-branch protection is checked against the working tree's required checks; it counts for
-  // auto-merge only when those are the merged binding's.
-  const workingChecks = governance.workingBindingRequiredChecks(root);
-  const checksMerged = Boolean(mergedChecks && workingChecks && [...mergedChecks].sort().join('\n') === [...workingChecks].sort().join('\n'));
+  // Default-branch protection counts for auto-merge only when it was checked against the required checks
+  // the programme file on GitHub's default branch names now. The working tree is never asked: right after
+  // the setup pull request merges it does not hold that file yet, so setup's step 5 left allow auto-merge
+  // off while protection was on (INT-TK421-1738 point 9).
+  const protectedChecks = protectionResult?.required_checks;
+  const checksMerged = Boolean(mergedChecks && protectedChecks && [...mergedChecks].sort().join('\n') === [...protectedChecks].sort().join('\n'));
   const protectedForAutoMerge = Boolean(protectionResult && protectionResult.status === 'conformant' && checksMerged);
   const value = key => (offline ? 'not-checked' : online ? read[key] : 'unreadable');
   const checks = {
@@ -824,7 +888,7 @@ function dependencySecurity(root, { offline = false, reader = ghSecurityReader, 
     S3: missingEcosystems.length === 0
       ? { status: 'ok', details: [] }
       : (() => {
-        const file = dependabotFile(root) || DEPENDABOT_REL;
+        const file = dependabotFile(tree) || DEPENDABOT_REL;
         const details = missingEcosystems.map(item => `${file} has no "${item.ecosystem}" entry for ${item.directory}`);
         return { status: 'drift', details, findings: details.map(detail => ({ kind: 'dependabot-ecosystem', check: null, file, detail, unverified: false })) };
       })(),
@@ -858,6 +922,7 @@ function dependencySecurity(root, { offline = false, reader = ghSecurityReader, 
   const s7 = [];
   let s7Status = 'ok';
   let s7Unverified = null;
+  let s7Cause = null;
   if (offline) s7Status = 'not-checked';
   else if (!online) s7Status = 'unverified';
   else if (!known) s7Status = 'unverified';
@@ -874,10 +939,16 @@ function dependencySecurity(root, { offline = false, reader = ghSecurityReader, 
       if (read.allow_auto_merge === false) s7.push(PROTECTION_WAITS[0]);
       if (protectionResult && protectionResult.reason === 'binding-has-no-required-checks') s7.push('the binding names no required checks, so auto-merge could merge untested code');
       else if (['drift', 'not-applicable'].includes(branch)) s7.push(PROTECTION_WAITS[1]);
-      else if (branch !== 'conformant' || read.allow_auto_merge === 'unreadable') s7Status = 'unverified';
+      else if (branch !== 'conformant' || read.allow_auto_merge === 'unreadable') {
+        s7Status = 'unverified';
+        // Protection unconfirmed only because of the repository's own workflow files: S7 names them,
+        // never "could not be read" (SQAG takeover review A1). Any other cause keeps the generic line.
+        s7Cause = read.allow_auto_merge === 'unreadable' ? null : require('./toolkit-governance-protection.cjs').workflowCause(protectionResult);
+        if (s7Cause) s7Unverified = `${PROTECTION_UNCONFIRMED}: ${s7Cause.join('; ')}`;
+      }
       else if (!checksMerged) {
         s7Status = 'unverified';
-        s7Unverified = 'the working tree\'s required checks differ from the merged binding\'s, so the protection check does not count for auto-merge until they are merged';
+        s7Unverified = CHECKS_CHANGED;
       }
     }
     if (s7.length) s7Status = 'drift';
@@ -888,6 +959,8 @@ function dependencySecurity(root, { offline = false, reader = ghSecurityReader, 
       : s7Status === 'unverified' ? [online && !known ? 'the programme binding on the default branch could not be read, so the auto-merge policy is unknown and auto-merge stays off' : s7Unverified || 'the repository settings or default-branch protection could not be read'] : [],
     // A workflow file at Toolkit's path that Toolkit did not write is the repository's own file.
     findings: s7.filter(detail => detail === `${WORKFLOW_REL} is not Toolkit's file`).map(detail => ({ kind: 'auto-merge-workflow', check: null, file: WORKFLOW_REL, detail, unverified: false })),
+    // The workflow lines that alone keep protection unconfirmed (toolkit-governance-protection.cjs workflowCause).
+    ...(s7Status === 'unverified' && s7Cause ? { cause: s7Cause } : {}),
   };
   checks.S8 = settingCheck(value('delete_branch_on_merge'), 'Automatically delete head branches');
   const statuses = Object.values(checks).map(entry => entry.status);
@@ -905,17 +978,18 @@ function dependencySecurity(root, { offline = false, reader = ghSecurityReader, 
     delete_branch_on_merge: read.delete_branch_on_merge === 'disabled',
   } : null;
   const files = {
-    dependabot: dependabotFile(root) === null && detected.size > 0,
+    dependabot: dependabotFile(tree) === null && detected.size > 0,
     workflow: policy.auto_merge === 'patch-minor' && ['missing', 'outdated'].includes(workflow),
   };
   const settings = online ? Object.fromEntries(SNAPSHOT_KEYS.map(key => [key, read[key]])) : null;
   return verdict(status, null, checks, {
     slug, policy, policy_source: source, pending_policy: pendingPolicy, visibility: online ? read.visibility : null,
-    settings, missing_ecosystems: missingEcosystems, workflow, fixes, files, unread: offline || online ? null : (read && read.reason) || 'reader-failed',
+    settings, missing_ecosystems: missingEcosystems, workflow, fixes, files, unmerged_files: unmergedNames, unread: offline || online ? null : (read && read.reason) || 'reader-failed',
   });
 }
 
 module.exports = Object.freeze({
+  READ_BACK,
   WORKFLOW_MARKER,
   WORKFLOW_REL,
   WORKFLOW_TEMPLATE_REL,
@@ -934,7 +1008,7 @@ module.exports = Object.freeze({
   ghSecurityWriter,
   writeSecurityFiles,
   applySecurity,
-  byHandNotes, PROTECTION_WAITS, AUTO_MERGE_NOT_ON_PLAN, repositoryFileFindings,
+  byHandNotes, PROTECTION_WAITS, AUTO_MERGE_NOT_ON_PLAN, CHECKS_CHANGED, repositoryFileFindings,
   describeOutcome,
   SETTING_LABELS,
   dependencySecurity,

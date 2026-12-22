@@ -11,8 +11,8 @@
 // - this chat's job: the open gate-session record (`programme.cjs gate-session`) whose current host
 //   session is this chat's, by hash; its pull request from the attention cache's builders list; and its
 //   handover link from the merged binding's evidence store;
-// - for a chat the owner started that is not a gate chat: the attention cache's lanes (in use, held tasks,
-//   next picks), the live-lanes setting, owner steps, held landings, owed agent UATs and controller chores.
+// - for a chat the owner started that is not a gate chat: the attention cache's lanes (in use, started tasks
+//   with rows left, next picks), the live-lanes setting, owner steps, held landings, owed agent UATs and controller chores.
 // Every fact is a number, a fixed kind word, a short commit or a link built from the binding: no free text
 // from a record (an acknowledged finding's owner step is left out), so nothing a record holds can steer
 // the model. The block says how old its oldest list is ("stale" past the cache's own refresh age), names
@@ -203,8 +203,8 @@ class KeepThis {
     if (lanes) {
       let live = null;
       try { live = this.#settings.liveLanes({ repositoryId: state.repository_id, repository }); } catch { live = null; }
-      const parts = [`${lanes.in_use} in use${live === 'uncapped' ? ', no lane cap' : positive(live) ? ` of ${live} live` : ''}`];
-      if (Array.isArray(lanes.held) && lanes.held.length) parts.push(`held tasks ${listed(lanes.held.map(issue => `#${issue}`))}`);
+      const parts = [`${lanes.in_use} in use${positive(live) ? ` of ${live} live` : ''}`];
+      if (Array.isArray(lanes.held) && lanes.held.length) parts.push(`started tasks with rows left ${listed(lanes.held.map(issue => `#${issue}`))}`);
       if (lanes.picks.length) parts.push(`next picks ${listed(lanes.picks.map(pick => `#${pick.issue}${positive(pick.pr) ? ` (PR #${pick.pr})` : ''}`))}`);
       items.push({ rank: 4, order: 20, text: `- Lanes: ${parts.join('; ')}.` });
     }

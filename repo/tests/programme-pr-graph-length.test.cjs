@@ -21,7 +21,7 @@ const SHA = 'a'.repeat(40);
 const sha = n => n.toString(16).padStart(40, '0');
 
 function child759() {
-  const outcome = { issue: 759, label: 'Task 759', class: 'COMMITTED', parent: 421, order: 1 };
+  const outcome = { issue: 759, class: 'COMMITTED', parent: 421, order: 1 };
   const doc = state.newChild({ repository: 'example.test/app', outcome });
   doc.lifecycle = 'DONE';
   doc.prs = Array.from({ length: 80 }, (_, i) => ({ number: 1000 + i, state: 'MERGED', merge_sha: sha(i + 1) }));
@@ -79,7 +79,7 @@ function fixture() {
   const github = new FakeGitHub({ repository: 'example.test/app', store: 'example.test/store' });
   const binding = { schema: state.SCHEMA.binding, repository: github.repository, parent_issue: 1, record_prefix: 'TEST-', writer_prefix: 'TEST-',
     store: { kind: 'github', repository: github.storeRepository, branch: 'main', path: 'state/' }, required_checks: ['validate'] };
-  const outcomes = [2, 3].map((issue, i) => ({ issue, label: `Task ${issue}`, class: 'COMMITTED', parent: 1, order: i + 1 }));
+  const outcomes = [2, 3].map((issue, i) => ({ issue, class: 'COMMITTED', parent: 1, order: i + 1 }));
   github.addIssue(1);
   for (const outcome of outcomes) github.addIssue(outcome.issue, { parent: 1 });
   const store = new state.StateStore({ transport: github, store: binding.store, now: () => '2026-12-02T00:00:00Z' });

@@ -15,7 +15,7 @@ const test = require('node:test');
 const train = require('../scripts/toolkit-merge-train.cjs');
 const { fixture, built } = require('./support/merge-train-fixture.cjs');
 const checkFacts = require('./support/check-facts.cjs');
-const { failedBoarding } = require('../../skills/github-program-reconciler/scripts/landing-route.cjs');
+const { failedBoardings } = require('../../skills/github-program-reconciler/scripts/landing-route.cjs');
 const state = require('../../skills/github-program-reconciler/scripts/programme-state.cjs');
 const { OwnAccount } = require('../../skills/github-program-reconciler/scripts/own-account.cjs');
 const { FakeGitHub } = require('./toolkit-programme-fake-github.cjs');
@@ -96,10 +96,10 @@ test('find: our pull request whose only PASS a teammate wrote is not ready; an E
   const body = trainBody(1);
   const ejected = by => ({ body: `Ejected: #1 at ${sha(1).slice(0, 12)} (red CI); this train takes no more joiners.`, user: { login: by }, author_association: by === ME ? 'OWNER' : 'COLLABORATOR' });
   const me = OwnAccount.of(ME);
-  assert.equal(failedBoarding(body, [ejected(MATE)], me), false, 'a teammate\'s comment decides nothing for our train');
-  assert.equal(failedBoarding(body, [ejected(ME)], me), true);
-  assert.equal(failedBoarding(body, [ejected(ME)], OwnAccount.unread('no login')), false, 'no comment counts while our login is unknown; the body still does');
-  assert.equal(failedBoarding(`${body}\nEjected: #1 at ${sha(1).slice(0, 12)} (red CI)\n`, [], OwnAccount.unread('no login')), true);
+  assert.equal(failedBoardings(body, [ejected(MATE)], me).length > 0, false, 'a teammate\'s comment decides nothing for our train');
+  assert.equal(failedBoardings(body, [ejected(ME)], me).length > 0, true);
+  assert.equal(failedBoardings(body, [ejected(ME)], OwnAccount.unread('no login')).length > 0, false, 'no comment counts while our login is unknown; the body still does');
+  assert.equal(failedBoardings(`${body}\nEjected: #1 at ${sha(1).slice(0, 12)} (red CI)\n`, [], OwnAccount.unread('no login')).length > 0, true);
 });
 
 test('find: a teammate\'s open train is a landing in flight until it lands or closes, whatever its checks say: never joined or stacked onto', t => {
@@ -187,7 +187,8 @@ test('build: never stacks onto a teammate\'s open train, by --onto or a manifest
 
 // The sweep's landing findings (programme-state.cjs boardingOf through a real refresh pass on a fake
 // GitHub): LAND_DUE and TRAIN_BOARD_DUE only for our own pull requests and from our own verdicts.
-function sweep() {
+// `bindingExtra`: more binding keys (min_toolkit, for a finding code older copies refuse).
+function sweep(bindingExtra = {}) {
   const repository = 'acme/app';
   const github = new FakeGitHub({ repository, store: 'acme/state-store' });
   github.login = 'owner';
@@ -197,7 +198,7 @@ function sweep() {
   github.request = (method, endpoint, body) => (userRefused && endpoint === 'user' ? { status: 502, json: null } : request(method, endpoint, body));
   const binding = state.validateBinding({
     schema: state.SCHEMA.bindingV2, repository, governance: 'enabled', parents: [{ issue: 421, record_prefix: 'INT-TK421-' }],
-    store: { kind: 'github', repository: 'acme/state-store', branch: 'main', path: `state/${repository}/` }, required_checks: ['validate'],
+    store: { kind: 'github', repository: 'acme/state-store', branch: 'main', path: `state/${repository}/` }, required_checks: ['validate'], ...bindingExtra,
   });
   github.addIssue(421, { body: '## CURRENT\n' });
   const store = new state.StateStore({ transport: github, store: binding.store, now: () => new Date(github.clock).toISOString(), toolkitVersion: '3.9.0' });
@@ -208,8 +209,11 @@ function sweep() {
   fx.pr = (number, { by = 'owner', toolkit = true, checks = fx.GREEN, ...options } = {}) => github.addPr(number, { head: sha(number), contexts: checks, author: by, branch: `task/${number}`,
     body: toolkit ? `Change.\n\nBump: patch\nUAT: NOT_REQUIRED (internal)\n\nRefs #${number + 800}` : 'A plain change.', createdAt: '2026-12-11T08:00:00Z', ...options });
   fx.pass = (number, by = 'owner') => github.addComment(number, { body: `Toolkit-G2: PASS ${sha(number)} tier=NORMAL\n${G2_STAMP}\nLows: 0\nMediums: 0`, login: by, association: by === 'owner' ? 'OWNER' : 'COLLABORATOR' });
-  fx.run = () => new state.Reconciler({ store, reader: new state.ProgrammeGraphReader({ transport: github, repository }), mutator: new state.GitHubMutator({ transport: github, repository }),
-    binding, writer: state.refreshWriter(store.read('parent', 421).doc), toolkitVersion: '3.9.0', refreshFacts: true, now: () => new Date(github.clock).toISOString() }).run({ apply: true });
+  // A refresh pass; with `cloudOwner`, read as the cloud sweep reads it (no signed-in user, that owner named).
+  // `refreshFacts` false: a reconcile pass, which reads no pull request list.
+  fx.run = ({ cloudOwner = null, refreshFacts = true } = {}) => new state.Reconciler({ store, reader: new state.ProgrammeGraphReader({ transport: github, repository, cloudOwner }), mutator: new state.GitHubMutator({ transport: github, repository }),
+    binding, writer: state.refreshWriter(store.read('parent', 421).doc), toolkitVersion: '3.9.0', refreshFacts, now: () => new Date(github.clock).toISOString() }).run({ apply: true });
+  fx.parent = () => store.read('parent', 421).doc;
   fx.open = code => (store.read('parent', 421).doc.attention || []).filter(entry => entry.code === code && ['new', 'acknowledged'].includes(entry.state)).map(entry => entry.issue).sort((a, b) => a - b);
   // The cloud sweep's scheduled pass, as the workflow runs it: no signed-in user, the repository owner
   // named by GITHUB_REPOSITORY_OWNER.
@@ -365,6 +369,94 @@ test('cloud sweep: an organisation\'s sweep keeps the watermark before our merge
   fx.github.clock += 60 * 60 * 1000;
   fx.run();
   assert.deepEqual(read().open, [40], 'the next local pass raises it');
+});
+
+// PR 2073 G2 L3: an organisation's repository run only by the cloud sweep never reads the login, so the
+// closed-PR watermark it holds never moves, each pass reads more closed pull requests, and nothing said so.
+// The pass that holds it raises one PR_SCAN_HELD on the parent naming the watermark and the pull requests
+// it could not judge; a pass with the login read judges them, moves the watermark and resolves it. Red on
+// the parent: the sweep held the watermark with no finding.
+test('cloud sweep: an organisation\'s sweep that holds the watermark raises one PR_SCAN_HELD naming it, and a pass with the login read resolves it', () => {
+  const { NEW_READERS_SINCE } = require('../../skills/github-program-reconciler/scripts/programme-readers.cjs');
+  const watermark = fx => fx.parent().private?.graph_pr_watermark ?? null;
+  const world = bindingExtra => {
+    const fx = sweep(bindingExtra);
+    fx.github.repos.get('acme/app').owner.type = 'Organization';
+    fx.github.login = 'acme';
+    fx.run();
+    fx.seeded = watermark(fx);
+    fx.github.clock += 60 * 60 * 1000;
+    fx.pr(40, { by: 'acme', toolkit: false, merged: true, mergedAt: new Date(fx.github.clock).toISOString() });
+    fx.pr(41, { by: MATE, toolkit: false, merged: true, mergedAt: new Date(fx.github.clock).toISOString() });
+    fx.github.clock += 60 * 60 * 1000;
+    return fx;
+  };
+  const fx = world({ min_toolkit: NEW_READERS_SINCE });
+  assert.ok(fx.seeded);
+  const held = fx.run({ cloudOwner: 'acme' }).findings.filter(finding => finding.code === 'PR_SCAN_HELD');
+  assert.deepEqual(held.map(finding => finding.issue), [421], 'one finding, on the parent');
+  assert.ok(held[0].detail.includes(`closed-PR watermark stays at ${fx.seeded}:`), `it names the held watermark: ${held[0].detail}`);
+  assert.match(held[0].detail, /#40, #41/, 'and the pull requests it could not judge');
+  assert.ok(held[0].detail.includes('belongs to an organisation (acme)'), `and why the login is unread: ${held[0].detail}`);
+  assert.deepEqual([fx.open('PR_SCAN_HELD'), watermark(fx)], [[421], fx.seeded]);
+  fx.github.clock += 60 * 60 * 1000;
+  fx.cloud('acme');
+  assert.deepEqual([fx.open('PR_SCAN_HELD'), watermark(fx)], [[421], fx.seeded], 'the next sweep keeps the one finding, not a second');
+  // A pass that judged nothing keeps it as it stands: one whose closed list failed, and one that reads no list.
+  const request = fx.github.request;
+  fx.github.request = (method, endpoint, body) => (/\/pulls\?state=closed/.test(endpoint) ? { status: 502, json: null } : request(method, endpoint, body));
+  fx.github.clock += 60 * 60 * 1000;
+  fx.run();
+  fx.github.request = request;
+  assert.deepEqual(fx.open('PR_SCAN_HELD'), [421], 'an incomplete closed-list read holds it');
+  fx.run({ refreshFacts: false });
+  assert.deepEqual(fx.open('PR_SCAN_HELD'), [421], 'a reconcile pass holds it');
+  fx.github.clock += 60 * 60 * 1000;
+  fx.run();
+  assert.deepEqual(fx.open('PR_SCAN_HELD'), [], 'a pass with the login read resolves it');
+  assert.ok(Date.parse(watermark(fx)) > Date.parse(fx.seeded), 'and moves the watermark');
+  assert.deepEqual(fx.open('PR_WITHOUT_TASK'), [40], 'after judging ours');
+
+  // Below the readers release no copy may be handed the new code: the watermark is held all the same.
+  const old = world({});
+  assert.deepEqual(old.run({ cloudOwner: 'acme' }).findings.filter(finding => finding.code === 'PR_SCAN_HELD'), []);
+  assert.deepEqual([old.open('PR_SCAN_HELD'), watermark(old)], [[], old.seeded]);
+});
+
+// PR 2095 G2 L2: with the login unread, a merged merge train is judged (settled: it carried its members,
+// so it is never a task's own pull request) and so neither holds the watermark nor is named by
+// PR_SCAN_HELD; and PR_SCAN_HELD is raised only by a pass that read every list in full. Red on mutants
+// of programme-state.cjs that drop the train check from `settled`, or raise the finding on any pass.
+test('cloud sweep: PR_SCAN_HELD leaves out a merged train it can judge, and an incomplete pass raises none', () => {
+  const { NEW_READERS_SINCE } = require('../../skills/github-program-reconciler/scripts/programme-readers.cjs');
+  const watermark = fx => fx.parent().private?.graph_pr_watermark ?? null;
+  const world = () => {
+    const fx = sweep({ min_toolkit: NEW_READERS_SINCE });
+    fx.github.repos.get('acme/app').owner.type = 'Organization';
+    fx.github.login = 'acme';
+    fx.run();
+    fx.seeded = watermark(fx);
+    fx.github.clock += 60 * 60 * 1000;
+    const at = new Date(fx.github.clock).toISOString();
+    fx.pr(40, { by: 'acme', toolkit: false, merged: true, mergedAt: at });
+    fx.pr(41, { by: MATE, toolkit: false, merged: true, mergedAt: at });
+    fx.github.clock += 60 * 60 * 1000;
+    return { fx, at };
+  };
+  // A merged train carrying #40 and #41, opened by a person: the train is judged, its members are not.
+  const { fx, at } = world();
+  fx.pr(45, { by: 'acme', toolkit: false, merged: true, mergedAt: at, branch: 'toolkit-train/45', body: `## Merge train\n\n| Member | Reviewed head |\n|---|---|\n| #40 | \`${sha(40)}\` |\n| #41 | \`${sha(41)}\` |\n` });
+  const held = fx.run({ cloudOwner: 'acme' }).findings.filter(finding => finding.code === 'PR_SCAN_HELD');
+  assert.equal(held.length, 1);
+  assert.ok(held[0].detail.includes('whose pull requests #40, #41 are was not judged'), `the train is not named: ${held[0].detail}`);
+  // A pass whose open list failed keeps the watermark but raises no finding: it read nothing in full.
+  const partial = world().fx;
+  const request = partial.github.request;
+  partial.github.request = (method, endpoint, body) => (/\/pulls\?state=open/.test(endpoint) ? { status: 502, json: null } : request(method, endpoint, body));
+  const findings = partial.run({ cloudOwner: 'acme' }).findings.filter(finding => finding.code === 'PR_SCAN_HELD');
+  partial.github.request = request;
+  assert.deepEqual(findings, [], 'no PR_SCAN_HELD from an incomplete pass');
+  assert.deepEqual([partial.open('PR_SCAN_HELD'), watermark(partial)], [[], partial.seeded], 'and the watermark stays');
 });
 
 // PR 2058 G2 L2: find, the sweep and build share one rule for another account's landing in flight

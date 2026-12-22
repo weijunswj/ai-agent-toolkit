@@ -58,6 +58,17 @@ test('correction rechecks review the fix, and post-PASS deltas are unchanged', (
   assert.match(GATE, /rechecks target corrected boundary families rather than restarting discovery/);
 });
 
+// INT-TK421-1727: a fix round often left a second case of the same fault for the next review to find.
+test('a fix round carries the sibling check: the rule each finding broke, checked over the rest of the pull request', () => {
+  assert.match(GATE, /\*\*Sibling check:\*\* after a review owing fixes, the builder writes in the PR the rule each finding broke and checks the rest of the PR against it before returning; the fix brief says so\./);
+  assert.match(GATE, /First list every route to a security finding's invariant and fix them together, with positive and negative controls\./);
+  // Each place that briefs a fix round asks for it: the controller's rules, the Projects briefs, the turn-end step.
+  assert.match(CONTROLLER, /return the coherent blocker set to the builder, asking for the gate rules' sibling check\./);
+  assert.match(SKILL, /every fix brief asks for the sibling check/);
+  const { reasonText } = require(path.join(ROOT, 'repo', 'scripts', 'toolkit-owed-check-hook.cjs'));
+  assert.match(reasonText([{ key: 'fixdue:1:a:b', section: 'fixdue', text: 'PR #1' }], [], 'node programme.cjs'), /Send each builder its findings this turn [^\n]*ask for the sibling check \(gate rules\)/);
+});
+
 test('CONTROLLER maps severities, scopes rechecks and batches small fixes', () => {
   assert.match(CONTROLLER, /Round 1 Mediums and `then=fix` Lows owe a fix; other Lows are rows\./);
   assert.match(CONTROLLER, /ship blocker \(High or Medium, gate rules\), follow-up \(Low or `POST_SHIP`: fixed in the PR, a row on its task, an accepted risk or a new task; delivery contract, Follow-ups\)/);
@@ -134,6 +145,25 @@ test('no rule, doc, skill or schema text describes the old Now and Later bands',
     'skills/github-program-reconciler/SKILL.md', 'repo/contracts/claude-projects/web-controller-projects/SKILL.md',
     'repo/contracts/claude-projects/web-controller-projects/reference/periodic-runs.md', 'repo/contracts/programme-state/parent-state-v1.schema.json'];
   for (const rel of files) assert.doesNotMatch(flat(read(rel)), /Now, then Later|\bNow child|\bNow children|Later or optional|Later polish|Later\/optional|\bBATCH_NEXT\b(?![^.]*(?:reads|older|stored))/, rel);
+});
+
+// Tests that can fail: the global "Tests first" principle names behavioural asserts, a red-first test for
+// every bug fix (UAT finds too) and the release rerun; G2 rejects a test that cannot fail on a broken build.
+test('tests first: every bug fix gets a red-first test, asserts behaviour, and a release reruns every passing test', () => {
+  const principle = flat(read('repo/contracts/agent-rules/global-rules.md')).match(/- \*\*Tests first:\*\*.*?(?= - \*\*)/);
+  assert.ok(principle, 'the global rules keep a Tests first principle');
+  assert.match(principle[0], /every bug fix, UAT finds too, gets a permanent red-first test before merge, end-to-end first/);
+  assert.match(principle[0], /via the real path with realistic inputs, asserting behaviour, not just that something exists;/);
+  assert.match(principle[0], /A release reruns every passing test on the candidate; one that passed before and fails now blocks it unless the PR names it as intended\./);
+});
+
+test('G2 rejects a test that cannot fail on a broken build and checks the release UAT checklist', () => {
+  const bullet = read('repo/contracts/agent-rules/gate-rules.md').match(/^- \*\*Tests that can fail:\*\*[^\n]*/m);
+  assert.ok(bullet, 'the gate rules hold a Tests that can fail bullet');
+  // It sits in the G2 review section, beside the no-weakening proof.
+  const g2 = read('repo/contracts/agent-rules/gate-rules.md').split(/^## /m).find(part => part.startsWith('G2 review'));
+  assert.ok(g2.includes(bullet[0]), 'the bullet is in the G2 review section');
+  assert.equal(bullet[0], '- **Tests that can fail:** reject a new test that passes on the old build, unless it guards a contract the change keeps, and one that only checks that something exists, such as `.first()` on a control every block has. A PR that adds or changes a visible feature updates the repository\'s release UAT checklist where it has one.');
 });
 
 test('the controller answers status questions from programme.cjs status, never row counts alone', () => {

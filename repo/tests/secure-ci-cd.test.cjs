@@ -174,3 +174,23 @@ test('Secure CI/CD runs reversible Git steps without asking and keeps the ask fo
   assert.match(prompt, /5\. Push a setup branch without asking; ask for the default branch \(step 3\) or when a workflow from step 4 deploys outside the approved plan\./);
   for (const [relPath, pattern] of Object.entries(keepsAsk)) assert.match(readText(relPath), pattern, relPath);
 });
+
+// GitHub counts a skipped required check as passed and re-reads a job's condition when a run is
+// cancelled, so the job a repository makes required is told to always run. Every place that tells a
+// repository how to write that job says the same.
+test('every place that prescribes the required final job gives it always() and no long work', () => {
+  const places = {
+    'skills/secure-ci-cd/templates/cicd/secure-cicd-prompt.md': /one final job .*? Make that final job the required check/,
+    'skills/toolkit-playbooks/fast-tests-and-sharding.md': /^5\. \*\*Prove completeness:\*\*.*$/m
+  };
+  for (const [relPath, where] of Object.entries(places)) {
+    const [passage] = readText(relPath).match(where) || [''];
+    assert.match(passage, /`if: \$\{\{ always\(\) \}\}`/, relPath);
+    assert.doesNotMatch(passage, /`if: \$\{\{ !cancelled\(\) \}\}`/, relPath);
+    assert.match(passage, /skipped required check as passed/, relPath);
+    assert.match(passage, /only checks? results/, relPath);
+    // Work or waiting moved into a job before it needs its own condition, or a light run skips that job.
+    assert.match(passage, /`if: \$\{\{ !cancelled\(\) && needs\.<job>\.result == 'success' \}\}`/, relPath);
+    assert.match(passage, /skips every later job/, relPath);
+  }
+});

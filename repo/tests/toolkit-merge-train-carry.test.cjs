@@ -20,8 +20,8 @@ const { fixture } = require('./support/merge-train-fixture.cjs');
 const checkFacts = require('./support/check-facts.cjs');
 
 const REPOSITORY = 'example/repo';
-const G2_STAMP = 'Route: host-verified opus-5.5/xhigh pin=owner-claude/opus';
-const G1_STAMP = 'Route: host-verified opus-5.5/high pin=owner-claude/BUILDER';
+const G2_STAMP = 'Route: host-verified opus-5.6/xhigh pin=owner-claude/opus';
+const G1_STAMP = 'Route: host-verified opus-5.6/high pin=owner-claude/BUILDER';
 const green = [{ id: 1, name: 'validate', status: 'completed', conclusion: 'success' }];
 
 // A scratch repository: the reviewed change on `pr`, main moved on, and one head per case.
@@ -156,8 +156,10 @@ test('row 11: a PASS carries over a clean main merge (PR 1608 shape); hand-resol
   assert.deepEqual(result.ready, ['#1', '#8'], JSON.stringify(result));
   const short = reviewed.slice(0, 12);
   const member = JSON.parse(fs.readFileSync(out, 'utf8')).members[0];
-  assert.deepEqual([member.pr, member.head, member.g2], [1, heads.clean, `https://example.test/c/pass (PASS at ${short}, carried over clean or generated-only main merges and version bumps)`]);
-  const notCarried = new RegExp(`^no review verdict comment for its head [0-9a-f]{12}; its PASS at ${short} does not carry to it \\(a commit since is more than a clean or generated-only main merge or a version bump\\): it needs a delta review$`);
+  assert.deepEqual([member.pr, member.head, member.g2], [1, heads.clean, `https://example.test/c/pass (PASS at ${short}, carried over main merges that are clean, generated-only or fixed in place, version bumps and new words in its own changelog note)`]);
+  const notCarried = new RegExp(`^no review verdict comment for its head [0-9a-f]{12}; its PASS at ${short} does not carry to it \\(a commit since is more than a version bump or a main merge whose conflict fixes alone hold lines to check\\): it needs a delta review$`);
+  // The hand-resolved heads (#3 to #5) merge `busy`, which this scratch's default branch (`quiet`) does not
+  // hold, so they are not main merges at all; toolkit-merge-resolution.test.cjs judges hand fixes of main.
   for (const number of ['#3', '#4', '#5', '#6', '#7']) assert.match(reasons[number] || '', notCarried, `${number} must stay skipped`);
   // Only true carries: an answer the reader cannot read in full is 'unknown', and it is skipped too.
   assert.match(reasons['#2'] || '', new RegExp(`its PASS at ${short} does not carry to it \\(the commits since could not be read in full\\): it needs a delta review$`));
@@ -346,5 +348,5 @@ test('row 5: the finder boards the generated-only merge with its carried PASS an
   const reasons = Object.fromEntries((result.skipped || []).map(line => [line.slice(0, line.indexOf(':')), line.slice(line.indexOf(':') + 2)]));
   const short = reviewed.slice(0, 12);
   assert.deepEqual(result.ready, ['#1'], JSON.stringify(result));
-  for (const number of ['#2', '#3']) assert.match(reasons[number] || '', new RegExp(`its PASS at ${short} does not carry to it \\(a commit since is more than a clean or generated-only main merge or a version bump\\): it needs a delta review$`), number);
+  for (const number of ['#2', '#3']) assert.match(reasons[number] || '', new RegExp(`its PASS at ${short} does not carry to it \\(a commit since is more than a version bump or a main merge whose conflict fixes alone hold lines to check\\): it needs a delta review$`), number);
 });

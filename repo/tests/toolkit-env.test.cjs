@@ -389,9 +389,9 @@ test('a 100 KB commented line is refused promptly before screening its contents'
   const { run, paths, store } = harness(t);
   await run('edit');
   fs.writeFileSync(editFile(paths), `# ${'a'.repeat(100 * 1024)}\n`);
-  const started = performance.now();
+  const session = new EnvEditSession({ directory: path.dirname(editFile(paths)) });
+  require('./support/hostile-inputs.cjs').quick(assert, text => assert.equal(session.read(editFile(paths), Buffer.from(text)).problems.length, 1), `# ${'a'.repeat(100 * 1024)}\n`, 1000);
   const refused = await run('apply');
-  assert.ok(performance.now() - started < 1000, 'oversized comments must return promptly');
   assert.equal(refused.code, 1);
   assert.match(refused.stderr, /line 6: this comment looks like it may hold a key or token/);
   assert.equal(store.writes, 0);
@@ -877,6 +877,16 @@ test('the global rules keep every clause and point keys and tokens at toolkit-en
   assert.match(text, /make a repository-specific plan before editing\./);
   assert.match(text, /Carry every dependency-ready safe step of authorised work to the actual deliverable/);
   assert.match(text, /Never ask for or repeat a key or token in chat; use `toolkit-env`\./);
+});
+
+// #1467 row 111 (owner, 13 Dec 2026): a controller kept reporting no access without checking the keys
+// already saved on the computer. Every agent checks them first and says access is missing only after.
+test('the global rules check saved keys before any agent says access is missing (#1467 row 111)', () => {
+  const text = fs.readFileSync(path.join(ROOT, 'repo', 'contracts', 'agent-rules', 'global-rules.md'), 'utf8');
+  const section = text.slice(text.indexOf('## Tool Preference'), text.indexOf('## Model Safety Flags'));
+  assert.match(section, /Before saying a key or token is missing, check the saved ones \(`toolkit env status`, names only\) and use a fitting one through `toolkit env run --names NAME -- <tool>`; say access is missing only when none fits, naming `toolkit env edit` to add one\./);
+  const controller = fs.readFileSync(path.join(ROOT, 'repo', 'CONTROLLER.md'), 'utf8');
+  assert.match(controller, /owner relay, with a saved key first \(global Tool Preference\);/);
 });
 
 test('the real wiring takes the home folder from the environment it is given', (t) => {

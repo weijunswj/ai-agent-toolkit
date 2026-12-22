@@ -7,7 +7,10 @@
 // pieces with one id, stops every mode before anything runs. One run may hold units of several pieces: it
 // starts each piece's runner in turn on only that piece's units, in one temp folder, into one summary.
 //
-//   node repo/scripts/run-tests.cjs                    the test files your change affects (same as --changed)
+//   node repo/scripts/run-tests.cjs                    the tests for what your change touched (same as --changed):
+//                                                      changed test files and each changed file's own test;
+//                                                      it says how many test files it leaves to CI
+//   node repo/scripts/run-tests.cjs --affected         also every test file that names a changed file
 //   node repo/scripts/run-tests.cjs --all              every test file
 //   node repo/scripts/run-tests.cjs <file>...          the named test files
 //   node repo/scripts/run-tests.cjs --shard windows-2 --os windows   one CI shard
@@ -27,7 +30,7 @@
 //                                                      (test-split/unclaimed.cjs)
 //
 // --clock-offset-days <n> moves Node's clock n days ahead in the test processes (never in this
-// runner) through the test-clock-offset.cjs preload, for --clock-ahead or any named, --changed or
+// runner) through the test-clock-offset.cjs preload, for --clock-ahead or any named, --changed, --affected or
 // --all run, and records n in the summary as clock_offset_days. A run that holds any unit of a piece
 // that cannot move the clock (Python unittest, for one) is refused before it starts. A moved run
 // never counts toward the CI shard check. A test that pins a date passes the same clock to
@@ -44,7 +47,7 @@
 // a drive root is refused. On Windows the folder is used in its long form, never an 8.3 short name.
 // Options: --summary <file> writes the run's JSON summary,
 // --report-durations <file> writes seconds per file, --concurrency <n> (default 3), --base <ref>
-// for --changed (default origin/main). In GitHub Actions a shard summary records the commit the run
+// for --changed and --affected (default origin/main). In GitHub Actions a shard summary records the commit the run
 // tested (GITHUB_SHA) as `commit`, and --verify-ci there accepts only summaries of the run's own commit,
 // or of TESTED_COMMIT when the gate's legs step names the older merge commit a light run reuses
 // (ci-validate-route.cjs checks that commit is this head merged into an ancestor of today's base).
@@ -68,15 +71,15 @@ const { unclaimedTests } = require('./test-split/unclaimed.cjs');
 
 const { DEFAULT_CONCURRENCY, ShardRemeasure, TestRun, UsageError, changedPaths, measuringRun, readSummaries, testedCommit, totalsLine, verifyCommit, writeJson } = engine;
 const CLOCK_AHEAD_DAYS = 400;
-const USAGE = 'Usage: node repo/scripts/run-tests.cjs [--changed | --all | --shard <id> --os <linux|windows> | --clock-ahead | --plan | --unclaimed | --verify-ci <dir> | --verify-jobs gate|validate|tests | <test file>...] [--clock-offset-days <n>] [--temp-root <dir>] [--summary <file>] [--report-durations <file>] [--concurrency <n>] [--base <ref>]';
+const USAGE = 'Usage: node repo/scripts/run-tests.cjs [--changed | --affected | --all | --shard <id> --os <linux|windows> | --clock-ahead | --plan | --unclaimed | --verify-ci <dir> | --verify-jobs gate|validate|tests | <test file>...] [--clock-offset-days <n>] [--temp-root <dir>] [--summary <file>] [--report-durations <file>] [--concurrency <n>] [--base <ref>]';
 // The run modes a moved clock may go with: a shard run proves CI coverage, so it keeps the real clock.
-const CLOCK_MODES = new Set(['clock-ahead', 'files', 'changed', 'all']);
+const CLOCK_MODES = new Set(['clock-ahead', 'files', 'changed', 'affected', 'all']);
 
 function parseArgs(argv) {
   const options = { mode: null, files: [], concurrency: DEFAULT_CONCURRENCY, base: 'origin/main', clockOffsetDays: null };
   const valued = new Set(['--shard', '--os', '--temp-root', '--summary', '--report-durations', '--concurrency', '--base', '--verify-ci', '--verify-jobs', '--clock-offset-days']);
   const setMode = (mode) => {
-    if (options.mode && options.mode !== mode) throw new UsageError(`Choose one of --changed, --all, --shard, --clock-ahead, --plan, --unclaimed, --verify-ci, --verify-jobs or test files (got ${options.mode} and ${mode}).`);
+    if (options.mode && options.mode !== mode) throw new UsageError(`Choose one of --changed, --affected, --all, --shard, --clock-ahead, --plan, --unclaimed, --verify-ci, --verify-jobs or test files (got ${options.mode} and ${mode}).`);
     options.mode = mode;
   };
   for (let index = 0; index < argv.length; index += 1) {
@@ -106,6 +109,7 @@ function parseArgs(argv) {
       }
     } else if (arg === '--all') setMode('all');
     else if (arg === '--changed') setMode('changed');
+    else if (arg === '--affected') setMode('affected');
     else if (arg === '--clock-ahead') setMode('clock-ahead');
     else if (arg === '--plan') setMode('plan');
     else if (arg === '--unclaimed') setMode('unclaimed');
@@ -116,7 +120,7 @@ function parseArgs(argv) {
   if (!options.mode) options.mode = 'changed';
   if (options.mode === 'shard' && !options.os) throw new UsageError('--shard needs --os linux or --os windows.');
   if (options.os && options.mode !== 'shard') throw new UsageError('--os goes with --shard.');
-  if (options.clockOffsetDays !== null && !CLOCK_MODES.has(options.mode)) throw new UsageError('--clock-offset-days goes with --clock-ahead, --changed, --all or test files.');
+  if (options.clockOffsetDays !== null && !CLOCK_MODES.has(options.mode)) throw new UsageError('--clock-offset-days goes with --clock-ahead, --changed, --affected, --all or test files.');
   if (options.mode === 'clock-ahead' && options.clockOffsetDays === null) options.clockOffsetDays = CLOCK_AHEAD_DAYS;
   return options;
 }
@@ -223,9 +227,14 @@ function selectFiles(root, options, out, pieces, owner) {
       .sort();
     return { files, label: `test files that pin a date, clock ${options.clockOffsetDays} days ahead` };
   }
-  const affected = shards.affectedTestFiles(changedPaths(root, options.base), discovered, (file) => fs.readFileSync(path.join(root, file), 'utf8'));
-  for (const item of affected) out.write(`  ${item.file} (${item.reason})\n`);
-  return { files: affected.map((item) => item.file), label: `changed since ${options.base}` };
+  const changed = changedPaths(root, options.base);
+  const affected = shards.affectedTestFiles(changed, discovered, (file) => fs.readFileSync(path.join(root, file), 'utf8'));
+  const picked = options.mode === 'affected' ? affected : shards.touchedTestFiles(changed, discovered);
+  for (const item of picked) out.write(`  ${item.file} (${item.reason})\n`);
+  const names = new Set(picked.map((item) => item.file));
+  const wider = affected.filter((item) => !names.has(item.file)).length;
+  out.write(`Left to CI: ${discovered.length - names.size} other test file(s)${wider ? `, ${wider} of which name a changed file (--affected runs those here too)` : ''}.\n`);
+  return { files: [...names], label: `${options.mode} since ${options.base}` };
 }
 
 // pieces: the runner pieces whose units this run finds (the test config's unless a test names others);
@@ -265,7 +274,7 @@ function main(argv = process.argv.slice(2), { root = shards.ROOT, out = process.
     if (options.mode === 'plan') return plan(root, out, pieces);
     const selection = selectFiles(root, options, out, pieces, claims.owner);
     if (!selection.files.length) {
-      out.write('No test file is affected by the change. Use --all to run every test file.\n');
+      out.write('No test file is picked for this run. Name a test file to run it.\n');
       return 0;
     }
     const system = shards.platformSystem();

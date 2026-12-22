@@ -8,6 +8,7 @@ const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
 const { execFileSync, spawnSync } = require('node:child_process');
+const { GitBash } = require('../scripts/toolkit-git-bash.cjs');
 
 const repoRoot = path.resolve(__dirname, '..', '..');
 const helperPath = path.join(repoRoot, 'repo', 'scripts', 'update-source-watch-review-branch.sh');
@@ -15,8 +16,7 @@ const branchName = 'source-watch/review-active-third-party-updates';
 const reportPath = 'repo/source-watch/reviews/active-third-party-updates.md';
 // On Windows, Git Bash's launcher (bin\bash.exe), which puts Git's tool folders on PATH; the bare
 // usr\bin\bash.exe would not.
-const gitBashLauncher = 'C:\\Program Files\\Git\\bin\\bash.exe';
-const bashPath = process.platform === 'win32' && fs.existsSync(gitBashLauncher) ? gitBashLauncher : 'bash';
+const bashPath = new GitBash().find().bash;
 
 function git(cwd, args, options = {}) {
   return execFileSync('git', args, {

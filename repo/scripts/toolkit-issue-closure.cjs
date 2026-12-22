@@ -7,18 +7,27 @@ const fs = require('node:fs');
 const { spawnSync } = require('node:child_process');
 const { performance } = require('node:perf_hooks');
 const { ShellCall, closureCommands, connectorTarget, GRAPHQL_OPERATION, shellPath, wordText, stdinText, fileIsGenerated, ghCommand } = require('./toolkit-shell-call.cjs');
-const { IssueClosureGuard, closingReferences, patchChanges } = require('../../skills/github-program-reconciler/scripts/issue-closure.cjs');
+const { IssueClosureGuard, closingReferences, patchChanges, unprovedClosing } = require('../../skills/github-program-reconciler/scripts/issue-closure.cjs');
 const { GitHubTransport } = require('../../skills/github-program-reconciler/scripts/programme-state.cjs');
 const { resolveExecutable } = require('../../skills/github-program-reconciler/scripts/resolve-executable.cjs');
 const { uatVerdict } = require('./toolkit-auto-merge-eligible.cjs');
 const SLUG = /^[a-z0-9_.-]+\/[a-z0-9_.-]+$/i;
 const RECOVERY = 'Provide an explicit repository, PR or issue number, and literal title/body text or a readable body file; retry when GitHub is readable.';
+// GitHub text Toolkit cannot read before the call runs. Its refusal ends with the command that works for
+// the same call (textStep), instead of the general recovery line.
+const unread = message => Object.assign(new Error(message), { unread: true });
+const WRITTEN = '"<absolute path of the file you wrote>"';
+function textStep(kind, { flags, positional }) {
+  if (kind === 'create') return `gh pr create --title "<title>" --body-file ${WRITTEN}`;
+  if (kind === 'edit') return `gh pr edit <number> --body-file ${WRITTEN}`;
+  return `gh api ${positional[0] === 'graphql' ? 'graphql' : '<endpoint> -X <method>'} ${flags.has('input') ? '--input ' : `-F ${positional[0] === 'graphql' ? 'query' : 'body'}=@`}${WRITTEN}`;
+}
 function readFile(file) {
-  if (!file || file === '-' || /[$`\r\n]/.test(file)) throw new Error('Editor, stdin and generated files cannot be inspected.');
+  if (!file || file === '-' || /[$`\r\n]/.test(file)) throw unread('Editor, stdin and generated files cannot be inspected.');
   try {
     if (!fs.statSync(file).isFile() || fs.statSync(file).size > 1024 * 1024) throw new Error();
     return fs.readFileSync(file, 'utf8');
-  } catch { throw new Error('The content file is unavailable or too large.'); }
+  } catch { throw unread('The content file is unavailable or too large.'); }
 }
 function remaining(options) {
   const value = options.deadline === undefined ? 5000 : Math.ceil(options.deadline - performance.now());
@@ -44,14 +53,13 @@ function originRepository(cwd, options) {
 // start-up stays as it was.
 function trainBumpFiles(files) {
   const { versionOnly } = require('./toolkit-risk-tier.cjs');
-  const { CHANGELOG_REL_PATH, FRAGMENT_DIR_REL_PATH } = require('./toolkit-version-at-merge.cjs');
-  const fragment = name => name.startsWith(`${FRAGMENT_DIR_REL_PATH}/`) && /^[^/]+\.md$/.test(name.slice(FRAGMENT_DIR_REL_PATH.length + 1)) && name !== `${FRAGMENT_DIR_REL_PATH}/README.md`;
+  const { CHANGELOG_REL_PATH, isFragment } = require('./toolkit-version-at-merge.cjs');
   let moved;
   return Array.isArray(files) && files.length > 0 && files.every(file => {
     const name = file?.filename;
     if (typeof name !== 'string') return false;
     if (name === CHANGELOG_REL_PATH) return file.status === 'modified';
-    if (fragment(name)) return ['added', 'removed'].includes(file.status);
+    if (isFragment(name)) return ['added', 'removed'].includes(file.status);
     if (file.status !== 'modified' || typeof file.patch !== 'string') return false;
     const changes = patchChanges(file.patch);
     if (versionOnly(name, changes, { risky: true })) return true;
@@ -134,8 +142,10 @@ function flagValues(words, kind, expanding = []) {
       expanding = [...expanding.slice(0, i + 1), expands, ...expanding.slice(i + 1)];
     }
     if (flags.has(spec.key) && !REPEAT.has(spec.key)) throw new Error(`Repeated ${spec.key} option is ambiguous.`);
-    if (REPEAT.has(spec.key)) flags.set(spec.key, [...(flags.get(spec.key) || []), value]); else flags.set(spec.key, value);
-    if (REPEAT.has(spec.key)) expansions.set(spec.key, [...(expansions.get(spec.key) || []), expands]); else expansions.set(spec.key, expands);
+    // Repeated options add to one list in place: copying it for each one made a long run of them slow to read.
+    if (!REPEAT.has(spec.key)) { flags.set(spec.key, value); expansions.set(spec.key, expands); continue; }
+    if (!flags.has(spec.key)) { flags.set(spec.key, []); expansions.set(spec.key, []); }
+    flags.get(spec.key).push(value); expansions.get(spec.key).push(expands);
   }
   if (flags.has('body') && flags.has('body-file')) throw new Error('Conflicting body sources.');
   return { flags, positional, expansions };
@@ -180,14 +190,14 @@ function graphqlRelevant(query) {
 }
 function textValue(value, expanding, command) {
   const read = wordText({ words: [value], expanding: [expanding], docs: command.docs }, 0);
-  if (read.unresolved) throw new Error('Generated GitHub text cannot be inspected. Provide literal text or a readable body file.');
+  if (read.unresolved) throw unread('Generated GitHub text cannot be inspected. Write titles and short text out in the command.');
   return read.value;
 }
 function contentFile(file, call, command, commands, index) {
-  if (file === '-') return stdinText(command);
+  if (file === '-') { try { return stdinText(command); } catch (error) { throw unread(error.message); } }
   const generated = fileIsGenerated(file, command, commands, index);
-  if (generated === 'moved') throw new Error('The command changes folder first, so Toolkit cannot tell which file this names. Use an absolute path.');
-  if (generated) throw new Error('The content file may be generated by another command or stdin.');
+  if (generated === 'moved') throw unread('The command changes folder first, so Toolkit cannot tell which file this names. Use an absolute path.');
+  if (generated) throw unread('The content file may be generated by another command or stdin.');
   return readFile(shellPath(call.folder, file));
 }
 function queryText(value, expanding, command, call, commands, index) {
@@ -226,8 +236,8 @@ function apiOperation(flags, positional, call, command, commands, index, expansi
   const sensitive = endpoint === 'graphql' ? ['query'] : target?.[2].toLowerCase() === 'issues' ? ['state'] : target ? ['title','body'] : ['state','title','body'];
   let payload = {};
   if (flags.has('input')) {
-    if (index > 0) throw new Error('API input may be generated by another command or stdin.');
-    try { payload = JSON.parse(contentFile(flags.get('input'), call, command, commands, index)); } catch { throw new Error('API input must be a readable JSON file or literal heredoc.'); }
+    if (index > 0) throw unread('API input may be generated by another command or stdin.');
+    try { payload = JSON.parse(contentFile(flags.get('input'), call, command, commands, index)); } catch { throw unread('API input must be a readable JSON file or literal heredoc.'); }
   }
   for (const key of ['field','raw-field']) for (const [i, field] of (flags.get(key) || []).entries()) {
     const pair = /^([^=]+)=(.*)$/s.exec(field);
@@ -247,6 +257,16 @@ function apiOperation(flags, positional, call, command, commands, index, expansi
   if (!SLUG.test(repository || '') || !number && (target?.[2].toLowerCase() !== 'pulls' || target?.[3])) throw new Error('This call closes an issue whose repository or number is not literal. Name both.');
   if (target[2].toLowerCase() === 'issues') { explicit(payload.state); return payload.state === 'closed' ? { kind: 'close', repository, number } : null; }
   return { kind: target[3] ? 'edit' : 'create', repository, number, title: payload.title, body: payload.body };
+}
+// The title and body a `gh pr create` or `gh pr edit` gives, as far as it gives them.
+function pullRequestText(kind, { flags, expansions }, call, command, commands, index) {
+  if (['fill','fill-first','fill-verbose','web','editor','template','recover'].some(key => flags.has(key))) throw unread('Generated or editor PR content cannot be inspected.');
+  if (kind === 'create' && (!flags.has('title') || !flags.has('body') && !flags.has('body-file'))) throw unread('PR creation needs an explicit title and body.');
+  const title = textValue(flags.get('title'), expansions.get('title'), command);
+  let body = textValue(flags.get('body'), expansions.get('body'), command);
+  if (flags.has('body-file')) body = contentFile(flags.get('body-file'), call, command, commands, index);
+  if (kind === 'edit' && title === undefined && body === undefined && [...flags.keys()].every(key => key === 'repo')) throw unread('Editor PR content cannot be inspected.');
+  return { title, body };
 }
 function shellOperations(input, options = {}) {
   const call = ShellCall.from(input); const operations = []; const commands = closureCommands(input, { ...options, closingReferences });
@@ -276,22 +296,23 @@ function shellOperations(input, options = {}) {
     }
     const { flags, positional, expansions } = parsed;
     if (flags.has('help')) continue;
+    const withStep = read => {
+      try { return read(); } catch (error) {
+        if (!error.unread) throw error;
+        throw Object.assign(new Error(`${error.message} Write the text to a file in a call of its own, then run: ${textStep(kind, parsed)}`), { complete: true });
+      }
+    };
     // PowerShell @name splats a variable's values in as further arguments.
     if (command.psLike && positional.some(word => /^@[A-Za-z_]\w*$/.test(word))) throw Object.assign(new Error(`This gh ${noun}${verb ? ' ' + verb : ''} command takes arguments from a splatted variable (@name), so Toolkit cannot tell what it runs and it was refused. Write the arguments out in full.`), { complete: true });
     if (command.hidden && kind !== 'api') throw hidden();
     if (kind === 'api') {
       let op;
-      try { op = apiOperation(flags, positional, call, command, commands, index, expansions); } catch (error) { if (command.hidden) throw hidden(); throw error; }
+      try { op = withStep(() => apiOperation(flags, positional, call, command, commands, index, expansions)); } catch (error) { if (command.hidden) throw hidden(); throw error; }
       if (op) { if (command.hidden) throw hidden(); operations.push(op); } continue;
     }
     const op = { kind };
     if (kind !== 'close') {
-      if (['fill','fill-first','fill-verbose','web','editor','template','recover'].some(key => flags.has(key))) throw new Error('Generated or editor PR content cannot be inspected.');
-      if (kind === 'create' && (!flags.has('title') || !flags.has('body') && !flags.has('body-file'))) throw new Error('PR creation needs an explicit title and body.');
-      op.title = textValue(flags.get('title'), expansions.get('title'), command);
-      op.body = textValue(flags.get('body'), expansions.get('body'), command);
-      if (flags.has('body-file')) op.body = contentFile(flags.get('body-file'), call, command, commands, index);
-      if (kind === 'edit' && op.title === undefined && op.body === undefined && [...flags.keys()].every(key => key === 'repo')) throw new Error('Editor PR content cannot be inspected.');
+      Object.assign(op, withStep(() => pullRequestText(kind, parsed, call, command, commands, index)));
       if (![op.title,op.body].some(text => closingReferences(text || '', 'x/x').length)) continue;
     }
     let repository = flags.get('repo') || inherited; let number = Number(positional[0]);
@@ -330,7 +351,7 @@ function uatClosingDecision(body, references) {
   const ref = references[0];
   const where = `${ref.source ? `${ref.source}, ` : ''}line ${ref.line}`;
   const why = uat.state === 'invalid' ? `this PR's UAT line is invalid (${uat.problem})` : "this PR's UAT line is OWNER_TEST_NEEDED";
-  return `${where} closes #${ref.number}, but ${why}, so the merge would close the issue before the owner's test. Use Refs #${ref.number} until the owner's OK makes the line UAT: PASSED.`;
+  return `${where} closes #${ref.number}, but ${why}, so the merge would close the issue before the owner's test. Use Refs #${ref.number} until the owner's OK makes the line UAT: PASSED.${unprovedClosing(ref)}`;
 }
 function issueClosureDecision(input, options = {}) {
   try {

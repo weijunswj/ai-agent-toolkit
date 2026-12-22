@@ -40,7 +40,6 @@ const PRIVATE_KEY_BYTES = 48;
 const MAX_ENTRIES = 500;
 const MAX_FILE_BYTES = 1024 * 1024;
 const MIN_PASSPHRASE = 10;
-const LOCK_STALE_MS = 60 * 1000;
 const ENTRY_INFO = Buffer.from(`${FORMAT} entry`, 'utf8');
 const ISO_TIME = /^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d\.\d{3}Z$/;
 const TOP_FIELDS = ['created_at', 'entries', 'format', 'id', 'kdf', 'locked_private_key', 'public_key'];
@@ -190,6 +189,14 @@ function sortedEntries(entries) { return Object.fromEntries(Object.keys(entries)
 
 function sleepSync(ms) { Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, ms); }
 
+// The lock's text, or null when there is none or (EPERM, on Windows) another process is removing it right now.
+function lockText(lock) {
+  try { return fs.readFileSync(lock, 'utf8'); } catch (error) {
+    if (error.code === 'ENOENT' || error.code === 'EPERM') return null;
+    throw error;
+  }
+}
+
 function processAlive(pid) {
   try { process.kill(pid, 0); return true; } catch (error) { return error.code === 'EPERM'; }
 }
@@ -209,7 +216,7 @@ function inside(child, parent, platform) {
 // atomic (a private temp file renamed into place), keeps the previous version as key-backup.prev.json and
 // is read back. Nothing here deletes the backup or an entry, except drop() for the one delete path.
 class EnvKeyBackup {
-  #file; #now; #privateFile; #kdf; #environment; #home; #platform; #alive; #lockWaitMs;
+  #file; #now; #privateFile; #kdf; #environment; #home; #platform; #alive; #lockWaitMs; #writing = false;
 
   // privateFile(path) limits a file to the current user and returns false when it could not.
   constructor({
@@ -266,7 +273,7 @@ class EnvKeyBackup {
   create(passphrase, values) {
     const problem = passphraseProblem(passphrase);
     if (problem) throw new BackupError(`${problem}; nothing was written.`, 'weak-passphrase');
-    return this.#withLock(() => {
+    return this.asOnlyWriter(() => {
       if (fs.existsSync(this.#file)) throw new BackupError('A key backup already exists, so nothing was written.', 'exists');
       const at = this.#now().toISOString();
       const pair = crypto.generateKeyPairSync('x25519');
@@ -293,7 +300,7 @@ class EnvKeyBackup {
   // Adds or replaces the entries for `values` (Map name -> value) with the public key alone. Never removes one.
   put(values) {
     if (!values.size) return [];
-    return this.#withLock(() => {
+    return this.asOnlyWriter(() => {
       const doc = this.read();
       if (!doc) throw new BackupError('There is no key backup to add to.', 'missing');
       const at = this.#now().toISOString();
@@ -312,7 +319,7 @@ class EnvKeyBackup {
   // after the store delete was read back.
   dropForEditSave(names) {
     if (!names.length) return [];
-    return this.#withLock(() => {
+    return this.asOnlyWriter(() => {
       const doc = this.read();
       if (!doc) return [];
       const dropped = names.filter((name) => Object.hasOwn(doc.entries, name)).sort();
@@ -353,10 +360,19 @@ class EnvKeyBackup {
     };
   }
 
+  // Runs `work` as the only writer. A command that reads the store and then writes the backup does both in
+  // here, so a save made meanwhile waits, and its key is neither missed nor replaced by an older value.
+  asOnlyWriter(work) {
+    if (this.#writing) return work();
+    return this.#withLock(path.join(path.dirname(this.#file), LOCK_FILE), () => {
+      this.#writing = true;
+      try { return work(); } finally { this.#writing = false; }
+    });
+  }
+
   // Moves the backup aside as key-backup.replaced-<time>.json (never deleted) and returns that path.
   moveAside() {
-    this.#guard();
-    return this.#withLock(() => {
+    return this.asOnlyWriter(() => {
       const target = path.join(path.dirname(this.#file), `key-backup.replaced-${this.#now().toISOString().replace(/[:.]/g, '-')}.json`);
       if (fs.existsSync(target)) throw new BackupError('A moved-aside backup with that time already exists; try again in a moment.', 'exists');
       fs.renameSync(this.#file, target);
@@ -366,33 +382,43 @@ class EnvKeyBackup {
 
   // Puts a moved-aside file back when making its replacement failed.
   moveBack(from) {
-    this.#guard();
-    if (!fs.existsSync(this.#file) && fs.existsSync(from)) fs.renameSync(from, this.#file);
+    this.asOnlyWriter(() => { if (!fs.existsSync(this.#file) && fs.existsSync(from)) fs.renameSync(from, this.#file); });
   }
 
-  #withLock(work) {
+  // The lock file names its process from the moment it exists (written aside, then linked into place), so a
+  // lock is left over when that process has ended, or when it names none (a power cut can empty a file);
+  // its age never counts. A left-over lock is removed under a lock of its own, and only while it is still the
+  // one that was looked at, so two waiting writers never both take it and neither removes a running writer's.
+  #withLock(lock, work) {
     this.#guard();
-    const directory = path.dirname(this.#file);
-    fs.mkdirSync(directory, { recursive: true });
-    const lock = path.join(directory, LOCK_FILE);
+    fs.mkdirSync(path.dirname(lock), { recursive: true });
+    const id = crypto.randomBytes(8).toString('hex');
+    const mine = JSON.stringify({ pid: process.pid, id });
+    const temp = path.join(path.dirname(lock), `.key-backup.lock.${id}.tmp`);
+    const removeIfStill = (text) => { if (lockText(lock) === text) fs.rmSync(lock, { force: true }); };
     const until = Date.now() + this.#lockWaitMs;
-    let handle;
-    for (;;) {
-      try { handle = fs.openSync(lock, 'wx'); break; } catch (error) {
-        if (error.code !== 'EEXIST') throw error;
-        let holder = null;
-        let age = 0;
-        // The holder's own start time, on the same clock as Date.now(); the file time only when it has none.
-        try { holder = JSON.parse(fs.readFileSync(lock, 'utf8')); } catch {}
-        const started = Date.parse(holder?.started_at);
-        try { age = Number.isFinite(started) ? Date.now() - started : Date.now() - fs.statSync(lock).mtimeMs; } catch {}
-        if ((Number.isInteger(holder?.pid) && !this.#alive(holder.pid)) || age > LOCK_STALE_MS) { fs.rmSync(lock, { force: true }); continue; }
-        if (Date.now() > until) throw new BackupError('Another toolkit env command is writing your key backup right now. Try again in a moment.', 'busy');
-        sleepSync(50);
+    try {
+      fs.writeFileSync(temp, mine, { flag: 'wx' });
+      for (;;) {
+        let refused;
+        try { fs.linkSync(temp, lock); break; } catch (error) {
+          if (error.code !== 'EEXIST' && error.code !== 'EPERM') throw error;
+          refused = error;
+        }
+        const held = lockText(lock);
+        if (held !== null && !this.#holderRuns(held)) this.#withLock(`${lock}.takeover`, () => removeIfStill(held));
+        else if (Date.now() > until && refused.code === 'EPERM') throw refused;
+        else if (Date.now() > until) throw new BackupError(`Another toolkit env command is writing your key backup right now. Try again in a moment; if none is running, delete ${path.basename(lock)} next to your key backup.`, 'busy');
+        else sleepSync(50);
       }
-    }
-    fs.writeSync(handle, JSON.stringify({ pid: process.pid, started_at: new Date().toISOString() }));
-    try { return work(); } finally { fs.closeSync(handle); fs.rmSync(lock, { force: true }); }
+      try { return work(); } finally { removeIfStill(mine); }
+    } finally { fs.rmSync(temp, { force: true }); }
+  }
+
+  #holderRuns(text) {
+    let pid;
+    try { pid = JSON.parse(text).pid; } catch { return false; }
+    return Number.isInteger(pid) && pid > 0 && this.#alive(pid);
   }
 
   // Inside the lock: a private temp file renamed into place, the old version kept as .prev, then read back.
@@ -423,8 +449,9 @@ class EnvKeyBackup {
 }
 
 // Reads a passphrase in the owner's own terminal: visible while typing (owner decision), then wiped from
-// the window right after Enter. Refuses, before reading anything, in a shell a coding agent started or when
-// either end is not a terminal; it never reads a pipe, a file, an argument or an environment variable.
+// the window at Enter or when the prompt is stopped. Refuses, before reading anything, in a shell a coding
+// agent started or when either end is not a terminal; it never reads a pipe, a file, an argument or an
+// environment variable.
 class PassphraseReader {
   #input; #output; #environment;
 
@@ -441,36 +468,47 @@ class PassphraseReader {
     return '';
   }
 
-  // `before` lines are shown first and stay; the prompt line and what was typed are wiped after Enter.
+  // `before` lines are shown first and stay; the prompt line and what was typed are wiped however it ends.
   read(prompt, { before = [] } = {}) {
     if (this.problem()) return Promise.reject(new BackupError('A passphrase is read only in a PowerShell window you opened yourself, never through an agent, a pipe or a file.', 'not-owner-terminal'));
     for (const line of before) this.#output.write(`${line}\n`);
     return new Promise((resolve, reject) => {
-      const rl = readline.createInterface({ input: this.#input, output: this.#output, terminal: true, historySize: 0 });
       let answered = false;
       let rows = 1;
-      // Runs before readline's own key handler. At Enter readline moves to the end of the line, then to a
-      // fresh row, so the rows used are readline's display rows at the end of the line, plus one. Readline
-      // counts display width (wide characters take 2 columns), and text that exactly fills the window ends
-      // on a fresh row.
-      const measure = (_text, key) => {
-        if (!key || (key.name !== 'return' && key.name !== 'enter')) return;
+      // A narrowed window can wrap the same text over more rows, so readline's redraw starts at least that many
+      // rows up (in a window that does not rewrap, that also clears rows above the prompt). Added before
+      // readline's own resize handler, so it runs first.
+      const resized = () => { rl.prevRows = Math.max(rl.prevRows, rl.getCursorPos().rows); };
+      this.#output.on('resize', resized);
+      const rl = readline.createInterface({ input: this.#input, output: this.#output, terminal: true, historySize: 0 });
+      // The rows the prompt and the typed text take. Readline counts display width (wide characters take 2
+      // columns), and text that exactly fills the window ends on a fresh row.
+      const measure = () => {
         const cursor = rl.cursor;
         rl.cursor = rl.line.length;
         rows = rl.getCursorPos().rows + 1;
         rl.cursor = cursor;
       };
-      this.#input.prependListener('keypress', measure);
+      // Runs before readline's own key handler. With completion off, as readline sets it inside a pasted
+      // chunk, readline writes each character raw and loses track of its rows; on, a paste is drawn as typing is.
+      const key = () => { rl.isCompletionEnabled = true; measure(); };
+      this.#input.prependListener('keypress', key);
+      // From the fresh row below the text: up one row and clear it, for each row it took.
+      const wipe = () => this.#output.write(`${'\u001b[1A\u001b[2K'.repeat(rows)}\r`);
       rl.on('SIGINT', () => { rl.close(); });
       rl.on('close', () => {
-        this.#input.removeListener('keypress', measure);
-        if (!answered) reject(new BackupError('Stopped; nothing was changed.', 'stopped'));
+        this.#input.removeListener('keypress', key);
+        this.#output.removeListener('resize', resized);
+        if (answered) return;
+        measure();
+        this.#output.write('\n'.repeat(rows - rl.getCursorPos().rows));
+        wipe();
+        reject(new BackupError('Stopped; nothing was changed.', 'stopped'));
       });
       rl.question(prompt, (answer) => {
         answered = true;
         rl.close();
-        // Up one row and clear it, for each row the prompt and the typed text took.
-        this.#output.write(`${'\u001b[1A\u001b[2K'.repeat(rows)}\r`);
+        wipe();
         this.#output.write('Passphrase received (wiped from the window).\n');
         resolve(answer);
       });

@@ -250,9 +250,12 @@ test('it writes nothing and reports in text and JSON', () => {
     assert.equal(JSON.parse(json.stdout).schema, 'ci-checkup-report/v1');
     assert.deepEqual(snapshot(), before);
   } finally { fs.rmSync(dir, { recursive: true, force: true }); }
-  const source = fs.readFileSync(SCRIPT, 'utf8');
-  assert.doesNotMatch(source, /\b(writeFileSync|appendFileSync|rmSync|unlinkSync|renameSync|mkdirSync|copyFileSync)\b/);
-  assert.doesNotMatch(source, /require\(['"](?!node:)/, 'zero dependencies');
+  // Its own file beside it is held to the same.
+  for (const [file, own] of [[SCRIPT, "'./ci-waits.cjs'"], [path.join(path.dirname(SCRIPT), 'ci-waits.cjs'), null]]) {
+    const source = fs.readFileSync(file, 'utf8');
+    assert.doesNotMatch(source, /\b(writeFileSync|appendFileSync|rmSync|unlinkSync|renameSync|mkdirSync|copyFileSync)\b/);
+    assert.doesNotMatch(source.replace(`require(${own})`, ''), /require\(['"](?!node:)/, 'zero dependencies');
+  }
 });
 
 test('this repository: no gap in parts, tests or workflow hygiene', () => {
@@ -393,6 +396,85 @@ test('speed.shards: a 48-minute unsharded test job is a GAP with a shard count, 
   assert.equal(items[0].fix, 'arrange shards for this job in this repository\'s own CI (fast-tests-and-sharding playbook, section Arrange Shards In This Repository\'s CI), or record why not with an ignore entry and a reason');
   assert.doesNotMatch(JSON.stringify(items), /\.claude|test_new|fixtures/, 'no ignored, untracked or fixture file is counted');
   assert.deepEqual(hits(checkup.checkup(dir, { github: false, jobTimes: new Map([['CI / Validate app', 2880]]) }).items, 'speed.jobs'), [], 'the old judgement row is gone');
+});
+
+// Red before: Toolkit's own `tests-result` job, which waits for the sharded Toolkit Tests run, was called "up to 12 min with
+// no sharding" (20 December 2026).
+test('speed.shards: a job that only waits for other jobs is never called unsharded, and a slow job beside it still is', (t) => {
+  const POLLS = "const list = () => fetch('https://api.example.test/repos/o/a/actions/workflows/tests.yml/runs');\nconst sleep = (ms) => new Promise((done) => setTimeout(done, ms));\n";
+  const SHELL_WAIT = `#!/usr/bin/env bash
+# Waits for the other run.
+set -euo pipefail
+tries=0
+while true; do
+  state="$(gh api "repos/$REPO/actions/runs/$RUN_ID" --jq '.status + ":" + (.conclusion // "")')"
+  if [[ "$state" == completed:success ]]; then echo "passed"; exit 0; fi
+  if [ "$tries" -ge 100 ]; then echo "too long" >&2; exit 1; fi
+  tries=$((tries + 1))
+  sleep 20
+done
+`;
+  // The cases the check-up calls slow. Each is a job of its own, run in a folder of its own, in one repository.
+  const shown = (cases) => {
+    const jobs = cases.map(([steps], at) => `  result${at}:\n    name: Tests result ${at}\n    runs-on: ubuntu-latest\n    defaults:\n      run:\n        working-directory: case${at}\n    steps:\n${steps.map((step) => `      - ${step}\n`).join('')}`);
+    const files = Object.assign({}, ...cases.map(([, own], at) => Object.fromEntries(Object.entries({ 'ci/wait.cjs': POLLS, ...own }).map(([name, text]) => [`case${at}/${name}`, text]))));
+    const dir = shardRepo(t, { '.github/workflows/ci.yml': `${SHARD_JOB}${jobs.join('')}`, ...files });
+    const names = new Set(hits(checkup.checkup(dir, { github: false, jobTimes: new Map([['CI / Validate app', 720], ...cases.map((one, at) => [`CI / Tests result ${at}`, 720])]) }).items, 'speed.shards').map((e) => e.facts.job));
+    assert.ok(names.has('CI / Validate app'), 'the slow job beside it still shows');
+    return cases.filter((one, at) => names.has(`CI / Tests result ${at}`));
+  };
+  const checkout = `uses: actions/checkout@${SHA} # v4`;
+  const waits = [
+    [[checkout, `uses: actions/setup-node@${SHA} # v4`, 'run: node ci/wait.cjs tests-result']],
+    [['run: gh run watch "$RUN_ID" --exit-status']],
+    [['run: gh pr checks 5 --required --watch']],
+    [[`uses: lewagon/wait-on-check-action@${SHA} # v1`]],
+    // A shell script, or a step's own lines, that read other runs and pause, and do nothing else.
+    [[checkout, 'run: bash ci/wait.sh'], { 'ci/wait.sh': SHELL_WAIT }],
+    [['run: ./ci/wait.sh'], { 'ci/wait.sh': SHELL_WAIT }],
+    [['run: until gh api repos/o/a/actions/runs/5 --jq .conclusion | grep -q success; do sleep 20; done']],
+    [['run: node ci/wait.cjs'], { 'ci/wait.cjs': `#!/usr/bin/env node\nconst path = require('node:path');\n${POLLS}if (require.main === module) list();\n` }],
+    [['run: bash ci/wait.sh'], { 'ci/wait.sh': 'while ! curl -fsS "https://api.example.test/repos/o/a/actions/runs/5" | jq -e .conclusion; do sleep 20; done\n' }],
+    [['run: node ci/wait.mjs'], { 'ci/wait.mjs': `import { setTimeout as pause } from 'node:timers/promises';\n${POLLS}` }],
+  ];
+  assert.deepEqual(shown(waits), [], 'a job that only waits is never called slow');
+  const slow = [
+    [[checkout, 'run: node ci/wait.cjs', 'run: node --test']],
+    [['run: node ci/wait.cjs && npm test']],
+    [['run: gh run watch 5; python -m pytest']],
+    [['run: gh run view 5']],
+    [[checkout]],
+    [[`uses: lewagon/wait-on-check-action@${SHA} # v1`, 'run: npm test']],
+    [[`uses: example/run-tests@${SHA} # v1`, 'run: node ci/wait.cjs']],
+    // A script that reads runs and also starts programs, or that asks once and waits for nothing.
+    [['run: node ci/wait.cjs'], { 'ci/wait.cjs': `${POLLS}require('node:child_process').execFileSync('x');\n` }],
+    [['run: node ci/wait.cjs'], { 'ci/wait.cjs': `${POLLS}// then node --test\n` }],
+    [['run: node ci/wait.cjs'], { 'ci/wait.cjs': "fetch('https://api.example.test/repos/o/a/actions/runs/5');\n" }],
+    [['run: node ci/gone.cjs']],
+    // A script that waits and then does slow work of its own, whatever starts that work.
+    ...['./scripts/e2e.sh', './gradlew check', 'mvn -B verify', 'dotnet test', 'pnpm test', 'yarn e2e', 'docker compose run e2e', 'go test ./...', 'cargo build', 'make check', 'python3 suite.py', 'node suite.cjs', 'node --test',
+      'x=1 ./scripts/e2e.sh', 'if true; then ./scripts/e2e.sh; fi', 'echo "$(./scripts/e2e.sh)"', 'out=$(./scripts/e2e.sh)', 'echo go | xargs ./scripts/e2e.sh', 'source scripts/e2e.sh', 'eval "$SUITE"', '"$SUITE"', '`./scripts/e2e.sh`',
+      'bash <(cat scripts/e2e.sh)', 'echo ${x:-$(./scripts/e2e.sh)}', 'run() { ./scripts/e2e.sh; }; run', 'bash -c "./scripts/e2e.sh"', 'bash <<EOF\n./scripts/e2e.sh\nEOF', 'cd app && ./scripts/e2e.sh', '( ./scripts/e2e.sh )', 'true || ./scripts/e2e.sh', 'true & ./scripts/e2e.sh', 'echo \\\n  x; ./scripts/e2e.sh', 'echo "[["; ./scripts/e2e.sh', "echo $'\\''; ./scripts/e2e.sh; echo '", 'echo ${x:-"}"; ./scripts/e2e.sh; echo "}"', 'curl -fsS https://app.example.test/ | bash']
+      .map((work) => [['run: bash ci/wait.sh'], { 'ci/wait.sh': `${SHELL_WAIT.replace('exit 0', 'break')}${work}\n`, 'scripts/e2e.sh': './gradlew check\n', 'suite.cjs': 'work();\n', 'suite.py': 'work()\n' }]),
+    [['run: gh run watch 5 && ./gradlew check']],
+    [['run: gh run watch 5; docker compose run e2e']],
+    [['run: gh run watch 5', 'run: dotnet test']],
+    // A script that loads the repository's own files, however it names them, or can start a program.
+    ...["require('./suite.cjs')();", "require('../suite')();", "const load = require; load('./suite.cjs');", "require(process.env.SUITE)();", "await import('./suite.cjs');", "require('suite');", "process.getBuiltinModule('child_process').execSync('x');", "new Function('x')();", "eval(text);", "require('node:vm').runInThisContext(text);"]
+      .map((work) => [['run: node ci/wait.cjs'], { 'ci/wait.cjs': `${POLLS}${work}\n`, 'ci/suite.cjs': 'module.exports = () => work();\n' }]),
+    [['run: node ci/wait.mjs'], { 'ci/wait.mjs': `import { suite } from './suite.mjs';\n${POLLS}suite();\n`, 'ci/suite.mjs': 'export const suite = () => work();\n' }],
+    [['run: node -r ./ci/suite.cjs ci/wait.cjs'], { 'ci/suite.cjs': 'work();\n' }],
+    // Other languages are not read, so their scripts are never called a wait.
+    ...['os.execvp("./e2e", ["e2e"])', 'asyncio.create_subprocess_exec("./e2e")', 'import suite']
+      .map((work) => [['run: python3 ci/wait.py'], { 'ci/wait.py': `url = "https://api.example.test/repos/o/a/actions/runs/5"\ntime.sleep(20)\n${work}\n` }]),
+    [['run: ruby ci/wait.rb'], { 'ci/wait.rb': 'url = "https://api.example.test/repos/o/a/actions/runs/5"\nsleep 20\nsystem "./e2e"\n' }],
+  ];
+  const seen = new Set(shown(slow));
+  assert.deepEqual(slow.filter((one) => !seen.has(one)), [], 'a job that does work of its own still shows');
+  // Toolkit's own workflow: a real job that could be slow still shows.
+  const root = path.join(__dirname, '..', '..');
+  const own = hits(checkup.checkup(root, { github: false, jobTimes: new Map([['Validate / tests-clock-ahead', 720]]) }).items, 'speed.shards');
+  assert.deepEqual(own.map((e) => e.facts.job), ['Validate / tests-clock-ahead']);
 });
 
 test('speed.shards: under ten minutes is quiet; a lower budget in the settings raises it; at most 8 shards', (t) => {
@@ -930,7 +1012,9 @@ test('speed: a route job that gates the test legs is a light edit run; one that 
   const skipped = edits(ROUTED({ aggIf: 'success()' }));
   assert.equal(skipped.length, 1, 'an aggregate that skips after the light legs is raised');
   assert.match(skipped[0].message, /validate.*skipped/);
-  assert.match(skipped[0].fix, /!cancelled\(\)/);
+  assert.match(skipped[0].fix, /if: \$\{\{ always\(\) \}\}/);
+  assert.match(skipped[0].fix, /only check the results of the jobs it needs/);
+  assert.doesNotMatch(skipped[0].fix, /!cancelled/, 'a cancelled run can end that shape without a result of its own');
 });
 
 test('speed: a route that gates fewer jobs than it leaves running is raised; a gated job is not called skipped', () => {
@@ -944,6 +1028,30 @@ test('speed: a route that gates fewer jobs than it leaves running is raised; a g
   assert.deepEqual(edits(ROUTED()), [], 'one light check against one gated leg is fine');
   const chained = `  more:\n    needs: [route, tests]\n    if: \${{ needs.route.outputs.mode != 'light' }}\n    runs-on: ubuntu-latest\n    steps:\n      - run: npm run more\n`;
   assert.deepEqual(edits(extra(chained)), [], 'a route-gated job that needs a skipped leg skips on purpose');
+});
+
+// GitHub passes a skip down the whole needs chain: a job that waits after an aggregate is skipped with
+// the legs before it unless its own condition has a status function, and the required check after it fails.
+test('speed: a job with the default condition anywhere after a gated one is raised, with a condition that names the jobs it needs', () => {
+  const edits = (text) => hits(report({ '.github/workflows/ci.yml': text, 'route.js': '', 'body.js': '', 'verify.js': '' }), 'speed.edits');
+  const job = (id, needs, ifLine = '') => `  ${id}:\n    needs: [${needs}]\n${ifLine && `    if: ${ifLine}\n`}    runs-on: ubuntu-latest\n    steps:\n      - run: node verify.js\n`;
+  const after = (ifLine, text = ROUTED()) => text + job('wait-result', 'validate, body', ifLine) + job('required', 'wait-result', '${{ always() }}');
+  for (const ifLine of ['', 'success()', "${{ needs.validate.result == 'success' }}"]) {
+    const found = edits(after(ifLine));
+    assert.equal(found.length, 1, `raised: ${ifLine || 'no condition'}`);
+    assert.match(found[0].message, /job wait-result comes after a job that an edit skips/);
+    assert.match(found[0].message, /a check that needs it fails/);
+    assert.ok(found[0].fix.includes("if: ${{ !cancelled() && needs.validate.result == 'success' && needs.body.result == 'success' }}"), found[0].fix);
+  }
+  const fixed = "${{ !cancelled() && needs.validate.result == 'success' && needs.body.result == 'success' }}";
+  assert.deepEqual(edits(after(fixed)), [], 'the advised condition clears it');
+  for (const ifLine of ['failure()', "github.ref == 'refs/heads/main'"]) assert.ok(!edits(after(ifLine)).some((e) => /comes after a job/.test(e.message)), `skipped on purpose: ${ifLine}`);
+  const further = edits(after('', ROUTED()) + job('later', 'required'));
+  assert.deepEqual(further.map((e) => /job ([\w-]+) comes/.exec(e.message)[1]), ['wait-result', 'later'], 'each one down the chain');
+  // The same chain where the legs read the event themselves instead of a route job's output.
+  const direct = (ifLine) => after(ifLine, ROUTED({ legIf: "${{ github.event.action != 'edited' }}" })).replace(/^  route:[\s\S]*?(?=^  tests:)/m, '').replace('    needs: [route]\n', '');
+  assert.ok(edits(direct('')).some((e) => /job wait-result comes after a job that an edit skips/.test(e.message)), 'raised without a route job');
+  assert.ok(!edits(direct(fixed)).some((e) => /comes after a job/.test(e.message)));
 });
 
 test('speed: the Toolkit Validate workflow passes the edit check', () => {

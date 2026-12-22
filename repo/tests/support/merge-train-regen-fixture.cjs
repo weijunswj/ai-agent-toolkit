@@ -8,7 +8,7 @@ const fs = require('node:fs');
 const path = require('node:path');
 const { spawnSync } = require('node:child_process');
 const train = require('../../scripts/toolkit-merge-train.cjs');
-const { fixture } = require('./merge-train-fixture.cjs');
+const { FIXED, fixture, notesFile } = require('./merge-train-fixture.cjs');
 
 const REAL = path.join(__dirname, '..', '..', '..');
 const CONTRACT = 'repo/contracts/source-of-truth-contract.md';
@@ -35,11 +35,13 @@ const BUMP = [
   "const level = process.argv[2];",
   "value.version = level === 'major' ? `${major + 1}.0.0` : level === 'minor' ? `${major}.${minor + 1}.0` : `${major}.${minor}.${patch + 1}`;",
   "fs.writeFileSync(file, `${JSON.stringify(value, null, 2)}\\n`);",
+  "const notes = 'repo/docs/changelog.d';",
+  "if (fs.existsSync(notes)) for (const name of fs.readdirSync(notes)) fs.rmSync(`${notes}/${name}`);",
   "const synced = spawnSync(process.execPath, ['repo/scripts/sync-repo-doc-contract.cjs', '--write', '--workspace', process.cwd()], { stdio: 'inherit' });",
   'process.exit(synced.status);',
   '',
 ].join('\n');
-const REASON = 'conflicts with the train; land it on its own or rejoin after a delta review of the resolution';
+const REASON = 'conflicts with the train; land it on its own, or rejoin once find --pr says its resolution carries or is reviewed';
 
 // Text files are copied with LF line endings, as Git stores them (a Windows checkout may hold CRLF).
 function copyReal(f, rels) {
@@ -74,10 +76,12 @@ function regenFixture(t, { audit = false } = {}) {
   sync();
   if (audit) rebaseline();
   const base = commit('Toolkit files');
-  // A member branch made from `start` (default: the base above): `change` edits files, then commits.
+  // A member branch made from `start` (default: the base above), with its changelog fragment: `change`
+  // edits files, then commits.
   const branch = (name, change, start = base) => {
     f.git('switch', '--quiet', '-c', name, start);
     change();
+    f.write(notesFile(name), FIXED);
     const head = commit(`work on ${name}`);
     f.git('switch', '--quiet', 'main');
     return head;

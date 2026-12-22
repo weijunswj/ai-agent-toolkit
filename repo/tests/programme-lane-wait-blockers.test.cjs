@@ -16,7 +16,7 @@ const test = require('node:test');
 const ROOT = process.env.A2A_SOURCE_ROOT || path.resolve(__dirname, '../..');
 const state = require(path.join(ROOT, 'skills/github-program-reconciler/scripts/programme-state.cjs'));
 const cli = require(path.join(ROOT, 'skills/github-program-reconciler/scripts/programme.cjs'));
-const { laneWait } = require(path.join(ROOT, 'skills/github-program-reconciler/scripts/programme-blockers.cjs'));
+const { laneWait, checkBlocker } = require(path.join(ROOT, 'skills/github-program-reconciler/scripts/programme-blockers.cjs'));
 const { FakeGitHub } = require('./toolkit-programme-fake-github.cjs');
 const hostile = require('./support/hostile-inputs.cjs');
 
@@ -32,6 +32,53 @@ const HANDOVER_ON_PARENT = 'task #1: controller chat winding down for a handover
 const SLOT_ON_ITSELF = 'task #2: PR 1960 landed (791afbe); the last row (Actions (read) on the existing App install, then the sweep token) needs the owner\'s acceptance on GitHub once 3.279.2 is installed; its G1 starts when a build slot frees';
 const FINISHED_GATE_ON_ITSELF = 'task #2: G1 g1-2-a finished; its report is in the evidence store';
 const REAL = 'task #1592: automation reruns setup on its own PC once 1592 lands';
+// The 14 Dec blockers (#1808 row 63), word for word: each waits only for a build slot or the pick order,
+// whatever task or pull request it names, yet showed its task Blocked on the parent page.
+const SLOT_WAITS = [
+  'pr #2092: build slots are full; a new G1 build starts in the next free slot by the pick order',
+  'pr #2090: build slots are full (7 PRs plus the #1047 and #1808 builds); a new G1 build starts in the next free slot by the pick order',
+  'pr #2093: build slots are full (9 of 9 with the fix rounds); a new G1 build starts in the next free slot by the pick order',
+  'task #1980: build slots go by the pick order; this task starts in a free slot after #1980',
+  // The same waits in the queue number's own words.
+  'pr #2092: a new G1 build starts in the next free slot by queue number',
+  'task #1980: build slots go by queue number; this task starts in a free slot after #1980',
+  'task #1980: waits for its queue number',
+  'build slots: all in use; its next slice starts when one frees, after #1030 and #2044',
+  'pr #2089: build slots are full; the next #1005 G1 (open rows 2, 3, 21, 22, 33, 35, 36, 39-42) starts in the next free slot by the pick order',
+];
+// Real prerequisites that mention a slot, a lane or the pick order, and a 14 Dec wait on the owner: each still holds.
+const SLOT_MENTIONS = [
+  'pr #2092: lands first; that frees a build slot',
+  'task #1592: its schema change must land first; then this starts in the next free slot',
+  'toolkit 3.311.0: the slot reader ships there',
+  'pr #2092: the lane reader it adds must merge first',
+  'task #1592: slots are counted by its new reader; it must land first',
+  'task #1592: waits for the slot reader',
+  'pr #2050: pick order fix must land first',
+  'session start: the app starts gate chats only in a turn the owner opens; delta review g2d-1005-pr2090 of PR 2090 at 0cb30ee starts at the owner next message',
+  // PR 2098 G2 M1: the slot, lane or pick-order word does not end its phrase, so each is a real prerequisite.
+  'task #1592: waits for the pick order redesign',
+  'task #1592: waits for the queue number command to land',
+  'task #1592: no lane for OpenCode until #1592 ships its launcher',
+  'task #1592: no lanes to run OpenCode gates until #1592 ships its launcher',
+  'task #1592: waits for the lanes: #1592 ships them',
+  'pr #2100: waits on the lane: its G2 is not done',
+  'task #1592: the lane is full of stale assignments; clean them first',
+  'pr #2000: starts in a lane that #2000 adds',
+  'pr #2050: in pick order terms it lands first',
+  'owner #421 after 2026-12-14: waits for a free slot the owner approves',
+  'toolkit 3.311.0: no slot to run until this release ships the runner',
+  // The live v4 blockers on #1335, #1474, #1599 and #1656, word for word: they wait on #1256, never on a slot.
+  'task #1256: every lane is on v4 first (INT-TK421-1529); picked for a lane after the v4 sync run',
+  'task #1256: every lane is on v4 first; then the joint redesign G0 on #1678 plans this (INT-TK421-1529, -1530)',
+];
+// The 10 Dec slot-wait wording (SLOT_ON_PARENT and SLOT_ON_ITSELF below) under a `pr #` clause, as the controller
+// wrote slot waits on 14 Dec, and the same wait without "are" (PR 2098 G2 M2): each is the lane's own wait too.
+const SLOT_WAITS_ON_PR = [
+  'pr #1592: its G1 starts when a build slot frees',
+  'pr #1592: all 6 non-v4 build slots are in use (PRs 1958, 1960); this task\'s next G1 starts when one frees',
+  'pr #1592: build slots full; starts in the next free slot',
+];
 
 // Tasks #2 and #3, each started with an interrupted G2 and one row of two still to build, #2 listing `two`
 // and #3 listing `three` as blockers.
@@ -40,7 +87,7 @@ function fixture(two, three = []) {
   const binding = { schema: state.SCHEMA.binding, repository: github.repository, parent_issue: 1, record_prefix: 'TEST-', writer_prefix: 'TEST-',
     store: { kind: 'github', repository: github.storeRepository, branch: 'main', path: 'state/' }, required_checks: ['validate'],
     min_toolkit: require(path.join(ROOT, 'skills/github-program-reconciler/scripts/programme-readers.cjs')).NEW_READERS_SINCE };
-  const outcomes = [2, 3].map((issue, i) => ({ issue, label: `Task ${issue}`, class: 'COMMITTED', parent: 1, order: i + 1 }));
+  const outcomes = [2, 3].map((issue, i) => ({ issue, class: 'COMMITTED', parent: 1, order: i + 1 }));
   github.addIssue(1);
   for (const outcome of outcomes) github.addIssue(outcome.issue, { parent: 1, body: '## DONE WHEN\n\n- [x] First slice.\n- [ ] Last row.\n' });
   github.addIssue(1592, { title: 'Outside task' });
@@ -72,11 +119,11 @@ function fixture(two, three = []) {
   };
 }
 
-test('red-first (row 48): the 10 Dec lane-wait blockers never show BLOCKED; each reads LANE HELD with its wait as the reason', () => {
+test('red-first (row 48): the 10 Dec lane-wait blockers never show BLOCKED; each reads NEXT UP with its wait as the reason', () => {
   for (const text of [SLOT_ON_PARENT, HANDOVER_ON_PARENT, SLOT_ON_ITSELF, FINISHED_GATE_ON_ITSELF]) {
     const f = fixture([text]);
     const band = f.band(2);
-    assert.equal(band.status, 'WORKING · LANE HELD', text);
+    assert.equal(band.status, 'NEXT UP', text);
     assert.ok(band.reason.startsWith(`Lane wait: ${text.slice(0, 80)}`), `the wait shows on the board as its own reason: ${band.reason}`);
     assert.equal(band.chore, null, 'no controller chore: the pick takes it');
   }
@@ -90,7 +137,7 @@ test('red-first (row 48): the pick takes a lane-wait task first, ahead of the qu
   const parent = f.parent();
   const order = state.pickOrder(parent, f.docs(), f.facts());
   assert.deepEqual(order.rows.slice(0, 2).map(row => [row.outcome.issue, row.band, row.waits, row.chore]),
-    [[2, 'WORKING · LANE HELD', false, null], [3, 'WORKING · LANE HELD', false, null]], 'held work first, nothing marked waiting');
+    [[2, 'NEXT UP', false, null], [3, 'NEXT UP', false, null]], 'held work first, nothing marked waiting');
   assert.equal(state.freeLanePick(parent, f.docs(), f.facts()), 2);
   assert.deepEqual(state.heldTasks(parent, f.docs(), f.facts()), [2, 3], 'a lane wait never frees the lane either');
 });
@@ -129,8 +176,50 @@ test('red-first (row 48): update refuses to write a lane-wait blocker and says t
   const stored = { ...doc, blockers: [SLOT_ON_PARENT] };
   assert.deepEqual(state.applyPatch('child', stored, { blockers: [SLOT_ON_PARENT, REAL] }, { writer: holder, parentDoc }).blockers, [SLOT_ON_PARENT, REAL]);
   assert.deepEqual(state.applyPatch('child', stored, { blockers: [] }, { writer: holder, parentDoc }).blockers, []);
-  // Without the parent document only the task's own number is known.
-  assert.deepEqual(state.applyPatch('child', doc, { blockers: [SLOT_ON_PARENT] }, { writer: holder, parentDoc: null }).blockers, [SLOT_ON_PARENT]);
+  // Without the parent document only the task's own number is known; a slot wait is refused whatever it names (row 63).
+  assert.deepEqual(state.applyPatch('child', doc, { blockers: [HANDOVER_ON_PARENT] }, { writer: holder, parentDoc: null }).blockers, [HANDOVER_ON_PARENT]);
+  assert.throws(() => state.applyPatch('child', doc, { blockers: [SLOT_ON_PARENT] }, { writer: holder, parentDoc: null }), /never written/);
+});
+
+test('red-first (row 63): a 14 Dec slot-wait blocker never shows Blocked, whatever it names; it reads NEXT UP and the sweep raises UNBLOCKED', () => {
+  for (const text of [...SLOT_WAITS, ...SLOT_WAITS_ON_PR]) {
+    const f = fixture([text]);
+    const band = f.band(2);
+    assert.equal(band.status, 'NEXT UP', text);
+    // The whole reason, once (PR 2098 G2 L1: a free-text slot wait also showed as `; Note: <text>` with a note chore).
+    assert.deepEqual([band.reason, band.chore], [`Lane wait: ${text}`, null], text);
+    f.run();
+    assert.deepEqual(f.open('UNBLOCKED'), [2], text);
+    assert.deepEqual(f.open('BLOCKED_RECHECK'), [], 'a slot wait is read, never sent for a hand recheck');
+    assert.equal(checkBlocker(text, {}, () => 0, {}).result, 'lane', 'lane-held even with no task or parent known');
+  }
+  // Beside a real prerequisite the task still blocks, and only on that one.
+  const mixed = fixture([SLOT_WAITS[0], REAL]).band(2);
+  assert.deepEqual([mixed.status, mixed.reason], ['BLOCKED', `Blocked: ${REAL}`]);
+});
+
+test('red-first (row 63): update refuses a slot-wait blocker and says to use next_action; a real prerequisite mentioning a slot is written', () => {
+  const f = fixture([]);
+  const parentDoc = f.parent();
+  const doc = f.docs().get(2);
+  const patch = blockers => state.applyPatch('child', doc, { blockers }, { writer: holder, parentDoc });
+  for (const text of [...SLOT_WAITS, ...SLOT_WAITS_ON_PR]) {
+    assert.throws(() => patch([text]), error => error.code === 'PATCH_REFUSED' && /lane's own wait, not a prerequisite, so it is never written/.test(error.message)
+      && /a build slot, a free lane or the pick order/.test(error.message) && /in next_action instead/.test(error.message), text);
+    assert.throws(() => state.applyPatch('child', doc, { blockers: [text] }, { writer: holder, parentDoc: null }), /PATCH_REFUSED|never written/, 'refused without the parent too');
+  }
+  for (const text of SLOT_MENTIONS) {
+    assert.deepEqual(patch([text]).blockers, [text], text);
+    assert.equal(laneWait(text, { issue: 2, parent: 1 }), false, text);
+  }
+});
+
+test('red-first (row 63): a real prerequisite that mentions a slot still shows Blocked; a free-text note is never a lane wait', () => {
+  for (const text of SLOT_MENTIONS) {
+    const band = fixture([text]).band(2);
+    if (/^(?:task|pr|toolkit) /.test(text)) assert.deepEqual([band.status, band.reason], ['BLOCKED', `Blocked: ${text}`], text);
+    else assert.ok(!band.reason.includes('Lane wait'), band.reason);
+  }
 });
 
 test('red-first (row 47): the turn-end prerequisite read leaves lane waits out, so a task never waits on its parent closing', () => {
@@ -140,7 +229,7 @@ test('red-first (row 47): the turn-end prerequisite read leaves lane waits out, 
 });
 
 test('red-first (row 47): status --turn-end reads every BLOCKED task first, and a lane wait reads `lane`', () => {
-  // #2 lists only its own lane's wait (LANE HELD, graph order first); #3 waits on the open #1592 (BLOCKED).
+  // #2 lists only its own lane's wait (NEXT UP, graph order first); #3 waits on the open #1592 (BLOCKED).
   const f = fixture([SLOT_ON_ITSELF], [REAL]);
   f.run();
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'lane-wait-turn-end-')); temps.push(dir);
@@ -151,11 +240,11 @@ test('red-first (row 47): status --turn-end reads every BLOCKED task first, and 
   assert.equal(cli.main(['status', '--turn-end', '--json'], deps), 0);
   const read = JSON.parse(out);
   assert.deepEqual(read.blocked.map(task => [task.issue, task.status, task.unblocked, task.entries.map(entry => entry.result)]),
-    [[3, 'BLOCKED', false, ['unmet']], [2, 'WORKING · LANE HELD', true, ['lane']]]);
+    [[3, 'BLOCKED', false, ['unmet']], [2, 'NEXT UP', true, ['lane']]]);
   out = ''; cli.main(['status', '--turn-end'], deps);
   assert.match(out, /^#3 BLOCKED: still blocked\n- unmet: task #1592: automation reruns/m);
-  assert.match(out, /^#2 WORKING · LANE HELD: UNBLOCKED: remove its blockers \(a blocker naming the task itself or the parent is its lane's own wait: put that wait in next_action\) and resume it in its own lane when it waited only on its own pull request or its own lane, else in the next free lane\n- lane: task #2: PR 1960 landed/m);
-  assert.ok(out.indexOf('#3 BLOCKED') < out.indexOf('#2 WORKING · LANE HELD'), 'blocked first');
+  assert.match(out, /^#2 NEXT UP: UNBLOCKED: remove its blockers \(a blocker naming the task itself or the parent, or waiting for a build slot, a free lane or the pick order, is its lane's own wait: put that wait in next_action\) and resume it in its own lane when it waited only on its own pull request or its own lane, else at its own queue number\n- lane: task #2: PR 1960 landed/m);
+  assert.ok(out.indexOf('#3 BLOCKED') < out.indexOf('#2 NEXT UP'), 'blocked first');
 });
 
 test('red-first (row 47): a blocker no check can read is named at the first turn end, not four hours later', () => {
@@ -166,7 +255,7 @@ test('red-first (row 47): a blocker no check can read is named at the first turn
   assert.equal(state.FINDING_CODES.BLOCKED_RECHECK.ack_max_hours, 24, 'an ack still lasts at most a day');
 });
 
-test('the lane-wait reader is default-deny: only an exact `task #<own or parent>:` clause is one', () => {
+test('the lane-wait reader is default-deny: an exact `task #<own or parent>:` clause, or a first reason that waits for a slot, a lane or the pick order', () => {
   const own = { issue: 1592, parent: 421 };
   assert.equal(laneWait('task #1592: its G1 starts when a build slot frees', own), true);
   assert.equal(laneWait('task #421: controller handover', own), true);
@@ -177,4 +266,9 @@ test('the lane-wait reader is default-deny: only an exact `task #<own or parent>
   assert.equal(laneWait('task #421: x', { issue: 1592 }), false, 'without the parent only the task itself is known');
   assert.equal(laneWait('task #1592: x', {}), false, 'nothing known: nothing is a lane wait');
   hostile.expectDefaultDeny(assert, text => laneWait(text, own), hostile.cases(hostile.FAMILIES, ['text']));
+  // A slot wait is read only from plain one-line text: a hidden mark or a line break makes it no lane wait.
+  for (const mark of [0x2028, 0x200b, 0x202e, 0x0a, 0xfeff]) {
+    assert.equal(laneWait(`build slots are full${String.fromCodePoint(mark)}; x`, own), false, mark.toString(16));
+  }
+  assert.equal(laneWait(`build slots are full; ${'x'.repeat(500)}`, own), false, 'over 500 characters: the cap bounds the work');
 });

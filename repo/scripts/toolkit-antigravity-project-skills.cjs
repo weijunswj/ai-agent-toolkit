@@ -353,6 +353,10 @@ class AntigravitySessionRefresh {
   }
 }
 
+// Whether a refresh found out how the copies stand. Another start's refresh in progress, or a checkout that
+// is no source to compare with, leaves that open.
+const sessionRefreshLooked = (result) => !['busy', 'no-source'].includes(result.status);
+
 // The session-start install check for a refresh: only a change or a failure reports.
 function sessionRefreshCheck(result) {
   const label = 'Antigravity skills';
@@ -402,4 +406,4 @@ if (require.main === module) {
   }
 }
 
-module.exports = { AntigravityGlobalSkills, AntigravitySessionRefresh, INTERNAL_SKILLS, SetupRefreshLock, checkoutCommit, copyPortableSkills, globalCopySummary, parseArgs, refreshLock, run, sessionRefreshCheck };
+module.exports = { AntigravityGlobalSkills, AntigravitySessionRefresh, INTERNAL_SKILLS, SetupRefreshLock, checkoutCommit, copyPortableSkills, globalCopySummary, parseArgs, refreshLock, run, sessionRefreshCheck, sessionRefreshLooked };

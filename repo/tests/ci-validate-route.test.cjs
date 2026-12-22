@@ -2,8 +2,7 @@
 
 // The route of Toolkit's two CI workflows: a pull request title or body edit reuses an earlier run's
 // results (Toolkit Tests: its legs; Validate: its clock-ahead and hook-pack jobs) only when that run
-// tested exactly the same code, and every doubt runs in full. The validate job reads the Toolkit
-// Tests result on the same commit until the tests job is a required check of its own.
+// tested exactly the same code, and every doubt runs in full.
 
 const test = require('node:test');
 const assert = require('node:assert/strict');
@@ -22,6 +21,8 @@ const TESTED = '2222222222222222222222222222222222222222';
 const OTHER = '3333333333333333333333333333333333333333';
 const BASE = '4444444444444444444444444444444444444444';
 const OLD_BASE = '5555555555555555555555555555555555555555';
+// The base the event names: GitHub may still name an older one after main moves, so no decision reads it.
+const EVENT_BASE = '6666666666666666666666666666666666666666';
 const REPO = 'example/toolkit';
 const clone = (value) => JSON.parse(JSON.stringify(value));
 
@@ -31,17 +32,21 @@ function sink() {
 }
 
 function editEvent(changes = { body: { from: 'old' } }) {
-  return { action: 'edited', changes, pull_request: { head: { sha: HEAD, repo: { full_name: REPO } }, base: { sha: BASE } } };
+  return { action: 'edited', changes, pull_request: { head: { sha: HEAD, repo: { full_name: REPO } }, base: { sha: EVENT_BASE } } };
 }
 
 function env(extra = {}) {
   return { GITHUB_EVENT_NAME: 'pull_request', GITHUB_SHA: TESTED, GITHUB_REPOSITORY: REPO, GITHUB_RUN_ID: '900', GH_TOKEN: 'token', GITHUB_API_URL: 'https://api.example.test', ...extra };
 }
 
+// A check name as GitHub reports it: one over 100 characters is cut to 97 and three dots (the Validate run
+// 50595040730 of 20 December 2026).
+const reported = (name) => (name.length > 100 ? `${name.slice(0, 97)}...` : name);
+
 // A completed full run of a workflow at the head whose every reusable job passed and whose summary
 // artifacts name the commit; the workflow's other jobs failed, which never matters to the reuse.
 function fullRun(id, { createdAt = '2026-11-13T10:00:00Z', tested = TESTED, profile = TESTS } = {}) {
-  const jobs = Object.values(profile.checkNames(MANIFEST)).flat().map((name) => ({ name, status: 'completed', conclusion: 'success' }));
+  const jobs = Object.values(profile.checkNames(MANIFEST)).flat().map((name) => ({ name: reported(name), status: 'completed', conclusion: 'success' }));
   const others = profile === TESTS ? ['route', 'tests'] : ['route', 'issue-closure', 'gate', 'validate'];
   jobs.push(...others.map((name) => ({ name, status: 'completed', conclusion: 'failure' })));
   const artifacts = profile.artifactPrefixes(MANIFEST).map((prefix) => ({ name: `${prefix}-attempt-1-${tested}`, expired: false }));
@@ -52,10 +57,11 @@ function fullRun(id, { createdAt = '2026-11-13T10:00:00Z', tested = TESTED, prof
   };
 }
 
-// A fake GitHub answering for the given runs; `calls` records every route asked. `testRuns` answers
-// the validate job's listing of Toolkit Tests runs (no status filter).
-function github(runs, { fail = null, commits = {}, compares = {}, testRuns = [] } = {}) {
+// A fake GitHub answering for the given runs; `calls` records every route asked. This run's own commit
+// is the head merged into BASE unless `commits` says otherwise.
+function github(runs, { fail = null, commits = {}, compares = {} } = {}) {
   const calls = [];
+  const known = { [TESTED]: { sha: TESTED, parents: [{ sha: BASE }, { sha: HEAD }] }, ...commits };
   const byId = new Map(runs.map((entry) => [String(entry.run.id), entry]));
   const fetchImpl = async (url, options) => {
     assert.equal(options.headers.authorization, 'Bearer token');
@@ -67,14 +73,12 @@ function github(runs, { fail = null, commits = {}, compares = {}, testRuns = [] 
     // workflow file reaches the reuse check, which must refuse it.
     let match = route.match(/^actions\/workflows\/(?:validate|toolkit-tests)\.yml\/runs\?event=pull_request&status=completed&head_sha=([0-9a-f]{40})&per_page=20$/);
     if (match) return answer({ workflow_runs: runs.map((entry) => entry.run).filter((run) => run.head_sha === match[1]) });
-    match = route.match(/^actions\/workflows\/toolkit-tests\.yml\/runs\?event=([a-z_]+)&head_sha=([0-9a-f]{40})&per_page=20$/);
-    if (match) return answer({ workflow_runs: testRuns.map((entry) => entry.run).filter((run) => run.head_sha === match[2] && run.event === match[1]) });
     match = route.match(/^commits\/([0-9a-f]{40})$/);
-    if (match && commits[match[1]]) return answer(commits[match[1]]);
+    if (match && known[match[1]]) return answer(known[match[1]]);
     match = route.match(/^compare\/([0-9a-f]{40}\.\.\.[0-9a-f]{40})$/);
     if (match && compares[match[1]]) return answer(compares[match[1]]);
     match = route.match(/^actions\/runs\/(\d+)(\/jobs\?filter=latest&per_page=100|\/artifacts\?per_page=100)?$/);
-    const entry = match && (byId.get(match[1]) || testRuns.find((item) => String(item.run.id) === match[1]));
+    const entry = match && byId.get(match[1]);
     if (entry) {
       if (!match[2]) return answer(entry.run);
       return answer(match[2].startsWith('/jobs') ? { jobs: entry.jobs } : { artifacts: entry.artifacts });
@@ -110,6 +114,8 @@ test('only a pull request title or body edit with no base change can be light', 
   }
 });
 
+// Red before, for Validate: one hook-pack job's name held every family it runs, so GitHub cut it, no earlier run had
+// a job of the full name and every title or body edit ran the whole hook pack again.
 test('an edit reuses the newest earlier run that tested exactly this code, in either workflow', async () => {
   for (const [workflow, profile] of [['tests', TESTS], ['validate', VALIDATE]]) {
     const older = fullRun(101, { createdAt: '2026-11-13T09:00:00Z', profile });
@@ -142,9 +148,9 @@ test('every way an earlier run differs from this code runs in full', async () =>
     ['another head commit', (r) => { r.run.head_sha = OTHER; }, /another head commit/],
   ];
   const validateCases = [
-    ['a cancelled Windows pack group', (r) => { r.jobs.find((job) => job.name === 'hook-pack-windows (env-edit+fault+gate-chat)').conclusion = 'cancelled'; }, /hook-pack-windows \(env-edit\+fault\+gate-chat\) finished as cancelled/],
+    ['a cancelled Windows pack group', (r) => { r.jobs.find((job) => job.name === 'hook-pack-windows (fault-stall and 1 more)').conclusion = 'cancelled'; }, /hook-pack-windows \(fault-stall and 1 more\) finished as cancelled/],
     ['a skipped clock-ahead run (an earlier light run)', (r) => { r.jobs.find((job) => job.name === 'tests-clock-ahead').conclusion = 'skipped'; }, /tests-clock-ahead finished as skipped/],
-    ['a job still running', (r) => { Object.assign(r.jobs.find((job) => job.name === `hook-pack (${shards.HOOK_PACK_LINUX_GROUPS[0]})`), { status: 'in_progress', conclusion: null }); }, /hook-pack \([a-z+-]+\) finished as in_progress/],
+    ['a job still running', (r) => { Object.assign(r.jobs.find((job) => job.name === 'hook-pack (closure-matrix and 4 more)'), { status: 'in_progress', conclusion: null }); }, /hook-pack \(closure-matrix and 4 more\) finished as in_progress/],
     ['no clock-ahead summary', (r) => { r.artifacts = []; }, /kept no clock-ahead-summary artifact/],
     ['a Toolkit Tests run in place of a Validate run', (r) => { r.run.path = TESTS.path; }, /ran \.github\/workflows\/toolkit-tests\.yml, not \.github\/workflows\/validate\.yml/],
   ];
@@ -194,6 +200,19 @@ test('after main moves, an edit reuses a run that tested this head on a base tod
   assert.ok(!sameGithub.calls.some((call) => call.startsWith('compare/')));
 });
 
+// The event can still name the base an earlier run tested after main moved on: the compare must use the
+// base this run's merge commit was built on, or a moved test file would reuse results it never ran.
+test('the base is the one this run\'s merge commit was built on, whatever the event names', async () => {
+  for (const [files, mode] of [[['repo/docs/CHANGELOG.md'], 'light'], [['repo/tests/new.test.cjs'], 'full']]) {
+    for (const named of [OLD_BASE, EVENT_BASE, BASE, undefined]) {
+      const event = editEvent();
+      event.pull_request.base = named && { sha: named };
+      const { entry, commits, compares } = olderBase({ files });
+      assert.equal((await decide(github([entry], { commits, compares }).fetchImpl, { event })).mode, mode, `${files} with the event naming ${named}`);
+    }
+  }
+});
+
 test('an older base that today\'s base does not contain, or a base move that changes what runs, runs in full', async () => {
   const cases = [
     ['not this head', { parents: [OLD_BASE, OTHER] }, /is not this head merged into a base commit/],
@@ -217,9 +236,10 @@ test('an older base that today\'s base does not contain, or a base move that cha
     assert.match(decision.reason, reason, label);
   }
   const { entry, commits, compares } = olderBase();
-  const noBase = editEvent();
-  delete noBase.pull_request.base;
-  assert.match((await decide(github([entry], { commits, compares }).fetchImpl, { event: noBase })).reason, /does not name the base commit/);
+  for (const parents of [[BASE], [HEAD, BASE], [BASE, OTHER]]) {
+    const own = { ...commits, [TESTED]: { sha: TESTED, parents: parents.map((sha) => ({ sha })) } };
+    assert.match((await decide(github([entry], { commits: own, compares }).fetchImpl)).reason, /this run's commit 222222222222 is not this head merged into a base commit/);
+  }
   // The merge commit can no longer be read: the route job chooses a full run, the job that checks fails.
   await withFiles(async (dir) => {
     const eventFile = path.join(dir, 'event.json');
@@ -315,7 +335,7 @@ test('the route job always exits 0 and chooses full on any error', async () => {
     assert.equal(code, 0);
     assert.equal(lightOut.text(), 'Validate runs light: its test jobs are reused because run 102 already tested this exact code.\n');
     assert.deepEqual(outputs(output), { mode: 'light', run_id: '102' });
-    for (const argv of [['other'], [], ['route'], ['route', 'other'], ['route', 'tests', 'extra'], ['legs'], ['tests-result', 'x']]) {
+    for (const argv of [['other'], [], ['route'], ['route', 'other'], ['route', 'tests', 'extra'], ['legs'], ['tests-result']]) {
       assert.equal(await route.main(argv, { env: env(), out: sink(), err: sink() }), 2, JSON.stringify(argv));
     }
   });
@@ -399,51 +419,6 @@ test('the job that checks takes its own results on a full run and checks the cho
   });
 });
 
-// A Toolkit Tests run of `event` at HEAD whose tests job finished as `conclusion`.
-function testsRun(id, { event = 'pull_request', status = 'completed', conclusion = 'success', createdAt = '2026-11-13T10:00:00Z', jobs } = {}) {
-  return {
-    run: { id, event, status, head_sha: HEAD, created_at: createdAt, path: TESTS.path },
-    jobs: jobs || [{ name: 'route', conclusion: 'success' }, { name: 'tests-linux (linux-1)', conclusion: 'success' }, { name: 'tests', status: 'completed', conclusion }],
-    artifacts: [],
-  };
-}
-
-test('the validate job passes only when the newest Toolkit Tests run on the same commit passed its tests job', async () => {
-  const clock = () => {
-    let time = 0;
-    return { now: () => time, sleep: async (ms) => { time += ms; } };
-  };
-  const result = (testRuns, extra = {}, timing = clock()) => route.testsResult({ env: env({ HEAD_SHA: HEAD, ...extra }), fetchImpl: github([], { testRuns }).fetchImpl, ...timing });
-  assert.deepEqual(await result([testsRun(10)]), { ok: true, line: `Toolkit Tests run 10 passed its tests job on ${HEAD.slice(0, 12)}.` });
-  // The newest run decides, never an older pass; the run must be of this event.
-  const older = testsRun(11, { createdAt: '2026-11-13T09:00:00Z' });
-  const newer = testsRun(12, { conclusion: 'failure' });
-  assert.match((await result([older, newer])).line, /run 12 finished its tests job as failure/);
-  assert.equal((await result([older, newer])).ok, false);
-  assert.match((await result([testsRun(13, { event: 'push' })])).line, /No Toolkit Tests run started/, 'a push run never answers a pull request');
-  // No tests job, or two, is a failure; so is a skipped or cancelled one.
-  assert.match((await result([testsRun(14, { jobs: [{ name: 'route', conclusion: 'success' }] })])).line, /has 0 tests jobs, not one/);
-  assert.match((await result([testsRun(15, { jobs: [{ name: 'tests', conclusion: 'success' }, { name: 'tests', conclusion: 'success' }] })])).line, /has 2 tests jobs, not one/);
-  assert.match((await result([testsRun(16, { conclusion: 'cancelled' })])).line, /finished its tests job as cancelled/);
-  // It waits for a run still going and for a run not yet started, then reads the result.
-  const going = testsRun(17, { status: 'in_progress', conclusion: null });
-  let polls = 0;
-  const waiting = { now: () => polls * 1000, sleep: async () => { polls += 1; if (polls === 3) Object.assign(going.run, { status: 'completed' }); going.jobs[2].conclusion = 'success'; } };
-  assert.equal((await result([going], {}, waiting)).ok, true);
-  assert.equal(polls, 3);
-  // No run within the start wait, or a run still going past the whole wait, fails with the reason.
-  assert.match((await result([])).line, /No Toolkit Tests run started for 111111111111 \(pull_request\) within 5 minutes/);
-  assert.match((await result([testsRun(18, { status: 'queued', conclusion: null })])).line, /run 18 was still queued after 40 minutes/);
-  // Missing inputs and unreadable answers fail; main prints the line and exits 1.
-  await assert.rejects(result([testsRun(10)], { HEAD_SHA: 'main' }), /HEAD_SHA and GITHUB_EVENT_NAME are needed/);
-  const err = sink();
-  assert.equal(await route.main(['tests-result'], { env: env({ HEAD_SHA: HEAD }), fetchImpl: github([], { fail: /runs/ }).fetchImpl, out: sink(), err, ...clock() }), 1);
-  assert.match(err.text(), /The Toolkit Tests result could not be read: GitHub answered 502/);
-  const out = sink();
-  assert.equal(await route.main(['tests-result'], { env: env({ HEAD_SHA: HEAD }), fetchImpl: github([], { testRuns: [testsRun(10)] }).fetchImpl, out, err: sink(), ...clock() }), 0);
-  assert.match(out.text(), /run 10 passed its tests job/);
-});
-
 test('the check run and artifact names the route expects are the ones the two workflows produce', () => {
   const tests = fs.readFileSync(path.join(shards.ROOT, ...TESTS.path.split('/')), 'utf8');
   const validate = fs.readFileSync(path.join(shards.ROOT, ...VALIDATE.path.split('/')), 'utf8');
@@ -460,9 +435,14 @@ test('the check run and artifact names the route expects are the ones the two wo
   assert.ok(tests.includes('node repo/scripts/ci-validate-route.cjs route tests') && tests.includes('node repo/scripts/ci-validate-route.cjs legs tests'));
   // Validate: the clock-ahead run and the hook-pack groups, the clock-ahead summary naming the commit.
   assert.deepEqual(Object.keys(VALIDATE.checkNames(MANIFEST)), shards.TEST_JOBS);
-  assert.ok(validate.includes(`families: [${shards.HOOK_PACK_WINDOWS_GROUPS.join(', ')}]`));
-  assert.ok(validate.includes(`families: [${shards.HOOK_PACK_LINUX_GROUPS.join(', ')}]`));
+  // Each hook-pack job is named by its member's short name, and each member runs the families of its group.
+  const checks = VALIDATE.checkNames(MANIFEST);
+  for (const [job, groups] of [['hook-pack', shards.HOOK_PACK_LINUX_GROUPS], ['hook-pack-windows', shards.HOOK_PACK_WINDOWS_GROUPS]]) {
+    const text = validate.replace(/\r\n/g, '\n').split(`\n  ${job}:\n`)[1].split(/\n {2}[a-z-]+:\n/)[0];
+    assert.ok(text.includes(`    name: ${job} (\${{ matrix.pack.name }})\n`), job);
+    assert.deepEqual([...text.matchAll(/^ {10}- name: (.+)\n {12}families: ([a-z+-]+)$/gm)].map(([, name, families]) => [`${job} (${name})`, families]), checks[job].map((name, at) => [name, groups[at]]));
+    assert.equal(new Set(checks[job]).size, groups.length, 'no two groups share a name');
+  }
   assert.ok(validate.includes('name: clock-ahead-summary-attempt-${{ github.run_attempt }}-${{ github.sha }}'));
   assert.ok(validate.includes('node repo/scripts/ci-validate-route.cjs route validate') && validate.includes('node repo/scripts/ci-validate-route.cjs legs validate'));
-  assert.ok(validate.includes('node repo/scripts/ci-validate-route.cjs tests-result'));
 });

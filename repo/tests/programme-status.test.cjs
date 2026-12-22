@@ -29,7 +29,7 @@ function fixture(tasks) {
   const github = new FakeGitHub({ repository: 'example.test/app', store: 'example.test/store' });
   const binding = { schema: state.SCHEMA.binding, repository: github.repository, parent_issue: 1, record_prefix: 'TEST-', writer_prefix: 'TEST-',
     store: { kind: 'github', repository: github.storeRepository, branch: 'main', path: 'state/' }, required_checks: ['validate'] };
-  const outcomes = tasks.map(({ lifecycle: _l, body: _b, stored: _s, ...task }, i) => ({ label: `Task ${task.issue}`, class: 'COMMITTED', parent: 1, order: i + 1, ...task }));
+  const outcomes = tasks.map(({ lifecycle: _l, body: _b, stored: _s, ...task }, i) => ({ class: 'COMMITTED', parent: 1, order: i + 1, ...task }));
   github.addIssue(1);
   for (const [i, outcome] of outcomes.entries()) github.addIssue(outcome.issue, { parent: 1, title: `Task ${outcome.issue} title`, body: tasks[i].body || '' });
   const store = new state.StateStore({ transport: github, store: binding.store, now: () => new Date(epoch).toISOString() });
@@ -67,7 +67,7 @@ test('red-first: status on a #1539-shaped task prints rows 3/5, the close-out li
   const { code, out } = f.run(['status', '--issue', '2']);
   assert.equal(code, 0);
   assert.match(out, /^#2 Task 2 title$/m);
-  assert.match(out, /^- WORKING · LANE HELD · Waiting on: Note: Row 5: automation tidies its own memory \(replace with a readable blocker\)$/m);
+  assert.match(out, /^- NEXT UP · Waiting on: Note: Row 5: automation tidies its own memory \(replace with a readable blocker\)$/m);
   assert.match(out, /^- Rows: 3\/5 ticked$/m);
   assert.match(out, /^- Next: Row 5 automation half; then close$/m);
   assert.match(out, /^- Owner record: TEST-12 2026-11-28: TEST-12 OWNER-DECISION: SQAG's half of row 4 counts as done https:\/\/github\.com\/example\.test\/app\/issues\/2#issuecomment-\d+$/m);
@@ -92,7 +92,16 @@ test('a row that says it moved to another task is counted apart', () => {
   assert.deepEqual(f.json(['status', '--issue', '3']).tasks[0].progress, { ticked: 3, total: 4, moved: 1 });
 });
 
-test('a list and --open give one block per task, --open in band order with finished tasks left out; the parent is read once', () => {
+test('a page that cannot be read for certain is never shown as all ticked, as on the board', () => {
+  const childRows = require(path.join(ROOT, 'skills/github-program-reconciler/scripts/programme-child-rows.cjs'));
+  const body = `${rows(1, 1)}\n<!-- a comment that never ends\n`;
+  const f = fixture([{ issue: 2, body }]);
+  assert.match(f.run(['status', '--issue', '2']).out, /^- Rows: 1\/2 ticked$/m);
+  const { moved, ...counted } = f.json(['status', '--issue', '2']).tasks[0].progress;
+  assert.deepEqual([counted, moved], [childRows.rowTicks(body).done_when, 0]);
+});
+
+test('a list and --open give one block per task, --open in queue number order with finished tasks left out; the parent is read once', () => {
   const f = fixture([{ issue: 2 }, { issue: 3 }, { issue: 4, lifecycle: 'DONE' }, { issue: 5, lifecycle: 'PLANNED' }]);
   f.store.mutate('child', 3, { writer: holder, parentDoc: f.store.read('parent', 1).doc, change: doc => state.assignGate(doc, { assignment: 'g1-3', role: 'G1' }) });
   f.github.addComment(1, { body: 'TEST-20 OWNER-DECISION: #2 and #5 go first\n---\n- owner', createdAt: '2026-11-27T00:00:00Z' });
@@ -103,7 +112,7 @@ test('a list and --open give one block per task, --open in band order with finis
   assert.deepEqual(listed.tasks.map(task => task.owner_record?.record), ['TEST-20', 'TEST-20']);
   assert.equal(listed.tasks[0].owner_record.on, 1, 'a record on the parent that names the task');
   const open = f.json(['status', '--open']);
-  assert.deepEqual(open.tasks.map(task => [task.issue, task.status]), [[3, 'WORKING · IN PROGRESS'], [2, 'WORKING · LANE HELD'], [5, 'QUEUED']]);
+  assert.deepEqual(open.tasks.map(task => [task.issue, task.status]), [[2, 'NEXT UP'], [3, 'WORKING · IN PROGRESS'], [5, 'QUEUED']]);
   assert.match(f.run(['status', '--open']).out, /^Status of 3 tasks under #1 \(state revision \d+\)\. Answer the owner from these lines, not from row counts alone\.$/m);
 });
 

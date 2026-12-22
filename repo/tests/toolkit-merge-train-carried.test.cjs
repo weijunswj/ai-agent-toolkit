@@ -37,14 +37,14 @@ const ROWS = [
     command: 'build', state: 'carried', expect: 'a member listed after the one whose head holds it boards as carried, not "already on the train base"',
     run(f) {
       const { a2, b } = stackedPair(f);
-      const { result, out, manifest } = buildTrain(f, [f.member(2, b), f.member(1, a2, { bump: 'minor' })]);
+      const { result, out, manifest } = buildTrain(f, [f.member(2, b), f.member(1, a2)]);
       assert.equal(result.ok, true, JSON.stringify(result));
       assert.deepEqual(result.boarded, [2]);
       assert.deepEqual(result.ejected, []);
       assert.deepEqual(result.carried, [1]);
       assert.deepEqual(carriedOf(manifest), [CARRIED_BY(1, 2)]);
       assert.equal(manifest.carried[0].head, a2);
-      assert.equal(result.level, 'minor', 'the carried member counts in the bump level');
+      assert.equal(result.level, 'minor', 'the carried member\'s changelog notes count in the release level');
       assert.equal(f.git('show', `${result.head}:VERSION`), '1.1.0');
       verifies(f, out, result.head);
     },
@@ -56,26 +56,25 @@ const ROWS = [
       const clash = f.branch('pr-3', { 'a.txt': 'one\nTWO from 3\nthree\n' });
       const { result, manifest } = buildTrain(f, [f.member(1, one), f.member(3, clash)]);
       assert.deepEqual(result.boarded, [1]);
-      assert.deepEqual(result.ejected.map(row => [row.pr, row.reason]), [[3, 'conflicts with the train; land it on its own or rejoin after a delta review of the resolution']]);
+      assert.deepEqual(result.ejected.map(row => [row.pr, row.reason]), [[3, 'conflicts with the train; land it on its own, or rejoin once find --pr says its resolution carries or is reviewed']]);
       assert.equal(manifest.carried, undefined);
     },
   },
   {
-    command: 'build', state: 'ejected, contained in member', expect: 'the train 1695 shape: moved to carried, Bump: minor, its Refs and UAT lines in the body',
+    command: 'build', state: 'ejected, contained in member', expect: 'the train 1695 shape: moved to carried, a minor release, its Refs and UAT lines in the body',
     run(f) {
       const { a, b } = stowedPair(f);
-      const { result, out, manifest } = buildTrain(f, [f.member(1, a, { bump: 'minor', links: ['Closes #101'] }), f.member(2, b, { links: ['Refs #102'] })]);
+      const { result, out, manifest } = buildTrain(f, [f.member(1, a, { links: ['Closes #101'] }), f.member(2, b, { links: ['Refs #102'] })]);
       assert.equal(result.ok, true, JSON.stringify(result));
       assert.deepEqual(result.boarded, [2]);
       assert.deepEqual(result.ejected, [], 'main listed #1 as ejected while #2 carried it');
       assert.deepEqual(carriedOf(manifest), [CARRIED_BY(1, 2)]);
       assert.equal(result.level, 'minor');
       const text = train.body(train.checkManifest(manifest));
-      assert.match(text, /^Bump: minor$/m, 'main wrote Bump: patch');
       assert.match(text, /^Closes #101 \(member #1, UAT: NOT_REQUIRED\)$/m);
       assert.match(text, /^Refs #102 \(member #2, UAT: NOT_REQUIRED\)$/m);
       assert.match(text, /^UAT: NOT_REQUIRED \(no member needs an owner test: #2, #1\)$/m);
-      assert.match(text, new RegExp(`^\\| #1 \\| \`${a}\` \\| NORMAL \\| minor \\| G2 PASS report for 1 \\(carried by #2: its head holds #1's\\) \\|$`, 'm'));
+      assert.match(text, new RegExp(`^\\| #1 \\| \`${a}\` \\| NORMAL \\| G2 PASS report for 1 \\(carried by #2: its head holds #1's\\) \\|$`, 'm'));
       assert.doesNotMatch(text, /### Ejected/);
       assert.deepEqual(require('../../skills/github-program-reconciler/scripts/issue-closure.cjs').mergeTrainMembers(text), [1, 2], 'the closure check reads the carried row as a member');
       verifies(f, out, result.head);
@@ -99,7 +98,7 @@ const ROWS = [
       f.git('switch', '--quiet', '-C', 'by-hand', 'main');
       f.git('merge', '--quiet', '--no-ff', '--no-edit', dependant);
       f.git('switch', '--quiet', 'main');
-      const byHand = run(f, 'verify', '--manifest', f.manifestFile({ members: [f.member(5, dependant, { bump: 'none' })], bump_command: 'none' }, 'by-hand.json'), '--head', 'by-hand', '--main', 'main');
+      const byHand = run(f, 'verify', '--manifest', f.manifestFile({ members: [f.member(5, dependant)], bump_command: 'none' }, 'by-hand.json'), '--head', 'by-hand', '--main', 'main');
       assert.ok(byHand.problems.some(problem => /^#5: it holds [0-9a-f]{12} of #2, ejected from an earlier train/.test(problem)), byHand.problems.join('\n'));
       // A pull request made from main after the landing holds the eject revert too, so it boards.
       const fresh = f.branch('pr-6', { 'f.txt': 'f\n' });
@@ -148,10 +147,10 @@ const ROWS = [
   {
     command: 'join', state: 'carried', expect: 'a joiner contained in a joined one is carried',
     run(f) {
-      const one = f.branch('pr-1', { 'x.txt': 'x\n' });
+      const one = f.branch('pr-10', { 'x.txt': 'x\n' });
       const first = built(f, [f.member(1, one)]);
       const { a2, b } = stackedPair(f);
-      const add = f.manifestFile({ join: { pr: 50, branch: 'toolkit-train/one', head: first.result.head }, members: [f.member(2, b), f.member(3, a2, { bump: 'minor' })] }, 'add.json');
+      const add = f.manifestFile({ join: { pr: 50, branch: 'toolkit-train/one', head: first.result.head }, members: [f.member(2, b), f.member(3, a2)] }, 'add.json');
       const joined = run(f, 'join', '--manifest', first.out, '--add', add, '--main', 'main', '--live', f.noTrains);
       assert.equal(joined.ok, true, JSON.stringify(joined));
       assert.deepEqual(joined.joined, [2]);
@@ -235,7 +234,7 @@ const ROWS = [
       const one = f.branch('pr-5', { 'x.txt': 'x\n' });
       const front = built(f, [f.member(5, one)]);
       const { a2, b } = stackedPair(f);
-      const stacked = buildTrain(f, [f.member(2, b), f.member(1, a2, { bump: 'minor' })], { name: 'two', onto: front.result.head, live: front.open });
+      const stacked = buildTrain(f, [f.member(2, b), f.member(1, a2)], { name: 'two', onto: front.result.head, live: front.open });
       assert.deepEqual(carriedOf(stacked.manifest), [CARRIED_BY(1, 2)]);
       f.git('merge', '--quiet', '--no-ff', '--no-edit', 'toolkit-train/one');
       const caught = run(f, 'catchup', '--manifest', stacked.out, '--branch', 'toolkit-train/two', '--main', 'main');

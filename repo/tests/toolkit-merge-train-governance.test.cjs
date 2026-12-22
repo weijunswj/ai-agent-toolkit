@@ -9,7 +9,7 @@ const test = require('node:test');
 const train = require('../scripts/toolkit-merge-train.cjs');
 const governance = require('../scripts/toolkit-governance-state.cjs');
 const programmeState = require('../../skills/github-program-reconciler/scripts/programme-state.cjs');
-const { fixture, built, MEMBER_BODY } = require('./support/merge-train-fixture.cjs');
+const { fixture, built, MEMBER_BODY, routeFacts } = require('./support/merge-train-fixture.cjs');
 const checkFacts = require('./support/check-facts.cjs');
 
 const v2 = (extra = {}) => ({
@@ -84,7 +84,7 @@ test('land names the auto route only with task auto-merge on, a clean scope and 
   const two = f.branch('pr-2', { 'c.txt': 'c\n' });
   const land = (manifest, head) => {
     const live = path.join(f.root, 'live.json');
-    fs.writeFileSync(live, JSON.stringify({ default_branch: 'main', ...checkFacts.live(head, checkFacts.GREEN), 50: { state: 'OPEN', base: 'main', head, body: MEMBER_BODY }, 1: { state: 'OPEN', head: one, body: MEMBER_BODY }, 2: { state: 'OPEN', head: two, body: MEMBER_BODY } }));
+    fs.writeFileSync(live, JSON.stringify({ default_branch: 'main', ...routeFacts(head, [[1, one], [2, two]]), ...checkFacts.live(head, checkFacts.GREEN), 50: { state: 'OPEN', base: 'main', head, body: MEMBER_BODY }, 1: { state: 'OPEN', head: one, body: MEMBER_BODY }, 2: { state: 'OPEN', head: two, body: MEMBER_BODY } }));
     return train.run(['land', '--manifest', manifest, '--pr', '50', '--head', head, '--main', 'main', '--live', live], f.repo, f.opts);
   };
   const plain = built(f, [f.member(1, one), f.member(2, two)]);
@@ -92,7 +92,7 @@ test('land names the auto route only with task auto-merge on, a clean scope and 
   let landed = land(plain.out, plain.result.head);
   assert.equal(landed.ok, true, landed.problems.join('\n'));
   assert.deepEqual([landed.merge.route, landed.merge.route_reasons], ['auto', []]);
-  assert.equal(landed.merge_step, `run gh pr merge 50 --merge --match-head-commit ${plain.result.head} (alone, in this repository's folder) with no ask, then start ${new (require('../scripts/toolkit-landing-commands.cjs').LandingCommands)().node('toolkit-landed-check.cjs', '--pr 50 --wait 45')} as one background wait (it reads main's push checks at the landed commit) and report a red main this turn, naming the failing jobs it names, before the next train or merge lands on it, and post one short notice once it reports: what landed, main's push checks result, its effect and how to undo it`);
+  assert.equal(landed.merge_step, `run gh pr merge 50 --merge --match-head-commit ${plain.result.head} (alone, in this repository's folder) with no ask, then start ${new (require('../scripts/toolkit-landing-commands.cjs').LandingCommands)().node('toolkit-landed-check.cjs', '--pr 50 --wait 45')} as one background wait (it reads main's push checks at the landed commit) and report a red main this turn, naming the failing jobs it names, before the next train or merge lands on it, and post one short notice once it reports: what landed, main's push checks result, its effect and how to undo it; ${new (require('../scripts/toolkit-landing-commands.cjs').LandingCommands)().refused(50, plain.result.head)}`);
 
   f.governed({ auto_merge: 'off' });
   landed = land(plain.out, plain.result.head);
@@ -107,9 +107,9 @@ test('land names the auto route only with task auto-merge on, a clean scope and 
   landed = land(riskyFile, plain.result.head);
   assert.equal(landed.merge.route, 'owner');
   assert.deepEqual(landed.merge.route_reasons, ["RISKY members wait for the owner's merge card: #2"]);
-  // Task auto-merge is on and nothing here is on the merge-authority list, so the merge guard would let
-  // this through with no card: the step never says to run the merge before the owner answers.
-  assert.match(landed.merge_step, /^the merge is gh pr merge 50 [^.]*\. Task auto-merge is on here, so the merge guard may let it through without asking: ask the owner "Merge PR 50\?" with its external effects and run it yourself on their yes\. Never tell the owner to click Merge on GitHub/);
+  // Task auto-merge is on and nothing here is on the merge-authority list, but the merge guard refuses a
+  // train with a RISKY member for the owner's approval (toolkit-train-owner.test.cjs), so its ask is the one.
+  assert.match(landed.merge_step, /^the merge is gh pr merge 50 [^.]*\. Where a merge guard is known to run, give its external effects, then run it yourself with no question of your own: the guard refuses it and asks the owner with its card/);
 
   // A member that changes a merge-authority path (a CI workflow) sends the train to the owner too.
   const ci = f.branch('pr-3', { '.github/workflows/ci.yml': 'name: ci\n' });
@@ -122,5 +122,39 @@ test('land names the auto route only with task auto-merge on, a clean scope and 
   assert.ok(landed.merge.route_reasons.some(reason => reason.startsWith('.github/workflows/ci.yml: ')), landed.merge.route_reasons.join('\n'));
   // The guard refuses a merge-authority path whatever the switch says, so it asks here.
   assert.match(landed.merge_step, /Where a merge guard is known to run, give its external effects, then run it yourself/);
-  assert.equal(landed.merge.guardAsks, undefined, 'the printed facts stay the same');
+});
+
+// PR 2150 G2 L4. Red before: land printed "with no ask" for each of these, and the merge hold then asked.
+test('land never says no ask where the merge hold asks: a RISKY member ejected after boarding, a member with no verdict, the train\'s own description or opener', t => {
+  const f = fixture(t);
+  f.governed({ auto_merge: 'after-gates' });
+  const heads = { 1: f.branch('pr-1', { 'b.txt': 'b\n' }), 2: f.branch('pr-2', { 'c.txt': 'c\n' }) };
+  const file = path.join(f.root, 'live.json');
+  const entry = (pr, head) => ({ [pr]: { state: 'OPEN', base: 'main', head, body: MEMBER_BODY } });
+  const land = (out, head, verdicts, change = facts => facts) => {
+    fs.writeFileSync(file, JSON.stringify(change({ default_branch: 'main', ...routeFacts(head, verdicts), ...checkFacts.live(head, checkFacts.GREEN), ...entry(50, head), ...entry(1, heads[1]), ...entry(2, heads[2]) })));
+    const landed = train.run(['land', '--manifest', out, '--pr', '50', '--head', head, '--main', 'main', '--live', file], f.repo, f.opts);
+    assert.equal(landed.ok, true, landed.problems.join('\n'));
+    return landed;
+  };
+  const asks = (landed, expected) => {
+    assert.equal(landed.merge.route, 'owner');
+    assert.match(landed.merge.route_reasons.join('\n'), expected);
+    assert.doesNotMatch(landed.merge_step, /with no ask/);
+  };
+  const { result, out } = built(f, [f.member(1, heads[1]), f.member(2, heads[2])]);
+  const both = [[1, heads[1]], [2, heads[2]]];
+  assert.equal(land(out, result.head, both).merge.route, 'auto');
+  asks(land(out, result.head, [[1, heads[1]]]), /could not tell whether it lands a RISKY pull request \(no review verdict names the tier of #2\)/);
+  asks(land(out, result.head, [[1, heads[1]], [2, heads[2], 'RISKY']]), /is a merge train that lands RISKY #2/);
+  // The description is read as GitHub has it, not as the manifest would write it, and so is who opened it.
+  asks(land(out, result.head, both, facts => ({ ...facts, 50: { ...facts[50], body: 'Change.\n' } })), /its description has no UAT: line/);
+  asks(land(out, result.head, both, facts => ({ ...facts, viewer: 'someone-else' })), /was opened by example-builder, not someone-else/);
+  // #2 is ejected after it boarded: its commits and their revert both land.
+  const ejected = train.run(['eject', '--manifest', out, '--branch', 'toolkit-train/one', '--pr', '2', '--reason', 'red CI', '--main', 'main'], f.repo, f.opts);
+  assert.equal(ejected.ok, true, JSON.stringify(ejected));
+  const closed = facts => ({ ...facts, 2: { ...facts[2], state: 'CLOSED' } });
+  const head = f.git('rev-parse', 'toolkit-train/one');
+  assert.equal(land(out, head, both, closed).merge.route, 'auto');
+  asks(land(out, head, [[1, heads[1]], [2, heads[2], 'RISKY']], closed), /is a merge train that lands RISKY #2/);
 });

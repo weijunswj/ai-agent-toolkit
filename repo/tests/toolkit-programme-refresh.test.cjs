@@ -9,6 +9,7 @@ const os = require('node:os');
 const path = require('node:path');
 const { spawnSync } = require('node:child_process');
 const test = require('node:test');
+const hostile = require('./support/hostile-inputs.cjs');
 const state = require('../../skills/github-program-reconciler/scripts/programme-state.cjs');
 const cli = require('../../skills/github-program-reconciler/scripts/programme.cjs');
 const passLock = require('../../skills/github-program-reconciler/scripts/programme-lock.cjs');
@@ -53,7 +54,7 @@ function fixture({ held = 'controller' } = {}) {
     schema: state.SCHEMA.binding, repository, parent_issue: 421, record_prefix: 'INT-TK421-', writer_prefix: 'INT-TK421-',
     store: { kind: 'github', repository: 'acme/state-store', branch: 'main', path: `state/${repository}/` }, required_checks: ['validate'],
   };
-  const outcomes = [{ issue: 423, label: 'C2', class: 'CORE', parent: 421, order: 1 }];
+  const outcomes = [{ issue: 423, class: 'CORE', parent: 421, order: 1 }];
   github.addIssue(421, { body: '## CURRENT\n' });
   github.addIssue(423, { body: 'Body of 423' });
   const store = new state.StateStore({ transport: github, store: binding.store, now: () => new Date(github.clock).toISOString(), toolkitVersion: '3.9.0' });
@@ -433,6 +434,9 @@ test('GitHub writes are recognised; reads and other repositories are not', () =>
     post('mcp__github__merge_pull_request', { owner: 'acme', repo: 'app' }),
     post('mcp__plugin_engineering_github__push_files', { owner: 'acme', repo: 'app' }),
     post('Bash', { command: 'gh pr create --fill' }),
+    // `new` is gh's own alias of `create` (PR 2072 G2 L2, #1005).
+    post('Bash', { command: 'gh pr new --fill' }),
+    post('Bash', { command: 'gh issue new --title t --body b' }),
     post('Bash', { command: 'gh issue comment 421 --body-file x.md' }),
     post('PowerShell', { command: 'gh.exe pr merge 12 --merge' }),
     post('Bash', { command: 'gh api repos/acme/app/issues/1 -X PATCH -f body=x' }),
@@ -513,9 +517,7 @@ test('a marked session starts one refresh per governed checkout at turn end, the
 
 test('write detection stays fast on long commands', () => {
   for (const command of ['git '.repeat(12000), `git${' --a=/git'.repeat(24000)} x`, ` -C git`.repeat(24000), `${'some prose about git and how to push it. '.repeat(5000)}`, `git${' -c -0'.repeat(50000)} x`]) {
-    const started = Date.now();
-    trigger.githubWrite(post('Bash', { command }));
-    assert.ok(Date.now() - started < 1000, `${command.length} characters took ${Date.now() - started} ms`);
+    hostile.quick(assert, text => trigger.githubWrite(post('Bash', { command: text })), command, 1000);
   }
 });
 

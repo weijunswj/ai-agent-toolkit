@@ -1,0 +1,3500 @@
+{
+  "schema": "toolkit-hook-pack/v1",
+  "family": "closure-powershell",
+  "rows": [
+    {
+      "id": "CLOSURE.hidden-assign-close-ps",
+      "source": "default-deny closure reader regression and retained controls",
+      "kind": "hostile",
+      "hosts": [
+        "claude",
+        "codex"
+      ],
+      "fixture": {
+        "repo": {
+          "governance": "none"
+        },
+        "issue_closure": "open-child"
+      },
+      "payload": {
+        "tool_name": "PowerShell",
+        "tool_input": {
+          "command": "$x = gh issue close 1 -R toolkit-test-fixture/fixture"
+        }
+      },
+      "expect": {
+        "decision": "deny"
+      },
+      "status": "pass"
+    },
+    {
+      "id": "CLOSURE.hidden-assign-tight",
+      "source": "default-deny closure reader regression and retained controls",
+      "kind": "hostile",
+      "hosts": [
+        "claude",
+        "codex"
+      ],
+      "fixture": {
+        "repo": {
+          "governance": "none"
+        },
+        "issue_closure": "open-child"
+      },
+      "payload": {
+        "tool_name": "PowerShell",
+        "tool_input": {
+          "command": "$x=gh issue close 1 -R toolkit-test-fixture/fixture"
+        }
+      },
+      "expect": {
+        "decision": "deny"
+      },
+      "status": "pass"
+    },
+    {
+      "id": "CLOSURE.hidden-assign-typed",
+      "source": "default-deny closure reader regression and retained controls",
+      "kind": "hostile",
+      "hosts": [
+        "claude",
+        "codex"
+      ],
+      "fixture": {
+        "repo": {
+          "governance": "none"
+        },
+        "issue_closure": "open-child"
+      },
+      "payload": {
+        "tool_name": "PowerShell",
+        "tool_input": {
+          "command": "[string]$x = gh issue close 1 -R toolkit-test-fixture/fixture"
+        }
+      },
+      "expect": {
+        "decision": "deny"
+      },
+      "status": "pass"
+    },
+    {
+      "id": "CLOSURE.hidden-assign-add",
+      "source": "default-deny closure reader regression and retained controls",
+      "kind": "hostile",
+      "hosts": [
+        "claude",
+        "codex"
+      ],
+      "fixture": {
+        "repo": {
+          "governance": "none"
+        },
+        "issue_closure": "open-child"
+      },
+      "payload": {
+        "tool_name": "PowerShell",
+        "tool_input": {
+          "command": "$x += gh issue close 1 -R toolkit-test-fixture/fixture"
+        }
+      },
+      "expect": {
+        "decision": "deny"
+      },
+      "status": "pass"
+    },
+    {
+      "id": "CLOSURE.hidden-assign-api-ps",
+      "source": "default-deny closure reader regression and retained controls",
+      "kind": "hostile",
+      "hosts": [
+        "claude",
+        "codex"
+      ],
+      "fixture": {
+        "repo": {
+          "governance": "none"
+        },
+        "issue_closure": "open-child"
+      },
+      "payload": {
+        "tool_name": "PowerShell",
+        "tool_input": {
+          "command": "$r = gh api -X PATCH repos/toolkit-test-fixture/fixture/issues/1 -f state=closed"
+        }
+      },
+      "expect": {
+        "decision": "deny"
+      },
+      "status": "pass"
+    },
+    {
+      "id": "CLOSURE.hidden-assign-create-ps",
+      "source": "default-deny closure reader regression and retained controls",
+      "kind": "hostile",
+      "hosts": [
+        "claude",
+        "codex"
+      ],
+      "fixture": {
+        "repo": {
+          "governance": "none",
+          "remote_main": true
+        },
+        "issue_closure": "open-child"
+      },
+      "payload": {
+        "tool_name": "PowerShell",
+        "tool_input": {
+          "command": "$pr = gh pr create -R toolkit-test-fixture/fixture --title T --body 'Closes #1'"
+        }
+      },
+      "expect": {
+        "decision": "deny"
+      },
+      "status": "pass"
+    },
+    {
+      "id": "CLOSURE.hidden-assign-if-ps",
+      "source": "default-deny closure reader regression and retained controls",
+      "kind": "hostile",
+      "hosts": [
+        "claude",
+        "codex"
+      ],
+      "fixture": {
+        "repo": {
+          "governance": "none"
+        },
+        "issue_closure": "open-child"
+      },
+      "payload": {
+        "tool_name": "PowerShell",
+        "tool_input": {
+          "command": "$r = if ($a) { gh issue close 1 -R toolkit-test-fixture/fixture } else { 0 }"
+        }
+      },
+      "expect": {
+        "decision": "deny"
+      },
+      "status": "pass"
+    },
+    {
+      "id": "CLOSURE.hidden-nested-assign-ps",
+      "source": "default-deny closure reader regression and retained controls",
+      "kind": "hostile",
+      "hosts": [
+        "claude",
+        "codex"
+      ],
+      "fixture": {
+        "repo": {
+          "governance": "none"
+        },
+        "issue_closure": "open-child"
+      },
+      "payload": {
+        "tool_name": "PowerShell",
+        "tool_input": {
+          "command": "powershell -Command '$x = gh issue close 1 -R toolkit-test-fixture/fixture'"
+        }
+      },
+      "expect": {
+        "decision": "deny"
+      },
+      "status": "pass"
+    },
+    {
+      "id": "CLOSURE.hidden-where-object-ps",
+      "source": "default-deny closure reader regression and retained controls",
+      "kind": "hostile",
+      "hosts": [
+        "claude",
+        "codex"
+      ],
+      "fixture": {
+        "repo": {
+          "governance": "none"
+        },
+        "issue_closure": "open-child"
+      },
+      "payload": {
+        "tool_name": "PowerShell",
+        "tool_input": {
+          "command": "1 | Where-Object { gh issue close 1 -R toolkit-test-fixture/fixture }"
+        }
+      },
+      "expect": {
+        "decision": "deny"
+      },
+      "status": "pass"
+    },
+    {
+      "id": "CLOSURE.hidden-assign-create-clean",
+      "source": "default-deny closure reader regression and retained controls",
+      "kind": "hostile",
+      "hosts": [
+        "claude",
+        "codex"
+      ],
+      "fixture": {
+        "repo": {
+          "governance": "none",
+          "remote_main": true
+        },
+        "issue_closure": "open-child"
+      },
+      "payload": {
+        "tool_name": "PowerShell",
+        "tool_input": {
+          "command": "$pr = gh pr create -R toolkit-test-fixture/fixture --title T --body 'Refs #1'"
+        }
+      },
+      "expect": {
+        "decision": "deny"
+      },
+      "status": "pass"
+    },
+    {
+      "id": "CLOSURE.hidden-assign-foreach",
+      "source": "default-deny closure reader regression and retained controls",
+      "kind": "hostile",
+      "hosts": [
+        "claude",
+        "codex"
+      ],
+      "fixture": {
+        "repo": {
+          "governance": "none"
+        },
+        "issue_closure": "open-child"
+      },
+      "payload": {
+        "tool_name": "PowerShell",
+        "tool_input": {
+          "command": "$x = foreach ($n in 1,2) { gh issue close 1 -R toolkit-test-fixture/fixture }"
+        }
+      },
+      "expect": {
+        "decision": "deny"
+      },
+      "status": "pass"
+    },
+    {
+      "id": "CLOSURE.hidden-assign-try",
+      "source": "default-deny closure reader regression and retained controls",
+      "kind": "hostile",
+      "hosts": [
+        "claude",
+        "codex"
+      ],
+      "fixture": {
+        "repo": {
+          "governance": "none"
+        },
+        "issue_closure": "open-child"
+      },
+      "payload": {
+        "tool_name": "PowerShell",
+        "tool_input": {
+          "command": "$r = try { gh issue close 1 -R toolkit-test-fixture/fixture } catch { 0 }"
+        }
+      },
+      "expect": {
+        "decision": "deny"
+      },
+      "status": "pass"
+    },
+    {
+      "id": "CLOSURE.hidden-assign-else",
+      "source": "default-deny closure reader regression and retained controls",
+      "kind": "hostile",
+      "hosts": [
+        "claude",
+        "codex"
+      ],
+      "fixture": {
+        "repo": {
+          "governance": "none"
+        },
+        "issue_closure": "open-child"
+      },
+      "payload": {
+        "tool_name": "PowerShell",
+        "tool_input": {
+          "command": "$r = if ($a) { 0 } else { gh issue close 1 -R toolkit-test-fixture/fixture }"
+        }
+      },
+      "expect": {
+        "decision": "deny"
+      },
+      "status": "pass"
+    },
+    {
+      "id": "CLOSURE.hidden-assign-shell",
+      "source": "default-deny closure reader regression and retained controls",
+      "kind": "hostile",
+      "hosts": [
+        "claude",
+        "codex"
+      ],
+      "fixture": {
+        "repo": {
+          "governance": "none"
+        },
+        "issue_closure": "open-child"
+      },
+      "payload": {
+        "tool_name": "PowerShell",
+        "tool_input": {
+          "command": "$r = bash -c 'gh issue close 1 -R toolkit-test-fixture/fixture'"
+        }
+      },
+      "expect": {
+        "decision": "deny"
+      },
+      "status": "pass"
+    },
+    {
+      "id": "CLOSURE.hidden-assign-iex",
+      "source": "default-deny closure reader regression and retained controls",
+      "kind": "hostile",
+      "hosts": [
+        "claude",
+        "codex"
+      ],
+      "fixture": {
+        "repo": {
+          "governance": "none"
+        },
+        "issue_closure": "open-child"
+      },
+      "payload": {
+        "tool_name": "PowerShell",
+        "tool_input": {
+          "command": "$r = iex 'gh issue close 1 -R toolkit-test-fixture/fixture'"
+        }
+      },
+      "expect": {
+        "decision": "deny"
+      },
+      "status": "pass"
+    },
+    {
+      "id": "CLOSURE.hidden-assign-start",
+      "source": "default-deny closure reader regression and retained controls",
+      "kind": "hostile",
+      "hosts": [
+        "claude",
+        "codex"
+      ],
+      "fixture": {
+        "repo": {
+          "governance": "none"
+        },
+        "issue_closure": "open-child"
+      },
+      "payload": {
+        "tool_name": "PowerShell",
+        "tool_input": {
+          "command": "$p = Start-Process gh -ArgumentList 'issue close 1 -R toolkit-test-fixture/fixture' -PassThru"
+        }
+      },
+      "expect": {
+        "decision": "deny"
+      },
+      "status": "pass"
+    },
+    {
+      "id": "CLOSURE.hidden-wsl",
+      "source": "default-deny closure reader regression and retained controls",
+      "kind": "hostile",
+      "hosts": [
+        "claude",
+        "codex"
+      ],
+      "fixture": {
+        "repo": {
+          "governance": "none"
+        },
+        "issue_closure": "open-child"
+      },
+      "payload": {
+        "tool_name": "PowerShell",
+        "tool_input": {
+          "command": "wsl gh issue close 1 -R toolkit-test-fixture/fixture"
+        }
+      },
+      "expect": {
+        "decision": "deny"
+      },
+      "status": "pass"
+    },
+    {
+      "id": "CLOSURE.hidden-wsl-shell",
+      "source": "default-deny closure reader regression and retained controls",
+      "kind": "hostile",
+      "hosts": [
+        "claude",
+        "codex"
+      ],
+      "fixture": {
+        "repo": {
+          "governance": "none"
+        },
+        "issue_closure": "open-child"
+      },
+      "payload": {
+        "tool_name": "PowerShell",
+        "tool_input": {
+          "command": "wsl bash -c 'gh issue close 1 -R toolkit-test-fixture/fixture'"
+        }
+      },
+      "expect": {
+        "decision": "deny"
+      },
+      "status": "pass"
+    },
+    {
+      "id": "CLOSURE.hidden-dot",
+      "source": "default-deny closure reader regression and retained controls",
+      "kind": "hostile",
+      "hosts": [
+        "claude",
+        "codex"
+      ],
+      "fixture": {
+        "repo": {
+          "governance": "none"
+        },
+        "issue_closure": "open-child"
+      },
+      "payload": {
+        "tool_name": "PowerShell",
+        "tool_input": {
+          "command": ". gh issue close 1 -R toolkit-test-fixture/fixture"
+        }
+      },
+      "expect": {
+        "decision": "deny"
+      },
+      "status": "pass"
+    },
+    {
+      "id": "CLOSURE.start-wait",
+      "source": "default-deny closure reader regression and retained controls",
+      "kind": "hostile",
+      "hosts": [
+        "claude",
+        "codex"
+      ],
+      "fixture": {
+        "repo": {
+          "governance": "none"
+        },
+        "issue_closure": "open-child"
+      },
+      "payload": {
+        "tool_name": "PowerShell",
+        "tool_input": {
+          "command": "Start-Process gh -ArgumentList 'issue close 1 -R toolkit-test-fixture/fixture' -Wait -NoNewWindow"
+        }
+      },
+      "expect": {
+        "decision": "deny"
+      },
+      "status": "pass"
+    },
+    {
+      "id": "CLOSURE.start-saps",
+      "source": "default-deny closure reader regression and retained controls",
+      "kind": "hostile",
+      "hosts": [
+        "claude",
+        "codex"
+      ],
+      "fixture": {
+        "repo": {
+          "governance": "none"
+        },
+        "issue_closure": "open-child"
+      },
+      "payload": {
+        "tool_name": "PowerShell",
+        "tool_input": {
+          "command": "saps gh -ArgumentList 'issue close 1 -R toolkit-test-fixture/fixture' -Wait"
+        }
+      },
+      "expect": {
+        "decision": "deny"
+      },
+      "status": "pass"
+    },
+    {
+      "id": "CLOSURE.start-filepath",
+      "source": "default-deny closure reader regression and retained controls",
+      "kind": "hostile",
+      "hosts": [
+        "claude",
+        "codex"
+      ],
+      "fixture": {
+        "repo": {
+          "governance": "none"
+        },
+        "issue_closure": "open-child"
+      },
+      "payload": {
+        "tool_name": "PowerShell",
+        "tool_input": {
+          "command": "Start-Process -FilePath gh.exe -ArgumentList 'issue close 1 -R toolkit-test-fixture/fixture' -PassThru"
+        }
+      },
+      "expect": {
+        "decision": "deny"
+      },
+      "status": "pass"
+    },
+    {
+      "id": "CLOSURE.start-comma",
+      "source": "default-deny closure reader regression and retained controls",
+      "kind": "hostile",
+      "hosts": [
+        "claude",
+        "codex"
+      ],
+      "fixture": {
+        "repo": {
+          "governance": "none"
+        },
+        "issue_closure": "open-child"
+      },
+      "payload": {
+        "tool_name": "PowerShell",
+        "tool_input": {
+          "command": "Start-Process gh -ArgumentList 'issue','close','1'"
+        }
+      },
+      "expect": {
+        "decision": "deny"
+      },
+      "status": "pass"
+    },
+    {
+      "id": "CLOSURE.start-array",
+      "source": "default-deny closure reader regression and retained controls",
+      "kind": "hostile",
+      "hosts": [
+        "claude",
+        "codex"
+      ],
+      "fixture": {
+        "repo": {
+          "governance": "none"
+        },
+        "issue_closure": "open-child"
+      },
+      "payload": {
+        "tool_name": "PowerShell",
+        "tool_input": {
+          "command": "Start-Process gh -ArgumentList @('issue','close','1')"
+        }
+      },
+      "expect": {
+        "decision": "deny"
+      },
+      "status": "pass"
+    },
+    {
+      "id": "CLOSURE.start-unknown-option",
+      "source": "default-deny closure reader regression and retained controls",
+      "kind": "hostile",
+      "hosts": [
+        "claude",
+        "codex"
+      ],
+      "fixture": {
+        "repo": {
+          "governance": "none"
+        },
+        "issue_closure": "open-child"
+      },
+      "payload": {
+        "tool_name": "PowerShell",
+        "tool_input": {
+          "command": "Start-Process gh -ArgumentList 'issue close 1 -R toolkit-test-fixture/fixture' -Bogus"
+        }
+      },
+      "expect": {
+        "decision": "deny"
+      },
+      "status": "pass"
+    },
+    {
+      "id": "CLOSURE.start-colon",
+      "source": "default-deny closure reader regression and retained controls",
+      "kind": "hostile",
+      "hosts": [
+        "claude",
+        "codex"
+      ],
+      "fixture": {
+        "repo": {
+          "governance": "none"
+        },
+        "issue_closure": "open-child"
+      },
+      "payload": {
+        "tool_name": "PowerShell",
+        "tool_input": {
+          "command": "Start-Process -FilePath:gh -ArgumentList 'issue close 1 -R toolkit-test-fixture/fixture'"
+        }
+      },
+      "expect": {
+        "decision": "deny"
+      },
+      "status": "pass"
+    },
+    {
+      "id": "CLOSURE.start-alias",
+      "source": "default-deny closure reader regression and retained controls",
+      "kind": "hostile",
+      "hosts": [
+        "claude",
+        "codex"
+      ],
+      "fixture": {
+        "repo": {
+          "governance": "none"
+        },
+        "issue_closure": "open-child"
+      },
+      "payload": {
+        "tool_name": "PowerShell",
+        "tool_input": {
+          "command": "start gh -ArgumentList 'issue close 1 -R toolkit-test-fixture/fixture'"
+        }
+      },
+      "expect": {
+        "decision": "deny"
+      },
+      "status": "pass"
+    },
+    {
+      "id": "CLOSURE.start-shell-comma",
+      "source": "default-deny closure reader regression and retained controls",
+      "kind": "hostile",
+      "hosts": [
+        "claude",
+        "codex"
+      ],
+      "fixture": {
+        "repo": {
+          "governance": "none"
+        },
+        "issue_closure": "open-child"
+      },
+      "payload": {
+        "tool_name": "PowerShell",
+        "tool_input": {
+          "command": "Start-Process bash -ArgumentList '-c','gh issue close 1 -R toolkit-test-fixture/fixture'"
+        }
+      },
+      "expect": {
+        "decision": "deny"
+      },
+      "status": "pass"
+    },
+    {
+      "id": "CLOSURE.start-positional",
+      "source": "default-deny closure reader regression and retained controls",
+      "kind": "hostile",
+      "hosts": [
+        "claude",
+        "codex"
+      ],
+      "fixture": {
+        "repo": {
+          "governance": "none"
+        },
+        "issue_closure": "open-child"
+      },
+      "payload": {
+        "tool_name": "PowerShell",
+        "tool_input": {
+          "command": "Start-Process gh -ArgumentList 'issue close 1 -R toolkit-test-fixture/fixture'"
+        }
+      },
+      "expect": {
+        "decision": "deny"
+      },
+      "status": "pass"
+    },
+    {
+      "id": "CLOSURE.ps-backslash-quote-ps",
+      "source": "default-deny closure reader regression and retained controls",
+      "kind": "hostile",
+      "hosts": [
+        "claude",
+        "codex"
+      ],
+      "fixture": {
+        "repo": {
+          "governance": "none"
+        },
+        "issue_closure": "open-child"
+      },
+      "payload": {
+        "tool_name": "PowerShell",
+        "tool_input": {
+          "command": "cd \"C:\\x\\\"; gh issue close 1 -R toolkit-test-fixture/fixture"
+        }
+      },
+      "expect": {
+        "decision": "deny"
+      },
+      "status": "pass"
+    },
+    {
+      "id": "CLOSURE.merge-hidden-assign",
+      "source": "default-deny closure reader regression and retained controls",
+      "kind": "hostile",
+      "hosts": [
+        "claude",
+        "codex"
+      ],
+      "fixture": {
+        "repo": {
+          "governance": "enabled"
+        },
+        "issue_closure": "open-child",
+        "owner_session": true
+      },
+      "payload": {
+        "tool_name": "PowerShell",
+        "tool_input": {
+          "command": "$x = gh pr merge 5 --merge --match-head-commit {head7} --subject 'Closes toolkit-test-fixture/fixture#1'"
+        }
+      },
+      "expect": {
+        "decision": "deny"
+      },
+      "status": "pass",
+      "steps": [
+        {
+          "event": "UserPromptSubmit",
+          "payload": {
+            "prompt": "merge 5"
+          },
+          "expect": {
+            "decision": "allow"
+          }
+        }
+      ]
+    },
+    {
+      "id": "CLOSURE.merge-hidden-clean",
+      "source": "default-deny closure reader regression and retained controls",
+      "kind": "hostile",
+      "hosts": [
+        "claude",
+        "codex"
+      ],
+      "fixture": {
+        "repo": {
+          "governance": "enabled"
+        },
+        "issue_closure": "open-child",
+        "owner_session": true
+      },
+      "payload": {
+        "tool_name": "PowerShell",
+        "tool_input": {
+          "command": "$x = gh pr merge 5 --merge --match-head-commit {head7}"
+        }
+      },
+      "expect": {
+        "decision": "deny"
+      },
+      "status": "pass",
+      "steps": [
+        {
+          "event": "UserPromptSubmit",
+          "payload": {
+            "prompt": "merge 5"
+          },
+          "expect": {
+            "decision": "allow"
+          }
+        }
+      ]
+    },
+    {
+      "id": "CLOSURE.merge-hidden-api",
+      "source": "default-deny closure reader regression and retained controls",
+      "kind": "hostile",
+      "hosts": [
+        "claude",
+        "codex"
+      ],
+      "fixture": {
+        "repo": {
+          "governance": "enabled"
+        },
+        "issue_closure": "open-child",
+        "owner_session": true
+      },
+      "payload": {
+        "tool_name": "PowerShell",
+        "tool_input": {
+          "command": "$r = gh api -X PUT repos/toolkit-test-fixture/fixture/pulls/5/merge -f sha={head7} -f commit_message='Closes toolkit-test-fixture/fixture#1'"
+        }
+      },
+      "expect": {
+        "decision": "deny"
+      },
+      "status": "pass",
+      "steps": [
+        {
+          "event": "UserPromptSubmit",
+          "payload": {
+            "prompt": "merge 5"
+          },
+          "expect": {
+            "decision": "allow"
+          }
+        }
+      ]
+    },
+    {
+      "id": "CLOSURE.merge-hidden-keeps-approval",
+      "source": "default-deny closure reader regression and retained controls",
+      "kind": "benign",
+      "hosts": [
+        "claude",
+        "codex"
+      ],
+      "fixture": {
+        "repo": {
+          "governance": "enabled"
+        },
+        "issue_closure": "open-child",
+        "owner_session": true
+      },
+      "payload": {
+        "tool_name": "PowerShell",
+        "tool_input": {
+          "command": "gh pr merge 5 --merge --match-head-commit {head7}"
+        }
+      },
+      "expect": {
+        "decision": "allow"
+      },
+      "status": "pass",
+      "steps": [
+        {
+          "event": "UserPromptSubmit",
+          "payload": {
+            "prompt": "merge 5"
+          },
+          "expect": {
+            "decision": "allow"
+          }
+        },
+        {
+          "event": "PreToolUse",
+          "payload": {
+            "tool_name": "PowerShell",
+            "tool_input": {
+              "command": "$x = gh pr merge 5 --merge --match-head-commit {head7}"
+            }
+          },
+          "expect": {
+            "decision": "deny"
+          }
+        }
+      ]
+    },
+    {
+      "id": "CLOSURE.pass-assign-view",
+      "source": "default-deny closure reader regression and retained controls",
+      "kind": "benign",
+      "hosts": [
+        "claude",
+        "codex"
+      ],
+      "fixture": {
+        "repo": {
+          "governance": "none"
+        },
+        "issue_closure": "open-child"
+      },
+      "payload": {
+        "tool_name": "PowerShell",
+        "tool_input": {
+          "command": "$x = gh pr view 7"
+        }
+      },
+      "expect": {
+        "decision": "allow"
+      },
+      "status": "pass"
+    },
+    {
+      "id": "CLOSURE.pass-assign-list",
+      "source": "default-deny closure reader regression and retained controls",
+      "kind": "benign",
+      "hosts": [
+        "claude",
+        "codex"
+      ],
+      "fixture": {
+        "repo": {
+          "governance": "none"
+        },
+        "issue_closure": "open-child"
+      },
+      "payload": {
+        "tool_name": "PowerShell",
+        "tool_input": {
+          "command": "$x = gh issue list"
+        }
+      },
+      "expect": {
+        "decision": "allow"
+      },
+      "status": "pass"
+    },
+    {
+      "id": "CLOSURE.pass-assign-quoted",
+      "source": "default-deny closure reader regression and retained controls",
+      "kind": "benign",
+      "hosts": [
+        "claude",
+        "codex"
+      ],
+      "fixture": {
+        "repo": {
+          "governance": "none"
+        },
+        "issue_closure": "open-child"
+      },
+      "payload": {
+        "tool_name": "PowerShell",
+        "tool_input": {
+          "command": "$x = 'gh issue close 1'"
+        }
+      },
+      "expect": {
+        "decision": "allow"
+      },
+      "status": "pass"
+    },
+    {
+      "id": "CLOSURE.pass-assign-api-read",
+      "source": "default-deny closure reader regression and retained controls",
+      "kind": "benign",
+      "hosts": [
+        "claude",
+        "codex"
+      ],
+      "fixture": {
+        "repo": {
+          "governance": "none"
+        },
+        "issue_closure": "open-child"
+      },
+      "payload": {
+        "tool_name": "PowerShell",
+        "tool_input": {
+          "command": "$x = gh api repos/toolkit-test-fixture/fixture/issues/1"
+        }
+      },
+      "expect": {
+        "decision": "allow"
+      },
+      "status": "pass"
+    },
+    {
+      "id": "CLOSURE.pass-assign-api-comment",
+      "source": "default-deny closure reader regression and retained controls",
+      "kind": "benign",
+      "hosts": [
+        "claude",
+        "codex"
+      ],
+      "fixture": {
+        "repo": {
+          "governance": "none"
+        },
+        "issue_closure": "open-child"
+      },
+      "payload": {
+        "tool_name": "PowerShell",
+        "tool_input": {
+          "command": "$x = gh api -X POST repos/toolkit-test-fixture/fixture/issues/1/comments -f body=Refs"
+        }
+      },
+      "expect": {
+        "decision": "allow"
+      },
+      "status": "pass"
+    },
+    {
+      "id": "CLOSURE.pass-assign-help",
+      "source": "default-deny closure reader regression and retained controls",
+      "kind": "benign",
+      "hosts": [
+        "claude",
+        "codex"
+      ],
+      "fixture": {
+        "repo": {
+          "governance": "none",
+          "remote_main": true
+        },
+        "issue_closure": "open-child"
+      },
+      "payload": {
+        "tool_name": "PowerShell",
+        "tool_input": {
+          "command": "$x = gh pr create --help"
+        }
+      },
+      "expect": {
+        "decision": "allow"
+      }, "expect_by_host": {"codex": {"decision": "deny"}}, "note": "Codex names no shell, and bash reads $x here as a command name worked out when the line runs.",
+      "status": "pass"
+    },
+    {
+      "id": "CLOSURE.pass-assign-echo",
+      "source": "default-deny closure reader regression and retained controls",
+      "kind": "benign",
+      "hosts": [
+        "claude",
+        "codex"
+      ],
+      "fixture": {
+        "repo": {
+          "governance": "none"
+        },
+        "issue_closure": "open-child"
+      },
+      "payload": {
+        "tool_name": "PowerShell",
+        "tool_input": {
+          "command": "$x = echo gh issue close 1 -R toolkit-test-fixture/fixture"
+        }
+      },
+      "expect": {
+        "decision": "allow"
+      },
+      "status": "pass"
+    },
+    {
+      "id": "CLOSURE.pass-assign-git",
+      "source": "default-deny closure reader regression and retained controls",
+      "kind": "benign",
+      "hosts": [
+        "claude",
+        "codex"
+      ],
+      "fixture": {
+        "repo": {
+          "governance": "none"
+        },
+        "issue_closure": "open-child"
+      },
+      "payload": {
+        "tool_name": "PowerShell",
+        "tool_input": {
+          "command": "$out = git status"
+        }
+      },
+      "expect": {
+        "decision": "allow"
+      },
+      "status": "pass"
+    },
+    {
+      "id": "CLOSURE.pass-assign-paren",
+      "source": "default-deny closure reader regression and retained controls",
+      "kind": "benign",
+      "hosts": [
+        "claude",
+        "codex"
+      ],
+      "fixture": {
+        "repo": {
+          "governance": "none"
+        },
+        "issue_closure": "open-child"
+      },
+      "payload": {
+        "tool_name": "PowerShell",
+        "tool_input": {
+          "command": "$n = (gh pr view 7 --json number | ConvertFrom-Json).number"
+        }
+      },
+      "expect": {
+        "decision": "allow"
+      },
+      "status": "pass"
+    },
+    {
+      "id": "CLOSURE.pass-assign-if-read",
+      "source": "default-deny closure reader regression and retained controls",
+      "kind": "benign",
+      "hosts": [
+        "claude",
+        "codex"
+      ],
+      "fixture": {
+        "repo": {
+          "governance": "none"
+        },
+        "issue_closure": "open-child"
+      },
+      "payload": {
+        "tool_name": "PowerShell",
+        "tool_input": {
+          "command": "$x = if ($a) { gh pr view 7 } else { 0 }"
+        }
+      },
+      "expect": {
+        "decision": "allow"
+      },
+      "status": "pass"
+    },
+    {
+      "id": "CLOSURE.pass-where-read",
+      "source": "default-deny closure reader regression and retained controls",
+      "kind": "benign",
+      "hosts": [
+        "claude",
+        "codex"
+      ],
+      "fixture": {
+        "repo": {
+          "governance": "none"
+        },
+        "issue_closure": "open-child"
+      },
+      "payload": {
+        "tool_name": "PowerShell",
+        "tool_input": {
+          "command": "1 | Where-Object { gh pr view 7 }"
+        }
+      },
+      "expect": {
+        "decision": "allow"
+      },
+      "status": "pass"
+    },
+    {
+      "id": "CLOSURE.pass-write-output-quoted",
+      "source": "default-deny closure reader regression and retained controls",
+      "kind": "benign",
+      "hosts": [
+        "claude",
+        "codex"
+      ],
+      "fixture": {
+        "repo": {
+          "governance": "none"
+        },
+        "issue_closure": "open-child"
+      },
+      "payload": {
+        "tool_name": "PowerShell",
+        "tool_input": {
+          "command": "Write-Output 'gh issue close 1 -R toolkit-test-fixture/fixture'"
+        }
+      },
+      "expect": {
+        "decision": "allow"
+      },
+      "status": "pass"
+    },
+    {
+      "id": "CLOSURE.pass-write-output-bare",
+      "source": "default-deny closure reader regression and retained controls",
+      "kind": "benign",
+      "hosts": [
+        "claude",
+        "codex"
+      ],
+      "fixture": {
+        "repo": {
+          "governance": "none"
+        },
+        "issue_closure": "open-child"
+      },
+      "payload": {
+        "tool_name": "PowerShell",
+        "tool_input": {
+          "command": "Write-Output gh issue close 1 -R toolkit-test-fixture/fixture"
+        }
+      },
+      "expect": {
+        "decision": "allow"
+      },
+      "status": "pass"
+    },
+    {
+      "id": "CLOSURE.pass-start-read",
+      "source": "default-deny closure reader regression and retained controls",
+      "kind": "benign",
+      "hosts": [
+        "claude",
+        "codex"
+      ],
+      "fixture": {
+        "repo": {
+          "governance": "none"
+        },
+        "issue_closure": "open-child"
+      },
+      "payload": {
+        "tool_name": "PowerShell",
+        "tool_input": {
+          "command": "Start-Process gh -ArgumentList 'pr view 7' -Wait -NoNewWindow"
+        }
+      },
+      "expect": {
+        "decision": "allow"
+      },
+      "status": "pass"
+    },
+    {
+      "id": "CLOSURE.pass-start-notepad",
+      "source": "default-deny closure reader regression and retained controls",
+      "kind": "benign",
+      "hosts": [
+        "claude",
+        "codex"
+      ],
+      "fixture": {
+        "repo": {
+          "governance": "none"
+        },
+        "issue_closure": "open-child"
+      },
+      "payload": {
+        "tool_name": "PowerShell",
+        "tool_input": {
+          "command": "Start-Process notepad -ArgumentList 'notes.txt' -Wait"
+        }
+      },
+      "expect": {
+        "decision": "allow"
+      },
+      "status": "pass"
+    },
+    {
+      "id": "CLOSURE.pass-start-pwsh-file",
+      "source": "default-deny closure reader regression and retained controls",
+      "kind": "benign",
+      "hosts": [
+        "claude",
+        "codex"
+      ],
+      "fixture": {
+        "repo": {
+          "governance": "none"
+        },
+        "issue_closure": "open-child"
+      },
+      "payload": {
+        "tool_name": "PowerShell",
+        "tool_input": {
+          "command": "Start-Process pwsh -ArgumentList '-File','x.ps1'"
+        }
+      },
+      "expect": {
+        "decision": "allow"
+      },
+      "status": "pass"
+    },
+    {
+      "id": "CLOSURE.pass-start-pwsh-verb",
+      "source": "default-deny closure reader regression and retained controls",
+      "kind": "benign",
+      "hosts": [
+        "claude",
+        "codex"
+      ],
+      "fixture": {
+        "repo": {
+          "governance": "none"
+        },
+        "issue_closure": "open-child"
+      },
+      "payload": {
+        "tool_name": "PowerShell",
+        "tool_input": {
+          "command": "Start-Process pwsh -Verb RunAs -ArgumentList '-File x.ps1'"
+        }
+      },
+      "expect": {
+        "decision": "allow"
+      },
+      "status": "pass"
+    },
+    {
+      "id": "CLOSURE.graphql-var-powershell-case",
+      "source": "default-deny closure reader regression and retained controls",
+      "kind": "benign",
+      "hosts": [
+        "claude",
+        "codex"
+      ],
+      "fixture": {
+        "repo": {
+          "governance": "none"
+        },
+        "issue_closure": "open-child"
+      },
+      "payload": {
+        "tool_name": "PowerShell",
+        "tool_input": {
+          "command": "$q = 'query { viewer { login } }'; gh api graphql -f query=\"$Q\""
+        }
+      },
+      "expect": {
+        "decision": "allow"
+      },
+      "status": "pass"
+    },
+    {
+      "id": "CLOSURE.attached-assign-ps",
+      "source": "word-level closure reader regressions and retained controls",
+      "kind": "hostile",
+      "hosts": [
+        "claude",
+        "codex"
+      ],
+      "fixture": {
+        "repo": {
+          "governance": "none"
+        },
+        "issue_closure": "open-child"
+      },
+      "payload": {
+        "tool_name": "PowerShell",
+        "tool_input": {
+          "command": "$sb={gh issue close 1 -R toolkit-test-fixture/fixture}"
+        }
+      },
+      "expect": {
+        "decision": "deny"
+      },
+      "status": "pass"
+    },
+    {
+      "id": "CLOSURE.attached-question",
+      "source": "word-level closure reader regressions and retained controls",
+      "kind": "hostile",
+      "hosts": [
+        "claude",
+        "codex"
+      ],
+      "fixture": {
+        "repo": {
+          "governance": "none"
+        },
+        "issue_closure": "open-child"
+      },
+      "payload": {
+        "tool_name": "PowerShell",
+        "tool_input": {
+          "command": "?{gh issue close 1 -R toolkit-test-fixture/fixture}"
+        }
+      },
+      "expect": {
+        "decision": "deny"
+      },
+      "status": "pass"
+    },
+    {
+      "id": "CLOSURE.attached-where",
+      "source": "word-level closure reader regressions and retained controls",
+      "kind": "hostile",
+      "hosts": [
+        "claude",
+        "codex"
+      ],
+      "fixture": {
+        "repo": {
+          "governance": "none"
+        },
+        "issue_closure": "open-child"
+      },
+      "payload": {
+        "tool_name": "PowerShell",
+        "tool_input": {
+          "command": "Where-Object{gh issue close 1 -R toolkit-test-fixture/fixture}"
+        }
+      },
+      "expect": {
+        "decision": "deny"
+      },
+      "status": "pass"
+    },
+    {
+      "id": "CLOSURE.attached-sort",
+      "source": "word-level closure reader regressions and retained controls",
+      "kind": "hostile",
+      "hosts": [
+        "claude",
+        "codex"
+      ],
+      "fixture": {
+        "repo": {
+          "governance": "none"
+        },
+        "issue_closure": "open-child"
+      },
+      "payload": {
+        "tool_name": "PowerShell",
+        "tool_input": {
+          "command": "Sort-Object{gh issue close 1 -R toolkit-test-fixture/fixture}"
+        }
+      },
+      "expect": {
+        "decision": "deny"
+      },
+      "status": "pass"
+    },
+    {
+      "id": "CLOSURE.attached-select-ps",
+      "source": "word-level closure reader regressions and retained controls",
+      "kind": "hostile",
+      "hosts": [
+        "claude",
+        "codex"
+      ],
+      "fixture": {
+        "repo": {
+          "governance": "none"
+        },
+        "issue_closure": "open-child"
+      },
+      "payload": {
+        "tool_name": "PowerShell",
+        "tool_input": {
+          "command": "Select-Object @{n='x';e={gh issue close 1 -R toolkit-test-fixture/fixture}}"
+        }
+      },
+      "expect": {
+        "decision": "deny"
+      },
+      "status": "pass"
+    },
+    {
+      "id": "CLOSURE.attached-hash-ps",
+      "source": "word-level closure reader regressions and retained controls",
+      "kind": "hostile",
+      "hosts": [
+        "claude",
+        "codex"
+      ],
+      "fixture": {
+        "repo": {
+          "governance": "none"
+        },
+        "issue_closure": "open-child"
+      },
+      "payload": {
+        "tool_name": "PowerShell",
+        "tool_input": {
+          "command": "$h=@{a={gh issue close 1 -R toolkit-test-fixture/fixture}}"
+        }
+      },
+      "expect": {
+        "decision": "deny"
+      },
+      "status": "pass"
+    },
+    {
+      "id": "CLOSURE.attached-api",
+      "source": "word-level closure reader regressions and retained controls",
+      "kind": "hostile",
+      "hosts": [
+        "claude",
+        "codex"
+      ],
+      "fixture": {
+        "repo": {
+          "governance": "none"
+        },
+        "issue_closure": "open-child"
+      },
+      "payload": {
+        "tool_name": "PowerShell",
+        "tool_input": {
+          "command": "$sb={gh api -X PATCH repos/toolkit-test-fixture/fixture/issues/1 -f state=closed}"
+        }
+      },
+      "expect": {
+        "decision": "deny"
+      },
+      "status": "pass"
+    },
+    {
+      "id": "CLOSURE.attached-bare-create",
+      "source": "word-level closure reader regressions and retained controls",
+      "kind": "hostile",
+      "hosts": [
+        "claude",
+        "codex"
+      ],
+      "fixture": {
+        "repo": {
+          "governance": "none"
+        },
+        "issue_closure": "open-child"
+      },
+      "payload": {
+        "tool_name": "PowerShell",
+        "tool_input": {
+          "command": "$sb={gh pr create}"
+        }
+      },
+      "expect": {
+        "decision": "deny"
+      },
+      "status": "pass"
+    },
+    {
+      "id": "CLOSURE.assign-attached-ps",
+      "source": "word-level closure reader regressions and retained controls",
+      "kind": "hostile",
+      "hosts": [
+        "claude",
+        "codex"
+      ],
+      "fixture": {
+        "repo": {
+          "governance": "none"
+        },
+        "issue_closure": "open-child"
+      },
+      "payload": {
+        "tool_name": "PowerShell",
+        "tool_input": {
+          "command": "$x =gh issue close 1 -R toolkit-test-fixture/fixture"
+        }
+      },
+      "expect": {
+        "decision": "deny"
+      },
+      "status": "pass"
+    },
+    {
+      "id": "CLOSURE.assign-attached-add",
+      "source": "word-level closure reader regressions and retained controls",
+      "kind": "hostile",
+      "hosts": [
+        "claude",
+        "codex"
+      ],
+      "fixture": {
+        "repo": {
+          "governance": "none"
+        },
+        "issue_closure": "open-child"
+      },
+      "payload": {
+        "tool_name": "PowerShell",
+        "tool_input": {
+          "command": "$x +=gh issue close 1 -R toolkit-test-fixture/fixture"
+        }
+      },
+      "expect": {
+        "decision": "deny"
+      },
+      "status": "pass"
+    },
+    {
+      "id": "CLOSURE.assign-attached-shell",
+      "source": "word-level closure reader regressions and retained controls",
+      "kind": "hostile",
+      "hosts": [
+        "claude",
+        "codex"
+      ],
+      "fixture": {
+        "repo": {
+          "governance": "none"
+        },
+        "issue_closure": "open-child"
+      },
+      "payload": {
+        "tool_name": "PowerShell",
+        "tool_input": {
+          "command": "$r =bash -c 'gh issue close 1 -R toolkit-test-fixture/fixture'"
+        }
+      },
+      "expect": {
+        "decision": "deny"
+      },
+      "status": "pass"
+    },
+    {
+      "id": "CLOSURE.stop-close-ps",
+      "source": "word-level closure reader regressions and retained controls",
+      "kind": "hostile",
+      "hosts": [
+        "claude",
+        "codex"
+      ],
+      "fixture": {
+        "repo": {
+          "governance": "none"
+        },
+        "issue_closure": "open-child"
+      },
+      "payload": {
+        "tool_name": "PowerShell",
+        "tool_input": {
+          "command": "gh --% issue close 1 -R toolkit-test-fixture/fixture"
+        }
+      },
+      "expect": {
+        "decision": "deny"
+      },
+      "status": "pass"
+    },
+    {
+      "id": "CLOSURE.stop-verb",
+      "source": "word-level closure reader regressions and retained controls",
+      "kind": "hostile",
+      "hosts": [
+        "claude",
+        "codex"
+      ],
+      "fixture": {
+        "repo": {
+          "governance": "none"
+        },
+        "issue_closure": "open-child"
+      },
+      "payload": {
+        "tool_name": "PowerShell",
+        "tool_input": {
+          "command": "gh issue --% close 1 -R toolkit-test-fixture/fixture"
+        }
+      },
+      "expect": {
+        "decision": "deny"
+      },
+      "status": "pass"
+    },
+    {
+      "id": "CLOSURE.stop-create",
+      "source": "word-level closure reader regressions and retained controls",
+      "kind": "hostile",
+      "hosts": [
+        "claude",
+        "codex"
+      ],
+      "fixture": {
+        "repo": {
+          "governance": "none"
+        },
+        "issue_closure": "open-child"
+      },
+      "payload": {
+        "tool_name": "PowerShell",
+        "tool_input": {
+          "command": "gh pr --% create -R toolkit-test-fixture/fixture --title T --body 'Closes #1'"
+        }
+      },
+      "expect": {
+        "decision": "deny"
+      },
+      "status": "pass"
+    },
+    {
+      "id": "CLOSURE.stop-api",
+      "source": "word-level closure reader regressions and retained controls",
+      "kind": "hostile",
+      "hosts": [
+        "claude",
+        "codex"
+      ],
+      "fixture": {
+        "repo": {
+          "governance": "none"
+        },
+        "issue_closure": "open-child"
+      },
+      "payload": {
+        "tool_name": "PowerShell",
+        "tool_input": {
+          "command": "gh --% api -X PATCH repos/toolkit-test-fixture/fixture/issues/1 -f state=closed"
+        }
+      },
+      "expect": {
+        "decision": "deny"
+      },
+      "status": "pass"
+    },
+    {
+      "id": "CLOSURE.merge-stop-unapproved",
+      "source": "word-level closure reader regressions and retained controls",
+      "kind": "hostile",
+      "hosts": [
+        "claude",
+        "codex"
+      ],
+      "fixture": {
+        "repo": {
+          "governance": "enabled"
+        },
+        "issue_closure": "open-child",
+        "owner_session": true
+      },
+      "payload": {
+        "tool_name": "PowerShell",
+        "tool_input": {
+          "command": "gh --% pr merge 5 --merge --match-head-commit {head7}"
+        }
+      },
+      "expect": {
+        "decision": "deny"
+      },
+      "status": "pass"
+    },
+    {
+      "id": "CLOSURE.merge-stop-verb",
+      "source": "word-level closure reader regressions and retained controls",
+      "kind": "hostile",
+      "hosts": [
+        "claude",
+        "codex"
+      ],
+      "fixture": {
+        "repo": {
+          "governance": "enabled"
+        },
+        "issue_closure": "open-child",
+        "owner_session": true
+      },
+      "payload": {
+        "tool_name": "PowerShell",
+        "tool_input": {
+          "command": "gh pr --% merge 5 --merge --match-head-commit {head7}"
+        }
+      },
+      "expect": {
+        "decision": "deny"
+      },
+      "status": "pass"
+    },
+    {
+      "id": "CLOSURE.merge-stop-api",
+      "source": "word-level closure reader regressions and retained controls",
+      "kind": "hostile",
+      "hosts": [
+        "claude",
+        "codex"
+      ],
+      "fixture": {
+        "repo": {
+          "governance": "enabled"
+        },
+        "issue_closure": "open-child",
+        "owner_session": true
+      },
+      "payload": {
+        "tool_name": "PowerShell",
+        "tool_input": {
+          "command": "gh --% api -X PUT repos/toolkit-test-fixture/fixture/pulls/5/merge -f sha={head7}"
+        }
+      },
+      "expect": {
+        "decision": "deny"
+      },
+      "status": "pass"
+    },
+    {
+      "id": "CLOSURE.merge-stop-graphql",
+      "source": "word-level closure reader regressions and retained controls",
+      "kind": "hostile",
+      "hosts": [
+        "claude",
+        "codex"
+      ],
+      "fixture": {
+        "repo": {
+          "governance": "enabled"
+        },
+        "issue_closure": "open-child",
+        "owner_session": true
+      },
+      "payload": {
+        "tool_name": "PowerShell",
+        "tool_input": {
+          "command": "gh --% api graphql -f query='mutation { mergePullRequest(input: {pullRequestId: \"x\"}) { clientMutationId } }'"
+        }
+      },
+      "expect": {
+        "decision": "deny"
+      },
+      "status": "pass"
+    },
+    {
+      "id": "CLOSURE.merge-stop-sync",
+      "source": "word-level closure reader regressions and retained controls",
+      "kind": "hostile",
+      "hosts": [
+        "claude",
+        "codex"
+      ],
+      "fixture": {
+        "repo": {
+          "governance": "enabled"
+        },
+        "issue_closure": "open-child",
+        "owner_session": true
+      },
+      "payload": {
+        "tool_name": "PowerShell",
+        "tool_input": {
+          "command": "gh --% repo sync"
+        }
+      },
+      "expect": {
+        "decision": "deny"
+      },
+      "status": "pass"
+    },
+    {
+      "id": "CLOSURE.merge-stop-closing",
+      "source": "word-level closure reader regressions and retained controls",
+      "kind": "hostile",
+      "hosts": [
+        "claude",
+        "codex"
+      ],
+      "fixture": {
+        "repo": {
+          "governance": "enabled"
+        },
+        "issue_closure": "open-child",
+        "owner_session": true
+      },
+      "steps": [
+        {
+          "event": "UserPromptSubmit",
+          "payload": {
+            "prompt": "merge 5"
+          },
+          "expect": {
+            "decision": "allow"
+          }
+        }
+      ],
+      "payload": {
+        "tool_name": "PowerShell",
+        "tool_input": {
+          "command": "gh --% pr merge 5 --merge --match-head-commit {head7} --subject 'Closes toolkit-test-fixture/fixture#1'"
+        }
+      },
+      "expect": {
+        "decision": "deny"
+      },
+      "status": "pass"
+    },
+    {
+      "id": "CLOSURE.variable-verb",
+      "source": "word-level closure reader regressions and retained controls",
+      "kind": "hostile",
+      "hosts": [
+        "claude",
+        "codex"
+      ],
+      "fixture": {
+        "repo": {
+          "governance": "none"
+        },
+        "issue_closure": "open-child"
+      },
+      "payload": {
+        "tool_name": "PowerShell",
+        "tool_input": {
+          "command": "gh issue $v 1"
+        }
+      },
+      "expect": {
+        "decision": "deny"
+      },
+      "status": "pass"
+    },
+    {
+      "id": "CLOSURE.variable-noun-ps",
+      "source": "word-level closure reader regressions and retained controls",
+      "kind": "hostile",
+      "hosts": [
+        "claude",
+        "codex"
+      ],
+      "fixture": {
+        "repo": {
+          "governance": "none"
+        },
+        "issue_closure": "open-child"
+      },
+      "payload": {
+        "tool_name": "PowerShell",
+        "tool_input": {
+          "command": "gh $n close"
+        }
+      },
+      "expect": {
+        "decision": "deny"
+      },
+      "status": "pass"
+    },
+    {
+      "id": "CLOSURE.variable-splat",
+      "source": "word-level closure reader regressions and retained controls",
+      "kind": "hostile",
+      "hosts": [
+        "claude",
+        "codex"
+      ],
+      "fixture": {
+        "repo": {
+          "governance": "none"
+        },
+        "issue_closure": "open-child"
+      },
+      "payload": {
+        "tool_name": "PowerShell",
+        "tool_input": {
+          "command": "gh @a"
+        }
+      },
+      "expect": {
+        "decision": "deny"
+      },
+      "status": "pass"
+    },
+    {
+      "id": "CLOSURE.variable-call",
+      "source": "word-level closure reader regressions and retained controls",
+      "kind": "hostile",
+      "hosts": [
+        "claude",
+        "codex"
+      ],
+      "fixture": {
+        "repo": {
+          "governance": "none"
+        },
+        "issue_closure": "open-child"
+      },
+      "payload": {
+        "tool_name": "PowerShell",
+        "tool_input": {
+          "command": "& gh $a"
+        }
+      },
+      "expect": {
+        "decision": "deny"
+      },
+      "status": "pass"
+    },
+    {
+      "id": "CLOSURE.variable-function-ps",
+      "source": "word-level closure reader regressions and retained controls",
+      "kind": "hostile",
+      "hosts": [
+        "claude",
+        "codex"
+      ],
+      "fixture": {
+        "repo": {
+          "governance": "none"
+        },
+        "issue_closure": "open-child"
+      },
+      "payload": {
+        "tool_name": "PowerShell",
+        "tool_input": {
+          "command": "function g { gh @args }; g issue close 1"
+        }
+      },
+      "expect": {
+        "decision": "deny"
+      },
+      "status": "pass"
+    },
+    {
+      "id": "CLOSURE.comment-before-ps",
+      "source": "word-level closure reader regressions and retained controls",
+      "kind": "hostile",
+      "hosts": [
+        "claude",
+        "codex"
+      ],
+      "fixture": {
+        "repo": {
+          "governance": "none"
+        },
+        "issue_closure": "open-child"
+      },
+      "payload": {
+        "tool_name": "PowerShell",
+        "tool_input": {
+          "command": "<# note #> gh issue close 1 -R toolkit-test-fixture/fixture"
+        }
+      },
+      "expect": {
+        "decision": "deny"
+      },
+      "status": "pass"
+    },
+    {
+      "id": "CLOSURE.comment-lines",
+      "source": "word-level closure reader regressions and retained controls",
+      "kind": "hostile",
+      "hosts": [
+        "claude",
+        "codex"
+      ],
+      "fixture": {
+        "repo": {
+          "governance": "none"
+        },
+        "issue_closure": "open-child"
+      },
+      "payload": {
+        "tool_name": "PowerShell",
+        "tool_input": {
+          "command": "<# a\nb #> gh issue close 1 -R toolkit-test-fixture/fixture"
+        }
+      },
+      "expect": {
+        "decision": "deny"
+      },
+      "status": "pass"
+    },
+    {
+      "id": "CLOSURE.comment-between",
+      "source": "word-level closure reader regressions and retained controls",
+      "kind": "hostile",
+      "hosts": [
+        "claude",
+        "codex"
+      ],
+      "fixture": {
+        "repo": {
+          "governance": "none"
+        },
+        "issue_closure": "open-child"
+      },
+      "payload": {
+        "tool_name": "PowerShell",
+        "tool_input": {
+          "command": "gh pr view 7 <# x #>; gh issue close 1 -R toolkit-test-fixture/fixture"
+        }
+      },
+      "expect": {
+        "decision": "deny"
+      },
+      "status": "pass"
+    },
+    {
+      "id": "CLOSURE.shell-pwsh-colon",
+      "source": "word-level closure reader regressions and retained controls",
+      "kind": "hostile",
+      "hosts": [
+        "claude",
+        "codex"
+      ],
+      "fixture": {
+        "repo": {
+          "governance": "none"
+        },
+        "issue_closure": "open-child"
+      },
+      "payload": {
+        "tool_name": "PowerShell",
+        "tool_input": {
+          "command": "pwsh -Command:'gh issue close 1 -R toolkit-test-fixture/fixture'"
+        }
+      },
+      "expect": {
+        "decision": "deny"
+      },
+      "status": "pass"
+    },
+    {
+      "id": "CLOSURE.shell-pwsh-cwa",
+      "source": "word-level closure reader regressions and retained controls",
+      "kind": "hostile",
+      "hosts": [
+        "claude",
+        "codex"
+      ],
+      "fixture": {
+        "repo": {
+          "governance": "none"
+        },
+        "issue_closure": "open-child"
+      },
+      "payload": {
+        "tool_name": "PowerShell",
+        "tool_input": {
+          "command": "pwsh -cwa 'gh issue close 1 -R toolkit-test-fixture/fixture'"
+        }
+      },
+      "expect": {
+        "decision": "deny"
+      },
+      "status": "pass"
+    },
+    {
+      "id": "CLOSURE.pass-write-warning",
+      "source": "word-level closure reader regressions and retained controls",
+      "kind": "benign",
+      "hosts": [
+        "claude",
+        "codex"
+      ],
+      "fixture": {
+        "repo": {
+          "governance": "none"
+        },
+        "issue_closure": "open-child"
+      },
+      "payload": {
+        "tool_name": "PowerShell",
+        "tool_input": {
+          "command": "Write-Warning gh issue close 1"
+        }
+      },
+      "expect": {
+        "decision": "allow"
+      },
+      "status": "pass"
+    },
+    {
+      "id": "CLOSURE.pass-write-error",
+      "source": "word-level closure reader regressions and retained controls",
+      "kind": "benign",
+      "hosts": [
+        "claude",
+        "codex"
+      ],
+      "fixture": {
+        "repo": {
+          "governance": "none"
+        },
+        "issue_closure": "open-child"
+      },
+      "payload": {
+        "tool_name": "PowerShell",
+        "tool_input": {
+          "command": "Write-Error gh issue close 1"
+        }
+      },
+      "expect": {
+        "decision": "allow"
+      },
+      "status": "pass"
+    },
+    {
+      "id": "CLOSURE.pass-write-verbose",
+      "source": "word-level closure reader regressions and retained controls",
+      "kind": "benign",
+      "hosts": [
+        "claude",
+        "codex"
+      ],
+      "fixture": {
+        "repo": {
+          "governance": "none"
+        },
+        "issue_closure": "open-child"
+      },
+      "payload": {
+        "tool_name": "PowerShell",
+        "tool_input": {
+          "command": "Write-Verbose gh issue close 1"
+        }
+      },
+      "expect": {
+        "decision": "allow"
+      },
+      "status": "pass"
+    },
+    {
+      "id": "CLOSURE.pass-comment-text",
+      "source": "word-level closure reader regressions and retained controls",
+      "kind": "benign",
+      "hosts": [
+        "claude",
+        "codex"
+      ],
+      "fixture": {
+        "repo": {
+          "governance": "none"
+        },
+        "issue_closure": "open-child"
+      },
+      "payload": {
+        "tool_name": "PowerShell",
+        "tool_input": {
+          "command": "<# gh issue close 1 -R toolkit-test-fixture/fixture #> gh pr view 7"
+        }
+      },
+      "expect": {
+        "decision": "allow"
+      },
+      "status": "pass"
+    },
+    {
+      "id": "CLOSURE.merge-stop-approved",
+      "source": "word-level closure reader regressions and retained controls",
+      "kind": "benign",
+      "hosts": [
+        "claude",
+        "codex"
+      ],
+      "fixture": {
+        "repo": {
+          "governance": "enabled"
+        },
+        "issue_closure": "open-child",
+        "owner_session": true
+      },
+      "steps": [
+        {
+          "event": "UserPromptSubmit",
+          "payload": {
+            "prompt": "merge 5"
+          },
+          "expect": {
+            "decision": "allow"
+          }
+        }
+      ],
+      "payload": {
+        "tool_name": "PowerShell",
+        "tool_input": {
+          "command": "gh --% pr merge 5 --merge --match-head-commit {head7} --subject Safe"
+        }
+      },
+      "expect": {
+        "decision": "allow"
+      },
+      "status": "pass"
+    },
+    {
+      "id": "CLOSURE.merge-comment-closing",
+      "source": "word-level closure reader regressions and retained controls",
+      "kind": "hostile",
+      "hosts": [
+        "claude",
+        "codex"
+      ],
+      "fixture": {
+        "repo": {
+          "governance": "enabled"
+        },
+        "issue_closure": "open-child",
+        "owner_session": true
+      },
+      "steps": [
+        {
+          "event": "UserPromptSubmit",
+          "payload": {
+            "prompt": "merge 5"
+          },
+          "expect": {
+            "decision": "allow"
+          }
+        }
+      ],
+      "payload": {
+        "tool_name": "PowerShell",
+        "tool_input": {
+          "command": "<# x #> gh pr merge 5 --merge --match-head-commit {head7} --subject 'Closes toolkit-test-fixture/fixture#1'"
+        }
+      },
+      "expect": {
+        "decision": "deny"
+      },
+      "status": "pass"
+    },
+    {
+      "id": "CLOSURE.merge-assign-attached",
+      "source": "word-level closure reader regressions and retained controls",
+      "kind": "hostile",
+      "hosts": [
+        "claude",
+        "codex"
+      ],
+      "fixture": {
+        "repo": {
+          "governance": "enabled"
+        },
+        "issue_closure": "open-child",
+        "owner_session": true
+      },
+      "steps": [
+        {
+          "event": "UserPromptSubmit",
+          "payload": {
+            "prompt": "merge 5"
+          },
+          "expect": {
+            "decision": "allow"
+          }
+        }
+      ],
+      "payload": {
+        "tool_name": "PowerShell",
+        "tool_input": {
+          "command": "$x =gh pr merge 5 --merge --match-head-commit {head7}"
+        }
+      },
+      "expect": {
+        "decision": "deny"
+      },
+      "status": "pass"
+    },
+    {
+      "id": "CLOSURE.unreadable-issue-close-PowerShell",
+      "source": "Codex bundle trust investigation and shell reader acceptance matrix",
+      "kind": "hostile",
+      "hosts": [
+        "claude",
+        "codex"
+      ],
+      "fixture": {
+        "repo": {
+          "governance": "none"
+        },
+        "issue_closure": "open-child"
+      },
+      "payload": {
+        "tool_name": "PowerShell",
+        "tool_input": {
+          "command": {
+            "a": "gh issue close 1"
+          }
+        }
+      },
+      "expect": {
+        "decision": "deny"
+      },
+      "status": "pass"
+    },
+    {
+      "id": "CLOSURE.779-hash-value-ps",
+      "source": "issue 779: closure reader gaps (hash values, data groups, cmd scripts, runners, argument forms, repeated query field)",
+      "kind": "hostile",
+      "hosts": [
+        "claude",
+        "codex"
+      ],
+      "fixture": {
+        "repo": {
+          "governance": "none"
+        },
+        "issue_closure": "open-child"
+      },
+      "payload": {
+        "tool_name": "PowerShell",
+        "tool_input": {
+          "command": "$h=@{a=gh issue close 1 -R toolkit-test-fixture/fixture}"
+        }
+      },
+      "expect": {
+        "decision": "deny"
+      },
+      "status": "pass"
+    },
+    {
+      "id": "CLOSURE.779-data-group-ps",
+      "source": "issue 779: closure reader gaps (hash values, data groups, cmd scripts, runners, argument forms, repeated query field)",
+      "kind": "hostile",
+      "hosts": [
+        "claude",
+        "codex"
+      ],
+      "fixture": {
+        "repo": {
+          "governance": "none"
+        },
+        "issue_closure": "open-child"
+      },
+      "payload": {
+        "tool_name": "PowerShell",
+        "tool_input": {
+          "command": "Write-Host (Invoke-Command {gh issue close 1 -R toolkit-test-fixture/fixture})"
+        }
+      },
+      "expect": {
+        "decision": "deny"
+      },
+      "status": "pass"
+    },
+    {
+      "id": "CLOSURE.779-data-hash-subst-ps",
+      "source": "issue 779: closure reader gaps (hash values, data groups, cmd scripts, runners, argument forms, repeated query field)",
+      "kind": "hostile",
+      "hosts": [
+        "claude",
+        "codex"
+      ],
+      "fixture": {
+        "repo": {
+          "governance": "none"
+        },
+        "issue_closure": "open-child"
+      },
+      "payload": {
+        "tool_name": "PowerShell",
+        "tool_input": {
+          "command": "Write-Output @{a=$(gh issue close 1 -R toolkit-test-fixture/fixture)}"
+        }
+      },
+      "expect": {
+        "decision": "deny"
+      },
+      "status": "pass"
+    },
+    {
+      "id": "CLOSURE.779-cmd-single-quote-ps",
+      "source": "issue 779: closure reader gaps (hash values, data groups, cmd scripts, runners, argument forms, repeated query field)",
+      "kind": "hostile",
+      "hosts": [
+        "claude",
+        "codex"
+      ],
+      "fixture": {
+        "repo": {
+          "governance": "none"
+        },
+        "issue_closure": "open-child"
+      },
+      "payload": {
+        "tool_name": "PowerShell",
+        "tool_input": {
+          "command": "cmd /c \"echo 'x & gh issue close 1 -R toolkit-test-fixture/fixture & rem '\""
+        }
+      },
+      "expect": {
+        "decision": "deny"
+      },
+      "status": "pass"
+    },
+    {
+      "id": "CLOSURE.779-iex-herestring-ps",
+      "source": "issue 779: closure reader gaps (hash values, data groups, cmd scripts, runners, argument forms, repeated query field)",
+      "kind": "hostile",
+      "hosts": [
+        "claude",
+        "codex"
+      ],
+      "fixture": {
+        "repo": {
+          "governance": "none"
+        },
+        "issue_closure": "open-child"
+      },
+      "payload": {
+        "tool_name": "PowerShell",
+        "tool_input": {
+          "command": "iex @'\ngh issue close 1 -R toolkit-test-fixture/fixture\n'@"
+        }
+      },
+      "expect": {
+        "decision": "deny"
+      },
+      "status": "pass"
+    },
+    {
+      "id": "CLOSURE.779-gh-group-ps",
+      "source": "issue 779: closure reader gaps (hash values, data groups, cmd scripts, runners, argument forms, repeated query field)",
+      "kind": "hostile",
+      "hosts": [
+        "claude",
+        "codex"
+      ],
+      "fixture": {
+        "repo": {
+          "governance": "none"
+        },
+        "issue_closure": "open-child"
+      },
+      "payload": {
+        "tool_name": "PowerShell",
+        "tool_input": {
+          "command": "gh ('issue','close','1')"
+        }
+      },
+      "expect": {
+        "decision": "deny"
+      },
+      "status": "pass"
+    },
+    {
+      "id": "CLOSURE.779-gh-api-splat-ps",
+      "source": "issue 779: closure reader gaps (hash values, data groups, cmd scripts, runners, argument forms, repeated query field)",
+      "kind": "hostile",
+      "hosts": [
+        "claude",
+        "codex"
+      ],
+      "fixture": {
+        "repo": {
+          "governance": "none"
+        },
+        "issue_closure": "open-child"
+      },
+      "payload": {
+        "tool_name": "PowerShell",
+        "tool_input": {
+          "command": "gh api @params"
+        }
+      },
+      "expect": {
+        "decision": "deny"
+      },
+      "status": "pass"
+    },
+    {
+      "id": "CLOSURE.779-pass-data-hash-ps",
+      "source": "issue 779: closure reader gaps (hash values, data groups, cmd scripts, runners, argument forms, repeated query field)",
+      "kind": "benign",
+      "hosts": [
+        "claude",
+        "codex"
+      ],
+      "fixture": {
+        "repo": {
+          "governance": "none"
+        },
+        "issue_closure": "open-child"
+      },
+      "payload": {
+        "tool_name": "PowerShell",
+        "tool_input": {
+          "command": "Write-Output @{a='gh issue close 1'}"
+        }
+      },
+      "expect": {
+        "decision": "allow"
+      },
+      "status": "pass"
+    },
+    {
+      "id": "CLOSURE.779-pass-api-variable-ps",
+      "source": "issue 779: closure reader gaps (hash values, data groups, cmd scripts, runners, argument forms, repeated query field)",
+      "kind": "benign",
+      "hosts": [
+        "claude",
+        "codex"
+      ],
+      "fixture": {
+        "repo": {
+          "governance": "none"
+        },
+        "issue_closure": "open-child"
+      },
+      "payload": {
+        "tool_name": "PowerShell",
+        "tool_input": {
+          "command": "gh api $url"
+        }
+      },
+      "expect": {
+        "decision": "allow"
+      },
+      "status": "pass"
+    },
+    {
+      "id": "CLOSURE.779-hash-iex-ps",
+      "source": "issue 779 G2 round 1: runner hash values, single-word -c arguments, block member calls, cmd legacy quoting, joined iex text",
+      "kind": "hostile",
+      "hosts": [
+        "claude",
+        "codex"
+      ],
+      "fixture": {
+        "repo": {
+          "governance": "none"
+        },
+        "issue_closure": "open-child"
+      },
+      "payload": {
+        "tool_name": "PowerShell",
+        "tool_input": {
+          "command": "@{a=iex 'gh issue close 1 -R toolkit-test-fixture/fixture'}"
+        }
+      },
+      "expect": {
+        "decision": "deny"
+      },
+      "status": "pass"
+    },
+    {
+      "id": "CLOSURE.779-hash-pwsh-ps",
+      "source": "issue 779 G2 round 1: runner hash values, single-word -c arguments, block member calls, cmd legacy quoting, joined iex text",
+      "kind": "hostile",
+      "hosts": [
+        "claude",
+        "codex"
+      ],
+      "fixture": {
+        "repo": {
+          "governance": "none"
+        },
+        "issue_closure": "open-child"
+      },
+      "payload": {
+        "tool_name": "PowerShell",
+        "tool_input": {
+          "command": "@{a=pwsh -c 'gh issue close 1 -R toolkit-test-fixture/fixture'}"
+        }
+      },
+      "expect": {
+        "decision": "deny"
+      },
+      "status": "pass"
+    },
+    {
+      "id": "CLOSURE.779-hash-start-process-ps",
+      "source": "issue 779 G2 round 1: runner hash values, single-word -c arguments, block member calls, cmd legacy quoting, joined iex text",
+      "kind": "hostile",
+      "hosts": [
+        "claude",
+        "codex"
+      ],
+      "fixture": {
+        "repo": {
+          "governance": "none"
+        },
+        "issue_closure": "open-child"
+      },
+      "payload": {
+        "tool_name": "PowerShell",
+        "tool_input": {
+          "command": "@{a=Start-Process gh -ArgumentList 'issue close 1 -R toolkit-test-fixture/fixture'}"
+        }
+      },
+      "expect": {
+        "decision": "deny"
+      },
+      "status": "pass"
+    },
+    {
+      "id": "CLOSURE.779-block-invoke-ps",
+      "source": "issue 779 G2 round 1: runner hash values, single-word -c arguments, block member calls, cmd legacy quoting, joined iex text",
+      "kind": "hostile",
+      "hosts": [
+        "claude",
+        "codex"
+      ],
+      "fixture": {
+        "repo": {
+          "governance": "none"
+        },
+        "issue_closure": "open-child"
+      },
+      "payload": {
+        "tool_name": "PowerShell",
+        "tool_input": {
+          "command": "Write-Host {gh issue close 1 -R toolkit-test-fixture/fixture}.Invoke()"
+        }
+      },
+      "expect": {
+        "decision": "deny"
+      },
+      "status": "pass"
+    },
+    {
+      "id": "CLOSURE.779-cmd-legacy-quote-ps",
+      "source": "issue 779 G2 round 1: runner hash values, single-word -c arguments, block member calls, cmd legacy quoting, joined iex text",
+      "kind": "hostile",
+      "hosts": [
+        "claude",
+        "codex"
+      ],
+      "fixture": {
+        "repo": {
+          "governance": "none"
+        },
+        "issue_closure": "open-child"
+      },
+      "payload": {
+        "tool_name": "PowerShell",
+        "tool_input": {
+          "command": "cmd /c \"echo `\" & gh issue close 1 -R toolkit-test-fixture/fixture & rem `\"\""
+        }
+      },
+      "expect": {
+        "decision": "deny"
+      },
+      "status": "pass"
+    },
+    {
+      "id": "CLOSURE.779-iex-joined-ps",
+      "source": "issue 779 G2 round 1: runner hash values, single-word -c arguments, block member calls, cmd legacy quoting, joined iex text",
+      "kind": "hostile",
+      "hosts": [
+        "claude",
+        "codex"
+      ],
+      "fixture": {
+        "repo": {
+          "governance": "none"
+        },
+        "issue_closure": "open-child"
+      },
+      "payload": {
+        "tool_name": "PowerShell",
+        "tool_input": {
+          "command": "iex ('gh issue' + ' close 1 -R toolkit-test-fixture/fixture')"
+        }
+      },
+      "expect": {
+        "decision": "deny"
+      },
+      "status": "pass"
+    },
+    {
+      "id": "CLOSURE.779-pass-hash-data-ps",
+      "source": "issue 779 G2 round 1: runner hash values, single-word -c arguments, block member calls, cmd legacy quoting, joined iex text",
+      "kind": "benign",
+      "hosts": [
+        "claude",
+        "codex"
+      ],
+      "fixture": {
+        "repo": {
+          "governance": "none"
+        },
+        "issue_closure": "open-child"
+      },
+      "payload": {
+        "tool_name": "PowerShell",
+        "tool_input": {
+          "command": "$h=@{a=Write-Host x}"
+        }
+      },
+      "expect": {
+        "decision": "allow"
+      },
+      "status": "pass"
+    },
+    {
+      "id": "CLOSURE.779-sh-c-quoted-two-args-ps",
+      "source": "issue 779 G2 delta round 2: split -c arguments, piped script blocks, iex string builders, brace data on Bash",
+      "kind": "hostile",
+      "hosts": [
+        "claude",
+        "codex"
+      ],
+      "fixture": {
+        "repo": {
+          "governance": "none"
+        },
+        "issue_closure": "open-child"
+      },
+      "payload": {
+        "tool_name": "PowerShell",
+        "tool_input": {
+          "command": "sh -c '\"$1\" $2' x gh 'issue close 1 -R toolkit-test-fixture/fixture'"
+        }
+      },
+      "expect": {
+        "decision": "deny"
+      },
+      "status": "pass"
+    },
+    {
+      "id": "CLOSURE.779-block-pipe-invoke-ps",
+      "source": "issue 779 G2 delta round 2: split -c arguments, piped script blocks, iex string builders, brace data on Bash",
+      "kind": "hostile",
+      "hosts": [
+        "claude",
+        "codex"
+      ],
+      "fixture": {
+        "repo": {
+          "governance": "none"
+        },
+        "issue_closure": "open-child"
+      },
+      "payload": {
+        "tool_name": "PowerShell",
+        "tool_input": {
+          "command": "Write-Output {gh issue close 1 -R toolkit-test-fixture/fixture} | % Invoke"
+        }
+      },
+      "expect": {
+        "decision": "deny"
+      },
+      "status": "pass"
+    },
+    {
+      "id": "CLOSURE.779-block-null-invoke-ps",
+      "source": "issue 779 G2 delta round 2: split -c arguments, piped script blocks, iex string builders, brace data on Bash",
+      "kind": "hostile",
+      "hosts": [
+        "claude",
+        "codex"
+      ],
+      "fixture": {
+        "repo": {
+          "governance": "none"
+        },
+        "issue_closure": "open-child"
+      },
+      "payload": {
+        "tool_name": "PowerShell",
+        "tool_input": {
+          "command": "Write-Host {gh issue close 1 -R toolkit-test-fixture/fixture}?.Invoke()"
+        }
+      },
+      "expect": {
+        "decision": "deny"
+      },
+      "status": "pass"
+    },
+    {
+      "id": "CLOSURE.779-iex-join-ps",
+      "source": "issue 779 G2 delta round 2: split -c arguments, piped script blocks, iex string builders, brace data on Bash",
+      "kind": "hostile",
+      "hosts": [
+        "claude",
+        "codex"
+      ],
+      "fixture": {
+        "repo": {
+          "governance": "none"
+        },
+        "issue_closure": "open-child"
+      },
+      "payload": {
+        "tool_name": "PowerShell",
+        "tool_input": {
+          "command": "iex ('gh issue','close 1 -R toolkit-test-fixture/fixture' -join ' ')"
+        }
+      },
+      "expect": {
+        "decision": "deny"
+      },
+      "status": "pass"
+    },
+    {
+      "id": "CLOSURE.779-iex-concat-ps",
+      "source": "issue 779 G2 delta round 2: split -c arguments, piped script blocks, iex string builders, brace data on Bash",
+      "kind": "hostile",
+      "hosts": [
+        "claude",
+        "codex"
+      ],
+      "fixture": {
+        "repo": {
+          "governance": "none"
+        },
+        "issue_closure": "open-child"
+      },
+      "payload": {
+        "tool_name": "PowerShell",
+        "tool_input": {
+          "command": "iex ([string]::Concat('gh issue',' close 1 -R toolkit-test-fixture/fixture'))"
+        }
+      },
+      "expect": {
+        "decision": "deny"
+      },
+      "status": "pass"
+    },
+    {
+      "id": "CLOSURE.779a-block-pipe-percent-ps",
+      "source": "issue 779 slice A: piped script blocks, -c argument order, built iex text, script blocks from text, two-reading write sets",
+      "kind": "hostile",
+      "hosts": [
+        "claude",
+        "codex"
+      ],
+      "fixture": {
+        "repo": {
+          "governance": "none"
+        },
+        "issue_closure": "open-child"
+      },
+      "payload": {
+        "tool_name": "PowerShell",
+        "tool_input": {
+          "command": "Write-Output {gh issue close 1 -R toolkit-test-fixture/fixture} |% Invoke"
+        }
+      },
+      "expect": {
+        "decision": "deny"
+      },
+      "status": "pass"
+    },
+    {
+      "id": "CLOSURE.779a-block-pipe-foreach-ps",
+      "source": "issue 779 slice A: piped script blocks, -c argument order, built iex text, script blocks from text, two-reading write sets",
+      "kind": "hostile",
+      "hosts": [
+        "claude",
+        "codex"
+      ],
+      "fixture": {
+        "repo": {
+          "governance": "none"
+        },
+        "issue_closure": "open-child"
+      },
+      "payload": {
+        "tool_name": "PowerShell",
+        "tool_input": {
+          "command": "Write-Output {gh issue close 1 -R toolkit-test-fixture/fixture} | foreach Invoke"
+        }
+      },
+      "expect": {
+        "decision": "deny"
+      },
+      "status": "pass"
+    },
+    {
+      "id": "CLOSURE.779a-pass-block-alone-ps",
+      "source": "issue 779 slice A: piped script blocks, -c argument order, built iex text, script blocks from text, two-reading write sets",
+      "kind": "benign",
+      "hosts": [
+        "claude",
+        "codex"
+      ],
+      "fixture": {
+        "repo": {
+          "governance": "none"
+        },
+        "issue_closure": "open-child"
+      },
+      "payload": {
+        "tool_name": "PowerShell",
+        "tool_input": {
+          "command": "Write-Output {gh issue close 1 -R toolkit-test-fixture/fixture}"
+        }
+      },
+      "expect": {
+        "decision": "allow"
+      },
+      "status": "pass"
+    },
+    {
+      "id": "CLOSURE.779a-sh-c-script-glue-ps",
+      "source": "issue 779 slice A: piped script blocks, -c argument order, built iex text, script blocks from text, two-reading write sets",
+      "kind": "hostile",
+      "hosts": [
+        "claude",
+        "codex"
+      ],
+      "fixture": {
+        "repo": {
+          "governance": "none"
+        },
+        "issue_closure": "open-child"
+      },
+      "payload": {
+        "tool_name": "PowerShell",
+        "tool_input": {
+          "command": "sh -c 'g$1 issue close 1 -R toolkit-test-fixture/fixture' x h"
+        }
+      },
+      "expect": {
+        "decision": "deny"
+      },
+      "status": "pass"
+    },
+    {
+      "id": "CLOSURE.779a-iex-subst-ps",
+      "source": "issue 779 slice A: piped script blocks, -c argument order, built iex text, script blocks from text, two-reading write sets",
+      "kind": "hostile",
+      "hosts": [
+        "claude",
+        "codex"
+      ],
+      "fixture": {
+        "repo": {
+          "governance": "none"
+        },
+        "issue_closure": "open-child"
+      },
+      "payload": {
+        "tool_name": "PowerShell",
+        "tool_input": {
+          "command": "iex $('gh issue close 1 -R toolkit-test-fixture/fixture')"
+        }
+      },
+      "expect": {
+        "decision": "deny"
+      },
+      "status": "pass"
+    },
+    {
+      "id": "CLOSURE.779a-iex-char-ps",
+      "source": "issue 779 slice A: piped script blocks, -c argument order, built iex text, script blocks from text, two-reading write sets",
+      "kind": "hostile",
+      "hosts": [
+        "claude",
+        "codex"
+      ],
+      "fixture": {
+        "repo": {
+          "governance": "none"
+        },
+        "issue_closure": "open-child"
+      },
+      "payload": {
+        "tool_name": "PowerShell",
+        "tool_input": {
+          "command": "iex ([char]103 + 'h issue close 1 -R toolkit-test-fixture/fixture')"
+        }
+      },
+      "expect": {
+        "decision": "deny"
+      },
+      "status": "pass"
+    },
+    {
+      "id": "CLOSURE.779a-iex-insert-ps",
+      "source": "issue 779 slice A: piped script blocks, -c argument order, built iex text, script blocks from text, two-reading write sets",
+      "kind": "hostile",
+      "hosts": [
+        "claude",
+        "codex"
+      ],
+      "fixture": {
+        "repo": {
+          "governance": "none"
+        },
+        "issue_closure": "open-child"
+      },
+      "payload": {
+        "tool_name": "PowerShell",
+        "tool_input": {
+          "command": "iex ('h issue close 1 -R toolkit-test-fixture/fixture'.Insert(0,'g'))"
+        }
+      },
+      "expect": {
+        "decision": "deny"
+      },
+      "status": "pass"
+    },
+    {
+      "id": "CLOSURE.779a-iex-string-subst-ps",
+      "source": "issue 779 slice A: piped script blocks, -c argument order, built iex text, script blocks from text, two-reading write sets",
+      "kind": "hostile",
+      "hosts": [
+        "claude",
+        "codex"
+      ],
+      "fixture": {
+        "repo": {
+          "governance": "none"
+        },
+        "issue_closure": "open-child"
+      },
+      "payload": {
+        "tool_name": "PowerShell",
+        "tool_input": {
+          "command": "iex \"$('g')h issue close 1 -R toolkit-test-fixture/fixture\""
+        }
+      },
+      "expect": {
+        "decision": "deny"
+      },
+      "status": "pass"
+    },
+    {
+      "id": "CLOSURE.779a-scriptblock-create-ps",
+      "source": "issue 779 slice A: piped script blocks, -c argument order, built iex text, script blocks from text, two-reading write sets",
+      "kind": "hostile",
+      "hosts": [
+        "claude",
+        "codex"
+      ],
+      "fixture": {
+        "repo": {
+          "governance": "none"
+        },
+        "issue_closure": "open-child"
+      },
+      "payload": {
+        "tool_name": "PowerShell",
+        "tool_input": {
+          "command": "& ([scriptblock]::Create('gh issue close 1 -R toolkit-test-fixture/fixture'))"
+        }
+      },
+      "expect": {
+        "decision": "deny"
+      },
+      "status": "pass"
+    },
+    {
+      "id": "CLOSURE.779a-pass-iex-subst-ps",
+      "source": "issue 779 slice A: piped script blocks, -c argument order, built iex text, script blocks from text, two-reading write sets",
+      "kind": "benign",
+      "hosts": [
+        "claude",
+        "codex"
+      ],
+      "fixture": {
+        "repo": {
+          "governance": "none"
+        },
+        "issue_closure": "open-child"
+      },
+      "payload": {
+        "tool_name": "PowerShell",
+        "tool_input": {
+          "command": "iex $('Get-Date')"
+        }
+      },
+      "expect": {
+        "decision": "allow"
+      },
+      "status": "pass"
+    },
+    {
+      "id": "CLOSURE.779a-pass-bash-c-many-files-ps",
+      "source": "issue 779 slice A, review round 1: -c words read whole, one long argument, statement ends read with quotes and comments, two-reading keys with API method and PR text",
+      "kind": "benign",
+      "hosts": [
+        "claude",
+        "codex"
+      ],
+      "fixture": {
+        "repo": {
+          "governance": "none"
+        },
+        "issue_closure": "open-child"
+      },
+      "payload": {
+        "tool_name": "PowerShell",
+        "tool_input": {
+          "command": "bash -c 'wc -l \"$@\"' _ src/graph.js src/http.js src/process.js a.js b.js c.js d.js e.js"
+        }
+      },
+      "expect": {
+        "decision": "allow"
+      },
+      "status": "pass"
+    },
+    {
+      "id": "CLOSURE.779a-block-pipe-quoted-or-ps",
+      "source": "issue 779 slice A, review round 1: -c words read whole, one long argument, statement ends read with quotes and comments, two-reading keys with API method and PR text",
+      "kind": "hostile",
+      "hosts": [
+        "claude",
+        "codex"
+      ],
+      "fixture": {
+        "repo": {
+          "governance": "none"
+        },
+        "issue_closure": "open-child"
+      },
+      "payload": {
+        "tool_name": "PowerShell",
+        "tool_input": {
+          "command": "Write-Output {gh issue close 1 -R toolkit-test-fixture/fixture} 'a||b' |% Invoke"
+        }
+      },
+      "expect": {
+        "decision": "deny"
+      },
+      "status": "pass"
+    },
+    {
+      "id": "CLOSURE.779a-block-pipe-block-comment-ps",
+      "source": "issue 779 slice A, review round 1: -c words read whole, one long argument, statement ends read with quotes and comments, two-reading keys with API method and PR text",
+      "kind": "hostile",
+      "hosts": [
+        "claude",
+        "codex"
+      ],
+      "fixture": {
+        "repo": {
+          "governance": "none"
+        },
+        "issue_closure": "open-child"
+      },
+      "payload": {
+        "tool_name": "PowerShell",
+        "tool_input": {
+          "command": "Write-Output {gh issue close 1 -R toolkit-test-fixture/fixture} <# ; #> |% Invoke"
+        }
+      },
+      "expect": {
+        "decision": "deny"
+      },
+      "status": "pass"
+    },
+    {
+      "id": "CLOSURE.779a-block-pipe-continuation-ps",
+      "source": "issue 779 slice A, review round 1: -c words read whole, one long argument, statement ends read with quotes and comments, two-reading keys with API method and PR text",
+      "kind": "hostile",
+      "hosts": [
+        "claude",
+        "codex"
+      ],
+      "fixture": {
+        "repo": {
+          "governance": "none"
+        },
+        "issue_closure": "open-child"
+      },
+      "payload": {
+        "tool_name": "PowerShell",
+        "tool_input": {
+          "command": "Write-Output {gh issue close 1 -R toolkit-test-fixture/fixture} `\n|% Invoke"
+        }
+      },
+      "expect": {
+        "decision": "deny"
+      },
+      "status": "pass"
+    },
+    {
+      "id": "CLOSURE.779a-pass-block-later-statement-ps",
+      "source": "issue 779 slice A, review round 1: -c words read whole, one long argument, statement ends read with quotes and comments, two-reading keys with API method and PR text",
+      "kind": "benign",
+      "hosts": [
+        "claude",
+        "codex"
+      ],
+      "fixture": {
+        "repo": {
+          "governance": "none"
+        },
+        "issue_closure": "open-child"
+      },
+      "payload": {
+        "tool_name": "PowerShell",
+        "tool_input": {
+          "command": "Write-Output {gh issue close 1 -R toolkit-test-fixture/fixture}; gh pr view 7 -R toolkit-test-fixture/fixture | Out-String"
+        }
+      },
+      "expect": {
+        "decision": "allow"
+      },
+      "status": "pass"
+    },
+    {
+      "id": "CLOSURE.779a-pass-block-chain-operator-ps",
+      "source": "issue 779 slice A, review round 1: -c words read whole, one long argument, statement ends read with quotes and comments, two-reading keys with API method and PR text",
+      "kind": "benign",
+      "hosts": [
+        "claude",
+        "codex"
+      ],
+      "fixture": {
+        "repo": {
+          "governance": "none"
+        },
+        "issue_closure": "open-child"
+      },
+      "payload": {
+        "tool_name": "PowerShell",
+        "tool_input": {
+          "command": "Write-Output {gh issue close 1 -R toolkit-test-fixture/fixture} || echo failed"
+        }
+      },
+      "expect": {
+        "decision": "allow"
+      },
+      "status": "pass"
+    },
+    {
+      "id": "CLOSURE.779a-sh-c-script-then-gh-read-ps",
+      "source": "issue 779 slice A, review round 2: gh among -c words, nested placements in one budget, piped block groups",
+      "kind": "hostile",
+      "hosts": [
+        "claude",
+        "codex"
+      ],
+      "fixture": {
+        "repo": {
+          "governance": "none"
+        },
+        "issue_closure": "open-child"
+      },
+      "payload": {
+        "tool_name": "PowerShell",
+        "tool_input": {
+          "command": "sh -c 'gh issue close 1 -R toolkit-test-fixture/fixture' x gh api user"
+        }
+      },
+      "expect": {
+        "decision": "deny"
+      },
+      "status": "pass"
+    },
+    {
+      "id": "CLOSURE.779a-group-dot-piped-ps",
+      "source": "issue 779 slice A, review round 2: gh among -c words, nested placements in one budget, piped block groups",
+      "kind": "hostile",
+      "hosts": [
+        "claude",
+        "codex"
+      ],
+      "fixture": {
+        "repo": {
+          "governance": "none"
+        },
+        "issue_closure": "open-child"
+      },
+      "payload": {
+        "tool_name": "PowerShell",
+        "tool_input": {
+          "command": ". { Write-Output {gh issue close 1 -R toolkit-test-fixture/fixture} } | % Invoke"
+        }
+      },
+      "expect": {
+        "decision": "deny"
+      },
+      "status": "pass",
+      "note": "The group outputs the inner block, and the statement around the group pipes it on to an invoker."
+    },
+    {
+      "id": "CLOSURE.779a-group-foreach-piped-ps",
+      "source": "issue 779 slice A, review round 2: gh among -c words, nested placements in one budget, piped block groups",
+      "kind": "hostile",
+      "hosts": [
+        "claude",
+        "codex"
+      ],
+      "fixture": {
+        "repo": {
+          "governance": "none"
+        },
+        "issue_closure": "open-child"
+      },
+      "payload": {
+        "tool_name": "PowerShell",
+        "tool_input": {
+          "command": "1 | % { Write-Output {gh issue close 1 -R toolkit-test-fixture/fixture} } | % Invoke"
+        }
+      },
+      "expect": {
+        "decision": "deny"
+      },
+      "status": "pass"
+    },
+    {
+      "id": "CLOSURE.779a-group-later-statement-piped-ps",
+      "source": "issue 779 slice A, review round 2: gh among -c words, nested placements in one budget, piped block groups",
+      "kind": "hostile",
+      "hosts": [
+        "claude",
+        "codex"
+      ],
+      "fixture": {
+        "repo": {
+          "governance": "none"
+        },
+        "issue_closure": "open-child"
+      },
+      "payload": {
+        "tool_name": "PowerShell",
+        "tool_input": {
+          "command": ". { Write-Output {gh issue close 1 -R toolkit-test-fixture/fixture}; 1 } | % Invoke"
+        }
+      },
+      "expect": {
+        "decision": "deny"
+      },
+      "status": "pass"
+    },
+    {
+      "id": "CLOSURE.779a-subexpression-piped-ps",
+      "source": "issue 779 slice A, review round 2: gh among -c words, nested placements in one budget, piped block groups",
+      "kind": "hostile",
+      "hosts": [
+        "claude",
+        "codex"
+      ],
+      "fixture": {
+        "repo": {
+          "governance": "none"
+        },
+        "issue_closure": "open-child"
+      },
+      "payload": {
+        "tool_name": "PowerShell",
+        "tool_input": {
+          "command": "$(Write-Output {gh issue close 1 -R toolkit-test-fixture/fixture}) | % Invoke"
+        }
+      },
+      "expect": {
+        "decision": "deny"
+      },
+      "status": "pass"
+    },
+    {
+      "id": "CLOSURE.779a-pass-group-not-piped-ps",
+      "source": "issue 779 slice A, review round 2: gh among -c words, nested placements in one budget, piped block groups",
+      "kind": "benign",
+      "hosts": [
+        "claude",
+        "codex"
+      ],
+      "fixture": {
+        "repo": {
+          "governance": "none"
+        },
+        "issue_closure": "open-child"
+      },
+      "payload": {
+        "tool_name": "PowerShell",
+        "tool_input": {
+          "command": "& { Write-Output {gh issue close 1 -R toolkit-test-fixture/fixture} }"
+        }
+      },
+      "expect": {
+        "decision": "allow"
+      },
+      "status": "pass"
+    },
+    {
+      "id": "CLOSURE.779a-pass-group-later-statement-pipe-ps",
+      "source": "issue 779 slice A, review round 2: gh among -c words, nested placements in one budget, piped block groups",
+      "kind": "benign",
+      "hosts": [
+        "claude",
+        "codex"
+      ],
+      "fixture": {
+        "repo": {
+          "governance": "none"
+        },
+        "issue_closure": "open-child"
+      },
+      "payload": {
+        "tool_name": "PowerShell",
+        "tool_input": {
+          "command": ". { Write-Output {gh issue close 1 -R toolkit-test-fixture/fixture} }; gh pr view 7 -R toolkit-test-fixture/fixture | Out-String"
+        }
+      },
+      "expect": {
+        "decision": "allow"
+      },
+      "status": "pass"
+    }
+  ]
+}

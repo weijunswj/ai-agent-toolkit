@@ -653,3 +653,15 @@ test('check says when it could not run (exit 2), apart from something to settle 
   fs.writeFileSync(file, 'Keep it small.\n');
   assert.deepEqual([run('--settings', settings).code, run().out], [0, 'Not read (no fix offered; the owner\'s own words): line 1.\n']);
 });
+
+// Red before (PR 2156 G2 round 1, L4): the lint said "the controller settings say 1" for an old default
+// nobody chose, while every other reader counted Toolkit's default (9 lanes).
+test('a lane number in the settings file that the owner never said is read as Toolkit\'s default, as every reader counts it', t => {
+  const dir = scratch(t);
+  const settings = settingsIn(dir);
+  const value = JSON.parse(fs.readFileSync(settings, 'utf8'));
+  fs.writeFileSync(settings, `${JSON.stringify({ ...value, live_lanes: 1, said: {}, changes: [] }, null, 2)}\n`);
+  const { findings } = check(dir, '- Lanes: 1\n', ['--settings', settings]);
+  assert.deepEqual(findings.map(finding => finding.kind), ['conflicts-setting']);
+  assert.match(findings[0].message, /It says live lanes 1, but the controller settings say 9\./);
+});

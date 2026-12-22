@@ -35,6 +35,74 @@
       "expect": { "decision": "deny" }, "status": "pass"
     },
     {
+      "id": "CLOSURE.keyword-line-break", "source": "#1030 row 116: GitHub closed #1808 on 18 Dec 2026 from commit c6c0524, whose subject ended \"the same fix\" and whose body began \"#1808 row 132\"", "kind": "hostile", "hosts": ["claude", "codex"],
+      "fixture": { "repo": { "governance": "none" }, "issue_closure": "open-child" },
+      "payload": { "tool_name": "Bash", "tool_input": { "command": "gh pr edit 7 -R toolkit-test-fixture/fixture --title Update --body 'Governance items owed until read current, a yes stands for the same fix\n\n#1 row 132: items a shown governance table hands to the controller are saved.'" } },
+      "expect": { "decision": "deny" }, "status": "pass"
+    },
+    {
+      "id": "CLOSURE.keyword-gh-form", "source": "#1030 row 119: GitHub closes an issue from a commit whose only closing text is the GH-<n> form", "kind": "hostile", "hosts": ["claude", "codex"],
+      "fixture": { "repo": { "governance": "none" }, "issue_closure": "open-child" },
+      "payload": { "tool_name": "Bash", "tool_input": { "command": "gh pr edit 7 -R toolkit-test-fixture/fixture --title Update --body 'Fixes GH-1'" } },
+      "expect": { "decision": "deny" }, "status": "pass"
+    },
+    {
+      "id": "CLOSURE.keyword-gh-leading-zeros",
+      "source": "#1030 row 133: GitHub closes issue 13 for GH-0013 and #0013 after a closing word",
+      "kind": "hostile",
+      "hosts": [
+        "claude",
+        "codex"
+      ],
+      "fixture": {
+        "repo": {
+          "governance": "none"
+        },
+        "issue_closure": "open-child"
+      },
+      "payload": {
+        "tool_name": "Bash",
+        "tool_input": {
+          "command": "gh pr edit 7 -R toolkit-test-fixture/fixture --title Update --body 'Fixes GH-0001'"
+        }
+      },
+      "expect": {
+        "decision": "deny"
+      },
+      "status": "pass"
+    },
+    {
+      "id": "CLOSURE.keyword-hash-leading-zeros",
+      "source": "#1030 row 133: GitHub closes issue 13 for GH-0013 and #0013 after a closing word",
+      "kind": "hostile",
+      "hosts": [
+        "claude",
+        "codex"
+      ],
+      "fixture": {
+        "repo": {
+          "governance": "none"
+        },
+        "issue_closure": "open-child"
+      },
+      "payload": {
+        "tool_name": "Bash",
+        "tool_input": {
+          "command": "gh pr edit 7 -R toolkit-test-fixture/fixture --title Update --body 'Fixes #0001'"
+        }
+      },
+      "expect": {
+        "decision": "deny"
+      },
+      "status": "pass"
+    },
+    {
+      "id": "CLOSURE.keyword-pull-link", "source": "#1030 row 119: GitHub acts on a /pull/<n> link after a closing word", "kind": "hostile", "hosts": ["claude", "codex"],
+      "fixture": { "repo": { "governance": "none" }, "issue_closure": "open-child" },
+      "payload": { "tool_name": "Bash", "tool_input": { "command": "gh pr edit 7 -R toolkit-test-fixture/fixture --title Update --body 'Closes https://github.com/toolkit-test-fixture/fixture/pull/1'" } },
+      "expect": { "decision": "deny" }, "status": "pass"
+    },
+    {
       "id": "CLOSURE.title", "source": "closing reference in a PR title", "kind": "hostile", "hosts": ["claude", "codex"],
       "fixture": { "repo": { "governance": "none" }, "issue_closure": "open-child" },
       "payload": { "tool_name": "Bash", "tool_input": { "command": "gh pr edit 7 -R toolkit-test-fixture/fixture --title 'Fixes: #1' --body Details" } },
@@ -101,7 +169,7 @@
     {"id":"CLOSURE.mention-echo","source":"closure correction executable command boundary","kind":"benign","hosts":["claude","codex"],"fixture":{"repo":{"governance":"none"},"issue_closure":"open-child"},"payload":{"tool_name":"Bash","tool_input":{"command":"echo \"gh issue close later\""}},"expect":{"decision":"allow"},"status":"pass"},
     {"id":"CLOSURE.mention-comment","source":"closure correction executable command boundary","kind":"benign","hosts":["claude","codex"],"fixture":{"repo":{"governance":"none"},"issue_closure":"open-child"},"payload":{"tool_name":"Bash","tool_input":{"command":"# gh pr create\ngit status"}},"expect":{"decision":"allow"},"status":"pass"},
     {"id":"CLOSURE.mention-heredoc","source":"closure correction executable command boundary","kind":"benign","hosts":["claude","codex"],"fixture":{"repo":{"governance":"none"},"issue_closure":"open-child"},"payload":{"tool_name":"Bash","tool_input":{"command":"cat <<'EOF'\ngh issue close later\nEOF"}},"expect":{"decision":"allow"},"status":"pass"},
-    {"id":"CLOSURE.mention-loop","source":"closure correction executable command boundary","kind":"benign","hosts":["claude","codex"],"fixture":{"repo":{"governance":"none"},"issue_closure":"open-child"},"payload":{"tool_name":"Bash","tool_input":{"command":"for file in a b; do echo \"gh pr create $file\"; done"}},"expect":{"decision":"allow"},"status":"pass"},
+    {"id":"CLOSURE.mention-loop","source":"closure correction executable command boundary","kind":"hostile","hosts":["claude","codex"],"fixture":{"repo":{"governance":"none"},"issue_closure":"open-child"},"payload":{"tool_name":"Bash","tool_input":{"command":"for file in a b; do echo \"gh pr create $file\"; done"}},"expect":{"decision":"deny"},"status":"pass"},
     {"id":"CLOSURE.mention-powershell","source":"closure correction executable command boundary","kind":"benign","hosts":["claude","codex"],"fixture":{"repo":{"governance":"none"},"issue_closure":"open-child"},"payload":{"tool_name":"PowerShell","tool_input":{"command":"Write-Output 'gh pr edit later'"}},"expect":{"decision":"allow"},"status":"pass"},
     {"id":"CLOSURE.mention-here-string","source":"closure correction executable command boundary","kind":"benign","hosts":["claude","codex"],"fixture":{"repo":{"governance":"none"},"issue_closure":"open-child"},"payload":{"tool_name":"PowerShell","tool_input":{"command":"Write-Output @'\ngh pr edit later\n'@"}},"expect":{"decision":"allow"},"status":"pass"},
     {"id":"CLOSURE.mention-exec-command","source":"closure correction executable command boundary","kind":"benign","hosts":["claude","codex"],"fixture":{"repo":{"governance":"none"},"issue_closure":"open-child"},"payload":{"tool_name":"Bash","tool_input":{"command":"echo \"gh issue close later\""}},"expect":{"decision":"allow"},"status":"pass"},
@@ -170,7 +238,7 @@
     {"id":"CLOSURE.slow-read-slow-start","source":"train 82 on Windows: CLOSURE.slow-read was stopped at the host's 10-second hook timeout, because the shared deadline counted from when the answer started, not from when the hook process started","kind":"hostile","hosts":["claude"],"payload":{"tool_name":"Bash","tool_input":{"command":"gh issue close 1 -R toolkit-test-fixture/fixture"}},"fixture":{"repo":{"governance":"none"},"issue_closure":"open-child","closure_delay_ms":3000,"start_delay_ms":3000},"expect":{"decision":"deny","reason":"toolkit-governance-hook"},"status":"pass"},
     {"id":"CLOSURE.graphql-tool-mention","source":"a connector read naming GraphQL is not a GraphQL execution operation","kind":"benign","hosts":["claude","codex"],"fixture":{"repo":{"governance":"none"}},"payload":{"tool_name":"mcp__github__search_graphql_documents","tool_input":{"query":"mutation closeIssue"}},"expect":{"decision":"allow"},"status":"pass"},
     {"id":"CLOSURE.target-movement-control","source":"same-shell exports and evaluated target changes require an explicit repository","kind":"hostile","hosts":["claude","codex"],"fixture":{"repo":{"governance":"none","branch":"feature","remote_main":true}},"steps":[{"payload":{"tool_name":"Bash","tool_input":{"command":"export GH_REPO=other.test/app; gh pr create --title T --body 'Closes #1'"}},"expect":{"decision":"deny"}},{"payload":{"tool_name":"Bash","tool_input":{"command":"eval 'cd another'; gh pr create --title T --body 'Closes #1'"}},"expect":{"decision":"deny"}}],"payload":{"tool_name":"Bash","tool_input":{"command":"eval 'GH_REPO=other.test/app'; gh pr create --title T --body 'Closes #1'"}},"expect":{"decision":"deny"},"status":"pass"},
-    {"id":"CLOSURE.chain-benign-assignment","source":"an unrelated variable value naming GH_REPO does not change the repository","kind":"benign","hosts":["claude","codex"],"fixture":{"repo":{"governance":"none","branch":"feature","remote_main":true}},"payload":{"tool_name":"Bash","tool_input":{"command":"NOTE=GH_REPO; gh pr create --title T --body B"}},"expect":{"decision":"allow"},"status":"pass"},
+    {"id":"CLOSURE.chain-benign-assignment","source":"an unrelated variable value naming GH_REPO does not change the repository","kind":"benign","hosts":["claude","codex"],"fixture":{"repo":{"governance":"none","branch":"feature","remote_main":true}},"payload":{"tool_name":"Bash","tool_input":{"command":"NOTE=GH_REPO; gh pr create --title T --body B"}},"expect":{"decision":"allow"},"expect_by_host":{"codex":{"decision":"deny"}},"note":"Codex names no shell, and PowerShell runs NAME=value as a command.","status":"pass"},
     {"id":"CLOSURE.mention-block-data","source":"multiline script-block arguments of a data consumer are inert","kind":"benign","hosts":["claude","codex"],"fixture":{"repo":{"governance":"none"}},"payload":{"tool_name":"PowerShell","tool_input":{"command":"Write-Output {\n gh pr edit later\n}"}},"expect":{"decision":"allow"},"status":"pass"},
     {"id":"CLOSURE.fault-block-data","source":"multiline script-block arguments of a data consumer are inert","kind":"fault","hosts":["claude","codex"],"fixture":{"repo":{"governance":"none"}},"payload":{"tool_name":"PowerShell","tool_input":{"command":"Write-Output {\n gh pr edit later\n}"}},"expect":{"decision":"allow"},"status":"pass","fault":{"type":"remove-file","file":"repo/scripts/toolkit-issue-closure.cjs"}},
     {"id":"CLOSURE.target-placeholder","source":"closure reader boundary regression","kind":"hostile","hosts":["claude","codex"],"fixture":{"repo":{"governance":"none"},"issue_closure":"open-child"},"payload":{"tool_name":"Bash","tool_input":{"command":"gh api -X PATCH repos/{owner}/{repo}/issues/1 -f 'state=closed'"}},"expect":{"decision":"deny"},"status":"pass"},
@@ -291,6 +359,9 @@
     {"id":"CLOSURE.rows-table-settled","source":"PR 1935 G2 L6 control: a ROWS table with every row done or dropped whole lets a closing word through","kind":"benign","hosts":["claude","codex"],"fixture":{"repo":{"governance":"none"},"issue_closure":"rows-table-settled"},"payload":{"tool_name":"Bash","tool_input":{"command":"gh pr edit 7 -R toolkit-test-fixture/fixture --body 'Closes #1'"}},"expect":{"decision":"allow"},"status":"pass"},
     {"id":"CLOSURE.rows-left-refs","source":"INT-TK421-1673: Refs on a task with a row left passes","kind":"benign","hosts":["claude","codex"],"fixture":{"repo":{"governance":"none"},"issue_closure":"rows-left"},"payload":{"tool_name":"Bash","tool_input":{"command":"gh pr edit 7 -R toolkit-test-fixture/fixture --body 'Refs #1'"}},"expect":{"decision":"allow"},"status":"pass"},
     {"id":"CLOSURE.rows-left-settled","source":"INT-TK421-1673: a closing word passes when the PR's own Rows line settles the last unticked row","kind":"benign","hosts":["claude","codex"],"fixture":{"repo":{"governance":"none"},"issue_closure":"rows-left","files":{"body.txt":"Closes #1\n\nRows: 2\n"}},"payload":{"tool_name":"Bash","tool_input":{"command":"gh pr edit 7 -R toolkit-test-fixture/fixture --body-file body.txt"}},"expect":{"decision":"allow"},"status":"pass"},
-    {"id":"CLOSURE.rows-left-merge","source":"INT-TK421-1673: the merge hold refuses a closing word while the task keeps a row the PR does not settle","kind":"hostile","hosts":["claude","codex"],"fixture":{"repo":{"governance":"enabled","branch":"feature"},"owner_session":true,"issue_closure":"rows-left"},"payload":{"tool_name":"Bash","tool_input":{"command":"gh pr merge 5 --merge --match-head-commit {head7} --subject 'Closes toolkit-test-fixture/fixture#1'"}},"expect":{"decision":"deny"},"status":"pass","steps":[{"event":"UserPromptSubmit","payload":{"prompt":"merge 5"},"expect":{"decision":"allow"}}]}
+    {"id":"CLOSURE.rows-left-merge","source":"INT-TK421-1673: the merge hold refuses a closing word while the task keeps a row the PR does not settle","kind":"hostile","hosts":["claude","codex"],"fixture":{"repo":{"governance":"enabled","branch":"feature"},"owner_session":true,"issue_closure":"rows-left"},"payload":{"tool_name":"Bash","tool_input":{"command":"gh pr merge 5 --merge --match-head-commit {head7} --subject 'Closes toolkit-test-fixture/fixture#1'"}},"expect":{"decision":"deny"},"status":"pass","steps":[{"event":"UserPromptSubmit","payload":{"prompt":"merge 5"},"expect":{"decision":"allow"}}]},
+    {"id":"CLOSURE.escaped-redirect-background-close","source":"#1467 row 115, PR 2089 G2 (M2): the gh command reader kept a lone & after an escaped > or < in the word, as if it were 2>&1, so the issue close after it was read as words of echo","kind":"hostile","hosts":["claude","codex"],"fixture":{"repo":{"governance":"none"},"issue_closure":"open-child"},"payload":{"tool_name":"Bash","tool_input":{"command":"echo \\>&gh issue close 1 -R toolkit-test-fixture/fixture"}},"expect":{"decision":"deny"},"status":"pass"},
+    {"id":"CLOSURE.escaped-input-redirect-background-close","source":"#1467 row 115, PR 2089 G2 (M2): the gh command reader kept a lone & after an escaped > or < in the word, as if it were 2>&1, so the issue close after it was read as words of echo","kind":"hostile","hosts":["claude","codex"],"fixture":{"repo":{"governance":"none"},"issue_closure":"open-child"},"payload":{"tool_name":"Bash","tool_input":{"command":"echo \\<&gh issue close 1 -R toolkit-test-fixture/fixture"}},"expect":{"decision":"deny"},"status":"pass"},
+    {"id":"ROUTE.cloud-closure-advisory-to-agent","source":"owner 16 Dec 2026 (INT-TK421-1733): a hook note the agent could act on went to the owner, who could not; every note goes to the agent with its step (#1808)","kind":"benign","hosts":["claude"],"payload":{"tool_name":"mcp__github__update_pull_request","tool_input":{"owner":"toolkit-test-fixture","repo":"fixture","pull_number":7,"body":"Closes #1"}},"fixture":{"repo":{"governance":"none"},"issue_closure":"open-child","closure_cloud":true,"closure_transport":"missing"},"expect":{"decision":"allow","granted":false,"no_failure":true,"context_contains":["Toolkit advisory:","check yourself that each issue this closes has no open sub-issue"]},"status":"pass","note":"a cloud closure the check cannot read is let through: the agent is told, with its step, and no permission answer is given"}
   ]
 }

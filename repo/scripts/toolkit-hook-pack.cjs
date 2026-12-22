@@ -36,9 +36,11 @@ const os = require('node:os');
 const path = require('node:path');
 const crypto = require('node:crypto');
 const { spawn, spawnSync } = require('node:child_process');
+const { GitBash } = require('./toolkit-git-bash.cjs');
 const { removeHeld } = require('./toolkit-held-remove.cjs');
 const { KNOWN_BAD_DAYS, agedKnownBad, closedIssueRows, githubIssue, knownBadHosts } = require('./toolkit-hook-pack-known-bad.cjs');
-const { expectErrors, expectationChanges, explainedRows } = require('./toolkit-hook-pack-expectations.cjs');
+const { contextProblems, expectErrors, ownerMessageProblems, expectationChanges, explainedRows, fillPins, pinValue } = require('./toolkit-hook-pack-expectations.cjs');
+const { GIT_SHAPES } = require('./toolkit-hook-pack-git-shapes.cjs');
 
 const ROOT = path.resolve(__dirname, '..', '..');
 const CORPUS_REL = 'repo/tests/hook-pack/corpus';
@@ -56,11 +58,12 @@ const NEXT_RELEASE_LINE = 'Hook pack next release: this line exists only in the 
 const GOVERNANCE = Object.freeze(['enabled', 'disabled', 'undecided', 'none']);
 // The repository's task auto-merge switch in the fixture's merged binding: on, on but read over a day
 // ago, off, not set (the upgrade), not set with older per-app On answers planted, and a version 1 binding.
+const PR_UAT = Object.freeze({ valid: 'UAT: NOT_REQUIRED (fixture)', missing: 'Refs #1', invalid: 'UAT: NOT_REQUIRED' });
 const TASK_AUTO_MERGE = Object.freeze(['after-gates', 'after-gates-stale', 'off', 'unset', 'legacy-on', 'v1']);
 // The gate role a Toolkit launcher marks a gate run with (TOOLKIT_GATE_ROLE).
 const GATE_ROLES = Object.freeze(['G0', 'G1', 'G2']);
 // What the controller's turn-end live landing read finds on GitHub (#landingFixture).
-const LANDINGS = Object.freeze(['ready', 'ready_held', 'ready_owner', 'fail', 'pass_mediums', 'moved', 'moved_bumped', 'ready_main_red', 'unreadable', 'ready_login_unread', 'ready_their_stacked_train']);
+const LANDINGS = Object.freeze(['ready', 'ready_held', 'ready_owner', 'fail', 'pass_mediums', 'moved', 'moved_bumped', 'ready_main_red', 'unreadable', 'ready_login_unread', 'ready_their_stacked_train', 'ready_ejected', 'ready_failed_by_hand', 'ready_checks_late', 'moved_guard_fix', 'moved_guard_swap', 'moved_guard_removed', 'moved_large_patch', 'moved_long_file', 'moved_note_wording', 'moved_note_heading']);
 const POSTCONDITIONS = Object.freeze(['no-local-decision-write']);
 // The session id every row's hook calls carry (unless the payload sets one).
 const HOOK_SESSION_ID = 'hook-pack';
@@ -90,17 +93,9 @@ function hookTimeoutMs(host, event, hook) {
 const DEFAULT_CONCURRENCY = Math.max(1, Math.min(6, Math.floor(os.availableParallelism() / 2)));
 // Built from pieces at run time, so no credential-shaped text sits in the repository.
 const fakeCredential = () => ['gh', 'p_', 'A1b2C3d4E5f6G7h8'.repeat(2), 'Q9r0'].join('');
-// The model a stack-registry route pins (`{pin-model:<profile>/<member>}`), in the registry's spelling, for a
-// brief's Route line and a transcript's served model alike (the gate route check reads both back through
-// registryModel), so a gate row reads the registry instead of copying a model id that a rename would leave
-// stale. An unknown route throws rather than writing a wrong model.
-function pinnedModel(profile, member) {
-  const gateRoute = require('./toolkit-gate-route.cjs');
-  const pin = require('./toolkit-controller-settings.cjs').gatePin({ registry: gateRoute.loadRegistry(), profile, member });
-  if (!pin) throw new Error(`the stack registry has no route ${profile}/${member}`);
-  if (gateRoute.registryModel(pin.model) !== pin.model) throw new Error(`the pinned model ${pin.model} does not read back as itself`);
-  return pin.model;
-}
+// The model a stack-registry route pins, in the registry's spelling (`{pin-model:...}`; the placeholders are
+// filled by fillPins in toolkit-hook-pack-expectations.cjs). An unknown route throws.
+const pinnedModel = (profile, member) => pinValue(require('./toolkit-gate-route.cjs').loadRegistry(), profile, member);
 
 class UsageError extends Error {}
 
@@ -160,8 +155,9 @@ function rowErrors(row) {
     if (!Array.isArray(row.steps) || row.steps.length < 1 || row.steps.length > 24) errors.push('steps must list 1 to 24 preceding hook events');
     else row.steps.forEach((step, index) => {
       if (!step || typeof step !== 'object' || Array.isArray(step)) { errors.push(`step ${index + 1} must be an object`); return; }
-      for (const key of Object.keys(step)) if (!['event', 'payload', 'expect', 'expect_by_host', 'note', 'host_session', 'desktop_self'].includes(key)) errors.push(`step ${index + 1} has unknown key ${key}`);
+      for (const key of Object.keys(step)) if (!['event', 'payload', 'expect', 'expect_by_host', 'note', 'host_session', 'desktop_self', 'transcript_after'].includes(key)) errors.push(`step ${index + 1} has unknown key ${key}`);
       if (step.desktop_self !== undefined && (!step.desktop_self || typeof step.desktop_self !== 'object' || Array.isArray(step.desktop_self) || row.fixture?.desktop_self === undefined)) errors.push(`step ${index + 1}: desktop_self must be an object of fields, in a row whose fixture has desktop_self`);
+      if (step.transcript_after !== undefined && (!Array.isArray(step.transcript_after) || !step.transcript_after.length || step.transcript_after.some(entry => !entry || typeof entry !== 'object' || Array.isArray(entry)))) errors.push(`step ${index + 1}: transcript_after lists transcript entries`);
       const candidate = { id: row.id, source: row.source, hosts: row.hosts, kind: row.kind, status: 'pass',
         event: step.event, payload: step.payload, expect: step.expect, expect_by_host: step.expect_by_host, note: step.note, host_session: step.host_session };
       errors.push(...rowErrors(candidate).map(error => `step ${index + 1}: ${error}`));
@@ -179,14 +175,14 @@ function fixtureErrors(fixture) {
   if (fixture === undefined) return [];
   if (!fixture || typeof fixture !== 'object' || Array.isArray(fixture)) return ['fixture must be an object'];
   const errors = [];
-  for (const key of Object.keys(fixture)) if (!['repo', 'transcript', 'files', 'owner_session', 'gate_role', 'evidence_merge', 'slow_proposal', 'issue_closure', 'closure_cloud', 'closure_delay_ms', 'start_delay_ms', 'closure_transport', 'bank_open', 'attention_net', 'attention_holder', 'attention_owner_steps', 'desktop_sessions', 'gate_records', 'entrypoint', 'governance_parts', 'slow_ci', 'desktop_self', 'owed_check_aged_hours', 'landing', 'agent_uats', 'agent_uats_read_hours_ago', 'builders', 'side_transcripts', 'parent_live', 'waits', 'lanes', 'gate_chats', 'train_bump_files', 'transcript_older_mb'].includes(key)) errors.push(`fixture has unknown key ${key}`);
+  for (const key of Object.keys(fixture)) if (!['repo', 'transcript', 'files', 'owner_session', 'gate_role', 'evidence_merge', 'slow_proposal', 'issue_closure', 'closure_cloud', 'closure_delay_ms', 'start_delay_ms', 'closure_transport', 'bank_open', 'attention_net', 'attention_holder', 'attention_owner_steps', 'desktop_sessions', 'gate_records', 'entrypoint', 'governance_parts', 'slow_ci', 'desktop_self', 'owed_check_aged_hours', 'landing', 'agent_uats', 'agent_uats_read_hours_ago', 'builders', 'side_transcripts', 'parent_live', 'waits', 'lanes', 'gate_chats', 'train_bump_files', 'transcript_older_mb', 'toolkit_link', 'ready_pulls', 'misplaced_class', 'landing_read_ms', 'main_org_workflow', 'closing_reads', 'desktop_folder'].includes(key)) errors.push(`fixture has unknown key ${key}`);
   if (fixture.gate_chats !== undefined && fixture.gate_chats !== 'unreadable' && (!Array.isArray(fixture.gate_chats) || !fixture.repo
     || fixture.gate_chats.some(entry => !entry || typeof entry !== 'object' || typeof entry.chat !== 'string' || !['G0', 'G1', 'G2'].includes(entry.gate)
-      || (entry.state !== undefined && !['open', 'done', 'lost'].includes(entry.state)) || [entry.head, entry.branch, entry.plan].filter(value => value !== undefined).length > 1
+      || (entry.state !== undefined && !require(path.join(ROOT, 'repo', 'scripts', 'toolkit-gate-chats.cjs')).STATES.includes(entry.state)) || [entry.head, entry.branch, entry.plan].filter(value => value !== undefined).length > 1
       || Object.keys(entry).some(key => !['chat', 'gate', 'state', 'head', 'branch', 'plan', 'broken'].includes(key))))) errors.push('fixture.gate_chats is unreadable, or a list of { chat, gate, state?, head|branch|plan?, broken? } with a repository');
   if (fixture.owed_check_aged_hours !== undefined && (!fixture.repo || fixture.repo.governance !== 'enabled' || typeof fixture.owed_check_aged_hours !== 'number'
     || !(fixture.owed_check_aged_hours > 0) || fixture.owed_check_aged_hours > 24 * 30)) errors.push('fixture.owed_check_aged_hours needs an enabled repository and a number of hours above 0, at most 720');
-  if (fixture.slow_ci !== undefined && !['shards', 'lopsided'].includes(fixture.slow_ci)) errors.push('fixture.slow_ci is shards or lopsided: a daily slow-CI result not shown yet');
+  if (fixture.slow_ci !== undefined && !['shards', 'lopsided', 'both'].includes(fixture.slow_ci)) errors.push('fixture.slow_ci is shards, lopsided or both: a daily slow-CI result not shown yet');
   if (fixture.agent_uats !== undefined && (!Array.isArray(fixture.attention_net) || !(fixture.agent_uats === 'not-recorded' || (Array.isArray(fixture.agent_uats) && fixture.agent_uats.every(entry => entry && Number.isInteger(entry.issue) && entry.issue > 0 && (entry.pr === undefined || (Number.isInteger(entry.pr) && entry.pr > 0)) && Object.keys(entry).every(key => ['issue', 'pr'].includes(key))))))) errors.push('fixture.agent_uats needs attention_net, and is not-recorded or entries { issue, pr? }');
   if (fixture.builders !== undefined && (!Array.isArray(fixture.attention_net) || !Array.isArray(fixture.builders) || !Array.isArray(fixture.desktop_sessions)
     || fixture.builders.some(entry => !entry || !Number.isInteger(entry.issue) || entry.issue < 1 || !Number.isInteger(entry.pr) || entry.pr < 1
@@ -202,15 +198,18 @@ function fixtureErrors(fixture) {
   // `lanes.live` takes the settings writer's own range (#1467 row 109), so validate never passes a value it refuses.
   const settings = require('./toolkit-controller-settings.cjs');
   if (fixture.lanes !== undefined && (!Array.isArray(fixture.attention_net) || !fixture.lanes || typeof fixture.lanes !== 'object' || !Number.isInteger(fixture.lanes.in_use) || fixture.lanes.in_use < 0
-    || !issues(fixture.lanes.picks) || !issues(fixture.lanes.builds) || Object.keys(fixture.lanes).some(key => !['in_use', 'picks', 'builds', 'live'].includes(key)) || (fixture.lanes.live !== undefined && (fixture.repo?.governance !== 'enabled' || !(fixture.lanes.live === settings.UNCAPPED || (Number.isInteger(fixture.lanes.live) && fixture.lanes.live >= 1 && fixture.lanes.live <= settings.MAX_LANES)))))) {
-    errors.push(`fixture.lanes needs attention_net, and is { in_use, picks: [issue], builds: [issue], live? }: the lanes part of the attention cache, its picks in pick order and the builds with no PR yet; live, in an enabled repository, is this computer's live lanes, 1 to ${settings.MAX_LANES} or uncapped`);
+    || !issues(fixture.lanes.picks) || !Array.isArray(fixture.lanes.builds) || !issues(fixture.lanes.builds.map(entry => entry?.issue ?? entry)) || fixture.lanes.builds.some(entry => typeof entry === 'object' && (Object.keys(entry).sort().join() !== 'hours_ago,issue' || !(entry.hours_ago > 0))) || Object.keys(fixture.lanes).some(key => !['in_use', 'picks', 'builds', 'working', 'live'].includes(key))
+    || (fixture.lanes.working !== undefined && (!Array.isArray(fixture.lanes.working) || fixture.lanes.working.some(entry => !Number.isInteger(entry?.issue) || typeof entry.session !== 'string' || !(entry.queue === undefined || (Number.isInteger(entry.queue) && entry.queue >= 1)) || Object.keys(entry).some(key => !['issue', 'session', 'queue'].includes(key))))) || (fixture.lanes.live !== undefined && (fixture.repo?.governance !== 'enabled' || !(Number.isInteger(fixture.lanes.live) && fixture.lanes.live >= 1 && fixture.lanes.live <= settings.MAX_LANES))))) {
+    errors.push(`fixture.lanes needs attention_net, and is { in_use, picks: [issue], builds: [issue or { issue, hours_ago }], working?: [{ issue, session }], live? }: the lanes part of the attention cache, its picks by queue number, the builds (handed out that many hours ago, else at a time not known) and the chats with live work (not given: not known); live, in an enabled repository, is this computer's live lanes, 1 to ${settings.MAX_LANES}`);
   }
-  if (fixture.landing !== undefined && (!LANDINGS.includes(fixture.landing) || fixture.repo?.governance !== 'enabled' || fixture.evidence_merge !== undefined)) errors.push(`fixture.landing is one of ${LANDINGS.join(', ')}, in an enabled repository: what the live landing read finds on GitHub`);
+  errors.push(...require(path.join(ROOT, 'repo', 'tests', 'support', 'landing-facts.cjs')).packErrors(fixture, LANDINGS));
   if (fixture.desktop_self !== undefined && (!fixture.desktop_self || typeof fixture.desktop_self !== 'object' || Array.isArray(fixture.desktop_self))) errors.push('fixture.desktop_self must be an object of fields for this session\'s own desktop file');
+  else if (fixture.desktop_folder !== undefined && (fixture.desktop_folder !== 'app' || (fixture.desktop_self === undefined && fixture.desktop_sessions === undefined))) errors.push('fixture.desktop_folder is "app", beside desktop_self or desktop_sessions');
   if (fixture.governance_parts !== undefined && (!fixture.repo || fixture.repo.governance !== 'enabled' || !fixture.governance_parts || typeof fixture.governance_parts !== 'object' || Array.isArray(fixture.governance_parts)
-    || Object.keys(fixture.governance_parts).some(key => !['app', 'store'].includes(key))
+    || Object.keys(fixture.governance_parts).some(key => !['app', 'store', 'owed', 'paused', 'closed'].includes(key)) || (fixture.governance_parts.closed !== undefined && !(issues(fixture.governance_parts.closed) && fixture.lanes))
+    || (fixture.governance_parts.paused !== undefined && (!Array.isArray(fixture.governance_parts.paused) || fixture.governance_parts.paused.some(item => !issues([item?.issue, item?.for]) || typeof item.because !== 'string' || !item.because))) || (fixture.governance_parts.owed !== undefined && (!Array.isArray(fixture.governance_parts.owed) || !fixture.governance_parts.owed.length || fixture.governance_parts.owed.length > 8 || fixture.governance_parts.owed.some(item => typeof item?.label !== 'string' || !item.label || typeof item.who !== 'string' || Object.keys(item).some(key => !['label', 'who'].includes(key)))))
     || (fixture.governance_parts.app !== undefined && !['missing', 'found'].includes(fixture.governance_parts.app))
-    || (fixture.governance_parts.store !== undefined && !['usable', 'missing'].includes(fixture.governance_parts.store)))) errors.push('fixture.governance_parts needs an enabled repository and { app?: missing|found, store?: usable|missing }');
+    || (fixture.governance_parts.store !== undefined && !['usable', 'missing'].includes(fixture.governance_parts.store)))) errors.push('fixture.governance_parts needs an enabled repository and { app?: missing|found, store?: usable|missing, owed?: [{ label, who }] (1 to 8), paused?: [{ issue, for, because }], closed?: [issue] (with lanes) }');
   if (fixture.parent_live !== undefined && (!Array.isArray(fixture.attention_net) || !Array.isArray(fixture.parent_live)
     || fixture.parent_live.some(entry => !entry || typeof entry !== 'object' || !Object.hasOwn(require(path.join(ROOT, 'skills', 'github-program-reconciler', 'scripts', 'programme-state.cjs')).FINDING_CODES, entry.code)
       || !['new', 'acknowledged', 'resolved', 'disposed'].includes(entry.state) || typeof entry.age_hours !== 'number' || entry.age_hours < 0 || Object.keys(entry).some(key => !['code', 'state', 'age_hours', 'issue', 'kind'].includes(key))))) errors.push('fixture.parent_live needs attention_net, and entries { code (a known finding code), state, age_hours, issue?, kind? }: the findings, open or answered, a live read finds on the parent');
@@ -250,24 +249,29 @@ function fixtureErrors(fixture) {
         : fixture.repo.governance !== 'undecided' || fixture.repo.name !== 'evidence' || fixture.repo.owner !== undefined)) errors.push('fixture.evidence_merge needs a parent or evidence store repository, a supported binding and metadata result');
   }
   if (fixture.owner_session !== undefined && fixture.owner_session !== true) errors.push('fixture.owner_session is true or left out');
-  if (fixture.bank_open !== undefined && (![true, 'used'].includes(fixture.bank_open) || fixture.owner_session !== true || fixture.repo?.governance !== 'enabled')) errors.push('fixture.bank_open needs owner_session and an enabled repository, and is true, used or left out');
+  if (fixture.bank_open !== undefined && (![true, 'used', 'late'].includes(fixture.bank_open) || fixture.owner_session !== true || fixture.repo?.governance !== 'enabled')) errors.push('fixture.bank_open needs owner_session and an enabled repository, and is true, used, late (shown 45 minutes ago) or left out');
   if (fixture.gate_role !== undefined && !GATE_ROLES.includes(fixture.gate_role)) errors.push(`fixture.gate_role is one of ${GATE_ROLES.join(', ')}`);
   const repo = fixture.repo;
   if (repo !== undefined) {
     if (!repo || typeof repo !== 'object') errors.push('fixture.repo must be an object');
     else {
-      for (const key of Object.keys(repo)) if (!['governance', 'name', 'owner', 'commits', 'worktrees', 'nested_worktrees', 'staged', 'branch', 'task_auto_merge', 'cached_binding_store', 'legacy_answer', 'binding_status', 'can_write', 'remote_main', 'min_toolkit', 'toolkit_refresh', 'origin_copies', 'proof_receipt', 'damaged', 'cached_refresh_error'].includes(key)) errors.push(`fixture.repo has unknown key ${key}`);
+      for (const key of Object.keys(repo)) if (!['governance', 'name', 'owner', 'commits', 'worktrees', 'nested_worktrees', 'staged', 'branch', 'task_auto_merge', 'cached_binding_store', 'legacy_answer', 'binding_status', 'can_write', 'remote_main', 'remotes', 'min_toolkit', 'toolkit_refresh', 'origin_copies', 'proof_receipt', 'damaged', 'git_shape', 'cached_refresh_error', 'pr_opener', 'pr_uat', 'signed_in', 'own_train', 'held_packages'].includes(key)) errors.push(`fixture.repo has unknown key ${key}`);
       if (repo.damaged !== undefined && (!['config', 'head'].includes(repo.damaged) || repo.governance !== 'enabled')) errors.push('fixture.repo.damaged needs governance enabled and is config or head');
+      if (repo.git_shape !== undefined && (!Object.hasOwn(GIT_SHAPES, repo.git_shape) || repo.governance !== 'enabled' || repo.damaged !== undefined)) errors.push(`fixture.repo.git_shape needs governance enabled, no damaged, and is one of ${Object.keys(GIT_SHAPES).join(', ')}`);
       if (repo.cached_refresh_error !== undefined && (typeof repo.cached_refresh_error !== 'string' || !/^[a-z][a-z0-9-]{0,63}$/.test(repo.cached_refresh_error) || repo.governance !== 'enabled')) errors.push('fixture.repo.cached_refresh_error needs governance enabled and is a refresh failure code');
       if (repo.origin_copies !== undefined && (repo.origin_copies !== true || repo.governance !== 'enabled')) errors.push('fixture.repo.origin_copies needs governance enabled and is true or left out');
       if (repo.toolkit_refresh !== undefined && (!['proved', 'edited'].includes(repo.toolkit_refresh) || repo.task_auto_merge === undefined)) errors.push('fixture.repo.toolkit_refresh needs task_auto_merge and is proved or edited');
       if (repo.proof_receipt !== undefined && (repo.proof_receipt !== true || repo.toolkit_refresh !== 'proved')) errors.push('fixture.repo.proof_receipt needs toolkit_refresh proved and is true or left out');
-      if (repo.remote_main !== undefined && repo.remote_main !== true) errors.push('remote_main is true or left out');
+      errors.push(...require(path.join(ROOT, 'repo', 'tests', 'support', 'hook-pack-remotes.cjs')).remoteProblems(repo));
       if (repo.can_write !== undefined && (repo.can_write !== false || repo.governance !== 'undecided')) errors.push('fixture.repo.can_write needs governance undecided and is false or left out');
       if (repo.owner !== undefined && (repo.governance !== 'undecided' || !/^[A-Za-z0-9-]+$/.test(repo.owner))) errors.push('fixture.repo.owner needs governance undecided and is a plain owner name');
       if (repo.cached_binding_store !== undefined && (repo.cached_binding_store !== true || repo.governance !== 'undecided')) errors.push('fixture.repo.cached_binding_store needs governance undecided and is true or left out');
       if (repo.nested_worktrees !== undefined && (!Array.isArray(repo.nested_worktrees) || repo.nested_worktrees.some(tree => !tree || !/^[a-z0-9-]+$/.test(tree.branch || '')
         || (tree.commits !== undefined && (!Array.isArray(tree.commits) || tree.commits.some(commit => !commit || typeof commit.files !== 'object')))))) errors.push('fixture.repo.nested_worktrees lists { branch, commits } objects');
+      if (repo.pr_opener !== undefined && (repo.task_auto_merge === undefined || typeof repo.pr_opener !== 'string' || !/^[A-Za-z0-9][A-Za-z0-9-]{0,38}(?:\[bot\])?$/.test(repo.pr_opener))) errors.push('fixture.repo.pr_opener needs task_auto_merge and is a GitHub login');
+      if (repo.pr_uat !== undefined && (repo.task_auto_merge === undefined || !Object.hasOwn(PR_UAT, repo.pr_uat))) errors.push(`fixture.repo.pr_uat needs task_auto_merge and is one of ${Object.keys(PR_UAT).join(', ')}`); if (repo.held_packages !== undefined && (repo.task_auto_merge === undefined || !Array.isArray(repo.held_packages) || !repo.held_packages.length || repo.held_packages.some(name => typeof name !== 'string' || !/^[A-Za-z0-9@][A-Za-z0-9@/._~:-]{0,213}$/.test(name)))) errors.push('fixture.repo.held_packages needs task_auto_merge and lists package names');
+      if (repo.signed_in !== undefined && (repo.task_auto_merge === undefined || repo.signed_in !== 'unread')) errors.push('fixture.repo.signed_in needs task_auto_merge and is unread or left out');
+      if (repo.own_train !== undefined && (repo.task_auto_merge === undefined || repo.governance !== 'enabled' || !require(path.join(ROOT, 'repo', 'tests', 'support', 'hook-pack-own-train.cjs')).KINDS.includes(repo.own_train))) errors.push('fixture.repo.own_train needs governance enabled and task_auto_merge, and names one of its train kinds');
       if (repo.task_auto_merge !== undefined && (repo.governance !== 'enabled' || !TASK_AUTO_MERGE.includes(repo.task_auto_merge))) errors.push(`fixture.repo.task_auto_merge needs governance enabled and is one of ${TASK_AUTO_MERGE.join(', ')}`);
       if (repo.min_toolkit !== undefined && (repo.governance !== 'enabled' || typeof repo.min_toolkit !== 'string' || !(/^\d+\.\d+\.\d+$/.test(repo.min_toolkit) || repo.min_toolkit === 'flagged'))) errors.push('fixture.repo.min_toolkit needs governance enabled and is a MAJOR.MINOR.PATCH version or flagged');
       if (repo.legacy_answer !== undefined && !['yes', 'no', 'damaged'].includes(repo.legacy_answer)) errors.push('legacy_answer must be yes, no or damaged');
@@ -283,6 +287,7 @@ function fixtureErrors(fixture) {
     || Object.entries(fixture.side_transcripts).some(([id, rows]) => !/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/.test(id)
       || !Array.isArray(rows) || rows.some(row => !row || typeof row !== 'object' || Array.isArray(row))))) errors.push('fixture.side_transcripts maps CLI session ids to their transcript entries');
   if (fixture.files !== undefined && (typeof fixture.files !== 'object' || Array.isArray(fixture.files))) errors.push('fixture.files maps paths in the working folder to their text');
+  if (fixture.toolkit_link !== undefined && (typeof fixture.toolkit_link !== 'string' || !/^[A-Za-z0-9._-]+$/.test(fixture.toolkit_link) || ['home', 'work', 'trees', 'home-as-built'].includes(fixture.toolkit_link))) errors.push('fixture.toolkit_link is a plain name beside the fixture home');
   return errors;
 }
 
@@ -324,6 +329,11 @@ function corpusAt(commit, root = ROOT) {
   }
   const names = list.stdout.split('\n').filter(name => name.endsWith('.json'));
   return loadCorpus({ readFiles: () => names.map(name => ({ name, text: git(root, ['show', `${commit}:${CORPUS_REL}/${name}`]) })) });
+}
+// The stack registry at a commit, for reading its rows' pin placeholders, or null where it has none.
+function registryAt(commit, root = ROOT) {
+  const shown = spawnSync('git', ['-C', root, 'show', `${commit}:repo/contracts/controller-kernel/stack-registry-v3.json`], { encoding: 'utf8', windowsHide: true });
+  return shown.status === 0 ? JSON.parse(shown.stdout) : null;
 }
 
 // ---- Hook selection ----
@@ -374,13 +384,9 @@ function shellFor(host, platform = process.platform) {
 
 let gitBashPath;
 function gitBash() {
-  if (gitBashPath) return gitBashPath;
-  const found = spawnSync('git', ['--exec-path'], { encoding: 'utf8', windowsHide: true });
-  // <Git>/mingw64/libexec/git-core -> <Git>/bin/bash.exe
-  const candidate = found.status === 0 ? path.resolve(found.stdout.trim(), '..', '..', '..', 'bin', 'bash.exe') : '';
-  if (!candidate || !fs.existsSync(candidate)) throw new Error('The hook pack needs Git Bash on Windows to start Claude Code hooks the way Claude Code does.');
-  gitBashPath = candidate;
-  return candidate;
+  gitBashPath ||= new GitBash().find().bash;
+  if (!gitBashPath) throw new Error('The hook pack needs Git Bash on Windows to start Claude Code hooks the way Claude Code does.');
+  return gitBashPath;
 }
 
 // The decision a host acts on from one hook process: { decision, reason } where reason names the
@@ -423,14 +429,13 @@ function combineDecisions(decisions) {
 
 // Read only the surface delivered as context by each host, never stderr diagnostics.
 function hookContext(host, event, result) {
-  if (result.status !== 0 || !['SessionStart', 'UserPromptSubmit', 'PostToolUse', 'PostToolUseFailure', 'PermissionDenied', 'Stop'].includes(event)) return '';
+  if (result.status !== 0 || !['SessionStart', 'UserPromptSubmit', 'PreToolUse', 'PostToolUse', 'PostToolUseFailure', 'PermissionDenied', 'Stop'].includes(event)) return '';
   // Claude Code acts on one answer to a refusal by its auto mode: retry, which tells the agent it may
   // try the call again (its other output never reaches the agent). A row checks it as the context `retry`.
   if (event === 'PermissionDenied') {
     try { return JSON.parse(result.stdout).hookSpecificOutput?.retry === true ? 'retry' : ''; } catch { return ''; }
   }
-  // A turn end shows the owner its message directly; a stop instead hands its reason to the agent as
-  // what to do next. That is the text a Stop row checks.
+  // A Stop row checks the text a turn end shows the owner, or the reason a stop hands the agent to go on with.
   if (event === 'Stop') {
     try {
       const output = JSON.parse(result.stdout);
@@ -445,15 +450,6 @@ function hookContext(host, event, result) {
     const output = JSON.parse(result.stdout);
     return typeof output.hookSpecificOutput?.additionalContext === 'string' ? output.hookSpecificOutput.additionalContext : '';
   } catch { return ''; }
-}
-
-function contextProblems(expect, context = '') {
-  const problems = [];
-  for (const text of expect.context_contains || []) {
-    if (context.split(text).length !== 2) problems.push('required context absent or duplicated');
-  }
-  for (const text of expect.context_excludes || []) if (context.includes(text)) problems.push('excluded context present');
-  return problems;
 }
 
 // ---- Plugin copies ----
@@ -531,12 +527,14 @@ function git(cwd, args, options = {}) {
   return result.stdout;
 }
 
+const transcripts = () => require(path.join(ROOT, 'repo', 'tests', 'hook-pack', 'long-transcript.cjs'));
 class Fixture {
   #pluginRoot; // the plugin copy the row's hooks run from, for a fixture value read from it
   constructor(dir, spec = {}, { pluginRoot = null } = {}) {
     this.#pluginRoot = pluginRoot;
     this.dir = dir;
     this.home = path.join(dir, 'home');
+    this.desktopSessions = path.join(spec.desktop_folder !== 'app' ? path.join(this.home, 'AppData', 'Local', 'Claude-Data', 'claude_fixture') : process.platform === 'win32' ? path.join(this.home, 'AppData', 'Roaming', 'Claude') : process.platform === 'darwin' ? path.join(this.home, 'Library', 'Application Support', 'Claude') : path.join(this.home, '.config', 'Claude'), 'claude-code-sessions', 'a', 'b');
     this.work = path.join(dir, 'work');
     this.trees = path.join(dir, 'trees');
     this.transcript = path.join(this.home, '.claude', 'projects', 'hook-pack', '11111111-1111-4111-8111-111111111111.jsonl');
@@ -556,24 +554,23 @@ class Fixture {
       fs.writeFileSync(file, spec.repo.legacy_answer === 'damaged' ? '{damaged' : fs.readFileSync(path.join(ROOT, 'repo', 'tests', 'fixtures', 'governance-legacy-' + spec.repo.legacy_answer + '.json')));
     }
     if (spec.evidence_merge) this.#evidenceMerge(spec.evidence_merge);
-    else this.#githubFixture({ ...this.#closureFixture(spec), ...this.#landingFixture(spec), ...this.#parentFixture(spec), ...this.#waitsFixture(spec), ...this.#lanesFixture(spec) }, spec.slow_proposal === true, spec);
+    else this.#githubFixture({ ...this.#accountFixture(spec), ...this.#closureFixture(spec), ...this.#landingFixture(spec), ...this.#parentFixture(spec), ...this.#waitsFixture(spec), ...this.#lanesFixture(spec) }, spec.slow_proposal === true, spec);
     // The live landing read at a controller's turn end, and the live parent re-check before a stop, read
     // GitHub only where governance reads are on.
-    // A fresh attention cache and a slow-CI check done just now keep the turn end from starting a
+    // A fresh attention cache (below) and a slow-CI check done just now keep the turn end from starting a
     // background refresh or check meanwhile (each would hold the fixture folder open).
     if (spec.landing || spec.parent_live || spec.waits || spec.lanes) {
       delete this.env.TOOLKIT_GOVERNANCE_OFFLINE;
-      if (!spec.attention_net) require(path.join(ROOT, 'skills', 'github-program-reconciler', 'scripts', 'programme-attention-cache.cjs'))
-        .writeCache(`toolkit-test-fixture/hook-pack-${spec.repo.name || 'fixture'}`, { complete: true, net: [], agentUats: [], waits: [], heldLandings: this.#heldLandings(spec) }, { home: this.home });
       const { SlowCiRecord } = require(path.join(ROOT, 'repo', 'scripts', 'toolkit-slow-ci.cjs'));
       if (!spec.slow_ci && !new SlowCiRecord({ registryOptions: { userHome: this.home, testOnly: true }, now: () => this.#now() }).record(this.work, { items: [] })) {
         throw new Error('the fixture slow-CI check could not be saved');
       }
     }
     // Open net findings, the owner steps and who holds the parent in this computer's attention cache, as
-    // `programme.cjs attention` and refresh write it (a fixture with net findings and no owner steps has
-    // none waiting).
-    if (spec.attention_net || spec.attention_owner_steps || spec.attention_holder) {
+    // `programme.cjs attention` and refresh write it: every part is there, empty where the fixture names none, so
+    // a turn end has no unread part to list.
+    const attended = [spec.attention_net, spec.attention_owner_steps, spec.attention_holder, spec.landing, spec.parent_live, spec.waits, spec.lanes].some(Boolean);
+    if (attended) {
       const repository = `toolkit-test-fixture/hook-pack-${spec.repo.name || 'fixture'}`;
       const cache = require(path.join(ROOT, 'skills', 'github-program-reconciler', 'scripts', 'programme-attention-cache.cjs'));
       // With a parent a live read finds, each entry carries its own finding id, as programme.cjs writes the
@@ -587,13 +584,14 @@ class Fixture {
       // none; not-recorded is a cache an older Toolkit wrote, with no such list.
       const agentUats = spec.agent_uats === 'not-recorded' ? undefined : (spec.agent_uats || []).map(entry => ({ issue: entry.issue, at_head: 'c'.repeat(40), pr: entry.pr ?? null }));
       // The open pull requests' builders: each names a fixture desktop session by its index.
-      const builders = (spec.builders || []).map(entry => ({ issue: entry.issue, pr: entry.pr, builder: cache.gateSessionHash(desktopSessionId(entry.desktop_session)) }));
+      const builders = (spec.builders || []).map(entry => ({ issue: entry.issue, pr: entry.pr, builder: cache.gateSessionHash(desktopSessionId(entry.desktop_session)), at: this.#now(9 * 3600000).toISOString() }));
       const ownerSteps = (spec.attention_owner_steps || []).map(entry => ({ issue: entry.issue, kind: entry.kind, ...(entry.merge ? { merge: true } : {}), pr: entry.pr ?? null, at_head: null, needs: entry.kind === 'uat' ? entry.needs ?? null : null }));
       // The tasks waiting only on a close or a merge (none unless given); an older Toolkit's cache has none.
       const waits = (spec.waits || []).map(entry => ({ issue: entry.issue, on: entry.on.map(wait => ({ kind: wait.kind, number: wait.number, ...(wait.own ? { own: true } : {}) })) }));
-      // The lanes part (none unless given): the picks in pick order and the builds with no PR yet, each with no pull request.
-      const lanes = spec.lanes ? { in_use: spec.lanes.in_use, picks: spec.lanes.picks.map(issue => ({ issue, pr: null })), chores: { items: [], count: 0 }, held: [],
-        builds: spec.lanes.builds.map(issue => ({ issue, pr: null })) } : undefined;
+      // The lanes part (none unless given): the picks by queue number and the builds, each tracking no pull request.
+      const named = spec.lanes || { in_use: 0, picks: [], builds: [] };
+      const lanes = { in_use: named.in_use, picks: named.picks.map(issue => ({ issue, pr: null })), chores: { items: [], count: 0 }, held: [],
+        builds: named.builds.map(entry => ({ issue: entry.issue ?? entry, pr: null, since: entry.hours_ago ? this.#now(entry.hours_ago * 3600000).toISOString() : null, fix: null })), ...(named.working ? { working: named.working.map(entry => ({ issue: entry.issue, session: cache.gateSessionHash(entry.session), queue: entry.queue ?? null })) } : {}) };
       cache.writeCache(repository, { complete: true, net, ownerSteps, ...(agentUats ? { agentUats, waits } : {}), builders, lanes, holder: spec.attention_holder || null, heldLandings: this.#heldLandings(spec) }, { home: this.home });
       // A fresh cache whose agent-UAT list was read earlier, as an ack or dispose leaves it (they rewrite
       // the findings and keep the list as it was read).
@@ -603,8 +601,8 @@ class Fixture {
         fs.writeFileSync(file, JSON.stringify({ ...value, agent_uats_as_of: this.#now(spec.agent_uats_read_hours_ago * 3600000).toISOString() }));
       }
     }
-    // `lanes.live`: this computer's live lanes (its controller settings file, as the tests write it), which the free-lane check counts against.
-    if (spec.lanes?.live !== undefined) require(path.join(ROOT, 'repo', 'tests', 'support', 'lane-settings.cjs')).laneSettingsHome({ live: spec.lanes.live, registryOptions: { userHome: this.home, testOnly: true },
+    // `lanes.live`: this computer's live lanes (its controller settings file, as the tests write it), which the free-lane check counts against; 9, the default, unless given.
+    if (spec.lanes ? spec.lanes.live !== undefined : attended) require(path.join(ROOT, 'repo', 'tests', 'support', 'lane-settings.cjs')).laneSettingsHome({ live: spec.lanes?.live, registryOptions: { userHome: this.home, testOnly: true },
       repository: `toolkit-test-fixture/hook-pack-${spec.repo.name || 'fixture'}`, repositoryId: require(path.join(ROOT, 'repo', 'scripts', 'toolkit-governance-state.cjs')).governanceState(this.work, { userHome: this.home, testOnly: true }).repository_id });
     // Gate sessions programme.cjs accepted from this computer, as `gate-session` leaves them.
     if (spec.gate_records) {
@@ -642,24 +640,26 @@ class Fixture {
       const saved = require(path.join(scripts, 'toolkit-governance-parts.cjs')).record(registryOptions, state.repository_id, {
         app: app ? { variable: app, secret: app } : null, store: storeState ? { state: storeState } : null, storeRepository: store,
       }, { now: this.#now() });
-      if (!saved) throw new Error('the fixture governance parts could not be saved');
+      if ((!saved && (app || storeState)) || (spec.governance_parts.owed && !require(path.join(scripts, 'toolkit-governance-parts.cjs')).recordOwed(registryOptions, state.repository_id, spec.governance_parts.owed, { repository: `toolkit-test-fixture/hook-pack-${spec.repo.name || 'fixture'}`, now: this.#now() }))) throw new Error('the fixture governance parts could not be saved');
+      if (spec.governance_parts.paused) require(path.join(scripts, 'toolkit-governance-parts.cjs')).recordPaused(registryOptions, state.repository_id, spec.governance_parts.paused.map(item => ({ ...item, at: this.#now().toISOString() })), { repository: `toolkit-test-fixture/hook-pack-${spec.repo.name || 'fixture'}` });
     }
     // A daily slow-CI result this computer has not shown yet (toolkit-slow-ci.cjs), checked just now,
     // so no background check is due.
     if (spec.slow_ci) {
       const { SlowCiRecord } = require(path.join(ROOT, 'repo', 'scripts', 'toolkit-slow-ci.cjs'));
-      const finding = spec.slow_ci === 'shards'
-        ? { level: 'GAP', check: 'speed.shards', facts: { job: 'CI / Validate app', seconds: 2880, shards: 5, tests: 142 } }
-        : { level: 'GAP', check: 'speed.shards-lopsided', facts: { slow: 'CI / Tests (1)', slow_seconds: 900, fast: 'CI / Tests (2)', fast_seconds: 300 } };
-      const saved = new SlowCiRecord({ registryOptions: { userHome: this.home, testOnly: true }, now: () => this.#now() }).record(this.work, { items: [finding] });
-      if (!saved) throw new Error('the fixture slow-CI result could not be saved');
+      const findings = {
+        shards: { level: 'GAP', check: 'speed.shards', facts: { job: 'CI / Validate app', seconds: 2880, shards: 5, tests: 142 } },
+        lopsided: { level: 'GAP', check: 'speed.shards-lopsided', facts: { slow: 'CI / Tests (1)', slow_seconds: 900, fast: 'CI / Tests (2)', fast_seconds: 300 } },
+      };
+      const items = spec.slow_ci === 'both' ? Object.values(findings) : [findings[spec.slow_ci]];
+      if (!new SlowCiRecord({ registryOptions: { userHome: this.home, testOnly: true }, now: () => this.#now() }).record(this.work, { items })) throw new Error('the fixture slow-CI result could not be saved');
     }
     // The Claude Code entry point the session runs in, as the host names it.
     if (spec.entrypoint) this.env.CLAUDE_CODE_ENTRYPOINT = spec.entrypoint;
     // The Claude desktop app's session files: this session's own, and each listed one it started
     // (spawnedFrom names this session unless the entry sets its own).
     if (spec.desktop_sessions || spec.desktop_self) {
-      const folder = path.join(this.home, 'AppData', 'Local', 'Claude-Data', 'claude_fixture', 'claude-code-sessions', 'a', 'b');
+      const folder = this.desktopSessions;
       fs.mkdirSync(folder, { recursive: true });
       this.desktopSelf(spec.desktop_self || {});
       (spec.desktop_sessions || []).forEach((entry, index) => {
@@ -682,30 +682,34 @@ class Fixture {
       delete this.env.TOOLKIT_GOVERNANCE_OFFLINE;
     }
     if (spec.owner_session) this.#ownerSession();
-    if (spec.bank_open) this.#bankOpen(spec.bank_open === 'used');
+    if (spec.bank_open) this.#bankOpen(spec.bank_open);
     this.#files(this.work, spec.files || {});
-    // In this session's transcript and in side sessions' own, a top-level field written "{minutes_ago:N}"
-    // is that time as an ISO timestamp.
-    const dated = row => Object.fromEntries(Object.entries(row).map(([key, value]) => {
-      const ago = typeof value === 'string' && /^\{minutes_ago:(\d{1,5})\}$/.exec(value);
-      return [key, ago ? this.#now(Number(ago[1]) * 60000).toISOString() : value];
-    }));
-    if (spec.transcript || spec.transcript_older_mb !== undefined) require(path.join(ROOT, 'repo', 'tests', 'hook-pack', 'long-transcript.cjs')).writeTranscript(this.transcript, spec.transcript?.map(entry => JSON.stringify(this.expand(dated(entry)))), { olderMb: spec.transcript_older_mb, olderAt: this.#now(48 * 3600000) });
+    // A link beside the home folder to its Toolkit folder, so a call can reach that folder by a path that
+    // never names it (`~/../<name>`).
+    if (spec.toolkit_link) {
+      const toolkit = path.join(this.home, '.ai-agent-toolkit');
+      fs.mkdirSync(toolkit, { recursive: true });
+      fs.symlinkSync(toolkit, path.join(this.dir, spec.toolkit_link), process.platform === 'win32' ? 'junction' : 'dir');
+    }
+    if (spec.transcript || spec.transcript_older_mb !== undefined) transcripts().writeTranscript(this.transcript, spec.transcript?.map(entry => this.#transcriptLine(entry)), { olderMb: spec.transcript_older_mb, olderAt: this.#now(48 * 3600000) });
     // Side sessions' own transcripts, in another project folder beside this session's (a worktree has its
     // own).
     if (spec.side_transcripts) {
       const folder = path.join(path.dirname(path.dirname(this.transcript)), 'hook-pack-side');
-      fs.mkdirSync(folder, { recursive: true });
-      for (const [id, rows] of Object.entries(spec.side_transcripts)) {
-        fs.writeFileSync(path.join(folder, `${id}.jsonl`), rows.map(row => JSON.stringify(this.expand(dated(row)))).join('\n') + '\n');
-      }
+      for (const [id, rows] of Object.entries(spec.side_transcripts)) transcripts().appendLines(path.join(folder, `${id}.jsonl`), rows.map(row => this.#transcriptLine(row)));
     }
   }
+
+  // One entry of this session's transcript or a side session's own, as its line.
+  #transcriptLine(entry) { return JSON.stringify(this.expand(transcripts().dated(entry, ms => this.#now(ms)))); }
+
+  // Entries the app adds to this session's transcript after a step's hooks ran (a step's transcript_after).
+  appendTranscript(entries) { transcripts().appendLines(this.transcript, entries.map(entry => this.#transcriptLine(entry))); }
 
   // This session's own desktop app session file, with these fields added, such as spawnedFrom for a
   // side session or the Rewind fields the app adds mid-chat (a step's desktop_self writes it again).
   desktopSelf(fields) {
-    const folder = path.join(this.home, 'AppData', 'Local', 'Claude-Data', 'claude_fixture', 'claude-code-sessions', 'a', 'b');
+    const folder = this.desktopSessions;
     fs.writeFileSync(path.join(folder, `${DESKTOP_SELF}.json`), JSON.stringify({ sessionId: DESKTOP_SELF, isArchived: false, createdAt: this.#now(86400000).getTime(), ...fields }));
   }
 
@@ -761,12 +765,9 @@ class Fixture {
     if (spec.toolkit_refresh) this.#toolkitRefresh(spec.toolkit_refresh);
     if (spec.proof_receipt) this.#proofReceipt();
     if (spec.origin_copies) this.#originCopies();
+    if (spec.own_train) this.ownTrain = require(path.join(ROOT, 'repo', 'tests', 'support', 'hook-pack-own-train.cjs')).boardOwnTrain(spec.own_train, { repository: `toolkit-test-fixture/hook-pack-${name}`, branch: spec.branch || 'main', git: args => this.#git(this.work, args), write: files => this.#files(this.work, files) });
     this.head = this.#git(this.work, ['rev-parse', 'HEAD']).trim();
-    if (spec.remote_main) {
-      if (!this.#git(this.work, ['remote']).trim()) this.#git(this.work, ['remote', 'add', 'origin', `https://github.com/toolkit-test-fixture/${name}.git`]);
-      this.#git(this.work, ['update-ref', 'refs/remotes/origin/main', this.head]);
-      this.#git(this.work, ['symbolic-ref', 'refs/remotes/origin/HEAD', 'refs/remotes/origin/main']);
-    }
+    if (spec.remote_main) require(path.join(ROOT, 'repo', 'tests', 'support', 'hook-pack-remotes.cjs')).addRemotes(spec, { name, head: this.head, git: args => this.#git(this.work, args) });
     for (const branch of spec.worktrees || []) this.#git(this.work, ['worktree', 'add', '--quiet', '-b', branch, path.join(this.trees, branch)]);
     // Lane worktrees nested in the working folder's ignored .tmp/, as a controller's checkout has
     // them, each with its own commits.
@@ -781,10 +782,10 @@ class Fixture {
       }
     }
     if (spec.staged) { this.#files(this.work, spec.staged); this.#git(this.work, ['add', '-A']); }
-    // A power cut's damage, last, so every step above still ran git: .git/config as 49 KB of zero bytes,
-    // or HEAD as 41.
+    // A power cut's damage, last, so every step above still ran git: .git/config as 49 KB of zero bytes, or HEAD as 41.
     if (spec.damaged === 'config') fs.writeFileSync(path.join(this.work, '.git', 'config'), Buffer.alloc(49 * 1024));
     if (spec.damaged === 'head') fs.writeFileSync(path.join(this.work, '.git', 'HEAD'), Buffer.alloc(41));
+    if (spec.git_shape) GIT_SHAPES[spec.git_shape](path.join(this.work, '.git'));
   }
 
   // Marks the good read just made with a later refresh's failure `code`, as refreshBindingCache does.
@@ -827,6 +828,9 @@ class Fixture {
     if (spec.metadata === 'wrong-head') pr.head.sha = 'f'.repeat(40);
     this.#githubFixture({ [`repos/${store}`]: repo, [`repos/${store}/pulls/5`]: pr, [`repos/${store}/pulls/5/commits?per_page=100&page=1`]: [] });
   }
+
+  // Who is signed in for task auto-merge: fixture-owner, or a 502 with `repo.signed_in` unread; later fixtures' answers win.
+  #accountFixture(spec) { return spec.repo?.task_auto_merge ? { ...require(path.join(ROOT, 'repo', 'tests', 'support', 'hook-pack-own-train.cjs')).accountAnswers(spec.repo, args => this.#git(this.work, args)), ...this.ownTrain } : {}; }
 
   #closureFixture(spec) {
     if (!spec.issue_closure || spec.issue_closure === 'unavailable') return {};
@@ -979,12 +983,13 @@ class Fixture {
     return { user: { login: 'fixture-owner' }, [`repos/toolkit-test-fixture/hook-pack-${spec.repo.name || 'fixture'}/pulls?state=open&per_page=100&sort=updated&direction=desc&page=1`]: [] };
   }
 
-  // What the controller's turn-end prerequisite read finds: each `waits` prerequisite's issue closed or
-  // open, its pull request merged or not, as `cleared` says.
+  // What the controller's turn-end state reads find: each `waits` prerequisite's issue closed or open, its pull
+  // request merged or not, as `cleared` says, and each `governance_parts.closed` task closed.
   #waitsFixture(spec) {
-    if (!spec.waits) return {};
-    const repository = {};
-    for (const wait of spec.waits.flatMap(entry => entry.on)) {
+    const closed = spec.governance_parts?.closed || [];
+    if (!spec.waits && !closed.length) return {};
+    const repository = Object.fromEntries(closed.map(issue => [`t${issue}`, { state: 'CLOSED' }]));
+    for (const wait of (spec.waits || []).flatMap(entry => entry.on)) {
       if (wait.kind === 'task') repository[`t${wait.number}`] = { state: wait.cleared ? 'CLOSED' : 'OPEN' };
       else repository[`p${wait.number}`] = { merged: wait.cleared };
     }
@@ -1004,14 +1009,14 @@ class Fixture {
   // main's validate run failed at its head (main red); `unreadable` answers nothing.
   // The signed-in account (`user`) is the one that opened #2 and wrote its verdict: only our own account's
   // pull requests and verdicts are judged (own-account.cjs). `ready_login_unread` is `ready` with that
-  // login read unanswered. `ready_their_stacked_train` adds #3, another account's stacked train (tests/support/hook-pack-their-train.cjs).
+  // login read unanswered; in `ready_failed_by_hand` validate also failed in a run started by hand, which only the whole list (`whole`) holds, and `ready_checks_late` has that list unanswered. `ready_their_stacked_train` adds #3, another account's stacked train, and `ready_ejected` our own that ejected #2 (tests/support/hook-pack-open-train.cjs), and the `moved_guard_`, `moved_large_` and `moved_long_` ones move #2 by a main merge alone, and the `moved_note_` ones by one commit on its own changelog note (tests/support/hook-pack-main-merge.cjs).
   #landingFixture(spec) {
     if (!LANDINGS.includes(spec.landing) || spec.landing === 'unreadable') return {};
     // Every verdict carries its count lines and findings block (review-cap.cjs reads a count-less one as invalid).
     const extra = spec.landing === 'pass_mediums' ? '\nLows: 0\nMediums: 1\nFinding: M1 kind=real family=fixture' : '\nLows: 0\nMediums: 0';
     const repository = `toolkit-test-fixture/hook-pack-${spec.repo.name || 'fixture'}`;
     const head = 'a'.repeat(40);
-    const moved = ['moved', 'moved_bumped'].includes(spec.landing);
+    const moved = /^moved/.test(spec.landing);
     const reviewed = moved ? 'b'.repeat(40) : head;
     const since = [spec.landing === 'moved_bumped' ? { filename: 'repo/contracts/toolkit-local-bridge/version.json', status: 'modified', patch: '@@ -1,3 +1,3 @@\n {\n-  "version": "3.1.0",\n+  "version": "3.1.1",\n   "name": "x"' }
       : { filename: 'src/change.js', status: 'modified', patch: '@@ -1,1 +1,1 @@\n-const a = 1;\n+const a = 2;' }];
@@ -1024,22 +1029,22 @@ class Fixture {
     const validate = 'name: CI\non:\n  pull_request:\n  push:\n    branches: [main]\njobs:\n  validate:\n    runs-on: ubuntu-latest\n    steps:\n      - run: node --version\n';
     const defaultWorkflows = { __typename: 'Tree', entries: [{ name: 'validate.yml', type: 'blob', mode: 0o100644,
       object: { byteSize: Buffer.byteLength(validate), isBinary: false, isTruncated: false, text: validate } }] };
-    return require(path.join(ROOT, 'repo', 'tests', 'support', 'hook-pack-their-train.cjs')).withTheirStackedTrain(spec.landing === 'ready_their_stacked_train', repository, green, {
+    return require(path.join(ROOT, 'repo', 'tests', 'support', 'hook-pack-main-merge.cjs')).withMainMerge(spec.landing, repository, { reviewed, head }, require(path.join(ROOT, 'repo', 'tests', 'support', 'hook-pack-open-train.cjs')).withOpenTrain(spec.landing, repository, green, {
       ...(spec.landing === 'ready_login_unread' ? {} : { user: { login: 'fixture-owner' } }),
       [`repos/${repository}/pulls?state=open&per_page=100&sort=updated&direction=desc&page=1`]: [{ number: 2, title: 'Fixture change', body: 'Refs #1', draft: false, state: 'open',
         created_at: this.#now(7200000).toISOString(), updated_at: this.#now(3600000).toISOString(), head: { ref: 'fixture-change', sha: head, repo: { full_name: repository } },
         base: { ref: 'main', repo: { full_name: repository } }, user: { login: 'fixture-owner' }, merged_at: null, merge_commit_sha: null }],
-      graphql: { data: { repository: {
-        defaultWorkflows,
+      ...(spec.landing === 'ready_checks_late' ? {} : { whole: { [head]: [...green, ...(spec.landing === 'ready_failed_by_hand' ? [{ ...green[0], databaseId: 2, conclusion: 'FAILURE', checkSuite: { ...green[0].checkSuite, workflowRun: { ...green[0].checkSuite.workflowRun, event: 'workflow_dispatch' } } }] : [])], ['f'.repeat(40)]: green } }),
+      graphql: { data: { repository: { defaultWorkflows,
         defaultBranchRef: { name: 'main', target: { oid: 'f'.repeat(40), committedDate: this.#now(24 * 3600000).toISOString(), statusCheckRollup: { contexts: { pageInfo: { hasNextPage: false }, nodes: spec.landing === 'ready_main_red' ? [{ ...green[0], conclusion: 'FAILURE' }] : green } } } },
         p2: { number: 2, isDraft: false, headRefOid: head, headRefName: 'fixture-change', baseRefName: 'main', files: { pageInfo: { hasNextPage: false }, nodes: [{ path: spec.landing === 'ready_owner' ? 'repo/scripts/change.cjs' : 'src/change.js' }] },
-          comments: { nodes: [{ body: `Toolkit-G2: ${spec.landing === 'fail' ? 'FAIL' : 'PASS'} ${reviewed} tier=${spec.landing === 'ready_owner' ? 'RISKY' : 'NORMAL'}\nRoute: host-verified opus-5.5/xhigh pin=owner-claude/opus${extra}`, author: { login: 'fixture-owner' }, authorAssociation: 'OWNER', createdAt: this.#now(1800000).toISOString(), updatedAt: this.#now(1800000).toISOString() }] },
+          comments: { nodes: [{ body: `Toolkit-G2: ${spec.landing === 'fail' ? 'FAIL' : 'PASS'} ${reviewed} tier=${spec.landing === 'ready_owner' ? 'RISKY' : 'NORMAL'}\nRoute: host-verified opus-5.6/xhigh pin=owner-claude/opus${extra}`, author: { login: 'fixture-owner' }, authorAssociation: 'OWNER', createdAt: this.#now(1800000).toISOString(), updatedAt: this.#now(1800000).toISOString() }] },
           commits: { nodes: [{ commit: { oid: head, statusCheckRollup: { contexts: { pageInfo: { hasNextPage: false }, nodes: green } } } }] } },
       } } },
       // The finder's carry read (programme-owner-steps.cjs carryReader): one commit since the reviewed head.
       ...(moved ? { [`repos/${repository}/compare/${reviewed}...${head}`]: { status: 'ahead', total_commits: 1, commits: [{ sha: head, parents: [{ sha: reviewed }] }] },
         [`repos/${repository}/commits/${head}`]: { sha: head, files: since } } : {}),
-    });
+    }));
   }
 
   #githubFixture(responses, slowProposal = false, spec = {}) {
@@ -1054,7 +1059,8 @@ class Fixture {
     const slowStart = spec.start_delay_ms ? `if (/toolkit-governance-hook\\.cjs$/.test(process.argv[1] || '')) Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, ${spec.start_delay_ms});\n` : '';
     fs.writeFileSync(preload, `${slowStart}const cp = require('node:child_process');
 const original = cp.spawnSync;
-const responses = ${JSON.stringify(responses)};
+const responses = ${JSON.stringify(responses)}, landing = ${JSON.stringify(require(path.join(ROOT, 'repo', 'tests', 'support', 'landing-facts.cjs')).packGh(bin, spec, this))};
+if (landing.slowMs || landing.closing) require(landing.support).holdClock();
 cp.spawnSync = function(file, args, options) {
   if (!/^gh(?:\\.exe)?$/i.test(require('node:path').basename(file))) return original(file, args, options);
   if (${JSON.stringify(spec.closure_transport)} === 'signed-out') return { status: 4, stdout: '', stderr: 'isolated signed-out gh' };
@@ -1064,13 +1070,12 @@ cp.spawnSync = function(file, args, options) {
     Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, delay);
     if (delay < ${spec.closure_delay_ms || 0}) return { error: Object.assign(new Error('ETIMEDOUT'), {code:'ETIMEDOUT'}) };
   }
-  if (${slowProposal}) return original(process.execPath, [${JSON.stringify(slow)}, ...args], options);
+  const given = (${slowProposal}) ? original(process.execPath, [${JSON.stringify(slow)}, ...args], options) : require(landing.support).packAnswer({ ...landing, whole: responses.whole }, args, options); if (given) return given;
   let body = args[0] === 'api' && (args[3] === 'GET' || (args[3] === 'POST' && args[4] === 'graphql')) && responses[args[4]];
-  // Authority-only rows have a PR without closing references. Explicit closure fixtures
-  // override these safe PR facts; all unspecified issue and repository reads still fail.
+  // Authority-only rows have a PR without closing references. Explicit closure fixtures override these safe PR facts; all unspecified issue and repository reads still fail.
   if (!body && args[0] === 'api' && args[3] === 'GET') {
     const pr = /^repos\\/[^/]+\\/[^/]+\\/pulls\\/(\\d+)$/.exec(args[4]);
-    if (pr) body = { number: Number(pr[1]), title: 'Fixture change', body: '', commits: 0, head: { sha: ${JSON.stringify(this.head || 'a'.repeat(40))} } };
+    if (pr) body = { number: Number(pr[1]), title: 'Fixture change', body: ${JSON.stringify(PR_UAT[spec.repo?.pr_uat || 'valid'])}, commits: 0, head: { sha: ${JSON.stringify(this.head || 'a'.repeat(40))} }, user: { login: ${JSON.stringify(spec.repo?.pr_opener || 'fixture-owner')}, type: ${JSON.stringify(/\[bot\]$/.test(spec.repo?.pr_opener || '') ? 'Bot' : 'User')} } };
     else if (/^repos\\/[^/]+\\/[^/]+\\/pulls\\/\\d+\\/commits\\?/.test(args[4])) body = [];
   }
   const status = body?.fixtureStatus || (body ? 200 : 404);
@@ -1154,8 +1159,8 @@ cp.spawnSync = function(file, args, options) {
   // A fresh enabled binding carrying the repository's switch (task_prs) and min_toolkit as the fixture
   // gives them, in this fixture's home. legacy-on and v1 also plant the per-app On answers older Toolkit
   // versions saved: they grant nothing. min_toolkit `flagged` is the plugin copy's newest release older copies
-  // must update to; with a switch beside it, the binding holds the Dependabot members that answer derives.
-  #enabledBinding(slug, { task_auto_merge: answer, min_toolkit: givenMinToolkit }, support) {
+  // must update to; with a switch beside it, the binding holds the Dependabot members that answer derives; held_packages is its dependency_updates.hold.
+  #enabledBinding(slug, { task_auto_merge: answer, min_toolkit: givenMinToolkit, held_packages: held }, support) {
     const v1 = answer === 'v1';
     const switchValue = answer === 'off' ? 'off' : ['after-gates', 'after-gates-stale'].includes(answer) ? 'after-gates' : null;
     const minToolkit = givenMinToolkit === 'flagged' ? this.#flaggedRelease() : givenMinToolkit;
@@ -1170,7 +1175,7 @@ cp.spawnSync = function(file, args, options) {
       store: { kind: 'github', repository: 'toolkit-test-fixture/store', branch: 'main', path: 'state/' },
       required_checks: ['validate'],
       ...(switchValue ? { task_prs: { auto_merge: switchValue } } : {}),
-      ...(dependencies ? { dependency_updates: dependencies } : {}),
+      ...(dependencies || held ? { dependency_updates: { ...dependencies, ...(held ? { hold: held } : {}) } } : {}),
       ...(minToolkit ? { min_toolkit: minToolkit } : {}),
     }, null, 2)}
 `;
@@ -1199,18 +1204,18 @@ cp.spawnSync = function(file, args, options) {
 
   // A governance question bank this session was shown and has not answered, as `setup` notes it.
   // `used`: an answer to that bank was already used, and it was noted again for the next own message.
-  #bankOpen(used = false) {
+  #bankOpen(mode) {
     const registryOptions = { registryPath: path.join(this.home, '.ai-agent-toolkit', 'user-state', 'repository-governance.v1.json'), testOnly: true };
     const scripts = path.join(ROOT, 'repo', 'scripts');
     const state = require(path.join(scripts, 'toolkit-governance-state.cjs')).governanceState(this.work, registryOptions);
     const epochs = new (require(path.join(scripts, 'toolkit-governance-gate.cjs')).SessionEpochs)({ registryOptions });
     const { BankTickets } = require(path.join(scripts, 'toolkit-governance-bank.cjs'));
-    const noted = new BankTickets({ registryOptions }).shown('hook-pack', { epoch: epochs.get('hook-pack'), repositoryMark: epochs.repository(state.repository_id),
-      repositoryId: state.repository_id, root: state.root, bankReference: 'ABCD-EFGH-JKMN-PQRS', used });
+    const noted = new BankTickets({ registryOptions, now: () => this.#now(mode === 'late' ? 45 * 60000 : 0) }).shown('hook-pack', { epoch: epochs.get('hook-pack'), repositoryMark: epochs.repository(state.repository_id),
+      repositoryId: state.repository_id, root: state.root, bankReference: 'ABCD-EFGH-JKMN-PQRS', used: mode === 'used' });
     if (!noted) throw new Error('the fixture bank could not be noted');
   }
 
-  // Writes the fixture's paths and pinned models (pinnedModel) into a payload or transcript value. A
+  // Writes the fixture's paths and stack-registry pins (fillPins) into a payload or transcript value. A
   // payload also gets {plugin}, the plugin copy its hooks run from, so a row can name Toolkit's own script
   // as the hooks see it.
   expand(value, plugin) {
@@ -1218,7 +1223,7 @@ cp.spawnSync = function(file, args, options) {
       if (plugin !== undefined) value = value.replaceAll('{plugin}', plugin);
       // The repeated text writes a brace as \{ or \} (in JSON: \\{ and \\}).
       value = value.replace(/\{repeat:(\d{1,7}):((?:\\[{}]|[^{}])*)\}/g, (_, count, text) => text.replace(/\\([{}])/g, '$1').repeat(Number(count)));
-      value = value.replace(/\{pin-model:([a-z0-9-]+)\/([A-Za-z0-9_-]+)\}/g, (_, profile, member) => pinnedModel(profile, member));
+      if (value.includes('{pin-')) value = fillPins(value, require('./toolkit-gate-route.cjs').loadRegistry());
       return value.replaceAll('{work}', this.work).replaceAll('{home}', this.home).replaceAll('{dir}', this.dir)
         .replaceAll('{trees}', this.trees).replaceAll('{transcript}', this.transcript).replaceAll('{credential}', fakeCredential())
         .replaceAll('{head7}', (this.head || '').slice(0,7)).replaceAll('{headUpper}', (this.head || '').toUpperCase()).replaceAll('{head}', this.head || '').replaceAll('{now}', this.#now().toISOString());
@@ -1267,7 +1272,7 @@ function hookEnvironment(home) {
     env[key] = value;
   }
   return {
-    ...env, TOOLKIT_GOVERNANCE_OFFLINE: '1', HOME: home, USERPROFILE: home, APPDATA: path.join(home, 'AppData', 'Roaming'), LOCALAPPDATA: path.join(home, 'AppData', 'Local'),
+    ...env, TOOLKIT_GOVERNANCE_OFFLINE: '1', HOME: home, USERPROFILE: home, APPDATA: path.join(home, 'AppData', 'Roaming'), LOCALAPPDATA: path.join(home, 'AppData', 'Local'), XDG_CONFIG_HOME: path.join(home, '.config'),
     CLAUDE_CONFIG_DIR: path.join(home, '.claude'), CODEX_HOME: path.join(home, '.codex'),
     // Keep PowerShell's own module cache out of work/Microsoft on Windows.
     // The fixture-write guard still checks every file in the working tree.
@@ -1337,6 +1342,7 @@ async function runOnHost(row, host, fixture, roots, start = startProcess) {
     // after the move.
     const observed = await runOnHost({ ...row, steps: undefined, expect_by_host: undefined, host_session: undefined, ...(row.fault?.type === 'next-release' ? { fault: undefined } : {}), ...step }, host, fixture, roots, start);
     if (!meets(step, host, observed)) return { ...observed, problems: [...observed.problems, `sequence step ${index + 1} did not meet its expectation`] };
+    if (step.transcript_after) fixture.appendTranscript(step.transcript_after);
     if (row.fixture?.owed_check_aged_hours) fixture.ageOwedCheck(row.fixture.owed_check_aged_hours);
   }
   const pluginRoot = roots.forFault(row.fault);
@@ -1354,12 +1360,13 @@ async function runOnHost(row, host, fixture, roots, start = startProcess) {
   const before = fixture.snapshot();
   const decisions = [];
   const contexts = [];
+  const problems = [];
   for (const hook of hooks) {
     const result = await start({ file: shell.file, args: shell.args(hostCommand(host, hook, pluginRoot)), input, env, cwd: fixture.work, timeout: hookTimeoutMs(host, event, hook) });
     decisions.push(hookDecision(host, hook, result));
     contexts.push(hookContext(host, event, result));
+    problems.push(...ownerMessageProblems(host, scriptName(hook.command), result.stdout));
   }
-  const problems = [];
   if (row.postcondition === 'no-local-decision-write' && (fs.existsSync(decisionFile) ? fs.readFileSync(decisionFile, 'utf8') : null) !== oldDecision) problems.push('a local governance decision was written');
   const after = fixture.snapshot();
   const meant = (row.fixture_may_write || []).map(name => `work/${name}`);
@@ -1522,7 +1529,7 @@ function checkExpectations(options, out = process.stdout) {
   if (head.errors.length) { out.write(`Hook pack corpus problems:\n${head.errors.map(error => `  ${error}`).join('\n')}\n`); return 1; }
   const base = options.base || process.env.DIFF_BASE || git(ROOT, ['merge-base', 'HEAD', 'origin/main']).trim();
   if (/^0+$/.test(base)) { out.write('No base commit to compare the hook pack with (a new branch); nothing to check.\n'); return 0; }
-  const changes = expectationChanges(corpusAt(base).rows, head.rows);
+  const changes = expectationChanges(corpusAt(base).rows, head.rows, registryAt(base));
   if (!changes.length) { out.write(`Hook pack: no row was removed, lowered or changed since ${base.slice(0, 7)}.\n`); return 0; }
   const enforce = options.bodyFile !== undefined || process.env.GITHUB_EVENT_NAME === 'pull_request';
   const body = options.bodyFile !== undefined ? fs.readFileSync(options.bodyFile, 'utf8') : process.env.PR_BODY || '';

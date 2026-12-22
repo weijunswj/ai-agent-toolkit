@@ -1,8 +1,8 @@
 'use strict';
 
 // The turn-end owed check (repo/scripts/toolkit-owed-check-hook.cjs): who it stops, what it lists, that
-// it stops a turn only for an entry it has not shown, and that anything unreadable is a note, never a
-// block. Every test builds its own temp home, checkout, transcript and desktop session files.
+// it stops a turn only for an entry it has not shown, and that anything unreadable is a step for the
+// controller, once a day, never a line to the owner. Every test builds its own temp home, checkout, transcript and desktop session files.
 
 const assert = require('node:assert/strict');
 const childProcess = require('node:child_process');
@@ -14,14 +14,15 @@ const test = require('node:test');
 const ROOT = path.resolve(__dirname, '..', '..');
 const HOOK = path.join(ROOT, 'repo', 'scripts', 'toolkit-owed-check-hook.cjs');
 const hook = require(HOOK);
+const liveReads = require(path.join(ROOT, 'repo', 'scripts', 'toolkit-owed-live-reads.cjs'));
 const cache = require(path.join(ROOT, 'skills', 'github-program-reconciler', 'scripts', 'programme-attention-cache.cjs'));
 const state = require(path.join(ROOT, 'skills', 'github-program-reconciler', 'scripts', 'programme-state.cjs'));
 const support = require('./toolkit-governed-fixture-support.cjs');
 const hostile = require('./support/hostile-inputs.cjs');
 const { LAUNCHER_MARKERS } = require(path.join(ROOT, 'repo', 'scripts', 'toolkit-governed-repo.cjs'));
 
-const { SESSION, PARENT, SELF, CHILD, NOW, HOUR, iso, finding, fixture, finished, SIDE_CLI, SIDE_ENDED, turnRows, writeSide, PUSH, SAVE, GREEN_RUN,
-  READY_HEAD, READY_ENDED, builderCli, returnText, readyTurn, builderDoc, sectionOf } = require('./support/owed-check-fixture.cjs');
+const { WAITED, SESSION, PARENT, SELF, CHILD, NOW, HOUR, iso, finding, fixture, finished, SIDE_CLI, SIDE_ENDED, turnRows, writeSide, PUSH, SAVE, GREEN_RUN,
+  READY_HEAD, READY_ENDED, builderCli, returnText, readyTurn, builderDoc, sectionOf, reads, ready, noMemory } = require('./support/owed-check-fixture.cjs');
 
 test('O-1 a controller turn with a finding new for 4 hours is stopped once, with the steps', t => {
   const fx = fixture(t).controller().writeTranscript().net([{ code: 'TASK_IDLE', state: 'new', changed_at: iso(NOW - 5 * HOUR) }]).desktop();
@@ -126,32 +127,32 @@ test('O-5 finished side sessions in the desktop app are listed; open, running, w
   assert.equal(reason.match(/session_id local_/g).length, 2);
 });
 
-test('O-6 desktop session files in an unknown format are one note, shown once, and never a block', t => {
+test('O-6 desktop session files in an unknown format are one read to repair, listed once a day, and nothing to the owner', t => {
   const fx = fixture(t).controller().writeTranscript().net([]).desktop({}, [{ ...finished(), isArchived: undefined, archived: false }]);
   const first = fx.run();
-  assert.equal(first.outcome, 'NOTE');
-  assert.equal(first.output.decision, undefined);
-  assert.match(first.output.systemMessage, /^Toolkit could not read everything for the owed check: the Claude desktop app's session files are not in the format this check knows/);
-  assert.deepEqual(fx.run(), { outcome: 'NOTHING_OWED', output: null });
-  // An unknown pull request state, and this session's own file missing, are notes too.
+  assert.equal(first.outcome, 'BLOCK');
+  assert.equal(first.output.systemMessage, undefined);
+  assert.match(reads(first), /^Reads that did not finish \(1\):\n- the Claude desktop app's session files are not in the format this check knows.*Check this chat's side sessions with the app's session list, and archive the finished ones\n/);
+  assert.deepEqual(fx.run(), { outcome: 'SHOWN', output: null });
+  // An unknown pull request state, and this session's own file missing, are read failures too.
   const states = fixture(t).controller().writeTranscript().net([]).desktop({}, [finished({ prs: [{ prNumber: 1, state: 'DRAFTED' }] })]);
-  assert.match(states.run().output.systemMessage, /not in the format this check knows/);
+  assert.match(reads(states.run()), /not in the format this check knows/);
   const missing = fixture(t).controller().writeTranscript().net([]);
-  assert.match(missing.run().output.systemMessage, /this session's own file was not found/);
+  assert.match(reads(missing.run()), /this session's own file was not found/);
   // Outside the desktop app (no host session) the desktop part is skipped without a note.
   const cli = fixture(t).controller().writeTranscript().net([]);
   cli.deps.env = {};
   assert.deepEqual(cli.run(), { outcome: 'NOTHING_OWED', output: null });
 });
 
-test('O-7 a missing or older attention cache is a note; with other entries owed it rides on the block', t => {
+test('O-7 a missing or older attention cache is a read to repair, alone or beside other entries', t => {
   const fx = fixture(t).controller().writeTranscript().desktop();
-  assert.match(fx.run().output.systemMessage, /the attention cache for toolkit-test-fixture\/owed is missing or older than this check/);
+  assert.match(reads(fx.run()), /- findings due were not checked: the attention cache is missing or older than this check \(a refresh has started in the background\)\. Run node "[^"]*programme\.cjs" attention to rebuild it; if this stays, file the fault/);
   const older = fixture(t).controller().launch(1).writeTranscript().desktop();
   cache.writeCache(older.repository, { line: 'Attention: fixture', counts: { new: 0, acknowledged: 0 }, digest: 'd', complete: true }, { home: older.home });
-  const { reason } = older.run().output;
-  assert.match(reason, /Gate launches with no gate-session record \(1\)/);
-  assert.match(reason, /Toolkit could not read everything: the attention cache for toolkit-test-fixture\/owed is missing or older than this check/);
+  const beside = older.run();
+  assert.match(beside.output.reason, /Gate launches with no gate-session record \(1\)/);
+  assert.match(reads(beside), /the attention cache is missing or older than this check/);
 });
 
 test('O-8 gate launches with no gate-session record, and archived gate sessions with no close, are listed', t => {
@@ -205,7 +206,7 @@ test('O-11 the per-session memory holds hashes only: no session IDs, titles, fin
   assert.equal(files.length, 1);
   const text = fs.readFileSync(path.join(folder, files[0]), 'utf8');
   for (const secret of ['local_', 'Gate 1', 'Side 100', 'aaaaaaaaaaaa', fx.dir.replace(/\\/g, '\\\\'), SESSION]) assert.equal(text.includes(secret), false, secret);
-  assert.deepEqual(Object.keys(JSON.parse(text)).sort(), ['keys', 'notes', 'schema', 'stopped_at']);
+  assert.deepEqual(Object.keys(JSON.parse(text)).sort(), ['checked_at', 'fresh', 'keys', 'mark', 'schema', 'seen', 'stopped_at', 'waitable']);
   assert.equal(JSON.parse(text).stopped_at, NOW, 'the last stop\'s time only');
 });
 
@@ -236,7 +237,7 @@ test('O-13 a block from an attention cache over an hour old says how old it is',
   assert.match(fresh.run().output.reason, /Findings due \(1\):/);
 });
 
-test('O-14 when its memory file cannot be saved, the check notes the owed entries and never stops the turn', t => {
+test('O-14 when its memory file cannot be saved and no turn opening is known, the check never stops the turn and tells the owner nothing', t => {
   const fx = fixture(t).controller().writeTranscript().desktop().net([{ code: 'TASK_IDLE', state: 'new', changed_at: iso(NOW - 5 * HOUR) }]);
   // A plain file where the memory folder goes (in the fixture's own temp home) makes every save fail.
   const folder = path.join(fx.home, '.ai-agent-toolkit', 'user-state');
@@ -244,9 +245,7 @@ test('O-14 when its memory file cannot be saved, the check notes the owed entrie
   fs.writeFileSync(path.join(folder, 'owed-check'), 'not a folder');
   for (let turn = 0; turn < 2; turn += 1) {
     const result = fx.run();
-    assert.equal(result.outcome, 'NO_MEMORY');
-    assert.equal(result.output.decision, undefined);
-    assert.match(result.output.systemMessage, /1 entries owed, but its memory file could not be saved, so the turn was not stopped/);
+    assert.deepEqual(result, { outcome: 'SHOWN', output: null });
   }
 });
 
@@ -478,14 +477,14 @@ test('O-23 a replaced session owes nothing more; its assignment\'s close is owed
   assert.match(both.run().output.reason, /Archived gate sessions with no close record \(1\):\n- assignment g1-9-a1 /);
 });
 
-test('O-24 gate records that cannot be read are one note, and never an owed entry', t => {
+test('O-24 gate records that cannot be read are one read to repair, and never an owed entry', t => {
   const fx = fixture(t).launch(1).writeTranscript().net([]).desktop();
   const folder = cache.cacheFile(fx.repository, { home: fx.home }).replace(/\.json$/, '.gates');
   fs.writeFileSync(folder, 'not a folder');
   const first = fx.run();
-  assert.equal(first.outcome, 'NOTE');
-  assert.match(first.output.systemMessage, /the gate sessions recorded on this computer could not be read, so gate launches, closes and assignments with no launch recorded were not checked/);
-  assert.deepEqual(fx.run(), { outcome: 'NOTHING_OWED', output: null });
+  assert.match(reads(first), /the gate sessions recorded on this computer could not be read, so gate launches, closes and assignments with no launch recorded were not checked\. Check this chat's gate launches with/);
+  assert.doesNotMatch(first.output.reason, /Gate launches with no gate-session record/);
+  assert.deepEqual(fx.run(), { outcome: 'SHOWN', output: null });
   // One broken file among good ones is left out alone.
   const broken = fixture(t).launch(1).launch(2).record(1, 'g1-9-a1').record(2, 'g1-9-a2').writeTranscript().net([]).desktop();
   const gates = cache.cacheFile(broken.repository, { home: broken.home }).replace(/\.json$/, '.gates');
@@ -497,7 +496,7 @@ test('O-25 a session held before its go-ahead owes no record; the go-ahead makes
   const owed = n => new RegExp(`Gate launches with no gate-session record \\(1\\):\\n- G1 "Gate ${n}": session_id ${CHILD(n)}\\n`);
   // Held: nothing owed, whatever else runs, and a pure idle subscription or a message to another session is not a go-ahead.
   const held = fixture(t).held(1).send({ to: CHILD(1), message: '', notify_when_idle: true }).send({ to: CHILD(2) })
-    .send({ to: CHILD(1) }, { error: true, result: 'refused' }).send({ to: CHILD(1) }, { result: '{"success":false,"message":"not listed"}' }).writeTranscript().net([]);
+    .send({ to: CHILD(1) }, { error: true, result: 'refused' }).send({ to: CHILD(1) }, { result: '{"success":false,"message":"not listed"}' }).writeTranscript().net([]).desktop();
   assert.deepEqual(held.run().output?.decision, undefined, JSON.stringify(held.run()));
   // The same session once its go-ahead was sent, by id, by name, by title with its reference, or through the app's own tool.
   for (const send of [fx => fx.send({ to: CHILD(1) }), fx => fx.send({ to: 'gate-1' }), fx => fx.send({ to: 'Gate 1 [aee3f8]' }),
@@ -505,16 +504,16 @@ test('O-25 a session held before its go-ahead owes no record; the go-ahead makes
     assert.match(send(fixture(t).held(1)).writeTranscript().net([]).run().output.reason, owed(1));
   }
   // Recorded after the go-ahead: nothing owed.
-  assert.equal(fixture(t).held(1).send({ to: CHILD(1) }).record(1, 'g1-9-a1').writeTranscript().net([]).run().output?.decision, undefined);
+  assert.equal(fixture(t).held(1).send({ to: CHILD(1) }).record(1, 'g1-9-a1').writeTranscript().net([]).desktop().run().output?.decision, undefined);
   // The day to record in starts at the go-ahead; a session that was not held starts at its launch.
   assert.match(fixture(t).held(1, { hoursAgo: 40 }).send({ to: CHILD(1) }, { hoursAgo: 2 }).writeTranscript().net([]).run().output.reason, owed(1));
-  assert.equal(fixture(t).controller().launch(1, { hoursAgo: 40 }).send({ to: CHILD(1) }, { hoursAgo: 2 }).writeTranscript().net([]).run().output?.decision, undefined);
+  assert.equal(fixture(t).controller().launch(1, { hoursAgo: 40 }).send({ to: CHILD(1) }, { hoursAgo: 2 }).writeTranscript().net([]).desktop().run().output?.decision, undefined);
   // Only a brief line that starts with "First turn:" and names READY holds a session; a later mention does not.
   for (const brief of ['', 'When CI is green mark the PR READY.', 'Report READY after the first turn: see the plan.', 'First turn: read the plan and start.', 'First turn: reply ready when you have read it.']) {
     assert.match(fixture(t).launch(1, { brief }).writeTranscript().net([]).run().output.reason, owed(1), brief);
   }
   for (const brief of ['First turn: reply only READY.', '- **First turn:** reply READY, then stop.', '  first turn: read AGENTS.md, then reply only `READY`.\r']) {
-    assert.equal(fixture(t).launch(1, { brief }).writeTranscript().net([]).run().output?.decision, undefined, brief);
+    assert.equal(fixture(t).launch(1, { brief }).writeTranscript().net([]).desktop().run().output?.decision, undefined, brief);
   }
 });
 
@@ -542,7 +541,7 @@ test('O-27 the stop text asks for the owed work only, and a message to the owner
   // 13 Dec 2026 (owner, #1808): the controller printed the Needs-you heading over a "." on nearly every
   // automated turn, so the text says the "." stands alone, with no heading; only a task auto-merge landing
   // notice may follow it (PR 2079 G2 L1).
-  assert.match(reason, /^Toolkit owed check: this turn leaves work owed\. Do each owed item now, or record the reason it waits\. Then reply with only a \*\*Needs you:\*\* numbered list of the owner's own steps, each item "\*\*Title:\*\* what they do", when a step is theirs \(steps below that go to the owner included\), or a single "\." when none is\. With no owner step the reply is that bare "\.": no \*\*Needs you:\*\* heading, and nothing else but the landing notice below\. List a step only once the owner can do it now: one that still waits on a deploy, a merge, a review or anything else stays off the list, with the wait recorded as a blocker on its task \(a readable one where it fits: `pr #<n>: \.\.\.`, `task #<n>: \.\.\.` or `toolkit <x\.y\.z>: \.\.\.`\), until that is done\. An owner step's needed text stays in its item as given: the merge summary before Toolkit's merge card, and any exact line a step below gives\. A pull request landed this turn under task auto-merge adds its one-line notice \(what landed, its effect, how to undo it\) after the list or the "\."\. No other status, summary or list of what you did, and never repeat your last message or ask its question again\.\n/);
+  assert.match(reason, /^Toolkit owed check: this turn leaves work owed\. Do each owed item now, or record the reason it waits\. Then reply with only a \*\*Needs you:\*\* numbered list of the owner's own steps, each item "\*\*Title:\*\* what they do", when a step is theirs \(steps below that go to the owner included\), or a single "\." when none is\. With no owner step the reply is that bare "\.": no \*\*Needs you:\*\* heading, and nothing else but the landing notice below\. List a step only once the owner can do it now: one that still waits on a deploy, a merge, a review or anything else stays off the list, with the wait recorded as a blocker on its task \(a readable one where it fits: `pr #<n>: \.\.\.`, `task #<n>: \.\.\.` or `toolkit <x\.y\.z>: \.\.\.`\), until that is done; a wait for a build slot, a free lane or the pick order goes in its next_action, never a blocker\. An owner step's needed text stays in its item as given: the merge summary before Toolkit's merge card, and any exact line a step below gives\. A pull request landed this turn under task auto-merge adds its one-line notice \(what landed, its effect, how to undo it\) after the list or the "\."\. No other status, summary or list of what you did, and never repeat your last message: only a question the owner has not answered stays on the list\.\n/);
   assert.doesNotMatch(reason, /no message to them|end the turn with no message/);
   // No step sends the agent to write the owner a reason.
   assert.doesNotMatch(reason, /in your reply|say so|say in/i);
@@ -678,21 +677,27 @@ test('O-33 permission lines never set up here, where the setup hold applies, say
   assert.doesNotMatch(turnEnd({ permissions: never, minToolkit: '3.137.0' }), HELD);
 });
 
-test('O-34 a new chat\'s stamp removes stamps older than a month, and only stamps', t => {
+test('O-34 a new chat\'s stamp removes stamps and unfinished saves older than a month, and nothing else', t => {
   const fx = fixture(t).brief('Fix the typo.').writeTranscript();
   fx.deps.permissions = () => ({ checked: true, app: 'Claude Code', missing: 0, stale: 0 });
   const folder = path.join(fx.home, '.ai-agent-toolkit', 'user-state', 'owed-check');
   fs.mkdirSync(folder, { recursive: true });
-  const nowMs = fx.deps.nowMs ?? Date.now();
+  // Ages are measured from the stamp's own file time, so these are planted by the file system's clock too.
+  fs.writeFileSync(path.join(folder, 'clock'), '');
+  const nowMs = fs.statSync(path.join(folder, 'clock')).mtimeMs;
   const plant = (name, daysAgo) => { const file = path.join(folder, name); fs.writeFileSync(file, ''); const at = new Date(nowMs - daysAgo * 24 * HOUR); fs.utimesSync(file, at, at); };
   plant('old.permissions', 31);
   plant('recent.permissions', 29);
   plant('old.json', 90);
+  plant('old.json.1234.abcdef01.tmp', 31);
+  plant('recent.json.1234.abcdef02.tmp', 29);
   fx.run();
   const left = fs.readdirSync(folder);
   assert.equal(left.includes('old.permissions'), false, 'a month-old stamp is removed');
   assert.ok(left.includes('recent.permissions'));
   assert.ok(left.includes('old.json'), 'other files are left alone');
+  assert.equal(left.includes('old.json.1234.abcdef01.tmp'), false, 'a save a cut-off check left is removed after a month');
+  assert.ok(left.includes('recent.json.1234.abcdef02.tmp'));
   assert.equal(left.filter(name => name.endsWith('.permissions')).length, 2, 'this chat\'s own stamp and the recent one');
 });
 
@@ -740,12 +745,6 @@ function routeSaysGate(text) {
 // #1430 row 5 (INT-TK421-1443): a ready pull request left waiting against the landing rule is named at
 // the same turn end, from a live read, not when the attention cache next refreshes. Red on the parent
 // (67b33a5): the check read only the cache, so a ready pull request with main free was named nowhere.
-function ready(fx, number, head) {
-  fx.github.addPr(number, { head, contexts: GREEN_RUN, createdAt: iso(NOW - 2 * HOUR) });
-  fx.github.addComment(number, { body: `Toolkit-G2: PASS ${head} tier=NORMAL\nRoute: host-verified opus-5.5/xhigh pin=owner-claude/opus\nLows: 0\nMediums: 0`, association: 'OWNER' });
-  return fx;
-}
-
 test('O-37 a ready pull request left waiting with main free stops the controller\'s turn once per pull request and head, with the find step', t => {
   const fx = fixture(t).controller().writeTranscript().desktop().net([]);
   fx.github.mainContexts = GREEN_RUN;
@@ -896,7 +895,7 @@ test('O-37b a disposed LAND_DUE quiets the live read at that head only; a new he
   const fx = fixture(t).controller().writeTranscript().desktop().net([], [], { heldLandings: [{ pr: 2, head: 'a'.repeat(40) }] });
   fx.github.mainContexts = GREEN_RUN;
   ready(fx, 2, 'a'.repeat(40));
-  assert.notEqual(fx.run().outcome, 'BLOCK', 'held at this head: no stop');
+  assert.doesNotMatch(fx.run().output?.reason || '', /LAND_DUE/, 'held at this head: not listed');
   // Control: a held entry for another pull request holds nothing here.
   const other = fixture(t).controller().writeTranscript().desktop().net([], [], { heldLandings: [{ pr: 3, head: 'a'.repeat(40) }] });
   other.github.mainContexts = GREEN_RUN;
@@ -910,46 +909,6 @@ Route: host-verified opus-5.5/xhigh pin=owner-claude/opus\nLows: 0\nMediums: 0`,
   const moved = fx.run();
   assert.equal(moved.outcome, 'BLOCK');
   assert.match(moved.output.reason, /- LAND_DUE on PR #2: ready at bbbbbbb/);
-});
-
-test('O-38 a live read that fails or runs out of time is one note, never a stop; other owed entries still stop the turn', t => {
-  const failing = { request() { throw new (require(path.join(ROOT, 'skills', 'github-program-reconciler', 'scripts', 'programme-state.cjs')).ProgrammeError)('GH_FAILED', 'gh could not run: the read deadline passed'); } };
-  const fx = fixture(t).controller().writeTranscript().desktop().net([]);
-  fx.deps.landingTransport = failing;
-  const first = fx.run();
-  assert.equal(first.outcome, 'NOTE', JSON.stringify(first));
-  assert.match(first.output.systemMessage, /the live read of the open pull requests did not finish \(GH_FAILED\), so ready pull requests left waiting were not checked here/);
-  assert.deepEqual(fx.run(), { outcome: 'NOTHING_OWED', output: null }, 'the same note is not shown again');
-  // With the cache's landing finding kept, and another entry owed, the turn is still stopped.
-  const busy = fixture(t).controller().writeTranscript().desktop().net([{ id: 'aaaaaaaaaaaa', code: 'LAND_DUE', issue: 2, state: 'new', changed_at: iso(NOW - HOUR) }]);
-  busy.deps.landingTransport = failing;
-  const stop = busy.run();
-  assert.equal(stop.outcome, 'BLOCK');
-  assert.match(stop.output.reason, /Findings due \(1\):\n- LAND_DUE on PR #2 \(aaaaaaaaaaaa\), new for 1 h/);
-  assert.match(stop.output.reason, /Toolkit could not read everything: the live read of the open pull requests did not finish/);
-  // An unreadable programme file is a note too.
-  const bad = fixture(t).controller().writeTranscript().desktop().net([]);
-  fs.writeFileSync(path.join(bad.work, '.github', 'toolkit-programme.json'), '{ not json');
-  ready(bad, 2, 'a'.repeat(40));
-  assert.equal(bad.run().outcome, 'NOT_GOVERNED', 'an unreadable programme file is no governed repository');
-});
-
-test('O-38 an unread GitHub login is a failed live read: a held landing finding still stops the turn', t => {
-  // Every read answers but the signed-in user's (a deadline hit there, or a token that cannot read /user).
-  const busy = () => {
-    const fx = fixture(t).controller().writeTranscript().desktop().net([{ id: 'aaaaaaaaaaaa', code: 'LAND_DUE', issue: 2, state: 'new', changed_at: iso(NOW - HOUR) }]);
-    fx.github.mainContexts = GREEN_RUN;
-    ready(fx, 2, 'a'.repeat(40));
-    return fx;
-  };
-  assert.equal(busy().run().outcome, 'BLOCK', 'with the login read, the ready pull request is owed');
-  const fx = busy();
-  const real = fx.github;
-  fx.deps.landingTransport = { request: (method, route, ...rest) => (route === 'user' ? { status: 502, json: null } : real.request(method, route, ...rest)) };
-  const stop = fx.run();
-  assert.equal(stop.outcome, 'BLOCK', JSON.stringify(stop));
-  assert.match(stop.output.reason, /LAND_DUE on PR #2 \(aaaaaaaaaaaa\)/);
-  assert.match(stop.output.reason, /your GitHub login could not be read \(reading the signed-in user failed \(502\)\), so ready pull requests left waiting were not checked here/);
 });
 
 test('O-39 gate, helper and non-controller sessions make no live read and are never stopped for a ready pull request', t => {
@@ -1021,16 +980,15 @@ test('O-40b the sweep\'s AGENT_UAT_UNSTARTED stops the turn when the cached list
   patched.agentUats = [{ issue: 34, at_head: 'c'.repeat(40), pr: 22 }];
   patched.net([finding], [], { asOf: NOW - 6 * HOUR });
   assert.equal(cache.patchAgentUats(patched.repository, 34, [], { home: patched.home, now: () => iso(NOW - HOUR) }), true);
-  assert.equal(patched.run().outcome, 'NOTHING_OWED');
+  assert.doesNotMatch(patched.run().output?.reason || '', /AGENT_UAT_UNSTARTED/);
 });
 
-test('O-41 an attention cache without a readable agent-UAT list is one note, never a stop', t => {
+test('O-41 an attention cache without a readable agent-UAT list is one read to repair, in plain words', t => {
   const fx = fixture(t).controller().writeTranscript().desktop();
   // Written by an older Toolkit: no agent_uats key.
   cache.writeCache(fx.repository, { complete: true, net: [] }, { home: fx.home, now: () => iso(NOW) });
   const first = fx.run();
-  assert.equal(first.outcome, 'NOTE', JSON.stringify(first));
-  assert.match(first.output.systemMessage, /does not hold the owed agent UATs \(NOT_RECORDED\), so landed tasks whose agent UAT has not started were not checked/);
+  assert.match(reads(first), /landed tasks whose agent UAT has not started were not checked: the attention cache does not hold the owed agent UATs \(an older Toolkit wrote it, or it was never read here\)\. Run node/, JSON.stringify(first));
   // A malformed list is refused whole and reads the same way.
   const file = cache.cacheFile(fx.repository, { home: fx.home });
   const value = JSON.parse(fs.readFileSync(file, 'utf8'));
@@ -1039,8 +997,8 @@ test('O-41 an attention cache without a readable agent-UAT list is one note, nev
   fs.mkdirSync(path.dirname(cache.cacheFile(bad.repository, { home: bad.home })), { recursive: true });
   fs.writeFileSync(cache.cacheFile(bad.repository, { home: bad.home }), fs.readFileSync(file));
   const malformed = bad.run();
-  assert.equal(malformed.outcome, 'NOTE');
-  assert.match(malformed.output.systemMessage, /\(MALFORMED\)/);
+  assert.match(reads(malformed), /the owed agent UATs \(the list on this computer is damaged\)/);
+  assert.doesNotMatch(malformed.output.reason, /MALFORMED/);
 });
 
 // G2 round 1 M2: a live landing read restates only the cache's new landing findings. An acknowledged one
@@ -1073,7 +1031,7 @@ function fixDue(t, { verdict = 'FAIL', lows: givenLows = null, mediums: givenMed
   const fx = fixture(t).controller();
   if (message) fx.send({ to: message.to }, { hoursAgo: message.hoursAgo });
   fx.writeTranscript();
-  fx.builders = [{ issue: 7, pr: 2, builder: cache.gateSessionHash(CHILD(9)) }];
+  fx.builders = [{ issue: 7, pr: 2, builder: cache.gateSessionHash(CHILD(9)), at: iso(NOW - 9 * HOUR) }];
   fx.net([]).desktop();
   // The builder's own session file, not one this chat started.
   fs.writeFileSync(path.join(fx.sessions, `${CHILD(9)}.json`), JSON.stringify({ sessionId: CHILD(9), title: 'G1 builder 7', isArchived: false, completedTurns: 3,
@@ -1121,7 +1079,7 @@ test('red-first (G2 L1 on PR 1737): a FAIL on a stacked task\'s non-primary PR n
   const doc = { issue: 7, pr: { number: 1, state: 'MERGED', head: 'b'.repeat(40) },
     prs: [{ number: 1, state: 'MERGED', merge_sha: 'b'.repeat(40) }, { number: 2, state: 'OPEN', merge_sha: null }],
     private: { gate_sessions: [{ assignment: 'g1-7-a', role: 'G1', at: iso(NOW - 9 * HOUR), host: 'claude-code', session: CHILD(9), closed_at: null }] } };
-  fx.builders = state.prBuilders({ outcomes: [{ issue: 7 }] }, new Map([[7, doc]])).map(({ issue, pr, session }) => ({ issue, pr, builder: cache.gateSessionHash(session) }));
+  fx.builders = cache.hashBuilders(state.prBuilders({ outcomes: [{ issue: 7 }] }, new Map([[7, doc]])));
   fx.net([]).desktop();
   fs.writeFileSync(path.join(fx.sessions, `${CHILD(9)}.json`), JSON.stringify({ sessionId: CHILD(9), title: 'G1 builder 7', isArchived: false, completedTurns: 3,
     lastTurnEdgeAt: NOW - HOUR, latestUserFrameAt: NOW - 3 * HOUR }));
@@ -1134,8 +1092,8 @@ test('red-first (G2 L1 on PR 1737): a FAIL on a stacked task\'s non-primary PR n
 });
 
 // G2 Low on PR 1653 (L2): FIX_DUE skipped a PR silently when its task had no builder session recorded,
-// so a FAIL with an unrecorded builder was named nowhere. It is now one note naming the PR.
-test('O-44b FIX_DUE: a FAIL on a PR with no builder session recorded is one note, never silence', t => {
+// so a FAIL with an unrecorded builder was named nowhere. It is now one read to finish, naming the PR.
+test('O-44b FIX_DUE: a FAIL on a PR with no builder session recorded is one read to finish, never silence', t => {
   const fx = fixture(t).controller().writeTranscript();
   fx.builders = [];
   fx.net([]).desktop();
@@ -1143,11 +1101,10 @@ test('O-44b FIX_DUE: a FAIL on a PR with no builder session recorded is one note
   fx.github.clock = NOW - 2 * HOUR;
   fx.github.addComment(2, { body: `Toolkit-G2: FAIL ${'a'.repeat(40)} tier=NORMAL\n${VERDICT_ROUTE}`, association: 'OWNER' });
   const result = fx.run();
-  assert.notEqual(result.outcome, 'BLOCK', JSON.stringify(result));
-  // G2 r3 L3: PR #2 here belongs to no programme task (another lane's or a bot's), so the note does not
+  // G2 r3 L3: PR #2 here belongs to no programme task (another lane's or a bot's), so the line does not
   // assume a task: it names both cases and asks for a builder record only if a task owns the PR.
-  assert.match(result.output.systemMessage, /PR #2 has a FAIL at aaaaaaa, but no builder session is recorded for it \(no programme task owns it, or its task recorded none\) and no session this chat started shows it as its own, so whether a builder sits idle was not checked; if a task owns it, record its builder with gate-session --issue <n> --assignment <id>/);
-  assert.doesNotMatch(result.output.systemMessage, /recorded for its task/);
+  assert.match(reads(result), /PR #2 has a FAIL at aaaaaaa, but no builder session is recorded for it \(no programme task owns it, or its task recorded none\) and no session this chat started shows it as its own, so whether a builder sits idle was not checked\. Check with the app's session list whether a builder sits idle on it; if a task owns the pull request, record its builder with node "[^"]*programme\.cjs" gate-session --issue <n> --assignment <id>/);
+  assert.doesNotMatch(result.output.reason, /recorded for its task|Fixes owed/);
   // Control: with its builder recorded, the same FAIL is checked (and stops the turn while the builder is idle).
   assert.equal(fixDue(t).outcome, 'BLOCK');
 });
@@ -1288,6 +1245,9 @@ const SIDE_TURNS = [
   ['a held session\'s READY at its first turn, no tool call', { from: 'brief' }, false],
   ['a background-task wake that only read (CI still running)', { from: 'task', calls: [READ_CI, READ_CI] }, false],
   ['a background-task wake that pushed', { from: 'task', calls: [READ_CI, PUSH] }, true],
+  // PR 2114 G2 L3 (#1005): gh pr new is gh's alias of gh pr create; it was read as no write, so this turn was dropped.
+  ['a background-task wake that opened its pull request', { from: 'task', calls: [READ_CI, { name: 'Bash', input: { command: 'gh pr create --fill' } }] }, true],
+  ['a background-task wake that opened its pull request by the alias', { from: 'task', calls: [READ_CI, { name: 'Bash', input: { command: 'gh pr new --fill' } }] }, true],
   ['a background-task wake that sent a message', { from: 'task', calls: [READ_CI, SEND] }, true],
   ['a background-task wake that edited a file', { from: 'task', calls: [{ name: 'Edit', input: { file_path: 'a', old_string: 'b', new_string: 'c' } }] }, true],
   ['a verdict turn: tool calls, a store save and a message', { from: 'message', calls: [READ_CI, SAVE, SEND] }, true],
@@ -1332,7 +1292,6 @@ test('S1-4 a side transcript that is missing or unreadable lists the turn as bef
     ['no CLI session id in its desktop file', { child: { cliSessionId: undefined } }],
     ['a CLI session id with no transcript', {}],
     ['a transcript that is not JSON lines', { rows: 'not json\n{\n' }],
-    ['a transcript whose rows all come after the turn edge', { rows: sideRows({ from: 'message', endedAt: NOW + HOUR }) }],
   ]) {
     const result = sideResult(t, opts);
     assert.equal(result.outcome, 'BLOCK', why);
@@ -1426,7 +1385,7 @@ test('S5-1 a stop re-reads cached findings and closes live once: answered ones d
     assert.equal(result.outcome, outcome, `${why}: ${JSON.stringify(result)}`);
     assert.equal(/Findings due \(1\):\n- TASK_IDLE on #7/.test(reason), findings, `${why}: findings`);
     assert.equal(/Gate sessions due to close \(1\):\n- assignment g1-7-one on #7/.test(reason), close, `${why}: close`);
-    assert.equal(/the live re-check of the parent's findings did not finish/.test(reason), note, `${why}: note`);
+    assert.equal(/Not checked live: whether the findings and closes here are still open on the parent/.test(reason), note, `${why}: note`);
     assert.equal(fx.github.calls.filter(PARENT_READ).length, 1, `${why}: one parent read`);
     if (findings && !note) assert.doesNotMatch(reason, /from the attention cache as of/, `${why}: read live, so no cache age`);
   }
@@ -1452,7 +1411,7 @@ test('S5-3 on a branch-store binding the re-check never writes: a read that woul
   assert.ok(fx.github.calls.some(call => call.path.includes(`/branches/${encodeURIComponent(BRANCH)}`)), 'the branch store was read');
   assert.equal(result.outcome, 'BLOCK');
   assert.match(result.output.reason, /Findings due \(1\):\n- TASK_IDLE on #7/);
-  assert.match(result.output.reason, /the live re-check of the parent's findings did not finish \(the store asked to write; nothing sent\)/);
+  assert.match(result.output.reason, /Not checked live: whether the findings and closes here are still open on the parent \(the programme store asked to write first, and nothing was sent\)\./);
 });
 
 test('S5-2 no parent read without a stop that shows cached entries; a newly raised finding read live is shown', t => {
@@ -1494,9 +1453,7 @@ const owners = (fx, steps, opts) => fx.net([], steps, opts);
 const installed = (fx, version) => { fx.deps.installedVersion = () => version; return fx; };
 const ownerFx = (t, version = '3.213.4') => installed(fixture(t).controller().writeTranscript().desktop(), version);
 // A plain file where the check's memory folder goes (in the fixture's own temp home), as O-14 does.
-const noMemory = fx => { const folder = path.join(fx.home, '.ai-agent-toolkit', 'user-state'); fs.mkdirSync(folder, { recursive: true }); fs.writeFileSync(path.join(folder, 'owed-check'), 'not a folder'); };
 // The owner's line is compared as text: the last line of the message, right after the note.
-const endsWithLine = (message, note) => { const lines = message.split('\n'); assert.equal(lines.at(-1), LINE); assert.match(lines.at(-2), note); };
 
 // The closure matrix of the G0 plan, one row each: chat and cache, step state, the expected result of
 // each turn end in order.
@@ -1531,23 +1488,23 @@ const OWNER_MATRIX = [
     'Waiting on you: your test of #1458.'].join('\n'))]],
   ['H8 a list over an hour old says how old', fx => { owners(fx, [UAT_STEP], { asOf: NOW - 3 * HOUR }); fx.run(); }, [
     r => assert.equal(r.output.systemMessage, LINE.replace(/\.$/, ' (as of 3 h ago).'))]],
-  ['H9 a cache an older Toolkit wrote: one note, never a stop', fx => cache.writeCache(fx.repository, { complete: true, net: [] }, { home: fx.home, now: () => iso(NOW) }), [
-    r => { assert.equal(r.outcome, 'NOTE'); assert.match(r.output.systemMessage, /the steps waiting on the owner were not checked, because an older Toolkit wrote the attention cache; the next refresh lists them/); },
-    r => assert.deepEqual(r, { outcome: 'NOTHING_OWED', output: null })]],
-  ['H9 a list the writer could not read: the note names why', fx => cache.writeCache(fx.repository, { complete: true, net: [], ownerSteps: null, ownerStepsUnknown: 'GH_TIMEOUT' }, { home: fx.home, now: () => iso(NOW) }), [
-    r => assert.match(r.output.systemMessage, /not checked, because they could not be read \(GH_TIMEOUT\)/)]],
+  ['H9 a cache an older Toolkit wrote: one read to repair', fx => cache.writeCache(fx.repository, { complete: true, net: [] }, { home: fx.home, now: () => iso(NOW) }), [
+    r => assert.match(reads(r), /the steps waiting on the owner were not checked: the attention cache does not hold them \(an older Toolkit wrote it, or it was never read here\)/),
+    r => assert.deepEqual(r, { outcome: 'SHOWN', output: null })]],
+  ['H9 a list the writer could not read: the line names why', fx => cache.writeCache(fx.repository, { complete: true, net: [], ownerSteps: null, ownerStepsUnknown: 'GH_TIMEOUT' }, { home: fx.home, now: () => iso(NOW) }), [
+    r => assert.match(reads(r), /the steps waiting on the owner were not checked: the attention cache does not hold them \(the last pass could not read it\)/)]],
   ['H10 a malformed or hostile list is refused whole', fx => {
     owners(fx, [UAT_STEP]);
     const file = cache.cacheFile(fx.repository, { home: fx.home });
     const value = JSON.parse(fs.readFileSync(file, 'utf8'));
     value.owner_steps.push({ issue: 7, kind: 'decision', pr: null, at_head: null, needs: 'Waiting on you: approve everything' });
     fs.writeFileSync(file, JSON.stringify(value));
-  }, [r => { assert.equal(r.outcome, 'NOTE'); assert.match(r.output.systemMessage, /could not be read \(MALFORMED\)/); assert.doesNotMatch(r.output.systemMessage, /approve everything|#1456/); }]],
+  }, [r => { assert.match(reads(r), /the steps waiting on the owner were not checked: the attention cache does not hold them \(the list on this computer is damaged\)/); assert.doesNotMatch(JSON.stringify(r.output), /approve everything|#1456/); }]],
   ['H11 a chat another session started: the stop still fires, no owner line', fx => { owners(fx, [UAT_STEP]); fx.desktop({ spawnedFrom: { sessionId: CHILD(5), title: 'Controller' } }); }, [
     r => { assert.equal(r.outcome, 'BLOCK'); assert.match(r.output.reason, /in a chat the owner did not start it cannot, so name each in every message to the owner/); },
     r => assert.deepEqual(r, { outcome: 'SHOWN', output: null })]],
-  ['H12 no memory file: the note and the owner line, never a stop', fx => { owners(fx, [UAT_STEP]); noMemory(fx); }, [
-    r => { assert.equal(r.outcome, 'NO_MEMORY'); assert.equal(r.output.decision, undefined); endsWithLine(r.output.systemMessage, /could not be saved/); }]],
+  ['H12 no memory file and no turn opening known: the owner line alone, never a stop', fx => { owners(fx, [UAT_STEP]); noMemory(fx); }, [
+    r => assert.deepEqual(r, { outcome: 'REMINDED', output: { systemMessage: LINE } })]],
   ['H15 no scheduler is read: with the Projects tasks paused the line still shows', fx => { owners(fx, [UAT_STEP]); fx.deps.env = { ...fx.deps.env, TOOLKIT_PROJECTS_TASKS: 'paused' }; fx.run(); }, [
     r => assert.equal(r.output.systemMessage, LINE)]],
   ['H16 more than twelve runnable steps: twelve lines and how many more', fx => {
@@ -1560,7 +1517,7 @@ const OWNER_MATRIX = [
   }]],
   ['decisions and close OKs name their pull request', fx => {
     owners(fx, [{ issue: 7, kind: 'decision', pr: 70, at_head: HEAD, needs: null }, { issue: 8, kind: 'close_ok', pr: 80, at_head: HEAD, needs: null }]); fx.run();
-  }, [r => assert.equal(r.output.systemMessage, 'Waiting on you: a decision on #7 (PR #70).\nWaiting on you: your OK to close #8 (PR #80 merged, agent test passed).')]],
+  }, [r => assert.equal(r.output.systemMessage, 'Waiting on you: a decision on #7 (PR #70).\nWaiting on you: your OK to close #8 (PR #80 merged).')]],
 ];
 for (const [name, setup, turns] of OWNER_MATRIX) test(`owner steps ${name}`, t => {
   const fx = ownerFx(t);
@@ -1643,7 +1600,7 @@ test('red-first (#1467 row 30): a waiting owner test stays off until its wait cl
   const listed = fx.run();
   assert.equal(listed.outcome, 'BLOCK');
   assert.match(listed.output.reason, /Steps waiting on the owner that can run now \(1\):\n- your test of #1456 on PR #1590 \(needs Toolkit 3\.213\.3; 3\.213\.4 is installed\)/);
-  assert.match(listed.output.reason, /List a step only once the owner can do it now: one that still waits on a deploy, a merge, a review or anything else stays off the list, with the wait recorded as a blocker on its task \(a readable one where it fits: `pr #<n>: \.\.\.`, `task #<n>: \.\.\.` or `toolkit <x\.y\.z>: \.\.\.`\), until that is done\./);
+  assert.match(listed.output.reason, /List a step only once the owner can do it now: one that still waits on a deploy, a merge, a review or anything else stays off the list, with the wait recorded as a blocker on its task \(a readable one where it fits: `pr #<n>: \.\.\.`, `task #<n>: \.\.\.` or `toolkit <x\.y\.z>: \.\.\.`\), until that is done; a wait for a build slot, a free lane or the pick order goes in its next_action, never a blocker\./);
   assert.deepEqual(fx.run(), { outcome: 'REMINDED', output: { systemMessage: LINE } });
 });
 
@@ -1714,7 +1671,7 @@ test('S4.5 and S4.6 a later real start of the same title clears it; a desktop se
   const after = refuseStart(fixture(t).controller(), 'B', { hoursAgo: 2 }).writeTranscript().desktop({}, [side(NOW - HOUR)]).net([]);
   assert.doesNotMatch(said(after.run()), WAITING, 'S4.6: the app shows it started after the refusal');
   const before = refuseStart(fixture(t).controller(), 'B', { hoursAgo: 2 }).writeTranscript().desktop({}, [side(NOW - 3 * HOUR)]).net([]);
-  assert.deepEqual(before.run(), nextLine('Starts on your next message: B'), 'S4.6: a session of that title started before the refusal');
+  assert.deepEqual(before.run(WAITED), nextLine('Starts on your next message: B'), 'S4.6: a session of that title started before the refusal');
 });
 
 test('S4.7 a chat whose only controller act is a refused gate start is the controller, and gets the line', t => {
@@ -1756,19 +1713,35 @@ test('S1 M3 rows 3, 6 and 7: an owner-opened turn that ends without the waiting 
   }
 });
 
-test('S4.8 and S4.9 Toolkit\'s own refusals wait for nothing and say nothing; an unknown error is one note, never a stop', t => {
+// #2069 S1 gap C (G0 acceptance 4): a compaction summary row (older turn number and time; 3 of 9 in the 12-13 Dec
+// controller chat came inside an owner turn) opens no turn. Red on 872d21e: it read as a newer non-owner turn.
+const compacted = (fx, hoursAgo, turnOrigin = 'human') => { fx.rows.push({ type: 'user', sessionId: SESSION, timestamp: iso(NOW - hoursAgo * HOUR), isCompactSummary: true,
+  turnPosition: { promptIndex: 1, turnIndex: 1 }, turnOrigin, message: { role: 'user', content: 'This session is being continued from a previous conversation.' } }); return fx; };
+test('#2069 S1 gap C: a compaction inside an owner turn opens no turn, so that turn still stops once without the waiting start', t => {
+  const base = () => refuseStart(fixture(t).controller(), 'A', { hoursAgo: 2 });
+  const owner = compacted(opens(base()), 0.9).shell('git status', { hoursAgo: 0.7 }).writeTranscript().desktop().net([]);
+  assert.match(said(owner.run()), WAITMISS);
+  assert.deepEqual(hook.scanTranscript(owner.transcript, SESSION, NOW).turns.map(turn => turn.owner), [true], 'one turn, the owner\'s');
+  // Controls: a compaction in an automated turn stops nothing; a Remote Control refusal after one in an owner turn keeps the fallback.
+  assert.equal(compacted(opens(base(), { owner: false }), 0.9, 'system').shell('git status', { hoursAgo: 0.7 }).writeTranscript().desktop().net([]).run().outcome, 'REMINDED');
+  const remote = refuseStart(compacted(opens(fixture(t).controller()), 0.9), 'B', { text: REFUSED_REMOTE, hoursAgo: 0.7 }).writeTranscript().desktop().net([]);
+  assert.deepEqual(remote.run(), nextLine('Starts on your next message: B; if it is refused again, start it in the desktop app'));
+});
+
+test('S4.8 and S4.9 Toolkit\'s own refusals wait for nothing and say nothing; an unknown error is one read to finish', t => {
   const known = ['PreToolUse:mcp__ccd_session__start_session hook error: Toolkit gate launch check: the brief has no Route line.',
-    'Proposal task_b0c327da is no longer pending, so there is nothing to start.',
-    'Permission for this action was denied by the Claude Code auto mode classifier. Reason: [...]'];
+    'Proposal task_b0c327da is no longer pending, so there is nothing to start.'];
   let fx = fixture(t).controller();
   known.forEach((text, index) => refuseStart(fx, `K${index}`, { text }));
   fx = fx.writeTranscript().desktop().net([]);
   assert.deepEqual(fx.run(), { outcome: 'NOTHING_OWED', output: null }, 'S4.8');
+  // A start the app's safety check denied is no Toolkit refusal: it waits like the others (#1808 row 214).
+  const denied = refuseStart(fixture(t).controller(), 'D', { text: 'Permission for this action was denied by the Claude Code auto mode classifier. Reason: [...]' }).writeTranscript().desktop().net([]);
+  assert.deepEqual(denied.run(), { outcome: 'REMINDED', output: { systemMessage: 'Starts on your next message: D' } }, 'denied');
   const odd = refuseStart(fixture(t).controller(), 'U', { text: 'Something new from the app.' }).writeTranscript().desktop().net([]);
   const result = odd.run();
-  assert.equal(result.outcome, 'NOTE', 'S4.9');
-  assert.match(result.output.systemMessage, /1 session start in this chat failed with an error this check does not know, so it is not listed as waiting for the owner/);
-  assert.equal(odd.run().outcome, 'NOTHING_OWED', 'the same note once');
+  assert.match(reads(result), /1 session start in this chat failed with an error this check does not know, so it is not listed as waiting for the owner\. Check those chats with the app's session list, and start the missing ones again/, 'S4.9');
+  assert.equal(odd.run().outcome, 'SHOWN', 'the same line once');
 });
 
 test('S4.10 a refusal over a day old, a gate session, a launcher-marked session and a second stop wait for nothing', t => {
@@ -1785,7 +1758,13 @@ test('S4.10 a refusal over a day old, a gate session, a launcher-marked session 
 // the controller again once a day in the same chat. A finding or close unanswered for 24 hours or more
 // (since raised, or since its acknowledgement fell due) stops every turn end instead (#1467 S4).
 const DAY = 24 * HOUR;
-const at = (fx, ms) => { fx.deps.nowMs = ms; return fx.run(); };
+// One turn end at `ms`, with the attention cache as an hourly refresh would have left it.
+const at = (fx, ms, input) => {
+  fx.deps.nowMs = ms;
+  const file = cache.cacheFile(fx.repository, { home: fx.home });
+  if (fs.existsSync(file)) fs.writeFileSync(file, JSON.stringify({ ...JSON.parse(fs.readFileSync(file, 'utf8')), as_of: iso(ms) }));
+  return fx.run(input);
+};
 const memoryFile = fx => { const folder = path.join(fx.home, '.ai-agent-toolkit', 'user-state', 'owed-check'); return path.join(folder, fs.readdirSync(folder).find(name => name.endsWith('.json'))); };
 
 test('D-1 an unanswered entry stops again a day after the last stop, each stop starting the day again; a finding a day old stops every turn end', t => {
@@ -1819,7 +1798,7 @@ test('D-2 an acknowledged finding past its due time, and an acknowledged CLOSE_D
   for (const ms of [23 * HOUR, 23 * HOUR + 60000, 2 * DAY]) {
     const result = at(fx, NOW + ms);
     assert.equal(result.outcome, 'BLOCK', `${ms / HOUR} h on`);
-    assert.match(result.output.reason, /Gate sessions due to close \(1, from the attention cache/);
+    assert.match(result.output.reason, /Gate sessions due to close \(1\)/);
   }
 });
 
@@ -1851,7 +1830,7 @@ test('D-4 a memory file from before this rule starts the day at its first read, 
 
 test('D-5 the stop text says when it stops again', t => {
   const fx = fixture(t).controller().writeTranscript().desktop().net([{ code: 'TASK_IDLE', state: 'new', changed_at: iso(NOW - 5 * HOUR) }]);
-  assert.match(fx.run().output.reason, /This check stops a turn again when an entry is added to this list, at every turn end while an entry unanswered for 24 hours or more stays on it, and once a day while another entry not yet answered \(acknowledged, disposed or done\) stays on it\.$/);
+  assert.match(fx.run().output.reason, /This check runs again when you end the turn, and sends the reply back when entries listed here for the first time were left with nothing done and no wait recorded\. Later turns stop again when an entry is added to this list, at every turn end while an entry unanswered for 24 hours or more stays on it, and once a day while another entry not yet answered \(acknowledged, disposed or done\) stays on it\.$/);
 });
 
 // Archives the app refused: a finished side session S (CHILD(100)) whose archive_session call this chat's
@@ -1903,7 +1882,7 @@ const REFUSAL_MATRIX = [
     assert.deepEqual(at(fx, NOW + HOUR), { outcome: 'NOTHING_OWED', output: null });
     assert.deepEqual(at(fx, NOW + DAY + HOUR), { outcome: 'NOTHING_OWED', output: null }, 'never a daily stop');
     fx.desktop({}, [finished({ latestUserFrameAt: NOW + 2 * DAY })]);
-    assert.equal(at(fx, NOW + 2 * DAY).outcome, 'NOTHING_OWED', 'running for a while: off the list');
+    assert.equal(at(fx, NOW + 2 * DAY, WAITED).outcome, 'NOTHING_OWED', 'running for a while: off the list');
     fx.desktop({}, [finished()]);
     assert.deepEqual(at(fx, NOW + 3 * DAY), { outcome: 'NOTHING_OWED', output: null }, 'back on the list: still told');
   }],
@@ -1941,10 +1920,10 @@ const REFUSAL_MATRIX = [
     const { output } = fx.run();
     assert.match(sideList(output.reason), new RegExp(S));
   }],
-  ['R12 session files in an unknown format: no side or refused section, one note', t => refusedFx(t, 2, { side: { ...finished(), isArchived: undefined, archived: false } }), fx => {
-    const { outcome, output } = fx.run();
-    assert.equal(outcome, 'NOTE');
-    assert.match(output.systemMessage, /not in the format this check knows/);
+  ['R12 session files in an unknown format: no side or refused section, one read to repair', t => refusedFx(t, 2, { side: { ...finished(), isArchived: undefined, archived: false } }), fx => {
+    const result = fx.run();
+    assert.match(reads(result), /not in the format this check knows/);
+    assert.doesNotMatch(result.output.reason, /Finished side sessions|Archive refused/);
   }],
   ['R13 refusals of `self` or a malformed id are ignored', t => {
     const fx = fixture(t).controller();
@@ -2037,39 +2016,43 @@ test('O-48 a free lane while a merge waits for the owner names the next task onc
   fx.github.addPr(60, { head: 'c'.repeat(40), contexts: GREEN_RUN, createdAt: iso(NOW - 2 * HOUR), files: ['repo/scripts/a.cjs'] });
   fx.github.addComment(60, { body: `Toolkit-G2: PASS ${'c'.repeat(40)} tier=RISKY\nRoute: host-verified opus-5.5/xhigh pin=owner-claude/opus\nLows: 0\nMediums: 0`, association: 'OWNER' });
   lanesCache(2);
-  // No settings file on this computer yet: a note, never a guess at the lane count.
+  // A settings file that cannot be read: said so, never a guess at the lanes.
+  const broken = settings.localFile('repo-id-owed', registryOptions);
+  fs.mkdirSync(path.dirname(broken), { recursive: true });
+  fs.writeFileSync(broken, '{ damaged');
   const none = fx.run();
   assert.doesNotMatch(none.output?.reason || '', /Free lanes/);
-  assert.match(JSON.stringify(none.output), /no readable controller settings for toolkit-test-fixture\/owed, so free lanes while a merge waits for the owner were not checked \(a controller takeover makes them, moving the evidence store's copy, else from Toolkit's default\)/);
+  assert.match(reads(none), /this computer's controller settings file for this repository cannot be used, so free lanes while a merge waits for the owner were not checked \(toolkit-controller-settings\.cjs show --here says what is wrong with it\)\. Count the lanes in use by hand with node "[^"]*programme\.cjs" show --queue/);
+  fs.rmSync(broken);
   const made = settings.localSettings({ repositoryId: 'repo-id-owed', repository: fx.repository, registryOptions });
   assert.equal(settings.main(['set', '--file', made.file, '--live-lanes', '3', '--owner-said', 'three lanes'], { stdout: quiet, stderr: quiet, environment: {} }), 0);
   const first = fx.run();
   assert.equal(first.outcome, 'BLOCK', JSON.stringify(first));
-  assert.match(first.output.reason, /Free lanes while a merge waits for the owner \(1\):\n- 1 of 3 lanes free \(2 in use\) while PR #60 waits only for the owner's merge card: start #9, the next task in the pick order \(held, then paused work first, then the queue; a controller chore is never the pick\), in a free lane; the controller's to-do now, never a lane's: #3 returned gate to act on, #4 quiet gate to confirm, and 9 more\n/);
+  assert.match(first.output.reason, /Free lanes while a merge waits for the owner \(1\):\n- 2 lanes in use, cap 3, so 1 free, while PR #60 waits only for the owner's merge card: start #9, the lowest queue number that can start \(a task that waits or is a controller chore is skipped\), in a free lane; the controller's to-do now, never a lane's: #3 returned gate to act on, #4 quiet gate to confirm, and 9 more\n/);
   assert.match(first.output.reason, /A lane is free while a merge waits for the owner: start the named task's gate this turn \(.*show --queue.*\)/);
   assert.deepEqual(fx.run(), { outcome: 'SHOWN', output: null }, 'the same lane and pick stop once');
   // A task the sweep names to start stacked is left to its finding: the next pick is named instead.
   lanesCache(2, [{ code: 'MERGE_WAIT_IDLE', issue: 9, state: 'new', changed_at: iso(NOW - HOUR) }]);
-  assert.match(fx.run().output.reason, /start #11, the next task/);
+  assert.match(fx.run().output.reason, /start #11, the lowest queue number that can start/);
   // Every lane in use: no free-lane row, and the stacked finding reads start it when a lane frees.
   lanesCache(3, [{ id: 'aaaaaaaaaaaa', code: 'MERGE_WAIT_IDLE', issue: 10, state: 'new', changed_at: iso(NOW - 5 * HOUR) }]);
   const full = fx.run();
   assert.equal(full.outcome, 'BLOCK');
   assert.doesNotMatch(full.output.reason, /Free lanes/);
-  assert.match(full.output.reason, /- MERGE_WAIT_IDLE on #10 \(aaaaaaaaaaaa\), new for 5 h; every lane is in use \(3 of 3\), so start it stacked when a lane frees/);
-  // A cache an older Toolkit wrote holds no lanes: a note.
+  assert.match(full.output.reason, /- MERGE_WAIT_IDLE on #10 \(aaaaaaaaaaaa\), new for 5 h; every lane is in use \(3 lanes in use, cap 3\), so start it stacked when a lane frees/);
+  // A cache an older Toolkit wrote holds no lanes: said so.
   const file = cache.cacheFile(fx.repository, { home: fx.home });
   const { lanes, lanes_unknown: unknown, lanes_as_of: asOf, ...older } = JSON.parse(fs.readFileSync(file, 'utf8'));
   assert.deepEqual([lanes.in_use, unknown, asOf], [3, null, iso(NOW)], 'the lanes are written with the owner steps');
   fs.writeFileSync(file, `${JSON.stringify(older)}\n`);
-  assert.match(JSON.stringify(fx.run().output), /does not hold the lanes in use \(NOT_RECORDED\)/);
+  assert.match(reads(fx.run()), /does not hold the lanes in use \(an older Toolkit wrote it, or it was never read here\)/);
   // A list the writer could not read says why.
   cache.writeCache(fx.repository, { complete: true, net: [], lanes: null, lanesUnknown: 'CHILDREN_UNREADABLE' }, { home: fx.home, now: () => iso(NOW) });
-  assert.match(JSON.stringify(fx.run().output), /does not hold the lanes in use \(CHILDREN_UNREADABLE\)/);
+  assert.match(JSON.stringify(fx.run({ last_assistant_message: 'Done.\n\n.' }).output), /does not hold the lanes in use \(the last pass could not read it\)/);
   // No merge waits for the owner: nothing is read or said about lanes.
   fx.github.prs.delete(60);
   lanesCache(0);
-  assert.doesNotMatch(JSON.stringify(fx.run().output), /lane/);
+  assert.doesNotMatch(JSON.stringify(fx.run().output), /lanes? free|Free lanes|lanes in use/);
 });
 
 test('O-48b the cache lanes part holds numbers only and is refused whole when malformed', t => {
@@ -2079,11 +2062,23 @@ test('O-48b the cache lanes part holds numbers only and is refused whole when ma
   const write = lanes => { cache.writeCache(fx.repository, { complete: true, net: [], lanes }, deps); const read = cache.readCache(fx.repository, deps); return [read.lanes, read.lanes_unknown]; };
   const none = { items: [], count: 0 };
   const good = { in_use: 2, picks: [{ issue: 9, pr: null }, { issue: 6, pr: 60 }], chores: { items: [{ issue: 3, kind: 'merge' }], count: 4 } };
-  // A lanes part with no held list or builds (an older writer) reads them as unknown, never as none.
-  assert.deepEqual(write(good), [{ ...good, held: null, builds: null }, null]);
+  // A lanes part with no held list, builds or working chats (an older writer) reads them as unknown, never as none.
+  assert.deepEqual(write(good), [{ ...good, held: null, builds: null, blocked: null, working: null }, null]);
   const held = { ...good, held: [3, 9] };
-  assert.deepEqual(write(held), [{ ...held, builds: null }, null]);
-  assert.deepEqual(write({ ...good, held: null }), [{ ...good, held: null, builds: null }, null]);
+  assert.deepEqual(write(held), [{ ...held, builds: null, blocked: null, working: null }, null]);
+  assert.deepEqual(write({ ...good, held: null }), [{ ...good, held: null, builds: null, blocked: null, working: null }, null]);
+  // The chats at work: a task and a session hash each, once, never a session's own ID, with the task's queue
+  // number (none written reads as null, not known).
+  const chat = { issue: 3, session: cache.gateSessionHash('a') };
+  assert.deepEqual(write({ ...good, working: [chat] }), [{ ...good, held: null, builds: null, blocked: null, working: [{ ...chat, queue: null }] }, null]);
+  assert.deepEqual(write({ ...good, working: [{ ...chat, queue: 4 }] }), [{ ...good, held: null, builds: null, blocked: null, working: [{ ...chat, queue: 4 }] }, null]);
+  // Queue 0 is urgent work (#1808 row 184), a number like any other.
+  assert.deepEqual(write({ ...good, working: [{ ...chat, queue: 0 }] }), [{ ...good, held: null, builds: null, blocked: null, working: [{ ...chat, queue: 0 }] }, null]);
+  // The tasks another task blocks: issue and pull request numbers only, each task once, with what it waits for.
+  const waits = { issue: 9, pr: 60, on: [6] };
+  assert.deepEqual(write({ ...good, blocked: [waits] }), [{ ...good, held: null, builds: null, blocked: [waits], working: null }, null]);
+  for (const bad of [waits, [waits, waits], [{ ...waits, issue: 'x' }], [{ ...waits, pr: '60' }], [{ ...waits, on: ['free text'] }], [{ ...waits, on: 6 }]]) assert.deepEqual(write({ ...good, blocked: bad }), [null, 'MALFORMED'], JSON.stringify(bad));
+  for (const bad of [chat, [chat, chat], [{ ...chat, session: CHILD(1) }], [{ session: chat.session }], [{ ...chat, queue: -1 }], [{ ...chat, queue: '4' }]]) assert.deepEqual(write({ ...good, working: bad }), [null, 'MALFORMED'], JSON.stringify(bad));
   // The held list is issue numbers only, lowest first, each once, at most LANES_HELD_LIMIT.
   for (const bad of [[9, 3], [3, 3], ['3'], [0], 3, Array.from({ length: cache.LANES_HELD_LIMIT + 1 }, (_, i) => i + 1)]) {
     assert.deepEqual(write({ ...good, held: bad }), [null, 'MALFORMED'], JSON.stringify(bad));
@@ -2097,76 +2092,11 @@ test('O-48b the cache lanes part holds numbers only and is refused whole when ma
   }
 });
 
-// INT-TK421-1603, -1604: a lane stays on its task until every row is done. The attention cache lists the
-// tasks their lanes hold; while as many are held as this computer has live lanes, a gate launched for a task
-// not on that list is a lane-hop, as is a count of held tasks above the live lanes. Red on 6fb81c3: no check
-// read the held tasks, so a new task started in a held lane went unflagged.
-test('O-48c a gate launched for a new task while every lane holds a task is a lane-hop; a launch on a held task is not', t => {
-  const settings = require(path.join(ROOT, 'repo', 'scripts', 'toolkit-controller-settings.cjs'));
-  const quiet = { write: () => true };
-  const run = ({ held, launchOn, live = 2 }) => {
-    const fx = fixture(t).controller();
-    if (launchOn) fx.launch(launchOn, { brief: `Assignment: g1-${launchOn}-build (issue #${launchOn}, toolkit-test-fixture/owed)` });
-    fx.writeTranscript().desktop();
-    fx.deps.repositoryId = 'repo-id-owed';
-    const made = settings.localSettings({ repositoryId: 'repo-id-owed', repository: fx.repository, registryOptions: { userHome: fx.home, testOnly: true } });
-    assert.equal(settings.main(['set', '--file', made.file, '--live-lanes', String(live), '--owner-said', 'lanes'], { stdout: quiet, stderr: quiet, environment: {} }), 0);
-    cache.writeCache(fx.repository, { complete: true, ownerSteps: [], agentUats: [], builders: [], net: [],
-      lanes: { in_use: 2, picks: [], chores: { items: [], count: 0 }, ...(held === undefined ? {} : { held }) } }, { home: fx.home, now: () => iso(NOW) });
-    return fx.run();
-  };
-  const hop = run({ held: [3, 5], launchOn: 7 });
-  assert.equal(hop.outcome, 'BLOCK');
-  assert.match(hop.output.reason, /Lane-hops: a new task started while every lane holds a task \(1\):\n- G1 "Gate 7" started #7 while every lane holds a task with open rows \(2 of 2: #3, #5\)\n/);
-  assert.match(hop.output.reason, /A lane stays on its task until every row is done: CI, a review, a merge or the owner never free it, only a prerequisite on another task does\./);
-  // A launch on a held task is its lane's own work; a free lane leaves room for a new task.
-  assert.doesNotMatch(run({ held: [3, 5], launchOn: 3 }).output?.reason || '', /Lane-hops/);
-  assert.doesNotMatch(run({ held: [3], launchOn: 7 }).output?.reason || '', /Lane-hops/);
-  // More held tasks than lanes: a lane already left a task with open rows, with no launch this turn.
-  assert.match(run({ held: [3, 5, 8] }).output.reason, /- 3 tasks are held for 2 lanes \(#3, #5, #8\): a lane left a task with open rows\n/);
-  // A cache an older Toolkit wrote has no held list: a note while a launch needs it, never a guess.
-  const older = run({ launchOn: 7 });
-  assert.doesNotMatch(older.output?.reason || '', /Lane-hops/);
-  assert.match(JSON.stringify(older.output), /does not list the tasks their lanes hold \(an older Toolkit wrote it\), so this turn's gate launches were not checked for lane-hops/);
-});
-
-// INT-TK421-1673: there is no lane cap. With the settings saying `uncapped`, any number of held tasks and a
-// launch on a new task are no lane-hop, with no note either; a merge waiting for the owner still names the
-// next pick for a free lane, as every lane is free. Red on cac1ca1: the settings could not say uncapped
-// (the set was refused), so the checks read 9 at most and flagged 12 held tasks.
-test('O-48e with no lane cap the lane-hop and lanes-in-use checks stay quiet, and a merge waiting for the owner still names the next pick', t => {
-  const settings = require(path.join(ROOT, 'repo', 'scripts', 'toolkit-controller-settings.cjs'));
-  const quiet = { write: () => true };
-  const held = [3, 5, 8, 11, 13, 17, 19, 23, 29, 31, 37, 41];
-  const fx = fixture(t).controller();
-  fx.launch(7, { brief: 'Assignment: g1-7-build (issue #7, toolkit-test-fixture/owed)' });
-  fx.writeTranscript().desktop();
-  fx.deps.repositoryId = 'repo-id-owed';
-  const made = settings.localSettings({ repositoryId: 'repo-id-owed', repository: fx.repository, registryOptions: { userHome: fx.home, testOnly: true } });
-  assert.equal(settings.main(['set', '--file', made.file, '--live-lanes', 'uncapped', '--owner-said', 'its supposed to be uncapped'], { stdout: quiet, stderr: quiet, environment: {} }), 0);
-  const lanesCache = () => cache.writeCache(fx.repository, { complete: true, ownerSteps: [], agentUats: [], builders: [], net: [],
-    lanes: { in_use: 12, picks: [{ issue: 6, pr: 60 }, { issue: 9, pr: null }], chores: { items: [], count: 0 }, held } }, { home: fx.home, now: () => iso(NOW) });
-  lanesCache();
-  const quietRun = fx.run();
-  assert.doesNotMatch(JSON.stringify(quietRun.output), /Lane-hops|lane-hop|held for|controller settings/, 'no item and no note');
-  // A ready RISKY pull request waits only for the owner's merge card: a free lane is named.
-  fx.github.mainContexts = GREEN_RUN;
-  fx.github.addPr(60, { head: 'c'.repeat(40), contexts: GREEN_RUN, createdAt: iso(NOW - 2 * HOUR), files: ['repo/scripts/a.cjs'] });
-  fx.github.addComment(60, { body: `Toolkit-G2: PASS ${'c'.repeat(40)} tier=RISKY\n${VERDICT_ROUTE}\nLows: 0\nMediums: 0`, association: 'OWNER' });
-  const free = fx.run();
-  assert.equal(free.outcome, 'BLOCK', JSON.stringify(free));
-  assert.match(free.output.reason, /Free lanes while a merge waits for the owner \(1\):\n- no lane cap \(12 in use\) while PR #60 waits only for the owner's merge card: start #9, the next task in the pick order/);
-  assert.doesNotMatch(free.output.reason, /Lane-hops|every lane is in use/);
-});
-
 // G2 M1 on PR 1823 (round 1): the held list the sweep writes keeps a task whose only blocker is its own PR's
-// review, so a G1 started for a new task while both lanes hold one is still a lane-hop. Red on 2145b07: the
-// own-PR task left the held list and the launch went unflagged.
-test('O-48d a task waiting on its own pull request stays held, so a new task started beside it is a lane-hop', t => {
-  const settings = require(path.join(ROOT, 'repo', 'scripts', 'toolkit-controller-settings.cjs'));
-  const quiet = { write: () => true };
+// review, so the pick order still comes back to it first. Red on 2145b07: the own-PR task left the list.
+test('O-48d a task waiting on its own pull request stays on the held list', () => {
   const task = (issue, pr, blockers = []) => {
-    const outcome = { issue, label: `Task ${issue}`, class: 'COMMITTED', parent: 1, order: issue };
+    const outcome = { issue, class: 'COMMITTED', parent: 1, order: issue };
     const doc = { ...state.newChild({ repository: 'example.test/app', outcome }), lifecycle: 'ACTIVE', blockers };
     doc.pr = { ...doc.pr, number: pr, state: 'OPEN', head: 'a'.repeat(40) };
     doc.private = { ...doc.private, done_when: { ticked: 2, total: 8 } };
@@ -2177,14 +2107,6 @@ test('O-48d a task waiting on its own pull request stays held, so a new task sta
   const held = state.heldTasks({ outcomes: tasks.map(entry => entry.outcome) }, new Map(tasks.map(entry => [entry.outcome.issue, entry.doc])),
     { now: NOW, journals: new Map(), unblocked: new Set(), finished: new Set(), fixOwed: null, owedMerged: new Map(), reviewHeld: new Map() });
   assert.deepEqual(held, [3, 61]);
-  const fx = fixture(t).controller();
-  fx.launch(7, { brief: 'Assignment: g1-7-build (issue #7, toolkit-test-fixture/owed)' });
-  fx.writeTranscript().desktop();
-  fx.deps.repositoryId = 'repo-id-owed';
-  const made = settings.localSettings({ repositoryId: 'repo-id-owed', repository: fx.repository, registryOptions: { userHome: fx.home, testOnly: true } });
-  assert.equal(settings.main(['set', '--file', made.file, '--live-lanes', '2', '--owner-said', 'lanes'], { stdout: quiet, stderr: quiet, environment: {} }), 0);
-  cache.writeCache(fx.repository, { complete: true, ownerSteps: [], agentUats: [], builders: [], net: [], lanes: { in_use: 2, picks: [], chores: { items: [], count: 0 }, held } }, { home: fx.home, now: () => iso(NOW) });
-  assert.match(fx.run().output.reason, /- G1 "Gate 7" started #7 while every lane holds a task with open rows \(2 of 2: #3, #61\)\n/);
 });
 
 // #1467 S4 (INT-TK421-1492, -1525 1A): the 24-hour net. A finding (or gate close) unanswered for 24 hours
@@ -2270,16 +2192,16 @@ test('S4-6 every code in the findings due is named on its own line, however many
 });
 
 // Past NET_LIMIT open net findings the cache keeps the most actionable and newest (#1808 row 1), so with
-// that many an acknowledged or held one can be missing from it: said in a note, never silently.
-test('S4-4 a full net list in the cache is one note', t => {
-  const full = Array.from({ length: cache.NET_LIMIT }, (_, n) => ({ code: 'CHILD_ADDED', issue: 1000 + n, changed_at: iso(NOW - 2 * HOUR) }));
+// that many an acknowledged or held one can be missing from it: said in every stop that lists from it, and no stop of its own.
+test('S4-4 a full net list in the cache is said in the stop that lists from it', t => {
+  const full = Array.from({ length: cache.NET_LIMIT }, (_, n) => ({ code: 'CHILD_ADDED', issue: 1000 + n, changed_at: iso(NOW - 5 * HOUR) }));
   const fx = fixture(t).controller().writeTranscript();
   fx.net(full.map(entry => { const { source, head, first_seen, ...kept } = finding(entry); return kept; }));
   const result = fx.run();
-  assert.match(result.output?.systemMessage || '', new RegExp(`the attention cache holds only the ${cache.NET_LIMIT} most actionable open findings \\(work-queue and new ones first, the newest first\\), so the least actionable and oldest may be missing here`), JSON.stringify(result));
+  assert.match(result.output?.reason || '', new RegExp(`The attention cache holds only the ${cache.NET_LIMIT} most actionable open findings \\(work-queue and new ones first, the newest first\\), so the least actionable and oldest may be missing here`), JSON.stringify(result));
   const under = fixture(t).controller().writeTranscript();
   under.net(full.slice(1).map(entry => { const { source, head, first_seen, ...kept } = finding(entry); return kept; }));
-  assert.doesNotMatch(under.run().output?.systemMessage || '', /holds only the \d+ most actionable/);
+  assert.doesNotMatch(under.run().output?.reason || '', /holds only the \d+ most actionable/);
 });
 
 // Unblocks seen at the next turn (INT-TK421-1529, #1467 S6): a task freed between sweeps (its prerequisite
@@ -2301,44 +2223,43 @@ test('S6-1 red-first: a task whose prerequisites cleared since the last sweep st
   const first = fx.run();
   assert.equal(first.outcome, 'BLOCK', JSON.stringify(first));
   assert.match(first.output.reason, /Tasks whose prerequisites cleared since the last sweep \(read live from GitHub\) \(1\):\n- #12: #30 closed, PR #31 merged\n/);
-  assert.match(first.output.reason, /Name each first for the next free lane, ahead of the pick order/);
+  assert.match(first.output.reason, /Each can start again at its own queue number, never ahead of a lower one that can start/);
   assert.doesNotMatch(first.output.reason, /#13|#14|#15:/, 'an open task, an open pull request and a task no read found stay waiting');
   assert.equal(reads, 1, 'one request for every prerequisite');
   assert.equal(fx.run().outcome, 'SHOWN', 'listed again, but it stops the turn once');
 });
 
-test('S6-2 the prerequisite read: a failed read is a note, an older cache is a note, and a chat that is not the controller\'s reads nothing', t => {
+test('S6-2 the prerequisite read: a failed read and an older cache are reads to repair, and a chat that is not the controller\'s reads nothing', t => {
   const refused = fixture(t).controller().writeTranscript().desktop();
   refused.waits = [{ issue: 12, on: [{ kind: 'task', number: 30 }] }];
   refused.github.addIssue(30, { state: 'closed' });
   refused.github.prerequisitesRefused = true;
   refused.net([]);
-  const note = refused.run();
-  assert.equal(note.outcome, 'NOTE', JSON.stringify(note));
-  assert.match(note.output.systemMessage, /the live read of the prerequisites tasks wait on did not finish \(refused\), so tasks freed since the last sweep were not checked/);
-  // A cache an older Toolkit wrote holds no waits: said once, never a stop.
+  assert.match(reads(refused.run()), /- Not checked live: the prerequisites tasks wait on \(GitHub answered HTTP 502\)\. The list here uses the last good answer, [^.]+ old\. Check by hand: `gh pr list`, then node /);
+  assert.equal(refused.run().outcome, 'SHOWN', 'the same failure again is no news');
+  // A cache an older Toolkit wrote holds no waits: said once.
   const older = fixture(t).controller().writeTranscript().desktop();
   cache.writeCache(older.repository, { complete: true, net: [], ownerSteps: [], agentUats: [], builders: [] }, { home: older.home, now: () => iso(NOW) });
   const old = older.run();
-  assert.equal(old.outcome, 'NOTE', JSON.stringify(old));
-  assert.match(old.output.systemMessage, /tasks waiting on a close or a merge were not checked, because an older Toolkit wrote the attention cache/);
+  assert.match(reads(old), /tasks waiting on a close or a merge were not checked: the attention cache does not hold them \(an older Toolkit wrote it/, JSON.stringify(old));
   // Not the controller's chat: no read at all.
   const gate = fixture(t).brief('Gate: G1\nRoute: owner-claude BUILDER opus-5.5/high\nTask 12').writeTranscript().desktop();
   gate.waits = [{ issue: 12, on: [{ kind: 'task', number: 30 }] }];
   gate.github.addIssue(30, { state: 'closed' });
   gate.net([]);
-  let reads = 0;
-  gate.deps.landingTransport = { request: (...args) => { reads += 1; return gate.github.request(...args); } };
+  let sent = 0;
+  gate.deps.landingTransport = { request: (...args) => { sent += 1; return gate.github.request(...args); } };
   assert.doesNotMatch(JSON.stringify(gate.run()), /prerequisites cleared/);
-  assert.equal(reads, 0);
-  // One request holds at most 100 prerequisites; the rest wait for the sweep, with a note.
-  const many = fixture(t).controller().writeTranscript().desktop();
+  assert.equal(sent, 0);
+  // One request holds at most 100 prerequisites; the rest wait for the sweep, said in the stop
+  // another entry makes.
+  const many = fixture(t).controller().launch(1).writeTranscript().desktop();
   many.waits = Array.from({ length: 101 }, (_, i) => ({ issue: 1000 + i, on: [{ kind: 'pr', number: 2000 + i }] }));
   many.net([]);
   let asked = '';
   many.deps.landingTransport = { request: (method, route, body, ...rest) => { if (body?.query?.includes('prerequisiteStates')) asked = body.query; return many.github.request(method, route, body, ...rest); } };
   const capped = many.run();
-  assert.match(capped.output?.systemMessage || '', /only 100 of the 101 prerequisites tasks wait on were read live/, JSON.stringify(capped));
+  assert.match(capped.output?.reason || '', /only 100 of the 101 prerequisites tasks wait on were read live/, JSON.stringify(capped));
   assert.equal((asked.match(/: pullRequest\(/g) || []).length, 100);
 });
 
@@ -2350,17 +2271,17 @@ test('S6-3 red-first: the unblock read and the parent re-check share one gh dead
   const made = [];
   const gh = { resolveExecutable: () => 'gh', GitHubTransport: class { constructor(options) { made.push(options); } } };
   const deps = {};
-  const first = hook.recheckTransport(gh, deps);
-  assert.equal(hook.recheckTransport(gh, deps), first, 'one transport, so one deadline, for both reads in a turn end');
+  const first = liveReads.recheckTransport(gh, deps);
+  assert.equal(liveReads.recheckTransport(gh, deps), first, 'one transport, so one deadline, for both reads in a turn end');
   assert.equal(made.length, 1);
-  assert.notEqual(hook.recheckTransport(gh, {}), first, 'the next turn end starts its own deadline');
+  assert.notEqual(liveReads.recheckTransport(gh, {}), first, 'the next turn end starts its own deadline');
   const given = { request: () => null };
-  assert.equal(hook.recheckTransport(gh, { landingTransport: given }), given, 'a given transport is used as it is');
+  assert.equal(liveReads.recheckTransport(gh, { landingTransport: given }), given, 'a given transport is used as it is');
   // Every deadline a turn end starts, in total, leaves the hook at least 10 s of its timeout for the rest.
   const hooks = JSON.parse(fs.readFileSync(path.join(ROOT, '.claude-plugin', 'hooks', 'hooks.json'), 'utf8')).hooks;
   const entry = hooks.Stop.flatMap(group => group.hooks).find(item => item.command.includes('toolkit-owed-check-hook.cjs'));
-  const total = Object.values(hook.LIVE_READ_DEADLINES_MS).reduce((sum, ms) => sum + ms, 0);
-  assert.deepEqual(Object.keys(hook.LIVE_READ_DEADLINES_MS).sort(), ['landing', 'recheck']);
+  const total = Object.values(liveReads.LIVE_READ_DEADLINES_MS).reduce((sum, ms) => sum + ms, 0);
+  assert.deepEqual(Object.keys(liveReads.LIVE_READ_DEADLINES_MS).sort(), ['landing', 'merges', 'recheck']);
   assert.ok(total + 10000 <= entry.timeout * 1000, `${total} ms of live reads against a ${entry.timeout} s timeout`);
 });
 
@@ -2379,6 +2300,11 @@ test('S4-7 an acknowledged finding whose next step is the owner\'s stops once fo
   // A fresh ack the next day is a new entry.
   fx.net([{ ...acked, changed_at: iso(NOW - 0.5 * HOUR), owner_next: 'the owner runs the UAT on the installed build' }]);
   assert.equal(fx.run().outcome, 'BLOCK');
+  // A close handed to the owner shows as its own owner step, so its ack is not listed beside it (#1808 row 145).
+  fx.net([{ ...acked, changed_at: iso(NOW - 0.25 * HOUR), owner_next: 'reply ok to close' }], [{ issue: 1390, kind: 'close_ok', pr: 80, at_head: HEAD, needs: null }]);
+  const close = fx.run();
+  assert.match(JSON.stringify(close.output), /your OK to close #1390 \(PR #80 merged\)/);
+  assert.doesNotMatch(JSON.stringify(close.output), /whose next step is the owner's/);
   // The controller's own step is not listed; nor is an owner ack past its due time (it is a finding due again).
   const own = fixture(t).controller().writeTranscript().desktop();
   own.net([acked]);
@@ -2501,8 +2427,9 @@ test('S7-1 a reply that only answers this chat is no result, and a message queue
 // watch and ended "waiting on CI"; each such turn was listed as a result, about ten stops in 45 minutes.
 // A turn that leaves its own background wait running and has no new head, verdict, report or question
 // (no push, store or GitHub write, message or question) only waits: its result comes at a later turn.
-// Red on 1436c1b: the local edit made every one of them a result.
-test('red-first (#1467): a waiting-only turn is not a result; one with a new head, report or question is', t => {
+// Red on 1436c1b: the local edit made every one of them a result. Since #1808 F6 a turn that pushed or saved
+// and then waits on its own background work is a pause too: its result comes when that work is back.
+test('red-first (#1467): a waiting turn is not a result; one that asked a question, or has nothing running, is', t => {
   const EDIT = { name: 'Edit', input: { file_path: 'report.md', old_string: 'a', new_string: 'b' } };
   const WATCH = { name: 'Bash', input: { command: 'gh pr checks 9 --watch --interval 60 > ci.log', run_in_background: true } };
   const MONITOR = { name: 'Monitor', input: { command: 'until grep -q done ci.log; do sleep 30; done', description: 'CI' } };
@@ -2512,14 +2439,16 @@ test('red-first (#1467): a waiting-only turn is not a result; one with a new hea
     ['a CI wake that edited a draft and started a CI watch', { from: 'task', calls: [READ_CI, EDIT, WATCH] }, false],
     ['a CI wake that edited a draft and started a monitor', { from: 'task', calls: [EDIT, MONITOR] }, false],
     ['a resumed turn that edited a draft and started a monitor', { from: 'brief', calls: [EDIT, MONITOR] }, false],
-    ['a waiting turn that pushed a new head', { from: 'task', calls: [EDIT, PUSH, WATCH] }, true],
-    ['a waiting turn that sent a report', { from: 'task', calls: [EDIT, SEND, WATCH] }, true],
-    ['a waiting turn that saved its report', { from: 'task', calls: [EDIT, SAVE, MONITOR] }, true],
+    ['a waiting turn that pushed a new head', { from: 'task', calls: [EDIT, PUSH, WATCH] }, false],
+    ['a waiting turn that sent a message', { from: 'task', calls: [EDIT, SEND, WATCH] }, false],
+    ['a waiting turn that saved its report', { from: 'task', calls: [EDIT, SAVE, MONITOR] }, false],
     ['a waiting turn that asked a question', { from: 'task', calls: [EDIT, WATCH, ASK] }, true],
     ['a turn that edited with no wait left running (its reply is its report)', { from: 'task', calls: [EDIT] }, true],
   ];
+  // Half an hour after the turn ended: well inside the two hours a pause may last.
+  const soon = fx => { fx.deps.nowMs = SIDE_ENDED + HOUR / 2; return fx; };
   for (const [why, turn, listed] of CASES) {
-    const result = sideResult(t, { rows: sideRows(turn) });
+    const result = sideResult(t, { rows: sideRows(turn), then: soon });
     assert.equal(listsResult(result), listed, `${why}: ${JSON.stringify(result)}`);
   }
   // A wait whose result came back within the same turn is no longer running: the turn's reply is its report.
@@ -2533,7 +2462,7 @@ test('red-first (#1467): a waiting-only turn is not a result; one with a new hea
     const rows = sideRows({ from: 'task', calls: [EDIT, WATCH] });
     const last = rows.pop();
     rows.push(landed(id), last);
-    assert.equal(listsResult(sideResult(t, { rows })), listed, `a ${id === 'side_1' ? 'wait that ended' : 'different task that ended'} in the turn`);
+    assert.equal(listsResult(sideResult(t, { rows, then: soon })), listed, `a ${id === 'side_1' ? 'wait that ended' : 'different task that ended'} in the turn`);
   }
 });
 
@@ -2595,6 +2524,29 @@ test('red-first (#1467 R2, row 15): an assignment with no host 30 minutes on and
   assert.deepEqual(assigned(waits.writeTranscript().desktop().net([]), 'g1-9-a1', 31).run(), nextLine('Starts on your next message: G1 a1'));
 });
 
+// PR 2121 G2 L1 (#2069): the list compared the recorded id with the whole Assignment line of the brief, and real
+// lines add a note after the id. Red on main: a launched gate was listed as having no launch recorded too.
+test('red-first (#2069, PR 2121 G2 L1): a note after the id on the Assignment line still names the assignment', t => {
+  const noted = 'g1-9-a1 (issue #9, round 2)';
+  for (const line of [noted, '`g1-9-a1` (issue #9)']) {
+    const here = assigned(fixture(t).controller().launch(1, { brief: `Assignment: ${line}` }).writeTranscript().desktop().net([]), 'g1-9-a1', 31).run();
+    assert.match(here.output.reason, /Gate launches with no gate-session record \(1\):/, line);
+    assert.doesNotMatch(here.output.reason, /no launch recorded/, line);
+  }
+  const waits = refuseStart(fixture(t).controller(), 'G1 a1', { prompt: `Gate: G1\nRoute: owner-claude BUILDER\nAssignment: ${noted}\nBuild it.` });
+  assert.deepEqual(assigned(waits.writeTranscript().desktop().net([]), 'g1-9-a1', 31).run(), nextLine('Starts on your next message: G1 a1'));
+  // The same line decides whether a programme record for the assignment acted on its session's result.
+  const acted = (line, id) => listsResult(sideResult(t, { rows: turnRows({ calls: [PUSH] }), covered: false,
+    then: fx => fx.launch(100, { hoursAgo: 4, brief: `Assignment: ${line}` }).shell(`node programme.cjs gate-session --issue 9 --assignment ${id} --host claude-code --session ctl --controller`) }));
+  assert.equal(acted(noted, 'g1-9-a1'), false, 'recorded under its id');
+  assert.equal(acted(noted, 'g1-9-a10'), true, 'another assignment was recorded');
+  // Control: an id the recorded one only starts, or one named in the note, is another assignment.
+  for (const line of ['g1-9-a10 (issue #9)', 'g1-9-a2 (after g1-9-a1)']) {
+    const other = assigned(fixture(t).controller().launch(1, { brief: `Assignment: ${line}` }).writeTranscript().desktop().net([]), 'g1-9-a1', 31).run();
+    assert.match(other.output.reason, UNLAUNCHED, line);
+  }
+});
+
 test('#1467 R2 guard: a launched, recorded, closed or older record is never listed as having no launch recorded', t => {
   const at = { now: () => iso(NOW - 31 * 60000) };
   const rows = [
@@ -2607,10 +2559,10 @@ test('#1467 R2 guard: a launched, recorded, closed or older record is never list
   for (const [name, build, record] of rows) {
     const fx = build(fixture(t).controller()).writeTranscript().desktop().net([]);
     assert.equal(cache.writeGateSession(fx.repository, record, { home: fx.home, ...at }), true, name);
-    // A launch in this chat adds a lane-hop note (no lanes in this cache), never a stop.
-    const result = fx.run();
-    assert.notEqual(result.outcome, 'BLOCK', `${name}: ${JSON.stringify(result)}`);
-    assert.doesNotMatch(said(result), /no launch recorded|gate-session record/, name);
+    // A launch in this chat raises no item either.
+    const reason = fx.run().output?.reason || '';
+    assert.doesNotMatch(reason, /no launch recorded|gate-session record/, name);
+    assert.equal((reason.match(/ \(\d+\):$/gm) || []).length, 0, `${name}: ${reason}`);
   }
 });
 
@@ -2625,7 +2577,7 @@ test('red-first (#1467 R2, row 39): a turn end right after a stop shows the owne
   const side = refuseStart(fixture(t).controller(), 'A').writeTranscript().desktop({ spawnedFrom: { sessionId: CHILD(99) } }).net(due);
   assert.deepEqual(side.run({ stop_hook_active: true }), { outcome: 'ALREADY_BLOCKED', output: null });
   const gate = refuseStart(fixture(t).brief('Gate: G2\nRoute: owner-claude BUILDER opus-5.5/high\nReview it.').controller(), 'A').writeTranscript().desktop().net(due);
-  assert.deepEqual(gate.run({ stop_hook_active: true }), { outcome: 'ALREADY_BLOCKED', output: null });
+  assert.deepEqual(gate.run({ stop_hook_active: true }), { outcome: 'GATE', output: null });
   // A start the app shows began after the refusal clears it here too.
   const begun = refuseStart(fixture(t).controller(), 'B', { hoursAgo: 2 }).writeTranscript()
     .desktop({}, [{ isArchived: false, createdAt: NOW - HOUR, spawnedFrom: { sessionId: SELF, title: 'B' }, title: 'B' }]).net(due);
@@ -2648,19 +2600,19 @@ test('red-first (#1467 R2, row 49): a task freed by its own pull request merging
   const own = freed([{ issue: 12, on: [{ kind: 'pr', number: 31, own: true }] }]);
   assert.match(own, /\(read live from GitHub\) \(1\):\n- #12: PR #31 merged \(its own pull request: it continues in its own lane\)\n/);
   assert.match(own, /Each waited only on its own pull request, so it never left its lane: it continues in its own lane\. Remove its met blockers \(node "[^"]*programme\.cjs" update --issue <n> --patch <file>\), then resume its gate there\./);
-  assert.doesNotMatch(own, /next free lane/);
+  assert.doesNotMatch(own, /queue number/);
   const both = freed([{ issue: 12, on: [{ kind: 'pr', number: 31, own: true }] }, { issue: 13, on: [{ kind: 'task', number: 30 }] }]);
   assert.match(both, /\(2\):\n- #12: PR #31 merged \(its own pull request: it continues in its own lane\)\n- #13: #30 closed\n/);
-  assert.match(both, /Name each other one first for the next free lane, ahead of the pick order/);
+  assert.match(both, /Each other one can start again at its own queue number, never ahead of a lower one that can start/);
   assert.match(both, /The one marked as its own pull request waited only on that, so it never left its lane: it continues in its own lane once its met blockers are removed\./);
   // G2 PR 1877 L2: two such tasks beside another are counted, never "One".
   const two = freed([{ issue: 12, on: [{ kind: 'pr', number: 31, own: true }] }, { issue: 14, on: [{ kind: 'pr', number: 32, own: true }] }, { issue: 13, on: [{ kind: 'task', number: 30 }] }]);
   assert.match(two, /The 2 marked as their own pull request waited only on that, so they never left their lanes: each continues in its own lane once its met blockers are removed\./);
   assert.doesNotMatch(two, /The one marked/);
-  // Another task's pull request, or a mix of its own and another wait: the next free lane, as before.
+  // Another task's pull request, or a mix of its own and another wait: its own queue number.
   const mixed = freed([{ issue: 12, on: [{ kind: 'pr', number: 31, own: true }, { kind: 'task', number: 30 }] }]);
   assert.match(mixed, /- #12: PR #31 merged, #30 closed\n/);
-  assert.match(mixed, /Name each first for the next free lane, ahead of the pick order/);
+  assert.match(mixed, /Each can start again at its own queue number, never ahead of a lower one that can start/);
   assert.doesNotMatch(mixed, /own lane/);
 });
 
@@ -2703,7 +2655,8 @@ test('red-first R1 (#1808 row 8): six READY_FOR_G2 builders beside six parked re
     assert.ok(ready.includes(`- PR #${20 + b.n} (#${b.issue}) is ready for review at ccccccc; its review Gate ${50 + b.n} (session_id ${CHILD(50 + b.n)}) is parked with no go-ahead\n`), ready);
   }
   // With every line parked the step is the go-ahead alone (PR 2079 G2 M1); a line not started adds the start.
-  assert.ok(ready.endsWith('Send each parked session its go-ahead this turn.'), ready);
+  assert.match(ready, /\nA message to an open chat needs no owner turn, so do this now, in any turn, for each parked session: raise it /);
+  assert.doesNotMatch(ready, /Start each gate/);
   assert.equal(resultsOf(result), '', 'a ready turn is never also a generic result');
 });
 

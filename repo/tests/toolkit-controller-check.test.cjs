@@ -22,11 +22,16 @@ const CLEAN = {
 
 const NOW = new Date('2026-11-14T12:00:00Z');
 
+// The programme script runs twice: `attention` and, for the queue numbers, `number --check`.
+const NUMBERS = `${SCRIPTS.programme} number`;
+CLEAN[NUMBERS] = { status: 0, stdout: 'Queue numbers: every open task has its own.\n' };
+
 // A fake child-process runner: canned results per script, and every call recorded.
 function world({ results = {}, binding = GOVERNED, library = true, hub = null, git = null } = {}) {
   const calls = [];
+  const resultOf = key => results[key] || CLEAN[key];
   const deps = {
-    run(script, args, options) { calls.push({ script, args, options }); return { stderr: '', error: null, ...(results[script] || CLEAN[script]) }; },
+    run(script, args, options) { calls.push({ script, args, options }); return { stderr: '', error: null, ...resultOf(script === SCRIPTS.programme && args[0] === 'number' ? NUMBERS : script) }; },
     exists: () => library,
     readBinding: checkout => (checkout ? binding : null),
     readHubState: () => hub,
@@ -46,7 +51,7 @@ const ALL = ['--checkout', '/repo', '--instructions', 'i.md', '--memory', 'm.md'
 test('a clean run prints one line and exits 0', () => {
   const { code, text } = run(ALL);
   assert.equal(code, 0);
-  assert.equal(text, 'CONTROLLER CHECK: clear (ok: guidebook instructions memory tasks owner-lines programme ci footer refs; skipped: toolkit landing)\n');
+  assert.equal(text, 'CONTROLLER CHECK: clear (ok: guidebook instructions memory tasks owner-lines programme queue-numbers ci footer refs; skipped: toolkit landing)\n');
 });
 
 test('checks are segregated by host and governance, and skip cleanly with the reason', () => {
@@ -55,7 +60,7 @@ test('checks are segregated by host and governance, and skip cleanly with the re
   for (const name of ['guidebook', 'instructions', 'memory', 'tasks']) {
     assert.deepEqual(chat.checks.find(check => check.name === name), { name, state: 'skipped', lines: ['Claude Projects only'] });
   }
-  assert.deepEqual(chat.checks.filter(check => check.state === 'ok').map(check => check.name), ['owner-lines', 'programme', 'landing', 'ci', 'footer', 'refs']);
+  assert.deepEqual(chat.checks.filter(check => check.state === 'ok').map(check => check.name), ['owner-lines', 'programme', 'queue-numbers', 'landing', 'ci', 'footer', 'refs']);
   const off = controllerCheck(parseArgs(['--host', 'chat', '--checkout', '/repo']), world({ binding: { ...GOVERNED, governance: 'disabled' } }).deps);
   assert.deepEqual(off.checks.find(check => check.name === 'programme').lines, ['governance off']);
   const none = controllerCheck(parseArgs(['--host', 'chat', '--checkout', '/repo']), world({ binding: null }).deps);
@@ -69,7 +74,8 @@ test('checks are segregated by host and governance, and skip cleanly with the re
 
 test('--skip leaves out checks the caller already ran', () => {
   const { calls, text } = run([...ALL, '--skip', 'guidebook,programme']);
-  assert.equal(calls.some(call => [SCRIPTS.guidebook, SCRIPTS.programme].includes(call.script)), false);
+  assert.equal(calls.some(call => call.script === SCRIPTS.guidebook || call.args?.[0] === 'attention'), false);
+  assert.equal(calls.some(call => call.args?.[0] === 'number'), true, 'skipping the stored findings never skips the live queue number check');
   assert.match(text, /skipped: toolkit guidebook programme/);
 });
 
@@ -79,7 +85,7 @@ test('findings print compactly: counts by code and the top items, full detail be
   const compact = run(ALL, { results });
   assert.equal(compact.code, 1);
   assert.deepEqual(compact.text.trimEnd().split('\n'), [
-    'CONTROLLER CHECK: 1 need attention, 0 could not run (ok: guidebook instructions memory tasks owner-lines ci footer refs; skipped: toolkit landing)',
+    'CONTROLLER CHECK: 1 need attention, 0 could not run (ok: guidebook instructions memory tasks owner-lines queue-numbers ci footer refs; skipped: toolkit landing)',
     'ATTENTION programme: Attention: 6 new, 0 acknowledged (CLOSING_STORY 4, STALE_PR 2)',
     `  ${findings[0]}`, `  ${findings[1]}`, `  ${findings[2]}`,
     `  ... 3 more (--expand, or ${require('../scripts/toolkit-user-state.cjs').programmeCommand('attention')})`,
@@ -96,6 +102,22 @@ test('the Open PRs list of attention is neither counted nor listed as a finding'
   const { text } = run([...ALL, '--expand'], { results: { [SCRIPTS.programme]: { status: 0, stdout } } });
   assert.ok(text.includes(`ATTENTION programme: Attention: 1 new, 0 acknowledged (PR_UNOWNED 1)\n  ${finding}\n`), text);
   assert.doesNotMatch(text, /Upstream updates|A slice|Clean-up/);
+});
+
+// INT-TK421-1744: the once-a-day check judges the live task list itself, so a task with no queue number shows
+// even when the stored findings are clear because no sweep ran.
+test('red-first: the live queue number check names each task due and its command while the stored findings are clear; governance off skips it', () => {
+  const due = 'Queue numbers due: no queue number: #12. Controller: give each its own number now';
+  const results = { [NUMBERS]: { status: 1, stdout: `${due}\n` } };
+  const { code, text, calls } = run(ALL, { results });
+  assert.equal(code, 1);
+  assert.match(text, /^CONTROLLER CHECK: 1 need attention, 0 could not run \(ok: [^)]*\bprogramme\b/);
+  assert.ok(text.includes(`ATTENTION queue-numbers: ${due}\n`), text);
+  assert.deepEqual(calls.find(call => call.args?.[0] === 'number').args, ['number', '--check', '--repo-root', path.resolve('/repo')]);
+  const unread = controllerCheck(parseArgs(ALL), world({ results: { [NUMBERS]: { status: 2, stdout: '', stderr: 'GH_FAILED: refused\n' } } }).deps);
+  assert.equal(unread.checks.find(check => check.name === 'queue-numbers').state, 'failed', 'an unread list is never clear');
+  const off = controllerCheck(parseArgs(ALL), world({ binding: { ...GOVERNED, governance: 'disabled' } }).deps);
+  assert.deepEqual(off.checks.find(check => check.name === 'queue-numbers').lines, ['governance off']);
 });
 
 test('each checker maps its own exit codes and output to attention or could-not-run', () => {
@@ -179,25 +201,25 @@ test('--json prints the report as data', () => {
   const report = JSON.parse(text);
   assert.equal(report.host, 'projects');
   assert.equal(report.governed, true);
-  assert.equal(report.checks.length, 11);
+  assert.equal(report.checks.length, 12);
   assert.equal(format(report).split('\n')[0].startsWith('CONTROLLER CHECK: clear'), true);
 });
 
 test('a run where every check is skipped says nothing ran and exits 1, never clear', () => {
   const { code, text } = run(['--host', 'chat', '--skip', 'refs']);
   assert.equal(code, 1);
-  assert.match(text, /^CONTROLLER CHECK: nothing ran \(skipped: toolkit guidebook instructions memory tasks owner-lines programme landing ci footer refs\): pass the inputs each skipped check names/);
+  assert.match(text, /^CONTROLLER CHECK: nothing ran \(skipped: toolkit guidebook instructions memory tasks owner-lines programme queue-numbers landing ci footer refs\): pass the inputs each skipped check names/);
   // With no inputs at all only the Toolkit's own script-reference check runs, which is not a clear run.
   const bare = run(['--host', 'chat']);
   assert.equal(bare.code, 1);
-  assert.match(bare.text, /^CONTROLLER CHECK: nothing ran \(ok: refs; skipped: toolkit guidebook instructions memory tasks owner-lines programme landing ci footer\)/);
+  assert.match(bare.text, /^CONTROLLER CHECK: nothing ran \(ok: refs; skipped: toolkit guidebook instructions memory tasks owner-lines programme queue-numbers landing ci footer\)/);
 });
 
 test('there is no stale or traces check: a stored task prompt that still skips one runs the rest', () => {
   for (const name of ['stale', 'traces']) assert.equal(require('../scripts/toolkit-controller-check.cjs').CHECKS.includes(name), false, name);
   const { code, text, calls } = run([...ALL, '--skip', 'programme,landing,traces,stale,ci']);
   assert.equal(code, 0);
-  assert.equal(text, 'CONTROLLER CHECK: clear (ok: guidebook instructions memory tasks owner-lines footer refs; skipped: toolkit programme landing ci)\n');
+  assert.equal(text, 'CONTROLLER CHECK: clear (ok: guidebook instructions memory tasks owner-lines queue-numbers footer refs; skipped: toolkit programme landing ci)\n');
   assert.equal(calls.some(call => call.gh), false, 'no GitHub read of its own');
 });
 

@@ -59,6 +59,8 @@ Write each allowed command exactly as its line shows, one command per call: `nod
 
 ## Evidence store
 
+To save evidence from the governed repository, run `node "<Toolkit>/repo/scripts/toolkit-store.cjs" save --store <store checkout> --path <path in the store> --message <text>`; a raw `git push` to the store is refused.
+
 A store is needed only while GitHub governance is on, and then it must be a separate private GitHub repository you can write to; with governance off nothing needs one. Turning governance on uses this repository's own `TRANSPORT-<repository name>`, found or created, unless the owner answers the guided setup's store question with another repository (owner/name: same owner, private, writable); never another repository's store on its own. An answer of No store keeps governance off. [How To Use](../../repo/docs/HOW-TO-USE.md#evidence-store) has the table of store kinds.
 
 Agent note, only when the owner asks for a store that is not a GitHub repository: the GitHub store is the built-in default and Toolkit has no flow for any other. Set the other store up yourself at the time with the host's own tools and keep it private; read back after each save, never delete the sole copy of any evidence, and keep one writer at a time. It can hold evidence (plans, reviews, archives); programme records stay in the GitHub store, because the merged binding accepts only a GitHub store for them. Never offer such a store in a question.
@@ -71,7 +73,7 @@ For `toolkit store`, run `node "<Toolkit>/repo/scripts/toolkit-store.cjs" <statu
 - **delete-merged-branch:** `--branch <name>` deletes a remote store branch only when GitHub shows its tip already in the bound branch.
 - **status** and **sync:** read the state, or fast-forward only.
 
-Use it for every evidence store step on a computer, so one permission line covers them all. Raw `git` in the store still works but asks. It never force-pushes, rebases or pushes another branch, and deletes no file.
+Use it for every evidence store step on a computer, so one permission line covers them all. It never force-pushes, rebases or pushes another branch, and deletes no file.
 
 ## Cleanup
 
@@ -104,6 +106,11 @@ For a refresh, add `--refresh` to that line (with `--host claude-code` in Claude
 Write `<home folder>` as the real resolved path, for example `C:/Users/Jo Smith`; a path with a space is fine inside the quotes. Never put `$env:...` or `%...%` in a command you run, never `cd` first, and leave the shell's working folder as the chat's own folder: setup uses that folder to fast-forward the user's own Toolkit clone and to measure the project's instructions. Hosts can launch commands through a shell other than the one you expect, and a PowerShell-only line fails in `cmd.exe` because `cmd.exe` does not expand `$env:`; this line starts the same way in PowerShell and `cmd.exe`.
 
 On Codex, setup writes outside the chat's folder (the managed checkout, `~/.codex` and `~/.ai-agent-toolkit`), so the workspace sandbox blocks it. Run the setup command with escalated permissions (outside the sandbox) from the first call and ask for that one approval up front; never retry it inside the sandbox.
+
+**Bash comes first.** Setup looks for Bash, which comes with Git for Windows, before anything else and does not finish without it. When it stops with `SETUP STOPPED` and exit code `24`, do what its text says:
+
+- **Bash is missing:** ask the owner the question it prints. Only on their yes, run the command it prints: the same setup line with `--install-git-bash`, in the background or with a limit of at least 20 minutes. Never add that flag without their yes, and never install Git another way. On a no, say setup is unfinished and give the install link it prints.
+- **It asks for a restart:** Bash is there, but the app cannot see it until the owner quits the app fully and opens it again. Pass on that line and stop; they then say `setup toolkit`.
 
 The orchestrator discovers current state, shows one consolidated upfront setup question bank, pauses before preference or target writes, then runs to completion unless a real safety blocker appears.
 
@@ -157,13 +164,13 @@ Allowed later blockers include dirty managed checkout, unexpected remote, fetch/
 
 4. Start other bridge requests with a dry-run or audit command, usually:
 
-```powershell
+```bash
 node repo/scripts/toolkit-local-bridge.cjs --audit
 ```
 
 The audit reports new-format owned staging generations separately from historical unmarked or unrelated matching directories. Never delete staging from its name, age, or dead PID alone. For one safely attributable generation reported as reconcilable, preview and then run only the exact approved generation:
 
-```powershell
+```bash
 node repo/scripts/toolkit-local-bridge.cjs --reconcile-staging <generation-id>
 node repo/scripts/toolkit-local-bridge.cjs --reconcile-staging <generation-id> --write
 ```
@@ -217,10 +224,10 @@ Plain skill installs for OpenCode, AG2/Antigravity, or other folder-based target
 
 For bridge or setup-surface changes, prefer targeted checks first:
 
-```powershell
+```bash
 node repo/scripts/validate-toolkit.cjs
 node --test repo/tests/toolkit-local-bridge-hook-light.test.cjs
 node repo/scripts/validate-toolkit.cjs
 ```
 
-Run `node --test repo/tests/toolkit-local-bridge.test.cjs repo/tests/toolkit-local-bridge-codex.test.cjs repo/tests/toolkit-local-bridge-claude.test.cjs repo/tests/toolkit-local-bridge-repo-update.test.cjs repo/tests/toolkit-local-bridge-hook-update.test.cjs` when the change affects bridge behavior, hooks, repo auto-update behavior, report cleanup, host-native cache behavior, or before PR/release validation. Run `npm run validate:all` only when broad validation is specifically warranted by the repo rules.
+Run `node --test repo/tests/toolkit-local-bridge.test.cjs repo/tests/toolkit-local-bridge-codex.test.cjs repo/tests/toolkit-local-bridge-claude.test.cjs repo/tests/toolkit-local-bridge-repo-update.test.cjs repo/tests/toolkit-local-bridge-hook-update.test.cjs` when the change affects bridge behavior, hooks, repo auto-update behavior, report cleanup or host-native cache behavior. CI runs the full gate (`npm run validate:all`) on every pull request and on `main`.

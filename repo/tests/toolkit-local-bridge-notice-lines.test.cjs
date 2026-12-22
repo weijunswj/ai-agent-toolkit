@@ -96,3 +96,32 @@ test('an app whose setup recorded no rows, while the other app\'s did, is told o
   assert.deepEqual(state.setup_rows_unrecorded_apps, {}, 'Codex setup recording its rows ends it');
   assert.ok(state.setup_rows_seen.codex.length > 0);
 });
+
+// Red on the bridge's git runner with git's default 1 MiB output limit: `git show` of a CHANGELOG over
+// 1 MiB failed, so the notice left out what changed once main's CHANGELOG passed the limit.
+test('the notice names what changed from a CHANGELOG over 1 MiB', (t) => {
+  const root = tmpRoot(t);
+  const { origin, seed, managed } = staleManagedCheckout(root);
+  // The checkout moves from an older release up to the running bridge's, whose CHANGELOG is the long one.
+  const versionFile = path.join(seed, 'repo', 'contracts', 'toolkit-local-bridge', 'version.json');
+  const version = readJson(versionFile);
+  fs.writeFileSync(versionFile, `${JSON.stringify({ ...version, version: '1.0.0' }, null, 2)}\n`);
+  git(seed, ['commit', '-am', 'an older release']);
+  git(seed, ['push', 'origin', 'main']);
+  git(managed, ['pull', '-q', '--ff-only']);
+  fs.writeFileSync(versionFile, `${JSON.stringify(version, null, 2)}\n`);
+  const older = Array.from({ length: 12000 }, (_, at) => `- **Older note ${at}:** ${'kept as it was in that release. '.repeat(3)}`).join('\n');
+  const changelog = path.join(seed, 'repo', 'docs', 'CHANGELOG.md');
+  fs.mkdirSync(path.dirname(changelog), { recursive: true });
+  fs.writeFileSync(changelog, `# Toolkit Changelog\n\n## ${BRIDGE_VERSION}\n\n### Fixed\n\n- **A change past the limit:** its notes.\n\n## 1.0.0\n\n${older}\n`);
+  assert.ok(fs.statSync(changelog).size > 1.25 * 1024 * 1024, 'the CHANGELOG is over 1.25 MiB');
+  git(seed, ['add', '.']);
+  git(seed, ['commit', '-m', 'a release with a long CHANGELOG']);
+  git(seed, ['push', 'origin', 'main']);
+  installToolkit(root, managed);
+  const hub = recordCheckout(root, managed, origin);
+  const result = hook(root, hub, managed);
+  assert.equal(result.status, 0, result.stderr);
+  assert.match(result.stdout, NOTICE);
+  assert.ok(result.stdout.includes('What changed (repo/docs/CHANGELOG.md):\n- A change past the limit\n'), result.stdout);
+});

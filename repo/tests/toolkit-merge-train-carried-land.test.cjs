@@ -15,7 +15,7 @@ const { buildTrain, read, run, stackedPair } = require('./support/merge-train-ca
 const TRAIN = new (require('../scripts/toolkit-landing-commands.cjs').LandingCommands)().script('toolkit-merge-train.cjs');
 
 const sha = digit => String(digit).repeat(40);
-const member = (pr, extra = {}) => ({ pr, head: sha(pr), g2: `G2 PASS report for ${pr}`, tier: 'NORMAL', bump: 'patch', uat: 'UAT: NOT_REQUIRED (internal)', links: [`Refs #${pr + 100}`], ...extra });
+const member = (pr, extra = {}) => ({ pr, head: sha(pr), g2: `G2 PASS report for ${pr}`, tier: 'NORMAL', uat: 'UAT: NOT_REQUIRED (internal)', links: [`Refs #${pr + 100}`], ...extra });
 
 // #3 alone, #2 built on #1 (a1 then a2): #3 and #2 board, #1 is carried by #2.
 function carrying(f) {
@@ -58,7 +58,7 @@ const ROWS = [
     command: 'verify', state: 'ejected, contained in member', expect: 'refuses: the train holds an ejected pull request',
     run(f) {
       const built = carrying(f);
-      const file = variant(f, built.out, ({ carried, ...value }) => ({ ...value, ejected: [{ pr: 1, head: built.a2, reason: 'conflicts with the train; land it on its own or rejoin after a delta review of the resolution' }] }), 'ejected');
+      const file = variant(f, built.out, ({ carried, ...value }) => ({ ...value, ejected: [{ pr: 1, head: built.a2, reason: 'conflicts with the train; land it on its own, or rejoin once find --pr says its resolution carries or is reviewed' }] }), 'ejected');
       const checked = verify(f, file, built.result.head);
       assert.deepEqual(checked.problems, ['ejected #1 is inside the train (#2\'s head holds it): GitHub would mark it merged when the train lands; rebuild the train, which boards it as carried']);
     },
@@ -115,13 +115,12 @@ const ROWS = [
     command: 'body', state: 'carried', expect: 'a table row "carried by #m", counted in tier, level, links, UAT, Agent UAT and pack changes',
     run() {
       const manifest = train.checkManifest({ repository: 'example/repo', members: [member(2)],
-        carried: [{ ...member(1, { tier: 'RISKY', bump: 'minor', links: ['Closes #101'], uat: 'UAT: OWNER_TEST_NEEDED (the owner opens it)', agent_uat: 'Agent UAT: PASSED (fresh chat)', pack_changes: ['row-1: why'] }), by: 2 }] });
+        carried: [{ ...member(1, { tier: 'RISKY', links: ['Closes #101'], uat: 'UAT: OWNER_TEST_NEEDED (the owner opens it)', agent_uat: 'Agent UAT: PASSED (fresh chat)', pack_changes: ['row-1: why'] }), by: 2 }] });
       const text = train.body(manifest);
       assert.match(text, /^Lands 2 reviewed pull requests/m);
       assert.match(text, /^#1 boarded inside #2's head \(carried\): GitHub marks it merged with the train, so it counts here like a member\.$/m);
-      assert.match(text, new RegExp(`^\\| #1 \\| \`${sha(1)}\` \\| RISKY \\| minor \\| G2 PASS report for 1 \\(carried by #2: its head holds #1's\\) \\|$`, 'm'));
+      assert.match(text, new RegExp(`^\\| #1 \\| \`${sha(1)}\` \\| RISKY \\| G2 PASS report for 1 \\(carried by #2: its head holds #1's\\) \\|$`, 'm'));
       assert.match(text, /^Tier: RISKY$/m);
-      assert.match(text, /^Bump: minor$/m);
       assert.match(text, /^UAT: OWNER_TEST_NEEDED \(each member's own test after the merge: #1\)$/m);
       assert.match(text, /^Agent UAT: PASSED \(#1: fresh chat\)$/m);
       assert.match(text, /^Refs #101 \(member #1, UAT: OWNER_TEST_NEEDED; closed by #1's own closing line when the train lands\)$/m);

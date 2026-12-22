@@ -19,16 +19,18 @@ const MAX_HOURS = 24;
 const LOG_LIMIT = 50;
 const PREFIX_FLAG = 'prefix';
 // The writes an order may carry, each with its required and optional fields. Never: claim, a
-// takeover, init-parent, migrate-state; refresh needs no order, anyone runs it. `mark-archive` is
-// the one write to a page's hand-written text (programme-page-archive markArchive).
+// takeover, init-parent, migrate-state; refresh needs no order, anyone runs it. A page's hand-written text
+// changes only through `mark-archive`, `shape` and `row-write`.
 const OPS = Object.freeze({
   ack: { required: ['finding', 'next'], optional: ['due'] },
   dispose: { required: ['finding', 'reason'], optional: [] },
   update: { required: ['issue', 'patch'], optional: [] },
   'update-parent': { required: ['patch'], optional: [] },
-  reopen: { required: ['issue', 'reason'], optional: ['assignment', 'for-pr'] },
-  interrupt: { required: ['issue', 'reason'], optional: [] },
-  assign: { required: ['issue', 'role', 'assignment'], optional: ['supersede', 'reason', 'for-pr'] },
+  // Queue numbers: `set` as the command line takes it (1467=1,1546=2).
+  number: { required: ['set', 'reason'], optional: ['shift'] },
+  reopen: { required: ['issue', 'reason'], optional: ['assignment', 'for-pr', 'slice'] },
+  interrupt: { required: ['issue', 'reason'], optional: ['slice'] },
+  assign: { required: ['issue', 'role', 'assignment'], optional: ['supersede', 'reason', 'for-pr', 'slice'] },
   return: { required: ['issue'], optional: ['record', 'assignment', 'at-head', 'consume', 'verdict', 'reason'] },
   'mark-archive': { required: ['issue'], optional: ['before', 'remove'] },
   'gate-session': { required: ['issue', 'assignment'], optional: ['host', 'host-session', 'closed', 'seen', 'replace', 'reason'] },
@@ -36,6 +38,9 @@ const OPS = Object.freeze({
   rows: { required: ['issue', 'rows', 'record'], optional: [] },
   // The shaped hand-written text inline, as `page`.
   shape: { required: ['issue', 'page'], optional: [] },
+  // One row change: `add` (a list of rows), `tick` or `untick` (a list of words, each naming one row), `reword`
+  // (words) with `text`, `move` (words) with `to`, or `number` (true).
+  'row-write': { required: ['issue'], optional: ['add', 'tick', 'untick', 'reword', 'text', 'move', 'to', 'number'] },
 });
 // A `mark-archive` write names whole lines of the page: the line to put `## Archive` above, or the
 // link lines to remove.
@@ -73,10 +78,11 @@ function checkOp(op, at) {
   if (op.patch !== undefined && (!op.patch || typeof op.patch !== 'object' || Array.isArray(op.patch))) throw refuse(`write ${at + 1} needs its patch as a JSON object`);
   if (op.command === 'shape' && (typeof op.page !== 'string' || !op.page.trim() || op.page.length > 60000)) throw refuse(`write ${at + 1} (shape) needs page as text of at most 60000 characters`);
   if (op.command === 'rows' && (!op.rows || typeof op.rows !== 'object' || Array.isArray(op.rows))) throw refuse(`write ${at + 1} (rows) needs rows as a JSON object`);
-  for (const key of ['supersede', 'closed', 'seen', 'replace']) {
+  for (const key of ['supersede', 'closed', 'seen', 'replace', 'shift']) {
     if (op[key] !== undefined && typeof op[key] !== 'boolean') throw refuse(`write ${at + 1} needs ${key} as true or false`);
   }
-  for (const key of ['reason', 'assignment', 'role', 'record', 'consume', 'verdict', 'at-head', 'next', 'due', 'host', 'host-session']) {
+  if (op.set !== undefined && !text(op.set, 10000)) throw refuse(`write ${at + 1} needs set as <task>=<number>, comma-separated`);
+  for (const key of ['reason', 'assignment', 'slice', 'role', 'record', 'consume', 'verdict', 'at-head', 'next', 'due', 'host', 'host-session']) {
     if (op[key] !== undefined && !text(op[key], 500)) throw refuse(`write ${at + 1} needs ${key} as non-empty text`);
   }
   // The finding's own limits, so an order is refused whole before a run stops on one write.
@@ -90,6 +96,16 @@ function checkOp(op, at) {
     if (op.before !== undefined && !line(op.before)) throw refuse(`write ${at + 1} (mark-archive) needs before as one line of at most ${LINE_LIMIT} characters`);
     if (op.remove !== undefined && !(Array.isArray(op.remove) && op.remove.length > 0 && op.remove.length <= REMOVE_LIMIT && op.remove.every(line)))
       throw refuse(`write ${at + 1} (mark-archive) needs remove as a list of 1 to ${REMOVE_LIMIT} lines`);
+  }
+  if (op.command === 'row-write') {
+    const line = value => typeof value === 'string' && value.trim() !== '' && value.length <= LINE_LIMIT && !/[\r\n]/.test(value);
+    const lines = value => Array.isArray(value) && value.length > 0 && value.length <= REMOVE_LIMIT && value.every(line);
+    if (['add', 'tick', 'untick', 'reword', 'move', 'number'].filter(key => op[key] !== undefined).length !== 1) throw refuse(`write ${at + 1} (row-write) needs exactly one of add, tick, untick, reword, move or number`);
+    if (op.number !== undefined && op.number !== true) throw refuse(`write ${at + 1} (row-write) takes number only as true`);
+    for (const key of ['add', 'tick', 'untick']) if (op[key] !== undefined && !lines(op[key])) throw refuse(`write ${at + 1} (row-write) needs ${key} as a list of 1 to ${REMOVE_LIMIT} lines`);
+    for (const [key, other] of [['reword', 'text'], ['move', 'to']]) if ((op[key] === undefined) !== (op[other] === undefined)) throw refuse(`write ${at + 1} (row-write) takes ${key} and ${other} together`);
+    for (const key of ['reword', 'text', 'move']) if (op[key] !== undefined && !line(op[key])) throw refuse(`write ${at + 1} (row-write) needs ${key} as one line of at most ${LINE_LIMIT} characters`);
+    if (op.to !== undefined && !(Number.isSafeInteger(op.to) && op.to > 0 && op.to !== op.issue)) throw refuse(`write ${at + 1} (row-write) needs to as another task's issue number`);
   }
   if (op.command === 'gate-session' && [Boolean(op.host), Boolean(op.closed), Boolean(op.seen)].filter(Boolean).length !== 1) throw refuse(`write ${at + 1} (gate-session) needs exactly one of host, seen or closed`);
   if (op.command === 'return' && Boolean(op.record) === Boolean(op.consume)) throw refuse(`write ${at + 1} (return) needs exactly one of record or consume`);

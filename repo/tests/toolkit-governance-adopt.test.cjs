@@ -11,6 +11,7 @@ const path = require('node:path');
 const test = require('node:test');
 const { managedAgentsCopy } = require('./support/retired-instruction-copies.cjs');
 const { OWNER, SLUG, STORE, PROPOSAL, fixture, fakeGitHub, run } = require('./support/governance-setup-fixture.cjs');
+const { recordMerged } = require('./toolkit-governed-fixture-support.cjs');
 
 const scripts = path.join(__dirname, '..', 'scripts');
 const adopt = require(path.join(scripts, 'toolkit-governance-adopt.cjs'));
@@ -237,7 +238,7 @@ test('a failed step stops with what was made, and answering again reuses it inst
   assert.equal(failed.code, 2);
   assert.match(failed.out, /The parent issue could not be opened \(gh-request-failed\)\. No pull request was prepared\./);
   assert.match(failed.out, /Already made, and reused when you answer again: private evidence store toolkit-test-fixture\/TRANSPORT-fresh\./);
-  assert.match(failed.out, /^Once the cause is fixed, type toolkit governance and answer again\.$/m);
+  assert.match(failed.out, /^\*\*Next: once the cause is fixed, type toolkit governance and answer again\.\*\*$/m);
   assert.equal(failed.published.length, 0);
 
   const retry = fakeGitHub({ repos: github.world.repos });
@@ -297,7 +298,7 @@ test('another repository\'s store is never picked on its own: the own TRANSPORT 
   const selfCtx = fixture(t);
   const self = await run(selfCtx, ['setup'], itself, { interactive: true, answers: ['1A', `2B ${SLUG.toUpperCase()}`] });
   assert.notEqual(self.code, 0);
-  assert.match(self.out, /^Stopped: TOOLKIT-TEST-FIXTURE\/FRESH is this repository itself, so it was not used as the evidence store: the store must be a separate private repository\. Fix: name a separate private repository you can write to\.$/m);
+  assert.match(self.out, /^Stopped: TOOLKIT-TEST-FIXTURE\/FRESH is this repository itself, so it was not used as the evidence store: the store must be a separate private repository\.\n\n\*\*Next: name a separate private repository you can write to\.\*\*$/m);
   assert.deepEqual(itself.calls, [], 'no parent issue, store or file');
   assert.equal(self.published.length, 0);
   assert.equal(fs.existsSync(path.join(selfCtx.repo, '.github', 'plain-text.json')), false, 'no local write either');
@@ -316,7 +317,7 @@ test('when GitHub cannot be searched, the questions are not shown and nothing is
   for (const answers of [[''], ['1A']]) {
     const shown = await run(ctx, ['setup'], offline, { interactive: true, answers });
     assert.equal(shown.code, 1);
-    assert.match(shown.out, /^GitHub could not be read just now, so Toolkit cannot find or suggest the evidence store and parent issue yet, and the setup questions are not shown\. Nothing changed; type toolkit governance again in a moment\.$/m);
+    assert.match(shown.out, /^GitHub could not be read just now, so Toolkit cannot find or suggest the evidence store and parent issue yet, and the setup questions are not shown\. Nothing changed\.\n\n\*\*Next: type toolkit governance again in a moment\.\*\*$/m);
     assert.doesNotMatch(shown.out, /Question: |gh-unavailable/, 'no questions, and no internal reason');
   }
   assert.deepEqual(github.calls, [], 'no store or issue is made on a guess');
@@ -421,6 +422,111 @@ test('the setup reads the open governance pull requests again: one closed outsid
   const open = await run(ctx, ['setup'], fakeGitHub(), { interactive: true, answers: [], opened: [PROPOSAL] });
   assert.equal(open.code, 0, open.err + open.out);
   assert.equal(open.published.length, 0, 'never a second one');
-  assert.match(open.out, /Merge it, or close it and type toolkit governance to answer again\. Nothing was written\.$/m);
+  assert.match(open.out, /^Nothing was written\.\n\n\*\*Next: merge it, or close it and type toolkit governance to answer again\.\*\*$/m);
   assert.doesNotMatch(open.out, /Question: /, 'no questions while it is open');
+});
+
+// ---- a merged programme file that turns governance off ---------------------------------------------
+// A repository turned off with a programme file that says so (what an older Toolkit's turn-off merged)
+// could never be turned on again: discovery stopped at that file, so no store was asked and no parent
+// issue planned, the pull request was refused as not ready, and its line sent the agent back to the same
+// step (15 December 2026).
+const OFF = JSON.stringify({ schema: 'toolkit.programme-binding.v2', repository: SLUG, governance: 'disabled' });
+function turnedOff(t, { checkout = true, now = new Date() } = {}) {
+  const ctx = fixture(t);
+  if (checkout) fs.writeFileSync(path.join(ctx.repo, '.github', 'toolkit-programme.json'), `${OFF}\n`);
+  recordMerged(ctx.repo, { registryPath: ctx.registryOptions.registryPath, text: OFF, now });
+  const state = governance.governanceState(ctx.repo, ctx.registryOptions);
+  assert.deepEqual([state.state, state.rule], ['DISABLED', 'M2']);
+  return ctx;
+}
+
+test('a repository whose merged file turns governance off is turned back on like a fresh one: the store is asked, the parent issue made, and one pull request replaces the file', async t => {
+  for (const checkout of [true, false]) {
+    const ctx = turnedOff(t, { checkout }), github = fakeGitHub();
+    const result = await run(ctx, ['setup'], github, { interactive: true, answers: ['1A', '2A', '3A'] });
+    const label = checkout ? 'the checkout holds the merged file' : 'the checkout is behind';
+    assert.equal(result.code, 0, `${label}: ${result.err}${result.out}`);
+    assert.match(result.out, /^1\. \*\*Question: Turn GitHub governance back on for [^*\n]+\?\*\*$/m, label);
+    assert.match(result.out, /^1\. \*\*Question: Use toolkit-test-fixture\/TRANSPORT-fresh, [^*\n]+ as the evidence store\?\*\*$/m, `${label}: the store is asked`);
+    assert.deepEqual(github.calls, [['create', STORE], ['put', STORE, 'archives/README.md'], ['issue', SLUG, 'Programme: fresh']], label);
+    assert.equal(result.published.length, 1, `${label}: one turn-on pull request`);
+    const { binding, files } = result.published[0];
+    assert.equal(binding.governance, 'enabled', label);
+    assert.deepEqual([binding.parents, binding.store.repository], [[{ issue: 7, record_prefix: 'INT-FRE7-' }], STORE], label);
+    assert.deepEqual(JSON.parse(files['.github/toolkit-programme.json']), binding, label);
+    assert.doesNotMatch(result.out + result.err, /not ready/, label);
+  }
+});
+
+test('a turned-off repository with its own store and parent issue reuses them, and discovery says what the file replaces', async t => {
+  const ctx = turnedOff(t);
+  const github = fakeGitHub({ repos: { [STORE]: { private: true, dirs: ['archives'] } }, issues: [{ number: 3, title: 'Programme: fresh', state: 'open', labels: [] }] });
+  const found = new (require(path.join(scripts, 'toolkit-governance-discovery.cjs')).GovernanceDiscovery)({ registryOptions: ctx.registryOptions, gh: github.discoveryGh }).discover(ctx.repo);
+  assert.equal(found.status, 'propose');
+  assert.ok(found.adoption.add.some(line => line.startsWith('.github/toolkit-programme.json (version 2), in place of the one that turns governance off: ')), JSON.stringify(found.adoption.add));
+  const result = await run(ctx, ['setup'], github, { interactive: true, answers: ['1A', '2A', '3B'] });
+  assert.equal(result.code, 0, result.err + result.out);
+  assert.deepEqual(github.calls, [], 'nothing is made twice');
+  assert.deepEqual([result.published[0].binding.parents[0].issue, result.published[0].binding.store.repository], [3, STORE]);
+});
+
+test('a turned-off repository with a turn-on pull request already open names it and never prepares a second', async t => {
+  const ctx = turnedOff(t), github = fakeGitHub();
+  const open = await run(ctx, ['setup'], github, { interactive: true, answers: ['1A', '2A', '3A'], opened: [PROPOSAL] });
+  assert.equal(open.code, 0, open.err + open.out);
+  assert.deepEqual([open.published, github.calls], [[], []]);
+  assert.ok(open.out.includes(PROPOSAL.url), open.out);
+  assert.doesNotMatch(open.out, /Question: /);
+});
+
+test('an old read of the file that turns governance off starts nothing: the step waits for GitHub', async t => {
+  const ctx = turnedOff(t, { now: new Date(Date.now() - 30 * 24 * 60 * 60 * 1000) }), github = fakeGitHub();
+  const stale = await run(ctx, ['setup'], github, { interactive: true, answers: ['1A', '2A', '3A'] });
+  assert.equal(stale.code, 1, stale.out + stale.err);
+  assert.match(stale.out, /GitHub could not be read just now/);
+  assert.deepEqual([stale.published, github.calls], [[], []]);
+});
+
+// The other way the same step looped: the plain-text settings without the check's script and workflow
+// were taken as the whole check, so the pull request was refused as not ready every time.
+test('a checkout with the plain-text settings but no check script or workflow gets them in the turn-on, with its settings kept', async t => {
+  const ctx = fixture(t);
+  const settings = `${JSON.stringify({ ...require('../../skills/secure-ci-cd/scripts/install-plain-text-check.cjs').STARTING_CONFIG }, null, 2)}\n`;
+  fs.writeFileSync(path.join(ctx.repo, '.github', 'plain-text.json'), settings);
+  const result = await run(ctx, ['setup'], fakeGitHub(), { interactive: true, answers: ['1A', '2A', '3A'], realPlainText: true });
+  assert.equal(result.code, 0, result.err + result.out);
+  const { files } = result.published[0];
+  assert.equal(files['.github/plain-text.json'], settings);
+  for (const name of ['.github/scripts/plain-text-check.cjs', '.github/workflows/plain-text.yml']) assert.equal(typeof files[name], 'string', name);
+  assert.ok(!fs.existsSync(path.join(ctx.repo, '.github', 'scripts')), 'the checkout is not written');
+});
+
+// Settings that name their own baseline path: the pull request carried the default path only, so its
+// own plain-text check failed on wording already in the repository.
+test('a turn-on carries the baseline at the path the checkout\'s plain-text settings name, made from the checkout', async t => {
+  const ctx = fixture(t, { agents: '# Rules\n\nSee https://github.com/example-owner/example-repo/issues/3 for the history.\n' });
+  const settings = `${JSON.stringify({ ...require('../../skills/secure-ci-cd/scripts/install-plain-text-check.cjs').STARTING_CONFIG, baseline: 'ci/plain-text-baseline.json' }, null, 2)}\n`;
+  fs.writeFileSync(path.join(ctx.repo, '.github', 'plain-text.json'), settings);
+  const result = await run(ctx, ['setup'], fakeGitHub(), { interactive: true, answers: ['1A', '2A', '3A'], realPlainText: true });
+  assert.equal(result.code, 0, result.err + result.out);
+  const { files } = result.published[0];
+  assert.equal(files['.github/plain-text.json'], settings);
+  assert.equal(files['.github/plain-text-baseline.json'], undefined, 'no baseline the settings do not name');
+  const baseline = JSON.parse(files['ci/plain-text-baseline.json']);
+  assert.deepEqual(baseline.allowed.map(entry => [entry.file, entry.rule]), [['AGENTS.md', 'github-link']], 'the baseline is made from the checkout\'s own text');
+  assert.ok(!fs.existsSync(path.join(ctx.repo, 'ci')), 'the checkout is not written');
+});
+
+test('the not-ready line names what stopped the turn-on and its own fix, and says running setup again before that stops the same way', async t => {
+  const ctx = fixture(t);
+  fs.mkdirSync(path.join(ctx.repo, '.github', 'plain-text-baseline.json'));
+  const result = await run(ctx, ['setup'], fakeGitHub(), { interactive: true, answers: ['1A', '2A', '3A'] });
+  assert.equal(result.code, 2);
+  assert.equal(result.published.length, 0);
+  assert.match(result.out, /^The turn-on pull request is not ready: \.github\/plain-text-baseline\.json is a link, a folder or too large to read\. Replace it with a plain file, then run toolkit governance again\. Until then it stops here again, so do not repeat it or build the pull request by hand\.$/m);
+  fs.rmSync(path.join(ctx.repo, '.github', 'plain-text-baseline.json'), { recursive: true });
+  const fixed = await run(ctx, ['setup'], fakeGitHub(), { interactive: true, answers: ['4A'] });
+  assert.equal(fixed.code, 0, fixed.err + fixed.out);
+  assert.equal(fixed.published.length, 1, 'the named fix is the one that works');
 });

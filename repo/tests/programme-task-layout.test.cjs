@@ -377,6 +377,63 @@ test('a PR page status names each task on one line, then one AGENT CONTEXT line'
   assert.match(two, /`programme\.cjs trace 806`, `programme\.cjs trace 807`$/);
 });
 
+// #1808 row 143: the line counted every verdict of the task, so a new PR read as reviewed at an earlier head.
+test('red-first (row 143): a PR STATUS line counts only its own PR\'s verdicts', () => {
+  const [SHA_B, SHA_C] = ['b'.repeat(40), 'c'.repeat(40)];
+  const child = childDoc({ pr: { number: 901, state: 'OPEN', head: SHA_C }, prs: [{ number: 900, state: 'MERGED', head: SHA_A }, { number: 901, state: 'OPEN', head: SHA_C }],
+    review: { state: 'PASSED', verdicts: [{ reviewer: 'g2-900', head: SHA_A, verdict: 'PASSED' }] }, private: { pr_heads: [{ pr: 900, head: SHA_A }, { pr: 901, head: SHA_B }, { pr: 901, head: SHA_C }] } });
+  const review = (pr, head, change = {}) => /Review (.*?) · UAT/.exec(state.renderPrStatusBlockBody(pr, head, [{ issue: 806, child: { ...child, ...change } }]))[1];
+  assert.equal(review(901, SHA_C), 'none yet', 'the task\'s other PR was reviewed, this one never was');
+  assert.equal(review(900, SHA_A), 'PASSED at aaaaaaa');
+  const both = { review: { state: 'PASSED', verdicts: [...child.review.verdicts, { reviewer: 'g2-901', head: SHA_B, verdict: 'PASSED' }] } };
+  assert.equal(review(901, SHA_C, both), 'none at this head (an earlier head was reviewed)', 'its own earlier head');
+  assert.equal(review(901, SHA_C, { review: { state: 'IN_REVIEW', verdicts: child.review.verdicts } }), 'IN_REVIEW', 'the tracked PR\'s review is under way');
+  assert.equal(review(902, SHA_B, { review: { state: 'IN_REVIEW', verdicts: [] } }), 'none yet', 'the state is the tracked PR\'s, not another\'s');
+});
+
+// PR 2207 G2 M2: the heads kept on a task with more than 20 PRs dropped an open PR's reviewed head first, so after
+// one push its line read `none yet`. Red on deb22f3.
+test('red-first (row 143): on a task with more than 20 PRs a reviewed PR never reads as not reviewed', () => {
+  const head = number => number.toString(16).padStart(40, 'd');
+  const merged = Array.from({ length: 25 }, (_, at) => ({ number: 800 + at, state: 'MERGED', head: head(800 + at) }));
+  const at = (sha, change = {}) => { const open = { number: 901, state: 'OPEN', head: sha }; return { pr: open, prs: [...merged, open], ...change }; };
+  const line = child => /Review (.*?) · UAT/.exec(state.renderPrStatusBlockBody(901, child.pr.head, [{ issue: 806, child }]))[1];
+  const pushes = (child, count) => Array.from({ length: count }, (_, push) => head(1000 + push)).reduce((doc, sha) => state.notePrHeads({ ...doc, ...at(sha) }, [{ pr: 901, head: sha }]), child);
+  const [FIRST, SECOND] = [head(901), head(902)];
+  const seen = state.notePrHeads(childDoc(at(FIRST)), merged.map(pr => ({ pr: pr.number, head: pr.head })));
+  assert.equal(line(pushes(seen, 1)), 'none yet', 'never reviewed');
+  const reviewed = { ...seen, review: { state: 'NOT_PASSED', verdicts: [{ reviewer: 'g2-901', head: FIRST, verdict: 'NOT_PASSED' }] } };
+  assert.equal(line(reviewed), `NOT_PASSED at ${FIRST.slice(0, 7)}`);
+  for (const count of [1, 2, 30]) {
+    const pushed = pushes(reviewed, count);
+    assert.equal(line(pushed), 'none at this head (an earlier head was reviewed)', `${count} pushes later`);
+    assert.ok(pushed.private.pr_heads.length <= 20);
+    assert.ok(pushed.private.pr_heads.some(entry => entry.head === pushed.pr.head), 'the present head stays');
+  }
+  // A verdict whose PR the task no longer knows could be this PR's, so the line claims neither.
+  const unknown = { ...pushes(seen, 1), review: { state: 'PASSED', verdicts: [{ reviewer: 'g2', head: SECOND, verdict: 'PASSED' }] } };
+  assert.equal(line(unknown), 'none at this head');
+});
+
+// PR 2207 G2 L5 (#1808 row 150): a G2 return the controller had not consumed counted as no review, so after a push the
+// line read `none yet`. Red on 3.331.8.
+test('red-first (row 150): a G2 return not recorded as a verdict yet counts as a review of its head', () => {
+  const [SHA_B, SHA_C] = ['b'.repeat(40), 'c'.repeat(40)];
+  const start = childDoc({ lifecycle: 'ACTIVE', fence: { writer: 'fixture', epoch: 1 }, pr: { number: 901, state: 'OPEN', head: SHA_B } });
+  const gate = (doc, assignment, role, atHead) => state.recordReturn(state.assignGate(doc, { assignment, role }), { returnId: `r-${assignment}`, assignment, atHead });
+  const at = (doc, sha) => state.notePrHeads({ ...doc, pr: { ...doc.pr, head: sha } }, [{ pr: 901, head: sha }]);
+  const line = doc => /Review (.*?) · UAT/.exec(state.renderPrStatusBlockBody(901, doc.pr.head, [{ issue: 806, child: doc }]))[1];
+  const built = at(gate(start, 'g1-a', 'G1', SHA_B), SHA_B);
+  assert.equal(line(built), 'none yet', 'a builder return is no review');
+  const returned = gate(state.interruptGate(built, { reason: 'reviewed next' }), 'g2-a', 'G2', SHA_B);
+  assert.equal(line(returned), 'returned at bbbbbbb, no verdict recorded');
+  assert.equal(line(at(returned, SHA_C)), 'none at this head (an earlier head was reviewed)');
+  // Its head is kept past the limit as a recorded verdict's is.
+  const many = Array.from({ length: 30 }, (_, push) => (push + 1).toString(16).padStart(40, 'd')).reduce(at, returned);
+  assert.ok(many.private.pr_heads.some(entry => entry.head === SHA_B));
+  assert.equal(line(many), 'none at this head (an earlier head was reviewed)');
+});
+
 test('a PR page puts STATUS and AGENT CONTEXT under the description, and moves them back there when text is added below', () => {
   const nav = state.renderBlock(state.renderPrNavBlockBody([[421, 806]], 900), VERSION, state.NAV_BLOCK_NAME);
   const status = state.renderBlock(state.renderPrStatusBlockBody(900, SHA_A, [{ issue: 806, child: null }]), VERSION);
@@ -769,7 +826,7 @@ test('a started task with no open PR, no live gate session, no holder and no cha
   assert.equal(found.length, 1);
   assert.equal(found[0].issue, 806);
   assert.equal(found[0].code, 'TASK_IDLE');
-  assert.match(found[0].detail, /shown WORKING · LANE HELD \(Nobody on it\) with no moving PR, no live gate session and no holder/);
+  assert.match(found[0].detail, /shown NEXT UP \(Nobody on it\) with no moving PR, no live gate session and no holder/);
   assert.equal(idle({ lifecycle: 'HOLD' }).length, 1, 'a held task is flagged too');
   assert.equal(idle({ gate: { role: 'G1', state: 'RETIRED' } }).length, 1, 'an ended assignment is not a live lane');
   assert.equal(idle({ gate: { role: 'G1', state: 'ACTIVE', assignment: { id: 'g1-806', role: 'G1' } } }).length, 1, 'a stored active gate whose session never checkpointed is not a live lane');
@@ -1070,13 +1127,13 @@ for (const code of ['TASK_IDLE', 'TASK_MERGED_OPEN']) test(`an open ${code} find
   assert.deepEqual(finding(), before, 'an unread open PR list neither raises nor settles a work-queue finding');
 });
 
-test('the parent page counts the work queue and the graph row is the task, its number and WORKING · AWAITING SIGN-OFF', () => {
+test('the parent page counts the work queue and the graph row is the task, its number and AWAITING SIGN-OFF', () => {
   const f = idleRun({ merged: true, pr: { number: 900, state: 'MERGED' }, hours: 2 });
   f.reconciler().run({ apply: true });
   const body = f.github.issues.get(421).body;
   assert.match(body, /Attention: \d+ new, 0 acknowledged, 1 in the work queue/);
   assert.doesNotMatch(body, /\*\*Work queue\*\*/, 'CURRENT counts the work queue; the attention command lists it');
-  assert.match(body, /^\|Issue 806\|#806\|WORKING · AWAITING SIGN-OFF\|Controller: close it\|/m, 'a merged task with nothing owed awaits its close, not in progress');
+  assert.match(body, /^\|Issue 806\|#806\|AWAITING SIGN-OFF\|Controller: close it\|/m, 'a merged task with nothing owed awaits its close, not in progress');
 });
 
 // Blocks that are only shown: an example of a block inside a code fence, a quote, a list item or

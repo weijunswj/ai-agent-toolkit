@@ -17,6 +17,30 @@ const LOWS = /^Lows: (\d{1,3})[ \t]*$/;
 const MEDIUMS = /^Mediums: (\d{1,3})[ \t]*$/;
 // A verdict that failed only its pull request body carries the reviewer's UAT state to the fixed body.
 const CARRY = /^Carry: body-only uat=(NOT_REQUIRED|OWNER_TEST_NEEDED|PASSED)[ \t]*$/;
+// A short resolution review (gate rules, Fixes and delta reviews) names the PASS whose head it starts from.
+const RESOLUTION = /^Review class: merge-resolution from=([0-9a-f]{40})[ \t]*$/;
+
+const START = /from\s*=[\s`*_"']*[0-9a-f]{7}/i;
+
+// Whether a line names that class, however it is written: it holds the words "review class" and "merge
+// resolution" (only letters count, so markup, spacing, hyphens of any kind and hidden characters never hide
+// them), or a `from=<commit>`, which only that line has (cut in two, misspelt or under another label).
+function namesResolution(line) {
+  const letters = String(line).normalize('NFKC').toLowerCase().replace(/[^a-z]/g, '');
+  return (letters.includes('reviewclass') && letters.includes('mergeresolution')) || START.test(line);
+}
+
+// The PASS head a short resolution review starts from, read from a verdict's lines after its first: its
+// SHA, null when no line names that class, or 'invalid' when one does and is not the one exact line in the
+// header (the lines up to the first blank one). 'invalid' is never read as a full review: a short review
+// whose class line is misplaced would else cover lines nobody read.
+function resolutionFrom(lines) {
+  const named = lines.filter(namesResolution);
+  if (!named.length) return null;
+  const end = lines.findIndex(line => !String(line).trim());
+  const found = lines.slice(0, end < 0 ? lines.length : end).map(line => RESOLUTION.exec(String(line))).filter(Boolean);
+  return named.length === 1 && found.length === 1 ? found[0][1] : 'invalid';
+}
 
 // The UAT state a body-only carry names, from the verdict comment's lines after its first; null
 // without exactly one Carry line.
@@ -29,7 +53,8 @@ function carryFloor(lines) {
 // { verdict, tier, route, carry, lows, mediums, at, link, line, header, created }. `route` is the comment's second line; `carry` is
 // what `carryFloor(lines after the second)` makes of the rest (null without one); `lows` is the first
 // `Lows: <n>` line after the second, or null, and `mediums` the same for `Mediums: <n>`; `at` is when the verdict was written or last edited,
-// `created` when it was first written; `line` is its first line and `header` its header lines (headerLines).
+// `created` when it was first written; `line` is its first line and `header` its header lines (headerLines);
+// `resolution` is what resolutionFrom makes of every line after the first.
 function verdictFor(comments, head, { carryFloor = () => null } = {}) {
   const found = (Array.isArray(comments) ? comments : [])
     .filter(comment => comment && WRITERS.includes(comment.author_association))
@@ -41,7 +66,7 @@ function verdictFor(comments, head, { carryFloor = () => null } = {}) {
   const last = found[found.length - 1];
   return last ? { verdict: last.match[1], tier: last.match[3], route: last.route, carry: last.carry, lows: last.lows, mediums: last.mediums,
     at: last.comment.updated_at || last.comment.created_at || null, link: last.comment.html_url || `verdict for ${head}`,
-    line: last.lines[0].replace(/[ \t]+$/, ''), header: headerOf(last.lines), created: last.comment.created_at || null } : null;
+    line: last.lines[0].replace(/[ \t]+$/, ''), header: headerOf(last.lines), created: last.comment.created_at || null, resolution: resolutionFrom(last.lines.slice(1)) } : null;
 }
 
 // Every head a verdict comment from an account that can write here names, PASS or FAIL, once each in
@@ -52,6 +77,15 @@ function verdictHeads(comments) {
     .map(comment => VERDICT.exec(String(comment.body || '').split(/\r?\n/)[0]))
     .filter(Boolean).map(match => match[2]);
   return [...new Set(heads)];
+}
+
+// Every verdict comment from an account that can write here, for any head, as [{ verdict, head, at }] in the order they
+// were written. A verdict keeps its place when it is edited later (PR 2219 G2 L13: an older FAIL edited after a newer
+// round's PASS decided that round).
+function postedVerdicts(comments) {
+  return (Array.isArray(comments) ? comments : []).filter(comment => comment && WRITERS.includes(comment.author_association))
+    .map(comment => ({ at: comment.created_at || null, match: VERDICT.exec(String(comment.body || '').split(/\r?\n/)[0]) })).filter(entry => entry.match)
+    .map(({ at, match }) => ({ verdict: match[1], head: match[2], at })).sort((a, b) => Date.parse(a.at) - Date.parse(b.at));
 }
 
 // The newest verdict comment from an account that can write here, for any head: { verdict, head, at }, or
@@ -67,7 +101,8 @@ function newestVerdict(comments) {
 // Whether a pull request's head moved past its last passing review (#1430 row 11, #1808 INT-TK421-1703): no
 // verdict names `head`, and the newest verdict is a PASS at an earlier head. Then { from, at, carried }: the
 // PASS's head and time, and what `carries(from, head)` (programme-owner-steps.cjs carryReader) answers. Only
-// `carried === true` (every commit since is a clean or generated-only main merge or a version-only bump) lets
+// `carried === true` (every commit since is a version-only bump or a main merge that is clean, generated-only
+// or fixed by hand to both sides' changes in place) lets
 // the PASS stand for the head; false or 'unknown' means the head needs a delta review. Null otherwise. The
 // merge train finder and the turn-end owed check both judge a moved head here, so they never disagree.
 function movedPast(comments, head, carries) {
@@ -96,4 +131,4 @@ function lowsOf(lines, pattern = LOWS) {
   return null;
 }
 
-module.exports = Object.freeze({ LOWS, MEDIUMS, VERDICT, WRITERS, CARRY, carryFloor, headerLines, lowsOf, movedPast, newestVerdict, verdictFor, verdictHeads });
+module.exports = Object.freeze({ LOWS, MEDIUMS, VERDICT, WRITERS, CARRY, carryFloor, headerLines, lowsOf, movedPast, newestVerdict, postedVerdicts, resolutionFrom, verdictFor, verdictHeads });

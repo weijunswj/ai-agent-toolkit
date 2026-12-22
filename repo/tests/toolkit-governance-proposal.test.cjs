@@ -618,7 +618,7 @@ test('publication errors explain read-only access, conflicting proposals and exp
     }
     const stdout = [], stderr = [];
     const cli = new ToolkitGovernanceCli({ cwd: f.cwd, registryOptions: f.registryOptions, proposalTransport: transport,
-      offRulesets: { list: () => ({ ok: true, rulesets: [] }), remove: () => ({ ok: true }) },
+      offRulesets: { list: () => ({ ok: true, dependabotRules: [], rulesets: [] }), remove: () => ({ ok: true }) },
       stdout: { write: text => stdout.push(text) }, stderr: { write: text => stderr.push(text) } });
     assert.equal(await cli.main(['publish', '--run', request.run]), 2);
     assert.match(stderr.join(''), pattern, code);
@@ -725,7 +725,12 @@ test('the default renderer makes every default workflow, in a Toolkit source che
   fs.writeFileSync(path.join(f.cwd, ...sweep.split('/')), 'name: my own sweep\n');
   const refused = cloudWorkflowFiles(f.cwd, { commit });
   assert.deepEqual(refused.files, {});
-  assert.match(refused.warning, /cloud workflow copies were not refreshed in this pull request \(.*is not a Toolkit copy; move it aside first\)\. To fix it, run node repo\/scripts\/toolkit-cloud-workflows\.cjs --repo/);
+  assert.match(refused.warning, /cloud workflow copies were not refreshed in this pull request \(.*is not a Toolkit copy; move it aside first\)\. To fix it, /);
+  // PR 1994 G2 L5. Red on a02809d: a path that exists only inside a Toolkit checkout.
+  const { LandingCommands } = require('../scripts/toolkit-landing-commands.cjs');
+  const commands = new LandingCommands();
+  assert.ok(refused.warning.includes(`run ${commands.node('toolkit-cloud-workflows.cjs', `--repo "${f.cwd.replace(/\\/g, '/')}"`)}, commit the copies`), refused.warning);
+  assert.ok(refused.warning.includes(`(${commands.node('toolkit-governance.cjs', 'check')})`), refused.warning);
   // A folder that is not a git checkout stops it too.
   assert.match(cloudWorkflowFiles(path.join(f.root, 'empty'), { commit }).warning || '', /not refreshed/);
 });
@@ -908,6 +913,17 @@ test('a disabled repository turned back on: the turn-on names the post-merge set
   assert.equal(finishing.entryFor(f.registryOptions, id)?.status, 'pending', 'the turn-on is marked for the post-merge finish');
   const after = stdout.join('').slice(shown[0].length);
   assert.doesNotMatch(after, /required_checks|migrate|no required checks yet/, 'Toolkit sets the checks; the owner edits nothing and runs no migrate');
+});
+
+// The real transport over a default branch whose programme file turns governance off: the turn-on commit
+// holds the enabled file in its place.
+test('a turn-on published over a merged file that turns governance off replaces that file', t => {
+  const f = fixture(t), off = JSON.stringify({ schema: 'toolkit.programme-binding.v2', repository: 'example-owner/example-repo', governance: 'disabled' });
+  const github = fakeGitHub(f, { files: { [governance.BINDING_FILE]: off } });
+  const owner = new GovernanceProposals({ ...f.options, transport: github.transport, cloudWorkflows: () => ({ files: {}, warning: null }) });
+  const result = owner.publish(f.cwd, owner.request(f.cwd, 'yes', run).run, prepareAdoption(f), true);
+  assert.equal(result.proposal.answer, 'yes');
+  assert.equal(JSON.parse(github.read().files[governance.BINDING_FILE]).governance, 'enabled');
 });
 
 // One binding pull request per refresh (G-4e): openRefresh reads only this repository's own Toolkit

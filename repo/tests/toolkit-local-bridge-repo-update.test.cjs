@@ -89,3 +89,33 @@ for (const mode of ['after-fetch', 'after-ancestry', 'credential-fallback', 'fet
     }
   });
 }
+
+// PR 2216 G2 L3 (#1005): a git step that only ran out of time was told as that step's failure: a slow fetch said to
+// check the internet connection, the others that the folder was not set up or the update could not be applied, and
+// each opened a window at once. At each step a real process that outlasts the step's limit stands in for git and is
+// stopped at that limit (git itself can finish inside a limit of a few milliseconds on a fast computer, so it would
+// not prove a step out of time). Red before: each was recorded as that step's failure, or as an unknown error.
+const OUTLASTS_ITS_LIMIT = ['-e', 'Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 30000)'];
+test('repo update: each git step that runs out of time stops the update as out of time', () => {
+  const fixture = fetchFixture({ foreignRef: false });
+  try {
+    for (const step of ['rev-parse --is-inside-work-tree', 'rev-parse --abbrev-ref', 'remote', 'status', 'switch', 'fetch', 'merge-base', 'merge']) {
+      git(fixture.repo, ['switch', step === 'switch' ? '-C' : '-q', step === 'switch' ? 'side' : 'main']);
+      const [word, flag] = step.split(' ');
+      const invoke = (program, args, options) => {
+        const late = /^git(?:\.exe)?$/i.test(path.basename(program)) && args.includes(word) && (!flag || args.includes(flag));
+        return late ? spawnSync(process.execPath, OUTLASTS_ITS_LIMIT, { ...options, timeout: 300 }) : spawnSync(program, args, options);
+      };
+      const bridge = loadWithCommands('toolkit-local-bridge.cjs', ['validateAndUpdateRepo'], invoke, fixture.root);
+      let stopped = null;
+      try { bridge.validateAndUpdateRepo({ repo_path: fixture.repo, repo_remote: fixture.origin, repo_branch: 'main' }, { hook: true }); } catch (error) { stopped = error; }
+      assert.ok(stopped, `the update stopped at ${step}`);
+      assert.equal(stopped.repoUpdateStatus, 'git-out-of-time', `${step}: ${stopped.message}`);
+      const limit = ['switch', 'fetch', 'merge'].includes(word) ? 120 : 30;
+      assert.equal(stopped.repoUpdateDetails.error, `git ${word} ran out of time after ${limit} seconds (ETIMEDOUT)`);
+      assert.equal(currentCommit(fixture.repo), fixture.initialCommit, `${step}: nothing moved`);
+    }
+  } finally {
+    fs.rmSync(fixture.root, { recursive: true, force: true });
+  }
+});

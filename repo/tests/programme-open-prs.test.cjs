@@ -64,7 +64,7 @@ function fixture(tasks = [], bindingExtra = {}) {
   fx.store = store;
   fx.parent = () => store.read('parent', 421).doc;
   // An open pull request: opened `hours` before START unless created says otherwise.
-  fx.pr = (number, { hours = 0, checks = GREEN, head = sha('a'), ...options } = {}) => github.addPr(number, { head, contexts: checks, createdAt: hours === null ? null : iso(START - hours * HOUR), ...options });
+  fx.pr = (number, { hours = 0, checks = GREEN, head = number.toString(16).padStart(40, 'a'), ...options } = {}) => github.addPr(number, { head, contexts: checks, createdAt: hours === null ? null : iso(START - hours * HOUR), ...options });
   fx.storePr = (number, hours, title = `Store ${number}`) => github.storePulls.push({ number, title, draft: false, created_at: iso(START - hours * HOUR) });
   fx.make = (extra = {}) => new state.Reconciler({ store, reader: new state.ProgrammeGraphReader({ transport: github, repository }), mutator: new state.GitHubMutator({ transport: github, repository }),
     binding, writer: state.refreshWriter(fx.parent()), toolkitVersion: '3.9.0', refreshFacts: true, now: () => iso(fx.now), ...extra });
@@ -104,6 +104,49 @@ test('T1 M2: a shard refresh and a source-watch notice nobody owns are findings 
   assert.deepEqual(state.validateParent(fx.parent()), [], 'the stored findings are valid');
   assert.ok(['PR_UNOWNED', 'PR_RED_UNOWNED', 'BOT_PR_OPEN'].every(code => state.NET_CODES.has(code)), 'all are stale-work net findings');
   for (const code of ['PR_WITHOUT_TASK', 'PR_UNTRACKED']) assert.equal((fx.parent().attention || []).some(entry => entry.code === code), false, `${code} still leaves these bots out`);
+});
+
+test('red-first (#1808 row 164): a review notice is told to be reviewed, never landed, and is quiet while an open task row names it', () => {
+  // The body of PR 1832, the source-watch notice of 20 Dec 2026, by its first lines, and two of the rows that track it.
+  const NOTICE = 'This PR is a review notification only.\nNo source files or advisory tracking documents were updated.\nNo auto-merge is allowed.';
+  const ROW = mark => `## DONE WHEN\n\n- [x] **5.** PR 1832 was planned.\n- [${mark}] **6.** ui-ux-pro-max is reviewed through upstream's tip, and source-watch PR 1832 closes itself.\n- [ ] **7.** The task is done.\n`;
+  const fx = fixture([{ issue: 500 }, { issue: 501 }]);
+  fx.pr(1832, { hours: 2 * 24, author: 'app/github-actions', branch: 'source-watch/review-active-third-party-updates', title: 'Review active source-watch updates', body: NOTICE, checks: RED });
+  fx.pr(1471, { hours: 1, author: SHARD_BOT, branch: 'toolkit/shard-timings-20261123', title: 'Refresh the test shards' });
+  fx.pass();
+  assert.deepEqual(fx.flagged(), ['BOT_PR_OPEN 1471', 'BOT_PR_OPEN 1832'], 'red or not, it is named as a notice');
+  const step = fx.run(['attention']).result.findings.find(entry => entry.code === 'BOT_PR_OPEN').next_action;
+  assert.match(step, /A review notice \("This PR is a review notification only"\) is never brought up to date or merged: review what it names and record the reviews/);
+  assert.ok(step.indexOf('never brought up to date') < step.indexOf('toolkit-merge-train.cjs'), 'before the step that lands another');
+  // A queued task's open row names it: quiet, at every sweep, and the task is its owner.
+  fx.github.issues.get(501).body = ROW(' ');
+  for (const hours of [1, 25]) {
+    fx.now = START + hours * HOUR;
+    fx.pass();
+    assert.deepEqual(fx.flagged(), ['BOT_PR_OPEN 1471']);
+  }
+  assert.deepEqual([fx.row(1832).code, fx.row(1832).next], [null, 'a review notice: flagged by the next sweep unless an open task row names it']);
+  // Ticked, the row tracks nothing: named again.
+  fx.github.issues.get(501).body = ROW('x');
+  fx.now = START + 26 * HOUR;
+  fx.pass();
+  assert.deepEqual(fx.flagged(), ['BOT_PR_OPEN 1471', 'BOT_PR_OPEN 1832']);
+  assert.equal(fx.row(1832).next, `flagged ${fx.entry('BOT_PR_OPEN', 1832).id}`);
+  // A row that names another pull request, or a person's pull request with the same words, changes nothing.
+  fx.github.issues.get(501).body = ROW(' ').replace('source-watch PR 1832', 'PR 18321');
+  fx.pr(1500, { hours: 30, author: PERSON, branch: 'notice', body: NOTICE });
+  fx.now = START + 27 * HOUR;
+  fx.pass();
+  assert.deepEqual(fx.flagged(), ['BOT_PR_OPEN 1471', 'BOT_PR_OPEN 1832', 'PR_UNOWNED 1500']);
+  assert.deepEqual(state.validateParent(fx.parent()), []);
+});
+
+test('red-first (PR 2225 G2 L3): only a bot body that opens with the notice line is a review notice', () => {
+  // Release notes a bot quotes can carry the line further down: that pull request is no notice, so red is red.
+  const fx = fixture([{ issue: 500 }]);
+  fx.pr(1900, { hours: 2, author: 'app/github-actions', branch: 'tools/update', title: 'Update a tool', body: 'Updates a tool.\n\nThis PR is a review notification only.\n', checks: RED });
+  fx.pass();
+  assert.deepEqual(fx.flagged(), ['PR_RED_UNOWNED 1900']);
 });
 
 test('T2 M1: under 24 hours nothing is raised, at 24 hours it is, and an unread open time counts as old', () => {
@@ -553,6 +596,33 @@ test('T18: a pull request closed while the login is unread keeps the watermark, 
   fx.pass();
   assert.deepEqual(withoutTask(), [40], 'the next pass with the login read raises it');
   assert.equal(watermark(), iso(START + 3 * HOUR));
+});
+
+// PR 2073 G2 L4: a pass with the login unread still moves the watermark past the closes it can judge: a
+// bot's merged pull request, and ours that merged after its task recorded it. Red on a mutant that holds
+// the watermark for every close past it (own-account.cjs unjudgedCloses): it stayed at the seeded time.
+test('T19: with the login unread, the watermark still moves past closes it can judge (a bot\'s, and ours its task recorded)', () => {
+  const fx = fixture([{ issue: 500, doc: active() }], { min_toolkit: READY });
+  fx.blind = false;
+  const request = fx.github.request.bind(fx.github);
+  fx.github.request = (method, endpoint, body) => (fx.blind && endpoint === 'user' ? { status: 502, json: null } : request(method, endpoint, body));
+  const watermark = () => fx.parent().private?.graph_pr_watermark ?? null;
+  const withoutTask = () => (fx.parent().attention || []).filter(entry => entry.code === 'PR_WITHOUT_TASK' && entry.state === 'new').map(entry => entry.issue);
+  fx.pr(42, { author: PERSON, branch: 'task/500', body: 'Our slice.\n\nRefs #500', head: sha('e') });
+  fx.pass();
+  assert.equal(fx.store.read('child', 500).doc.pr?.number, 42, 'our open pull request is recorded while the login is read');
+  const seeded = watermark();
+  assert.equal(seeded, iso(START));
+  fx.github.clock = START + HOUR;
+  fx.pr(42, { author: PERSON, branch: 'task/500', body: 'Our slice.\n\nRefs #500', head: sha('e'), merged: true, mergedAt: iso(START + HOUR) });
+  fx.pr(41, { author: 'helper-app[bot]', branch: 'bot/41', body: 'Bot change, no task.', head: sha('9'), merged: true, mergedAt: iso(START + HOUR) });
+  fx.now = START + 2 * HOUR; fx.github.clock = fx.now;
+  fx.blind = true;
+  fx.pass();
+  assert.deepEqual(withoutTask(), [41], 'the bot\'s close is judged');
+  assert.ok(fx.store.read('child', 500).doc.prs.some(pr => pr.number === 42 && pr.state === 'MERGED'), 'and ours, by the claim on record');
+  assert.equal(watermark(), iso(START + 2 * HOUR), 'so the watermark moves past both');
+  assert.deepEqual((fx.parent().attention || []).filter(entry => entry.code === 'PR_SCAN_HELD'), [], 'and nothing is held');
 });
 
 // Guard (the invariant): reads only. Runs last, over every request the tests above made.

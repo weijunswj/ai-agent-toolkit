@@ -32,7 +32,8 @@ const { ClaudeSubagentDepthSetting, SETTING: DEPTH_SETTING, STATES: DEPTH } = re
 const { ToolkitEnv } = require('./toolkit-env.cjs');
 const { accountCopyBehind, claudeAccountPluginFolders, claudeAccountToolkitVersion } = require('./toolkit-claude-account-copy.cjs');
 const { skillCard, defaultSyncedDir } = require('./toolkit-projects-skill-card.cjs');
-const { AntigravitySessionRefresh, refreshLock, sessionRefreshCheck } = require('./toolkit-antigravity-project-skills.cjs');
+const { AntigravitySessionRefresh, refreshLock, sessionRefreshCheck, sessionRefreshLooked } = require('./toolkit-antigravity-project-skills.cjs');
+const { InstallChecks } = require('./toolkit-update-report-causes.cjs');
 
 const STATUS = Object.freeze({ PASSED: 'passed', RESTART: 'restart-required', ACTION: 'action-required' });
 const RECORDED_SOURCES = Object.freeze(['claude-plugin', 'repo']);
@@ -269,37 +270,32 @@ class ToolkitInstallHealthCheck {
 
 
   // Shown only once toolkit env is in use (or an entry still uses the old ~/.codex/.env helper).
-  #envCheck() {
+  #envCheck(found) {
     const label = 'Toolkit env';
     let result;
     try { result = this.#env.health(); }
-    catch { return this.#check('env', label, STATUS.ACTION, 'The Toolkit env store and connected entries could not be checked.', 'Run `toolkit env status` to see why.'); }
-    if (result.state === 'not-set-up' || result.state === 'skipped') return null;
-    if (result.state === 'passed') return this.#check('env', label, STATUS.PASSED, result.summary);
-    return this.#check('env', label, STATUS.ACTION, result.summary, result.actions.join(' '));
+    catch { return found.add('env', this.#check('env', label, STATUS.ACTION, 'The Toolkit env store and connected entries could not be checked.', 'Run `toolkit env status` to see why.')); }
+    if (result.state === 'skipped') return found;
+    if (result.state === 'not-set-up') return found.add('env');
+    if (result.state === 'passed') return found.add('env', this.#check('env', label, STATUS.PASSED, result.summary));
+    return found.add('env', this.#check('env', label, STATUS.ACTION, result.summary, result.actions.join(' ')));
   }
 
   // plugin: setup's plugin facts, or null at session start. topology: 'root-only' |
   // 'broader-native' | null (null skips the depth check).
   run({ plugin = null, topology = null, refreshHelpers = true, projectDirectories = [] } = {}) {
-    const checks = [];
-    if (plugin) checks.push(this.#plugin(plugin));
-    checks.push(this.#updateRecord());
-    checks.push(this.#helperPresets(refreshHelpers, projectDirectories));
-    checks.push(this.#globalRulesCheck());
-    if (topology === 'root-only' || topology === 'broader-native') checks.push(this.#depthSetting());
-    const env = this.#env ? this.#envCheck() : null;
-    if (env) checks.push(env);
-    const projectsSkill = this.#projectsSkillCheck();
-    if (projectsSkill) checks.push(projectsSkill);
-    const accountPlugin = this.#accountPluginCheck();
-    if (accountPlugin) checks.push(accountPlugin);
-    const antigravity = this.#antigravity ? sessionRefreshCheck(this.#antigravity.run()) : null;
-    if (antigravity) checks.push(antigravity);
-    const status = checks.some((entry) => entry.status === STATUS.ACTION) ? STATUS.ACTION
-      : checks.some((entry) => entry.status === STATUS.RESTART) ? STATUS.RESTART : STATUS.PASSED;
-    const actions = checks.filter((entry) => entry.status !== STATUS.PASSED && entry.action).map((entry) => entry.action);
-    return { status, version: this.#expectedVersion, checks, actions };
+    const found = new InstallChecks();
+    if (plugin) found.add('plugin', this.#plugin(plugin));
+    found.add('update-record', this.#updateRecord());
+    found.add('helpers', this.#helperPresets(refreshHelpers, projectDirectories));
+    found.add('global-rules', this.#globalRulesCheck());
+    if (topology === 'root-only' || topology === 'broader-native') found.add('depth', this.#depthSetting());
+    if (this.#env) this.#envCheck(found);
+    found.add('projects-skill', this.#projectsSkillCheck());
+    found.add('account-plugin', this.#accountPluginCheck());
+    const refresh = this.#antigravity?.run();
+    if (refresh && sessionRefreshLooked(refresh)) found.add('antigravity-skills', sessionRefreshCheck(refresh));
+    return { version: this.#expectedVersion, ...found.result() };
   }
 }
 

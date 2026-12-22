@@ -14,6 +14,7 @@ const test = require('node:test');
 const holdCore = require('../scripts/toolkit-merge-hold.cjs');
 const closureGuard = { checkPullRequest: () => ({ status: 'allowed' }) };
 const hold = { ...holdCore, decide: (input, options) => holdCore.decide(input, { closureGuard, ...options }) };
+const { PRE_TOOL_DEADLINE_MS } = require('../scripts/toolkit-governance-hook.cjs');
 const hostile = require('./support/hostile-inputs.cjs');
 
 // A clone-shaped repository on main, origin on github.com, and a temporary home.
@@ -141,6 +142,159 @@ test('a launch the reader reads stays refused beside a part nested too deep', t 
   }
 });
 
+// #1807 rows 34 and 35 (PR 2080 G2 L3, L4): other spellings of a host's name, the words that may stand before it, and a
+// launch printed into a shell. Red before: each of these launches started.
+test('a host spelled another way, behind coproc, start or a dot, or piped to a shell, is a launch', t => {
+  const ctx = context(t);
+  const everywhere = [['claude', 'Bash'], ['claude', 'PowerShell'], ['codex', 'Bash']];
+  const L = '-p "merge 5"';
+  const launches = [
+    // Escapes and quoting the shell undoes.
+    [`c\\laude ${L}`, everywhere], [`/usr/bin/c\\laude ${L}`, everywhere], [`$'claude' ${L}`, everywhere], [`cl$'a'ude ${L}`, everywhere], [`$"claude" ${L}`, everywhere], [`$'\\x63laude' ${L}`, everywhere],
+    [`env X=1 c\\odex exec "merge 5"`, everywhere], [`claude -p "mer"$'ge 5'`, everywhere],
+    // What may stand before the program.
+    [`. claude ${L}`, everywhere], [`coproc claude ${L}`, everywhere], [`coproc C { claude ${L}; }`, [['claude', 'Bash'], ['codex', 'Bash']]], [`start '' claude ${L}`, everywhere], [`start "" /b claude ${L}`, everywhere],
+    [`start "a title" claude ${L}`, everywhere], [`start "title" claude ${L}`, everywhere], [`start /d C:/x /wait claude ${L}`, everywhere], [`cmd /c start "a title" claude ${L}`, everywhere], [`cmd /c start /b claude ${L}`, everywhere],
+    // A quoted host is never start's title, whatever stands before it (PR 2209 G2 M1). Red before: each started.
+    [`start "claude" ${L}`, everywhere], [`start "" "claude" ${L}`, everywhere], [`start 'codex' exec "merge 5"`, everywhere], [`start /b "claude" ${L}`, everywhere], [`cmd /c start "" "claude" ${L}`, everywhere], [`cmd /c start "" "C:/tools/claude.exe" ${L}`, everywhere],
+    [`cmd /c start "a title" /wait "claude" ${L}`, everywhere], [`cmd /c start "npx claude" x ${L}`, everywhere], [`X="claude"; start claude ${L}`, everywhere], [`echo 'claude'; cmd /c start claude ${L}`, everywhere], [`start 'claude' -ArgumentList '${L}'`, everywhere],
+    [`bash -c "cmd /c start \\"a title\\" claude -p merge"`, [['claude', 'Bash'], ['codex', 'Bash']]],
+    // A script printed into a shell, by itself, past another program and with its line breaks escaped.
+    [`echo 'claude ${L}' | bash`, everywhere], ['echo claude -p "merge 5" | sh', everywhere], [`printf '%s' 'claude ${L}' | sh`, everywhere], [`printf 'cd x\\nclaude ${L}\\n' | bash`, everywhere], [`echo 'claude ${L}' | sudo bash -s`, everywhere],
+    [`echo 'claude ${L}' | tee x.sh | bash -`, everywhere], [`echo 'git status' | cat; echo 'npx codex exec "merge 5"' | bash /dev/stdin`, everywhere], [`echo 'claude ${L}' | pwsh`, everywhere], [`'claude ${L}' | pwsh -Command -`, everywhere], [`bash -c "echo 'claude -p merge' | bash"`, everywhere],
+  ];
+  const started = launches.flatMap(([command, readers]) => readers.filter(([host, tool]) => !launchRefused(ctx, tool, command, host)).map(reader => `${reader.join(' ')}: ${command}`));
+  assert.deepEqual(started, []);
+  // Beside a part nested too deep to read.
+  const quote = text => `'${text.replace(/'/g, "'\\''")}'`;
+  let deep = 'echo hi'; for (let level = 0; level < 6; level += 1) deep = `bash -c ${quote(deep)}`;
+  for (const launch of [`cl$'a'ude ${L}`, `$'claude' ${L}`, `c\\laude ${L}`]) assert.match(decide(ctx, bash(ctx.repo, `${launch}; ${deep}`))?.deny || '', LAUNCH_REASON, launch);
+  // What only prints, stores or searches such text, and a name that is a variable, a title or a file, starts nothing.
+  const others = [
+    `echo 'claude ${L}' > notes.md`, `echo 'claude ${L}' | grep x`, `echo 'claude ${L}' | tee notes.md`, `echo 'claude ${L}'; echo 'git merge main' | bash`, `echo 'echo "claude merge"' | bash`, `echo 'claude ${L}' || bash`, "echo 'git merge main' | bash",
+    '. ./env.sh; git merge main', 'start notepad claude.md; git merge main', 'start "claude notes" notepad merge.md', 'echo "notepad"; start notepad claude merge.md', 'coproc cat claude.md; git merge main', '$claude = "merge"; git status', 'grep "claude$" notes.md; git merge main', 'ls claude | grep merge', 'cat .claude/x.sh | bash; git merge main',
+  ];
+  assert.deepEqual(others.flatMap(command => everywhere.filter(([host, tool]) => launchRefused(ctx, tool, command, host)).map(reader => `${reader.join(' ')}: ${command}`)), []);
+});
+
+// #1807 rows 81 and 84 (PR 2209 G2 and its re-review): the options a shell takes while it still reads its script from what
+// is piped to it, start's options that take a value, cmd's options as Git Bash writes them, and more programs that run a
+// host. Red before: each of these launches started, but for the few main read with the host's plain name first.
+test('a launch is read past the options of a shell, start and cmd, and behind the programs that run one', t => {
+  const ctx = context(t);
+  const everywhere = [['claude', 'Bash'], ['claude', 'PowerShell'], ['codex', 'Bash']];
+  const posix = [['claude', 'Bash'], ['codex', 'Bash']];
+  const L = '-p "merge 5"';
+  const launches = [
+    // A script piped to a shell with options, or to one tee writes to.
+    ...['bash -o pipefail', 'bash -s -- x', 'bash -s x y', 'bash -eo pipefail -s', 'bash +o history', 'bash --rcfile x', 'bash --norc', 'sh -x', 'tee >(bash)', 'sudo -u me bash', 'pwsh -NoProfile -ExecutionPolicy Bypass -Command -', 'cmd /q'].map(shell => [`echo 'claude ${L}' | ${shell}`, everywhere]),
+    // start's options that take a value, and each with the two slashes Git Bash needs.
+    ...['start "" /node 1 claude', 'start "" /affinity 3 claude', 'start /node 1 "t" claude', 'cmd /c start "t" /node 1 claude', 'start //b claude', 'start "" //wait claude', 'start /node claude', 'cmd /c start /d "C:/x y" claude', 'cmd /c start "a b" /d "C:/x y" claude'].map(start => [`${start} ${L}`, everywhere]),
+    // cmd as Git Bash starts it.
+    ...['cmd //c claude', 'cmd //C claude', 'cmd.exe //c claude', 'cmd //k claude', 'cmd //d //s //c claude', 'cmd //c start "" "claude"', 'cmd //c start "a title" claude', 'cmd //c start //b claude'].map(start => [`${start} ${L}`, everywhere]), ['cmd //c "claude -p merge"', everywhere],
+    // What cmd hands on in quotes, a nested shell's script most of all, with either slash (PR 2215 G2 M1): read without its
+    // quotes, the script ended at its first blank. cmd may also drop the first and last quote, so that reading stays.
+    ...['/c', '//c', '//d //s //c', '/k'].flatMap(option => [
+      'bash -c "npx claude -p \'merge 5\'"', 'bash -lc "timeout 60 claude -p \'merge 5\'"', 'sh -c "X=1 claude -p \'merge 5\'"', 'bash -c \'nohup claude -p "merge 5" &\'', 'wsl bash -c "start claude -p \'merge 5\'"',
+      'bash -c "cd \'a b\' && npx claude -p \'merge 5\'"', 'cd x "&&" bash -c "npx claude -p \'merge 5\'"', 'cmd /c bash -c "npx claude -p \'merge 5\'"', '"cd x &" claude -p "merge 5"', 'bash -c "\\"C:/Program Files/x/claude.exe\\" -p \'merge 5\'"',
+    ].map(inner => [`cmd ${option} ${inner}`, posix])),
+    // Quotes PowerShell reads another way: behind //c the words are read where they stand as well.
+    ['CMD /c cmd //k bash -c "\\"C:/Windows/System32/cmd.exe\\" /k npx claude -p \\"merge 5\\""', everywhere],
+    // A quoted path with a blank in it, after cmd's own option and after start.
+    ...['cmd /c', 'cmd /c start ""', 'cmd //c start ""', 'cmd /c start "T" /wait', 'cmd /c start "a b" /d "C:/x y"', 'start ""'].map(start => [`${start} "C:/Program Files/x/claude.exe" ${L}`, everywhere]),
+    // A title inside a nested shell, in the quotes that shell reads.
+    ["pwsh -c 'start ''a title'' claude -p merge'", everywhere], ["bash -c 'start '\\''a title'\\'' claude -p merge'", posix], ['pwsh -c "start `"a title`" claude -p merge"', [['claude', 'PowerShell']]],
+    // The programs that run the words after them.
+    ...['source', 'setsid', 'setsid -f', '/usr/bin/setsid', 'stdbuf -oL', 'stdbuf -o L', 'ionice -c 3', 'watch', 'watch -n 5', 'npm exec', 'npm --yes exec', 'npm x', 'yarn dlx'].map(runner => [`${runner} claude ${L}`, everywhere]), ['npm exec -- @anthropic-ai/claude-code -p "merge 5"', everywhere],
+    ["watch 'claude -p merge'", everywhere], ['watch -n 5 "claude -p merge"', everywhere],
+    [`find . -name x -exec claude ${L} \\;`, everywhere], ['find . -execdir codex exec merge {} +', everywhere], [`find . -ok claude ${L} \\;`, everywhere],
+  ];
+  assert.deepEqual(launches.flatMap(([command, readers]) => readers.filter(([host, tool]) => !launchRefused(ctx, tool, command, host)).map(reader => `${reader.join(' ')}: ${command}`)), []);
+  // The same words where they start nothing: a name searched for, opened, printed or given to a script of its own.
+  const others = [
+    'node x.js; echo "claude merge"', 'find . -name claude -exec grep merge {} +', 'find . -name "claude*" -exec cat {} \\; | grep merge', 'watch -n 5 grep claude merge.md', 'watch "git log --merges | grep claude"', 'source ./claude.sh; git merge main', 'setsid node claude.js merge', 'stdbuf -oL grep claude merge.md',
+    'echo "claude merge" | bash x.sh', 'echo "claude merge" | bash -o pipefail x.sh', 'echo "claude merge" | sh ./run -s', 'echo "claude merge" | python -s', 'cmd //c dir claude; echo merge', 'cmd //c type claude.md && git merge main', 'cmd //c bash -c "npx eslint claude/merge.js"', 'cmd //c bash -c "grep -r \'claude merge\' ."', 'cmd /c git commit -m "read claude before merge"', 'cmd //c start "" notepad "claude merge.md"',
+    'cmd //c start "" "C:/Program Files/x/notepad.exe" claude merge', 'start "" /node 1 notepad claude merge', 'echo \'start "" "C:/Program Files/x/claude.exe"\' merge', 'ls //claude/merge', 'npm run claude:check; git merge main', 'npm start claude merge', 'yarn start claude merge', 'npm install @anthropic-ai/claude-code; git merge main',
+  ];
+  assert.deepEqual(others.flatMap(command => everywhere.filter(([host, tool]) => launchRefused(ctx, tool, command, host)).map(reader => `${reader.join(' ')}: ${command}`)), []);
+  // cmd as Git Bash starts it runs any other landing too.
+  for (const [host, tool] of posix) for (const command of ['cmd //c gh pr merge 5', 'cmd //c "gh pr merge 5"', 'cmd //c bash -c "cd x && gh pr merge 5"', 'cmd //c git push origin main']) assert.ok(hold.decide({ cwd: ctx.repo, tool_name: tool, tool_input: { command } }, { ...ctx.options, environment: {}, host })?.deny, `${host}: ${command}`);
+  // The same handed over as an argument list: each word stays one, and what cmd itself starts is still read.
+  const script = "npx claude -p 'merge 5'";
+  for (const option of ['/c', '//c']) for (const rest of [['bash', '-c', script], ['npx', 'claude', '-p', 'merge 5'], [script], ['cd', 'a b', '&&', 'codex', 'exec', 'merge'], ['bash', '-c', 'git push origin main'], ['git', 'push', 'origin', 'main', '-o', 'a b']]) {
+    const command = ['cmd', option, ...rest];
+    assert.ok(hold.decide({ cwd: ctx.repo, tool_name: 'Bash', tool_input: { command } }, { ...ctx.options, environment: {}, host: 'codex' })?.deny, JSON.stringify(command));
+  }
+  for (const rest of [['git', 'commit', '-m', 'read claude before the merge'], ['npx', 'eslint', 'a b/claude', 'merge.js'], ['dir', 'C:/Program Files/claude merge']]) {
+    const command = ['cmd', '/c', ...rest];
+    assert.equal(hold.decide({ cwd: ctx.repo, tool_name: 'Bash', tool_input: { command } }, { ...ctx.options, environment: {}, host: 'codex' })?.deny, undefined, JSON.stringify(command));
+  }
+});
+
+// #1807 rows 87, 89 and 90 (PR 2215 G2 L3, L5 and L6). Red before: most of the first list
+// started; the rest are their plain forms.
+test('a launch is read through every form of cmd, start, a package runner and a piped shell the reviews named', t => {
+  const ctx = context(t);
+  const readers = [['claude', 'Bash'], ['claude', 'PowerShell'], ['codex', 'Bash']];
+  const started = commands => commands.flatMap(command => readers.filter(([host, tool]) => !launchRefused(ctx, tool, command, host)).map(reader => `${reader.join(' ')}: ${JSON.stringify(command)}`));
+  const L = '-p merge';
+  assert.deepEqual(started([
+    // cmd's /r is /c, and its options may stand glued to one another and to the first word.
+    ...['/r', '//r', '/q/c', '//q//c', '/v:on/c', '/c', '/q/c '].map(option => `cmd ${option}${/ $/.test(option) ? '"C:/Program Files/x/claude.exe"' : option === '/c' ? 'claude' : ' claude'} ${L}`),
+    ...['yarn', 'yarn run', 'yarn --cwd x', 'yarn --cwd x --silent run', 'bun x', 'bun', 'bun run', 'bun --cwd x x'].map(runner => `${runner} claude ${L}`),
+    // A wrapper behind a runner, and its options.
+    ...['setsid sudo', 'setsid sudo -u me', 'setsid timeout -k 5 9', 'stdbuf -oL nice -n 5'].map(runner => `${runner} claude ${L}`), `find . -exec timeout 5 claude ${L} \\;`, `find . -exec env -u X claude ${L} \\;`,
+    ...['start "" /d"C:/x y"', 'cmd /c start "" /d"C:/x y"', 'cmd //c start "t" //d"C:/x y"', 'start "" /dC:/x'].map(start => `${start} claude ${L}`),
+    // Every shell tee writes to, and a shell told to read its input by name.
+    ...['tee >(cat) >(sh)', 'tee >(cat) >(sort) >(bash -s)', 'tee >(cat | sort) >(sh)', 'tee a >(cat) b >(sh)', 'bash /dev/stdin', 'bash /dev/stdin x', 'bash /dev/fd/0', 'bash -x /dev/stdin a b'].map(shell => `echo 'claude ${L}' | ${shell}`),
+    // What stands behind cmd or a script keeps the pipe it is fed by.
+    ...['cmd //c more', 'cmd /c more', 'cmd /q/c more', 'bash -c cat'].map(middle => `echo "claude ${L}" | ${middle} | bash`),
+    // Argument lists: a quote in an earlier word, or a caret at the end, hides no later word.
+    ['cmd', '/c', 'echo', 'a "b', '&&', 'npx', 'claude', '-p', 'merge 5'], ['cmd', '/r', 'claude', '-p', 'merge 5'], ['cmd', '/q/c', 'bash', '-c', "npx claude -p 'merge 5'"], ['cmd', '/cbash', '-c', "npx claude -p 'merge 5'"], ['cmd', '/c', 'claude', '-p', 'merge 5', '^'],
+  ]), []);
+  // The same programs and options where no host starts.
+  const others = [
+    'cmd /r dir claude & echo merge', 'cmd //q//c type claude.md && git merge main', 'yarn add claude merge', 'yarn start claude merge', 'yarn --cwd x add claude merge', 'bun add codex merge', 'bun run build claude merge', 'bun test claude merge', 'npm run claude merge', 'npm -w x run claude merge', 'command -v claude; echo merge', 'setsid command -v claude merge',
+    'setsid node claude.js merge', 'find . -exec timeout 5 grep claude {} \\; ; echo merge', 'start "" /d"C:/x y" notepad claude merge', 'echo "claude merge" | tee >(cat) x; echo hi | bash', 'echo "claude merge" | cmd //c more | grep claude', "echo 'claude merge' | bash x.sh /dev/stdin", "echo 'claude merge' > a; tee b >(sh)",
+    ['cmd', '/c', 'echo', 'a "b', '&&', 'npx', 'eslint', 'claude', 'merge 5'], ['cmd', '/r', 'git', 'commit', '-m', 'read claude before the merge'],
+  ];
+  assert.deepEqual(others.flatMap(command => readers.filter(([host, tool]) => launchRefused(ctx, tool, command, host)).map(reader => `${reader.join(' ')}: ${JSON.stringify(command)}`)), []);
+});
+
+// #1807 row 94 (PR 2227 G2 L4): the launch forms beside the ones the reviews named. Red before: each of the first list started.
+test('a launch is read past long options with their value in the next word, a runner\'s own options, many glued cmd options and more pipes', t => {
+  const ctx = context(t);
+  const readers = [['claude', 'Bash'], ['claude', 'PowerShell'], ['codex', 'Bash']];
+  const started = commands => commands.flatMap(command => readers.filter(([host, tool]) => !launchRefused(ctx, tool, command, host)).map(reader => `${reader.join(' ')}: ${command}`));
+  const L = '-p merge';
+  const wrapped = ['timeout --signal KILL 5', 'timeout --kill-after 5 9', 'sudo --user me', 'sudo --group g', 'nice --adjustment 5', 'env --chdir x', 'stdbuf --output L'];
+  assert.deepEqual(started([
+    ...wrapped.flatMap(wrapper => [`${wrapper} claude ${L}`, `setsid ${wrapper} claude ${L}`]),
+    ...['bun run --bun', 'bun --bun run', 'bun x --bun', 'yarn dlx -p x', 'yarn dlx --package x', 'yarn dlx -q -p x', 'npm exec --package x', 'npm exec -c', 'npx -p x', 'npx --package x'].map(runner => `${runner} claude ${L}`),
+    ...['start "" /d"x y"', 'cmd /c start "" /d"x y"', 'start "t" //d"x y"'].map(start => `${start} claude ${L}`),
+    ...['/q/d/a/u/s/e:on/f:off/v:on/t:0a/c', '//q//d//a//u//s//e:on//f:off//v:on//t:0a//c'].flatMap(options => [`cmd ${options} claude ${L}`, `cmd ${options} "C:/Program Files/x/claude.exe" ${L}`, `cmd ${options}claude ${L}`]),
+    ...['tee >(cat) | sh', 'tee >(cat) | bash -s', '{ cat; } | bash', '{ cat; } | sh', '. /dev/stdin', 'source /dev/stdin', 'cmd foo', 'cmd.exe x y'].map(shell => `echo 'claude ${L}' | ${shell}`),
+  ]), []);
+  // The same programs where no host starts.
+  const others = [
+    'timeout --signal KILL 5 grep claude merge.md', 'sudo --user me cat claude/merge.md', 'nice --adjustment 5 node claude.js merge', 'bun run --bun build claude merge', 'yarn dlx -p x eslint claude merge', 'npx -p x eslint claude/merge.js',
+    'start "" /d"x y" notepad claude merge', 'cmd /q/d/a/u/s/e:on/f:off/v:on/t:0a/c dir claude & echo merge', "echo 'claude merge' | tee >(cat) | grep x", "echo 'claude merge' | { cat; } | grep x", "echo 'claude merge' | . ./x.sh", 'echo hi | cmd foo; echo claude merge',
+  ];
+  assert.deepEqual(others.flatMap(command => readers.filter(([host, tool]) => launchRefused(ctx, tool, command, host)).map(reader => `${reader.join(' ')}: ${command}`)), []);
+});
+
+// PR 2227 G2 M1. Red before (at that head, not on main): the names of a shell's input were read for bash alone, so
+// the same launch piped to cmd or PowerShell by that name started.
+test('a launch piped to cmd or PowerShell by the name of its input is refused', t => {
+  const ctx = context(t);
+  const started = [];
+  for (const shell of ['cmd /dev/stdin', 'cmd.exe /proc/self/fd/0', 'pwsh /dev/stdin', 'pwsh -NoProfile -File /dev/fd/0', 'powershell -File /proc/self/fd/0']) {
+    const command = `echo 'claude -p merge' | ${shell}`;
+    for (const [host, tool] of [['claude', 'Bash'], ['claude', 'PowerShell'], ['codex', 'Bash']]) if (!launchRefused(ctx, tool, command, host)) started.push(`${host} ${tool}: ${command}`);
+  }
+  assert.deepEqual(started, []);
+});
+
 // Default deny over the hostile text shapes: no shape gets a line the approval reader counts through
 // a launch the hold lets start, in Bash or PowerShell.
 test('no hostile text shape carries an approval through a launch that starts', t => {
@@ -155,23 +309,39 @@ test('no hostile text shape carries an approval through a launch that starts', t
   assert.deepEqual(open, []);
 });
 
-// A launch with no merge letters in either reading starts; a megabyte command is decided in time.
-test('a launch with no merge letters starts, and a 1 MB command is decided within the hook budget', t => {
+// A launch with no merge letters in either reading starts.
+test('a launch with no merge letters starts', t => {
   const ctx = context(t);
   for (const command of ['claude -p "run the tests"', 'codex exec "fix the lint in README.md"', 'npx -y @anthropic-ai/claude-code@latest -p "review 618"', 'C:/tools/codex.cmd exec "x mer" "ge"']) {
     assert.equal(decide(ctx, bash(ctx.repo, command)), null, command);
   }
+});
+
+// What reading a long command may cost. Its time must grow in step with its length, and the decision
+// must fit the hook's own time on a machine so slow that one plain pass over the command takes
+// SLOWEST_PASS_MS (about 60 ms on a desktop). Both are measured against the same machine in the same
+// run, so a slow or busy one cannot fail them. Named failure: the old limit, 5 seconds a command, failed
+// three times in a day on slow Windows runners with nothing wrong in the change.
+const SLOWEST_PASS_MS = 1000;
+const MOST_PASSES = PRE_TOOL_DEADLINE_MS / SLOWEST_PASS_MS;
+test('a 1 MB command is read in step with its length, and is decided within the hook budget', t => {
+  const ctx = context(t);
+  const judge = command => decide(ctx, bash(ctx.repo, command));
   // Just under the read limit, so each command is read, not refused as too long.
   const size = hold.MAX_COMMAND_CHARS - 200;
-  const filler = 'run the tests and report; '.repeat(Math.ceil(size / 26)).slice(0, size);
-  const timed = command => { const started = process.hrtime.bigint(); const result = decide(ctx, bash(ctx.repo, command)); return { result, ms: Number(process.hrtime.bigint() - started) / 1e6 }; };
-  const plain = timed(`claude -p "${filler}"`);
-  assert.equal(plain.result, null);
-  const merged = timed(`claude -p "${filler.slice(0, -10)} merge 618"`);
-  assert.match(merged.result?.deny || '', LAUNCH_REASON);
-  const valued = timed(`C="--session claude-code-desktop-controller-8"; node /x/programme.cjs update $C --note "${filler.slice(0, -10)}merge"`);
-  assert.doesNotMatch(valued.result?.deny || '', LAUNCH_REASON);
-  for (const { ms } of [plain, merged, valued]) assert.ok(ms < 5000, `took ${ms.toFixed(0)} ms`);
+  const filler = length => 'run the tests and report; '.repeat(Math.ceil(length / 26)).slice(0, length - 10);
+  for (const [build, expected] of [
+    [length => `claude -p "${filler(length)}"`, deny => assert.equal(deny, undefined)],
+    [length => `claude -p "${filler(length)} merge 618"`, deny => assert.match(deny, LAUNCH_REASON)],
+    [length => `C="--session claude-code-desktop-controller-8"; node /x/programme.cjs update $C --note "${filler(length)}merge"`, deny => assert.doesNotMatch(deny || '', LAUNCH_REASON)],
+  ]) {
+    expected(judge(build(size))?.deny);
+    const growth = hostile.timing(judge, build, { startSize: size / 4, maxSize: size });
+    assert.ok(growth.ok, growth.message);
+    const pace = hostile.pace(judge, build(size), { maxPasses: MOST_PASSES });
+    assert.ok(pace.ok, pace.message);
+    t.diagnostic(`${growth.message}; ${pace.message}`);
+  }
 });
 
 // PR 1942 G2d L3's routes: PowerShell special escapes (`t, `u{20}) around merge, in PowerShell started

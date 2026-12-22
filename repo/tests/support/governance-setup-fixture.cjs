@@ -4,12 +4,17 @@
 // reads, the adoption writer (store and parent issue) and the proposal transport (the one setup pull
 // request). Shared by the setup step tests and the adoption tests.
 
+const childProcess = require('node:child_process');
 const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
-const { makeGoverned, recordAbsent } = require('../toolkit-governed-fixture-support.cjs');
+const { makeGoverned, recordAbsent, recordMerged, commitFixture } = require('../toolkit-governed-fixture-support.cjs');
 
 const scripts = path.join(__dirname, '..', '..', 'scripts');
+const journey = require(path.join(scripts, 'toolkit-governance-journey.cjs'));
+const finishing = require(path.join(scripts, 'toolkit-governance-finish.cjs'));
+const governance = require(path.join(scripts, 'toolkit-governance-state.cjs'));
+const governanceApp = require(path.join(scripts, 'toolkit-governance-app.cjs'));
 const OWNER = 'toolkit-test-fixture';
 const SLUG = `${OWNER}/fresh`;
 const STORE = `${OWNER}/TRANSPORT-fresh`;
@@ -102,4 +107,74 @@ async function run(ctx, argv, github, { answers = [], interactive = false, plain
   return { code, out, err, published, plainText, cloud };
 }
 
-module.exports = Object.freeze({ OWNER, SLUG, STORE, SESSION, PROPOSAL, fixture, fakeGitHub, writePlainText, run });
+// A governed repository whose setup pull request merged, with the answers to steps 1 to 3 kept. `files`
+// ({ path: text }) are committed with it.
+function merged(t, { requiredChecks = [], files = {} } = {}) {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'toolkit-governance-steps-'));
+  t.after(() => fs.rmSync(root, { recursive: true, force: true }));
+  const repo = path.join(root, 'example-repo');
+  fs.mkdirSync(path.join(repo, '.github'), { recursive: true });
+  childProcess.execFileSync('git', ['init', '--quiet', repo], { windowsHide: true });
+  childProcess.execFileSync('git', ['-C', repo, 'remote', 'add', 'origin', 'https://github.com/example-owner/example-repo.git'], { windowsHide: true });
+  fs.writeFileSync(path.join(repo, '.github', 'toolkit-programme.json'), JSON.stringify({
+    schema: 'toolkit.programme-binding.v2', repository: 'example-owner/example-repo', governance: 'enabled', parents: [{ issue: 3, record_prefix: 'INT-A-' }],
+    store: { kind: 'github', repository: 'example-owner/example-store', branch: 'main', path: 'state/' }, required_checks: requiredChecks,
+  }));
+  for (const [name, text] of Object.entries(files)) {
+    fs.mkdirSync(path.dirname(path.join(repo, name)), { recursive: true });
+    fs.writeFileSync(path.join(repo, name), text);
+  }
+  const registryOptions = { registryPath: path.join(root, 'state', 'repository-governance.v1.json'), testOnly: true };
+  const commit = commitFixture(repo);
+  recordMerged(repo, { registryPath: registryOptions.registryPath, commit });
+  const id = governance.governanceState(repo, registryOptions).repository_id;
+  new journey.JourneyRecords({ registryOptions }).keep(id, { governance: 'yes', store: { repository: 'example-owner/example-store', named: false, created: true }, task_auto_merge: 'off' });
+  finishing.markPending(registryOptions, id, { proposal: 4 });
+  return { repo, registryOptions, id, commit };
+}
+async function setupRun(ctx, readers, argv = ['setup']) {
+  const { ToolkitGovernanceCli } = require(path.join(scripts, 'toolkit-governance.cjs'));
+  let out = '';
+  const cli = new ToolkitGovernanceCli({
+    stdout: { write: text => { out += text; return true; } }, stderr: { write: text => { out += text; return true; } }, cwd: ctx.repo, interactive: false,
+    registryOptions: ctx.registryOptions, refresh: () => ({ refreshed: true }), hookReader: () => null, queueReader: () => null, environment: {},
+    permissionsChecker: () => ({ checked: true, host: 'claude', missing: 0, stale: 0 }), appReader: () => ({ ok: false, reason: 'offline' }),
+    rulesetReader: () => ({ ok: false, reason: 'gh-unavailable' }), rulesetCreator: () => ({ ok: true, id: 1 }), stateRulesetCreator: () => ({ ok: false, reason: 'not expected' }),
+    protectionReader: () => ({ ok: false, reason: 'gh-unavailable' }), securityReader: () => ({ ok: false, reason: 'gh-unavailable' }),
+    ...readers,
+  });
+  const code = await cli.main(argv);
+  return { code, out };
+}
+
+// The governance App's variable and secret as GitHub lists them.
+const appAnswer = found => args => {
+  const kind = /\/actions\/(variables|secrets)\?/.exec(args[0])[1];
+  return { ok: true, value: { total_count: found ? 1 : 0, [kind]: found ? [{ name: kind === 'variables' ? governanceApp.APP.variable : governanceApp.APP.secret }] : [] } };
+};
+
+// GitHub's answers about an App already set up on `slug`, as the API gives them: `type` is the account's,
+// `granted` what its installation holds, `own` what the App's own settings list (null: not readable),
+// `installation` other fields of it (null: none listed), `listed` false for a sign-in GitHub refuses the list.
+const CLIENT_ID = 'Iv23fixtureClientId0';
+const ALL_PERMISSIONS = Object.freeze({ ...governanceApp.APP.permissions, metadata: 'read' });
+function appOnGitHub({ slug = 'example-owner/example-repo', type = 'Organization', granted = ALL_PERMISSIONS, own = granted, installation = {}, listed = true, calls = [] } = {}) {
+  const org = slug.split('/')[0];
+  return (args) => {
+    calls.push(args);
+    const url = args[0];
+    if (/\/actions\/(?:variables|secrets)\?/.test(url)) return appAnswer(true)(args);
+    if (url === `repos/${slug}`) return { ok: true, value: { private: true, permissions: { push: true }, owner: { login: org, type } } };
+    if (url === `repos/${slug}/actions/variables/${governanceApp.APP.variable}`) return { ok: true, value: { name: governanceApp.APP.variable, value: CLIENT_ID } };
+    if (url === `orgs/${org}/installations?per_page=100` && type === 'Organization' && listed) {
+      const other = { id: 11, app_id: 1, client_id: 'Iv23other', app_slug: 'other', permissions: ALL_PERMISSIONS, suspended_at: null };
+      const ours = installation && { id: 4242, app_id: 99, client_id: CLIENT_ID, app_slug: 'example-governance', permissions: granted, suspended_at: null, ...installation };
+      const installations = [other, ...(ours ? [ours] : [])];
+      return { ok: true, value: { total_count: installations.length, installations } };
+    }
+    if (url === 'apps/example-governance' && own) return { ok: true, value: { slug: 'example-governance', owner: { login: org, type }, permissions: own } };
+    return { ok: false, reason: 'repository-not-visible' };
+  };
+}
+
+module.exports = Object.freeze({ CLIENT_ID, ALL_PERMISSIONS, appOnGitHub, OWNER, SLUG, STORE, SESSION, PROPOSAL, fixture, fakeGitHub, writePlainText, run, merged, setupRun, appAnswer });

@@ -272,6 +272,8 @@ function validateInstalledEnforcement(installed, repoRoot, expectedVersion) {
     ['repo/scripts/toolkit-claude-attribution-hook.cjs', false],
     ['repo/scripts/toolkit-claude-env-edit-hook.cjs', false],
     ['repo/scripts/toolkit-attribution-guard.cjs', false],
+    ['repo/scripts/toolkit-push-reader.cjs', false],
+    ['repo/scripts/toolkit-push-destinations.cjs', false],
     ['repo/scripts/toolkit-push-check.cjs', false],
     ['skills/secure-ci-cd/scripts/secret-patterns.cjs', false],
     ['skills/secure-ci-cd/scripts/plain-text-check.cjs', false],

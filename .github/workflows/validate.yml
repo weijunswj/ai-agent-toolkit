@@ -39,10 +39,11 @@ concurrency:
 # commits against native descendant state, and that each known-bad hook-pack row names an open issue
 # (toolkit-hook-pack.cjs check-issues). It runs on every event, light runs included, so a fixed body
 # clears it without a new commit. Personal data and plain text are checked by the copied personal
-# data guard and plain-text workflows, each its own required check. The required validate job needs
-# the gate and issue-closure jobs, and then waits for the Toolkit Tests run on this commit and fails
-# unless its tests job passed, so a failed test fails this required check too until the tests check
-# is required on its own. A cancelled run reports it as cancelled, not failed.
+# data guard and plain-text workflows, and the test files by the Toolkit Tests workflow's tests job,
+# each its own required check. The required validate job needs the gate and issue-closure jobs and
+# fails unless both passed. It runs always(), so a cancelled run fails it: GitHub counts a skipped
+# required check as passed. It only checks those results, because GitHub lets a running always() job
+# finish after a cancel and the next run waits.
 jobs:
   route:
     runs-on: ubuntu-latest
@@ -61,7 +62,7 @@ jobs:
           persist-credentials: false
 
       - name: Set up Node
-        uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version: 22
 
@@ -84,7 +85,7 @@ jobs:
           persist-credentials: false
 
       - name: Set up Node
-        uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version: 22
 
@@ -109,6 +110,7 @@ jobs:
           retention-days: 7
 
   hook-pack:
+    name: hook-pack (${{ matrix.pack.name }})
     needs: [route]
     if: ${{ !cancelled() && needs.route.outputs.mode != 'light' }}
     runs-on: ubuntu-latest
@@ -116,7 +118,15 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        families: [attribution+closure-matrix+env-edit+governance+issue-closure+merge+merge-auto+merge-launch+push, closure-shell+fault+gate-chat+merge-sequence]
+        pack:
+          - name: attribution and 9 more
+            families: attribution+closure-powershell+gate-chat+governance+governance-session+merge+merge-folder+merge-launch+owner-replies+push
+          - name: closure-matrix and 4 more
+            families: closure-matrix+closure-shell+env-edit+fault+fault-stall-screen
+          - name: fault-stall and 2 more
+            families: fault-stall+merge-sequence+merge-train
+          - name: fault-stall-closure and 2 more
+            families: fault-stall-closure+issue-closure+merge-auto
     steps:
       - name: Checkout
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -125,7 +135,7 @@ jobs:
           persist-credentials: false
 
       - name: Set up Node
-        uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version: 22
 
@@ -133,9 +143,10 @@ jobs:
         run: npm ci --ignore-scripts
 
       - name: Run the hook pack
-        run: node repo/scripts/toolkit-hook-pack.cjs run --family "${{ matrix.families }}" --budget-seconds 360
+        run: node repo/scripts/toolkit-hook-pack.cjs run --family "${{ matrix.pack.families }}" --budget-seconds 360
 
   hook-pack-windows:
+    name: hook-pack-windows (${{ matrix.pack.name }})
     needs: [route]
     if: ${{ !cancelled() && needs.route.outputs.mode != 'light' }}
     runs-on: windows-latest
@@ -143,7 +154,29 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        families: [attribution+issue-closure+merge-auto+merge-launch, closure-matrix, closure-shell, env-edit+fault+gate-chat, governance, merge, merge-sequence+push]
+        pack:
+          - name: attribution and 1 more
+            families: attribution+issue-closure
+          - name: closure-matrix
+            families: closure-matrix
+          - name: closure-powershell and 1 more
+            families: closure-powershell+merge-auto
+          - name: closure-shell and 1 more
+            families: closure-shell+fault
+          - name: env-edit and 2 more
+            families: env-edit+governance+owner-replies
+          - name: fault-stall and 1 more
+            families: fault-stall+governance-session
+          - name: fault-stall-closure and 2 more
+            families: fault-stall-closure+gate-chat+merge-folder
+          - name: fault-stall-screen and 1 more
+            families: fault-stall-screen+merge-launch
+          - name: merge and 1 more
+            families: merge+merge-train
+          - name: merge-sequence
+            families: merge-sequence
+          - name: push
+            families: push
     steps:
       - name: Checkout
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -152,7 +185,7 @@ jobs:
           persist-credentials: false
 
       - name: Set up Node
-        uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version: 22
 
@@ -160,7 +193,7 @@ jobs:
         run: npm ci --ignore-scripts
 
       - name: Run the hook pack
-        run: node repo/scripts/toolkit-hook-pack.cjs run --family "${{ matrix.families }}" --budget-seconds 420
+        run: node repo/scripts/toolkit-hook-pack.cjs run --family "${{ matrix.pack.families }}" --budget-seconds 420
 
   issue-closure:
     runs-on: ubuntu-latest
@@ -177,7 +210,7 @@ jobs:
           persist-credentials: false
 
       - name: Set up Node
-        uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version: 22
 
@@ -208,7 +241,7 @@ jobs:
           persist-credentials: false
 
       - name: Set up Node
-        uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version: 22
 
@@ -227,9 +260,11 @@ jobs:
 
       # The one gate list: `npm run validate:all` runs these same commands (repo/scripts/run-validation-gate.cjs),
       # with the Toolkit Tests checks in place of the last one and every test file run locally.
+      # A pull request run checks GitHub's merge of the head into main, so its base is that merge's first
+      # parent: the base the event names can be older than the main commit the merge was built on.
       - name: Run validation
         env:
-          DIFF_BASE: ${{ github.event.pull_request.base.sha || github.event.before }}
+          DIFF_BASE: ${{ github.event_name == 'pull_request' && 'HEAD^1' || github.event.before }}
           TEST_LEGS: ${{ steps.legs.outputs.legs }}
           PR_BODY: ${{ github.event.pull_request.body }}
         run: |
@@ -251,12 +286,9 @@ jobs:
 
   validate:
     needs: [gate, issue-closure]
-    if: ${{ !cancelled() }}
+    if: ${{ always() }}
     runs-on: ubuntu-latest
-    timeout-minutes: 45
-    permissions:
-      actions: read
-      contents: read
+    timeout-minutes: 5
     steps:
       - name: Checkout
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -265,7 +297,7 @@ jobs:
           persist-credentials: false
 
       - name: Set up Node
-        uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version: 22
 
@@ -273,9 +305,3 @@ jobs:
         env:
           TEST_LEGS: ${{ toJSON(needs) }}
         run: node repo/scripts/run-tests.cjs --verify-jobs validate
-
-      - name: Check the Toolkit Tests result
-        env:
-          GH_TOKEN: ${{ github.token }}
-          HEAD_SHA: ${{ github.event.pull_request.head.sha || github.sha }}
-        run: node repo/scripts/ci-validate-route.cjs tests-result

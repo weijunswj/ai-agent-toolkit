@@ -8,8 +8,8 @@
 // plan() only reads: the open native sub-issues of the programme's parent issues (one request per
 // hundred tasks), or the one task named. apply() writes the pages plan() found, one at a time, with
 // the checks the controller's other page write (mark-archive) uses: the page as it stood is saved to
-// the private store and read back, the page is read again and left alone if it changed since the plan,
-// and after the write it must read back exactly as written. The converted page must also count every
+// the private store and read back, the page is left alone if it changed since the plan, an edit made at the
+// moment of the write is put back, and the page must read back exactly as written (programme-row-write.cjs). The converted page must also count every
 // converted row (rowTicks), or it is not written. One page that fails stops nothing else; the result
 // names each page's outcome.
 //
@@ -18,15 +18,16 @@
 
 const state = require('./programme-state.cjs');
 const rows = require('./programme-child-rows.cjs');
+const { PageWriter } = require('./programme-row-write.cjs');
 
 const { ProgrammeError } = state;
 
 class DoneWhenBackfill {
-  constructor({ transport, repository, parents, store }) {
+  constructor({ transport, repository, parents, store, pause }) {
     if (!Array.isArray(parents) || !parents.length) throw new ProgrammeError('BINDING_INVALID', 'The backfill needs the programme\'s parent issues.');
     Object.assign(this, { repository, parents, store });
     this.reader = new state.ProgrammeGraphReader({ transport, repository });
-    this.mutator = new state.GitHubMutator({ transport, repository });
+    this.writer = new PageWriter({ transport, repository, ...(pause ? { pause } : {}) });
   }
 
   // { read, pages: [{ issue, title, rows: [{ line, from, to }], before, after }], missing: [{ issue, title, why }] }.
@@ -58,7 +59,9 @@ class DoneWhenBackfill {
   }
 
   // Writes each page of the plan. Returns { outcome: DONE | PARTIAL | NOOP, results: [{ issue, outcome, rows?, copy?, code?, detail? }] }.
-  apply(plan) {
+  // `beforeWrite` is called once before the first change: what it throws stops the backfill.
+  apply(plan, beforeWrite = () => {}) {
+    if (plan.pages.length) beforeWrite();
     const results = plan.pages.map(page => {
       try { return { issue: page.issue, ...this.write(page) }; }
       catch (error) { return { issue: page.issue, outcome: 'REFUSED', code: error.code || 'FAIL', detail: String(error.message).slice(0, 300) }; }
@@ -71,11 +74,7 @@ class DoneWhenBackfill {
     const counted = rows.rowTicks(page.after).done_when.total - rows.rowTicks(page.before).done_when.total;
     if (counted !== page.rows.length) throw new ProgrammeError('BACKFILL_CHECK_FAILED', `the converted page would count ${counted} new row(s), not ${page.rows.length}; nothing was written`);
     const copy = this.store.savePageCopy(page.issue, page.before);
-    const latest = this.reader.issue(page.issue);
-    if (!latest || latest.body !== page.before) throw new ProgrammeError('BODY_MOVED', `#${page.issue} changed after it was read; nothing was written. Run the backfill again`);
-    this.mutator.writeBody(page.issue, page.after);
-    const after = this.reader.issue(page.issue);
-    if (!after || after.body !== page.after) throw new ProgrammeError('BODY_READBACK_MISMATCH', `#${page.issue} did not read back as written. The page as it was is saved at ${copy.path} in the private store`);
+    this.writer.replace(page.issue, page.before, page.after);
     return { outcome: 'DONE', rows: page.rows.length, copy: copy.path };
   }
 }

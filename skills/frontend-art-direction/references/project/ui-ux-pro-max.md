@@ -28,8 +28,8 @@ For design creation or revision where CSV-backed recommendations would help, rea
 
 Use local design-system search when creating or revising design systems, page designs, component plans, stack choices, style direction, or local CSV-backed recommendations:
 
-```powershell
-python "<TRUSTED_UI_UX_SKILL_DIR>\tools\design-system-generator\scripts\design_system.py" "SaaS dashboard" --project-name "Example"
+```bash
+python "<TRUSTED_UI_UX_SKILL_DIR>/tools/design-system-generator/scripts/design_system.py" "SaaS dashboard" --project-name "Example"
 ```
 
 `<TRUSTED_UI_UX_SKILL_DIR>` must be the resolved installed skill directory that provided the active `SKILL.md`, such as `.agents/skills/frontend-art-direction/`, `.claude/skills/frontend-art-direction/`, or `~/.claude/skills/frontend-art-direction/`.

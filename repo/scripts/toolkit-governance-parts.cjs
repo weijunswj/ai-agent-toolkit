@@ -38,12 +38,15 @@
 //   again ends it, and so does the workflow's file on the default branch no longer triggering on that
 //   event (a trigger that moved never runs on the old event again); a read that failed keeps the last
 //   result.
+// - Workflow lines that alone leave default-branch protection unconfirmed (toolkit-governance-protection.cjs
+//   workflowCause): one line names each file and line to fix, so nobody checks the sign-in or the network
+//   for them. A read that finds none ends it; a read that failed keeps the last result.
 
 const crypto = require('node:crypto');
 const fs = require('node:fs');
 const path = require('node:path');
 const { spawn } = require('node:child_process');
-const { userStateDirectory } = require('./toolkit-user-state.cjs');
+const { managedScript, userStateDirectory } = require('./toolkit-user-state.cjs');
 
 const SCHEMA = 'toolkit.governance-parts.v1';
 const BASENAME = 'governance-parts.v1.json';
@@ -51,8 +54,9 @@ const FRESH_MS = 24 * 60 * 60 * 1000;
 const RETRY_MS = 60 * 60 * 1000;
 const MAX_ENTRIES = 32;
 // The summary rows that can go unread (toolkit-governance-summary.cjs summaryRows), at most this many kept.
-const UNREAD_KEYS = Object.freeze(['store', 'permissions', 'app', 'protection', 'security', 'workflows', 'guards', 'done-when']);
+const UNREAD_KEYS = Object.freeze(['governance', 'task-auto-merge', 'store', 'permissions', 'app', 'protection', 'security', 'lanes', 'parent', 'workflows', 'guards', 'done-when']);
 const MAX_UNREAD = UNREAD_KEYS.length;
+const MAX_OWED = 16;
 const STORE_STATES = Object.freeze(['usable', 'missing', 'not-private', 'read-only', 'unverified']);
 const APP_STATES = Object.freeze(['found', 'missing', 'unverified']);
 const START_FAILURE = 'startup_failure';
@@ -67,6 +71,8 @@ const STORE_STEP = Object.freeze({ missing: `sign in to GitHub on this computer 
 // are saved.
 const SETTINGS = Object.freeze({
   RULESET_NO_FORCE_PUSH_MISSING: 'no ruleset blocks force pushes',
+  RULESET_BLOCKS_DEPENDABOT: 'the ruleset that blocks force pushes also stops Dependabot updating its pull requests',
+  RULESET_OTHER_BLOCKS_DEPENDABOT: 'another ruleset stops Dependabot updating its pull requests',
   PROTECTION_CHECKS_MISMATCH: 'the required checks differ from the programme file',
   PROTECTION_CHECK_UNPINNED: 'a required check is not pinned to GitHub Actions',
   PROTECTION_MERGE_METHODS: 'merge methods other than merge commits are allowed',
@@ -78,6 +84,7 @@ const SETTINGS = Object.freeze({
   SECURITY_CODE_SCANNING: 'CodeQL code scanning is not set up',
   SECURITY_PRIVATE_REPORTING: 'private vulnerability reporting is off',
   SECURITY_AUTO_MERGE: 'Dependabot auto-merge is not fully set up',
+  WORKFLOWS_SWITCHED_OFF: 'a Toolkit workflow is switched off on GitHub',
 });
 
 function fileOf(registryOptions = {}) { return path.join(userStateDirectory(registryOptions), BASENAME); }
@@ -259,15 +266,25 @@ function cleanStart(list, slug = null) {
   return kept.slice(0, MAX_START_FAILURES);
 }
 
+// The workflow lines that alone keep protection unconfirmed, as a settings read (`reads`,
+// toolkit-governance-conformance.cjs) found them: [] for none, undefined where protection was not read.
+const MAX_CAUSES = 4;
+function workflowCauseOf(reads) {
+  const result = reads?.protectionResult;
+  if (!result) return undefined;
+  return require('./toolkit-governance-protection.cjs').workflowCause(result) || (result.status === 'unverified' ? undefined : []);
+}
+const cleanCause = list => (Array.isArray(list) ? list.filter(line => typeof line === 'string' && line.startsWith('.github/workflows/')).slice(0, MAX_CAUSES).map(line => line.replace(/[^ -~]+/g, ' ').slice(0, 240)) : null);
+
 // Saves a result of the background check, unread parts included (they are read again after an hour).
 // `settings` is the governance check's settings findings, and `settingsFix` whether the governance
-// summary asks its settings question for them. A part GitHub answered for leaves the rows not read.
-function record(registryOptions, repositoryId, { app = null, store = null, storeRepository = null, settings = null, settingsFix = null, parent = null, start = null } = {}, { now = new Date() } = {}) {
+// summary asks its settings question for them; `workflowCause` is workflowCauseOf. A part GitHub answered for leaves the rows not read.
+function record(registryOptions, repositoryId, { app = null, store = null, storeRepository = null, settings = null, settingsFix = null, parent = null, start = null, workflowCause = undefined } = {}, { now = new Date() } = {}) {
   if (typeof repositoryId !== 'string' || !repositoryId) return null;
-  const saved = { app: cleanApp(app), store: cleanStore(storeRepository, store), settings: cleanSettings(settings, settingsFix), parent: cleanParent(parent), start_failures: cleanStart(start) };
-  if (!saved.app && !saved.store && !saved.settings && !saved.parent && !saved.start_failures) return null;
+  const saved = { app: cleanApp(app), store: cleanStore(storeRepository, store), settings: cleanSettings(settings, settingsFix), parent: cleanParent(parent), start_failures: cleanStart(start), workflow_cause: cleanCause(workflowCause) };
+  if (!saved.app && !saved.store && !saved.settings && !saved.parent && !saved.start_failures && !saved.workflow_cause) return null;
   const read = [...(saved.app && !unknown(saved.app) ? ['app'] : []), ...(saved.store && saved.store.state !== 'unverified' ? ['store'] : []),
-    ...(saved.settings && !saved.settings.unread ? ['protection', 'security'] : [])];
+    ...(saved.settings && !saved.settings.unread ? ['governance', 'task-auto-merge', 'protection', 'security'] : [])];
   return update(registryOptions, repositoryId, entry => withRead({ ...(entry || {}), ...Object.fromEntries(Object.entries(saved).filter(([, value]) => value)), checked_at: now.toISOString() }, read));
 }
 
@@ -298,15 +315,119 @@ function unreadOf(registryOptions, repository) {
   return null;
 }
 
-// The settings as the governance summary reads them: { findings, fix } (whether it asks its settings question).
+// The kept list of items the governance table hands to the repository's controller: [{ label, who }]
+// (label as the table numbers the row, who as it says it, task numbers included), or null for none.
+function cleanOwed(list) {
+  if (!Array.isArray(list)) return null;
+  const kept = [];
+  for (const item of list) {
+    if (!item || typeof item.label !== 'string' || !item.label || typeof item.who !== 'string' || kept.some(entry => entry.label === item.label)) continue;
+    kept.push({ label: item.label.slice(0, 80), who: item.who.slice(0, 160) });
+  }
+  return kept.length ? kept.slice(0, MAX_OWED) : null;
+}
+
+// Saves the items a governance summary handed to the controller (summary standing().controller), replacing
+// the last list, so the controller's turn-end check names each until the table reads its row current
+// (#1808 row 132: the table's words alone were read and passed over). `unread` are the row labels this
+// summary could not read: their saved items stay, since a read that failed never says a row is current.
+function recordOwed(registryOptions, repositoryId, owed, { repository = null, unread = [], now = new Date() } = {}) {
+  if (typeof repositoryId !== 'string' || !repositoryId) return null;
+  return update(registryOptions, repositoryId, entry => {
+    const held = (cleanOwed(entry?.owed) || []).filter(item => unread.includes(item.label));
+    const next = cleanOwed([...(cleanOwed(owed) || []), ...held]);
+    if (!next) {
+      if (!entry?.owed) return entry;
+      const { owed: _owed, owed_since: _since, ...rest } = entry;
+      return rest;
+    }
+    const since = entry?.owed && Number.isFinite(Date.parse(entry.owed_since || '')) ? entry.owed_since : now.toISOString();
+    return { ...(entry || {}), ...(typeof repository === 'string' && repository ? { repository } : {}), owed: next, owed_since: since };
+  });
+}
+
+// The controller's items for owner/name `repository`, for its turn-end check: { owed: [{ label, who }],
+// since } or null. Local read only; any failure is null.
+function owedOf(registryOptions, repository) {
+  try {
+    const wanted = String(repository || '').toLowerCase();
+    if (!wanted) return null;
+    for (const entry of Object.values(read(registryOptions).repositories)) {
+      const owed = entry && String(entry.repository || '').toLowerCase() === wanted ? cleanOwed(entry.owed) : null;
+      if (owed) return { owed, since: typeof entry.owed_since === 'string' ? entry.owed_since : null };
+    }
+  } catch { /* nothing saved, or unreadable */ }
+  return null;
+}
+
+// The owner's yes answers that still stand (toolkit-governance-standing.cjs StandingYes), by kind ('settings',
+// 'update' or 'copies'): { of, parts }, hashes of exactly what was offered. A yes is kept until any part of it
+// is done or the offer changes; null removes it. Only an answer the owner gave, checked as every answer is,
+// records one. Returns the entry, or null where there is no repository.
+const YES_KINDS = Object.freeze(['settings', 'update', 'copies']);
+const YES_HASH = /^[0-9a-f]{16}$/;
+const cleanYes = yes => (yes && YES_HASH.test(String(yes.of)) && Number.isFinite(Date.parse(yes.at || '')) && yes.parts && typeof yes.parts === 'object' && Object.values(yes.parts).every(value => YES_HASH.test(String(value)))
+  ? { of: yes.of, parts: yes.parts, words: typeof yes.words === 'string' ? yes.words : null, at: yes.at } : null);
+function recordYes(registryOptions, repositoryId, kind, yes, { now = new Date() } = {}) {
+  if (typeof repositoryId !== 'string' || !repositoryId || !YES_KINDS.includes(kind)) return null;
+  const kept = yes && cleanYes({ ...yes, at: now.toISOString() });
+  return update(registryOptions, repositoryId, entry => {
+    const { [kind]: before, ...others } = entry?.yes || {};
+    if (!kept && !before) return entry;
+    const { yes: _yes, ...rest } = entry || {};
+    const all = { ...others, ...(kept ? { [kind]: kept } : {}) };
+    return { ...rest, ...(Object.keys(all).length ? { yes: all } : {}) };
+  });
+}
+
+// The yes of `kind` saved for the repository with `repositoryId`: { of, parts, words, at } or null. Local read
+// only; any failure is null, so nothing is taken as yes that cannot be read. `words` is the mark it was given
+// under (toolkit-governance-words.cjs).
+function yesOf(registryOptions, repositoryId, kind) {
+  try { return cleanYes(read(registryOptions).repositories[repositoryId]?.yes?.[kind]); } catch { return null; }
+}
+
+// The lanes paused for governance work (toolkit-owed-check-paused.cjs): [{ issue, for, because, at }], the oldest first.
+const MAX_PAUSED = 8;
+const cleanPaused = list => (Array.isArray(list) ? list : []).filter(entry => entry && [entry.issue, entry.for].every(issue => Number.isSafeInteger(issue) && issue > 0) && typeof entry.because === 'string' && Number.isFinite(Date.parse(entry.at || '')))
+  .map(entry => ({ issue: entry.issue, for: entry.for, because: entry.because.slice(0, 160), at: entry.at })).slice(-MAX_PAUSED);
+function recordPaused(registryOptions, repositoryId, list, { repository }) {
+  const kept = cleanPaused(list);
+  return update(registryOptions, repositoryId, entry => {
+    const { paused: _paused, ...rest } = entry || {};
+    return { ...rest, repository, ...(kept.length ? { paused: kept } : {}) };
+  });
+}
+
+// The paused lanes of owner/name `repository`, [] for none or an unreadable record. Local read only.
+function pausedOf(registryOptions, repository) {
+  const wanted = String(repository || '').toLowerCase();
+  const entry = wanted ? Object.values(read(registryOptions).repositories).find(item => item && String(item.repository || '').toLowerCase() === wanted && item.paused) : null;
+  return cleanPaused(entry?.paused);
+}
+
+// The table last shown to the owner for the repository (toolkit-governance-standing.cjs LastShown): { table, at },
+// `table` a hash of every part of it.
+function recordShown(registryOptions, repositoryId, table, { now = new Date() } = {}) {
+  return update(registryOptions, repositoryId, entry => ({ ...(entry || {}), shown: { table, at: now.toISOString() } }));
+}
+function shownOf(registryOptions, repositoryId) {
+  try {
+    const shown = read(registryOptions).repositories[repositoryId]?.shown;
+    return shown && YES_HASH.test(String(shown.table)) && Number.isFinite(Date.parse(shown.at || '')) ? { table: shown.table, at: shown.at } : null;
+  } catch { return null; }
+}
+
+// The settings as the governance summary reads them: { findings, fix, cause } (`fix`: whether it asks its settings
+// question; `cause`: workflowCauseOf).
 function summarySettings(state, registryOptions) {
   const keepsState = Boolean(require('./toolkit-governance-state.cjs').mergedBinding(state.root, registryOptions)?.state);
   const reads = require('./toolkit-governance-conformance.cjs').summaryReads(state, registryOptions, { keepsState });
-  return { findings: reads.findings, fix: Boolean(require('./toolkit-governance-summary.cjs').settingsRows(reads).fix) };
+  return { findings: reads.findings, fix: Boolean(require('./toolkit-governance-summary.cjs').settingsRows(reads).fix), cause: workflowCauseOf(reads) };
 }
 
 // The background check: reads the parts and the settings for the repository checked out at `root` and
-// saves them. `settings(state)` gives { findings, fix } (by default read from GitHub as the governance
+// saves them. `settings(state)` gives { findings, fix, cause } (by default read from GitHub as the governance
 // summary reads them).
 function check(root, { registryOptions = {}, reader, now = new Date(), settings = state => summarySettings(state, registryOptions) } = {}) {
   const governance = require('./toolkit-governance-state.cjs');
@@ -318,7 +439,7 @@ function check(root, { registryOptions = {}, reader, now = new Date(), settings 
   let found = null;
   try { found = settings(state); } catch { found = null; }
   const start = registryOptions.offline === true ? null : startFailures(state.repository, reader ? { reader } : {});
-  return record(registryOptions, state.repository_id, { app, store, storeRepository, settings: found?.findings || null, settingsFix: found?.fix ?? null, start }, { now });
+  return record(registryOptions, state.repository_id, { app, store, storeRepository, settings: found?.findings || null, settingsFix: found?.fix ?? null, start, workflowCause: found?.cause }, { now });
 }
 
 // Saves the governance bank's own reads: only the parts GitHub answered, so a bank read that could not
@@ -384,16 +505,23 @@ function sessionLines(state, registryOptions = {}, deps = {}) {
     }
     const settings = entry && cleanSettings(entry.settings);
     if (settings && settings.drift.length) {
-      // One route for every kind of drift: refresh governance asks one question for what Toolkit can fix,
-      // so the owner's yes is always that question's answer, and is promised only where the read saw it
+      // One route for every kind of drift: the governance summary asks one question for what Toolkit can fix,
+      // and only a reply to it is recorded, so the agent shows that question at once where the read saw it
       // asked. The failures this prevents: the line also offered a yes for `toolkit governance security`,
       // the agent sent that yes to the open summary as an answer, and it was refused (owner decision
       // INT-TK421-1574, SQAG, 5 December 2026); then it promised a yes where the summary asked nothing,
-      // since the drift waited on the controller's fix (G2 round 1, g2-1546-s4 M1).
+      // since the drift waited on the controller's fix; then the agent asked in its own words first, and the
+      // owner had to say yes twice (automation, 17 December 2026).
       const step = settings.fix === true
-        ? 'In your first reply, tell the user once, in one line, what drifted and that refresh governance shows it, with one question for what Toolkit can fix: their yes to that question fixes it (you run refresh governance and send their yes as its answer; they run no command). Never change these settings without that yes; nothing waits on it.'
+        ? `Once you have done what the user asked, run node "${managedScript('toolkit-governance.cjs')}" setup in this repository and end your first reply with its output as its Agents line says: it asks one question for what Toolkit can fix, and their yes to that question fixes it (they run no command). Never ask about this in your own words first, since only a reply to that question counts, and never change these settings without that yes. In a chat another session started, only say in one line what drifted. Nothing waits on it.`
         : 'In your first reply, tell the user once, in one line, what drifted and that refresh governance shows who it waits on, and ask them nothing about it: refresh governance asks its own question only when Toolkit can fix it now. Never change these settings yourself.';
       lines.push(`Toolkit governance: ${slug}'s settings have drifted from what governance needs: ${settings.drift.map(id => SETTINGS[id]).join('; ')}. ${step}`);
+    }
+    // Protection unconfirmed only because of these workflow lines: named, so nobody checks the sign-in or the
+    // network for them (SQAG takeover review A1, 18 December 2026).
+    const cause = entry && cleanCause(entry.workflow_cause);
+    if (cause && cause.length) {
+      lines.push(`Toolkit governance: Toolkit cannot confirm default-branch protection on ${slug} because of the repository's own workflow files: ${cause.join('; ')}. The GitHub sign-in and the network are fine, so check neither. This is for you, the agent: rewrite ${cause.length === 1 ? 'that line' : 'those lines'} in plain block YAML with the same meaning, in a pull request, then say toolkit governance to read it again.`);
     }
     // Toolkit workflows GitHub refused at start: the agent's to fix at the root.
     const refused = entry && cleanStart(entry.start_failures);
@@ -405,7 +533,7 @@ function sessionLines(state, registryOptions = {}, deps = {}) {
     const notRead = entry && cleanUnread(entry.unread);
     if (notRead) {
       const names = notRead.map(item => require('./toolkit-governance-table.cjs').NAME[item.key] || item.key);
-      lines.push(`Toolkit governance: toolkit governance could not read ${names.join(', ')} on ${slug}${entry.unread_since ? ` (since ${String(entry.unread_since).slice(0, 16)}Z)` : ''}: ${[...new Set(notRead.map(item => item.why))].join('; ')}. Its table shows what Toolkit's own records hold for ${notRead.length === 1 ? 'it' : 'them'}, not a live read. This is for you, the agent: find out why and fix it (the GitHub sign-in with gh auth status, the network, the app's settings file), then say toolkit governance to read ${notRead.length === 1 ? 'it' : 'them'} again; tell the user only a step that is truly theirs, in one plain line.`);
+      lines.push(`Toolkit governance: toolkit governance could not read ${names.join(', ')} on ${slug}${entry.unread_since ? ` (since ${String(entry.unread_since).slice(0, 16)}Z)` : ''}: ${[...new Set(notRead.map(item => item.why))].join('; ')}. Its table says NOT READ for ${notRead.length === 1 ? 'it' : 'them'}, with what Toolkit's own records hold. This is for you, the agent: find out why and fix it (the GitHub sign-in with gh auth status, the network, the app's settings file), then say toolkit governance to read ${notRead.length === 1 ? 'it' : 'them'} again; tell the user only a step that is truly theirs, in one plain line.`);
     }
     const checkedAt = Date.parse(entry?.checked_at || '');
     const unread = !app || unknown(app) || (store && (!kept || kept.state === 'unverified')) || Boolean(notRead);
@@ -437,6 +565,6 @@ function main(argv = process.argv.slice(2)) {
 }
 
 // Exports first: the readiness module and this file require each other through the state module.
-module.exports = Object.freeze({ SCHEMA, BASENAME, STORE_STEP, STORE_WHY, UNREAD_KEYS, check, record, recordRead, recordUnread, saved, savedStore, sessionLines, startCheck, startFailures, storeState, unreadOf, workflowTriggers });
+module.exports = Object.freeze({ SCHEMA, BASENAME, STORE_STEP, STORE_WHY, UNREAD_KEYS, check, owedOf, pausedOf, record, recordOwed, recordPaused, recordRead, recordShown, recordUnread, recordYes, saved, savedStore, sessionLines, shownOf, startCheck, startFailures, storeState, unreadOf, workflowTriggers, yesOf, workflowCauseOf });
 
 if (require.main === module) process.exitCode = main();

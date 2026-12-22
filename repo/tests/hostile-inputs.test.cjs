@@ -121,51 +121,38 @@ test('H-03: variants yields every line-break, byte order mark and tab form', () 
   assert.ok(Object.isFrozen(hostile.POWERSHELL_QUOTES));
 });
 
+// The checks count work, so these tests move a clock of their own by what each read costs. H-06 uses the real one.
+const measure = (cost, options = {}) => {
+  let ms = 0;
+  const samples = [];
+  const result = hostile.timing(text => { samples.push(text.length); ms += cost(text.length, samples.length); }, size => 'a'.repeat(size), {
+    startSize: 2, maxSize: 128, minMs: 8, ...options, clock: () => ms,
+  });
+  return { result, samples };
+};
+
 test('H-04: timing fails on quadratic work and passes on linear work', () => {
-  const measure = (cost, options) => {
-    let ticks = 0n;
-    let reads = 0;
-    const samples = [];
-    const built = [];
-    const result = hostile.timing(text => {
-      samples.push(text.length);
-      ticks += BigInt(cost(text.length)) * 1000000n;
-    }, size => { built.push(size); return 'a'.repeat(size); }, {
-      startSize: 2, maxSize: 128, minMs: 8, ...options,
-      clock: () => { reads += 1; return ticks; },
-    });
-    return { result, samples, built, reads };
-  };
-  // Calibration times each run alone; then each pair times four smaller runs as one sample (one
-  // start and one finish) and one larger run, at least two pairs.
-  for (const [cost, ok, times, ratio, pairs] of [
-    [size => size, true, [8, 32], 4, 2],
-    [size => size * size, false, [64, 1024], 16, 3],
-  ]) {
-    const { result, samples, built, reads } = measure(cost);
-    assert.equal(result.ok, ok, result.message);
-    assert.equal(result.ratio, ratio);
-    assert.equal(result.size, 8, 'calibration stops at minMs');
-    assert.deepEqual(result.times, times);
-    assert.match(result.message, /limit 10x/);
-    assert.deepEqual(built, [2, 2, 8, 32]);
-    assert.deepEqual(samples, [2, 2, 2, 2, 8, 8, 8, ...Array(pairs).fill([8, 8, 8, 8, 32]).flat()]);
-    assert.equal(reads, 2 * (7 + 2 * pairs), 'one start and finish per sample');
-  }
-  const capped = measure(size => size, { minMs: 10000 });
-  assert.equal(capped.result.size, 32, 'calibration stops before the larger input would exceed maxSize');
-  assert.deepEqual(capped.built, [2, 2, 8, 32, 128]);
-  assert.deepEqual(capped.samples, [2, 2, 2, 2, 8, 8, 8, 32, 32, 32, ...Array(2).fill([32, 32, 32, 32, 128]).flat()]);
+  const linear = measure(size => size);
+  assert.equal(linear.result.ok, true, linear.result.message);
+  assert.deepEqual([linear.result.ratio, linear.result.size, linear.result.times, linear.result.rounds], [4, 32, [32, 128], 1]);
+  assert.match(linear.result.message, /limit 10x/);
+  const quadratic = measure(size => size * size / 8);
+  assert.equal(quadratic.result.ok, false, quadratic.result.message);
+  assert.equal(quadratic.result.ratio, 16);
+  const reached = (cost, maxSize = 1 << 20) => measure(size => cost * size / 8192, { startSize: 8192, maxSize, minMs: 20 }).result.size;
+  assert.deepEqual([reached(20), reached(19), reached(1)], [8192, 32768, 131072], 'the size grows until a read takes minMs');
+  assert.equal(reached(1, 1 << 18), 32768, 'and stops before the larger text would pass maxSize');
   const tooFast = measure(() => 0);
   assert.equal(tooFast.result.ok, true, 'below minMs remains a pass');
-  assert.deepEqual(tooFast.result.times, [0, 0]);
-  assert.equal(tooFast.samples.length, 20, 'zero-duration work still has bounded sampling');
-  const boundary = measure(size => size === 32 ? 80 : size);
-  assert.equal(boundary.result.ratio, 10);
-  assert.equal(boundary.result.ok, true, 'the unchanged ratio threshold is inclusive');
-  const above = measure(size => size === 32 ? 81 : size);
+  assert.equal(tooFast.samples.length, 1 + 8, 'told from eight reads');
+  const boundary = measure(size => size === 128 ? 320 : size);
+  assert.deepEqual([boundary.result.ratio, boundary.result.ok], [10, true], 'the limit is inclusive');
+  const above = measure(size => size === 128 ? 321 : size);
   assert.equal(above.result.ok, false, above.result.message);
-  assert.equal(above.samples.length, 22, 'over-limit larger runs use all three pairs');
+  for (const [smaller, larger] of [[8, 80], [1, 10]]) assert.ok(measure(size => size === 128 ? larger : smaller).result.rounds <= 80, 'a close call ends');
+  // A wider span: the larger text is `factor` times the smaller, as a cost that only a long text shows needs.
+  const wide = cost => measure(cost, { startSize: 1 << 13, maxSize: 1 << 17, minMs: 20, factor: 16, maxRatio: 48 }).result;
+  assert.deepEqual([wide(size => size / 128).ratio, wide(size => size / 128).ok, wide(size => size * Math.sqrt(size / 8192) / 128).ok], [16, true, false]);
   for (const shape of hostile.cases(['large-input'])) {
     const text = shape.build(1000);
     assert.ok(text.length >= 1000, shape.id);
@@ -174,54 +161,104 @@ test('H-04: timing fails on quadratic work and passes on linear work', () => {
   }
 });
 
-// Red on the old timing (main CI, 26 and 27 Nov 2026: a linear closure scan read 11.5x and 10.7x on
-// a busy Linux runner): work moves the clock by its cost, and every 16 ticks of work the machine also
-// stalls for 40, as a busy runner preempts long samples. A lone 8-tick smaller run can fall between
-// stalls, so it read 8 against the larger run's 112 (14x). Timed as four runs in one sample, the
-// smaller size meets the same stalls as the larger one: linear work passes, quadratic still fails.
-test('H-06: a stall a short sample could dodge slows both samples alike, and quadratic work still fails', () => {
-  const stalled = cost => {
-    let work = 0;
-    let ticks = 0n;
-    return hostile.timing(text => {
-      const before = Math.floor(work / 16);
-      work += cost(text.length);
-      ticks += BigInt(cost(text.length) + (Math.floor(work / 16) - before) * 40) * 1000000n;
-    }, size => 'a'.repeat(size), { startSize: 2, maxSize: 128, minMs: 8, clock: () => ticks });
-  };
-  const linear = stalled(size => size);
-  assert.equal(linear.ok, true, linear.message);
-  assert.deepEqual(linear.times, [28, 112]);
-  const quadratic = stalled(size => size * size);
-  assert.equal(quadratic.ok, false, quadratic.message);
-  assert.equal(quadratic.ratio, 16);
+// On a slowed computer the old check stopped at a short text, where the plain part of a read hides the part
+// that goes back over it: at 1,024 and 4,096 characters this reader grows 5 times, from 8,192 on 11 and more.
+test('the smaller text is never a short one, however slow the computer is', () => {
+  const slow = measure(length => length / 22 + (length / 300) ** 2, { startSize: 1024, maxSize: 1 << 17, minMs: 20 });
+  assert.ok(slow.result.size >= 8192, String(slow.result.size));
+  assert.equal(slow.result.ok, false, slow.result.message);
 });
 
-// Red on a timing that stops after the first pair within the limit (the review of this change found
-// a slowed first smaller sample let quadratic work pass at 256 pause positions): one pause of 200
-// ticks, added to the first run that starts at or after tick `at`, scanned over the whole timeline,
-// never turns quadratic work into a pass.
-test('H-07: one pause anywhere in the timeline never passes quadratic work', () => {
-  const run = (cost, at) => {
-    let ticks = 0;
-    let paused = at === null;
-    return hostile.timing(text => {
-      if (!paused && ticks >= at) { ticks += 200; paused = true; }
-      ticks += cost(text.length);
-    }, size => 'a'.repeat(size), { startSize: 2, maxSize: 128, minMs: 8, clock: () => BigInt(ticks) * 1000000n });
+// The limit is a number of plain passes, so a machine ten times slower gives the same answer, and a reader
+// over the limit fails on both.
+test('pace tells a slow reader from a slow machine', () => {
+  const paced = (passes, { slower = 1, burstAt = 0 } = {}) => {
+    let ms = 0; let calls = 0;
+    const work = cost => () => { calls += 1; ms += cost * slower + (calls === burstAt ? 5000 : 0); };
+    return { ...hostile.pace(work(passes * 10), 'a'.repeat(100), { maxPasses: 12, pass: work(10), clock: () => ms }), calls };
   };
-  const quadratic = size => size * size;
-  assert.equal(run(quadratic, null).ok, false, 'quadratic work fails with no pause');
-  assert.equal(run(size => size, null).ok, true, 'linear work passes with no pause');
-  let total = 0;
-  hostile.timing(text => { total += quadratic(text.length); }, size => 'a'.repeat(size), { startSize: 2, maxSize: 128, minMs: 8, clock: () => BigInt(total) * 1000000n });
-  const passes = [];
-  for (let at = 0; at <= total; at += 1) {
-    const result = run(quadratic, at);
-    if (result.ok) passes.push({ at, ratio: result.ratio, times: result.times });
+  for (const slower of [1, 10]) {
+    for (const passes of [1, 5, 12]) assert.equal(paced(passes, { slower }).ok, true, `${passes} passes`);
+    for (const passes of [13, 60]) assert.equal(paced(passes, { slower }).ok, false, `${passes} passes`);
   }
-  assert.ok(total > 1000, `the scan covers the whole timeline (${total} ticks)`);
-  assert.deepEqual(passes, [], 'a single pause turned quadratic work into a pass');
+  assert.deepEqual(paced(4, { slower: 10 }).times, [100, 400]);
+  // A long text: the passes are sampled on its start and counted up to all of it.
+  let ms = 0;
+  const long = hostile.pace(() => { ms += 60; }, 'a'.repeat(1 << 20), { maxPasses: 12, pass: text => { ms += text.length / (1 << 18); }, clock: () => ms });
+  assert.deepEqual([long.passes, long.times, long.ok], [15, [4, 60], false]);
+  assert.match(paced(13).message, /100 characters took 130\.0 ms of work, a plain pass 10\.0 ms \(13\.0 passes, limit 12/);
+  // Work of another kind in any one sample (a garbage collection) neither fails a quick reader nor passes a slow one.
+  for (let burstAt = 1; burstAt <= 200; burstAt += 1) {
+    assert.equal(paced(4, { burstAt }).ok, true, `burst at ${burstAt}`);
+    assert.equal(paced(13, { burstAt }).ok, false, `burst at ${burstAt}`);
+  }
+});
+
+// A busy computer charges a step to whoever runs when it ends, so a whole sample can read as no work. Red before: the
+// other side was sized from such a sample, at a million reads of the slow text.
+test('a sample that reads as no work never sizes the other side', () => {
+  let ms = 0; let plain = 0; let reads = 0;
+  const pass = () => { plain += 1; if (plain < 16 || plain > 30) ms += 10; };
+  const read = hostile.pace(() => { reads += 1; ms += 50; }, 'a'.repeat(100), { maxPasses: 7, pass, clock: () => ms });
+  assert.equal(read.ok, true, read.message);
+  assert.ok(reads < 1000, `${reads} reads`);
+});
+
+// One burst of other work in any read, at any of these sizes, changes no verdict.
+test('H-07: one burst of other work anywhere never passes quadratic work or fails linear work', () => {
+  const wrong = [];
+  const linear = size => size; const quadratic = size => size * size / 8;
+  for (const burst of [20, 200, 2000]) {
+    for (let at = 1; at <= 60; at += 1) {
+      const run = cost => measure((size, call) => cost(size) + (call === at ? burst : 0)).result;
+      if (run(quadratic).ok) wrong.push(`quadratic passed: ${burst} ms at read ${at}`);
+      if (!run(linear).ok) wrong.push(`linear failed: ${burst} ms at read ${at}`);
+    }
+  }
+  assert.deepEqual(wrong, []);
+});
+
+// Windows counts processor time in whole steps of 15.6 ms. Red before for the hook graph walk, whose plain scan costs
+// about 1 ms a slice: eight of them were often under one step, so a walk of 5.5 passes read as 3 or as 100 (10 of
+// 18 runs failed on one laptop, and a walk of 8 passes or more could pass).
+test('a clock that moves in whole steps gives the same verdict, however short one read is', () => {
+  const STEP = 15.625;
+  const wrong = [];
+  const stepped = (start, run) => { let ms = start; return run(cost => { ms += cost; }, () => Math.floor(ms / STEP) * STEP); };
+  for (let at = 0; at < 16; at += 1) {
+    const start = at * STEP / 16;
+    for (const slice of [0.3, 0.5, 1, 1.2, 2, 8]) {
+      for (const [passes, ok] of [[1, true], [5.5, true], [6.3, true], [8, false], [12, false], [60, false]]) {
+        const read = stepped(start, (spend, clock) => hostile.pace(() => spend(passes * slice * 16), 'a'.repeat(1 << 20), { maxPasses: 7, pass: () => spend(slice), clock }));
+        if (read.ok !== ok || (passes > 5 && Math.abs(read.passes / passes - 1) > 0.15)) wrong.push(`${passes} passes of ${slice} ms read as ${read.passes.toFixed(1)}`);
+      }
+    }
+    for (const cost of [0.1, 0.5, 3, 20]) {
+      for (const [growth, ok] of [[4, true], [8, true], [12, false], [16, false]]) {
+        const read = stepped(start, (spend, clock) => hostile.timing(text => spend(cost * (text.length / 8192) ** (Math.log2(growth) / 2)), size => 'a'.repeat(size), { startSize: 8192, maxSize: 1 << 17, clock }));
+        // A longer text read in under minMs is fast enough, whatever the growth.
+        if (read.ok !== (ok || cost * growth ** 2 < 20)) wrong.push(`${growth} times from ${cost} ms: ${read.message}`);
+      }
+    }
+  }
+  assert.deepEqual(wrong, []);
+});
+
+// Red when the check read the clock on the wall: this reader waits longer for a longer text, as one that loses
+// its turn on a busy computer does, and does no more work for it (11.1, 12.0 and 16.2 times on CI, for linear readers).
+test('H-06: waiting for a turn is no work, and a reader that goes back over its text still fails', () => {
+  const pause = new Int32Array(new SharedArrayBuffer(4));
+  const text = size => 'a'.repeat(size);
+  const waits = hostile.timing(given => Atomics.wait(pause, 0, 0, (given.length / 64) ** 2 / 64), text, { startSize: 1024, maxSize: 1 << 12 });
+  assert.ok(waits.ok, waits.message);
+  // Its scan is the engine's own search: a loop over characters runs up to 1.6 times slower in many short calls than
+  // in one long call, so its growth came out anywhere from 8 to 16.
+  const back = hostile.timing(given => {
+    let seen = 0;
+    for (let at = 0; at < given.length; at += 4) seen += given.indexOf('b', at);
+    return seen;
+  }, text, { maxSize: 1 << 18 });
+  assert.equal(back.ok, false, back.message);
 });
 
 test('H-05: expectDefaultDeny reports accepted cases and stale or unknown exceptions', () => {

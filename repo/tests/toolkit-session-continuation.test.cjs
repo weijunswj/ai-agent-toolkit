@@ -23,7 +23,7 @@ const S = 'cccccccc-cccc-4ccc-8ccc-cccccccccccc';
 const SHA = '62405ebd4c27859d66036e18f13c856c645d366d';
 const N = 'dddddddd-dddd-4ddd-8ddd-dddddddddddd';
 const X = 'eeeeeeee-eeee-4eee-8eee-eeeeeeeeeeee';
-const PROVENANCE = ['origin', 'resumed', 'forked', 'resumedFromSessionShell', 'resumeNeedsTypedMerge', 'resumeHostSessionPresent', 'movedChatShell', 'startRecord', 'continued'];
+const PROVENANCE = ['origin', 'resumed', 'forked', 'resumedFromSessionShell', 'resumeNeedsTypedMerge', 'resumeHostSessionPresent', 'movedChatShell', 'spawned', 'startRecord', 'continued'];
 
 // One temporary home per case; `repo` is a shared git folder with a GitHub origin for the merge
 // hold's rows (made once per test: a git start costs most of a case's time on Windows).
@@ -85,7 +85,30 @@ const PARENTS = {
     make: w => { w.epochs({ host: 'codex' }).start(P, 'startup'); w.epochs({ host: 'codex' }).start(P, 'resume'); },
     carried: { origin: 'user-started', resumed: true, resumeNeedsTypedMerge: true, continued: true },
   },
+  'a side session another session started (#1807 S4)': {
+    make: w => w.epochs({ startedBySession: () => 'spawned' }).start(P, 'startup'),
+    carried: { origin: 'user-started', resumed: true, spawned: true, continued: true },
+  },
 };
+
+// #1807 S4: the host's record that another session started this chat is noted at its start and kept on
+// every later start of the same session; the owner's chat, an unreadable record or a failing reader
+// note nothing (the merge hold reads the record again and refuses standing when it cannot).
+test('a side session\'s spawned mark is kept on resume, compaction, clear and startup', t => {
+  for (const source of ['resume', 'compact', 'clear', 'startup']) {
+    const w = world(t);
+    w.epochs({ startedBySession: () => 'spawned' }).start(P, 'startup');
+    assert.equal(w.epochs().spawned(P), true, 'marked at its start');
+    w.epochs({ startedBySession: () => null }).start(P, source);
+    assert.equal(w.epochs().spawned(P), true, source);
+  }
+  for (const reader of [() => null, () => 'unreadable', () => { throw new Error('fixture failure'); }]) {
+    const w = world(t);
+    w.epochs({ startedBySession: reader }).start(P, 'startup');
+    assert.equal(w.epochs().spawned(P), false, String(reader));
+    assert.equal(w.provenance(P).origin, 'user-started', String(reader));
+  }
+});
 
 // The ways the continued session S gets its mark, both inside the app's own process: the merge
 // hold's read, or S's own compaction (the app runs no session start for the Rewind itself). A resume

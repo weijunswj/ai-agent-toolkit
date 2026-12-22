@@ -8,7 +8,7 @@
 //   Rows #1599: 5, 6 (part)    one line per task when it names several
 //   Rows: none                 it settles no row of that task
 //
-// An item is a row id, 1 to 999 with no leading zero (a task page may hold more than 99 DONE WHEN rows), alone (the PR finishes that row) or followed by
+// An item is a row id, 1 to 9999 with no leading zero (a row keeps its number for good, so the numbers only grow), alone (the PR finishes that row) or followed by
 // ` (part)` (part of it) or ` (undo)` (it takes the row back). A record comment on the task (a record ID
 // of the binding's prefix) may also say `(dropped)`, or `(moved #<n>)` for a row that moved to task n.
 // Lines are read at the top level of the text only (outside code, quotes, lists, comments and generated
@@ -18,7 +18,7 @@
 const layout = require('./programme-page-layout.cjs');
 
 const LINE = /^Rows(?: #([1-9][0-9]{0,8}))?: (.+)$/;
-const ITEM = /^([1-9][0-9]{0,2})(?: \((part|undo|dropped|moved #([1-9][0-9]{0,8}))\))?$/;
+const ITEM = /^([1-9][0-9]{0,3})(?: \((part|undo|dropped|moved #([1-9][0-9]{0,8}))\))?$/;
 const PR_KINDS = new Set(['done', 'part', 'undo']);
 // GitHub's closing words (close, closes, closed, fix, fixes, fixed, resolve, resolves, resolved), Completes
 // and Refs, before a list of `#n` or `owner/repo#n` references.
@@ -98,9 +98,10 @@ function recordClaim(text, { task, pr }) {
 // The newest trusted G2 verdict on a pull request at any head (the #1540 plan 5.1: a verdict at an
 // earlier head still counts, since the bump or a main merge lands after it), or null: { verdict, carry,
 // rows }. Trusted: a comment by an account that can write here whose first line is a `Toolkit-G2:` line
-// (g2-verdict.cjs); `rows` is its readable `Rows:` line after the route line, or null; `carry` its
+// (g2-verdict.cjs); `rows` is its one readable rows line for `task` after the route line, or null: `Rows #<task>:`, or
+// the bare form when the pull request names that task alone (`alone`), since row 5 of one task is not row 5 of another; `carry` its
 // `Carry: body-only` UAT floor (toolkit-review-carry.cjs), or null. An edited verdict counts from its edit.
-function newestVerdict(comments, { carryFloor = () => null } = {}) {
+function newestVerdict(comments, { carryFloor = () => null, task = null, alone = true } = {}) {
   const { VERDICT, WRITERS } = require('./g2-verdict.cjs');
   const found = (Array.isArray(comments) ? comments : []).filter(comment => comment && WRITERS.includes(comment.author_association))
     .map(comment => ({ comment, lines: String(comment.body || '').replace(/\r\n?/g, '\n').split('\n') }))
@@ -109,8 +110,8 @@ function newestVerdict(comments, { carryFloor = () => null } = {}) {
   const last = found[found.length - 1];
   if (!last) return null;
   const rest = last.lines.slice(2, last.lines.indexOf('---') > 1 ? last.lines.indexOf('---') : undefined);
-  const line = rest.find(text => /^Rows\b/.test(text));
-  return { verdict: last.match[1], carry: carryFloor(last.lines.slice(2)), rows: line ? parseRowsLine(line) : null };
+  const lines = rest.filter(text => /^Rows\b/.test(text)).map(text => parseRowsLine(text)).filter(line => line && (line.task === null ? alone : line.task === task));
+  return { verdict: last.match[1], carry: carryFloor(last.lines.slice(2)), rows: lines.length === 1 ? lines[0] : null };
 }
 
 // What a verdict agrees a PR delivers whole: a PASS, or a FAIL that only failed its body (`Carry:`),
@@ -352,11 +353,12 @@ function rowsTableBody(rows, { states = storedStates(rows), repository = '', tas
 // The rows a task page still holds open, read alike by the closing check (issue-closure.cjs rowsLeft) and
 // the sweep's reopen of a closed task (programme-state.cjs diffStaleNet) (INT-TK421-1673: a `Closes` merge
 // closed a task with a DONE WHEN row unticked). { ids, rows: [{ id, text }] } in page order, or
-// { unreadable } with why. A page with a drawn ROWS block (a task with rows set) is read from its table: a
+// { unreadable } with why (a page GitHub may draw in another way too, github-page.cjs). A page with a drawn ROWS block (a task with rows set) is read from its table: a
 // row counts as settled only when its mark is done or moved, or its text is struck through (dropped); any
 // other line that does not read as the table the sweep draws makes the block unreadable. Any other page
-// counts its DONE WHEN checkbox rows (programme-child-rows.cjs doneWhenChecks), whose place is the id a
-// Rows line names; checkbox rows under a ROWS heading (polish rows) have no such id and are not counted.
+// counts its DONE WHEN checkbox rows (programme-child-rows.cjs doneWhenNumbers), whose id is what a
+// Rows line names: null for an open row with no number yet on a numbered page, which nothing settles, and a
+// number two rows share makes the page unreadable; checkbox rows under a ROWS heading (polish rows) have no such id and are not counted.
 // Pure; the readers load only for a page that holds rows. The table reader is default-deny (gate rules,
 // Input readers): a row reads settled only as the sweep draws it, so a summary-like line holding a pipe
 // is a table line, not the `<done> of <rows>` line, and a struck-through text counts as dropped only when
@@ -365,9 +367,28 @@ const ROWS_BEGIN = /^<!-- AI-AGENT-TOOLKIT:programme-state:BEGIN ROWS /m;
 // The ROWS table marks of a settled row (MARKS): done and moved.
 const SETTLED_MARKS = new Set(['\u2705', '\u27a1\ufe0f']);
 const STRUCK_WHOLE = /^~~(?:(?!~~)[\s\S])+~~$/;
+// A ticked DONE WHEN row that was dropped, not done (PR 2211 G2 M1): struck whole, struck and then `Dropped`, or a bold
+// text that starts with that word as a verdict (`**Dropped (owner, ...): ...`), never a row about dropped things.
+const DROPPED_ROW = /^(?:~~(?:(?!~~)[\s\S])+~~\s*(?:(?:\*\*)?Dropped\b|$)|\*\*Dropped(?: \(|[:.]|\*\*))/i;
 function openPageRows(body) {
-  const text = String(body || '').replace(/\r\n?/g, '\n');
+  const page = pageRows(body);
+  if (page.unreadable) return page;
+  const rows = page.rows.filter(row => !row.settled).map(({ id, text }) => ({ id, text }));
+  return { ids: rows.map(row => row.id), rows };
+}
+
+// Every row of a task page, read as openPageRows reads the open ones: { numbered, rows } or { unreadable }. `numbered`
+// is false for DONE WHEN rows whose ids are only their places. A row is { id, text, label, settled, moved, dropped }:
+// `label` the bold text it starts with or null, `settled` true when it is ticked, done, moved or dropped, `moved` the
+// task it moved to (a ticked row whose text says `moved to #n`) or null, `dropped` true for a struck-out table row and
+// for a ticked DONE WHEN row that says so (DROPPED_ROW). A finished row that moved off a full page (programme-moved-rows.cjs)
+// is one too, settled, with `copy` the link to the comment that holds its words, its label among them; a row that moved to
+// another task or was dropped never leaves the page that way.
+function pageRows(body) {
+  const text = String(body || '').replace(/\r\n/g, '\n');
+  const { readPage } = require('./github-page.cjs');
   if (ROWS_BEGIN.test(text)) {
+    if (!readPage(text).lines.some(line => line.opens && ROWS_BEGIN.test(line.text))) return { unreadable: 'its ROWS block stands in code, a quote or a comment' };
     const { findStateBlock } = require('./programme-state.cjs');
     const { block, error } = findStateBlock(text, 'ROWS');
     if (error || !block) return { unreadable: `its ROWS block cannot be read (${error || 'no end marker'})` };
@@ -377,14 +398,24 @@ function openPageRows(body) {
       const cells = line.replace(/^\|/, '').replace(/\|[ \t]*$/, '').split(/(?<!\\)\|/).map(cell => cell.trim());
       const row = cells.length === 3 && line.startsWith('|') ? /^(\S+) ([1-9][0-9]?)$/u.exec(cells[0]) : null;
       if (!row) return { unreadable: 'its ROWS table has a line that does not read as a row' };
-      if (!SETTLED_MARKS.has(row[1]) && !STRUCK_WHOLE.test(cells[1])) rows.push({ id: Number(row[2]), text: cells[1] });
+      const dropped = STRUCK_WHOLE.test(cells[1]);
+      rows.push(rowRead(Number(row[2]), dropped ? cells[1].slice(2, -2) : cells[1], SETTLED_MARKS.has(row[1]) || dropped, { text: cells[1], dropped }));
     }
-    return { ids: rows.map(row => row.id), rows };
+    return { numbered: true, rows };
   }
-  if (!/^#{1,6} +DONE WHEN\b/im.test(text)) return { ids: [], rows: [] };
-  const rows = require('./programme-child-rows.cjs').doneWhenChecks(text).map((check, index) => ({ id: index + 1, ...check })).filter(check => !check.ticked)
-    .map(({ id, text: what }) => ({ id, text: what }));
-  return { ids: rows.map(row => row.id), rows };
+  if (!/WHEN/i.test(text)) return { numbered: false, rows: [] };
+  const childRows = require('./programme-child-rows.cjs');
+  const doubt = childRows.unreadable(text);
+  if (doubt) return { unreadable: `it cannot be read for certain (${doubt})` };
+  const { numbered } = childRows.doneWhenNumbers(text), checks = childRows.doneWhenChecks(text);
+  const shared = checks.find(check => check.id === null && check.number !== null);
+  if (shared) return { unreadable: `more than one of its DONE WHEN rows has the number ${shared.number}: take it off the newer one, and the next row-write gives that row its own` };
+  return { numbered, rows: checks.map(check => ({ ...rowRead(check.id, check.text.replace(/^~~/, ''), check.ticked, { text: check.text, dropped: check.ticked && DROPPED_ROW.test(check.text) }), ...(check.copy ? { copy: check.copy } : {}) })) };
+}
+
+function rowRead(id, words, settled, { text = words, dropped = false } = {}) {
+  const moved = settled ? require('./programme-child-rows.cjs').MOVED.exec(words) : null;
+  return { id, text, label: /^\*\*((?:(?!\*\*).)+)\*\*/.exec(words)?.[1].trim() || null, settled, moved: moved ? Number(moved[1]) : null, dropped };
 }
 
 // The row ids the PR's texts settle whole for task `number` in this repository: every readable Rows line
@@ -417,5 +448,5 @@ function mergedSettled(claims) {
 // the same `open`.
 const closureRows = Object.freeze({ open: openPageRows, settled: settledRows });
 
-module.exports = Object.freeze({ closureRows, mergedSettled, parseRowsLine, rowsLines, namedTasks, prClaims, recordClaim, newestVerdict, verdictAgrees, rowState, rowRecords, revertsOf,
+module.exports = Object.freeze({ closureRows, pageRows, DROPPED_ROW, mergedSettled, parseRowsLine, rowsLines, namedTasks, prClaims, recordClaim, newestVerdict, verdictAgrees, rowState, rowRecords, revertsOf,
   ROWS_MAX, rowsProblems, rowsChangeProblems, doneWhenList, withoutDoneWhenList, storedStates, rowsCount, rowsLeft, rowsTableBody });

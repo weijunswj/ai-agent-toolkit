@@ -25,8 +25,8 @@
 //      the Toolkit it checks out at a pinned commit (`node .toolkit/repo/scripts/run-tests.cjs`); that
 //      form counts only beside the job's own checkout of the Toolkit repository at a full commit SHA
 //      into .toolkit, before the step, with no `if`, continue-on-error or other inputs, every step's
-//      path readable, and no other step writing into .toolkit or, after it, the workspace root
-//      (see toolkitCheckoutProblem). The repository's own
+//      path readable, and no other step writing into .toolkit or, after it, the workspace root or a
+//      path pattern (see toolkitCheckoutProblem). The repository's own
 //      `repo/scripts/run-tests.cjs` counts in any repository: P4 proves the wiring, and that script is
 //      the repository's own code under its own review, like the tests it checks. Without one, P4 is
 //      unverified, never conformant.
@@ -107,15 +107,24 @@ const PLAIN_LINE = new RegExp(`^node\\s+(?:\\.toolkit/)?[A-Za-z0-9_][A-Za-z0-9_.
 // checking out the Toolkit repository at a full commit SHA.
 const PINNED_CHECKOUT = /^actions\/checkout@[0-9a-f]{40}$/;
 const FULL_SHA = /^[0-9a-f]{40}$/;
-// Any version of actions/checkout (GitHub names ignore letter case): with no path it writes the
-// workspace root. The only inputs the Toolkit checkout may set.
-const CHECKOUT_ACTION = /^actions\/checkout@/i;
+// Any version of actions/checkout or actions/download-artifact (GitHub names ignore letter case): with
+// no path each writes the workspace root. Another action with no path is outside the wiring model,
+// like a `run` step. The only inputs the Toolkit checkout may set.
+const ROOT_DEFAULT_ACTION = /^actions\/(?:checkout|download-artifact)@/i;
+// A path pattern (actions/cache and others take globs) can match .toolkit whatever the folder its text
+// names: `*`, `?` or `[`; a backslash, the pattern's escape on Linux (`.\toolkit` reads `.toolkit`);
+// or a second leading `!`, spaces between them included, since each further leading `!` flips the one
+// before it, so `!!.toolkit` includes `.toolkit` again. A single leading `!` before a plain path only
+// leaves files out, so it writes nothing.
+const PATH_PATTERN = /[*?[\\]|^!\s*!/;
 const TOOLKIT_CHECKOUT_INPUTS = Object.freeze(['repository', 'ref', 'path', 'persist-credentials']);
 // Shells under which the script's last command decides the step's result.
 const PLAIN_SHELLS = Object.freeze(['bash', 'pwsh', 'sh']);
 // Environment that changes how node or the shell starts.
 const STARTUP_ENV = /^(?:PATH|BASH_ENV|ENV|NODE_[A-Z_]*)$/i;
-// The only job conditions that cannot skip the job on a pull request.
+// The only job conditions that cannot skip the job on a pull request while its run goes on. Toolkit's own
+// aggregates use always(), which a cancelled run cannot skip either. !cancelled() stays accepted: a job
+// GitHub cancels under it reports cancelled, which does not pass a required check.
 const SAFE_IF = /^(?:\$\{\{\s*)?(?:always\(\)|!\s*cancelled\(\))(?:\s*\}\})?$/;
 
 // ---- workflow files (P3, P4) ------------------------------------------------------------------
@@ -164,17 +173,23 @@ function children(lines, start, end) {
     if (line.indent !== indent || line.text.startsWith('- ')) continue;
     const match = KEY_LINE.exec(line.text);
     if (!match) continue;
-    const value = match[4] === undefined ? '' : match[4];
+    // An empty flow mapping (`{}`) holds nothing: the strict subset lets it through only where the
+    // reader reads a mapping or never reads the value, so it reads as a field with no children.
+    const written = match[4] === undefined ? '' : match[4];
+    const value = EMPTY_FLOW_MAPPING.test(written.trim()) ? '' : written;
     let stop = index + 1;
     while (stop < end && lines[stop].indent > indent) stop += 1;
     // An indentless list after `key:`: its items sit at the key's own indent and belong to the key.
-    if (!value.trim() && stop === index + 1) {
+    if (!written.trim() && stop === index + 1) {
       while (stop < end && (lines[stop].indent > indent || (lines[stop].indent === indent && lines[stop].text.startsWith('- ')))) stop += 1;
     }
     out.push({ key: match[1] || match[2] || match[3], value, index, end: stop });
   }
   return out;
 }
+
+// An empty flow mapping, `{}` or `{ }`.
+const EMPTY_FLOW_MAPPING = /^\{ *\}$/;
 
 function blockList(lines, entry) {
   const inline = inlineList(entry.value);
@@ -291,17 +306,18 @@ function workspaceFolder(value) {
 
 // Why the step at `index` of `steps`, ending with the pinned Toolkit's aggregate command, may not run
 // the Toolkit's own code, or null when it does. Every action step's `path` must be readable, and
-// where it resolves to (see workspaceFolder) is where that step writes; actions/checkout with no
-// path writes the workspace root, which replaces .toolkit too. Exactly one step writes into
-// .toolkit or a folder below it, before the aggregate step, and it is actions/checkout pinned to a
-// full commit SHA, with no `if` or continue-on-error, checking out the Toolkit repository at a full
-// commit SHA into exactly .toolkit with no inputs but TOOLKIT_CHECKOUT_INPUTS (so no other server,
-// token or sparse checkout); no step after it writes the workspace root.
+// where it resolves to (see workspaceFolder) is where that step writes; actions/checkout or
+// actions/download-artifact with no path writes the workspace root, which can replace or write into
+// .toolkit too. Exactly one step writes into .toolkit or a folder below it, before the aggregate
+// step, and it is actions/checkout pinned to a full commit SHA, with no `if` or continue-on-error,
+// checking out the Toolkit repository at a full commit SHA into exactly .toolkit with no inputs but
+// TOOLKIT_CHECKOUT_INPUTS (so no other server, token or sparse checkout); no step after it writes
+// the workspace root or has a path pattern (PATH_PATTERN). A pattern before it is replaced by it.
 function toolkitCheckoutProblem(steps, index) {
   const actions = steps.map((step, at) => ({ step, at })).filter(({ step }) => step.uses);
   if (actions.some(({ step }) => step.with === null || step.with.path === null || typeof step.action !== 'string')) return 'a step\'s `uses` or `with` could not be read, so the Toolkit checkout cannot be confirmed';
-  const placed = actions.map(({ step, at }) => ({ step, at, folder: 'path' in step.with ? workspaceFolder(step.with.path)
-    : CHECKOUT_ACTION.test(step.action) ? '' : undefined }));
+  const placed = actions.map(({ step, at }) => ({ step, at, pattern: 'path' in step.with && PATH_PATTERN.test(step.with.path),
+    folder: 'path' in step.with ? workspaceFolder(step.with.path) : ROOT_DEFAULT_ACTION.test(step.action) ? '' : undefined }));
   if (placed.some(({ folder }) => folder === null)) return 'a step\'s path cannot be placed (an expression, an absolute path, a null or a path outside the workspace), so the Toolkit checkout cannot be confirmed';
   const into = placed.filter(({ folder }) => typeof folder === 'string' && (folder === TOOLKIT_PATH || folder.startsWith(`${TOOLKIT_PATH}/`)));
   if (!into.length) return `no step checks out the Toolkit (${TOOLKIT_REPOSITORY} at a full commit SHA into ${TOOLKIT_PATH}) for the aggregate step's ${TOOLKIT_PATH}/ command`;
@@ -315,7 +331,8 @@ function toolkitCheckoutProblem(steps, index) {
   if (step.with.path !== TOOLKIT_PATH) return `the Toolkit checkout's path is not exactly ${TOOLKIT_PATH}`;
   const extra = Object.keys(step.with).find(key => !TOOLKIT_CHECKOUT_INPUTS.includes(key));
   if (extra) return `the Toolkit checkout sets ${extra}, an input P4 does not allow there (only ${TOOLKIT_CHECKOUT_INPUTS.join(', ')})`;
-  if (placed.some(({ folder, at: after }) => after > at && folder === '')) return `a step after the Toolkit checkout writes the workspace root, which replaces ${TOOLKIT_PATH}`;
+  if (placed.some(({ folder, at: after }) => after > at && folder === '')) return `a step after the Toolkit checkout writes the workspace root, which can replace or write into ${TOOLKIT_PATH}`;
+  if (placed.some(({ pattern, at: after }) => after > at && pattern)) return `a step after the Toolkit checkout has a path pattern (*, ?, [, a backslash or a leading !!), which can match ${TOOLKIT_PATH}, so the Toolkit checkout cannot be confirmed`;
   return null;
 }
 
@@ -371,7 +388,8 @@ function aggregateProblem(job, workflowContext) {
 //     mapping, explicit key or reserved character) and holds no `: ` or ` #` (a quote inside a
 //     plain value must never stop a comment from starting), a quoted scalar closed on the same
 //     line with no escape or doubled quote (so it reads as its plain text), a one-line flow list
-//     of such scalars, or a block scalar header (`|`, `>`, optionally `-` or `+`) for `run`, `if`,
+//     of such scalars, an empty flow mapping (`{}`) where the reader reads a mapping or nothing
+//     (see emptyMappingReadable), or a block scalar header (`|`, `>`, optionally `-` or `+`) for `run`, `if`,
 //     `shell` and `continue-on-error` (read as text) or for a key whose value the reader never reads
 //     (see readsValue: a service's `options`, a step's `with`), whose text is then skipped;
 //   - every key sits at the indent of the mapping it belongs to, and every list item at the
@@ -407,6 +425,26 @@ function readsValue(path) {
   return READ_STEP_FIELDS.includes(stepField);
 }
 
+// The trigger filters readWorkflow reads as lists.
+const TRIGGER_FILTERS = Object.freeze(['paths', 'paths-ignore', 'branches', 'branches-ignore', 'tags', 'tags-ignore', 'types']);
+
+// Whether an empty flow mapping (`{}`) at `path` reads as nothing: true where readWorkflow never reads
+// the value, or reads it as a mapping (on and its events, env, defaults and defaults.run, jobs, a job,
+// a job's env, defaults and strategy, a step's env). Where it reads a list or a value (needs, steps,
+// name, if, run, shell, a filter, an env value), `{}` is another type, so it stays outside, as it does as a list item.
+function emptyMappingReadable(path) {
+  if (!readsValue(path)) return true;
+  const [top, , field, , stepField] = path;
+  if (top === 'on') return !(path.length === 3 && TRIGGER_FILTERS.includes(field));
+  if (top === 'env') return path.length === 1;
+  if (top === 'defaults') return path.length === 1 || (path.length === 2 && path[1] === 'run');
+  // jobs: readsValue reads nothing else.
+  if (path.length <= 2) return true;
+  if (path.length === 3) return ['env', 'defaults', 'strategy'].includes(field);
+  if (field === 'defaults') return path.length === 4 && path[3] === 'run';
+  return field === 'steps' && path.length === 5 && stepField === 'env';
+}
+
 function plainValueProblem(value) {
   if (/^[|>][+-]?$/.test(value)) return null;
   if (value.startsWith('"')) return /^"[^"\\]*"$/.test(value) ? null : 'a double-quoted value that does not close on its line or uses escapes';
@@ -417,6 +455,7 @@ function plainValueProblem(value) {
     if (!inner) return null;
     return inner.split(',').map(item => item.trim()).filter((item, index, all) => item || index !== all.length - 1).every(item => FLOW_ITEM.test(item)) ? null : 'a flow list holding something other than plain or quoted scalars';
   }
+  if (EMPTY_FLOW_MAPPING.test(value)) return null;
   // Any comment left in a plain value was kept by a quote inside it, which YAML ignores there.
   if (/ #/.test(value)) return 'a plain value holding " #"';
   if (/^[!&*{}\]?|>%@`,#-]/.test(value) && !/^-[^\s]/.test(value)) return `a value starting with "${value[0]}" (a YAML indicator)`;
@@ -497,6 +536,7 @@ function strictSubsetProblem(source) {
       if (/^[|>]/.test(body)) return `line ${number} is a block scalar list item`;
       const problem = plainValueProblem(body);
       if (problem) return `line ${number} has ${problem}`;
+      if (EMPTY_FLOW_MAPPING.test(body)) return `line ${number} gives a list item an empty mapping ({}), which this check never reads as a list item`;
       noDeeper = indent;
       continue;
     }
@@ -525,6 +565,7 @@ function strictSubsetProblem(source) {
     if (value === '') { expectDeeper = contentIndent; expectPath = path; continue; }
     const problem = plainValueProblem(value);
     if (problem) return `line ${number} has ${problem}`;
+    if (EMPTY_FLOW_MAPPING.test(value) && !emptyMappingReadable(path)) return `line ${number} gives "${key}" an empty mapping ({}) where this check reads a list or a value`;
     if (/^[|>][+-]?$/.test(value)) {
       if (!BLOCK_KEYS.includes(key) && readsValue(path)) return `line ${number} gives "${key}" a block scalar where this check reads its value, which it reads as a block only for ${BLOCK_KEYS.join(', ')}`;
       block = contentIndent;
@@ -597,7 +638,8 @@ function readWorkflow(input) {
       const needs = needsField ? blockList(lines, needsField) : [];
       const unreadable = [];
       if (job.value.trim()) unreadable.push('the job is a flow mapping');
-      if (needsField && needs.length === 0) unreadable.push('its needs could not be read');
+      // `needs: []` is no needs; `needs:` with nothing under it is unreadable.
+      if (needsField && needs.length === 0 && !/^\[ *\]$/.test(needsField.value.trim())) unreadable.push('its needs could not be read');
       const ifValue = ifField ? scalarValue(lines, ifField) : null;
       if (ifField && ifValue === null) unreadable.push('its if could not be read');
       const steps = readSteps(lines, field('steps'));
@@ -857,9 +899,10 @@ function producerVerdict(requiredChecks, workflows, defaultBranch) {
   // repository's controller (toolkit-governance-weakness.cjs) without reading the words back.
   const about = new Map();
   // A line in an unverified list (or about an unreadable workflow) is one Toolkit could not confirm.
-  const say = (list, detail, kind, check, file) => { list.push(detail); if (!about.has(detail)) about.set(detail, { kind, check, file, unverified: list !== p3 && list !== p4 && list !== p7 }); };
+  const say = (list, detail, kind, check, file, extra = {}) => { list.push(detail); if (!about.has(detail)) about.set(detail, { kind, check, file, unverified: list !== p3 && list !== p4 && list !== p7, ...extra }); };
   const unreadable = [];
-  for (const entry of workflows.filter(item => item.error)) say(unreadable, `${entry.file} could not be read`, 'workflow-unreadable', null, entry.file);
+  // A file git could not read is a failed read, not something in the file (workflowCause).
+  for (const entry of workflows.filter(item => item.error)) say(unreadable, `${entry.file} could not be read`, 'workflow-unreadable', null, entry.file, { read_failed: true });
   for (const entry of workflows.filter(item => item.workflow && item.workflow.problems && item.workflow.problems.length)) say(unreadable, `${entry.file}: ${entry.workflow.problems.join('; ')}`, 'workflow-unreadable', null, entry.file);
   const neverReports = [];
   for (const check of requiredChecks) {
@@ -1249,11 +1292,34 @@ function defaultBranchProtection(root, { requiredChecks = [], commit = null, off
     }
     ownAfter = settingsVerdict(requiredChecks, { ...read, rules });
   }
-  return verdict(status, null, checks, { toolkit_ruleset: read.toolkit_ruleset, toolkit_ruleset_left: toolkitRulesetLeft(read, requiredChecks), slug, own_rulesets: own, own_after: ownAfter });
+  return verdict(status, null, checks, { toolkit_ruleset: read.toolkit_ruleset, toolkit_ruleset_left: toolkitRulesetLeft(read, requiredChecks), slug, own_rulesets: own, own_after: ownAfter, required_checks: [...requiredChecks] });
+}
+
+// Why unverified protection (a defaultBranchProtection result) is not confirmed, when the only cause is
+// what the repository's own workflow files say: each such line (it names its file, and the line where
+// the file is outside the reader's subset), or null when anything else is unconfirmed too, such as a
+// GitHub read or a workflow file git could not read. The failure this prevents: S7 then said only "the
+// repository settings or default-branch protection could not be read", and every session start sent
+// agents to check the sign-in and the network (SQAG takeover review A1, 18 December 2026).
+function workflowCause(result) {
+  if (!result || result.status !== 'unverified' || !result.checks) return null;
+  if (SETTINGS_CHECKS.some(id => !result.checks[id] || result.checks[id].status !== 'ok')) return null;
+  const lines = new Set();
+  for (const id of ['P3', 'P4', 'P7']) {
+    const check = result.checks[id];
+    if (!check || check.status === 'ok') continue;
+    if (check.status !== 'unverified' || !Array.isArray(check.findings)) return null;
+    for (const finding of check.findings) {
+      if (!finding || finding.unverified !== true || finding.read_failed) return null;
+      if (finding.file) lines.add(finding.detail);
+    }
+  }
+  return lines.size ? [...lines] : null;
 }
 
 module.exports = Object.freeze({
   RULESET_NAME,
+  workflowCause,
   SETTINGS_CHECKS,
   GITHUB_ACTIONS_APP_ID,
   WORKFLOW_TREE_FIELDS,

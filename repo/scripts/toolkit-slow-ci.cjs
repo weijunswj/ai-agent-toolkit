@@ -1,8 +1,9 @@
 #!/usr/bin/env node
 'use strict';
 
-// The daily slow-CI line: tells the owner once when a repository's CI would gain from shards, or its
-// shards are lopsided, wherever they are first after a new result (owner decision INT-TK421-1393).
+// The daily slow-CI line: says once at a session start when a repository's CI would gain from shards, or its
+// shards are lopsided (owner decision INT-TK421-1393), and lists it at the controller's turn end while it
+// lasts. Both go to the agent with its step, never to the owner, who can do nothing about it.
 //
 // - A record per repository on this computer (user state, slow-ci.v1.json) keeps when CI was last
 //   checked, the last result, which result was last shown and, after a failed check, why it failed.
@@ -10,8 +11,8 @@
 // - A session start or a turn end only reads that record (local files, no git, gh or network): it
 //   gives the line when the last result has a finding and differs from the one last shown, and it
 //   saves the result as shown before it returns the line, so a line is never given twice; a record
-//   that cannot be saved gives no line. A result is its findings' codes and job names (or leg pairs),
-//   so new times or a shard count that moves are the same result. A result with no finding is saved
+//   that cannot be saved gives no line. A result is its findings (findingKey), so new times, a shard count
+//   that moves or another leg that is now the slowest are the same result. A result with no finding is saved
 //   as shown with no line, so the same finding coming back later is new again.
 // - When the last successful check is a day old it starts the check in a background process and never
 //   waits for it. The start takes an exclusive lock file first, so chats starting together start one.
@@ -70,10 +71,20 @@ function cleanFinding(finding) {
   return null;
 }
 
-// What a result says, without its times or shard counts (they move a little every day): the same
-// digest means the same result, so it is not shown again.
+// Which finding this is, without what moves a little at every run: its times, its shard count and, for lopsided
+// shards, which leg is the slowest. Those are named by their job and the matrix values both legs share (a system, a
+// version), so a split on one system is never taken for the one on another.
+function findingKey(f) {
+  if (f.code === 'speed.shards') return `${f.code}|${f.job}`;
+  const [slow, fast] = [f.slow, f.fast].map(name => /^(.*) \((.*)\)$/.exec(name));
+  if (!slow || !fast || slow[1] !== fast[1]) return `${f.code}|${f.slow}|${f.fast}`;
+  const other = fast[2].split(', ');
+  return `${f.code}|${slow[1]} (${slow[2].split(', ').map((value, at) => (value === other[at] ? value : '#')).join(', ')})`;
+}
+
+// What a result says: the same digest means the same result, so it is not shown again.
 function digestOf(findings) {
-  const keys = findings.map(f => (f.code === 'speed.shards' ? `${f.code}|${f.job}` : `${f.code}|${f.slow}|${f.fast}`)).sort();
+  const keys = findings.map(findingKey).sort();
   return crypto.createHash('sha256').update(JSON.stringify(keys)).digest('hex').slice(0, 16);
 }
 
@@ -168,6 +179,20 @@ class SlowCiRecord {
       const parts = String(identity.remote.path || '').replace(/^\/+/, '').replace(/\.git$/i, '').split('/');
       if (parts.length !== 2 || !parts.every(part => /^[A-Za-z0-9_.-]+$/.test(part))) return null;
       return { root: identity.root, id: identity.repository_id, name: parts.join('/') };
+    } catch { return null; }
+  }
+
+  // The last result for the repository at `cwd` while it has a finding, shown before or not: { name, findings },
+  // else null. The controller's turn end lists it until it clears. Starts the daily check when it is
+  // due. Never throws.
+  current(cwd) {
+    try {
+      const repository = this.repositoryAt(cwd);
+      if (!repository || typeof repository.id !== 'string' || !repository.id) return null;
+      this.#startIfDue(repository);
+      const entry = this.read().repositories[repository.id] || null;
+      const findings = entry && Array.isArray(entry.findings) && typeof entry.result === 'string' ? entry.findings.map(cleanFinding).filter(Boolean) : [];
+      return findings.length ? { name: repository.name, findings } : null;
     } catch { return null; }
   }
 
@@ -273,17 +298,21 @@ class SlowCiRecord {
   }
 }
 
-// The line a session start gives the agent, which passes it on in its first reply.
+const gainText = note => `${note.name}'s CI would gain from shards: ${note.findings.slice(0, MAX_SHOWN).map(findingText).join('; ')}`;
+
+// The line a session start gives the agent, with the agent's own step: the owner can do nothing about it.
 function sessionStartLine(note) {
   if (!note) return null;
-  return `Toolkit CI check: ${note.name}'s CI would gain from shards: ${note.findings.slice(0, MAX_SHOWN).map(findingText).join('; ')}. In your first reply, tell the user once, in one line; this repository's controller arranges or rebalances shards in its own CI (${PLAYBOOK}), or records why not with a reason in .github/ci-checkup.json. Nothing waits on it.`;
+  return `Toolkit CI check: ${gainText(note)}. If this repository's CI is part of your work here, arrange or rebalance the shards (${PLAYBOOK}), or record why not with a reason in .github/ci-checkup.json; otherwise carry on, since nothing waits on it.`;
 }
 
-// The line a turn end shows the owner directly.
-function turnEndLine(note) {
-  if (!note) return null;
-  return `Toolkit CI check: ${note.name}'s CI would gain from shards: ${note.findings.slice(0, MAX_SHOWN).map(findingText).join('; ')}. Its controller can arrange or rebalance them (${PLAYBOOK}); nothing waits on it.`;
-}
+// What the controller's turn end lists: one entry per finding, each with a key that stays while the finding does, so
+// a wait recorded on one holds its 24 hours and a new slow job is an entry of its own. Named failure: one key for the
+// whole list, with the leg names in it, so an answer lapsed at the next run (20 December 2026).
+const turnEndEntries = found => found.findings.map(finding => ({ key: findingKey(finding), text: gainText({ name: found.name, findings: [finding] }) }));
+
+// The controller's step for them.
+const CONTROLLER_STEP = `put the slow file on its CI task, to arrange or rebalance the shards (${PLAYBOOK}), or record why not with a reason in .github/ci-checkup.json`;
 
 function main(argv = process.argv.slice(2)) {
   if (argv[0] !== 'check' || argv.length !== 1) return 2;
@@ -293,6 +322,6 @@ function main(argv = process.argv.slice(2)) {
   return 0;
 }
 
-module.exports = Object.freeze({ SlowCiRecord, sessionStartLine, turnEndLine });
+module.exports = Object.freeze({ CONTROLLER_STEP, SlowCiRecord, gainText, sessionStartLine, turnEndEntries });
 
 if (require.main === module) process.exitCode = main();

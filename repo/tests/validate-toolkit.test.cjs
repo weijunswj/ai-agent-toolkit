@@ -692,7 +692,7 @@ test('source locks are discovered only from canonical source-watch provenance', 
 });
 
 // The test legs run in the Toolkit Tests workflow, rendered from its template; Validate keeps the
-// repository checks and requires the Toolkit Tests result. Neither runs the other's work.
+// repository checks; each has its own required check. Neither runs the other's work.
 test('automatic validation keeps the canonical full gate across Validate and Toolkit Tests, with no manual duplicate', () => {
   const validate = readText('.github/workflows/validate.yml');
   const tests = readText('.github/workflows/toolkit-tests.yml');
@@ -706,7 +706,6 @@ test('automatic validation keeps the canonical full gate across Validate and Too
   assert.match(validate, /node repo\/scripts\/audit-published-surfaces\.cjs --check/);
   assert.match(validate, /node repo\/scripts\/validate-toolkit\.cjs/);
   assert.match(validate, /node repo\/scripts\/run-tests\.cjs --verify-jobs validate$/m);
-  assert.match(validate, /node repo\/scripts\/ci-validate-route\.cjs tests-result$/m);
   assert.doesNotMatch(validate, /run-tests\.cjs --shard |run-tests\.cjs --verify-ci /, 'validate runs no test leg and no leg check');
   for (const text of [tests, readText('repo/contracts/ci/toolkit-tests.yml')]) {
     assert.match(text, /^on:\n  pull_request:\n/m);
@@ -758,8 +757,8 @@ test('every validation job fetches full history before its own validation floor'
 
 test('validation workflow checkout regressions reject missing, shallow, misplaced, overridden, or bypassed acquisition', () => {
   // Each mutation covers, in Validate, the route job, the first test job, the closure backstop, the
-  // gate and the aggregate validator, and in Toolkit Tests, its route job, a leg, the tests-gate and
-  // the required tests job.
+  // gate and the aggregate validator, and in Toolkit Tests, its route job, a leg, the tests-gate and the
+  // required tests job.
   const targets = [];
   const jobsToMutate = { validate: ['tests-clock-ahead', 'issue-closure', 'gate', 'validate'], tests: ['tests-linux', 'tests-gate', 'tests'] };
   for (const { relPath, required } of VALIDATION_WORKFLOWS) {

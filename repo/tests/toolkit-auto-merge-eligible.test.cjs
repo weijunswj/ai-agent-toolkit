@@ -47,7 +47,7 @@ test('merge-authority paths and a major bump wait for the owner; everything else
   }
   // Both hook manifests/entrypoints, setup and governance require typed merge too.
   const protectedPaths = [
-    'repo/scripts/toolkit-issue-closure.cjs', 'skills/github-program-reconciler/scripts/issue-closure.cjs',
+    'repo/scripts/toolkit-issue-closure.cjs', 'repo/scripts/toolkit-closing-read.cjs', 'skills/github-program-reconciler/scripts/issue-closure.cjs',
     'hooks/hooks.json', '.claude-plugin/hooks/hooks.json', '.codex-plugin/hooks/hooks.json',
     'repo/contracts/toolkit-local-bridge/claude-plugin/hooks/hooks.json', 'repo/contracts/toolkit-local-bridge/codex-plugin/hooks/hooks.json',
     'repo/scripts/toolkit-governance-hook.cjs', 'repo/scripts/toolkit-codex-helper-hook.cjs', 'repo/scripts/toolkit-codex-helper-hook.ps1',
@@ -142,12 +142,13 @@ test('a section runs from its heading to the next heading of the same or a highe
 
 test('nothing in the repository still uses the old label, its workflow or its status', () => {
   const source = fs.readFileSync(path.join(__dirname, '..', 'scripts', 'toolkit-auto-merge-eligible.cjs'), 'utf8');
-  // Node's own modules, plus reads inside a try: the readiness hold read by the full check only, the
+  // Node's own modules and the one reader of what GitHub draws of a page, which every reader of rows and UAT lines
+  // shares, plus reads inside a try: the readiness hold read by the full check only, the
   // release and read limit a min_toolkit raise is checked against (the managed checkout's release
   // found through the user-state module), and the hook load graph. A copy without those modules still
   // runs; it holds nothing for readiness, a raise keeps the card, without the user-state module the
   // ceiling is this copy's own release, and without the graph reader a Toolkit pull request waits.
-  assert.deepEqual([...source.matchAll(/\brequire\s*\(([^)]*)\)/g)].map(match => match[1].trim()), ["'node:fs'", "'node:path'", "'node:child_process'", "'./toolkit-version.cjs'", "'./toolkit-governance-binding.cjs'", "'./toolkit-user-state.cjs'", "'./toolkit-hook-graph.cjs'", "'./toolkit-governance-ready.cjs'"], 'it needs nothing but Node\'s own modules and the optional reads');
+  assert.deepEqual([...source.matchAll(/\brequire\s*\(([^)]*)\)/g)].map(match => match[1].trim()), ["'node:fs'", "'node:path'", "'node:child_process'", "'../../skills/github-program-reconciler/scripts/github-page.cjs'", "'./toolkit-version.cjs'", "'./toolkit-governance-binding.cjs'", "'./toolkit-user-state.cjs'", "'./toolkit-hook-graph.cjs'", "'./toolkit-governance-ready.cjs'"], 'it needs nothing but Node\'s own modules, the page reader and the optional reads');
   assert.match(source, /try \{ graphs = require\('\.\/toolkit-hook-graph\.cjs'\); \} catch \{ return \{ eligible: false, reasons: \[\{ path: HOOK_GRAPH, why: 'the hook load graph reader could not load' \}\] \}; \}/, 'a missing graph reader makes the pull request wait');
   assert.match(source, /try \{ managed = version\.readToolkitVersion\(require\('\.\/toolkit-user-state\.cjs'\)\.managedToolkitFile\(.*\); \} catch \{ managed = null; \}/, 'the managed checkout read is optional');
   assert.match(source, /try \{ ready = require\('\.\/toolkit-governance-ready\.cjs'\); \} catch \{ return null; \}/, 'the readiness read is optional');
@@ -911,7 +912,7 @@ test('the rules say an eligible pull request lands with no card, with one notice
   const page = rel => fs.readFileSync(path.join(__dirname, '..', '..', ...rel.split('/')), 'utf8').replace(/\r\n/g, '\n');
   const gate = page('repo/contracts/agent-rules/gate-rules.md');
   const on = gate.split('\n').find(line => line.startsWith('- With On, the controller')) || '';
-  assert.match(on, /G2 PASS \(or required delta G2, or scripted carry\) is recorded, every required check is green, no other merge is running, no FAIL, disputed verdict or overdue promise is open/);
+  assert.match(on, /G2 PASS \(or required delta G2, or scripted carry\) is recorded, every required check is green, no other merge is running \(`find`\), no FAIL, disputed verdict or overdue promise is open/);
   assert.match(on, /It runs `gh pr merge N --merge --match-head-commit <full SHA>` with no card or question at any tier outside a train \(the merge hold checks scope first\), then posts one short notice: what landed, its effect, how to undo it\./);
   assert.match(gate, /Those wait for the owner's merge OK \(a proved refresh lands by `--land-refresh`\); no label grants anything\./, 'what the check refuses still waits for the owner');
   assert.match(gate, /RISKY ones keep the card in a train, else follow Task auto-merge\./);
@@ -1092,4 +1093,143 @@ test('a min_toolkit-only pull request behind main lands, up to the managed check
   // `running` names the whole ceiling, as before.
   record(managed.replace(/\\/g, '/'));
   assert.equal(eligible.minToolkitRaise(binding(own), binding(next), { running: own, userHome: home }), null);
+});
+
+// Held packages (`dependency_updates.hold` in the programme binding): an update of one waits for the
+// owner's merge, as PR 2226 (acorn 8.19.0 to 8.19.2) should have on 21 December 2026; an update of
+// any other package stays eligible.
+const BINDING = '.github/toolkit-programme.json';
+const held = (hold, extra = {}) => `${JSON.stringify({ schema: 'toolkit.programme-binding.v2', repository: 'owner/a', governance: 'enabled', dependency_updates: { auto_merge: 'patch-minor', ...(hold === undefined ? {} : { hold }) }, ...extra }, null, 2)}\n`;
+const manifest = ({ acorn = '8.19.0', walk = '8.3.4', pico = '4.0.2' } = {}) => `${JSON.stringify({ name: 'fixture', version: '1.0.0', devDependencies: { acorn, 'acorn-walk': walk, picomatch: pico } }, null, 2)}\n`;
+// An npm lock file as npm writes it; `resolved: false` leaves out the download lines, so the package
+// name stands only on the entry's key line.
+function lock({ acorn = '8.19.0', walk = '8.3.4', pico = '4.0.2' } = {}, { resolved = true } = {}) {
+  const entry = (name, version, more = {}) => ({ version, ...(resolved ? { resolved: `https://registry.npmjs.org/${name}/-/${name}-${version}.tgz` } : {}), integrity: `sha512-${name}${version}`, dev: true, ...more });
+  return `${JSON.stringify({
+    name: 'fixture', version: '1.0.0', lockfileVersion: 3, requires: true,
+    packages: {
+      '': { name: 'fixture', version: '1.0.0', devDependencies: { acorn, 'acorn-walk': walk, picomatch: pico } },
+      'node_modules/acorn': entry('acorn', acorn, { bin: { acorn: 'bin/acorn' }, engines: { node: '>=0.4.0' } }),
+      'node_modules/acorn-walk': entry('acorn-walk', walk, { dependencies: { acorn: '^8.11.0' }, engines: { node: '>=0.4.0' } }),
+      'node_modules/picomatch': entry('picomatch', pico, { engines: { node: '>=12' } }),
+    },
+  }, null, 2)}\n`;
+}
+const npm = (versions, options) => ({ 'package.json': manifest(versions), 'package-lock.json': lock(versions, options) });
+const heldReason = (path, names) => ({ path, why: `an update of ${names}, a package the programme binding holds for the owner's merge (dependency_updates.hold)`, held: true });
+
+test('an update of a package the programme binding holds waits for the owner; any other update stays eligible', t => {
+  const repo = gitRepo(t, 'held');
+  const base = repo.commit({ [BINDING]: held(['acorn']), 'README.md': 'fixture\n', ...npm() }, 'base');
+  const scope = (files, from = base, options) => { repo.reset(from); const head = repo.commit(typeof files === 'function' ? files(options) : files, 'head'); return eligible.eligibilityOf(repo.root, from, head); };
+  // PR 2226's shape: the manifest and the lock file move acorn, beside a test change.
+  assert.deepEqual(scope({ ...npm({ acorn: '8.19.2' }), 'tests/pin.test.cjs': "'8.19.2'\n" }), { eligible: false, reasons: [heldReason('package-lock.json', 'acorn'), heldReason('package.json', 'acorn')] });
+  // A lock file with no download lines names acorn only on its entry's key line, above the changed version.
+  assert.deepEqual(scope({ 'package-lock.json': lock({ acorn: '8.19.2' }, { resolved: false }) }), { eligible: false, reasons: [heldReason('package-lock.json', 'acorn')] });
+  repo.reset(base);
+  const plain = repo.commit({ 'package-lock.json': lock({}, { resolved: false }) }, 'no download lines');
+  assert.deepEqual(scope({ 'package-lock.json': lock({ acorn: '8.19.2' }, { resolved: false }) }, plain), { eligible: false, reasons: [heldReason('package-lock.json', 'acorn')] }, 'from a base with no download lines too');
+  // Other packages, acorn-walk (whose entry lists acorn as a dependency) included, stay eligible.
+  assert.deepEqual(scope(npm({ pico: '4.0.3' })), { eligible: true, reasons: [] }, 'picomatch');
+  assert.deepEqual(scope(npm({ walk: '8.3.5' })), { eligible: true, reasons: [] }, 'acorn-walk is not acorn');
+  assert.deepEqual(scope({ 'README.md': 'acorn is held\n' }), { eligible: true, reasons: [] }, 'a file that is no dependency file');
+  // Names match in any letter case, as the dependency auto-merge workflow matches them.
+  repo.reset(base);
+  const upper = repo.commit({ [BINDING]: held(['Acorn']) }, 'held as Acorn');
+  assert.equal(scope(npm({ acorn: '8.19.2' }), upper).eligible, false, 'Acorn holds acorn');
+  // No hold list, or an empty one, holds nothing.
+  for (const hold of [undefined, []]) {
+    repo.reset(base);
+    const free = repo.commit({ [BINDING]: held(hold) }, 'no hold');
+    assert.deepEqual(scope(npm({ acorn: '8.19.2' }), free), { eligible: true, reasons: [] }, JSON.stringify(hold));
+  }
+});
+
+test('the held-package name pattern is the binding reader\'s own', () => {
+  const { HELD_PACKAGE } = require('../../skills/github-program-reconciler/scripts/programme-state.cjs');
+  assert.equal(eligible.HELD_NAME.source, HELD_PACKAGE.source);
+  assert.equal(eligible.HELD_NAME.flags, HELD_PACKAGE.flags);
+});
+
+test('a hold the base branch added after the pull request started still counts, and an unreadable hold list holds every dependency file', t => {
+  const repo = gitRepo(t, 'held-tip');
+  const start = repo.commit({ [BINDING]: held(undefined), 'README.md': 'fixture\n', ...npm() }, 'base');
+  const head = repo.commit(npm({ acorn: '8.19.2' }), 'bump acorn');
+  repo.reset(start);
+  const tip = repo.commit({ [BINDING]: held(['acorn']) }, 'hold acorn');
+  assert.deepEqual(eligible.eligibilityOf(repo.root, tip, head).reasons.filter(reason => reason.held), [heldReason('package-lock.json', 'acorn'), heldReason('package.json', 'acorn')]);
+  for (const [label, text] of [['not a list', held('acorn')], ['a name the schema refuses', held(['acorn walk'])], ['not JSON', '{ "dependency_updates": \n']]) {
+    repo.reset(start);
+    const broken = repo.commit({ [BINDING]: text }, label);
+    const other = repo.commit(npm({ pico: '4.0.3' }), 'bump picomatch');
+    const why = 'a dependency file, while the programme binding\'s held-package list (dependency_updates.hold) does not read, so every dependency update waits for the owner\'s merge';
+    assert.deepEqual(eligible.eligibilityOf(repo.root, broken, other), { eligible: false, reasons: ['package-lock.json', 'package.json'].map(path => ({ path, why, held: true })) }, label);
+    const docs = repo.commit({ 'README.md': 'docs\n' }, 'docs');
+    assert.deepEqual(eligible.eligibilityOf(repo.root, other, docs), { eligible: true, reasons: [] }, `${label}: a change to no dependency file`);
+  }
+});
+
+test('held packages are read in other lock files too: a Cargo block names its package above the changed version', t => {
+  const repo = gitRepo(t, 'held-cargo');
+  const cargo = (serde, log) => `version = 3\n\n[[package]]\nname = "log"\nversion = "${log}"\nsource = "registry+https://github.com/rust-lang/crates.io-index"\nchecksum = "log${log}"\n\n[[package]]\nname = "serde"\nversion = "${serde}"\nsource = "registry+https://github.com/rust-lang/crates.io-index"\nchecksum = "serde${serde}"\ndependencies = [\n "log",\n]\n`;
+  const base = repo.commit({ [BINDING]: held(['serde']), 'Cargo.lock': cargo('1.0.1', '0.4.1') }, 'base');
+  const bump = repo.commit({ 'Cargo.lock': cargo('1.0.2', '0.4.1') }, 'bump serde');
+  assert.deepEqual(eligible.eligibilityOf(repo.root, base, bump), { eligible: false, reasons: [heldReason('Cargo.lock', 'serde')] });
+  repo.reset(base);
+  const other = repo.commit({ 'Cargo.lock': cargo('1.0.1', '0.4.2') }, 'bump log');
+  assert.deepEqual(eligible.eligibilityOf(repo.root, base, other), { eligible: true, reasons: [] }, 'log is not held');
+});
+
+// #1807 row 102 (PR 2250 G2 L1). Red before: a held typing-extensions spelt typing_extensions in requirements.txt
+// merged on the standing answer. Python reads a name with each run of -, _ and . as one -, in any letter case.
+test('a held Python package is read in its normalised form, however the file or the hold spells it', t => {
+  const files = (spelt, version, other = '0.9.0') => ({ 'requirements.txt': `${spelt}==${version}\ntyping-inspect==${other}\n`, 'pyproject.toml': `[project]\nname = "fixture"\ndependencies = [\n  "${spelt}>=${version}",\n]\n` });
+  // The pull request's own shape, through git.
+  const repo = gitRepo(t, 'held-python');
+  const base = repo.commit({ [BINDING]: held(['typing-extensions']), ...files('typing_extensions', '4.7.0') }, 'base');
+  const bump = repo.commit(files('typing_extensions', '4.8.0'), 'bump typing_extensions');
+  assert.deepEqual(eligible.eligibilityOf(repo.root, base, bump), { eligible: false, reasons: [heldReason('pyproject.toml', 'typing-extensions'), heldReason('requirements.txt', 'typing-extensions')] });
+  repo.reset(base);
+  const other = repo.commit(files('typing_extensions', '4.7.0', '0.9.1'), 'bump typing-inspect');
+  assert.deepEqual(eligible.eligibilityOf(repo.root, base, other), { eligible: true, reasons: [] }, 'typing-inspect is not it');
+  // Every other spelling, on both sides, read by the same check on the same two texts.
+  const read = (hold, before, after, file) => eligible.heldUpdates([file], { lists: [held([hold])], ends: () => [before[file], after[file]], changedLines: () => [[0], [0]] });
+  for (const [hold, spelt] of [['typing-extensions', 'Typing.Extensions'], ['typing_extensions', 'typing-extensions'], ['Typing.Extensions', 'typing__extensions'], ['zope.interface', 'Zope_Interface']]) {
+    assert.deepEqual(read(hold, files(spelt, '4.7.0'), files(spelt, '4.8.0'), 'requirements.txt'), [heldReason('requirements.txt', hold.toLowerCase())], `${hold} held, ${spelt} written`);
+    assert.deepEqual(read(hold, files(`${spelt}-x`, '4.7.0'), files(`${spelt}-x`, '4.8.0'), 'requirements.txt'), [], `${hold} held, ${spelt}-x is another package`);
+  }
+  // An npm name keeps its own spelling: acorn_walk is not acorn-walk there.
+  const npmFiles = name => ({ 'package.json': `{\n  "${name}": "8.3.5"\n}\n` });
+  assert.deepEqual(eligible.heldUpdates(['package.json'], { lists: [held(['acorn-walk'])], ends: () => [npmFiles('acorn_walk')['package.json'], npmFiles('acorn_walk')['package.json'].replace('8.3.5', '8.3.6')], changedLines: () => [[1], [1]] }), []);
+});
+
+// #1807 row 103 (PR 2250 G2 L2). Red before: a name written with string escapes ("\u0061corn") was not read as acorn.
+test('a held package name written with string escapes is read as the name it stands for', t => {
+  const repo = gitRepo(t, 'held-escaped');
+  const escaped = (acorn, walk = '8.3.4') => `{\n  "name": "fixture",\n  "devDependencies": {\n    "\\u0061corn": "${acorn}",\n    "\\u0061corn-walk": "${walk}",\n    "\\x61corn\\/x": "1.0.0"\n  }\n}\n`;
+  const base = repo.commit({ [BINDING]: held(['acorn']), 'package.json': escaped('8.19.0') }, 'base');
+  const bump = repo.commit({ 'package.json': escaped('8.19.2') }, 'bump acorn');
+  assert.deepEqual(eligible.eligibilityOf(repo.root, base, bump), { eligible: false, reasons: [heldReason('package.json', 'acorn')] });
+  repo.reset(base);
+  const walk = repo.commit({ 'package.json': escaped('8.19.0', '8.3.5') }, 'bump acorn-walk');
+  assert.deepEqual(eligible.eligibilityOf(repo.root, base, walk), { eligible: true, reasons: [] }, 'acorn-walk is not acorn');
+  // In a lock file the key line names the entry above a changed version, escaped as well.
+  repo.reset(base);
+  const lockEscaped = version => lock({ acorn: version }, { resolved: false }).replace('"node_modules/acorn"', '"node_modules/\\u0061\\u0063orn"');
+  const start = repo.commit({ 'package-lock.json': lockEscaped('8.19.0') }, 'escaped lock');
+  const locked = repo.commit({ 'package-lock.json': lockEscaped('8.19.2') }, 'bump escaped lock');
+  assert.deepEqual(eligible.eligibilityOf(repo.root, start, locked), { eligible: false, reasons: [heldReason('package-lock.json', 'acorn')] });
+  // A backslash before a letter stays as written, so a Windows path that names the package still does.
+  const docker = version => `FROM node:22\nCOPY .\\acorn-${version} C:\\app\\acorn\n`;
+  assert.deepEqual(eligible.heldUpdates(['Dockerfile'], { lists: [held(['acorn'])], ends: () => [docker('1'), docker('2')], changedLines: () => [[1], [1]] }), [heldReason('Dockerfile', 'acorn')]);
+});
+
+test('the CLI says a held package update waits, naming the package', t => {
+  const repo = gitRepo(t, 'held-cli');
+  const base = repo.commit({ [BINDING]: held(['acorn']), ...npm() }, 'base');
+  const head = repo.commit(npm({ acorn: '8.19.2' }), 'bump acorn');
+  let out = '';
+  const code = eligible.main(['--base', base, '--head', head, '--scope-only'], { cwd: repo.root, stdout: { write: text => { out += text; } }, stderr: { write: () => {} } });
+  assert.equal(code, 1);
+  assert.match(out, /^Waits for the owner's typed merge: this pull request updates a package the programme binding holds\.\n- package-lock\.json: an update of acorn, /);
 });

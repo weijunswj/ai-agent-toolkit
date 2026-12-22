@@ -142,6 +142,11 @@ test('the hooks copy the spelling readings exactly', () => {
     .concat(['braceSequence\\(inner\\)', 'braceReading\\(text, joiner\\)', 'spellingReadings\\(text\\)'].map(signature => source(file).match(new RegExp(`^function ${signature} \\{\\n[\\s\\S]*?\\n\\}$`, 'm'))?.[0]));
   assert.ok(copied('toolkit-shell-call.cjs').every(Boolean));
   for (const hook of ['toolkit-governance-hook.cjs', 'toolkit-codex-helper-hook.cjs', 'toolkit-claude-attribution-hook.cjs']) assert.deepEqual(copied(hook), copied('toolkit-shell-call.cjs'), hook);
+  // The Codex hook also copies the brace expansion whose budget its quick screen measures.
+  const expansion = file => ['firstBraceGroup\\(word\\)', 'braceWords\\(word, braces\\)'].map(signature => source(file).match(new RegExp(`^function ${signature} \\{\\n[\\s\\S]*?\\n\\}$`, 'm'))?.[0])
+    .concat(source(file).match(/^const MAX_BRACE_WORDS = \d+/m)?.[0]);
+  assert.ok(expansion('toolkit-shell-call.cjs').every(Boolean));
+  assert.deepEqual(expansion('toolkit-codex-helper-hook.cjs'), expansion('toolkit-shell-call.cjs'));
 });
 
 test('git and gh words are read as the shell runs them: escapes, continuations, paths and braces', () => {
@@ -155,10 +160,10 @@ test('git and gh words are read as the shell runs them: escapes, continuations, 
   assert.deepEqual(words('{git,push} x', { cmd: true }), [['{git,push}', 'x']]);
   // A word that would expand without end keeps its first words, quickly; one whose words are all
   // empty cannot be read within the brace budget, so its reading is refused (PR 1967 G2 M3).
-  const started = Date.now();
-  assert.ok(words(`${'{a,b}'.repeat(40)} x`)[0].length <= 65);
-  assert.throws(() => words(`${'{,}'.repeat(40)} x`), { code: 'SHELL_BRACE_LIMIT' });
-  assert.ok(Date.now() - started < 1000);
+  hostile.quick(assert, () => {
+    assert.ok(words(`${'{a,b}'.repeat(40)} x`)[0].length <= 65);
+    assert.throws(() => words(`${'{,}'.repeat(40)} x`), { code: 'SHELL_BRACE_LIMIT' });
+  }, `${'{a,b}'.repeat(40)} x${'{,}'.repeat(40)} x`, 1000);
   for (const word of ["$\\x67it", "$\\147it", "$\\U00000067it", '/usr/bin/gi\\t', 'g\\it', 'C:\\tools\\git.exe']) assert.equal(closureReader.runsProgram(word, 'git'), true, word);
   for (const word of ['g\\h', '$gh', "$\\x67h", '/usr/bin/g\\h']) assert.equal(closureReader.runsProgram(word, 'gh'), true, word);
   for (const word of ['digit', 'gitk', '$\\U99999999', 'legit']) assert.equal(closureReader.runsProgram(word, 'git'), false, word);
@@ -188,12 +193,12 @@ test('an unclosed brace with many commas is read in linear time (PR 1967 G2 M1)'
   // comment held a push past the Codex hook's timeout and Codex ran it.
   const tail = ` # {${','.repeat(200000)}`;
   const word = `{${','.repeat(200000)}`;
-  const started = Date.now();
-  closureReader.spellingReadings(`git push origin main${tail}`);
-  closureReader.shellCommands(`git push origin main ${word}`);
-  closureReader.scriptCommands(`${word} x`, {});
-  ShellCall.from({ tool_name: 'Bash', tool_input: { command: { a: `git push origin main${tail}` } } }).refusal();
-  assert.ok(Date.now() - started < 3000, `took ${Date.now() - started} ms`);
+  hostile.quick(assert, () => {
+    closureReader.spellingReadings(`git push origin main${tail}`);
+    closureReader.shellCommands(`git push origin main ${word}`);
+    closureReader.scriptCommands(`${word} x`, {});
+    ShellCall.from({ tool_name: 'Bash', tool_input: { command: { a: `git push origin main${tail}` } } }).refusal();
+  }, tail.repeat(4), 3000);
 });
 
 test('many short braced words share one brace budget, and spending it refuses the command (PR 1967 G2 M3)', () => {
@@ -203,9 +208,7 @@ test('many short braced words share one brace budget, and spending it refuses th
   const text = `git push origin main${` ${'{,}'.repeat(13)}`.repeat(26000)}`;
   assert.ok(text.length < 1024 * 1024);
   for (const read of [() => closureReader.shellCommands(text), () => closureReader.scriptCommands(text, {})]) {
-    const started = Date.now();
-    assert.throws(read, { code: 'SHELL_BRACE_LIMIT', message: /brace expansions/ });
-    assert.ok(Date.now() - started < 3000, `took ${Date.now() - started} ms`);
+    hostile.quick(assert, () => assert.throws(read, { code: 'SHELL_BRACE_LIMIT', message: /brace expansions/ }), text, 3000);
   }
   // A command with ordinary brace words is read in full, the budget shared by them all.
   const ordinary = `mkdir -p ${Array.from({ length: 200 }, (_, at) => `d${at}/{a,b,c}/{x,y}`).join(' ')} && git pu{sh,} origin feature`;
@@ -221,9 +224,7 @@ test('nested scripts share their command\'s one brace budget (PR 1967 G2d L5)', 
   const groups = '{,}'.repeat(12);
   for (const text of [Array(10000).fill(`bash -c 'true ${groups}'`).join('; '), Array(10000).fill(`echo $(true ${groups})`).join('; '), Array(10000).fill(`echo \`true ${groups}\``).join('; ')]) {
     assert.ok(text.length < 1024 * 1024);
-    const started = Date.now();
-    assert.throws(() => closureReader.scriptCommands(text, {}), { code: 'SHELL_BRACE_LIMIT' }, text.slice(0, 20));
-    assert.ok(Date.now() - started < 3000, `took ${Date.now() - started} ms`);
+    hostile.quick(assert, () => assert.throws(() => closureReader.scriptCommands(text, {}), { code: 'SHELL_BRACE_LIMIT' }, text.slice(0, 20)), text, 3000);
   }
   // Ordinary brace words in many nested scripts are still read in full.
   const ordinary = `${Array.from({ length: 200 }, (_, at) => `bash -c 'mkdir -p d${at}/{a,b}'`).join('; ')}; bash -c 'git pu{sh,} origin feature'`;
@@ -233,11 +234,47 @@ test('nested scripts share their command\'s one brace budget (PR 1967 G2d L5)', 
 test('AT20: the launcher and reader screens use the same wide gh patterns', () => {
   // Named failure: the broken launcher and unreadable reader missed global repo flags and pr new.
   const launcher = require('node:fs').readFileSync(path.join(__dirname, '../scripts/toolkit-codex-helper-hook.ps1'), 'utf8');
-  const line = launcher.split(/\r?\n/).find(text => text.trimStart().startsWith('$guardedShell ='));
-  const patterns = [...line.matchAll(/-match '([^']+)'/g)].map(match => match[1].replace(/\(\?s\)/g, '').replace(/\.\*/g, '[\\s\\S]*'));
-  assert.ok(Array.isArray(closureReader.GUARDED_SCREEN));
-  for (const pattern of closureReader.GUARDED_SCREEN) assert.ok(patterns.includes(pattern.source), pattern.source);
+  const line = launcher.split(/\r?\n/).find(text => text.trimStart().startsWith('$guardedWords ='));
+  const words = JSON.parse(line.slice(line.indexOf('@(')).replace(/@\(/g, '[').replace(/\)/g, ']').replace(/'/g, '"'));
+  assert.deepEqual(words, closureReader.GUARDED_SCREEN.map(screen => screen.words));
   for (const command of SPELLINGS) assert.ok(closureReader.GUARDED_SCREEN.some(pattern => pattern.test(command)), command);
+});
+
+// PR 1967 G2d L3 (#1005): as one pattern each (git, anything, push) these screens began again at every git
+// or gh word, so 180,000 characters of git words took 13.6 s in the screen of an unreadable call. The merge
+// hold's own failure screen held the same pattern. Red before: the time grew about sixteenfold for a text
+// four times as long.
+test('the screens for an unreadable call and a failed merge check take time in step with the command', () => {
+  const { mayMerge } = require('../scripts/toolkit-merge-hold.cjs');
+  const unreadable = command => ShellCall.from({ tool_name: 'Bash', tool_input: { command: { a: command } } }).refusal();
+  const failed = command => mayMerge({ tool_name: 'Bash', cwd: os.tmpdir(), tool_input: { command } });
+  for (const [name, screen] of [['unreadable call', unreadable], ['failed merge check', failed]]) {
+    for (const unit of ['git ', 'gh ', 'gh pr ', 'gh issue ']) {
+      const read = hostile.timing(screen, size => unit.repeat(Math.ceil(size / unit.length)), { maxSize: 1 << 18 });
+      assert.ok(read.ok, `${name}, ${unit}: ${read.message}`);
+    }
+    // A push after the long run is still seen.
+    assert.ok(screen(`${'git '.repeat(50000)}push origin main`), name);
+  }
+});
+
+test('words in order are read as the one pattern they replace', () => {
+  const pairs = [[['git', 'commit|push'], /\bgit\b[\s\S]*\b(?:commit|push)\b/i], [['gh', 'pr', 'create|new|edit|merge'], /\bgh\b[\s\S]*\bpr\b[\s\S]*\b(?:create|new|edit|merge)\b/i],
+    [['gh', 'issue', 'close'], /\bgh\b[\s\S]*\bissue\b[\s\S]*\bclose\b/i], [['gh', 'merge|sync|alias|api'], /\bgh\b[\s\S]*\b(?:merge|sync|alias|api)\b/i]];
+  // Seeded, so a failure repeats.
+  let seed = 11;
+  const pick = list => { seed = (seed * 1103515245 + 12345) % 2147483648; return list[seed % list.length]; };
+  const pieces = ['git', 'GIT', 'digit', 'gitk', 'gh', 'Gh', 'ghx', 'pr', 'issue', 'push', 'Commit', 'pushes', 'create', 'new', 'merge', 'close', 'closed', 'api', ' ', ' ', '\n', '-', '/', '.', '_', ''];
+  let seen = 0;
+  for (let round = 0; round < 20000; round += 1) {
+    const text = Array.from({ length: 1 + round % 9 }, () => pick(pieces)).join(pick(['', ' ', '-']));
+    for (const [words, pattern] of pairs) {
+      const found = new closureReader.WordsInOrder(...words).test(text);
+      assert.equal(found, pattern.test(text), JSON.stringify({ words, text }));
+      seen += Number(found);
+    }
+  }
+  assert.ok(seen > 1000, `${seen} texts matched`);
 });
 
 test('AT12: shipped matchers cover nested shell calls but not the outer code cell or stdin', () => {
@@ -255,7 +292,7 @@ test('AT12: shipped matchers cover nested shell calls but not the outer code cel
 // the reader's input bound (SCAN_BOUND). scanInput never builds past the size it is asked for, so no
 // timed input crosses the bound; the bound refusal itself is proven by its own test below.
 const SCAN_BOUND = 1024 * 1024;
-const SCAN_TIMING = Object.freeze({ startSize: 16384, maxSize: SCAN_BOUND, minMs: 15, runs: 5 });
+const SCAN_TIMING = Object.freeze({ startSize: 16384, maxSize: SCAN_BOUND, minMs: 15 });
 // Repeats unit (then closer, as a pair) as many whole times as fit in size with tail, never more.
 const scanInput = (size, unit, tail = '', closer = '') => {
   const count = Math.floor((size - tail.length) / (unit.length + closer.length));
@@ -287,6 +324,24 @@ test('a lone & ends a command, glued or not; redirection & and the call operator
   assert.deepEqual(read('& git push', { powershell: true }), [{ words: ['&','git','push'], offsets: [0,2,6] }]);
   for (const source of ['echo "a&b"', "echo 'a&b'", 'echo a\\&b']) assert.deepEqual(read(source).map(({ words }) => words), [['echo','a&b']], source);
   assert.deepEqual(read('echo a`&b', { powershell: true }).map(({ words }) => words), [['echo','a&b']]);
+});
+
+// #1467 row 115 (PR 2064 G2d L3): an escaped `>` or `<` is text, so a lone `&` after it still ends the
+// command. Both readers looked only at the character before the `&`, so `echo \>&git push` and
+// `echo \>&gh pr merge 5` hid the push or merge inside echo's words while bash runs it.
+test('an escaped < or > before a lone & is text, so the & still ends the command (#1467 row 115)', () => {
+  const words = (source, options) => closureReader.shellCommands(source, options).map((command) => command.words);
+  assert.deepEqual(words('echo \\>&git push origin f'), [['echo','>'], ['git','push','origin','f']]);
+  assert.deepEqual(words('echo \\<&git push origin f'), [['echo','<'], ['git','push','origin','f']]);
+  assert.deepEqual(words('echo a\\>&git push'), [['echo','a>'], ['git','push']]);
+  // Controls: an escaped backslash leaves the `>` a redirection, and a quoted one is text.
+  assert.deepEqual(words('echo \\\\>&2'), [['echo','\\>&2']]);
+  assert.deepEqual(words('echo ">"&git push'), [['echo','>'], ['git','push']]);
+  assert.deepEqual(words('git push f 2>&1 <&3'), [['git','push','f','2>&1','<&3']]);
+  for (const source of ['echo \\>&gh pr merge 5 --merge', 'echo \\<&gh pr merge 5 --merge']) {
+    assert.ok(closureReader.scriptCommands(source).some((command) => command.words[0] === 'gh' && command.words[2] === 'merge'), source);
+  }
+  assert.ok(!closureReader.scriptCommands('echo \\\\>&2 gh pr merge 5').some((command) => command.words[0] === 'gh'), 'control: a real 2>&2-style redirection joins its word');
 });
 
 test('generic token values and offsets stay pinned while expansion follows quoting', () => {
@@ -778,11 +833,8 @@ test('779 recheck: repeated and nested -c placements stay inside one budget', ()
   const flat = (calls, reps, len) => `${close} ; ` + Array.from({ length: calls }, () => `sh -c '${'$1 '.repeat(reps)}' x ${'a'.repeat(len)}`).join(' ; ');
   for (const [name, command] of [['nested', nested(7, 100, 200, 3000)], ['flat', flat(100, 200, 4500)], ['spaced flat', flat(120, 200, 4500).replace(/\$1 /g, '$1  ')]]) {
     for (const reading of ['CXB', 'CB']) {
-      const started = process.hrtime.bigint();
-      const got = matrixDecide(reading, command);
-      const ms = Number(process.hrtime.bigint() - started) / 1e6;
-      assert.equal(got, 'judged', `${name} on ${reading}`);
-      assert.ok(ms < 5000, `${name} on ${reading} took ${Math.round(ms)} ms`);
+      const read = hostile.paceWithin(text => assert.equal(matrixDecide(reading, text), 'judged', `${name} on ${reading}`), command, 5000);
+      assert.ok(read.ok, `${name} on ${reading}: ${read.message}`);
     }
   }
   // A placement past the budget that may make gh is refused, not skipped.
@@ -803,17 +855,12 @@ test('779 round 4: every placement is charged the script and words it reads', ()
     ['escaped $@ and many words', `${close} ; sh -c '\\$@ ${tail} ${'a '.repeat(40000)}`],
   ]) {
     for (const reading of ['CXB', 'CB']) {
-      const started = process.hrtime.bigint();
-      const got = matrixDecide(reading, command);
-      const ms = Number(process.hrtime.bigint() - started) / 1e6;
-      assert.equal(got, 'refuse', `${name} on ${reading}`);
-      assert.ok(ms < 5000, `${name} on ${reading} took ${Math.round(ms)} ms`);
+      const read = hostile.paceWithin(text => assert.equal(matrixDecide(reading, text), 'refuse', `${name} on ${reading}`), command, 5000);
+      assert.ok(read.ok, `${name} on ${reading}: ${read.message}`);
     }
   }
   // Empty slots with no gh in reach are still read as plain commands, quickly.
-  const started = process.hrtime.bigint();
-  assert.equal(matrixDecide('CB', `sh -c '${'$9'.repeat(30720)}echo $1' x hello`), 'allow');
-  assert.ok(Number(process.hrtime.bigint() - started) / 1e6 < 5000);
+  hostile.quick(assert, command => assert.equal(matrixDecide('CB', command), 'allow'), `sh -c '${'$9'.repeat(30720)}echo $1' x hello`, 5000);
 });
 
 // Every Claude Code tool whose input carries a command line, from the host's own tool list (the

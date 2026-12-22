@@ -14,38 +14,13 @@ const path = require('node:path');
 const test = require('node:test');
 const train = require('../scripts/toolkit-merge-train.cjs');
 const { fixture } = require('./support/merge-train-fixture.cjs');
-const checkFacts = require('./support/check-facts.cjs');
-const { TRAIN_CAP, failedBoarding, landingRoute } = require('../../skills/github-program-reconciler/scripts/landing-route.cjs');
+const { facts, green, running, sha } = require('./support/landing-facts.cjs');
+const { TRAIN_CAP, failedBoardings, landingRoute } = require('../../skills/github-program-reconciler/scripts/landing-route.cjs');
 
-const VERSION_FILE = 'repo/contracts/toolkit-local-bridge/version.json';
-const G2_STAMP = 'Route: host-verified opus-5.5/xhigh pin=owner-claude/opus';
-const G1_STAMP = 'Route: host-verified opus-5.5/high pin=owner-claude/BUILDER';
-const green = [{ id: 1, name: 'validate', status: 'completed', conclusion: 'success' }];
-const running = [{ id: 9, name: 'validate', status: 'in_progress', conclusion: null }];
-const sha = n => n.toString(16).padStart(40, 'a');
 const EJECTED_LINE = `Ejected: #7 at \`${sha(7).slice(0, 12)}\` (failed CI); its boarding is reverted by \`${sha(8).slice(0, 12)}\`, so it does not land with this train.`;
 const CONFLICT_TABLE = ['### Ejected', '', 'These did not board.', '', '| Pull request | Head | Reason | Next step |', '|---|---|---|---|',
   `| #7 | \`${sha(7)}\` | conflicts with the train | once this train lands, its builder merges main into #7's branch |`].join('\n');
 
-// find's --live facts: ready pull requests (G2 PASS at their head, green), lone landings (open, carrying
-// version.json, their checks as given) and open train pull requests (an extra body tail for ejections).
-function facts(f, { ready = [], lone = [], trains = [], main = green }) {
-  const pulls = ready.map(number => ({ number, draft: false, user: { login: 'example-builder' }, base: { ref: 'main' }, head: { sha: sha(number) }, body: `Change ${number}.\n\n${G1_STAMP}\nBump: patch\nUAT: NOT_REQUIRED (internal)\n\nRefs #${number + 100}` }));
-  for (const [number] of lone) pulls.push({ number, draft: false, user: { login: 'example-builder' }, base: { ref: 'main' }, head: { sha: sha(number) }, body: `Landing ${number} alone.\n\nBump: minor\nUAT: NOT_REQUIRED (internal)` });
-  for (const entry of trains) {
-    const table = entry.members.map(pr => `| #${pr} | \`${sha(pr)}\` | NORMAL | patch | x |`).join('\n');
-    pulls.push({ number: entry.pr, draft: false, user: { login: 'example-builder' }, base: { ref: entry.base || 'main' }, head: { ref: entry.branch, sha: sha(entry.pr), repo: { full_name: 'example/repo' } },
-      body: `## Merge train\n\n| Member | Reviewed head | Tier | Bump | Review |\n|---|---|---|---|---|\n${table}\n\n${entry.tail || ''}\n` });
-  }
-  const file = path.join(f.root, `facts-${Math.random().toString(16).slice(2)}.json`);
-  fs.writeFileSync(file, JSON.stringify({
-    default_branch: 'main', viewer: 'example-builder', pulls, ...checkFacts.live(null, main),
-    comments: Object.fromEntries(ready.map(number => [number, [{ body: `Toolkit-G2: PASS ${sha(number)} tier=NORMAL\n${G2_STAMP}\nLows: 0\nMediums: 0`, user: { login: 'example-builder' }, author_association: 'OWNER', created_at: '2026-11-30T00:01:00Z' }]])),
-    ...checkFacts.liveAll([...ready.map(number => [sha(number), green]), ...lone.map(([number, checks]) => [sha(number), checks])]),
-    files: Object.fromEntries([...ready.map(number => [number, [`f${number}.txt`]]), ...lone.map(([number]) => [number, [VERSION_FILE, `f${number}.txt`]])]),
-  }));
-  return file;
-}
 const find = (f, live, extra = []) => {
   const out = path.join(f.root, `found-${Math.random().toString(16).slice(2)}.json`);
   const result = train.run(['find', '--out', out, '--live', live, ...extra], f.repo, f.opts);
@@ -61,7 +36,7 @@ test('S1.1 a lone landing still in CI: one ready pull request waits for it inste
   assert.equal(result.written, false, JSON.stringify(result));
   assert.equal(result.landing, '#3');
   assert.deepEqual(result.ready, ['#2']);
-  assert.deepEqual(result.next, ['#3 is landing alone (it carries its own version bump and its CI is running): #2 starts the next train once it merges; run find again then']);
+  assert.deepEqual(result.next, ['#3 is landing alone (it carries its own version bump and its CI is running): #2 starts the next train once it merges, closes or its checks finish; run find again then']);
   assert.doesNotMatch(result.next.join('\n'), /merge #2 alone/);
 });
 
@@ -70,7 +45,7 @@ test('S1.2 a lone landing still in CI: two ready pull requests both wait, and no
   const { result } = find(f, facts(f, { ready: [2, 4], lone: [[3, running]] }));
   assert.equal(result.written, false, JSON.stringify(result));
   assert.deepEqual(result.ready, ['#2', '#4']);
-  assert.match(result.next[0], /^#3 is landing alone .*: #2, #4 start the next train once it merges; run find again then$/);
+  assert.match(result.next[0], /^#3 is landing alone .*: #2, #4 start the next train once it merges, closes or its checks finish; run find again then$/);
 });
 
 test('S1.3 a lone landing whose checks are done counts as main free: one ready pull request merges alone', t => {
@@ -101,9 +76,9 @@ test('S1.5 a front train with a conflict row under ### Ejected takes no joiners 
   assert.equal(manifest.join, undefined);
   assert.equal(manifest.onto.pr, 50);
   // A row for a member already on main is no failed boarding.
-  assert.equal(failedBoarding(CONFLICT_TABLE.replace('conflicts with the train', 'already on the train base')), false);
-  assert.equal(failedBoarding('## Merge train\n\nEjected lines live elsewhere.'), false);
-  assert.equal(failedBoarding(EJECTED_LINE), true);
+  assert.equal(failedBoardings(CONFLICT_TABLE.replace('conflicts with the train', 'already on the train base')).length > 0, false);
+  assert.equal(failedBoardings('## Merge train\n\nEjected lines live elsewhere.').length > 0, false);
+  assert.equal(failedBoardings(EJECTED_LINE).length > 0, true);
 });
 
 // S1.6: the closure matrix (G0 plan, S1 landing route: main state x train chain x ready count). Each row
@@ -131,7 +106,7 @@ const MATRIX = [
 test('S1.6 every row of the landing-route closure matrix routes as planned, in landingRoute and in find', t => {
   const f = fixture(t);
   for (const row of MATRIX) {
-    const trains = row.trains.map(entry => ({ pr: entry.pr, branch: entry.branch, base: entry.base || 'main', head: sha(entry.pr), aboard: entry.members.length, closed: failedBoarding(entry.tail) }));
+    const trains = row.trains.map(entry => ({ pr: entry.pr, branch: entry.branch, base: entry.base || 'main', head: sha(entry.pr), aboard: entry.members.length, closed: failedBoardings(entry.tail).length > 0 }));
     const lone = (row.lone || []).filter(([, checks]) => checks.some(run => run.status !== 'completed')).map(([number]) => number);
     const plan = landingRoute({ branch: 'main', mainRunning: row.main === running, lone, trains, ready: row.ready, maxMembers: TRAIN_CAP });
     assert.equal(plan.route, row.route, `${row.row}: landingRoute`);

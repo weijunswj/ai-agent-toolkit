@@ -5,11 +5,12 @@ const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
 const test = require('node:test');
+const hostile = require('./support/hostile-inputs.cjs');
 
 const ROOT = path.resolve(__dirname, '..', '..');
 const prBody = require('../scripts/toolkit-pr-body.cjs');
 
-const GOOD = '## Summary\n\nDoes a thing.\n\nUAT: NOT_REQUIRED (no owner-facing change)\nBump: patch\n';
+const GOOD = '## Summary\n\nDoes a thing.\n\nUAT: NOT_REQUIRED (no owner-facing change)\n';
 // Built from pieces so this file never holds a whole footer, link or marker itself.
 const CLAUDE = ['Claude', 'Code'].join(' ');
 const SESSION = ['https://claude', 'ai/code/session_abc'].join('.');
@@ -45,7 +46,7 @@ function writeProgramme(dir, governance) {
   }, null, 2)}\n`);
 }
 
-// The Toolkit repository's marker file, which makes the pre-flight check the Bump line.
+// The Toolkit repository's marker file, which makes the pre-flight look for a changelog fragment.
 function markToolkit(dir) {
   fs.mkdirSync(path.join(dir, 'repo', 'contracts', 'agent-rules'), { recursive: true });
   fs.writeFileSync(path.join(dir, 'repo', 'contracts', 'agent-rules', 'global-rules.md'), '# Rules\n');
@@ -65,13 +66,10 @@ test('a clean body is written back unchanged', () => {
   assert.deepEqual(result.report.removed, []);
 });
 
-test('a missing UAT line, an invalid one and a missing or doubled Bump line each block', () => {
+test('a missing UAT line and an invalid one each block', () => {
   const cases = [
     [GOOD.replace(/^UAT:.*\n/m, ''), /no UAT line/],
     [GOOD.replace('UAT: NOT_REQUIRED (no owner-facing change)', '- UAT: NOT_REQUIRED (bulleted)'), /UAT line is invalid/],
-    [GOOD.replace('Bump: patch\n', ''), /exactly one Bump: .*has 0/],
-    [`${GOOD}Bump: minor\n`, /exactly one Bump: .*has 2/],
-    [GOOD.replace('Bump: patch', 'Bump: tiny'), /exactly one Bump: .*has 0/],
   ];
   for (const [body, problem] of cases) {
     const result = run(body);
@@ -90,7 +88,7 @@ test('a body at or over the pull request page budget blocks in a governed reposi
   assert.ok(over.report.problems.some(line => /^the body is 3000 characters, at or over the 3000-character pull request page budget/.test(line)), over.report.problems.join('\n'));
   const under = run(pad(prBody.PR_PAGE_BUDGET - 1));
   assert.equal(under.code, 0, under.report.problems.join('\n'));
-  assert.deepEqual(prBody.lineProblems(pad(prBody.PR_PAGE_BUDGET), { toolkit: true }), [], 'an ungoverned repository has no page budget');
+  assert.deepEqual(prBody.lineProblems(pad(prBody.PR_PAGE_BUDGET), {}), [], 'an ungoverned repository has no page budget');
 });
 
 // The page budget applies only where the programme file turns governance on, read as the programme sweep
@@ -120,19 +118,16 @@ test('a programme file that turns governance off does not apply the page budget'
   assert.equal(bom.code, 1, bom.report.problems.join('\n'));
 });
 
-// The success line names only the checks that ran in this repository: the Bump line rule in the Toolkit
-// repository, the page budget and the rows lines in a governed one.
+// The success line names only the checks that ran in this repository: the page budget and the rows lines in
+// a governed one.
 test('the success line names only the checks that ran in this repository', (t) => {
   const cases = [
     [{}, 'the personal-data guard and the UAT line rule'],
-    [{ toolkit: true }, 'the personal-data guard, the UAT line rule and the Bump line rule'],
     [{ governed: true }, 'the personal-data guard, the UAT line rule, the page budget and the rows lines'],
-    [{ toolkit: true, governed: true }, 'the personal-data guard, the UAT line rule, the Bump line rule, the page budget and the rows lines'],
   ];
   for (const [setup, checks] of cases) {
     const dir = freshRepo();
     t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
-    if (setup.toolkit) markToolkit(dir);
     if (setup.governed) writeProgramme(dir, 'enabled');
     const out = path.join(dir, 'clean.md');
     const lines = [];
@@ -141,51 +136,28 @@ test('the success line names only the checks that ran in this repository', (t) =
   }
 });
 
-// A feature once shipped as `Bump: patch`, though the changelog rule says minor, and was only caught at
-// merge. A patch line beside a fragment with an Added section is now noted, never blocked.
-test('Bump: patch beside a changelog fragment with an Added section is a note, not a problem', (t) => {
-  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'pr-body-bump-'));
-  t.after(() => fs.rmSync(root, { recursive: true, force: true }));
-  const fragments = path.join(root, 'repo', 'docs', 'changelog.d');
+// The release level comes from the changelog fragments, so a branch that forgot its fragment would land
+// with no new version and reach no installed copy, with nothing said. The pre-flight says so, in the Toolkit
+// repository only, and still passes the body: a change nothing ships needs no fragment.
+test('the pre-flight notes a Toolkit branch with no changelog fragment and still passes the body', (t) => {
+  const dir = freshRepo();
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+  const out = path.join(dir, 'clean.md');
+  const check = (...extra) => {
+    const lines = [];
+    assert.equal(prBody.main(['--body-file', '-', '--title', 'Fix a thing', '--out', out, ...extra], { cwd: dir, stdin: GOOD, stdout: { write: (text) => lines.push(text) }, stderr: { write() {} } }), 0, lines.join(''));
+    return lines.join('');
+  };
+  const notes = () => JSON.parse(check('--json')).notes;
+  assert.deepEqual(notes(), [], 'not the Toolkit repository: no note');
+  markToolkit(dir);
+  const fragments = path.join(dir, 'repo', 'docs', 'changelog.d');
   fs.mkdirSync(fragments, { recursive: true });
   fs.writeFileSync(path.join(fragments, 'README.md'), '### Added\n\n- not a fragment\n');
+  assert.equal(notes().length, 1);
+  assert.match(check(), /^Body ready: [^\n]*\nNote: this branch holds no changelog fragment, so it lands with no new version [^\n]*\.\n$/m);
   fs.writeFileSync(path.join(fragments, 'claude-fix.md'), '### Fixed\n\n- a fix\n');
-  assert.deepEqual(prBody.bumpNotes(GOOD, root), [], 'fixes only');
-  fs.writeFileSync(path.join(fragments, 'claude-feature.md'), 'Title: a thing\n\n### Added\n\n- a new command\n');
-  const [note, ...rest] = prBody.bumpNotes(GOOD, root);
-  assert.deepEqual(rest, []);
-  assert.match(note, /^Bump: patch, but the changelog fragment claude-feature\.md has an Added section; the changelog rule says minor/);
-  assert.deepEqual(prBody.bumpNotes(GOOD.replace('Bump: patch', 'Bump: minor'), root), [], 'minor already');
-});
-
-// The pre-flight itself prints the note, in the Toolkit repository only, and still exits 0; the first
-// test of it only checked that the report had a notes list.
-test('the pre-flight prints the Bump note in the Toolkit repository and still passes the body', () => {
-  const dir = freshRepo();
-  try {
-    const fragments = path.join(dir, 'repo', 'docs', 'changelog.d');
-    fs.mkdirSync(fragments, { recursive: true });
-    fs.writeFileSync(path.join(fragments, 'claude-feature.md'), '### Added\n\n- a new command\n');
-    const out = path.join(dir, 'clean.md');
-    const lines = [];
-    const quiet = { cwd: dir, stdin: GOOD, stdout: { write: (text) => lines.push(text) }, stderr: { write() {} } };
-    const args = ['--body-file', '-', '--title', 'Fix a thing', '--out', out];
-    assert.equal(prBody.main([...args, '--json'], quiet), 0, lines.join(''));
-    assert.deepEqual(JSON.parse(lines.join('')).notes, [], 'not the Toolkit repository: no note');
-    fs.mkdirSync(path.join(dir, 'repo', 'contracts', 'agent-rules'), { recursive: true });
-    fs.writeFileSync(path.join(dir, 'repo', 'contracts', 'agent-rules', 'global-rules.md'), '# Rules\n');
-    lines.length = 0;
-    assert.equal(prBody.main([...args, '--json'], quiet), 0, 'a note never blocks');
-    const report = JSON.parse(lines.join(''));
-    assert.equal(report.ok, true);
-    assert.equal(report.notes.length, 1);
-    assert.match(report.notes[0], /^Bump: patch, but the changelog fragment claude-feature\.md has an Added section/);
-    lines.length = 0;
-    assert.equal(prBody.main(args, quiet), 0);
-    assert.match(lines.join(''), /^Body ready: [^\n]*\nNote: Bump: patch, but the changelog fragment claude-feature\.md has an Added section; [^\n]*\.\n$/m);
-  } finally {
-    fs.rmSync(dir, { recursive: true, force: true });
-  }
+  assert.deepEqual(notes(), []);
 });
 
 test('an owner UAT ask needs one visible Agent UAT: PASSED line with evidence first', () => {
@@ -222,12 +194,9 @@ test('an owner UAT ask needs one visible Agent UAT: PASSED line with evidence fi
   assert.equal(run(owner('> a quoted note\n\nAgent UAT: PASSED (A1 green)')).code, 0);
   assert.equal(run(owner('Agent UAT: PASSED (A1 green, see <code>run-1</code>)')).code, 0);
   // A long line with no closing bracket is refused in linear time.
-  const started = Date.now();
-  assert.equal(prBody.lineProblems(owner(`Agent UAT: PASSED (${'x '.repeat(100000)}`), { toolkit: true }).length, 1);
   // So is evidence of many unclosed tags, and a long run of quoted lines.
-  assert.equal(prBody.lineProblems(owner(`Agent UAT: PASSED (x${'<'.repeat(200000)})`), { toolkit: true }).length, 0);
-  assert.equal(prBody.lineProblems(owner(`${'> q\n'.repeat(50000)}Agent UAT: PASSED (A1)`), { toolkit: true }).length, 1);
-  assert.ok(Date.now() - started < 2000);
+  const long = [[`Agent UAT: PASSED (${'x '.repeat(100000)}`, 1], [`Agent UAT: PASSED (x${'<'.repeat(200000)})`, 0], [`${'> q\n'.repeat(50000)}Agent UAT: PASSED (A1)`, 1]];
+  hostile.quick(assert, () => { for (const [line, problems] of long) assert.equal(prBody.lineProblems(owner(line), {}).length, problems); }, long.map(([line]) => line).join(''), 2000);
   // Bodies that ask the owner nothing are unaffected, with or without the line.
   assert.equal(run(GOOD).code, 0);
   assert.equal(run(GOOD.replace('NOT_REQUIRED (no owner-facing change)', "PASSED (the owner's OK)")).code, 0);
@@ -239,7 +208,6 @@ test('an owner UAT ask needs one visible Agent UAT: PASSED line with evidence fi
 // 3d869fd: the accepted rows were refused (has 0, or PASSED with no evidence) and the refused rows passed.
 test('the Agent UAT line reader draws quotes, tags and invisible evidence as GitHub does', () => {
   const { agentUatVerdict } = require('../scripts/toolkit-auto-merge-eligible.cjs');
-  const hostile = require('./support/hostile-inputs.cjs');
   const cp = point => String.fromCodePoint(point);
   const LINE = 'Agent UAT: PASSED (A1 green)';
   const shown = [
@@ -248,6 +216,8 @@ test('the Agent UAT line reader draws quotes, tags and invisible evidence as Git
     ['a rule', `> a quoted note\n---\n${LINE}`],
     ['a list item', `> a quoted note\n- an item\n${LINE}`],
     ['a list item starting at 1', `> a quoted note\n1. an item\n${LINE}`],
+    // GitHub's render starts a list there: only a paragraph outside a quote keeps `2.` as its text.
+    ['a list item starting at 2', `> a quoted note\n2. two\n${LINE}`],
     ['an HTML block', `> a quoted note\n<div>\n${LINE}`],
     ['a lone > line', `> a quoted note\n>\n${LINE}`],
     ['a code fence', `> a quoted note\n\`\`\`\ncode\n\`\`\`\n${LINE}`],
@@ -259,6 +229,13 @@ test('the Agent UAT line reader draws quotes, tags and invisible evidence as Git
     ['a picture', 'Agent UAT: PASSED (<img src="https://example.com/run.png">)'],
     ['angle brackets round a number', 'Agent UAT: PASSED (<1>)'],
     ['a character reference that draws', 'Agent UAT: PASSED (&amp;)'],
+    ['a link by its words', 'Agent UAT: PASSED ([run 12](https://example.com/runs/12 "the run"))'],
+    ['a link by a picture', 'Agent UAT: PASSED ([![](https://example.com/run.png)](https://example.com/runs/12))'],
+    ['text beside an empty link', 'Agent UAT: PASSED (A1 green [](https://example.com/runs/12))'],
+    ['an address with brackets', 'Agent UAT: PASSED ([run](https://example.com/runs/a_(b)))'],
+    // PR 2026 G2 L2: an underline inside the quote makes its paragraph a heading, so the next line stands outside it.
+    ['a quote ending in an underlined heading', `> a quoted note\n> ===\n${LINE}`],
+    ['a quote ending in a heading underlined with dashes', `> a quoted note\n> ---\n${LINE}`],
   ];
   for (const [name, body] of shown) assert.equal(agentUatVerdict(body).passed, true, name);
   const hidden = [
@@ -267,22 +244,29 @@ test('the Agent UAT line reader draws quotes, tags and invisible evidence as Git
     ['a quote in a nested list item', `- one\n  - two\n    > a quoted note\n${LINE}`, 'none'],
     ['a no-break space line', `> a quoted note\n${cp(0xa0)}\n${LINE}`, 'none'],
     ['a form feed line', `> a quoted note\n${cp(0x0c)}\n${LINE}`, 'none'],
-    // Still drawn inside the quote: text, an ordered item not at 1 and an indented line continue it.
+    // Still drawn inside the quote: text and an indented line continue it.
     ['a plain line', `> a quoted note\nmore of it\n${LINE}`, 'none'],
-    ['an ordered item not at 1', `> a quoted note\n2. two\n${LINE}`, 'none'],
+    ['an underline outside the quote, which underlines nothing', `> a quoted note\n===\n${LINE}`, 'none'],
     ['an indented line', `> a quoted note\n    more\n${LINE}`, 'none'],
     // A quoted list item's paragraph: a four-space line after a blank `>` line is the item's text, not code.
     ['a quoted list item paragraph', `> 1.  item\n>\n>     more\n${LINE}`, 'none'],
     // A line a quote hides still counts once another shows: an indented `> x` code line (read as a quote)
     // never hides a FAILED line so the PASSED one passes alone.
     ['an indented > code line', `    > x\nAgent UAT: FAILED (x)\n\n${LINE}`, '2'],
-    ['a hidden line beside a shown one', `> a quoted note\nAgent UAT: FAILED (old)\n\n${LINE}`, '2'],
+    // PR 2026 G2 L6. Red on a02809d: it said only `has 2`, though the writer sees one line outside a quote.
+    ['a hidden line beside a shown one', `> a quoted note\nAgent UAT: FAILED (old)\n\n${LINE}`, '2, as GitHub draws line 2 inside the quote above: start it with > so it does not count, or remove it'],
+    ['two hidden lines beside a shown one', `> a quoted note\nAgent UAT: FAILED (old)\nAgent UAT: FAILED (older)\n\n${LINE}`, '3, as GitHub draws lines 2, 3 inside the quote above: start each with > so it does not count, or remove it'],
+    ['two shown lines', `${LINE}\n\n${LINE}`, '2'],
     // L10 and L8: evidence that draws nothing.
     ['a no-break space reference', 'Agent UAT: PASSED (&nbsp;)', 'Agent UAT: PASSED with no evidence'],
     ['a zero-width space', `Agent UAT: PASSED (${cp(0x200b)})`, 'Agent UAT: PASSED with no evidence'],
     ['zero-width space references', 'Agent UAT: PASSED (&#8203;&#x200B;&ZeroWidthSpace;)', 'Agent UAT: PASSED with no evidence'],
     ['a picture with no source', 'Agent UAT: PASSED (<img>)', 'Agent UAT: PASSED with no evidence'],
     ['tags around a space', 'Agent UAT: PASSED (<b> </b><?x?><!X>)', 'Agent UAT: PASSED with no evidence'],
+    // PR 2026 G2 L1. Red on a02809d: each passed, though GitHub draws a link only by its words.
+    ...['[]()', '[ ]()', '[](https://example.com/runs/12)', '[](https://example.com/a_(b))', '[](https://example.com "run 12")', '[](<https://example.com/a b>)', '[][run]', '[&nbsp;](https://example.com)',
+      '[[]()]()', '[](https://example.com) [](https://example.com)', '![]()', '![][run]', '[![]()](https://example.com)']
+      .map(link => [`an empty link or picture: ${link}`, `Agent UAT: PASSED (${link})`, 'Agent UAT: PASSED with no evidence']),
   ];
   for (const [name, body, has] of hidden) {
     const verdict = agentUatVerdict(body);
@@ -295,10 +279,8 @@ test('the Agent UAT line reader draws quotes, tags and invisible evidence as Git
   const quoted = hostile.cases(['free-text'], ['text']).filter(shape => /^(?:quoted-line|list-marker-before-quote)$/.test(shape.id)).map(shape => ({ id: shape.id, text: `${shape.text}\n${LINE}` }));
   hostile.expectDefaultDeny(assert, text => agentUatVerdict(text).passed, [...alone, ...quoted], { allow: ['cyrillic-look-alike-in-text', 'non-breaking-hyphen-in-text'] });
   // Linear on long hostile evidence: many open tags with unclosed quoted values.
-  const started = Date.now();
-  assert.equal(agentUatVerdict(`Agent UAT: PASSED (${'<a b="'.repeat(80000)})`).passed, true);
-  assert.equal(agentUatVerdict(`Agent UAT: PASSED (${'<img a=1 '.repeat(50000)})`).passed, true);
-  assert.ok(Date.now() - started < 2000);
+  const long = ['<a b="'.repeat(80000), '<img a=1 '.repeat(50000), ...['[](', '](', '](a(', '](" ', '![](', '[](<', '[](\\', ']['].map(link => link.repeat(50000))].map(evidence => `Agent UAT: PASSED (${evidence})`);
+  hostile.quick(assert, () => { const read = long.map(text => agentUatVerdict(text).passed); assert.deepEqual(read.slice(0, 2), [true, true]); }, long.join(''), 2000);
 });
 
 test('personal data the builder must fix by hand is reported, never silently removed', () => {
@@ -306,7 +288,8 @@ test('personal data the builder must fix by hand is reported, never silently rem
   const body = `${GOOD}Contact ${address} for details.\n`;
   const result = run(body);
   assert.equal(result.code, 1);
-  assert.equal(result.out, body, 'only attribution lines are removed');
+  assert.equal(result.out, null, 'a refused body is not written');
+  assert.equal(prBody.cleanBody(body).body, body, 'only attribution lines are removed');
   assert.ok(result.report.problems.some(line => /pull request body:\d+:\d+ .*PDG-/.test(line)), result.report.problems.join('\n'));
   assert.ok(!result.report.problems.join('\n').includes(address), 'the value is never shown');
 });
@@ -315,6 +298,31 @@ test('a session link in the title is reported: only the body is cleaned', () => 
   const titled = run(GOOD, { title: `Fix it (${SESSION})` });
   assert.equal(titled.code, 1);
   assert.ok(titled.report.problems.some(line => /pull request title/.test(line)));
+});
+
+// Red when the body is written before its checks: a refused one then stands at --out, where it can be posted.
+test('PR 2173 G2 L4: a body that does not pass is never written, and a file already at --out stays as it was', (t) => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'pr-body-'));
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+  const out = path.join(dir, 'clean.md');
+  const crash = path.join(dir, 'guard.cjs');
+  fs.writeFileSync(crash, 'process.exitCode = 3;\n');
+  const check = (stdin, ...extra) => {
+    const lines = [];
+    const write = { write: (text) => lines.push(text) };
+    const code = prBody.main(['--body-file', '-', '--title', 'Fix a thing', '--out', out, ...extra], { cwd: ROOT, stdin, stdout: write, stderr: write, ...(extra.length ? {} : { guard: crash }) });
+    return { code, text: lines.join('') };
+  };
+  const bad = GOOD.replace(/^UAT:.*\n/m, '');
+  for (const before of [null, 'not ours\n']) {
+    if (before !== null) fs.writeFileSync(out, before);
+    const refused = check(bad, '--json');
+    assert.deepEqual([refused.code, JSON.parse(refused.text).out], [1, null]);
+    assert.equal(check(GOOD).code, 2, 'a guard that cannot scan');
+    assert.equal(fs.existsSync(out) ? fs.readFileSync(out, 'utf8') : null, before);
+  }
+  assert.match(run(bad, { json: false }).report, /Body not ready, so .*clean\.md was not written\. Fix the draft by hand and run this again/);
+  assert.deepEqual([check(GOOD, '--json').code, fs.readFileSync(out, 'utf8')], [0, GOOD]);
 });
 
 test('bad arguments and an unreadable body exit 2 and write nothing', () => {
@@ -389,13 +397,13 @@ test('a guard that blocks without a readable report never reads as ready', () =>
 // Refs, other than the programme parent, needs one `Rows:` line, checked before the PR opens. The rows
 // themselves are not looked up here (no network); a wrong number is the sweep's business.
 test('red-first: a governed body that names a task with no rows line is refused; a rows line, Rows: none or naming only the parent passes', () => {
-  const problems = (body, parent = 421) => prBody.lineProblems(`${GOOD}${body}`, { toolkit: true, governed: true, parent });
+  const problems = (body, parent = 421) => prBody.lineProblems(`${GOOD}${body}`, { governed: true, parent });
   assert.deepEqual(problems('Refs #1599\n'), ['no rows line for #1599: add `Rows: <row ids>` naming the rows it settles, or `: none`']);
   assert.deepEqual(problems('Rows: 5, 6 (part)\n\nRefs #1599\n'), []);
   assert.deepEqual(problems('Rows: none\nCloses #1599\n'), []);
   assert.deepEqual(problems('Refs #421\n'), [], 'the programme parent needs no rows line');
-  assert.deepEqual(prBody.lineProblems(`${GOOD}Refs #1599\n`, { toolkit: true }), [], 'an ungoverned repository has no rows rule');
-  const here = body => prBody.lineProblems(`${GOOD}${body}`, { toolkit: true, governed: true, parent: 421, repository: 'example.test/app' });
+  assert.deepEqual(prBody.lineProblems(`${GOOD}Refs #1599\n`, {}), [], 'an ungoverned repository has no rows rule');
+  const here = body => prBody.lineProblems(`${GOOD}${body}`, { governed: true, parent: 421, repository: 'example.test/app' });
   for (const body of ['Fixed #1599\n', 'Resolved example.test/app#1599\n']) assert.equal(here(body).length, 1, `${body.trim()} closes the task on GitHub, so it needs a rows line`);
   assert.deepEqual(here('Fixes other.test/app#1599\n'), [], 'another repository\'s issue is no task here');
 });
@@ -403,8 +411,8 @@ test('red-first: a governed body that names a task with no rows line is refused;
 // A body of 2,908 characters passed the check, and the PR page the board drew was about 3,400: the
 // check counted only the body, not the PATH and STATUS blocks the board adds for each task it names.
 test('red-first: a governed body under 3,000 that the board blocks would push over the budget is refused; one with room passes', () => {
-  const problems = (body) => prBody.lineProblems(body, { toolkit: true, governed: true, parent: 421 });
-  const named = (length) => pad(length).replace('Bump: patch\n', 'Bump: patch\nRows: 1\n\nRefs #1599\n');
+  const problems = (body) => prBody.lineProblems(body, { governed: true, parent: 421 });
+  const named = (length) => `${pad(length)}Rows: 1\n\nRefs #1599\n`;
   const near = named(2900);
   assert.ok(near.length < prBody.PR_PAGE_BUDGET);
   assert.match(problems(near).join('\n'), /^the body is \d+ characters without the board's blocks, and with the PATH and STATUS blocks the programme board adds for the tasks it names the page is at least \d+, at or over the 3000-character pull request page budget/);
@@ -418,7 +426,7 @@ test('red-first: a governed body under 3,000 that the board blocks would push ov
 });
 
 test('two tasks need one line each; a bare line, a malformed line, a line in a list or code, or a line for an unnamed task is refused', () => {
-  const problems = body => prBody.lineProblems(`${GOOD}${body}`, { toolkit: true, governed: true, parent: 421 });
+  const problems = body => prBody.lineProblems(`${GOOD}${body}`, { governed: true, parent: 421 });
   assert.deepEqual(problems('Rows #1599: 2\nRows #1540: none\nRefs #1599, #1540\n'), []);
   assert.match(problems('Rows: 2\nRefs #1599, #1540\n').join('\n'), /a bare `Rows:` line needs one named task; this PR names #1599, #1540/);
   assert.match(problems('Rows: five\nRefs #1599\n').join('\n'), /`Rows: five` does not read as a rows line/);

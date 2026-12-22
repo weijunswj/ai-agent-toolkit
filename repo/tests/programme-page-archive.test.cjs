@@ -10,17 +10,22 @@ const { pageFixture } = require('./support/programme-page-fixture.cjs');
 // Active groups only: the page always moves RETIRED and older COMPLETED rows into archive comments,
 // so tests about archiving for size use rows that move only when the page is too large.
 const SIZE_GROUPS = ['OPTIONAL', 'QUEUED', 'NOW'];
-// Hand-written text that needs all five comment slots: one per graph group (RETIRED, COMPLETED,
-// QUEUED, NOW) and one for the marked notes.
+// Hand-written text whose marked notes take one comment slot and whose length moves open rows too.
 const FIVE_PARTS = '# Programme\n\nKept.\n\n## Archive\n\n' + 'Notes. '.repeat(1000) + '\n\n## Live\n\n' + 'Live. '.repeat(7300);
+
+// A page that needs all five comment slots: two parts of wide retired rows, one of completed rows, one of open
+// rows and one for the marked notes (FIVE_PARTS).
+function fivePartPage() {
+  const f = pageFixture(state, { count: 180, groups: ['RETIRED', 'RETIRED', 'COMPLETED', 'QUEUED', 'NOW'], hand: FIVE_PARTS });
+  for (const [i, outcome] of f.parent().outcomes.entries()) if (i % 5 < 2) f.rename(outcome.issue, `Task ${i} ${'&'.repeat(190)}`);
+  return f;
+}
 
 // Wide escaped graph rows leave a whole-row margin for trace and finding growth.
 // These recovery tests exercise comment custody, not a prefix boundary changing mid-pass.
 function archiveFixture() {
   const f = pageFixture(state, { count: 20, groups: ['RETIRED'], hand: '# Programme\n\n' + 'Notes. '.repeat(4900) });
-  f.store.mutate('parent', 12, { writer: f.writer, change: doc => {
-    for (const outcome of doc.outcomes) outcome.name = `${outcome.name.split(' ').slice(0, 2).join(' ')} ${'&'.repeat(190)}`; return doc;
-  } });
+  for (const [i, outcome] of f.parent().outcomes.entries()) f.rename(outcome.issue, `Task ${i} ${'&'.repeat(190)}`);
   return f;
 }
 
@@ -82,9 +87,7 @@ for (const route of ['apply', 'recovery']) test(`D3: six changing graph parts ac
   const issue = Number(/\|[^|\n]*\|#(\d+)\|/.exec(f.github.comments.get(first.comment_id).body)[1]);
   for (let pass = 0; pass < 6; pass++) {
     const cloud = pass % 2 === 1;
-    f.store.mutate('parent', 12, { writer: f.writer, change: doc => {
-      doc.outcomes.find(outcome => outcome.issue === issue).name = `Revision ${pass}`; return doc;
-    } });
+    f.rename(issue, `Revision ${pass}`);
     const posts = f.posts().length, edits = f.edits().length;
     if (route === 'recovery' && cloud) {
       // The edit lands but its reply is lost: the next cloud pass reads it back, never writing twice.
@@ -124,9 +127,7 @@ test('A7: with no sweep App, alternating owner accounts keep posting a fresh cop
   for (let pass = 0; pass < 4; pass++) {
     f.github.login = pass % 2 ? 'owner' : 'second-login';
     const previous = f.parent().page_archive[0], oldBody = f.github.comments.get(previous.comment_id).body;
-    f.store.mutate('parent', 12, { writer: f.writer, change: doc => {
-      doc.outcomes.find(outcome => outcome.issue === issue).name = `Revision ${pass}`; return doc;
-    } });
+    f.rename(issue, `Revision ${pass}`);
     const posts = f.posts().length, edits = f.edits().length;
     assert.deepEqual(f.make().run({ apply: true }).holds, []);
     const current = f.parent().page_archive[0];
@@ -183,7 +184,7 @@ test('A3: the cloud pass takes over a part another login wrote with one copy, th
   assert.deepEqual(localPass(f).holds, []);
   const [owned] = f.parent().page_archive;
   assert.equal(owned.login, 'owner', 'before any bot run the owner archives as today');
-  const rename = text => f.store.mutate('parent', 12, { writer: f.writer, change: doc => { doc.outcomes.find(outcome => outcome.issue === 100).name = text; return doc; } });
+  const rename = text => f.rename(100, text);
   rename('Taken over');
   const posts = f.posts().length;
   assert.deepEqual(cloudPass(f).holds, []);
@@ -244,7 +245,7 @@ test('the refresh command tells the reconciler whether it is the cloud sweep: a 
   assert.deepEqual(refresh(true).report.holds, []);
   const [entry] = f.parent().page_archive;
   assert.equal(entry.login, BOT, 'the cloud sweep archives under the App');
-  f.store.mutate('parent', 12, { writer: f.writer, change: doc => { doc.outcomes.find(outcome => outcome.issue === 100).name = 'Renamed locally'; return doc; } });
+  f.rename(100, 'Renamed locally');
   const posts = f.posts().length, edits = f.edits().length;
   assert.deepEqual(refresh(false).report.holds, []);
   assert.equal(f.posts().length, posts, 'a local refresh posts no archive comment');
@@ -262,7 +263,7 @@ test('A8: a local pass whose waiting rows would fill the page holds only its bod
   const archived = f.parent().page_archive.filter(entry => entry.kind === 'graph');
   assert.ok(archived.length && archived.every(entry => entry.login === BOT));
   // Every archived row changes, so none of them is still in a verified part.
-  f.store.mutate('parent', 12, { writer: f.writer, change: doc => { for (const outcome of doc.outcomes) outcome.name = `Renamed ${outcome.issue} ${'y'.repeat(200)}`; return doc; } });
+  for (const outcome of f.parent().outcomes) f.rename(outcome.issue, `Renamed ${outcome.issue} ${'y'.repeat(200)}`);
   const page = f.page(), posts = f.posts().length, edits = f.edits().length;
   const result = localPass(f);
   assert.deepEqual(result.holds.map(hold => [hold.code, hold.target]), [['ARCHIVE_WAITS', '#12']]);
@@ -300,7 +301,7 @@ test('A10: rows waiting for the sweep that take the local page past the safe lim
   assert.deepEqual(cloudPass(f).holds, []);
   assert.ok(f.page().length < 55000);
   // Eight archived rows change, so they wait on the page for the sweep to archive them again.
-  f.store.mutate('parent', 12, { writer: f.writer, change: doc => { for (const outcome of doc.outcomes.slice(0, 8)) outcome.name = `Renamed ${outcome.issue} ${'y'.repeat(150)}`; return doc; } });
+  for (const outcome of f.parent().outcomes.slice(0, 8)) f.rename(outcome.issue, `Renamed ${outcome.issue} ${'y'.repeat(150)}`);
   assert.deepEqual(localPass(f).holds, []);
   assert.ok(f.page().length >= 55000 && f.page().length < 60000, `the waiting rows take the page past the safe limit (${f.page().length})`);
   assert.deepEqual(nearLimit(f), [], 'the sweep restores the headroom, so there is nothing for the controller to reduce');
@@ -347,7 +348,7 @@ test('an interrupted graph body readback keeps verified parts reachable and sett
   let landed = false, stopped = false;
   f.github.intercept(call => {
     if (call.method === 'PATCH' && /issues\/12$/.test(call.path)) landed = true;
-    if (landed && !stopped && call.method === 'GET' && /issues\/12$/.test(call.path)) {
+    if (landed && !stopped && call.body?.query?.includes('pageHistory') && call.body.variables.number === 12) {
       stopped = true; throw Object.assign(new Error('Interrupted readback'), { code: 'PASS_LOCK_LOST' });
     }
   });
@@ -391,7 +392,7 @@ test('graph archive parts stay below the hard limit and preserve graph row order
 });
 
 test('the shared post budget goes to graph archives; no trace pages are posted', () => {
-  const f = pageFixture(state, { count: 180, hand: FIVE_PARTS });
+  const f = fivePartPage();
   assert.deepEqual(f.make().run({ apply: true }).holds, []);
   assert.equal(f.posts().length, 5);
   assert.ok(f.posts().every(post => post.body.body.startsWith('<!-- programme-page-archive key=')));
@@ -402,7 +403,7 @@ test('the shared post budget goes to graph archives; no trace pages are posted',
 });
 
 test('a repair notice waits with its intent when archives spend all five comment slots', () => {
-  const f = pageFixture(state, { count: 180, hand: FIVE_PARTS });
+  const f = fivePartPage();
   Object.assign(f.binding, { schema: state.SCHEMA.bindingV2, governance: 'enabled' });
   const parent = f.github.issues.get(12);
   parent.state = 'closed'; parent.closed_at = f.NOW;
@@ -457,7 +458,7 @@ test('archive registry, effect targets and new diagnostics are closed in runtime
   for (const change of [value => { value.page_archive[0].extra = true; }, value => { value.page_archive[0].digest = 'bad'; }, value => { value.page_archive[0].state = 'done'; }, value => { value.page_archive[0].kind = 'other'; },
     value => { value.page_archive[0].kind = 'section'; value.page_archive[0].key = `section-${'a'.repeat(16)}-1`; value.page_archive[0].group = null; },
     value => { value.page_archive[0].source_digest = null; }, value => { value.page_archive[0].missing = false; },
-    value => { value.page_archive[0].group = 'NOW'; }]) {
+    value => { value.page_archive[0].group = 'COMPLETED'; }]) {
     const bad = structuredClone(doc); change(bad);
     assert.ok(state.validateParent(bad).length); assert.equal(validate(bad), false);
   }
@@ -531,7 +532,8 @@ test('B-T4: graph archives re-sort on reopen, empty parts stay registered and ar
   assert.equal(f.posts().length, beforePosts);
   assert.ok(f.github.comments.get(id).body.includes('|#'));
   const archivedIssue = Number(/^\|[^|\n]*\|#(\d+)\|/m.exec(f.github.comments.get(id).body)[1]);
-  f.store.mutate('parent', 12, { writer: f.writer, change: doc => { doc.outcomes.find(outcome => outcome.issue === archivedIssue).class = 'COMMITTED'; return doc; } });
+  // No task here has a recorded queue number, so the one given a number goes to the top of the page.
+  f.store.mutate('parent', 12, { writer: f.writer, change: doc => { Object.assign(doc.outcomes.find(outcome => outcome.issue === archivedIssue), { class: 'COMMITTED', order: 1 }); return doc; } });
   f.store.mutate('child', archivedIssue, { writer: f.writer, parentDoc: f.parent(), change: doc => { doc.lifecycle = 'ACTIVE'; delete doc.completed_at; return doc; } });
   f.github.issues.get(archivedIssue).state = 'open'; f.github.issues.get(archivedIssue).closed_at = null;
   assert.deepEqual(f.make().run({ apply: true }).holds, []);
@@ -552,13 +554,14 @@ test('large overflow respects graph group order, five posts and reaches a stable
   assert.ok(f.posts().length <= 5);
   const archive = f.parent().page_archive;
   const moved = archive.map(entry => [entry.group, (f.github.comments.get(entry.comment_id).body.match(/^\|[^|\n]*\|#\d+\|/gm) || []).length]);
-  assert.deepEqual(moved.map(([group]) => group), ['RETIRED', 'COMPLETED', 'QUEUED', 'NOW'].slice(0, moved.length));
+  assert.deepEqual(moved.map(([group]) => group), ['RETIRED', 'COMPLETED', 'NOW']);
   assert.equal(moved.reduce((sum, [, count]) => sum + count, 0) + (f.page().match(/^\|[^|\n]*\|#\d+\|/gm) || []).length, 180);
   for (const entry of archive) {
     const ids = [...f.github.comments.get(entry.comment_id).body.matchAll(/^\|[^|\n]*\|#(\d+)\|/gm)].map(match => Number(match[1]));
-    const eligible = f.parent().outcomes.filter(outcome => ['RETIRED', 'COMPLETED', 'QUEUED', 'QUEUED', 'NOW'][(outcome.issue - 100) % 5] === entry.group).map(outcome => outcome.issue).sort((a, b) => a - b);
-    assert.deepEqual([...ids].sort((a, b) => a - b), eligible.slice(0, ids.length), `${entry.group}: oldest eligible rows move first`);
-    const graphOrder = [...state.renderParentBlockBody(f.parent(), f.children, f.issues, new Map(), f.facts()).matchAll(/^\|[^|\n]*\|#(\d+)\|/gm)].map(match => Number(match[1]));
+    // No task here has a recorded queue number, so the open rows run by issue and the newest issues end the list.
+    const eligible = f.parent().outcomes.filter(outcome => ['RETIRED', 'COMPLETED', 'NOW', 'NOW', 'NOW'][(outcome.issue - 100) % 5] === entry.group).map(outcome => outcome.issue).sort((a, b) => a - b);
+    assert.deepEqual([...ids].sort((a, b) => a - b), entry.group === 'NOW' ? eligible.slice(-ids.length) : eligible.slice(0, ids.length), `${entry.group}: the oldest finished rows and the end of the open list move first`);
+    const graphOrder = [...state.renderParentBlockBody(f.parent(), f.children, f.issues, f.facts()).matchAll(/^\|[^|\n]*\|#(\d+)\|/gm)].map(match => Number(match[1]));
     assert.deepEqual(ids, graphOrder.filter(id => ids.includes(id)), `${entry.group}: archive keeps graph sort`);
   }
   t.diagnostic(JSON.stringify({ fixture: 'large overflow', moved, posts: f.posts().length, body: f.page().length, planning_requests: planning, apply_requests: applyRequests }));
@@ -737,7 +740,7 @@ test('H2: lost-reply comments edited or transferred before registration cannot h
 });
 
 test('H2: graph replacements share five posts with the owed repair notice', () => {
-  const f = pageFixture(state, { count: 180, hand: FIVE_PARTS });
+  const f = fivePartPage();
   assert.deepEqual(f.make().run({ apply: true }).holds, []);
   assert.equal(f.posts().length, 5);
   const graphs = f.parent().page_archive.filter(entry => entry.kind === 'graph');
@@ -775,14 +778,14 @@ for (const [group, row] of [['OPTIONAL', 'OPTIONAL · QUEUED'], ['LATER', 'LATER
   assert.deepEqual(f.make().run({ apply: true }).holds, []);
   const entry = f.parent().page_archive.find(item => item.key === key);
   assert.ok(entry, 'the part stays registered');
-  assert.match(f.github.comments.get(entry.comment_id).body, /No rows are archived in this part\./, 'its rows now show, or archive, as QUEUED');
+  assert.match(f.github.comments.get(entry.comment_id).body, /No rows are archived in this part\./, 'its rows now show, or archive, in the one open part');
   assert.doesNotMatch(f.page(), new RegExp(`${group}|WORKING · QUEUED`));
   assert.deepEqual(state.validateParent(f.parent()), []);
 });
 
 for (const several of [false, true]) test(`N1: six alternating local and cloud passes retain verified bot parts, several=${several}`, () => {
   const padding = 'Notes. '.repeat(several ? 6560 : 5700);
-  const f = pageFixture(state, { count: 84, groups: SIZE_GROUPS, hand: '# Programme\n\n' + padding });
+  const f = pageFixture(state, { count: 84, groups: several ? ['RETIRED', 'QUEUED', 'NOW'] : SIZE_GROUPS, hand: '# Programme\n\n' + padding });
   assert.deepEqual(cloudPass(f).holds, []);
   const initial = f.parent().page_archive;
   assert.equal(initial.filter(entry => entry.kind === 'graph').length, several ? 2 : 1);
@@ -982,7 +985,7 @@ test('row 53: a local pass hides rows a bot archive part holds in the older five
   assert.equal(f.posts().length - posts + f.edits().length - edits, 0, 'the local pass leaves the bot\'s archive alone');
   assert.equal(untrustedFindings(f).length, 0);
   // A row the part does not hold, in either form, is still drawn.
-  f.store.mutate('parent', 12, { writer: f.writer, change: doc => { doc.outcomes[0].name = 'Renamed task'; return doc; } });
+  f.rename(f.parent().outcomes[0].issue, 'Renamed task');
   assert.deepEqual(localPass(f).holds, []);
   assert.ok(rows().length > shown.length, 'a changed archived row is drawn again');
 });

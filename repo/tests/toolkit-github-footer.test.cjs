@@ -6,6 +6,7 @@ const os = require('node:os');
 const path = require('node:path');
 const { spawnSync } = require('node:child_process');
 const test = require('node:test');
+const hostile = require('./support/hostile-inputs.cjs');
 
 const ROOT = path.resolve(__dirname, '..', '..');
 const guard = require('../scripts/toolkit-github-footer-guard.cjs');
@@ -129,9 +130,7 @@ test('writes that post no body are ignored, and cloud gh writes printing only a 
 test('the response parser skips non-JSON lines quickly', () => {
   const noisy = `${'{not json\n'.repeat(120000)}`;
   assert.ok(noisy.length < 2 * 1024 * 1024);
-  const started = Date.now();
-  assert.deepEqual(guard.postedObjects(noisy), []);
-  assert.ok(Date.now() - started < 500, `took ${Date.now() - started} ms`);
+  hostile.quick(assert, text => assert.deepEqual(guard.postedObjects(text), []), noisy, 500);
 });
 
 test('each gh api piece is read for its own method, and a long command stays fast', () => {
@@ -142,10 +141,7 @@ test('each gh api piece is read for its own method, and a long command stays fas
   }
   assert.equal(guard.footerDecision(shell('gh api -X PATCH repos/acme/app/a -f body=x; gh api -X POST repos/acme/app/issues/1/comments -f body=x'), { guarded }).decision, undefined, 'a PATCH piece makes it an edit');
   assert.equal(guard.footerDecision(shell('gh api -X DELETE repos/acme/app/a && gh api -X POST repos/acme/app/issues/1/comments -f body=x'), { guarded }).decision, 'block');
-  const long = shell(`gh api -X POST repos/acme/app/issues/1/comments -f body=x ${'gh api '.repeat(30000)}`);
-  const started = Date.now();
-  guard.footerDecision(long, { guarded });
-  assert.ok(Date.now() - started < 500, `took ${Date.now() - started} ms`);
+  hostile.quick(assert, command => guard.footerDecision(shell(command), { guarded }), `gh api -X POST repos/acme/app/issues/1/comments -f body=x ${'gh api '.repeat(30000)}`, 500);
 });
 
 test('in the cloud, shell writes that post no body get no read-back note', () => {
@@ -154,7 +150,8 @@ test('in the cloud, shell writes that post no body get no read-back note', () =>
   for (const command of ['gh issue close 3', 'gh pr ready 4', 'gh issue lock 3', 'gh api -X DELETE repos/acme/app/issues/comments/5']) {
     assert.deepEqual(guard.footerDecision(shell(command), cloud), {}, command);
   }
-  for (const command of ['gh pr comment 4 --body x', 'gh issue create --title t --body b', 'gh pr review 4 --comment --body x', 'gh api repos/acme/app/issues/1/comments -f body=x', 'gh issue close 3 --comment done', 'gh pr close 4 -c done']) {
+  // `new` is gh's own alias of `create` (PR 2072 G2 L2, #1005).
+  for (const command of ['gh pr comment 4 --body x', 'gh issue create --title t --body b', 'gh pr new --title t --body b', 'gh issue new --title t --body b','gh pr review 4 --comment --body x', 'gh api repos/acme/app/issues/1/comments -f body=x', 'gh issue close 3 --comment done', 'gh pr close 4 -c done']) {
     assert.match(guard.footerDecision(shell(command), cloud).hookSpecificOutput.additionalContext, /Read it back/, command);
   }
 });
@@ -162,9 +159,7 @@ test('in the cloud, shell writes that post no body get no read-back note', () =>
 test('a long run of gh close words stays fast', () => {
   const command = 'gh pr close 1 '.repeat(Math.ceil((256 * 1024) / 14));
   const input = { hook_event_name: 'PostToolUse', cwd: '/work', tool_name: 'Bash', tool_input: { command }, tool_response: { stdout: '' } };
-  const started = Date.now();
-  guard.footerDecision(input, { guarded, env: { CLAUDE_CODE_REMOTE: 'true' } });
-  assert.ok(Date.now() - started < 500, `took ${Date.now() - started} ms`);
+  hostile.quick(assert, () => guard.footerDecision(input, { guarded, env: { CLAUDE_CODE_REMOTE: 'true' } }), command, 500);
 });
 
 test('method words inside a posted body never skip the response check', () => {

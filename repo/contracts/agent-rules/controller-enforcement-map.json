@@ -73,8 +73,8 @@
     {
       "file": "repo/CONTROLLER.md",
       "rule": "Preserve every commitment, in flight or queued",
-      "rule_sha": "6d9513fcb390",
-      "covers": "The reconciler works out each child's group (in flight or queued) and sorts the queue in work order; it does not keep owners or commitments.",
+      "rule_sha": "580fb2084549",
+      "covers": "The reconciler works out each child's status and lists every open one by queue number; it does not keep owners or commitments.",
       "enforced_by": [
         {
           "kind": "reconciler",
@@ -86,8 +86,8 @@
     {
       "file": "repo/CONTROLLER.md",
       "rule": "**Work queue:**",
-      "rule_sha": "7336a9b19b74",
-      "covers": "The reconciler keeps QUEUED for tasks never started, in work order with blocked rows after ready ones (priority, size S, all other work, marked last, dependencies held); works each started task's band out at render time from session facts (WORKING · IN PROGRESS only while a session is at work; AWAITING SIGN-OFF, PAUSED or BLOCKED with its reason otherwise); raises TASK_IDLE and TASK_MERGED_OPEN for started tasks nothing is moving, and UNBLOCKED once a blocked task's readable blockers are met; refuses to acknowledge them and lists them first. Each task's priority and size, and its next step, are the controller's judgement.",
+      "rule_sha": "2f59b63a4625",
+      "covers": "The reconciler lists every open task by its queue number, whatever its status, which only the controller's number command sets, and raises QUEUE_NUMBER_DUE for an open task with none or a shared one; keeps QUEUED for tasks never started; works each started task's band out at render time from session facts (WORKING · IN PROGRESS only while a session or an agent UAT is at work, its live gate is quiet or its own pull request is open; NEXT UP, AWAITING SIGN-OFF, BLOCKED or ON HOLD with its reason otherwise); raises TASK_IDLE and TASK_MERGED_OPEN for started tasks nothing is moving, UNBLOCKED once a blocked task's readable blockers are met, and, following each task blocker through the graph, BLOCKER_LOOP, BLOCKER_CLOSED and BLOCKER_CHAIN_STUCK for waits that can never clear; refuses to acknowledge them and lists them first. A wait on the whole of a task that keeps gaining rows raises BLOCKER_WHOLE_TASK, a net finding acknowledged with its reason. Each task's queue number, and its next step, are the controller's judgement. Nothing checks that the owner agreed before an open task's number changed: the command takes the reason and keeps it in queue_numbers, and naming the agreement there is the controller's.",
       "enforced_by": [
         {
           "kind": "reconciler",
@@ -103,8 +103,23 @@
           "kind": "reconciler",
           "path": "skills/github-program-reconciler/scripts/programme-blockers.cjs",
           "test": "repo/tests/programme-blocker-recheck.test.cjs"
+        },
+        {
+          "kind": "reconciler",
+          "path": "skills/github-program-reconciler/scripts/programme-blocker-graph.cjs",
+          "test": "repo/tests/programme-blocker-graph.test.cjs"
         }
       ]
+    },
+    {
+      "file": "repo/CONTROLLER.md",
+      "rule": "**Lane order:**",
+      "rule_sha": "baff073feb72",
+      "instruction_only": {
+        "basis": "planned",
+        "why": "No code yet refuses a start that skips a lower queue number, or a slice that shares a file with a live slice of the same task; the controller applies the order and judges each slice's files by hand at hand-out (owner, 21 Dec 2026, INT-TK1808-9, -10; replaces the split-to-fill-lanes rule of INT-TK421-1713).",
+        "planned": "#1808 row 198 (g0-1808-lanes slice A): assign refuses a new G0 or G1 while a lower queue number can start with no live work (QUEUE_ORDER, passed only by a logged owner record); #1808 row 196 (slice S4): planned slices, with SLICE_CONFLICT for same-task file overlap and one pick per free lane."
+      }
     },
     {
       "file": "repo/CONTROLLER.md",
@@ -131,6 +146,15 @@
       "instruction_only": {
         "basis": "judgement",
         "why": "Whether a close, done, supersede or status claim matches its sources is a judgement over issue text, comments and code. programme.cjs status puts a task's rows, wait, owner record and latest comment in one read, but no script can tell whether an answer used it or reads it right."
+      }
+    },
+    {
+      "file": "repo/CONTROLLER.md",
+      "rule": "**Read your own evidence:**",
+      "rule_sha": "a0b8973d0af8",
+      "instruction_only": {
+        "basis": "judgement",
+        "why": "Whether the controller acted on a verdict, report, finding or record it read itself, or on a helper's summary of one, is a judgement over what it read and why. A helper's search hits or file list is allowed and looks the same to a hook, so no script can tell the two apart."
       }
     },
     {
@@ -167,10 +191,10 @@
     {
       "file": "repo/CONTROLLER.md",
       "rule": "Substantive returns include programme/release/child/role",
-      "rule_sha": "cb4a814678ea",
+      "rule_sha": "8bb3560ded45",
       "instruction_only": {
         "basis": "judgement",
-        "why": "What a return says is free text read by the controller; no schema checks it."
+        "why": "What a return says is free text read by the controller; no schema checks it. Whether a saved key was tried before an access gap is reported happens inside the turn; a turn-end check for no-access claims comes only if the written rule keeps slipping (#1467 row 111)."
       }
     },
     {
@@ -262,7 +286,7 @@
     {
       "file": "repo/CONTROLLER.md",
       "rule": "- [Roles and routes](controller/roles-and-routes.md)",
-      "rule_sha": "6d7a6b174ff6",
+      "rule_sha": "53b99fad8b3e",
       "covers": "The pages check fails when this page is missing or its hash is stale.",
       "enforced_by": [
         {
@@ -275,7 +299,7 @@
     {
       "file": "repo/CONTROLLER.md",
       "rule": "- [Gates](controller/gates.md)",
-      "rule_sha": "e5835b8d8f48",
+      "rule_sha": "c28e9b3789cf",
       "covers": "The pages check fails when this page is missing or its hash is stale.",
       "enforced_by": [
         {
@@ -288,7 +312,7 @@
     {
       "file": "repo/CONTROLLER.md",
       "rule": "- [Evidence, progress and finish](controller/evidence-and-finish.md)",
-      "rule_sha": "862f9604ca1d",
+      "rule_sha": "0f61027090a4",
       "covers": "The pages check fails when this page is missing or its hash is stale.",
       "enforced_by": [
         {
@@ -301,7 +325,7 @@
     {
       "file": "repo/CONTROLLER.md",
       "rule": "- [Design principles](controller/principles.md)",
-      "rule_sha": "d5b82d60630b",
+      "rule_sha": "5e32e15693a0",
       "covers": "The pages check fails when this page is missing or its hash is stale.",
       "enforced_by": [
         {
@@ -453,8 +477,8 @@
     {
       "file": "repo/controller/principles.md",
       "rule": "**Plain owner posts:**",
-      "rule_sha": "ca55672dded3",
-      "covers": "In Claude Code the turn-end owed check stops the controller's turn once for each new step waiting on the owner that can run (a decision, a merge OK owed, an OK to close, a test whose needed Toolkit version is installed; none on a task whose blocker is not the owner's own record, until it is removed), and again a day after its last stop while one stays unanswered, read from the owner steps programme.cjs keeps in the attention cache, and then shows the owner one line per step at every turn end of a chat they started until the controller's record clears it. Its stop asks the controller to reply with only a **Needs you:** list of the owner's steps or a single \".\", keeping a step's needed text (the merge summary before the merge card, an exact line) in its item and a task auto-merge landing's one-line notice (toolkit-owed-check-hook.test.cjs O-27 and the hook pack); a reply that puts a lone \".\" line after other text is stopped once with that rule (toolkit-owed-check-hook.test.cjs row 108 and the hook pack). What else the owner reads, the wording of each post, naming steps where that line cannot show and filing and acting on a decision stay judgement; for a Toolkit refresh pull request, `toolkit-cloud-workflows.cjs --land-refresh` prints the bold line that ends the post (toolkit-copies-carry.test.cjs).",
+      "rule_sha": "52247446a12d",
+      "covers": "In Claude Code the turn-end owed check stops the controller's turn once for each new step waiting on the owner that can run (a decision, a merge OK owed, an OK to close, a test whose needed Toolkit version is installed; none on a task whose blocker is not the owner's own record, until it is removed), and again a day after its last stop while one stays unanswered, read from the owner steps programme.cjs keeps in the attention cache, and then shows the owner one line per step at every turn end of a chat they started until the controller's record clears it. Its stop asks the controller to reply with only a **Needs you:** list of the owner's steps or a single \".\", keeping a step's needed text (the merge summary before the merge card, an exact line) in its item and a task auto-merge landing's one-line notice (toolkit-owed-check-hook.test.cjs O-27 and the hook pack); a reply that puts a lone \".\" line after other text is stopped once with that rule (toolkit-owed-check-hook.test.cjs row 108 and the hook pack). Questions: the check keeps each question a reply asks on a list until it is closed, shows the owner one line for each a reply does not show whole, and sends back a Needs you list that drops one or a question with choices it cannot keep; the prompt hook tells the controller that a bare letter answers none while more than one is open (toolkit-owner-questions.test.cjs and the hook pack). Recording the answer and closing the question stay instruction-only. What else the owner reads, the wording of each post, naming steps where that line cannot show and filing and acting on a decision stay judgement; for a Toolkit refresh pull request, `toolkit-cloud-workflows.cjs --land-refresh` prints the bold line that ends the post (toolkit-copies-carry.test.cjs).",
       "enforced_by": [
         {
           "kind": "hook",
@@ -503,7 +527,7 @@
       "file": "repo/controller/principles.md",
       "rule": "**Close what you spawn:**",
       "rule_sha": "0bdb491fbd31",
-      "covers": "Gate assignments: each assign or reopen opens a gate session entry, and the sweep raises CLOSE_DUE once the assignment is finished with nothing owed until its close is recorded. In Claude Code the turn-end owed check stops the controller's turn once for each new CLOSE_DUE, each finished side session the desktop app shows unarchived, and each gate launch or archive with no accepted gate-session record (a gate held at its first turn owes one after its go-ahead). Sessions on other hosts, and whether the final message was read in full and acted on, stay instruction text.",
+      "covers": "Gate assignments: each assign or reopen opens a gate session entry, and the sweep raises CLOSE_DUE once the assignment is finished with nothing owed until its close is recorded. In Claude Code the turn-end owed check stops the controller's turn once for each new CLOSE_DUE, each finished side session the desktop app shows unarchived, and each gate launch or archive with no accepted gate-session record (a gate held at its first turn owes one after its go-ahead). While sessions it started are at work it also asks for the waiter that wakes the chat when one returns (toolkit-claude-session-waiter.test.cjs and the hook pack); starting it stays the controller's step. Sessions on other hosts, and whether the final message was read in full and acted on, stay instruction text.",
       "enforced_by": [
         {
           "kind": "script",
@@ -533,13 +557,18 @@
     {
       "file": "repo/controller/roles-and-routes.md",
       "rule": "Launch every gate with model and effort pinned explicitly",
-      "rule_sha": "6638446b4b12",
-      "covers": "On Claude Code, the gate launch hook refuses a start_session gate brief without valid Gate, Route and Assignment lines or with an unpinned model or effort, and after a start prints the effort raise and record steps and how to be woken for each gate; the started session's route check refuses an off-pin gate. Projects threads and starts by a person stay instruction-only.",
+      "rule_sha": "94e5b8154069",
+      "covers": "On Claude Code, the gate launch hook refuses a start_session gate brief without valid Gate, Route and Assignment lines or with an unpinned model or effort, and after a start prints the effort raise and record steps and how to be woken for each gate; the started session's route check refuses an off-pin gate. A start the app refused outside an owner turn: the turn-end owed check asks for one call per start there and no start a waiting one covers, and the prompt hook names the waiting starts first at the owner's next message; a second call is steered, not refused. Projects threads and starts by a person stay instruction-only.",
       "enforced_by": [
         {
           "kind": "hook",
           "path": "repo/scripts/toolkit-claude-gate-launch-hook.cjs",
           "test": "repo/tests/toolkit-claude-gate-launch-hook.test.cjs"
+        },
+        {
+          "kind": "hook",
+          "path": "repo/scripts/toolkit-owed-check-hook.cjs",
+          "test": "repo/tests/toolkit-owed-check-waiting-starts.test.cjs"
         },
         {
           "kind": "hook",
@@ -561,8 +590,8 @@
     {
       "file": "repo/controller/roles-and-routes.md",
       "rule": "**Merge-train lanes:**",
-      "rule_sha": "471d391261ec",
-      "covers": "The merge-train script's verify lists the files two or more members change, so the controller sees when a train needs a delta review; a hand-resolved or edited merge fails verify, so a lane cannot fix a conflict inside the train. For route owner, land prints the merge step: the agent gives the effects and runs the exact merge, and the merge guard asks; it asks first only where no guard is known to run or task auto-merge would let the merge through unasked. The lane's model tier, skipping G0 and G1, and following that step stay instruction-only.",
+      "rule_sha": "56adba9ef862",
+      "covers": "The merge-train script's verify lists the files two or more members change, so the controller sees when a train needs a delta review; a hand-resolved or edited merge fails verify, so a lane cannot fix a conflict inside the train. Build and join refuse a train of more than nine pull requests, carried ones included. For route owner, land prints the merge step: the agent gives the effects and runs the exact merge, and the merge guard asks; it asks first only where no guard is known to run or task auto-merge would let the merge through unasked. The lane's model tier, skipping G0 and G1, and following that step stay instruction-only.",
       "enforced_by": [
         {
           "kind": "script",
@@ -603,7 +632,7 @@
       "file": "repo/controller/roles-and-routes.md",
       "rule": "G2 begins after builder readiness",
       "rule_sha": "b6749396ba8b",
-      "covers": "Stack selection resolves the full reviewer set from the same selection. The free-lane count (the turn-end check, from the attention cache) counts a G1 builder and its G2 reviewer on one task as one lane and every other live gate session as its own. After a gate start below its pin, the gate launch hook prints the parked reviewer's steps: a READY-only first turn (saying whether the brief holds it, with the exact held line when it does not), the raise to its pinned effort, then the go-ahead (host contract). Until that go-ahead, the gate route check tells a held gate below its pin to reply only READY and wait, still refusing its tools. Parking each round's spare ahead of time (the first in the turn that starts its builder) for that round only, and fresh contexts and independence when G2 starts, are instruction-only.",
+      "covers": "Stack selection resolves the full reviewer set from the same selection. The free-lane count (the turn-end check, from the attention cache) counts one lane for each pull request cycle running now; a reviewer inside a cycle takes none. After a gate start below its pin, the gate launch hook prints the parked reviewer's steps: a READY-only first turn (saying whether the brief holds it, with the exact held line when it does not), the raise to its pinned effort, then the go-ahead (host contract). Until that go-ahead, the gate route check tells a held gate below its pin to reply only READY and wait, still refusing its tools. The turn-end check and the steps printed after a gate start name each spare to park ahead of time (the first in the turn that starts its builder; a failed round read from the verdict on the pull request, then from the review's closing words), but never one whose start the app's safety check refused, and the turn-end check names the raise and go-ahead once its work is ready, and a spare never used. Using a spare for one round only, and fresh contexts and independence when G2 starts, are instruction-only.",
       "enforced_by": [
         {
           "kind": "hook",
@@ -705,8 +734,8 @@
     {
       "file": "repo/controller/gates.md",
       "rule": "G2 tests scope, execution, security and evidence",
-      "rule_sha": "565646728818",
-      "covers": "The verdict comment's format: the review hook refuses a verdict whose header lacks valid Lows:, Mediums: and Finding: lines, or has a Low with no then=row|fix|text mark. Its rounds are counted per pull request (review-cap.cjs); a round-1 PASS with a Medium or a then=fix Low is a fix owed (FIX_DUE), and one whose Lows are all then=row or then=text lands, like any later one, only once each finding is a tagged task row (a then=text row ticked), in the train finder, the landing sweep and the turn-end owed check. Rating findings and fixing then=text wording stay the reviewer's and controller's judgement.",
+      "rule_sha": "4f8c1a02ea60",
+      "covers": "The verdict comment's format: the gate post writer builds it from the saved report and names every slip, and the review hook refuses a verdict whose header lacks valid Lows:, Mediums: and Finding: lines, or has a Low with no then=row|fix|text mark. Its rounds are counted per pull request (review-cap.cjs); a round-1 PASS with a Medium or a then=fix Low is a fix owed (FIX_DUE), and one whose Lows are all then=row or then=text lands, like any later one, only once each finding is a tagged task row (a then=text row ticked), in the train finder, the landing sweep and the turn-end owed check. Rating findings and fixing then=text wording stay the reviewer's and controller's judgement.",
       "enforced_by": [
         {
           "kind": "script",
@@ -732,6 +761,11 @@
           "kind": "hook",
           "path": "repo/scripts/toolkit-gate-route.cjs",
           "test": "repo/tests/toolkit-gate-route.test.cjs"
+        },
+        {
+          "kind": "script",
+          "path": "repo/scripts/toolkit-gate-post.cjs",
+          "test": "repo/tests/toolkit-gate-post.test.cjs"
         }
       ]
     },
@@ -815,13 +849,28 @@
     {
       "file": "repo/controller/evidence-and-finish.md",
       "rule": "**Merge trains:**",
-      "rule_sha": "11842c9187c4",
-      "covers": "The merge-train script refuses a train that holds anything but member merges at their reviewed heads, clean main catch-up merges and one reproducible bump, and its land check refuses a moved main, a moved member head, a RISKY member with no owner OK, or a member whose live UAT line is missing, invalid or stricter than the manifest's. Its eject command takes a boarded member off a pushed train with recorded reverts only, which verify accepts exactly, and land refuses while an ejected pull request still points into the train. Verify, catchup and eject also refuse a train whose tree differs from a fresh build of its members on main, so no train merged onto the main land checked undoes merged work; governance's up-to-date check (P6) makes GitHub refuse a merge onto any other main. Find follows the landing rule from one shared function (landing-route.cjs): main free and one ready writes nothing (merge it alone), two or more ready make one train, main's checks running start or join a train, a lone landing still in CI writes nothing so no train is built on the old main, and a train whose body records a failed boarding takes no joiners, so the next ready ones stack behind it. Stacking is the script's default: find writes onto while a train pull request is closed to joiners, and build on main refuses beside an open train unless --separate gives a reason; a ready land lists the closing stories, sessions and worktrees owed after the merge. Every landing step the train, the finder, the owed check and the landing route print comes from toolkit-landing-commands.cjs: the installed copy by its absolute path, a find with its --out file, land and --land-refresh in the exact form of the permission rows' own allow lines, and a lone merge under task auto-merge only after the eligibility check for its exact head; programme-update brings an update behind main up to date before naming it. When auto mode refuses a merge, a train land or a refresh land, the governance hook notes it (PermissionDenied) and answers the identical retry with the exact allowed command (for a merge the exact shape, the merge card as fallback; a refused exact command names the missing allow line) (hook pack MERGE.auto-mode-refused-*). Find, build, join and the sweep act only on pull requests the signed-in GitHub account opened and verdicts it wrote (own-account.cjs): another account's pull request never boards, joins or lands, its open train is waited on only as a lone landing, and an unread login boards nothing. Choosing which PRs ride together, posting those stories and running the merge stay instruction-only.",
+      "rule_sha": "655d8eaf7db0",
+      "covers": "The merge-train script refuses a train that holds anything but member merges at their reviewed heads, clean main catch-up merges and one reproducible bump, and its land check refuses a moved main, a moved member head, a RISKY member with no owner OK, or a member whose live UAT line is missing, invalid or stricter than the manifest's. Its eject command takes a boarded member off a pushed train with recorded reverts only, which verify accepts exactly, and land refuses while an ejected pull request still points into the train. Verify, catchup and eject also refuse a train whose tree differs from a fresh build of its members on main, so no train merged onto the main land checked undoes merged work; governance's up-to-date check (P6) makes GitHub refuse a merge onto any other main. Find follows the landing rule from one shared function (landing-route.cjs): main free and one ready writes nothing (merge it alone), two or more ready make one train, main's checks running start or join a train, a lone landing still in CI writes nothing so no train is built on the old main, and a train whose body records a failed boarding takes no joiners, so the next ready ones stack behind it. The merge hold and the merge-time bump ask that same reading for one pull request (toolkit-lone-landing.cjs) and refuse, naming the train command, while it would train. Under task auto-merge the merge hold still asks for the owner's approval of a pull request whose UAT line is missing or invalid (toolkit-standing-merge.cjs) and of a train, or a branch with other work merged into it by hand, that lands RISKY work, a member's or a commit of its own, or that it cannot read in full (toolkit-train-owner.cjs), reading the members from the train's commits and their tiers from their files and verdicts, never from the body alone; land asks the same check before it names the route with no ask. Stacking is the script's default: find writes onto while a train pull request is closed to joiners, and build on main refuses beside an open train unless --separate gives a reason; a ready land lists the closing stories, sessions and worktrees owed after the merge. Every landing step the train, the finder, the owed check and the landing route print comes from toolkit-landing-commands.cjs: the installed copy by its absolute path, a find with its --out file, land and --land-refresh in the exact form of the permission rows' own allow lines, and a lone merge under task auto-merge only after the eligibility check for its exact head; programme-update brings an update behind main up to date before naming it. When auto mode refuses a merge, a train land or a refresh land, the governance hook notes it (PermissionDenied) and answers the identical retry with the exact allowed command (for a merge the exact shape, the merge card as fallback; a refused exact command names the missing allow line) (hook pack MERGE.auto-mode-refused-*). When GitHub itself refuses a merge, every printed landing step names toolkit-merge-retry.cjs: a refusal with no reason in GitHub's words or on the pull request is tried once more at the same head, five minutes later, on the approval the refused merge used, and a second one goes to the owner with GitHub's words; a refusal by the merge hold, another hook or the app is never retried. Find, build, join and the sweep act only on pull requests the signed-in GitHub account opened and verdicts it wrote (own-account.cjs): another account's pull request never boards, joins or lands, its open train is waited on only as a lone landing, and an unread login boards nothing. Choosing which PRs ride together, posting those stories and running the merge stay instruction-only.",
       "enforced_by": [
         {
           "kind": "script",
           "path": "repo/scripts/toolkit-merge-train.cjs",
           "test": "repo/tests/toolkit-merge-train.test.cjs"
+        },
+        {
+          "kind": "hook",
+          "path": "repo/scripts/toolkit-lone-landing.cjs",
+          "test": "repo/tests/toolkit-lone-landing.test.cjs"
+        },
+        {
+          "kind": "hook",
+          "path": "repo/scripts/toolkit-train-owner.cjs",
+          "test": "repo/tests/toolkit-train-owner.test.cjs"
+        },
+        {
+          "kind": "script",
+          "path": "repo/scripts/toolkit-merge-retry.cjs",
+          "test": "repo/tests/toolkit-merge-retry.test.cjs"
         },
         {
           "kind": "script",
@@ -902,9 +951,27 @@
     },
     {
       "file": "repo/controller/evidence-and-finish.md",
+      "rule": "**Rows:**",
+      "rule_sha": "987d825fb8b6",
+      "covers": "row-write keeps every other edit made while it writes or names the one it cannot show it kept, proves its own from GitHub's edit list and refuses a page it cannot read for certain. Nothing stops an edit made another way; choosing the command is the controller's.",
+      "enforced_by": [
+        {
+          "kind": "script",
+          "path": "skills/github-program-reconciler/scripts/programme-row-write.cjs",
+          "test": "repo/tests/programme-row-write.test.cjs"
+        },
+        {
+          "kind": "script",
+          "path": "skills/github-program-reconciler/scripts/programme-page-write.cjs",
+          "test": "repo/tests/programme-row-write.test.cjs"
+        }
+      ]
+    },
+    {
+      "file": "repo/controller/evidence-and-finish.md",
       "rule": "**Findings:**",
       "rule_sha": "e243125af2b6",
-      "covers": "The turn-end owed check stops the controller's turn on findings due (new for 4 hours or more, 24 for the catch-all codes, or acknowledged past their due time) and again daily while one stays unanswered, and lists each acknowledgement whose next step is the owner's once. Which action fits a finding, and when a repeat or missed deadline goes to the owner, stays the controller's judgement.",
+      "covers": "The turn-end owed check stops the controller's turn on findings due (new for 4 hours or more, 24 for the catch-all codes, or acknowledged past their due time) and again daily while one stays unanswered, sends the reply back when an entry listed for the first time was left with nothing done and no wait recorded, and lists each acknowledgement whose next step is the owner's once. Which action fits a finding, and when a repeat or missed deadline goes to the owner, stays the controller's judgement.",
       "enforced_by": [
         {
           "kind": "hook",
@@ -926,19 +993,19 @@
     {
       "file": "repo/contracts/agent-rules/gate-rules.md",
       "rule": "**G0 Discovery** runs for every new task",
-      "rule_sha": "7eb144c3e39e",
+      "rule_sha": "b88fb91f9651",
       "instruction_only": {
         "basis": "judgement",
-        "why": "Whether a task is new or a fix inside an already-discovered task, and how short discovery may be, is a planning judgement."
+        "why": "Whether a task is new or a fix inside an already-discovered task is a planning judgement."
       }
     },
     {
       "file": "repo/contracts/agent-rules/gate-rules.md",
       "rule": "**G1 Builder** starts in a fresh session",
-      "rule_sha": "3aba06004ecd",
+      "rule_sha": "5b262c9ed457",
       "instruction_only": {
         "basis": "judgement",
-        "why": "Whether a fix is in scope and the builder's own diff self-check happen inside the builder's session; the one-chat-per-pull-request part is mapped on the fresh-contexts rule."
+        "why": "Whether a fix is in scope and the builder's own diff self-check happen inside the builder's session; the test runner's default set is the touched tests, but which command a session types is its own; the one-chat-per-pull-request part is mapped on the fresh-contexts rule."
       }
     },
     {
@@ -971,7 +1038,7 @@
     {
       "file": "repo/contracts/agent-rules/gate-rules.md",
       "rule": "One gate chat per job:",
-      "rule_sha": "631f872f2b91",
+      "rule_sha": "6d25a1085bf7",
       "instruction_only": {
         "basis": "planned",
         "why": "A hook keeps this computer's record tying each gate chat to one job and refuses a second job's verdict, branch or plan in a recorded chat, and `lost` records a chat the controller marks lost; the brief sender's check, the governed records and the train finder's chat checks are not built, so a second job begun from a brief the record never saw is not caught. Whether the controller can reuse or find a chat stays its judgement.",
@@ -981,7 +1048,7 @@
     {
       "file": "repo/contracts/agent-rules/gate-rules.md",
       "rule": "There are no handover packets.",
-      "rule_sha": "3e74e1e20dd0",
+      "rule_sha": "29271baa329a",
       "instruction_only": {
         "basis": "judgement",
         "why": "Keeping work recoverable (pushed branches, current pull requests, posted decisions) is a habit checked by reading; the programme handover command records it but cannot judge it."
@@ -1025,8 +1092,40 @@
     },
     {
       "file": "repo/contracts/agent-rules/gate-rules.md",
+      "rule": "**Probes** start",
+      "rule_sha": "41c68ec1e207",
+      "instruction_only": {
+        "basis": "judgement",
+        "why": "Which ad hoc command is a probe of a real program is the builder's or reviewer's reading; the runner itself is tested (repo/tests/probe-runner.test.cjs)."
+      }
+    },
+    {
+      "file": "repo/contracts/agent-rules/gate-rules.md",
+      "rule": "**Commands that pass:**",
+      "rule_sha": "d7fc5c1f60d9",
+      "covers": "Each guard refuses the other form and its refusal ends with this one: a raw push to a bound evidence store, GitHub text the issue-closure check cannot read, and an unreadable word in Toolkit's own folder.",
+      "enforced_by": [
+        {
+          "kind": "hook",
+          "path": "repo/scripts/toolkit-attribution-guard.cjs",
+          "test": "repo/tests/toolkit-store-push-guard.test.cjs"
+        },
+        {
+          "kind": "hook",
+          "path": "repo/scripts/toolkit-issue-closure.cjs",
+          "test": "repo/tests/toolkit-issue-closure.test.cjs"
+        },
+        {
+          "kind": "hook",
+          "path": "repo/scripts/toolkit-merge-hold.cjs",
+          "test": "repo/tests/toolkit-merge-hold-folder-refusals.test.cjs"
+        }
+      ]
+    },
+    {
+      "file": "repo/contracts/agent-rules/gate-rules.md",
       "rule": "**Deployment branches:**",
-      "rule_sha": "a817e68bec80",
+      "rule_sha": "401ae425ef03",
       "instruction_only": {
         "basis": "judgement",
         "why": "Whether a repository has its own convention is read from that repository, and a branch name grants nothing, so a wrong name costs only a rename."
@@ -1053,7 +1152,7 @@
     {
       "file": "repo/contracts/agent-rules/gate-rules.md",
       "rule": "owed agent UAT starts at once",
-      "rule_sha": "3e5598cc0c85",
+      "rule_sha": "9b479145c630",
       "covers": "The pull request body pre-flight refuses an OWNER_TEST_NEEDED body without one `Agent UAT: PASSED (<evidence>)` line; starting agent UAT at once, in parallel with the lane, stays the controller's.",
       "enforced_by": [
         {
@@ -1089,7 +1188,7 @@
     {
       "file": "repo/contracts/agent-rules/gate-rules.md",
       "rule": "A new SHA alone does not invalidate UAT",
-      "rule_sha": "563632a15d0a",
+      "rule_sha": "b7436f1ad01c",
       "covers": "The programme state records UAT_RETAINED, UAT_PARTIAL_REQUIRED and UAT_FULL_REQUIRED, bound to a head; the impact evidence is the controller's.",
       "enforced_by": [
         {
@@ -1102,7 +1201,7 @@
     {
       "file": "repo/contracts/agent-rules/gate-rules.md",
       "rule": "G2 starts after the working result",
-      "rule_sha": "f4337d74e1b8",
+      "rule_sha": "8938626caec1",
       "covers": "Lows as rows: the review hook refuses a verdict with a Low that has no then=row|fix|text mark or a Medium that has one, and the landing reads (review-cap.cjs, read by the train finder, the landing sweep and the turn-end owed check) hold a pull request until every round's then=row Lows are task rows and its then=text rows are ticked, also after a fix round, and until round 1's then=fix Lows and Mediums are fixed. Coverage, adversarial depth, rating findings and choosing each Low's mark stay the reviewers' judgement.",
       "enforced_by": [
         {
@@ -1132,6 +1231,15 @@
     },
     {
       "file": "repo/contracts/agent-rules/gate-rules.md",
+      "rule": "**Tests that can fail:**",
+      "rule_sha": "c2036f3fea3e",
+      "instruction_only": {
+        "basis": "judgement",
+        "why": "Whether a new test that passes on the old build guards a contract the change keeps, whether an assert only checks that something exists, and whether a feature is visible are review readings."
+      }
+    },
+    {
+      "file": "repo/contracts/agent-rules/gate-rules.md",
       "rule": "**Early returns keep the guards:**",
       "rule_sha": "5617a491b885",
       "instruction_only": {
@@ -1141,17 +1249,17 @@
     },
     {
       "file": "repo/contracts/agent-rules/gate-rules.md",
-      "rule": "Before the first fix of a security finding",
-      "rule_sha": "00bc77a3fdd2",
+      "rule": "**Sibling check:** after a review owing fixes",
+      "rule_sha": "cd2c49aa72a3",
       "instruction_only": {
         "basis": "judgement",
-        "why": "Listing every route to one invariant is a reviewer and builder analysis."
+        "why": "Which rule a finding broke, whether the rest of the pull request was checked against it, and listing every route to one invariant are builder and reviewer analysis."
       }
     },
     {
       "file": "repo/contracts/agent-rules/gate-rules.md",
       "rule": "After a G2 PASS, a delta G2 runs",
-      "rule_sha": "a2febd3edd92",
+      "rule_sha": "6e51b01a2bed",
       "covers": "The train finder boards a pull request only with a PASS for its current head or a scripted carry, so an edit after a PASS needs a new verdict; whether an edit is RISKY or changes reviewed behaviour stays the reviewer's.",
       "enforced_by": [
         {
@@ -1163,9 +1271,22 @@
     },
     {
       "file": "repo/contracts/agent-rules/gate-rules.md",
+      "rule": "**Main merges:**",
+      "rule_sha": "2b1ded1d42d0",
+      "covers": "The carry reader carries a PASS over main merges whose conflict fixes match the in-place merge of both sides, and the train finder accepts a short review only with its exact class line, from a PASS head whose commits since are main merges with listed lines (toolkit-merge-resolution.cjs lists them). Whether the listed lines keep the PR's intent and all of main's change stays the reviewer's.",
+      "enforced_by": [
+        {
+          "kind": "script",
+          "path": "repo/scripts/toolkit-merge-resolution.cjs",
+          "test": "repo/tests/toolkit-merge-resolution.test.cjs"
+        }
+      ]
+    },
+    {
+      "file": "repo/contracts/agent-rules/gate-rules.md",
       "rule": "**Scripted carry (owner OK):**",
-      "rule_sha": "33ed19ecff6c",
-      "covers": "The review carry script accepts a carry only in its exact cases (a body-only FAIL with its Carry line, the shard bot's manifest refresh, sync outputs only), with the same files, green checks and valid UAT and Bump lines.",
+      "rule_sha": "5d923ad2f70e",
+      "covers": "The review carry script accepts a carry only in its exact cases (a body-only FAIL with its Carry line, the shard bot's manifest refresh, sync outputs only), with the same files, green checks and a valid UAT line.",
       "enforced_by": [
         {
           "kind": "script",
@@ -1233,8 +1354,8 @@
     {
       "file": "repo/contracts/agent-rules/gate-rules.md",
       "rule": "A hook change follows",
-      "rule_sha": "21aff6248095",
-      "covers": "CI runs the hook pack on Linux and Windows on the exact head, and its expectation check needs a Pack changes reason for each removed, lowered or changed row; the revert proof is the builder's and the real-host smoke the controller's.",
+      "rule_sha": "ea5cc131e74f",
+      "covers": "CI runs the hook pack on Linux and Windows on the exact head, and its expectation check needs a Pack changes reason for each removed, lowered or changed row; the merge hold refuses feeding a hook script and names its tests and the pack; the revert proof is the builder's and the real-host smoke the controller's.",
       "enforced_by": [
         {
           "kind": "script",
@@ -1268,13 +1389,18 @@
     {
       "file": "repo/contracts/agent-rules/gate-rules.md",
       "rule": "**Route proof:**",
-      "rule_sha": "42541c64db18",
-      "covers": "The gate route check reads the host's launch record and refuses a gate session whose model or effort is inherited, missing or off its pin, and refuses a verdict or builder body with the wrong Route stamp.",
+      "rule_sha": "c28baef1d855",
+      "covers": "The gate route check reads the host's launch record and refuses a gate session whose model or effort is inherited, missing or off its pin, and refuses a verdict or builder body with the wrong Route stamp; the gate post writer puts that stamp in both.",
       "enforced_by": [
         {
           "kind": "hook",
           "path": "repo/scripts/toolkit-gate-route.cjs",
           "test": "repo/tests/toolkit-gate-route.test.cjs"
+        },
+        {
+          "kind": "script",
+          "path": "repo/scripts/toolkit-gate-post.cjs",
+          "test": "repo/tests/toolkit-gate-post.test.cjs"
         }
       ]
     },
@@ -1290,7 +1416,7 @@
     {
       "file": "repo/contracts/agent-rules/gate-rules.md",
       "rule": "`task_prs.auto_merge` is the only switch",
-      "rule_sha": "141ee758d08d",
+      "rule_sha": "d564c4d1a91d",
       "covers": "The merge hold reads task auto-merge only from a fresh, enabled, merged binding, and honours no label or per-app answer the binding does not hold.",
       "enforced_by": [
         {
@@ -1303,8 +1429,8 @@
     {
       "file": "repo/contracts/agent-rules/gate-rules.md",
       "rule": "With On, the controller, in a session the owner started, merges when",
-      "rule_sha": "c5e89fc5b2e7",
-      "covers": "The auto-merge eligibility check exits non-zero for a head whose scope or UAT line does not qualify, and the merge hold checks the scope before a standing merge; recording G2 PASS, the other conditions and the notice after it stay the controller's.",
+      "rule_sha": "f8468f95247b",
+      "covers": "The auto-merge eligibility check exits non-zero for a head whose scope or UAT line does not qualify, and the merge hold checks the scope before a standing merge, and that the signed-in GitHub account (or a bot) opened the pull request (a proved Toolkit refresh, rendered from Toolkit main, is exempt): another account's, or any while the login is unread, waits for the owner's card or typed merge, the refusal naming that account; recording G2 PASS, the other conditions and the notice after it stay the controller's.",
       "enforced_by": [
         {
           "kind": "script",
@@ -1315,14 +1441,19 @@
           "kind": "hook",
           "path": "repo/scripts/toolkit-merge-hold.cjs",
           "test": "repo/tests/toolkit-merge-hold.test.cjs"
+        },
+        {
+          "kind": "hook",
+          "path": "repo/scripts/toolkit-merge-hold.cjs",
+          "test": "repo/tests/toolkit-task-auto-merge.test.cjs"
         }
       ]
     },
     {
       "file": "repo/contracts/agent-rules/gate-rules.md",
       "rule": "That check exits 1 for bindings and their schemas/readers",
-      "rule_sha": "4f8d4ade9913",
-      "covers": "The auto-merge eligibility check exits 1 for every listed path family, for any script a host hook requires or starts as a node process (through any call) and any JSON file those require, at the merge base, the base tip or the head (its hook load graph; a graph it cannot follow waits too; data files read without a require are not counted), and for a major bump, so those wait for the owner's merge OK (the merge card, or a typed merge where there is none); a programme file change that only raises min_toolkit (read as JSON, every other member the same) is not counted, so the merge hold lets it land on the standing answer while any other programme file change still waits; the merge hold lifts only CI workflow copies a refresh's copy proof shows are Toolkit main's own render, so an unproved refresh still waits.",
+      "rule_sha": "a700aba72d6c",
+      "covers": "The auto-merge eligibility check exits 1 for every listed path family, for any script a host hook requires or starts as a node process (through any call) and any JSON file those require, at the merge base, the base tip or the head (its hook load graph; a graph it cannot follow waits too; data files read without a require are not counted), for a dependency file whose changed lines, or the entry a changed line sits in, name a package the binding holds (dependency_updates.hold at the merge base, the base tip or the head; a hold list that does not read holds every dependency file), and for a major bump, so those wait for the owner's merge OK (the merge card, or a typed merge where there is none); a programme file change that only raises min_toolkit (read as JSON, every other member the same) is not counted, so the merge hold lets it land on the standing answer while any other programme file change still waits; the merge hold lifts only CI workflow copies a refresh's copy proof shows are Toolkit main's own render, so an unproved refresh still waits.",
       "enforced_by": [
         {
           "kind": "script",

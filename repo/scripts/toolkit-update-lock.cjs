@@ -24,6 +24,69 @@ function readJsonIfExists(filePath) {
   return JSON.parse(fs.readFileSync(filePath, 'utf8').replace(/^\uFEFF/, ''));
 }
 
+// Waits between tries of a create or release Windows refuses, about 1.6 s in all.
+const CREATE_WAITS_MS = [10, 20, 50, 100, 200, 400, 800];
+
+// What Windows answers while another process has the file open or is still removing it; it ends by itself.
+const sharingRefusal = error => process.platform === 'win32' && ['EPERM', 'EACCES', 'EBUSY'].includes(error?.code);
+const pause = ms => Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, ms);
+
+// Create a file only when there is none: true, or false when there is one. While one process removes a file that
+// another still has open, Windows keeps the name and refuses a create there (EPERM), although the file reads as
+// gone; that ends by itself, so the create is tried again. Still refused after the waits, it is the plain refusal
+// acquireLock gives (`refused`), never a bare system error. A caller that tries the lock again itself passes no
+// `waits` (acquireLock's `createWaits`), so a refused create never takes it past its own time limit.
+function createExclusive(filePath, record, waits = CREATE_WAITS_MS) {
+  const body = `${JSON.stringify(record, null, 2)}\n`;
+  for (let tries = 0; ; tries += 1) {
+    try {
+      fs.writeFileSync(filePath, body, { encoding: 'utf8', flag: 'wx' });
+      return true;
+    } catch (error) {
+      if (error?.code === 'EEXIST') return false;
+      if (!sharingRefusal(error)) throw error;
+      if (tries === waits.length) {
+        throw Object.assign(new Error(`Toolkit bridge lock file ${filePath} could not be created (${error.code}): Windows refuses it while another process is still removing the last one. Run this again in a moment; if it repeats, check that your account can write in that folder`), { refused: true });
+      }
+      pause(waits[tries]);
+    }
+  }
+}
+
+// Remove one lock file, trying again after each of `waits`. Windows also refuses to remove a file another program
+// has open (a scanner reading a file just written, another session reading the marker); that ends by itself, so it
+// is the same plain refusal (`refused`) a refused create is, which acquireLock's callers try again on, never a bare
+// system error. Any other error, or one on another system, is thrown as it is.
+function removeLockFile(filePath, waits = []) {
+  for (let tries = 0; ; tries += 1) {
+    try {
+      fs.rmSync(filePath, { force: true });
+      return;
+    } catch (error) {
+      if (!sharingRefusal(error)) throw error;
+      if (tries === waits.length) {
+        throw Object.assign(new Error(`Toolkit bridge lock file ${filePath} could not be removed (${error.code}): Windows refuses it while another program has it open. Run this again in a moment; if it repeats, check that your account can write in that folder`), { refused: true, cause: error });
+      }
+      pause(waits[tries]);
+    }
+  }
+}
+
+// Remove a reclaim record (tombstone) this run made for a generation it then could not remove, so the generation
+// can be reclaimed again: only the record's maker removes it, while no one else may act on that generation.
+// One Windows refuses too is kept in `unremovedRecords` and tried again on this run's next lock call and at its exit;
+// one still there once this run has ended is taken over (holdRecord).
+const unremovedRecords = new Set();
+function dropOwnRecord(recordPath) {
+  try {
+    fs.rmSync(recordPath, { force: true });
+    unremovedRecords.delete(recordPath);
+  } catch {
+    if (!unremovedRecords.size) process.once('exit', () => { for (const left of [...unremovedRecords]) dropOwnRecord(left); });
+    unremovedRecords.add(recordPath);
+  }
+}
+
 // Classify the recorded lock owner without ever signalling it for real.
 // `alive` is proof a process with that PID exists and must be respected.
 // `dead` is proof no such process exists, so the lock is recoverable even
@@ -230,22 +293,13 @@ function inspectDisplacedEvidence(hubRoot, liveness = lockOwnerLiveness, testHoo
 // the hash of the exact inspected bytes (one winner per generation), then
 // re-read and remove the evidence only when it is still that generation. A
 // changed generation is left untouched and this contender yields.
-function retireDisplacedEvidence(retirable, testHooks = {}) {
+function retireDisplacedEvidence(retirable, testHooks, hold) {
   for (const { fullPath, raw } of retirable) {
     if (testHooks.afterEvidenceInspect) testHooks.afterEvidenceInspect();
     const identity = lockGenerationIdentity(raw);
-    const tombstonePath = `${fullPath}.retired-${identity}`;
-    try {
-      fs.writeFileSync(
-        tombstonePath,
-        `${JSON.stringify({ created_at: timestamp(), pid: process.pid, retired_identity: identity }, null, 2)}\n`,
-        { encoding: 'utf8', flag: 'wx' }
-      );
-    } catch (error) {
-      if (error && error.code === 'EEXIST') {
-        return { retired: false, message: `Toolkit bridge displaced lock evidence at ${fullPath} is being retired by another process` };
-      }
-      throw error;
+    const tombstonePath = hold(`${fullPath}.retired`, identity, { created_at: timestamp(), pid: process.pid, retired_identity: identity });
+    if (!tombstonePath) {
+      return { retired: false, message: `Toolkit bridge displaced lock evidence at ${fullPath} is being retired by another process` };
     }
     let current = null;
     try {
@@ -255,6 +309,8 @@ function retireDisplacedEvidence(retirable, testHooks = {}) {
     } catch (error) {
       if (error && error.code === 'ENOENT') continue;
       const code = error?.code || 'unknown I/O error';
+      // The generation is still there, so its record goes: a later try may retire it.
+      dropOwnRecord(tombstonePath);
       return {
         retired: false,
         message: `Toolkit bridge displaced lock evidence at ${fullPath} became unreadable during retirement verification (${code}); failing closed without removing it`
@@ -263,7 +319,12 @@ function retireDisplacedEvidence(retirable, testHooks = {}) {
     if (current !== raw) {
       return { retired: false, message: `Toolkit bridge displaced lock evidence at ${fullPath} changed while being retired` };
     }
-    fs.rmSync(fullPath, { force: true });
+    try {
+      removeLockFile(fullPath);
+    } catch (error) {
+      dropOwnRecord(tombstonePath);
+      throw error;
+    }
   }
   return { retired: true };
 }
@@ -272,9 +333,40 @@ function lockGenerationIdentity(rawBytes) {
   return crypto.createHash('sha256').update(rawBytes, 'utf8').digest('hex').slice(0, 16);
 }
 
-// Inspect the recovery marker without mutating anything during marker claim
-// or identity-safe reclaim.
-function inspectRecoveryMarker(markerPath, liveness = lockOwnerLiveness, overdue = () => false) {
+// Make the reclaim record (tombstone) for one generation, `<base>-<identity>`, exclusively, so one process wins it;
+// returns the record this run now holds, or null when another process has it. A record left by a run that has ended
+// without removing the generation (Windows refused both that removal and the record's own, for that run's whole
+// life) is taken over, never removed: the taker exclusively makes the next record, `<base>-<hash of the ended
+// record's exact bytes>`, so of two takers that read the same ended record exactly one wins, and the other finds the
+// winner's record held by a live run. A taken over record that is in turn left by an ended run is taken over the same
+// way. The winner goes ahead only while every ended record it walked is still the bytes it read: any of them can reach
+// the cleanup age during the walk, and a live run can then make it again and go ahead under it. A walk that comes back
+// to a record it has read (one whose bytes name itself) yields, so it always ends.
+function holdRecord(base, identity, body, { create, liveness, overdue, testHooks }) {
+  let recordPath = `${base}-${identity}`;
+  const walked = [];
+  const unchanged = ({ path: walkedPath, raw }) => {
+    try { return fs.readFileSync(walkedPath, 'utf8') === raw; } catch { return false; /* gone: not the record this run read */ }
+  };
+  for (;;) {
+    const ended = walked.at(-1);
+    if (create(recordPath, ended ? { ...body, took_over: path.basename(ended.path) } : body)) {
+      if (walked.every(unchanged)) return recordPath;
+      dropOwnRecord(recordPath);
+      return null;
+    }
+    if (walked.some(one => one.path === recordPath)) return null;
+    const left = inspectOwnedFile(recordPath, liveness, overdue);
+    if (!left.present || left.active) return null;
+    if (testHooks.afterRecordInspect) testHooks.afterRecordInspect();
+    walked.push({ path: recordPath, raw: left.raw });
+    recordPath = `${base}-${lockGenerationIdentity(left.raw)}`;
+  }
+}
+
+// Inspect the recovery marker, or a reclaim record, without mutating anything: `active` while its maker lives
+// (or, when that cannot be checked, while it is under ten minutes old).
+function inspectOwnedFile(markerPath, liveness = lockOwnerLiveness, overdue = () => false) {
   let raw = null;
   try {
     raw = fs.readFileSync(markerPath, 'utf8');
@@ -310,27 +402,23 @@ function inspectRecoveryMarker(markerPath, liveness = lockOwnerLiveness, overdue
 // identity-safe: the reclaimer must first exclusively create a tombstone
 // whose name is derived from a hash of the exact marker bytes it inspected.
 // Contenders that inspected the same marker generation compute the same
-// tombstone path, so exactly one wins the exclusive create; the tombstone is
-// never deleted by the protocol (only aged out long after any contender's
-// knowledge of that generation could survive), so a loser acting on stale
-// knowledge can never reclaim that generation later. The winner then
-// re-reads the marker under its tombstone and proceeds only when the bytes
-// are still the inspected generation.
-function claimRecoveryMarker(markerPath, token, liveness = lockOwnerLiveness, testHooks = {}, overdue = () => false) {
-  const markerBody = `${JSON.stringify({ created_at: timestamp(), pid: process.pid, token }, null, 2)}\n`;
-  const tryCreateMarker = () => {
-    try {
-      fs.writeFileSync(markerPath, markerBody, { encoding: 'utf8', flag: 'wx' });
-      return true;
-    } catch (error) {
-      if (error && error.code === 'EEXIST') return false;
-      throw error;
-    }
-  };
+// tombstone path, so exactly one wins the exclusive create; once the
+// generation is removed its tombstone is never deleted by the protocol (only
+// aged out long after any contender's knowledge of that generation could
+// survive), so a loser acting on stale knowledge can never reclaim that
+// generation later. The winner then re-reads the marker under its tombstone
+// and proceeds only when the bytes are still the inspected generation. A
+// winner that cannot read or remove the generation (Windows refusing a file
+// another program has open) removes its own tombstone (dropOwnRecord): the
+// generation is still there, unchanged, so a later reclaim of it is as safe
+// as the first, and a kept tombstone would hold it for a day.
+function claimRecoveryMarker(markerPath, token, liveness, testHooks, overdue, create, hold) {
+  const markerRecord = { created_at: timestamp(), pid: process.pid, token };
+  const tryCreateMarker = () => create(markerPath, markerRecord);
 
   if (tryCreateMarker()) return { claimed: true };
 
-  const inspection = inspectRecoveryMarker(markerPath, liveness, overdue);
+  const inspection = inspectOwnedFile(markerPath, liveness, overdue);
   if (!inspection.present) {
     // The marker vanished between the exclusive create and the read; one
     // bounded retry decides ownership without any deletion.
@@ -341,18 +429,9 @@ function claimRecoveryMarker(markerPath, token, liveness = lockOwnerLiveness, te
   if (testHooks.afterMarkerInspect) testHooks.afterMarkerInspect();
 
   const identity = lockGenerationIdentity(inspection.raw);
-  const tombstonePath = `${markerPath}.claim-${identity}`;
-  try {
-    fs.writeFileSync(
-      tombstonePath,
-      `${JSON.stringify({ created_at: timestamp(), pid: process.pid, token, reclaimed_marker_identity: identity }, null, 2)}\n`,
-      { encoding: 'utf8', flag: 'wx' }
-    );
-  } catch (error) {
-    if (error && error.code === 'EEXIST') {
-      return { claimed: false, message: `Toolkit bridge lock recovery marker at ${markerPath} was already reclaimed by another process` };
-    }
-    throw error;
+  const tombstonePath = hold(`${markerPath}.claim`, identity, { created_at: timestamp(), pid: process.pid, token, reclaimed_marker_identity: identity });
+  if (!tombstonePath) {
+    return { claimed: false, message: `Toolkit bridge lock recovery marker at ${markerPath} was already reclaimed by another process` };
   }
 
   // Verify under the tombstone: only the inspected generation may be
@@ -361,18 +440,33 @@ function claimRecoveryMarker(markerPath, token, liveness = lockOwnerLiveness, te
   let current = null;
   try {
     current = fs.readFileSync(markerPath, 'utf8');
-  } catch {
-    // Marker gone: fall through to the exclusive create below.
+  } catch (error) {
+    // Marker gone: fall through to the exclusive create below. Any other failure (Windows refusing a file
+    // another program has open) leaves the generation in place, so its record goes and a later try reclaims.
+    if (error?.code !== 'ENOENT') {
+      dropOwnRecord(tombstonePath);
+      return { claimed: false, message: `Toolkit bridge lock recovery marker at ${markerPath} could not be read while being reclaimed (${error?.code || 'unknown I/O error'})` };
+    }
   }
   if (current !== null && current !== inspection.raw) {
     return { claimed: false, message: `Toolkit bridge lock recovery marker at ${markerPath} changed while being reclaimed` };
   }
-  if (current !== null) fs.rmSync(markerPath, { force: true });
+  if (current !== null) {
+    try {
+      removeLockFile(markerPath);
+    } catch (error) {
+      dropOwnRecord(tombstonePath);
+      throw error;
+    }
+  }
 
   if (tryCreateMarker()) return { claimed: true };
   return { claimed: false, message: `Toolkit bridge lock recovery marker at ${markerPath} was re-created by another process` };
 }
 
+// Never throws: it runs in takeLock's finally, where a throw would replace the result and lose a lock just taken.
+// A marker Windows will not let go of stays, with this run's id: other runs wait while this one lives, and once it
+// has ended (or on this run's own next take, where its own id reads as ended) the marker is reclaimed.
 function releaseRecoveryMarker(markerPath, token) {
   let marker = null;
   try {
@@ -380,7 +474,12 @@ function releaseRecoveryMarker(markerPath, token) {
   } catch {
     return;
   }
-  if (marker && marker.token === token) fs.rmSync(markerPath, { force: true });
+  if (!marker || marker.token !== token) return;
+  try {
+    fs.rmSync(markerPath, { force: true });
+  } catch {
+    // Left for a later reclaim, as above.
+  }
 }
 
 // acquireLock protocol:
@@ -404,10 +503,22 @@ function releaseRecoveryMarker(markerPath, token) {
 //    A displaced generation that cannot be proved safe to discard is never
 //    renamed back over the main path: it remains evidence and this contender
 //    yields without writing, eliminating destination-clobber races.
+// A create Windows keeps refusing (createExclusive), or a lock file it will not let this run remove (removeLockFile), is a
+// refusal like step 2's: hook runs skip (marked `refused`), manual runs fail.
 // testHooks is a test-only seam for deterministic interleaving; production
 // call sites never pass it.
 function acquireLock(hubRoot, args, testHooks = {}) {
+  try {
+    return takeLock(hubRoot, args, testHooks);
+  } catch (error) {
+    if (!args.hook || !error?.refused) throw error;
+    return { acquired: false, refused: true, lockPath: path.join(hubRoot, 'update.lock'), skipReason: error.message };
+  }
+}
+
+function takeLock(hubRoot, args, testHooks) {
   fs.mkdirSync(hubRoot, { recursive: true });
+  for (const left of [...unremovedRecords]) dropOwnRecord(left);
   cleanupSpentLockArtifacts(hubRoot);
   const lockPath = path.join(hubRoot, 'update.lock');
   const markerPath = `${lockPath}${LOCK_RECOVERY_MARKER_SUFFIX}`;
@@ -420,22 +531,15 @@ function acquireLock(hubRoot, args, testHooks = {}) {
     throw new Error(message);
   };
 
-  const tryExclusiveCreate = () => {
-    const lockBody = `${JSON.stringify({
-      created_at: timestamp(),
-      pid: process.pid,
-      token,
-      bridge_version: args.version || null,
-      sync_source: args.syncSource
-    }, null, 2)}\n`;
-    try {
-      fs.writeFileSync(lockPath, lockBody, { encoding: 'utf8', flag: 'wx' });
-      return true;
-    } catch (error) {
-      if (error && error.code === 'EEXIST') return false;
-      throw error;
-    }
-  };
+  const create = (filePath, record) => createExclusive(filePath, record, args.createWaits);
+  const hold = (base, identity, body) => holdRecord(base, identity, body, { create, liveness, overdue, testHooks });
+  const tryExclusiveCreate = () => create(lockPath, {
+    created_at: timestamp(),
+    pid: process.pid,
+    token,
+    bridge_version: args.version || null,
+    sync_source: args.syncSource
+  });
 
   // The initial scan is fail-fast only. A contender may pause after this
   // scan while another recovery creates evidence, so no retirement or lock
@@ -450,7 +554,7 @@ function acquireLock(hubRoot, args, testHooks = {}) {
     if (testHooks.afterInspect) testHooks.afterInspect();
   }
 
-  const marker = claimRecoveryMarker(markerPath, token, liveness, testHooks, overdue);
+  const marker = claimRecoveryMarker(markerPath, token, liveness, testHooks, overdue, create, hold);
   if (!marker.claimed) return skipOrThrow(marker.message);
 
   try {
@@ -461,7 +565,7 @@ function acquireLock(hubRoot, args, testHooks = {}) {
     const evidence = inspectDisplacedEvidence(hubRoot, liveness, testHooks, 'under-marker', overdue);
     if (evidence.blocked) return skipOrThrow(evidence.message);
     if (evidence.retirable.length) {
-      const retirement = retireDisplacedEvidence(evidence.retirable, testHooks);
+      const retirement = retireDisplacedEvidence(evidence.retirable, testHooks, hold);
       if (!retirement.retired) return skipOrThrow(retirement.message);
     }
 
@@ -497,10 +601,11 @@ function acquireLock(hubRoot, args, testHooks = {}) {
           }
           return skipOrThrow(`${displacedInspection.message}; no-clobber restoration is not guaranteed, so the displaced lock is preserved; not acquiring`);
         }
-        if (!displacedInspection.gone) fs.rmSync(displacedPath, { force: true });
+        // A refused removal leaves a dead owner's displaced copy, which a later take retires.
+        if (!displacedInspection.gone) removeLockFile(displacedPath);
       }
     }
-    if (tryExclusiveCreate()) return { acquired: true, lockPath, token };
+    if (tryExclusiveCreate()) return { acquired: true, lockPath, token, waits: args.createWaits };
     return skipOrThrow(`Toolkit bridge lock at ${lockPath} was created by another process`);
   } finally {
     releaseRecoveryMarker(markerPath, token);
@@ -512,7 +617,10 @@ function acquireLock(hubRoot, args, testHooks = {}) {
 // process is never deleted, even by the process that previously owned that
 // path. The token check is stable because no other process may recover a
 // lock whose recorded owner is alive, and this process is alive while
-// releasing.
+// releasing. A removal Windows refuses is tried again after the waits a take
+// of this lock uses; still refused, it is reported in one plain line and not
+// thrown, since the run's work is done: the lock keeps this run's id, and the
+// next run takes it over once this one has ended.
 function releaseLock(lock) {
   if (!lock?.acquired || !lock.lockPath) return;
   let current = null;
@@ -522,7 +630,12 @@ function releaseLock(lock) {
     return;
   }
   if (!current || current.token !== lock.token) return;
-  fs.rmSync(lock.lockPath, { force: true });
+  try {
+    removeLockFile(lock.lockPath, lock.waits ?? CREATE_WAITS_MS);
+  } catch (error) {
+    if (!error?.refused) throw error;
+    process.stderr.write(`Toolkit bridge lock file ${lock.lockPath} could not be removed (${error.cause.code}): Windows refuses it while another program has it open. It keeps this run's id, so the next run takes it over once this one has ended.\n`);
+  }
 }
 
 module.exports = Object.freeze({ LOCK_STALE_MS, acquireLock, releaseLock, lockOwnerLiveness, releaseRecoveryMarker });

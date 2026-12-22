@@ -106,6 +106,8 @@ Automated Toolkit gate workers start only through the Toolkit launchers, on rout
 
 Report auto-open is no longer an ordinary setup question. Action-required reports open automatically; successful update and cache refresh reports remain closed; no-op checks remain report-free. Persisted legacy all-report auto-open state and compatibility flags are reinterpreted as failure-only behavior.
 
+Setup checks for Bash, which comes with Git for Windows, before its questions and does not finish without it. When Bash is missing it stops with a question for the owner; only on their yes, run the line it prints, which adds `--install-git-bash`. After an install the owner restarts the app and says `setup toolkit` again.
+
 Never commit or install:
 
 - `.env` or `.env.*` except safe `.env.example`.
@@ -139,7 +141,7 @@ For active third-party projects, read `SOURCE-LOCK.json` before discussing upstr
 
 ## Validation Strategy
 
-Prefer targeted local validation before pushing. `npm run validate:all` remains the required read-only CI and `main` gate; run it locally for broad, risky, workflow, sync, generator, packaging, or security-sensitive changes, or when CI fails and local reproduction is needed. If full validation fails, inspect the failing area and rerun the narrow relevant command before retrying the full suite.
+Before pushing, run only the tests for what the change touched (`npm run test:changed`) and the checks for its generated files. CI runs the full gate on every pull request and `main`, so never run `npm run validate:all` locally. When CI fails, run the failing test or check locally and fix it.
 
 ## Final Report Style
 

@@ -3,11 +3,14 @@
 
 // After-merge release maintenance. Report by default; --apply prepares in a
 // disposable clone and only fast-forwards existing same-repository PR branches.
+// Only the signed-in account's pull requests, unless --authors lists others.
 const fs = require('node:fs');
 const path = require('node:path');
 const { spawnSync } = require('node:child_process');
 const { isDeepStrictEqual } = require('node:util');
 const { removeHeld } = require('./toolkit-held-remove.cjs');
+const { SETTING_NAMES, remoteGroupRefusal } = require('./toolkit-push-destinations.cjs');
+const { OwnAccount } = require('../../skills/github-program-reconciler/scripts/own-account.cjs');
 const { VERSION_REL_PATH, SEMVER } = require('./toolkit-version.cjs');
 const { MANIFEST_REL_PATHS } = require('./bump-version.cjs');
 const { LEVELS, CHANGELOG_REL_PATH, FRAGMENT_DIR_REL_PATH, PROJECTS_SKILL_REL_PATH,
@@ -256,6 +259,8 @@ class PrRebumpOperation {
       const latest = this.api(`repos/${this.repo}/pulls/${pr.number}`);
       if (this.eligible(latest) || latest.head.ref !== pr.head.ref || latest.head.sha !== snapshot.head ||
           this.remoteSha('main') !== snapshot.main || this.remoteSha(pr.head.ref) !== snapshot.head) throw new Error('main or PR changed before push; run a new report');
+      const group = remoteGroupRefusal(this.g(cwd, SETTING_NAMES).split(/\r?\n/));
+      if (group) throw new Error(`${group.stopped} Next: ${group.next}`);
       // No force, lease, rebase, default-branch push or GitHub merge operation.
       const push = this.git(cwd, ['push', 'origin', `HEAD:refs/heads/${pr.head.ref}`]);
       const readback = this.remoteSha(pr.head.ref);
@@ -277,8 +282,14 @@ class PrRebumpOperation {
     if (this.repo && this.repo !== repository) throw new Error('--repo differs from origin');
     this.repo = repository;
     this.github(['auth', 'status']);
-    const user = this.api('user');
-    if (!user.login) throw new Error('authenticated account could not be verified');
+    // One controller per GitHub account (own-account.cjs): with no --authors only the signed-in
+    // account's own pull requests are re-bumped, and a login that cannot be read re-bumps nothing.
+    // The failure this prevents: a run pushing a re-bump to every author's branch, a teammate's included.
+    let login;
+    try { login = this.api('user').login; } catch { login = null; }
+    const account = login === null || login === undefined ? OwnAccount.unread('`gh api user` did not answer') : OwnAccount.of(login);
+    if (!account.known) throw new Error(`the signed-in GitHub login could not be read (${account.reason}), so nothing is re-bumped: sign in with gh, then run it again`);
+    if (!this.authors.length) this.authors = [account.login.toLowerCase()];
     const prs = [];
     for (let page = 1; ; page += 1) {
       const batch = this.api(`repos/${this.repo}/pulls?state=open&per_page=100&page=${page}`);
@@ -286,7 +297,7 @@ class PrRebumpOperation {
       prs.push(...batch);
       if (batch.length < 100) break;
     }
-    return { mode: this.apply ? 'apply' : 'report', repository: this.repo, account: user.login,
+    return { mode: this.apply ? 'apply' : 'report', repository: this.repo, account: account.login, authors: this.authors,
       results: prs.sort((a, b) => a.number - b.number).map(pr => this.process(pr)) };
   }
 }

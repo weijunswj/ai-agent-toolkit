@@ -8,7 +8,9 @@
 
 const test = require('node:test');
 const assert = require('node:assert/strict');
+const { spawn } = require('node:child_process');
 const crypto = require('node:crypto');
+const { EventEmitter, once } = require('node:events');
 const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
@@ -20,6 +22,7 @@ const { AGENT_MARKERS, EnvManifest, ToolkitEnv } = require('../scripts/toolkit-e
 const {
   BackupError, EnvKeyBackup, FORMAT, KDF, PassphraseReader, parseBackup, passphraseProblem,
 } = require('../scripts/toolkit-env-backup.cjs');
+const { TerminalScreen } = require('./support/terminal-screen.cjs');
 const { cases, expectDefaultDeny } = require('./support/hostile-inputs.cjs');
 
 const ROOT = path.resolve(__dirname, '..', '..');
@@ -209,6 +212,107 @@ test('one writer at a time: a lock from an ended process is taken over, a live o
   fs.rmSync(lock);
 });
 
+const LOCK = (h) => path.join(path.dirname(h.backup.file), 'key-backup.lock');
+const ENDED = 999999;
+
+test('a left-over lock another writer already took over is left to that writer, not taken twice', async (t) => {
+  // Both writers found the same left-over lock; the other one takes it over while this command still looks at it.
+  let takenOver = () => {};
+  const h = await backedUp(t, { alive: (pid) => { if (pid !== ENDED) return true; takenOver(); return false; }, lockWaitMs: 100 });
+  const others = JSON.stringify({ pid: process.ppid, id: 'the other writer' });
+  fs.writeFileSync(LOCK(h), JSON.stringify({ pid: ENDED, id: 'left over' }));
+  takenOver = () => fs.writeFileSync(LOCK(h), others);
+  const before = fileBytes(h.backup.file);
+  const result = await h.run('backup', 'sync');
+  assert.equal(result.code, 1, 'the other writer is still writing');
+  assert.match(result.stderr, /^Another toolkit env command is writing your key backup right now\./m);
+  assert.equal(fs.readFileSync(LOCK(h), 'utf8'), others, 'its lock is untouched');
+  assert.equal(fileBytes(h.backup.file), before);
+});
+
+test('a running writer keeps its lock however long it takes; the save is kept and the missed key named', async (t) => {
+  const h = await backedUp(t, { hidden: [sentinel()], lockWaitMs: 100 });
+  const running = JSON.stringify({ pid: process.ppid, started_at: new Date(Date.now() - 10 * 60 * 1000).toISOString() });
+  fs.writeFileSync(LOCK(h), running);
+  const old = new Date(Date.now() - 10 * 60 * 1000);
+  fs.utimesSync(LOCK(h), old, old);
+  const result = await h.run('set', 'X1_TEST_DELTA_KEY');
+  assert.match(result.stdout, /^Your key backup did not take X1_TEST_DELTA_KEY\. Another toolkit env command is writing your key backup right now\. Try again in a moment; if none is running, delete key-backup\.lock next to your key backup\./m);
+  assert.equal(fs.readFileSync(LOCK(h), 'utf8'), running);
+});
+
+test('a lock left by a power cut or an ended takeover never blocks the next writer', async (t) => {
+  for (const [label, left] of [
+    ['a lock that names no process', { '': '\0'.repeat(40) }],
+    ['an ended takeover', { '': JSON.stringify({ pid: ENDED }), '.takeover': JSON.stringify({ pid: ENDED }) }],
+  ]) {
+    const h = await backedUp(t, { alive: (pid) => pid !== ENDED, lockWaitMs: 100 });
+    for (const [suffix, text] of Object.entries(left)) fs.writeFileSync(`${LOCK(h)}${suffix}`, text);
+    const result = await h.run('backup', 'sync');
+    assert.equal(result.code, 0, `${label}: ${result.stderr}`);
+    assert.deepEqual(fs.readdirSync(path.dirname(h.backup.file)).filter((name) => /\.(?:lock|takeover|tmp)/.test(name)), [], `${label}: nothing left`);
+  }
+});
+
+test('a writer whose lock was deleted by hand leaves the next writer\'s lock alone', async (t) => {
+  const others = JSON.stringify({ pid: process.ppid, id: 'the next writer' });
+  let replace = false;
+  const h = await backedUp(t, { privateFile: () => { if (replace) fs.writeFileSync(LOCK(h), others); return true; } });
+  replace = true;
+  assert.equal((await h.run('backup', 'sync')).code, 0);
+  assert.equal(fs.readFileSync(LOCK(h), 'utf8'), others);
+});
+
+test('many writers starting on one left-over lock all get their key into the backup', async (t) => {
+  const h = await backedUp(t);
+  const names = Array.from({ length: 8 }, (_, index) => `X1_TEST_WRITER${index}_KEY`);
+  const writer = `
+    const { EnvKeyBackup } = require(${JSON.stringify(path.join(SCRIPTS, 'toolkit-env-backup.cjs'))});
+    const backup = new EnvKeyBackup({ file: process.argv[1], kdf: ${JSON.stringify(TEST_KDF)}, environment: {} });
+    process.stdin.once('data', () => {
+      for (const part of ['A', 'B', 'C']) backup.put(new Map([[process.argv[2] + '_' + part, 'dummy']]));
+      process.exit(0);
+    });
+    process.stdout.write('ready');
+  `;
+  const children = names.map((name) => spawn(process.execPath, ['-e', writer, h.backup.file, name], { stdio: ['pipe', 'pipe', 'pipe'] }));
+  const errors = children.map((child) => { const text = new Capture(); child.stderr.on('data', (chunk) => text.write(chunk)); return text; });
+  await Promise.all(children.map((child) => once(child.stdout, 'data')));
+  fs.writeFileSync(LOCK(h), JSON.stringify({ pid: ENDED }));
+  const exits = children.map((child) => once(child, 'close'));
+  for (const child of children) child.stdin.write('go');
+  const codes = (await Promise.all(exits)).map(([code]) => code);
+  assert.deepEqual(codes, names.map(() => 0), errors.map(({ text }) => text).join('\n'));
+  const held = h.backup.inspect().names.filter((name) => name.includes('WRITER'));
+  assert.deepEqual(held, names.flatMap((name) => ['A', 'B', 'C'].map((part) => `${name}_${part}`)).sort());
+});
+
+test('backup setup, sync and reset read the store and write the backup as one step no other writer can enter', async (t) => {
+  for (const command of ['setup', 'sync', 'reset']) {
+    const h = command === 'setup' ? harness(t, { values: KEYS(), passphrases: [PASS, PASS] }) : await backedUp(t, { passphrases: [NEW_PASS, NEW_PASS] });
+    const other = new EnvKeyBackup({ file: h.backup.file, kdf: TEST_KDF, environment: {}, lockWaitMs: 50 });
+    const readAll = h.store.readAll.bind(h.store);
+    const entered = [];
+    h.store.readAll = (names) => {
+      const read = readAll(names);
+      try { other.put(new Map([['X1_TEST_DELTA_KEY', sentinel()]])); entered.push('wrote'); } catch (error) { entered.push(error.code); }
+      return read;
+    };
+    const result = await h.run('backup', command);
+    assert.equal(result.code, 0, `${command}: ${result.stderr}`);
+    assert.deepEqual(entered, ['busy'], command);
+  }
+});
+
+test('a save while the first backup is being made waits for it, and names its key when it could not', async (t) => {
+  const h = harness(t, { values: KEYS(), hidden: [sentinel()], lockWaitMs: 100 });
+  fs.mkdirSync(path.dirname(LOCK(h)), { recursive: true });
+  fs.writeFileSync(LOCK(h), JSON.stringify({ pid: process.ppid }));
+  const result = await h.run('set', 'X1_TEST_DELTA_KEY');
+  assert.match(result.stdout, /^added: X1_TEST_DELTA_KEY$/m);
+  assert.match(result.stdout, /^Your key backup did not take X1_TEST_DELTA_KEY\. Another toolkit env command/m);
+});
+
 // --- Rows 1-4: backup setup ---------------------------------------------------------------------
 
 test('row 1: backup setup in the owner terminal seals every stored key, proves it, and names recorded keys with no value', async (t) => {
@@ -395,6 +499,55 @@ test('row 13: damaged entries are named; the good missing ones are written only 
       assert.equal(h.store.peek('X1_TEST_ALPHA_KEY'), undefined);
     }
   }
+});
+
+// Damages the sealed value of each named entry; the file still reads.
+function damage(h, ...names) {
+  breakBackup(h, (doc) => {
+    for (const name of names) { const ct = Buffer.from(doc.entries[name].ct, 'base64'); ct[0] ^= 1; doc.entries[name].ct = ct.toString('base64'); }
+  });
+}
+
+test('a restore that could restore nothing says so and fails', async (t) => {
+  const h = await backedUp(t, { passphrases: [PASS] });
+  h.store.dropByHand('X1_TEST_ALPHA_KEY');
+  h.store.dropByHand('X1_TEST_BETA_KEY');
+  damage(h, 'X1_TEST_ALPHA_KEY', 'X1_TEST_BETA_KEY');
+  const before = JSON.stringify(storeValues(h));
+  const result = await h.run('restore');
+  assert.equal(result.code, 1);
+  assert.match(result.stdout, /^These backup entries are damaged and cannot be restored: X1_TEST_ALPHA_KEY, X1_TEST_BETA_KEY\.$/m);
+  assert.match(result.stdout, /^Nothing was restored\.$/m);
+  assert.equal(JSON.stringify(storeValues(h)), before);
+
+  const empty = harness(t, { passphrases: [PASS, PASS, PASS] });
+  assert.equal((await empty.run('backup', 'setup')).code, 0);
+  const none = await empty.run('restore');
+  assert.equal(none.code, 1);
+  assert.match(none.stderr, /^Your key backup holds no keys, so nothing was restored\./m);
+});
+
+test('damaged entries of keys that are still stored are reported apart, and backup sync replaces them', async (t) => {
+  const values = KEYS();
+  const h = await backedUp(t, { values, passphrases: [PASS, PASS], enters: [true] });
+  damage(h, 'X1_TEST_BETA_KEY');
+  const stored = await h.run('restore');
+  assert.equal(stored.code, 0, stored.stderr);
+  assert.doesNotMatch(stored.stdout, /cannot be restored/);
+  assert.match(stored.stdout, /^These backup entries are damaged, but their keys are still in Test store: X1_TEST_BETA_KEY\. Run node ".*" backup sync to replace them\.$/m);
+  assert.match(stored.stdout, /^Nothing to restore: every key in your backup is in Test store\.$/m);
+
+  h.store.dropByHand('X1_TEST_ALPHA_KEY');
+  h.store.dropByHand('X1_TEST_GAMMA_KEY');
+  damage(h, 'X1_TEST_GAMMA_KEY');
+  const mixed = await h.run('restore');
+  assert.equal(mixed.code, 0, mixed.stderr);
+  assert.match(mixed.stdout, /^These backup entries are damaged and cannot be restored: X1_TEST_GAMMA_KEY\.$/m);
+  assert.match(mixed.stdout, /^These backup entries are damaged, but their keys are still in Test store: X1_TEST_BETA_KEY\./m);
+  assert.match(mixed.stdout, /^restored: X1_TEST_ALPHA_KEY$/m);
+
+  assert.equal((await h.run('backup', 'sync')).code, 0);
+  assert.equal(h.backup.unlock(PASS).open('X1_TEST_BETA_KEY'), values.X1_TEST_BETA_KEY);
 });
 
 test('rows 14 and 15: restore refuses before the prompt with an unreadable backup (naming a readable previous version) or none', async (t) => {
@@ -704,6 +857,87 @@ test('the passphrase reader wipes every row the prompt and the typed text took, 
     const wiped = text.split('\u001b[1A\u001b[2K').length - 1;
     if (wiped !== rows) wrong.push(`${label}: wiped ${wiped} of ${rows} rows`);
     assert.ok(text.endsWith('\rPassphrase received (wiped from the window).\n'), label);
+  }
+  assert.deepEqual(wrong, []);
+});
+
+// A restore that reads its passphrase with the real reader on a test window. send(text) delivers one chunk, as a
+// terminal does for a paste or a key.
+async function restoreOnScreen(t, { columns = 40, act }) {
+  const { stdin } = terminal();
+  const screen = new TerminalScreen(columns);
+  const window = Object.assign(new EventEmitter(), { isTTY: true, columns, write: (text) => screen.write(text) });
+  const notes = [];
+  const reader = new PassphraseReader({ input: stdin, output: window, environment: {} });
+  const h = await backedUp(t, { askPassphrase: async () => PASS });
+  const restore = harness(t, { askPassphrase: (prompt, options) => { notes.push(...options.before); return reader.read(prompt, options); } });
+  fs.mkdirSync(path.dirname(restore.backup.file), { recursive: true });
+  fs.copyFileSync(h.backup.file, restore.backup.file);
+  const turn = () => new Promise((resolve) => { setImmediate(resolve); });
+  const run = restore.run('restore');
+  await turn();
+  await act({
+    send: async (text) => { stdin.write(text); await turn(); },
+    resize: async (width) => { screen.resize(width); window.columns = width; window.emit('resize'); await turn(); },
+    end: async () => { stdin.end(); await turn(); },
+  });
+  const result = await run;
+  const untouched = new TerminalScreen(columns);
+  untouched.write(`${notes.join('\n')}\n`.replaceAll('\n', '\r\n'));
+  if (window.columns !== columns) untouched.resize(window.columns);
+  const notesOnly = untouched.lines;
+  untouched.write('Passphrase received (wiped from the window).');
+  return { result, shown: screen.lines, stopped: notesOnly, received: untouched.lines };
+}
+
+const HOME = '\u001b[H';
+const BACKSPACE = '\u007f';
+// 'Backup passphrase: ' takes 19 of 40 columns, so 21 characters fill the first row and 61 the second.
+const typed = (text) => async ({ send }) => { for (const key of text) await send(key); await send('\r'); };
+const keys = (...chunks) => async ({ send }) => { for (const chunk of chunks) await send(chunk); };
+
+test('after Enter nothing of the passphrase is left on screen, and no row above the prompt is wiped', async (t) => {
+  const wrong = [];
+  for (const [label, act] of [
+    ['typed, one row', typed('q'.repeat(12))],
+    ['typed, exactly the width', typed('q'.repeat(21))],
+    ['typed, wrapped', typed('q'.repeat(30))],
+    ['pasted, then Enter', keys('q'.repeat(30), '\r')],
+    ['pasted with its line end', keys(`${'q'.repeat(30)}\r\n`)],
+    ['pasted with its line end, exactly the width', keys(`${'q'.repeat(21)}\r\n`)],
+    ['pasted with its line end, exactly two rows', keys(`${'q'.repeat(61)}\r\n`)],
+    // Newer Node ends the line at U+2028; Node 22 takes it as text and needs the Enter after it.
+    ['pasted with a Unicode line end, wrapped', keys(`${'q'.repeat(30)}\u2028`, '\r')],
+    ['pasted wrapped, then Backspace', keys('q'.repeat(30), BACKSPACE, '\r')],
+    ['pasted wrapped, then Home', keys('q'.repeat(30), HOME, '\r')],
+    ['pasted wrapped, then Home and a typed key', keys('q'.repeat(70), HOME, 'q', '\r')],
+    ['pasted to exactly two rows', keys('q'.repeat(61), '\r')],
+    ['pasted to exactly two rows, then Backspace', keys('q'.repeat(61), BACKSPACE, '\r')],
+    ['pasted wide characters wrapped, then Backspace', keys('\u5bc6'.repeat(25), BACKSPACE, '\r')],
+    ['pasted twice, then Backspace', keys('q'.repeat(15), 'q'.repeat(40), BACKSPACE, '\r')],
+    ['narrowed while typing', async ({ send, resize }) => { await send('q'.repeat(20)); await resize(25); await send('\r'); }],
+    ['narrowed after a wrapped paste', async ({ send, resize }) => { await send('q'.repeat(50)); await resize(30); await send(BACKSPACE); await send('\r'); }],
+  ]) {
+    const { result, shown, received } = await restoreOnScreen(t, { act });
+    assert.equal(result.code, 1, label);
+    assert.match(result.stderr, /^That passphrase does not open this backup\./, label);
+    if (shown.join('\n') !== received.join('\n')) wrong.push(`${label}:\n${shown.join('\n')}`);
+  }
+  assert.deepEqual(wrong, []);
+});
+
+test('a stopped prompt leaves nothing of the passphrase on screen either', async (t) => {
+  const wrong = [];
+  for (const [label, act] of [
+    ['Ctrl+C on one row', keys('q'.repeat(12), '\u0003')],
+    ['Ctrl+C after a wrapped paste', keys('q'.repeat(50), '\u0003')],
+    ['Ctrl+C with the cursor moved to the start', keys('q'.repeat(70), HOME, '\u0003')],
+    ['the window closed its input', async ({ send, end }) => { await send('q'.repeat(30)); await end(); }],
+  ]) {
+    const { result, shown, stopped } = await restoreOnScreen(t, { act });
+    assert.equal(result.code, 1, label);
+    assert.match(result.stderr, /^Stopped; nothing was changed\./, label);
+    if (shown.join('\n') !== stopped.join('\n')) wrong.push(`${label}:\n${shown.join('\n')}`);
   }
   assert.deepEqual(wrong, []);
 });

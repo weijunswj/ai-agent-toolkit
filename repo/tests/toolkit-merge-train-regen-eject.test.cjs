@@ -12,7 +12,11 @@ const path = require('node:path');
 const os = require('node:os');
 const { spawnSync } = require('node:child_process');
 const test = require('node:test');
-const { regenFixture, HISTORY, REASON } = require('./support/merge-train-regen-fixture.cjs');
+const train = require('../scripts/toolkit-merge-train.cjs');
+const { regenFixture, HISTORY } = require('./support/merge-train-regen-fixture.cjs');
+
+// A conflict's eject reason; `why` is why its generated files were not rebuilt, where every conflict is in one.
+const REASON = (why = '') => `conflicts with the train${why && ` (its generated files were not rebuilt: ${why})`}; land it on its own, or rejoin once find --pr says its resolution carries or is reviewed`;
 
 test('a marker conflict beside a hand-written conflict still ejects, with the reason unchanged (1866 at 1902)', t => {
   const f = regenFixture(t);
@@ -23,7 +27,7 @@ test('a marker conflict beside a hand-written conflict still ejects, with the re
   f.bumpMain();
   const { result } = f.build([f.member(1866, member)]);
   assert.equal(result.ok, false);
-  assert.deepEqual(result.ejected.map(row => [row.pr, row.reason]), [[1866, REASON]]);
+  assert.deepEqual(result.ejected.map(row => [row.pr, row.reason]), [[1866, REASON()]]);
   assert.equal(f.git('worktree', 'list', '--porcelain').split('\n\n').filter(Boolean).length, 1);
 });
 
@@ -43,7 +47,7 @@ test('the full 1883 shape (history plus adjacent rows of a hand-written table) s
   });
   const { result } = f.build([f.member(1883, member)], { bump_command: 'none' });
   assert.equal(result.ok, false);
-  assert.deepEqual(result.ejected.map(row => [row.pr, row.reason]), [[1883, REASON]]);
+  assert.deepEqual(result.ejected.map(row => [row.pr, row.reason]), [[1883, REASON()]]);
 });
 
 test('a marker hunk that also holds a body line ejects', t => {
@@ -55,7 +59,7 @@ test('a marker hunk that also holds a body line ejects', t => {
   const { result } = f.build([f.member(9, member)]);
   assert.equal(result.ok, false);
   assert.deepEqual(result.ejected.map(row => [row.pr, row.reason]),
-    [[9, `${REASON}; its generated files were not rebuilt: README.md: a conflict hunk holds more than Toolkit marker lines`]]);
+    [[9, REASON('README.md: a conflict hunk holds more than Toolkit marker lines')]]);
 });
 
 test('a rebuild whose generator fails, is missing or writes another file ejects, saying why, and leaves no tree behind', t => {
@@ -66,19 +70,24 @@ test('a rebuild whose generator fails, is missing or writes another file ejects,
   const failing = f.branch('pr-21', () => { f.editContract(2, '(21)'); f.write(SYNC, "process.stderr.write('generator broke\\n');\nprocess.exit(1);\n"); });
   const missing = f.branch('pr-22', () => { f.editContract(2, '(22)'); fs.rmSync(path.join(f.repo, SYNC)); });
   const stray = f.branch('pr-23', () => { f.editContract(2, '(23)'); f.write(SYNC, real.replace("'use strict';", "'use strict';\nrequire('node:fs').writeFileSync('a.txt', 'stray\\n');")); });
+  // Node.js prints an uncaught error as the script's path and the source line first, then the message.
+  const throwing = f.branch('pr-24', () => { f.editContract(2, '(24)'); f.write(SYNC, "throw new Error('contract section Sources was not found');\n"); });
   f.bumpMain();
-  const { result } = f.build([f.member(21, failing), f.member(22, missing), f.member(23, stray)]);
+  const { result, boarded } = f.build([f.member(21, failing), f.member(22, missing), f.member(23, stray), f.member(24, throwing)]);
   assert.equal(result.ok, false);
-  const not = `${REASON}; its generated files were not rebuilt: `;
   assert.deepEqual(result.ejected.map(row => [row.pr, row.reason]), [
-    [21, `${not}${SYNC} --write failed: generator broke`],
-    [22, `${not}${SYNC} is not in the combined tree`],
-    [23, `${not}the rebuild changed a.txt, which the train may not touch`],
+    [21, REASON(`${SYNC} --write failed: generator broke`)],
+    [22, REASON(`${SYNC} is not in the combined tree`)],
+    [23, REASON('the rebuild changed a.txt, which the train may not touch')],
+    [24, REASON(`${SYNC} --write failed: Error: contract section Sources was not found`)],
   ]);
+  // The train body's table cuts a long reason at its end, so the why still shows.
+  const body = train.body(train.checkManifest({ ...boarded, members: [f.member(20, failing)] }));
+  for (const why of ['generator broke', 'contract section Sources was not found']) assert.ok(body.split('\n').some(line => line.startsWith('| #2') && line.includes(why)), body);
   // Each eject's next step carries the resolver's reason, so a broken generator does not read as a hand-written conflict.
-  assert.equal(result.next.length, 3, result.next.join('\n'));
+  assert.equal(result.next.length, 4, result.next.join('\n'));
   result.next.forEach((step, index) => assert.ok(step.endsWith(`(${result.ejected[index].reason})`), step));
-  assert.match(result.next[0], /--write failed: generator broke\)$/);
+  assert.match(result.next[0], /--write failed: generator broke\); land it on its own, /);
   assert.equal(f.git('worktree', 'list', '--porcelain').split('\n\n').filter(Boolean).length, 1, 'no scratch tree left');
   assert.equal(f.git('status', '--porcelain'), '', 'the caller checkout is untouched');
 });

@@ -5,12 +5,17 @@
 //   UserPromptSubmit  in an undecided repository, attaches the governance question once per session
 //                     (toolkit-governance-gate.cjs) and lets the message through. It also
 //                     keeps each "merge N" the user types, for the merge hold, adds one line for a
-//                     typed Toolkit command, read by intent (toolkit-commands.cjs), and gives the
-//                     new governed rules and stale-copy notes once when Toolkit moved since the
-//                     session start gave them (rulesRefresh below). When the owner's own message
-//                     opens a turn in a governed repository, it first lists the session starts the
-//                     app refused earlier, to start before any other tool call
-//                     (toolkit-claude-waiting-launches.cjs promptContext, #1467 S1).
+//                     typed Toolkit command, read by intent (toolkit-commands.cjs), gives the chat
+//                     its governed rules with the first message after it starts or resumes, since the
+//                     desktop app sends that message without waiting for a slow session start
+//                     (firstRules below), and gives the new rules and stale-copy notes once when
+//                     Toolkit moved since then (rulesRefresh below). When the owner's own message
+//                     opens a turn in a governed repository (read from the transcript row the app
+//                     wrote for it, #2069 S1), it first lists the session starts the app refused
+//                     earlier, to start before any other tool call
+//                     (toolkit-claude-waiting-launches.cjs promptContext, #1467 S1). While a controller
+//                     has questions open with the owner, it says which one a reply answers, or that a
+//                     bare letter names none (toolkit-claude-owner-questions.cjs promptContext, #1808).
 //   PreToolUse        refuses an agent's own answer to that question, everywhere; and in every
 //                     folder refuses a merge the user has not typed "merge N" for (toolkit-merge-hold.cjs),
 //                     and a gate session off its pinned route or a wrong route stamp (toolkit-gate-route.cjs),
@@ -28,7 +33,7 @@
 //   SessionStart      runs as a reader of the Toolkit checkout (toolkit-update-marker.cjs): it
 //                     waits (up to 15 s) for a move the bridge hook is making, and no move starts
 //                     until it is done. It adds context stating the effective
-//                     governance state, after a line from the local default-branch catch-up
+//                     governance state (with the governed rules only after a compaction), after a line from the local default-branch catch-up
 //                     (toolkit-repo-catchup.cjs) when it moved or could not move, exports the session's
 //                     id to its shell commands (CLAUDE_ENV_FILE), so a session an agent starts from
 //                     one of them is known not to be the user typing, and records the run's session
@@ -147,8 +152,18 @@ function exportHostSession(input, environment, gate) {
   try { fs.appendFileSync(file, `export ${gate.HOST_SESSION_VARIABLE}=${id}\n`); return true; } catch { return false; }
 }
 
-// The hook's stdout for one event. Never throws.
+// The hook's answer for one event, with what is recorded as told once it is out. Never throws.
 function respond(event, input, options = {}) {
+  const afterAnswer = [];
+  const output = answer(event, input, { ...options, afterAnswer });
+  settle(afterAnswer);
+  return output;
+}
+function settle(afterAnswer) {
+  for (const step of afterAnswer) { try { step(); } catch { /* unrecorded: told again at the next message */ } }
+}
+
+function answer(event, input, options) {
   options = { ...options, deadline: options.deadline ?? require('node:perf_hooks').performance.now() + eventDeadlineMs(event) };
 
   // Cloud sessions run the merge hold as local ones do (local Toolkit is the base). Differences: a
@@ -172,7 +187,7 @@ function respond(event, input, options = {}) {
     const notes = [];
     const route = gateRouteDecision(input, { ...options, gateNotes: notes });
     if (route) return { hookSpecificOutput: { hookEventName: 'PreToolUse', permissionDecision: 'deny', permissionDecisionReason: route } };
-    if (notes.length) return withNotes(respondSteady(event, input, options), notes);
+    if (notes.length) return withNotes(event, respondSteady(event, input, options), notes);
   }
   // The bridge hook may be fast-forwarding the Toolkit checkout this hook runs from at this same
   // session start: the whole session-start read runs as a reader, so no move runs during it.
@@ -182,9 +197,13 @@ function respond(event, input, options = {}) {
     // that gives up waiting forgets it without loading files from a tree that is still moving.
     let rules = null;
     try { rules = sessionRules(options); } catch { rules = null; }
+    // The rules come with the next message, which may be sent before this start is done: what an earlier
+    // run was given is forgotten now, never after that message. A compaction's start gives them itself.
+    const gives = givesRules(input);
+    if (!gives && rules) { try { rules.forget(input && input.session_id); } catch { /* at worst given later */ } }
     const read = whileReading(environment, () => respondSteady(event, input, { ...options, ...(rules ? { sessionRules: rules } : {}) }));
-    // A start that could not read gave no rules, and its line promises nothing until the next start.
-    if (!read.steady && rules) { try { rules.forget(input && input.session_id); } catch { /* the record only decides a later refresh */ } }
+    // A compaction's start that could not read gave no rules: forgotten, so the next message gives them.
+    if (!read.steady && gives && rules) { try { rules.forget(input && input.session_id); } catch { /* the record only decides a later refresh */ } }
     return withAskingLine(read.steady ? read.value : { hookSpecificOutput: { hookEventName: 'SessionStart', additionalContext: TREE_MOVING } }, environment);
   }
   return respondSteady(event, input, options);
@@ -195,16 +214,52 @@ function commandLine(prompt) {
   try { return require('./toolkit-commands.cjs').promptContext(prompt); } catch { return ''; }
 }
 
-// The session starts the app refused earlier, for the top of a turn the owner's own message opens: advice
-// only, so the message passes without it if it cannot be read. The owner's own words are the gate's own
-// reader (ownTyped: no markup), the one merge approvals and governance answers use.
-function waitingStarts(input, gate, options) {
+// The session starts the app refused earlier and the gates nobody started yet, for the top of a turn the app allows
+// starts in: advice only, so the message passes without it if it cannot be read. Who opened the turn is that
+// module's to say (openedBy). Without `room` for its full read it says what the last turn end saved.
+function waitingStarts(input, options, room) {
   try {
-    const owner = typeof gate.ownTyped === 'function' && typeof gate.ownerMessage === 'function' && gate.ownTyped(gate.ownerMessage(input.prompt));
-    return require('./toolkit-claude-waiting-launches.cjs').promptContext(input, { owner, environment: options.environment || process.env,
-      ...(options.nowMs !== undefined ? { nowMs: options.nowMs } : {}), localAppData: options.localAppData, governanceState: options.governanceState });
+    return require('./toolkit-claude-waiting-launches.cjs').promptContext(input, { environment: options.environment || process.env,
+      ...(options.nowMs !== undefined ? { nowMs: options.nowMs } : {}), localAppData: options.localAppData, home: options.home, governanceState: options.governanceState, room });
   } catch { return ''; }
 }
+
+// Which open owner question this message answers (toolkit-claude-owner-questions.cjs promptContext): advice only.
+// `governance` says the governance gate read the message first, `room` whether there is time left to read the list.
+// It reads the words after the app's reminder; the app's own notice or another session's message answers nothing.
+function openQuestions(input, sent, options, { governance, room }) {
+  if (sent.author === 'other') return '';
+  try {
+    return require('./toolkit-claude-owner-questions.cjs').promptContext({ ...input, prompt: sent.words ?? sent.prompt }, { governance, room, owedCheck: () => require('./toolkit-owed-check-hook.cjs'),
+      ...(options.nowMs !== undefined ? { nowMs: options.nowMs } : {}), home: options.home });
+  } catch { return ''; }
+}
+
+// The hook's text, the owner's own words in it and the pointer by which who sent it is checked later
+// (toolkit-claude-owner-prompt.cjs). Local chats only: a cloud thread's messages carry their own envelope.
+function ownerPromptOf(input, cloud, now) {
+  const given = { prompt: input.prompt, author: null, sender: null };
+  if (cloud) return given;
+  try { return require('./toolkit-claude-owner-prompt.cjs').ownerPrompt(input, now ? { nowMs: now().getTime() } : {}); } catch { return given; }
+}
+
+// A Toolkit command behind the app's reminder, which nothing shows the owner sent yet: how to check it, or why
+// it was not started. Advice only, like commandLine.
+function unprovenCommand(sent) {
+  try { return require('./toolkit-claude-owner-prompt.cjs').unprovenCommand(sent.words ?? sent.prompt, sent.sender); } catch { return ''; }
+}
+
+// What is said of the merge lines a message held: the ones noted, with who sent them still to be checked behind
+// the app's reminder, or the note the hold gave instead.
+function mergeNote(sent, { count, note }) {
+  if (sent.author === 'unsure') return require('./toolkit-claude-owner-prompt.cjs').unprovenMerge(sent.words);
+  if (!count) return note;
+  return sent.author === 'claimed' ? `Toolkit noted a merge line in this message (${count}), after the note the app put in front of it. It counts only if the app's record shows the user sent the message, which Toolkit checks when the merge runs.` : `Toolkit recorded ${count} explicit merge approval(s).`;
+}
+
+// Room the prompt check keeps before its slower, optional reads: the host stops the hook at 10 seconds, and
+// an answer it already took would be lost with it.
+const OPTIONAL_READ_MS = 3000;
 
 function respondSteady(event, input, options) {
   const cloud = options.cloud === true;
@@ -217,20 +272,25 @@ function respondSteady(event, input, options) {
       // Recording explicit merge authority is independent of answering governance. Only this live
       // prompt is ingested, never context Toolkit attaches to it.
       // The host is this entry point's own (Claude Code), never a payload field.
-      try {
-        const { count, note } = (options.mergeHold || mergeHold()).recordPromptNote(input, { environment: options.environment || process.env, registryOptions: options.registryOptions, now: options.now, host: 'claude', continuation: continuationOf(options) });
-        approvalNote = count ? `Toolkit recorded ${count} explicit merge approval(s).` : note;
+      const sent = ownerPromptOf(input, cloud, options.now);
+      if (sent.author !== 'other') try {
+        approvalNote = mergeNote(sent, (options.mergeHold || mergeHold()).recordPromptNote({ ...input, prompt: sent.prompt }, { environment: options.environment || process.env, registryOptions: options.registryOptions, now: options.now, host: 'claude', continuation: continuationOf(options), sender: sent.sender }));
       } catch { approvalNote = 'Toolkit could not record merge approvals from this message. A later merge still needs an unused recorded approval.'; }
       // Cloud override (Projects base-overrides list): the governance question is not asked in
       // cloud sessions, which cannot keep the owner's answer; nothing is held either way.
-      const decision = cloud ? { action: 'pass' } : new gate.PromptHold(options).decide({ cwd: input.cwd, prompt: input.prompt, sessionId: gate.sessionIdOf(input) });
+      // The repository state the question check reads, kept for the rules step, so it costs no second read.
+      const states = stateMemo(options);
+      const decision = cloud ? { action: 'pass' } : new gate.PromptHold({ ...options, stateReader: states.read }).decide({ cwd: input.cwd, prompt: sent.prompt, sessionId: gate.sessionIdOf(input), author: sent.author, sender: sent.sender });
       if (decision.action === 'block') return { decision: 'block', reason: [decision.reason, approvalNote].filter(Boolean).join('\n') };
       // A typed Toolkit command, read by intent, gets its one line (toolkit-commands.cjs), unless the
       // gate read this message itself (the governance question, a reply to it): the gate comes first.
       // Session starts the app refused lead, since they go before any other tool call (#1467 S1).
-      const said = [cloud ? '' : waitingStarts(input, gate, options), decision.context, approvalNote, decision.context ? '' : commandLine(input.prompt)].filter(Boolean).join('\n');
-      // Toolkit moved since this chat's session start gave its governed rules: the new ones, once.
-      const refresh = cloud ? null : rulesRefresh(input, gate, options, HOST_TEXT_LIMIT - (said ? Buffer.byteLength(`${said}\n\n`, 'utf8') : 0));
+      const typed = decision.context || sent.author === 'other' ? '' : sent.author ? unprovenCommand(sent) : commandLine(sent.prompt);
+      const room = () => options.deadline === undefined || options.deadline - require('node:perf_hooks').performance.now() >= OPTIONAL_READ_MS;
+      const said = [cloud ? '' : waitingStarts(input, options, room()), decision.context, approvalNote, typed,
+        cloud ? '' : openQuestions(input, sent, options, { governance: Boolean(decision.context), room: room() })].filter(Boolean).join('\n');
+      // The chat's governed rules: whole with its first message, or the new ones once Toolkit moved.
+      const refresh = cloud ? null : messageRules(input, gate, options, HOST_TEXT_LIMIT - (said ? Buffer.byteLength(`${said}\n\n`, 'utf8') : 0), states);
       const text = [said, refresh].filter(Boolean).join('\n\n');
       return text ? { hookSpecificOutput: { hookEventName: 'UserPromptSubmit', additionalContext: text } } : {};
     }
@@ -238,7 +298,7 @@ function respondSteady(event, input, options) {
       const decision = cloud ? null : new gate.ToolGate(options).decide(input);
       if (decision) return { hookSpecificOutput: { hookEventName: 'PreToolUse', permissionDecision: 'deny', permissionDecisionReason: decision.deny } };
       if (input.tool_name === 'AskUserQuestion') {
-        const cardOptions = { environment: options.environment || process.env, registryOptions: options.registryOptions, now: options.now, host: 'claude', continuation: continuationOf(options) };
+        const cardOptions = { environment: options.environment || process.env, registryOptions: options.registryOptions, now: options.now, host: 'claude', continuation: continuationOf(options), startedBySession: startedBySessionOf(options) };
         // An agent's own merge question is pointed at the merge card; a reader failure shows it.
         let redirect = null;
         try { redirect = (options.mergeHold || mergeHold()).cardRedirect(input, cardOptions); } catch { /* shown: at worst a second tap */ }
@@ -247,19 +307,19 @@ function respondSteady(event, input, options) {
         try { (options.mergeHold || mergeHold()).cardAsked(input, cardOptions); } catch { /* an unnoted card records nothing */ }
       }
       const closure = closureDecision(input, options);
-      if (closure.hookSpecificOutput) return closure;
+      if (closure.hookSpecificOutput?.permissionDecision) return closure;
       // The final pass: one exact merge the hold has checked in full gets Claude Code's allow.
       const merge = mergeDecision(input, { ...options, checked: true });
       if (merge?.deny) return { hookSpecificOutput: { hookEventName: 'PreToolUse', permissionDecision: 'deny', permissionDecisionReason: merge.deny } };
       const allow = cloud ? null : hostAllow(input, merge);
-      if (allow && !closure.systemMessage) return { hookSpecificOutput: { hookEventName: 'PreToolUse', permissionDecision: 'allow', permissionDecisionReason: allow } };
+      if (allow) return { hookSpecificOutput: { hookEventName: 'PreToolUse', permissionDecision: 'allow', permissionDecisionReason: allow } };
       // A landing step auto mode refused just before, tried again: its answer (the merge card, or the
       // exact allowed land command), never auto mode's same refusal (toolkit-refused-landing.cjs).
       if (!allow) {
         const refused = refusedLanding(input, options);
         if (refused) return { hookSpecificOutput: { hookEventName: 'PreToolUse', permissionDecision: 'deny', permissionDecisionReason: refused.deny } };
       }
-      // A cloud closure advisory (closure.systemMessage) shows only when nothing refuses the call.
+      // A cloud closure advisory (a note for the agent) is given only when nothing refuses the call.
       return closure;
     }
     if (event === 'PostToolUse') {
@@ -274,7 +334,7 @@ function respondSteady(event, input, options) {
     }
     exportHostSession(input, options.environment || process.env, gate);
     let fresh = null;
-    gate.startSession(input, { ...options, host: 'claude-code', continuation: continuationOf(options), shellUnproven: shellUnprovenOf(options), onRefresh: read => { fresh = read; } });
+    gate.startSession(input, { ...options, host: 'claude-code', continuation: continuationOf(options), shellUnproven: shellUnprovenOf(options), startedBySession: startedBySessionOf(options), onRefresh: read => { fresh = read; } });
     let text;
     // The bytes kept free after the text for the desktop app's asking line.
     let reserved = 0;
@@ -297,10 +357,13 @@ function respondSteady(event, input, options) {
       const limit = gate.SESSION_TEXT_LIMIT - Buffer.byteLength(beside, 'utf8') - (slow ? Buffer.byteLength(`\n\n${slow.text}`, 'utf8') : 0);
       // Claude Code's turn-end owed check shows the owner the out-of-date permissions line directly
       // (toolkit-owed-check-hook.cjs permissionsNote), so the session start leaves it out.
-      const governance = gate.sessionLine(input.cwd, { ...options, sessionId: gate.sessionIdOf(input), refresh: fresh, host: 'claude', limit, localCopy: caughtUp, permissionsAtStart: false });
-      noteRulesGiven(input, governance, gate, options);
+      const governance = gate.sessionLine(input.cwd, { ...options, sessionId: gate.sessionIdOf(input), refresh: fresh, host: 'claude', limit, localCopy: caughtUp, rulesAtStart: givesRules(input), permissionsAtStart: false });
+      if (givesRules(input)) noteRulesGiven(input, governance, gate, options);
       text = [governance, slow && slow.markShown() ? slow.text : null].filter(Boolean).join('\n\n');
     }
+    // After a compaction, the owner's reply to a question Toolkit showed is still waited for.
+    const waits = !cloud && input.source === 'compact' && typeof gate.waitingQuestionLine === 'function' ? gate.waitingQuestionLine(input, options) : '';
+    if (waits && Buffer.byteLength([text, waits].filter(Boolean).join('\n\n'), 'utf8') <= gate.SESSION_TEXT_LIMIT - reserved) text = [text, waits].filter(Boolean).join('\n\n');
     // After a compaction, in every chat, the facts this computer's records keep for it, in the room left.
     const kept = keptThroughCompaction(input, options, gate.SESSION_TEXT_LIMIT - reserved - (text ? Buffer.byteLength(`${text}\n\n`, 'utf8') : 0));
     if (kept) text = [text, kept].filter(Boolean).join('\n\n');
@@ -358,6 +421,17 @@ function shellUnprovenOf(options) {
   return () => require('./toolkit-claude-desktop-chat.cjs').movedChat(environment, { localAppData: options.localAppData });
 }
 
+// The desktop app's own record of who started this chat, for the session mark and the merge hold's
+// standing task auto-merge (toolkit-claude-desktop-chat.cjs startedBySession): 'spawned' in a side
+// session another session started. Local sessions only. A reader that cannot load answers
+// 'unreadable', so standing waits for the owner's typed line or card rather than passing unread.
+function startedBySessionOf(options) {
+  if (options.startedBySession !== undefined) return options.startedBySession;
+  if (options.cloud === true) return null;
+  const environment = options.environment || process.env;
+  return () => require('./toolkit-claude-desktop-chat.cjs').startedBySession(environment, { localAppData: options.localAppData });
+}
+
 // The session-start catch-up's one line (toolkit-repo-catchup.cjs), from this start's fresh read of
 // origin's default branch. Local sessions only: a cloud container starts from a fresh clone. Any
 // failure drops only this line.
@@ -374,12 +448,18 @@ function whileReading(environment, fn, readOptions = {}) {
   return marker.whileReading(marker.defaultControlRoot(environment), fn, readOptions);
 }
 
-// ---- same-chat rules refresh (toolkit-session-rules.cjs) ----------------------------------------
-// A chat's governed rules and stale-copy notes come at its session start, from the Toolkit copy its
-// hooks run. When that copy moves on during the chat (in place, as the Claude Code CLI runs the managed
+// ---- governed rules in a chat (toolkit-session-rules.cjs) ---------------------------------------
+// A chat in an ENABLED repository gets the governed rules with the first message after it starts or
+// resumes (firstRules). The failure this prevents: the Claude desktop app sends that message about
+// 5 seconds after the session-start hooks begin and holds later start text back until the next message,
+// so chats whose start was still reading GitHub worked their first turn, often their only one, without
+// the rules. The message hook is waited for and reads local files only. A compaction removes the rules in
+// the middle of a turn and its start is waited for, so that start gives them itself (givesRules).
+//
+// Stale-copy notes come at the session start, from the Toolkit copy its hooks run. When that copy moves on during the chat (in place, as the Claude Code CLI runs the managed
 // checkout: this chat's own start, or another chat's start mid-conversation), the next message gets
 // the new rules and notes once. Local sessions only. Accepted gaps: a start that found the tree moving
-// is not healed mid-chat (its line promises nothing until the next start); other session-start lines
+// gave no governance state or notes, and the next message brings only the rules; other session-start lines
 // whose wording changed (the held block, permissions, checkpoints) stay as given; a desktop app chat's
 // hooks run the account copy, which no start moves, so it never refreshes here; Codex is not covered.
 // Any failure adds nothing and never holds the message.
@@ -388,6 +468,48 @@ function whileReading(environment, fn, readOptions = {}) {
 const REFRESH_MIN_MS = 3000;
 // The stale-copy read's hard timeout, within what is left of the deadline.
 const NOTES_MAX_MS = 4000;
+// Kept free of a wait for a moving tree, so the message's answer still comes out in time.
+const ANSWER_MS = 1500;
+
+const givesRules = input => Boolean(input) && input.source === 'compact';
+
+// The default state read, or the caller's, keeping the last answer.
+function stateMemo(options) {
+  const read = options.stateReader || (cwd => require('./toolkit-governance-state.cjs').governanceState(cwd, options.registryOptions || {}));
+  const memo = { last: null, read: cwd => { memo.last = read(cwd); return memo.last; } };
+  return memo;
+}
+
+// The governed rules this message carries, or null: all of them for a chat with none on record, the new
+// ones after a Toolkit move.
+function messageRules(input, gate, options, room, states) {
+  try {
+    const sessionId = gate.sessionIdOf(input);
+    if (!sessionId || typeof gate.governedRulesCopy !== 'function') return null;
+    return sessionRules(options).given(sessionId) ? rulesRefresh(input, gate, options, room) : firstRules(input, gate, options, room, states);
+  } catch { return null; }
+}
+
+// The rules for a chat that has none on record, in an ENABLED repository. When they cannot come with this
+// message (Toolkit's files are being updated, or no room is left), one line names their file instead, and the
+// next message tries again. The record is saved once the answer is printed (options.afterAnswer): an answer
+// the host cut off was never given.
+function firstRules(input, gate, options, room, states) {
+  const state = states.last || states.read(input.cwd);
+  if (state?.state !== 'ENABLED') return null;
+  const { performance } = require('node:perf_hooks');
+  const read = whileReading(options.environment || process.env, () => gate.governedRulesCopy(), { timeoutMs: Math.max(0, options.deadline - performance.now() - ANSWER_MS) });
+  // Rules this copy cannot read: the session start says so, with the repair.
+  if (read.steady && !read.value) return null;
+  const text = read.steady ? gate.rulesText(state, read.value) : '';
+  if (read.steady && Buffer.byteLength(text, 'utf8') <= room) {
+    options.afterAnswer.push(() => sessionRules(options).record(gate.sessionIdOf(input), read.value.key));
+    return text;
+  }
+  const why = read.steady ? 'there was no room for them in this message' : "an update was still writing Toolkit's files";
+  const line = `Toolkit governance: ENABLED for this repository, but the Toolkit-governed rules could not be added here (${why}). Read ${require('./toolkit-governance-unavailable.cjs').RULES_FILE} now and follow it.`;
+  return Buffer.byteLength(line, 'utf8') <= room ? line : null;
+}
 
 function sessionRules(options) {
   if (options.sessionRules) return options.sessionRules;
@@ -468,12 +590,13 @@ function gateRouteDecision(input, options) {
   }
 }
 
-// A PreToolUse answer with fail-open notes added as a message to the person, unless it refuses.
-function withNotes(output, notes) {
-  if (output && output.hookSpecificOutput && output.hookSpecificOutput.permissionDecision === 'deny') return output;
-  return { ...(output || {}), systemMessage: [output && output.systemMessage, ...notes].filter(Boolean).join('\n') };
+// An answer already decided, with notes for the agent that made the call (toolkit-claude-hook-route.cjs). A
+// note that cannot be added, its module missing included, leaves the answer as it is.
+function withNotes(event, output, notes) {
+  try { return require('./toolkit-claude-hook-route.cjs').addNotes(event, output, notes); } catch { return output || {}; }
 }
 
+const CLOUD_CLOSURE_STEP = 'Required CI must verify closure safety: check yourself that each issue this closes has no open sub-issue and no owed test, and reopen one that does.';
 function closureDecision(input, options) {
   let closure;
   try { closure = require('./toolkit-issue-closure.cjs').issueClosureDecision(input, options); }
@@ -481,7 +604,7 @@ function closureDecision(input, options) {
     try { if (require('./toolkit-shell-call.cjs').closureWriteCandidate(input)) closure = { status: 'unknown', deny: 'Toolkit: the issue closure check is unavailable, so this GitHub write is refused. Run setup toolkit to repair the plugin, then retry.' }; }
     catch { closure = { status: 'unknown', deny: 'Toolkit: executable command reader is unavailable. Run setup toolkit to repair the plugin.' }; }
   }
-  if (options.cloud && closure?.status !== 'refused') return closure ? { systemMessage: 'Toolkit advisory: ' + closure.deny.replace(/^Toolkit: /, '') + ' Required CI must verify closure safety.' } : {};
+  if (options.cloud && closure?.status !== 'refused') return closure ? withNotes('PreToolUse', {}, [{ text: `Toolkit advisory: ${closure.deny.replace(/^Toolkit: /, '')}`, step: CLOUD_CLOSURE_STEP }]) : {};
   return closure ? { hookSpecificOutput: { hookEventName: 'PreToolUse', permissionDecision: 'deny', permissionDecisionReason: closure.deny } } : {};
 }
 
@@ -489,7 +612,7 @@ function closureDecision(input, options) {
 // when the module cannot run. When it cannot even load, a call plainRead proves a plain git read
 // neither merges nor pushes, so its words or folder (`git log -- merge-notes.md`) do not hold it.
 function mergeDecision(input, options = {}) {
-  try { return (options.mergeHold || mergeHold()).decide(input, { registryOptions: options.registryOptions, now: options.now, environment: options.environment || process.env, host: 'claude', continuation: continuationOf(options), consume: options.consume !== false, checked: options.checked === true, readEvidenceGitHub: options.readEvidenceGitHub, evidenceResponses: options.evidenceResponses, scopeProofs: options.scopeProofs, closureGuard: options.closureGuard, transport: options.transport, deadline: options.deadline }); } catch {
+  try { return (options.mergeHold || mergeHold()).decide(input, { registryOptions: options.registryOptions, now: options.now, environment: options.environment || process.env, host: 'claude', continuation: continuationOf(options), startedBySession: startedBySessionOf(options), consume: options.consume !== false, checked: options.checked === true, readEvidenceGitHub: options.readEvidenceGitHub, evidenceResponses: options.evidenceResponses, scopeProofs: options.scopeProofs, closureGuard: options.closureGuard, transport: options.transport, loneLanding: options.loneLanding || ((...args) => require('./toolkit-lone-landing.cjs').hookCheck(...args)), closingReads: (...args) => require('./toolkit-closing-read.cjs').closingRead(...args), deadline: options.deadline }); } catch {
     let mayMerge = true;
     try { mayMerge = (options.mergeHold || mergeHold()).mayMerge(input); } catch { mayMerge = STATE_CHANGING_TOOLS.test(String(input && input.tool_name || '')) && !plainRead(input) && mentionsMergeOrPush(input); }
     return mayMerge ? { deny: MERGE_CHECK_FAILED } : null;
@@ -540,10 +663,65 @@ function spellingReadings(text) {
   if (spelled.includes('{')) readings.push(braceReading(spelled, ' '), braceReading(spelled, ''));
   return readings;
 }
+// A landing with neither word in it counts too: a repository sync, GitHub's merge queue, a write to a branch's
+// ref (FILLED_REF where it is filled in), and gh given its words by xargs or parallel (fedGh).
+const LANDS = /merge|push|\brepo[^\S\n][^;|&\n]{0,200}\bsync\b|\bgit\/refs\/heads\/|\b(?:updateRefs?|enqueuePullRequest)\b/i;
+// The words xargs or parallel gives gh stand nowhere in the text, so any gh on its line counts. On a later line (a
+// script of `sh -c`) a gh counts unless its own words, past its repository and host, are written out whole, so under an
+// xargs line `gh pr view 5`, `gh -R o/a issue list` and `gh --version` pass, and `gh pr me{} 5` and `gh alias {}` do
+// not. Every repeat here is bounded, so the read stays linear.
+const GH_OPTIONS = '(?:\\s{1,64}(?:-R\\s{0,64}=?|--(?:repo|hostname)(?:=|\\s{1,64}))[^\\s=-]\\S{0,200}){0,4}';
+const GH_WORD = '[a-z][a-z-]{0,64}(?![\\w\\x01$`{%!*?[-])';
+// An API write on such a line whose filled-in part may make it a merge: its whole path (gh api -X PUT {}), a pull
+// request's number or last word (pulls/5/{}), or part of a word right after the repository (repos/o/a/me{}). A query may
+// follow the path, and gh reads a method in any letters.
+const API_WORDS = '[^;|&\\n]{0,200}';
+const API_METHOD = `${API_WORDS}\\s(?:-i{0,4}X|--method)[\\s="'\\\\]{0,4}`;
+const WORD_END = '["\'\\\\]{0,4}(?=[\\s;|&)}?#]|$)';
+const FED_PULL = `${API_WORDS}pulls/(?:[\\w.-]{0,64}\\x01[\\w.{}\\x01-]{0,66}|[\\w.{}\\x01-]{1,66}/m?[erg]{0,3}\\x01[\\w{}\\x01]{0,66})${WORD_END}`;
+const FED_BRANCH = `${API_WORDS}repos/[^\\s/]{1,100}/[^\\s/]{1,100}/(?:m[a-z-]{0,13}\\x01[\\w{}-]{0,66}|\\x01s)${WORD_END}`;
+const FED_PATH = `(?!${API_WORDS}\\brepos(?:itories)?/)${API_WORDS}\\s["'\\\\]{0,4}(?:https?:/{1,2}[^\\s/]{1,64})?/?(?:\\x01[\\w{}]{0,66}){1,4}${WORD_END}`;
+const FED_API = `(?=${API_WORDS}\\x01)(?:(?=${API_METHOD}[Pp][Uu][Tt]\\b)${FED_PATH}|(?=${API_METHOD}(?:[Pp][Uu][Tt]\\b|\\x01)|${API_WORDS}\\s\\x01\\w{0,64}\\s)(?:${FED_PULL}|${FED_BRANCH})|(?=${API_METHOD}[Pp][Oo][Ss][Tt]\\b|${API_WORDS}\\s-[fF])${FED_BRANCH})`;
+// What the shell fills in by its own words ($@, $*) or a substitution, as one mark, so the patterns above read it.
+const filled = (text) => text.replace(/\x01(?:[@*#?!-]|\([^()\n]{0,200}\))/g, '\x01');
+const PLAIN_GH = new RegExp(`${GH_OPTIONS}\\s{1,64}(?:(?!(?:pr|repo|alias)\\b|api\\b${FED_API})${GH_WORD}|(?:pr|repo)${GH_OPTIONS}\\s{1,64}${GH_WORD}|alias\\s{1,64}(?!import\\b)${GH_WORD}(?![^;|&\\n]{0,200}[\\x01{%])|--(?:version|help)\\b)`, 'y');
+function fedGh(text) {
+  let fedFrom = -1; let sameLine = false;
+  for (const { 0: found, index } of text.matchAll(/\b(?:xargs|parallel|[gG][hH])\b|[;|&\n]/g)) {
+    if (/^[xp]/.test(found)) { fedFrom = index + found.length; sameLine = true; }
+    else if (found === '\n') sameLine = false;
+    else if (/^[;|&]/.test(found)) fedFrom = -1;
+    else if (fedFrom >= 0 && index - fedFrom <= 200) { PLAIN_GH.lastIndex = index + 2; if (sameLine || !PLAIN_GH.test(text)) return true; }
+  }
+  return false;
+}
+// The name xargs or parallel puts its input in, when it is not {} (-I X, -iX, --replace=X).
+const FED_NAME = /\b(?:xargs|parallel)(?:\s{1,16}-[\w-]{1,32}(?:=\S{0,64}|\s{1,16}\d{1,9})?){0,8}?\s{1,16}-(?:\w{0,16}[IJ]\s{0,16}|i|-replace=)([\w%@]{1,64})/;
+const named = (text) => { const name = FED_NAME.exec(text)?.[1]; return name ? text.replace(new RegExp(`(?<!-)${name}`, 'g'), '\x01') : text; };
+// The screen reads the call as JSON, where a line break, a return and a tab are a backslash and a letter: the text
+// with them as line ends and a blank, so the word after one stands by itself (`mutation {\n updateRef(...)`).
+const brokenLines = (text) => text.replace(/\\\\(?:\\r)?\\n/g, '').replace(/\\([nrt])/g, (match, letter) => (letter === 't' ? ' ' : '\n'));
+// The same ref write with any part of its path filled in (`git/refs/$R`, `$G/refs/$H/main`) or of its GraphQL
+// field's name (`${M}Ref(input: ...)`), \x01 standing where the shell or find's {} fills in. Each counts only beside an
+// API call's own words, and a path only beside a write's, so `cat .git/refs/$B` passes, and `ls "$D/heads/"` with an API read.
+const FILLED_REF = /\bgit\/(?:refs\/)?[\w.-]{0,64}[\x01%]|\/git[\x01%]|\/git\/refs\/heads\b|(?:\x01[\w{}:.[\]@*]{0,66}|[%)}])\/(?:(?:refs\/)?heads[/\x01%]|refs(?:\/[\w.-]{0,64})?[\x01%])/i;
+// A method that writes, or one that is filled in (`$O` before the path may be `-X PATCH`), or a field.
+const API_WRITE = /\s-i{0,4}(?:[fF]|X(?!["'\s=]{0,4}(?:GET|HEAD|DELETE)\b))|\s--(?:method|(?:raw-)?field|input)\b|\b(?:PATCH|POST|PUT)\b|\bapi\s[^;|&\n]{0,200}\x01[\w{}:.[\]@*]{0,66}\s+\/?(?:repos(?:itories)?\/|\x01[\w{}:.[\]@*]{0,66}\/)/;
+const FILLED_FIELD = /\x01(?:\{\w{1,64}\}|\w{1,64})\w{0,80}\s{0,20}\(/;
+const landsIn = (text) => LANDS.test(text) || (/\bapi\b/i.test(text) && FILLED_REF.test(text) && API_WRITE.test(text)) || (/\bgraphql\b/i.test(text) && /\bmutation\b/.test(text) && FILLED_FIELD.test(text));
 function mentionsMergeOrPush(input) {
   let text;
   try { text = JSON.stringify(input || {}); } catch { return true; }
-  return /merge|push/i.test(text) || spellingReadings(text).some((reading) => /merge|push/i.test(reading));
+  // The spelling readings drop the marks of what the shell fills in, so they also read the text with those kept.
+  const spelled = (one) => [one, ...spellingReadings(one), ...spellingReadings(one.replace(/\$(?=[\w{(@*#?!])|`|\{\}/g, '\x01'))];
+  // A backtick with no command after it closes a pair, so in x=`gh pr list` the word list is whole.
+  const lined = spelled(brokenLines(text).replace(/`(?![\w$./(~])/g, ' '));
+  lined.push(...lined.map(named));
+  if (lined.some((one) => fedGh(one) || fedGh(filled(one)))) return true;
+  const readings = [...new Set([...spelled(text), ...lined])];
+  // GitHub decodes a path's percent escapes (`git/refs/heads%2Fmain`) and reads a doubled slash as one.
+  const paths = readings.flatMap((reading) => [reading, reading.replace(/%([2-7][0-9A-Fa-f])/g, (match, hex) => String.fromCharCode(parseInt(hex, 16)))]);
+  return [...new Set(paths)].some((reading) => landsIn(reading.replace(/\/{2,}/g, '/')));
 }
 
 // Claude Code's shape for the host allow (#827, owner option A): the merge hold named one checked
@@ -600,7 +778,7 @@ function failed(event, input, gate, error, options = {}) {
   // A failed session start blocks nothing, but says so: the governed rules arrive only through this
   // check, so it names their file inside a repository (toolkit-governance-unavailable.cjs).
   if (event === 'SessionStart') {
-    if (options.cloud !== true) forgetRules(input, options);
+    if (options.cloud !== true && givesRules(input)) forgetRules(input, options);
     return sessionStartFailure(input, error);
   }
   // A failed PostToolUse records nothing, which leaves the repository waiting.
@@ -612,10 +790,11 @@ function failed(event, input, gate, error, options = {}) {
   if (event === 'PreToolUse' && plainRead(input)) return {};
   // A failed prompt check lets the owner's message through with a note (INT-TK421-1625); what the merge
   // hold recorded from it before the failure, under its own full checks, stands (INT-TK421-1634).
-  if (event === 'UserPromptSubmit') return { hookSpecificOutput: { hookEventName: 'UserPromptSubmit', additionalContext: [options.approvalNote, PROMPT_CHECK_FAILED].filter(Boolean).join('\n') } };
+  if (event === 'UserPromptSubmit') return { hookSpecificOutput: { hookEventName: 'UserPromptSubmit', additionalContext: [options.approvalNote, promptCheckFailed()].filter(Boolean).join('\n') } };
   return { hookSpecificOutput: { hookEventName: 'PreToolUse', permissionDecision: 'deny', permissionDecisionReason: `Toolkit: the governance check failed, so nothing runs in this repository until it works again. ${NEVER_OWNER}` } };
 }
-const PROMPT_CHECK_FAILED = `Toolkit: the prompt check failed, so this message was sent without it. A merge approval or governance answer in it counts only if Toolkit recorded it before failing: a later merge is refused until Toolkit holds an approval, and an unanswered governance question is asked again. If this keeps happening, open Claude Code in a folder outside any git repository and say \`setup toolkit\` to repair the installed hooks. ${NEVER_OWNER}`;
+const governanceSetup = () => { try { return require('./toolkit-user-state.cjs').managedScript('toolkit-governance.cjs'); } catch { return require('node:path').join(__dirname, 'toolkit-governance.cjs'); } };
+const promptCheckFailed = () => `Toolkit: the prompt check failed, so this message was sent without it. If a question of Toolkit's was waiting and the user wrote this message as their answer, tell them in one line that it was not recorded and why, then in this same turn run node "${governanceSetup()}" setup in this repository and put its output in your closing message as printed. A merge approval or governance answer in it counts only if Toolkit recorded it before failing: a later merge is refused until Toolkit holds an approval, and an unanswered governance question is asked again. If this keeps happening, open Claude Code in a folder outside any git repository and say \`setup toolkit\` to repair the installed hooks. ${NEVER_OWNER}`;
 
 // An unknown --event is a broken install. A prompt (the host names UserPromptSubmit and no tool) passes
 // as a failed prompt check does; anything else may be a tool call, so it is held inside a repository.
@@ -646,8 +825,10 @@ function main(argv = process.argv.slice(2), stdin = () => fs.readFileSync(0, 'ut
   // process started), so a computer slow to load the scripts leaves less time for GitHub reads, never
   // an answer the host has already stopped.
   const deadline = options.processStart ? { deadline: eventDeadlineMs(event) } : {};
-  const output = EVENTS.includes(event) ? respond(event, input, { ...options, ...deadline }) : unknownEvent(input);
+  const afterAnswer = [];
+  const output = EVENTS.includes(event) ? answer(event, input, { ...options, ...deadline, afterAnswer }) : unknownEvent(input);
   process.stdout.write(`${JSON.stringify(output)}\n`);
+  settle(afterAnswer);
   return 0;
 }
 

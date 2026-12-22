@@ -72,6 +72,10 @@ const CASES = [
   ['C17', 'only another Actions workflow file passes; its own file has no run', [{ id: 1, workflow: OTHER_WORKFLOW }], [], 'PENDING', 'missing', false],
   ['C18', 'its own file passes; another workflow file\'s same-named run fails', [{ id: 1 }, { id: 2, workflow: OTHER_WORKFLOW, conclusion: 'failure' }], [], 'RED', 'failed', false],
   ['C19', 'its own file passes; another workflow file\'s same-named run passes', [{ id: 1 }, { id: 2, workflow: OTHER_WORKFLOW }], [], 'GREEN', 'passed', false],
+  // Red on the parent: another repository's required workflow at validate.yml's own path read as this one's file.
+  ['C22', 'only another repository\'s required workflow, at the same path, passes', [{ id: 1, rules: 'example/rules' }], [], 'PENDING', 'missing', false],
+  ['C22b', 'its own file passes; another repository\'s required workflow at the same path fails', [{ id: 1, minute: 5 }, { id: 2, rules: 'example/rules', conclusion: 'failure', minute: 2 }], [], 'RED', 'failed', false],
+  ['C22c', 'its own file fails; a newer pass is another repository\'s required workflow at the same path', [{ id: 1, conclusion: 'failure' }, { id: 2, rules: 'example/rules' }], [], 'RED', 'failed', false],
 ];
 
 // C16: a read that is not at the exact head, or is cut short, is never GREEN.
@@ -150,11 +154,12 @@ test('the shared module reads C1 to C21 alike from GraphQL and REST', () => {
 const NO_FIELD = Symbol('no field');
 function programmeRead(runs, statuses, { rollupOid = HEAD, complete = true, tree = facts.workflowTree() } = {}) {
   const folder = tree === NO_FIELD ? {} : { defaultWorkflows: tree };
-  const graphql = new ProgrammeGraphReader({ repository: 'owner/a', transport: { graphql: query => {
+  const nodes = facts.rollup(runs, statuses);
+  const graphql = new ProgrammeGraphReader({ repository: 'owner/a', transport: { request: facts.answering(sha => (sha === HEAD ? nodes : null), () => ({ status: 404, json: null }), 'owner/a'), graphql: query => {
     assert.match(query, /defaultWorkflows: object\(expression: "HEAD:\.github\/workflows"\)/, 'the read asks for the default branch\'s workflows');
     return { repository: { defaultBranchRef: { name: 'main' }, ...folder, pullRequest: {
       number: 7, title: 't', body: '', state: 'OPEN', isDraft: false, merged: false, headRefOid: HEAD, baseRefName: 'main', mergeable: 'MERGEABLE',
-      commits: { nodes: [{ commit: { oid: rollupOid, statusCheckRollup: { state: 'SUCCESS', contexts: { pageInfo: { hasNextPage: !complete }, nodes: facts.rollup(runs, statuses) } } } }] },
+      commits: { nodes: [{ commit: { oid: rollupOid, statusCheckRollup: { state: 'SUCCESS', contexts: { pageInfo: { hasNextPage: !complete }, nodes: facts.rolled(nodes) } } } }] },
     } } };
   } } }).pullRequest(7);
   const { check_runs: checkRuns, workflow_runs: workflowRuns } = facts.rest(runs);
@@ -213,11 +218,11 @@ test('the programme folds the default branch\'s workflows into its first pull re
   const pull = { number: 7, title: 't', body: '', state: 'OPEN', isDraft: false, merged: false, headRefOid: HEAD, headRefName: 'pr-7', baseRefName: 'main', mergeable: 'MERGEABLE',
     files: { pageInfo: { hasNextPage: false }, nodes: [] }, comments: { nodes: [] },
     commits: { nodes: [{ commit: { oid: HEAD, statusCheckRollup: { contexts: { pageInfo: { hasNextPage: false }, nodes: facts.rollup([{ id: 1 }]) } } } }] } };
-  const request = (method, endpoint, body) => {
+  const request = facts.answering(sha => facts.rollup(sha === HEAD ? [{ id: 1 }] : []), (method, endpoint, body) => {
     queries.push(body.query);
     return { status: 200, json: { data: { repository: { defaultBranchRef: { name: 'main', target: { oid: OTHER, committedDate: '2026-12-01T00:00:00Z', statusCheckRollup: { contexts: { pageInfo: { hasNextPage: false }, nodes: [] } } } },
       ...(/defaultWorkflows/.test(body.query) ? { defaultWorkflows: facts.workflowTree() } : {}), p7: pull } } } };
-  };
+  }, 'owner/a');
   const reader = new ProgrammeGraphReader({ repository: 'owner/a', transport: { request } });
   const boarding = reader.boardingFacts([7]);
   const again = reader.pullRequests([7]).get(7);
@@ -238,9 +243,10 @@ test('main\'s CI at a new head runs until each required check has a run from its
   const now = Date.now();
   const fresh = new Date(now - 60 * 1000).toISOString();
   const boarding = (runs, statuses, tree) => {
-    const request = (method, endpoint, body) => ({ status: 200, json: { data: { repository: {
-      defaultBranchRef: { name: 'main', target: { oid: OTHER, committedDate: fresh, statusCheckRollup: { contexts: { pageInfo: { hasNextPage: false }, nodes: facts.rollup(runs, statuses) } } } },
-      ...(/defaultWorkflows/.test(body.query) && tree !== NO_FIELD ? { defaultWorkflows: tree } : {}) } } } });
+    const nodes = facts.rollup(runs, statuses);
+    const request = facts.answering(() => nodes, (method, endpoint, body) => ({ status: 200, json: { data: { repository: {
+      defaultBranchRef: { name: 'main', target: { oid: OTHER, committedDate: fresh, statusCheckRollup: { contexts: { pageInfo: { hasNextPage: false }, nodes: facts.rolled(nodes) } } } },
+      ...(/defaultWorkflows/.test(body.query) && tree !== NO_FIELD ? { defaultWorkflows: tree } : {}) } } } }), 'owner/a');
     const read = new ProgrammeGraphReader({ repository: 'owner/a', transport: { request } }).boardingFacts([]);
     // No open pull request here, so whose account reads them does not matter.
     const { OwnAccount } = require('../../skills/github-program-reconciler/scripts/own-account.cjs');
@@ -363,7 +369,7 @@ test('an empty workflow-runs answer beside GitHub Actions check runs stops every
   const pull = runs => ({ number: 7, title: 't', body: '', state: 'OPEN', isDraft: false, merged: false, headRefOid: HEAD, headRefName: 'pr-7', baseRefName: 'main', mergeable: 'MERGEABLE',
     files: { pageInfo: { hasNextPage: false }, nodes: [] }, comments: { nodes: [] }, commits: { nodes: [{ commit: commit(runs) }] } });
   const answered = (prRuns, mainRuns = [{ id: 1 }]) => {
-    const request = () => ({ status: 200, json: { data: { repository: { defaultBranchRef: { name: 'main', target: { committedDate: '2026-12-01T00:00:00Z', ...commit(mainRuns), oid: OTHER } }, p7: pull(prRuns), pullRequest: pull(prRuns) } } } });
+    const request = facts.answering(sha => facts.rollup(sha === HEAD ? prRuns : mainRuns), () => ({ status: 200, json: { data: { repository: { defaultBranchRef: { name: 'main', target: { committedDate: '2026-12-01T00:00:00Z', ...commit(mainRuns), oid: OTHER } }, p7: pull(prRuns), pullRequest: pull(prRuns) } } } }), 'owner/a');
     return new ProgrammeGraphReader({ repository: 'owner/a', transport: { request, graphql: (query, variables) => GitHubTransport.prototype.graphql.call({ request }, query, variables) } });
   };
   assert.throws(() => answered(hidden).pullRequests([7]), refusal, 'batched pull requests');
@@ -543,8 +549,8 @@ test('train land names the Actions (read) permission when GitHub refuses the wor
 // find's --live facts: one ready pull request (#7) with a PASS at its head, the given checks there, and
 // the same checks at main's head (committed long ago, so a check with no run there is not running).
 function findFacts(f, number, head, runs, statuses) {
-  const G1 = 'Route: host-verified opus-5.5/high pin=owner-claude/BUILDER';
-  const G2 = 'Route: host-verified opus-5.5/xhigh pin=owner-claude/opus';
+  const G1 = 'Route: host-verified opus-5.6/high pin=owner-claude/BUILDER';
+  const G2 = 'Route: host-verified opus-5.6/xhigh pin=owner-claude/opus';
   const file = path.join(f.root, `facts-${number}-${Math.random().toString(16).slice(2)}.json`);
   fs.writeFileSync(file, JSON.stringify({
     default_branch: 'main', viewer: 'example-builder',
@@ -801,7 +807,7 @@ test('each required check runs once per head: on pull requests and on pushes to 
   const binding = JSON.parse(fs.readFileSync(path.join(REPO_ROOT, '.github', 'toolkit-programme.json'), 'utf8'));
   const dir = path.join(REPO_ROOT, '.github', 'workflows');
   const workflows = fs.readdirSync(dir).filter(file => /\.ya?ml$/.test(file)).map(file => ({ file, text: fs.readFileSync(path.join(dir, file), 'utf8') }));
-  assert.deepEqual([...binding.required_checks].sort(), ['personal-data', 'plain-text', 'validate']);
+  assert.deepEqual([...binding.required_checks].sort(), ['personal-data', 'plain-text', 'tests', 'validate']);
   for (const name of binding.required_checks) {
     const owners = workflows.filter(entry => jobNames(entry.text).includes(name));
     assert.equal(owners.length, 1, `${name} is a job in one workflow`);

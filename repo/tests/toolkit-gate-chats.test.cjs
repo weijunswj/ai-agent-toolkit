@@ -43,24 +43,26 @@ function checkout(dir, { name = 'work', branch = 'feat-a', origin = 'https://git
 
 const relay = note => `<relay from="coordinator" session="s" current-time="2026-12-04T07:40:25Z" reason="spawn">\n  Started for you by the coordinator.\n  <note>\n${note}\n  </note>\n</relay>`;
 const BRIEF = {
-  G0: 'Plan it.\nGate: G0\nRoute: owner-claude DISCOVERY opus-5.5/high\nAssignment: g0-1790-plan',
-  G1: 'Build it.\nGate: G1\nRoute: owner-claude BUILDER opus-5.5/high\nAssignment: g1-1790-s1',
-  G2: 'Review it.\nGate: G2\nRoute: owner-claude opus opus-5.5/xhigh',
+  G0: 'Plan it.\nGate: G0\nRoute: owner-claude DISCOVERY opus-5.6/xhigh\nAssignment: g0-1790-plan',
+  G1: 'Build it.\nGate: G1\nRoute: owner-claude BUILDER opus-5.6/high\nAssignment: g1-1790-s1',
+  G2: 'Review it.\nGate: G2\nRoute: owner-claude opus opus-5.6/xhigh',
 };
-const EFFORT = { G0: 'high', G1: 'high', G2: 'xhigh' };
+const EFFORT = { G0: 'xhigh', G1: 'high', G2: 'xhigh' };
 function transcript(dir, gate, extra = '') {
   const file = path.join(dir, `${gate}-${Math.random().toString(36).slice(2)}.jsonl`);
-  const entries = [{ type: 'user', isMeta: true, message: { role: 'user', content: relay(`${BRIEF[gate]}${extra ? `\n${extra}` : ''}`) } }, { type: 'assistant', message: { model: 'claude-opus-5-5' }, effort: EFFORT[gate] }];
+  const entries = [{ type: 'user', isMeta: true, message: { role: 'user', content: relay(`${BRIEF[gate]}${extra ? `\n${extra}` : ''}`) } }, { type: 'assistant', message: { model: 'claude-opus-5-6' }, effort: EFFORT[gate] }];
   fs.writeFileSync(file, entries.map(entry => JSON.stringify(entry)).join('\n') + '\n');
   return file;
 }
 
 // A verdict body with its stamp and counts, as the route check requires.
-const verdict = head => `Toolkit-G2: PASS ${head} tier=RISKY\nRoute: host-verified opus-5.5/xhigh pin=owner-claude/opus\nLows: 0\nMediums: 0\n\nReport: evidence/g2/REPORT.md`;
+const verdict = head => `Toolkit-G2: PASS ${head} tier=RISKY\nRoute: host-verified opus-5.6/xhigh pin=owner-claude/opus\nLows: 0\nMediums: 0\n\nReport: evidence/g2/REPORT.md`;
 const comment = (head, number = 1790) => ({ tool_name: 'mcp__github__add_issue_comment', tool_input: { owner: 'acme', repo: 'app', issue_number: number, body: verdict(head) } });
+// The notes as the chat that made the call reads them: each with its step, or the test fails.
+const said = notes => notes.map(({ text, step }) => { assert.ok(text && step, 'a note names its step'); return `${text} ${step}`; }).join('\n');
 const bash = command => ({ tool_name: 'Bash', tool_input: { command } });
 // A G1 pull request body with this builder's own route stamp on its own line.
-const G1_BODY = '--body "Rows: 1\nRoute: host-verified opus-5.5/high pin=owner-claude/BUILDER"';
+const G1_BODY = '--body "Rows: 1\nRoute: host-verified opus-5.6/high pin=owner-claude/BUILDER"';
 
 // One gate chat session: its transcript, folder and chat id; `call` runs the governance hook's route
 // decision for one tool call and returns { deny, notes }.
@@ -195,7 +197,7 @@ test('a broken record: the G2 verdict check refuses, everything else passes with
   assert.match(String(g2.deny), /exists but cannot be read \(format\), so a verdict that may be its second is refused/);
   const g1 = store.judge({ chat: { id: 'local_g1', gate: 'G1', job: null }, effects: [{ kind: 'push', folder: repo, remote: 'origin', destinations: ['feat-b'], all: false }] });
   assert.equal(g1.deny, undefined);
-  assert.match(g1.notes.join('\n'), /could not be read \(format\).*let through unchecked/);
+  assert.match(said(g1.notes), /could not be read \(format\).*let through unchecked\. Check yourself that the call was for this chat's own job/);
   // The folder itself unreadable (a file where the folder should be): G1 and G2 both pass with a note.
   const blocked = path.join(dir, 'blocked');
   fs.mkdirSync(blocked);
@@ -204,14 +206,14 @@ test('a broken record: the G2 verdict check refuses, everything else passes with
   for (const [gate, effect] of [['G2', { kind: 'verdict', head: B }], ['G1', { kind: 'push', folder: repo, remote: 'origin', destinations: ['feat-b'], all: false }]]) {
     const result = other.judge({ chat: { id: 'local_x', gate, job: null }, effects: [effect] });
     assert.equal(result.deny, undefined, gate);
-    assert.match(result.notes.join('\n'), /could not be (read|saved)/, gate);
+    assert.match(said(result.notes), /could not be (read|saved)/, gate);
   }
   // A record that cannot be saved: the call passes with a note.
   const readOnly = new chats.GateChats({ directory: path.join(dir, 'ro'), now: () => NOW });
   readOnly.write = () => { throw Object.assign(new Error('denied'), { code: 'EACCES' }); };
   const saved = readOnly.judge({ chat: { id: 'local_y', gate: 'G1', job: null }, effects: [{ kind: 'push', folder: repo, remote: 'origin', destinations: ['feat-a'], all: false }] });
   assert.equal(saved.deny, undefined);
-  assert.match(saved.notes.join('\n'), /could not be saved \(EACCES\)/);
+  assert.match(said(saved.notes), /could not be saved \(EACCES\)/);
 });
 
 // R-1 to R-9 and R-19 through Claude Code's reading of real tool calls, in a governed repository, a
@@ -231,7 +233,7 @@ for (const governance of ['enabled', 'disabled', 'none']) {
     assert.equal(g2.call(comment(A)).deny, null, 'R-1 first verdict');
     assert.equal(g2.call(comment(A)).deny, null, 'R-2 same head again');
     assert.match(String(g2.call(comment(B, 1791)).deny), /^Toolkit gate chat check: this review chat already gave its verdict for head aaaaaaa/, 'R-1 second head');
-    assert.match(String(g2.call(bash(`gh pr comment 1790 --body "Toolkit-G2: PASS ${C} tier=RISKY\nRoute: host-verified opus-5.5/xhigh pin=owner-claude/opus\nLows: 0\nMediums: 0"`)).deny), /already gave its verdict/, 'R-1 by gh pr comment');
+    assert.match(String(g2.call(bash(`gh pr comment 1790 --body "Toolkit-G2: PASS ${C} tier=RISKY\nRoute: host-verified opus-5.6/xhigh pin=owner-claude/opus\nLows: 0\nMediums: 0"`)).deny), /already gave its verdict/, 'R-1 by gh pr comment');
     // R-3: the brief's Job head decides the first verdict.
     assert.match(String(run('G2', `Job: PR 1790 at ${B}`).call(comment(A)).deny), /brief says `Job: PR 1790 at b{40}`/, 'R-3');
     assert.equal(run('G2', `Job: PR 1790 at ${A}`).call(comment(A)).deny, null, 'R-3 matching head');
@@ -246,6 +248,8 @@ for (const governance of ['enabled', 'disabled', 'none']) {
     assert.equal(g1.call(bash('git push https://github.com/acme/TRANSPORT-app.git evidence-branch')).deny, null, 'R-4 another repository');
     assert.equal(g1.call(bash('git push store evidence-branch')).deny, null, 'R-4 the store remote');
     assert.match(String(g1.call(bash(`gh pr create --head feat-b --title next ${G1_BODY}`)).deny), /next pull request \(here feat-b\)/, 'R-5');
+    // PR 2072 G2 L2 (#1005): `gh pr new` is gh's alias of `gh pr create`; it was read as no effect.
+    assert.match(String(g1.call(bash(`gh pr new --head feat-b --title next ${G1_BODY}`)).deny), /next pull request \(here feat-b\)/, 'R-5 gh pr new');
     assert.equal(g1.call(bash(`gh pr create --head feat-a --title x ${G1_BODY}`)).deny, null, 'R-5 own branch');
     assert.equal(g1.call(bash(`gh pr create -R acme/other --head feat-b --title x ${G1_BODY}`)).deny, null, 'R-5 another repository');
 
@@ -271,6 +275,14 @@ for (const governance of ['enabled', 'disabled', 'none']) {
       assert.equal(route.preToolUse({ session_id: 'plain', transcript_path: plain, cwd: work, ...payload }, { environment: {}, registry, notes: [], gateChats: new chats.GateChats({ directory: home, now: () => NOW }) }), null, 'R-8 a chat that is no gate');
     }
 
+    // A comment Toolkit cannot read before it runs is refused with the command that can be read, and that runs.
+    const unreadable = String(run('G2').call(bash('gh pr comment 1790 --body "$VERDICT"')).deny);
+    const STEP = 'gh pr comment <number> --body-file "<absolute path of the file you wrote>"';
+    assert.ok(unreadable.endsWith(`Write the text to a file in a call of its own, then run: ${STEP}`), unreadable);
+    const written = path.join(dir, 'verdict.md');
+    fs.writeFileSync(written, comment(A).tool_input.body);
+    assert.equal(run('G2').call(bash(STEP.replace('<number>', '1790').replace('<absolute path of the file you wrote>', written.replaceAll('\\', '/')))).deny, null);
+
     // R-9: an unreadable record refuses only a G2's possible second verdict.
     const broken = run('G2');
     fs.writeFileSync(broken.store.fileOf(chats.chatHash(broken.id)), '{');
@@ -279,7 +291,7 @@ for (const governance of ['enabled', 'disabled', 'none']) {
     fs.writeFileSync(noted.store.fileOf(chats.chatHash(noted.id)), '{');
     const result = noted.call(bash('git push origin feat-c'));
     assert.equal(result.deny, null, 'R-9 G1 passes');
-    assert.match(result.notes.join('\n'), /let through unchecked/, 'R-9 G1 note');
+    assert.match(said(result.notes), /let through unchecked/, 'R-9 G1 note');
 
     // No check here read a programme file, binding or store: the record folder is the only thing written.
     assert.deepEqual(fs.readdirSync(home), ['gate-chats']);
@@ -370,7 +382,7 @@ test('a gate chat check that cannot run refuses a G2 verdict and lets a G1 push 
     const notes = [];
     const deny = route.preToolUse({ session_id: `cli-${gate}`, transcript_path: file, cwd: work, effort: { level: EFFORT[gate] }, ...payload }, { environment: { CLAUDE_CODE_HOST_SESSION_ID: `local_${gate}` }, registry, notes, gateChats: broken });
     if (refused) assert.match(String(deny), /could not run \(module half-written\), so a verdict that may be this review chat's second is refused/);
-    else { assert.equal(deny, null); assert.match(notes.join('\n'), /let through unchecked/); }
+    else { assert.equal(deny, null); assert.match(said(notes), /let through unchecked/); }
   }
 });
 
@@ -415,6 +427,62 @@ test('a G0 call that spells its script name is still read for a plan bind or evi
   assert.match(String(g0.call(bash(`node repo/scripts/toolkit-store."cjs" save --store ../t --path evidence/other/PLAN.md --message plan ${'{,}'.repeat(40)}`)).deny), /brace expansions/);
   // Its own plan spelled the same way still passes.
   assert.equal(g0.call(bash('node repo/scripts/toolkit-store."cjs" save --store ../t --path evidence/g0-1790-plan/PLAN.md --message plan')).deny, null);
+});
+
+// PR 2072 G2 L4 (#1005): the check compared `bind`, `save`, `--assignment` and `--path` as written, and
+// the reader keeps a backslash inside a bare word, so `bi\nd` or `--assign\ment`, which bash runs as
+// `bind --assignment`, gave no plan effect and a planning chat bound or saved under another plan. Red
+// before: each passed. PowerShell keeps the backslash, so there the words stay as written.
+test('a G0 call that spells bind, save or their options as the shell joins them is still read', t => {
+  const dir = scratch(t);
+  const work = checkout(dir);
+  const home = path.join(dir, 'home');
+  fs.mkdirSync(home);
+  const g0 = session(t, { gate: 'G0', folder: work, home });
+  assert.equal(g0.call(bash('node skills/github-program-reconciler/scripts/programme.cjs bi\\nd --issue 1790 --assign\\ment g0-1790-plan --session s')).deny, null, 'own plan, spelled');
+  for (const command of [
+    'node skills/github-program-reconciler/scripts/programme.cjs bi\\nd --issue 1790 --assignment other-id --session s',
+    'node skills/github-program-reconciler/scripts/programme.cjs bind --issue 1790 --assign\\ment other-id --session s',
+    'node skills/github-program-reconciler/scripts/programme.cjs b"in"d --issue 1790 --assign\\ment=other-id --session s',
+    'node repo/scripts/toolkit-store.cjs sa\\ve --store ../t --path evidence/other/PLAN.md --message plan',
+    'node repo/scripts/toolkit-store.cjs save --store ../t --pa\\th evidence/other/PLAN.md --message plan',
+    'node repo/scripts/toolkit-store.cjs save --store ../t --pa\\th=evidence/other/PLAN.md --message plan',
+  ]) assert.match(String(g0.call(bash(command)).deny), /plans g0-1790-plan/, command);
+  // Its own plan spelled the same way still passes.
+  assert.equal(g0.call(bash('node repo/scripts/toolkit-store.cjs sa\\ve --store ../t --pa\\th evidence/g0-1790-plan/PLAN.md --message plan')).deny, null);
+});
+
+// PR 2114 G2 L2 (#1005): the evidence store saves a path written with backslashes, and a folder with no
+// last slash, but the check read a plan only from evidence/<plan>/..., so either saved under another plan.
+// Red before: each of the first group but evidence/other/ passed.
+test('a G0 evidence save names its plan with backslashes or as a folder too', t => {
+  const dir = scratch(t);
+  const work = checkout(dir);
+  const home = path.join(dir, 'home');
+  fs.mkdirSync(home);
+  const g0 = session(t, { gate: 'G0', folder: work, home });
+  const save = (file, tool_name = 'PowerShell') => g0.call({ tool_name, tool_input: { command: `node repo/scripts/toolkit-store.cjs save --store ../t --path ${file} --message plan` } }).deny;
+  const { storePath } = require('../scripts/toolkit-store.cjs');
+  for (const [file, saved] of [['evidence\\other\\PLAN.md', 'evidence/other/PLAN.md'], ['evidence/other', 'evidence/other'], ['evidence\\other', 'evidence/other'], ['evidence/other/', 'evidence/other'], ['evidence\\other\\', 'evidence/other'], ['evidence/other-v1.2', 'evidence/other-v1.2']]) {
+    assert.equal(storePath(file), saved, 'the store takes it');
+    for (const [tool, written] of [['PowerShell', file], ['PowerShell', `'${file}'`], ['Bash', `'${file}'`], ['mcp__terminal__run_in_terminal', file]]) {
+      assert.match(String(save(written, tool)), /brief is for plan g0-1790-plan, but this call is for plan other/, `${tool}: ${written}`);
+    }
+  }
+  // Its own plan passes in every form, and so does a file that stands in no plan's folder.
+  for (const file of ['evidence\\g0-1790-plan\\PLAN.md', 'evidence/g0-1790-plan', 'evidence\\g0-1790-plan\\', 'evidence/notes.md', 'archives\\other\\PLAN.md']) assert.equal(save(file), null, file);
+});
+
+// PR 2114 G2 L4 (#1005): no test held these branches. A value spelled as bash joins it, given after a
+// space, names the plan bash saves under; PowerShell keeps the backslash, so there the words stay as
+// written and name no subcommand or option.
+test('a spelled plan value counts in bash, and PowerShell keeps a backslash in a word', t => {
+  const read = (command, tool_name = 'Bash') => route.chatEffects({ tool_name, cwd: os.tmpdir(), tool_input: { command } }, null).map(effect => effect.plan);
+  assert.ok(read('node repo/scripts/toolkit-store.cjs save --store ../t --path evid\\ence/other/PLAN.md --message plan').includes('other'));
+  assert.ok(read('node skills/github-program-reconciler/scripts/programme.cjs bind --issue 5 --assignment g0-oth\\er').includes('g0-other'));
+  for (const command of ['node skills/github-program-reconciler/scripts/programme.cjs bi\\nd --issue 5 --assignment other', 'node skills/github-program-reconciler/scripts/programme.cjs bind --issue 5 --assign\\ment other', 'node repo/scripts/toolkit-store.cjs sa\\ve --store ../t --path evidence/other/PLAN.md']) {
+    assert.deepEqual(read(command, 'PowerShell'), [], command);
+  }
 });
 
 // PR 2055 G2 L3 (#1005): the script names were matched in lower case only, so an upper-case name,
@@ -483,13 +551,16 @@ test('a G0 refused for a plan under another name is told the naming rule', t => 
   assert.match(String(store.judge({ chat: { ...chat, id: 'local_two', assignment: null }, effects: [{ kind: 'plan', plan: 'a' }, { kind: 'plan', plan: 'b' }] }).deny), /plan a and plan b\. If this is the same plan under another name/, 'two plans in one call');
 });
 
-test('a G2 verdict sent on standard input or in a variable is read or refused', t => {
+test('a G2 verdict sent on standard input, in a variable or from a file the call writes is read or refused', t => {
   const dir = scratch(t);
   const work = checkout(dir);
   const home = path.join(dir, 'home');
   fs.mkdirSync(home);
   const second = verdict(B);
   const json = JSON.stringify({ body: second });
+  fs.mkdirSync(path.join(work, 'sub'));
+  fs.writeFileSync(path.join(work, 'old.md'), verdict(A));
+  fs.writeFileSync(path.join(work, 'sub', 'there.md'), second);
   const shapes = [
     [`gh pr comment 1790 --body-file - <<'EOF'\n${second}\nEOF`, /already gave its verdict for head aaaaaaa/],
     [`gh pr comment 1790 -F - <<'EOF'\n${second}\nEOF`, /already gave its verdict/],
@@ -504,6 +575,23 @@ test('a G2 verdict sent on standard input or in a variable is read or refused', 
     // Not a verdict, or this chat's own head again: passes.
     [`gh pr comment 1790 --body-file - <<'EOF'\nA note for the builder.\nEOF`, null],
     [`gh api repos/acme/app/issues/1790/comments -F body=@- <<'EOF'\n${verdict(A)}\nEOF`, null],
+    // PR 1854 G2 M1: the call writes the body file itself, so on disk it is missing or still the old text.
+    [`cat > v.md <<'EOF'\n${second}\nEOF\ngh pr comment 1790 --body-file v.md`, /already gave its verdict for head aaaaaaa/],
+    [`cat <<'EOF' > v.md\n${second}\nEOF\ngh pr comment 1790 --body-file=v.md`, /already gave its verdict/],
+    [`cat > v.json <<'EOF'\n${json}\nEOF\ngh api repos/acme/app/issues/1790/comments --input v.json`, /already gave its verdict/],
+    [`cat > v.md <<'EOF'\n${second}\nEOF\ngh api repos/acme/app/issues/1790/comments -F body=@v.md`, /already gave its verdict/],
+    [`cat > v.md <<EOF\n${second}$X\nEOF\ngh pr comment 1790 --body-file v.md`, /cannot read before it runs/],
+    ...['printf "%s" "$V" > old.md', 'printf x >old.md', 'node draft.cjs | tee old.md', 'cp next.md old.md', 'cp drafts/old.md .', 'mv next.md ./old.md', 'node draft.cjs > "$F"', 'python -c "open(\'old.md\',\'w\')"',
+      "bash -c 'node draft.cjs > old.md'", 'sed -i s/a/b/ old.md', 'git checkout next -- old.md','cat next.md >> old.md'].map(write => [`${write} && gh pr comment 1790 --body-file old.md`, /cannot read before it runs/]),
+    ['node draft.cjs && gh pr comment 1790 --body-file not-there-yet.md', /cannot read before it runs/],
+    ['cd "$D" && gh pr comment 1790 --body-file v.md', /cannot read before it runs/],
+    ['cd sub && gh pr comment 1790 --body-file there.md', /already gave its verdict/],
+    // A file the call only reads, or one that holds this chat's own head, passes.
+    ['cat old.md && gh pr comment 1790 --body-file old.md', null],
+    ['cp old.md kept.md && gh pr comment 1790 --body-file old.md', null],
+    ['cp old.md sub/old.md && gh pr comment 1790 --body-file old.md', null],
+    ['node check.cjs && gh pr comment 1790 --body-file old.md 2>&1', null],
+    [`cat > v.md <<'EOF'\n${verdict(A)}\nEOF\ngh pr comment 1790 --body-file v.md`, null],
     ['gh pr view 1790 --json body', null],
     ['gh api repos/acme/app/issues/1790/comments --jq ".[].body"', null],
   ];

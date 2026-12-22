@@ -21,11 +21,11 @@ const successor = { session: 'controller-2', prefix: 'INT-TK421-' };
 const builder = { session: 'builder-1', prefix: 'INT-TK421-' };
 const green = name => ({ __typename: 'CheckRun', databaseId: 1, name, status: 'COMPLETED', conclusion: 'SUCCESS', isRequired: false, checkSuite: { app: { databaseId: 15368 }, workflowRun: { event: 'pull_request', file: { path: '.github/workflows/validate.yml' } } } });
 const CATALOGUE = [
-  { issue: 423, label: 'C2', class: 'COMMITTED', parent: 421, order: 1 },
-  { issue: 467, label: 'Shared H', class: 'COMMITTED', parent: 421, order: 2 },
-  { issue: 469, label: 'H1', class: 'COMMITTED', parent: 467, order: 3 },
-  { issue: 470, label: 'H2', class: 'COMMITTED', parent: 467, order: 4 },
-  { issue: 471, label: 'H3', class: 'COMMITTED', parent: 467, order: 5 },
+  { issue: 423, class: 'COMMITTED', parent: 421, order: 1 },
+  { issue: 467, class: 'COMMITTED', parent: 421, order: 2 },
+  { issue: 469, class: 'COMMITTED', parent: 467, order: 3 },
+  { issue: 470, class: 'COMMITTED', parent: 467, order: 4 },
+  { issue: 471, class: 'COMMITTED', parent: 467, order: 5 },
 ];
 
 test('T10 the playbook governed record is the record a takeover reads', () => {
@@ -221,7 +221,7 @@ test('only the appointed controller writes: every command x scenario x role', ()
   const cli = require('../../skills/github-program-reconciler/scripts/programme.cjs');
   const dir = fs.mkdtempSync(path.join(require('node:os').tmpdir(), 'programme-split-'));
   const file = (name, value) => { const target = path.join(dir, `${name}.json`); fs.writeFileSync(target, JSON.stringify(value)); return target; };
-  const catalogue = file('catalogue', { outcomes: CATALOGUE });
+  const catalogue = file('catalogue', { outcomes: CATALOGUE.map(({ order, ...outcome }) => outcome) });
   const patches = {
     ordinary: file('ordinary', { next_action: 'Continue the build' }),
     uat: file('uat', { uat: { state: 'PASSED', at_head: SHA_A } }),
@@ -713,7 +713,7 @@ test('a G2 return made on a merge train PR is consumed on the task whose PR the 
   // Train bodies as the merge train tool writes them (its own body()), so the rows it writes under
   // `### Ejected` for PRs that never boarded are read exactly as they appear on a live train.
   const mergeTrain = require('../scripts/toolkit-merge-train.cjs');
-  const boarded = (pr, head) => ({ pr, head, g2: `https://github.com/acme/app/pull/${pr}#issuecomment-1`, tier: 'RISKY', bump: 'patch', uat: 'UAT: NOT_REQUIRED (internal)', links: ['Refs #423'] });
+  const boarded = (pr, head) => ({ pr, head, g2: `https://github.com/acme/app/pull/${pr}#issuecomment-1`, tier: 'RISKY', uat: 'UAT: NOT_REQUIRED (internal)', links: ['Refs #423'] });
   const realBody = ({ members, ejected = [] }) => mergeTrain.body(mergeTrain.checkManifest({ repository: 'acme/app', members: members.map(([pr, head]) => boarded(pr, head)), ejected }));
   const openTrain = (w, body) => {
     w.pr(MEMBER, { head: MEMBER_HEAD, state: 'OPEN' });
@@ -733,7 +733,7 @@ test('a G2 return made on a merge train PR is consumed on the task whose PR the 
 
   await t.test('T4 the task\'s PR is in the open train\'s "### Ejected" table (never boarded, still open at that head): not counted', () => {
     const w = world({ prs: [[MEMBER, 'OPEN']] });
-    const body = realBody({ members: [[OTHER_TASK, OTHER_HEAD]], ejected: [{ pr: MEMBER, head: MEMBER_HEAD, reason: 'conflicts with the train; land it on its own or rejoin after a delta review of the resolution' }] });
+    const body = realBody({ members: [[OTHER_TASK, OTHER_HEAD]], ejected: [{ pr: MEMBER, head: MEMBER_HEAD, reason: 'conflicts with the train; land it on its own, or rejoin once find --pr says its resolution carries or is reviewed' }] });
     assert.match(body, new RegExp(`^### Ejected$[\\s\\S]*^\\| #${MEMBER} \\| \`${MEMBER_HEAD}\` \\|`, 'm'), 'the tool lists the PR under its Ejected table');
     openTrain(w, body);
     w.record('G2', TRAIN_HEAD);
@@ -750,7 +750,7 @@ test('a G2 return made on a merge train PR is consumed on the task whose PR the 
   await t.test('T4 the task\'s PR boarded and was ejected again ("Ejected:" line, its boarding reverted): not counted', () => {
     const w = world({ prs: [[MEMBER, 'OPEN']] });
     const merge = sha('e1e1e1e'), revert = sha('f2f2f2f');
-    const body = realBody({ members: [[OTHER_TASK, OTHER_HEAD]], ejected: [{ pr: MEMBER, head: MEMBER_HEAD, reason: 'failed CI on the train', merge, bump: 'patch', reverts: [{ commit: revert, of: merge }] }] });
+    const body = realBody({ members: [[OTHER_TASK, OTHER_HEAD]], ejected: [{ pr: MEMBER, head: MEMBER_HEAD, reason: 'failed CI on the train', merge, reverts: [{ commit: revert, of: merge }] }] });
     assert.match(body, new RegExp(`^Ejected: #${MEMBER} at`, 'm'));
     openTrain(w, body);
     w.record('G2', TRAIN_HEAD);

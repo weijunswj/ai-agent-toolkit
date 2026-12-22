@@ -36,6 +36,8 @@ const CACHE_FINGERPRINT_PATHS = [
   "repo/scripts/toolkit-v3-native-helper-adapter-codex.cjs",
   "repo/scripts/toolkit-codex-helper-hook.cjs",
   "repo/scripts/toolkit-attribution-guard.cjs",
+  "repo/scripts/toolkit-push-reader.cjs",
+  "repo/scripts/toolkit-push-destinations.cjs",
   "repo/scripts/toolkit-push-check.cjs",
   "repo/scripts/toolkit-claude-agent-hook.cjs",
   "repo/scripts/toolkit-gate-contract-compiler.cjs",
@@ -1265,6 +1267,7 @@ function orphanedToolkitStateMessage(evidence) {
 
 const SETUP_JOURNAL_FILE = 'ai-agent-toolkit-setup-journal.json';
 const SETUP_JOURNAL_RESOLVED = new Set(['completed', 'failed-no-effect', 'rolled-back']);
+const UNREADABLE_ENTRY = Object.freeze({ status: 'unreadable', step: 'unknown' });
 
 function setupJournalPath(codexHome) {
   return path.join(codexHome, SETUP_JOURNAL_FILE);
@@ -1272,10 +1275,14 @@ function setupJournalPath(codexHome) {
 
 // Records each native mutation before it starts so an interrupted or ambiguous outcome is never
 // retried blindly. Holds identities, versions and digests only, never Codex config contents.
+// A file here that cannot be read as an entry is evidence too: it is moved aside, never written over.
 class CodexSetupJournal {
-  #path; #entry = null; #resolved = null;
+  #path; #rename; #entry = null; #resolved = null;
 
-  constructor(codexHome) { this.#path = setupJournalPath(codexHome); }
+  constructor(codexHome, { rename = fs.renameSync } = {}) {
+    this.#path = setupJournalPath(codexHome);
+    this.#rename = rename;
+  }
 
   get path() { return this.#path; }
   get isOpen() { return this.#entry?.status === 'in-progress'; }
@@ -1286,9 +1293,21 @@ class CodexSetupJournal {
     try {
       entry = readJson(this.#path);
     } catch {
-      return { status: 'unreadable', step: 'unknown' };
+      return { ...UNREADABLE_ENTRY };
     }
-    return SETUP_JOURNAL_RESOLVED.has(entry?.status) ? null : entry;
+    if (!entry || typeof entry !== 'object' || Array.isArray(entry)) return { ...UNREADABLE_ENTRY };
+    return SETUP_JOURNAL_RESOLVED.has(entry.status) ? null : entry;
+  }
+
+  // Unreadable records moved aside by earlier runs, oldest first.
+  setAside() {
+    const { dir, name, ext } = path.parse(this.#path);
+    let files;
+    try { files = fs.readdirSync(dir); } catch (error) {
+      if (error.code === 'ENOENT') return [];
+      throw error;
+    }
+    return files.filter((file) => file.startsWith(`${name}.unreadable-`) && file.endsWith(ext)).sort().map((file) => path.join(dir, file));
   }
 
   // A step begun after this run resolved an earlier entry keeps that entry inside the new one, so
@@ -1311,12 +1330,26 @@ class CodexSetupJournal {
     this.#flush();
   }
 
+  // Returns the path an unreadable record was moved to, or '' when the entry itself was kept.
   resolveByReadback(previous) {
-    const entry = { ...previous };
+    const aside = previous.status === UNREADABLE_ENTRY.status ? this.#moveAside() : '';
+    const entry = aside ? { schema: 1, step: previous.step, unreadable_record: path.basename(aside) } : { ...previous };
     delete entry.previous_entry; // one earlier record is enough evidence; the chain never grows
     this.#entry = { ...entry, status: 'completed', resolved_by: 'verified-readback', resolved_at: new Date().toISOString() };
     this.#resolved = this.#entry;
     this.#flush();
+    return aside;
+  }
+
+  // The random part keeps two records moved in the same moment apart, so none replaces another.
+  #moveAside() {
+    const { dir, name, ext } = path.parse(this.#path);
+    const stamp = new Date().toISOString().replace(/[:.]/g, '-');
+    const aside = path.join(dir, `${name}.unreadable-${stamp}-${crypto.randomBytes(4).toString('hex')}${ext}`);
+    try { this.#rename(this.#path, aside); } catch (error) {
+      throw new Error(`The setup journal at ${this.#path} cannot be read and could not be moved aside (${error.message}). It stays as it was and setup made no native marketplace or plugin change; close whatever holds the file and rerun.`);
+    }
+    return aside;
   }
 
   #flush() {
@@ -1527,7 +1560,8 @@ class CodexToolkitWriteTransaction {
     if (!(state.ok || ownCopyVerifies) || this.#inspectBinding(pluginList).status !== 'bound') {
       throw new Error(pendingJournalMessage(pending, this.#journal.path));
     }
-    this.#journal.resolveByReadback(pending);
+    const aside = this.#journal.resolveByReadback(pending);
+    if (aside) this.#warnings.push(`An earlier setup record could not be read. The installed Toolkit copy verifies, so setup carried on and kept that record at ${aside}.`);
     return { pluginList, state };
   }
 

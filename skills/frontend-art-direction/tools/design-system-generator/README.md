@@ -36,13 +36,7 @@ Run from the trusted installed skill copy, not from an arbitrary consumer repo r
 - `.claude/skills/frontend-art-direction/` when that is the trusted Claude project skill copy.
 - `~/.claude/skills/frontend-art-direction/` when that is the trusted Claude personal skill copy.
 
-PowerShell example:
-
-```powershell
-python "<TRUSTED_UI_UX_SKILL_DIR>\tools\design-system-generator\scripts\design_system.py" "SaaS dashboard" --project-name "Example"
-```
-
-Bash example:
+Example (on Windows the command may be `python` instead of `python3`):
 
 ```bash
 python3 "<TRUSTED_UI_UX_SKILL_DIR>/tools/design-system-generator/scripts/design_system.py" "SaaS dashboard" --project-name "Example"
@@ -50,8 +44,8 @@ python3 "<TRUSTED_UI_UX_SKILL_DIR>/tools/design-system-generator/scripts/design_
 
 From the trusted generator folder itself:
 
-```powershell
-python .\scripts\design_system.py "SaaS dashboard" --project-name "Example" --format markdown
+```bash
+python3 scripts/design_system.py "SaaS dashboard" --project-name "Example" --format markdown
 ```
 
 Or import directly from Python after adding this folder's local script directory to `sys.path`:

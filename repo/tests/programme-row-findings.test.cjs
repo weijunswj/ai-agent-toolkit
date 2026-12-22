@@ -14,6 +14,7 @@ const ROOT = process.env.A2A_SOURCE_ROOT || path.resolve(__dirname, '../..');
 const state = require(path.join(ROOT, 'skills/github-program-reconciler/scripts/programme-state.cjs'));
 const cli = require(path.join(ROOT, 'skills/github-program-reconciler/scripts/programme.cjs'));
 const order = require(path.join(ROOT, 'skills/github-program-reconciler/scripts/programme-holder-order.cjs'));
+const { BLOCKER_PARTS_READERS_SINCE } = require(path.join(ROOT, 'skills/github-program-reconciler/scripts/programme-readers.cjs'));
 const { FakeGitHub } = require('./toolkit-programme-fake-github.cjs');
 
 const controller = { session: 'controller-1', prefix: 'INT-TK421-' };
@@ -100,7 +101,280 @@ test('R39: a merged, green tracked PR raises READY_TO_CLOSE only once every row 
   fx.pass();
   const ready = fx.reconciler().run().findings.find(entry => entry.code === 'READY_TO_CLOSE' && entry.issue === 30);
   assert.ok(ready, 'every row settled: ready to close');
-  assert.match(ready.detail, /; 1 of 1 row done$/);
+  assert.match(ready.detail, /; 1 of 1 row done; /);
+});
+
+// #1808 row 145: READY_TO_CLOSE took a plain ack for a day, so a task whose close was the owner's left both the
+// controller's list and the owner's for 5 hours. Red on 3.331.2: the plain ack was taken.
+const ready = (options = {}) => {
+  const fx = fixture({ ...options, page: PAGE.replace('- [ ] One', '- [x] One') });
+  const { doc, sha: blob } = fx.store.read('child', 30);
+  fx.store.write('child', 30, { ...doc, candidate: { ...doc.candidate, branch: 'feature' } }, { sha: blob, previous: doc });
+  fx.merged = () => new Date(fx.github.clock).toISOString();
+  fx.pr(60, '1', { branch: 'feature', contexts: [green('validate')], mergedAt: fx.merged() });
+  fx.verdict(60, '1');
+  fx.pass();
+  const attentionDir = tmp();
+  const deps = fx.deps;
+  fx.deps = () => ({ ...deps(), attentionDir });
+  fx.hold = argv => fx.run([...argv, '--controller', '--session', controller.session, '--prefix', controller.prefix]);
+  fx.finding = () => fx.open('READY_TO_CLOSE')[0];
+  fx.cell = () => fx.github.issues.get(421).body.split('\n').find(line => line.includes('|#30|')).split('|').slice(3, 5).join(' | ');
+  fx.steps = () => { fx.run(['attention']); return require(path.join(ROOT, 'skills/github-program-reconciler/scripts/programme-attention-cache.cjs')).readCache('acme/app', fx.deps()).owner_steps; };
+  return fx;
+};
+
+test('red-first (row 145): a plain ack of READY_TO_CLOSE is refused and names every way on', () => {
+  const fx = ready();
+  assert.match(fx.cell(), /^AWAITING SIGN-OFF \| .*Controller: close it$/);
+  const { id } = fx.finding();
+  assert.throws(() => fx.hold(['ack', '--finding', id, '--next', 'close it tomorrow']), error => {
+    assert.equal(error.code, 'FINDING_ACK_OWNER_ONLY');
+    for (const way of [/close the task/, /add the rows still owed/, /record what it waits on as a blocker/, /hand it over with ack --owner/]) assert.match(error.message, way);
+    return true;
+  });
+  assert.equal(fx.finding().state, 'new', 'nothing was written');
+});
+
+// #1808 row 146: live switch-ons stood in a task's FIX part and in no DONE WHEN row, so ticking the rows made it read
+// ready to close. Red on 3.331.8: nothing quoted the FIX part, and the story was posted.
+const FIX = 'Two parts:\n\n- **Reader:** it reads the table.\n- Turn the sweep on for the live repository\n  once it ships.\n\nNobody switches it on by hand. The docs say so.';
+test('red-first (row 146): a ready close quotes each FIX item, one no row names too, in the report and the attention list', () => {
+  const fx = ready();
+  fx.github.issues.get(30).body = fx.github.issues.get(30).body.replace('### FIX\n\nF.', `### FIX\n\n${FIX}`);
+  const found = fx.pass().findings.find(entry => entry.code === 'READY_TO_CLOSE' && entry.issue === 30);
+  assert.match(found.detail, /; check each against the rows before the close, FIX items: 1\. \*\*Reader:\*\* it reads the table\.; 2\. Turn the sweep on for the live repository once it ships\.; 3\. Nobody switches it on by hand\.; 4\. The docs say so\.$/);
+  const listed = fx.run(['attention']).findings.find(entry => entry.code === 'READY_TO_CLOSE');
+  assert.deepEqual(listed.fix_items, ['**Reader:** it reads the table.', 'Turn the sweep on for the live repository once it ships.', 'Nobody switches it on by hand.', 'The docs say so.']);
+  assert.match(listed.next_action, /check each FIX item on its page against the rows .* add a row for any item left/);
+  fx.output = '';
+  cli.main(['attention'], fx.deps());
+  assert.match(fx.output, /FIX items to check against the rows:\n {2}- \*\*Reader:\*\* it reads the table\.\n {2}- Turn the sweep on/);
+  // A page that could not be read says so, and the list still shows.
+  const { request } = fx.github;
+  fx.github.request = function refusePage(...args) { return args[0] === 'GET' && /issues\/30$/.test(args[1]) ? { status: 502, json: {} } : request.apply(this, args); };
+  fx.output = '';
+  cli.main(['attention'], fx.deps());
+  fx.github.request = request;
+  assert.match(fx.output, /Its FIX part could not be read here: read it on the page/);
+});
+
+test('red-first (row 146): the closing story of a task with FIX items needs its word that they were checked', () => {
+  const fx = ready();
+  const page = fx.github.issues.get(30);
+  page.body = page.body.replace('### FIX\n\nF.', `### FIX\n\n${FIX}`);
+  const file = path.join(tmp(), 'story.txt');
+  const story = (text, extra = []) => { fs.writeFileSync(file, text); fx.output = ''; cli.main(['closing-comment', '--issue', '30', '--body-file', file, ...extra], fx.deps()); return JSON.parse(fx.output); };
+  Object.assign(page, { state: 'closed', state_reason: 'completed', closed_at: new Date(fx.github.clock).toISOString() });
+  for (const [text, extra] of [['Shipped. Refs #30', []], ['Shipped. Refs #30', ['--dry-run']], ['Shipped.\nFIX checked:\nRefs #30', []], ['Shipped; FIX checked: yes', []]]) {
+    assert.throws(() => story(text, extra), error => error.code === 'FIX_UNCHECKED' && /2\. Turn the sweep on for the live repository once it ships\./.test(error.message) && /reopen #30 and add a row for it/.test(error.message), text);
+  }
+  assert.equal(story('Shipped.\nFIX checked: the reader is row 1; the sweep went live with PR 60; the rest is in the docs.\nRefs #30').outcome, 'POSTED');
+  // Nothing to check: closed as not planned, or a page whose FIX part is not written.
+  for (const change of [{ state_reason: 'not_planned' }, { body: page.body.replace(FIX, 'Not written yet.') }]) {
+    Object.assign(page, { state_reason: 'completed' }, change);
+    assert.equal(story('Shipped. Refs #30', ['--dry-run', '--force-another']).outcome, 'DRY_RUN');
+  }
+});
+
+test('row 146: the FIX reader takes every list line, table row and sentence, and never guesses from a page that is no task', () => {
+  const { fixItems, shownItems } = require(path.join(ROOT, 'skills/github-program-reconciler/scripts/programme-fix-items.cjs'));
+  const layout = require(path.join(ROOT, 'skills/github-program-reconciler/scripts/programme-page-layout.cjs'));
+  const on = text => fixItems(PAGE.replace('### FIX\n\nF.', `### FIX\n\n${text}`), layout);
+  assert.deepEqual(on('1. One\n   - nested\n2. [x] Two\n\n| Part | What |\n| --- | --- |\n| a | b |'), ['One', 'nested', 'Two', '| Part | What |', '| a | b |']);
+  assert.deepEqual(on('Use `a.cjs` v3.2 here; then switch it on. (After e.g. a release.)'), ['Use `a.cjs` v3.2 here', 'then switch it on.', '(After e.g. a release.)']);
+  assert.deepEqual(on('Do it. In two steps:\n\n- a\n- b'), ['Do it.', 'a', 'b']);
+  assert.deepEqual(on('One.\n\n```\n- sample\n```\n<!-- - hidden -->'), ['One.']);
+  assert.deepEqual([on('Not written yet.'), fixItems('## WHY\n\n### FIX\n\nA bug report.', layout), fixItems('', layout)], [[], [], []]);
+  assert.equal(on('One.\n\n<!-- never closed\n- hidden?'), null, 'a comment left open is said, never guessed at');
+  assert.equal(on('```\nnever closed'), null, 'a page that cannot be split is said, never read as no FIX part');
+  const many = shownItems(on(Array.from({ length: 23 }, (_, i) => `- item ${i + 1} ${'x'.repeat(i ? 0 : 400)}`).join('\n')));
+  assert.deepEqual([many.length, many[0].length, many.at(-1)], [21, 300, 'and 3 more: read the FIX part on the page']);
+});
+
+// PR 2207 G2 L3 (#1808 row 148): a plain ack was refused, yet a dispose with any words took the close off every list
+// until the next merge. Red on 3.331.8: the plain words were taken.
+test('red-first (row 148): READY_TO_CLOSE is disposed only by the owner\'s own record that the task stays open', () => {
+  const fx = ready();
+  const day = new Date(fx.github.clock).toISOString().slice(0, 10);
+  const dispose = reason => fx.hold(['dispose', '--finding', fx.finding().id, '--reason', reason]);
+  const refused = (reason, want) => assert.throws(() => dispose(reason), error => error.code === 'FINDING_REASON_UNCHECKED' && want.test(error.message), reason);
+  refused('later', /post their decision as an OWNER-DECISION record on #30, then give --reason "owner #30 after \d{4}-\d\d-\d\d: .*Else close the task as completed if every criterion is met, add the rows still owed/);
+  refused('task #31: lands first', /post their decision/);
+  refused(`owner #30 after ${day}: they want it open for the next slice`, /#30 has no owner record/);
+  refused('owner #30 after 2020-01-01: an old word', /from before this finding/);
+  refused(`owner #31 after ${day}: another task's record`, /read on #30 or #421, not #31/);
+  fx.github.addComment(30, { body: 'INT-TK421-103 OWNER-DECISION: keep it open for the next slice\n---\n- owner' });
+  const { request } = fx.github;
+  fx.github.request = function refuseComments(...args) { return /issues\/30\/comments/.test(args[1]) ? { status: 502, json: {} } : request.apply(this, args); };
+  refused(`owner #30 after ${day}: they want it open for the next slice`, /could not be read, so nothing was written: run the command again/);
+  fx.github.request = request;
+  assert.equal(fx.finding().state, 'new', 'nothing was written');
+  dispose(`owner #30 after ${day}: they want it open for the next slice`);
+  fx.pass();
+  assert.equal(fx.finding(), undefined);
+  // A later merge is a new fact, and the record from before it does not answer it.
+  fx.github.clock += 48 * 60 * 60 * 1000;
+  fx.github.prs.get(60).mergedAt = fx.merged();
+  fx.pass();
+  assert.equal(fx.finding().state, 'new');
+  refused(`owner #30 after ${day}: the same word again`, /from before this finding/);
+});
+
+// PR 2207 G2 L4 (#1808 row 149): a pull request closed unmerged can never land, yet the blocker on it still hid the due
+// close once its BLOCKER_DEAD was answered. Red on 3.331.8: no READY_TO_CLOSE.
+test('red-first (PR 2211 L1): an owner record on the parent answers a ready close only when it names the task', () => {
+  const fx = ready();
+  const day = new Date(fx.github.clock).toISOString().slice(0, 10);
+  const dispose = () => fx.hold(['dispose', '--finding', fx.finding().id, '--reason', `owner #421 after ${day}: the next slice`]);
+  for (const body of ['INT-TK421-104 OWNER-DECISION: the lane cap is five', 'INT-TK421-105 OWNER-DECISION: #301 and other/app#30 stay open', 'Note: #30 is nearly done']) {
+    fx.github.addComment(421, { body: `${body}\n---\n- owner` });
+    assert.throws(dispose, error => error.code === 'FINDING_REASON_UNCHECKED' && /#421 has no owner record .* that names #30/.test(error.message), body);
+  }
+  fx.github.addComment(421, { body: 'INT-TK421-106 OWNER-DECISION: two tasks stay open\n---\n- #30 and #31, for the next slice' });
+  dispose();
+  assert.equal(fx.finding(), undefined);
+});
+
+test('red-first (PR 2211 L2): a blocker on something that does not exist is dead, and hides no due close', () => {
+  for (const text of ['pr #999: its reader lands first', 'task #999: lands first', 'task #999 row 5: lands first', 'task #60: lands first']) {
+    const fx = ready({ minToolkit: BLOCKER_PARTS_READERS_SINCE });
+    const { doc, sha: blob } = fx.store.read('child', 30);
+    fx.store.write('child', 30, { ...doc, blockers: [text] }, { sha: blob, previous: doc });
+    const report = fx.pass();
+    assert.ok(fx.finding(), text);
+    const [dead] = fx.open('BLOCKER_DEAD');
+    assert.match(report.findings.find(entry => entry.code === 'BLOCKER_DEAD').detail, /^(?:there is no pull request #999|#(?:999|60) is no task) here, so this can never be met: /);
+    fx.hold(['dispose', '--finding', dead.id, '--reason', 'seen']);
+    fx.github.clock += 30 * 60 * 60 * 1000;
+    fx.pass();
+    assert.ok(fx.finding(), `${text}: once that is answered`);
+  }
+  // Until min_toolkit reads BLOCKER_DEAD, the hand recheck says why instead, never nothing.
+  const old = ready();
+  const { doc, sha: blob } = old.store.read('child', 30);
+  old.store.write('child', 30, { ...doc, blockers: ['pr #999: its reader lands first'] }, { sha: blob, previous: doc });
+  const report = old.pass();
+  assert.ok(old.finding());
+  assert.match(report.findings.find(entry => entry.code === 'BLOCKED_RECHECK').detail, /there is no pull request #999 here/);
+});
+
+test('red-first (row 149): a blocker that can never be met does not hide a due close', () => {
+  const fx = ready();
+  const patch = path.join(tmp(), 'patch.json');
+  fs.writeFileSync(patch, JSON.stringify({ blockers: ['pr #70: its reader lands first'] }));
+  fx.github.addPr(70, { head: sha(70), body: 'Refs #31' });
+  fx.hold(['update', '--issue', '30', '--patch', patch]);
+  fx.pass();
+  assert.equal(fx.finding(), undefined, 'PR #70 is open');
+  fx.github.addPr(70, { head: sha(70), body: 'Refs #31', state: 'CLOSED', merged: false });
+  fx.pass();
+  assert.ok(fx.finding(), 'closed unmerged: the close shows beside BLOCKER_DEAD');
+  for (const dead of fx.open('BLOCKER_DEAD')) fx.hold(['dispose', '--finding', dead.id, '--reason', 'seen']);
+  fx.pass();
+  assert.ok(fx.finding(), 'and once that is answered');
+  assert.deepEqual(fx.reconciler().run().close_list.map(entry => entry.issue), [30]);
+});
+
+test('red-first (row 145): a close handed to the owner reads as the owner\'s OK on the page and in the owner steps, past the due time too, until a later merge', () => {
+  const fx = ready();
+  assert.deepEqual(fx.steps(), []);
+  fx.hold(['ack', '--finding', fx.finding().id, '--next', 'reply ok to close #30', '--owner']);
+  assert.match(fx.cell(), /Owner: OK to close$/, 'the ack draws the row');
+  const step = [{ issue: 30, kind: 'close_ok', pr: 60, at_head: sha(60), needs: null }];
+  assert.deepEqual(fx.steps(), step);
+  assert.deepEqual(fx.run(['attention']).owner_waits.map(wait => [wait.issue, wait.ask]), [[30, 'OK to close']]);
+  fx.pass();
+  assert.match(fx.cell(), /Owner: OK to close$/);
+  // A day on, the missed ask is the controller's to repeat; the close is still the owner's.
+  fx.github.clock += 25 * 60 * 60 * 1000;
+  fx.pass();
+  assert.equal(fx.finding().state, 'new');
+  assert.match(fx.cell(), /Owner: OK to close$/);
+  assert.deepEqual(fx.steps(), step);
+  assert.throws(() => fx.hold(['ack', '--finding', fx.finding().id, '--next', 'later']), error => error.code === 'FINDING_ACK_OWNER_ONLY');
+  // Another merge is a new fact: the close is the controller's to judge again.
+  fx.github.clock += 60000;
+  fx.github.prs.get(60).mergedAt = fx.merged();
+  fx.pass();
+  assert.match(fx.cell(), /Controller: close it$/);
+  assert.deepEqual(fx.steps(), []);
+  fx.hold(['ack', '--finding', fx.finding().id, '--next', 'reply ok to close #30', '--owner']);
+  // The owner answers: closed, the finding goes.
+  Object.assign(fx.github.issues.get(30), { state: 'closed', state_reason: 'completed', closed_at: new Date(fx.github.clock).toISOString() });
+  fx.pass();
+  assert.equal(fx.finding(), undefined);
+  assert.deepEqual(fx.steps(), []);
+});
+
+test('red-first (row 145): the other ways on clear the finding: a row still owed, or a readable blocker', () => {
+  const owed = ready();
+  owed.github.issues.get(30).body = owed.github.issues.get(30).body.replace('- [x] One', '- [x] One\n- [ ] Two');
+  owed.pass();
+  assert.equal(owed.finding(), undefined, 'a row is owed');
+  const blocked = ready();
+  const patch = path.join(tmp(), 'patch.json');
+  fs.writeFileSync(patch, JSON.stringify({ blockers: ['toolkit 99.0.0: ships the last part'] }));
+  blocked.hold(['update', '--issue', '30', '--patch', patch]);
+  blocked.pass();
+  assert.equal(blocked.finding(), undefined, 'it waits on a release');
+  // Free text and the owner's own record put nothing off: the finding stays.
+  for (const text of ['waiting for a good moment', 'owner: says when']) {
+    fs.writeFileSync(patch, JSON.stringify({ blockers: [text] }));
+    blocked.hold(['update', '--issue', '30', '--patch', patch]);
+    blocked.pass();
+    assert.ok(blocked.finding(), text);
+  }
+});
+
+// PR 2207 G2 M1: the hold for a listed blocker did not ask whether it was met, so once its UNBLOCKED was
+// disposed nothing named the close. Red on deb22f3: no finding and an empty close list.
+test('red-first (row 145): a blocker holds a ready close only while it is not met, its UNBLOCKED disposed or never raised', () => {
+  const fx = ready();
+  const patch = path.join(tmp(), 'patch.json');
+  const blockers = list => {
+    fs.writeFileSync(patch, JSON.stringify({ blockers: list }));
+    fx.hold(['update', '--issue', '30', '--patch', patch]);
+    fx.pass();
+  };
+  const closes = () => fx.reconciler().run().close_list.map(entry => entry.issue);
+  fx.github.addIssue(31, { parent: null, body: 'First' });
+  blockers(['task #31: lands first']);
+  assert.equal(fx.finding(), undefined, 'task #31 is open');
+  assert.deepEqual(closes(), []);
+  Object.assign(fx.github.issues.get(31), { state: 'closed', state_reason: 'completed', closed_at: fx.merged() });
+  fx.pass();
+  assert.ok(fx.finding(), 'met: the close shows in the same pass as UNBLOCKED');
+  fx.hold(['dispose', '--finding', fx.open('UNBLOCKED')[0].id, '--reason', 'met; nothing waits on it']);
+  for (const hours of [0, 5, 25]) {
+    fx.github.clock += hours * 60 * 60 * 1000;
+    fx.pass();
+    assert.ok(fx.finding(), `${hours} h on`);
+    assert.deepEqual(closes(), [30]);
+  }
+  // A read that fails decides nothing: the finding stays as it stands.
+  const { request } = fx.github;
+  let refused = 0;
+  fx.github.request = function refuseTask31(...args) {
+    if (/issues\/31(?!\d)/.test(JSON.stringify(args))) { refused += 1; throw Object.assign(new Error('a GitHub read failed'), { code: 'GH_ERROR' }); }
+    return request.apply(this, args);
+  };
+  fx.pass();
+  fx.github.request = request;
+  assert.ok(refused > 0, 'the blocker read was tried');
+  assert.ok(fx.finding(), 'unread: the close stays');
+  // The owner is never asked for a close the task's own blocker list still hides (ownerWaits).
+  const handOver = () => fx.hold(['ack', '--finding', fx.finding().id, '--next', 'reply ok to close #30', '--owner']);
+  assert.throws(handOver, error => error.code === 'FINDING_STATE' && /task #31: lands first/.test(error.message) && /update --patch/.test(error.message));
+  // A note beside the met blocker raises no UNBLOCKED at all, and puts nothing off.
+  blockers(['task #31: lands first', 'waiting for a good moment']);
+  assert.ok(fx.finding(), 'a met blocker and a note');
+  // One of two still open holds it.
+  blockers(['task #31: lands first', 'toolkit 99.0.0: ships the last part']);
+  assert.equal(fx.finding(), undefined, 'one of two is not met');
+  blockers([]);
+  handOver();
+  assert.match(fx.cell(), /Owner: OK to close$/);
 });
 
 // READY_TO_CLOSE fired on tasks with open DONE WHEN rows (10 on one, 2 on another, 3 Dec 2026): with no
@@ -211,13 +485,13 @@ test('red-first (#1808 S2 R2, shaped like #1258): a merged PR\'s whole rows stil
   const found = fx.pass().findings.find(entry => entry.code === 'ROWS_UNTICKED' && entry.issue === 30);
   assert.equal(found?.detail, 'merged PR #1845 settled rows 8, 19, 20, 21, 22 still unticked on the page');
   assert.equal(unticked(fx).length, 1);
-  assert.deepEqual(board(fx), { band: { status: 'WORKING · LANE HELD', reason: 'Merged; 7 of 24 rows not ticked', chore: 'rows' }, chore: 'rows' });
+  assert.deepEqual(board(fx), { band: { status: 'NEXT UP', reason: 'Merged; 7 of 24 rows not ticked', chore: 'rows' }, chore: 'rows' });
   fx.github.issues.get(30).body = rowsPage(24, upTo(21));
   assert.equal(fx.pass().findings.find(entry => entry.code === 'ROWS_UNTICKED' && entry.issue === 30)?.detail, 'merged PR #1845 settled row 22 still unticked on the page', 'one row left');
   fx.github.issues.get(30).body = rowsPage(24, upTo(22));
   fx.pass();
   assert.deepEqual(unticked(fx), [], 'every settled row ticked: resolved');
-  assert.deepEqual(board(fx), { band: { status: 'WORKING · LANE HELD', reason: 'Merged; 2 of 24 rows left to build', chore: null }, chore: null }, 'rows 23 and 24 are lane work');
+  assert.deepEqual(board(fx), { band: { status: 'NEXT UP', reason: 'Merged; 2 of 24 rows left to build', chore: null }, chore: null }, 'rows 23 and 24 are lane work');
 });
 
 test('red-first (#1808 S2 R1, R3-R7, shaped like #466): only a merged whole claim on an unticked page row raises; ticked, part, undone, none and missing rows do not', () => {
@@ -236,7 +510,7 @@ test('red-first (#1808 S2 R1, R3-R7, shaped like #466): only a merged whole clai
     for (const [number, rows, mergedAt] of prs) fx.pr(number, rows, { ...(rows === null ? { body: 'Refs #30' } : {}), ...(mergedAt ? { mergedAt } : {}) });
     const found = fx.pass().findings.find(entry => entry.code === 'ROWS_UNTICKED' && entry.issue === 30);
     assert.equal(found?.detail, detail, name);
-    if (!detail) assert.deepEqual(board(fx), { band: { status: 'WORKING · LANE HELD', reason: 'Merged; 13 of 15 rows left to build', chore: null }, chore: null }, `${name}: lane work the pick offers`);
+    if (!detail) assert.deepEqual(board(fx), { band: { status: 'NEXT UP', reason: 'Merged; 13 of 15 rows left to build', chore: null }, chore: null }, `${name}: lane work the pick offers`);
   }
 });
 
@@ -277,7 +551,7 @@ test('red-first (#1808 S2 M3): a task with rows set, one done by a merged PR its
   fx.pass();
   assert.deepEqual(unticked(fx), []);
   assert.deepEqual(fx.child().private.done_when, { ticked: 1, total: 3 });
-  assert.deepEqual(board(fx), { band: { status: 'WORKING · LANE HELD', reason: 'Merged; 2 of 3 rows left to build', chore: null }, chore: null });
+  assert.deepEqual(board(fx), { band: { status: 'NEXT UP', reason: 'Merged; 2 of 3 rows left to build', chore: null }, chore: null });
 });
 
 // G2 round 1 on PR 1888. A `Rows:` id is the row's place on the page when the PR merged, so a row added
@@ -301,7 +575,7 @@ test('red-first (#1808 S2 G2 M1): a record naming a merged PR with its rows now 
   recordOn(fx, 200, 'PR #60 built the row now at 3; a rule was added above it.\n\nRows: 3');
   assert.equal(detailOf(fx.pass()), null, 'the record moves PR #60\'s claim to row 3, which is ticked');
   assert.deepEqual(unticked(fx), []);
-  assert.deepEqual(board(fx), { band: { status: 'WORKING · LANE HELD', reason: 'Merged; 2 of 4 rows left to build', chore: null }, chore: null }, 'the new rule and row C are lane work');
+  assert.deepEqual(board(fx), { band: { status: 'NEXT UP', reason: 'Merged; 2 of 4 rows left to build', chore: null }, chore: null }, 'the new rule and row C are lane work');
   const next = state.FINDING_CODES.ROWS_UNTICKED.next_action;
   assert.ok(next.length <= 300 && /moved/.test(next) && /record comment/.test(next), 'the next action says to check moved ids and record them');
 });
@@ -328,7 +602,7 @@ test('red-first (#1808 S2 G2 M2): a task with rows set whose only rows left are 
   fx.verdict(50, '1, 2');
   fx.pass();
   assert.deepEqual(fx.child().private.done_when, { ticked: 2, total: 3 });
-  assert.deepEqual(board(fx), { band: { status: 'WORKING · LANE HELD', reason: 'Merged; 1 of 3 rows left: the owner\'s test', chore: 'rows' }, chore: 'rows' });
+  assert.deepEqual(board(fx), { band: { status: 'NEXT UP', reason: 'Merged; 1 of 3 rows left: the owner\'s test', chore: 'rows' }, chore: 'rows' });
   const parent = fx.store.read('parent', 421).doc;
   const docs = new Map([[30, fx.child()]]);
   assert.equal(state.freeLanePick(parent, docs, state.boardFacts(parent, docs, { now: fx.github.clock })), null);

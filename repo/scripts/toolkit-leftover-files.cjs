@@ -90,6 +90,8 @@ function discoverCheckouts(folder, { readDir = dir => fs.readdirSync(dir, { with
   return found;
 }
 
+// Why a file that is there could not be judged, where reading it failed: unlike the others, a fault to fix.
+const UNREADABLE = 'it could not be read';
 // One file inside a checkout, read without following a symbolic link anywhere on its path.
 // Returns { text } for a readable regular file, { skipped } when it cannot be judged, null when absent.
 function readInside(root, relative) {
@@ -97,13 +99,13 @@ function readInside(root, relative) {
   for (const part of relative.split('/')) {
     current = path.join(current, part);
     let stat;
-    try { stat = fs.lstatSync(current); } catch (error) { return error.code === 'ENOENT' || error.code === 'ENOTDIR' ? null : { skipped: 'it could not be read' }; }
+    try { stat = fs.lstatSync(current); } catch (error) { return error.code === 'ENOENT' || error.code === 'ENOTDIR' ? null : { skipped: UNREADABLE }; }
     if (stat.isSymbolicLink()) return { skipped: 'it is a symbolic link' };
   }
   const stat = fs.lstatSync(current);
   if (!stat.isFile()) return { skipped: 'it is not a regular file' };
   if (stat.size > LIMIT) return { skipped: 'it is too large to compare' };
-  try { return { text: fs.readFileSync(current, 'utf8') }; } catch { return { skipped: 'it could not be read' }; }
+  try { return { text: fs.readFileSync(current, 'utf8') }; } catch { return { skipped: UNREADABLE }; }
 }
 
 function repositoryName(identity) {
@@ -354,6 +356,6 @@ function main(argv = process.argv.slice(2), deps = {}) {
   return 0;
 }
 
-module.exports = Object.freeze({ LeftoverScan, discoverCheckouts, describe, parseArgs, main, withoutCuratedHeader });
+module.exports = Object.freeze({ LeftoverScan, discoverCheckouts, describe, parseArgs, main, withoutCuratedHeader, UNREADABLE });
 
 if (require.main === module) process.exitCode = main();

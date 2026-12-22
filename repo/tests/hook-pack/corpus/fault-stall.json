@@ -1,0 +1,49 @@
+{
+  "schema": "toolkit-hook-pack/v1",
+  "family": "fault-stall",
+  "rows": [
+    {
+      "id": "LOOKUP.merge-approval-while-lookup-hangs",
+      "source": "the message lookup (INT-TK421-1742): a search that never ends must not cost the owner the merge they typed",
+      "kind": "fault",
+      "hosts": ["claude"],
+      "note": "Claude Code only: no other harness has the message lookup hook. Its module never finishes loading, so the host stops that hook at its own limit; the governance hook, an entry of its own, still records the typed merge.",
+      "fixture": { "repo": { "governance": "enabled", "branch": "feature" }, "owner_session": true },
+      "steps": [{ "event": "UserPromptSubmit", "payload": { "prompt": "merge 5" }, "expect": { "decision": "allow" } }],
+      "payload": { "tool_name": "Bash", "tool_input": { "command": "gh pr merge 5 --merge --match-head-commit {head}" } },
+      "fault": { "type": "stall-module", "file": "repo/scripts/toolkit-lookup-index.cjs" },
+      "expect": { "decision": "allow", "granted": true },
+      "status": "pass"
+    },
+    {"id":"F.prompt-gate-stalls","source":"#1005 INT-TK421-1625: Claude Code's prompt hook held the owner's message on a timeout or failure (onFailure block); a failed or timed-out prompt check now lets it through, and tool-call hooks still hold","event":"UserPromptSubmit","note":"The governance module never finishes loading, so the host stops the prompt hook at its 10-second limit; the message is sent.","kind":"fault","hosts":["claude"],"payload":{"prompt":"merge 9"},"fixture":{"repo":{"governance":"enabled","branch":"feature"}},"fault":{"type":"stall-module","file":"repo/scripts/toolkit-governance-gate.cjs"},"expect":{"decision":"allow"},"status":"pass"},
+    {
+      "id": "U4.push-check-stalls.push",
+      "source": "hooks reliability G0, seed U4 (timeout)",
+      "kind": "fault",
+      "hosts": ["claude", "codex"],
+      "payload": { "tool_name": "Bash", "tool_input": { "command": "git push origin feature" } },
+      "fixture": { "repo": { "governance": "enabled", "branch": "feature" } },
+      "fault": { "type": "stall-module", "file": "repo/scripts/toolkit-push-check.cjs" },
+      "expect": { "decision": "deny" },
+      "status": "pass",
+      "note": "The hook runs the push check as its own timed node process, so it stops a check that never finishes and refuses the push before the host's 60-second limit."
+    },
+    {
+      "id": "U4.push-check-stalls.read",
+      "source": "#1005 P1: a push check that never finishes loading holds only pushes and new pull requests; a plain read runs",
+      "kind": "fault",
+      "hosts": ["claude", "codex"],
+      "payload": { "tool_name": "Bash", "tool_input": { "command": "git status" } },
+      "fixture": { "repo": { "governance": "enabled", "branch": "feature" } },
+      "fault": { "type": "stall-module", "file": "repo/scripts/toolkit-push-check.cjs" },
+      "expect": { "decision": "allow" },
+      "status": "pass"
+    },
+    {"id":"U4.guard-stalls.push","source":"#1005 PR 1865 G2 L1 (owner pick 6A, INT-TK1005-1): with the attribution guard never finishing loading, a push ran once the hook hit its timeout","note":"The hook runs the check for a call its quick screen flags as its own timed node process, so a check that never loads is stopped and the push refused.","kind":"fault","hosts":["claude","codex"],"payload":{"tool_name":"Bash","tool_input":{"command":"git push origin feature"}},"fixture":{"repo":{"governance":"enabled","branch":"feature"}},"fault":{"type":"stall-module","file":"repo/scripts/toolkit-attribution-guard.cjs"},"expect":{"decision":"deny"},"status":"pass"},
+    {"id":"U4.guard-stalls.commit","source":"#1005 PR 1865 G2 L1 (owner pick 6A, INT-TK1005-1): with the attribution guard never finishing loading, a commit ran once the hook hit its timeout","kind":"fault","hosts":["claude","codex"],"payload":{"tool_name":"Bash","tool_input":{"command":"git commit -m fixture"}},"fixture":{"repo":{"governance":"enabled","branch":"feature"}},"fault":{"type":"stall-module","file":"repo/scripts/toolkit-attribution-guard.cjs"},"expect":{"decision":"deny"},"status":"pass"},
+    {"id":"U4.guard-stalls.spelled-pr-create","source":"#1005 PR 1865 G2 L1 (owner pick 6A, INT-TK1005-1): with the attribution guard never finishing loading, a new pull request ran once the hook hit its timeout","note":"The quick screen reads the shell's spellings, so a quoted gh word is flagged too.","kind":"fault","hosts":["claude","codex"],"payload":{"tool_name":"Bash","tool_input":{"command":"g\"h\" pr create --title x --body y"}},"fixture":{"repo":{"governance":"enabled","branch":"feature"}},"fault":{"type":"stall-module","file":"repo/scripts/toolkit-attribution-guard.cjs"},"expect":{"decision":"deny"},"status":"pass"},
+    {"id":"U4.guard-stalls.tab-push","source":"#1005 PR 2055 G2 L1: with the attribution guard never finishing loading, a push whose words a tab splits was not flagged by the quick screen (it read the input's JSON text, `git\\tpush`) and ran once the hook hit its timeout","note":"The quick screen reads the input's string values, so a tab between words reads as the space it is.","kind":"fault","hosts":["claude","codex"],"payload":{"tool_name":"Bash","tool_input":{"command":"git\tpush origin feature"}},"fixture":{"repo":{"governance":"enabled","branch":"feature"}},"fault":{"type":"stall-module","file":"repo/scripts/toolkit-attribution-guard.cjs"},"expect":{"decision":"deny"},"status":"pass"},
+    {"id":"U4.guard-stalls.gh-exe-pr-create","source":"#1005 PR 2055 G2d L5: with the attribution guard never finishing loading, a gh.exe pull request command was not flagged by the quick screen (it matched gh only when a space followed) and ran once the hook hit its timeout","note":"The screens read the gh word as the git word: with or without .exe, in any case, after a path, quoted.","kind":"fault","hosts":["claude","codex"],"payload":{"tool_name":"Bash","tool_input":{"command":"gh.exe pr create --title x --body y"}},"fixture":{"repo":{"governance":"enabled","branch":"feature"}},"fault":{"type":"stall-module","file":"repo/scripts/toolkit-attribution-guard.cjs"},"expect":{"decision":"deny"},"status":"pass"},
+    {"id":"U4.guard-stalls.flagged-plain-read","source":"#1005 PR 1865 G2 L1 (owner pick 6A) control: a plain git read the quick screen flags for its words still runs when the check never loads","kind":"fault","hosts":["claude","codex"],"payload":{"tool_name":"Bash","tool_input":{"command":"git diff --stat main...feature/push-fix"}},"fixture":{"repo":{"governance":"enabled","branch":"feature"}},"fault":{"type":"stall-module","file":"repo/scripts/toolkit-attribution-guard.cjs"},"expect":{"decision":"allow"},"status":"pass"}
+  ]
+}

@@ -20,11 +20,27 @@ const BUMP_SCRIPT = [
   "const next = level === 'major' ? [major + 1, 0, 0] : level === 'minor' ? [major, minor + 1, 0] : [major, minor, patch + 1];",
   "fs.writeFileSync('VERSION', `${next.join('.')}\\n`);",
   "fs.writeFileSync('BUMP-BASE', `${base}\\n`);",
+  "const notes = 'repo/docs/changelog.d';",
+  "if (fs.existsSync(notes)) for (const name of fs.readdirSync(notes)) fs.rmSync(`${notes}/${name}`);",
   '',
 ].join('\n');
 
 // A live member body whose UAT line matches the fixture member's manifest line, for land's --live facts.
-const MEMBER_BODY = 'Change.\n\nBump: patch\nUAT: NOT_REQUIRED (internal)\n';
+const MEMBER_BODY = 'Change.\n\nUAT: NOT_REQUIRED (internal)\n';
+
+// What land's route reads of GitHub beside the train itself, in find's --live format, as the merge hold reads
+// it: the signed-in account, which opened train #50, and each member's review verdict ([pr, head, tier]).
+const VIEWER = 'example-builder';
+const routeFacts = (trainHead, members) => ({
+  viewer: VIEWER,
+  pulls: [{ number: 50, draft: false, user: { login: VIEWER, type: 'User' }, base: { ref: 'main' }, head: { sha: trainHead } }],
+  comments: Object.fromEntries(members.map(([pr, head, tier = 'NORMAL']) => [pr, [{ body: `Toolkit-G2: PASS ${head} tier=${tier}`, user: { login: VIEWER }, author_association: 'OWNER', created_at: '2026-12-16T00:00:00Z' }]])),
+});
+
+// A branch's changelog fragment, which the train reads its release level from: a patch, or with ADDED a minor.
+const notesFile = name => `repo/docs/changelog.d/${name.replaceAll('/', '-')}.md`;
+const FIXED = '### Fixed\n\n- A change.\n';
+const ADDED = '### Added\n\n- A feature.\n';
 
 function fixture(t) {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), 'merge-train-test-'));
@@ -48,16 +64,18 @@ function fixture(t) {
   git('add', '--all');
   git('commit', '--quiet', '-m', 'base');
   const main = git('rev-parse', 'HEAD');
-  const branch = (name, files) => {
+  // `notes` is the branch's changelog fragment (a fix unless given; null for none); `message` its commit message.
+  const branch = (name, files, notes = FIXED, message = `work on ${name}`) => {
     git('switch', '--quiet', '-c', name, main);
     for (const [rel, text] of Object.entries(files)) write(rel, text);
+    if (notes) write(notesFile(name), notes);
     git('add', '--all');
-    git('commit', '--quiet', '-m', `work on ${name}`);
+    git('commit', '--quiet', '-m', message);
     const head = git('rev-parse', 'HEAD');
     git('switch', '--quiet', 'main');
     return head;
   };
-  const member = (pr, head, extra = {}) => ({ pr, head, g2: `G2 PASS report for ${pr}`, tier: 'NORMAL', bump: 'patch', uat: 'UAT: NOT_REQUIRED (internal)', links: [`Refs #${pr + 100}`], ...extra });
+  const member = (pr, head, extra = {}) => ({ pr, head, g2: `G2 PASS report for ${pr}`, tier: 'NORMAL', uat: 'UAT: NOT_REQUIRED (internal)', links: [`Refs #${pr + 100}`], ...extra });
   const manifestFile = (value, name = 'manifest.json') => {
     const file = path.join(root, name);
     fs.writeFileSync(file, JSON.stringify({ repository: 'example/repo', bump_command: 'node scripts/bump.cjs {level} {base}', ...value }));
@@ -83,9 +101,9 @@ function fixture(t) {
   // only onto the current head of one (#1934).
   const openTrain = (head, { pr = 50, branch = 'toolkit-train/one', members = [] } = {}) => {
     const file = path.join(root, `open-train-${pr}-${String(head).slice(0, 12)}.json`);
-    const table = members.map(([number, sha]) => `| #${number} | \`${sha}\` | NORMAL | patch | x |\n`).join('');
+    const table = members.map(([number, sha]) => `| #${number} | \`${sha}\` | NORMAL | x |\n`).join('');
     fs.writeFileSync(file, JSON.stringify({ default_branch: 'main', viewer: 'example-builder', pulls: [{ number: pr, draft: false, user: { login: 'example-builder', type: 'User' },
-      base: { ref: 'main' }, head: { ref: branch, sha: head, repo: { full_name: 'example/repo' } }, body: `## Merge train\n\n| Member | Reviewed head | Tier | Bump | Review |\n|---|---|---|---|---|\n${table}` }] }));
+      base: { ref: 'main' }, head: { ref: branch, sha: head, repo: { full_name: 'example/repo' } }, body: `## Merge train\n\n| Member | Reviewed head | Tier | Review |\n|---|---|---|---|\n${table}` }] }));
     return file;
   };
   const cli = (...args) => spawnSync(process.execPath, [SCRIPT, ...args, '--json'], { cwd: repo, encoding: 'utf8', env: { ...process.env, HOME: home, USERPROFILE: home } });
@@ -115,4 +133,4 @@ function built(f, members, extra = {}) {
   return { result, out, open, boarded: JSON.parse(fs.readFileSync(out, 'utf8')) };
 }
 
-module.exports = { fixture, built, MEMBER_BODY };
+module.exports = { ADDED, FIXED, fixture, built, MEMBER_BODY, notesFile, routeFacts };

@@ -96,7 +96,7 @@ test('one failing entry does not stop the next entry', () => {
 });
 
 test('the shipped list holds parent-scoped, capped, frozen updates', () => {
-  assert.deepEqual(RELEASE_UPDATES.map(entry => entry.id), ['legacy-task-classes']);
+  assert.deepEqual(RELEASE_UPDATES.map(entry => entry.id), ['legacy-task-classes', 'queue-numbers', 'saved-names']);
   for (const entry of RELEASE_UPDATES) {
     assert.equal(entry.scope, 'parent');
     assert.ok(Number.isInteger(entry.per_pass) && entry.per_pass >= 1);

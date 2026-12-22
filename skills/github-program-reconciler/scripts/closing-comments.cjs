@@ -2,17 +2,29 @@
 
 const { ProgrammeError } = require('./resolve-executable.cjs');
 const { closingReferences } = require('./issue-closure.cjs');
+const { storyRefusal } = require('./programme-fix-items.cjs');
 const STORY = '<!-- toolkit-closing kind=story -->';
 const FACTS = '<!-- toolkit-closing kind=facts -->';
 const COMMENT_READ_CAP = 120;
 const PLANNING_READ_CAP = 60;
 const POST_CAP = 20;
+// How far back a repository's first sweep looks for refreshes merged before it.
+const FIRST_LOOK_MS = 7*24*3600000;
+// The branches Toolkit opens its own refresh pull requests from (toolkit-cloud-workflows-refresh.cjs BRANCH; the
+// programme file update, as landing-route.cjs AUTOMATION_BRANCHES names it), matched whole: what each refreshes.
+const REFRESHES = Object.freeze([['copies', /^toolkit\/refresh-cloud-workflows$/], ['programme-file', /^toolkit\/programme-update-[0-9a-f]{32}$/]]);
+const refreshOf = branch => REFRESHES.find(([, pattern]) => pattern.test(String(branch || '')))?.[0] || null;
 const key = item => `${item.kind}:${item.number}`;
 const after = (comment, item) => Number.isFinite(Date.parse(comment.created_at)) && Date.parse(comment.created_at) > Date.parse(item.closed_at);
 const marked = (comments, item, marker) => comments.some(comment => after(comment, item) && comment.body?.includes(marker));
 
 // Owns the bounded closing scan and comment IO. Reconciler owns its durable cursors and the
 // existing parent intent journal owns all backstop writes. No separate post ledger exists.
+//
+// A merged Toolkit refresh pull request (REFRESHES) has no closing agent when the owner merges it by hand, so its
+// landing notice and closing story were never posted (SQAG and automation, December 2026). The scan makes that one
+// comment due at once (landed), wherever the merge came from: a story the controller posted first stands. It comes
+// from the pull request's own facts, and only its second failed pass asks the controller for it.
 class ClosingComments {
   constructor({ transport, repository, pass = null, screenSecrets }) {
     Object.assign(this, { transport, repository, pass, screenSecrets });
@@ -57,6 +69,40 @@ class ClosingComments {
       page++;
     }
   }
+  // What a merged pull request refreshed, when it is Toolkit's own from this repository's own branch, else null.
+  refresh(item) {
+    const head = item.raw.head;
+    return item.kind==='pr' && item.raw.merged_at && head?.repo?.full_name?.toLowerCase()===this.repository.toLowerCase() ? refreshOf(head.ref) : null;
+  }
+  // A pull request the sweep posts nothing on: automation's (`excluded`), but for a landed refresh.
+  skips(item, excluded) {
+    return item.kind==='pr' && !this.refresh(item) && excluded({author:item.raw.user?.login,branch:item.raw.head?.ref});
+  }
+  // Whether the comments already hold what `body` would add: a story, or facts where only facts are due.
+  settled(result, body) { return Boolean(result.story || result.facts && !body.includes(STORY)); }
+  // The outcome of a post an earlier pass left pending: true, false, or null while its comments cannot be read in full.
+  posted(target) {
+    const result=this.comments(this.item(target.kind,target.issue));
+    return result.complete ? this.settled(result,target.body) : null;
+  }
+  // Appends one due comment (the post_closing_backstop effect) and reads it back. `write` posts it, `fence` holds the
+  // pass's lock right before, `stop` says the pass is out of time.
+  post(target, { excluded, stop, fence, write }) {
+    const item=this.item(target.kind,target.issue);
+    if (item.raw.state!=='closed' || item.closed_at!==target.closed_at) return {outcome:'NOT_DONE',detail:'The closing item changed; refresh again.'};
+    if (this.skips(item,excluded)) return {outcome:'DONE'};
+    const before=this.comments(item);
+    if (!before.complete) return {outcome:'UNKNOWN',detail:'The closing comment request cap was reached; retry next pass.'};
+    if (this.settled(before,target.body)) return {outcome:'DONE'};
+    const body=this.guard(target.body);
+    const fresh=this.item(target.kind,target.issue);
+    if (fresh.raw.state!=='closed' || fresh.closed_at!==item.closed_at) return {outcome:'NOT_DONE',detail:'The item reopened or closed again; refresh before posting.'};
+    if (stop()) return {outcome:'NOT_DONE',detail:'The closing post waits for the next pass.'};
+    fence();
+    write(body);
+    const after=this.comments(item);
+    return {outcome:after.complete && this.settled(after,body) ? 'DONE':'UNKNOWN'};
+  }
   guard(body) {
     if (typeof body !== 'string' || !body.trim() || body.length > 60000) throw new ProgrammeError('CLOSING_BODY_INVALID', 'Supply a non-empty closing story under 60,000 characters.');
     const errors = []; this.screenSecrets(errors, body, 'closing comment');
@@ -68,6 +114,8 @@ class ClosingComments {
     const text = this.guard(`${body.trim()}\n\n${STORY}`);
     const item = this.item(kind, number);
     if (item.raw.state !== 'closed') throw new ProgrammeError('ITEM_OPEN', 'Wait until the item is merged or closed before posting its story.');
+    const unchecked = kind === 'issue' && item.raw.state_reason === 'completed' ? storyRefusal(number, item.raw.body, body, require('./programme-page-layout.cjs')) : null;
+    if (unchecked) throw new ProgrammeError('FIX_UNCHECKED', unchecked);
     const result = this.comments(item);
     if (!result.complete) throw new ProgrammeError('CLOSING_INCOMPLETE', 'The comment read cap was reached; no story was posted.');
     if (result.story && !force) throw new ProgrammeError('ALREADY_COMMENTED', 'A closing story already exists; --force-another explicitly adds another.');
@@ -104,7 +152,7 @@ class ClosingComments {
       || item.page!==undefined && (!Number.isSafeInteger(item.page) || item.page<1)
       || item.facts!==undefined && typeof item.facts!=='boolean'))
       throw new ProgrammeError('STATE_INVALID','Closing scan cursors are invalid; preserve and inspect the parent state.');
-    const incomplete = [], seen = [], due = [], checked = new Set(), errors = [];
+    const incomplete = [], landing = [], seen = [], due = [], checked = new Set(), errors = [];
     const watermark = parent.private?.graph_issue_watermark;
     let issueWatermark = watermark, issues = [], complete = true;
     const start = now();
@@ -116,8 +164,13 @@ class ClosingComments {
     const candidates = new Map(saved.map(item=>[key(item),item]));
     for (const entry of parent.attention || []) if (entry.code==='CLOSING_COMMENT_MISSING' && ['new','acknowledged'].includes(entry.state))
       candidates.set(`${entry.kind}:${entry.issue}`,candidates.get(`${entry.kind}:${entry.issue}`) || {kind:entry.kind,number:entry.issue});
-    if (graph?.closedComplete && graph.watermark) for (const pr of graph.closedListed) {
-      if (!excluded(pr) && Date.parse(pr.closed_at)>Date.parse(graph.watermark)) {
+    // With no watermark yet (a repository's first sweep) only the refreshes merged in the week before count: the
+    // owner merges the first ones before any sweep runs.
+    const since = graph?.watermark ? Date.parse(graph.watermark) : Date.parse(start)-FIRST_LOOK_MS;
+    const retried = new Set(candidates.keys());
+    if (graph?.closedComplete) for (const pr of graph.closedListed) {
+      const refreshed = pr.merged_at && refreshOf(pr.branch);
+      if ((refreshed || graph.watermark && !excluded(pr)) && Date.parse(pr.closed_at)>since) {
         const item={kind:'pr',number:pr.number,closed_at:pr.closed_at}; if (!candidates.has(key(item))) candidates.set(key(item),item);
       }
     }
@@ -128,22 +181,44 @@ class ClosingComments {
       try {
         const item=this.item(candidate.kind,candidate.number);
         if (item.raw.state!=='closed') { checked.add(key(item)); continue; }
-        if (item.kind==='pr' && excluded({author:item.raw.user?.login,branch:item.raw.head?.ref})) { checked.add(key(item)); continue; }
+        if (this.skips(item,excluded)) { checked.add(key(item)); continue; }
         const cursor=candidate.closed_at===item.closed_at ? candidate : {};
         const result=this.comments(item,{...cursor,limit:PLANNING_READ_CAP});
         if (!result.complete) { incomplete.push({kind:item.kind,number:item.number,closed_at:item.closed_at,page:result.page,facts:result.facts}); continue; }
         checked.add(key(item));
-        if (!result.story) {
+        // A landed refresh is posted now; its cursor is kept, so the next pass reads the story back, or finds it
+        // still missing and names it.
+        const landed=!result.story && this.refresh(item);
+        if (landed) { due.push({...item,landed}); landing.push({kind:item.kind,number:item.number,closed_at:item.closed_at}); }
+        if (!result.story && (!landed || retried.has(key(item)))) {
           seen.push({code:'CLOSING_COMMENT_MISSING',issue:item.number,kind:item.kind,detail:'The closing agent posts the missing story with closing-comment; facts alone leave it waiting.'});
           const prior=(parent.attention || []).find(e=>e.code==='CLOSING_COMMENT_MISSING' && e.kind===item.kind && e.issue===item.number);
-          if (!result.facts && prior && ['new','acknowledged'].includes(prior.state) && Date.parse(now())-Date.parse(prior.first_seen)>=24*3600000) due.push(item);
+          if (!landed && !result.facts && prior && ['new','acknowledged'].includes(prior.state) && Date.parse(now())-Date.parse(prior.first_seen)>=24*3600000) due.push(item);
         }
       } catch(error) {
         if (['GH_AUTH','PASS_STOPPED'].includes(error.code)) throw error;
         incomplete.push(candidate);
       }
     }
-    return {incomplete,seen,due,checked,complete,issueWatermark,requests:this.requests,errors};
+    return {incomplete,cursors:[...incomplete,...landing],seen,due,checked,complete,issueWatermark,requests:this.requests,errors};
+  }
+  // The comment a due item gets: the landing story of a refresh, else the closing facts.
+  dueBody(item, children) { return item.landed ? this.landed(item) : this.facts(item,children); }
+  landed({ number, raw, landed }) {
+    const rows=this.request('GET',`pulls/${number}/files?per_page=100`);
+    if (!Array.isArray(rows) || rows.some(row=>typeof row?.filename!=='string')) throw new ProgrammeError('CLOSING_INCOMPLETE','The merged files could not be read.');
+    const names=rows.slice(0,12).map(row=>row.filename).join(', ') + (rows.length>12 ? ' and more' : '');
+    const text=String(raw.body || ''), commit=/^Toolkit commit: ([0-9a-f]{40})\s*$/m.exec(text)?.[1], min=/^This [^\n]{0,200}\bmin_toolkit to (\d+\.\d+\.\d+)\b/m.exec(text)?.[1];
+    const what=landed==='copies'
+      ? `this repository's Toolkit copies (${names}) are brought up to ${commit ? `Toolkit commit ${commit.slice(0,7)}` : 'date'}. To undo it, revert that merge in a pull request; to hold this repository on one Toolkit commit, set its TOOLKIT_REF variable.`
+      : `this repository's programme file (${names}) is brought up to date${min ? `, with min_toolkit ${min}` : ''}. To undo it, revert that merge in a pull request.`;
+    return this.guard([
+      `**Landed ${this.repository}#${number}${raw.merged_by?.login ? `, merged by ${raw.merged_by.login}` : ''}: ${what}**`, '',
+      'Why: Toolkit opens this pull request when a newer release changes what this repository carries, so its checks and settings stay current.',
+      `Merged commit: ${raw.merge_commit_sha ? raw.merge_commit_sha.slice(0,7) : 'not recorded'}.`,
+      `G2: none is recorded for a Toolkit refresh. UAT: ${/^UAT: ([A-Z_]+)\b/m.exec(text)?.[1] || 'not recorded'}.`,
+      'Follow-ups: none recorded. The programme sweep posted this from the pull request\'s own facts.', '', STORY,
+    ].join('\n'));
   }
   facts(item, children) {
     const raw=item.raw, lines=['Closing facts only. The closing story is still needed.'];
@@ -174,8 +249,10 @@ class ClosingComments {
         const doc=entry.doc || entry;
         if (doc.pr?.number===item.number || doc.prs?.some(pr=>pr.number===item.number)) {
           linkedTask=true;
-          lines.push(`Task ${number}: G2 ${doc.review?.state || 'not recorded'}; UAT ${doc.uat?.state || 'not recorded'}.`);
-          for (const verdict of doc.review?.verdicts || []) lines.push(`G2 ${verdict.reviewer}: ${verdict.verdict} at ${verdict.head}.`);
+          // The review of the task's job this pull request belongs to (programme-jobs.cjs).
+          const { review }=require('./programme-state.cjs').jobsOf(doc).forPr(item.number);
+          lines.push(`Task ${number}: G2 ${review?.state || 'not recorded'}; UAT ${doc.uat?.state || 'not recorded'}.`);
+          for (const verdict of review?.verdicts || []) lines.push(`G2 ${verdict.reviewer}: ${verdict.verdict} at ${verdict.head}.`);
           if (doc.uat?.at_head) lines.push(`UAT head: ${doc.uat.at_head}.`);
         }
       }
@@ -207,4 +284,4 @@ class ClosingComments {
     return {closing:pr ? `#${pr.number}` : null};
   }
 }
-module.exports={ClosingComments,STORY,FACTS,COMMENT_READ_CAP,PLANNING_READ_CAP,POST_CAP,marked};
+module.exports={ClosingComments,refreshOf,STORY,FACTS,COMMENT_READ_CAP,PLANNING_READ_CAP,POST_CAP,marked};

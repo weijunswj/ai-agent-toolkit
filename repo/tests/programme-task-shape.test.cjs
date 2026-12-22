@@ -44,7 +44,7 @@ function fixture(pages, now) {
   const github = new FakeGitHub({ repository: 'example.test/app', store: 'example.test/store' });
   const binding = { schema: state.SCHEMA.binding, repository: github.repository, parent_issue: 1, record_prefix: 'TEST-', writer_prefix: 'TEST-',
     store: { kind: 'github', repository: github.storeRepository, branch: 'main', path: 'state/' }, required_checks: ['validate'] };
-  const outcomes = pages.map((page, i) => ({ issue: page.issue, label: `Task ${page.issue}`, class: 'COMMITTED', parent: 1, order: i + 1 }));
+  const outcomes = pages.map((page, i) => ({ issue: page.issue, class: 'COMMITTED', parent: 1, order: i + 1 }));
   github.addIssue(1);
   for (const page of pages) github.addIssue(page.issue, { parent: 1, body: page.body, createdAt: page.createdAt });
   const clock = () => new Date(now).toISOString();
@@ -80,6 +80,15 @@ test('red-first: a page filed by hand without its FIX part raises PAGE_SHAPE nam
   assert.match(found[2].detail, /: DONE WHEN has no rows$/);
   assert.equal(state.FINDING_CODES.PAGE_SHAPE.net, true);
   assert.ok(!Object.hasOwn(state.FINDING_CODES, 'CHILD_NO_NEAREST'), 'PAGE_SHAPE replaces it');
+});
+
+test('red-first: PAGE_SHAPE names a hand-written heading with nothing under it, and only such a heading', () => {
+  const own = `${WHOLE}\n# Notes\n\n## Outcome\n\n## Scope ##\n\n### In\n\nThis page.\n\n\`\`\`\n## In a code block\n\`\`\`\n\n##\tRisks\n`;
+  assert.deepEqual(shape().shapeProblems(own), ['no text under the heading "Outcome"', 'no text under the heading "Risks"']);
+  assert.deepEqual(shape().taskPage(`${SPEC}\n## Outcome\n`).refused, ['no text under the heading "Outcome"'], 'nor is one filed');
+  const f = fixture([{ issue: 2, body: `${WHOLE}\n# Outcome\n`, createdAt: '2026-12-02T00:00:00Z' }], Date.parse('2026-12-03T00:00:00Z'));
+  // The second pass reads the page with its blocks on it.
+  for (const time of ['first', 'second']) assert.match(f.findings('PAGE_SHAPE')[0]?.detail || '', /: no text under the heading "Outcome"$/, time);
 });
 
 test('a page opened before the check shipped raises nothing for its parts, only a missing Nearest child line in its first week', () => {

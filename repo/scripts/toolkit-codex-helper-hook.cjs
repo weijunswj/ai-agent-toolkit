@@ -125,7 +125,7 @@ const CODEX_GATE_NO_HELPERS = 'Toolkit: Codex gate runs start no helpers yet; do
 // When it cannot even load, a call plainRead proves a plain git read neither merges nor pushes, so its
 // words or folder (`git log -- merge-notes.md`) do not hold it.
 function mergeDecision(input, options = {}) {
-  try { return require('./toolkit-merge-hold.cjs').decide(input || {}, { host: 'codex', ...options }); } catch {
+  try { return require('./toolkit-merge-hold.cjs').decide(input || {}, { host: 'codex', loneLanding: (...args) => require('./toolkit-lone-landing.cjs').hookCheck(...args), closingReads: (...args) => require('./toolkit-closing-read.cjs').closingRead(...args), ...options }); } catch {
     let mayMerge = true;
     try { mayMerge = require('./toolkit-merge-hold.cjs').mayMerge(input || {}); } catch { mayMerge = !plainRead(input) && mentionsMergeOrPush(input); }
     return mayMerge ? { deny: 'Toolkit: the merge check failed, so this merge or push is refused. Retry it; if this repeats, run `setup toolkit` to repair the Toolkit plugin.' } : null;
@@ -176,10 +176,65 @@ function spellingReadings(text) {
   if (spelled.includes('{')) readings.push(braceReading(spelled, ' '), braceReading(spelled, ''));
   return readings;
 }
+// A landing with neither word in it counts too: a repository sync, GitHub's merge queue, a write to a branch's
+// ref (FILLED_REF where it is filled in), and gh given its words by xargs or parallel (fedGh).
+const LANDS = /merge|push|\brepo[^\S\n][^;|&\n]{0,200}\bsync\b|\bgit\/refs\/heads\/|\b(?:updateRefs?|enqueuePullRequest)\b/i;
+// The words xargs or parallel gives gh stand nowhere in the text, so any gh on its line counts. On a later line (a
+// script of `sh -c`) a gh counts unless its own words, past its repository and host, are written out whole, so under an
+// xargs line `gh pr view 5`, `gh -R o/a issue list` and `gh --version` pass, and `gh pr me{} 5` and `gh alias {}` do
+// not. Every repeat here is bounded, so the read stays linear.
+const GH_OPTIONS = '(?:\\s{1,64}(?:-R\\s{0,64}=?|--(?:repo|hostname)(?:=|\\s{1,64}))[^\\s=-]\\S{0,200}){0,4}';
+const GH_WORD = '[a-z][a-z-]{0,64}(?![\\w\\x01$`{%!*?[-])';
+// An API write on such a line whose filled-in part may make it a merge: its whole path (gh api -X PUT {}), a pull
+// request's number or last word (pulls/5/{}), or part of a word right after the repository (repos/o/a/me{}). A query may
+// follow the path, and gh reads a method in any letters.
+const API_WORDS = '[^;|&\\n]{0,200}';
+const API_METHOD = `${API_WORDS}\\s(?:-i{0,4}X|--method)[\\s="'\\\\]{0,4}`;
+const WORD_END = '["\'\\\\]{0,4}(?=[\\s;|&)}?#]|$)';
+const FED_PULL = `${API_WORDS}pulls/(?:[\\w.-]{0,64}\\x01[\\w.{}\\x01-]{0,66}|[\\w.{}\\x01-]{1,66}/m?[erg]{0,3}\\x01[\\w{}\\x01]{0,66})${WORD_END}`;
+const FED_BRANCH = `${API_WORDS}repos/[^\\s/]{1,100}/[^\\s/]{1,100}/(?:m[a-z-]{0,13}\\x01[\\w{}-]{0,66}|\\x01s)${WORD_END}`;
+const FED_PATH = `(?!${API_WORDS}\\brepos(?:itories)?/)${API_WORDS}\\s["'\\\\]{0,4}(?:https?:/{1,2}[^\\s/]{1,64})?/?(?:\\x01[\\w{}]{0,66}){1,4}${WORD_END}`;
+const FED_API = `(?=${API_WORDS}\\x01)(?:(?=${API_METHOD}[Pp][Uu][Tt]\\b)${FED_PATH}|(?=${API_METHOD}(?:[Pp][Uu][Tt]\\b|\\x01)|${API_WORDS}\\s\\x01\\w{0,64}\\s)(?:${FED_PULL}|${FED_BRANCH})|(?=${API_METHOD}[Pp][Oo][Ss][Tt]\\b|${API_WORDS}\\s-[fF])${FED_BRANCH})`;
+// What the shell fills in by its own words ($@, $*) or a substitution, as one mark, so the patterns above read it.
+const filled = (text) => text.replace(/\x01(?:[@*#?!-]|\([^()\n]{0,200}\))/g, '\x01');
+const PLAIN_GH = new RegExp(`${GH_OPTIONS}\\s{1,64}(?:(?!(?:pr|repo|alias)\\b|api\\b${FED_API})${GH_WORD}|(?:pr|repo)${GH_OPTIONS}\\s{1,64}${GH_WORD}|alias\\s{1,64}(?!import\\b)${GH_WORD}(?![^;|&\\n]{0,200}[\\x01{%])|--(?:version|help)\\b)`, 'y');
+function fedGh(text) {
+  let fedFrom = -1; let sameLine = false;
+  for (const { 0: found, index } of text.matchAll(/\b(?:xargs|parallel|[gG][hH])\b|[;|&\n]/g)) {
+    if (/^[xp]/.test(found)) { fedFrom = index + found.length; sameLine = true; }
+    else if (found === '\n') sameLine = false;
+    else if (/^[;|&]/.test(found)) fedFrom = -1;
+    else if (fedFrom >= 0 && index - fedFrom <= 200) { PLAIN_GH.lastIndex = index + 2; if (sameLine || !PLAIN_GH.test(text)) return true; }
+  }
+  return false;
+}
+// The name xargs or parallel puts its input in, when it is not {} (-I X, -iX, --replace=X).
+const FED_NAME = /\b(?:xargs|parallel)(?:\s{1,16}-[\w-]{1,32}(?:=\S{0,64}|\s{1,16}\d{1,9})?){0,8}?\s{1,16}-(?:\w{0,16}[IJ]\s{0,16}|i|-replace=)([\w%@]{1,64})/;
+const named = (text) => { const name = FED_NAME.exec(text)?.[1]; return name ? text.replace(new RegExp(`(?<!-)${name}`, 'g'), '\x01') : text; };
+// The screen reads the call as JSON, where a line break, a return and a tab are a backslash and a letter: the text
+// with them as line ends and a blank, so the word after one stands by itself (`mutation {\n updateRef(...)`).
+const brokenLines = (text) => text.replace(/\\\\(?:\\r)?\\n/g, '').replace(/\\([nrt])/g, (match, letter) => (letter === 't' ? ' ' : '\n'));
+// The same ref write with any part of its path filled in (`git/refs/$R`, `$G/refs/$H/main`) or of its GraphQL
+// field's name (`${M}Ref(input: ...)`), \x01 standing where the shell or find's {} fills in. Each counts only beside an
+// API call's own words, and a path only beside a write's, so `cat .git/refs/$B` passes, and `ls "$D/heads/"` with an API read.
+const FILLED_REF = /\bgit\/(?:refs\/)?[\w.-]{0,64}[\x01%]|\/git[\x01%]|\/git\/refs\/heads\b|(?:\x01[\w{}:.[\]@*]{0,66}|[%)}])\/(?:(?:refs\/)?heads[/\x01%]|refs(?:\/[\w.-]{0,64})?[\x01%])/i;
+// A method that writes, or one that is filled in (`$O` before the path may be `-X PATCH`), or a field.
+const API_WRITE = /\s-i{0,4}(?:[fF]|X(?!["'\s=]{0,4}(?:GET|HEAD|DELETE)\b))|\s--(?:method|(?:raw-)?field|input)\b|\b(?:PATCH|POST|PUT)\b|\bapi\s[^;|&\n]{0,200}\x01[\w{}:.[\]@*]{0,66}\s+\/?(?:repos(?:itories)?\/|\x01[\w{}:.[\]@*]{0,66}\/)/;
+const FILLED_FIELD = /\x01(?:\{\w{1,64}\}|\w{1,64})\w{0,80}\s{0,20}\(/;
+const landsIn = (text) => LANDS.test(text) || (/\bapi\b/i.test(text) && FILLED_REF.test(text) && API_WRITE.test(text)) || (/\bgraphql\b/i.test(text) && /\bmutation\b/.test(text) && FILLED_FIELD.test(text));
 function mentionsMergeOrPush(input) {
   let text;
   try { text = JSON.stringify(input || {}); } catch { return true; }
-  return /merge|push/i.test(text) || spellingReadings(text).some((reading) => /merge|push/i.test(reading));
+  // The spelling readings drop the marks of what the shell fills in, so they also read the text with those kept.
+  const spelled = (one) => [one, ...spellingReadings(one), ...spellingReadings(one.replace(/\$(?=[\w{(@*#?!])|`|\{\}/g, '\x01'))];
+  // A backtick with no command after it closes a pair, so in x=`gh pr list` the word list is whole.
+  const lined = spelled(brokenLines(text).replace(/`(?![\w$./(~])/g, ' '));
+  lined.push(...lined.map(named));
+  if (lined.some((one) => fedGh(one) || fedGh(filled(one)))) return true;
+  const readings = [...new Set([...spelled(text), ...lined])];
+  // GitHub decodes a path's percent escapes (`git/refs/heads%2Fmain`) and reads a doubled slash as one.
+  const paths = readings.flatMap((reading) => [reading, reading.replace(/%([2-7][0-9A-Fa-f])/g, (match, hex) => String.fromCharCode(parseInt(hex, 16)))]);
+  return [...new Set(paths)].some((reading) => landsIn(reading.replace(/\/{2,}/g, '/')));
 }
 
 // The UserPromptSubmit decision: { block: reason } or { context } or {}.
@@ -273,22 +328,46 @@ const HOLD_ROUTES = [
   // An encoded PowerShell command: pwsh or powershell, and an option PowerShell reads as -EncodedCommand,
   // ended as the shell ends a word (a space, a quote, `:` or one of `; | & ( ) < >`).
   (text) => /\b(?:pwsh|powershell)\b/i.test(text) && /(?:^|[\s'"])[\p{Pd}/](?:ec|e(?:n(?:c(?:o(?:d(?:e(?:d(?:c(?:o(?:m(?:m(?:a(?:n(?:d)?)?)?)?)?)?)?)?)?)?)?)?)?)(?=$|[\s'":;|&()<>])/iu.test(text),
+  // A landing whose words are printed on lines of their own (`printf "pr\nmerge\n5" | xargs gh`).
+  (text) => LANDING_WORD.test(text) && /\bgh\b/i.test(text),
   // More nested shells than the merge hold reads (a brace group may repeat one), and a merge or push it
   // cannot read: nested in another shell, behind brace groups that may spend its brace budget, or too long.
   // The merge hold counts a runner's script again where the outer command also holds it (twice at most),
-  // and reads all the words after an eval-family word again, so it counts at most 2 * runners * 2^evals.
+  // and reads all the words after an eval-family word, and after PowerShell's or cmd's script option,
+  // again, so it counts at most 2 * runners * 2^rereads.
   (text) => {
     const runners = (text.match(RUNNER_WORDS) || []).length;
-    const evals = (text.match(EVAL_WORDS) || []).length;
+    const rereads = (text.match(REREAD_WORDS) || []).length;
     const braced = braceGroup(text);
-    return 2 * runners * 2 ** Math.min(evals, 5) > MOST_RUNNERS || (runners > 0 && braced) || (/merge|push/i.test(text) && (runners > 0 || braced || text.length > MAX_COMMAND_CHARS));
+    return 2 * runners * 2 ** Math.min(rereads, 5) > MOST_RUNNERS || (runners > 0 && braced) || (/merge|push/i.test(text) && (runners > 0 || braced || text.length > MAX_COMMAND_CHARS));
   },
   // The issue closure check's shell routes beside FLAGGED's: gh issue close, and a gh command whose words
   // it cannot read (a variable, `@` splatting, a parenthesised expression or a backtick), which it refuses.
   (text) => /\bgh\b/i.test(text) && ((/\bissue\b/i.test(text) && /\bclose\b/i.test(text)) || /[$@(`]/.test(text)),
+  // A gh command the closure check builds from pieces, as its own marks read them (toolkit-shell-call.cjs
+  // GH_PIECES, SCRIPT_FROM_TEXT, placementMayRunGh): a script block or Invoke-Expression text that may hold
+  // gh's pieces, and a shell script's positional parameter beside a g, h or gh word or glued to g or h
+  // (`bash -c '$0$1 issue close 5' g h`).
+  (text) => (SCRIPT_FROM_TEXT.test(text) || /\b(?:iex|invoke-expression)\b/i.test(text)) && GH_PIECES.test(text),
+  (text) => POSITIONAL.test(text) && (/g\$|\$\{?[0-9@*]\}?h/i.test(text) || GH_PIECE_WORD.test(text)),
 ];
+const LANDING_WORD = /(?:\b|\\[nrt])(?:merge|sync|api|alias)(?![\w.-])/i;
+// A landing with a word filled in (`gh pr $V`, `$G pr merge`, `& ('g'+'h') pr merge`, `cat words | xargs gh pr`)
+// or another name for gh (`hub pr merge 5`, `hub repo sync`, `hub api ...`). One spelling may show a word and
+// another keep the mark beside it (`g"h" pr $V`), so each fact is looked for in all of the text's readings. A
+// redirection's & or | (`pr <&0 merge`) ends no command.
+function filledLanding(readings) {
+  const some = (pattern) => readings.some((reading) => pattern.test(reading));
+  if (some(/\b(?:xargs|parallel)\b/) && some(/\bgh\b/i) && some(/\b(?:pr|repo|api|alias)\b/i)) return true;
+  if (some(/\brepo\s[^;|&\n]{0,200}\bsync\b/i) || (some(/\bapi\s/i) && some(/\brepos(?:itories)?\/|\bgraphql\b/i))) return true;
+  return (/[$@(`%!]/.test(readings[0]) && (some(/\bgh\b/i) || (some(LANDING_WORD) && some(/\b(?:pr|repo|api|alias)(?![\w.-])/i)))) || readings.some((reading) => /\bpr\s[^;|&\n]{0,200}\bmerge\b/i.test(reading.replace(/[<>][&|]|&>/g, '>')));
+}
 const RUNNER_WORDS = /\b(?:bash|sh|zsh|dash|ksh|pwsh|powershell|cmd|eval|iex|invoke-expression)\b/gi;
-const EVAL_WORDS = /\b(?:eval|iex|invoke-expression)\b/gi;
+const REREAD_WORDS = /\b(?:eval|iex|invoke-expression|pwsh|powershell|cmd)\b/gi;
+const GH_PIECES = /\bgh\b|\b(?:issue|pr|api)\b|\[char\]|['"]g['"]/i;
+const SCRIPT_FROM_TEXT = /scriptblock\]\s*::\s*create\b|\binvokecommand\s*\.\s*(?:invokescript|newscriptblock)\b/i;
+const POSITIONAL = /\$\{?[0-9@*]/;
+const GH_PIECE_WORD = /(?:^|[\s;&|()<>'"`])(?:[^\s;&|()<>'"`]*[\\/])?(?:g|gh|h)(?:\.exe)?(?=$|[\s;&|()<>'"`])/i;
 const MOST_RUNNERS = 16;
 const MAX_COMMAND_CHARS = 1024 * 1024;
 // Whether the text holds a brace group with a comma or `..` in it, read in one pass.
@@ -301,6 +380,262 @@ function braceGroup(text) {
     else if (char === '}' && open.length && open.pop()) return true;
   }
   return false;
+}
+// The most the shell reader's brace expansion (toolkit-shell-call.cjs braceWords) could spend reading
+// the text as bash splits it into words, in one pass: per word with brace groups, 2 * (groups + 1) *
+// (each group's alternatives multiplied, a sequence counted as its 64-item cap) * (word length + 1).
+// That bounds it, since a word gives at most that many strings, each no longer than the word and paid
+// for twice (built and scanned). Quoted and backslash-escaped braces are not expanded, as in bash, but a
+// `$(...)` or backtick span is a command of its own, also inside double quotes (`"$(echo {a,b})"`), and
+// the word around it goes on after it. A `#` at a word's start opens a comment, whose quote marks and
+// brackets mean nothing, but cmd.exe has no comments. So the cost is the highest over the readings with
+// spans as text and as commands, with comments read and skipped, with the bodies of heredocs and PowerShell
+// here-strings read and taken out, and the reading the shell reader itself makes (readerTexts, readerCost).
+// Where the shell may be cmd.exe the reader first joins each line that ends in a caret with the next, so a
+// command with such a line is read both ways.
+// A command whose words may spend more than half the reader's brace budget floor (braceBudget's 65,536,
+// with the rest of the budget left for the words without groups) may be refused by the merge hold or
+// the closure check as unreadable, whatever its words, so it is flagged (BRACE_COST_LIMIT).
+const BRACE_COST_LIMIT = 65536 / 2;
+const SEQUENCE_ITEMS = 64;
+const CARET_LINE_END = /\^\r?\n/g;
+function braceCost(text) {
+  const texts = /\^\r?\n/.test(text) ? [text, text.replace(CARET_LINE_END, ' ')] : [text];
+  return Math.max(...texts.map(oneBraceCost));
+}
+function oneBraceCost(text) {
+  const { source } = withoutDocuments(text);
+  const spanReadings = /`|\$\(/.test(text) ? [false, true] : [false];
+  const commentReadings = text.includes('#') ? [false, true] : [false];
+  const readings = [...new Set([text, source])].flatMap((one) => spanReadings.flatMap((spans) => commentReadings.map((comments) => braceReadingCost(one, spans, comments))));
+  return Math.max(...readings, readerCost(text));
+}
+// The shell reader's own steps (toolkit-shell-call.cjs), written out because that module may be what stalls.
+// Each stays linear in the text, and a test compares the screen with what the real checks refuse.
+const HEREDOC_OPENER = /<<(-?)[^\S\n]*(?:(['"])([^'"\n]+)\2|(\\?)([A-Za-z_][\w.-]*))/y;
+const LINE_REST_BLANK = /\s*$/y;
+// The first heredoc or here-string a line opens (documentOpening), or null. `state` holds the quote and the
+// $(...) frames the lines before it left open. The rest of the line after an opener is never read, so a quote
+// mark there opens nothing for the lines below.
+function documentOpening(line, state) {
+  for (let i = 0; i < line.length; i += 1) {
+    const char = line[i];
+    if (state.quote !== "'" && (char === '\\' || char === '`')) { i += 1; continue; }
+    if (state.quote !== "'" && char === '$' && line[i + 1] === '(') { state.frames.push({ quote: state.quote, depth: 1 }); state.quote = ''; i += 1; continue; }
+    if (state.quote) { if (char === state.quote) state.quote = ''; continue; }
+    if (char === '#' && (i === 0 || /[\s;&|{}()]/.test(line[i - 1]))) return null;
+    if (char === '@' && (line[i + 1] === "'" || line[i + 1] === '"')) {
+      LINE_REST_BLANK.lastIndex = i + 2;
+      if (LINE_REST_BLANK.test(line)) return { index: i, length: 2, marker: `${line[i + 1]}@`, tabbed: false, stand: "'d'" };
+    }
+    if (char === '<' && line[i + 1] === '<' && line[i - 1] !== '<' && line[i + 2] !== '<') {
+      HEREDOC_OPENER.lastIndex = i;
+      const doc = HEREDOC_OPENER.exec(line);
+      if (doc) return { index: i, length: doc[0].length, marker: doc[3] ?? doc[5], tabbed: Boolean(doc[1]), stand: ' d ' };
+    }
+    if (char === "'" || char === '"') { state.quote = char; continue; }
+    const frame = state.frames.at(-1);
+    if (frame && char === '(') frame.depth += 1;
+    if (frame && char === ')') { frame.depth -= 1; if (!frame.depth) state.quote = state.frames.pop().quote; }
+  }
+  return null;
+}
+// The text with each document that a later line ends taken out, with the lines that opened those and their bodies.
+function withoutDocuments(text) {
+  if (!/<<|@['"]/.test(text)) return { source: text, openers: [], bodies: [] };
+  const lines = text.split(/\r?\n/);
+  const untabbed = (line) => line.replace(/^\t+/, '');
+  const last = new Map(); const lastUntabbed = new Map();
+  lines.forEach((line, index) => { last.set(line, index); lastUntabbed.set(untabbed(line), index); });
+  const state = { quote: '', frames: [] };
+  const kept = []; const openers = []; const bodies = [];
+  for (let n = 0; n < lines.length; n += 1) {
+    const line = lines[n];
+    const opened = documentOpening(line, state);
+    if (!opened || ((opened.tabbed ? lastUntabbed : last).get(opened.marker) ?? -1) <= n) { kept.push(line); continue; }
+    let end = n + 1;
+    while ((opened.tabbed ? untabbed(lines[end]) : lines[end]) !== opened.marker) end += 1;
+    openers.push(line.slice(0, opened.index) + opened.stand + line.slice(opened.index + opened.length));
+    kept.push(openers.at(-1));
+    bodies.push(lines.slice(n + 1, end).join('\n'));
+    n = end;
+  }
+  return { source: kept.join('\n'), openers, bodies };
+}
+// The texts the reader splits into words (readScript): the command without its documents, comments, $(...) and
+// backtick spans, each line that opens a document, then each span and document body as a text of its own, as
+// deep as the reader goes.
+const READER_DEPTH = 5;
+function readerTexts(text) {
+  const read = [];
+  let level = [text];
+  for (let depth = 0; level.length && depth < READER_DEPTH; depth += 1) {
+    const inner = [];
+    for (const one of level) {
+      const { source, openers, bodies } = withoutDocuments(one);
+      for (const body of bodies) inner.push(body);
+      for (const line of openers) read.push(line);
+      read.push(withoutSpans(source, inner));
+    }
+    level = inner.filter((one) => one.includes('{'));
+  }
+  return read;
+}
+const commentEnd = (text, at) => { const end = text.indexOf('\n', at); return end < 0 ? text.length : end; };
+function withoutSpans(source, inner) {
+  const kept = []; let from = 0; let quote = ''; let backticks = true;
+  const replace = (at, to, by) => { kept.push(source.slice(from, at), by); from = to; };
+  for (let at = 0; at < source.length; at += 1) {
+    const char = source[at];
+    if (quote === "'") { if (char === "'") quote = ''; continue; }
+    if (char === '$' && source[at + 1] === '(') {
+      const end = spanEnd(source, at + 2);
+      if (end < 0) break;
+      inner.push(source.slice(at + 2, end)); replace(at, end + 1, 'span'); at = end; continue;
+    }
+    if (char === '`' && backticks) {
+      let end = at + 1;
+      while (end < source.length && source[end] !== '`') end += source[end] === '\\' ? 2 : 1;
+      if (end < source.length) { inner.push(source.slice(at + 1, end)); replace(at, end + 1, 'span'); at = end; continue; }
+      backticks = false;
+    }
+    // A backtick that opens no span is an escape to the reader, as a backslash is.
+    if (char === '\\' || char === '`') { at += 1; continue; }
+    if (quote) { if (char === quote) quote = ''; continue; }
+    if (char === "'" || char === '"') quote = char;
+    else if (char === '#' && (at === 0 || /[\s;&|{}]/.test(source[at - 1]))) { const end = commentEnd(source, at); replace(at, end, ''); at = end - 1; }
+  }
+  kept.push(source.slice(from));
+  return kept.join('');
+}
+// Where the `)` that ends a $(...) span stands, or -1. A `$(` inside quotes there opens nothing of its own.
+function spanEnd(source, from) {
+  let depth = 1; let quote = '';
+  for (let at = from; at < source.length; at += 1) {
+    const char = source[at];
+    if (quote !== "'" && (char === '\\' || char === '`')) { at += 1; continue; }
+    if (quote) { if (char === quote) quote = ''; continue; }
+    if (char === "'" || char === '"') quote = char;
+    else if (char === '#' && /[\s;&|{}()]/.test(source[at - 1])) at = commentEnd(source, at) - 1;
+    else if (char === '(') depth += 1;
+    else if (char === ')') { depth -= 1; if (!depth) return at; }
+  }
+  return -1;
+}
+// No cost when the reader's own words spend less than half its budget (braceBudget), else a cost past any limit.
+function readerCost(text) {
+  const braces = { left: 4 * text.length + BRACE_COST_LIMIT };
+  try { for (const one of readerTexts(text)) spendBraces(one, braces); } catch { return Infinity; }
+  return braces.left > 0 ? 0 : Infinity;
+}
+// Expands the braced words of one such text as the reader splits them (shellCommands): a word with one unquoted
+// `{` has all its groups expanded, the quoted ones too, since its quote marks are gone by then, and `<` and `>`
+// end no word.
+function spendBraces(text, braces) {
+  if (!text.includes('{')) return;
+  let quote = ''; let began = false; let braced = false; let word = '';
+  const endWord = () => { if (braced) braceWords(word, braces); word = ''; braced = false; began = false; };
+  for (let at = 0; at < text.length; at += 1) {
+    const char = text[at]; const next = text[at + 1];
+    if (quote !== "'" && next && (char === '`' || (char === '\\' && (quote ? '"\\$`\n' : ' \t\r\n"\'\\;&|()<>').includes(next)))) {
+      if (next !== '\n') { word += next; began = true; }
+      at += 1; continue;
+    }
+    if (quote) { if (char === quote) quote = ''; else word += char; continue; }
+    if (char === "'" || char === '"') { quote = char; began = true; continue; }
+    if (char === '#' && !began) { at = commentEnd(text, at) - 1; continue; }
+    if (/[\s;|()]/.test(char) || (char === '&' && !/[<>]/.test(text[at - 1] || ''))) { endWord(); continue; }
+    if (char === '{') braced = true;
+    word += char; began = true;
+  }
+  endWord();
+}
+// Copies of the reader's brace expansion, which a test keeps the same.
+const MAX_BRACE_WORDS = 64;
+const braceLimit = () => new RangeError('The brace budget is spent.');
+function firstBraceGroup(word) {
+  const open = []; let first = null;
+  for (let index = 0; index < word.length; index += 1) {
+    const char = word[index];
+    if (char === '{') open.push({ at: index, commas: [] });
+    else if (char === ',' && open.length) open[open.length - 1].commas.push(index);
+    else if (char === '}' && open.length) {
+      const group = open.pop();
+      const items = group.commas.length || index - group.at > 32 ? null : braceSequence(word.slice(group.at + 1, index));
+      if ((group.commas.length || items) && (!first || group.at < first.at)) first = { at: group.at, close: index, commas: group.commas, items };
+    }
+  }
+  return first;
+}
+function braceWords(word, braces) {
+  const pending = [word]; const done = [];
+  while (pending.length && done.length < MAX_BRACE_WORDS) {
+    if (braces.left <= 0) throw braceLimit();
+    const top = pending[pending.length - 1];
+    if (typeof top !== 'string') {
+      if (top.next >= top.count) { pending.pop(); continue; }
+      const current = top.before + top.item(top.next) + top.after;
+      top.next += 1; braces.left -= current.length + 1; pending.push(current); continue;
+    }
+    pending.pop(); braces.left -= top.length + 1;
+    const group = firstBraceGroup(top);
+    if (!group) { if (top) done.push(top); continue; }
+    const cuts = [group.at, ...group.commas, group.close];
+    pending.push({ before: top.slice(0, group.at), after: top.slice(group.close + 1), next: 0, count: group.items ? group.items.length : cuts.length - 1, item: (k) => (group.items ? group.items[k] : top.slice(cuts[k] + 1, cuts[k + 1])) });
+  }
+  return done.length ? done : [word];
+}
+// The cost of one reading: `spans` reads each `$(...)` and backtick span as commands, and `comments` skips
+// each comment, to its line's end or the backtick that ends the span it stands in.
+function braceReadingCost(text, spans, comments) {
+  let total = 0; let start = 0; let groups = 0; let product = 1; let quote = ''; let open = [];
+  const endWord = (at) => {
+    if (groups) total += 2 * (groups + 1) * product * (at - start + 1);
+    groups = 0; product = 1; open = []; start = at + 1;
+  };
+  // The spans being read, innermost last: what ends each, its open parentheses, and the word it stands in.
+  const inside = [];
+  const enter = (end, at) => { inside.push({ end, parens: 0, start, groups, product, quote, open }); groups = 0; product = 1; quote = ''; open = []; start = at + 1; };
+  const leave = (at) => { endWord(at); ({ start, groups, product, quote, open } = inside.pop()); };
+  for (let at = 0; at < text.length; at += 1) {
+    const char = text[at];
+    if (quote === "'") { if (char === "'") quote = ''; continue; }
+    if (comments && char === '#' && !quote && at === start) {
+      const inBackticks = inside.at(-1)?.end === '`';
+      while (at + 1 < text.length && text[at + 1] !== '\n' && !(inBackticks && text[at + 1] === '`')) at += inBackticks && text[at + 1] === '\\' && text[at + 2] === '`' ? 2 : 1;
+      continue;
+    }
+    if (spans && quote !== '$') {
+      const span = inside.at(-1);
+      if (char === '$' && text[at + 1] === '(') { at += 1; enter(')', at); continue; }
+      if (char === '`') { if (span?.end === '`') leave(at); else enter('`', at); continue; }
+      if (!quote && char === '(' && span) span.parens += 1;
+      if (!quote && char === ')' && span?.end === ')') { if (span.parens) span.parens -= 1; else { leave(at); continue; } }
+    }
+    // A double-quoted string, and bash's $'...' quoting ($), take backslash escapes.
+    if (quote) { if (char === '\\') at += 1; else if (char === (quote === '$' ? "'" : '"')) quote = ''; continue; }
+    if (char === '\\') {
+      // A line continuation at a word start is removed before the shell reads words, so with comments read
+      // the word, and a comment, may start after it. (Before CRLF the backslash escapes the `\r` and the
+      // `\n` ends the word, which leaves the same state.)
+      if (comments && text[at + 1] === '\n' && at === start) { at += 1; start = at + 1; continue; }
+      at += 1; continue;
+    }
+    if (char === "'" || char === '"') { quote = char; continue; }
+    if (char === '$' && text[at + 1] === "'") { quote = '$'; at += 1; continue; }
+    if (/[\s;&|()<>]/.test(char)) { endWord(at); continue; }
+    if (char === '{') open.push({ commas: 0, sequence: false });
+    else if (open.length && char === ',') open[open.length - 1].commas += 1;
+    else if (open.length && char === '.' && text[at + 1] === '.') open[open.length - 1].sequence = true;
+    else if (char === '}' && open.length) {
+      const group = open.pop();
+      if (group.commas) { groups += 1; product *= group.commas + 1; }
+      else if (group.sequence) { groups += 1; product *= SEQUENCE_ITEMS; }
+    }
+  }
+  while (inside.length) leave(text.length);
+  endWord(text.length);
+  return total;
 }
 // The issue closure check's connector routes: a pull request create or edit, an issue close and GraphQL.
 const CLOSURE_TOOL = /(?:create|update|edit)_pull_request$|close_issue$|issue_write$|update_issue$|(?:^|__)(?:graphql|graphql_query|execute_graphql)$/i;
@@ -326,20 +661,44 @@ function inToolkitFolder(input) {
     const homes = [home, real(home)];
     const base = typeof input?.cwd === 'string' && input.cwd ? path.resolve(input.cwd) : process.cwd();
     const args = input?.tool_input && typeof input.tool_input === 'object' ? input.tool_input : {};
-    const folders = [base, ...['workdir', 'cwd'].filter(field => typeof args[field] === 'string' && args[field]).map(field => path.resolve(base, args[field]))];
+    // Each named folder as the merge hold resolves it, and as a plain path too, so no folder the screen
+    // read before goes unread.
+    const folders = [base, ...['workdir', 'cwd'].filter(field => typeof args[field] === 'string' && args[field]).flatMap(field => [shellFolder(base, args[field]), path.resolve(base, args[field])])];
     return folders.some(folder => [folder, real(folder)].some(item => homes.some(toolkit => within(item, toolkit))));
   } catch { return true; }
 }
+// A folder a call names, resolved as the merge hold resolves it (toolkit-shell-call.cjs shellPath, written
+// out because that module may be what stalls): a leading `~` is the home folder, and on Windows a Git Bash
+// drive path (`/c/...`, `/cygdrive/c/...`) names that drive and `/tmp` the temp folder. A test keeps the two
+// the same.
+function shellFolder(base, value, { platform = process.platform, home = require('node:os').homedir(), temp = require('node:os').tmpdir() } = {}) {
+  const path = require('node:path');
+  const paths = platform === 'win32' ? path.win32 : path;
+  const text = String(value);
+  const tilde = /^~(?:[\\/](.*))?$/s.exec(text);
+  if (tilde) return paths.resolve(home, tilde[1] || '');
+  if (platform === 'win32') {
+    const drive = /^\/(?:cygdrive\/)?([A-Za-z])(?:\/(.*))?$/s.exec(text);
+    if (drive) return path.win32.resolve(`${drive[1].toUpperCase()}:\\`, drive[2] || '');
+    const tmp = /^\/tmp(?:\/(.*))?$/s.exec(text);
+    if (tmp) return path.win32.resolve(temp, tmp[1] || '');
+  }
+  return paths.resolve(base, text);
+}
 // The string values of a tool input, joined by spaces: the words as the shell gets them, so a tab or a
 // line break between two words reads as the space it is (the input's JSON text writes it as `\t` or
-// `\n`, which no word screen reads as a space: `git<TAB>push`).
-function inputText(toolInput) {
+// `\n`, which no word screen reads as a space: `git<TAB>push`). `keys` adds each object key before its
+// value, for a tool whose keys reach a reader too (a prompt tool's input: plantedApproval reads them).
+function inputText(toolInput, { keys = false } = {}) {
   const parts = [];
   const pending = [toolInput];
   while (pending.length) {
     const value = pending.pop();
     if (typeof value === 'string') parts.push(value);
-    else if (value && typeof value === 'object') { const items = Object.values(value); for (let at = items.length - 1; at >= 0; at -= 1) pending.push(items[at]); }
+    else if (value && typeof value === 'object') {
+      const items = keys && !Array.isArray(value) ? Object.entries(value).flat() : Object.values(value);
+      for (let at = items.length - 1; at >= 0; at -= 1) pending.push(items[at]);
+    }
   }
   return parts.join(' ');
 }
@@ -350,13 +709,14 @@ function flagged(input) {
   const prompt = PROMPT_TOOLS.has(tool);
   if (!prompt && !SHELL_TOOL_NAMES.has(tool)) return false;
   let text;
-  try { text = inputText(input.tool_input); } catch { return true; }
+  try { text = inputText(input.tool_input, { keys: prompt }); } catch { return true; }
   if (prompt) return /merge/i.test(text) || spellingReadings(text).some((reading) => /merge/i.test(reading));
   if (inToolkitFolder(input)) return true;
+  if (braceCost(text) > BRACE_COST_LIMIT) return true;
   // As written, as the shell may spell its words, and with cmd.exe's carets dropped (`.ai^-agent-toolkit`).
   const readings = [text, ...spellingReadings(text)];
   if (text.includes('^')) readings.push(text.replace(/\^/g, ''));
-  return readings.some((reading) => FLAGGED.some((screen) => screen(reading)) || HOLD_ROUTES.some((route) => route(reading)));
+  return filledLanding(readings) || readings.some((reading) => FLAGGED.some((screen) => screen(reading)) || HOLD_ROUTES.some((route) => route(reading)));
 }
 const stalledReason = (cause) => `Toolkit could not check this call (${cause}), so it refused it: its checks guard commits, pushes, pull requests, merges, issue closes, Toolkit's own folder and new coding-agent sessions. Retry it; if this repeats, open Codex in a folder outside any git repository and say \`setup toolkit\` to repair the installed hooks. ${NEVER_OWNER}`;
 
@@ -433,4 +793,4 @@ async function main() {
   // hook failure and continues). An admitted request is exit 0 with empty output.
 }
 if (require.main === module) main().catch(() => deny(HELD));
-module.exports = { CODEX_DEADLINE_MS, CONNECTOR_MERGE, LOAD_MS, ANSWER_MS, PROMPT_TOOLS, SHELL_TOOL_NAMES, main, decide, decideInOwnProcess, decidePrompt, flagged, governed, inputText, promptEvent, NEVER_OWNER, PROMPT_FAILED };
+module.exports = { CODEX_DEADLINE_MS, CONNECTOR_MERGE, LOAD_MS, ANSWER_MS, PROMPT_TOOLS, SHELL_TOOL_NAMES, main, decide, decideInOwnProcess, decidePrompt, braceCost, flagged, governed, inputText, shellFolder, promptEvent, NEVER_OWNER, PROMPT_FAILED };

@@ -22,11 +22,14 @@
 //                declares none. The brief is read as the started session reads its first prompt: the
 //                background, then the prompt.
 //   PostToolUse  after a gate start or proposal card, prints the next steps with the session id
-//                filled in: when the start runs below the pin, a READY-only first turn, then
+//                filled in: when this session runs another model than the pin's, a get_session check
+//                that the gate got the pin's model; when the start runs below the pin (a G0 or G2
+//                from a controller at high, for their xhigh pins), a READY-only first turn, then
 //                set_session_effort to the pin, then the go-ahead; and the record step
 //                (`programme.cjs assign`) for the brief's assignment. start_session caps an effort
 //                above the caller's own without an error, so a start that asks for more runs at the
-//                caller's; with the caller's effort unknown, the steps say to read it first. The note
+//                caller's; with the caller's effort unknown, the steps say to read it first. For a gate
+//                that starts at once, the last step parks its next gate in the same turn. The note
 //                ends with one line (WAKE_LINE) on being woken for each gate, not only for the last.
 //   PostToolUseFailure  after the app refused a start that waits for the owner's next message, tells the
 //                controller to keep chained background work short until it starts and never to retry it
@@ -36,7 +39,7 @@
 // It reads only exact fields: the tool name, the title, the call's context, target, model and effort,
 // and the brief's first Gate, Route, Route override, Review class and Assignment lines, never the
 // rest of the brief's wording. A failure of the check itself lets the start through with a note
-// (fail open): the started gate's own route check still refuses an off-pin session.
+// to the agent that made the call, with what to do by hand (fail open): the started gate's own route check still refuses an off-pin session.
 //
 // Accepted gaps: a start by proposal id alone carries no brief, so it is checked when the card is
 // proposed, and an offer card's brief sent with its proposal id has only its lines checked (that call
@@ -53,11 +56,10 @@ const PREFIX = 'Toolkit gate launch check: ';
 
 // The failure it prevents: the app continues a controller's chat only once none of the sessions it
 // started is working, so with two gates running the first result waits for the second (25 November 2026:
-// 34 minutes). Tried on 26 November 2026: the host's idle notice refuses a session's id; by its listed name
-// it subscribes, and the one notice wakes the asking chat once that chat's own turn has ended (seen twice:
-// once at the end of a turn, once while the chat was already idle). The host offers it for sessions on this
-// computer only, so the GitHub watch stays for the rest and for a notice that never comes.
-const WAKE_LINE = 'With more than one gate session running, ask for a wake on this one once it is at work. For a session on this computer: SendMessage to the name ListAgents shows for it (never its local_ id, which is refused) with notify_when_idle true and no message; its one notice wakes this chat once this chat has ended its turn. If that is refused or no notice comes, and for a cloud session or one on another computer through Remote Control, watch GitHub in the background for its verdict comment or pull request instead. The app continues this chat by itself only once no session it started is working.';
+// 34 minutes). The turn-end check asks for one waiter for all of them (toolkit-claude-session-waiter.cjs), which
+// sees sessions on this computer only, so the GitHub watch stays for the rest. That check runs only where Toolkit
+// governance is on; elsewhere the host's idle notice does it, by a session's listed name (its id is refused).
+const WAKE_LINE = 'While sessions on this computer are at work, the turn-end check gives one command to run in the background that wakes this chat when any of them returns: no watch per session. Where that check does not run (Toolkit governance off), ask for this session\'s idle notice once it is at work: SendMessage to the exact name ListAgents shows for it, never its local_ id, with notify_when_idle true and no message. For a cloud session or one on another computer, watch GitHub in the background for its verdict comment or pull request. The app continues this chat by itself only once no session it started is working.';
 
 const gateRoute = () => require('./toolkit-gate-route.cjs');
 const programmeCommand = args => require('./toolkit-user-state.cjs').programmeCommand(args);
@@ -145,9 +147,33 @@ function launchCheck(toolInput, { registry, callerEffort = null } = {}) {
   return launch;
 }
 
+// The model this session last ran on, from the newest assistant entry in its own transcript, or null.
+function callerModel(input) {
+  const file = input && typeof input.transcript_path === 'string' ? input.transcript_path : '';
+  if (!file) return null;
+  try { return gateRoute().readTranscript(file, { brief: false, served: true }).model || null; } catch { return null; }
+}
+
 function callerEffortOf(input, environment) {
   const level = input && input.effort && typeof input.effort === 'object' ? input.effort.level : null;
   return [level, environment.CLAUDE_EFFORT].find(value => typeof value === 'string' && value) || null;
+}
+
+// This check's own failure, as a note for the agent whose start it is: what was not done, and how to do it by
+// hand. A note that cannot be built says nothing, never a hook error line.
+const FAILED = Object.freeze({
+  // The command is named in words when the helper that builds it is what broke.
+  get assign() { try { return `\`${programmeCommand('assign --issue <n> --role <gate> --assignment <id>')}\``; } catch { return 'the programme script\'s assign command'; } },
+  PreToolUse: ['the launch check could not run', 'The start goes ahead unchecked: compare the brief\'s Gate, Route and Assignment lines and the call\'s model and effort with the route\'s pin yourself, and confirm what it runs on with get_session. The started gate\'s own route check still applies.'],
+  get PostToolUse() { return ['the next steps could not be worked out', `If this started a gate, do them by hand: read its effort with get_session, raise it to its Route line's with set_session_effort once its first turn ends, record its assignment (${this.assign}) if that has not run, then send the go-ahead.`]; },
+  PostToolUseFailure: ['what to do about this refused start could not be worked out', 'Read the refusal itself: do not retry this turn a start the app holds for the owner\'s next message; fix any other cause and start it again.'],
+});
+function failed(event, error) {
+  try {
+    const [what, step] = FAILED[event];
+    const why = String((error && error.message) || error).split('\n')[0].slice(0, 200);
+    return require('./toolkit-claude-hook-route.cjs').toAgent(event, `${PREFIX}${what} (${why}).`, step);
+  } catch { return {}; }
 }
 
 function preToolUse(input, { environment = process.env, registry } = {}) {
@@ -155,13 +181,16 @@ function preToolUse(input, { environment = process.env, registry } = {}) {
   try {
     const decision = launchCheck(input.tool_input, { registry, callerEffort: callerEffortOf(input, environment) });
     return decision.deny ? { hookSpecificOutput: { hookEventName: 'PreToolUse', permissionDecision: 'deny', permissionDecisionReason: decision.deny } } : {};
-  } catch (error) {
-    return { systemMessage: `Toolkit gate launch check could not run (${String(error && error.message || error).slice(0, 200)}); the start goes ahead, and the started gate's own route check still applies.` };
-  }
+  } catch (error) { return failed('PreToolUse', error); }
+}
+
+// Governance that cannot be read here reads as off: the parking step is advice.
+function governedHere(cwd, governanceState) {
+  try { return typeof cwd === 'string' && require('./toolkit-claude-waiting-launches.cjs').governed(cwd, governanceState); } catch { return false; }
 }
 
 // The next steps after a gate start or proposal card, or {}.
-function postToolUse(input, { environment = process.env, registry } = {}) {
+function postToolUse(input, { environment = process.env, registry, governanceState } = {}) {
   if (!TOOL.test(String(input && input.tool_name || ''))) return {};
   try {
     const decision = launchCheck(input.tool_input, { registry, callerEffort: callerEffortOf(input, environment) });
@@ -176,6 +205,13 @@ function postToolUse(input, { environment = process.env, registry } = {}) {
     // The brief line that keeps a below-pin first turn quiet: with it the route check tells the session to
     // reply READY and wait; without it, to ask for a fresh launch.
     const firstTurn = decision.held ? 'its `First turn:` line holds it to READY' : `its brief has no \`${require('./toolkit-gate-brief.cjs').FIRST_TURN_LINE}\` line, so its route check tells it to ask for a fresh launch instead: put that line in every below-pin brief`;
+    // The failure it prevents: start_session ignores a model above the caller's own without an error, so a
+    // controller still on an older model (one started before a pin moved, such as Opus 5.5 to 5.6) may start
+    // a gate on its own model, which that gate's route check then refuses.
+    const own = session && !decision.cloud ? callerModel(input) : null;
+    if (own && gateRoute().registryModel(own) !== gateRoute().registryModel(pin.model)) {
+      steps.push(`this session runs ${gateRoute().registryModel(own)} and start_session may not start a session above its own model, so confirm with get_session that ${id} runs ${decision.model}; if it runs another, switch it with mcp__ccd_session_mgmt__set_session_model (session_id ${id}, model ${decision.model}) before the go-ahead.`);
+    }
     if (decision.effort && rank(decision.effort) < rank(pin.effort)) {
       steps.push(`its first turn runs at ${decision.effort}, below its ${pin.model}/${pin.effort} pin (start_session cannot go above this session's own effort), so its route check refuses its tools until the raise: let that first turn end (${firstTurn}), then call mcp__ccd_session_mgmt__set_session_effort with session_id ${id} and effort ${pin.effort}, confirm it with get_session, and only then send it the go-ahead.`);
     } else if (!decision.effort && !decision.cloud) {
@@ -184,29 +220,35 @@ function postToolUse(input, { environment = process.env, registry } = {}) {
     if (assignment && ['G0', 'G1', 'G2'].includes(gate)) {
       steps.push(`it binds to assignment ${assignment}, and bind refuses until that assignment is recorded: if \`${programmeCommand(`assign --issue <n> --role ${gate} --assignment ${assignment}`)}\` has not run yet, run it now.`);
     }
+    // The failure it prevents: in a later turn the app may refuse the next gate's start, and its work then waits.
+    // Only where GitHub governance is on: elsewhere nothing asks for a parked gate or tells of its work.
+    if (session && assignment && !decision.held && ['G0', 'G1', 'G2'].includes(gate) && governedHere(input.cwd, governanceState)) {
+      const next = { G0: 'the build', G1: 'its review (a LIGHT change has none)', G2: 'a recheck in case this one fails (none when this is a recheck)' }[gate];
+      steps.push(`in this same turn, start ${next} beside it, parked: ${require('./toolkit-owed-parked-gates.cjs').PARK}. The app may refuse a start in a later turn, while a go-ahead is a message it allows in any.`);
+    }
     if (!steps.length) return {};
     const head = session ? `Toolkit gate launch: ${gate} session ${id} started.` : `Toolkit gate launch: ${gate} card ${card[1]} is proposed; once it starts, take its session id from the linked sessions note.`;
     const text = `${head} ${steps.map((step, index) => `${index + 1}) ${step[0].toUpperCase()}${step.slice(1)}`).join(' ')} ${WAKE_LINE}`;
     return { hookSpecificOutput: { hookEventName: 'PostToolUse', additionalContext: text } };
-  } catch { return {}; }
+  } catch (error) { return failed('PostToolUse', error); }
 }
 
 // The controller's context after a refused start, or {}. Like postToolUse it never fails: a module an
-// update left half-written gives no context rather than a hook error line (#1467 row 74).
+// update left half-written gives the note above rather than a hook error line (#1467 row 74).
 function postToolUseFailure(input, { environment = process.env } = {}) {
   if (!TOOL.test(String(input && input.tool_name || ''))) return {};
   try {
     const text = require('./toolkit-claude-waiting-launches.cjs').refusalContext(input, { environment });
     return text ? { hookSpecificOutput: { hookEventName: 'PostToolUseFailure', additionalContext: text } } : {};
-  } catch { return {}; }
+  } catch (error) { return failed('PostToolUseFailure', error); }
 }
 
 function main(argv = process.argv.slice(2), stdin = () => fs.readFileSync(0, 'utf8'), write = text => process.stdout.write(text)) {
   const at = argv.indexOf('--event');
   const event = at >= 0 ? argv[at + 1] : null;
-  let input = {};
-  try { const parsed = JSON.parse(stdin()); if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) input = parsed; } catch { input = {}; }
-  const output = event === 'PreToolUse' ? preToolUse(input) : event === 'PostToolUse' ? postToolUse(input) : event === 'PostToolUseFailure' ? postToolUseFailure(input) : {};
+  let input = null;
+  try { const parsed = JSON.parse(stdin()); if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) input = parsed; } catch { /* said below */ }
+  const output = !input ? failed(event, 'the call could not be read') : event === 'PreToolUse' ? preToolUse(input) : event === 'PostToolUse' ? postToolUse(input) : event === 'PostToolUseFailure' ? postToolUseFailure(input) : {};
   write(`${JSON.stringify(output)}\n`);
   return 0;
 }

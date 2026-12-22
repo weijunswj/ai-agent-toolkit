@@ -147,11 +147,14 @@ class GovernanceDiscovery {
     if (state.rule === 'R8') return { ...base, status: 'not-applicable', reason: 'not on github.com' };
     if (state.rule === 'E1') return { ...base, status: 'error', reason: `${governance.unreadableRepositoryText(state.reason)}; restore it first` };
     if (state.rule === 'M1') return { ...base, status: 'reuse', reason: 'a valid binding is merged on the default branch, so nothing is asked', notes: state.notes };
-    if (state.rule === 'M2') return { ...base, status: 'disabled', reason: 'the merged binding sets governance to disabled; only an owner-merged pull request changes it' };
     if (state.rule === 'S1') return { ...base, status: 'not-applicable', reason: 'an evidence store that a programme binding names (agent-managed, not governed)' };
     if (state.rule === 'R1s') return { ...base, status: 'not-applicable', reason: "a scratch clone in another repository's ignored .tmp folder (not governed)" };
-    if (state.state === 'UNAVAILABLE') return { ...base, status: 'unavailable', reason: "couldn't check governance; ordinary work continues without governance effects or standing task auto-merge" };
-    const pending = state.state === 'UNDECIDED' ? new (require('./toolkit-governance-proposal.cjs').GovernanceProposals)({ registryOptions: this.#registryOptions }).pending(cwd) : null;
+    // A merged binding that turns governance off (M2) is searched as a fresh repository: turning on
+    // needs a store, a parent issue and one pull request that replaces that file. An old read of it is
+    // not enough to start on.
+    const off = state.rule === 'M2';
+    if (state.state === 'UNAVAILABLE' || (off && !state.merged.fresh)) return { ...base, status: 'unavailable', reason: "couldn't check governance; ordinary work continues without governance effects or standing task auto-merge" };
+    const pending = state.state === 'UNDECIDED' || off ? new (require('./toolkit-governance-proposal.cjs').GovernanceProposals)({ registryOptions: this.#registryOptions }).pending(cwd) : null;
     if (pending) return { ...base, status: pending.kind === 'unavailable' ? 'unavailable' : 'pending', reason: pending.text };
     if (state.rule === 'M0') return { ...base, status: 'error', reason: 'the merged binding is invalid; fix it through a pull request first', problems: state.merged.problems };
     const identity = governance.readIdentity(state.root);
@@ -244,7 +247,7 @@ class GovernanceDiscovery {
       other_bindings: otherBindings,
       unknown,
       binding_draft: draft,
-      adoption: adoptionList({ local, parents, stores, requiredChecks, rulesets, otherBindings, draft, pending: state.notes.includes('pending-binding-merge') }),
+      adoption: adoptionList({ local, parents, stores, requiredChecks, rulesets, otherBindings, draft, pending: state.notes.includes('pending-binding-merge'), off }),
     };
   }
 }
@@ -268,14 +271,14 @@ function storeRank(entry, name) {
 }
 
 // What Toolkit would reuse, add, repair, keep and defer, as { reuse, add, repair, keep, defer }.
-function adoptionList({ local, parents, stores, requiredChecks, rulesets, draft, pending }) {
+function adoptionList({ local, parents, stores, requiredChecks, rulesets, draft, pending, off = false }) {
   const list = { reuse: [], add: [], repair: [], keep: [], defer: [] };
   // The installed Toolkit gives sessions the governed rules, so turning on adds no instruction file.
   if (local.governed_block) list.keep.push('the governed block in AGENTS.md, no longer needed: the installed Toolkit gives sessions the governed rules');
   else if (local.agents_md) list.keep.push('AGENTS.md (your own rules, unchanged)');
   if (local.host_shims.length) list.keep.push(`host instruction files: ${local.host_shims.join(', ')}`);
   list.add.push('the CI checks: the plain-text check and, where missing, the Dependabot config and the dependency auto-merge workflow');
-  list.add.push(pending ? 'merge the programme binding already in the working tree (as version 2)' : `.github/toolkit-programme.json (version 2): ${JSON.stringify(draft)}`);
+  list.add.push(pending ? 'merge the programme binding already in the working tree (as version 2)' : `.github/toolkit-programme.json (version 2)${off ? ', in place of the one that turns governance off' : ''}: ${JSON.stringify(draft)}`);
   if (parents.recommended) list.reuse.push(`parent issue #${parents.recommended.issue} (${parents.recommended.evidence.join(', ')}${parents.recommended.note ? `; ${parents.recommended.note}` : ''})`);
   else list.add.push('a new parent issue for the programme, created after your yes');
   if (stores.recommended) list.reuse.push(`evidence store ${stores.recommended.repository} (${stores.recommended.evidence.join('; ')})`);

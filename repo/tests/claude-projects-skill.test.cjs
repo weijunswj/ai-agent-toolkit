@@ -397,14 +397,15 @@ test('the merging agent bumps once at merge time; only older bumped PRs are reco
   const root = read('AGENTS.md');
   const guide = read('repo/docs/changelog.d/README.md');
   const map = read('repo/ARCHITECTURE.md');
-  // An open PR holds main's version and names its level; the merger bumps once, at merge time.
-  assert.match(root, /holds `main`'s version, carries a \[changelog fragment\]\(repo\/docs\/changelog\.d\/README\.md\) and names its level in one body line, `Bump: patch\|minor\|major`/);
-  assert.match(root, /The merging agent bumps once, at merge time: on the PR branch it merges `main`, runs `node repo\/scripts\/bump-version\.cjs --next <level>`, pushes, waits for green CI and merges that head \(a merge train, `repo\/scripts\/toolkit-merge-train\.cjs`, bumps once for all its PRs\)/);
+  // An open PR holds main's version and its changelog fragment names the level; find decides how it lands, and
+  // one that lands alone is bumped once, at merge time.
+  assert.match(root, /holds `main`'s version, and carries a \[changelog fragment\]\(repo\/docs\/changelog\.d\/README\.md\), whose sections name the level \(`### Added` minor, others patch; major is the owner's choice at merge\)/);
+  assert.match(root, /To land, run the merge train's `find` first \(`repo\/scripts\/toolkit-merge-train\.cjs`; a train bumps once for all its PRs\)\. Only a PR it says merges alone is bumped alone, once, at merge time: on its branch the merging agent merges `main`, runs `node repo\/scripts\/bump-version\.cjs --next`, pushes, waits for green CI and merges that head/);
   assert.match(root, /a source conflict gets a delta review/);
   assert.match(guide, /The merging agent bumps just before the merge, never the builder/);
-  assert.match(guide, /`Bump: patch`, `Bump: minor` or `Bump: major`/);
+  assert.match(guide, /an `### Added` section makes the release minor, any other section patch/);
   assert.match(guide, /An owner merge card goes up at the bumped head/);
-  assert.match(text, /Toolkit PRs hold main's version\. Ready PRs ride rolling merge trains unasked \(cheap, no gates: `CONTROLLER\.md`\); a lone one: the merge thread, before the check and any card, merges `main` in, runs `bump-version\.cjs --next <level>` \(body `Bump:` line\) and waits for green CI\./);
+  assert.match(text, /Toolkit PRs hold main's version\. Ready PRs ride rolling merge trains unasked \(cheap, no gates: `CONTROLLER\.md`\); only one `find` says merges alone: the merge thread, before the check and any card, merges `main` in, runs `bump-version\.cjs --next` and waits for green CI\./);
   assert.match(periodic, /Open Toolkit PRs hold main's version and the merge thread bumps each one at merge/);
   for (const surface of [text, root, guide]) assert.doesNotMatch(surface, /carry their own `bump-version|prepares its own Toolkit bump|## Prepare the branch bump/);
   // Older PRs that already carry a bump still reconcile: the workflow, then the hand command.

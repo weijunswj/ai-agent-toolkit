@@ -18,6 +18,17 @@ const LEVELS = Object.freeze(['patch', 'minor', 'major']);
 // The notes section that says a change adds something older Toolkit copies cannot read, so governed
 // repositories raise min_toolkit to its release (toolkit-readers-first.cjs reads it).
 const OLDER_COPIES_HEADING = '### Older copies must update';
+// The notes section that makes a release minor; notes without one make it a patch.
+const ADDED_HEADING = '### Added';
+
+// The known heading a notes line means, or null: the same words in any case, with odd spacing, closing
+// `#`s, bold marks or a colon, which read as that heading to a person. levelAt reads it as that heading, so a
+// release never comes out a level too low, and fragmentProblems has it written exactly, since the fold and
+// the readers-first check match it to the letter.
+function meantHeading(line) {
+  const words = /^\uFEFF? {0,3}###[ \t]*([^#].*)$/.exec(line)?.[1].replace(/[ \t]+#+[ \t]*$/, '').replace(/[*_:]/g, '').trim().replace(/\s+/g, ' ').toLowerCase();
+  return [ADDED_HEADING, OLDER_COPIES_HEADING].find((heading) => heading.slice(4).toLowerCase() === words) || null;
+}
 
 function nextVersion(version, level) {
   if (!SEMVER.test(version) || !LEVELS.includes(level)) throw new Error('expected a semver version and patch, minor or major');
@@ -25,8 +36,12 @@ function nextVersion(version, level) {
   return level === 'major' ? `${major + 1}.0.0` : level === 'minor' ? `${major}.${minor + 1}.0` : `${major}.${minor}.${patch + 1}`;
 }
 
+// Git's output for a whole file can pass spawnSync's 1 MiB default: the CHANGELOG did, and every
+// merge-time bump then read the base as having none.
+const GIT_OUTPUT_LIMIT = 1 << 28;
+
 function git(workspace, args) {
-  return spawnSync('git', args, { cwd: workspace, encoding: 'utf8', windowsHide: true });
+  return spawnSync('git', args, { cwd: workspace, encoding: 'utf8', windowsHide: true, maxBuffer: GIT_OUTPUT_LIMIT });
 }
 
 // The version a commit records, or '' when the commit has no readable version.json.
@@ -50,7 +65,7 @@ function versionOf(text) {
 // run. The failure this prevents: the readers-first test checks many changes against one base, and a
 // git run for each base file in each check put it over its time budget on Windows (PR 1940 G2 L2).
 function filesAtCommit(workspace, commit, rels) {
-  const batch = spawnSync('git', ['cat-file', '--batch'], { cwd: workspace, input: rels.map(rel => `${commit}:${rel}\n`).join(''), maxBuffer: 1 << 28, windowsHide: true });
+  const batch = spawnSync('git', ['cat-file', '--batch'], { cwd: workspace, input: rels.map(rel => `${commit}:${rel}\n`).join(''), maxBuffer: GIT_OUTPUT_LIMIT, windowsHide: true });
   if (batch.error || batch.status !== 0) return null;
   const out = batch.stdout;
   const texts = new Map();
@@ -177,6 +192,19 @@ function fragmentFiles(workspace) {
     .map((name) => `${FRAGMENT_DIR_REL_PATH}/${name}`);
 }
 
+// The release level a commit's own notes ask for, the one source of it: its fragments and any
+// "## Unreleased" notes, 'minor' where one has an "### Added" section, else 'patch', and 'none' where
+// the commit holds no notes. A major release is the owner's choice at merge, never read from notes.
+function levelAt(workspace, commit) {
+  const listed = git(workspace, ['ls-tree', '-z', '--name-only', commit, `${FRAGMENT_DIR_REL_PATH}/`]);
+  const rels = listed.status === 0 ? listed.stdout.split('\0').filter((rel) => rel.endsWith('.md') && path.posix.basename(rel) !== 'README.md') : null;
+  const texts = rels && filesAtCommit(workspace, commit, [...rels, CHANGELOG_REL_PATH]);
+  if (!texts) throw new Error(`the changelog notes at ${commit} could not be read`);
+  const notes = [...rels.map((rel) => texts.get(rel) || ''), takeUnreleased(texts.get(CHANGELOG_REL_PATH)).notes].filter((text) => text.trim());
+  if (!notes.length) return 'none';
+  return notes.some((text) => text.split(/\r?\n/).some((line) => meantHeading(line) === ADDED_HEADING)) ? 'minor' : 'patch';
+}
+
 // A fragment holds "### Section" headings and bullets, as a CHANGELOG version entry does, with an
 // optional first line "Title: <words>" for the version heading. Returns its problems, if any.
 function fragmentProblems(rel, text) {
@@ -189,6 +217,10 @@ function fragmentProblems(rel, text) {
   const first = body.findIndex((line) => line.startsWith('### '));
   if (first === -1) problems.push(`${rel} has no "###" section heading`);
   else if (body.slice(0, first).some((line) => line.trim())) problems.push(`${rel} has text before its first "###" section heading`);
+  for (const line of body) {
+    const meant = meantHeading(line);
+    if (meant && line.trimEnd() !== meant) problems.push(`${rel} has the heading "${line.trim()}"; write it exactly as "${meant}"`);
+  }
   // An empty flag would name nothing, so it never stands in for one (toolkit-readers-first.cjs).
   const flags = body.map((line, index) => (line.trimEnd() === OLDER_COPIES_HEADING ? index : -1)).filter((index) => index !== -1);
   const empty = flags.some((start) => {
@@ -209,6 +241,32 @@ function fragmentProblems(rel, text) {
   });
   if (fenced) problems.push(`${rel} has a "${OLDER_COPIES_HEADING}" heading inside a fenced code block, which still flags the release; quote it without the "###" or remove it`);
   return problems;
+}
+
+// Whether a repository path is a branch's notes file, not the folder's README.
+function isFragment(rel) {
+  return path.posix.dirname(String(rel)) === FRAGMENT_DIR_REL_PATH && rel.endsWith('.md') && path.posix.basename(rel) !== 'README.md';
+}
+
+// Whether two texts of one fragment differ in the words of their bullets and paragraphs alone, so a passed
+// review still holds (programme-owner-steps.cjs carryReader). Everything that decides a release or names what
+// older copies cannot read stays as it was: the Title line, every heading, the whole "Older copies must update"
+// section, and each bullet, numbered item and paragraph in its place, none added, dropped or emptied. So does
+// every fence, comment mark and HTML tag that could hide the rest. A text with a fragment problem is never judged.
+function wordingOnly(before, after) {
+  if ([before, after].some((text) => fragmentProblems('it', text).length)) return false;
+  const kept = (text) => {
+    let verbatim = false;
+    return text.replace(/^\uFEFF/, '').replace(/\r\n/g, '\n').trimEnd().split('\n').flatMap((line) => {
+      // A section ends where the fold ends it (mergeSections), so a smaller heading inside it changes nothing.
+      if (line.startsWith('### ')) verbatim = line.trimEnd() === OLDER_COPIES_HEADING;
+      if (verbatim || /^Title:|^ {0,3}#{1,6}(?:\s|$)|^ {0,3}(?:=+|-+)\s*$|^\s*(?:`{3}|~{3})|<[!?]|--!?>|<\/?(?:details|pre|script|style|textarea)\b/i.test(line)) return [line];
+      if (!line.trim()) return [''];
+      const item = /^(\s*(?:[-*+]|\d+[.)])\s+)\S/.exec(line);
+      return item ? [item[1]] : [];
+    });
+  };
+  return JSON.stringify(kept(before)) === JSON.stringify(kept(after));
 }
 
 function parseFragment(text) {
@@ -323,6 +381,6 @@ function versionProblems({ workspace, base }) {
 module.exports = {
   CHANGELOG_REL_PATH, FRAGMENT_DIR_REL_PATH, LEVELS, OLDER_COPIES_HEADING, PROJECTS_SKILL_DIR_REL_PATH, PROJECTS_SKILL_REL_PATH, UNRELEASED_HEADING,
   changelogAt, changelogHeadings, droppedUnreleasedProblem, filesAtCommit, headingOf, mergeSections, foldFragments, fragmentFiles, fragmentProblems, git, heldHeadingsProblem,
-  nextSkillVersion, nextVersion, parseFragment, skillVersionOf, takeUnreleased, topChangelogVersion, unreleasedProblems, versionAt,
-  versionProblems,
+  isFragment, levelAt, nextSkillVersion, nextVersion, parseFragment, skillVersionOf, takeUnreleased, topChangelogVersion, unreleasedProblems, versionAt,
+  versionProblems, wordingOnly,
 };

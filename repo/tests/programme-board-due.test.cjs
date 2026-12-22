@@ -40,7 +40,7 @@ function fixture({ trainsOff = false, minToolkit = null, required = ['validate']
   store.write('parent', 421, state.claimDocument(state.newParent({ repository, parentIssue: 421, outcomes: [] }), controller, {}), { sha: null, previous: null });
   fx.parent = () => store.read('parent', 421).doc;
   fx.pr = (number, { head = sha('a'), checks = GREEN, ...options } = {}) => github.addPr(number, { head, contexts: checks, createdAt: iso(START - HOUR), ...options });
-  fx.pass_ = (number, head) => github.addComment(number, { body: `Toolkit-G2: PASS ${head} tier=NORMAL\nRoute: host-verified opus-5.5/xhigh pin=owner-claude/opus\nLows: 0\nMediums: 0`, association:'OWNER' });
+  fx.pass_ = (number, head) => github.addComment(number, { body: `Toolkit-G2: PASS ${head} tier=NORMAL\nRoute: host-verified opus-5.6/xhigh pin=owner-claude/opus\nLows: 0\nMediums: 0`, association:'OWNER' });
   fx.train = (number, members) => fx.pr(number, { head: sha('e'), branch: 'toolkit-train/one',
     body: `## Merge train\n\n| Member | Reviewed head | Tier | Bump | Review |\n|---|---|---|---|---|\n${members.map(([pr, head]) => `| #${pr} | \`${head}\` | NORMAL | patch | x |`).join('\n')}\n` });
   fx.pass = () => new state.Reconciler({ store, reader: new state.ProgrammeGraphReader({ transport: github, repository }), mutator: new state.GitHubMutator({ transport: github, repository }),
@@ -114,7 +114,7 @@ test('S2.2 main free and two ready pull requests: LAND_DUE for both, saying they
 // TRAIN_BOARD_DUE; Lows 0 and Mediums 0 is ready. Since the round cap (#1467 S2, review-cap.cjs) a PASS
 // needs both count lines: with either missing, or one that is not a count, it is never ready (it read as clean).
 test('S2-1 a PASS with Lows or open Mediums above 0 is not ready to land, with main free or a train open', () => {
-  const STAMP = 'Route: host-verified opus-5.5/xhigh pin=owner-claude/opus';
+  const STAMP = 'Route: host-verified opus-5.6/xhigh pin=owner-claude/opus';
   const CASES = [
     // [why, extra verdict lines, ready]
     ['no Lows line and no Mediums line', '', false],
@@ -268,6 +268,21 @@ test('R2-L1: an Ejected comment from a writer on the train closes it; the sweep 
   assert.equal(build('OWNER').route, 'STACK_ONTO', 'the posted comment closes the train');
 });
 
+// Red on the parent: the sweep raised TRAIN_BOARD_DUE for a pull request the open train had just ejected, so the
+// owed check sent it back to the train it left.
+test('a pull request an open train ejected at its head raises no TRAIN_BOARD_DUE until it has a new commit', () => {
+  const fx = fixture();
+  fx.train(50, [[1, sha('1')]]);
+  fx.github.addComment(50, { body: `Ejected: #2 at ${sha('2').slice(0, 12)} (red CI); this train takes no more joiners.`, association: 'OWNER' });
+  for (const [number, head] of [[2, sha('2')], [4, sha('4')]]) { fx.pr(number, { head }); fx.pass_(number, head); }
+  fx.pass();
+  assert.deepEqual(fx.open('TRAIN_BOARD_DUE'), [4], 'the other ready one is still named');
+  fx.pr(2, { head: sha('5') });
+  fx.pass_(2, sha('5'));
+  fx.pass();
+  assert.deepEqual(fx.open('TRAIN_BOARD_DUE'), [2, 4]);
+});
+
 // #1030 row 3 (the sweep backstop, INT-TK421-1599): main red at its head is MAIN_RED, bound to that head,
 // called out at once and never disposed, for every landing route; it clears once main's head checks stop
 // failing. Red on the parent: no such code, so on 5 Dec 2026 a red main after a lone merge went unseen.
@@ -342,6 +357,16 @@ test('a landing finding raised while main is red names MAIN_RED', () => {
   assert.match(fx.pass().findings.find(row => row.code === 'LAND_DUE').detail, /it merges alone$/);
 });
 
+// The work queue's line for `code` on pull request 8, as `programme.cjs attention` prints it.
+function queueLine(t, fx, code) {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'board-due-'));
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+  let out = '';
+  cli.main(['attention'], { transport: fx.github, binding: fx.binding, originUrl: 'https://github.com/acme/app.git', repoRoot: dir,
+    toolkitVersion: '3.9.0', lockFile: path.join(dir, 'pass.lock'), attentionDir: dir, environment: {}, now: () => iso(fx.now), stdout: { write: text => { out += text; } }, stderr: { write: () => {} } });
+  return out.split('\n').find(line => line.includes(` ${code} #8: `)) || out;
+}
+
 // PR 1858 G2 L5: the attention work queue prints each landing finding's next step; while MAIN_RED is open
 // that step says first that main is red, naming the finding. Red on main: it printed only LAND_DUE's
 // fixed "land it this turn".
@@ -351,22 +376,35 @@ test('the attention work queue says main is red on a landing finding while MAIN_
   fx.github.mainHead = sha('9');
   fx.github.mainContexts = RED;
   fx.pass();
-  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'board-due-'));
-  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
-  const queueLine = () => {
-    let out = '';
-    cli.main(['attention'], { transport: fx.github, binding: fx.binding, originUrl: 'https://github.com/acme/app.git', repoRoot: dir,
-      toolkitVersion: '3.9.0', lockFile: path.join(dir, 'pass.lock'), attentionDir: dir, environment: {}, now: () => iso(fx.now), stdout: { write: text => { out += text; } }, stderr: { write: () => {} } });
-    return out.split('\n').find(line => / LAND_DUE #8: /.test(line)) || out;
-  };
+  const line = () => queueLine(t, fx, 'LAND_DUE');
   const red = fx.parent().attention.find(row => row.code === 'MAIN_RED' && row.state === 'new');
   assert.ok(red, JSON.stringify(fx.parent().attention));
-  assert.ok(queueLine().endsWith(`LAND_DUE #8: Controller: main is red at 9999999 (${red.id} MAIN_RED): fix main first and land nothing on it until it is green; then land it this turn (\`node <Toolkit>/repo/scripts/toolkit-merge-train.cjs find --pr <n> --out <file>\`): one ready PR merges alone (auto-merge: once \`toolkit-auto-merge-eligible.cjs\` exits 0 at its head, else merge card), 2+ as one train. If it cannot land, dispose it with that reason`), queueLine());
+  assert.ok(line().endsWith(`LAND_DUE #8: Controller: main is red at 9999999 (${red.id} MAIN_RED): fix main first and land nothing on it until it is green; then land or board it as the train finder says (\`node <Toolkit>/repo/scripts/toolkit-merge-train.cjs find --pr <n> --out <file>\`). If not, dispose it with that reason`), line());
   // Green main: MAIN_RED clears and the step is the plain one.
   fx.github.mainContexts = GREEN;
   fx.now += 60000;
   fx.pass();
-  assert.match(queueLine(), /LAND_DUE #8: Controller: land it this turn \(/);
+  assert.match(line(), /LAND_DUE #8: Controller: land it this turn \(/);
+});
+
+// PR 2047 G2 L1 (task 1030 row 66). Red before: the main-red note stood before the whole landing step, so the two ran
+// to about 400 characters on the work queue, whose steps are at most 300 (findingCodeProblems).
+test('a landing step on the work queue stays within its 300 characters while MAIN_RED is open', t => {
+  for (const [code, build] of [['LAND_DUE', fx => fx], ['TRAIN_BOARD_DUE', fx => fx.train(50, [[7, sha('7')]])]]) {
+    const fx = fixture({ minToolkit: '3.229.0' });
+    build(fx);
+    fx.pr(8, { head: sha('8') }); fx.pass_(8, sha('8'));
+    fx.github.mainHead = sha('9');
+    fx.github.mainContexts = RED;
+    fx.pass();
+    const attention = fx.parent().attention;
+    const red = attention.find(row => row.code === 'MAIN_RED' && row.state === 'new');
+    const entry = attention.find(row => row.code === code && row.issue === 8);
+    assert.ok(red && entry, `${code}: ${JSON.stringify(attention)}`);
+    const step = queueLine(t, fx, code).split(` ${code} #8: `)[1];
+    assert.match(step, new RegExp(`main is red at 9999999 \\(${red.id} MAIN_RED\\): fix main first and land nothing on it`), code);
+    assert.ok(step.length <= 300, `${code}: ${step.length} characters: ${step}`);
+  }
 });
 
 test('MAIN_RED waits for readers: a binding whose min_toolkit does not read it raises none', () => {

@@ -137,7 +137,7 @@ function programme(tasks) {
     let code = null, error = null;
     try {
       code = cli.main(['done-when-rows', ...argv, '--json'], { transport: github, binding, originUrl: 'https://github.com/acme/app.git', repoRoot: tmp(), toolkitVersion: VERSION,
-        now, environment: {}, stdout: { write: text => { output += text; } }, stderr: { write: () => {} } });
+        now, environment: {}, pause: () => {}, stdout: { write: text => { output += text; } }, stderr: { write: () => {} } });
     } catch (thrown) { error = thrown; }
     return { code, error, result: output ? JSON.parse(output) : null };
   };
@@ -220,6 +220,14 @@ test('the backfill leaves a page that changed since the plan, and refuses a task
   assert.deepEqual(result.results.map(entry => [entry.issue, entry.outcome, entry.code || null]), [[72, 'REFUSED', 'BODY_MOVED'], [73, 'DONE', null]]);
   assert.equal(fx.github.issues.get(72).body, `${PLAIN}\nA line someone added.\n`, 'the changed page is left as it is');
   assert.equal(fx.run(['--issue', '90']).error.code, 'BACKFILL_REFUSED');
+  // An edit that lands between the last read and the write is put back, never dropped.
+  const late = `${PLAIN}\nA line added at that moment.\n`;
+  let once = true;
+  fx.github.issues.get(72).body = PLAIN;
+  fx.github.intercept((call, github) => { if (once && call.method === 'PATCH' && call.path.endsWith('/issues/72')) { once = false; github.request('PATCH', call.path, { body: late }); } return null; });
+  const raced = fx.run(['--issue', '72', '--apply', '--controller', '--session', HOLDER]);
+  assert.equal(fx.github.issues.get(72).body, late, 'the edit made at that moment stays');
+  assert.deepEqual(raced.result.results.map(entry => [entry.outcome, entry.code]), [['REFUSED', 'BODY_MOVED']]);
   // From the command line, a refused page makes the run PARTIAL with exit code 1.
   fx.github.issues.get(72).body = PLAIN;
   fx.github.intercept(call => call.method === 'PATCH' && call.path.endsWith('/issues/72') ? { status: 502, json: {} } : null);
@@ -237,13 +245,13 @@ const summary = require(path.join(governanceScripts, 'toolkit-governance-summary
 const stepModule = () => require(path.join(governanceScripts, 'toolkit-governance-done-when.cjs'));
 
 test('the governance summary shows the backfill dry run, and only offers the change while pages are left', () => {
-  const rowOf = doneWhen => summary.summaryRows({ doneWhen }).rows.find(row => row[0] === 'Task DONE WHEN rows') || null;
-  assert.deepEqual(rowOf({ pages: [72, 73], missing: [71] }).slice(1), [
-    'Progress rows on each open task',
-    'OUT OF DATE - 2 pages have plain rows (#72, #73); say convert done-when rows; 1 without rows for the controller to write (#71)', 'A. MANDATORY', '-']);
+  const rowOf = doneWhen => summary.summaryRows({ doneWhen }).rows.find(row => row.key === 'done-when') || null;
+  const shown = rowOf({ pages: [72, 73], missing: [71] });
+  assert.deepEqual([shown.number, shown.description, shown.status, shown.recommended, shown.other], ['1.14', 'Progress rows on each open task',
+    'OUT OF DATE - 2 pages have plain rows (#72, #73); say convert done-when rows; 1 without rows for the controller to write (#71)', 'A. UPDATE', '-']);
   assert.equal(rowOf({ pages: [], missing: [] }), null, 'nothing to convert needs no row');
   // Unread pages show what Toolkit's records hold and are raised to the agent, never shown as read.
-  assert.equal(rowOf({ unread: true })[2], 'ON - kept by the sweep; not read just now');
+  assert.match(rowOf({ unread: true }).status, /^NOT READ\b/);
   assert.deepEqual(summary.summaryRows({ doneWhen: { unread: true } }).unread.find(item => item.key === 'done-when'), { key: 'done-when', why: 'the task pages could not be read' });
   assert.equal(rowOf(null), null, 'no row once the repository is done');
   assert.deepEqual(summary.parseChange('Convert done-when rows.', { rows: true }), { convertRows: true });
@@ -274,7 +282,11 @@ test('the step reads the pages until nothing is left to convert, then stops read
   assert.equal(new DoneWhenBackfillStep({ registryOptions, backfill: null }).facts(repo), null, 'no backfill here (tests, offline): no row');
 });
 
-test('refresh governance shows the row, and the owner\'s convert done-when rows runs the backfill once', async () => {
+// A governed repository where the owner's words reach the summary: `run(argv)` runs toolkit governance and
+// `say(words)` answers the summary just shown. `doneWhenBackfill(repoDir, binding)` gives the backfill it runs.
+const ROWS_REPOSITORY = 'toolkit-test-fixture/rows';
+const ROWS_STORE = 'toolkit-test-fixture/store';
+function ownerRows(doneWhenBackfill) {
   const { makeGoverned, recordMerged } = require('./toolkit-governed-fixture-support.cjs');
   const gate = require('../scripts/toolkit-governance-gate.cjs');
   const governance = require('../scripts/toolkit-governance-state.cjs');
@@ -285,44 +297,88 @@ test('refresh governance shows the row, and the owner\'s convert done-when rows 
   const repoDir = makeGoverned(path.join(base, 'rows'), 'rows', { home });
   const registryPath = path.join(home, '.ai-agent-toolkit', 'user-state', 'repository-governance.v1.json');
   const registryOptions = { registryPath, testOnly: true };
-  const text = `${JSON.stringify({ schema: 'toolkit.programme-binding.v2', repository: 'toolkit-test-fixture/rows', governance: 'enabled',
-    parents: [{ issue: 1, record_prefix: 'INT-FX', writer_prefix: 'FX' }], store: { kind: 'github', repository: 'toolkit-test-fixture/store', branch: 'main', path: 'state/' },
+  const text = `${JSON.stringify({ schema: 'toolkit.programme-binding.v2', repository: ROWS_REPOSITORY, governance: 'enabled',
+    parents: [{ issue: 1, record_prefix: 'INT-FX', writer_prefix: 'FX' }], store: { kind: 'github', repository: ROWS_STORE, branch: 'main', path: 'state/' },
     required_checks: ['validate'] }, null, 2)}\n`;
   fs.writeFileSync(path.join(repoDir, '.github', 'toolkit-programme.json'), text);
   recordMerged(repoDir, { registryPath, text });
-  const calls = [];
-  let left = [72, 73];
-  const doneWhenBackfill = (root, { apply }) => {
-    calls.push([path.resolve(root) === path.resolve(repoDir), apply]);
-    const pages = left.map(issue => ({ issue }));
-    if (apply) left = [];
-    return apply ? { results: pages.map(page => ({ issue: page.issue, outcome: 'DONE' })), missing: [{ issue: 71 }] } : { pages, missing: [{ issue: 71 }] };
-  };
+  const backfill = doneWhenBackfill(repoDir, state.validateBinding(JSON.parse(text)));
   const SESSION = 'session-owner-rows';
   const run = async argv => {
     let out = '', err = '';
     const code = await new ToolkitGovernanceCli({
       stdout: { write: chunk => { out += chunk; return true; } }, stderr: { write: chunk => { err += chunk; return true; } },
       cwd: repoDir, interactive: false, registryOptions, ask: async () => '', refresh: () => ({ refreshed: true }), hookReader: () => null, queueReader: () => null,
-      permissionsChecker: () => ({ checked: true, host: 'claude', missing: 0, stale: 0 }), environment: { TOOLKIT_HOST_SESSION: SESSION }, doneWhenBackfill,
+      permissionsChecker: () => ({ checked: true, host: 'claude', missing: 0, stale: 0 }), environment: { TOOLKIT_HOST_SESSION: SESSION }, doneWhenBackfill: backfill,
     }).main(argv);
     return { code, out, err };
   };
   new gate.SessionEpochs({ registryOptions }).start(SESSION, 'startup', governance.governanceState(repoDir, registryOptions).repository_id);
+  const say = words => {
+    const epoch = new gate.SessionEpochs({ registryOptions }).get(SESSION);
+    const reference = new BankTickets({ registryOptions }).pendingFor(SESSION, epoch).bank_reference;
+    const ticket = new BankTickets({ registryOptions }).issue(SESSION, epoch);
+    return run(['setup', '--answers', `${reference}: ${words}`, '--ticket', ticket]);
+  };
+  return { repoDir, run, say };
+}
+
+test('refresh governance shows the row, and the owner\'s convert done-when rows runs the backfill once', async () => {
+  const calls = [];
+  let left = [72, 73];
+  const { run, say } = ownerRows(repoDir => (root, { apply }) => {
+    calls.push([path.resolve(root) === path.resolve(repoDir), apply]);
+    const pages = left.map(issue => ({ issue }));
+    if (apply) left = [];
+    return apply ? { results: pages.map(page => ({ issue: page.issue, outcome: 'DONE' })), missing: [{ issue: 71 }] } : { pages, missing: [{ issue: 71 }] };
+  });
   const shown = await run(['setup']);
   assert.equal(shown.code, 0, shown.err);
-  assert.match(shown.out, /^\| Task DONE WHEN rows \| Progress rows on each open task \| OUT OF DATE - 2 pages have plain rows \(#72, #73\); say convert done-when rows; 1 without rows for the controller to write \(#71\) \|/m);
-  const epoch = new gate.SessionEpochs({ registryOptions }).get(SESSION);
-  const reference = new BankTickets({ registryOptions }).pendingFor(SESSION, epoch).bank_reference;
-  const ticket = new BankTickets({ registryOptions }).issue(SESSION, epoch);
-  const answered = await run(['setup', '--answers', `${reference}: convert done-when rows`, '--ticket', ticket]);
+  assert.match(shown.out, /^\| 1\.14 \| Task DONE WHEN rows \| Progress rows on each open task \| OUT OF DATE - 2 pages have plain rows \(#72, #73\); say convert done-when rows; 1 without rows for the controller to write \(#71\) \|/m);
+  const answered = await say('convert done-when rows');
   assert.equal(answered.code, 0, answered.err);
   assert.match(answered.out, /Converted the DONE WHEN rows on 2 task page\(s\): #72, #73\./);
   assert.match(answered.out, /Still without checkbox rows, for the controller to write: #71\./);
-  assert.deepEqual(calls, [[true, false], [true, false], [true, true]], 'a dry run for each showing, then the backfill on the owner\'s words, in this repository');
+  // The first showing reads twice: a row this fixture cannot read is read once more before it is shown.
+  assert.deepEqual(calls, [[true, false], [true, false], [true, false], [true, true]], 'a dry run for each read, then the backfill on the owner\'s words, in this repository');
   const after = await run(['setup']);
   assert.doesNotMatch(after.out, /Task DONE WHEN rows/, 'done once: no row');
-  assert.equal(calls.length, 3, 'and no further read');
+  assert.equal(calls.length, 4, 'and no further read');
+});
+
+// The owner's words run the real backfill (programme.cjs ownerDoneWhenBackfill) on the fake GitHub and
+// store. A stop says its cause and what to do, as setup's step 7 does: "again in a moment" only where a
+// retry can pass, and never GitHub's text, which can name the store.
+test('convert done-when rows says why it stopped, and to try again only where a retry can pass', async () => {
+  // GitHub answers with `refuse` from the moment the owner's words start the backfill: the summary's own
+  // read before it went through.
+  const answer = async refuse => {
+    const rows = ownerRows((repoDir, binding) => {
+      const github = new FakeGitHub({ repository: ROWS_REPOSITORY, store: ROWS_STORE });
+      github.addIssue(1, { body: '## CURRENT\n' });
+      github.addIssue(72, { parent: 1, body: PLAIN });
+      const deps = { transport: github, binding, originUrl: `https://github.com/${ROWS_REPOSITORY}.git`, repoRoot: repoDir, toolkitVersion: VERSION, now: () => new Date(github.clock).toISOString(), environment: {}, pause: () => {} };
+      return (root, options) => {
+        if (options.apply) github.intercept(refuse);
+        return cli.ownerDoneWhenBackfill(root, options, deps);
+      };
+    });
+    assert.equal((await rows.run(['setup'])).code, 0);
+    return (await rows.say('convert done-when rows')).out;
+  };
+  // The store is archived: the page copy is refused for good, so the page is left and nothing says to retry.
+  const archived = await answer(call => (call.method === 'PUT' && call.path.startsWith(`repos/${ROWS_STORE}/contents/`) ? { status: 403, json: { message: 'Repository was archived so is read-only.' } } : undefined));
+  assert.match(archived, /^#72 was not changed: the evidence store is archived, so GitHub keeps it read-only \(STORE_ARCHIVED\)\.$/m, archived);
+  assert.match(archived, /^\*\*Next: unarchive the store on GitHub \(its Settings page, at the bottom\), then say convert done-when rows\.\*\*$/m);
+  assert.doesNotMatch(archived, /in a moment|Repository was archived/);
+  // GitHub was down while the pages were read: nothing was written, and trying again can pass.
+  const down = await answer(call => (call.method === 'GET' && /\/issues\/1\/sub_issues/.test(call.path) ? { status: 502, json: { message: 'Bad gateway' } } : undefined));
+  assert.match(down, /^The DONE WHEN rows were not converted: a GitHub request failed \(GH_FAILED\)\. Nothing was written\.\n\n\*\*Next: say convert done-when rows again in a moment\.\*\*$/m, down);
+  // The store turned public: its check refuses it before anything is written, and no retry clears that.
+  const open = await answer(call => (call.method === 'GET' && call.path === `repos/${ROWS_STORE}` ? { status: 200, json: { full_name: ROWS_STORE, private: false, permissions: { push: true } } } : undefined));
+  assert.match(open, /^The DONE WHEN rows were not converted: the evidence store could not be used from this computer \(STATE_STORE_UNVERIFIED\)\. Nothing was written\.\n\n\*\*Next: check that the store is private and that this account can write to it, then say convert done-when rows\.\*\*$/m, open);
+  assert.doesNotMatch(open, /in a moment/);
+  for (const out of [archived, down, open]) assert.ok(!out.includes(ROWS_STORE), 'the store is never named');
 });
 
 // Escaped bug: under a working controller the summary stopped offering the backfill, but the owner's
@@ -363,7 +419,7 @@ test('under a real controller, typed convert done-when rows is not read as a cha
   new gate.SessionEpochs({ registryOptions }).start(SESSION, 'startup', governance.governanceState(repoDir, registryOptions).repository_id);
   const shown = await run(['setup']);
   assert.equal(shown.code, 0, shown.err);
-  assert.match(shown.out, /^\| Task DONE WHEN rows \|.*1 page has plain rows \(#72\), for your controller to convert \|/m);
+  assert.match(shown.out, /^\| 1\.14 \| Task DONE WHEN rows \|.*1 page has plain rows \(#72\), for your controller to convert \|/m);
   const epoch = new gate.SessionEpochs({ registryOptions }).get(SESSION);
   const reference = new BankTickets({ registryOptions }).pendingFor(SESSION, epoch)?.bank_reference;
   const ticket = new BankTickets({ registryOptions }).issue(SESSION, epoch);

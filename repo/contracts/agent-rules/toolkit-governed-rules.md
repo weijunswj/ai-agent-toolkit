@@ -13,7 +13,7 @@ On github.com, the valid `.github/toolkit-programme.json` merged on origin's def
 ## Delivery
 
 - Agree a release plan up front: releases, lanes and order. Keep one open release PR per lane; work outside the plan states its reason.
-- Finish fast: ship the biggest coherent batch that stays reviewable, reconcile records before the next task, and order work by priority.
+- Finish fast: ship the biggest coherent batch that stays reviewable, reconcile records before the next task, and take work by queue number, lowest first.
 - Repository-wide CI, test sharding and time budgets are set here, measured before and after a change.
 - Every governed repository keeps a current compact repo map (parts, entry points, sources of truth, ownership, recorded commit), updated in the change that moves what it describes.
 

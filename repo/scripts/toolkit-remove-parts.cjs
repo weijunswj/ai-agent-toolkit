@@ -142,7 +142,8 @@ class ClaudeUserSettingsPart {
 
 // Codex setup's journal (setup-codex-toolkit-plugin.cjs), its record of each plugin step it ran. One
 // whose last step finished goes. One that records an unfinished or unreadable step stays: it is the
-// evidence of what was attempted, and setup reads it so it never retries that step blindly.
+// evidence of what was attempted, and setup reads it so it never retries that step blindly. Unreadable
+// records setup moved aside stay for the same reason.
 class CodexSetupJournalPart {
   key = 'codex_setup_journal'; title = 'Codex setup record'; label = 'Codex setup record'; app = 'codex';
   #home; #journal;
@@ -157,9 +158,10 @@ class CodexSetupJournalPart {
   plan() {
     const what = display(this.#home, this.#journal.path);
     const state = this.#state();
-    if (state === 'finished') return [{ what, action: 'remove' }];
-    if (state === 'unfinished') return [{ what, action: 'keep', detail: 'it records a setup step that did not finish or cannot be read, so it stays as the evidence of what was attempted' }];
-    return [];
+    const aside = this.#journal.setAside().map(file => ({ what: display(this.#home, file), action: 'keep', detail: 'an earlier setup record that could not be read, so it stays as the evidence of what was attempted' }));
+    if (state === 'finished') return [{ what, action: 'remove' }, ...aside];
+    if (state === 'unfinished') return [{ what, action: 'keep', detail: 'it records a setup step that did not finish or cannot be read, so it stays as the evidence of what was attempted' }, ...aside];
+    return aside;
   }
   apply(items) {
     return items.filter(item => item.action === 'remove').map(item => attempt(item, () => {

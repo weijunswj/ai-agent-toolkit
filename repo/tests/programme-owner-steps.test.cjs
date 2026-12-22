@@ -13,7 +13,7 @@ const OTHER = '4'.repeat(40);
 const PR_HEAD = 'c'.repeat(40);
 
 function world(changes, attention = []) {
-  const outcomes = Object.keys(changes).map((issue, order) => ({ issue: Number(issue), class: 'COMMITTED', parent: 421, order }));
+  const outcomes = Object.keys(changes).map((issue, i) => ({ issue: Number(issue), class: 'COMMITTED', parent: 421, order: i + 1 }));
   const parent = { ...state.newParent({ repository: 'acme/app', parentIssue: 421, outcomes }), attention };
   const docs = new Map(outcomes.map(outcome => {
     const child = { ...state.newChild({ repository: 'acme/app', outcome }), lifecycle: 'ACTIVE' };
@@ -291,11 +291,12 @@ test('1.9f the carry reader: a clean main merge and a version-only bump carry th
     { issue: 1602, kind: 'uat', pr: 1612, at_head: MERGE, needs: '999.0.0' }], 'the PR 1607 shape gives the merge OK');
 });
 
-// G2 delta L4: a conflict resolved by hand never carries the review, even when the resolution keeps the
-// branch's changed lines as they were (the reviewer's two probe shapes), since git could not have made
-// that merge itself. Each shape gives the branch's side, main's side (each against their merge base) and
-// the merge against main.
-test('1.9g a main merge whose two sides meet in a file is a hand resolution: never carried, whatever lines it keeps', () => {
+// G2 delta L4: a conflict resolved by hand is never carried on its patches alone, even when the resolution
+// keeps the branch's changed lines as they were (the reviewer's two probe shapes): since INT-TK421-1647 its
+// file texts decide (both sides' changes in place carries, toolkit-merge-resolution.test.cjs), and this fake
+// GitHub serves none, so such a merge reads 'unknown', never true. Each shape gives the branch's side,
+// main's side (each against their merge base) and the merge against main.
+test('1.9g a main merge whose two sides meet in a file is judged by its texts, never its patches alone: unread, it is never carried', () => {
   const file = patch => [{ filename: 'src/owner.js', status: 'modified', patch }];
   // `merged` is the merge against main; against the branch it gives main's changes unless `againstBranch` says.
   const shape = (branch, main, merged, againstBranch = main) => landing({
@@ -306,15 +307,15 @@ test('1.9g a main merge whose two sides meet in a file is a hand resolution: nev
   }).carries(REVIEWED, BUMP);
   // Keep both: the branch and main each insert a line at the same place; the merge keeps both.
   assert.equal(shape(file('@@ -1,2 +1,3 @@\n a\n+const merge = true;\n b'), file('@@ -1,2 +1,3 @@\n a\n+const audit = true;\n b'),
-    file('@@ -1,3 +1,4 @@\n a\n const audit = true;\n+const merge = true;\n b')), false, 'keep both sides of a conflict');
+    file('@@ -1,3 +1,4 @@\n a\n const audit = true;\n+const merge = true;\n b')), 'unknown', 'keep both sides of a conflict');
   // The reviewed guard moved after its action: the branch adds the guard before doThing(), main changes
   // doThing(); the merge puts the guard after it. The same line is added, in another place.
   assert.equal(shape(file('@@ -3,3 +3,4 @@\n function run() {\n+  if (!allowed) return deny();\n   doThing();\n }'),
     file('@@ -3,3 +3,3 @@\n function run() {\n-  doThing();\n+  doThing(context);\n }'),
-    file('@@ -3,3 +3,4 @@\n function run() {\n   doThing(context);\n+  if (!allowed) return deny();\n }')), false, 'a reviewed guard moved after its action');
+    file('@@ -3,3 +3,4 @@\n function run() {\n   doThing(context);\n+  if (!allowed) return deny();\n }')), 'unknown', 'a reviewed guard moved after its action');
   // Changes on touching lines conflict in git too: the branch changes line 2, main line 3.
   const branchLine2 = file('@@ -1,3 +1,3 @@\n a\n-const merge = false;\n+const merge = true;\n b');
-  assert.equal(shape(branchLine2, file('@@ -2,3 +2,3 @@\n const merge = false;\n-b\n+B\n c'), file('@@ -1,3 +1,3 @@\n a\n-const merge = false;\n+const merge = true;\n B')), false, 'touching lines');
+  assert.equal(shape(branchLine2, file('@@ -2,3 +2,3 @@\n const merge = false;\n-b\n+B\n c'), file('@@ -1,3 +1,3 @@\n a\n-const merge = false;\n+const merge = true;\n B')), 'unknown', 'touching lines');
   // One line apart is no conflict: git merges it alone, and the merge keeps the branch's change as it was.
   assert.equal(shape(branchLine2, file('@@ -3,3 +3,3 @@\n b\n-c\n+C\n d'), file('@@ -1,3 +1,3 @@\n a\n-const merge = false;\n+const merge = true;\n b')), true, 'a line apart');
   // A file both sides added, or renamed on one side and changed on the other.

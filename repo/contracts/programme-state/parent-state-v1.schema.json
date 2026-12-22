@@ -35,20 +35,23 @@
         "type": "object",
         "additionalProperties": false,
         "required": ["issue", "class", "parent", "order"],
+        "if": { "required": ["urgent"] },
+        "then": { "properties": { "order": { "const": 0 } } },
         "properties": {
           "issue": { "type": "integer", "minimum": 1 },
-          "label": { "type": "string", "minLength": 1 },
           "class": { "enum": ["COMMITTED", "OPTIONAL", "COMPLETED", "RETIRED", "CORE", "HARDENING", "LATER"], "description": "What the owner decided: committed, optional, completed or retired. The graph band (in flight or queued) is worked out from the task's PR, gate and blockers, never stored. CORE, HARDENING and LATER are older names kept only for migration: read as COMMITTED and sorted like any other task, reported as CLASS_LEGACY with a migration patch, and never added by a write." },
           "parent": { "type": ["integer", "null"], "minimum": 1, "description": "Expected native parent: the programme parent or another outcome. Null means no native parent is expected." },
-          "order": { "type": "integer", "minimum": 0, "description": "The hand order and tie-break: the Programme Graph and native sub-issue order put tasks in flight first, each band by order, then one queue in work order (priority, then size S, then all other work, then last or class OPTIONAL), each step by order, lowest first, then issue number, with after moving a task below what it waits for. Finished outcomes sort by completion time." },
+          "order": { "type": "integer", "minimum": 0, "description": "The task's queue number, lowest first, or 0 for a task nobody has placed yet (0 with urgent: true is queue 0). Only the controller's number command sets it, recording why in private.queue_numbers; the task keeps it until it closes. The Programme Graph and the native sub-issues list every open task by it, whatever its status, and free slots take the lowest one that can start. Finished outcomes sort by completion time." },
+          "urgent": { "const": true, "description": "Queue 0, for urgent work: set with number --set <task>=0, always with order 0, cleared by any other number. Several tasks may hold it, ahead of every other number, the oldest filed (lowest issue number) first." },
           "lane": { "type": "string", "minLength": 1 },
           "owner_prefix": { "type": "string", "pattern": "^[A-Za-z0-9._-]{1,40}$" },
-          "name": { "type": "string", "minLength": 1, "description": "The task name shown in the Task column. Without it, the issue title is shown without a leading code or release." },
+          "label": { "description": "Retired: read from an older document and ignored until the saved-names release update removes it. The pages show the issue's own title." },
+          "name": { "description": "Retired: read from an older document and ignored until the saved-names release update removes it. The pages show the issue's own title." },
           "description": { "type": "string", "minLength": 1, "description": "One short line saying what the task is supposed to achieve. Shown on the task page." },
-          "last": { "const": true, "description": "Marks a queued outcome to go last: it joins the last step of the queue with optional outcomes, after every other queued outcome whatever its order, so outcomes added later still sort before it. Leave it out for an ordinary outcome; it cannot go with priority." },
-          "priority": { "enum": ["P0", "P1"], "description": "Priority work: the first step of the queue, P0 before P1, then size S, M, L, unsized. Leave it out for normal work; it cannot go with last or class OPTIONAL." },
-          "size": { "enum": ["S", "M", "L"], "description": "The controller's size judgement after evaluating the task; no rule derives it. Size S puts a task that is not priority or last in the quick step of the queue; an unsized task counts as all other work." },
-          "after": { "type": "array", "minItems": 1, "uniqueItems": true, "items": { "type": "integer", "minimum": 1 }, "description": "Hard dependencies: catalogued tasks, never the task itself, that this task waits for. A queued task moves to just after its last queued prerequisite; one in flight, finished or not queued is already met. Tasks that wait for each other in a loop keep their place and raise DEPENDENCY_CYCLE." }
+          "last": { "description": "Retired: read from an older document and ignored until the queue-numbers release update removes it." },
+          "priority": { "description": "Retired: read from an older document and ignored until the queue-numbers release update removes it." },
+          "size": { "description": "Retired: read from an older document and ignored until the queue-numbers release update removes it." },
+          "after": { "type": "array", "minItems": 1, "uniqueItems": true, "items": { "type": "integer", "minimum": 1 }, "description": "Hard dependencies: catalogued tasks, never the task itself, that this task waits for: until each is finished the pick skips this task, which keeps its queue number. Tasks that wait for each other in a loop set those aside and raise DEPENDENCY_CYCLE." }
         }
       }
     },
@@ -128,7 +131,7 @@
           "first_seen": { "type": "string", "minLength": 1 },
           "changed_at": { "type": "string", "minLength": 1 },
           "due": { "type": "string", "minLength": 1, "description": "When an acknowledgement's promised next step is due; past it the finding is new again and waiting on the owner." },
-          "diagnostics": { "anyOf": [{ "$ref": "#/$defs/newerDiagnostics" }, { "$ref": "#/$defs/bodySizeDiagnostics" }, { "$ref": "#/$defs/passStoppedDiagnostics" }, { "$ref": "#/$defs/archiveTrustDiagnostics" }, { "$ref": "#/$defs/archiveSectionDiagnostics" }, { "$ref": "#/$defs/setupTaskDiagnostics" }, { "$ref": "#/$defs/freezeHeldDiagnostics" }] }
+          "diagnostics": { "anyOf": [{ "$ref": "#/$defs/newerDiagnostics" }, { "$ref": "#/$defs/bodySizeDiagnostics" }, { "$ref": "#/$defs/passStoppedDiagnostics" }, { "$ref": "#/$defs/archiveTrustDiagnostics" }, { "$ref": "#/$defs/archiveSectionDiagnostics" }, { "$ref": "#/$defs/setupTaskDiagnostics" }, { "$ref": "#/$defs/freezeHeldDiagnostics" }, { "$ref": "#/$defs/queueNumberDiagnostics" }] }
         },
         "allOf": [{"if":{"properties":{"code":{"const":"CLOSING_COMMENT_MISSING"}}},"then":{"required":["kind"],"properties":{"kind":{"enum":["pr","issue"]}}},"else":{"if":{"properties":{"code":{"const":"CLOSE_DUE"}}},"then":{"required":["kind"]},"else":{"if":{"properties":{"code":{"const":"PR_UNOWNED"}}},"then":{"properties":{"kind":{"const":"store"}}},"else":{"if":{"properties":{"code":{"const":"WAIT_AGED"}}},"then":{"required":["kind"],"properties":{"kind":{"type":"string","pattern":"^[1-9][0-9]{0,3}d$"}}},"else":{"if":{"properties":{"code":{"$ref":"#/$defs/knownFindingCode"}}},"then":{"not":{"required":["kind"]}}}}}}}],
         "if": { "properties": { "code": { "enum": ["BODY_TOO_LARGE", "BODY_NEAR_LIMIT", "BODY_OVER_BUDGET"] } } },
@@ -148,7 +151,11 @@
                 "else": {
                   "if": { "properties": { "code": { "const": "FREEZE_HELD" } } },
                   "then": { "properties": { "diagnostics": { "$ref": "#/$defs/freezeHeldDiagnostics" } } },
-                  "else": { "if": { "properties": { "code": { "$ref": "#/$defs/knownFindingCode" } } }, "then": { "not": { "required": ["diagnostics"] } } }
+                  "else": {
+                    "if": { "properties": { "code": { "const": "QUEUE_NUMBER_DUE" } } },
+                    "then": { "required": ["diagnostics"], "properties": { "diagnostics": { "$ref": "#/$defs/queueNumberDiagnostics" } } },
+                    "else": { "if": { "properties": { "code": { "$ref": "#/$defs/knownFindingCode" } } }, "then": { "not": { "required": ["diagnostics"] } } }
+                  }
                 }
               }
             }
@@ -156,7 +163,7 @@
         }
       }
     },
-    "private": { "type": "object", "description": "Private sidecar facts. detached_children lists every finished task the reconciler detached from its native parent: { issue, parent, at }, newest last. release_updates records each release data update the sweep ran: { [id]: { first, last, count, toolkit } }." },
+    "private": { "type": "object", "description": "Private sidecar facts. detached_children lists every finished task the reconciler detached from its native parent: { issue, parent, at }, newest last. release_updates records each release data update the sweep ran: { [id]: { first, last, count, toolkit } }. queue_numbers records when and why the number command gave each task its queue number: { [issue]: { at, why } }." },
     "volatile": { "type": "object" },
     "sweep": {
       "type": "object", "additionalProperties": false, "required": ["queue", "failures"],
@@ -168,7 +175,7 @@
     }
   },
   "$defs": {
-    "knownFindingCode": { "enum": ["ISSUE_MISSING", "NATIVE_PARENT_UNEXPECTED", "NATIVE_CHILD_UNKNOWN", "DEPENDENCY_IMPLIES_PARENT", "PR_HEAD_MOVED", "CHECKS_RED", "READY_TO_CLOSE", "CHILD_STATE_CONFLICT", "CLOSED_WITHOUT_ACCEPTANCE", "CHILD_REOPENED", "CHILD_ADDED", "SETUP_TASK_FILED", "PR_WITHOUT_TASK", "CLOSING_COMMENT_MISSING", "MANAGED_BLOCK_BROKEN", "BODY_TOO_LARGE", "PAGE_LAYOUT_HELD", "BODY_NEAR_LIMIT", "BODY_OVER_BUDGET", "ARCHIVE_COMMENT_UNTRUSTED", "ARCHIVE_SECTION_UNSAFE", "PASS_STOPPED", "TRACE_UNLINKED", "TRACE_SUPERSEDED_UNMARKED", "TASK_IDLE", "TASK_MERGED_OPEN", "PR_UNTRACKED", "COMPLETED_PR_MISSING", "PR_DISCOVERY_INCOMPLETE", "RETURN_CAPTURED", "STALE_ASSIGNMENT", "JOURNAL_ERROR", "JOURNAL_INVALID", "CLASS_LEGACY", "RELEASE_UPDATE_FAILED", "ORDER_TIE", "DEPENDENCY_CYCLE", "DUPLICATE_HIERARCHY", "NEEDS_PLACEMENT", "CLOSED_PARENT_OPEN_CHILD", "INVENTORY_INCOMPLETE", "ATTENTION_FULL", "SWEEP_TASK_UNREADABLE", "STATE_BRANCH_BUSY", "GRAPHQL_REFUSED", "SWEEP_STUCK", "CLOUD_LAYOUT_STALE", "CHILD_NOT_NATIVE", "BLOCKS_MISSING", "BLOCK_BEHIND", "PR_NAV_MISSING", "NEXT_ACTION_STALE", "UNBLOCKED", "BLOCKER_DEAD", "WAIT_AGED", "BOARD_ROW_STALE", "BLOCKED_RECHECK", "AGENT_UAT_UNSTARTED", "OWNER_OK_CLOSE", "PAGE_SHAPE", "POLISH_CAP", "ROWS_UNTICKED", "CLOSED_ROWS_UNTICKED", "ROWS_CLAIM", "ROWS_EDITED", "ROWS_LOST", "FREEZE_HELD", "DONE_WHEN_ROWS_MISSING", "LIMIT_NOT_HOLDING", "CLOSE_DUE", "PR_UNOWNED", "PR_RED_UNOWNED", "BOT_PR_OPEN", "DEPENDENCY_PR_OWNER", "TRAIN_BOARD_DUE", "LAND_DUE", "MERGE_WAIT_IDLE", "REVIEW_DUE", "MAIN_RED", "HANDOVER_STALE", "VISIBILITY_CHANGED"] },
+    "knownFindingCode": { "enum": ["ISSUE_MISSING", "NATIVE_PARENT_UNEXPECTED", "NATIVE_CHILD_UNKNOWN", "DEPENDENCY_IMPLIES_PARENT", "PR_HEAD_MOVED", "CHECKS_RED", "READY_TO_CLOSE", "CHILD_STATE_CONFLICT", "CLOSED_WITHOUT_ACCEPTANCE", "CHILD_REOPENED", "CHILD_ADDED", "SETUP_TASK_FILED", "PR_WITHOUT_TASK", "PR_SCAN_HELD", "CLOSING_COMMENT_MISSING", "MANAGED_BLOCK_BROKEN", "BODY_TOO_LARGE", "PAGE_LAYOUT_HELD", "BODY_NEAR_LIMIT", "BODY_OVER_BUDGET", "ARCHIVE_COMMENT_UNTRUSTED", "ARCHIVE_SECTION_UNSAFE", "PASS_STOPPED", "TRACE_UNLINKED", "TRACE_SUPERSEDED_UNMARKED", "TASK_IDLE", "TASK_MERGED_OPEN", "PR_UNTRACKED", "COMPLETED_PR_MISSING", "PR_DISCOVERY_INCOMPLETE", "RETURN_CAPTURED", "STALE_ASSIGNMENT", "JOURNAL_ERROR", "JOURNAL_INVALID", "CLASS_LEGACY", "RELEASE_UPDATE_FAILED", "QUEUE_NUMBER_DUE", "DEPENDENCY_CYCLE", "DUPLICATE_HIERARCHY", "NEEDS_PLACEMENT", "CLOSED_PARENT_OPEN_CHILD", "INVENTORY_INCOMPLETE", "ATTENTION_FULL", "SWEEP_TASK_UNREADABLE", "STATE_BRANCH_BUSY", "GRAPHQL_REFUSED", "SWEEP_STUCK", "CLOUD_LAYOUT_STALE", "CHILD_NOT_NATIVE", "BLOCKS_MISSING", "BLOCK_BEHIND", "PR_NAV_MISSING", "NEXT_ACTION_STALE", "UNBLOCKED", "BLOCKER_DEAD", "BLOCKER_LOOP", "BLOCKER_CLOSED", "BLOCKER_WHOLE_TASK", "BLOCKER_CHAIN_STUCK", "WAIT_AGED", "BOARD_ROW_STALE", "BLOCKED_RECHECK", "AGENT_UAT_UNSTARTED", "OWNER_OK_CLOSE", "PAGE_SHAPE", "POLISH_CAP", "ROWS_UNTICKED", "CLOSED_ROWS_UNTICKED", "ROWS_CLAIM", "ROWS_EDITED", "ROWS_LOST", "FREEZE_HELD", "DONE_WHEN_ROWS_MISSING", "LIMIT_NOT_HOLDING", "CLOSE_DUE", "PR_UNOWNED", "PR_RED_UNOWNED", "BOT_PR_OPEN", "DEPENDENCY_PR_OWNER", "TRAIN_BOARD_DUE", "LAND_DUE", "MERGE_WAIT_IDLE", "REVIEW_DUE", "MAIN_RED", "HANDOVER_STALE", "VISIBILITY_CHANGED"] },
     "newerDiagnostics": { "type": "object", "description": "Diagnostics of a code a newer Toolkit added; a known code's diagnostics are checked by the conditions below." },
     "archiveTarget": {
       "type": "object", "additionalProperties": false,
@@ -198,6 +205,19 @@
       "then": { "required": ["prs"] },
       "else": { "not": { "required": ["prs"] } }
     },
+    "queueNumberDiagnostics": {
+      "description": "The open tasks with no queue number (missing) and each number two or more of them share (shared), by issue number; at least one of either.",
+      "type": "object", "additionalProperties": false, "required": ["missing", "shared"],
+      "properties": {
+        "missing": { "$ref": "#/$defs/issueList" },
+        "shared": { "type": "array", "items": {
+          "type": "object", "additionalProperties": false, "required": ["number", "issues"],
+          "properties": { "number": { "type": "integer", "minimum": 1 }, "issues": { "allOf": [{ "$ref": "#/$defs/issueList" }, { "minItems": 2 }] } }
+        } }
+      },
+      "anyOf": [{ "properties": { "missing": { "minItems": 1 } } }, { "properties": { "shared": { "minItems": 1 } } }]
+    },
+    "issueList": { "type": "array", "uniqueItems": true, "items": { "type": "integer", "minimum": 1 } },
     "archiveSectionDiagnostics": {
       "description": "Why the notes under the one `## Archive` line stayed on the page: a fixed reason, never note text.",
       "type": "object", "additionalProperties": false, "required": ["reason"],

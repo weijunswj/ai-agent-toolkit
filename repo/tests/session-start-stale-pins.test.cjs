@@ -31,6 +31,10 @@ const STALE = new RegExp(`⚠️ Stale Toolkit copies: a refresh would change ${
 const BEHIND = new RegExp(`⚠️ Toolkit checkout behind: this computer's Toolkit checkout \\([0-9a-f]{7}\\) does not contain the Toolkit commit that made ${FILES}, or is not on main`);
 const WITHOUT_ASKING = 'Controller: this session, without asking, update the Toolkit checkout to the latest main, then run';
 const COMMAND = /toolkit-cloud-workflows\.cjs/;
+const slashes = value => value.replace(/\\/g, '/');
+// PR 1994 G2 L5. Red on a02809d: the lines named `node repo/scripts/...`, a path that exists only inside a Toolkit
+// checkout and that no allow line covers. They name the checkout compared by its absolute path, to run alone.
+const refreshFrom = (toolkitRoot, repo) => `\`node "${slashes(toolkitRoot)}/repo/scripts/toolkit-cloud-workflows.cjs" --repo "${slashes(repo)}" --refresh-pr\`, alone`;
 const IDENTITY = { GIT_AUTHOR_NAME: 't', GIT_AUTHOR_EMAIL: 't@example.invalid', GIT_COMMITTER_NAME: 't', GIT_COMMITTER_EMAIL: 't@example.invalid' };
 const run = (cwd, args) => execFileSync('git', args, { cwd, encoding: 'utf8', windowsHide: true, env: { ...process.env, ...IDENTITY } }).trim();
 
@@ -83,7 +87,7 @@ test('the session line names stale cloud workflow copies and the refresh command
   // Older pin, checkout on main and containing it: the note, the update step and the refresh command.
   const stale = line(older);
   assert.match(stale, STALE);
-  assert.ok(stale.includes(`${WITHOUT_ASKING} \`node repo/scripts/toolkit-cloud-workflows.cjs --repo ${older.repo} --refresh-pr\` from it; it opens or updates one pull request, which the controller lands once green where task auto-merge is on (\`--land-refresh\` says when and prints the bold line that ends the owner's message), else the owner merges it`), stale);
+  assert.ok(stale.includes(`${WITHOUT_ASKING} ${refreshFrom(toolkit.root, older.repo)}; it opens or updates one pull request, which the controller lands once green where task auto-merge is on (\`--land-refresh\` says when and prints the bold line that ends the owner's message), else the owner merges it`), stale);
   assert.doesNotMatch(stale, /Toolkit checkout behind/);
   // Copies with today's layout are current whichever commit rendered them: no line.
   for (const at of [toolkit.A, toolkit.B]) assert.doesNotMatch(line(governedRepo(t, at, at, false, copied)), /Stale Toolkit|Toolkit checkout behind/);
@@ -106,7 +110,7 @@ test('the session line names stale cloud workflow copies and the refresh command
   toolkit.at(toolkit.B, toolkit.B);
   const shallow = line(older);
   assert.match(shallow, new RegExp(`⚠️ Toolkit checkout shallow: ${FILES} are made by a Toolkit commit that this computer's Toolkit checkout \\(${toolkit.B.slice(0, 7)}\\) cannot reach`), shallow);
-  assert.ok(shallow.includes(`Controller: this session, without asking, run \`git fetch --unshallow origin\` in the Toolkit checkout, then run \`node repo/scripts/toolkit-cloud-workflows.cjs --repo ${older.repo} --refresh-pr\` from it`), shallow);
+  assert.ok(shallow.includes(`Controller: this session, without asking, run \`git fetch --unshallow origin\` in the Toolkit checkout, then run ${refreshFrom(toolkit.root, older.repo)}; it opens`), shallow);
   assert.ok(shallow.includes("(`--land-refresh` says when and prints the bold line that ends the owner's message)"), shallow);
   assert.doesNotMatch(shallow, /latest main|Toolkit checkout behind|Stale Toolkit/);
   // Shallow and off main: the checkout is behind whatever its history holds.
@@ -140,7 +144,7 @@ test('the session line names every copied file and the vendored plain-text check
   fs.writeFileSync(at('.github/scripts/plain-text-check.cjs'), plainText.vendoredText('#!/usr/bin/env node\n// an older check\n'));
   const files = ['.github/workflows/personal-data-guard.yml', '.github/workflows/personal-data-sweep.yml', '.github/scripts/personal-data-guard.cjs', '.github/personal-data-guard.json', '.github/workflows/dependency-auto-merge.yml', '.github/scripts/plain-text-check.cjs'];
   const text = line();
-  assert.ok(text.includes(`⚠️ Stale Toolkit copies: a refresh would change ${files[0]} (edited by hand), ${files[1]} (missing), ${files[2]} (missing), ${files[3]} (missing), ${files[4]} (older copy), ${files[5]} (older copy). ${WITHOUT_ASKING} \`node repo/scripts/toolkit-cloud-workflows.cjs --repo ${repo.repo} --refresh-pr\` from it; it opens or updates one pull request, which the controller lands once green where task auto-merge is on (\`--land-refresh\` says when and prints the bold line that ends the owner's message), else the owner merges it.`), text);
+  assert.ok(text.includes(`⚠️ Stale Toolkit copies: a refresh would change ${files[0]} (edited by hand), ${files[1]} (missing), ${files[2]} (missing), ${files[3]} (missing), ${files[4]} (older copy), ${files[5]} (older copy). ${WITHOUT_ASKING} ${refreshFrom(toolkit.root, repo.repo)}; it opens or updates one pull request, which the controller lands once green where task auto-merge is on (\`--land-refresh\` says when and prints the bold line that ends the owner's message), else the owner merges it.`), text);
   // The same files the refresh itself would change, and no others.
   const refresh = require('../scripts/toolkit-cloud-workflows-refresh.cjs');
   assert.deepEqual(refresh.pending({ target: repo.repo, root: toolkit.root, commit: toolkit.B }).rows.map(row => row.file), files);
@@ -148,6 +152,19 @@ test('the session line names every copied file and the vendored plain-text check
   fs.writeFileSync(at('.github/workflows/dependency-auto-merge.yml'), 'name: ours\non: push\n');
   assert.doesNotMatch(line(), /dependency-auto-merge\.yml/);
   assert.match(line(), /personal-data-sweep\.yml \(missing\)/);
+});
+
+test('with no Toolkit clone of its own the line names the installed checkout this computer records', t => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'tk-stale-pins-home-'));
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+  const installed = path.join(dir, 'source');
+  fs.mkdirSync(path.join(installed, 'repo', 'scripts'), { recursive: true });
+  fs.writeFileSync(path.join(installed, 'repo', 'scripts', 'toolkit-cloud-workflows.cjs'), '');
+  fs.mkdirSync(path.join(dir, '.ai-agent-toolkit', 'current'), { recursive: true });
+  fs.writeFileSync(path.join(dir, '.ai-agent-toolkit', 'current', 'state.json'), JSON.stringify({ repo_path: installed }));
+  const rows = [{ file: '.github/workflows/toolkit-programme-sweep.yml', state: 'outdated', refreshable: true }];
+  const [line] = gate.staleCopyLines({ root: path.join(dir, 'work') }, {}, { home: dir, cloudWorkflowFindings: () => rows });
+  assert.ok(line.includes(`${WITHOUT_ASKING} ${refreshFrom(installed, path.join(dir, 'work'))};`), line);
 });
 
 test('both hosts print the stale-copy note at session start', t => {
@@ -185,7 +202,7 @@ Module._load = function(request, parent, main) {
     assert.equal(result.status, 0, `${host}: ${result.stderr}`);
     const context = pack.hookContext(host, 'SessionStart', result);
     assert.ok(context.includes('⚠️ Stale Toolkit copies: a refresh would change .github/workflows/toolkit-programme-sweep.yml (older copy), .github/workflows/toolkit-programme-sweep-gate.yml (older copy), .github/scripts/personal-data-guard.cjs (missing); .github/workflows/toolkit-programme-sweep.yml, .github/workflows/toolkit-programme-sweep-gate.yml are pinned to one older Toolkit commit'), `${host}: ${context}`);
-    assert.ok(context.includes(`${WITHOUT_ASKING} \`node repo/scripts/toolkit-cloud-workflows.cjs --repo ${repo} --refresh-pr\``), host);
+    assert.ok(context.includes(`${WITHOUT_ASKING} ${refreshFrom(toolkit.root, repo)};`), host);
   }
 });
 
@@ -215,9 +232,12 @@ test('a cloud session shows the stale-copy line for each ENABLED repository', t 
   const text = gate.cloudSessionText(governed.dir, { registryOptions, refreshBinding: () => {} });
   const on = text.split('\n- ').find(line => line.startsWith('example-owner/governed:'));
   assert.match(on, STALE, text);
-  assert.ok(on.includes(`--repo ${repos.on} --refresh-pr`), on);
+  assert.ok(on.includes(`then run ${refreshFrom(toolkit.root, repos.on)};`), on);
   assert.doesNotMatch(text.split('\n- ').find(line => line.startsWith('example-owner/off:')), /Stale Toolkit|Toolkit checkout behind/);
   assert.equal(text.match(/Stale Toolkit copies/g).length, 1);
+  // Too little room for the copy list: the short pointer names the same checkout's read-only list.
+  const short = gate.cloudSessionText(governed.dir, { registryOptions, refreshBinding: () => {}, limit: text.length - 200 });
+  assert.ok(short.includes(`\`node "${slashes(toolkit.root)}/repo/scripts/toolkit-cloud-workflows.cjs" --repo "${slashes(repos.on)}" --check\`, alone, lists them;`), short);
 });
 
 // Red on the parent (owner test, 27 Nov 2026): a checkout two commits behind origin, its copies only on

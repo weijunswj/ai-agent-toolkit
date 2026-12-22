@@ -15,6 +15,55 @@ function unreadRows(repository, deps) {
     text: `${names.join(', ')} on ${repository}: ${whys}${found.since ? ` (since ${found.since.slice(0, 16)}Z)` : ''}` }];
 }
 
+// The items a governance table here handed to the controller (#1808 row 132): one entry each, naming
+// its task where the table did, until a table reads the row current; a new stop when one changes.
+// Local read only; none saved or unreadable lists nothing.
+function controllerItems(repository, deps) {
+  const found = require('./toolkit-governance-parts.cjs').owedOf(deps.home ? { userHome: deps.home, testOnly: true } : {}, repository);
+  if (!found) return [];
+  return found.owed.map(item => ({ key: `controllerfix:${item.label}:${item.who}`, section: 'controllerfix', daily: true, text: `${item.label} on ${repository}: ${item.who}` }));
+}
+
+// The tasks those items name (`task #n`), lowest first: work a governance row waits on takes the next lane
+// and build slot before any queue pick (#1546 row 161: a task governance filed has no queue number, so the
+// pick order never reached it).
+function governanceTasks(repository, deps) {
+  const found = require('./toolkit-governance-parts.cjs').owedOf(deps.home ? { userHome: deps.home, testOnly: true } : {}, repository);
+  if (!found) return [];
+  return [...new Set(found.owed.flatMap(item => [...item.who.matchAll(/#(\d+)\b/g)].map(match => Number(match[1]))))].filter(issue => Number.isSafeInteger(issue) && issue > 0).sort((a, b) => a - b);
+}
+
+// The tasks a governance row waits on (governanceTasks) that can start:
+// none of their chats at work and no build the open-PR cap counts. With the working chats or builds not
+// known, none is named, since one may already be at work (#1546 row 161).
+function governanceStarts(cache, tasks) {
+  const working = cache?.lanes?.working;
+  const builds = cache?.lanes?.builds;
+  if (!tasks.length || !Array.isArray(working) || !Array.isArray(builds)) return [];
+  const busy = new Set([...working, ...builds].map(entry => entry.issue));
+  return tasks.filter(issue => !busy.has(issue));
+}
+
+// Governance setup goes first (#1546 row 161, INT-TK421-1768): with every lane in use, the chat of the working
+// lane with the highest queue number pauses (its turn stops; it keeps its context) so the task a governance row
+// waits on can start in its lane, and it is resumed once that gate is done. Lanes that cannot be read are the
+// free-lane check's note. `liveLanes` reads the lane cap.
+// A lane already paused for that task (`paused`, toolkit-owed-check-paused.cjs) is enough: no second one is named.
+function governancePause({ cache, governed, liveLanes, paused = [] }) {
+  if (!governed.length || !cache?.lanes || paused.some(entry => entry.for === governed[0])) return [];
+  let live = null;
+  try { live = liveLanes(); } catch { live = null; }
+  if (!Number.isInteger(live)) return [];
+  if (live - cache.lanes.in_use > 0) return [];
+  const others = cache.lanes.working.filter(entry => !governed.includes(entry.issue));
+  if (!others.length) return [];
+  const top = others.every(entry => entry.queue !== null) ? others.reduce((best, entry) => (entry.queue > best.queue ? entry : best)) : null;
+  const task = governed[0];
+  const pause = top ? `pause #${top.issue}'s chat, the working lane with the highest queue number (${top.queue})` : 'pause the chat of the working lane with the highest queue number (not every working lane has its queue number here, so show --queue names it)';
+  return [{ key: `govpause:${task}:${top ? top.issue : 'unknown'}`, section: 'govpause', daily: true, live: true,
+    text: `every lane is in use (${cache.lanes.in_use} ${cache.lanes.in_use === 1 ? 'lane' : 'lanes'} in use, cap ${live}) while governance waits on #${task}: ${pause}, start #${task}'s gate in its lane, and resume the paused chat once #${task}'s gate is done` }];
+}
+
 // The programme file behind this Toolkit (INT-TK421-1531): the merged programme file, from this
 // computer's cache of it, compared with the release this check runs from, with setup's own rule
 // (toolkit-governance-summary.cjs programmeUpdate) moving min_toolkit up to the newest release older
@@ -54,4 +103,4 @@ function programmeBehind(root, deps) {
   } catch { return []; }
 }
 
-module.exports = Object.freeze({ unreadRows, programmeBehind });
+module.exports = Object.freeze({ unreadRows, controllerItems, governanceTasks, governanceStarts, governancePause, programmeBehind });

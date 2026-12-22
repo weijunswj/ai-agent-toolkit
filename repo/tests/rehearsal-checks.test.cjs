@@ -1040,6 +1040,11 @@ test('cases: a non-opaque field fails and is never echoed', async (t) => {
     ['an upper-case prefix', 'INV_a1b2c3d4'],
     ['a dot after the prefix', 'inv.a1b2c3d4'],
     ['a prefix over 8 letters', 'abcdefghi_a1b2c3d4'],
+    // PR 2093 G2 L1: the two lowest limits, an empty prefix and a 7-character token.
+    ['no prefix before the separator', '_a1b2c3d4'],
+    ['a 7-character token', 'inv_a1b2c3d'],
+    // PR 2093 G2 L3: a lower-case ULID is refused, so the detail and guide say upper-case.
+    ['a lower-case ULID', '01arz3ndektsv4rrffq69g5fav'],
     ['a 65-digit number', '1'.repeat(65)],
     ['empty', ''],
     ['a JSON number', 48213],
@@ -1061,7 +1066,7 @@ test('cases: a non-opaque field fails and is never echoed', async (t) => {
     manifest.cases[0].id = 'inv_A1B2';
     const [reason] = CASES.checkCases(manifest).reasons;
     assert.equal(reason.code, CASES.REASONS.FIELD_NOT_OPAQUE);
-    for (const limit of ['a prefix of 1 to 8 lower-case letters', 'then _ or -', 'a token of 8 to 40 letters and digits']) {
+    for (const limit of ['a prefix of 1 to 8 lower-case letters', 'then _ or -', 'a token of 8 to 40 letters and digits', 'an upper-case ULID']) {
       assert.ok(reason.detail.includes(limit), `the detail should say: ${limit}`);
     }
   });
@@ -1087,6 +1092,7 @@ test('cases: a non-opaque field fails and is never echoed', async (t) => {
     ['a prefix, one letter and a number', 'ord-A0001234'],
     ['a prefix, a number and one letter', 'ord-0001234b'],
     ['an 8-letter prefix', 'abcdefgh_a1b2c3d4'],
+    ['a 1-letter prefix', 'a_a1b2c3d4'],
     ['a 40-character token', `inv_${'a1'.repeat(20)}`]
   ];
   for (const [name, id] of opaqueIds) {
@@ -1331,7 +1337,7 @@ test('the opaque id guidance names the shape limits and its examples behave as i
   const start = guide.indexOf('`node <this skill>/scripts/live-cases-check.cjs');
   assert.ok(start > 0, 'rehearsal.md should describe the live-data case checker');
   const paragraph = guide.slice(start, guide.indexOf('\n', start));
-  for (const limit of ['a prefix of 1 to 8 lower-case letters', 'then `_` or `-`', 'a token of 8 to 40 letters and digits']) {
+  for (const limit of ['a prefix of 1 to 8 lower-case letters', 'then `_` or `-`', 'a token of 8 to 40 letters and digits', 'an upper-case ULID']) {
     assert.ok(paragraph.includes(limit), `the guide should say: ${limit}`);
   }
   const verdict = (id) => {
@@ -1340,14 +1346,53 @@ test('the opaque id guidance names the shape limits and its examples behave as i
     manifest.cases = [{ ...manifest.cases[0], id }];
     return CASES.checkCases(manifest).verdict;
   };
+  // PR 2093 G2 L2: each example id is checked against the sentence the guide puts it in, so a
+  // rewrite that moves an id to the other side, or adds one the checker disagrees with, fails.
+  // PR 2100 G2 L1: every backticked example in the paragraph is checked. A sentence says pass
+  // ("An opaque id is", "pass" or "passes") or fail ("fail" or "fails"); an example in a sentence
+  // that says neither fails the test, so no example can sit in the guide unchecked. Only the file
+  // and field names below are not examples.
+  const NOT_EXAMPLES = new Set(['live-cases.json', 'cases', 'schema', 'cleanup']);
+  const side = (sentence) => {
+    const passes = sentence.startsWith('An opaque id is') || /\bpass(es)?\b/.test(sentence);
+    const fails = /\bfails?\b/.test(sentence);
+    assert.ok(!(passes && fails), `a sentence should say one way: ${sentence}`);
+    return passes ? 'PASS' : fails ? 'FAIL' : null;
+  };
+  const placeExamples = (text) => {
+    const placed = { PASS: [], FAIL: [] };
+    for (const sentence of text.split(/(?<=\.)\s+(?=[A-Z])/)) {
+      const expected = side(sentence);
+      // Backticked examples; single characters are the `_` and `-` separators.
+      const ids = [...sentence.matchAll(/`([^`\s]{2,})`/g)].map((match) => match[1]).filter((id) => !NOT_EXAMPLES.has(id));
+      assert.ok(expected || ids.length === 0, `say whether ${ids.join(', ')} passes or fails in: ${sentence}`);
+      for (const id of ids) {
+        placed[expected].push(id);
+        assert.equal(verdict(id), expected, `${id} should ${expected} as its sentence in the guide says`);
+      }
+    }
+    return placed;
+  };
+  const placed = placeExamples(paragraph);
+  // Rewrites the check must refuse: a passing id in the short-tokens sentence, a lower-case ULID said
+  // to pass, and an example in a sentence that says neither. A lower-case ULID said to fail is fine.
+  const lowerUlid = '01arz3ndektsv4rrffq69g5fav';
+  for (const [name, rewrite] of Object.entries({
+    'passing id said to fail': paragraph.replace('Some random short tokens fail too.', 'Some random short tokens, such as `doc_7k2m9q4x`, fail too.'),
+    'lower-case ULID said to pass': `${paragraph} A lower-case ULID such as \`${lowerUlid}\` passes.`,
+    'example in an unmarked sentence': `${paragraph} A common shape is \`doc_7k2m9q4x\`.`
+  })) {
+    assert.notEqual(rewrite, paragraph, name);
+    assert.throws(() => placeExamples(rewrite), assert.AssertionError, name);
+  }
+  assert.ok(placeExamples(`${paragraph} A lower-case ULID such as \`${lowerUlid}\` fails.`).FAIL.includes(lowerUlid));
   const said = {
     PASS: ['doc_7k2m9q4x', 'smith_19850101', 'user_Jane1985Doe'],
     FAIL: ['jane-smith1985', 'inv-INV2024001', 'sku_ABCD1234']
   };
   for (const [expected, ids] of Object.entries(said)) {
     for (const id of ids) {
-      assert.ok(paragraph.includes('`' + id + '`'), `the guide should cite ${id}`);
-      assert.equal(verdict(id), expected, `${id} should ${expected} as the guide says`);
+      assert.ok(placed[expected].includes(id), `the guide should cite ${id} in a sentence that says it ${expected === 'PASS' ? 'passes' : 'fails'}`);
     }
   }
 });

@@ -19,6 +19,7 @@ const { recordAbsent, recordMerged } = require('./toolkit-governed-fixture-suppo
 const managedBlock = require(path.join(scripts, 'toolkit-managed-block.cjs'));
 const cache = require(path.join(scripts, 'toolkit-governance-binding.cjs'));
 const hostile = require('./support/hostile-inputs.cjs');
+const { fileReads } = require('./support/governance-observations.cjs');
 
 const REMOTE = 'https://github.com/example-owner/example-repo.git';
 const BLOCK_SOURCE = 'repo/contracts/agent-rules/toolkit-governed-rules.md';
@@ -276,7 +277,7 @@ test('identity: the git-free reader agrees with the registry\'s git-based identi
     const repo = fakeRepo(ctx.root, `config-${index}`, { configText });
     assert.equal(governance.readIdentity(repo).repository_id, expected, configText);
   });
-  assert.deepEqual(governance.gitConfigValues(`[remote "Origin"]\n\turl = ${REMOTE}\n`, 'remote', 'origin', 'url'), [], 'subsections keep their case');
+  assert.deepEqual(governance.configValues(ctx.root, 'config', Buffer.from(`[remote "Origin"]\n\turl = ${REMOTE}\n`), 'remote', 'origin', 'url', () => assert.fail('a clean config starts no git')), [], 'subsections keep their case');
 });
 
 test('binding: schema shape and agreement with the origin identity', (t) => {
@@ -331,17 +332,16 @@ test('H-15, H-16 (unit): no subprocess, no writes, no raw remote in the result',
     };
   }
   let result;
-  const started = process.hrtime.bigint();
+  let reads;
   try {
-    for (let run = 0; run < 20; run += 1) result = state(ctx, repo);
+    reads = fileReads(() => { for (let run = 0; run < 20; run += 1) result = state(ctx, repo); });
   } finally {
     Object.assign(childProcess, saved);
     Object.assign(fs, savedFs);
   }
-  const perRunMs = Number(process.hrtime.bigint() - started) / 1e6 / 20;
   assert.deepEqual([result.state, result.rule], ['UNDECIDED', 'R7']);
   assert.equal(result.repository, 'example-owner/example-repo', 'the local advisory reuses canonical identity');
-  assert.ok(perRunMs < 250, `one evaluation took ${perRunMs} ms`);
+  assert.ok(reads / 20 <= 62, `one evaluation made ${reads / 20} file reads`);
   const text = JSON.stringify(result);
   assert.doesNotMatch(text, /example-owner/, 'the raw remote is not in the result');
   assert.doesNotMatch(text, /github\.com/);

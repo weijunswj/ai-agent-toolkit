@@ -35,7 +35,8 @@ const WRITE_TOOLS = new Set([
   'create_pending_pull_request_review', 'create_and_submit_pull_request_review', 'submit_pending_pull_request_review',
 ]);
 const SHELL_TOOLS = new Set(['Bash', 'PowerShell', 'shell', 'local_shell', 'exec_command']);
-const GH_WRITE = /\bgh(?:\.exe)?\s+(?:issue|pr)\s+(?:create|edit|comment|close|reopen|merge|ready|review|delete|lock|unlock|transfer|pin|unpin|update-branch)\b/i;
+// `new` is gh's own alias of `create`.
+const GH_WRITE = /\bgh(?:\.exe)?\s+(?:issue|pr)\s+(?:create|new|edit|comment|close|reopen|merge|ready|review|delete|lock|unlock|transfer|pin|unpin|update-branch)\b/i;
 // git push, with any global options before it: -C <dir> and -c <name=value> with their value,
 // --name[=value], and single-letter flags. A quoted command counts only right after a shell wrapper's
 // command flag, with any options between the shell and the flag (`bash -lc "git push"`,

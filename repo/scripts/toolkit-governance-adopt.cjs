@@ -158,9 +158,12 @@ function ensureParent(plan, writer, made) {
   return created.value.number;
 }
 
-// Step 3: the plain-text check, where the checkout lacks it, rendered into `into`. Returns the lines to show.
+// Step 3: the plain-text check, where the checkout lacks any file of it, rendered into `into`; the
+// installer keeps the files that are there. Returns the lines to show.
+// The failure this prevents: settings with no check script or workflow beside them were taken as the
+// whole check, so every turn-on stopped as not ready and running it again stopped the same way.
 function ensurePlainText(root, into, installer = null) {
-  if (fs.existsSync(path.join(root, '.github', 'plain-text.json'))) return [];
+  if (require('./toolkit-governance-proposal.cjs').PLAIN_TEXT_FILES.every(name => fs.existsSync(path.join(root, name)))) return [];
   const { PlainTextInstaller } = require('../../skills/secure-ci-cd/scripts/install-plain-text-check.cjs');
   let said = '';
   const run = installer || (() => new PlainTextInstaller({ repo: root, out: { write: text => { said += text; return true; } } }).install({ workflow: true, into }));

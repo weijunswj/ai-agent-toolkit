@@ -13,6 +13,7 @@ const state = require('../../skills/github-program-reconciler/scripts/programme-
 const cli = require('../../skills/github-program-reconciler/scripts/programme.cjs');
 const { NEW_READERS_SINCE } = require('../../skills/github-program-reconciler/scripts/programme-readers.cjs');
 const { FakeGitHub } = require('./toolkit-programme-fake-github.cjs');
+const { placed } = require('./support/queue-numbers.cjs');
 
 const REPOSITORY = 'acme/app';
 const controller = { session: 'controller-1', prefix: 'INT-TK421-' };
@@ -31,7 +32,7 @@ function fixture({ readers = NEW_READERS_SINCE, recorded = null } = {}) {
   github.addIssue(421, { body: '## CURRENT\n' });
   github.addIssue(423, { body: 'Body of 423\n\n## DONE WHEN\n\n- [ ] The task is done.\n', parent: 421 });
   const store = new state.StateStore({ transport: github, store: binding.store, now: () => new Date(github.clock).toISOString(), toolkitVersion: '3.9.0' });
-  const parent = state.claimDocument(state.newParent({ repository: REPOSITORY, parentIssue: 421, outcomes: [{ issue: 423, class: 'COMMITTED', parent: 421, order: 1 }] }), controller, {});
+  const parent = placed(state.claimDocument(state.newParent({ repository: REPOSITORY, parentIssue: 421, outcomes: [{ issue: 423, class: 'COMMITTED', parent: 421, order: 1 }] }), controller, {}));
   if (recorded) parent.private = { ...parent.private, visibility: { value: recorded, at: '2026-12-01T00:00:00.000Z' } };
   store.write('parent', 421, parent, { sha: null, previous: null });
   let output = '';

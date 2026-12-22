@@ -1,8 +1,8 @@
 'use strict';
 
 // The merge hold's nested-shell reader (nestedRefusal): its refusal names its real cause, and every
-// nested runner script it reads spends the command's one brace budget. Each case uses a temporary
-// user-state folder and a temporary git repository.
+// nested runner script it reads spends the command's one brace budget. A merge behind a nested shell
+// counts once. Each case uses a temporary user-state folder and a temporary git repository.
 
 const assert = require('node:assert/strict');
 const fs = require('node:fs');
@@ -11,6 +11,7 @@ const path = require('node:path');
 const { spawnSync } = require('node:child_process');
 const test = require('node:test');
 
+const gate = require('../scripts/toolkit-governance-gate.cjs');
 const hold = require('../scripts/toolkit-merge-hold.cjs');
 
 // A clone-shaped repository on branch `work`, origin on github.com, and a temporary home.
@@ -26,7 +27,13 @@ function feature(t) {
   require('./toolkit-governed-fixture-support.cjs').recordAbsent(repo, { home: path.join(root, 'home') });
   const registryPath = path.join(root, 'home', '.ai-agent-toolkit', 'user-state', 'repository-governance.v1.json');
   const options = { closureGuard: { checkPullRequest: () => ({ status: 'allowed' }) }, registryOptions: { registryPath, testOnly: true, home: path.join(root, 'home') }, environment: {} };
-  return (command, { host = 'claude', tool = 'Bash' } = {}) => hold.decide({ cwd: repo, tool_name: tool, tool_input: { command } }, { ...options, host })?.deny || null;
+  const run = (command, { host = 'claude', tool = 'Bash', ...more } = {}) => hold.decide({ cwd: repo, tool_name: tool, tool_input: { command } }, { ...options, ...more, host })?.deny || null;
+  // The user types each line in a session they started.
+  run.types = lines => {
+    gate.startSession({ session_id: 'user', source: 'startup', cwd: repo }, options);
+    for (const prompt of lines) hold.recordPrompt({ cwd: repo, prompt, session_id: 'user' }, options);
+  };
+  return run;
 }
 
 // PR 2017 G2 L2 (#1005): past the runner cap the refusal said the command "could run a git push" even
@@ -51,4 +58,39 @@ test('nested runner scripts spend the command\'s one brace budget', (t) => {
   const padded = `bash -c 'echo a${'{,}'.repeat(40)}b'; `.repeat(15);
   assert.match(String(run(`${padded}git push origin work`)), /brace expansions/);
   assert.equal(run(`${padded}ls`), null, 'no push, merge or user-state: not refused');
+});
+
+// #1807 row 88 (PR 2215 G2 M3). Red before: the quoted words behind cmd are read twice, so a merge there counted
+// for a second one the reader does not see, which ran with its closing words unread.
+test('every approved merge in a command has its own text read, however often another one is found', t => {
+  const SHA = '62405ebd4c27859d66036e18f13c856c645d366d';
+  const merge = (number, rest = '') => `gh pr merge ${number} --merge --match-head-commit ${SHA}${rest}`;
+  const api = (number, rest = '') => `gh api -X PUT repos/owner/feature/pulls/${number}/merge -f sha=${SHA}${rest}`;
+  const closes = " --subject 'Closes #1'";
+  const run = feature(t);
+  const judge = (tool, command) => {
+    const seen = [];
+    run.types(['merge 617', 'merge 618', 'merge 619', 'merge 618']);
+    const closureGuard = { checkPullRequest(pr, options) { seen.push([pr, options.mergeTexts]); return { status: 'allowed' }; } };
+    return { deny: run(command, { tool, closureGuard }), seen };
+  };
+  // A first merge found twice, and a second one whose text the reader does not see.
+  const firsts = [`cmd /c ${merge(618, ' --subject "a b"')}`, `cmd //c ${merge(618, ' --subject "a b"')}`, `cmd /c ${merge(618, ' --subject "a b"')}; ${api(617)}`];
+  const seconds = [`$x = ${merge(619, closes)}`, `stdbuf -oL ${merge(619, closes)}`, `setsid ${merge(619, closes)}`];
+  const pairs = [...firsts.slice(0, 2).flatMap(first => seconds.map(second => ['Bash', `${first}; ${second}`])), ['Bash', `${seconds[0]}; ${firsts[0]}`], ['Bash', `${firsts[2]}; ${seconds[1]}`], ...firsts.slice(0, 2).map(first => ['PowerShell', `${first}; ${seconds[0]}`])];
+  assert.deepEqual(pairs.filter(([tool, command]) => !judge(tool, command).deny), []);
+  assert.match(judge('Bash', `${firsts[0]}; ${seconds[1]}`).deny, /The approval is kept/);
+  // Merges the reader does see still run, one found twice among them, and each has its text read.
+  for (const [command, texts] of [
+    [firsts[0], ['a', 'a b']], [`cmd /c ${merge(618, ' --body "Refs #1"')}`, ['Refs', 'Refs #1']], [api(618, ' -f "commit_title=merge it"'), ['merge it']], [`cmd /c ${api(618, ' -f "commit_title=a b"')}`, ['a', 'a b']],
+    [`${merge(618, closes)} && ${merge(619)}`, ['Closes #1']], [`${firsts[0]} && ${merge(619, closes)}`, ['a', 'a b', 'Closes #1']], [`gh pr merge 618 \\\n  --merge --match-head-commit ${SHA} \\\n  --subject "a merge"`, ['a merge']],
+    [`git merge x; ${merge(618, ' --subject "merge 5"')}`, ['merge 5']],
+  ]) {
+    const { deny, seen } = judge('Bash', command);
+    assert.equal(deny, null, command);
+    assert.deepEqual(seen[0], [618, texts], command);
+  }
+  // Text that holds the mark itself is refused.
+  const mark = String.fromCharCode(3);
+  assert.ok(judge('Bash', `${merge(618)} --subject "merge${mark}0${mark}"`).deny);
 });

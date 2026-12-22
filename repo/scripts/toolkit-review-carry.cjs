@@ -20,7 +20,7 @@
 //                    repository) and the sync code is this Toolkit's own, which proves the generated
 //                    text matches its sources.
 //
-// The finder still asks for green required checks, one `Bump:` line, an accepted `UAT:` line and no
+// The finder still asks for green required checks, an accepted `UAT:` line and no
 // footer or other personal data in the title or body (attribution rules on). A RISKY member keeps
 // the owner's merge card: the finder never fills the owner's OK.
 //
@@ -162,45 +162,80 @@ function maskGenerated(file, text) {
 
 // The runs of lines that turn `from` into `to`, over `from`'s lines: [{ start, end, lines }], from a
 // longest common subsequence after the common start and end are taken off. Null when the part that
-// differs is too large to compare here.
-const MAX_MERGE_CELLS = 4_000_000;
+// differs is too large to compare here. The table is one bit a pair of lines (which side to step over where
+// they differ) beside two rows of lengths, so two edits far apart in the largest file here cost a few
+// megabytes; MAX_LINE_PAIRS (about 14,000 lines against 14,000) only bounds the time.
+const MAX_LINE_PAIRS = 200_000_000;
 function lineHunks(from, to) {
   let head = 0;
   while (head < from.length && head < to.length && from[head] === to[head]) head += 1;
   let tail = 0;
   while (tail < from.length - head && tail < to.length - head && from[from.length - 1 - tail] === to[to.length - 1 - tail]) tail += 1;
-  const a = from.slice(head, from.length - tail), b = to.slice(head, to.length - tail);
-  if ((a.length + 1) * (b.length + 1) > MAX_MERGE_CELLS) return null;
-  const width = b.length + 1;
-  const common = new Uint32Array((a.length + 1) * width);
+  const numbers = new Map();
+  const numbered = lines => Int32Array.from(lines, line => { if (!numbers.has(line)) numbers.set(line, numbers.size); return numbers.get(line); });
+  const added = to.slice(head, to.length - tail);
+  const a = numbered(from.slice(head, from.length - tail)), b = numbered(added);
+  if (a.length * b.length > MAX_LINE_PAIRS) return null;
+  const width = b.length;
+  const overB = new Uint8Array(Math.ceil((a.length * width) / 8));
+  let below = new Uint32Array(width + 1), row = new Uint32Array(width + 1);
   for (let i = a.length - 1; i >= 0; i -= 1) {
-    for (let j = b.length - 1; j >= 0; j -= 1) {
-      common[i * width + j] = a[i] === b[j] ? common[(i + 1) * width + j + 1] + 1 : Math.max(common[(i + 1) * width + j], common[i * width + j + 1]);
+    for (let j = width - 1; j >= 0; j -= 1) {
+      if (a[i] === b[j]) row[j] = below[j + 1] + 1;
+      else if (row[j + 1] >= below[j]) { row[j] = row[j + 1]; overB[(i * width + j) >> 3] |= 1 << ((i * width + j) & 7); }
+      else row[j] = below[j];
     }
+    [below, row] = [row, below];
   }
+  const stepB = (i, j) => (overB[(i * width + j) >> 3] >> ((i * width + j) & 7)) & 1;
   const hunks = [];
   let open = null;
   let i = 0, j = 0;
   while (i < a.length || j < b.length) {
     if (i < a.length && j < b.length && a[i] === b[j]) { open = null; i += 1; j += 1; continue; }
     if (!open) { open = { start: head + i, end: head + i, lines: [] }; hunks.push(open); }
-    if (j < b.length && (i === a.length || common[i * width + j + 1] >= common[(i + 1) * width + j])) { open.lines.push(b[j]); j += 1; }
+    if (j < b.length && (i === a.length || stepB(i, j))) { open.lines.push(added[j]); j += 1; }
     else { i += 1; open.end = head + i; }
   }
   return hunks;
 }
 
-// Both sides' line changes against their merge base applied together, as git merges a file: lines, or
-// null when a change on one side overlaps or touches a different change on the other (a conflict), or a
-// side is too large to compare.
-function mergeLines(base, ours, theirs) {
+// What a line calls: each name right before a bracket (`log(`, `app.use(`), and each word that guards what
+// follows it (`if (`), sorted.
+const CALL = /(?<![\p{L}\p{N}_$#.])(?:(?:if|while|for|switch|catch|unless|until)(?= *\()|[\p{L}_$#][\p{L}\p{N}_$#]*(?:\??\.[\p{L}_$#][\p{L}\p{N}_$#]*)*(?=(?:\?\.)?\())/gu;
+const callsOf = line => (line.match(CALL) || []).map(name => name.replaceAll('?.', '.')).sort().join('\n');
+
+// Whether a hunk changes one line for mostly the same line: both call the same things, and at least half of the
+// longer one's words are in both. Any other change that holds a line holds a new one, however many lines it
+// replaces: `authorize(user);` in place of `log(user);` is a guard nobody read beside the other side's line.
+function sameLineChanged(base, hunk) {
+  if (hunk.lines.length !== 1 || hunk.end - hunk.start !== 1) return false;
+  const lines = [base[hunk.start], hunk.lines[0]];
+  if (callsOf(lines[0]) !== callsOf(lines[1])) return false;
+  const [was, now] = lines.map(line => line.match(/[\p{L}\p{N}_]+/gu) || []);
+  const left = [...was];
+  const shared = now.filter(word => { const at = left.indexOf(word); if (at >= 0) left.splice(at, 1); return at >= 0; }).length;
+  return shared > 0 && shared * 2 >= Math.max(was.length, now.length);
+}
+
+// Both sides' line changes against their merge base applied together, as git merges a file: lines, null
+// when a change on one side overlaps or touches a different change on the other (a conflict), or undefined
+// when a side is too large to compare. With `inPlace`, changes that only touch are applied too, each at its
+// own place (the merge a conflict fix keeping both sides' lines as they were gives), when one of them only
+// changes a line for mostly the same line, or when both only remove lines. Otherwise one side holds a new line
+// right where the other changed the code it stands beside (a guard added, swapped in for another line, or removed, beside an
+// effect the other side adds), so they stay a conflict: nobody wrote or reviewed the two together.
+function mergeLines(base, ours, theirs, { inPlace = false } = {}) {
   const mine = lineHunks(base, ours), other = lineHunks(base, theirs);
-  if (!mine || !other) return null;
+  if (!mine || !other) return undefined;
   const same = (x, y) => x.start === y.start && x.end === y.end && x.lines.join('\n') === y.lines.join('\n');
+  const apart = (x, y) => sameLineChanged(base, x) || sameLineChanged(base, y) || !(x.lines.length || y.lines.length);
+  const meet = inPlace ? (x, y) => (x.start < y.end && y.start < x.end) || ((x.end === y.start || y.end === x.start) && !apart(x, y))
+    : (x, y) => x.start <= y.end && y.start <= x.end;
   const hunks = [...mine];
   for (const y of other) {
     if (mine.some(x => same(x, y))) continue;
-    if (mine.some(x => x.start <= y.end && y.start <= x.end)) return null;
+    if (mine.some(x => meet(x, y))) return null;
     hunks.push(y);
   }
   const merged = [];
@@ -217,4 +252,4 @@ function wordingOnly(files, tiers) {
   return files.length > 0 && files.every(file => /\.md$/i.test(file) && riskTier.classify([{ path: file }], tiers).tier === 'LIGHT');
 }
 
-module.exports = Object.freeze({ CARRY, OUTPUTS, SHARD_BRANCH, WORDING_EFFORT, carryFloor, generatedSyncProblem, maskGenerated, mergeLines, outsideBlocks, shardRefreshProblem, syncCheckProblem, textProblem, uatKept, wordingOnly });
+module.exports = Object.freeze({ CARRY, OUTPUTS, SHARD_BRANCH, WORDING_EFFORT, carryFloor, generatedSyncProblem, lineHunks, maskGenerated, mergeLines, outsideBlocks, shardRefreshProblem, syncCheckProblem, textProblem, uatKept, wordingOnly });

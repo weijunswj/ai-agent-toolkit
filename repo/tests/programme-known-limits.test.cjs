@@ -496,21 +496,22 @@ const RENDERS = [
   { id: 'R-bom-comment', lines: ['- [x] one', `${BOM}<!-- a`, '--> - [ ] two'], want: { ticked: 1, total: 2 } },
   { id: 'R-item-comment', lines: ['- [x] one', '- [x] done <!-- a', '--> - [ ] two'], want: { ticked: 2, total: 3 } },
   { id: 'R-paragraph-comment', lines: ['- [x] one', 'Note <!-- a', '--> - [ ] two'], want: { ticked: 1, total: 2 } },
-  { id: 'R-closing-reopens', lines: ['- [x] one', '<!-- a', '--> - [ ] two <!-- b', '- [ ] hidden?', '-->'], want: { ticked: 1, total: 2 } },
-  { id: 'R-two-comments-second-open', lines: ['- [x] one', '<!-- a --> <!-- b', '- [ ] hidden?', '-->'], want: { ticked: 1, total: 1 } },
+  { id: 'R-closing-reopens', lines: ['- [x] one', '<!-- a', '--> - [ ] two <!-- b', '- [ ] hidden?', '-->'], want: { ticked: 1, total: 3 }, unended: true },
+  // The `-->` on the last line is the list item's text, so GitHub hides the rest of the page for good: one row more
+  // than it shows counts as open, so nothing hidden there reads as done.
+  { id: 'R-two-comments-second-open', lines: ['- [x] one', '<!-- a --> <!-- b', '- [ ] hidden?', '-->'], want: { ticked: 1, total: 2 }, unended: true },
 ];
 const rendered = lines => `# TASK\n\n## DONE WHEN\n\n${lines.join('\n')}\n`;
 
 test('PR 1975 G2 L1 and L2: the rows reader counts what GitHub\'s render of each comment shape shows', () => {
-  for (const { id, lines, want } of RENDERS) {
+  for (const { id, lines, want, unended } of RENDERS) {
     for (const [shape, page] of [['lf', rendered(lines)], ['crlf', rendered(lines).replace(/\n/g, '\r\n')]]) {
       const ticks = rows.rowTicks(page);
       assert.deepEqual(ticks.done_when, want, `${id} (${shape})`);
       assert.deepEqual([ticks.ticked, ticks.unticked], [want.ticked, want.total - want.ticked], `${id} (${shape}): ticked and unticked`);
-      assert.equal(rows.doneWhenChecks(page).length, want.total, `${id} (${shape}): the rows the checks list`);
+      assert.equal(rows.doneWhenChecks(page).length, want.total - (unended ? 1 : 0), `${id} (${shape}): the rows the checks list`);
     }
-    // The cruder count still counts every unticked row the page shows (it also counts rows a comment hides).
-    assert.ok(rows.uncheckedRows(rendered(lines)) >= want.total - want.ticked, `${id}: uncheckedRows`);
+    assert.equal(rows.uncheckedRows(rendered(lines)), want.total - want.ticked, `${id}: uncheckedRows`);
   }
   // L1: the box shown after an inline comment's `-->` is text inside the item, never a ticked box.
   assert.deepEqual(rows.doneWhenChecks(rendered(['- [x] done <!-- a', '--> - [ ] two'])).map(row => [row.ticked, row.text]), [[true, 'done <!-- a'], [false, 'two']]);
@@ -526,8 +527,10 @@ test('PR 1975 G2 L1 and L2: the rows reader counts what GitHub\'s render of each
   // L2 on an opening line: a reopened comment hides the rows up to the next line holding `-->`, then the rest reads.
   assert.deepEqual(rows.rowTicks(rendered(['- [x] one', '<!-- a --> <!-- b', '- [ ] hidden', '-->', '- [ ] after'])).done_when, { ticked: 1, total: 2 });
   // The backfill never converts a line a reopened comment hides, nor the text after an inline comment's `-->`.
-  const plain = rows.doneWhenRows('# TASK\n\n## DONE WHEN\n\n- a plain row\n<!-- a --> <!-- b\n- hidden plain\n-->\n');
-  assert.deepEqual(plain.plain.map(row => row.from), ['- a plain row']);
+  const hiding = '# TASK\n\n## DONE WHEN\n\n- a plain row\n<!-- a --> <!-- b\n- hidden plain\n';
+  assert.deepEqual(rows.doneWhenRows(`${hiding}\n<!-- c -->\n`).plain.map(row => row.from), ['- a plain row']);
+  // A `-->` in the hidden item's own text ends nothing: the rest of the page is hidden, so the page is left as it is.
+  assert.deepEqual(rows.doneWhenRows(`${hiding}-->\n`).plain, []);
 });
 
 test('PR 1975 G2 L1 and L2: the limits reader reads the same comment shapes as the rows reader', () => {
@@ -585,12 +588,16 @@ test('PR 1987 G2 M1: after a reopened comment the limits reader holds what GitHu
   // The render hides an approved L6 behind a fence after the reopen, open or closed, so it never parks its finding.
   const hidden = limit({ tag: '**PR 22 G2 L6 (rare):** ' }).slice(2);
   for (const [id, lines] of [
-    ['L-reopen-open-fence-hides', ['<!-- a --> <!-- b', FENCE, '-->', `  ${hidden}`]],
-    ['L-reopen-closed-fence-hides', ['<!-- a --> <!-- b', FENCE, '-->', FENCE, hidden]],
+    ['L-reopen-open-fence-hides', ['<!-- a --> <!-- b', FENCE, '-->', `  ${hidden}`, FENCE, '<!-- c -->']],
+    ['L-reopen-closed-fence-hides', ['<!-- a --> <!-- b', FENCE, '-->', FENCE, hidden, '<!-- c -->']],
   ]) {
     const page = pageWith(...lines);
     assert.deepEqual(rows.knownLimits(page), [], id);
     assert.equal(reviewCap.rowTags(page, 22).has('L6'), false, `${id}: review-cap rowTags`);
+    // With no comment after it the hiding never ends: nothing hidden holds, and one entry says the page cannot be read.
+    const unended = pageWith(...lines.slice(0, -1));
+    assert.deepEqual(rows.knownLimits(unended).map(entry => [entry.tag, /cannot be read for certain/.test(entry.problem)]), [[null, true]], `${id}: never ended`);
+    assert.equal(reviewCap.rowTags(unended, 22).has('L6'), false, `${id}: never ended`);
   }
 });
 

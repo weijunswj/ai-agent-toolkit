@@ -301,7 +301,9 @@ class OwnerLineLint {
   #current(key) {
     if (!this.#settings) return null;
     const settingsModule = require('./toolkit-controller-settings.cjs');
-    const { live_lanes: lanes, placement = {} } = this.#settings;
+    const { placement = {} } = this.#settings;
+    // As every reader counts it: a number nobody chose is Toolkit's default.
+    const lanes = settingsModule.lanesFrom(this.#settings);
     const app = require('./agent-host-markers.cjs').detectAgentHost(this.#environment);
     const profile = settingsModule.profileFor({ settings: this.#settings, app }).profile;
     const [pointerLine, placementLine] = this.#rendered.project_lines.map(line => line.replace(BULLET, ''));

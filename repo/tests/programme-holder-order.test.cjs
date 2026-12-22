@@ -18,8 +18,8 @@ const NOW = Date.parse('2026-11-12T12:00:00.000Z');
 const HOLDER = 'toolkit-421-projects-controller';
 const controller = { session: HOLDER, prefix: 'INT-TK421-' };
 const CATALOGUE = [
-  { issue: 423, label: 'C2', class: 'COMMITTED', parent: 421, order: 1 },
-  { issue: 424, label: 'C3', class: 'COMMITTED', parent: 421, order: 2 },
+  { issue: 423, class: 'COMMITTED', parent: 421, order: 1 },
+  { issue: 424, class: 'COMMITTED', parent: 421, order: 2 },
 ];
 
 function setup(t) {
@@ -345,78 +345,68 @@ test('a holder order records the owner\'s answer to a G0 question on the same re
   assert.throws(() => orders.validateOrder(f.order({ ops: [{ command: 'return', issue: 423, consume: 'g0-q.r1', verdict: 'ACCEPT', reason: '' }] }), { nowMs: () => NOW }), { code: 'ORDER_INVALID' }, 'a blank reason is refused whole');
 });
 
-// One-task parent patches: `outcome` sets fields on one catalogued task and `move` slots one task right
-// after another in the hand order, so an order's size no longer grows with the catalogue.
-const catalogue = count => Array.from({ length: count }, (_, i) => ({ issue: 1000 + i, label: `T${i}`, class: 'COMMITTED', parent: 421, order: i + 1 }));
+// One-task parent patches: `outcome` sets fields on one catalogued task, so an order's size no longer grows with
+// the catalogue.
+const catalogue = count => Array.from({ length: count }, (_, i) => ({ issue: 1000 + i, class: 'COMMITTED', parent: 421, order: i + 1 }));
 const parentWith = outcomes => state.newParent({ repository: 'acme/app', parentIssue: 421, outcomes });
 const byIssue = doc => new Map(doc.outcomes.map(outcome => [outcome.issue, outcome]));
 
-test('red-first: a move-only order slots one task right after another and renumbers; every other task stays byte-identical', t => {
+// INT-TK421-1744: a queue number is given or changed with the number command, or a holder order's `number`, only.
+test('a number order gives open tasks their queue numbers, records why, and draws the page; every other field stays', t => {
   const f = setup(t);
-  const result = f.run(f.order({ order_id: 'move-1', ops: [{ command: 'update-parent', patch: { move: { issue: 423, after: 424 } } }] }));
+  const before = byIssue(f.parentDoc());
+  const result = f.run(f.order({ order_id: 'number-1', ops: [{ command: 'number', set: '423=2,424=1', reason: 'The owner wants the second task first' }] }));
   assert.equal(result.error, null, result.error?.message);
-  assert.deepEqual(f.parentDoc().outcomes.map(outcome => [outcome.issue, outcome.order]), [[423, 3], [424, 2]], 'catalogue entries keep their place in the list');
-  assert.deepEqual(state.validateParent(f.parentDoc()), []);
-  const doc = parentWith(catalogue(300));
-  const patch = { move: { issue: 1004, after: 1250 } };
-  assert.ok(JSON.stringify(patch).length < 1024, 'the order line stays small however long the catalogue is');
-  const next = state.applyPatch('parent', doc, patch);
-  const before = byIssue(doc), after = byIssue(next);
-  assert.equal(after.get(1004).order, before.get(1250).order + 1);
-  const changed = next.outcomes.filter(outcome => JSON.stringify(outcome) !== JSON.stringify(before.get(outcome.issue)));
-  assert.deepEqual(changed.map(outcome => outcome.issue), [1004, ...Array.from({ length: 49 }, (_, i) => 1251 + i)], 'only the moved task and the tasks after its slot are renumbered');
-  for (const outcome of changed) assert.deepEqual({ ...outcome, order: null }, { ...before.get(outcome.issue), order: null }, `#${outcome.issue}: only its order changes`);
-  const gap = parentWith(catalogue(5).map(outcome => ({ ...outcome, order: outcome.order * 10 })));
-  const slotted = state.applyPatch('parent', gap, { move: { issue: 1000, after: 1002 } });
-  assert.deepEqual(slotted.outcomes.map(outcome => outcome.order), [31, 20, 30, 40, 50], 'a gap after the slot takes the task, so nothing else is renumbered');
-  const hand = list => [...list].sort((a, b) => a.order - b.order || a.issue - b.issue).map(outcome => outcome.issue);
-  const expected = hand(doc.outcomes).filter(issue => issue !== 1004);
-  expected.splice(expected.indexOf(1250) + 1, 0, 1004);
-  assert.deepEqual(hand(next.outcomes), expected);
+  const doc = f.parentDoc();
+  assert.deepEqual(doc.outcomes.map(outcome => [outcome.issue, outcome.order]), [[423, 2], [424, 1]], 'catalogue entries keep their place in the list');
+  for (const outcome of doc.outcomes) assert.deepEqual({ ...outcome, order: null }, { ...before.get(outcome.issue), order: null }, `#${outcome.issue}: only its number changes`);
+  assert.deepEqual(Object.values(doc.private.queue_numbers).map(entry => entry.why), ['The owner wants the second task first', 'The owner wants the second task first']);
+  assert.deepEqual(state.validateParent(doc), []);
 });
 
-test('a move into tied or tight orders renumbers only the tasks after the slot, keeping their sequence', () => {
-  const doc = parentWith([2, 3, 4, 5, 6].map(issue => ({ issue, class: 'COMMITTED', parent: 421, order: issue === 2 ? 0 : 1 })));
-  const next = state.applyPatch('parent', doc, { move: { issue: 6, after: 3 } });
-  assert.deepEqual(next.outcomes.map(outcome => [outcome.issue, outcome.order]), [[2, 0], [3, 1], [4, 3], [5, 4], [6, 2]]);
-  const front = state.applyPatch('parent', doc, { move: { issue: 2, after: 6 } });
-  assert.deepEqual([...front.outcomes].sort((a, b) => a.order - b.order || a.issue - b.issue).map(outcome => outcome.issue), [3, 4, 5, 6, 2]);
-  assert.deepEqual(state.applyPatch('parent', doc, { move: { issue: 4, after: 3 } }).outcomes, doc.outcomes, 'a task already in place keeps every order');
+test('a number order that would share a number, names no reason or a task not open is refused and writes nothing', t => {
+  const f = setup(t);
+  const stored = JSON.stringify(f.parentDoc().outcomes);
+  for (const [id, op, pattern] of [
+    ['number-shared', { command: 'number', set: '424=1', reason: 'first' }, /#423 already has 1: two open tasks never share a number/],
+    ['number-unknown', { command: 'number', set: '999=7', reason: 'first' }, /#999 is not in the outcome catalogue yet/],
+    ['number-shape', { command: 'number', set: '424=1.5', reason: 'first' }, /the task 1 or more and the number a whole number/],
+    // Queue 0 (#1808 row 184) waits for a min_toolkit that reads it: a holder order is held to it like the command.
+    ['number-zero-early', { command: 'number', set: '424=0', reason: 'urgent' }, /READERS_NOT_READY[^]*min_toolkit must be/],
+    ['number-why', { command: 'number', set: '424=7' }, /reason/],
+  ]) {
+    const result = f.run(f.order({ order_id: id, ops: [op] }));
+    assert.match(JSON.stringify(result.report || { error: result.error?.message }), pattern, id);
+    assert.equal(JSON.stringify(f.parentDoc().outcomes), stored, `${id}: the catalogue is not written`);
+  }
 });
 
 test('a one-task patch sets, replaces or removes fields on that task only', () => {
   const doc = parentWith(catalogue(300));
-  const patch = { outcome: { issue: 1007, name: 'Shared host contract', last: true, order: 40 } };
-  assert.ok(JSON.stringify(patch).length < 1024);
+  const patch = { outcome: { issue: 1007, description: 'One contract for both hosts', after: [1003] } };
+  assert.ok(JSON.stringify(patch).length < 1024, 'the order line stays small however long the catalogue is');
   const next = state.applyPatch('parent', doc, patch);
   const before = byIssue(doc);
   assert.deepEqual(next.outcomes.filter(outcome => JSON.stringify(outcome) !== JSON.stringify(before.get(outcome.issue))).map(outcome => outcome.issue), [1007]);
-  assert.deepEqual(byIssue(next).get(1007), { ...before.get(1007), name: 'Shared host contract', last: true, order: 40 });
-  const cleared = state.applyPatch('parent', next, { outcome: { issue: 1007, last: null, name: null } });
-  assert.deepEqual(byIssue(cleared).get(1007), { ...before.get(1007), order: 40 }, 'null removes an optional field');
+  assert.deepEqual(byIssue(next).get(1007), { ...before.get(1007), description: 'One contract for both hosts', after: [1003] });
+  const cleared = state.applyPatch('parent', next, { outcome: { issue: 1007, description: null } });
+  assert.deepEqual(byIssue(cleared).get(1007), { ...before.get(1007), after: [1003] }, 'null removes an optional field');
   assert.deepEqual(state.validateParent(cleared), []);
 });
 
-test('a one-task patch or move naming an unknown task, an unknown field or the task itself is refused and writes nothing', t => {
+test('a one-task patch naming an unknown task or a field it does not set, a queue number included, is refused', () => {
   const doc = parentWith(catalogue(3));
   for (const [patch, code, pattern] of [
     [{ outcome: { issue: 9 } }, 'OUTCOME_UNKNOWN', /#9 is not in the outcome catalogue/],
     [{ outcome: { issue: 1000, colour: 'red' } }, 'PATCH_REFUSED', /outcome patch cannot set colour/],
     [{ outcome: { issue: 1000, class: 'RETIRED' } }, 'PATCH_REFUSED', /outcome patch cannot set class/],
-    [{ outcome: { issue: 1000, order: null } }, 'PATCH_REFUSED', /order cannot be removed/],
-    [{ outcome: { name: 'x' } }, 'USAGE', /outcome patch needs the task's issue number/],
-    [{ move: { issue: 1000, after: 9 } }, 'OUTCOME_UNKNOWN', /#9 is not in the outcome catalogue/],
-    [{ move: { issue: 9, after: 1000 } }, 'OUTCOME_UNKNOWN', /#9 is not in the outcome catalogue/],
-    [{ move: { issue: 1000, after: 1000 } }, 'USAGE', /cannot move a task after itself/],
-    [{ move: { issue: 1000, after: 1001, before: 1002 } }, 'USAGE', /move takes only issue and after/],
-    [{ move: { issue: 1000, after: 1001 }, outcomes: doc.outcomes }, 'PATCH_REFUSED', /one of outcomes, outcome or move/],
-    [{ outcome: { issue: 1000, name: 'x' }, move: { issue: 1000, after: 1001 } }, 'PATCH_REFUSED', /one of outcomes, outcome or move/],
+    [{ outcome: { issue: 1000, order: 9 } }, 'PATCH_REFUSED', /cannot set order.*number command/],
+    [{ outcome: { issue: 1000, name: 'x' } }, 'PATCH_REFUSED', /outcome patch cannot set name/],
+    [{ outcomes: doc.outcomes.map(outcome => ({ ...outcome, name: 'x' })) }, 'PATCH_REFUSED', /the pages show the issue's own title, so rename the issue/],
+    [{ outcome: { description: 'x' } }, 'USAGE', /outcome patch needs the task's issue number/],
+    [{ outcomes: doc.outcomes.map(outcome => ({ ...outcome, order: outcome.order + 1 })) }, 'PATCH_REFUSED', /a queue number \(order\) is set only with the number command/],
+    [{ outcome: { issue: 1000, description: 'x' }, outcomes: doc.outcomes }, 'PATCH_REFUSED', /with outcomes or outcome, never both/],
   ]) assert.throws(() => state.applyPatch('parent', doc, patch), error => error.code === code && pattern.test(error.message), JSON.stringify(patch));
-  const f = setup(t);
-  const catalogueBefore = JSON.stringify(f.parentDoc().outcomes);
-  const result = f.run(f.order({ order_id: 'move-bad', ops: [{ command: 'update-parent', patch: { move: { issue: 423, after: 423 } } }] }));
-  assert.match(JSON.stringify(result.report || { error: result.error?.message }), /cannot move a task after itself/);
-  assert.equal(JSON.stringify(f.parentDoc().outcomes), catalogueBefore, 'the catalogue is not written');
 });
 
 // #1296 S2 G2 L3: a finding can resolve between queuing and running an order. Its ack or dispose has

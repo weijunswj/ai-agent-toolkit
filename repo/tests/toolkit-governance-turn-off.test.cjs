@@ -22,78 +22,14 @@ const governanceApp = require(path.join(scripts, 'toolkit-governance-app.cjs'));
 const { BankTickets } = require(path.join(scripts, 'toolkit-governance-bank.cjs'));
 const hostile = require('./support/hostile-inputs.cjs');
 const { recordMerged, recordAbsent, commitFixture } = require('./toolkit-governed-fixture-support.cjs');
+const { SESSION, SLUG, cli, governed, removal, world, worlds } = require('./support/governance-turn-off-fixture.cjs');
 
-const SLUG = 'example-owner/example-repo';
-const SESSION = 'session-turn-off';
-const RULESETS = () => [{ id: 1, name: 'Toolkit: protected default branch' }, { id: 2, name: 'Toolkit: no force pushes' }, { id: 3, name: 'Toolkit: keep programme state' }, { id: 4, name: 'Owner: release branches' }];
-
-// A governed repository, its programme file merged on the default branch and read back here.
-function governed(t, name = 'example-repo') {
-  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'toolkit-turn-off-'));
-  t.after(() => fs.rmSync(root, { recursive: true, force: true }));
-  const repo = path.join(root, name);
-  fs.mkdirSync(path.join(repo, '.github'), { recursive: true });
-  childProcess.execFileSync('git', ['init', '--quiet', repo], { windowsHide: true });
-  childProcess.execFileSync('git', ['-C', repo, 'remote', 'add', 'origin', `https://github.com/${SLUG}.git`], { windowsHide: true });
-  fs.writeFileSync(path.join(repo, '.github', 'toolkit-programme.json'), JSON.stringify({
-    schema: 'toolkit.programme-binding.v2', repository: SLUG, governance: 'enabled', parents: [{ issue: 3, record_prefix: 'INT-A-' }],
-    store: { kind: 'github', repository: 'example-owner/example-store', branch: 'main', path: 'state/' }, required_checks: [],
-  }));
-  const registryOptions = { registryPath: path.join(root, 'state', 'repository-governance.v1.json'), testOnly: true };
-  recordMerged(repo, { registryPath: registryOptions.registryPath, commit: commitFixture(repo) });
-  const id = governance.governanceState(repo, registryOptions).repository_id;
-  return { root, repo, registryOptions, id };
-}
 
 // The turn-off pull request merged: the default branch has no programme file now, read back fresh.
 function mergedOff(ctx) {
   fs.rmSync(path.join(ctx.repo, '.github', 'toolkit-programme.json'));
   commitFixture(ctx.repo);
   recordAbsent(ctx.repo, { registryPath: ctx.registryOptions.registryPath });
-}
-
-// GitHub as the turn-off reads and changes it; `events` keeps the order of every write.
-function world({ app = true, kept = [] } = {}) {
-  const w = { events: [], rulesets: RULESETS(), open: [], outcome: 'open', app, kept };
-  w.transport = {
-    canWrite: () => true,
-    list: () => w.open,
-    publishOff: slug => {
-      w.events.push(['publishOff', slug]);
-      w.open = [{ repository: slug, number: 9, head: 'd'.repeat(40), url: `https://github.com/${slug}/pull/9`, state: 'open', answer: 'no' }];
-      return { number: 9, head: 'd'.repeat(40), kept: w.kept };
-    },
-    publish: () => { throw new Error('no turn-on here'); },
-    read: () => w.open[0],
-    outcome: () => w.outcome,
-  };
-  w.rulesetHelpers = {
-    list: () => ({ ok: true, rulesets: w.rulesets.map(entry => ({ ...entry })) }),
-    remove: (slug, id) => { w.events.push(['removeRuleset', w.rulesets.find(entry => entry.id === id)?.name]); w.rulesets = w.rulesets.filter(entry => entry.id !== id); return { ok: true }; },
-  };
-  w.appReader = args => {
-    const kind = /\/actions\/(variables|secrets)\?/.exec(args[0])?.[1];
-    if (!kind) return { ok: true, value: { owner: { type: 'User' } } };
-    const name = kind === 'variables' ? governanceApp.APP.variable : governanceApp.APP.secret;
-    return { ok: true, value: { total_count: w.app ? 1 : 0, [kind]: w.app ? [{ name }] : [] } };
-  };
-  w.appRemover = slug => { w.events.push(['removeApp', slug]); w.app = false; return { ok: true, installation: w.installation || 'removed' }; };
-  return w;
-}
-
-async function cli(ctx, w, argv, extra = {}) {
-  const { ToolkitGovernanceCli } = require(path.join(scripts, 'toolkit-governance.cjs'));
-  let out = '', err = '';
-  const app = new ToolkitGovernanceCli({
-    stdout: { write: text => { out += text; return true; } }, stderr: { write: text => { err += text; return true; } }, cwd: ctx.repo, interactive: false,
-    registryOptions: ctx.registryOptions, refresh: () => ({ refreshed: true }), hookReader: () => null, queueReader: () => null, environment: { TOOLKIT_HOST_SESSION: SESSION },
-    permissionsChecker: () => ({ checked: true, host: 'claude', missing: 0, stale: 0 }), appReader: w.appReader, appRemover: w.appRemover,
-    rulesetReader: () => ({ ok: false, reason: 'plan-has-no-rulesets' }), rulesetCreator: () => ({ ok: true, id: 1 }), stateRulesetCreator: () => ({ ok: false, reason: 'not expected' }),
-    protectionReader: () => ({ ok: false, reason: 'plan-has-no-protection' }), securityReader: () => ({ ok: false, reason: 'gh-unavailable' }),
-    proposalTransport: w.transport, offRulesets: w.rulesetHelpers, ...extra,
-  });
-  const code = await app.main(argv);
-  return { code, out, err };
 }
 
 // The owner's reply to the card shown last in this session, with its one-use ticket.
@@ -143,8 +79,10 @@ test('each turn-off card asks in the owner\'s question shape: numbered bold ques
     assert.deepEqual(journey.ownerTextProblems(lines.join('\n')), [], name);
     assert.deepEqual(require(path.join(__dirname, '..', 'scripts', 'toolkit-owner-format.cjs')).ownerFormat.longLines(lines.join('\n')), [], name);
   }
-  // The rule that holds either way stays one short line, apart from the list.
-  assert.deepEqual(turnoff.cardLines(turnoff.STEPS.pr, { slug }).slice(-2), ['', 'The store, parent issue and its tasks stay.']);
+  // The rule that holds either way stays one short line above the question; what to do next is last.
+  const card = turnoff.cardLines(turnoff.STEPS.pr, { slug });
+  assert.equal(card[card.findIndex(line => line.startsWith('1. **Question: ')) - 1], 'The store, parent issue and its tasks stay.');
+  assert.deepEqual(card.slice(-2), ['', '**Next: answer A or B.**']);
 });
 
 test('Turn off removes only Toolkit\'s three rulesets, reads them back gone, then opens the one pull request (T1b, T11)', async t => {
@@ -174,7 +112,7 @@ test('a ruleset that will not go stops the turn-off before any pull request (T11
   await cli(ctx, w, ['off']);
   const stopped = await reply('Turn off');
   assert.equal(stopped.code, 2);
-  assert.match(stopped.out, /^Stopped: Toolkit's rulesets could not be removed \(forbidden\)\. Fix: /m);
+  assert.match(stopped.out, /^Stopped: Toolkit's rulesets could not be removed \(forbidden\)\.\n\n\*\*Next: /m);
   assert.deepEqual(w.events.filter(event => event[0] === 'publishOff'), []);
 });
 
@@ -446,32 +384,6 @@ test('remove toolkit and off make the same turn-off for one repository: same rul
 
 // ---- remove toolkit (R1 to R4, L12) ---------------------------------------------------------------
 
-// `remove toolkit` in a session Toolkit's session-start hook marked. `reply(answer)` is the owner's own
-// reply to the plan's Turn governance off first?, sent with the one-use ticket the hook gives it.
-function removal(t, governedList, { states = {}, transport = null, rulesets = null, records = null } = {}) {
-  const home = fs.mkdtempSync(path.join(os.tmpdir(), 'toolkit-remove-off-'));
-  t.after(() => fs.rmSync(home, { recursive: true, force: true }));
-  const remove = require(path.join(scripts, 'toolkit-remove.cjs'));
-  const registryOptions = { userHome: home, testOnly: true };
-  const epochs = new gate.SessionEpochs({ registryOptions });
-  epochs.start(SESSION, 'startup');
-  const lines = [], errors = [];
-  const list = typeof governedList === 'function' ? governedList : () => governedList;
-  const main = argv => remove.main([...argv, '--app', 'all'], {
-    home, platform: 'linux', environment: { TOOLKIT_HOST_SESSION: SESSION }, scheduler: null, rules: null, parts: [], plugins: () => ({}),
-    governed: list, programmeFileState: name => states[name] || 'on',
-    ...(transport ? { transport } : {}), ...(rulesets ? { rulesets } : {}), ...(records ? { records } : {}), log: line => lines.push(line), error: line => errors.push(line),
-  });
-  const tickets = new BankTickets({ registryOptions });
-  const code = () => /--confirm ([a-f0-9]{64})/.exec(lines.join('\n'))[1];
-  const reply = answer => {
-    const epoch = epochs.get(SESSION);
-    const reference = tickets.pendingFor(SESSION, epoch).bank_reference;
-    return main(['turn-off', '--confirm', code(), '--answers', `${reference}: ${answer}`, '--ticket', tickets.issue(SESSION, epoch)]);
-  };
-  return { main, lines, errors, home, registryOptions, reply, code, tickets };
-}
-
 test('the remove plan lists governed repositories and those not checked, with the one question; nothing is written (R1)', async t => {
   const w = world();
   const r = removal(t, [{ repository: 'example-owner/one', state: 'on' }, { repository: 'example-owner/two', state: 'on' }, { repository: 'example-owner/three', state: 'not-checked' }], { transport: w.transport, rulesets: w.rulesetHelpers });
@@ -485,18 +397,6 @@ test('the remove plan lists governed repositories and those not checked, with th
   assert.deepEqual(w.events, []);
 });
 
-// A fake GitHub per repository, for turn-offs of several at once.
-function worlds(names) {
-  const each = Object.fromEntries(names.map(name => [name, world()]));
-  const of = slug => each[slug];
-  return {
-    each,
-    transport: { canWrite: slug => of(slug).transport.canWrite(slug), list: slug => of(slug).transport.list(slug), publishOff: slug => of(slug).transport.publishOff(slug), read: (slug, n) => of(slug).transport.read(slug, n) },
-    rulesets: { list: slug => of(slug).rulesetHelpers.list(slug), remove: (slug, id) => of(slug).rulesetHelpers.remove(slug, id) },
-    events: () => names.flatMap(name => each[name].events.map(event => [name, ...event])),
-  };
-}
-
 test('turn-off runs only on the owner\'s own reply with its ticket, for the list they saw; then apply holds until each reads off (R2, R4, M1)', async t => {
   const names = ['example-owner/one', 'example-owner/two'];
   const w = worlds(names);
@@ -506,23 +406,23 @@ test('turn-off runs only on the owner\'s own reply with its ticket, for the list
   assert.match(r.lines.join('\n'), /Their own reply comes with a one-use ticket and the exact turn-off command/);
   const code = r.code();
   // An agent's own turn-off: no ticket, or a made-up one.
-  assert.equal(r.main(['turn-off', '--confirm', code, '--answers', 'x: A']), 1);
-  assert.equal(r.main(['turn-off', '--confirm', code, '--answers', 'x: A', '--ticket', 'f'.repeat(32)]), 1);
+  assert.equal(await r.main(['turn-off', '--confirm', code, '--answers', 'x: A']), 1);
+  assert.equal(await r.main(['turn-off', '--confirm', code, '--answers', 'x: A', '--ticket', 'f'.repeat(32)]), 1);
   assert.match(r.errors.at(-1), /^turn-off runs only with the owner's own reply to Turn governance off first\? and the one-use ticket/);
   assert.deepEqual(w.events(), [], 'M1: nothing removed and no pull request on an agent\'s command');
   // The owner's reply naming a repository not on the list turns nothing off, and their next reply answers.
-  assert.equal(r.reply('B example-owner/other'), 1);
+  assert.equal(await r.reply('B example-owner/other'), 1);
   assert.match(r.errors.at(-1), /^The answer is not A \(turn off all\), B with repositories from the list, or C \(keep all on\)/);
   assert.deepEqual(w.events(), []);
   // A ticket answers the plan it was given for: another plan code is refused.
   const epoch = new gate.SessionEpochs({ registryOptions: r.registryOptions }).get(SESSION);
   const reference = r.tickets.pendingFor(SESSION, epoch).bank_reference;
-  assert.equal(r.main(['turn-off', '--confirm', 'a'.repeat(64), '--answers', `${reference}: A`, '--ticket', r.tickets.issue(SESSION, epoch)]), 1);
+  assert.equal(await r.main(['turn-off', '--confirm', 'a'.repeat(64), '--answers', `${reference}: A`, '--ticket', r.tickets.issue(SESSION, epoch)]), 1);
   assert.match(r.errors.at(-1), /^The list is not the one the owner answered/);
   assert.deepEqual(w.events(), []);
   r.lines.length = 0;
   r.main(['plan']);
-  assert.equal(r.reply('Turn off all'), 0, r.errors.join('\n'));
+  assert.equal(await r.reply('Turn off all'), 0, r.errors.join('\n'));
   assert.deepEqual(w.events().filter(event => event[1] === 'publishOff').map(event => event[0]), names);
   assert.match(r.lines.join('\n'), /^Running: https:\/\/github\.com\/example-owner\/two\/pull\/9 is waiting for its checks/m);
   assert.match(r.lines.join('\n'), /^- Wait for the checks of .*\(no checks reported counts as passing\)/m);
@@ -556,7 +456,7 @@ test('the remove plan\'s question takes what it shows: 1B with a name and 1. A a
     ...hostile.cases(hostile.FAMILIES, ['text', 'shell']).map(item => item.text), 'A'.repeat(5000),
   ];
   for (const said of refused) {
-    assert.equal(r.reply(said), 1, JSON.stringify(said));
+    assert.equal(await r.reply(said), 1, JSON.stringify(said));
     assert.match(r.errors.at(-1), /^The answer is not A \(turn off all\), B with repositories from the list, or C \(keep all on\)/, JSON.stringify(said));
   }
   assert.deepEqual(w.events(), [], 'nothing turned off');
@@ -564,17 +464,17 @@ test('the remove plan\'s question takes what it shows: 1B with a name and 1. A a
   for (const said of ['1C', '1 c', '1. C', 'C (keep all on)', 'keep all on.']) {
     r.lines.length = 0;
     r.main(['plan']);
-    assert.equal(r.reply(said), 0, `${said}: ${r.errors.join('\n')}`);
+    assert.equal(await r.reply(said), 0, `${said}: ${r.errors.join('\n')}`);
     assert.match(r.lines.join('\n'), /^Kept on: example-owner\/one and example-owner\/two\. Nothing was turned off\.$/m, said);
   }
   assert.deepEqual(w.events(), []);
   r.lines.length = 0;
   r.main(['plan']);
-  assert.equal(r.reply('1B example-owner/two'), 0, r.errors.join('\n'));
+  assert.equal(await r.reply('1B example-owner/two'), 0, r.errors.join('\n'));
   assert.deepEqual(w.events().filter(event => event[1] === 'publishOff').map(event => event[0]), ['example-owner/two']);
   r.lines.length = 0;
   r.main(['plan']);
-  assert.equal(r.reply('1. A'), 0, r.errors.join('\n'));
+  assert.equal(await r.reply('1. A'), 0, r.errors.join('\n'));
   // Turn off all: one is turned off now; two's open turn-off pull request is reused, never a second one.
   assert.deepEqual(w.events().filter(event => event[1] === 'publishOff').map(event => event[0]), names);
 });
@@ -587,7 +487,7 @@ test('a doubled or other-number answer to Turn governance off first? removes no 
     const w = worlds(names);
     const r = removal(t, names.map(repository => ({ repository, state: 'on' })), { transport: w.transport, rulesets: w.rulesets });
     assert.equal(r.main(['plan']), 0, r.errors.join('\n'));
-    const code = r.reply(said);
+    const code = await r.reply(said);
     assert.deepEqual({ said, code, events: w.events() }, { said, code: 1, events: [] }, `${said}: refused, nothing turned off`);
   }
 });
@@ -630,7 +530,7 @@ test('remove toolkit says a repository\'s protection is off: Stopped, then Prote
   let r = null;
   r = removal(t, () => turnoff.governedRepositories({ known: [SLUG], run: onFile, records: new turnoff.TurnOffRecords({ registryOptions: r.registryOptions }) }), { transport: w.transport, rulesets: w.rulesetHelpers });
   r.main(['plan']);
-  assert.equal(r.reply('A'), 1);
+  assert.equal(await r.reply('A'), 1);
   assert.match(r.lines.join('\n'), /^Stopped: example-owner\/example-repo: the turn-off pull request could not be opened \(PROPOSAL_BRANCH_CHANGED\)\. Toolkit's rulesets on example-owner\/example-repo are off, so its default branch has no Toolkit protection until this turn-off finishes or they are put back\.$/m);
   assert.match(r.lines.join('\n'), /^- Tell the owner each Stopped line in plain words\. To finish example-owner\/example-repo, run plan again and ask again: an open turn-off pull request is reused, never a second one\. To keep one on instead, say toolkit governance in a copy of it/m);
   r.lines.length = 0;

@@ -14,13 +14,13 @@ const path = require('node:path');
 const { spawnSync } = require('node:child_process');
 const test = require('node:test');
 const train = require('../scripts/toolkit-merge-train.cjs');
-const { fixture, built } = require('./support/merge-train-fixture.cjs');
+const { ADDED, fixture, built } = require('./support/merge-train-fixture.cjs');
 const checkFacts = require('./support/check-facts.cjs');
 const TRAIN = new (require('../scripts/toolkit-landing-commands.cjs').LandingCommands)().script('toolkit-merge-train.cjs');
 
 const at = minutes => new Date(Date.UTC(2026, 10, 27, 0, minutes)).toISOString();
-const G2_STAMP = 'Route: host-verified opus-5.5/xhigh pin=owner-claude/opus';
-const G1_STAMP = 'Route: host-verified opus-5.5/high pin=owner-claude/BUILDER';
+const G2_STAMP = 'Route: host-verified opus-5.6/xhigh pin=owner-claude/opus';
+const G1_STAMP = 'Route: host-verified opus-5.6/high pin=owner-claude/BUILDER';
 const green = [{ id: 1, name: 'validate', status: 'completed', conclusion: 'success' }];
 const running = [{ id: 9, name: 'validate', status: 'in_progress', conclusion: null }];
 
@@ -103,17 +103,17 @@ test('find: a ready pull request joins the last train while it takes joiners, el
 test('join adds a ready pull request to an open train without rewriting it, re-bumps once, and drops a conflicting joiner', t => {
   const f = fixture(t);
   const one = f.branch('pr-1', { 'b.txt': 'b\n' });
-  const two = f.branch('pr-2', { 'c.txt': 'c\n' });
+  const two = f.branch('pr-2', { 'c.txt': 'c\n' }, ADDED);
   const clash = f.branch('pr-3', { 'b.txt': 'other\n' });
   const first = built(f, [f.member(1, one)]);
   assert.equal(first.result.ok, true);
   const start = first.result.head;
-  const add = f.manifestFile({ join: { pr: 50, branch: 'toolkit-train/one', head: start }, members: [f.member(2, two, { bump: 'minor' }), f.member(3, clash)] }, 'add.json');
+  const add = f.manifestFile({ join: { pr: 50, branch: 'toolkit-train/one', head: start }, members: [f.member(2, two), f.member(3, clash)] }, 'add.json');
   const joined = train.run(['join', '--manifest', first.out, '--add', add, '--main', 'main', '--live', f.noTrains], f.repo, f.opts);
   assert.equal(joined.ok, true, JSON.stringify(joined));
   assert.deepEqual(joined.joined, [2]);
   assert.deepEqual(joined.dropped.map(entry => [entry.pr, entry.reason]), [[3, 'conflicts with the train']]);
-  assert.ok(joined.next.includes(`#3 conflicts with train toolkit-train/one, so it is dropped and boards no train for now: once this train lands, its builder merges main into #3's branch and resolves the conflict there, a delta review checks the resolution at the new head, then it boards the next train (node "${TRAIN}" find --pr 3 --out <file>)`), joined.next.join('\n'));
+  assert.ok(joined.next.includes(`#3 conflicts with train toolkit-train/one, so it is dropped and boards no train for now: once this train lands, its builder merges main into #3's branch and resolves the conflict there, then it boards the next train once find says the resolution carries or is reviewed (node "${TRAIN}" find --pr 3 --out <file>)`), joined.next.join('\n'));
   assert.doesNotMatch(joined.next.join('\n'), /--next-train|at once/, 'G2 round 1 M1: no step that cannot succeed');
   // join prints its next steps under "Next:" (G2 on PR 1814, L7).
   assert.match(train.render(joined), /^Next:\n- push toolkit-train\/one \(no force/m);

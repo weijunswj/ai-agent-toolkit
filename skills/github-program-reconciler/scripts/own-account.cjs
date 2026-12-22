@@ -111,6 +111,21 @@ function readSignedIn({ run, ghPath = 'gh' } = {}) {
   return OwnAccount.of(String(result.stdout || '').trim());
 }
 
+// The account a GitHub transport's `GET user` answer names (programme-state.cjs GitHubTransport request):
+// unknown when it is not a 200 naming a user login.
+function accountOfUser(response) {
+  return response?.status === 200 ? OwnAccount.of(response.json?.login) : OwnAccount.unread(`reading the signed-in user failed (${response?.status || 'no answer'})`);
+}
+
+// The signed-in account through `transport` (the merge hold's task auto-merge): a read that throws, gh
+// signed out included, is unknown, and the reason names it. `timeoutMs` bounds the read to the caller's
+// time left, as every other read in the hold is.
+function signedInThrough(transport, { timeoutMs } = {}) {
+  let response;
+  try { response = transport.request('GET', 'user', undefined, timeoutMs ? { timeoutMs } : undefined); } catch (error) { return OwnAccount.unread(`reading the signed-in user failed: ${error?.message || 'gh did not answer'}`); }
+  return accountOfUser(response);
+}
+
 // Whether pull request `pr` may claim a task for `account` (OwnAccount claims): one that account or
 // a bot opened, never another account's. While the login is unread (the cloud sweep of an organisation's
 // repository, or a local read that failed) a person's pull request keeps only a claim already on record
@@ -119,6 +134,17 @@ function readSignedIn({ run, ghPath = 'gh' } = {}) {
 function claimsFor(account, pr, recorded = false) {
   const scope = account ? account.claims(pr) : 'all';
   return scope === 'all' || (scope === 'recorded' && recorded === true);
+}
+
+// The pull requests in `listed` closed after the closed-list `watermark` that `account` could not judge:
+// while the login is unread, a person's (claims 'recorded') that `settled(pr)` does not already place (a
+// task's claim on record, a train, an excluded bot). Each keeps the watermark, since past it the closed
+// list never shows it again and no later pass could raise its PR_WITHOUT_TASK; the pass that keeps it
+// raises PR_SCAN_HELD. [] with no watermark or no account, and always [] once the login is read.
+function unjudgedCloses(account, listed, watermark, settled) {
+  if (!watermark || !account) return [];
+  return listed.filter(pr => pr.state !== 'OPEN' && pr.closed_at && Date.parse(pr.closed_at) > Date.parse(watermark)
+    && account.claims(pr) === 'recorded' && !settled(pr));
 }
 
 // Whether task `issue`'s stored document (`docOf(issue)`) already records pull request `number`, as
@@ -145,4 +171,4 @@ function unclaimedRow(where, pr, account, scope) {
     next: `held: your GitHub login could not be read (${account.reason}), so whose pull request this is was not judged`, ...facts };
 }
 
-module.exports = { OwnAccount, aboardProblems, claimsFor, commentAuthor, openerOf, readSignedIn, recordedOn, unclaimedRow };
+module.exports = { OwnAccount, aboardProblems, accountOfUser, claimsFor, commentAuthor, openerOf, readSignedIn, recordedOn, signedInThrough, unclaimedRow, unjudgedCloses };

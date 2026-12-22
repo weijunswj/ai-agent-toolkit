@@ -15,7 +15,7 @@ function renderScaleFixture(state, { count = 72, proseSize = 38100, doneWhen = f
   const now = '2026-11-08T00:00:00Z';
   const binding = { schema: state.SCHEMA.binding, repository, parent_issue: 421, record_prefix: 'TEST-', writer_prefix: 'TEST-',
     store: { kind: 'github', repository: github.storeRepository, branch: 'main', path: 'state/' }, required_checks: [] };
-  const outcomes = Array.from({ length: count }, (_, i) => ({ issue: 500 + i, label: `Task ${i + 1}`, parent: 421, order: i + 1,
+  const outcomes = Array.from({ length: count }, (_, i) => ({ issue: 500 + i, parent: 421, order: i + 1,
     class: i < 18 ? 'COMMITTED' : i < 58 ? 'COMPLETED' : 'RETIRED',
     name: `Programme task ${i + 1}: shared service behaviour`,
     description: 'Keep the shared service behaviour accurate across supported hosts, with clear owner actions, checked state and recoverable failures.' }));

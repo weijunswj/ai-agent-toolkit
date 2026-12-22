@@ -33,6 +33,46 @@ test('side transcripts map CLI session ids to entry lists, and nothing else', ()
     assert.ok(pack.rowErrors(row({ fixture: { side_transcripts } })).length, JSON.stringify(side_transcripts));
 });
 
+// #1983 row 28 (PR 2178 G2 L5): a remotes entry takes only name, repo and group, so a stray `url` or a
+// misspelt `groups` is refused instead of quietly building a plain remote that proves another path.
+test('a remotes entry with a key it does not know is refused', () => {
+  const remotes = entries => row({ fixture: { repo: { governance: 'enabled', remote_main: true, remotes: entries } } });
+  assert.deepEqual(pack.rowErrors(remotes([{ name: 'all', repo: 'hook-pack-real', group: ['store'] }, { name: 'store', repo: 'TRANSPORT-hook-pack' }])), []);
+  for (const [entries, message] of [
+    [[{ name: 'store', repo: 'TRANSPORT-hook-pack', url: 'https://example.com/store.git' }], 'fixture.repo.remotes entry store has unknown key url'],
+    [[{ name: 'all', repo: 'hook-pack-real', groups: ['store'] }, { name: 'store', repo: 'TRANSPORT-hook-pack' }], 'fixture.repo.remotes entry all has unknown key groups'],
+    [[{ name: 'all', groups: ['store'] }], 'fixture.repo.remotes entry all has unknown key groups'],
+  ]) assert.ok(pack.rowErrors(remotes(entries)).includes(message), JSON.stringify(entries));
+});
+
+// #1983 row 31 (PR 2197 G2 L1): a group member that names no remote in the row builds a group git cannot push
+// to, so a misspelt member (`stroe`) left the hostile row green while proving nothing. Origin is always there.
+test('a remotes group member that names no remote in the row is refused', () => {
+  const remotes = entries => row({ fixture: { repo: { governance: 'enabled', remote_main: true, remotes: entries } } });
+  for (const entries of [
+    [{ name: 'all', repo: 'hook-pack-real', group: ['store'] }, { name: 'store', repo: 'TRANSPORT-hook-pack' }],
+    [{ name: 'all', group: ['origin', 'store'] }, { name: 'store', repo: 'TRANSPORT-hook-pack' }],
+  ]) assert.deepEqual(pack.rowErrors(remotes(entries)), [], JSON.stringify(entries));
+  for (const [entries, message] of [
+    [[{ name: 'all', repo: 'hook-pack-real', group: ['stroe'] }, { name: 'store', repo: 'TRANSPORT-hook-pack' }], 'fixture.repo.remotes entry all has group member stroe, which names no remote in the row'],
+    [[{ name: 'all', group: ['store'] }], 'fixture.repo.remotes entry all has group member store, which names no remote in the row'],
+    // A name that is only a group is no remote to push to.
+    [[{ name: 'all', group: ['stores'] }, { name: 'stores', group: ['origin'] }], 'fixture.repo.remotes entry all has group member stores, which names no remote in the row'],
+  ]) assert.ok(pack.rowErrors(remotes(entries)).includes(message), `${JSON.stringify(entries)}: ${JSON.stringify(pack.rowErrors(remotes(entries)))}`);
+});
+
+// A row reaches Toolkit's folder by a path that never names it through a link beside the fixture home;
+// the link name is a plain name that cannot replace one of the fixture's own folders.
+test('a toolkit link is a plain name beside the fixture home, linked to its Toolkit folder', (t) => {
+  assert.deepEqual(pack.rowErrors(row({ fixture: { toolkit_link: 'plain-name' } })), []);
+  for (const toolkit_link of ['', 'a/b', '..\\x', 'home', 'work', 'trees', 'home-as-built', 5, ['x']])
+    assert.ok(pack.rowErrors(row({ fixture: { toolkit_link } })).length, JSON.stringify(toolkit_link));
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'hook-pack-link-'));
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+  const fixture = new pack.Fixture(dir, { toolkit_link: 'plain-name' });
+  assert.equal(fs.realpathSync(path.join(dir, 'plain-name')), fs.realpathSync(path.join(fixture.home, '.ai-agent-toolkit')));
+});
+
 test('context assertions validate and read only delivered host context, with private diagnostics', () => {
   const text = 'private fixture context';
   const expected = row({ event: 'SessionStart', expect: { decision: 'allow', context_contains: [text], context_excludes: ['excluded private text'] } });
@@ -279,8 +319,8 @@ test('a row with a wrong shape is refused with the reason', () => {
 test('lanes.live takes the controller settings range: its top passes, one more is refused', () => {
   const { MAX_LANES } = require(path.join(ROOT, 'repo', 'scripts', 'toolkit-controller-settings.cjs'));
   const lanes = live => row({ fixture: { repo: { governance: 'enabled' }, attention_net: [], lanes: { in_use: 0, picks: [], builds: [], live } } });
-  for (const live of [1, MAX_LANES, 'uncapped']) assert.deepEqual(pack.rowErrors(lanes(live)), [], String(live));
-  for (const live of [0, MAX_LANES + 1, 20, 'many']) assert.match(pack.rowErrors(lanes(live)).join('\n'), new RegExp(`live, in an enabled repository, is this computer's live lanes, 1 to ${MAX_LANES} or uncapped`), String(live));
+  for (const live of [1, MAX_LANES]) assert.deepEqual(pack.rowErrors(lanes(live)), [], String(live));
+  for (const live of [0, MAX_LANES + 1, 20, 'many', 'uncapped']) assert.match(pack.rowErrors(lanes(live)).join('\n'), new RegExp(`live, in an enabled repository, is this computer's live lanes, 1 to ${MAX_LANES}$`, 'm'), String(live));
 });
 
 test('matchers read as the hosts read them: none matches all, a plain list exactly, anything else as a pattern', () => {
@@ -484,7 +524,7 @@ test('the scoreboard gives each family the seconds its rows took', async () => {
   await pack.main(['run', '--rows', 'ATTR.co-author-trailer,U4.push-check-stalls.push', '--concurrency', '1'], out, { ...PINNED, start, clock });
   assert.match(text, /^family +cases +pass +known-bad +false-blocks +leaks +other +seconds$/m);
   assert.match(text, /^attribution +\d+ +\d+ +\d+ +\d+ +\d+ +\d+ +0\.5$/m, text);
-  assert.match(text, /^fault +\d+ +\d+ +\d+ +\d+ +\d+ +\d+ +0\.5$/m, text);
+  assert.match(text, /^fault-stall +\d+ +\d+ +\d+ +\d+ +\d+ +\d+ +0\.5$/m, text);
   assert.match(text, /^Family seconds add up each row's own time; 1 row\(s\) ran at a time\.$/m, text);
   assert.match(text, / case\(s\) in 2\.5 s on /, text);
 });
@@ -541,4 +581,31 @@ test('gate rows read their pinned model from the stack registry, which the route
   assert.equal(model, pin.model, 'the registry pin');
   assert.equal(gateRoute.registryModel(model), pin.model, 'read back as the pin in a Route line or a served model');
   assert.throws(() => pack.pinnedModel('owner-claude', 'NO_SUCH_MEMBER'), /no route owner-claude\/NO_SUCH_MEMBER/);
+});
+
+test('pin placeholders fill from a registry, and a row that only swaps a copied pin for its placeholder is unchanged at the base', () => {
+  const { fillPins } = require('../scripts/toolkit-hook-pack-expectations.cjs');
+  const gateRoute = require('../scripts/toolkit-gate-route.cjs');
+  const head = gateRoute.loadRegistry();
+  // The base: the registry before the owner-claude G0 and G1 pins moved, built from the retired G0 pin.
+  const old = head.retired.find(entry => entry.profile === 'owner-claude' && entry.member === 'DISCOVERY');
+  const base = structuredClone(head);
+  for (const member of ['DISCOVERY', 'BUILDER']) base.profiles['owner-claude'].routes[member].model = old.model;
+  base.profiles['owner-claude'].routes.DISCOVERY.reasoning = old.reasoning;
+  const pin = head.profiles['owner-claude'].routes.DISCOVERY;
+  const host = model => `claude-${model.replace('.', '-')}`;
+  const route = 'Route: owner-claude DISCOVERY {pin-model:owner-claude/DISCOVERY}/{pin-effort:owner-claude/DISCOVERY}';
+  assert.equal(fillPins(`${route} on {pin-host-model:owner-claude/DISCOVERY}`, head), `Route: owner-claude DISCOVERY ${pin.model}/${pin.reasoning} on ${host(pin.model)}`);
+  assert.equal(gateRoute.registryModel(host(pin.model)), pin.model, 'the host id reads back as the pin');
+  assert.deepEqual(fillPins({ [route]: [route] }, base), { [`Route: owner-claude DISCOVERY ${old.model}/${old.reasoning}`]: [`Route: owner-claude DISCOVERY ${old.model}/${old.reasoning}`] }, 'keys and arrays too');
+  assert.throws(() => fillPins('{pin-model:owner-claude/NO_SUCH}', head), /no route owner-claude\/NO_SUCH/);
+  assert.equal(fillPins('{pin-model:owner-claude/NO_SUCH}', head, { keep: true }), '{pin-model:owner-claude/NO_SUCH}');
+  const agent = (prompt, model) => row({ payload: { tool_name: 'Agent', tool_input: { prompt, model } } });
+  const copied = agent(`Route: owner-claude DISCOVERY ${old.model}/${old.reasoning}`, host(old.model));
+  const reading = agent(route, '{pin-host-model:owner-claude/DISCOVERY}');
+  assert.deepEqual(pack.expectationChanges([copied], [reading], base), [], 'swapping the copy for the placeholder reads the same at the base');
+  assert.deepEqual(pack.expectationChanges([copied], [reading]).map(change => change.change), ['payload changed'], 'compared as written it is a change');
+  assert.deepEqual(pack.expectationChanges([reading], [reading], base), [], 'a pin move changes the registry, not the rows that read it');
+  const other = agent(route.replace('{pin-effort:owner-claude/DISCOVERY}', '{pin-effort:owner-claude/DESIGN_CHALLENGE}'), '{pin-host-model:owner-claude/DISCOVERY}');
+  assert.deepEqual(pack.expectationChanges([copied], [other], base).map(change => change.change), ['payload changed'], 'a placeholder that reads another value at the base is a change');
 });

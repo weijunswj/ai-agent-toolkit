@@ -71,7 +71,7 @@ function github(ctx, visibility, { on = [], gh = false } = {}) {
           return { setting, ok: true, reason: null };
         });
       },
-      rulesetReader: () => (free ? { ok: true, rulesets } : { ok: false, reason: 'plan-has-no-rulesets' }),
+      rulesetReader: () => (free ? { ok: true, dependabotRules: [], rulesets } : { ok: false, reason: 'plan-has-no-rulesets' }),
       rulesetCreator: () => { written.rulesets.push('no-force-push'); rulesets.push(ruleset.noForcePushRulesetBody()); return { ok: true, id: 1 }; },
       stateRulesetCreator: () => { written.rulesets.push('keep-state'); return { ok: false, reason: 'not expected' }; },
       protectionReader: () => (free ? unprotected() : { ok: false, reason: 'plan-has-no-protection' }),
@@ -140,10 +140,10 @@ test('made private on GitHub Free: nothing is written, and what GitHub cannot en
   const bindingFile = path.join(ctx.repo, '.github', 'toolkit-programme.json');
   const bindingBefore = fs.readFileSync(bindingFile, 'utf8');
   const force = 'git push --force origin main';
-  assert.equal(guard.forceRefusal(force, ctx.repo, 0, ctx.registryOptions), guard.FORCE_MESSAGE, 'the guard refuses a force push before');
+  assert.equal(guard.forceRefusal(force, ctx.repo, { registryOptions: ctx.registryOptions }), guard.FORCE_MESSAGE, 'the guard refuses a force push before');
   const result = await run(ctx, ['--expect', 'private'], gh.options);
   assert.equal(fs.readFileSync(bindingFile, 'utf8'), bindingBefore, 'the programme file is left as it was');
-  assert.equal(guard.forceRefusal(force, ctx.repo, 0, ctx.registryOptions), guard.FORCE_MESSAGE, 'the local force-push guard still refuses a force push');
+  assert.equal(guard.forceRefusal(force, ctx.repo, { registryOptions: ctx.registryOptions }), guard.FORCE_MESSAGE, 'the local force-push guard still refuses a force push');
   assert.equal(result.code, 0, result.out);
   assert.deepEqual([...gh.written.security, ...gh.written.rulesets, ...gh.written.protection], []);
   assert.match(result.out, /is private on GitHub\./);

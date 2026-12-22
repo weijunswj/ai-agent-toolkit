@@ -11,6 +11,7 @@ const {
   run: runBridge,
   runRepoValidation,
   getRepoValidationLabels,
+  openReportPaths,
   openUpdateReport,
   cleanupUpdateReports,
   sanitizeOutputMessage,
@@ -2182,6 +2183,31 @@ test('diagnostic path sanitizer handles bounded synthetic path forms without har
       suffixes: ['bridge\\update.lock'],
       placeholders: 1
     },
+    // Node ends a command's error with its code, which the masked path took with it.
+    {
+      name: 'Windows program with an error code after it',
+      input: 'spawnSync C:\\Program Files\\nodejs\\node.exe ETIMEDOUT',
+      expected: 'spawnSync <private-path> ETIMEDOUT',
+      paths: ['C:\\Program Files\\nodejs\\node.exe'],
+      suffixes: ['nodejs', 'node.exe'],
+      placeholders: 1
+    },
+    {
+      name: 'POSIX program with an error code after it',
+      input: 'spawn /synthetic/home/bin dir/node ENOENT.',
+      expected: 'spawn <private-path> ENOENT.',
+      paths: ['/synthetic/home/bin dir/node'],
+      suffixes: ['bin dir', 'node'],
+      placeholders: 1
+    },
+    {
+      name: 'a last path word that is no error code stays hidden',
+      input: 'cannot open C:\\synthetic\\PROJECT SECRETNAME',
+      expected: 'cannot open <private-path>',
+      paths: ['C:\\synthetic\\PROJECT SECRETNAME'],
+      suffixes: ['SECRETNAME'],
+      placeholders: 1
+    },
     {
       name: 'ordinary HTTPS URL stays readable',
       input: 'see https://example.test/docs/setup/path for guidance',
@@ -2992,7 +3018,9 @@ test('legacy delegated repo sync writes an update report using stored repo updat
   assert.match(result.stdout, /Toolkit local bridge sync complete\./);
 
   const report = readLatestReport(fixture.hub);
-  assert.match(report.text, /## TL;DR/);
+  assert.match(report.text, /^What happened: Toolkit updated itself\.$/m);
+  assert.match(report.text, /^What to do: Nothing\.$/m);
+  assert.match(report.text, /^## Details for your AI agent$/m);
   assert.match(report.text, /Triggered from: manual or repo run \(`repo`\)\./);
   assert.match(report.text, new RegExp(`Toolkit updated to commit: \`${fixture.toCommit}\``));
   assert.match(report.text, new RegExp(`Previous commit: \`${fixture.fromCommit}\``));
@@ -3171,9 +3199,9 @@ test('legacy persisted all-report opening migrates while retention is preserved'
 
 test('central report classification opens only actionable reports', () => {
   const base = { repo: {}, nativePluginCache: {} };
-  assert.deepEqual(classifyUpdateReport(base), { meaningful: false, actionable: false, kind: 'no-op' });
-  assert.deepEqual(classifyUpdateReport({ ...base, repo: { status: 'updated' } }), { meaningful: true, actionable: false, kind: 'successful-activity' });
-  assert.deepEqual(classifyUpdateReport({ ...base, nativePluginCache: { status: 'refreshed' } }), { meaningful: true, actionable: false, kind: 'successful-activity' });
+  assert.deepEqual(classifyUpdateReport(base), { meaningful: false, actionable: false, successfulActivity: false, kind: 'no-op' });
+  assert.deepEqual(classifyUpdateReport({ ...base, repo: { status: 'updated' } }), { meaningful: true, actionable: false, successfulActivity: true, kind: 'successful-activity' });
+  assert.deepEqual(classifyUpdateReport({ ...base, nativePluginCache: { status: 'refreshed' } }), { meaningful: true, actionable: false, successfulActivity: true, kind: 'successful-activity' });
   assert.equal(classifyUpdateReport({ ...base, repo: { status: 'validation-failed' } }).actionable, true);
   assert.equal(classifyUpdateReport({ ...base, repo: { status: 'skipped', error: 'remote mismatch' } }).actionable, true);
   assert.equal(classifyUpdateReport({ ...base, nativePluginCache: { status: 'refresh-failed' } }).actionable, true);
@@ -3186,7 +3214,8 @@ test('central report classification opens only actionable reports', () => {
     state: { update_report_enabled: true, last_update_report_signature: '', last_update_report_cleanup: {}, bridge_versions_by_source: {}, hub_version: '', update_report_retention_days: 7 },
     checksum: 'fixture',
     context,
-    writeReport(markdown) { writes.push(markdown); return `fixture-${writes.length}.md`; },
+    nextReportPath: () => `fixture-${writes.length + 1}.md`,
+    writeReport(markdown) { writes.push(markdown); },
     openReport(reportPath) { opens.push(reportPath); return { ok: true }; },
   });
   invoke({ ...base, repo: { status: 'updated' } });
@@ -3211,7 +3240,8 @@ test('each restored hand edit gets its own report, even on the same Toolkit cont
     const result = maybeWriteUpdateReport({
       args: { hook: true, repoUpdateNow: false, openUpdateReport: false, suppressUpdateReport: false, syncSource: 'claude-plugin' },
       hubPath: 'unused', state, checksum: 'same-content', context,
-      writeReport(markdown) { writes.push(markdown); return `restore-${writes.length}.md`; },
+      nextReportPath: () => `restore-${writes.length + 1}.md`,
+      writeReport(markdown) { writes.push(markdown); },
       openReport() { return { ok: true }; },
     });
     state = result.state;
@@ -3240,7 +3270,8 @@ test('an action-required report stays open and is named at every session start u
     const result = maybeWriteUpdateReport({
       args: { hook: true, repoUpdateNow: false, openUpdateReport: false, suppressUpdateReport: false, syncSource: 'repo' },
       hubPath: 'unused', state, checksum: 'fixture', context: { ...context, timestamp: at },
-      writeReport(markdown) { const file = path.join(root, `toolkit-update-2026111${writes.length}-010101.md`); writes.push(markdown); fs.writeFileSync(file, markdown); return file; },
+      nextReportPath: () => path.join(root, `toolkit-update-2026111${writes.length}-010101.md`),
+      writeReport(markdown, file) { writes.push(markdown); fs.writeFileSync(file, markdown); },
       openReport() { return { ok: true }; },
     });
     state = result.state;
@@ -3249,7 +3280,7 @@ test('an action-required report stays open and is named at every session start u
   const first = invoke(failing, '2026-11-14T01:00:00.000Z');
   assert.equal(writes.length, 1);
   assert.deepEqual({ cause: first.actionRequired.cause, sessions: first.actionRequired.sessions, since: first.actionRequired.since },
-    { cause: 'check hook-light validation', sessions: 1, since: '2026-11-14T01:00:00.000Z' });
+    { cause: "Toolkit's checks on its own files did not pass, so it did not finish updating", sessions: 1, since: '2026-11-14T01:00:00.000Z' });
   const second = invoke(failing, '2026-11-14T02:00:00.000Z');
   assert.equal(writes.length, 1, 'the same result writes no second report');
   assert.equal(second.reportPath, '');
@@ -3259,11 +3290,11 @@ test('an action-required report stays open and is named at every session start u
   const log = console.log;
   console.log = (line) => lines.push(line);
   try { printUpdateReportLine({ hook: true }, second); } finally { console.log = log; }
-  assert.deepEqual(lines, ['Toolkit: action needed (2 session starts in a row since 2026-11-14): check hook-light validation. Update report: toolkit-update-20261110-010101.md in the Toolkit update-report folder. Tell the owner before other work.']);
+  assert.deepEqual(lines, ["Toolkit: action needed (2 session starts in a row since 2026-11-14): Toolkit's checks on its own files did not pass, so it did not finish updating. Update report: toolkit-update-20261110-010101.md in the Toolkit update-report folder. Tell the owner before other work."]);
 
-  const cleanup = cleanupUpdateReports({ reportDir: root, expectedDir: root, retentionDays: 1, nowMs: Date.now() + 30 * 24 * 60 * 60 * 1000, keepPaths: [state.open_action_report.path] });
+  const cleanup = cleanupUpdateReports({ reportDir: root, expectedDir: root, retentionDays: 1, nowMs: Date.now() + 30 * 24 * 60 * 60 * 1000, keepPaths: openReportPaths(state) });
   assert.equal(cleanup.deleted_count, 0, 'cleanup keeps the open action-required report');
-  assert.ok(fs.existsSync(state.open_action_report.path));
+  assert.ok(fs.existsSync(first.reportPath));
 
   const cleared = invoke(base, '2026-11-14T03:00:00.000Z');
   assert.equal(cleared.stateChanged, true);
@@ -3508,7 +3539,7 @@ test('native plugin manifests and hooks are valid and policy-light', () => {
   const checkpointStop = root => ({ type: 'command', command: `node "\${${root}}/repo/scripts/toolkit-programme-checkpoint-hook.cjs"`, timeout: 30 });
   assert.deepEqual(codexHooks.hooks.Stop, [{ hooks: [checkpointStop('PLUGIN_ROOT')] }]);
   assert.deepEqual(claudeHooks.hooks.Stop, [{ hooks: [checkpointStop('CLAUDE_PLUGIN_ROOT'),
-    { type: 'command', command: 'node "${CLAUDE_PLUGIN_ROOT}/repo/scripts/toolkit-owed-check-hook.cjs"', timeout: 30 }] }]);
+    { type: 'command', command: 'node "${CLAUDE_PLUGIN_ROOT}/repo/scripts/toolkit-owed-check-hook.cjs"', timeout: 60 }] }]);
   // The after-tool checkpoint hook runs the same script, only to mark a GitHub write for the turn-end
   // programme refresh. Claude Code also reads the answer tapped on the governance card after the tool runs.
   for (const [hooks, root, matcher] of [[codexHooks, 'PLUGIN_ROOT', '^(?:Bash|exec_command|shell|local_shell|PowerShell|mcp__.*[Gg][Ii][Tt][Hh][Uu][Bb].*)$'], [claudeHooks, 'CLAUDE_PLUGIN_ROOT', '^(?:Bash|PowerShell|mcp__.*[Gg][Ii][Tt][Hh][Uu][Bb].*)$']]) {
@@ -3552,7 +3583,7 @@ test('toolkit setup skill documents the end-to-end English setup journey', () =>
     assert.match(text, /Omit host-specific rows when they have no practical effect/i, relPath);
     assert.match(text, /Allowed later blockers include dirty managed checkout, unexpected remote, fetch\/auth failure, non-fast-forward update, validation failure/i, relPath);
     assert.match(text, /node repo\/scripts\/validate-toolkit\.cjs/, relPath);
-    const setupValidationBlock = text.match(/For bridge or setup-surface changes, prefer targeted checks first:[\s\S]*?```powershell\r?\n([\s\S]*?)\r?\n```/i);
+    const setupValidationBlock = text.match(/For bridge or setup-surface changes, prefer targeted checks first:[\s\S]*?```bash\r?\n([\s\S]*?)\r?\n```/i);
     assert.ok(setupValidationBlock, relPath);
     assert.match(setupValidationBlock[1], /node --test repo\/tests\/toolkit-local-bridge-hook-light\.test\.cjs/, relPath);
     assert.doesNotMatch(setupValidationBlock[1], /node --test repo\/tests\/toolkit-local-bridge\.test\.cjs/, relPath);

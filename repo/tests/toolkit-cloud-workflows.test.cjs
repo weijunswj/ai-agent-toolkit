@@ -44,7 +44,7 @@ function capture() {
 // Undoes the render, so a copy can be compared with its source line for line.
 function unrender(text, { ci = null } = {}) {
   const lines = text.split('\n');
-  assert.match(lines[0], new RegExp(`^# AI-AGENT-TOOLKIT:cloud-workflows:RENDERED [a-z-]+ toolkit=${COMMIT} sha256=[0-9a-f]{12} layout=1$`));
+  assert.match(lines[0], new RegExp(`^# AI-AGENT-TOOLKIT:cloud-workflows:RENDERED [a-z-]+ toolkit=${COMMIT} sha256=[0-9a-f]{12} layout=2$`));
   assert.match(lines[1], /^# A copy of the Toolkit's own workflow, rendered at the Toolkit commit above\. It runs Toolkit main, or the commit this repository's TOOLKIT_REF variable pins\./);
   let body = lines.slice(2).join('\n');
   body = body.replace(/\n      - name: Check out the Toolkit\n        uses: [^\n]+\n        with:\n          repository: [^\n]+\n          ref: \$\{\{ vars\.TOOLKIT_REF \|\| 'main' \}\}\n          path: \.toolkit\n          persist-credentials: false\n\n/, '\n');

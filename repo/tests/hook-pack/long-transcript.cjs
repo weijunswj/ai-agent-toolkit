@@ -6,6 +6,7 @@
 // entries at its newest end. Written row by row, never held whole in memory.
 
 const fs = require('node:fs');
+const path = require('node:path');
 
 const OLDER_MB_MAX = 300;
 
@@ -26,4 +27,19 @@ function writeTranscript(file, lines, { olderMb, olderAt = new Date(0) } = {}) {
   }
 }
 
-module.exports = Object.freeze({ OLDER_MB_MAX, writeTranscript });
+// An entry with each top-level field written "{minutes_ago:N}" as that time, an ISO timestamp. `ago` gives the
+// date that many milliseconds back.
+function dated(entry, ago) {
+  return Object.fromEntries(Object.entries(entry).map(([key, value]) => {
+    const minutes = typeof value === 'string' && /^\{minutes_ago:(\d{1,5})\}$/.exec(value);
+    return [key, minutes ? ago(Number(minutes[1]) * 60000).toISOString() : value];
+  }));
+}
+
+// Lines added at the end, as the app adds its records; the file is made when it is not there.
+function appendLines(file, lines) {
+  fs.mkdirSync(path.dirname(file), { recursive: true });
+  fs.appendFileSync(file, lines.map(line => `${line}\n`).join(''));
+}
+
+module.exports = Object.freeze({ OLDER_MB_MAX, appendLines, dated, writeTranscript });

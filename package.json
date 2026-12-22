@@ -10,6 +10,7 @@
     "validate:whitespace": "node repo/scripts/check-diff-whitespace.cjs",
     "test": "node repo/scripts/run-tests.cjs --all",
     "test:changed": "node repo/scripts/run-tests.cjs --changed",
+    "test:affected": "node repo/scripts/run-tests.cjs --affected",
     "audit:source-locks": "node repo/scripts/audit-project-source-locks.cjs",
     "audit:surfaces": "node repo/scripts/audit-published-surfaces.cjs",
     "audit:surfaces:check": "node repo/scripts/audit-published-surfaces.cjs --check",
@@ -23,7 +24,7 @@
   },
   "license": "UNLICENSED",
   "devDependencies": {
-    "acorn": "8.19.0",
+    "acorn": "8.19.2",
     "ajv": "8.20.0"
   }
 }

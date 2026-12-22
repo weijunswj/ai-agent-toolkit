@@ -12,6 +12,8 @@
 //                                                      --turn-end rechecks the blockers of every started task
 //   init-parent --catalogue <file>                     validate a catalogue
 //   inventory [--deadline-ms <n>]                      classify every open issue (read-only)
+//   number --check                                     the live open tasks with no queue number or a shared one;
+//                                                      exit 1 while there is one
 //   attention [--refresh] [--deadline-ms <n>]          the parent's attention findings; --refresh first runs
 //                                                      the refresh pass below
 //   trace <n>                                          the decision records on issue n (and on the parent)
@@ -41,23 +43,32 @@
 //   init-parent --catalogue <file> --apply
 //   init-parent --catalogue <file> --apply --setup     the one create setup runs (no controller): held by toolkit-setup
 //   update-parent --patch <file>
+//   number --set <task>=<number>[,...] --reason <why> [--shift]
+//                                                      give or change open tasks' queue numbers, 1 first: the only way
+//                                                      one is ever set; two open tasks never share one (--shift moves
+//                                                      the tasks in the way to the next number free). Give a new task
+//                                                      its first number yourself; change one an open task already has,
+//                                                      --shift included, only after the owner agreed, and name that
+//                                                      agreement in --reason
 //   takeover --session <new name> --surface <text> --next <text> [--owner-stop <the owner's words>] [--session-copy <folder>] [--apply]
 //                                                      without --apply, a dry run anyone may make: the facts, the stop
 //                                                      proof and the record it would post; with it, the record, then the
 //                                                      claim, both read back. Only this moves a parent's epoch
 //   claim --issue <n> --lane [--takeover]
-//   assign --issue <n> --role G0|G1|G2 --assignment <id> [--supersede --reason <text>] [--for-pr <n>]
-//   reopen --issue <n> --reason <text> [--assignment <new id> [--role G0|G1|G2] [--for-pr <n>]]
+//   assign --issue <n> --role G0|G1|G2 --assignment <id> [--slice <name>] [--supersede --reason <text>] [--for-pr <n>] [--queue-skip <record ID>]
+//                                         --slice names a separate piece of the task that runs beside its own job
+//                                         (programme-jobs.cjs); on reopen and interrupt it names which job is meant
+//   reopen --issue <n> --reason <text> [--slice <name>] [--assignment <new id> [--role G0|G1|G2] [--for-pr <n>] [--queue-skip <record ID>]]
 //                                                      every start needs a free lane under this computer's lane
-//                                                      cap first; a new G1 build then waits while a ready PR
+//                                                      cap first, then the queue order (QUEUE_ORDER); a new G1 build then waits while a ready PR
 //                                                      of its own task waits to land or open task work is
 //                                                      at the cap of 9
 //                                                      (landing-route.cjs);
 //                                                      --for-pr names the open PR a G1 fix round works on
-//   interrupt --issue <n> --reason <text>
+//   interrupt --issue <n> --reason <text> [--slice <name>]
 //   update --issue <n> --patch <file>
 //   return --issue <n> (--record <return-id> --assignment <id> [--at-head <sha>] | --consume <return-id> --verdict ACCEPT|REOPEN|WAITING_OWNER)
-//   ack --finding <id> --next <step> [--due <time>]   acknowledge an attention finding: the step you will take and when
+//   ack --finding <id> --next <step, at most 200 characters> [--due <time>]  acknowledge an attention finding: the step you will take and when
 //                                                      (24 hours ahead unless given, at most 72); past due it is new again and
 //                                                      waiting on the owner; never a work-queue one
 //   dispose --finding <id> --reason <text>             dispose of one; the reason stays in the private part
@@ -66,6 +77,13 @@
 //                                                      line above that line, or remove link lines nothing
 //                                                      uses, after saving a copy of the page; the next
 //                                                      complete sweep moves the marked notes
+//   row-write --issue <n> (--add --file <rows> | --tick <words> ... | --untick <words> ... | --reword <words> --file <row>
+//                          | --move <words> --to <m> | --number) [--dry-run]
+//                                                      the DONE WHEN rows of an open task page, changed only here so
+//                                                      no other edit is lost; <words>: a row's number, or words only
+//                                                      it holds; --number gives each row that has none its number. On a page
+//                                                      near its size limit the finished rows move to a comment on the task
+//                                                      and one line links them; --untick <number> brings one back
 //   done-when-rows [--issue <n>] --apply                turn the plain or numbered DONE WHEN rows of the
 //                                                      open task pages (or the one named) into unticked
 //                                                      checkboxes; without --apply, a dry run anyone may
@@ -94,8 +112,12 @@ const path = require('node:path');
 const crypto = require('node:crypto');
 const { spawnSync } = require('node:child_process');
 const state = require('./programme-state.cjs');
-const laneHome = require('./programme-lane-home.cjs');
-const { RowPainter } = require('./programme-row-paint.cjs');
+const rowWrite = require('./programme-row-write.cjs');
+const gateStart = require('./programme-gate-start.cjs');
+const { MAIN, withHeads } = require('./programme-jobs.cjs');
+const { GateChatClose } = require('./gate-chat-close.cjs');
+const { ContentWrites, RowPainter } = require('./programme-row-paint.cjs');
+const { formatAttention, formatBodyDiagnostics } = require('./programme-attention-text.cjs');
 const checkpoint = require('./programme-checkpoint.cjs');
 const attentionCache = require('./programme-attention-cache.cjs');
 const ownerStepsReader = require('./programme-owner-steps.cjs');
@@ -108,18 +130,22 @@ const { ReadCache } = require('./programme-read-cache.cjs');
 const holderOrder = require('./programme-holder-order.cjs');
 const { OrderQueue } = require('./programme-order-queue.cjs');
 const takeoverRun = require('./programme-takeover.cjs');
+const takeoverWork = require('./programme-takeover-work.cjs');
+const programmeNumber = require('./programme-number.cjs');
+const queueNumbers = require('./programme-queue-numbers.cjs');
 const { takeLock, lockState, lockMinutes, LOCK_STALE_MS, LOCK_ABANDONED_MS } = require('./programme-lock.cjs');
 
 const { ProgrammeError } = state;
 const VERSION_FILE = path.resolve(__dirname, '..', '..', '..', 'repo', 'contracts', 'toolkit-local-bridge', 'version.json');
-const COMMANDS = ['reconcile', 'refresh', 'show', 'init-parent', 'update-parent', 'takeover', 'claim', 'assign', 'reopen', 'interrupt', 'update', 'return', 'bind', 'checkpoint',
-  'inventory', 'attention', 'ack', 'dispose', 'migrate-state', 'closing-comment', 'run-order', 'mark-archive', 'gate-session', 'done-when-rows', 'status', 'file', 'rows', 'shape'];
-const FLAGS = new Set(['--owner', '--apply', '--parent', '--include-private', '--takeover', '--route-read-back', '--json', '--controller', '--supersede', '--lane', '--refresh', '--dry-run', '--force-another', '--scheduled', '--closed', '--seen', '--replace', '--queue', '--open', '--turn-end', '--setup', '--rebuild', '--full']);
+const COMMANDS = ['reconcile', 'refresh', 'show', 'init-parent', 'update-parent', 'number', 'takeover', 'claim', 'assign', 'reopen', 'interrupt', 'update', 'return', 'bind', 'checkpoint',
+  'inventory', 'attention', 'ack', 'dispose', 'migrate-state', 'closing-comment', 'run-order', 'mark-archive', 'gate-session', 'done-when-rows', 'status', 'file', 'rows', 'shape', 'row-write'];
+const FLAGS = new Set(['--owner', '--apply', '--parent', '--include-private', '--takeover', '--route-read-back', '--json', '--controller', '--supersede', '--lane', '--refresh', '--dry-run', '--force-another', '--scheduled', '--closed', '--seen', '--replace', '--queue', '--open', '--turn-end', '--setup', '--rebuild', '--full', '--shift', '--check', '--add', '--number']);
 const VALUES = new Set(['--budget-ms', '--issue', '--parent-file', '--catalogue', '--patch', '--role', '--model', '--effort', '--record', '--consume', '--verdict', '--session',
-  '--prefix', '--repo-root', '--assignment', '--title', '--file', '--out', '--under', '--reason', '--at-head', '--surface', '--owner-stop', '--session-copy', '--message-file', '--finding', '--deadline-ms', '--plan-digest', '--pr', '--body-file', '--order', '--next', '--due', '--before', '--remove', '--host', '--host-session', '--for-pr']);
+  '--prefix', '--repo-root', '--assignment', '--title', '--file', '--out', '--under', '--reason', '--at-head', '--surface', '--owner-stop', '--session-copy', '--message-file', '--finding', '--deadline-ms', '--plan-digest', '--pr', '--body-file', '--order', '--next', '--due', '--before', '--remove', '--host', '--host-session', '--for-pr', '--queue-skip', '--slice', '--set', '--tick', '--untick', '--reword', '--move', '--to']);
 const EXECUTOR_COMMANDS = ['bind', 'checkpoint'];
 const LANE_COMMANDS = ['assign', 'interrupt'];
-const DRY_RUN_COMMANDS = ['run-order', 'closing-comment', 'migrate-state', 'file', 'shape', 'rows'];
+const DRY_RUN_COMMANDS = ['run-order', 'closing-comment', 'migrate-state', 'file', 'shape', 'rows', 'row-write'];
+
 
 const usage = message => new ProgrammeError('USAGE', message);
 
@@ -134,9 +160,9 @@ function parseArgs(argv) {
     const value = rest[index + 1];
     if (value === undefined || value.trim() === '' || value.startsWith('--')) throw usage(`${flag} needs a value`);
     const key = flag.slice(2);
-    // --remove may name several link lines, one per flag; any other value given twice is refused,
+    // --remove, --tick and --untick may name several lines, one per flag; any other value given twice is refused,
     // never silently replaced by the last one.
-    if (flag === '--remove') args.remove = [...(args.remove || []), value];
+    if (['--remove', '--tick', '--untick'].includes(flag)) args[key] = [...(args[key] || []), value];
     else if (args[key] !== undefined) throw usage(`${flag} was given more than once; give it once.`);
     else args[key] = value;
     index += 1;
@@ -212,11 +238,13 @@ function parseArgs(argv) {
     needs(args.issue !== undefined && args.assignment && [Boolean(args.host), Boolean(args.closed), Boolean(args.seen)].filter(Boolean).length === 1, 'gate-session needs --issue <n>, --assignment <id> and one of --host <host> [--host-session <id>] (after the launch), --seen (after seeing it still working) or --closed (after the close).');
   } else needs(!args.closed && !args.seen && !args.replace && args.host === undefined && args['host-session'] === undefined, '--host, --host-session, --seen, --closed and --replace go with gate-session.');
   if (command === 'reopen' || command === 'interrupt') needs(args.issue !== undefined && args.reason, `${command} needs --issue <n> and --reason <text>.`);
+  needs(args.slice === undefined || ['assign', 'reopen', 'interrupt'].includes(command), '--slice goes with assign, reopen and interrupt: it names one of a task\'s parallel jobs. The other gate commands find it by their assignment or return ID.');
   if (args['for-pr'] !== undefined) {
     needs(command === 'assign' || (command === 'reopen' && args.assignment), '--for-pr goes with assign, or reopen with --assignment: it names the open PR a G1 fix round works on.');
     needs(/^[1-9][0-9]{0,9}$/.test(args['for-pr']), '--for-pr takes the number of the open PR the fix round works on.');
     args['for-pr'] = Number(args['for-pr']);
   }
+  if (args['queue-skip'] !== undefined) gateStart.checkQueueSkip(command, args, needs);
   if (command === 'return') {
     needs(args.issue !== undefined && Boolean(args.record) !== Boolean(args.consume), 'return needs --issue <n> and either --record <id> --assignment <id> or --consume <id> --verdict ACCEPT|REOPEN|WAITING_OWNER.');
     needs(!args.record || args.assignment, 'return --record needs --assignment <id>.');
@@ -228,7 +256,7 @@ function parseArgs(argv) {
     needs(!args['route-read-back'] || (args.model && args.effort), '--route-read-back needs --model and --effort.');
   }
   if (command === 'checkpoint') needs(args.session, 'checkpoint needs --session <this session\'s own id>.');
-  if (command === 'ack') needs(args.finding && args.next && !args.reason, 'ack needs --finding <id> and --next <the step you will take> (and no --reason; dispose takes one); --due <time> is optional.');
+  if (command === 'ack') needs(args.finding && args.next && !args.reason, `ack needs --finding <id> and --next <the step you will take, at most ${state.ATTENTION_NOTE_LIMIT} characters> (and no --reason; dispose takes one); --due <time> is optional.`);
   needs(command === 'ack' || (args.due === undefined && (args.next === undefined || command === 'takeover')), '--next and --due go with ack (--next with takeover too).');
   needs(command === 'ack' || !args.owner, '--owner goes with ack (its next step is the owner\'s).');
   if (command === 'dispose') needs(args.finding && args.reason, 'dispose needs --finding <id> and --reason <text>.');
@@ -243,12 +271,13 @@ function parseArgs(argv) {
     needs(args.title && args.file, 'file needs --title <text> and --file <task spec>.');
     needs(!(args.out && args['dry-run']), 'file takes --out or --dry-run, not both.');
     needs(args.under === undefined || /^[1-9][0-9]*$/.test(args.under), '--under must be an issue number.');
-  } else needs(args.title === undefined && (args.file === undefined || ['rows', 'shape'].includes(command)) && args.out === undefined && args.under === undefined, '--title, --file, --out and --under go with file (--file with rows too).');
+  } else needs(args.title === undefined && (args.file === undefined || ['rows', 'shape', 'row-write'].includes(command)) && args.out === undefined && args.under === undefined, '--title, --file, --out and --under go with file (--file with rows, shape and row-write too).');
   if (command === 'shape') {
     const extra = Object.keys(args).filter(key => !['command', 'issue', 'file', 'dry-run', 'controller', 'session', 'prefix', 'json', 'repo-root'].includes(key));
     needs(!extra.length, `shape takes only --issue, --file, --dry-run, --controller, --session, --json and --repo-root (got --${extra[0]}).`);
     needs(args.issue !== undefined && args.file, 'shape needs --issue <n> and --file <the shaped hand-written text>.');
   }
+  rowWrite.checkArgs(command, args, needs);
   if (command === 'rows') {
     const extra = Object.keys(args).filter(key => !['command', 'issue', 'file', 'record', 'rebuild', 'dry-run', 'controller', 'session', 'prefix', 'json', 'repo-root'].includes(key));
     needs(!extra.length, `rows takes only --issue, --file, --record, --rebuild, --dry-run, --controller, --session, --json and --repo-root (got --${extra[0]}).`);
@@ -260,6 +289,8 @@ function parseArgs(argv) {
     needs(!extra.length, `status takes only --issue, --open, --turn-end, --json and --repo-root (got --${extra[0]}); it reads and writes nothing.`);
     needs([args.issues, args.open, args['turn-end']].filter(Boolean).length === 1, 'status needs one of --issue <n>[,<n>...], --open or --turn-end.');
   } else needs(!args.open && !args['turn-end'], '--open and --turn-end go with status.');
+  const numberProblem = programmeNumber.argsProblem(args);
+  needs(!numberProblem, numberProblem);
   if (command === 'done-when-rows') {
     const extra = Object.keys(args).filter(key => !['command', 'issue', 'apply', 'json', 'repo-root', 'session', 'controller', 'prefix'].includes(key));
     needs(!extra.length, `done-when-rows takes only --issue, --apply, --json, --repo-root and, with --apply, --session and --controller (got --${extra[0]}).`);
@@ -273,7 +304,8 @@ function parseArgs(argv) {
 // but it is not listed: it carries no decision of its own (see commands.refresh).
 function isWrite(args) {
   if (['reconcile', 'init-parent', 'migrate-state', 'takeover', 'done-when-rows'].includes(args.command)) return Boolean(args.apply);
-  if (['rows', 'shape'].includes(args.command)) return !args['dry-run'];
+  if (['rows', 'shape', 'row-write'].includes(args.command)) return !args['dry-run'];
+  if (args.command === 'number') return !args.check;
   return ['update-parent', 'claim', 'assign', 'reopen', 'interrupt', 'update', 'return', 'ack', 'dispose', 'mark-archive', 'gate-session'].includes(args.command);
 }
 
@@ -447,11 +479,15 @@ function openContext(args, deps = {}) {
   }
   // A pass that holds the lock checks it still does, and renews it, before every GitHub request.
   const privateRepo = `repos/${binding.store.repository.toLowerCase()}`;
-  const transport = deps.heartbeat ? Object.assign(Object.create(base), { request: (method, endpoint, body, options) => {
+  const beating = deps.heartbeat ? Object.assign(Object.create(base), { request: (method, endpoint, body, options) => {
     deps.heartbeat();
     const send = requestOptions => base.request(method, endpoint, body, requestOptions);
     return deps.sweepNotes ? deps.sweepNotes.request(method, endpoint, privateRepo, options, send) : send(options);
   } }) : base;
+  // Every content write a command sends from this computer is counted, so the painter holds its pages before
+  // GitHub's hourly content limit (programme-row-paint.cjs ContentWrites).
+  const contentWrites = ContentWrites.onThisComputer(cloud, deps);
+  const transport = contentWrites ? contentWrites.counting(beating) : beating;
   const repository = state.bindRepository({ transport, originUrl, binding });
   const version = deps.toolkitVersion === undefined ? toolkitVersion() : deps.toolkitVersion;
   const store = state.openStore({ transport, binding, now: deps.now, toolkitVersion: version, localCheckpoint: localCheckpoint(binding.repository, deps), installationWrite: cloud, cloudSession: environment.CLAUDE_CODE_REMOTE === 'true' });
@@ -463,7 +499,7 @@ function openContext(args, deps = {}) {
   // GitHub says that owner is a user account; elsewhere the signed-in user. The reader reads either when it
   // needs it.
   const cloudOwner = cloud ? String(environment.GITHUB_REPOSITORY_OWNER || '') : null;
-  return { binding, transport, repository, store, writer, version, repoRoot, now: deps.now, cloud, login: cloud ? environment.SWEEP_LOGIN : null, cloudOwner, settingsHome: settingsHomeOf(repoRoot, cloud, deps) };
+  return { binding, transport, repository, store, writer, version, repoRoot, now: deps.now, cloud, contentWrites, login: cloud ? environment.SWEEP_LOGIN : null, cloudOwner, settingsHome: settingsHomeOf(repoRoot, cloud, deps) };
 }
 
 // Where this computer keeps the controller settings for the repository (toolkit-controller-settings.cjs
@@ -576,87 +612,60 @@ function refuseUnstartedAgentUat(context, parentDoc, role) {
   throw new ProgrammeError('AGENT_UAT_UNSTARTED', `${role} not assigned: the agent UAT of ${named} has not started. Controller: start it now in its own lane, in parallel with the gate lane, and record its start (update --issue <n> --patch with private.agent_uat state STARTED, at_head <the full head> and where it runs), then assign again; or dispose --finding ${waiting.map(entry => entry.id).join(' / ')} --reason <why>. A started agent UAT never blocks.`);
 }
 
-// The one start check for a gate (INT-TK421-1673: one feature, two layers). Layer 1, the lane cap, holds
-// every start (G0, G1 and G2) and always comes first: the start must not take the lanes in use
-// (programme-state.cjs lanesInUse, which counts a task's builder and reviewer as one lane) past this
-// computer's live lanes (toolkit-controller-settings.cjs liveLanes). A start that adds no lane (a reviewer
-// beside its builder, a successor, a repeated order) passes; so does every start with no lane cap
-// (`uncapped`); with no readable settings file the cap is Toolkit's default (laneCapOf). Layer 2, the PR
-// cap, runs only once layer 1 passes and holds G1 builds (refuseNewBuild); its exceptions (fix rounds with --for-pr,
-// successors of a live G1) never get around layer 1, and it never frees or adds a lane. One refusal
-// names the layer that stopped the start. `next` turns the task's document into the one the start would
-// write, so the count is the real one; nothing is written here.
-// It returns what the start does to the task's borrow record (programme-lane-home.cjs startDecision).
-function refuseStart(context, parentDoc, { issue, role, forPr = null, successor = false, next }, deps) {
-  const lanes = laneCapRefusal(context, parentDoc, { issue, role, next }, deps);
-  if (lanes?.code) throw new ProgrammeError(lanes.code, lanes.message);
-  refuseNewBuild(context, parentDoc, { issue, role, forPr, successor }, deps);
-  return lanes?.decision || null;
+// The one start check for a gate: the lane cap (laneCapRefusal), the queue order and the PR cap, in that order, as
+// programme-gate-start.cjs says. One refusal names the layer that stopped the start; nothing is written here. `next`
+// turns the task's document into the one the start would write. `slice` is the job it starts; `replaces` marks a
+// same-role successor of its gate still at work (ASSIGNED or ACTIVE; a returned gate's next step is new work). It returns
+// the --queue-skip ID the start used, or null.
+function refuseStart(context, parentDoc, { issue, role, forPr = null, successor = false, replaces = false, queueSkip = null, again, next }, deps) {
+  const newWork = role === 'G0' || (role === 'G1' && forPr === null && !successor);
+  laneCapRefusal(context, parentDoc, { issue, role, next }, deps);
+  const skipped = gateStart.refuseOutOfOrder({ issue, role, newWork: newWork && !replaces, queueSkip, again }, () => queueAheadRead(context, parentDoc, issue, deps));
+  gateStart.refuseNewBuild({ role, forPr, successor, again }, {
+    fixRoundPr: number => buildCapReader(context, deps).fixRoundPr({ issue, doc: context.store.read('child', issue).doc, number }),
+    buildRefusal: () => {
+      const interruptStep = require('../../../repo/scripts/toolkit-user-state.cjs').programmeCommand('interrupt --issue <n> --reason <why>');
+      return require('./landing-route.cjs').buildRefusal({ ...buildCapRead(context, parentDoc, deps), issue, interruptStep, findStep: findCommand });
+    },
+  });
+  return skipped;
 }
 
+// The lane cap's layer of the start check (owner, 21 Dec 2026, INT-TK1808-9, -10; #1808 row 180): a start that would
+// add a live pull request cycle (state.liveCycles) past this computer's lane cap is refused, naming the cycles. A
+// review, fix round or successor inside a cycle adds none, so it passes at a full cap; so does a repeated order.
+// Nothing running is stopped: over a lowered cap, every running cycle goes on and only new ones wait.
 function laneCapRefusal(context, parentDoc, { issue, role, next }, deps) {
-  const live = laneCapOf(context);
-  // With no lane cap every start has its own lane, so a start never borrows and drops any borrow record.
-  if (!Number.isSafeInteger(live)) return { decision: { clear: true } };
-  const snapshot = context.store.readSnapshot();
-  const docs = new Map(parentDoc.outcomes.map(outcome => [outcome.issue, context.store.snapshotDoc(snapshot, 'child', outcome.issue).doc]));
+  const { live, cloud } = laneCapOf(context);
+  if (live === null) throw new ProgrammeError('LANE_CAP', `${role} not assigned: this computer's controller settings file cannot be used, so how many pull request cycles may run at once is not known. See what is wrong with toolkit-controller-settings.cjs show --here, and fix or remove the file on the owner's word. Nothing was written.`);
+  const docs = snapshotChildren(context, parentDoc);
   let after;
   // A start its own write would refuse is left to that write, which names the real reason.
-  try { after = next(docs.get(issue) || null); } catch (error) { if (error.code) return null; throw error; }
-  if (!after) return null;
+  try { after = next(docs.get(issue) || null); } catch (error) { if (error.code) return; throw error; }
+  if (!after) return;
   const facts = map => new state.BoardFactsReader({ store: context.store, now: nowText(deps) }).facts(parentDoc, map);
   const board = facts(docs);
-  const before = state.lanesInUse(parentDoc, docs, board);
+  const cycles = state.liveCycles(parentDoc, docs, board);
   const total = state.lanesInUse(parentDoc, new Map(docs).set(issue, after), facts(new Map(docs).set(issue, after)));
-  // A start that fits only on a blocked home's lent lane borrows it (INT-TK421-1707, -1708).
-  const decision = laneHome.startDecision({ cap: live, before, after: total, issue, lanes: board.lanes, recorded: laneHome.borrowHome(docs.get(issue)) !== null });
-  if (total <= before || total <= live) return { decision };
-  return { code: 'LANE_CAP', message: `${role} not assigned: the lane cap comes first, and every lane is in use (${before} of ${live}; G0, G1 and G2 sessions count together, a builder and its reviewer on one task as one lane). The open-PR cap never frees a lane, and fix rounds and successors still need one. Finish or close a gate first, or the owner raises the lane cap (toolkit-controller-settings.cjs set --here --live-lanes <n or uncapped>). Nothing was written.` };
+  if (total <= cycles.length || total <= live) return;
+  const where = cloud ? ` (no controller settings are kept where this runs, as in the cloud sweep, so it uses Toolkit's default of ${live})` : '';
+  throw new ProgrammeError('LANE_CAP', `${role} not assigned: the lane cap${where} comes first, and every lane is in use (${cycles.length} of ${live}${cycles.length ? `: ${cycles.map(state.cycleText).join(', ')}` : ''}). A lane is one pull request's cycle, whichever task it is on: a G0 plan until it returns, or a G1 build through CI, its reviews and fix rounds and the owner's merge until its pull request merges or closes; a review, fix round or successor inside a cycle takes none.${takeoverWork.unseenNote(context, docs, { deps, now: nowText(deps) })} The open-PR cap never frees a lane. Nothing running is stopped: wait for a cycle to end, or the owner raises the cap (toolkit governance, Live lanes).${gateStart.nextLaneText(state.lanePickRow(parentDoc, docs, board))} Nothing was written.`);
 }
 
-// The lane cap a start is held to: this computer's settings (a count, or `uncapped` for no cap), else
-// Toolkit's default (controller-settings-default.json, 1 lane) where there is no readable settings file:
-// none made yet, a file that cannot be read, or no place for one (the cloud sweep running holder orders,
-// a repository Toolkit cannot identify). The failure this prevents: a start with no readable settings
-// was held by nothing, though the default is 1 lane (PR 1935 G2 L3).
+// The task ahead of `issue` in the queue (state.queueAhead) and its own queue number, for gateStart.refuseOutOfOrder.
+function queueAheadRead(context, parentDoc, issue, deps) {
+  const docs = snapshotChildren(context, parentDoc);
+  return { ahead: state.queueAhead(parentDoc, docs, new state.BoardFactsReader({ store: context.store, now: nowText(deps) }).facts(parentDoc, docs), issue), own: queueNumbers.numberOf(parentDoc, issue) };
+}
+
+// The lane cap a start is held to (toolkit-controller-settings.cjs liveLanes): { live, cloud }, `live` the owner's count
+// from 1 to 9, or null for a settings file that cannot be used, which holds the start with that reason. Where there is
+// no place for settings (the cloud sweep running holder orders, a repository Toolkit cannot identify) the owner set no
+// number here, so the start uses Toolkit's default (`cloud` true) and the refusal says so (#1808 row 30).
 function laneCapOf(context) {
   const settings = require('../../../repo/scripts/toolkit-controller-settings.cjs');
-  const live = context.settingsHome ? settings.liveLanes({ ...context.settingsHome, repository: context.repository }) : null;
-  return Number.isSafeInteger(live) || live === settings.UNCAPPED ? live : settings.defaultSettings().live_lanes;
-}
-
-// Layer 2 of the start check. A ready PR holds its own task's next build, and at the open-PR cap new builds
-// wait (INT-TK421-1643, INT-TK1467-1, landing-route.cjs buildRefusal): a new G1 build (assign, or reopening an
-// accepted gate into a G1) is refused while a ready pull request of that same task waits to land (LAND_FIRST)
-// or while the open task work is at the cap (OPEN_PR_CAP), naming the count and what to land; a ready PR of
-// another task holds nothing here. Nothing is written, and there is no
-// override. Never held by this layer (the lane cap still holds them): a G0 or G2, a fix round, main merge
-// or CI fix on the task's open pull request (`--for-pr <n>`, checked live by BuildCapReader fixRoundPr), and a successor that supersedes a G1 still being built
-// (SUCCESSOR_STATES: ASSIGNED or ACTIVE, a lost builder session) on the same open task, since it replaces a
-// build already counted. A G1 that returned (SUBMITTED) or waits on the owner (WAITING_OWNER) is no build
-// to replace: a new G1 over it is held like any other, or goes as a fix round with --for-pr. A read that
-// fails refuses the build (READ_FAILED); a G0 or G2 reads nothing.
-const SUCCESSOR_STATES = Object.freeze(['ASSIGNED', 'ACTIVE']);
-function refuseNewBuild(context, parentDoc, { issue, role, forPr = null, successor = false }, deps) {
-  if (role !== 'G1') {
-    if (forPr !== null) throw usage(`--for-pr goes with a G1 fix round; a ${role} starts without it.`);
-    return;
-  }
-  if (successor && forPr === null) return;
-  const { buildRefusal } = require('./landing-route.cjs');
-  let refusal = null;
-  try {
-    if (forPr !== null) {
-      buildCapReader(context, deps).fixRoundPr({ issue, doc: context.store.read('child', issue).doc, number: forPr });
-      return;
-    }
-    const interruptStep = require('../../../repo/scripts/toolkit-user-state.cjs').programmeCommand('interrupt --issue <n> --reason <why>');
-    refusal = buildRefusal({ ...buildCapRead(context, parentDoc, deps), issue, interruptStep, findStep: findCommand });
-  } catch (error) {
-    if (!error.code || error.code === 'USAGE') throw error;
-    throw new ProgrammeError('READ_FAILED', `G1 build not assigned: the live read of the open PRs and task states did not finish (${error.code}), so the open-PR cap and the ready PRs could not be checked. Nothing was written; run it again.`);
-  }
-  if (refusal) throw new ProgrammeError(refusal.code, refusal.message);
+  if (!context.settingsHome) return { live: settings.defaultSettings().live_lanes, cloud: true };
+  return { live: settings.liveLanes({ ...context.settingsHome, repository: context.repository }), cloud: false };
 }
 
 // The merge train's find as this computer runs it, by the installed copy's absolute path.
@@ -671,10 +680,11 @@ function buildCapReader(context, deps) {
 // one store snapshot): { load, ready, skipped }. Assign and reopen refuse from it (refuseNewBuild), and
 // the merge train's `load` and `find` print it (buildLoadOf), so they can never disagree.
 function buildCapRead(context, parentDoc, deps) {
-  const snapshot = context.store.readSnapshot();
-  const children = new Map(parentDoc.outcomes.map(outcome => [outcome.issue, context.store.snapshotDoc(snapshot, 'child', outcome.issue).doc]));
-  return buildCapReader(context, deps).read({ parent: parentDoc, children });
+  return buildCapReader(context, deps).read({ parent: parentDoc, children: snapshotChildren(context, parentDoc) });
 }
+
+// Every child of the parent as one store snapshot holds them.
+const snapshotChildren = (context, parentDoc, snapshot = context.store.readSnapshot()) => new Map(parentDoc.outcomes.map(outcome => [outcome.issue, context.store.snapshotDoc(snapshot, 'child', outcome.issue).doc]));
 
 // The open-PR cap's load for the repository at `root`, read only: landing-route.cjs loadReport of
 // buildCapRead, with the repository it is for. Throws GITHUB_GOVERNANCE_OFF where governance is off (no
@@ -683,6 +693,13 @@ function buildLoadOf(root, deps = {}) {
   const context = openContext({ command: 'show', 'repo-root': root }, deps);
   const report = require('./landing-route.cjs').loadReport({ ...buildCapRead(context, readParent(context), deps), findStep: findCommand });
   return { repository: context.repository, ...report };
+}
+
+// A task's named slice starts only once no Toolkit copy here could refuse its document (programme-readers.cjs).
+function refuseSliceTooEarly(context, slice) {
+  const { readersReady, PARALLEL_JOBS_READERS_SINCE } = require('./programme-readers.cjs');
+  if (slice === null || slice === MAIN || readersReady(context.binding, PARALLEL_JOBS_READERS_SINCE)) return;
+  throw new ProgrammeError('READERS_NOT_READY', `A slice beside the task's own job is written only once every Toolkit copy here can read it: the binding's min_toolkit must be ${PARALLEL_JOBS_READERS_SINCE} or later (now ${context.binding.min_toolkit || 'not set'}). Nothing was written. Until then the task takes one live assignment.`);
 }
 
 // The gate session entries an assign or reopen pushed out past the list's limit.
@@ -722,53 +739,15 @@ function parentOf(issue) {
 // documents as they stand now, and the open pull requests' G2 verdicts read live, as the sweep's board
 // reads them (a PASS at a task's head that lists fixes is the builder's fix, not the controller's merge).
 // Read-only: nothing is written. Verdicts that could not be read leave a waiting task's merge as the
-// chore, and the result says so (`verdicts_unread`). `lanes` holds the tasks their lanes hold
-// (state.heldTasks) and this computer's live lanes (toolkit-controller-settings.cjs), or null where it
-// keeps none, for the lane-hop flag (laneHop).
+// chore, and the result says so (`verdicts_unread`). `queue` and `lanes` are programme-number.cjs queueLanes'.
 function queueOf(context, deps = {}) {
   const parentDoc = readParent(context);
-  const snapshot = context.store.readSnapshot();
-  const children = new Map(parentDoc.outcomes.map(outcome => [outcome.issue, context.store.snapshotDoc(snapshot, 'child', outcome.issue).doc]));
+  const children = snapshotChildren(context, parentDoc);
   const read = state.readBoardVerdicts({ reader: new state.ProgrammeGraphReader({ transport: context.transport, repository: context.repository }), binding: context.binding, now: nowText(deps) });
   const facts = new state.BoardFactsReader({ store: context.store, now: nowText(deps), verdicts: read.verdicts, verdictsUnread: read.unread }).facts(parentDoc, children);
-  const queue = state.explainQueue(parentDoc, children, facts);
-  const held = state.heldTasks(parentDoc, children, facts);
-  const live = context.settingsHome ? require('../../../repo/scripts/toolkit-controller-settings.cjs').liveLanes({ ...context.settingsHome, repository: context.repository }) : null;
-  const lanes = { held, live: Number.isSafeInteger(live) || live === 'uncapped' ? live : null };
-  return { repository: context.repository, parent_issue: parentDoc.parent_issue, revision: parentDoc.revision, queue, lanes: { ...lanes, hop: laneHop(lanes, queue.next) },
+  const unseen = takeoverWork.unseenNote(context, children, { deps, now: nowText(deps) }).trim();
+  return { repository: context.repository, parent_issue: parentDoc.parent_issue, revision: parentDoc.revision, ...programmeNumber.queueLanes(parentDoc, children, facts, { ...laneCapOf(context), unseen }),
     ...(read.unread ? { verdicts_unread: read.unread } : {}) };
-}
-
-// The lane-hop flag (INT-TK421-1603, -1604): a lane stays on its task until every row is done, so a new
-// task starts only while fewer tasks are held than there are live lanes. More held tasks than lanes means
-// a lane already left a task with open rows (`over`); as many means the next pick, if it is not a held
-// task, would (`next`). Null when nothing hops, the live lanes are unknown, or there is no lane cap
-// (`uncapped`, INT-TK421-1673).
-function laneHop({ held, live }, next) {
-  if (live === null || live === 'uncapped') return null;
-  if (held.length > live) return { kind: 'over', held: held.length, live };
-  if (held.length >= live && next !== null && next !== undefined && !held.includes(next)) return { kind: 'next', held: held.length, live, next };
-  return null;
-}
-
-function formatQueue(result) {
-  const { rows, cycles } = result.queue;
-  const lines = [`Pick order of #${result.parent_issue} (state revision ${result.revision}): WORKING · IN PROGRESS tasks first in work order (a lane is at work on each, so the pick skips them), then a blocked home whose lent lane comes back, then the task that borrowed it, then WORKING · LANE HELD tasks (a lane stays on its task until every row is done, through BLOCKED too), then WORKING · PAUSED tasks (in each, prerequisites met first), then QUEUED tasks in work order (priority, then quick wins (size S), then other work, then tasks marked last; a task follows the tasks it waits for (after)); a task that waits keeps its place and is skipped. Next: ${result.queue.next ? `#${result.queue.next}` : 'none'}.`,
-    ...(rows.length ? rows.map(row => `${row.place}. #${row.issue} · ${{ QUEUED: 'queued', [state.NOW_IN_PROGRESS]: 'working', [state.NOW_LANE_HELD]: 'held' }[row.band] || 'paused'} · ${row.step} · ${row.why}`) : ['No paused or queued tasks.']),
-    ...cycles.map(loop => `Loop (after set aside, DEPENDENCY_CYCLE): ${loop.map(number => `#${number}`).join(', ')}`),
-    ...(result.verdicts_unread ? [`G2 verdicts not read (${result.verdicts_unread}): a merge due here may be a builder's fix due.`] : []),
-    ...laneLines(result.lanes)];
-  return `${lines.join('\n')}\n`;
-}
-
-// The held tasks and the lane-hop flag under the pick order.
-function laneLines(lanes) {
-  if (!lanes) return [];
-  const named = lanes.held.length ? lanes.held.map(number => `#${number}`).join(', ') : 'none';
-  const lines = [`Held by their lanes (open rows, no prerequisite block): ${named}; live lanes: ${lanes.live === null ? 'unknown on this computer, so lane-hops were not checked' : lanes.live === 'uncapped' ? 'no cap, so nothing is a lane-hop' : lanes.live}.`];
-  if (lanes.hop?.kind === 'over') lines.push(`Lane-hop: ${lanes.hop.held} tasks are held for ${lanes.hop.live} lanes, so a new task started while a lane's task still had open rows. Finish a held task before starting another.`);
-  if (lanes.hop?.kind === 'next') lines.push(`Lane-hop: every lane holds a task (${lanes.hop.held} of ${lanes.hop.live}), so starting #${lanes.hop.next} now would leave a task with open rows. Go back to a held task, or record its prerequisite block.`);
-  return lines;
 }
 
 // The tasks waiting on the owner (state.ownerWaits), from the children's documents as they stand
@@ -780,8 +759,7 @@ function ownerWaitsOf(parentDoc, docs) {
 // Every child document from one snapshot, as `map`, or `unknown` with the code of the read that failed.
 function childDocsOf(context, parentDoc) {
   try {
-    const snapshot = context.store.readSnapshot();
-    return { map: new Map(parentDoc.outcomes.map(outcome => [outcome.issue, context.store.snapshotDoc(snapshot, 'child', outcome.issue).doc])), unknown: null };
+    return { map: snapshotChildren(context, parentDoc), unknown: null };
   } catch (error) {
     if (!error.code) throw error;
     return { map: null, unknown: error.code };
@@ -829,32 +807,40 @@ function cloudLayoutFindings(context, deps = {}) {
 }
 
 // The backfill's plan, and with apply its writes, as one result. The caller decides who may apply.
-function runDoneWhenBackfill(context, { issue = null, apply = false } = {}) {
+function runDoneWhenBackfill(context, { issue = null, apply = false, pause, beforeWrite } = {}) {
   const { DoneWhenBackfill, planLines } = require('./programme-done-when-backfill.cjs');
-  const backfill = new DoneWhenBackfill({ transport: context.transport, repository: context.repository, parents: state.registeredParents(context.binding), store: context.store });
+  const backfill = new DoneWhenBackfill({ transport: context.transport, repository: context.repository, parents: state.registeredParents(context.binding), store: context.store, pause });
   const plan = backfill.plan({ issue });
   const result = { mode: apply ? 'apply' : 'dry-run', read: plan.read, pages: plan.pages.map(page => ({ issue: page.issue, title: page.title, rows: page.rows })),
     missing: plan.missing, lines: planLines(plan) };
   if (!apply) return { ...result, next_action: plan.pages.length ? 'The parent holder runs it again with --apply --controller --session <id>; the pages with no rows get DONE_WHEN_ROWS_MISSING for their controller.' : 'Nothing to convert.' };
-  return { ...result, ...backfill.apply(plan) };
+  return { ...result, ...backfill.apply(plan, beforeWrite) };
 }
 
 // The backfill on the owner's own answer in the governance summary: the governed checkout at root,
 // opened as any programme command opens it, and an apply is held like any programme write while
 // setup is not complete. No parent holder is needed, because the owner's answer decides; the page
-// checks are the same.
-function ownerDoneWhenBackfill(root, { apply = false } = {}, deps = {}) {
-  return runDoneWhenBackfill(openContext({ command: 'done-when-rows', 'repo-root': root, ...(apply ? { apply: true } : {}) }, deps), { apply });
+// checks are the same. `beforeWrite` is called between reading the pages and the first change: it throws where the owner said more.
+function ownerDoneWhenBackfill(root, { apply = false, beforeWrite } = {}, deps = {}) {
+  return runDoneWhenBackfill(openContext({ command: 'done-when-rows', 'repo-root': root, ...(apply ? { apply: true } : {}) }, deps), { apply, beforeWrite });
 }
 
-// The parent document, for governance setup, the summary's Controller row and memory tidy: { holder,
-// epoch } with the holding session's name (null when unheld) and the fence epoch (null when absent),
-// or null when there is no parent document yet. Read only.
+// The parent document, for governance setup, the summary's Controller row and memory tidy: { holder (the holding session's
+// name, null when unheld), epoch (the fence epoch, null when absent), revision, page_held (whether an open finding says the
+// last pass held the page undrawn: damaged markers, a held layout or a page too long to write; a page over its budget is still
+// drawn) }; null when there is no parent document yet. Read only.
+const PAGE_HOLDS = new Set(['MANAGED_BLOCK_BROKEN', 'PAGE_LAYOUT_HELD', 'BODY_TOO_LARGE']);
 function ownerParentHolder(root, deps = {}) {
   const context = openContext({ command: 'show', parent: true, 'repo-root': root }, deps);
   const { doc } = context.store.read('parent', context.binding.parent_issue);
   if (!doc) return null;
-  return { holder: doc.fence?.holder_session || null, epoch: Number.isSafeInteger(doc.fence?.epoch) ? doc.fence.epoch : null };
+  return { holder: doc.fence?.holder_session || null, epoch: Number.isSafeInteger(doc.fence?.epoch) ? doc.fence.epoch : null, revision: doc.revision,
+    page_held: (doc.attention || []).some(entry => PAGE_HOLDS.has(entry.code) && entry.issue === doc.parent_issue && ['new', 'acknowledged'].includes(entry.state)) };
+}
+
+// programme-takeover.cjs ownerSettings for the governed checkout at root.
+function ownerSettings(root, deps = {}) {
+  return require('./programme-takeover.cjs').ownerSettings(openContext({ command: 'show', parent: true, 'repo-root': root }, deps));
 }
 
 function readParent(context) {
@@ -917,26 +903,17 @@ function cacheAttention(context, parentDoc, complete, deps = {}, docs = null) {
   attentionCache.writeCache(context.repository, { complete, net, ...owner, holder, heldLandings }, deps);
 }
 
-// The lanes in use, the next tasks a free lane takes, the controller's chores, the held tasks and the builds, for the turn-end check's free-lane,
-// lane-hop and free build slot halves (INT-TK421-1526): { lanes } or { lanes: null, lanesUnknown }. The board facts read the live gates'
-// checkpoint journals from the store. Accepted gap: a native blocked-by is not read here (it needs a
-// GitHub read per task), so a pick blocked only that way is named; the controller's start reads the
-// task first.
+// The lanes in use (live pull request cycles), the next tasks a free lane takes, the controller's chores, the held tasks and the builds, for the
+// turn-end check's free-lane, free build slot and working-chat halves (INT-TK421-1526): { lanes } or { lanes: null, lanesUnknown }. The board facts read the
+// live gates' checkpoint journals from the store. Accepted gap: a native blocked-by is not read here (it needs a GitHub read per
+// task), so a pick blocked only that way is named; the controller's start reads the task first.
 function laneFacts(context, parentDoc, docs, deps) {
   try {
     const board = new state.BoardFactsReader({ store: context.store, now: nowText(deps) }).facts(parentDoc, docs);
-    const picks = [];
-    const skip = new Set();
-    for (let next = state.freeLanePick(parentDoc, docs, board); next !== null && picks.length < attentionCache.LANE_PICKS; next = state.freeLanePick(parentDoc, docs, board, { skip })) {
-      skip.add(next);
-      const pr = docs.get(next)?.pr;
-      picks.push({ issue: next, pr: pr?.state === 'OPEN' && Number.isSafeInteger(pr.number) ? pr.number : null });
-    }
-    // The builds the open-PR cap counts (buildTasks, as assign counts them); a list past the cache's limit
-    // is unknown (null), never cut short, since a short list would free slots that are taken.
     const { builds } = state.buildTasks(docs);
-    return { lanes: { in_use: state.lanesInUse(parentDoc, docs, board), picks, chores: state.laneChores(parentDoc, docs, board, { limit: attentionCache.CHORES_LIMIT }),
-      held: state.heldTasks(parentDoc, docs, board).slice(0, attentionCache.LANES_HELD_LIMIT), builds: builds.length > attentionCache.BUILDER_LIMIT ? null : builds } };
+    const [blocked, working] = [state.blockedTasks(parentDoc, docs), [...docs].flatMap(([issue, doc]) => workingChats(doc).map(session => ({ issue, session, queue: queueNumbers.numberOf(parentDoc, issue) })))];
+    return { lanes: { in_use: state.lanesInUse(parentDoc, docs, board), picks: takeoverWork.lanePicks(parentDoc, docs, board), chores: state.laneChores(parentDoc, docs, board, { limit: attentionCache.CHORES_LIMIT }),
+      held: state.heldTasks(parentDoc, docs, board).slice(0, attentionCache.LANES_HELD_LIMIT), builds: builds.length > attentionCache.BUILDER_LIMIT ? null : builds, blocked: blocked.length > attentionCache.BUILDER_LIMIT ? null : blocked, working: working.length > attentionCache.BUILDER_LIMIT ? null : working } };
   } catch (error) {
     if (!error.code) throw error;
     return { lanes: null, lanesUnknown: /^[A-Z][A-Z0-9_]{0,39}$/.test(String(error.code)) ? error.code : 'LANES_UNREAD' };
@@ -944,7 +921,7 @@ function laneFacts(context, parentDoc, docs, deps) {
 }
 
 // The open pull requests' builders with each host session as a hash only (the cache holds no session ID).
-const hashedBuilders = (parentDoc, docs) => state.prBuilders(parentDoc, docs).map(({ issue, pr, session }) => ({ issue, pr, builder: attentionCache.gateSessionHash(session) }));
+const hashedBuilders = (parentDoc, docs) => attentionCache.hashBuilders(state.prBuilders(parentDoc, docs));
 
 // The GitHub readers owner steps use: the Toolkit version each owed UAT needs, read at its head (heads the
 // cache already read are not read again), and whether a passed review carries to a held merge's PR head.
@@ -969,48 +946,63 @@ function cacheOwnerStep(context, parentDoc, issue, result, deps = {}) {
   if (cached?.builders) attentionCache.patchBuilders(context.repository, issue, hashedBuilders(parentDoc, docs), deps);
   // Its prerequisite waits too, so a blocker the controller removed or rewrote is not read as cleared.
   if (cached?.waits) attentionCache.patchWaits(context.repository, issue, state.prerequisiteWaits(parentDoc, docs, { now: nowText(deps), limit: attentionCache.WAIT_ON_LIMIT }), deps);
-  // Its build and pick too, so a gate assigned this turn takes its build slot and is named no more.
-  if (cached?.lanes?.builds) attentionCache.patchLanes(context.repository, Number(issue), { build: state.buildTasks(new Map([[Number(issue), result.doc]])).builds[0] || null, started: state.LIVE_GATE_STATES.includes(result.doc.gate?.state) }, deps);
+  cacheLanes(context, Number(issue), result.doc, deps, { blocked: state.blockedTask(parentDoc, Number(issue), result.doc, number => context.store.read('child', number).doc), finished: state.TERMINAL_LIFECYCLES.includes(result.doc.lifecycle) });
   if (!cached?.owner_steps) return;
   const steps = ownerStepsReader.ownerSteps({ parent: parentDoc, docs, ...stepReaders(context, deps) });
   attentionCache.patchOwnerSteps(context.repository, issue, steps, deps);
 }
 
-// The gate session entry an accepted gate-session, assign or reopen left, kept for the turn-end owed check
-// as above, with its host: null until the launch is recorded, so the check sees an assignment never
-// launched (#1467).
+// Its build, pick and chats at work, so a gate given this turn takes its build slot and no list asks to close a chat bound again.
+const workingChats = doc => [...new Set(state.workingGates(doc).map(entry => attentionCache.gateSessionHash(entry.session)))];
+const cacheLanes = (context, issue, doc, deps, part = {}) => attentionCache.patchLanes(context.repository, issue, { builds: state.buildTasks(new Map([[issue, doc]])).builds, started: state.jobsOf(doc).live().length > 0, working: workingChats(doc), ...part }, deps);
+
+// The gate session entry an accepted gate-session, assign or reopen left, kept for the turn-end owed check as above, with its
+// host: null until the launch is recorded, so the check sees an assignment never launched (#1467).
 function cacheGateSession(context, args, doc, deps = {}) {
   if (deps.rehearsal || (deps.originUrl && !deps.attentionDir)) return;
+  if (doc) cacheLanes(context, Number(args.issue), doc, deps);
   const entry = (doc?.private?.gate_sessions || []).find(item => item.assignment === args.assignment);
   if (entry) attentionCache.writeGateSession(context.repository, { issue: args.issue, assignment: entry.assignment, host: entry.host, session: entry.session, closed: Boolean(entry.closed_at) }, deps);
 }
 
 // This computer's open record of an assignment the task's state no longer holds, closed as it is (its host
-// and sessions kept): true when one was closed. Never throws.
+// and sessions kept, its builder chats released): true when one was closed. Never throws.
 function closeOwnGateRecord(context, args, deps = {}) {
   if (deps.rehearsal || (deps.originUrl && !deps.attentionDir)) return false;
   try {
     const record = (attentionCache.readGateSessions(context.repository, deps) || []).find(item => item.issue === Number(args.issue) && item.assignment === args.assignment);
     if (!record || record.closed) return false;
+    gateChats(context, args, deps).release(record.sessions, context.store.read('child', args.issue).doc);
     return attentionCache.writeGateSession(context.repository, { issue: record.issue, assignment: record.assignment, ...(record.host !== undefined ? { host: record.host } : {}), closed: true }, deps);
   } catch { return false; }
 }
 
+// This computer's gate chats behind one task's gate records (gate-chat-close.cjs).
+const gateChats = (context, args, deps = {}) => new GateChatClose({ repository: context.repository, issue: Number(args.issue), assignment: args.assignment, deps,
+  gates: { working: state.workingGates, unseen: state.unseenReturns }, records: attentionCache, readChild: issue => context.store.read('child', issue).doc, gateChats: () => require('../../../repo/scripts/toolkit-gate-chats.cjs'),
+  openPullAt: head => new state.ProgrammeGraphReader({ transport: context.transport, repository: context.repository }).commitPullRequests(head, { open: true }).length > 0 });
+
 // After an accepted controller write on one task: each assignment of that task this computer keeps with no
-// launch recorded that is no longer the task's live gate (interrupted, a successor assigned over it,
+// launch recorded that is no longer a live gate of the task's, on any slice (interrupted, a successor assigned over it,
 // accepted or reopened) is closed here, so the owed check stops listing it as having no launch (#1467). A
 // launched record is left as it is: its close is gate-session --closed. Never throws.
 function cacheGateEnds(context, issue, doc, deps = {}) {
   const records = attentionCache.readGateSessions(context.repository, deps);
-  const gate = doc?.gate || {};
-  const live = state.LIVE_GATE_STATES.includes(gate.state) ? gate.assignment?.id : null;
+  const live = state.jobsOf(doc).liveAssignments();
   for (const record of records || []) {
-    if (record.issue !== Number(issue) || record.host !== null || record.sessions.length || record.closed || record.assignment === live) continue;
+    if (record.issue !== Number(issue) || record.host !== null || record.sessions.length || record.closed || live.has(record.assignment)) continue;
     attentionCache.writeGateSession(context.repository, { issue: record.issue, assignment: record.assignment, host: null, closed: true }, deps);
   }
 }
 
 const TERMINAL = ['DONE', 'RETIRED'];
+
+// The owner records a dispose may name (programme-blockers.cjs ownerSince), read from GitHub only when one is.
+function ownerFacts(context) {
+  const reader = new state.ProgrammeGraphReader({ transport: context.transport, repository: context.repository });
+  return new (require('./programme-blockers.cjs').BlockerFacts)({ request: (...args) => context.transport.request(...args), repository: context.repository,
+    prefix: context.binding.record_prefix, history: require('./decision-history.cjs'), readComments: n => reader.comments(n) });
+}
 
 // ack and dispose: only the session holding the parent document answers a finding. A dispose reason
 // goes to the private part only.
@@ -1020,11 +1012,13 @@ function answer(args, context, deps, answerState) {
   if (!state.isHolder(parentDoc, writer)) {
     throw new ProgrammeError('ROLE_REFUSED', `Only the session holding the parent document of #${context.binding.parent_issue} answers an attention finding; ${state.parentRefusal(parentDoc)}`);
   }
+  const facts = ownerFacts(context);
   const result = context.store.mutate('parent', context.binding.parent_issue, { writer,
-    change: doc => state.answerFinding(doc, { id: args.finding, state: answerState, reason: args.reason || null, next: args.next || null, due: args.due || null, owner: Boolean(args.owner), now: nowText(deps) }) });
+    change: doc => state.answerFinding(doc, { id: args.finding, state: answerState, reason: args.reason || null, next: args.next || null, due: args.due || null, owner: Boolean(args.owner), now: nowText(deps),
+      readChild: issue => context.store.read('child', issue).doc, ownerSince: (...named) => facts.ownerSince(...named) }) });
   if (!deps.rehearsal) cacheAttention(context, result.doc, true, deps);
-  const drawn = result.doc ? paint(context, deps, painter => painter.paintAttention({ parentDoc: result.doc })) : null;
   const entry = (result.doc?.attention || []).find(item => item.id === args.finding);
+  const drawn = result.doc ? paint(context, deps, painter => painter.paintAttention({ parentDoc: result.doc, finding: entry })) : null;
   const kept = result.outcome === 'NOOP' && answerState === 'acknowledged' && entry?.due
     ? { note: `Already acknowledged until ${entry.due} with this next step; nothing changed.` } : {};
   return { ...writeResult('parent', context.binding.parent_issue, result, writer), finding: args.finding, state: answerState, ...(entry?.due && answerState === 'acknowledged' ? { due: entry.due } : {}), ...kept,
@@ -1039,7 +1033,8 @@ function answer(args, context, deps, answerState) {
 function paint(context, deps, run) {
   if (deps.rehearsal || context.lease) return null;
   try {
-    return run(new RowPainter({ transport: context.transport, repository: context.repository, store: context.store, writer: context.writer, version: context.version, now: () => nowText(deps) }));
+    return run(new RowPainter({ transport: context.transport, repository: context.repository, store: context.store, writer: context.writer, version: context.version, now: () => nowText(deps),
+      pause: deps.pause, contentWrites: context.contentWrites }));
   } catch (error) {
     (deps.stderr || process.stderr).write(`Pages not drawn: ${error.code || 'error'}; the next pass draws them.\n`);
     return { outcome: 'FAILED', detail: error.code || 'error' };
@@ -1171,7 +1166,8 @@ function redact(doc) {
 // An agent UAT start the Claude desktop app refused is no start (#1430 S4). Before an agent_uat STARTED
 // record for #issue, this Claude Code chat's own transcript is read: a start refused there whose brief
 // carries `Agent UAT: #<issue>` and that no later start of the same title cleared refuses the write with
-// WAITING_LAUNCH, so the controller starts it first at the owner's next message (#1467 S1). It only
+// WAITING_LAUNCH, so the controller starts it first at the owner's next message (#1467 S1), or waits for the owner
+// where they said No to it. It only
 // reads; outside a Claude Code chat, or when the transcript cannot be found or read, the write goes ahead
 // and the returned note says so. The failure it prevents: a refused UAT start recorded as STARTED, so the
 // landing's owed UAT silently never runs.
@@ -1185,6 +1181,10 @@ function refuseWaitingLaunch(issue, deps) {
   if (entry) {
     throw new ProgrammeError('WAITING_LAUNCH', `The agent UAT start for #${issue}, "${entry.title}", was refused by the app and has not started since. Nothing was written. It waits for the owner's next message, which needs no ask: start it first in that turn, before any other tool call, then record STARTED.`);
   }
+  const denied = (found.denied || []).find(item => item.agentUat?.issue === issue);
+  if (denied) {
+    throw new ProgrammeError('WAITING_LAUNCH', `The agent UAT start for #${issue}, "${denied.title}", was refused by the owner and has not started since. Nothing was written. Only the owner brings it up again: wait for their yes, start it in the turn it opens, then record STARTED.`);
+  }
   return null;
 }
 
@@ -1195,9 +1195,13 @@ function writeResult(kind, number, result, writer) {
 
 // Marks every journal already in the store as read, so a handover never reports the previous
 // assignment's earlier checkpoints as late; only a checkpoint written after this point is.
+// On a task with several jobs, those of its live assignments stay unread: what another job's checkpoint says
+// still reaches the next pass.
 function markJournalsSeen(doc, files) {
-  if (!files.length) return doc;
-  doc.journals_seen = { ...(doc.journals_seen || {}), ...Object.fromEntries(files.map(file => [file.name, file.sha])) };
+  const jobs = state.jobsOf(doc);
+  const read = jobs.named ? files.filter(file => ![...jobs.liveAssignments()].some(id => file.name.startsWith(`${id}--`))) : files;
+  if (!read.length) return doc;
+  doc.journals_seen = { ...(doc.journals_seen || {}), ...Object.fromEntries(read.map(file => [file.name, file.sha])) };
   return doc;
 }
 
@@ -1250,11 +1254,28 @@ function reviewedPr(context, reader, child, atHead, what) {
   return open.length === 1 ? { ...open[0], checked } : { number: null, live: null, checked };
 }
 
+// A return of one of several jobs (`slice`, null on a task with one) that names no head can be judged only by a pull
+// request its own job holds (`child`, TaskJobs judged). With none it is refused: any other is another job's, and one
+// job's PASS would accept another's failed review.
+function refuseHeadless(child, atHead, slice) {
+  if (slice === null || FULL_SHA.test(String(atHead || '')) || child.pr.number || child.prs.length) return;
+  throw new ProgrammeError('PR_AMBIGUOUS', `This return names no head and slice ${slice} of #${child.issue} holds no pull request of its own, so the one it was made on is unknown. Nothing was written. Controller: consume this return as REOPEN, record the executor's next return with a new ID and --at-head <the head it was made at>, then consume that one.`);
+}
+
+// The pull requests a task's jobs returned on, read live where no pass has seen the head (programme-job-heads.cjs), and
+// what a start needs of them: nothing, unless it takes a pull request (`forPr`) on a task with, or about to have, a slice.
+function jobHeads(context) {
+  const { JobHeads } = require('./programme-job-heads.cjs');
+  return new JobHeads({ reader: new state.ProgrammeGraphReader({ transport: context.transport, repository: context.repository }), jobsOf: state.jobsOf, trainRows: require('./issue-closure.cjs').mergeTrainRows });
+}
+const forPrHeads = (heads, doc, { slice, forPr }) => (forPr !== null && (state.jobsOf(doc).named || ![null, MAIN].includes(slice)) ? heads.seen(doc) : []);
+
 // The live head of the PR a G1 return was made on, for a G1 acceptance check ({ number, head }); head is
 // null when no PR is found.
-function liveHead(context, child, returnId) {
+function liveHead(context, child, returnId, slice) {
   const reader = new state.ProgrammeGraphReader({ transport: context.transport, repository: context.repository });
   const named = child.gate.returns.find(entry => entry.return_id === returnId)?.at_head;
+  refuseHeadless(child, named, slice);
   const pr = reviewedPr(context, reader, child, named, 'a G1 return');
   return { number: pr.number, head: pr.number ? (pr.live || reader.pullRequest(pr.number))?.head || null : null };
 }
@@ -1264,11 +1285,13 @@ function liveHead(context, child, returnId) {
 // write here, read with the merge train finder's own parser and trust rule. When the return names a head
 // and no task PR holds a verdict for it or sits at it, the verdict may be on a merge train that carried
 // one of the task's PRs (trainReview). { verdict, head, link, pr } when found, else { checked: [PR
-// numbers looked at] } so the refusal names them.
-function g2Review(context, child, returnId) {
+// numbers looked at] } so the refusal names them. `child` is the document as the return's job sees it, and
+// `task` the whole one: a train carries any PR of the task, whichever job holds it.
+function g2Review(context, child, returnId, task, slice) {
   const finder = verdictFinder('a G2 return');
   const reader = new state.ProgrammeGraphReader({ transport: context.transport, repository: context.repository });
   const named = child.gate.returns.find(entry => entry.return_id === returnId)?.at_head;
+  refuseHeadless(child, named, slice);
   const pr = reviewedPr(context, reader, child, named, 'a G2 return');
   const full = FULL_SHA.test(String(named || '')) ? named : null;
   const head = full || (pr.number ? (pr.live || reader.pullRequest(pr.number))?.head || null : null);
@@ -1276,7 +1299,7 @@ function g2Review(context, child, returnId) {
   if (found) return { verdict: found.verdict, head, link: found.link, pr: pr.number };
   // A task PR at the named head is the reviewed PR, verdict or not: no train is read for it.
   if (!full || (pr.number && (pr.live || reader.pullRequest(pr.number))?.head === full)) return { checked: pr.checked };
-  return trainReview(context, reader, child, full, pr.checked, finder);
+  return trainReview(context, reader, task, full, pr.checked, finder);
 }
 
 // The verdict of a merge train PR that carried one of this task's PRs, for a G2 return made at the
@@ -1358,6 +1381,7 @@ function makeReconciler(context) {
     pass: context.pass, readCache: context.readCache || null, pageWriter: context.pageWriter || 'refresh',
     // Only the cloud sweep writes a bot-archived programme page's archive comments (archiveReadOnly).
     cloud: context.cloud === true,
+    rowMoves: rowWrite.sweepMoves({ transport: context.transport, repository: context.repository, binding: context.binding, pause: context.pause }),
   });
 }
 
@@ -1466,6 +1490,7 @@ const commands = {
       // A FREEZE_HELD with stored reasons names them; without, its fixed next action stands. A landing
       // finding names an open MAIN_RED first.
       next_action: entry.code === 'FREEZE_HELD' && entry.diagnostics ? require('./programme-freeze.cjs').heldText(entry.diagnostics) : state.findingNextAction(entry, parentDoc.attention) ?? state.findingText(entry),
+      ...(entry.code === 'READY_TO_CLOSE' ? { fix_items: require('./programme-fix-items.cjs').pageFixItems((...call) => context.transport.request(...call), context.repository, entry.issue, require('./programme-page-layout.cjs')) } : {}),
       ...(entry.due ? { due: entry.due, overdue: state.ackOverdue(entry, Date.parse(nowText(deps))) } : {}),
       ...(entry.due && parentDoc.private?.attention_notes?.[entry.id] ? { promised: parentDoc.private.attention_notes[entry.id] } : {}),
       ...(entry.diagnostics ? { diagnostics: entry.diagnostics } : {}) }));
@@ -1601,17 +1626,13 @@ const commands = {
     if (next === page.body) return { outcome: 'NOOP', issue: args.issue, detail: 'The page is already as asked.' };
     if (deps.rehearsal) return { outcome: 'WOULD_RUN', issue: args.issue };
     const copy = context.store.savePageCopy(args.issue, page.body);
-    const latest = reader.issue(args.issue);
-    if (!latest || latest.body !== page.body) throw new ProgrammeError('BODY_MOVED', `#${args.issue} changed after it was read. Nothing was written; run the write again.`);
-    new state.GitHubMutator({ transport: context.transport, repository: context.repository }).writeBody(args.issue, next);
-    const after = reader.issue(args.issue);
-    if (!after || after.body !== next) throw new ProgrammeError('BODY_READBACK_MISMATCH', `#${args.issue} did not read back as written. The page as it was is saved at ${copy.path} in the private store.`);
+    rowWrite.pageWriter(context, deps).replace(args.issue, page.body, next);
     return { outcome: 'DONE', issue: args.issue, copy: copy.path, next_action: 'The next complete sweep moves the marked notes.' };
   },
 
   // The clean-up pass's one write to a task page's hand-written text (the #1540 plan 5.7): --file holds
   // the page's hand-written text brought to the fixed shape, written from its own words. Refused when a
-  // word is added or dropped or a row's tick changes (programme-task-shape.cjs wordProof), when the result lacks a part not
+  // word is added or dropped (a heading left with nothing under it may go), a row's tick changes or a row number moves to another row (programme-task-shape.cjs wordProof), when the result lacks a part not
   // marked `Not written yet.`, for a page that is not an open task page of this programme, or when the
   // page changed since it was read. The page as it is is saved to the private store first, then written
   // with its blocks as they are, and read back. --dry-run checks everything and writes nothing.
@@ -1628,12 +1649,8 @@ const commands = {
     const layout = require('./programme-page-layout.cjs');
     const shape = require('./programme-task-shape.cjs');
     const proof = shape.wordProof(layout.withoutBlocks(page.body), text);
-    const listed = list => `${list.slice(0, 10).join(' ')}${list.length > 10 ? ` and ${list.length - 10} more` : ''}`;
-    if (proof.added.length || proof.dropped.length || proof.unticked.length || proof.ticked.length) {
-      throw refuse([proof.added.length ? `words added: ${listed(proof.added)}` : '', proof.dropped.length ? `words dropped: ${listed(proof.dropped)}` : '',
-        proof.unticked.length ? `ticked rows no longer ticked (keep each as \`- [x]\`): ${proof.unticked.slice(0, 5).map(line => `"${line}"`).join(', ')}${proof.unticked.length > 5 ? ` and ${proof.unticked.length - 5} more` : ''}` : '',
-        proof.ticked.length ? `rows ticked that were not (a shape never ticks a row): ${proof.ticked.slice(0, 5).map(line => `"${line}"`).join(', ')}${proof.ticked.length > 5 ? ` and ${proof.ticked.length - 5} more` : ''}` : ''].filter(Boolean).join('; '));
-    }
+    const refused = shape.proofRefusal(proof);
+    if (refused) throw refuse(refused);
     // The page's blocks as they are now, laid out around the new text.
     const generated = layout.TASK_PAGE_BLOCKS.map(name => [name, state.findStateBlock(page.body, name).block?.body]).filter(([, body]) => body);
     const rows = context.store.read('child', args.issue).doc?.private?.rows;
@@ -1646,23 +1663,27 @@ const commands = {
     const open = missing.filter(problem => !/is not written yet$/.test(problem));
     if (open.length) throw refuse(`the shaped page still lacks: ${open.join('; ')} (write the part, or mark it \`${shape.NOT_WRITTEN}\`)`);
     const notWritten = [...missing.filter(problem => /is not written yet$/.test(problem)), ...(text.split(/\r?\n/).some(line => line.trim() === shape.NEAREST_NOT_WRITTEN) ? ['the Nearest child line is not written yet'] : [])];
+    const said = { not_written: notWritten, ...(proof.gone.length ? { headings_gone: proof.gone } : {}) };
     if (body === page.body) return { outcome: 'NOOP', issue: args.issue, not_written: notWritten };
-    if (args['dry-run'] || deps.rehearsal) return { outcome: args['dry-run'] ? 'DRY_RUN' : 'WOULD_RUN', issue: args.issue, not_written: notWritten, ...(args['dry-run'] ? { body } : {}) };
+    if (args['dry-run'] || deps.rehearsal) return { outcome: args['dry-run'] ? 'DRY_RUN' : 'WOULD_RUN', issue: args.issue, ...said, ...(args['dry-run'] ? { body } : {}) };
     const copy = context.store.savePageCopy(args.issue, page.body);
-    const latest = reader.issue(args.issue);
-    if (!latest || latest.body !== page.body) throw new ProgrammeError('BODY_MOVED', `#${args.issue} changed after it was read. Nothing was written; run the write again.`);
-    new state.GitHubMutator({ transport: context.transport, repository: context.repository }).writeBody(args.issue, body);
-    const after = reader.issue(args.issue);
-    if (!after || after.body !== body) throw new ProgrammeError('BODY_READBACK_MISMATCH', `#${args.issue} did not read back as written. The page as it was is saved at ${copy.path} in the private store.`);
-    return { outcome: 'DONE', issue: args.issue, copy: copy.path, not_written: notWritten,
+    rowWrite.pageWriter(context, deps).replace(args.issue, page.body, body);
+    return { outcome: 'DONE', issue: args.issue, copy: copy.path, ...said,
       next_action: notWritten.length ? 'Controller: ask the owner for the parts not written yet, in one list' : 'The page has the fixed shape' };
+  },
+
+  // The one way a DONE WHEN row of a task page changes (programme-row-write.cjs).
+  'row-write'(args, context, deps = {}) {
+    const parentDoc = readParent(context);
+    if (!args['dry-run']) requireParentHolder(context, parentDoc);
+    return rowWrite.runRowWrite({ args, tasks: (parentDoc.outcomes || []).map(outcome => outcome.issue), writer: rowWrite.pageWriter(context, deps), rehearsal: Boolean(deps.rehearsal), binding: context.binding });
   },
 
   // The DONE WHEN backfill (programme-done-when-backfill.cjs): a dry run anyone may make, listing the
   // pages it would convert and the ones with no rows to convert; --apply is the parent holder's write.
-  'done-when-rows'(args, context) {
+  'done-when-rows'(args, context, deps = {}) {
     if (args.apply) requireParentHolder(context, readParent(context));
-    return runDoneWhenBackfill(context, { issue: args.issue || null, apply: Boolean(args.apply) });
+    return runDoneWhenBackfill(context, { issue: args.issue || null, apply: Boolean(args.apply), pause: deps.pause });
   },
 
   ack(args, context, deps = {}) { return answer(args, context, deps, 'acknowledged'); },
@@ -1674,17 +1695,11 @@ const commands = {
   // page to a file instead (for a cloud session's connector); --dry-run prints it.
   file(args, context) {
     const shape = require('./programme-task-shape.cjs');
-    const { detectPrText } = require('../../secure-ci-cd/scripts/personal-data-guard.cjs');
     const title = String(args.title).trim().replace(/\s+/g, ' ');
     if (!title || title.length > 200) throw usage('--title must be 1 to 200 characters.');
-    const screen = text => {
-      const errors = [];
-      state.screenSecrets(errors, text, 'the task');
-      for (const finding of detectPrText(text, true)) errors.push(`the task holds personal data or an attribution line (${finding.rule})`);
-      return [...new Set(errors)];
-    };
-    const page = shape.taskPage(fs.readFileSync(args.file, 'utf8'), { screen: text => screen(`${title}\n${text}`) });
+    const page = shape.taskPage(fs.readFileSync(args.file, 'utf8'), { screen: text => rowWrite.screenText(`${title}\n${text}`, 'the task') });
     if (page.refused) throw new ProgrammeError('TASK_SHAPE', `The task was not filed: ${page.refused.join('; ')}.`);
+    page.body = rowWrite.firstNumbers(page.body, context.binding);
     const parent = args.under ? Number(args.under) : context.binding.parent_issue;
     if (args.out) { fs.writeFileSync(args.out, page.body); return { mode: 'out', out: args.out, title, parent }; }
     const request = (method, endpoint, body) => context.transport.request(method, `repos/${context.repository}/${endpoint}`, body);
@@ -1725,7 +1740,10 @@ const commands = {
   'init-parent'(args, context, deps = {}) {
     if (!args.catalogue) throw usage('init-parent needs --catalogue <file>.');
     const catalogue = readJsonFile(args.catalogue, 'catalogue');
-    const doc = state.newParent({ repository: context.repository, parentIssue: context.binding.parent_issue, outcomes: catalogue.outcomes || [], releasePlan: catalogue.release_plan || null });
+    // A catalogue carries no queue numbers: the controller gives each with the number command.
+    const { outcomes, refused } = queueNumbers.keepNumbers([], catalogue.outcomes || []);
+    if (refused) throw usage(`The catalogue was refused: ${refused}.`);
+    const doc = state.newParent({ repository: context.repository, parentIssue: context.binding.parent_issue, outcomes, releasePlan: catalogue.release_plan || null });
     if (!args.apply) {
       const errors = state.validateParent(doc);
       try { state.refuseNewLegacy(null, doc); } catch (error) { errors.push(error.message); }
@@ -1748,9 +1766,17 @@ const commands = {
     return writeResult('parent', context.binding.parent_issue, result, writer);
   },
 
+  // The queue numbers (programme-number.cjs): --set gives or changes them, --check reads the live task list.
+  number(args, context, deps = {}) {
+    return new programmeNumber.NumberCommand({ context, now: nowText(deps), holder: doc => requireParentHolder(context, doc), paint: run => painted(paint(context, deps, run)),
+      written: (result, writer) => writeResult('parent', context.binding.parent_issue, result, writer) }).run(args, readParent(context));
+  },
+
   // One controller takeover of the parent (programme-takeover.cjs); its context is opened there too.
   takeover(args, context, deps = {}) {
-    return takeoverRun.takeover(args, context, { attention: doc => showAttention(doc, args, deps), git: deps.toolkitGit });
+    return takeoverRun.takeover(args, context, { attention: doc => showAttention(doc, args, deps), git: deps.toolkitGit,
+      governance: deps.governanceCheck || (deps.transport ? null : takeoverRun.governanceCheck), here: takeoverWork.hereOf(context, deps),
+      gateRecords: deps.originUrl && !deps.attentionDir ? [] : attentionCache.readGateSessions(context.repository, deps) });
   },
 
   // A lane controller's fence on the one task the catalogue delegates to it.
@@ -1772,22 +1798,28 @@ const commands = {
     const attention = showAttention(parentDoc, args, deps);
     const current = context.store.read('child', args.issue).doc;
     const writer = requireGateWriter(context, parentDoc, current, outcome);
+    const start = { slice: args.slice ?? null, assignment: args.assignment, role: args.role, supersede: Boolean(args.supersede), reason: args.reason || null, now: nowText(deps), forPr: args['for-pr'] ?? null };
+    refuseSliceTooEarly(context, start.slice);
+    // The gate this start goes on from: none when its slice is new.
+    const gate = current ? state.jobsOf(current).views().find(({ name }) => name === state.assignedJob(current, start))?.doc.gate : null;
     // An assignment already issued (a repeated order) is not a new gate start.
-    let lane = null;
-    if (current?.gate?.assignment?.id !== args.assignment) {
+    let skipped = null;
+    if (gate?.assignment?.id !== args.assignment) {
       refuseUnstartedAgentUat(context, parentDoc, args.role);
-      const successor = Boolean(args.supersede) && current?.gate?.role === 'G1' && SUCCESSOR_STATES.includes(current.gate.state) && !state.isFinished(outcome, current);
-      lane = refuseStart(context, parentDoc, { issue: args.issue, role: args.role, forPr: args['for-pr'] ?? null, successor,
-        next: doc => state.assignGate(doc || state.newChild({ repository: context.repository, outcome }), { assignment: args.assignment, role: args.role, supersede: Boolean(args.supersede), reason: args.reason || null, now: nowText(deps) }) }, deps);
+      const successor = start.supersede && gate?.role === 'G1' && gateStart.SUCCESSOR_STATES.includes(gate.state) && !state.isFinished(outcome, current);
+      const replaces = start.supersede && gate?.role === args.role && gateStart.SUCCESSOR_STATES.includes(gate.state);
+      skipped = refuseStart(context, parentDoc, { issue: args.issue, role: args.role, forPr: start.forPr, successor, replaces, queueSkip: args['queue-skip'] ?? null, again: gateStart.assignCommand({ issue: args.issue, role: args.role, assignment: args.assignment, supersede: start.supersede, slice: start.slice }),
+        next: doc => state.assignGate(doc || state.newChild({ repository: context.repository, outcome }), start) }, deps);
     }
     const files = context.store.listJournals(args.issue);
     let sessionsDropped = [];
+    const heads = jobHeads(context);
     const result = context.store.mutate('child', args.issue, {
       writer, parentDoc, create: () => state.newChild({ repository: context.repository, outcome }),
       change: doc => {
-        const next = state.assignGate(doc, { assignment: args.assignment, role: args.role, supersede: Boolean(args.supersede), reason: args.reason || null, now: nowText(deps) });
+        const next = gateStart.noteQueueSkip(state.assignGate(doc, { ...start, seen: forPrHeads(heads, doc, start) }), args.assignment, skipped);
         sessionsDropped = gateSessionDrops(doc, next);
-        return next && markJournalsSeen(laneHome.applyStart(next, lane, nowText(deps)), files);
+        return next && markJournalsSeen(next, files);
       },
     });
     cacheGateSession(context, args, result.doc, deps);
@@ -1800,19 +1832,24 @@ const commands = {
     const writer = requireParentHolder(context, parentDoc);
     // Reopening an accepted gate opens a new assignment of its role, or of the role --role names; sending a
     // return back does not. The agent UAT hold and the open-PR cap read the role the new assignment will have.
-    const gate = context.store.read('child', args.issue).doc?.gate;
-    let lane = null;
+    const again = { slice: args.slice ?? null, reason: args.reason, assignment: args.assignment || null, role: args.role || null, now: nowText(deps), forPr: args['for-pr'] ?? null };
+    const child = context.store.read('child', args.issue).doc;
+    const job = child ? state.reopenedJob(child, again) : MAIN;
+    const gate = child ? state.jobsOf(child).view(job).gate : null;
+    let skipped = null;
     if (gate?.state === 'RETIRED') {
       refuseUnstartedAgentUat(context, parentDoc, args.role || gate.role);
-      lane = refuseStart(context, parentDoc, { issue: args.issue, role: args.role || gate.role, forPr: args['for-pr'] ?? null,
-        next: doc => doc && state.reopenGate(doc, { reason: args.reason, assignment: args.assignment || null, role: args.role || null, now: nowText(deps) }) }, deps);
+      skipped = refuseStart(context, parentDoc, { issue: args.issue, role: args.role || gate.role, forPr: again.forPr, queueSkip: args['queue-skip'] ?? null,
+        again: gateStart.reopenCommand({ issue: args.issue, role: args.role || gate.role, assignment: args.assignment, slice: again.slice }),
+        next: doc => doc && state.reopenGate(doc, again) }, deps);
     }
     const files = context.store.listJournals(args.issue);
     let sessionsDropped = [];
+    const heads = jobHeads(context);
     const result = context.store.mutate('child', args.issue, { writer, parentDoc, change: doc => {
-      const next = state.reopenGate(doc, { reason: args.reason, assignment: args.assignment || null, role: args.role || null, now: nowText(deps) });
+      const next = gateStart.noteQueueSkip(state.reopenGate(doc, { ...again, seen: forPrHeads(heads, doc, again) }), args.assignment, skipped);
       sessionsDropped = gateSessionDrops(doc, next);
-      return markJournalsSeen(laneHome.applyStart(next, lane, nowText(deps)), files);
+      return markJournalsSeen(next, files);
     } });
     if (args.assignment) cacheGateSession(context, args, result.doc, deps);
     cacheOwnerStep(context, parentDoc, args.issue, result, deps);
@@ -1833,7 +1870,8 @@ const commands = {
     try {
       result = context.store.mutate('child', args.issue, { writer, parentDoc, change: doc => state.recordGateSession(doc, {
         assignment: args.assignment, host: args.host || null, session: args['host-session'] || null, closed: Boolean(args.closed), seen: Boolean(args.seen),
-        readersReady: require('./programme-readers.cjs').readersReady(context.binding), replace: Boolean(args.replace), reason: args.reason || null, now: nowText(deps), controllerSessions }) });
+        readersReady: require('./programme-readers.cjs').readersReady(context.binding), replace: Boolean(args.replace), reason: args.reason || null, now: nowText(deps), controllerSessions,
+        computer: takeoverWork.launchComputer(context, args.host, deps) }) });
     } catch (error) {
       // A close the task's state can no longer take (#1467 row 73): this computer's own open record of it
       // is closed, so the owed check stops listing it, and the answer says nothing more is needed.
@@ -1842,8 +1880,10 @@ const commands = {
       throw error;
     }
     cacheGateSession(context, args, result.doc, deps);
-    return { ...writeResult('child', args.issue, result, writer), ...painted(paintTask(context, deps, args.issue, result, parentDoc)),
-      next_action: args.closed ? 'Controller: the next pass resolves its CLOSE_DUE finding'
+    const chats = args.closed ? gateChats(context, args, deps).release((result.doc?.private?.gate_sessions || []).filter(entry => entry.assignment === args.assignment && entry.role === 'G1' && entry.closed_at && entry.session).map(entry => attentionCache.gateSessionHash(entry.session)), result.doc)
+      : args.host ? gateChats(context, args, deps).reopen(result.doc) : null;
+    return { ...writeResult('child', args.issue, result, writer), ...painted(paintTask(context, deps, args.issue, result, parentDoc)), ...(chats ? { gate_chats: chats.said } : {}),
+      next_action: args.closed ? `Controller: the next pass resolves its CLOSE_DUE finding${chats?.next || ''}`
         : args.seen ? `Controller: the task reads IN PROGRESS for another ${state.LIVE_WINDOW_HOURS} hours; the next pass resolves its TASK_IDLE`
           : 'Controller: once the gate is finished and its report stored, archive its session and run gate-session --closed' };
   },
@@ -1938,7 +1978,7 @@ const commands = {
     const writer = requireGateWriter(context, parentDoc, context.store.read('child', args.issue).doc, outcome);
     const files = context.store.listJournals(args.issue);
     const result = context.store.mutate('child', args.issue, { writer, parentDoc,
-      change: doc => markJournalsSeen(state.interruptGate(doc, { reason: args.reason }), files) });
+      change: doc => markJournalsSeen(state.interruptGate(doc, { reason: args.reason, slice: args.slice ?? null }), files) });
     cacheOwnerStep(context, parentDoc, args.issue, result, deps);
     return { ...writeResult('child', args.issue, result, writer), ...painted(paintTask(context, deps, args.issue, result, parentDoc)) };
   },
@@ -1950,7 +1990,14 @@ const commands = {
     const patch = args.patchValue !== undefined ? args.patchValue : readJsonFile(args.patch, 'patch');
     const note = patch?.private?.agent_uat?.state === 'STARTED' ? refuseWaitingLaunch(Number(args.issue), deps) : null;
     const attention = TERMINAL.includes(patch?.lifecycle) ? showAttention(parentDoc, args, deps) : null;
-    const result = context.store.mutate('child', args.issue, { writer, parentDoc, change: doc => state.applyPatch('child', doc, patch, { writer, parentDoc }) });
+    // The blockers the patch adds are checked against the pages they name; the rows it holds are counted open from now.
+    const blockers = Array.isArray(patch?.blockers) ? new (require('./programme-blocker-write.cjs').BlockerWrite)({ ProgrammeError, binding: context.binding, repository: context.repository,
+      request: (...call) => context.transport.request(...call) }) : null;
+    const page = blockers?.check({ issue: Number(args.issue), previous: context.store.read('child', args.issue).doc?.blockers, next: patch.blockers });
+    const result = context.store.mutate('child', args.issue, { writer, parentDoc, change: doc => {
+      const next = state.applyPatch('child', doc, patch, { writer, parentDoc });
+      return blockers ? state.noteOpenRows(next, page) : next;
+    } });
     cacheOwnerStep(context, parentDoc, args.issue, result, deps);
     return { ...writeResult('child', args.issue, result, writer), ...(attention ? { attention } : {}), ...(note ? { note } : {}), ...painted(paintTask(context, deps, args.issue, result, parentDoc)) };
   },
@@ -1960,17 +2007,27 @@ const commands = {
     const writer = requireParentHolder(context, parentDoc);
     const attention = args.consume ? showAttention(parentDoc, args, deps) : null;
     let change;
+    const heads = jobHeads(context);
     if (args.record) {
-      change = doc => state.recordReturn(doc, { returnId: args.record, assignment: args.assignment, atHead: args['at-head'] || null });
+      const atHead = args['at-head'] || null;
+      change = doc => state.recordReturn(doc, { returnId: args.record, assignment: args.assignment, atHead, seen: atHead && state.jobsOf(doc).named ? heads.seen(doc, atHead) : [] });
     } else {
-      const child = context.store.read('child', args.issue).doc;
+      const stored = context.store.read('child', args.issue).doc;
+      // The return is judged inside the job that holds it, by that job's own gate, review and pull requests. With several
+      // jobs, whose pull request is whose is read live first, where a return's head is one no pass has seen.
+      const holder = state.jobsOf(stored).ofReturn(args.consume);
+      const judges = args.verdict === 'ACCEPT' || (args.verdict === 'REOPEN' && holder !== null && state.jobsOf(stored).view(holder).gate.role === 'G2');
+      const seen = judges && holder !== null && state.jobsOf(stored).named ? heads.seen(stored) : [];
+      const task = withHeads(stored, seen);
+      const child = holder === null ? task : state.jobsOf(task).judged(holder);
       // An unknown return reads nothing (consumeReturn refuses it). A REOPEN whose PR is ambiguous still
       // sends the gate back; it only records no verdict.
-      const known = child?.gate.returns.some(entry => entry.return_id === args.consume);
-      const built = known && args.verdict === 'ACCEPT' && child.gate.role === 'G1' ? liveHead(context, child, args.consume) : null;
+      const known = holder !== null;
+      const sliced = known && state.jobsOf(task).named ? holder : null;
+      const built = known && args.verdict === 'ACCEPT' && child.gate.role === 'G1' ? liveHead(context, child, args.consume, sliced) : null;
       const head = built ? built.head : undefined;
       const g2 = () => {
-        try { return g2Review(context, child, args.consume); } catch (error) { if (error.code === 'PR_AMBIGUOUS' && args.verdict === 'REOPEN') return null; throw error; }
+        try { return g2Review(context, child, args.consume, task, sliced); } catch (error) { if (error.code === 'PR_AMBIGUOUS' && args.verdict === 'REOPEN') return null; throw error; }
       };
       const review = known && child.gate.role === 'G2' && ['ACCEPT', 'REOPEN'].includes(args.verdict) ? g2()
         : head && !child.review.verdicts.some(item => item.verdict === 'PASSED' && item.head === head) ? g1Carry(context, built.number, head) : undefined;
@@ -1978,10 +2035,10 @@ const commands = {
       change = doc => {
         // The PR reads above ran only for a return the first read held. One recorded since then would be
         // judged without them (a G1 ACCEPT by the stored head, not the live one), so it is consumed again.
-        if (!known && doc.gate?.returns.some(entry => entry.return_id === args.consume)) {
+        if (!known && state.jobsOf(doc).ofReturn(args.consume) !== null) {
           throw new ProgrammeError('STATE_CONFLICT', `Return ${args.consume} was recorded on #${args.issue} while this consume ran. Nothing was written. Consume it again.`);
         }
-        return state.consumeReturn(doc, { returnId: args.consume, verdict: args.verdict, writer, parentDoc, liveHead: head, review, reason: args.reason ?? null, now });
+        return state.consumeReturn(doc, { seen, returnId: args.consume, verdict: args.verdict, writer, parentDoc, liveHead: head, review, reason: args.reason ?? null, now });
       };
     }
     const result = context.store.mutate('child', args.issue, { writer, parentDoc, change });
@@ -1995,7 +2052,8 @@ const commands = {
     const hash = checkpoint.sessionHash(args.session);
     const child = context.store.read('child', args.issue).doc;
     if (!child) throw new ProgrammeError('STATE_MISSING', `#${args.issue} has no state document yet; the controller assigns the gate first.`);
-    const gate = child.gate;
+    const jobs = state.jobsOf(child);
+    const { gate } = jobs.view(jobs.ofAssignment(args.assignment) ?? MAIN);
     if (gate.assignment?.id !== args.assignment || !['ASSIGNED', 'ACTIVE'].includes(gate.state)) {
       throw new ProgrammeError('STALE_ASSIGNMENT', `Assignment ${args.assignment} is not open on #${args.issue} (current: ${gate.assignment?.id || 'none'}, ${gate.state || 'no gate'}). Report to the controller.`);
     }
@@ -2035,19 +2093,6 @@ const localCommands = {
     return { session_hash: hash, binding: binding ? { ...binding, repo_root: args['include-private'] ? binding.repo_root : '(redacted)' } : null, errors };
   },
 };
-
-function formatBodyDiagnostics(d) {
-  if (!d) return [];
-  if (d.cause) return [`  ${d.cause}: stopped at ${d.phase.replace(/_/g, ' ')} (${d.done} of ${d.total} done); started ${d.started_at}. Run refresh again.`];
-  if (d.reason) return [`  Archive comment: ${d.reason.replace(/_/g, ' ')}.`];
-  // Only body-size data is printed as such: other diagnostics (FREEZE_HELD reasons, already in the
-  // finding's text, or SETUP_TASK_FILED waits) add no line here, never a failed list.
-  if (!Array.isArray(d.largest_sections)) return [];
-  const labels = { CURRENT: 'Generated CURRENT', STATE: 'Generated status or graph', CONTEXT: 'Generated agent context', TRACE: 'Generated DECISIONS or AGENT CONTEXT block', NAV: 'Generated navigation' };
-  return [`  UTF-16 units: projected ${d.projected_total}; threshold ${d.threshold}; reduce by ${d.required_reduction}.`,
-    ...d.largest_sections.map(part => `  ${part.kind === 'hand_written' ? `Hand-written section ${part.section}` : labels[part.kind]}: ${part.size}`),
-    `  Other sections and formatting remainder: ${d.remainder}`];
-}
 
 function formatReport(report) {
   const lines = [
@@ -2163,55 +2208,6 @@ function attentionCommand(args, deps, out) {
   }
 }
 
-// Outside text (a title, a job name, a stored next step) as one plain line of at most `limit` characters.
-function plainLine(text, limit) {
-  const line = String(text ?? '').replace(/[\s\u0000-\u001f\u007f-\u009f]+/g, ' ').trim();
-  return line.length > limit ? `${line.slice(0, limit - 3)}...` : line;
-}
-
-function formatOpenPrs(result) {
-  if (!result.open_prs) return result.open_prs_unknown ? [`Open PRs: unknown (${result.open_prs_unknown})`, ''] : [];
-  const now = Date.parse(result.read_at);
-  const lines = result.open_prs.map(row => {
-    const hours = Math.floor((now - Date.parse(row.opened_at)) / (60 * 60 * 1000));
-    const age = !Number.isFinite(hours) ? 'open time unread' : `open ${hours < 48 ? `${Math.max(0, hours)} h` : `${Math.floor(hours / 24)} d`}`;
-    return `- ${[`${row.where === 'store' ? `store PR ${row.number}` : `PR #${row.number}`} "${plainLine(row.title, 60)}"`, row.draft ? 'draft' : null, age,
-      `owner ${row.owner}${row.due ? ` until ${row.due}` : ''}`, row.owner === 'none' ? row.next : `next: ${plainLine(row.next || 'not recorded', 120)}`,
-      row.failing.length ? `failing: ${row.failing.map(name => plainLine(name, 60)).join(', ')}` : null].filter(Boolean).join(', ')}`;
-  });
-  return [`Open PRs (${result.open_prs.length})`, ...lines,
-    ...(result.open_prs_store_unread ? [`store pull requests not read (${result.open_prs_store_unread})`] : []),
-    ...(result.open_prs_checks_unread ? [`check results not read (${result.open_prs_checks_unread})`] : []), ''];
-}
-
-function formatAttention(result) {
-  const lines = [result.text];
-  if (result.refreshed?.outcome === 'QUEUED') lines.push(`Refresh queued: ${result.refreshed.reason}.`);
-  if (result.refreshed?.inventory_complete === false) lines.push('The inventory could not read every open issue this time (INVENTORY_INCOMPLETE).');
-  if (result.refreshed?.holds?.length) lines.push('', 'The refresh pass held', ...result.refreshed.holds.map(hold => `- ${hold.code} ${hold.target}: ${hold.detail}`), '');
-  // Stale-work net findings nobody answered past their callout time lead (4 hours, 24 for a catch-all code,
-  // at once for some, or past an acknowledgement's due time): answer each this turn.
-  if (result.callout?.count) lines.push('', `Unanswered past their callout time (${result.callout.count}): answer each this turn`,
-    ...result.callout.entries.map(entry => `- ${entry.id} ${entry.code} ${entry.ref}: ${entry.state === 'overdue' ? `promise overdue ${entry.hours} h` : `new for ${entry.hours} h`}`), '');
-  // Work-queue findings first: each is a task on the graph that needs the controller's next step now.
-  const queue = result.findings.filter(entry => state.WORK_QUEUE_CODES.has(entry.code));
-  if (queue.length) lines.push('', 'Work queue (act on each now: a lane, a state change or a close; never ack)', ...queue.map(entry => `- ${entry.id}${entry.state === 'acknowledged' ? ' acknowledged' : ''} ${entry.code} #${entry.issue}: ${entry.next_action}`), '');
-  // Each task whose board cell asks something of the owner; the coordinator keeps each one in front of the owner until done.
-  if (result.owner_waits) lines.push(...(queue.length ? [] : ['']), `Owner waits (${result.owner_waits.length})`, ...result.owner_waits.map(wait => `- ${[`#${wait.issue} ${wait.ask}${wait.after ? ` after ${wait.after}` : ''}`,
-    wait.pr ? `PR #${wait.pr}` : null, wait.head ? wait.head.slice(0, 7) : null].filter(Boolean).join(' · ')}`), '');
-  else if (result.owner_waits_unknown) lines.push(...(queue.length ? [] : ['']), `Owner waits: unknown (${result.owner_waits_unknown})`, '');
-  lines.push(...formatOpenPrs(result));
-  for (const entry of result.findings.filter(item => !state.WORK_QUEUE_CODES.has(item.code))) {
-    lines.push(`- ${entry.id} ${entry.state} ${entry.code}${state.refText(entry)}${entry.head ? ` at ${entry.head.slice(0, 7)}` : ''}: ${entry.next_action}`);
-    if (entry.code === 'CLOSE_DUE') lines.push(`  Session: ${entry.session ? `${entry.host} ${entry.session}` : `${entry.host || 'host not recorded'}, no session ID recorded: find it by the assignment ID or title`}`);
-    if (entry.due) lines.push(`  ${entry.overdue ? 'OVERDUE: the step promised by' : 'Promised by'} ${entry.due}${entry.promised ? `: ${entry.promised}` : ''}`);
-    lines.push(...formatBodyDiagnostics(entry.diagnostics));
-  }
-  if (result.kept?.count) lines.push('', `Kept answers: ${result.kept.count} (${result.kept.disposed} disposed, ${result.kept.acknowledged} acknowledged), off the list; a finding raised again takes its answer back.`);
-  if (result.findings.length) lines.push('', 'The controller answers each new finding in this turn: fix it, or ack --finding <id> --next <step> [--due <time>], or dispose --finding <id> --reason <text>. An overdue promise goes to the owner once, with the exact step.');
-  return `${lines.join('\n')}\n`;
-}
-
 function formatInventory(result) {
   const lines = [`Inventory of ${result.repository} (registered parents ${result.parents.map(number => `#${number}`).join(', ')}): ${result.complete ? 'complete' : `INCOMPLETE (${result.reason})`}`,
     state.INVENTORY_CLASSES.map(name => `${name} ${result.counts[name]}`).join(', ')];
@@ -2261,6 +2257,7 @@ function runPasses(args, deps, out) {
   context.pass = pass;
   context.requests = requests;
   // Tests pass a pause that does not sleep; the lease waits for real otherwise.
+  context.pause = deps.pause;
   context.leasePause = typeof deps.leasePause === 'function' ? deps.leasePause : null;
   const environment = deps.environment || process.env;
   const host = environment.GITHUB_ACTIONS === 'true' && environment.TOOLKIT_PROGRAMME_CLOUD_SWEEP === '1' ? 'cloud' : 'computer';
@@ -2524,11 +2521,13 @@ function finish(args, deps, out, opened = null) {
   if (pass && !args.json) out.write(formatReport(result));
   else if (args.command === 'attention' && !args.json) out.write(formatAttention(result));
   else if (args.command === 'inventory' && !args.json) out.write(formatInventory(result));
-  else if (args.command === 'show' && args.queue && !args.json) out.write(formatQueue(result));
+  else if (args.command === 'show' && args.queue && !args.json) out.write(programmeNumber.formatQueue(result));
+  else if (args.command === 'number' && args.check && !args.json) out.write(`${result.text}\n`);
   else if (args.command === 'status' && !args.json) out.write(require('./programme-status.cjs')[args['turn-end'] ? 'formatTurnEnd' : 'formatStatus'](result));
   else if (args.command === 'takeover' && !args.json) out.write(takeoverRun.formatTakeover(result));
   else out.write(`${JSON.stringify(result, null, 2)}\n`);
   if (pass) return result.holds.length ? 1 : 0;
+  if (args.command === 'number' && args.check) return result.problems ? 1 : 0;
   return args.command === 'done-when-rows' && result.outcome === 'PARTIAL' ? 1 : 0;
 }
 
@@ -2540,4 +2539,4 @@ if (require.main === module) {
   }
 }
 
-module.exports = Object.freeze({ queueOf, buildLoadOf, ownerDoneWhenBackfill, ownerParentHolder, cloudLayoutFindings, parseArgs, traceArgs, passBudgetMs, sweepRequestCap, toolkitVersion, takeLock, lockState, defaultLockFile, againFile, LOCK_STALE_MS, LOCK_ABANDONED_MS, MAX_PASSES, openContext, commands, localCommands, formatReport, main, MergedSweepBindingReader });
+module.exports = Object.freeze({ queueOf, buildLoadOf, ownerDoneWhenBackfill, ownerParentHolder, ownerSettings, cloudLayoutFindings, parseArgs, traceArgs, passBudgetMs, sweepRequestCap, toolkitVersion, takeLock, lockState, defaultLockFile, againFile, LOCK_STALE_MS, LOCK_ABANDONED_MS, MAX_PASSES, openContext, commands, localCommands, formatReport, main, MergedSweepBindingReader });

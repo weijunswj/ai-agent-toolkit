@@ -12,14 +12,14 @@ function pageFixture(state, { count = 0, hand = '# Programme\n\nUnmarked notes.\
     store: { kind: 'github', repository: github.storeRepository, branch: 'main', path: 'state/' }, required_checks: [] };
   github.addIssue(12, { body: hand });
   const outcomes = Array.from({ length: count }, (_, i) => ({ issue: 100 + i, class: groups[i % groups.length] === 'NOW' || groups[i % groups.length] === 'QUEUED' ? 'COMMITTED' : groups[i % groups.length],
-    // The graph shows the name, not the description, so the width rides on the name.
-    name: `Task ${i}${width ? ` ${'x'.repeat(width)}` : ''}`, description: 'x'.repeat(width), parent: 12, order: count - i }));
+    description: 'x'.repeat(width), parent: 12, order: count - i }));
   const store = new state.StateStore({ transport: github, store: binding.store, now: () => NOW, toolkitVersion: '3.57.0' });
   store.write('parent', 12, state.claimDocument(state.newParent({ repository: github.repository, parentIssue: 12, outcomes }), writer, {}), { previous: null, sha: null });
   const children = new Map(), issues = new Map();
   for (const [i, outcome] of outcomes.entries()) {
     const group = groups[i % groups.length];
-    const issue = github.addIssue(outcome.issue, { parent: 12, body: taskPage, state: ['COMPLETED', 'RETIRED'].includes(group) ? 'closed' : 'open' });
+    // The graph shows the issue's title, not the description, so the width rides on the title.
+    const issue = github.addIssue(outcome.issue, { title: `Task ${i}${width ? ` ${'x'.repeat(width)}` : ''}`, parent: 12, body: taskPage, state: ['COMPLETED', 'RETIRED'].includes(group) ? 'closed' : 'open' });
     if (issue.state === 'closed') issue.state_reason = group === 'COMPLETED' ? 'completed' : 'not_planned';
     const child = state.newChild({ repository: github.repository, outcome });
     // A NOW task's G1 is bound and at work: its session wrote a checkpoint now (the board reads it as live).
@@ -37,11 +37,12 @@ function pageFixture(state, { count = 0, hand = '# Programme\n\nUnmarked notes.\
     mutator: new state.GitHubMutator({ transport: github, repository: github.repository }) });
   const parent = () => store.read('parent', 12).doc;
   const facts = () => new state.BoardFactsReader({ store, now: NOW }).facts(parent(), children);
-  const project = (source = github.issues.get(12).body, budget = 5) => make().projectBody(12, source, state.renderParentBlockBody(parent(), children, issues, new Map(), facts()), github.commentsOf(12), '3.57.0', null,
+  const project = (source = github.issues.get(12).body, budget = 5) => make().projectBody(12, source, state.renderParentBlockBody(parent(), children, issues, facts()), github.commentsOf(12), '3.57.0', null,
     state.renderCurrentBlockBody(parent(), children, issues, NOW, null, facts()), null, budget, { parent: parent(), only: false });
   const posts = () => github.calls.filter(call => call.method === 'POST' && /issues\/12\/comments$/.test(call.path));
   const edits = () => github.calls.filter(call => call.method === 'PATCH' && /issues\/comments\//.test(call.path));
   const page = () => github.issues.get(12).body;
-  return { github, binding, store, make, parent, project, children, issues, posts, edits, page, writer, NOW, facts };
+  const rename = (number, title) => { Object.assign(github.issues.get(number), { title, updated_at: github.tick() }); };
+  return { github, binding, store, make, parent, project, children, issues, posts, edits, page, rename, writer, NOW, facts };
 }
 module.exports = { pageFixture };

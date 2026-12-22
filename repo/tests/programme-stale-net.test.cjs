@@ -94,8 +94,10 @@ test('N-1: row properties: the net, the default 24-hour ack cap, and no dispose 
   assert.throws(() => state.answerFinding(doc, { id: doc.attention[0].id, state: 'acknowledged', next: 'ship it', due: over, now }), /at most 24 hours ahead for POLISH_CAP; a longer wait is a tracked task\./);
   const atCap = state.answerFinding(doc, { id: doc.attention[0].id, state: 'acknowledged', next: 'ship it', due: new Date(Date.parse(now) + 24 * HOUR).toISOString(), now });
   assert.equal(atCap.attention[0].state, 'acknowledged', 'an ack at the cap is taken');
-  // Codes without no_dispose keep the reasoned dispose, unchanged.
-  for (const id of [doc.attention[2].id, doc.attention[3].id]) assert.equal(state.answerFinding(doc, { id, state: 'disposed', reason: 'a new area', now }).attention.find(item => item.id === id).state, 'disposed');
+  // A code without no_dispose keeps the reasoned dispose; a ready close takes only the owner's own record (#1808 row 148).
+  const [shape, ready] = [doc.attention[2].id, doc.attention[3].id];
+  assert.equal(state.answerFinding(doc, { id: shape, state: 'disposed', reason: 'a new area', now }).attention.find(item => item.id === shape).state, 'disposed');
+  assert.throws(() => state.answerFinding(doc, { id: ready, state: 'disposed', reason: 'a new area', now }), { code: 'FINDING_REASON_UNCHECKED' });
 });
 
 // #1467 row "An acknowledgement cannot hide a finding for days": #1390's READY_TO_CLOSE sat from 30 Nov to
@@ -108,8 +110,8 @@ test('N-ack: an ack is due at most 24 hours out, a stored longer one counts for 
   const entry = (code, issue, kind) => ({ id: state.findingId('reconcile', code, issue, null, kind), source: 'reconcile', code, issue, head: null, state: 'new', first_seen: now, changed_at: now, ...(kind ? { kind } : {}) });
   const doc = { attention: [entry('READY_TO_CLOSE', 8), entry('CLOSE_DUE', 9, 'g1-9-one')], private: {} };
   for (const [index, code] of [[0, 'READY_TO_CLOSE'], [1, 'CLOSE_DUE']]) {
-    assert.throws(() => state.answerFinding(doc, { id: doc.attention[index].id, state: 'acknowledged', next: 'wait for the owner', due: at(72), now }), new RegExp(`at most 24 hours ahead for ${code}`), code);
-    assert.equal(state.answerFinding(doc, { id: doc.attention[index].id, state: 'acknowledged', next: 'wait for the owner', due: at(24), now }).attention[index].due, at(24), code);
+    assert.throws(() => state.answerFinding(doc, { id: doc.attention[index].id, state: 'acknowledged', next: 'wait for the owner', owner: true, due: at(72), now }), new RegExp(`at most 24 hours ahead for ${code}`), code);
+    assert.equal(state.answerFinding(doc, { id: doc.attention[index].id, state: 'acknowledged', next: 'wait for the owner', owner: true, due: at(24), now }).attention[index].due, at(24), code);
   }
   // An ack stored with a 3-day due (before this rule) is overdue, so new again, a day after it was made.
   const stored = { ...doc.attention[0], state: 'acknowledged', due: at(72) };
@@ -129,8 +131,8 @@ test('N-ack: an ack is due at most 24 hours out, a stored longer one counts for 
 test('red-first (G2 L1 on PR 1731, round 4): a second ack before the due time replaces the next step and keeps the due time', () => {
   const now = '2026-11-23T10:00:00.000Z';
   const at = hours => new Date(Date.parse(now) + hours * HOUR).toISOString();
-  const id = state.findingId('reconcile', 'READY_TO_CLOSE', 8, null, undefined);
-  const doc = { attention: [{ id, source: 'reconcile', code: 'READY_TO_CLOSE', issue: 8, head: null, state: 'new', first_seen: now, changed_at: now }], private: {} };
+  const id = state.findingId('reconcile', 'CHECKS_RED', 8, null, undefined);
+  const doc = { attention: [{ id, source: 'reconcile', code: 'CHECKS_RED', issue: 8, head: null, state: 'new', first_seen: now, changed_at: now }], private: {} };
   const owned = state.answerFinding(doc, { id, state: 'acknowledged', next: 'the owner runs the UAT on the installed build', owner: true, due: at(20), now });
   const later = at(2);
   const own = state.answerFinding(owned, { id, state: 'acknowledged', next: 'wait for the release, then ask the owner', now: later });
@@ -157,8 +159,8 @@ test('red-first (G2 L1 on PR 1731, round 4): a second ack before the due time re
 test('red-first (G2 L1 on PR 1731, round 5): restating an ack stored with a 72-hour due never moves its due time later', () => {
   const t0 = '2026-11-23T10:00:00.000Z';
   const at = hours => new Date(Date.parse(t0) + hours * HOUR).toISOString();
-  const id = state.findingId('reconcile', 'READY_TO_CLOSE', 8, null, undefined);
-  const doc = { attention: [{ id, source: 'reconcile', code: 'READY_TO_CLOSE', issue: 8, head: null, state: 'acknowledged', first_seen: t0, changed_at: t0, due: at(72) }],
+  const id = state.findingId('reconcile', 'CHECKS_RED', 8, null, undefined);
+  const doc = { attention: [{ id, source: 'reconcile', code: 'CHECKS_RED', issue: 8, head: null, state: 'acknowledged', first_seen: t0, changed_at: t0, due: at(72) }],
     private: { attention_notes: { [id]: 'wait for the owner' } } };
   const effective = entry => state.ackOverdue(entry, Date.parse(at(24)) - 1) ? 'early' : state.ackOverdue(entry, Date.parse(at(24))) ? at(24) : 'later';
   assert.equal(effective(doc.attention[0]), at(24), 'stored with a 72-hour due, it counts for 24 hours');
@@ -376,6 +378,20 @@ test('N-14b: at most CHILD_REOPEN_PER_PASS tasks reopen in one pass; the rest re
   assert.equal(issues.filter(n => fx.github.issues.get(n).state === 'open').length, state.CHILD_REOPEN_PER_PASS);
   fx.pass();
   assert.equal(issues.filter(n => fx.github.issues.get(n).state === 'open').length, issues.length);
+});
+
+// PR 2177 G2 L4: on a numbered page an unticked row added by hand has no number, and the public reopen comment
+// said "DONE WHEN row null" for it. Red on ae5e126 with the notice's old line: the comment named row null.
+test('PR 2177 G2 L4: the reopen comment names a row with no number in words, never as row null', () => {
+  const done = doc => Object.assign(doc, { lifecycle: 'DONE', closed_by_sweep: true });
+  const page = '## DONE WHEN\n<!-- programme-rows last=2 -->\n\n- [x] **1.** the first row\n- [ ] **2.** the second row\n- [ ] a row added by hand\n';
+  const fx = fixture([{ issue: 94, state: 'closed', body: page, doc: done }], { minToolkit: require('../../skills/github-program-reconciler/scripts/programme-readers.cjs').CHILD_REOPEN_READERS_SINCE });
+  fx.github.issues.get(94).state_reason = 'completed';
+  fx.pass();
+  const [notice] = fx.github.commentsOf(94).filter(comment => comment.body.startsWith('<!-- toolkit-child-reopen:'));
+  assert.equal(fx.github.issues.get(94).state, 'open');
+  assert.doesNotMatch(notice.body, /null/);
+  assert.match(notice.body, /\n- DONE WHEN row 2: the second row\n- DONE WHEN row with no number of its own: a row added by hand\n/);
 });
 
 // PR 1935 G2 M1: the closing check and the reopen read the same rows. A task's last slice says `Closes #n`

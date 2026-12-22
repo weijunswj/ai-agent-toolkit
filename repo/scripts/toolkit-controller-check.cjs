@@ -14,6 +14,9 @@
 //   guidebook, instructions, memory, tasks   Claude Projects only
 //   programme                                only where the checkout's programme binding says
 //                                            governance is enabled
+//   queue-numbers                            where governance is enabled: the live open tasks against
+//                                            their queue numbers (programme.cjs number --check), so a
+//                                            missed sweep never hides a task nobody has placed
 //   landing                                  chat only, where governance is enabled: the open-PR cap's
 //                                            load and every ready PR (toolkit-merge-train.cjs load, the
 //                                            read assign refuses a new build from), so ready PRs land
@@ -60,7 +63,7 @@ const { spawnSync } = require('node:child_process');
 const ROOT = path.resolve(__dirname, '..', '..');
 const LIBRARY = '/mnt/project-files/toolkit/web-controller-projects';
 const BINDING_REL = '.github/toolkit-programme.json';
-const CHECKS = ['toolkit', 'guidebook', 'instructions', 'memory', 'tasks', 'owner-lines', 'programme', 'landing', 'ci', 'footer', 'refs'];
+const CHECKS = ['toolkit', 'guidebook', 'instructions', 'memory', 'tasks', 'owner-lines', 'programme', 'queue-numbers', 'landing', 'ci', 'footer', 'refs'];
 // Check names --skip still accepts after the check was removed, so a stored Claude Projects task
 // prompt or an older guidebook copy written before the removal still runs. Remove a name once no stored
 // prompt or guidebook checklist passes it. `traces` ran the decision-trace audit, which checks the body
@@ -220,6 +223,15 @@ function checkProgramme(run, checkout) {
   return { state: 'attention', lines: [byCode ? `${first} (${byCode})` : first, ...items.map(item => item.line)], command: require('./toolkit-user-state.cjs').programmeCommand('attention') };
 }
 
+// The live task list against the stored queue numbers (programme.cjs number --check): attention while an open
+// task has no number or shares one, with every task named and the command that settles it.
+function checkQueueNumbers(run, checkout) {
+  const result = run(SCRIPTS.programme, ['number', '--check', '--repo-root', checkout], { cwd: checkout });
+  const lines = linesOf(result.stdout);
+  if (!lines.length || ![0, 1].includes(result.status)) return { state: 'failed', lines: [why(result)] };
+  return result.status === 0 ? { state: 'ok', lines } : { state: 'attention', lines, command: require('./toolkit-user-state.cjs').programmeCommand('number --check') };
+}
+
 // The open-PR cap's load and the ready PRs (toolkit-merge-train.cjs load, the read assign refuses from):
 // attention while a ready PR waits to land (it holds its own task's next build) or the work is at the cap,
 // with each ready PR's find step; ok otherwise; failed when the read did not finish.
@@ -288,11 +300,11 @@ function controllerCheck(options, deps = {}) {
     } else if (name === 'tasks') {
       if (!options.tasks.length) { skip(name, 'pass --task <kind>=<file> (each stored task prompt)'); continue; }
       outcome = checkTasks(run, options.tasks);
-    } else if (name === 'programme') {
+    } else if (name === 'programme' || name === 'queue-numbers') {
       if (!options.checkout) { skip(name, 'pass --checkout <dir>'); continue; }
       if (!binding) { skip(name, 'no programme binding in the checkout'); continue; }
       if (!governed) { skip(name, 'governance off'); continue; }
-      outcome = checkProgramme(run, options.checkout);
+      outcome = (name === 'programme' ? checkProgramme : checkQueueNumbers)(run, options.checkout);
     } else if (name === 'landing') {
       // The load is read with the GitHub CLI and the programme store, which a Projects thread has not;
       // its hourly run lists the ready PRs in its own PR step.

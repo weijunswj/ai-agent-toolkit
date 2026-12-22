@@ -39,7 +39,7 @@ The source inputs for managed instruction blocks and portable repo-local templat
 
 Use targeted checks while editing:
 
-```powershell
+```bash
 node repo/scripts/sync-agent-instruction-shims.cjs --check
 node repo/scripts/sync-repo-doc-contract.cjs --check
 node repo/scripts/audit-project-source-locks.cjs

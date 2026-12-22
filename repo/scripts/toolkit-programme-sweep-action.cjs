@@ -11,7 +11,8 @@
 //
 // `refresh` runs `programme.cjs refresh` with the two installation tokens the workflow minted. With
 // no App configured it prints a notice and exits 0. A failed sign-in fails the job with a fixed
-// message naming the App's variable and secret. Any other failure names the CLI's stop code and the
+// message naming the App's variable and secret, or the permissions it asks for when only this repository's
+// token was refused. Any other failure names the CLI's stop code and the
 // HTTP status of a failed GitHub request, when there is one; GitHub's own error text, tokens and keys
 // are never printed. The job summary gets the pass's metrics line. When the pass stopped early and
 // read something, `follow_up_at` (milliseconds) tells the workflow's follow-up job when to start the
@@ -55,6 +56,7 @@
 const fs = require('node:fs');
 const path = require('node:path');
 const { spawnSync } = require('node:child_process');
+const { permissionText } = require('./toolkit-governance-app.cjs');
 
 const CLIENT_ID_VARIABLE = 'TOOLKIT_GOVERNANCE_APP_CLIENT_ID';
 const PRIVATE_KEY_SECRET = 'TOOLKIT_GOVERNANCE_APP_PRIVATE_KEY';
@@ -138,6 +140,12 @@ const NOTICES = Object.freeze({
   unsaved: 'Programme Sweep held: this pass saved nothing, so the board was not refreshed and footer cleaning is skipped; the next run retries.',
 });
 const SIGN_IN_FAILURE = `Programme Sweep failed: the governance GitHub App could not sign in. Check ${CLIENT_ID_VARIABLE} and ${PRIVATE_KEY_SECRET}: the App may not be installed on this repository or its evidence store, the key was revoked, or the App's installation has not accepted every permission the sweep asks for, such as Actions read-only: if the App's own settings do not list it, add it there first (Permissions, Actions: Read-only, then save), then accept it on the installation's page on GitHub.`;
+// GitHub signed the App in for the evidence store but not for this repository. The key and the Client ID
+// are right then, and what the two sign-ins differ in is that this one asks for more permissions, so the
+// permission leads (GitHub's own reason is on the token step, whose text a later step cannot read). An App
+// not installed on this repository looks the same, so the message ends with it.
+const PERMISSION_FAILURE = `Programme Sweep failed: the governance GitHub App most likely lacks a permission this sweep asks for. GitHub accepted its sign-in for the evidence store but refused it on this repository, where the sweep asks for more. Toolkit asks for ${permissionText()}. Two steps fix it, for an owner of the organisation (or the personal account) and for the App whose Client ID the ${CLIENT_ID_VARIABLE} variable holds. First add any the App's own settings do not list (Permissions & events, then Save changes), then accept the new permissions on the App's installation page on GitHub; toolkit governance in this repository links both pages. If every one is accepted, check that the App is installed on this repository.`;
+const signInFailure = mintOutcome => (mintOutcome === 'failure/success' ? PERMISSION_FAILURE : SIGN_IN_FAILURE);
 const GENERAL_FAILURE = 'Programme Sweep failed. Open this workflow run, and have an agent run the governance check (toolkit-governance.cjs check), for the cause.';
 const SUMMARY_FAILURE = 'Programme Sweep could not write its metrics summary.';
 const ORDERS_REFUSED = 'Holder orders refused: the evidence store\'s orders/refused folder holds each refused order with its code. Send the controller a corrected order under a new order_id.';
@@ -392,7 +400,7 @@ class ProgrammeSweepAction {
     if (!env.STORE_REPOSITORY) return 0;
     if (!env.APP_CLIENT_ID_SET || env.APP_CLIENT_ID_SET === 'false') { this.warning(skipWarning(env.GITHUB_REPOSITORY, 'no_app'), { title: SKIP_TITLE, code: 'no_app' }); return 0; }
     if (env.MINT_OUTCOME !== 'success/success' || !env.GOVERNED_TOKEN || !env.STORE_TOKEN || !BOT_LOGIN.test(env.SWEEP_LOGIN || '')) {
-      this.failure(SIGN_IN_FAILURE); return 1;
+      this.failure(signInFailure(env.MINT_OUTCOME)); return 1;
     }
     const first = this.nowMs();
     let started = first;
@@ -473,4 +481,4 @@ if (require.main === module) {
   catch { process.stderr.write(`${GENERAL_FAILURE}\n`); process.exitCode = 1; }
 }
 
-module.exports = Object.freeze({ QUEUED_POLL_MS, QUEUED_WAIT_MS, waitingLine, waitBeforeRetry, HELD_TITLE, SKIP_TITLE, NO_PASS_TITLE, holdCodes, TOOLKIT_ROOT, CLIENT_ID_VARIABLE, PRIVATE_KEY_SECRET, RUN_TIMEOUT_MS, NOTICES, SKIPS, skipWarning, SIGN_IN_FAILURE, GENERAL_FAILURE, FOOTER_FAILURE, FOOTER_SKIPPED, FOOTER_REVIEW_WARNING, FOOTER_WINDOW_HOURS, readCheckedOutBinding, runFooterSweep, footerCounts, lastReport, runRefresh, failureLine, summaryLine, ordersLine, ORDERS_REFUSED, ORDERS_RETRYING, atAppLimit, wroteNothing, saveUnverified, refreshLanded, followUpAt, ProgrammeSweepAction });
+module.exports = Object.freeze({ QUEUED_POLL_MS, QUEUED_WAIT_MS, waitingLine, waitBeforeRetry, HELD_TITLE, SKIP_TITLE, NO_PASS_TITLE, holdCodes, TOOLKIT_ROOT, CLIENT_ID_VARIABLE, PRIVATE_KEY_SECRET, RUN_TIMEOUT_MS, NOTICES, SKIPS, skipWarning, SIGN_IN_FAILURE, PERMISSION_FAILURE, GENERAL_FAILURE, FOOTER_FAILURE, FOOTER_SKIPPED, FOOTER_REVIEW_WARNING, FOOTER_WINDOW_HOURS, readCheckedOutBinding, runFooterSweep, footerCounts, lastReport, runRefresh, failureLine, summaryLine, ordersLine, ORDERS_REFUSED, ORDERS_RETRYING, atAppLimit, wroteNothing, saveUnverified, refreshLanded, followUpAt, ProgrammeSweepAction });

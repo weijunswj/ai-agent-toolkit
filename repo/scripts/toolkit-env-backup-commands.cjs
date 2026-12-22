@@ -32,11 +32,12 @@ class EnvBackupCommands {
 
   // After a store write that read back: seals `values` (Map name -> value) with the public key, no
   // passphrase. With no backup there is nothing to keep. A failure never undoes the store write:
-  // { missed: [names], lines } names the keys and why.
+  // { missed: [names], lines } names the keys and why. Whether there is a backup is asked as the only
+  // writer, so a save made while backup setup or reset makes one waits for it.
   keep(values) {
     if (!this.#backup || !values.size) return { missed: [], lines: [] };
     try {
-      if (this.#backup.exists()) this.#backup.put(values);
+      this.#backup.asOnlyWriter(() => { if (this.#backup.exists()) this.#backup.put(values); });
       return { missed: [], lines: [] };
     } catch (error) {
       const names = [...values.keys()].sort();
@@ -107,9 +108,12 @@ class EnvBackupCommands {
     this.#ownerOnly('backup setup');
     if (this.#backup.exists()) throw new BackupError(`You already have a key backup. To start a new one (for example after forgetting its passphrase), run: ${this.#personCommand('backup reset')}`, 'exists');
     const passphrase = await this.#newPassphrase();
-    const values = this.#store.readAll(this.#store.list());
-    this.#backup.create(passphrase, values);
-    this.#prove(passphrase, values);
+    const values = this.#backup.asOnlyWriter(() => {
+      const read = this.#store.readAll(this.#store.list());
+      this.#backup.create(passphrase, read);
+      this.#prove(passphrase, read);
+      return read;
+    });
     const out = [`Backed up ${values.size} key${values.size === 1 ? '' : 's'}: ${listNames([...values.keys()].sort())}.`, `Backup file: ${this.#paths.show(this.#backup.file)}`];
     const record = this.#manifest.read();
     const unstored = Object.keys(record.names).filter((name) => record.names[name]?.placeholder !== true && !values.has(name)).sort();
@@ -142,8 +146,11 @@ class EnvBackupCommands {
     const found = this.#backup.inspect();
     if (found.state === 'none') throw new BackupError(`There is no key backup yet. Set one up in a PowerShell window you opened yourself: ${this.#personCommand('backup setup')}`, 'missing');
     if (found.state === 'unreadable') throw new BackupError(`${this.#unreadableLines(found).join(' ')} Nothing was written.`, 'unreadable');
-    const values = this.#store.readAll(this.#store.list());
-    this.#backup.put(values);
+    const values = this.#backup.asOnlyWriter(() => {
+      const read = this.#store.readAll(this.#store.list());
+      this.#backup.put(read);
+      return read;
+    });
     const out = [`Sealed ${values.size} key${values.size === 1 ? '' : 's'} into your backup: ${listNames([...values.keys()].sort())}.`];
     const missing = found.names.filter((name) => !values.has(name));
     if (missing.length) out.push(`Still missing from ${this.#store.backend} (kept in your backup): ${missing.join(', ')}. Restore them in a PowerShell window you opened yourself: ${this.#personCommand('restore')}`);
@@ -152,12 +159,13 @@ class EnvBackupCommands {
 
   // Puts back every backup key missing from the store. Only adds: a stored value is never overwritten
   // (one that differs is named), nothing is deleted, and nothing is written until every entry it will
-  // write has opened. A wrong passphrase changes nothing.
+  // write has opened. A wrong passphrase changes nothing. Keys missing and none put back is a failure.
   async restore() {
     this.#ownerOnly('restore');
     const found = this.#backup.inspect();
     if (found.state === 'none') throw new BackupError(`You have no key backup, so there is nothing to restore. Set one up with: ${this.#personCommand('backup setup')}`, 'missing');
     if (found.state === 'unreadable') throw new BackupError(`${this.#unreadableLines(found).join(' ')} Nothing was changed.`, 'unreadable');
+    if (!found.names.length) throw new BackupError('Your key backup holds no keys, so nothing was restored.', 'missing');
     const passphrase = await this.#askPassphrase('Backup passphrase: ', { before: [this.#passphraseNotes()[0]] });
     const opened = this.#backup.unlock(passphrase);
     const stored = new Set(this.#store.list());
@@ -172,8 +180,11 @@ class EnvBackupCommands {
       else if (current.get(name) !== value) differs.push(name);
     }
     const out = [];
+    const lost = damaged.filter((name) => !stored.has(name));
+    const replaceable = damaged.filter((name) => stored.has(name));
+    if (lost.length) out.push(`These backup entries are damaged and cannot be restored: ${lost.join(', ')}.`);
+    if (replaceable.length) out.push(`These backup entries are damaged, but their keys are still in ${this.#store.backend}: ${replaceable.join(', ')}. Run ${this.#commandLine('backup sync')} to replace them.`);
     if (damaged.length) {
-      out.push(`These backup entries are damaged and cannot be restored: ${damaged.join(', ')}.`);
       const missingGood = [...good.keys()];
       if (missingGood.length && await this.#askTerminal(`write the ${missingGood.length} key${missingGood.length === 1 ? '' : 's'} that opened (${missingGood.join(', ')})`) !== true) {
         return { code: 1, out: [...out, 'Nothing was written.'], err: [] };
@@ -189,12 +200,13 @@ class EnvBackupCommands {
       if (failed.length) throw new BackupError(`The store did not keep ${failed.join(', ')}; check it with ${this.#commandLine('status')}.`, 'write-failed');
       this.#manifest.update((record, at) => this.#manifest.touch(record, [...good.keys()], at));
       out.push(`restored: ${[...good.keys()].sort().join(', ')}`);
-    } else if (!damaged.length) out.push(`Nothing to restore: every key in your backup is in ${this.#store.backend}.`);
+    } else if (lost.length) out.push('Nothing was restored.');
+    else out.push(`Nothing to restore: every key in your backup is in ${this.#store.backend}.`);
     if (differs.length) out.push(`Kept the stored value, which differs from your backup: ${differs.sort().join(', ')}.`);
     const behind = [...now].filter((name) => !opened.names.includes(name)).sort();
     if (behind.length) out.push(`In ${this.#store.backend} but not in your backup: ${behind.join(', ')}. Run ${this.#commandLine('backup sync')} to add them.`);
     out.push(...this.#feederLines(), 'Values are never shown.');
-    return { code: 0, out, err: [] };
+    return { code: lost.length && !good.size ? 1 : 0, out, err: [] };
   }
 
   // A new backup with a new passphrase, for a forgotten one: seals what is stored now and moves the old
@@ -212,13 +224,16 @@ class EnvBackupCommands {
       if (await this.#askTerminal(`make a new backup without ${onlyOld.length === 1 ? 'that key' : 'those keys'}`) !== true) return { code: 0, out: [...out, 'Nothing was changed.'], err: [] };
     }
     const passphrase = await this.#newPassphrase();
-    const values = this.#store.readAll(stored);
-    const aside = this.#backup.moveAside();
-    try { this.#backup.create(passphrase, values); } catch (error) {
-      this.#backup.moveBack(aside);
-      throw error;
-    }
-    this.#prove(passphrase, values);
+    const { values, aside } = this.#backup.asOnlyWriter(() => {
+      const read = this.#store.readAll(this.#store.list());
+      const old = this.#backup.moveAside();
+      try { this.#backup.create(passphrase, read); } catch (error) {
+        this.#backup.moveBack(old);
+        throw error;
+      }
+      this.#prove(passphrase, read);
+      return { values: read, aside: old };
+    });
     out.push(`New backup made with ${values.size} key${values.size === 1 ? '' : 's'}: ${listNames([...values.keys()].sort())}.`, `Your old backup is kept at ${this.#paths.show(aside)}; delete it yourself once you no longer need it.`);
     return { code: 0, out, err: [] };
   }

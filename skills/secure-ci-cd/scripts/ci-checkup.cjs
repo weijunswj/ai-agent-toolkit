@@ -30,6 +30,7 @@ const childProcess = require('node:child_process');
 const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
+const { JobWaits } = require('./ci-waits.cjs');
 
 const SETTINGS_REL = '.github/ci-checkup.json';
 const SETTINGS_SCHEMA = 'ci-checkup/v1';
@@ -982,11 +983,13 @@ function minutes(seconds) { return seconds >= 120 ? `${Math.round(seconds / 60)}
 // Whether a title or body edit reruns heavy jobs. A job is light on an edit when its `if` reads
 // github.event.action, or when it reads an output of a job it needs (a route job that reads the event
 // and says whether the run is light). With route-gated jobs, the jobs still running on an edit are
-// the ungated ones other than the route jobs and the aggregates (jobs that need a gated job or an
-// aggregate and run on `!cancelled()` or `always()`) and the jobs skipped with them. The workflow is raised when one of those has a
-// matrix or they outnumber the gated jobs, and any job that needs a gated job without `!cancelled()`
-// or `always()`, and is not gated itself, is raised because it is skipped too and a required check
-// on it never passes after an edit.
+// the ungated ones other than the route jobs and the aggregates (jobs anywhere after a
+// gated job that run on `!cancelled()` or `always()`) and the jobs skipped with them. The workflow is raised when one of those has a
+// matrix or they outnumber the gated jobs. GitHub passes a skip down the whole needs chain, so a job
+// with the default condition anywhere after a gated job is raised because it is skipped too (as is a job
+// that needs a route-gated job directly without `!cancelled()` or `always()`): GitHub counts a skipped
+// required check as passed, and a check that needs the skipped job fails. A later job that reads the
+// event or runs on `failure()` is skipped on purpose.
 function checkEdits(workflow) {
   const routeGated = (job) => job.needs.some((id) => new RegExp(`\\bneeds\\.${id.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}\\.outputs\\.`).test(job.if));
   const gated = (job) => /github\.event\.action/.test(job.if) || routeGated(job);
@@ -994,19 +997,28 @@ function checkEdits(workflow) {
   const advice = 'move the checks that read the title or body into a light workflow of their own and leave edited out of this one, or skip the heavy jobs when github.event.action is edited, or when a route job they need says the run is light';
   const reruns = (jobs) => item('CHECK', 'speed.edits', workflow.rel, `an edit to the pull request title or body reruns ${jobs.length} jobs here${jobs.some((job) => job.matrix) ? ' (more with matrix legs)' : ''}, because edited is in the pull request types`, advice);
   const routed = workflow.jobs.filter(routeGated);
-  if (!routed.length) return heavy.length >= 2 ? [reruns(heavy)] : [];
-  const runsAfterSkip = (job) => /!\s*cancelled\(\)|\balways\(\)/.test(job.if);
-  const routes = new Set(routed.flatMap((job) => job.needs.filter((id) => new RegExp(`\\bneeds\\.${id.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}\\.outputs\\.`).test(job.if))));
   const skipIds = new Set(workflow.jobs.filter(gated).map((job) => job.id));
-  const aggregates = new Set();
+  const after = new Set(skipIds);
   for (let grew = true; grew;) {
     grew = false;
-    for (const job of heavy) if (!aggregates.has(job.id) && runsAfterSkip(job) && job.needs.some((id) => skipIds.has(id) || aggregates.has(id))) { aggregates.add(job.id); grew = true; }
+    for (const job of workflow.jobs) if (!after.has(job.id) && job.needs.some((id) => after.has(id))) { after.add(job.id); grew = true; }
   }
-  const skipped = heavy.filter((job) => job.needs.some((id) => skipIds.has(id)) && !runsAfterSkip(job));
+  const defaultCondition = (job) => !/\b(?:always|cancelled|failure)\(\)|\bgithub\./.test(job.if);
+  const skippedAfter = heavy.filter((job) => after.has(job.id) && defaultCondition(job));
+  const raiseSkipped = (jobs) => jobs.map((job) => item('CHECK', 'speed.edits', `${workflow.rel}:${job.line}`, `job ${job.id} comes after a job that an edit skips and has no condition of its own that still runs it, so it is skipped too: a required check on it counts as passed, and a check that needs it fails`, workflow.jobs.some((other) => other.needs.includes(job.id))
+    ? `give it if: \${{ !cancelled() && ${job.needs.map((id) => `needs.${id}.result == 'success'`).join(' && ')} }}, so that only a cancelled run or a job it needs stops it`
+    : 'give it if: ${{ always() }}, so that no skipped job and no cancelled run can skip it, and have it only check the results of the jobs it needs, because cancelling a run does not stop it'));
+  if (!routed.length) {
+    const left = heavy.filter((job) => !skippedAfter.includes(job));
+    return (left.length >= 2 ? [reruns(left)] : []).concat(raiseSkipped(skippedAfter));
+  }
+  const runsAfterSkip = (job) => /!\s*cancelled\(\)|\balways\(\)/.test(job.if);
+  const routes = new Set(routed.flatMap((job) => job.needs.filter((id) => new RegExp(`\\bneeds\\.${id.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}\\.outputs\\.`).test(job.if))));
+  const aggregates = new Set(heavy.filter((job) => after.has(job.id) && runsAfterSkip(job)).map((job) => job.id));
+  const skipped = heavy.filter((job) => skippedAfter.includes(job) || (job.needs.some((id) => skipIds.has(id)) && !runsAfterSkip(job)));
   const running = heavy.filter((job) => !routes.has(job.id) && !aggregates.has(job.id) && !skipped.includes(job));
   const out = running.some((job) => job.matrix) || running.length > skipIds.size ? [reruns(running)] : [];
-  return out.concat(skipped.map((job) => item('CHECK', 'speed.edits', `${workflow.rel}:${job.line}`, `job ${job.id} needs a job a route skips on a light run and has no !cancelled() or always(), so it is skipped too and a required check on it never passes after an edit`, 'give it if: ${{ !cancelled() }} and have it check the results of the jobs it needs')));
+  return out.concat(raiseSkipped(skipped));
 }
 
 // Delivery speed read from the workflow files alone: edits that rerun heavy jobs, and concurrency
@@ -1114,14 +1126,15 @@ function checkSpeed(root, fileList, workflows, analysis, settings, options) {
       .map((workflow) => ({ workflow, job: find(workflow, rest.join(' / ')) || (rest.length > 1 ? find(workflow, rest[0]) : undefined) }))
       .filter((hit) => hit.job);
   };
-  // A long test job with no matrix: shards would pay. One shard per budget of time, at most
-  // MAX_SHARDS; the tracked test count is shown only, it never decides the finding.
+  // A long test job with no matrix: shards would pay, unless all it does is wait for other jobs. One shard
+  // per budget of time, at most MAX_SHARDS; the tracked test count is shown only, it never decides the finding.
   let tracked;
+  const waits = new JobWaits({ files: analysis.files, read: (rel) => readText(root, rel), runners: RUNNERS, norm, unquote });
   const target = budgets.unsharded_test_job_seconds;
   for (const [name, seconds] of times) {
     if (seconds < target) continue;
     for (const { workflow, job } of jobOf(name)) {
-      if (job.matrix || !testJob(job)) continue;
+      if (job.matrix || !testJob(job) || waits.onlyWaits(job)) continue;
       if (tracked === undefined) tracked = trackedTests(root, options.tools);
       const shards = Math.min(MAX_SHARDS, Math.max(2, Math.ceil(seconds / target)));
       items.push(item('GAP', 'speed.shards', workflow.rel, `${name} took up to ${minutes(seconds)} with no sharding; about ${shards} shards would bring it near ${minutes(seconds / shards)} (${testCountText(tracked)})`, `arrange shards for this job in this repository's own CI (${SHARD_PLAYBOOK}), or record why not with an ignore entry and a reason`, { job: name, seconds: Math.round(seconds), shards, tests: tracked ? tracked.count : null }));

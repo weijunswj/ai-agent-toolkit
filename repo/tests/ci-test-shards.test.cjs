@@ -9,6 +9,7 @@ const test = require('node:test');
 const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const os = require('node:os');
+const { spawnSync } = require('node:child_process');
 const path = require('node:path');
 const shards = require('../scripts/ci-test-shards.cjs');
 const testsWorkflow = require('../scripts/toolkit-tests-workflow.cjs');
@@ -255,6 +256,21 @@ test('each job that checks needs its own job set, and the tests-gate job every s
   assert.match(check((f) => { f.needs = legsFor('gate'); }), /required job tests-linux is missing/);
 });
 
+// GitHub counts a skipped required check as passed and promises a run in a cancelled workflow only under
+// always(), so a required check that waits for other jobs runs always(). GitHub also leaves a running
+// always() job to finish after a cancel, so the same job holds nothing but the check of the jobs it
+// needs, within 5 minutes: the next run of the pull request waits behind it.
+test('a required check that waits for other jobs always runs and only checks their results, in both workflows and the copy a governed repository gets', () => {
+  const governed = testsWorkflow.render(TESTS_TEMPLATE, TEST_CONFIG, { commit: 'a'.repeat(40), pinned: true });
+  const cases = [['validate', WORKFLOW, 'node repo/', []], ['tests', TESTS_WORKFLOW, 'node repo/', []], ['tests', governed, 'node .toolkit/repo/', ['Check out the Toolkit']]];
+  for (const [id, text, run, checkout] of cases) {
+    const job = shards.workflowJobs(text).get(id);
+    assert.match(job, /^ {4}needs: \[[a-z-]+(?:, [a-z-]+)*\]\n {4}if: \$\{\{ always\(\) \}\}\n {4}runs-on: ubuntu-latest\n {4}timeout-minutes: 5\n/m);
+    assert.deepEqual([...job.matchAll(/^ {8}run: (.+)$/gm)].map((match) => match[1]), [`${run}scripts/run-tests.cjs --verify-jobs ${id}`]);
+    assert.deepEqual([...job.matchAll(/^ {6}- name: (.+)$/gm)].map((match) => match[1]), ['Checkout', ...checkout, 'Set up Node', 'Check every job passed']);
+  }
+});
+
 test('in GitHub Actions a shard summary records the tested commit and --verify-jobs picks the job set', () => {
   assert.equal(runner.testedCommit({ GITHUB_ACTIONS: 'true', GITHUB_SHA: COMMIT }), COMMIT);
   assert.equal(runner.testedCommit({ GITHUB_SHA: COMMIT }), null, 'only inside GitHub Actions');
@@ -323,7 +339,7 @@ const PACK_SYSTEMS = Object.freeze({ linux: 'Linux', windows: 'Windows' });
 function packGroups(workflow, system) {
   const [name, next] = PACK_JOBS[system];
   const job = workflow.split(`\n  ${name}:\n`)[1].split(`\n  ${next}:\n`)[0];
-  return /families: \[([^\]]+)\]/.exec(job)[1].split(', ').map(group => /^([a-z+-]+)$/.exec(group)[1]);
+  return [...job.matchAll(/^ {10}- name: [a-z0-9 -]+\r?\n {12}families: ([a-z+-]+)\r?$/gm)].map(([, group]) => group);
 }
 
 // The hook-pack README holds the one full list of each system's groups; every text about the jobs
@@ -374,8 +390,8 @@ test('the hook pack groups of each system cover every corpus host case exactly o
   assert.deepEqual(corpus.errors, []);
   const bySystem = { linux: packGroups(WORKFLOW, 'linux'), windows: packGroups(WORKFLOW, 'windows') };
   assert.deepEqual(bySystem, { linux: [...shards.HOOK_PACK_LINUX_GROUPS], windows: [...shards.HOOK_PACK_WINDOWS_GROUPS] }, 'the workflow runs the groups the shard script names');
-  assert.equal(bySystem.linux.length, 2, 'two Linux jobs');
-  assert.equal(bySystem.windows.length, 7, 'seven Windows jobs');
+  assert.equal(bySystem.linux.length, 4, 'four Linux jobs');
+  assert.equal(bySystem.windows.length, 11, 'eleven Windows jobs');
   const families = [...new Set(corpus.rows.map(row => row.family))].sort();
   assert.deepEqual(packGroupProblems(bySystem, families, hookPackTexts()), []);
   const cases = rows => rows.flatMap(row => row.hosts.map(host => `${row.id}:${host}`)).sort();
@@ -384,6 +400,30 @@ test('the hook pack groups of each system cover every corpus host case exactly o
     const selected = groups.flatMap(group => pack.selectRows(corpus.rows, pack.parseArgs(['run', '--family', group])));
     assert.deepEqual(cases(selected), cases(corpus.rows), `${system}: same row and host pairs, with no duplicates or omissions`);
   }
+});
+
+// Red before: GitHub cuts a check name after 100 characters, and a hook-pack job's name held all the families of its
+// group, so the route never found it in an earlier run (Validate run 50595040730, 20 December 2026).
+test('no job a light run reuses has a name GitHub cuts, and the CI check names one that has', () => {
+  const manifest = shards.loadManifest();
+  assert.equal(shards.MAX_CHECK_NAME, 100);
+  for (const profile of Object.values(shards.WORKFLOWS)) {
+    for (const name of Object.values(profile.checkNames(manifest)).flat()) assert.ok(name.length <= 100, `${name.length}: ${name}`);
+  }
+  assert.deepEqual(shards.checkNameErrors(manifest), []);
+  const named = (...names) => shards.checkNameErrors(manifest, [{ name: 'Validate', checkNames: () => ({ 'hook-pack': names }) }]);
+  assert.deepEqual(named('a'.repeat(100)), [], 'GitHub keeps a name of 100 characters whole');
+  const long = `hook-pack (${[...shards.HOOK_PACK_LINUX_GROUPS].sort((a, b) => b.length - a.length)[0]})`;
+  assert.deepEqual(named('route', long), [`the Validate job name "${long}" has ${long.length} characters; GitHub cuts a name after 100, so no title or body edit could reuse a run: shorten it`]);
+  // The gate's own check of the checkout reads the legs' names from its test config: a shard id that long fails it.
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'check-names-'));
+  try {
+    const config = clone(TEST_CONFIG);
+    config.systems.linux.shards[0].id = `linux-${'1'.repeat(90)}`;
+    fs.cpSync(path.join(ROOT, '.github'), path.join(root, '.github'), { recursive: true });
+    fs.writeFileSync(path.join(root, ...shards.MANIFEST_REL.split('/')), JSON.stringify(config));
+    assert.match(shards.ciWorkflowErrors(root).join('\n'), /the Toolkit Tests job name "tests-linux \(linux-1{90}\)" has 110 characters/);
+  } finally { fs.rmSync(root, { recursive: true, force: true }); }
 });
 
 test('the hook pack group check names a missing, doubled or unknown family and a text that disagrees, on each system', () => {
@@ -409,7 +449,7 @@ test('the hook pack group check names a missing, doubled or unknown family and a
   const problems = where => packGroupProblems(bySystem, families, where);
   for (const rel of HOOK_PACK_TEXTS) {
     assert.deepEqual(problems({ ...texts, [rel]: `${texts[rel]}\nThe four groups.\n` }), [`${rel} says "four groups"`]);
-    assert.deepEqual(problems({ ...texts, [rel]: `${texts[rel]}\nThe three Linux groups.\n` }), [`${rel} says "three Linux groups"`]);
+    assert.deepEqual(problems({ ...texts, [rel]: `${texts[rel]}\nThe five Linux groups.\n` }), [`${rel} says "five Linux groups"`]);
     assert.deepEqual(problems({ ...texts, [rel]: `${texts[rel]}\nThe nine\nWindows families.\n` }), [`${rel} says "nine Windows families"`]);
     assert.deepEqual(problems({ ...texts, [rel]: `${texts[rel]}\nThe closure-shell+push job.\n` }), [`${rel} names closure-shell+push`]);
   }
@@ -440,6 +480,9 @@ const GUARDS = Object.freeze({
   tests: (text) => testsWorkflow.workflowErrors(text, TESTS_TEMPLATE, TEST_CONFIG),
 });
 
+// How a required check that waits for other jobs starts: it always runs, so a cancelled run fails it.
+const REQUIRED_TESTS_HEAD = '    needs: [tests-gate]\n    if: ${{ always() }}\n';
+
 // The drift cases of the Toolkit Tests workflow, run against the live copy and copies with updated pins.
 function assertTestsGuard(WORKFLOW) {
   const errorsOf = GUARDS.tests;
@@ -467,9 +510,11 @@ function assertTestsGuard(WORKFLOW) {
     ['the leg list no longer passed out of the route job', WORKFLOW.replace('      windows: ${{ steps.route.outputs.windows }}\n', '')],
     ['fail-fast turned on', WORKFLOW.replace('fail-fast: false', 'fail-fast: true')],
     ['the leg timeout removed', WORKFLOW.replace('    timeout-minutes: 30\n', '')],
-    ['the tests check condition removed (a failed leg would skip it)', WORKFLOW.replace(`${testsNeeds}\n    if: \${{ !cancelled() }}\n`, `${testsNeeds}\n`)],
-    ['the tests check skipped on failure', WORKFLOW.replace(`${testsNeeds}\n    if: \${{ !cancelled() }}\n`, `${testsNeeds}\n    if: \${{ success() }}\n`)],
-    ['the tests check run in a cancelled run (a false failure)', WORKFLOW.replace(`${testsNeeds}\n    if: \${{ !cancelled() }}\n`, `${testsNeeds}\n    if: \${{ always() }}\n`)],
+    ['the tests-gate condition removed (a failed leg would skip it)', WORKFLOW.replace(`${testsNeeds}\n    if: \${{ !cancelled() }}\n`, `${testsNeeds}\n`)],
+    ['the tests-gate job skipped on failure', WORKFLOW.replace(`${testsNeeds}\n    if: \${{ !cancelled() }}\n`, `${testsNeeds}\n    if: \${{ success() }}\n`)],
+    ['the tests-gate job kept running after a cancel', WORKFLOW.replace(`${testsNeeds}\n    if: \${{ !cancelled() }}\n`, `${testsNeeds}\n    if: \${{ always() }}\n`)],
+    ['the required tests check condition removed (a failed tests-gate would skip it)', WORKFLOW.replace(REQUIRED_TESTS_HEAD, '    needs: [tests-gate]\n')],
+    ['the required tests check left to GitHub in a cancelled run', WORKFLOW.replace(REQUIRED_TESTS_HEAD, '    needs: [tests-gate]\n    if: ${{ !cancelled() }}\n')],
     ['the tests check not waiting for Windows', WORKFLOW.replace(testsNeeds, 'needs: [route, tests-linux]')],
     ['a title or body edit cancels the run in progress', WORKFLOW.replace("  cancel-in-progress: ${{ github.event.action != 'edited' }}\n", '  cancel-in-progress: true\n')],
     ['a body edit no longer runs the tests check', WORKFLOW.replace('types: [opened, edited, reopened, synchronize]', 'types: [opened, reopened, synchronize]')],
@@ -533,7 +578,6 @@ function assertValidateGuard(WORKFLOW) {
   const heavyIf = "    if: ${{ !cancelled() && needs.route.outputs.mode != 'light' }}\n";
   const gateNeeds = 'needs: [route, tests-clock-ahead, hook-pack, hook-pack-windows]';
   const validateNeeds = 'needs: [gate, issue-closure]';
-  const testsResult = `        run: ${shards.TESTS_RESULT_COMMAND}\n`;
   const mutations = [
     ['a title or body edit cancels the run in progress', WORKFLOW.replace("  cancel-in-progress: ${{ github.event.action != 'edited' }}\n", '  cancel-in-progress: true\n')],
     ['no new commit cancels the run in progress', WORKFLOW.replace("  cancel-in-progress: ${{ github.event.action != 'edited' }}\n", '  cancel-in-progress: false\n')],
@@ -542,11 +586,11 @@ function assertValidateGuard(WORKFLOW) {
     ['the gate not waiting for the clock-ahead run', WORKFLOW.replace(gateNeeds, 'needs: [route, hook-pack, hook-pack-windows]')],
     ['the aggregate not waiting for the gate', WORKFLOW.replace(validateNeeds, 'needs: [issue-closure]')],
     ['the aggregate needing the test jobs directly (a light run would skip them)', WORKFLOW.replace(validateNeeds, 'needs: [gate, hook-pack, issue-closure]')],
-    ['the aggregate condition removed', WORKFLOW.replace(`${validateNeeds}\n    if: \${{ !cancelled() }}\n`, `${validateNeeds}\n`)],
-    ['the aggregate run in a cancelled run', WORKFLOW.replace(`${validateNeeds}\n    if: \${{ !cancelled() }}\n`, `${validateNeeds}\n    if: \${{ always() }}\n`)],
+    ['the aggregate condition removed', WORKFLOW.replace(`${validateNeeds}\n    if: \${{ always() }}\n`, `${validateNeeds}\n`)],
+    ['the aggregate left to GitHub in a cancelled run', WORKFLOW.replace(`${validateNeeds}\n    if: \${{ always() }}\n`, `${validateNeeds}\n    if: \${{ !cancelled() }}\n`)],
     ['the gate condition removed (a failed pack would skip it)', WORKFLOW.replace(`${gateNeeds}\n    if: \${{ !cancelled() }}\n`, `${gateNeeds}\n`)],
     ['the test jobs run only on a light run', WORKFLOW.split(heavyIf).join(heavyIf.replace("!= 'light'", "== 'light'"))],
-    ['one test job skipped on light runs no longer', WORKFLOW.replace(`  hook-pack-windows:\n    needs: [route]\n${heavyIf}`, '  hook-pack-windows:\n')],
+    ['one test job skipped on light runs no longer', WORKFLOW.replace(`hook-pack-windows (\${{ matrix.pack.name }})\n    needs: [route]\n${heavyIf}`, 'hook-pack-windows (${{ matrix.pack.name }})\n')],
     ['a failed route job skipping the test jobs', WORKFLOW.split(heavyIf).join("    if: ${{ needs.route.outputs.mode != 'light' }}\n")],
     ['the route job removed', WORKFLOW.replace(/\n  route:\n[\s\S]*?(?=\n  tests-clock-ahead:\n)/, '')],
     ['the route job given write access', WORKFLOW.replace('      actions: read\n', '      actions: write\n')],
@@ -558,13 +602,9 @@ function assertValidateGuard(WORKFLOW) {
     ['the clock-ahead summary no longer naming the tested commit', WORKFLOW.split('-attempt-${{ github.run_attempt }}-${{ github.sha }}\n').join('-attempt-${{ github.run_attempt }}\n')],
     ['the clock-ahead summary not uploaded', WORKFLOW.replace(/\n {6}- name: Upload the clock-ahead summary\n[\s\S]*?retention-days: 7\n/, '\n')],
     ['the clock-ahead summary not written', WORKFLOW.replace(' --summary "${{ runner.temp }}/summary/clock-ahead-summary-attempt-${{ github.run_attempt }}.json"', '')],
-    ['the validate jobs check removed', WORKFLOW.replace(/\n {6}- name: Check every job passed\n[\s\S]*?(?=\n {6}- name: Check the Toolkit Tests result\n)/, '\n')],
+    ['the validate jobs check removed', WORKFLOW.replace(/\n {6}- name: Check every job passed\n[\s\S]*$/, '\n')],
     ['the validate jobs check given the gate set', WORKFLOW.replace('run-tests.cjs --verify-jobs validate', 'run-tests.cjs --verify-jobs gate')],
-    ['the Toolkit Tests result not read', WORKFLOW.replace(testsResult, '        run: echo skipped\n')],
-    ['the Toolkit Tests result read for another commit', WORKFLOW.replace('          HEAD_SHA: ${{ github.event.pull_request.head.sha || github.sha }}\n', '          HEAD_SHA: ${{ github.event.pull_request.base.sha }}\n')],
-    ['the Toolkit Tests result read without the read token', WORKFLOW.replace(/(\n {6}- name: Check the Toolkit Tests result\n {8}env:\n) {10}GH_TOKEN: \$\{\{ github\.token \}\}\n/, '$1')],
-    ['the validate job given less time than the tests take', WORKFLOW.replace(/(\n  validate:\n[\s\S]*?)timeout-minutes: 45/, '$1timeout-minutes: 10')],
-    ['a condition on the Toolkit Tests result step', WORKFLOW.replace('      - name: Check the Toolkit Tests result\n', "      - name: Check the Toolkit Tests result\n        if: ${{ github.event_name == 'push' }}\n")],
+    ['the validate job given time for a long wait', WORKFLOW.replace(/(\n  validate:\n[\s\S]*?)timeout-minutes: 5\n/, '$1timeout-minutes: 45\n')],
     ['a condition on the validate step', WORKFLOW.replace('      - name: Check every job passed\n', "      - name: Check every job passed\n        if: ${{ github.event_name == 'push' }}\n")],
     ['the clock-ahead job removed', WORKFLOW.replace(/\n  tests-clock-ahead:\n[\s\S]*?(?=\n  hook-pack:\n)/, '')],
     ['the clock-ahead run narrowed to one file', WORKFLOW.replace('--clock-ahead --clock-offset-days 400', 'repo/tests/skill-routing.test.cjs --clock-offset-days 400')],
@@ -578,13 +618,15 @@ function assertValidateGuard(WORKFLOW) {
     ['the hook pack job removed', WORKFLOW.replace(/\n  hook-pack:\n[\s\S]*?(?=\n  hook-pack-windows:\n)/, '')],
     ['the hook pack dropped on Windows', WORKFLOW.replace('    runs-on: windows-latest\n    timeout-minutes: 15', '    runs-on: ubuntu-latest\n    timeout-minutes: 15')],
     ['the Windows pack job removed', WORKFLOW.replace(/\n  hook-pack-windows:\n[\s\S]*?(?=\n  issue-closure:\n)/, '')],
-    ['the closure matrix family dropped', WORKFLOW.replace(' closure-matrix,', '')],
-    ['a Windows family dropped', WORKFLOW.replace(' env-edit+fault+gate-chat,', ' env-edit+gate-chat,')],
-    ['a Windows family duplicated', WORKFLOW.replace(', merge-sequence+push]', ', merge-sequence+push+merge]')],
-    ['a Windows group dropped', WORKFLOW.replace(', merge-sequence+push]', ']')],
-    ['the Windows group left unquoted for PowerShell', WORKFLOW.replace('--family "${{ matrix.families }}" --budget-seconds 420', '--family ${{ matrix.families }} --budget-seconds 420')],
-    ['the Windows pack budget raised', WORKFLOW.replace(' --family "${{ matrix.families }}" --budget-seconds 420', ' --family "${{ matrix.families }}" --budget-seconds 480')],
-    ['a Linux group dropped', WORKFLOW.replace('+merge-launch+push, closure-shell+fault+gate-chat+merge-sequence]', '+merge-launch+push]')],
+    ['the closure matrix family dropped', WORKFLOW.replace('families: closure-matrix+closure-shell', 'families: closure-shell')],
+    ['a Windows family dropped', WORKFLOW.replace('families: closure-shell+fault\n', 'families: closure-shell\n')],
+    ['a Windows family duplicated', WORKFLOW.replace('families: push\n', 'families: push+merge\n')],
+    ['a Windows group dropped', WORKFLOW.replace('          - name: push\n            families: push\n', '')],
+    ['the Windows group left unquoted for PowerShell', WORKFLOW.replace('--family "${{ matrix.pack.families }}" --budget-seconds 420', '--family ${{ matrix.pack.families }} --budget-seconds 420')],
+    ['the Windows pack budget raised', WORKFLOW.replace(' --family "${{ matrix.pack.families }}" --budget-seconds 420', ' --family "${{ matrix.pack.families }}" --budget-seconds 480')],
+    ['a Linux group dropped', WORKFLOW.replace('          - name: fault-stall and 2 more\n            families: fault-stall+merge-sequence+merge-train\n', '')],
+    ['a hook-pack job named by all its families, which GitHub cuts', WORKFLOW.replace('    name: hook-pack (${{ matrix.pack.name }})\n', '    name: hook-pack (${{ matrix.pack.families }})\n')],
+    ['a hook-pack job with no name of its own', WORKFLOW.replace('    name: hook-pack (${{ matrix.pack.name }})\n', '')],
     ['the Linux pack budget raised', WORKFLOW.replace(' --budget-seconds 360', ' --budget-seconds 480')],
     ['the Windows pack made optional', WORKFLOW.replace('  hook-pack-windows:\n', '  hook-pack-windows:\n    continue-on-error: true\n')],
     ['the gate not waiting for Windows families', WORKFLOW.replace(gateNeeds, 'needs: [route, tests-clock-ahead, hook-pack]')],
@@ -613,7 +655,8 @@ function assertValidateGuard(WORKFLOW) {
     ['a gate command that is not a repository script', WORKFLOW.replace('          node repo/scripts/audit-fallback-risk.cjs\n', '          npx some-tool\n')],
     ['a gate command with a shell expansion', WORKFLOW.replace('          node repo/scripts/audit-fallback-risk.cjs\n', '          node repo/scripts/audit-fallback-risk.cjs $(echo --skip)\n')],
     ['an unnamed step before Run validation', WORKFLOW.replace('      # The one gate list', '      - run: echo hi\n\n      # The one gate list')],
-    ['the diff base removed', WORKFLOW.replace('          DIFF_BASE: ${{ github.event.pull_request.base.sha || github.event.before }}\n', '')],
+    ['the diff base removed', WORKFLOW.replace(/ {10}DIFF_BASE: .*\n/, '')],
+    ['the diff base read from the event', WORKFLOW.replace(/( {10}DIFF_BASE: ).*\n/, '$1${{ github.event.pull_request.base.sha || github.event.before }}\n')],
     ['a shallow checkout in validate', WORKFLOW.replace(/(\n  validate:\n[\s\S]*?)fetch-depth: 0/, '$1fetch-depth: 1')],
     ['an extra env value on the gate step', WORKFLOW.replace('          TEST_LEGS: ${{ steps.legs.outputs.legs }}\n', '          TEST_LEGS: ${{ steps.legs.outputs.legs }}\n          NODE_OPTIONS: --require ./x.cjs\n')],
     // A column-0 comment does not end a job in YAML, so lines after it still belong to the step or job.
@@ -748,7 +791,7 @@ test('the runner refuses unknown shards, a shard for another system, mixed modes
   for (const args of [['--repo-root', ROOT, '--check'], ['--repo-root', ROOT, '--shard', `${system}-1`, '--os', system]]) {
     result = run(args);
     assert.equal(result.code, 2, args.join(' '));
-    assert.match(result.text, /^Unknown option --repo-root\.\nUsage: node repo\/scripts\/run-tests\.cjs \[--changed \| --all \| --shard <id> --os <linux\|windows> /, args.join(' '));
+    assert.match(result.text, /^Unknown option --repo-root\.\nUsage: node repo\/scripts\/run-tests\.cjs \[--changed \| --affected \| --all \| --shard <id> --os <linux\|windows> /, args.join(' '));
   }
   const fsRoot = path.parse(os.homedir()).root;
   assert.match(runner.tempRootError(fsRoot), /drive root/);
@@ -994,7 +1037,61 @@ test('a run folder, and a stale one, with a file another process holds open are 
   assert.doesNotMatch(err.text(), /Could not remove/);
 });
 
-test('local runs pick the test files a change affects', () => {
+test('a default local run holds only the tests for what the change touched', () => {
+  const tests = ['tool', 'tool-part2', 'tool-extra', 'toolbox', 'guide', 'other'].map((name) => `repo/tests/${name}.test.cjs`);
+  const picked = (changed, found = tests) => shards.touchedTestFiles(changed, found).map((item) => `${item.file.replace(/.*\//, '')}: ${item.reason}`);
+  // A changed file brings its own test, split parts included, and no test that only shares the start of its name.
+  assert.deepEqual(picked(['repo/scripts/tool.cjs']), ['tool.test.cjs: tests repo/scripts/tool.cjs', 'tool-part2.test.cjs: tests repo/scripts/tool.cjs']);
+  assert.deepEqual(picked(['repo/tests/other.test.cjs', 'docs/guide.md']), ['guide.test.cjs: tests docs/guide.md', 'other.test.cjs: changed']);
+  // Files nearly every test names, and dotfiles, bring none.
+  assert.deepEqual(picked(['README.md', '.claude-plugin/plugin.json', 'repo/contracts/version.json', '.gitignore']), []);
+  assert.deepEqual(picked(['app/views.py'], ['tests/test_views.py', 'tests/views_test.py', 'tests/test_models.py']), ['test_views.py: tests app/views.py', 'views_test.py: tests app/views.py']);
+});
+
+test('the runner says what a local run leaves to CI, and one flag takes the wider set', (t) => {
+  const work = fs.mkdtempSync(path.join(os.tmpdir(), 'toolkit-local-run-'));
+  t.after(() => fs.rmSync(work, { recursive: true, force: true }));
+  const write = (rel, text) => { const file = path.join(work, ...rel.split('/')); fs.mkdirSync(path.dirname(file), { recursive: true }); fs.writeFileSync(file, text); };
+  const git = (...args) => {
+    const result = spawnSync('git', ['-c', 'user.email=runner@example.com', '-c', 'user.name=runner', '-c', 'commit.gpgsign=false', '-c', 'core.autocrlf=false', ...args], { cwd: work, encoding: 'utf8', windowsHide: true, timeout: 120000 });
+    assert.equal(result.status, 0, result.stderr);
+    return result.stdout.trim();
+  };
+  const body = (text = '') => `${text}require('node:test')('ok', () => {});\n`;
+  write('.github/toolkit-tests.json', fs.readFileSync(path.join(ROOT, '.github', 'toolkit-tests.json'), 'utf8'));
+  write('repo/scripts/tool.cjs', 'module.exports = 1;\n');
+  write('README.md', 'one\n');
+  write('repo/tests/tool.test.cjs', body("require('../scripts/tool.cjs');\n"));
+  write('repo/tests/user.test.cjs', body("require('../scripts/tool.cjs');\n"));
+  write('repo/tests/reader.test.cjs', body('// README.md\n'));
+  write('repo/tests/plain.test.cjs', body());
+  // The inner node --test is a fresh run, not a file of this one.
+  const context = process.env.NODE_TEST_CONTEXT;
+  delete process.env.NODE_TEST_CONTEXT;
+  t.after(() => { if (context !== undefined) process.env.NODE_TEST_CONTEXT = context; });
+  git('init', '-q');
+  git('add', '-A');
+  git('commit', '-q', '-m', 'base');
+  const base = git('rev-parse', 'HEAD');
+  write('repo/scripts/tool.cjs', 'module.exports = 2;\n');
+  write('README.md', 'two\n');
+  const run = (...args) => {
+    const out = sink();
+    const err = sink();
+    const summary = path.join(work, '.git', 'summary.json');
+    const code = runner.main([...args, '--base', base, '--temp-root', path.join(work, 'temp'), '--summary', summary], { root: work, out, err });
+    assert.equal(code, 0, out.text() + err.text());
+    return { text: out.text(), files: JSON.parse(fs.readFileSync(summary, 'utf8')).files.map((entry) => entry.file).sort() };
+  };
+  const usual = run();
+  assert.deepEqual(usual.files, ['repo/tests/tool.test.cjs']);
+  assert.match(usual.text, /Left to CI: 3 other test file\(s\), 2 of which name a changed file \(--affected runs those here too\)\./);
+  const wide = run('--affected');
+  assert.deepEqual(wide.files, ['repo/tests/reader.test.cjs', 'repo/tests/tool.test.cjs', 'repo/tests/user.test.cjs']);
+  assert.match(wide.text, /Left to CI: 1 other test file\(s\)\./);
+});
+
+test('the wider local set holds every test file that names a changed file', () => {
   const discovered = ['repo/tests/a.test.cjs', 'repo/tests/b.test.cjs', 'repo/tests/c.test.cjs'];
   const texts = { 'repo/tests/a.test.cjs': "require('../scripts/tool.cjs')", 'repo/tests/b.test.cjs': '', 'repo/tests/c.test.cjs': 'reads docs/GUIDE.md' };
   const picked = shards.affectedTestFiles(['repo/scripts/tool.cjs', 'repo/tests/b.test.cjs', 'docs/GUIDE.md', 'README.md'], discovered, (file) => texts[file]);

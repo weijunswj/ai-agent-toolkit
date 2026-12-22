@@ -25,7 +25,8 @@
       "f7c90dc9718d29da",
       "21b3850940d49aec",
       "4d896731fb1d77ea",
-      "5315245dcefde948"
+      "5315245dcefde948",
+      "9c9f7476c0157ec7"
     ],
     "baseline-workflow.md": [
       "0431e8d289df2646"
@@ -33,10 +34,13 @@
     "closing-comments.md": [
       "b47d8692fbf7ee85",
       "0d4b5fdd140237f5",
-      "c64d8b15e4696389"
+      "c64d8b15e4696389",
+      "54681b0cef8ea23b",
+      "4ea4ed844dfeac82"
     ],
     "decision-trace.md": [
       "52f9f7080c9370eb",
+      "54dbf19a2156aa06",
       "84ab606f781e3350",
       "c45eda20b97624ff",
       "ca3cf9a0e5d6f616",
@@ -71,7 +75,10 @@
       "bd1ed9e792a82621",
       "4438f462fbb05a6d",
       "312e9a69a240aa24",
-      "0cda78301510a6ac"
+      "0cda78301510a6ac",
+      "3b810f09ee956228",
+      "0c0e0398cc48f8a2",
+      "abc03caa3a247469"
     ],
     "generated-files.md": [
       "9b83d781f728a006"
@@ -100,7 +107,14 @@
       "eb1ec01a6c936eab",
       "7f50f8d068b1ebc6",
       "31d5bd3e5f306a85",
-      "f797d0188f404dfb"
+      "f797d0188f404dfb",
+      "11ed100a64e8dea4",
+      "290817fce263a2de",
+      "a303d5e41332c056",
+      "9e88dc4569927b43",
+      "e380ed06cc9b8f0e",
+      "0554511dba37333f",
+      "e59ad12cb22791ac"
     ],
     "invariant-models.md": [
       "f87337e54146ebb5"
@@ -199,7 +213,8 @@
     ],
     "windows-command-hygiene.md": [
       "82560ee1a6693611",
-      "8b7f495378558a6d"
+      "8b7f495378558a6d",
+      "22c549c522ddf511"
     ],
     "writing-for-readers.md": [
       "a0b308dd6f9c4958",

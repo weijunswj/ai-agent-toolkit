@@ -114,7 +114,14 @@ test('every folder it cannot take over is refused in plain words, and nothing is
     const target = folder.repo || folder;
     const text = line(target);
     assert.match(text, REFUSED, label);
-    assert.match(text, /Tell the user exactly this, then end your turn and run nothing: "`controller takeover` /, label);
+    // Off is checked on GitHub before it is said: the one read-only command, and its own words where it disagrees.
+    if (label === 'governance off') {
+      assert.match(text, /^[^]*Nothing is started\. Run exactly `node "[^"]+toolkit-governance\.cjs" takeover-check` in this folder once; it changes nothing\. Where its `state` is `off`, tell the user exactly this, then end your turn and run nothing: "`controller takeover` /, label);
+      assert.match(text, /For any other state, show the user its `text` exactly as printed instead, change nothing, then end your turn\.$/, label);
+    } else {
+      assert.match(text, /Tell the user exactly this, then end your turn and run nothing: "`controller takeover` /, label);
+      assert.doesNotMatch(text, /takeover-check/, label);
+    }
     const found = expected.exec(text);
     assert.ok(found, `${label}: ${text}`);
     if (found[1]) assert.equal(found[1].replace(/[:.,]$/, ''), folder.slug, label);

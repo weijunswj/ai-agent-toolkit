@@ -255,10 +255,8 @@ test('hostile text never throws and long inputs stay linear', () => {
     ['many tags with no close', `${'<relay reason="spawn"'.repeat(60000)}`],
     ['many escapes', opening({ note: '&lt;'.repeat(250000) })],
   ]) {
-    const started = process.hrtime.bigint();
-    outlineTool.outline(text);
-    const ms = Number(process.hrtime.bigint() - started) / 1e6;
-    assert.ok(ms < 3000, `${label}: ${Math.round(ms)} ms`);
+    const read = hostile.paceWithin(outlineTool.outline, text, 3000);
+    assert.ok(read.ok, `${label}: ${read.message}`);
   }
 });
 

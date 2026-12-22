@@ -455,3 +455,28 @@ test('session start reports a newer recorded repo version as action required', (
   assert.match(report, /Update record: The update record holds a newer version \(repo 99\.0\.0\)/);
   assert.match(report, /--sync-source repo --force-downgrade/);
 });
+
+// With nothing to update, a healthy start skips the state write, unless a problem it checked is still open.
+test('session start closes a solved install problem, so the same problem opens again when it comes back', (t) => {
+  const root = tmpRoot(t);
+  installToolkit(root, repoRoot);
+  const hub = path.join(root, '.ai-agent-toolkit', 'current');
+  currentCheckoutHub(root, hub, { bridge_versions_by_source: { repo: '99.0.0' } });
+  const statePath = path.join(hub, 'state.json');
+  const record = (version) => {
+    const state = JSON.parse(fs.readFileSync(statePath, 'utf8'));
+    writeJson(statePath, { ...state, bridge_versions_by_source: { ...state.bridge_versions_by_source, repo: version } });
+  };
+  const start = () => {
+    const result = hook(root, hub, repoRoot);
+    assert.equal(result.status, 0, result.stderr);
+    return result.stdout;
+  };
+  assert.match(start(), /action needed \(this session start\): Toolkit's record of its own updates/);
+  assert.match(start(), /action needed \(2 session starts in a row/);
+  record(BRIDGE_VERSION);
+  assert.doesNotMatch(start(), /action needed/);
+  assert.equal(JSON.parse(fs.readFileSync(statePath, 'utf8')).open_action_report, null);
+  record('99.0.0');
+  assert.match(start(), /action needed \(this session start\)/);
+});

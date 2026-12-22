@@ -1,0 +1,438 @@
+'use strict';
+
+// Whether a merge train waits for the owner: one that carries a RISKY pull request, or RISKY work no member's
+// review covers, does, with task auto-merge on too (gate rules). The merge hold asks this before a merge on
+// the standing answer goes through, the train tool's land before it names the route, and the sweep's owner
+// waits use the same tier rule (memberTier), so a note that says the owner's card is coming is true for
+// trains. The failure it prevents: a train landing RISKY work with no card.
+//
+// Nothing here trusts the train's own description, because whoever opens the train can edit it:
+//   - A train is known by its boarding commits (toolkit-merge-train.cjs, "Merge train: board #N at <sha>"
+//     merges on the head's first-parent line) or by the member table in its body, either one.
+//   - A branch with neither, whose own line merges work that is not on the default branch (pull requests merged
+//     by hand, a train wrapped in one more merge), is read as a train too. Its own commits and the edits in its
+//     own merges are what its own review covers, as for any lone pull request, so only what it merged counts.
+//   - Its members are every boarded pull request, every row of that table and every other open pull request
+//     whose head the train holds (a carried one has no boarding commit of its own). A member ejected after
+//     boarding still counts: its commits and their revert both land.
+//   - A member's tier is the highest of: what the repository's risk-tier list, on the default branch or at
+//     the train's head, gives the files the member changes (git, at the head it boarded, from every commit
+//     where it and the default branch parted); its review
+//     verdict's tier (its comments on GitHub); and the table's tier, which can only raise it.
+//   - What the train holds outside its members is read from every commit of its first-parent line: a commit of
+//     its own that changes a RISKY path by more than a version number, a merge edited on a RISKY path (it
+//     differs there from git's own merge of its two parents) by more than a version number bumped again over
+//     a newer default branch, and a merge of anything that is no member, no open pull request and not on the
+//     default branch.
+// All of it is counted from the default branch as GitHub has it now. A folder whose copy is behind would count
+// the default branch's own changes as a member's, and could miss a member that undoes one, so where that commit
+// is not here the hold says to fetch first. The merge names the head commit and GitHub refuses any other, so
+// the commits read here are what lands.
+//
+// Its own failure: a member, tier or commit that cannot be read in full (git, GitHub, a broken risk-tier list,
+// a table that names another head, no verdict, comments past the first page read, no time left) is `unread`,
+// and the hold asks the owner, naming what it did read. Accepted gaps: work put into a branch with no merge commit
+// (built on top of it, rebased, squashed or picked) is that branch's own, for its own review; a commit of the train's own
+// on paths that are not RISKY passes (land refuses it); and a member's verdict is as good as its comment, so
+// where its files are not RISKY, a RISKY verdict someone deleted or rewrote no longer counts.
+
+const { spawnSync } = require('node:child_process');
+
+const riskTier = require('./toolkit-risk-tier.cjs');
+const { mergeTrainRows } = require('../../skills/github-program-reconciler/scripts/issue-closure.cjs');
+const { VERDICT, WRITERS } = require('../../skills/github-program-reconciler/scripts/g2-verdict.cjs');
+
+const ORDER = Object.freeze(['LIGHT', 'NORMAL', 'RISKY']);
+const TIERS_FILE = '.github/toolkit-risk-tiers.json';
+const BOARDING = /^Merge train: board #/;
+const BOARDED = /^Merge train: board #([1-9]\d{0,8}) at ([0-9a-f]{12})$/;
+const RISKY_ROW = /^\| #([1-9]\d{0,8}) \| `[0-9a-f]{40}` \| RISKY \|/gm;
+const SHA = /^[0-9a-f]{40}$/;
+// A read with less than this left of the hook call does not start (the merge hold's own floor).
+const READ_FLOOR_MS = 1000;
+// Open pull requests are read a hundred at a time; a repository with more than this is not read in full.
+const MAX_OPEN_PAGES = 5;
+// RISKY files named for one commit, and commits named in one refusal.
+const MOST_NAMED = 5;
+const OUT_OF_TIME = 'Toolkit ran out of its own time before reading all of it';
+// A path as the refusal names it: whoever opened the train picks its file names, so an odd one is not repeated.
+const shown = file => (/^[\w.@+/-]{1,160}$/.test(file) ? file : 'a file with an unusual name');
+
+// How a refusal names each of the two.
+const TRAIN = 'a merge train';
+const BUNDLE = 'a branch with other work merged into it by hand';
+
+// What could not be read; the message is said to the agent as it is.
+class Unread extends Error {}
+
+const highest = tiers => tiers.reduce((top, tier) => (ORDER.indexOf(tier) > ORDER.indexOf(top) ? tier : top), 'LIGHT');
+
+// The pull requests a train body's table calls RISKY, which can only raise a tier.
+const riskyRows = body => new Set([...String(body || '').matchAll(RISKY_ROW)].map(match => Number(match[1])));
+
+// The tiers writers' verdict comments give a pull request at `head`, else at the head its newest verdict
+// names (a review carried over a main merge or a version bump). Empty when no verdict names a tier.
+function verdictTiers(comments, head) {
+  const verdicts = (comments || []).filter(comment => comment && WRITERS.includes(comment.author_association))
+    .map(comment => ({ at: Date.parse(comment.updated_at || comment.created_at), match: VERDICT.exec(String(comment.body || '').split(/\r?\n/)[0]) }))
+    .filter(entry => entry.match).map(({ at, match }) => ({ at, head: match[2], tier: match[3] }));
+  const here = verdicts.filter(entry => entry.head === head);
+  if (here.length) return here.map(entry => entry.tier);
+  const newest = verdicts.sort((a, b) => a.at - b.at).at(-1);
+  return newest ? verdicts.filter(entry => entry.head === newest.head).map(entry => entry.tier) : [];
+}
+
+// A train member's tier, or null when no verdict names one and its files are not RISKY (a generated change
+// that boarded with no review too, so its train asks). `lists` are the risk-tier lists that apply, `stated`
+// the tier the train's table gives it (or null).
+function memberTier({ files, comments, head, lists, stated = null }) {
+  const known = highest([riskTier.classify(files.map(path => ({ path })), lists).tier, ...(stated ? [stated] : [])]);
+  if (known === 'RISKY') return known;
+  const verdicts = verdictTiers(comments, head);
+  if (!verdicts.length) return null;
+  return highest([known, ...verdicts]);
+}
+
+// GitHub answered the GraphQL read with no answer to it: where it refuses that API (a cloud session, a spent
+// limit), the same facts are read through REST.
+class Refused extends Unread {}
+
+// What GitHub knows of a train's members, through the hook call's transport. `left` gives the milliseconds one
+// more read may take, or throws Unread. The train tool's land gives its own reader of the same two methods.
+// The failure the REST route prevents: where GitHub refuses GraphQL, every train and every branch with work
+// merged into it by hand waited for the owner, and running the merge again did not help.
+class GitHubTrainFacts {
+  #repository; #transport; #left; #rest = false;
+  // The numbers REST has shown to be pull requests.
+  #pulls = new Set();
+
+  constructor({ repository, transport, left }) {
+    this.#repository = repository;
+    this.#transport = transport;
+    this.#left = left;
+  }
+
+  // { main: the default branch's commit, open: [{ number, head }], comments: Map<number, its comments> }, the
+  // comments being those of `numbers`: one GraphQL read, and one more per further page of open pull requests.
+  // Where GitHub refuses GraphQL: one REST read for the default branch, one a page of open pull requests, one for
+  // each member's comments and one for each member that is not among the open ones.
+  read(numbers) {
+    return this.#either(() => this.#readGraphql(numbers), () => ({ main: this.#mainRest(), open: this.#openRest(), comments: this.#commentsRest(numbers) }));
+  }
+
+  comments(numbers) { return this.#either(() => this.#commentsIn(this.#graphql(this.#selection(numbers)), numbers), () => this.#commentsRest(numbers)); }
+
+  // GraphQL until GitHub refuses it once, then REST. A read that did not finish is not asked again another way.
+  #either(graphql, rest) {
+    if (!this.#rest) {
+      try { return graphql(); } catch (error) { if (!(error instanceof Refused)) throw error; }
+      this.#rest = true;
+    }
+    return rest();
+  }
+
+  #readGraphql(numbers) {
+    const open = [];
+    let first = null;
+    for (let page = 1, after = null; ; page += 1) {
+      const repo = this.#graphql(`defaultBranchRef { target { oid } } pullRequests(states:OPEN, first:100, after:$after, orderBy:{field:CREATED_AT, direction:ASC}) { pageInfo { hasNextPage endCursor } nodes { number headRefOid } }\n${page === 1 ? this.#selection(numbers) : ''}`, after);
+      const pulls = repo.pullRequests;
+      if (!Array.isArray(pulls?.nodes) || pulls.nodes.some(node => !Number.isSafeInteger(node?.number) || !SHA.test(node.headRefOid || '')) || typeof pulls.pageInfo?.hasNextPage !== 'boolean') throw new Unread('the open pull requests could not be read');
+      first ??= repo;
+      open.push(...pulls.nodes.map(({ number, headRefOid }) => ({ number, head: headRefOid })));
+      if (!pulls.pageInfo.hasNextPage) break;
+      if (page === MAX_OPEN_PAGES) throw new Unread('this repository has more open pull requests than Toolkit reads');
+      after = pulls.pageInfo.endCursor;
+    }
+    const main = first.defaultBranchRef?.target?.oid;
+    if (!SHA.test(main || '')) throw new Unread('GitHub did not say where the default branch is');
+    return { main, open, comments: this.#commentsIn(first, numbers) };
+  }
+
+  #selection(numbers) { return numbers.map(number => `p${number}: pullRequest(number:${number}) { number comments(last:100) { pageInfo { hasPreviousPage } nodes { body authorAssociation createdAt updatedAt } } }`).join('\n'); }
+
+  #commentsIn(repo, numbers) {
+    return new Map(numbers.map(number => {
+      const found = repo[`p${number}`];
+      if (found?.number !== number || !Array.isArray(found.comments?.nodes) || found.comments.pageInfo?.hasPreviousPage !== false) throw new Unread(`the review comments of #${number} could not be read in full`);
+      return [number, found.comments.nodes.map(node => ({ body: node?.body, author_association: node?.authorAssociation, created_at: node?.createdAt, updated_at: node?.updatedAt }))];
+    }));
+  }
+
+  #graphql(selection, after = null) {
+    const [owner, name] = this.#repository.split('/');
+    const unread = new Unread('GitHub did not answer the read of its members');
+    const timeoutMs = this.#left();
+    let response;
+    try {
+      response = this.#transport().request('POST', 'graphql', { query: `query trainMembers($owner:String!,$name:String!${/\$after/.test(selection) ? ',$after:String' : ''}){repository(owner:$owner,name:$name){${selection}}}`,
+        variables: { owner, name, ...(/\$after/.test(selection) ? { after } : {}) } }, { timeoutMs });
+    } catch { this.#left(); throw unread; }
+    const repo = response?.json?.data?.repository;
+    if (response?.status !== 200 || response.json?.errors?.length || !repo) throw new Refused(unread.message);
+    return repo;
+  }
+
+  // With no branch named, GitHub lists the default branch's commits, the newest first.
+  #mainRest() {
+    const main = this.#get(`repos/${this.#repository}/commits?per_page=1`)[0]?.sha;
+    if (!SHA.test(main || '')) throw new Unread('GitHub did not say where the default branch is');
+    return main;
+  }
+
+  // A pull request that closes between two pages can move another one page back, unseen: a merge of its head is
+  // then of nobody's, which asks.
+  #openRest() {
+    const open = [];
+    for (let page = 1; ; page += 1) {
+      const pulls = this.#get(`repos/${this.#repository}/pulls?state=open&sort=created&direction=asc&per_page=100&page=${page}`);
+      if (pulls.some(pull => !Number.isSafeInteger(pull?.number) || !SHA.test(pull.head?.sha || ''))) throw new Unread('the open pull requests could not be read');
+      for (const { number, head } of pulls) { this.#pulls.add(number); open.push({ number, head: head.sha }); }
+      if (pulls.length < 100) return open;
+      if (page === MAX_OPEN_PAGES) throw new Unread('this repository has more open pull requests than Toolkit reads');
+    }
+  }
+
+  // Each pull request's comments, oldest first: more than a hundred is not read in full, as through GraphQL. GitHub
+  // keeps an issue's comments at the same address, so each number is first shown to be a pull request: a comment on
+  // an issue would else count as the review of a member nobody reviewed.
+  #commentsRest(numbers) {
+    return new Map(numbers.map(number => {
+      if (!this.#pulls.has(number)) this.#get(`repos/${this.#repository}/pulls/${number}`, { holds: pull => pull?.number === number, unread: `#${number} could not be read as a pull request` });
+      this.#pulls.add(number);
+      const page = at => this.#get(`repos/${this.#repository}/issues/${number}/comments?per_page=100&page=${at}`);
+      const comments = page(1);
+      if (comments.length >= 100 && page(2).length) throw new Unread(`the review comments of #${number} could not be read in full`);
+      return [number, comments.map(comment => ({ body: comment?.body, author_association: comment?.author_association, created_at: comment?.created_at, updated_at: comment?.updated_at }))];
+    }));
+  }
+
+  // What GitHub answers at `endpoint`, refused as `message` unless it `holds` what is read.
+  #get(endpoint, { holds = Array.isArray, unread: message = 'GitHub did not answer the read of its members' } = {}) {
+    const unread = new Unread(message);
+    const timeoutMs = this.#left();
+    let response;
+    try { response = this.#transport().request('GET', endpoint, undefined, { timeoutMs }); } catch { this.#left(); throw unread; }
+    if (response?.status !== 200 || !holds(response.json)) throw unread;
+    return response.json;
+  }
+}
+
+// Reads one pull request as a train. `base` is this folder's copy of the default branch's commit,
+// `transport` a function giving the hook call's GitHub transport (or `facts` a reader like
+// GitHubTrainFacts), and `deadline` the call's performance.now() end.
+class TrainOwner {
+  #cwd; #base; #repository; #facts; #deadline; #run;
+
+  constructor({ cwd, base, repository, transport, facts = null, deadline = Infinity, run = spawnSync }) {
+    this.#cwd = cwd;
+    this.#base = base;
+    this.#repository = repository;
+    this.#facts = facts || new GitHubTrainFacts({ repository, transport, left: () => this.#left() });
+    this.#deadline = deadline;
+    this.#run = run;
+  }
+
+  // null when `pull` (GitHub's REST pull request) at `head` is no train, or a train that lands no RISKY work;
+  // else { what: TRAIN or BUNDLE, risky: the members known to be RISKY, outside: what it holds outside its members, as phrases,
+  // unread: why the rest is not known (or null), behind: whether fetching the default branch comes first }.
+  waits(pull, head) {
+    const found = { what: TRAIN, risky: [], outside: [], unread: null, behind: false };
+    const attempt = read => {
+      try { return read(); } catch (error) { found.unread ??= error instanceof Unread ? error.message : 'its members could not be read'; return undefined; }
+    };
+    let train = attempt(() => this.#train(pull, head, this.#base));
+    if (train === null) return null;
+    if (!train) return found;
+    found.what = train.what;
+    const facts = attempt(() => this.#facts.read([...train.members.keys()]));
+    if (facts && facts.main !== this.#base) {
+      const here = attempt(() => this.#isHere(facts.main));
+      if (here === undefined) return found;
+      if (!here) return { ...found, unread: 'this folder\'s copy of the default branch is behind GitHub\'s', behind: true };
+      train = attempt(() => this.#train(pull, head, facts.main));
+      if (train === null) return null;
+      if (!train) return found;
+    }
+    const { base, members, held } = train;
+    const comments = new Map(facts?.comments);
+    const others = (facts?.open || []).filter(({ number, head: at }) => number !== pull?.number && !members.has(number) && held.has(at));
+    for (const { number, head: at } of others) members.set(number, at);
+    if (others.length) for (const [number, list] of attempt(() => this.#facts.comments(others.map(({ number }) => number))) || []) comments.set(number, list);
+    const lists = attempt(() => [base, head].map(commit => this.#tierList(commit)));
+    if (!lists) return found;
+    const stated = riskyRows(pull?.body);
+    const untiered = [];
+    for (const [number, at] of [...members].sort(([a], [b]) => a - b)) {
+      const tier = attempt(() => memberTier({ files: this.#files(base, at), comments: comments.get(number), head: at, lists, stated: stated.has(number) ? 'RISKY' : null }));
+      if (tier === 'RISKY') found.risky.push(number);
+      if (tier === null) untiered.push(`#${number}`);
+    }
+    if (untiered.length) found.unread ??= `no review verdict names the tier of ${untiered.join(', ')}`;
+    attempt(() => this.#outside(train, head, lists, Boolean(facts), found.outside));
+    return found.risky.length || found.outside.length || found.unread ? found : null;
+  }
+
+  // Why the merge of `pull` at `head` waits for the user's own approval, as { why, first }, `first` being the
+  // step that comes before asking them (or null); null when it does not wait.
+  reason(pull, head) {
+    const found = this.waits(pull, head);
+    if (!found) return null;
+    const name = `${this.#repository}#${pull.number} is ${found.what}`;
+    const needs = 'so this merge needs the user\'s typed approval.';
+    if (found.behind) {
+      return { why: `${name}, but Toolkit could not tell whether it lands a RISKY pull request (${found.unread}; git fetch origin brings it up to date), ${needs}`,
+        first: `${name} and ${found.unread}: run git fetch origin, then run this merge again. Only if it is refused again:` };
+    }
+    const lands = [...(found.risky.length ? [`lands RISKY ${found.risky.map(number => `#${number}`).join(', ')}`] : []), ...(found.outside.length ? [outsideText(found.outside)] : [])];
+    if (!lands.length) return { why: `${name}, but Toolkit could not tell whether it lands a RISKY pull request (${found.unread}), ${needs}`, first: null };
+    const summary = [...(found.risky.length ? ['its RISKY pull requests'] : []), ...(found.outside.length ? ['those changes'] : [])].join(' and ');
+    return { why: `${name} that ${lands.join(' and ')}, and ${found.outside.length ? 'work like that' : 'a RISKY pull request'} waits for the owner, ${needs} Name ${summary} in the merge summary${found.unread ? `, and say there may be more: Toolkit could not read all of it (${found.unread})` : ''}.`, first: null };
+  }
+
+  #left() {
+    const left = this.#deadline - globalThis.performance.now();
+    if (left < READ_FLOOR_MS) throw new Unread(OUT_OF_TIME);
+    return left === Infinity ? undefined : Math.ceil(left);
+  }
+
+  #spawn(args) {
+    return this.#run('git', ['--no-replace-objects', ...args], { cwd: this.#cwd, encoding: 'utf8', windowsHide: true, maxBuffer: 64 * 1024 * 1024, timeout: this.#left() });
+  }
+
+  #git(args) {
+    const run = this.#spawn(args);
+    if (run.error?.code === 'ETIMEDOUT') throw new Unread(OUT_OF_TIME);
+    if (run.error || run.status !== 0) throw new Unread(`git could not read its commits here (${args[0]})`);
+    return run.stdout;
+  }
+
+  // Whether this folder has the commit; git gives no line for one it lacks.
+  #isHere(commit) { return this.#git(['rev-list', '--ignore-missing', '--max-count=1', commit]).trim() === commit; }
+
+  // The train `pull` is at `head`, counted from the default branch at `base`: { what, base, members: Map<number,
+  // the head it boarded at>, held: every commit it holds that `base` does not }, or null when it is no train.
+  #train(pull, head, base) {
+    const line = this.#git(['log', '--first-parent', '--no-show-signature', '--format=%P%x09%s', `${base}..${head}`]).split('\n').filter(Boolean).map(entry => {
+      const tab = entry.indexOf('\t');
+      return { parents: entry.slice(0, tab).split(' ').filter(Boolean), subject: entry.slice(tab + 1) };
+    });
+    const rows = mergeTrainRows(pull?.body) || [];
+    const boardings = line.filter(commit => commit.parents.length > 1 && BOARDING.test(commit.subject));
+    const train = boardings.length || rows.length;
+    if (!train && line.every(commit => commit.parents.length < 2)) return null;
+    const held = new Set(this.#git(['rev-list', `${base}..${head}`]).split('\n').filter(Boolean));
+    if (!train && !line.some(commit => commit.parents.slice(1).some(parent => held.has(parent)))) return null;
+    return { what: train ? TRAIN : BUNDLE, base, held, members: this.#boarded(boardings, rows, held) };
+  }
+
+  // Every boarded or listed member: Map<number, the head it boarded at>.
+  #boarded(boardings, rows, held) {
+    const members = new Map();
+    const add = (number, head) => {
+      if (members.has(number) && members.get(number) !== head) throw new Unread(`it names two heads for #${number}`);
+      members.set(number, head);
+    };
+    for (const { parents, subject } of boardings) {
+      const match = BOARDED.exec(subject);
+      if (!match || parents.length !== 2 || !parents[1].startsWith(match[2])) throw new Unread('one of its boarding commits is not as the train tool writes it');
+      add(Number(match[1]), parents[1]);
+    }
+    for (const row of rows) {
+      if (!held.has(row.head)) throw new Unread(`its table lists #${row.pr} at a head the train does not hold`);
+      add(row.pr, row.head);
+    }
+    return members;
+  }
+
+  // Adds to `found` a phrase for each commit of the train's own line that lands RISKY work no member's review
+  // covers, or work nobody can tier. With the open pull requests not read (`listed` false), which already asks,
+  // a merged part is not called one of nobody's.
+  #outside({ what, base, members, held }, head, lists, listed, found) {
+    const boarded = new Set(members.values());
+    for (const { id, parents, files } of this.#line(base, head)) {
+      const name = `commit ${id.slice(0, 7)}`;
+      if (parents.length !== 1 && parents.length !== 2) { found.push(`${name} has ${parents.length} parents`); continue; }
+      if (listed && parents.length === 2 && held.has(parents[1]) && !boarded.has(parents[1])) found.push(`${name} merges ${parents[1].slice(0, 7)}, which is no member, no open pull request and not on the default branch`);
+      if (what === BUNDLE) continue;
+      const risky = [];
+      for (const file of files) {
+        if (riskTier.classify([{ path: file }], lists).tier !== 'RISKY' || (parents.length === 1 ? this.#onlyVersion(parents[0], id, file, lists) : this.#bumpedAgain(parents, id, file, lists, held))) continue;
+        risky.push(file);
+        if (risky.length > MOST_NAMED) break;
+      }
+      if (risky.length) found.push(`${name} ${parents.length === 2 ? 'is a merge edited in' : 'changes'} RISKY ${risky.slice(0, MOST_NAMED).map(shown).join(', ')}${risky.length > MOST_NAMED ? ' and more' : ''}`);
+    }
+  }
+
+  // The train's first-parent commits, newest first: { id, parents, files }, the files being what the commit
+  // changes or, for a merge, where it differs from git's own merge of its parents. A path that reads like an
+  // entry breaks the chain from head to parent, which refuses.
+  #line(base, head) {
+    const line = [];
+    let next = head;
+    for (const part of this.#git(['log', '--first-parent', '--remerge-diff', '--no-renames', '--no-relative', '--ignore-submodules=none', '--no-show-signature', '--name-only', '-z', '--format=%x01%H %P%x01', `${base}..${head}`]).split('\0')) {
+      const entry = /^\x01([0-9a-f]{40})((?: [0-9a-f]{40})*) ?\x01$/.exec(part);
+      if (entry) {
+        if (entry[1] !== next) throw new Unread('its commits could not be read in order');
+        line.push({ id: entry[1], parents: entry[2].split(' ').filter(Boolean), files: [] });
+        next = line.at(-1).parents[0];
+      } else {
+        const file = part.replace(/^\n/, '');
+        if (file) { if (!line.length) throw new Unread('its commits could not be read in order'); line.at(-1).files.push(file); }
+      }
+    }
+    return line;
+  }
+
+  // Whether a commit changes a file only in its version numbers, as the train's bump does (the tier tool's rule).
+  #onlyVersion(parent, id, file, lists) {
+    const changes = new riskTier.GitChange(this.#cwd, (command, args) => this.#spawn(args)).changes(`${parent}..${id}`, file);
+    return changes !== null && riskTier.classify([{ path: file, ...changes }], lists).tier !== 'RISKY';
+  }
+
+  // Whether a merge of the default branch into the train edits a file only to number the version again. The
+  // file must be the default branch's own but for its version number, and the train must not have changed more
+  // of it than that since the two parted: else the merge could put back an older text of the default branch's.
+  #bumpedAgain([train, other], id, file, lists, held) {
+    if (held.has(other)) return false;
+    const bases = this.#mergeBases(train, other);
+    return bases.length === 1 && [[bases[0], train], [other, id]].every(([from, to]) => !this.#differs(from, to, file) || this.#onlyVersion(from, to, file, lists));
+  }
+
+  #differs(from, to, file) { return this.#git(['diff-tree', '-r', '--no-renames', '--name-only', from, to, '--', `:(top,literal)${file}`]).trim() !== ''; }
+
+  #mergeBases(one, other) { return this.#git(['merge-base', '--all', one, other]).split('\n').filter(Boolean); }
+
+  // Paths the member changes since it left the default branch, a rename as both of its names. Where the two
+  // parted at two commits (each merged the other's work), its own change is counted from git's merge of those
+  // two, as git itself counts it when the member lands, and a path they conflict on is the member's.
+  #files(base, head) {
+    const bases = this.#mergeBases(base, head);
+    if (bases.length > 2) throw new Unread(`commit ${head.slice(0, 7)} and the default branch parted at ${bases.length} commits`);
+    const [from, ...conflicts] = bases.length === 1 ? bases : this.#mergedTree(bases);
+    return [...this.#git(['diff-tree', '-r', '-z', '--no-renames', '--name-only', from, head]).split('\0').filter(Boolean), ...conflicts];
+  }
+
+  // Git's own merge of two commits, touching no work tree: [its tree, each path they conflict on]. Git ends
+  // with 1 on a conflict, the tree then holding the marked text.
+  #mergedTree(commits) {
+    const run = this.#spawn(['merge-tree', '--write-tree', '-z', '--name-only', '--no-messages', ...commits]);
+    if (run.error?.code === 'ETIMEDOUT') throw new Unread(OUT_OF_TIME);
+    const found = String(run.stdout || '').split('\0').filter(Boolean);
+    if (run.error || (run.status !== 0 && run.status !== 1) || !SHA.test(found[0] || '')) throw new Unread('git could not read its commits here (merge-tree)');
+    return found;
+  }
+
+  // The repository's risk-tier list at a commit, or the built-in one where that commit has none.
+  #tierList(commit) {
+    if (!this.#git(['ls-tree', '--full-tree', '--name-only', commit, '--', TIERS_FILE]).trim()) return riskTier.DEFAULT_CONFIG;
+    const text = this.#git(['cat-file', 'blob', `${commit}:${TIERS_FILE}`]);
+    try { return riskTier.parseConfig(text, TIERS_FILE); } catch { throw new Unread(`the repository's risk-tier list (${TIERS_FILE}) is not readable`); }
+  }
+}
+
+// What a train holds outside its members, as part of a sentence about the train.
+const outsideText = outside => `holds changes no member's review covers (${outside.slice(0, MOST_NAMED).join('; ')}${outside.length > MOST_NAMED ? `; and ${outside.length - MOST_NAMED} more` : ''})`;
+
+module.exports = Object.freeze({ TrainOwner, memberTier, riskyRows });

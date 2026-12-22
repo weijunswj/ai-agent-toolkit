@@ -209,11 +209,11 @@ test('the Codex session-start hook writes nothing before setup or with auto-sync
   assert.equal(raised.lines.length, 1, 'every raise prints one session line');
   assert.match(raised.lines[0], /Codex project_doc_max_bytes \(~\/\.codex\/config\.toml\): raised to 65536 \(was the default 32768\); --remove puts it back/);
   assert.match(read(config), /^# AI-AGENT-TOOLKIT:global-rules:BEGIN PROJECT-DOC-MAX-BYTES previous=none created=yes\nproject_doc_max_bytes = 65536\n/);
-  const { codexGlobalRulesReportEntry } = require('../scripts/toolkit-local-bridge.cjs');
-  const entry = codexGlobalRulesReportEntry(raised.result);
-  assert.equal(entry.checks[0].updated, true, 'every raise is an update-report entry');
-  assert.match(entry.checks[0].summary, /raised to 65536/);
-  assert.equal(codexGlobalRulesReportEntry(capture(() => maybeRefreshCodexGlobalRules(hook, consent, h.env)).result), null, 'nothing new, no entry');
+  const { codexGlobalRulesCheck } = require('../scripts/toolkit-local-bridge.cjs');
+  const entry = codexGlobalRulesCheck(raised.result);
+  assert.equal(entry.updated, true, 'every raise is an update-report entry');
+  assert.match(entry.summary, /raised to 65536/);
+  assert.equal(codexGlobalRulesCheck(capture(() => maybeRefreshCodexGlobalRules(hook, consent, h.env)).result), null, 'nothing new, no entry');
   assert.equal(maybeRefreshCodexGlobalRules({ hook: true, syncSource: 'claude-plugin' }, consent, h.env), null);
 });
 

@@ -13,6 +13,7 @@
 // Without --apply it prints the file. Any session may write it: it is evidence, not programme state.
 
 const { ProgrammeError } = require('./resolve-executable.cjs');
+const { MAIN } = require('./programme-jobs.cjs');
 
 const USAGE = 'Usage: programme.cjs handover --issue <n> [--gate G0|G1|G2|controller] [--plan <https url>] [--evidence <https url>]... [--note <text>] [--apply] [--json] [--repo-root <dir>]';
 const GATES = ['G0', 'G1', 'G2', 'controller'];
@@ -95,17 +96,19 @@ function sectionLines(text, heading) {
 }
 
 // The state a task's handover file draws, as 12 hex of SHA-256 over its canonical subset: lifecycle,
-// gate (role, state, assignment, returns), release, next action, PRs (number, state, head), UAT state
+// gate (role, state, assignment, returns) and that of each named job with its review, release, next action, PRs (number, state, head), UAT state
 // and head, review verdicts, blockers and the keep-open reason and time. CI checks, timestamps, the
 // revision, findings and decisions churn or are linked live, so they are left out. The file carries it on
 // one hidden line (DIGEST_LINE); a file without it, or with another, no longer matches the state.
 function stateDigest(child) {
-  const { canonical, sha256 } = require('./programme-state.cjs');
-  const gate = child.gate || {};
+  const { canonical, sha256, jobsOf } = require('./programme-state.cjs');
+  const gateOf = (gate = {}) => ({ role: gate.role ?? null, state: gate.state ?? null, assignment: gate.assignment?.id ?? null, returns: (gate.returns || []).map(entry => [entry.return_id ?? null, entry.verdict ?? null, entry.consumed ?? null]) });
+  const jobs = jobsOf(child);
+  const named = jobs.named ? { jobs: jobs.views().slice(1).map(({ name, doc }) => [name, gateOf(doc.gate), doc.review.verdicts, doc.next_action]) } : {};
   const keep = child.private?.keep_open;
   return sha256(JSON.stringify(canonical({
     lifecycle: child.lifecycle ?? null, release: child.release ?? null, next: child.next_action ?? null,
-    gate: { role: gate.role ?? null, state: gate.state ?? null, assignment: gate.assignment?.id ?? null, returns: (gate.returns || []).map(entry => [entry.return_id ?? null, entry.verdict ?? null, entry.consumed ?? null]) },
+    gate: gateOf(child.gate || {}), ...named,
     prs: [child.pr, ...(child.prs || [])].filter(pr => pr && typeof pr === 'object').map(pr => [pr.number ?? null, pr.state ?? null, pr.head ?? null]),
     uat: [child.uat?.state ?? null, child.uat?.at_head ?? null], review: child.review?.verdicts || [], blockers: child.blockers || [],
     keep: keep && typeof keep === 'object' ? [keep.reason ?? null, keep.at ?? null] : null,
@@ -127,10 +130,11 @@ function fileDigest(text) {
 
 function renderHandover(facts) {
   const { issue, title, open, chain, child, findings, decisions, plan, evidence, note, gate, at } = facts;
-  const gateText = [child.gate?.role, child.gate?.state].filter(Boolean).join(' ') || '-';
+  const jobs = require('./programme-state.cjs').jobsOf(child);
+  const gateText = jobs.gated().map(({ name, doc }) => [jobs.named ? `slice ${name}` : null, doc.gate?.role, doc.gate?.state, jobs.named ? `(${doc.gate.assignment?.id || 'no assignment'})` : null].filter(Boolean).join(' ')).filter(Boolean).join(', ') || '-';
   const prs = [child.pr, ...(child.prs || [])].filter(pr => pr?.number && ['OPEN', 'DRAFT'].includes(pr.state));
   const unique = [...new Map(prs.map(pr => [pr.number, pr])).values()];
-  const verdict = pr => (child.review?.verdicts || []).filter(entry => entry.head === pr.head).map(entry => `${entry.verdict} at ${short(entry.head)}`).join(', ') || '-';
+  const verdict = pr => (jobs.forPr(pr.number).review?.verdicts || []).filter(entry => entry.head === pr.head).map(entry => `${entry.verdict} at ${short(entry.head)}`).join(', ') || '-';
   const checks = pr => (pr.checks && pr.checks.at_head === pr.head ? `${pr.checks.state} ${pr.checks.required_passed}/${pr.checks.required_total}` : 'UNKNOWN');
   return [
     `# HANDOVER #${issue}: ${title}`, '',
@@ -139,6 +143,7 @@ function renderHandover(facts) {
     `- PATH: ${chain.map(number => `#${number}`).join(' > ')}`,
     `- Status: ${child.lifecycle}; gate ${gateText}; release ${child.release || '-'}`,
     `- Next action: ${child.next_action}`,
+    ...(jobs.named ? jobs.live().filter(({ name }) => name !== MAIN).map(({ name, doc }) => `- Next action, slice ${name}: ${doc.next_action}`) : []),
     `- Last updated: ${at} ${/^(?:by|after|at) /.test(gate) ? gate : `at the end of ${gate}`}`, '',
     '## OPEN PRS', '',
     ...(unique.length ? unique.map(pr => `- #${pr.number} ${pr.state} at ${short(pr.head)}; CI ${checks(pr)}; review ${verdict(pr)}; UAT ${child.uat?.state || '-'}`) : ['- None.']), '',
@@ -249,11 +254,15 @@ class ParentHandover {
     const prLine = row => `- #${row.number}${row.draft ? ' (draft)' : ''}${row.where === 'store' ? ' in the evidence store' : `: ${this.safe(this.line(row.title || '-', TITLE_LIMIT), 'title withheld')}`}; `
       + `${row.task ? `task #${row.task}` : 'no task'}; CI ${row.where === 'store' ? '-' : ci(row)}; next: ${this.safe(this.line(row.next || '-', NOTE_LIMIT), 'withheld; open the task')}`;
     // A finished task's leftover gate is not in flight (it never counts as live work or a lane).
-    const gates = tasks.filter(({ outcome, doc }) => state.LIVE_GATE_STATES.includes(doc.gate?.state) && !state.isFinished(outcome, doc))
-      .map(({ outcome, doc }) => `- #${outcome.issue} ${doc.gate.role || '-'} ${doc.gate.state}${doc.gate.assignment?.id ? ` (${doc.gate.assignment.id})` : ''}`);
-    // A plan with no build: the task's G0 return is accepted and no later gate was assigned.
-    const plans = tasks.filter(({ doc }) => doc.gate?.role === 'G0' && state.currentGateAccepted(doc) && !state.TERMINAL_LIFECYCLES.includes(doc.lifecycle))
-      .map(({ outcome }) => `- #${outcome.issue}: G0 accepted; no G1 assigned yet`);
+    const gates = tasks.filter(({ outcome, doc }) => !state.isFinished(outcome, doc)).flatMap(({ outcome, doc }) => state.jobsOf(doc).live()
+      .map(({ name, doc: { gate } }) => `- #${outcome.issue}${state.jobsOf(doc).named ? ` slice ${name}` : ''} ${gate.role || '-'} ${gate.state}${gate.assignment?.id ? ` (${gate.assignment.id})` : ''}`));
+    // A plan with no build: a job's G0 return is accepted and it has no later gate. The task's own plan is also built by
+    // any slice's G1; a slice's only by its own.
+    const plans = tasks.filter(({ doc }) => !state.TERMINAL_LIFECYCLES.includes(doc.lifecycle)).flatMap(({ outcome, doc }) => {
+      const jobs = state.jobsOf(doc).views();
+      return jobs.filter(({ name, doc: view }) => view.gate?.role === 'G0' && state.currentGateAccepted(view) && (name !== MAIN || !jobs.some(job => job.doc.gate?.role === 'G1')))
+        .map(({ name }) => `- #${outcome.issue}${jobs.length > 1 ? ` slice ${name}` : ''}: G0 accepted; no G1 assigned yet`);
+    });
     const decisions = recentDecisions(state, this.history, this.binding, this.issue, list);
     const text = [
       `# HANDOVER #${this.issue}: ${this.safe(this.line(title || `Issue ${this.issue}`, TITLE_LIMIT), 'title withheld')}`, '',

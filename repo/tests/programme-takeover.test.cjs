@@ -9,6 +9,7 @@ const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
 const test = require('node:test');
+const { formatTakeover } = require('../../skills/github-program-reconciler/scripts/programme-takeover.cjs');
 const { state, FakeGitHub, fixture, wroteNothing, REPO, STORE_PATH, PARENT_FILE, PREFIX, MINUTE, controller, NEW, WORDS, PAGE, POSTS, READS_RECORD, CLAIMS } = require('./programme-takeover-fixture.cjs');
 
 test('1 an unheld parent does not move without a record; a takeover appoints with one', () => {
@@ -24,7 +25,7 @@ test('1 an unheld parent does not move without a record; a takeover appoints wit
   assert.equal(error, null, error?.message);
   assert.deepEqual([fx.fence().epoch, fx.fence().holder_session], [1, NEW]);
   assert.match(fx.records()[0].body, /; epoch 0 to 1, appointment; no previous writer holds the parent; next: /);
-  assert.deepEqual(fx.parentDoc().private, { takeovers: [{ comment_id: result.record.comment_id, from_epoch: 0 }] }, 'nobody is retired by an appointment');
+  assert.deepEqual({ ...fx.parentDoc().private, queue_numbers: undefined }, { queue_numbers: undefined, takeovers: [{ comment_id: result.record.comment_id, from_epoch: 0 }] }, 'nobody is retired by an appointment');
 });
 
 test('P6 a takeover of a parent that setup held is an appointment: no stop proof, and toolkit-setup is never retired', () => {
@@ -35,7 +36,7 @@ test('P6 a takeover of a parent that setup held is an appointment: no stop proof
   assert.deepEqual([fx.fence().epoch, fx.fence().holder_session, fx.fence().holder_prefix], [2, NEW, PREFIX]);
   assert.equal(result.stop, null, 'an appointment reads no stop proof');
   assert.match(fx.records()[0].body, /; epoch 1 to 2, appointment; setup held the parent; no controller had; next: /);
-  assert.deepEqual(fx.parentDoc().private, { takeovers: [{ comment_id: result.record.comment_id, from_epoch: 1 }] }, 'toolkit-setup is never in retired_holders');
+  assert.deepEqual({ ...fx.parentDoc().private, queue_numbers: undefined }, { queue_numbers: undefined, takeovers: [{ comment_id: result.record.comment_id, from_epoch: 1 }] }, 'toolkit-setup is never in retired_holders');
 });
 
 test('P7 a parent a controller holds keeps its stop proof: a write just now refuses the takeover, and setup is no excuse', () => {
@@ -97,7 +98,9 @@ test('3 a quiet held parent: one record, then one claim, both read back', () => 
   assert.ok(calls.findIndex((call, at) => at > posted && READS_RECORD(call)) < claimed, 'the record is read back before the claim');
   assert.ok(calls.some((call, at) => at > claimed && call.method === 'GET' && call.path.includes('/parent-421.json?ref=')), 'the claim is read back');
   assert.deepEqual([fx.fence().epoch, fx.fence().holder_session, fx.fence().holder_prefix], [2, NEW, PREFIX]);
-  assert.deepEqual(fx.parentDoc().private, { retired_holders: [controller.session], takeovers: [{ comment_id: result.record.comment_id, from_epoch: 1 }] });
+  const { queue_numbers: numbers, ...stored } = fx.parentDoc().private;
+  assert.deepEqual(stored, { retired_holders: [controller.session], takeovers: [{ comment_id: result.record.comment_id, from_epoch: 1 }] });
+  assert.deepEqual(Object.keys(numbers), ['423'], 'a takeover keeps the record of who was placed');
   const [record] = fx.records();
   assert.equal(record.body, `${PREFIX}091 TAKEOVER: controller ${NEW} on test harness (host evidence read); Toolkit main ${'1'.repeat(40)}; CONTROLLER.md blob ${'2'.repeat(40)}; epoch 1 to 2;`
     + ` old writer stopped: its last own write is comment ${result.stop.last_write.key} at ${result.stop.last_write.at}, 10 minutes or more before this record; next: read the repository map.`);
@@ -493,6 +496,112 @@ test('8 a number another comment took first: the record moves to the next free o
   wroteNothing(far, unknown, 'no number');
 });
 
+// The first controller takeover in a repository with a long history (16 Dec 2026, live): setup had just
+// drawn the parent, over 1,000 older comments were there, and the takeover refused because it could not
+// tell "no record yet" from "record further back".
+const SETUP = { session: 'toolkit-setup', prefix: PREFIX };
+const turned = (fx, governance) => fx.github.putFile('.github/toolkit-programme.json', { governance }, `Set repository governance ${governance}`);
+const chat = fx => { for (let n = 0; n < 1001; n += 1) fx.github.addComment(423, { body: 'chat' }); };
+
+test('a fresh parent past 1,000 comments starts at 001: setup still holds it, and every comment in the repository was read', () => {
+  const fx = fixture({ holder: SETUP });
+  chat(fx);
+  turned(fx, 'enabled');
+  const dry = fx.dry();
+  assert.deepEqual(dry.result?.holds, [], JSON.stringify(dry.result?.holds || dry.error?.message));
+  assert.ok(dry.result.record.line.startsWith(`${PREFIX}001 TAKEOVER: `), dry.result.record.line);
+  wroteNothing(fx, dry, 'the dry run');
+  const run = fx.takeover();
+  assert.equal(run.error, null, run.error?.message);
+  assert.equal(run.result.record.record_id, `${PREFIX}001`);
+  assert.deepEqual([fx.fence().epoch, fx.fence().holder_session], [2, NEW]);
+  // Governance on, off and on again with no controller and no record in either time: still a first takeover.
+  const again = fixture({ holder: SETUP });
+  chat(again);
+  for (const governance of ['enabled', 'disabled', 'enabled']) turned(again, governance);
+  assert.equal(again.takeover().result?.record.record_id, `${PREFIX}001`);
+});
+
+test('a parent past 1,000 comments that may have an earlier record refuses and says what to do, and that way out works', () => {
+  const refuses = (fx, why) => {
+    const run = fx.takeover();
+    assert.equal(run.error?.code, 'RECORD_NUMBER_UNREADABLE', why);
+    wroteNothing(fx, run, why);
+    const { result } = fx.dry();
+    assert.deepEqual([result.ready, result.record, result.holds.map(entry => entry.code)], [false, null, ['RECORD_NUMBER_UNREADABLE']], why);
+    return run.error.message;
+  };
+  // An earlier controller, its record further back than the comments read.
+  const held = fixture();
+  turned(held, 'enabled');
+  held.github.addComment(423, { body: `${PREFIX}007 TAKEOVER: an earlier controller` });
+  chat(held);
+  held.wait(11);
+  const message = refuses(held, 'a controller holds the parent');
+  assert.match(message, /node "[^"]+[\\/]programme\.cjs" trace 421 /);
+  assert.ok(message.includes(`"Newest record: ${PREFIX}<number>"`), message);
+  assert.match(message, /If there is none, stop and report that to the owner/);
+  held.github.addComment(421, { body: `Newest record: ${PREFIX}007` });
+  held.wait(11);
+  assert.equal(held.takeover().result?.record.record_id, `${PREFIX}008`, 'the way out it names works');
+  // A parent no controller ever held, with a record anywhere in the repository's comments: its number is named,
+  // and never given out again (PR 2138 G2 M2: each of these started at 001).
+  const named = (why, records, { login, association } = {}, off = false) => {
+    const fx = fixture({ holder: SETUP });
+    if (off) turned(fx, 'enabled');
+    for (const number of records) fx.github.addComment(421, { body: `${PREFIX}${number} OWNER-DECISION: earlier`, ...(login ? { login, association } : {}) });
+    if (off) turned(fx, 'disabled');
+    return { fx, why, top: `${PREFIX}${records.at(-1)}`, login };
+  };
+  const before = named('records from before the programme file', ['001', '002', '007']);
+  chat(before.fx);
+  turned(before.fx, 'enabled');
+  const during = named('a record posted while the turn-on pull request was open', ['001']);
+  chat(during.fx);
+  turned(during.fx, 'enabled');
+  const offOn = named('governance off and on again', ['007'], {}, true);
+  chat(offOn.fx);
+  turned(offOn.fx, 'enabled');
+  const left = fixture({ holder: SETUP });
+  chat(left);
+  turned(left, 'enabled');
+  left.github.addComment(421, { body: `${PREFIX}005 OWNER-DECISION: by an account since removed`, login: 'left', association: 'NONE' });
+  // The same account with few comments, all of them read at once.
+  const few = named('a record by an account that left, few comments', ['005'], { login: 'left', association: 'NONE' });
+  for (const { fx, why, top, login } of [before, during, offOn, { fx: left, why: 'a record by an account that left', top: `${PREFIX}005`, login: 'left' }, few]) {
+    const said = refuses(fx, why);
+    assert.ok(said.includes(`comment "Newest record: ${top}" on #421, then run takeover again`), `${why}: ${said}`);
+    if (login) assert.ok(said.includes(`by ${login}`), said);
+    assert.ok(said.includes(`comment "No record yet: ${PREFIX}000" there instead`), said);
+    fx.github.addComment(421, { body: `Newest record: ${top}` });
+    assert.equal(fx.takeover().result?.record.record_id, `${PREFIX}${String(Number(top.slice(PREFIX.length)) + 1).padStart(3, '0')}`, `${why}: the way out works`);
+  }
+  // The comments could not be read to the end: refused, never guessed.
+  const older = /issues\/comments\?.*&page=(\d+)$/;
+  const cut = fixture({ holder: SETUP });
+  chat(cut);
+  cut.github.intercept(call => (Number(older.exec(call.path)?.[1]) > 10 ? { status: 502, json: { message: 'no' }, headers: {} } : undefined));
+  const broken = cut.takeover();
+  assert.equal(broken.error?.code, 'GH_FAILED');
+  wroteNothing(cut, broken, 'an older page that could not be read');
+  const endless = fixture({ holder: SETUP });
+  const page = Array.from({ length: 100 }, (_, id) => ({ id: id + 1, body: 'chat', author_association: 'OWNER', user: { login: 'x' }, created_at: '2026-10-01T00:00:00Z', issue_url: 'https://api.github.com/repos/acme/app/issues/423' }));
+  endless.github.intercept(call => (older.test(call.path) ? { status: 200, json: page, headers: {} } : undefined));
+  assert.ok(refuses(endless, 'more comments than are read').includes(`If there is none, comment "No record yet: ${PREFIX}000"`));
+  // Each trace of an earlier controller on the parent itself refuses, however far back the comments were read.
+  for (const [why, change] of [
+    ['a retired holder', doc => { doc.private.retired_holders = ['desk-controller-0']; }],
+    ['an earlier takeover', doc => { doc.private.takeovers = [{ comment_id: 5, from_epoch: 0 }]; }],
+    ['a later epoch', doc => { doc.fence.epoch = 3; }],
+  ]) {
+    const fx = fixture({ holder: SETUP });
+    fx.other().mutate('parent', 421, { writer: SETUP, authorise: false, change: doc => { change(doc); return doc; } });
+    chat(fx);
+    turned(fx, 'enabled');
+    refuses(fx, why);
+  }
+});
+
 // --- The closure matrix ---
 
 const refused = code => ({ code });
@@ -740,7 +849,7 @@ test('9 M1: the record must read back as posted, on the parent and by the accoun
 });
 
 test('9 M1: governance off, undecided or unreadable: the dry run says so and prints the record line for the evidence store', () => {
-  const { openTakeover, takeover, formatTakeover } = require('../../skills/github-program-reconciler/scripts/programme-takeover.cjs');
+  const { openTakeover, takeover } = require('../../skills/github-program-reconciler/scripts/programme-takeover.cjs');
   const args = { command: 'takeover', session: NEW, surface: 'test harness', next: 'read the map' };
   for (const [code, governance] of [['GITHUB_GOVERNANCE_OFF', 'DISABLED'], ['GITHUB_GOVERNANCE_OFF', 'UNDECIDED'], ['GOVERNANCE_STATE_UNAVAILABLE', undefined]]) {
     const github = new FakeGitHub();
@@ -755,6 +864,39 @@ test('9 M1: governance off, undecided or unreadable: the dry run says so and pri
   }
   // Any other failure to open is not softened.
   assert.throws(() => openTakeover(args, {}, () => { throw new state.ProgrammeError('REPO_IDENTITY_MISMATCH', 'x'); }), { code: 'REPO_IDENTITY_MISMATCH' });
+});
+
+// INT-TK421-1739: on 16 December 2026 GitHub did not allow auto-merge, and the takeover said nothing.
+test('10 once it has claimed, the takeover reads the governance table: its own rows are owed, the owner\'s question comes last, and an in-order table is one line', () => {
+  const ON = { state: 'on', in_order: false, controller: ['1.9 Required checks: your controller, in a pull request'], text: '| # | What |\n\n1. **Question: Fix the drifted GitHub settings?**\n\n**Next: answer question 1 above with 1A or 1B.**', agents: 'Agents: wait for the reply.' };
+  for (const [label, table, owed, shown] of [
+    ['outdated', ON, ['Governance table, 1.9 Required checks: your controller, in a pull request'], `---\n${ON.text}\n---\nAgents: wait for the reply.\n`],
+    ['in order', { state: 'on', in_order: true, controller: [], text: 'Governance table: every row was read live just now, and nothing is outdated.' }, [], '\nGovernance table: every row was read live just now, and nothing is outdated.\n'],
+    ['not read', { state: 'not-read', in_order: false, controller: [], text: 'Governance table: not read, because offline.' }, [], '\nGovernance table: not read, because offline.\n'],
+  ]) {
+    const fx = fixture();
+    const epochs = [];
+    const took = fx.takeover(['--owner-stop', 'the old chat is closed'], { deps: { governanceCheck: (root, options) => { epochs.push(fx.fence().epoch); assert.deepEqual(options, { fileTasks: true }, 'only a takeover that has claimed files tasks'); return table; } } });
+    assert.equal(took.error, null, took.error?.message);
+    assert.deepEqual(epochs, [2], `${label}: read once, after the claim`);
+    assert.deepEqual(took.result.table, table, label);
+    assert.deepEqual(took.result.owed.filter(line => line.startsWith('Governance table')), owed, label);
+    assert.ok(formatTakeover(took.result).endsWith(shown), label);
+  }
+  // A dry run reads no row: it has claimed nothing.
+  fixture().dry([], { deps: { governanceCheck: () => assert.fail('read before the claim') } });
+});
+
+test('11 where governance is off the dry run checks only that off is real, in the folder it runs for', () => {
+  const { openTakeover, takeover } = require('../../skills/github-program-reconciler/scripts/programme-takeover.cjs');
+  const args = { command: 'takeover', session: NEW, surface: 'test harness', next: 'read the map', 'repo-root': __dirname };
+  for (const [code, asked] of [['GITHUB_GOVERNANCE_OFF', [__dirname]], ['GOVERNANCE_STATE_UNAVAILABLE', []]]) {
+    const roots = [];
+    const context = openTakeover(args, { transport: new FakeGitHub() }, () => { throw new state.ProgrammeError(code, 'off', { governance: 'DISABLED' }); });
+    const result = takeover(args, context, { governance: root => { roots.push(root); return { state: 'conflict', in_order: false, controller: [], text: 'Is it on or off?' }; } });
+    assert.deepEqual(roots, asked, code);
+    assert.equal(formatTakeover(result).includes('---\nIs it on or off?\n---\n'), asked.length === 1, code);
+  }
 });
 
 test('2 the takeover\'s and the lane claim\'s options are refused on every other command', () => {
@@ -848,12 +990,12 @@ test('11 the record holds no secret, path, address or session ID, and names the 
   }
 });
 
-test('ownerParentHolder reads the parent holder and its fence epoch; null with no parent document', () => {
+test('ownerParentHolder reads the parent holder, its fence epoch, its revision and whether the last pass held its page; null with no parent document', () => {
   const cli = require('../../skills/github-program-reconciler/scripts/programme.cjs');
   const read = fx => cli.ownerParentHolder(fx.deps().repoRoot, fx.deps());
   const held = fixture();
-  assert.deepEqual(read(held), { holder: controller.session, epoch: held.fence().epoch });
+  assert.deepEqual(read(held), { holder: controller.session, epoch: held.fence().epoch, revision: 1, page_held: false });
   assert.ok(held.fence().epoch >= 1);
-  assert.deepEqual(read(fixture({ held: false })), { holder: null, epoch: 0 });
+  assert.deepEqual(read(fixture({ held: false })), { holder: null, epoch: 0, revision: 1, page_held: false });
   assert.equal(read(fixture({ missing: true })), null);
 });

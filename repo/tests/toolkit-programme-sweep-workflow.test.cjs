@@ -14,6 +14,7 @@ const action = () => require(path.join(ROOT, 'repo/scripts/toolkit-programme-swe
 const cloudJobs = () => require(path.join(ROOT, 'repo/scripts/toolkit-cloud-jobs.cjs'));
 const state = require(path.join(ROOT, 'skills/github-program-reconciler/scripts/programme-state.cjs'));
 const cli = require(path.join(ROOT, 'skills/github-program-reconciler/scripts/programme.cjs'));
+const { HOUR, MIN, T, done, COMPLETE, PAUSED, TIMED, binding, gateBinding, actionsToken, fakeGitHub, gateEnv, finished, sweepJob, note, streakGitHub, CATCH_UP_DISPATCH, declined, gateScript } = require('./toolkit-programme-sweep-gate-support.cjs');
 const fakeToken = ['example', 'token', 'not', 'a', 'credential'].join('-');
 const storeToken = ['example', 'store', 'token'].join('-');
 const workflow = () => fs.readFileSync(workflowPath, 'utf8');
@@ -75,11 +76,6 @@ test('workflow: the key reaches only the mint steps, the tokens only the refresh
   }
   assert.doesNotMatch(text, /TOOLKIT_GOVERNANCE_TOKEN|GH_TOKEN: \$\{\{ secrets/, 'no personal token and no secret as GH_TOKEN');
 });
-
-function binding({ governance = 'enabled', repository = 'owner/repository', store = 'owner/evidence', publicState = false } = {}) {
-  return { schema: state.SCHEMA.bindingV2, repository, governance, parents: [{ issue: 421, record_prefix: 'TEST-', writer_prefix: 'TEST-' }],
-    store: { kind: 'github', repository: store, branch: 'main', path: 'state/' }, required_checks: [], ...(publicState ? { state: { kind: 'branch', branch: state.STATE_BRANCH, path: state.STATE_PATH } } : {}) };
-}
 
 // The same programme file as version 1: no governance key, one parent, and it reads as enabled.
 function bindingV1() {
@@ -198,7 +194,7 @@ test('action: no App configured gives a warning naming the repository, the varia
 });
 
 for (const [label, env, refresh] of [
-  ['the governed mint failed', { MINT_OUTCOME: 'failure/success' }, null],
+  ['both mints failed', { MINT_OUTCOME: 'failure/failure' }, null],
   ['the store mint failed', { MINT_OUTCOME: 'success/failure' }, null],
   // Both mints said success, yet a token or the App's login is missing: the guard checks each on its
   // own, never trusting the outcome alone.
@@ -224,7 +220,7 @@ for (const [label, env, refresh] of [
 // pinned token action hands it on (fixture). The refresh step's environment is built from the
 // workflow's own lines, so the action sees what a real run gives it: outcome failure, no token, no App
 // slug in the login. The rows above set only the outcome and keep both tokens.
-test('action: a mint GitHub refuses for a permission the installation lacks fails with the sign-in message, through the workflow\'s own wiring', () => {
+test('action: a mint GitHub refuses for a permission the installation lacks fails with the permission first, through the workflow\'s own wiring', () => {
   const fixture = JSON.parse(fs.readFileSync(path.join(ROOT, 'repo/tests/fixtures/programme-sweep/refused-mint.json'), 'utf8'));
   assert.equal(fixture.response.status, 422);
   assert.ok(workflow().includes(`uses: ${fixture.action} `), 'the fixture records the token action the workflow pins');
@@ -240,7 +236,13 @@ test('action: a mint GitHub refuses for a permission the installation lacks fail
   assert.deepEqual([env.MINT_OUTCOME, env.GOVERNED_TOKEN, env.STORE_TOKEN, env.SWEEP_LOGIN], ['failure/success', '', storeToken, '[bot]']);
   const result = runAction('run', { env });
   assert.equal(result.code, 1);
-  assert.deepEqual(result.failures, [action().SIGN_IN_FAILURE]);
+  // The same App signed in for the store, so the key and Client ID are right: the permission leads, with
+  // every one on the App's list and both owner steps in order, and the install check comes last.
+  assert.deepEqual(result.failures, [action().PERMISSION_FAILURE]);
+  assert.match(result.failures[0], /^Programme Sweep failed: the governance GitHub App most likely lacks a permission this sweep asks for\./);
+  assert.match(result.failures[0], /for an owner of the organisation \(or the personal account\) and for the App whose Client ID the TOOLKIT_GOVERNANCE_APP_CLIENT_ID variable holds\./, 'who fixes it, and which App');
+  assert.ok(result.failures[0].includes(require('../scripts/toolkit-governance-app.cjs').permissionText()));
+  assert.match(result.failures[0], /First add any .*Permissions & events, then Save changes.*, then accept the new permissions on the App's installation page .*check that the App is installed on this repository\.$/);
   assert.equal(result.refreshes.length, 0, 'no pass runs on a refused mint');
   assert.ok(!result.failures[0].includes(fixture.response.message) && !result.failures[0].includes(storeToken), 'no provider text and no token in the failure');
 });
@@ -547,7 +549,6 @@ test('cloud: the CLI in installation mode runs refresh only', () => {
   }
 });
 
-
 // The gate and the follow-up: the hourly start and issue, comment and pull request activity run a
 // near-free check with the built-in token, which starts the sweep only when there is work; a pass
 // that stops early starts one more run itself.
@@ -569,19 +570,22 @@ test('no workflow the Toolkit runs or ships uses pull_request_target', () => {
 
 const gatePath = path.join(ROOT, 'skills/github-program-reconciler/templates/toolkit-programme-sweep-gate.yml');
 const gateWorkflow = () => fs.readFileSync(gatePath, 'utf8').replace(/\r\n/g, '\n');
-const gateScript = () => require(path.join(ROOT, 'repo/scripts/toolkit-programme-sweep-gate.cjs'));
 
 test('gate workflow: hourly at minute 41, narrow activity triggers, bots and forks ignored before a runner starts, main only, no secrets', () => {
   const text = gateWorkflow();
-  assert.match(text, /^on:\n  schedule:\n    - cron: '41 \* \* \* \*'\n  workflow_dispatch:\n  issues:\n    types: \[opened, edited, closed, reopened\]\n  issue_comment:\n    types: \[created\]\n  pull_request:\n    types: \[opened, synchronize, closed, reopened\]\n    branches: \[main\]\n  workflow_run:\n    workflows: \[Validate\]\n    types: \[completed\]\n\n/m);
+  assert.match(text, /^on:\n  schedule:\n    - cron: '41 \* \* \* \*'\n  workflow_dispatch:\n    inputs:\n      catch_up_at:\n        description: [^\n]+\n        required: false\n        default: ''\n  issues:\n    types: \[opened, edited, closed, reopened\]\n  issue_comment:\n    types: \[created\]\n  pull_request:\n    types: \[opened, synchronize, closed, reopened\]\n    branches: \[main\]\n  workflow_run:\n    workflows: \[Validate\]\n    types: \[completed\]\n\n/m);
   assert.doesNotMatch(text, /^\s+(pull_request_target|push|repository_dispatch):/m);
   assert.match(text, /CI_WORKFLOW: validate\.yml$/m, 'the hourly start also counts finished CI runs');
   assert.match(text, /^permissions:\n  contents: read\n\n/m);
   assert.match(text, /^    permissions:\n      actions: write\n      checks: read\n      contents: read\n      issues: read\n    steps:/m, 'the built-in token reads issues, contents and run annotations and starts workflow runs, nothing more');
   // A pull request from a fork is skipped: its read-only token could not start the sweep.
   assert.match(text, /^    if: \$\{\{ \(github\.ref == 'refs\/heads\/main' \|\| \(github\.event_name == 'pull_request' && github\.event\.pull_request\.head\.repo\.full_name == github\.repository\)\) && \(github\.event_name == 'schedule' \|\| github\.event_name == 'workflow_dispatch' \|\| github\.event\.sender\.type != 'Bot'\) \}\}$/m);
-  assert.match(text, /concurrency:\n  group: toolkit-programme-sweep-gate-\$\{\{ github\.repository \}\}\n  cancel-in-progress: false/);
-  assert.match(text, /timeout-minutes: 3/);
+  // A catch-up start waits up to an hour, so it has its own group: one waits, one more may queue, and the
+  // gate's own group (a pull request's check runs there) is never held by one.
+  assert.match(text, /concurrency:\n  group: toolkit-programme-sweep-gate-\$\{\{ github\.repository \}\}\$\{\{ inputs\.catch_up_at && '-catch-up' \|\| '' \}\}\n  cancel-in-progress: false/);
+  assert.match(text, /^    timeout-minutes: \$\{\{ inputs\.catch_up_at && 65 \|\| 3 \}\}$/m);
+  assert.match(text, /^run-name: \$\{\{ inputs\.catch_up_at && format\('Programme Sweep catch-up at \{0\}', inputs\.catch_up_at\) \|\| '' \}\}$/m, 'the gate reads a waiting catch-up back by this title');
+  assert.match(text, /^          CATCH_UP_AT: \$\{\{ inputs\.catch_up_at \}\}$/m);
   // The job's `if:` compares the pull request's head repository with this one (the fork skip above): a
   // comparison GitHub evaluates before a runner starts, so no event text reaches a step. Every other line
   // holds none.
@@ -606,13 +610,6 @@ test('sweep workflow: the follow-up job holds only the built-in token and waits 
   assert.match(job, /run: node repo\/scripts\/toolkit-programme-sweep-gate\.cjs follow-up$/m);
   assert.match(text, /follow_up_at: \$\{\{ steps\.refresh\.outputs\.follow_up_at \}\}/);
 });
-
-const HOUR = 60 * 60 * 1000;
-const T = Date.parse('2026-11-13T03:00:00Z');
-const done = (endedAgo, startedAgo = endedAgo + 10 * 60 * 1000) => ({ status: 'completed', conclusion: 'success', updated_at: new Date(T - endedAgo).toISOString(), run_started_at: new Date(T - startedAgo).toISOString() });
-const COMPLETE = 'Board updated: 13 Nov 2026, 10:41 SGT (state revision 9)';
-const PAUSED = 'Board updated: 13 Nov 2026, 10:41 SGT (state revision 9). Paused at GitHub\'s hourly App limit; the next run picks up the 340 tasks left.';
-const TIMED = 'Board updated: 13 Nov 2026, 10:41 SGT (state revision 9). Paused at this pass\'s time limit; the next run picks up the 40 tasks left.';
 
 test('gate: the hourly start sweeps only for a saved place, a change or six quiet hours', () => {
   const { decide } = gateScript();
@@ -680,29 +677,6 @@ test('gate workflow: the event\'s action reaches the gate, and nothing else from
   assert.match(text, /^          EVENT_NAME: \$\{\{ github\.event_name \}\}\n          EVENT_ACTION: \$\{\{ github\.event\.action \}\}\n/m);
 });
 
-const actionsToken = ['example', 'actions', 'token'].join('-');
-const gateBinding = JSON.stringify(binding());
-function fakeGitHub({ runs = [done(2 * HOUR)], body = COMPLETE, changed = [], binding = gateBinding, ci = [], jobs = [], gateRuns = [], runJobs = {}, notes = {}, answers = {} } = {}) {
-  const calls = [];
-  const fetchImpl = async (url, options) => {
-    const route = url.replace('https://api.github.com/repos/owner/repository/', '');
-    calls.push(`${options.method} ${route}`);
-    assert.equal(options.headers.authorization, `Bearer ${actionsToken}`);
-    if (answers[route]) return { ok: false, status: answers[route], json: async () => ({}) };
-    const jobsOf = /^actions\/runs\/(\d+)\/jobs$/.exec(route)?.[1];
-    const notesOf = /^check-runs\/(\d+)\/annotations/.exec(route)?.[1];
-    const json = jobsOf && runJobs[jobsOf] ? { jobs: runJobs[jobsOf] } : notesOf ? (notes[notesOf] || [])
-      : route.startsWith('actions/workflows/toolkit-programme-sweep-gate.yml/runs') ? { workflow_runs: gateRuns }
-      : route.startsWith('actions/workflows/toolkit-programme-sweep.yml/runs') ? { workflow_runs: runs }
-      : route === 'issues/421' ? { body: `# Programme\n\n${body}\n` } : route.startsWith('issues?') ? changed
-        : route === 'contents/.github/toolkit-programme.json?ref=main' ? { content: Buffer.from(binding).toString('base64') }
-          : route.startsWith('actions/workflows/validate.yml/runs') ? { workflow_runs: ci } : /^actions\/runs\/\d+\/jobs$/.test(route) ? { jobs } : null;
-    return { ok: true, status: options.method === 'POST' ? 204 : 200, json: async () => json };
-  };
-  return { calls, fetchImpl };
-}
-const gateEnv = { GITHUB_REPOSITORY: 'owner/repository', GH_TOKEN: actionsToken, EVENT_NAME: 'schedule' };
-
 test('gate: a quiet hour reads four small answers and starts nothing; a change since the last sweep starts it on main', async () => {
   const { gate } = gateScript();
   const quiet = fakeGitHub();
@@ -740,7 +714,7 @@ test('gate: a quiet hour reads four small answers and starts nothing; a change s
   assert.equal(close.calls.at(-1), 'POST actions/workflows/toolkit-programme-sweep.yml/dispatches');
   const edit = justSwept();
   assert.equal((await gate({ env: { ...gateEnv, EVENT_NAME: 'issues', EVENT_ACTION: 'edited' }, fetchImpl: edit.fetchImpl, now: T, log: () => {} })).start, false);
-  assert.ok(!edit.calls.some(call => call.startsWith('POST')));
+  assert.deepEqual(edit.calls.filter(call => call.startsWith('POST')), [CATCH_UP_DISPATCH], 'it asks for a catch-up start instead');
   const off = fakeGitHub({ binding: JSON.stringify({ governance: 'disabled' }) });
   assert.equal((await gate({ env: gateEnv, fetchImpl: off.fetchImpl, now: T, log: () => {} })).start, false);
   assert.deepEqual(off.calls, ['GET contents/.github/toolkit-programme.json?ref=main', 'GET actions/workflows/toolkit-programme-sweep-gate.yml/runs?event=schedule&status=completed&per_page=2'],
@@ -751,15 +725,6 @@ test('gate: a quiet hour reads four small answers and starts nothing; a change s
 });
 
 // Findings are for action: three held or skipped runs in a row turn the hourly gate red.
-const finished = id => ({ ...done(2 * HOUR), id });
-const sweepJob = id => [{ id: id * 10, name: 'Refresh the programme' }, { id: id * 10 + 1, name: 'Start the next run after an early stop' }];
-const note = (title, message) => [{ title, annotation_level: 'warning', message }];
-function streakGitHub(findings, extra = {}) {
-  const runs = findings.map((_, index) => finished(100 + index));
-  const runJobs = Object.fromEntries(runs.map(run => [run.id, sweepJob(run.id)]));
-  const notes = Object.fromEntries(findings.map((found, index) => [(100 + index) * 10, found]));
-  return fakeGitHub({ runs, runJobs, notes, ...extra });
-}
 
 test('gate: three held sweeps in a row turn the hourly gate red with the controller step; a clean one ends it', async () => {
   const { gate } = gateScript();
@@ -862,7 +827,7 @@ test('gate: a green run that made no pass (queued behind the lease, main moved, 
     assert.deepEqual(verdict, { start: true, reason: 'issues, pull requests or CI results changed since the last sweep' }, code);
     assert.match(github.calls.find(call => call.startsWith('GET issues?')), /since=2026-11-12T20%3A00%3A00\.000Z/, 'changes since the last pass that did work');
     // M1 (G2): activity still waits an hour after the newest run, so a held lease never starts a run per edit.
-    assert.deepEqual((await start(noPass(code), 'issue_comment')).verdict, { start: false, reason: 'a sweep finished within the last hour; the hourly start picks this change up' }, code);
+    assert.deepEqual((await start(noPass(code), 'issue_comment')).verdict, declined(5 * MIN), code);
   }
   for (const jobs of [[], [{ id: 2000, name: 'Refresh the programme', conclusion: 'skipped' }]]) {
     assert.equal((await start([], 'schedule', jobs)).verdict.start, true, 'no sweep job');
@@ -915,14 +880,13 @@ test('gate: a sweep skipped for want of the App is passed over once the App is s
   // a push to main that starts the sweep itself.
   const three = (code, env) => gate({ env: { ...env, EVENT_NAME: 'issue_comment' }, now: T, log: () => {},
     fetchImpl: timeline(skip(code), [{ ...done(5 * 60 * 1000), id: 200 }, { ...done(20 * 60 * 1000), id: 300 }, { ...done(40 * 60 * 1000), id: 400 }]).fetchImpl });
-  const declined = { start: false, reason: 'a sweep finished within the last hour; the hourly start picks this change up' };
-  assert.deepEqual(await three('no_app', gateEnv), declined, 'App not set up: declined');
-  assert.deepEqual(await three('no_app', { ...gateEnv, APP_SET: 'false' }), declined, 'App not set up: declined');
-  for (const code of ['public_state', 'disabled', 'foreign_store']) assert.deepEqual(await three(code, appSet), declined, code);
+  assert.deepEqual(await three('no_app', gateEnv), declined(5 * MIN), 'App not set up: declined');
+  assert.deepEqual(await three('no_app', { ...gateEnv, APP_SET: 'false' }), declined(5 * MIN), 'App not set up: declined');
+  for (const code of ['public_state', 'disabled', 'foreign_store']) assert.deepEqual(await three(code, appSet), declined(5 * MIN), code);
   // Once the App is set up, those three no-App skips are passed over: one start.
   assert.deepEqual(await three('no_app', appSet), { start: true, reason: 'no sweep has finished yet' });
-  // G2 (unchanged): a real pass 9 minutes ago still makes activity wait for the hourly start.
-  assert.deepEqual(await gate({ env: { ...appSet, EVENT_NAME: 'issue_comment' }, fetchImpl: timeline([], [{ ...done(9 * 60 * 1000), id: 200 }]).fetchImpl, now: T, log: () => {} }), declined);
+  // G2 (unchanged): a real pass 9 minutes ago still makes activity wait for a catch-up start.
+  assert.deepEqual(await gate({ env: { ...appSet, EVENT_NAME: 'issue_comment' }, fetchImpl: timeline([], [{ ...done(9 * 60 * 1000), id: 200 }]).fetchImpl, now: T, log: () => {} }), declined(9 * MIN));
   // decide(): a run named in `skipped` neither counts as the last sweep nor starts the hour's wait.
   const skipped = { ...done(9 * 60 * 1000), id: 200 };
   assert.deepEqual(decide({ event: 'issues', now: T, lines: [COMPLETE], changedSince: false, runs: [skipped], noPass: new Set([200]), skipped: new Set([200]) }),

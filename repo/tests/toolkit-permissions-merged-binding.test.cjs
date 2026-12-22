@@ -64,8 +64,8 @@ const permissions = require(path.join(scripts, 'toolkit-permissions.cjs'));
   const found = require(path.join(scripts, 'toolkit-permissions-cli.cjs')).permissionsWithReview(repo, { host: 'claude' });
   const six = require(path.join(scripts, 'toolkit-governance-journey.cjs')).permissionsLines(found, {});
   const summary = require(path.join(scripts, 'toolkit-governance-summary.cjs')).summaryRows({ repository: 'example-owner/governed', permissions: found });
-  const row = summary.rows.find(cells => cells[0] === 'Permissions');
-  process.stdout.write(JSON.stringify({ found: { checked: found.checked, wanted: found.wanted, missing: found.missing, stale: found.stale, repo: found.repo, update: found.update }, six, row: [row[0], row[1], row[2]] }));
+  const row = summary.rows.find(entry => entry.key === 'permissions');
+  process.stdout.write(JSON.stringify({ found: { checked: found.checked, wanted: found.wanted, missing: found.missing, stale: found.stale, repo: found.repo, update: found.update }, six, row: [row.what, row.description, row.status] }));
 })().catch(error => { process.stderr.write(String(error && error.stack || error)); process.exitCode = 1; });
 `;
 

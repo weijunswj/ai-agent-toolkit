@@ -16,6 +16,7 @@ const gate = require('../scripts/toolkit-governance-gate.cjs');
 const governance = require('../scripts/toolkit-governance-state.cjs');
 const bindingCache = require('../scripts/toolkit-governance-binding.cjs');
 const programmeState = require('../../skills/github-program-reconciler/scripts/programme-state.cjs');
+const { BODY, LOGIN, signedIn } = require('./support/own-account-github.cjs');
 
 // A full head SHA this computer does not have.
 const UNKNOWN = '62405ebd4c27859d66036e18f13c856c645d366d';
@@ -94,7 +95,7 @@ test('genuine standing task authority still reaches and cannot bypass closure re
   const ctx = context(t); merged(ctx, YES); const session = userSession(ctx);
   const input = bash(ctx, `gh pr merge 5 --merge --match-head-commit ${ctx.head}`, session);
   let calls = 0;
-  const output = hold.decide(input, { registryOptions:ctx.registryOptions,environment:{},host:ctx.host, closureGuard:{checkPullRequest(){ calls++; return {status:'refused',reason:'Open native descendants'}; }} });
+  const output = hold.decide(input, { registryOptions:ctx.registryOptions,environment:{},host:ctx.host, transport:signedIn(LOGIN, undefined, ctx.repo), closureGuard:{checkPullRequest(){ calls++; return {status:'refused',reason:'Open native descendants'}; }} });
   assert.match(output.deny, /Open native descendants/);
   assert.equal(calls, 1);
   assert.equal(decide(ctx,input), null);
@@ -115,15 +116,21 @@ function legacyAnswers(ctx) {
 
 const userSession = (ctx, id = 'user') => { gate.startSession({ session_id: id, source: 'startup', cwd: ctx.repo }, { registryOptions: ctx.registryOptions, environment: {}, host: ctx.host }); return id; };
 const bash = (ctx, command, session) => ({ cwd: ctx.repo, session_id: session, tool_name: 'Bash', tool_input: { command } });
-const decide = (ctx, input, environment = {}) => hold.decide(input, {
-  registryOptions: ctx.registryOptions, environment, host: ctx.host,
-  transport: { request(method, endpoint) {
+// GitHub as the merge hold reads it: the pull request (opened by `ctx.opener`, the signed-in account
+// unless a test says otherwise; `ctx.openerType` 'Bot' for an App's), its commits, and the signed-in
+// login (`ctx.login`; null: unread). Every read is noted in `ctx.reads`.
+const decide = (ctx, input, environment = {}) => {
+  const github = signedIn(ctx.login === undefined ? LOGIN : ctx.login, (method, endpoint) => {
     const pr = /^repos\/[^/]+\/[^/]+\/pulls\/(\d+)$/.exec(endpoint);
-    if (pr) return { status: 200, json: { number: Number(pr[1]), title: 'Fixture change', body: 'Refs only', commits: 0, head: { sha: ctx.prHead || ctx.head } } };
+    if (pr) return { status: 200, json: { number: Number(pr[1]), title: 'Fixture change', body: BODY, commits: 0, head: { sha: ctx.prHead || ctx.head }, ...(ctx.opener === null ? {} : { user: { login: ctx.opener || LOGIN, type: ctx.openerType || 'User' } }) } };
     if (/\/pulls\/\d+\/commits\?/.test(endpoint)) return { status: 200, json: [] };
     return { status: 404 };
-  } },
-});
+  }, ctx.repo);
+  return hold.decide(input, {
+    registryOptions: ctx.registryOptions, environment, host: ctx.host,
+    transport: { request: (method, endpoint, body, options) => { (ctx.reads ||= []).push(endpoint); if (endpoint === 'user') (ctx.userTimeouts ||= []).push(options?.timeoutMs); return github.request(method, endpoint, body); } },
+  });
+};
 
 test('terminal check names missing native session context before the repository switch', t => {
   const ctx = context(t);
@@ -551,7 +558,7 @@ if (HOST === 'claude-code') test('closure matrix: typed, card, offer and standin
     const card = { cwd: ctx.repo, session_id: id, tool_name: 'AskUserQuestion', tool_use_id: `toolu_${row.id}`, tool_input: hold.mergeCard('owner/a', 7, ctx.authority) };
     assert.equal(hold.cardAsked(card, options), Boolean(row.records) && hookHost === 'claude', `${row.id} card noted`);
     // Offer: a merge-rules head refuses; the refusal leads with the card only where a tap counts.
-    const refusal = hold.decide(bash(ctx, `gh pr merge 7 --merge --match-head-commit ${ctx.authority}`, id), { registryOptions, environment, host: hookHost === null ? 'claude' : hookHost }).deny;
+    const refusal = hold.decide(bash(ctx, `gh pr merge 7 --merge --match-head-commit ${ctx.authority}`, id), { registryOptions, environment, transport: signedIn(LOGIN, undefined, ctx.repo), host: hookHost === null ? 'claude' : hookHost }).deny;
     const offered = refusal.includes(`"question":"Merge owner/a#7 at ${ctx.authority.slice(0, 7)}?"`);
     // S9b is the null-host guard for the typed route and cards; the merge itself always runs with the hook's host.
     assert.equal(offered, Boolean(row.records) || row.id === 'S9b', `${row.id} card offered`);
@@ -626,10 +633,10 @@ test('hold: with yes, a head that changes the merge rules, or one this computer 
   const connector = { cwd: ctx.repo, session_id: session, tool_name: 'mcp__github__merge_pull_request', tool_input: { owner: 'owner', repo: 'a', pullNumber: 7, expectedHeadSha: ctx.authority, merge_method: 'merge' } };
   assert.match(decide(ctx, connector).deny, /changes the merge rules/, 'a connector merge gets the same check');
   assert.match(decide(ctx, bash(ctx, `gh pr merge 7 --merge --match-head-commit ${UNKNOWN}`, session)).deny, /cannot read the changes of owner\/a#7/, 'a head not fetched here');
-  // No copy of the remote's default branch: the scope cannot be read.
+  // No answer on where the default branch is (the fake has none without this ref): the scope cannot be read.
   git(ctx.repo, ['symbolic-ref', '--delete', 'refs/remotes/origin/HEAD']);
   git(ctx.repo, ['update-ref', '-d', 'refs/remotes/origin/main']);
-  assert.match(decide(ctx, bash(ctx, `gh pr merge 7 --merge --match-head-commit ${ctx.head}`, session)).deny, /cannot read the changes/);
+  assert.match(decide(ctx, bash(ctx, `gh pr merge 7 --merge --match-head-commit ${ctx.head}`, session)).deny, /GitHub did not say where the default branch is, so Toolkit cannot tell whether owner\/a#7 changes the merge rules: run this merge again/);
   // The owner's typed merge still covers a merge-authority pull request.
   ctx.prHead = ctx.authority;
   git(ctx.repo, ['update-ref', 'refs/remotes/origin/main', ctx.main]);
@@ -646,6 +653,69 @@ test('hold: a typed approval works as before when the answer is yes, and a stand
   assert.equal(decide(ctx, bash(ctx, `gh pr merge 7 --merge --match-head-commit ${HEAD}`, session)), null);
   assert.equal(decide(ctx, bash(ctx, `gh pr merge 8 --squash --match-head-commit ${HEAD}`, session)), null, 'the typed approval for 8 covers its own shape');
   assert.match(decide(ctx, bash(ctx, `gh pr merge 8 --squash --match-head-commit ${HEAD}`, session)).deny, /--merge|--squash/, 'and is used once');
+});
+
+// #1934 S2 (G0 plan closure matrix, row "task auto-merge, no card"): task auto-merge lands only pull
+// requests the signed-in account opened, and a bot's as before. Another account's, with or without
+// Toolkit, waits for the user's own approval, and the refusal names that account; so does every one
+// while the login is unread. A typed approval lands another account's as before and reads no login.
+// Red on the parent: the hold never read who opened the pull request, so a teammate's eligible pull
+// request landed with no card.
+test('hold: with yes, task auto-merge lands only the signed-in account\'s own pull requests; another account\'s, or any with the login unread, waits for the user', (t) => {
+  const ctx = context(t, HOST);
+  const { head: HEAD } = ctx;
+  merged(ctx, YES);
+  const session = userSession(ctx);
+  const pinned = pr => bash(ctx, `gh pr merge ${pr} --merge --match-head-commit ${HEAD}`, session);
+  const connector = { cwd: ctx.repo, session_id: session, tool_name: 'mcp__github__merge_pull_request', tool_input: { owner: 'owner', repo: 'a', pullNumber: 7, expectedHeadSha: HEAD, merge_method: 'merge' } };
+  const as = (fields, input) => { Object.assign(ctx, { opener: undefined, openerType: undefined, login: undefined, reads: [], userTimeouts: [] }, fields); return decide(ctx, input); };
+  // Ours (GitHub logins are case-insensitive), and a bot's as before: one login read each.
+  assert.equal(as({}, pinned(7)), null, 'ours');
+  assert.deepEqual(ctx.reads.filter(endpoint => endpoint === 'user'), ['user'], 'one login read for the call');
+  // The login read is bounded by the hold's time left, as its closure reads are: never gh's own longer timeout.
+  assert.ok(ctx.userTimeouts.length === 1 && ctx.userTimeouts[0] > 0 && ctx.userTimeouts[0] <= 120000, `login read bounded by the deadline: ${JSON.stringify(ctx.userTimeouts)}`);
+  assert.equal(as({ opener: LOGIN.toUpperCase() }, pinned(7)), null, 'ours, in another case');
+  assert.equal(as({ opener: 'helper-app[bot]', openerType: 'Bot' }, pinned(7)), null, 'a bot\'s');
+  assert.equal(as({}, connector), null, 'ours, by the connector');
+  // Another account's, pinned or by the connector: refused, naming both accounts, asking for the user.
+  for (const input of [pinned(7), connector]) {
+    const refused = as({ opener: 'teammate-2' }, input)?.deny || '';
+    assert.match(refused, /owner\/a#7 was opened by teammate-2, not fixture-owner/, input.tool_name);
+    assert.match(refused, /Task auto-merge lands only pull requests this account opened \(one controller per GitHub account\)/);
+    assert.match(refused, /needs the user's typed approval/);
+    assert.match(refused, /Say in the merge summary that teammate-2 opened it/);
+    assert.match(refused, /type, as plain text/, 'the refusal says how the user approves');
+  }
+  assert.match(as({ opener: null }, pinned(7))?.deny || '', /owner\/a#7 was opened by an account GitHub did not name, not fixture-owner/, 'an opener GitHub does not name');
+  // The login unread: every person's pull request waits, ours included.
+  for (const opener of [undefined, 'teammate-2']) {
+    const refused = as({ login: null, opener }, pinned(7))?.deny || '';
+    assert.match(refused, /could not read which GitHub account is signed in here \(reading the signed-in user failed \(502\)\), so it cannot tell whether owner\/a#7 is this account's own pull request/);
+    assert.match(refused, /needs the user's typed approval/);
+  }
+  // A login read is not a GitHub user login (an App's name): unread.
+  assert.match(as({ login: 'helper-app[bot]' }, pinned(7))?.deny || '', /could not read which GitHub account is signed in here/);
+  // The user's typed approval lands another account's pull request as before, with no login read.
+  assert.equal(hold.recordPrompt({ cwd: ctx.repo, prompt: 'merge 7', session_id: session }, { registryOptions: ctx.registryOptions, environment: {} }), 1);
+  assert.equal(as({ opener: 'teammate-2' }, pinned(7)), null, 'the typed approval lands it');
+  assert.ok(!ctx.reads.includes('user'), 'and reads no login');
+  assert.match(as({ opener: 'teammate-2' }, pinned(7))?.deny || '', /opened by teammate-2/, 'once');
+});
+
+// #1934 S2: a repository without governance has no task auto-merge, so the merge hold there is as
+// before: a typed approval lands any account's pull request, and nothing reads the signed-in login.
+test('hold: in a repository without governance, merges are judged as before and no login is read', (t) => {
+  const ctx = context(t, HOST);
+  const { head: HEAD } = ctx;
+  const session = userSession(ctx);
+  ctx.opener = 'teammate-2';
+  ctx.reads = [];
+  const refused = decide(ctx, bash(ctx, `gh pr merge 7 --merge --match-head-commit ${HEAD}`, session))?.deny || '';
+  assert.match(refused, /Standing task auto-merge is unavailable/, 'no standing answer, as before');
+  assert.doesNotMatch(refused, /opened by|signed in here/, 'and no account is judged');
+  assert.equal(hold.recordPrompt({ cwd: ctx.repo, prompt: 'merge 7', session_id: session }, { registryOptions: ctx.registryOptions, environment: {} }), 1);
+  assert.equal(decide(ctx, bash(ctx, `gh pr merge 7 --merge --match-head-commit ${HEAD}`, session)), null, 'the typed approval lands another account\'s pull request');
+  assert.ok(!ctx.reads.includes('user'), `no login read: ${JSON.stringify(ctx.reads)}`);
 });
 
 // Owner pick A (row 29): a programme file pull request whose only change is min_toolkit moving up lands
@@ -679,6 +749,31 @@ test('hold: with yes, a programme file pull request that only raises min_toolkit
   }
 });
 
+// Row 101 of #1807: PR 2226 (acorn 8.19.0 to 8.19.2, opened by Dependabot) merged on a plain
+// `gh pr merge` with no merge card, though the binding holds acorn (`dependency_updates.hold`).
+test(`${HOST}: hold: with yes, a Dependabot update of a held package waits for the merge card; another package lands`, t => {
+  const ctx = context(t, HOST);
+  const FILE = '.github/toolkit-programme.json';
+  const current = binding({ task_prs: { auto_merge: 'after-gates' }, dependency_updates: { auto_merge: 'patch-minor', github_actions: 'owner', hold: ['acorn'] } });
+  const pkg = (acorn, pico) => `${JSON.stringify({ name: 'a', version: '1.0.0', devDependencies: { acorn, picomatch: pico } }, null, 2)}\n`;
+  git(ctx.repo, ['checkout', '-q', '-b', 'held', ctx.main]);
+  commit(ctx.repo, FILE, `${JSON.stringify(current, null, 2)}\n`);
+  ctx.main = commit(ctx.repo, 'package.json', pkg('8.19.0', '4.0.2'));
+  git(ctx.repo, ['update-ref', 'refs/remotes/origin/main', ctx.main]);
+  merged(ctx, current);
+  const acorn = commit(ctx.repo, 'package.json', pkg('8.19.2', '4.0.2'));
+  git(ctx.repo, ['checkout', '-q', '-b', 'other', ctx.main]);
+  const other = commit(ctx.repo, 'package.json', pkg('8.19.0', '4.0.3'));
+  const session = userSession(ctx);
+  Object.assign(ctx, { opener: 'dependabot[bot]', openerType: 'Bot' });
+  ctx.prHead = acorn;
+  const refused = decide(ctx, bash(ctx, `gh pr merge 7 --merge --match-head-commit ${acorn}`, session))?.deny || '';
+  assert.match(refused, /owner\/a#7 updates a package the programme binding holds for the user's merge \(package\.json: an update of acorn, a package the programme binding holds for the owner's merge \(dependency_updates\.hold\)\)/);
+  assert.match(refused, /type, as plain text/, 'the refusal asks the owner, as for a merge-rules change');
+  ctx.prHead = other;
+  assert.equal(decide(ctx, bash(ctx, `gh pr merge 7 --merge --match-head-commit ${other}`, session)), null, 'an update of a package that is not held lands on the standing answer');
+});
+
 test(`${HOST}: governance reports the repository switch, and the upgrade line when it is not set`, t => {
   const conformance = require('../scripts/toolkit-governance-conformance.cjs');
   const ctx = context(t, HOST);
@@ -707,3 +802,69 @@ test('hold: the old toolkit-owner-merge label grants nothing, so naming it is no
 });
 
 }
+
+// #1807 S4 (INT-TK1807-2, Q2 B): a side session another session started, which the Claude desktop
+// app's own record of the chat names with spawnedFrom, never merges under task auto-merge, and nor
+// does a chat a scheduled task started (scheduledTaskId, PR 2096 G2 L2); the user's typed merge line
+// in either still approves. The chat is marked at session start and read
+// again at each merge, so a later record cannot clear it. Red before: the side session's standing
+// merge, and the scheduled run's, passed with no typed approval.
+const SIDE_CHAT = 'local_33333333-3333-4333-8333-333333333333';
+function chatRecord(ctx, fields) {
+  const folder = path.join(ctx.root, 'app', 'Claude-Data', 'claude_fixture', 'claude-code-sessions', 'a', 'b');
+  fs.mkdirSync(folder, { recursive: true });
+  const record = { sessionId: SIDE_CHAT, cliSessionId: 'c'.repeat(8), ...fields };
+  fs.writeFileSync(path.join(folder, `${SIDE_CHAT}.json`), JSON.stringify(record));
+}
+const sideRecord = (ctx, spawnedFrom) => chatRecord(ctx, spawnedFrom === undefined ? {} : { spawnedFrom });
+for (const [kind, started] of [
+  ['a side session another session started', { spawnedFrom: { sessionId: 'local_44444444-4444-4444-8444-444444444444', taskId: 'task_1', title: 'Fixture', sideSession: true, name: 'fixture' } }],
+  ['a chat a scheduled task started', { scheduledTaskId: 'fixture-task' }],
+  ['a scheduled run the user carried on', { scheduledTaskId: 'fixture-task', scheduledRunContinued: true }],
+]) test(`claude: ${kind} has no standing task auto-merge, and a typed line still approves there`, t => {
+  const hook = require('../scripts/toolkit-governance-hook.cjs');
+  const desktop = require('../scripts/toolkit-claude-desktop-chat.cjs');
+  const ctx = context(t, 'claude-code');
+  merged(ctx, YES);
+  const environment = { CLAUDE_CODE_HOST_SESSION_ID: SIDE_CHAT };
+  const localAppData = path.join(ctx.root, 'app');
+  const start = id => { gate.startSession({ session_id: id, source: 'startup', cwd: ctx.repo }, { registryOptions: ctx.registryOptions, environment, host: 'claude-code', startedBySession: () => desktop.startedBySession(environment, { localAppData }) }); return id; };
+  const transport = signedIn(LOGIN, (method, endpoint) => {
+    const pr = /^repos\/[^/]+\/[^/]+\/pulls\/(\d+)$/.exec(endpoint);
+    if (pr) return { status: 200, json: { number: Number(pr[1]), title: 'Fixture change', body: BODY, commits: 0, head: { sha: ctx.head }, user: { login: LOGIN, type: 'User' } } };
+    if (/\/pulls\/\d+\/commits\?/.test(endpoint)) return { status: 200, json: [] };
+    return { status: 404 };
+  }, ctx.repo);
+  const merge = session => hook.respond('PreToolUse', { ...bash(ctx, `gh pr merge 7 --merge --match-head-commit ${ctx.head}`, session), hook_event_name: 'PreToolUse' }, { registryOptions: ctx.registryOptions, environment, localAppData, transport, loneLanding: () => null });
+  const denied = out => (out?.hookSpecificOutput?.permissionDecision === 'deny' ? out.hookSpecificOutput.permissionDecisionReason : null);
+  const spawnedFrom = { sessionId: 'local_44444444-4444-4444-8444-444444444444', taskId: 'task_1', title: 'Fixture', sideSession: true, name: 'fixture' };
+  // Controls: the owner's own chat (no spawnedFrom) and a side chat the user opened (userFork) merge on the standing answer.
+  sideRecord(ctx);
+  assert.equal(denied(merge(start('owner-chat'))), null, 'the owner\'s own chat');
+  sideRecord(ctx, { ...spawnedFrom, userFork: true, btw: true });
+  assert.equal(denied(merge(start('btw-chat'))), null, 'a side chat the user opened');
+  // A chat the user did not start: refused, and the reason says the typed line still works here.
+  chatRecord(ctx, started);
+  const side = start('side-chat');
+  assert.match(denied(merge(side)) || '', /another session or a scheduled task started this chat \(the app's own record of it says so\), and task auto-merge runs only in a chat the user started; the user's typed merge line or the merge card still approves here/);
+  // The mark is kept: a record that later drops the field, or a new start of the same session, does not clear it.
+  sideRecord(ctx);
+  assert.match(denied(merge(side)) || '', /another session or a scheduled task started this chat/, 'marked at its start');
+  start(side);
+  assert.match(denied(merge(side)) || '', /another session or a scheduled task started this chat/, 'a later start keeps the mark');
+  // Read again at the merge: a session marked before the record held the field is refused too.
+  const early = start('early-chat');
+  chatRecord(ctx, started);
+  assert.match(denied(merge(early)) || '', /another session or a scheduled task started this chat/, 'read at the merge');
+  // A record that cannot be read or trusted is a refusal, never an owner chat.
+  sideRecord(ctx, 'not an object');
+  assert.match(denied(merge(start('broken-chat'))) || '', /the app's own record of this chat could not be read or trusted/);
+  fs.rmSync(path.join(localAppData, 'Claude-Data'), { recursive: true, force: true });
+  assert.match(denied(merge(start('missing-chat'))) || '', /could not be read or trusted/, 'no record for a desktop chat id');
+  // The typed shape line still approves there, once.
+  chatRecord(ctx, started);
+  hook.respond('UserPromptSubmit', { cwd: ctx.repo, session_id: side, hook_event_name: 'UserPromptSubmit', prompt: 'merge 7' }, { registryOptions: ctx.registryOptions, environment, localAppData });
+  assert.ok(new hold.MergeApprovals({ registryOptions: ctx.registryOptions }).find('owner/a', 7), 'the typed line is recorded');
+  assert.equal(denied(merge(side)), null, 'the typed approval lands it');
+  assert.match(denied(merge(side)) || '', /another session or a scheduled task started this chat/, 'and is used once');
+});

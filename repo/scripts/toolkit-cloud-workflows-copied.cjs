@@ -18,9 +18,11 @@ const path = require('node:path');
 
 const security = require('./toolkit-governance-security.cjs');
 
-const GUARD_WORKFLOW = '.github/workflows/personal-data-guard.yml';
+const { FILES } = require('./toolkit-governance-workflows.cjs');
+
+const GUARD_WORKFLOW = FILES.personalDataGuard;
 const PUSH_WORKFLOW = '.github/workflows/personal-data-push.yml';
-const SWEEP_WORKFLOW = '.github/workflows/personal-data-sweep.yml';
+const SWEEP_WORKFLOW = FILES.personalDataSweep;
 const GUARD_SCRIPT = '.github/scripts/personal-data-guard.cjs';
 const GUARD_CONFIG = '.github/personal-data-guard.json';
 const GUARD_TEMPLATE = 'skills/secure-ci-cd/templates/github-actions/personal-data-guard.yml';

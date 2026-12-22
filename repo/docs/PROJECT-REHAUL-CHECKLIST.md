@@ -34,7 +34,7 @@ Use this checklist when reviewing the direct canonical Toolkit architecture.
 
 Run:
 
-```powershell
+```bash
 node repo/scripts/sync-repo-doc-contract.cjs --check
 node repo/scripts/sync-agent-instruction-shims.cjs --check
 node repo/scripts/audit-project-source-locks.cjs

@@ -1,0 +1,289 @@
+'use strict';
+
+// #2069 S2 (G0 plan g0-2069-1214, gap D): the turn-end owed check's start items in a turn the owner's own message
+// did not open. The Claude desktop app may refuse session starts in such a turn, and a refused start then waits
+// for the owner's next message (toolkit-claude-waiting-launches.cjs). On 12-13 Dec 2026 the controller chat's
+// owed check asked for the same starts at every turn end ("start ... this turn"), so 5 of its 24 waiting refusals
+// repeated a title that already waited. Now a start a waiting launch already covers is not owed, and a start item
+// in a turn the owner did not open asks for one start_session call, never a retry before the owner's next message.
+// Every test builds its own temp home, checkout, transcript, desktop files and fake GitHub
+// (support/owed-check-fixture.cjs) and runs the hook's own check (repo/scripts/toolkit-owed-check-hook.cjs).
+
+const assert = require('node:assert/strict');
+const path = require('node:path');
+const test = require('node:test');
+
+const { SESSION, NOW, HOUR, iso, fixture, GREEN_RUN, sectionOf } = require('./support/owed-check-fixture.cjs');
+
+const REGISTRY = require(path.join(__dirname, '..', 'contracts', 'controller-kernel', 'stack-registry-v3.json'));
+const stack = (function find(node) {
+  if (!node || typeof node !== 'object') return null;
+  return node['owner-claude'] || Object.values(node).map(find).find(Boolean) || null;
+}(REGISTRY));
+const ROUTE = `Route: host-verified ${stack.routes.BUILDER.model}/xhigh pin=owner-claude/opus`;
+const BUILDER = `Route: owner-claude BUILDER ${stack.routes.BUILDER.model}/high`;
+
+const REFUSED_GO = "Start sessions only on the user's own words to you here; this turn runs an automated event, another session's message, or the task another session gave you.";
+const SLOTS = 'Free build slots (read live from GitHub)';
+const AGENT_UAT = 'Landed tasks whose agent UAT has not started';
+const MOVED = 'Pull requests whose head moved past their G2 PASS, with no review running (read live from GitHub)';
+const ONCE = /The app may refuse session starts in this turn \(it allows them in a turn the owner's own message opened and in a side-session event right after one\): call start_session once for each start named above; a refused one waits for the owner's next message \(the prompt hook lists it at the top of that turn, and this check stops asking for it\), so never call it again before then\./;
+const HEAD = 'c'.repeat(40);
+const PICKS = [{ issue: 6, pr: null }, { issue: 9, pr: null }, { issue: 11, pr: null }, { issue: 14, pr: null }];
+
+// A turn opening as Claude Code writes it: the owner's own message, or the app's side-session event.
+const opens = (fx, { owner, hoursAgo }) => {
+  const index = fx.rows.length;
+  fx.rows.push({ type: 'user', sessionId: SESSION, timestamp: iso(NOW - hoursAgo * HOUR), turnPosition: { promptIndex: index, turnIndex: index },
+    ...(owner ? { origin: { kind: 'human' }, turnOrigin: 'human' } : { isMeta: true, turnOrigin: 'system' }), message: { role: 'user', content: owner ? 'K' : '<side-sessions-event>done</side-sessions-event>' } });
+  return fx;
+};
+// A session start the app refused, with a gate brief.
+const refuse = (fx, title, lines, hoursAgo) => fx.call({ name: 'mcp__ccd_session__start_session', hoursAgo, error: true, result: REFUSED_GO,
+  input: { initiation: 'user_asked', title, prompt: [...lines, 'Do it.'].join('\n') } });
+const said = result => [result.output?.reason, result.output?.systemMessage].filter(Boolean).join('\n');
+
+// A controller chat whose latest turn opened `owner` (or not), with three free build slots in the pick order.
+function slotsCase(t, { owner = false, then = fx => fx } = {}) {
+  const fx = opens(fixture(t).controller(), { owner: false, hoursAgo: 3 });
+  then(fx);
+  opens(fx, { owner, hoursAgo: 0.5 }).writeTranscript().desktop();
+  fx.lanes = { in_use: 6, picks: PICKS, chores: { items: [], count: 0 }, held: [], builds: [{ issue: 30, pr: null }] };
+  fx.net([]);
+  fx.deps.liveLanes = () => 9;
+  fx.github.mainContexts = GREEN_RUN;
+  for (const number of [21, 22, 23, 24, 25]) fx.github.addPr(number, { head: String(number % 10).repeat(40), contexts: GREEN_RUN, createdAt: iso(NOW - 3 * HOUR), branch: `toolkit/task-${number}` });
+  return fx;
+}
+
+test('#2069 S2 G0 1 and 4: a free build slot whose start already waits is not asked for again', t => {
+  // #6's G1 start was refused in an earlier turn the owner did not open, and still waits.
+  const waits = fx => refuse(fx, 'G1 #6', ['Gate: G1', BUILDER, 'Assignment: g1-6-s1'], 2);
+  const fx = slotsCase(t, { then: waits });
+  const result = fx.run();
+  assert.equal(result.outcome, 'BLOCK', JSON.stringify(result));
+  const slots = sectionOf(result, SLOTS);
+  assert.match(slots, /3 build slots free: fill from the lowest queue number that can start: #9, then #11 \(a task that waits or is a controller chore is skipped\); #6 already waits to start at the owner's next message\n/);
+  assert.doesNotMatch(slots.split('\n')[1], /#14/, 'the waiting start keeps its slot');
+  // With every pick's start waiting, nothing is owed: the owner's line names it instead.
+  const all = slotsCase(t, { then: fx2 => ['G1 #6', 'G1 #9', 'G1 #11'].reduce((acc, title) => refuse(acc, title, ['Gate: G1', BUILDER, `Assignment: g1-${title.slice(4)}-s1`], 2), fx2) });
+  const quiet = all.run();
+  assert.equal(sectionOf(quiet, SLOTS), '');
+  assert.equal(quiet.outcome, 'REMINDED', JSON.stringify(quiet));
+  assert.match(quiet.output.systemMessage, /^3 sessions start on your next message: G1 #6; G1 #9; G1 #11$/);
+  // Only a build's own start (G0 or G1) keeps a slot: a waiting agent UAT of #6 does not.
+  const uat = slotsCase(t, { then: fx2 => refuse(fx2, 'Agent UAT #6', ['Agent UAT: #6', 'Assignment: uat-6'], 2) }).run();
+  assert.match(sectionOf(uat, SLOTS), /fill from the lowest queue number that can start: #6, then #9, then #11 \(/);
+});
+
+test('#2069 S2 G0 2 and 3: a start item in a turn the owner did not open asks for one call; in the owner\'s turn it is unchanged', t => {
+  const automated = slotsCase(t).run();
+  const slots = sectionOf(automated, SLOTS);
+  assert.match(slots, /Each free build slot is owed work: start one gate per free slot, the named tasks/);
+  assert.doesNotMatch(slots, /this turn/);
+  assert.match(automated.output.reason, ONCE);
+  const owner = slotsCase(t, { owner: true }).run();
+  assert.match(sectionOf(owner, SLOTS), /Each free build slot is owed work: start one gate per free slot this turn, the named tasks/);
+  assert.doesNotMatch(owner.output.reason, ONCE);
+});
+
+// A landed task's agent UAT owed, in a turn opened by the owner or not, with an optional refused start for it.
+function uatCase(t, { owner = false, then = fx => fx } = {}) {
+  const fx = opens(fixture(t).controller(), { owner: false, hoursAgo: 3 });
+  then(fx);
+  opens(fx, { owner, hoursAgo: 0.5 }).writeTranscript().desktop();
+  fx.agentUats = [{ issue: 34, at_head: HEAD, pr: 22 }];
+  fx.net([]);
+  return fx;
+}
+
+test('#2069 S2 G0 2 and 4: an agent UAT start refused earlier is not asked for again; one never tried is asked for once', t => {
+  const tried = uatCase(t, { then: fx => refuse(fx, 'Agent UAT #34', [`Agent UAT: #34 at ${HEAD}`, 'Assignment: uat-34'], 2) }).run();
+  assert.equal(sectionOf(tried, AGENT_UAT), '', said(tried));
+  assert.equal(tried.outcome, 'REMINDED');
+  assert.match(tried.output.systemMessage, /^Starts on your next message: Agent UAT #34$/);
+  // A start for another head, or another task, does not cover it.
+  const other = uatCase(t, { then: fx => refuse(fx, 'Agent UAT #34 old', [`Agent UAT: #34 at ${'d'.repeat(40)}`], 2) }).run();
+  assert.match(sectionOf(other, AGENT_UAT), /- #34 at ccccccc \(PR #22\)/);
+  const fresh = uatCase(t).run();
+  assert.equal(fresh.outcome, 'BLOCK');
+  assert.match(sectionOf(fresh, AGENT_UAT), /^Landed tasks whose agent UAT has not started \(1\):\n- #34 at ccccccc \(PR #22\)\nStart each now in its own lane/);
+  assert.match(fresh.output.reason, ONCE);
+  const owner = uatCase(t, { owner: true }).run();
+  assert.equal(owner.outcome, 'BLOCK');
+  assert.doesNotMatch(owner.output.reason, ONCE);
+});
+
+test('#2069 S2 G0 4: a delta review whose start waits is not asked for again', t => {
+  const PASSED_AT = 'd'.repeat(40);
+  const MOVED_TO = 'e'.repeat(40);
+  const moved = (then = fx => fx) => {
+    const fx = opens(fixture(t).controller(), { owner: false, hoursAgo: 3 });
+    then(fx);
+    opens(fx, { owner: false, hoursAgo: 0.5 }).writeTranscript().desktop();
+    fx.net([]);
+    fx.github.mainContexts = GREEN_RUN;
+    fx.github.addPr(21, { head: MOVED_TO, contexts: GREEN_RUN, createdAt: iso(NOW - 8 * HOUR), body: 'Refs #11' });
+    fx.github.addComment(21, { body: `Toolkit-G2: PASS ${PASSED_AT} tier=RISKY\n${ROUTE}\nLows: 3\nMediums: 0`, association: 'OWNER', createdAt: iso(NOW - 6 * HOUR) });
+    fx.github.intercept(call => {
+      if (call.method !== 'GET') return undefined;
+      if (call.path.endsWith(`/compare/${PASSED_AT}...${MOVED_TO}`)) return { status: 200, json: { status: 'ahead', total_commits: 1, commits: [{ sha: MOVED_TO, parents: [{ sha: PASSED_AT }] }] } };
+      if (call.path.endsWith(`/commits/${MOVED_TO}`)) return { status: 200, json: { sha: MOVED_TO, files: [{ filename: 'repo/scripts/x.cjs', status: 'modified', patch: '@@ -1 +1 @@\n-a\n+b' }] } };
+      return undefined;
+    });
+    return fx.run();
+  };
+  const named = moved();
+  assert.match(sectionOf(named, MOVED), /- PR #21 moved from its G2 PASS/);
+  assert.match(named.output.reason, ONCE);
+  const waiting = moved(fx => refuse(fx, 'G2d PR 21', ['Gate: G2', ROUTE.replace('host-verified', 'owner-claude REVIEWER'), 'Assignment: g2d-11-pr21'], 1));
+  assert.equal(sectionOf(waiting, MOVED), '', said(waiting));
+  // A G2 start refused before that PASS (an earlier round) covers nothing.
+  const older = moved(fx => refuse(fx, 'G2 PR 21 round 1', ['Gate: G2', ROUTE.replace('host-verified', 'owner-claude REVIEWER'), 'Assignment: g2-11-pr21'], 7));
+  assert.match(sectionOf(older, MOVED), /- PR #21 moved from its G2 PASS/, said(older));
+  // PR 2106 G2 M2: only a review covers it; a waiting fix-round build naming the PR does not.
+  const build = moved(fx => refuse(fx, 'G1 fix PR 21', ['Gate: G1', BUILDER, 'Assignment: g1-11-pr21'], 1));
+  assert.match(sectionOf(build, MOVED), /- PR #21 moved from its G2 PASS/, said(build));
+  // PR 2106 G2d L5: nor does a waiting review of another pull request.
+  const other = moved(fx => refuse(fx, 'G2 PR 22', ['Gate: G2', ROUTE.replace('host-verified', 'owner-claude REVIEWER'), 'Assignment: g2-11-pr22'], 1));
+  assert.match(sectionOf(other, MOVED), /- PR #21 moved from its G2 PASS/, said(other));
+});
+
+// INT-TK2069-1 (owner, 14 Dec 2026, Q1 A): the line "Starts on your next message: ..." shows at every turn end
+// while a start waits, whoever opened the turn, and asks for nothing. It replaces #2069 row 2's "only when the
+// owner's message leaves a waiting launch unstarted".
+test('#2069 S2 row 2 (INT-TK2069-1): the owner\'s line shows at every turn end while a start waits, and is no owner step', t => {
+  const base = owner => {
+    const fx = opens(fixture(t).controller(), { owner: false, hoursAgo: 3 });
+    refuse(fx, 'G1 #6', ['Gate: G1', BUILDER, 'Assignment: g1-6-s1'], 2.5);
+    return opens(fx, { owner, hoursAgo: 0.5 }).shell('git status', { hoursAgo: 0.4 }).writeTranscript().desktop().net([]);
+  };
+  const automated = base(false);
+  assert.deepEqual(automated.run(), { outcome: 'REMINDED', output: { systemMessage: 'Starts on your next message: G1 #6' } }, 'a turn the owner did not open');
+  assert.deepEqual(automated.run(), { outcome: 'REMINDED', output: { systemMessage: 'Starts on your next message: G1 #6' } }, 'again at the next turn end');
+  // The owner's turn that left it unstarted stops once, and the turn end after that stop shows the line.
+  const owner = base(true);
+  const stop = owner.run();
+  assert.equal(stop.outcome, 'BLOCK');
+  assert.doesNotMatch(said(stop), /Waiting on you/);
+  assert.deepEqual(owner.run(), { outcome: 'REMINDED', output: { systemMessage: 'Starts on your next message: G1 #6' } }, 'after the stop');
+});
+
+test('#2069 S2 G0 4: a ready line whose next gate\'s start waits is not named; one refused before the ready turn is', t => {
+  const { writeSide, returnText, readyTurn, builderCli, builderDoc } = require('./support/owed-check-fixture.cjs');
+  const ready = (then = fx => fx) => {
+    const fx = opens(fixture(t).controller(), { owner: false, hoursAgo: 6 });
+    fx.launch(1, { gate: 'G1', hoursAgo: 5, brief: 'Assignment: g1-11-a1' });
+    then(fx);
+    opens(fx, { owner: false, hoursAgo: 0.5 }).writeTranscript().net([]);
+    fx.desktop({}, [builderDoc(1)]);
+    writeSide(fx, readyTurn({ n: 1, text: returnText() }), { cli: builderCli(1) });
+    return fx.run();
+  };
+  const READY = 'Ready for the next gate';
+  const named = ready();
+  assert.match(sectionOf(named, READY), /- PR #21 \(#11\) is ready for review at ccccccc; its review has not started/);
+  assert.match(named.output.reason, ONCE);
+  const reviewer = ['Gate: G2', ROUTE.replace('host-verified', 'owner-claude REVIEWER')];
+  const waiting = ready(fx => refuse(fx, 'G2 PR 21', [...reviewer, 'Assignment: g2-11-pr21'], 1));
+  assert.equal(sectionOf(waiting, READY), '', said(waiting));
+  assert.match(said(waiting), /Session starts waiting for the owner's next message \(1\): G2 PR 21\./);
+  // A review start refused before the ready turn ended was for an older head: the line stays.
+  const older = ready(fx => refuse(fx, 'G2 PR 21 old', [...reviewer, 'Assignment: g2-11-pr21'], 3));
+  assert.match(sectionOf(older, READY), /- PR #21 \(#11\) is ready for review at ccccccc/, said(older));
+  // PR 2106 G2 M2: a waiting review of another pull request of the same task does not cover it.
+  const other = ready(fx => refuse(fx, 'G2 PR 22', [...reviewer, 'Assignment: g2-11-pr22'], 1));
+  assert.match(sectionOf(other, READY), /- PR #21 \(#11\) is ready for review at ccccccc/, said(other));
+  // PR 2106 G2d L5: nor does a waiting start of another gate that names the same pull request.
+  const build = ready(fx => refuse(fx, 'G1 fix PR 21', ['Gate: G1', BUILDER, 'Assignment: g1-11-pr21'], 1));
+  assert.match(sectionOf(build, READY), /- PR #21 \(#11\) is ready for review at ccccccc/, said(build));
+});
+
+// PR 2106 G2d L5: a G0's plan-ready line names no pull request, so only the gate and the task tell which waiting
+// start covers it.
+test('PR 2106 G2d L5: a plan-ready line is covered only by a waiting build of its own task', t => {
+  const { writeSide, returnText, readyTurn, builderCli, builderDoc } = require('./support/owed-check-fixture.cjs');
+  const planned = (then = fx => fx) => {
+    const fx = opens(fixture(t).controller(), { owner: false, hoursAgo: 6 });
+    fx.launch(1, { gate: 'G0', hoursAgo: 5, brief: 'Assignment: g0-11-a1' });
+    then(fx);
+    opens(fx, { owner: false, hoursAgo: 0.5 }).writeTranscript().net([]);
+    fx.desktop({}, [builderDoc(1, { pr: null })]);
+    writeSide(fx, readyTurn({ n: 1, text: returnText({ id: 'g0-r1', verdict: 'PLAN_READY', head: null }) }), { cli: builderCli(1) });
+    return fx.run();
+  };
+  const section = result => sectionOf(result, 'Ready for the next gate');
+  const NAMED = /- #11's plan is ready \(g0-r1\); its build has not started/;
+  assert.match(section(planned()), NAMED);
+  const waiting = planned(fx => refuse(fx, 'G1 #11', ['Gate: G1', BUILDER, 'Assignment: g1-11-s1'], 1));
+  assert.equal(section(waiting), '', said(waiting));
+  for (const [why, title, lines, hoursAgo] of [
+    ['a waiting build of another task', 'G1 #12', ['Gate: G1', BUILDER, 'Assignment: g1-12-s1'], 1],
+    ['another waiting plan of the same task', 'G0 #11', ['Gate: G0', BUILDER, 'Assignment: g0-11-a2'], 1],
+    ['a build refused before the plan was ready', 'G1 #11 old', ['Gate: G1', BUILDER, 'Assignment: g1-11-s0'], 3],
+  ]) {
+    const result = planned(fx => refuse(fx, title, lines, hoursAgo));
+    assert.match(section(result), NAMED, `${why}: ${said(result)}`);
+  }
+});
+
+test('#2069: a gate session recorded on this computer for a refused start\'s assignment clears it at turn end', t => {
+  const base = then => {
+    const fx = opens(fixture(t).controller(), { owner: false, hoursAgo: 3 });
+    refuse(fx, 'G1 #6 at aaaaaaa', ['Gate: G1', BUILDER, 'Assignment: g1-6-s1'], 2.5);
+    then(fx);
+    return opens(fx, { owner: false, hoursAgo: 0.5 }).shell('git status', { hoursAgo: 0.4 }).writeTranscript().desktop().net([]).run();
+  };
+  assert.deepEqual(base(fx => fx), { outcome: 'REMINDED', output: { systemMessage: 'Starts on your next message: G1 #6 at aaaaaaa' } }, 'nothing recorded');
+  // Started elsewhere and recorded by gate-session after the refusal: nothing waits.
+  assert.equal(base(fx => fx.record(7, 'g1-6-s1', { issue: 6 })).outcome, 'NOTHING_OWED');
+  // A record for another assignment clears nothing.
+  assert.match(said(base(fx => fx.record(7, 'g1-9-s1', { issue: 9 }))), /G1 #6 at aaaaaaa/);
+});
+
+// PR 2106 G2 M2: the free-lane pick and the unblocked tasks skip a task whose start already waits, and only that task.
+test('#2069 S2 G0 4: a free lane\'s pick whose start waits moves to the next pick; a waiting start of another task does not', t => {
+  const lane = then => {
+    const fx = opens(fixture(t).controller(), { owner: false, hoursAgo: 3 });
+    then(fx);
+    opens(fx, { owner: false, hoursAgo: 0.5 }).writeTranscript().desktop();
+    fx.lanes = { in_use: 2, picks: [{ issue: 6, pr: 60 }, { issue: 9, pr: null }, { issue: 11, pr: null }], chores: { items: [], count: 0 }, held: [] };
+    fx.net([]);
+    fx.deps.liveLanes = () => 9;
+    fx.github.mainContexts = GREEN_RUN;
+    fx.github.addPr(60, { head: HEAD, contexts: GREEN_RUN, createdAt: iso(NOW - 2 * HOUR), files: ['repo/scripts/a.cjs'] });
+    fx.github.addComment(60, { body: `Toolkit-G2: PASS ${HEAD} tier=RISKY\n${ROUTE}\nLows: 0\nMediums: 0`, association: 'OWNER' });
+    return sectionOf(fx.run(), 'Free lanes while a merge waits for the owner');
+  };
+  assert.match(lane(fx => fx), /while PR #60 waits only for the owner's merge card: start #9, the lowest queue number that can start/);
+  assert.match(lane(fx => refuse(fx, 'G1 #9', ['Gate: G1', BUILDER, 'Assignment: g1-9-s1'], 2)), /start #11, the lowest queue number that can start/);
+  assert.match(lane(fx => refuse(fx, 'G1 #12', ['Gate: G1', BUILDER, 'Assignment: g1-12-s1'], 2)), /start #9, the lowest queue number that can start/);
+  // PR 2106 G2d L5: a waiting start that names no task covers none.
+  assert.match(lane(fx => refuse(fx, 'Side job', ['Gate: none', 'Assignment: none'], 2)), /start #9, the lowest queue number that can start/);
+});
+
+test('#2069 S2 G0 4: a task whose prerequisites cleared is not named while its start waits; a waiting start of another task does not hide it', t => {
+  const freed = then => {
+    const fx = opens(fixture(t).controller(), { owner: false, hoursAgo: 3 });
+    then(fx);
+    opens(fx, { owner: false, hoursAgo: 0.5 }).writeTranscript().desktop();
+    fx.waits = [{ issue: 12, on: [{ kind: 'task', number: 30 }] }];
+    fx.github.addIssue(30, { state: 'closed' });
+    fx.net([]);
+    return sectionOf(fx.run(), 'Tasks whose prerequisites cleared since the last sweep (read live from GitHub)');
+  };
+  assert.match(freed(fx => fx), /- #12: #30 closed/);
+  assert.equal(freed(fx => refuse(fx, 'G1 #12', ['Gate: G1', BUILDER, 'Assignment: g1-12-s1'], 2)), '');
+  assert.match(freed(fx => refuse(fx, 'G1 #13', ['Gate: G1', BUILDER, 'Assignment: g1-13-s1'], 2)), /- #12: #30 closed/);
+  assert.match(freed(fx => refuse(fx, 'Side job', ['Gate: none', 'Assignment: none'], 2)), /- #12: #30 closed/, 'a waiting start that names no task');
+});
+
+// PR 2106 G2 M1: 193 of 473 waiting refusals on the owner's computer since 1 Dec 2026 carried a note after the
+// assignment id ("g1-6-s1 (issue #6, round 2)"); the gate-session record holds the id alone.
+test('PR 2106 G2 M1: a gate session recorded for the id clears a refusal whose Assignment line carries a note', t => {
+  const fx = opens(fixture(t).controller(), { owner: false, hoursAgo: 3 });
+  refuse(fx, 'G1 #6 at aaaaaaa', ['Gate: G1', BUILDER, 'Assignment: `g1-6-s1` (issue #6, round 2)'], 2.5);
+  fx.record(7, 'g1-6-s1', { issue: 6 });
+  const run = opens(fx, { owner: false, hoursAgo: 0.5 }).shell('git status', { hoursAgo: 0.4 }).writeTranscript().desktop().net([]).run();
+  assert.equal(run.outcome, 'NOTHING_OWED', JSON.stringify(run));
+});

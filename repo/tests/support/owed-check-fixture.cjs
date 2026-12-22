@@ -53,7 +53,9 @@ function fixture(t, { governed = true } = {}) {
       env: { CLAUDE_CODE_HOST_SESSION_ID: SELF },
       // This computer's Toolkit permission lines, up to date unless a test says otherwise.
       permissions: () => ({ checked: true, app: 'Claude Code', missing: 0, stale: 0 }),
-      landingTransport: github },
+      landingTransport: github,
+      // No slow CI here, and no background check-up started, unless a test gives a record.
+      slowCi: { current: () => null } },
     rows: [],
     // Transcript rows, in order; each call is { name, input, at (hours ago), result, error }.
     brief(text) { fx.rows.unshift({ type: 'user', sessionId: SESSION, message: { role: 'user', content: text }, timestamp: iso(NOW - 30 * HOUR) }); return fx; },
@@ -106,7 +108,13 @@ function fixture(t, { governed = true } = {}) {
         JSON.stringify({ sessionId: CHILD(index + 100), spawnedFrom: { sessionId: SELF, title: `Side ${index + 100}` }, ...child })));
       return fx;
     },
-    run(input = {}) { return hook.check({ hook_event_name: 'Stop', session_id: SESSION, transcript_path: transcript, cwd: fx.work, stop_hook_active: false, ...input }, fx.deps); },
+    // One turn end, as the check answers it (`raw`), and the same without each entry's wait ref, which the
+    // turn-end tests read on their own.
+    raw(input = {}) { return hook.check({ hook_event_name: 'Stop', session_id: SESSION, transcript_path: transcript, cwd: fx.work, stop_hook_active: false, ...input }, fx.deps); },
+    run(input = {}) {
+      const { outcome, output } = fx.raw(input);
+      return { outcome, output: output?.reason ? { ...output, reason: output.reason.replace(/ \(ref [0-9a-f]{6}\)$/gm, '') } : output };
+    },
   };
   return fx;
 }
@@ -176,5 +184,21 @@ const sectionOf = (result, title) => {
   return start < 0 ? '' : reason.slice(start).split('\n\n')[0];
 };
 
+// The stop's section of reads that did not finish, or ''.
+const reads = result => sectionOf(result, 'Reads that did not finish');
 
-module.exports = { SESSION, PARENT, SELF, CHILD, NOW, HOUR, iso, finding, fixture, finished, SIDE_CLI, SIDE_ENDED, turnRows, writeSide, PUSH, SAVE, GREEN_RUN, READY_HEAD, READY_ENDED, builderCli, returnText, readyTurn, builderDoc, sectionOf };
+const [REVIEWER] = require(path.join(ROOT, 'repo', 'scripts', 'toolkit-gate-route.cjs')).loadRegistry().profiles['owner-claude'].reviewers;
+// An open pull request ready to land: green, with a G2 PASS at its head.
+function ready(fx, number, head) {
+  fx.github.addPr(number, { head, contexts: GREEN_RUN, createdAt: iso(NOW - 2 * HOUR) });
+  fx.github.addComment(number, { body: `Toolkit-G2: PASS ${head} tier=NORMAL\nRoute: host-verified ${REVIEWER.model}/${REVIEWER.reasoning} pin=owner-claude/${REVIEWER.reviewer_id}\nLows: 0\nMediums: 0`, association: 'OWNER' });
+  return fx;
+}
+
+// A plain file where the check's memory folder goes, so no turn end can be remembered.
+const noMemory = fx => { const folder = path.join(fx.home, '.ai-agent-toolkit', 'user-state'); fs.mkdirSync(folder, { recursive: true }); fs.writeFileSync(path.join(folder, 'owed-check'), 'not a folder'); };
+
+// What a turn end's input carries while this chat's waiter runs (toolkit-claude-session-waiter.cjs).
+const WAITED = { background_tasks: [{ id: 'b1', type: 'shell', status: 'running', description: 'Wait for sessions', command: 'node "C:/x/repo/scripts/toolkit-claude-session-waiter.cjs"' }] };
+
+module.exports = { WAITED, reads, ready, noMemory, SESSION, PARENT, SELF, CHILD, NOW, HOUR, iso, finding, fixture, finished, SIDE_CLI, SIDE_ENDED, turnRows, writeSide, PUSH, SAVE, GREEN_RUN, READY_HEAD, READY_ENDED, builderCli, returnText, readyTurn, builderDoc, sectionOf };

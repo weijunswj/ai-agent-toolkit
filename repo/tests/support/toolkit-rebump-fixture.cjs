@@ -68,7 +68,8 @@ function fixture(t, level = 'minor') {
   if (level) write(repo, CHANGELOG_REL_PATH, foldFragments(BASE_LOG, version, [{ title: 'branch change', body: NOTES.trim() }]));
   let head = commit('branch work');
   git(repo, 'push', '-q', '-u', 'origin', 'lane');
-  const pr = () => ({ number: 7, state: 'open', draft: false, auto_merge: null,
+  // Opened by the signed-in account (`gh api user` answers release-test below).
+  const pr = () => ({ number: 7, state: 'open', draft: false, auto_merge: null, user: { login: 'release-test', type: 'User' },
     base: { ref: 'main', repo: { full_name: 'example/toolkit' } },
     head: { ref: 'lane', sha: git(repo, 'ls-remote', '--refs', 'origin', 'refs/heads/lane').split(/\s/)[0], repo: { full_name: 'example/toolkit' } } });
   function mainRelease(version) {

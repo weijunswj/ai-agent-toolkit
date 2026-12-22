@@ -35,7 +35,7 @@ function fixture({ count = 67, added = 17, page = '' } = {}) {
   const parent = state.claimDocument(state.newParent({ repository, parentIssue: 421, outcomes }), writer, {});
   store.write('parent', 421, parent, { sha: null, previous: null });
   const make = pass => new state.Reconciler({ binding, store, writer: state.refreshWriter(store.read('parent', 421).doc), refreshFacts: true,
-    reader: new state.ProgrammeGraphReader({ transport: github, repository }), mutator: new state.GitHubMutator({ transport: github, repository }),
+    reader: new state.ProgrammeGraphReader({ transport: github, repository }), mutator: Object.assign(new state.GitHubMutator({ transport: github, repository }), { pause: () => {} }),
     toolkitVersion: '3.56.1', now: () => NOW, pass });
   assert.deepEqual(make().run({ apply: true }).holds, []);
   for (let i = 0; i < added; i++) github.addIssue(800 + i, { parent: 421, body: page });
@@ -182,11 +182,11 @@ test('A-T6: stopped passes retain size findings, parent lifecycle and watermark'
       seen: [{ code: 'PASS_STOPPED', issue: 421, diagnostics: { cause: 'interrupted', phase: 'order', done: 0, total: 1, started_at: NOW } }] });
     return doc;
   } });
-  let resolving = false; let failed = false;
+  let resolving = false;
   retry.github.intercept(call => {
     if (call.method === 'PATCH' && call.path.endsWith('/issues/421') && !call.body.body.includes('PASS_STOPPED #421')) resolving = true;
-    if (resolving && !failed && call.method === 'GET' && call.path.endsWith('/issues/421')) {
-      failed = true; return { status: 502, json: { message: 'lost final redraw readback' } };
+    if (resolving && call.body?.query?.includes('pageHistory') && call.body.variables.number === 421) {
+      return { status: 502, json: { message: 'lost final redraw readback' } };
     }
   });
   assert.ok(retry.make().run({ apply: true }).holds.some(entry => entry.code === 'EFFECT_UNKNOWN'));
@@ -513,13 +513,13 @@ for (const [code, source] of [['CHECKS_RED', 'reconcile'], ['CHILD_ADDED', 'reco
     assert.match(state.attentionLine(unchanged, '2026-11-09T00:00:00.000Z'), /1 waiting on you/);
   });
 
-test('M1: one task read-back 502 holds only that task and writes the other pages', () => {
+test('M1: one task whose read-back stays 502 holds only that task and writes the other pages', () => {
   const f = fixture({ count: 4, added: 0 });
   for (let number = 500; number < 504; number++) f.github.issues.get(number).body = '';
   let written = false; let failed = false;
   f.github.intercept(call => {
     if (call.method === 'PATCH' && call.path.endsWith('/issues/500')) written = true;
-    if (written && !failed && call.method === 'GET' && call.path.endsWith('/issues/500')) {
+    if (written && call.body?.query?.includes('pageHistory') && call.body.variables.number === 500) {
       failed = true; return { status: 502, json: { message: 'fixture read-back failure' } };
     }
   });

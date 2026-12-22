@@ -1,10 +1,12 @@
 'use strict';
 
 // The Claude desktop app's own record of a chat, read for Claude Code's hooks only (no Codex entry
-// loads this file). Three readers:
+// loads this file). Four readers, and the turn-end entry that asks for the waiter (waiterOwed):
 //
-//   - sessionFiles lists the app's session files:
-//     <LOCALAPPDATA>/Claude-Data/claude_<account>/claude-code-sessions/<a>/<b>/local_<id>.json.
+//   - startedBySession says whether another session (a side session) or a scheduled task started this
+//     chat, so standing task auto-merge is refused there.
+//   - sessionFiles lists the app's session files, <data>/claude-code-sessions/<a>/<b>/local_<id>.json,
+//     in each of the app's data folders on this platform (dataFolders).
 //   - rewindAncestors says whether the app's own record proves that this Claude Code session is the
 //     app's Rewind of an earlier session of the same chat, and which earlier sessions it came from.
 //   - movedChat says whether that record shows the chat was rewound at all, whichever session asks:
@@ -30,7 +32,9 @@
 // Accepted gaps (hook-design playbook, Proportionate): an agent that deliberately edits the app's
 // session record to add a Rewind edge naming its own session could borrow the earlier session's
 // mark, the same class as hand-editing Toolkit's user state; and a fork the app records anywhere but
-// rewindEdges, or the terminal's own --fork-session, stays without a mark.
+// rewindEdges, or the terminal's own --fork-session, stays without a mark. A copy of a chat's record
+// left in a second data folder (a Windows data move that failed part way) is two records: refused.
+// A data folder the user chose themselves (the app's --user-data-dir) is not read.
 
 const fs = require('node:fs');
 const os = require('node:os');
@@ -45,14 +49,35 @@ const MAX_EDGES = 256;
 const MAX_STEPS = 4;
 const UNREADABLE = 'continuation-record-unreadable';
 
+const list = dir => { try { return fs.readdirSync(dir, { withFileTypes: true }); } catch { return []; } };
+
+// The app's data folders on this platform, by the app's own rule: Electron's appData folder (the
+// user's %APPDATA% on Windows, ~/Library/Application Support on macOS, an absolute $XDG_CONFIG_HOME or
+// ~/.config on Linux) holds "Claude", or "Claude-3p" in the app's third-party mode (%LOCALAPPDATA% on Windows);
+// a Windows install moves its data into %LOCALAPPDATA%\Claude-Data\claude_<package>, which is read on
+// every platform (absent outside Windows). The home folder is the environment's own (USERPROFILE on
+// Windows, else HOME). `deps` may name the platform, home and %LOCALAPPDATA%.
+function dataFolders(env, deps = {}) {
+  const platform = deps.platform || process.platform;
+  const named = platform === 'win32' ? env.USERPROFILE : env.HOME;
+  const home = deps.home || (typeof named === 'string' && path.isAbsolute(named) ? named : os.homedir());
+  const local = deps.localAppData || env.LOCALAPPDATA || path.join(home, 'AppData', 'Local');
+  const moved = path.join(local, 'Claude-Data');
+  const appData = platform === 'win32' ? env.APPDATA || path.join(home, 'AppData', 'Roaming')
+    : platform === 'darwin' ? path.join(home, 'Library', 'Application Support')
+      : typeof env.XDG_CONFIG_HOME === 'string' && path.isAbsolute(env.XDG_CONFIG_HOME) ? env.XDG_CONFIG_HOME : path.join(home, '.config');
+  return [
+    ...list(moved).filter(entry => entry.isDirectory() && /^claude_/.test(entry.name)).map(entry => path.join(moved, entry.name)),
+    path.join(appData, 'Claude'),
+    path.join(platform === 'win32' ? local : appData, 'Claude-3p'),
+  ];
+}
+
 // The Claude desktop app's session files.
 function sessionFiles(env, deps = {}) {
-  const base = path.join(deps.localAppData || env.LOCALAPPDATA || path.join(os.homedir(), 'AppData', 'Local'), 'Claude-Data');
   const files = [];
-  const list = dir => { try { return fs.readdirSync(dir, { withFileTypes: true }); } catch { return []; } };
-  for (const account of list(base)) {
-    if (!account.isDirectory() || !/^claude_/.test(account.name)) continue;
-    const sessions = path.join(base, account.name, 'claude-code-sessions');
+  for (const data of dataFolders(env, deps)) {
+    const sessions = path.join(data, 'claude-code-sessions');
     for (const a of list(sessions)) {
       if (!a.isDirectory()) continue;
       for (const b of list(path.join(sessions, a.name))) {
@@ -168,4 +193,49 @@ function recordMoved(record, chat) {
   return Boolean(parentOf && parentOf.size > 0);
 }
 
-module.exports = Object.freeze({ continuation, movedChat, recordMoved, recordProof, rewindAncestors, sessionFiles, MAX_EDGES, MAX_RECORD_BYTES, MAX_STEPS });
+// Whether the app's own record shows that the user did not start the chat this environment names:
+// another session did (owner decision of 13 Dec 2026), or a scheduled task did. Standing task
+// auto-merge is refused in such a chat, while the user's typed line and the merge card still count
+// there. 'spawned' when the record holds a scheduledTaskId (a run the user later carried on
+// included: the task started it), or a spawnedFrom object without userFork: true (a side chat the
+// user opens with /btw is the user's own); null when the environment names no app chat, or the
+// record holds neither; and 'unreadable' when the environment names a chat whose record is missing,
+// is not one plain file of at most 4 MB, does not parse, is not this chat's own or holds either
+// field in another form (a scheduledTaskId that is no text, a spawnedFrom that is no object).
+// Default deny: nothing then shows the user started the chat. A reader failure is 'unreadable' too.
+// The record is read at each call, not only at session start: both fields are written when the app
+// creates the chat, and the session mark keeps the answer too.
+function startedBySession(environment = process.env, deps = {}) {
+  try {
+    const env = environment || {};
+    if (typeof env.CLAUDE_CODE_HOST_SESSION_ID !== 'string' || !CHAT_ID.test(env.CLAUDE_CODE_HOST_SESSION_ID)) return null;
+    const read = chatRecord(env, deps);
+    if (!read || read.refused) return 'unreadable';
+    return recordStartedBy(read.record, read.chat);
+  } catch { return 'unreadable'; }
+}
+
+// The startedBySession answer one parsed record gives for chat `chat`.
+function recordStartedBy(record, chat) {
+  if (typeof chat !== 'string' || !CHAT_ID.test(chat) || !plainObject(record) || record.sessionId !== chat) return 'unreadable';
+  if (Object.hasOwn(record, 'scheduledTaskId')) return typeof record.scheduledTaskId === 'string' && record.scheduledTaskId !== '' ? 'spawned' : 'unreadable';
+  if (!Object.hasOwn(record, 'spawnedFrom')) return null;
+  if (!plainObject(record.spawnedFrom)) return 'unreadable';
+  return record.spawnedFrom.userFork === true ? null : 'spawned';
+}
+
+// ---- the waiter that wakes this chat ----
+
+const WAITER = path.join(__dirname, 'toolkit-claude-session-waiter.cjs');
+const titles = working => working.map(entry => entry.title || '(no title)').join('; ');
+// How the controller starts the waiter, one home for every text that asks for it.
+const startStep = () => `Start the waiter now, as a background command of the Bash tool (run_in_background true) on its own, exactly: \`node "${WAITER.replace(/\\/g, '/')}"\`. It ends when one returns, which opens a turn here; read its output then.`;
+
+// The entry while sessions this chat started are at work (`working`) and no waiter runs among the host's `tasks`
+// (the turn end's background_tasks).
+function waiterOwed(working, tasks) {
+  if (!working.length || (Array.isArray(tasks) ? tasks : []).some(task => task?.status === 'running' && String(task.command).includes(path.basename(WAITER)))) return [];
+  return [{ key: `watch:${working.map(entry => entry.session).sort().join(',')}`, section: 'watch', daily: true, text: `${working.length} at work: ${titles(working)}` }];
+}
+
+module.exports = Object.freeze({ continuation, movedChat, recordMoved, recordProof, recordStartedBy, rewindAncestors, sessionFiles, startStep, startedBySession, titles, waiterOwed, MAX_EDGES, MAX_RECORD_BYTES, MAX_STEPS });

@@ -10,13 +10,12 @@ const os = require('node:os');
 const path = require('node:path');
 const { spawnSync } = require('node:child_process');
 const test = require('node:test');
-const { removeTempFolder } = require('./support/remove-temp-folder.cjs');
-const { pinPendingGates } = require('./support/pending-readers-gates.cjs');
-const { neededRelease, readersFirstProblems } = require('../scripts/toolkit-readers-first.cjs');
+const { gitCopy, trackedFiles, withParser } = require('./support/version-lane.cjs');
+const { readersFirstProblems } = require('../scripts/toolkit-readers-first.cjs');
 const { TOOLKIT_VERSION, VERSION_REL_PATH, compareVersions, readToolkitVersion } = require('../scripts/toolkit-version.cjs');
 const { MANIFEST_REL_PATHS, parseArgs } = require('../scripts/bump-version.cjs');
 const {
-  CHANGELOG_REL_PATH, changelogAt, changelogHeadings, filesAtCommit, headingOf, heldHeadingsProblem, mergeSections, nextSkillVersion, nextVersion, topChangelogVersion,
+  CHANGELOG_REL_PATH, changelogAt, changelogHeadings, filesAtCommit, headingOf, heldHeadingsProblem, levelAt, mergeSections, nextSkillVersion, nextVersion, topChangelogVersion,
   unreleasedProblems, versionAt, versionProblems,
 } = require('../scripts/toolkit-version-at-merge.cjs');
 
@@ -44,12 +43,6 @@ test('the version source refuses a version.json without a semver version', (t) =
   fs.writeFileSync(file, JSON.stringify({ version: '3.10.0' }));
   assert.equal(readToolkitVersion(file), '3.10.0');
 });
-
-function trackedFiles() {
-  const result = spawnSync('git', ['ls-files', '-co', '--exclude-standard', '-z'], { cwd: repoRoot, encoding: 'utf8' });
-  assert.equal(result.status, 0, result.stderr);
-  return result.stdout.split('\0').filter((rel) => rel && fs.existsSync(path.join(repoRoot, rel)));
-}
 
 function digest(file) {
   return crypto.createHash('sha256').update(fs.readFileSync(file)).digest('hex');
@@ -103,52 +96,6 @@ test('bump-version refuses a non-semver version without writing', () => {
   assert.equal(readToolkitVersion(), TOOLKIT_VERSION);
 });
 
-// A git copy of the repository with one "base" commit, as main would be at merge time. The copy has
-// no node_modules, so a validation run with a base finds the readers-first check's parser through
-// this checkout's own.
-const withParser = env => ({ ...env, NODE_PATH: [path.join(repoRoot, 'node_modules'), env.NODE_PATH].filter(Boolean).join(path.delimiter) });
-function gitCopy(t) {
-  const copy = fs.mkdtempSync(path.join(os.tmpdir(), 'toolkit-next-'));
-  t.after(() => removeTempFolder(copy));
-  for (const rel of trackedFiles()) {
-    const target = path.join(copy, rel);
-    fs.mkdirSync(path.dirname(target), { recursive: true });
-    fs.copyFileSync(path.join(repoRoot, rel), target);
-    // A gate this branch adds before its bump is held where a shipped gate sits (support/pending-readers-gates).
-    if (rel.endsWith('.cjs') && /_READERS_SINCE = '/.test(fs.readFileSync(target, 'utf8'))) {
-      fs.writeFileSync(target, pinPendingGates(fs.readFileSync(target, 'utf8'), { version: TOOLKIT_VERSION, release: neededRelease(TOOLKIT_VERSION) }));
-    }
-  }
-  // Start from no fragments, as main has after every merge.
-  for (const name of fs.readdirSync(path.join(copy, 'repo', 'docs', 'changelog.d'))) {
-    if (name !== 'README.md') fs.rmSync(path.join(copy, 'repo', 'docs', 'changelog.d', name));
-  }
-  const run = (...args) => {
-    const result = spawnSync('git', args, { cwd: copy, encoding: 'utf8' });
-    assert.equal(result.status, 0, `git ${args.join(' ')}: ${result.stderr}`);
-    return result.stdout.trim();
-  };
-  run('init', '-q', '-b', 'main');
-  run('config', 'user.email', 'test@example.invalid');
-  run('config', 'user.name', 'Test');
-  run('config', 'core.autocrlf', 'false');
-  // No background gc or maintenance after a commit, which could still be writing objects at cleanup.
-  run('config', 'gc.auto', '0');
-  run('config', 'maintenance.auto', 'false');
-  run('add', '-A');
-  run('commit', '-q', '-m', 'base');
-  run('tag', 'base');
-  run('checkout', '-q', '-b', 'lane');
-  const write = (rel, text) => {
-    fs.mkdirSync(path.dirname(path.join(copy, rel)), { recursive: true });
-    fs.writeFileSync(path.join(copy, rel), text);
-  };
-  const read = (rel) => fs.readFileSync(path.join(copy, rel), 'utf8');
-  const commit = (message) => { run('add', '-A'); run('commit', '-q', '-m', message); };
-  const bump = (...args) => spawnSync(process.execPath, [path.join(copy, 'repo', 'scripts', 'bump-version.cjs'), ...args], { cwd: copy, encoding: 'utf8' });
-  return { copy, run, write, read, commit, bump };
-}
-
 const FRAGMENT = 'repo/docs/changelog.d/lane.md';
 const SKILL = 'repo/contracts/claude-projects/web-controller-projects/SKILL.md';
 const NOTES = 'Title: lane work\n\n### Lane\n\n- **A change:** what it does.\n';
@@ -162,19 +109,70 @@ test('next versions count from the base', () => {
   assert.equal(nextVersion('3.15.4', 'major'), '4.0.0');
   assert.equal(parseArgs(['--next', 'major']).next, 'major');
   assert.throws(() => parseArgs(['--next', 'invalid']), /--next takes patch, minor or major/);
+  assert.equal(parseArgs(['--next', '--base', 'main']).base, 'main', 'no level: the notes name it');
   assert.throws(() => nextVersion('3.15.4', 'invalid'), /patch, minor or major/);
   assert.throws(() => parseArgs(['--next', 'patch', '1.2.3']), /not both/);
 });
 
+// The level comes from the changelog notes at a commit, and nowhere else: a feature whose pull request said
+// patch once shipped as one. A quick git copy of only the notes, since the level reads nothing more.
+test('the release level is read from a commit\'s own changelog notes', (t) => {
+  const copy = fs.mkdtempSync(path.join(os.tmpdir(), 'toolkit-level-'));
+  t.after(() => fs.rmSync(copy, { recursive: true, force: true }));
+  const run = (...args) => { const out = spawnSync('git', args, { cwd: copy, encoding: 'utf8' }); assert.equal(out.status, 0, out.stderr); return out.stdout.trim(); };
+  run('init', '-q', '-b', 'main');
+  const at = (files) => {
+    run('rm', '-rqf', '--ignore-unmatch', '.');
+    for (const [rel, text] of Object.entries({ [CHANGELOG_REL_PATH]: '# Toolkit Changelog\n\n## 1.0.0\n\n### Added\n\n- Old.\n', 'repo/docs/changelog.d/README.md': '### Added\n', ...files })) {
+      fs.mkdirSync(path.dirname(path.join(copy, rel)), { recursive: true });
+      fs.writeFileSync(path.join(copy, rel), text);
+    }
+    run('add', '-A');
+    run('-c', 'user.name=Test', '-c', 'user.email=test@example.invalid', '-c', 'commit.gpgsign=false', 'commit', '-q', '--allow-empty', '-m', 'notes');
+    return run('rev-parse', 'HEAD');
+  };
+  const fixed = '### Fixed\n\n- A fix that says ### Added in its words.\n';
+  const none = at({});
+  const patch = at({ [FRAGMENT]: fixed });
+  const minor = at({ [FRAGMENT]: fixed, 'repo/docs/changelog.d/other.md': 'Title: more\r\n\r\n### Changed\r\n\r\n- One.\r\n\r\n### Added\r\n\r\n- Two.\r\n' });
+  const unreleased = at({ [CHANGELOG_REL_PATH]: '# Toolkit Changelog\n\n## Unreleased\n\n### Added\n\n- New.\n\n## 1.0.0\n\n### Fixed\n\n- Old.\n' });
+  assert.deepEqual([none, patch, minor, unreleased].map((commit) => levelAt(copy, commit)), ['none', 'patch', 'minor', 'minor'], 'each commit by its own notes, whatever is checked out');
+  assert.throws(() => levelAt(copy, 'no-such-commit'), /could not be read/);
+  // PR 2125 review L3. Red before: each of these passed the fragment check and read as patch.
+  for (const heading of ['### added', '###  Added', '### Added ###', '\uFEFF### Added', '### **Added**', '### Added:', ' ### Added']) {
+    const commit = at({ [FRAGMENT]: `${heading}\n\n- New.\n` });
+    assert.equal(levelAt(copy, commit), 'minor', JSON.stringify(heading));
+    const problems = versionProblems({ workspace: copy });
+    if (heading === '\uFEFF### Added') assert.deepEqual(problems, [], 'a byte order mark is no fault of the notes');
+    else assert.match(problems.join('; '), /write it exactly as "### Added"/, JSON.stringify(heading));
+  }
+  at({ [FRAGMENT]: '### older copies must update\n\n- **Raise it:** it adds `X`.\n' });
+  assert.match(versionProblems({ workspace: copy }).join('; '), /write it exactly as "### Older copies must update"/);
+  for (const heading of ['### Added checks', '### Not added', '#### Added']) assert.equal(levelAt(copy, at({ [FRAGMENT]: `### Fixed\n\n${heading}\n\n- One.\n` })), 'patch', heading);
+});
+
+for (const [level, said] of [['patch', /^The notes ask for a minor release, and --next patch set a patch one instead\.$/m], ['minor', null]]) {
+  test(`--next ${level} says so only when the level typed is not the one the notes ask for`, (t) => {
+    const lane = gitCopy(t);
+    lane.write(FRAGMENT, NOTES.replace('### Lane', '### Added'));
+    lane.commit('lane work');
+    const result = lane.bump('--next', level, '--base', 'base');
+    assert.equal(result.status, 0, result.stderr || result.stdout);
+    assert.ok(result.stdout.includes(`Toolkit version is now ${nextVersion(TOOLKIT_VERSION, level)} `), result.stdout);
+    if (said) assert.match(result.stdout, said);
+    else assert.doesNotMatch(result.stdout, /The notes ask for/);
+  });
+}
+
 test('--next sets the base version plus one, folds the fragment and bumps a changed Projects skill', (t) => {
   const lane = gitCopy(t);
-  lane.write(FRAGMENT, NOTES);
+  lane.write(FRAGMENT, NOTES.replace('### Lane', '### Added'));
   lane.write(SKILL, `${lane.read(SKILL)}\n- A lane rule.\n`);
   lane.commit('lane work');
   assert.deepEqual(versionProblems({ workspace: lane.copy, base: 'base' }), [], 'a lane holding the base version passes CI');
   const rootRules = lane.read('AGENTS.md');
 
-  const result = lane.bump('--next', 'minor', '--base', 'base');
+  const result = lane.bump('--next', '--base', 'base');
   assert.equal(result.status, 0, result.stderr || result.stdout);
   const expected = nextVersion(TOOLKIT_VERSION, 'minor');
   assert.ok(result.stdout.includes(`Toolkit version is now ${expected} `), result.stdout);
@@ -187,7 +185,7 @@ test('--next sets the base version plus one, folds the fragment and bumps a chan
   assert.equal(lane.read('AGENTS.md'), rootRules, 'the bump leaves root AGENTS.md unchanged');
   const changelog = lane.read(CHANGELOG_REL_PATH);
   assert.equal(topChangelogVersion(changelog), expected);
-  assert.ok(changelog.includes(`## ${expected} (lane work)\n\n### Lane\n\n- **A change:** what it does.\n\n## ${TOOLKIT_VERSION}`), 'the notes sit under the new heading, above the base entry');
+  assert.ok(changelog.includes(`## ${expected} (lane work)\n\n### Added\n\n- **A change:** what it does.\n\n## ${TOOLKIT_VERSION}`), 'the notes sit under the new heading, above the base entry');
   assert.equal(fs.existsSync(path.join(lane.copy, FRAGMENT)), false, 'the fragment is folded away');
   assert.ok(fs.existsSync(path.join(lane.copy, 'repo/docs/changelog.d/README.md')), 'the folder guide stays');
   assert.match(lane.read(SKILL), /^Version: \d{4}-\d{2}-\d{2}\.\d+$/m);
@@ -211,6 +209,31 @@ test('--next major leaves an unchanged Projects skill alone and passes the guard
   assert.equal(lane.read(SKILL), skill);
   assert.ok(lane.read(CHANGELOG_REL_PATH).includes(`## ${nextVersion(TOOLKIT_VERSION, 'major')}\n\n### Lane`), 'no title, plain heading');
   assert.deepEqual(versionProblems({ workspace: lane.copy, base: 'base' }), []);
+});
+
+// Red on the base-read helper with git's default 1 MiB output limit: the bump read the base CHANGELOG as
+// missing once it passed 1 MiB ("base has no readable repo/docs/CHANGELOG.md"), so every merge-time bump
+// stopped. The base here holds a CHANGELOG over 1.25 MiB, as main's grows past the limit.
+test('red-first: --next and the CI guard read a base CHANGELOG over 1 MiB whole', (t) => {
+  const lane = gitCopy(t);
+  lane.run('checkout', '-q', 'main');
+  const older = Array.from({ length: 4000 }, (_, at) => `- **Older note ${at}:** ${'kept as it was in that release. '.repeat(3)}`).join('\n');
+  lane.write(CHANGELOG_REL_PATH, `${lane.read(CHANGELOG_REL_PATH).replace(/\r\n/g, '\n').trimEnd()}\n${older}\n`);
+  lane.run('commit', '-q', '-a', '--amend', '-m', 'base');
+  lane.run('tag', '-f', 'base');
+  lane.run('checkout', '-q', '-B', 'lane');
+  const size = Number(lane.run('cat-file', '-s', `base:${CHANGELOG_REL_PATH}`));
+  assert.ok(size > 1.25 * 1024 * 1024, `the base CHANGELOG is over 1.25 MiB: ${size} bytes`);
+  assert.equal(Buffer.byteLength(changelogAt(lane.copy, 'base') ?? ''), size, 'the base CHANGELOG is read whole');
+  lane.write(FRAGMENT, NOTES);
+  lane.commit('lane work');
+  const result = lane.bump('--next', 'patch', '--base', 'base');
+  assert.equal(result.status, 0, result.stderr || result.stdout);
+  const changelog = lane.read(CHANGELOG_REL_PATH);
+  assert.equal(topChangelogVersion(changelog), nextVersion(TOOLKIT_VERSION, 'patch'));
+  assert.ok(changelog.endsWith(`${older}\n`), 'the older entries are kept to the end');
+  lane.commit('bump');
+  assert.deepEqual(versionProblems({ workspace: lane.copy, base: 'base' }), [], 'the bumped head passes CI');
 });
 
 test('--next refuses without writing when the lane is not ready', (t) => {
@@ -411,7 +434,7 @@ test('--next folds an older "## Unreleased" section with the fragments', (t) => 
   lane.run('checkout', '-q', '--', '.');
   lane.write(FRAGMENT, NOTES);
   lane.commit('and a fragment');
-  const result = lane.bump('--next', 'patch', '--base', 'base');
+  const result = lane.bump('--next', '--base', 'base');
   assert.equal(result.status, 0, result.stderr || result.stdout);
   const next = nextVersion(TOOLKIT_VERSION, 'patch');
   const folded = lane.read(CHANGELOG_REL_PATH);

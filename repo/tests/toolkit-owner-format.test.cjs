@@ -8,7 +8,8 @@ const assert = require('node:assert/strict');
 const path = require('node:path');
 const test = require('node:test');
 
-const { OwnerFormat, OwnerFormatError, ownerFormat } = require(path.join(__dirname, '..', 'scripts', 'toolkit-owner-format.cjs'));
+const { OwnerFormat, OwnerFormatError, REPLY_NOTES, ownerFormat } = require(path.join(__dirname, '..', 'scripts', 'toolkit-owner-format.cjs'));
+const hostile = require('./support/hostile-inputs.cjs');
 
 const AUTO_MERGE = {
   text: 'Turn on task auto-merge with merge trains?',
@@ -102,7 +103,54 @@ test('every line break folds, an escaped backslash before ** stays plain, and a 
   assert.equal(ownerFormat.questionLines({ text: 'Keep it?', choices: [{ label: 'Yes', reason: 'a \\\\**b\\\\** c.' }, choices[1]] })[1], '   - **A. Yes:** a \\\\\\*\\*b\\\\\\*\\* c.');
   // An already escaped * keeps its one backslash.
   assert.equal(ownerFormat.questionLines({ text: 'Keep it?', choices: [{ label: 'Yes', reason: 'a \\*b.' }, choices[1]] })[1], '   - **A. Yes:** a \\*b.');
-  const started = Date.now();
-  ownerFormat.questionLines({ text: `a${" ".repeat(100000)}b?`, choices });
-  assert.ok(Date.now() - started < 1000, 'linear on a long run of spaces');
+  hostile.quick(assert, text => ownerFormat.questionLines({ text, choices }), `a${" ".repeat(100000)}b?`, 1000);
+});
+
+// #1808 row 59 (owner, 13 Dec 2026): with no owner step the turn-end reply is a bare "." with no heading; the
+// controller printed a **Needs you:** heading over a "." on nearly every automated turn.
+test('row 59: a Needs-you heading with no numbered item under it is found; one with items, prose and code are not', () => {
+  const empty = [
+    ['the heading over a "."', '**Needs you:**\n.'],
+    ['the heading alone', '**Needs you:**'],
+    ['the heading and a word on its line', '**Needs you:** nothing.'],
+    ['the colon after the bold', '**Needs you**: none'],
+    ['a plain heading', 'Needs you: nothing right now.'],
+    ['a Markdown heading without a colon', '## Needs you\n\nNothing is yours.'],
+    ['underscore bold, any case', '__needs you:__\n\n.'],
+    ['status, then the heading with bullets only', 'PR 2061 merged.\n\n**Needs you:**\n- **Merge PR 2061:** tap Merge.'],
+    ['items under a later heading do not count', '**Needs you:**\n\n## Done\n1. **Landed:** PR 2061.'],
+    ['a second, empty heading', '**Needs you:**\n1. **Merge PR 2061:** tap Merge.\n\n**Needs you:**'],
+  ];
+  for (const [why, message] of empty) assert.equal(ownerFormat.emptyNeedsYou(message), true, why);
+  const fine = [
+    ['a Needs you list', '**Needs you:**\n1. **Merge PR 2061:** tap Merge on the card.'],
+    ['an item on the heading line', '**Needs you:** 1. **Merge PR 2061:** tap Merge.'],
+    ['a ")" item after a blank line', '**Needs you:**\n\n1) **Test it:** open the page.'],
+    ['a bare "."', '.'],
+    ['prose that starts with the words', 'Needs you to tap Merge once CI is green.'],
+    ['the words inside a line', 'The reply is only a **Needs you:** list or a ".".'],
+    ['a longer word', 'Needs youth: no.'],
+    ['an unclosed bold', '**Needs you to merge it**'],
+    ['the heading inside fenced code', 'The shape:\n```\n**Needs you:**\n```'],
+    ['no reply text', undefined],
+  ];
+  for (const [why, message] of fine) assert.equal(ownerFormat.emptyNeedsYou(message), false, why);
+  // replyNote: the empty heading first (it breaks both rules over a "."), then a "." after other text.
+  assert.deepEqual(ownerFormat.replyNote('**Needs you:**\n.'), { outcome: 'EMPTY_NEEDS_YOU', note: REPLY_NOTES.EMPTY_NEEDS_YOU });
+  assert.deepEqual(ownerFormat.replyNote('Status.\n.'), { outcome: 'DOT_ADDED', note: REPLY_NOTES.DOT_ADDED });
+  assert.equal(ownerFormat.replyNote('**Needs you:**\n1. **Merge PR 2061:** tap Merge.'), null);
+  assert.match(REPLY_NOTES.EMPTY_NEEDS_YOU, /^Toolkit owed check: your last reply printed a \*\*Needs you:\*\* heading with no numbered item under it\. With no owner step the reply is a bare "\.", with no heading/);
+});
+
+test('row 59: the Needs-you reader reads every line break Markdown renders as one, and in linear time', () => {
+  // CR and CRLF end a line, as LF does; after NEL, LS or PS the text stays on the heading's line, and a "1." item
+  // there counts, as it does on a heading's own line.
+  for (const { id, text } of hostile.variants('**Needs you:**\n.')) assert.equal(ownerFormat.emptyNeedsYou(text), true, id);
+  for (const { id, text } of hostile.variants('**Needs you:**\n1. **Merge PR 2061:** tap Merge.')) {
+    assert.equal(ownerFormat.emptyNeedsYou(text), false, id);
+  }
+  for (const build of [size => `**Needs you:**${' '.repeat(size)}x`, size => `**Needs you:**\n${'\n'.repeat(size)}.`, size => 'Needs you'.repeat(size)]) {
+    const timed = hostile.timing(text => ownerFormat.emptyNeedsYou(text), build);
+    assert.ok(timed.ok, timed.message);
+  }
 });

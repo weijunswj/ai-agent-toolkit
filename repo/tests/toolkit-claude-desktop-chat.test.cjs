@@ -20,7 +20,8 @@ const [P, S1, S, A, B, C] = ['a', 'b', 'c', 'd', 'e', 'f'].map(id);
 const edge = (parent, child) => ({ parent, child, at: '2026-12-04T00:52:17.000Z' });
 const record = (fields = {}) => ({ sessionId: CHAT, cliSessionId: S, priorCliSessionIds: [P], rewindEdges: [edge(P, S)], isArchived: false, ...fields });
 
-function world(t) {
+// The home folder is the fixture's own too, so no real app folder is read on any platform.
+function world(t, { platform } = {}) {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), 'toolkit-claude-desktop-chat-'));
   t.after(() => fs.rmSync(root, { recursive: true, force: true }));
   const folder = (account = 'claude_fixture') => {
@@ -29,7 +30,8 @@ function world(t) {
     return dir;
   };
   return {
-    deps: { localAppData: root },
+    root,
+    deps: { localAppData: root, home: path.join(root, 'home'), ...(platform ? { platform } : {}) },
     write(content, { chat = CHAT, account } = {}) {
       fs.writeFileSync(path.join(folder(account), `${chat}.json`), typeof content === 'string' ? content : JSON.stringify(content));
     },
@@ -161,6 +163,64 @@ test('session files lists only the app\'s local_ files under claude_ accounts', 
   assert.deepEqual(desktop.sessionFiles({}, w.deps).map(file => path.basename(file)).sort(), [`${CHAT}.json`, `${OTHER_CHAT}.json`]);
 });
 
+// #1807 row 40: the app keeps its data in Electron's appData folder under "Claude" (or "Claude-3p" in
+// its third-party mode), and on Windows it moves it into %LOCALAPPDATA%\Claude-Data\claude_<family>.
+// A record in the platform's own folder is read there; another platform's folder is not.
+test('the chat record is found in the app\'s own data folder on each platform', t => {
+  const support = home => path.join(home, 'Library', 'Application Support');
+  // [name, platform, environment, data folder (from the fixture root and home)]
+  const rows = [
+    ['macOS', 'darwin', {}, (root, home) => path.join(support(home), 'Claude')],
+    ['macOS, third-party mode', 'darwin', {}, (root, home) => path.join(support(home), 'Claude-3p')],
+    ['Linux', 'linux', {}, (root, home) => path.join(home, '.config', 'Claude')],
+    ['Linux, third-party mode', 'linux', {}, (root, home) => path.join(home, '.config', 'Claude-3p')],
+    ['Linux with XDG_CONFIG_HOME', 'linux', { XDG_CONFIG_HOME: 'xdg' }, root => path.join(root, 'xdg', 'Claude')],
+    ['Linux with a relative XDG_CONFIG_HOME, which XDG ignores', 'linux', { XDG_CONFIG_HOME: null }, (root, home) => path.join(home, '.config', 'Claude')],
+    ['Windows, data not moved', 'win32', { APPDATA: 'roaming' }, root => path.join(root, 'roaming', 'Claude')],
+    ['Windows, data not moved, no APPDATA', 'win32', {}, (root, home) => path.join(home, 'AppData', 'Roaming', 'Claude')],
+    ['Windows, third-party mode', 'win32', {}, root => path.join(root, 'Claude-3p')],
+    ['Windows, data moved', 'win32', {}, root => path.join(root, 'Claude-Data', 'claude_fixture')],
+  ];
+  // A folder given as null is the relative one, "xdg".
+  const rooted = (root, environment) => Object.fromEntries(Object.entries(environment).map(([key, value]) => [key, value === null ? 'xdg' : path.join(root, value)]));
+  for (const [name, platform, environment, data] of rows) {
+    const w = world(t, { platform });
+    const env = { ...ENV, ...rooted(w.root, environment) };
+    const sessions = path.join(data(w.root, w.deps.home), 'claude-code-sessions', 'acct', 'org');
+    fs.mkdirSync(sessions, { recursive: true });
+    fs.writeFileSync(path.join(sessions, `${CHAT}.json`), JSON.stringify(record({ spawnedFrom: { sessionId: OTHER_CHAT } })));
+    assert.deepEqual(desktop.sessionFiles(env, w.deps), [path.join(sessions, `${CHAT}.json`)], `${name}: the session files`);
+    assert.deepEqual(desktop.rewindAncestors(S, env, w.deps), { ancestors: [P] }, `${name}: the Rewind proof`);
+    assert.equal(desktop.movedChat(env, w.deps), true, `${name}: the moved chat`);
+    assert.equal(desktop.startedBySession(env, w.deps), 'spawned', `${name}: who started the chat`);
+    // Another platform's folder is not this one's: the record is not found there.
+    const other = platform === 'darwin' ? 'linux' : 'darwin';
+    if (!(platform === 'win32' && name === 'Windows, data moved')) {
+      const elsewhere = { ...w.deps, platform: other };
+      assert.deepEqual(desktop.sessionFiles(env, elsewhere), [], `${name}: not read on ${other}`);
+      assert.equal(desktop.startedBySession(env, elsewhere), 'unreadable', `${name}: no record on ${other}`);
+    }
+  }
+  // With no home given, the home is the environment's own (HOME, or USERPROFILE on Windows), not this
+  // process's.
+  for (const [platform, variable, data] of [['darwin', 'HOME', home => path.join(support(home), 'Claude')], ['win32', 'USERPROFILE', home => path.join(home, 'AppData', 'Roaming', 'Claude')]]) {
+    const w = world(t);
+    const home = path.join(w.root, 'env-home');
+    const sessions = path.join(data(home), 'claude-code-sessions', 'acct', 'org');
+    fs.mkdirSync(sessions, { recursive: true });
+    fs.writeFileSync(path.join(sessions, `${CHAT}.json`), JSON.stringify(record()));
+    assert.deepEqual(desktop.rewindAncestors(S, { ...ENV, [variable]: home }, { localAppData: w.root, platform }), { ancestors: [P] }, `${platform}: the home ${variable} names`);
+  }
+  // The chat's record in the moved folder and in the app's default one is two records: refused.
+  const w = world(t, { platform: 'win32' });
+  w.write(record());
+  const left = path.join(w.deps.home, 'AppData', 'Roaming', 'Claude', 'claude-code-sessions', 'acct', 'org');
+  fs.mkdirSync(left, { recursive: true });
+  fs.writeFileSync(path.join(left, `${CHAT}.json`), JSON.stringify(record()));
+  assert.deepEqual(desktop.rewindAncestors(S, ENV, w.deps), { refused: 'continuation-record-unreadable' }, 'two records in two data folders');
+  assert.equal(desktop.startedBySession(ENV, w.deps), 'unreadable', 'two records in two data folders');
+});
+
 // Every shared hostile shape, put into each field the proof reads, proves nothing.
 test('hostile ids in the record or the environment never prove a Rewind', t => {
   const list = hostile.cases(hostile.FAMILIES).filter(shape => typeof shape.text === 'string');
@@ -186,4 +246,46 @@ test('hostile ids in the record or the environment never prove a Rewind', t => {
   for (const environment of [text => ({ CLAUDE_CODE_HOST_SESSION_ID: `${CHAT}${text}` }), text => ({ ...ENV, TOOLKIT_HOST_SESSION: `${S}${text}` })]) {
     hostile.expectDefaultDeny(assert, text => Boolean(desktop.rewindAncestors(S, environment(text), w.deps)?.ancestors), list);
   }
+});
+
+// #1807 S4: whether another session (spawnedFrom) or a scheduled task (scheduledTaskId, PR 2096 G2
+// L2) started this chat, from the app's own record. A side chat the user opened (userFork) and the
+// owner's own chat are not; anything the reader cannot trust is 'unreadable', never an owner chat.
+test('the started-by reader says spawned only for a record naming another session or a scheduled task, and unreadable for anything it cannot trust', t => {
+  const from = { sessionId: OTHER_CHAT, taskId: 'task_1', title: 'Fixture', sideSession: true, name: 'fixture' };
+  // [name, environment, files ([content, options]), expected]
+  const rows = [
+    ['a side session another session started', ENV, [[record({ spawnedFrom: from })]], 'spawned'],
+    ['a side chat the user opened', ENV, [[record({ spawnedFrom: { ...from, userFork: true, btw: true } })]], null],
+    ['the owner\'s own chat', ENV, [[record()]], null],
+    ['a scheduled run', ENV, [[record({ scheduledTaskId: 'fixture-task' })]], 'spawned'],
+    ['a scheduled run the user carried on', ENV, [[record({ scheduledTaskId: 'fixture-task', scheduledRunContinued: true })]], 'spawned'],
+    ['a scheduled run that also names the user\'s fork', ENV, [[record({ scheduledTaskId: 'fixture-task', spawnedFrom: { ...from, userFork: true } })]], 'spawned'],
+    ...[null, '', 7, true, {}, ['fixture-task']].map(scheduledTaskId => [`scheduledTaskId ${JSON.stringify(scheduledTaskId)}`, ENV, [[record({ scheduledTaskId })]], 'unreadable']),
+    ['no desktop chat id (a terminal or IDE chat)', {}, [[record({ spawnedFrom: from })]], null],
+    ['a chat id not in the app form', { CLAUDE_CODE_HOST_SESSION_ID: CHAT.toUpperCase() }, [[record({ spawnedFrom: from })]], null],
+    ['userFork that is not true', ENV, [[record({ spawnedFrom: { ...from, userFork: 'true' } })]], 'spawned'],
+    ['no record for the chat', ENV, [], 'unreadable'],
+    ['spawnedFrom that is not an object', ENV, [[record({ spawnedFrom: 'x' })]], 'unreadable'],
+    ['spawnedFrom that is a list', ENV, [[record({ spawnedFrom: [from] })]], 'unreadable'],
+    ['spawnedFrom null', ENV, [[record({ spawnedFrom: null })]], 'unreadable'],
+    ['a record whose sessionId is another chat\'s', ENV, [[record({ sessionId: OTHER_CHAT })]], 'unreadable'],
+    ['a record that is not JSON', ENV, [['{"sessionId":']], 'unreadable'],
+    ['a record that is JSON null', ENV, [['null']], 'unreadable'],
+    ['a record over 4 MB', ENV, [[JSON.stringify({ ...record(), padding: 'x'.repeat(desktop.MAX_RECORD_BYTES) })]], 'unreadable'],
+    ['the chat\'s record in two accounts', ENV, [[record()], [record(), { account: 'claude_second' }]], 'unreadable'],
+  ];
+  for (const [name, environment, files, expected] of rows) {
+    const w = world(t);
+    for (const [content, options] of files) w.write(content, options);
+    assert.equal(desktop.startedBySession(environment, w.deps), expected, name);
+  }
+  const w = world(t);
+  fs.mkdirSync(path.join(w.folder(), `${CHAT}.json`));
+  assert.equal(desktop.startedBySession(ENV, w.deps), 'unreadable', 'a folder named like the record');
+  const throwing = { get CLAUDE_CODE_HOST_SESSION_ID() { throw new Error('fixture failure'); } };
+  assert.equal(desktop.startedBySession(throwing, {}), 'unreadable', 'a reader failure');
+  // Hostile text in the record's ids is never an owner chat or a side session the reader trusts as one.
+  const list = hostile.cases(hostile.FAMILIES).filter(shape => typeof shape.text === 'string');
+  hostile.expectDefaultDeny(assert, text => desktop.recordStartedBy(record({ sessionId: `${CHAT}${text}`, spawnedFrom: from }), CHAT) !== 'unreadable', list);
 });

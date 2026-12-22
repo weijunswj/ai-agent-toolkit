@@ -738,14 +738,14 @@ test('validate fails a pull request that adds what older copies cannot read with
 
   // A stored value list the base does not have at all reads as empty there: its values are added.
   restore();
-  edit(STATE, /\nconst QUEUE_SIZES = [^\n]*/.exec(read(STATE))[0], '');
+  edit(STATE, /\nconst CHECK_STATES = [^\n]*/.exec(read(STATE))[0], '');
   run('-c', 'user.name=t', '-c', 'user.email=t@example.com', 'commit', '-q', '-am', 'a base without the list');
   const older = run('rev-parse', 'HEAD');
   run('checkout', '-q', '-f', base);
   write(FRAGMENT, notes);
   const listProblems = readers.readersFirstProblems({ workspace: root, base: older });
   assert.equal(listProblems.length, 1, listProblems.join(' | '));
-  assert.match(listProblems[0], /adds the stored value S \(QUEUE_SIZES in programme-state\.cjs\), the stored value M .*the stored value L /);
+  assert.match(listProblems[0], /adds the stored value GREEN \(CHECK_STATES in programme-state\.cjs\), the stored value PENDING .*the stored value RED /);
 
   // A base named by a branch is read on each call, never kept for the process: the same name moved to
   // another commit gives that commit's result, even when the name looks like a full commit id.
@@ -805,19 +805,20 @@ test('without its parser installed, the module loads and only the check against 
   assert.match(out.based[0], /^the readers-first check needs its JavaScript parser, the acorn dev dependency, which cannot be loaded here \(MODULE_NOT_FOUND\); run npm ci$/);
 });
 
-// The parser is the vetted release only (evidence store: evidence/vet-acorn/REPORT.md): an exact pin
+// The parser is the vetted release only (evidence store: evidence/vet-acorn/8.19.2/REPORT.md, checklist in
+// evidence/vet-acorn/REPORT.md): an exact pin
 // with the vetted integrity, and the programme binding holds acorn, so Dependabot shows each new
 // version in a pull request of its own that never auto-merges; it lands through the owner's merge
 // after its own vet. Moving the pin means a new vet and this test's values with it.
 test('acorn is pinned to its vetted release and held from auto-merge', () => {
   const manifest = JSON.parse(fs.readFileSync(path.join(repoRoot, 'package.json'), 'utf8'));
-  assert.equal(manifest.devDependencies.acorn, '8.19.0', 'an exact version, never a range');
+  assert.equal(manifest.devDependencies.acorn, '8.19.2', 'an exact version, never a range');
   assert.equal(manifest.dependencies?.acorn, undefined, 'a dev dependency only');
   const locked = JSON.parse(fs.readFileSync(path.join(repoRoot, 'package-lock.json'), 'utf8')).packages['node_modules/acorn'];
-  assert.equal(locked.version, '8.19.0');
+  assert.equal(locked.version, '8.19.2');
   assert.equal(locked.dev, true);
-  assert.equal(locked.resolved, 'https://registry.npmjs.org/acorn/-/acorn-8.19.0.tgz');
-  assert.equal(locked.integrity, 'sha512-oJlA3XiRm7Cyk6qFD2Jn8ak9B7jSy0qy00ADO3+8dpT0LSjFihQYv4C02LFCSYJV3Q37xYwwRy5m+IpIiUzqWw==');
+  assert.equal(locked.resolved, 'https://registry.npmjs.org/acorn/-/acorn-8.19.2.tgz');
+  assert.equal(locked.integrity, 'sha512-UlXz1bm+5jr58+6wbIbp2doUeFW8j+aQzLQjdP5o3jymYJ4GzQcYgqEKrMXG+4GSaQ3UB6pF6TmtxQwLmLq6gA==');
   // The programme binding holds acorn, read by the same reader every Toolkit copy uses, so the
   // dependency auto-merge workflow comments on an acorn update as held and never arms it.
   const state = require(path.join(repoRoot, 'skills', 'github-program-reconciler', 'scripts', 'programme-state.cjs'));
@@ -850,6 +851,9 @@ test('acorn is pinned to its vetted release and held from auto-merge', () => {
   assert.deepEqual(security[0]?.keys, ['applies-to: security-updates', 'patterns: ["acorn"]'], 'an acorn security fix comes alone, never grouped with another package');
 });
 
+// Read from where this branch left main, as CI's validate does: against its own head a readers gate the branch adds is no
+// longer its own, so the check would ask for a gate-only edit each time main ships a release first.
 test('this repository passes its own readers-first check', () => {
-  assert.deepEqual(readers.readersFirstProblems({ workspace: repoRoot, base: 'HEAD' }), []);
+  const left = spawnSync('git', ['merge-base', 'HEAD', 'origin/main'], { cwd: repoRoot, encoding: 'utf8', windowsHide: true });
+  assert.deepEqual(readers.readersFirstProblems({ workspace: repoRoot, base: left.status === 0 ? left.stdout.trim() : 'HEAD' }), []);
 });

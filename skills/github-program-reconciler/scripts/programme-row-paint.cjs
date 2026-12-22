@@ -10,15 +10,37 @@
 //
 // The rule every page writer follows (programme-state.cjs pageWriteDecision): only the parent's holder
 // draws; a frozen or closed task page is never drawn here; a page that shows a newer store revision
-// than the writer's snapshot is skipped; a broken block is left to the pass, which reports it. Rows
-// other than the task's own are kept exactly as drawn. A page whose text would not change gets no
+// than the writer's snapshot is skipped; a broken block is left to the pass, which reports it. Every other
+// open row keeps its text but its Queue #, which is drawn from the same parent document, and the rows are
+// put back in order, so the numbers and the places on the page always come from one read. The number
+// command draws the whole column the same way (paintNumbers). A page whose text would not change gets no
 // edit, so an ordinary write makes at most two edits. GitHub has no compare-and-swap on an issue
-// edit, so each written page is read back; a page another writer changed in between is drawn once
-// more from what it now holds, and if it still does not read back, a redraw-due mark goes into the
-// task's (or, for CURRENT, the parent's) pending effects, which makes the next pass read and redraw it.
-// The painter never fails the command: the state write already stands.
+// edit, so each written page is read back with its two newest edits, in the same request. A page another
+// writer changed after this edit, or before it (the edit under this one is not the page the painter read,
+// so this edit dropped that writer's change), is drawn once more from that writer's text, and if it still
+// does not read back, a redraw-due mark goes into the task's (or, for CURRENT, the parent's) pending
+// effects, which makes the next pass read and redraw it. GitHub may list an edit a little after the page shows
+// it: a read-back whose edit list does not show this edit yet is read again after a wait (LIST_WAITS), and one
+// that still does not show it proves nothing about what the edit replaced, so the page is marked too, never
+// reported done. The painter never fails the command: the state write already stands.
+//
+// GitHub's limits: its REST and GraphQL rate-limit docs allow about 80 content-generating requests a
+// minute and 500 an hour, web actions included, and do not say which requests are content-generating.
+// The painter takes every request but a read as one, so on a busy hour (162 controller writes in one, each
+// with its store writes and up to two edits) the hour can pass 500. So the programme commands on this
+// computer count each content write they send (ContentWrites), and from HOLD_AT in the last hour on the
+// painter sends no edit and marks its pages, leaving the rest of the hour to the store writes every command
+// must make. Past that, GitHub refuses with a 403 or 429: from the first refused edit or page read under a
+// rate limit the command sends no more edits or page reads and marks the pages for the next pass, which the
+// cloud sweep runs with the governance App's tokens, not this computer's sign-in; a store write GitHub refuses
+// stops its own command with GitHub's answer, so nothing is lost, and the same command run again later goes through.
 
+const fs = require('node:fs');
+const os = require('node:os');
+const path = require('node:path');
 const state = require('./programme-state.cjs');
+const { byNumber } = require('./programme-queue-numbers.cjs');
+const { rateLimited } = require('./required-checks.cjs');
 
 // A graph row: Task, Child #, Status, Waiting on, Last Updated and Queue #. A row of an older layout
 // (no Queue #) does not read, so the painter leaves that page to the pass, which draws the new layout.
@@ -26,63 +48,64 @@ const ROW = /^\|((?:\\\||[^|])*)\|#([1-9][0-9]*)\|((?:\\\||[^|])*)\|((?:\\\||[^|
 const REVISION_LINE = /^<!-- programme-state parent=(\d+)@(\d+) children=((?:\d+:\d+)?(?:,\d+:\d+)*) -->$/;
 const ATTENTION_LINE = /^\*\*.*\*\* · (Holds: \d+ · Full list: `programme\.cjs attention`)$/;
 const GENERATED_LINE = /^_Generated from the programme state \(revision \d+\)\./;
-// The order of the graph's bands (graphOrder): the NOW bands, the queue, then finished rows.
-const BAND_ORDER = Object.freeze([...state.NOW_BANDS, 'QUEUED', 'COMPLETED', 'RETIRED']);
-// The answers GitHub gives an edit it refuses under its content and secondary rate limits.
+// The finished rows' statuses, in the order the graph lists them after the open rows (graphOrder). Any other
+// status is an open task's, a word of another Toolkit release included, so a page that release drew keeps its
+// numbers and its order.
+const FINISHED = Object.freeze(['COMPLETED', 'RETIRED']);
+// The answers GitHub gives an edit it refuses: under its content and secondary rate limits, or for want of
+// permission; either way no further edit would land.
 const REFUSED_EDIT = new Set([403, 429]);
+// The newest edits a page's read-back reads: this painter's own edit and the one under it.
+const READ_BACK_EDITS = 2;
+// How often, and how far apart, a read-back whose edit list does not show the painter's edit yet is read again.
+const LIST_WAITS = 3;
+const LIST_WAIT_MS = 1500;
+const waitMs = ms => { Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, ms); };
+// GitHub's content limit is 500 writes an hour (see the header); from this many in the last hour the painter
+// holds its pages, a fifth of the hour left for the store writes every command must make and for writes no
+// programme command counts (comments, pull requests).
+const HOUR_MS = 3600 * 1000;
+const HOLD_AT = 400;
 const sameText = (a, b) => String(a ?? '').replace(/\r\n/g, '\n') === String(b ?? '').replace(/\r\n/g, '\n');
 
-// A `YYYY-MM-DD HH:MM` Singapore time from a graph row, in milliseconds, or null.
-function sgtMs(text) {
-  const match = /^(\d{4}-\d{2}-\d{2}) (\d{2}:\d{2})$/.exec(String(text || '').trim());
-  if (!match) return null;
-  const ms = Date.parse(`${match[1]}T${match[2]}:00+08:00`);
-  return Number.isFinite(ms) ? ms : null;
-}
-
-// The graph block's lines with each table row parsed: { at, issue, status, time, place } by line index.
+// The graph block's lines with each table row parsed: { at, issue, status, text } by line index.
 function graphRows(lines) {
   return lines.map((line, at) => {
     const match = ROW.exec(line);
-    return match ? { at, issue: Number(match[2]), status: match[3], time: match[5], place: match[6] } : null;
+    return match ? { at, issue: Number(match[2]), status: match[3], text: line } : null;
   }).filter(Boolean);
 }
 
-// The graph block body with the task's row replaced by `row` ({ status, text }) and its revision in
-// the block's revision line set to `revision`. A row whose band is unchanged keeps its place; one that
-// changed band moves into its NOW band or the queue in work order (`outcomes`, the catalogue: the order
-// graphOrder gives inside a band before the next pass redraws every place, INT-TK421-1715), or to the end
-// of the finished rows. Returns null when the block has no row for the task.
-function spliceRow(blockBody, issue, row, revision, outcomes = []) {
+// The graph block body drawn from `parentDoc`: every open row's Queue # (programme-state.cjs queueCell), and
+// the open rows by queue number, whatever their status (graphOrder); finished rows keep their order, after the
+// open ones. With `task` ({ issue, row: { status, text }, revision }) that task's row and revision are replaced too, a
+// task just finished going last among the rows of its status. The revision line names the parent revision drawn, so a writer
+// holding an older one leaves the page alone (pageAhead). Null when the block has no row for the task.
+function redrawRows(blockBody, parentDoc, task = null) {
   const lines = String(blockBody).split('\n');
   const rows = graphRows(lines);
-  const old = rows.find(entry => entry.issue === issue);
-  if (!old) return null;
-  let next;
-  if (old.status === row.status) {
-    next = lines.map((line, at) => (at === old.at ? row.text : line));
-  } else {
-    const rank = status => { const at = BAND_ORDER.indexOf(status); return at === -1 ? BAND_ORDER.length : at; };
-    const mine = rank(row.status);
-    const others = rows.filter(entry => entry.issue !== issue);
-    const ranked = [...state.NOW_BANDS, 'QUEUED'].includes(row.status);
-    const catalogued = new Map(outcomes.map(outcome => [outcome.issue, outcome]));
-    // A row the catalogue does not list ranks last in its band.
-    const later = entry => !catalogued.has(issue) ? false : !catalogued.has(entry.issue) || state.byWork(catalogued.get(entry.issue), catalogued.get(issue)) > 0;
-    const before = others.find(entry => rank(entry.status) > mine || (ranked && rank(entry.status) === mine && later(entry)));
-    const without = lines.filter((line, at) => at !== old.at);
-    const shift = at => (at > old.at ? at - 1 : at);
-    // Before the first row of a later band; else after the last row; a lone row keeps its line.
-    const place = before ? shift(before.at) : others.length ? shift(Math.max(...others.map(entry => entry.at))) + 1 : old.at;
-    next = [...without.slice(0, place), row.text, ...without.slice(place)];
-  }
-  return next.map(line => {
+  if (task && !rows.some(entry => entry.issue === task.issue)) return null;
+  const catalogued = new Map((parentDoc.outcomes || []).map(outcome => [outcome.issue, outcome]));
+  const rank = entry => FINISHED.indexOf(entry.status);
+  const open = entry => rank(entry) === -1;
+  const drawn = rows.map(entry => {
+    if (entry.issue === task?.issue) return { ...entry, ...task.row, last: entry.status !== task.row.status };
+    const outcome = catalogued.get(entry.issue);
+    // A row the catalogue does not list stays as drawn, after the rows it does.
+    return outcome ? { ...entry, text: `${entry.text.slice(0, entry.text.lastIndexOf('|', entry.text.length - 2) + 1)}${state.queueCell(outcome, !open(entry))}|` } : entry;
+  });
+  const order = (a, b) => rank(a) - rank(b)
+    || (open(a) ? Number(!catalogued.has(a.issue)) - Number(!catalogued.has(b.issue)) || (catalogued.has(a.issue) ? byNumber(catalogued.get(a.issue), catalogued.get(b.issue)) : 0) : Number(Boolean(a.last)) - Number(Boolean(b.last)))
+    || a.at - b.at;
+  const sorted = [...drawn].sort(order);
+  rows.forEach((entry, index) => { lines[entry.at] = sorted[index].text; });
+  return lines.map(line => {
     const match = REVISION_LINE.exec(line);
     if (!match) return line;
     const children = new Map(match[3].split(',').filter(Boolean).map(pair => pair.split(':').map(Number)));
-    children.set(issue, revision);
+    if (task) children.set(task.issue, task.revision);
     const listed = [...children].sort((a, b) => a[0] - b[0]).map(([number, at]) => `${number}:${at}`).join(',');
-    return `<!-- programme-state parent=${match[1]}@${match[2]} children=${listed} -->`;
+    return `<!-- programme-state parent=${match[1]}@${parentDoc.revision} children=${listed} -->`;
   }).join('\n');
 }
 
@@ -109,19 +132,83 @@ function withBlock(body, block, name, blockBody, version) {
   try { return state.assertBlocksReadBack(next, [[name, blockBody]], 'the page'); } catch (error) { if (error.code === 'MANAGED_BLOCK_BROKEN') return null; throw error; }
 }
 
+// This computer's count of the content writes its programme commands sent to GitHub in the last hour (see the
+// header): one line per write, its time in milliseconds, appended as the write is sent, so commands running at once
+// each add their own line. Once the file holds PRUNE_AT lines the ones older than an hour are dropped; a line another
+// command appends during that rewrite can be lost, which only makes the count a little low. A count that cannot be
+// read or written counts nothing more: the painter then draws as it did before it counted, and GitHub's own refusal
+// still stops it.
+const PRUNE_AT = 2000;
+class ContentWrites {
+  // `file` holds the count; `now` the clock, in milliseconds.
+  constructor({ file, now = () => Date.now() }) {
+    this.file = file;
+    this.now = now;
+  }
+
+  // This computer's count for a programme command, one for every repository, since GitHub's limit is the signed-in
+  // account's. None in the cloud sweep (`cloud`), which writes with the governance App's tokens under their own
+  // limit, nor in a test that supplies the origin and no count file (`deps.contentWritesFile`).
+  static onThisComputer(cloud, deps = {}) {
+    if (cloud || (deps.originUrl && !deps.contentWritesFile)) return null;
+    const file = deps.contentWritesFile || path.join(deps.home || os.homedir(), '.ai-agent-toolkit', 'user-state', 'programme-content-writes.log');
+    return new ContentWrites({ file, now: () => (deps.now ? Date.parse(deps.now()) : Date.now()) });
+  }
+
+  // Whether a request is a content write: any request but a read, a GraphQL query being a read and a mutation not.
+  static counts(method, endpoint, body) {
+    const verb = String(method || '').toUpperCase();
+    if (verb === 'GET' || verb === 'HEAD') return false;
+    return endpoint !== 'graphql' || /^\s*mutation\b/.test(String(body?.query || ''));
+  }
+
+  record() {
+    try {
+      fs.mkdirSync(path.dirname(this.file), { recursive: true });
+      fs.appendFileSync(this.file, `${this.now()}\n`);
+    } catch { /* not counted: see above */ }
+  }
+
+  // The content writes in the hour up to now.
+  spent() {
+    let lines;
+    try { lines = fs.readFileSync(this.file, 'utf8').split('\n').filter(Boolean); } catch { return 0; }
+    const since = this.now() - HOUR_MS;
+    const recent = lines.filter(line => Number(line) > since);
+    if (lines.length >= PRUNE_AT) {
+      try { fs.writeFileSync(this.file, recent.map(line => `${line}\n`).join('')); } catch { /* pruned next time */ }
+    }
+    return recent.length;
+  }
+
+  // `transport` with each content write counted as it is sent.
+  counting(transport) {
+    return Object.assign(Object.create(transport), { request: (method, endpoint, body, options) => {
+      if (ContentWrites.counts(method, endpoint, body)) this.record();
+      return transport.request(method, endpoint, body, options);
+    } });
+  }
+}
+
 class RowPainter {
   // `transport` and `repository` reach the governed repository; `store` holds the documents (and the
   // checkpoint journals); `writer` is the session that made the write; `version` the Toolkit version
-  // that draws the blocks; `now` the command's clock (ISO text).
-  constructor({ transport, repository, store, writer, version, now }) {
+  // that draws the blocks; `now` the command's clock (ISO text); `pause` waits a number of milliseconds;
+  // `contentWrites` is this computer's count of content writes (ContentWrites), null where none is kept.
+  constructor({ transport, repository, store, writer, version, now, pause = waitMs, contentWrites = null }) {
     this.transport = transport;
     this.repository = repository;
     this.store = store;
     this.writer = writer;
     this.version = version;
     this.now = now;
+    this.pause = pause;
+    this.contentWrites = contentWrites;
     this.reader = new state.ProgrammeGraphReader({ transport, repository });
     this.mutator = new state.GitHubMutator({ transport, repository });
+    // Why GitHub stopped this command's drawing, once it refused an edit or refused a page read under a
+    // rate limit: no further edit or page read is sent, rather than retrying into the limit.
+    this.stopped = null;
   }
 
   // After a write to task `issue`: its STATE block and its row, from `child` (the document just
@@ -132,12 +219,10 @@ class RowPainter {
     const outcome = (parentDoc.outcomes || []).find(entry => entry.issue === issue);
     if (!outcome || !child) return { task: { outcome: 'SKIPPED', detail: 'no catalogued task or document' }, parent: { outcome: 'SKIPPED', detail: 'no catalogued task or document' } };
     const parentNumber = parentDoc.parent_issue;
-    // The status rule reads the gate's newest checkpoint time while a gate is live (BoardFactsReader).
-    const journals = new Map();
-    if (state.journalNeeded(outcome, child)) {
-      const assignment = child.gate.assignment.id;
-      journals.set(issue, { assignment, at: this.store.journalTimes([{ issue, assignment }]).get(`${issue}:${assignment}`) ?? null });
-    }
+    // The status rule reads each live gate's newest checkpoint time (BoardFactsReader).
+    const wanted = state.journalsNeeded(outcome, child).map(assignment => ({ issue, assignment }));
+    const times = wanted.length ? this.store.journalTimes(wanted) : new Map();
+    const journals = new Map([[issue, new Map(wanted.map(({ assignment }) => [assignment, times.get(`${issue}:${assignment}`) ?? null]))]]);
     const pages = this.readPages([issue, parentNumber]);
     const taskPage = pages.get(issue) || null;
     const plans = [
@@ -149,14 +234,27 @@ class RowPainter {
   }
 
   // After ack or dispose: the attention line of the programme page's CURRENT block, from `parentDoc`
-  // (the parent document just written).
-  paintAttention({ parentDoc }) {
+  // (the parent document just written). The answer to a ready close also says whose close it is, so that task's
+  // row is drawn too.
+  paintAttention({ parentDoc, finding = null }) {
     const refused = this.refusal(parentDoc);
     if (refused) return { current: refused.task };
     const parentNumber = parentDoc.parent_issue;
     const pages = this.readPages([parentNumber]);
     const [current] = this.draw([{ number: parentNumber, mark: { kind: 'parent', number: parentNumber }, plan: page => this.currentPlan(page, parentDoc) }], pages, parentDoc);
-    return { current };
+    const child = finding?.code === 'READY_TO_CLOSE' ? this.store.read('child', finding.issue).doc : null;
+    return { current, ...(child ? this.paintTask({ issue: finding.issue, child, parentDoc }) : {}) };
+  }
+
+  // After the number command: the programme page's Queue # column and row order, from `parentDoc` (the parent
+  // document just written).
+  paintNumbers({ parentDoc }) {
+    const refused = this.refusal(parentDoc);
+    if (refused) return { graph: refused.task };
+    const parentNumber = parentDoc.parent_issue;
+    const pages = this.readPages([parentNumber]);
+    const [graph] = this.draw([{ number: parentNumber, mark: { kind: 'parent', number: parentNumber }, plan: page => this.numbersPlan(page, parentDoc) }], pages, parentDoc);
+    return { graph };
   }
 
   // Only the parent's holder draws (pageWriteDecision), with a known Toolkit version.
@@ -189,7 +287,22 @@ class RowPainter {
     return { decision, next, digest: state.blockDigest(body) };
   }
 
-  // The programme page: the task's PROGRAMME GRAPH row and its revision, every other row as drawn.
+  // The programme page: the Queue # column and the order of the rows, every other cell as drawn.
+  numbersPlan(page, parentDoc) {
+    if (!page) return { decision: 'skip', detail: 'the page could not be read', mark: true };
+    const found = state.findStateBlock(page.body);
+    const block = found.block;
+    const ahead = state.pageAhead(state.shownRevisions(page.body), { parent: parentDoc.revision, children: new Map() });
+    const decision = state.pageWriteDecision({ writer: 'painter', holder: true, broken: Boolean(found.error) || !block || block.tampered || this.newerToolkit(page.body), ahead: Boolean(ahead) });
+    if (decision !== 'write') return { decision, detail: ahead ? `the page shows ${ahead}` : 'the block cannot be drawn here', mark: Boolean(ahead) };
+    const body = redrawRows(block.body, parentDoc);
+    const next = withBlock(page.body, block, state.BLOCK_NAME, body, this.version);
+    if (next === null) return { decision: 'skip', detail: 'the block would not read back', mark: true };
+    return { decision, next, digest: state.blockDigest(body) };
+  }
+
+  // The programme page: the task's PROGRAMME GRAPH row and its revision, every other row as drawn but for its
+  // Queue # and place (redrawRows).
   rowPlan(page, issue, child, outcome, parentDoc, taskPage, journals) {
     if (!page || !taskPage) return { decision: 'skip', detail: 'a page could not be read', mark: true };
     const found = state.findStateBlock(page.body);
@@ -205,32 +318,22 @@ class RowPainter {
     // A task's `after` waits: finished in the catalogue, or shown finished (or archived off) on the page.
     const shown = new Map(graphRows(lines).map(entry => [entry.issue, entry.status]));
     const finished = new Set((parentDoc.outcomes || []).filter(entry => state.isFinished(entry, entry.issue === issue ? child : null)
-      || ['COMPLETED', 'RETIRED'].includes(shown.get(entry.issue)) || !shown.has(entry.issue)).map(entry => entry.issue));
+      || FINISHED.includes(shown.get(entry.issue)) || !shown.has(entry.issue)).map(entry => entry.issue));
     const read = { ...state.boardFacts(parentDoc, docs, { now: this.now(), journals }), finished };
     const taskIssue = { number: issue, title: taskPage.title, closed_at: taskPage.closed_at };
-    // The row's update time: the document's, or the time the page already shows when that is later
-    // (a comment the pass read). A finished row shows its completion.
-    const started = state.taskStarted(child) && !state.isFinished(outcome, child);
-    const own = state.isFinished(outcome, child) ? Date.parse(state.completedAt(child, taskIssue) || '') : started ? Date.parse(child.private?.worked_at || child.volatile?.written_at || '') : NaN;
-    const times = [own, started ? sgtMs(drawn.time) : null].filter(Number.isFinite);
-    const at = times.length ? Math.max(...times) : null;
-    // A row the other tasks' documents could change (their lanes, or which task tracks a PR the page lists)
+    // The row's update time, from the document alone, as the full pass draws it (lastUpdatedAt).
+    const at = state.lastUpdatedAt(outcome, child, taskIssue);
+    // A row the other tasks' documents could change (which task tracks a PR the page lists)
     // is a pass's to draw: it reads every document. Any other row draws the same whatever they hold.
-    // The Queue # cell stays as drawn: a task's place rests on every task's band, so the pass draws it (the
-    // turn-end refresh after every controller write redraws the column). A row in a band with no place shows
-    // `-` at once (#1808 row 55).
-    const [facts, ...others] = state.laneVariants(outcome, child, read);
-    const draw = variant => {
-      const { status } = state.taskBand(outcome, child, variant);
-      return state.graphRow(outcome, child, taskIssue, variant, at, state.PLACE_BANDS.includes(status) ? drawn.place : null);
-    };
+    const [facts, ...others] = state.rowVariants(outcome, child, read);
+    const draw = variant => state.graphRow(outcome, child, taskIssue, variant, at);
     const row = draw(facts);
-    if (others.some(variant => draw(variant).text !== row.text)) return { decision: 'skip', detail: 'the row rests on other tasks\' lanes or PRs, which only a pass reads', mark: true };
+    if (others.some(variant => draw(variant).text !== row.text)) return { decision: 'skip', detail: 'the row rests on other tasks\' PRs, which only a pass reads', mark: true };
     // A cell that rests on what only a pass reads (merged-PR UAT lines, G2 verdicts) stays as drawn;
     // the mark makes the next pass read the task and draw it.
     const probe = { ...facts, owedMerged: new Map([[issue, 0]]), fixOwed: new Set([`${child.pr?.number}:${child.pr?.head}`]), verdictsUnread: 'probe' };
     if (draw(probe).text !== row.text) return { decision: 'skip', detail: 'the row rests on facts only a pass reads', mark: true };
-    const body = spliceRow(block.body, issue, row, child.revision, parentDoc.outcomes || []);
+    const body = redrawRows(block.body, parentDoc, { issue, row, revision: child.revision });
     const next = withBlock(page.body, block, state.BLOCK_NAME, body, this.version);
     if (next === null) return { decision: 'skip', detail: 'the block would not read back', mark: true };
     return { decision, next, digest: state.blockDigest(body) };
@@ -269,40 +372,74 @@ class RowPainter {
     // The parent's fence, read again just before the first edit: a takeover since the command's own
     // write leaves the pages to the new holder.
     let fenced = null;
-    // GitHub refused an edit (403 or 429, a content or secondary rate limit): the command sends no more
-    // edits and leaves the pages marked for the next pass, rather than retrying into the limit.
-    let refused = null;
+    // GitHub refused an edit (403 or 429), or this computer's content writes reached the hold point: the
+    // command sends no more edits or page reads and leaves the pages marked for the next pass, rather than
+    // going on into the limit.
     const send = (number, body) => {
+      const spent = this.contentWrites ? this.contentWrites.spent() : 0;
+      if (spent >= HOLD_AT) {
+        this.stopped = `${spent} content writes went to GitHub from this computer in the last hour, near its limit of 500; the next pass draws the page`;
+        return false;
+      }
       const status = this.mutator.writeBody(number, body)?.status;
-      if (REFUSED_EDIT.has(status)) refused = `GitHub refused the edit (${status}); the next pass draws the page`;
-      return !refused;
+      if (REFUSED_EDIT.has(status)) this.stopped = `GitHub refused the edit (${status}); the next pass draws the page`;
+      return !this.stopped;
     };
     for (const result of results) {
       const { plan, page } = result;
+      // GitHub refused the page read under a rate limit (readPages): nothing is drawn, and both pages are marked.
+      if (this.stopped && !page) { result.outcome = { outcome: 'NOT_DONE', detail: this.stopped }; result.plan = { ...plan, mark: true }; continue; }
       if (plan.decision !== 'write') { result.outcome = { outcome: 'SKIPPED', detail: plan.detail }; continue; }
       if (sameText(plan.next, page.body)) { result.outcome = { outcome: 'UNCHANGED' }; continue; }
       if (fenced === null) fenced = state.isHolder(this.store.read('parent', parentDoc.parent_issue).doc, this.writer);
       if (!fenced) { result.outcome = { outcome: 'NOT_DRAWN', detail: 'the parent changed holder after the write; the next pass draws the pages' }; continue; }
-      if (refused || !send(result.entry.number, plan.next)) { result.outcome = { outcome: 'NOT_DONE', detail: refused }; plan.mark = true; continue; }
+      if (this.stopped || !send(result.entry.number, plan.next)) { result.outcome = { outcome: 'NOT_DONE', detail: this.stopped }; plan.mark = true; continue; }
       written.push(result);
     }
     if (written.length) {
-      const back = this.readPages(written.map(result => result.entry.number));
+      const back = this.readPages(written.map(result => result.entry.number), READ_BACK_EDITS);
+      // A page that shows this edit while its edit list does not yet: read again after a wait. A page read over REST
+      // (readPages) carries no edit list, so nothing about it can be checked or waited for.
+      const listLate = result => {
+        const page = back.get(result.entry.number);
+        return Boolean(page && Array.isArray(page.edits) && sameText(page.body, result.plan.next) && !sameText(page.edits[0], page.body));
+      };
+      for (let wait = 0; wait < LIST_WAITS && !this.stopped; wait += 1) {
+        const late = written.filter(listLate).map(result => result.entry.number);
+        if (!late.length) break;
+        this.pause(LIST_WAIT_MS);
+        // A re-read GraphQL did not answer comes over REST with no edit list, which proves nothing: the late page stands.
+        for (const [number, page] of this.readPages(late, READ_BACK_EDITS)) if (Array.isArray(page.edits)) back.set(number, page);
+      }
       for (const result of written) {
-        const page = back.get(result.entry.number) || null;
-        if (page && sameText(page.body, result.plan.next)) { result.outcome = { outcome: 'DONE' }; continue; }
-        // Another writer changed the page between the read and the write: draw once more from it.
+        let page = back.get(result.entry.number) || null;
+        let base = page;
+        if (page && sameText(page.body, result.plan.next)) {
+          // GitHub keeps each edit's whole text, newest first: the edit under this one holds the page it
+          // replaced. When that is not the page the plan was drawn from, another writer edited the page
+          // between the read and this edit, and this edit dropped that change: drawn once more from it.
+          // An edit list that still does not show this edit says nothing of what it replaced: marked.
+          const [own, replaced] = page.edits || [];
+          if (Array.isArray(page.edits) && !sameText(own, page.body)) {
+            result.outcome = { outcome: 'NOT_DONE', detail: this.stopped || 'GitHub\'s edit list did not show this edit in time, so a change it may have replaced is unchecked; the next pass draws the page' };
+            result.plan.mark = true;
+            continue;
+          }
+          if (typeof replaced !== 'string' || sameText(replaced, result.page.body)) { result.outcome = { outcome: 'DONE' }; continue; }
+          base = { ...page, body: replaced };
+        }
+        // Another writer changed the page between the read and the write: draw once more from what it wrote.
         let retry;
-        try { retry = page ? result.entry.plan(page) : { decision: 'skip', detail: 'the page could not be read back', mark: true }; }
+        try { retry = base ? result.entry.plan(base) : { decision: 'skip', detail: this.stopped || 'the page could not be read back', mark: true }; }
         catch (error) { if (error.code === 'STALE_WRITER') throw error; retry = { decision: 'skip', detail: error.code || 'error', mark: true }; }
         if (retry.decision === 'write' && sameText(retry.next, page.body)) { result.outcome = { outcome: 'DONE', detail: 'drawn by another writer' }; continue; }
-        if (retry.decision === 'write' && (refused || !send(result.entry.number, retry.next))) retry = { ...retry, decision: 'skip', detail: refused };
+        if (retry.decision === 'write' && (this.stopped || !send(result.entry.number, retry.next))) retry = { ...retry, decision: 'skip', detail: this.stopped };
         if (retry.decision === 'write') {
-          const again = this.readPages([result.entry.number]).get(result.entry.number) || null;
-          if (again && sameText(again.body, retry.next)) { result.outcome = { outcome: 'DONE', detail: 'drawn again after another writer changed the page' }; continue; }
+          page = this.readPages([result.entry.number]).get(result.entry.number) || null;
+          if (page && sameText(page.body, retry.next)) { result.outcome = { outcome: 'DONE', detail: 'drawn again after another writer changed the page' }; continue; }
           result.plan = { ...retry, mark: true };
         } else result.plan = retry;
-        result.outcome = { outcome: 'NOT_DONE', detail: retry.detail || 'the page did not read back as written' };
+        result.outcome = { outcome: 'NOT_DONE', detail: this.stopped || retry.detail || 'the page did not read back as written' };
         result.plan.mark = true;
       }
     }
@@ -329,20 +466,30 @@ class RowPainter {
   }
 
   // The pages, in one GraphQL request: Map(number -> { number, title, body, state, closed_at }), a
-  // number that is not an issue left out. A refused request reads each page over REST instead.
-  readPages(numbers) {
+  // number that is not an issue left out; with `edits`, each page also carries the texts of its newest
+  // edits, newest first (`edits`, null for an edit GitHub keeps no text of). A request GitHub refuses under
+  // a rate limit (required-checks.cjs rateLimited) stops this command's drawing and reads nothing more; one
+  // refused otherwise (a permission 403, a failed request) reads each page over REST instead.
+  readPages(numbers, edits = 0) {
+    const pages = new Map();
+    if (this.stopped) return pages;
     const unique = [...new Set(numbers)];
     const [owner, name] = this.repository.split('/');
-    const fields = unique.map(number => `i${number}: issueOrPullRequest(number:${number}) { __typename ... on Issue { number title body state closedAt } }`).join(' ');
+    const history = edits ? ` userContentEdits(first:${edits}) { nodes { diff } }` : '';
+    const fields = unique.map(number => `i${number}: issueOrPullRequest(number:${number}) { __typename ... on Issue { number title body state closedAt${history} } }`).join(' ');
     const response = this.transport.request('POST', 'graphql', { query: `query paintPages($owner:String!,$name:String!){repository(owner:$owner,name:$name){${fields}}}`, variables: { owner, name } });
     if (response.status === 401) throw new state.ProgrammeError('GH_AUTH', 'GitHub rejected the sign-in.');
+    if (rateLimited({ status: response.status, message: response.json?.message, headers: response.headers, errors: response.json?.errors })) {
+      this.stopped = `GitHub refused the page read (${response.status}) under its rate limit; the next pass draws the page`;
+      return pages;
+    }
     const repo = response.json?.data?.repository;
-    const pages = new Map();
     if (response.status === 200 && repo && !(response.json.errors || []).some(error => error?.type !== 'NOT_FOUND')) {
       for (const number of unique) {
         const node = repo[`i${number}`];
         if (node?.__typename === 'Issue' && node.number === number && typeof node.body === 'string') {
-          pages.set(number, { number, title: node.title, body: node.body, state: String(node.state).toLowerCase(), closed_at: node.closedAt || null, is_pull_request: false });
+          pages.set(number, { number, title: node.title, body: node.body, state: String(node.state).toLowerCase(), closed_at: node.closedAt || null, is_pull_request: false,
+            ...(edits ? { edits: Array.isArray(node.userContentEdits?.nodes) ? node.userContentEdits.nodes.map(edit => (typeof edit?.diff === 'string' ? edit.diff : null)) : [] } : {}) });
         }
       }
       return pages;
@@ -355,4 +502,4 @@ class RowPainter {
   }
 }
 
-module.exports = Object.freeze({ RowPainter, spliceRow, currentWithAttention, graphRows, sgtMs });
+module.exports = Object.freeze({ ContentWrites, RowPainter, redrawRows, currentWithAttention, graphRows });

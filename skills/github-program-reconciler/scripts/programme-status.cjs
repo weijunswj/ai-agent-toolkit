@@ -9,14 +9,15 @@
 
 const { isOwnerRecord, recheck, BlockerFacts } = require('./programme-blockers.cjs');
 
-const MOVED = /\bmoved to #(\d+)\b/i;
+const { MOVED } = require('./programme-child-rows.cjs');
 // The open findings the controller's turn-end read lists until each is answered.
 const TURN_END_CODES = Object.freeze(['UNBLOCKED', 'BLOCKED_RECHECK', 'ROWS_UNTICKED']);
 const GENERATED = ['programme-trace intent=', 'programme-page-archive key=', '<!-- AI-AGENT-TOOLKIT:'];
 
 // DONE WHEN rows of a task page: { ticked, total, moved }, where a moved row is one whose text says
 // `moved to #<n>`, counted apart from the rest (ticked or not). Rows are read by the same walk as the
-// graph's Progress count (programme-child-rows.cjs), so the two never disagree on the total.
+// graph's Progress count (programme-child-rows.cjs), so the two never disagree on the total: a page that cannot be read
+// for certain counts one open row more in both.
 // A task with rows set (private.rows) counts them as the sweep last saved their states: done over rows
 // not dropped or moved, moved counted apart.
 function taskProgress(rows, body, set = null) {
@@ -28,7 +29,7 @@ function taskProgress(rows, body, set = null) {
   const list = rows.doneWhenChecks(body);
   const moved = list.filter(row => MOVED.test(row.text)).length;
   const counted = list.filter(row => !MOVED.test(row.text));
-  return { ticked: counted.filter(row => row.ticked).length, total: counted.length, moved };
+  return { ticked: counted.filter(row => row.ticked).length, total: counted.length + (rows.unreadable(body) ? 1 : 0), moved };
 }
 
 function progressLine(progress) {
@@ -71,8 +72,8 @@ class TaskStatusReader {
   }
 
   // { parent, revision, tasks } for `issues` (a list of numbers), or every unfinished task under the
-  // parent in band order (the board's bands, stored order inside a band) when `issues` is null. A task with no stored document or no page says so and
-  // invents nothing.
+  // parent in the board's order (by queue number) when `issues` is null. A task with no stored document or no
+  // page says so and invents nothing.
   read({ issues = null } = {}) {
     const { state, store, binding } = this;
     const parentDoc = store.read('parent', binding.parent_issue).doc;
@@ -81,7 +82,7 @@ class TaskStatusReader {
     const docOf = issue => store.snapshotDoc(snapshot, 'child', issue).doc || null;
     const docs = new Map(parentDoc.outcomes.map(outcome => [outcome.issue, docOf(outcome.issue)]));
     const facts = this.boardFacts(parentDoc, docs);
-    const wanted = issues || state.graphOrder(parentDoc, docs, new Map(), facts).filter(outcome => !state.isFinished(outcome, docs.get(outcome.issue))).map(outcome => outcome.issue);
+    const wanted = issues || state.graphOrder(parentDoc, docs, new Map()).filter(outcome => !state.isFinished(outcome, docs.get(outcome.issue))).map(outcome => outcome.issue);
     const pages = this.pages(wanted);
     const tasks = wanted.map(issue => this.task(issue, parentDoc, docs.has(issue) ? docs.get(issue) : docOf(issue), pages.get(issue) || null, facts));
     return { parent: binding.parent_issue, revision: parentDoc.revision, tasks };
@@ -99,9 +100,10 @@ class TaskStatusReader {
   // The controller's turn-end read (INT-TK421-1425): every started task that lists blockers
   // (state.blockerRecheckDue), each entry checked live (met, unmet, dead, lane, unreadable or unknown), with `toolkit x.y.z` checked against
   // `installedVersion`, the copy the app loads for a new chat ('' when it cannot be read: unknown); then
-  // the open findings it must answer. Every BLOCKED task comes first, before any paused or held one
+  // the open findings it must answer. Every BLOCKED task comes first, before any other started one
   // (INT-TK421-1675: blocked work is looked at first and cleared every time), then the rest in board order.
-  // A blocker naming the task itself or the parent reads `lane`: the lane's own wait, cleared like a met
+  // A blocker that is the lane's own wait (laneWait: naming the task itself or the parent, or a wait for a
+  // build slot, a free lane or the pick order) reads `lane`, cleared like a met
   // one. Read-only, like read().
   turnEnd({ installedVersion = '' } = {}) {
     const { state, store, binding } = this;
@@ -110,10 +112,11 @@ class TaskStatusReader {
     if (!parentDoc) throw new state.ProgrammeError('STATE_MISSING', `The programme parent #${binding.parent_issue} has no stored state.`);
     const snapshot = store.readSnapshot();
     const docs = new Map(parentDoc.outcomes.map(outcome => [outcome.issue, store.snapshotDoc(snapshot, 'child', outcome.issue).doc || null]));
-    const facts = new BlockerFacts({ request: (...args) => this.reader.transport.request(...args), repository: binding.repository, prefix: binding.record_prefix,
-      history: this.history, readComments: n => this.reader.comments(n), version: () => (installedVersion || undefined) });
+    const request = (...args) => this.reader.transport.request(...args);
+    const facts = new BlockerFacts({ request, repository: binding.repository, prefix: binding.record_prefix,
+      history: this.history, readComments: n => this.reader.comments(n), version: () => (installedVersion || undefined), pageRows: require('./programme-moved-rows.cjs').rowReader({ request, repository: binding.repository }) });
     const board = this.boardFacts(parentDoc, docs);
-    const blocked = state.graphOrder(parentDoc, docs, new Map(), board)
+    const blocked = state.graphOrder(parentDoc, docs, new Map())
       .filter(outcome => state.blockerRecheckDue(outcome, docs.get(outcome.issue)))
       .map(outcome => ({ issue: outcome.issue, status: state.statusCell(outcome, docs.get(outcome.issue), board),
         ...recheck(docs.get(outcome.issue).blockers, facts, compareVersions, { issue: outcome.issue, parent: binding.parent_issue }) }))
@@ -195,10 +198,10 @@ function formatTurnEnd(result) {
   if (!result.blocked.length) lines.push('No started task lists a blocker.');
   for (const task of result.blocked) {
     const lane = task.entries.some(entry => entry.result === 'lane');
-    const verdict = task.unblocked ? `UNBLOCKED: remove its blockers${lane ? ' (a blocker naming the task itself or the parent is its lane\'s own wait: put that wait in next_action)' : ''} and resume it in its own lane when it waited only on its own pull request${lane ? ' or its own lane' : ''}, else in the next free lane` : task.dead ? 'a pull request it waits on was closed unmerged: rewrite that blocker'
+    const verdict = task.unblocked ? `UNBLOCKED: remove its blockers${lane ? ' (a blocker naming the task itself or the parent, or waiting for a build slot, a free lane or the pick order, is its lane\'s own wait: put that wait in next_action)' : ''} and resume it in its own lane when it waited only on its own pull request${lane ? ' or its own lane' : ''}, else at its own queue number` : task.dead ? `a blocker can never be met (${[...new Set(task.entries.map(entry => entry.result === 'dead' && entry.why).filter(Boolean))].join('; ')}): rewrite it`
       : task.unreadable ? 'recheck its free-text blocker by hand' : 'still blocked';
     lines.push('', `#${task.issue} ${task.status}: ${verdict}`);
-    for (const entry of task.entries) lines.push(`- ${entry.result}: ${entry.text}`);
+    for (const entry of task.entries) lines.push(`- ${entry.result}: ${entry.text}${entry.why ? ` (${entry.why})` : ''}`);
   }
   lines.push('', result.findings.length ? `Open findings to answer: ${result.findings.map(entry => `${entry.code} #${entry.issue}${entry.state === 'acknowledged' ? ' (acknowledged)' : ''}`).join(', ')}` : 'Open findings to answer: none.');
   return `${lines.join('\n')}\n`;

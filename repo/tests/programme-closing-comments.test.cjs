@@ -149,7 +149,7 @@ test('72 rows plus thirty closing gaps fit without archive or near-limit warning
   f.parent.attention=state.foldAttention(f.parent.attention,{source:'reconcile',complete:false,now:'2026-11-01T00:00:00Z',seen:
     Array.from({length:30},(_,i)=>({code:'CLOSING_COMMENT_MISSING',issue:3000+i,kind:'pr'}))});
   assert.equal(f.parent.attention.filter(e=>e.code==='CLOSING_COMMENT_MISSING').length,30);
-  const projected=f.reconciler.projectBody(421,f.handWritten,state.renderParentBlockBody(f.parent,f.children,f.issues,new Map(),state.boardFacts(f.parent,f.children,{now:f.now})),[],'3.58.0',null,state.renderCurrentBlockBody(f.parent,f.children,f.issues,f.now,null,state.boardFacts(f.parent,f.children,{now:f.now})));
+  const projected=f.reconciler.projectBody(421,f.handWritten,state.renderParentBlockBody(f.parent,f.children,f.issues,state.boardFacts(f.parent,f.children,{now:f.now})),[],'3.58.0',null,state.renderCurrentBlockBody(f.parent,f.children,f.issues,f.now,null,state.boardFacts(f.parent,f.children,{now:f.now})));
   assert.ok(projected.body.length<57000);
   f.store.mutate('parent',421,{writer:state.refreshWriter(f.parent),change:doc=>({...doc,attention:f.parent.attention})});
   const plan=f.reconciler.plan();
@@ -242,4 +242,85 @@ test('reusing a reconciler resets the comment cap for each new pass',()=>{
   const pass=f.pass(); pass.run({apply:true}); assert.equal(f.gaps().length,60);
   pass.run({apply:true}); assert.equal(f.gaps().length,120);
   pass.run({apply:true}); assert.equal(f.gaps().length,150);
+});
+
+// #1546 row 65: a Toolkit refresh pull request the owner merged by hand has no closing agent, so nobody posted
+// its landing notice or closing story (SQAG PRs 500, 511 and 576, automation PRs 501, 502 and 504, December
+// 2026). The sweep posts both, in one comment, the first time it sees the merge.
+const COPIES = 'toolkit/refresh-cloud-workflows', PROGRAMME_FILE = `toolkit/programme-update-${'b'.repeat(32)}`;
+const COPIES_BODY = `This pull request brings this repository's Toolkit copies up to date.\n\nUAT: NOT_REQUIRED (Toolkit copies)\n\nToolkit commit: ${'c'.repeat(40)}`;
+const UPDATE_BODY = 'This sets min_toolkit to 3.320.0 (now 3.316.0) in `.github/toolkit-programme.json`. Nothing else changes.';
+const stories = (f, number) => f.github.commentsOf(number).filter(comment => comment.body.includes(STORY));
+const changed = (f, number, names) => f.github.intercept(call => (call.method === 'GET' && call.path.includes(`/pulls/${number}/files`) ? { status: 200, json: names.map(filename => ({ filename })) } : null));
+
+test('red-first (#1546 row 65): a refresh merged by hand gets its landing notice and closing story at the next sweep, once', () => {
+  const f = fixture();
+  f.close('pr', 20, { author: 'github-actions[bot]', branch: COPIES, body: COPIES_BODY }); changed(f, 20, ['.github/workflows/personal-data-guard.yml', '.github/workflows/plain-text.yml']);
+  f.close('pr', 21, { branch: PROGRAMME_FILE, body: UPDATE_BODY }); changed(f, 21, ['.github/toolkit-programme.json']);
+  f.run();
+  for (const number of [20, 21]) assert.equal(stories(f, number).length, 1, `#${number}`);
+  const [copies] = stories(f, 20), [update] = stories(f, 21);
+  assert.match(copies.body, /^\*\*Landed example\.test\/app#20\b[^\n]*personal-data-guard\.yml, \.github\/workflows\/plain-text\.yml[^\n]*Toolkit commit ccccccc\b[^\n]*To undo it, revert that merge[^\n]*TOOLKIT_REF[^\n]*\*\*\n/, 'the landing notice leads');
+  assert.match(copies.body, /Merged commit: aaaaaaa\./);
+  assert.match(copies.body, /UAT: NOT_REQUIRED\./);
+  assert.match(update.body, /^\*\*Landed example\.test\/app#21\b[^\n]*programme file[^\n]*min_toolkit 3\.320\.0[^\n]*To undo it, revert that merge[^\n]*\*\*\n/);
+  assert.equal(f.gaps().length, 0, 'nothing is left for the controller');
+  assert.equal(f.facts().length, 0);
+  // Read back on the next pass, then never touched again.
+  f.run(); assert.deepEqual(f.parent().private.closing_scan, []);
+  f.advance(48); f.run(); const before = [f.github.commits, f.github.mutations()];
+  f.run(); assert.deepEqual([f.github.commits, f.github.mutations()], before);
+  assert.deepEqual([stories(f, 20).length, stories(f, 21).length, f.facts().length, f.gaps().length], [1, 1, 0, 0]);
+});
+test('red-first (#1546 row 65): the first sweep covers the refreshes merged in the week before it, and nothing older', () => {
+  const f = fixture(false);
+  const at = days => new Date(START - days * 86400000).toISOString();
+  const merged = (number, days, options) => f.close('pr', number, { mergedAt: at(days), closedAt: at(days), updated_at: at(days), ...options });
+  merged(20, 1, { branch: COPIES, body: COPIES_BODY }); merged(21, 2, { author: 'github-actions[bot]', branch: PROGRAMME_FILE, body: UPDATE_BODY });
+  merged(22, 30, { branch: COPIES, body: COPIES_BODY }); merged(23, 1, { branch: 'feature/mine' });
+  f.close('pr', 24, { merged: false, closedAt: at(1), updated_at: at(1), branch: COPIES });
+  for (const number of [20, 21, 22]) changed(f, number, ['.github/toolkit-programme.json']);
+  f.run(); f.run();
+  assert.deepEqual([20, 21, 22, 23, 24].map(number => stories(f, number).length), [1, 1, 0, 0, 0]);
+  assert.equal(f.gaps().length, 0);
+});
+test('a story someone wrote stands; a refresh nobody merged and another repository\'s branch get no landing story', () => {
+  const f = fixture();
+  f.close('pr', 20, { branch: COPIES, body: COPIES_BODY }); f.command('pr', 20, 'The controller landed it. Refs #12');
+  f.close('pr', 21, { merged: false, branch: COPIES }); f.close('pr', 22, { merged: false, branch: PROGRAMME_FILE });
+  f.close('pr', 23, { branch: COPIES, headRepository: 'someone.test/app' }); f.close('pr', 24, { branch: `${PROGRAMME_FILE}b` });
+  f.run();
+  assert.deepEqual([20, 21, 22, 23, 24].map(number => stories(f, number).length), [1, 0, 0, 0, 0]);
+  assert.deepEqual(f.gaps().map(entry => entry.issue).sort(), [21, 23, 24], 'those stay with the closing agent; a programme file update nobody merged asks nothing');
+});
+test('a landing story that could not be posted is tried again, and a second failed pass names it for the controller', () => {
+  const f = fixture(); f.close('pr', 20, { branch: COPIES, body: COPIES_BODY });
+  let refuse = true;
+  f.github.intercept(call => (refuse && /pulls\/20\/files/.test(call.path) ? { status: 503, json: {} } : null));
+  const report = f.run(); assert.equal(stories(f, 20).length, 0); assert.match(report.closing.errors.join(' '), /pr #20/);
+  f.run(); assert.equal(f.gaps().length, 1);
+  refuse = false; changed(f, 20, ['.github/workflows/plain-text.yml']);
+  f.run(); assert.equal(stories(f, 20).length, 1);
+  f.run(); assert.equal(f.gaps().length, 0); assert.equal(stories(f, 20).length, 1);
+});
+test('facts already posted never stand in for the landing story, and a crash after the post never posts twice', () => {
+  const f = fixture(); f.close('pr', 20, { branch: COPIES, body: COPIES_BODY }); changed(f, 20, ['.github/workflows/plain-text.yml']);
+  f.github.addComment(20, { body: `Closing facts only.\n\n${FACTS}` });
+  let posted = false;
+  f.github.intercept(call => {
+    if (call.method === 'POST' && call.body?.body?.includes(STORY)) posted = true;
+    if (posted && call.method === 'PUT' && /parent-12\.json/.test(call.path)) throw new state.ProgrammeError('STALE_WRITER', 'Crash fixture.');
+    return null;
+  });
+  assert.throws(() => f.run()); assert.equal(stories(f, 20).length, 1);
+  f.github.hooks = []; f.run(); f.run();
+  assert.equal(stories(f, 20).length, 1); assert.equal(f.parent().pending_effects.length, 0);
+});
+test('the branches that get a landing story are the ones Toolkit opens its refreshes from', () => {
+  const { refreshOf } = require(path.join(ROOT, 'skills/github-program-reconciler/scripts/closing-comments.cjs'));
+  const { AUTOMATION_BRANCHES } = require(path.join(ROOT, 'skills/github-program-reconciler/scripts/landing-route.cjs'));
+  assert.equal(refreshOf(require(path.join(ROOT, 'repo/scripts/toolkit-cloud-workflows-refresh.cjs')).BRANCH), 'copies');
+  assert.ok(AUTOMATION_BRANCHES.some(pattern => pattern.test(PROGRAMME_FILE)), 'the landing route knows the same branch');
+  assert.equal(refreshOf(PROGRAMME_FILE), 'programme-file');
+  for (const other of ['toolkit/shard-timings-1234567', `toolkit/governance-off-${'b'.repeat(32)}`, `${COPIES}-2`, 'feature/x', '', null]) assert.equal(refreshOf(other), null, String(other));
 });

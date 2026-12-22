@@ -13,6 +13,7 @@
 // API did on 2026-10-23 right after a write; a read at a commit sha is always exact.
 
 const crypto = require('node:crypto');
+const checkFacts = require('./support/check-facts.cjs');
 
 const blobSha = text => crypto.createHash('sha1').update(`blob ${Buffer.byteLength(text)}\0${text}`).digest('hex');
 // GitHub's create-tree answer: the new root tree's own entries. A nested path shows only as its
@@ -152,7 +153,16 @@ class FakeGitHub {
     return response.json.data;
   }
 
+  // Every check run and status at a commit: the default branch's head (mainContexts) or a pull request's checks.
+  // wholeChecksRefused refuses each read of the whole list.
+  nodesAt(sha) {
+    if (sha === (this.mainHead || 'f'.repeat(40))) return this.mainContexts || [];
+    return [...this.prs.values()].find(pr => pr.rollupOid === sha)?.contexts || null;
+  }
+
   route(method, fullPath, body) {
+    const whole = fullPath === 'graphql' ? checkFacts.wholeAnswer(body.query, sha => this.nodesAt(sha), this.repository) : method === 'GET' && checkFacts.namedAnswer(fullPath, sha => this.nodesAt(sha));
+    if (whole) return this.wholeChecksRefused ? ok(502, { message: 'Bad gateway' }) : ok(200, whole);
     if (fullPath === 'graphql') return this.graphqlRoute(body);
     const [path, query = ''] = fullPath.split('?');
     const params = new URLSearchParams(query);
@@ -233,7 +243,10 @@ class FakeGitHub {
     }
     if ((match = /^commits\/([0-9a-f]{40})\/pulls$/.exec(rest)) && method === 'GET') {
       // On GitHub: the merged PR that brought the commit to the default branch, else the open PRs holding it.
-      return ok(200, (this.commitPulls.get(match[1]) || []).map(number => ({ number, state: this.prs.get(number)?.merged || this.prs.get(number)?.state === 'CLOSED' ? 'closed' : 'open' })));
+      return ok(200, (this.commitPulls.get(match[1]) || []).map(number => {
+        const pr = this.prs.get(number);
+        return { number, state: pr?.merged || pr?.state === 'CLOSED' ? 'closed' : 'open', ...(pr ? { body: pr.body, head: { ref: pr.branch || '', sha: pr.head }, base: { ref: pr.base || 'main' } } : {}) };
+      }));
     }
     if ((match = /^pulls\/(\d+)$/.exec(rest)) && method === 'GET') {
       const pr=this.prs.get(Number(match[1]));
@@ -270,13 +283,13 @@ class FakeGitHub {
       const pr = !issue && this.prs.get(Number(match[1]));
       if (pr) {
         // A pull request read or edited through the issues API, as GitHub allows.
-        if (method === 'PATCH') { pr.body = body.body; pr.updated_at = this.tick(); }
+        if (method === 'PATCH') { this.pageEdits(pr); pr.body = body.body; this.pageEdits(pr); pr.updated_at = this.tick(); }
         return ok(200, { number: pr.number, id: pr.number, title: `PR ${pr.number}`, body: pr.body, state: pr.state === 'OPEN' || pr.state === 'DRAFT' ? 'open' : 'closed',
           state_reason: null, closed_at: null, updated_at: pr.updated_at || null, pull_request: { url: '' }, parent_issue_url: null, issue_dependencies_summary: { total_blocked_by: 0 } });
       }
       if (!issue) return ok(404, { message: 'Not Found' });
       if (method === 'PATCH') {
-        if (body.body !== undefined) issue.body = body.body;
+        if (body.body !== undefined) { this.pageEdits(issue); issue.body = body.body; this.pageEdits(issue); }
         if (body.state !== undefined) { issue.state = body.state; issue.state_reason = body.state_reason || null; }
         issue.updated_at = this.tick();
       }
@@ -315,6 +328,11 @@ class FakeGitHub {
       }
       this.link(parent.number, child.number);
       return ok(201, this.issueJson(parent));
+    }
+    // An issue's own parent: the parent issue, or 404 when it has none.
+    if ((match = /^issues\/(\d+)\/parent$/.exec(rest)) && method === 'GET') {
+      const issue = this.issues.get(Number(match[1]));
+      return issue?.parent ? ok(200, this.issueJson(this.issues.get(issue.parent))) : ok(404, { message: 'Not Found' });
     }
     if ((match = /^issues\/(\d+)\/sub_issue$/.exec(rest)) && method === 'DELETE') {
       const parent = this.issues.get(Number(match[1]));
@@ -455,16 +473,36 @@ class FakeGitHub {
     return ok(200, { data: { repository: { issues: { pageInfo: { hasNextPage, endCursor: hasNextPage ? String(start + 100) : null }, nodes } } } });
   }
 
+  // A page's edits as GitHub keeps them: each edit's whole text, newest first, and none before the first edit. A test
+  // that sets a page's text straight makes an edit of its own, seen at the next read or write.
+  pageEdits(issue) {
+    if (!issue.edits) issue.edits = [{ id: `edit-${this.nextId += 1}`, editedAt: this.tick(), diff: issue.body }];
+    else if (issue.edits[0].diff !== issue.body) issue.edits.unshift({ id: `edit-${this.nextId += 1}`, editedAt: this.tick(), diff: issue.body });
+    return issue.edits.length > 1 ? issue.edits : [];
+  }
+
   graphqlRoute(body) {
+    if (body.query.includes('pageHistory')) {
+      const issue = this.issues.get(body.variables.number) || this.prs.get(body.variables.number);
+      return ok(200, { data: { repository: { issue: issue ? { state: issue.state.toUpperCase(), body: issue.body, userContentEdits: { nodes: this.pageEdits(issue).slice(0, body.variables.edits).map(edit => ({ ...edit })) } } : null } } });
+    }
+    // The titles of tasks a pass draws without reading (taskTitles): null, with a NOT_FOUND error, for no issue.
+    if (body.query.includes('taskTitles')) {
+      if (this.taskTitlesRefused) return ok(502, { message: 'Bad gateway' });
+      const numbers = [...body.query.matchAll(/t(\d+): issue\(number:\d+\)/g)].map(match => Number(match[1]));
+      const missing = numbers.filter(number => !this.issues.has(number) || this.issues.get(number).pull_request);
+      return ok(200, { data: { repository: Object.fromEntries(numbers.map(number => [`t${number}`, missing.includes(number) ? null : { title: this.issues.get(number).title }])) },
+        ...(missing.length ? { errors: missing.map(number => ({ type: 'NOT_FOUND', path: ['repository', `t${number}`] })) } : {}) });
+    }
     // The default branch's workflows folder, answered like GitHub only where a read asks for it:
     // `defaultWorkflows` (a Tree the test sets, as check-facts.cjs workflowTree builds it), else null,
     // GitHub's answer for a default branch with no .github/workflows folder.
     const folder = /\bdefaultWorkflows:/.test(body.query) ? { defaultWorkflows: this.defaultWorkflows ?? null } : {};
     // The REST fallback asks for the folder alone (ProgrammeGraphReader defaultWorkflows).
     if (folder.defaultWorkflows !== undefined && !/pullRequest/.test(body.query)) return ok(200, { data: { repository: folder } });
-    // The turn-end prerequisite read: each issue's state and each pull request's merged flag, null when
+    // The turn-end reads of prerequisites and of the tasks governance waits on: each issue's state and each pull request's merged flag, null when
     // there is no such issue or pull request.
-    if (body.query.includes('prerequisiteStates')) {
+    if (/prerequisiteStates|governedTaskStates/.test(body.query)) {
       if (this.prerequisitesRefused) return ok(502, { message: 'Bad gateway' });
       const repository = {};
       for (const [, alias, number] of body.query.matchAll(/(t\d+): issue\(number:(\d+)\)/g)) {
@@ -580,15 +618,18 @@ class FakeGitHub {
     // The boarding read's task pages (boardingTasks): each issue's body, null for a number GitHub does not
     // have (with a NOT_FOUND error), and no body for a pull request; boardingTasksRefused refuses the read.
     // The row painter's page read (programme-row-paint.cjs readPages): each issue's number, title, body,
-    // state and close time; a pull request as its type alone; a number GitHub does not have as null
-    // with a NOT_FOUND error. paintPagesRefused refuses the read, so the painter reads over REST.
+    // state and close time, and its newest edits' texts when asked (userContentEdits(first:N), as pageEdits keeps
+    // them); a pull request as its type alone; a number GitHub does not have as null with a NOT_FOUND error.
+    // paintPagesRefused refuses the read, so the painter reads over REST.
     if (body.query.includes('paintPages')) {
       if (this.paintPagesRefused) return ok(502, { message: 'Bad gateway' });
       const repository = {};
       const errors = [];
+      const history = Number(/userContentEdits\(first:(\d+)\)/.exec(body.query)?.[1] || 0);
       for (const [, alias, number] of body.query.matchAll(/(i\d+): issueOrPullRequest\(number:(\d+)\)/g)) {
         const issue = this.issues.get(Number(number));
-        if (issue) repository[alias] = { __typename: 'Issue', number: issue.number, title: issue.title, body: issue.body, state: issue.state === 'closed' ? 'CLOSED' : 'OPEN', closedAt: issue.closed_at || null };
+        if (issue) repository[alias] = { __typename: 'Issue', number: issue.number, title: issue.title, body: issue.body, state: issue.state === 'closed' ? 'CLOSED' : 'OPEN', closedAt: issue.closed_at || null,
+          ...(history ? { userContentEdits: { nodes: this.pageEdits(issue).slice(0, history).map(edit => ({ diff: edit.diff })) } } : {}) };
         else if (this.prs.has(Number(number))) repository[alias] = { __typename: 'PullRequest' };
         else { repository[alias] = null; errors.push({ type: 'NOT_FOUND', path: ['repository', alias] }); }
       }
@@ -615,8 +656,10 @@ class FakeGitHub {
       }
       return ok(200, { data: { repository } });
     }
+    // The login the boarding read asks for with the pull requests; viewerUnread answers without one.
+    const viewer = body.query.includes('viewer{login}') ? { viewer: this.viewerUnread ? null : { login: this.login } } : {};
     if (/p\d+: pullRequest/.test(body.query) && body.query.includes('toolkitMarker')) {
-      const repository = { defaultBranchRef: { name: 'main', target: { oid: this.mainHead || 'f'.repeat(40), committedDate: this.mainCommittedAt || '2026-01-01T00:00:00Z', statusCheckRollup: { contexts: { pageInfo: { hasNextPage: false }, nodes: this.mainContexts || [] } } } },
+      const repository = { defaultBranchRef: { name: 'main', target: { oid: this.mainHead || 'f'.repeat(40), committedDate: this.mainCommittedAt || '2026-01-01T00:00:00Z', statusCheckRollup: { contexts: { pageInfo: { hasNextPage: false }, nodes: checkFacts.rolled(this.mainContexts || []) } } } },
         // The repository's risk-tier list at its default branch (riskTiersText), if a test sets one.
         riskTiers: typeof this.riskTiersText === 'string' ? { text: this.riskTiersText } : null, ...folder };
       for (const match of body.query.matchAll(/p(\d+): pullRequest/g)) {
@@ -624,9 +667,9 @@ class FakeGitHub {
         repository[`p${match[1]}`] = pr ? { number: pr.number, isDraft: pr.isDraft, headRefOid: pr.head, headRefName: pr.branch || '', baseRefName: pr.base || 'main', body: pr.body || '',
           files: { pageInfo: { hasNextPage: false }, nodes: (pr.files || []).map(file => ({ path: file })) },
           comments: { nodes: this.commentsOf(pr.number).slice(-100).map(comment => ({ body: comment.body, author: comment.user.login === 'ghost' ? null : { login: comment.user.login.replace(/\[bot\]$/, '') }, authorAssociation: comment.author_association, createdAt: comment.created_at, updatedAt: comment.updated_at })) },
-          commits: { nodes: [{ commit: { oid: pr.rollupOid, statusCheckRollup: { contexts: { pageInfo: { hasNextPage: pr.hasNextPage }, nodes: pr.contexts } } } }] } } : null;
+          commits: { nodes: [{ commit: { oid: pr.rollupOid, statusCheckRollup: { contexts: { pageInfo: { hasNextPage: pr.hasNextPage }, nodes: checkFacts.rolled(pr.contexts) } } } }] } } : null;
       }
-      return ok(200, { data: { repository } });
+      return ok(200, { data: { ...viewer, repository } });
     }
     if (/p\d+: pullRequest/.test(body.query)) {
       const repository = { defaultBranchRef: { name: 'main' }, ...folder };
@@ -672,7 +715,7 @@ class FakeGitHub {
       // Like GitHub, a field is returned only when the query asks for it.
       number: pr.number, ...(/\btitle\b/.test(body.query) ? { title: pr.title || '' } : {}), body: pr.body || '', state: pr.merged ? 'MERGED' : pr.state, isDraft: pr.isDraft, merged: pr.merged, headRefOid: pr.head, baseRefName: pr.base || 'main', mergeable: 'MERGEABLE',
       mergedAt: pr.mergedAt, mergeCommit: pr.merged ? {oid:pr.head} : null,
-      commits: { nodes: [{ commit: { oid: pr.rollupOid, statusCheckRollup: { state: 'SUCCESS', contexts: { pageInfo: { hasNextPage: pr.hasNextPage }, nodes: pr.contexts } } } }] },
+      commits: { nodes: [{ commit: { oid: pr.rollupOid, statusCheckRollup: { state: 'SUCCESS', contexts: { pageInfo: { hasNextPage: pr.hasNextPage }, nodes: checkFacts.rolled(pr.contexts) } } } }] },
     } } } });
   }
 }

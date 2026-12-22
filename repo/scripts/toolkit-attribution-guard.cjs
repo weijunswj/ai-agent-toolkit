@@ -2,21 +2,18 @@
 
 // Refuses shell commands that would put AI attribution into a commit or a pull request: a
 // Co-Authored-By trailer naming Claude or Anthropic, a Claude-Session trailer (: or =), a claude.ai session
-// link, or a "Generated with Claude Code" footer. It looks only at `git commit` and `gh pr create` /
-// `gh pr edit` / `gh pr merge`, in the command text and in a message or body file the command names. Ordinary text
+// link, or a "Generated with Claude Code" footer. It looks only at `git commit` and `gh pr create` (or
+// its alias `gh pr new`) / `gh pr edit` / `gh pr merge`, in the command text and in a message or body file the command names. Ordinary text
 // that merely mentions Claude passes. Used by the Claude Code PreToolUse hook and the Codex helper hook.
 //
 // It also refuses force pushes (--force, -f, --force-with-lease, --mirror or a +refspec) in a
 // Toolkit-governed (GitHub governance ENABLED, or the working-tree binding says enabled) or personal-data-guarded
 // repository and to an evidence store (a TRANSPORT-* repository), since they rewrite history. Skipped
 // commit and push checks (--no-verify, core.hooksPath) are a written rule, not a hook: CI is the
-// backstop. This is best effort: CI and branch rules are the backstop. Not covered:
-// GIT_CONFIG_* environment variables, remote.*.push or remote.*.mirror settings, git aliases, scripts and programs that run git themselves,
-// a cd that is not its own command in the same line, and commands nested more than two shells deep.
-// For store pushes, also not covered: a `GIT_DIR` or `GIT_COMMON_DIR` set by an earlier statement
-// (`export`, `$env:`), a `GIT_COMMON_DIR=` prefix on the same command, `--work-tree` with a relative
-// `--git-dir` (either order), a remote set only in a worktree's config.worktree or in a file the
-// config includes (include.path), and a url.<store>.pushInsteadOf rewrite of another remote.
+// backstop. This is best effort: CI and branch rules are the backstop. Not covered: remote.*.push or
+// remote.*.mirror settings, and what toolkit-push-reader.cjs names as not covered. For store pushes, also
+// not covered: a remote set only in a worktree's config.worktree or in a file the config includes
+// (include.path), and a url.<store>.pushInsteadOf rewrite of another remote.
 //
 // It refuses any raw `git push` to an evidence store that an enabled merged binding cached on this
 // computer names (a delete included, a dry run excepted): store work goes through toolkit-store.cjs,
@@ -29,17 +26,18 @@
 // or the check itself missing, throwing or never finishing) is refused too, on every host, with the
 // cause and the way through (outgoingRefusal): a credential that leaves cannot be taken back. The check
 // runs in its own node process with a time limit, so one that hangs is stopped and still refuses.
-// Folders are read as the shell reads them (toolkit-shell-call.cjs shellPath). For a Codex call that
-// names no folder, the push check finds the working tree itself or refuses. The same gaps apply.
+// For a Codex call that names no folder, the push check finds the working tree itself or refuses.
 //
-// Where PowerShell may run the command (Claude Code's PowerShell tool, any Codex shell call), the
-// force-push, store-push and credential checks read a line with a backslash both as bash and as
-// PowerShell quotes it (quotings), and PowerShell's unquoted stop-parsing word `--%` is dropped first.
+// The force-push, store-push and credential checks read pushes only through the closed reader
+// (toolkit-push-reader.cjs): a line that may push or open a pull request and is not wholly inside the
+// shapes it knows is refused with the plain form to use. The attribution check reads commit and pull
+// request text its own way.
 
 const fs = require('node:fs');
 const path = require('node:path');
 const { spawnSync } = require('node:child_process');
-const { STORE_PUSH_MESSAGE, SHELLS, ShellCall, braceBudget, absoluteShellPath, githubSlug, assignVariable, assignmentOf, folderWord, commandWord, mentions, plainGitLine, runsProgram, shellCommands, shellOf, shellPath, shellReadings, spellingReadings } = require('./toolkit-shell-call.cjs');
+const { STORE_PUSH_MESSAGE, ShellCall, commandWord, githubSlug, mentions, plainGitLine, runsProgram, shellCommands, shellOf, shellPath, spellingReadings } = require('./toolkit-shell-call.cjs');
+const { readPushes } = require('./toolkit-push-reader.cjs');
 
 const MESSAGE = 'Remove the AI attribution trailers, session links and generated footers, then retry.';
 const ATTRIBUTION_PATTERNS = Object.freeze([
@@ -71,7 +69,7 @@ function rawCommitOrPr(text) {
     else if (word === 'commit') { if (git) return true; }
     else git = false;
   }
-  return /\bgh\s+(?:--%\s+)*pr\s+(?:create|edit|merge)\b/.test(text);
+  return /\bgh\s+(?:--%\s+)*pr\s+(?:create|new|edit|merge)\b/.test(text);
 }
 
 // PowerShell's stop-parsing word, `--%` unquoted, hands the rest of the line to the program as it is,
@@ -83,86 +81,6 @@ function withoutStopParsing(current, text) {
   const kept = (list) => list.filter((_, index) => keep[index]);
   return { ...current, words: kept(current.words), offsets: kept(current.offsets), expanding: kept(current.expanding) };
 }
-
-// A word as written at `start` in `text`: its raw text up to the first separator outside quotes, the
-// way shellCommands ends it, and where its first unquoted `<` or `>` is (-1 for none).
-function rawWord(text, start, powershell) {
-  let quote = '';
-  let cut = -1;
-  let index = start;
-  for (; index < text.length; index += 1) {
-    const char = text[index];
-    const next = text[index + 1];
-    if (quote !== "'" && ((char === '\\' && !powershell) || char === '`') && next) { index += 1; continue; }
-    if (quote) {
-      if (char === quote && quote === "'" && next === "'") index += 1;
-      else if (char === quote) quote = '';
-      continue;
-    }
-    if (char === '"' || char === "'") { quote = char; continue; }
-    if (/\s/.test(char) || ';|()'.includes(char)) break;
-    // A word's first `&` (a call operator, `&>out.log`) and one after `<` or `>` (`2>&1`) are its own.
-    if (char === '&' && (next === '&' || (index > start && !/[<>]/.test(text[index - 1])))) break;
-    if (cut === -1 && (char === '<' || char === '>')) cut = index - start;
-  }
-  return { raw: text.slice(start, index), cut };
-}
-
-// A redirection operator as a word starts it (after an optional file number, `&` or `*`): with its
-// target attached (`2>&1`, `>out.log`), or alone, its target then the next word (`> out.log`).
-const REDIRECT = /^(?:>>?|<<<|<<-?|<>?|>\|)(?:&(?:\d+|-)?)?/;
-
-// One command as the shell runs it, its redirections dropped (#1467 row 68). A redirection is never a
-// program's word (`git push origin feat 2>&1` pushes feat, and a word read as a branch or remote made
-// the credential and store checks read nothing). shellCommands has already ended the command at a lone
-// `&` and split a glued `&>` into its own word. Only unquoted operators count: `'2>&1'` is the
-// program's own word. Returns the command, or none when only redirections were left, as a list.
-function withoutRedirections(current, text, powershell) {
-  const words = []; const offsets = []; const expanding = [];
-  let target = false;
-  // A brace expansion gives several words one offset: a redirection, or its target, read there is
-  // read once and drops them all.
-  let readAt = null;
-  const keep = (word, at, index) => { words.push(word); offsets.push(at); expanding.push(current.expanding?.[index]); };
-  current.words.forEach((word, index) => {
-    const at = current.offsets[index];
-    if (at === readAt) return;
-    const { raw, cut } = rawWord(text, at, powershell);
-    if (target) { target = false; readAt = at; return; }
-    const operator = cut === -1 ? null : REDIRECT.exec(raw.slice(cut));
-    if (!operator) { keep(word, at, index); return; }
-    readAt = at;
-    // Alone (`>`, `2>`, `>&`), its target is the next word; `2>&1` and `>&-` name none.
-    target = cut + operator[0].length === raw.length && !/&(?:\d+|-)$/.test(operator[0]);
-    const before = raw.slice(0, cut);
-    if (!before || /^(?:\d+|&|\*)$/.test(before)) return;
-    // The words written right before the redirection (`feat>out.log`), read as the shell reads them.
-    for (const own of shellCommands(before, { powershell })) for (const piece of own.words) keep(piece, at, index);
-  });
-  return words.length ? [{ ...current, words, offsets, expanding }] : [];
-}
-
-// The quotings a command line is read with: true for PowerShell's. Bash and PowerShell split words the
-// same way except at a backslash, which escapes the next character in bash and is plain text in
-// PowerShell, so `echo "a\" ; git push --force` hides the push from bash but runs it in PowerShell.
-// `quoting` 'posix' (Claude Code's Bash tool, or a script a POSIX shell runs) reads it as bash only;
-// 'powershell' as PowerShell only; null, where PowerShell may run it (Claude Code's PowerShell tool, a
-// Codex call), reads a line with a backslash both ways, and a check refuses when either reading does.
-function quotings(text, quoting) {
-  if (quoting === 'posix') return [false];
-  if (quoting === 'powershell') return [true];
-  return text.includes('\\') ? [false, true] : [false];
-}
-
-// The quoting of a script a shell word hands on (bash -c "..."): a POSIX shell reads it as bash, eval
-// the way the line around it was read, and any other shell (PowerShell, cmd) both ways.
-function nestedQuoting(program, powershell) {
-  if (/(?:^|[\\/])(?:bash|sh|zsh|dash|ksh)(?:\.exe)?$/i.test(program)) return 'posix';
-  if (/^eval$/i.test(program)) return powershell ? 'powershell' : 'posix';
-  return null;
-}
-// The quoting a check starts from for the shell the host names (shellOf, shellReadings).
-const startQuoting = (shell) => (shell === 'posix' ? 'posix' : null);
 
 function trailerStart(line, name) {
   let start = line.indexOf(name);
@@ -186,35 +104,16 @@ function hasAttribution(text) {
   return trailer || ATTRIBUTION_PATTERNS.some((pattern) => pattern.test(value));
 }
 
-// The commands of one line with each whole-word variable an earlier command assigned a literal to
-// read as its value, and a leading home variable as `~` (toolkit-shell-call.cjs folderWord), the way
-// the merge hold reads them. The assignments themselves are dropped.
-function withVariables(commands, shell = null) {
-  const variables = new Map();
-  const result = [];
-  for (const current of commands) {
-    const assigned = assignmentOf(current.words);
-    if (assigned) { assignVariable(variables, assigned); continue; }
-    result.push({ ...current, words: current.words.map((word) => folderWord(word, variables, shell)) });
-  }
-  return result;
-}
-
-// The force-push check reads location commands by their last non-option folder word. -Path and
-// -LiteralPath name the following word, while flags such as -P, -L, /d and -PassThru do not.
-const LOCATION_COMMAND = /^(?:cd|pushd|chdir|set-location|sl|push-location)$/i;
-function locationTarget(words) {
-  return words.slice(1).filter((word) => !word.startsWith('-') && !/^\/d$/i.test(word)).pop() || '';
-}
-
 // Find the relevant subcommand after git's global options. Each -C is relative to the previous
 // folder, while gh always uses the base folder. Option values cannot be mistaken for subcommands.
 // The program and subcommand words are read as the shell runs them (runsProgram, commandWord).
+// gh's pull request verbs that carry a title or body; `new` is gh's own alias of `create`.
+const PR_MESSAGE_VERBS = ['create', 'new', 'edit', 'merge'];
 function messageCommand({ words, offsets }, root) {
   const start = words.findIndex((word) => runsProgram(word, 'git') || runsProgram(word, 'gh'));
   if (start === -1) return null;
   if (runsProgram(words[start], 'gh')) {
-    return commandWord(words[start + 1] ?? '') === 'pr' && ['create', 'edit', 'merge'].includes(commandWord(words[start + 2] ?? ''))
+    return commandWord(words[start + 1] ?? '') === 'pr' && PR_MESSAGE_VERBS.includes(commandWord(words[start + 2] ?? ''))
       ? { base: root, git: false, words: words.slice(start + 3), offsets: offsets.slice(start + 3) } : null;
   }
   let base = root;
@@ -337,50 +236,9 @@ const FORCE_MESSAGE = 'This command force-pushes (--force, -f, --force-with-leas
 const PUSH_VALUE_LETTERS = 'o';
 const PUSH_VALUE_OPTIONS = new Set(['--repo', '--receive-pack', '--exec', '--push-option']);
 
-// The program word git: a path to git, or git spelled with marks a shell removes that the shell reader
-// keeps (g\it, $'git', $'\x67it', /usr/bin/gi\t, PowerShell's other quote marks in a bash reading; it
-// has already removed ASCII quotes, joined line continuations and expanded braces, as in g"it" and
-// {git,push}). gitCommand reads the subcommand the same way (pu\sh), since no git subcommand holds a
-// mark (commandWord). Other words keep them: an accepted gap (hook design playbook).
-const gitWord = (word) => runsProgram(word, 'git');
-
-// git's global options and its subcommand, with the folder the command runs in. `absolute` says
-// whether a -C or --work-tree folder that stands on its own set that folder.
-function gitCommand({ words }, root) {
-  const start = words.findIndex(gitWord);
-  if (start === -1) return null;
-  let base = root;
-  let absolute = false;
-  let directories = 0;
-  // GIT_DIR= set for this one command, or --git-dir: the repository it runs on (read by the store check).
-  let gitDir = null;
-  for (const word of words.slice(0, start)) if (/^GIT_DIR=/.test(word)) gitDir = word.slice(8);
-  for (let index = start + 1; index < words.length; index += 1) {
-    const word = words[index];
-    if (word === '--git-dir' || word.startsWith('--git-dir=')) {
-      const value = word === '--git-dir' ? words[++index] : word.slice(10);
-      if (value === undefined) return null;
-      gitDir = value;
-    } else if (word === '-c' || word === '--config-env') index += 1;
-    else if (word.startsWith('--config-env=') || (word.startsWith('-c') && word.length > 2)) continue;
-    else if (word === '-C' || word.startsWith('-C')) {
-      const value = word === '-C' ? words[++index] : word.slice(2);
-      if (value === undefined) return null;
-      if (++directories > MAX_DIRECTORY_OPTIONS) return { refusal: DIRECTORY_LIMIT };
-      if (value) { base = shellPath(base, value); absolute ||= absoluteShellPath(value); }
-    } else if (word === '--work-tree' || word.startsWith('--work-tree=')) {
-      const value = word === '--work-tree' ? words[++index] : word.slice(12);
-      if (value) { base = shellPath(base, value); absolute ||= absoluteShellPath(value); }
-    } else if (GIT_VALUE_OPTIONS.has(word)) index += 1;
-    else if (!word.startsWith('-')) return { base, absolute, sub: commandWord(word), args: words.slice(index + 1), ...(gitDir ? { gitDir: shellPath(base, gitDir) } : {}) };
-  }
-  return { base, absolute, sub: null, args: [] };
-}
-
 // Whether a push rewrites history on the remote: --force and its abbreviations, -f in a
 // short-option bundle, --force-with-lease, --mirror, or a refspec that starts with +.
-function forcePush({ sub, args }) {
-  if (sub !== 'push') return false;
+function forcePush(args) {
   let positional = 0;
   for (let index = 0; index < args.length; index += 1) {
     const word = args[index];
@@ -470,60 +328,22 @@ function repositoryRoot(folder) {
   return null;
 }
 
-// Returns the refusal reason, or '' when the command may run. A quoted command handed to a
-// shell (bash -c "...", pwsh -Command "...") is read too, up to two levels deep.
-// `registryOptions` is for tests (the governance decisions file to read).
+// The checks below share one reading of the command line (readPushes), given as `read` when the caller
+// has it. A line the reader does not wholly understand is refused by each of them with its message.
 // `shell` is the shell the command runs in when the host says (shellOf), else null.
-function forceRefusal(command, cwd, depth = 0, registryOptions = {}, shell = null) {
-  const cache = new Map();
-  return eachGitCommand(command, cwd, depth, shell, startQuoting(shell), (git) => {
-    if (!forcePush(git)) return '';
-    const kind = repositoryKind(git.base, cache, registryOptions);
-    const target = git.args.find((word) => !word.startsWith('-'));
-    return kind.checked || kind.store || storeUrl(target) ? FORCE_MESSAGE : '';
-  });
-}
+const pushesOf = (read) => read.readings.flat().filter((entry) => entry.kind === 'git' && entry.sub === 'push');
 
-// Calls `judge(git)` for each git command in a shell command line, with the folder it runs in, and
-// returns the first refusal (a git -C limit refusal included), or ''. A cd earlier in the same line
-// moves the folder; a quoted command handed to a shell is read too, up to two levels deep. The line is
-// read with each of its quotings (quotings). `braces` is the brace budget a nested read shares with the
-// line around it (braceBudget); each top-level reading has its own.
-function eachGitCommand(command, cwd, depth, shell, quoting, judge, braces) {
-  const text = String(command || '');
-  if (text.length > MAX_COMMAND_CHARS || !mentions(/\bgit\b/i, text)) return '';
-  const readings = quotings(text, quoting);
-  if (readings.length > 1) {
-    for (const powershell of readings) {
-      const refused = eachGitCommand(text, cwd, depth, shell, powershell ? 'powershell' : 'posix', judge, braces);
-      if (refused) return refused;
-    }
-    return '';
-  }
-  const [powershell] = readings;
-  const budget = braces || braceBudget(text);
-  let root = cwd || process.cwd();
-  const commands = shellCommands(text, { powershell, braces: budget }).flatMap((command) => withoutRedirections(command, text, powershell));
-  for (const current of withVariables(commands, shell)) {
-    if (LOCATION_COMMAND.test(current.words[0])) {
-      const target = locationTarget(current.words);
-      if (target) root = shellPath(root, target);
-      continue;
-    }
-    const git = gitCommand(current, root);
-    if (git?.refusal) return git.refusal;
-    const refused = git && git.sub ? judge(git) : '';
-    if (refused) return refused;
-    if (depth < 2 && SHELLS.test(current.words[0])) {
-      for (const word of current.words.slice(1)) {
-        if (/\s/.test(word) && mentions(/\bgit\b/i, word)) {
-          const nested = eachGitCommand(word, root, depth + 1, null, nestedQuoting(current.words[0], powershell), judge, budget);
-          if (nested) return nested;
-        }
-      }
-    }
-  }
-  return '';
+// Returns the refusal reason for a force push, or '' when the command may run. `registryOptions` is for
+// tests (the governance decisions file to read).
+function forceRefusal(command, cwd, { registryOptions = {}, shell = null, read = readPushes(command, { folder: cwd, shell }) } = {}) {
+  if (read.refusal) return read.refusal;
+  const cache = new Map();
+  const refused = pushesOf(read).some(({ folder, args }) => {
+    if (!forcePush(args)) return false;
+    const kind = repositoryKind(folder, cache, registryOptions);
+    return kind.checked || kind.store || storeUrl(args.find((word) => !word.startsWith('-')));
+  });
+  return refused ? FORCE_MESSAGE : '';
 }
 
 // ---- raw pushes to a bound evidence store ------------------------------------------------------
@@ -568,24 +388,22 @@ function boundStores(registryOptions = {}) {
 
 // Refuses a git push (a delete or a push of any branch included, a dry run excepted) whose target is
 // an evidence store bound on this computer: the named remote's url and pushurl, a URL given in its
-// place (--repo included), or every remote of the repository when none is named; --git-dir and a
-// GIT_DIR= prefix name the repository read. Only bound stores count, so a
-// computer or container with no cached binding behaves as before. Reads git config files only.
-function storePushRefusal(command, cwd, depth = 0, registryOptions = {}, shell = null) {
-  let stores = null;
-  return eachGitCommand(command, cwd, depth, shell, startQuoting(shell), (git) => {
-    if (git.sub !== 'push' || dryRunPush(git.args)) return '';
-    stores ||= boundStores(registryOptions);
-    if (!stores.size) return '';
-    const words = pushRemoteWords(git.args);
-    // --git-dir or GIT_DIR names the repository itself: its config, else the working folder's.
-    let config = '';
-    if (git.gitDir) config = gitDirConfig(git.gitDir) || gitConfigText(git.gitDir) || gitConfigText(path.dirname(git.gitDir));
-    else { const root = repositoryRoot(git.base); config = root ? gitConfigText(root) : ''; }
-    const remotes = remoteUrls(config);
+// place (--repo included), or every remote of the repository when none is named. Only bound stores
+// count, so a computer or container with no cached binding behaves as before. Reads git config files only.
+function storePushRefusal(command, cwd, { registryOptions = {}, shell = null, read = readPushes(command, { folder: cwd, shell }) } = {}) {
+  if (read.refusal) return read.refusal;
+  const pushes = pushesOf(read).filter(({ args }) => !dryRunPush(args));
+  const stores = pushes.length ? boundStores(registryOptions) : new Set();
+  if (!stores.size) return '';
+  const remotesOf = new Map();
+  const refused = pushes.some(({ folder, args }) => {
+    if (!remotesOf.has(folder)) { const root = repositoryRoot(folder); remotesOf.set(folder, remoteUrls(root ? gitConfigText(root) : '')); }
+    const remotes = remotesOf.get(folder);
+    const words = pushRemoteWords(args);
     const urls = words.length ? words.flatMap((word) => remotes.get(word) || [word]) : [...remotes.values()].flat();
-    return urls.some((url) => stores.has(githubSlug(url))) ? STORE_PUSH_MESSAGE : '';
+    return urls.some((url) => stores.has(githubSlug(url)));
   });
+  return refused ? STORE_PUSH_MESSAGE : '';
 }
 
 // The value of a gh option given as `--name value`, `--name=value`, `-X value` or `-Xvalue`.
@@ -600,15 +418,13 @@ function ghOption(words, long, short) {
   return value;
 }
 
-// `gh pr create` with its base branch (--base or -B) and the branch it proposes (--head or -H,
-// `owner:branch` read as `branch`), or null. `detail` adds the repository it names (--repo or -R).
-function pullRequestCreate({ words }, root, detail = false) {
-  const start = words.findIndex((word) => runsProgram(word, 'gh'));
-  if (start === -1 || commandWord(words[start + 1] ?? '') !== 'pr' || commandWord(words[start + 2] ?? '') !== 'create') return null;
-  const rest = words.slice(start + 3);
-  if (rest.includes('--dry-run')) return null;
-  const head = ghOption(rest, '--head', '-H').replace(/^[^:]*:/, '');
-  return { folder: root, pullRequest: true, base: ghOption(rest, '--base', '-B'), sources: head ? [head] : [], ...(detail ? { repo: ghOption(rest, '--repo', '-R') } : {}) };
+// A new pull request with its base branch (--base or -B) and the branch it proposes (--head or -H,
+// `owner:branch` read as `branch`), or null for a dry run. `detail` adds the repository it names
+// (--repo or -R).
+function pullRequestTarget(args, folder, detail = false) {
+  if (args.includes('--dry-run')) return null;
+  const head = ghOption(args, '--head', '-H').replace(/^[^:]*:/, '');
+  return { folder, pullRequest: true, base: ghOption(args, '--base', '-B'), sources: head ? [head] : [], ...(detail ? { repo: ghOption(args, '--repo', '-R') } : {}) };
 }
 
 // What a `git push` sends: { remote, sources } from its remote and the local side of each refspec,
@@ -695,87 +511,47 @@ function branchCreated(sub, args) {
   return null;
 }
 
-// What a push or a new pull request sends, for each one in a command line, with the same cd,
-// git -C and nested-shell reading as the force-push check: push and pull-request targets as
-// toolkit-push-check.cjs reads them. A push that only deletes sends nothing to check. Each target
-// carries `preceding`, the git steps earlier in the same command line ({ folder, sub }, in order),
-// because the check runs before any of them.
+// What each push and new pull request in one reading of a command line sends, as toolkit-push-check.cjs
+// reads it. A push that only deletes sends nothing to check. Each target carries `preceding`, the git
+// steps earlier in the same line ({ folder, sub }, in order), because the check runs before any of them.
 //
-// `confirmed` false says the starting folder may not be where the command runs (a Codex call that
-// named no folder). A `cd`, `pushd` or `Set-Location` to a folder that stands on its own, or a git -C
-// or --work-tree one, confirms the folder from there on; a relative one keeps the state. Each push,
-// pull request and preceding step read from a folder not confirmed carries `folderConfirmed: false`.
-// An unconfirmed push also carries `plainGit`: only a single plain git command can check HEAD in
-// every reachable working tree; no other command may run alongside it.
-//
-// `quoting` is the quotings to read the line with (quotings; bash only by default). With two, each
-// reading starts from its own copy of `preceding`, and the steps either adds go on for the rest of the
-// line around it. `detail` adds each target's destinations and named repository (pushTarget,
-// pullRequestCreate).
-function outgoingChanges(command, cwd, depth = 0, preceding = [], confirmed = true, shell = null, quoting = 'posix', detail = false, braces = null) {
-  const text = String(command || '');
+// A push, pull request or step read from a folder the host did not confirm (a Codex call that named
+// no folder, until a cd or git -C to a folder that stands on its own) carries
+// `folderConfirmed: false`. Such a push also carries `plainGit`: only a single plain git command can
+// check HEAD in every reachable working tree; no other command may run alongside it. `detail` adds each
+// target's destinations and named repository (pushTarget, pullRequestTarget).
+function targetsOf(entries, { plainGit, detail }) {
   const found = [];
-  if (text.length > MAX_COMMAND_CHARS || !mentions(/\b(?:git|gh)\b/i, text)) return found;
-  const readings = quotings(text, quoting);
-  if (readings.length > 1) {
-    const added = [];
-    for (const powershell of readings) {
-      const own = preceding.slice();
-      found.push(...outgoingChanges(text, cwd, depth, own, confirmed, shell, powershell ? 'powershell' : 'posix', detail, braces));
-      for (const step of own.slice(preceding.length)) {
-        if (!added.some((seen) => JSON.stringify(seen) === JSON.stringify(step))) added.push(step);
-      }
-    }
-    preceding.push(...added);
-    return found;
-  }
-  const [powershell] = readings;
-  const plainGit = depth === 0 && plainGitLine(text);
-  const budget = braces || braceBudget(text);
-  let root = cwd || process.cwd();
-  const withPreceding = (target) => (preceding.length ? { ...target, preceding: preceding.slice() } : target);
-  const marked = (entry, known) => (known ? entry : { ...entry, folderConfirmed: false });
-  const commands = shellCommands(text, { powershell, braces: budget }).flatMap((command) => withoutRedirections(command, text, powershell));
-  for (const read of withVariables(commands, shell)) {
-    const current = withoutStopParsing(read, text);
-    if (/^(?:cd|pushd|set-location|sl)$/i.test(current.words[0]) && current.words.length === 2) {
-      root = shellPath(root, current.words[1]);
-      confirmed ||= absoluteShellPath(current.words[1]);
-      continue;
-    }
-    const git = gitCommand(current, root);
-    const known = confirmed || Boolean(git?.absolute);
-    const push = git && !git.refusal && git.sub === 'push' ? pushTarget(git.args, git.base, detail) : null;
-    if (push) found.push(withPreceding(marked(known ? push : { ...push, plainGit }, known)));
-    if (git && !git.refusal && COMMIT_STEPS.has(git.sub)) preceding.push(marked({ folder: git.base, sub: git.sub }, known));
-    if (git && !git.refusal && BRANCH_STEPS.has(git.sub)) {
-      const created = branchCreated(git.sub, git.args);
-      preceding.push(marked(created ? { folder: git.base, sub: 'create', ...created } : { folder: git.base, sub: git.sub }, known));
-    }
-    if (git && !git.refusal && !COMMIT_STEPS.has(git.sub) && !BRANCH_STEPS.has(git.sub) && !readStep(git)) {
-      preceding.push(marked({ folder: git.base, sub: 'other' }, known));
-    }
-    const pullRequest = pullRequestCreate(current, root, detail);
-    if (pullRequest) found.push(withPreceding(marked(pullRequest, confirmed)));
-    if (depth < 2 && SHELLS.test(current.words[0])) {
-      for (const word of current.words.slice(1)) {
-        if (/\s/.test(word) && mentions(/\b(?:git|gh)\b/i, word)) found.push(...outgoingChanges(word, root, depth + 1, preceding, confirmed, null, nestedQuoting(current.words[0], powershell), detail, budget));
-      }
-    }
+  const preceding = [];
+  const marked = (target, confirmed) => (confirmed ? target : { ...target, folderConfirmed: false });
+  for (const { kind, folder, confirmed, sub, args } of entries) {
+    const push = kind === 'git' && sub === 'push';
+    const target = push ? pushTarget(args, folder, detail) : kind === 'pullRequest' ? pullRequestTarget(args, folder, detail) : null;
+    if (target) found.push({ ...marked(push && !confirmed ? { ...target, plainGit } : target, confirmed), ...(preceding.length ? { preceding: preceding.slice() } : {}) });
+    if (kind !== 'git' || push) continue;
+    const created = BRANCH_STEPS.has(sub) && branchCreated(sub, args);
+    if (created) preceding.push(marked({ folder, sub: 'create', ...created }, confirmed));
+    else if (COMMIT_STEPS.has(sub) || BRANCH_STEPS.has(sub)) preceding.push(marked({ folder, sub }, confirmed));
+    else if (!readStep({ sub, args })) preceding.push(marked({ folder, sub: 'other' }, confirmed));
   }
   return found;
 }
 
-// Every push and new pull request in a command line with its destinations, read as the credential
-// check reads them (each shell reading, each target once): the gate chat check ties a builder to its
-// branch with it (toolkit-gate-route.cjs).
-function outgoingTargets(command, cwd, shell = null) {
+// Every push and new pull request in a command line, each once, whichever shell reads it; none when the
+// line cannot be read (the checks refuse that line). `folderConfirmed` false says `cwd` may not be where
+// the command runs.
+function outgoingChanges(command, cwd, { folderConfirmed = true, shell = null, detail = false, read = readPushes(command, { folder: cwd, shell, confirmed: folderConfirmed }) } = {}) {
+  const plainGit = plainGitLine(String(command || ''));
   const seen = new Set();
-  return shellReadings(shell).flatMap((reading) => outgoingChanges(command, cwd, 0, [], true, reading, startQuoting(shell), true)).filter((target) => {
+  return read.readings.flatMap((entries) => targetsOf(entries, { plainGit, detail })).filter((target) => {
     const key = JSON.stringify(target);
     return !seen.has(key) && seen.add(key);
   });
 }
+
+// The same with each target's destinations: the gate chat check ties a builder to its branch with it
+// (toolkit-gate-route.cjs).
+const outgoingTargets = (command, cwd, shell = null) => outgoingChanges(command, cwd, { shell, detail: true });
 
 // The push check's time budget for one command line: toolkit-push-check.cjs BUDGET_MS, written out
 // because reading it here would load that module in the hook's own process (a test keeps them equal).
@@ -835,13 +611,9 @@ function checkInOwnProcess(targets, { budgetMs = PUSH_BUDGET_MS, spawn = spawnSy
 // own process (checkInOwnProcess; `spawn` is for tests); `check(target, { deadline })` runs a stand-in
 // in this process instead (tests). `folderConfirmed` false says `cwd` may not be where the command
 // runs (outgoingChanges).
-function outgoingRefusal(command, cwd, { budgetMs = PUSH_BUDGET_MS, folderConfirmed = true, shell = null, check, spawn } = {}) {
-  let targets;
-  // An unknown shell gives the targets of every reading (shellReadings); each is checked once.
-  // A brace limit refuses the whole call (attributionDecision); other read failures leave the targets unread.
-  try { targets = shellReadings(shell).flatMap((reading) => outgoingChanges(command, cwd, 0, [], folderConfirmed, reading, startQuoting(shell))); } catch (error) { if (error?.code === 'SHELL_BRACE_LIMIT') throw error; return ''; }
-  const seen = new Set();
-  targets = targets.filter((target) => { const key = JSON.stringify(target); if (seen.has(key)) return false; seen.add(key); return true; });
+function outgoingRefusal(command, cwd, { budgetMs = PUSH_BUDGET_MS, folderConfirmed = true, shell = null, check, spawn, read = readPushes(command, { folder: cwd, shell, confirmed: folderConfirmed }) } = {}) {
+  if (read.refusal) return read.refusal;
+  const targets = outgoingChanges(command, cwd, { read });
   if (!targets.length) return '';
   const results = check ? checkTargets(targets, { budgetMs, check }) : checkInOwnProcess(targets, { budgetMs, spawn });
   const refused = results.find((result) => result.refusal);
@@ -879,7 +651,11 @@ function readDecision(input, options) {
   const folderConfirmed = !(options.sessionFolderOnly && !call.folders.length);
   // `options.host` is set by the hook entry point ('claude' or 'codex'), never read from the payload.
   const shell = shellOf(input, options.host);
-  const reason = call.refusal() || (command && (attributionRefusal(command, call.folder) || shellReadings(shell).map((reading) => forceRefusal(command, call.folder, 0, {}, reading) || storePushRefusal(command, call.folder, 0, {}, reading)).find(Boolean) || outgoingRefusal(command, call.folder, { ...options, folderConfirmed, shell })));
+  const sent = () => {
+    const read = readPushes(command, { folder: call.folder, shell, confirmed: folderConfirmed });
+    return forceRefusal(command, call.folder, { read }) || storePushRefusal(command, call.folder, { read }) || outgoingRefusal(command, call.folder, { ...options, read });
+  };
+  const reason = call.refusal() || (command && (attributionRefusal(command, call.folder) || sent()));
   return reason ? { hookSpecificOutput: { hookEventName: 'PreToolUse', permissionDecision: 'deny', permissionDecisionReason: reason } } : {};
 }
 

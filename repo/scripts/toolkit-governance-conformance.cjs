@@ -171,6 +171,7 @@ function settingsReads(state, options = {}, toolkitRoot = ROOT) {
     securityResult = security.dependencySecurity(state.root, {
       offline: options.offline === true,
       protectionResult,
+      commit: state.merged?.commit,
       toolkitRoot,
       ...(options.securityReader ? { reader: options.securityReader } : {}),
     });
@@ -184,25 +185,31 @@ function settingsReads(state, options = {}, toolkitRoot = ROOT) {
 // where the merged programme file keeps one (`keepsState`), and the default branch's own protection
 // read where the binding names no required check. The summary and the background read
 // (toolkit-governance-parts.cjs) both read them here, so the drift they save says whether the summary
-// asks its settings question. The failure this prevents (G2 round 1, g2-1546-s4 M1): the session-start
+// asks its settings question; and whether GitHub runs Toolkit's workflows here
+// (toolkit-governance-workflows.cjs). The failure this prevents (G2 round 1, g2-1546-s4 M1): the session-start
 // note promised the owner a yes that the summary then refused, since it asked nothing.
 function summaryReads(state, options = {}, { keepsState = false } = {}) {
   const reads = settingsReads(state, options);
   const online = options.offline !== true;
   reads.keepState = keepsState && online ? ruleset.keepStateRuleset(state.root, options.rulesetReader ? { reader: options.rulesetReader } : {}) : null;
   reads.branchRead = online && reads.protectionResult?.reason === 'binding-has-no-required-checks' && state.repository ? (options.protectionReader || protection.ghProtectionReader)(state.repository) : null;
+  reads.workflows = online && state.repository && (options.workflowReader || options.testOnly !== true)
+    ? require('./toolkit-governance-workflows.cjs').workflowState(state.repository, options.workflowReader ? { reader: options.workflowReader } : { ghJson: ruleset.ghJson }) : null;
+  if (reads.workflows?.unread) reads.findings.push(finding('WORKFLOWS_UNVERIFIED', 'unverified', `Whether GitHub runs Toolkit's workflows here could not be checked (${reads.workflows.unread}).`));
+  else if (reads.workflows && (!reads.workflows.actions || reads.workflows.off.length)) reads.findings.push(finding('WORKFLOWS_SWITCHED_OFF', 'drift', `GitHub has ${reads.workflows.actions ? reads.workflows.off.map(entry => entry.file).join(', ') : 'GitHub Actions'} switched off, so nothing runs there. Refresh governance asks one question for what Toolkit can fix now.`));
   return reads;
 }
 
 // The governance GitHub App: set up while governance is on, nothing left behind once it is off. Read
-// only (names of the repository's variables and secrets); a missing App never counts as drift.
+// only (names of the repository's variables and secrets, and what an App that is set up may do); a
+// missing App never counts as drift, but one GitHub would refuse to sign in does.
 function appFindings(state, options) {
   let slug = null;
   try { const identity = governance.readIdentity(state.root); slug = identity.valid ? governance.remoteSlug(identity.remote) : null; } catch { slug = null; }
   if (!slug) return [];
   const read = { reader: options.appReader || governanceApp.ghReader,
     offline: options.offline === true || (!options.appReader && (options.testOnly === true || process.env.TOOLKIT_GOVERNANCE_OFFLINE === '1')) };
-  const appState = governanceApp.presence(slug, read);
+  const appState = governanceApp.appState(slug, read);
   const others = governance.enabledRepositories(options).filter(name => name.toLowerCase() !== slug.toLowerCase());
   const found = governanceApp.appFinding(state.state, slug, governance.bindingStoreRepository(state.root, options), appState, others);
   return found ? [found] : [];
@@ -218,7 +225,21 @@ function taskMergeSettingFinding(root, options) {
 }
 
 function rulesetFindings(result) {
-  if (result.status === 'missing') return [finding('RULESET_NO_FORCE_PUSH_MISSING', 'drift', 'This governed repository has no active branch ruleset blocking force pushes on all branches (non_fast_forward on ~ALL). The one-time migration offers to add it, with your approval.')];
+  return [...rulesetStatusFindings(result), ...dependabotBlockerFindings(result)];
+}
+
+// Every other ruleset that still blocks force pushes on Dependabot's branches, named, beside whatever the
+// no-force-push ruleset itself reads as. Toolkit never changes one of these.
+function dependabotBlockerFindings(result) {
+  const blockers = Array.isArray(result.blocked_by) ? result.blocked_by : [];
+  if (!blockers.length) return [];
+  const named = blockers.map(ruleset.blockerName).join(', ');
+  return [finding('RULESET_OTHER_BLOCKS_DEPENDABOT', 'drift', `${named.charAt(0).toUpperCase()}${named.slice(1)} still ${blockers.length === 1 ? 'blocks' : 'block'} force pushes on Dependabot's own branches, so Dependabot cannot rebase or recreate its pull requests. Toolkit does not change ${blockers.length === 1 ? 'it' : 'them'}: leave ${ruleset.DEPENDABOT_BRANCHES} out of ${blockers.length === 1 ? 'it' : 'each'} on GitHub, or ask whoever owns ${blockers.length === 1 ? 'it' : 'them'}.`)];
+}
+
+function rulesetStatusFindings(result) {
+  if (result.status === 'missing') return [finding('RULESET_NO_FORCE_PUSH_MISSING', 'drift', 'This governed repository has no active branch ruleset blocking force pushes on all branches but Dependabot\'s own (non_fast_forward on ~ALL). The one-time migration offers to add it, with your approval.')];
+  if (result.status === 'old-shape') return [finding('RULESET_BLOCKS_DEPENDABOT', 'drift', `The ruleset that blocks force pushes (${result.old.map(entry => `"${entry.name}"`).join(', ')}) covers Dependabot's own branches too, so Dependabot cannot rebase or recreate its pull requests. Refresh governance offers to leave those branches out.`)];
   if (result.status === 'present' && result.bypass === 'allowed') return [finding('RULESET_BYPASS_ALLOWED', 'info', 'The no-force-push ruleset is present but lists bypass actors, who can still force-push.')];
   if (result.status === 'present' && result.bypass === 'not-visible') return [finding('RULESET_BYPASS_NOT_VISIBLE', 'info', 'The no-force-push ruleset is present; its bypass list is visible only with write access.')];
   if (result.status === 'not-enforceable') return [finding('RULESET_NOT_ENFORCEABLE', 'info', 'GitHub cannot enforce a no-force-push ruleset here (a private repository on GitHub Free has no rulesets or branch protection), so nothing server-side blocks force pushes. Toolkit\'s local force-push guard is the fallback.')];

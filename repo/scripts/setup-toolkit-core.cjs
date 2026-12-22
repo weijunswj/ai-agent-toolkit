@@ -12,9 +12,10 @@ const delegation = require('./codex-delegation-config.cjs');
 const { runtimeLabel } = require('./codex-delegation-state.cjs');
 const agentControl = require('./toolkit-agent-control.cjs');
 const processLaunch = require('./claude-process-launch.cjs');
+const { GitBashSetup, INSTALL_FLAG } = require('./toolkit-git-bash.cjs');
 const { ClaudeSubagentDepthSetting, STATES: SUBAGENT_DEPTH_STATES } = require('./toolkit-claude-subagent-depth.cjs');
 const { ClaudeUserSettings, SETTINGS: CLAUDE_SETTINGS, STATES: CLAUDE_SETTINGS_STATES } = require('./toolkit-claude-user-settings.cjs');
-const { ClaudePluginRegistry } = require('./toolkit-claude-plugin-registry.cjs');
+const { ClaudePluginRegistry, namedBash } = require('./toolkit-claude-plugin-registry.cjs');
 const { OfficialN8nSkills, installSummary: n8nSkillsSummary } = require('./toolkit-n8n-official-skills.cjs');
 const { AntigravityGlobalSkills, SetupRefreshLock, globalCopySummary, refreshLock } = require('./toolkit-antigravity-project-skills.cjs');
 const { RetiredHelperPresets, describe: describeHelperPresets } = require('./toolkit-helper-preset-retirement.cjs');
@@ -229,6 +230,7 @@ function parseArgs(argv = process.argv.slice(2)) {
     else if (arg === '--verify-claude-plugin') args.verifyClaudePlugin = true;
     else if (arg === '--yes-recommended') args.yesRecommended = true;
     else if (arg === '--refresh') args.refresh = true;
+    else if (arg === INSTALL_FLAG) args.installGitBash = true;
     else if (arg === '--show-settings') args.showSettings = true;
     else if (arg === '--codex-helper-capacity' || arg.startsWith('--codex-helper-capacity=')) {
       const choice = (arg === '--codex-helper-capacity' ? next() : arg.slice('--codex-helper-capacity='.length)).toLowerCase();
@@ -331,6 +333,11 @@ function parseArgs(argv = process.argv.slice(2)) {
   return args;
 }
 
+// The line an agent runs to start this setup again with these arguments.
+function setupCommand(argv) {
+  return ['node', `"${path.join(__dirname, 'setup-toolkit.cjs')}"`, ...argv.map((part) => (/^[\w./:=-]+$/.test(part) ? part : `"${part}"`))].join(' ');
+}
+
 // The bank shown must match the app that started setup: a Codex chat never gets the Claude Code
 // questions (and their Claude settings writes), and the reverse. Only a clear marker from one app
 // decides; no markers, or both apps' markers, keep --host as given.
@@ -343,8 +350,7 @@ function hostMismatch(args, environment = process.env) {
     if (arg === '--host') index += 1;
     else if (!arg.startsWith('--host=')) rest.push(arg);
   }
-  const rerun = ['node', `"${path.join(__dirname, 'setup-toolkit.cjs')}"`, ...[...rest, ...(detected === 'codex' ? [] : ['--host', detected])]
-    .map((part) => (/^[\w./:=-]+$/.test(part) ? part : `"${part}"`))].join(' ');
+  const rerun = setupCommand([...rest, ...(detected === 'codex' ? [] : ['--host', detected])]);
   // Names only the app that started setup: its chat never hears about the other app's questions.
   return [
     `SETUP STOPPED: setup was started from ${HOST_LABELS[detected]}, and this command is not the ${HOST_LABELS[detected]} setup. Nothing was changed.`,
@@ -582,6 +588,7 @@ function printHelp() {
     '  --yes-recommended           print and apply recommended choices for unanswered setup questions',
     '  --refresh                   refresh toolkit: keep every current answer with no bank when the questions match',
     '                               the last bank answered on this computer; any new or different question shows the bank',
+    '  --install-git-bash          install Git for Windows, which brings Bash, when Bash is missing; only on the owner\'s yes',
     '  --show-settings             show the settings bank even when nothing needs your approval, to change a setting',
     '  --codex-helper-capacity one-helper|root-only|keep|custom',
     '                               Codex only; choose one helper, no helpers, keep current, or a custom count',
@@ -4153,6 +4160,15 @@ async function main(argv = process.argv.slice(2), options = {}) {
   if (mismatch) {
     console.error(mismatch);
     return SETUP_HOST_MISMATCH;
+  }
+  if (args.execute) {
+    const blocked = (options.gitBash || new GitBashSetup({ named: namedBash() })).blocker({ install: args.installGitBash, rerun: setupCommand([...args.argv, INSTALL_FLAG]) });
+    if (blocked) {
+      console.log(blocked);
+      return SETUP_ACTION_REQUIRED;
+    }
+    // Answered here. A managed copy from before this flag would refuse it.
+    args.argv = args.argv.filter((arg) => arg !== INSTALL_FLAG);
   }
   const delegatedCode = await delegateToManagedSetupIfAvailable(args);
   if (delegatedCode !== null) return delegatedCode;

@@ -25,6 +25,8 @@ const { spawnSync } = require('node:child_process');
 const { DEFAULT_THRESHOLD, INDEX_COMMENT_MARKER, DIRECTORY_COMMENT_MARKER, MAX_INDEX_COMMENTS, auditDecisionTraces, traceEntries, indexErrorText, indexRecoveryText, commentLink, issueUrl } = require('./decision-trace-audit.cjs');
 const { OTHER_COMMENTS } = require('./decision-tags.cjs');
 const { ProgrammeError, resolveExecutable } = require('./resolve-executable.cjs');
+const queueNumbers = require('./programme-queue-numbers.cjs');
+const { MAIN, TaskJobs, jobsProblems, sliceText, taskPrHeads, withHeads } = require('./programme-jobs.cjs');
 const SAFE_LIMIT = 55000;
 // The hold on a programme page that only the cloud sweep may archive (Reconciler.archiveReadOnly), when
 // the rows waiting for it would take the page to the size limit.
@@ -37,9 +39,9 @@ function pageLayout() {
 function archiveTools() {
   return require('./programme-page-archive.cjs');
 }
-// Lane borrow records and lent lanes, for board facts and the pick order.
-function laneHomes() {
-  return require('./programme-lane-home.cjs');
+// A task's own pull requests and the next step on them, for the status rule.
+function ownPrSteps() {
+  return require('./programme-own-prs.cjs');
 }
 // Drift checks run in reconcile passes and child writes only.
 function drift() {
@@ -52,6 +54,10 @@ function childRows() {
 // A task's rows (private.rows): checked when a child document is, drawn on its page.
 function rowsReader() {
   return require('./programme-rows.cjs');
+}
+// What refuses a gate's start, with the command that works instead.
+function gateStart() {
+  return require('./programme-gate-start.cjs');
 }
 // Frozen task pages: their mark, and the text a reopened one is laid out from.
 function freezer() {
@@ -85,22 +91,19 @@ const PREFIX = /^[A-Za-z0-9._-]{1,40}$/;
 // Actions paths, Maven group:artifact). The dependency auto-merge workflow reads the same pattern.
 const HELD_PACKAGE = /^[A-Za-z0-9@][A-Za-z0-9@\/._~:-]{0,213}$/;
 const CLASSES = ['COMMITTED', 'OPTIONAL', 'COMPLETED', 'RETIRED'];
-// Work-order inputs on an outcome (queueStep): `priority` P0 or P1 (none is normal work) and the
-// controller's `size` judgement after evaluating the task (none is unknown, never guessed quick).
-const QUEUE_PRIORITIES = ['P0', 'P1'];
-const QUEUE_SIZES = ['S', 'M', 'L'];
-// Classes from before Now and Later, read as COMMITTED and sorted like any other task (in work
-// order, then child number). Each pass reports CLASS_LEGACY
-// with a patch that migrates them in one step, renumbering `order` in the old CORE, HARDENING,
-// LATER sequence; a write never adds one. Remove these once no parent document carries them.
+// Classes from before Now and Later, read as COMMITTED and sorted like any other task. Each pass reports
+// CLASS_LEGACY with a patch that migrates them in one step; a write never adds one. Remove these once no
+// parent document carries them.
 const LEGACY_CLASSES = ['CORE', 'HARDENING', 'LATER'];
-const LEGACY_RANK = Object.freeze({ CORE: 0, HARDENING: 1 });
-const legacyRank = outcome => LEGACY_RANK[outcome.class] ?? 2;
 const LIFECYCLES = ['PLANNED', 'ACTIVE', 'WAITING_OWNER', 'HOLD', 'DONE', 'RETIRED'];
 const GATE_ROLES = ['G0', 'G1', 'G2'];
 const GATE_STATES = ['ASSIGNED', 'ACTIVE', 'WAITING_OWNER', 'INTERRUPTED', 'SUBMITTED', 'RETIRED'];
 // A live assignment: its bound session may journal and the controller reads that journal.
 const LIVE_GATE_STATES = ['ASSIGNED', 'ACTIVE', 'SUBMITTED', 'WAITING_OWNER'];
+// A task's jobs (programme-jobs.cjs): its own and each named slice beside it. Every rule below that reads a
+// gate, its chats, returns, verdicts or fix round reads one job at a time.
+const jobsOf = doc => new TaskJobs(doc, LIVE_GATE_STATES);
+const changeJob = (doc, name, change) => jobsOf(doc).change(name, change, GATE_SESSIONS_LIMIT);
 // A queued pass reads a task whose number matches the pass count in this cycle, so every task is
 // read again at least once in this many passes even when nothing about it changed.
 const ROTATION_PASSES = 12;
@@ -138,10 +141,15 @@ const HEAD_BOUND_UAT = ['PASSED', 'UAT_RETAINED', 'UAT_PARTIAL_REQUIRED'];
 const DECIDED_REVIEW = ['PASSED', 'NOT_PASSED'];
 // UAT must be settled on record: an unrecorded UAT never counts as not required.
 const CLOSABLE_UAT = ['NOT_REQUIRED', 'PASSED', 'UAT_RETAINED'];
-const PATCHABLE_PARENT_FIELDS = ['outcomes', 'outcome', 'move', 'release_plan', 'private'];
-// The catalogue fields a one-task `outcome` patch may set (applyOutcomePatch). The class, label,
-// parent, lane and owner stay with a whole `outcomes` patch.
-const OUTCOME_PATCH_FIELDS = ['name', 'description', 'order', 'last', 'priority', 'size', 'after'];
+const PATCHABLE_PARENT_FIELDS = ['outcomes', 'outcome', 'release_plan', 'private'];
+// The catalogue fields a one-task `outcome` patch may set (applyOutcomePatch). The class,
+// parent, lane and owner stay with a whole `outcomes` patch; the queue number (`order`) is set only with the
+// number command (programme-queue-numbers.cjs).
+const OUTCOME_PATCH_FIELDS = ['description', 'after'];
+// The titles an older Toolkit saved beside a task. The pages show the issue's own title (taskTitle), so these are
+// only read past, and never added, until the saved-names release update clears them; remove them once no governed
+// store holds one.
+const SAVED_NAMES = ['label', 'name'];
 const BLOCK_SOURCE = 'programme-state';
 const BLOCK_NAME = 'STATE';
 const TRACE_BLOCK_NAME = 'TRACE';
@@ -214,7 +222,9 @@ const SHAPES = {
   finding: { all: ['id', 'source', 'code', 'issue', 'head', 'state', 'first_seen', 'changed_at', 'diagnostics', 'kind', 'due'], optional: ['diagnostics', 'kind', 'due'] },
   fence: { all: ['epoch', 'holder_prefix', 'holder_session'] },
   effect: { all: ['intent_id', 'kind', 'target', 'state'] },
-  outcome: { all: ['issue', 'label', 'name', 'description', 'class', 'parent', 'order', 'lane', 'owner_prefix', 'last', 'priority', 'size', 'after'], optional: ['label', 'name', 'description', 'lane', 'owner_prefix', 'last', 'priority', 'size', 'after'] },
+  // RETIRED_FIELDS are read from a document an older Toolkit wrote until the queue-numbers release update clears them.
+  // `urgent` marks queue 0 (programme-queue-numbers.cjs QUEUE_ZERO).
+  outcome: { all: ['issue', 'description', 'class', 'parent', 'order', 'urgent', 'lane', 'owner_prefix', 'after', ...SAVED_NAMES, ...queueNumbers.RETIRED_FIELDS], optional: ['description', 'urgent', 'lane', 'owner_prefix', 'after', ...SAVED_NAMES, ...queueNumbers.RETIRED_FIELDS] },
   release_plan: { all: ['record', 'comment_id'], optional: ['record', 'comment_id'] },
   gate: { all: ['role', 'state', 'session_id', 'assignment', 'route', 'returns'], optional: ['assignment'] },
   assignment: { all: ['id', 'role'] },
@@ -345,6 +355,7 @@ function validateParent(doc) {
   const errors = [];
   if (validateCommon(errors, doc, SCHEMA.parent)) {
     if (doc.sweep !== undefined) validateSweep(errors, doc.sweep);
+    errors.push(...queueNumbers.recordProblems(isObject(doc.private) ? doc.private.queue_numbers : undefined));
     const closeDue = isObject(doc.private) ? doc.private.close_due : undefined;
     check(errors, closeDue === undefined || (isObject(closeDue) && Object.entries(closeDue).every(([id, value]) => FINDING_ID.test(id) && isObject(value)
       && Object.keys(value).length === 2 && optional(value.host, host => GATE_SESSION_HOSTS.includes(host))
@@ -369,17 +380,11 @@ function validateParent(doc) {
       check(errors, CLASSES.includes(outcome.class) || LEGACY_CLASSES.includes(outcome.class), `${at}.class must be one of ${CLASSES.join(', ')}`);
       check(errors, optional(outcome.parent, value => isInt(value, 1)), `${at}.parent must be an issue number or null`);
       check(errors, outcome.parent !== outcome.issue, `${at}.parent cannot be the outcome itself`);
-      check(errors, isInt(outcome.order), `${at}.order must be a whole number`);
-      check(errors, optional(outcome.label, isText), `${at}.label must be text`);
+      check(errors, isInt(outcome.order), `${at}.order must be a whole number: the task's queue number, or ${queueNumbers.NO_NUMBER} while it has none`);
+      check(errors, outcome.urgent === undefined || (outcome.urgent === true && outcome.order === queueNumbers.QUEUE_ZERO), `${at}.urgent marks queue 0: only true, and only with order ${queueNumbers.QUEUE_ZERO}`);
       check(errors, optional(outcome.lane, isText), `${at}.lane must be text`);
       check(errors, optional(outcome.owner_prefix, value => PREFIX.test(value)), `${at}.owner_prefix must be a record prefix`);
-      check(errors, optional(outcome.name, isText), `${at}.name must be text`);
       check(errors, optional(outcome.description, isText), `${at}.description must be text`);
-      check(errors, optional(outcome.last, value => value === true), `${at}.last must be true or left out`);
-      // Work-order inputs (queueStep): set by the controller, never derived.
-      check(errors, optional(outcome.priority, value => QUEUE_PRIORITIES.includes(value)), `${at}.priority must be ${QUEUE_PRIORITIES.join(' or ')}, or left out`);
-      check(errors, optional(outcome.size, value => QUEUE_SIZES.includes(value)), `${at}.size must be ${QUEUE_SIZES.join(', ')}, or left out`);
-      check(errors, outcome.priority === undefined || (outcome.last !== true && outcome.class !== 'OPTIONAL'), `${at}.priority cannot go with last or class OPTIONAL: a task is either priority or marked to go last`);
     }
     // Expected parents must be the programme parent or another outcome, and the tree must have no loop.
     const outcomes = new Map((Array.isArray(doc.outcomes) ? doc.outcomes : []).filter(isObject).map(entry => [entry.issue, entry]));
@@ -440,6 +445,8 @@ const HEAD_BOUND_CODES = new Set(['PR_HEAD_MOVED', 'CHECKS_RED', 'AGENT_UAT_UNST
 //   ack_max_hours: n   the longest acknowledgement it takes, at most ACK_DUE_MAX_HOURS (the default);
 //   no_dispose: true   it clears only when its work is done or acknowledged, never by a reasoned dispose,
 //                      since a dispose would let that work hang;
+//   owner_ack: "ways"  only an ack that hands the step to the owner (ack --owner) is taken: a plain ack would
+//                      put off work that is due now, so its refusal names these ways on;
 //   callout_now: true  it is called out at once, not after NET_CALLOUT_HOURS: the work is due the same turn.
 //   catch_all: true    a member of the 24-hour catch-all net (INT-TK421-1492): called out once unanswered for
 //                      CATCH_ALL_HOURS. Every code is in the net (net, catch_all or the work queue) unless
@@ -452,16 +459,17 @@ const FINDING_CODES = Object.freeze({
   DEPENDENCY_IMPLIES_PARENT: { source: 'reconcile', catch_all: true, next_action: 'Controller: set the native parent on purpose; a dependency never sets one' },
   PR_HEAD_MOVED: { source: 'reconcile', catch_all: true, next_action: 'Controller: re-check review and UAT at the new head before accepting' },
   CHECKS_RED: { source: 'reconcile', catch_all: true, next_action: 'Controller: have the builder fix the failing checks' },
-  READY_TO_CLOSE: { source: 'reconcile', net: true, next_action:'Controller: close the issue as completed if every criterion is met' },
+  READY_TO_CLOSE: { source: 'reconcile', net: true, owner_ack: 'close the task as completed if every criterion is met, add the rows still owed, record what it waits on as a blocker (update --patch), or, when the close is the owner\'s, hand it over with ack --owner', next_action: 'Controller: check each FIX item on its page against the rows (attention quotes them) and add a row for any item left; then close the issue as completed if every criterion is met, with a `FIX checked:` line in the closing story, or hand the close to the owner (ack --owner) when it is theirs' },
   CHILD_STATE_CONFLICT: { source: 'reconcile', catch_all: true, next_action: 'Controller: bring the state document and the issue in line' },
   CLOSED_WITHOUT_ACCEPTANCE: { source: 'reconcile', catch_all: true, next_action: 'Controller: record G2 and UAT, or confirm the close' },
   CHILD_REOPENED: { source: 'reconcile', catch_all: true, next_action: 'Controller: confirm the restored task lifecycle' },
-  CHILD_ADDED: { source: 'reconcile', catch_all: true, next_action: 'Controller: confirm the new task or move it in the catalogue' },
+  CHILD_ADDED: { source: 'reconcile', catch_all: true, next_action: 'Controller: confirm the new task and give it its queue number (number --set), or move it in the catalogue' },
   // In place of CHILD_ADDED for a task governance setup filed (setupTaskOf), so a controller that holds the parent
   // hears of it at its next turn even when setup ran in another chat. Its diagnostics name a setting
-  // that waits on it: then findingText puts it first in the queue.
-  SETUP_TASK_FILED: { source: 'reconcile', net: true, callout_now: true, next_action: 'Controller: governance setup filed this task and the sweep added it to the catalogue; confirm its place in the queue, or move it' },
+  // that waits on it: then findingText asks for the lowest queue number.
+  SETUP_TASK_FILED: { source: 'reconcile', net: true, callout_now: true, next_action: 'Controller: governance setup filed this task and the sweep added it to the catalogue; give it its queue number (QUEUE_NUMBER_DUE holds the command)' },
   PR_WITHOUT_TASK: { source: 'reconcile', catch_all: true, next_action: 'Controller: link the PR to a task or dispose with a reason' },
+  PR_SCAN_HELD: { source: 'reconcile', catch_all: true, next_action: 'Controller: the sweep could not read whose pull requests are the programme\'s (an organisation\'s repository, or a failed read of the signed-in user), so it keeps the closed-PR watermark before the closes it could not judge. Run refresh from your own computer, signed in with gh: it judges them, moves the watermark and resolves this' },
   CLOSING_COMMENT_MISSING: { source: 'reconcile', catch_all: true, next_action: 'The closing agent posts the story with closing-comment; facts alone leave it waiting' },
   MANAGED_BLOCK_BROKEN: { source: 'reconcile', catch_all: true, next_action: 'Controller: repair the page\'s Toolkit markers so each block has one BEGIN line and one END line, in order (the pass report names the line): put back a missing BEGIN or END line, and remove a stray or malformed marker line, a marker inside another block or a second copy of a block; the page is not redrawn until then' },
   BODY_TOO_LARGE: { source: 'reconcile', catch_all: true, next_action: 'Controller: arrange an approved reduction of the largest page sections, then refresh' },
@@ -475,20 +483,25 @@ const FINDING_CODES = Object.freeze({
   // The repository's visibility on GitHub changed since the sweep last read it (one read a full pass,
   // recorded in the parent's private part). The sweep writes no repository setting; the controller does.
   VISIBILITY_CHANGED: { source: 'reconcile', net: true, callout_now: true, next_action: 'Controller: the repository\'s visibility changed on GitHub. This turn, without asking, run Toolkit\'s governance command `visibility` in a checkout of this repository (node <Toolkit>/repo/scripts/toolkit-governance.cjs visibility): it reads the visibility again and writes the security settings and Toolkit rulesets that visibility allows, each read back. Then acknowledge this finding with its result' },
-  CLOUD_LAYOUT_STALE: { source: 'reconcile', catch_all: true, next_action: 'Controller: a refresh would change this repository\'s Toolkit copies (its workflow copies, the personal data guard, dependency auto-merge or the vendored plain-text check: missing, edited or older), and the cloud sweep never changes workflows. This turn, without asking, from a Toolkit checkout on the latest main, run `node repo/scripts/toolkit-cloud-workflows.cjs --repo <any checkout of this repository> --refresh-pr`. Where task auto-merge is on, the pull request it opens or updates lands on its own: once its checks are green, `--land-refresh` proves every file and names the pinned merge to run; otherwise, or for an unproved one, the owner merges it. Either way `--land-refresh` prints the bold line that ends your message to the owner' },
+  CLOUD_LAYOUT_STALE: { source: 'reconcile', catch_all: true, next_action: 'Controller: a refresh would change this repository\'s Toolkit copies (its workflow copies, the personal data guard, dependency auto-merge or the vendored plain-text check: missing, edited or older), and the cloud sweep never changes workflows. This turn, without asking, with this computer\'s Toolkit checkout on the latest main, run `node <Toolkit>/repo/scripts/toolkit-cloud-workflows.cjs --repo <any checkout of this repository> --refresh-pr`. Where task auto-merge is on, the pull request it opens or updates lands on its own: once its checks are green, `--land-refresh` proves every file and names the pinned merge to run; otherwise, or for an unproved one, the owner merges it. Either way `--land-refresh` prints the bold line that ends your message to the owner' },
   SWEEP_TASK_UNREADABLE: { source: 'reconcile', catch_all: true, next_action: 'Controller: check why the sweep could not read this task three passes in a row; it keeps trying after the other tasks' },
   STATE_BRANCH_BUSY: { source: 'reconcile', catch_all: true, next_action: 'Controller: something else kept moving the state branch during three sweeps in a row; find the other writer' },
   GRAPHQL_REFUSED: { source: 'reconcile', catch_all: true, next_action: 'Controller: GitHub refused GraphQL to three sweeps in a row; check the sign-in and GitHub status, the sweep reads one document at a time meanwhile' },
   TRACE_UNLINKED: { source: 'reconcile', catch_all: true, next_action: 'Controller: link the decision comments with decision-trace-audit --repair' },
   TRACE_SUPERSEDED_UNMARKED: { source: 'reconcile', catch_all: true, next_action: 'Controller: mark the superseded decision record' },
-  TASK_IDLE: { source: 'reconcile', queue: true, next_action: 'Controller: hand the task to a lane, record what it waits on as a blocker (update --patch), put its decision on record or retire it; for a quiet gate, check its session and record it still working (gate-session --seen), paused or blocked' },
-  TASK_MERGED_OPEN: { source: 'reconcile', queue: true, next_action: 'Controller: judge its done-when, then close it as completed, plan and hand out its next slice, record what it waits on as a blocker (update --patch), or mark it kept open on purpose with a new keep_open reason' },
-  UNBLOCKED: { source: 'reconcile', queue: true, next_action: 'Controller: every blocker this task lists is met now (it reads WORKING · LANE HELD, Ready): remove them with update --patch and resume the task in its own lane when it waited only on its own pull request, else in the next free lane' },
+  TASK_IDLE: { source: 'reconcile', queue: true, next_action: 'Controller: hand the task to a lane, record what it waits on as a blocker (update --patch; a slot, lane or pick-order wait goes in next_action instead), put its decision on record or retire it; for a quiet gate, check its session and record it still working (gate-session --seen), stopped or blocked' },
+  TASK_MERGED_OPEN: { source: 'reconcile', queue: true, next_action: 'Controller: judge its done-when, then close it as completed, plan and hand out its next slice, record what it waits on as a blocker (update --patch; a slot, lane or pick-order wait goes in next_action instead), or mark it kept open on purpose with a new keep_open reason' },
+  UNBLOCKED: { source: 'reconcile', queue: true, next_action: 'Controller: every blocker this task lists is met now (its row reads Ready): remove them with update --patch and resume the task in its own lane when it waited only on its own pull request, else at its own queue number' },
   HANDOVER_STALE: { source: 'reconcile', net: true, ack_max_hours: 24, next_action: 'Controller: rewrite the file with the handover command (handover --issue <n> --apply; any session may), or acknowledge with the next step and a due time while the store cannot be written' },
-  BLOCKER_DEAD: { source: 'reconcile', queue: true, next_action: 'Controller: a pull request this task waits on was closed unmerged, so that blocker can never be met: rewrite it for what the task waits on now (update --patch), or remove it' },
+  BLOCKER_DEAD: { source: 'reconcile', queue: true, next_action: 'Controller: a blocker of this task can never be met (its pull request was closed unmerged, the task or pull request it names does not exist, or the row it names was renamed, removed, moved or left unticked on a closed task): rewrite it for what the task waits on now (update --patch), or remove it' },
+  // Blocker graph checks (#1808, INT-TK421-1721; programme-blocker-graph.cjs): waits that can never clear.
+  BLOCKER_LOOP: { source: 'reconcile', queue: true, next_action: 'Controller: these tasks wait on each other in a loop, so none of them, nor any task behind them, can start: remove or narrow one blocker in the loop (update --patch), keeping the real order' },
+  BLOCKER_CLOSED: { source: 'reconcile', queue: true, next_action: 'Controller: this task still lists a blocker on a closed task or a ticked row, which holds nothing now: remove it (update --patch), or rewrite it for what the task waits on now' },
+  BLOCKER_WHOLE_TASK: { source: 'reconcile', net: true, next_action: 'Controller: this task waits on the whole of a task that keeps gaining rows, so the wait may never clear: narrow it to what it needs (a pr #<n> blocker on the pull request that delivers it, or, once the binding\'s min_toolkit reads it, a task #<n> row <id> blocker on the row it needs), or dispose with why the whole task must close first' },
+  BLOCKER_CHAIN_STUCK: { source: 'reconcile', queue: true, next_action: 'Controller: tasks wait on this one through their blockers, but no lane holds it and no build can start on it: start it (take it off hold, plan or assign it), or rewrite the blockers behind it' },
   BOARD_ROW_STALE: { source: 'reconcile', queue: true, next_action: 'Controller: this task\'s board row contradicts what the sweep read (the detail names each fact): fix the state it is drawn from (remove a met blocker, record the owed UAT or its result, or refresh the task), so the row shows who acts next' },
   WAIT_AGED: { source: 'reconcile', queue: true, next_action: 'Controller: this task has waited a day or more with nothing changing: act on what its Waiting on names (close it, chase the owner\'s step, start it in a free lane, or record a readable blocker); it comes back each day the wait stands' },
-  BLOCKED_RECHECK: { source: 'reconcile', net: true, callout_now: true, ack_max_hours: 24, next_action: 'Controller: this started task lists a blocker no check can read, so nothing proves it still holds. Check by hand that it still holds, then rewrite it as task #n:, pr #n:, toolkit x.y.z: or owner #n after YYYY-MM-DD: with its text, or remove it; an ack lasts a day' },
+  BLOCKED_RECHECK: { source: 'reconcile', net: true, callout_now: true, ack_max_hours: 24, next_action: 'Controller: this started task lists a blocker no check can read, so nothing proves it still holds. Check by hand that it still holds, then rewrite it as task #n:, pr #n:, toolkit x.y.z: or owner #n after YYYY-MM-DD: with its text (or, once the binding\'s min_toolkit reads it, task #n row <id>:), or remove it; an ack lasts a day' },
   AGENT_UAT_UNSTARTED: { source: 'reconcile', queue: true, next_action: 'Controller: start this task\'s agent UAT now in its own lane, in parallel with the gate lane, and record its start (update --patch, private.agent_uat state STARTED); until then a new G0 or G1 assignment is refused. Or dispose with a reason' },
   PR_UNTRACKED: { source: 'reconcile', catch_all: true, next_action: 'Controller: the sweep records a single open PR from this repository itself; for several PRs, a fork or bot PR, or a finished task, pick the PR and record it with update --patch, or dispose of the finding' },
   COMPLETED_PR_MISSING: { source: 'reconcile', catch_all: true, next_action: 'Controller: check the completed task references; no matching merged PR was found' },
@@ -499,8 +512,10 @@ const FINDING_CODES = Object.freeze({
   JOURNAL_INVALID: { source: 'reconcile', catch_all: true, next_action: 'Controller: check the unusable checkpoint journal' },
   CLASS_LEGACY: { source: 'reconcile', catch_all: true, next_action: 'Controller: migrate the old classes with the patch from reconcile --json' },
   RELEASE_UPDATE_FAILED: { source: 'reconcile', catch_all: true, next_action: 'Controller: a release data update the sweep runs by itself failed on this document; read why, fix the document on the owner\'s word if it needs it, and the next pass runs the update again' },
-  ORDER_TIE: { source: 'reconcile', catch_all: true, next_action: 'Controller: give the tied tasks distinct priorities' },
-  DEPENDENCY_CYCLE: { source: 'reconcile', catch_all: true, next_action: 'Controller: these queued tasks each wait for another in a loop, so their `after` is ignored and they keep their place; remove the `after` entry that is wrong with update-parent' },
+  // The programme's open tasks that have no queue number, or share one (programme-queue-numbers.cjs): the controller's
+  // to settle, never the owner's, so it is a work-queue finding and is never disposed.
+  QUEUE_NUMBER_DUE: { source: 'reconcile', queue: true, no_dispose: true, next_action: 'Controller: give each task named its own queue number now, 1 first, with the number command: work is taken by it, and a task with none is never picked' },
+  DEPENDENCY_CYCLE: { source: 'reconcile', catch_all: true, next_action: 'Controller: these queued tasks each wait for another in a loop, so their `after` is ignored; remove the `after` entry that is wrong with update-parent' },
   DUPLICATE_HIERARCHY: { source: 'reconcile', catch_all: true, next_action: 'Controller: decide which registered parent owns the issue; nothing was moved' },
   // Drift: part of the programme fell behind its state with nothing to fix it (programme-drift.cjs).
   CHILD_NOT_NATIVE: { source: 'reconcile', catch_all: true, next_action: 'Controller: an open task PR names this closed issue, but it is not under the programme parent; attach it natively, mark it outside the programme, or dispose with a reason' },
@@ -512,7 +527,7 @@ const FINDING_CODES = Object.freeze({
   OWNER_OK_CLOSE: { source: 'reconcile', net: true, no_dispose: true, next_action: 'Controller: the task\'s PR merged, its agent UAT PASSED, no gate is open and every DONE WHEN row is ticked, so only the owner\'s OK to close is left: put "reply ok to close" for it in your next ask to the owner and ack this finding, then close the task with its closing comment on the owner\'s OK' },
   PAGE_SHAPE: { source: 'reconcile', net: true, next_action: 'Controller: this task page lacks a fixed part (the detail names it). Write PROBLEM, FIX, IF WE SKIP, DONE WHEN rows and a `Nearest child:` line from the task\'s own words, mark what nobody wrote as `Not written yet.` and ask the owner; new tasks are filed with the file command of the reconciler' },
   POLISH_CAP: { source: 'reconcile', net: true, no_dispose: true, next_action: 'Controller: the polish task is full (8 rows) or over its cap (more rows, or more than one polish task open): ship it as one PR and open a fresh one, or move rows out until it is under the cap and only one polish task is open' },
-  ROWS_UNTICKED: { source: 'reconcile', queue: true, next_action: 'Controller: check each named row is the one its merged PR built (ids move when a row is added above), then tick it, or mark it `(part)` in the PR body if unfinished; if the ids moved or the PR has no rows line, add a record comment on the task naming the PR with `Rows #<task>: <row ids>` or `: none`' },
+  ROWS_UNTICKED: { source: 'reconcile', queue: true, next_action: 'Controller: check each named row is the one its merged PR built (ids with no row number can move), then tick it, or mark it `(part)` in the PR body if unfinished; if the ids moved or the PR has no rows line, add a record comment on the task naming the PR with `Rows #<task>: <row ids>` or `: none`' },
   CLOSED_ROWS_UNTICKED: { source: 'reconcile', net: true, no_dispose: true, next_action: 'Controller: this task closed as completed with a DONE WHEN or ROWS checkbox row unticked: tick each row its merged PRs delivered, tick a row moved to another task with where it went (moved to #n), or reopen the task for the rest. It resolves once every row is ticked' },
   LIMIT_NOT_HOLDING: { source: 'reconcile', net: true, next_action: 'Controller: an entry under ACCEPTED KNOWN LIMITS on this task page does not hold (the detail names its line and why), so it counts as an open row and the task cannot close: fix its `Approved:` record link or `Doc:` line, get the owner\'s record for it, or turn it back into a row. It resolves once every entry holds' },
   ROWS_CLAIM: { source: 'reconcile', net: true, next_action: 'Controller: a PR claims a row of this task that it does not have or that is dropped, or merged claiming a row its newest G2 verdict does not list. Have its builder fix the Rows line, or settle the row with a record line on the task. It resolves once the claims read clean' },
@@ -526,9 +541,10 @@ const FINDING_CODES = Object.freeze({
   // kind `store` marks one in the evidence store. One of the two per pull request: red wins over age.
   PR_UNOWNED: { source: 'reconcile', net: true, no_dispose: true, ack_max_hours: 24, next_action: 'Controller: today, land this open pull request (a train, or the owner\'s merge), hand it to the task that acts on it (its `Refs` line, or update --patch), or close it with a closing comment on the owner\'s OK (an evidence-store one needs no OK); else ack with the next step, at most 24 hours ahead' },
   PR_RED_UNOWNED: { source: 'reconcile', net: true, no_dispose: true, ack_max_hours: 24, next_action: 'Controller: read the failing job attention names under Open PRs (gh pr checks <n>) and put its cause in the ack, then fix it or rerun every job of that run, never `--failed`' },
-  // A bot's pull request (the shard timings refresh, a source-watch notice; not a dependency update,
-  // which its own workflow lands) that no task owns, raised on the first sweep that sees it.
-  BOT_PR_OPEN: { source: 'reconcile', net: true, no_dispose: true, callout_now: true, ack_max_hours: 24, next_action: 'Controller: today, run `node <Toolkit>/repo/scripts/toolkit-merge-train.cjs find --pr <n> --out <file>`: when it can land (a scripted carry the auto-merge check accepts), bring it up to date with main (`gh pr update-branch <n>`), and once green run `node <Toolkit>/repo/scripts/toolkit-auto-merge-eligible.cjs --base origin/<default branch> --head <its full head> --body-file <file holding its body>` alone and land it only on exit 0, with one notice after; else hand it to the task that acts on it (its `Refs` line) today' },
+  // A bot's pull request (the shard timings refresh, a review notice; not a dependency update,
+  // which its own workflow lands) that no task owns, raised on the first sweep that sees it. A review notice
+  // (reviewNotice) never lands, and is quiet while an open task row names it (#1808 row 164).
+  BOT_PR_OPEN: { source: 'reconcile', net: true, no_dispose: true, callout_now: true, ack_max_hours: 24, next_action: 'Controller: today, read how its body opens. A review notice ("This PR is a review notification only") is never brought up to date or merged: review what it names and record the reviews, or give each review a row that names the pull request on the task that does it; it closes itself once all are recorded. For any other, run `node <Toolkit>/repo/scripts/toolkit-merge-train.cjs find --pr <n> --out <file>`: when it can land (a scripted carry the auto-merge check accepts), bring it up to date with main (`gh pr update-branch <n>`), and once green run `node <Toolkit>/repo/scripts/toolkit-auto-merge-eligible.cjs --base origin/<default branch> --head <its full head> --body-file <file holding its body>` alone and land it only on exit 0, with one notice after (on exit 2 do what it names and run the check again); else hand it to the task that acts on it (its `Refs` line) today' },
   // A dependency update (DEPENDENCY_BOTS) that no task owns and that auto-merge is not landing (row 11,
   // INT-TK421-1504): the merged programme file leaves Dependabot off, or it is patch-minor and the pull
   // request is still not armed an hour after it opened (its workflow left it for the owner with one
@@ -549,7 +565,7 @@ const FINDING_CODES = Object.freeze({
   MERGE_WAIT_IDLE: { source: 'reconcile', net: true, no_dispose: true, callout_now: true, ack_max_hours: 24, next_action: 'Controller: a merge waiting for the owner\'s card holds nothing. This turn, start the named task\'s gate stacked on that pull request\'s branch (its PR targets that branch and is retargeted to main once it lands); while every lane is in use (the turn-end check says so), start it when a lane frees. Ack it only for a deliberate pause, such as the usage pace, with the reason' },
   // A pull request ready to land while main is free and nothing is landing (landing-route.cjs): one
   // ready merges alone, two or more go as one train. Act-only, like TRAIN_BOARD_DUE.
-  LAND_DUE: { source: 'reconcile', queue: true, callout_now: true, next_action: 'Controller: land it this turn (`node <Toolkit>/repo/scripts/toolkit-merge-train.cjs find --pr <n> --out <file>`): one ready PR merges alone (auto-merge: once `toolkit-auto-merge-eligible.cjs` exits 0 at its head, else merge card), 2+ as one train. If it cannot land, dispose it with that reason' },
+  LAND_DUE: { source: 'reconcile', queue: true, callout_now: true, next_action: 'Controller: land it this turn (`node <Toolkit>/repo/scripts/toolkit-merge-train.cjs find --pr <n> --out <file>`): one alone (auto-merge: `toolkit-auto-merge-eligible.cjs` exit 0 at its head; on exit 2 fix it, run the check again; else merge card), 2+ as a train. If not, dispose it with that reason' },
   // The default branch's head with a required check (every check when none is required) failed, read
   // from the boarding read: the backstop for a landing whose landed check (toolkit-landed-check.cjs) was
   // missed, a lone merge or a merge outside a train (5 Dec 2026: main went red after a lone merge and
@@ -585,7 +601,7 @@ function findingCodeProblems(codes) {
 // Codes a newer Toolkit removed, each with its old source. A stored parent may still hold such a
 // finding: it reads (validateAttention), never counts or lists as open (openFindings), and the
 // parent's next write drops it (dropRetiredFindings). Remove a code here once no governed store holds it.
-const RETIRED_FINDING_CODES = Object.freeze({ BATCH_NEXT: 'reconcile', QUEUED_BUT_MOVING: 'reconcile', CHILD_NO_NEAREST: 'reconcile' });
+const RETIRED_FINDING_CODES = Object.freeze({ BATCH_NEXT: 'reconcile', QUEUED_BUT_MOVING: 'reconcile', CHILD_NO_NEAREST: 'reconcile', ORDER_TIE: 'reconcile' });
 function dropRetiredFindings(doc) {
   if (Array.isArray(doc?.attention) && doc.attention.some(entry => Object.hasOwn(RETIRED_FINDING_CODES, entry?.code))) {
     doc.attention = doc.attention.filter(entry => !Object.hasOwn(RETIRED_FINDING_CODES, entry?.code));
@@ -657,7 +673,16 @@ const ACK_DUE_MAX_HOURS = 24;
 // An ack whose next step is the owner's (ack --owner) keeps its note as "Owner: <step>"; the turn-end
 // owed check lists it once for the owner's Needs-you list.
 const OWNER_NOTE = 'Owner: ';
+// The Waiting on cell of a task whose close is handed to the owner (closesHanded).
+const OWNER_CLOSE = 'Owner: OK to close';
 const ownerNext = note => typeof note === 'string' && note.startsWith(OWNER_NOTE) && note.length > OWNER_NOTE.length ? note.slice(OWNER_NOTE.length) : null;
+// The tasks whose close the controller handed to the owner (ack --owner on READY_TO_CLOSE), past its due time
+// too, when asking again is due; a later merge is a new finding, with no due time, and the controller's again.
+function closesHanded(parent) {
+  const notes = parent?.private?.attention_notes || {};
+  return new Set((parent?.attention || []).filter(entry => entry.code === 'READY_TO_CLOSE' && OPEN_FINDING_STATES.includes(entry.state)
+    && (entry.state === 'acknowledged' || entry.due) && ownerNext(notes[entry.id])).map(entry => entry.issue));
+}
 const HOUR_MS = 60 * 60 * 1000;
 // A due time is full ISO 8601 with Z or an offset, so text without a zone is never read as local time.
 const DUE_TIME = /^\d{4}-\d\d-\d\dT\d\d:\d\d(?::\d\d(?:\.\d{1,3})?)?(?:Z|[+-]\d\d:\d\d)$/;
@@ -715,6 +740,11 @@ const END_RESERVE_MS = 60 * 1000;
 // already in flight; checks cannot cancel such a request.
 const QUEUE_RESERVE_MS = 2 * END_RESERVE_MS;
 const AGAIN_RESERVE_MS = 6 * 60 * 1000;
+// The programme page's drawings in one pass: the first, and one more each time a controller write lands
+// in the short window between its write intent and its edit (the pass catches up on the newer stored
+// documents). With two, writes in both windows of a pass kept the page skipped until a quiet pass; past
+// this many the page is skipped (never drawn over) and the next pass draws it.
+const PAGE_DRAWINGS = 3;
 // Task pages re-laid (hand-written text moved, with a saved copy each) in one pass.
 const MAX_RELAYS_PER_PASS = 10;
 // A started task (shown NOW) with no moving PR, no live gate session and no holder counts as idle once its
@@ -722,7 +752,7 @@ const MAX_RELAYS_PER_PASS = 10;
 const TASK_IDLE_HOURS = 6;
 // A task whose PRs have all merged or closed needs its next step sooner: this long after the last change.
 const TASK_MERGED_OPEN_HOURS = 1;
-// A task awaiting sign-off or paused that has not changed for this long is WAIT_AGED, again each day.
+// A task awaiting sign-off, next up or on hold that has not changed for this long is WAIT_AGED, again each day.
 const WAIT_AGED_HOURS = 24;
 // Task handover files a refresh pass rewrites at most, after its state writes; and how long a file may
 // stay out of step with its state before HANDOVER_STALE says so.
@@ -899,7 +929,8 @@ function validateAttention(errors, attention) {
     else if (entry.code === 'FREEZE_HELD') {
       if (entry.diagnostics !== undefined) validateHeldDiagnostics(errors, entry.diagnostics, `${at}.diagnostics`);
     }
-    else check(errors, entry.diagnostics === undefined, `${at}.diagnostics belongs only to page findings, PASS_STOPPED, SETUP_TASK_FILED or FREEZE_HELD`);
+    else if (entry.code === 'QUEUE_NUMBER_DUE') check(errors, queueNumbers.problemsValid(entry.diagnostics), `${at}.diagnostics must list the tasks with no queue number (missing) or a shared one (shared)`);
+    else check(errors, entry.diagnostics === undefined, `${at}.diagnostics belongs only to page findings, PASS_STOPPED, SETUP_TASK_FILED, FREEZE_HELD or QUEUE_NUMBER_DUE`);
     check(errors, Boolean(known) && entry.source === known.source, `${at}.source must be the code's source`);
     check(errors, ISSUELESS_CODES.has(entry.code) ? entry.issue === null : isInt(entry.issue, 1), `${at}.issue must be an issue number${ISSUELESS_CODES.has(entry.code) ? ' or null' : ''}`);
     check(errors, HEAD_BOUND_CODES.has(entry.code) ? optional(entry.head, isSha) : entry.head === null, `${at}.head must be a full 40-character SHA for a head-bound code, otherwise null`);
@@ -1055,8 +1086,9 @@ function foldList(current, { source, seen = [], complete, now, hold = [], finish
         changed = true;
       }
       // An answer answers the fact it saw: a report whose fact is newer (`fact_at`: a new close, a new
-      // merge) is a changed fact, so a disposal reopens and an acknowledgement's promise goes (always new).
-      const factChanged = ['disposed', 'acknowledged', 'resolved'].includes(existing.state) && Date.parse(factAt) > Date.parse(existing.changed_at);
+      // merge) is a changed fact, so a disposal reopens and an acknowledgement's promise goes (always new). A
+      // missed promise stays called out, except a hand-over (owner_ack), which holds past its due time.
+      const factChanged = (['disposed', 'acknowledged', 'resolved'].includes(existing.state) || (FINDING_CODES[code]?.owner_ack && existing.due)) && Date.parse(factAt) > Date.parse(existing.changed_at);
       const reopens = (existing.state === 'resolved' && code === 'UNBLOCKED')
         || (fresh && (existing.state === 'resolved' || factChanged || (newEvent && ['acknowledged', 'disposed'].includes(existing.state))));
       if (reopens) {
@@ -1087,7 +1119,7 @@ function foldList(current, { source, seen = [], complete, now, hold = [], finish
     const issue = ISSUELESS_CODES.has(finding.code) ? null : finding.issue;
     if (!ISSUELESS_CODES.has(finding.code) && !isInt(issue, 1)) continue;
     add(finding.code, issue, HEAD_BOUND_CODES.has(finding.code) && isSha(finding.head) ? finding.head : null, typeof finding.since === 'string' ? finding.since : null,
-      [...PAGE_CODES, 'ARCHIVE_COMMENT_UNTRUSTED', 'ARCHIVE_SECTION_UNSAFE', 'PASS_STOPPED', 'SETUP_TASK_FILED', 'FREEZE_HELD'].includes(finding.code) ? finding.diagnostics : null,
+      [...PAGE_CODES, 'ARCHIVE_COMMENT_UNTRUSTED', 'ARCHIVE_SECTION_UNSAFE', 'PASS_STOPPED', 'SETUP_TASK_FILED', 'FREEZE_HELD', 'QUEUE_NUMBER_DUE'].includes(finding.code) ? finding.diagnostics : null,
       KIND_CODES.has(finding.code) ? finding.kind : null, FACT_TIME_CODES.has(finding.code) && typeof finding.fact_at === 'string' ? finding.fact_at : null);
   }
   // Held reasons stay only while every copy the binding allows reads them: below the gate they go from
@@ -1314,24 +1346,53 @@ function writeParentAttention(doc, change, options) {
 // The change that applies folds (foldAttention's options, at `now`) to the whole list.
 const attentionFolds = (folds, now) => list => folds.reduce((next, fold) => foldList(next, { ...fold, now }), list);
 
+// The parent's open QUEUE_NUMBER_DUE after a write that gave queue numbers (doc: that parent document;
+// problems: openProblems over the tasks open now, or null): resolved when nothing is left, else naming only
+// what is still missing or shared, so the finding never outlives the number command that settled it.
+function settleQueueFinding(doc, problems, now) {
+  const id = findingId('reconcile', 'QUEUE_NUMBER_DUE', doc.parent_issue, null);
+  const same = entry => JSON.stringify(canonical(entry.diagnostics)) === JSON.stringify(canonical(problems));
+  const settle = entry => entry.id !== id || !OPEN_FINDING_STATES.includes(entry.state) ? entry
+    : !problems ? { ...entry, state: 'resolved', changed_at: now }
+      : same(entry) ? entry : { ...entry, diagnostics: problems };
+  const result = parentAttentionWrite(doc, list => list.some(entry => settle(entry) !== entry) ? list.map(settle) : list, { now });
+  return result.changed ? { ...doc, attention: result.attention, private: result.private } : doc;
+}
+
 // The holder's answer to one finding: acknowledged (still listed, with its next step and due time)
 // or disposed, the next step or reason kept only in `private.attention_notes`.
-function answerFinding(doc, { id, state, reason = null, next = null, due = null, owner = false, now }) {
+function answerFinding(doc, { id, state, reason = null, next = null, due = null, owner = false, now, readChild = () => null, ownerSince = () => undefined }) {
   if (!['acknowledged', 'disposed'].includes(state)) throw new ProgrammeError('USAGE', 'A finding is acknowledged or disposed.');
   const entry = (doc.attention || []).find(item => item.id === id);
   if (!entry && Object.hasOwn(keptRecords(doc), id)) throw new ProgrammeError('FINDING_UNKNOWN', `Finding ${id} is already answered (${keptRecords(doc)[id].answer}) and kept off the list; it shows again only if it reopens.`);
   if (!entry) throw new ProgrammeError('FINDING_UNKNOWN', `No finding ${id} on the parent document. Run ${require('../../../repo/scripts/toolkit-user-state.cjs').programmeCommand('attention')} to list them.`);
   if (unknownFinding(entry)) throw new ProgrammeError('FINDING_NEWER', `Finding ${id} (${entry.code}) is not answered here: ${NEWER_TOOLKIT}, then answer it.`);
-  if (state === 'acknowledged' && WORK_QUEUE_CODES.has(entry.code)) {
-    throw new ProgrammeError('QUEUE_FINDING_NEEDS_ACTION', `Finding ${id} (${entry.code}) is on the work queue: act on it (${FINDING_CODES[entry.code].next_action}), or dispose --finding ${id} --reason <text>. It clears by itself once the task moves.`);
-  }
   const row = FINDING_CODES[entry.code] || {};
+  // A work-queue finding that is never disposed either is answered by its work alone: each refusal names that
+  // work, never the other answer, which refuses too.
+  const workOnly = () => `Finding ${id} (${entry.code}) is answered only by its work, not by ack or dispose: ${findingNextAction(entry, doc.attention)}. It clears by itself once that is done.`;
+  if (state === 'acknowledged' && WORK_QUEUE_CODES.has(entry.code)) {
+    throw new ProgrammeError('QUEUE_FINDING_NEEDS_ACTION', row.no_dispose === true ? workOnly() : `Finding ${id} (${entry.code}) is on the work queue: act on it (${row.next_action}), or dispose --finding ${id} --reason <text>. It clears by itself once the task moves.`);
+  }
+  if (state === 'acknowledged' && row.owner_ack && !owner) {
+    throw new ProgrammeError('FINDING_ACK_OWNER_ONLY', `Finding ${id} (${entry.code}) takes no plain ack, which would put off work that is due now: ${row.owner_ack}.`);
+  }
+  // The owner is asked for nothing while the task lists a blocker of the controller's (ownerStep).
+  const child = state === 'acknowledged' && row.owner_ack ? readChild(entry.issue) : null;
+  if (closeWaits(child, doc.parent_issue)) {
+    throw new ProgrammeError('FINDING_STATE', `#${entry.issue} still lists ${holdingWaits(child, doc.parent_issue).map(item => `"${cutText(item.text, 120)}"`).join('; ')}, so its close would not show as the owner's: clear what is met or no longer holds (update --patch), then hand it over.`);
+  }
   const maxHours = Math.min(row.ack_max_hours ?? ACK_DUE_MAX_HOURS, ACK_DUE_MAX_HOURS);
   if (state === 'disposed' && row.no_dispose === true) {
-    throw new ProgrammeError('FINDING_NO_DISPOSE', `Finding ${id} (${entry.code}) is never disposed: a reasoned dispose would leave its work hanging. It clears once the work is done (${row.next_action}); or ack --finding ${id} --next <step> with a due time at most ${maxHours} hours ahead.`);
+    throw new ProgrammeError('FINDING_NO_DISPOSE', WORK_QUEUE_CODES.has(entry.code) ? workOnly() : `Finding ${id} (${entry.code}) is never disposed: a reasoned dispose would leave its work hanging. It clears once the work is done (${row.next_action}); or ack --finding ${id} --next <step> with a due time at most ${maxHours} hours ahead.`);
   }
   if (state === 'disposed' && (!isText(reason) || reason.length > ATTENTION_NOTE_LIMIT)) {
     throw new ProgrammeError('USAGE', `dispose needs --reason <text> of at most ${ATTENTION_NOTE_LIMIT} characters.`);
+  }
+  // Nothing is written yet, so a resolved finding still says so below, and the same reason again is no change.
+  if (state === 'disposed' && row.owner_ack && ['new', 'acknowledged'].includes(entry.state)) {
+    const wrong = require('./programme-blockers.cjs').keptOpenProblem(entry, reason, doc.parent_issue, ownerSince);
+    if (wrong) throw new ProgrammeError('FINDING_REASON_UNCHECKED', `Finding ${id} (${entry.code}) is disposed only once the owner has decided that #${entry.issue} stays open: ${wrong}. Else ${row.owner_ack}.`);
   }
   let dueAt = null;
   if (state === 'acknowledged') {
@@ -1480,25 +1541,70 @@ function findingText(entry) {
     return `ARCHIVE_COMMENT_UNTRUSTED #${entry.issue}: a comment holding archived notes is ${entry.diagnostics.reason === 'missing' ? 'missing' : 'no longer as written'}; the notes are in the private store at page-copies/issue-${entry.issue}/${entry.diagnostics.copy}.md. Put them back on the page under \`## Archive\` for a fresh comment, or dispose of this finding`;
   }
   if (entry.code === 'SETUP_TASK_FILED' && entry.diagnostics?.waits) {
-    return `SETUP_TASK_FILED #${entry.issue}: Controller: governance setup filed this task, and ${entry.diagnostics.waits} waits on it: put it first in the queue (priority P0), then confirm it`;
+    return `SETUP_TASK_FILED #${entry.issue}: Controller: governance setup filed this task, and ${entry.diagnostics.waits} waits on it: give it the lowest queue number, ${numberCommand(`number --set ${entry.issue}=1 --reason <why> --shift`)} (${queueNumbers.SHIFT_AGREED}), then confirm it`;
   }
+  if (entry.code === 'QUEUE_NUMBER_DUE') return `QUEUE_NUMBER_DUE #${entry.issue}: ${queueDueText(entry.diagnostics)}`;
   if (entry.code === 'FREEZE_HELD' && entry.diagnostics) return `FREEZE_HELD #${entry.issue}: ${freezer().heldText(entry.diagnostics)}`;
   const next = FINDING_CODES[entry.code]?.next_action || (unknownFinding(entry) ? `Controller: ${NEWER_TOOLKIT} to read its next step` : '');
   return `${entry.code}${refText(entry)}${entry.head ? ` at ${shortSha(entry.head)}` : ''}: ${entry.issue ? next.replace('issue-<n>', `issue-${entry.issue}`) : next}`;
 }
 
 // A finding's next step as the attention list shows it (`attention`: the parent's findings): its code's
-// step, except that a landing finding (LAND_DUE, TRAIN_BOARD_DUE) says first, while MAIN_RED is open, that
-// main is red and nothing lands on it until it is green, naming that finding. Null for an unknown code.
+// step, except that a landing finding (LAND_DUE, TRAIN_BOARD_DUE) has this one while MAIN_RED is open: main is red,
+// naming that finding, nothing lands on it until it is green, then land or board it as `find` says. It stands in
+// place of the code's step, as both together ran past the work queue's limit. Null for an unknown code.
 function findingNextAction(entry, attention) {
+  if (entry.code === 'QUEUE_NUMBER_DUE') return queueDueText(entry.diagnostics);
   const step = FINDING_CODES[entry.code]?.next_action ?? null;
   const red = LANDING_CODES.has(entry.code) ? (attention || []).find(row => row?.code === 'MAIN_RED' && ['new', 'acknowledged'].includes(row.state)) : null;
-  return red ? `Controller: main is red${red.head ? ` at ${shortSha(red.head)}` : ''} (${red.id} MAIN_RED): fix main first and land nothing on it until it is green; then ${step.replace(/^Controller: /, '')}` : step;
+  return red ? `Controller: main is red${red.head ? ` at ${shortSha(red.head)}` : ''} (${red.id} MAIN_RED): fix main first and land nothing on it until it is green; then land or board it as the train finder says (\`node <Toolkit>/repo/scripts/toolkit-merge-train.cjs find --pr <n> --out <file>\`). If not, dispose it with that reason` : step;
 }
 
 // A digest of the open findings and their states, to tell when the set changed.
 function attentionDigest(attention) {
   return sha256(openFindings(attention).map(entry => `${entry.id}:${entry.state}`).sort().join('\n')).slice(0, 16);
+}
+
+// One job's gate, at `at` in the document: the task's own, or a named job's.
+function validateGate(errors, gate, at) {
+  check(errors, isObject(gate), `${at} must be an object`);
+  if (!isObject(gate)) return;
+  checkShape(errors, gate, 'gate', at);
+  checkShape(errors, gate.route, 'route', `${at}.route`);
+  check(errors, optional(gate.role, value => GATE_ROLES.includes(value)), `${at}.role must be G0, G1, G2 or null`);
+  check(errors, optional(gate.state, value => GATE_STATES.includes(value)), `${at}.state must be one of ${GATE_STATES.join(', ')} or null`);
+  check(errors, optional(gate.session_id, isText), `${at}.session_id must be text or null`);
+  check(errors, optional(gate.assignment, value => isObject(value) && ASSIGNMENT_ID.test(String(value.id)) && GATE_ROLES.includes(value.role)),
+    `${at}.assignment must hold an assignment id and its role (G0, G1 or G2), or be null`);
+  checkShape(errors, gate.assignment, 'assignment', `${at}.assignment`);
+  check(errors, gate.state !== 'ASSIGNED' || isObject(gate.assignment), `${at}.state ASSIGNED needs ${at}.assignment`);
+  check(errors, optional(gate.route, value => isObject(value) && optional(value.model, isText) && optional(value.effort, isText)
+    && optional(value.read_back, v => typeof v === 'boolean')), `${at}.route must hold model, effort and read_back`);
+  check(errors, Array.isArray(gate.returns), `${at}.returns must be a list`);
+  const ids = new Set();
+  for (const [index, entry] of (Array.isArray(gate.returns) ? gate.returns : []).entries()) {
+    check(errors, isObject(entry) && isText(entry.return_id), `${at}.returns[${index}].return_id is required`);
+    checkShape(errors, entry, 'return', `${at}.returns[${index}]`);
+    check(errors, !ids.has(entry?.return_id), `${at}.returns[${index}].return_id is repeated`);
+    ids.add(entry?.return_id);
+    check(errors, optional(entry?.verdict, value => VERDICTS.includes(value)), `${at}.returns[${index}].verdict must be ACCEPT, REOPEN, WAITING_OWNER or null`);
+    check(errors, typeof entry?.consumed === 'boolean', `${at}.returns[${index}].consumed must be true or false`);
+    check(errors, isInt(entry?.epoch), `${at}.returns[${index}].epoch must be a whole number`);
+    check(errors, entry?.assignment === undefined || ASSIGNMENT_ID.test(String(entry.assignment)), `${at}.returns[${index}].assignment must be an assignment id`);
+    check(errors, entry?.at_head === undefined || optional(entry.at_head, isSha), `${at}.returns[${index}].at_head must be a full 40-character SHA or null`);
+    check(errors, entry?.mode === undefined || RETURN_MODES.includes(entry.mode), `${at}.returns[${index}].mode must be native or toolkit_assisted`);
+  }
+}
+
+// One job's review, at `at` in the document.
+function validateReview(errors, review, at) {
+  check(errors, isObject(review) && optional(review.state, value => REVIEW_STATES.includes(value)) && Array.isArray(review.verdicts), `${at} must hold state and verdicts`);
+  checkShape(errors, review, 'review', at);
+  check(errors, !isObject(review) || !DECIDED_REVIEW.includes(review.state) || (Array.isArray(review.verdicts) && review.verdicts.length > 0), `${at}.state ${review?.state} needs at least one verdict with its head`);
+  for (const [index, verdict] of (Array.isArray(review?.verdicts) ? review.verdicts : []).entries()) {
+    checkShape(errors, verdict, 'verdict', `${at}.verdicts[${index}]`);
+    check(errors, isObject(verdict) && isText(verdict.reviewer) && isSha(verdict.head) && REVIEW_VERDICTS.includes(verdict.verdict), `${at}.verdicts[${index}] needs reviewer, full head SHA and PASSED or NOT_PASSED`);
+  }
 }
 
 function validateChild(doc) {
@@ -1522,35 +1628,7 @@ function validateChild(doc) {
     check(errors, LIFECYCLES.includes(doc.lifecycle), `lifecycle must be one of ${LIFECYCLES.join(', ')}`);
     check(errors, optional(doc.release, isText), 'release must be text or null');
     check(errors, optional(doc.completed_at, value => isText(value) && !Number.isNaN(Date.parse(value))), 'completed_at must be a date and time or null');
-    const gate = doc.gate;
-    check(errors, isObject(gate), 'gate must be an object');
-    if (isObject(gate)) {
-      checkShape(errors, gate, 'gate', 'gate');
-      checkShape(errors, gate.route, 'route', 'gate.route');
-      check(errors, optional(gate.role, value => GATE_ROLES.includes(value)), 'gate.role must be G0, G1, G2 or null');
-      check(errors, optional(gate.state, value => GATE_STATES.includes(value)), `gate.state must be one of ${GATE_STATES.join(', ')} or null`);
-      check(errors, optional(gate.session_id, isText), 'gate.session_id must be text or null');
-      check(errors, optional(gate.assignment, value => isObject(value) && ASSIGNMENT_ID.test(String(value.id)) && GATE_ROLES.includes(value.role)),
-        'gate.assignment must hold an assignment id and its role (G0, G1 or G2), or be null');
-      checkShape(errors, gate.assignment, 'assignment', 'gate.assignment');
-      check(errors, gate.state !== 'ASSIGNED' || isObject(gate.assignment), 'gate.state ASSIGNED needs gate.assignment');
-      check(errors, optional(gate.route, value => isObject(value) && optional(value.model, isText) && optional(value.effort, isText)
-        && optional(value.read_back, v => typeof v === 'boolean')), 'gate.route must hold model, effort and read_back');
-      check(errors, Array.isArray(gate.returns), 'gate.returns must be a list');
-      const ids = new Set();
-      for (const [index, entry] of (Array.isArray(gate.returns) ? gate.returns : []).entries()) {
-        check(errors, isObject(entry) && isText(entry.return_id), `gate.returns[${index}].return_id is required`);
-        checkShape(errors, entry, 'return', `gate.returns[${index}]`);
-        check(errors, !ids.has(entry?.return_id), `gate.returns[${index}].return_id is repeated`);
-        ids.add(entry?.return_id);
-        check(errors, optional(entry?.verdict, value => VERDICTS.includes(value)), `gate.returns[${index}].verdict must be ACCEPT, REOPEN, WAITING_OWNER or null`);
-        check(errors, typeof entry?.consumed === 'boolean', `gate.returns[${index}].consumed must be true or false`);
-        check(errors, isInt(entry?.epoch), `gate.returns[${index}].epoch must be a whole number`);
-        check(errors, entry?.assignment === undefined || ASSIGNMENT_ID.test(String(entry.assignment)), `gate.returns[${index}].assignment must be an assignment id`);
-        check(errors, entry?.at_head === undefined || optional(entry.at_head, isSha), `gate.returns[${index}].at_head must be a full 40-character SHA or null`);
-        check(errors, entry?.mode === undefined || RETURN_MODES.includes(entry.mode), `gate.returns[${index}].mode must be native or toolkit_assisted`);
-      }
-    }
+    validateGate(errors, doc.gate, 'gate');
     const candidate = doc.candidate;
     check(errors, isObject(candidate), 'candidate must be an object');
     if (isObject(candidate)) {
@@ -1577,21 +1655,21 @@ function validateChild(doc) {
     check(errors, isObject(doc.uat) && optional(doc.uat.state, value => UAT_STATES.includes(value)) && optional(doc.uat.at_head, isSha), `uat must hold state (${UAT_STATES.join(', ')} or null) and at_head`);
     checkShape(errors, doc.uat, 'uat', 'uat');
     check(errors, !isObject(doc.uat) || !HEAD_BOUND_UAT.includes(doc.uat.state) || isSha(doc.uat.at_head), `uat.state ${doc.uat?.state} needs at_head, the full head SHA it applies to`);
-    const review = doc.review;
-    check(errors, isObject(review) && optional(review.state, value => REVIEW_STATES.includes(value)) && Array.isArray(review.verdicts), 'review must hold state and verdicts');
-    checkShape(errors, review, 'review', 'review');
-    check(errors, !isObject(review) || !DECIDED_REVIEW.includes(review.state) || (Array.isArray(review.verdicts) && review.verdicts.length > 0), `review.state ${review?.state} needs at least one verdict with its head`);
-    for (const [index, verdict] of (Array.isArray(review?.verdicts) ? review.verdicts : []).entries()) {
-      checkShape(errors, verdict, 'verdict', `review.verdicts[${index}]`);
-      check(errors, isObject(verdict) && isText(verdict.reviewer) && isSha(verdict.head) && REVIEW_VERDICTS.includes(verdict.verdict), `review.verdicts[${index}] needs reviewer, full head SHA and PASSED or NOT_PASSED`);
-    }
+    validateReview(errors, doc.review, 'review');
     check(errors, Array.isArray(doc.blockers) && doc.blockers.every(isText), 'blockers must be a list of text');
     check(errors, isText(doc.next_action), 'next_action must be exactly one non-empty action');
     if (isObject(doc.private) && doc.private.keep_open !== undefined) validateKeepOpen(errors, doc.private.keep_open);
     if (isObject(doc.private) && doc.private.pr_heads !== undefined) validatePrHeads(errors, doc.private.pr_heads);
     if (isObject(doc.private) && doc.private.done_when !== undefined) validateDoneWhen(errors, doc.private.done_when);
+    if (isObject(doc.private) && doc.private.open_rows !== undefined) check(errors, Array.isArray(doc.private.open_rows) && doc.private.open_rows.every(id => isInt(id, 0)), 'private.open_rows must list row numbers, 0 for an open row with none');
     if (isObject(doc.private) && doc.private.agent_uat !== undefined) validateAgentUat(errors, doc.private.agent_uat);
     if (isObject(doc.private) && doc.private.gate_sessions !== undefined) validateGateSessions(errors, doc.private.gate_sessions);
+    // The task's named jobs, each with a gate and a review of its own (programme-jobs.cjs).
+    if (isObject(doc.private)) errors.push(...jobsProblems(doc, LIVE_GATE_STATES));
+    for (const [index, job] of (Array.isArray(doc.private?.jobs) ? doc.private.jobs : []).entries()) {
+      validateGate(errors, job?.gate, `private.jobs[${index}].gate`);
+      validateReview(errors, job?.review, `private.jobs[${index}].review`);
+    }
     if (isObject(doc.private) && doc.private.frozen !== undefined) check(errors, isObject(doc.private.frozen) && Object.keys(doc.private.frozen).length === 2
       && isText(doc.private.frozen.at) && Number.isFinite(Date.parse(doc.private.frozen.at)) && /^[0-9a-f]{12}$/.test(String(doc.private.frozen.sha)), 'private.frozen must hold at (a date and time) and sha (the 12-hex mark of the frozen page)');
     if (isObject(doc.private) && doc.private.rows !== undefined) errors.push(...rowsReader().rowsProblems(doc.private.rows, { secret: secretShaped }).map(problem => `private.rows ${problem}`));
@@ -1599,8 +1677,7 @@ function validateChild(doc) {
     if (isObject(doc.private) && doc.private.blockers_at !== undefined) check(errors, utcTime(doc.private.blockers_at), 'private.blockers_at must be a UTC date and time');
     // When real work on the task last changed (Last Updated reads it).
     if (isObject(doc.private) && doc.private.worked_at !== undefined) check(errors, utcTime(doc.private.worked_at), 'private.worked_at must be a UTC date and time');
-    // The lane a start borrowed from a blocked home (programme-lane-home.cjs); assign and reopen write it.
-    if (isObject(doc.private) && doc.private.lane_borrow !== undefined) errors.push(...laneHomes().borrowProblems(doc.private.lane_borrow, doc.issue));
+    if (isObject(doc.private) && doc.private.fix_round !== undefined) check(errors, require('./landing-route.cjs').fixRoundValid(doc.private.fix_round), 'private.fix_round must hold assignment and pr (the open pull request its fix round works on)');
     check(errors, doc.journals_seen === undefined || (isObject(doc.journals_seen)
       && Object.entries(doc.journals_seen).every(([name, blob]) => JOURNAL_FILE.test(name) && isSha(blob))), 'journals_seen must map journal file names to blob SHAs');
   }
@@ -1663,6 +1740,7 @@ function noteDoneWhen(child, issue, comments) {
     return child;
   }
   if (!read) return child;
+  child = noteOpenRows(child, issue.body, limits);
   const { ticked, total } = childRows().rowTicks(issue.body).done_when;
   if (total) child.private = { ...child.private, done_when: { ticked, total: total + limits } };
   else if (child.private?.done_when) {
@@ -1670,6 +1748,17 @@ function noteDoneWhen(child, issue, comments) {
     delete child.private.done_when;
   }
   return child;
+}
+
+// The open rows of a task page as private.open_rows, kept only while a blocker holds rows of the task by number
+// (programme-blockers.cjs splitWaits): each open row's number, 0 for one with none and for an accepted limit that does
+// not hold. A page that cannot be read for certain gives none, so the held rows are then weighed by the count alone.
+function noteOpenRows(child, body, limits = 0) {
+  const { blockerWait } = require('./programme-blockers.cjs');
+  const page = (child.blockers || []).some(text => blockerWait(text)?.holds?.rows) ? rowsReader().pageRows(body) : null;
+  const { open_rows: stored, ...rest } = child.private || {};
+  if (!page?.rows) return stored === undefined ? child : { ...child, private: rest };
+  return { ...child, private: { ...rest, open_rows: [...page.rows.filter(row => !row.settled).map(row => (page.numbered && row.id) || 0), ...Array(limits).fill(0)] } };
 }
 
 // The agent's UAT on an owed UAT (agent UAT first): STARTED (running; the evidence says where), then
@@ -1720,7 +1809,7 @@ function utcTime(value) {
 // last saw the session working (`gate-session --seen`: seen_at, which the status rule counts as a
 // checkpoint) and the close (`gate-session --closed`). One assignment may hold several entries, one per host session (a
 // second builder session on the same assignment), never two alike. At most GATE_SESSIONS_LIMIT
-// entries, closed ones dropped first.
+// entries, closed ones dropped first. A named job's entries also hold its name as `job` (programme-jobs.cjs).
 // Like pr_heads it lives in the child's private part, so the ID is never public and older Toolkit
 // readers still load the document.
 const GATE_SESSIONS_LIMIT = 20;
@@ -1732,22 +1821,24 @@ const CLAUDE_CODE_SESSION = /^local_[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]
 const HOST_SESSION = /^[A-Za-z0-9_-]{8,80}$/;
 const hostSessionValid = (host, session) => (host === 'claude-code' ? CLAUDE_CODE_SESSION : HOST_SESSION).test(String(session ?? ''));
 const timeText = value => isText(value) && DUE_TIME.test(value);
+// The computer a gate was launched on (INT-TK2070-1): { id, name? }, its short id (toolkit-computer-id.cjs) and the owner's name for it.
+const computerValid = value => isObject(value) && Object.keys(value).every(key => ['id', 'name'].includes(key)) && /^[0-9a-f]{12}$/.test(String(value.id)) && (value.name === undefined || /^[A-Za-z0-9][A-Za-z0-9._-]{0,62}$/.test(String(value.name)));
 function validateGateSessions(errors, list) {
   const keys = ['assignment', 'role', 'at', 'host', 'session', 'closed_at'];
   check(errors, Array.isArray(list) && list.length <= GATE_SESSIONS_LIMIT && new Set(list.map(entry => JSON.stringify([entry?.assignment, entry?.host, entry?.session]))).size === list.length
-    && list.every(entry => isObject(entry) && Object.keys(entry).every(key => [...keys, 'seen_at', 'reason'].includes(key)) && keys.every(key => Object.hasOwn(entry, key))
+    && list.every(entry => isObject(entry) && Object.keys(entry).every(key => [...keys, 'seen_at', 'reason', 'computer', 'job'].includes(key)) && keys.every(key => Object.hasOwn(entry, key))
       && ASSIGNMENT_ID.test(String(entry.assignment)) && GATE_ROLES.includes(entry.role) && timeText(entry.at)
       && optional(entry.host, host => GATE_SESSION_HOSTS.includes(host))
       && optional(entry.session, session => isText(entry.host) && hostSessionValid(entry.host, session))
       && optional(entry.closed_at, timeText)
-      && (entry.seen_at === undefined || timeText(entry.seen_at))
+      && (entry.seen_at === undefined || timeText(entry.seen_at)) && (entry.computer === undefined || (isText(entry.host) && computerValid(entry.computer)))
       && (entry.reason === undefined || (isText(entry.reason) && entry.reason.length <= JOURNAL_TEXT_LIMIT && !secretShaped(entry.reason)))),
-  `private.gate_sessions must list at most ${GATE_SESSIONS_LIMIT} different sessions, each with assignment, role, at, host (${GATE_SESSION_HOSTS.join(', ')} or null), session (that host's session ID or null), closed_at, an optional seen_at (a date and time) and an optional reason`);
+  `private.gate_sessions must list at most ${GATE_SESSIONS_LIMIT} different sessions, each with assignment, role, at, host (${GATE_SESSION_HOSTS.join(', ')} or null), session (that host's session ID or null), closed_at, an optional seen_at (a date and time), an optional computer (its short id, and the owner's name for it), an optional reason and the optional name of the job it belongs to`);
 }
 
-// Adds the entry for a newly issued assignment. Past the limit the oldest closed entries go first,
-// then the oldest open ones; returns the assignments dropped.
-function noteGateSession(next, { assignment, role, now }) {
+// Adds the entry for a newly issued assignment, and the pull request its fix round works on (`forPr`, landing-route.cjs
+// fixRound). Past the limit the oldest closed entries go first, then the oldest open ones; returns the assignments dropped.
+function noteGateSession(next, { assignment, role, now, forPr = null }) {
   const list = Array.isArray(next.private?.gate_sessions) ? next.private.gate_sessions.filter(entry => entry.assignment !== assignment) : [];
   list.push({ assignment, role, at: timeText(now) ? now : new Date().toISOString(), host: null, session: null, closed_at: null });
   const dropped = [];
@@ -1755,51 +1846,38 @@ function noteGateSession(next, { assignment, role, now }) {
     const closed = list.findIndex(entry => entry.closed_at);
     dropped.push(list.splice(closed >= 0 ? closed : 0, 1)[0].assignment);
   }
-  next.private = { ...next.private, gate_sessions: list };
+  next.private = { ...require('./landing-route.cjs').fixRound(next.private, { assignment, role, forPr }), gate_sessions: list };
   return dropped;
 }
 
-// The PRs a task knows and which PR each head it saw belongs to: { prs: Map(number -> PR), headPr:
-// Map(head -> number) }, from the heads the sweep saw (private.pr_heads), then each known PR's own head.
-function taskPrHeads(doc) {
-  const prs = new Map([doc?.pr, ...(Array.isArray(doc?.prs) ? doc.prs : [])].filter(pr => isInt(pr?.number, 1)).map(pr => [pr.number, pr]));
-  const headPr = new Map((Array.isArray(doc?.private?.pr_heads) ? doc.private.pr_heads : []).map(entry => [entry.head, entry.pr]));
-  for (const pr of prs.values()) if (isSha(pr.head) && !headPr.has(pr.head)) headPr.set(pr.head, pr.number);
-  return { prs, headPr };
+// The heads a review has come back on, in any job: each recorded verdict's, and each G2 return's, recorded as a verdict yet or not
+// (#1808 row 150: after a push, a task whose return was still to consume read as never reviewed).
+function reviewedHeads(doc) {
+  return new Set(jobsOf(doc).views().flatMap(({ doc: view }) => [...(view?.review?.verdicts || []).map(verdict => verdict.head),
+    ...(view?.gate?.returns || []).filter(entry => isSha(entry.at_head) && assignmentRole(view, entry.assignment) === 'G2').map(entry => entry.at_head)]));
 }
 
-// The open gate sessions of a task that are due to close: each entry with no close recorded, not a
-// `codex-exec` run, whose assignment is finished. Finished: it is not the live assignment (the slot
-// holds another one, or holds it RETIRED or INTERRUPTED); for a G1 also every PR its returns name is
-// merged or closed, or a later G1 on the task has an entry (it owns those PRs now), and no UAT is owed
-// at those PRs' heads unless the agent's UAT there is handed on (PASSED or OWNER_ONLY). A return whose
-// head names no PR the task knows keeps its G1 open. Returns [{ entry, why }].
+// The gate entries whose assignment is finished, those whose chat still has live work and the returned heads no
+// pass saw (gate-chat-close.cjs), each read inside its own job; those due to close are the finished ones whose
+// chat works in no job. A UAT owed at one of a builder's heads keeps its gate open.
+const uatOwedAt = (doc, heads) => OWED_UAT_STATES.includes(doc.uat?.state) && heads.has(doc.uat.at_head) && !AGENT_UAT_HANDED.includes(agentUatAt(doc, doc.uat.at_head));
+function gateChatRule(name, doc) {
+  const live = LIVE_GATE_STATES.includes(doc?.gate?.state) ? doc.gate.assignment?.id ?? null : null;
+  return require('./gate-chat-close.cjs')[name](doc, { ...taskPrHeads(doc), uatOwedAt, recordsNoClose: entry => entry.host === 'codex-exec', live, over: TERMINAL_LIFECYCLES.includes(doc?.lifecycle) });
+}
+const inEachJob = (name, doc) => jobsOf(doc).views().flatMap(({ doc: view }) => gateChatRule(name, view));
+const finishedGatesOf = doc => inEachJob('finishedGatesOf', doc);
+const workingGates = doc => inEachJob('workingGates', doc);
+const unseenReturns = doc => inEachJob('unseenReturns', doc);
+// Across jobs only a chat known by its session counts as the same one: a chat recorded without an ID never hides
+// another job's.
 function closeDueOf(doc) {
-  const list = Array.isArray(doc?.private?.gate_sessions) ? doc.private.gate_sessions : [];
-  const gate = doc?.gate || {};
-  const { prs, headPr } = taskPrHeads(doc);
-  const due = [];
-  list.forEach((entry, index) => {
-    if (entry.closed_at || entry.host === 'codex-exec') return;
-    const current = gate.assignment?.id === entry.assignment;
-    if (current && !['RETIRED', 'INTERRUPTED'].includes(gate.state)) return;
-    let why = !current ? 'no longer the live assignment' : gate.state === 'RETIRED' ? 'accepted' : 'interrupted';
-    if (entry.role === 'G1') {
-      const later = list.slice(index + 1).some(other => other.role === 'G1');
-      if (!later) {
-        const heads = (gate.returns || []).filter(item => item.assignment === entry.assignment && isSha(item.at_head)).map(item => item.at_head);
-        const numbers = heads.map(head => headPr.get(head));
-        if (numbers.some(number => !number)) return;
-        if (numbers.some(number => !['MERGED', 'CLOSED'].includes(prs.get(number)?.state))) return;
-        const prHeads = new Set([...heads, ...[...headPr].filter(([, number]) => numbers.includes(number)).map(([head]) => head)]);
-        const owed = OWED_UAT_STATES.includes(doc.uat?.state) && prHeads.has(doc.uat.at_head) && !AGENT_UAT_HANDED.includes(agentUatAt(doc, doc.uat.at_head));
-        if (owed) return;
-        if (numbers.length) why += `; PR ${[...new Set(numbers)].map(number => `#${number}`).join(', ')} merged or closed`;
-      } else why += '; a later G1 took over its PRs';
-    }
-    due.push({ entry, why });
+  const sessions = list => new Set(list.map(entry => entry.session));
+  const anywhere = sessions(workingGates(doc).filter(entry => entry.session));
+  return jobsOf(doc).views().flatMap(({ doc: view }) => {
+    const own = sessions(gateChatRule('workingGates', view));
+    return gateChatRule('finishedGatesOf', view).filter(({ entry }) => !own.has(entry.session) && !anywhere.has(entry.session));
   });
-  return due;
 }
 
 // The controller records a gate's host session after launching it (host, and session when the host
@@ -1810,7 +1888,7 @@ function closeDueOf(doc) {
 // min_toolkit reaches the release that reads it (`readersReady`, programme-readers.cjs). The controller's own
 // sessions (the parent's holder, its earlier holders and the calling session's own host ID,
 // `controllerSessions`) are never recorded as a gate's.
-function recordGateSession(doc, { assignment, host = null, session = null, closed = false, seen = false, readersReady: ready = false, replace = false, reason = null, now = null, controllerSessions = [] } = {}) {
+function recordGateSession(doc, { assignment, host = null, session = null, closed = false, seen = false, readersReady: ready = false, replace = false, reason = null, now = null, controllerSessions = [], computer = null } = {}) {
   if (!ASSIGNMENT_ID.test(String(assignment || ''))) throw new ProgrammeError('USAGE', 'gate-session needs --assignment <id>.');
   if ([Boolean(closed), Boolean(host), Boolean(seen)].filter(Boolean).length !== 1) throw new ProgrammeError('USAGE', 'gate-session needs exactly one of --host <host> (after the launch), --seen (after seeing it still working) or --closed (after the close).');
   if ((closed || seen) && (session || replace || reason)) throw new ProgrammeError('USAGE', `gate-session --${closed ? 'closed' : 'seen'} takes no --host-session, --replace or --reason.`);
@@ -1838,8 +1916,8 @@ function recordGateSession(doc, { assignment, host = null, session = null, close
     return next;
   }
   if (seen) {
-    if (!ready) throw new ProgrammeError('READERS_NOT_READY', `gate-session --seen writes a key older Toolkit copies refuse, so it waits until the binding's min_toolkit is ${require('./programme-readers.cjs').NEW_READERS_SINCE} or later. Until then, record the task paused or blocked, or dispose its TASK_IDLE with the reason.`);
-    if (next.gate?.assignment?.id !== assignment || !['ASSIGNED', 'ACTIVE'].includes(next.gate?.state)) throw new ProgrammeError('GATE_STATE', `Assignment ${assignment} is not the assigned or active gate of #${next.issue}, so it cannot be seen working.`);
+    if (!ready) throw new ProgrammeError('READERS_NOT_READY', `gate-session --seen writes a key older Toolkit copies refuse, so it waits until the binding's min_toolkit is ${require('./programme-readers.cjs').NEW_READERS_SINCE} or later. Until then, record the task on hold or blocked, or dispose its TASK_IDLE with the reason.`);
+    if (!jobsOf(next).live().some(({ doc: view }) => view.gate.assignment?.id === assignment && ['ASSIGNED', 'ACTIVE'].includes(view.gate.state))) throw new ProgrammeError('GATE_STATE', `Assignment ${assignment} is not the assigned or active gate of #${next.issue}, so it cannot be seen working.`);
     const open = list.filter(item => item.assignment === assignment && !item.closed_at);
     if (!open.length) throw new ProgrammeError('GATE_STATE', `The session of assignment ${assignment} on #${next.issue} is already recorded as closed.`);
     const at = timeText(now) ? now : new Date().toISOString();
@@ -1852,26 +1930,40 @@ function recordGateSession(doc, { assignment, host = null, session = null, close
   if (entry.host && !replace) {
     throw new ProgrammeError('GATE_SESSION_RECORDED', `Assignment ${assignment} on #${next.issue} already has its ${entry.host} session recorded${entry.session ? '' : ' (no session ID)'}. To change it: gate-session --issue ${next.issue} --assignment ${assignment} --host <host> [--host-session <id>] --replace --reason <why>.`);
   }
-  entry.host = host;
-  entry.session = wanted;
+  Object.assign(entry, { host, session: wanted });
+  if (computer) entry.computer = computer; else delete entry.computer;
   if (replace) entry.reason = String(reason).trim();
   return next;
 }
 
 // Adds the heads a pass saw (`seen`, from PR discovery, then the tracked PR's head) to the task's
-// private.pr_heads. A head already listed keeps its place, so a pass that sees nothing new writes
-// nothing; only the task's own PRs stay listed; past the limit the oldest go first, except the head
-// an owed UAT names.
+// private.pr_heads. A head already listed keeps its place; only the task's own PRs stay listed. Past the
+// limit the first to stay is the head an owed UAT names, then each open PR's head, its heads that carry a
+// review verdict, each finished PR's head, and the other heads since pushed over, newest first. That order never turns on which heads the list already held, so a
+// pass that sees nothing new picks the same ones and writes nothing.
 function notePrHeads(child, seen = []) {
-  const task = new Set([child.pr?.number, ...(child.prs || []).map(pr => pr.number)].filter(number => isInt(number, 1)));
+  const own = [child.pr, ...(child.prs || [])].filter(pr => isInt(pr?.number, 1));
+  const task = new Set(own.map(pr => pr.number));
   const heads = [];
-  for (const entry of [...(child.private?.pr_heads || []), ...seen, { pr: child.pr?.number, head: child.pr?.head }]) {
+  const now = [...seen, { pr: child.pr?.number, head: child.pr?.head }];
+  for (const entry of [...(child.private?.pr_heads || []), ...now]) {
     if (task.has(entry.pr) && isSha(entry.head) && !heads.some(kept => kept.head === entry.head)) heads.push({ pr: entry.pr, head: entry.head });
   }
-  while (heads.length > PR_HEADS_LIMIT) heads.splice(heads.findIndex(entry => entry.head !== child.uat?.at_head), 1);
+  if (heads.length > PR_HEADS_LIMIT) {
+    const open = new Set(own.filter(pr => ['OPEN', 'DRAFT'].includes(pr.state)).map(pr => pr.number));
+    const newest = new Map([...heads, ...now.filter(entry => isSha(entry.head))].map(entry => [entry.pr, entry.head]));
+    const reviewed = reviewedHeads(child);
+    const rank = entry => (entry.head === child.uat?.at_head ? 0 : newest.get(entry.pr) === entry.head ? (open.has(entry.pr) ? 1 : 3)
+      : open.has(entry.pr) ? (reviewed.has(entry.head) ? 2 : 4) : 5);
+    const stay = new Set(heads.map((entry, at) => ({ entry, at, rank: rank(entry) })).sort((a, b) => a.rank - b.rank || b.entry.pr - a.entry.pr || b.at - a.at).slice(0, PR_HEADS_LIMIT).map(({ entry }) => entry));
+    heads.splice(0, heads.length, ...heads.filter(entry => stay.has(entry)));
+  }
   if (heads.length || child.private?.pr_heads) child.private = { ...child.private, pr_heads: heads };
   return child;
 }
+
+// The heads a command read live (`seen`) kept on a task with named jobs, so each job keeps the pull request it named.
+const keepHeads = (next, seen = []) => (next && seen.length && jobsOf(next).named ? notePrHeads(withHeads(next, seen)) : next);
 
 // A merged task the controller keeps open on purpose: why, since when, and the merged or closed PRs
 // it was set over (the write stamps both). It lives in the child's private part, which every Toolkit
@@ -1929,25 +2021,24 @@ function openPrHeads(doc) {
     .sort((a, b) => a[0] - b[0] || String(a[1]).localeCompare(String(b[1])));
 }
 
-// The facts that are real work on a task (INT-TK421-1507): its lifecycle, gate (role, state,
-// assignment, returns), PRs (number, state, head), every head the passes noted on the task's open PRs
-// (private.pr_heads: a push to any open task PR, stacked ones included, is work), review verdicts, UAT
-// and the agent's UAT result, blockers, release and ticked rows. Bookkeeping (journals seen, private
-// stamps, pending effects, attention, the Toolkit version stamp) is left out.
+// The facts that are real work on a task (INT-TK421-1507, narrowed by INT-TK1467-5): its gate (role,
+// state, assignment, returns), PRs (number, state, head), every head the passes noted on the task's open
+// PRs (private.pr_heads: a push to any open task PR, stacked ones included, is work), review verdicts, UAT
+// and the agent's UAT result. The controller's records (lifecycle, blockers, release, ticked rows, next
+// actions) and bookkeeping (journals seen, private stamps, pending effects, attention, the Toolkit version
+// stamp) are left out.
 function workDigest(doc) {
-  const gate = doc.gate || {};
   const agent = doc.private?.agent_uat;
+  const gateOf = (gate = {}) => ({ role: gate.role ?? null, state: gate.state ?? null, assignment: gate.assignment?.id ?? null, returns: (gate.returns || []).map(entry => [entry.return_id ?? null, entry.consumed ?? null, entry.verdict ?? null]) });
+  const named = jobsOf(doc).views().filter(({ name }) => name !== MAIN);
   return JSON.stringify(canonical({
-    lifecycle: doc.lifecycle ?? null,
-    gate: { role: gate.role ?? null, state: gate.state ?? null, assignment: gate.assignment?.id ?? null, returns: (gate.returns || []).map(entry => [entry.return_id ?? null, entry.consumed ?? null, entry.verdict ?? null]) },
+    gate: gateOf(doc.gate || {}),
+    ...(named.length ? { jobs: named.map(({ name, doc: view }) => [name, gateOf(view.gate), view.review.verdicts]) } : {}),
     prs: [doc.pr, ...(doc.prs || [])].filter(isObject).map(pr => [pr.number ?? null, pr.state ?? null, pr.head ?? null]),
     heads: openPrHeads(doc),
     review: doc.review?.verdicts || [],
     uat: doc.uat || null,
     agent: isObject(agent) ? [agent.state ?? null, agent.at_head ?? null] : null,
-    blockers: doc.blockers || [],
-    release: doc.release ?? null,
-    ticked: doc.private?.done_when?.ticked ?? null,
   }));
 }
 
@@ -2247,6 +2338,14 @@ function newParent({ repository, parentIssue, outcomes = [], releasePlan = null 
   };
 }
 
+// The line the controller runs on this computer to set a queue number, and the finding in words with it.
+function numberCommand(args) {
+  return require('../../../repo/scripts/toolkit-user-state.cjs').programmeCommand(`${args} --controller --session <id>`);
+}
+const queueDueText = problems => queueNumbers.dueText(problems, numberCommand);
+
+// A task nobody has placed yet, found by the sweep or filed by governance setup: it has no queue number.
+function newOutcome({ issue, parent, ...more }) { return { issue, class: 'COMMITTED', parent, order: queueNumbers.NO_NUMBER, ...more }; }
 function lifecycleForClass(cls) {
   if (cls === 'COMPLETED') return 'DONE';
   if (cls === 'RETIRED') return 'RETIRED';
@@ -2376,9 +2475,12 @@ function isLaneHolder(child, writer, outcome) {
   return Boolean(child && outcome?.owner_prefix && outcome.owner_prefix === writer?.prefix && isHolder(child, writer));
 }
 
-// A recorded head nothing is bound to yet: no gate return, review or UAT names it.
+// A recorded head nothing is bound to yet: no gate return, review or UAT names it, in the job that holds the
+// tracked pull request (TaskJobs forPr).
 function headUnbound(child) {
-  return !(child?.gate?.returns || []).length && !child?.uat?.state && !child?.review?.state && !(child?.review?.verdicts || []).length;
+  if (!child) return true;
+  const { gate, uat, review } = jobsOf(child).forPr(child.pr?.number);
+  return !(gate?.returns || []).length && !uat?.state && !review?.state && !(review?.verdicts || []).length;
 }
 
 function currentGateAccepted(child) {
@@ -2386,15 +2488,19 @@ function currentGateAccepted(child) {
   return child.gate.state === 'RETIRED' && Boolean(latest?.consumed && latest.verdict === 'ACCEPT');
 }
 
+// The task's completion is accepted once the job that holds its tracked pull request is, and no other job's gate
+// is still open: one slice accepted never completes a task another still works on.
 function completionAccepted(child) {
-  return ['G1', 'G2'].includes(child.gate.role) && currentGateAccepted(child);
+  const jobs = jobsOf(child);
+  const last = jobs.final();
+  return ['G1', 'G2'].includes(last.gate.role) && currentGateAccepted(last) && jobs.over();
 }
 
 // Acceptance the controller logged without a gate lifecycle: a review PASSED whose verdicts at the
 // tracked PR head all passed (with no head tracked, the newest verdict passed), and UAT settled on
 // record at that head. Only the parent's holder writes review and UAT.
 function acceptanceLogged(child) {
-  const { review, pr } = child;
+  const { review, pr } = jobsOf(child).final();
   const verdicts = pr.head ? review.verdicts.filter(verdict => verdict.head === pr.head) : review.verdicts.slice(-1);
   return review.state === 'PASSED' && verdicts.length > 0 && verdicts.every(verdict => verdict.verdict === 'PASSED')
     && CLOSABLE_UAT.includes(uatText(child));
@@ -2431,15 +2537,31 @@ function assignmentUsed(doc, id) {
     || (Array.isArray(doc.private?.gate_history) && doc.private.gate_history.some(entry => entry?.assignment === id));
 }
 
+// Two jobs of a task never share an assignment or a pull request: an assignment ID another job used, or a
+// `forPr` another job holds, is refused before job `name` takes it. `seen`: the heads read live (programme-job-heads.cjs).
+function refuseShared(doc, name, { assignment, forPr = null, seen = [] }) {
+  const jobs = jobsOf(withHeads(doc, seen));
+  const used = jobs.ofAssignment(assignment);
+  if (used !== null && used !== name) throw new ProgrammeError('USAGE', `Assignment ${assignment} was used before, on ${sliceText(used)} of #${doc.issue}; every assignment needs a new id.`);
+  const holder = forPr === null ? null : jobs.holderOf(forPr, name);
+  if (holder !== null) throw new ProgrammeError('PR_HELD', `PR #${forPr} belongs to ${sliceText(holder)} of #${doc.issue}, and two jobs never work on one pull request. Nothing was written. Controller: start its fix round there (--slice ${holder}).`);
+}
+
 // The controller (or the lane holding this child) issues an assignment. Only the session bound to the
-// current assignment may journal; nothing else can make a gate live. A G2 never takes over a live G1
-// that has not returned (ASSIGNED or ACTIVE, no unconsumed return of its own): its READY could then no longer be
-// recorded (only the live assignment returns), so REVIEW_DUE could never name it. A reviewer parked
-// with its builder (INT-TK421-1452) is launched early but assigned here at its go-ahead, after the
-// READY return is recorded; to review without one, the builder is interrupted first.
-function assignGate(doc, { assignment, role, supersede = false, reason = null, now = null }) {
-  if (!ASSIGNMENT_ID.test(String(assignment || ''))) throw new ProgrammeError('USAGE', 'assign needs --assignment <id> (letters, digits, dot, dash or underscore; up to 60).');
-  if (!GATE_ROLES.includes(role)) throw new ProgrammeError('USAGE', '--role must be G0, G1 or G2.');
+// current assignment may journal; nothing else can make a gate live. `slice` names the job it starts or goes
+// on with (assignedJob). What refuses the start is programme-gate-start.cjs refuseAssign.
+function assignGate(doc, { slice = null, ...start }) {
+  if (!ASSIGNMENT_ID.test(String(start.assignment || ''))) throw new ProgrammeError('USAGE', 'assign needs --assignment <id> (letters, digits, dot, dash or underscore; up to 60).');
+  if (!GATE_ROLES.includes(start.role)) throw new ProgrammeError('USAGE', '--role must be G0, G1 or G2.');
+  const name = assignedJob(doc, { slice, supersede: start.supersede });
+  refuseShared(doc, name, start);
+  return keepHeads(changeJob(doc, name, view => assignJob(view, { slice, ...start })), start.seen);
+}
+// The job an assign acts on: the one `slice` names, new or not; a --supersede that names none replaces the only
+// live one, never one of two; anything else is the task's own.
+const assignedJob = (doc, { slice = null, supersede = false }) => slice ?? (supersede ? jobsOf(doc).pick(null, view => LIVE_GATE_STATES.includes(view.gate.state), 'assign --supersede') : MAIN);
+
+function assignJob(doc, { slice, assignment, role, supersede = false, reason = null, now = null, forPr = null }) {
   const next = clone(doc);
   const gate = next.gate;
   if (gate.assignment?.id === assignment) {
@@ -2448,28 +2570,15 @@ function assignGate(doc, { assignment, role, supersede = false, reason = null, n
   }
   if (assignmentUsed(next, assignment)) throw new ProgrammeError('USAGE', `Assignment ${assignment} was used before; every assignment needs a new id.`);
   if (next.lifecycle === 'RETIRED') throw new ProgrammeError('GATE_STATE', `#${next.issue} is retired. Controller: change its lifecycle before assigning a gate.`);
-  const live = LIVE_GATE_STATES.includes(gate.state);
-  if (supersede) {
-    if (!live) throw new ProgrammeError('GATE_STATE', `--supersede replaces a live assignment, and #${next.issue} has none (${gate.state || 'no gate'}).`);
-    const submitted = gate.returns.some(entry => entry.assignment === gate.assignment?.id && !entry.consumed);
-    if (role === 'G2' && gate.role === 'G1' && ['ASSIGNED', 'ACTIVE'].includes(gate.state) && !submitted) {
-      const builder = gate.assignment?.id || '(none recorded)';
-      throw new ProgrammeError('READY_NOT_RECORDED', `#${next.issue}'s builder ${builder} has not returned READY (${gate.state}), so its review is not assigned yet. Controller: record its READY return first (return --record <id> --issue ${next.issue} --assignment ${builder} --at-head <sha>), then assign the G2; a reviewer parked with its builder is launched early but assigned at its go-ahead. To review without a return, interrupt the builder first (interrupt --issue ${next.issue} --reason <why>).`);
-    }
-    endAssignment(next, 'SUPERSEDED', needsReason(reason, 'assign --supersede'));
-  } else if (live) {
-    throw new ProgrammeError('ASSIGNMENT_LIVE', `#${next.issue} has a live ${gate.role} assignment ${gate.assignment?.id || '(none recorded)'} (${gate.state}). Controller: interrupt it first, or assign with --supersede --reason.`);
-  } else if (gate.state === 'RETIRED' && gate.role === role) {
-    throw new ProgrammeError('GATE_STATE', `The ${role} gate of #${next.issue} was accepted. Controller: reopen it for a correction instead of assigning it again.`);
-  } else if (gate.state === 'RETIRED') {
-    endAssignment(next, 'ACCEPTED');
-  }
+  gateStart().refuseAssign(next, { assignment, role, supersede, forPr, slice, live: LIVE_GATE_STATES.includes(gate.state) });
+  if (supersede) endAssignment(next, 'SUPERSEDED', needsReason(reason, 'assign --supersede'));
+  else if (gate.state === 'RETIRED') endAssignment(next, 'ACCEPTED');
   gate.assignment = { id: assignment, role };
   gate.role = role;
   gate.state = 'ASSIGNED';
   gate.session_id = null;
   gate.route = null;
-  noteGateSession(next, { assignment, role, now });
+  noteGateSession(next, { assignment, role, now, forPr });
   if (['PLANNED', 'DONE'].includes(next.lifecycle)) next.lifecycle = 'ACTIVE';
   next.next_action = `Executor: bind to assignment ${assignment} and start ${role}`;
   return next;
@@ -2477,8 +2586,19 @@ function assignGate(doc, { assignment, role, supersede = false, reason = null, n
 
 // The controller reopens a gate. An accepted (RETIRED) gate gets a new assignment for its correction,
 // in the role `role` names (its own role when none is named), which removes the acceptance; a submitted return is sent back (REOPEN); a gate waiting on the owner
-// continues once the controller has recorded the answer.
-function reopenGate(doc, { reason, assignment = null, role = null, now = null }) {
+// continues once the controller has recorded the answer. `slice` names the job (reopenedJob).
+const REOPENS = ['RETIRED', 'SUBMITTED', 'WAITING_OWNER'];
+// The job a reopen acts on: the one `slice` names, else the only one whose gate it can reopen: an accepted gate
+// with an assignment for its correction, a returned or waiting one without.
+const reopenedJob = (doc, { slice = null, assignment = null }) => jobsOf(doc).pick(slice, view => REOPENS.includes(view.gate.state) && (view.gate.state === 'RETIRED') === Boolean(assignment), 'reopen');
+function reopenGate(doc, { slice = null, ...again }) {
+  needsReason(again.reason, 'reopen');
+  const name = reopenedJob(doc, { slice, assignment: again.assignment });
+  if (again.assignment) refuseShared(doc, name, again);
+  return keepHeads(changeJob(doc, name, view => reopenJob(view, again)), again.seen);
+}
+
+function reopenJob(doc, { reason, assignment = null, role = null, now = null, forPr = null }) {
   const why = needsReason(reason, 'reopen');
   const next = clone(doc);
   const gate = next.gate;
@@ -2492,7 +2612,7 @@ function reopenGate(doc, { reason, assignment = null, role = null, now = null })
     gate.state = 'ASSIGNED';
     gate.session_id = null;
     gate.route = null;
-    noteGateSession(next, { assignment, role: gate.role, now });
+    noteGateSession(next, { assignment, role: gate.role, now, forPr });
     if (['PLANNED', 'DONE'].includes(next.lifecycle)) next.lifecycle = 'ACTIVE';
     next.next_action = `Executor: bind to assignment ${assignment} and correct ${gate.role}`;
     return next;
@@ -2515,8 +2635,13 @@ function reopenGate(doc, { reason, assignment = null, role = null, now = null })
 }
 
 // The controller (or the lane holding this child) stops a live assignment, for example after a lost
-// session. Journals for it are stale from then on.
-function interruptGate(doc, { reason }) {
+// session. Journals for it are stale from then on. `slice` names the job, needed once more than one is live.
+function interruptGate(doc, { reason, slice = null }) {
+  needsReason(reason, 'interrupt');
+  return changeJob(doc, jobsOf(doc).pick(slice, view => LIVE_GATE_STATES.includes(view.gate.state), 'interrupt'), view => interruptJob(view, { reason }));
+}
+
+function interruptJob(doc, { reason }) {
   const why = needsReason(reason, 'interrupt');
   const next = clone(doc);
   if (!LIVE_GATE_STATES.includes(next.gate.state)) {
@@ -2528,187 +2653,16 @@ function interruptGate(doc, { reason }) {
   return next;
 }
 
-// The controller records an executor's return from its report, for a session without the turn-end
-// hook (cloud and Projects threads): completion mode toolkit_assisted. Returns are kept by return ID.
-function recordReturn(doc, { returnId, assignment, atHead = null, mode = 'toolkit_assisted' }) {
-  if (!RETURN_ID.test(String(returnId || ''))) throw new ProgrammeError('USAGE', 'return --record needs a return ID (letters, digits, dot, dash or underscore; up to 80).');
-  if (!ASSIGNMENT_ID.test(String(assignment || ''))) throw new ProgrammeError('USAGE', 'return --record needs --assignment <id>.');
-  if (!optional(atHead, isSha)) throw new ProgrammeError('USAGE', '--at-head must be a full 40-character SHA.');
-  const next = clone(doc);
-  const gate = next.gate;
-  if (gate.assignment?.id !== assignment || !LIVE_GATE_STATES.includes(gate.state)) {
-    throw new ProgrammeError('STALE_ASSIGNMENT', `Assignment ${assignment} is not the live assignment of #${next.issue} (current: ${gate.assignment?.id || 'none'}, ${gate.state || 'no gate'}); its return is not recorded.`);
-  }
-  const existing = gate.returns.find(entry => entry.return_id === returnId);
-  if (existing) {
-    if (existing.consumed) throw new ProgrammeError('RETURN_CONFLICT', `Return ${returnId} was already consumed as ${existing.verdict}; a new submission needs a new return ID.`);
-    return null;
-  }
-  if (!['ASSIGNED', 'ACTIVE'].includes(gate.state)) {
-    throw new ProgrammeError('GATE_STATE', `#${next.issue} is ${gate.state}; a new return is recorded only while the gate is assigned or active.`);
-  }
-  gate.returns.push({ return_id: returnId, verdict: null, consumed: false, epoch: next.fence.epoch, assignment, at_head: atHead, mode });
-  gate.state = 'SUBMITTED';
-  next.next_action = `Controller: consume return ${returnId}`;
-  return next;
+// Recording, consuming and capturing returns (programme-gate-returns.cjs), with what they share with the gate
+// commands above.
+function gateReturns() {
+  const { GateReturns } = require('./programme-gate-returns.cjs');
+  return new GateReturns({ LIVE_GATE_STATES, ASSIGNMENT_ID, RETURN_ID, SESSION_HASH, VERDICTS, isDecisionHolder, jobsOf, shortSha,
+    changeJob, keepHeads, assignmentRole, logGate, needsReason, clone, optional, isInt, isObject, isSha, isText });
 }
-
-// LIFE-1: returns are consumed by return ID, never by session. REOPEN keeps the assignment and its
-// session; the next submission needs a new return ID. Only the parent's holder consumes a return, and a
-// G1 acceptance needs a G2 review PASSED at the live PR head (`liveHead`, else the recorded PR head).
-// A consumed verdict is final, with one exception: the newest return consumed WAITING_OWNER takes the
-// owner's answer (ACCEPT or REOPEN, with `reason`) once, while the gate still waits at the same epoch
-// and assignment; ACCEPT runs the same checks as a first ACCEPT.
-// A G2 return is judged by `review`, the newest trusted `Toolkit-G2:` verdict the caller read from the
-// PR the return was made on for the return's head ({ verdict: PASS|FAIL, head, link, pr }, else
-// { checked: [PRs read] } or null): ACCEPT needs a PASS at that head and records it in `review`; a FAIL
-// there allows only REOPEN and is recorded as NOT_PASSED. Refusals name the PR read.
-// A G2 ACCEPT closes every older assignment's unconsumed return in the same write: a G1 return at the
-// passed head as ACCEPT, any other as REOPEN. Every consume is logged in the gate trail with `now`.
-function consumeReturn(doc, { returnId, verdict, writer = null, parentDoc = null, liveHead = undefined, review = undefined, reason = null, now = null }) {
-  if (!VERDICTS.includes(verdict)) throw new ProgrammeError('USAGE', '--verdict must be ACCEPT, REOPEN or WAITING_OWNER.');
-  if (!isDecisionHolder(parentDoc, writer)) throw new ProgrammeError('ROLE_REFUSED', 'Only the holder of the parent document (the controller) consumes a gate return.');
-  const next = clone(doc);
-  const entry = next.gate.returns.find(item => item.return_id === returnId);
-  if (!entry) throw new ProgrammeError('RETURN_UNKNOWN', `No return ${returnId} on issue ${next.issue}.`);
-  let answer = null;
-  if (entry.consumed) {
-    if (entry.verdict === verdict) return null;
-    if (entry.verdict !== 'WAITING_OWNER' || verdict === 'WAITING_OWNER') {
-      throw new ProgrammeError('RETURN_CONFLICT', `Return ${returnId} was already consumed as ${entry.verdict}, not ${verdict}.`);
-    }
-    const newest = next.gate.returns.at(-1);
-    if (newest.return_id !== returnId) throw new ProgrammeError('STALE_RETURN', `Return ${returnId} is not the newest return (${newest.return_id}); only the newest return waiting on the owner takes the owner's answer.`);
-  }
-  if (entry.epoch !== next.fence.epoch) throw new ProgrammeError('STALE_RETURN', `Return ${returnId} was submitted at epoch ${entry.epoch}; the document is at epoch ${next.fence.epoch}.`);
-  if (entry.assignment && entry.assignment !== next.gate.assignment?.id) {
-    throw new ProgrammeError('STALE_ASSIGNMENT', `Return ${returnId} belongs to assignment ${entry.assignment}; the current assignment is ${next.gate.assignment?.id || 'none'}.`);
-  }
-  if (entry.consumed) {
-    if (next.gate.state !== 'WAITING_OWNER') throw new ProgrammeError('GATE_STATE', `#${next.issue} is ${next.gate.state || 'not assigned'}; the owner's answer is recorded only while the gate still waits on the owner.`);
-    answer = needsReason(reason, `return --consume ${returnId} --verdict ${verdict} (the owner's answer)`);
-  } else {
-    const latest = next.gate.returns.filter(item => !item.consumed).at(-1);
-    if (latest.return_id !== returnId) throw new ProgrammeError('STALE_RETURN', `Return ${returnId} is not the latest submission (${latest.return_id}).`);
-    if (next.gate.state !== 'SUBMITTED') throw new ProgrammeError('GATE_STATE', `#${next.issue} is ${next.gate.state || 'not assigned'}; only a submitted return is consumed.`);
-  }
-  if (reason != null && !isText(String(reason).trim())) throw new ProgrammeError('USAGE', '--reason needs text.');
-  if (verdict === 'ACCEPT' && next.gate.role === 'G1') {
-    // The command line passes the live PR head; without it the last observed head is used.
-    const head = liveHead === undefined ? next.pr.head : liveHead;
-    // A body-only review carry at that head (the caller read it as the landing finder does) stands too.
-    const passed = isSha(head) && ((next.review.state === 'PASSED' && next.review.verdicts.some(item => item.verdict === 'PASSED' && item.head === head))
-      || (review?.carried === true && review.head === head));
-    if (!passed) {
-      throw new ProgrammeError('EVIDENCE_STALE', `G1 is accepted only after a G2 review PASSED at the live PR head (${isSha(head) ? shortSha(head) : 'no PR head found'}). Controller: record the G2 verdict at that head first, or consume this return as REOPEN.`);
-    }
-  }
-  const at = isText(now) ? now : new Date().toISOString();
-  // A verdict read from a PR other than the tracked one names that PR in the gate trail.
-  let reviewedOn = null;
-  if (next.gate.role === 'G2' && verdict !== 'WAITING_OWNER') {
-    // The verdict counts only at the head this return judged (its at_head, else the head the caller read).
-    const found = isObject(review) && isSha(review.head) && (!isSha(entry.at_head) || review.head === entry.at_head) ? review : null;
-    // The PR the caller read: the one the verdict came from, else every PR it checked, else the tracked one.
-    const checked = isObject(review) && Array.isArray(review.checked) ? review.checked.filter(number => isInt(number, 1)) : [];
-    const pr = isInt(found?.pr, 1) ? `PR #${found.pr}` : checked.length ? `${checked.length > 1 ? 'PRs' : 'PR'} ${checked.map(number => `#${number}`).join(' or ')}`
-      : next.pr?.number ? `PR #${next.pr.number}` : 'the task PR';
-    if (isInt(found?.pr, 1) && found.pr !== next.pr?.number) reviewedOn = found.pr;
-    if (verdict === 'ACCEPT' && found?.verdict === 'FAIL') {
-      throw new ProgrammeError('REVIEW_FAILED', `The newest G2 verdict on ${pr} at ${shortSha(found.head)} is FAIL (${found.link}). Controller: consume this return as REOPEN; it records the FAIL.`);
-    }
-    if (verdict === 'ACCEPT' && found?.verdict !== 'PASS') {
-      const head = isSha(entry.at_head) ? shortSha(entry.at_head) : 'the live head';
-      throw new ProgrammeError('EVIDENCE_MISSING', `No G2 PASS for ${head} on ${pr} from an account that can write here. Controller: have the G2 post its \`Toolkit-G2: PASS <head> tier=<tier>\` verdict there, then consume again, or consume as REOPEN. Nothing was written.`);
-    }
-    if (found && ['PASS', 'FAIL'].includes(found.verdict)) {
-      const outcome = found.verdict === 'PASS' ? 'PASSED' : 'NOT_PASSED';
-      if (verdict === 'ACCEPT' || outcome === 'NOT_PASSED') {
-        next.review.verdicts = [...next.review.verdicts.filter(item => item.head !== found.head), { reviewer: next.gate.assignment?.id || 'G2', head: found.head, verdict: outcome }];
-        next.review.state = outcome;
-      }
-    }
-    if (verdict === 'ACCEPT') {
-      for (const older of next.gate.returns) {
-        if (older.consumed || older === entry || (older.assignment && older.assignment === next.gate.assignment?.id)) continue;
-        const role = older.assignment ? assignmentRole(next, older.assignment) : null;
-        older.consumed = true;
-        older.verdict = role === 'G1' && older.at_head === found.head ? 'ACCEPT' : 'REOPEN';
-        logGate(next, { assignment: older.assignment || null, role, ended: 'CLOSED_BY_G2', return_id: older.return_id, verdict: older.verdict, at });
-      }
-    }
-  }
-  entry.consumed = true;
-  entry.verdict = verdict;
-  next.gate.state = verdict === 'REOPEN' ? 'ACTIVE' : verdict === 'WAITING_OWNER' ? 'WAITING_OWNER' : 'RETIRED';
-  const why = answer || (reason != null ? String(reason).trim() : null);
-  logGate(next, { assignment: entry.assignment || next.gate.assignment?.id || null, role: next.gate.role, ended: answer ? 'OWNER_ANSWERED' : 'CONSUMED',
-    return_id: returnId, verdict, ...(why ? { reason: why } : {}), ...(reviewedOn ? { pr: reviewedOn } : {}), at });
-  next.next_action = verdict === 'ACCEPT' ? `Controller: ${next.gate.role} accepted; assign the next gate or record completion`
-    : verdict === 'REOPEN' ? `Executor: continue ${next.gate.role}; the next return needs a new return ID`
-      : `Owner: answer the question, then Controller: consume return ${returnId} again as ACCEPT or REOPEN with --reason <the answer>`;
-  return next;
-}
-
-// Reads checkpoint journals into a child document (pure). `observation.files` lists every journal
-// file for the issue ({ name, assignment, session_hash, sha, doc, error }). Only the one session
-// journaling the live assignment moves the gate: ASSIGNED becomes ACTIVE, and a new return in its
-// journal is captured (ACTIVE becomes SUBMITTED). A journal for any other assignment, or for an
-// interrupted, retired or unassigned gate, is reported once as STALE_ASSIGNMENT and never consumed.
-// Two sessions on one live assignment hold the gate (DUPLICATE_SESSION).
-function foldJournals(doc, observation) {
-  const next = clone(doc);
-  const findings = [];
-  const holds = [];
-  const gate = next.gate;
-  const issue = next.issue;
-  const files = observation?.files || [];
-  const seen = { ...(next.journals_seen || {}) };
-  const liveId = LIVE_GATE_STATES.includes(gate.state) ? gate.assignment?.id || null : null;
-  const fresh = file => seen[file.name] !== file.sha;
-  const current = files.filter(file => file.assignment === liveId);
-  for (const file of files.filter(entry => entry.assignment !== liveId)) {
-    if (fresh(file)) {
-      findings.push({ code: 'STALE_ASSIGNMENT', issue, detail: `a checkpoint from assignment ${file.assignment} (session ${file.session_hash.slice(0, 8)}) arrived after that assignment stopped being live; current: ${gate.assignment?.id || 'none'} ${gate.state || ''}`.trim() + '; not consumed' });
-    }
-    seen[file.name] = file.sha;
-  }
-  // The session the controller already saw on this assignment counts even when its journal is gone.
-  const sessions = new Set(current.map(file => file.session_hash));
-  if (current.length && SESSION_HASH.test(String(gate.session_id || ''))) sessions.add(gate.session_id);
-  if (sessions.size > 1) {
-    holds.push({ code: 'DUPLICATE_SESSION', target: `#${issue}`, scope: 'gate',
-      detail: `${sessions.size} sessions are working on assignment ${liveId}; interrupt it and assign one successor` });
-    for (const file of current) seen[file.name] = file.sha;
-  } else if (current.length === 1) {
-    const file = current[0];
-    const journal = file.doc;
-    if (!journal || journal.issue !== issue || journal.assignment !== liveId || journal.session_hash !== file.session_hash) {
-      if (fresh(file)) findings.push({ code: 'JOURNAL_INVALID', issue, detail: `the checkpoint journal for assignment ${liveId} could not be used (${file.error || 'it names another issue, assignment or session'})` });
-    } else {
-      if (journal.last_error && fresh(file)) findings.push({ code: 'JOURNAL_ERROR', issue, since: journal.last_error.at, detail: `the executor's checkpoint hook reported ${journal.last_error.code} at ${journal.last_error.at}` });
-      if (gate.state === 'ASSIGNED') {
-        gate.state = 'ACTIVE';
-        gate.session_id = file.session_hash;
-        gate.route = journal.route ? clone(journal.route) : null;
-        next.next_action = `Executor: working on ${gate.role} (assignment ${liveId})`;
-        findings.push({ code: 'GATE_ACTIVE', issue, detail: `assignment ${liveId} is bound (session ${file.session_hash.slice(0, 8)})` });
-      }
-      const known = new Set(gate.returns.map(entry => entry.return_id));
-      const latest = journal.returns.at(-1);
-      if (gate.state === 'ACTIVE' && latest && !known.has(latest.return_id)) {
-        gate.returns.push({ return_id: latest.return_id, verdict: null, consumed: false, epoch: next.fence.epoch, assignment: liveId, at_head: latest.at_head, mode: 'native' });
-        gate.state = 'SUBMITTED';
-        next.next_action = `Controller: consume return ${latest.return_id}`;
-        findings.push({ code: 'RETURN_CAPTURED', issue, detail: `return ${latest.return_id} (requested ${latest.verdict_requested || 'no verdict'}${latest.at_head ? ` at ${shortSha(latest.at_head)}` : ''}) waits for the controller's verdict` });
-      }
-    }
-    seen[file.name] = file.sha;
-  }
-  for (const name of Object.keys(seen)) if (!files.some(file => file.name === name)) delete seen[name];
-  if (Object.keys(seen).length || next.journals_seen) next.journals_seen = seen;
-  return { doc: next, findings, holds };
-}
+const recordReturn = (...args) => gateReturns().recordReturn(...args);
+const consumeReturn = (...args) => gateReturns().consumeReturn(...args);
+const foldJournals = (...args) => gateReturns().foldJournals(...args);
 
 // RFC 7386 merge patch, limited to the named top-level fields. One exception: in a fixed-shape
 // field (a candidate, UAT or review), a null for a key the shape requires sets that key to null.
@@ -2745,13 +2699,21 @@ function applyPatch(kind, doc, patch, { writer = null, parentDoc = null } = {}) 
       throw new ProgrammeError('ROLE_REFUSED', `Only the holder of the parent document (the controller) records ${[...records, ...(terminal ? ['a DONE or RETIRED lifecycle'] : [])].join(', ')}.`);
     }
   }
-  if (kind === 'parent' && ['outcomes', 'outcome', 'move'].filter(key => Object.hasOwn(patch, key)).length > 1) {
-    throw new ProgrammeError('PATCH_REFUSED', 'A parent patch changes the catalogue with one of outcomes, outcome or move, never two.');
+  if (kind === 'parent' && ['outcomes', 'outcome'].every(key => Object.hasOwn(patch, key))) {
+    throw new ProgrammeError('PATCH_REFUSED', 'A parent patch changes the catalogue with outcomes or outcome, never both.');
+  }
+  // Queue numbers and the record of who was placed when and why are set only by the number command.
+  if (kind === 'parent' && isObject(patch.private) && Object.hasOwn(patch.private, 'queue_numbers')) {
+    throw new ProgrammeError('PATCH_REFUSED', 'private.queue_numbers cannot be patched: the number command records why each task has its queue number.');
   }
   const next = clone(doc);
   for (const [key, value] of Object.entries(patch)) {
     if (kind === 'parent' && key === 'outcome') next.outcomes = applyOutcomePatch(next.outcomes, value);
-    else if (kind === 'parent' && key === 'move') next.outcomes = moveOutcome(next.outcomes, value);
+    else if (kind === 'parent' && key === 'outcomes' && Array.isArray(value)) {
+      const kept = queueNumbers.keepNumbers(next.outcomes, clone(value));
+      if (kept.refused) throw new ProgrammeError('PATCH_REFUSED', `${kept.refused}.`);
+      next.outcomes = kept.outcomes;
+    }
     // Lists and plain values are replaced whole; objects are merge-patched.
     else if (Array.isArray(value) || !isObject(value)) next[key] = clone(value);
     else next[key] = mergePatch(next[key], value, Object.hasOwn(SHAPES, key) ? SHAPES[key] : null);
@@ -2763,11 +2725,9 @@ function applyPatch(kind, doc, patch, { writer = null, parentDoc = null } = {}) 
   if (kind === 'child' && next.private?.started_at !== doc.private?.started_at) {
     throw new ProgrammeError('PATCH_REFUSED', 'private.started_at cannot be patched: the sweep sets it the first time the task reads started, and it is never cleared.');
   }
-  // A borrowed lane is recorded only by a gate start (assign or reopen under a lane cap) and cleared by the
-  // next one: a patched record would move a task in or out of the lane count with no start behind it.
-  if (kind === 'child' && JSON.stringify(next.private?.lane_borrow) !== JSON.stringify(doc.private?.lane_borrow)) {
-    throw new ProgrammeError('PATCH_REFUSED', 'private.lane_borrow cannot be patched: assign and reopen record a borrowed lane under a lane cap, and the task\'s next start clears it.');
-  }
+  // A slice is written only by the gate commands, which keep it apart from the task's other jobs.
+  if (kind === 'child' && JSON.stringify(next.private?.jobs) !== JSON.stringify(doc.private?.jobs)) throw new ProgrammeError('PATCH_REFUSED', 'private.jobs cannot be patched: assign, reopen, interrupt and return write a slice.');
+  if (kind === 'child' && JSON.stringify(next.private?.fix_round) !== JSON.stringify(doc.private?.fix_round)) throw new ProgrammeError('PATCH_REFUSED', 'private.fix_round cannot be patched: assign and reopen record the pull request --for-pr names.');
   // Last Updated and the blockers' change time are the write's own stamps (stampChild).
   for (const key of ['worked_at', 'blockers_at']) {
     if (kind === 'child' && next.private?.[key] !== doc.private?.[key]) throw new ProgrammeError('PATCH_REFUSED', `private.${key} cannot be patched: each write stamps it.`);
@@ -2780,9 +2740,10 @@ function applyPatch(kind, doc, patch, { writer = null, parentDoc = null } = {}) 
 }
 
 // A blocker that is the lane's own wait (programme-blockers.cjs laneWait: `task #<n>` naming the task itself
-// or the parent) is never written (INT-TK421-1675, -1702): on 10 Dec 2026 fifteen such blockers ("task #421:
-// ... starts when a build slot frees", a handover note, "task #466: ...") showed their tasks BLOCKED
-// though each waited only for its own lane. A write that adds one is refused; one already stored may stay
+// or the parent, or a wait for a build slot, a free lane or the pick order whatever it names) is never
+// written (INT-TK421-1675, -1702; #1808 row 63): on 10 Dec 2026 fifteen such blockers ("task #421:
+// ... starts when a build slot frees", a handover note, "task #466: ...") and on 14 Dec six ("pr #2092: build
+// slots are full; ...") showed their tasks BLOCKED though each waited only for its own lane. A write that adds one is refused; one already stored may stay
 // or be removed, so the write that clears it passes.
 function refuseLaneWaitBlockers(previous, next, parentDoc) {
   const { laneWait } = require('./programme-blockers.cjs');
@@ -2790,7 +2751,7 @@ function refuseLaneWaitBlockers(previous, next, parentDoc) {
   const own = { issue: next.issue, parent: Number.isSafeInteger(parentDoc?.parent_issue) ? parentDoc.parent_issue : null };
   const added = (Array.isArray(next.blockers) ? next.blockers : []).filter(text => !before.has(text) && laneWait(text, own));
   if (!added.length) return;
-  throw new ProgrammeError('PATCH_REFUSED', `A blocker naming this task (#${next.issue})${own.parent ? ` or the parent (#${own.parent})` : ''} is the lane's own wait, not a prerequisite, so it is never written: ${added.map(text => `"${cutText(text, 120)}"`).join('; ')}. Put that wait (a build slot, a lane, its own gate or a controller handover) in next_action instead; a blocker names another task, a pull request, a Toolkit release or an owner record.`);
+  throw new ProgrammeError('PATCH_REFUSED', `A blocker naming this task (#${next.issue})${own.parent ? ` or the parent (#${own.parent})` : ''}, or waiting for a build slot, a free lane or the pick order whatever it names, is the lane's own wait, not a prerequisite, so it is never written: ${added.map(text => `"${cutText(text, 120)}"`).join('; ')}. Put that wait (a build slot, a free lane or the pick order, its own gate or a controller handover) in next_action instead; a blocker names another task, a pull request, a Toolkit release or an owner record.`);
 }
 
 // Agent UAT first. The agent's UAT record is the controller's, like `uat`: any other writer that
@@ -2823,8 +2784,7 @@ function applyOutcomePatch(outcomes, patch) {
   if (!isObject(patch) || !isInt(patch.issue, 1)) throw new ProgrammeError('USAGE', "An outcome patch needs the task's issue number: { \"issue\": <n>, ...fields }.");
   const at = catalogueIndex(outcomes, patch.issue);
   const refused = Object.keys(patch).filter(key => key !== 'issue' && !OUTCOME_PATCH_FIELDS.includes(key));
-  if (refused.length) throw new ProgrammeError('PATCH_REFUSED', `An outcome patch cannot set ${keyNames(refused)}. It sets ${OUTCOME_PATCH_FIELDS.join(', ')}; change anything else with a whole outcomes patch.`);
-  if (patch.order === null) throw new ProgrammeError('PATCH_REFUSED', 'The order cannot be removed: every task has one.');
+  if (refused.length) throw new ProgrammeError('PATCH_REFUSED', `An outcome patch cannot set ${keyNames(refused)}. It sets ${OUTCOME_PATCH_FIELDS.join(', ')}; a queue number is set with the number command, and anything else with a whole outcomes patch.`);
   const next = outcomes.map(outcome => clone(outcome));
   for (const [key, value] of Object.entries(patch)) {
     if (key === 'issue') continue;
@@ -2834,33 +2794,6 @@ function applyOutcomePatch(outcomes, patch) {
   return next;
 }
 
-// A move: { issue, after } slots one catalogued task right after another in the hand order (`order`,
-// then issue number), so in the same band or queue step it sorts right after that task. The task
-// takes the next order after its new neighbour; a later task that would no longer sort after it is
-// renumbered one past the task before it, so only the tasks after the slot can change, and only
-// their order. A task already in that place keeps every order.
-function moveOutcome(outcomes, move) {
-  if (!isObject(move) || Object.keys(move).some(key => !['issue', 'after'].includes(key)) || !isInt(move.issue, 1) || !isInt(move.after, 1)) {
-    throw new ProgrammeError('USAGE', 'A move takes only issue and after, both issue numbers: { "issue": <n>, "after": <m> }.');
-  }
-  if (move.issue === move.after) throw new ProgrammeError('USAGE', `#${move.issue}: cannot move a task after itself.`);
-  catalogueIndex(outcomes, move.issue);
-  catalogueIndex(outcomes, move.after);
-  const hand = [...outcomes].sort((a, b) => a.order - b.order || a.issue - b.issue);
-  const rest = hand.filter(outcome => outcome.issue !== move.issue);
-  const slot = rest.findIndex(outcome => outcome.issue === move.after) + 1;
-  if (hand[slot]?.issue === move.issue && hand[slot - 1].issue === move.after) return outcomes.map(outcome => clone(outcome));
-  rest.splice(slot, 0, hand.find(outcome => outcome.issue === move.issue));
-  const orders = new Map();
-  let previous = rest[slot - 1].order;
-  for (const outcome of rest.slice(slot)) {
-    const order = outcome.issue === move.issue || outcome.order <= previous ? previous + 1 : outcome.order;
-    orders.set(outcome.issue, order);
-    previous = order;
-  }
-  return outcomes.map(outcome => (orders.has(outcome.issue) && orders.get(outcome.issue) !== outcome.order ? { ...clone(outcome), order: orders.get(outcome.issue) } : clone(outcome)));
-}
-
 // The catalogue position of a task, or OUTCOME_UNKNOWN.
 function catalogueIndex(outcomes, issue) {
   const at = (outcomes || []).findIndex(outcome => outcome.issue === issue);
@@ -2868,23 +2801,20 @@ function catalogueIndex(outcomes, issue) {
   return at;
 }
 
-// A write never adds an older class: an entry may keep one it already had until it is migrated.
+// A write never adds an older class or a saved title: an entry may keep one it already had until it is migrated.
 function refuseNewLegacy(previous, next) {
-  const had = new Map((previous?.outcomes || []).map(outcome => [outcome.issue, outcome.class]));
-  const added = (Array.isArray(next?.outcomes) ? next.outcomes : []).filter(outcome => LEGACY_CLASSES.includes(outcome?.class) && had.get(outcome.issue) !== outcome.class);
+  const had = new Map((previous?.outcomes || []).map(outcome => [outcome.issue, outcome]));
+  const outcomes = (Array.isArray(next?.outcomes) ? next.outcomes : []).filter(isObject);
+  const named = outcomes.filter(outcome => SAVED_NAMES.some(key => outcome[key] !== undefined && had.get(outcome.issue)?.[key] !== outcome[key]));
+  if (named.length) throw new ProgrammeError('PATCH_REFUSED', `${named.map(outcome => `#${outcome.issue}`).join(', ')}: ${SAVED_NAMES.join(' and ')} are gone; the pages show the issue's own title, so rename the issue.`);
+  const added = outcomes.filter(outcome => LEGACY_CLASSES.includes(outcome.class) && had.get(outcome.issue)?.class !== outcome.class);
   if (added.length) throw new ProgrammeError('PATCH_REFUSED', `${added.map(outcome => `#${outcome.issue} ${outcome.class}`).join(', ')}: ${LEGACY_CLASSES.join(', ')} are older class names kept only for migration; use ${CLASSES.join(', ')}.`);
 }
 
-// The update-parent patch that migrates older classes in one step: each becomes COMMITTED and every
-// open entry's order is renumbered in its current sequence (old class, then order, then issue), so
-// CORE, then HARDENING, then LATER work keeps its place. Finished entries are unchanged.
+// The update-parent patch that migrates older classes in one step: each becomes COMMITTED. Every queue number
+// stays as it is.
 function legacyMigrationPatch(parent) {
-  const open = parent.outcomes.filter(outcome => !['COMPLETED', 'RETIRED'].includes(outcome.class))
-    .sort((a, b) => legacyRank(a) - legacyRank(b) || a.order - b.order || a.issue - b.issue);
-  const order = new Map(open.map((outcome, at) => [outcome.issue, at]));
-  return { outcomes: parent.outcomes.map(outcome => (order.has(outcome.issue)
-    ? { ...outcome, class: LEGACY_CLASSES.includes(outcome.class) ? 'COMMITTED' : outcome.class, order: order.get(outcome.issue) }
-    : clone(outcome))) };
+  return { outcomes: parent.outcomes.map(outcome => (LEGACY_CLASSES.includes(outcome.class) ? { ...clone(outcome), class: 'COMMITTED' } : clone(outcome))) };
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -2898,10 +2828,18 @@ function legacyMigrationPatch(parent) {
 // step for that reason). Statuses are never stored by an entry.
 const RELEASE_UPDATES = Object.freeze([
   // The older CORE, HARDENING and LATER classes, retired long ago: the same migration the
-  // CLASS_LEGACY patch made by hand, COMMITTED with the old sequence kept as the order.
+  // CLASS_LEGACY patch made by hand.
   Object.freeze({ id: 'legacy-task-classes', scope: 'parent', per_pass: 1,
     needed: doc => (doc.outcomes || []).some(outcome => LEGACY_CLASSES.includes(outcome.class)),
     apply: doc => ({ ...clone(doc), outcomes: legacyMigrationPatch(doc).outcomes }) }),
+  // The automatic orders and the priority, size and last fields an older Toolkit kept: a queue number is only
+  // ever one the controller gave, so a task without the number command's record has none (QUEUE_NUMBER_DUE
+  // names it). Remove it, with RETIRED_FIELDS, once no governed store holds one.
+  Object.freeze({ id: 'queue-numbers', scope: 'parent', per_pass: 1, needed: queueNumbers.needsClearing, apply: doc => queueNumbers.clearAutomatic(clone(doc)) }),
+  // The titles an older Toolkit saved beside each task (SAVED_NAMES): a renamed task kept its old one on the page.
+  Object.freeze({ id: 'saved-names', scope: 'parent', per_pass: 1,
+    needed: doc => (doc.outcomes || []).some(outcome => SAVED_NAMES.some(key => Object.hasOwn(outcome, key))),
+    apply: doc => ({ ...clone(doc), outcomes: doc.outcomes.map(outcome => Object.fromEntries(Object.entries(clone(outcome)).filter(([key]) => !SAVED_NAMES.includes(key)))) }) }),
 ]);
 
 // Runs the scope entries of registry over docs at the running release. records is the parent's
@@ -2948,6 +2886,10 @@ function runReleaseUpdates({ docs, scope, records = {}, running, now, registry =
 function requiredChecks() {
   return require('./required-checks.cjs');
 }
+// The two lists of a commit's checks GitHub gives, loaded on first use too.
+function commitChecks() {
+  return require('./commit-checks.cjs');
+}
 
 // A read GitHub refused for the workflow runs at a head: it stops, naming the permission it needs, and
 // never reads as passed or done (required-checks.cjs). stopIfRunsRefused checks a GraphQL answer; every
@@ -2959,6 +2901,15 @@ function runsRefusedError() {
 }
 function stopIfRunsRefused(response) {
   if (response?.json?.errors?.length && requiredChecks().runsRefused(response.json.errors)) throw runsRefusedError();
+}
+// The data of a GraphQL answer, the same for every transport. A failed one throws, and `details.refused` says that GitHub
+// refused this account a field (its error type), the one failure a caller may take another route for. `words` adds
+// GitHub's own words, which a cloud run's log leaves out.
+function graphqlData(response, words = () => '') {
+  stopIfRunsRefused(response);
+  const errors = response.json?.errors || [];
+  if (response.status === 200 && !errors.length) return response.json.data;
+  throw new ProgrammeError('GH_GRAPHQL_FAILED', `GraphQL query failed (${response.status})${words() || '.'}`, { refused: errors.length > 0 && errors.every(error => error?.type === 'FORBIDDEN') });
 }
 function checkContexts(contexts, workflowRuns = null) {
   if (requiredChecks().runsHidden(contexts, workflowRuns)) throw runsRefusedError();
@@ -3035,35 +2986,22 @@ function revisionLine(parent, children) {
   return `<!-- programme-state parent=${parent.parent_issue}@${parent.revision} children=${revs} -->`;
 }
 
-// A row's Status is worked out at render time, never stored (INT-TK421-1507, -1516; taskBand). Its first
-// word is the task's one plain state (INT-TK421-1710): WORKING, BLOCKED, COMPLETED or RETIRED, or QUEUED
-// for a task not started; a tag after ` · ` sits under WORKING, never in place of it. `QUEUED`
+// A row's Status is worked out at render time, never stored (INT-TK421-1507, -1516; taskBand). It is the
+// task's one plain state. Only work in flight carries `WORKING · ` (owner, 21 Dec 2026, INT-TK1808-16). `QUEUED`
 // is only for an open task no work has started on (taskStarted); a started task never reads QUEUED
-// again. A started task reads `WORKING · IN PROGRESS` only while a session is really at work on it
-// (liveWork: a checkpoint, a launch or a hand-off inside its window), `WORKING · AWAITING SIGN-OFF` once
-// every row is done and only the owner's UAT, a release, an owner step or the close is left, `BLOCKED`
-// while a readable prerequisite is unmet or the owner owes a decision, `WORKING · LANE HELD` while
-// its lane still holds it (laneHeld), and `WORKING · PAUSED` otherwise, with its reason. A finished outcome (class COMPLETED or RETIRED, or a DONE or RETIRED
-// lifecycle) is COMPLETED or RETIRED. A planned release names where the work merges; it does not change
-// the status. PRs, review and UAT are on the task's own page, which lists every PR. Rows sort by the
-// NOW bands (most recently updated first inside each), the queue in work order (ready rows before
-// blocked ones), then COMPLETED, then RETIRED (graphOrder).
+// again. A started task reads `WORKING · IN PROGRESS` while it has live work (INT-TK1808-1: a session at
+// work, a live gate assignment or an open task pull request; idleBand), `AWAITING SIGN-OFF` once
+// only the owner's UAT, a release, an owner step or the close is left, `BLOCKED` while a readable
+// prerequisite is unmet or the owner owes a decision, `ON HOLD` only while parked on purpose
+// (INT-TK421-1679), else `NEXT UP` (INT-TK421-1760), each with its reason. A finished outcome is
+// COMPLETED or RETIRED. PRs, review and UAT are on the task's own page. The status never orders the rows:
+// every open task is listed by its queue number (graphOrder, INT-TK421-1783).
 const NOW_IN_PROGRESS = 'WORKING · IN PROGRESS';
-const NOW_SIGN_OFF = 'WORKING · AWAITING SIGN-OFF';
-const NOW_PAUSED = 'WORKING · PAUSED';
-// A started task its lane still holds (laneHeld): nothing is at work on it now, but CI, a review, a merge,
-// a fix or an owner wait never free its lane, so it is not free to drop or to leave for another task.
-const NOW_LANE_HELD = 'WORKING · LANE HELD';
+const NOW_NEXT_UP = 'NEXT UP';
+const NOW_SIGN_OFF = 'AWAITING SIGN-OFF';
+const NOW_ON_HOLD = 'ON HOLD';
 const NOW_BLOCKED = 'BLOCKED';
 const QUEUED = 'QUEUED';
-// The bands of work in flight: CURRENT's "In progress" list. Every other NOW row is started work that
-// waits, so it sorts after them (NOW_BANDS) and counts in CURRENT's holds instead.
-const IN_FLIGHT_BANDS = Object.freeze([NOW_IN_PROGRESS]);
-const NOW_BANDS = Object.freeze([NOW_IN_PROGRESS, NOW_SIGN_OFF, NOW_LANE_HELD, NOW_PAUSED, NOW_BLOCKED]);
-const GRAPH_BANDS = Object.freeze([...NOW_BANDS, QUEUED]);
-// The bands whose tasks have a place in the pick order (pickOrder, the graph's Queue #); a task in any other
-// band, or a finished one, shows `-`.
-const PLACE_BANDS = Object.freeze([NOW_IN_PROGRESS, NOW_LANE_HELD, NOW_PAUSED, QUEUED]);
 // The status rule's windows. A gate session is at work while its current assignment wrote a checkpoint
 // journal in the last LIVE_WINDOW_HOURS (a usage-limit stop fits inside it), or for its first
 // LIVE_WINDOW_HOURS after launch before its first checkpoint; a returned gate is the lane's hand-off for
@@ -3143,17 +3081,15 @@ function statusText(outcome, child) {
   return child.lifecycle === 'PLANNED' && !['OPEN', 'DRAFT'].includes(child.pr.state) ? 'QUEUED' : 'IN PROGRESS';
 }
 
-// The task's name: the catalogue name, else the issue title without a leading short code and dash
-// or a leading "Toolkit <version>:".
-// The task's name as written (not escaped); taskName is the same name escaped for a table cell.
-function taskTitle(outcome, issue) {
-  if (outcome.name) return String(outcome.name);
-  const title = String(issue?.title || '').replace(/^Toolkit \d+\.\d+(?:\.\d+)?\s*[:—–-]\s*/, '').replace(/^[A-Z][A-Za-z0-9]*(?:-[A-Z0-9]+)?\s+[—–-]\s+/, '');
-  return title || outcome.label || `#${outcome.issue}`;
+// The task's name: its issue's title as GitHub shows it, from the issue as read or, for a task this pass did
+// not read, from `titles` (unreadTitles); `#n` only when GitHub has no such issue to read. It is never kept in
+// state, so a renamed task is never shown under its old name. taskName is the same title escaped for a table cell.
+function taskTitle(outcome, issue, titles) {
+  return String(issue?.title || titles?.get(outcome.issue) || `#${outcome.issue}`);
 }
 
-function taskName(outcome, issue) {
-  return publicText(taskTitle(outcome, issue));
+function taskName(outcome, issue, titles) {
+  return publicText(taskTitle(outcome, issue, titles));
 }
 
 // When an outcome finished: the state's completion time, else the issue's close time.
@@ -3161,22 +3097,16 @@ function completedAt(child, issue) {
   return child?.completed_at || issue?.closed_at || null;
 }
 
-// Comments Toolkit itself writes on a page (closing stories, repair notices, archives, indexes,
-// managed blocks and intent comments): they are no work on the task.
-const TOOLKIT_COMMENT = /<!-- (?:toolkit-closing|toolkit-parent-repair|programme-page-archive|programme-note-begin|decision-trace-index|decision-trace-directory|decision-index|AI-AGENT-TOOLKIT:)|programme-trace intent=/;
-
-// When a row last changed, as a time in milliseconds, or null: a finished row's completion; a started
-// row's last real work (private.worked_at, else its last write until its first real work) or newest
-// comment a person who can write here wrote (owner, member or collaborator, the rule records use: an
-// outside account's comment on a public task never moves it; bot accounts and Toolkit's own comments
-// left out); a queued row none.
-function lastUpdatedAt(outcome, child, issue, comments) {
-  const writer = new Set(require('./decision-history.cjs').writerComments(comments));
-  const human = comment => writer.has(comment) && !TOOLKIT_COMMENT.test(String(comment.body || '')) && !require('./decision-trace-audit.cjs').isBot(comment);
-  const times = isFinished(outcome, child) ? [completedAt(child, issue)]
-    : graphClass(outcome, child) === 'NOW' ? [child?.private?.worked_at || child?.volatile?.written_at, ...comments.filter(human).map(comment => comment.created_at)] : [];
-  const newest = Math.max(...times.filter(Boolean).map(value => Date.parse(value)).filter(Number.isFinite));
-  return Number.isFinite(newest) ? newest : null;
+// When the task was last worked on (Last Updated), as a time in milliseconds, or null: a finished row's completion;
+// a started row's last real work (private.worked_at, else its last write until its first real work); a
+// queued row none. Read from the task's document alone, so the full pass and the row painter draw the same
+// time. No comment moves it (INT-TK1467-5): agents post records with the owner's account, so a comment
+// says nothing about work on the task.
+function lastUpdatedAt(outcome, child, issue) {
+  const at = isFinished(outcome, child) ? completedAt(child, issue)
+    : graphClass(outcome, child) === 'NOW' ? child?.private?.worked_at || child?.volatile?.written_at : null;
+  const ms = Date.parse(at || '');
+  return Number.isFinite(ms) ? ms : null;
 }
 
 // A time in milliseconds as the graph shows it: `YYYY-MM-DD HH:MM` in Singapore time.
@@ -3184,37 +3114,13 @@ function sgtMinute(ms) {
   return new Date(ms + 8 * HOUR_MS).toISOString().slice(0, 16).replace('T', ' ');
 }
 
-// Started rows by status band (NOW_BANDS: WORKING · IN PROGRESS, WORKING · AWAITING SIGN-OFF, WORKING · LANE HELD, WORKING ·
-// PAUSED, BLOCKED), each band in the queue's order, never by last updated (INT-TK421-1715): a band with places
-// (PLACE_BANDS) by its place in the pick order (pickOrder, the graph's Queue #), the others in work order
-// (queueKey), then by child issue number. Then the one queue in work order (queueOrder, ready rows before
-// blocked ones), so its top row starts next as a lane frees. Then every finished row, oldest completion first
-// and the most recent last (unknown times last). Nested children sort like any other row. The bands come from
-// taskBand with the board facts (`facts`), so the same documents and facts always give the same order, and a
-// task update alone never moves a row inside its band.
-function graphOrder(parent, children, issues, facts) {
+// The one order of the programme's tasks (INT-TK421-1783): every open task by queue number, lowest first,
+// whatever its status (programme-queue-numbers.cjs byNumber: tasks with none last, then by issue), then the
+// finished rows (finishedOrder). The graph, CURRENT's In progress list, the native sub-issues, the archive
+// parts, the owner waits and the owner steps all list in it. Nested children sort like any other row.
+function graphOrder(parent, children, issues) {
   const finished = parent.outcomes.filter(outcome => isFinished(outcome, children.get(outcome.issue)));
-  const active = parent.outcomes.filter(outcome => !finished.includes(outcome));
-  const bands = new Map(active.map(outcome => [outcome.issue, NOW_BANDS.indexOf(statusCell(outcome, children.get(outcome.issue), facts))]));
-  const band = outcome => bands.get(outcome.issue);
-  const places = queuePlaces(parent, children, facts);
-  // A band either places every row or none, so a row with no place only meets others with none.
-  const byPlace = (a, b) => (places.get(a.issue) ?? 0) - (places.get(b.issue) ?? 0);
-  const inFlight = active.filter(outcome => band(outcome) >= 0)
-    .sort((a, b) => band(a) - band(b) || byPlace(a, b) || byWork(a, b));
-  const queued = active.filter(outcome => band(outcome) < 0);
-  return [...inFlight, ...queueOrder(queued).rows, ...finishedOrder(finished, children, issues)];
-}
-
-// The catalogue in the board's order without its session-dependent bands: started rows by `order`
-// and child number, then the queue in work order, then finished rows. Owner waits and owner steps list
-// in it: what they show is read from stored state alone, so they need no journal read.
-function storedOrder(parent, children, issues) {
-  const finished = parent.outcomes.filter(outcome => isFinished(outcome, children.get(outcome.issue)));
-  const active = parent.outcomes.filter(outcome => !finished.includes(outcome));
-  const started = active.filter(outcome => graphClass(outcome, children.get(outcome.issue)) === 'NOW').sort((a, b) => a.order - b.order || a.issue - b.issue);
-  const queued = active.filter(outcome => !started.includes(outcome));
-  return [...started, ...queueOrder(queued).rows, ...finishedOrder(finished, children, issues)];
+  return [...parent.outcomes.filter(outcome => !finished.includes(outcome)).sort(queueNumbers.byNumber), ...finishedOrder(finished, children, issues)];
 }
 
 // Finished rows: COMPLETED, then RETIRED, each oldest completion first (unknown times last).
@@ -3230,80 +3136,6 @@ function finishedOrder(finished, children, issues) {
   const retired = finished.filter(outcome => isRetired(outcome, children.get(outcome.issue)));
   const completed = finished.filter(outcome => !retired.includes(outcome));
   return [...completed.sort(byCompletion), ...retired.sort(byCompletion)];
-}
-
-// The queued rows a free lane cannot take yet, as a set of issue numbers: a row whose state lists a
-// blocker, a row whose `after` names an open task already started (`started`, the NOW rows), and a
-// row whose `after` names a blocked queued row. Rows waiting on each other in a loop are blocked only
-// when one of them is (the least fixed point), so a loop alone never blocks.
-function queueBlocked(queued, children, started, parent = null) {
-  const unfinished = new Set(started.map(outcome => outcome.issue));
-  const holds = child => Boolean(child && holdingWaits(child, parent).length);
-  const blocked = new Set(queued.filter(outcome => holds(children.get(outcome.issue)) || (outcome.after || []).some(number => unfinished.has(number))).map(outcome => outcome.issue));
-  for (let grew = true; grew;) {
-    grew = false;
-    for (const outcome of queued) {
-      if (!blocked.has(outcome.issue) && (outcome.after || []).some(number => blocked.has(number))) { blocked.add(outcome.issue); grew = true; }
-    }
-  }
-  return blocked;
-}
-
-// The four work-order steps of the queue, in order: priority work (`priority` P0 or P1), then quick
-// wins (the controller sized the task S), then all other work (sized M or L, or not sized), then work
-// marked to go last (`last`, or class OPTIONAL). The validator refuses priority with last or OPTIONAL.
-const QUEUE_STEPS = Object.freeze(['priority', 'quick', 'other', 'last']);
-function queueStep(outcome) {
-  if (QUEUE_PRIORITIES.includes(outcome.priority)) return 'priority';
-  if (outcome.last === true || outcome.class === 'OPTIONAL') return 'last';
-  return outcome.size === 'S' ? 'quick' : 'other';
-}
-
-// A queued row's place before dependencies: its step; inside the priority step P0 before P1, then
-// size S, M, L, unsized; then `order`, lowest first. Rows with the same key tie (orderTies).
-function queueKey(outcome) {
-  const step = queueStep(outcome);
-  const inner = step === 'priority' ? [QUEUE_PRIORITIES.indexOf(outcome.priority), outcome.size ? QUEUE_SIZES.indexOf(outcome.size) : QUEUE_SIZES.length] : [];
-  return [QUEUE_STEPS.indexOf(step), ...inner, outcome.order];
-}
-const compareKeys = (a, b) => {
-  for (let at = 0; at < Math.max(a.length, b.length); at += 1) if (a[at] !== b[at]) return (a[at] ?? -1) - (b[at] ?? -1);
-  return 0;
-};
-// Two catalogue entries in work order: by queueKey, then child issue number.
-const byWork = (a, b) => compareKeys(queueKey(a), queueKey(b)) || a.issue - b.issue;
-
-// The queue in work order: { rows, moved, cycles }. Rows sort by queueKey, then child number. Then a
-// row whose `after` names a queued row below it moves to just after its last prerequisite (a hard
-// dependency outranks its step); a finished prerequisite is met already. A row waiting on something
-// (queueBlocked) keeps its place (INT-TK421-1473): the pick order skips it (pickOrder) and it rises on
-// its own once what it waits on clears. Rows waiting on each other in a loop (`cycles`, each a list of
-// issues) keep their key order and their `after` is set aside, so the sort always ends. `moved` maps
-// each moved row to the prerequisite it now follows.
-function queueOrder(queued) {
-  const sorted = [...queued].sort(byWork);
-  const inQueue = new Map(sorted.map(outcome => [outcome.issue, outcome]));
-  const cycles = dependencyCycles(sorted);
-  const looped = new Set(cycles.flat());
-  const needs = outcome => (looped.has(outcome.issue) ? [] : (outcome.after || []).filter(number => inQueue.has(number)));
-  const rows = [];
-  const placed = new Set();
-  const moved = new Map();
-  let waiting = [];
-  const place = outcome => {
-    rows.push(outcome);
-    placed.add(outcome.issue);
-    for (let ready = waiting.find(row => needs(row).every(number => placed.has(number))); ready; ready = waiting.find(row => needs(row).every(number => placed.has(number)))) {
-      waiting = waiting.filter(row => row !== ready);
-      moved.set(ready.issue, outcome.issue);
-      place(ready);
-    }
-  };
-  for (const outcome of sorted) {
-    if (needs(outcome).every(number => placed.has(number))) place(outcome);
-    else waiting.push(outcome);
-  }
-  return { rows, moved, cycles };
 }
 
 // The controller chores (INT-TK421-1529): a task whose next step is one of these is the controller's to-do
@@ -3327,92 +3159,133 @@ function controllerChore(outcome, child, facts) {
   return kind ? { kind, step: CONTROLLER_CHORES[kind] } : null;
 }
 
-// The order a free lane takes work (INT-TK421-1507, -1473, -1603, -1708, -1715): first every WORKING · IN
-// PROGRESS task in work order (queueKey), marked `working`: a lane is at work on it, so the pick skips it, but it
-// keeps its place so the graph's Queue # ranks the tasks being worked on too. Then a home whose lent lane comes back,
-// then the task that borrowed it (programme-lane-home.cjs), then every WORKING · LANE HELD task (its
-// lane goes back to it), then every WORKING · PAUSED task, in each band those whose
-// prerequisites cleared (an UNBLOCKED, `Ready`) first, each part in work order (queueKey); then the
-// QUEUED tasks in work order (queueOrder). A queued task that lists a blocker or waits for an unfinished
-// task (queueBlocked) keeps its place, marked `waits`, and the pick skips it. A paused task whose next
-// step is a controller chore (controllerChore) keeps its place, marked `chore`, and the pick skips it too
-// (INT-TK421-1529). Returns { rows: [{ outcome, band, waits, chore, working }], moved, cycles }; the next pick
-// is the first row that neither waits, is a chore nor is at work (nextPick).
+// The order work is taken in (INT-TK421-1744): every open task by its queue number, lowest first, and nothing
+// ahead of it: no status, size or priority. Each row says why it cannot start now, if it cannot, and keeps its
+// number: `working` (wholeBand atWork: a gate at work or starting, a return waiting on the owner, a running agent UAT),
+// `waits` (blocked, awaiting sign-off, on hold, waiting on its own pull request, or queued with a blocker or an unfinished
+// `after`) or `chore` (its next step is the controller's, controllerChore). A working task stays in its place as a pick for
+// another conflict-free slice (`more`, INT-TK1808-9) unless it waits or has a controller chore (a return waiting on the
+// controller); a quiet gate (`live`: assigned or active with no sign of work for a day, at work with a controller chore to
+// confirm it) is neither picked nor ahead. `after` loops (`cycles`) are set aside. Returns { rows: [{ outcome, number,
+// band, waits, chore, working, live, more }], cycles }; a task with no number has `number` null, sorts last and is never
+// picked (lanePick).
 function pickOrder(parent, children, facts) {
-  const active = parent.outcomes.filter(outcome => !isFinished(outcome, children.get(outcome.issue)));
-  const inBand = band => active.filter(outcome => statusCell(outcome, children.get(outcome.issue), facts) === band).sort(byWork);
-  // A task its lane holds comes before any other (INT-TK421-1603): its lane goes back to it before a new task.
-  const held = inBand(NOW_LANE_HELD);
-  const paused = inBand(NOW_PAUSED);
-  const working = inBand(NOW_IN_PROGRESS).map(outcome => ({ outcome, band: NOW_IN_PROGRESS, waits: false, chore: null, working: true }));
-  const ready = outcome => facts.unblocked.has(outcome.issue);
-  const queued = active.filter(outcome => graphClass(outcome, children.get(outcome.issue)) === QUEUED);
-  const blocked = queueBlocked(queued, children, active.filter(outcome => graphClass(outcome, children.get(outcome.issue)) === 'NOW'), parent.parent_issue);
-  const { rows, moved, cycles } = queueOrder(queued);
-  // A started task that waits on its own pull request keeps its place, marked `waits`: there is nothing to start
-  // while that PR moves, held by its lane or paused (on hold, or every row ticked; PR 1823 G2 L3).
-  const ownWaits = outcome => !ready(outcome) && blockerWaits(children.get(outcome.issue)).some(ownPrWait(children.get(outcome.issue), facts));
-  const started = band => outcome => ({ outcome, band, waits: ownWaits(outcome), chore: controllerChore(outcome, children.get(outcome.issue), facts) });
-  // A home whose lent lane comes back is its lane's next start, then the task that borrowed it (its lane
-  // went back) is the first pick for a free lane, ahead of every other held and paused task (INT-TK421-1708).
-  const back = laneHomes().homesBack(facts.lanes);
-  const went = outcome => Number.isSafeInteger(laneHomes().wentBack(outcome.issue, facts.lanes));
-  const first = [...held.filter(outcome => back.has(outcome.issue)).map(started(NOW_LANE_HELD)), ...paused.filter(went).map(started(NOW_PAUSED))];
-  const rest = list => list.filter(outcome => !first.some(row => row.outcome === outcome));
-  return {
-    rows: working.concat(first, [...rest(held).filter(ready), ...rest(held).filter(outcome => !ready(outcome))].map(started(NOW_LANE_HELD)))
-      .concat([...rest(paused).filter(ready), ...rest(paused).filter(outcome => !ready(outcome))].map(started(NOW_PAUSED)))
-      .concat(rows.map(outcome => ({ outcome, band: QUEUED, waits: blocked.has(outcome.issue), chore: null }))),
-    moved,
-    cycles,
-  };
+  const active = parent.outcomes.filter(outcome => !isFinished(outcome, children.get(outcome.issue))).sort(queueNumbers.byNumber);
+  const open = new Set(active.map(outcome => outcome.issue));
+  const cycles = dependencyCycles(queuedOutcomes(parent, children));
+  const loopOf = new Map(cycles.flatMap(loop => loop.map(issue => [issue, loop])));
+  const rows = active.map(outcome => {
+    const child = children.get(outcome.issue);
+    const read = taskBand(outcome, child, facts);
+    const band = read.status;
+    // Live work (atWork), not every IN PROGRESS row: an open pull request's next step is still picked.
+    const working = Boolean(read.atWork);
+    const queuedWaits = () => Boolean(child && holdingWaits(child, parent.parent_issue).length)
+      || (outcome.after || []).some(number => open.has(number) && !loopOf.get(outcome.issue)?.includes(number));
+    const ownWaits = () => !facts.unblocked.has(outcome.issue) && [...blockerWaits(child).filter(entry => !entry.wait?.holds), ...holdingWaits(child, parent.parent_issue)].some(ownPrSteps().ownPrWait(child, facts));
+    // An ON HOLD task is parked on purpose: the pick never takes it, and it keeps its number (INT-TK421-1679).
+    const held = [NOW_BLOCKED, NOW_SIGN_OFF, NOW_ON_HOLD].includes(band) || (band === QUEUED ? queuedWaits() : ownWaits());
+    const waits = !working && held;
+    // `more`: another slice beside the running one, never past a wait or the working task's own controller chore.
+    const more = working && !held && !controllerChore(outcome, child, facts);
+    return { outcome, number: queueNumbers.numbered(outcome) ? outcome.order : null, band, waits, chore: working || waits ? null : controllerChore(outcome, child, facts), working, live: working || workLive(outcome, child, facts), more };
+  });
+  return { rows, cycles };
 }
 
-// A row of the pick order a free lane may take: it neither waits, is a controller chore nor is at work.
-const nextPick = row => !row.waits && !row.chore && !row.working;
+// A row of the pick order that can start now: it neither waits, is a controller chore nor is at work. A pick also
+// has a number (lanePick): a task nobody has placed is never picked.
+const canStart = row => !row.waits && !row.chore && !row.working;
+// A row a free lane takes (INT-TK1808-9): a new start on a task with no live work, or another slice of a working one.
+const lanePick = row => row.number !== null && (row.more || (canStart(row) && !row.live));
 
-// Lanes in use (INT-TK421-1405, -1452, -1507): on each unfinished task a gate session is at work on
-// (workLive, a live gate rather than an agent UAT), its recorded gate sessions still open (no close
-// recorded, not due to close), each its own lane, except that a G1 builder and the G2 reviewer started
-// with it (parked until READY) on one task are one lane; at least one. A codex-exec run counts only while
-// it is the live assignment (it records no close). A finished task, or one nobody is on, takes no lane,
-// nor does one whose next step is a controller chore (controllerChore: a returned gate, a quiet gate to
-// confirm; INT-TK421-1529). A task its lane holds (laneHeld, INT-TK421-1603) takes its lane whatever it
-// waits on, chores included: CI, a review, a merge or the owner never free a lane. Accepted gap: an agent
-// UAT running outside a gate takes no lane in this count.
-function lanesInUse(parent, docs, board) {
-  const lanesOf = outcome => {
+// The pull request cycles live now (owner, 21 Dec 2026, INT-TK1808-9, -10; #1808 row 180): [{ issue, slice, role,
+// assignment, pr, head, quiet }], lowest issue first. A lane is one cycle, whichever task it is on, so the lane cap
+// counts these. Each job of a task (its own, or a named slice) holds at most two: a G0 plan from its assign until it
+// returns (ASSIGNED or ACTIVE, its session not recorded closed), and a build from its G1's assign (a G1 or G2 at work
+// with no open pull request yet) through CI, every review and fix round and the owner's merge tap until its pull
+// request merges or closes (the job's own tracked pull request open or draft). Between a return at a head and the pass
+// that records that head's pull request (returnedCycle), the build still holds its lane, as it does while a returned
+// review waits for the owner. A review, fix round or successor inside a cycle is that cycle and takes no lane of its
+// own, and a pull request two tasks track is one cycle (the lower task's). None of these takes a lane: a gate that
+// returned or waits for the owner with no pull request of its own, a task nobody is on, an agent UAT, a merge train
+// or the controller. `role` is the gate at work in the cycle or null, `pr` its pull request or null, `head` the
+// head a build returned at while no pass has recorded its pull request (else null), and `quiet` marks a gate with no pull request and no sign of work for a day (liveWork): nothing says
+// it stopped, so it counts until the controller closes it, and every reader that prints the count says so. A chat
+// with no gate record is counted by nobody and named where the count is shown (programme-takeover-work.cjs unseenChats).
+function liveCycles(parent, docs, board) {
+  const prsSeen = new Set();
+  return [...parent.outcomes].sort((a, b) => a.issue - b.issue).flatMap(outcome => {
     const doc = docs.get(outcome.issue);
-    const work = liveWork(outcome, doc, board);
-    const held = laneHeld(outcome, doc, board) ? 1 : 0;
-    if (!work || work.kind === 'agent_uat' || !workLive(outcome, doc, board) || controllerChore(outcome, doc, board)) return held;
-    const due = new Set(closeDueOf(doc).map(item => item.entry.assignment));
-    const working = (Array.isArray(doc.private?.gate_sessions) ? doc.private.gate_sessions : []).filter(entry => !entry.closed_at && !due.has(entry.assignment)
-      && (entry.host !== 'codex-exec' || doc.gate?.assignment?.id === entry.assignment));
-    const pairs = Math.min(working.filter(entry => entry.role === 'G1').length, working.filter(entry => entry.role === 'G2').length);
-    return Math.max(working.length - pairs, 1);
-  };
-  return parent.outcomes.reduce((sum, outcome) => sum + lanesOf(outcome), 0);
+    if (!doc || isFinished(outcome, doc)) return [];
+    const jobs = jobsOf(doc);
+    return jobs.views().flatMap(({ name, doc: view }) => {
+      const gate = view.gate || {};
+      const working = ['ASSIGNED', 'ACTIVE'].includes(gate.state) && Boolean(gate.assignment?.id) && gateSessionOpen(view);
+      const pr = ['OPEN', 'DRAFT'].includes(view.pr?.state) && Number.isSafeInteger(view.pr.number) ? view.pr.number : null;
+      const cycle = (role, number, head = null) => ({ issue: outcome.issue, slice: jobs.named ? name : null, role, assignment: role ? gate.assignment.id : null, pr: number,
+        head, quiet: role !== null && number === null && jobWork(outcome, view, board)?.kind === 'quiet' });
+      const build = working && gate.role !== 'G0' ? gate.role : null;
+      const cycles = working && gate.role === 'G0' ? [cycle('G0', null)] : [];
+      const returned = pr === null && !build ? returnedCycle(view) : null;
+      const number = pr ?? returned?.pr ?? null;
+      if (number !== null && !prsSeen.has(number)) cycles.push(cycle(build, number));
+      else if (number === null && build) cycles.push(cycle(build, null));
+      else if (number === null && returned) cycles.push(cycle(null, null, returned.head));
+      if (number !== null) prsSeen.add(number);
+      return cycles;
+    });
+  });
 }
 
-// The task a free lane takes next, or null (INT-TK421-1526): one call. The pick order (pickOrder): paused
-// work first, then the queue; a row that waits or is a controller chore is skipped (nextPick,
-// INT-TK421-1529), and so is a task that is finished, has a live gate, is in `skip` (named elsewhere) or is
-// blocked: its page's blockers, a native blocked-by still open (`blockedBy`, when read), or an `after` task
-// still queued.
-function freeLanePick(parent, docs, board, { skip = new Set(), blockedBy = null } = {}) {
-  const status = number => { const dep = parent.outcomes.find(outcome => outcome.issue === number); return dep ? statusText(dep, docs.get(number)) : null; };
+// The build cycle a job's newest return at a head still holds when no gate of it is at work and it tracks no open pull
+// request (#1808 row 180, PR 2269 G2 M1): { pr, head }, `pr` the head's pull request when the task knows it open (a
+// slice's other pull request, or one the view does not track), null while no pass has recorded it. Null when its pull
+// request is recorded merged or closed (the cycle ended), when no return names a head (a plan, or a gate that returned
+// with nothing built), or when the job's gate is retired or interrupted. The failure it prevents: on 22 Dec 2026 two
+// builds returned on open pull requests no pass had recorded yet and counted no lane for over an hour, so a new plan
+// could take their lanes and their own reviews were refused at the cap.
+function returnedCycle(view) {
+  if (['RETIRED', 'INTERRUPTED'].includes(view.gate?.state)) return null;
+  const head = (view.gate?.returns || []).findLast(entry => isSha(entry?.at_head))?.at_head;
+  if (!head) return null;
+  const { prs, headPr } = taskPrHeads(view);
+  const number = headPr.get(head);
+  if (!Number.isSafeInteger(number) || !prs.has(number)) return { pr: null, head };
+  return ['OPEN', 'DRAFT'].includes(prs.get(number).state) ? { pr: number, head } : null;
+}
+
+// A live cycle as the lane count names it: `#424 G0`, `#425 PR #140`, `#430 slice b G1`, `#431 build at abc1234`
+// (returned on a pull request no pass has recorded yet), with a quiet gate said as such.
+function cycleText({ issue, slice, role, pr, head = null, quiet }) {
+  const what = pr !== null ? `PR #${pr}` : head ? `build at ${shortSha(head)}` : role;
+  return `#${issue}${slice === null ? '' : ` ${sliceText(slice)}`} ${what}${quiet ? ' (quiet for a day, so counted until you confirm or close it)' : ''}`;
+}
+
+// Lanes in use: one per live pull request cycle (liveCycles). Every reader of the lane setting counts here.
+function lanesInUse(parent, docs, board) { return liveCycles(parent, docs, board).length; }
+
+// The row (lanePickRow) or task (freeLanePick) a free lane goes to next, or null (INT-TK421-1526, INT-TK1808-9, -10): the
+// lowest queue number that can start (pickOrder, lanePick), ties to the lower issue. A finished task, one
+// in `skip` or one with an open native blocked-by (`blockedBy`) is skipped. Free lanes are startPicks' (programme-queue-numbers.cjs).
+const freeLanePick = (...args) => lanePickRow(...args)?.outcome.issue ?? null;
+function lanePickRow(parent, docs, board, { skip = new Set(), blockedBy = null } = {}) {
   const open = outcome => !['COMPLETED', 'RETIRED'].includes(statusText(outcome, docs.get(outcome.issue)));
   const natively = outcome => (blockedBy?.(outcome.issue) || []).length > 0;
-  const holds = outcome => Boolean(docs.get(outcome.issue) && holdingWaits(docs.get(outcome.issue), parent.parent_issue).length);
-  const blocked = outcome => holds(outcome) || natively(outcome) || (outcome.after || []).some(number => status(number) === 'QUEUED');
-  const row = pickOrder(parent, docs, board).rows.find(entry => nextPick(entry) && !skip.has(entry.outcome.issue) && open(entry.outcome)
-    && !workLive(entry.outcome, docs.get(entry.outcome.issue), board) && (entry.band === QUEUED ? !blocked(entry.outcome) : !natively(entry.outcome)));
-  return row ? row.outcome.issue : null;
+  return pickOrder(parent, docs, board).rows.find(entry => lanePick(entry) && !skip.has(entry.outcome.issue) && open(entry.outcome) && !natively(entry.outcome)) || null;
 }
 
-// The open tasks lanes hold (laneHeld, INT-TK421-1603), lowest issue first: each keeps its lane until every
-// row is done, so a new task may start only while fewer tasks are held than there are lanes.
+// The task a new plan or build on `issue` would jump (#1808 row 198), or null: the first with a lower queue number (or the
+// same and a lower issue, byNumber) that can start with no live work; one with live work never counts. { issue, number }.
+function queueAhead(parent, docs, board, issue) {
+  const target = parent.outcomes.find(outcome => outcome.issue === issue);
+  if (!target) return null;
+  const row = pickOrder(parent, docs, board).rows.find(entry => entry.outcome.issue !== issue && queueNumbers.byNumber(entry.outcome, target) < 0 && lanePick(entry) && !entry.more);
+  return row ? { issue: row.outcome.issue, number: row.number } : null;
+}
+
+// The started tasks with rows left that no prerequisite blocks (laneHeld), lowest issue first: lane work, IN PROGRESS
+// or NEXT UP on the board. With no live cycle, such a task takes no lane (liveCycles).
 function heldTasks(parent, docs, board) {
   return parent.outcomes.filter(outcome => laneHeld(outcome, docs.get(outcome.issue), board)).map(outcome => outcome.issue).sort((a, b) => a - b);
 }
@@ -3455,60 +3328,46 @@ function queuedOutcomes(parent, children) {
   return parent.outcomes.filter(outcome => graphClass(outcome, children.get(outcome.issue)) === QUEUED);
 }
 
-// Queued rows with the same work-order key (queueKey), so only the child number decides between
-// them: each list is one tie, lowest issue first, ties in queue order. Work in flight is left out,
-// since it is not picked from the queue.
-function orderTies(parent, children) {
-  const ties = new Map();
-  for (const outcome of queuedOutcomes(parent, children)) {
-    const key = queueKey(outcome).join(' ');
-    ties.set(key, [...(ties.get(key) || []), outcome]);
-  }
-  return [...ties.values()].filter(list => list.length > 1).map(list => list.sort((a, b) => a.issue - b.issue))
-    .sort((a, b) => compareKeys(queueKey(a[0]), queueKey(b[0])) || a[0].issue - b[0].issue);
-}
-
-// Why each row of the pick order (pickOrder) sits where it does, for `show --queue`: its place (1
-// first), band, step, the inputs read (priority, size, order, after, last, optional), the prerequisite it
-// was moved after, if any, whether it waits and which controller chore it is (the pick skips both). `next`
-// is the task a free lane takes, or null; `chores` lists the controller's to-do now, in pick order.
-// `cycles` lists any loop whose `after` was set aside. `facts` are the board facts.
-function explainQueue(parent, children, facts) {
-  const { rows: picks, moved, cycles } = pickOrder(parent, children, facts);
+// The queue for `show --queue` (pickOrder): each open task with its number, status and why it can or cannot start
+// now. `next` is where a free lane goes, or null: the lowest number that can start with the `lanesFree` (startPicks;
+// Infinity where the lanes are not known). When `next` is at work (`more`), the
+// lane is for another slice of it, if it has one; `then` is the first task with no live work after it. `chores` lists the
+// controller's to-do now, in number order, `problems` the tasks with no number or a shared one, and `cycles` any
+// loop whose `after` was set aside. `facts` are the board facts.
+function explainQueue(parent, children, facts, { lanesFree = Infinity } = {}) {
+  const { rows: picks, cycles } = pickOrder(parent, children, facts);
+  const startable = picks.filter(lanePick).map(row => ({ issue: row.outcome.issue, more: row.more }));
+  const first = queueNumbers.startPicks(startable, { lanesFree, limit: 1 })[0] || null;
   return {
-    steps: [...QUEUE_STEPS],
-    next: picks.find(nextPick)?.outcome.issue ?? null,
+    next: first?.issue ?? null,
+    more: Boolean(first?.more),
+    then: first?.more ? startable.slice(startable.indexOf(first) + 1).find(pick => !pick.more)?.issue ?? null : null,
     chores: picks.filter(row => row.chore).map(({ outcome, chore }) => ({ issue: outcome.issue, ...chore })),
-    rows: picks.map(({ outcome, band, waits, chore, working }, index) => {
-      const home = laneHomes().wentBack(outcome.issue, facts.lanes);
-      const ended = Number.isSafeInteger(home) ? facts.lanes.ended?.get(home) : null;
+    rows: picks.map(row => {
+      const { outcome, number, band, waits, chore, working, more } = row;
+      const can = lanePick(row) && !more;
+      const after = outcome.after?.length ? `after ${outcome.after.map(issue => `#${issue}`).join(', ')}` : null;
       const reasons = [
-        working ? 'at work now, skipped by the pick' : null,
-        band === NOW_LANE_HELD && laneHomes().homesBack(facts.lanes).has(outcome.issue) ? 'home task, its lent lane comes back first' : null,
-        Number.isSafeInteger(home) ? `${ended ? `its borrowed lane's home #${home} ${ended}` : `its borrowed lane went back to #${home}`}, so it is the first pick for a free lane` : null,
-        band === NOW_LANE_HELD ? (facts.unblocked.has(outcome.issue) ? 'held by its lane, prerequisites met' : 'held by its lane') : null,
-        band === NOW_PAUSED ? (facts.unblocked.has(outcome.issue) ? 'paused, prerequisites met' : 'paused') : null,
-        outcome.priority ? `priority ${outcome.priority}` : null,
-        outcome.size ? `size ${outcome.size}` : null,
-        outcome.last === true ? 'marked last' : null,
-        outcome.class === 'OPTIONAL' ? 'optional' : null,
-        `order ${outcome.order}`,
-        outcome.after?.length ? `after ${outcome.after.map(number => `#${number}`).join(', ')}` : null,
-        moved.has(outcome.issue) ? `moved after #${moved.get(outcome.issue)}` : null,
-        waits ? `waits (${taskBand(outcome, children.get(outcome.issue), facts).reason}), skipped by the pick` : null,
-        chore ? `controller's to-do now (${chore.step}), skipped by the pick` : null,
+        can ? `can start${after ? ` (${after} ${outcome.after.length === 1 ? 'does' : 'do'} not hold it)` : ''}` : null,
+        number === null ? 'no queue number yet, never picked' : null,
+        working ? 'at work now' : null,
+        more && number !== null ? 'another conflict-free slice can start beside its running one, if it has one' : null,
+        waits ? `waits (${taskBand(outcome, children.get(outcome.issue), facts).reason})` : null,
+        chore ? `controller's to-do now (${chore.step})` : null,
+        facts.unblocked.has(outcome.issue) ? 'prerequisites met' : null,
+        can ? null : after,
       ].filter(Boolean);
-      return { place: index + 1, issue: outcome.issue, band, waits, chore: chore?.kind ?? null, step: queueStep(outcome), why: reasons.join(', ') };
+      return { number, issue: outcome.issue, band, waits, chore: chore?.kind ?? null, more, why: reasons.join(', ') };
     }),
+    problems: queueNumbers.numberProblems(picks.map(row => row.outcome)),
     cycles,
   };
 }
 
 // What the status rule reads besides the stored documents, for one read of the board (nothing here is
-// stored): `now`, the read's one clock in milliseconds; `journals`, issue -> { assignment, at } with
-// the newest checkpoint journal write (`at`, an ISO time or null when none) of the current gate
-// assignment of every unfinished task whose gate is in LIVE_GATE_STATES (journalNeeded;
-// BoardFactsReader reads them); `unblocked`, the tasks with an open or disposed UNBLOCKED finding (every readable
+// stored): `now`, the read's one clock in milliseconds; `journals`, issue -> Map(assignment -> time) with
+// the newest checkpoint journal write (an ISO time, or null when none) of each live assignment
+// of every unfinished task (journalsNeeded; BoardFactsReader reads them); `unblocked`, the tasks with an open or disposed UNBLOCKED finding (every readable
 // blocker met); `rowsDue`, the tasks with an open (new or acknowledged) ROWS_UNTICKED finding (a merged PR's
 // rows wait for the controller to tick or name them); `finished`, the tasks finished in their documents. `docs`
 // maps issue -> child document.
@@ -3522,30 +3381,23 @@ function boardFacts(parent, docs, { now, journals = new Map(), verdicts = null, 
   // only once the blockers are removed or no longer met. It counts only for the blockers it was raised
   // for: one last changed before the task's blockers were (private.blockers_at) waits for the next full
   // pass to raise it again.
-  const unblocked = new Set((parent?.attention || []).filter(entry => entry.code === 'UNBLOCKED' && [...OPEN_FINDING_STATES, 'disposed'].includes(entry.state)
-    && !(Date.parse(docs?.get(entry.issue)?.private?.blockers_at || '') > Date.parse(entry.changed_at))).map(entry => entry.issue));
+  const unblocked = unblockedTasks(parent, docs);
   const tracked = outcomes.reduce((map, outcome) => {
     const doc = docs?.get(outcome.issue);
     if (doc && Number.isSafeInteger(doc.pr?.number) && !isFinished(outcome, doc)) map.set(doc.pr.number, new Set([...(map.get(doc.pr.number) || []), outcome.issue]));
     return map;
   }, new Map());
-  const known = { parent: parentIssue, unblocked, tracked };
-  const docMap = docs instanceof Map ? docs : new Map();
   return Object.freeze({
     now: at,
     journals,
     // The programme's parent issue: a blocker naming it is the lane's own wait (blockerWaits `lane`).
     parent: parentIssue,
     unblocked,
-    // The lanes' homes and borrows (programme-lane-home.cjs laneFacts): the homes lending their lane now,
-    // each borrower and the home it names, and each lent home's borrower.
-    lanes: laneHomes().laneFacts({ outcomes, docs: docMap, isActive: outcome => laneActive(outcome, docMap.get(outcome.issue)),
-      isHome: outcome => laneHome(outcome, docMap.get(outcome.issue)), blocked: outcome => prerequisiteHolds(outcome, docMap.get(outcome.issue), known),
-      ended: outcome => homeGone(outcome, docMap.get(outcome.issue)) }),
     // Open states only, unlike `unblocked`: a disposed ROWS_UNTICKED is the controller leaving those rows, so
     // the task's rows left are lane work again.
     rowsDue: new Set((parent?.attention || []).filter(entry => entry.code === 'ROWS_UNTICKED' && OPEN_FINDING_STATES.includes(entry.state)).map(entry => entry.issue)),
-    finished: new Set(outcomes.filter(outcome => isFinished(outcome, docs.get(outcome.issue))).map(outcome => outcome.issue)),
+    finished: finishedTasks(parent, docs),
+    closesHanded: closesHanded(parent),
     // The pull request each unfinished task tracks, by number: Map<PR number, Set<issue>> (ownPrs).
     tracked,
     // The pull request heads whose newest G2 verdict a pass read is a PASS the round cap reads as a fix owed
@@ -3567,21 +3419,81 @@ function boardFacts(parent, docs, { now, journals = new Map(), verdicts = null, 
   });
 }
 
-// True when the status rule needs the task's journal time: an unfinished task whose gate is in
-// LIVE_GATE_STATES with an assignment.
-function journalNeeded(outcome, child) {
-  return Boolean(child && !isFinished(outcome, child) && LIVE_GATE_STATES.includes(child.gate?.state) && child.gate?.assignment?.id);
+// The tasks whose UNBLOCKED finding, open or disposed, says their blockers are met (boardFacts).
+function unblockedTasks(parent, docs) {
+  return new Set((parent?.attention || []).filter(entry => entry.code === 'UNBLOCKED' && [...OPEN_FINDING_STATES, 'disposed'].includes(entry.state)
+    && !(Date.parse(docs?.get(entry.issue)?.private?.blockers_at || '') > Date.parse(entry.changed_at))).map(entry => entry.issue));
 }
 
-// The newest checkpoint journal write of the task's current gate assignment, in milliseconds, or null
-// when it has none. A board read that left out a task it needs (journalNeeded) is a defect in the
-// caller, so it throws rather than read the task as idle.
+function finishedTasks(parent, docs) {
+  return new Set((parent?.outcomes || []).filter(outcome => isFinished(outcome, docs?.get(outcome.issue))).map(outcome => outcome.issue));
+}
+
+// The other open tasks that block an unfinished task, ascending (INT-TK421-1759): each readable `task #<n>` blocker
+// that is not the lane's own wait and whose task is not finished, until an UNBLOCKED says they are met. A wait for a
+// pull request, CI, a review, a landing, the owner, a Toolkit version or a slot is none of these. The status rule and
+// the open-PR cap (blockedTasks) both read it, so a task left out of the cap reads BLOCKED. `facts` gives `parent`,
+// `unblocked` and `finished` (boardFacts).
+function blockingTasks(outcome, child, facts) {
+  if (!child || isFinished(outcome, child) || facts.unblocked.has(outcome.issue)) return [];
+  const on = holdingWaits(child, facts.parent).filter(entry => entry.wait?.kind === 'task' && !facts.finished.has(entry.wait.target)).map(entry => entry.wait.target);
+  return [...new Set(on)].sort((a, b) => a - b);
+}
+
+// The tasks whose work the open-PR cap leaves out (landing-route.cjs openPrLoad `blocked`): [{ issue, pr, on }], lowest
+// issue first, each with the pull request it tracks (or null) and the open tasks that block it (blockingTasks).
+function blockedTasks(parent, docs) {
+  const facts = { parent: parent.parent_issue ?? null, unblocked: unblockedTasks(parent, docs), finished: finishedTasks(parent, docs) };
+  return parent.outcomes.map(outcome => { const doc = docs.get(outcome.issue); return { issue: outcome.issue, pr: doc?.pr?.number ?? null, on: blockingTasks(outcome, doc, facts) }; })
+    .filter(entry => entry.on.length).sort((a, b) => a.issue - b.issue);
+}
+
+// One task's own entry of that list from its document just written, or null. `read(issue)` gives a blocker's document, so one that
+// is finished blocks no more; a blocker that cannot be read leaves the task counted, as a slot is never offered on a guess.
+function blockedTask(parent, issue, doc, read) {
+  const own = docs => blockedTasks(parent, docs).find(entry => entry.issue === issue) || null;
+  const entry = own(new Map([[issue, doc]]));
+  try { return entry && own(new Map([...entry.on.map(number => [number, read(number)]), [issue, doc]])); } catch (error) {
+    if (!(error instanceof ProgrammeError)) throw error;
+    return null;
+  }
+}
+
+// The assignments whose journal time the status rule needs: every live one of an unfinished task.
+function journalsNeeded(outcome, child) {
+  return child && !isFinished(outcome, child) ? [...jobsOf(child).liveAssignments()] : [];
+}
+
+// The newest checkpoint journal write of one job's current assignment (`child`: that job's document), in
+// milliseconds, or null when it has none. A board read that left out an assignment it needs (journalsNeeded) is a
+// defect in the caller, so it throws rather than read the task as idle.
 function journalAt(child, facts) {
   const id = child.gate.assignment.id;
-  const entry = facts.journals.get(child.issue);
-  if (!entry || entry.assignment !== id) throw new Error(`The board facts hold no journal read for #${child.issue} assignment ${id}.`);
-  const at = Date.parse(String(entry.at ?? ''));
+  const times = facts.journals.get(child.issue);
+  if (!times?.has(id)) throw new Error(`The board facts hold no journal read for #${child.issue} assignment ${id}.`);
+  const at = Date.parse(String(times.get(id) ?? ''));
   return Number.isFinite(at) ? at : null;
+}
+
+// Whether `test` holds for any job of the task, each read as its own document (TaskJobs views).
+const anyJob = (child, test) => jobsOf(child).views().some(({ doc }) => test(doc));
+const asksOwner = child => anyJob(child, doc => doc?.gate?.state === 'WAITING_OWNER');
+// Whether a pass reads the task's journal files: a job of it has had an assignment, or journals were read before.
+const hasJournals = doc => anyJob(doc, view => Boolean(view.gate.assignment)) || Object.keys(doc.journals_seen || {}).length > 0;
+
+// The documents the board reads a task's gates from, the one its row leads with first: the task's own, or with
+// named jobs the whole task once per job that has a gate (TaskJobs whole). A job at work leads, then one starting,
+// one waiting for the owner, one whose return waits for its verdict, any other live one, the task's own stopped
+// one, the task's own.
+function boardJobs(outcome, child, facts) {
+  const jobs = jobsOf(child);
+  if (!jobs.named) return [{ name: MAIN, doc: child }];
+  const rank = ({ name, doc }) => {
+    const kind = jobWork(outcome, doc, facts)?.kind;
+    const { state } = doc.gate;
+    return [kind === 'gate', kind === 'starting', state === 'WAITING_OWNER', state === 'SUBMITTED', LIVE_GATE_STATES.includes(state), name === MAIN, true].indexOf(true);
+  };
+  return jobs.gated().map(({ name }) => ({ name, doc: jobs.whole(name) })).map(job => ({ ...job, rank: rank(job) })).sort((a, b) => a.rank - b.rank);
 }
 
 // The current assignment's gate session entries (a task may record several sessions for one
@@ -3627,14 +3539,18 @@ function sessionSignAt(child) {
 // after its launch (`starting`), on every host (INT-TK421-1520: quiet after 24 hours with no checkpoint;
 // a G2 left unbound an hour after launch is caught sooner by REVIEW_DUE, reviewDueOf). Past that it is `quiet` (INT-TK421-1520): the board never moves it out
 // of IN PROGRESS by itself; it shows "quiet since <time>, controller to confirm" and raises TASK_IDLE
-// until the controller records it still working (gate-session --seen), paused or blocked. A gate that
+// until the controller records it still working (gate-session --seen), stopped or blocked. A gate that
 // returned (SUBMITTED, or WAITING_OWNER) with its session still open is the lane's hand-off for
 // TASK_IDLE_HOURS after its last checkpoint (`returned`). An agent UAT recorded STARTED at the owed
-// head is at work for LIVE_WINDOW_HOURS after its recorded start (`agent_uat`).
+// head is at work for LIVE_WINDOW_HOURS after its recorded start (`agent_uat`). jobWork reads one job's
+// document; liveWork the one the task's row leads with (boardJobs).
 function liveWork(outcome, child, facts) {
+  return jobWork(outcome, boardJobs(outcome, child, facts)[0].doc, facts);
+}
+function jobWork(outcome, child, facts) {
   if (!child || isFinished(outcome, child) || !taskStarted(child)) return null;
   const gate = child.gate || {};
-  if (gate.role && journalNeeded(outcome, child) && gateSessionOpen(child)) {
+  if (gate.role && journalsNeeded(outcome, child).length && gateSessionOpen(child)) {
     const role = publicText(gate.role);
     const journal = journalAt(child, facts);
     const age = journal === null ? null : facts.now - journal;
@@ -3672,25 +3588,34 @@ function rowsDone(child) {
   return child.pr?.state === 'MERGED' && child.lifecycle !== 'PLANNED';
 }
 
-// The task's blockers, each with what a check reads in it (blockerWait; null for free text) and whether it
-// is the lane's own wait (`lane`, programme-blockers.cjs laneWait: a `task #<n>` naming the task itself or
-// the programme's parent `parent`, never a prerequisite, INT-TK421-1675, -1702). Without `parent` only the
-// task's own number is read as a lane wait.
+// The task's blockers, and the ones that hold it (programme-blockers.cjs), loaded when first read (hook load time).
 function blockerWaits(child, parent = null) {
-  const { blockerWait, laneWait } = require('./programme-blockers.cjs');
-  return (child.blockers || []).map(text => ({ text, wait: blockerWait(text), lane: laneWait(text, { issue: child.issue, parent }) }));
+  return require('./programme-blockers.cjs').blockerWaits(child, parent);
 }
-
-// The blockers that hold the task: every one but the lane's own waits (blockerWaits `lane`).
-function holdingWaits(child, parent = null) {
-  return blockerWaits(child, parent).filter(entry => !entry.lane);
+function splitWaits(child, parent = null) {
+  return require('./programme-blockers.cjs').splitWaits(child, parent, (child.blockers || []).some(text => / holds /.test(text)) ? taskLeft(child) : {});
 }
-
-// A readable blocker's prerequisite as a short phrase: `task #n`, `pr #n`, `toolkit x.y.z` or `owner
-// #n after YYYY-MM-DD`.
+const holdingWaits = (child, parent = null) => splitWaits(child, parent).holding;
 function waitPhrase(wait) {
-  if (wait.kind === 'owner') return `owner #${wait.target} after ${wait.after}`;
-  return wait.kind === 'toolkit' ? `toolkit ${wait.target}` : `${wait.kind} #${wait.target}`;
+  return require('./programme-blockers.cjs').waitPhrase(wait);
+}
+
+// What the task has left, for the blockers that hold only a part of it (programme-blockers.cjs splitWaits).
+function taskLeft(child) {
+  const count = child.private?.done_when;
+  return { rows: child.private?.rows ? rowsReader().rowsLeft(child.private.rows, { except: ['You'] }).map(row => row.id) : child.private?.open_rows ?? null,
+    open: rowsDone(child) ? 0 : count ? count.total - count.ticked : null, tested: CLOSABLE_UAT.includes(child.uat?.state), agent: uatOwer(child) === 'agent' };
+}
+
+// True while a blocker holds the owner's test of the task (`holds the owner test`): it is not the owner's step until the
+// controller removes that blocker.
+function ownerTestHeld(child, parent = null) {
+  return blockerWaits(child, parent).some(entry => !entry.lane && entry.wait?.holds?.owner_test);
+}
+
+// True when the task lists a blocker that is not one for a part of it that the rest goes on beside (splitWaits `parts`).
+function listsBlocker(child) {
+  return blockerWaits(child).some(entry => !entry.wait?.holds) || holdingWaits(child).length > 0;
 }
 
 // The owner's decision a task waits on, from its stored next action: the action itself (without a
@@ -3713,7 +3638,7 @@ function afterLiveGate(outcome, child, facts) {
   // The lane's own waits hold nothing (INT-TK421-1675): the live gate is the lane at work.
   const holding = holdingWaits(child, facts.parent);
   if (!holding.length) return null;
-  // Blockers an open or disposed UNBLOCKED says are met read as met, as the paused cell reads them.
+  // Blockers an open or disposed UNBLOCKED says are met read as met, as the idle cell reads them.
   const readable = holding.filter(entry => entry.wait);
   if (facts.unblocked.has(outcome.issue) && readable.length) return `Ready: ${readable.map(entry => waitPhrase(entry.wait)).join(', ')} met`;
   return `Blocked: ${holding.map(entry => publicText(entry.text)).join('; ')}`;
@@ -3722,18 +3647,49 @@ function afterLiveGate(outcome, child, facts) {
 // The status rule (INT-TK421-1507, -1516), in precedence order, as { status, reason }; the Status and
 // Waiting on cells, CURRENT and every status read take it from here:
 //   finished: COMPLETED or RETIRED; never started: QUEUED (its blockers, or the unfinished tasks it
-//   waits on after); live work (liveWork, but a quiet gate): WORKING · IN PROGRESS, and a live session
-//   outranks a blocker;
+//   waits on after); live work (liveWork, but a quiet gate): BLOCKED while another open task blocks it
+//   (blockingTasks, INT-TK421-1759: the task holds no build slot then), naming the session too, else WORKING ·
+//   IN PROGRESS, and a live session outranks any other blocker;
 //   the owner owes a decision: BLOCKED `Owner: <the task's next action>`, or `Blocked: <blockers>`
 //   while a blocker holds it (waitsOnBlocker); every row done, no open
 //   task PR, no session at work, and only the owner's UAT, readable toolkit or owner
-//   blockers or nothing left: WORKING · AWAITING SIGN-OFF naming them, else `Kept open: <reason>` (keptOpen),
+//   blockers or nothing left: AWAITING SIGN-OFF naming them, else `Owner: OK to close`
+//   (closesHanded), else `Kept open: <reason>` (keptOpen),
 //   else `Controller: close it`; a
 //   readable blocker with no open or disposed UNBLOCKED for its current blockers: BLOCKED; a quiet
-//   gate with no blocker, not on hold, and no fact it waits on first (pausedFact): WORKING · IN PROGRESS
-//   `<gate> quiet since <time>, controller to confirm`; anything else started: WORKING · LANE HELD while its
-//   lane holds it (laneHeld), else WORKING · PAUSED, either with the first reason that applies (pausedReason).
+//   gate with no blocker, not on hold, and no fact it waits on first (waitFact): WORKING · IN PROGRESS
+//   `<gate> quiet since <time>, controller to confirm`; anything else started: idleBand (ON HOLD, IN PROGRESS
+//   or NEXT UP), with the first reason that applies (waitReason).
+// A BLOCKED row says a due merge too (mergeNote). `atWork` marks a session at work: the pick and checks read it.
+// A blocker that holds only some rows or the owner's test (#1808 row 118) never blocks a task the rest of which can
+// go on: its row keeps the status above and ends with the part that waits (partsNote).
+// A task with named jobs takes the band of the job its row leads with (boardJobs), and the reason names each of
+// its live jobs with its own state, so no job hides behind another; a return or a quiet gate on one of them is the
+// controller's chore when the lead has none.
 function taskBand(outcome, child, facts) {
+  const [lead, ...others] = boardJobs(outcome, child, facts);
+  const band = wholeBand(outcome, lead.doc, facts);
+  const note = child && graphClass(outcome, child) !== '-' ? require('./programme-blockers.cjs').partsNote(splitWaits(child, facts.parent).parts, facts.unblocked.has(outcome.issue)) : '';
+  const whole = note ? { ...band, reason: band.reason === '-' ? note : `${band.reason}; ${note}` } : band;
+  const isLive = ({ doc }) => LIVE_GATE_STATES.includes(doc?.gate?.state);
+  if (graphClass(outcome, child) !== 'NOW' || !isLive(lead) || (lead.name === MAIN && !others.some(isLive))) return whole;
+  const beside = others.filter(isLive).map(job => ({ name: job.name, ...besideWork(outcome, job.doc, facts) }));
+  const chore = whole.chore ?? ['returned', 'quiet'].find(kind => beside.some(job => job.chore === kind)) ?? null;
+  return { ...whole, reason: [{ name: lead.name, reason: whole.reason }, ...beside].map(job => `${sliceText(job.name)}: ${job.reason}`).join('; '), chore };
+}
+
+// What a live job does beside the one its task's row leads with: its work (jobWork), or why nothing is at work on it.
+function besideWork(outcome, child, facts) {
+  const { state, role: gateRole } = child.gate;
+  const role = publicText(gateRole);
+  const live = jobWork(outcome, child, facts);
+  if (state === 'SUBMITTED') return { reason: `${role} returned, controller's step`, chore: 'returned' };
+  if (state === 'WAITING_OWNER') return { reason: `${role}, then Owner: decision`, chore: null };
+  if (!gateSessionOpen(child)) return { reason: `${role} ${state.toLowerCase()}, session closed`, chore: null };
+  return { reason: live?.reason ?? `${role} ${state.toLowerCase()}`, chore: live?.kind === 'quiet' ? 'quiet' : null };
+}
+
+function wholeBand(outcome, child, facts) {
   const cls = graphClass(outcome, child);
   if (cls === '-') return { status: statusText(outcome, child), reason: '-' };
   if (cls !== 'NOW') {
@@ -3744,30 +3700,40 @@ function taskBand(outcome, child, facts) {
   }
   const live = liveWork(outcome, child, facts);
   if (live && live.kind !== 'quiet') {
+    const chore = live.kind === 'returned' && child.gate.state === 'SUBMITTED' ? 'returned' : null;
+    if (blockingTasks(outcome, child, facts).length) {
+      return { status: NOW_BLOCKED, reason: `Blocked: ${holdingWaits(child, facts.parent).map(entry => publicText(entry.text)).join('; ')}; ${live.kind === 'gate' ? `${live.reason} still at work` : live.reason}${ownPrSteps().mergeNote(child, facts)}`, chore };
+    }
     const then = live.kind === 'gate' ? afterLiveGate(outcome, child, facts) : null;
-    return { status: NOW_IN_PROGRESS, reason: then ? `${live.reason}, then ${then}` : live.reason, chore: live.kind === 'returned' && child.gate.state === 'SUBMITTED' ? 'returned' : null };
+    return { status: NOW_IN_PROGRESS, reason: then ? `${live.reason}, then ${then}` : live.reason, chore, atWork: true };
   }
   if (ownerAsk(child) === 'decision') {
-    if (!waitsOnBlocker(child, facts.parent)) return { status: NOW_BLOCKED, reason: `Owner: ${ownerDecision(child)}` };
+    if (!waitsOnBlocker(child, facts.parent)) return { status: NOW_BLOCKED, reason: `Owner: ${ownerDecision(child)}${ownPrSteps().mergeNote(child, facts)}` };
     // A blocker holds the owner's decision (waitsOnBlocker): the task stays blocked on it, never a free
     // lane's pick, even once the blocker is met or its gate stopped; free text is the controller's note.
     const holding = holdingWaits(child, facts.parent);
-    return { status: NOW_BLOCKED, reason: `Blocked: ${holding.map(entry => publicText(entry.text)).join('; ')}`, chore: holding.some(entry => !entry.wait) ? 'note' : null };
+    return { status: NOW_BLOCKED, reason: `Blocked: ${holding.map(entry => publicText(entry.text)).join('; ')}${ownPrSteps().mergeNote(child, facts)}`, chore: holding.some(entry => !entry.wait) ? 'note' : null };
   }
-  const waits = blockerWaits(child, facts.parent);
   // The lane's own waits (a build slot, a lane, its own gate or a handover) never block (INT-TK421-1675, -1702).
-  const holding = waits.filter(entry => !entry.lane);
+  const { lane: laneWaits, holding, parts } = splitWaits(child, facts.parent);
+  const waits = blockerWaits(child, facts.parent).filter(entry => [...laneWaits, ...holding].some(item => item.text === entry.text));
   const met = facts.unblocked.has(outcome.issue);
   const ower = uatOwer(child);
   const prOpen = [child.pr, ...(child.prs || [])].some(pr => ['OPEN', 'DRAFT'].includes(pr?.state));
   // No live gate (liveWork above): a gate left behind once every row is done is the close's to tidy.
   if (rowsDone(child) && !prOpen && ower !== 'agent' && child.lifecycle !== 'HOLD'
     && holding.every(entry => entry.wait && ['toolkit', 'owner'].includes(entry.wait.kind))) {
-    const left = [ower === 'owner' ? `Owner: ${owedUat(child)}` : null,
-      ...(met ? [] : holding.map(entry => (entry.wait.kind === 'toolkit' ? `Release ${entry.wait.target}` : `Owner: ${publicText(entry.text)}`)))].filter(Boolean);
-    if (left.length) return { status: NOW_SIGN_OFF, reason: left.join('; '), chore: null };
-    // Nothing owed on the state: the cell says the reason it is kept open on purpose, else an owner test
-    // its newest merged PR's `UAT:` line still owes with no record settling it, else the controller's close.
+    // A held owner's test is said to wait, or, its blocker met, to be ready once the controller takes that off; the
+    // note says it too when the test is held beside a blocker on the whole task (taskBand).
+    const held = ownerTestHeld(child, facts.parent);
+    const tests = holding.filter(entry => entry.wait.holds?.owner_test);
+    const left = [ower === 'owner' && !held ? `Owner: ${owedUat(child)}` : null, require('./programme-blockers.cjs').partsNote(tests, met),
+      ...(met ? [] : holding.filter(entry => !tests.includes(entry)).map(entry => (entry.wait.kind === 'toolkit' ? `Release ${entry.wait.target}` : `Owner: ${publicText(entry.text)}`)))].filter(Boolean);
+    if (left.length || parts.some(entry => entry.wait.holds.owner_test)) return { status: NOW_SIGN_OFF, reason: left.join('; ') || '-', chore: null };
+    // Nothing owed on the state: the cell says the close is the owner's, else the reason it is kept open on
+    // purpose, else an owner test its newest merged PR's `UAT:` line still owes with no record settling it,
+    // else the controller's close.
+    if (facts.closesHanded.has(outcome.issue)) return { status: NOW_SIGN_OFF, reason: OWNER_CLOSE, chore: null };
     if (keptOpen(child)) return { status: NOW_SIGN_OFF, reason: `Kept open: ${publicText(child.private.keep_open.reason)}`, chore: null };
     const owedPr = facts.owedMerged?.get(outcome.issue);
     if (owedPr) return { status: NOW_SIGN_OFF, reason: `Owner: UAT on PR #${owedPr} (its UAT line)`, chore: null };
@@ -3775,150 +3741,97 @@ function taskBand(outcome, child, facts) {
   }
   // A `pr #n` blocker naming the task's own pull request (its CI, review or merge) is its lane's own work
   // (INT-TK421-1603), never a prerequisite: it does not block, and with only such waits the lane holds it.
-  // A blocker that is the lane's own wait (a `task #<n>` naming the task itself or the parent: a build slot, a
-  // lane or a handover) is the same (INT-TK421-1675, -1702): the task reads LANE HELD, with that wait as its
-  // own reason, and the pick takes it first.
-  const ownWait = ownPrWait(child, facts);
-  if (!met && holding.some(entry => entry.wait && !ownWait(entry))) return { status: NOW_BLOCKED, reason: `Blocked: ${holding.map(entry => publicText(entry.text)).join('; ')}${laneNote(outcome, facts)}` };
+  // A blocker that is the lane's own wait (a `task #<n>` naming the task itself or the parent, or a wait for a
+  // build slot, a free lane or the pick order) is the same (INT-TK421-1675, -1702): the task is not blocked, with that wait
+  // as its own reason, and its band is idleBand's.
+  const ownWait = ownPrSteps().ownPrWait(child, facts);
+  // Every open row held by a blocker of its own, the owner's test is still theirs to do now.
+  const yours = ower === 'owner' && holding.every(entry => entry.wait?.holds?.rows) && !ownerTestHeld(child, facts.parent) ? `Owner: ${owedUat(child)} owed; ` : '';
+  if (!met && holding.some(entry => entry.wait && !ownWait(entry))) return { status: NOW_BLOCKED, reason: `${yours}Blocked: ${holding.map(entry => publicText(entry.text)).join('; ')}${ownPrSteps().mergeNote(child, facts)}` };
   if (!met && waits.some(entry => ownWait(entry) || entry.lane) && laneHeld(outcome, child, facts)) {
-    // A free-text note beside them shows too (PR 1823 G2 L5): it is the controller's to clear.
-    const parts = [[ownWait, 'Own PR'], [entry => entry.lane, 'Lane wait'], [entry => !entry.wait, 'Note']].map(([is, label]) => [label, waits.filter(is)]).filter(([, list]) => list.length);
-    return { status: NOW_LANE_HELD, reason: `${parts.map(([label, list]) => `${label}: ${list.map(entry => publicText(entry.text)).join('; ')}`).join('; ')}${laneNote(outcome, facts)}`, chore: waits.some(entry => !entry.wait) ? 'note' : null };
+    // A free-text note beside them shows too (PR 1823 G2 L5): it is the controller's to clear. A free-text
+    // lane wait (a slot wait written without a clause) shows once, as a lane wait, never as a note.
+    const parts = [[ownWait, 'Own PR'], [entry => entry.lane, 'Lane wait'], [entry => !entry.wait && !entry.lane, 'Note']].map(([is, label]) => [label, waits.filter(is)]).filter(([, list]) => list.length);
+    return { status: idleBand(child, facts, live), reason: `${parts.map(([label, list]) => `${label}: ${list.map(entry => publicText(entry.text)).join('; ')}`).join('; ')}`, chore: waits.some(entry => !entry.wait && !entry.lane) ? 'note' : null };
   }
-  // A quiet gate stays IN PROGRESS until the controller records the task still working, paused (on
+  // A quiet gate stays IN PROGRESS until the controller records the task still working, stopped (on
   // hold, its session closed, its gate interrupted) or blocked (any blocker), unless a fact the task
-  // waits on comes first (pausedFact).
-  if (live?.kind === 'quiet' && !holding.length && child.lifecycle !== 'HOLD' && !pausedFact(outcome, child, facts, { waits, met, ower })) {
-    return { status: NOW_IN_PROGRESS, reason: live.reason, chore: 'quiet' };
+  // waits on comes first (waitFact).
+  if (live?.kind === 'quiet' && !holding.length && child.lifecycle !== 'HOLD' && !waitFact(outcome, child, facts, { waits, met, ower })) {
+    return { status: NOW_IN_PROGRESS, reason: live.reason, chore: 'quiet', atWork: true };
   }
-  const paused = pausedReason(outcome, child, facts, { waits, met, ower });
-  // Its lane still holds it (INT-TK421-1603, -1604): the same reason and chore, never shown as free to drop.
-  if (laneHeld(outcome, child, facts)) return { status: NOW_LANE_HELD, reason: `${paused.text}${laneNote(outcome, facts)}`, chore: paused.chore };
-  return { status: NOW_PAUSED, reason: paused.text, chore: paused.chore };
+  const idle = waitReason(outcome, child, facts, { waits, met, ower });
+  return { status: idleBand(child, facts, live), reason: idle.text, chore: idle.chore };
 }
 
-// The lane note a row's reason ends with (programme-lane-home.cjs): a lent home names its borrower, and a
-// borrower holding a lent lane names its home.
-function laneNote(outcome, facts) {
-  const borrower = facts.lanes?.lentTo.get(outcome.issue);
-  if (borrower !== undefined) return `; lane lent to #${borrower}`;
-  const home = facts.lanes?.borrowers.get(outcome.issue);
-  return home !== undefined && facts.lanes.lent.has(home) ? `; lane borrowed from #${home}` : '';
+// The band of a started task, not blocked or awaiting sign-off, that no session is at work on: ON HOLD while
+// parked on purpose (laneParked), IN PROGRESS with a live gate assignment (`live`) or an open pull request of
+// its own (ownOpenPr), else NEXT UP: it waits only for a free slot or its next step.
+function idleBand(child, facts, live) {
+  return laneParked(child) ? NOW_ON_HOLD : (live || ownPrSteps().ownOpenPr(child, facts) !== null ? NOW_IN_PROGRESS : NOW_NEXT_UP);
 }
 
-// Whether a lane holds the task (INT-TK421-1603): a lane stays on its task until every row is done. Only a
-// borrow names a lane (private.lane_borrow), so it is read off the task: started and not finished, its rows not all done
-// (rowsDone), not put on hold or set back to planned, and no prerequisite on another task or pull request
-// still open (a readable `task #n` blocker, or a `pr #n` blocker naming another task's pull request, with no
-// open or disposed UNBLOCKED). CI, a review, a merge, a fix, an owner wait (a decision, a UAT or an owner
-// record), a `pr #n` blocker naming the task's own pull request (ownPrWait) and a free-text note never free
-// the lane; a prerequisite on another task does (the home lends its lane, programme-lane-home.cjs), and the
-// task is held again once it clears. A borrower holds the lane it borrowed only while its home stays lent,
-// and then even while a prerequisite of its own holds it: a borrowed lane is never lent on, so the lane cap
-// still counts it.
+// Whether the task is lane work: started and not finished, its rows not all done (rowsDone), not put on hold or set
+// back to planned, and no prerequisite on another task or pull request still open (a readable `task #n` blocker, or a
+// `pr #n` blocker naming another task's pull request, with no open or disposed UNBLOCKED). CI, a review, a merge, a
+// fix, an owner wait (a decision, a UAT or an owner record), a `pr #n` blocker naming the task's own pull request
+// (ownPrWait) and a free-text note never make it otherwise. It takes no lane by itself: a lane is a live cycle
+// (liveCycles), handed out again from the top of the queue at each cycle's end (INT-TK1808-10).
 function laneHeld(outcome, child, facts) {
-  if (!laneActive(outcome, child)) return false;
-  if (laneHomes().holdsBorrowed(outcome.issue, facts?.lanes)) return true;
-  if (prerequisiteHolds(outcome, child, facts)) return false;
-  return !Number.isSafeInteger(laneHomes().wentBack(outcome.issue, facts?.lanes));
+  return laneActive(outcome, child) && !prerequisiteHolds(outcome, child, facts);
 }
 
 // The board facts a task's row could read once every task's document is seen, for a reader that holds only
-// the task's own (the row painter): `facts` with `tracked` and `lanes` set each way other documents could
-// set them. Two things rest on them: whether a pull request the page lists, other than the one the task
-// tracks, is another task's (a wait on it is then a prerequisite, ownPrs; PR 2031 G2 L5), and the lanes: a
-// borrower's home lent, gone back, or ended (homeGone), and a blocked home's lane lent to a borrower or
-// not. The painter draws the row only when every variant draws it the same, so a row whose text the lanes
-// do not change (a borrower whose gate is at work) is still drawn on write (PR 2031 G2 L6). Task 0 stands
-// for a task whose document was not read.
-function laneVariants(outcome, child, facts) {
+// the task's own (the row painter): `facts` with `tracked` set each way other documents could set it: whether a pull
+// request the page lists, other than the one the task tracks, is another task's (a wait on it is then a
+// prerequisite, ownPrs; PR 2031 G2 L5). The painter draws the row only when every variant draws it the same. Task 0
+// stands for a task whose document was not read.
+function rowVariants(outcome, child, facts) {
   const unseen = 0;
-  const issue = outcome.issue;
   const listed = (Array.isArray(child?.prs) ? child.prs.map(entry => entry?.number) : []).filter(number => Number.isSafeInteger(number) && number !== child?.pr?.number);
+  if (!listed.length) return [facts];
   const othersTrack = new Map(facts.tracked);
   for (const number of listed) othersTrack.set(number, new Set([...(othersTrack.get(number) || []), unseen]));
-  const active = laneActive(outcome, child);
-  const home = active ? laneHomes().borrowHome(child) : null;
-  const lanes = ({ lent = [], lentTo = [], ended = [] } = {}) => ({ homes: new Set(active && home === null ? [issue] : []), lent: new Set(lent),
-    borrowers: new Map(home !== null ? [[issue, home]] : []), lentTo: new Map(lentTo), ended: new Map(ended) });
-  return (listed.length ? [facts.tracked, othersTrack] : [facts.tracked]).flatMap(tracked => {
-    const known = { ...facts, tracked };
-    const shapes = home !== null ? [lanes({ lent: [home], lentTo: [[home, issue]] }), lanes(), lanes({ ended: [[home, 'finished']] })]
-      : active && prerequisiteHolds(outcome, child, known) ? [lanes({ lent: [issue] }), lanes({ lent: [issue], lentTo: [[issue, unseen]] })]
-        : [lanes()];
-    return shapes.map(shape => ({ ...known, lanes: shape }));
-  });
+  return [facts, { ...facts, tracked: othersTrack }];
 }
 
-// A started task with rows left that is not on hold or set back to planned: a lane's home, or a borrower.
+// A started task with rows left that is not on hold or set back to planned.
 function laneActive(outcome, child) {
   if (!child || graphClass(outcome, child) !== 'NOW' || isFinished(outcome, child) || rowsDone(child)) return false;
   return !laneParked(child);
 }
 
-// Why a task is parked off its lane, in words, or null: put on hold, or set back to planned with no open
-// pull request (a planned task with its PR open is started by that PR).
+// Why a task is parked, in words, or null: put on hold, or set back to planned (setBack).
 function laneParked(child) {
   if (child?.lifecycle === 'HOLD') return 'put on hold';
-  return child?.lifecycle === 'PLANNED' && !['OPEN', 'DRAFT'].includes(child.pr?.state) ? 'set back to planned' : null;
+  return setBack(child) ? 'set back to planned' : null;
 }
 
-// Why a home a borrower names holds no lane any more, in words (programme-lane-home.cjs backText), or null
-// when it only unblocked: retired, finished, put on hold, set back to planned (PR 2031 G2 L2, L7), or every
-// row done, which frees its lane even while a prerequisite still blocks it (PR 2046 G2 L2).
-function homeGone(outcome, child) {
-  if (isRetired(outcome, child)) return 'retired';
-  if (isFinished(outcome, child)) return 'finished';
-  return laneParked(child) || (child && rowsDone(child) ? 'has every row done' : null);
-}
-
-// A lane's home task (INT-TK421-1707, -1710): a started task with rows left (laneActive) that borrows no
-// lane. A real BLOCKED never ends it; only its rows done, its finish, on hold or set back to planned do.
-function laneHome(outcome, child) {
-  return laneActive(outcome, child) && laneHomes().borrowHome(child) === null;
+// True when a started task reads PLANNED because it was set back, not because it was never moved on (#1808 row 211):
+// PLANNED with no open pull request of its own (a planned task with its PR open is started by that PR), unless only
+// merged work started it. A task filed PLANNED whose rows a pull request built for another task landed (no gate ever
+// worked on it, and a merged pull request or a ticked row is what started it) was never set back: it is lane work.
+// A gate's trail (a role, a return or a recorded gate session) means a gate worked on it, so PLANNED again is a set-back.
+function setBack(child) {
+  if (child?.lifecycle !== 'PLANNED' || ['OPEN', 'DRAFT'].includes(child.pr?.state)) return false;
+  const gated = Boolean(child.gate?.role || child.gate?.returns?.length || child.private?.gate_sessions?.length);
+  const merged = [child.pr, ...(child.prs || [])].some(pr => pr?.state === 'MERGED') || (child.private?.done_when?.ticked || 0) > 0;
+  return gated || !merged;
 }
 
 // True while a prerequisite on another task or pull request holds the task: a readable `task #n` blocker,
 // or a `pr #n` blocker naming another task's pull request, with no open or disposed UNBLOCKED.
 function prerequisiteHolds(outcome, child, facts) {
   if (!child || facts?.unblocked?.has(outcome.issue)) return false;
-  const own = ownPrWait(child, facts);
+  const own = ownPrSteps().ownPrWait(child, facts);
   return holdingWaits(child, facts?.parent).some(entry => entry.wait?.kind === 'task' || (entry.wait?.kind === 'pr' && !own(entry)));
-}
-
-// The task's own pull requests: the one it tracks, and each its page lists that no other unfinished task
-// tracks (`facts.tracked`, boardFacts). A page lists every PR that names the task, and a PR may name two or
-// more tasks, so a PR another task tracks is that task's, and a wait on it a prerequisite (PR 1823 G2 L4).
-function ownPrs(child, facts) {
-  const tracked = facts?.tracked instanceof Map ? facts.tracked : new Map();
-  const others = number => [...(tracked.get(number) || [])].some(issue => issue !== child?.issue);
-  const listed = (Array.isArray(child?.prs) ? child.prs.map(entry => entry?.number) : []).filter(number => !others(number));
-  return new Set([child?.pr?.number, ...listed].filter(Number.isSafeInteger));
-}
-
-// Whether a blocker entry (blockerWaits) is a readable `pr #n` naming one of the task's own pull requests
-// (ownPrs). A wait on it (its CI, review or merge card) is the lane's own work.
-function ownPrWait(child, facts) {
-  const own = ownPrs(child, facts);
-  return entry => entry.wait?.kind === 'pr' && own.has(Number(entry.wait.target));
-}
-
-// What a held review's rows still need, for the board: the findings with no row need DONE WHEN rows, and
-// a `then=text` Low whose row is there unticked needs its body or wording fix and the tick, naming those an
-// earlier round's verdict listed (review-cap.cjs).
-function rowsDue(held) {
-  const unticked = held.unticked || [];
-  const missing = held.unrowed.filter(id => !unticked.includes(id));
-  const earlier = held.unrowed.filter(id => (held.carried || []).includes(id));
-  return [missing.length ? `${missing.join(', ')} need DONE WHEN rows` : null, unticked.length ? `${unticked.join(', ')} need the body or wording fix and a ticked row` : null].filter(Boolean).join(' and ')
-    + (earlier.length ? ` (${earlier.join(', ')} from an earlier round's verdict)` : '');
 }
 
 // What a started task waits on before anything about its gate, or null: its prerequisites met (an
 // open or disposed UNBLOCKED), the agent's or the owner's owed UAT, a fix due (an open task PR whose G2
 // PASS at its head has a finding that owes a fix, facts.fixOwed: the builder's lane work) or a merge due
 // (an open task PR with a G2 PASS at its head).
-function pausedFact(outcome, child, facts, { waits, met, ower }) {
+function waitFact(outcome, child, facts, { waits, met, ower }) {
   const readable = waits.filter(entry => entry.wait && !entry.lane);
   const lane = text => ({ text, chore: null });
   if (met && readable.length) return lane(`Ready: ${readable.map(entry => waitPhrase(entry.wait)).join(', ')} met`);
@@ -3928,55 +3841,43 @@ function pausedFact(outcome, child, facts, { waits, met, ower }) {
     return lane(`Agent: ${owedUat(child)} owed${progress ? `, ${progress}` : ''}`);
   }
   // A UAT the owner owes while a blocker holds it is not theirs yet (waitsOnBlocker): its note comes first.
-  if (ower === 'owner' && !waitsOnBlocker(child, facts.parent)) return lane(`Owner: ${owedUat(child)} owed`);
-  const pr = child.pr || {};
-  if (['OPEN', 'DRAFT'].includes(pr.state) && child.review?.state === 'PASSED' && (child.review.verdicts || []).some(verdict => verdict.head === pr.head)) {
-    if (facts.fixOwed?.has(`${pr.number}:${pr.head}`)) return lane(`Fix due: PR #${pr.number} (its G2 PASS lists fixes)`);
-    const held = facts.reviewHeld?.get(`${pr.number}:${pr.head}`);
-    if (held?.state === 'rows') return { text: `Rows due: PR #${pr.number} (its round-${held.round} G2 findings ${rowsDue(held)}; no fix round)`, chore: 'findings' };
-    if (held) return { text: `Review held: PR #${pr.number} (${held.state === 'unread' ? 'a task page for its G2 findings was not read' : 'its G2 verdict cannot land: the reviewer posts it again'})`, chore: 'findings' };
-    if (facts.verdictsUnread) return { text: `Merge or fix due: PR #${pr.number} (G2 verdict not read: ${facts.verdictsUnread})`, chore: 'merge' };
-    return { text: `Merge due: PR #${pr.number}`, chore: 'merge' };
-  }
-  return null;
+  if (ower === 'owner' && !waitsOnBlocker(child, facts.parent) && !ownerTestHeld(child, facts.parent)) return lane(`Owner: ${owedUat(child)} owed`);
+  return ownPrSteps().prStep(child, facts);
 }
 
-// Why a started task nobody is on waits, the first that applies: what it waits on (pausedFact), a
+// Why a started task nobody is on waits, the first that applies: what it waits on (waitFact), a
 // returned gate, on hold (holding the task is the controller's confirmation of a quiet gate, so it is no
-// chore: G2 L2 on PR 1733), a borrowed lane gone back to its home, its gate's state (session closed, assigned and never started, active with no
+// chore: G2 L2 on PR 1733), its gate's state (session closed, assigned and never started, active with no
 // checkpoint, quiet since its last checkpoint, interrupted), a free-text blocker, rows a merged PR settled
 // still to tick (an open ROWS_UNTICKED, facts.rowsDue: the controller's chore), set back to planned, rows
 // set with only the owner's test rows left after a merge (the rows chore), rows left after a merge that no
 // merged PR settled (lane work: rows nobody built yet), else nobody on it.
-function pausedReason(outcome, child, facts, { waits, met, ower }) {
+function waitReason(outcome, child, facts, { waits, met, ower }) {
   const lane = text => ({ text, chore: null });
   const chore = (text, kind) => ({ text, chore: kind });
-  const fact = pausedFact(outcome, child, facts, { waits, met, ower });
+  const fact = waitFact(outcome, child, facts, { waits, met, ower });
   if (fact) return fact;
-  const pr = child.pr || {};
   const gate = child.gate || {};
   const role = gate.role ? publicText(gate.role) : null;
   if (role && gate.state === 'SUBMITTED') return chore(`${role} returned, controller's step`, 'returned');
   if (child.lifecycle === 'HOLD') return lane('On hold');
-  // A borrower whose lane went back to its home (or whose home finished or retired) waits for a free lane,
-  // whatever its gate did last.
-  const back = laneHomes().backText(outcome.issue, facts.lanes);
-  if (back) return lane(`${back[0].toUpperCase()}${back.slice(1)}; first pick for a free lane`);
   if (role && ['ASSIGNED', 'ACTIVE'].includes(gate.state)) {
     const state = gate.state.toLowerCase();
     if (!gateSessionOpen(child)) return lane(`${role} ${state}, session closed`);
-    const signs = [journalNeeded(outcome, child) ? journalAt(child, facts) : null, sessionSignAt(child)].filter(value => value !== null);
+    const signs = [journalsNeeded(outcome, child).length ? journalAt(child, facts) : null, sessionSignAt(child)].filter(value => value !== null);
     if (signs.length) return chore(`${role} quiet since ${sgtMinute(Math.max(...signs))} SGT`, 'quiet');
     return chore(gate.state === 'ASSIGNED' ? `${role} assigned, not started` : `${role} active, no checkpoint`, 'quiet');
   }
   if (role && gate.state === 'INTERRUPTED') return lane(`${role} interrupted`);
-  const notes = waits.filter(entry => !entry.wait);
+  const notes = waits.filter(entry => !entry.wait && !entry.lane);
   if (notes.length) return chore(`Note: ${notes.map(entry => publicText(entry.text)).join('; ')} (replace with a readable blocker)`, 'note');
   const count = child.private?.done_when;
   const left = [child.pr, ...(child.prs || [])].some(entry => entry?.state === 'MERGED') && count && count.ticked < count.total ? count.total - count.ticked : 0;
   if (left && facts.rowsDue?.has(outcome.issue)) return chore(`Merged; ${left} of ${count.total} rows not ticked`, 'rows');
-  // A planned task with its task PR open has not been set back: it is started by that PR.
-  if (child.lifecycle === 'PLANNED' && !['OPEN', 'DRAFT'].includes(pr.state)) return lane('Set back to planned');
+  // A planned task with its task PR open, or one only merged work started, has not been set back (setBack).
+  if (setBack(child)) return lane('Set back to planned');
+  const open = ownPrSteps().ownOpenPr(child, facts); // Its own open PR with no step read yet (prStep): checks or review.
+  if (open !== null) return lane(`PR #${open} open: checks or review`);
   // A `You` row is the owner's own test, never build work (G2 M2 on PR 1888): rows set with only those left
   // stay the controller's rows chore. A page row cannot be told apart as the owner's.
   if (left && child.private?.rows && !rowsReader().rowsLeft(child.private.rows, { except: ['You'] }).length) return chore(`Merged; ${left} of ${count.total} rows left: the owner's test`, 'rows');
@@ -3984,23 +3885,27 @@ function pausedReason(outcome, child, facts, { waits, met, ower }) {
   return lane('Nobody on it');
 }
 
-// The Status cell: WORKING · IN PROGRESS, WORKING · AWAITING SIGN-OFF, WORKING · LANE HELD, WORKING · PAUSED, BLOCKED, QUEUED,
-// COMPLETED or RETIRED (taskBand).
+// The Status cell: WORKING · IN PROGRESS, NEXT UP, AWAITING SIGN-OFF, BLOCKED, QUEUED,
+// ON HOLD, COMPLETED or RETIRED (taskBand).
 function statusCell(outcome, child, facts) {
   return taskBand(outcome, child, facts).status;
 }
 
-// How a finding names a task's board row: its status and reason, such as `WORKING · PAUSED (G1 quiet since ...)`.
+// How a finding names a task's board row: its status and reason, such as `NEXT UP (G1 interrupted)`.
 function shownAs(outcome, child, facts) {
   const { status, reason } = taskBand(outcome, child, facts);
   return `${status} (${cutText(reason, 160)})`;
 }
 
-// The task's quiet gate (liveWork kind `quiet`) while the task still reads IN PROGRESS for it, or null:
-// what TASK_IDLE raises at once.
+// The task's quiet gate (liveWork kind `quiet`) while the task still reads at work for it (taskBand's
+// atWork), or null: what TASK_IDLE raises at once. Each job is read by itself, so one gone quiet shows beside one
+// at work; a named task's `role` says which.
 function quietGate(outcome, child, facts) {
-  const live = liveWork(outcome, child, facts);
-  return live?.kind === 'quiet' && taskBand(outcome, child, facts).status === NOW_IN_PROGRESS ? live : null;
+  const jobs = boardJobs(outcome, child, facts);
+  const quiet = jobs.map(({ name, doc }) => ({ name, doc, live: jobWork(outcome, doc, facts) }))
+    .find(({ doc, live }) => live?.kind === 'quiet' && wholeBand(outcome, doc, facts).atWork);
+  if (!quiet) return null;
+  return jobsOf(child).named ? { ...quiet.live, role: `${sliceText(quiet.name)} ${quiet.live.role}` } : quiet.live;
 }
 
 // True when the binding's min_toolkit reads the finding codes and keys added after the readers-first
@@ -4027,11 +3932,13 @@ function waitFindingOpen(parent, raised, { complete, now }) {
   return issue => open.has(issue);
 }
 
-// True while a session is at work on the task (liveWork), a quiet gate only while the task still reads
-// IN PROGRESS (taskBand): CURRENT's In progress list, the lanes in use and the stillness checks read it.
+// True while a session is at work on the task (liveWork), a quiet gate only while the task still reads at
+// work for it (taskBand's atWork): the free-lane pick and the stillness checks read it.
 function workLive(outcome, child, facts) {
-  const live = liveWork(outcome, child, facts);
-  return Boolean(live) && (live.kind !== 'quiet' || taskBand(outcome, child, facts).status === NOW_IN_PROGRESS);
+  return boardJobs(outcome, child, facts).some(({ doc }) => {
+    const live = jobWork(outcome, doc, facts);
+    return Boolean(live) && (live.kind !== 'quiet' || Boolean(wholeBand(outcome, doc, facts).atWork));
+  });
 }
 
 // True when a started, unfinished task lists blockers, so they are checked again on every pass (the
@@ -4058,12 +3965,13 @@ function prerequisiteWaits(parent, docs, { now, limit = 20 } = {}) {
   for (const outcome of parent.outcomes) {
     const child = docs.get(outcome.issue);
     if (!child || isFinished(outcome, child) || facts.unblocked.has(outcome.issue)) continue;
-    if (['ASSIGNED', 'ACTIVE'].includes(child.gate?.state) && gateSessionOpen(child)) continue;
+    if (anyJob(child, doc => ['ASSIGNED', 'ACTIVE'].includes(doc.gate?.state) && gateSessionOpen(doc))) continue;
     // The lane's own waits are no prerequisite (INT-TK421-1675): nothing is read for them.
+    // So does one on a row of a task: ticking the row is no change this read sees (the sweep reads the page).
     const waits = holdingWaits(child, parent.parent_issue).map(entry => entry.wait);
-    if (waits.some(wait => !wait || !['task', 'pr'].includes(wait.kind))) continue;
+    if (waits.some(wait => !wait || wait.row || !['task', 'pr'].includes(wait.kind))) continue;
     const after = taskStarted(child) ? [] : (outcome.after || []).filter(number => number !== outcome.issue && catalogued.has(number) && !facts.finished.has(number));
-    const own = ownPrs(child, facts);
+    const own = ownPrSteps().ownPrs(child, facts);
     const on = [...waits.map(wait => ({ kind: wait.kind, number: wait.target, ...(wait.kind === 'pr' && own.has(wait.target) ? { own: true } : {}) })), ...after.map(number => ({ kind: 'task', number }))]
       .filter((wait, index, list) => list.findIndex(other => other.kind === wait.kind && other.number === wait.number) === index);
     if (on.length && on.length <= limit) out.push({ issue: outcome.issue, on });
@@ -4073,7 +3981,7 @@ function prerequisiteWaits(parent, docs, { now, limit = 20 } = {}) {
 
 // True when a merged task's only proof left starts with the agent's UAT (closeCheckDue, and the
 // agent owes the owed UAT: uatOwer). Once the agent's UAT passes, or is found owner-only, the row
-// reads WORKING · AWAITING SIGN-OFF with the owner's UAT.
+// reads AWAITING SIGN-OFF with the owner's UAT.
 function agentUatDue(outcome, child) {
   return closeCheckDue(outcome, child) && uatOwer(child) === 'agent';
 }
@@ -4121,14 +4029,15 @@ function agentUatProgress(outcome, child) {
 
 // True when a task in progress has only proof left: its tracked task PR merged, no task PR is open
 // or draft, no blocker is listed and no gate is still at it (none, or its gate RETIRED; an assigned,
-// active, submitted, owner-waiting or interrupted gate keeps the task in progress). The issue stays
+// active, submitted, owner-waiting or interrupted gate keeps the task in progress, but a named job's
+// interrupted one is over: TaskJobs over). The issue stays
 // open until its proof (an owed UAT, a closing check) lands; its row reads the band taskBand gives it
-// (WORKING · AWAITING SIGN-OFF once every row is done), never a gate that has already returned. A task the
+// (AWAITING SIGN-OFF once every row is done), never a gate that has already returned. A task the
 // controller set back to planned after a merge has had its close check (its next slice waits), so it
 // is not due again.
 function closeCheckDue(outcome, child) {
-  return graphClass(outcome, child) === 'NOW' && child.lifecycle !== 'PLANNED' && child.pr?.state === 'MERGED' && !child.blockers?.length
-    && (!child.gate?.role || child.gate.state === 'RETIRED')
+  return graphClass(outcome, child) === 'NOW' && child.lifecycle !== 'PLANNED' && child.pr?.state === 'MERGED' && !listsBlocker(child)
+    && jobsOf(child).over()
     && ![child.pr, ...(child.prs || [])].some(pr => ['OPEN', 'DRAFT'].includes(pr?.state));
 }
 
@@ -4165,37 +4074,38 @@ function uatOwer(child) {
   return AGENT_UAT_HANDED.includes(agentUatAt(child, child.uat.at_head)) ? 'owner' : 'agent';
 }
 
-// True while the task's stored gate is assigned, active, submitted or waiting on the owner
+// True while a stored gate of the task (any of its jobs') is assigned, active, submitted or waiting on the owner
 // (LIVE_GATE_STATES) and its current assignment has a session with no close recorded (gateSessionOpen,
 // with its narrow fallback). This is the stored gate the owner's and agent's next steps wait behind
 // (gateAtWork); whether a session is really at work is liveWork's, with the board facts.
 function gateSessionLive(child) {
-  if (!child?.gate?.role || !LIVE_GATE_STATES.includes(child.gate.state)) return false;
-  return gateSessionOpen(child);
+  return anyJob(child, doc => Boolean(doc?.gate?.role) && LIVE_GATE_STATES.includes(doc.gate.state) && gateSessionOpen(doc));
 }
 
 // False when a live gate's session is read from its gate state alone (gateSessionOpen's fallback: no
 // session entry), so the status read can say so.
 function gateSessionRecorded(child) {
-  return !child?.gate?.role || !LIVE_GATE_STATES.includes(child.gate.state) || currentGateSessions(child).length > 0;
+  return !anyJob(child, doc => doc?.gate?.role && LIVE_GATE_STATES.includes(doc.gate.state) && !currentGateSessions(doc).length);
 }
 
-// True while an assigned or active stored gate has an open session (gateSessionLive), blocked or not.
-function gateLive(child) {
-  return Boolean(gateSessionLive(child) && ['ASSIGNED', 'ACTIVE'].includes(child.gate.state));
+// The role of an assigned or active stored gate with an open session, blocked or not, or null: the first such job's.
+function workingRole(child) {
+  return jobsOf(child).views().map(({ doc }) => doc).find(doc => doc?.gate?.role && ['ASSIGNED', 'ACTIVE'].includes(doc.gate.state) && gateSessionOpen(doc))?.gate.role ?? null;
 }
 
 // True while a gate is open on the task for the owner's close (gate_live): every gate state but RETIRED,
 // the accepted final one, blocked or not (assigned, active, submitted, interrupted or waiting on the owner).
-// gateLive stays narrower, since the board reads a submitted or interrupted gate as no work at hand.
+// workingRole stays narrower, since the board reads a submitted or interrupted gate as no work at hand. A named job's
+// interrupted gate is over, so it holds no close.
 function gateOpen(child) {
-  return Boolean(child?.gate?.role && GATE_STATES.includes(child.gate.state) && child.gate.state !== 'RETIRED');
+  return jobsOf(child).views().some(({ name, doc }) => Boolean(doc?.gate?.role) && GATE_STATES.includes(doc.gate.state) && !(name === MAIN ? ['RETIRED'] : ['RETIRED', 'INTERRUPTED']).includes(doc.gate.state));
 }
 
-// True while a gate is at work on the task: live and not blocked. Its work is then the current
-// step, so a UAT still owed (often on an earlier PR) shows after it, not in its place.
+// The gate at work on the task, as its role in words, or null: live and not blocked. Its work is then the
+// current step, so a UAT still owed (often on an earlier PR) shows after it, not in its place.
 function gateAtWork(child) {
-  return gateLive(child) && !child.blockers?.length;
+  const role = workingRole(child);
+  return role !== null && !listsBlocker(child) ? publicText(role) : null;
 }
 
 // What a task waiting on the owner asks of them, or null when it does not wait on the owner. A gate
@@ -4204,7 +4114,7 @@ function gateAtWork(child) {
 // the agent owes it, the task waits on the agent, not the owner. Otherwise it waits for a
 // `decision`. The graph's Waiting on cell and CURRENT's In progress line both read it.
 function ownerAsk(child) {
-  if (child.gate?.state === 'WAITING_OWNER') return 'decision';
+  if (asksOwner(child)) return 'decision';
   if (child.lifecycle !== 'WAITING_OWNER') return null;
   const ower = uatOwer(child);
   if (ower === 'agent') return null;
@@ -4214,10 +4124,17 @@ function ownerAsk(child) {
 // True when the task lists a blocker other than the owner's own record (`owner #<n> after <date>:`): a
 // deploy, a merge, a review, another task, a Toolkit version or any free text. Whatever the owner would owe
 // there waits on that blocker, not on them, until the controller removes it (#1467 row 30, owner: "then dont
-// tell me need me until its ready for me"). A gate's question to the owner is answered now, so it never waits.
+// tell me need me until its ready for me"). A gate's question to the owner is answered now, so it never waits. A
+// blocker that names the part it holds holds only that: the owner's test when it says so (ownerTestHeld).
 function waitsOnBlocker(child, parent = null) {
-  if (!child || child.gate?.state === 'WAITING_OWNER') return false;
-  return holdingWaits(child, parent).some(entry => entry.wait?.kind !== 'owner');
+  if (!child || asksOwner(child)) return false;
+  return holdingWaits(child, parent).some(entry => !entry.wait?.holds && entry.wait?.kind !== 'owner');
+}
+
+// True when a blocker that is not the owner's own record holds the task's close: one on the whole task, or on an owner's
+// test still to be done.
+function closeWaits(child, parent = null) {
+  return Boolean(child) && !asksOwner(child) && holdingWaits(child, parent).some(entry => entry.wait?.kind !== 'owner');
 }
 
 // The owner's next step on a task, or null: { ask, after }. The owner's ask (ownerAsk), else a UAT
@@ -4229,35 +4146,40 @@ function waitsOnBlocker(child, parent = null) {
 function ownerStep(outcome, child, parent = null) {
   if (!child || isFinished(outcome, child) || waitsOnBlocker(child, parent)) return null;
   const ask = ownerAsk(child);
+  if (ask === 'decision') return { ask, after: null };
+  if (uatOwer(child) !== 'owner' || ownerTestHeld(child, parent)) return null;
   if (ask) return { ask, after: null };
-  if (uatOwer(child) !== 'owner') return null;
-  return { ask: owedUat(child), after: gateAtWork(child) ? publicText(child.gate.role) : null };
+  return { ask: owedUat(child), after: gateAtWork(child) };
 }
 
 // The agent's next step on a task, or null: { ask, after } for a UAT the agent owes (uatOwer), `UAT
 // failed ...` when its recorded result at that head is FAILED, now or `after` the gate at work. An
 // owner step and a listed blocker come first. Never an owner wait.
 function agentStep(outcome, child) {
-  if (!child || isFinished(outcome, child) || child.blockers?.length || ownerStep(outcome, child) || uatOwer(child) !== 'agent') return null;
+  if (!child || isFinished(outcome, child) || listsBlocker(child) || ownerStep(outcome, child) || uatOwer(child) !== 'agent') return null;
   const uat = owedUat(child);
   const progress = agentUatProgress(outcome, child);
   const ask = agentUatAt(child, child.uat.at_head) === 'FAILED' ? uat.replace(/^UAT/, 'UAT failed') : progress ? `${uat}, ${progress}` : uat;
-  return { ask, after: gateAtWork(child) ? publicText(child.gate.role) : null };
+  return { ask, after: gateAtWork(child) };
 }
 
-// The tasks waiting on the owner, in the stored board order (storedOrder), each with its step, PR and head. A step
+// The tasks waiting on the owner, in the graph's order (graphOrder), each with its step, PR and head. A step
 // that is the owner's UAT also says why it is the owner's: `agent_uat` PASSED (the owner's look, or
 // close OK, is all that is left) or OWNER_ONLY (the owner must still test), with `uat_head`, the head
 // the UAT is owed and the agent's result was recorded at (a train merge, say, not the PR head), and
 // `pr_state`. Decisions carry none. Every wait says whether a gate is live on the task (`gate_live`:
 // any gate but a RETIRED one, blocked or not), which `after` does not show for a gate on a task waiting on the
-// owner or a blocked gate; the stale-work net never offers the owner a close while one is.
+// owner or a blocked gate; the stale-work net never offers the owner a close while one is. A close handed to the
+// owner (closesHanded) is a wait too, marked `close`, on a task with every row done and no other owner step.
 function ownerWaits(parent, children) {
-  return storedOrder(parent, children, new Map()).flatMap(outcome => {
+  const handed = closesHanded(parent);
+  const closeStep = (outcome, child) => (handed.has(outcome.issue) && signOffCandidate(outcome, child) && !closeWaits(child, parent.parent_issue)
+    ? { ask: 'OK to close', after: gateAtWork(child), close: true } : null);
+  return graphOrder(parent, children, new Map()).flatMap(outcome => {
     const child = children.get(outcome.issue);
-    const step = ownerStep(outcome, child, parent.parent_issue);
+    const step = ownerStep(outcome, child, parent.parent_issue) || closeStep(outcome, child);
     if (!step) return [];
-    const agentUat = step.ask !== 'decision' && uatOwer(child) === 'owner'
+    const agentUat = step.ask !== 'decision' && !step.close && uatOwer(child) === 'owner'
       ? { agent_uat: agentUatAt(child, child.uat.at_head), uat_head: child.uat.at_head, pr_state: child.pr?.state || null } : {};
     return [{ issue: outcome.issue, ...step, ...agentUat, gate_live: gateOpen(child), pr: child.pr?.number || null, head: isSha(child.pr?.head) ? child.pr.head : null }];
   });
@@ -4303,35 +4225,32 @@ function progressText(child) {
 }
 
 // One PROGRAMME GRAPH row, as { status, text }: the full pass draws every row with it and the row
-// painter (programme-row-paint.cjs) one task's. `at` is the row's update time in milliseconds, or null;
-// `place` the Queue # cell: the task's place in the pick order (queuePlaces), or null for `-`.
-function graphRow(outcome, child, issue, facts, at, place = null) {
+// painter (programme-row-paint.cjs) one task's. `at` is the row's update time in milliseconds, or null.
+function graphRow(outcome, child, issue, facts, at) {
   const { status, reason } = taskBand(outcome, child, facts);
   const progress = progressText(child);
   const cell = !progress ? reason : reason === '-' ? progress : `${progress}, ${reason}`;
-  return { status, text: `|${taskName(outcome, issue)}|#${outcome.issue}|${status}|${cell}|${at === null ? '-' : sgtMinute(at)}|${place ?? '-'}|` };
+  return { status, text: `|${taskName(outcome, issue, facts.titles)}|#${outcome.issue}|${status}|${cell}|${at === null ? '-' : sgtMinute(at)}|${queueCell(outcome, isFinished(outcome, child))}|` };
 }
 
-// Each task's place in the pick order (pickOrder), 1 first, as `programme.cjs show --queue` prints it
-// (explainQueue): tasks at work, lane-held, borrowed, paused and queued tasks (#1808 rows 42 and 56,
-// INT-TK421-1708, -1715), the bands in PLACE_BANDS. A task awaiting sign-off, blocked or finished has none.
-function queuePlaces(parent, children, facts) {
-  return new Map(pickOrder(parent, children, facts).rows.map(({ outcome }, index) => [outcome.issue, index + 1]));
+// The Queue # cell: an open task's queue number, whatever its status, or `-` for one with none and for a
+// finished one.
+function queueCell(outcome, finished) {
+  return !finished && queueNumbers.numbered(outcome) ? String(outcome.order) : '-';
 }
 
 // `issues` maps an issue number to what GitHub shows for it (title, close time). The Waiting on
 // cell starts with the task's DONE WHEN progress when its page has DONE WHEN rows.
 // `facts` are the board facts of this read (boardFacts).
-function renderParentBlockBody(parent, children, issues, comments, facts) {
-  const updated = outcome => lastUpdatedAt(outcome, children.get(outcome.issue), issues.get(outcome.issue), comments.get(outcome.issue) || []);
-  const places = queuePlaces(parent, children, facts);
-  const rows = graphOrder(parent, children, issues, facts)
-    .map(outcome => graphRow(outcome, children.get(outcome.issue), issues.get(outcome.issue), facts, updated(outcome), places.get(outcome.issue)).text);
+function renderParentBlockBody(parent, children, issues, facts) {
+  const updated = outcome => lastUpdatedAt(outcome, children.get(outcome.issue), issues.get(outcome.issue));
+  const rows = graphOrder(parent, children, issues)
+    .map(outcome => graphRow(outcome, children.get(outcome.issue), issues.get(outcome.issue), facts, updated(outcome)).text);
   return [
     revisionLine(parent, children),
     '# PROGRAMME GRAPH',
     '',
-    `State revision ${parent.revision}. Order: ${NOW_BANDS.join(', ')} (each in queue order: by Queue #, else in work order), then ${QUEUED} (tasks not started) in work order (priority, then quick wins, then other work, then tasks marked last; a task follows the tasks it waits for, and one waiting on another keeps its place), then the latest ${GRAPH_COMPLETED_SHOWN} COMPLETED (most recent last). Queue # is each task's place in the pick order. PRs, review and UAT are on each task page.`,
+    `State revision ${parent.revision}. Order: every open task by Queue #, lowest first, whatever its status, then the latest ${GRAPH_COMPLETED_SHOWN} COMPLETED (most recent last). Queue # is each open task's own number: it keeps it until it closes, only the controller gives or changes one, and a free slot takes the lowest number that can start (a task that cannot is skipped and keeps its number; \`-\` is a task not placed yet, or finished). Last Updated is when the task was last worked on: a gate started, returned or was reviewed, a pull request opened, got a push, merged or closed, or a UAT result came in. Comments, records, row ticks, blockers, releases and next actions never move it. A finished task shows when it finished. PRs, review and UAT are on each task page.`,
     '',
     ...GRAPH_HEADER,
     ...rows,
@@ -4361,18 +4280,23 @@ function renderTraceBlockBody(number, comments = [], repository = '', handover =
     `${handover ? `Handover: [handover file](${handover}) · ` : ''}Decisions: \`programme.cjs trace ${number}\` · ${latest ? `Newest: [${latest.id}](${commentLink(issueUrl(repository, number), latest.id)})` : 'None yet.'}`].join('\n');
 }
 
-// The generated CURRENT summary, kept slim: the board line, the tasks in flight (IN_FLIGHT_BANDS: a
-// session at work on them) in Programme Graph order, each with its PR and what the session does, then
-// one line with the attention counts and the holds (every other started task, and queued ones listing
-// a blocker), then any open PASS_STOPPED finding in full, since a stopped pass means the page itself may
-// be behind. What starts next is the graph's queue; every other finding is in `programme.cjs
-// attention`. `facts` are the board facts of this read (boardFacts).
+// The generated CURRENT summary, kept slim: the board line, the `WORKING · IN PROGRESS` tasks (a session at
+// work, a quiet live gate or the task's own open pull request; idleBand) in Programme Graph order, each with
+// its Waiting on reason and, while that PR is open, the task's PR, then one line with the attention
+// counts and the holds (every other started task, and queued ones listing a blocker), then any open
+// PASS_STOPPED finding in full, since a stopped pass means the page itself may be behind. What starts
+// next is the graph's queue; every other finding is in `programme.cjs attention`. `facts` are the board facts of
+// this read (boardFacts).
 function renderCurrentBlockBody(parent, children, issues, now, board, facts) {
-  const rows = graphOrder(parent, children, issues, facts).map(outcome => ({ outcome, child: children.get(outcome.issue), band: taskBand(outcome, children.get(outcome.issue), facts) }));
-  const working = rows.filter(row => IN_FLIGHT_BANDS.includes(row.band.status)).map(row => `- ${[`#${row.outcome.issue} ${taskName(row.outcome, issues.get(row.outcome.issue))}`,
-    row.child.pr.number ? `PR #${row.child.pr.number}` : null, row.band.reason].filter(Boolean).join(' · ')}`);
-  const holds = rows.filter(row => row.child && !isFinished(row.outcome, row.child) && !IN_FLIGHT_BANDS.includes(row.band.status)
-    && (row.band.status !== QUEUED || row.child.blockers.length)).length;
+  const rows = graphOrder(parent, children, issues).map(outcome => ({ outcome, child: children.get(outcome.issue), band: taskBand(outcome, children.get(outcome.issue), facts) }));
+  // Only an open pull request is named, and not twice when nobody is at work and the reason names it.
+  const named = reason => new Set([...String(reason).matchAll(/PR #(\d+)/g)].map(match => Number(match[1])));
+  const openPr = row => (row.child.pr.number && ['OPEN', 'DRAFT'].includes(row.child.pr.state)
+    && (row.band.atWork || !named(row.band.reason).has(row.child.pr.number)) ? `PR #${row.child.pr.number}` : null);
+  const working = rows.filter(row => row.band.status === NOW_IN_PROGRESS).map(row => `- ${[`#${row.outcome.issue} ${taskName(row.outcome, issues.get(row.outcome.issue), facts.titles)}`,
+    openPr(row), row.band.reason].filter(Boolean).join(' · ')}`);
+  const holds = rows.filter(row => row.child && !isFinished(row.outcome, row.child) && row.band.status !== NOW_IN_PROGRESS
+    && (row.band.status !== QUEUED || listsBlocker(row.child))).length;
   return [
     '# CURRENT',
     '<!-- programme-current -->',
@@ -4441,7 +4365,10 @@ function prGraphLines(child, titles = null, outcome = null) {
   const tracked = child.pr?.number && !listed.some(pr => pr.number === child.pr.number)
     ? [{ number: child.pr.number, state: child.pr.state === 'DRAFT' ? 'OPEN' : child.pr.state || 'OPEN', merge_sha: null }] : [];
   const all = [...tracked, ...listed];
-  const gate = [child.gate?.role, child.gate?.state].filter(Boolean).map(publicText).join(' ');
+  // Each job's gate shows on the pull request that job works on; with named jobs it says which job it is.
+  const jobs = jobsOf(child);
+  const gates = jobs.gated().map(({ name, doc }) => ({ on: doc.pr?.number ?? null, text: [doc.gate?.role, doc.gate?.state].filter(Boolean).map(publicText).join(' '), name }))
+    .filter(gate => gate.text).map(gate => ({ on: gate.on, text: jobs.named ? `${sliceText(gate.name)} ${gate.text}` : gate.text }));
   // An owed UAT goes on the PR it was recorded on (uatPr); one with no recorded head on the tracked PR.
   // It names who owes it (uatOwer): the agent first, then the owner.
   const owed = OWED_UAT_STATES.includes(child.uat?.state);
@@ -4450,14 +4377,14 @@ function prGraphLines(child, titles = null, outcome = null) {
   const progress = owed ? agentUatProgress(outcome, child) : null;
   const uat = owed ? `${uatOwer(child) === 'owner' ? 'Owner' : 'Agent'} UAT owed${progress ? `, ${progress}` : ''}${uatOn === null && isSha(child.uat.at_head) ? ` at ${shortSha(child.uat.at_head)}` : ''}` : '';
   const apart = uat && uatOn !== trackedPr;
-  const task = [gate, apart ? '' : uat].filter(Boolean);
-  if (!all.length) return [task.length ? ['None yet', ...task].join(' · ') : 'None yet.'];
+  const own = uat && !apart ? [uat] : [];
+  if (!all.length) return [gates.length || own.length ? ['None yet', ...gates.map(gate => gate.text), ...own].join(' · ') : 'None yet.'];
   const open = all.filter(pr => !['MERGED', 'CLOSED'].includes(pr.state));
   const finished = all.filter(pr => ['MERGED', 'CLOSED'].includes(pr.state));
   const shown = [...open, ...finished.slice(0, PR_GRAPH_FINISHED)];
-  const status = pr => [pr.state, ...(pr.number === trackedPr ? task : []), ...(apart && pr.number === uatOn ? [uat] : [])].join(' · ');
+  const status = pr => [pr.state, ...gates.filter(gate => gate.on === pr.number).map(gate => gate.text), ...(pr.number === trackedPr ? own : []), ...(apart && pr.number === uatOn ? [uat] : [])].join(' · ');
   const hidden = number => !shown.some(pr => pr.number === number);
-  const under = [...(hidden(trackedPr) ? task : []), ...(apart && (uatOn === null || hidden(uatOn)) ? [uatOn ? `${uat} on PR #${uatOn}` : uat] : [])];
+  const under = [...gates.filter(gate => hidden(gate.on)).map(gate => gate.text), ...(hidden(trackedPr) ? own : []), ...(apart && (uatOn === null || hidden(uatOn)) ? [uatOn ? `${uat} on PR #${uatOn}` : uat] : [])];
   const merged = pr => (pr.state === 'MERGED' && isSha(pr.merge_sha) ? `[${shortSha(pr.merge_sha)}](https://github.com/${child.repository}/commit/${pr.merge_sha})` : '-');
   const earlier = finished.slice(PR_GRAPH_FINISHED);
   return ['| PR Task | PR # | Status | Merged SHA |', '|---|---|---|---|',
@@ -4489,19 +4416,27 @@ function renderChildBlockBody(child, outcome, titles = null) {
   ].join('\n');
 }
 
-// The status block of an open PR page: one line per task the PR works on, from that task's state.
-// A review verdict counts only at the PR's present head.
 // The status block of an open PR page, printed under the description: one STATUS line per task the
 // PR works on, from that task's state, then one AGENT CONTEXT line. A review verdict counts only at
-// the PR's present head.
+// the PR's present head. A verdict at another head says "an earlier head was reviewed" only when that
+// head is known to be this PR's, and the task's own review state stands for the PR it tracks, never
+// for another: a verdict on one of the task's other PRs says nothing here. A verdict whose PR is not known
+// may be this PR's, so the line then says only that none is at this head.
 function renderPrStatusBlockBody(pr, head, tasks) {
-  const lines = tasks.map(({ issue, child }) => {
-    if (!child) return `#${issue}: no state yet.`;
+  const lines = tasks.map(({ issue, child: task }) => {
+    if (!task) return `#${issue}: no state yet.`;
+    // The gate and the review are those of the task's job this PR belongs to.
+    const child = jobsOf(task).forPr(pr);
     const gate = [child.gate?.role, child.gate?.state].filter(Boolean).join(' ') || '-';
     const verdicts = child.review?.verdicts || [];
     const atHead = isSha(head) ? verdicts.filter(verdict => verdict.head === head) : [];
+    const { headPr } = taskPrHeads(child);
+    const reviewed = [...reviewedHeads(child)];
+    const state = child.review?.state && !DECIDED_REVIEW.includes(child.review.state) && (child.pr?.number ?? pr) === pr ? publicText(child.review.state) : 'none yet';
     const review = atHead.length ? `${atHead.map(verdict => publicText(verdict.verdict)).join(', ')} at ${shortSha(head)}`
-      : verdicts.length ? 'none at this head (an earlier head was reviewed)' : child.review?.state ? publicText(child.review.state) : 'none yet';
+      : isSha(head) && reviewed.includes(head) ? `returned at ${shortSha(head)}, no verdict recorded`
+        : reviewed.some(seen => headPr.get(seen) === pr) ? 'none at this head (an earlier head was reviewed)'
+          : state === 'none yet' && reviewed.some(seen => !headPr.has(seen)) ? 'none at this head' : state;
     return `#${issue}: Gate ${publicText(gate)} · Review ${review} · UAT ${publicText(child.uat?.state || '-')} · Release ${publicText(child.release || '-')}`;
   });
   return [`<!-- programme-pr-status pr=${pr} -->`, '# STATUS', '', ...(lines.length > 1 ? lines.map(line => `- ${line}`) : lines), '',
@@ -5151,7 +5086,7 @@ class GitHubTransport {
       maxBuffer: 64 * 1024 * 1024, windowsHide: true, timeout: Math.max(1, Math.floor(Math.min(this.timeoutMs, timeoutMs))),
       ...(this.env ? { env: this.env } : {}),
     });
-    if (result.error) throw new ProgrammeError('GH_FAILED', `gh could not run: ${result.error.message}`);
+    if (result.error) throw new ProgrammeError('GH_FAILED', `gh could not run: ${result.error.message}`, { timed_out: result.error.code === 'ETIMEDOUT' });
     // gh exits 4 when it is not signed in, before any request: a refusal, never "unreachable".
     if (result.status === 4 && !/^HTTP\/[\d.]+ \d{3}/m.test(String(result.stdout || ''))) {
       throw new ProgrammeError('GH_AUTH', 'gh is not signed in on this computer (gh auth login), so GitHub was not read.');
@@ -5181,11 +5116,7 @@ class GitHubTransport {
 
   graphql(query, variables) {
     const response = this.request('POST', 'graphql', { query, variables });
-    stopIfRunsRefused(response);
-    if (response.status !== 200 || response.json?.errors?.length) {
-      throw new ProgrammeError('GH_GRAPHQL_FAILED', `GraphQL query failed (${response.status}): ${response.json?.errors?.[0]?.message || response.json?.message || ''}`);
-    }
-    return response.json.data;
+    return graphqlData(response, () => `: ${response.json?.errors?.[0]?.message || response.json?.message || ''}`);
   }
 }
 
@@ -5193,6 +5124,20 @@ function okStatus(status) { return status >= 200 && status < 300; }
 
 function ghFailure(response, what) {
   return new ProgrammeError('GH_FAILED', `${what} failed (${response.status}): ${response.json?.message || 'no message'}`, { status: response.status });
+}
+
+// A write the store refuses for good, which no retry clears, by GitHub's status and words: an archived store
+// (403), a store or branch that is gone or hidden from this account (404), a branch rule that takes changes
+// only through pull requests (409 or 422), or another refusal of this account (403 that is not GitHub's rate
+// limit, which passes by itself). Null for any other answer, a write that lost a race (409) included.
+function storeRefusal(response, docPath) {
+  const text = String(response.json?.message || '');
+  const refused = (code, why) => new ProgrammeError(code, `Writing ${docPath} was refused (${response.status}): ${why}.`, { status: response.status });
+  if (response.status === 403 && /archived/i.test(text)) return refused('STORE_ARCHIVED', 'the store is archived, so it is read-only');
+  if (response.status === 403 && !/rate limit/i.test(text)) return refused('STORE_WRITE_REFUSED', 'GitHub refused this account\'s write');
+  if (response.status === 404) return refused('STORE_MISSING', 'the store or its branch was not found');
+  if ([409, 422].includes(response.status) && /rule violation|protected branch|through a pull request/i.test(text)) return refused('STORE_BRANCH_RULE', 'a branch rule refuses direct writes');
+  return null;
 }
 
 // Reads and compare-and-swap writes of state documents in a private GitHub repository (store kind
@@ -5600,7 +5545,7 @@ class StateStore {
     const response = this.transport.request('PUT', this.encodedContents(docPath), {
       message: `programme page copy: issue-${issue} ${digest.slice(0, 12)}`, content: Buffer.from(text, 'utf8').toString('base64'), branch: this.store.branch,
     });
-    if (!okStatus(response.status)) throw ghFailure(response, `Writing ${docPath}`);
+    if (!okStatus(response.status)) throw storeRefusal(response, docPath) || ghFailure(response, `Writing ${docPath}`);
     this.writes += 1;
     const commit = response.json?.commit?.sha;
     if (!commit || this.readCopyText(docPath, commit) !== text) throw new ProgrammeError('STATE_READBACK_MISMATCH', `${docPath} did not read back as written.`);
@@ -5642,6 +5587,8 @@ class StateStore {
     // A request that timed out on GitHub's side (408) is no answer about the write.
     if (response.status >= 400 && response.status < 500 && response.status !== 408) put.refused = true;
     if (okStatus(response.status)) put.commit = response.json?.commit?.sha || null;
+    const refused = storeRefusal(response, docPath);
+    if (refused) throw refused;
     if (response.status === 409 || (response.status === 422 && !sha)) {
       this.ownWrites.delete(docPath);
       throw new ProgrammeError('STATE_CONFLICT', `${docPath} moved since it was read.`, { status: response.status });
@@ -6044,7 +5991,7 @@ function stateInvalid(what, errors) {
 function freeTextFields(kind, doc) {
   if (kind === 'parent') {
     return [['release_plan.record', doc.release_plan?.record],
-      ...(Array.isArray(doc.outcomes) ? doc.outcomes : []).flatMap((outcome, index) => ['label', 'name', 'description', 'lane'].map(field => [`outcomes[${index}].${field}`, outcome?.[field]])),
+      ...(Array.isArray(doc.outcomes) ? doc.outcomes : []).flatMap((outcome, index) => [...SAVED_NAMES, 'description', 'lane'].map(field => [`outcomes[${index}].${field}`, outcome?.[field]])),
       ...(Array.isArray(doc.page_archive) ? doc.page_archive : []).map((entry, index) => [`page_archive[${index}].title`, entry.title])];
   }
   return [['release', doc.release], ['next_action', doc.next_action],
@@ -6106,7 +6053,7 @@ function validatePublic(kind, doc) {
 // host sessions recorded for its gate assignments (a child's gate_sessions, the parent's close_due).
 function sessionsOf(doc) {
   const priv = doc?.private;
-  return [doc?.fence?.holder_session, doc?.gate?.session_id, ...(Array.isArray(priv?.retired_holders) ? priv.retired_holders : []),
+  return [doc?.fence?.holder_session, doc?.gate?.session_id, ...(Array.isArray(priv?.jobs) ? priv.jobs.map(job => job?.gate?.session_id) : []), ...(Array.isArray(priv?.retired_holders) ? priv.retired_holders : []),
     ...(Array.isArray(priv?.gate_sessions) ? priv.gate_sessions.map(entry => entry?.session) : []),
     ...(isObject(priv?.close_due) ? Object.values(priv.close_due).map(entry => entry?.session) : [])];
 }
@@ -6616,12 +6563,6 @@ function openStore({ transport, binding, now, toolkitVersion = null, localCheckp
   return new STORE_BACKENDS[binding.store.kind]({ transport, store: binding.store, now, toolkitVersion, installationWrite, cloudSession, readers: newReadersReady(binding) });
 }
 
-// One rollup node as a check context: a check run carries its id, the app that set it and its
-// workflow file and event (required-checks.cjs).
-const rollupContext = node => requiredChecks().fromRollup(node);
-
-
-
 // Built on use, so the check reader loads only when a pull request is read. `workflows` is the reader's
 // default-branch workflows field while it has not read them (ProgrammeGraphReader).
 const prQuery = (workflows = '') => `query($owner: String!, $name: String!, $number: Int!) {
@@ -6629,13 +6570,7 @@ const prQuery = (workflows = '') => `query($owner: String!, $name: String!, $num
     defaultBranchRef { name } ${workflows}
     pullRequest(number: $number) {
       number title body state isDraft merged mergedAt mergeCommit { oid } headRefOid baseRefName mergeable
-      commits(last: 1) { nodes { commit { oid statusCheckRollup { state contexts(first: 100) {
-        pageInfo { hasNextPage }
-        nodes {
-          __typename
-          ... on CheckRun { ${requiredChecks().ROLLUP_CHECK_RUN} isRequired(pullRequestNumber: $number) }
-          ... on StatusContext { context state isRequired(pullRequestNumber: $number) }
-        } } } } } }
+      commits(last: 1) { nodes { commit { oid ${commitChecks().rollup('isRequired(pullRequestNumber: $number)')} } } }
     }
   }
 }`;
@@ -6659,7 +6594,7 @@ class ProgrammeGraphReader {
     for (let start = 0; start < unique.length; start += 20) {
       const batch = unique.slice(start, start + 20);
       if (!batch.every(number => Number.isSafeInteger(number) && number > 0)) throw new ProgrammeError('USAGE', 'Pull request numbers must be positive integers.');
-      const selection = batch.map(number => `p${number}: pullRequest(number:${number}) { number title body state isDraft merged mergedAt mergeCommit { oid } headRefOid baseRefName mergeable commits(last:1) { nodes { commit { oid statusCheckRollup { contexts(first:100) { pageInfo { hasNextPage } nodes { __typename ... on CheckRun { ${requiredChecks().ROLLUP_CHECK_RUN} isRequired(pullRequestNumber:${number}) } ... on StatusContext { context state isRequired(pullRequestNumber:${number}) } } } } } } } }`).join('\n');
+      const selection = batch.map(number => `p${number}: pullRequest(number:${number}) { number title body state isDraft merged mergedAt mergeCommit { oid } headRefOid baseRefName mergeable commits(last:1) { nodes { commit { oid ${commitChecks().rollup(`isRequired(pullRequestNumber:${number})`)} } } } }`).join('\n');
       const response = this.transport.request('POST', 'graphql', { query: `query($owner:String!,$name:String!){repository(owner:$owner,name:$name){defaultBranchRef{name} ${this.#workflowsField()} ${selection}}}`, variables: { owner, name } });
       if (response.status === 401) throw new ProgrammeError('GH_AUTH', 'GitHub rejected the sign-in.');
       const repo = response.json?.data?.repository;
@@ -6669,20 +6604,40 @@ class ProgrammeGraphReader {
         continue;
       }
       if (!rest && !batch.every(number => repo[`p${number}`]?.number === number)) continue;
-      const workflows = this.#keepWorkflows(repo);
+      const workflows = this.#keepWorkflows(repo), read = new Map();
       for (const number of batch) {
         const pr = repo[`p${number}`];
         if (!pr || pr.number !== number) throw new ProgrammeError('PR_DISCOVERY_INCOMPLETE', 'A batched pull request was not returned.');
         const commit = pr.commits?.nodes?.[0]?.commit;
-        const rollup = commit?.statusCheckRollup;
-        result.set(number, { number, title: pr.title, state: pr.merged ? 'MERGED' : pr.state === 'CLOSED' ? 'CLOSED' : pr.isDraft ? 'DRAFT' : 'OPEN',
+        read.set(number, { number, title: pr.title, state: pr.merged ? 'MERGED' : pr.state === 'CLOSED' ? 'CLOSED' : pr.isDraft ? 'DRAFT' : 'OPEN',
           train: trainRows(pr.body), merged_at: pr.mergedAt || null, merge_sha: pr.mergeCommit?.oid || null, head: pr.headRefOid, base: pr.baseRefName,
-          default_branch: repo.defaultBranchRef?.name || null, mergeable: pr.mergeable, rollupOid: commit?.oid || null,
-          complete: !rollup?.contexts?.pageInfo?.hasNextPage,
-          contexts: checkContexts((rollup?.contexts?.nodes || []).map(rollupContext)), workflows });
+          default_branch: repo.defaultBranchRef?.name || null, mergeable: pr.mergeable, rollupOid: commit?.oid || null, ...commitChecks().shortList(commit), workflows });
       }
+      // One that may be green needs its whole list of checks: read here in one more request a batch, or
+      // singly when it is needed (`rest: false`, whose cost is known before it starts).
+      const { refused } = rest ? this.#commitChecks().confirm(read) : { refused: [...read].filter(([, pr]) => commitChecks().mayBeGreen(pr)).map(([number]) => number) };
+      for (const [number, facts] of read) if (!refused.includes(number)) result.set(number, facts); else if (rest) result.set(number, this.restPullRequest(number));
     }
     return result;
+  }
+
+  // The whole list of checks at a commit (commit-checks.cjs), read with this reader's transport.
+  #commitChecks() {
+    const [owner, name] = this.repository.split('/');
+    const answer = (method, endpoint, body) => {
+      const response = this.transport.request(method, endpoint, body);
+      if (response.status === 401) throw new ProgrammeError('GH_AUTH', 'GitHub rejected the sign-in.');
+      stopIfRunsRefused(response);
+      return response;
+    };
+    return new (commitChecks().CommitChecks)({ repository: this.repository, ask: selection => {
+      const { status, json } = answer('POST', 'graphql', { query: `query($owner:String!,$name:String!){repository(owner:$owner,name:$name){${selection}}}`, variables: { owner, name } });
+      return status === 200 && !json?.errors?.length && json?.data?.repository || null;
+    }, get: endpoint => {
+      const response = answer('GET', endpoint);
+      if (response.status === 200) return response.json;
+      throw Object.assign(ghFailure(response, 'Reading the checks at a commit'), { answer: { status: response.status, message: response.json?.message, headers: response.headers } });
+    } });
   }
 
   // What boarding needs (boardingOf), twenty pull requests to a request: the default branch's head, when
@@ -6693,22 +6648,29 @@ class ProgrammeGraphReader {
   // Then, in one more batched read, the bodies of the tasks a verdict whose findings land as rows needs
   // (review-cap.cjs tasksToRead): `issues` maps each to its text ('' for none, or a pull request), and a
   // refused read leaves them out with `issues_unread`, so those verdicts stay unread and never land.
-  boardingFacts(numbers) {
+  // Where the signed-in account is not read yet, its login rides the first request, so ownAccount needs no
+  // call of its own (#1808: the turn-end live read ran out of its 8 seconds on a slow computer); an answer
+  // that names no user login leaves ownAccount its own read.
+  // The rollups are GitHub's short list, so the whole one is read next (wholeChecks), unless `whole` is false
+  // (landingDue, whose time is short).
+  boardingFacts(numbers, { required = null, whole = true } = {}) {
     const unique = [...new Set(numbers)];
     if (!unique.every(number => Number.isSafeInteger(number) && number > 0)) throw new ProgrammeError('USAGE', 'Pull request numbers must be positive integers.');
     const [owner, name] = this.repository.split('/');
-    const rollup = required => `statusCheckRollup { contexts(first:100) { pageInfo { hasNextPage } nodes { __typename ... on CheckRun { ${requiredChecks().ROLLUP_CHECK_RUN} ${required} } ... on StatusContext { context state ${required} } } } }`;
+    const { rollup, shortList } = commitChecks();
     const out = { main: null, toolkit: false, pulls: new Map() };
     const batches = [];
     for (let start = 0; start < unique.length; start += 20) batches.push(unique.slice(start, start + 20));
     if (!batches.length) batches.push([]);
     for (const batch of batches) {
       const selection = batch.map(number => `p${number}: pullRequest(number:${number}) { number isDraft headRefOid headRefName baseRefName body files(first:100) { pageInfo { hasNextPage } nodes { path } } comments(last:100) { nodes { body author { login } authorAssociation createdAt updatedAt } } commits(last:1) { nodes { commit { oid ${rollup(`isRequired(pullRequestNumber:${number})`)} } } } }`).join('\n');
-      const response = this.transport.request('POST', 'graphql', { query: `query($owner:String!,$name:String!){repository(owner:$owner,name:$name){defaultBranchRef{name target{... on Commit{oid committedDate ${rollup('')}}}} toolkitMarker: object(expression:"HEAD:repo/contracts/agent-rules/global-rules.md") { oid } riskTiers: object(expression:"HEAD:.github/toolkit-risk-tiers.json") { ... on Blob { text } } ${this.#workflowsField()} ${selection}}}`, variables: { owner, name } });
+      const response = this.transport.request('POST', 'graphql', { query: `query($owner:String!,$name:String!){${this.account || this.cloudOwner !== null ? '' : 'viewer{login} '}repository(owner:$owner,name:$name){defaultBranchRef{name target{... on Commit{oid committedDate ${rollup()}}}} toolkitMarker: object(expression:"HEAD:repo/contracts/agent-rules/global-rules.md") { oid } riskTiers: object(expression:"HEAD:.github/toolkit-risk-tiers.json") { ... on Blob { text } } ${this.#workflowsField()} ${selection}}}`, variables: { owner, name } });
       if (response.status === 401) throw new ProgrammeError('GH_AUTH', 'GitHub rejected the sign-in.');
       const repo = response.json?.data?.repository;
       stopIfRunsRefused(response);
       if (response.status !== 200 || response.json?.errors?.length || !repo) throw new ProgrammeError('BOARDING_UNREAD', 'The boarding read was refused.');
+      const viewer = this.account || this.cloudOwner !== null ? null : require('./own-account.cjs').OwnAccount.of(response.json.data.viewer?.login);
+      if (viewer?.known) this.account = viewer;
       const target = repo.defaultBranchRef?.target;
       if (!isSha(target?.oid) || !isText(repo.defaultBranchRef?.name) || !Number.isFinite(Date.parse(String(target.committedDate || '')))) throw new ProgrammeError('PR_DISCOVERY_INCOMPLETE', 'The default branch head is unreadable.');
       // The Toolkit repository's own merge rules apply where its global rules source is on the default branch.
@@ -6718,19 +6680,30 @@ class ProgrammeGraphReader {
       // The default branch's workflows (evaluateChecks): main's and each pull request's checks pass only
       // from the workflow file the default branch places for them.
       const workflows = this.#keepWorkflows(repo);
-      out.main = { branch: repo.defaultBranchRef.name, head: target.oid, committed_at: target.committedDate, complete: !target.statusCheckRollup?.contexts?.pageInfo?.hasNextPage, contexts: checkContexts((target.statusCheckRollup?.contexts?.nodes || []).map(rollupContext)), workflows };
+      out.main = { branch: repo.defaultBranchRef.name, head: target.oid, committed_at: target.committedDate, ...shortList(target), workflows };
       for (const number of batch) {
         const pr = repo[`p${number}`];
         if (!pr || pr.number !== number || !isSha(pr.headRefOid)) throw new ProgrammeError('PR_DISCOVERY_INCOMPLETE', 'A batched pull request was not returned.');
         const commit = pr.commits?.nodes?.[0]?.commit;
         out.pulls.set(number, { head: pr.headRefOid, branch: typeof pr.headRefName === 'string' ? pr.headRefName : null, base: pr.baseRefName, draft: pr.isDraft === true, rollupOid: commit?.oid || null,
           body: typeof pr.body === 'string' ? pr.body : '', files: (pr.files?.nodes || []).map(node => node?.path).filter(isText),
-          complete: !commit?.statusCheckRollup?.contexts?.pageInfo?.hasNextPage, contexts: checkContexts((commit?.statusCheckRollup?.contexts?.nodes || []).map(rollupContext)), workflows,
+          ...shortList(commit), workflows,
           comments: (pr.comments?.nodes || []).map(node => ({ body: node.body, user: { login: node.author?.login ?? null }, author_association: node.authorAssociation, created_at: node.createdAt, updated_at: node.updatedAt })) });
       }
     }
+    if (whole) this.wholeChecks(out, required);
     Object.assign(out, this.boardingTasks(out.pulls));
     return out;
+  }
+
+  // Every check (commit-checks.cjs) at main's head and at each pull request of a boarding read that may be green and
+  // `wanted` names, in place of GitHub's short list. A refused read throws, so boarding stays unread and holds.
+  wholeChecks(read, required, wanted = () => true) {
+    const checks = this.#commitChecks();
+    const { refused } = checks.confirm(new Map([...read.pulls].filter(([number]) => wanted(number))), required);
+    const main = refused.length ? null : checks.main(read.main, required);
+    if (!main) throw new ProgrammeError('BOARDING_UNREAD', 'The boarding read was refused.');
+    read.main = main;
   }
 
   // The task pages the round cap needs for the pulls a boarding read found (boardingFacts): { issues,
@@ -6816,12 +6789,11 @@ class ProgrammeGraphReader {
   // expired sign-in still stops the pass.
   ownAccount() {
     if (this.account) return this.account;
-    const { OwnAccount } = require('./own-account.cjs');
+    const { OwnAccount, accountOfUser } = require('./own-account.cjs');
     if (this.cloudOwner !== null) return (this.account = this.cloudOwnerAccount(OwnAccount));
     const response = this.transport.request('GET', 'user');
     if (response.status === 401) throw new ProgrammeError('GH_AUTH', 'GitHub rejected the sign-in.');
-    this.account = response.status === 200 ? OwnAccount.of(response.json?.login) : OwnAccount.unread(`reading the signed-in user failed (${response.status || 'no answer'})`);
-    return this.account;
+    return (this.account = accountOfUser(response));
   }
 
   // The cloud sweep has no signed-in user, so it acts for the owner its workflow names, and only when
@@ -6944,6 +6916,24 @@ class ProgrammeGraphReader {
     throw new ProgrammeError('GH_FAILED', `Issue ${number} has more comments than this reader pages through.`);
   }
 
+  // The titles of issues, a hundred to one request: Map(number -> title). A number GitHub has no issue for is
+  // left out; any other answer that is not whole throws, so a task is never drawn under a name nobody read.
+  taskTitles(numbers) {
+    const titles = new Map();
+    const [owner, name] = this.repository.split('/');
+    for (let start = 0; start < numbers.length; start += 100) {
+      const batch = numbers.slice(start, start + 100);
+      const response = this.transport.request('POST', 'graphql', { query: `query taskTitles($owner:String!,$name:String!){repository(owner:$owner,name:$name){${batch.map(number => `t${number}: issue(number:${number}) { title }`).join('\n')}}}`, variables: { owner, name } });
+      const repo = response.json?.data?.repository;
+      if (response.status !== 200 || !repo || (response.json.errors || []).some(error => error?.type !== 'NOT_FOUND')) throw ghFailure(response, 'Reading task titles');
+      for (const number of batch) {
+        const title = repo[`t${number}`]?.title;
+        if (isText(title)) titles.set(number, title);
+      }
+    }
+    return titles;
+  }
+
   // The issue facts, comments and blockers of a sweep's next tasks, TASK_FACTS_PER_READ to one GraphQL
   // request, in the shapes issue(), comments() and blockedBy() return: Map(issue -> { issue, comments,
   // blockedBy }). A task with more than a hundred comments pages back to its first, a request per
@@ -7032,17 +7022,14 @@ class ProgrammeGraphReader {
     const pr = repo?.pullRequest;
     if (!pr) return null;
     const commit = pr.commits?.nodes?.[0]?.commit;
-    const rollup = commit?.statusCheckRollup;
-    return {
+    const facts = {
       number: pr.number, title: pr.title,
       state: pr.merged ? 'MERGED' : pr.state === 'CLOSED' ? 'CLOSED' : pr.isDraft ? 'DRAFT' : 'OPEN',
       train: trainRows(pr.body), merged_at: pr.mergedAt || null, merge_sha: pr.mergeCommit?.oid || null,
       head: pr.headRefOid, base: pr.baseRefName, default_branch: repo.defaultBranchRef?.name || null, mergeable: pr.mergeable,
-      rollupOid: commit?.oid || null,
-      complete: !rollup?.contexts?.pageInfo?.hasNextPage,
-      contexts: checkContexts((rollup?.contexts?.nodes || []).map(rollupContext)),
-      workflows: this.#keepWorkflows(repo),
+      rollupOid: commit?.oid || null, ...commitChecks().shortList(commit), workflows: this.#keepWorkflows(repo),
     };
+    return this.#commitChecks().confirm(new Map([[number, facts]])).refused.length ? this.restPullRequest(number) : facts;
   }
 
   // The default branch's workflows folder (protection workflowsFromTree), which names the one workflow
@@ -7072,12 +7059,18 @@ class ProgrammeGraphReader {
   // caller checks each PR it names live. A commit GitHub does not hold (it answers 422 "No commit found
   // for SHA: <this sha>") has none, so a REOPEN of a return at a lost head still sends the gate back;
   // every other failed read throws.
-  commitPullRequests(sha) {
+  // `open`: only the open ones.
+  commitPullRequests(sha, { open = false } = {}) {
+    return [...new Set(this.commitPulls(sha).filter(pr => !open || pr?.state === 'open').map(pr => pr?.number).filter(number => Number.isSafeInteger(number) && number > 0))];
+  }
+
+  // The same pull requests as GitHub lists them, each with its head, base and body.
+  commitPulls(sha) {
     if (!/^[0-9a-f]{40}$/.test(String(sha || ''))) throw new ProgrammeError('GH_FAILED', 'A commit\'s pull requests are read only for a full commit SHA.');
     const response = this.transport.request('GET', `repos/${this.repository}/commits/${sha}/pulls?per_page=100`);
     if (response.status === 422 && response.json?.message === `No commit found for SHA: ${sha}`) return [];
     if (response.status !== 200 || !Array.isArray(response.json)) throw ghFailure(response, `Reading the pull requests of commit ${sha.slice(0, 7)}`);
-    return [...new Set(response.json.map(pr => pr?.number).filter(number => Number.isSafeInteger(number) && number > 0))];
+    return response.json;
   }
 
   // Open pull requests with their bodies, for PRs that reference an outcome the state does not track.
@@ -7527,7 +7520,7 @@ function childReopenNotice({ issue, closedAt, rows, rowsSet = false }) {
     const text = String(value ?? '').replace(/\s+/g, ' ').trim().replace(/@/g, '(at)').replace(/</g, '&lt;');
     return text.length > REOPEN_TEXT_MAX ? `${text.slice(0, REOPEN_TEXT_MAX - 3)}...` : text;
   };
-  const listed = rows.slice(0, REOPEN_ROWS_LISTED).map(row => (rowsSet ? `- Row ${row.id} (${plain(row.slice)}): ${plain(row.text)}` : `- DONE WHEN row ${row.id}: ${plain(row.text)}`));
+  const listed = rows.slice(0, REOPEN_ROWS_LISTED).map(row => (rowsSet ? `- Row ${row.id} (${plain(row.slice)}): ${plain(row.text)}` : `- DONE WHEN row ${row.id ?? 'with no number of its own'}: ${plain(row.text)}`));
   const rest = rows.length - listed.length;
   if (rest > 0) listed.push(`- and ${rest} more row${rest === 1 ? '' : 's'} left`);
   const settle = rowsSet
@@ -7587,9 +7580,18 @@ class GitHubMutator {
     return this.transport.request('PATCH', `repos/${this.repository}/issues/comments/${id}`, { body });
   }
 
+  // The row painter's write; it reads every page it wrote back together.
   writeBody(number, body) {
     this.mutations += 1;
     return this.transport.request('PATCH', `repos/${this.repository}/issues/${number}`, { body });
+  }
+
+  // Draws a page or a PR description again for a pass, from the exact text `before`; an edit that came in between
+  // is never left written over (programme-page-write.cjs replacePage says what it returns).
+  replaceBody(number, before, next) {
+    const transport = { graphql: (...args) => this.transport.graphql(...args),
+      request: (method, ...args) => { if (method !== 'GET') this.mutations += 1; return this.transport.request(method, ...args); } };
+    return require('./programme-page-write.cjs').replacePage({ transport, repository: this.repository, issue: number, before, next, pause: this.pause, stops: STOPS_PASS });
   }
 
   // Reopen a catalogued task closed as completed with rows left (INT-TK421-1673). Only an enabled v2
@@ -7693,14 +7695,6 @@ function withoutCarriers(items) {
 const excludedGraphPr = pr => Boolean(pr && (GRAPH_BOTS.has(pr.author) || pr.branch?.startsWith(GRAPH_GENERATED_BRANCH_PREFIX)
   || require('./landing-route.cjs').AUTOMATION_BRANCHES.some(pattern => pattern.test(String(pr.branch || '')))));
 
-// The names whose deciding result at the head failed, each once. A failed run a newer run of the same
-// producer replaced is not a failing job, and a name only skipped or neutral runs failed (a matrix
-// placeholder, a job its workflow skipped) is one only when it is required (required-checks.cjs).
-function failingJobs(contexts, configured = []) {
-  const required = new Set([...configured, ...contexts.filter(context => context.required).map(context => context.name)]);
-  return [...requiredChecks().checkResults(contexts)].filter(([name, check]) => check.result === 'failed' && (!check.skipped || required.has(name))).map(([name]) => name).sort();
-}
-
 // What openPrRows needs beyond the open list, read once for a refresh pass or for `attention`: the
 // evidence store's open pull requests (none when the binding names no separate GitHub store) and the
 // check facts of the pull requests no task owns, twenty to a request. A read that fails leaves its
@@ -7710,7 +7704,7 @@ function failingJobs(contexts, configured = []) {
 function readBoarding(reader, binding, open, now) {
   const account = reader.ownAccount();
   if (!account.known) throw new ProgrammeError('ACCOUNT_UNREAD', `Your GitHub login could not be read (${account.reason}), so no pull request's landing or review was judged.`);
-  return boardingOf(reader.boardingFacts(open.filter(pr => !pr.draft).map(pr => pr.number)), open, binding.required_checks || [], now,
+  return boardingOf(reader.boardingFacts(open.filter(pr => !pr.draft).map(pr => pr.number), { required: binding.required_checks || [] }), open, binding.required_checks || [], now,
     { repository: binding.repository, trainsOff: binding.task_prs?.merge_train === 'off', autoMerge: binding.task_prs?.auto_merge ?? null, account });
 }
 
@@ -7760,7 +7754,7 @@ function readOpenPrFacts({ reader, binding, parent, docs, open, now }) {
     attempt(() => {
       for (const [number, pr] of reader.pullRequests(unowned)) {
         const { state, at_head } = evaluateChecks({ head: pr.head, rollupOid: pr.rollupOid, contexts: pr.contexts, complete: pr.complete, workflows: pr.workflows, configured: binding.required_checks });
-        facts.checks.set(number, { state, head: at_head, failing: state === 'RED' ? failingJobs(pr.contexts, binding.required_checks || []) : [] });
+        facts.checks.set(number, { state, head: at_head, failing: state === 'RED' ? requiredChecks().failingJobs(pr.contexts, binding.required_checks || []) : [] });
       }
     }, code => { facts.checks_unread = code; });
   }
@@ -7792,9 +7786,9 @@ function boardingOf(read, open, required, now, options = {}) {
   const { repository = null, trainsOff = false, account } = options;
   const { OwnAccount } = require('./own-account.cjs');
   if (!(account instanceof OwnAccount)) throw new TypeError('boardingOf needs the controller\'s own account (own-account.cjs)');
-  const { movedPast, verdictFor, verdictHeads } = require('./g2-verdict.cjs');
+  const { movedPast, postedVerdicts, verdictFor, verdictHeads } = require('./g2-verdict.cjs');
   const { mainCheckMayStart } = require('./issue-closure.cjs');
-  const { TRAIN_CAP, failedBoarding, landingRoute, theirLandings } = require('./landing-route.cjs');
+  const { TRAIN_CAP, ejectedAt, failedBoardings, landingRoute, theirLandings } = require('./landing-route.cjs');
   const branch = read.main.branch;
   // Our own pull requests (and bots', handled as before: own-account.cjs actsOn), each with only the comments
   // our account wrote; every other account's is named only.
@@ -7806,13 +7800,13 @@ function boardingOf(read, open, required, now, options = {}) {
   // A train is this repository's own pull request with the member table (a fork's never is, nor one whose
   // head repository is gone), as the merge-train finder reads it, and one our account opened: another
   // account's open train is never joined or stacked onto, only waited for as a landing in flight until it
-  // lands or closes, whatever its checks say (owner decision D2 A, as find does). A train is closed to joiners once its body or our account's comment on it records a failed
-  // boarding (failedBoarding): eject and join have the `Ejected:` comment posted at once, since the body
-  // waits for the train's CI. With merge trains off there are none: each ready pull request merges alone.
+  // lands or closes, whatever its checks say (owner decision D2 A, as find does). Once its body or our account's comment on it records a failed boarding (`failed`), it
+  // is closed to joiners and the pull request it names boards nothing at that head (`ejected`: ready all the same, so it still holds its task's next build). With merge trains off there are none: each ready pull request merges alone.
   const here = String(repository || '').toLowerCase();
   const ownTrain = pr => (!here || (Boolean(pr.head_repo) && String(pr.head_repo).toLowerCase() === here)) && ours(pr.number);
   const trainPrs = trainsOff ? [] : open.filter(pr => (pr.train || []).length && ownTrain(pr)).sort((a, b) => a.number - b.number);
   const held = new Set(trainPrs.flatMap(pr => pr.train.map(row => row.pr)));
+  const failed = new Map(trainPrs.map(pr => [pr.number, failedBoardings(pr.body, read.pulls.get(pr.number)?.comments || [], account).map(entry => ({ ...entry, train: pr.number }))]));
   const isTrain = number => trainPrs.some(train => train.number === number);
   // Another account's landing in flight (landing-route.cjs theirLandings, the rule find and build read):
   // its train that is not a draft, on any base.
@@ -7851,16 +7845,20 @@ function boardingOf(read, open, required, now, options = {}) {
   // Every head a writer's verdict names on each open pull request, its current head or an older one
   // (REVIEW_DUE: a review was written for that head).
   const reviewed = [...pulls].flatMap(([number, pr]) => verdictHeads(pr.comments).map(head => ({ number, head }))).sort((a, b) => a.number - b.number);
+  // Every verdict on each open pull request, as written, whatever head it names: a fix pushed after a FAIL moves the
+  // head, and the turn-end owed check still has to know that the review failed (toolkit-owed-parked-gates.cjs).
+  const posted = [...pulls].sort((a, b) => a[0] - b[0]).flatMap(([number, pr]) => postedVerdicts(pr.comments).map(entry => ({ number, ...entry })));
   // With `options.carries` (the turn-end owed check's carry reader, programme-owner-steps.cjs carryReader):
   // each open pull request, not a draft or a train, whose head moved past its last passing review and needs
   // a delta review (g2-verdict.cjs movedPast, the merge train finder's judge: the PASS does not carry over
-  // the commits since): { number, head, from, at, carried }, carried false or 'unknown'. Null without it.
+  // the commits since): { number, head, from, at, carried }, carried false or 'unknown'. Null without it. The
+  // reader is also given how many review rounds the pull request has had and the default branch's name.
   const moved = typeof options.carries === 'function'
     ? [...pulls].filter(([number, pr]) => !pr.draft && !isTrain(number) && !held.has(number))
-      .map(([number, pr]) => ({ number, head: pr.head, ...movedPast(pr.comments, pr.head, options.carries) }))
+      .map(([number, pr]) => ({ number, head: pr.head, ...movedPast(pr.comments, pr.head, (from, to) => options.carries(from, to, { rounds: reviewCap.roundOf(pr.comments, '') - 1, branch })) }))
       .filter(entry => entry.from && entry.carried !== true).sort((a, b) => a.number - b.number)
     : null;
-  const ready = [];
+  const ready = [], ejected = [];
   const lone = [...theirs];
   for (const [number, landing] of read.pulls) {
     if (theirs.includes(number) || landing.draft || landing.base !== branch || held.has(number) || isTrain(number)) continue;
@@ -7877,7 +7875,8 @@ function boardingOf(read, open, required, now, options = {}) {
     // An owner-test pull request lands only with its own Agent UAT: PASSED line, as `find` reads it.
     if (agentUatMissing(pr.body || '')) continue;
     if (evaluateChecks({ head: pr.head, rollupOid: pr.rollupOid, contexts: pr.contexts, complete: pr.complete, workflows: pr.workflows, configured: required }).state !== 'GREEN') continue;
-    ready.push({ number, head: pr.head, tier: verdict.tier });
+    const left = ejectedAt([...failed.values()].flat(), number, pr.head);
+    (left ? ejected : ready).push({ number, head: pr.head, ...(left ? { ejected: { train: left.train, reason: left.reason } } : { tier: verdict.tier }) });
   }
   ready.sort((a, b) => a.number - b.number);
   const basis = '(a G2 PASS for its head, required checks green)';
@@ -7886,10 +7885,10 @@ function boardingOf(read, open, required, now, options = {}) {
     const waiting = lone.length ? Math.min(...lone) : null;
     return { inflight: waiting ? `#${waiting} landing alone` : null, main: waiting ? 'lone' : running ? 'running' : 'free', route: waiting ? 'WAIT_FOR' : ready.length ? 'LAND_ALONE' : 'NONE',
       ready: waiting ? [] : ready.map(({ tier, ...entry }) => ({ ...entry, code: 'LAND_DUE', detail: `ready at ${shortSha(entry.head)} ${basis} with merge trains off here: it merges alone` })),
-      owner_wait: ownerMergeWaits(read, [], ready, required, options), verdicts, reviewed, moved, main_red: mainRedOf(read.main, required), ...accounts };
+      owner_wait: ownerMergeWaits(read, [], ready, required, options), verdicts, reviewed, posted, moved, main_red: requiredChecks().mainRedOf(read.main, required), ...accounts };
   }
   const trains = trainPrs.map(pr => ({ pr: pr.number, branch: read.pulls.get(pr.number)?.branch || pr.branch || null, base: read.pulls.get(pr.number)?.base || branch,
-    head: pr.head, aboard: pr.train.length, closed: failedBoarding(pr.body, read.pulls.get(pr.number)?.comments || [], account) }));
+    head: pr.head, aboard: pr.train.length, closed: failed.get(pr.number).length > 0 }));
   const plan = landingRoute({ branch, mainRunning: running, lone, trains, ready: ready.map(entry => entry.number), maxMembers: TRAIN_CAP });
   const inflight = trainPrs.length ? `train #${trainPrs[trainPrs.length - 1].number}` : plan.main === 'lone' ? `#${plan.wait_for} landing alone` : running ? 'main\'s required checks' : null;
   const due = plan.route === 'NONE' || plan.route === 'WAIT_FOR' ? [] : ready.map(entry => {
@@ -7900,21 +7899,8 @@ function boardingOf(read, open, required, now, options = {}) {
     }
     return { ...entry, code: 'TRAIN_BOARD_DUE', detail: `${at} while ${inflight} ${inflight.startsWith('train') ? 'is open' : 'run'}, and no train holds it` };
   });
-  return { inflight, main: plan.main, route: plan.route, ready: due.map(({ tier, ...entry }) => entry), owner_wait: ownerMergeWaits(read, trainPrs, ready, required, options), verdicts, reviewed,
-    moved, main_red: mainRedOf(read.main, required), ...accounts };
-}
-
-// Main red at its head, from the boarding read's default-branch facts: { head, failing, jobs } when a
-// required check (every check there when none is required) failed, else null. `failing` names the
-// required checks that failed, `jobs` every failing job (failingJobs: the job that broke, such as `gate`,
-// beside the `validate` that reports it). With no required list, a name whose runs were all skipped or
-// neutral is no failure (failingJobs's rule). A read cut short or missing decides nothing: { unread: true },
-// which holds MAIN_RED as it stands. Pure.
-function mainRedOf(main, required) {
-  if (!main || !isSha(main.head) || main.complete !== true || !Array.isArray(main.contexts)) return { unread: true };
-  const failing = [...requiredChecks().checkResults(main.contexts, required.length ? required : null)]
-    .filter(([, check]) => check.result === 'failed' && (required.length > 0 || !check.skipped)).map(([name]) => name).sort();
-  return failing.length ? { head: main.head, failing, jobs: failingJobs(main.contexts, required) } : null;
+  return { inflight, main: plan.main, route: plan.route, ready: due.map(({ tier, ...entry }) => entry), ejected, owner_wait: ownerMergeWaits(read, trainPrs, ready, required, options), verdicts, reviewed, posted,
+    moved, main_red: requiredChecks().mainRedOf(read.main, required), ...accounts };
 }
 
 // Whether a pull request body owes its Agent UAT line before it lands: `UAT: OWNER_TEST_NEEDED` with no
@@ -7952,7 +7938,9 @@ function readyHeadOpen(doc, head, openHeads = null) {
 // issued, does not count: the reviewer parked with the builder was assigned but never sent its go-ahead
 // (returned as `unbound`: { assignment, at }). Once it binds (ACTIVE) or ends, it counts again.
 // Before those gate-order rules, the head must still be open work (readyHeadOpen); `openHeads` is the
-// set of every open pull request's head in the repository, where the caller read it.
+// set of every open pull request's head in the repository, where the caller read it. `doc` is one job's document;
+// reviewsDueOf reads every job of a task: [{ name, doc, due }], each with the name and document of the job that owes it.
+const reviewsDueOf = (doc, ...facts) => jobsOf(doc).views().map(({ name, doc: view }) => ({ name, doc: view, due: reviewDueOf(view, ...facts) })).filter(entry => entry.due);
 function reviewDueOf(doc, now = new Date().toISOString(), { openHeads = null } = {}) {
   const sessions = Array.isArray(doc?.private?.gate_sessions) ? doc.private.gate_sessions : [];
   const roleOf = assignment => sessions.find(entry => entry.assignment === assignment)?.role || (doc.gate?.assignment?.id === assignment ? doc.gate.assignment.role : null);
@@ -7972,18 +7960,28 @@ function reviewDueOf(doc, now = new Date().toISOString(), { openHeads = null } =
 }
 
 // The builder of every open pull request a task knows (its tracked `pr` and its PR history `prs`, so
-// stacked PRs count while the tracked one is merged): the task's newest G1 assignment with a recorded
-// session. From the documents given: [{ issue, pr, session }], lowest PR first per task, for this
-// computer's attention cache (FIX_DUE).
+// stacked PRs count while the tracked one is merged): the newest G1 assignment with a recorded session
+// (`at`, when it was issued) of the job the pull request belongs to (TaskJobs forPr). A pull request more than one task holds is listed once, with the
+// newest of their builders (a tie: the lower task number). From the documents given: [{ issue, pr, session,
+// at }], lowest PR first per task, for this computer's attention cache (FIX_DUE).
 function prBuilders(parent, docs) {
-  return (parent?.outcomes || []).flatMap(outcome => {
+  const all = (parent?.outcomes || []).flatMap(outcome => {
     const doc = docs.get(outcome.issue);
     if (!doc) return [];
     const open = [...new Set([doc.pr, ...(Array.isArray(doc.prs) ? doc.prs : [])].filter(pr => isInt(pr?.number, 1) && pr.state === 'OPEN').map(pr => pr.number))].sort((x, y) => x - y);
-    const sessions = Array.isArray(doc.private?.gate_sessions) ? doc.private.gate_sessions : [];
-    const builder = [...sessions].reverse().find(entry => entry.role === 'G1' && entry.session);
-    return builder ? open.map(pr => ({ issue: outcome.issue, pr, session: builder.session })) : [];
+    return open.flatMap(pr => {
+      const sessions = jobsOf(doc).forPr(pr).private?.gate_sessions;
+      const builder = (Array.isArray(sessions) ? [...sessions] : []).reverse().find(entry => entry.role === 'G1' && entry.session);
+      return builder ? [{ issue: outcome.issue, pr, session: builder.session, at: builder.at }] : [];
+    });
   });
+  const newest = new Map();
+  for (const entry of all) {
+    const held = newest.get(entry.pr);
+    const later = held ? Date.parse(entry.at) - Date.parse(held.at) || held.issue - entry.issue : 1;
+    if (later > 0) newest.set(entry.pr, entry);
+  }
+  return all.filter(entry => newest.get(entry.pr) === entry);
 }
 
 // The reader of a pull request body's UAT line (toolkit-auto-merge-eligible.cjs uatVerdict, the merge
@@ -8037,7 +8035,8 @@ function pageOwedTests(body) {
 // { assignment, host, session } }, where
 // `at` is when the verdict was written (a fix message must come after it). Whether that builder is idle
 // with no fix message since is read where the session facts are (the turn-end check).
-function fixDueOf(doc, verdicts = []) {
+function fixDueOf(task, verdicts = []) {
+  const doc = task && { ...jobsOf(task).forPr(task.pr?.number), pr: task.pr };
   const head = doc?.pr?.head;
   if (!isSha(head) || !isInt(doc?.pr?.number, 1) || doc.pr.state !== 'OPEN') return null;
   const comment = verdicts.find(entry => entry.number === doc.pr.number && entry.head === head) || null;
@@ -8058,8 +8057,10 @@ function fixDueOf(doc, verdicts = []) {
 // a ready pull request on no train, and an open train pull request whose required checks are green, each
 // { number, head, branch, members, reasons }. The scope is read from each one's first hundred changed
 // files; a pull request's tier is the higher of its G2 verdict's and the tier the repository's risk-tier
-// list gives those files (as find reads it), a train's from its `Tier:` line; a train names its members,
-// so a task waiting on a member's task is found too. Task auto-merge is the merged binding's switch; the
+// list gives those files (as find reads it). A train waits for its RISKY members, each read as the merge
+// check reads it (toolkit-train-owner.cjs memberTier), never from the train's own tier line or files (its
+// version bump touches RISKY paths); a member whose tier cannot be read waits too. A train names its
+// members, so a task waiting on a member's task is found too. Task auto-merge is the merged binding's switch; the
 // merge train's land route reads the same switch through governance, which may also hold it off for a
 // missing setup part on that computer (then this names fewer owner waits, never more). Null only when
 // Toolkit's scripts are not beside this skill (a portable copy); any other load failure throws.
@@ -8070,25 +8071,35 @@ function ownerMergeWaits(read, trainPrs, ready, required, { autoMerge = null } =
   };
   const eligible = scripts('toolkit-auto-merge-eligible.cjs', () => require('../../../repo/scripts/toolkit-auto-merge-eligible.cjs'));
   const riskTier = scripts('toolkit-risk-tier.cjs', () => require('../../../repo/scripts/toolkit-risk-tier.cjs'));
-  if (!eligible || !riskTier) return null;
+  const trainOwner = scripts('toolkit-train-owner.cjs', () => require('../../../repo/scripts/toolkit-train-owner.cjs'));
+  if (!eligible || !riskTier || !trainOwner) return null;
   const { waitsForOwner } = require('./landing-route.cjs');
   let tiers = riskTier.DEFAULT_CONFIG;
   try { if (read.risk_tiers) tiers = riskTier.parseConfig(read.risk_tiers, '.github/toolkit-risk-tiers.json'); } catch { tiers = null; }
   const ORDER = ['LIGHT', 'NORMAL', 'RISKY'];
   // An unreadable risk-tier list reads every file as RISKY, so the owner's card is never skipped.
   const fileTier = files => (tiers ? riskTier.classify(files.map(path => ({ path })), tiers).tier : 'RISKY');
-  const waits = (number, head, tier, members = []) => {
+  const higher = (...tiers) => tiers.sort((a, b) => ORDER.indexOf(b) - ORDER.indexOf(a))[0];
+  const aloneRisky = entry => (higher(entry.tier, fileTier(read.pulls.get(entry.number)?.files || [])) === 'RISKY' ? [entry.number] : []);
+  const trainRisky = train => {
+    const stated = trainOwner.riskyRows(train.body);
+    return train.train.filter(({ pr, head }) => {
+      const member = read.pulls.get(pr);
+      const tier = tiers && member ? trainOwner.memberTier({ files: member.files, comments: member.comments, head, lists: [tiers], stated: stated.has(pr) ? 'RISKY' : null }) : null;
+      return tier === null || tier === 'RISKY';
+    }).map(row => row.pr);
+  };
+  const waits = (number, head, risky, members = []) => {
     const pr = read.pulls.get(number);
     const files = pr?.files || [];
-    const higher = [tier, fileTier(files)].sort((a, b) => ORDER.indexOf(b) - ORDER.indexOf(a))[0];
-    const reasons = waitsForOwner({ autoMerge, scopeReasons: eligible.eligibility({ files, toolkit: read.toolkit === true }).reasons, risky: higher === 'RISKY' ? [`#${number}`] : [] });
+    const reasons = waitsForOwner({ autoMerge, scopeReasons: eligible.eligibility({ files, toolkit: read.toolkit === true }).reasons, risky: risky.map(member => `#${member}`) });
     return reasons.length ? { number, head, branch: pr?.branch || null, members, reasons } : null;
   };
   const trains = trainPrs.filter(train => {
     const pr = read.pulls.get(train.number);
     return pr && !pr.draft && evaluateChecks({ head: pr.head, rollupOid: pr.rollupOid, contexts: pr.contexts, complete: pr.complete, workflows: pr.workflows, configured: required }).state === 'GREEN';
-  }).map(train => waits(train.number, train.head, (/^Tier: (LIGHT|NORMAL|RISKY)[ \t]*$/m.exec(String(train.body || '')) || [])[1] || 'NORMAL', train.train.map(row => row.pr)));
-  return [...ready.map(entry => waits(entry.number, entry.head, entry.tier)), ...trains].filter(Boolean).sort((a, b) => a.number - b.number);
+  }).map(train => waits(train.number, train.head, trainRisky(train), train.train.map(row => row.pr)));
+  return [...ready.map(entry => waits(entry.number, entry.head, aloneRisky(entry))), ...trains].filter(Boolean).sort((a, b) => a.number - b.number);
 }
 
 // The landing findings due now, read live from GitHub: the open pull requests, then the boarding read
@@ -8102,7 +8113,17 @@ function landingDue({ reader, binding, now, open = null, carries = null }) {
   const listed = (open || reader.graphPullRequests('open', () => {})).filter(pr => pr.state === 'OPEN');
   const live = listed.filter(pr => !pr.draft).map(pr => pr.number);
   if (!live.length) return { inflight: null, main: 'free', route: 'NONE', ready: [], ...(carries ? { moved: [] } : {}) };
-  return boardingOf(reader.boardingFacts(live), listed, binding.required_checks || [], now, { repository: binding.repository, trainsOff: binding.task_prs?.merge_train === 'off', autoMerge: binding.task_prs?.auto_merge ?? null, carries, account: reader.ownAccount() });
+  const required = binding.required_checks || [], read = reader.boardingFacts(live, { required, whole: false });
+  const judge = how => boardingOf(read, listed, required, now, { repository: binding.repository, trainsOff: binding.task_prs?.merge_train === 'off', autoMerge: binding.task_prs?.auto_merge ?? null, account: reader.ownAccount(), ...how });
+  const due = judge({ carries });
+  const green = new Set([...due.ready, ...(due.ejected || []), ...(due.owner_wait || [])].map(entry => entry.number));
+  if (!green.size) return due;
+  // Only now is every check read, in what is left of the caller's time: at the heads called green, at a lone landing's and at
+  // main's. Where that fails the step says so, as the train finder it names reads them all before anything lands.
+  let late = false;
+  try { reader.wholeChecks(read, required, number => green.has(number) || read.pulls.get(number).files.includes(VERSION_FILE)); } catch (error) { if (!error.code) throw error; late = true; }
+  const whole = judge();
+  return { ...whole, moved: due.moved, late, ready: whole.ready.map(entry => (late ? { ...entry, detail: `${entry.detail}; checks started by hand could not be read, so the train finder decides` } : entry)) };
 }
 
 // The ready pull requests held on purpose: each LAND_DUE or TRAIN_BOARD_DUE the controller disposed with
@@ -8113,32 +8134,31 @@ function heldLandings(parent) {
     && Number.isSafeInteger(entry.issue) && entry.issue > 0 && /^[0-9a-f]{40}$/.test(String(entry.head || ''))).map(entry => ({ pr: entry.issue, head: entry.head }));
 }
 
-// The tasks the open-PR cap counts as builds: { builds: [{ issue, pr }], skipped: [issue] }, each ascending.
-// A build is a live G1 gate on a task whose lifecycle is not finished (DONE or RETIRED), whatever its
-// catalogue class, with the pull request number its document tracks (or null); a G1 gate left live on a
-// finished task builds nothing and is only named, in `skipped`. `children` maps each task number to its
+// The tasks the open-PR cap counts as builds: { builds: [{ issue, pr, since, fix }], skipped: [issue] }, each ascending.
+// A build is a live G1 gate of one of a task's jobs, so two slices at build are two, on a task whose lifecycle is not finished (DONE or RETIRED), whatever its
+// catalogue class, as landing-route.cjs buildOf gives it; a G1 gate left live on a finished task builds nothing and is only named, in `skipped`. `children` maps each task number to its
 // document. BuildCapReader (assign) and the attention cache's lanes part (the turn-end free-slot check)
 // both read builds here, so they count the same tasks.
 function buildTasks(children) {
-  const live = [...children].filter(([, doc]) => doc?.gate?.role === 'G1' && LIVE_GATE_STATES.includes(doc.gate.state));
+  const live = [...children].flatMap(([issue, doc]) => jobsOf(doc).live().filter(({ doc: view }) => view.gate.role === 'G1').map(({ doc: view }) => [issue, view]));
   const finished = ([, doc]) => TERMINAL_LIFECYCLES.includes(doc.lifecycle);
-  const builds = live.filter(entry => !finished(entry)).map(([issue, doc]) => ({ issue, pr: Number.isSafeInteger(doc.pr?.number) && doc.pr.number > 0 ? doc.pr.number : null }))
-    .sort((a, b) => a.issue - b.issue);
-  return { builds, skipped: live.filter(finished).map(([issue]) => issue).sort((a, b) => a - b) };
+  const builds = live.filter(entry => !finished(entry)).map(([issue, doc]) => require('./landing-route.cjs').buildOf(issue, doc)).sort((a, b) => a.issue - b.issue);
+  return { builds, skipped: [...new Set(live.filter(finished).map(([issue]) => issue))].sort((a, b) => a - b) };
 }
 
 // The open-PR cap's load (landing-route.cjs openPrLoad) from the live open list and buildTasks' builds:
-// each build with the open pull requests that claim it (referencedIssues) or that it tracks, so a build
-// whose pull request is open is counted once, as that pull request. Only `account`'s own pull requests
+// each build with its own pull requests (ownPrs) among the open ones that claim its task (referencedIssues) or
+// that it tracks, so a build whose pull request is open is counted once, as that pull request. Only `account`'s own pull requests
 // (own-account.cjs, #1934) claim or stand in for a build, as only they count; with the account unknown every
-// pull request counts and claims, as openPrLoad counts them all.
-function buildLoad({ open, builds, repository, account }) {
-  const { openPrLoad } = require('./landing-route.cjs');
+// pull request counts and claims, as openPrLoad counts them all. Each pull request carries the tasks it belongs to:
+// those that claim it here, and any build or any of `blocked` (blockedTasks) that tracks it.
+function buildLoad({ open, builds, blocked, repository, account }) {
+  const { openPrLoad, ownPrs } = require('./landing-route.cjs');
   const mine = account?.known ? open.filter(pr => account.actsOn(pr)) : open;
   const claims = referencedIssues(mine, { repository });
-  const listed = new Set(mine.map(pr => pr.number));
-  return openPrLoad({ open, builds: builds.map(({ issue, pr }) => ({ issue, prs: [...(claims.get(issue) || []), ...(listed.has(pr) ? [pr] : [])] })),
-    repository, isBot: author => BOT_ACCOUNT.test(author), account });
+  const tasksOf = number => [...new Set([...[...claims].filter(([, prs]) => prs.includes(number)).map(([issue]) => issue), ...[...builds, ...blocked].filter(entry => entry.pr === number).map(entry => entry.issue)])].sort((a, b) => a - b);
+  return openPrLoad({ open: open.map(pr => ({ ...pr, tasks: tasksOf(pr.number) })), blocked, builds: builds.map(build => ({ issue: build.issue, prs: ownPrs(build, mine.filter(pr => pr.number === build.pr || claims.get(build.issue)?.includes(pr.number))) })),
+    repository, isBot: author => reviewNotices().isBot({ author }), account });
 }
 
 // The tasks each ready pull request belongs to, for the open-PR cap (INT-TK1467-1: a ready PR holds only its
@@ -8155,7 +8175,7 @@ function readyTasks(ready, { open, repository, tracked = [] }) {
 // stored: the open list once, then landingDue's boarding read of the ones not drafts, so assign, the
 // turn-end check and the sweep agree on what is ready. A ready pull request held on purpose at its head
 // (heldLandings) is left out, as the turn-end check leaves it out. The builds counted are the tasks whose
-// live gate is a G1, each with the open pull requests that claim it (referencedIssues) or that it tracks.
+// live gate is a G1 (buildLoad).
 // It also checks the pull request a fix round names (fixRoundPr). Throws what the reads throw.
 class BuildCapReader {
   constructor({ reader, binding, now }) {
@@ -8176,10 +8196,10 @@ class BuildCapReader {
     const due = landingDue({ reader: this.reader, binding: this.binding, now: this.now, open });
     const held = new Set(heldLandings(parent).map(entry => `${entry.pr}:${entry.head}`));
     const tracked = [...children].map(([issue, doc]) => ({ issue, pr: doc?.pr?.number ?? null }));
-    const ready = readyTasks((due.ready || []).filter(entry => !held.has(`${entry.number}:${entry.head}`)).map(entry => ({ number: entry.number, head: entry.head })),
+    const ready = readyTasks([...(due.ready || []), ...(due.ejected || [])].filter(entry => !held.has(`${entry.number}:${entry.head}`)).map(({ number, head, ejected }) => ({ number, head, ...(ejected ? { ejected } : {}) })),
       { open, repository: this.binding.repository, tracked });
     const { builds, skipped } = buildTasks(children);
-    return { load: buildLoad({ open, builds, repository: this.binding.repository, account: this.reader.ownAccount() }), ready, skipped };
+    return { load: buildLoad({ open, builds, blocked: blockedTasks(parent, children), repository: this.binding.repository, account: this.reader.ownAccount() }), ready, skipped };
   }
 
   // A fix round works on an open pull request of this repository (its head here, not a fork's), opened by
@@ -8205,21 +8225,26 @@ class BuildCapReader {
 // included; the controller, while the finding below is acknowledged and not past due; else none. A bare
 // mention, a task's free-text next action and a queued task own nothing: each has let a pull request
 // hang. Finding (`code`), only where no task owns it: red at its head, else open PR_UNOWNED_HOURS or
-// more (an unread open time counts as old), and a bot's pull request (BOT_ACCOUNT, not a dependency
+// more (an unread open time counts as old), and a bot's pull request (isBot, not a dependency
 // update) at once (BOT_PR_OPEN). A dependency update that auto-merge is not landing (`binding`, the merged
 // programme file, gives dependencyPolicy: { auto_merge, ready }) at once while Dependabot is off, else once it has
 // stayed un-armed DEPENDENCY_ARM_HOURS (DEPENDENCY_PR_OWNER); only when `ready` (readersReady), else it
 // goes by age as before. An un-armed read (`auto_merge` false) counts; an unread one (null) never does.
 // Check results not known keep a red finding already open at that head.
 // The evidence store has no tasks and no checks, so its rows go by age alone.
-// A bot's login (GitHub Apps and Actions), and the dependency bots whose pull requests a governed
-// repository's dependency auto-merge workflow lands by itself.
-const BOT_ACCOUNT = /(?:\[bot\]$|^app\/)/i;
+// A review notice (reviewNotice) belongs to the task whose open row names it (`notices`, trackedNotices), and owes
+// BOT_PR_OPEN when none does, whatever its checks say; where the pages were not read its open finding stands as it is.
+// The dependency bots, whose pull requests a governed repository's dependency auto-merge workflow lands by itself.
 const DEPENDENCY_BOTS = new Set(['dependabot[bot]', 'app/dependabot', 'renovate[bot]']);
 // The dependency workflow arms a pull request within minutes of it opening; one still un-armed this long
 // after is waiting for the owner.
 const DEPENDENCY_ARM_HOURS = 1;
 function dependencyUpdate(pr) { return DEPENDENCY_BOTS.has(String(pr?.author || '').toLowerCase()); }
+// A bot's pull requests and review notices, and which open task tracks each notice.
+function reviewNotices() {
+  return require('./programme-review-notices.cjs');
+}
+const trackedNotices = ({ open, parent, docs, issues }) => reviewNotices().noticeTasks({ open, outcomes: parent.outcomes, issues, finished: outcome => isFinished(outcome, docs.get(outcome.issue) || null), rowsOf: body => rowsReader().closureRows.open(body) });
 // What the merged programme file says about dependency updates, for openPrRows: anything but
 // patch-minor is off, as the dependency workflow reads it.
 function dependencyPolicy(binding) {
@@ -8229,7 +8254,7 @@ function dependencyPolicy(binding) {
 // and owes no finding (`elsewhere` true); with no account given, every one is read. While the account is unknown
 // a person's pull request keeps only the claims on record, and one no task owns decides no finding (`held` true:
 // diffOpenPrs holds its open finding, so a pass that cannot tell whose it is never raises or clears one).
-function openPrRows({ open = [], storeOpen = [], parent, docs, checks = new Map(), now, binding = null, account = null }) {
+function openPrRows({ open = [], storeOpen = [], parent, docs, checks = new Map(), now, binding = null, account = null, notices = new Map() }) {
   const time = Date.parse(now);
   const dependency = binding ? dependencyPolicy(binding) : null;
   const claims = referencedIssues(open, { repository: parent.repository, account, recorded: recordedOn(issue => docs.get(issue)) });
@@ -8238,28 +8263,31 @@ function openPrRows({ open = [], storeOpen = [], parent, docs, checks = new Map(
     const scope = where === 'repo' && account ? account.claims(pr) : 'all';
     if (scope === 'none') return require('./own-account.cjs').unclaimedRow(where, pr, account, scope);
     const tasks = where === 'store' ? [] : parent.outcomes.filter(outcome => docs.get(outcome.issue)?.pr?.number === pr.number || claims.get(outcome.issue)?.includes(pr.number));
+    const notice = where === 'repo' && reviewNotices().reviewNotice(pr);
     const task = tasks.find(outcome => statusText(outcome, docs.get(outcome.issue)) === 'IN PROGRESS')
-      || tasks.find(outcome => !docs.get(outcome.issue) && !isFinished(outcome, null)) || null;
+      || tasks.find(outcome => !docs.get(outcome.issue) && !isFinished(outcome, null))
+      || (notice && notices.get(pr.number) ? parent.outcomes.find(outcome => outcome.issue === notices.get(pr.number)) : null) || null;
     if (scope === 'recorded' && !task) return require('./own-account.cjs').unclaimedRow(where, pr, account, scope);
     const facts = where === 'store' || task ? null : checks.get(pr.number) || null;
     const head = facts?.head || pr.head_sha || null;
     const known = Boolean(facts) && facts.state !== 'UNKNOWN';
     const idOf = code => findingId('reconcile', code, pr.number, code === 'PR_RED_UNOWNED' ? head : null, where === 'store' ? 'store' : null);
-    const red = where === 'repo' && !task && (known ? facts.state === 'RED' : findings.has(idOf('PR_RED_UNOWNED')));
+    const red = where === 'repo' && !task && !notice && (known ? facts.state === 'RED' : findings.has(idOf('PR_RED_UNOWNED')));
     const opened = Date.parse(pr.created_at || '');
     const old = !Number.isFinite(opened) || time - opened >= PR_UNOWNED_HOURS * HOUR_MS;
-    const bot = where === 'repo' && BOT_ACCOUNT.test(String(pr.author || '')) && !dependencyUpdate(pr);
+    const bot = where === 'repo' && reviewNotices().isBot(pr) && !dependencyUpdate(pr);
     const waits = where === 'repo' && dependency?.ready === true && dependencyUpdate(pr) && pr.auto_merge === false
       && (dependency.auto_merge !== 'patch-minor' || !Number.isFinite(opened) || time - opened >= DEPENDENCY_ARM_HOURS * HOUR_MS);
-    const code = task ? null : red ? 'PR_RED_UNOWNED' : bot ? 'BOT_PR_OPEN' : waits ? 'DEPENDENCY_PR_OWNER' : old ? 'PR_UNOWNED' : null;
+    const unread = notice && !task && !notices.has(pr.number) && !findings.has(idOf('BOT_PR_OPEN'));
+    const code = task || unread ? null : red ? 'PR_RED_UNOWNED' : bot ? 'BOT_PR_OPEN' : waits ? 'DEPENDENCY_PR_OWNER' : old ? 'PR_UNOWNED' : null;
     const finding = code ? findings.get(idOf(code)) || null : null;
     const acked = finding?.state === 'acknowledged' && !ackOverdue(finding, time);
     return { where, number: pr.number, title: pr.title || '', draft: pr.draft === true, opened_at: pr.created_at || null,
       task: task?.issue ?? null, owner: task ? `#${task.issue}` : acked ? 'controller' : 'none',
       next: task ? docs.get(task.issue)?.next_action ?? 'not read yet' : acked ? parent.private?.attention_notes?.[finding.id] ?? null
-        : finding ? `flagged ${finding.id}` : code ? 'flagged by the next sweep' : `flagged after ${new Date(opened + PR_UNOWNED_HOURS * HOUR_MS).toISOString()}`,
+        : finding ? `flagged ${finding.id}` : unread ? 'a review notice: flagged by the next sweep unless an open task row names it' : code ? 'flagged by the next sweep' : `flagged after ${new Date(opened + PR_UNOWNED_HOURS * HOUR_MS).toISOString()}`,
       ...(acked ? { due: finding.due ?? null } : {}),
-      red, failing: facts?.failing || [], code, head: code === 'PR_RED_UNOWNED' ? head : null };
+      red, failing: facts?.failing || [], code, ...(notice ? { notice } : {}), head: code === 'PR_RED_UNOWNED' ? head : null };
   };
   return [...open.map(pr => row('repo', pr)), ...storeOpen.map(pr => row('store', pr))];
 }
@@ -8318,6 +8346,7 @@ function checkLifecycleObservation(observed, fresh) {
 }
 
 const EFFECT_TEXT = {
+  move_rows: effect => (effect.refused ? `Leave #${effect.target.issue}'s full page as it is: ${effect.refused}` : `Move ${effect.rows} finished row(s) off #${effect.target.issue}'s full page into a comment on it, read back before any row leaves the page`),
   freeze_page: effect => `Freeze the closed task page #${effect.target.issue}: write it whole with its RECORD part and the mark, its present page saved first`,
   reopen_child: effect => `Reopen #${effect.target.issue}, closed as completed with rows still unticked, and name them in one comment`,
   set_parent_state: effect => `${effect.target.state === 'open' ? 'Reopen' : 'Complete'} the programme parent #${effect.target.issue} from every native descendant's state`,
@@ -8329,7 +8358,7 @@ const EFFECT_TEXT = {
   record_visibility: effect => `Record the repository's visibility (${effect.value}) on #${effect.target.issue}`,
   advance_pr_watermark: effect => `Record the complete PR scan on #${effect.target.issue}`,
   advance_closing_scan: effect => `Record closing scan progress on #${effect.target.issue}`,
-  post_closing_backstop: effect => `Append closing facts to ${effect.target.kind} #${effect.target.issue}`,
+  post_closing_backstop: effect => `Append the closing comment to ${effect.target.kind} #${effect.target.issue}`,
   attach: effect => `Attach #${effect.target.issue} under #${effect.target.parent}`,
   detach: effect => `Detach finished #${effect.target.issue} from under #${effect.target.parent} (the task stays in the catalogue)`,
   reparent: effect => `Move #${effect.target.issue} from under ${typeof effect.from === 'number' ? `#${effect.from}` : effect.from} to under #${effect.target.parent}`,
@@ -8375,7 +8404,7 @@ function holdScope(kind) {
 // One reconcile pass: bind, observe, recover, diff, plan and (with apply) run each effect.
 // Reads, for one pass or one read-only command, what the board's status rule needs beyond the stored
 // documents (boardFacts): one clock, fixed when the reader is made, and each needed task's journal time
-// (journalNeeded), kept by issue and assignment so a later read in the same pass reuses it. Journals a
+// (journalsNeeded), kept by issue and assignment so a later read in the same pass reuses it. Journals a
 // pass already read (Reconciler.readJournals) are taken as they are; the rest come in one batched store
 // read (StateStore.journalTimes).
 class BoardFactsReader {
@@ -8411,11 +8440,10 @@ class BoardFactsReader {
 
   // The board facts for `docs` (issue -> child document).
   facts(parent, docs) {
-    const needed = parent.outcomes.filter(outcome => journalNeeded(outcome, docs.get(outcome.issue)))
-      .map(outcome => ({ issue: outcome.issue, assignment: docs.get(outcome.issue).gate.assignment.id }));
-    const missing = needed.filter(entry => !this.times.has(`${entry.issue}:${entry.assignment}`));
+    const needed = parent.outcomes.map(outcome => ({ issue: outcome.issue, assignments: journalsNeeded(outcome, docs.get(outcome.issue)) })).filter(entry => entry.assignments.length);
+    const missing = needed.flatMap(({ issue, assignments }) => assignments.map(assignment => ({ issue, assignment }))).filter(entry => !this.times.has(`${entry.issue}:${entry.assignment}`));
     if (missing.length) for (const [key, at] of this.store.journalTimes(missing)) this.times.set(key, at);
-    const journals = new Map(needed.map(entry => [entry.issue, { assignment: entry.assignment, at: this.times.get(`${entry.issue}:${entry.assignment}`) ?? null }]));
+    const journals = new Map(needed.map(({ issue, assignments }) => [issue, new Map(assignments.map(id => [id, this.times.get(`${issue}:${id}`) ?? null]))]));
     return boardFacts(parent, docs, { now: this.now, journals, verdicts: this.verdicts, verdictsUnread: this.verdictsUnread, owedMerged: this.owedMerged });
   }
 }
@@ -8472,7 +8500,7 @@ class Reconciler {
 
   // `frozenReadersSince` is the first release that reads frozen pages (programme-freeze.cjs
   // FROZEN_READERS_SINCE): pages are frozen only once the binding's min_toolkit is at or above it.
-  constructor({ store, reader, mutator, binding, writer = null, toolkitVersion = null, threshold = DEFAULT_THRESHOLD, now = null, refreshFacts = false, pass = null, readCache = null, frozenReadersSince = undefined, releaseUpdates = RELEASE_UPDATES, pageWriter = 'refresh', cloud = false }) {
+  constructor({ store, reader, mutator, binding, writer = null, toolkitVersion = null, threshold = DEFAULT_THRESHOLD, now = null, refreshFacts = false, pass = null, readCache = null, frozenReadersSince = undefined, releaseUpdates = RELEASE_UPDATES, pageWriter = 'refresh', cloud = false, rowMoves = null }) {
     // Which page writer this pass is (pageWriteDecision): the computer's refresh, the cloud sweep or the nightly audit.
     if (!['refresh', 'sweep', 'audit'].includes(pageWriter)) throw new ProgrammeError('USAGE', `A pass is the refresh, sweep or audit page writer, not ${pageWriter}.`);
     this.pageWriter = pageWriter;
@@ -8481,6 +8509,7 @@ class Reconciler {
     this.cloud = cloud === true;
     // The release data updates this copy runs (runReleaseUpdates).
     this.releaseUpdates = releaseUpdates;
+    this.rowMoves = rowMoves; // programme-moved-rows.cjs SweepMoves
     this.frozenReadersSince = frozenReadersSince === undefined ? freezer().FROZEN_READERS_SINCE : frozenReadersSince;
     this.store = store;
     // The clock attention findings are dated by (the store's clock dates only its own commits).
@@ -8560,7 +8589,6 @@ class Reconciler {
     const additions = [];
     if (this.refreshFacts && !only) {
       const known = new Set([parent.parent_issue,...parent.outcomes.map(outcome => outcome.issue)]);
-      let order = Math.max(0,...parent.outcomes.map(outcome => outcome.order));
       for (const [nativeParent, subs] of subIssues) for (const sub of subs) {
         if (nativeParent !== parent.parent_issue && registeredParents(this.binding).includes(nativeParent)) continue;
         if (known.has(sub.number) || registeredParents(this.binding).includes(sub.number)) continue;
@@ -8568,7 +8596,7 @@ class Reconciler {
         const issue = read(sub.number);
         if (!issue || issue.is_pull_request || issue.parent !== nativeParent) continue;
         known.add(sub.number);
-        const outcome = {issue:sub.number,label:issue.title,class:'COMMITTED',parent:nativeParent,order:++order};
+        const outcome = newOutcome({ issue: sub.number, parent: nativeParent });
         additions.push(outcome); outcomes.push(outcome);
       }
     }
@@ -8593,7 +8621,7 @@ class Reconciler {
     const journals = new Map(sweep ? sweep.journals : []);
     for (const outcome of outcomes) {
       const doc = children.get(outcome.issue)?.doc;
-      if (!journals.has(outcome.issue) && doc && (doc.gate.assignment || Object.keys(doc.journals_seen || {}).length)) journals.set(outcome.issue, this.readJournals(doc));
+      if (!journals.has(outcome.issue) && doc && hasJournals(doc)) journals.set(outcome.issue, this.readJournals(doc));
     }
     // Every open PR that names a catalogued task gets the links and status blocks, so the open
     // list is read on every pass that plans page writes.
@@ -8613,7 +8641,7 @@ class Reconciler {
       cache.counts.rows = listedRows;
       if (sweep) Object.assign(cache.counts, sweep.counts);
     }
-    // Even an issue-scoped pass renders the whole parent, including every NOW task's comment time.
+    // Even an issue-scoped pass reads every NOW task's comments: whether a blocking task is still (stillness) reads them.
     for (const outcome of parent.outcomes) {
       if (!comments.has(outcome.issue) && graphClass(outcome, children.get(outcome.issue)?.doc) === 'NOW') comments.set(outcome.issue, this.reader.comments(outcome.issue));
     }
@@ -8628,9 +8656,10 @@ class Reconciler {
     // whole parent board, so it reads the G2 verdicts the board's cells need (G2 L1 on PR 1733, round 3).
     const boardVerdicts = openPrs ? null : readBoardVerdicts({ reader: this.reader, binding: this.binding, now: this.now() });
     const rowStates = this.rowFacts(parent, children, outcomes, prGraph, comments);
+    const titles = sweep ? sweep.titles : this.unreadTitles(parent.outcomes, issues);
     if (closing && !sweep) this.pass.planning();
     this.pass.phaseAt('planning');
-    return { issues, subIssues, blockedBy, prs, outcomes, journals, references, detachHolds, comments, prPages, prHeads, prUpdated, discovery, additions, prGraph, closing, openPrs, boardVerdicts, rowStates,
+    return { issues, subIssues, blockedBy, prs, outcomes, journals, references, detachHolds, comments, prPages, prHeads, prUpdated, discovery, additions, prGraph, closing, openPrs, boardVerdicts, rowStates, titles,
       ...(sweep ? { sweep: { ...sweep.result, scoped } } : {}) };
   }
 
@@ -8695,7 +8724,7 @@ class Reconciler {
     const share = new Set(all.filter(number => number % ROTATION_PASSES === queued.pass % ROTATION_PASSES));
     const reasons = [
       all.filter(number => stored(number)?.pending_effects?.length),
-      all.filter(number => LIVE_GATE_STATES.includes(stored(number)?.gate?.state)),
+      all.filter(number => jobsOf(stored(number)).live().length),
       // No document yet, or no complete facts from a list: nothing shows whether it changed. A
       // finished task taken off the native list is the exception: its reopen shows as a change.
       all.filter(number => !stored(number) || !rows.has(number) && !detachedFinished(number)),
@@ -8713,6 +8742,7 @@ class Reconciler {
     const graph = this.listGraph(parent, outcomes, recordedOn(stored));
     const openPrs = this.openPrFacts(parent, children, graph);
     const closing = this.closing.scan(parent, graph, this.now, excludedGraphPr);
+    const titles = this.unreadTitles(outcomes, rows);
     this.pass.planning();
     this.pass.phaseAt('planning');
     const read = [], failed = [];
@@ -8733,7 +8763,7 @@ class Reconciler {
     // (issue facts, comments and blockers; their pull requests, tracked and older closed ones; their
     // journal listings) in place of several single reads each. What a batch leaves out is read singly
     // below, as before, and a task is still observed only once every read of it has succeeded.
-    const journaled = number => Boolean(stored(number) && (stored(number).gate.assignment || Object.keys(stored(number).journals_seen || {}).length));
+    const journaled = number => Boolean(stored(number) && hasJournals(stored(number)));
     const listedPrs = new Set([...graph.openListed, ...graph.closedListed].map(pr => pr.number));
     // The older closed pull requests discoverGraph confirms one by one: saved, and neither listed nor linked this pass.
     const priorPrs = number => (stored(number)?.prs || []).filter(pr => pr.state !== 'OPEN' && !listedPrs.has(pr.number)
@@ -8808,7 +8838,7 @@ class Reconciler {
     // every read, so those reads may spend part of the reserve (endTaskReads).
     queued.endTaskReads?.();
     const left = order.filter(number => !read.includes(number) && !failed.includes(number));
-    return { lists, graph, openPrs, closing, read, prCache, ...primed,
+    return { lists, graph, openPrs, closing, titles, read, prCache, ...primed,
       counts: { reused: all.length - read.length, reread: read.filter(number => !urgent.has(number)).length },
       result: { order, read, failed, left, changedComplete: changed.complete, changedCursor: changed.complete ? null : changed.cursor || null,
         why: Object.fromEntries(['intents', 'gates', 'unverified', 'changed', 'drifted', 'checks', 'queued'].map((name, at) => [name, reasons[at].length])) } };
@@ -9030,20 +9060,18 @@ class Reconciler {
     }
     const complete = listsComplete && [...discovery.values()].every(entry=>entry.complete);
     for(const [number,pr] of selectedPrs) if(discovery.get(number)?.complete) prs.set(number,pr);
-    // Another account's pull request owes no PR_WITHOUT_TASK: it is never ours to link. One whose opener could not be judged (the login unread) raises none, and an open finding on it is held below.
+    // Another account's pull request owes no PR_WITHOUT_TASK: it is never ours to link. One whose opener could not be judged (the login unread) raises none, and an open finding on it is held below, as is PR_SCAN_HELD on an incomplete read.
     const theirsListed = number => { const pr = listed.find(entry => entry.number === number); return Boolean(pr) && theirs(pr); };
     const withoutTask = complete ? listed.filter(pr=> !excludedGraphPr(pr) && !listedCarriers.has(pr.number) && !linked.has(pr.number) && ours(pr)
       && (pr.state==='OPEN' || watermark && Date.parse(pr.closed_at) > Date.parse(watermark))) : [];
-    const holdWithoutTask = (parent.attention || []).filter(entry=>entry.code==='PR_WITHOUT_TASK' && !linked.has(entry.issue) && !theirsListed(entry.issue)
+    const holdWithoutTask = (parent.attention || []).filter(entry=>entry.code==='PR_SCAN_HELD' && !complete || entry.code==='PR_WITHOUT_TASK' && !linked.has(entry.issue) && !theirsListed(entry.issue)
       && (!complete || !excludedGraphPr(listed.find(pr=>pr.number===entry.issue)) && !listedCarriers.has(entry.issue))).map(entry=>entry.id);
-    // A person's pull request closed after the watermark that this pass could not judge (the login unread) keeps
-    // the watermark: past it the closed list never shows it again, so no later pass could raise its PR_WITHOUT_TASK.
-    const closedUnjudged = Boolean(watermark) && Boolean(account) && listed.some(pr => pr.state !== 'OPEN' && pr.closed_at
-      && Date.parse(pr.closed_at) > Date.parse(watermark) && account.claims(pr) === 'recorded'
-      && !excludedGraphPr(pr) && !listedCarriers.has(pr.number) && !linked.has(pr.number));
-    const advance = complete && !closedUnjudged && (!watermark || listed.some(pr=>pr.closed_at && Date.parse(pr.closed_at)>Date.parse(watermark)));
+    // A person's close this pass could not judge (the login unread) keeps the watermark, and a complete pass says so (PR_SCAN_HELD; own-account.cjs unjudgedCloses).
+    const unjudged = require('./own-account.cjs').unjudgedCloses(account, listed, watermark, pr => excludedGraphPr(pr) || listedCarriers.has(pr.number) || linked.has(pr.number));
+    const advance = complete && !unjudged.length && (!watermark || listed.some(pr=>pr.closed_at && Date.parse(pr.closed_at)>Date.parse(watermark)));
+    const scanHeld = complete && unjudged.length ? { watermark, prs: unjudged.map(pr => pr.number).sort((a, b) => a - b), reason: account.reason } : null;
     listed.forEach(noteTitle);
-    return {discovery,histories,titles,openReferences,openListed,withoutTask,holdWithoutTask,complete,openComplete,advance,requests:requests+pages,pages,watermark,scanStarted,closedListed,closedComplete};
+    return {discovery,histories,titles,openReferences,openListed,withoutTask,holdWithoutTask,complete,openComplete,advance,scanHeld,requests:requests+pages,pages,watermark,scanStarted,closedListed,closedComplete};
   }
 
   // Additional discovery reads share one hard budget. Ordinary tracking is outside this budget.
@@ -9132,7 +9160,7 @@ class Reconciler {
   // is new in this pass or cannot be dated, so never still. `latest` is the newer of the document's
   // write and the last comment on the task.
   stillness(outcome, doc, observed, now, facts) {
-    if (!doc || graphClass(outcome, doc) !== 'NOW' || doc.lifecycle === 'WAITING_OWNER' || doc.gate?.state === 'WAITING_OWNER') return null;
+    if (!doc || graphClass(outcome, doc) !== 'NOW' || doc.lifecycle === 'WAITING_OWNER' || asksOwner(doc)) return null;
     if (workLive(outcome, doc, facts) || doc.fence?.holder_prefix) return null;
     const open = [...new Set([
       ...(['OPEN', 'DRAFT'].includes(doc.pr?.state) ? [doc.pr.number] : []),
@@ -9187,16 +9215,16 @@ class Reconciler {
     for (const outcome of parent.outcomes) {
       if ((only && outcome.issue !== only) || (this.scope && !this.scope.has(outcome.issue))) continue;
       // A quiet gate (liveWork) keeps its task IN PROGRESS, so the controller is told at once
-      // (INT-TK421-1520): it checks the session and records it still working, paused or blocked.
+      // (INT-TK421-1520): it checks the session and records it still working, stopped or blocked.
       const quiet = quietGate(outcome, docs.get(outcome.issue), facts);
       if (quiet) {
-        findings.push({ code: 'TASK_IDLE', issue: outcome.issue, detail: `shown ${NOW_IN_PROGRESS}, but its ${quiet.role} ${quiet.since === null ? 'has never written a checkpoint' : `has no checkpoint since ${new Date(quiet.since).toISOString().slice(0, 16)}Z (over ${LIVE_WINDOW_HOURS} hours)`}: check its session, then record it still working (gate-session --seen), paused or blocked` });
+        findings.push({ code: 'TASK_IDLE', issue: outcome.issue, detail: `shown ${NOW_IN_PROGRESS}, but its ${quiet.role} ${quiet.since === null ? 'has never written a checkpoint' : `has no checkpoint since ${new Date(quiet.since).toISOString().slice(0, 16)}Z (over ${LIVE_WINDOW_HOURS} hours)`}: check its session, then record it still working (gate-session --seen), stopped or blocked` });
         continue;
       }
       const found = stall(outcome);
       if (!found) continue;
       const { doc, open, merged, hours, latest } = found;
-      const listed = Boolean(doc.blockers?.length);
+      const listed = listsBlocker(doc);
       const blocker = (observed.blockedBy.get(outcome.issue) || []).find(moving);
       if ((listed || blocker) && now - latest < BLOCKED_SKIP_DAYS * 24 * HOUR_MS) continue;
       // Kept open on purpose by the controller: the mark on its page says why it is not closed, so it is
@@ -9216,69 +9244,16 @@ class Reconciler {
     }
   }
 
-  // Work queue: BOARD_ROW_STALE (owner, INT-TK421-1533: the owner kept catching stale rows by eye). On every
-  // refresh pass that is not single-task, each NOW row is compared with the facts this pass already read
-  // (nothing is read for it), whether or not the pass read the task itself, and one finding per task names
-  // every contradiction: it reads BLOCKED on a `task #n` the pass read closed or a `pr #n` it read
-  // merged, or WORKING · LANE HELD on a `pr #n` naming its own pull request (ownPrWait) it read merged (unless this
-  // pass raised UNBLOCKED for it); or, for a task no later read is queued for, its issue
-  // reads closed or its tracked PR merged or closed while its state still says otherwise (a status older
-  // than its newest event). It is a code older Toolkit copies refuse, so it waits for the binding's
-  // min_toolkit (programme-readers.cjs).
+  // Work queue: BOARD_ROW_STALE, a board row that contradicts a fact this pass read (programme-blocker-findings.cjs).
   diffBoard(parent, docs, observed, only, findings) {
     if (only || !this.refreshFacts || !newReadersReady(this.binding)) return;
-    const { blockerWait } = require('./programme-blockers.cjs');
-    const facts = this.boardFactsFor(parent, docs, observed);
-    const unblocked = new Set(findings.filter(entry => entry.code === 'UNBLOCKED').map(entry => entry.issue));
-    const known = this.passBlockerFacts || this.blockerFacts(observed);
-    // Every PR this pass read, by number: the tracked ones and each task's discovered PR history.
-    const prsRead = new Map();
-    for (const pr of observed.prs?.values() || []) if (pr && isInt(pr.number, 1)) prsRead.set(pr.number, { state: pr.state, head: pr.head || null });
-    for (const result of observed.prGraph?.discovery?.values() || []) for (const pr of result?.prs || []) if (isInt(pr?.number, 1) && !prsRead.has(pr.number)) prsRead.set(pr.number, { state: pr.state, head: pr.head || null });
-    for (const outcome of parent.outcomes) {
-      const doc = docs.get(outcome.issue);
-      if (!doc || graphClass(outcome, doc) !== 'NOW') continue;
-      const { status, reason } = taskBand(outcome, doc, facts);
-      const said = [];
-      if (status === NOW_BLOCKED && !unblocked.has(outcome.issue)) {
-        for (const text of doc.blockers || []) {
-          const wait = blockerWait(text);
-          if (wait?.kind === 'task' && known.known('issue', wait.target)?.state === 'closed') said.push(`it is shown blocked on task #${wait.target}, which closed`);
-          const pr = wait?.kind === 'pr' ? known.known('pr', wait.target) ?? prsRead.get(wait.target) : null;
-          if (pr && (pr.merged === true || pr.state === 'MERGED')) said.push(`it is shown blocked on PR #${wait.target}, which merged`);
-        }
-      }
-      // A row its lane holds on its own PR's wait: a note beside it keeps UNBLOCKED from being raised once that
-      // PR merges, so the row says so here (PR 1823 G2 L5).
-      if (status === NOW_LANE_HELD && !unblocked.has(outcome.issue)) {
-        const own = ownPrWait(doc, facts);
-        for (const text of doc.blockers || []) {
-          const wait = blockerWait(text);
-          if (!own({ wait })) continue;
-          const pr = known.known('pr', wait.target) ?? prsRead.get(wait.target);
-          if (pr && (pr.merged === true || pr.state === 'MERGED')) said.push(`it is shown waiting on its own PR #${wait.target}, which merged`);
-        }
-      }
-      if (!this.sweepLeft?.has(outcome.issue)) {
-        const issue = observed.issues.get(outcome.issue);
-        if (issue?.state === 'closed') said.push(`its issue closed${issue.closed_at ? ` at ${String(issue.closed_at).slice(0, 16)}Z` : ''} while its state still shows it started and unfinished`);
-        const pr = isInt(doc.pr?.number, 1) && ['OPEN', 'DRAFT'].includes(doc.pr.state) ? prsRead.get(doc.pr.number) : null;
-        if (pr && ['MERGED', 'CLOSED'].includes(pr.state)) said.push(`its PR #${doc.pr.number} is ${pr.state.toLowerCase()} while its state still says open`);
-      }
-      // An agent UAT recorded STARTED reads as work in progress for a day (liveWork); past that, or with no
-      // start time recorded (written before this binding read it), the row still says started with no result.
-      if (uatOwer(doc) === 'agent' && agentUatAt(doc, doc.uat.at_head) === 'STARTED') {
-        const started = Date.parse(String(doc.private.agent_uat.at ?? ''));
-        if (!Number.isFinite(started) || facts.now - started >= LIVE_WINDOW_HOURS * HOUR_MS) {
-          said.push(`its agent UAT at ${shortSha(doc.uat.at_head)} ${Number.isFinite(started) ? `started ${sgtMinute(started)} SGT and has no result after ${LIVE_WINDOW_HOURS} hours` : 'reads started with no start time recorded, so it never shows as at work'}: record its result, restart it, or dispose with the reason`);
-        }
-      }
-      if (said.length) findings.push({ code: 'BOARD_ROW_STALE', issue: outcome.issue, detail: `shown ${status} (${cutText(reason, 120)}), but ${said.join('; ')}` });
-    }
+    findings.push(...require('./programme-blocker-findings.cjs').boardRowFindings({ parent, docs, observed, findings, board: this.boardFactsFor(parent, docs, observed),
+      facts: this.passBlockerFacts || this.blockerFacts(observed), unread: this.sweepLeft, helpers: module.exports }));
   }
 
-  // Work queue: WAIT_AGED (INT-TK421-1507), a task shown WORKING · AWAITING SIGN-OFF, WORKING · LANE HELD or WORKING · PAUSED that has
-  // not changed (Last Updated) for WAIT_AGED_HOURS, naming what it waits on, or one shown WORKING · IN PROGRESS
+  // Work queue: WAIT_AGED (INT-TK421-1507), a task nobody is at work on (shown NEXT UP, AWAITING
+  // SIGN-OFF, ON HOLD, or WORKING · IN PROGRESS on its open pull request alone) that has
+  // had no work (Last Updated) for WAIT_AGED_HOURS, naming what it waits on, or one shown WORKING · IN PROGRESS
   // for a quiet gate (quietGate), counted from its last checkpoint; each further day of the same wait is a
   // new finding (its kind is the whole days waited), so it can never sit unseen, whatever was done with the
   // finding before. It skips a task only while a lane holds it, or while a wait finding (TASK_IDLE,
@@ -9295,16 +9270,16 @@ class Reconciler {
       if ((only && outcome.issue !== only) || (this.scope && !this.scope.has(outcome.issue))) continue;
       const doc = docs.get(outcome.issue);
       if (!doc || observed.issues.get(outcome.issue)?.state === 'closed') continue;
-      const { status, reason } = taskBand(outcome, doc, facts);
-      const quiet = status === NOW_IN_PROGRESS ? quietGate(outcome, doc, facts) : null;
-      if (!quiet && ![NOW_SIGN_OFF, NOW_LANE_HELD, NOW_PAUSED].includes(status)) continue;
+      const { status, reason, atWork } = taskBand(outcome, doc, facts);
+      const quiet = atWork ? quietGate(outcome, doc, facts) : null;
+      if (!quiet && (atWork || ![NOW_IN_PROGRESS, NOW_NEXT_UP, NOW_SIGN_OFF, NOW_ON_HOLD].includes(status))) continue;
       // A session holding the task's document (its fence holder) is working it; an open wait finding already
-      // says why it waits. A task its lane holds (WORKING · LANE HELD) with nobody on it still ages.
+      // says why it waits. A task with nobody on it still ages, NEXT UP, ON HOLD or IN PROGRESS on its open PR alone.
       if (doc.fence?.holder_prefix || waitOpen(outcome.issue)) continue;
-      const latest = quiet ? quiet.since : lastUpdatedAt(outcome, doc, observed.issues.get(outcome.issue), observed.comments.get(outcome.issue) || []);
+      const latest = quiet ? quiet.since : lastUpdatedAt(outcome, doc, observed.issues.get(outcome.issue));
       if (latest === null || facts.now - latest < WAIT_AGED_HOURS * HOUR_MS) continue;
       const days = Math.floor((facts.now - latest) / (24 * HOUR_MS));
-      const what = quiet ? 'no checkpoint from its gate' : 'nothing on it changed';
+      const what = quiet ? 'no checkpoint from its gate' : 'no work on it';
       findings.push({ code: 'WAIT_AGED', issue: outcome.issue, kind: `${days}d`, detail: `shown ${status} (${cutText(reason, 160)}), with ${what} since ${new Date(latest).toISOString().slice(0, 16)}Z (${days} day${days === 1 ? '' : 's'})` });
     }
   }
@@ -9492,7 +9467,10 @@ class Reconciler {
       if (!rows || !seen?.complete || !Array.isArray(seen.prs) || !Array.isArray(said) || said.some(comment => !comment.author_association)) continue;
       const prs = seen.prs.map(pr => ({ ...pr, body: this.prBody(pr) }));
       if (prs.some(pr => pr.body === null)) continue;
-      ready.set(outcome.issue, { rows, comments: said, prs: prs.map(pr => ({ ...pr, claim: prClaims(pr.body, { parent: parent.parent_issue, repository: this.binding.repository }).claims.get(outcome.issue) || null })) });
+      ready.set(outcome.issue, { rows, comments: said, prs: prs.map(pr => {
+        const { tasks, claims } = prClaims(pr.body, { parent: parent.parent_issue, repository: this.binding.repository });
+        return { ...pr, claim: claims.get(outcome.issue) || null, alone: tasks.length === 1 };
+      }) });
     }
     const merged = [...new Set([...ready.values()].flatMap(task => task.prs.filter(pr => pr.state === 'MERGED' && pr.claim && !pr.claim.none).map(pr => pr.number)))];
     let verdicts = new Map();
@@ -9505,10 +9483,11 @@ class Reconciler {
       if (task.prs.some(pr => pr.state === 'MERGED' && pr.claim && !pr.claim.none && !verdicts.has(pr.number))) continue;
       const records = rowRecords(entriesFromComments(issue, writerComments(task.comments), { repo: this.binding.repository, prefix: this.binding.record_prefix }).entries, issue);
       const states = {};
+      const verdictOf = pr => newestVerdict(verdicts.get(pr.number), { carryFloor, task: issue, alone: pr.alone });
       for (const item of task.rows.items) {
         const prs = task.prs.map(pr => ({ number: pr.number, state: pr.state, merged_at: pr.merged_at,
           kind: pr.claim && !pr.claim.none ? pr.claim.items.find(entry => entry.id === item.id)?.kind || null : null,
-          verdict: pr.state === 'MERGED' ? newestVerdict(verdicts.get(pr.number), { carryFloor }) : null, reverts: revertsOf(pr.body, this.binding.repository) }));
+          verdict: pr.state === 'MERGED' ? verdictOf(pr) : null, reverts: revertsOf(pr.body, this.binding.repository) }));
         const claiming = prs.filter(pr => pr.kind).map(pr => pr.number).slice(0, 20);
         let found = rowState(item.id, { owner: item.slice === 'You', prs, records: records.get(item.id) || [] });
         // A test row also ticks on its recorded result: a `You` row when the owner's UAT PASSED, a `UAT`
@@ -9529,7 +9508,7 @@ class Reconciler {
         const unknown = pr.claim.items.map(entry => entry.id).filter(id => !ids.has(id) || states[id]?.state === 'dropped');
         if (unknown.length) problems.push(`PR #${pr.number} claims row${unknown.length === 1 ? '' : 's'} ${unknown.join(', ')}, which the task does not have or dropped`);
         if (pr.state !== 'MERGED') continue;
-        const verdict = newestVerdict(verdicts.get(pr.number), { carryFloor });
+        const verdict = verdictOf(pr);
         const unagreed = pr.claim.items.filter(entry => entry.kind === 'done' && ids.has(entry.id) && !settled(entry.id) && !rowsReader().verdictAgrees(verdict, entry.id)).map(entry => entry.id);
         if (unagreed.length) problems.push(`PR #${pr.number} merged claiming row${unagreed.length === 1 ? '' : 's'} ${unagreed.join(', ')}, which ${verdict ? 'its newest G2 verdict does not list' : 'no G2 verdict agrees to'}`);
       }
@@ -9568,7 +9547,7 @@ class Reconciler {
       const openPrs = [...new Set([...(observed.references.get(outcome.issue) || []), ...tracked])].sort((a, b) => a - b);
       const reasons = f.freezeReasons({ readersReady, closed: true, completed: String(issue.state_reason || '').toLowerCase() === 'completed', closedAt: issue.closed_at, now: this.now(),
         lifecycle: doc.lifecycle, openPrsRead: observed.prGraph?.openComplete !== false, openPrs,
-        liveGate: LIVE_GATE_STATES.includes(doc.gate?.state), closeDue: findings.some(entry => entry.code === 'CLOSE_DUE' && entry.issue === outcome.issue),
+        liveGate: jobsOf(doc).live().length > 0, closeDue: findings.some(entry => entry.code === 'CLOSE_DUE' && entry.issue === outcome.issue),
         owedUat: OWED_UAT_STATES.includes(doc.uat?.state),
         pending: effects.some(effect => effect.target?.issue === outcome.issue && effect.kind !== 'detach') || (doc.pending_effects || []).some(effect => effect.state !== 'DONE'),
         // With tidy-up on, a task still natively under its catalogued parent waits for its unlink, whatever
@@ -9624,13 +9603,13 @@ class Reconciler {
   //     it, as does an edited body;
   //   - (#1808 S2, INT-TK421-1631) whose rows line settles a DONE WHEN row whole, with no later merged PR
   //     taking it back `(undo)`, that the page (`page`: the task's body as this pass read it, null for a
-  //     task with rows set, which tick themselves) still shows unticked. Row ids are DONE WHEN checkbox rows
-  //     in page order (doneWhenChecks); an id past the last row claims nothing here (ROWS_CLAIM and the PR
-  //     body check own bad claims). Ticking the rows resolves it.
+  //     task with rows set, which tick themselves) still shows unticked. An id is the number of a DONE WHEN
+  //     checkbox row (doneWhenChecks); one no row has claims nothing here (ROWS_CLAIM and the PR
+  //     body check own bad claims), and one that two rows share is named. Ticking the rows resolves it.
   // A record comment that names a PR alone, made at or after its merge (recordedClaims), stands in for its
-  // body's line on both counts, the newest such record winning: an id is the row's place when the PR
-  // merged, so once a row is added above it the controller records the PR's rows as the page numbers them
-  // now (G2 M1 on PR 1888).
+  // body's line on both counts, the newest such record winning. On a page with no row numbers yet an id is the
+  // row's place when the PR merged, so once a row is added above it the controller records the PR's rows as the
+  // page numbers them now (G2 M1 on PR 1888).
   // One finding per task, its detail naming each PR; its `fact_at` is the newest merge it names, so a dispose
   // answers the merges it saw and a later one opens it again. Train carriers are left out (their members
   // answer). A pass that did not read the task's PRs or comments decides nothing: its open finding is carried
@@ -9655,12 +9634,16 @@ class Reconciler {
     const open = unlined.filter(entry => !recorded(entry));
     if (open.length) { parts.push(`merged PR ${open.map(entry => `#${entry.pr.number}`).join(', ')} names this task with no rows line`); named.push(...open); }
     if (page !== null) {
-      const checks = childRows().doneWhenChecks(page);
+      const checks = childRows().doneWhenChecks(page), open = new Set(checks.filter(row => !row.ticked).map(row => row.id));
+      const shared = new Set(checks.filter(row => row.id === null).map(row => row.number));
       const items = entry => (recorded(entry) || entry.claims.get(outcome.issue))?.items || [];
       const undone = (id, at) => read.some(entry => Date.parse(entry.pr.merged_at) > at && items(entry).some(item => item.id === id && item.kind === 'undo'));
       for (const entry of [...read].sort((a, b) => Date.parse(a.pr.merged_at) - Date.parse(b.pr.merged_at) || a.pr.number - b.pr.number)) {
-        const ids = items(entry).filter(item => item.kind === 'done' && checks[item.id - 1] && !checks[item.id - 1].ticked && !undone(item.id, Date.parse(entry.pr.merged_at))).map(item => item.id);
-        if (ids.length) { parts.push(`merged PR #${entry.pr.number} settled row${ids.length === 1 ? '' : 's'} ${ids.join(', ')} still unticked on the page`); named.push(entry); }
+        const settled = items(entry).filter(item => item.kind === 'done' && !undone(item.id, Date.parse(entry.pr.merged_at))).map(item => item.id);
+        const ids = settled.filter(id => open.has(id)), unclear = settled.filter(id => shared.has(id));
+        if (ids.length) parts.push(`merged PR #${entry.pr.number} settled row${ids.length === 1 ? '' : 's'} ${ids.join(', ')} still unticked on the page`);
+        if (unclear.length) parts.push(`merged PR #${entry.pr.number} settled row ${unclear.join(', ')}, a number more than one row on the page has: take it off the newer one, and the next row-write gives that row its own`);
+        if (ids.length || unclear.length) named.push(entry);
       }
     }
     if (parts.length) findings.push({ code: 'ROWS_UNTICKED', issue: outcome.issue, detail: parts.join('; '), fact_at: new Date(Math.max(...named.map(entry => Date.parse(entry.pr.merged_at)))).toISOString() });
@@ -9711,37 +9694,23 @@ class Reconciler {
     return left(this.recordedClaims(outcome.issue, comments));
   }
 
-  // Blocked tasks are rechecked on every pass (INT-TK421-1425). For each started task that lists blockers
-  // (programme-blockers.cjs clauses), a session at work on it or not (blockerRecheckDue): UNBLOCKED (work queue) when every entry is readable and
-  // met, so the controller resumes it in the next free lane; BLOCKED_RECHECK (net, acked for at most a
-  // day) when an entry no check can read is listed, for a hand recheck each day. A fact this pass could
-  // not read decides nothing: the task's open finding is carried as it stands. A task never started
-  // (QUEUED) raises neither. Facts come from what the pass read, else one read each, kept for the pass.
+  // Work queue and net: what each task's blockers read as now (programme-blocker-findings.cjs), on every pass.
   diffBlockers(parent, docs, observed, findings) {
-    const { recheck } = require('./programme-blockers.cjs');
-    const { compareVersions } = require('../../../repo/scripts/toolkit-version.cjs');
-    const open = openFindings(parent.attention || []).filter(entry => ['UNBLOCKED', 'BLOCKER_DEAD', 'BLOCKED_RECHECK'].includes(entry.code));
-    const facts = this.blockerFacts(observed);
-    this.passBlockerFacts = facts;
-    for (const outcome of parent.outcomes) {
-      if (this.scope && !this.scope.has(outcome.issue)) continue;
-      const doc = docs.get(outcome.issue);
-      if (!blockerRecheckDue(outcome, doc)) continue;
-      const checked = recheck(doc.blockers, facts, compareVersions, { issue: outcome.issue, parent: parent.parent_issue });
-      const list = results => checked.entries.filter(entry => results.includes(entry.result)).map(entry => `"${cutText(entry.text, 120)}"`).join('; ');
-      if (checked.unknown && !checked.unreadable) {
-        findings.push(...open.filter(entry => entry.issue === outcome.issue).map(entry => ({ code: entry.code, issue: entry.issue, detail: entry.detail })));
-        continue;
-      }
-      // A blocker naming the task itself or the parent is the lane's own wait (INT-TK421-1675, -1702): it never held
-      // the task, so it is cleared like a met one and the task goes back to the pick.
-      const lanes = checked.entries.some(entry => entry.result === 'lane')
-        ? [list(['met']), `its lane's own wait, not a prerequisite (put it in next_action): ${list(['lane'])}`].filter(Boolean).join('; ') : null;
-      const detail = lanes ? `every blocker it lists is met now or is its lane's own wait: ${lanes}` : `every blocker it lists is met now: ${list(['met'])}`;
-      if (checked.unblocked) findings.push({ code: 'UNBLOCKED', issue: outcome.issue, detail, ...(doc.private?.blockers_at ? { since: doc.private.blockers_at } : {}) });
-      if (checked.dead && newReadersReady(this.binding)) findings.push({ code: 'BLOCKER_DEAD', issue: outcome.issue, detail: `a pull request it waits on was closed unmerged, so this can never be met: ${list(['dead'])}` });
-      if (checked.unreadable) findings.push({ code: 'BLOCKED_RECHECK', issue: outcome.issue, detail: `no check can read ${list(['unreadable'])}${checked.entries.some(entry => entry.result !== 'unreadable') ? `; the rest: ${checked.entries.filter(entry => entry.result !== 'unreadable').map(entry => `${entry.kind} ${entry.target} ${entry.result}`).join(', ')}` : ''}` });
-    }
+    findings.push(...require('./programme-blocker-findings.cjs').blockerFindings({ parent, docs, scope: this.scope, facts: this.passBlockerFacts ||= this.blockerFacts(observed),
+      readers: newReadersReady(this.binding), helpers: module.exports }));
+  }
+
+  // Whether a readable blocker that is not the owner's still holds the task's close. Each is checked itself, never
+  // through UNBLOCKED, which a dispose ends and a note beside a met blocker never raises. One that can never be met
+  // holds no close either (#1808 row 149): BLOCKER_DEAD says to rewrite it, and the close stays in sight meanwhile. A fact this pass could
+  // not read decides nothing: a READY_TO_CLOSE on the list stays.
+  closeHeld(doc, observed) {
+    const waits = holdingWaits(doc, this.binding.parent_issue).filter(entry => entry.wait && entry.wait.kind !== 'owner').map(entry => entry.text);
+    if (!waits.length) return false;
+    this.passBlockerFacts ||= this.blockerFacts(observed);
+    const results = require('./programme-blockers.cjs').recheck(waits, this.passBlockerFacts, require('../../../repo/scripts/toolkit-version.cjs').compareVersions).entries.map(entry => entry.result);
+    return results.some(result => !['met', 'dead', 'unknown'].includes(result)) || (results.includes('unknown')
+      && !(this.planContext.parent.attention || []).some(entry => entry.code === 'READY_TO_CLOSE' && entry.issue === doc.issue && entry.state !== 'resolved'));
   }
 
   // The facts blockers name (programme-blockers.cjs BlockerFacts), each read at most once in a pass:
@@ -9750,7 +9719,7 @@ class Reconciler {
   blockerFacts(observed) {
     const { BlockerFacts } = require('./programme-blockers.cjs');
     return new BlockerFacts({ request: (...args) => this.reader.transport.request(...args), repository: this.binding.repository, prefix: this.binding.record_prefix,
-      history: require('./decision-history.cjs'), readComments: n => this.reader.comments(n), issues: observed.issues, comments: observed.comments, stops: STOPS_PASS });
+      history: require('./decision-history.cjs'), readComments: n => this.reader.comments(n), issues: observed.issues, comments: observed.comments, stops: STOPS_PASS, pageRows: this.rowMoves?.pageRows ?? rowsReader().pageRows });
   }
 
   // Work queue: AGENT_UAT_UNSTARTED, a landed task whose owed agent UAT has not started
@@ -9902,7 +9871,8 @@ class Reconciler {
       }
     }
     const now = this.now();
-    for (const row of openPrRows({ open: openRead ? observed.prGraph.openListed : [], storeOpen: facts.store || [], parent, docs, checks: facts.checks, now, binding: this.binding, account: this.reader.ownAccount() })) {
+    const open = openRead ? observed.prGraph.openListed : [];
+    for (const row of openPrRows({ open, storeOpen: facts.store || [], parent, docs, checks: facts.checks, now, binding: this.binding, account: this.reader.ownAccount(), notices: trackedNotices({ open, parent, docs, issues: observed.issues }) })) {
       // A pull request whose opener could not be judged (the login unread) keeps its open finding as it stands.
       if (row.held) this.openPrHolds.push(...attentionEntries(parent).filter(entry => OPEN_PR_CODES.has(entry.code) && !LANDING_CODES.has(entry.code) && entry.kind !== 'store' && entry.issue === row.number).map(entry => entry.id));
       if (!row.code) continue;
@@ -9912,6 +9882,7 @@ class Reconciler {
           ? `red at ${shortSha(row.head)}${row.failing.length ? ` (failing: ${row.failing.join(', ')})` : ''}, and no task in progress owns it`
           : row.code === 'DEPENDENCY_PR_OWNER'
             ? `a dependency update, open ${row.opened_at ? `since ${row.opened_at}` : 'at an unread time'} and not armed for auto-merge (${dependencyPolicy(this.binding).auto_merge === 'patch-minor' ? 'its workflow left it for the owner' : 'the programme file leaves Dependabot off'}), and no task in progress owns it`
+            : row.notice ? `a review notice, open ${row.opened_at ? `since ${row.opened_at}` : 'at an unread time'}, and no open task row names it: review what it names and record the reviews, never merge it`
             : `${row.code === 'BOT_PR_OPEN' ? 'a bot\'s pull request, ' : ''}open ${row.opened_at ? `since ${row.opened_at}` : 'at an unread time'}, and no task in progress owns it` });
     }
   }
@@ -9967,13 +9938,17 @@ class Reconciler {
     for (const outcome of parent.outcomes) {
       const doc = docs.get(outcome.issue);
       if (!doc || observed.issues.get(outcome.issue)?.state === 'closed' || ['COMPLETED', 'RETIRED'].includes(statusText(outcome, doc))) continue;
-      const due = reviewDueOf(doc, this.now(), { openHeads });
-      if (!due || commented.has(`${doc.pr?.number}:${due.head}`)) continue;
-      const pr = doc.pr?.number ? ` (PR #${doc.pr.number})` : '';
-      findings.push({ code: 'REVIEW_DUE', issue: outcome.issue, head: due.head,
-        detail: due.unbound
-          ? `builder ${due.assignment} returned READY at ${shortSha(due.head)}${pr}, and its review ${due.unbound.assignment}, assigned at ${due.unbound.at}, has not bound: send the reviewer its go-ahead, or start it`
-          : `builder ${due.assignment} returned READY at ${shortSha(due.head)}${pr}, and no G2 review is assigned or started for that head` });
+      for (const { name, doc: view, due } of reviewsDueOf(doc, this.now(), { openHeads })) {
+        // A slice may have built more than one pull request, so its return is matched by its own head.
+        const { named } = jobsOf(doc);
+        const number = (named ? taskPrHeads(doc).headPr.get(due.head) : null) ?? view.pr?.number;
+        if (commented.has(`${number}:${due.head}`)) continue;
+        const pr = number ? ` (PR #${number}${named ? `, ${sliceText(name)}` : ''})` : '';
+        findings.push({ code: 'REVIEW_DUE', issue: outcome.issue, head: due.head,
+          detail: due.unbound
+            ? `builder ${due.assignment} returned READY at ${shortSha(due.head)}${pr}, and its review ${due.unbound.assignment}, assigned at ${due.unbound.at}, has not bound: send the reviewer its go-ahead, or start it`
+            : `builder ${due.assignment} returned READY at ${shortSha(due.head)}${pr}, and no G2 review is assigned or started for that head` });
+      }
     }
   }
 
@@ -10096,15 +10071,15 @@ class Reconciler {
   boardFactsFor(parent, docs, observed) {
     if (!this.boardReaders) this.boardReaders = new WeakMap();
     if (!this.boardReaders.has(observed)) this.boardReaders.set(observed, new BoardFactsReader({ store: this.store, now: this.now(), ...boardVerdictsOf(observed), owedMerged: this.owedMergedOf(parent, docs, observed) }).seed(observed.journals));
-    return this.boardReaders.get(observed).facts(parent, docs);
+    return { ...this.boardReaders.get(observed).facts(parent, docs), titles: observed.titles };
   }
 
-  // Every journal file for a child; only the live assignment's journals are read in full.
+  // Every journal file for a child; only its live assignments' journals are read in full.
   // `listed`: the task's journal files from a batched listing (journalListings), else listed here.
   readJournals(doc, listed = null) {
-    const live = LIVE_GATE_STATES.includes(doc.gate.state) ? doc.gate.assignment?.id : null;
+    const live = jobsOf(doc).liveAssignments();
     const files = (listed || this.store.listJournals(doc.issue)).map(file => {
-      if (file.assignment !== live) return { ...file, doc: null };
+      if (!live.has(file.assignment)) return { ...file, doc: null };
       try { return { ...file, doc: this.store.readJournal(doc.issue, file.name).doc }; }
       catch (error) { return { ...file, doc: null, error: error.code || 'UNREADABLE' }; }
     });
@@ -10149,6 +10124,13 @@ class Reconciler {
     if (child.private?.frozen && issue?.state === 'open' && typeof issue.body === 'string' && !freezer().markOf(issue.body) && !/^# RECORD[ \t]*$/m.test(issue.body)) {
       child.private = { ...child.private };
       delete child.private.frozen;
+    }
+    // One-time cleanup of the removed lane homes (#1808 row 201): a borrowed-lane record an older Toolkit wrote names no
+    // lane now, so the pass drops it (the write step applies it). Remove both once a full pass has run on every governed
+    // repository after this release.
+    if (child.private?.lane_borrow !== undefined) {
+      child.private = { ...child.private };
+      delete child.private.lane_borrow;
     }
     const journals = observed.journals?.get(outcome.issue) || null;
     if (!journals) return { doc: noteStarted(child, this.now()), checks, journals, findings: [], holds: [] };
@@ -10226,22 +10208,25 @@ class Reconciler {
     const pr = observed.prs.get(issueNumber);
     if (pr) {
       if (pr.state === 'MERGED' && checks.state === 'GREEN' && checks.at_head === pr.head && issue.state === 'open') {
-        const gate = desired.gate.role;
-        const gateAccepted = currentGateAccepted(desired);
+        // The gate and the review are those of the job that holds the merged pull request (TaskJobs final).
+        const last = jobsOf(desired).final();
+        const gate = last.gate.role;
+        const gateAccepted = currentGateAccepted(last);
         const accepted = completionAccepted(desired);
         const uat = desired.uat.state ? uatText(desired) : null;
-        const review = desired.review.state ? reviewText(desired) : null;
+        const review = last.review.state ? reviewText(last) : null;
         // Closable as completed: G1-or-later acceptance, UAT settled at the head, every review verdict at the
         // head passed, merged into the default branch (a staged PR uses Refs) and no open sub-issue.
-        const headVerdicts = (desired.review.verdicts || []).filter(verdict => verdict.head === pr.head);
-        const reviewSettled = review === 'PASSED' ? headVerdicts.every(verdict => verdict.verdict === 'PASSED') : review === null && !(desired.review.verdicts || []).length;
+        const headVerdicts = (last.review.verdicts || []).filter(verdict => verdict.head === pr.head);
+        const reviewSettled = review === 'PASSED' ? headVerdicts.every(verdict => verdict.verdict === 'PASSED') : review === null && !(last.review.verdicts || []).length;
         const openSubs = issue.open_sub_issues > 0 || (observed.subIssues.get(issueNumber) || []).some(sub => observed.issues.get(sub.number)?.state !== 'closed');
         const closable = accepted && CLOSABLE_UAT.includes(uat) && reviewSettled && Boolean(pr.base) && pr.base === pr.default_branch && !openSubs;
         // A task with rows set is ready to close only once every row is done, dropped or moved; one with no
         // rows set, once no DONE WHEN row on its page is open (it fired on pages with 10 and 2 open, 3 Dec 2026).
-        // An accepted known limit that does not hold counts as an open row (INT-TK421-1583).
-        if ((desired.private?.rows ? !rowsReader().rowsLeft(desired.private.rows).length : !childRows().uncheckedRows(issue.body)) && !this.openLimitsOf(issueNumber, issue.body, observed).length) findings.push({ code: 'READY_TO_CLOSE', issue: issueNumber, pr: pr.number, head: pr.head, fact_at: pr.merged_at || null, gate, gate_accepted: gateAccepted, accepted, closable, uat, review,
-          detail: `PR #${pr.number} merged, checks GREEN at ${shortSha(pr.head)}; ${gate || 'unassigned gate'} ${gateAccepted ? 'acceptance recorded' : 'not accepted'}${progressNote(desired, issue.body)}` });
+        // An accepted known limit that does not hold counts as an open row (INT-TK421-1583). A task that waits on
+        // a readable blocker that is not met, and not the owner's, is not ready either (closeHeld).
+        if (!this.closeHeld(desired, observed) && (desired.private?.rows ? !rowsReader().rowsLeft(desired.private.rows).length : !childRows().uncheckedRows(issue.body)) && !this.openLimitsOf(issueNumber, issue.body, observed).length) findings.push({ code: 'READY_TO_CLOSE', issue: issueNumber, pr: pr.number, head: pr.head, fact_at: pr.merged_at || null, gate, gate_accepted: gateAccepted, accepted, closable, uat, review,
+          detail: `PR #${pr.number} merged, checks GREEN at ${shortSha(pr.head)}; ${gate || 'unassigned gate'} ${gateAccepted ? 'acceptance recorded' : 'not accepted'}${progressNote(desired, issue.body)}${require('./programme-fix-items.cjs').fixNote(issue.body, pageLayout())}` });
       }
       if (desired.candidate.head && pr.state !== 'MERGED' && pr.state !== 'CLOSED' && desired.candidate.head !== pr.head) {
         findings.push({ code: 'PR_HEAD_MOVED', issue: issueNumber, head: pr.head, detail: `candidate ${shortSha(desired.candidate.head)}, PR #${pr.number} head ${shortSha(pr.head)}; review and UAT evidence at the old head is STALE_HEAD` });
@@ -10270,7 +10255,7 @@ class Reconciler {
 
   // Native siblings follow the Programme Graph order.
   diffOrder(parent, observed, effects, findings, plannedParents, docs) {
-    const graph = graphOrder(parent, docs, observed.issues, this.boardFactsFor(parent, docs, observed));
+    const graph = graphOrder(parent, docs, observed.issues);
     const catalogued = new Set(parent.outcomes.map(outcome => outcome.issue));
     for (const [parentNumber, list] of observed.subIssues) {
       for (const sub of list) {
@@ -10295,6 +10280,13 @@ class Reconciler {
     return outcome ? taskTitle(outcome, issues.get(number)) : null;
   }
 
+  // The titles of the tasks a pass draws in the programme's tables without reading their issues (finished ones off
+  // the native list, or all but one on a single-task pass), read live in one request a hundred.
+  unreadTitles(outcomes, read) {
+    const unread = outcomes.map(outcome => outcome.issue).filter(number => !read.has(number));
+    return unread.length ? this.reader.taskTitles(unread) : new Map();
+  }
+
   // The links block for a task page (null for the parent page).
   navFor(parent, number, docs) {
     if (number === parent.parent_issue) return null;
@@ -10317,9 +10309,9 @@ class Reconciler {
   // `titles` maps a PR number to the title this pass read; a PR it did not read keeps the title its
   // task page already shows, so a pass that reads no titles changes no page. A task with rows set also
   // gets its ROWS block, kept in `this.rowsBlocks` with the digest of the list it replaces.
-  renderAll(parent, children, issues, comments, titles, facts) {
+  renderAll(parent, children, issues, titles, facts) {
     const outcomes = new Map(parent.outcomes.map(outcome => [outcome.issue, outcome]));
-    const blocks = new Map([[parent.parent_issue, renderParentBlockBody(parent, children, issues, comments, facts)]]);
+    const blocks = new Map([[parent.parent_issue, renderParentBlockBody(parent, children, issues, facts)]]);
     this.rowsBlocks = new Map();
     for (const child of children.values()) {
       const shown = new Map([...pageTitles(issues?.get(child.issue)?.body), ...titles]);
@@ -10442,10 +10434,12 @@ class Reconciler {
       || `Notes archived ${date} (part ${part.key.split('-').at(-1)} of ${notes.parts.length})` }));
     const rowLines = stateBody.split('\n').filter(line => graphRowIssue(line) !== null);
     const rows = rowLines.map(text => ({ text, issue: graphRowIssue(text), group: archiveTools().statusGroup(graphRowCells(text)[2]) }));
-    const candidates = archiveTools().GROUPS.flatMap(group => {
-      const list = rows.filter(row => row.group === group);
-      return ['RETIRED', 'COMPLETED'].includes(group) ? list : list.sort((a, b) => a.issue - b.issue);
-    });
+    // What leaves the page, in this order: retired rows, completed rows oldest first, then open rows from the
+    // end of the list, the highest queue number first whatever its status, so the page keeps its top.
+    const inGroup = group => rows.filter(row => row.group === group);
+    const finishedRows = [...inGroup('RETIRED'), ...inGroup('COMPLETED')];
+    const openRows = inGroup(archiveTools().OPEN_GROUP).reverse();
+    const candidates = [...finishedRows, ...openRows];
     const moved = [];
     let tracePaging = false;
     const safe = Math.min(SAFE_LIMIT, this.threshold);
@@ -10455,19 +10449,18 @@ class Reconciler {
       // Empty parts remain registered and are updated in place, never deleted or linked as rows.
       for (const entry of archive.filter(entry => entry.kind === 'graph' && !graphs.some(part => part.key === entry.key))) {
         graphs.push({ key: entry.key, kind: 'graph', group: entry.group, title: entry.group,
-          body: `${archiveTools().marker(entry.key)}\n# Programme graph: ${entry.group}\n\nNo rows are archived in this part.\n`, count: 0 });
+          body: `${archiveTools().marker(entry.key)}\n# Programme graph: ${archiveTools().groupHeading(entry.group)}\n\nNo rows are archived in this part.\n`, count: 0 });
       }
       const parts = [...graphs, ...noteParts];
       const posts = parts.filter(part => !archive.some(entry => entry.key === part.key && entry.comment_id)).length;
       const entryFor = part => archive.find(entry => entry.key === part.key);
       const commentId = part => entryFor(part)?.comment_id || '9'.repeat(19);
       const link = part => commentLink(issueUrl(this.binding.repository, number), commentId(part));
-      // One link line under the table: earlier completed rows, retired rows, then any active group
-      // moved for size, each with its count and further parts.
-      const summary = ['COMPLETED', 'RETIRED', 'NOW', QUEUED].map(group => {
+      // One link line under the table: earlier completed rows, retired rows, then the open rows moved for
+      // size, each with its count and further parts.
+      const summary = [['COMPLETED', 'Earlier completed'], ['RETIRED', 'Retired'], [archiveTools().OPEN_GROUP, 'More open tasks']].map(([group, label]) => {
         const parts = graphs.filter(part => part.group === group && part.count);
         const count = parts.reduce((sum, part) => sum + part.count, 0);
-        const label = { COMPLETED: 'Earlier completed', RETIRED: 'Retired', NOW: 'Started' }[group] || group;
         return count ? `[${label} (${count})](${link(parts[0])})${parts.slice(1).map((part, i) => ` [part ${i + 2}](${link(part)})`).join('')}` : null;
       }).filter(Boolean);
       const hidden = new Set(moved.map(row => row.issue));
@@ -10516,15 +10509,15 @@ class Reconciler {
     }
     let hard = projected.body.length < this.threshold && projected.budgetFits ? projected : null;
     if (projected.body.length < safe && projected.budgetFits) return projected;
-    for (const group of archiveTools().GROUPS) {
+    for (const list of [finishedRows, openRows]) {
       // Trace pages go before any live row moves.
-      if (group === QUEUED) {
+      if (list === openRows) {
         tracePaging = true; projected = build();
         rememberFeasible();
         if (!hard && projected.body.length < this.threshold && projected.budgetFits) hard = projected;
         if (projected.body.length < safe && projected.budgetFits) return projected;
       }
-      for (const row of candidates.filter(row => row.group === group && !moved.includes(row))) {
+      for (const row of list.filter(row => !moved.includes(row))) {
         moved.push(row); projected = build();
         rememberFeasible();
         if (!hard && projected.body.length < this.threshold && projected.budgetFits) hard = projected;
@@ -10644,7 +10637,7 @@ class Reconciler {
 
   diffBlocks(parent, children, observed, only, effects, findings, holds, targetsOverride = null, resolutions = []) {
     const board = this.boardFactsFor(parent, children, observed);
-    const blocks = this.renderAll(parent, children, observed.issues, observed.comments, this.passTitles(observed), board);
+    const blocks = this.renderAll(parent, children, observed.issues, this.passTitles(observed), board);
     const version = this.toolkitVersion || '0.0.0';
     const requested = targetsOverride || (only ? [only, parent.parent_issue] : this.scope ? [...blocks.keys()].filter(number => number === parent.parent_issue || this.scope.has(number)) : [...blocks.keys()]);
     const targets = [...requested.filter(number => number !== parent.parent_issue), ...requested.filter(number => number === parent.parent_issue)];
@@ -10822,11 +10815,7 @@ class Reconciler {
         let recoveredId = null, untrusted = null, rejectedArchive = null;
         const target = effect.target;
         if (effect.kind === 'post_closing_backstop') {
-          try {
-            const item=this.closing.item(target.kind,target.issue);
-            const result=this.closing.comments(item);
-            done=result.complete ? Boolean(result.facts || result.story) : null;
-          } catch(error) { if (STOPS_PASS.has(error.code)) throw error; done=null; }
+          try { done=this.closing.posted(target); } catch(error) { if (STOPS_PASS.has(error.code)) throw error; done=null; }
         } else if (effect.kind === 'set_parent_state') {
           try { const issue = this.reader.issue(target.issue); done = issue ? issue.state === target.state : null; } catch { done = null; }
         } else if (effect.kind === 'post_parent_repair') {
@@ -10903,7 +10892,7 @@ class Reconciler {
   }
 
   // One-time findings that stay open although this pass did not report them again:
-  // - RETURN_CAPTURED while the live assignment holds a return no verdict has consumed (a return left
+  // - RETURN_CAPTURED while a live assignment (any job's) holds a return no verdict has consumed (a return left
   //   by an interrupted or superseded assignment can no longer be consumed, so it does not hold);
   // - JOURNAL_ERROR and JOURNAL_INVALID while still new and the task has a live gate;
   // - STALE_ASSIGNMENT, CHILD_REOPENED, CHILD_ADDED, ROWS_EDITED and VISIBILITY_CHANGED while still new.
@@ -10911,14 +10900,11 @@ class Reconciler {
   // closed already.
   oneTimeHolds(attention, children) {
     return (attention || []).filter(entry => ONE_TIME_CODES.has(entry.code) && OPEN_FINDING_STATES.includes(entry.state)).filter(entry => {
-      const gate = children.get(entry.issue)?.gate;
-      if (entry.code === 'RETURN_CAPTURED') {
-        const live = LIVE_GATE_STATES.includes(gate?.state) ? gate.assignment?.id : null;
-        return Boolean(live && gate.returns?.some(item => !item.consumed && item.assignment === live));
-      }
+      const live = jobsOf(children.get(entry.issue)).live();
+      if (entry.code === 'RETURN_CAPTURED') return live.some(({ doc: { gate } }) => Boolean(gate.assignment?.id) && gate.returns?.some(item => !item.consumed && item.assignment === gate.assignment.id));
       if (entry.state !== 'new') return false;
       if (['CHILD_REOPENED','CHILD_ADDED','SETUP_TASK_FILED','ROWS_EDITED','VISIBILITY_CHANGED'].includes(entry.code)) return true;
-      return entry.code === 'STALE_ASSIGNMENT' || LIVE_GATE_STATES.includes(gate?.state);
+      return entry.code === 'STALE_ASSIGNMENT' || live.length > 0;
     }).map(entry => entry.id);
   }
 
@@ -10949,7 +10935,7 @@ class Reconciler {
       .map(([issue]) => findingId(FINDING_CODES.COMPLETED_PR_MISSING.source, 'COMPLETED_PR_MISSING', issue));
     const seen = () => findings.filter(finding => ATTENTION.has(finding.code) && (!only || PAGE_CODES.includes(finding.code)) && !finishedWork(finding.code, finding.issue));
     const refreshHolds = !this.refreshFacts ? (parent.attention || []).filter(entry => {
-      if (['CLOSED_WITHOUT_ACCEPTANCE','PR_WITHOUT_TASK','CLOSING_COMMENT_MISSING'].includes(entry.code)) return true;
+      if (['CLOSED_WITHOUT_ACCEPTANCE','PR_WITHOUT_TASK','PR_SCAN_HELD','CLOSING_COMMENT_MISSING'].includes(entry.code)) return true;
       if (entry.code !== 'CHILD_STATE_CONFLICT') return false;
       const doc=projected.get(entry.issue); const issue=observed.issues.get(entry.issue);
       return doc?.lifecycle === 'RETIRED' && issue?.state === 'open'
@@ -11111,27 +11097,31 @@ class Reconciler {
       effects.push({kind:'add_native_children',target:{issue:parent.parent_issue},outcomes:observed.additions});
       parent = {...parent,outcomes:[...parent.outcomes,...observed.additions]};
     }
+    // The release data updates first, so everything this pass draws and reports reads the updated catalogue.
+    parent = this.planReleaseUpdates(parent, only, parentOverride, effects, findings) || parent;
     if (observed.prGraph?.advance) effects.push({kind:'advance_pr_watermark',target:{issue:parent.parent_issue},watermark:observed.prGraph.scanStarted});
     if (observed.closing) {
       const closing=observed.closing;
       findings.push(...closing.seen);
-      if (JSON.stringify(canonical(closing.incomplete)) !== JSON.stringify(canonical(parent.private?.closing_scan || []))
-        || closing.issueWatermark !== parent.private?.graph_issue_watermark) effects.push({kind:'advance_closing_scan',target:{issue:parent.parent_issue},pending:closing.incomplete,watermark:closing.issueWatermark || null});
+      if (JSON.stringify(canonical(closing.cursors)) !== JSON.stringify(canonical(parent.private?.closing_scan || []))
+        || closing.issueWatermark !== parent.private?.graph_issue_watermark) effects.push({kind:'advance_closing_scan',target:{issue:parent.parent_issue},pending:closing.cursors,watermark:closing.issueWatermark || null});
       let prepared=0;
       for (const item of closing.due) {
         if (prepared>=require('./closing-comments.cjs').POST_CAP) break;
         try {
-          const body=this.closing.facts(item,children);
+          const body=this.closing.dueBody(item,children);
           effects.push({kind:'post_closing_backstop',target:{issue:item.number,kind:item.kind,closed_at:item.closed_at,body}});
           prepared++;
         } catch(error) {
           if (STOPS_PASS.has(error.code)) throw error;
-          closing.errors.push(`Facts for ${item.kind} #${item.number} could not be prepared; retry next pass.`);
+          closing.errors.push(`The closing comment for ${item.kind} #${item.number} could not be prepared; retry next pass.`);
         }
       }
     }
     findings.push(...(observed.prGraph?.withoutTask || []).map(pr=>({code:'PR_WITHOUT_TASK',issue:pr.number})));
+    const held = observed.prGraph?.scanHeld; if (held && newReadersReady(this.binding)) findings.push({ code: 'PR_SCAN_HELD', issue: parent.parent_issue, detail: `The closed-PR watermark stays at ${held.watermark}: the GitHub login was not read (${held.reason}), so whose pull requests ${held.prs.map(n => `#${n}`).join(', ')} are was not judged, and each pass reads every close since. ${FINDING_CODES.PR_SCAN_HELD.next_action}` });
     this.planContext = { parent, children };
+    this.passBlockerFacts = null;
     this.diffParentLifecycle(parent, observed, effects, findings, holds);
     const desiredDocs = new Map();
     // Pages frozen before and open again: laid out from their hand-written text (projectTrace).
@@ -11186,6 +11176,7 @@ class Reconciler {
     this.diffHandover(parent, desiredDocs, observed, only, findings, children);
     this.diffAgentUat(parent, desiredDocs, observed, only, findings);
     if (!only) this.diffBlockers(parent, desiredDocs, observed, findings);
+    if (!only && newReadersReady(this.binding)) findings.push(...require('./programme-blocker-graph.cjs').blockerGraphFindings({ parent, docs: desiredDocs, observed, findings, board: this.boardFactsFor(parent, desiredDocs, observed), facts: this.passBlockerFacts, helpers: module.exports }));
     this.diffAged(parent, desiredDocs, observed, only, findings);
     this.diffBoard(parent, desiredDocs, observed, only, findings);
     this.diffStaleNet(parent, desiredDocs, observed, only, findings, effects);
@@ -11195,13 +11186,18 @@ class Reconciler {
     this.diffReviewDue(parent, desiredDocs, observed, findings);
     this.diffCloseDue(parent, desiredDocs, observed, only, findings);
     this.diffFreeze(parent, desiredDocs, observed, only, effects, findings);
+    effects.push(...(this.rowMoves?.plan({ parent, docs: desiredDocs, observed, takes: issue => (!only || issue === only) && (!this.scope || this.scope.has(issue)) }) ?? []));
     if (!only) this.diffDrift(parent, projected, observed, effects, findings, holds);
-    const updated = this.planReleaseUpdates(parent, only, parentOverride, effects, findings);
-    const legacy = updated ? [] : parent.outcomes.filter(outcome => LEGACY_CLASSES.includes(outcome.class) && (!only || outcome.issue === only));
+    const legacy = parent.outcomes.filter(outcome => LEGACY_CLASSES.includes(outcome.class) && (!only || outcome.issue === only));
     if (legacy.length) findings.push({ code: 'CLASS_LEGACY', issue: parent.parent_issue, patch: legacyMigrationPatch(parent),
-      detail: `${legacy.map(outcome => `#${outcome.issue} ${outcome.class}`).join(', ')} read as COMMITTED and sort like any other task, in work order and then child number; to migrate, save this finding's patch (reconcile --json) and apply it whole with update-parent, which sets COMMITTED and renumbers order in the old CORE, HARDENING, LATER sequence` });
-    if (!only) for (const tie of orderTies(updated || parent, desiredDocs)) findings.push({ code: 'ORDER_TIE', issue: parent.parent_issue, detail: `${tie.map(outcome => `#${outcome.issue}`).join(', ')} share order ${tie[0].order} in the ${queueStep(tie[0])} step of the queue, so child number decides. Controller: set a distinct order with update-parent; if CLASS_LEGACY is reported too, migrate first, or set COMMITTED and the order in one update-parent patch` });
-    if (!only) for (const loop of queueOrder(queuedOutcomes(parent, desiredDocs)).cycles) findings.push({ code: 'DEPENDENCY_CYCLE', issue: parent.parent_issue, detail: `${loop.map(number => `#${number}`).join(', ')} wait for each other in a loop (after), so their after is set aside and they keep their place in the queue. Controller: remove the wrong after entry with update-parent` });
+      detail: `${legacy.map(outcome => `#${outcome.issue} ${outcome.class}`).join(', ')} read as COMMITTED and sort like any other task, by queue number; to migrate, save this finding's patch (reconcile --json) and apply it whole with update-parent, which sets COMMITTED` });
+    // Every open task's queue number, judged with the tasks this pass adds (the once-a-day check and the
+    // controller takeover judge the live task list themselves, programme-number.cjs QueueNumberReader).
+    if (!only && newReadersReady(this.binding)) {
+      const problems = queueNumbers.numberProblems(parent.outcomes.filter(outcome => !isFinished(outcome, desiredDocs.get(outcome.issue)) && observed.issues.get(outcome.issue)?.state !== 'closed'));
+      if (problems) findings.push({ code: 'QUEUE_NUMBER_DUE', issue: parent.parent_issue, diagnostics: problems, detail: queueDueText(problems) });
+    }
+    if (!only) for (const loop of dependencyCycles(queuedOutcomes(parent, desiredDocs))) findings.push({ code: 'DEPENDENCY_CYCLE', issue: parent.parent_issue, detail: `${loop.map(number => `#${number}`).join(', ')} wait for each other in a loop (after), so their after is set aside. Controller: remove the wrong after entry with update-parent` });
     const closedPrs = this.closedPrPages(parent, observed);
     this.planAttention(parent, projected, observed, only, Boolean(parentOverride), inventory, effects, findings, holds, resolutions, blockHolds, closedPrs);
     this.pass.planning();
@@ -11490,7 +11486,7 @@ class Reconciler {
               || outcome.parent !== parentNumber && registeredParents(this.binding).includes(outcome.parent)) {
               throw new ProgrammeError('GRAPH_FACT_STALE','Native membership changed after observation; refresh again.');
             }
-            next.outcomes.push({...outcome,label:fresh.title,order:Math.max(0,...next.outcomes.map(entry=>entry.order))+1});
+            next.outcomes.push({...outcome});
             added.push(setupTaskOf(fresh) || {code:'CHILD_ADDED',issue:outcome.issue});
           }
           // The catalogue entry and its notice commit together. A stale or failed add can never
@@ -11612,7 +11608,7 @@ class Reconciler {
             const copy = plan.effects.find(entry => entry.kind === 'copy_child_lifecycle' && entry.target.issue === effect.target.issue);
             if (copy) doc = copyLifecycle(doc, copy);
             for (const key of fields) {
-              // Of `private`, the sweep writes only the PR heads, the DONE WHEN count, the rows' states
+              // Of `private`, the sweep writes only the PR heads, the DONE WHEN count and open rows, the rows' states
               // (only onto the rows it read: a set since planning keeps its own) and the started mark (only
               // when the document has none); the rest stays as the controller left it.
               if (key === 'private') {
@@ -11620,13 +11616,17 @@ class Reconciler {
                 // The frozen entry: set once from the mark, taken away once the page is thawed.
                 if (desired.private?.frozen && !doc.private?.frozen) doc.private = { ...doc.private, frozen: clone(desired.private.frozen) };
                 else if (!desired.private?.frozen && doc.private?.frozen && this.thawPages?.has(effect.target.issue)) { doc.private = { ...doc.private }; delete doc.private.frozen; }
+                // The one-time drop of a borrowed-lane record an older Toolkit wrote (desiredChild plans it; same removal trigger).
+                if (doc.private?.lane_borrow !== undefined) { doc.private = { ...doc.private }; delete doc.private.lane_borrow; }
                 if (desired.private?.started_at && !doc.private?.started_at) doc.private = { ...doc.private, started_at: desired.private.started_at };
                 const states = desired.private?.rows?.facts?.states;
                 if (states && doc.private?.rows && doc.private.rows.record === desired.private.rows.record) {
                   doc.private = { ...doc.private, rows: { ...doc.private.rows, facts: { ...doc.private.rows.facts, states: clone(states) } } };
                 }
-                if (desired.private?.done_when) doc.private = { ...doc.private, done_when: clone(desired.private.done_when) };
-                else if (doc.private?.done_when) { doc.private = { ...doc.private }; delete doc.private.done_when; }
+                for (const name of ['done_when', 'open_rows']) {
+                  if (desired.private?.[name]) doc.private = { ...doc.private, [name]: clone(desired.private[name]) };
+                  else if (doc.private?.[name]) { doc.private = { ...doc.private }; delete doc.private[name]; }
+                }
                 continue;
               }
               if (desired[key] === undefined) delete doc[key];
@@ -11765,9 +11765,9 @@ class Reconciler {
       if (stored.parent && stored.parent.revision > parentDoc.revision) guard();
       return true;
     };
-    // The programme page's one more drawing, set when it moved under the write (parentPage).
+    // The programme page's next drawing, set when it moved under the write (parentPage).
     let parentAgain = null;
-    const parentPage = (effect, body, version, currentBody, redraw, again = false) => {
+    const parentPage = (effect, body, version, currentBody, redraw, drawing = 1) => {
       let login = null;
       // Whether this run leaves the bot's archive alone (archiveReadOnly), settled on the first read of
       // the page so a part detached during this pass does not change it. Such a run posts and edits no
@@ -12010,18 +12010,19 @@ class Reconciler {
         }
         const latest = this.reader.issue(parentNumber);
         const ahead = latest && aheadOf(parentNumber, latest.body);
-        // A controller write that landed while the intent was recorded: drawn once more from it.
-        if (ahead && !again && catchUp(latest.body)) { parentAgain = () => drawParent(effect, redraw(), version, redraw, true); return { outcome: 'AGAIN' }; }
+        // A controller write that landed while the intent was recorded: drawn once more from it, up to
+        // PAGE_DRAWINGS drawings in all, so writes in more than one drawing's window still reach the page.
+        if (ahead && drawing < PAGE_DRAWINGS && catchUp(latest.body)) { parentAgain = () => drawParent(effect, redraw(), version, redraw, drawing + 1); return { outcome: 'AGAIN' }; }
         if (ahead) return { outcome: 'SKIPPED', detail: ahead };
         if (pageMoved(parentNumber, latest, before)) return { outcome: 'NOT_DONE', code: 'BODY_MOVED', detail: 'The issue changed immediately before the write.' };
-        guard(); const response = this.mutator.writeBody(parentNumber, next.body);
-        const after = this.reader.issue(parentNumber);
-        if (after?.body === next.body) { finish(); return { outcome: 'DONE' }; }
-        return { outcome: !okStatus(response.status) && after?.body === before.body ? 'NOT_DONE' : 'UNKNOWN' };
+        guard();
+        const drawn = this.mutator.replaceBody(parentNumber, before.body, next.body);
+        if (drawn.outcome === 'DONE') finish();
+        return drawn;
       });
     };
-    const drawParent = (effect, { body, currentBody }, version, redraw, again = false) => {
-      try { parentPage(effect, body, version, currentBody, redraw, again); }
+    const drawParent = (effect, { body, currentBody }, version, redraw, drawing = 1) => {
+      try { parentPage(effect, body, version, currentBody, redraw, drawing); }
       catch (error) {
         if (!error.code || STOPS_PASS.has(error.code)) throw error;
         if (error.code === 'PAGE_AHEAD') { record(effect, 'SKIPPED', error.message); return; }
@@ -12048,7 +12049,7 @@ class Reconciler {
         if (!docs) docs = new Map(plan.parent.outcomes.map(outcome => [outcome.issue, this.store.read('child', outcome.issue).doc]).filter(([, doc]) => doc));
         const comments = new Map(plan.observed.comments);
         const board = this.boardFactsFor(parentDoc, docs, plan.observed);
-        const blocks = this.renderAll(parentDoc, docs, plan.observed.issues, comments, this.passTitles(plan.observed), board);
+        const blocks = this.renderAll(parentDoc, docs, plan.observed.issues, this.passTitles(plan.observed), board);
         const version = this.toolkitVersion;
         // The final parent check follows actual child writes, even when planning found no body change.
         const ordered = parentOnly ? [blockEffects.find(effect => effect.target.issue === parentNumber) || null] : blockEffects.filter(effect => effect.target.issue !== parentNumber);
@@ -12056,7 +12057,7 @@ class Reconciler {
           if (!planned && !writtenChildren.size && !this.pass.stopped && !finalRedraw) continue;
           if (parentOnly ? this.pass.left() < END_RESERVE_MS : this.pass.stop()) break;
           const number = planned?.target.issue ?? parentNumber;
-          const body = number === parentNumber ? renderParentBlockBody(parentDoc, docs, plan.observed.issues, comments, board) : blocks.get(number);
+          const body = number === parentNumber ? renderParentBlockBody(parentDoc, docs, plan.observed.issues, board) : blocks.get(number);
           const candidate = planned || { kind: 'replace_block', target: { issue: number }, state: true };
           let effect = { ...candidate, target: { ...candidate.target, digest: blockDigest(body) } };
           if (!effect.text) effect.text = describeEffect(effect);
@@ -12075,7 +12076,7 @@ class Reconciler {
             // The page drawn again from newer stored documents (catchUp), with their board facts.
             const redraw = () => {
               const facts = this.boardFactsFor(parentDoc, docs, plan.observed);
-              const next = renderParentBlockBody(parentDoc, docs, plan.observed.issues, comments, facts);
+              const next = renderParentBlockBody(parentDoc, docs, plan.observed.issues, facts);
               effect.target = { ...effect.target, digest: blockDigest(next) };
               return { body: next, currentBody: drawCurrent(facts) };
             };
@@ -12209,17 +12210,16 @@ class Reconciler {
               return { outcome: 'NOT_DONE', code: 'BODY_MOVED', detail: 'the issue changed between the read and the write; the next pass re-plans it' };
             }
             guard();
-            const response = this.mutator.writeBody(number, next.body);
-            const after = this.reader.issue(number);
-            if (after && after.body === next.body) { verifiedBodies.add(number); return { outcome: 'DONE', ...(done ? { detail: done } : {}) }; }
-            if (!okStatus(response.status) && after && after.body === before.body) return { outcome: 'NOT_DONE', detail: `GitHub answered ${response.status}` };
-            return { outcome: 'UNKNOWN', detail: 'the body did not read back exactly as written' };
+            const drawn = this.mutator.replaceBody(number, before.body, next.body);
+            if (drawn.outcome !== 'DONE') return drawn;
+            verifiedBodies.add(number);
+            return { ...drawn, detail: [done, drawn.detail].filter(Boolean).join('; ') || null };
           });
         }
       }
 
       flush();
-      if (parentAgain) { const again = parentAgain; parentAgain = null; again(); flush(); }
+      while (parentAgain) { const again = parentAgain; parentAgain = null; again(); flush(); }
     };
     recordStopped();
     if (!this.pass.stopped) this.pass.phaseAt('page', 1);
@@ -12242,11 +12242,7 @@ class Reconciler {
           return { outcome: 'NOT_DONE', code: 'PAGE_COPY_FAILED', detail: `the copy of the page could not be saved (${error.code}); nothing was written` };
         }
         guard();
-        const response = this.mutator.writeBody(number, effect.body);
-        const after = this.reader.issue(number);
-        if (after && after.body === effect.body) return { outcome: 'DONE' };
-        if (!okStatus(response.status) && after && sha256(after.body) === effect.target.digest) return { outcome: 'NOT_DONE', detail: `GitHub answered ${response.status}` };
-        return { outcome: 'UNKNOWN', detail: 'the frozen page did not read back exactly as written' };
+        return this.mutator.replaceBody(number, latest.body, effect.body);
       });
     }
     flush();
@@ -12309,7 +12305,7 @@ class Reconciler {
     phase('order', plan.effects.filter(entry => entry.kind === 'reorder').length);
     // 3. Order, recomputed from a fresh list for each parent just before moving.
     const reorderParents = [...new Set(plan.effects.filter(entry => entry.kind === 'reorder').map(entry => entry.target.parent))];
-    const graph = graphOrder(parentDoc, settledChildren, plan.observed.issues, this.boardFactsFor(parentDoc, settledChildren, plan.observed));
+    const graph = graphOrder(parentDoc, settledChildren, plan.observed.issues);
     for (const parentIssue of reorderParents) {
       if (this.pass.stop()) break;
       const desired = graph.filter(outcome => outcome.parent === parentIssue).map(outcome => outcome.issue);
@@ -12357,16 +12353,14 @@ class Reconciler {
           return { outcome: 'NOT_DONE', code: 'BODY_MOVED', detail: 'the PR changed between the read and the write; the next pass re-plans it' };
         }
         guard();
-        const response = this.mutator.writeBody(pr, next);
-        const after = this.reader.issue(pr);
-        if (after && after.body === next) return { outcome: 'DONE' };
-        if (!okStatus(response.status) && after && after.body === before.body) return { outcome: 'NOT_DONE', detail: `GitHub answered ${response.status}` };
-        return { outcome: 'UNKNOWN', detail: 'the PR description did not read back exactly as written' };
+        return this.mutator.replaceBody(pr, before.body, next);
       });
     }
 
     flush();
     phase('task_pages', plan.effects.filter(entry => entry.kind === 'replace_block' && entry.target.issue !== parentNumber).length);
+    // Finished rows leave a full page before it is drawn, so the drawing has its room.
+    this.rowMoves?.run(plan.effects, { guard, record, stopped: () => this.pass.stop(), stops: STOPS_PASS, wrote: () => { this.mutator.mutations += 1; } });
     renderPages(false);
 
     phase('lifecycle', plan.effects.filter(entry => ['set_parent_state', 'post_parent_repair'].includes(entry.kind)).length);
@@ -12428,22 +12422,8 @@ class Reconciler {
     for (const effect of plan.effects.filter(entry=>entry.kind==='post_closing_backstop')) {
       if (this.pass.stop(QUEUE_RESERVE_MS)) break;
       requireRefresh();
-      withIntent(effect,()=>{
-        const item=this.closing.item(effect.target.kind,effect.target.issue);
-        if (item.raw.state!=='closed' || item.closed_at!==effect.target.closed_at) return {outcome:'NOT_DONE',detail:'The closing item changed; refresh again.'};
-        if (item.kind==='pr' && excludedGraphPr({author:item.raw.user?.login,branch:item.raw.head?.ref})) return {outcome:'DONE'};
-        const before=this.closing.comments(item);
-        if (!before.complete) return {outcome:'UNKNOWN',detail:'The closing comment request cap was reached; retry next pass.'};
-        if (before.story || before.facts) return {outcome:'DONE'};
-        const body=this.closing.guard(effect.target.body);
-        const fresh=this.closing.item(effect.target.kind,effect.target.issue);
-        if (fresh.raw.state!=='closed' || fresh.closed_at!==item.closed_at) return {outcome:'NOT_DONE',detail:'The item reopened or closed again; refresh before posting.'};
-        if (this.pass.stop(QUEUE_RESERVE_MS)) return {outcome:'NOT_DONE',detail:'The closing post waits for the next pass.'};
-        guard();
-        this.mutator.postComment(effect.target.issue,body);
-        const after=this.closing.comments(item);
-        return {outcome:after.complete && (after.facts || after.story) ? 'DONE':'UNKNOWN'};
-      });
+      withIntent(effect,()=>this.closing.post(effect.target,{excluded:excludedGraphPr,stop:()=>this.pass.stop(QUEUE_RESERVE_MS),fence:guard,
+        write:body=>this.mutator.postComment(effect.target.issue,body)}));
     }
     flush();
     if (plan.complete && !holds.length && !this.pass.stop() && verifiedBodies.size) {
@@ -12585,7 +12565,7 @@ class Reconciler {
     const number = this.binding.parent_issue;
     const facts = observed.openPrs;
     const now = this.now();
-    const rows = openPrRows({ open: observed.prGraph.openListed, storeOpen: facts.store || [], parent, docs, checks: facts.checks, now, binding: this.binding, account: this.reader.ownAccount() });
+    const rows = openPrRows({ open: observed.prGraph.openListed, storeOpen: facts.store || [], parent, docs, checks: facts.checks, now, binding: this.binding, account: this.reader.ownAccount(), notices: trackedNotices({ open: observed.prGraph.openListed, parent, docs, issues: observed.issues }) });
     const issue = observed.issues.get(number);
     const writer = new (require('./programme-handover.cjs').ParentHandover)({ binding: this.binding, state: module.exports });
     const result = writer.render({ parent, docs, unreadable, rows, storeUnread: facts.store_unread, comments: observed.comments.get(number) || [], earlier: earlier?.text ?? null,
@@ -12757,22 +12737,22 @@ module.exports = Object.freeze({
   get IssueClosureGuard() { return require('./issue-closure.cjs').IssueClosureGuard; },
   // The closing check's row readers (programme-rows.cjs), for callers that load only this module.
   get closureRows() { return require('./programme-rows.cjs').closureRows; },
-  SCHEMA, ASSIGNMENT_ID, BINDING_FILE, RETIRED_BINDING_KEYS, withoutRetiredKeys, withoutRetiredKeysText, CLASSES, LIFECYCLES, PATCHABLE_CHILD_FIELDS, PATCHABLE_PARENT_FIELDS, BLOCK_SOURCE, BLOCK_NAME, TRACE_BLOCK_NAME,
-  ProgrammeError, stopIfRunsRefused, GitHubTransport, StateStore, STORE_BACKENDS, ProgrammeGraphReader, GitHubMutator, Reconciler,
+  SCHEMA, ASSIGNMENT_ID, BINDING_FILE, HELD_PACKAGE, RETIRED_BINDING_KEYS, withoutRetiredKeys, withoutRetiredKeysText, CLASSES, LIFECYCLES, PATCHABLE_CHILD_FIELDS, PATCHABLE_PARENT_FIELDS, BLOCK_SOURCE, BLOCK_NAME, TRACE_BLOCK_NAME,
+  ProgrammeError, stopIfRunsRefused, graphqlData, GitHubTransport, StateStore, STORE_BACKENDS, ProgrammeGraphReader, GitHubMutator, Reconciler,
   canonical, canonicalText, contentDigest, sameState, validateParent, validateChild, validateBinding, bindingEnabled, assertValid, loadBinding,
   REFRESH_MARK,
-  SETUP_HOLDER, isSetupSession, newParent, newChild, isHolder, isLaneHolder, parentRefusal, authoriseWrite, claimDocument, claimLane, assignGate, reopenGate, interruptGate,
+  SETUP_HOLDER, isSetupSession, newParent, newOutcome, newChild, isHolder, isLaneHolder, parentRefusal, authoriseWrite, claimDocument, claimLane, assignGate, assignedJob, reopenGate, reopenedJob, interruptGate,
   quietGate,
-  recordReturn, consumeReturn, readyTasks, foldJournals, validateJournal, currentGateAccepted, completionAccepted, applyPatch, refuseNewLegacy, legacyMigrationPatch, orderTies, byWork, queueOrder, pickOrder, lanesInUse, freeLanePick, heldTasks, laneHeld, laneHome, laneVariants, laneChores, controllerChore, CONTROLLER_CHORES, prerequisiteWaits, queueStep, explainQueue, dependencyCycles, GRAPH_BANDS, PLACE_BANDS, IN_FLIGHT_BANDS, NOW_BANDS, NOW_IN_PROGRESS, NOW_SIGN_OFF, NOW_LANE_HELD, NOW_PAUSED, NOW_BLOCKED, LIVE_WINDOW_HOURS, boardFacts, BoardFactsReader, journalNeeded, taskBand, liveWork, workLive, blockerRecheckDue, waitFindingOpen, WAIT_FINDING_CODES, statusCell, waitingCell, taskStarted, gateSessionLive, gateSessionRecorded, graphOrder, isFinished, findingCodeProblems, RETIRED_FINDING_CODES,
-  graphRow, shownRevisions, pageAhead, pageWriteDecision, PAGE_WRITERS, frozenTask, CURRENT_BLOCK_NAME, completedAt, sgtMinute, newestBlockVersion, versionNewer, normalizeBlockBody,
-  evaluateChecks, frozenPage, titleCell, pageTitles, ownerWaits, waitsOnBlocker, storedOrder, OWED_UAT_STATES, uatOwer, agentUatUnstarted, agentUatsOwed, unstartedAgentUats, renderParentBlockBody, renderChildBlockBody, renderTraceBlockBody, renderCurrentBlockBody, renderRowsBlockBody, setRows, ROWS_BLOCK_NAME, renderBlock, blockDigest, findStateBlock, upsertStateBlock, upsertTraceBlock,
+  recordReturn, consumeReturn, readyTasks, blockedTask, blockedTasks, foldJournals, validateJournal, currentGateAccepted, completionAccepted, applyPatch, noteOpenRows, refuseNewLegacy, legacyMigrationPatch, pickOrder, liveCycles, cycleText, lanesInUse, freeLanePick, lanePickRow, queueAhead, heldTasks, laneHeld, rowVariants, laneChores, controllerChore, CONTROLLER_CHORES, prerequisiteWaits, explainQueue, queueDueText, dependencyCycles, NOW_IN_PROGRESS, NOW_NEXT_UP, NOW_SIGN_OFF, NOW_ON_HOLD, NOW_BLOCKED, LIVE_WINDOW_HOURS, boardFacts, BoardFactsReader, journalsNeeded, jobsOf, taskBand, liveWork, workLive, blockerRecheckDue, waitFindingOpen, WAIT_FINDING_CODES, statusCell, waitingCell, taskStarted, gateSessionLive, gateSessionRecorded, graphOrder, isFinished, findingCodeProblems, RETIRED_FINDING_CODES,
+  graphRow, queueCell, shownRevisions, pageAhead, pageWriteDecision, PAGE_WRITERS, frozenTask, CURRENT_BLOCK_NAME, completedAt, lastUpdatedAt, sgtMinute, newestBlockVersion, versionNewer, normalizeBlockBody,
+  evaluateChecks, frozenPage, titleCell, pageTitles, ownerWaits, waitsOnBlocker, OWED_UAT_STATES, uatOwer, agentUatUnstarted, agentUatsOwed, unstartedAgentUats, renderParentBlockBody, renderChildBlockBody, renderTraceBlockBody, renderCurrentBlockBody, renderRowsBlockBody, setRows, ROWS_BLOCK_NAME, renderBlock, blockDigest, findStateBlock, upsertStateBlock, upsertTraceBlock,
   orderMoves, intentId, describeEffect, resolveExecutable, isGitHubHost, originSlug, bindRepository,
-  RELEASE_UPDATES, runReleaseUpdates, SECRET_SHAPES, screenSecrets, keyNames, referencedIssues, FINDING_CODES, ATTENTION_KEEP, ATTENTION_LIMIT, ATTENTION_KEPT_LIMIT, KEPT_ACK_HOURS, findingId, foldAttention, foldList, attentionEntries, parentAttentionWrite, writeParentAttention, attentionFolds, answerFinding, withNextAction, ackOverdue, ACK_DUE_HOURS, ACK_DUE_MAX_HOURS, ownerNext, ATTENTION_NOTE_LIMIT, DUE_TIME, attentionCounts, attentionLine, openFindings, cacheNet, findingText, attentionDigest, bodySizeDiagnostics,
+  RELEASE_UPDATES, runReleaseUpdates, SECRET_SHAPES, screenSecrets, keyNames, referencedIssues, FINDING_CODES, ATTENTION_KEEP, ATTENTION_LIMIT, ATTENTION_KEPT_LIMIT, KEPT_ACK_HOURS, findingId, foldAttention, foldList, attentionEntries, parentAttentionWrite, writeParentAttention, settleQueueFinding, attentionFolds, answerFinding, withNextAction, ackOverdue, ACK_DUE_HOURS, ACK_DUE_MAX_HOURS, ownerNext, ATTENTION_NOTE_LIMIT, DUE_TIME, attentionCounts, attentionLine, openFindings, cacheNet, findingText, attentionDigest, bodySizeDiagnostics,
   RefreshBudget, REFRESH_BUDGET_MS, PASS_BUDGETS, PAGE_RESERVE_MS, END_RESERVE_MS, AGAIN_RESERVE_MS, validatePassDiagnostics,
   ProgrammeInventory, INVENTORY_CLASSES, INVENTORY_DEADLINE_MS, registeredParents,
   STATE_BRANCH, STATE_PATH, STATE_SCHEMA, SIDECAR_KEEP, BranchStateStore, STATE_BACKENDS, openStore, publicView, validatePublic, documentName,
   refreshWriter, isDecisionHolder, sha256, sessionsOf,
-  SAFE_LIMIT, PAGE_BUDGETS, pageBudgetFinding, CHILD_REOPEN_PER_PASS, childReopenNotice, renderContextBlockBody, renderNavBlockBody, renderPrNavBlockBody, renderPrStatusBlockBody, upsertPrBlocks, upsertNavBlock, assertBlocksReadBack, NAV_BLOCK_NAME, latestPr, MAX_RELAYS_PER_PASS, TASK_IDLE_HOURS, TASK_MERGED_OPEN_HOURS, REVIEW_BIND_HOURS, KEPT_OPEN_IDLE_HOURS, stampChild, PR_STALE_HOURS, BLOCKED_SKIP_DAYS, WORK_QUEUE_CODES, workQueue, findingNextAction, NET_CODES, WAIT_AGED_HOURS, NET_CALLOUT_HOURS, CATCH_ALL_HOURS, NEAREST_WINDOW_DAYS, netCallout, GATE_SESSION_HOSTS, GATE_SESSIONS_LIMIT, recordGateSession, closeDueOf, closeDueSessions, KIND_CODES, refText, OPEN_PR_CODES, openPrRows, DEPENDENCY_BOTS, dependencyUpdate, readOpenPrFacts, readBoardVerdicts, notePrHeads, boardingOf, landingDue, heldLandings, buildTasks, buildLoad, BuildCapReader, reviewDueOf, fixDueOf, prBuilders,
+  SAFE_LIMIT, PAGE_BUDGETS, pageBudgetFinding, CHILD_REOPEN_PER_PASS, childReopenNotice, renderContextBlockBody, renderNavBlockBody, renderPrNavBlockBody, renderPrStatusBlockBody, upsertPrBlocks, upsertNavBlock, assertBlocksReadBack, NAV_BLOCK_NAME, latestPr, MAX_RELAYS_PER_PASS, TASK_IDLE_HOURS, TASK_MERGED_OPEN_HOURS, REVIEW_BIND_HOURS, KEPT_OPEN_IDLE_HOURS, stampChild, PR_STALE_HOURS, BLOCKED_SKIP_DAYS, WORK_QUEUE_CODES, workQueue, findingNextAction, NET_CODES, WAIT_AGED_HOURS, NET_CALLOUT_HOURS, CATCH_ALL_HOURS, NEAREST_WINDOW_DAYS, netCallout, GATE_SESSION_HOSTS, GATE_SESSIONS_LIMIT, recordGateSession, closeDueOf, workingGates, unseenReturns, closeDueSessions, KIND_CODES, refText, OPEN_PR_CODES, openPrRows, DEPENDENCY_BOTS, dependencyUpdate, readOpenPrFacts, readBoardVerdicts, notePrHeads, boardingOf, landingDue, heldLandings, buildTasks, buildLoad, BuildCapReader, reviewDueOf, reviewsDueOf, fixDueOf, prBuilders,
   contextCommentIds, excludedGraphPr, StateBatch, validateSweepRecord, validateSweepHistory, SWEEP_HISTORY_SCHEMA, ROTATION_PASSES, PASS_PHASES, STOPS_PASS,
-  DISCOVERY_BASE, discoveryBudget, CHANGED_PAGES, LIST_PAGE_GUARD, LIVE_GATE_STATES, TERMINAL_LIFECYCLES, cutText,
+  DISCOVERY_BASE, discoveryBudget, CHANGED_PAGES, LIST_PAGE_GUARD, LIVE_GATE_STATES, TERMINAL_LIFECYCLES, cutText, publicText, graphClass, agentUatAt, shortSha, splitWaits, holdingWaits, laneParked, canStart, ownerAsk,
 });

@@ -334,6 +334,146 @@ test('signal 4 follows a root-level extensionless script only where a caller run
   assert.deepEqual(check({ '.github/workflows/ci.yml': 'jobs:\n  a:\n    steps:\n      - run: script/test\n', 'script/test': script }), ['script/test line 2 runs pytest tests outside the shard engine, so they run twice or unchecked (called from .github/workflows/ci.yml) (ignore key: pytest)']);
 });
 
+// PR 2084 G2 L1: a `/` before the name follows a root-level script only when the path can resolve to
+// the repository root. A folder or host name before the `/` (`src/test`, a URL ending `/test`) names
+// another file; a dot path, a variable or an expression may be the root.
+// PR 2084 G2 L2: what runs the file includes the end-of-options marker, an option's value word, the
+// file read into a shell's standard input and `cat test | bash`.
+test('signal 4 follows a root-level script by a path that can be the root and by the shapes that run it', () => {
+  const script = '#!/usr/bin/env bash\npytest -q\n';
+  const followed = (caller) => [`test line 2 runs pytest tests outside the shard engine, so they run twice or unchecked (called from ${caller}) (ignore key: pytest)`];
+  const ci = (run) => ({ '.github/workflows/ci.yml': `jobs:\n  a:\n    steps:\n      - run: ${run}\n`, test: script });
+  for (const run of ['ls docs/test', 'cd app/test && make lint', 'curl -fsSLO https://example.com/test', 'npx eslint src/test', 'cat docs/test',
+    'bash -c ./run -- test', 'bash -- ./run test', 'cat test', 'cat test | grep x', 'cat test || bash', 'echo test | bash','grep x < test', 'cat <<test', 'bash -s <<test', 'echo x > test']) {
+    assert.deepEqual(check(ci(run)), [], run);
+  }
+  assert.deepEqual(check(ci('npx jest src/test')), ['.github/workflows/ci.yml line 4 runs jest tests outside the shard engine, so they run twice or unchecked (ignore key: jest)'], 'a folder path is another file');
+  for (const run of ['../test', '${GITHUB_WORKSPACE}/test', '${{ github.workspace }}/test', '$env:GITHUB_WORKSPACE/test', '& "$env:GITHUB_WORKSPACE\\test"', '$(pwd)/test', '%GITHUB_WORKSPACE%\\test',
+    'bash -- test', 'bash -e -- test', 'bash -o pipefail -- test', 'pwsh -ExecutionPolicy Bypass -File test', 'pwsh -NoProfile -ExecutionPolicy Bypass -File test',
+    'bash < test', 'bash -s < test', 'bash -s <test', 'bash<test', 'cat test | bash', 'cat test | sudo bash -s', 'cat -- test|sh']) {
+    assert.deepEqual(check(ci(run)), followed('.github/workflows/ci.yml'), run);
+  }
+  assert.deepEqual(check({ 'package.json': JSON.stringify({ scripts: { ci: 'bash -o pipefail -- test' } }), test: script }), followed('package.json'));
+  // PR 2094 G2 M1: a backtick substitution, a cmd `%~` expansion and a pwsh scoped variable can each
+  // be the root, from a step or from the script it calls; a `:` with no `$` scope before it cannot.
+  for (const run of ['bash "`git rev-parse --show-toplevel`/test"', 'sh `pwd`/test', 'bash "%~dp0..\\test"', '& "$script:Root/test"', 'bash $global:root/test']) {
+    assert.deepEqual(check(ci(run)), followed('.github/workflows/ci.yml'), run);
+  }
+  const called = (caller, body) => ({ '.github/workflows/ci.yml': `jobs:\n  a:\n    steps:\n      - run: ${caller}\n`, [caller.split(' ').pop()]: body, test: script });
+  assert.deepEqual(check(called('cmd /c ci.cmd', '@echo off\r\nbash "%~dp0\\test"\r\n')), followed('ci.cmd'));
+  assert.deepEqual(check(called('pwsh -File ci.ps1', '$script:Root = $PSScriptRoot\n& bash "$script:Root/test"\n')), followed('ci.ps1'));
+  assert.deepEqual(check(called('bash ci.sh', 'bash "`cd "$(dirname "$0")" && pwd`/test"\n')), followed('ci.sh'));
+  for (const run of ['curl -fsSLO https://example.com:8080/test', 'ls c:root/test', 'ls backup~1/test']) {
+    assert.deepEqual(check(ci(run)), [], run);
+  }
+  // Each new shape is read about once on a long line.
+  for (const unit of ['src/test ', 'bash -c x -- test ', 'cat test | x ', 'x < test ', 'x:y/test ', 'a~b/test ']) {
+    const line = size => `echo ${unit.repeat(size)}x`;
+    const growth = hostile.timing(text => check(ci(text)), line);
+    assert.ok(growth.ok, `${JSON.stringify(unit)}: ${growth.message}`);
+  }
+});
+
+// PR 2094 G2 L1: rarer shapes that run a root-level script: a redirection that starts its command
+// (`< test bash`), a numbered one (`bash 0< test`), cat's output as a shell's code
+// (`bash -c "$(cat test)"`), a longer pipe (`cat test | tee log | bash`) and a shell named bash.exe.
+// PR 2094 G2 L3: `%~` takes only cmd's modifiers and an argument (`%~dp0`) and `$<scope>:` only a
+// PowerShell scope or drive, so `ls %~dp0src\test` and `curl http://$host:8080/test` name other files.
+// PR 2094 G2 L4: `%~dp0` ends in a backslash, so a name right after it (`"%~dp0ci.sh"`) is named.
+test('signal 4 follows the rarer run shapes and reads the %~ and $scope: prefixes exactly', () => {
+  const script = '#!/usr/bin/env bash\npytest -q\n';
+  const followed = (caller, file = 'test') => [`${file} line 2 runs pytest tests outside the shard engine, so they run twice or unchecked (called from ${caller}) (ignore key: pytest)`];
+  const ci = (run) => ({ '.github/workflows/ci.yml': `jobs:\n  a:\n    steps:\n      - run: ${run}\n`, test: script });
+  for (const run of ['< test bash', '<test bash -s', 'cd x && < test bash', 'x;<test bash', 'bash 0< test', 'bash 0<test', 'sudo bash -e 0< test',
+    'bash -c \'$(cat test)\'', 'bash -ec "$(cat -- test)"', 'sh -c "$(/bin/cat test)"', 'pwsh -Command "$(cat test)"', 'eval "$(cat test)"',
+    'cat test | tee log | bash', 'cat test|tee log|sudo bash -s', 'echo "$(cat test | sh)"', 'cat test | tr -d x | tee log | sh',
+    'bash.exe test', 'bash.exe -e -- test', 'cat test | bash.exe', 'bash.exe < test',
+    'bash "%~dp0\\test"', 'bash "%~DP0..\\test"', 'bash %~1/test', 'bash "$Env:ROOT/test"', 'bash "$using:root/test"']) {
+    assert.deepEqual(check(ci(run)), followed('.github/workflows/ci.yml'), run);
+  }
+  for (const run of ['< test grep x', 'x < test bash', '<< test bash', 'grep x 0< test', 'bash0< test', 'bash 2< test', 'echo "$(cat test)"', 'bash ./run "$(cat test)"', 'bash -c cat test',
+    'cat test | tee log || bash', 'cat test | tee log; bash', 'cat test | tee log & bash', 'bash.exe.old test', 'mybash.exe test',
+    'ls %~dp0src\\test', 'bash "%~dp0x\\test"', 'curl http://$host:8080/test', 'bash $foo:bar/test', 'scp $user:dir/test x']) {
+    assert.deepEqual(check(ci(run)), [], run);
+  }
+  // A called .cmd names a file right after %~dp0, which ends in a backslash: a script by its base
+  // name, a root-level script and a script in a folder by its path.
+  const cmd = (line, files) => ({ '.github/workflows/ci.yml': 'jobs:\n  a:\n    steps:\n      - run: cmd /c ci.cmd\n', 'ci.cmd': `@echo off\r\n${line}\r\n`, ...files });
+  assert.deepEqual(check(cmd('bash "%~dp0ci.sh"', { 'ci.sh': 'pytest -q\n' })), ['ci.sh line 1 runs pytest tests outside the shard engine, so they run twice or unchecked (called from ci.cmd) (ignore key: pytest)']);
+  assert.deepEqual(check(cmd('bash "%~dp0test"', { test: script })), followed('ci.cmd'));
+  assert.deepEqual(check(cmd('bash "%~dp0tools\\test"', { 'tools/test': script })), followed('ci.cmd', 'tools/test'));
+  assert.deepEqual(check(cmd('bash "%~p0test"', { test: script })), followed('ci.cmd'));
+  assert.deepEqual(check(cmd('bash "%~sdp0test"', { test: script })), followed('ci.cmd'));
+  for (const line of ['bash "%~dp0xci.sh"', 'bash "%~dp0atest"', 'bash "%~dpxtest"', 'bash "%~dp0src\\test"', 'bash "%~f1ci.sh"', 'bash "%~1test"']) {
+    assert.deepEqual(check(cmd(line, { 'ci.sh': 'pytest -q\n', test: script })), [], line);
+  }
+  // A for-loop variable's expansion (`%%~fI`, `%%~R`) can be the root folder, so a root script after it
+  // and a separator is followed. Only `d`, `p` and `s` keep a `p` expansion a folder: `n` and `x` add
+  // the script's own name, so a name glued after it is another file.
+  for (const line of ['for %%I in ("%~dp0..") do bash "%%~fI\\test"', 'for %%I in ("%~dp0.") do bash "%%~dpI\\test"',
+    'for %%R in ("%~dp0.") do bash "%%~fR/test"', 'for /f %%R in (\'cd\') do bash "%%~R\\test"']) {
+    assert.deepEqual(check(cmd(line, { test: script })), followed('ci.cmd'), line);
+  }
+  for (const line of ['bash "%~dpn0test"', 'bash "%~dpnx0test"', 'bash "%~dpx0test"', 'bash "%~fp0test"']) {
+    assert.deepEqual(check(cmd(line, { test: script })), [], line);
+  }
+  // Each new shape is read about once on a long line.
+  for (const unit of ['< test x ', 'x 0< test ', '-c $(cat test) ', 'cat test | x | ', '%~dp0test ', '%~dp0src/test ', '$host:1/test ']) {
+    const line = size => `echo ${unit.repeat(size)}x`;
+    const growth = hostile.timing(text => check(ci(text)), line);
+    assert.ok(growth.ok, `${JSON.stringify(unit)}: ${growth.message}`);
+  }
+});
+
+// PR 2102 G2 L2: a redirection that starts a command after a keyword, `exec` or before a wrapper,
+// `$(< test)` and a here-string as code, cat's stderr sent elsewhere before the pipe, a shell by a
+// drive-letter path, and a for-loop variable's folder glued to a name.
+// PR 2102 G2 L3: each mention reads a bounded part of its line, so a run of `<test` is not read back
+// whole at each match.
+// PR 2102 G2 L4: a loop variable named `_` and cmd's `$PATH:` modifier.
+test('signal 4 follows redirections after keywords and wrappers, $(< file), here-strings and cmd $PATH:, reading a bounded part of each line', () => {
+  const script = '#!/usr/bin/env bash\npytest -q\n';
+  const followed = (caller, file = 'test') => [`${file} line 2 runs pytest tests outside the shard engine, so they run twice or unchecked (called from ${caller}) (ignore key: pytest)`];
+  const ci = (run) => ({ '.github/workflows/ci.yml': `jobs:\n  a:\n    steps:\n      - run: ${run}\n`, test: script });
+  for (const run of ['if x; then < test bash; fi', '{ < test bash; }', 'exec < test bash', 'while < test bash; do :; done', 'x && { < test sudo -E bash -s; }',
+    '< test sudo bash', '< test /usr/bin/env bash', '< test FOO=1 env bash', '$(< test bash)',
+    'bash -c "$(< test)"', 'eval "$(< test)"', 'eval "$(<test)"', 'bash <<< "$(cat test)"', 'bash -s <<<"$(cat test)"', 'bash<<<"$(cat test)"', 'bash <<< "$(< test)"',
+    'cat test 2>/dev/null | bash', 'cat test 2> /dev/null | sudo bash -s', 'cat test 2>&1 | bash',
+    'C:/msys64/usr/bin/bash.exe test', 'C:\\msys64\\usr\\bin\\bash.exe -e test', 'cat test | C:/msys64/usr/bin/bash.exe', '< test c:/msys64/usr/bin/bash']) {
+    assert.deepEqual(check(ci(run)), followed('.github/workflows/ci.yml'), run);
+  }
+  for (const run of ['< test sudo grep bash', 'exec < test', 'then < test grep x', 'x=$(< test)', 'echo "$(< test)"', 'echo <<< "$(cat test)"', 'grep x <<< "$(cat test)"',
+    'cat test > out | bash', 'cat test >out | bash', 'cat test 1>&2 | bash', 'cat test &>log | bash', 'c:/tools/mybash.exe test', 'bash "$PATH:1\\test"', 'bash "%~dp$FOO:1\\test"']) {
+    assert.deepEqual(check(ci(run)), [], run);
+  }
+  // PR 2111 G2 M1: a keyword before `<` with no shell after the file may be a shell's argument or
+  // option value, so the words before it are still read.
+  for (const keyword of ['if', 'then', 'do', 'else', 'elif', 'while', 'until', '{', '!', 'exec', 'time']) {
+    for (const run of [`bash -s ${keyword} < test`, `bash --rcfile ${keyword} < test`, `sudo bash -s ${keyword} <test`]) {
+      assert.deepEqual(check(ci(run)), followed('.github/workflows/ci.yml'), run);
+    }
+  }
+  // A read that reaches its bound counts the file as run, as past MAX_SHELL_WORDS options.
+  assert.deepEqual(check(ci(`bash --rcfile /${'a'.repeat(600)} test`)), followed('.github/workflows/ci.yml'), 'an option value past the read bound');
+  // A called .cmd: a batch file's for-loop variable folder glued to a name, `_` as the variable, and
+  // `$PATH:` after `%~` and its modifiers.
+  const cmd = (line, files) => ({ '.github/workflows/ci.yml': 'jobs:\n  a:\n    steps:\n      - run: cmd /c ci.cmd\n', 'ci.cmd': `@echo off\r\n${line}\r\n`, ...files });
+  assert.deepEqual(check(cmd('for %%I in ("%~f0") do bash "%%~dpIci.sh"', { 'ci.sh': 'pytest -q\n' })), ['ci.sh line 1 runs pytest tests outside the shard engine, so they run twice or unchecked (called from ci.cmd) (ignore key: pytest)']);
+  for (const line of ['for %%I in ("%~f0") do bash "%%~pItest"', 'for %%I in ("%~f0") do bash "%%~sdpItest"', 'for %%_ in ("%~dp0.") do bash "%%~f_\\test"', 'for %%_ in ("%~f0") do bash "%%~dp_test"',
+    'bash "%~dp$PATH:1\\test"', 'for %%I in (ci.cmd) do bash "%%~dp$PATH:I\\test"', 'bash "%~$PATH:1\\..\\test"']) {
+    assert.deepEqual(check(cmd(line, { test: script })), followed('ci.cmd'), line);
+  }
+  for (const line of ['for %%I in (x) do bash "%%~dpnIci.sh"', 'for %%I in (x) do bash "%%~fIci.sh"', 'bash "%~dpIci.sh"', 'bash "%~dp$PATH:1src\\test"']) {
+    assert.deepEqual(check(cmd(line, { 'ci.sh': 'pytest -q\n', test: script })), [], line);
+  }
+  // Each new shape, and a run of `<` glued to the name, is read a bounded amount per mention.
+  for (const unit of ['<test', 'test<', '(<test', 'x<test', '$(<test', '<<<test', 'then < test x ', '< test sudo -e ', 'cat test 2>x ', '%%~dpitest ', '%~dp$path:1/test ']) {
+    const line = size => `echo ${unit.repeat(size)}x`;
+    const growth = hostile.timing(text => check(ci(text)), line);
+    assert.ok(growth.ok, `${JSON.stringify(unit)}: ${growth.message}`);
+  }
+});
+
 test('an ignore with a reason answers a finding; an unused ignore, or one without a reason, is a finding', () => {
   const files = { 'repo/tests/fixtures/app/test_x.py': '', 'repo/tests/fixtures/app/conftest.py': '', 'tools/a/test_y.py': '' };
   const ignores = [{ glob: 'repo/tests/fixtures/**', reason: 'fixtures other tests read as data' }, { glob: 'tools/*/test_*.py', reason: 'a vendored tool whose tests run upstream' }];

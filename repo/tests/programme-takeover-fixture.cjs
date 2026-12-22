@@ -12,6 +12,7 @@ const state = require('../../skills/github-program-reconciler/scripts/programme-
 const cli = require('../../skills/github-program-reconciler/scripts/programme.cjs');
 const { sessionHash } = require('../../skills/github-program-reconciler/scripts/programme-checkpoint.cjs');
 const { FakeGitHub } = require('./toolkit-programme-fake-github.cjs');
+const { placed } = require('./support/queue-numbers.cjs');
 const { BranchFakeGitHub } = require('./toolkit-programme-branch-fake.cjs');
 
 const REPO = 'acme/app';
@@ -30,7 +31,7 @@ const temps = [];
 test.after(() => { for (const dir of temps) fs.rmSync(dir, { recursive: true, force: true }); });
 const temporary = () => { const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'programme-takeover-')); temps.push(dir); return dir; };
 
-function fixture({ held = true, missing = false, holder = controller, backend = 'store' } = {}) {
+function fixture({ held = true, missing = false, holder = controller, backend = 'store', outcomes = OUTCOMES } = {}) {
   const branch = backend === 'branch';
   const github = new (branch ? BranchFakeGitHub : FakeGitHub)({ repository: REPO, store: STORE_REPO });
   github.repos.get(REPO).default_branch = 'main';
@@ -60,7 +61,7 @@ function fixture({ held = true, missing = false, holder = controller, backend = 
     }
   };
   const first = new state.StateStore({ ...common, store: STORE });
-  const empty = state.newParent({ repository: REPO, parentIssue: 421, outcomes: OUTCOMES });
+  const empty = placed(state.newParent({ repository: REPO, parentIssue: 421, outcomes }));
   if (!missing) first.write('parent', 421, held ? state.claimDocument(empty, holder, {}) : empty, { sha: null, previous: null });
   if (branch) {
     const move = { binding: state.validateBinding(v2), confirm: () => true };
@@ -106,7 +107,8 @@ function fixture({ held = true, missing = false, holder = controller, backend = 
     github.intercept(call => { if (!done && when(call)) { done = true; effect(call); } return undefined; });
   };
   fx.records = () => [...github.comments.values()].filter(comment => comment.issue === 421 && /TAKEOVER: controller/.test(comment.body));
-  fx.writes = calls => calls.filter(call => call.method !== 'GET');
+  // A GraphQL query is a read, whatever its method.
+  fx.writes = calls => calls.filter(call => call.method !== 'GET' && !(call.path === 'graphql' && /^query\b/.test(String(call.body?.query))));
   return fx;
 }
 

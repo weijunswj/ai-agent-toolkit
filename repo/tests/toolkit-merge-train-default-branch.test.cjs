@@ -54,12 +54,12 @@ test('the default-branch read: none in a --live file refuses; dev_main reads; an
   }
 });
 
-test('the plain-ref rule refuses every shared hostile input except the three plain branch names among them', () => {
-  const allowed = new Set(['name-yaml-number', 'name-yaml-boolean', 'name-letter-case']); // "1.10", "True", "CI"
+test('the plain-ref rule refuses every shared hostile input except the four names among them that Git takes as a branch', () => {
+  const allowed = new Set(['name-yaml-number', 'name-yaml-boolean', 'name-letter-case', 'cyrillic-look-alike-in-text']); // "1.10", "True", "CI", and one letter of another script
   const passed = hostile.cases(hostile.FAMILIES).filter(item => plainRef(typeof item.build === 'function' ? item.build(5000) : item.text)).map(item => item.id);
   assert.deepEqual(passed.sort(), [...allowed].sort());
-  for (const ref of ['main', 'dev_main', 'release/2.x', 'toolkit-train/one']) assert.equal(plainRef(ref), true, ref);
-  for (const ref of [undefined, null, '', '_main', '.main', '/main', 'a..b', 'main^', 'main~1', 'main:x', 'a b']) assert.equal(plainRef(ref), false, String(ref));
+  for (const ref of ['main', 'dev_main', 'release/2.x', 'toolkit-train/one', '_main']) assert.equal(plainRef(ref), true, ref);
+  for (const ref of [undefined, null, '', '.main', '/main', 'a..b', 'main^', 'main~1', 'main:x', 'a b']) assert.equal(plainRef(ref), false, String(ref));
 });
 
 test('an open pull request whose base cannot be read counts as a stowaway: it may be based on the default branch', t => {

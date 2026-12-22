@@ -6,7 +6,7 @@ const REPOSITORY = /^[a-z0-9_.-]+\/[a-z0-9_.-]+$/i;
 const { performance } = require('node:perf_hooks');
 const { WRITERS } = require('./g2-verdict.cjs');
 const KEYWORD = '\\b(?:close[sd]?|fix(?:e[sd])?|resolve[sd]?)\\b';
-const TARGET = '(?:https://github\\.com/[a-z0-9_.-]+/[a-z0-9_.-]+/issues/[1-9][0-9]*(?:#[a-z0-9_-]+)?|(?:[a-z0-9_.-]+/[a-z0-9_.-]+)?#[1-9][0-9]*)(?![a-z0-9_/#-])';
+const TARGET = '(?:https://github\\.com/[a-z0-9_.-]+/[a-z0-9_.-]+/(?:issues|pull)/[1-9][0-9]*(?:#[a-z0-9_-]+)?|GH-0*[1-9][0-9]*|(?:[a-z0-9_.-]+/[a-z0-9_.-]+)?#0*[1-9][0-9]*)(?![a-z0-9_/#-])';
 const MARKDOWN = `\\[[^\\]\\r\\n]*\\]\\([ \\t]*(${TARGET})[ \\t]*\\)`;
 const REFERENCE = `(?:${MARKDOWN}|(${TARGET}))`;
 
@@ -25,25 +25,38 @@ function closingReferences(text, repository) {
     return lo;
   };
   const result = [];
-  const add = (target, offset, pattern) => {
+  const add = (target, offset, pattern, word) => {
     if (result.length >= 1000) throw new Error('Too many closing targets to inspect.');
-    const url = /^https:\/\/github\.com\/([^/]+\/[^/]+)\/issues\/(\d+)/i.exec(target);
-    const short = /^(?:([^#]+))?#(\d+)/.exec(target);
-    const number = Number((url || short)[2]);
+    const url = /^https:\/\/github\.com\/([^/]+\/[^/]+)\/(issues|pull)\/(\d+)/i.exec(target);
+    const short = /^(?:GH-|([^#]+)?#)(\d+)/i.exec(target);
+    const number = Number(url ? url[3] : short[2]);
     if (!Number.isSafeInteger(number)) throw new Error('Invalid issue number.');
     result.push({ repository: (url?.[1] || short?.[1] || repository).toLowerCase(), number,
-      offset, line: lineAt(offset), pattern });
+      offset, line: lineAt(offset), wordLine: lineAt(word), pattern, pullLink: url?.[2].toLowerCase() === 'pull' });
   };
-  // GitHub's documented short forms, with defensive URL/Markdown matching. Lists continue
-  // only across explicit list separators, never arbitrary intervening prose.
-  const adjacent = new RegExp(`${KEYWORD}[ \\t]*(?::[ \\t]*)?(${REFERENCE}(?:[ \\t]*(?:,|and\\b|&)[ \\t]*${REFERENCE})*)`, 'gi');
+  // GitHub's documented short forms and `GH-<n>` (commits and pull request bodies of that form alone closed issues
+  // in public repositories), each with leading zeros too (`GH-0013` closed issue 13), with defensive URL/Markdown matching. A `/pull/<n>` link counts too: commits with one after a
+  // closing word closed those pull requests. The closing word reaches its
+  // first target across any white space, line breaks and blank lines included: GitHub closed #1808 from a
+  // commit message whose subject ended "the same fix" and whose body began "#1808 row 132" (c6c0524,
+  // 18 Dec 2026). Lists continue only across explicit list separators, never arbitrary intervening prose.
+  const adjacent = new RegExp(`${KEYWORD}\\s*(?::\\s*)?(${REFERENCE}(?:[ \\t]*(?:,|and\\b|&)[ \\t]*${REFERENCE})*)`, 'gi');
   for (const match of text.matchAll(adjacent)) {
-    for (const ref of match[1].matchAll(new RegExp(REFERENCE, 'gi'))) add(ref[1] || ref[2], match.index + match[0].indexOf(match[1]) + ref.index, 'closing-keyword');
+    for (const ref of match[1].matchAll(new RegExp(REFERENCE, 'gi'))) add(ref[1] || ref[2], match.index + match[0].indexOf(match[1]) + ref.index, 'closing-keyword', match.index);
   }
   // Incident defence, not a claim about independently verified GitHub grammar.
   const incident = new RegExp(`\\b(?:closed|resolved)\\b[ \\t]*(?::[ \\t]*)?\\(see[ \\t]+${REFERENCE}[ \\t]*\\)`, 'gi');
-  for (const match of text.matchAll(incident)) add(match[1] || match[2], match.index, 'incident-record-link');
+  for (const match of text.matchAll(incident)) add(match[1] || match[2], match.index, 'incident-record-link', match.index);
   return result;
+}
+
+// What a refusal adds for a reading of `ref` no public evidence proves, "" for a proved one. `inCommit` says the
+// text is a commit message, by default read from the source checkPullRequest names. Reading more than GitHub is
+// proved to is the safe side: a squash merge may copy a pull request's title and body into its commit message.
+function unprovedClosing(ref, inCommit = /^(?:commit|merge override) /.test(ref.source || '')) {
+  const proved = ref.pullLink ? 'a /pull/ link after a closing word only in a commit message, where it names a pull request'
+    : ref.wordLine !== ref.line && !inCommit ? 'a closing word across a line break only in a commit message' : null;
+  return proved ? ` GitHub is proved to act on ${proved}; Toolkit counts it here to be safe.` : '';
 }
 
 // The UAT a task's generated programme STATE block records as still owed, or null, whoever owes it
@@ -191,9 +204,11 @@ class IssueClosureGuard {
   // `readFloorMs`: the time one GitHub read needs; with less than this left of the deadline no read
   // starts, and the reason says Toolkit ran out of its own time, not GitHub. GitHub's owner and
   // repository names are case-insensitive, so the lower-cased name reads the same repository.
-  constructor({ transport, repository, maxRequests = 500, maxPages = 50, deadlineMs = 30000, deadline, now = () => performance.now(), uatState = null, trainBump = null, readFloorMs = 0, rows = null }) {
+  // `onTargets`, when given, is told every issue the texts close before the first is read, so a transport can
+  // read them together.
+  constructor({ transport, repository, maxRequests = 500, maxPages = 50, deadlineMs = 30000, deadline, now = () => performance.now(), uatState = null, trainBump = null, readFloorMs = 0, rows = null, onTargets = null }) {
     if (!REPOSITORY.test(repository)) throw new Error('Invalid repository.');
-    Object.assign(this, { transport, repository: repository.toLowerCase(), maxRequests, maxPages, deadlineMs, deadline, now, uatState, trainBump, readFloorMs, rows });
+    Object.assign(this, { transport, repository: repository.toLowerCase(), maxRequests, maxPages, deadlineMs, deadline, now, uatState, trainBump, readFloorMs, rows, onTargets });
   }
 
   // Merged PRs in the same repository that reference the task and still say UAT: OWNER_TEST_NEEDED.
@@ -378,6 +393,9 @@ class IssueClosureGuard {
       throw new Error(`GET ${apiPath} failed: ${timeout ? 'timeout (GitHub did not answer within gh\'s own time limit)' : category}.`);
     }
     if (this.now() > budget.deadline) throw ownTime(`while GET ${apiPath} was answering, so its answer came too late to use`);
+    // A transport that spent part of the time on a call GitHub refused (toolkit-closing-read.cjs) asks for this read
+    // again, so it starts only with time for it and gets only what is left.
+    if (response?.again === true) return this.get(apiPath, budget, { missing });
     if (missing && [404, 410].includes(response?.status)) return null;
     if (response?.status !== 200) throw new Error(`GET ${apiPath} failed: ${Number.isInteger(response?.status) ? `HTTP ${response.status}` : 'missing HTTP status'}.`);
     return response.json;
@@ -436,6 +454,7 @@ class IssueClosureGuard {
       const references = texts.flatMap((text, i) => closingReferences(text, this.repository).map(ref => ({ ...ref, source: sources[i] || `text ${i + 1}` })));
       const targets = new Map();
       for (const ref of references) targets.set(`${ref.repository}#${ref.number}`, ref);
+      this.onTargets?.([...targets.values()]);
       let incomplete;
       for (const target of targets.values()) {
         let result;
@@ -459,9 +478,10 @@ class IssueClosureGuard {
             }
           }
         } catch (error) { result = unknown(`Closing target could not be read. ${error.message} Use Refs or retry when GitHub is readable.`); }
+        const doubt = unprovedClosing(target);
         const location = `${target.source}, line ${target.line}, ${target.pattern}, target ${target.repository}#${target.number}: `;
-        if (result.status === 'refused') return { ...result, reason: location + result.reason };
-        if (result.status === 'unknown') incomplete = { ...result, reason: location + result.reason };
+        if (result.status === 'refused') return { ...result, reason: location + result.reason + doubt };
+        if (result.status === 'unknown') incomplete = { ...result, reason: location + result.reason + doubt };
       }
       if (incomplete) return incomplete;
       return allowed({ references });
@@ -476,13 +496,14 @@ class IssueClosureGuard {
   rowsLeft(target, issue, texts) {
     if (!this.rows) return null;
     const page = this.rows.open(issue.body);
-    if (page.unreadable) return unknown(`Issue ${target.repository}#${target.number}: ${page.unreadable}, so Toolkit cannot tell whether rows are left. Use Refs, or put the ROWS block back as the sweep draws it.`);
+    if (page.unreadable) return unknown(`Issue ${target.repository}#${target.number}: ${page.unreadable}, so Toolkit cannot tell whether rows are left. Use Refs, or mend the page so GitHub shows its rows plainly (a ROWS block goes back as the sweep draws it).`);
     if (!page.ids.length) return null;
     const settled = target.repository === this.repository ? this.rows.settled(texts, this.repository, target.number) : new Set();
-    const left = page.ids.filter(id => !settled.has(id));
-    if (!left.length) return null;
+    const open = page.ids.filter(id => !settled.has(id)), unnumbered = open.filter(id => id === null).length;
+    if (!open.length) return null;
+    const left = [...open.filter(id => id !== null), ...(unnumbered ? [`${unnumbered} with no number yet (row-write numbers them)`] : [])];
     const ref = target.repository === this.repository ? `#${target.number}` : `${target.repository}#${target.number}`;
-    return { status: 'refused', reason: `Issue ${target.repository}#${target.number} keeps unticked DONE WHEN row${left.length === 1 ? '' : 's'} ${left.join(', ')} that this PR's Rows line does not settle, so merging it would close the task with work left. Use Refs ${ref} instead of a closing word, or list in a Rows line the rows this PR finishes.` };
+    return { status: 'refused', reason: `Issue ${target.repository}#${target.number} keeps unticked DONE WHEN row${open.length === 1 ? '' : 's'} ${left.join(', ')} that this PR's Rows line does not settle, so merging it would close the task with work left. Use Refs ${ref} instead of a closing word, or list in a Rows line the rows this PR finishes.` };
   }
   pullRequest(number, budget) {
     if (!Number.isSafeInteger(number) || number < 1) throw new Error('Missing or invalid PR number.');
@@ -520,4 +541,4 @@ class IssueClosureGuard {
     } catch (error) { return unknown(error?.ownTime ? `${error.message} Retry the same command.` : `PR metadata or commits could not be read completely. ${error.message} Retry with a current explicit PR and head.`); }
   }
 }
-module.exports = { closingReferences, owedUat, ownerTestRecord, mergeTrainRows, mergeTrainMembers, mainCheckMayStart, patchChanges, trainCarried, TRAIN_MERGE_WINDOW_MS, IssueClosureGuard };
+module.exports = { closingReferences, unprovedClosing, owedUat, ownerTestRecord, mergeTrainRows, mergeTrainMembers, mainCheckMayStart, patchChanges, trainCarried, TRAIN_MERGE_WINDOW_MS, IssueClosureGuard };

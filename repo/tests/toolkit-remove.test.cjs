@@ -682,6 +682,21 @@ test('Codex setup record: a step that starts after the plan keeps the journal', 
   assert.ok(fs.existsSync(h.journalFile));
 });
 
+test('Codex setup record: an unreadable record setup moved aside is listed and stays, whatever the journal says', t => {
+  for (const journal of ['completed', 'in-progress', null]) {
+    const h = recordsHome(t, { journal: 'unreadable' });
+    const moved = new CodexSetupJournal(h.environment.CODEX_HOME);
+    const aside = moved.resolveByReadback(moved.unresolved());
+    fs.rmSync(h.journalFile);
+    if (journal) fs.writeFileSync(h.journalFile, JSON.stringify({ status: journal }));
+    const plan = h.make().plan();
+    assert.match(removal.describePlan(plan).join('\n'), /~\/\.codex\/ai-agent-toolkit-setup-journal\.unreadable-[^\n]+\.json: an earlier setup record that could not be read, so it stays/);
+    assert.equal(h.make().apply(plan.code).ok, true);
+    assert.equal(fs.existsSync(h.journalFile), journal === 'in-progress');
+    assert.equal(fs.readFileSync(aside, 'utf8'), '{not json');
+  }
+});
+
 // [another app keeps Toolkit, a plugin still installed at apply, expected report result].
 const REPORT_ROWS = [
   ['all apps, no plugin left', { app: 'all', installed: {} }, 'removed'],

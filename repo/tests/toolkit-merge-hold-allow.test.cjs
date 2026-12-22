@@ -18,8 +18,10 @@ const hook = require('../scripts/toolkit-governance-hook.cjs');
 const gate = require('../scripts/toolkit-governance-gate.cjs');
 const hostile = require('./support/hostile-inputs.cjs');
 const { SLUG, context, git } = require('./support/refresh-proof-fixture.cjs');
+const { NEWEST, allowedFor, signedIn } = require('./support/own-account-github.cjs');
 
-const allowed = { checkPullRequest: () => ({ status: 'allowed' }) };
+// The closure check allows, and the signed-in account opened the pull request (own-account-github.cjs).
+const allowed = allowedFor();
 const OTHER = 'c'.repeat(40);
 
 // One governed fixture for the file (task auto-merge on), with an owner-started session and a pull
@@ -41,7 +43,7 @@ function setup() {
   ctx.call = (command, { tool = 'Bash', extra = {} } = {}) => ({ cwd: ctx.repo, session_id: ctx.session, hook_event_name: 'PreToolUse', tool_name: tool, tool_input: { command, ...extra } });
   // What the Claude Code hook tells the host: { allow }, { deny } or null (it says nothing).
   ctx.hook = (input, options = {}) => {
-    const out = hook.respond('PreToolUse', input, { registryOptions: ctx.registryOptions, environment: {}, closureGuard: allowed, ...options }).hookSpecificOutput || {};
+    const out = hook.respond('PreToolUse', input, { registryOptions: ctx.registryOptions, environment: {}, closureGuard: allowed, transport: signedIn(undefined, undefined, ctx.repo), loneLanding: () => null, ...options }).hookSpecificOutput || {};
     return out.permissionDecision ? { [out.permissionDecision]: out.permissionDecisionReason } : null;
   };
   ctx.typed = prompt => hold.recordPrompt({ cwd: ctx.repo, prompt, session_id: ctx.session }, { environment: {}, registryOptions: ctx.registryOptions });
@@ -106,7 +108,7 @@ test('closure matrix: every other call shape, pass, host or route gets no host a
   }
   // The merge hold names a checked merge only on a final pass that asks for it: never the pre-pass,
   // never the Codex hook (which does not ask), never by default.
-  const options = { registryOptions: ctx.registryOptions, environment: {}, closureGuard: allowed };
+  const options = { registryOptions: ctx.registryOptions, environment: {}, closureGuard: allowed, transport: signedIn(undefined, undefined, ctx.repo) };
   assert.equal(hold.decide(ctx.call(exact(5, sha)), { ...options, host: 'claude', consume: false, checked: true }), null, 'pre-pass');
   assert.equal(hold.decide(ctx.call(exact(5, sha)), { ...options, host: 'codex' }), null, 'Codex');
   assert.equal(hold.decide(ctx.call(exact(5, sha)), { ...options, host: 'claude' }), null, 'by default');
@@ -119,6 +121,23 @@ test('closure matrix: every other call shape, pass, host or route gets no host a
   // An approval for another head is refused as before.
   assert.equal(ctx.typed(`merge ${SLUG}#11 at 62405eb`), 1);
   assert.match(ctx.hook(ctx.call(exact(11, 'd'.repeat(40))))?.deny || '', /approved .* but this merge names/);
+});
+
+// #1934 S2: through the Claude Code hook, task auto-merge of another account's pull request gets no
+// allow: the refusal shows the merge card first and names the account that opened it, and the user's
+// tap on that card lands it, once. Red on the parent: the hook allowed it on the standing answer.
+test('another account\'s pull request: the hook offers the merge card naming that account, and the tap lands it', () => {
+  const ctx = setup();
+  const theirs = { closureGuard: allowedFor('teammate-2') };
+  const sha = ctx.head;
+  const refused = ctx.hook(ctx.call(exact(12, sha)), theirs);
+  assert.equal(refused?.allow, undefined, JSON.stringify(refused));
+  assert.match(refused?.deny || '', /^Toolkit: Toolkit's merge card is how the user approves this merge/, 'the card leads');
+  assert.match(refused.deny, /was opened by teammate-2, not fixture-owner/, 'and the reason names the account');
+  assert.match(refused.deny, /Say in the merge summary that teammate-2 opened it/);
+  ctx.tapped(12, sha);
+  assert.match(ctx.hook(ctx.call(exact(12, sha)), theirs)?.allow || '', /the user tapped Merge on Toolkit's merge card/, 'the tap lands it');
+  assert.match(ctx.hook(ctx.call(exact(12, sha)), theirs)?.deny || '', /opened by teammate-2/, 'once');
 });
 
 test('the host-allow shape reader is default-deny', () => {
@@ -141,19 +160,24 @@ test('the host-allow shape reader is default-deny', () => {
 test('with GitHub slow, calls that are not merges read nothing and answer at once', () => {
   const ctx = setup();
   const reads = [];
-  const transport = { request(method, endpoint) { reads.push(endpoint); Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 1000); return { status: 404 }; } };
+  const github = signedIn(undefined, undefined, ctx.repo);
+  const transport = { request(method, endpoint, body) { reads.push(endpoint); Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 1000); return github.request(method, endpoint, body); } };
   assert.equal(hook.eventDeadlineMs('PreToolUse'), hook.PRE_TOOL_DEADLINE_MS);
   assert.ok(hook.PRE_TOOL_DEADLINE_MS >= 60000, 'room for a train with several closing issues at 1 s per read');
   for (const event of ['UserPromptSubmit', 'PostToolUse', 'SessionStart', 'Stop']) assert.equal(hook.eventDeadlineMs(event), hook.OTHER_EVENT_DEADLINE_MS);
-  const started = globalThis.performance.now();
-  for (const command of ['git status', 'gh pr view 5 --json title', 'node repo/scripts/run-tests.cjs --changed', 'gh pr merge --help']) {
-    ctx.hook(ctx.call(command), { closureGuard: undefined, transport });
-  }
-  assert.deepEqual(reads, []);
-  assert.ok(globalThis.performance.now() - started < 5000, `${Math.round(globalThis.performance.now() - started)} ms`);
-  // The merge itself spends reads on the same slow transport (its pull request first).
+  // Waits are counted, not timed: a busy computer makes none, and a hook that waits for anything makes one.
+  const wait = Atomics.wait; let waits = 0;
+  Atomics.wait = (...args) => { waits += 1; return wait(...args); };
+  try {
+    for (const command of ['git status', 'gh pr view 5 --json title', 'node repo/scripts/run-tests.cjs --changed', 'gh pr merge --help']) {
+      ctx.hook(ctx.call(command), { closureGuard: undefined, transport });
+    }
+  } finally { Atomics.wait = wait; }
+  assert.deepEqual([reads, waits], [[], 0]);
+  // The merge itself spends reads on the same slow transport: where the default branch is, then its pull request in
+  // the closing check's one call, read on its own when GitHub refuses that (as this transport does).
   ctx.hook(ctx.call(exact(5, ctx.head)), { closureGuard: undefined, transport });
-  assert.ok(reads.length >= 1 && /pulls\/5$/.test(reads[0]), JSON.stringify(reads));
+  assert.ok(NEWEST.test(reads[0]) && reads[1] === 'graphql' && /pulls\/5$/.test(reads[2]), JSON.stringify(reads));
 });
 
 // #1585 (PR 1954 G2 L3): run as a command, the hook counts its deadline from its process start
@@ -164,15 +188,16 @@ test('as a command, the PreToolUse deadline counts from the process start', () =
   const { runMain } = require('./support/hook-clock.cjs');
   const transport = { request: () => { throw new Error('no read starts with no time left'); } };
   const call = ctx.call(exact(5, ctx.head));
-  const options = { registryOptions: ctx.registryOptions, environment: {}, transport };
+  const options = { registryOptions: ctx.registryOptions, environment: {}, transport, loneLanding: () => null };
   // 1 s left of the 90 s: no GitHub read starts, and the reason says Toolkit's time ran out.
   const late = runMain(hook, 'PreToolUse', call, options, hook.PRE_TOOL_DEADLINE_MS - 1000).hookSpecificOutput;
   assert.equal(late.permissionDecision, 'deny');
   assert.match(late.permissionDecisionReason, /ran out of its own time/);
   // Early in the process the same call reads GitHub (the slow-start row's late start leaves time).
   const reads = [];
-  const early = runMain(hook, 'PreToolUse', call, { ...options, transport: { request(method, endpoint) { reads.push(endpoint); return { status: 404 }; } } }, 1000).hookSpecificOutput;
-  assert.ok(reads.length >= 1 && /pulls\/5$/.test(reads[0]), JSON.stringify(reads));
+  const github = signedIn(undefined, undefined, ctx.repo);
+  const early = runMain(hook, 'PreToolUse', call, { ...options, transport: { request(method, endpoint, body) { reads.push(endpoint); return github.request(method, endpoint, body); } } }, 1000).hookSpecificOutput;
+  assert.ok(NEWEST.test(reads[0]) && reads[1] === 'graphql' && /pulls\/5$/.test(reads[2]), JSON.stringify(reads));
   assert.doesNotMatch(early.permissionDecisionReason || '', /ran out of its own time/);
 });
 
@@ -184,11 +209,11 @@ test('a command whose brace expansions spend the reader budget is refused where 
   const ctx = setup();
   const decide = command => hold.decide(ctx.call(command), { registryOptions: ctx.registryOptions, environment: {}, closureGuard: allowed });
   const pad = ` ${'{,}'.repeat(13)}`.repeat(10000);
-  const started = Date.now();
-  for (const command of [`git push origin main${pad}`, `git pu{s,}h origin main${pad}`, `gh pr merge 5${pad}`]) assert.match(decide(command)?.deny || '', /brace expansions/, command.slice(0, 30));
-  assert.equal(decide(`echo hello${pad}`), null, 'braces with no merge or push');
-  assert.match(ctx.hook(ctx.call(`git push origin main${pad}`)).deny || '', /brace expansions/);
-  assert.ok(Date.now() - started < 10000, `took ${Date.now() - started} ms`);
+  hostile.quick(assert, () => {
+    for (const command of [`git push origin main${pad}`, `git pu{s,}h origin main${pad}`, `gh pr merge 5${pad}`]) assert.match(decide(command)?.deny || '', /brace expansions/, command.slice(0, 30));
+    assert.equal(decide(`echo hello${pad}`), null, 'braces with no merge or push');
+    assert.match(ctx.hook(ctx.call(`git push origin main${pad}`)).deny || '', /brace expansions/);
+  }, pad.repeat(5), 10000);
 });
 
 // PR 1967 G2d L5: the spelled-merge check reads each segment the split way finds (which ignores
@@ -198,7 +223,5 @@ test('a command whose brace expansions spend the reader budget is refused where 
 test('the spelled-merge segment reads share the command\'s one brace budget', () => {
   const ctx = setup();
   const command = `echo '${`; merge ${'{,}'.repeat(12)}`.repeat(10000)}'`;
-  const started = Date.now();
-  assert.match(hold.decide(ctx.call(command), { registryOptions: ctx.registryOptions, environment: {}, closureGuard: allowed })?.deny || '', /brace expansions/);
-  assert.ok(Date.now() - started < 10000, `took ${Date.now() - started} ms`);
+  hostile.quick(assert, () => assert.match(hold.decide(ctx.call(command), { registryOptions: ctx.registryOptions, environment: {}, closureGuard: allowed })?.deny || '', /brace expansions/), command, 10000);
 });

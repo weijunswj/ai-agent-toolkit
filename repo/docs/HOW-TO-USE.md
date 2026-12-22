@@ -12,7 +12,7 @@ This repo is a reusable toolkit for AI-agent work. It gives humans and agents a 
 
 To refresh the two retained managed instruction surfaces:
 
-```powershell
+```bash
 node repo/scripts/sync-agent-instruction-shims.cjs --write
 node repo/scripts/sync-agent-instruction-shims.cjs --check
 node repo/scripts/sync-repo-doc-contract.cjs --write
@@ -21,13 +21,13 @@ node repo/scripts/sync-repo-doc-contract.cjs --check
 
 To inspect source update status:
 
-```powershell
+```bash
 node repo/scripts/watch-project-sources.cjs
 ```
 
 To run the same active third-party commit drift check used by the scheduled PR notifier:
 
-```powershell
+```bash
 node repo/scripts/check-project-source-updates.cjs
 ```
 
@@ -51,7 +51,7 @@ For normal human setup, keep the journey short:
 10. Answer the complete setup wizard before any preference, target, or Codex configuration write. One semantic model drives chat, terminal, piped, flag, plan, JSON, summary, and execution modes, and rejects unexpected extra non-empty piped answers for every host before mutation. The normal Codex capacity recommendation is one helper in both Codex multi-agent modes, V1 (`multi_agent`) and V2 (`multi_agent_v2`). V1 refuses zero and keeps max_depth at 1. V2 keeps its existing formula and explicit root-only opt-out. Counts are memory backstops, never a strict launch profile or launch permission. Effective runtime details, exact keys, root-inclusive capacity arithmetic, backups, and restore commands appear only in a technical proposal. Structurally complete user-owned controls already matching the selected outcome are preserved byte-for-byte without `apply`, editor, backup, replacement, or Toolkit markers; different replaceable controls require one `apply` confirmation. Isolated malformed recognised Toolkit marker material may receive the same explicit proposal/`apply` transaction only when one regular active config, valid UTF-8/TOML, one effective explicit table, canonical Toolkit assignments, exact affected ranges, and no user or structural ambiguity are proven. Marker-only repair preserves compatible user-owned values; unknown/obsolete markers, mixed families, interleaved content, unsupported tables/topology, and stale proposals remain unchanged and fail closed. Unsupported child tables of V2 (`multi_agent_v2`), explicit false or non-boolean V2 enablement, and unknown or unsupported detection make no mutation. Current host paths without verified admission, medium effort, and child-only non-fast enforcement stay root-only. Codex Security never raises normal capacity automatically or relabels a sequential review as official Deep Scan.
 11. The current wizard groups `Updates and reports`, `Computer performance`, and `Toolkit in your coding apps`. It reports dynamic totals, shows one quick index, numbers resolved questions contiguously, and letters choices deterministically, with Keep current always A wherever available. You reply `all recommended` or changed-only input such as `1.2=B, 3.1=B` in your own words, and the agent adds the displayed privacy-safe bank reference before passing it to setup, which accepts any letter case and optional hyphens in the reference, and spaces, hyphens, underscores or nothing between the answer's words; the reference prevents reinterpretation against another host, order, target set, recommendation, or choice bank. A live terminal offers one same-process concise-command stage, with Enter falling back to one-at-a-time questions and invalid input re-prompted. Empty or partial input never means all recommended. The Codex wizard shows a helper-capacity choice with one helper recommended. V1 explains why zero is unavailable; V2 allows an explicit root-only opt-out. The Claude wizard does not ask for capacity. Technical runtime, raw setting, backup, and restore details appear only when an explicit advanced repair choice requires a proposal.
 12. The bridge writes into no other app. Antigravity uses the explicit portable skills copy in [Antigravity 2](#antigravity-2).
-13. Meaningful update reports stay enabled by default. Action-required reports open automatically, successful update/refresh/repair/sync reports remain closed, true no-ops create no report, and legacy all-report auto-open state migrates to this failure-only behavior. Toolkit-managed reports/logs older than 7 days are cleaned up best-effort from the Toolkit report/log directory.
+13. Meaningful update reports stay enabled by default. Each report starts with what happened and what to do, with a line to paste to your AI agent after a failure, and the technical details below. Action-required reports open automatically, once per problem, successful update/refresh/repair/sync reports remain closed, true no-ops create no report, and legacy all-report auto-open state migrates to this failure-only behavior. Toolkit-managed reports/logs older than 7 days are cleaned up best-effort from the Toolkit report/log directory.
 
 Codex and Claude Code update Toolkit through their own native plugin systems:
 
@@ -87,6 +87,18 @@ Governance has one entry:
 When Toolkit asks whether to turn on governance, reply yes, no or later in your own words. Yes or no prepares a pull request for you to merge, and counts only while that question is open for this repository.
 
 A setup step that is still running, such as the first sweep drawing the parent issue, waits by itself for up to 15 minutes and then shows its result, so you never type the command again to see it. Every step shows its own line, even one with nothing to do. Setup ends with the one table of its parts; while no controller holds the parent issue, one line under it says what is next: type controller takeover in a new chat.
+
+### Finding What Was Already Decided
+
+In Claude Code, in a repository where Toolkit's GitHub governance is on, Toolkit searches the repository's tasks, rows, decisions, pull requests and documents with the words of each message you type and shows the agent the closest ones, with links, before it answers. You do nothing for it, and your message never leaves this computer for it. It takes a few seconds at most, never holds your message, and stays quiet for short answers such as "ok go" and for messages another chat sent.
+
+Any agent on any app can look by itself, with governance on or off:
+
+- `node repo/scripts/toolkit-lookup.cjs --find "<topic>"`: the closest records on a topic.
+- `--name <decision tag, #number or GitHub link>`: one record, what it names and what names it.
+- `--affected <draft file, decision tag or link>`: the open rows a new or changed decision may have made wrong. It is a first list, never all of them.
+
+What it finds is checked on GitHub before it is shown. When GitHub cannot be read, or time runs out, the answer says since when its records were last checked; it never says "nothing found" for a search it could not make. A decision that a newer one replaced says so wherever it is shown. A pull request by somebody who cannot write to the repository is left out until it is merged, and so is such a person's task where decision tags are in use; asking for one by its number says so. To be quick it keeps a copy of the repository's records on this computer, in `~/.ai-agent-toolkit/user-state/tmp/lookup`. The copy holds nothing that is not on GitHub and is made again when it is deleted; the first one can take a few minutes in a large repository. `toolkit cleanup` clears an unused copy and `remove toolkit` removes the folder.
 
 ### Evidence Store
 
@@ -187,13 +199,13 @@ For one workspace only, use the copy below instead.
 
 Preview the copy into one workspace first:
 
-```powershell
+```bash
 node repo/scripts/toolkit-local-bridge.cjs --copy-antigravity-skills --antigravity-project-root <absolute-path>
 ```
 
 After explicit approval of that exact write:
 
-```powershell
+```bash
 node repo/scripts/toolkit-local-bridge.cjs --copy-antigravity-skills --antigravity-project-root <absolute-path> --write
 ```
 
@@ -221,13 +233,13 @@ Default hub path: `%USERPROFILE%\.ai-agent-toolkit\current`.
 
 Audit without writes:
 
-```powershell
+```bash
 node repo/scripts/toolkit-local-bridge.cjs --audit
 ```
 
 Sync already-enabled targets after approval:
 
-```powershell
+```bash
 node repo/scripts/toolkit-local-bridge.cjs --sync-enabled --write
 ```
 
@@ -237,16 +249,15 @@ Point automatic updates at the managed clean Toolkit checkout (PowerShell, for a
 node repo/scripts/toolkit-local-bridge.cjs --repo-path "$env:USERPROFILE\.ai-agent-toolkit\source\ai-agent-toolkit" --repo-branch main --enable-auto-sync --write
 ```
 
-Once the source is recorded, Codex and Claude Code Toolkit plugin SessionStart hooks use the managed checkout as source of truth: they validate the repo and remote, refuse dirty worktrees without stashing or switching, switch the clean managed checkout back to the configured branch if it is on another one, fetch the configured branch, fast-forward only, run hook-light validation (`node repo/scripts/validate-toolkit.cjs` + `node --test repo/tests/toolkit-local-bridge-hook-light.test.cjs`), and then record the updated hub state from the updated repo script. The hook path does not run full suite validation; run full validation manually when needed:
+Once the source is recorded, Codex and Claude Code Toolkit plugin SessionStart hooks use the managed checkout as source of truth: they validate the repo and remote, refuse dirty worktrees without stashing or switching, switch the clean managed checkout back to the configured branch if it is on another one, fetch the configured branch, fast-forward only, run hook-light validation (`node repo/scripts/validate-toolkit.cjs` + `node --test repo/tests/toolkit-local-bridge-hook-light.test.cjs`), and then record the updated hub state from the updated repo script. The hook path does not run full suite validation; CI does, on every pull request and on `main`. When a change touches the bridge, run its tests locally:
 
-```powershell
-npm run validate:all
+```bash
 node --test repo/tests/toolkit-local-bridge.test.cjs repo/tests/toolkit-local-bridge-codex.test.cjs repo/tests/toolkit-local-bridge-claude.test.cjs repo/tests/toolkit-local-bridge-repo-update.test.cjs repo/tests/toolkit-local-bridge-hook-update.test.cjs
 ```
 
 Disable auto-sync:
 
-```powershell
+```bash
 node repo/scripts/toolkit-local-bridge.cjs --disable-auto-sync --write
 ```
 

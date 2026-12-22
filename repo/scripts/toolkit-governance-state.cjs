@@ -64,27 +64,16 @@ function readSmallFile(file, limit, tooLargeCode) {
 
 // ---- identity ---------------------------------------------------------------------------------
 
-// The values of `<section> "<subsection>"` `<key>` in one git config file, as `git config --local
-// --get-all` returns them: section and key names ignore case, the quoted subsection does not;
-// include directives are not followed (git does not follow them for --local either).
-function gitConfigValues(text, section, subsection, key) {
-  const values = [];
-  const wantSection = section.toLowerCase();
-  const wantKey = key.toLowerCase();
-  scanGitConfig(text, (name, sub, variable, hasValue, raw) => {
-    if (name === wantSection && sub === subsection && variable === wantKey) values.push(hasValue ? parseGitConfigValue(raw) : '');
-  });
-  return values;
-}
-
-// Walks one git config file's lines as gitConfigValues reads them, calling `visit(section, subsection,
+// Walks one git config file's lines as configValues reads them, calling `visit(section, subsection,
 // key, hasValue, raw)` for each variable (section and key lowercased, a dotted legacy subsection too).
 // Returns how many lines it could not place in git's own grammar: not blank, not a comment, not a
-// section header of plain name characters, not a variable followed by nothing or `=`, or a value with
-// an unclosed quote or an escape git does not know. Such a line may be one git also refuses (a damaged
-// file), or one git reads that this reader does not (configDamaged asks git about those).
-const CONFIG_BLANK = /^[ \t\r]*$/;
-const CONFIG_COMMENT = /^[ \t\r]*[#;]/;
+// section header of plain name characters, not a variable followed by nothing or `=`, a value with an
+// unclosed quote or an escape git does not know, or any line holding a carriage return that is not
+// part of a CRLF ending (git reads one as whitespace in some places and as a character in others).
+// Such a line may be one git also refuses (a damaged file), or one git reads that this reader does
+// not: configValues asks git about those and then takes git's own answer.
+const CONFIG_BLANK = /^[ \t]*$/;
+const CONFIG_COMMENT = /^[ \t]*[#;]/;
 function scanGitConfig(text, visit) {
   let section = null;
   let subsection = null;
@@ -92,8 +81,8 @@ function scanGitConfig(text, visit) {
   const lines = String(text).replace(/^﻿/, '').split(/\r?\n/);
   for (let index = 0; index < lines.length; index += 1) {
     let line = lines[index];
-    // Git's own whitespace here is a space, a tab or a carriage return, nothing wider.
-    const header = /^[ \t\r]*\[([^\]"\s]+)(?:[ \t]+"((?:[^"\\]|\\.)*)")?\](.*)$/.exec(line);
+    if (line.includes('\r')) { unplaced += 1; continue; }
+    const header = /^[ \t]*\[([^\]"\s]+)(?:[ \t]+"((?:[^"\\]|\\.)*)")?\](.*)$/.exec(line);
     if (header) {
       let name = header[1];
       let sub = header[2] === undefined ? null : header[2].replace(/\\(.)/g, '$1');
@@ -104,43 +93,53 @@ function scanGitConfig(text, visit) {
       subsection = sub;
       line = header[3];
       if (CONFIG_BLANK.test(line) || CONFIG_COMMENT.test(line)) continue;
-    } else if (/^[ \t\r]*\[/.test(line)) {
+    } else if (/^[ \t]*\[/.test(line)) {
       section = null;
       unplaced += 1;
       continue;
     }
-    const variable = /^[ \t\r]*([A-Za-z][A-Za-z0-9-]*)[ \t\r]*(=?)(.*)$/.exec(line);
+    const variable = /^[ \t]*([A-Za-z][A-Za-z0-9-]*)[ \t]*(=?)(.*)$/.exec(line);
     if (!variable) {
       if (!CONFIG_BLANK.test(line) && !CONFIG_COMMENT.test(line)) unplaced += 1;
       continue;
     }
-    // Continuation lines belong to this variable whether or not it is the one wanted.
-    let raw = variable[3];
-    while (/(^|[^\\])(\\\\)*\\$/.test(raw) && index + 1 < lines.length) {
-      raw = raw.slice(0, -1) + lines[index + 1];
-      index += 1;
+    // A key with no `=` must end its line: git refuses anything after it, a backslash included.
+    if (variable[2] !== '=') {
+      if (variable[3] !== '') unplaced += 1;
+      if (section !== null) visit(section, subsection, variable[1].toLowerCase(), false, '');
+      continue;
     }
-    const placed = variable[2] === '=' ? gitValueWellFormed(raw) : CONFIG_BLANK.test(raw);
-    if (!placed) unplaced += 1;
-    if (section !== null) visit(section, subsection, variable[1].toLowerCase(), variable[2] === '=', raw);
+    // A value goes on to the next line only where git's own value reader does: a backslash ending the
+    // line outside a comment (inside quotes too). Those lines belong to this variable whether or not
+    // it is the one wanted. A backslash ending the file's last line is left to git.
+    let raw = variable[3];
+    let end = gitValueLine(raw, false);
+    while (end.state === 'continue' && index + 1 < lines.length && !lines[index + 1].includes('\r')) {
+      index += 1;
+      raw = raw.slice(0, -1) + lines[index];
+      end = gitValueLine(lines[index], end.quoted);
+    }
+    if (end.state !== 'ok') unplaced += 1;
+    if (section !== null) visit(section, subsection, variable[1].toLowerCase(), true, raw);
   }
   return unplaced;
 }
 
-// Whether a value (after `=`, continuations joined) is one git reads: every quote closed before a
-// comment or the end, and every backslash one of git's escapes.
-function gitValueWellFormed(raw) {
-  let quoted = false;
-  for (let index = 0; index < raw.length; index += 1) {
-    const char = raw[index];
-    if (!quoted && (char === '#' || char === ';')) return true;
+// One line of a value (after `=`), read as git reads it: 'ok' when it ends there, 'continue' when a
+// backslash outside a comment ends the line, 'bad' for an unclosed quote at the end or an escape git
+// does not know. `quoted` carries an open quote over from the line before.
+function gitValueLine(text, quoted) {
+  for (let index = 0; index < text.length; index += 1) {
+    const char = text[index];
+    if (!quoted && (char === '#' || char === ';')) return { state: 'ok' };
     if (char === '"') quoted = !quoted;
     else if (char === '\\') {
-      if (index + 1 >= raw.length || !'ntb"\\'.includes(raw[index + 1])) return false;
+      if (index + 1 >= text.length) return { state: 'continue', quoted };
+      if (!'ntb"\\'.includes(text[index + 1])) return { state: 'bad' };
       index += 1;
     }
   }
-  return !quoted;
+  return { state: quoted ? 'bad' : 'ok' };
 }
 
 // Why git cannot read this checkout at all, when the identity read can tell from the files alone:
@@ -155,30 +154,72 @@ const UNREADABLE_TEXT = Object.freeze({
 });
 function unreadableRepositoryText(reason) { return UNREADABLE_TEXT[reason] || null; }
 
-// Whether a git config file is damaged: it holds a NUL byte (zero-filled, binary or UTF-16, none of
-// which git reads as config), or a line this reader cannot place that git itself also refuses. Only
-// in that last case is git asked (`git config --file <path> --list`), so a well-formed config costs
-// no subprocess; a git that cannot be started or answered there counts as refused (fail closed).
-function configDamaged(root, file, bytes, runGit) {
-  if (bytes.includes(0)) return true;
-  if (scanGitConfig(bytes.toString('utf8'), () => {}) === 0) return false;
-  let run;
-  try { run = (runGit || bindingCache.defaultRunGit)(['config', '--no-includes', '--file', file, '--list'], { cwd: root, timeout: bindingCache.GIT_TIMEOUT_MS }); } catch { return true; }
-  return !run || run.status !== 0;
+// The values of `<section> "<subsection>"` `<key>` in one git config file (`bytes`, read from `file`),
+// as `git config --file <file> --get-all` returns them, or null when the file is damaged: it holds a
+// NUL byte (zero-filled, binary or UTF-16, none of which git reads as config), or git itself refuses
+// it. Section and key names ignore case, the quoted subsection does not; includes are not followed.
+// A file this reader can place line by line is read here with no subprocess. Otherwise git is asked
+// once (`git config --file <path> --list -z`, run in `cwd`) and its own answer is the one used, so a
+// line git reads that this reader cannot place never drops or misfiles a value, and one git refuses
+// is never read. A git that cannot be started or answered there counts as refused (fail closed).
+function configValues(cwd, file, bytes, section, subsection, key, runGit) {
+  if (bytes.includes(0)) return null;
+  let entries = placedConfig(bytes);
+  if (entries === null) {
+    let run;
+    try { run = (runGit || bindingCache.defaultRunGit)(['config', '--no-includes', '--file', file, '--list', '-z'], { cwd, timeout: bindingCache.GIT_TIMEOUT_MS }); } catch { return null; }
+    if (!run || run.status !== 0) return null;
+    entries = listedConfig(run.stdout);
+  }
+  const [wantSection, wantKey] = [section.toLowerCase(), key.toLowerCase()];
+  return entries.filter(entry => entry.section === wantSection && entry.subsection === subsection && entry.key === wantKey).map(entry => entry.value ?? '');
 }
 
-// Whether this worktree's HEAD is damaged: present but neither `ref: refs/...` nor an object id, as a
-// zero-filled HEAD is. A HEAD that is missing is left to git (hand-made test repositories have none),
-// and a symbolic link (an old git layout) only needs to point into refs/.
+// Every variable in one git config file's bytes, in order, as { section, subsection, key, value } (value
+// null for a key with no `=`), or null when the file holds a NUL byte or a line the reader cannot place:
+// git must then be asked. Includes are not followed.
+function placedConfig(bytes) {
+  if (bytes.includes(0)) return null;
+  const entries = [];
+  const unplaced = scanGitConfig(bytes.toString('utf8'), (section, subsection, key, hasValue, raw) => entries.push({ section, subsection, key, value: hasValue ? parseGitConfigValue(raw) : null }));
+  return unplaced === 0 ? entries : null;
+}
+
+// The same entries from `git config --list -z`: each is `name` NEWLINE `value` NUL, or `name` NUL for a
+// key with no value. Git lowercases the section and key and prints a quoted subsection as written.
+function listedConfig(stdout) {
+  return String(stdout || '').split('\0').filter(Boolean).map((entry) => {
+    const newline = entry.indexOf('\n');
+    const name = newline === -1 ? entry : entry.slice(0, newline);
+    const [first, last] = [name.indexOf('.'), name.lastIndexOf('.')];
+    return { section: name.slice(0, first), subsection: first === last ? null : name.slice(first + 1, last), key: name.slice(last + 1), value: newline === -1 ? null : entry.slice(newline + 1) };
+  });
+}
+
+// Whether this worktree's HEAD is damaged, judged as git's own check (validate_headref) judges it, so
+// governance reports an ERROR exactly where git no longer opens the repository: a symbolic link must
+// point into refs/; a file's first 255 bytes must start with `ref:`, any whitespace and `refs/`, or
+// with a 40-character object id in either case (any text may follow). Windows keeps a link's target with
+// backslashes, which git reads as slashes. A HEAD that is missing is left to git (hand-made test
+// repositories have none).
+const HEAD_READ_BYTES = 255;
 function headDamaged(gitDir) {
   const file = path.join(gitDir, 'HEAD');
   let stat;
   try { stat = fs.lstatSync(file); } catch { return false; }
   try {
-    if (stat.isSymbolicLink()) return !/^refs\//.test(fs.readlinkSync(file));
-    if (!stat.isFile() || stat.size > GIT_FILE_READ_LIMIT) return true;
-    const text = fs.readFileSync(file).toString('latin1');
-    return !/^(?:ref:[ \t]*refs\/[^\0\s]+|[0-9a-f]{40}(?:[0-9a-f]{24})?)[ \t]*\r?\n?$/.test(text);
+    if (stat.isSymbolicLink()) {
+      const target = fs.readlinkSync(file);
+      return !(process.platform === 'win32' ? target.replaceAll('\\', '/') : target).startsWith('refs/');
+    }
+    if (!stat.isFile()) return true;
+    const buffer = Buffer.alloc(HEAD_READ_BYTES);
+    const fd = fs.openSync(file, 'r');
+    let length;
+    try { length = fs.readSync(fd, buffer, 0, HEAD_READ_BYTES, 0); } finally { fs.closeSync(fd); }
+    const text = buffer.subarray(0, length).toString('latin1');
+    if (/^ref:[ \t\n\r]*refs\//.test(text)) return false;
+    return !/^[0-9a-fA-F]{40}/.test(text);
   } catch { return true; }
 }
 
@@ -297,9 +338,9 @@ function readIdentity(cwd, { runGit = null } = {}) {
   const dirs = gitDirs(root);
   const configFile = path.join(dirs.commonDir, 'config');
   const configBytes = readSmallFile(configFile, GIT_CONFIG_READ_LIMIT, 'GIT_CONFIG_TOO_LARGE');
-  if (configBytes && configDamaged(root, configFile, configBytes, runGit)) return { root, valid: false, reason: 'config-unreadable' };
+  const origins = configBytes ? configValues(root, configFile, configBytes, 'remote', 'origin', 'url', runGit) : [];
+  if (origins === null) return { root, valid: false, reason: 'config-unreadable' };
   if (headDamaged(dirs.gitDir)) return { root, valid: false, reason: 'repository-unreadable' };
-  const origins = configBytes ? gitConfigValues(configBytes.toString('utf8'), 'remote', 'origin', 'url') : [];
   if (origins.length === 0 || (origins.length === 1 && origins[0].trim() === '')) return { root, valid: false, reason: 'origin-missing' };
   if (origins.length !== 1) return { root, valid: false, reason: 'origin-ambiguous' };
   const remote = validateRemoteIdentity(origins[0]);
@@ -406,17 +447,6 @@ function workingBindingStoreRepository(root) {
     if (!bytes) return null;
     const parsed = JSON.parse(bytes.toString('utf8').replace(/^﻿/, ''));
     return bindingProblems(parsed, readIdentity(root)).length === 0 && parsed.store ? parsed.store.repository : null;
-  } catch { return null; }
-}
-
-// The check names the working tree's binding requires, or null. Compared with the merged binding's
-// only; it never decides anything on its own.
-function workingBindingRequiredChecks(root) {
-  try {
-    const bytes = readSmallFile(path.join(root, ...BINDING_FILE), BINDING_READ_LIMIT, 'BINDING_TOO_LARGE');
-    if (!bytes) return null;
-    const result = committedBindingPolicy(bytes.toString('utf8'), readIdentity(root));
-    return result.valid ? result.required_checks : null;
   } catch { return null; }
 }
 
@@ -977,7 +1007,52 @@ function refreshMergedBinding(cwd, options = {}, { runGit, timeout, deadline, no
   } catch (error) { return { refreshed: false, error: codeOf(error) }; }
 }
 
+const RULES_TEXT = Object.freeze({
+  ENABLED: 'Global rules and coding gates, plus GitHub governance: programme records, decision traces and evidence custody.',
+  UNAVAILABLE: "Couldn't check governance. Continue with global rules and coding gates; no governance effects or standing task auto-merge until it can be checked.",
+  ERROR: 'Global rules and coding gates. The binding merged on the default branch cannot be used, so governed records, gate admission and finality hold until a pull request fixes it.',
+  REPOSITORY_UNREADABLE: 'Global rules and coding gates. Git cannot read this repository here, so governance cannot be read: governed records, gate admission and finality hold until git can read it. Never treat this as ENABLED or as DISABLED.',
+  DISABLED: 'Global rules and coding gates, without GitHub governance. Any governed block in AGENTS.md is an old copy and is not followed.',
+  UNDECIDED: `GitHub governance is not decided yet, so it counts as off: work continues under the global rules, without governance effects or standing task auto-merge, and nothing waits on the answer, and Toolkit asks once per session. An account that can write decides by answering yes, no or later when Toolkit asks, or by saying toolkit governance and following its steps.`,
+});
+// The step for a repository git cannot read (rule E1), wherever a command names it.
+const UNREADABLE_STEP = "`git status` names what it cannot read; restore that file from a good copy (a backup, or a fresh clone's).";
+
+// The lines toolkit governance status prints for a state (toolkit-governance.cjs).
+function stateLabel(state) {
+  return state.state.replace(/_/g, ' ');
+}
+
+function stateLines(state) {
+  if (state.rule === 'E1') return ['State: ERROR', `Rules: ${RULES_TEXT.REPOSITORY_UNREADABLE}`, `Problem: ${unreadableRepositoryText(state.reason)} (${state.reason}). ${UNREADABLE_STEP}`, ...(state.root ? [`Repository: ${state.root}`] : [])];
+  if (state.state === 'ERROR') return ['State: ERROR', `Rules: ${RULES_TEXT.ERROR}`, `Problem: ${(state.merged && state.merged.problems.join(', ')) || 'unreadable'}`, ...(state.root ? [`Repository: ${state.root}`] : [])];
+  const key = state.state;
+  const lines = [`State: ${stateLabel(state)}`, `Rules: ${RULES_TEXT[key]}`];
+  if (state.root) lines.push(`Repository: ${state.root}`);
+  if (state.rule === 'R1') lines.push(`Folder: ${state.folder} (not a git repository, so DISABLED automatically).`);
+  if (state.rule === 'M1') lines.push('Decided by the programme binding merged on the default branch, so no computer asks.');
+  if (state.rule === 'M2') lines.push('The programme binding merged on the default branch sets governance to disabled; only an owner-merged pull request turns it back on.');
+  if (state.rule === 'S1') lines.push('An evidence store named by an exact programme binding: agent-managed, never governed and never asked about.');
+  if (state.rule === 'R1s') lines.push("A scratch clone in another repository's ignored .tmp folder: never governed and never asked about.");
+  if (state.rule === 'L1') lines.push('Off: you said no in this copy of the repository (nothing committed). Say toolkit governance to set it up.');
+  for (const note of state.notes || []) if (NOTE_TEXT[note]) lines.push(NOTE_TEXT[note](state));
+  if (state.rule === 'R8') lines.push(`DISABLED automatically, not on github.com: ${state.host ? `this repository is on ${state.host}` : state.reason === 'origin-ambiguous' ? 'there is more than one origin remote' : 'there is no github.com origin remote'}. Toolkit asks about GitHub governance if the repository moves to github.com.`);
+  return lines;
+}
+
+const NOTE_TEXT = Object.freeze({
+  'could-not-check-governance': () => "Couldn't check governance. Ordinary work continues without governance effects or standing task auto-merge until it can be checked.",
+  'binding-v2-migration-offered': () => 'The merged binding is version 1; the next setup pull request moves it to version 2.',
+  'last-refresh-failed': state => lastRefreshFailedText(state),
+  'merged-binding-stale': () => 'The last read of the merged binding is over 24 hours old, so governed records, gate admission and finality hold until it is read again online.',
+  'binding-belongs-to-other-repository': state => `The default branch's binding belongs to ${state.merged.foreign_repository}, so it does not apply here.`,
+  'pending-binding-merge': () => 'Pending: the working tree has a programme binding; merge it on the default branch to apply it.',
+});
+
 module.exports = Object.freeze({
+  stateLabel,
+  stateLines,
+  UNREADABLE_STEP,
   SCHEMA,
   STATES,
   TRACKING_HOST,
@@ -1007,7 +1082,6 @@ module.exports = Object.freeze({
   bindingStoreRepository,
   workingBindingStoreRepository,
   bindingRequiredChecks,
-  workingBindingRequiredChecks,
   taskAutoMerge,
   mergeTrain,
   mergedSwitches,
@@ -1030,7 +1104,9 @@ module.exports = Object.freeze({
   workingBindingPolicy,
   userStateDirectory,
   bindingProblems,
-  gitConfigValues,
+  configValues,
+  placedConfig,
+  listedConfig,
   UNREADABLE_REPOSITORY,
   unreadableRepositoryText,
   findGitRoot,

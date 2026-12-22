@@ -9,6 +9,7 @@ const state = require('../../skills/github-program-reconciler/scripts/programme-
 const cli = require('../../skills/github-program-reconciler/scripts/programme.cjs');
 const { FakeGitHub } = require('./toolkit-programme-fake-github.cjs');
 const { gatedChild } = require('./toolkit-programme-fake-github.cjs');
+const { placed } = require('./support/queue-numbers.cjs');
 
 const SHA_A = 'a'.repeat(40);
 const SHA_B = 'b'.repeat(40);
@@ -16,17 +17,17 @@ const writer = { session: 'controller-1', prefix: 'INT-TK421-' };
 const green = name => ({ __typename: 'CheckRun', databaseId: 1, name, status: 'COMPLETED', conclusion: 'SUCCESS', isRequired: false, checkSuite: { app: { databaseId: 15368 }, workflowRun: { event: 'pull_request', file: { path: '.github/workflows/validate.yml' } } } });
 
 const CATALOGUE = [
-  { issue: 423, label: 'C2', class: 'COMMITTED', parent: 421, order: 1, lane: 'integration' },
-  { issue: 467, label: 'Shared H', class: 'COMMITTED', parent: 421, order: 2, lane: 'integration' },
-  { issue: 469, label: 'H1 Codex', class: 'COMMITTED', parent: 467, order: 3, lane: 'codex', owner_prefix: 'CDX-TK469-' },
-  { issue: 470, label: 'H2 Claude', class: 'COMMITTED', parent: 467, order: 4, lane: 'claude' },
-  { issue: 459, label: 'S1-A', class: 'COMPLETED', parent: 421, order: 3 },
-  { issue: 422, label: 'C1 predecessor', class: 'RETIRED', parent: 421, order: 4 },
-  { issue: 425, label: 'Q', class: 'OPTIONAL', parent: null, order: 0 },
-  { issue: 499, label: 'R1', class: 'COMMITTED', parent: null, order: 5 },
+  { issue: 423, class: 'COMMITTED', parent: 421, order: 1, lane: 'integration' },
+  { issue: 467, class: 'COMMITTED', parent: 421, order: 2, lane: 'integration' },
+  { issue: 469, class: 'COMMITTED', parent: 467, order: 3, lane: 'codex', owner_prefix: 'CDX-TK469-' },
+  { issue: 470, class: 'COMMITTED', parent: 467, order: 4, lane: 'claude' },
+  { issue: 459, class: 'COMPLETED', parent: 421, order: 3 },
+  { issue: 422, class: 'RETIRED', parent: 421, order: 4 },
+  { issue: 425, class: 'OPTIONAL', parent: null, order: 0 },
+  { issue: 499, class: 'COMMITTED', parent: null, order: 5 },
 ];
 
-function setup({ repository = 'acme/app', parentIssue = 421, outcomes = CATALOGUE, issues = null, version = '3.9.1', controller = writer, initialiseParent = true } = {}) {
+function setup({ repository = 'acme/app', parentIssue = 421, outcomes = CATALOGUE, issues = null, version = '3.9.1', controller = writer, initialiseParent = true, numbers = true } = {}) {
   const github = new FakeGitHub({ repository, store: 'acme/state-store' });
   const binding = {
     schema: state.SCHEMA.binding, repository, parent_issue: parentIssue, record_prefix: 'INT-TK421-', writer_prefix: 'INT-TK421-',
@@ -44,10 +45,10 @@ function setup({ repository = 'acme/app', parentIssue = 421, outcomes = CATALOGU
   let clock = 0;
   const store = new state.StateStore({ transport: github, store: binding.store, now: () => `T${clock += 1}`, toolkitVersion: version });
   const parent = state.claimDocument(state.newParent({ repository, parentIssue, outcomes }), controller, {});
-  if (initialiseParent) store.write('parent', parentIssue, parent, { sha: null, previous: null });
+  if (initialiseParent) store.write('parent', parentIssue, numbers ? placed(parent) : parent, { sha: null, previous: null });
   const reconciler = (who = controller) => new state.Reconciler({
     store, reader: new state.ProgrammeGraphReader({ transport: github, repository }),
-    mutator: new state.GitHubMutator({ transport: github, repository }), binding, writer: who, toolkitVersion: version,
+    mutator: Object.assign(new state.GitHubMutator({ transport: github, repository }), { pause: () => {} }), binding, writer: who, toolkitVersion: version,
   });
   return { github, store, binding, reconciler, repository, parentIssue };
 }
@@ -816,9 +817,9 @@ test('a detached closed task with open work under it is attached again and the p
   for (const shape of ['native grandchild', 'catalogued grandchild']) {
     const f = completionFixture({
       outcomes: [
-        { issue: 600, label: 'Closed with open work', class: 'COMPLETED', parent: 421, order: 1 },
-        { issue: 601, label: 'Open grandchild', class: 'COMMITTED', parent: 600, order: 2 },
-        { issue: 602, label: 'Closed', class: 'COMPLETED', parent: 421, order: 3 },
+        { issue: 600, class: 'COMPLETED', parent: 421, order: 1 },
+        { issue: 601, class: 'COMMITTED', parent: 600, order: 2 },
+        { issue: 602, class: 'COMPLETED', parent: 421, order: 3 },
       ],
       issues: github => {
         github.addIssue(600, { state: 'closed' });
@@ -838,8 +839,8 @@ test('a detached closed task with open work under it is attached again and the p
 test('an open catalogued task that cannot attach blocks parent completion', () => {
   const f = completionFixture({
     outcomes: [
-      { issue: 610, label: 'Closed', class: 'COMPLETED', parent: 421, order: 1 },
-      { issue: 611, label: 'Open, not attached', class: 'COMMITTED', parent: 421, order: 2 },
+      { issue: 610, class: 'COMPLETED', parent: 421, order: 1 },
+      { issue: 611, class: 'COMMITTED', parent: 421, order: 2 },
     ],
     issues: github => {
       github.addIssue(610, { state: 'closed', parent: 421 });
@@ -865,11 +866,11 @@ test('an open catalogued task that cannot attach blocks parent completion', () =
 function detachFixture({ binding = 'enabled, no keys' } = {}) {
   const f = setup({
     outcomes: [
-      { issue: 620, label: 'Finished', class: 'COMPLETED', parent: 421, order: 1 },
-      { issue: 621, label: 'Finished, open sub-issue', class: 'COMPLETED', parent: 421, order: 2 },
-      { issue: 622, label: 'Finished, open PR', class: 'COMPLETED', parent: 421, order: 3 },
-      { issue: 623, label: 'Open', class: 'COMMITTED', parent: 421, order: 4 },
-      { issue: 624, label: 'Retired', class: 'RETIRED', parent: 421, order: 5 },
+      { issue: 620, class: 'COMPLETED', parent: 421, order: 1 },
+      { issue: 621, class: 'COMPLETED', parent: 421, order: 2 },
+      { issue: 622, class: 'COMPLETED', parent: 421, order: 3 },
+      { issue: 623, class: 'COMMITTED', parent: 421, order: 4 },
+      { issue: 624, class: 'RETIRED', parent: 421, order: 5 },
     ],
     issues: github => {
       github.addIssue(620, { state: 'closed', parent: 421 });
@@ -946,7 +947,7 @@ test('a detach whose task reopened after planning is not written', () => {
 // than complete the parent first.
 function finishedTasks(count, extra = () => {}, { open = true } = {}) {
   const outcomes = [];
-  for (let i = 0; i < count; i += 1) outcomes.push({ issue: 600 + i, label: `F${i}`, class: 'COMPLETED', parent: 421, order: i + 1 });
+  for (let i = 0; i < count; i += 1) outcomes.push({ issue: 600 + i, class: 'COMPLETED', parent: 421, order: i + 1 });
   const f = setup({ outcomes, issues: github => { for (const outcome of outcomes) github.addIssue(outcome.issue, { state: 'closed', parent: 421 }); if (open) github.addIssue(700, { state: 'open', parent: 421 }); extra(github); } });
   TIDY_UP_BINDINGS['enabled, no keys'].apply(f.binding);
   return f;
@@ -1049,7 +1050,7 @@ test('apply shows state writes from the same pass on the parent without a second
   const doc = store.read('child', 423).doc;
   const expected = new Date(Date.parse(doc.private.worked_at) + 8 * 60 * 60 * 1000).toISOString().slice(0, 16).replace('T', ' ');
   const parent = github.issues.get(421).body;
-  assert.ok(parent.includes(`|Issue 423|#423|WORKING · LANE HELD|Nobody on it|${expected}|`), 'the parent shows the task\'s last real work (its lifecycle and PR), whatever bookkeeping the pass wrote');
+  assert.ok(parent.includes(`|Issue 423|#423|WORKING · IN PROGRESS|PR #540 open: checks or review|${expected}|`), 'the parent shows the task\'s last real work (its lifecycle and PR), whatever bookkeeping the pass wrote');
   assert.equal(patchCount(github, 421) - before, 1, 'the parent is edited once in this pass');
   const writes = { commits: github.commits, mutations: github.mutations() };
   assert.equal(reconciler().run({ apply: true }).summary, 'No changes');
@@ -1080,7 +1081,7 @@ test('a nested reorder keeps the NOW task time unchanged with parent-owned inten
       change: doc => state.applyPatch('child', doc, { lifecycle: 'ACTIVE' }) });
     reconciler().run({ apply: true });
     assert.equal(reconciler().run().summary, 'No changes');
-    assert.ok(github.issues.get(421).body.includes('|Issue 423|#423|WORKING · LANE HELD|Nobody on it|2026-11-01 14:00|'));
+    assert.ok(github.issues.get(421).body.includes('|Issue 423|#423|NEXT UP|Nobody on it|2026-11-01 14:00|'));
 
     github.issues.get(423).subs.reverse();
     store.now = () => '2026-11-01T07:00:00Z';
@@ -1095,7 +1096,7 @@ test('a nested reorder keeps the NOW task time unchanged with parent-owned inten
     assert.deepEqual(report.holds, []);
     assert.deepEqual(github.issues.get(423).subs, [424, 425]);
     assert.equal(store.read('child', 423).doc.volatile.written_at, '2026-11-01T06:00:00Z');
-    assert.ok(github.issues.get(421).body.includes('|Issue 423|#423|WORKING · LANE HELD|Nobody on it|2026-11-01 14:00|'), 'bookkeeping preserves the last task update time');
+    assert.ok(github.issues.get(421).body.includes('|Issue 423|#423|NEXT UP|Nobody on it|2026-11-01 14:00|'), 'bookkeeping preserves the last task update time');
     assert.equal(patchCount(github, 421) - before, 0, 'an unchanged parent needs no edit');
     const writes = { commits: github.commits, mutations: github.mutations() };
     const again = reconciler().run({ apply: true });
@@ -1105,10 +1106,11 @@ test('a nested reorder keeps the NOW task time unchanged with parent-owned inten
   }
 });
 
-test('an issue-scoped pass keeps every NOW task comment time and skips queued task comments', () => {
-  const outcomes = [423, 424, 425].map((issue, order) => ({ issue, name: `Task ${issue}`, class: 'COMMITTED', parent: 421, order }));
+// No comment moves Last Updated (#1467 row 232, INT-TK1467-5): a sibling's row keeps the time its record gives.
+test('an issue-scoped pass reads every NOW task\'s comments once, skips queued ones, and keeps each sibling\'s time from its record', () => {
+  const outcomes = [423, 424, 425].map((issue, order) => ({ issue, class: 'COMMITTED', parent: 421, order }));
   const { github, store, reconciler } = setup({ outcomes, issues: github => {
-    for (const outcome of outcomes) github.addIssue(outcome.issue, { parent: 421 });
+    for (const outcome of outcomes) github.addIssue(outcome.issue, { title: `Task ${outcome.issue}`, parent: 421 });
   } });
   store.now = () => '2026-11-01T06:13:00Z';
   reconciler().run({ apply: true });
@@ -1118,7 +1120,7 @@ test('an issue-scoped pass keeps every NOW task comment time and skips queued ta
   comment(github, 424, 'Second task update.', { createdAt: '2026-11-01T10:00:00Z' });
   reconciler().run({ apply: true });
   const parent = github.issues.get(421).body;
-  const sibling = '|Task 424|#424|WORKING · LANE HELD|Nobody on it|2026-11-01 18:00|';
+  const sibling = '|Task 424|#424|NEXT UP|Nobody on it|2026-11-01 14:13|';
   assert.ok(parent.includes(sibling));
   for (const apply of [false, true]) {
     const start = github.calls.length;
@@ -1133,12 +1135,11 @@ test('an issue-scoped pass keeps every NOW task comment time and skips queued ta
 
   comment(github, 423, 'A newer update.', { createdAt: '2026-11-01T11:00:00Z' });
   const plan = reconciler().plan({ issue: 423 });
-  assert.ok(plan.effects.find(effect => effect.kind === 'replace_block' && effect.target.issue === 421).body.includes(sibling), 'the scoped plan keeps the sibling comment time');
+  assert.equal(plan.effects.some(effect => effect.kind === 'replace_block' && effect.target.issue === 421), false, 'a newer comment is no work: the scoped plan has no programme page redraw');
   const before = patchCount(github, 421);
   assert.deepEqual(reconciler().run({ issue: 423, apply: true }).holds, []);
-  assert.ok(github.issues.get(421).body.includes(sibling), 'the scoped apply keeps the sibling comment time');
-  assert.equal(patchCount(github, 421) - before, 1);
-  assert.equal(reconciler().run({ issue: 423, apply: true }).summary, 'No changes');
+  assert.equal(github.issues.get(421).body, parent, 'the scoped apply keeps every row and its time');
+  assert.equal(patchCount(github, 421) - before, 0);
 });
 
 test('recovering a parent-owned PR link intent preserves the NOW task time', () => {
@@ -1155,10 +1156,10 @@ test('recovering a parent-owned PR link intent preserves the NOW task time', () 
 
   github.prs.get(540).body = 'Updated pull request details.';
   const prPatches = patchCount(github, 540);
-  let failReadback = true;
+  let failReadback = 5; // every read of one write
   github.intercept(call => {
-    if (failReadback && call.method === 'GET' && call.path.endsWith('/issues/540') && patchCount(github, 540) > prPatches) {
-      failReadback = false;
+    if (failReadback && call.body?.query?.includes('pageHistory') && call.body.variables.number === 540 && patchCount(github, 540) > prPatches) {
+      failReadback -= 1;
       return { status: 502, json: { message: 'Bad gateway' } };
     }
     return undefined;
@@ -1179,7 +1180,7 @@ test('recovering a parent-owned PR link intent preserves the NOW task time', () 
   assert.deepEqual(doc.pending_effects, []);
   const expected = new Date(Date.parse(doc.private.worked_at) + 8 * 60 * 60 * 1000).toISOString().slice(0, 16).replace('T', ' ');
   const parent = github.issues.get(421).body;
-  assert.ok(parent.includes(`|Issue 423|#423|WORKING · LANE HELD|Nobody on it|${expected}|`));
+  assert.ok(parent.includes(`|Issue 423|#423|WORKING · IN PROGRESS|PR #540 open: checks or review|${expected}|`));
   assert.equal(patchCount(github, 421) - before, 0, 'recovery needs no unchanged parent edit');
   assert.deepEqual(store.read('parent', 421).doc.pending_effects, []);
   assert.equal(patchCount(github, 540), prPatches + 1, 'the landed PR link write is not replayed');
@@ -1221,7 +1222,7 @@ test('parent and child blocks are rendered from the same state revision', () => 
   assert.match(childBlock.body, new RegExp(`child=423@${doc.revision} -->`));
   assert.ok(github.issues.get(421).body.includes('## CURRENT\nHand-written controller prose.\n'), 'hand-written text outside the blocks is kept');
   const rows = parentBlock.body.split('\n').map(line => /^\|[^|\n]*\|(#\d+)\|/.exec(line)?.[1]).filter(Boolean);
-  assert.deepEqual(rows, ['#423', '#467', '#469', '#470', '#499', '#425', '#459'], 'active rows by class, priority order and child number, then the latest completed work by close time');
+  assert.deepEqual(rows, ['#423', '#467', '#469', '#470', '#499', '#425', '#459'], 'active rows by queue number, the unplaced one last, then the latest completed work by close time');
   assert.match(parentBlock.body, /\n\n\[Retired \(1\)\]\(https:\/\/github\.com\/acme\/app\/issues\/421#issuecomment-\d+\)$/, 'retired work sits behind one link under the table');
 });
 
@@ -1337,7 +1338,7 @@ test('reclassifying an outcome keeps its identity, document and native link', ()
   store.mutate('parent', 421, { writer, change: doc => state.applyPatch('parent', doc, { outcomes: doc.outcomes.map(entry => (entry.issue === 423 ? { ...entry, class: 'OPTIONAL' } : entry)) }) });
   const report = reconciler().run({ apply: true });
   // The task page shows no class, so only the programme page is redrawn.
-  assert.deepEqual(kinds(report).sort(), ['reorder #423', 'replace_block #421']);
+  assert.deepEqual(kinds(report).sort(), ['replace_block #421']);
   const docAfter = store.read('child', 423).doc;
   assert.equal(docAfter.revision, docBefore.revision);
   assert.deepEqual(docAfter.fence, docBefore.fence);
@@ -1345,17 +1346,17 @@ test('reclassifying an outcome keeps its identity, document and native link', ()
   assert.match(state.findStateBlock(github.issues.get(423).body).block.body, /^<!-- Task status: QUEUED\b/m);
 });
 
-// A parent written by 3.12.0: `order` counted within each old class, so the old numbers tie across
-// classes and child number breaks the ties until the migration renumbers them.
+// A parent written by 3.12.0: `order` was Toolkit's own automatic order, never a number the controller gave, so
+// the same pass that converts the classes takes it away, and the titles it saved beside a task with it.
 const LEGACY_OUTCOMES = Object.freeze([
-  { issue: 12, class: 'CORE', parent: 7, order: 0 },
+  { issue: 12, class: 'CORE', parent: 7, order: 0, name: 'The name it once had', label: 'X1' },
   { issue: 9, class: 'CORE', parent: 7, order: 1 },
   { issue: 8, class: 'HARDENING', parent: 7, order: 0 },
   { issue: 11, class: 'LATER', parent: 7, order: 0 },
   { issue: 10, class: 'COMPLETED', parent: 7, order: 0 },
 ]);
 const legacySetup = (options = {}) => setup({
-  repository: 'other/tool', parentIssue: 7, outcomes: LEGACY_OUTCOMES.map(outcome => ({ ...outcome })),
+  repository: 'other/tool', parentIssue: 7, numbers: false, outcomes: LEGACY_OUTCOMES.map(outcome => ({ ...outcome })),
   issues: gh => { for (const outcome of LEGACY_OUTCOMES) gh.addIssue(outcome.issue, { parent: outcome.parent, state: outcome.class === 'COMPLETED' ? 'closed' : 'open' }); },
   ...options,
 });
@@ -1366,20 +1367,19 @@ test('older classes are converted by the sweep itself, once, recorded, and a lat
   const first = reconciler().run({ apply: true });
   assert.deepEqual(first.holds, []);
   assert.equal(codes(first).includes('CLASS_LEGACY #7'), false, 'nothing is left for the controller to save by hand');
-  assert.equal(codes(first).some(code => code.startsWith('ORDER_TIE')), false, 'the renumbered order has no ties');
   const update = first.effects.find(effect => effect.kind === 'release_update');
   assert.equal(first.results.find(result => result.kind === 'release_update').outcome, 'DONE');
-  assert.match(update.text, /^Run the release data update legacy-task-classes on #7's state document, once, and record it$/);
+  assert.match(update.text, /^Run the release data updates legacy-task-classes, queue-numbers, saved-names on #7's state document, once, and record it$/);
   const stored = store.read('parent', 7).doc;
   assert.deepEqual(stored.outcomes.map(entry => [entry.issue, entry.class, entry.order]),
-    [[12, 'COMMITTED', 0], [9, 'COMMITTED', 1], [8, 'COMMITTED', 2], [11, 'COMMITTED', 3], [10, 'COMPLETED', 0]]);
-  assert.deepEqual(Object.keys(stored.private.release_updates), ['legacy-task-classes']);
+    [[12, 'COMMITTED', 0], [9, 'COMMITTED', 0], [8, 'COMMITTED', 0], [11, 'COMMITTED', 0], [10, 'COMPLETED', 0]]);
+  assert.equal(stored.outcomes.some(entry => 'name' in entry || 'label' in entry), false, 'the saved titles are gone');
+  assert.deepEqual(Object.keys(stored.private.release_updates).sort(), ['legacy-task-classes', 'queue-numbers', 'saved-names']);
   assert.deepEqual({ ...stored.private.release_updates['legacy-task-classes'], first: 'set', last: 'set' }, { first: 'set', last: 'set', count: 1, toolkit: '3.9.1' });
 
-  // The native order follows the converted queue on the next pass: the old CORE, HARDENING, LATER
-  // sequence becomes the priority.
+  // Nothing is numbered for the controller: with no numbers the native order is by child number, finished last.
   reconciler().run({ apply: true });
-  assert.deepEqual(github.issues.get(7).subs, [12, 9, 8, 11, 10]);
+  assert.deepEqual(github.issues.get(7).subs, [8, 9, 11, 12, 10]);
   const revision = store.read('parent', 7).doc.revision;
   const later = reconciler().run({ apply: true });
   assert.equal(later.effects.some(effect => effect.kind === 'release_update' || effect.kind === 'reorder'), false, 'a later pass runs no update and moves nothing');
@@ -1395,7 +1395,7 @@ test('a dry run, a task-scoped pass and a parent file run no release update; the
   const { store, reconciler } = legacySetup();
   const before = store.read('parent', 7).doc;
   const dry = reconciler().run({ apply: false });
-  assert.deepEqual(dry.effects.filter(effect => effect.kind === 'release_update').map(effect => effect.text), ["Run the release data update legacy-task-classes on #7's state document, once, and record it"]);
+  assert.deepEqual(dry.effects.filter(effect => effect.kind === 'release_update').map(effect => effect.text), ["Run the release data updates legacy-task-classes, queue-numbers, saved-names on #7's state document, once, and record it"]);
   const scoped = reconciler().run({ issue: 12, apply: true });
   assert.equal(scoped.effects.some(effect => effect.kind === 'release_update'), false);
   assert.match(codes(scoped).join(' '), /CLASS_LEGACY #7/, 'a scoped pass still reports the old classes');
@@ -1421,7 +1421,7 @@ test('a release update that fails is one RELEASE_UPDATE_FAILED finding while the
   const failed = ready.findings.filter(entry => entry.code === 'RELEASE_UPDATE_FAILED');
   assert.equal(failed.length, 1);
   assert.match(failed[0].detail, /always-fails failed on the programme's state document: broken on purpose/);
-  assert.deepEqual(Object.keys(store.read('parent', 7).doc.private.release_updates), ['legacy-task-classes'], 'a failed update is not recorded as run');
+  assert.deepEqual(Object.keys(store.read('parent', 7).doc.private.release_updates), state.RELEASE_UPDATES.map(entry => entry.id), 'a failed update is not recorded as run');
 });
 
 test('a moved PR head marks evidence STALE_HEAD and updates both projections together', () => {
@@ -1451,7 +1451,7 @@ test('a moved PR head marks evidence STALE_HEAD and updates both projections tog
   assert.match(parentBlock, new RegExp(`423:${doc.revision}\\b`));
   assert.match(childBlock, new RegExp(`child=423@${doc.revision} -->`));
   assert.match(childBlock, /^\|[^|]*\|#540\|OPEN\b[^|]*\|-\|$/m, 'the open PR leads the PR GRAPH; GitHub shows its head');
-  assert.match(parentBlock, /^\|Issue 423\|#423\|WORKING · LANE HELD\|Progress: 0\/1, Nobody on it\|-\|\d+\|$/m, 'an open PR with no live gate session is started work that waits');
+  assert.match(parentBlock, /^\|Issue 423\|#423\|WORKING · IN PROGRESS\|Progress: 0\/1, PR #540 open: checks or review\|-\|\d+\|$/m, 'an open PR in checks or review is work in progress, with no live gate session');
 });
 
 test('a body edited between read and write is held, then completed on the next pass with the edit kept', () => {
@@ -1489,7 +1489,7 @@ test('a failed body write is not replayed blindly; an interrupted pass is resolv
   assert.ok(state.findStateBlock(github.issues.get(423).body).block);
 
   // Interrupt after the mutation and before the resolution write: the intent stays IN_FLIGHT.
-  store.mutate('parent', 421, { writer, change: doc => state.applyPatch('parent', doc, { outcomes: doc.outcomes.map(entry => (entry.issue === 469 ? { ...entry, label: 'H1 Codex lane' } : entry)) }) });
+  github.issues.get(469).title = 'H1 Codex lane';
   let crash = true;
   const startPatches = patchCount(github, 421);
   github.intercept(call => {
@@ -1561,14 +1561,14 @@ test('a body that would reach the trace threshold is refused', () => {
 
 test('a second repository orders native sub-issues like the Programme Graph, including nested children', () => {
   const outcomes = [
-    { issue: 8, class: 'COMMITTED', parent: 7, order: 2 },
-    { issue: 9, class: 'COMMITTED', parent: 7, order: 1 },
+    { issue: 8, class: 'COMMITTED', parent: 7, order: 5 },
+    { issue: 9, class: 'COMMITTED', parent: 7, order: 2 },
     { issue: 10, class: 'RETIRED', parent: 7, order: 0 },
     { issue: 11, class: 'COMPLETED', parent: 7, order: 0 },
-    { issue: 12, class: 'OPTIONAL', parent: 7, order: 0 },
-    { issue: 13, class: 'COMMITTED', parent: 7, order: 0 },
-    { issue: 15, class: 'COMMITTED', parent: 7, order: 1 },
-    { issue: 14, class: 'COMMITTED', parent: 7, order: 1 },
+    { issue: 12, class: 'OPTIONAL', parent: 7, order: 4 },
+    { issue: 13, class: 'COMMITTED', parent: 7, order: 1 },
+    { issue: 15, class: 'COMMITTED', parent: 7, order: 0 },
+    { issue: 14, class: 'COMMITTED', parent: 7, order: 3 },
     { issue: 16, class: 'OPTIONAL', parent: 8, order: 0 },
     { issue: 17, class: 'COMMITTED', parent: 8, order: 99 },
   ];
@@ -1582,16 +1582,14 @@ test('a second repository orders native sub-issues like the Programme Graph, inc
   assert.equal(github.mutations(), 0);
   const report = reconciler().run({ apply: true });
   assert.deepEqual(report.holds, []);
-  assert.deepEqual(github.issues.get(7).subs, [13, 9, 14, 15, 8, 12, 11, 10], 'the queue by order and then child number, optional tasks last, then COMPLETED, then RETIRED');
+  assert.deepEqual(github.issues.get(7).subs, [13, 9, 14, 12, 8, 15, 11, 10], 'the queue by number, the unplaced task last, then COMPLETED, then RETIRED');
   assert.deepEqual(github.issues.get(8).subs, [17, 16]);
   const settled = reconciler().run();
   assert.equal(settled.summary, 'No changes');
-  assert.match(settled.next_action, /^Controller: decide on 4 finding\(s\) the reconciler does not change/, 'both priority ties and the completed task with no merged PR wait on the controller');
-  assert.deepEqual(settled.findings.filter(finding => finding.code === 'ORDER_TIE').map(finding => finding.detail.split(' share')[0]), ['#9, #14, #15', '#12, #16'], 'ties in queue order: other work, then the last step');
 });
 
-test('native sub-issues follow the status bands: a task in progress moves ahead of a queued task of higher priority', () => {
-  const outcomes = [{ issue: 8, class: 'COMMITTED', parent: 7, order: 0 }, { issue: 9, class: 'COMMITTED', parent: 7, order: 1 }];
+test('native sub-issues follow the queue numbers: a task in progress never moves ahead of a lower number', () => {
+  const outcomes = [{ issue: 8, class: 'COMMITTED', parent: 7, order: 1 }, { issue: 9, class: 'COMMITTED', parent: 7, order: 2 }];
   const { github, store, reconciler } = setup({ repository: 'other/tool', parentIssue: 7, outcomes,
     issues: gh => { for (const outcome of outcomes) gh.addIssue(outcome.issue, { parent: 7 }); } });
   reconciler().run({ apply: true });
@@ -1600,9 +1598,9 @@ test('native sub-issues follow the status bands: a task in progress moves ahead 
   store.mutate('child', 8, { writer, parentDoc, change: doc => ({ ...doc, lifecycle: 'ACTIVE', blockers: ['waits for #9'] }) });
   store.mutate('child', 9, { writer, parentDoc, change: doc => state.assignGate(doc, { assignment: 'g1-9', role: 'G1' }) });
   const dry = reconciler().run();
-  assert.deepEqual(dry.findings.filter(finding => finding.code === 'NATIVE_ORDER_DRIFT').map(finding => finding.issue), [7]);
+  assert.deepEqual(dry.findings.filter(finding => finding.code === 'NATIVE_ORDER_DRIFT'), []);
   reconciler().run({ apply: true });
-  assert.deepEqual(github.issues.get(7).subs, [9, 8], 'WORKING · IN PROGRESS (its G1 just launched), then the started task with only a note (WORKING · LANE HELD)');
+  assert.deepEqual(github.issues.get(7).subs, [8, 9], 'the started task with only a note (NEXT UP), then the one whose G1 just launched (WORKING · IN PROGRESS)');
 });
 
 test('merged PRs with green checks list open issues for the controller without closing them', () => {
@@ -1670,7 +1668,7 @@ test('G0 acceptance cannot stand in for the current G1 gate acceptance on a merg
 });
 
 // The setup create (init-parent --apply --setup) held by the reserved name, and the controller create (P1 to P3, P9, C2).
-const SETUP_OUTCOMES = [{ issue: 423, class: 'COMMITTED', parent: 421, order: 1 }];
+const SETUP_OUTCOMES = [{ issue: 423, class: 'COMMITTED', parent: 421, order: 0 }];
 const SETUP_FENCE = { epoch: 1, holder_prefix: 'INT-TK421-', holder_session: 'toolkit-setup' };
 const setupParentFixture = () => setup({ initialiseParent: false, outcomes: SETUP_OUTCOMES, issues: gh => gh.addIssue(423, { body: 'Task' }) });
 
@@ -1889,15 +1887,15 @@ test('binding checks name one workflow job each, and one beside test jobs always
   }
   const needsOf = (body) => /^    needs:\s*\[([^\]]*)\]/m.exec(body)?.[1].split(',').map(value => value.trim().replace(/^['"]|['"]$/g, ''))
     || [...(body.match(/^    needs:\s*\r?\n((?:      - [\w-]+\r?\n)+)/m)?.[1] || '').matchAll(/- ([\w-]+)/g)].map(match => match[1]);
-  // The required check runs after failed tests too; only a cancelled run skips it, and that run
-  // reports cancelled. It may wait for a test job through another job that also always runs.
-  const alwaysRuns = (name, body) => assert.match(body, /^    if: \$\{\{\s*(?:always\(\)|!cancelled\(\))\s*\}\}\s*$/m, `${name} must run even after failed tests`);
+  // The required check always runs: GitHub counts a skipped one as passed, also in a cancelled run. It
+  // may wait for a test job through another job that still runs after a failed test.
+  const runsAfterFailure = body => /^    if: \$\{\{\s*(?:always\(\)|!cancelled\(\))\s*\}\}\s*$/m.test(body);
   for (const name of binding.required_checks) {
     const { jobs } = workflows.find(entry => entry.jobs.has(name));
     const tests = testsOf(jobs);
     if (!tests.length) continue;
     const body = jobs.get(name);
-    alwaysRuns(name, body);
+    assert.match(body, /^    if: \$\{\{ always\(\) \}\}\s*$/m, `${name} must run whatever happened to the tests or the run`);
     const waited = new Set();
     const queue = [...needsOf(body)];
     while (queue.length) {
@@ -1907,9 +1905,9 @@ test('binding checks name one workflow job each, and one beside test jobs always
       const jobBody = jobs.get(job);
       assert.ok(jobBody, `${name} needs ${job}, which must be a workflow job`);
       const further = needsOf(jobBody);
-      // A job between the required check and a test job must not be skipped when a test job failed.
-      if (further.some(next => tests.includes(next))) alwaysRuns(job, jobBody);
-      queue.push(...further);
+      // A job a failed test skips says nothing about that test, so a wait through it does not count: the
+      // required check must reach every test job another way.
+      if (runsAfterFailure(jobBody)) queue.push(...further);
     }
     for (const testJob of tests.filter(job => job !== name)) assert.ok(waited.has(testJob), `${name} must need ${testJob}`);
   }
@@ -2011,7 +2009,8 @@ test('a stale body with no planned index pages reads the issue and its comments 
   const before = github.calls.length;
   assert.deepEqual(reconciler().run({ apply: true }).holds, []);
   const calls = github.calls.slice(before);
-  assert.equal(calls.filter(call => call.method === 'GET' && /\/issues\/421$/.test(call.path)).length, 4);
+  assert.equal(calls.filter(call => call.method === 'GET' && /\/issues\/421$/.test(call.path)).length, 3);
+  assert.equal(calls.filter(call => call.body?.query?.includes('pageHistory')).length, 2, 'the one page write reads the page and its edits before and after');
   assert.equal(calls.filter(call => call.method === 'GET' && /\/issues\/421\/comments/.test(call.path)).length, 2);
 });
 
@@ -2034,7 +2033,7 @@ function refreshFixture() {
   const github = new FakeGitHub({ repository: 'example.test/app', store: 'example.test/store' });
   const binding = { schema: state.SCHEMA.binding, repository: github.repository, parent_issue: 1, record_prefix: 'TEST-', writer_prefix: 'TEST-',
     store: { kind: 'github', repository: github.storeRepository, branch: 'main', path: 'state/' }, required_checks: ['validate'] };
-  const outcomes = [{ issue: 2, label: 'Task 2', class: 'COMMITTED', parent: 1, order: 1 }];
+  const outcomes = [{ issue: 2, class: 'COMMITTED', parent: 1, order: 1 }];
   github.addIssue(1); github.addIssue(2, { parent: 1, body: '## DONE WHEN\n\n- [ ] Done.\n' });
   let now = Date.parse('2026-11-29T10:00:00Z');
   const clock = () => new Date(now).toISOString();
@@ -2060,21 +2059,21 @@ test('a task governance setup files under a held parent is a net finding called 
   const callout = state.netCallout(f.store.read('parent', 1).doc.attention, f.now());
   assert.deepEqual(callout.entries.filter(entry => entry.code === 'SETUP_TASK_FILED').map(entry => [entry.ref, entry.hours]), [['#3', 0]]);
   const text = state.findingText(f.open('SETUP_TASK_FILED')[0]);
-  assert.match(text, /^SETUP_TASK_FILED #3: Controller: governance setup filed this task and the sweep added it to the catalogue; confirm its place in the queue/);
-  assert.doesNotMatch(text, /first in the queue/, 'nothing waits on it, so it is not put first');
+  assert.match(text, /^SETUP_TASK_FILED #3: Controller: governance setup filed this task and the sweep added it to the catalogue; give it its queue number/);
+  assert.doesNotMatch(text, /lowest queue number/, 'nothing waits on it, so it is not put first');
   // Still open on the next pass, which no longer sees the add, until the controller answers it.
   f.later(60 * 1000); assert.deepEqual(f.run().holds, []);
   assert.deepEqual(f.open('SETUP_TASK_FILED').map(entry => [entry.issue, entry.state]), [[3, 'new']]);
 });
 
-test('a filed task that a held setting waits on says first in the queue', () => {
+test('a filed task that a held setting waits on asks for the lowest queue number', () => {
   const f = refreshFixture();
   f.github.addIssue(3, { parent: 1, title: 'CI: Required check "build" has no job', body: weaknessBody(WEAKNESS, WAITS) });
   assert.deepEqual(f.run().holds, []);
   const [entry] = f.open('SETUP_TASK_FILED');
   assert.equal(entry.issue, 3);
   assert.deepEqual(entry.diagnostics, { waits: 'default-branch-protection' });
-  assert.match(state.findingText(entry), /^SETUP_TASK_FILED #3: Controller: governance setup filed this task, and default-branch-protection waits on it: put it first in the queue \(priority P0\)/);
+  assert.match(state.findingText(entry), /^SETUP_TASK_FILED #3: Controller: governance setup filed this task, and default-branch-protection waits on it: give it the lowest queue number, node ".*programme\.cjs" number --set 3=1 --reason <why> --shift --controller --session <id> \(--shift moves the tasks in the way, only after the owner agreed, named in --reason\), then confirm it$/);
 });
 
 test('only an exact weakness marker line makes a setup task; look-alikes stay CHILD_ADDED', () => {

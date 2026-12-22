@@ -22,7 +22,7 @@ Use it when a user asks an agent to:
 The agent needs:
 
 1. Access to the project files.
-2. Windows shell or PowerShell access.
+2. Bash on Windows, and PowerShell for the hidden background start.
 3. Permission to run local development commands.
 4. Permission to inspect local ports and logs.
 

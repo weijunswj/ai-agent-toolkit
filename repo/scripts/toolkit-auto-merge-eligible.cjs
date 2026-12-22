@@ -6,13 +6,13 @@
 // rules themselves waits for the owner's typed merge whatever that answer says. The UAT verdict: the
 // one line in the pull request body that says whether the owner must test it. The scope is read from
 // the pull request's commits through git, so the controller runs it on the merge head before a merge
-// and the merge hold (toolkit-merge-hold.cjs) runs the scope half on this computer before letting a
-// merge with no typed approval through. In the Toolkit repository the scope half also walks the hook
+// and the merge hold (toolkit-merge-hold.cjs) runs both halves on this computer before letting a merge with
+// no typed approval through (the UAT line as GitHub has it then, toolkit-standing-merge.cjs). In the Toolkit repository the scope half also walks the hook
 // load graph (toolkit-hook-graph.cjs) at the merge base, the base tip and the head; the full check also reads whether the repository's
 // governance setup is complete (toolkit-governance-ready.cjs) and waits while it is not.
 //
-//   node repo/scripts/toolkit-auto-merge-eligible.cjs --base <commit> --head <commit> --body-file <file|-> [--json]
-//   node repo/scripts/toolkit-auto-merge-eligible.cjs --base <commit> --head <commit> --scope-only [--json]
+//   node repo/scripts/toolkit-auto-merge-eligible.cjs --base <commit|origin/default-branch> --head <commit> --body-file <file|-> [--json]
+//   node repo/scripts/toolkit-auto-merge-eligible.cjs --base <commit|origin/default-branch> --head <commit> --scope-only [--json]
 //
 // --body-file is the pull request body as GitHub has it now, saved by whoever runs the check (`gh pr
 // view N --json body --jq .body`, or a connector read), or - for standard input. --scope-only reads
@@ -53,6 +53,9 @@
 //   - a major version bump: a breaking release would go out unseen.
 //   - the source-watch notice report: a notice pull request closes unmerged once triaged, so one
 //     with a UAT line must still never merge on the standing answer.
+//   - an update of a package the programme binding holds (`dependency_updates.hold`, heldUpdates
+//     below): the binding keeps that package for the owner's merge, so a bump of it must never land
+//     on the standing answer (a held acorn update merged that way on 21 December 2026).
 // Hooks, setup, governance and the preference reader/writer also wait for a typed merge:
 // changing the enforcement or setup path must never authorise that same change. In the Toolkit
 // repository that includes every file a host hook entry loads or starts, found from the real load
@@ -74,6 +77,7 @@
 const fs = require('node:fs');
 const path = require('node:path');
 const { spawnSync } = require('node:child_process');
+const { asDrawn, readPage, withoutComments } = require('../../skills/github-program-reconciler/scripts/github-page.cjs');
 
 // Any repository.
 const GENERAL = Object.freeze([
@@ -91,7 +95,7 @@ const GENERAL = Object.freeze([
 // The Toolkit repository's own merge rules (applied when the diff's repository is the Toolkit: it
 // has the global rules source).
 const TOOLKIT = Object.freeze([
-  [/^(?:repo\/scripts\/toolkit-issue-closure|skills\/github-program-reconciler\/scripts\/issue-closure)\.cjs$/, 'the issue closure guard'],
+  [/^(?:repo\/scripts\/toolkit-(?:issue-closure|closing-read)|skills\/github-program-reconciler\/scripts\/issue-closure)\.cjs$/, 'the issue closure guard'],
   [/^repo\/contracts\/toolkit-local-bridge\/(?:claude|codex)-plugin\/hooks\/hooks\.json$/, 'a host hook manifest source'],
   [/^repo\/contracts\/agent-rules\/(?:global|gate|toolkit-governed)-rules\.md$/, 'the agent rules on merging'],
   [/^repo\/CONTROLLER\.md$/, 'the controller rules'],
@@ -107,13 +111,19 @@ const TOOLKIT = Object.freeze([
   [/^repo\/contracts\/programme-state\//, 'the programme binding schema'],
   [/^skills\/github-program-reconciler\/scripts\/programme-state\.cjs$/, 'the programme binding reader'],
   [/^repo\/scripts\/toolkit-merge-hold\.cjs$/, 'the merge hold'],
-  [/^repo\/scripts\/toolkit-shell-call\.cjs$/, 'the merge hold'],
+  [/^repo\/scripts\/toolkit-(?:shell-call|push-reader|push-destinations|checkout-exit)\.cjs$/, 'the merge hold'],
   [/^repo\/scripts\/toolkit-auto-merge-eligible\.cjs$/, 'this merge-scope check'],
   [/^repo\/scripts\/toolkit-merge-train\.cjs$/, 'the merge train, which names the auto-merge route'],
+  [/^repo\/scripts\/toolkit-lone-landing\.cjs$/, 'the lone landing check the merge hold and the version bump read'],
+  [/^repo\/scripts\/toolkit-standing-merge\.cjs$/, 'the merge hold\'s check of the pull request a standing answer merges'],
+  [/^repo\/scripts\/toolkit-merge-retry\.cjs$/, 'the one retry after GitHub refuses a merge, which gives its used approval back'],
+  [/^repo\/scripts\/toolkit-train-owner\.cjs$/, 'the check that tells the merge hold which merge trains wait for the owner'],
   [/^repo\/scripts\/toolkit-merge-train-finder\.cjs$/, 'the merge train finder, which sets the member tiers the auto-merge route reads'],
   [/^skills\/github-program-reconciler\/scripts\/own-account\.cjs$/, 'the own-account check, which decides whose pull requests the merge train boards and lands'],
   [/^repo\/scripts\/toolkit-merge-train-regen\.cjs$/, 'the merge train\'s list of generated files it rebuilds instead of ejecting a member'],
   [/^repo\/scripts\/toolkit-merge-train-steps\.cjs$/, 'the merge train\'s printed steps, which name its rebuild and replace route'],
+  [/^repo\/scripts\/toolkit-merge-train-closing\.cjs$/, 'the merge train\'s check of closing words it would carry to main'],
+  [/^repo\/scripts\/toolkit-merge-train-stack\.cjs$/, 'the merge train\'s judge of a stacked train from the train below it'],
   [/^repo\/scripts\/toolkit-rebump-(?:prs|report)\.cjs$/, 'the re-bump scripts that run with the push key'],
   [/^repo\/scripts\/toolkit-rebump-action\.sh$/, 'the re-bump scripts that run with the push key'],
   [/^repo\/source-watch\/reviews\//, 'a source-watch notice report, which closes unmerged once triaged and never merges'],
@@ -242,13 +252,14 @@ function sectionOf(text, heading) {
 // whose only change is version stamps; `sectionChanged` lists changed paths whose listed section
 // changed (or that were added or deleted); `versions` maps a version file to { before, after };
 // `raised` lists the binding files whose only change is min_toolkit moving up, as { path, from, to }.
+// `held` lists the reasons heldUpdates gives, each { path, why, held: true }, added as they are.
 // A raise lands with no card only alone: when those files are the whole change, they are returned as
 // `min_toolkit_raised` so the notice after the merge can name it; beside any other file each still
 // waits as the programme binding. `hookModules` maps a changed path a host hook loads or starts to its
 // chain from the hook entry, and `hookData` a changed data file the scope file lists as read by a
 // module a hook reaches (data_reads, not ordinary) to its chain through that module; `hookGraph` is
 // { problem, path } when that graph could not be followed.
-function eligibility({ files, toolkit = false, stampOnly = [], sectionChanged = [], versions = {}, raised: found = [], hookModules = {}, hookData = {}, hookGraph = null }) {
+function eligibility({ files, toolkit = false, stampOnly = [], sectionChanged = [], versions = {}, raised: found = [], hookModules = {}, hookData = {}, hookGraph = null, held = [] }) {
   const raised = found.length && files.every(file => found.some(entry => entry.path === file)) ? found : [];
   const rules = rulesFor(toolkit);
   const sections = sectionsFor(toolkit);
@@ -263,6 +274,7 @@ function eligibility({ files, toolkit = false, stampOnly = [], sectionChanged = 
     if (section && sectionChanged.includes(file)) reasons.push({ path: file, why: section[2] });
   }
   if (hookGraph) reasons.push({ path: hookGraph.path || HOOK_SCOPE, why: `the hook load graph could not be followed: ${hookGraph.problem}` });
+  reasons.push(...held);
   for (const [file, { before, after }] of Object.entries(versions)) {
     const from = SEMVER.exec(String(before || ''));
     const to = SEMVER.exec(String(after || ''));
@@ -319,21 +331,22 @@ function hookReach(graphs, blobs, commits) {
   return { reached, data };
 }
 
-// The verdict for the pull request from `base` to `head` in the repository at `cwd`, or null when
-// git cannot read it. `userHome` is for tests (minToolkitRaise); `deadline` (a performance.now() time)
+const SHA = /^[0-9a-f]{7,64}$/i;
+
+// The verdict for the pull request from `base` to `head` (commit IDs) in the repository at `cwd`, or null
+// when git cannot read it or `base` already holds `head` (no change would show). `userHome` is for tests (minToolkitRaise); `deadline` (a performance.now() time)
 // bounds the hook graph walk (hookReach), which past it makes the pull request wait.
 // A git process costs most of the time on a busy Windows computer, and the merge hold runs this
 // inside a hook call: one merge base, one tree listing per commit (the changed paths and the marker
 // come from the trees) and one batch read of every text the check compares or the walk reads.
 function eligibilityOf(cwd, base, head, { userHome, deadline = Infinity } = {}) {
-  const SHA = /^[0-9a-f]{7,64}$/i;
   if (!SHA.test(String(base)) || !SHA.test(String(head))) return null;
   let graphs;
   try { graphs = require('./toolkit-hook-graph.cjs'); } catch { return { eligible: false, reasons: [{ path: HOOK_GRAPH, why: 'the hook load graph reader could not load' }] }; }
   // Compared from the merge base, as `git diff base...head` is; a file added or deleted is never
   // stamp-only, and its listed section always counts as changed.
   const from = (git(cwd, ['merge-base', base, head]) || '').trim();
-  if (!/^[0-9a-f]{40,64}$/.test(from)) return null;
+  if (!/^[0-9a-f]{40,64}$/.test(from) || from.startsWith(String(head).toLowerCase())) return null;
   const tip = from.startsWith(String(base).toLowerCase()) ? from : base;
   // Listed before the walk's clock starts, as the diff was.
   const blobs = new graphs.GitBlobs({ cwd });
@@ -350,9 +363,10 @@ function eligibilityOf(cwd, base, head, { userHome, deadline = Infinity } = {}) 
   const graphEnds = tip === from ? [from, head] : [from, tip, head];
   if (toolkit) blobs.until(deadline);
   // One batch: each changed file at the merge base and the head, the version files at the base tip
-  // and the head, and in the Toolkit repository every file hook code may load at each end.
+  // and the head, the programme binding at every end, and in the Toolkit repository every file hook
+  // code may load at each end.
   const wanted = (rel, commit) => (changed.has(rel) && (commit === from || commit === head))
-    || (VERSION_FILES.includes(rel) && (commit === tip || commit === head)) || (toolkit && graphs.LIKELY_LOADED(rel));
+    || (VERSION_FILES.includes(rel) && (commit === tip || commit === head)) || BINDING_FILES.includes(rel) || (toolkit && graphs.LIKELY_LOADED(rel));
   try { blobs.prefetch([...new Set([...graphEnds, tip])], wanted); } catch { /* the walk fails closed below, and texts are read one by one */ }
   const reach = toolkit ? hookReach(graphs, blobs, graphEnds) : { reached: new Map(), data: new Map() };
   const pick = map => (map ? Object.fromEntries(files.filter(file => map.has(file)).map(file => [file, map.get(file)])) : {});
@@ -384,7 +398,144 @@ function eligibilityOf(cwd, base, head, { userHome, deadline = Infinity } = {}) 
     const raise = before !== null && after !== null ? minToolkitRaise(before, after, { userHome }) : null;
     return raise ? [{ path: file, ...raise }] : [];
   });
-  return eligibility({ files, toolkit, stampOnly, sectionChanged, versions, raised, hookModules, hookData, hookGraph: reach.reached ? null : reach });
+  const held = heldUpdates(files, { lists: [...new Set([from, tip, head])].flatMap(commit => BINDING_FILES.map(file => at(commit, file))), ends, changedLines: file => changedLines(cwd, from, head, file) });
+  return eligibility({ files, toolkit, stampOnly, sectionChanged, versions, raised, hookModules, hookData, hookGraph: reach.reached ? null : reach, held });
+}
+
+// Dependency manifests and lock files, by name, of the ecosystems Dependabot updates in governed
+// repositories (npm, pip, Go, Cargo, Bundler, Composer, Docker). GitHub Actions updates change CI
+// workflows, which wait already. Accepted gap: other ecosystems' files are not read for held packages.
+// A held package name: the binding reader's own pattern (programme-state.cjs HELD_PACKAGE, which a test
+// holds equal), kept here so this check loads nothing beyond its read-only modules.
+const HELD_NAME = /^[A-Za-z0-9@][A-Za-z0-9@\/._~:-]{0,213}$/;
+const DEPENDENCY_FILE = /(?:^|\/)(?:package\.json|package-lock\.json|npm-shrinkwrap\.json|yarn\.lock|pnpm-lock\.yaml|bun\.lock|requirements[^/]*\.(?:txt|in)|Pipfile|Pipfile\.lock|pyproject\.toml|poetry\.lock|uv\.lock|setup\.py|setup\.cfg|go\.mod|go\.sum|Cargo\.toml|Cargo\.lock|Gemfile|Gemfile\.lock|[^/]+\.gemspec|composer\.json|composer\.lock|Dockerfile(?:\.[^/]*)?|[^/]+\.dockerfile)$/;
+// The held packages of one programme binding text, read as the dependency auto-merge workflow reads
+// them: { names } in lower case (none when there is no binding, no dependency_updates or no hold), or
+// { unreadable: true } when the binding or its list does not read, which holds every update.
+function heldList(text) {
+  if (typeof text !== 'string') return { names: [] };
+  let binding;
+  try { binding = JSON.parse(text.replace(/^\uFEFF/, '')); } catch { return { unreadable: true }; }
+  if (!binding || typeof binding !== 'object' || Array.isArray(binding)) return { unreadable: true };
+  const updates = binding.dependency_updates;
+  if (updates === undefined || updates === null) return { names: [] };
+  if (typeof updates !== 'object' || Array.isArray(updates)) return { unreadable: true };
+  if (!Object.hasOwn(updates, 'hold')) return { names: [] };
+  const { hold } = updates;
+  return Array.isArray(hold) && hold.every(name => typeof name === 'string' && HELD_NAME.test(name)) ? { names: hold.map(name => name.toLowerCase()) } : { unreadable: true };
+}
+
+// Whether `line` names package `name` (lower case) as a whole name, in any letter case: not inside a
+// longer name such as acorn-walk, while `"acorn":`, `/acorn/-/acorn-8.19.2.tgz`, `acorn@8.19.2` and
+// `acorn==1.0` all name acorn. A scoped name that ends in a held name also counts (leans to waiting).
+function namesPackage(line, name) {
+  const at = line.toLowerCase();
+  for (let index = at.indexOf(name); index >= 0; index = at.indexOf(name, index + 1)) {
+    if (!/[a-z0-9._-]/.test(at[index - 1] || '') && !/[a-z0-9._-]/.test(at[index + name.length] || '')) return true;
+  }
+  return false;
+}
+
+// Python's own dependency files. Python reads a package name with each run of -, _ and . as one -, in any letter case
+// (typing_extensions is typing-extensions), so their lines and the held names are compared in that form.
+const PYTHON_FILE = /(?:^|\/)(?:requirements[^/]*\.(?:txt|in)|Pipfile|Pipfile\.lock|pyproject\.toml|poetry\.lock|uv\.lock|setup\.py|setup\.cfg)$/;
+const pythonName = text => text.toLowerCase().replace(/[-_.]+/g, '-');
+// A string escape in JSON, TOML or YAML (`"\u0061corn"` is acorn), read as what it stands for before names are matched.
+// An escaped letter or digit (\n, a Windows path's \acorn) stays as written, as it was read before, so no name it showed
+// is lost; a code past Unicode's last stays too.
+const ESCAPE = /\\(?:u([0-9A-Fa-f]{4})|U([0-9A-Fa-f]{8})|x([0-9A-Fa-f]{2})|([\s\S]))/g;
+function unescaped(line) {
+  if (!line.includes('\\')) return line;
+  return line.replace(ESCAPE, (all, four, eight, two, other) => {
+    if (other !== undefined) return /[A-Za-z0-9]/.test(other) ? all : other;
+    const code = parseInt(four || eight || two, 16);
+    return code <= 0x10ffff ? String.fromCodePoint(code) : all;
+  });
+}
+
+const indentOf = line => /^[ \t]*/.exec(line)[0].length;
+const NAME_KEY = /^[ \t]*(?:"name"[ \t]*:|name[ \t]*=)/;
+
+// For each line of `lines`, the lines that say which entry it belongs to: its parents by indentation
+// (`"node_modules/acorn": {` above a changed `"version"` line in a lock file) and the `name` key above
+// it at its own indentation with no blank line between (`name = "acorn"` in a Cargo or Poetry lock
+// block). Read in one pass, so a large lock file costs its length once.
+function entryOwners(lines) {
+  const parent = new Array(lines.length).fill(-1);
+  const named = new Array(lines.length).fill(-1);
+  const stack = [];
+  let run = 0;
+  lines.forEach((line, index) => {
+    if (line.trim() === '') { run += 1; return; }
+    const depth = indentOf(line);
+    while (stack.length && stack.at(-1).depth > depth) stack.pop();
+    const sibling = stack.length && stack.at(-1).depth === depth ? stack.pop() : null;
+    parent[index] = stack.length ? stack.at(-1).index : -1;
+    named[index] = NAME_KEY.test(line) ? index : sibling && sibling.run === run ? sibling.named : -1;
+    stack.push({ depth, index, named: named[index], run });
+  });
+  return index => {
+    const owners = [lines[index]];
+    if (named[index] >= 0 && named[index] !== index) owners.push(lines[named[index]]);
+    for (let up = parent[index]; up >= 0; up = parent[up]) owners.push(lines[up]);
+    return owners;
+  };
+}
+
+const HUNK = /^@@ -(\d+)(?:,(\d+))? \+(\d+)(?:,(\d+))? @@/;
+
+// The changed line numbers (from 0) of `file` between two commits, [before, after], from git's own
+// line diff with no context; null when git cannot give it or it shows no changed line. The path is a
+// literal pathspec, so a name holding a wildcard means only itself.
+function changedLines(cwd, from, head, file) {
+  const out = git(cwd, ['diff', '--no-ext-diff', '--no-textconv', '--no-color', '--no-renames', '--no-relative', '-U0', '--inter-hunk-context=0', from, head, '--', `:(literal)${file}`]);
+  if (out === null) return null;
+  const sides = [[], []];
+  for (const line of out.split('\n')) {
+    const hunk = HUNK.exec(line);
+    if (!hunk) continue;
+    [[hunk[1], hunk[2]], [hunk[3], hunk[4]]].forEach(([start, count], side) => {
+      for (let offset = 0; offset < (count === undefined ? 1 : Number(count)); offset += 1) sides[side].push(Number(start) - 1 + offset);
+    });
+  }
+  return sides[0].length || sides[1].length ? sides : null;
+}
+
+// The reasons a pull request changing `files` updates a package the programme binding holds, each
+// { path, why, held: true }. `lists` are the binding texts at the merge base, the base tip and the
+// head (null where there is none): a package held at any of them counts, and a binding that does not
+// read holds every dependency file, as the dependency auto-merge workflow holds every update then.
+// A dependency file counts when a line it adds or removes, or the entry such a line belongs to
+// (entryOwners), names a held package; `ends(file)` gives its texts at the merge base and the head and
+// `changedLines(file)` its changed lines. A file whose changes cannot be read waits too.
+function heldUpdates(files, { lists, ends, changedLines: lines }) {
+  const dependencies = files.filter(file => DEPENDENCY_FILE.test(file));
+  if (!dependencies.length) return [];
+  const read = lists.map(heldList);
+  if (read.some(list => list.unreadable)) return dependencies.map(path => ({ path, why: 'a dependency file, while the programme binding\'s held-package list (dependency_updates.hold) does not read, so every dependency update waits for the owner\'s merge', held: true }));
+  const names = [...new Set(read.flatMap(list => list.names))];
+  if (!names.length) return [];
+  const reasons = [];
+  for (const file of dependencies) {
+    const changed = lines(file);
+    const texts = ends(file).map(text => (typeof text === 'string' ? text.split('\n').map(line => unescaped(line.replace(/\r$/, ''))) : []));
+    const python = PYTHON_FILE.test(file);
+    const spelt = names.map(name => [python ? pythonName(name) : name, name]);
+    if (!changed || changed.some((side, end) => side.some(index => index >= texts[end].length))) {
+      reasons.push({ path: file, why: 'a dependency file whose changes could not be read for the packages the programme binding holds (dependency_updates.hold)', held: true });
+      continue;
+    }
+    const found = new Set();
+    changed.forEach((side, end) => {
+      const owners = entryOwners(texts[end]);
+      for (const index of side) for (const line of owners(index)) {
+        const read = python ? pythonName(line) : line;
+        for (const [form, name] of spelt) if (namesPackage(read, form)) found.add(name);
+      }
+    });
+    if (found.size) reasons.push({ path: file, why: `an update of ${[...found].sort().join(', ')}, a package the programme binding holds for the owner's merge (dependency_updates.hold)`, held: true });
+  }
+  return reasons;
 }
 
 // The commit a ref names in the repository at `cwd` (a ref such as refs/remotes/origin/main), or
@@ -393,6 +544,45 @@ function commitOf(cwd, ref) {
   if (!/^[\w./-]+$/.test(String(ref)) || String(ref).startsWith('-')) return null;
   const sha = (git(cwd, ['rev-parse', '--verify', '--quiet', `${ref}^{commit}`]) || '').trim();
   return /^[0-9a-f]{40,64}$/.test(sha) ? sha : null;
+}
+
+// Origin's default branch as this clone records it, read as the merge hold reads it: the branch origin/HEAD
+// names, else main or master; null when none is here.
+function defaultBranch(cwd) {
+  const named = (git(cwd, ['rev-parse', '--verify', '--quiet', '--symbolic-full-name', 'refs/remotes/origin/HEAD']) || '').trim().replace(/^refs\/remotes\/origin\//, '');
+  return named || ['main', 'master'].find(name => commitOf(cwd, `refs/remotes/origin/${name}`)) || null;
+}
+
+// The command line's --base as a commit ID: one given as such, or origin/<default branch>, the form
+// Toolkit's landing steps print, read as this folder's copy of that branch, which is what the merge hold
+// reads. { commit } or { problem }. No other name counts: the pull request's own branch, here or on origin,
+// already holds its commits, so a change to the merge rules would not show, and git itself would pick a tag
+// or a local branch called origin/<branch> before origin's.
+function commandBase(cwd, base) {
+  if (SHA.test(base)) return { commit: base };
+  const branch = /^origin\/([\w./-]+)$/.exec(base)?.[1];
+  if (!branch) return { problem: `--base ${base} is neither a commit ID nor origin/<branch>.` };
+  const twin = [`refs/tags/${base}`, `refs/heads/${base}`].find(ref => commitOf(cwd, ref));
+  if (twin) return { problem: `${base} names more than one thing here: ${twin} has the same name as origin's branch. Give --base as a commit ID.` };
+  const commit = commitOf(cwd, `refs/remotes/${base}`);
+  if (!commit) return { problem: `${base} is not on this computer. Run git fetch origin ${branch}:refs/remotes/${base}` };
+  const main = defaultBranch(cwd);
+  return branch === main ? { commit } : { problem: `${base} is not origin's default branch, which this computer has as ${main || 'unknown'}. Give --base as origin/${main || '<default branch>'}; if the default branch changed on GitHub, run git remote set-head origin --auto first.` };
+}
+
+// Whether `base` already holds `head`. Then every change is in the base and none would show.
+const holdsHead = (cwd, base, head) => SHA.test(head) && git(cwd, ['merge-base', '--is-ancestor', head, base]) !== null;
+
+// Why the changes from `base` (a commit ID) to `head` were not read, with what fixes it.
+function unreadReason(cwd, base, head) {
+  if (!SHA.test(head)) return `--head ${head} is not a commit ID: give the pull request's full commit ID.`;
+  for (const [name, commit] of [['base', base], ['head', head]]) {
+    if (commitOf(cwd, commit)) continue;
+    return commit.length < 40 ? `--${name} ${commit} names no single commit on this computer: give its full commit ID.` : `The ${name} commit is not on this computer. Run git fetch origin ${commit}`;
+  }
+  if (holdsHead(cwd, base, head)) return 'The base already holds the head, so no change can be read: give the default branch, as origin/<default branch>, for a pull request that is not merged yet.';
+  if ((git(cwd, ['rev-parse', '--is-shallow-repository']) || '').trim() === 'true') return 'This clone is shallow, so the two share no commit here. Run git fetch --unshallow origin';
+  return 'Git could not compare the base and the head: check that both are in this repository.';
 }
 
 // The UAT verdict in a pull request body: { state, detail, problem, ready, mergeable }. `state` is
@@ -456,7 +646,10 @@ function uatVerdict(body) {
   let marker = false;
   // Whether a piece of a line ends inside an HTML comment it opened.
   const leftOpen = piece => piece.lastIndexOf('<!--') > piece.lastIndexOf('-->');
-  for (const line of text.split(/\r\n|\r|\n/)) {
+  const page = readPage(body);
+  const { lines: drawn, unsure: doubt } = page;
+  const taken = new Set(); // the lines read below
+  for (const [index, line] of text.split(/\r\n|\r|\n/).entries()) {
     if (fence) {
       const close = FENCE_LINE.exec(line);
       if (close && close[1][0] === fence[0] && close[1].length >= fence.length && close[2].trim() === '') fence = null;
@@ -496,16 +689,25 @@ function uatVerdict(body) {
         if (leftOpen(line)) comment = 'inline';
       }
     }
+    taken.add(index);
     if (marker && !unsure && GENERATED_STATUS.test(line)) continue;
-    for (const piece of read.split(OTHER_BREAKS)) if (looksLikeUat(piece)) candidates.push({ line: line.trimEnd(), unsure });
+    for (const piece of read.split(OTHER_BREAKS)) if (looksLikeUat(piece)) candidates.push({ line: line.trimEnd(), unsure, at: drawn[index] });
   }
+  // A line set aside above that GitHub shows all the same (a fence that ended with its list item, a comment ended by
+  // `--!>`) counts as well.
+  drawn.forEach((line, index) => {
+    if (taken.has(index) || line.hidden || line.kind === 'code' || (line.quote && !line.lazy)) return;
+    if (line.shown.split(OTHER_BREAKS).some(looksLikeUat)) candidates.push({ line: line.text.trimEnd(), unsure: true, at: line });
+  });
   if (candidates.length === 0) return verdict('absent');
   if (candidates.length > 1) return verdict('invalid', null, `the body has more than one UAT line (${candidates.length}); keep exactly one`);
-  const { line, unsure } = candidates[0];
+  const { line, unsure, at } = candidates[0];
   if (unsure) return verdict('invalid', null, 'the UAT line sits beside or inside an HTML comment that starts in the middle of a line; put the line on its own, outside any comment');
+  if (doubt) return verdict('invalid', null, `GitHub may draw the body in another way (line ${doubt.line + 1}: ${doubt.why}), so its UAT line cannot be read; mend that line`);
   // Invisible, control and odd space characters could hide a second line or redraw this report.
   if (/[\p{C}\p{Zl}\p{Zp}]/u.test(line) || /[^\S ]/.test(line)) return verdict('invalid', null, `the line holds an invisible character, a tab or an unusual space; retype it with plain characters as ${UAT_FORMAT}`);
   if (!line.startsWith('UAT: ')) return verdict('invalid', null, `write it at the start of a line, with no bullet or bold, as ${UAT_FORMAT}`);
+  if (at.hidden || at.quote || at.odd || at.code || at.footnote || at.kind === 'code' || page.wrapped(page.lines.indexOf(at))) return verdict('invalid', null, 'GitHub may not draw the UAT line as plain text of the body (it stands in a quote, a footnote, code, other HTML, or a link or struck-out text over several lines); put a blank line above it, on its own');
   const parts = /^UAT: (\S+)(.*)$/.exec(line);
   if (!parts || !UAT_STATES.includes(parts[1])) return verdict('invalid', null, 'the verdict must be NOT_REQUIRED, OWNER_TEST_NEEDED or PASSED, in capitals');
   const detail = /^ \((.*)\)$/.exec(parts[2]);
@@ -515,100 +717,109 @@ function uatVerdict(body) {
 }
 
 // The body's agent UAT line, as the pull request body check and the merge train read it: exactly one
-// visible `Agent UAT: <state> (<evidence>)` line. Lines inside HTML comments or fenced code (closed by a
-// run of its character at least as long as the opening one) are not visible and do not count, nor are
-// lines a quote holds (quotedLines): a `>` line and the plain lines GitHub draws inside the quote after
-// it. It is `passed` only as `Agent UAT: PASSED` with evidence in brackets that shows some text
-// (showsText: the template's `<evidence>` renders as `()`). `count` is how many visible lines there
-// are (once one shows, with those a quote hides), `state` the one line's state, `evidence` its trimmed bracket text, `line` the line rebuilt as
-// `Agent UAT: <state> (<evidence>)` and `has` what a refusal says the body holds ("none", a count, or
-// the one line's state). The merge check itself does not read this line.
-const AGENT_UAT = /^Agent UAT:[ \t]*(\S+)(?:[ \t]+\((.*)\))?[ \t]*$/gm;
-const HIDDEN = /<!--[\s\S]*?(?:-->|$(?![\s\S]))|^ {0,3}((`|~)\2{2,})[^\n]*\n[\s\S]*?(?:^ {0,3}\1\2*[ \t]*$|$(?![\s\S]))/gm;
+// `Agent UAT: <state> (<evidence>)` line GitHub draws as the body's own text (github-page.cjs). It is `passed` only
+// as `Agent UAT: PASSED` at the start of its line, with evidence in brackets that shows some text (showsText: the
+// template's `<evidence>` renders as `()`), in a body GitHub certainly draws so. Default-deny: every other line
+// the page shows that reads as an Agent UAT line counts too, however it is dressed (indented, a bullet, a heading,
+// bold, another letter case, a link, an emoji or a picture before it, a character reference or an escape in it, after a tag
+// or another break character, in a table, under a raw `<del>`, `<pre>` or `<blockquote>`). A line dressed in any way counts
+// only when a word for a state follows (STATE_WORD, or a count that failed): bodies describe the runs in bullets of their
+// own (`- Agent UAT: 9/9 runs`). A line with no colon, or with a name between the label and the colon (`Agent UAT on
+// Windows:`), counts only when it says it failed. A failure told later in a line is not read. A plain line set over a rule counts whatever
+// its word. Code, a comment's text and a quote's `>` lines do not count; a plain line GitHub draws inside the quote above
+// it counts once another line shows.
+// `count` is how many lines count, `state` the one line's state, `evidence` its trimmed bracket text, `line` the
+// line rebuilt as `Agent UAT: <state> (<evidence>)` and `has` what a refusal says the body holds ("none", a count
+// with each line that counts only because it stands inside a quote, the one line's state, or why the body cannot be
+// read). The merge check itself does not read this line.
+const AGENT_UAT = /^Agent UAT:[ \t]*(\S+)(?:[ \t]+\((.*)\))?[ \t]*$/;
+const STATE_WORD = /^(?:pass|fail|pend|owed|block|not\b|requir|partial|red\b|stop|held|skip|unfinished|incomplete|error|broke|crash|abort|time[ds]?[ -]?out)/i;
+const FAILING = '(?:fail(?:s|ed|ure|ures|ing)?|err(?:or|ors|ored)|incomplete|unfinished|broken?|blocked|crash(?:es|ed)?|abort(?:s|ed)?|time[ds]?[ -]?out|red)(?![\\p{L}\\p{N}])';
+const FAILED_WORD = new RegExp(`^${FAILING}`, 'iu');
+// `3 of 12 FAILED`, `2/9 runs failed`.
+const FAILED_COUNT = new RegExp(`^0*[1-9]\\d{0,6}(?: *(?:of|out of|/) *\\d{1,7})? +(?:\\p{L}{1,20} +)?${FAILING}`, 'iu');
 
-// Quotes, read as GitHub's Markdown draws them. A quote line is a `>` after any indent and any list
-// markers (`- > note` and a quote nested in a list item are quotes too). A plain line straight after a
-// quote is drawn inside it (a lazy continuation) only while the quote's last line leaves a paragraph
-// open, and only when the plain line itself would not start a block that ends a paragraph: a heading,
-// a rule, a fenced code opener, an HTML block, or a list item that may interrupt a paragraph (a bullet
-// with text, or one starting at 1). A blank line holds only spaces and tabs: a line of a no-break
-// space or a form feed is text, so it continues the quote. Inside a quote that holds a list item, a line
-// indented four spaces is the item's paragraph, not code. The plain lines a quote hides are returned
-// too (`hidden`), so the Agent UAT reader counts them: reading a quote can refuse a body, never pass
-// one. Accepted gaps, each a refusal: an indented code line that starts with `>` reads as a quote
-// (the line after it is hidden, and counted), and in a quoted list a deeper code line reads as text.
-const BLANK = /^[ \t]*$/;
-const QUOTE_LINE = /^[ \t]*(?:(?:[-*+]|\d{1,9}[.)])[ \t]+)*>/;
-const QUOTE_MARKER = /^[ \t]*(?:>[ \t]?|(?:[-*+]|\d{1,9}[.)])(?:[ \t]+|$))/;
-const FENCE_OPEN = /^ {0,3}(`{3,}(?=[^`]*$)|~{3,})/;
-const HTML_BLOCK = /^ {0,3}(?:<(?:script|pre|style|textarea)(?:[ \t>]|$)|<!--|<\?|<![A-Za-z]|<!\[CDATA\[|<\/?(?:address|article|aside|base|basefont|blockquote|body|caption|center|col|colgroup|dd|details|dialog|dir|div|dl|dt|fieldset|figcaption|figure|footer|form|frame|frameset|h[1-6]|head|header|hr|html|iframe|legend|li|link|main|menu|menuitem|nav|noframes|ol|optgroup|option|p|param|search|section|summary|table|tbody|td|tfoot|th|thead|title|tr|track|ul)(?:[ \t]|\/?>|$))/i;
-const ENDS_BLOCK = [/^ {0,3}#{1,6}(?:[ \t]|$)/, /^ {0,3}([-*_])(?:[ \t]*\1){2,}[ \t]*$/, FENCE_OPEN, HTML_BLOCK];
-const INTERRUPTS = [...ENDS_BLOCK, /^ {0,3}(?:[-*+]|1[.)])[ \t]+\S/];
-// { shown: the text minus the lines a quote holds, hidden: the plain lines a quote holds }.
-function quotedLines(text) {
-  let open = false; // the quote's last line leaves a paragraph open
-  let fence = null; // the fence a quote line opened, while it runs
-  let listed = false; // the quote holds a list item
-  const hidden = [];
-  const shown = text.split('\n').filter(line => {
-    if (QUOTE_LINE.test(line)) {
-      let content = line;
-      let quoted = false; // a `>` came before the marker being taken off
-      for (let next = content.replace(QUOTE_MARKER, ''); next !== content; next = content.replace(QUOTE_MARKER, '')) {
-        if (/^[ \t]*>/.test(content)) quoted = true;
-        else if (quoted) listed = true;
-        content = next;
-      }
-      if (fence) {
-        const close = /^ {0,3}(`{3,}|~{3,})[ \t]*$/.exec(content);
-        if (close && close[1][0] === fence[0] && close[1].length >= fence.length) fence = null;
-        open = false;
-      } else if (BLANK.test(content) || ENDS_BLOCK.some(rule => rule.test(content)) || (!open && !listed && /^(?: {4}|\t)/.test(content))) {
-        const opened = FENCE_OPEN.exec(content);
-        fence = opened ? opened[1] : null;
-        open = false;
-      } else open = true;
-      return false;
-    }
-    fence = null;
-    if (open && !BLANK.test(line) && !INTERRUPTS.some(rule => rule.test(line))) { hidden.push(line); return false; }
-    open = false;
-    listed = false;
-    return true;
-  }).join('\n');
-  return { shown, hidden: hidden.join('\n') };
+// What a piece of a line says as drawn: links by their words, pictures and emoji names at its start gone.
+const drawnWords = piece => asDrawn(piece.replace(/!\[[^[\]]*\]\([^()]*\)/g, ' ').replace(/\[([^[\]]*)\](?:\([^()]*\)|\[[^[\]]*\])/g, '$1'))
+  .normalize('NFKC').replace(ODD_SPACE, ' ').replace(/[\p{C}\p{M}]/gu, '');
+// The text from its first letter or number on, past marks and emoji names (`:x:`).
+function fromWords(text) {
+  for (let left = text; ;) {
+    const name = /^[^\p{L}\p{N}]*?:([a-z0-9_+-]{1,40}):/u.exec(left);
+    if (!name || STATE_WORD.test(name[1])) return left.replace(/^[^\p{L}\p{N}]+/u, '');
+    left = left.slice(name[0].length);
+  }
+}
+
+// The state a piece of a line gives as an Agent UAT line, or null when it is none. `dressed` when it stands in a list item.
+function agentState(piece, dressed) {
+  const said = drawnWords(piece);
+  let text = fromWords(said);
+  text = fromWords(text.replace(/^\d{1,9}[.)](?= )/, ''));
+  const label = /^agent[^\p{L}\p{N}]*uat(?![\p{L}\p{N}])/iu.exec(text);
+  if (!label) return null;
+  const rest = text.slice(label[0].length), state = fromWords(rest.replace(/^([^\p{L}\p{N}(]*)\([^()]*\)/u, '$1'));
+  if (/^[*_~`]* *:/.test(rest)) {
+    const plain = !dressed && /^ *agent +uat:/i.test(said);
+    return plain || STATE_WORD.test(state) || FAILED_COUNT.test(state) ? state : null;
+  }
+  // No colon straight after the label: a name may stand before one.
+  const named = /^[^:.;!?]{0,60}:/.exec(rest);
+  return [state, named ? fromWords(rest.slice(named[0].length)) : ''].find(words => FAILED_WORD.test(words) || FAILED_COUNT.test(words)) ?? null;
 }
 
 // Whether bracket text shows anything on GitHub. Raw HTML it draws as nothing is taken out: an open or
 // closing tag as CommonMark reads one (an `<img>` with a source draws a picture, so it stays), a
 // processing instruction, a declaration and CDATA. An autolink (`<https://...>`, an email address) or
 // `<1>` is no tag and draws as text. Character references for spaces and invisible characters
-// (`&nbsp;`, `&#8203;`) are read as what they draw, and what is left must hold a character that draws
-// something: not a space, a control, a format character (a zero-width space) or a mark alone. Accepted
-// gaps, each leaning to a refusal: a backslash-escaped `<` and a tag in inline code read as a hidden tag;
-// a quoted attribute value holding `<` is no tag here, so that tag reads as text.
+// (`&nbsp;`, `&#8203;`) are read as what they draw. A link draws only its words, so its address never counts
+// (`[](url)` and `[[]()]()` draw nothing), and a picture counts only with a source. What is left must hold a
+// character that draws something: not a space, a control, a format character (a zero-width space) or a mark
+// alone. Accepted gaps, each leaning to a refusal: a backslash-escaped `<` and a tag or a link in inline code read
+// as a hidden tag or a link; `[ ][name]` reads as a link though no such name may be defined; a quoted attribute
+// value holding `<` is no tag here, so that tag reads as text.
 const ATTRIBUTE = '[ \\t]+[A-Za-z_:][A-Za-z0-9_.:-]*(?:[ \\t]*=[ \\t]*(?:[^ \\t"\'=<>`]+|\'[^\'<]*\'|"[^"<]*"))?';
 const HIDDEN_HTML = new RegExp(`<(?![Ii][Mm][Gg](?:${ATTRIBUTE})*?[ \\t]+[Ss][Rr][Cc][ \\t]*=)[A-Za-z][A-Za-z0-9-]*(?:${ATTRIBUTE})*[ \\t]*\\/?>|<\\/[A-Za-z][A-Za-z0-9-]*[ \\t]*>|<\\?[^<]*?\\?>|<![A-Za-z][^<>]*>|<!\\[CDATA\\[[^<]*?\\]\\]>`, 'g');
-const BLANK_ENTITIES = new Set(['nbsp', 'NonBreakingSpace', 'ensp', 'emsp', 'emsp13', 'emsp14', 'numsp', 'puncsp', 'thinsp', 'ThinSpace', 'hairsp', 'VeryThinSpace', 'MediumSpace',
-  'ZeroWidthSpace', 'NegativeVeryThinSpace', 'NegativeThinSpace', 'NegativeMediumSpace', 'NegativeThickSpace', 'zwnj', 'zwj', 'lrm', 'rlm', 'NoBreak', 'shy',
-  'InvisibleTimes', 'it', 'InvisibleComma', 'ic', 'ApplyFunction', 'af', 'Tab', 'NewLine']);
 const DRAWN = /[^\s\p{Z}\p{C}\p{M}\u115f\u1160\u2800\u3164\uffa0]/u;
+// A link's target, `(address "title")` or `[name]`, as it stands after the link's closing bracket.
+const TARGET = '(?:\\(((?:[^()"\'\\\\<]|\\\\.|"[^"]*"|\'[^\']*\'|<[^<>]*>|\\((?:[^()\\\\]|\\\\.)*\\))*)\\)|\\[[^[\\]]*\\])';
+const PICTURE = new RegExp(`!\\[[^[\\]]*\\]${TARGET}`, 'g'), LINK_TARGET = new RegExp(`\\]${TARGET}`, 'g');
 function showsText(bracket) {
-  const left = bracket.replace(HIDDEN_HTML, '').replace(/&(?:#(\d{1,7})|#[xX]([0-9A-Fa-f]{1,6})|([A-Za-z][A-Za-z0-9]{1,31}));/g, (whole, decimal, hex, name) => {
-    if (name) return BLANK_ENTITIES.has(name) ? ' ' : whole;
-    const point = decimal ? Number(decimal) : parseInt(hex, 16);
-    return point > 0 && point <= 0x10ffff ? String.fromCodePoint(point) : '\ufffd';
-  });
-  return DRAWN.test(left);
+  const text = bracket.replace(HIDDEN_HTML, '');
+  const words = text.replace(PICTURE, (whole, source) => (/^[^\s"'(<]/.test((source || '').trim()) ? 'picture' : '')).replace(LINK_TARGET, ']');
+  // Once a link or picture is taken out, the brackets left are its own, not text.
+  return DRAWN.test(asDrawn(words === text ? text : words.replace(/!?\[|\]/g, '')));
 }
 
 function agentUatVerdict(body) {
-  const { shown, hidden } = typeof body === 'string' ? quotedLines(body.replace(/\r\n?/g, '\n').replace(HIDDEN, '')) : { shown: '', hidden: '' };
-  const lines = [...shown.matchAll(AGENT_UAT)];
-  // A line a quote hides still counts once another shows, so a misread quote never turns two lines into one.
-  const count = lines.length + (lines.length ? [...hidden.matchAll(AGENT_UAT)].length : 0);
-  if (count !== 1) return { passed: false, count, state: null, evidence: null, line: null, has: count ? String(count) : 'none' };
-  const [, state, bracket] = lines[0];
+  const page = readPage(typeof body === 'string' ? body : '');
+  const found = [], quoted = [];
+  for (const line of page.lines) {
+    if (line.hidden || line.kind === 'code' || line.kind === 'mark') continue;
+    const parts = [line.item ? line.item.text : line.parts[0], ...line.parts.slice(1)];
+    // In a table the state may stand in the next cell.
+    const table = line.kind === 'table', pairs = table ? parts.slice(1).map((part, at) => `${parts[at]} | ${part}`) : [];
+    for (const piece of [...parts.flatMap(part => part.split(OTHER_BREAKS)), ...pairs]) {
+      const state = agentState(piece, Boolean(line.item));
+      if (state === null) continue;
+      if (!line.quote || line.odd) found.push({ line, state });
+      else if (line.lazy) quoted.push(line);
+      if (table) break;
+    }
+  }
+  // A line a quote holds counts once another shows, so a quote never turns two lines into one.
+  const count = found.length + (found.length ? quoted.length : 0);
+  const refused = (has, state = null) => ({ passed: false, count, state, evidence: null, line: null, has });
+  if (page.unsure) return refused(`a body GitHub may draw in another way, ${page.doubtFrom()}`);
+  if (count !== 1) {
+    const inside = found.length ? quoted.map(line => page.lines.indexOf(line) + 1) : [];
+    return refused(!count ? 'none' : `${count}${inside.length ? `, as GitHub draws line${inside.length === 1 ? '' : 's'} ${inside.join(', ')} inside the quote above: start ${inside.length === 1 ? 'it' : 'each'} with > so it does not count, or remove it` : ''}`);
+  }
+  const [{ line, state: dressed }] = found;
+  // The line as written, less a comment that begins and ends on it.
+  const written = AGENT_UAT.exec(withoutComments(line.text));
+  if (!written || line.odd || line.code || line.footnote || line.kind === 'table' || page.wrapped(page.lines.indexOf(line))) return refused(`Agent UAT: ${dressed.split(' ')[0].replace(/[*_~`]+$/, '').slice(0, 40)}, not on a plain line as Agent UAT: PASSED (<evidence>)`, dressed);
+  const [, state, bracket] = written;
   // Whether any text shows (a test, not a clean-up: the line keeps its text as written).
   const evidence = bracket && showsText(bracket) ? bracket.trim() : null;
   return { passed: state === 'PASSED' && evidence !== null, count: 1, state, evidence,
@@ -642,11 +853,12 @@ function readBody(file, cwd, stdin) {
   } catch { return null; }
 }
 
-const USAGE = 'Usage: node repo/scripts/toolkit-auto-merge-eligible.cjs --base <commit> --head <commit> --body-file <file|-> [--json]\n'
-  + '   or: node repo/scripts/toolkit-auto-merge-eligible.cjs --base <commit> --head <commit> --scope-only [--json]\n'
+const USAGE = 'Usage: node repo/scripts/toolkit-auto-merge-eligible.cjs --base <commit|origin/default-branch> --head <commit> --body-file <file|-> [--json]\n'
+  + '   or: node repo/scripts/toolkit-auto-merge-eligible.cjs --base <commit|origin/default-branch> --head <commit> --scope-only [--json]\n'
   + '--body-file is the pull request body, read for its UAT line. --scope-only reads the merge scope alone and grants no merge readiness.\n'
   + 'With --json, "ready" is the answer; "eligible" is the merge scope alone; "uat.mergeable" says whether the UAT line lets it merge, and "uat.ready" whether the owner owes nothing (false for an owner test after the merge).\n';
 const SCOPE_WAITS = 'Waits for the owner\'s typed merge: this pull request changes the merge rules.';
+const HELD_WAITS = 'Waits for the owner\'s typed merge: this pull request updates a package the programme binding holds.';
 
 // The lines for a verdict that cannot merge, or [] when it can.
 function uatLines(uat) {
@@ -672,9 +884,10 @@ function main(argv, { cwd = process.cwd(), stdout = process.stdout, stderr = pro
   const base = value('--base');
   const head = value('--head');
   if (!base || !head || scopeOnly === withBody || (withBody && (!bodyFile || (bodyFile !== '-' && bodyFile.startsWith('--'))))) { stderr.write(USAGE); return 2; }
-  const scope = eligibilityOf(cwd, base, head);
-  if (!scope) { stderr.write('The pull request\'s changes could not be read from git, so its merge scope is unknown. It waits for the owner\'s typed merge.\n'); return 2; }
-  const scopeLines = scope.eligible ? [] : [SCOPE_WAITS, ...scope.reasons.map(entry => `- ${entry.path}: ${entry.why}`)];
+  const from = commandBase(cwd, base);
+  const scope = from.commit ? eligibilityOf(cwd, from.commit, head) : null;
+  if (!scope) { stderr.write(`The pull request's changes could not be read from git, so nothing was decided about its merge.\n${from.problem || unreadReason(cwd, from.commit, head)}\nFix that, then run this check again before any merge.\n`); return 2; }
+  const scopeLines = scope.eligible ? [] : [scope.reasons.every(entry => entry.held) ? HELD_WAITS : SCOPE_WAITS, ...scope.reasons.map(entry => `- ${entry.path}: ${entry.why}`)];
   if (scopeOnly) {
     if (json) stdout.write(`${JSON.stringify(scope, null, 2)}\n`);
     else if (scope.eligible) stdout.write('Scope only: nothing here changes the merge rules. The UAT verdict was not read, so this grants no merge readiness; run the check with --body-file.\n');
@@ -705,6 +918,6 @@ function setupHeld(cwd) {
 }
 
 // Exports first: the readiness read can reach this file again through a require cycle.
-module.exports = Object.freeze({ GENERAL, SECTIONS, TOOLKIT, UAT_STATES, agentUatVerdict, commitOf, eligibility, eligibilityOf, main, minToolkitRaise, sectionOf, uatVerdict, withoutStamps });
+module.exports = Object.freeze({ GENERAL, HELD_NAME, SECTIONS, TOOLKIT, UAT_STATES, agentUatVerdict, commitOf, eligibility, eligibilityOf, heldUpdates, main, minToolkitRaise, sectionOf, uatVerdict, withoutStamps });
 
 if (require.main === module) process.exitCode = main(process.argv.slice(2));

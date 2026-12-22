@@ -13,7 +13,7 @@ const LINE = name => new RegExp(`^[ \\t]*(?:[-*][ \\t]+)?(?:\\*\\*)?${name}:(?:\
 // such as "Gate: please check" never hides the brief's own Gate line.
 function briefFields(lines) {
   const out = { gate: null, route: null, override: null, assignment: null, job: null, agentUat: null, wording: false, held: false };
-  const all =name => lines.map(line => LINE(name).exec(line)).filter(Boolean).map(match => match[1]);
+  const all = name => lines.map(line => LINE(name).exec(line)).filter(Boolean).map(match => match[1]);
   const first = name => all(name)[0] ?? null;
   const gates = all('Gate').map(gate => {
     const match = /^(g0|g1|g2 recheck|g2|delta review|delta g2|recheck|design challenge|none)\b/.exec(gate.toLowerCase().replace(/[`*]/g, '').trim());
@@ -50,9 +50,11 @@ function declaredGate(brief) {
 }
 
 // A brief line, labelled as the Gate and Route lines are, that holds the started session at its first turn:
-// `First turn: reply only READY, then stop. The controller sends the go-ahead.` Any other wording holds
-// nothing. The owed check (toolkit-owed-check-hook.cjs) owes a held gate's record only after its go-ahead;
-// the route check (toolkit-gate-route.cjs) tells a held gate started below its pin to reply READY and wait.
+// `First turn: reply only READY, then stop. The controller sends the go-ahead.` The brief's first
+// `First turn:` line holds it when it names READY, in capitals, whatever else it says; with no READY it
+// holds nothing. The owed check (toolkit-owed-check-hook.cjs) owes a held gate's record only after its
+// go-ahead; the route check (toolkit-gate-route.cjs) tells a held gate started below its pin to reply READY
+// and wait.
 const HELD_LINE = /^[ \t]*(?:[-*][ \t]+)?(?:\*\*)?first turn:.*$/im;
 const heldBrief = brief => /\bREADY\b/.test((HELD_LINE.exec(String(brief ?? '')) || [''])[0]);
 // The line a controller writes in a brief that starts below its pin (host contract, Parked reviewer).

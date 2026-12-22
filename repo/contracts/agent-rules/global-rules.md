@@ -52,9 +52,9 @@ Coding work follows `G0 Discovery -> G1 Builder, including UAT -> G2 Review` unl
 
 - **RISKY:** security or approval logic, hooks, setup and installers, files or settings outside the repository, credentials, governance and authority, data deletion or migration, anything that runs unattended on the user's machine. G0, G1, full G2; after merge, real-host agent UAT and owner UAT for any final-product steps, then delta G2s as the gate rules say.
 - **NORMAL:** any other code, tests and test tooling included. G0 when new, G1 with tests and CI, one independent review before merge.
-- **LIGHT:** no code that runs changes (docs, comments, wording, version bumps). The builder runs the tests and CI anyway and reads its own diff; no G0, G2 or UAT unless what the user sees or does changes.
+- **LIGHT:** no code that runs changes (docs, comments, wording, version bumps). The builder still runs the touched tests and CI and reads its own diff; no G0, G2 or UAT unless what the user sees or does changes.
 
-Every tier runs the affected tests and CI, and the safety floor applies to every tier. No safeguard without a named failure: a new check, record or step names the concrete failure it prevents. Failure budgets count attempts, never dollars: no dollar cap on any review or run.
+Every tier runs the tests for what the change touched, then CI, and the safety floor applies to every tier. No safeguard without a named failure: a new check, record or step names the concrete failure it prevents. Failure budgets count attempts, never dollars: no dollar cap on any review or run.
 
 Gate sessions (G0, G1, G2 and reviewers) and the controllers that launch them first read the gate rules: `repo/contracts/agent-rules/gate-rules.md` in the Toolkit plugin or checkout, or on `weijunswj/ai-agent-toolkit` `main`. They hold fresh contexts, recoverable work, UAT, review, delta reviews and routes.
 
@@ -64,7 +64,9 @@ The root session owns integration, validation, conflict resolution and final jud
 
 ## Tool Preference
 
-For an external service, prefer in order: its connector or plugin, its MCP server, its official API or CLI, browser automation, computer use. A lower option may win when much better for one operation. If missing, guide its setup rather than silently downgrade. Never ask for or repeat a key or token in chat; use `toolkit-env`.
+Simplest tool first: the app's own file tools or one plain command (`git`, `gh`, the repository's own tools); then, for real logic, a small script in a language the repository already uses, never adding a language or runtime for it; then Bash, run directly, never inside another shell. PowerShell is only for a Windows job Bash cannot do and for commands the owner types, never a fallback: if Bash is missing, say so and run `setup toolkit`. An app built around another shell keeps it.
+
+External services, in order: its connector or plugin, its MCP server, its official API or CLI, browser automation, computer use. A lower option may win when much better for one operation. If missing, guide its setup rather than silently downgrade. Never ask for or repeat a key or token in chat; use `toolkit-env`. Before saying a key or token is missing, check the saved ones (`toolkit env status`, names only) and use a fitting one through `toolkit env run --names NAME -- <tool>`; say access is missing only when none fits, naming `toolkit env edit` to add one.
 
 ## Model Safety Flags
 
@@ -83,7 +85,7 @@ Shipping bias never overrides approvals, safety gates, privacy, required validat
 All development aims at these; repository rules may add, never relax:
 
 - **Accuracy first:** zero hallucinations and no false data, always the top priority: check every claim, status or done verdict in depth against its sources (full text, criteria, comments, code, merged work); never skim. Open a given link yourself (a PR: metadata, files, diff, checks, comments, review threads); say what you did not inspect.
-- **Tests first:** each escaped bug gets a permanent test before merge, end-to-end first; no silent skips; fixed means the installed build has it. Each test fails on the old code for the right reason or guards a real contract, via the real path with realistic inputs; reviews flag shaped data, test-only branches, a stubbed unit under test, duplicates and tautologies.
+- **Tests first:** every bug fix, UAT finds too, gets a permanent red-first test before merge, end-to-end first; no silent skips; fixed means the installed build has it. Each test fails on the old code for the right reason or guards a real contract, via the real path with realistic inputs, asserting behaviour, not just that something exists; reviews flag shaped data, test-only branches, a stubbed unit under test, duplicates and tautologies. A release reruns every passing test on the candidate; one that passed before and fails now blocks it unless the PR names it as intended.
 - **Fast CI:** shard or cache with coverage unchanged, each file within its time budget; no duplicate runs; free fixes first; tests and CI evolve with the code.
 - **Grouped changes:** one coherent PR per goal; dependency updates grouped, not one PR per package.
 - **Slim:** no dead code or unneeded compatibility (Change-local hygiene); no scraps.
@@ -131,7 +133,7 @@ New or changed human-facing work (screens, labels, messages, errors, documents, 
 
 ## Validation And Git
 
-Use the repository's documented validation, else the smallest relevant check. Run targeted tests locally and let CI run the full gate (locally only without CI, or for broad, risky, workflow, generator, package or security-sensitive changes, known CI failures or thin coverage). Check long runs early against their usual time and stop one far over; when done or interrupted, stop the process trees you started. Run long waits (CI watches, builds, slow record writes) in the background where the host supports it, so a mid-turn user message is not held. Say why when you skip validation.
+Use the repository's documented validation, else the smallest relevant check. Locally run only the tests for what the change touched, whatever its tier, plus a test CI failed, to fix it; CI runs the rest. Only a repository whose CI does not run its tests gets a full local run. Check long runs early against their usual time and stop one far over; when done or interrupted, stop the process trees you started. Run long waits (CI watches, builds, slow record writes) in the background where the host supports it, so a mid-turn user message is not held. Say why when you skip validation.
 
 After requested edits in a git repository with a remote, unless the user asked for local-only work: validate, commit to a non-default branch, push, and open the PR with a body matching the full base-to-head diff in the CHANGE shape: WHY (the problem, the fix, if we skip it, and the done-when items it covers), WHAT (up to 8 bullets, user-visible first, with safety and generated output), CHECKED (what ran) and the `UAT:` and `Closes`/`Refs` lines; review rounds and long evidence go to the evidence store, if any. Update the body when scope or user-facing behaviour changes, and once before asking to merge. Check CI on the exact PR head (GitHub: `gh pr checks <PR> --watch --interval 60`), no keepalive loops or duplicate watchers, and never claim CI passed without every required check. On failure, read the logs and make one targeted fix; after two failed fixes, stop and report. If CI is inaccessible, say so and give the command. Never push failed validation, live or runtime files, or safety-blocked changes.
 

@@ -8,6 +8,7 @@ const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const path = require('node:path');
 const test = require('node:test');
+const hostile = require('./support/hostile-inputs.cjs');
 
 const installer = require('../../skills/secure-ci-cd/scripts/install-personal-data-guard.cjs');
 const guard = require('../../skills/secure-ci-cd/scripts/personal-data-guard.cjs');
@@ -268,10 +269,9 @@ test('a co-author line naming an AI tool is refused whatever its address, a huma
 test('a long line that looks like an author line is read in one pass', t => {
   const { repo } = guarded(t);
   for (const filler of [' ', '\t ', '<', '>', '< ', '> <']) {
-    const file = repo.write('.git/COMMIT_EDITMSG', `Subject\n\nSigned-off-by:${filler.repeat(100000)}\n${filler.repeat(100000)}Signed-off-by: Jane <\n`);
-    const started = Date.now();
-    assert.equal(inProcess(repo, ['message', file]).status, 0);
-    assert.ok(Date.now() - started < 5000, `${JSON.stringify(filler)} took ${Date.now() - started} ms`);
+    const message = `Subject\n\nSigned-off-by:${filler.repeat(100000)}\n${filler.repeat(100000)}Signed-off-by: Jane <\n`;
+    const file = repo.write('.git/COMMIT_EDITMSG', message);
+    hostile.quick(assert, () => assert.equal(inProcess(repo, ['message', file]).status, 0), message, 5000);
   }
 });
 

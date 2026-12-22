@@ -15,6 +15,8 @@ const crypto = require('node:crypto');
 const fs = require('node:fs');
 const path = require('node:path');
 const { userStateDirectory } = require('./toolkit-user-state.cjs');
+const journey = require('./toolkit-governance-journey.cjs');
+const { ownerFormat } = require('./toolkit-owner-format.cjs');
 
 const SCHEMA = 'toolkit.governance-done-when.v1';
 const BASENAME = 'governance-done-when.v1.json';
@@ -46,18 +48,28 @@ class DoneWhenBackfillStep {
   }
 
   // The owner's word: the backfill on every page the dry run lists, read afresh. { ok, lines }.
-  apply(state) {
+  // `beforeWrite` is called once the pages are read: what it throws stops the change and goes on to the caller.
+  apply(state, beforeWrite = () => {}) {
     if (!this.#backfill || !state?.root) return { ok: false, lines: ['The DONE WHEN rows cannot be converted from here. Nothing was written.'] };
-    let result;
-    try { result = this.#backfill(state.root, { apply: true }); }
-    catch (error) { return { ok: false, lines: [`The DONE WHEN rows were not converted (${error.code || 'unavailable'}). Nothing was written; say ${SAY} again in a moment.`] }; }
+    let result, stopped = null;
+    try { result = this.#backfill(state.root, { apply: true, beforeWrite: () => { try { beforeWrite(); } catch (error) { stopped = error; throw error; } } }); }
+    catch (error) {
+      if (stopped) throw stopped;
+      // Said as setup's step 7 says a stop: its cause and what to do, and "again in a moment" only where a retry can pass.
+      const [why, fix] = journey.commandStopped({ code: error?.code, message: error?.message }, `say ${SAY}`, { unanswered: 'Toolkit gave no reason' });
+      return { ok: false, lines: [`The DONE WHEN rows were not converted: ${why}. Nothing was written.`, '', ownerFormat.nextLine(fix)] };
+    }
     const done = (result.results || []).filter(entry => entry.outcome === 'DONE');
     const refused = (result.results || []).filter(entry => entry.outcome !== 'DONE');
     if (!refused.length) this.#note(state.repository_id);
+    // A page the store or GitHub refused is said by its cause, never by GitHub's text, which can name the store.
+    const said = entry => (journey.knownStop(entry.code) ? journey.commandStopped({ code: entry.code }, `say ${SAY}`) : null);
+    const fixes = [...new Set(refused.map(said).filter(Boolean).map(([, fix]) => fix))];
     return { ok: !refused.length, lines: [
       done.length ? `Converted the DONE WHEN rows on ${done.length} task page(s): ${list(done.map(entry => entry.issue))}. Each page was saved to the private store first and read back after.` : 'No task page had DONE WHEN rows to convert. Nothing was written.',
-      ...refused.map(entry => `#${entry.issue} was not changed (${entry.code}): ${entry.detail}`),
+      ...refused.map(entry => (said(entry) ? `#${entry.issue} was not changed: ${said(entry)[0]}.` : `#${entry.issue} was not changed (${entry.code}): ${entry.detail}`)),
       ...(result.missing?.length ? [`Still without checkbox rows, for the controller to write: ${list(result.missing.map(page => page.issue))}.`] : []),
+      ...(fixes.length ? ['', ...fixes.map(fix => ownerFormat.nextLine(fix))] : []),
     ] };
   }
 

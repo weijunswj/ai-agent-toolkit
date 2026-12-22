@@ -8,8 +8,10 @@
 //
 // --pr names the pull requests to consider (the owner-approved members): only those are judged,
 // with every check below, and the ready ones are written, oldest first up to the cap; a named one
-// that is not ready, or not open here, is listed with its reason and left out. Without it, every open
-// pull request is judged and the oldest ready ones board.
+// that is not ready, or not open here, is listed with its reason and left out. One that would land alone
+// is checked against the rest: with another ready, it gets a train of its own, so a pull request the owner
+// holds back never keeps another from landing. Without --pr, every open pull request is judged and the
+// oldest ready ones board.
 //
 // Ready means, at the pull request's current head:
 //   - it is open, not a draft, not a dependency update (its own workflow or the owner's merge card
@@ -33,8 +35,13 @@
 //     programme's carry reader (programme-owner-steps.cjs carryReader) answers exactly true: every commit
 //     since is a merge of the default branch git makes with no conflict, unchanged after, a merge whose
 //     only conflicts are in generated text CI checks (sync outputs, the rest of each file as git would
-//     merge it), or a commit that changes only version stamps and changelog notes. False or 'unknown'
-//     (a read that failed or came back cut short) never carries; that pull request needs a delta review;
+//     merge it) or are fixed to exactly both sides' changes, each at its own place, a commit that
+//     changes only version stamps and changelog notes, or one that only rewords the pull request's own
+//     changelog note. False or 'unknown' (a read that failed or came back
+//     cut short) never carries; that pull request needs a delta review, a short one (only the lines
+//     toolkit-merge-resolution.cjs lists) when the conflict fixes alone hold lines to check. A PASS whose
+//     `Review class: merge-resolution from=<sha>` line marks a short review stands only while that still
+//     holds from <sha>, which has a PASS of its own;
 //   - or, with no PASS for the head, a scripted review carry (toolkit-review-carry.cjs) stands in: a
 //     FAIL whose `Carry: body-only uat=<state>` line says only the body failed, with the fixed body's
 //     UAT kept or made stricter; the shard-timing bot's manifest-only refresh; or a change to sync
@@ -45,16 +52,18 @@
 //     workflow and event that runs it must pass on its newest run, and another app or a commit status
 //     can only fail or hold it); a binding that lists none
 //     boards nothing, as train `land` refuses it;
-//   - its body has exactly one `Bump:` line and a `UAT:` line the auto-merge check accepts (uatVerdict, which
-//     reads only visible lines, so a commented, fenced or quoted UAT line is never the member's line);
+//   - its body has a `UAT:` line the auto-merge check accepts (uatVerdict, which reads only
+//     visible lines, so a commented, fenced or quoted UAT line is never the member's line);
 //   - with `UAT: OWNER_TEST_NEEDED`, its body also has its own one visible `Agent UAT: PASSED (<evidence>)`
 //     line (agentUatVerdict, as the pull request body check reads it), which the manifest carries as the
 //     member's `agent_uat`: the train body says an agent UAT passed only from these lines;
-//   - it carries no version bump of its own and no open train pull request holds it.
+//   - it carries no version bump of its own and no open train pull request holds it;
+//   - no open train of ours ejected it at this head (ejectedAt): it would fail there again, so it waits
+//     for its next commit.
 // The manifest takes at most the train's cap (landing-route.cjs TRAIN_CAP), oldest pull request first, with the head from
 // the verdict and the higher of the verdict's tier and the tier the repository's risk-tier list
 // (toolkit-risk-tier.cjs) gives the changed files, so a verdict can never lower a tier; then the
-// bump level, UAT line, closing lines and any `Pack changes` lines from the body. It never fills
+// UAT line, closing lines and any `Pack changes` lines from the body. It never fills
 // `owner_ok`, so a RISKY member keeps the owner's merge card.
 // Trains form a queue under the owner's landing rule, decided in one place
 // (skills/github-program-reconciler/scripts/landing-route.cjs): a pull request that becomes ready while
@@ -64,12 +73,14 @@
 // and, at the front of the queue (based on the default branch), for as long as main's required checks
 // are running; the moment they finish it closes to joiners and lands. A train whose body records a
 // failed boarding (an `Ejected:` line, or a conflict row under `### Ejected`) takes no more joiners
-// either. So the ready pull requests join that train (the manifest gets `join: { pr, branch, head }`
+// either, nor does a front train whose required checks are all green at its head (it is next to merge, and a
+// join would restart its CI and move the owner's merge card back; INT-TK1030-4 and -5: a stacked train still
+// takes joiners, green or not). So the ready pull requests join that train (the manifest gets `join: { pr, branch, head }`
 // and `toolkit-merge-train.cjs join` adds them to it, its CI then runs again), or, when it is closed,
 // start the next train stacked behind it (`onto`, as build reads it). With no open train while main's
 // checks run, even one ready pull request starts a train on main. With no open train while a pull
 // request carrying its own version bump has a required check running (a lone landing in flight),
-// nothing is written: the ready ones start the next train once it merges, so no train is built on the
+// nothing is written: the ready ones start the next train once it merges (or closes, or its checks end), so none is built on the
 // old main. With no open train and main free, two or more ready go as one train and one ready writes
 // nothing: merge it alone. `--next-train` starts the next train behind the last one instead of joining
 // it, for ready pull requests a full train has no room for. A joiner dropped for conflicting with a
@@ -90,6 +101,7 @@
 //     "files": { "12": ["path/a.txt"] },
 //     "merge_bases": { "main...<sha>": "<sha>" }, "contents": { "<sha>:<path>": "<text>" },
 //     "main_checks": [ <check run> ], "main_workflow_runs": [ <workflow run> ], "main_statuses": [ <status> ],
+//     "branches": ["<branch on GitHub>"],
 //     "main_committed_at": "<ISO>", "issues": { "<n>": <issue, as issues/<n> answers it: a pull request carries pull_request> },
 //     "api": { "repos/<owner>/<repo>/compare/<a>...<b>": { ... } } }
 // ("api" holds GitHub's own REST answers by path, for the carry reader; a path not listed reads as
@@ -111,34 +123,90 @@ const { mergeTrainMembers, mainCheckMayStart } = require('../../skills/github-pr
 const { dependencyUpdate } = require('../../skills/github-program-reconciler/scripts/programme-state.cjs');
 const requiredChecks = require('../../skills/github-program-reconciler/scripts/required-checks.cjs');
 const protection = require('./toolkit-governance-protection.cjs');
-const { failedBoarding, landingRoute, stackTip, theirLandings } = require('../../skills/github-program-reconciler/scripts/landing-route.cjs');
+const { ejectedAt, ejectedWhy, failedBoardings, landingRoute, stackTip, theirLandings } = require('../../skills/github-program-reconciler/scripts/landing-route.cjs');
 const g2 = require('../../skills/github-program-reconciler/scripts/g2-verdict.cjs');
 const { prClaims } = require('../../skills/github-program-reconciler/scripts/programme-rows.cjs');
+const { nextBranch } = require('./toolkit-merge-train-steps.cjs');
 const reviewCap = require('../../skills/github-program-reconciler/scripts/review-cap.cjs');
 const { carryReader } = require('../../skills/github-program-reconciler/scripts/programme-owner-steps.cjs');
+const resolutionCheck = require('./toolkit-merge-resolution.cjs');
+const { KeptQuestions, KeptReads, OpenPullsRead } = require('./toolkit-landing-reads.cjs');
 const { OwnAccount, aboardProblems, readSignedIn } = require('../../skills/github-program-reconciler/scripts/own-account.cjs');
 
 const { VERDICT } = g2;
 // The commands its next steps name, by the managed checkout's absolute path (toolkit-landing-commands.cjs).
 const landing = new (require('./toolkit-landing-commands.cjs').LandingCommands)();
-const BUMP = /^Bump: (patch|minor|major|none)[ \t]*$/gm;
 const LINK = /^(?:Closes|Fixes|Resolves|Refs) #\d+$/;
 // A pull request that changes this file carries its own release bump; it lands alone.
 const VERSION_FILE = 'repo/contracts/toolkit-local-bridge/version.json';
 const TIERS = Object.freeze(['LIGHT', 'NORMAL', 'RISKY']);
 
+// `spawn` starts gh: the merge hold passes one that names gh's full path and stops at its call's deadline.
+// `batch` reads what judging the open pull requests takes in a few calls (toolkit-landing-reads.cjs OpenPullsRead),
+// and what those do not hold through REST; without it each fact is a read of its own. `keepIn` (the
+// registry options naming Toolkit's user-state) keeps the answers about exact commits for a retry (KeptReads).
+// With `landing` too, the { pr, head } one check is about, its retry asks for all it needed in one call (KeptQuestions).
 class GitHubFacts {
-  constructor(repository) { this.repository = repository; }
-  #api(endpoint) { return ghPages(endpoint, '.[]?'); }
+  #spawn;
+  #batch = null;
+  #questions = null;
+  #opened;
+  // The first read GitHub did not answer (unanswered), in words, or null. Some facts read as unknown rather
+  // than throw; LandingSurvey.unread tells such a skip from one GitHub's answers decided.
+  failedRead = null;
+  // Whether a read was stopped at its time limit: this computer was too slow, and GitHub refused nothing.
+  outOfTime = false;
+  // Whether a retry of this landing asks for what this check needed in one call.
+  goesOn = false;
+  constructor(repository, { spawn = spawnSync, batch = false, keepIn = null, landing = null } = {}) {
+    this.repository = repository;
+    const run = keepIn ? new KeptReads(keepIn).spawn(spawn) : spawn;
+    this.#spawn = (file, args, options) => this.#noted(args, run(file, args, options));
+    // A batched read GitHub refused is read again through REST, so only one that did not finish is a failed read.
+    if (batch && keepIn && SHA40.test(landing?.head || '')) this.#questions = new KeptQuestions(keepIn, { repository, pr: landing.pr, head: landing.head });
+    if (batch) this.#batch = new OpenPullsRead({ repository, asked: this.#questions?.last(), tooMuch: () => this.#questions.tooMuch(), run: args => {
+      const result = run('gh', args, { encoding: 'utf8', windowsHide: true, maxBuffer: 64 * 1024 * 1024 });
+      return result.error ? this.#noted(args, result) : result;
+    } });
+  }
+  // The batched read of the open pull requests, or null. Once it answers, what the rest of this check needs is
+  // kept for its retry: the checks at each head whose newest verdict is a PASS or that carries its own version
+  // bump, and the task pages the verdicts name. A head judged for another reason is added when it is asked.
+  #open() {
+    if (this.#opened === undefined) {
+      this.#opened = this.#batch?.open() ?? null;
+      if (this.#opened && this.#questions) {
+        const asks = pull => this.#batch.files(pull.number)?.includes(VERSION_FILE) || g2.newestVerdict(this.#batch.comments(pull.number) || [])?.verdict === 'PASS';
+        this.goesOn = this.#questions.ask({ heads: this.#opened.pulls.filter(asks).map(pull => pull.head.sha), tasks: [...new Set(this.#tasksNamed())] });
+      }
+    }
+    return this.#opened;
+  }
+  #noted(args, result) {
+    const why = unanswered(result);
+    if (result.error?.code === 'ETIMEDOUT') this.outOfTime = true;
+    if (why) this.failedRead ??= `GitHub did not answer ${args.find(arg => arg === 'user' || String(arg).startsWith('repos/')) || 'a read'}: ${why}`;
+    return result;
+  }
+  #api(endpoint) { return ghPages(endpoint, '.[]?', this.#spawn); }
   defaultBranch() {
-    const result = spawnSync('gh', ['api', `repos/${this.repository}`, '--jq', '.default_branch'], { encoding: 'utf8', windowsHide: true });
-    if (result.error || result.status !== 0) throw new Error(`could not read ${this.repository}`);
+    const open = this.#open();
+    if (open) return open.defaultBranch;
+    const result = this.#spawn('gh', ['api', `repos/${this.repository}`, '--jq', '.default_branch'], { encoding: 'utf8', windowsHide: true });
+    if (result.error || result.status !== 0) throw new Error(`could not read ${this.repository}: ${result.error ? result.error.message : String(result.stderr || '').trim()}`);
     return result.stdout.trim();
   }
-  pulls() { return this.#api(`repos/${this.repository}/pulls?state=open&per_page=100`); }
-  comments(number) { return this.#api(`repos/${this.repository}/issues/${number}/comments?per_page=100`); }
+  pulls() { return this.#once('pulls', () => this.#open()?.pulls ?? this.#api(`repos/${this.repository}/pulls?state=open&per_page=100`)); }
+  comments(number) { return this.#once(`comments:${number}`, () => this.#batch?.comments(number) ?? this.#api(`repos/${this.repository}/issues/${number}/comments?per_page=100`)); }
+  // The branches here whose names start with `prefix`.
+  branches(prefix) { return this.#api(`repos/${this.repository}/git/matching-refs/heads/${prefix.split('/').map(encodeURIComponent).join('/')}?per_page=100`).map(entry => entry.ref.slice('refs/heads/'.length)); }
   // The signed-in account (own-account.cjs), read once; unknown when `gh api user` does not answer.
-  viewer() { return this.#once('viewer', () => readSignedIn()); }
+  viewer() {
+    return this.#once('viewer', () => {
+      const batched = OwnAccount.of(this.#open()?.viewer);
+      return batched.known ? batched : readSignedIn({ run: this.#spawn });
+    });
+  }
   // Each head's check contexts and each pull request's files are read once a run (judging and the
   // lone-landing test both need them).
   #once(key, read) {
@@ -148,44 +216,72 @@ class GitHubFacts {
   #seen = new Map();
   // The check contexts at a full commit SHA (required-checks.cjs fromRest): every page of its check runs,
   // the workflow runs at that head and its combined status. A read that fails throws.
-  checks(sha) { return this.#once(`checks:${sha}`, () => readCommitChecks(this.repository, sha)); }
+  checks(sha) {
+    return this.#once(`checks:${sha}`, () => {
+      if (this.#questions && sha !== this.#open()?.main.head) this.#questions.askHead(sha);
+      return this.#batch?.checks(sha) ?? readCommitChecks(this.repository, sha, this.#spawn);
+    });
+  }
   // The default branch's head: { checks, committedAt }, its contexts and when it was committed.
   mainChecks(branch) {
-    const result = spawnSync('gh', ['api', `repos/${this.repository}/commits/${encodeURIComponent(branch)}`, '--jq', '[.sha, .commit.committer.date] | @tsv'], { encoding: 'utf8', windowsHide: true });
+    const open = this.#open();
+    if (open?.defaultBranch === branch) return { checks: this.checks(open.main.head), committedAt: open.main.committedAt };
+    const result = this.#spawn('gh', ['api', `repos/${this.repository}/commits/${encodeURIComponent(branch)}`, '--jq', '[.sha, .commit.committer.date] | @tsv'], { encoding: 'utf8', windowsHide: true });
     const [head, at] = String(result.stdout || '').trim().split('\t');
     if (result.error || result.status !== 0 || !SHA40.test(head || '') || !Number.isFinite(Date.parse(at))) throw new Error(`could not read ${branch}'s head and when it was committed`);
     return { checks: this.checks(head), committedAt: at };
   }
-  files(number) { return this.#once(`files:${number}`, () => this.#api(`repos/${this.repository}/pulls/${number}/files?per_page=100`).map(file => file.filename)); }
-  mergeBase(base, head) {
-    const result = spawnSync('gh', ['api', `repos/${this.repository}/compare/${base}...${head}`, '--jq', '.merge_base_commit.sha'], { encoding: 'utf8', windowsHide: true });
+  files(number) { return this.#once(`files:${number}`, () => this.#batch?.files(number) ?? this.#api(`repos/${this.repository}/pulls/${number}/files?per_page=100`).map(file => file.filename)); }
+  mergeBase(branch, head) {
+    const open = this.#open();
+    const base = open?.defaultBranch === branch ? open.main.head : branch;
+    const result = this.#spawn('gh', ['api', `repos/${this.repository}/compare/${encodeURIComponent(base)}...${head}`, '--jq', '.merge_base_commit.sha'], { encoding: 'utf8', windowsHide: true });
     if (result.error || result.status !== 0) throw new Error(`could not compare ${base}...${head}`);
     return result.stdout.trim();
   }
   // Whether a PASS at `from` still holds at `to` (programme-owner-steps.cjs carryReader): true,
-  // false or 'unknown'. A read that fails is 'unknown'.
-  carries(from, to) {
-    this.#carries ??= carryReader({ repository: this.repository, transport: { request: (method, endpoint) => {
-      const result = spawnSync('gh', ['api', '--method', method, endpoint], { encoding: 'utf8', windowsHide: true, maxBuffer: 64 * 1024 * 1024 });
-      if (result.error || result.status !== 0) return { status: 0, json: null };
-      try { return { status: 200, json: JSON.parse(result.stdout) }; } catch { return { status: 0, json: null }; }
-    } } });
-    return this.#carries(from, to);
+  // false or 'unknown'. A read that fails is 'unknown'. `resolution` gives the same answer as a class.
+  carries(from, to) { return this.#reader()(from, to); }
+  resolution(from, to) { return this.#reader().resolution(from, to); }
+  #reader() { return (this.#carries ??= carryReader({ repository: this.repository, transport: this.#transport() })); }
+  // The carry reader's GitHub, with the default branch's name answered from the batched read and what a commit
+  // holds against that branch asked of its head there, the exact commit read just now, so a retry keeps that too.
+  #transport() {
+    const gh = resolutionCheck.ghTransport(this.#spawn);
+    const open = this.#open();
+    if (!open) return gh;
+    const name = encodeURIComponent(open.defaultBranch), compare = `repos/${this.repository}/compare/`;
+    const atHead = endpoint => {
+      if (endpoint.endsWith(`...${name}?per_page=1`)) return `${endpoint.slice(0, -`${name}?per_page=1`.length)}${open.main.head}?per_page=1`;
+      return endpoint.startsWith(`${compare}${name}...`) ? `${compare}${open.main.head}${endpoint.slice(compare.length + name.length)}` : endpoint;
+    };
+    return { request: (method, endpoint) => (endpoint === `repos/${this.repository}` ? { status: 200, json: { default_branch: open.defaultBranch } }
+      : gh.request(method, atHead(endpoint))) };
   }
   #carries = null;
   // A task page's text (review-cap.cjs taskPageText: an issue body, a pull request's empty), or null when it
-  // could not be read: the round cap reads the rows a verdict's findings need when they land as rows, one
-  // REST read per named task, once a run.
+  // could not be read: the round cap reads the rows a verdict's findings need when they land as rows. Batched,
+  // one call reads every task the open pull requests' verdicts need; else one REST read per task, once a run.
   issueBody(number) {
     return this.#once(`issue:${number}`, () => {
-      const result = spawnSync('gh', ['api', `repos/${this.repository}/issues/${number}`], { encoding: 'utf8', windowsHide: true, maxBuffer: 16 * 1024 * 1024 });
+      const batched = this.#batch?.task(number, () => this.#tasksNamed());
+      if (batched !== undefined) return batched;
+      const result = this.#spawn('gh', ['api', `repos/${this.repository}/issues/${number}`], { encoding: 'utf8', windowsHide: true, maxBuffer: 16 * 1024 * 1024 });
       if (result.error || result.status !== 0) return null;
       try { return reviewCap.taskPageText(JSON.parse(result.stdout)); } catch { return null; }
     });
   }
+  // The tasks each open pull request's newest verdict needs read (review-cap.cjs tasksToRead).
+  #tasksNamed() {
+    return this.pulls().flatMap(pull => {
+      const comments = this.#batch.comments(pull.number) || [];
+      const newest = g2.newestVerdict(comments);
+      return newest ? reviewCap.tasksToRead({ comments, verdict: verdictFor(comments, newest.head), body: pull.body, repository: this.repository }) : [];
+    });
+  }
   // A file's text at a commit, or null when it is not there.
   text(ref, file) {
-    const result = spawnSync('gh', ['api', '-H', 'Accept: application/vnd.github.raw+json', `repos/${this.repository}/contents/${file.split('/').map(encodeURIComponent).join('/')}?ref=${ref}`], { encoding: 'utf8', windowsHide: true, maxBuffer: 64 * 1024 * 1024 });
+    const result = this.#spawn('gh', ['api', '-H', 'Accept: application/vnd.github.raw+json', `repos/${this.repository}/contents/${file.split('/').map(encodeURIComponent).join('/')}?ref=${ref}`], { encoding: 'utf8', windowsHide: true, maxBuffer: 64 * 1024 * 1024 });
     if (result.error) throw new Error(`could not read ${file} at ${ref}: ${result.error.message}`);
     if (result.status !== 0) {
       if (/HTTP 404/.test(result.stderr || '')) return null;
@@ -193,6 +289,19 @@ class GitHubFacts {
     }
     return result.stdout;
   }
+}
+
+// Why one `gh api` read went unanswered, so a retry may answer it, or null: gh did not run or ran out of
+// time, the network or GitHub's server failed, the sign-in lapsed, or GitHub limited the rate. Any other
+// refusal (404, a deleted page's 410, a token GitHub gives no login) is GitHub's answer and stays the same on
+// every try, so it never holds a landing back.
+function unanswered(result) {
+  if (result.error) return result.error.message;
+  if (result.status === 0) return null;
+  const said = String(result.stderr || '').trim();
+  const code = Number(/HTTP (\d{3})/.exec(said)?.[1]) || null;
+  const answered = code >= 400 && code < 500 && ![401, 408, 429].includes(code) && !/rate limit|abuse/i.test(said);
+  return answered ? null : said || `gh ended with ${result.status}`;
 }
 
 class LiveFacts {
@@ -204,6 +313,7 @@ class LiveFacts {
   }
   pulls() { return this.facts.pulls || []; }
   comments(number) { return (this.facts.comments || {})[String(number)] || []; }
+  branches(prefix) { return (this.facts.branches || []).filter(name => name.startsWith(prefix)); }
   viewer() { return typeof this.facts.viewer === 'string' ? OwnAccount.of(this.facts.viewer, 'the --live file\'s viewer') : OwnAccount.unread('the --live file names no viewer'); }
   checks(sha) { return liveChecks(this.facts, sha); }
   mainChecks() { return { checks: liveChecks(this.facts, null), committedAt: this.facts.main_committed_at || null }; }
@@ -211,12 +321,13 @@ class LiveFacts {
   mergeBase(base, head) { return (this.facts.merge_bases || {})[`${base}...${head}`] || base; }
   text(ref, file) { const value = (this.facts.contents || {})[`${ref}:${file}`]; return typeof value === 'string' ? value : null; }
   issueBody(number) { return reviewCap.taskPageText((this.facts.issues || {})[String(number)]); }
-  carries(from, to) {
+  carries(from, to) { return this.#reader()(from, to); }
+  resolution(from, to) { return this.#reader().resolution(from, to); }
+  #reader() {
     const api = this.facts.api || {};
-    this.reader ??= carryReader({ repository: this.repository, transport: {
+    return (this.reader ??= carryReader({ repository: this.repository, transport: {
       request: (method, endpoint) => (method === 'GET' && Object.hasOwn(api, endpoint) ? { status: 200, json: api[endpoint] } : { status: 404, json: null }),
-    } });
-    return this.reader(from, to);
+    } }));
   }
 }
 
@@ -228,8 +339,8 @@ function verdictFor(comments, head) {
 
 // Every gh api page of `endpoint` with `--jq <jq>`, one JSON value a line. A failed read throws, keeping
 // GitHub's status and message from gh's stderr on `error.answer` (required-checks.cjs runsReadFailure).
-function ghPages(endpoint, jq) {
-  const result = spawnSync('gh', ['api', '--paginate', '--jq', jq, endpoint], { encoding: 'utf8', windowsHide: true, maxBuffer: 64 * 1024 * 1024 });
+function ghPages(endpoint, jq, spawn = spawnSync) {
+  const result = spawn('gh', ['api', '--paginate', '--jq', jq, endpoint], { encoding: 'utf8', windowsHide: true, maxBuffer: 64 * 1024 * 1024 });
   if (result.error || result.status !== 0) {
     const stderr = String(result.stderr || '').trim();
     const error = new Error(`could not read ${endpoint}: ${result.error ? result.error.message : stderr}`);
@@ -242,12 +353,12 @@ function ghPages(endpoint, jq) {
 // workflow runs at that head (each Actions check run's workflow file and event) and its statuses. A
 // refused workflow-runs read, or one that hid the runs, stops naming the Actions (read) permission
 // (required-checks.cjs).
-function readCommitChecks(repository, sha) {
+function readCommitChecks(repository, sha, spawn = spawnSync) {
   if (!SHA40.test(String(sha || ''))) throw new Error(`could not read the checks of ${sha}: not a full commit SHA`);
-  const checkRuns = ghPages(`repos/${repository}/commits/${sha}/check-runs?per_page=100`, '.check_runs[]');
+  const checkRuns = ghPages(`repos/${repository}/commits/${sha}/check-runs?per_page=100`, '.check_runs[]', spawn);
   let workflowRuns;
-  try { workflowRuns = ghPages(`repos/${repository}/actions/runs?head_sha=${sha}&per_page=100`, '.workflow_runs[]'); } catch (error) { throw requiredChecks.runsReadError(error); }
-  const statuses = ghPages(`repos/${repository}/commits/${sha}/status?per_page=100`, '.statuses[]');
+  try { workflowRuns = ghPages(`repos/${repository}/actions/runs?head_sha=${sha}&per_page=100`, '.workflow_runs[]', spawn); } catch (error) { throw requiredChecks.runsReadError(error); }
+  const statuses = ghPages(`repos/${repository}/commits/${sha}/status?per_page=100`, '.statuses[]', spawn);
   return requiredChecks.stopIfRunsHidden(requiredChecks.fromRest({ checkRuns, workflowRuns, statuses }), workflowRuns);
 }
 
@@ -280,7 +391,9 @@ function mainRunning(contexts, required, { committedAt = null, now = Date.now(),
 }
 
 // The body lines that end a Pack changes section even with no heading between: member bodies put
-// their UAT, Bump, closing and route lines and the programme-state block straight after it.
+// their UAT, closing and route lines and the programme-state block straight after it. Nothing reads a
+// `Bump:` line any more, but bodies opened before that still hold one there, so it ends the section until
+// none is open.
 const PACK_END = /^(?:#{1,6} |UAT:|Agent UAT:|Bump:|Route:|Tier:|(?:Refs|Closes|Fixes|Resolves) |<!--)/;
 
 // The `Pack changes` lines under that heading, up to the next heading or body line that ends it.
@@ -313,17 +426,18 @@ function routeProblem(verdict, body, tier, registry, { scripted = false, wording
   return null;
 }
 
-// Why the pull request cannot board, or a manifest member.
+// Why the pull request cannot board (`skip`; `alone` when it never will, because it lands by itself whatever
+// else is ready; `unread` when this computer could not read what decides it), or a manifest member.
 function judge(pull, facts, { required, producers, branch, held, tiers, registry, account }) {
   const head = pull.head && pull.head.sha;
   if (pull.draft) return { skip: 'a draft' };
   // A dependency update lands only by its own workflow (Dependabot patch and minor, where the programme
   // file allows it) or by the owner's merge card: never by a train, a carry or task auto-merge.
-  if (dependencyUpdate({ author: pull.user && pull.user.login })) return { skip: 'a dependency update: its own workflow lands it, else the owner\'s merge card' };
+  if (dependencyUpdate({ author: pull.user && pull.user.login })) return { skip: 'a dependency update: its own workflow lands it, else the owner\'s merge card', alone: true };
   // One controller per GitHub account: another account's pull request is only named, and with the
   // signed-in login unread nothing boards.
   const alone = account.leftAlone(pull);
-  if (alone) return { skip: alone };
+  if (alone) return { skip: alone, alone: account.known };
   if (!pull.base || pull.base.ref !== branch) return { skip: `based on ${pull.base && pull.base.ref}, not ${branch}` };
   if (held.has(pull.number)) return { skip: 'already on an open train' };
   // Only the signed-in account's comments: a teammate's verdict never readies our pull request.
@@ -334,30 +448,35 @@ function judge(pull, facts, { required, producers, branch, held, tiers, registry
   // or a landing, the same rule the sweep's boarding read applies.
   const cap = verdict && capProblem(pull, facts, comments, verdict, head);
   if (cap) return { skip: cap };
+  // With no PASS in its comments only a generated change could board, which its files show before its checks
+  // cost three more reads: the merge hold asks this of every open pull request inside one call's time.
+  if (!verdict && g2.newestVerdict(comments)?.verdict !== 'PASS') {
+    const files = facts.files(pull.number);
+    if (!generated(pull, files) && !files.includes(VERSION_FILE) && riskTier.classify(files.map(file => ({ path: file })), tiers).tier !== 'LIGHT') return { skip: unreviewed(head) };
+  }
   // With no required check listed, nothing shows the pull request passes CI (train land refuses alike).
   if (!required.length) return { skip: 'the merged binding lists no required check, so nothing shows it passes CI: set the required checks (refresh governance)' };
-  if (!(producers instanceof Map)) return { skip: 'the default branch\'s workflow files could not be read here (git at the commit the merged binding was read from), so no required check reads passed: run refresh governance, then find again' };
+  if (!(producers instanceof Map)) return { unread: true, skip: 'the default branch\'s workflow files could not be read here (git at the commit the merged binding was read from), so no required check reads passed: run refresh governance, then find again' };
   const missing = missingChecks(facts.checks(head), required, producers);
   if (missing.length) return { skip: `required checks not green: ${missing.join(', ')}` };
   const body = String(pull.body || '');
-  const bumps = [...body.matchAll(BUMP)];
-  if (bumps.length !== 1) return { skip: `needs exactly one Bump: line (has ${bumps.length})` };
   const uatState = uatVerdict(body);
   if (!uatState.mergeable) {
     const why = uatState.state === 'absent' ? 'missing' : `invalid${uatState.problem ? `: ${uatState.problem}` : ''}`;
     return { skip: `no UAT: line the auto-merge check accepts (${why})` };
   }
   const files = facts.files(pull.number);
-  if (files.includes(VERSION_FILE)) return { skip: 'carries its own version bump: it lands alone' };
+  if (files.includes(VERSION_FILE)) return { skip: 'carries its own version bump: it lands alone', alone: true };
   const byFiles = riskTier.classify(files.map(file => ({ path: file })), tiers).tier;
   const review = reviewFor(pull, facts, verdict, files, uatState.state, byFiles, tiers, comments);
-  if (review.skip) return review;
+  // A LIGHT change needs no review, so with no verdict it boards no train and lands alone.
+  if (review.skip) return { skip: review.skip, alone: byFiles === 'LIGHT' && !verdict };
   const route = routeProblem(review.verdict, body, review.tier, registry, review.route);
   if (route) return { skip: route };
   const links = body.split(/\r?\n/).map(line => line.trim()).filter(line => LINK.test(line));
   const pack = packChanges(body);
   const rows = rowsOf(body, links, facts.repository || null);
-  return { member: { pr: pull.number, head, g2: review.g2, tier: review.tier, bump: bumps[0][1], uat: `UAT: ${uatState.state} (${uatState.detail})`, links, ...(rows.length ? { rows } : {}), ...(pack.length ? { pack_changes: pack } : {}) } };
+  return { member: { pr: pull.number, head, g2: review.g2, tier: review.tier, uat: `UAT: ${uatState.state} (${uatState.detail})`, links, ...(rows.length ? { rows } : {}), ...(pack.length ? { pack_changes: pack } : {}) } };
 }
 
 // A member's Rows lines for the tasks its link lines name, each written `Rows #<task>: ...` as the closing
@@ -393,6 +512,35 @@ function withAgentUat(member, body) {
 
 const higher = (a, b) => (TIERS.indexOf(a) > TIERS.indexOf(b) ? a : b);
 
+// Why a PASS at `head` that is a short resolution review (its `Review class: merge-resolution from=<sha>`
+// line, g2-verdict.cjs resolutionFrom) does not stand, or null (none, or it holds). It holds only while the
+// carry reader still calls every commit from `from` to `head` a main merge whose fixes alone hold lines to
+// check (SHORT) or none (CARRY), and `from` has a PASS of its own, which may itself be a short review
+// (followed back a few steps). Anything else needs a full delta review: a short review never covers a head
+// with more on it than its brief listed (INT-TK421-1647).
+const MAX_SHORT_CHAIN = 4;
+function resolutionProblem(comments, head, from, facts, depth = 0) {
+  if (from === null || from === undefined) return null;
+  const at = String(head).slice(0, 12);
+  const full = `it needs a full delta review from its last full PASS`;
+  if (from === 'invalid') return `its PASS at ${at} has a merge-resolution class line that does not read (it takes one \`Review class: merge-resolution from=<full PASS head>\` in its header, and no other line that names that class): ${full}`;
+  const read = facts.resolution(from, head);
+  const answer = read.verdict;
+  if (answer !== 'CARRY' && answer !== 'SHORT') return `its PASS at ${at} is a short resolution review from ${from.slice(0, 12)}, but the commits since ${from.slice(0, 12)} ${answer === 'UNKNOWN' ? `could not be read in full${resolutionCheck.unjudged(read)}` : 'are more than main merges whose conflict fixes alone hold lines to check'}: ${full}`;
+  const before = verdictFor(comments, from);
+  if (!before || before.verdict !== 'PASS') return `its PASS at ${at} is a short resolution review from ${from.slice(0, 12)}, which has no PASS: ${full}`;
+  if (before.resolution !== null && depth + 1 >= MAX_SHORT_CHAIN) return `its PASS at ${at} follows ${MAX_SHORT_CHAIN} short resolution reviews in a row: ${full}`;
+  return resolutionProblem(comments, from, before.resolution, facts, depth + 1);
+}
+
+const unreviewed = head => `no review verdict comment for its head ${String(head).slice(0, 12)}`;
+// The two generated changes a scripted carry may board with no review, or null.
+function generated(pull, files) {
+  const isShard = String(pull.head && pull.head.ref).startsWith(carry.SHARD_BRANCH);
+  const isSync = files.length > 0 && files.every(file => carry.OUTPUTS.has(file));
+  return isShard || isSync ? { isShard, isSync } : null;
+}
+
 // What stands for the review at the head: a G2 PASS, a body-only FAIL carried forward, or a scripted
 // carry (toolkit-review-carry.cjs) when no verdict names the head. { verdict, tier, g2, route } or
 // { skip }. A carried pull request also needs a title and body the personal-data guard passes. `comments`
@@ -401,12 +549,13 @@ function reviewFor(pull, facts, verdict, files, uatState, byFiles, tiers, commen
   const head = pull.head.sha;
   const wording = carry.wordingOnly(files, tiers);
   const text = carry.textProblem(pull.title, pull.body);
-  const isShard = String(pull.head && pull.head.ref).startsWith(carry.SHARD_BRANCH);
-  const isSync = files.length > 0 && files.every(file => carry.OUTPUTS.has(file));
+  const { isShard, isSync } = generated(pull, files) || {};
   const base = () => facts.mergeBase(pull.base.ref, head);
   const read = (ref, file) => facts.text(ref, file);
   const carryProblem = () => (isShard ? carry.shardRefreshProblem(pull, files, read, base()) : carry.generatedSyncProblem(pull, files, read, base()));
   if (verdict && verdict.verdict === 'PASS') {
+    const short = resolutionProblem(comments, head, verdict.resolution, facts);
+    if (short) return { skip: short };
     // A pull request that would board as a scripted carry with no review at all keeps that route when it
     // also got a G2 PASS (a bot's shard refresh has no G1 stamp, so the reviewed route's RISKY stamp rule
     // would skip it, as PR 1611 was): only an off-pin G1 stamp counts against it. The PASS stands on its
@@ -423,11 +572,12 @@ function reviewFor(pull, facts, verdict, files, uatState, byFiles, tiers, commen
     if (text) return { skip: text };
     return { verdict, tier: higher(byFiles, verdict.tier), g2: `body-only FAIL carried forward: ${verdict.link}`, route: {} };
   }
-  let none = `no review verdict comment for its head ${String(head).slice(0, 12)}`;
+  let none = unreviewed(head);
   // The newest verdict is a PASS at an earlier head (#1430 row 11, g2-verdict.cjs movedPast, the judge the
   // turn-end owed check shares): it stands for this head only when the carry reader says every commit since
-  // is a clean or generated-only merge of main or a version-only bump. 'unknown' and false are not carried;
-  // that pull request needs a delta review.
+  // is a version-only bump or a merge of main that is clean, generated-only or fixed in place. 'unknown' and
+  // false are not carried; that pull request needs a delta review, a short one when only conflict fixes
+  // hold lines to check (SHORT).
   if (!Array.isArray(comments)) throw new TypeError('reviewFor needs the signed-in account\'s comments to judge a moved head');
   const moved = g2.movedPast(comments, head, (from, to) => facts.carries(from, to));
   if (moved) {
@@ -438,9 +588,14 @@ function reviewFor(pull, facts, verdict, files, uatState, byFiles, tiers, commen
       // A carried PASS is judged by the round cap like one at the head: its Lows still count.
       const cap = capProblem(pull, facts, comments, passed, moved.from);
       if (cap) return { skip: cap };
-      return { verdict: passed, tier: higher(byFiles, passed.tier), g2: `${passed.link} (PASS at ${from}, carried over clean or generated-only main merges and version bumps)`, route: { wording } };
+      // The PASS carried over may itself be a short resolution review: its own start must still hold.
+      const short = resolutionProblem(comments, moved.from, passed.resolution, facts);
+      if (short) return { skip: short };
+      return { verdict: passed, tier: higher(byFiles, passed.tier), g2: `${passed.link} (PASS at ${from}, carried over main merges that are clean, generated-only or fixed in place, version bumps and new words in its own changelog note)`, route: { wording } };
     }
-    none += `; its PASS at ${from} does not carry to it (${carried === false ? 'a commit since is more than a clean or generated-only main merge or a version bump' : 'the commits since could not be read in full'}): it needs a delta review`;
+    const shortReview = carried === false && facts.resolution(moved.from, head);
+    if (shortReview && shortReview.verdict === 'SHORT') return { skip: `${none}; its PASS at ${from} does not carry to it: a main merge since fixed a conflict in ${[...new Set(shortReview.files.map(entry => entry.file))].join(', ')} with lines to check, so it needs a short resolution review of only those lines (brief and verdict: ${resolutionCheck.classLine(moved.from)}), listed by ${landing.node('toolkit-merge-resolution.cjs', `--from ${moved.from} --to ${head}${facts.repository ? ` --repo ${facts.repository}` : ''}`)}` };
+    none += `; its PASS at ${from} does not carry to it (${carried === false ? 'a commit since is more than a version bump or a main merge whose conflict fixes alone hold lines to check' : `the commits since could not be read in full${resolutionCheck.unjudged(facts.resolution(moved.from, head))}`}): it needs a delta review`;
   }
   if (!isShard && !isSync) return { skip: none };
   const problem = carryProblem();
@@ -449,9 +604,9 @@ function reviewFor(pull, facts, verdict, files, uatState, byFiles, tiers, commen
   return { verdict: null, tier: byFiles, g2: `scripted carry (${isShard ? 'shard-timings' : 'generated-sync'}), no G2`, route: { scripted: true } };
 }
 
-// The open train pull requests: { pr, branch, base, head, aboard, closed }, oldest first, with
-// `aboard` the members its table holds and `closed` a failed boarding in its body or a writer's comment
-// on it (landing-route.cjs failedBoarding; `commentsOf(number)` reads a train's comments, none when not
+// The open train pull requests: { pr, branch, base, head, aboard, failed, closed }, oldest first, with
+// `aboard` the members its table holds, `failed` the failed boardings in its body or a writer's comment
+// on it, and `closed` whether there is one (landing-route.cjs failedBoardings; `commentsOf(number)` reads a train's comments, none when not
 // given). A train is a pull request from this repository (its head repository is `repository`) whose
 // body holds the merge-train member table; a fork's pull request with such a body is not a train here.
 // With `account` (own-account.cjs), only the trains that account (or a bot) opened, and only its `Ejected:`
@@ -461,16 +616,20 @@ function openTrains(pulls, repository, commentsOf = null, account = null) {
   const here = String(repository || '').toLowerCase();
   return pulls.filter(pull => here && String(pull.head && pull.head.repo && pull.head.repo.full_name || '').toLowerCase() === here && mergeTrainMembers(pull.body)
     && (!account || account.actsOn(pull)))
-    .map(pull => ({ pr: pull.number, branch: pull.head && pull.head.ref, base: pull.base && pull.base.ref, head: pull.head && pull.head.sha,
-      aboard: mergeTrainMembers(pull.body).length, closed: failedBoarding(pull.body, commentsOf ? commentsOf(pull.number) : [], account) }))
+    .map(pull => {
+      const failed = failedBoardings(pull.body, commentsOf ? commentsOf(pull.number) : [], account);
+      return { pr: pull.number, branch: pull.head && pull.head.ref, base: pull.base && pull.base.ref, head: pull.head && pull.head.sha,
+        aboard: mergeTrainMembers(pull.body).length, failed, closed: failed.length > 0 };
+    })
     .sort((a, b) => a.pr - b.pr);
 }
 
-// The failed boardings this computer saw, so `find` closes that train to joiners the moment it happens
+// The failed boardings this computer saw, so `find` closes that train to joiners and stops offering the
+// pull request that left it the moment it happens
 // (the owner's rule: a train whose boarding conflicted or went red takes no more joiners), before the
 // train body records it: `join` writes one when it drops a conflicting joiner, `eject` when it takes a
 // member off. Kept in Toolkit's user-state (merge-train/boarding-failures.json), one entry per
-// repository and train branch, { repository, branch, pr, reason, at }; `find` drops the entries for
+// repository and train branch, { repository, branch, pr, head, reason, at }; `find` drops the entries for
 // branches no open train holds, so a later train on a reused branch name starts open. Another computer
 // sees the failure once the train body carries it (`Ejected:` line or `### Ejected` row). A record that
 // cannot be read is none (find then reads the body only); one that cannot be saved is said in the step.
@@ -492,23 +651,23 @@ class BoardingFailures {
     fs.writeFileSync(temp, `${JSON.stringify({ entries }, null, 2)}\n`, { mode: 0o600 });
     fs.renameSync(temp, this.file);
   }
-  // Records a failed boarding on `branch`; false when it could not be saved.
-  record(repository, branch, pr, reason, now = new Date()) {
+  // Records that pull request `pr` at `head` failed to board `branch`; false when it could not be saved.
+  record(repository, branch, { pr, head, reason }, now = new Date()) {
     try {
       const repo = String(repository || '').toLowerCase();
       if (!repo || !plainRef(branch)) return false;
-      this.#write([...this.#read().filter(entry => !(entry.repository === repo && entry.branch === branch && entry.pr === pr)), { repository: repo, branch, pr, reason: String(reason).slice(0, 200), at: now.toISOString() }].slice(-200));
+      this.#write([...this.#read().filter(entry => !(entry.repository === repo && entry.branch === branch && entry.pr === pr)), { repository: repo, branch, pr, head, reason: String(reason).slice(0, 200), at: now.toISOString() }].slice(-200));
       return true;
     } catch { return false; }
   }
-  // The open train branches of `repository` that had a failed boarding here; entries for branches no
-  // open train holds are dropped.
-  closedBranches(repository, openBranches) {
+  // The failed boardings seen here on the open train branches of `repository`, as [{ branch, pr, head, reason }];
+  // entries for branches no open train holds are dropped.
+  seen(repository, openBranches) {
     const repo = String(repository || '').toLowerCase();
     const entries = this.#read();
     const kept = entries.filter(entry => entry.repository !== repo || openBranches.includes(entry.branch));
     if (kept.length !== entries.length) { try { this.#write(kept); } catch { /* pruned on a later run */ } }
-    return new Set(kept.filter(entry => entry.repository === repo).map(entry => entry.branch));
+    return kept.filter(entry => entry.repository === repo).map(({ branch, pr, head, reason }) => ({ branch, pr, head: SHA40.test(head || '') ? head : null, reason }));
   }
 }
 
@@ -517,6 +676,12 @@ class BoardingFailures {
 // CI never started holds nothing.
 function checksRunning(contexts, required) {
   return [...requiredChecks.checkResults(contexts, required.length ? required : null).values()].some(check => check.running);
+}
+
+// What `read` gives for pull request `number`; when it throws, the error's `pull` names that pull request, so a
+// refusal can say whose read GitHub keeps refusing.
+function readFor(number, read) {
+  try { return read(); } catch (error) { throw Object.assign(error, { pull: number }); }
 }
 
 // The pull requests landing alone right now: open, not a draft, based on the default branch, not a
@@ -529,7 +694,7 @@ function checksRunning(contexts, required) {
 function loneLandings(pulls, facts, { branch, required, held, trains, foreign = new Set() }) {
   const alone = pulls.filter(pull => !pull.draft && pull.base && pull.base.ref === branch && !held.has(pull.number)
     && !trains.some(entry => entry.pr === pull.number) && !mergeTrainMembers(pull.body) && !foreign.has(pull.number))
-    .filter(pull => checksRunning(facts.checks(pull.head && pull.head.sha), required) && facts.files(pull.number).includes(VERSION_FILE))
+    .filter(pull => readFor(pull.number, () => facts.files(pull.number).includes(VERSION_FILE) && checksRunning(facts.checks(pull.head && pull.head.sha), required)))
     .map(pull => pull.number);
   return [...foreign, ...alone];
 }
@@ -561,13 +726,22 @@ function stackedOn(trains, branch) {
 // them for open trains and for open pull requests a train holds but does not list, and build and join for
 // who opened each one that boards. `defaultBranch` is the repository's default branch as GitHub (or the
 // --live file) names it, never --main (which may be a SHA): only a pull request based on it is marked
-// merged when a train lands there. A read that fails throws.
+// merged when a train lands there. `branches(prefix)` names the branches on GitHub that start with `prefix`,
+// read only when called: build asks whether its new branch is free. A read that fails throws.
 function readOpenPulls(cwd, repository, liveFile) {
   const slug = repository || governance.remoteSlug(governance.readIdentity(cwd).remote);
   const facts = liveFile ? new LiveFacts(liveFile, slug) : new GitHubFacts(slug);
-  const defaultBranch = facts.defaultBranch();
-  if (!plainRef(defaultBranch)) throw new Error(`the default branch of ${slug} read as ${JSON.stringify(defaultBranch)}, which is no branch name`);
-  return { repository: slug, defaultBranch, pulls: facts.pulls(), viewer: () => facts.viewer() };
+  return { repository: slug, defaultBranch: defaultBranchOf(facts, slug), pulls: facts.pulls(), viewer: () => facts.viewer(), branches: prefix => facts.branches(prefix) };
+}
+
+// The default branch `facts` name for `repository`, for every train command and `find` alike: a name that is
+// not one a branch can have, or that Toolkit does not support (refProblem), throws, never read as a branch
+// that nothing is based on.
+function defaultBranchOf(facts, repository) {
+  const name = facts.defaultBranch();
+  const problem = refProblem(name);
+  if (problem) throw new Error(`the default branch of ${repository} read as ${JSON.stringify(name)}, which ${problem}`);
+  return name;
 }
 
 // The open pull requests (readOpenPulls) for build and join, and `problem` when one about to board
@@ -590,6 +764,25 @@ function openForBoarding(cwd, repository, liveFile, boarding = [], onto = null, 
     theirs.push(staleOnto(onto, replaces, { below: ours ? named : null, gone: ontoPr && !named ? ontoPr : null }));
   }
   return theirs.length ? { open, problem: theirs.join('; ') } : { open };
+}
+
+// Why a build's new branch `branch` cannot be used, or null: it is on GitHub already (a landed, closed or
+// unopened train's), where the push would be refused as no fast-forward. It names the next free one.
+function branchTaken({ branches }, branch) {
+  const on = new Set(branches(branch.replace(/-r\d+$/, '')));
+  if (!on.has(branch)) return null;
+  let free = nextBranch(branch);
+  while (on.has(free)) free = nextBranch(free);
+  return `${branch} is already a branch on GitHub, and a pushed train branch only moves forward (this build is no fast-forward of it, and a force push is refused): build again with --branch ${free}, which is free`;
+}
+
+// Why a build of pull requests `members` may not replace open train `replaced`, or null: another account
+// opened it, so it is not ours to close, or our own login is unread, or its body lists none of them (`listed`), so it is another train.
+function replaceProblem({ pulls, viewer }, replaced, listed, members) {
+  const [theirs] = aboardProblems(pulls, [replaced.pr], viewer, 'train');
+  if (theirs) return viewer().known ? `${theirs}, so it is not ours to replace either: drop --replaces` : theirs;
+  return members.some(pr => (listed || []).includes(pr)) ? null
+    : `train #${replaced.pr}'s body lists none of this manifest's pull requests, so this build would close a train it does not rebuild: name the train these pull requests are on with --replaces, or drop it`;
 }
 
 // Why a stacked build's `onto` is refused when it is no open train's current head, and the step that works.
@@ -635,58 +828,161 @@ function trainsBeside({ repository, pulls, viewer }, branch, replaced = null) {
   return [`train ${named} ${beside.length > 1 ? 'are' : 'is'} open, so this train would run beside it and take a bump, a CI run and an owner ask of its own: stack onto #${tip.pr} instead (run find again, which writes onto, or git fetch origin ${tip.branch} and build with --onto ${tip.head}), ${separate}`];
 }
 
-// A branch or ref name with no option, path or range trick in it (build, join and land check theirs with it too).
-const plainRef = ref => typeof ref === 'string' && /^[A-Za-z0-9][A-Za-z0-9._/-]*$/.test(ref) && !ref.includes('..');
+// Why `ref` is not a branch or ref name a train may use, or null (build, join and land check theirs with it
+// too). It takes the names `git check-ref-format --branch` takes (`_main`, `release+1`, `dev@x`, `feat#1`,
+// letters of any script), and nothing with an option, path or range in it. A name Git allows with a character
+// a shell acts on (`;`, `$`, a quote) is not supported: the names go into the commands a train prints.
+function refProblem(ref) {
+  const parts = typeof ref === 'string' ? ref.split('/') : [];
+  if (!ref || typeof ref !== 'string' || ref === '@' || ref.startsWith('-') || ref.endsWith('.') || ref.includes('..') || ref.includes('@{')
+    || /[\x00-\x20\x7f~^:?*[\\]/.test(ref) || parts.some(part => !part || part.startsWith('.') || part.endsWith('.lock'))) return 'is no branch name';
+  return /^[\p{L}\p{N}_][\p{L}\p{N}\p{M}_./+@#=-]*$/u.test(ref) ? null : 'has a character Toolkit\'s merge trains do not support (letters, digits and _ . / + @ # = - are, starting with a letter, digit or _)';
+}
+const plainRef = ref => refProblem(ref) === null;
 const SHA40 = /^[0-9a-f]{40}$/;
+
+// One read of what is open and landing in the repository at `cwd`: its open pull requests, our open trains,
+// whether main's checks run, the lone landings, and whether each pull request is ready. `find` builds its
+// manifest from it and the lone landing check (toolkit-lone-landing.cjs) asks it how one pull request lands,
+// so the two never answer differently. Each pull request is judged once, and only when asked for.
+class LandingSurvey {
+  #judged = new Map();
+  // The pull request whose judging first met a read GitHub did not answer (facts.failedRead), or null.
+  #failedAt = null;
+  #main = null;
+  #lone = null;
+  #green = null;
+
+  constructor(cwd, { facts, maxMembers, registryOptions = {} }) {
+    const { repository } = facts;
+    const binding = governance.mergedBinding(cwd, registryOptions);
+    this.required = binding ? [...binding.required_checks] : [];
+    // Each required check passes only from its own workflow file on the default branch (required-checks.cjs).
+    this.producers = this.required.length ? protection.mergedProducers(cwd, this.required, registryOptions) : null;
+    this.facts = facts;
+    this.maxMembers = maxMembers;
+    this.branch = defaultBranchOf(facts, repository);
+    this.pulls = facts.pulls().slice().sort((a, b) => a.number - b.number);
+    // One controller per GitHub account (own-account.cjs): only the signed-in account's pull requests and
+    // trains are ours; with the login unread nothing boards.
+    this.account = facts.viewer();
+    // A failed boarding this computer saw closes its train at once, whatever the body says yet; on every
+    // other computer the `Ejected:` comment posted on the train pull request does.
+    const open = openTrains(this.pulls, repository, number => facts.comments(number), this.account);
+    this.foreign = foreignLandings(this.pulls, repository, open);
+    const seen = new BoardingFailures(registryOptions).seen(repository, open.map(entry => entry.branch));
+    this.trains = open.map(entry => {
+      const failed = [...seen.filter(row => row.branch === entry.branch), ...entry.failed];
+      return { ...entry, failed, closed: failed.length > 0 };
+    });
+    this.held = new Set(this.pulls.filter(pull => this.trains.some(entry => entry.pr === pull.number)).flatMap(pull => mergeTrainMembers(pull.body)));
+    const { tip, others } = stackTip(this.trains);
+    if (tip && (!plainRef(tip.branch) || !SHA40.test(tip.head || ''))) {
+      throw new Error(`open train #${tip.pr} has no readable head branch and SHA, so nothing can stack onto it; read it again`);
+    }
+    Object.assign(this, { tip, others });
+    this.tiers = riskTier.loadConfig(governance.findGitRoot(cwd)).config;
+    this.registry = gateRoute.loadRegistry();
+  }
+
+  // { member } for a pull request ready to land, else { skip, alone } (judge).
+  judged(pull) {
+    if (!this.#judged.has(pull.number)) {
+      const before = this.facts.failedRead;
+      const judged = judge(pull, this.facts, this);
+      if (!before && this.facts.failedRead) this.#failedAt = pull.number;
+      this.#judged.set(pull.number, judged.member ? withAgentUat(judged.member, String(pull.body || '')) : judged);
+    }
+    return this.#judged.get(pull.number);
+  }
+
+  // Why a skip (judged) may not be what GitHub holds, or null: a read went unanswered, so the pull request
+  // may well be ready. The failure it prevents: a lone landing let through because a ready pull request read
+  // as "not ready" when GitHub was down or slow. Failures are kept for the whole survey, since an unanswered
+  // read two pull requests share is asked only once.
+  unread(outcome) { return outcome.skip ? (outcome.unread ? outcome.skip : this.facts.failedRead || null) : null; }
+
+  // The open train that carries pull request `number`, or null. With the login unknown every train counts.
+  carrier(number) {
+    const trains = this.account.known ? this.trains : openTrains(this.pulls, this.facts.repository);
+    return trains.find(entry => mergeTrainMembers(this.pulls.find(pull => pull.number === entry.pr).body).includes(number)) || null;
+  }
+
+  // Why `pull` boards no train at its head, or null: an open train of ours ejected it there (ejectedAt).
+  // judged does not say so, since it is ready all the same, and that train still keeps it from landing alone.
+  ejection(pull) {
+    for (const entry of this.trains) {
+      const left = ejectedAt(entry.failed, pull.number, pull.head.sha);
+      if (left) return ejectedWhy(entry.pr, pull.head.sha, left.reason);
+    }
+    return null;
+  }
+
+  get mainRunning() {
+    if (this.#main === null) {
+      const main = this.facts.mainChecks(this.branch);
+      this.#main = mainRunning(main.checks, this.required, { committedAt: main.committedAt, producers: this.producers });
+    }
+    return this.#main;
+  }
+
+  // Whether the last train's required checks all passed at its head: then a front train takes no joiners
+  // (INT-TK1030-4 and -5). With no required check listed nothing shows it green. find reads it only where it can
+  // change the route: a front train while main's checks run (with them done it takes no joiners anyway, and a
+  // stacked train takes them green or not); the lone landing check never does, since any open train keeps a
+  // pull request from landing alone. A failed read throws.
+  get tipGreen() {
+    this.#green ??= Boolean(this.tip && this.required.length) && !missingChecks(this.facts.checks(this.tip.head), this.required, this.producers).length;
+    return this.#green;
+  }
+
+  // The owner's landing rule (landing-route.cjs) for these ready pull requests: merge alone, start or join a
+  // train, stack the next train behind a closed one, or wait for a lone landing in flight. Lone landings are
+  // looked for only when one could hold a ready pull request back (G2 round 1 L3).
+  route(ready, { nextTrain = false } = {}) {
+    const lone = this.tip || !ready.length ? [] : (this.#lone ??= loneLandings(this.pulls, this.facts, this));
+    return landingRoute({ branch: this.branch, mainRunning: this.mainRunning, lone, trains: this.trains, ready, maxMembers: this.maxMembers, nextTrain });
+  }
+
+  // The first other pull request ready to land beside `number`, or null. Throws when none reads ready but
+  // whether one is could not be read; the error's `pull` is the other pull request whose read failed.
+  otherReady(number) {
+    let unread = null;
+    for (const pull of this.pulls) {
+      if (pull.number === number || mergeTrainMembers(pull.body)) continue;
+      const outcome = readFor(pull.number, () => this.judged(pull));
+      if (outcome.member) return pull.number;
+      const why = this.unread(outcome);
+      if (why) unread ??= Object.assign(new Error(`whether #${pull.number} is ready too is not known: ${why}`), outcome.unread ? {} : { pull: this.#failedAt });
+    }
+    if (unread) throw unread;
+    return null;
+  }
+}
 
 // `maxMembers` is the train's own cap (toolkit-merge-train.cjs).
 function find(cwd, options, maxMembers) {
   const repository = governance.remoteSlug(governance.readIdentity(cwd).remote);
   if (!repository) throw new Error('this folder has no github.com repository');
-  const binding = governance.mergedBinding(cwd, options.registryOptions || {});
-  const required = binding ? [...binding.required_checks] : [];
-  // Each required check passes only from its own workflow file on the default branch (required-checks.cjs).
-  const producers = required.length ? protection.mergedProducers(cwd, required, options.registryOptions || {}) : null;
-  const facts = options.live ? new LiveFacts(options.live, repository) : new GitHubFacts(repository);
-  const branch = facts.defaultBranch();
-  const pulls = facts.pulls().slice().sort((a, b) => a.number - b.number);
-  // One controller per GitHub account (own-account.cjs): only the signed-in account's pull requests and
-  // trains are ours; with the login unread nothing boards.
-  const account = facts.viewer();
-  // A failed boarding this computer saw closes its train at once, whatever the body says yet; on every
-  // other computer the `Ejected:` comment posted on the train pull request does.
-  const open = openTrains(pulls, repository, number => facts.comments(number), account);
-  const foreign = foreignLandings(pulls, repository, open);
-  const failed = new BoardingFailures(options.registryOptions || {}).closedBranches(repository, open.map(entry => entry.branch));
-  const trains = open.map(entry => (failed.has(entry.branch) ? { ...entry, closed: true } : entry));
-  const held = new Set(pulls.filter(pull => trains.some(entry => entry.pr === pull.number)).flatMap(pull => mergeTrainMembers(pull.body)));
-  const { tip, others } = stackTip(trains);
-  if (tip && (!plainRef(tip.branch) || !SHA40.test(tip.head || ''))) {
-    throw new Error(`open train #${tip.pr} has no readable head branch and SHA, so nothing can stack onto it; read it again`);
-  }
-  const tiers = riskTier.loadConfig(governance.findGitRoot(cwd)).config;
-  const registry = gateRoute.loadRegistry();
+  const survey = new LandingSurvey(cwd, { facts: options.live ? new LiveFacts(options.live, repository) : new GitHubFacts(repository, { batch: true }), maxMembers, registryOptions: options.registryOptions });
+  const { branch, foreign, others, pulls, tip } = survey;
   const ready = [];
   const skipped = [];
   const named = options.prs ? new Set(options.prs) : null;
   for (const pull of pulls) {
     if (named && !named.has(pull.number)) continue; // only the named pull requests are judged
     if (mergeTrainMembers(pull.body)) { if (named) skipped.push(`#${pull.number}: a train pull request, not a member`); continue; }
-    const judged = judge(pull, facts, { required, producers, branch, held, tiers, registry, account });
-    const outcome = judged.member ? withAgentUat(judged.member, String(pull.body || '')) : judged;
+    const ejected = survey.ejection(pull);
+    const outcome = ejected ? { skip: ejected } : survey.judged(pull);
     if (outcome.member) ready.push(outcome.member);
     else skipped.push(`#${pull.number}: ${outcome.skip}`);
   }
   for (const number of named ? [...named].sort((a, b) => a - b) : []) {
     if (!pulls.some(pull => pull.number === number)) skipped.push(`#${number}: not an open pull request here`);
   }
-  // The owner's landing rule (landing-route.cjs): merge alone, start or join a train, stack the next
-  // train behind a closed one, or wait for a lone landing in flight.
-  const main = facts.mainChecks(branch);
-  const running = mainRunning(main.checks, required, { committedAt: main.committedAt, producers });
-  // Lone landings are looked for only when one could hold a ready pull request back (G2 round 1 L3).
-  const lone = tip || !ready.length ? [] : loneLandings(pulls, facts, { branch, required, held, trains, foreign });
-  const plan = landingRoute({ branch, mainRunning: running, lone, trains, ready: ready.map(member => member.pr), maxMembers, nextTrain: Boolean(options.nextTrain) });
+  const running = survey.mainRunning;
+  if (ready.length && tip && !tip.closed && !options.nextTrain && tip.base === branch && running) tip.green = survey.tipGreen;
+  const plan = survey.route(ready.map(member => member.pr), { nextTrain: Boolean(options.nextTrain) });
   const members = ready.filter(member => plan.board.includes(member.pr));
   const later = plan.later.map(pr => `#${pr}`);
   const state = running ? 'main\'s required checks are running' : 'main\'s required checks are done';
@@ -694,9 +990,12 @@ function find(cwd, options, maxMembers) {
   if (plan.route === 'WAIT_FOR') {
     return { ok: true, written: false, ready: later, skipped, main_ci: mainCi, landing: `#${plan.wait_for}`,
       next: [foreign.has(plan.wait_for) ? `#${plan.wait_for} is another account's open train, never ours to join or stack onto: ${later.join(', ')} start${later.length === 1 ? 's' : ''} the next train once it lands or closes; run find again then`
-        : `#${plan.wait_for} is landing alone (it carries its own version bump and its CI is running): ${later.join(', ')} start${later.length === 1 ? 's' : ''} the next train once it merges; run find again then`] };
+        : `#${plan.wait_for} is landing alone (it carries its own version bump and its CI is running): ${later.join(', ')} start${later.length === 1 ? 's' : ''} the next train once it merges, closes or its checks finish; run find again then`] };
   }
-  if (!members.length || plan.route === 'LAND_ALONE') {
+  // One that would land alone is checked against the rest: the lone landing check refuses the merge and the
+  // bump alike while another is ready, or while whether one is could not be read.
+  const beside = plan.route === 'LAND_ALONE' ? survey.otherReady(members[0].pr) : null;
+  if (!members.length || (plan.route === 'LAND_ALONE' && !beside)) {
     return { ok: true, written: false, ready: members.map(member => `#${member.pr}`), skipped, main_ci: mainCi,
       next: members.length ? [`${landing.alone({ pr: members[0].pr, head: members[0].head, base: `origin/${branch}` })}: one ready pull request makes no train while nothing is landing`]
         : later.length ? [`train #${tip.pr} is full: ${later.join(', ')} start${later.length === 1 ? 's' : ''} the next train behind it (find --next-train)`] : [] };
@@ -713,9 +1012,11 @@ function find(cwd, options, maxMembers) {
   const onto = tip ? { pr: tip.pr, branch: tip.branch, head: tip.head } : undefined;
   fs.writeFileSync(options.out, `${JSON.stringify({ repository, ...(onto ? { onto } : {}), members }, null, 2)}\n`);
   const next = [];
-  if (!onto && members.length === 1) next.push(`#${members[0].pr} starts a train on main: ${state}, so it does not land alone; later ready pull requests join it until they finish`);
+  if (beside) next.push(`#${beside} is ready too, so #${members[0].pr} does not land alone. To land both as one train, run ${landing.train('find')}, alone, and follow its next step; if #${beside} is being held back, build this train, which holds only #${members[0].pr}`);
+  else if (!onto && members.length === 1) next.push(`#${members[0].pr} starts a train on main: ${state}, so it does not land alone; later ready pull requests join it until they finish`);
   if (onto) {
     if (tip.closed && !options.nextTrain) next.push(`train #${onto.pr} had a failed boarding (its body, or a comment on it, records an ejected or conflicting member), so it takes no more joiners and lands with the rest: this starts the next train behind it`);
+    else if (tip.green && !options.nextTrain) next.push(`train #${onto.pr}'s required checks are green at its head ${onto.head.slice(0, 12)} and it is next to merge, so it takes no more joiners (each join would restart its CI): this starts the next train behind it`);
     else if (!options.nextTrain) next.push(`train #${onto.pr} closed to joiners (${state}) and lands next: this starts the next train behind it`);
     next.push(`stack ${members.map(member => `#${member.pr}`).join(', ')} onto train #${onto.pr} (${onto.branch} at ${onto.head.slice(0, 12)}): fetch it, then build takes onto from this manifest`);
     if (others.length) next.push(`${others.map(entry => `#${entry.pr}`).join(', ')} ${others.length > 1 ? 'are' : 'is'} also open on a chain of its own: this train stacks onto the newest, #${onto.pr}`);
@@ -725,4 +1026,4 @@ function find(cwd, options, maxMembers) {
     ...(onto ? { onto } : {}), next };
 }
 
-module.exports = { VERDICT, BoardingFailures, GitHubFacts, LiveFacts, find, liveChecks, mainRunning, missingChecks, openForBoarding, openTrains, packChanges, plainRef, readCommitChecks, readOpenPulls, trainsBeside, reviewFor, stackTip, stackedOn, verdictFor };
+module.exports = { VERDICT, BoardingFailures, branchTaken, GitHubFacts, LandingSurvey, LiveFacts, find, liveChecks, mainRunning, missingChecks, openForBoarding, openTrains, packChanges, plainRef, refProblem, readCommitChecks, readOpenPulls, replaceProblem, trainsBeside, reviewFor, stackTip, stackedOn, verdictFor };

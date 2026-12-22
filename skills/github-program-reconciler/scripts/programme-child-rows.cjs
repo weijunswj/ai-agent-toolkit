@@ -1,305 +1,264 @@
 'use strict';
 
-// Readers of a task page's checkbox rows, shared by the sweep's stale-work findings
-// (programme-state.cjs) and the controller check. Pure functions over the page text; nothing here
-// reads GitHub or writes anything.
+// Readers of a task page's checkbox rows and accepted limits, shared by the sweep's stale-work findings
+// (programme-state.cjs), the closing check, the status answer and the review cap. They all read the page through one
+// reader of what GitHub draws (github-page.cjs), so none of them skips a row the page shows or counts one it hides.
+// Pure functions over the page text; nothing here reads GitHub or writes anything.
+
+const { asDrawn, readPage } = require('./github-page.cjs');
 
 // The polish child's row cap: at this many rows it is full, above it over cap.
 const POLISH_CAP = 8;
 const DONE_WHEN = /^#{1,6} +DONE WHEN\b.*$/im;
+const ROWS = /^#{1,6} +ROWS\b.*$/im;
+
+// The page as the readers below take it. GitHub ends a line at a lone carriage return and other tools do not, so
+// from one on nothing is certain.
+function pageOf(body) {
+  const page = readPage(body);
+  const at = page.lines.findIndex(line => line.ending === '\r') + 1;
+  if (!at || at >= page.lines.length || (page.unsure && page.unsure.line <= at)) return page;
+  const unsure = { line: at, why: 'a line there ends with a lone carriage return' };
+  return { lines: page.lines.map((line, index) => (index < at ? line : { ...line, sure: false })), unsure, doubtFrom: () => `line ${at + 1}: ${unsure.why}` };
+}
+
+// A drawn heading as `## Words`, its emphasis and link marks read past; '' for any other line. A heading in a quote or a list
+// heads nothing on the page.
+const headingOf = line => line.kind === 'heading' && line.starts && line.depth === 0 && !line.hidden
+  ? `${'#'.repeat(line.level)} ${line.shown.replace(/\[([^\][]*)\]\([^()]*\)/g, '$1').replace(/[*_~`]+/g, '').replace(/\s+/g, ' ').trim()}` : '';
+// Whether a heading ends the section it stands in: only one GitHub certainly draws as a heading of the page itself.
+const ends = (line, level) => line.level <= level && line.top && line.sure;
 
 // The text under a heading, up to the next heading of the same or a higher level; null without it.
 function sectionOf(body, heading) {
-  const text = String(body || '').replace(/\r\n?/g, '\n');
-  const start = heading.exec(text);
-  if (!start) return null;
-  const level = /^#+/.exec(start[0])[0].length;
-  const rest = text.slice(start.index + start[0].length);
-  const end = new RegExp(`^#{1,${level}} `, 'm').exec(rest);
-  return { heading: start[0], text: end ? rest.slice(0, end.index) : rest };
+  const { lines } = pageOf(body);
+  const from = lines.findIndex(line => heading.test(headingOf(line)));
+  if (from < 0) return null;
+  const after = lines.findIndex((line, index) => index > from && headingOf(line) && ends(line, lines[from].level));
+  return { heading: headingOf(lines[from]), text: `\n${lines.slice(from + 1, after < 0 ? lines.length : after).map(line => line.text).join('\n')}` };
 }
 
-// Polish rows are the checkboxes under the child's ROWS heading, else under DONE WHEN; the result
-// says which it counted, so a body in another shape is visible rather than silently miscounted.
-function polishRows(body) {
-  for (const heading of [/^#{1,6} +ROWS\b.*$/im, DONE_WHEN]) {
-    const found = sectionOf(body, heading);
-    if (!found) continue;
-    const rows = found.text.match(/^ {0,3}[-*+] \[[ xX]\] /gm) || [];
-    return { rows: rows.length, under: /ROWS/i.test(found.heading) ? 'ROWS' : 'DONE WHEN' };
-  }
-  return { rows: 0, under: 'no ROWS or DONE WHEN heading' };
-}
-
-// The unchecked DONE WHEN rows of a page, nested ones too (also any a comment hides), and a row shown after a
-// comment's end (CommentScanner: text on the page, never a ticked box).
-function uncheckedRows(body) {
-  const doneWhen = sectionOf(body, DONE_WHEN);
-  if (!doneWhen) return 0;
-  const comments = new CommentScanner();
-  let shown = 0;
-  for (const line of doneWhen.text.split('\n')) {
-    if (/^[ \t]*[-*+] \[[ xX]\] /.test(comments.step(line).shown)) shown += 1;
-  }
-  return (doneWhen.text.match(/^[ \t]*[-*+] \[ \] /gm) || []).length + shown;
-}
-
-// What a reader takes of a task page to see a merged PR whose rows stay unticked. A default-deny
-// reader over this subset of GitHub's Markdown, and nothing else:
-//   - lines split on LF only (CRLF counts as LF); no other character starts a line;
-//   - a row is `- [ ] ` or `- [x] ` (`*` or `+` for `-`, X in either case) with 0 to 3 spaces before
-//     it, under an ATX heading whose text starts `DONE WHEN` or `ROWS`, up to the next heading of the
-//     same or a higher level; fenced code (``` or ~~~, to its closing fence or the end) and the lines an
-//     HTML comment hides (CommentScanner) hold no rows or headings, but a row the page shows after a
-//     comment's end counts as an unticked row (it shows as text);
+// What a reader takes of a task page to see a merged PR whose rows stay unticked, over what GitHub draws of the page
+// (github-page.cjs) and default-deny:
+//   - a row is a list item GitHub draws with a task box, its marker in the line's first four columns, under a heading
+//     whose text starts `DONE WHEN` or `ROWS`, up to the next heading of the same or a higher level;
+//   - a line the page shows as a row's words with no box (after a comment's end, in an HTML block, a bare `- [ ]`)
+//     and a box under a raw tag such as `<del>` are unticked rows, and so is a box GitHub draws from another spelling: in a raw
+//     `<li>` (in a table or a heading too), or with a character reference, a backslash or a line break in it (`&#91; ]`);
+//   - fenced code, a quote's lines and what a comment hides are no rows;
+//   - a page GitHub may draw in another way (`unsure`) counts no ticked row from that line on and one unticked row
+//     more, so it never reads as all done;
 //   - a merged PR is a row of the one STATE block the sweep draws (one BEGIN STATE line, then one END
 //     STATE line) whose status cell starts MERGED and whose Merged SHA cell links a full commit.
-// Only a row in that subset counts as ticked, and only such a STATE row as merged: a tab or deeper
-// indent, a quote, another marker or check character, or any other shape is never read as either.
-// `done_when` counts the rows under DONE WHEN alone (ticked, and all of them), for the graph's
-// Progress count.
-const ROWS_HEADING = /^ {0,3}(#{1,6})[ \t]+(.*?)[ \t#]*$/;
-const CHECKBOX = /^ {0,3}[-*+] \[([ xX])\] /;
+// Only a row in that subset counts as ticked, and only such a STATE row as merged: a deeper indent, another marker or
+// check character, or any other shape is never read as either. `done_when` counts the rows under DONE WHEN
+// alone (ticked, and all of them), for the graph's Progress count, finished rows that moved off the page included.
+const ROW_WORDS = /^\s*(?:[-*+]|\d{1,9}[.)])\s+\[[\sxX]\](?:\s|$)/;
+const BOX_WORDS = /^\[[\sxX]\](?:\s|$)/;
+const ROW_MARK = /^\s*(?:(?:[-*+]|\d{1,9}[.)])\s+)?\[[\sxX]\]\s*/;
 const STATE_BEGIN = /^<!-- AI-AGENT-TOOLKIT:programme-state:BEGIN STATE v\d+ .*-->$/;
 const STATE_END = /^<!-- AI-AGENT-TOOLKIT:programme-state:END STATE -->$/;
 const MERGED_ROW = /^\|.*\|#(\d+)\|MERGED(?: · [^|]*)?\|\[[0-9a-f]{7,40}\]\(https:\/\/github\.com\/[\w.-]+\/[\w.-]+\/commit\/[0-9a-f]{40}\)\|$/;
 // A generated block's BEGIN or END line (toolkit-managed-block.cjs markers).
 const MANAGED = /^<!-- AI-AGENT-TOOLKIT:[^\s:]+:(BEGIN|END) /;
 
-// One line read for its comments: { shown, open }, the text it shows outside them (trimmed, '' when none)
-// and whether it ends inside one. `inside`: the line starts inside a comment an earlier line opened. A
-// comment's `-->` may follow its `<!--` at once (`<!-->` and `<!--->` are whole comments).
-function commentsOf(line, inside) {
-  let shown = '', at = 0;
-  for (;;) {
-    if (inside) {
-      const end = line.indexOf('-->', at);
-      if (end < 0) return { shown: shown.trim(), open: true };
-      at = end + 3;
-    }
-    const open = line.indexOf('<!--', at);
-    if (open < 0) return { shown: (shown + line.slice(at)).trim(), open: false };
-    shown += line.slice(at, open);
-    at = open + 2;
-    inside = true;
-  }
+// The row a drawn line holds: { ticked, nested, text }, or null. `nested` is a row too deep to carry a row id.
+function rowOf(line, next) {
+  if (line.hidden || line.fenced || line.kind === 'blank') return null;
+  // Its own words first: an item's box is read below.
+  const said = line.listed && line.kind !== 'code' ? line.parts.slice(line.item ? 1 : 0).map(part => asDrawn(part).trimStart()) : [];
+  // A box in raw HTML may end on the next line.
+  if (said.length && /^\[\s*$/.test(said.at(-1)) && next && !next.hidden) said.push(`[ ${asDrawn(next.parts[0]).trimStart()}`);
+  const raw = said.find(part => BOX_WORDS.test(part));
+  if (raw !== undefined) return { ticked: false, nested: false, text: raw.replace(ROW_MARK, '').trim() };
+  if (['heading', 'table'].includes(line.kind)) return null;
+  const column = line.item ? line.item.column : /^[ \t]*/.exec(line.text)[0].replace(/\t/g, '    ').length;
+  const nested = column > 3 || (line.item ? line.item.quote : line.quote && !line.odd);
+  if (line.item?.box) return { ticked: line.item.box === 'x' && line.sure && !line.odd, nested, text: line.text.replace(/^[\s>]*/, '').replace(ROW_MARK, '').trim() };
+  // Words that read as a row with no box: text on the page, never a tick. Code four columns in holds a nested one.
+  const own = line.item ? [line.item.text, asDrawn(line.item.text)].find(text => BOX_WORDS.test(text)) : undefined;
+  const words = own ?? line.parts.find(part => ROW_WORDS.test(part));
+  if (words === undefined || (line.kind === 'code' && !/\[ \]/.test(words))) return null;
+  return { ticked: false, nested, text: words.replace(ROW_MARK, '').trim() };
 }
 
-// GitHub's comment shapes, one line at a time, for every reader of a task page here (PR 1975 G2 L1 and L2,
-// where shape-by-shape fixes in each reader stopped converging), so they all hide the same lines and read
-// the same shown text. The shapes, each checked against GitHub's render:
-//   - a block: a line opening with `<!--` (0 to 3 spaces before it) is raw HTML up to the line holding
-//     `-->`; the lines between show nothing;
-//   - inline: a `<!--` later on a line (after a list item's text, a paragraph or a byte order mark) that the
-//     line leaves open hides up to its `-->` on a later line of the same paragraph; a blank line, heading,
-//     fence, comment block, quote or list item (a checkbox row included) ends the paragraph first, so that
-//     `<!--` hid nothing;
-//   - reopened: a block's last line (the first holding `-->`) that leaves a comment open (`--> x <!-- b`,
-//     `<!-- a --> <!-- b`) ends the block, and GitHub goes on reading Markdown after it, all hidden up to the
-//     next `-->` it writes as HTML. A fence there is hidden whole (a `-->` inside it ends nothing); a comment
-//     block's line ends the hiding at its `-->` and may reopen it; any other line ends it at its first `-->`,
-//     never reopens it, and reads as an ordinary line. GitHub ends the hiding only at a `-->` it writes as
-//     HTML (an inline comment's end, not one in code or page text), so a reader may read a line the page
-//     still hides, which only over-counts; it never skips a line the page shows.
-// `step(line)` answers { kind, shown, opens }: kind `hidden` (nothing on the line shows), `comment` (a
-// comment block's line or the line its comment ends on: never a row, heading or fence; `opens` when it
-// starts the block) or `text` (an ordinary line); `shown` is the text the page shows after a comment's end
-// on that line ('' when none), page text and never a checkbox or an entry that holds. A reader skipping
-// lines of its own (fenced code) calls `interrupt()` where that block starts.
-const FENCE_OPEN = /^ {0,3}(`{3,}|~{3,})/;
-const closesFence = (fence, line) => new RegExp(`^ {0,3}\\${fence[0]}{${fence.length},}[ \\t]*$`).test(line);
-const ENDS_PARAGRAPH = [/^[ \t]*$/, /^ {0,3}#{1,6}(?:[ \t]|$)/, FENCE_OPEN, /^ {0,3}>/, /^ {0,3}(?:[-*+]|1[.)])[ \t]+\S/];
-const HIDDEN = Object.freeze({ kind: 'hidden', shown: '', opens: false });
-class CommentScanner {
-  #block = false;
-  #reopened = false;
-  #fence = null;
-  #inline = false;
-
-  step(line) {
-    if (this.#fence) {
-      if (closesFence(this.#fence, line)) this.#fence = null;
-      return HIDDEN;
+// The one line a page keeps for its finished rows that moved off it (programme-moved-rows.cjs), under DONE WHEN: how many, and the number of
+// each with a link to the comment on the task that holds it in full, as `Finished rows moved off this page (4): [1-3](<link>), [5](<link>).`
+// They still count, ticked, so a line that starts so and reads otherwise is a doubt: the page then never reads as all done. One changed by
+// hand until it no longer starts so is plain text, and its rows drop out of the count.
+const MOVED_OFF = /^Finished rows moved off this page\b/;
+const anyMoved = body => /^Finished rows moved off this page\b/m.test(String(body || ''));
+const MOVED_PART = /^\[([1-9][0-9, -]*)\]\((https:\/\/github\.com\/[\w.-]+\/[\w.-]+\/issues\/[1-9][0-9]{0,8}#issuecomment-[1-9][0-9]{0,19})\)$/;
+const spans = numbers => numbers.reduce((runs, number) => { const run = runs.at(-1); if (run && run[1] === number - 1) run[1] = number; else runs.push([number, number]); return runs; }, [])
+  .map(([from, to]) => (from === to ? `${from}` : `${from}-${to}`)).join(', ');
+// The line for `off` ([{ number, url }]), each comment once, in the order of its lowest number; '' with none.
+function movedOffLine(off) {
+  if (!off.length) return '';
+  const parts = new Map();
+  for (const { number, url } of [...off].sort((a, b) => a.number - b.number)) parts.set(url, [...(parts.get(url) || []), number]);
+  return `Finished rows moved off this page (${off.length}): ${[...parts].map(([url, numbers]) => `[${spans(numbers)}](${url})`).join(', ')}.`;
+}
+// What such a line says, or null when it is not exactly the line movedOffLine writes.
+function readMovedOff(text) {
+  const said = /^Finished rows moved off this page \([1-9][0-9]{0,3}\): (.+)\.[ \t]*$/.exec(text);
+  const off = [];
+  for (const part of said ? said[1].split(/, (?=\[)/) : []) {
+    const read = MOVED_PART.exec(part);
+    if (!read) return null;
+    for (const span of read[1].split(', ')) {
+      const [from, to = from] = span.split('-').map(Number);
+      if (!(from >= 1 && to >= from && to <= ROW_NUMBER_MAX)) return null;
+      for (let number = from; number <= to; number += 1) off.push({ number, url: read[2] });
     }
-    if (this.#block) {
-      if (!line.includes('-->')) return HIDDEN;
-      const { shown, open } = commentsOf(line, true);
-      this.#block = false;
-      this.#reopened = open;
-      return { kind: 'comment', shown, opens: false };
-    }
-    if (/^ {0,3}<!--/.test(line)) {
-      // While reopened the comment is already open, so this `<!--` is its text and its first `-->` ends it.
-      const { shown, open } = commentsOf(line, this.#reopened);
-      const ends = line.includes('-->');
-      this.#inline = false;
-      this.#block = open && !ends;
-      this.#reopened = open && ends;
-      return { kind: 'comment', shown, opens: true };
-    }
-    if (this.#reopened) {
-      const fence = FENCE_OPEN.exec(line);
-      if (fence) { this.#fence = fence[1]; return HIDDEN; }
-      const end = line.indexOf('-->');
-      if (end < 0) return HIDDEN;
-      this.#reopened = false;
-      // The rest is a paragraph's text: a `<!--` there opens an inline comment at most, never the hiding again.
-      const { shown, open } = commentsOf(line.slice(end + 3), false);
-      this.#inline = open;
-      return { kind: 'text', shown, opens: false };
-    }
-    if (ENDS_PARAGRAPH.some(pattern => pattern.test(line))) this.#inline = false;
-    // Inside an inline comment, the text outside comments is the text after its end; else the line is its own.
-    const inside = this.#inline;
-    const { shown, open } = commentsOf(line, inside);
-    this.#inline = open;
-    return { kind: 'text', shown: inside && line.includes('-->') ? shown : '', opens: false };
   }
-
-  interrupt() {
-    this.#inline = false;
-  }
+  return new Set(off.map(({ number }) => number)).size === off.length && movedOffLine(off) === text.trimEnd() ? off : null;
 }
 
-// The one line walk both readers below share, so the rows the backfill converts are exactly the rows
-// the count then counts. `top(line, index)` sees each line outside fenced code that a comment does not
-// hide, a comment's ending line aside; `row(line, index, { doneWhen, generated, shown })` sees each such
-// line that is neither a heading, a fence nor a comment, while it stands under a DONE WHEN or ROWS
-// heading, and a line there that shows text after a comment's end (CommentScanner), with `shown` set to
-// that text and nothing else read from the line. `generated` is true between a generated block's BEGIN
-// and END lines.
-function walkRows(lines, { top = () => {}, row = () => {} }) {
-  let fence = null, section = 0, doneWhen = false, generated = 0;
-  const comments = new CommentScanner();
-  lines.forEach((line, index) => {
-    if (fence) {
-      if (closesFence(fence, line)) fence = null;
-      return;
-    }
-    const seen = comments.step(line);
-    if (seen.kind === 'hidden') return;
-    const shown = section ? seen.shown : '';
-    if (seen.kind === 'comment') {
-      if (seen.opens) {
-        top(line, index, generated > 0);
-        const managed = MANAGED.exec(line);
-        if (managed) generated = Math.max(0, generated + (managed[1] === 'BEGIN' ? 1 : -1));
-      }
-      if (shown) row(line, index, { doneWhen, generated: generated > 0, shown });
-      return;
-    }
-    top(line, index, generated > 0);
-    const open = FENCE_OPEN.exec(line);
-    if (open) { fence = open[1]; comments.interrupt(); return; }
-    const heading = ROWS_HEADING.exec(line);
+// The one line walk every row reader below shares, so the rows the backfill converts are exactly the rows
+// the count then counts. `see(line, index, { doneWhen, rows, generated, row })` sees every line in page order:
+// whether it stands under a DONE WHEN or a ROWS heading (a ROWS heading inside DONE WHEN holds polish rows, which are
+// no DONE WHEN rows; `under` is true there too), between a generated block's BEGIN and END lines, and the row it holds
+// there (rowOf) or null. `off` are the rows a line there says moved off the page. Returns the page, in doubt from such a line on that cannot be read.
+function walkRows(body, see) {
+  const page = pageOf(body);
+  let doneWhen = 0, rows = 0, generated = 0, doubt = null;
+  page.lines.forEach((line, index) => {
+    const heading = headingOf(line);
     if (heading) {
-      if (section && heading[1].length <= section) section = 0;
-      const named = /^(DONE WHEN|ROWS)\b/i.exec(heading[2]);
-      if (named) { section = heading[1].length; doneWhen = /^DONE WHEN$/i.test(named[1]); }
-      return;
+      if (ends(line, doneWhen)) doneWhen = 0;
+      if (ends(line, rows)) rows = 0;
+      if (!doneWhen && DONE_WHEN.test(heading)) doneWhen = line.level;
+      if (!rows && ROWS.test(heading)) rows = line.level;
     }
-    if (section) row(line, index, { doneWhen, generated: generated > 0, ...(shown ? { shown } : {}) });
+    const managed = line.opens ? MANAGED.exec(line.text) : null;
+    const inside = doneWhen > 0 && rows <= doneWhen;
+    const off = inside && line.kind === 'text' && line.depth === 0 && !line.hidden && MOVED_OFF.test(line.text) ? readMovedOff(line.text) : undefined;
+    if (off === null) doubt ??= index;
+    see(line, index, { doneWhen: inside, off: off || null, under: doneWhen > 0, rows: rows > 0, generated: generated > 0, row: doneWhen || rows ? rowOf(line, page.lines[index + 1]) : null });
+    if (managed) generated = Math.max(0, generated + (managed[1] === 'BEGIN' ? 1 : -1));
   });
+  if (doubt === null || (page.unsure && page.unsure.line <= doubt)) return page;
+  const unsure = { line: doubt, why: 'its line of finished rows moved off the page does not read as written' };
+  return { lines: page.lines, unsure, doubtFrom: () => `line ${doubt + 1}: ${unsure.why}` };
+}
+
+// Polish rows are the checkboxes under the child's ROWS heading, else under DONE WHEN; the result
+// says which it counted, so a body in another shape is visible rather than silently miscounted. Rows moved off the page count.
+function polishRows(body) {
+  const found = { ROWS: null, 'DONE WHEN': null };
+  walkRows(body, (line, index, { doneWhen, rows, row }) => {
+    for (const [under, inside] of [['ROWS', rows], ['DONE WHEN', doneWhen]]) if (inside) found[under] = (found[under] || 0) + (row && !row.nested ? 1 : 0);
+  });
+  if (found['DONE WHEN'] !== null) found['DONE WHEN'] += movedOff(body).length;
+  const under = ['ROWS', 'DONE WHEN'].find(name => found[name] !== null);
+  return under ? { rows: found[under], under } : { rows: 0, under: 'no ROWS or DONE WHEN heading' };
+}
+
+// The unticked DONE WHEN rows of a page, nested ones too, and one more on a page that cannot be read for certain.
+function uncheckedRows(body) {
+  let open = 0;
+  const page = walkRows(body, (line, index, { under, row }) => { if (under && row && !row.ticked) open += 1; });
+  return open + (page.unsure ? 1 : 0);
 }
 
 function rowTicks(body) {
-  const lines = String(body || '').replace(/\r\n/g, '\n').split('\n');
   let ticked = 0, unticked = 0, doneTicked = 0, doneTotal = 0;
-  const begins = [], ends = [];
-  walkRows(lines, {
-    top(line, index) {
-      if (STATE_BEGIN.test(line)) begins.push(index);
-      if (STATE_END.test(line)) ends.push(index);
-    },
-    row(line, index, { doneWhen, shown }) {
-      // A row shown after a comment is text on the page, never a box: it counts as unticked.
-      if (shown) { if (CHECKBOX.test(shown)) { unticked += 1; if (doneWhen) doneTotal += 1; } return; }
-      const row = CHECKBOX.exec(line);
-      if (row && row[1] === ' ') unticked += 1;
-      else if (row) ticked += 1;
-      if (row && doneWhen) { doneTotal += 1; if (row[1] !== ' ') doneTicked += 1; }
-    },
+  const begins = [], stops = [], merges = [];
+  const page = walkRows(body, (line, index, { doneWhen, row }) => {
+    if (line.opens && line.sure && STATE_BEGIN.test(line.text)) begins.push(index);
+    if (line.opens && line.sure && STATE_END.test(line.text)) stops.push(index);
+    const merged = line.sure && !line.hidden ? MERGED_ROW.exec(line.text) : null;
+    if (merged) merges.push([index, Number(merged[1])]);
+    if (!row || row.nested) return;
+    if (row.ticked) ticked += 1; else unticked += 1;
+    if (doneWhen) { doneTotal += 1; if (row.ticked) doneTicked += 1; }
   });
-  const merged = begins.length === 1 && ends.length === 1 && begins[0] < ends[0]
-    ? lines.slice(begins[0] + 1, ends[0]).map(line => MERGED_ROW.exec(line)).filter(Boolean).map(match => Number(match[1]))
-    : [];
-  return { ticked, unticked, merged: [...new Set(merged)].sort((a, b) => a - b), done_when: { ticked: doneTicked, total: doneTotal } };
+  const merged = begins.length === 1 && stops.length === 1 && begins[0] < stops[0]
+    ? merges.filter(([index]) => index > begins[0] && index < stops[0]).map(([, number]) => number) : [];
+  const more = page.unsure ? 1 : 0, off = movedOff(body).length;
+  return { ticked: ticked + off, unticked: unticked + more, merged: [...new Set(merged)].sort((a, b) => a - b), done_when: { ticked: doneTicked + off, total: doneTotal + off + more } };
 }
 
-// The DONE WHEN checkbox rows rowTicks counts, in page order: [{ ticked, text }], text after the box.
-function doneWhenChecks(body) {
-  const rows = [];
-  walkRows(String(body || '').replace(/\r\n/g, '\n').split('\n'), {
-    row(line, index, { doneWhen, shown }) {
-      const row = doneWhen ? CHECKBOX.exec(shown || line) : null;
-      if (row) rows.push({ ticked: !shown && row[1] !== ' ', text: (shown || line).slice(row[0].length).trim() });
-    },
+// A row's number, the id a PR's Rows line names, stands at the start of its text (`**12.** `), and one hidden line under the
+// DONE WHEN heading holds the highest number the page ever gave, so the number of a row that left the page is never given again.
+const ROW_NUMBER = /^\*\*([1-9][0-9]{0,3})\.\*\*[ \t]+(?=\S)/;
+const NUMBERS_LINE = /^<!-- programme-rows last=([1-9][0-9]{0,3}) -->[ \t]*$/;
+const ROW_NUMBER_MAX = 9999;
+const numbersLine = last => `<!-- programme-rows last=${last} -->`;
+
+// The DONE WHEN checkbox rows rowTicks counts and their numbers, the one place that says which row has which number:
+// { numbered, last, marks, heading, rows, off, offLines }. `rows` is in page order: { id, number, ticked, text, line, sure, top }, text after the box and the
+// number, the 0-based line it stands on, whether GitHub certainly draws it there and whether it is in no other row.
+//   - On a page with no number yet (`numbered` false) a row's id is its place.
+//   - On a numbered page it is the number the row shows. A row with none (added by hand) and rows that share one have the id null:
+//     no Rows line names them until row-write gives them a number, so a claim never lands on a row it did not mean.
+// `last` is the highest number given, `marks` the lines that hold it and `heading` the line of the first DONE WHEN heading (null: none).
+// `off` are the finished rows that moved off the page, [{ number, url }], and `offLines` the lines that say so. Two writers at once may each
+// put one there, so they are read as one; a row that stands on the page is on it, whatever such a line says.
+function doneWhenNumbers(body) {
+  const rows = [], marks = [], offLines = [], moved = new Map();
+  let heading = null;
+  walkRows(body, (line, index, { doneWhen, row, off }) => {
+    if (!doneWhen) return;
+    heading ??= index;
+    if (off) offLines.push(index);
+    for (const { number, url } of off || []) if (!moved.has(number)) moved.set(number, url);
+    const mark = line.opens ? NUMBERS_LINE.exec(line.text) : null;
+    if (mark) marks.push({ line: index, last: Number(mark[1]) });
+    if (!row || row.nested) return;
+    const number = ROW_NUMBER.exec(row.text);
+    rows.push({ id: null, number: number ? Number(number[1]) : null, ticked: row.ticked, text: number ? row.text.slice(number[0].length) : row.text, line: index, sure: line.sure, top: line.depth <= 2 });
   });
-  return rows;
+  for (const { number } of rows) moved.delete(number);
+  const off = [...moved].map(([number, url]) => ({ number, url })).sort((a, b) => a.number - b.number);
+  const numbered = marks.length > 0 || offLines.length > 0 || rows.some(row => row.number !== null);
+  const held = new Map();
+  for (const { number } of rows) held.set(number, (held.get(number) || 0) + 1);
+  rows.forEach((row, index) => { row.id = !numbered ? index + 1 : row.number !== null && held.get(row.number) === 1 ? row.number : null; });
+  return { numbered, last: numbered ? Math.max(0, ...marks.map(mark => mark.last), ...[...rows, ...off].map(row => row.number || 0)) : rows.length, marks, heading, rows, off, offLines };
 }
+// Every DONE WHEN row a reader counts: those on the page, then those that moved off it, each ticked, with `copy` the link to its comment.
+const movedOff = body => (anyMoved(body) ? doneWhenNumbers(body).off : []);
+const movedRow = ({ number, url }) => ({ id: number, number, ticked: true, text: `finished, and kept in full at ${url}`, line: null, sure: true, top: true, copy: url });
+const doneWhenChecks = body => { const { rows, off } = doneWhenNumbers(body); return [...rows, ...off.map(movedRow)]; };
+// A row that says its work went to another task: the task's number.
+const MOVED = /\bmoved to #([1-9][0-9]{0,8})\b/i;
+
+// Why a page's rows cannot be read for certain, in plain words, or null.
+const unreadable = body => (anyMoved(body) ? walkRows(body, () => {}) : pageOf(body)).doubtFrom();
 
 // What the DONE WHEN backfill reads and writes, over the same walk as rowTicks. It converts only a
 // page with no DONE WHEN checkbox row (rowTicks counts none), so a page that already shows a Progress
-// count keeps its text. A plain row is a top-level list item under a DONE WHEN heading, above any
-// `**Not in scope:**` label line there and outside any generated block: `- `, `* ` or `+ ` (the
-// marker kept) or `1. ` / `1) ` (any number, written as `- `), with 0 to 3 spaces before it and text
+// count keeps its text, and none on a page that cannot be read for certain. A plain row is an item of a top list under
+// a DONE WHEN heading, above any `**Not in scope:**` label line there and outside any generated block: `- `, `* ` or
+// `+ ` (the marker kept) or `1. ` / `1) ` (any number, written as `- `), with 0 to 3 spaces before it and text
 // after it. It becomes an unticked `[ ] ` row with its text unchanged. Never converted: a checkbox
-// row (counted instead), a nested item (indented past the list's first item), a thematic break, an
-// item whose text already starts like a checkbox (`[ ]`, `[x]`, `[]`), a numbered line other than 1
-// that continues a paragraph (GitHub shows it as text), rows in fenced code, comments, generated
-// blocks or ROWS sections, and every other line. Returns { heading, checkboxes, plain, body }:
-// whether a DONE WHEN heading stands outside generated blocks, its checkbox rows, the plain rows
-// ({ line, from, to }) and the page with them converted, line endings kept (the same text when there
+// row (counted instead), a nested item, an item whose text already starts like a checkbox (`[ ]`, `[x]`, `[]`), rows
+// in generated blocks or ROWS sections, and every line GitHub draws as no list item. Returns
+// { heading, checkboxes, plain, body }: whether a DONE WHEN heading stands outside generated blocks, its checkbox rows,
+// the plain rows ({ line, from, to }) and the page with them converted, line endings kept (the same text when there
 // are none).
 const PLAIN_BULLET = /^( {0,3})([-*+]) +(\S.*)$/;
-const PLAIN_NUMBERED = /^( {0,3})(\d{1,9})[.)] +(\S.*)$/;
-const THEMATIC_BREAK = /^ {0,3}([-*_])(?:[ \t]*\1){2,}[ \t]*$/;
+const PLAIN_NUMBERED = /^( {0,3})\d{1,9}[.)] +(\S.*)$/;
 const CHECKBOX_START = /^\[[ xX]?\]/;
 const NOT_IN_SCOPE = /^ {0,3}\*\*Not in scope\b/i;
 function doneWhenRows(body) {
   const text = String(body || '');
   const counted = rowTicks(text).done_when.total;
-  const raw = text.split('\n');
-  const lines = text.replace(/\r\n/g, '\n').split('\n');
-  let heading = false, checkboxes = 0, last = -2, previous = 'blank', listIndent = null, outOfScope = false;
-  const plain = [];
-  walkRows(lines, {
-    top(line, index, generated) {
-      const found = generated ? null : ROWS_HEADING.exec(line);
-      if (found && /^DONE WHEN\b/i.test(found[2])) heading = true;
-    },
-    row(line, index, { doneWhen, generated, shown }) {
-      // A comment line is never converted, and like any comment it ends the list (below).
-      if (shown) return;
-      // A heading, fence or comment between two lines ends the list the walk was in.
-      if (index !== last + 1) { previous = 'blank'; listIndent = null; outOfScope = false; }
-      last = index;
-      if (NOT_IN_SCOPE.test(line)) outOfScope = true;
-      if (!doneWhen || generated || outOfScope) { previous = 'blank'; listIndent = null; return; }
-      if (/^[ \t]*$/.test(line) || THEMATIC_BREAK.test(line)) { previous = 'blank'; return; }
-      const item = CHECKBOX.exec(line) ? { indent: /^ */.exec(line)[0].length, checkbox: true } : null;
-      const bullet = item ? null : PLAIN_BULLET.exec(line);
-      const numbered = item || bullet ? null : PLAIN_NUMBERED.exec(line);
-      const found = item || bullet || numbered;
-      if (!found) {
-        if (previous !== 'item') { previous = 'text'; listIndent = null; }
-        return;
-      }
-      const indent = item ? item.indent : found[1].length;
-      const nested = listIndent !== null && indent > listIndent;
-      const continues = numbered && Number(numbered[2]) !== 1 && previous === 'text';
-      if (continues) return;
-      if (!nested) listIndent = indent;
-      previous = 'item';
-      if (item) { if (!nested) checkboxes += 1; return; }
-      if (nested || CHECKBOX_START.test(found[3])) return;
-      const to = bullet ? `${bullet[1]}${bullet[2]} [ ] ${bullet[3]}` : `${numbered[1]}- [ ] ${numbered[3]}`;
-      plain.push({ line: index + 1, from: line, to });
-      raw[index] = to + (raw[index].endsWith('\r') ? '\r' : '');
-    },
+  let heading = false, outOfScope = false;
+  const plain = new Map();
+  walkRows(text, (line, index, { doneWhen, rows, generated }) => {
+    if (headingOf(line)) { outOfScope = false; if (!generated && DONE_WHEN.test(headingOf(line))) heading = true; return; }
+    if (line.starts && !line.hidden && NOT_IN_SCOPE.test(line.text)) outOfScope = true;
+    if (!doneWhen || rows || generated || outOfScope || line.hidden || !line.sure || line.odd || line.depth !== 2 || line.item?.line !== index) return;
+    const bullet = PLAIN_BULLET.exec(line.text), numbered = PLAIN_NUMBERED.exec(line.text);
+    const words = bullet ? bullet[3] : numbered?.[2];
+    if (words && !CHECKBOX_START.test(words)) plain.set(index, { line: index + 1, from: line.text, to: bullet ? `${bullet[1]}${bullet[2]} [ ] ${words}` : `${numbered[1]}- [ ] ${words}` });
   });
-  if (counted) return { heading, checkboxes: counted, plain: [], body: text };
-  return { heading, checkboxes, plain, body: plain.length ? raw.join('\n') : text };
+  if (counted || !plain.size) return { heading, checkboxes: counted, plain: [], body: text };
+  const { lines } = readPage(text);
+  const start = text.slice(0, lines[0].start);
+  return { heading, checkboxes: 0, plain: [...plain.values()], body: start + lines.map((line, index) => (plain.get(index)?.to ?? line.text) + line.ending).join('') };
 }
 
 // Accepted known limits (INT-TK421-1583, -1585): a task page's `## ACCEPTED KNOWN LIMITS` section, after
@@ -309,23 +268,20 @@ function doneWhenRows(body) {
 // rare review findings either looped through fix rounds (PR 1787, 9 rounds) or vanished into prose, and an
 // owner-parked finding had no place that let its task close.
 //
-// A default-deny reader over this subset, and nothing else:
-//   - lines split on LF (CRLF counts as LF); fenced code (``` or ~~~) and the lines an HTML comment hides
-//     (CommentScanner) hold nothing;
-//   - the section is a `#` or `##` ATX heading whose text is `ACCEPTED KNOWN LIMITS` (any case), up to the next
+// A default-deny reader over what GitHub draws of the page (github-page.cjs), and nothing else:
+//   - fenced code and the lines a comment hides hold nothing;
+//   - the section is a `#` or `##` heading of the page whose text is `ACCEPTED KNOWN LIMITS` (any case), up to the next
 //     heading of the same or a higher level;
-//   - an entry is a list item at the top of that section (`-`, `*`, `+`, `1.` or `1)` with 0 to 3 spaces
-//     before it, a `[ ]` or `[x]` box after it read past), with the lines straight under it up to a blank
-//     line, the next item or a heading; a paragraph that reads like an entry (a `**PR <n> G2` tag, an
-//     `Approved:` or a `Doc:`) is an entry too, with no nested list; a line or nested item that opens with a
-//     `**PR <n> G2` tag starts an entry of its own; a comment block's line, or the line its comment ends on,
-//     with text the page shows after its `-->` is an entry; other text in the section (an opening sentence)
-//     is no entry;
+//   - an entry is a list item at the top of that section (a `[ ]` or `[x]` box after its marker read past), with the
+//     lines straight under it up to a blank line, the next item or a heading; a paragraph that reads like an entry (a
+//     `**PR <n> G2` tag, an `Approved:` or a `Doc:`) is an entry too, with no nested list; a line or nested item that
+//     opens with a `**PR <n> G2` tag starts an entry of its own; a comment block's line with text the page shows after
+//     the comment's end is an entry; other text in the section (an opening sentence) is no entry;
 //   - an entry holds exactly one `Approved: <record ID> (<link to that record's comment on this task>)`,
 //     the record ID as decision records write it (`INT-TK421-1636`), and exactly one
 //     `Doc: <repository path>.md#<anchor>`, the feature doc line where the limit is written down;
 //   - an entry holding a comment's start or end (`<!--` or `-->`) does not hold: hidden or half-hidden text
-//     never makes it hold, wherever the comment began.
+//     never makes it hold, wherever the comment began. Neither does one GitHub may draw in another way.
 // An entry may start `**PR <n> G2 <id>` (several ids as for a row) to say which review finding it parks.
 const LIMITS_TITLE = 'ACCEPTED KNOWN LIMITS';
 const LIMIT_ITEM = /^ {0,3}(?:[-*+]|[0-9]{1,9}[.)])[ \t]+(?:\[[ xX]\][ \t]+)?(.*)$/;
@@ -343,58 +299,49 @@ const OWNER_RECORD = /^(?:OWNER-DECISION|SCOPE-CONFIRMED)\b/;
 // `tag` is { pr, ids } or null; `record` is { id, repository, issue, comment } or null; `doc` is
 // { path, anchor } or null; `problem` names why the entry's own text does not hold, or null.
 function knownLimits(body) {
-  const lines = String(body || '').replace(/\r\n?/g, '\n').split('\n');
+  const page = pageOf(body);
   const entries = [];
-  let fence = null, section = 0, entry = null;
-  const comments = new CommentScanner();
+  let section = 0, held = false, entry = null;
   const close = () => { if (entry) entries.push(entry); entry = null; };
-  lines.forEach((line, index) => {
-    if (fence) {
-      if (closesFence(fence, line)) fence = null;
-      return;
-    }
-    // A comment's line (CommentScanner) with text the page shows after the comment's end is an entry that never
-    // holds (read): hidden or half-hidden text never makes it hold. An inline comment's ending line stays in
-    // its entry, whose text then holds the comment.
-    const seen = comments.step(line);
-    if (seen.kind === 'hidden') return;
-    if (seen.kind === 'comment') {
+  const start = (line, index, indent, text, paragraph) => { close(); entry = { line: index + 1, indent, text, paragraph, sure: line.sure }; };
+  page.lines.forEach((line, index) => {
+    if (line.hidden) { if (line.opens) close(); return; }
+    const heading = headingOf(line);
+    if (heading || line.kind === 'blank' || line.fenced) {
       close();
-      if (section && seen.shown) entry = { line: index + 1, indent: 0, text: line.trim(), paragraph: true };
-      return;
-    }
-    const open = FENCE_OPEN.exec(line);
-    if (open) { close(); fence = open[1]; comments.interrupt(); return; }
-    const heading = ROWS_HEADING.exec(line);
-    if (heading) {
-      close();
-      if (section && heading[1].length <= section) section = 0;
-      if (heading[1].length <= 2 && heading[2].trim().toUpperCase() === LIMITS_TITLE) section = heading[1].length;
+      if (heading && section && ends(line, section)) section = 0;
+      if (heading && line.level <= 2 && heading.replace(/^#+ /, '').toUpperCase() === LIMITS_TITLE) { section = line.level; held = true; }
       return;
     }
     if (!section) return;
-    if (/^[ \t]*$/.test(line)) { close(); return; }
+    // A comment block's line with text the page shows after the comment's end is an entry that never holds (read):
+    // hidden or half-hidden text never makes it hold.
+    if (line.comment) { close(); if (line.shown.trim()) { start(line, index, 0, line.text.trim(), true); close(); } return; }
     // A list item indented past a list entry's own marker is part of that entry (a nested list), unless it
     // opens with a finding tag; a paragraph entry has no nested list.
-    const item = LIMIT_ITEM.exec(line);
-    const indent = /^ */.exec(line)[0].length;
-    if (item && (!entry || entry.paragraph || indent <= entry.indent || TAG_START.test(item[1].trim()))) { close(); entry = { line: index + 1, indent, text: item[1].trim() }; return; }
+    const marked = LIMIT_ITEM.exec(line.text);
+    const item = marked ? marked[1].trim() : line.item ? line.item.text : null;
+    const indent = marked ? /^ */.exec(line.text)[0].length : line.item ? line.item.column : 0;
+    if (item !== null && (!entry || entry.paragraph || indent <= entry.indent || TAG_START.test(item))) { start(line, index, indent, item, false); return; }
     // A line that opens with a finding tag starts its own entry, so it never takes the approval above it.
-    if (entry && !item && TAG_START.test(line.trim())) { close(); entry = { line: index + 1, indent, text: line.trim(), paragraph: true }; return; }
-    if (entry) entry.text += ` ${line.trim()}`;
+    if (entry && item === null && TAG_START.test(line.text.trim())) { start(line, index, indent, line.text.trim(), true); return; }
+    if (entry) { entry.text += ` ${line.text.trim()}`; entry.sure = entry.sure && line.sure; }
     // A paragraph that reads like an entry is one, so an unapproved limit is never skipped.
-    else if (ENTRY_SHAPED.test(line)) entry = { line: index + 1, indent, text: line.trim(), paragraph: true };
+    else if (ENTRY_SHAPED.test(line.text)) start(line, index, indent, line.text.trim(), true);
   });
   close();
-  return entries.map(read);
+  // Where the page cannot be read for certain, a limit may stand unread: one entry says so.
+  if (held && page.unsure && entries.every(found => found.sure)) entries.push({ line: page.unsure.line + 1, text: page.lines[page.unsure.line].text.trim(), sure: false });
+  return entries.map(found => read(found, page.doubtFrom()));
 }
 
-function read({ line, text }) {
+function read({ line, text, sure }, doubt) {
   text = text.slice(0, 4000);
   const tag = LIMIT_TAG.exec(text);
   const records = [...text.matchAll(APPROVED)];
   const docs = [...text.matchAll(DOC)];
   const out = { line, text, tag: tag ? { pr: Number(tag[1]), ids: tag[2].split(/, | and /) } : null, record: null, doc: null, problem: null };
+  if (!sure) return { ...out, problem: `the page cannot be read for certain (${doubt})` };
   // The marks are refused wherever they stand (code, an arrow), so name them, not a comment there may not be.
   const marks = [['<!--', 'start'], ['-->', 'end']].filter(([mark]) => text.includes(mark));
   if (marks.length) {
@@ -451,4 +398,4 @@ function limitsText(open) {
   return `${open.length} accepted known limit${open.length === 1 ? '' : 's'} not holding: ${open.map(entry => `line ${entry.line}: ${entry.problem}`).join('; ')}`;
 }
 
-module.exports = Object.freeze({ POLISH_CAP, DONE_WHEN, LIMITS_TITLE, sectionOf, polishRows, uncheckedRows, rowTicks, doneWhenChecks, doneWhenRows, knownLimits, openLimits, limitsNote, limitsText });
+module.exports = Object.freeze({ POLISH_CAP, DONE_WHEN, MOVED, LIMITS_TITLE, sectionOf, polishRows, uncheckedRows, rowTicks, ROW_NUMBER, ROW_NUMBER_MAX, numbersLine, movedOffLine, doneWhenNumbers, doneWhenChecks, unreadable, doneWhenRows, knownLimits, openLimits, limitsNote, limitsText });

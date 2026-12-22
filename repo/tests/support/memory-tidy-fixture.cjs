@@ -97,7 +97,7 @@ function writeNotes(memory) {
 // The programme facts a fixture repository has: by default none (no parent document, no controller
 // settings file), as in a repository without Toolkit's GitHub governance.
 const NO_PARENT = () => null;
-const NO_LANES = () => null;
+const NO_LANES = () => undefined;
 // `root` is the Toolkit release the tidy compares notes with (this checkout by default).
 function cli(w, argv, { env = w.env, cwd = w.main, files, refused, issues, programme = NO_PARENT, lanes = NO_LANES, root } = {}) {
   let out = '';

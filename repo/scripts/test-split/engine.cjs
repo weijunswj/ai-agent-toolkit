@@ -419,7 +419,24 @@ function verifyCiSummaries({ manifest, discovered, summaries, needs, requiredJob
   return { errors, totals };
 }
 
-// Test files a local change affects: changed test files, plus test files that name a changed
+// A file's name without folders, extensions, a test prefix or suffix, or the number of a split test file:
+// tool for scripts/tool.cjs, tests/tool.test.cjs, tests/tool-part2.test.cjs and tests/test_tool.py.
+const ownName = (file) => path.posix.basename(file).split('.')[0].replace(/^test[_-]|[_-]test$|-part\d+$/g, '');
+
+// Test files for what a local change touched: changed test files, plus each other changed file's own test
+// (the same name). Everything else is CI's: picking every test that names a changed file took in 150 to 290
+// of 500 files for a usual change, as most of them name a README, a manifest or a version file.
+function touchedTestFiles(changedPaths, discovered) {
+  const changed = [...new Set(changedPaths.map((item) => item.split(path.sep).join('/')))];
+  const owned = new Map(changed.filter((file) => !discovered.includes(file)).map((file) => [ownName(file), file]));
+  owned.delete('');
+  return discovered.flatMap((file) => {
+    if (changed.includes(file)) return [{ file, reason: 'changed' }];
+    return owned.has(ownName(file)) ? [{ file, reason: `tests ${owned.get(ownName(file))}` }] : [];
+  });
+}
+
+// The wider set a local change may affect: changed test files, plus test files that name a changed
 // non-test file by its file name (scripts, contracts, docs and helpers they load or read).
 function affectedTestFiles(changedPaths, discovered, readText) {
   const selected = new Map();
@@ -827,6 +844,7 @@ module.exports = Object.freeze({
   tempRootError,
   testedCommit,
   totalsLine,
+  touchedTestFiles,
   trackedPaths,
   verifyCiSummaries,
   verifyCommit,

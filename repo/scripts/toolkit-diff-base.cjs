@@ -1,9 +1,9 @@
 'use strict';
 
-// The commit a change is compared with: DIFF_BASE when set (CI: the pull request base, or the
-// previous main tip on a push to main), else where HEAD left origin/main. Shared by the checks that
-// compare a change with its base, so each one finds the base the same way and says the same thing
-// when it cannot.
+// The commit a change is compared with: DIFF_BASE when set (CI: the main commit the pull request's
+// merge was built on, or the previous main tip on a push to main), else where HEAD left origin/main.
+// Shared by the checks that compare a change with its base, so each one finds the base the same way
+// and says the same thing when it cannot.
 //
 // `git(args)` runs git in the checkout and returns spawnSync's result; `environment` holds DIFF_BASE.
 // Returns the full commit id, or throws an Error whose `code` is DIFF_BASE_NOT_A_COMMIT or

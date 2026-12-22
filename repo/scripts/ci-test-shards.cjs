@@ -42,7 +42,7 @@ const TEST_JOBS = Object.freeze(['tests-clock-ahead', 'hook-pack', 'hook-pack-wi
 // The jobs the required validate check needs: the gate (every repository check, and the test jobs
 // above, run here or reused) and the issue-closure job, which reads the pull request text on every
 // event. Personal data is the copied guard's own required check (personal-data), as in every governed
-// repository, and the test legs are the Toolkit Tests workflow's (its tests job).
+// repository, and the test legs are the Toolkit Tests workflow's own required check (its tests job).
 const REQUIRED_JOBS = Object.freeze(['gate', 'issue-closure']);
 // The Toolkit Tests job the required tests check needs: the tests-gate job, which checks the legs (run
 // here or reused) from their summaries. On a light run the legs are skipped, so the tests job needs only
@@ -56,13 +56,22 @@ const LEG_SETS = Object.freeze({ legs: LEG_JOBS, gate: TEST_JOBS, validate: REQU
 const VERIFY_JOB_SETS = Object.freeze(['gate', 'validate', 'tests']);
 const JOB_ORDER = Object.freeze(['route', ...TEST_JOBS, 'issue-closure', 'gate', 'validate']);
 // The hook-pack groups: each matrix member runs the families joined by +.
-const HOOK_PACK_LINUX_GROUPS = Object.freeze(['attribution+closure-matrix+env-edit+governance+issue-closure+merge+merge-auto+merge-launch+push', 'closure-shell+fault+gate-chat+merge-sequence']);
-const HOOK_PACK_WINDOWS_GROUPS = Object.freeze(['attribution+issue-closure+merge-auto+merge-launch', 'closure-matrix', 'closure-shell', 'env-edit+fault+gate-chat', 'governance', 'merge', 'merge-sequence+push']);
+const HOOK_PACK_LINUX_GROUPS = Object.freeze(['attribution+closure-powershell+gate-chat+governance+governance-session+merge+merge-folder+merge-launch+owner-replies+push', 'closure-matrix+closure-shell+env-edit+fault+fault-stall-screen', 'fault-stall+merge-sequence+merge-train', 'fault-stall-closure+issue-closure+merge-auto']);
+const HOOK_PACK_WINDOWS_GROUPS = Object.freeze(['attribution+issue-closure', 'closure-matrix', 'closure-powershell+merge-auto', 'closure-shell+fault', 'env-edit+governance+owner-replies', 'fault-stall+governance-session', 'fault-stall-closure+gate-chat+merge-folder', 'fault-stall-screen+merge-launch', 'merge+merge-train', 'merge-sequence', 'push']);
+// GitHub cuts a check name after this many characters (97 and "..."), and a cut name is no longer the
+// job's, so every job a light run reuses has a name that stays whole (checkNameErrors).
+const MAX_CHECK_NAME = 100;
+// A hook-pack group's name in its check: its first family and how many more it runs. A family is in one
+// group per system, so each member of a job has a name of its own.
+function hookPackGroupName(group) {
+  const [first, ...more] = group.split('+');
+  return more.length ? `${first} and ${more.length} more` : first;
+}
 // The prefix of the clock-ahead job's summary artifact, which names the commit a validate run tested.
 const CLOCK_AHEAD_SUMMARY = 'clock-ahead-summary';
 
 // The two workflows the light route serves (ci-validate-route.cjs): the file, the check runs each of
-// its reusable jobs reports in a run that ran it (a matrix job adds its value in brackets), and the
+// its reusable jobs reports in a run that ran it (a matrix job adds its member in brackets), and the
 // artifact prefixes whose `<prefix>-attempt-<n>-<commit>` names say which commit that run tested.
 const WORKFLOWS = Object.freeze({
   validate: Object.freeze({
@@ -70,8 +79,8 @@ const WORKFLOWS = Object.freeze({
     name: 'Validate',
     checkNames: () => ({
       'tests-clock-ahead': ['tests-clock-ahead'],
-      'hook-pack': HOOK_PACK_LINUX_GROUPS.map((group) => `hook-pack (${group})`),
-      'hook-pack-windows': HOOK_PACK_WINDOWS_GROUPS.map((group) => `hook-pack-windows (${group})`),
+      'hook-pack': HOOK_PACK_LINUX_GROUPS.map((group) => `hook-pack (${hookPackGroupName(group)})`),
+      'hook-pack-windows': HOOK_PACK_WINDOWS_GROUPS.map((group) => `hook-pack-windows (${hookPackGroupName(group)})`),
     }),
     artifactPrefixes: () => [CLOCK_AHEAD_SUMMARY],
   }),
@@ -106,7 +115,6 @@ function verifyCiSummaries(options) {
 const TESTS_VERIFY_COMMAND = 'node repo/scripts/run-tests.cjs --verify-ci "$RUNNER_TEMP/test-summaries"';
 const GATE_VERIFY_COMMAND = 'node repo/scripts/run-tests.cjs --verify-jobs gate';
 const VERIFY_COMMAND = 'node repo/scripts/run-tests.cjs --verify-jobs validate';
-const TESTS_RESULT_COMMAND = 'node repo/scripts/ci-validate-route.cjs tests-result';
 const GATE_STEP = 'Run validation';
 const TESTS_STEP = 'Check the test legs';
 const ROUTE_COMMAND = 'node repo/scripts/ci-validate-route.cjs route validate';
@@ -123,7 +131,7 @@ const CHECKOUT_STEP = [
   '          persist-credentials: false',
   '',
   '      - name: Set up Node',
-  '        uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0',
+  '        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0',
   '        with:',
   '          node-version: 22',
 ];
@@ -195,19 +203,22 @@ const CLOCK_AHEAD_JOB = [
 // every job waits for one of the account's 20 concurrent runner slots. Windows starts its hooks far
 // more slowly, so it has more groups. A slow runner takes up to 1.4 times the usual time, so a
 // group's usual time stays well under its budget: 360 seconds on Linux, 420 on Windows. A group
-// joins its families with + (a comma would split the YAML flow list, and PowerShell would split an
+// joins its families with + (PowerShell would split an
 // unquoted comma list into an array); the value is quoted so the shell passes one word.
-// Both jobs are required, and fail-fast stays off for every group.
+// Both jobs are required, and fail-fast stays off for every group. The job's name holds the group's short
+// name, since a name with every family in it is cut (MAX_CHECK_NAME).
 function hookPackJob(name, runsOn, groups, budgetSeconds) {
   return [
     `  ${name}:`,
+    `    name: ${name} (\${{ matrix.pack.name }})`,
     ...SKIPPED_ON_LIGHT,
     `    runs-on: ${runsOn}`,
     '    timeout-minutes: 15',
     '    strategy:',
     '      fail-fast: false',
     '      matrix:',
-    `        families: [${groups.join(', ')}]`,
+    '        pack:',
+    ...groups.flatMap((group) => [`          - name: ${hookPackGroupName(group)}`, `            families: ${group}`]),
     '    steps:',
     ...CHECKOUT_STEP,
     '',
@@ -215,7 +226,7 @@ function hookPackJob(name, runsOn, groups, budgetSeconds) {
     '        run: npm ci --ignore-scripts',
     '',
     '      - name: Run the hook pack',
-    `        run: node repo/scripts/toolkit-hook-pack.cjs run --family "\${{ matrix.families }}" --budget-seconds ${budgetSeconds}`,
+    `        run: node repo/scripts/toolkit-hook-pack.cjs run --family "\${{ matrix.pack.families }}" --budget-seconds ${budgetSeconds}`,
   ].join('\n');
 }
 
@@ -225,6 +236,14 @@ const HOOK_PACK_WINDOWS_JOB = hookPackJob('hook-pack-windows', 'windows-latest',
 // The check run names each reusable job of a workflow reports in a run that ran it, by job.
 function testJobCheckNames(manifest, workflow = 'validate') {
   return WORKFLOWS[workflow].checkNames(manifest);
+}
+
+// The reusable jobs' check names GitHub would cut: the route would never find such a job in an earlier run,
+// so every title or body edit would run all of the workflow's jobs again.
+function checkNameErrors(manifest, workflows = Object.values(WORKFLOWS)) {
+  return workflows.flatMap((workflow) => Object.values(workflow.checkNames(manifest)).flat()
+    .filter((name) => name.length > MAX_CHECK_NAME)
+    .map((name) => `the ${workflow.name} job name "${name}" has ${name.length} characters; GitHub cuts a name after ${MAX_CHECK_NAME}, so no title or body edit could reuse a run: shorten it`));
 }
 
 const ISSUE_CLOSURE_JOB = [
@@ -287,9 +306,11 @@ function gateJobText(commands) {
     '',
     '      # The one gate list: `npm run validate:all` runs these same commands (repo/scripts/run-validation-gate.cjs),',
     '      # with the Toolkit Tests checks in place of the last one and every test file run locally.',
+    "      # A pull request run checks GitHub's merge of the head into main, so its base is that merge's first",
+    "      # parent: the base the event names can be older than the main commit the merge was built on.",
     `      - name: ${GATE_STEP}`,
     '        env:',
-    '          DIFF_BASE: ${{ github.event.pull_request.base.sha || github.event.before }}',
+    "          DIFF_BASE: ${{ github.event_name == 'pull_request' && 'HEAD^1' || github.event.before }}",
     '          TEST_LEGS: ${{ steps.legs.outputs.legs }}',
     '          PR_BODY: ${{ github.event.pull_request.body }}',
     '        run: |',
@@ -297,22 +318,23 @@ function gateJobText(commands) {
   ].join('\n');
 }
 
+// The required check runs always(), so it reports a failure when a job it needs failed, was skipped or
+// was cancelled, and when the whole run was cancelled. GitHub counts a skipped required check as
+// passed, and its documentation promises a run only under always(). GitHub lets a running always() job
+// finish after a cancel and holds the next run of the pull request behind it, so it only checks the
+// results of the jobs it needs and never waits for another workflow: the test legs are Toolkit Tests'
+// own required check (tests).
 const AGGREGATE_HEADER = [
   '  validate:',
   `    needs: [${REQUIRED_JOBS.join(', ')}]`,
-  '    if: ${{ !cancelled() }}',
+  '    if: ${{ always() }}',
   '    runs-on: ubuntu-latest',
-  '    timeout-minutes: 45',
-  '    permissions:',
-  '      actions: read',
-  '      contents: read',
+  '    timeout-minutes: 5',
   '    steps:',
 ];
-const VALIDATE_STEP_NAMES = Object.freeze(['Checkout', 'Set up Node', 'Check every job passed', 'Check the Toolkit Tests result']);
+const VALIDATE_STEP_NAMES = Object.freeze(['Checkout', 'Set up Node', 'Check every job passed']);
 
-// The exact text of the required validate job: no condition on any step, the jobs it needs checked,
-// then the Toolkit Tests result on this commit. Until the owner adds `tests` to the required checks,
-// this cross-workflow read keeps a failed test failing the required validate check too.
+// The exact text of the required validate job: no condition on any step, the jobs it needs checked.
 const VALIDATE_JOB = [
   ...AGGREGATE_HEADER,
   ...CHECKOUT_STEP,
@@ -321,12 +343,6 @@ const VALIDATE_JOB = [
   '        env:',
   '          TEST_LEGS: ${{ toJSON(needs) }}',
   `        run: ${VERIFY_COMMAND}`,
-  '',
-  '      - name: Check the Toolkit Tests result',
-  '        env:',
-  '          GH_TOKEN: ${{ github.token }}',
-  '          HEAD_SHA: ${{ github.event.pull_request.head.sha || github.sha }}',
-  `        run: ${TESTS_RESULT_COMMAND}`,
 ].join('\n');
 
 // The commands of the named step's `run: |` block, one per line.
@@ -391,10 +407,11 @@ const WORKFLOW_HEADER = [
   '# commits against native descendant state, and that each known-bad hook-pack row names an open issue',
   '# (toolkit-hook-pack.cjs check-issues). It runs on every event, light runs included, so a fixed body',
   '# clears it without a new commit. Personal data and plain text are checked by the copied personal',
-  '# data guard and plain-text workflows, each its own required check. The required validate job needs',
-  '# the gate and issue-closure jobs, and then waits for the Toolkit Tests run on this commit and fails',
-  '# unless its tests job passed, so a failed test fails this required check too until the tests check',
-  '# is required on its own. A cancelled run reports it as cancelled, not failed.',
+  '# data guard and plain-text workflows, and the test files by the Toolkit Tests workflow\'s tests job,',
+  '# each its own required check. The required validate job needs the gate and issue-closure jobs and',
+  '# fails unless both passed. It runs always(), so a cancelled run fails it: GitHub counts a skipped',
+  '# required check as passed. It only checks those results, because GitHub lets a running always() job',
+  '# finish after a cancel and the next run waits.',
   'jobs:',
 ].join('\n');
 
@@ -473,10 +490,10 @@ function workflowErrors(source) {
   const aggregate = jobs.get('validate');
   if (aggregate !== undefined) {
     const lines = aggregate.split('\n');
-    if (lines.slice(0, AGGREGATE_HEADER.length).join('\n') !== AGGREGATE_HEADER.join('\n')) errors.push(`the validate job must start with needs: [${REQUIRED_JOBS.join(', ')}], if: \${{ !cancelled() }}, runs-on: ubuntu-latest, timeout-minutes: 45 and read-only permissions`);
+    if (lines.slice(0, AGGREGATE_HEADER.length).join('\n') !== AGGREGATE_HEADER.join('\n')) errors.push(`the validate job must start with needs: [${REQUIRED_JOBS.join(', ')}], if: \${{ always() }}, runs-on: ubuntu-latest and timeout-minutes: 5`);
     if (stepNames(aggregate).join('|') !== VALIDATE_STEP_NAMES.join('|')) errors.push(`the validate job steps must be ${VALIDATE_STEP_NAMES.join(', ')}`);
     if (lines.filter((line) => /^ {8}if:/.test(line)).length) errors.push('no step in the validate job may have a condition');
-    if (lines[lines.length - 1].trim() !== `run: ${TESTS_RESULT_COMMAND}`) errors.push(`the validate job must end with ${TESTS_RESULT_COMMAND}`);
+    if (lines[lines.length - 1].trim() !== `run: ${VERIFY_COMMAND}`) errors.push(`the validate job must end with ${VERIFY_COMMAND}`);
     if (!/^ {10}TEST_LEGS: \$\{\{ toJSON\(needs\) \}\}$/m.test(aggregate)) errors.push('the validate job must pass TEST_LEGS: ${{ toJSON(needs) }}');
   }
   if (commandError) errors.push(commandError);
@@ -497,6 +514,8 @@ function ciWorkflowErrors(root = ROOT) {
   catch (error) { if (error.code !== 'ENOENT') throw error; }
   const errors = text === undefined ? [`${WORKFLOWS.validate.path} is missing`] : workflowErrors(text);
   errors.push(...testsWorkflow.checkoutErrors(root));
+  try { errors.push(...checkNameErrors(engine.loadManifest(root))); }
+  catch (error) { errors.push(`the job names could not be checked: ${error.message}`); }
   return errors;
 }
 
@@ -504,6 +523,7 @@ module.exports = Object.freeze({
   CLOCK_AHEAD_SUMMARY,
   ENGINE_COMMAND,
   MANIFEST_REL: engine.MANIFEST_REL,
+  MAX_CHECK_NAME,
   UNCLAIMED_IGNORES_REL,
   MANIFEST_SCHEMA: engine.MANIFEST_SCHEMA,
   ROOT,
@@ -519,7 +539,6 @@ module.exports = Object.freeze({
   SKIPS_REL: engine.SKIPS_REL,
   SKIPS_SCHEMA: engine.SKIPS_SCHEMA,
   SYSTEMS,
-  TESTS_RESULT_COMMAND,
   TESTS_STEP,
   TESTS_VERIFY_COMMAND,
   TEST_JOBS,
@@ -528,7 +547,9 @@ module.exports = Object.freeze({
   VERIFY_JOB_SETS,
   WORKFLOWS,
   affectedTestFiles: engine.affectedTestFiles,
+  touchedTestFiles: engine.touchedTestFiles,
   assertManifest: engine.assertManifest,
+  checkNameErrors,
   ciWorkflowErrors,
   discoverTestFiles,
   estimateShardSeconds: engine.estimateShardSeconds,

@@ -27,8 +27,10 @@ const {
   readLatestReport,
   commitAll,
   createRepoAutoUpdateFixture,
-  currentCommit
+  currentCommit,
+  script
 } = require('./support/toolkit-local-bridge-fixture.cjs');
+const { spawnSync } = require('node:child_process');
 
 function writeCodexPluginRefreshFixture(repoPath) {
   writeFile(path.join(repoPath, '.codex-plugin', 'plugin.json'), JSON.stringify({
@@ -150,10 +152,58 @@ test('hook report tells user to run setup toolkit when Codex native plugin cache
   assert.equal(result.status, 0, result.stderr);
   // The same action-required result writes no new report, but the session still hears about it.
   assert.doesNotMatch(result.stdout, /Toolkit local bridge sync complete\./);
-  assert.match(result.stdout, /^Toolkit: action needed \(2 session starts in a row since \d{4}-\d{2}-\d{2}\): enable Codex plugin auto-refresh in setup, or run setup toolkit\. Update report: toolkit-update-[\d-]+\.md in the Toolkit update-report folder\. Tell the owner before other work\.$/m);
+  assert.match(result.stdout, /^Toolkit: action needed \(2 session starts in a row since \d{4}-\d{2}-\d{2}\): Toolkit did not update, because its own folder is missing or not set up the way it expects\. There is more than one problem; the details list them all\. Update report: toolkit-update-[\d-]+\.md in the Toolkit update-report folder\. Tell the owner before other work\.$/m);
   const repeatedState = readJson(path.join(hub, 'state.json'));
   assert.equal(repeatedState.last_update_report_path, report.reportPath);
   assert.equal(repeatedState.last_update_report_signature, report.state.last_update_report_signature);
+});
+
+// PR 2216 G2 L3 (#1005): a Codex setup helper stopped at its limit was told as a failed refresh, with a window and
+// `setup toolkit`. The real bridge and a real helper stopped by a limit of a few milliseconds, set by a module loaded
+// before the bridge. Red before: the copy was recorded as refresh-failed.
+test('a Codex setup helper that runs out of time is told as out of time, and the next start runs it again', () => {
+  const fixture = createRepoAutoUpdateFixture();
+  const root = fixture.root;
+  const stalePluginRoot = path.join(root, 'codex-cache', 'ai-agent-toolkit');
+  const hub = path.join(root, 'hub', 'current');
+  const preload = path.join(root, 'short-helper-limit.cjs');
+  writeFile(preload, [
+    "'use strict';",
+    "const children = require('node:child_process');",
+    'const { spawnSync } = children;',
+    'children.spawnSync = (program, args, options) => {',
+    "  const helper = Array.isArray(args) && args.some((arg) => /setup-codex-toolkit-plugin\\.cjs$/.test(arg));",
+    '  return spawnSync(program, args, helper && process.env.TEST_HELPER_LIMIT ? { ...options, timeout: Number(process.env.TEST_HELPER_LIMIT) } : options);',
+    '};',
+    ''
+  ].join('\n'));
+  writeCodexPluginRefreshFixture(fixture.repo);
+  commitAll(fixture.repo, 'codex plugin refresh fixture');
+  git(fixture.repo, ['push', 'origin', 'main']);
+  writeFile(path.join(stalePluginRoot, 'skills', 'alpha', 'SKILL.md'), 'old alpha cache\n');
+  const setup = run(['--hub', hub, '--repo-path', fixture.repo, '--repo-remote', fixture.origin, '--write', '--enable-auto-sync', '--enable-codex-plugin-auto-refresh',
+    '--sync-source', 'codex-plugin'], { env: isolatedHomeEnv(root, { PATH: process.env.PATH }) });
+  assert.equal(setup.status, 0, setup.stderr);
+  const start = (extra = {}) => spawnSync(process.execPath, ['--require', preload, script, '--hub', hub, '--hook', '--sync-enabled', '--write', '--sync-source', 'codex-plugin'], {
+    cwd: repoRoot, encoding: 'utf8', timeout: 300000,
+    env: { ...process.env, TEST_HELPER_LIMIT: '', ...isolatedHomeEnv(root, { PATH: process.env.PATH, PLUGIN_ROOT: stalePluginRoot }), ...extra }
+  });
+
+  const late = start({ TEST_HELPER_LIMIT: '5' });
+  assert.equal(late.status, 0, late.stderr);
+  assert.match(late.stdout, /^Toolkit: no action needed yet \(this session start\): Toolkit ran out of time while it updated its copy in Codex/m);
+  assert.doesNotMatch(late.stdout, /Tell the owner|setup toolkit/);
+  const report = readLatestReport(hub);
+  assert.match(report.text, /^What to do: Nothing now\. Toolkit tries again at the next start\.$/m);
+  assert.match(report.text, /Codex native plugin cache: `refresh-out-of-time`/);
+  assert.match(report.text, /The plugin setup helper ran out of time after 180 seconds \(ETIMEDOUT\)/);
+  assert.doesNotMatch(report.text, /run `setup toolkit`|paste this line/);
+
+  const retry = start();
+  assert.equal(retry.status, 0, retry.stderr);
+  assert.doesNotMatch(retry.stdout, /action needed/);
+  assert.match(readLatestReport(hub).text, /Codex native plugin cache: `refreshed`/);
+  assert.equal(readJson(path.join(hub, 'state.json')).open_action_report, null);
 });
 
 test('hook report does not ask to enable Codex auto-refresh when it is already enabled', () => {

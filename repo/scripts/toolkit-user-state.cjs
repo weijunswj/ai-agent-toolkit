@@ -34,6 +34,9 @@ function managedToolkitFile(relative, { userHome = os.homedir() } = {}) {
 
 function managedScript(name, options) { return managedToolkitFile(`repo/scripts/${name}`, options); }
 
+// The command that runs a Toolkit script on this computer, its path in forward slashes (Git Bash drops backslashes).
+function scriptCommand(name, args = '', options) { return `node "${managedScript(name, options).replace(/\\/g, '/')}"${args ? ` ${args}` : ''}`; }
+
 // The programme script sits with its skill, not in repo/scripts with most Toolkit scripts, so a bare
 // "programme.cjs" in a hint once sent a session looking in the wrong folder (it said the script was
 // missing). Every hint a session on this computer reads names the runnable command through
@@ -42,4 +45,11 @@ function managedScript(name, options) { return managedToolkitFile(`repo/scripts/
 const PROGRAMME_SCRIPT = 'skills/github-program-reconciler/scripts/programme.cjs';
 function programmeCommand(args, options) { return `node "${managedToolkitFile(PROGRAMME_SCRIPT, options)}" ${args}`; }
 
-module.exports = Object.freeze({ userStateDirectory, managedToolkitFile, managedScript, PROGRAMME_SCRIPT, programmeCommand });
+// What a landing step does when a merge is refused: GitHub's refusal with no reason is tried once more at
+// the same head before the owner hears of it (17 Dec 2026: every check had passed, GitHub refused, and the
+// owner's own click worked 15 minutes later). The command it names reads the pull request and decides.
+function refusedMergeStep(pr, head, options) {
+  return `if GitHub itself refuses the merge, save what it printed to a file and run ${scriptCommand('toolkit-merge-retry.cjs', `--pr ${pr} --head ${head} --refusal <file>`, options)} as one background wait before telling the owner, then do what it says (never for a refusal by the merge hold or the app)`;
+}
+
+module.exports = Object.freeze({ userStateDirectory, managedToolkitFile, managedScript, PROGRAMME_SCRIPT, programmeCommand, refusedMergeStep, scriptCommand });

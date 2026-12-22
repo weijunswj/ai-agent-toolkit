@@ -24,7 +24,7 @@ const fs = require('node:fs');
 const path = require('node:path');
 const { spawnSync } = require('node:child_process');
 const blocks = require('./toolkit-managed-block.cjs');
-const { LeftoverScan, withoutCuratedHeader } = require('./toolkit-leftover-files.cjs');
+const { LeftoverScan, withoutCuratedHeader, UNREADABLE } = require('./toolkit-leftover-files.cjs');
 
 // The floor a cleaned repository needs: the first release whose installed Toolkit gives sessions the
 // governed rules whole (with the session-start truncation fix), turns governance on without writing
@@ -110,18 +110,19 @@ function withMinToolkit(original, binding) {
 }
 
 // { ok, changes: [{ file, action }], lines }, plus { held, step, files } when the pinned sweep copies hold it
-// and { refused, files } when the programme file stops it after the scan, so the bank can say why.
+// and { refused, files } when the programme file stops it after the scan, so the bank can say why;
+// { unread } (why) when the files could not be checked, and by_hand in a Toolkit source checkout.
 // `governance` and `sweepReaders` (root => { tooOld, unchecked } sweep copies) are for tests.
 function run({ root, write = false, governance = null, sweepReaders = sweepCopiesWithoutMinToolkit }) {
-  if (!fs.existsSync(path.join(root, '.git'))) return { ok: false, changes: [], lines: [`Nothing was changed: ${root} is not the top folder of a git checkout.`] };
+  if (!fs.existsSync(path.join(root, '.git'))) return { ok: false, unread: 'this folder is not the top of a Git checkout', changes: [], lines: [`Nothing was changed: ${root} is not the top folder of a git checkout.`] };
   // A Toolkit source checkout builds its own instruction files from the templates, so its copies are
   // cleaned by hand there, never by this command.
   if (versions().isToolkitSourceCheckout(root)) {
-    return { ok: false, changes: [], lines: ['Nothing was changed: this is a Toolkit source checkout, which builds its own instruction files from the templates, so its copies are removed by hand in a source pull request.'] };
+    return { ok: false, by_hand: true, changes: [], lines: ['Nothing was changed: this is a Toolkit source checkout, which builds its own instruction files from the templates, so its copies are removed by hand in a source pull request.'] };
   }
   const scan = new LeftoverScan({ discover: () => [], ...(governance ? { governance } : {}) }).inspect(root);
-  if (!scan.scanned) return { ok: false, changes: [], lines: [`Nothing was changed: ${scan.reason}.`] };
-  if (!scan.governed) return { ok: false, changes: [], lines: [`Nothing was changed: governance is not on here (${scan.governance}). Use the leftover scan's report; removing Toolkit files from a repository without governance is the owner's choice.`] };
+  if (!scan.scanned) return { ok: false, unread: scan.reason, changes: [], lines: [`Nothing was changed: ${scan.reason}.`] };
+  if (!scan.governed) return { ok: false, unread: `governance is not read as on there (${scan.governance})`, changes: [], lines: [`Nothing was changed: governance is not on here (${scan.governance}). Use the leftover scan's report; removing Toolkit files from a repository without governance is the owner's choice.`] };
 
   const changes = [];
   const byFile = new Map();
@@ -185,7 +186,8 @@ function run({ root, write = false, governance = null, sweepReaders = sweepCopie
   if (write && changes.some(change => change.action === 'set-min-toolkit')) {
     lines.push(`Before merging, update Toolkit on every app that works in this repository (setup toolkit), so each copy is ${MIN_TOOLKIT} or later. A copy that then reads the programme file as unusable needs updating; never remove min_toolkit to quiet it.`);
   }
-  return { ok: true, changes: changes.map(({ file, action }) => ({ file, action })), lines };
+  const unread = scan.unproven.filter(item => item.reason === UNREADABLE).map(item => item.file);
+  return { ok: true, ...(unread.length ? { unread: `${unread.join(', ')} could not be read` } : {}), changes: changes.map(({ file, action }) => ({ file, action })), offer: changes.map(({ file, action, text = null }) => ({ file, action, text })), lines };
 }
 
 function main(argv = process.argv.slice(2), { log = console.log, error = console.error } = {}) {
@@ -200,6 +202,20 @@ function main(argv = process.argv.slice(2), { log = console.log, error = console
   return result.ok ? 0 : 1;
 }
 
-module.exports = Object.freeze({ MIN_TOOLKIT, run, main, sweepCopiesWithoutMinToolkit });
+// The bank's view of a cleanup preview: the files it would remove, why the pinned sweep copies hold
+// it, why the programme file stops it, or why the files could not be checked ({ unread }), which is never
+// the same as none left; null in a Toolkit source checkout, whose copies are removed by hand.
+function copiesRow(copies) {
+  if (!copies) return null;
+  if (copies.ok) {
+    const files = copies.changes.filter(change => change.action !== 'set-min-toolkit').length;
+    return { files, ...(copies.unread && !files ? { unread: copies.unread } : {}), ...(copies.agreed ? { agreed: true } : {}) };
+  }
+  if (copies.held) return { files: copies.files, held: copies.held, step: copies.step };
+  if (copies.refused) return { files: copies.files, refused: copies.refused };
+  return copies.by_hand ? null : { files: 0, unread: copies.unread || 'the check gave no result' };
+}
+
+module.exports = Object.freeze({ copiesRow, MIN_TOOLKIT, run, main, sweepCopiesWithoutMinToolkit });
 
 if (require.main === module) process.exitCode = main();

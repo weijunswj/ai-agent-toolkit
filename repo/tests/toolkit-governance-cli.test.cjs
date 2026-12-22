@@ -72,7 +72,8 @@ test('Delta closure: status prints recognised ERROR data with exit 2 and valid s
   }
 });
 
-const PROTECTED = () => ({ ok: true, rulesets: [{ enforcement: 'active', target: 'branch', conditions: { ref_name: { include: ['~ALL'], exclude: [] } }, rules: [{ type: 'non_fast_forward' }], bypass_actors: [] }] });
+const { oldShape } = require('./support/ruleset-github.cjs');
+const PROTECTED = () => ({ ok: true, dependabotRules: [], rulesets: [{ enforcement: 'active', target: 'branch', conditions: { ref_name: { include: ['~ALL'], exclude: ['refs/heads/dependabot/**/*'] } }, rules: [{ type: 'non_fast_forward' }], bypass_actors: [] }] });
 
 // Every dependency and security setting on, on a public repository.
 const SECURE = () => ({
@@ -233,12 +234,12 @@ test('one off route: the terminal no, a recorded no and the summary\'s turn off 
       publish() { throw new Error('no turn-on here'); },
       publishOff(repository) { open = [proposalFor('no')]; transport.calls.push({ repository, off: true }); return { number: 9, head: open[0].head, kept: [] }; }, calls: [] };
     const rulesets = [];
-    const offRulesets = { list: () => ({ ok: true, rulesets: [{ id: 1, name: 'Toolkit: no force pushes' }] }), remove: (slug, id) => { rulesets.push([slug, id]); return { ok: true }; } };
+    const offRulesets = { list: () => ({ ok: true, dependabotRules: [], rulesets: [{ id: 1, name: 'Toolkit: no force pushes' }] }), remove: (slug, id) => { rulesets.push([slug, id]); return { ok: true }; } };
     const stdout = sink(), stderr = sink();
     const replies = [];
     const cli = new ToolkitGovernanceCli({ cwd: repo, registryOptions: { registryPath: ctx.registryPath, testOnly: true, home: ctx.root, host: 'codex' }, interactive: true, environment: {},
       ask: async () => replies.shift() || '', confirm: async () => { throw new Error('a second Enter was asked'); }, stdout, stderr,
-      proposalTransport: transport, offRulesets: { list: () => (rulesets.length ? { ok: true, rulesets: [] } : offRulesets.list()), remove: offRulesets.remove },
+      proposalTransport: transport, offRulesets: { list: () => (rulesets.length ? { ok: true, dependabotRules: [], rulesets: [] } : offRulesets.list()), remove: offRulesets.remove },
       discoveryGh: () => ({ ok: false, reason: 'offline' }), refresh: () => ({ refreshed: false, error: 'offline' }),
       rulesetReader: PROTECTED, protectionReader: BRANCH_PROTECTED, securityReader: SECURE });
     transport.rulesets = rulesets;
@@ -393,9 +394,24 @@ test('K-01: check exit codes and read-only behaviour', async (t) => {
   const notTaskAutoMerge = id => !id.startsWith('TASK_AUTO_MERGE') && !id.startsWith('GOVERNANCE_APP') && id !== 'GOVERNED_BLOCK_LEFTOVER';
   // An ENABLED repository without the no-force-push ruleset drifts; one GitHub cannot protect, or
   // that could not be checked, reports it without claiming protection or failing the check.
-  const missing = await run(ctx, conformant, ['check', '--json'], { rulesetReader: () => ({ ok: true, rulesets: [] }) });
+  const missing = await run(ctx, conformant, ['check', '--json'], { rulesetReader: () => ({ ok: true, dependabotRules: [], rulesets: [] }) });
   assert.equal(missing.code, 1);
   assert.deepEqual(JSON.parse(missing.stdout).findings.map(entry => entry.id).filter(notTaskAutoMerge), ['RULESET_NO_FORCE_PUSH_MISSING']);
+  // One that covers Dependabot's branches too is drift of its own, naming the ruleset.
+  const blocking = await run(ctx, conformant, ['check', '--json'], { rulesetReader: () => ({ ok: true, dependabotRules: [], rulesets: [oldShape()] }) });
+  assert.equal(blocking.code, 1);
+  const found = JSON.parse(blocking.stdout).findings.filter(entry => notTaskAutoMerge(entry.id));
+  assert.deepEqual(found.map(entry => entry.id), ['RULESET_BLOCKS_DEPENDABOT']);
+  assert.ok(JSON.stringify(found[0]).includes('Toolkit: no force pushes'));
+  // Another ruleset that still blocks force pushes on Dependabot's branches is drift too, named, beside
+  // Toolkit's own ruleset reading as present.
+  const organisation = oldShape({ id: 20, name: 'org force pushes', source_type: 'Organization', source: 'example-org' });
+  const elsewhere = await run(ctx, conformant, ['check', '--json'], { rulesetReader: () => ({ ok: true, rulesets: [{ ...require(path.join(scripts, 'toolkit-governance-ruleset.cjs')).noForcePushRulesetBody(), id: 9, source_type: 'Repository' }, organisation],
+    dependabotRules: [{ type: 'non_fast_forward', ruleset_source_type: 'Organization', ruleset_source: 'example-org', ruleset_id: 20 }] }) });
+  assert.equal(elsewhere.code, 1);
+  const named = JSON.parse(elsewhere.stdout).findings.filter(entry => notTaskAutoMerge(entry.id));
+  assert.deepEqual(named.map(entry => entry.id), ['RULESET_OTHER_BLOCKS_DEPENDABOT']);
+  assert.match(named[0].message, /^The "org force pushes" ruleset of the example-org organisation still blocks force pushes on Dependabot's own branches, so Dependabot cannot rebase or recreate its pull requests\. Toolkit does not change it: leave refs\/heads\/dependabot\/\*\*\/\* out of it on GitHub, or ask whoever owns it\.$/);
   for (const [reader, id, status] of [
     [() => ({ ok: false, reason: 'plan-has-no-rulesets' }), 'RULESET_NOT_ENFORCEABLE', 'not-enforceable'],
     [() => ({ ok: false, reason: 'gh-unavailable' }), 'RULESET_UNVERIFIED', 'unverified'],
@@ -643,6 +659,6 @@ test('check: an undecided repository with any old governed block gets the leftov
 });
 
 test('status: the disabled rules line calls any governed block an old copy', () => {
-  const text = fs.readFileSync(path.join(scripts, 'toolkit-governance.cjs'), 'utf8');
-  assert.match(text, /DISABLED: 'Global rules and coding gates, without GitHub governance\. Any governed block in AGENTS\.md is an old copy and is not followed\.'/);
+  const lines = governance.stateLines({ state: 'DISABLED', rule: 'M2' });
+  assert.equal(lines[1], 'Rules: Global rules and coding gates, without GitHub governance. Any governed block in AGENTS.md is an old copy and is not followed.', lines.join('\n'));
 });

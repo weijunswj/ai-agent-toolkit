@@ -52,6 +52,25 @@ test('T1a a governed takeover runs memory tidy once, and nothing changes without
   assert.match(step, /nothing changes without their yes to the exact preview\./);
 });
 
+test('T1b the owner is asked before any wait, and the inherited gates and free slots are owed at once', () => {
+  const text = read(PLAYBOOK);
+  const step6 = text.split('### 6. Outgoing writer and custody')[1].split('### 7.')[0];
+  assert.match(step6, /Put all its questions to the owner together, once, with your host's own question card, before any wait/);
+  assert.match(step6, /a tap on this chat's card counts as the owner's words, quoted as tapped/);
+  assert.match(step6, /The 10-minute wait runs only when they do not say yes\./);
+  const step10 = text.split('### 10. Goal and done line')[1].split('## Relay packs')[0];
+  const order = ['**Gate chats:**', '**Build slots:**', '**Archive OK:**'].map(part => step10.indexOf(part));
+  assert.ok(order.every((at, index) => at > (index ? order[index - 1] : 0)), JSON.stringify(order));
+  assert.match(step10, /A free slot never waits for an owner message\./);
+  assert.match(step10, /archiving only, never a stop or a delete/);
+  // The questions the playbook quotes are the ones the command prints.
+  const { takeoverAsks, takeoverCommands } = require('../../skills/github-program-reconciler/scripts/programme-takeover-asks.cjs');
+  const input = { session: 'a', surface: 'b', next: 'c' };
+  const asks = takeoverAsks({ holds: ['OLD_WRITER_ACTIVE'], stop: null, oldName: null, quietAt: null, input, commands: takeoverCommands({ input, repoRoot: ROOT }), parent: 1, gates: [], archiveAllowed: false });
+  assert.deepEqual(asks.map(ask => ask.question), ['Has the old controller stopped?', 'Archive finished gate chats without asking, for this chat?']);
+  for (const { question } of asks) assert.ok(text.includes(`"${question}"`), question);
+});
+
 test('T2 removing any safety clause fails the contract', () => {
   const text = read(PLAYBOOK);
   contract(text);

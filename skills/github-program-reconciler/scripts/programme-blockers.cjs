@@ -1,8 +1,10 @@
 'use strict';
 
-// Readable blockers (INT-TK421-1425): a blocker a check can read names what it waits on in one of four
+// Readable blockers (INT-TK421-1425): a blocker a check can read names what it waits on in one of five
 // clauses, then `: ` and free text:
 //   task #<n>: ...                     met when issue #n is closed (completed or not planned)
+//   task #<n> row <id>: ...            met when that DONE WHEN row of #n is ticked (#1808 row 49); <id> is the number
+//                                      its page gives the row, or the row's bold label
 //   pr #<n>: ...                       met when pull request #n is merged
 //   toolkit <x.y.z>: ...               met when the Toolkit version read is at or above x.y.z (the sweep
 //                                      reads this repository's main; the controller's turn-end read the
@@ -10,16 +12,22 @@
 //   owner #<n> after <YYYY-MM-DD>: ... met when #n has an owner record (isOwnerRecord) from an account
 //                                      that can write here, made that day or later (a UTC day, as the
 //                                      record's GitHub time reads: 07:30 in Singapore on the 29th is the 28th)
-// Anything else is unreadable and comes back for a hand recheck each day. The reader is default-deny
-// over exactly this subset: lower-case clause words, single spaces, ASCII digits, a real date and text
-// after the colon; nothing is inferred from free text. Pure functions only: the facts are read by the
-// caller (the sweep, or the status read) and passed in.
+// A blocker holds the whole task, or only the part of it named before the colon (#1808 row 118):
+//   <clause> holds row 5: ...          these DONE WHEN rows of the task itself, by number (`holds rows 5, 6`)
+//   <clause> holds the owner test: ... the owner's test of it
+// Anything else is unreadable, holds the whole task and comes back for a hand recheck each day. The reader is
+// default-deny over exactly this subset: lower-case clause words, single spaces, ASCII digits, a real date and text
+// after the colon; nothing else is inferred from free text but the lane's own slot waits (slotWait). Pure
+// functions only: the facts are read by the caller (the sweep, or the status read) and passed in.
 
+// What a blocker holds, after its clause: rows of its own task by number, or the owner's test.
+const HOLDS = '(?: holds (?:rows? (?<rows>[1-9][0-9]{0,3}(?:, [1-9][0-9]{0,3}){0,29})|(?<owner>the owner test)))?';
+const clause = (kind, head) => Object.freeze({ kind, pattern: new RegExp(`^${head}${HOLDS}: \\S`) });
 const CLAUSES = Object.freeze([
-  { kind: 'task', pattern: /^task #([1-9][0-9]{0,8}): \S/ },
-  { kind: 'pr', pattern: /^pr #([1-9][0-9]{0,8}): \S/ },
-  { kind: 'toolkit', pattern: /^toolkit ((?:0|[1-9][0-9]{0,3})\.(?:0|[1-9][0-9]{0,4})\.(?:0|[1-9][0-9]{0,5})): \S/ },
-  { kind: 'owner', pattern: /^owner #([1-9][0-9]{0,8}) after ([0-9]{4}-[0-9]{2}-[0-9]{2}): \S/ },
+  clause('task', 'task #(?<n>[1-9][0-9]{0,8})(?: row (?<row>[^\\s:](?:[^:]{0,118}?[^\\s:])??))?'),
+  clause('pr', 'pr #(?<n>[1-9][0-9]{0,8})'),
+  clause('toolkit', 'toolkit (?<version>(?:0|[1-9][0-9]{0,3})\\.(?:0|[1-9][0-9]{0,4})\\.(?:0|[1-9][0-9]{0,5}))'),
+  clause('owner', 'owner #(?<n>[1-9][0-9]{0,8}) after (?<day>[0-9]{4}-[0-9]{2}-[0-9]{2})'),
 ]);
 // A record whose first line names one of these kinds is an owner record. Records are posted from the
 // owner's login whoever decided, so which writer posted one proves nothing; a comment from an account
@@ -38,19 +46,35 @@ function utcDay(time) {
   return Number.isFinite(ms) ? new Date(ms).toISOString().slice(0, 10) : '';
 }
 
-// What one blocker waits on: { kind, target, after? }, or null when no check can read it.
+// Control characters, line and paragraph separators, a byte order mark, zero-width and direction marks:
+// none belongs in a one-line blocker, and each can make the text read differently.
+const UNSAFE = /[\u0000-\u001f\u007f-\u009f\u200b-\u200f\u2028-\u202e\u2060-\u2064\ufeff]/;
+
+// What one blocker waits on and holds: { kind, target, row?, after?, holds? }, or null when no check can read it.
+// `row` is the id as written (a number or a label); `holds` is { rows: [number] } or { owner_test: true }, and is
+// absent when the blocker holds the whole task.
 function blockerWait(text) {
-  // Control characters, line and paragraph separators, a byte order mark, zero-width and direction
-  // marks: none belongs in a one-line blocker, and each can make the text read differently.
-  if (typeof text !== 'string' || text.length > 500 || /[\u0000-\u001f\u007f-\u009f\u200b-\u200f\u2028-\u202e\u2060-\u2064\ufeff]/.test(text)) return null;
+  if (typeof text !== 'string' || text.length > 500 || UNSAFE.test(text)) return null;
   for (const { kind, pattern } of CLAUSES) {
-    const match = pattern.exec(text);
-    if (!match) continue;
-    if (kind === 'toolkit') return { kind, target: match[1] };
-    if (kind === 'owner') return realDate(match[2]) ? { kind, target: Number(match[1]), after: match[2] } : null;
-    return { kind, target: Number(match[1]) };
+    const found = pattern.exec(text)?.groups;
+    if (!found) continue;
+    const rows = found.rows ? found.rows.split(', ').map(Number) : null;
+    // A row held twice, or a `holds` the reader could only take as part of a label, is no clause.
+    if ((rows && new Set(rows).size !== rows.length) || / holds\b/.test(found.row || '') || (kind === 'owner' && !realDate(found.day))) return null;
+    return { kind, target: kind === 'toolkit' ? found.version : Number(found.n), ...(found.row ? { row: found.row } : {}), ...(found.day ? { after: found.day } : {}),
+      ...(rows ? { holds: { rows } } : found.owner ? { holds: { owner_test: true } } : {}) };
   }
   return null;
+}
+
+// What a readable blocker waits on, as a short phrase: `task #n`, `task #n row 5`, `pr #n`, `toolkit x.y.z` or
+// `owner #n after YYYY-MM-DD`; and the part of the task it holds: `row 5`, `rows 5, 6` or `the owner test`.
+function waitPhrase(wait) {
+  if (wait.kind === 'owner') return `owner #${wait.target} after ${wait.after}`;
+  return wait.kind === 'toolkit' ? `toolkit ${wait.target}` : `${wait.kind} #${wait.target}${wait.row ? ` row ${wait.row}` : ''}`;
+}
+function heldPhrase(holds) {
+  return holds.owner_test ? 'the owner test' : `row${holds.rows.length === 1 ? '' : 's'} ${holds.rows.join(', ')}`;
 }
 
 // True for a decision-history trace entry (entriesFromComments) that is an owner record.
@@ -58,37 +82,103 @@ function isOwnerRecord(entry) {
   return Boolean(entry?.record) && OWNER_KINDS.test(String(entry.text || '').split('\n').find(line => line.trim()) || '');
 }
 
-// Whether one blocker is the lane's own wait, never a prerequisite (INT-TK421-1675, -1702): a readable
-// `task #<n>` naming the task itself (`issue`) or the programme's parent (`parent`). Neither can be met
-// while the task is open (the task closes only once its own work is done, and the parent closes last), so
-// such a blocker only ever said the task waits for a build slot, a lane, its own gate or a controller
-// handover. Nothing is read from the free text: a blocker no clause reads is never a lane wait.
-function laneWait(text, { issue = null, parent = null } = {}) {
-  const wait = blockerWait(text);
-  return wait?.kind === 'task' && [issue, parent].some(number => Number.isSafeInteger(number) && number === wait.target);
+// The first reason a blocker gives (its text after the clause, or all of it without one, up to the first ";"
+// or full stop) when that reason is a wait for a build slot, a free lane or the pick order (#1808 row 63,
+// owner, 14 Dec 2026), in one of these shapes: slots or lanes that are full or in use ("build slots are
+// full", "build slots: all in use", "all 6 non-v4 build slots are in use", "the gate lanes are full", "full again",
+// "full until a G1 finishes"), a slot or lane cap reached ("build slot cap of 9 reached"), slots that go by the pick
+// order or queue number or a wait for it, no free slot ("no slot yet"), a wait for a free slot or lane ("next G1 waits
+// for a free slot"), or a start in one or when one frees ("its G1 starts when a build slot frees"). Default-deny: the
+// slot, lane or pick-order word must end its phrase ("waits for the slot reader" and "no lane for OpenCode until ..."
+// are no slot waits); a pick-order phrase ends the reason itself ("waits for the next slot by the pick order redesign"
+// and "waits for the pick order (the redesign in #1678)" are real prerequisites); a comma tail is read as part of the
+// reason, so "lanes are busy, #2092 must land first" holds; and only that first reason is read, so a real prerequisite
+// that mentions a slot later ("lands first; that frees a build slot") holds.
+const COUNT = String.raw`(?:(?:all|every|the) )?(?:[0-9]{1,3}(?:/[0-9]{1,3}| of [0-9]{1,3})? )?`;
+const SLOT = String.raw`(?:non-[a-z0-9]+ )?(?:(?:next|free|open|build|gate) )*(?:slots?|lanes?)`;
+const ORDER = String.raw`(?:(?:the|its) )?(?:pick order|queue numbers?)`;
+const ENDS = String.raw`(?=$| \(| -)`;
+const BY_ORDER = String.raw` (?:by|in) ${ORDER}$`;
+const SLOT_ENDS = String.raw`(?=$| \(| -|${BY_ORDER}| (?:after|when|frees?|opens?|is free|free|open|left|available|yet|now)\b)`;
+// After full slots or lanes: only when ("again", "right now"), the pick order, or until a gate ends; never a task or PR.
+const FULL_ENDS = String.raw`(?=$| \(| -|${BY_ORDER}| (?:again|(?:right )?now)$| until (?:a|an|one|the next) (?:G[0-9]|build|gate|slice)s? (?:finishes|ends|lands|frees(?: up)?)$)`;
+const SUBJECT = String.raw`(?:(?:its|this task's|the|a|new|next) )*(?:(?:G[0-9]|build|slice|gate|task)s? )*`;
+const SLOT_REASON = [
+  new RegExp(String.raw`^${COUNT}${SLOT}(?: \([^)]*\))?(?::| (?:are|is|were|stay|stays|remain|remains))? (?:all |still )?(?:full|in use|taken|busy|occupied|at capacity)${FULL_ENDS}`, 'i'),
+  new RegExp(String.raw`^(?:the )?(?:build )?(?:slot|lane) (?:cap|limit)(?: of [0-9]{1,3})? (?:is )?(?:reached|hit)${ENDS}`, 'i'),
+  new RegExp(String.raw`^(?:${COUNT}${SLOT} (?:go|goes) by |(?:waits?|waiting) (?:for|on) (?:its turn in )?|by |in |next in )${ORDER}$`, 'i'),
+  new RegExp(String.raw`^no (?:(?:free|open) (?:build )?(?:slots?|lanes?)(?=$| \(| -| (?:until|yet|now|left|available)\b)|(?:build )?(?:slots?|lanes?) (?:(?:free|open|left|available)(?: yet| now)?${ENDS}|(?:yet|right now)$))`, 'i'),
+  new RegExp(String.raw`^${SUBJECT}(?:waits?|waiting|queued) (?:for|on) (?:a |an |the |the next )?${SLOT}${SLOT_ENDS}`, 'i'),
+  new RegExp(String.raw`^${SUBJECT}(?:starts?|runs?|builds?|goes) (?:in|into|at|with) (?:a |an |the |the next )?${SLOT}${SLOT_ENDS}`, 'i'),
+  new RegExp(String.raw`^${SUBJECT}(?:starts?|runs?) when (?:a |an |the |the next )?(?:${SLOT}|one) (?:frees(?: up)?|opens|is free)${ENDS}`, 'i'),
+];
+const CLAUSE_HEAD = /^(?:task #[1-9][0-9]{0,8}(?: row [^:]+)?|pr #[1-9][0-9]{0,8}|toolkit [0-9.]+|owner #[1-9][0-9]{0,8} after [0-9-]+)(?: holds [^:]+)?: /;
+
+function slotWait(text) {
+  if (typeof text !== 'string' || text.length > 500 || UNSAFE.test(text)) return false;
+  const reason = text.replace(CLAUSE_HEAD, '').split(/;|\.(?:\s|$)/)[0].trim();
+  return SLOT_REASON.some(pattern => pattern.test(reason));
 }
 
-// One blocker checked against the facts read: 'met', 'unmet', 'dead' (a pull request it waits on was
-// closed unmerged, so it can never be met), 'lane' (the lane's own wait, laneWait, given the task's
-// `issue` and `parent` in `own`: nothing is read for it and it holds nothing), 'unknown' (a fact could
-// not be read) or 'unreadable' (no clause, or its target does not exist). `facts` answers:
+// Whether one blocker is the lane's own wait, never a prerequisite (INT-TK421-1675, -1702; #1808 row 63): a
+// readable `task #<n>` naming the task itself (`issue`) or the programme's parent (`parent`), which cannot
+// be met while the task is open, or any blocker, whatever it names, whose first reason is a wait for a build
+// slot, a free lane or the pick order (slotWait). On 14 Dec 2026 six tasks read Blocked on "pr #2092: build
+// slots are full; a new G1 build starts in the next free slot by the pick order".
+function laneWait(text, { issue = null, parent = null } = {}) {
+  const wait = blockerWait(text);
+  return (wait?.kind === 'task' && [issue, parent].some(number => Number.isSafeInteger(number) && number === wait.target)) || slotWait(text);
+}
+
+// One blocker checked against the facts read: 'met', 'unmet', 'dead' (it can never be met: the pull request was closed
+// unmerged, what it names does not exist here, or the row left its page, moved to another task or was left unticked on a closed one; `why` says which),
+// 'lane' (the lane's own wait, laneWait, given the task's `issue` and `parent` in `own`: nothing is read for it and it
+// holds nothing), 'unknown' (a fact could not be read) or 'unreadable' (no clause, no version file to read a
+// release from, or the page cannot say which row it names). `facts` answers:
 //   issue(n)          { state } | null (no such issue) | undefined (not read)
+//   row(n, id)        { state: 'ticked' | 'open' | 'gone' | 'unsure', why? } | null (no such issue) | undefined (not read)
 //   pr(n)             { merged, closed } | null (no such pull request) | undefined (not read)
 //   version()         'x.y.z' | null (no version to read here) | undefined (not read)
 //   ownerSince(n, d)  true | false | undefined (not read)
 // `compare` orders two versions (-1, 0, 1).
 function checkBlocker(text, facts, compare, own = {}) {
   const wait = blockerWait(text);
-  if (!wait) return { text, result: 'unreadable' };
   if (laneWait(text, own)) return { text, ...wait, result: 'lane' };
-  const fact = wait.kind === 'task' ? facts.issue(wait.target) : wait.kind === 'pr' ? facts.pr(wait.target)
+  if (!wait) return { text, result: 'unreadable' };
+  const fact = wait.row ? facts.row(wait.target, wait.row) : wait.kind === 'task' ? facts.issue(wait.target) : wait.kind === 'pr' ? facts.pr(wait.target)
     : wait.kind === 'toolkit' ? facts.version() : facts.ownerSince(wait.target, wait.after);
   if (fact === undefined) return { text, ...wait, result: 'unknown' };
-  if (fact === null) return { text, ...wait, result: 'unreadable' };
-  if (wait.kind === 'pr' && fact.merged !== true && fact.closed === true) return { text, ...wait, result: 'dead' };
+  // What does not exist is never met; with no version file to read, a release is unreadable here, not missing.
+  if (fact === null) return { text, ...wait, ...(wait.kind === 'toolkit' ? { result: 'unreadable' } : { result: 'dead', why: wait.kind === 'pr' ? `there is no pull request #${wait.target} here` : `#${wait.target} is no task here` }) };
+  if (wait.row) return { text, ...wait, result: { ticked: 'met', open: 'unmet', gone: 'dead', unsure: 'unreadable' }[fact.state], ...(fact.why ? { why: fact.why } : {}) };
+  if (wait.kind === 'pr' && fact.merged !== true && fact.closed === true) return { text, ...wait, result: 'dead', why: `PR #${wait.target} was closed unmerged` };
   const met = wait.kind === 'task' ? fact.state === 'closed' : wait.kind === 'pr' ? fact.merged === true
     : wait.kind === 'toolkit' ? compare(fact, wait.target) >= 0 : fact === true;
   return { text, ...wait, result: met ? 'met' : 'unmet' };
+}
+
+// One row of a task page as a blocker names it: { state, number?, why? }, read from the rows the closing check reads
+// (programme-rows.cjs `pageRows`, passed in, not required back). 'ticked' only for a row the page shows settled on this task; 'gone' for one that is not
+// on the page under that name, was dropped, moved to another task, or is unticked on a closed task, so a renamed or
+// removed row never reads met; 'unsure' when the page cannot be read for certain, gives its rows no numbers (a place
+// moves when a row is added) or has two rows of that name.
+function rowOn(page, issue, id, pageRows) {
+  const numeric = /^[1-9][0-9]{0,3}$/.test(id);
+  // The label of a finished row that moved off the page is only in its copy, which the reader takes the task for.
+  const read = numeric ? pageRows(page.body) : pageRows(page.body, issue);
+  if (read.unreadable) return { state: 'unsure', why: `#${issue}: ${read.unreadable}` };
+  if (numeric && !read.numbered && read.rows.length) return { state: 'unsure', why: `the rows of #${issue} have no numbers yet` };
+  const words = text => String(text || '').replace(/\s+/g, ' ').trim().replace(/[:.]$/, '').toLowerCase();
+  const named = read.rows.filter(row => (numeric ? row.id === Number(id) : row.label && [words(row.label), words(row.label.replace(/ \([^()]*\):?$/, ''))].includes(words(id))));
+  if (named.length > 1) return { state: 'unsure', why: `#${issue} has ${named.length} rows named ${id}` };
+  const [row] = named;
+  if (!row && !numeric && read.rows.some(entry => entry.copy)) return { state: 'unsure', why: `#${issue} has no row ${id}, and finished rows moved off its page whose words cannot be read: name the row by its number` };
+  if (!row) return { state: 'gone', why: `#${issue} has no row ${id}` };
+  const number = row.id === null ? {} : { number: row.id };
+  if (row.moved) return { state: 'gone', ...number, why: `row ${id} of #${issue} moved to #${row.moved}` };
+  if (row.dropped) return { state: 'gone', ...number, why: `row ${id} of #${issue} was dropped` };
+  if (row.settled) return { state: 'ticked', ...number };
+  return page.state === 'closed' ? { state: 'gone', ...number, why: `#${issue} closed with row ${id} unticked` } : { state: 'open', ...number };
 }
 
 // A task's blockers checked together: { entries, unblocked, unreadable, unknown, dead }. Unblocked only
@@ -111,11 +201,11 @@ function recheck(blockers, facts, compare, own = {}) {
 // GitHub transport's request, `comments(n)` reads an issue's comments, `issues` and `comments` maps hold
 // what the caller read already, and `version` gives the version to compare against (a function
 // returning 'x.y.z', null when none applies, undefined when unread), else this repository's main
-// version file is read. A read that fails is undefined (not read); a missing issue, pull request or
-// version file null. An error whose code is in `stops` (a pass stop) is never swallowed.
+// version file is read. `pageRows` reads the rows of a page (programme-rows.cjs; with the task named, programme-moved-rows.cjs rowReader). A read that fails is undefined (not read); a missing (404) or deleted (410)
+// issue, pull request or version file null. An error whose code is in `stops` (a pass stop) is never swallowed.
 class BlockerFacts {
-  constructor({ request, repository, prefix, history, readComments, issues = new Map(), comments = new Map(), version = null, stops = new Set() }) {
-    Object.assign(this, { request, repository, prefix, history, readComments, seenIssues: issues, seenComments: comments, versionOf: version, stops });
+  constructor({ request, repository, prefix, history, readComments, issues = new Map(), comments = new Map(), version = null, stops = new Set(), pageRows }) {
+    Object.assign(this, { request, repository, prefix, history, readComments, seenIssues: issues, seenComments: comments, versionOf: version, stops, pageRows });
     this.cache = new Map();
   }
 
@@ -135,9 +225,28 @@ class BlockerFacts {
     return seen ? { state: seen.state } : undefined;
   }
 
+  // One row of task n as a blocker names it (rowOn), from the page the caller read whole, else one read of it.
+  row(n, id) {
+    return this.once(`row ${n} ${id}`, () => {
+      const page = this.page(n);
+      return page && rowOn(page, n, id, this.pageRows);
+    });
+  }
+
+  page(n) {
+    return this.once(`page ${n}`, () => {
+      const seen = this.seenIssues.get(n);
+      if (typeof seen?.body === 'string' && seen.complete !== false) return { state: seen.state, body: seen.body };
+      const read = this.get(`issues/${n}`);
+      if (read === undefined) return undefined;
+      return read && !read.pull_request ? { state: read.state, body: String(read.body || '') } : null;
+    });
+  }
+
   get(endpoint) {
     const response = this.request('GET', `repos/${this.repository}/${endpoint}`);
-    if (response.status === 404) return null;
+    // A deleted issue answers 410: gone, as a missing one, as the programme's issue reader takes both.
+    if (response.status === 404 || response.status === 410) return null;
     return response.status === 200 ? response.json : undefined;
   }
 
@@ -165,13 +274,80 @@ class BlockerFacts {
     });
   }
 
-  ownerSince(n, day) {
-    return this.once(`owner ${n} ${day}`, () => {
+  // Whether issue n has an owner record made that day or later; with `naming`, one that names that task (`#<n>`).
+  ownerSince(n, day, naming = null) {
+    const names = new RegExp(`(?<![\\w/#-])#${naming}(?![0-9])`);
+    return this.once(`owner ${n} ${day} ${naming}`, () => {
       const comments = this.history.writerComments(this.seenComments.get(n) || this.readComments(n));
       const { entries } = this.history.entriesFromComments(n, comments, { repo: this.repository, prefix: this.prefix });
-      return entries.some(entry => isOwnerRecord(entry) && utcDay(entry.created_at) >= day);
+      return entries.some(entry => isOwnerRecord(entry) && utcDay(entry.created_at) >= day && (naming === null || names.test(`${entry.tag || ''}\n${entry.text}`)));
     });
   }
 }
 
-module.exports = Object.freeze({ CLAUSES, blockerWait, laneWait, isOwnerRecord, utcDay, checkBlocker, recheck, BlockerFacts });
+// Why `reason` does not show that the owner keeps the task of this ready close open, or null when it does (#1808 row
+// 148): any words used to end the finding until the next merge, with nothing to check them by. It names an owner record
+// on the task, or one on the programme's parent that names the task (the parent gets owner records most days, about
+// anything: PR 2211 G2 L1), no older than this finding, in a blocker's own words; `ownerSince(n, day, naming)` is
+// BlockerFacts.ownerSince, undefined when it could not be read.
+function keptOpenProblem(entry, reason, parentIssue, ownerSince) {
+  const wait = blockerWait(reason);
+  // A finding a later merge raised again is new since then, and an acknowledged one since it was first seen.
+  const day = utcDay(entry.state === 'new' && !entry.due ? entry.changed_at : entry.first_seen);
+  const form = `--reason "owner #${entry.issue} after ${day}: <why it stays open>"`;
+  if (wait?.kind !== 'owner' || wait.holds) return `post their decision as an OWNER-DECISION record on #${entry.issue}, then give ${form}`;
+  if (![entry.issue, parentIssue].includes(wait.target)) return `the record is read on #${entry.issue} or #${parentIssue}, not #${wait.target}`;
+  if (wait.after < day) return `a record from before this finding (${day}) does not answer it: give ${form}`;
+  const naming = wait.target === entry.issue ? null : entry.issue;
+  const found = ownerSince(wait.target, wait.after, naming);
+  if (found === undefined) return `the records on #${wait.target} could not be read, so nothing was written: run the command again`;
+  return found ? null : `#${wait.target} has no owner record (OWNER-DECISION or SCOPE-CONFIRMED) since ${wait.after}${naming === null ? '' : ` that names #${naming}`}`;
+}
+
+// The task's blockers, each with what a check reads in it (blockerWait; null for free text) and whether it
+// is the lane's own wait (`lane`, laneWait: a `task #<n>` naming the task itself or
+// the programme's parent `parent`, or a wait for a build slot, a free lane or the pick order, never a
+// prerequisite, INT-TK421-1675, -1702; #1808 row 63). Without `parent` the parent's number is not read.
+function blockerWaits(child, parent = null) {
+  return (child.blockers || []).map(text => ({ text, wait: blockerWait(text), lane: laneWait(text, { issue: child.issue, parent }) }));
+}
+
+// Whether the part of the task a blocker holds still has something to hold (`left`, splitWaits).
+function partStands(holds, left) {
+  if (holds.owner_test) return left.open !== 0 || !left.tested;
+  return left.open !== 0 && (!left.rows || holds.rows.some(row => left.rows.includes(row)));
+}
+
+// The task's blockers by what they hold now (#1808 row 118): { lane, holding, parts }.
+//   lane      its lane's own waits, which hold nothing
+//   holding   the blockers that hold the whole task: every blocker that names no part, or, with none of those, the
+//             part blockers when together they leave nothing on the task that can start: every open row is held and no
+//             agent UAT is owed, or every row is done and only the owner's test is left, held
+//   parts     the part blockers that hold only their part, the rest of the task going on; a part that is done holds
+//             nothing and is in neither
+// `left` is what the task has left (programme-state.cjs taskLeft): { rows: [open row numbers, 0 for one with no number] or
+// null when not known, open: how many rows are open, or null, tested: the owner's test is settled, agent: the agent owes
+// a UAT }. With the open rows not known, as many held rows as open ones hold it: a build is never offered on a guess.
+function splitWaits(child, parent = null, left = {}) {
+  const waits = blockerWaits(child, parent);
+  const lane = waits.filter(entry => entry.lane);
+  const whole = waits.filter(entry => !entry.lane && !entry.wait?.holds);
+  const parts = waits.filter(entry => !entry.lane && entry.wait?.holds && partStands(entry.wait.holds, left));
+  if (whole.length) return { lane, holding: whole, parts };
+  const rows = parts.filter(entry => entry.wait.holds.rows);
+  const held = new Set(rows.flatMap(entry => entry.wait.holds.rows));
+  const covered = rows.length && (left.rows ? left.rows.every(row => held.has(row)) : held.size >= (left.open ?? 0));
+  const holding = left.agent ? [] : left.open === 0 ? parts : covered ? rows : [];
+  return { lane, holding, parts: parts.filter(entry => !holding.includes(entry)) };
+}
+
+// What each blocker that holds only a part of the task adds to its row (#1808 row 118): which part waits, and on what;
+// or, once an UNBLOCKED says its blockers are met, that the part is ready. '' with none.
+function partsNote(parts, met) {
+  return parts.map(({ wait }) => {
+    const several = wait.holds.rows?.length > 1;
+    return met ? `${heldPhrase(wait.holds)} ${several ? 'are' : 'is'} ready: ${waitPhrase(wait)} met` : `${heldPhrase(wait.holds)} ${several ? 'wait' : 'waits'} on ${waitPhrase(wait)}`;
+  }).join('; ');
+}
+
+module.exports = Object.freeze({ CLAUSES, blockerWait, waitPhrase, heldPhrase, laneWait, blockerWaits, splitWaits, isOwnerRecord, utcDay, checkBlocker, recheck, partsNote, keptOpenProblem, BlockerFacts });

@@ -4,14 +4,17 @@
 const crypto = require('node:crypto');
 const digest = text => crypto.createHash('sha256').update(text).digest('hex');
 const COMMENT_LIMIT = 60000;
-// Archive groups follow the first word of the graph's Status (statusGroup): every started open task,
-// WORKING or BLOCKED, archives as NOW (the group and key names stay, so no part is posted again), and
-// every task never started as QUEUED. A parent may still list a part of a legacy group (LEGACY_GROUPS) from
-// before the one queue: it is kept and redrawn empty.
+// The groups a stored part may have. Every open row archives in one list by queue number, whatever its status
+// (INT-TK421-1783), under OPEN_GROUP, whose stored name stays NOW so its part is never posted again. A parent may
+// still list a part in QUEUED or a legacy group (LEGACY_GROUPS) from before the one list: it is kept and redrawn
+// empty.
 const GROUPS = ['RETIRED', 'COMPLETED', 'QUEUED', 'NOW'];
 const LEGACY_GROUPS = ['OPTIONAL', 'LATER'];
-// The archive group of a graph row's Status cell: its first word, the started words (WORKING, BLOCKED) as NOW.
-const statusGroup = status => { const word = String(status).split(' · ')[0]; return ['WORKING', 'BLOCKED'].includes(word) ? 'NOW' : word; };
+const OPEN_GROUP = 'NOW';
+// The archive group of a graph row's Status cell: a finished row's own, and one for every open row.
+const statusGroup = status => (['COMPLETED', 'RETIRED'].includes(status) ? status : OPEN_GROUP);
+// A part's heading: its group, with the open rows' named for what they are.
+const groupHeading = group => (group === OPEN_GROUP ? 'OPEN' : group);
 // A graph part's fixed key: its group in lower case, then its part number.
 const GRAPH_KEY = new RegExp(`^graph-(?:${[...GROUPS, ...LEGACY_GROUPS].map(group => group.toLowerCase()).join('|')})-[1-9][0-9]*$`);
 const marker = key => `<!-- programme-page-archive key=${key} -->`;
@@ -20,7 +23,7 @@ function graphComments(rows, header) {
   const parts = [];
   for (const group of GROUPS) {
     let lines = [], part = 1;
-    const text = list => `${marker(`graph-${group.toLowerCase()}-${part}`)}\n# Programme graph: ${group}\n\n${list.length ? [...header, ...list].join('\n') : 'No rows are archived in this part.'}\n`;
+    const text = list => `${marker(`graph-${group.toLowerCase()}-${part}`)}\n# Programme graph: ${groupHeading(group)}\n\n${list.length ? [...header, ...list].join('\n') : 'No rows are archived in this part.'}\n`;
     const emit = () => { parts.push({ key: `graph-${group.toLowerCase()}-${part}`, kind: 'graph', group, title: group, body: text(lines), count: lines.length }); part++; lines = []; };
     for (const row of rows.filter(row => row.group === group)) {
       if (text([...lines, row.text]).length >= COMMENT_LIMIT) emit();
@@ -418,4 +421,4 @@ function markArchive(body, { before, remove } = {}, { parent = false } = {}) {
   return next;
 }
 
-module.exports = { GROUPS, LEGACY_GROUPS, statusGroup, GRAPH_KEY, digest, marker, graphComments, NOTE_MARKER_LINE, NOTE_KEY, NOTE_REASONS, noteArea, noteText, markArchive };
+module.exports = { COMMENT_LIMIT, GROUPS, LEGACY_GROUPS, OPEN_GROUP, statusGroup, groupHeading, GRAPH_KEY, digest, marker, graphComments, NOTE_MARKER_LINE, NOTE_KEY, NOTE_REASONS, noteArea, noteText, markArchive };

@@ -142,3 +142,32 @@ test('O-49d an auto-merge answer never given is the owner\'s: asked once, never 
   both.deps.runningVersion = '3.207.0';
   assert.match(both.run().output.reason, /Programme file behind this Toolkit \(2\):\n- the merged programme file is behind Toolkit 3\.207\.0: the update sets min_toolkit to 3\.207\.0 \(now 3\.206\.0\)[^\n]*\n- the merged programme file holds no auto-merge answer/);
 });
+
+// #1808 row 132 (SQAG takeover review B3, INT-TK421-1767): an item the governance table hands to the
+// controller ("1.5 Branch protection and rulesets: your controller, task #605") was only text, so the
+// controller read it and moved on. Each is a turn-end owed item naming its task until the table reads
+// that row current; a row the table could not read keeps its item. Red on main: nothing saved or listed.
+test('O-50 governance items for your controller stop a controller turn, naming the task, until the table reads them current', t => {
+  const parts = require(path.join(ROOT, 'repo', 'scripts', 'toolkit-governance-parts.cjs'));
+  const fx = fixture(t).controller().writeTranscript().desktop().net([]);
+  const options = { userHome: fx.home, testOnly: true };
+  const save = (owed, unread = []) => parts.recordOwed(options, 'repo-id-owed', owed, { repository: fx.repository, unread, now: new Date(NOW - 2 * HOUR) });
+  save([{ label: '1.5 Branch protection and rulesets', who: 'your controller, task #605' }, { label: 'Programme file', who: 'your controller, in a pull request' }]);
+  const first = fx.run();
+  assert.equal(first.outcome, 'BLOCK');
+  assert.match(first.output.reason, /Governance items for your controller \(2\):\n- 1\.5 Branch protection and rulesets on toolkit-test-fixture\/owed: your controller, task #605\n- Programme file on toolkit-test-fixture\/owed: your controller, in a pull request\n/);
+  assert.match(first.output.reason, /yours, not the owner's: work the task each names[^]*toolkit-governance\.cjs" setup/);
+  assert.deepEqual(fx.run(), { outcome: 'SHOWN', output: null }, 'the same items again are silent');
+  // The row cannot be read now: its item stays, since a read that failed never says it is current.
+  save([], ['1.5 Branch protection and rulesets']);
+  assert.equal(parts.owedOf(options, fx.repository).owed.length, 1);
+  assert.deepEqual(fx.run(), { outcome: 'SHOWN', output: null });
+  // Read current: the item ends.
+  save([]);
+  assert.equal(parts.owedOf(options, fx.repository), null);
+  assert.equal(fx.run().outcome, 'NOTHING_OWED');
+  // A session that is not the controller's is never stopped for them.
+  const other = fixture(t).writeTranscript().desktop().net([]);
+  parts.recordOwed({ userHome: other.home, testOnly: true }, 'repo-id-owed', [{ label: '1.5 Branch protection and rulesets', who: 'your controller, task #605' }], { repository: other.repository });
+  assert.equal(other.run().output, null);
+});

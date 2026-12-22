@@ -166,19 +166,22 @@ test('A: the merged binding decides on every computer; historical laptop files n
   assert.deepEqual([gitlab.state, gitlab.rule, gitlab.merged], ['DISABLED', 'R8', null], 'not github.com: unchanged');
 });
 
-test('A3: a merged disabled is not flipped by the CLI, discovery or migration', async (t) => {
+test('A3: a merged disabled is not flipped by the CLI, and discovery offers the turn-on without changing it', async (t) => {
   const ctx = scratch(t);
   const repo = fakeRepo(ctx, 'sticky');
-  cache(ctx, repo, { binding: { schema: 'toolkit.programme-binding.v2', repository: SLUG, governance: 'disabled' } });
+  cache(ctx, repo, { binding: { schema: 'toolkit.programme-binding.v2', repository: SLUG, governance: 'disabled' }, at: new Date() });
+  // GitHub answers with nothing found, so the setup card can be shown.
+  const gh = args => (/\/issues\?|^user\/repos/.test(args[0]) ? { ok: true, value: [] } : { ok: false, reason: 'not-found' });
   const { ToolkitGovernanceCli } = require(path.join(scripts, 'toolkit-governance.cjs'));
   const out = []; const err = [];
   // enable opens setup at step 1; keeping it off keeps the merged answer.
-  const cli = new ToolkitGovernanceCli({ cwd: repo, registryOptions: ctx.opts, interactive: true, environment: {}, ask: async () => 'no', stdout: { write: text => out.push(text) }, stderr: { write: text => err.push(text) }, refresh: () => ({}),
+  const cli = new ToolkitGovernanceCli({ cwd: repo, registryOptions: ctx.opts, interactive: true, environment: {}, ask: async () => 'no', stdout: { write: text => out.push(text) }, stderr: { write: text => err.push(text) }, refresh: () => ({}), discoveryGh: gh,
     hookReader: () => null, queueReader: () => null, permissionsChecker: () => ({ checked: true, host: 'claude', missing: 0, stale: 0 }) });
-  assert.equal(await cli.main(['enable']), 0, err.join(''));
+  assert.equal(await cli.main(['enable']), 0, err.join('') + out.join(''));
   assert.match(out.join(''), /Nothing changed/);
   assert.equal(registryBytes(ctx), null, 'nothing written');
-  assert.equal(new discovery.GovernanceDiscovery({ registryOptions: ctx.opts, gh: () => { throw new Error('no GitHub read'); } }).discover(repo).status, 'disabled');
+  assert.equal(new discovery.GovernanceDiscovery({ registryOptions: ctx.opts, gh }).discover(repo).status, 'propose');
+  assert.equal(governance.governanceState(repo, ctx.opts).state, 'DISABLED', 'only a merged file changes it');
 });
 
 test('A4: the cache never upgrades OFF to ON; offline keeps the last read', (t) => {
@@ -1210,7 +1213,7 @@ test('F7: the attribution guard and the bridge keep their protection on ERROR, a
   const off = fakeRepo(ctx, 'guard-off');
   cache(ctx, off, { binding: { schema: 'toolkit.programme-binding.v2', repository: SLUG, governance: 'disabled' } });
   for (const [repo, protectedHere] of [[error, true], [stale, true], [off, false]]) {
-    assert.equal(forceRefusal('git push --force origin main', repo, 0, ctx.opts), protectedHere ? FORCE_MESSAGE : '', path.basename(repo));
+    assert.equal(forceRefusal('git push --force origin main', repo, { registryOptions: ctx.opts }), protectedHere ? FORCE_MESSAGE : '', path.basename(repo));
     assert.equal(bridge.governanceEnabledAt(repo, ctx.opts), protectedHere, path.basename(repo));
   }
 });

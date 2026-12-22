@@ -30,8 +30,8 @@ const GOVERNED = () => ({ state: 'ENABLED', governed_rules_bind: true, programme
 const MERGED = root => state.loadBinding(root);
 const green = name => ({ __typename: 'CheckRun', databaseId: 1, name, status: 'COMPLETED', conclusion: 'SUCCESS', isRequired: false, checkSuite: { app: { databaseId: 15368 }, workflowRun: { event: 'pull_request', file: { path: '.github/workflows/validate.yml' } } } });
 const CATALOGUE = [
-  { issue: 423, label: 'C2', class: 'COMMITTED', parent: 421, order: 1 },
-  { issue: 467, label: 'Shared H', class: 'COMMITTED', parent: 421, order: 2 },
+  { issue: 423, class: 'COMMITTED', parent: 421, order: 1 },
+  { issue: 467, class: 'COMMITTED', parent: 421, order: 2 },
 ];
 const LANE_PREFIX = 'CDX-TK469-';
 

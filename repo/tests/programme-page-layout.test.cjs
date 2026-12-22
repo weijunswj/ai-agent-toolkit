@@ -214,22 +214,25 @@ for (const eol of ['\n', '\r\n']) for (const shape of ['four backticks', 'tildes
 // Active groups only: RETIRED and older COMPLETED rows always move, so size alone moves these.
 const SIZE_GROUPS = ['OPTIONAL', 'QUEUED', 'NOW'];
 
-test('B-T3: overflow chooses the shortest row prefix, terminal groups before trace and live groups', t => {
+test('B-T3: overflow chooses the shortest row prefix, finished rows before trace and open rows', t => {
   const f = pageFixture(state, { count: 84, groups: SIZE_GROUPS, hand: '# Programme\n\n' + 'Notes. '.repeat(5700) });
   const projected = f.project();
   assert.ok(projected.body.length < 55000);
   assert.ok(projected.graphRows.length > 0);
   const groups = projected.archive.filter(part => part.kind === 'graph' && part.count).map(part => part.group);
-  assert.deepEqual(groups, ['QUEUED', 'NOW'].slice(0, groups.length), 'optional tasks show, and move, as QUEUED');
+  assert.deepEqual(groups, ['NOW'], 'every open row moves to the one open part, whatever its status');
   const archived = projected.archive.filter(part => part.kind === 'graph').flatMap(part => part.body.match(/^\|[^|\n]*\|#\d+\|[^\n]*$/gm) || []);
   const kept = projected.body.match(/^\|[^|\n]*\|#\d+\|[^\n]*$/gm) || [];
   assert.equal(new Set([...kept, ...archived].map(row => /^\|[^|\n]*\|#(\d+)\|/.exec(row)[1])).size, 84);
   assert.equal(kept.length + archived.length, 84);
-  const last = archived.at(-1);
-  // In this fixture the last removed row stays in the same archive part. Restoring it costs exactly
+  // The page keeps the top of the one list: its lowest queue numbers stay, and the part goes on from there.
+  const numbers = lines => lines.map(line => Number(line.split('|').at(-2)));
+  assert.deepEqual([...numbers(kept), ...numbers(archived)], Array.from({ length: 84 }, (_, i) => i + 1));
+  const last = archived[0];
+  // In this fixture every moved row is in the same archive part. Restoring the last one moved costs exactly
   // its line and newline; the count remains one digit, so the summary costs the same.
   assert.ok(projected.body.length + last.length + 1 >= 55000, 'one fewer row cannot restore the safe limit');
-  assert.match(projected.body, /\n\n\[QUEUED \(\d+\)\]\(https:[^)]+\)\n/, 'one link line under the table');
+  assert.match(projected.body, /\n\n\[More open tasks \(\d+\)\]\(https:[^)]+\)\n/, 'one link line under the table');
   t.diagnostic(JSON.stringify({ fixture: '84 rows', moved: projected.archive.filter(part => part.kind === 'graph').map(part => [part.group, part.count]), posts: projected.posts, body: projected.body.length }));
 });
 

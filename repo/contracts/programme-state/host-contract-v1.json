@@ -17,14 +17,14 @@
   "owed_check_hook": {
     "event": "Stop",
     "script": "repo/scripts/toolkit-owed-check-hook.cjs",
-    "timeout_seconds": 30,
+    "timeout_seconds": 60,
     "hosts": ["claude-code"],
     "order": "after the turn-end hook, in the same Stop group",
     "exit_code": 0,
-    "input_fields": ["session_id", "transcript_path", "cwd", "stop_hook_active", "last_assistant_message"],
-    "stdout": "a block decision listing the owed steps when the controller's turn leaves an owed entry it has not shown this session, and again a day after its last block while an entry not yet answered stays; a block decision once when the controller's reply puts a lone \".\" line after other text; a systemMessage note once when something could not be read; at the first turn end of each governed local chat, a systemMessage line to the owner while this computer's Toolkit permission lines for Claude Code are out of date; otherwise empty",
-    "silent": "when stop_hook_active is true, in a gate session, in a session with a Toolkit launcher marker, outside a governed repository, and in a session whose own rows do not show it acted as the controller (side sessions included; rows copied from another chat do not count); the same in every Claude Code entry point, and no variable the host sets decides it. The permissions line is the one exception: any governed local chat may get it once, never as a block, and never in a cloud session",
-    "reads": "the attention cache, the gate sessions recorded from this computer, this session's transcript, the end of a transcript it continues and the Claude desktop app's session files; no git, gh or network call, except once per chat for the permissions line: this computer's Claude Code settings files and one local git read that finds the Toolkit folder",
+    "input_fields": ["session_id", "transcript_path", "cwd", "stop_hook_active", "last_assistant_message", "background_tasks"],
+    "stdout": "a block decision listing the owed steps when the controller's turn leaves an owed entry it has not shown this session, with the reads that did not finish and the step for each, and again a day after its last block while an entry not yet answered stays; a block decision when the controller's reply breaks the reply format; on the pass after a block, another one when an entry was passed over with nothing done and no wait recorded, at most three in one turn; a systemMessage only for the owner's own steps: what waits on them, the session starts their next message starts, and at the first turn end of each governed local chat the line that this computer's Toolkit permission lines for Claude Code are out of date; otherwise empty",
+    "silent": "in a gate session, in a session with a Toolkit launcher marker, outside a governed repository, and in a session whose own rows do not show it acted as the controller (side sessions included; rows copied from another chat do not count); the same in every Claude Code entry point, and no variable the host sets decides it. The permissions line is the one exception: any governed local chat may get it once, never as a block, and never in a cloud session",
+    "reads": "the attention cache, the gate sessions recorded from this computer, this session's transcript, the end of a transcript it continues and the Claude desktop app's session files; live GitHub reads of the open pull requests, the prerequisites tasks wait on and, before a stop that would show findings, the parent, each stopped after 8 seconds, none started later than 15 seconds in and none after one ran out of time; and once per chat for the permissions line: this computer's Claude Code settings files and one local git read that finds the Toolkit folder",
     "refresh": "with no attention cache, or one over an hour old, starts programme.cjs refresh in the background, at most once per 15 minutes per repository and never in a cloud session"
   },
   "after_tool_hook": {

@@ -87,7 +87,8 @@ const ON = Object.freeze({
   binding: merged(), advanced_codeql: null,
 });
 const reader = (overrides = {}) => () => ({ ...ON, ...overrides });
-const CONFORMANT = Object.freeze({ status: 'conformant', reason: null });
+// Protection that is on, checked against the required checks the fixture programme file names (binding()).
+const CONFORMANT = Object.freeze({ status: 'conformant', reason: null, required_checks: ['validate'] });
 const PRIVATE = Object.freeze({ visibility: 'private', private_reporting: 'not-on-plan' });
 const PAID_OFF = Object.freeze({ secret_scanning: 'disabled', push_protection: 'disabled', code_scanning: 'disabled' });
 const NO_PLAN = Object.freeze({ secret_scanning: 'not-on-plan', push_protection: 'not-on-plan', code_scanning: 'not-on-plan' });
@@ -228,10 +229,12 @@ const MATRIX = [
     expect: { status: 'drift', checks: { S4: 'drift', S5: 'drift' }, fixes: { secret_scanning: true, code_scanning: true } } },
   { id: 'M33 no admin rights: hidden settings are unverified, never off, and nothing is written', read: { alerts: 'unreadable', secret_scanning: 'unreadable', push_protection: 'unreadable', code_scanning: 'unreadable', allow_auto_merge: 'unreadable', binding: merged(PATCH_MINOR) }, protection: CONFORMANT, workflow: true,
     expect: { checks: { S1: 'unverified', S4: 'unverified', S5: 'unverified', S7: 'unverified' }, fixes: { alerts: false, secret_scanning: false, code_scanning: false, allow_auto_merge: false } } },
-  { id: 'M34 the working tree\'s required checks differ from the merged binding\'s (protection does not count)', working: JSON.stringify({ ...JSON.parse(binding(PATCH_MINOR)), required_checks: ['something-else'] }), read: { allow_auto_merge: false, binding: merged(PATCH_MINOR) }, protection: CONFORMANT, workflow: true,
+  { id: 'M34 the working tree does not hold the merged required checks yet: protection checked against the merged ones counts', working: JSON.stringify({ ...JSON.parse(binding(PATCH_MINOR)), required_checks: ['something-else'] }), read: { allow_auto_merge: false, binding: merged(PATCH_MINOR) }, protection: CONFORMANT, workflow: true,
+    expect: { checks: { S7: 'drift' }, fixes: { allow_auto_merge: true } } },
+  { id: 'M35 protection checked against other required checks than GitHub\'s programme file names does not count', read: { allow_auto_merge: false, binding: merged(PATCH_MINOR) }, protection: { ...CONFORMANT, required_checks: ['something-else'] }, workflow: true,
     expect: { checks: { S7: 'drift' }, fixes: { allow_auto_merge: false } } },
-  { id: 'M35 the same, with the setting already on', working: JSON.stringify({ ...JSON.parse(binding(PATCH_MINOR)), required_checks: ['something-else'] }), read: { binding: merged(PATCH_MINOR) }, protection: CONFORMANT, workflow: true,
-    expect: { checks: { S7: 'unverified' }, details: { S7: [/required checks differ from the merged binding/] } } },
+  { id: 'M36 the same, with the setting already on', read: { binding: merged(PATCH_MINOR) }, protection: { ...CONFORMANT, required_checks: ['something-else'] }, workflow: true,
+    expect: { checks: { S7: 'unverified' }, details: { S7: [security.CHECKS_CHANGED] } } },
 ];
 
 // The working-tree binding a row runs with: the row's own, none (null), or else the merged one, as
@@ -279,6 +282,27 @@ test('SE-03 (MATRIX): the verdict for every row of the closure matrix', async (t
       }
     });
   }
+});
+
+// INT-TK421-1738 point 9: the Dependabot file and the auto-merge workflow are read at the merged commit,
+// so a checkout that does not hold the merge yet is never drift. Red on 8901718: both read as missing.
+test('red-first: the files are read at the merged commit, not from a checkout that is behind it', (t) => {
+  const root = repo(t, { 'app/package.json': '{}', '.github/dependabot.yml': 'version: 2\nupdates:\n  - package-ecosystem: npm\n    directory: /app\n  - package-ecosystem: github-actions\n    directory: /\n' });
+  security.writeSecurityFiles(root, { workflow: true });
+  const git = args => require('node:child_process').execFileSync('git', ['-C', root, ...args], { encoding: 'utf8', windowsHide: true }).trim();
+  git(['init', '--quiet']);
+  git(['-c', 'core.autocrlf=false', 'add', '--all']);
+  git(['-c', 'user.name=Fixture', '-c', 'user.email=fixture@example.com', '-c', 'commit.gpgsign=false', 'commit', '--quiet', '-m', 'merged']);
+  const commit = git(['rev-parse', 'HEAD']);
+  for (const file of [security.WORKFLOW_REL, '.github/dependabot.yml']) fs.rmSync(path.join(root, ...file.split('/')));
+  const read = reader({ binding: merged(PATCH_MINOR) });
+  const here = security.dependencySecurity(root, { reader: read, protectionResult: CONFORMANT, commit });
+  assert.deepEqual([here.checks.S3.status, here.checks.S7.status, here.files], ['ok', 'ok', { dependabot: false, workflow: false }], JSON.stringify(here.checks));
+  // Control: files the merged commit does not hold are still missing, whatever the checkout has.
+  git(['rm', '--quiet', '--cached', security.WORKFLOW_REL]);
+  git(['-c', 'user.name=Fixture', '-c', 'user.email=fixture@example.com', '-c', 'commit.gpgsign=false', 'commit', '--quiet', '-m', 'without the workflow']);
+  security.writeSecurityFiles(root, { workflow: true });
+  assert.equal(security.dependencySecurity(root, { reader: read, protectionResult: CONFORMANT, commit: git(['rev-parse', 'HEAD']) }).files.workflow, true);
 });
 
 test('SE-04: a repository on another host is not-applicable', (t) => {

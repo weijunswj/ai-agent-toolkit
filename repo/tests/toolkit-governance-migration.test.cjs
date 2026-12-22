@@ -6,6 +6,11 @@ const test = require('node:test');
 const assert = require('node:assert/strict');
 const runtime = require('../scripts/toolkit-governance-migration.cjs');
 const ruleset = require('../scripts/toolkit-governance-ruleset.cjs');
+const { AnswerCheck } = require('../scripts/toolkit-governance-later-words.cjs');
+const { OwnerWords } = require('../scripts/toolkit-governance-words.cjs');
+const { userStateDirectory } = require('../scripts/toolkit-user-state.cjs');
+// The newer-words check migrate makes in front of each repository's writes, as the command gives it.
+const entered = registryOptions => given => new AnswerCheck({ replies: { words: new OwnerWords({ folder: userStateDirectory(registryOptions) }) }, print() {} }).entered(given);
 function fixture(t) {
   const directory = fs.mkdtempSync(path.join(os.tmpdir(), 'governance-operation-history-'));
   t.after(() => fs.rmSync(directory, { recursive: true, force: true }));
@@ -44,9 +49,9 @@ test('protection maintenance keeps its own approval/readback and never reads lap
   fs.writeFileSync(old, '{damaged');
   recordAbsent(root, { registryPath: old });
   let created = false, reads = 0;
-  const make = answer => new runtime.GovernanceMaintenance({ stdout: { write() {} }, interactive: true, registryOptions: options,
+  const make = answer => new runtime.GovernanceMaintenance({ stdout: { write() {} }, interactive: true, registryOptions: options, entered: entered(options),
     confirm: async () => answer,
-    rulesetReader() { reads++; return { ok: true, rulesets: created ? [require('../scripts/toolkit-governance-ruleset.cjs').noForcePushRulesetBody()] : [] }; },
+    rulesetReader() { reads++; return { ok: true, dependabotRules: [], rulesets: created ? [require('../scripts/toolkit-governance-ruleset.cjs').noForcePushRulesetBody()] : [] }; },
     rulesetCreator() { created = true; return { ok: true }; },
     protectionReader: () => ({ ok: false, reason: 'offline' }), securityReader: () => ({ ok: false, reason: 'offline' }),
     protectionWriter() { throw Error('unreadable protection cannot be changed'); }, securityWriter() { throw Error('unreadable security cannot be changed'); },
@@ -99,9 +104,9 @@ async function maintenanceRun(t, { state = true, protection = 'drifted', answer 
   const github = { rulesets: [], writes: [], protection: protection === 'drifted' ? DRIFTED_PROTECTION : CONFORMANT_PROTECTION };
   const asked = [], out = [];
   const code = await new runtime.GovernanceMaintenance({
-    stdout: { write: text => { out.push(String(text)); return true; } }, interactive: true, registryOptions,
+    stdout: { write: text => { out.push(String(text)); return true; } }, interactive: true, registryOptions, entered: entered(registryOptions),
     confirm: async question => { asked.push(question); return answer; },
-    rulesetReader: () => ({ ok: true, rulesets: github.rulesets }),
+    rulesetReader: () => ({ ok: true, dependabotRules: [], rulesets: github.rulesets }),
     rulesetCreator: () => { github.rulesets.push(ruleset.noForcePushRulesetBody()); github.writes.push('no-force-push'); return { ok: true, id: 1 }; },
     stateRulesetCreator: () => { github.rulesets.push(ruleset.keepStateRulesetBody()); github.writes.push('keep-state'); return { ok: true, id: 2 }; },
     protectionReader: () => github.protection,
@@ -145,11 +150,34 @@ test('the one Enter covers only the changes that need something', async t => {
   assert.deepEqual(withState.github.writes, ['no-force-push', 'keep-state']);
 });
 
+// The older ruleset that stops Dependabot: `migrate` names each one it would repair in its one question,
+// writes only on a yes, and adds no second ruleset beside it.
+test('migrate repairs the ruleset that stops Dependabot under its one question, and never adds a second one', async t => {
+  const { oldShape, rulesetGitHub } = require('./support/ruleset-github.cjs');
+  for (const answer of [false, true]) {
+    const options = fixture(t), registryOptions = { registryPath: path.join(options.stateDirectory, 'repository-governance.v1.json'), testOnly: true };
+    const root = governedRepo(options, registryOptions, { state: false });
+    const github = rulesetGitHub([oldShape(), oldShape({ id: 6, name: 'protect all branches' })]);
+    const asked = [], out = [];
+    await new runtime.GovernanceMaintenance({
+      stdout: { write: text => out.push(String(text)) }, interactive: true, registryOptions, entered: entered(registryOptions), confirm: async question => { asked.push(question); return answer; },
+      rulesetReader: github.reader, rulesetCreator: github.creator, dependabotExclusionWriter: github.exclusionWriter,
+      protectionReader: () => CONFORMANT_PROTECTION, protectionWriter() { throw Error('not expected'); },
+      securityReader: () => ({ ok: false, reason: 'offline' }), securityWriter() { throw Error('not expected'); }, securityFileWriter() { throw Error('not expected'); },
+    }).run([root]);
+    assert.equal(asked.length, 1);
+    assert.match(asked[0], /"Toolkit: no force pushes", "protect all branches"/);
+    assert.match(out.join(''), /^- Leave Dependabot's own branches out of the ruleset that blocks force pushes, [^\n]+\n {2}- example-owner\/example-repo \([^\n]+\): "Toolkit: no force pushes", "protect all branches"$/m);
+    assert.deepEqual(github.writes.map(([method, endpoint]) => `${method} ${endpoint.split('/').pop()}`), answer ? ['PUT 5', 'PUT 6'] : []);
+    assert.equal(ruleset.rulesetVerdict(github.rulesets, []).status, answer ? 'present' : 'old-shape');
+  }
+});
+
 // G2 of PR 1582 round 2, L9: when dependency auto-merge (S7) has both a workflow at Toolkit's path
 // that is not Toolkit's (the controller's file finding) and the unprotected default branch, and
 // protection waits only for the controller's workflow fix, the protection line waits too: it is never
 // handed to the owner to change by hand. The lines are the security check's own (PR 1584 G2 L8); the
-// same case runs end to end through the finish in toolkit-governance-summary.test.cjs ("with protection
+// same case runs end to end through the finish in toolkit-governance-settings-fix.test.cjs ("with protection
 // waiting only for the controller's fix").
 test('S7 with a foreign workflow and unprotected branch waits for the controller, never by hand', () => {
   const { securityLeft } = require('../scripts/toolkit-governance-migration.cjs');
@@ -188,17 +216,17 @@ test('S7 allow auto-merge off beside the unprotected branch waits on the protect
 // G2 round 1 (g2-1546-s4) L1, kept as a test: after the finish, dependency auto-merge waiting on
 // protection names the real cause. Red before (b12c3cd): on GitHub Free it kept "change by hand: the
 // default branch is not protected the way auto-merge needs", a step GitHub Free cannot take; with
-// protection on but this working tree's required checks not merged, it retried as "could not be read
-// back" though everything was read.
-test('S7 after the finish: not available on GitHub Free, and waiting for the required checks to merge', () => {
+// protection on but checked against other required checks, it retried as "could not be read back" though
+// everything was read.
+test('S7 after the finish: not available on GitHub Free, and required checks that changed on GitHub since they were read', () => {
   const { securityLeft } = require('../scripts/toolkit-governance-migration.cjs');
   const security = require('../scripts/toolkit-governance-security.cjs');
   const [noAutoMerge, unprotected] = security.PROTECTION_WAITS;
   const wait = 'dependency auto-merge waits until default-branch protection is set (its step is above)';
   const free = securityLeft({ S7: { status: 'drift', details: [noAutoMerge, unprotected] } }, { fileDetails: new Set(), waitsOnProtection: false, protectionHeld: false, protectionFree: true, wait });
   assert.deepEqual(free, { steps: [], waits: [], free: true });
-  const unmerged = securityLeft({ S7: { status: 'drift', details: [noAutoMerge] } }, { fileDetails: new Set(), waitsOnProtection: false, protectionHeld: false, protectionOn: true, wait });
-  assert.deepEqual(unmerged, { steps: [], waits: [], unmerged: true });
+  const changed = securityLeft({ S7: { status: 'drift', details: [noAutoMerge] } }, { fileDetails: new Set(), waitsOnProtection: false, protectionHeld: false, protectionOn: true, wait });
+  assert.deepEqual(changed, { steps: [], waits: [], changed: true });
   // Guard: any other S7 line is still a step on GitHub Free.
   const missing = `${security.WORKFLOW_REL} is missing`;
   const other = securityLeft({ S7: { status: 'drift', details: [missing, unprotected] } }, { fileDetails: new Set(), waitsOnProtection: false, protectionHeld: false, protectionFree: true, wait });

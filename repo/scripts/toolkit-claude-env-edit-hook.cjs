@@ -22,7 +22,7 @@
 // folder as text, such as `grep -rn ".ai-agent-toolkit/env/edit" repo` or a commit message naming it; use the Grep
 // tool or a message file instead.
 //
-// Its own failure: a call it cannot read passes, except one whose raw input names the env folder or an edit file,
+// Its own failure: a call it cannot read passes with a note to the agent, except one whose raw input names the env folder or an edit file,
 // which is refused, because the effect leaks values. Registered without `onFailure: "block"`, so a hook process that
 // cannot start never stops other tool calls. Claude Code only: Codex runs its own hooks.
 const fs = require('node:fs');
@@ -67,11 +67,24 @@ function refuse() {
   return 2;
 }
 
+// Lets a call the check could not read through, with a note to the agent that made it. The refusal is decided
+// before this, and a note that cannot be built says nothing.
+function unread(why) {
+  try {
+    const output = require('./toolkit-claude-hook-route.cjs').toAgent('PreToolUse', `Toolkit env folder check: this call could not be read (${why}), so it was let through unchecked.`,
+      'If it touches ~/.ai-agent-toolkit/env/, do not use or repeat what it returned: run `toolkit env status` (names only) instead. Otherwise carry on.');
+    process.stdout.write(`${JSON.stringify(output)}\n`);
+  } catch { /* the call passes as it would without the note */ }
+  return 0;
+}
+
 function main(read = () => fs.readFileSync(0, 'utf8'), check = decide) {
   let raw = '';
-  try { raw = read() || ''; } catch { return 0; }
-  try { return check(JSON.parse(raw || '{}')) ? refuse() : 0; }
-  catch { return RAW.test(raw) ? refuse() : 0; }
+  try { raw = read() || ''; } catch { return unread('the host sent nothing readable'); }
+  let refused;
+  try { refused = check(JSON.parse(raw || '{}')); }
+  catch { return RAW.test(raw) ? refuse() : unread('its input is not in a shape this check knows'); }
+  return refused ? refuse() : 0;
 }
 
 if (require.main === module) process.exitCode = main();

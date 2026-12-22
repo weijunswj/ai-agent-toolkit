@@ -219,19 +219,20 @@ test('a hook that fails holds only state-changing tools inside a repository; rea
 test('H-16: decided and no-repository folders add only local reads', (t) => {
   const ctx = scratch(t);
   const repo = gitRepo(ctx, 'repo');
-  require('./support/governance-observations.cjs').seedMerged(repo, 'disable', { registryOptions: ctx.options });
+  const { fileReads, seedMerged } = require('./support/governance-observations.cjs');
+  seedMerged(repo, 'disable', { registryOptions: ctx.options });
   const spawnNames = ['spawn', 'spawnSync', 'execFile', 'execFileSync', 'exec', 'execSync', 'fork'];
   const saved = Object.fromEntries(spawnNames.map(name => [name, childProcess[name]]));
   let spawned = 0;
   for (const name of spawnNames) childProcess[name] = (...args) => { spawned += 1; return saved[name](...args); };
   try {
-    const started = process.hrtime.bigint();
-    for (let index = 0; index < 20; index += 1) {
-      assert.deepEqual(hold(ctx).decide({ cwd: repo, prompt: 'go' }), { action: 'pass' });
-      assert.equal(tools(ctx).decide({ tool_name: 'Bash', cwd: repo, tool_input: { command: 'ls' } }), null);
-    }
-    const perCall = Number(process.hrtime.bigint() - started) / 40 / 1e6;
-    assert.ok(perCall < 200, `${perCall.toFixed(1)} ms per call`);
+    const reads = fileReads(() => {
+      for (let index = 0; index < 20; index += 1) {
+        assert.deepEqual(hold(ctx).decide({ cwd: repo, prompt: 'go' }), { action: 'pass' });
+        assert.equal(tools(ctx).decide({ tool_name: 'Bash', cwd: repo, tool_input: { command: 'ls' } }), null);
+      }
+    });
+    assert.ok(reads / 40 <= 16, `${reads / 40} file reads per call`);
   } finally {
     for (const name of spawnNames) childProcess[name] = saved[name];
   }

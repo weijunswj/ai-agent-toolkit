@@ -48,13 +48,34 @@ test('no script, skill or plugin hook runs a pull request merge', () => {
         const source = fs.readFileSync(full, 'utf8');
         const loads = [...source.matchAll(/\brequire\s*\(([^)]*)\)/g)].map((match) => match[1].trim());
         // Repository identity already loads through governance state; its direct import normalises the target identity.
-        assert.deepEqual(loads.sort(), ["'../../skills/github-program-reconciler/scripts/programme-state.cjs'", "'../../skills/github-program-reconciler/scripts/resolve-executable.cjs'", "'./toolkit-auto-merge-eligible.cjs'", "'./toolkit-copies-proof.cjs'", "'./toolkit-governance-binding.cjs'", "'./toolkit-governance-gate.cjs'", "'./toolkit-governance-ready.cjs'", "'./toolkit-governance-state.cjs'", "'./toolkit-projects-cloud.cjs'", "'./toolkit-projects-delivery.cjs'", "'./toolkit-repository-identity.cjs'", "'./toolkit-shell-call.cjs'", "'node:crypto'", "'node:fs'", "'node:path'"]);
+        assert.deepEqual(loads.sort(), ["'../../skills/github-program-reconciler/scripts/own-account.cjs'", "'../../skills/github-program-reconciler/scripts/programme-state.cjs'", "'../../skills/github-program-reconciler/scripts/resolve-executable.cjs'", "'./toolkit-auto-merge-eligible.cjs'", "'./toolkit-checkout-exit.cjs'", "'./toolkit-copies-proof.cjs'", "'./toolkit-governance-binding.cjs'", "'./toolkit-governance-gate.cjs'", "'./toolkit-governance-ready.cjs'", "'./toolkit-governance-state.cjs'", "'./toolkit-host-launch.cjs'", "'./toolkit-landing-reader.cjs'", "'./toolkit-message-sender.cjs'", "'./toolkit-projects-cloud.cjs'", "'./toolkit-projects-delivery.cjs'", "'./toolkit-push-destinations.cjs'", "'./toolkit-push-reader.cjs'", "'./toolkit-repository-identity.cjs'", "'./toolkit-shell-call.cjs'", "'./toolkit-standing-merge.cjs'", "'./toolkit-user-state.cjs'", "'node:crypto'", "'node:fs'", "'node:path'"]);
+        // The user-state module (read only, proved with the governance scope above) gives it only the refused-merge step's text.
+        assert.deepEqual([...source.matchAll(/require\('\.\/toolkit-user-state\.cjs'\)\.(\w+)/g)].map((match) => match[1]), ['refusedMergeStep']);
+        // The push reader it loads reads only the command's text: its one module is the shared shell reader.
+        const pushes = fs.readFileSync(path.join(root, 'repo', 'scripts', 'toolkit-push-reader.cjs'), 'utf8');
+        assert.deepEqual([...pushes.matchAll(/\brequire\s*\(([^)]*)\)/g)].map((match) => match[1].trim()), ["'./toolkit-shell-call.cjs'"]);
+        // The reader of where a push goes starts git only for its settings and push list: two fixed reads.
+        const destinations = fs.readFileSync(path.join(root, 'repo', 'scripts', 'toolkit-push-destinations.cjs'), 'utf8');
+        assert.doesNotMatch(destinations, /\bimport\s*\(|child_process|(?<![.\w])(?:spawn|exec|execFile|fork)(?:Sync)?\s*\(|\bfetch\s*\(|node:https?\b|node:net\b|\.request\(/);
+        assert.deepEqual([...destinations.matchAll(/this\.#git\(dirs, \[([^\]]*)\]/g)].map(match => match[1]), ["'config', '--list', '-z'", "'remote', 'get-url', '--push', '--all', remote"]);
+        assert.equal(destinations.split('defaultRunGit(').length, 2);
+        // The checkout exit it loads only looks folders up: it starts, asks for and writes nothing.
+        const exit = fs.readFileSync(path.join(root, 'repo', 'scripts', 'toolkit-checkout-exit.cjs'), 'utf8');
+        assert.deepEqual([...exit.matchAll(/\brequire\s*\(([^)]*)\)/g)].map((match) => match[1].trim()), ["'node:fs'", "'node:path'", "'./toolkit-shell-call.cjs'"]);
+        assert.deepEqual([...new Set([...exit.matchAll(/\bfs\.(\w+)/g)].map((match) => match[1]))].sort(), ['accessSync', 'constants', 'realpathSync', 'statSync']);
+        assert.doesNotMatch(exit, /\bimport\s*\(|child_process|\bfetch\s*\(|node:https?\b|node:net\b|\.request\(/);
         // The readiness hold it reads for standing task auto-merge only reads local files: it runs no
         // process and no GitHub request of its own.
         const ready = fs.readFileSync(path.join(root, 'repo', 'scripts', 'toolkit-governance-ready.cjs'), 'utf8');
         assert.doesNotMatch(ready, /\bimport\s*\(|child_process|(?<![.\w])(?:spawn|exec|execFile|fork)(?:Sync)?\s*\(|\bfetch\s*\(|node:https?\b|node:net\b|\.request\(/);
         assert.doesNotMatch(source, /\bimport\s*\(|child_process|(?<![.\w])(?:spawn|exec|execFile|fork)(?:Sync)?\s*\(|\bfetch\s*\(|node:https?\b|node:net\b/);
         assert.deepEqual([...source.matchAll(/\.request\('([A-Z]+)',\s*([^)]*)\)/g)].map(match => [match[1], match[2]]), [['GET', 'apiPath']]);
+        // The signed-in account reader it loads for task auto-merge only reads: one GET of the signed-in
+        // user through the transport, and its own gh call (not used by the hold) only `gh api user`.
+        const own = fs.readFileSync(path.join(root, 'skills', 'github-program-reconciler', 'scripts', 'own-account.cjs'), 'utf8');
+        assert.deepEqual([...own.matchAll(/\.request\(([^)]*)\)/g)].map(match => match[1]), ["'GET', 'user', undefined, timeoutMs ? { timeoutMs } : undefined"]);
+        assert.deepEqual([...own.matchAll(/\bspawn\(([^,]+),\s*(\[[^\]]*\])/g)].map(match => match[2]), ["['api', 'user', '--jq', '.login']"]);
+        assert.doesNotMatch(own, /\bimport\s*\(|\bfetch\s*\(|node:https?\b|node:net\b|--method|'-X'|'pr'|\bexecSync\b|\bexecFileSync\b|\bwriteFileSync\b/);
         // The Projects cloud reader it loads only parses host text and the head of the session
         // transcript, through a reader that loads only node:fs and writes nothing.
         const cloud = fs.readFileSync(path.join(root, 'repo', 'scripts', 'toolkit-projects-cloud.cjs'), 'utf8');
@@ -64,7 +85,37 @@ test('no script, skill or plugin hook runs a pull request merge', () => {
         assert.deepEqual([...head.matchAll(/\brequire\s*\(([^)]*)\)/g)].map((match) => match[1].trim()), ["'node:fs'"]);
         assert.deepEqual([...new Set([...head.matchAll(/\bfs\.(\w+)/g)].map((match) => match[1]))].sort(), ['closeSync', 'openSync', 'readSync', 'statSync']);
         assert.deepEqual([...head.matchAll(/fs\.openSync\(([^)]*)\)/g)].map((match) => match[1]), ["file, 'r'"]);
+        // The sender reader it loads only looks up who sent a noted merge line in the host's transcript: it
+        // reads through that same reader, writes nothing and starts nothing.
+        const sender = fs.readFileSync(path.join(root, 'repo', 'scripts', 'toolkit-message-sender.cjs'), 'utf8');
+        assert.deepEqual([...sender.matchAll(/\brequire\s*\(([^)]*)\)/g)].map((match) => match[1].trim()), ["'node:crypto'", "'node:fs'", "'./toolkit-transcript-head.cjs'"]);
+        assert.deepEqual([...new Set([...sender.matchAll(/\bfs\.(\w+)/g)].map((match) => match[1]))], ['statSync']);
+        assert.doesNotMatch(sender, /\bimport\s*\(|child_process|\bfetch\s*\(|node:https?\b|node:net\b/);
         assert.doesNotMatch(head, /\bimport\s*\(|child_process|\bfetch\s*\(|node:https?\b|node:net\b/);
+        // The check of the pull request a standing answer merges starts nothing, and only reads: where the
+        // default branch is, and the pull request.
+        const standing = fs.readFileSync(path.join(root, 'repo', 'scripts', 'toolkit-standing-merge.cjs'), 'utf8');
+        assert.deepEqual([...standing.matchAll(/\brequire\s*\(([^)]*)\)/g)].map((match) => match[1].trim()), ["'./toolkit-train-owner.cjs'", "'../../skills/github-program-reconciler/scripts/own-account.cjs'"]);
+        assert.deepEqual([...standing.matchAll(/\.request\('([A-Z]+)', (`[^`]*`, undefined)/g)].map((match) => [match[1], match[2]]), [['GET', '`repos/${this.#repository}/commits?per_page=1`, undefined'], ['GET', '`repos/${merge.repository}/pulls/${merge.pr}`, undefined']]);
+        assert.equal([...standing.matchAll(/\.request\(/g)].length, 2);
+        assert.doesNotMatch(standing, /\bmutation\b|\bimport\s*\(|child_process|\bfetch\s*\(|node:https?\b|node:net\b/);
+        // The train check it loads only reads: it starts only git, with read-only subcommands, and its GitHub
+        // requests are a GraphQL query, never a mutation, and, where GitHub refuses that, four REST GETs.
+        const train = fs.readFileSync(path.join(root, 'repo', 'scripts', 'toolkit-train-owner.cjs'), 'utf8');
+        assert.deepEqual([...train.matchAll(/\brequire\s*\(([^)]*)\)/g)].map((match) => match[1].trim()), ["'node:child_process'", "'./toolkit-risk-tier.cjs'", "'../../skills/github-program-reconciler/scripts/issue-closure.cjs'", "'../../skills/github-program-reconciler/scripts/g2-verdict.cjs'"]);
+        assert.deepEqual([...train.matchAll(/this\.#run\(([^,]*)/g)].map((match) => match[1].trim()), ["'git'"]);
+        assert.deepEqual([...new Set([...train.matchAll(/this\.#git\(\['([\w-]+)'/g)].map((match) => match[1]))].sort(), ['cat-file', 'diff-tree', 'log', 'ls-tree', 'merge-base', 'rev-list']);
+        // git's own merge of two merge bases is read from its output: it moves no branch and touches no file.
+        assert.deepEqual([...train.matchAll(/this\.#spawn\(\[([^\]]*)/g)].map((match) => match[1]), ["'merge-tree', '--write-tree', '-z', '--name-only', '--no-messages', ...commits"]);
+        // The tier tool's diff runs through the same git call, whatever program it names.
+        assert.deepEqual([...train.matchAll(/new riskTier\.(\w+)\(([^;]*?)\)\.changes/g)].map((match) => [match[1], match[2]]), [['GitChange', 'this.#cwd, (command, args) => this.#spawn(args)']]);
+        assert.equal([...train.matchAll(/this\.#git\(/g)].length, [...train.matchAll(/this\.#git\(\['[\w-]+'/g)].length, 'every git call names its subcommand');
+        assert.deepEqual([...train.matchAll(/\.request\(('[A-Z]+', '[^']*'), \{ query: `(\w+)/g)].map((match) => [match[1], match[2]]), [["'POST', 'graphql'", 'query']]);
+        assert.deepEqual([...train.matchAll(/\.request\('GET', (\w+), undefined, /g)].map((match) => match[1]), ['endpoint']);
+        assert.deepEqual([...train.matchAll(/this\.#get\((`[^`]*`)[,)]/g)].map((match) => match[1]), ['`repos/${this.#repository}/commits?per_page=1`', '`repos/${this.#repository}/pulls?state=open&sort=created&direction=asc&per_page=100&page=${page}`', '`repos/${this.#repository}/pulls/${number}`', '`repos/${this.#repository}/issues/${number}/comments?per_page=100&page=${at}`']);
+        assert.equal([...train.matchAll(/this\.#get\(/g)].length, 4);
+        assert.equal([...train.matchAll(/\.request\(/g)].length, 2);
+        assert.doesNotMatch(train, /\bmutation\b|\bimport\s*\(|\bfetch\s*\(|node:https?\b|node:net\b|\bfs\b/);
         // The merge-scope check it loads starts only git, with read-only subcommands, and loads only
         // Node's own modules, plus the readiness hold its full check reads (checked above). For a Toolkit
         // floor raise it also loads the version reader (Node's file and path modules only, checked here),
@@ -75,15 +126,23 @@ test('no script, skill or plugin hook runs a pull request merge', () => {
         // hook load graph through the graph reader, which loads only Node's own modules, starts only git
         // with read-only subcommands, and only reads files.
         const scope = fs.readFileSync(path.join(root, 'repo', 'scripts', 'toolkit-auto-merge-eligible.cjs'), 'utf8');
-        assert.deepEqual([...scope.matchAll(/\brequire\s*\(([^)]*)\)/g)].map((match) => match[1].trim()), ["'node:fs'", "'node:path'", "'node:child_process'", "'./toolkit-version.cjs'", "'./toolkit-governance-binding.cjs'", "'./toolkit-user-state.cjs'", "'./toolkit-hook-graph.cjs'", "'./toolkit-governance-ready.cjs'"]);
+        assert.deepEqual([...scope.matchAll(/\brequire\s*\(([^)]*)\)/g)].map((match) => match[1].trim()), ["'node:fs'", "'node:path'", "'node:child_process'", "'../../skills/github-program-reconciler/scripts/github-page.cjs'", "'./toolkit-version.cjs'", "'./toolkit-governance-binding.cjs'", "'./toolkit-user-state.cjs'", "'./toolkit-hook-graph.cjs'", "'./toolkit-governance-ready.cjs'"]);
+        // The page reader it reads a pull request body with loads nothing, reads no files and starts nothing.
+        const pageReader = fs.readFileSync(path.join(root, 'skills', 'github-program-reconciler', 'scripts', 'github-page.cjs'), 'utf8');
+        assert.doesNotMatch(pageReader, /\brequire\b|\bimport\b|\bprocess\b|\bfetch\b|\bfs\.|spawn|\bexec(?:Sync|File|FileSync)?\s*\(\s*['"`]/);
         const hookGraph = fs.readFileSync(path.join(root, 'repo', 'scripts', 'toolkit-hook-graph.cjs'), 'utf8');
         // Its own loads are its top-level requires, and the only `require(` texts in it (its finding
-        // messages name the call from the token they read): Node's own modules and its tokenizer.
-        assert.deepEqual([...hookGraph.matchAll(/^const [^=]+= require\(([^)]*)\)/gm)].map((match) => match[1].trim()), ["'node:fs'", "'node:path'", "'node:child_process'", "'./toolkit-js-tokens.cjs'"]);
-        assert.deepEqual([...hookGraph.matchAll(/\brequire\s*\(/g)].length, 4, 'four loads and no other require text');
+        // messages name the call from the token they read): Node's own modules, its tokenizer and its
+        // form readers.
+        assert.deepEqual([...hookGraph.matchAll(/^const [^=]+= require\(([^)]*)\)/gm)].map((match) => match[1].trim()), ["'node:fs'", "'node:path'", "'node:child_process'", "'./toolkit-js-tokens.cjs'", "'./toolkit-hook-graph-forms.cjs'"]);
+        assert.deepEqual([...hookGraph.matchAll(/\brequire\s*\(/g)].length, 5, 'five loads and no other require text');
         // The tokenizer loads nothing, reads no files and starts nothing.
         const tokens = fs.readFileSync(path.join(root, 'repo', 'scripts', 'toolkit-js-tokens.cjs'), 'utf8');
         assert.doesNotMatch(tokens, /\brequire\b|\bimport\b|\bprocess\b|\bfetch\b|\bfs\.|spawn|exec/);
+        // The form readers load nothing, read no files and start nothing (they name require, import and
+        // the launch words only as the text they read).
+        const forms = fs.readFileSync(path.join(root, 'repo', 'scripts', 'toolkit-hook-graph-forms.cjs'), 'utf8');
+        assert.doesNotMatch(forms, /\brequire\s*\(|\bimport\s*\(|\bprocess\.\w|\bfetch\b|\bfs\.|\bspawn\w*\s*\(|\bexec\w*\s*\(|\bfork\s*\(|\bWorker\s*\(/);
         // It takes only spawnSync from child_process and calls it once, for git (its other spawn and fork
         // texts are the names and messages of the edges it reads in other files).
         assert.match(hookGraph, /^const \{ spawnSync \} = require\('node:child_process'\);$/m);
@@ -100,7 +159,7 @@ test('no script, skill or plugin hook runs a pull request merge', () => {
         assert.deepEqual([...new Set([...scope.matchAll(/\bfs\.(\w+)/g)].map((match) => match[1]))], ['readFileSync']);
         assert.deepEqual([...scope.matchAll(/(?<![.\w])(?:spawn|exec|execFile|fork)(?:Sync)?\s*\(([^,]*)/g)].map((match) => match[1].trim()), ["'git'"]);
         const subcommands = new Set([...scope.matchAll(/\bgit\(cwd, \['([\w-]+)'/g)].map((match) => match[1]));
-        assert.deepEqual([...subcommands].sort(), ['merge-base', 'rev-parse', 'show']);
+        assert.deepEqual([...subcommands].sort(), ['diff', 'merge-base', 'rev-parse', 'show']);
         assert.doesNotMatch(scope, /\bimport\s*\(|\bfetch\s*\(|node:https?\b|node:net\b/);
         // The copy proof it loads for a refresh's standing merge starts only git, with read-only
         // subcommands, and takes from the refresh module only its snapshot, its render of the changes
@@ -125,6 +184,14 @@ test('no script, skill or plugin hook runs a pull request merge', () => {
         assert.doesNotMatch(diagnostic, /\brequire\b|\bimport\b/);
         continue;
       }
+      // The landing reader names merge commands only to find them in a command's text. Proof: it loads
+      // only the shell-call reader (checked above), reads no file, and starts and asks for nothing.
+      if (path.relative(root, full).split(path.sep).join('/') === 'repo/scripts/toolkit-landing-reader.cjs') {
+        const source = fs.readFileSync(full, 'utf8');
+        assert.deepEqual([...source.matchAll(/\brequire\s*\(([^)]*)\)/g)].map(match => match[1].trim()), ["'./toolkit-shell-call.cjs'"]);
+        assert.doesNotMatch(source, /\bimport\s*\(|\bprocess\.|child_process|(?<![.\w])(?:spawn|exec|execFile|fork)(?:Sync)?\s*\(|\bfs\b|\bfetch\s*\(|node:https?\b|node:net\b|\.request\(/);
+        continue;
+      }
       // The merge train's land prints the merge command for the agent to run (merge_step), so the merge
       // guard asks the owner, or after their yes; the script itself never runs a merge. Proof:
       // the command text appears once, as mergeStep's printed template, the script starts only git,
@@ -146,7 +213,7 @@ test('no script, skill or plugin hook runs a pull request merge', () => {
         const readChecks = finderSource.slice(finderSource.indexOf('function readCommitChecks('), finderSource.indexOf('\n}\n', finderSource.indexOf('function readCommitChecks(')));
         assert.deepEqual([...readChecks.matchAll(/\b(spawnSync|ghPages)\(/g)].map(match => match[1]), ['ghPages', 'ghPages', 'ghPages'], 'readCommitChecks starts nothing but ghPages');
         const pages = finderSource.slice(finderSource.indexOf('function ghPages('), finderSource.indexOf('\n}\n', finderSource.indexOf('function ghPages(')));
-        assert.deepEqual([...pages.matchAll(/\bspawnSync\(([^)]*\])/g)].map(match => match[1]), ["'gh', ['api', '--paginate', '--jq', jq, endpoint]"], 'ghPages runs one gh api GET');
+        assert.deepEqual([...pages.matchAll(/\bspawn(?:Sync)?\(([^)]*\])/g)].map(match => match[1]), ["'gh', ['api', '--paginate', '--jq', jq, endpoint]"], 'ghPages runs one gh api GET');
         assert.doesNotMatch(source, /(?<![.\w])(?:spawn|exec|execFile|fork|execSync|execFileSync)\s*\(|\bimport\s*\(|\bfetch\s*\(|node:https?\b|enablePullRequestAutoMerge|merge\s+--auto\b|--auto-merge\b/i);
         continue;
       }

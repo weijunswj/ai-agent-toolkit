@@ -85,20 +85,13 @@ function start(fx, source, { env = {}, governance = GOV, cwd = fx.repo, extra = 
   return output.hookSpecificOutput?.additionalContext || '';
 }
 
-// No lane cap (INT-TK421-1673): the lanes line says so. Red on cac1ca1: the settings refused uncapped.
-test('T1b with no lane cap the lanes line says no cap', () => {
-  const fx = fixture({ cache: CONTROLLER_CACHE, liveLanes: 'uncapped' });
-  const block = start(fx, 'compact');
-  assert.ok(block.includes('\n- Lanes: 3 in use, no lane cap; held tasks #1708, #1709; next picks #1705, #1706 (PR #1855).'), block);
-});
-
 test('T1 compact in a governed repository, owner-started controller chat: the block names lanes, owner steps and held landings', () => {
   const fx = fixture({ cache: CONTROLLER_CACHE, liveLanes: 5 });
   const context = start(fx, 'compact');
   assert.ok(context.startsWith(`${GOV}\n\n${HEADER}`), context);
   const block = context.slice(GOV.length + 2);
   for (const line of [
-    '- Lanes: 3 in use of 5 live; held tasks #1708, #1709; next picks #1705, #1706 (PR #1855).',
+    '- Lanes: 3 in use of 5 live; started tasks with rows left #1708, #1709; next picks #1705, #1706 (PR #1855).',
     '- Waiting on the owner: #1701 decision, #1702 merge OK (PR #1851 at aaaaaaa), #1703 UAT (PR #1852, needs 3.257.0).',
     '- Landings held on purpose: PR #1853 at bbbbbbb.',
     '- Agent UATs owed, not started: #1704 (PR #1854 at ccccccc).',
@@ -120,7 +113,7 @@ test('T2 startup, resume, clear and fork add no block', () => {
 
 test('T3 a gate chat whose session matches an open G1 record and a builders entry gets its job, with no controller part', () => {
   const fx = fixture({
-    cache: { ...CONTROLLER_CACHE, builders: [{ issue: 1698, pr: 1860, builder: attention.gateSessionHash(SELF) }, { issue: 1699, pr: 1861, builder: attention.gateSessionHash(OTHER) }] },
+    cache: { ...CONTROLLER_CACHE, builders: [{ issue: 1698, pr: 1860, builder: attention.gateSessionHash(SELF), at: '2026-11-01T00:00:00Z' }, { issue: 1699, pr: 1861, builder: attention.gateSessionHash(OTHER), at: '2026-11-01T00:00:00Z' }] },
     gates: [{ issue: 1698, assignment: 'g1-1698-s1', session: SELF }, { issue: 1699, assignment: 'g2-1699-r1', session: OTHER }],
   });
   const context = start(fx, 'compact', { env: { CLAUDE_CODE_HOST_SESSION_ID: SELF } });
@@ -184,7 +177,7 @@ test('T5 an unreadable or malformed record gives the one fail-open line, the gov
   const gates = fixture({ cache: CONTROLLER_CACHE });
   fs.writeFileSync(attention.cacheFile(REPOSITORY, { home: gates.home }).replace(/\.json$/, '.gates'), 'not a folder');
   const context = start(gates, 'compact');
-  assert.ok(context.startsWith(`${GOV}\n\n${HEADER}`) && context.includes('\n- Lanes: 3 in use;') && context.includes('\n- Toolkit could not read this computer\'s records for this chat; read live state before acting.'), context);
+  assert.ok(context.startsWith(`${GOV}\n\n${HEADER}`) && context.includes('\n- Lanes: 3 in use of 9 live;') && context.includes('\n- Toolkit could not read this computer\'s records for this chat; read live state before acting.'), context);
 });
 
 test('T6 governance text near the 10,000-byte cap: block lines drop lowest priority first, the governance text never shortens', () => {
@@ -215,7 +208,7 @@ test('T6 governance text near the 10,000-byte cap: block lines drop lowest prior
 
 test('T7 the compact read writes nothing, starts no process and reads no network', () => {
   const fx = fixture({
-    cache: { ...CONTROLLER_CACHE, builders: [{ issue: 1698, pr: 1860, builder: attention.gateSessionHash(SELF) }] },
+    cache: { ...CONTROLLER_CACHE, builders: [{ issue: 1698, pr: 1860, builder: attention.gateSessionHash(SELF), at: '2026-11-01T00:00:00Z' }] },
     gates: [{ issue: 1698, assignment: 'g1-1698-s1', session: SELF }], liveLanes: 4,
   });
   const runner = path.join(fx.base, 'spy-runner.cjs');
@@ -344,14 +337,14 @@ function codexStart(fx, source, { env = {}, governance = GOV, cwd = fx.repo, ses
 
 test('T11 Codex: a compacted chat gets the block after its governance lines, within its output budget', () => {
   const fx = fixture({
-    cache: { ...CONTROLLER_CACHE, builders: [{ issue: 1698, pr: 1860, builder: attention.gateSessionHash('codex-gate-1') }] },
+    cache: { ...CONTROLLER_CACHE, builders: [{ issue: 1698, pr: 1860, builder: attention.gateSessionHash('codex-gate-1'), at: '2026-11-01T00:00:00Z' }] },
     gates: [{ issue: 1698, assignment: 'g1-1698-s2', host: 'codex-exec', session: 'codex-gate-1' }], liveLanes: 5,
   });
   // An owner's own Codex chat: the controller lists. Codex passes no live-lanes reader (the settings
   // module holds harness words a shared module may not load), so its lanes line has no cap figure.
   const controller = codexStart(fx, 'compact');
   assert.ok(controller.startsWith(`${GOV}\n${HEADER}`), controller);
-  assert.ok(controller.includes('\n- Lanes: 3 in use; held tasks #1708, #1709; next picks #1705, #1706 (PR #1855).'), controller);
+  assert.ok(controller.includes('\n- Lanes: 3 in use; started tasks with rows left #1708, #1709; next picks #1705, #1706 (PR #1855).'), controller);
   assert.ok(controller.includes('\n- Waiting on the owner: #1701 decision,'), controller);
   // A Codex gate chat, found by Codex's own session id: its job, no controller lists.
   const gate = codexStart(fx, 'compact', { session: 'codex-gate-1', env: { TOOLKIT_GATE_ROLE: 'G1' } });
@@ -461,7 +454,7 @@ test('T11c Codex: a chat whose opening prompt declares a gate gets no controller
   assert.equal(codexStart(fx, 'compact', { transcript: codexLog(brief) }), `${GOV}\n${NOTHING}`);
   assert.equal(codexStart(fx, 'compact', { transcript: codexLog(`  - **Gate:** G2\n**Route:** owner-codex REVIEWER gpt-6.1-sol/xhigh\nReview PR 1.`, { padding: 300 * 1024 }) }), `${GOV}\n${NOTHING}`);
   // A gate chat its controller did record still gets its job from the record.
-  const recorded = fixture({ cache: { ...CONTROLLER_CACHE, builders: [{ issue: 1698, pr: 1860, builder: attention.gateSessionHash('codex-gate-2') }] },
+  const recorded = fixture({ cache: { ...CONTROLLER_CACHE, builders: [{ issue: 1698, pr: 1860, builder: attention.gateSessionHash('codex-gate-2'), at: '2026-11-01T00:00:00Z' }] },
     gates: [{ issue: 1698, assignment: 'g1-1698-x', host: 'codex-exec', session: 'codex-gate-2' }] });
   const job = codexStart(recorded, 'compact', { session: 'codex-gate-2', transcript: codexLog(brief) });
   assert.ok(job.includes('\n- This chat: G1 on #1698 (assignment g1-1698-x), PR #1860, handover '), job);
@@ -584,7 +577,7 @@ test('T11e Codex: a chat opened with create_thread reads the delivered prompt as
   fs.writeFileSync(after, `${lines.join('\n')}\n`);
   assert.ok(lists(codexStart(fx, 'compact', { transcript: after })), 'a non-gate delivery ends the opening');
   // A gate chat its controller did record still gets its job from the record.
-  const recorded = fixture({ cache: { ...CONTROLLER_CACHE, builders: [{ issue: 1698, pr: 1860, builder: attention.gateSessionHash('codex-gate-2') }] },
+  const recorded = fixture({ cache: { ...CONTROLLER_CACHE, builders: [{ issue: 1698, pr: 1860, builder: attention.gateSessionHash('codex-gate-2'), at: '2026-11-01T00:00:00Z' }] },
     gates: [{ issue: 1698, assignment: 'g1-1698-x', host: 'codex-exec', session: 'codex-gate-2' }] });
   const job = codexStart(recorded, 'compact', { session: 'codex-gate-2', transcript: codexLog(brief, { created: true }) });
   assert.ok(job.includes('\n- This chat: G1 on #1698 (assignment g1-1698-x), PR #1860, handover '), job);
