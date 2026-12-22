@@ -217,8 +217,8 @@ class AntigravityGlobalSkills extends ManagedSkillCopies {
     this.#homeDir = homeDir;
   }
 
-  // Antigravity is installed when its ~/.gemini folder exists.
-  installed() { return fs.existsSync(path.join(this.#homeDir, '.gemini')); }
+  // Antigravity is installed when its ~/.gemini folder exists. A folder that cannot be looked at throws.
+  installed() { return Boolean(fs.statSync(path.join(this.#homeDir, '.gemini'), { throwIfNoEntry: false })); }
 }
 
 function globalCopySummary(result) { return copySummary(result).join('; ') || 'nothing to copy'; }
@@ -302,8 +302,11 @@ class SetupRefreshLock {
 // Antigravity's folder; a skipped or failed run leaves the stamp, so the next start tries again. Only
 // Toolkit's recorded folders are written: hand copies and the apps' own folders stay as they are, and a
 // copy edited by hand between Toolkit updates waits for the next update or setup.
-// run() never throws: { status, copied, pruned, source, error }, status one of not-opted-in, no-source,
-// current, not-installed, busy, updated, failed.
+// A record of Toolkit's copies that is there but cannot be read says nothing about them: its copies are left
+// alone, nothing is stamped, and the next start tries again.
+// run() never throws: { status, copied, pruned, source, error, unread }, status one of not-opted-in, no-source,
+// current, not-installed, busy, unread, updated, failed; `unread` also marks a refresh that could read only one
+// of the two records.
 class AntigravitySessionRefresh {
   #checkout; #folder; #lock; #portable; #n8n;
   constructor({ checkout, homeDir = os.homedir(), lock } = {}) {
@@ -331,6 +334,7 @@ class AntigravitySessionRefresh {
 
   #refresh() {
     const result = (status, extra = {}) => ({ status, copied: 0, pruned: 0, ...extra });
+    if (this.#portable.recordUnread()) return result('unread');
     if (!this.#portable.hasCopies()) return result('not-opted-in');
     if (!this.#checkout || !CHECKOUT_FILES.every((parts) => fs.existsSync(path.join(this.#checkout, ...parts)))) return result('no-source');
     const commit = checkoutCommit(this.#checkout);
@@ -339,11 +343,12 @@ class AntigravitySessionRefresh {
     const lock = this.#lock(this.#folder);
     if (!lock.acquired) return result('busy');
     try {
-      const runs = [this.#portable, this.#n8n].filter((owner) => owner.outOfDate() > 0).map((owner) => owner.install());
-      if (commit) this.#stamp(commit);
+      const unread = this.#n8n.recordUnread();
+      const runs = (unread ? [this.#portable] : [this.#portable, this.#n8n]).filter((owner) => owner.outOfDate() > 0).map((owner) => owner.install());
+      if (commit && !unread) this.#stamp(commit);
       const copied = runs.reduce((sum, run) => sum + run.copied.length, 0);
       const pruned = runs.reduce((sum, run) => sum + run.pruned.length, 0);
-      return result(copied || pruned ? 'updated' : 'current', { copied, pruned, source: commit });
+      return result(copied || pruned ? 'updated' : unread ? 'unread' : 'current', { copied, pruned, source: commit, ...(unread ? { unread } : {}) });
     } finally { lock.release(); }
   }
 
@@ -353,9 +358,9 @@ class AntigravitySessionRefresh {
   }
 }
 
-// Whether a refresh found out how the copies stand. Another start's refresh in progress, or a checkout that
-// is no source to compare with, leaves that open.
-const sessionRefreshLooked = (result) => !['busy', 'no-source'].includes(result.status);
+// Whether a refresh found out how the copies stand. Another start's refresh in progress, a checkout that is no
+// source to compare with, or a record of the copies that cannot be read, leaves that open.
+const sessionRefreshLooked = (result) => !['busy', 'no-source', 'unread'].includes(result.status) && result.unread !== true;
 
 // The session-start install check for a refresh: only a change or a failure reports.
 function sessionRefreshCheck(result) {
