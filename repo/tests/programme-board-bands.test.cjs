@@ -730,7 +730,7 @@ test('lane hold: a quiet gate still reads IN PROGRESS and counts until the contr
   assert.match(state.waitingCell(quiet.outcome, quiet.doc, board.facts), /quiet since .*, controller to confirm$/);
   assert.equal(board.band(81), 'NEXT UP');
   assert.deepEqual(state.heldTasks(board.parent, board.docs, board.facts), [80, 81]);
-  assert.deepEqual(state.liveCycles(board.parent, board.docs, board.facts), [{ issue: 80, slice: null, role: 'G1', assignment: 'g1-80-build', pr: null, quiet: true }], 'the quiet build is named as quiet; the returned one has no pull request, so no cycle');
+  assert.deepEqual(state.liveCycles(board.parent, board.docs, board.facts), [{ issue: 80, slice: null, role: 'G1', assignment: 'g1-80-build', pr: null, head: null, quiet: true }], 'the quiet build is named as quiet; the returned one returned at no head, so no cycle');
   assert.equal(state.freeLanePick(board.parent, board.docs, board.facts), null, 'a controller chore is never the pick');
 });
 

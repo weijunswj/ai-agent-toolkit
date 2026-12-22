@@ -646,8 +646,8 @@ function slotsHere({ root, repository, cache, landing, ready, deps, cover, gover
   return freeSlots({ repository, cache, landing, loadReport, cover, governed, liveLanes: () => (deps.liveLanes || (() => liveLanesHere(root, repository, deps)))() });
 }
 
-// The free-lane half of MERGE_WAIT_IDLE (INT-TK421-1445, -1526): a merge waiting for the owner's card
-// holds no lane. The live lanes are kept only on this computer (toolkit-controller-settings.cjs, one file
+// The free-lane half of MERGE_WAIT_IDLE (INT-TK421-1445, -1526): a merge waiting for the owner's card is its
+// pull request's cycle and holds that lane (#1808 row 180), but the other lanes stay free for new work. The live lanes are kept only on this computer (toolkit-controller-settings.cjs, one file
 // per repository), so the sweep cannot count them; this check does, at the controller's turn end. While the
 // live landing read finds a merge that waits only for the owner and fewer pull request cycles run than live_lanes
 // allows (the attention cache's `lanes`, programme-state.cjs lanesInUse), the lowest queue number that can start

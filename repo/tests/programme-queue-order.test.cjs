@@ -519,7 +519,7 @@ test('show --queue lists the pull request cycles running against this computer\'
     assert.equal(cli.main(['show', '--queue', ...(json ? ['--json'] : [])], deps), 0);
     return json ? JSON.parse(out) : out;
   };
-  const cycles = [{ issue: 2, slice: null, role: 'G1', assignment: 'g1-2-x', pr: null, quiet: false }, { issue: 3, slice: null, role: null, assignment: null, pr: 33, quiet: false }];
+  const cycles = [{ issue: 2, slice: null, role: 'G1', assignment: 'g1-2-x', pr: null, head: null, quiet: false }, { issue: 3, slice: null, role: null, assignment: null, pr: 33, head: null, quiet: false }];
   assert.deepEqual(show(2, true).lanes, { cycles, live: 2, cloud: false, unseen: '' });
   assert.equal(show(2, true).queue.next, null, 'the open pull request of #3 holds its lane until it merges or closes');
   // #2 is at work, so the next free lane goes to another conflict-free slice of it first, then #4 (#1808 row 181).

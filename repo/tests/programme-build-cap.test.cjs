@@ -734,6 +734,30 @@ test('red-first (row 180): a lane is a pull request\'s cycle; its review takes n
   fx.refuses(fx.assign('G0', 'g0-late', { issue: BUILDS[0] }), 'LANE_CAP', 'the merge waiting for the owner still holds its lane');
 });
 
+// #1808 row 180, PR 2269 G2 M1: a build holds its lane from its return until a pass records its pull request, and while
+// its returned review waits for the owner; its own review still starts. On 22 Dec 2026 two builds returned on open pull
+// requests no pass had recorded and counted no lane for over an hour. Red before this fix: the third plan was assigned
+// and #425's review was refused at the cap.
+test('red-first (row 180): a returned build whose open pull request no pass recorded yet still holds its lane', () => {
+  const fx = fixture();
+  fx.lanes(2);
+  fx.github.addPr(140, { head: HEAD, contexts: GREEN, branch: 'task/425', body: `Refs #${OTHER}` });
+  fx.setGate(OTHER, { role: 'G1', state: 'ACTIVE', assignment: { id: 'g1-done', role: 'G1' } });
+  fx.store.mutate('child', OTHER, { writer: controller, parentDoc: fx.parent(), change: doc => state.recordReturn(doc, { returnId: 'g1-done-r1', assignment: 'g1-done', atHead: HEAD }) });
+  assert.equal(fx.assign('G0', 'g0-a').error, null, 'the second lane goes to a new plan');
+  const third = fx.assign('G0', 'g0-new', { issue: BUILDS[0], extra: ['--queue-skip', 'INT-TEST-8'] });
+  fx.refuses(third, 'LANE_CAP', 'a third cycle at cap 2');
+  assert.match(third.error.message, new RegExp(`every lane is in use \\(2 of 2: #${TASK} G0, #${OTHER} build at ccccccc\\)`));
+  const review = fx.assign('G2', 'g2-review', { issue: OTHER, extra: ['--supersede', '--reason', 'the build returned'] });
+  assert.equal(review.error, null, 'the review is inside #425\'s cycle and starts');
+  // The review returns and waits for the owner, the pull request still unrecorded: the cycle still holds its lane.
+  fx.store.mutate('child', OTHER, { writer: controller, parentDoc: fx.parent(), change: doc => state.recordReturn(doc, { returnId: 'g2-review-r1', assignment: 'g2-review', atHead: HEAD }) });
+  fx.refuses(fx.assign('G0', 'g0-later', { issue: BUILDS[0], extra: ['--queue-skip', 'INT-TEST-8'] }), 'LANE_CAP', 'the returned review keeps the cycle');
+  // Once its pull request is recorded merged, the cycle has ended.
+  fx.setGate(OTHER, {}, { pr: { ...fx.child(OTHER).pr, number: 140, state: 'MERGED', head: HEAD } });
+  assert.equal(fx.assign('G0', 'g0-last', { issue: BUILDS[0], extra: ['--queue-skip', 'INT-TEST-8'] }).error, null, 'a merged pull request frees its lane');
+});
+
 // #1808 row 180: a pull request two tasks track is one cycle, and a plan beside a task's open pull request is a cycle of
 // its own. Red on main: no gate chat works, so nothing counted.
 test('red-first (row 180): a pull request two tasks track is one lane; a plan beside an open pull request is another', () => {

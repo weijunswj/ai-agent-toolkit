@@ -3207,15 +3207,17 @@ const canStart = row => !row.waits && !row.chore && !row.working;
 const lanePick = row => row.number !== null && (row.more || (canStart(row) && !row.live));
 
 // The pull request cycles live now (owner, 21 Dec 2026, INT-TK1808-9, -10; #1808 row 180): [{ issue, slice, role,
-// assignment, pr, quiet }], lowest issue first. A lane is one cycle, whichever task it is on, so the lane cap counts
-// these. Each job of a task (its own, or a named slice) holds at most two: a G0 plan from its assign until it returns
-// (ASSIGNED or ACTIVE, its session not recorded closed), and a build from its G1's assign (a G1 or G2 at work with no
-// open pull request yet) through CI, every review and fix round and the owner's merge tap until its pull request
-// merges or closes (the job's own tracked pull request open or draft). A review, fix round or successor inside a cycle
-// is that cycle and takes no lane of its own, and a pull request two tasks track is one cycle (the lower task's).
-// None of these takes a lane: a gate that returned or waits for the owner with no open pull request, a task nobody is
-// on, an agent UAT, a merge train or the controller. `role` is the gate at work in the cycle or null, `pr` its pull
-// request or null, and `quiet` marks a gate with no pull request and no sign of work for a day (liveWork): nothing says
+// assignment, pr, head, quiet }], lowest issue first. A lane is one cycle, whichever task it is on, so the lane cap
+// counts these. Each job of a task (its own, or a named slice) holds at most two: a G0 plan from its assign until it
+// returns (ASSIGNED or ACTIVE, its session not recorded closed), and a build from its G1's assign (a G1 or G2 at work
+// with no open pull request yet) through CI, every review and fix round and the owner's merge tap until its pull
+// request merges or closes (the job's own tracked pull request open or draft). Between a return at a head and the pass
+// that records that head's pull request (returnedCycle), the build still holds its lane, as it does while a returned
+// review waits for the owner. A review, fix round or successor inside a cycle is that cycle and takes no lane of its
+// own, and a pull request two tasks track is one cycle (the lower task's). None of these takes a lane: a gate that
+// returned or waits for the owner with no pull request of its own, a task nobody is on, an agent UAT, a merge train
+// or the controller. `role` is the gate at work in the cycle or null, `pr` its pull request or null, `head` the
+// head a build returned at while no pass has recorded its pull request (else null), and `quiet` marks a gate with no pull request and no sign of work for a day (liveWork): nothing says
 // it stopped, so it counts until the controller closes it, and every reader that prints the count says so. A chat
 // with no gate record is counted by nobody and named where the count is shown (programme-takeover-work.cjs unseenChats).
 function liveCycles(parent, docs, board) {
@@ -3228,21 +3230,43 @@ function liveCycles(parent, docs, board) {
       const gate = view.gate || {};
       const working = ['ASSIGNED', 'ACTIVE'].includes(gate.state) && Boolean(gate.assignment?.id) && gateSessionOpen(view);
       const pr = ['OPEN', 'DRAFT'].includes(view.pr?.state) && Number.isSafeInteger(view.pr.number) ? view.pr.number : null;
-      const cycle = (role, number) => ({ issue: outcome.issue, slice: jobs.named ? name : null, role, assignment: role ? gate.assignment.id : null, pr: number,
-        quiet: role !== null && number === null && jobWork(outcome, view, board)?.kind === 'quiet' });
+      const cycle = (role, number, head = null) => ({ issue: outcome.issue, slice: jobs.named ? name : null, role, assignment: role ? gate.assignment.id : null, pr: number,
+        head, quiet: role !== null && number === null && jobWork(outcome, view, board)?.kind === 'quiet' });
       const build = working && gate.role !== 'G0' ? gate.role : null;
       const cycles = working && gate.role === 'G0' ? [cycle('G0', null)] : [];
-      if (pr !== null && !prsSeen.has(pr)) cycles.push(cycle(build, pr));
-      else if (pr === null && build) cycles.push(cycle(build, null));
-      if (pr !== null) prsSeen.add(pr);
+      const returned = pr === null && !build ? returnedCycle(view) : null;
+      const number = pr ?? returned?.pr ?? null;
+      if (number !== null && !prsSeen.has(number)) cycles.push(cycle(build, number));
+      else if (number === null && build) cycles.push(cycle(build, null));
+      else if (number === null && returned) cycles.push(cycle(null, null, returned.head));
+      if (number !== null) prsSeen.add(number);
       return cycles;
     });
   });
 }
 
-// A live cycle as the lane count names it: `#424 G0`, `#425 PR #140`, `#430 slice b G1`, with a quiet gate said as such.
-function cycleText({ issue, slice, role, pr, quiet }) {
-  return `#${issue}${slice === null ? '' : ` ${sliceText(slice)}`} ${pr === null ? role : `PR #${pr}`}${quiet ? ' (quiet for a day, so counted until you confirm or close it)' : ''}`;
+// The build cycle a job's newest return at a head still holds when no gate of it is at work and it tracks no open pull
+// request (#1808 row 180, PR 2269 G2 M1): { pr, head }, `pr` the head's pull request when the task knows it open (a
+// slice's other pull request, or one the view does not track), null while no pass has recorded it. Null when its pull
+// request is recorded merged or closed (the cycle ended), when no return names a head (a plan, or a gate that returned
+// with nothing built), or when the job's gate is retired or interrupted. The failure it prevents: on 22 Dec 2026 two
+// builds returned on open pull requests no pass had recorded yet and counted no lane for over an hour, so a new plan
+// could take their lanes and their own reviews were refused at the cap.
+function returnedCycle(view) {
+  if (['RETIRED', 'INTERRUPTED'].includes(view.gate?.state)) return null;
+  const head = (view.gate?.returns || []).findLast(entry => isSha(entry?.at_head))?.at_head;
+  if (!head) return null;
+  const { prs, headPr } = taskPrHeads(view);
+  const number = headPr.get(head);
+  if (!Number.isSafeInteger(number) || !prs.has(number)) return { pr: null, head };
+  return ['OPEN', 'DRAFT'].includes(prs.get(number).state) ? { pr: number, head } : null;
+}
+
+// A live cycle as the lane count names it: `#424 G0`, `#425 PR #140`, `#430 slice b G1`, `#431 build at abc1234`
+// (returned on a pull request no pass has recorded yet), with a quiet gate said as such.
+function cycleText({ issue, slice, role, pr, head = null, quiet }) {
+  const what = pr !== null ? `PR #${pr}` : head ? `build at ${shortSha(head)}` : role;
+  return `#${issue}${slice === null ? '' : ` ${sliceText(slice)}`} ${what}${quiet ? ' (quiet for a day, so counted until you confirm or close it)' : ''}`;
 }
 
 // Lanes in use: one per live pull request cycle (liveCycles). Every reader of the lane setting counts here.
