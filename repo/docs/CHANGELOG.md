@@ -1,5 +1,15 @@
 # Toolkit Changelog
 
+## 3.340.1
+
+### Changed
+
+- The hook design notes now say that a Claude Code chat whose plugin folder goes missing refuses plain git reads only while the folder is missing: in the cases seen, a sync of the Claude desktop app's own copy put it back within seconds and the next call ran normally, so a new chat is needed only when the folder stays missing. A chat that runs Toolkit from the managed checkout has no old folder to lose; an update that changes the hook list itself still takes a new chat.
+
+### Fixed
+
+- **Desktop chat records found on macOS and Linux:** the merge hold now reads the Claude desktop app's chat record from the app's own data folder on each platform (`~/Library/Application Support/Claude` on macOS, `~/.config/Claude` on Linux, `%APPDATA%\Claude` on Windows, and each one's `Claude-3p` twin), as well as `%LOCALAPPDATA%\Claude-Data`. Before, every chat on a Mac read as unreadable, so standing task auto-merge was refused there and a rewound chat could not carry its session mark.
+
 ## 3.340.0
 
 ### Fixed
