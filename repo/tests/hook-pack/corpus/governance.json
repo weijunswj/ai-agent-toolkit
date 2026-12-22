@@ -1969,7 +1969,7 @@
       "expect": {
         "decision": "deny",
         "context_contains": [
-          "Free lanes while a merge waits for the owner (1):\n- 8 of 9 lanes free (1 in use) while PR #2 waits only for the owner's merge card: start #6, the lowest queue number that can start (a task that waits"
+          "Free lanes while a merge waits for the owner (1):\n- 1 lane in use, cap 9, so 8 free, while PR #2 waits only for the owner's merge card: start #6, the lowest queue number that can start (a task that waits"
         ],
         "context_excludes": [
           "Free build slots",
@@ -2041,8 +2041,8 @@
       "status": "pass"
     },
     {
-      "id": "GOV.owed-check-waiting-review-takes-the-free-lane",
-      "source": "turn-end owed check (#1546, owner 16 Dec 2026, INT-TK421-1738): at the lane cap a finished build's review goes before a new build, so the one free lane is the review's and no new build is owed",
+      "id": "GOV.owed-check-review-takes-no-lane",
+      "source": "turn-end owed check (#1808, owner 21 Dec 2026, INT-TK1808-9): a lane is one pull request's cycle, so a finished build's review takes no lane of its own and the free lane names the next pick",
       "hosts": [
         "claude"
       ],
@@ -2050,7 +2050,7 @@
       "payload": {
         "stop_hook_active": false
       },
-      "kind": "benign",
+      "kind": "hostile",
       "fixture": {
         "repo": {
           "governance": "enabled",
@@ -2083,16 +2083,17 @@
             9
           ],
           "builds": [],
-          "reviews": [
-            30
-          ],
           "live": 2
         }
       },
       "expect": {
-        "decision": "allow"
+        "decision": "deny",
+        "context_contains": [
+          "fill from the lowest queue number that can start: #6",
+          "only 1 lane free (1 lane in use, cap 2)"
+        ]
       },
-      "note": "One of two gate chats works and the finished build #30 waits for its review: no lane is left for a new build, so nothing is owed. Before, the check asked for #6.",
+      "note": "One of two pull request cycles runs (the finished build #30, whose review is inside its cycle): one lane is free, so the check asks for #6. Before, the review held the free lane and nothing was owed.",
       "status": "pass"
     },
     {
@@ -2157,7 +2158,7 @@
       "expect": {
         "decision": "deny",
         "context_contains": [
-          "Free lanes while a merge waits for the owner (1):\n- 1 of 9 lanes free (8 in use) while PR #2 waits only for the owner's merge card: start #6, the lowest queue number that can start (a task that waits"
+          "Free lanes while a merge waits for the owner (1):\n- 8 lanes in use, cap 9, so 1 free, while PR #2 waits only for the owner's merge card: start #6, the lowest queue number that can start (a task that waits"
         ],
         "context_excludes": [
           "Free build slots",
@@ -12297,7 +12298,7 @@
         "decision": "deny",
         "context_contains": [
           "Governance work waits for a lane",
-          "every lane is in use (2 of 2) while governance waits on #41: pause #5's chat, the working lane with the highest queue number (7)"
+          "every lane is in use (2 lanes in use, cap 2) while governance waits on #41: pause #5's chat, the working lane with the highest queue number (7)"
         ]
       },
       "note": "Both lanes work (#5 at queue number 7, #8 at 3): the lane with the higher number, #5, is named to pause for #41.",

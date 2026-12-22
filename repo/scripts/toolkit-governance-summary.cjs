@@ -785,7 +785,7 @@ function summaryRows(facts) {
   if (finish.fix) step({ part: 'GitHub settings', text: `They have drifted from what governance needs, as the table shows, and one yes fixes them the way a turn-on sets them up. Answer question ${questions.fix} below.` }, null);
   for (const entry of later) step(entry, entry.next ?? null);
 
-  // The live lane cap, the most gate chats working at once (1 to 9), from this computer's controller settings
+  // The live lane cap, the most pull request cycles running at once (1 to 9), from this computer's controller settings
   // file (toolkit-controller-settings.cjs; Toolkit's default, 9, while there is none). The controller's start check
   // reads this same setting.
   const lanesRow = (text, other) => tableRow('lanes', text, { other, does: require('../../skills/github-program-reconciler/scripts/landing-route.cjs').OPEN_PR_CAP });

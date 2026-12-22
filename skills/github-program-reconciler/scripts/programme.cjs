@@ -113,7 +113,6 @@ const crypto = require('node:crypto');
 const { spawnSync } = require('node:child_process');
 const state = require('./programme-state.cjs');
 const rowWrite = require('./programme-row-write.cjs');
-const laneHome = require('./programme-lane-home.cjs');
 const gateStart = require('./programme-gate-start.cjs');
 const { MAIN, withHeads } = require('./programme-jobs.cjs');
 const { GateChatClose } = require('./gate-chat-close.cjs');
@@ -617,11 +616,10 @@ function refuseUnstartedAgentUat(context, parentDoc, role) {
 // programme-gate-start.cjs says. One refusal names the layer that stopped the start; nothing is written here. `next`
 // turns the task's document into the one the start would write. `slice` is the job it starts; `replaces` marks a
 // same-role successor of its gate still at work (ASSIGNED or ACTIVE; a returned gate's next step is new work). It returns
-// { lane, skipped }: the borrow record decision (programme-lane-home.cjs startDecision) and the --queue-skip ID it used.
-function refuseStart(context, parentDoc, { issue, slice, role, forPr = null, successor = false, replaces = false, queueSkip = null, again, next }, deps) {
+// the --queue-skip ID the start used, or null.
+function refuseStart(context, parentDoc, { issue, role, forPr = null, successor = false, replaces = false, queueSkip = null, again, next }, deps) {
   const newWork = role === 'G0' || (role === 'G1' && forPr === null && !successor);
-  const lanes = laneCapRefusal(context, parentDoc, { issue, slice, role, newWork, next }, deps);
-  if (lanes?.code) throw new ProgrammeError(lanes.code, lanes.message);
+  laneCapRefusal(context, parentDoc, { issue, role, next }, deps);
   const skipped = gateStart.refuseOutOfOrder({ issue, role, newWork: newWork && !replaces, queueSkip, again }, () => queueAheadRead(context, parentDoc, issue, deps));
   gateStart.refuseNewBuild({ role, forPr, successor, again }, {
     fixRoundPr: number => buildCapReader(context, deps).fixRoundPr({ issue, doc: context.store.read('child', issue).doc, number }),
@@ -630,35 +628,28 @@ function refuseStart(context, parentDoc, { issue, slice, role, forPr = null, suc
       return require('./landing-route.cjs').buildRefusal({ ...buildCapRead(context, parentDoc, deps), issue, interruptStep, findStep: findCommand });
     },
   });
-  return { lane: lanes?.decision || null, skipped };
+  return skipped;
 }
 
-function laneCapRefusal(context, parentDoc, { issue, slice, role, newWork, next }, deps) {
-  const live = laneCapOf(context);
-  if (live === null) return { code: 'LANE_CAP', message: `${role} not assigned: this computer's controller settings file cannot be used, so how many gate chats may work at once is not known. See what is wrong with toolkit-controller-settings.cjs show --here, and fix or remove the file on the owner's word. Nothing was written.` };
-  // With no lane cap every start has its own lane, so a start never borrows and drops any borrow record.
-  if (!Number.isSafeInteger(live)) return { decision: { clear: true } };
+// The lane cap's layer of the start check (owner, 21 Dec 2026, INT-TK1808-9, -10; #1808 row 180): a start that would
+// add a live pull request cycle (state.liveCycles) past this computer's lane cap is refused, naming the cycles. A
+// review, fix round or successor inside a cycle adds none, so it passes at a full cap; so does a repeated order.
+// Nothing running is stopped: over a lowered cap, every running cycle goes on and only new ones wait.
+function laneCapRefusal(context, parentDoc, { issue, role, next }, deps) {
+  const { live, cloud } = laneCapOf(context);
+  if (live === null) throw new ProgrammeError('LANE_CAP', `${role} not assigned: this computer's controller settings file cannot be used, so how many pull request cycles may run at once is not known. See what is wrong with toolkit-controller-settings.cjs show --here, and fix or remove the file on the owner's word. Nothing was written.`);
   const docs = snapshotChildren(context, parentDoc);
   let after;
   // A start its own write would refuse is left to that write, which names the real reason.
-  try { after = next(docs.get(issue) || null); } catch (error) { if (error.code) return null; throw error; }
-  if (!after) return null;
+  try { after = next(docs.get(issue) || null); } catch (error) { if (error.code) return; throw error; }
+  if (!after) return;
   const facts = map => new state.BoardFactsReader({ store: context.store, now: nowText(deps) }).facts(parentDoc, map);
   const board = facts(docs);
-  const before = state.lanesInUse(parentDoc, docs, board);
+  const cycles = state.liveCycles(parentDoc, docs, board);
   const total = state.lanesInUse(parentDoc, new Map(docs).set(issue, after), facts(new Map(docs).set(issue, after)));
-  // A start that fits only on a blocked home's lent lane borrows it (INT-TK421-1707, -1708).
-  const decision = laneHome.startDecision({ cap: live, before, after: total, issue, lanes: board.lanes, recorded: laneHome.borrowHome(docs.get(issue)) !== null });
-  if (total <= before) return { decision };
-  const full = total > live;
-  const due = newWork ? state.reviewsWaiting(parentDoc, docs, nowText(deps)).filter(entry => entry.issue !== issue || (entry.slice ?? MAIN) !== slice) : [];
-  if (!full && total + due.length <= live) return { decision };
-  const refs = list => list.map(entry => `#${entry.issue}${entry.slice === null ? '' : ` slice ${entry.slice}`}`).join(', ');
-  const working = state.gatesWorking(parentDoc, docs, board);
-  const said = `${before} of ${live}${working.length ? `: ${working.map(gate => `#${gate.issue} ${gate.role}${gate.quiet ? ' (quiet for a day, so counted until you confirm or close it)' : ''}`).join(', ')}` : ''}`;
-  const reviews = due.length ? ` The review of ${refs(due)} goes before a new plan or build.` : '';
-  const why = full ? `every lane is in use (${said}).${reviews}` : `${live - before === 1 ? 'the one free lane is' : `the ${live - before} free lanes are`} for finished builds that wait for their review (${said}).${reviews}`;
-  return { code: 'LANE_CAP', message: `${role} not assigned: the lane cap comes first, and ${why} A lane is one working gate chat (G0, G1 or G2), whichever task it is on; parked chats, chats waiting for the owner and the controller take none.${takeoverWork.unseenNote(context, docs, { deps, now: nowText(deps) })} The open-PR cap never frees a lane, and fix rounds still need one. Nothing running is stopped: wait for a gate to end, or the owner raises the cap (toolkit governance, Live lanes).${gateStart.nextLaneText(state.lanePickRow(parentDoc, docs, board))} Nothing was written.` };
+  if (total <= cycles.length || total <= live) return;
+  const where = cloud ? ` (no controller settings are kept where this runs, as in the cloud sweep, so it uses Toolkit's default of ${live})` : '';
+  throw new ProgrammeError('LANE_CAP', `${role} not assigned: the lane cap${where} comes first, and every lane is in use (${cycles.length} of ${live}${cycles.length ? `: ${cycles.map(state.cycleText).join(', ')}` : ''}). A lane is one pull request's cycle, whichever task it is on: a G0 plan until it returns, or a G1 build through CI, its reviews and fix rounds and the owner's merge until its pull request merges or closes; a review, fix round or successor inside a cycle takes none.${takeoverWork.unseenNote(context, docs, { deps, now: nowText(deps) })} The open-PR cap never frees a lane. Nothing running is stopped: wait for a cycle to end, or the owner raises the cap (toolkit governance, Live lanes).${gateStart.nextLaneText(state.lanePickRow(parentDoc, docs, board))} Nothing was written.`);
 }
 
 // The task ahead of `issue` in the queue (state.queueAhead) and its own queue number, for gateStart.refuseOutOfOrder.
@@ -667,13 +658,14 @@ function queueAheadRead(context, parentDoc, issue, deps) {
   return { ahead: state.queueAhead(parentDoc, docs, new state.BoardFactsReader({ store: context.store, now: nowText(deps) }).facts(parentDoc, docs), issue), own: queueNumbers.numberOf(parentDoc, issue) };
 }
 
-// The lane cap a start is held to (toolkit-controller-settings.cjs liveLanes): the owner's count, 'uncapped'
-// for no cap, or null for a settings file that cannot be used, which holds the start with that reason. Where
-// there is no place for settings (the cloud sweep running holder orders, a repository Toolkit cannot identify)
-// the owner set no number, so there is no cap.
+// The lane cap a start is held to (toolkit-controller-settings.cjs liveLanes): { live, cloud }, `live` the owner's count
+// from 1 to 9, or null for a settings file that cannot be used, which holds the start with that reason. Where there is
+// no place for settings (the cloud sweep running holder orders, a repository Toolkit cannot identify) the owner set no
+// number here, so the start uses Toolkit's default (`cloud` true) and the refusal says so (#1808 row 30).
 function laneCapOf(context) {
   const settings = require('../../../repo/scripts/toolkit-controller-settings.cjs');
-  return context.settingsHome ? settings.liveLanes({ ...context.settingsHome, repository: context.repository }) : settings.UNCAPPED;
+  if (!context.settingsHome) return { live: settings.defaultSettings().live_lanes, cloud: true };
+  return { live: settings.liveLanes({ ...context.settingsHome, repository: context.repository }), cloud: false };
 }
 
 // The merge train's find as this computer runs it, by the installed copy's absolute path.
@@ -754,7 +746,7 @@ function queueOf(context, deps = {}) {
   const read = state.readBoardVerdicts({ reader: new state.ProgrammeGraphReader({ transport: context.transport, repository: context.repository }), binding: context.binding, now: nowText(deps) });
   const facts = new state.BoardFactsReader({ store: context.store, now: nowText(deps), verdicts: read.verdicts, verdictsUnread: read.unread }).facts(parentDoc, children);
   const unseen = takeoverWork.unseenNote(context, children, { deps, now: nowText(deps) }).trim();
-  return { repository: context.repository, parent_issue: parentDoc.parent_issue, revision: parentDoc.revision, ...programmeNumber.queueLanes(parentDoc, children, facts, { live: laneCapOf(context), now: nowText(deps), unseen }),
+  return { repository: context.repository, parent_issue: parentDoc.parent_issue, revision: parentDoc.revision, ...programmeNumber.queueLanes(parentDoc, children, facts, { ...laneCapOf(context), unseen }),
     ...(read.unread ? { verdicts_unread: read.unread } : {}) };
 }
 
@@ -911,7 +903,7 @@ function cacheAttention(context, parentDoc, complete, deps = {}, docs = null) {
   attentionCache.writeCache(context.repository, { complete, net, ...owner, holder, heldLandings }, deps);
 }
 
-// The lanes in use, the reviews that go first, the next tasks a free lane takes, the controller's chores, the held tasks and the builds, for the
+// The lanes in use (live pull request cycles), the next tasks a free lane takes, the controller's chores, the held tasks and the builds, for the
 // turn-end check's free-lane, free build slot and working-chat halves (INT-TK421-1526): { lanes } or { lanes: null, lanesUnknown }. The board facts read the
 // live gates' checkpoint journals from the store. Accepted gap: a native blocked-by is not read here (it needs a GitHub read per
 // task), so a pick blocked only that way is named; the controller's start reads the task first.
@@ -920,7 +912,7 @@ function laneFacts(context, parentDoc, docs, deps) {
     const board = new state.BoardFactsReader({ store: context.store, now: nowText(deps) }).facts(parentDoc, docs);
     const { builds } = state.buildTasks(docs);
     const [blocked, working] = [state.blockedTasks(parentDoc, docs), [...docs].flatMap(([issue, doc]) => workingChats(doc).map(session => ({ issue, session, queue: queueNumbers.numberOf(parentDoc, issue) })))];
-    return { lanes: { in_use: state.lanesInUse(parentDoc, docs, board), reviews: state.reviewsDue(parentDoc, docs, nowText(deps)).slice(0, attentionCache.LANES_HELD_LIMIT), returning: laneHome.returning(board.lanes).slice(0, attentionCache.LANES_HELD_LIMIT), picks: takeoverWork.lanePicks(parentDoc, docs, board), chores: state.laneChores(parentDoc, docs, board, { limit: attentionCache.CHORES_LIMIT }),
+    return { lanes: { in_use: state.lanesInUse(parentDoc, docs, board), picks: takeoverWork.lanePicks(parentDoc, docs, board), chores: state.laneChores(parentDoc, docs, board, { limit: attentionCache.CHORES_LIMIT }),
       held: state.heldTasks(parentDoc, docs, board).slice(0, attentionCache.LANES_HELD_LIMIT), builds: builds.length > attentionCache.BUILDER_LIMIT ? null : builds, blocked: blocked.length > attentionCache.BUILDER_LIMIT ? null : blocked, working: working.length > attentionCache.BUILDER_LIMIT ? null : working } };
   } catch (error) {
     if (!error.code) throw error;
@@ -1811,13 +1803,13 @@ const commands = {
     // The gate this start goes on from: none when its slice is new.
     const gate = current ? state.jobsOf(current).views().find(({ name }) => name === state.assignedJob(current, start))?.doc.gate : null;
     // An assignment already issued (a repeated order) is not a new gate start.
-    let lane = null, skipped = null;
+    let skipped = null;
     if (gate?.assignment?.id !== args.assignment) {
       refuseUnstartedAgentUat(context, parentDoc, args.role);
       const successor = start.supersede && gate?.role === 'G1' && gateStart.SUCCESSOR_STATES.includes(gate.state) && !state.isFinished(outcome, current);
       const replaces = start.supersede && gate?.role === args.role && gateStart.SUCCESSOR_STATES.includes(gate.state);
-      ({ lane, skipped } = refuseStart(context, parentDoc, { issue: args.issue, slice: current ? state.assignedJob(current, start) : start.slice ?? MAIN, role: args.role, forPr: start.forPr, successor, replaces, queueSkip: args['queue-skip'] ?? null, again: gateStart.assignCommand({ issue: args.issue, role: args.role, assignment: args.assignment, supersede: start.supersede, slice: start.slice }),
-        next: doc => state.assignGate(doc || state.newChild({ repository: context.repository, outcome }), start) }, deps));
+      skipped = refuseStart(context, parentDoc, { issue: args.issue, role: args.role, forPr: start.forPr, successor, replaces, queueSkip: args['queue-skip'] ?? null, again: gateStart.assignCommand({ issue: args.issue, role: args.role, assignment: args.assignment, supersede: start.supersede, slice: start.slice }),
+        next: doc => state.assignGate(doc || state.newChild({ repository: context.repository, outcome }), start) }, deps);
     }
     const files = context.store.listJournals(args.issue);
     let sessionsDropped = [];
@@ -1827,7 +1819,7 @@ const commands = {
       change: doc => {
         const next = gateStart.noteQueueSkip(state.assignGate(doc, { ...start, seen: forPrHeads(heads, doc, start) }), args.assignment, skipped);
         sessionsDropped = gateSessionDrops(doc, next);
-        return next && markJournalsSeen(laneHome.applyStart(next, lane, nowText(deps)), files);
+        return next && markJournalsSeen(next, files);
       },
     });
     cacheGateSession(context, args, result.doc, deps);
@@ -1844,12 +1836,12 @@ const commands = {
     const child = context.store.read('child', args.issue).doc;
     const job = child ? state.reopenedJob(child, again) : MAIN;
     const gate = child ? state.jobsOf(child).view(job).gate : null;
-    let lane = null, skipped = null;
+    let skipped = null;
     if (gate?.state === 'RETIRED') {
       refuseUnstartedAgentUat(context, parentDoc, args.role || gate.role);
-      ({ lane, skipped } = refuseStart(context, parentDoc, { issue: args.issue, slice: job, role: args.role || gate.role, forPr: again.forPr, queueSkip: args['queue-skip'] ?? null,
+      skipped = refuseStart(context, parentDoc, { issue: args.issue, role: args.role || gate.role, forPr: again.forPr, queueSkip: args['queue-skip'] ?? null,
         again: gateStart.reopenCommand({ issue: args.issue, role: args.role || gate.role, assignment: args.assignment, slice: again.slice }),
-        next: doc => doc && state.reopenGate(doc, again) }, deps));
+        next: doc => doc && state.reopenGate(doc, again) }, deps);
     }
     const files = context.store.listJournals(args.issue);
     let sessionsDropped = [];
@@ -1857,7 +1849,7 @@ const commands = {
     const result = context.store.mutate('child', args.issue, { writer, parentDoc, change: doc => {
       const next = gateStart.noteQueueSkip(state.reopenGate(doc, { ...again, seen: forPrHeads(heads, doc, again) }), args.assignment, skipped);
       sessionsDropped = gateSessionDrops(doc, next);
-      return markJournalsSeen(laneHome.applyStart(next, lane, nowText(deps)), files);
+      return markJournalsSeen(next, files);
     } });
     if (args.assignment) cacheGateSession(context, args, result.doc, deps);
     cacheOwnerStep(context, parentDoc, args.issue, result, deps);

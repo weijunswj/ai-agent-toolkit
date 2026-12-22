@@ -639,8 +639,8 @@ test('a holder order carries for-pr: its fix round runs over the cap, and a new 
   assert.equal(refused.result.ops[0].code, 'OPEN_PR_CAP', JSON.stringify(refused.result || refused.error?.message));
 });
 
-// One start check, two layers (INT-TK421-1673). Layer 1, the lane cap, holds every gate start (G0, G1 and
-// G2) first; under the cap every unblocked task gets a lane. Red on 5f82415: assign read no lane cap, so
+// One start check, two layers (INT-TK421-1673). Layer 1, the lane cap, holds first every start that adds a pull
+// request cycle (a G0, G1 or G2 on a task with none running); under the cap every unblocked task gets a lane. Red on 5f82415: assign read no lane cap, so
 // the third task's starts below were all assigned.
 test('lane cap, layer 1: past this computer\'s live lanes every role is refused; with 9 lanes every unblocked task gets a lane', () => {
   const fx = fixture();
@@ -650,8 +650,8 @@ test('lane cap, layer 1: past this computer\'s live lanes every role is refused;
   for (const role of ['G0', 'G1', 'G2']) {
     const run = fx.assign(role, `${role.toLowerCase()}-third`, { issue: BUILDS[0] });
     fx.refuses(run, 'LANE_CAP', `${role} on a third task with 2 lanes`);
-    assert.match(run.error.message, new RegExp(`^${role} not assigned: the lane cap comes first, and every lane is in use \\(2 of 2: #${TASK} G0, #${OTHER} G0\\)\\. A lane is one working gate chat \\(G0, G1 or G2\\), whichever task it is on; parked chats, chats waiting for the owner and the controller take none\\.`));
-    assert.match(run.error.message, /Nothing running is stopped: wait for a gate to end, or the owner raises the cap \(toolkit governance, Live lanes\)\. When a lane frees, it goes to another conflict-free slice of #424 beside its running one, if it has one \(queue 2\)\. Nothing was written\.$/);
+    assert.match(run.error.message, new RegExp(`^${role} not assigned: the lane cap comes first, and every lane is in use \\(2 of 2: #${TASK} G0, #${OTHER} G0\\)\\. A lane is one pull request's cycle, whichever task it is on: a G0 plan until it returns, or a G1 build through CI, its reviews and fix rounds and the owner's merge until its pull request merges or closes; a review, fix round or successor inside a cycle takes none\\.`));
+    assert.match(run.error.message, /Nothing running is stopped: wait for a cycle to end, or the owner raises the cap \(toolkit governance, Live lanes\)\. When a lane frees, it goes to another conflict-free slice of #424 beside its running one, if it has one \(queue 2\)\. Nothing was written\.$/);
   }
   assert.equal(JSON.stringify(fx.child(BUILDS[0])), before, 'nothing written');
   // A repeated order adds no lane and is not refused.
@@ -662,8 +662,8 @@ test('lane cap, layer 1: past this computer\'s live lanes every role is refused;
 });
 
 // #1808 row 185: the default is 9 lanes: with no settings file, and with one still holding Toolkit's old
-// default of 1 that the owner never said; where no settings can be kept (the cloud sweep running a holder
-// order) there is still no cap until that start check uses 9 too. A file that cannot be used is no default: the start is refused and says what to look at, never a guess
+// default of 1 that the owner never said; and where no settings can be kept (the cloud sweep running a holder
+// order, row 30). A file that cannot be used is no default: the start is refused and says what to look at, never a guess
 // (PR 1935 G2 L3). Red on 8e3bcb7: the first three were held to 1 lane.
 test('the lane cap is 9 until the owner sets a number; a settings file that cannot be used refuses the start in plain words', () => {
   const settings = require('../scripts/toolkit-controller-settings.cjs');
@@ -696,30 +696,94 @@ test('the lane cap is 9 until the owner sets a number; a settings file that cann
     for (const role of ['G0', 'G1', 'G2']) {
       const run = fx.assign(role, `${role.toLowerCase()}-${what.length}`);
       fx.refuses(run, 'LANE_CAP', `${what}: ${role}`);
-      assert.match(run.error.message, /this computer's controller settings file cannot be used, so how many gate chats may work at once is not known/, what);
+      assert.match(run.error.message, /this computer's controller settings file cannot be used, so how many pull request cycles may run at once is not known/, what);
     }
     assert.equal(snapshotOf(fx), before, `${what}: nothing written`);
   }
 });
 
-// INT-TK421-1738 point 3: at the cap new gates wait and nothing running is stopped; a finished build's review
-// goes before a new plan or build. Red on 8e3bcb7: the G0 and G1 below took the last lane.
-test('a finished build\'s review takes the free lane before a new plan or build; a gate that returned or waits for the owner takes none', () => {
+// #1808 row 180 (owner, 21 Dec 2026, INT-TK1808-9, -10): a lane is one pull request's cycle, a G0 plan until it
+// returns or a G1 build through CI, every review and fix round and the owner's merge tap until its pull request merges
+// or closes. A review inside the cycle takes no lane of its own, and nothing reserves a lane for it; a pull request that
+// waits only for the owner's merge still holds its lane. Red on main: lanes counted working gate chats, so the waiting
+// PR held none, the free lane was kept for #425's review, and the review then took a lane of its own.
+test('red-first (row 180): a lane is a pull request\'s cycle; its review takes none and waits for no lane', () => {
   const fx = fixture();
   fx.lanes(2);
+  // #425's build returned on its open PR #140: one cycle, its review still to come.
   fx.setGate(OTHER, { role: 'G1', state: 'ACTIVE', assignment: { id: 'g1-done', role: 'G1' } }, { pr: { ...fx.child(OTHER).pr, number: 140, state: 'OPEN', head: HEAD } });
   fx.store.mutate('child', OTHER, { writer: controller, parentDoc: fx.parent(), change: doc => state.recordReturn(doc, { returnId: 'g1-done-r1', assignment: 'g1-done', atHead: HEAD }) });
+  // A gate that waits for the owner with no pull request of its own holds no cycle.
   fx.setGate(BUILDS[1], { role: 'G1', state: 'WAITING_OWNER', assignment: { id: 'g1-owner', role: 'G1' } });
-  assert.equal(fx.assign('G0', 'g0-a').error, null, 'one lane for a new plan, one left for the review');
+  assert.equal(fx.assign('G0', 'g0-a').error, null, 'the second lane goes to a new plan: no lane waits for a review');
   const before = JSON.stringify(fx.child(BUILDS[0]));
   for (const role of ['G0', 'G1']) {
     const run = fx.assign(role, `${role.toLowerCase()}-new`, { issue: BUILDS[0] });
     fx.refuses(run, 'LANE_CAP', role);
-    assert.match(run.error.message, new RegExp(`the one free lane is for finished builds that wait for their review \\(1 of 2: #${TASK} G0\\)\\. The review of #${OTHER} goes before a new plan or build\\.`));
+    assert.match(run.error.message, new RegExp(`^${role} not assigned: the lane cap comes first, and every lane is in use \\(2 of 2: #${TASK} G0, #${OTHER} PR #140\\)\\. A lane is one pull request's cycle, whichever task it is on: `));
   }
   assert.equal(JSON.stringify(fx.child(BUILDS[0])), before, 'nothing written, and nothing running is stopped');
-  assert.equal(fx.assign('G2', 'g2-review', { issue: OTHER, extra: ['--supersede', '--reason', 'the build returned'] }).error, null, 'the review itself starts');
-  fx.refuses(fx.assign('G0', 'g0-late', { issue: BUILDS[0] }), 'LANE_CAP', 'both lanes in use');
+  // The review is inside #425's cycle: it starts at a full cap, and the count stays 2.
+  const review = fx.assign('G2', 'g2-review', { issue: OTHER, extra: ['--supersede', '--reason', 'the build returned'] });
+  assert.equal(review.error, null, review.error?.message);
+  // Accepted, the PR waits only for the owner's merge tap and still holds its lane.
+  fx.setGate(OTHER, { role: 'G2', state: 'RETIRED', assignment: { id: 'g2-review', role: 'G2' } });
+  const docs = new Map(fx.parent().outcomes.map(outcome => [outcome.issue, fx.child(outcome.issue)]));
+  const board = new state.BoardFactsReader({ store: fx.store, now: new Date(fx.github.clock).toISOString() }).facts(fx.parent(), docs);
+  assert.deepEqual(state.liveCycles(fx.parent(), docs, board).map(state.cycleText), [`#${TASK} G0`, `#${OTHER} PR #140`]);
+  fx.refuses(fx.assign('G0', 'g0-late', { issue: BUILDS[0] }), 'LANE_CAP', 'the merge waiting for the owner still holds its lane');
+});
+
+// #1808 row 180, PR 2269 G2 M1: a build holds its lane from its return until a pass records its pull request, and while
+// its returned review waits for the owner; its own review still starts. On 22 Dec 2026 two builds returned on open pull
+// requests no pass had recorded and counted no lane for over an hour. Red before this fix: the third plan was assigned
+// and #425's review was refused at the cap.
+test('red-first (row 180): a returned build whose open pull request no pass recorded yet still holds its lane', () => {
+  const fx = fixture();
+  fx.lanes(2);
+  fx.github.addPr(140, { head: HEAD, contexts: GREEN, branch: 'task/425', body: `Refs #${OTHER}` });
+  fx.setGate(OTHER, { role: 'G1', state: 'ACTIVE', assignment: { id: 'g1-done', role: 'G1' } });
+  fx.store.mutate('child', OTHER, { writer: controller, parentDoc: fx.parent(), change: doc => state.recordReturn(doc, { returnId: 'g1-done-r1', assignment: 'g1-done', atHead: HEAD }) });
+  assert.equal(fx.assign('G0', 'g0-a').error, null, 'the second lane goes to a new plan');
+  const third = fx.assign('G0', 'g0-new', { issue: BUILDS[0], extra: ['--queue-skip', 'INT-TEST-8'] });
+  fx.refuses(third, 'LANE_CAP', 'a third cycle at cap 2');
+  assert.match(third.error.message, new RegExp(`every lane is in use \\(2 of 2: #${TASK} G0, #${OTHER} build at ccccccc\\)`));
+  const review = fx.assign('G2', 'g2-review', { issue: OTHER, extra: ['--supersede', '--reason', 'the build returned'] });
+  assert.equal(review.error, null, 'the review is inside #425\'s cycle and starts');
+  // The review returns and waits for the owner, the pull request still unrecorded: the cycle still holds its lane.
+  fx.store.mutate('child', OTHER, { writer: controller, parentDoc: fx.parent(), change: doc => state.recordReturn(doc, { returnId: 'g2-review-r1', assignment: 'g2-review', atHead: HEAD }) });
+  fx.refuses(fx.assign('G0', 'g0-later', { issue: BUILDS[0], extra: ['--queue-skip', 'INT-TEST-8'] }), 'LANE_CAP', 'the returned review keeps the cycle');
+  // Once its pull request is recorded merged, the cycle has ended.
+  fx.setGate(OTHER, {}, { pr: { ...fx.child(OTHER).pr, number: 140, state: 'MERGED', head: HEAD } });
+  assert.equal(fx.assign('G0', 'g0-last', { issue: BUILDS[0], extra: ['--queue-skip', 'INT-TEST-8'] }).error, null, 'a merged pull request frees its lane');
+});
+
+// #1808 row 180: a pull request two tasks track is one cycle, and a plan beside a task's open pull request is a cycle of
+// its own. Red on main: no gate chat works, so nothing counted.
+test('red-first (row 180): a pull request two tasks track is one lane; a plan beside an open pull request is another', () => {
+  const fx = fixture();
+  const open = { number: 140, state: 'OPEN', head: HEAD };
+  for (const issue of [OTHER, BUILDS[0]]) fx.setGate(issue, {}, { pr: { ...fx.child(issue).pr, ...open } });
+  fx.setGate(BUILDS[1], { role: 'G0', state: 'ACTIVE', assignment: { id: 'g0-next', role: 'G0' } }, { pr: { ...fx.child(BUILDS[1]).pr, number: 141, state: 'DRAFT', head: HEAD } });
+  const docs = new Map(fx.parent().outcomes.map(outcome => [outcome.issue, fx.child(outcome.issue)]));
+  const board = new state.BoardFactsReader({ store: fx.store, now: new Date(fx.github.clock).toISOString() }).facts(fx.parent(), docs);
+  assert.equal(state.lanesInUse(fx.parent(), docs, board), 3);
+  assert.deepEqual(state.liveCycles(fx.parent(), docs, board).map(state.cycleText), [`#${OTHER} PR #140`, `#${BUILDS[1]} G0 (quiet for a day, so counted until you confirm or close it)`, `#${BUILDS[1]} PR #141`]);
+});
+
+// #1808 row 30 (PR 1964 G2 L1): where no controller settings are kept (the cloud sweep running a holder order) the start
+// check uses Toolkit's default of 9 lanes and says so, never no cap and never a local fix. Red on main: no cap, so the
+// tenth cycle was assigned.
+test('red-first (row 30): with no settings home the start check holds 9 lanes and says it uses the default', () => {
+  const fx = fixture();
+  fx.lanesHome = null;
+  // Nine cycles: an open pull request on each of the six tasks, and a plan at work beside three of them.
+  [LANDED, TASK, OTHER, ...BUILDS].forEach((issue, at) => fx.setGate(issue, {}, { pr: { ...fx.child(issue).pr, number: 140 + at, state: 'OPEN', head: HEAD } }));
+  for (const issue of [TASK, OTHER, BUILDS[0]]) fx.setGate(issue, { role: 'G0', state: 'ACTIVE', assignment: { id: `g0-${issue}`, role: 'G0' } });
+  const run = fx.assign('G0', 'g0-tenth', { issue: BUILDS[1], extra: ['--queue-skip', 'INT-TEST-8'] });
+  fx.refuses(run, 'LANE_CAP', 'a tenth cycle with no settings home');
+  assert.match(run.error.message, /^G0 not assigned: the lane cap \(no controller settings are kept where this runs, as in the cloud sweep, so it uses Toolkit's default of 9\) comes first, and every lane is in use \(9 of 9: /);
+  assert.doesNotMatch(run.error.message, /set --here/);
 });
 
 // A builder chat with no gate record (a second builder on one task, which assign cannot record) cannot be

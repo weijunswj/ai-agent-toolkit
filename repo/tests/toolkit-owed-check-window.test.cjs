@@ -166,7 +166,7 @@ test('WD-5 (INT-TK421-1691): winding down, a session started after the owner\'s 
     const fx = fixture(t).controller();
     fx.lanes = { in_use: 0, picks: PICKS, chores: { items: [], count: 0 }, held: [], builds: [] };
     fx.net([]);
-    fx.deps.liveLanes = () => 'uncapped';
+    fx.deps.liveLanes = () => 9;
     fx.github.mainContexts = GREEN_RUN;
     // One gate before the owner's answer (3 hours ago), one after it.
     fx.launch(1, { hoursAgo: 5, brief: 'Assignment: g1-11-a1' }).launch(2, { hoursAgo: 1, brief: 'Assignment: g1-12-a1' });
