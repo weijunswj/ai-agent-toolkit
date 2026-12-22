@@ -1,60 +1,91 @@
 'use strict';
 
 // Forms the hook load graph (toolkit-hook-graph.cjs) reads in a file: node launches written as text
-// (whether a shell command line starts node anywhere in it, which modules a NODE_OPTIONS value
-// preloads), and the names a file gives process, node's path, fork or Worker, child_process or
+// (whether a shell command line or a program's argument list starts node, which modules a NODE_OPTIONS
+// value preloads), and the names a file gives process, node's path, fork or Worker, child_process or
 // worker_threads, and its import and export clauses. Each reader takes one pass over its text or
 // tokens, so a long or hostile file costs no more than reading it. It loads nothing, reads no files and
 // starts nothing.
 
-// Node by name or by a path to it (`node@20` as npx names a version too).
-const NODE_WORD = /(?:^|[\\/])node(?:\.exe)?(?:@[^\\/]*)?$/i;
-// Words that run the command after them: a line whose command is one of these starts node when any
-// later word of that command is node (`env node t.cjs`, `npx -y node t.cjs`, `npm exec -- node t.cjs`).
-const RUNNERS = new Set(['env', 'exec', 'command', 'nohup', 'time', 'nice', 'sudo', 'doas', 'timeout', 'xargs', 'npx', 'npm', 'pnpm', 'yarn', 'bunx', 'cmd', 'start', 'call', 'sh', 'bash', 'zsh', 'dash', 'pwsh', 'powershell']);
+// A word that names node: node or a path to it, also as an option's or a setting's value (`node@20` as
+// npx names a version, `--exec=node`, `RUN=/usr/bin/node`) or after a git alias's `!`.
+const NODE_WORD = /(?:^|[\\/=!])node(?:\.exe)?(?:@[^\\/=!]*)?$/i;
+// Programs that never run what their arguments name. Node named in any other program's command counts
+// as started, so a runner nobody listed (`cross-env`, `ssh`) is flagged: a program missing here costs
+// only a declaration, one wrongly here hides a launch.
+const QUIET_PROGRAMS = new Set(['echo', 'printf', 'cd', 'pushd', 'ls', 'dir', 'cat', 'type', 'which', 'where', 'whereis', 'grep', 'egrep', 'fgrep', 'findstr', 'mkdir', 'rm', 'rmdir', 'mv', 'cp', 'touch', 'test', '[', 'head', 'tail', 'wc', 'basename', 'dirname', 'ps', 'pgrep', 'pkill', 'kill', 'killall', 'tasklist', 'taskkill']);
+// git runs programs through some commands (`bisect run`, `submodule foreach`, `rebase --exec`) and
+// options (an alias set with `-c`), so it is quiet only with one of these straight after it.
+const QUIET_GIT = new Set(['add', 'branch', 'cat-file', 'checkout', 'commit', 'diff', 'log', 'ls-files', 'ls-tree', 'merge-base', 'mv', 'reset', 'restore', 'rev-list', 'rev-parse', 'rm', 'show', 'status', 'switch', 'tag']);
 // An environment setting before a command (`NODE_ENV=test node t.cjs`).
 const SETTING = /^[A-Za-z_][A-Za-z0-9_]*=/;
-// Characters that end one command of a line outside quotes.
+// Characters that end one command of a line outside quotes, and those that end only a word.
 const COMMAND_ENDS = new Set([';', '&', '|', '(', ')', '`', '\n', '\r']);
+const WORD_ENDS = new Set([' ', '\t', '<', '>']);
+// What makes a quoted part run whatever program it is given to: a substitution, which a shell runs inside
+// double quotes; where the quotes may be plain text (cmd reads `'` so), the end of a command in it.
+const SUBSTITUTION = /\$\(|`/;
+const COMMAND_END = /[;&|()`\n\r]/;
 // Node flags whose value is a module loaded before the main script.
 const PRELOAD_FLAGS = new Set(['-r', '--require', '--import', '--loader', '--experimental-loader']);
 
 const isNodeWord = word => NODE_WORD.test(word);
-const runnerName = word => word.split(/[\\/]/).pop().replace(/\.(?:exe|cmd)$/i, '').toLowerCase();
+const programName = word => word.replace(/\.exe$/i, '').toLowerCase();
 
-// Whether a command (its words) starts node: node is its program, after any settings, or a word after
-// a runner that is its program.
-function commandStartsNode(words) {
-  let at = 0;
-  while (at < words.length && SETTING.test(words[at].text) && !words[at].quoted) at += 1;
-  if (at >= words.length) return false;
-  if (isNodeWord(words[at].text)) return true;
-  if (!RUNNERS.has(runnerName(words[at].text))) return false;
-  for (let k = at + 1; k < words.length; k += 1) if (isNodeWord(words[k].text)) return true;
-  return false;
+// A command is its words: [{ text, line, bare }], `line` where a quoted part of the word is a command
+// line that starts node, `bare` where the word does not open with a quote.
+const namesNode = words => words.some(word => word.line || isNodeWord(word.text));
+// Whether the command's program, after any settings, is one that never runs its arguments: by its plain
+// name, never a path (`./test` may be any script).
+function isQuiet(words) {
+  const at = words.findIndex(word => !(word.bare && SETTING.test(word.text)));
+  if (at < 0) return false;
+  const name = programName(words[at].text);
+  return name === 'git' ? QUIET_GIT.has(words[at + 1]?.text) : QUIET_PROGRAMS.has(name);
 }
 
-// Whether node is the program of any command of a shell command line, directly or after a runner word
-// listed above (`node t.cjs`, `cd x && node t.cjs`, `/usr/bin/node t.cjs`, `env node t.cjs`), also inside
-// a quoted part a shell runs (`sh -c "node t"`). A runner not listed (`cross-env`) is not read.
-// A lone program word (`node`, a path to node) is a program, not a command line.
+// Whether a program given a list of arguments (no shell between them) starts node: an argument names
+// node, or is a command line whose program is node.
+function listStartsNode(program, args) {
+  const words = [program, ...args].map(text => ({ text, line: isNodeWord(text.split(/\s/, 1)[0]), bare: false }));
+  return namesNode(words) && !isQuiet(words);
+}
+
+// A lone program (`node`, a path to node, one with a blank in a folder's name) is no command line.
+function loneProgram(line) {
+  const text = line.replace(/^"(.*)"$/, '$1');
+  if (!isNodeWord(text) || /[;&|<>$`\n\r]/.test(text)) return false;
+  return !/\s/.test(text) || (/[\\/]/.test(text.split(/\s/, 1)[0]) && !/\s(?:[\\/-]|\.\.?[\\/]|[A-Za-z]:)/.test(text));
+}
+
+// Whether a shell command line starts node: node is named in any of its commands (`node t.cjs`,
+// `cd x && node t.cjs`, `cross-env A=1 node t.cjs`), also inside a quoted part a shell may run
+// (`sh -c "node t"`), unless that command's program is one that never runs its arguments (above) and its
+// output reaches no command that may run it (`$(which node) t.cjs`, `echo node t.cjs | sh`).
 function startsNode(line, depth = 0) {
   if (typeof line !== 'string' || !/node/i.test(line)) return false;
-  if (depth === 0 && isNodeWord(line.replace(/^"(.*)"$/, '$1'))) return false;
+  if (depth === 0 && loneProgram(line)) return false;
+  // A quoted part is read once more, two levels at most (each level changes the quote kind); node named
+  // any deeper counts.
+  if (depth > 2) return /(?:^|[^\w-])node(?![\w-])/i.test(line);
   let words = [];
-  let text = '';
-  let quoted = false;
-  let open = false;
+  let word = null;
   let found = false;
-  const endWord = () => {
-    if (open) words.push({ text, quoted });
-    text = '';
-    quoted = false;
-    open = false;
-  };
-  const endCommand = () => {
+  // The open brackets, true for a substitution's, and how many of those there are.
+  const brackets = [];
+  let substitutions = 0;
+  let ticks = false;
+  // Whether some quote here may be plain text (`\"`), so where a quoted part ends is not sure.
+  const escaped = /\\["']/.test(line);
+  // Node named by a quiet command whose output goes on to the next one.
+  let fed = false;
+  const endWord = () => { if (word) words.push(word); word = null; };
+  const endCommand = (end, piped = false) => {
     endWord();
-    if (!found && commandStartsNode(words)) found = true;
+    if (!words.length) { if (end === ';' || end === '&') fed = false; return; }
+    const named = fed || namesNode(words);
+    if (named && (ticks || substitutions > 0 || !isQuiet(words))) found = true;
+    fed = named && (piped || end === ')');
     words = [];
   };
   for (let k = 0; k < line.length && !found; k += 1) {
@@ -63,21 +94,31 @@ function startsNode(line, depth = 0) {
       const close = line.indexOf(char, k + 1);
       const end = close < 0 ? line.length : close;
       const inner = line.slice(k + 1, end);
-      // A quoted part may be a command line a shell runs; read it once more, two levels at most
-      // (each level changes the quote kind).
-      if (depth < 2 && startsNode(inner, depth + 1)) found = true;
-      text += inner;
-      quoted = true;
-      open = true;
+      word ??= { text: '', line: false, bare: false };
+      if (startsNode(inner, depth + 1)) {
+        word.line = true;
+        if ((char === "'" || escaped ? COMMAND_END : SUBSTITUTION).test(inner)) found = true;
+      }
+      word.text += inner;
       k = end;
-    } else if (char === '$' && line[k + 1] === '(') {
-      endCommand();
-      k += 1;
-    } else if (COMMAND_ENDS.has(char)) endCommand();
-    else if (char === ' ' || char === '\t') endWord();
-    else { text += char; open = true; }
+    } else if (WORD_ENDS.has(char)) endWord();
+    // The `&` of a redirect (`2>&1`) ends nothing.
+    else if (!COMMAND_ENDS.has(char) || (char === '&' && /[<>]/.test(line[k - 1] ?? ''))) {
+      word ??= { text: '', line: false, bare: true };
+      word.text += char;
+    } else {
+      const next = char === '|' ? line[k + 1] : '';
+      endCommand(char, char === '|' && next !== '|');
+      // `||` pipes nothing; `|&` is one pipe.
+      if (next === '|' || next === '&') k += 1;
+      else if (char === '`') ticks = !ticks;
+      else if (char === '(') {
+        brackets.push(/[$<]/.test(line[k - 1] ?? ''));
+        if (brackets.at(-1)) substitutions += 1;
+      } else if (char === ')' && brackets.pop()) substitutions -= 1;
+    }
   }
-  if (!found) endCommand();
+  if (!found) endCommand('');
   return found;
 }
 
@@ -193,10 +234,10 @@ function processNamesOf(tokens) {
 // name, also of a string import name (`import { 'fork' as start }`).
 function aliasesOf(tokens, original, literalAt) {
   const names = new Set([original]);
-  for (let k = 1; k + 2 < tokens.length; k += 1) {
+  for (let k = 1; k + 1 < tokens.length; k += 1) {
     if (tokens[k].value !== original || !['ident', 'string'].includes(tokens[k].type)) continue;
     // `{ fork: start } = ...`, and `import { fork as start } from ...` (an export's `as` names nothing here).
-    if (['{', ','].includes(tokens[k - 1].value) && tokens[k + 2].type === 'ident'
+    if (['{', ','].includes(tokens[k - 1].value) && tokens[k + 2]?.type === 'ident'
       && ((tokens[k + 1].value === ':' && !literalAt(k)) || (tokens[k + 1].value === 'as' && clauseOf(tokens, k)?.kind === 'import'))) names.add(tokens[k + 2].value);
     if (tokens[k].type !== 'ident') continue;
     // `start = cp.fork;` names it; a member set so (`module.exports = cp.fork`) hands it on instead.
@@ -272,4 +313,4 @@ function importedFrom(tokens, at, pairs) {
   return tokens[at]?.value === 'from' && tokens[at + 1]?.type === 'string' ? tokens[at + 1].value : null;
 }
 
-module.exports = { PRELOAD_FLAGS, PROCESS_MODULES, aliasesOf, clauseOf, moduleNamesOf, nodeNamesOf, preloadsIn, preloadsOf, processNamesOf, startsNode };
+module.exports = { PRELOAD_FLAGS, PROCESS_MODULES, aliasesOf, clauseOf, listStartsNode, moduleNamesOf, nodeNamesOf, preloadsIn, preloadsOf, processNamesOf, startsNode };
