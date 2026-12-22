@@ -665,6 +665,8 @@ const PHRASES = Object.freeze([
   ['choices not bold, no bullet', '1. **Which port do we use?**\n   A. The old one (my pick): it is simpler.\n   B. A new one: more work.', KEPT, HELD],
   ['bold letters, no bullet', '1. **Question: Which port do we use?**\n   **A.** The old one (my pick): it is simpler.\n   **B.** A new one: more work.', KEPT, HELD],
   ['a bullet, not bold', '1. **Which port do we use?**\n   - A. The old one - it is simpler.\n   - B. A new one - more work.', KEPT, HELD],
+  ['the number inside the bold, two questions', '**1. Which port do we use?**\n   - **A. The old one (my pick):** it is simpler.\n   - **B. A new one:** more work.\n\n**2. Which day?**\n   - **A. Today:** x\n   - **B. Monday:** y', KEPT, HELD],
+  ['the number inside the bold, no empty line before', 'Done.\n**1. Question: Which port do we use?**\n   - **A. The old one:** x\n   - **B. A new one:** y\n**2. Which day?**\n   - **A. Today:** x\n   - **B. Monday:** y', KEPT, HELD],
   ['Toolkit\'s own card', '1. **Question: Merge o/r#5 at abcdef1?** A. Merge, B. Not now', null, HELD],
 ]);
 test('red-first (#1808 rows 233, 234, 235 and 240; row 219 guarded): one reading decides which question is told as not kept and where a bare letter goes', async t => {

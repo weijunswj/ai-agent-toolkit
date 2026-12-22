@@ -93,8 +93,9 @@ function shaped(question, labels, tail = '') {
 // ---- reading a question ----
 
 // The house format (toolkit-owner-format.cjs), and the shape the global rules ask for: a numbered, fully bold
-// question, each lettered choice nested under it, with or without a bullet or bold.
-const QUESTION_LINE = /^ {0,3}\d{1,3}[.)][ \t]+(?:\*\*|__)(.+\?)(?:\*\*|__)[ \t]*$/;
+// question, its number before or inside the bold, each lettered choice nested under it, with or without a bullet or
+// bold.
+const QUESTION_LINE = /^ {0,3}(?:\d{1,3}[.)][ \t]+(?:\*\*|__)|(?:\*\*|__)\d{1,3}[.)][ \t]+)(.+\?)(?:\*\*|__)[ \t]*$/;
 const CHOICE_LINE = /^[ \t]+(?:[-*+][ \t]+)?(?:\*\*|__)?([A-Z])[.)][ \t]*(.+)$/;
 // Near the house format: any bold text that ends in a question mark.
 const BOLD_QUESTION = /\*\*([^*]+\?)\*\*|__([^_]+\?)__/g;
@@ -201,7 +202,7 @@ function blocksOf(message) {
     if (heading) owner = rest !== null;
     const indented = /^[ \t]/.test(line);
     const choice = ANY_CHOICE.test(line);
-    if (open && !heading && !choice && !ITEM.test(line) && !/^[ \t]*\|/.test(line)) {
+    if (open && !heading && !choice && !ITEM.test(line) && !QUESTION_LINE.test(line) && !/^[ \t]*\|/.test(line)) {
       open.lines.push(line.trim());
       open.outdented ||= !indented;
     } else {
