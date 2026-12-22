@@ -93,7 +93,7 @@ function rowsFromTable(body) {
     if (!id || !named) return null;
     what = named[2].replace(/ · moved to #\d+$/, '');
     const waits = / · waits for ((?:[^,]+)(?:, [^,]+)*)$/.exec(what);
-    const text = (waits ? what.slice(0, waits.index) : what).replace(/\\\|/g, '|').replace(/\\\\/g, '\\');
+    const text = (waits ? what.slice(0, waits.index) : what).replace(/\\([\\|~])/g, '$1');
     const prs = cells[2] ? cells[2].split(/,\s*/).map(value => Number(value.replace(/^#/, ''))) : [];
     if (prs.some(pr => !Number.isSafeInteger(pr) || pr < 1)) return null;
     items.push({ id: Number(id[1]), slice: named[1], text, ...(waits ? { waits: waits[1].split(', ') } : {}), ...(prs.length ? { prs } : {}) });
