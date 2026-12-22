@@ -185,7 +185,7 @@ function parseArgs(argv = process.argv.slice(2)) {
       printHelp();
       process.exit(0);
     } else {
-      throw new Error(`Unknown argument: ${arg}`);
+      throw new Error(`Unknown argument: ${arg}. Run the bridge with --help for the options to use instead.`);
     }
   }
 

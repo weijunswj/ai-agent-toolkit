@@ -3161,7 +3161,7 @@ test('the removed update-report open flags are refused and write nothing', () =>
   for (const flag of ['--enable-update-report-open', '--disable-update-report-open']) {
     const result = run(['--hub', hub, flag, '--write'], { env: isolatedHomeEnv(root) });
     assert.notEqual(result.status, 0, flag);
-    assert.match(result.stderr, new RegExp(`Unknown argument: ${flag}`));
+    assert.match(result.stderr, new RegExp(`Unknown argument: ${flag}\\. Run the bridge with --help for the options to use instead`));
     assert.equal(fs.existsSync(path.join(hub, 'state.json')), false, flag);
   }
 });

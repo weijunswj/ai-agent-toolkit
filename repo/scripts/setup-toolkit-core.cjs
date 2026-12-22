@@ -234,7 +234,8 @@ function parseArgs(argv = process.argv.slice(2)) {
     else if (arg === '--show-settings') args.showSettings = true;
     else if (arg === '--codex-helper-capacity' || arg.startsWith('--codex-helper-capacity=')) {
       const choice = (arg === '--codex-helper-capacity' ? next() : arg.slice('--codex-helper-capacity='.length)).toLowerCase();
-      if (!['keep', 'one-helper', 'root-only', 'custom', 'remove'].includes(choice)) throw new Error(`Unsupported --codex-helper-capacity choice: ${choice}`);
+      const choices = ['keep', 'one-helper', 'root-only', 'custom', 'remove'];
+      if (!choices.includes(choice)) throw new Error(`Unsupported --codex-helper-capacity choice: ${choice}. Use one of: ${choices.join(', ')}.`);
       args.setupChoices.codexHelperCapacity = choice;
     } else if (arg === '--codex-helper-count') {
       args.codexHelperCount = parseNonNegativeInteger(next(), arg);
@@ -315,7 +316,7 @@ function parseArgs(argv = process.argv.slice(2)) {
       if (!['copy', 'remove', 'keep'].includes(choice)) throw new Error(`Unsupported --antigravity-skills choice: ${choice}`);
       args.setupChoices.antigravitySkills = choice;
     } else if (arg === '--help' || arg === '-h') args.help = true;
-    else throw new Error(`Unknown argument: ${arg}`);
+    else throw new Error(`Unknown argument: ${arg}. Run setup with --help for the options to use instead.`);
   }
 
   for (const spec of CLAUDE_SETTINGS) {
@@ -590,8 +591,8 @@ function printHelp() {
     '                               the last bank answered on this computer; any new or different question shows the bank',
     '  --install-git-bash          install Git for Windows, which brings Bash, when Bash is missing; only on the owner\'s yes',
     '  --show-settings             show the settings bank even when nothing needs your approval, to change a setting',
-    '  --codex-helper-capacity one-helper|root-only|keep|custom',
-    '                               Codex only; choose one helper, no helpers, keep current, or a custom count',
+    '  --codex-helper-capacity one-helper|root-only|keep|custom|remove',
+    '                               Codex only; choose one helper, no helpers, keep current, a custom count, or remove Toolkit\'s own setting',
     '  --codex-helper-count <count>',
     '                               number of helpers, not total agents; the main agent counts as one additional V2 session thread',
     '  --approve-high-helper-capacity',
