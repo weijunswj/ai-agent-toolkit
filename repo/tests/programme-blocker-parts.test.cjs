@@ -247,7 +247,7 @@ test('red-first (row 118): a queued task that waits for one row only is offered,
   f.block(3, 'task #12: the schema change lands first', 'task #12 row 6 holds row 2: the docs');
   f.run();
   assert.deepEqual([f.band(4), f.can(4)], [['QUEUED', 'row 2 waits on task #12'], true]);
-  assert.deepEqual([f.band(5), f.can(5)], [['QUEUED', 'Blocked: task #12: the schema change lands first; row 2 waits on task #12 row 6'], false]);
+  assert.deepEqual([f.band(5), f.can(5)], [['QUEUED', 'Not started, waits on task #12: the schema change lands first; row 2 waits on task #12 row 6'], false]);
   assert.deepEqual([f.band(3), f.can(3)], [['BLOCKED', 'Blocked: task #12: the schema change lands first; row 2 waits on task #12 row 6'], false]);
 });
 

@@ -870,7 +870,7 @@ test('red-first (row 257): work on a task another open task blocks holds no lane
   const page = issue => {
     const docs = new Map(fx.parent().outcomes.map(outcome => [outcome.issue, fx.child(outcome.issue)]));
     const board = new state.BoardFactsReader({ store: fx.store, now: new Date(fx.github.clock).toISOString() }).facts(fx.parent(), docs);
-    return { row: board.lanesOn(issue), sum: fx.parent().outcomes.reduce((sum, outcome) => sum + board.lanesOn(outcome.issue), 0), in_use: state.lanesInUse(fx.parent(), docs, board) };
+    return { row: board.lanesOn(issue).length, sum: fx.parent().outcomes.reduce((sum, outcome) => sum + board.lanesOn(outcome.issue).length, 0), in_use: state.lanesInUse(fx.parent(), docs, board) };
   };
   const queue = () => fx.run(['show', '--queue'], { as: [] }).result.lanes;
   const told = () => { assert.equal(fx.run(['attention'], { as: [] }).error, null); return cache.readCache(REPOSITORY, { attentionDir: fx.attentionDir }).lanes.in_use; };

@@ -369,4 +369,13 @@ function partsNote(parts, met) {
   }).join('; ');
 }
 
-module.exports = Object.freeze({ CLAUSES, blockerWait, waitPhrase, heldPhrase, laneWait, blockerWaits, splitWaits, isOwnerRecord, utcDay, checkBlocker, recheck, partsNote, keptOpenProblem, BlockerFacts });
+// What a row that is not BLOCKED says it waits on (#1808 row 266), from its blockers' own texts (`shown`, ready for the page): free
+// text says itself what it waits for. Only a BLOCKED row says "Blocked", since that word means started and held.
+function waitsOn(entries, shown) {
+  return entries.map((entry, index) => {
+    const text = shown(entry.text);
+    return entry.wait ? `${index ? '' : 'waits on '}${text}` : index || /^waits? /i.test(text) ? text : `waits: ${text}`;
+  }).join('; ');
+}
+
+module.exports = Object.freeze({ CLAUSES, blockerWait, waitPhrase, heldPhrase, laneWait, blockerWaits, splitWaits, isOwnerRecord, utcDay, checkBlocker, recheck, partsNote, waitsOn, keptOpenProblem, BlockerFacts });

@@ -396,7 +396,7 @@ test('the board row names every live job, and a task is not over while one is', 
   fx.ok(launched('g2-b1', 'chat-b'));
   assert.equal(boardOf(fx).cell, 'WORKING · IN PROGRESS');
   fx.ok(`return --issue ${TASK} --record r1 --assignment g2-b1`);
-  assert.deepEqual([boardOf(fx).reason, boardOf(fx).chore], ['slice main: G1; slice beta: G2 returned, controller\'s step', 'returned']);
+  assert.deepEqual([boardOf(fx).reason, boardOf(fx).chore], ['slice main: G1; slice beta: G2 returned, controller\'s step (no lane)', 'returned']);
   fx.ok(`interrupt --issue ${TASK} --slice main --reason lost`);
   assert.equal(boardOf(fx).reason, 'slice beta: G2 returned, controller\'s step', 'the slice still live leads the row');
 });

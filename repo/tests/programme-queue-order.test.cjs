@@ -340,14 +340,14 @@ test('red-first: the lowest number that can start wins over a started task; one 
   const f = fixture([{ issue: 2, after: [9] }, { issue: 3 }, { issue: 4 }, { issue: 5, after: [2] }, { issue: 9, lifecycle: 'ACTIVE' }]);
   f.run();
   assert.deepEqual(f.rows().map(([issue, status, waiting]) => `${issue} ${status} ${waiting}`),
-    ['#2 QUEUED waits on #9', '#3 QUEUED -', '#4 QUEUED -', '#5 QUEUED waits on #2', '#9 NEXT UP Nobody on it']);
+    ['#2 QUEUED Not started, waits on #9', '#3 QUEUED -', '#4 QUEUED -', '#5 QUEUED Not started, waits on #2', '#9 NEXT UP Nobody on it']);
   const { parent, children, facts } = boardOf(f);
   const queue = state.explainQueue(parent, children, facts);
   assert.deepEqual(queue.rows.map(row => [row.number, row.issue, row.band, row.waits]),
     [[1, 2, 'QUEUED', true], [2, 3, 'QUEUED', false], [3, 4, 'QUEUED', false], [4, 5, 'QUEUED', true], [5, 9, 'NEXT UP', false]]);
   assert.equal(queue.next, 3, 'number 2 starts before the started number 5');
   assert.equal(state.freeLanePick(parent, children, facts), 3, 'the free-lane line takes the same one');
-  assert.equal(queue.rows[0].why, 'waits (waits on #9), after #9');
+  assert.equal(queue.rows[0].why, 'waits (Not started, waits on #9), after #9');
   assert.equal(state.explainQueue(parent, children, facts, { lanesFree: 1 }).next, 3, 'a started task nobody is on holds no lane');
   assert.equal(state.explainQueue(parent, children, facts, { lanesFree: 0 }).next, null, 'and starts in none when none is free');
   // Once #9 closes, number 1 can start.
@@ -406,7 +406,7 @@ test('a never-started task listing a blocker (shaped like #1223) keeps its numbe
   const f = fixture([{ issue: 2 }, { issue: 3 }, { issue: 4 }]);
   f.mutate(2, () => ({ blockers: ['owner #2 after 2026-12-09: Projects scheduled tasks stay paused'] }));
   f.run();
-  assert.deepEqual(f.rows().map(([issue, , waiting]) => `${issue} ${waiting}`), ['#2 Blocked: owner #2 after 2026-12-09: Projects scheduled tasks stay paused', '#3 -', '#4 -']);
+  assert.deepEqual(f.rows().map(([issue, , waiting]) => `${issue} ${waiting}`), ['#2 Not started, waits on owner #2 after 2026-12-09: Projects scheduled tasks stay paused', '#3 -', '#4 -']);
   const { parent, children, facts } = boardOf(f);
   assert.equal(state.explainQueue(parent, children, facts).next, 3);
 });
@@ -426,7 +426,7 @@ test('a finished prerequisite is met; one already started (NOW) is not, so the d
   const f = fixture([{ issue: 2, after: [4, 5] }, { issue: 3 }, { issue: 4, lifecycle: 'ACTIVE' }, { issue: 5, lifecycle: 'DONE' }]);
   f.run();
   assert.deepEqual(issuesOf(f.rows()), [2, 3, 4, 5]);
-  assert.equal(f.rows().find(([issue]) => issue === '#2')[2], 'waits on #4');
+  assert.equal(f.rows().find(([issue]) => issue === '#2')[2], 'Not started, waits on #4');
   const g = fixture([{ issue: 2, after: [5] }, { issue: 3 }, { issue: 5, lifecycle: 'DONE' }]);
   g.run();
   assert.deepEqual(issuesOf(g.rows()), [2, 3, 5], 'a finished prerequisite leaves the dependent in its own place');
@@ -656,7 +656,7 @@ test('show --queue says "can start" on each task that can, whatever its `after` 
   const queue = state.explainQueue(parent, children, facts);
   assert.equal(queue.next, 2);
   assert.deepEqual(queue.rows.map(row => [row.issue, row.why]), [[2, 'can start (after #3 does not hold it)'], [3, 'can start'], [4, 'can start (after #5 does not hold it)'], [5, 'can start (after #4 does not hold it)'],
-    [6, 'can start (after #7 does not hold it)'], [8, 'waits (waits on #3), after #3'], [9, 'no queue number yet, never picked, after #7']]);
+    [6, 'can start (after #7 does not hold it)'], [8, 'waits (Not started, waits on #3), after #3'], [9, 'no queue number yet, never picked, after #7']]);
 });
 
 test('#1467 row 173: every place that tells the controller about queue numbers says the owner agrees before an open task\'s number changes', () => {
@@ -691,7 +691,7 @@ test('show --queue lists every open task by its number with whether it can start
   assert.equal(cli.main(['show', '--queue', '--json'], deps), 0);
   const result = JSON.parse(out);
   assert.equal(result.queue.next, 6, 'the lowest number that can start: 1 and 2 wait on #9');
-  assert.deepEqual(result.queue.rows.map(row => [row.number, row.issue, row.why]), [[1, 8, 'waits (waits on #9), after #9'], [2, 3, 'waits (waits on #9), after #9'], [3, 6, 'can start'], [4, 5, 'can start'],
+  assert.deepEqual(result.queue.rows.map(row => [row.number, row.issue, row.why]), [[1, 8, 'waits (Not started, waits on #9), after #9'], [2, 3, 'waits (Not started, waits on #9), after #9'], [3, 6, 'can start'], [4, 5, 'can start'],
     [5, 2, 'can start'], [6, 7, 'can start'], [7, 9, 'can start'], [8, 4, 'can start'], [null, 11, 'no queue number yet, never picked']]);
   assert.deepEqual(result.queue.problems, { missing: [11], shared: [] });
   out = '';

@@ -1,5 +1,7 @@
 'use strict';
 
+const { MAIN, sliceText } = require('./programme-jobs.cjs');
+
 // The pull request cycles live now (owner, 21 Dec 2026, INT-TK1808-9, -10; #1808 row 180): [{ issue, slice, role,
 // assignment, pr, head, quiet }], lowest issue first. A lane is one cycle, whichever task it is on, so the lane cap
 // counts these. Each job of a task (its own, or a named slice) holds at most two: a G0 plan from its assign until it
@@ -32,12 +34,12 @@ class LaneCycles {
     return this.#cycles(parent, docs, board, { blocked: true }).filter(cycle => !counted.has(cycle.pr));
   }
 
-  // The lanes on each task now: Map<issue, count>, from the same cycles as the lane cap counts (#1808 row 193), so the board
+  // The lanes on each task now: Map<issue, cycles>, the same cycles as the lane cap counts (#1808 row 193), so the board
   // and a refused start never disagree. A task not in it has none.
   byTask(parent, docs, board) {
-    const counts = new Map();
-    for (const { issue } of this.#cycles(parent, docs, board, { blocked: false, signs: false })) counts.set(issue, (counts.get(issue) || 0) + 1);
-    return counts;
+    const lanes = new Map();
+    for (const cycle of this.#cycles(parent, docs, board, { blocked: false, signs: false })) lanes.set(cycle.issue, [...(lanes.get(cycle.issue) || []), cycle]);
+    return lanes;
   }
 
   // `signs`: whether a cycle says it is quiet.
@@ -68,4 +70,30 @@ class LaneCycles {
   }
 }
 
-module.exports = Object.freeze({ LaneCycles });
+// A row's reason, naming every lane its status cell counts and no other (#1808 row 266). `lead` is what the row leads with and
+// `beside` the task's other live jobs, each { name, reason, live }; `cycles` are its lanes (byTask); `stepOf(cycle)` says what a
+// lane nobody is at work on waits for, such as its merge; `moving` is false on a BLOCKED or ON HOLD row, whose words say what holds
+// the task. Each job's words stand for the lane it works on, the pull request they name or, on a moving row, any lane of its own. A
+// lane none stands for is added with its step, and a live job beside others that holds no lane, such as a returned plan, says so.
+// The failure it prevents: a row counted three lanes and named the two with a chat at work, so the owner counted 8 on a page of 9.
+function nameLanes({ lead, beside, cycles, stepOf, moving }) {
+  const left = [...cycles];
+  const take = test => { const at = left.findIndex(test); return at < 0 ? null : left.splice(at, 1)[0]; };
+  const own = (job, cycle) => (cycle.slice ?? job.name) === job.name;
+  const says = (job, cycle) => cycle.pr !== null && new RegExp(`PR #${cycle.pr}\\b`).test(job.reason);
+  const jobs = [lead, ...beside];
+  const held = jobs.map(job => (job.live ? take(cycle => own(job, cycle) && cycle.role !== null) : null)
+    ?? take(cycle => says(job, cycle) && (!job.live || own(job, cycle))) ?? (moving ? take(cycle => own(job, cycle)) : null));
+  const waiting = left.map(cycle => ({ name: cycle.slice, reason: stepOf(cycle) }));
+  const several = jobs.length + waiting.length > 1;
+  const label = (name, reason) => (name === null ? reason : `${sliceText(name)}: ${reason}`);
+  const slices = beside.length > 0 || lead.name !== MAIN || cycles.some(cycle => cycle.slice !== null);
+  const said = jobs.map((job, index) => {
+    // The task's own job alone needs no name, and neither does what holds the whole task.
+    const name = job.live ? (slices && (several || job.name !== MAIN) ? job.name : null) : several ? held[index]?.slice ?? null : null;
+    return label(name, `${job.reason}${moving && several && job.live && !held[index] ? ' (no lane)' : ''}`);
+  });
+  return [...said, ...waiting.map(({ name, reason }) => label(name, reason))].filter(text => text !== '-').join('; ') || '-';
+}
+
+module.exports = Object.freeze({ LaneCycles, nameLanes });

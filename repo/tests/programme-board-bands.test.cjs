@@ -180,11 +180,11 @@ const MATRIX = [
   { name: 'another open task blocks it, its gate bound (INT-TK421-1759)', task: () => shape(15, { gate: { role: 'G1', id: 'g1-15-build', state: 'ACTIVE', session: 'open' }, blockers: ['task #16: its schema lands first'] }), journal: T0 - HOUR,
     status: 'BLOCKED', waiting: 'Blocked: task #16: its schema lands first; G1 still at work' },
   { name: 'a bound gate outranks any other blocker', task: () => shape(15, { gate: { role: 'G1', id: 'g1-15-build', state: 'ACTIVE', session: 'open' }, blockers: ['pr #16: its schema lands first'] }), journal: T0 - HOUR,
-    status: 'WORKING · IN PROGRESS', waiting: 'G1, then Blocked: pr #16: its schema lands first' },
+    status: 'WORKING · IN PROGRESS', waiting: 'G1, then waits on pr #16: its schema lands first' },
   { name: 'an older assignment with no session entry, bound an hour ago', task: () => shape(17, { gate: { role: 'G1', id: 'g1-17-build', state: 'ACTIVE', session: 'none' } }), journal: T0 - HOUR,
     status: 'WORKING · IN PROGRESS', waiting: 'G1' },
   { name: 'never started, after an open task', task: () => shape(18, { lifecycle: 'PLANNED', after: [1678] }),
-    status: 'QUEUED', waiting: 'waits on #1678' },
+    status: 'QUEUED', waiting: 'Not started, waits on #1678' },
   { name: 'never started, after a finished task', task: () => shape(19, { lifecycle: 'PLANNED', after: [1592] }), finished: [1592],
     status: 'QUEUED', waiting: '-' },
 ];
@@ -565,7 +565,7 @@ test('readers first: one assignment may hold several gate sessions, never two al
   assert.ok(state.validateChild(listed([first, { ...first }])).some(error => error.startsWith('private.gate_sessions')), 'the same session twice');
   assert.ok(state.validateChild(listed([first, { ...second, extra: 1 }])).some(error => error.startsWith('private.gate_sessions')), 'an unknown key');
   // Either open session keeps the gate's session open on the board.
-  const facts = { now: T0, journals: new Map([[31, new Map([['g1-31-build', iso(T0 - HOUR)]])]]), unblocked: new Set(), finished: new Set() };
+  const facts = { now: T0, journals: new Map([[31, new Map([['g1-31-build', iso(T0 - HOUR)]])]]), unblocked: new Set(), finished: new Set(), lanesOn: () => [] };
   const closedFirst = listed([{ ...first, closed_at: '2026-12-02T16:30:00.000Z' }, second]);
   assert.equal(state.statusCell(shape(31).outcome, closedFirst, facts), 'WORKING · IN PROGRESS');
 });
@@ -685,7 +685,7 @@ function laneBoard(tasks, { unblocked = [] } = {}) {
   const docs = new Map(tasks.map(task => [task.outcome.issue, task.doc]));
   // No checkpoint journal for any gate, as the reader gives it for a gate that never wrote one.
   const journals = new Map(tasks.filter(task => task.doc.gate?.assignment?.id).map(task => [task.outcome.issue, new Map([[task.doc.gate.assignment.id, null]])]));
-  const facts = { ...factsFor(tasks[0]), journals, unblocked: new Set(unblocked) };
+  const facts = { ...factsFor(tasks[0]), journals, unblocked: new Set(unblocked), lanesOn: issue => state.liveCycles(parent, docs, facts).filter(cycle => cycle.issue === issue) };
   const band = issue => state.statusCell(docs.get(issue) && parent.outcomes.find(outcome => outcome.issue === issue), docs.get(issue), facts);
   return { parent, docs, facts, band };
 }

@@ -88,7 +88,7 @@ test('a gate at work is the current step and a UAT still owed shows after it; on
   child.gate.state = 'ACTIVE';
   child.blockers = ['waits for PR 1098'];
   // The owner's UAT waits on that note, so it is not theirs yet (#1467 row 30): the note follows the gate.
-  assert.equal(board(504), 'WORKING · IN PROGRESS · 1 lane | G1, then Blocked: waits for PR 1098', 'a gate at work outranks a note');
+  assert.equal(board(504), 'WORKING · IN PROGRESS · 1 lane | G1, then waits for PR 1098', 'a gate at work outranks a note');
   child.blockers = [];
   child.gate.state = 'WAITING_OWNER';
   assert.equal(board(504, null), 'BLOCKED | Owner: decision');
@@ -157,7 +157,7 @@ test('owner waits: one owner step per task feeds the board and the list, so the 
 test('CURRENT lists only work a session is at work on: a live gate over a blocker shows it after the gate; a decision owed by the owner is a hold', () => {
   const f = ownerFixture({ 611: child => { child.blockers = ['waits for #612']; child.gate = { ...child.gate, role: 'G1', state: 'ACTIVE', assignment: { id: 'g1-611', role: 'G1' } }; }, 612: child => { child.lifecycle = 'WAITING_OWNER'; } });
   const current = f.current();
-  assert.match(current, /^- #611 [^\n]* · G1, then Blocked: waits for #612$/m, 'a blocked task under a gate at work is in flight');
+  assert.match(current, /^- #611 [^\n]* · G1, then waits for #612$/m, 'a blocked task under a gate at work is in flight');
   assert.doesNotMatch(current, /^- #612 /m);
   assert.equal(f.cell(612)[2], 'BLOCKED');
   assert.match(current, / · Holds: 1 · /);
@@ -167,10 +167,10 @@ test('a gate at work outranks a listed blocker on the board, and once it returns
   const f = ownerFixture({ 621: child => { child.lifecycle = 'PLANNED'; child.blockers = [READABLE]; } });
   const status = checkpoint => f.cell(621, checkpoint)[2];
   assert.equal(status(), 'QUEUED', 'planned with no PR');
-  assert.equal(f.cell(621)[3], `Blocked: ${READABLE}`);
+  assert.equal(f.cell(621)[3], `Not started, waits on ${READABLE}`);
   f.children.set(621, state.assignGate(f.children.get(621), { assignment: 'a-621-g1', role: 'G1' }));
   assert.equal(status(), 'WORKING · IN PROGRESS · 1 lane', 'a gate that checkpointed is work in progress, blocker or not');
-  assert.equal(f.cell(621)[3], `G1, then Blocked: ${READABLE}`);
+  assert.equal(f.cell(621)[3], `G1, then waits on ${READABLE}`);
   f.children.get(621).gate.state = 'ACTIVE';
   assert.equal(status(), 'WORKING · IN PROGRESS · 1 lane');
   f.children.set(621, state.recordReturn(f.children.get(621), { returnId: 'r-621-g1', assignment: 'a-621-g1' }));
@@ -197,7 +197,7 @@ test('assign, reopen and a consume REOPEN keep every blocker, old lane-wait text
   assert.equal(board(), `BLOCKED | Blocked: ${OLD_WAIT}; ${READABLE}`, 'the old text is shown with the readable blocker');
   step(child => state.assignGate(child, { assignment: 'g1-641', role: 'G1' }));
   assert.deepEqual(f.children.get(641).blockers, [OLD_WAIT, READABLE], 'assign keeps every blocker');
-  assert.equal(board(), `WORKING · IN PROGRESS · 1 lane | G1, then Blocked: ${OLD_WAIT}; ${READABLE}`);
+  assert.equal(board(), `WORKING · IN PROGRESS · 1 lane | G1, then waits: ${OLD_WAIT}; ${READABLE}`);
   step(child => state.recordReturn(child, { returnId: 'g1-641.r1', assignment: 'g1-641' }));
   assert.equal(f.cell(641, null)[2], 'BLOCKED', 'a quiet submitted return does not outrank the blocker');
   step(child => state.consumeReturn(child, { returnId: 'g1-641.r1', verdict: 'REOPEN', writer, parentDoc: f.parent, liveHead: null }));
@@ -224,22 +224,22 @@ test('the gate route a Projects controller follows: each gate ends on its return
   };
   const board = checkpoint => `${f.cell(631, checkpoint)[2]} | ${f.cell(631, checkpoint)[3]}`;
   step(child => state.assignGate(child, { assignment: 'g0-631', role: 'G0' }));
-  assert.equal(board(), `WORKING · IN PROGRESS · 1 lane | G0, then Blocked: ${TRAIN}`);
+  assert.equal(board(), `WORKING · IN PROGRESS · 1 lane | G0, then waits on ${TRAIN}`);
   close('g0-631');
   assert.equal(f.children.get(631).gate.state, 'RETIRED');
   step(child => state.assignGate(child, { assignment: 'g1-631', role: 'G1' }));
-  assert.equal(board(), `WORKING · IN PROGRESS · 1 lane | G1, then Blocked: ${TRAIN}`, 'an accepted G0 needs no supersede');
+  assert.equal(board(), `WORKING · IN PROGRESS · 1 lane | G1, then waits on ${TRAIN}`, 'an accepted G0 needs no supersede');
   close('g1-631', null);
   assert.equal(board(null), `BLOCKED | Blocked: ${TRAIN}`, 'the recorded return ends the G1 on the board once its session is quiet');
   assert.throws(() => state.consumeReturn(f.children.get(631), { returnId: 'g1-631.r1', verdict: 'ACCEPT', writer, parentDoc: f.parent }), { code: 'EVIDENCE_STALE' }, 'a G1 is accepted only after a G2 PASS');
   assert.throws(() => state.assignGate(f.children.get(631), { assignment: 'g2-631', role: 'G2' }), { code: 'ASSIGNMENT_LIVE' }, 'the waiting G1 return is still live');
   step(child => state.assignGate(child, { assignment: 'g2-631', role: 'G2', supersede: true, reason: 'G2 follows G1' }));
-  assert.equal(board(), `WORKING · IN PROGRESS · 1 lane | G2, then Blocked: ${TRAIN}`);
+  assert.equal(board(), `WORKING · IN PROGRESS · 1 lane | G2, then waits on ${TRAIN}`);
   close('g2-631');
   assert.equal(board(), `BLOCKED | Blocked: ${TRAIN}`, 'the accepted G2 is no longer live');
   assert.ok(state.completionAccepted(f.children.get(631)), 'an accepted G2 counts toward completion');
   step(child => state.assignGate(child, { assignment: 'g1-631-r2', role: 'G1' }));
-  assert.equal(board(), `WORKING · IN PROGRESS · 1 lane | G1, then Blocked: ${TRAIN}`, 'a rework round after a G2 needs no supersede');
+  assert.equal(board(), `WORKING · IN PROGRESS · 1 lane | G1, then waits on ${TRAIN}`, 'a rework round after a G2 needs no supersede');
   step(child => state.interruptGate(child, { reason: 'the thread stopped with no result' }));
   assert.equal(board(), `BLOCKED | Blocked: ${TRAIN}`, 'an interrupted gate is not live');
 });

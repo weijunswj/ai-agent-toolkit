@@ -51,10 +51,23 @@ function prStep(child, facts) {
   return { text: `Merge due: PR #${pr.number}`, chore: 'merge' };
 }
 
+// What the open pull request `number` of a task or of one of its jobs (`child`) waits for, with no session at work on it: its
+// step after a G2 PASS (prStep), a fix once its G2 or its checks failed at its head, its running checks, else its checks or its review.
+function openStep(child, facts, number) {
+  const pr = child.pr?.number === number ? child.pr : {};
+  const at = entry => entry?.head === pr.head;
+  const step = pr.number ? prStep(child, facts)?.text : null;
+  if (step) return step;
+  if (pr.number && child.review?.state === 'NOT_PASSED' && child.review.verdicts.some(at)) return `Fix due: PR #${number} (its G2 did not pass)`;
+  if (pr.checks?.state === 'RED' && pr.checks.at_head === pr.head) return `Fix due: PR #${number} (its checks failed)`;
+  if (pr.checks?.state === 'PENDING' && pr.checks.at_head === pr.head) return `Checks running: PR #${number}`;
+  return `PR #${number} open: checks or review`;
+}
+
 // What a BLOCKED row adds when its open pull request is due to merge (prStep), else ''.
 function mergeNote(child, facts) {
   const step = prStep(child, facts);
   return step?.chore === 'merge' ? `; ${step.text}` : '';
 }
 
-module.exports = Object.freeze({ ownPrs, ownPrWait, ownOpenPr, prStep, mergeNote });
+module.exports = Object.freeze({ ownPrs, ownPrWait, ownOpenPr, openStep, prStep, mergeNote });

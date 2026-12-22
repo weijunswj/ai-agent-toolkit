@@ -27,6 +27,8 @@ const { OTHER_COMMENTS } = require('./decision-tags.cjs');
 const { ProgrammeError, resolveExecutable } = require('./resolve-executable.cjs');
 const queueNumbers = require('./programme-queue-numbers.cjs');
 const { MAIN, TaskJobs, jobsProblems, sliceText, taskPrHeads, withHeads } = require('./programme-jobs.cjs');
+const quietRule = require('./programme-quiet.cjs');
+const { QUIET_HOURS } = quietRule;
 const SAFE_LIMIT = 55000;
 // The hold on a programme page that only the cloud sweep may archive (Reconciler.archiveReadOnly), when
 // the rows waiting for it would take the page to the size limit.
@@ -43,10 +45,10 @@ function archiveTools() {
 function ownPrSteps() {
   return require('./programme-own-prs.cjs');
 }
-// The open pull requests' G2 verdicts, and the quiet limit's own rules.
-const openPrVerdicts = () => new (require('./programme-open-verdicts.cjs').OpenVerdicts)({ reviewCap: require('./review-cap.cjs') });
-const quietRule = require('./programme-quiet.cjs');
-const { QUIET_HOURS } = quietRule;
+// The open pull requests' G2 verdicts.
+function openPrVerdicts() {
+  return new (require('./programme-open-verdicts.cjs').OpenVerdicts)({ reviewCap: require('./review-cap.cjs') });
+}
 // Drift checks run in reconcile passes and child writes only.
 function drift() {
   return require('./programme-drift.cjs');
@@ -3215,7 +3217,9 @@ const lanePick = row => row.number !== null && (row.more || (canStart(row) && !r
 
 // The pull request cycles live now, those a blocked task's work would be, and the lanes on each task: one count, which the
 // lane cap, `show --queue`, the turn end and the board all read (programme-lane-cycles.cjs).
-const laneCycles = () => new (require('./programme-lane-cycles.cjs').LaneCycles)({ isFinished, blockingTasks, jobsOf, gateSessionOpen, jobWork, returnedCycle });
+function laneCycles() {
+  return new (require('./programme-lane-cycles.cjs').LaneCycles)({ isFinished, blockingTasks, jobsOf, gateSessionOpen, jobWork, returnedCycle });
+}
 const liveCycles = (parent, docs, board) => laneCycles().live(parent, docs, board);
 const blockedCycles = (parent, docs, board) => laneCycles().blocked(parent, docs, board);
 
@@ -3377,9 +3381,9 @@ function boardFacts(parent, docs, { now, journals = new Map(), verdicts = null, 
   const facts = Object.freeze({
     now: at,
     journals,
-    // The lanes on a task now (LaneCycles byTask), counted when first asked. A reader that holds one task's document alone
+    // The lanes on a task now, each as its cycle (LaneCycles byTask), counted when first asked. A reader that holds one task's document alone
     // counts that task's own, so a pull request two tasks track is drawn right by the next pass.
-    lanesOn: issue => (lanes ??= laneCycles().byTask({ outcomes }, docs || new Map(), facts)).get(issue) || 0,
+    lanesOn: issue => (lanes ??= laneCycles().byTask({ outcomes }, docs || new Map(), facts)).get(issue) || [],
     // The programme's parent issue: a blocker naming it is the lane's own wait (blockerWaits `lane`).
     parent: parentIssue,
     unblocked,
@@ -3591,6 +3595,9 @@ function blockerWaits(child, parent = null) {
 function splitWaits(child, parent = null) {
   return require('./programme-blockers.cjs').splitWaits(child, parent, (child.blockers || []).some(text => / holds /.test(text)) ? taskLeft(child) : {});
 }
+function waitsOnText(entries) {
+  return require('./programme-blockers.cjs').waitsOn(entries, publicText);
+}
 const holdingWaits = (child, parent = null) => splitWaits(child, parent).holding;
 function waitPhrase(wait) {
   return require('./programme-blockers.cjs').waitPhrase(wait);
@@ -3637,7 +3644,7 @@ function afterLiveGate(outcome, child, facts) {
   // Blockers an open or disposed UNBLOCKED says are met read as met, as the idle cell reads them.
   const readable = holding.filter(entry => entry.wait);
   if (facts.unblocked.has(outcome.issue) && readable.length) return `Ready: ${readable.map(entry => waitPhrase(entry.wait)).join(', ')} met`;
-  return `Blocked: ${holding.map(entry => publicText(entry.text)).join('; ')}`;
+  return waitsOnText(holding);
 }
 
 // The status rule (INT-TK421-1507, -1516), in precedence order, as { status, reason }; the Status and
@@ -3660,18 +3667,21 @@ function afterLiveGate(outcome, child, facts) {
 // A blocker that holds only some rows or the owner's test (#1808 row 118) never blocks a task the rest of which can
 // go on: its row keeps the status above and ends with the part that waits (partsNote).
 // A task with named jobs takes the band of the job its row leads with (boardJobs), and the reason names each of
-// its live jobs with its own state, so no job hides behind another; a return or a quiet gate on one of them is the
+// its live jobs with its own state and each lane it counts (nameLanes), so no job hides behind another; a return or a quiet gate on one of them is the
 // controller's chore when the lead has none.
 function taskBand(outcome, child, facts) {
   const [lead, ...others] = boardJobs(outcome, child, facts);
   const band = wholeBand(outcome, lead.doc, facts);
   const note = child && graphClass(outcome, child) !== '-' ? require('./programme-blockers.cjs').partsNote(splitWaits(child, facts.parent).parts, facts.unblocked.has(outcome.issue)) : '';
   const whole = note ? { ...band, reason: band.reason === '-' ? note : `${band.reason}; ${note}` } : band;
+  if (graphClass(outcome, child) !== 'NOW') return whole;
   const isLive = ({ doc }) => LIVE_GATE_STATES.includes(doc?.gate?.state);
-  if (graphClass(outcome, child) !== 'NOW' || !isLive(lead) || (lead.name === MAIN && !others.some(isLive))) return withQuiet(outcome, child, facts, whole);
-  const beside = others.filter(isLive).map(job => ({ name: job.name, ...besideWork(outcome, job.doc, facts) }));
+  const beside = others.filter(isLive).map(job => ({ name: job.name, live: true, ...besideWork(outcome, job.doc, facts) }));
   const chore = whole.chore ?? ['returned', 'quiet'].find(kind => beside.some(job => job.chore === kind)) ?? null;
-  return withQuiet(outcome, child, facts, { ...whole, reason: [{ name: lead.name, reason: whole.reason }, ...beside].map(job => `${sliceText(job.name)}: ${job.reason}`).join('; '), chore });
+  const stepOf = ({ slice, pr, head }) => (pr === null ? `build returned at ${shortSha(head)}` : ownPrSteps().openStep(slice === null ? child : jobsOf(child).view(slice), facts, pr));
+  const reason = require('./programme-lane-cycles.cjs').nameLanes({ lead: { name: lead.name, reason: whole.reason, live: isLive(lead) }, beside,
+    cycles: facts.lanesOn(outcome.issue), stepOf, moving: [NOW_IN_PROGRESS, NOW_NEXT_UP].includes(whole.status) });
+  return withQuiet(outcome, child, facts, { ...whole, reason, chore });
 }
 
 // The band with `quiet since <time>` at its reason's end where nobody worked on an IN PROGRESS row for the quiet limit
@@ -3699,9 +3709,9 @@ function wholeBand(outcome, child, facts) {
   if (cls === '-') return { status: statusText(outcome, child), reason: '-' };
   if (cls !== 'NOW') {
     const holding = child ? holdingWaits(child, facts.parent) : [];
-    if (holding.length) return { status: QUEUED, reason: `Blocked: ${holding.map(entry => publicText(entry.text)).join('; ')}` };
+    if (holding.length) return { status: QUEUED, reason: `Not started, ${waitsOnText(holding)}` };
     const waits = (outcome.after || []).filter(number => number !== outcome.issue && !facts.finished.has(number));
-    return { status: QUEUED, reason: waits.length ? `waits on ${waits.map(number => `#${number}`).join(', ')}` : '-' };
+    return { status: QUEUED, reason: waits.length ? `Not started, waits on ${waits.map(number => `#${number}`).join(', ')}` : '-' };
   }
   const live = liveWork(outcome, child, facts);
   if (live && live.kind !== 'quiet') {
@@ -3885,7 +3895,7 @@ function waitReason(outcome, child, facts, { waits, met, ower }) {
   // A planned task with its task PR open, or one only merged work started, has not been set back (setBack).
   if (setBack(child)) return lane('Set back to planned');
   const open = ownPrSteps().ownOpenPr(child, facts); // Its own open PR with no step read yet (prStep): checks or review.
-  if (open !== null) return lane(`PR #${open} open: checks or review`);
+  if (open !== null) return lane(ownPrSteps().openStep(child, facts, open));
   // A `You` row is the owner's own test, never build work (G2 M2 on PR 1888): rows set with only those left
   // stay the controller's rows chore. A page row cannot be told apart as the owner's.
   if (left && child.private?.rows && !rowsReader().rowsLeft(child.private.rows, { except: ['You'] }).length) return chore(`Merged; ${left} of ${count.total} rows left: the owner's test`, 'rows');
@@ -4233,13 +4243,14 @@ function progressText(child) {
 
 // One PROGRAMME GRAPH row, as { status, text }: the full pass draws every row with it and the row
 // painter (programme-row-paint.cjs) one task's. `at` is the row's update time in milliseconds, or null. An IN PROGRESS
-// row's status counts the lanes on the task now, never the cap (#1808 row 193).
+// row's status counts the lanes on the task now, never the cap (#1808 row 193), and any other row's when it holds one, so the
+// page adds up to the lanes in use.
 function graphRow(outcome, child, issue, facts, at) {
   const { status, reason } = taskBand(outcome, child, facts);
   const progress = progressText(child);
   const cell = !progress ? reason : reason === '-' ? progress : `${progress}, ${reason}`;
-  const lanes = status === NOW_IN_PROGRESS ? facts.lanesOn(outcome.issue) : null;
-  return { status, text: `|${taskName(outcome, issue, facts.titles)}|#${outcome.issue}|${status}${lanes === null ? '' : ` · ${lanes} ${lanes === 1 ? 'lane' : 'lanes'}`}|${cell}|${at === null ? '-' : sgtMinute(at)}|${queueCell(outcome, isFinished(outcome, child))}|` };
+  const lanes = facts.lanesOn(outcome.issue).length;
+  return { status, text: `|${taskName(outcome, issue, facts.titles)}|#${outcome.issue}|${status}${!lanes && status !== NOW_IN_PROGRESS ? '' : ` · ${lanes} ${lanes === 1 ? 'lane' : 'lanes'}`}|${cell}|${at === null ? '-' : sgtMinute(at)}|${queueCell(outcome, isFinished(outcome, child))}|` };
 }
 
 // The Queue # cell: an open task's queue number, whatever its status, or `-` for one with none and for a
