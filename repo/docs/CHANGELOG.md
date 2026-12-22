@@ -1,5 +1,25 @@
 # Toolkit Changelog
 
+## 3.339.0
+
+### Added
+
+- **Gates already running finish on their old route:** when the stack registry moves a pin, it keeps the old one in a new `retired` list with an end time. Until then a gate whose brief names the old pin and that runs on it passes its route check and its stamp boards a merge train, while every new launch is held to the new pin.
+- **Model check after a gate launch:** when the controller runs on another model than the gate's pin, the launch steps tell it to confirm with `get_session` that the gate got the pin's model, and to switch it with `set_session_model` if not.
+- **A merge train that is next to merge takes no new members once its required checks are green:** `toolkit-merge-train.cjs find` no longer offers a join into the train at the front of the queue (based on the default branch) once every required check has passed at its head, since a join would push a new head, restart its CI and move the owner's merge card back. The ready pull request starts the next train behind it instead, and find's next step says why. A train whose checks are still running, and a train stacked behind another (green or not, since its checks run again when it catches up), keep taking members as before.
+
+### Changed
+
+- **Claude gates run on Opus 5.6:** every `owner-claude` route (G0, G1, design challenge and G2) names Opus 5.6; gates started on Opus 5.5 before this update finish on it until 5 January 2027.
+- **G0 runs at xhigh on both stacks:** the `owner-claude` G0 runs on Opus 5.6 at xhigh and the `owner-gpt` G0 on GPT-6.3 Astra at xhigh. A G0 started from a controller at high is raised to xhigh after its READY-only first turn, as a G2 is.
+- **Model ladder rechecked:** prices read from the Claude models overview on 22 December 2026, and Claude Code 2.1.353's `opus` and `sonnet` aliases still start the 5.5 models, so gates are started by their full model id.
+
+### Fixed
+
+- **eject works on a stacked train:** `toolkit-merge-train.cjs eject` now judges a train stacked on an open train from the train below, as `join` and `verify` do, so the train below's commits no longer read as foreign and the eject goes through. The manifest it writes says the train is stacked, and its next step says catchup gives the train its bump once the train below lands.
+- **verify never passes a stacked train:** a stacked train whose members carry no changelog notes, or one in a repository with no bump command, owes no bump, so `verify` passed it though it cannot land before catchup. It now refuses it and names catchup.
+- **land names catchup for a stacked train:** `land` on a stacked train that has not caught up said to rebuild the train on main; it now says to run catchup once the train below lands, judging the rest of the train from the train below while that train is inside it.
+
 ## 3.338.6
 
 ### Changed

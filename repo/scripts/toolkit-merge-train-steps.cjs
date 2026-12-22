@@ -82,7 +82,10 @@ function stackSteps(train, branch, defaultBranch, options) {
 const stackSelf = (onto, joined) => `this train's manifest says it stacks on train #${onto.pr} (${onto.branch}), which is the train being joined (#${joined.pr}, ${joined.branch}), so its own commits would pass as the train below: nothing joined. The onto build writes names the train under this one: use the manifest build wrote, or close this train and run find for its members`;
 const stackNotBelow = (onto, joined, base) => `this train's manifest says it stacks on train #${onto.pr} (${onto.branch}), but the train being joined (#${joined.pr}, ${joined.branch}) is based on ${typeof base === 'string' && base ? base : 'a branch that could not be read'}, so #${onto.pr} is not the train below it and its commits cannot vouch for this one's: nothing joined. Use the manifest build wrote, or close this train and run find for its members`;
 const STACK_NO_ONTO = 'this train is stacked, but its manifest does not name the train it stacks on ("onto"), so join and verify cannot tell that train\'s commits from its own: once the train under it lands, catch this one up (catchup), then run find and join again';
-const stackAbsent = onto => `train #${onto.pr}'s head ${onto.head.slice(0, 12)}, which this train stacks on, is not here: git fetch origin ${onto.branch}, then join again`;
+const stackAbsent = (onto, command = 'join') => `train #${onto.pr}'s head ${onto.head.slice(0, 12)}, which this train stacks on, is not here: git fetch origin ${onto.branch}, then ${command} again`;
+// Why verify and land refuse a stacked train (its manifest's onto, or null): it has no bump until catchup
+// brings main in, which only works once the train below lands, so it cannot land yet (task 1030 row 145).
+const stackedLine = (onto, land = false) => `the train is stacked ${onto ? `on train #${onto.pr}` : '(built with --onto)'} and has no bump yet, so it cannot land: catch it up on main first (once ${onto ? `train #${onto.pr}` : 'the train below'} lands, run catchup on this train's branch), then verify${land ? ' and land' : ''}`;
 function stackGone(onto, under) {
   const at = `this train stacks on train #${onto.pr} at ${onto.head.slice(0, 12)}, which is not on main`;
   return under ? `${at} and not inside #${onto.pr}'s open head ${String(under.head).slice(0, 12)}: git fetch origin ${under.branch} and join again; if it still refuses, #${onto.pr} was rebuilt under this train, so close this train and run find for its members, which boards them behind the open train`
@@ -122,4 +125,4 @@ function ownerOkStep({ card, pr, head, manifest, members, blocked }) {
   return `${blocked ? 'clear the other problems first, since an OK is for one head only; then ' : ''}give the owner this train's external effects, naming RISKY ${names}, and ${ask}. Once they approve, set "owner_ok" on ${names} in ${manifest} to a link to that answer, then run ${again}`;
 }
 
-module.exports = Object.freeze({ CONFLICT, CONFLICT_PATH, INSIDE, JOIN_CONFLICT, NO_AGENT_UAT, ON_MAIN, ON_STACKED, STACK_NO_ONTO, UNLISTED_BELOW, ejectedNext, nextBranch, rebuildLine, rebuildOf, rebuildStep, replaceSteps, stackAbsent, stackGone, stackNotBelow, stackSelf, stackSteps, offBase, ownerOkStep });
+module.exports = Object.freeze({ CONFLICT, CONFLICT_PATH, INSIDE, JOIN_CONFLICT, NO_AGENT_UAT, ON_MAIN, ON_STACKED, STACK_NO_ONTO, UNLISTED_BELOW, ejectedNext, nextBranch, rebuildLine, rebuildOf, rebuildStep, replaceSteps, stackAbsent, stackedLine, stackGone, stackNotBelow, stackSelf, stackSteps, offBase, ownerOkStep });

@@ -14,8 +14,8 @@ const { failedBoardings } = require('../../skills/github-program-reconciler/scri
 const { OwnAccount } = require('../../skills/github-program-reconciler/scripts/own-account.cjs');
 const { userStateDirectory } = require('../scripts/toolkit-user-state.cjs');
 
-const G2_STAMP = 'Route: host-verified opus-5.5/xhigh pin=owner-claude/opus';
-const G1_STAMP = 'Route: host-verified opus-5.5/high pin=owner-claude/BUILDER';
+const G2_STAMP = 'Route: host-verified opus-5.6/xhigh pin=owner-claude/opus';
+const G1_STAMP = 'Route: host-verified opus-5.6/high pin=owner-claude/BUILDER';
 const green = [{ id: 1, name: 'validate', status: 'completed', conclusion: 'success' }];
 const running = [{ id: 9, name: 'validate', status: 'in_progress', conclusion: null }];
 const sha = n => n.toString(16).padStart(40, 'a');
@@ -120,4 +120,54 @@ test('R2-L1: on another computer, the posted Ejected comment closes the train; a
   const account = OwnAccount.of(ME);
   assert.equal(failedBoardings('', [{ body: out.comment, author: { login: ME }, authorAssociation: 'MEMBER' }], account).length > 0, true);
   assert.equal(failedBoardings('', [{ body: `Notes\n${out.comment}`, author: { login: ME }, authorAssociation: 'CONTRIBUTOR' }], account).length > 0, false);
+});
+
+// #1030 row 146 (INT-TK1030-4, the owner, 21 Dec 2026): a reviewed pull request that joined an open train
+// restarted its CI, so the owner's merge card kept moving back (train PR 2252 took three joins). A train whose
+// required checks are green at its head takes no joiners: find sends the ready pull request to the next train
+// and says why. One whose checks still run takes it, as before. Red on the parent: find joined the green train.
+test('row 146: find joins no train whose required checks are green at its head; a running one still takes joiners', t => {
+  const f = fixture(t);
+  const one = f.branch('pr-1', { 'b.txt': 'b\n' });
+  const first = built(f, [f.member(1, one)]);
+  assert.equal(first.result.ok, true, JSON.stringify(first.result));
+  const head = first.result.head;
+  const withTrainChecks = runs => {
+    const file = liveWithTrain(f, head, [2]);
+    const value = JSON.parse(fs.readFileSync(file, 'utf8'));
+    const at = checkFacts.live(head, runs);
+    for (const key of ['checks', 'workflow_runs', 'statuses']) value[key] = { ...value[key], ...at[key] };
+    fs.writeFileSync(file, JSON.stringify(value));
+    return file;
+  };
+  // Main's required checks are running, so only the train's own checks decide.
+  const running = find(f, withTrainChecks(checkFacts.RUNNING));
+  assert.equal(running.manifest.join.pr, 50, JSON.stringify(running.result));
+  const green = find(f, withTrainChecks(checkFacts.GREEN));
+  assert.equal(green.manifest.join, undefined, JSON.stringify(green.result));
+  assert.deepEqual(green.manifest.onto, { pr: 50, branch: 'toolkit-train/one', head });
+  assert.equal(green.result.next[0], `train #50's required checks are green at its head ${head.slice(0, 12)} and it is next to merge, so it takes no more joiners (each join would restart its CI): this starts the next train behind it`);
+});
+
+// PR 2272 G2 L2: find read the last train's own checks whenever a pull request was ready, even for a front train
+// with main's checks done, which takes no joiners whatever its checks say, so a failed read there threw where
+// main answered. It reads them only where they can change the route: a train waiting behind another, or one
+// at the front while main's checks run. Red on e41af51: find threw at the hidden workflow runs.
+test('row 146 L2: a front train with main\'s checks done takes no joiners, and find reads none of its checks', t => {
+  const f = fixture(t);
+  const one = f.branch('pr-1', { 'b.txt': 'b\n' });
+  const first = built(f, [f.member(1, one)]);
+  const head = first.result.head;
+  const file = liveWithTrain(f, head, [2]);
+  const value = JSON.parse(fs.readFileSync(file, 'utf8'));
+  // Main's required checks are done; the train's head answers with its workflow runs hidden, which throws if read.
+  Object.assign(value, checkFacts.live(null, checkFacts.GREEN));
+  const at = checkFacts.live(head, checkFacts.GREEN);
+  at.workflow_runs[head] = [];
+  for (const key of ['checks', 'workflow_runs', 'statuses']) value[key] = { ...value[key], ...at[key] };
+  fs.writeFileSync(file, JSON.stringify(value));
+  const found = find(f, file);
+  assert.equal(found.result.written, true, JSON.stringify(found.result));
+  assert.deepEqual(found.manifest.onto, { pr: 50, branch: 'toolkit-train/one', head });
+  assert.equal(found.result.next[0], 'train #50 closed to joiners (main\'s required checks are done) and lands next: this starts the next train behind it');
 });
