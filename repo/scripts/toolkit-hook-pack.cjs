@@ -155,8 +155,9 @@ function rowErrors(row) {
     if (!Array.isArray(row.steps) || row.steps.length < 1 || row.steps.length > 24) errors.push('steps must list 1 to 24 preceding hook events');
     else row.steps.forEach((step, index) => {
       if (!step || typeof step !== 'object' || Array.isArray(step)) { errors.push(`step ${index + 1} must be an object`); return; }
-      for (const key of Object.keys(step)) if (!['event', 'payload', 'expect', 'expect_by_host', 'note', 'host_session', 'desktop_self', 'transcript_after'].includes(key)) errors.push(`step ${index + 1} has unknown key ${key}`);
+      for (const key of Object.keys(step)) if (!['event', 'payload', 'expect', 'expect_by_host', 'note', 'host_session', 'desktop_self', 'transcript_after', 'reopens'].includes(key)) errors.push(`step ${index + 1} has unknown key ${key}`);
       if (step.desktop_self !== undefined && (!step.desktop_self || typeof step.desktop_self !== 'object' || Array.isArray(step.desktop_self) || row.fixture?.desktop_self === undefined)) errors.push(`step ${index + 1}: desktop_self must be an object of fields, in a row whose fixture has desktop_self`);
+      if (step.reopens !== undefined && (!Array.isArray(step.reopens) || !step.reopens.length || step.reopens.some(issue => !(row.fixture?.governance_parts?.closed || []).includes(issue)))) errors.push(`step ${index + 1}: reopens lists tasks that fixture.governance_parts.closed names`);
       if (step.transcript_after !== undefined && (!Array.isArray(step.transcript_after) || !step.transcript_after.length || step.transcript_after.some(entry => !entry || typeof entry !== 'object' || Array.isArray(entry)))) errors.push(`step ${index + 1}: transcript_after lists transcript entries`);
       const candidate = { id: row.id, source: row.source, hosts: row.hosts, kind: row.kind, status: 'pass',
         event: step.event, payload: step.payload, expect: step.expect, expect_by_host: step.expect_by_host, note: step.note, host_session: step.host_session };
@@ -706,6 +707,13 @@ class Fixture {
 
   // Entries the app adds to this session's transcript after a step's hooks ran (a step's transcript_after).
   appendTranscript(entries) { transcripts().appendLines(this.transcript, entries.map(entry => this.#transcriptLine(entry))); }
+
+  // Closed tasks (governance_parts.closed) that open again after a step's hooks ran (a step's reopens): the turn end's
+  // next live read finds them open.
+  reopen(issues) {
+    const preload = path.join(this.dir, 'fake-github', 'transport.cjs');
+    fs.writeFileSync(preload, issues.reduce((text, issue) => text.replace(`"t${issue}":{"state":"CLOSED"}`, `"t${issue}":{"state":"OPEN"}`), fs.readFileSync(preload, 'utf8')));
+  }
 
   // This session's own desktop app session file, with these fields added, such as spawnedFrom for a
   // side session or the Rewind fields the app adds mid-chat (a step's desktop_self writes it again).
@@ -1338,6 +1346,7 @@ async function runOnHost(row, host, fixture, roots, start = startProcess) {
     const observed = await runOnHost({ ...row, steps: undefined, expect_by_host: undefined, host_session: undefined, ...(row.fault?.type === 'next-release' ? { fault: undefined } : {}), ...step }, host, fixture, roots, start);
     if (!meets(step, host, observed)) return { ...observed, problems: [...observed.problems, `sequence step ${index + 1} did not meet its expectation`] };
     if (step.transcript_after) fixture.appendTranscript(step.transcript_after);
+    if (step.reopens) fixture.reopen(step.reopens);
     if (row.fixture?.owed_check_aged_hours) fixture.ageOwedCheck(row.fixture.owed_check_aged_hours);
   }
   const pluginRoot = roots.forFault(row.fault);
