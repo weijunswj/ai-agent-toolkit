@@ -192,7 +192,9 @@ test('a train stacked on a running train combines early, takes no bump and canno
   const landing = train.run(['land', '--manifest', out, '--pr', '9', '--head', next.head, '--main', 'main', '--live', live], f.repo, f.opts);
   assert.equal(landing.ok, false);
   assert.equal(landing.merge, null);
-  assert.ok(landing.problems.some(problem => /neither a member's reviewed head nor main/.test(problem)), landing.problems.join('\n'));
+  // Judged from the train below (#1030 row 145), it is refused for being stacked, naming catchup, never a rebuild.
+  assert.ok(landing.problems.includes('the train is stacked on train #50 and has no bump yet, so it cannot land: catch it up on main first (once train #50 lands, run catchup on this train\'s branch), then verify and land'), landing.problems.join('\n'));
+  assert.ok(!landing.problems.some(problem => /rebuild/.test(problem)), landing.problems.join('\n'));
 });
 
 test('once the running train lands, catchup merges main into the stacked train, adds the bump and it lands', t => {

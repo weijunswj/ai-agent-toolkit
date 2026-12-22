@@ -255,3 +255,73 @@ test('a stacked join refuses an onto that names the train being joined', t => {
     assert.equal(f.git('rev-parse', 'toolkit-train/two'), pushed, 'nothing moved');
   }
 });
+
+// #1030 row 144: PR 2240 made join and verify judge a stacked train from the train below, but eject still ran
+// its check from main, so the train below's member merge and bump read as foreign commits and nothing was
+// ejected. eject now judges it as join does, for build's --out manifest and for find's (onto, no stacked).
+// Red on the parent: both ejects refused.
+for (const shape of ['--out', 'find']) {
+  test(`eject takes a member off a train stacked on an open train (${shape} manifest), judged from the train below`, t => {
+    const f = fixture(t);
+    const one = f.branch('pr-1', { 'b.txt': 'b\n' });
+    const two = f.branch('pr-2', { 'c.txt': 'c\n' });
+    const three = f.branch('pr-3', { 'd.txt': 'd\n' });
+    const first = built(f, [f.member(1, one)]);
+    const onto = { pr: 50, branch: 'toolkit-train/one', head: first.result.head };
+    const manifest = f.manifestFile({ onto, members: [f.member(2, two), f.member(3, three)] }, 'stacked-in.json');
+    const out = path.join(f.root, 'stacked.json');
+    const second = train.run(['build', '--manifest', manifest, '--branch', 'toolkit-train/two', '--main', 'main', '--live', first.open, ...(shape === '--out' ? ['--out', out] : [])], f.repo, f.opts);
+    assert.deepEqual([second.ok, second.stacked], [true, true], JSON.stringify(second));
+    const file = shape === '--out' ? out : manifest;
+    assert.equal(read(file).stacked, shape === '--out' ? true : undefined);
+
+    const ejected = train.run(['eject', '--manifest', file, '--branch', 'toolkit-train/two', '--pr', '2', '--reason', 'red CI', '--main', 'main'], f.repo, f.opts);
+    assert.equal(ejected.ok, true, JSON.stringify(ejected));
+    assert.deepEqual([ejected.members, ejected.bump], [[3], null], 'a stacked train takes no bump until catchup');
+    assert.equal(f.git('merge-base', '--is-ancestor', second.head, 'toolkit-train/two'), '', 'forward only');
+    assert.match(ejected.next[0], /^push toolkit-train\/two \(no force\), then wait for CI; it stacks on train #50: once that lands, catchup gives it its bump, then verify; #2 stays open/);
+    const after = read(file);
+    assert.deepEqual([after.stacked, after.onto, after.members.map(member => member.pr), after.ejected.map(entry => entry.pr)], [true, onto, [3], [2]]);
+
+    // #50 lands; the train catches up on main with its bump and verifies with #3 alone.
+    f.git('merge', '--quiet', '--no-ff', '--no-edit', first.result.head);
+    const caught = train.run(['catchup', '--manifest', file, '--branch', 'toolkit-train/two', '--main', 'main'], f.repo, f.opts);
+    assert.equal(caught.ok, true, JSON.stringify(caught));
+    const verified = train.run(['verify', '--manifest', file, '--head', caught.head, '--main', 'main'], f.repo, f.opts);
+    assert.equal(verified.ok, true, verified.problems.join('\n'));
+    assert.deepEqual(verified.members, [3]);
+  });
+}
+
+// PR 2240 G2 L1 (#1030 row 145): a stacked train whose members carry no changelog notes owes no bump, so verify,
+// judged from the train below, said ok though the train cannot land before catchup; and land, once the train
+// below landed, said to rebuild on main where catchup is the step. Red on the parent: verify passed both times,
+// and land named the rebuild.
+test('verify refuses a stacked train that owes no bump, and land names catchup, not a rebuild', t => {
+  const f = fixture(t);
+  const one = f.branch('pr-1', { 'b.txt': 'b\n' });
+  const two = f.branch('pr-2', { 'c.txt': 'c\n' }, null);
+  const first = built(f, [f.member(1, one)]);
+  const onto = { pr: 50, branch: 'toolkit-train/one', head: first.result.head };
+  const manifest = f.manifestFile({ onto, members: [f.member(2, two)] }, 'found-two.json');
+  const second = train.run(['build', '--manifest', manifest, '--branch', 'toolkit-train/two', '--main', 'main', '--live', first.open], f.repo, f.opts);
+  assert.deepEqual([second.ok, second.stacked], [true, true], JSON.stringify(second));
+  const STACKED = ['the train is stacked on train #50 and has no bump yet, so it cannot land: catch it up on main first (once train #50 lands, run catchup on this train\'s branch), then verify'];
+  const verifyAt = () => train.run(['verify', '--manifest', manifest, '--head', second.head, '--main', 'main'], f.repo, f.opts);
+  const open = verifyAt();
+  assert.deepEqual([open.ok, open.problems, open.stacked_on], [false, STACKED, { pr: 50, head: first.result.head }], 'the train below is still open');
+
+  f.git('merge', '--quiet', '--no-ff', '--no-edit', first.result.head);
+  const landed = verifyAt();
+  assert.deepEqual([landed.ok, landed.problems], [false, STACKED], 'the train below landed, and this one has not caught up');
+  const live = path.join(f.root, 'live.json');
+  fs.writeFileSync(live, JSON.stringify({ default_branch: 'main', ...checkFacts.live(second.head, checkFacts.GREEN), 51: { state: 'OPEN', base: 'main', head: second.head, body: 'Change.\n\nUAT: NOT_REQUIRED (internal)\n' }, 2: { state: 'OPEN', head: two, body: 'Change.\n\nUAT: NOT_REQUIRED (internal)\n' } }));
+  const landing = train.run(['land', '--manifest', manifest, '--pr', '51', '--head', second.head, '--main', 'main', '--live', live], f.repo, f.opts);
+  assert.deepEqual([landing.ok, landing.problems], [false, [`${STACKED[0]} and land`]]);
+
+  // Caught up, it verifies.
+  const caught = train.run(['catchup', '--manifest', manifest, '--branch', 'toolkit-train/two', '--main', 'main'], f.repo, f.opts);
+  assert.equal(caught.ok, true, JSON.stringify(caught));
+  const done = train.run(['verify', '--manifest', manifest, '--head', caught.head, '--main', 'main'], f.repo, f.opts);
+  assert.equal(done.ok, true, done.problems.join('\n'));
+});

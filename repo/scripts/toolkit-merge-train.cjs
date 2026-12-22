@@ -117,7 +117,7 @@
 // so the train keeps its branch and pull request. In a temporary worktree of its own at --branch's head
 // (refused while that branch is checked out anywhere), it adds revert commits on top: when the train ends in its bump, first a revert of that bump, then a revert
 // of the member's boarding merge (`git revert -m 1`), then a fresh bump at the level of
-// the notes left. It moves the member to "ejected" with its boarding merge and every revert it made, and
+// the notes left. A stacked train has no bump and is judged from the train below, as join judges it. It moves the member to "ejected" with its boarding merge and every revert it made, and
 // writes the manifest back (or to --out). Only a result that holds moves the branch forward. It refuses, leaving the branch as it was, when a later
 // member is built on the ejected one (its head holds the ejected head; verify refuses that too) or
 // when a revert does not apply cleanly (a later member changes the same lines), or when the result
@@ -135,7 +135,7 @@
 // another, and a carried pull request: it leaves only with its carrier, by a rebuild.
 //
 // verify walks the train's first-parent commits after main (after its onto head for a stacked train, as join
-// judges it; the result's stacked_on names that train) and refuses anything that is not a
+// judges it; the result's stacked_on names that train, which it refuses until catchup) and refuses anything that is not a
 // member merge or a main catch-up merge whose tree equals Git's own clean merge, or a last bump
 // commit whose tree equals a fresh run of the bump command. A merge recorded with "regenerated" is
 // accepted instead only when Git cannot merge it cleanly and a replay of its rebuild in a scratch tree
@@ -167,7 +167,7 @@
 // (`task_prs.merge_train`, no key meaning on) is on: find, build, catchup and land refuse otherwise, so
 // each ready pull request merges alone. They refuse too while the governance setup is not complete
 // (toolkit-governance-ready.cjs). verify, body, split and eject still check or unwind a train.
-// land refuses a stacked train or one not based on the default branch (stowaways count only pull requests based there), refuses while main's required checks are still running at main's head
+// land refuses a stacked train (naming catchup) or one not based on the default branch (stowaways count only pull requests based there), refuses while main's required checks are still running at main's head
 // (the train takes joiners until they finish, then lands; a required check with no run there yet counts
 // as running for ten minutes after main's head was committed; --live's "main_checks", "main_workflow_runs"
 // and "main_statuses" list those (as find reads them) and "main_committed_at" that time, none listed and
@@ -961,12 +961,16 @@ function eject(cwd, manifest, options) {
   }
   if (!remaining.length) throw new TrainError(`#${options.pr} is the train's last member: close the train pull request instead`, 1);
   const main = resolve(cwd, options.main, '--main');
+  // A stacked train is judged from the train below, as join judges it (task 1030 row 144): from main that
+  // train's commits read as foreign. `base` is main for any other train.
+  manifest = stack.judged(cwd, manifest, main, start);
+  const base = stack.base(cwd, manifest, main, null, 'eject');
   // A stray closing word of another member does not hold this eject up: the steps it gives name it.
-  const checked = verify(cwd, manifest, { main: options.main, head: start, stackedNoBump: true, strayClosings: true });
+  const checked = verify(cwd, manifest, { main: base, head: start, stackedNoBump: true, strayClosings: true });
   if (!checked.ok) return { ok: false, pr: options.pr, head: start, main, problems: [`${branch} does not verify as this train, so nothing was ejected`, ...checked.problems] };
-  const stays = commitClosings(cwd, manifest, main, start, { closers: withCarried(manifest, remaining), finished: false }).filter(entry => entry.pr === member.pr);
+  const stays = commitClosings(cwd, manifest, base, start, { closers: withCarried(manifest, remaining), finished: false }).filter(entry => entry.pr === member.pr);
   if (stays.length) return { ok: false, pr: options.pr, head: start, main, problems: [`an eject reverts #${member.pr}'s change but leaves its commits in the train, and their closing words with them, so nothing was ejected`, ...stays.map(entry => entry.problem)] };
-  const commits = git(cwd, ['rev-list', '--first-parent', '--reverse', '--parents', `${main}..${start}`]).stdout.split('\n').map(line => line.trim().split(/\s+/));
+  const commits = git(cwd, ['rev-list', '--first-parent', '--reverse', '--parents', `${base}..${start}`]).stdout.split('\n').map(line => line.trim().split(/\s+/));
   const board = commits.find(([, , second]) => second === member.head)[0];
   const recorded = new Set(recordedReverts(manifest).map(revert => revert.commit));
   const [lastCommit, ...lastParents] = commits[commits.length - 1];
@@ -993,9 +997,9 @@ function eject(cwd, manifest, options) {
     if (bump) {
       try { rebump = commitBump(tree, manifest, main, withCarried(manifest, remaining)); } catch (error) { return undo(`${error.message}; nothing was ejected`); }
     }
-    // Checked only while main is inside the train: otherwise main moved, and verify and land refuse anyway.
+    // Checked only while main (or the train below) is inside the train: otherwise main moved, and verify and land refuse anyway.
     const head = git(tree, ['rev-parse', 'HEAD']).stdout;
-    const unequal = isAncestor(cwd, main, head) ? landingEquivalence(cwd, { ...manifest, members: remaining }, main, head) : [];
+    const unequal = isAncestor(cwd, base, head) ? landingEquivalence(cwd, { ...manifest, members: remaining }, base, head) : [];
     if (unequal.length) return undo('nothing was ejected', ...unequal);
     git(cwd, ['branch', '--force', branch, head]);
     const boardRevert = made.find(entry => entry.of === board).commit;
@@ -1008,7 +1012,7 @@ function eject(cwd, manifest, options) {
     fs.writeFileSync(options.out || options.manifest, `${JSON.stringify(out, null, 2)}\n`);
     // The member is off the train now, so this eject cannot run again: verify checks what is left (task 1030 row 124).
     const again = `run ${commands.train('verify', `--manifest "${path.resolve(cwd, options.out || options.manifest).replace(/\\/g, '/')}" --head ${head} --main ${options.main}`)}`;
-    const stray = commitClosings(cwd, out, main, head, { again });
+    const stray = commitClosings(cwd, out, base, head, { again });
     // An ejected member is a failed boarding: the train takes no more joiners, recorded at once for find.
     const recorded = failures(options).record(manifest.repository, branch, { ...member, reason });
     const comment = ejectedComment(member.pr, member.head, reason);
@@ -1024,7 +1028,7 @@ function eject(cwd, manifest, options) {
       bump: rebump,
       members: remaining.map(entry => entry.pr),
       next: stray.length ? [`do not push ${branch}: verify refuses it as it stands: ${stray.map(entry => entry.problem).join('; ')}`]
-        : [`push ${branch} (no force), run verify and wait for CI; #${member.pr} stays open and must move off ${member.head.slice(0, 12)} or close before the train lands`],
+        : [`push ${branch} (no force), ${manifest.stacked ? `then wait for CI; it stacks on train #${manifest.onto.pr}: once that lands, catchup gives it its bump, then verify` : 'run verify and wait for CI'}; #${member.pr} stays open and must move off ${member.head.slice(0, 12)} or close before the train lands`],
       rejoin: `after this train lands, on #${member.pr}'s branch: merge main, then git revert --no-edit ${boardRevert}, fix it and pass a fresh review; it boards a later train`,
     };
   });
@@ -1207,18 +1211,8 @@ function verify(cwd, manifest, options) {
   return { ok: problems.length === 0, head, main, members: manifest.members.map(member => member.pr), carried: (manifest.carried || []).map(entry => entry.pr), level, overlap, review, problems };
 }
 
-// verify as the command runs it: a stacked train (stack.judged) is judged from the train below at its manifest's
-// onto, as join judges it, so the train below's commits are not read as foreign. It still refuses for the bump
-// a stacked train takes only at catchup, so verify never passes a train that cannot land yet. That onto is
-// taken as recorded: join checks it against the open train below, and catchup and land judge from main.
-// `stacked_on` names the train it was judged from.
-function verifyTrain(cwd, manifest, options) {
-  const main = resolve(cwd, options.main, '--main');
-  const judged = stack.judged(cwd, manifest, main, resolve(cwd, options.head || '', '--head'));
-  if (!judged.stacked) return verify(cwd, judged, options);
-  const result = verify(cwd, judged, { ...options, main: stack.base(cwd, judged, main) });
-  return { ...result, stacked_on: { pr: judged.onto.pr, head: judged.onto.head } };
-}
+// verify as the command runs it (TrainStack verified).
+const verifyTrain = (cwd, manifest, options) => stack.verified(cwd, manifest, options, { verify, resolve });
 
 // Files that two or more members change, each counted from where that member left main. A train
 // with none needs no review of its own once verify passes and CI is green; shared files get a
@@ -1452,14 +1446,18 @@ function memberUatProblem(member, facts) {
 function land(cwd, manifest, options) {
   if (!Number.isInteger(options.pr) || options.pr <= 0) throw new TrainError('--pr must be the train pull request number');
   if (!SHA.test(options.head || '')) throw new TrainError('--head must be the train pull request head as a full SHA');
-  const checked = verify(cwd, manifest, options);
-  const problems = [...checked.problems];
-  if (manifest.stacked) problems.push('the train is stacked (built with --onto) and has no bump: catch it up on main first');
-  const mainCi = mainCiState(cwd, manifest, checked.main, options);
+  // A stacked train never lands; its step is catchup, never a rebuild. It is judged from the train below while
+  // that train's head is inside it (from main its commits read as foreign), so the other problems are its own.
+  const main = resolve(cwd, options.main, '--main');
+  const judged = stack.judged(cwd, manifest, main, resolve(cwd, options.head, '--head'));
+  const below = judged.stacked && judged.onto && isAncestor(cwd, judged.onto.head, options.head) ? judged.onto.head : main;
+  const checked = verify(cwd, judged, { ...options, main: below });
+  const problems = [...checked.problems, ...(judged.stacked ? [stack.steps.stackedLine(judged.onto, true)] : [])];
+  const mainCi = mainCiState(cwd, manifest, main, options);
   if (mainCi.state !== 'done') problems.push(mainCi.state === 'running'
-    ? `main's required checks are still running at ${checked.main.slice(0, 12)}: the train takes joiners until they finish (find, then join), then lands`
-    : `main's checks at ${checked.main.slice(0, 12)} could not be read: ${mainCi.why}, then land`);
-  if (!isAncestor(cwd, checked.main, checked.head)) problems.push('main moved since the train was built: rebuild it on main and rerun CI');
+    ? `main's required checks are still running at ${main.slice(0, 12)}: the train takes joiners until they finish (find, then join), then lands`
+    : `main's checks at ${main.slice(0, 12)} could not be read: ${mainCi.why}, then land`);
+  if (!judged.stacked && !isAncestor(cwd, main, checked.head)) problems.push('main moved since the train was built: rebuild it on main and rerun CI');
   const train = livePr(manifest.repository, options.pr, options.live);
   if (train.state !== 'OPEN') problems.push(`the train pull request #${options.pr} is ${train.state}`);
   if (train.head !== options.head) problems.push(`the train pull request head is ${String(train.head).slice(0, 12)}, not ${options.head.slice(0, 12)}`);
