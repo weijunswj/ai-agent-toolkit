@@ -120,12 +120,12 @@ Live permission-controlling instructions, destructive migration, privileged prod
 
 The central named stack registry is the sole source of model and effort choices. Every consumer resolves an explicitly selected stack and role against its pinned registry revision, with no competing choice, default or silent fallback, and a new revision is adopted deliberately. When selection is missing, the controller asks once **and holds dependent execution**, and launch admission enforces the hold without the hook. Launch ownership and route proof are in the gate rules.
 
-| Selected stack | G0 and G1 lead | Design challenge | Final G2 set |
-|---|---|---|---|
-| `owner-gpt` | Sol 6.2 High | Sol 6.2 XHigh | One Sol 6.2 XHigh review |
-| `owner-claude` | Opus 5.5 High | Opus 5.5 XHigh | One Opus 5.5 XHigh review |
+| Selected stack | G0 lead | G1 lead | Design challenge | Final G2 set |
+|---|---|---|---|---|
+| `owner-gpt` | Astra 6.3 XHigh | Sol 6.2 High | Sol 6.2 XHigh | One Sol 6.2 XHigh review |
+| `owner-claude` | Opus 5.6 XHigh | Opus 5.6 High | Opus 5.6 XHigh | One Opus 5.6 XHigh review |
 
-This table projects the registry. G0.Discuss resolves to the same selected lead binding as G0.Discovery, with no separate registry role or hardcoded provider/model. Helpers are not in the registry: a lead sets each one's model and effort under the cost rule (`agent-cost-control`), strictly cheaper than itself. Helpers are leaves: no recursive delegation, scope approval, gate dispatch or final acceptance. An absent exact route is reported, never substituted. A gatekeeper is no registry role: it is a launcher session on the mid tier at medium effort under the cost-control ladder, and the controller rules say what it may do.
+This table projects the registry. A G0 starts at its controller's effort and is raised to XHigh after a READY-only first turn, as a G2 is. When the registry moves a pin, it keeps the old one in its `retired` list with an end time: until then a gate whose brief names the old pin and that runs on it passes its route check and its stamp boards, so gates already running finish on it, while every new launch takes the new pin. G0.Discuss resolves to the same selected lead binding as G0.Discovery, with no separate registry role or hardcoded provider/model. Helpers are not in the registry: a lead sets each one's model and effort under the cost rule (`agent-cost-control`), strictly cheaper than itself. Helpers are leaves: no recursive delegation, scope approval, gate dispatch or final acceptance. An absent exact route is reported, never substituted. A gatekeeper is no registry role: it is a launcher session on the mid tier at medium effort under the cost-control ladder, and the controller rules say what it may do.
 
 ## 11. Controller and executor responsibilities
 

@@ -549,8 +549,8 @@ test('train land names the Actions (read) permission when GitHub refuses the wor
 // find's --live facts: one ready pull request (#7) with a PASS at its head, the given checks there, and
 // the same checks at main's head (committed long ago, so a check with no run there is not running).
 function findFacts(f, number, head, runs, statuses) {
-  const G1 = 'Route: host-verified opus-5.5/high pin=owner-claude/BUILDER';
-  const G2 = 'Route: host-verified opus-5.5/xhigh pin=owner-claude/opus';
+  const G1 = 'Route: host-verified opus-5.6/high pin=owner-claude/BUILDER';
+  const G2 = 'Route: host-verified opus-5.6/xhigh pin=owner-claude/opus';
   const file = path.join(f.root, `facts-${number}-${Math.random().toString(16).slice(2)}.json`);
   fs.writeFileSync(file, JSON.stringify({
     default_branch: 'main', viewer: 'example-builder',

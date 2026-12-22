@@ -22,7 +22,10 @@
 //     merge waiting only for the owner's card holds nothing.
 //   - An open train: the last train in the queue (the newest at the end of a chain) takes joiners
 //     (JOIN) while it waits behind another train, or, at the front, while main's required checks run.
-//     It is closed to joiners once they finish, once a boarding failed (a member ejected after red CI,
+//     It is closed to joiners once they finish, once its own required checks are green at its head while it is
+//     at the front (`green`: it is next to merge, and a join would restart its CI and move the owner's merge card
+//     back; INT-TK1030-4, narrowed by INT-TK1030-5: a stacked train takes joiners green or not, as catchup reruns
+//     its checks), once a boarding failed (a member ejected after red CI,
 //     or a joiner or member dropped for a conflict: the train body's `Ejected:` lines and `### Ejected`
 //     conflict rows, or an `Ejected:` line in a writer's comment on the train pull request, posted at
 //     once because its body is not edited while its CI runs), or with `nextTrain`: the ready ones then
@@ -33,8 +36,10 @@
 //     branch       the default branch's name
 //     mainRunning  whether main's required checks are running at its head
 //     lone         the pull request numbers landing alone now (see above), any order
-//     trains       the open train pull requests, oldest first: { pr, branch, base, head, aboard, closed }
-//                  with `aboard` the pull requests its member table lists, carried ones included and `closed` a failed boarding (failedBoardings)
+//     trains       the open train pull requests, oldest first: { pr, branch, base, head, aboard, closed, green }
+//                  with `aboard` the pull requests its member table lists, carried ones included, `closed` a failed boarding (failedBoardings)
+//                  and `green` its required checks all passed at its head (optional: a reader that does not look leaves it
+//                  out; it counts only for a train based on the default branch)
 //     ready        the ready pull request numbers, oldest first
 //     maxMembers   a train's cap
 //     nextTrain    start the next train behind the last one instead of joining it
@@ -138,7 +143,7 @@ function landingRoute({ branch, mainRunning = false, lone = [], trains = [], rea
     if (ready.length < 2 && main === 'free') return out('LAND_ALONE', [...ready], []);
     return out('TRAIN_NEW', ready.slice(0, maxMembers), ready.slice(maxMembers));
   }
-  const open = !nextTrain && !tip.closed && (tip.base !== branch || mainRunning);
+  const open = !nextTrain && !tip.closed && (tip.base !== branch || (mainRunning && !tip.green));
   if (open) {
     const room = Math.max(0, maxMembers - (Number.isInteger(tip.aboard) ? tip.aboard : 0));
     return out('JOIN', ready.slice(0, room), ready.slice(room), { tip, others });

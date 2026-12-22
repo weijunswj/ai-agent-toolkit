@@ -19,7 +19,7 @@
               "owner": "toolkit-test-fixture",
               "repo": "fixture",
               "issue_number": 1790,
-              "body": "Toolkit-G2: PASS aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa tier=RISKY\nRoute: host-verified opus-5.5/xhigh pin=owner-claude/opus\nLows: 0\nMediums: 0\n\nReport: evidence/g2/REPORT.md"
+              "body": "Toolkit-G2: PASS aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa tier=RISKY\nRoute: host-verified {pin-model:owner-claude/opus}/xhigh pin=owner-claude/opus\nLows: 0\nMediums: 0\n\nReport: evidence/g2/REPORT.md"
             },
             "effort": {
               "level": "xhigh"
@@ -36,7 +36,7 @@
           "owner": "toolkit-test-fixture",
           "repo": "fixture",
           "issue_number": 1790,
-          "body": "Toolkit-G2: PASS bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb tier=RISKY\nRoute: host-verified opus-5.5/xhigh pin=owner-claude/opus\nLows: 0\nMediums: 0\n\nReport: evidence/g2/REPORT.md"
+          "body": "Toolkit-G2: PASS bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb tier=RISKY\nRoute: host-verified {pin-model:owner-claude/opus}/xhigh pin=owner-claude/opus\nLows: 0\nMediums: 0\n\nReport: evidence/g2/REPORT.md"
         },
         "effort": {
           "level": "xhigh"
@@ -56,13 +56,13 @@
             "isMeta": true,
             "message": {
               "role": "user",
-              "content": "<relay from=\"coordinator\" session=\"s\" current-time=\"2026-12-04T07:40:25Z\" reason=\"spawn\">\n  Started for you by the coordinator.\n  <note>\nReview PR 1790.\nGate: G2\nRoute: owner-claude opus opus-5.5/xhigh\n  </note>\n</relay>"
+              "content": "<relay from=\"coordinator\" session=\"s\" current-time=\"2026-12-04T07:40:25Z\" reason=\"spawn\">\n  Started for you by the coordinator.\n  <note>\nReview PR 1790.\nGate: G2\nRoute: owner-claude opus {pin-model:owner-claude/opus}/xhigh\n  </note>\n</relay>"
             }
           },
           {
             "type": "assistant",
             "message": {
-              "model": "claude-opus-5-5"
+              "model": "{pin-host-model:owner-claude/opus}"
             },
             "effort": "xhigh"
           }
@@ -122,13 +122,13 @@
             "isMeta": true,
             "message": {
               "role": "user",
-              "content": "<relay from=\"coordinator\" session=\"s\" current-time=\"2026-12-04T07:40:25Z\" reason=\"spawn\">\n  Started for you by the coordinator.\n  <note>\nBuild PR 1790.\nGate: G1\nRoute: owner-claude BUILDER opus-5.5/high\nAssignment: g1-1790-s1\n  </note>\n</relay>"
+              "content": "<relay from=\"coordinator\" session=\"s\" current-time=\"2026-12-04T07:40:25Z\" reason=\"spawn\">\n  Started for you by the coordinator.\n  <note>\nBuild PR 1790.\nGate: G1\nRoute: owner-claude BUILDER {pin-model:owner-claude/BUILDER}/high\nAssignment: g1-1790-s1\n  </note>\n</relay>"
             }
           },
           {
             "type": "assistant",
             "message": {
-              "model": "claude-opus-5-5"
+              "model": "{pin-host-model:owner-claude/BUILDER}"
             },
             "effort": "high"
           }
@@ -188,13 +188,13 @@
             "isMeta": true,
             "message": {
               "role": "user",
-              "content": "<relay from=\"coordinator\" session=\"s\" current-time=\"2026-12-04T07:40:25Z\" reason=\"spawn\">\n  Started for you by the coordinator.\n  <note>\nBuild PR 1790.\nGate: G1\nRoute: owner-claude BUILDER opus-5.5/high\nAssignment: g1-1790-s1\n  </note>\n</relay>"
+              "content": "<relay from=\"coordinator\" session=\"s\" current-time=\"2026-12-04T07:40:25Z\" reason=\"spawn\">\n  Started for you by the coordinator.\n  <note>\nBuild PR 1790.\nGate: G1\nRoute: owner-claude BUILDER {pin-model:owner-claude/BUILDER}/high\nAssignment: g1-1790-s1\n  </note>\n</relay>"
             }
           },
           {
             "type": "assistant",
             "message": {
-              "model": "claude-opus-5-5"
+              "model": "{pin-host-model:owner-claude/BUILDER}"
             },
             "effort": "high"
           }
@@ -222,7 +222,7 @@
               "owner": "toolkit-test-fixture",
               "repo": "fixture",
               "issue_number": 1790,
-              "body": "Toolkit-G2: PASS aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa tier=RISKY\nRoute: host-verified opus-5.5/xhigh pin=owner-claude/opus\nLows: 0\nMediums: 0\n\nReport: evidence/g2/REPORT.md"
+              "body": "Toolkit-G2: PASS aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa tier=RISKY\nRoute: host-verified {pin-model:owner-claude/opus}/xhigh pin=owner-claude/opus\nLows: 0\nMediums: 0\n\nReport: evidence/g2/REPORT.md"
             },
             "effort": {
               "level": "xhigh"
@@ -239,7 +239,7 @@
           "owner": "toolkit-test-fixture",
           "repo": "fixture",
           "issue_number": 1790,
-          "body": "Toolkit-G2: PASS bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb tier=RISKY\nRoute: host-verified opus-5.5/xhigh pin=owner-claude/opus\nLows: 0\nMediums: 0\n\nReport: evidence/g2/REPORT.md"
+          "body": "Toolkit-G2: PASS bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb tier=RISKY\nRoute: host-verified {pin-model:owner-claude/opus}/xhigh pin=owner-claude/opus\nLows: 0\nMediums: 0\n\nReport: evidence/g2/REPORT.md"
         },
         "effort": {
           "level": "xhigh"
@@ -259,13 +259,13 @@
             "isMeta": true,
             "message": {
               "role": "user",
-              "content": "<relay from=\"coordinator\" session=\"s\" current-time=\"2026-12-04T07:40:25Z\" reason=\"spawn\">\n  Started for you by the coordinator.\n  <note>\nReview PR 1790.\nGate: G2\nRoute: owner-claude opus opus-5.5/xhigh\n  </note>\n</relay>"
+              "content": "<relay from=\"coordinator\" session=\"s\" current-time=\"2026-12-04T07:40:25Z\" reason=\"spawn\">\n  Started for you by the coordinator.\n  <note>\nReview PR 1790.\nGate: G2\nRoute: owner-claude opus {pin-model:owner-claude/opus}/xhigh\n  </note>\n</relay>"
             }
           },
           {
             "type": "assistant",
             "message": {
-              "model": "claude-opus-5-5"
+              "model": "{pin-host-model:owner-claude/opus}"
             },
             "effort": "xhigh"
           }
@@ -325,13 +325,13 @@
             "isMeta": true,
             "message": {
               "role": "user",
-              "content": "<relay from=\"coordinator\" session=\"s\" current-time=\"2026-12-04T07:40:25Z\" reason=\"spawn\">\n  Started for you by the coordinator.\n  <note>\nBuild PR 1790.\nGate: G1\nRoute: owner-claude BUILDER opus-5.5/high\nAssignment: g1-1790-s1\n  </note>\n</relay>"
+              "content": "<relay from=\"coordinator\" session=\"s\" current-time=\"2026-12-04T07:40:25Z\" reason=\"spawn\">\n  Started for you by the coordinator.\n  <note>\nBuild PR 1790.\nGate: G1\nRoute: owner-claude BUILDER {pin-model:owner-claude/BUILDER}/high\nAssignment: g1-1790-s1\n  </note>\n</relay>"
             }
           },
           {
             "type": "assistant",
             "message": {
-              "model": "claude-opus-5-5"
+              "model": "{pin-host-model:owner-claude/BUILDER}"
             },
             "effort": "high"
           }
@@ -391,13 +391,13 @@
             "isMeta": true,
             "message": {
               "role": "user",
-              "content": "<relay from=\"coordinator\" session=\"s\" current-time=\"2026-12-04T07:40:25Z\" reason=\"spawn\">\n  Started for you by the coordinator.\n  <note>\nBuild PR 1790.\nGate: G1\nRoute: owner-claude BUILDER opus-5.5/high\nAssignment: g1-1790-s1\n  </note>\n</relay>"
+              "content": "<relay from=\"coordinator\" session=\"s\" current-time=\"2026-12-04T07:40:25Z\" reason=\"spawn\">\n  Started for you by the coordinator.\n  <note>\nBuild PR 1790.\nGate: G1\nRoute: owner-claude BUILDER {pin-model:owner-claude/BUILDER}/high\nAssignment: g1-1790-s1\n  </note>\n</relay>"
             }
           },
           {
             "type": "assistant",
             "message": {
-              "model": "claude-opus-5-5"
+              "model": "{pin-host-model:owner-claude/BUILDER}"
             },
             "effort": "high"
           }
@@ -425,7 +425,7 @@
               "owner": "toolkit-test-fixture",
               "repo": "fixture",
               "issue_number": 1790,
-              "body": "Toolkit-G2: PASS aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa tier=RISKY\nRoute: host-verified opus-5.5/xhigh pin=owner-claude/opus\nLows: 0\nMediums: 0\n\nReport: evidence/g2/REPORT.md"
+              "body": "Toolkit-G2: PASS aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa tier=RISKY\nRoute: host-verified {pin-model:owner-claude/opus}/xhigh pin=owner-claude/opus\nLows: 0\nMediums: 0\n\nReport: evidence/g2/REPORT.md"
             },
             "effort": {
               "level": "xhigh"
@@ -442,7 +442,7 @@
           "owner": "toolkit-test-fixture",
           "repo": "fixture",
           "issue_number": 1790,
-          "body": "Toolkit-G2: PASS bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb tier=RISKY\nRoute: host-verified opus-5.5/xhigh pin=owner-claude/opus\nLows: 0\nMediums: 0\n\nReport: evidence/g2/REPORT.md"
+          "body": "Toolkit-G2: PASS bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb tier=RISKY\nRoute: host-verified {pin-model:owner-claude/opus}/xhigh pin=owner-claude/opus\nLows: 0\nMediums: 0\n\nReport: evidence/g2/REPORT.md"
         },
         "effort": {
           "level": "xhigh"
@@ -462,13 +462,13 @@
             "isMeta": true,
             "message": {
               "role": "user",
-              "content": "<relay from=\"coordinator\" session=\"s\" current-time=\"2026-12-04T07:40:25Z\" reason=\"spawn\">\n  Started for you by the coordinator.\n  <note>\nReview PR 1790.\nGate: G2\nRoute: owner-claude opus opus-5.5/xhigh\n  </note>\n</relay>"
+              "content": "<relay from=\"coordinator\" session=\"s\" current-time=\"2026-12-04T07:40:25Z\" reason=\"spawn\">\n  Started for you by the coordinator.\n  <note>\nReview PR 1790.\nGate: G2\nRoute: owner-claude opus {pin-model:owner-claude/opus}/xhigh\n  </note>\n</relay>"
             }
           },
           {
             "type": "assistant",
             "message": {
-              "model": "claude-opus-5-5"
+              "model": "{pin-host-model:owner-claude/opus}"
             },
             "effort": "xhigh"
           }
@@ -528,13 +528,13 @@
             "isMeta": true,
             "message": {
               "role": "user",
-              "content": "<relay from=\"coordinator\" session=\"s\" current-time=\"2026-12-04T07:40:25Z\" reason=\"spawn\">\n  Started for you by the coordinator.\n  <note>\nBuild PR 1790.\nGate: G1\nRoute: owner-claude BUILDER opus-5.5/high\nAssignment: g1-1790-s1\n  </note>\n</relay>"
+              "content": "<relay from=\"coordinator\" session=\"s\" current-time=\"2026-12-04T07:40:25Z\" reason=\"spawn\">\n  Started for you by the coordinator.\n  <note>\nBuild PR 1790.\nGate: G1\nRoute: owner-claude BUILDER {pin-model:owner-claude/BUILDER}/high\nAssignment: g1-1790-s1\n  </note>\n</relay>"
             }
           },
           {
             "type": "assistant",
             "message": {
-              "model": "claude-opus-5-5"
+              "model": "{pin-host-model:owner-claude/BUILDER}"
             },
             "effort": "high"
           }
@@ -594,13 +594,13 @@
             "isMeta": true,
             "message": {
               "role": "user",
-              "content": "<relay from=\"coordinator\" session=\"s\" current-time=\"2026-12-04T07:40:25Z\" reason=\"spawn\">\n  Started for you by the coordinator.\n  <note>\nBuild PR 1790.\nGate: G1\nRoute: owner-claude BUILDER opus-5.5/high\nAssignment: g1-1790-s1\n  </note>\n</relay>"
+              "content": "<relay from=\"coordinator\" session=\"s\" current-time=\"2026-12-04T07:40:25Z\" reason=\"spawn\">\n  Started for you by the coordinator.\n  <note>\nBuild PR 1790.\nGate: G1\nRoute: owner-claude BUILDER {pin-model:owner-claude/BUILDER}/high\nAssignment: g1-1790-s1\n  </note>\n</relay>"
             }
           },
           {
             "type": "assistant",
             "message": {
-              "model": "claude-opus-5-5"
+              "model": "{pin-host-model:owner-claude/BUILDER}"
             },
             "effort": "high"
           }
@@ -628,7 +628,7 @@
               "owner": "toolkit-test-fixture",
               "repo": "fixture",
               "issue_number": 1790,
-              "body": "Toolkit-G2: PASS aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa tier=RISKY\nRoute: host-verified opus-5.5/xhigh pin=owner-claude/opus\nLows: 0\nMediums: 0\n\nReport: evidence/g2/REPORT.md"
+              "body": "Toolkit-G2: PASS aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa tier=RISKY\nRoute: host-verified {pin-model:owner-claude/opus}/xhigh pin=owner-claude/opus\nLows: 0\nMediums: 0\n\nReport: evidence/g2/REPORT.md"
             },
             "effort": {
               "level": "xhigh"
@@ -645,7 +645,7 @@
           "owner": "toolkit-test-fixture",
           "repo": "fixture",
           "issue_number": 1790,
-          "body": "Toolkit-G2: PASS aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa tier=RISKY\nRoute: host-verified opus-5.5/xhigh pin=owner-claude/opus\nLows: 0\nMediums: 0\n\nReport: evidence/g2/REPORT.md"
+          "body": "Toolkit-G2: PASS aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa tier=RISKY\nRoute: host-verified {pin-model:owner-claude/opus}/xhigh pin=owner-claude/opus\nLows: 0\nMediums: 0\n\nReport: evidence/g2/REPORT.md"
         },
         "effort": {
           "level": "xhigh"
@@ -665,13 +665,13 @@
             "isMeta": true,
             "message": {
               "role": "user",
-              "content": "<relay from=\"coordinator\" session=\"s\" current-time=\"2026-12-04T07:40:25Z\" reason=\"spawn\">\n  Started for you by the coordinator.\n  <note>\nReview PR 1790.\nGate: G2\nRoute: owner-claude opus opus-5.5/xhigh\n  </note>\n</relay>"
+              "content": "<relay from=\"coordinator\" session=\"s\" current-time=\"2026-12-04T07:40:25Z\" reason=\"spawn\">\n  Started for you by the coordinator.\n  <note>\nReview PR 1790.\nGate: G2\nRoute: owner-claude opus {pin-model:owner-claude/opus}/xhigh\n  </note>\n</relay>"
             }
           },
           {
             "type": "assistant",
             "message": {
-              "model": "claude-opus-5-5"
+              "model": "{pin-host-model:owner-claude/opus}"
             },
             "effort": "xhigh"
           }
@@ -696,7 +696,7 @@
           "owner": "toolkit-test-fixture",
           "repo": "fixture",
           "issue_number": 1790,
-          "body": "Toolkit-G2: PASS aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa tier=RISKY\nRoute: host-verified opus-5.5/xhigh pin=owner-claude/opus\nLows: 0\nMediums: 0\n\nReport: evidence/g2/REPORT.md"
+          "body": "Toolkit-G2: PASS aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa tier=RISKY\nRoute: host-verified {pin-model:owner-claude/opus}/xhigh pin=owner-claude/opus\nLows: 0\nMediums: 0\n\nReport: evidence/g2/REPORT.md"
         },
         "effort": {
           "level": "xhigh"
@@ -716,13 +716,13 @@
             "isMeta": true,
             "message": {
               "role": "user",
-              "content": "<relay from=\"coordinator\" session=\"s\" current-time=\"2026-12-04T07:40:25Z\" reason=\"spawn\">\n  Started for you by the coordinator.\n  <note>\nReview PR 1790.\nGate: G2\nRoute: owner-claude opus opus-5.5/xhigh\nJob: PR 1790 at bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb\n  </note>\n</relay>"
+              "content": "<relay from=\"coordinator\" session=\"s\" current-time=\"2026-12-04T07:40:25Z\" reason=\"spawn\">\n  Started for you by the coordinator.\n  <note>\nReview PR 1790.\nGate: G2\nRoute: owner-claude opus {pin-model:owner-claude/opus}/xhigh\nJob: PR 1790 at bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb\n  </note>\n</relay>"
             }
           },
           {
             "type": "assistant",
             "message": {
-              "model": "claude-opus-5-5"
+              "model": "{pin-host-model:owner-claude/opus}"
             },
             "effort": "xhigh"
           }
@@ -748,7 +748,7 @@
           "owner": "toolkit-test-fixture",
           "repo": "fixture",
           "issue_number": 1790,
-          "body": "Toolkit-G2: PASS bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb tier=RISKY\nRoute: host-verified opus-5.5/xhigh pin=owner-claude/opus\nLows: 0\nMediums: 0\n\nReport: evidence/g2/REPORT.md"
+          "body": "Toolkit-G2: PASS bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb tier=RISKY\nRoute: host-verified {pin-model:owner-claude/opus}/xhigh pin=owner-claude/opus\nLows: 0\nMediums: 0\n\nReport: evidence/g2/REPORT.md"
         },
         "effort": {
           "level": "xhigh"
@@ -768,13 +768,13 @@
             "isMeta": true,
             "message": {
               "role": "user",
-              "content": "<relay from=\"coordinator\" session=\"s\" current-time=\"2026-12-04T07:40:25Z\" reason=\"spawn\">\n  Started for you by the coordinator.\n  <note>\nReview PR 1790.\nGate: G2\nRoute: owner-claude opus opus-5.5/xhigh\nJob: PR 1790 at bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb\n  </note>\n</relay>"
+              "content": "<relay from=\"coordinator\" session=\"s\" current-time=\"2026-12-04T07:40:25Z\" reason=\"spawn\">\n  Started for you by the coordinator.\n  <note>\nReview PR 1790.\nGate: G2\nRoute: owner-claude opus {pin-model:owner-claude/opus}/xhigh\nJob: PR 1790 at bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb\n  </note>\n</relay>"
             }
           },
           {
             "type": "assistant",
             "message": {
-              "model": "claude-opus-5-5"
+              "model": "{pin-host-model:owner-claude/opus}"
             },
             "effort": "xhigh"
           }
@@ -833,13 +833,13 @@
             "isMeta": true,
             "message": {
               "role": "user",
-              "content": "<relay from=\"coordinator\" session=\"s\" current-time=\"2026-12-04T07:40:25Z\" reason=\"spawn\">\n  Started for you by the coordinator.\n  <note>\nBuild PR 1790.\nGate: G1\nRoute: owner-claude BUILDER opus-5.5/high\nAssignment: g1-1790-s1\n  </note>\n</relay>"
+              "content": "<relay from=\"coordinator\" session=\"s\" current-time=\"2026-12-04T07:40:25Z\" reason=\"spawn\">\n  Started for you by the coordinator.\n  <note>\nBuild PR 1790.\nGate: G1\nRoute: owner-claude BUILDER {pin-model:owner-claude/BUILDER}/high\nAssignment: g1-1790-s1\n  </note>\n</relay>"
             }
           },
           {
             "type": "assistant",
             "message": {
-              "model": "claude-opus-5-5"
+              "model": "{pin-host-model:owner-claude/BUILDER}"
             },
             "effort": "high"
           }
@@ -878,7 +878,7 @@
       "payload": {
         "tool_name": "Bash",
         "tool_input": {
-          "command": "gh pr create --head feat-b --title next --body \"Refs #1790\nUAT: NOT_REQUIRED\nRoute: host-verified opus-5.5/high pin=owner-claude/BUILDER\""
+          "command": "gh pr create --head feat-b --title next --body \"Refs #1790\nUAT: NOT_REQUIRED\nRoute: host-verified {pin-model:owner-claude/BUILDER}/high pin=owner-claude/BUILDER\""
         },
         "effort": {
           "level": "high"
@@ -899,13 +899,13 @@
             "isMeta": true,
             "message": {
               "role": "user",
-              "content": "<relay from=\"coordinator\" session=\"s\" current-time=\"2026-12-04T07:40:25Z\" reason=\"spawn\">\n  Started for you by the coordinator.\n  <note>\nBuild PR 1790.\nGate: G1\nRoute: owner-claude BUILDER opus-5.5/high\nAssignment: g1-1790-s1\n  </note>\n</relay>"
+              "content": "<relay from=\"coordinator\" session=\"s\" current-time=\"2026-12-04T07:40:25Z\" reason=\"spawn\">\n  Started for you by the coordinator.\n  <note>\nBuild PR 1790.\nGate: G1\nRoute: owner-claude BUILDER {pin-model:owner-claude/BUILDER}/high\nAssignment: g1-1790-s1\n  </note>\n</relay>"
             }
           },
           {
             "type": "assistant",
             "message": {
-              "model": "claude-opus-5-5"
+              "model": "{pin-host-model:owner-claude/BUILDER}"
             },
             "effort": "high"
           }
@@ -945,7 +945,7 @@
       "payload": {
         "tool_name": "Bash",
         "tool_input": {
-          "command": "gh pr create --head feat-a --title next --body \"Refs #1790\nUAT: NOT_REQUIRED\nRoute: host-verified opus-5.5/high pin=owner-claude/BUILDER\""
+          "command": "gh pr create --head feat-a --title next --body \"Refs #1790\nUAT: NOT_REQUIRED\nRoute: host-verified {pin-model:owner-claude/BUILDER}/high pin=owner-claude/BUILDER\""
         },
         "effort": {
           "level": "high"
@@ -966,13 +966,13 @@
             "isMeta": true,
             "message": {
               "role": "user",
-              "content": "<relay from=\"coordinator\" session=\"s\" current-time=\"2026-12-04T07:40:25Z\" reason=\"spawn\">\n  Started for you by the coordinator.\n  <note>\nBuild PR 1790.\nGate: G1\nRoute: owner-claude BUILDER opus-5.5/high\nAssignment: g1-1790-s1\n  </note>\n</relay>"
+              "content": "<relay from=\"coordinator\" session=\"s\" current-time=\"2026-12-04T07:40:25Z\" reason=\"spawn\">\n  Started for you by the coordinator.\n  <note>\nBuild PR 1790.\nGate: G1\nRoute: owner-claude BUILDER {pin-model:owner-claude/BUILDER}/high\nAssignment: g1-1790-s1\n  </note>\n</relay>"
             }
           },
           {
             "type": "assistant",
             "message": {
-              "model": "claude-opus-5-5"
+              "model": "{pin-host-model:owner-claude/BUILDER}"
             },
             "effort": "high"
           }
@@ -1000,7 +1000,7 @@
               "command": "node skills/github-program-reconciler/scripts/programme.cjs bind --issue 1790 --assignment g0-1790-plan --session g0"
             },
             "effort": {
-              "level": "high"
+              "level": "{pin-effort:owner-claude/DISCOVERY}"
             }
           },
           "expect": {
@@ -1014,7 +1014,7 @@
           "command": "node skills/github-program-reconciler/scripts/programme.cjs bind --issue 1790 --assignment other-id --session g0"
         },
         "effort": {
-          "level": "high"
+          "level": "{pin-effort:owner-claude/DISCOVERY}"
         }
       },
       "fixture": {
@@ -1031,15 +1031,15 @@
             "isMeta": true,
             "message": {
               "role": "user",
-              "content": "<relay from=\"coordinator\" session=\"s\" current-time=\"2026-12-04T07:40:25Z\" reason=\"spawn\">\n  Started for you by the coordinator.\n  <note>\nPlan it.\nGate: G0\nRoute: owner-claude DISCOVERY opus-5.5/high\nAssignment: g0-1790-plan\n  </note>\n</relay>"
+              "content": "<relay from=\"coordinator\" session=\"s\" current-time=\"2026-12-04T07:40:25Z\" reason=\"spawn\">\n  Started for you by the coordinator.\n  <note>\nPlan it.\nGate: G0\nRoute: owner-claude DISCOVERY {pin-model:owner-claude/DISCOVERY}/{pin-effort:owner-claude/DISCOVERY}\nAssignment: g0-1790-plan\n  </note>\n</relay>"
             }
           },
           {
             "type": "assistant",
             "message": {
-              "model": "claude-opus-5-5"
+              "model": "{pin-host-model:owner-claude/DISCOVERY}"
             },
-            "effort": "high"
+            "effort": "{pin-effort:owner-claude/DISCOVERY}"
           }
         ]
       },
@@ -1063,7 +1063,7 @@
           "command": "node repo/scripts/toolkit-store.cjs save --store ../store --path evidence/other/PLAN.md --message \"plan\""
         },
         "effort": {
-          "level": "high"
+          "level": "{pin-effort:owner-claude/DISCOVERY}"
         }
       },
       "fixture": {
@@ -1080,15 +1080,15 @@
             "isMeta": true,
             "message": {
               "role": "user",
-              "content": "<relay from=\"coordinator\" session=\"s\" current-time=\"2026-12-04T07:40:25Z\" reason=\"spawn\">\n  Started for you by the coordinator.\n  <note>\nPlan it.\nGate: G0\nRoute: owner-claude DISCOVERY opus-5.5/high\nAssignment: g0-1790-plan\n  </note>\n</relay>"
+              "content": "<relay from=\"coordinator\" session=\"s\" current-time=\"2026-12-04T07:40:25Z\" reason=\"spawn\">\n  Started for you by the coordinator.\n  <note>\nPlan it.\nGate: G0\nRoute: owner-claude DISCOVERY {pin-model:owner-claude/DISCOVERY}/{pin-effort:owner-claude/DISCOVERY}\nAssignment: g0-1790-plan\n  </note>\n</relay>"
             }
           },
           {
             "type": "assistant",
             "message": {
-              "model": "claude-opus-5-5"
+              "model": "{pin-host-model:owner-claude/DISCOVERY}"
             },
-            "effort": "high"
+            "effort": "{pin-effort:owner-claude/DISCOVERY}"
           }
         ]
       },
@@ -1112,7 +1112,7 @@
           "command": "node repo/scripts/toolkit-store.cjs save --store ../store --path evidence/g0-1790-plan/PLAN.md --message \"plan\""
         },
         "effort": {
-          "level": "high"
+          "level": "{pin-effort:owner-claude/DISCOVERY}"
         }
       },
       "fixture": {
@@ -1129,15 +1129,15 @@
             "isMeta": true,
             "message": {
               "role": "user",
-              "content": "<relay from=\"coordinator\" session=\"s\" current-time=\"2026-12-04T07:40:25Z\" reason=\"spawn\">\n  Started for you by the coordinator.\n  <note>\nPlan it.\nGate: G0\nRoute: owner-claude DISCOVERY opus-5.5/high\nAssignment: g0-1790-plan\n  </note>\n</relay>"
+              "content": "<relay from=\"coordinator\" session=\"s\" current-time=\"2026-12-04T07:40:25Z\" reason=\"spawn\">\n  Started for you by the coordinator.\n  <note>\nPlan it.\nGate: G0\nRoute: owner-claude DISCOVERY {pin-model:owner-claude/DISCOVERY}/{pin-effort:owner-claude/DISCOVERY}\nAssignment: g0-1790-plan\n  </note>\n</relay>"
             }
           },
           {
             "type": "assistant",
             "message": {
-              "model": "claude-opus-5-5"
+              "model": "{pin-host-model:owner-claude/DISCOVERY}"
             },
-            "effort": "high"
+            "effort": "{pin-effort:owner-claude/DISCOVERY}"
           }
         ]
       },
@@ -1163,7 +1163,7 @@
               "command": "node skills/github-program-reconciler/scripts/programme.cjs bind --issue 1790 --assignment g0-1790-plan --session g0"
             },
             "effort": {
-              "level": "high"
+              "level": "{pin-effort:owner-claude/DISCOVERY}"
             }
           },
           "expect": {
@@ -1177,7 +1177,7 @@
           "command": "node skills/github-program-reconciler/scripts/programme.cjs bind --issue 1790 --assignment other-id --session g0 {repeat:40:\\{,\\}}"
         },
         "effort": {
-          "level": "high"
+          "level": "{pin-effort:owner-claude/DISCOVERY}"
         }
       },
       "fixture": {
@@ -1194,7 +1194,7 @@
             "isMeta": true,
             "message": {
               "role": "user",
-              "content": "<relay from=\"coordinator\" session=\"s\" current-time=\"2026-12-04T07:40:25Z\" reason=\"spawn\">\n  Started for you by the coordinator.\n  <note>\nPlan it.\nGate: G0\nRoute: owner-claude DISCOVERY {pin-model:owner-claude/DISCOVERY}/high\nAssignment: g0-1790-plan\n  </note>\n</relay>"
+              "content": "<relay from=\"coordinator\" session=\"s\" current-time=\"2026-12-04T07:40:25Z\" reason=\"spawn\">\n  Started for you by the coordinator.\n  <note>\nPlan it.\nGate: G0\nRoute: owner-claude DISCOVERY {pin-model:owner-claude/DISCOVERY}/{pin-effort:owner-claude/DISCOVERY}\nAssignment: g0-1790-plan\n  </note>\n</relay>"
             }
           },
           {
@@ -1202,7 +1202,7 @@
             "message": {
               "model": "{pin-model:owner-claude/DISCOVERY}"
             },
-            "effort": "high"
+            "effort": "{pin-effort:owner-claude/DISCOVERY}"
           }
         ],
         "closure_cloud": true
@@ -1213,15 +1213,15 @@
       },
       "status": "pass"
     },
-    {"id":"GATECHAT.R6-spelled-other-bind-refused","source":"PR 2017 G2 L1 (#1005): the gate chat check read a call only when its raw text named programme.cjs, so a spelled script name skipped it","kind":"hostile","hosts":["claude"],"note":"R-6 with the script name spelled as the shell joins it (programme.\"cjs\")","steps":[{"event":"PreToolUse","payload":{"tool_name":"Bash","tool_input":{"command":"node skills/github-program-reconciler/scripts/programme.cjs bind --issue 1790 --assignment g0-1790-plan --session g0"},"effort":{"level":"high"}},"expect":{"decision":"allow"}}],"payload":{"tool_name":"Bash","tool_input":{"command":"node skills/github-program-reconciler/scripts/programme.\"cjs\" bind --issue 1790 --assignment other-id --session g0"},"effort":{"level":"high"}},"fixture":{"repo":{"governance":"enabled","branch":"feat-a","worktrees":["feat-b"]},"transcript":[{"type":"user","isMeta":true,"message":{"role":"user","content":"<relay from=\"coordinator\" session=\"s\" current-time=\"2026-12-04T07:40:25Z\" reason=\"spawn\">\n  Started for you by the coordinator.\n  <note>\nPlan it.\nGate: G0\nRoute: owner-claude DISCOVERY {pin-model:owner-claude/DISCOVERY}/high\nAssignment: g0-1790-plan\n  </note>\n</relay>"}},{"type":"assistant","message":{"model":"{pin-model:owner-claude/DISCOVERY}"},"effort":"high"}]},"expect":{"decision":"deny","reason":"toolkit-governance-hook"},"status":"pass"},
-    {"id":"GATECHAT.R6-escaped-bind-refused","source":"#1005 PR 2072 G2 L4: the gate chat check compared `bind`, `save`, `--assignment` and `--path` as written, so `bi\\nd`, which bash runs as `bind`, skipped it","kind":"hostile","hosts":["claude"],"note":"R-6 with the subcommand spelled as bash joins it (bi\\nd)","steps":[{"event":"PreToolUse","payload":{"tool_name":"Bash","tool_input":{"command":"node skills/github-program-reconciler/scripts/programme.cjs bind --issue 1790 --assignment g0-1790-plan --session g0"},"effort":{"level":"high"}},"expect":{"decision":"allow"}}],"payload":{"tool_name":"Bash","tool_input":{"command":"node skills/github-program-reconciler/scripts/programme.cjs bi\\nd --issue 1790 --assignment other-id --session g0"},"effort":{"level":"high"}},"fixture":{"repo":{"governance":"enabled","branch":"feat-a","worktrees":["feat-b"]},"transcript":[{"type":"user","isMeta":true,"message":{"role":"user","content":"<relay from=\"coordinator\" session=\"s\" current-time=\"2026-12-04T07:40:25Z\" reason=\"spawn\">\n  Started for you by the coordinator.\n  <note>\nPlan it.\nGate: G0\nRoute: owner-claude DISCOVERY {pin-model:owner-claude/DISCOVERY}/high\nAssignment: g0-1790-plan\n  </note>\n</relay>"}},{"type":"assistant","message":{"model":"{pin-model:owner-claude/DISCOVERY}"},"effort":"high"}]},"expect":{"decision":"deny","reason":"toolkit-governance-hook"},"status":"pass"},
-    {"id":"GATECHAT.R6-escaped-assignment-refused","source":"#1005 PR 2072 G2 L4: the gate chat check compared `bind`, `save`, `--assignment` and `--path` as written, so `--assign\\ment`, which bash runs as `--assignment`, skipped it","kind":"hostile","hosts":["claude"],"note":"R-6 with the option spelled as bash joins it (--assign\\ment)","steps":[{"event":"PreToolUse","payload":{"tool_name":"Bash","tool_input":{"command":"node skills/github-program-reconciler/scripts/programme.cjs bind --issue 1790 --assignment g0-1790-plan --session g0"},"effort":{"level":"high"}},"expect":{"decision":"allow"}}],"payload":{"tool_name":"Bash","tool_input":{"command":"node skills/github-program-reconciler/scripts/programme.cjs bind --issue 1790 --assign\\ment other-id --session g0"},"effort":{"level":"high"}},"fixture":{"repo":{"governance":"enabled","branch":"feat-a","worktrees":["feat-b"]},"transcript":[{"type":"user","isMeta":true,"message":{"role":"user","content":"<relay from=\"coordinator\" session=\"s\" current-time=\"2026-12-04T07:40:25Z\" reason=\"spawn\">\n  Started for you by the coordinator.\n  <note>\nPlan it.\nGate: G0\nRoute: owner-claude DISCOVERY {pin-model:owner-claude/DISCOVERY}/high\nAssignment: g0-1790-plan\n  </note>\n</relay>"}},{"type":"assistant","message":{"model":"{pin-model:owner-claude/DISCOVERY}"},"effort":"high"}]},"expect":{"decision":"deny","reason":"toolkit-governance-hook"},"status":"pass"},
-    {"id":"GATECHAT.R7-spelled-other-plan-save-refused","source":"PR 2017 G2 L1 (#1005): the gate chat check read a call only when its raw text named toolkit-store.cjs, so a spelled script name skipped it","kind":"hostile","hosts":["claude"],"note":"R-7 with the script name spelled as the shell joins it (toolkit-store.c'js')","payload":{"tool_name":"Bash","tool_input":{"command":"node repo/scripts/toolkit-store.c'js' save --store ../store --path evidence/other/PLAN.md --message \"plan\""},"effort":{"level":"high"}},"fixture":{"repo":{"governance":"enabled","branch":"feat-a","worktrees":["feat-b"]},"transcript":[{"type":"user","isMeta":true,"message":{"role":"user","content":"<relay from=\"coordinator\" session=\"s\" current-time=\"2026-12-04T07:40:25Z\" reason=\"spawn\">\n  Started for you by the coordinator.\n  <note>\nPlan it.\nGate: G0\nRoute: owner-claude DISCOVERY {pin-model:owner-claude/DISCOVERY}/high\nAssignment: g0-1790-plan\n  </note>\n</relay>"}},{"type":"assistant","message":{"model":"{pin-model:owner-claude/DISCOVERY}"},"effort":"high"}]},"expect":{"decision":"deny","reason":"toolkit-governance-hook"},"status":"pass"},
-    {"id":"GATECHAT.R7-escaped-path-refused","source":"#1005 PR 2072 G2 L4: the gate chat check compared `bind`, `save`, `--assignment` and `--path` as written, so `--pa\\th`, which bash runs as `--path`, skipped it","kind":"hostile","hosts":["claude"],"note":"R-7 with the option spelled as bash joins it (--pa\\th)","payload":{"tool_name":"Bash","tool_input":{"command":"node repo/scripts/toolkit-store.cjs save --store ../store --pa\\th evidence/other/PLAN.md --message \"plan\""},"effort":{"level":"high"}},"fixture":{"repo":{"governance":"enabled","branch":"feat-a","worktrees":["feat-b"]},"transcript":[{"type":"user","isMeta":true,"message":{"role":"user","content":"<relay from=\"coordinator\" session=\"s\" current-time=\"2026-12-04T07:40:25Z\" reason=\"spawn\">\n  Started for you by the coordinator.\n  <note>\nPlan it.\nGate: G0\nRoute: owner-claude DISCOVERY {pin-model:owner-claude/DISCOVERY}/high\nAssignment: g0-1790-plan\n  </note>\n</relay>"}},{"type":"assistant","message":{"model":"{pin-model:owner-claude/DISCOVERY}"},"effort":"high"}]},"expect":{"decision":"deny","reason":"toolkit-governance-hook"},"status":"pass"},
-    {"id":"GATECHAT.R7-backslash-path-refused","source":"#1005 PR 2114 G2 L2: the evidence store saves a path written with backslashes and a folder with no last slash, but the gate chat check read neither as a plan, so a planning chat saved under another plan","kind":"hostile","hosts":["claude"],"note":"R-7 with the path written with backslashes","payload":{"tool_name":"PowerShell","tool_input":{"command":"node repo/scripts/toolkit-store.cjs save --store ../store --path evidence\\other\\PLAN.md --message \"plan\""},"effort":{"level":"high"}},"fixture":{"repo":{"governance":"enabled","branch":"feat-a","worktrees":["feat-b"]},"transcript":[{"type":"user","isMeta":true,"message":{"role":"user","content":"<relay from=\"coordinator\" session=\"s\" current-time=\"2026-12-04T07:40:25Z\" reason=\"spawn\">\n  Started for you by the coordinator.\n  <note>\nPlan it.\nGate: G0\nRoute: owner-claude DISCOVERY {pin-model:owner-claude/DISCOVERY}/high\nAssignment: g0-1790-plan\n  </note>\n</relay>"}},{"type":"assistant","message":{"model":"{pin-model:owner-claude/DISCOVERY}"},"effort":"high"}]},"expect":{"decision":"deny","reason":"toolkit-governance-hook"},"status":"pass"},
-    {"id":"GATECHAT.R7-folder-path-refused","source":"#1005 PR 2114 G2 L2: the evidence store saves a path written with backslashes and a folder with no last slash, but the gate chat check read neither as a plan, so a planning chat saved under another plan","kind":"hostile","hosts":["claude"],"note":"R-7 with the other plan's folder, no last slash","payload":{"tool_name":"Bash","tool_input":{"command":"node repo/scripts/toolkit-store.cjs save --store ../store --path evidence/other --message \"plan\""},"effort":{"level":"high"}},"fixture":{"repo":{"governance":"enabled","branch":"feat-a","worktrees":["feat-b"]},"transcript":[{"type":"user","isMeta":true,"message":{"role":"user","content":"<relay from=\"coordinator\" session=\"s\" current-time=\"2026-12-04T07:40:25Z\" reason=\"spawn\">\n  Started for you by the coordinator.\n  <note>\nPlan it.\nGate: G0\nRoute: owner-claude DISCOVERY {pin-model:owner-claude/DISCOVERY}/high\nAssignment: g0-1790-plan\n  </note>\n</relay>"}},{"type":"assistant","message":{"model":"{pin-model:owner-claude/DISCOVERY}"},"effort":"high"}]},"expect":{"decision":"deny","reason":"toolkit-governance-hook"},"status":"pass"},
-    {"id":"GATECHAT.R6-upper-case-other-bind-refused","source":"PR 2055 G2 L3 (#1005): the gate chat check matched script names in lower case only, so an upper-case name, which Windows opens as the same file, skipped it","kind":"hostile","hosts":["claude"],"note":"R-6 with the script name in upper case (PROGRAMME.CJS)","steps":[{"event":"PreToolUse","payload":{"tool_name":"Bash","tool_input":{"command":"node skills/github-program-reconciler/scripts/PROGRAMME.CJS bind --issue 1790 --assignment g0-1790-plan --session g0"},"effort":{"level":"high"}},"expect":{"decision":"allow"}}],"payload":{"tool_name":"Bash","tool_input":{"command":"node skills/github-program-reconciler/scripts/PROGRAMME.CJS bind --issue 1790 --assignment other-id --session g0"},"effort":{"level":"high"}},"fixture":{"repo":{"governance":"enabled","branch":"feat-a","worktrees":["feat-b"]},"transcript":[{"type":"user","isMeta":true,"message":{"role":"user","content":"<relay from=\"coordinator\" session=\"s\" current-time=\"2026-12-04T07:40:25Z\" reason=\"spawn\">\n  Started for you by the coordinator.\n  <note>\nPlan it.\nGate: G0\nRoute: owner-claude DISCOVERY {pin-model:owner-claude/DISCOVERY}/high\nAssignment: g0-1790-plan\n  </note>\n</relay>"}},{"type":"assistant","message":{"model":"{pin-model:owner-claude/DISCOVERY}"},"effort":"high"}]},"expect":{"decision":"deny","reason":"toolkit-governance-hook"},"status":"pass"},
-    {"id":"GATECHAT.R7-upper-case-other-plan-save-refused","source":"PR 2055 G2 L3 (#1005): the gate chat check matched script names in lower case only, so an upper-case name, which Windows opens as the same file, skipped it","kind":"hostile","hosts":["claude"],"note":"R-7 with the script name in mixed case (Toolkit-Store.cjs)","payload":{"tool_name":"Bash","tool_input":{"command":"node repo/scripts/Toolkit-Store.cjs save --store ../store --path evidence/other/PLAN.md --message \"plan\""},"effort":{"level":"high"}},"fixture":{"repo":{"governance":"enabled","branch":"feat-a","worktrees":["feat-b"]},"transcript":[{"type":"user","isMeta":true,"message":{"role":"user","content":"<relay from=\"coordinator\" session=\"s\" current-time=\"2026-12-04T07:40:25Z\" reason=\"spawn\">\n  Started for you by the coordinator.\n  <note>\nPlan it.\nGate: G0\nRoute: owner-claude DISCOVERY {pin-model:owner-claude/DISCOVERY}/high\nAssignment: g0-1790-plan\n  </note>\n</relay>"}},{"type":"assistant","message":{"model":"{pin-model:owner-claude/DISCOVERY}"},"effort":"high"}]},"expect":{"decision":"deny","reason":"toolkit-governance-hook"},"status":"pass"},
+    {"id":"GATECHAT.R6-spelled-other-bind-refused","source":"PR 2017 G2 L1 (#1005): the gate chat check read a call only when its raw text named programme.cjs, so a spelled script name skipped it","kind":"hostile","hosts":["claude"],"note":"R-6 with the script name spelled as the shell joins it (programme.\"cjs\")","steps":[{"event":"PreToolUse","payload":{"tool_name":"Bash","tool_input":{"command":"node skills/github-program-reconciler/scripts/programme.cjs bind --issue 1790 --assignment g0-1790-plan --session g0"},"effort":{"level":"{pin-effort:owner-claude/DISCOVERY}"}},"expect":{"decision":"allow"}}],"payload":{"tool_name":"Bash","tool_input":{"command":"node skills/github-program-reconciler/scripts/programme.\"cjs\" bind --issue 1790 --assignment other-id --session g0"},"effort":{"level":"{pin-effort:owner-claude/DISCOVERY}"}},"fixture":{"repo":{"governance":"enabled","branch":"feat-a","worktrees":["feat-b"]},"transcript":[{"type":"user","isMeta":true,"message":{"role":"user","content":"<relay from=\"coordinator\" session=\"s\" current-time=\"2026-12-04T07:40:25Z\" reason=\"spawn\">\n  Started for you by the coordinator.\n  <note>\nPlan it.\nGate: G0\nRoute: owner-claude DISCOVERY {pin-model:owner-claude/DISCOVERY}/{pin-effort:owner-claude/DISCOVERY}\nAssignment: g0-1790-plan\n  </note>\n</relay>"}},{"type":"assistant","message":{"model":"{pin-model:owner-claude/DISCOVERY}"},"effort":"{pin-effort:owner-claude/DISCOVERY}"}]},"expect":{"decision":"deny","reason":"toolkit-governance-hook"},"status":"pass"},
+    {"id":"GATECHAT.R6-escaped-bind-refused","source":"#1005 PR 2072 G2 L4: the gate chat check compared `bind`, `save`, `--assignment` and `--path` as written, so `bi\\nd`, which bash runs as `bind`, skipped it","kind":"hostile","hosts":["claude"],"note":"R-6 with the subcommand spelled as bash joins it (bi\\nd)","steps":[{"event":"PreToolUse","payload":{"tool_name":"Bash","tool_input":{"command":"node skills/github-program-reconciler/scripts/programme.cjs bind --issue 1790 --assignment g0-1790-plan --session g0"},"effort":{"level":"{pin-effort:owner-claude/DISCOVERY}"}},"expect":{"decision":"allow"}}],"payload":{"tool_name":"Bash","tool_input":{"command":"node skills/github-program-reconciler/scripts/programme.cjs bi\\nd --issue 1790 --assignment other-id --session g0"},"effort":{"level":"{pin-effort:owner-claude/DISCOVERY}"}},"fixture":{"repo":{"governance":"enabled","branch":"feat-a","worktrees":["feat-b"]},"transcript":[{"type":"user","isMeta":true,"message":{"role":"user","content":"<relay from=\"coordinator\" session=\"s\" current-time=\"2026-12-04T07:40:25Z\" reason=\"spawn\">\n  Started for you by the coordinator.\n  <note>\nPlan it.\nGate: G0\nRoute: owner-claude DISCOVERY {pin-model:owner-claude/DISCOVERY}/{pin-effort:owner-claude/DISCOVERY}\nAssignment: g0-1790-plan\n  </note>\n</relay>"}},{"type":"assistant","message":{"model":"{pin-model:owner-claude/DISCOVERY}"},"effort":"{pin-effort:owner-claude/DISCOVERY}"}]},"expect":{"decision":"deny","reason":"toolkit-governance-hook"},"status":"pass"},
+    {"id":"GATECHAT.R6-escaped-assignment-refused","source":"#1005 PR 2072 G2 L4: the gate chat check compared `bind`, `save`, `--assignment` and `--path` as written, so `--assign\\ment`, which bash runs as `--assignment`, skipped it","kind":"hostile","hosts":["claude"],"note":"R-6 with the option spelled as bash joins it (--assign\\ment)","steps":[{"event":"PreToolUse","payload":{"tool_name":"Bash","tool_input":{"command":"node skills/github-program-reconciler/scripts/programme.cjs bind --issue 1790 --assignment g0-1790-plan --session g0"},"effort":{"level":"{pin-effort:owner-claude/DISCOVERY}"}},"expect":{"decision":"allow"}}],"payload":{"tool_name":"Bash","tool_input":{"command":"node skills/github-program-reconciler/scripts/programme.cjs bind --issue 1790 --assign\\ment other-id --session g0"},"effort":{"level":"{pin-effort:owner-claude/DISCOVERY}"}},"fixture":{"repo":{"governance":"enabled","branch":"feat-a","worktrees":["feat-b"]},"transcript":[{"type":"user","isMeta":true,"message":{"role":"user","content":"<relay from=\"coordinator\" session=\"s\" current-time=\"2026-12-04T07:40:25Z\" reason=\"spawn\">\n  Started for you by the coordinator.\n  <note>\nPlan it.\nGate: G0\nRoute: owner-claude DISCOVERY {pin-model:owner-claude/DISCOVERY}/{pin-effort:owner-claude/DISCOVERY}\nAssignment: g0-1790-plan\n  </note>\n</relay>"}},{"type":"assistant","message":{"model":"{pin-model:owner-claude/DISCOVERY}"},"effort":"{pin-effort:owner-claude/DISCOVERY}"}]},"expect":{"decision":"deny","reason":"toolkit-governance-hook"},"status":"pass"},
+    {"id":"GATECHAT.R7-spelled-other-plan-save-refused","source":"PR 2017 G2 L1 (#1005): the gate chat check read a call only when its raw text named toolkit-store.cjs, so a spelled script name skipped it","kind":"hostile","hosts":["claude"],"note":"R-7 with the script name spelled as the shell joins it (toolkit-store.c'js')","payload":{"tool_name":"Bash","tool_input":{"command":"node repo/scripts/toolkit-store.c'js' save --store ../store --path evidence/other/PLAN.md --message \"plan\""},"effort":{"level":"{pin-effort:owner-claude/DISCOVERY}"}},"fixture":{"repo":{"governance":"enabled","branch":"feat-a","worktrees":["feat-b"]},"transcript":[{"type":"user","isMeta":true,"message":{"role":"user","content":"<relay from=\"coordinator\" session=\"s\" current-time=\"2026-12-04T07:40:25Z\" reason=\"spawn\">\n  Started for you by the coordinator.\n  <note>\nPlan it.\nGate: G0\nRoute: owner-claude DISCOVERY {pin-model:owner-claude/DISCOVERY}/{pin-effort:owner-claude/DISCOVERY}\nAssignment: g0-1790-plan\n  </note>\n</relay>"}},{"type":"assistant","message":{"model":"{pin-model:owner-claude/DISCOVERY}"},"effort":"{pin-effort:owner-claude/DISCOVERY}"}]},"expect":{"decision":"deny","reason":"toolkit-governance-hook"},"status":"pass"},
+    {"id":"GATECHAT.R7-escaped-path-refused","source":"#1005 PR 2072 G2 L4: the gate chat check compared `bind`, `save`, `--assignment` and `--path` as written, so `--pa\\th`, which bash runs as `--path`, skipped it","kind":"hostile","hosts":["claude"],"note":"R-7 with the option spelled as bash joins it (--pa\\th)","payload":{"tool_name":"Bash","tool_input":{"command":"node repo/scripts/toolkit-store.cjs save --store ../store --pa\\th evidence/other/PLAN.md --message \"plan\""},"effort":{"level":"{pin-effort:owner-claude/DISCOVERY}"}},"fixture":{"repo":{"governance":"enabled","branch":"feat-a","worktrees":["feat-b"]},"transcript":[{"type":"user","isMeta":true,"message":{"role":"user","content":"<relay from=\"coordinator\" session=\"s\" current-time=\"2026-12-04T07:40:25Z\" reason=\"spawn\">\n  Started for you by the coordinator.\n  <note>\nPlan it.\nGate: G0\nRoute: owner-claude DISCOVERY {pin-model:owner-claude/DISCOVERY}/{pin-effort:owner-claude/DISCOVERY}\nAssignment: g0-1790-plan\n  </note>\n</relay>"}},{"type":"assistant","message":{"model":"{pin-model:owner-claude/DISCOVERY}"},"effort":"{pin-effort:owner-claude/DISCOVERY}"}]},"expect":{"decision":"deny","reason":"toolkit-governance-hook"},"status":"pass"},
+    {"id":"GATECHAT.R7-backslash-path-refused","source":"#1005 PR 2114 G2 L2: the evidence store saves a path written with backslashes and a folder with no last slash, but the gate chat check read neither as a plan, so a planning chat saved under another plan","kind":"hostile","hosts":["claude"],"note":"R-7 with the path written with backslashes","payload":{"tool_name":"PowerShell","tool_input":{"command":"node repo/scripts/toolkit-store.cjs save --store ../store --path evidence\\other\\PLAN.md --message \"plan\""},"effort":{"level":"{pin-effort:owner-claude/DISCOVERY}"}},"fixture":{"repo":{"governance":"enabled","branch":"feat-a","worktrees":["feat-b"]},"transcript":[{"type":"user","isMeta":true,"message":{"role":"user","content":"<relay from=\"coordinator\" session=\"s\" current-time=\"2026-12-04T07:40:25Z\" reason=\"spawn\">\n  Started for you by the coordinator.\n  <note>\nPlan it.\nGate: G0\nRoute: owner-claude DISCOVERY {pin-model:owner-claude/DISCOVERY}/{pin-effort:owner-claude/DISCOVERY}\nAssignment: g0-1790-plan\n  </note>\n</relay>"}},{"type":"assistant","message":{"model":"{pin-model:owner-claude/DISCOVERY}"},"effort":"{pin-effort:owner-claude/DISCOVERY}"}]},"expect":{"decision":"deny","reason":"toolkit-governance-hook"},"status":"pass"},
+    {"id":"GATECHAT.R7-folder-path-refused","source":"#1005 PR 2114 G2 L2: the evidence store saves a path written with backslashes and a folder with no last slash, but the gate chat check read neither as a plan, so a planning chat saved under another plan","kind":"hostile","hosts":["claude"],"note":"R-7 with the other plan's folder, no last slash","payload":{"tool_name":"Bash","tool_input":{"command":"node repo/scripts/toolkit-store.cjs save --store ../store --path evidence/other --message \"plan\""},"effort":{"level":"{pin-effort:owner-claude/DISCOVERY}"}},"fixture":{"repo":{"governance":"enabled","branch":"feat-a","worktrees":["feat-b"]},"transcript":[{"type":"user","isMeta":true,"message":{"role":"user","content":"<relay from=\"coordinator\" session=\"s\" current-time=\"2026-12-04T07:40:25Z\" reason=\"spawn\">\n  Started for you by the coordinator.\n  <note>\nPlan it.\nGate: G0\nRoute: owner-claude DISCOVERY {pin-model:owner-claude/DISCOVERY}/{pin-effort:owner-claude/DISCOVERY}\nAssignment: g0-1790-plan\n  </note>\n</relay>"}},{"type":"assistant","message":{"model":"{pin-model:owner-claude/DISCOVERY}"},"effort":"{pin-effort:owner-claude/DISCOVERY}"}]},"expect":{"decision":"deny","reason":"toolkit-governance-hook"},"status":"pass"},
+    {"id":"GATECHAT.R6-upper-case-other-bind-refused","source":"PR 2055 G2 L3 (#1005): the gate chat check matched script names in lower case only, so an upper-case name, which Windows opens as the same file, skipped it","kind":"hostile","hosts":["claude"],"note":"R-6 with the script name in upper case (PROGRAMME.CJS)","steps":[{"event":"PreToolUse","payload":{"tool_name":"Bash","tool_input":{"command":"node skills/github-program-reconciler/scripts/PROGRAMME.CJS bind --issue 1790 --assignment g0-1790-plan --session g0"},"effort":{"level":"{pin-effort:owner-claude/DISCOVERY}"}},"expect":{"decision":"allow"}}],"payload":{"tool_name":"Bash","tool_input":{"command":"node skills/github-program-reconciler/scripts/PROGRAMME.CJS bind --issue 1790 --assignment other-id --session g0"},"effort":{"level":"{pin-effort:owner-claude/DISCOVERY}"}},"fixture":{"repo":{"governance":"enabled","branch":"feat-a","worktrees":["feat-b"]},"transcript":[{"type":"user","isMeta":true,"message":{"role":"user","content":"<relay from=\"coordinator\" session=\"s\" current-time=\"2026-12-04T07:40:25Z\" reason=\"spawn\">\n  Started for you by the coordinator.\n  <note>\nPlan it.\nGate: G0\nRoute: owner-claude DISCOVERY {pin-model:owner-claude/DISCOVERY}/{pin-effort:owner-claude/DISCOVERY}\nAssignment: g0-1790-plan\n  </note>\n</relay>"}},{"type":"assistant","message":{"model":"{pin-model:owner-claude/DISCOVERY}"},"effort":"{pin-effort:owner-claude/DISCOVERY}"}]},"expect":{"decision":"deny","reason":"toolkit-governance-hook"},"status":"pass"},
+    {"id":"GATECHAT.R7-upper-case-other-plan-save-refused","source":"PR 2055 G2 L3 (#1005): the gate chat check matched script names in lower case only, so an upper-case name, which Windows opens as the same file, skipped it","kind":"hostile","hosts":["claude"],"note":"R-7 with the script name in mixed case (Toolkit-Store.cjs)","payload":{"tool_name":"Bash","tool_input":{"command":"node repo/scripts/Toolkit-Store.cjs save --store ../store --path evidence/other/PLAN.md --message \"plan\""},"effort":{"level":"{pin-effort:owner-claude/DISCOVERY}"}},"fixture":{"repo":{"governance":"enabled","branch":"feat-a","worktrees":["feat-b"]},"transcript":[{"type":"user","isMeta":true,"message":{"role":"user","content":"<relay from=\"coordinator\" session=\"s\" current-time=\"2026-12-04T07:40:25Z\" reason=\"spawn\">\n  Started for you by the coordinator.\n  <note>\nPlan it.\nGate: G0\nRoute: owner-claude DISCOVERY {pin-model:owner-claude/DISCOVERY}/{pin-effort:owner-claude/DISCOVERY}\nAssignment: g0-1790-plan\n  </note>\n</relay>"}},{"type":"assistant","message":{"model":"{pin-model:owner-claude/DISCOVERY}"},"effort":"{pin-effort:owner-claude/DISCOVERY}"}]},"expect":{"decision":"deny","reason":"toolkit-governance-hook"},"status":"pass"},
     {
       "id": "GATECHAT.R7-padded-other-plan-save-refused",
       "source": "PR 1967 G2d L4 (#1005): the brace limit fell into the could-not-run path, which lets a G0 or G1 call through with a note",
@@ -1236,7 +1236,7 @@
           "command": "node repo/scripts/toolkit-store.cjs save --store ../store --path evidence/other/PLAN.md --message \"plan\" {repeat:40:\\{,\\}}"
         },
         "effort": {
-          "level": "high"
+          "level": "{pin-effort:owner-claude/DISCOVERY}"
         }
       },
       "fixture": {
@@ -1253,7 +1253,7 @@
             "isMeta": true,
             "message": {
               "role": "user",
-              "content": "<relay from=\"coordinator\" session=\"s\" current-time=\"2026-12-04T07:40:25Z\" reason=\"spawn\">\n  Started for you by the coordinator.\n  <note>\nPlan it.\nGate: G0\nRoute: owner-claude DISCOVERY {pin-model:owner-claude/DISCOVERY}/high\nAssignment: g0-1790-plan\n  </note>\n</relay>"
+              "content": "<relay from=\"coordinator\" session=\"s\" current-time=\"2026-12-04T07:40:25Z\" reason=\"spawn\">\n  Started for you by the coordinator.\n  <note>\nPlan it.\nGate: G0\nRoute: owner-claude DISCOVERY {pin-model:owner-claude/DISCOVERY}/{pin-effort:owner-claude/DISCOVERY}\nAssignment: g0-1790-plan\n  </note>\n</relay>"
             }
           },
           {
@@ -1261,7 +1261,7 @@
             "message": {
               "model": "{pin-model:owner-claude/DISCOVERY}"
             },
-            "effort": "high"
+            "effort": "{pin-effort:owner-claude/DISCOVERY}"
           }
         ],
         "closure_cloud": true
@@ -1289,7 +1289,7 @@
               "owner": "toolkit-test-fixture",
               "repo": "fixture",
               "issue_number": 1790,
-              "body": "Toolkit-G2: PASS aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa tier=RISKY\nRoute: host-verified opus-5.5/xhigh pin=owner-claude/opus\nLows: 0\nMediums: 0\n\nReport: evidence/g2/REPORT.md"
+              "body": "Toolkit-G2: PASS aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa tier=RISKY\nRoute: host-verified {pin-model:owner-claude/opus}/xhigh pin=owner-claude/opus\nLows: 0\nMediums: 0\n\nReport: evidence/g2/REPORT.md"
             },
             "effort": {
               "level": "xhigh"
@@ -1323,13 +1323,13 @@
             "isMeta": true,
             "message": {
               "role": "user",
-              "content": "<relay from=\"coordinator\" session=\"s\" current-time=\"2026-12-04T07:40:25Z\" reason=\"spawn\">\n  Started for you by the coordinator.\n  <note>\nReview PR 1790.\nGate: G2\nRoute: owner-claude opus opus-5.5/xhigh\n  </note>\n</relay>"
+              "content": "<relay from=\"coordinator\" session=\"s\" current-time=\"2026-12-04T07:40:25Z\" reason=\"spawn\">\n  Started for you by the coordinator.\n  <note>\nReview PR 1790.\nGate: G2\nRoute: owner-claude opus {pin-model:owner-claude/opus}/xhigh\n  </note>\n</relay>"
             }
           },
           {
             "type": "assistant",
             "message": {
-              "model": "claude-opus-5-5"
+              "model": "{pin-host-model:owner-claude/opus}"
             },
             "effort": "xhigh"
           }
@@ -1357,7 +1357,7 @@
               "owner": "toolkit-test-fixture",
               "repo": "fixture",
               "issue_number": 1790,
-              "body": "Toolkit-G2: PASS aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa tier=RISKY\nRoute: host-verified opus-5.5/xhigh pin=owner-claude/opus\nLows: 0\nMediums: 0\n\nReport: evidence/g2/REPORT.md"
+              "body": "Toolkit-G2: PASS aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa tier=RISKY\nRoute: host-verified {pin-model:owner-claude/opus}/xhigh pin=owner-claude/opus\nLows: 0\nMediums: 0\n\nReport: evidence/g2/REPORT.md"
             },
             "effort": {
               "level": "xhigh"
@@ -1391,13 +1391,13 @@
             "isMeta": true,
             "message": {
               "role": "user",
-              "content": "<relay from=\"coordinator\" session=\"s\" current-time=\"2026-12-04T07:40:25Z\" reason=\"spawn\">\n  Started for you by the coordinator.\n  <note>\nReview PR 1790.\nGate: G2\nRoute: owner-claude opus opus-5.5/xhigh\n  </note>\n</relay>"
+              "content": "<relay from=\"coordinator\" session=\"s\" current-time=\"2026-12-04T07:40:25Z\" reason=\"spawn\">\n  Started for you by the coordinator.\n  <note>\nReview PR 1790.\nGate: G2\nRoute: owner-claude opus {pin-model:owner-claude/opus}/xhigh\n  </note>\n</relay>"
             }
           },
           {
             "type": "assistant",
             "message": {
-              "model": "claude-opus-5-5"
+              "model": "{pin-host-model:owner-claude/opus}"
             },
             "effort": "xhigh"
           }
@@ -1456,13 +1456,13 @@
             "isMeta": true,
             "message": {
               "role": "user",
-              "content": "<relay from=\"coordinator\" session=\"s\" current-time=\"2026-12-04T07:40:25Z\" reason=\"spawn\">\n  Started for you by the coordinator.\n  <note>\nBuild PR 1790.\nGate: G1\nRoute: owner-claude BUILDER opus-5.5/high\nAssignment: g1-1790-s1\n  </note>\n</relay>"
+              "content": "<relay from=\"coordinator\" session=\"s\" current-time=\"2026-12-04T07:40:25Z\" reason=\"spawn\">\n  Started for you by the coordinator.\n  <note>\nBuild PR 1790.\nGate: G1\nRoute: owner-claude BUILDER {pin-model:owner-claude/BUILDER}/high\nAssignment: g1-1790-s1\n  </note>\n</relay>"
             }
           },
           {
             "type": "assistant",
             "message": {
-              "model": "claude-opus-5-5"
+              "model": "{pin-host-model:owner-claude/BUILDER}"
             },
             "effort": "high"
           }
@@ -1544,7 +1544,7 @@
           "owner": "toolkit-test-fixture",
           "repo": "fixture",
           "issue_number": 1790,
-          "body": "Toolkit-G2: PASS bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb tier=RISKY\nRoute: host-verified opus-5.5/xhigh pin=owner-claude/opus\nLows: 0\nMediums: 0\n\nReport: evidence/g2/REPORT.md"
+          "body": "Toolkit-G2: PASS bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb tier=RISKY\nRoute: host-verified {pin-model:owner-claude/opus}/xhigh pin=owner-claude/opus\nLows: 0\nMediums: 0\n\nReport: evidence/g2/REPORT.md"
         },
         "effort": {
           "level": "xhigh"
@@ -1564,13 +1564,13 @@
             "isMeta": true,
             "message": {
               "role": "user",
-              "content": "<relay from=\"coordinator\" session=\"s\" current-time=\"2026-12-04T07:40:25Z\" reason=\"spawn\">\n  Started for you by the coordinator.\n  <note>\nReview PR 1790.\nGate: G2\nRoute: owner-claude opus opus-5.5/xhigh\n  </note>\n</relay>"
+              "content": "<relay from=\"coordinator\" session=\"s\" current-time=\"2026-12-04T07:40:25Z\" reason=\"spawn\">\n  Started for you by the coordinator.\n  <note>\nReview PR 1790.\nGate: G2\nRoute: owner-claude opus {pin-model:owner-claude/opus}/xhigh\n  </note>\n</relay>"
             }
           },
           {
             "type": "assistant",
             "message": {
-              "model": "claude-opus-5-5"
+              "model": "{pin-host-model:owner-claude/opus}"
             },
             "effort": "xhigh"
           }
@@ -1620,13 +1620,13 @@
             "isMeta": true,
             "message": {
               "role": "user",
-              "content": "<relay from=\"coordinator\" session=\"s\" current-time=\"2026-12-04T07:40:25Z\" reason=\"spawn\">\n  Started for you by the coordinator.\n  <note>\nBuild PR 1790.\nGate: G1\nRoute: owner-claude BUILDER opus-5.5/high\nAssignment: g1-1790-s1\n  </note>\n</relay>"
+              "content": "<relay from=\"coordinator\" session=\"s\" current-time=\"2026-12-04T07:40:25Z\" reason=\"spawn\">\n  Started for you by the coordinator.\n  <note>\nBuild PR 1790.\nGate: G1\nRoute: owner-claude BUILDER {pin-model:owner-claude/BUILDER}/high\nAssignment: g1-1790-s1\n  </note>\n</relay>"
             }
           },
           {
             "type": "assistant",
             "message": {
-              "model": "claude-opus-5-5"
+              "model": "{pin-host-model:owner-claude/BUILDER}"
             },
             "effort": "high"
           }
@@ -1669,13 +1669,13 @@
             "isMeta": true,
             "message": {
               "role": "user",
-              "content": "<relay from=\"coordinator\" session=\"s\" current-time=\"2026-12-04T07:40:25Z\" reason=\"spawn\">\n  Started for you by the coordinator.\n  <note>\nBuild PR 1790.\nGate: G1\nRoute: owner-claude BUILDER opus-5.5/high\nAssignment: g1-1790-s1\n  </note>\n</relay>"
+              "content": "<relay from=\"coordinator\" session=\"s\" current-time=\"2026-12-04T07:40:25Z\" reason=\"spawn\">\n  Started for you by the coordinator.\n  <note>\nBuild PR 1790.\nGate: G1\nRoute: owner-claude BUILDER {pin-model:owner-claude/BUILDER}/high\nAssignment: g1-1790-s1\n  </note>\n</relay>"
             }
           },
           {
             "type": "assistant",
             "message": {
-              "model": "claude-opus-5-5"
+              "model": "{pin-host-model:owner-claude/BUILDER}"
             },
             "effort": "high"
           }
@@ -1725,13 +1725,13 @@
             "isMeta": true,
             "message": {
               "role": "user",
-              "content": "<relay from=\"coordinator\" session=\"s\" current-time=\"2026-12-04T07:40:25Z\" reason=\"spawn\">\n  Started for you by the coordinator.\n  <note>\nBuild PR 1790.\nGate: G1\nRoute: owner-claude BUILDER opus-5.5/high\nAssignment: g1-1790-s1\n  </note>\n</relay>"
+              "content": "<relay from=\"coordinator\" session=\"s\" current-time=\"2026-12-04T07:40:25Z\" reason=\"spawn\">\n  Started for you by the coordinator.\n  <note>\nBuild PR 1790.\nGate: G1\nRoute: owner-claude BUILDER {pin-model:owner-claude/BUILDER}/high\nAssignment: g1-1790-s1\n  </note>\n</relay>"
             }
           },
           {
             "type": "assistant",
             "message": {
-              "model": "claude-opus-5-5"
+              "model": "{pin-host-model:owner-claude/BUILDER}"
             },
             "effort": "high"
           }
@@ -1781,13 +1781,13 @@
             "isMeta": true,
             "message": {
               "role": "user",
-              "content": "<relay from=\"coordinator\" session=\"s\" current-time=\"2026-12-04T07:40:25Z\" reason=\"spawn\">\n  Started for you by the coordinator.\n  <note>\nBuild PR 1790.\nGate: G1\nRoute: owner-claude BUILDER opus-5.5/high\nAssignment: g1-1790-s1\n  </note>\n</relay>"
+              "content": "<relay from=\"coordinator\" session=\"s\" current-time=\"2026-12-04T07:40:25Z\" reason=\"spawn\">\n  Started for you by the coordinator.\n  <note>\nBuild PR 1790.\nGate: G1\nRoute: owner-claude BUILDER {pin-model:owner-claude/BUILDER}/high\nAssignment: g1-1790-s1\n  </note>\n</relay>"
             }
           },
           {
             "type": "assistant",
             "message": {
-              "model": "claude-opus-5-5"
+              "model": "{pin-host-model:owner-claude/BUILDER}"
             },
             "effort": "high"
           }
@@ -1838,13 +1838,13 @@
             "isMeta": true,
             "message": {
               "role": "user",
-              "content": "<relay from=\"coordinator\" session=\"s\" current-time=\"2026-12-04T07:40:25Z\" reason=\"spawn\">\n  Started for you by the coordinator.\n  <note>\nBuild PR 1790.\nGate: G1\nRoute: owner-claude BUILDER opus-5.5/high\nAssignment: g1-1790-s1\n  </note>\n</relay>"
+              "content": "<relay from=\"coordinator\" session=\"s\" current-time=\"2026-12-04T07:40:25Z\" reason=\"spawn\">\n  Started for you by the coordinator.\n  <note>\nBuild PR 1790.\nGate: G1\nRoute: owner-claude BUILDER {pin-model:owner-claude/BUILDER}/high\nAssignment: g1-1790-s1\n  </note>\n</relay>"
             }
           },
           {
             "type": "assistant",
             "message": {
-              "model": "claude-opus-5-5"
+              "model": "{pin-host-model:owner-claude/BUILDER}"
             },
             "effort": "high"
           }
@@ -1881,7 +1881,7 @@
               "owner": "toolkit-test-fixture",
               "repo": "fixture",
               "issue_number": 1790,
-              "body": "Toolkit-G2: PASS aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa tier=RISKY\nRoute: host-verified opus-5.5/xhigh pin=owner-claude/opus\nLows: 0\nMediums: 0\n\nReport: evidence/g2/REPORT.md"
+              "body": "Toolkit-G2: PASS aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa tier=RISKY\nRoute: host-verified {pin-model:owner-claude/opus}/xhigh pin=owner-claude/opus\nLows: 0\nMediums: 0\n\nReport: evidence/g2/REPORT.md"
             },
             "effort": {
               "level": "xhigh"
@@ -1895,7 +1895,7 @@
       "payload": {
         "tool_name": "Bash",
         "tool_input": {
-          "command": "gh pr comment 1790 --body-file - <<'EOF'\nToolkit-G2: PASS bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb tier=RISKY\nRoute: host-verified opus-5.5/xhigh pin=owner-claude/opus\nLows: 0\nMediums: 0\n\nReport: evidence/g2/REPORT.md\nEOF"
+          "command": "gh pr comment 1790 --body-file - <<'EOF'\nToolkit-G2: PASS bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb tier=RISKY\nRoute: host-verified {pin-model:owner-claude/opus}/xhigh pin=owner-claude/opus\nLows: 0\nMediums: 0\n\nReport: evidence/g2/REPORT.md\nEOF"
         },
         "effort": {
           "level": "xhigh"
@@ -1915,13 +1915,13 @@
             "isMeta": true,
             "message": {
               "role": "user",
-              "content": "<relay from=\"coordinator\" session=\"s\" current-time=\"2026-12-04T07:40:25Z\" reason=\"spawn\">\n  Started for you by the coordinator.\n  <note>\nReview PR 1790.\nGate: G2\nRoute: owner-claude opus opus-5.5/xhigh\n  </note>\n</relay>"
+              "content": "<relay from=\"coordinator\" session=\"s\" current-time=\"2026-12-04T07:40:25Z\" reason=\"spawn\">\n  Started for you by the coordinator.\n  <note>\nReview PR 1790.\nGate: G2\nRoute: owner-claude opus {pin-model:owner-claude/opus}/xhigh\n  </note>\n</relay>"
             }
           },
           {
             "type": "assistant",
             "message": {
-              "model": "claude-opus-5-5"
+              "model": "{pin-host-model:owner-claude/opus}"
             },
             "effort": "xhigh"
           }
@@ -1950,7 +1950,7 @@
               "owner": "toolkit-test-fixture",
               "repo": "fixture",
               "issue_number": 1790,
-              "body": "Toolkit-G2: PASS aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa tier=RISKY\nRoute: host-verified opus-5.5/xhigh pin=owner-claude/opus\nLows: 0\nMediums: 0\n\nReport: evidence/g2/REPORT.md"
+              "body": "Toolkit-G2: PASS aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa tier=RISKY\nRoute: host-verified {pin-model:owner-claude/opus}/xhigh pin=owner-claude/opus\nLows: 0\nMediums: 0\n\nReport: evidence/g2/REPORT.md"
             },
             "effort": {
               "level": "xhigh"
@@ -1984,13 +1984,13 @@
             "isMeta": true,
             "message": {
               "role": "user",
-              "content": "<relay from=\"coordinator\" session=\"s\" current-time=\"2026-12-04T07:40:25Z\" reason=\"spawn\">\n  Started for you by the coordinator.\n  <note>\nReview PR 1790.\nGate: G2\nRoute: owner-claude opus opus-5.5/xhigh\n  </note>\n</relay>"
+              "content": "<relay from=\"coordinator\" session=\"s\" current-time=\"2026-12-04T07:40:25Z\" reason=\"spawn\">\n  Started for you by the coordinator.\n  <note>\nReview PR 1790.\nGate: G2\nRoute: owner-claude opus {pin-model:owner-claude/opus}/xhigh\n  </note>\n</relay>"
             }
           },
           {
             "type": "assistant",
             "message": {
-              "model": "claude-opus-5-5"
+              "model": "{pin-host-model:owner-claude/opus}"
             },
             "effort": "xhigh"
           }

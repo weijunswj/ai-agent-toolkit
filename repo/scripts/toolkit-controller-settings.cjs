@@ -252,16 +252,21 @@ function renderLines(settings) {
   };
 }
 
-// The pinned route of one member of a stack profile, { model, effort, reviewer } or null: the one place
-// the gate route check and the launch check read a gate's pin (INT-TK421-1515: the registry profiles
+// The pinned route of one member of a stack profile, { model, effort, reviewer, retired } or null: the one
+// place the gate route check and the launch check read a gate's pin (INT-TK421-1515: the registry profiles
 // are defaults and the settings decide). Today it is the registry's pin unchanged; when the owner
 // decides per-gate overrides, only this reader and the settings schema change. Local reads only.
+// `retired` lists the member's earlier pins the registry keeps for gates started before it changed, each
+// { model, effort, until } with `until` in milliseconds (the route check says when they count).
 function gatePin({ registry, profile, member }) {
   const stack = registry && registry.profiles && Object.hasOwn(registry.profiles, profile) ? registry.profiles[profile] : null;
   if (!stack) return null;
-  if (Object.hasOwn(stack.routes || {}, member)) return { model: stack.routes[member].model, effort: stack.routes[member].reasoning, reviewer: false };
+  const retired = (Array.isArray(registry.retired) ? registry.retired : [])
+    .filter(entry => entry && entry.profile === profile && entry.member === member)
+    .map(entry => ({ model: entry.model, effort: entry.reasoning, until: Date.parse(entry.until) }));
+  if (Object.hasOwn(stack.routes || {}, member)) return { model: stack.routes[member].model, effort: stack.routes[member].reasoning, reviewer: false, retired };
   const reviewer = (stack.reviewers || []).find(entry => entry.reviewer_id === member);
-  return reviewer ? { model: reviewer.model, effort: reviewer.reasoning, reviewer: true } : null;
+  return reviewer ? { model: reviewer.model, effort: reviewer.reasoning, reviewer: true, retired } : null;
 }
 
 // The path in the evidence store an older Toolkit saved this repository's settings at: read once, by

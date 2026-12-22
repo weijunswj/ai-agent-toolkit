@@ -11,7 +11,7 @@ const { CapturedStackBinding } = require('./toolkit-stack-selection.cjs');
 const SCHEMA = 'toolkit.v3.claude-task-session.v3';
 const OVERRIDE_SCHEMA = 'toolkit.v3.claude-task-session.parent-only.v4';
 // Exact native IDs only, for the registry models a Claude parent may run on.
-const CLAUDE_NATIVE_MODELS = Object.freeze({ 'haiku-5.5': 'claude-haiku-5-5', 'opus-5.5': 'claude-opus-5-5' });
+const CLAUDE_NATIVE_MODELS = Object.freeze({ 'haiku-5.5': 'claude-haiku-5-5', 'opus-5.6': 'claude-opus-5-6' });
 function claudeNativeModel(route) {
   if (!route || route.provider !== 'anthropic' || !Object.hasOwn(CLAUDE_NATIVE_MODELS, route.model)) fail('CLAUDE_NATIVE_ROUTE_UNSUPPORTED');
   return CLAUDE_NATIVE_MODELS[route.model];

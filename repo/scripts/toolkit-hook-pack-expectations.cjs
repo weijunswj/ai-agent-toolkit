@@ -32,8 +32,40 @@ function contextProblems(expect, context = '') {
   return problems;
 }
 
-// Rows whose meaning changed from base to head: removed, expect changed, or lowered to known-bad.
-function expectationChanges(baseRows, headRows) {
+// A row's stack-registry pin placeholders, so a gate row reads the registry instead of copying a model id or
+// effort that a pin move would leave stale: `{pin-model:<profile>/<member>}` the model in the registry's
+// spelling (a brief's Route line; the gate route check reads it back through registryModel), `{pin-host-model:
+// ...}` the id Claude Code serves it as (a transcript's served model, a launch's model) and `{pin-effort:...}`
+// its effort. An unknown route throws rather than writing a wrong value, unless `keep` leaves it as written.
+const PIN = /\{pin-(model|host-model|effort):([a-z0-9-]+)\/([A-Za-z0-9_-]+)\}/g;
+function pinValue(registry, profile, member, key = 'model') {
+  const pin = require('./toolkit-controller-settings.cjs').gatePin({ registry, profile, member });
+  if (!pin) throw new Error(`the stack registry has no route ${profile}/${member}`);
+  if (key === 'effort') return pin.effort;
+  if (require('./toolkit-gate-route.cjs').registryModel(pin.model) !== pin.model) throw new Error(`the pinned model ${pin.model} does not read back as itself`);
+  return key === 'host-model' ? require('./toolkit-gate-route.cjs').hostModelId(pin.model) : pin.model;
+}
+function fillPins(value, registry, { keep = false } = {}) {
+  if (typeof value === 'string') {
+    return value.replace(PIN, (text, key, profile, member) => {
+      try { return pinValue(registry, profile, member, key); } catch (error) { if (keep) return text; throw error; }
+    });
+  }
+  if (Array.isArray(value)) return value.map(item => fillPins(item, registry, { keep }));
+  if (value && typeof value === 'object') return Object.fromEntries(Object.entries(value).map(([key, item]) => [fillPins(key, registry, { keep }), fillPins(item, registry, { keep })]));
+  return value;
+}
+
+// Rows whose meaning changed from base to head: removed, expect changed, or lowered to known-bad. With
+// `registry` (the base commit's stack registry) both sides are read with their pin placeholders filled from
+// it, so a row is unchanged when it runs the same at the base: a row that swaps a copied model id or effort
+// for the placeholder reading it needs no reason, and one whose placeholder now names a route with another
+// value at the base does. A pin move itself changes the registry, not the rows that read it.
+function expectationChanges(baseRows, headRows, registry = null) {
+  if (registry) {
+    baseRows = baseRows.map(row => fillPins(row, registry, { keep: true }));
+    headRows = headRows.map(row => fillPins(row, registry, { keep: true }));
+  }
   const head = new Map(headRows.map(row => [row.id, row]));
   const changes = [];
   for (const before of baseRows) {
@@ -82,4 +114,4 @@ function ownerMessageProblems(host, name, stdout) {
   return line === null ? [] : [`${name} showed the owner a message that names no owner step: ${String(line).slice(0, 160)}`];
 }
 
-module.exports = Object.freeze({ ownerMessageProblems, contextProblems, expectErrors, expectationChanges, explainedRows });
+module.exports = Object.freeze({ ownerMessageProblems, contextProblems, expectErrors, expectationChanges, explainedRows, fillPins, pinValue });
