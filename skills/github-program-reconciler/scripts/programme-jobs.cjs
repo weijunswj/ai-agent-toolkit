@@ -39,18 +39,28 @@ const sliceText = name => `slice ${name}`;
 function taskPrHeads(doc) {
   const prs = new Map([doc?.pr, ...listOf(doc?.prs)].filter(pr => isNumber(pr?.number)).map(pr => [pr.number, pr]));
   const headPr = new Map(listOf(doc?.private?.pr_heads).map(entry => [entry.head, entry.pr]));
-  for (const pr of prs.values()) if (isSha(pr.head) && !headPr.has(pr.head)) headPr.set(pr.head, pr.number);
+  for (const pr of [doc?.pr, ...prs.values()]) if (isNumber(pr?.number) && isSha(pr.head) && !headPr.has(pr.head)) headPr.set(pr.head, pr.number);
   return { prs, headPr };
 }
 
-// The heads a task keeps (private.pr_heads) with those read live (programme-job-heads.cjs: [{ pr, head, now }]) among
-// them, oldest first: one its pull request has moved on from goes before every kept one, so the newest stays last.
+// The heads a task keeps (private.pr_heads) with those read live (programme-job-heads.cjs: [{ pr, head, now, record }])
+// among them, oldest first: one its pull request has moved on from goes before every kept one, so the newest stays last.
+// The task's own pull requests among them (`record`) join its list as read, so a job holds the one it returned on
+// before any pass lists it (#1808 row 238).
 function withHeads(doc, seen) {
   if (!seen.length) return doc;
+  const records = new Map(seen.filter(entry => entry.record).map(entry => [entry.record.number, entry.record]));
   const kept = listOf(doc.private?.pr_heads);
   const fresh = seen.filter(entry => !kept.some(item => item.head === entry.head));
   const plain = now => fresh.filter(entry => entry.now === now).map(({ pr, head }) => ({ pr, head }));
-  return { ...doc, private: { ...doc.private, pr_heads: [...plain(false), ...kept, ...plain(true)] } };
+  return { ...doc, ...(records.size ? { prs: [...listOf(doc.prs).filter(pr => !records.has(pr.number)), ...records.values()] } : {}),
+    private: { ...doc.private, pr_heads: [...plain(false), ...kept, ...plain(true)] } };
+}
+
+// The task with each of its pull requests in `ended` (Map: number -> MERGED or CLOSED) read as over.
+function withEnded(doc, ended) {
+  const over = pr => (ended.has(pr?.number) ? { ...pr, state: ended.get(pr.number) } : pr);
+  return { ...doc, pr: over(doc.pr), ...(doc.prs === undefined ? {} : { prs: doc.prs.map(over) }) };
 }
 
 const newJob = name => ({ name, gate: { role: null, state: null, session_id: null, route: null, returns: [] }, review: { state: null, verdicts: [] },
@@ -227,7 +237,7 @@ class TaskJobs {
 
   // The task's document as job `name` alone sees it. Its tracked pull request is the one the task tracks when that is
   // its own, else the newest it holds, known by its number, state and head only. The task's own job also keeps the
-  // tracked one while nothing says whose it is.
+  // tracked one while nothing says whose it is, or none while it holds none.
   view(name) {
     const doc = this.#doc;
     if (!this.named) return doc;
@@ -237,8 +247,9 @@ class TaskJobs {
     const { prs } = taskPrHeads(doc);
     const tracked = doc.pr?.number;
     const mine = held.has(tracked) || (isNumber(tracked) && this.#holder(tracked) === name);
-    const unsaid = name === MAIN && !others(tracked) && (!isNumber(tracked) || !this.#searching().length);
-    const pr = mine || unsaid ? doc.pr : this.#known([...held].filter(number => prs.has(number)).sort((a, b) => b - a)[0]);
+    const newest = [...held].filter(number => prs.has(number)).sort((a, b) => b - a)[0];
+    const unsaid = name === MAIN && (isNumber(tracked) ? !others(tracked) && !this.#searching().length : newest === undefined);
+    const pr = mine || unsaid ? doc.pr : this.#known(newest);
     return { ...doc, ...own, pr, prs: this.#listed(number => !others(number)),
       // The candidate branch is the tracked pull request's, so it goes with it.
       candidate: pr === doc.pr ? doc.candidate : noCandidate(),
@@ -337,4 +348,4 @@ function boundSessions(list, live, limit) {
   return kept;
 }
 
-module.exports = Object.freeze({ MAIN, JOBS_LIMIT, TaskJobs, jobsProblems, sliceText, taskPrHeads, withHeads });
+module.exports = Object.freeze({ MAIN, JOBS_LIMIT, TaskJobs, jobsProblems, sliceText, taskPrHeads, withEnded, withHeads });

@@ -188,6 +188,16 @@ test('row 146: the FIX reader takes every list line, table row and sentence, and
   assert.deepEqual([on('Not written yet.'), fixItems('## WHY\n\n### FIX\n\nA bug report.', layout), fixItems('', layout)], [[], [], []]);
   assert.equal(on('One.\n\n<!-- never closed\n- hidden?'), null, 'a comment left open is said, never guessed at');
   assert.equal(on('```\nnever closed'), null, 'a page that cannot be split is said, never read as no FIX part');
+  // #1808 row 152 (PR 2211 G2 L7): a FIX part written in another way is said, never read as none. Red on 8c9365b.
+  const odd = heading => fixItems(PAGE.replace('### FIX\n\nF.', `${heading}\n\n- Switch the sweep on.`), layout);
+  for (const heading of ['### FIX (owner, 3 Dec)', '### Fix: the sweep', '## FIX (owner, 3 Dec)', '#### FIX', '**FIX (owner, 3 Dec):**']) assert.equal(odd(heading), null, heading);
+  assert.equal(on('```\n- Switch the sweep on.\n```'), null, 'items only inside a code block');
+  assert.equal(fixItems(PAGE.replace('### FIX\n\nF.', '```\n### FIX\n\n- Switch the sweep on.\n```'), layout), null, 'the whole part inside a code block');
+  assert.equal(fixItems(PAGE.replace('### FIX\n\nF.', '### FIX (owner, 3 Dec)\n\n- One.\n\n### FIX\n\n- Two.'), layout), null, 'a second part that would be missed');
+  assert.deepEqual(on('- One.\n\n### FIX (owner, 3 Dec)\n\n- Two.'), ['One.', 'Two.'], 'under the FIX heading itself its items are read');
+  // No FIX part at all, an empty one, and a heading that only mentions the word still read as nothing to check.
+  assert.deepEqual([fixItems(PAGE.replace('### FIX\n\nF.\n', ''), layout), on(''), odd('### ROWS (problem, then fix)')], [[], [], []]);
+  assert.deepEqual(fixItems(PAGE.concat('\n## Notes\n\n```\n### FIX\n```\n'), layout), ['F.'], 'an example in a code block beside a read FIX part');
   const many = shownItems(on(Array.from({ length: 23 }, (_, i) => `- item ${i + 1} ${'x'.repeat(i ? 0 : 400)}`).join('\n')));
   assert.deepEqual([many.length, many[0].length, many.at(-1)], [21, 300, 'and 3 more: read the FIX part on the page']);
 });

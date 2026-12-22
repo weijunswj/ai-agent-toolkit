@@ -127,8 +127,6 @@ function parseArgs(argv = process.argv.slice(2)) {
     disableUpdateReports: false,
     updateReportRetentionDays: 0,
     updateReportRetentionDaysExplicit: false,
-    enableUpdateReportOpen: false,
-    disableUpdateReportOpen: false,
     enableCodexPluginAutoRefresh: false,
     disableCodexPluginAutoRefresh: false,
     suppressUpdateReport: false,
@@ -171,8 +169,6 @@ function parseArgs(argv = process.argv.slice(2)) {
       args.updateReportRetentionDays = Number(arg.slice('--update-report-retention-days='.length));
       args.updateReportRetentionDaysExplicit = true;
     }
-    else if (arg === '--enable-update-report-open') args.enableUpdateReportOpen = true;
-    else if (arg === '--disable-update-report-open') args.disableUpdateReportOpen = true;
     else if (arg === '--enable-codex-plugin-auto-refresh') args.enableCodexPluginAutoRefresh = true;
     else if (arg === '--disable-codex-plugin-auto-refresh') args.disableCodexPluginAutoRefresh = true;
     else if (arg === '--suppress-update-report') args.suppressUpdateReport = true;
@@ -189,7 +185,7 @@ function parseArgs(argv = process.argv.slice(2)) {
       printHelp();
       process.exit(0);
     } else {
-      throw new Error(`Unknown argument: ${arg}`);
+      throw new Error(`Unknown argument: ${arg}. Run the bridge with --help for the options to use instead.`);
     }
   }
 
@@ -204,9 +200,6 @@ function parseArgs(argv = process.argv.slice(2)) {
   }
   if (args.enableAutoSync && args.disableAutoSync) {
     throw new Error('--enable-auto-sync and --disable-auto-sync cannot be used together');
-  }
-  if (args.enableUpdateReportOpen && args.disableUpdateReportOpen) {
-    throw new Error('--enable-update-report-open and --disable-update-report-open cannot be used together');
   }
   if (args.enableUpdateReports && args.disableUpdateReports) {
     throw new Error('--enable-update-reports and --disable-update-reports cannot be used together');
@@ -286,8 +279,6 @@ function printHelp() {
     '  --disable-update-reports',
     '  --update-report-retention-days <days>',
     '                                positive integer, default: 7',
-    '  --enable-update-report-open compatibility alias for failure-only opening; successful reports remain closed',
-    '  --disable-update-report-open retain failure-only opening; successful reports remain closed',
     '  --enable-codex-doc-limit        owner choice: keep Codex project_doc_max_bytes raised to 65536',
     '  --disable-codex-doc-limit       leave Codex project_doc_max_bytes alone',
     '  --setup-rows-seen <app>         that app\'s setup showed this release\'s rows: record them as seen',
@@ -1001,7 +992,6 @@ function applyRequestedState(state, args) {
     next.last_repo_update_status = 'configured';
     next.last_repo_update_error = '';
   }
-  if (args.enableUpdateReportOpen || args.disableUpdateReportOpen) next.update_report_open_enabled = false;
   if (args.enableUpdateReports) next.update_report_enabled = true;
   if (args.disableUpdateReports) next.update_report_enabled = false;
   if (args.updateReportRetentionDaysExplicit) next.update_report_retention_days = args.updateReportRetentionDays;

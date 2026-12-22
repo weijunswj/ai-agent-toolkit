@@ -521,7 +521,7 @@ test('show --queue lists the pull request cycles running against this computer\'
     return json ? JSON.parse(out) : out;
   };
   const cycles = [{ issue: 2, slice: null, role: 'G1', assignment: 'g1-2-x', pr: null, head: null, quiet: false }, { issue: 3, slice: null, role: null, assignment: null, pr: 33, head: null, quiet: false }];
-  assert.deepEqual(show(2, true).lanes, { cycles, live: 2, cloud: false, unseen: '' });
+  assert.deepEqual(show(2, true).lanes, { cycles, live: 2, cloud: false, unseen: '', passed: [] });
   assert.equal(show(2, true).queue.next, null, 'the open pull request of #3 holds its lane until it merges or closes');
   // #2 is at work, so the next free lane goes to another conflict-free slice of it first, then #4 (#1808 row 181).
   assert.deepEqual((({ next, more, then }) => [next, more, then])(show(3, true).queue), [2, true, 4]);
@@ -631,7 +631,7 @@ test('red-first (#1808 row 181): a task at work stays in its place for another s
   assert.deepEqual([queue.next, queue.more, queue.then], [2, true, 3]);
   assert.deepEqual(queue.rows.map(row => [row.issue, row.more, row.why]), [[2, true, 'at work now, another conflict-free slice can start beside its running one, if it has one'], [3, false, 'can start'], [4, false, 'can start']]);
   assert.equal(state.freeLanePick(parent, children, facts), 2);
-  assert.equal(state.queueAhead(parent, children, facts, 4)?.issue, 3, 'a task at work never holds a later start back');
+  assert.deepEqual(state.tasksAhead(parent, children, facts, 4), [{ issue: 2, number: 1, working: true }, { issue: 3, number: 2, working: false }], 'a start is asked about the task at work too, in queue order');
   const shown = f.command(['show', '--queue'], { writer: null });
   assert.equal(shown.error, undefined, shown.error?.message);
 });
@@ -643,9 +643,9 @@ test('#1808 row 181: of two tasks sharing a queue number, the lower issue number
   const { parent, children, facts } = boardOf(f);
   assert.equal(state.freeLanePick(parent, children, facts), 3);
   assert.equal(state.explainQueue(parent, children, facts).next, 3);
-  assert.deepEqual(state.queueAhead(parent, children, facts, 7), { issue: 3, number: 1 });
-  assert.equal(state.queueAhead(parent, children, facts, 3), null);
-  assert.deepEqual(state.queueAhead(parent, children, facts, 5), { issue: 3, number: 1 });
+  assert.deepEqual(state.tasksAhead(parent, children, facts, 7), [{ issue: 3, number: 1, working: false }]);
+  assert.deepEqual(state.tasksAhead(parent, children, facts, 3), []);
+  assert.deepEqual(state.tasksAhead(parent, children, facts, 5).map(task => task.issue), [3, 7]);
 });
 
 test('show --queue says "can start" on each task that can, whatever its `after` names, and never on one that cannot', () => {
@@ -706,7 +706,8 @@ test('show --queue lists every open task by its number with whether it can start
 });
 
 // #1546 row 161: the turn end names the working lane with the highest queue number to pause for governance work,
-// so the cache keeps each working chat's queue number, and a task with none keeps null (never a guess).
+// so the cache keeps each working chat's queue number, and a task with none keeps null (never a guess), with the slice
+// whose interrupt frees a lane (#1808 row 218).
 test('red-first: the cache keeps each working chat with its task\'s queue number', () => {
   const f = fixture([{ issue: 2 }, { issue: 3, lifecycle: 'ACTIVE' }, { issue: 4, lifecycle: 'ACTIVE', order: 0 }, { issue: 5, lifecycle: 'ACTIVE', order: 0, urgent: true }]);
   const bind = (issue, n) => f.mutate(issue, doc => ({ gate: { ...doc.gate, role: 'G1', state: 'ACTIVE', assignment: { id: `g1-${issue}-x`, role: 'G1' } },
@@ -717,7 +718,7 @@ test('red-first: the cache keeps each working chat with its task\'s queue number
   const { error, dir } = f.command(['attention'], { writer: null });
   assert.equal(error, undefined, error?.message);
   const cache = attentionCache.readCache(f.binding.repository, { attentionDir: path.join(dir, 'attention'), now: () => new Date(epoch).toISOString() });
-  assert.deepEqual(cache.lanes.working.map(({ issue, queue }) => [issue, queue]), [[3, 2], [4, null], [5, 0]], cache.lanes_unknown);
+  assert.deepEqual(cache.lanes.working.map(({ issue, queue, frees }) => [issue, queue, frees]), [[3, 2, 'main'], [4, null, 'main'], [5, 0, 'main']], cache.lanes_unknown);
 });
 
 // #1808 rows 184 and 192 (INT-TK1808-4, -8): queue 0 is for urgent work (CI speed work, dependency updates).
@@ -745,8 +746,8 @@ test('red-first (#1808 rows 184, 192): queue 0 holds several tasks ahead of ever
   assert.deepEqual(queue.rows.map(row => [row.number, row.issue]), [[0, 5], [0, 7], [0, 9], [1, 2], [2, 3]]);
   assert.equal(queue.next, 5, 'the free-lane pick takes queue 0 first, the oldest filed of them');
   assert.equal(state.freeLanePick(doc, children, facts), 5);
-  assert.deepEqual(state.queueAhead(doc, children, facts, 2), { issue: 5, number: 0 });
-  assert.equal(state.queueAhead(doc, children, facts, 5), null);
+  assert.deepEqual(state.tasksAhead(doc, children, facts, 2).map(task => task.issue), [5, 7, 9]);
+  assert.deepEqual(state.tasksAhead(doc, children, facts, 5), []);
   // Any other number takes a task off queue 0; --shift moves nobody for 0.
   const off = f.command(['number', '--set', '7=3', '--reason', 'CI fix landed']);
   assert.deepEqual(off.result.changed, [{ issue: 7, from: 0, to: 3, urgent: false }]);

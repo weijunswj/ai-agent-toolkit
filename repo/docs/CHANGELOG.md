@@ -1,15 +1,49 @@
 # Toolkit Changelog
 
-## 3.340.4
+## 3.341.2
 
 ### Fixed
 
-- **An update failure only one app has opens one window:** with no network or no Git in only one of Codex and Claude Code, the other app's good start closed the problem, so the report opened again at every turn. Such a failure is now closed only by an app that met it. A problem of Toolkit's own folder is still closed by either app. A Claude Code start without Git now gets its report too, instead of only a line that the hook was skipped.
-- **A check that could not read closes nothing:** when Python was missing or slow, Codex's config was not read and an open problem with it was closed, then opened again. That start now leaves the problem open. The same holds for an old helper file, Claude Code's settings, and Toolkit's records of the subagent limit, of its saved keys and of its copies in Antigravity: a record that is unreadable or damaged no longer counts as no record.
-- **Different failures open their own report:** the first and second check of Toolkit's own files, a copy in use and a missing setup helper, a locked git index and one without write rights, and damaged and unreadable global rules no longer count as one problem. Failed fetches still count as one, and so do failures inside Codex's setup helper; the bridge guide lists which failures count as one. The report of a failed fetch now gives git's own reason. A problem already open when this version arrives can open one more time.
-- **With update reports turned off, Claude Code starts are quick again:** a finished update now closes its open problems, so the next start no longer runs the whole update.
-- **Update reports say what the folder is on:** when an update did not happen, the details no longer call the published commit the one Toolkit was updated to. They name the folder's real commit, say it did not move, and name the published commit as not applied.
-- **A failed save opens no window, and the session line names the real problem:** the report opens only after its record is saved, so a record that fails at every start no longer opens it each time, and the session line names the problem even when nothing can be saved. When the report itself cannot be written, the line still names the problem and says so.
+- **Owner questions are read in one place:** the turn-end check and the prompt hook now use one reading of what a reply asks, so a bare "A" from the owner is held whenever another open question could take it. Choices in a line with the question mark after them or on the next line, a line that recaps an earlier choice and asks again, and lettered choices with no question mark no longer send the letter to the wrong question. Where it is unsure whether a line asks, the letter is held.
+- **Unkept questions are told, plain steps are not:** a lettered question with its question mark after the choices is now said to be not kept, and steps such as "open tab A. Then open tab B." are no longer sent back. A question whose number stands inside the bold (`**1. Which one?**`) is kept like any other.
+- **Changed choices are noticed:** when a listed question is shown again with really different choices, even by one word such as "stop" for "start", the agent is told once to close it and ask again, and the owner's letter is held until then.
+- **The Needs you list names its own questions:** a question named only elsewhere in the reply counts as left out, and a pick mark inside a choice no longer makes a question look incomplete at every turn end.
+
+### Removed
+
+- **Old setup flags and answers:** setup no longer takes `--codex-delegation-control`, `--enable-update-report-open`, `--disable-update-report-open`, `--skip-update-report-open` or `--keep-update-report-open`, and the Codex helper question no longer takes the old `skip`, `ram-safe` or `advanced` answers. The bridge no longer takes `--enable-update-report-open` or `--disable-update-report-open`. Each one changed nothing or only renamed a current answer; each is now refused before setup writes anything, and the message says what to use instead: the accepted helper answers, or `--help` for a flag. Use `--codex-helper-capacity one-helper` (or `keep`, `custom`, `root-only`, `remove`).
+- **The Codex `migrate` helper answer:** the helper question no longer offers Migrate legacy setting, and the setup summary no longer prints the "Old Toolkit helper block migrated" line. An ordinary helper answer (one helper or a custom count) now replaces the old Toolkit helper block (one helper, depth 1): setup shows the exact preview, then writes it with backup, restore and drift checks, asking no `apply` for Toolkit's own block; Remove also reaches that block and asks for `apply`; Keep current leaves it as it is.
+- **The fixed refresh notice:** the controller rules and the repository rules skill no longer ask an agent to print a set sentence after an in-gate refresh. The agent still continues in the same session, and reading files still does not reload hooks, tools or permissions.
+- **The repository map in the plugin check:** the Claude Code and Codex plugin checks no longer require `repo/ARCHITECTURE.md` in the installed copy, since nothing reads it at run time, so a map-only edit no longer marks an installed plugin as stale.
+
+### Changed
+
+- **No-backwards-compatibility rule:** this repository's `AGENTS.md` now also lets a reader upgrade data older versions stored (state documents, store files, page markers) until every known store is upgraded, with its removal trigger named, and says neither exception discards active or unknown recovery effects.
+
+## 3.341.1
+
+### Fixed
+
+- **A dropped row or a plan link never blocks a close by its own characters:** a task page's rows table is now drawn with the tildes of a dropped row's text and a pipe in the plan link escaped, so the closing check reads every row as drawn. A row struck through only up to an escaped tilde, which GitHub shows as open, no longer counts as dropped.
+- **A FIX part written in another way is said, not missed:** under a heading such as `### FIX (owner, 3 Dec)`, or with its items only in a code block, a task's FIX part now reads as "could not be read", so whoever closes the task is asked to check it on the page.
+- **Live lanes are only ever saved as 1 to 9:** the settings code refuses any other number. When a change of another setting replaces an older saved value such as `uncapped`, it says so and records it, as the controller takeover does.
+- **A wait for a build slot is read part by part:** "build slots are full, its G1 starts when one frees" no longer shows a task as Blocked, and "lanes are busy - another task must land first" no longer hides the real wait after the dash. A bracket is read the same way, unless it only counts or lists what fills the slots.
+
+## 3.341.0
+
+### Added
+
+- **A lane start asks whether a lower queue number can take one more lane:** a new plan or build is refused (`QUEUE_ORDER`) while any task ahead of it in the queue has open rows and is not blocked, on hold or waiting on the owner, even with work already running on it or a wait on its own pull request. One refusal names every such task in queue order with the command to run again. `assign` and `reopen` take `--queue-full "<task>=<why>; <task>=<why>"` to say why each can take no more lanes now; the refusal says how long the answers may be, the gate log keeps them and `show --queue` shows them. Reviews, fix rounds, successors and urgent work (queue 0) are never asked, and `--queue-skip` with the owner's decision record still passes. Holder orders take both options too.
+
+### Fixed
+
+- **A passed review is accepted on the pull request it names:** `return --consume` finds the pull request a return was made on by the head it names, read live from GitHub, whether it is open, merged on its own or carried to main by a merge train. A pull request opened, reviewed and landed between two passes was listed on no job, so its passed review was refused and its job kept counting as a build at work. Only the task's own pull request counts: its body names the task, and the controller's account or a bot opened it.
+- **A merge train's review is accepted for a member no pass has listed yet:** the train still has to have really carried a pull request of the task.
+- **A pass moves a task on from a merged pull request that has returns on it:** those returns no longer hold every write of the task, so its other open and merged pull requests are listed again.
+- **A landed pull request holds no lane:** before a start is refused at the lane cap, each counted pull request is read live, and one merged or closed since the last pass gives its lane up. If that read fails, the refusal stands and says so.
+- **A returned plan, or a build that landed long ago, holds no lane:** a new plan on that job no longer counts the old build again.
+- **A build keeps its lane until its pull request merges or closes, listed by a pass or not:** also once its review passed, when a review or fix round is lost before it returns, and beside a new plan.
+- **Governance advice at a full cap names what really frees a lane:** the turn-end check names the plan, or build with no pull request yet, with the highest queue number, and says to interrupt it, since stopping its chat alone frees nothing. When every lane is a pull request's, it says that no pause frees one, and what does.
 
 ## 3.340.3
 

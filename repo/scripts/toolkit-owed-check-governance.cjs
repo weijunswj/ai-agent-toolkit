@@ -44,10 +44,11 @@ function governanceStarts(cache, tasks) {
   return tasks.filter(issue => !busy.has(issue));
 }
 
-// Governance setup goes first (#1546 row 161, INT-TK421-1768): with every lane in use, the chat of the working
-// lane with the highest queue number pauses (its turn stops; it keeps its context) so the task a governance row
-// waits on can start in its lane, and it is resumed once that gate is done. Lanes that cannot be read are the
-// free-lane check's note. `liveLanes` reads the lane cap.
+// Governance setup goes first (#1546 row 161, INT-TK421-1768): with every lane in use, a gate gives its lane to the task
+// a governance row waits on. A lane is a pull request's cycle, so only interrupting a plan, or a build with no pull
+// request yet, frees one (the cache's `frees`): of those the one with the highest queue number is named, its chat keeping
+// its context for the assignment that goes on from there. With none, the entry says so and what does start the
+// governance gate (#1808 row 218). Lanes that cannot be read are the free-lane check's note. `liveLanes` reads the lane cap.
 // A lane already paused for that task (`paused`, toolkit-owed-check-paused.cjs) is enough: no second one is named.
 function governancePause({ cache, governed, liveLanes, paused = [] }) {
   if (!governed.length || !cache?.lanes || paused.some(entry => entry.for === governed[0])) return [];
@@ -55,13 +56,18 @@ function governancePause({ cache, governed, liveLanes, paused = [] }) {
   try { live = liveLanes(); } catch { live = null; }
   if (!Number.isInteger(live)) return [];
   if (live - cache.lanes.in_use > 0) return [];
-  const others = cache.lanes.working.filter(entry => !governed.includes(entry.issue));
-  if (!others.length) return [];
-  const top = others.every(entry => entry.queue !== null) ? others.reduce((best, entry) => (entry.queue > best.queue ? entry : best)) : null;
   const task = governed[0];
-  const pause = top ? `pause #${top.issue}'s chat, the working lane with the highest queue number (${top.queue})` : 'pause the chat of the working lane with the highest queue number (not every working lane has its queue number here, so show --queue names it)';
-  return [{ key: `govpause:${task}:${top ? top.issue : 'unknown'}`, section: 'govpause', daily: true, live: true,
-    text: `every lane is in use (${cache.lanes.in_use} ${cache.lanes.in_use === 1 ? 'lane' : 'lanes'} in use, cap ${live}) while governance waits on #${task}: ${pause}, start #${task}'s gate in its lane, and resume the paused chat once #${task}'s gate is done` }];
+  const item = (which, step) => [{ key: `govpause:${task}:${which}`, section: 'govpause', daily: true, live: true,
+    text: `every lane is in use (${cache.lanes.in_use} ${cache.lanes.in_use === 1 ? 'lane' : 'lanes'} in use, cap ${live}) while governance waits on #${task}: ${step}` }];
+  const others = cache.lanes.working.filter(entry => !governed.includes(entry.issue));
+  const free = others.filter(entry => entry.frees);
+  const then = `start #${task}'s gate in its lane, and assign the interrupted gate again once #${task}'s gate is done`;
+  if (others.some(entry => entry.frees === null) || free.some(entry => entry.queue === null)) {
+    return item('unknown', `interrupt the plan, or build with no pull request yet, that has the highest queue number (not every working gate's lane or queue number is known here, so show --queue names it), ${then}`);
+  }
+  if (!free.length) return item('none', `no chat at work holds a plan or a build with no pull request yet, so no pause or interrupt of one frees a lane. #${task}'s gate starts once a pull request that holds a lane merges or closes, or the owner raises the cap (toolkit governance, Live lanes)`);
+  const top = free.reduce((best, entry) => (entry.queue > best.queue ? entry : best));
+  return item(top.issue, `interrupt #${top.issue}'s gate on slice ${top.frees}, the one with the highest queue number (${top.queue}) whose lane an interrupt frees, ${then}`);
 }
 
 // The programme file behind this Toolkit (INT-TK421-1531): the merged programme file, from this
