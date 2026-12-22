@@ -1868,7 +1868,9 @@ function gateChatRule(name, doc) {
 const inEachJob = (name, doc) => jobsOf(doc).views().flatMap(({ doc: view }) => gateChatRule(name, view));
 const finishedGatesOf = doc => inEachJob('finishedGatesOf', doc);
 const workingGates = doc => inEachJob('workingGates', doc);
-const workingChats = doc => require('./gate-chat-close.cjs').workingChats(jobsOf(doc).views(), view => gateChatRule('workingGates', view));
+function workingChats(doc) {
+  return require('./gate-chat-close.cjs').workingChats(jobsOf(doc).views(), view => gateChatRule('workingGates', view));
+}
 const unseenReturns = doc => inEachJob('unseenReturns', doc);
 // Across jobs only a chat known by its session counts as the same one: a chat recorded without an ID never hides
 // another job's.

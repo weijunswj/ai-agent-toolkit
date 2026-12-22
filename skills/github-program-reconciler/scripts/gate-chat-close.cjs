@@ -79,9 +79,9 @@ function workingGates(doc, facts) {
 function workingChats(views, gatesOf) {
   const chats = new Map();
   for (const { name, doc } of views) {
-    const { state, assignment, returns } = doc.gate || {};
+    const { state, assignment, returns } = doc?.gate || {};
     const atWork = ['ASSIGNED', 'ACTIVE'].includes(state) ? assignment?.id : null;
-    const pending = ['OPEN', 'DRAFT'].includes(doc.pr?.state) || doc.private?.fix_round?.assignment === atWork
+    const pending = ['OPEN', 'DRAFT'].includes(doc?.pr?.state) || doc?.private?.fix_round?.assignment === atWork
       || (returns || []).some(entry => entry.assignment === atWork && isSha(entry.at_head));
     const frees = assignment?.role === 'G0' || (assignment?.role === 'G1' && !pending) ? name : false;
     for (const entry of gatesOf(doc)) chats.set(entry.session, chats.get(entry.session) || (atWork && entry.assignment === atWork ? frees : false));
