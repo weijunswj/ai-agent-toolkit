@@ -933,7 +933,7 @@ function owedList({ root, repository, transcript, cache, cacheModule, refreshing
   const waitingStarts = waitingRead.entries;
   items.push(...waitingRead.items);
   unread.addAll(waitingRead.notes);
-  // So is one the app's safety check refused: only the owner's yes starts it (`denied`).
+  // So is one the owner said No to: only they bring it up again (`denied`, the held starts).
   const cover = require('./toolkit-claude-waiting-launches.cjs').coverOf(waitingStarts, waitingRead.denied);
   const refusedStarts = [...waitingStarts, ...waitingRead.denied];
   // Ready work nobody is on, and the gates parked for it: only here, in a Claude desktop controller chat (row 10).
@@ -1150,7 +1150,6 @@ const LIVE_WORK = 'If it refuses because the session still has live work, first 
 const UAT_EVIDENCE = 'Before naming an owner test (UAT), check whether evidence you can read settles it (an agent UAT that passed, the merged pull request\'s UAT: line, the checks at its head); if it does, record that instead of asking.';
 const SECTIONS = Object.freeze({
   waitmiss: { title: 'Owner turn ended without the waiting session starts', step: () => `Start each first at the owner's next message, before any other tool call, with its same title and brief (${require('./toolkit-claude-waiting-launches.cjs').listCommand()} prints them); the prompt hook lists them at the top of that turn. Never retry it in this turn: a start after this stop may be refused because of the stop. While starts wait keep chained background work short: an owner message sent into a running turn opens no turn. It is not the owner's step: keep it off the Needs you list: the owner owes no go-ahead for it.` },
-  denied: { title: 'Gate starts the app\'s safety check refused', step: () => require('./toolkit-claude-waiting-launches.cjs').HELD_STEPS.denied },
   declined: { title: 'Work that waits on a start the owner said no to', step: () => require('./toolkit-claude-waiting-launches.cjs').HELD_STEPS.declined },
   winddown: { title: 'This chat\'s transcript passed the owed check\'s read window', step: () => `Ask the owner once, in plain words, whether to wind this chat down and hand over to a fresh controller chat; this check never asks again in this chat. Record their answer: \`${windDownCommand('yes')}\` or \`${windDownCommand('no')}\`. On yes this chat starts no new gate or session, lets the ones in flight finish their turns and lands what is ready, and this check asks for the handover at the first quiet point (no landing in flight, no session this chat started still working). On no nothing more is asked.` },
   windstart: { title: 'Sessions started after the owner chose to wind down', step: () => 'The owner chose to wind this chat down: start no new gate or session here. Let each one listed finish its turn or stop it; new work waits for the next controller chat.' },

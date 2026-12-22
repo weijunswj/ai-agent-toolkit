@@ -195,7 +195,7 @@ class ParkedGates {
 
   // The gates to start parked: the next gate of every builder and planner at work, the next round of a review at
   // its first round or failed at any, and the lowest queue number that can start (`picks`), each with nobody parked
-  // or waiting to start for it and no start the app's safety check refused (`cover.refused`). `landing` is the live
+  // or waiting to start for it and no start the owner said No to (`cover.refused`). `landing` is the live
   // read of the open pull requests.
   items({ cover, lanes, landing, picks = true }) {
     const out = [];
