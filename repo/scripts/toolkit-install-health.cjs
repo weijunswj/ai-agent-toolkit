@@ -302,7 +302,7 @@ class ToolkitInstallHealthCheck {
     found.add('projects-skill', this.#projectsSkillCheck());
     found.add('account-plugin', this.#accountPluginCheck());
     const refresh = this.#antigravity?.run();
-    if (refresh && sessionRefreshLooked(refresh)) found.add('antigravity-skills', sessionRefreshCheck(refresh));
+    if (refresh) found.add('antigravity-skills', sessionRefreshCheck(refresh), { unread: !sessionRefreshLooked(refresh) });
     return { version: this.#expectedVersion, ...found.result() };
   }
 }

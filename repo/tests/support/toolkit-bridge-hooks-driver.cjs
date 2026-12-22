@@ -27,6 +27,16 @@ const MODES = {
       if (JSON.parse(fs.readFileSync(path.join(stagePath, 'state.json'), 'utf8')).open_action_report) throw new Error('EPERM: the record is in use');
     },
   },
+  // The record can never be written.
+  'nothing-saved': {
+    beforeHubReplacement: () => { throw new Error('EPERM: the record is in use'); },
+  },
+  // The record can be written until the hub sync failed.
+  'failed-sync-unsaved': {
+    beforeHubReplacement: ({ stagePath }) => {
+      if (JSON.parse(fs.readFileSync(path.join(stagePath, 'state.json'), 'utf8')).last_repo_update_status === 'sync-delegation-failed') throw new Error('EPERM: the record is in use');
+    },
+  },
   // Another session start's notice took the owed lines just before this run marks them.
   'said-before-mark': {
     beforeUnrecordedMark: () => edit((state) => {

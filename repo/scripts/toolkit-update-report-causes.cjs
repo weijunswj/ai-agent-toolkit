@@ -153,10 +153,12 @@ function repoProblem(repo = {}) {
   const error = String(repo.error || '');
   if (!FAILED_REPO_STATUSES.includes(repo.status)) return null;
   if (repo.status === 'skipped' && (!error || error === REPO_ERRORS.READERS_BUSY)) return null;
-  // Which of Toolkit's own checks failed, or git's own words for a step that has only one error here.
-  const reason = repo.kind || (repo.reason ? digest([ownWords(repo.reason)]) : '');
+  const words = repo.reason ? digest([ownWords(repo.reason)]) : '';
+  // Which of Toolkit's own checks failed, or git's own words for a step that has only one error here. Every failed
+  // fetch is one problem: its words change with the network, so they only count as its facts.
+  const reason = repo.kind || (error === REPO_ERRORS.FETCH_FAILED ? '' : words);
   // The commit the run stopped at, not where it began: a second start begins where the first one ended.
-  return { ...updateKey(repo.status, error, reason), facts: [repo.status, error, repo.toCommit || ''] };
+  return { ...updateKey(repo.status, error, reason), facts: [repo.status, error, repo.toCommit || '', words] };
 }
 
 // A check held for several reasons at once is one problem, and it stays that problem while any of them is left.

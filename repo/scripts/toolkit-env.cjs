@@ -242,7 +242,8 @@ class EnvManifest {
     this.#now = now;
   }
 
-  get exists() { return fs.existsSync(this.#file); }
+  // Throws when the record cannot be looked at, which is not the same as having none.
+  get exists() { return Boolean(fs.statSync(this.#file, { throwIfNoEntry: false })); }
 
   read() {
     let parsed;

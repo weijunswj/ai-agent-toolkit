@@ -77,6 +77,13 @@ test('a folder that does not match the published version stays one problem throu
   assert.equal(met('update:diverged'), 0);
 });
 
+// One session start whose record cannot be saved, in the way `mode` names (toolkit-bridge-hooks-driver.cjs).
+function driven(mode, { hub, env, flags = [], app = 'repo', hook = ['--hook', '--sync-enabled'] }) {
+  const [driver, bridge] = [['support', 'toolkit-bridge-hooks-driver.cjs'], ['..', 'scripts', 'toolkit-local-bridge.cjs']].map((parts) => path.join(__dirname, ...parts));
+  return spawnSync(process.execPath, [driver, bridge, mode, '--hub', hub, ...hook, '--write', ...flags, '--sync-source', app],
+    { env: { ...process.env, ...env }, encoding: 'utf8' });
+}
+
 test('the session line names the problem when its report cannot be written or its record cannot be saved', () => {
   const fixture = createRepoAutoUpdateFixture();
   const { hub, env, start, met } = computer(fixture.root, fixture.repo, { origin: fixture.origin });
@@ -90,16 +97,27 @@ test('the session line names the problem when its report cannot be written or it
   assert.match(unwritten, /Its update report could not be written\. Tell the owner/);
   assert.match(unwritten, /hook skipped: /, 'and why');
   assert.equal(met('update:dirty'), 0, 'nobody was shown a report yet');
-  const driver = path.join(__dirname, 'support', 'toolkit-bridge-hooks-driver.cjs');
-  const bridge = path.join(__dirname, '..', 'scripts', 'toolkit-local-bridge.cjs');
-  for (let turn = 0; turn < 2; turn += 1) {
-    const unsaved = spawnSync(process.execPath, [driver, bridge, 'open-problem-unsaved', '--hub', hub, '--hook', '--sync-enabled', '--write', '--sync-source', 'repo'], { env: { ...process.env, ...env }, encoding: 'utf8' });
-    assert.match(unsaved.stdout, PROBLEM);
+  for (const mode of ['open-problem-unsaved', 'open-problem-unsaved', 'nothing-saved', 'nothing-saved']) {
+    const unsaved = driven(mode, { hub, env });
+    assert.match(unsaved.stdout, PROBLEM, mode);
     assert.match(unsaved.stderr, /EPERM: the record is in use/, 'and why the record is not there');
     assert.equal(met('update:dirty'), 0);
   }
   assert.match(start(), PROBLEM);
   assert.equal(met('update:dirty'), 1);
+
+  // The update's last step fails, and from then on nothing is saved.
+  fs.rmSync(path.join(fixture.repo, 'DIRTY.txt'));
+  writeFile(path.join(fixture.repo, 'repo', 'scripts', 'toolkit-local-bridge.cjs'), "console.error('the sync broke'); process.exit(1);\n");
+  commitAll(fixture.repo, 'a hub sync that fails');
+  git(fixture.repo, ['push', 'origin', 'main']);
+  const sync = driven('failed-sync-unsaved', { hub, env });
+  assert.match(sync.stdout, /action needed \(this session start\): Toolkit's own folder is up to date, but the last step of its update did not finish/);
+  assert.match(sync.stderr, /EPERM: the record is in use/);
+  // A settings change by hand has no report, and still fails when it was not saved.
+  const byHand = driven('nothing-saved', { hub, env, hook: [], flags: ['--enable-auto-sync'] });
+  assert.notEqual(byHand.status, 0);
+  assert.match(byHand.stderr, /EPERM: the record is in use/);
 });
 
 function codexCopyThatCannotRefresh() {
@@ -146,15 +164,33 @@ function codexChecks({ settings = [] } = {}) {
   return { root, source, ...computer(root, source, { app: CODEX, settings, flags: ['--skip-repo-auto-update'] }) };
 }
 
-test('Antigravity skills that cannot be refreshed stay one problem through a start that found the refresh busy', () => {
+// A problem of Codex's own checks: Antigravity copies whose refresh cannot write its stamp.
+function antigravityThatCannotRefresh() {
   const { AntigravityGlobalSkills } = require('../scripts/toolkit-antigravity-project-skills.cjs');
-  const { root, source, start, met } = codexChecks();
-  fs.mkdirSync(path.join(root, '.gemini'));
-  new AntigravityGlobalSkills({ toolkitRoot: source, homeDir: root }).install();
-  // The refresh cannot write its stamp while a folder is in the way.
-  const folder = path.join(root, '.ai-agent-toolkit', 'antigravity-refresh');
+  const codex = codexChecks();
+  fs.mkdirSync(path.join(codex.root, '.gemini'));
+  new AntigravityGlobalSkills({ toolkitRoot: codex.source, homeDir: codex.root }).install();
+  const control = path.join(codex.root, '.ai-agent-toolkit');
+  const folder = path.join(control, 'antigravity-refresh');
   const stamp = path.join(folder, 'source.json');
   writeFile(path.join(stamp, 'in-the-way.txt'), 'x\n');
+  return { ...codex, folder, stamp, copies: path.join(control, 'antigravity-toolkit-skills.json') };
+}
+
+test('a problem of the app\'s own checks is named when no save works at all, and one with nothing wrong only says why it stopped', () => {
+  const { hub, env, met } = antigravityThatCannotRefresh();
+  const flags = ['--skip-repo-auto-update'];
+  const unsaved = driven('nothing-saved', { hub, env, flags, app: CODEX });
+  assert.match(unsaved.stdout, /action needed \(this session start\): Toolkit could not refresh its skills in Antigravity/);
+  assert.match(unsaved.stderr, /EPERM: the record is in use/);
+  assert.equal(met('check:antigravity-skills'), 0);
+  const fine = driven('nothing-saved', { hub, env, flags }); // a start by hand has none of the app's own checks
+  assert.doesNotMatch(fine.stdout, /action needed|sync complete/);
+  assert.match(fine.stderr, /EPERM: the record is in use/, 'a record that was not saved is never silent');
+});
+
+test('Antigravity skills that cannot be refreshed stay one problem through a start that found the refresh busy', () => {
+  const { folder, stamp, start, met } = antigravityThatCannotRefresh();
   const KEY = 'check:antigravity-skills';
   assert.match(start(), /could not refresh its skills in Antigravity/);
   assert.equal(met(KEY), 1);
@@ -168,6 +204,29 @@ test('Antigravity skills that cannot be refreshed stay one problem through a sta
   start();
   assert.equal(met(KEY), 0, 'a refresh that worked closes it');
 });
+
+for (const [how, damage] of [
+  ['cannot be read', (file) => { fs.rmSync(file); fs.mkdirSync(file); }],
+  ['is damaged', (file) => { const bytes = fs.readFileSync(file); fs.writeFileSync(file, bytes.subarray(0, bytes.length >> 1)); }],
+]) {
+  test(`Antigravity skills that cannot be refreshed stay one problem through a start whose record of the copies ${how}`, () => {
+    const { copies, stamp, start, met } = antigravityThatCannotRefresh();
+    const KEY = 'check:antigravity-skills';
+    start();
+    const bytes = fs.readFileSync(copies);
+    damage(copies);
+    start();
+    assert.equal(met(KEY), 1, 'the copies are unknown, not gone');
+    fs.rmSync(copies, { recursive: true });
+    fs.writeFileSync(copies, bytes);
+    start();
+    assert.equal(met(KEY), 2, 'no second window');
+    fs.rmSync(copies);
+    fs.rmSync(stamp, { recursive: true });
+    start();
+    assert.equal(met(KEY), 0, 'no record at all is an answer: Toolkit keeps no copies there');
+  });
+}
 
 test('Codex rules Toolkit had to leave alone stay one problem through a start whose rules refresh stopped', () => {
   const { root, start, met } = codexChecks();

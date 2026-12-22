@@ -147,6 +147,11 @@ test('settings or an ownership record that could not be read are marked unread, 
   assert.equal(f.setting().inspect().unread, undefined);
   fs.mkdirSync(f.recordPath, { recursive: true }); // a folder cannot be read as a file
   assert.equal(f.setting().inspect().unread, true, 'whose value it is stays unknown');
+  fs.rmdirSync(f.recordPath);
+  for (const damaged of ['{ "schema": "ai-agent-to', '{"schema":"other"}\n', `{"schema":"${RECORD_SCHEMA}"}\n`]) {
+    fs.writeFileSync(f.recordPath, damaged);
+    assert.equal(f.setting().inspect().unread, true, `a damaged record is not "no record": ${damaged}`);
+  }
 });
 
 // The plan's depth configuration matrix: what turning off does for each state of the settings file and record.

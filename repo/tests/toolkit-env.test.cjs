@@ -796,6 +796,14 @@ test('install check: silent until used, then reports missing keys, drift and the
   const claude = new ClaudeCodeFeeder({ claudeJson, claudeCommand: script, commandFor });
   const quiet = harness(t, {});
   assert.equal(quiet.env.health().state, 'not-set-up');
+  // A record that cannot be looked at is not "no record": the install check then says it could not check.
+  const { statSync } = fs;
+  t.mock.method(fs, 'statSync', (file, ...rest) => {
+    if (path.basename(String(file)) === 'manifest.json') throw Object.assign(new Error('EACCES: permission denied'), { code: 'EACCES' });
+    return statSync(file, ...rest);
+  });
+  assert.throws(() => quiet.env.health(), { code: 'EACCES' });
+  t.mock.restoreAll();
   const h = harness(t, { values: { X1_TEST_COOLIFY_TOKEN: value }, answers: ['yes', 'yes'], feeders: [claude] });
   const old = h.env.health();
   assert.equal(old.state, 'action');

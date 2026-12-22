@@ -76,6 +76,23 @@ test('an update failure only one app has opens once while both apps take turns, 
   assert.equal(met('update:dirty'), 0);
 });
 
+test('every failed fetch is one problem, whose report gives git\'s own reason, and a changed reason writes a new one', (t) => {
+  const { start, met, problem, origin } = computer(t);
+  start(CODEX, NO_NETWORK);
+  const first = problem('update:fetch-failed').path;
+  assert.match(fs.readFileSync(first, 'utf8'), /- Git said: `fatal: transport 'file' not allowed`/);
+  start(CODEX, NO_NETWORK);
+  assert.equal(problem('update:fetch-failed').path, first, 'the same reason writes nothing new');
+  fs.renameSync(origin, `${origin}-away`);
+  assert.match(start(CODEX), /action needed \(3 session starts in a row/, 'still the one problem, so it does not open again');
+  const second = problem('update:fetch-failed').path;
+  assert.notEqual(second, first);
+  assert.match(fs.readFileSync(second, 'utf8'), /- Git said: `fatal: .*does not appear to be a git repository/);
+  fs.renameSync(`${origin}-away`, origin);
+  start(CODEX);
+  assert.equal(met('update:fetch-failed'), 0);
+});
+
 test('with update reports turned off, an update that finished closes its problem and the next start skips the update', (t) => {
   const { start, met, checks, upstream, managed } = computer(t, { update_report_enabled: false,
     open_action_report: { 'update:fetch-failed': { facts: 'x', path: 'C:\\old.md', since: '2026-01-01T00:00:00.000Z', sessions: 4, apps: [CLAUDE], passed: [] } } });

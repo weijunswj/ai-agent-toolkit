@@ -63,19 +63,14 @@ class ClaudeSubagentDepthSetting {
     return { text, settings };
   }
 
-  // The ownership record as { entries }. A record in any other schema reads as empty; `unread` says the file is
-  // there and could not be read.
+  // The ownership record as { entries }. One that is there but cannot be read, is damaged or is in another schema
+  // reads as empty, with `unread`.
   #readRecord() {
-    let text, parsed;
-    try { text = fs.readFileSync(this.#recordPath, 'utf8'); }
+    let parsed;
+    try { parsed = JSON.parse(fs.readFileSync(this.#recordPath, 'utf8')); }
     catch (error) { return { entries: {}, unread: error.code !== 'ENOENT' }; }
-    try { parsed = JSON.parse(text); }
-    catch { return { entries: {} }; }
-    if (parsed?.schema === RECORD_SCHEMA) {
-      const entries = parsed.entries && typeof parsed.entries === 'object' && !Array.isArray(parsed.entries) ? parsed.entries : {};
-      return { entries };
-    }
-    return { entries: {} };
+    const entries = parsed?.schema === RECORD_SCHEMA ? parsed.entries : null;
+    return entries && typeof entries === 'object' && !Array.isArray(entries) ? { entries } : { entries: {}, unread: true };
   }
 
   // No entries left means no record file, so an empty record is never left behind.

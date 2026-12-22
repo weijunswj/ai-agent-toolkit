@@ -48,18 +48,24 @@ class ManagedSkillCopies {
       .filter((entry) => entry.isDirectory() && this.#include(entry.name)).map((entry) => entry.name).sort();
   }
 
-  #readLedger() {
-    try {
-      const parsed = JSON.parse(fs.readFileSync(this.#ledgerPath, 'utf8'));
-      if (parsed?.schema === this.#ledgerSchema && parsed.targets && typeof parsed.targets === 'object') {
-        // Entries that are not a plain skill folder inside a skills folder are dropped, never acted on.
-        return Object.fromEntries(Object.entries(parsed.targets)
-          .map(([target, names]) => [target, Array.isArray(names) ? names.filter((name) => safeEntry(target, name)) : []])
-          .filter(([target, names]) => safeEntry(target, 'x') && names.length));
-      }
-    } catch { /* absent or unreadable reads as empty */ }
-    return {};
+  // The recorded folders by target, or null when the record is there but cannot be read or understood.
+  #storedLedger() {
+    let parsed;
+    try { parsed = JSON.parse(fs.readFileSync(this.#ledgerPath, 'utf8')); }
+    catch (error) { return error.code === 'ENOENT' ? {} : null; }
+    if (parsed?.schema !== this.#ledgerSchema || !parsed.targets || typeof parsed.targets !== 'object') return null;
+    // Entries that are not a plain skill folder inside a skills folder are dropped, never acted on.
+    return Object.fromEntries(Object.entries(parsed.targets)
+      .map(([target, names]) => [target, Array.isArray(names) ? names.filter((name) => safeEntry(target, name)) : []])
+      .filter(([target, names]) => safeEntry(target, 'x') && names.length));
   }
+
+  // Without a record Toolkit can read, no folder is known to be its own, so none is changed or removed.
+  #readLedger() { return this.#storedLedger() || {}; }
+
+  // Whether the record is there but cannot be read: nothing is known then about Toolkit's copies, which is not
+  // the same as having none.
+  recordUnread() { return this.#storedLedger() === null; }
 
   #saveLedger(targets) {
     const live = Object.fromEntries(Object.entries(targets).filter(([, names]) => names.length));

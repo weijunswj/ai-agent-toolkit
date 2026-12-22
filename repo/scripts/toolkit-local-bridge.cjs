@@ -721,7 +721,8 @@ function validateAndUpdateRepo(state, args = {}) {
       throw repoUpdateError('skipped', `git fetch origin ${branch} failed: ${fetchError}${credentialHint}`, {
         fromCommit,
         branchSwitchedFrom,
-        error: REPO_ERRORS.FETCH_FAILED
+        error: REPO_ERRORS.FETCH_FAILED,
+        reason: gitReason(fetchResult)
       });
     }
     const fetchedCommit = requireGit(repoPath, ['rev-parse', `${fetchRef}^{commit}`], 'read fetched commit');
@@ -1622,7 +1623,7 @@ function codexSessionStartChecks(globalRules, hubPath) {
   if (globalRules) found.add('global-rules', codexGlobalRulesCheck(globalRules), { unread: globalRules.unread === true });
   const checkout = normalizedState(readJsonIfExists(path.join(hubPath, 'state.json'))).repo_path;
   const refresh = new AntigravitySessionRefresh({ checkout, lock: refreshLock(() => ({ acquireLock, releaseLock })) }).run();
-  if (sessionRefreshLooked(refresh)) found.add('antigravity-skills', sessionRefreshCheck(refresh));
+  found.add('antigravity-skills', sessionRefreshCheck(refresh), { unread: !sessionRefreshLooked(refresh) });
   return found.result();
 }
 
@@ -1958,14 +1959,21 @@ function openReportPaths(state) { return new OpenProblems(state.open_action_repo
 
 // Writes the run's report when there is something new to say, saves the record, then opens the report, once per
 // problem. A report whose problem is not on record would open again at every start, so a failed save opens
-// nothing: `failure` holds it, for finishReport. `save(state)` stores the changed state.
-function maybeWriteUpdateReport({ save = () => {}, openReport = openUpdateReport, ...run }) {
+// nothing: `failure` holds it, for finishReport. `save(state)` stores the changed state. `unsaved` is what
+// stopped the run's first save (trySave): it still counts when nothing after it is saved.
+function maybeWriteUpdateReport({ save = () => {}, unsaved = null, openReport = openUpdateReport, ...run }) {
   const { opens, ...report } = prepareUpdateReport(run);
-  if (!report.reportPath && !report.stateChanged) return report;
+  if (!report.reportPath && !report.stateChanged) return report.failure || !unsaved ? report : { ...report, failure: unsaved };
   try { save(report.state); }
   catch (error) { return { ...report, failure: report.failure || error }; }
   if (opens) openReport(report.reportPath);
   return report;
+}
+
+// A run's first save, before its report. A failure is handed back, so the run names its problem before it stops.
+function trySave(save) {
+  try { save(); return null; }
+  catch (error) { return error; }
 }
 
 // The report file and the changed record of one run. The path is picked first, because the report names its own
@@ -2855,8 +2863,8 @@ class RepositoryAutoUpdateOperation {
       fromCommit: details.fromCommit || '', toCommit: details.toCommit || '', error: details.error || error.message });
     let snapshot = this.#snapshotFor(statusState);
     statusState = snapshot.state;
-    this.#write(snapshot);
-    const report = maybeWriteUpdateReport({ args, hubPath: this.#hubPath, state: statusState, checksum: snapshot.checksum,
+    const unsaved = trySave(() => this.#write(snapshot));
+    const report = maybeWriteUpdateReport({ args, unsaved, hubPath: this.#hubPath, state: statusState, checksum: snapshot.checksum,
       context: {
         repo: {
           status: error.repoUpdateStatus || 'skipped',
@@ -2911,8 +2919,8 @@ class RepositoryAutoUpdateOperation {
           const failedState = applyRepoUpdateStatus(latestState, status, {
             fromCommit: updateResult.fromCommit, toCommit: updateResult.toCommit, error: error.message });
           const failedSnapshot = this.#snapshotFor(failedState);
-          this.#write(failedSnapshot);
-          report = maybeWriteUpdateReport({ args, hubPath, state: failedSnapshot.state, checksum: failedSnapshot.checksum,
+          const unsaved = trySave(() => this.#write(failedSnapshot));
+          report = maybeWriteUpdateReport({ args, unsaved, hubPath, state: failedSnapshot.state, checksum: failedSnapshot.checksum,
             context: {
               repo: {
                 status,
@@ -3063,9 +3071,10 @@ function persistActiveWrite({
     state = snapshot.state;
 
     // Source-version persistence is independent of optional report creation.
-    writeHubSnapshot({ hubPath, args, ...snapshot }, testHooks);
+    const unsaved = trySave(() => writeHubSnapshot({ hubPath, args, ...snapshot }, testHooks));
     const report = maybeWriteUpdateReport({
       args,
+      unsaved,
       hubPath,
       state,
       checksum: snapshot.checksum,
@@ -3214,8 +3223,8 @@ class LocalBridgeRun {
       const snapshot = deriveSnapshotGeneration({ args, hubPath, state, prepareForWrite: true });
       state = snapshot.state;
       const { checksum } = snapshot;
-      writeHubSnapshot({ hubPath, args, ...snapshot }, testHooks);
-      const report = maybeWriteUpdateReport({ args, hubPath, state, checksum, context: this.#reportContext(state),
+      const unsaved = trySave(() => writeHubSnapshot({ hubPath, args, ...snapshot }, testHooks));
+      const report = maybeWriteUpdateReport({ args, unsaved, hubPath, state, checksum, context: this.#reportContext(state),
         save: (changed) => writeHubSnapshot({ hubPath, args, ...snapshot, state: changed }, testHooks) });
       state = report.state;
       const finalAudit = buildAudit({ args, hubPath, state, checksum });

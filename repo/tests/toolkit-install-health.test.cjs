@@ -83,7 +83,7 @@ test('the result names only the checks that looked: one that was skipped or busy
   const antigravity = (status) => ({ antigravitySkills: { run: () => ({ status }) } });
   const env = (state) => ({ envHealth: { health: () => ({ state, summary: '', actions: [] }) } });
   assert.ok(looked(antigravity('current')).includes('antigravity-skills'));
-  for (const status of ['busy', 'no-source']) assert.equal(looked(antigravity(status)).includes('antigravity-skills'), false, status);
+  for (const status of ['busy', 'no-source', 'unread']) assert.equal(looked(antigravity(status)).includes('antigravity-skills'), false, status);
   assert.ok(looked(env('not-set-up')).includes('env'));
   assert.equal(looked(env('skipped')).includes('env'), false);
   assert.ok(looked({}).includes('depth'));
