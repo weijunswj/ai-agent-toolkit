@@ -215,7 +215,7 @@ test('R2-M3 red-first: a planned task started by ticks keeps NOW once rows are s
   const fx = fixture({ lifecycle: 'PLANNED', page: TICKED, withRows: false });
   fx.pass();
   const outcome = () => fx.store.read('parent', 421).doc.outcomes[0];
-  assert.equal(bandOf(fx.store.read('parent', 421).doc, outcome(), fx.child()), 'WORKING · ON HOLD', 'started by its ticks');
+  assert.equal(bandOf(fx.store.read('parent', 421).doc, outcome(), fx.child()), 'NEXT UP', 'started by its ticks, which no gate set back (#1808 row 211)');
   const startedAt = fx.child().private.started_at;
   assert.match(startedAt, /^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d\.\d{3}Z$/, 'the pass marks it started');
   const dry = fx.setRows(ITEMS.slice(0, 3), ['--dry-run']);
@@ -225,7 +225,7 @@ test('R2-M3 red-first: a planned task started by ticks keeps NOW once rows are s
   fx.pass(); fx.pass();
   assert.deepEqual(fx.child().private.done_when, { ticked: 0, total: 3 }, 'rows tick only from facts');
   assert.equal(fx.child().private.started_at, startedAt, 'the mark is kept');
-  assert.equal(bandOf(fx.store.read('parent', 421).doc, outcome(), fx.child()), 'WORKING · ON HOLD', 'a started task never goes back to QUEUED (INT-TK421-1421)');
+  assert.equal(bandOf(fx.store.read('parent', 421).doc, outcome(), fx.child()), 'ON HOLD', 'a started task never goes back to QUEUED (INT-TK421-1421)');
 });
 
 test('R2-M3: rows set before any pass on this build mark the task started from its stored count', () => {
@@ -234,7 +234,7 @@ test('R2-M3: rows set before any pass on this build mark the task started from i
   fx.setRows(ITEMS.slice(0, 3));
   assert.ok(fx.child().private.started_at, 'the rows command keeps the start');
   fx.pass();
-  assert.equal(bandOf(fx.store.read('parent', 421).doc, fx.store.read('parent', 421).doc.outcomes[0], fx.child()), 'WORKING · ON HOLD');
+  assert.equal(bandOf(fx.store.read('parent', 421).doc, fx.store.read('parent', 421).doc.outcomes[0], fx.child()), 'ON HOLD');
 });
 
 test('the started mark is never patched away, and a never-started task gets none', () => {

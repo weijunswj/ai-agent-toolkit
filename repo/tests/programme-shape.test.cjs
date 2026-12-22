@@ -186,10 +186,10 @@ test('R2-M4: a planned task started by its ticks stays started after it is shape
   fx.store.write('child', 30, { ...doc, lifecycle: 'PLANNED' }, { sha, previous: doc });
   fx.pass();
   const status = () => bandOf(fx.store.read('parent', 421).doc, fx.store.read('parent', 421).doc.outcomes[0], fx.store.read('child', 30).doc);
-  assert.equal(status(), 'WORKING · ON HOLD', 'started by its ticked row');
+  assert.equal(status(), 'NEXT UP', 'started by its ticked row, which no gate set back (#1808 row 211)');
   assert.equal(fx.write(SHAPED).error, null);
   fx.pass(); fx.pass();
-  assert.equal(status(), 'WORKING · AWAITING SIGN-OFF', 'a started task never goes back to QUEUED (INT-TK421-1421); the shaped page\'s one checkbox row is ticked');
+  assert.equal(status(), 'AWAITING SIGN-OFF', 'a started task never goes back to QUEUED (INT-TK421-1421); the shaped page\'s one checkbox row is ticked');
 });
 
 test('round 3 red-first: a shape never ticks a row: ticking one that was not ticked is refused and nothing is written', () => {

@@ -669,7 +669,7 @@ test('the Programme Graph sorts every open task by queue number, whatever its st
   const rows = graphOf(parent, children).split('\n').filter(line => /^\|[^|]*\|#\d+\|/.test(line)).map(line => line.slice(1, -1).split('|'));
   const table = rows.map(row => `${row[1]} ${row[2]}`);
   assert.deepEqual(table, [
-    '#2 WORKING · NEXT UP',
+    '#2 NEXT UP',
     '#5 BLOCKED',
     '#8 QUEUED',
     '#4 WORKING · IN PROGRESS',

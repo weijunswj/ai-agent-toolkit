@@ -2029,11 +2029,6 @@ test('O-48 a free lane while a merge waits for the owner names the next task onc
   assert.match(first.output.reason, /Free lanes while a merge waits for the owner \(1\):\n- 1 of 3 lanes free \(2 in use\) while PR #60 waits only for the owner's merge card: start #9, the lowest queue number that can start \(a task that waits or is a controller chore is skipped\), in a free lane; the controller's to-do now, never a lane's: #3 returned gate to act on, #4 quiet gate to confirm, and 9 more\n/);
   assert.match(first.output.reason, /A lane is free while a merge waits for the owner: start the named task's gate this turn \(.*show --queue.*\)/);
   assert.deepEqual(fx.run(), { outcome: 'SHOWN', output: null }, 'the same lane and pick stop once');
-  // A finished build's review takes a free lane before a new build, so two free lanes with one review due
-  // leave one and a full cap leaves none (INT-TK421-1738 point 3).
-  cache.writeCache(fx.repository, { complete: true, ownerSteps: [], agentUats: [], builders: [], net: [],
-    lanes: { in_use: 2, reviews: [6], picks: [{ issue: 9, pr: null }], chores: { items: [], count: 0 } } }, { home: fx.home, now: () => iso(NOW) });
-  assert.doesNotMatch(JSON.stringify(fx.run().output), /Free lanes while a merge waits/);
   // A task the sweep names to start stacked is left to its finding: the next pick is named instead.
   lanesCache(2, [{ code: 'MERGE_WAIT_IDLE', issue: 9, state: 'new', changed_at: iso(NOW - HOUR) }]);
   assert.match(fx.run().output.reason, /start #11, the lowest queue number that can start/);
@@ -2042,7 +2037,7 @@ test('O-48 a free lane while a merge waits for the owner names the next task onc
   const full = fx.run();
   assert.equal(full.outcome, 'BLOCK');
   assert.doesNotMatch(full.output.reason, /Free lanes/);
-  assert.match(full.output.reason, /- MERGE_WAIT_IDLE on #10 \(aaaaaaaaaaaa\), new for 5 h; every lane is in use \(3 of 3 gate chats working\), so start it stacked when a lane frees/);
+  assert.match(full.output.reason, /- MERGE_WAIT_IDLE on #10 \(aaaaaaaaaaaa\), new for 5 h; every lane is in use \(3 of 3 pull request cycles running\), so start it stacked when a lane frees/);
   // A cache an older Toolkit wrote holds no lanes: said so.
   const file = cache.cacheFile(fx.repository, { home: fx.home });
   const { lanes, lanes_unknown: unknown, lanes_as_of: asOf, ...older } = JSON.parse(fs.readFileSync(file, 'utf8'));
@@ -2066,20 +2061,18 @@ test('O-48b the cache lanes part holds numbers only and is refused whole when ma
   const none = { items: [], count: 0 };
   const good = { in_use: 2, picks: [{ issue: 9, pr: null }, { issue: 6, pr: 60 }], chores: { items: [{ issue: 3, kind: 'merge' }], count: 4 } };
   // A lanes part with no held list, builds or working chats (an older writer) reads them as unknown, never as none.
-  assert.deepEqual(write(good), [{ ...good, reviews: null, returning: null, held: null, builds: null, blocked: null, working: null }, null]);
+  assert.deepEqual(write(good), [{ ...good, held: null, builds: null, blocked: null, working: null }, null]);
   const held = { ...good, held: [3, 9] };
-  assert.deepEqual(write(held), [{ ...held, reviews: null, returning: null, builds: null, blocked: null, working: null }, null]);
-  assert.deepEqual(write({ ...good, held: null }), [{ ...good, reviews: null, returning: null, held: null, builds: null, blocked: null, working: null }, null]);
-  assert.deepEqual(write({ ...good, reviews: [6] }), [{ ...good, reviews: [6], returning: null, held: null, builds: null, blocked: null, working: null }, null]);
-  assert.deepEqual(write({ ...good, returning: [9] }), [{ ...good, reviews: null, returning: [9], held: null, builds: null, blocked: null, working: null }, null]);
+  assert.deepEqual(write(held), [{ ...held, builds: null, blocked: null, working: null }, null]);
+  assert.deepEqual(write({ ...good, held: null }), [{ ...good, held: null, builds: null, blocked: null, working: null }, null]);
   // The chats at work: a task and a session hash each, once, never a session's own ID, with the task's queue
   // number (none written reads as null, not known).
   const chat = { issue: 3, session: cache.gateSessionHash('a') };
-  assert.deepEqual(write({ ...good, working: [chat] }), [{ ...good, reviews: null, returning: null, held: null, builds: null, blocked: null, working: [{ ...chat, queue: null }] }, null]);
-  assert.deepEqual(write({ ...good, working: [{ ...chat, queue: 4 }] }), [{ ...good, reviews: null, returning: null, held: null, builds: null, blocked: null, working: [{ ...chat, queue: 4 }] }, null]);
+  assert.deepEqual(write({ ...good, working: [chat] }), [{ ...good, held: null, builds: null, blocked: null, working: [{ ...chat, queue: null }] }, null]);
+  assert.deepEqual(write({ ...good, working: [{ ...chat, queue: 4 }] }), [{ ...good, held: null, builds: null, blocked: null, working: [{ ...chat, queue: 4 }] }, null]);
   // The tasks another task blocks: issue and pull request numbers only, each task once, with what it waits for.
   const waits = { issue: 9, pr: 60, on: [6] };
-  assert.deepEqual(write({ ...good, blocked: [waits] }), [{ ...good, reviews: null, returning: null, held: null, builds: null, blocked: [waits], working: null }, null]);
+  assert.deepEqual(write({ ...good, blocked: [waits] }), [{ ...good, held: null, builds: null, blocked: [waits], working: null }, null]);
   for (const bad of [waits, [waits, waits], [{ ...waits, issue: 'x' }], [{ ...waits, pr: '60' }], [{ ...waits, on: ['free text'] }], [{ ...waits, on: 6 }]]) assert.deepEqual(write({ ...good, blocked: bad }), [null, 'MALFORMED'], JSON.stringify(bad));
   for (const bad of [chat, [chat, chat], [{ ...chat, session: CHILD(1) }], [{ session: chat.session }], [{ ...chat, queue: 0 }], [{ ...chat, queue: '4' }]]) assert.deepEqual(write({ ...good, working: bad }), [null, 'MALFORMED'], JSON.stringify(bad));
   // The held list is issue numbers only, lowest first, each once, at most LANES_HELD_LIMIT.

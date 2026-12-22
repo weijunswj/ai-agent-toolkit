@@ -74,7 +74,7 @@ test('a governed repository shows its steps left, Toolkit permissions first with
     // What was not read never says ON (INT-TK421-1738 point 10): red before, each of these rows did.
     '| 1.5 | Branch protection and rulesets | Set up with governance, as the visibility allows | NOT READ - nothing on record here yet | A. CHECK AGAIN | - |',
     '| 1.6 | Security settings | Set up with governance, as the plan allows | NOT READ - nothing on record here yet | A. CHECK AGAIN | - |',
-    '| 1.7 | Live lanes | Max gate chats working at once (open PRs are capped at 9) | ON - 9 | A. CURRENT | B. SET A NUMBER |',
+    '| 1.7 | Live lanes | Max pull request cycles running at once (open PRs are capped at 9) | ON - 9 | A. CURRENT | B. SET A NUMBER |',
     '| 1.10 | Cloud workflows | Keep records in step from GitHub | NOT READ - the files were not read here | A. CHECK AGAIN | - |',
     '| 1.11 | Guards | Check every pull request and push | NOT READ - the files were not read here | A. CHECK AGAIN | - |',
     '| 1.13 | Toolkit instruction copies | Left by an older setup | OUT OF DATE - 1 file left; say clean up copies | A. UPDATE | - |',
@@ -692,7 +692,7 @@ test('the summary after a GitHub Free finish says what is on and what GitHub Fre
   assert.equal(summary.TABLE_HEADER, '| # | What | Description | Status | Recommended | Other options |');
   // Live lanes, where this run read them: the open pull request cap from its one home, landing-route.cjs.
   assert.equal(require(path.join(scripts, '..', '..', 'skills', 'github-program-reconciler', 'scripts', 'landing-route.cjs')).OPEN_PR_CAP, 9);
-  assert.ok(tableOf(summary.renderSummary({ ...facts, liveLanes: 1 })).includes('| 1.7 | Live lanes | Max gate chats working at once (open PRs are capped at 9) | ON - 1 | A. CURRENT | B. SET A NUMBER |'));
+  assert.ok(tableOf(summary.renderSummary({ ...facts, liveLanes: 1 })).includes('| 1.7 | Live lanes | Max pull request cycles running at once (open PRs are capped at 9) | ON - 1 | A. CURRENT | B. SET A NUMBER |'));
   // Held: the top line says what waits; a store that cannot be used is a step; an unread App is never missing.
   const held = summary.renderSummary({ ...facts, store: { repository: 'example-owner/TRANSPORT-toolkit-uat-v4', state: 'not-private' }, app: { variable: 'unverified', secret: 'found' } }, { held: true });
   assert.equal(held.split('\n')[0], '**Governance: on, not ready: 1 step left.** Programme records, gate records and task auto-merge are held until then.');

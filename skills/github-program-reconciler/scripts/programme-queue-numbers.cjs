@@ -79,21 +79,9 @@ function problemsValid(value) {
 }
 
 // The tasks to start now, at most `limit`, from `picks` ({ issue, ... }, lowest queue number first). Each takes
-// one of the `lanesFree` (Infinity with no lane cap), since a lane is one working gate chat. A lent lane goes back
-// to its own task: with no more lanes free than the `returning` tasks still to start need
-// (programme-lane-home.cjs returning), any other task is passed over.
-function startPicks(picks, { returning = [], lanesFree = Infinity, limit = Infinity } = {}) {
-  const back = new Set(returning);
-  let due = picks.filter(pick => back.has(pick.issue)).length;
-  const chosen = [];
-  for (const pick of picks) {
-    const free = lanesFree - chosen.length;
-    if (chosen.length >= limit || free <= 0) break;
-    if (back.has(pick.issue)) due -= 1;
-    else if (free <= due) continue;
-    chosen.push(pick);
-  }
-  return chosen;
+// one of the `lanesFree` (Infinity where the lanes are not known): a lane is one live pull request cycle.
+function startPicks(picks, { lanesFree = Infinity, limit = Infinity } = {}) {
+  return picks.slice(0, Math.max(0, Math.min(limit, lanesFree)));
 }
 
 // The command's `--set` value as [[issue, number], ...], or the reason it does not read. Each task once,

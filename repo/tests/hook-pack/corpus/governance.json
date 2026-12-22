@@ -2041,8 +2041,8 @@
       "status": "pass"
     },
     {
-      "id": "GOV.owed-check-waiting-review-takes-the-free-lane",
-      "source": "turn-end owed check (#1546, owner 16 Dec 2026, INT-TK421-1738): at the lane cap a finished build's review goes before a new build, so the one free lane is the review's and no new build is owed",
+      "id": "GOV.owed-check-review-takes-no-lane",
+      "source": "turn-end owed check (#1808, owner 21 Dec 2026, INT-TK1808-9): a lane is one pull request's cycle, so a finished build's review takes no lane of its own and the free lane names the next pick",
       "hosts": [
         "claude"
       ],
@@ -2050,7 +2050,7 @@
       "payload": {
         "stop_hook_active": false
       },
-      "kind": "benign",
+      "kind": "hostile",
       "fixture": {
         "repo": {
           "governance": "enabled",
@@ -2083,16 +2083,17 @@
             9
           ],
           "builds": [],
-          "reviews": [
-            30
-          ],
           "live": 2
         }
       },
       "expect": {
-        "decision": "allow"
+        "decision": "deny",
+        "context_contains": [
+          "fill from the lowest queue number that can start: #6",
+          "only 1 lane free (1 of 2 in use)"
+        ]
       },
-      "note": "One of two gate chats works and the finished build #30 waits for its review: no lane is left for a new build, so nothing is owed. Before, the check asked for #6.",
+      "note": "One of two pull request cycles runs (the finished build #30, whose review is inside its cycle): one lane is free, so the check asks for #6. Before, the review held the free lane and nothing was owed.",
       "status": "pass"
     },
     {

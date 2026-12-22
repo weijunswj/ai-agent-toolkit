@@ -123,7 +123,7 @@ test('red-first (row 48): the 10 Dec lane-wait blockers never show BLOCKED; each
   for (const text of [SLOT_ON_PARENT, HANDOVER_ON_PARENT, SLOT_ON_ITSELF, FINISHED_GATE_ON_ITSELF]) {
     const f = fixture([text]);
     const band = f.band(2);
-    assert.equal(band.status, 'WORKING · NEXT UP', text);
+    assert.equal(band.status, 'NEXT UP', text);
     assert.ok(band.reason.startsWith(`Lane wait: ${text.slice(0, 80)}`), `the wait shows on the board as its own reason: ${band.reason}`);
     assert.equal(band.chore, null, 'no controller chore: the pick takes it');
   }
@@ -137,7 +137,7 @@ test('red-first (row 48): the pick takes a lane-wait task first, ahead of the qu
   const parent = f.parent();
   const order = state.pickOrder(parent, f.docs(), f.facts());
   assert.deepEqual(order.rows.slice(0, 2).map(row => [row.outcome.issue, row.band, row.waits, row.chore]),
-    [[2, 'WORKING · NEXT UP', false, null], [3, 'WORKING · NEXT UP', false, null]], 'held work first, nothing marked waiting');
+    [[2, 'NEXT UP', false, null], [3, 'NEXT UP', false, null]], 'held work first, nothing marked waiting');
   assert.equal(state.freeLanePick(parent, f.docs(), f.facts()), 2);
   assert.deepEqual(state.heldTasks(parent, f.docs(), f.facts()), [2, 3], 'a lane wait never frees the lane either');
 });
@@ -185,7 +185,7 @@ test('red-first (row 63): a 14 Dec slot-wait blocker never shows Blocked, whatev
   for (const text of [...SLOT_WAITS, ...SLOT_WAITS_ON_PR]) {
     const f = fixture([text]);
     const band = f.band(2);
-    assert.equal(band.status, 'WORKING · NEXT UP', text);
+    assert.equal(band.status, 'NEXT UP', text);
     // The whole reason, once (PR 2098 G2 L1: a free-text slot wait also showed as `; Note: <text>` with a note chore).
     assert.deepEqual([band.reason, band.chore], [`Lane wait: ${text}`, null], text);
     f.run();
@@ -240,11 +240,11 @@ test('red-first (row 47): status --turn-end reads every BLOCKED task first, and 
   assert.equal(cli.main(['status', '--turn-end', '--json'], deps), 0);
   const read = JSON.parse(out);
   assert.deepEqual(read.blocked.map(task => [task.issue, task.status, task.unblocked, task.entries.map(entry => entry.result)]),
-    [[3, 'BLOCKED', false, ['unmet']], [2, 'WORKING · NEXT UP', true, ['lane']]]);
+    [[3, 'BLOCKED', false, ['unmet']], [2, 'NEXT UP', true, ['lane']]]);
   out = ''; cli.main(['status', '--turn-end'], deps);
   assert.match(out, /^#3 BLOCKED: still blocked\n- unmet: task #1592: automation reruns/m);
-  assert.match(out, /^#2 WORKING · NEXT UP: UNBLOCKED: remove its blockers \(a blocker naming the task itself or the parent, or waiting for a build slot, a free lane or the pick order, is its lane's own wait: put that wait in next_action\) and resume it in its own lane when it waited only on its own pull request or its own lane, else at its own queue number\n- lane: task #2: PR 1960 landed/m);
-  assert.ok(out.indexOf('#3 BLOCKED') < out.indexOf('#2 WORKING · NEXT UP'), 'blocked first');
+  assert.match(out, /^#2 NEXT UP: UNBLOCKED: remove its blockers \(a blocker naming the task itself or the parent, or waiting for a build slot, a free lane or the pick order, is its lane's own wait: put that wait in next_action\) and resume it in its own lane when it waited only on its own pull request or its own lane, else at its own queue number\n- lane: task #2: PR 1960 landed/m);
+  assert.ok(out.indexOf('#3 BLOCKED') < out.indexOf('#2 NEXT UP'), 'blocked first');
 });
 
 test('red-first (row 47): a blocker no check can read is named at the first turn end, not four hours later', () => {

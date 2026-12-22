@@ -117,9 +117,7 @@ function freeSlots({ repository, cache, landing, loadReport, liveLanes, cover, g
   const waits = landing.ownerWait || [];
   let live = null;
   try { live = liveLanes(); } catch { live = null; }
-  // A finished build's review takes a free lane before a new build does (programme-state.cjs reviewsDue).
-  const reviews = cache.lanes.reviews || [];
-  const lanesFree = Number.isInteger(live) ? Math.max(0, live - cache.lanes.in_use - reviews.length) : Infinity;
+  const lanesFree = Number.isInteger(live) ? Math.max(0, live - cache.lanes.in_use) : Infinity;
   const startable = cache.lanes.picks.filter(entry => !stacked.has(entry.issue) && !waits.includes(entry.pr) && !held.has(entry.issue) && !governed.includes(entry.issue));
   const ahead = governed.filter(issue => !held.has(issue)).slice(0, Math.min(free, lanesFree));
   const chosen = [...ahead, ...startPicks(startable, { lanesFree: lanesFree - ahead.length, limit: free - ahead.length }).map(entry => entry.issue)];
@@ -130,7 +128,7 @@ function freeSlots({ repository, cache, landing, loadReport, liveLanes, cover, g
   const refused = waiting.filter(issue => cover.refused('G0', issue) || cover.refused('G1', issue));
   const queuedUp = waiting.filter(issue => !refused.includes(issue));
   const already = `${queuedUp.length ? `; ${queuedUp.map(issue => `#${issue}`).join(', ')} already wait${queuedUp.length === 1 ? 's' : ''} to start at the owner's next message` : ''}${refused.length ? `; the app's safety check refused the start of ${refused.map(issue => `#${issue}`).join(', ')}` : ''}`;
-  const short = chosen.length < free ? `; ${lanesFree < free ? `only ${plural(lanesFree, 'lane')} free (${cache.lanes.in_use} of ${live} in use${reviews.length ? `, and the review of ${reviews.map(issue => `#${issue}`).join(', ')} goes first` : ''})` : 'no more tasks can start'}` : '';
+  const short = chosen.length < free ? `; ${lanesFree < free ? `only ${plural(lanesFree, 'lane')} free (${cache.lanes.in_use} of ${live} in use)` : 'no more tasks can start'}` : '';
   const first = picks.filter(issue => ahead.includes(issue));
   const queued = picks.filter(issue => !ahead.includes(issue));
   const governs = first.length ? `${first.map(issue => `#${issue}`).join(', ')} first, as governance waits on ${first.length === 1 ? 'it' : 'them'} (it goes before any queue pick)${queued.length ? ', then ' : ''}` : '';
