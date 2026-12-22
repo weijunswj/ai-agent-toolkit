@@ -203,3 +203,82 @@ test('the graph reader: review rows, loops and chains on a fake graph', () => {
   const unread = graph.blockerGraph({ tasks, state: n => (n === 3 ? undefined : open(n)), gaining: () => false, moves: () => undefined });
   assert.deepEqual([unread.undecided.graph, unread.loops, unread.closed, unread.stuck], [true, [], [], []]);
 });
+
+// PR 2107 G2d M2 (#1808 row 73): a chain end whose merged PR's `UAT: OWNER_TEST_NEEDED` line owes the owner a test, not
+// yet recorded in state (no UAT at its head), waits on the owner: the cell reads `Owner: UAT on PR #450 (its UAT
+// line)`, so it moves without any task moving and is not stuck. Red before: BLOCKER_CHAIN_STUCK "start it, or rewrite".
+test('#1808 row 73: a chain end owing the owner a test only through its merged PR\'s UAT line is not stuck', () => {
+  const f = fixture({ blockers: { 1047: ['task #1785: the sync audit lands first'] }, outcomes: { 1785: {} }, pages: { 1785: DONE },
+    docs: { 1785: doc => ({ lifecycle: 'ACTIVE', pr: { ...doc.pr, number: 450, state: 'MERGED', head: HEAD }, private: { ...started(doc), done_when: { ticked: 1, total: 1 } } }) } });
+  f.github.addPr(450, { head: HEAD, body: 'Refs #1785\n\nUAT: OWNER_TEST_NEEDED (the owner runs the sync on their own PC)', merged: true, mergedAt: new Date(epoch - HOUR).toISOString() });
+  f.run();
+  assert.deepEqual(f.open(), [], f.detail('BLOCKER_CHAIN_STUCK', 1785));
+  // The control: the same end with no UAT owed is the controller's close, so it moves too; with neither it would be stuck.
+  f.github.prs.get(450).body = 'Refs #1785\n\nUAT: NOT_REQUIRED (internal)';
+  f.time(epoch + HOUR); f.run();
+  assert.deepEqual(f.open(), []);
+});
+
+// PR 2107 G2 L4 (#1808 row 72): a finding the controller disposed of stays disposed through a pass that cannot read a
+// task it rests on; before, that pass dropped it (it carried only open findings), so it settled as resolved and the next
+// readable pass raised it again as new.
+test('#1808 row 72: a disposed loop, closed or stuck finding stays disposed through a pass that cannot read a task', () => {
+  const f = fixture({ blockers: LOOP });
+  f.run();
+  for (const code of ['BLOCKER_LOOP', 'BLOCKER_CLOSED']) {
+    const entry = state.openFindings(f.parent().attention).find(item => item.code === code);
+    const answered = state.answerFinding(f.parent(), { id: entry.id, state: 'disposed', reason: 'the owner keeps this wait on purpose', now: new Date(epoch).toISOString() });
+    f.store.mutate('parent', 421, { writer: state.refreshWriter(f.parent()), change: doc => ({ ...doc, attention: answered.attention, private: answered.private }) });
+  }
+  const states = () => f.parent().attention.filter(entry => ['BLOCKER_LOOP', 'BLOCKER_CLOSED'].includes(entry.code)).map(entry => `${entry.code} ${entry.state}`).sort();
+  assert.deepEqual(states(), ['BLOCKER_CLOSED disposed', 'BLOCKER_LOOP disposed']);
+  f.github.hooks.push(call => (call.method === 'GET' && /\/issues\/1293$/.test(call.path) ? { status: 502, json: { message: 'Bad gateway' } } : null));
+  f.time(epoch + HOUR); f.run();
+  assert.deepEqual(states(), ['BLOCKER_CLOSED disposed', 'BLOCKER_LOOP disposed'], 'the unread pass keeps the disposal');
+  f.github.hooks.pop();
+  f.time(epoch + 2 * HOUR); f.run();
+  assert.deepEqual(states(), ['BLOCKER_CLOSED disposed', 'BLOCKER_LOOP disposed'], 'the next readable pass does not raise them again');
+  assert.deepEqual(f.open(), ['BLOCKER_WHOLE_TASK #1256']);
+});
+
+// PR 2211 G2 L10 (#1808 row 156): GitHub answers 410 for a deleted issue. A blocker on one reads gone, as the
+// programme's issue reader takes it (404 or 410), so the task is no longer held with no finding.
+test('#1808 row 156: a blocker on a deleted issue (410) reads dead, never "could not be read" for good', () => {
+  const { BlockerFacts, checkBlocker } = require(path.join(ROOT, 'skills/github-program-reconciler/scripts/programme-blockers.cjs'));
+  const facts = new BlockerFacts({ request: () => ({ status: 410, json: { message: 'This issue was deleted' } }), repository: 'example.test/app' });
+  assert.equal(facts.issue(1900), null);
+  assert.equal(facts.page(1900), null);
+  assert.deepEqual([checkBlocker('task #1900: the old audit lands first', facts, () => 0).result, checkBlocker('task #1900 row 2: x', facts, () => 0).result], ['dead', 'dead']);
+  const unread = new BlockerFacts({ request: () => ({ status: 502, json: {} }), repository: 'example.test/app' });
+  assert.equal(checkBlocker('task #1900: x', unread, () => 0).result, 'unknown', 'a failed read still reads unknown');
+  // Through the sweep: the task waiting on it gets BLOCKER_DEAD instead of no finding at all.
+  const f = fixture({ blockers: { 1546: ['task #1900: the old audit lands first'] } });
+  f.github.hooks.push(call => (call.method === 'GET' && /\/issues\/1900$/.test(call.path) ? { status: 410, json: { message: 'This issue was deleted' } } : null));
+  f.run();
+  assert.ok(state.openFindings(f.parent().attention).some(entry => entry.code === 'BLOCKER_DEAD' && entry.issue === 1546), JSON.stringify(f.parent().attention.map(entry => `${entry.code} ${entry.issue}`)));
+});
+
+// PR 2098 G2 L4 and L5 (#1808 rows 66 and 67): what a slot wait's first reason reads as.
+test('#1808 rows 66 and 67: a pick-order or comma tail holds as a prerequisite; the other slot-wait wordings read as lane waits', () => {
+  const { laneWait, checkBlocker } = require(path.join(ROOT, 'skills/github-program-reconciler/scripts/programme-blockers.cjs'));
+  const own = { issue: 2, parent: 1 };
+  // Row 66: the pick-order word must end the reason, and a comma tail is read as part of it, so each stays Blocked.
+  for (const text of ['task #1592: waits for the next slot by the pick order redesign', 'task #1592: starts in the next slot in pick order terms',
+    'task #1678: waits for the pick order (the redesign in #1678)', 'task #1678: waits for the pick order - #1678 changes it',
+    'pr #2092: lanes are busy, #2092 must land first', 'pr #2092: build slots are full, and #2092 must land first']) {
+    assert.equal(laneWait(text, own), false, text);
+  }
+  // Row 67: each waits only for a slot or lane, so it is the lane's own wait.
+  for (const reason of ['build slots are full until a G1 finishes', 'slots are full right now', 'build slots are full again', 'build slots are full by the pick order',
+    'no slot yet', 'next G1 waits for a free slot', 'the gate lanes are full', 'build slot cap of 9 reached']) {
+    for (const text of [reason, `pr #2092: ${reason}`, `task #1592: ${reason}; then the docs row`]) {
+      assert.equal(laneWait(text, own), true, text);
+      assert.equal(checkBlocker(text, {}, () => 0, own).result, 'lane', text);
+    }
+  }
+  // Their near misses still hold.
+  for (const text of ['pr #2092: build slots are full until #2092 lands', 'pr #2092: build slots are full again after #2092 lands', 'task #1592: no slot yet for the OpenCode launcher',
+    'task #1592: next G1 waits for a free slot reader', 'task #1592: the gate lanes are full of stale assignments', 'task #1592: build slot cap of 9 reached by #1592\'s count']) {
+    assert.equal(laneWait(text, own), false, text);
+  }
+});
