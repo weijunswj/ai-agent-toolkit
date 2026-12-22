@@ -234,7 +234,7 @@ function fixtureErrors(fixture) {
   if (fixture.closure_delay_ms !== undefined && (!Number.isInteger(fixture.closure_delay_ms) || fixture.closure_delay_ms < 1 || fixture.closure_delay_ms > 60000)) errors.push('closure_delay_ms must be bounded');
   if (fixture.start_delay_ms !== undefined && (!Number.isInteger(fixture.start_delay_ms) || fixture.start_delay_ms < 1 || fixture.start_delay_ms > 5000)) errors.push('start_delay_ms must be bounded');
   if (fixture.closure_transport !== undefined && !['missing', 'signed-out'].includes(fixture.closure_transport)) errors.push('closure_transport must name an isolated failure');
-  if (fixture.issue_closure !== undefined && (!['open-child', 'closed-child', 'nested-open', 'unavailable', 'target-pr', 'missing-gone', 'retained-title', 'train-members', 'train-carried', 'train-carried-diverged', 'train-ejected', 'train-sibling', 'train-sibling-row', 'owner-test-recorded', 'owner-test-unrecorded', 'owner-test-outsider', 'owner-test-edited', 'rows-left', 'rows-table-split-strike', 'rows-table-summary-pipe', 'rows-table-settled', 'merging-train-two-closes'].includes(fixture.issue_closure) || !fixture.repo)) errors.push('fixture.issue_closure needs a repository and a supported native child state');
+  if (fixture.issue_closure !== undefined && (!['open-child', 'closed-child', 'nested-open', 'unavailable', 'target-pr', 'missing-gone', 'retained-title', 'train-members', 'train-carried', 'train-carried-diverged', 'train-ejected', 'train-sibling', 'train-sibling-row', 'owner-test-recorded', 'owner-test-unrecorded', 'owner-test-outsider', 'owner-test-edited', 'rows-left', 'rows-table-split-strike', 'rows-table-summary-pipe', 'rows-table-settled', 'rows-table-settled-tilde', 'rows-table-escaped-strike', 'merging-train-two-closes'].includes(fixture.issue_closure) || !fixture.repo)) errors.push('fixture.issue_closure needs a repository and a supported native child state');
   if (fixture.train_bump_files !== undefined && (!/^train-/.test(String(fixture.issue_closure)) || !Array.isArray(fixture.train_bump_files) || !fixture.train_bump_files.length
     || fixture.train_bump_files.some(entry => !entry || typeof entry.filename !== 'string' || entry.status !== 'modified' || typeof entry.patch !== 'string'
       || Object.keys(entry).some(key => !['filename', 'status', 'patch'].includes(key))))) errors.push('fixture.train_bump_files needs a train issue_closure and entries { filename, status: modified, patch }: the other files the train\'s bump commit changes');
@@ -856,10 +856,12 @@ class Fixture {
     }
     // Issue 1 has rows set: its drawn ROWS table shows row 1 done and row 2 as `rows-table-*` names it
     // (PR 1935 G2 L6): `split-strike` struck in two parts (open on GitHub), `summary-pipe` hidden in a
-    // summary-like line holding pipes (both must keep a closing word waiting), `settled` dropped whole.
+    // summary-like line holding pipes, `escaped-strike` struck to an escaped end, so not at all (each must
+    // keep a closing word waiting), `settled` dropped whole, `settled-tilde` dropped whole with tildes in its
+    // own text, as the sweep escapes them.
     if (/^rows-table-/.test(spec.issue_closure)) {
       const row2 = { 'split-strike': '| \u2b1c 2 | ~~**S2** the second~~ row ~~left~~ |  |', 'summary-pipe': '9 of 9 | \u2b1c 2 | **S2** the second row |',
-        settled: '| \u2b1c 2 | ~~**S2** the second row~~ |  |' }[spec.issue_closure.replace(/^rows-table-/, '')];
+        settled: '| \u2b1c 2 | ~~**S2** the second row~~ |  |', 'escaped-strike': '| \u2b1c 2 | ~~**S2** the second row\\~~ |  |', 'settled-tilde': '| \u2b1c 2 | ~~**S2** the new flag, not \\~\\~old\\~\\~~~ |  |' }[spec.issue_closure.replace(/^rows-table-/, '')];
       parent.body = ['## DONE WHEN', '', '<!-- AI-AGENT-TOOLKIT:programme-state:BEGIN ROWS v2 toolkit=3.270.2 sha256=a371a0d93a6b -->', '| Row | What | PRs |', '|---|---|---|',
         '| \u2705 1 | **S1** the first row |  |', row2, '', '1 of 1 \u00b7 rows set', '<!-- AI-AGENT-TOOLKIT:programme-state:END ROWS -->', ''].join('\n');
       result[`repos/${repository}/issues/1/timeline?per_page=100&page=1`] = [];

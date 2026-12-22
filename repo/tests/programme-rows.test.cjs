@@ -223,6 +223,27 @@ test('a verdict on a pull request of two tasks agrees to each task\u2019s rows b
   for (const lines of ['Rows #2: 5\nRows #2: 6', 'Rows: 5\nRows #2: 6']) assert.equal(read(lines, { task: 2 }).rows, null, lines);
 });
 
+// #1808 row 31 (PR 1964 G2 L2): every state the sweep draws reads back as drawn, whatever marks the row's own text or the
+// plan link holds. Red on 8c9365b: a dropped row whose text holds two tildes read open, and a plan link holding a pipe
+// made the whole table unreadable, so the task's close waited for good.
+test('red-first (#1808 row 31): the page reader reads every drawn row state back, with tildes, pipes and backslashes in the text and the plan link', () => {
+  const { closureRows, rowsTableBody } = rows();
+  const { rowsFromPage } = require(path.join(ROOT, 'skills/github-program-reconciler/scripts/programme-freeze.cjs'));
+  const texts = ['use the new flag, not ~~old~~', 'about ~5 of them', 'ends in a tilde ~', 'ends in two ~~', '~~struck~~ and more', 'an escaped \\~ and \\~~ one', 'a | b', 'ends in a backslash \\', 'plain'];
+  const states = ['done', 'in work', 'not started', 'dropped', 'moved'];
+  for (const text of texts) {
+    const items = states.map((_, i) => ({ id: i + 1, slice: `S${i + 1}`, text }));
+    const drawn = url => `# TASK\n\n## DONE WHEN\n\n${state.renderBlock(rowsTableBody({ record: '9001', items, plan: { url, tier: 'RISKY' } },
+      { states: new Map(states.map((name, i) => [i + 1, { state: name, ...(name === 'moved' ? { to: 9 } : {}) }])), repository: 'example.test/app', task: 2 }), '3.340.1', state.ROWS_BLOCK_NAME)}\n`;
+    for (const url of ['https://github.com/acme/store/blob/main/plan.md', 'https://github.com/acme/store/blob/main/a|b.md']) {
+      const read = closureRows.open(drawn(url));
+      assert.deepEqual([read.unreadable, read.ids], [undefined, [2, 3]], `${text} ${url}`);
+      const back = rowsFromPage(drawn(url), 2);
+      assert.deepEqual([back.refused, back.items?.map(item => item.text), back.plan?.url], [undefined, states.map(() => text), url.replace('|', '%7C')], text);
+    }
+  }
+});
+
 // PR 1935 G2 L6: the ROWS-table branch of the closing check's page reader (programme-rows.cjs
 // openPageRows, read alike by the sweep's reopen) is default-deny (gate rules, Input readers). A hostile
 // page shape may make the table unreadable or keep the open row open; it never makes an open row read as
@@ -253,6 +274,8 @@ test('PR 1935 G2 L6: the ROWS table reader never reads an open row as settled fr
     ['a no-break space between mark and id', '| \u2b1c\u00a02 | **S2** the second row |  |'],
     ['a strike-through split in two', '| \u2b1c 2 | ~~**S2** a~~ b ~~c~~ |  |'],
     ['a strike-through left open', '| \u2b1c 2 | ~~**S2** the second row~ |  |'],
+    ['a strike-through whose end is escaped', '| \u2b1c 2 | ~~**S2** the second row\\~~ |  |'],
+    ['a strike-through that ends after an escaped backslash', '| \u2b1c 2 | ~~**S2** a\\\\~~ b ~~ |  |'],
     ['an HTML strike-through', '| \u2b1c 2 | <del>**S2** the second row</del> |  |'],
     ['a summary-like line holding the row', '9 of 9 | \u2b1c 2 | **S2** the second row |'],
     ['a fourth cell', '| \u2b1c 2 | **S2** the second row |  | \u2705 |'],
