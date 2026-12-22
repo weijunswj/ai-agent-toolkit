@@ -366,9 +366,9 @@ test('#2069: a later real start with the same Assignment line clears a refusal u
 // own title and brief, for a day. Red on 233ec56: it was held for the owner's yes at any age and never waited.
 test('red-first (#1808 row 214): a denied start waits with its same brief, and only a No from the owner is held', () => {
   const run = list => waiting.waitingLaunches({ ...starts(list), nowMs: NOW });
-  const denied = run([['G2 review', OPENINGS.denied[0], 2, true, { prompt: 'Gate: G2\nRoute: owner-claude REVIEWER opus-5.5/xhigh\nAssignment: g2-7-pr9-1\nReview PR 9.' }]]);
+  const denied = run([['G2 review', OPENINGS.denied[0], 2, true, { prompt: 'Gate: G2\nRoute: owner-claude REVIEWER fixture-model/xhigh\nAssignment: g2-7-pr9-1\nReview PR 9.' }]]);
   assert.deepEqual(denied.entries.map(entry => [entry.title, entry.kind, entry.gate, entry.assignment, entry.brief]),
-    [['G2 review', 'denied', 'G2', 'g2-7-pr9-1', 'Gate: G2\nRoute: owner-claude REVIEWER opus-5.5/xhigh\nAssignment: g2-7-pr9-1\nReview PR 9.']]);
+    [['G2 review', 'denied', 'G2', 'g2-7-pr9-1', 'Gate: G2\nRoute: owner-claude REVIEWER fixture-model/xhigh\nAssignment: g2-7-pr9-1\nReview PR 9.']]);
   assert.deepEqual(denied.denied, [], 'not held');
   assert.equal(waiting.line(denied.entries), 'Starts on your next message: G2 review');
   assert.deepEqual(run([['A', OPENINGS.denied[0], 25, true]]).entries, [], 'over a day old, like the others');
@@ -380,7 +380,7 @@ test('red-first (#1808 row 214): a denied start waits with its same brief, and o
 });
 
 test('red-first (#1808 row 214): a start of the same gate, task and pull request clears a waiting refusal under any title', () => {
-  const brief = (gate, id) => ({ prompt: `Gate: ${gate}\nRoute: owner-claude REVIEWER opus-5.5/xhigh\nAssignment: ${id}\nReview [PR 9](https://github.com/o/r/pull/9).` });
+  const brief = (gate, id) => ({ prompt: `Gate: ${gate}\nRoute: owner-claude REVIEWER fixture-model/xhigh\nAssignment: ${id}\nReview [PR 9](https://github.com/o/r/pull/9).` });
   const run = list => waiting.waitingLaunches({ ...starts(list), nowMs: NOW }).entries.map(entry => entry.title);
   for (const opening of [OPENINGS.denied[0], OPENINGS.go[0]]) {
     assert.deepEqual(run([['Review 9', opening, 3, true, brief('G2', 'g2-7-pr9-1')], ['Review 9 again', started, 2, false, brief('G2', 'g2-7-pr9-2')]]), [], opening);
