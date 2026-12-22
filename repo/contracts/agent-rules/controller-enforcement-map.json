@@ -150,6 +150,15 @@
     },
     {
       "file": "repo/CONTROLLER.md",
+      "rule": "**Read your own evidence:**",
+      "rule_sha": "a0b8973d0af8",
+      "instruction_only": {
+        "basis": "judgement",
+        "why": "Whether the controller acted on a verdict, report, finding or record it read itself, or on a helper's summary of one, is a judgement over what it read and why. A helper's search hits or file list is allowed and looks the same to a hook, so no script can tell the two apart."
+      }
+    },
+    {
+      "file": "repo/CONTROLLER.md",
       "rule": "On \"you are taking over as controller for <repo>\"",
       "rule_sha": "7526b77892f3",
       "covers": "The reconciler's takeover claim stops the old writer before its next write. The capability check and the journey are instruction-only.",

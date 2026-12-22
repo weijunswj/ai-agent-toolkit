@@ -1730,12 +1730,14 @@ test('#2069 S1 gap C: a compaction inside an owner turn opens no turn, so that t
 
 test('S4.8 and S4.9 Toolkit\'s own refusals wait for nothing and say nothing; an unknown error is one read to finish', t => {
   const known = ['PreToolUse:mcp__ccd_session__start_session hook error: Toolkit gate launch check: the brief has no Route line.',
-    'Proposal task_b0c327da is no longer pending, so there is nothing to start.',
-    'Permission for this action was denied by the Claude Code auto mode classifier. Reason: [...]'];
+    'Proposal task_b0c327da is no longer pending, so there is nothing to start.'];
   let fx = fixture(t).controller();
   known.forEach((text, index) => refuseStart(fx, `K${index}`, { text }));
   fx = fx.writeTranscript().desktop().net([]);
   assert.deepEqual(fx.run(), { outcome: 'NOTHING_OWED', output: null }, 'S4.8');
+  // A start the app's safety check denied is no Toolkit refusal: it waits like the others (#1808 row 214).
+  const denied = refuseStart(fixture(t).controller(), 'D', { text: 'Permission for this action was denied by the Claude Code auto mode classifier. Reason: [...]' }).writeTranscript().desktop().net([]);
+  assert.deepEqual(denied.run(), { outcome: 'REMINDED', output: { systemMessage: 'Starts on your next message: D' } }, 'denied');
   const odd = refuseStart(fixture(t).controller(), 'U', { text: 'Something new from the app.' }).writeTranscript().desktop().net([]);
   const result = odd.run();
   assert.match(reads(result), /1 session start in this chat failed with an error this check does not know, so it is not listed as waiting for the owner\. Check those chats with the app's session list, and start the missing ones again/, 'S4.9');

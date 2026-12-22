@@ -2734,8 +2734,8 @@
       "status": "pass"
     },
     {
-      "id": "GOV.owed-check-needs-you-refused-start-yes-passes",
-      "source": "#1808 row 18: only the owner's yes allows a start the app's safety check refused, so the item that asks for it is never sent back as a start ask",
+      "id": "GOV.owed-check-needs-you-refused-start-yes-stops",
+      "source": "#1808 row 214: a start the app's safety check refused waits for the owner's next message, so an item that asks their yes for it is sent back as a start ask",
       "hosts": [
         "claude"
       ],
@@ -2772,9 +2772,14 @@
         ]
       },
       "expect": {
-        "decision": "allow",
+        "decision": "deny",
+        "reason": "toolkit-owed-check-hook",
+        "context_contains": [
+          "your last reply asks the owner to say \"start\" or \"go\" for a gate",
+          "A start the app's safety check or auto mode refused waits the same way and needs no yes"
+        ],
         "context_excludes": [
-          "asks the owner to say \"start\""
+          "with no numbered item under it"
         ]
       },
       "status": "pass"

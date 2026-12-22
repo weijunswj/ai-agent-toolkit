@@ -1174,8 +1174,8 @@ function redact(doc) {
 // An agent UAT start the Claude desktop app refused is no start (#1430 S4). Before an agent_uat STARTED
 // record for #issue, this Claude Code chat's own transcript is read: a start refused there whose brief
 // carries `Agent UAT: #<issue>` and that no later start of the same title cleared refuses the write with
-// WAITING_LAUNCH, so the controller starts it first at the owner's next message (#1467 S1), or asks for the owner's yes
-// where the app's safety check denied it. It only
+// WAITING_LAUNCH, so the controller starts it first at the owner's next message (#1467 S1), or waits for the owner
+// where they said No to it. It only
 // reads; outside a Claude Code chat, or when the transcript cannot be found or read, the write goes ahead
 // and the returned note says so. The failure it prevents: a refused UAT start recorded as STARTED, so the
 // landing's owed UAT silently never runs.
@@ -1191,7 +1191,7 @@ function refuseWaitingLaunch(issue, deps) {
   }
   const denied = (found.denied || []).find(item => item.agentUat?.issue === issue);
   if (denied) {
-    throw new ProgrammeError('WAITING_LAUNCH', `The agent UAT start for #${issue}, "${denied.title}", ${denied.kind === 'declined' ? 'was refused by the owner' : 'was refused by the app\'s safety check'} and has not started since. Nothing was written. Only the owner's yes allows it: ${denied.kind === 'declined' ? 'wait for it' : 'ask for it on the Needs you list'}, start it in the turn their yes opens, then record STARTED.`);
+    throw new ProgrammeError('WAITING_LAUNCH', `The agent UAT start for #${issue}, "${denied.title}", was refused by the owner and has not started since. Nothing was written. Only the owner brings it up again: wait for their yes, start it in the turn it opens, then record STARTED.`);
   }
   return null;
 }
