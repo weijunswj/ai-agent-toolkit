@@ -128,7 +128,7 @@ function blockerGraph({ tasks, state, gaining, moves, ticked = () => false }) {
 // BLOCKER_CHAIN_STUCK (on a chain's end that no lane holds and no build can start: parked on hold or set back
 // to planned, or out of the pick order with nothing outside the task graph to wait for). A task with an
 // UNBLOCKED standing waits on nothing here. A task state this pass could not read decides no loop, closed or
-// stuck finding, and a page it did not read no whole-task one: those open findings are carried as they stand.
+// stuck finding, and a page it did not read no whole-task one: those open and disposed findings are carried as they stand.
 // The caller writes them only once the binding's readers know the codes (newReadersReady).
 function blockerGraphFindings({ parent, docs, observed, findings, board, facts, helpers }) {
   const { openFindings, isFinished, splitWaits, holdingWaits, taskStarted, pickOrder, workLive, laneParked, laneHeld, controllerChore, canStart, ownerAsk, uatOwer, taskBand, cutText, publicText, closureRows } = helpers;
