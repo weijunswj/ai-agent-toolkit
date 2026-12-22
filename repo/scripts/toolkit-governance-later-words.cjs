@@ -39,6 +39,8 @@ const noAnswer = () => { throw new AnswerError('said since'); };
 const SAID_OFF = Object.freeze({ chosen: Object.freeze({ value: 'off' }), parse: noAnswer, first: 'turn off governance', to: Object.freeze([]) });
 // Whether an answer (`chosen`) turns governance off, here or for the repositories remove toolkit lists.
 const turnsOff = chosen => chosen.value === 'off' || Object.hasOwn(chosen, 'turnOff');
+// Whether an answer is a yes to a yes or no question, a setup step's too: beside one, any words the reading does not know ask.
+const isYes = chosen => yesIn(chosen) !== null || ['yes', 'on'].includes(chosen.value);
 const SHOWN = 80;
 const listed = names => (names.length > 1 ? `${names.slice(0, -1).join(', ')} and ${names.at(-1)}` : names[0]);
 
@@ -119,7 +121,7 @@ class LaterWords {
 
   // { no, first, said } (SaidMore), or null where the answer still goes.
   more() {
-    const said = this.#since(), own = this.#own(), alone = own !== null && saysMore(own, text => this.#means(text)) ? this.#first : null;
+    const said = this.#since(), own = this.#own(), alone = own !== null && saysMore(own, text => this.#means(text), isYes(this.#chosen)) ? this.#first : null;
     const first = alone ? quoted([plainWords(own)]) : this.#first;
     if (said === null) return { no: false, first, said: null, alone };
     const bears = said.map(entry => this.#bears(entry)), no = bears.lastIndexOf('no');
@@ -195,7 +197,7 @@ const stillLines = (more, what = null) => [`${then(more)} ${nothingLine(more)}`,
 function stillAnswer(reply, answer, kind = null) {
   const plain = text => text.trim().replace(/[.!]+$/, '').toLowerCase(), { answer: left, agrees } = plainAnswer(reply), said = plain(left);
   if (/^(?:1 ?\.? ?)?b(?:\W+no)?$|^no?$/.test(said)) return agrees ? null : 'no';
-  return /^(?:1 ?\.? ?)?a$|^yes$/.test(said) || [said, plain(reply)].includes(plain(answer)) || (kind && names(left, kind)) ? 'yes' : null;
+  return /^(?:1 ?\.? ?)?a$|^yes$/.test(said) || [said, plain(reply)].includes(plain(answer)) || (kind && names(agrees ? left.replace(/^and /i, '') : left, kind)) ? 'yes' : null;
 }
 // Whether `text` names what a yes of `kind` does ("fix the settings").
 function names(text, kind) {
@@ -261,11 +263,12 @@ class AnswerCheck {
     return 0;
   }
 
-  // Whether Toolkit asks about a kept answer (`entry`) once more before it uses it: its question is still open, or its own
-  // message said more than the answer.
-  asksFirst({ question = null, confirmed = null, answer, about = null, sender = null }) {
-    const own = question ? null : this.#replies.words.whole(sender);
-    return question ? confirmed !== question : own !== null && saysMore(own, text => stillAnswer(text, answer, about) === 'yes');
+  // Whether Toolkit asks about a kept answer (`entry`) once more before it uses it: its question is still open, it said it
+  // would (`asks`), or its own message said more than the answer. A no writes nothing, so it is never asked about.
+  asksFirst({ asks = false, question = null, confirmed = null, answer, sender = null }) {
+    if (question) return confirmed !== question;
+    const own = this.#replies.words.whole(sender), given = answer.replace(REFERENCE_PREFIX, ''), sent = stillAnswer(given.replace(/^\d\W*/, ''), '');
+    return asks || (own !== null && sent !== 'no' && saysMore(own, text => stillAnswer(text, given) === 'yes', sent === 'yes'));
   }
 
   // What the owner's reply (`entry`, its spent ticket) answers: { entry, answers }. One to that question gives the

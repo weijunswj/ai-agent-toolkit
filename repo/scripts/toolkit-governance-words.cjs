@@ -20,7 +20,7 @@ const crypto = require('node:crypto');
 const fs = require('node:fs');
 const path = require('node:path');
 const util = require('node:util');
-const { answerIn, holdsBack, spelled } = require('./toolkit-governance-reading.cjs');
+const { answerIn, leavesOut, spelled } = require('./toolkit-governance-reading.cjs');
 const { afterReminders, recordSoon } = require('./toolkit-message-sender.cjs');
 
 const WORDS_FOLDER = 'governance-owner-words';
@@ -47,7 +47,7 @@ function namesIt(words) {
   if (!NAMES_IT.test(text)) return false;
   if (NAMES_IT.test(text.replace(APP_PAGE, ' '))) return true;
   const rest = text.replace(BROKEN, ' '), file = [...text.matchAll(APP_PAGE)].every(match => match[1]);
-  return holdsBack(rest) || GITHUBS.test(rest) || !(file || rest !== text || BUILDS.test(text));
+  return leavesOut(rest) || GITHUBS.test(rest) || !(file || rest !== text || BUILDS.test(text));
 }
 
 const MAX_WORDS = 200;

@@ -682,17 +682,17 @@ class ToolkitGovernanceCli {
   }
 
   // Keeps the owner's answer because a read it needs (`what`) did not finish: not used, not refused, and open
-  // for a new answer to what was shown.
+  // for a new answer to what was shown. Whether Toolkit says it will ask is kept with it, so the later run does the same.
   #hold(entry, answer, what) {
-    if (this.#replies.keep(entry, answer)) return this.#stillHeld({ ...entry, answer }, what, false);
+    const held = { ...entry, answer, asks: this.#later.asksFirst({ ...entry, answer }) };
+    if (this.#replies.keep(held, answer)) return this.#stillHeld(held, what, false);
     this.#print(false, {}, [`A read of ${what} ran out of time on this computer or failed, and Toolkit could not keep the answer (its user-state folder could not be written), so it was not used and nothing was written. Type toolkit governance again in a moment.`]);
     return 1;
   }
 
   // Says the kept answer still waits; setup --wait then reads again by itself (#waitForStep).
   #stillHeld(entry, what, again = true) {
-    const asks = this.#later.asksFirst(entry);
-    this.#heldEnd = asks ? 'asks' : 'kept';
+    const asks = this.#later.asksFirst(entry); this.#heldEnd = asks ? 'asks' : 'kept';
     this.#replies.reopen(entry);
     this.#running = { step: 0, head: heldLines(what, { again: true })[0], late: `a read still did not finish on this computer after ${journey.SWEEP_WAIT_MINUTES} minutes`, fix: `say toolkit governance in a while: your answer is still kept${asks ? ', and Toolkit asks you then whether it still goes ahead' : ' and is used then if nothing has changed'}` };
     this.#print(false, {}, heldLines(what, { again, asks }));
@@ -732,7 +732,7 @@ class ToolkitGovernanceCli {
     let code = null, more = null;
     this.#replies.drop();
     try {
-      ({ result: code = null, more = null } = await this.#later.under(state, { mark: entry.words ?? null, chosen, parse: view.parse, first: saidIn({ answer }), to: [reference, entry.bank_reference, entry.question], asked: entry.question, confirmed: entry.confirmed, sender: entry.sender }, () => {
+      ({ result: code = null, more = null } = await this.#later.under(state, { mark: entry.words ?? null, chosen, parse: view.parse, first: saidIn({ answer }), to: [reference, entry.bank_reference, entry.question], asked: entry.question, confirmed: entry.confirmed, waits: entry.asks || undefined, sender: entry.sender }, () => {
         if (lead) this.#print(false, {}, lead);
         return this.#applyView(view, state, chosen, found);
       }));

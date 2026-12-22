@@ -49,7 +49,8 @@ test('red-first: in a chat shown nothing, words about an app\'s own settings end
   otherChat(ctx, OTHER);
   await run(ctx, ['setup']);
   const context = says(ctx, '1A');
-  for (const words of ['the settings page does not load', 'make the Settings screen darker', 'add a theme to the settings menu', 'settings.json has a typo in it']) says(ctx, words, OTHER);
+  for (const words of ['the settings page does not load', 'make the Settings screen darker', 'add a theme to the settings menu', 'settings.json has a typo in it',
+    'move the settings button after the logo', 'make the settings page stay open', 'add a settings page instead of the dialog', 'build the answers page later']) says(ctx, words, OTHER);
   const sent = await send(ctx, context, '1A');
   assert.doesNotMatch(sent.out, STILL);
   assert.equal(github.writes.length, 1);
