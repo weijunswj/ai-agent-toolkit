@@ -374,10 +374,10 @@ function bench(t) {
   const out = path.join(dir, 'out.md');
   const stamp = { body: { gate: 'G1', stamp: STAMP.G1 }, verdict: { gate: 'G2', stamp: STAMP.G2 } };
   const saved = { origin: () => 'o/r', read: () => ({ text: report([`Verdict: PASS ${HEAD} tier=RISKY`, 'Rows: none']), link: 'https://github.com/o/s/blob/abcdef0/R.md' }) };
-  const run = (command, { decision = () => {}, refusal = () => null } = {}) => {
+  const run = (command, { decision = () => {}, refusal = () => null, to = 'out.md' } = {}) => {
     let text = '';
     const io = { write: more => { text += more; } };
-    const argv = command === 'body' ? ['body', '--body-file', 'draft.md', '--title', 'A', '--out', 'out.md'] : ['verdict', '--pr', '5', '--report', 'R.md', '--out', 'out.md'];
+    const argv = command === 'body' ? ['body', '--body-file', 'draft.md', '--title', 'A', '--out', to] : ['verdict', '--pr', '5', '--report', 'R.md', '--out', to];
     const code = post.main(argv, { cwd: dir, stdout: io, stderr: io, report: saved, head: { note: () => null }, hook: { decision: () => { decision(); return stamp[command]; }, refusal } });
     return { code, text };
   };
@@ -505,6 +505,46 @@ test('PR 2242 G2 L2 body: a failed write whose part cannot be removed names the 
   assert.match(got.text, /could not be written to .*out\.md: ENOSPC/);
   assert.match(got.text, /out\.md could not be removed \(EPERM\): delete it before you run this again/);
 });
+
+// PR 2258 G2 L1. Red when an --out folder the file cannot be made in is found only once the file is written: the body
+// then fails after its whole pre-flight, with exit 2. Both commands refuse it with exit 1 before the hook is asked.
+for (const command of ['body', 'verdict']) {
+  test(`PR 2258 G2 L1 ${command}: an --out folder that is missing or not writable is refused before the pre-flight`, t => {
+    const { out: beside, run } = bench(t);
+    // The draft and the report stay where they are; only the folder --out names is missing or refused.
+    const parent = path.join(path.dirname(beside), 'posts');
+    const out = path.join(parent, 'out.md');
+    fs.mkdirSync(parent);
+    const asked = [];
+    const real = fs.accessSync;
+    const away = () => fs.renameSync(parent, `${parent}-away`);
+    const back = () => { fs.rmSync(parent, { force: true }); fs.renameSync(`${parent}-away`, parent); };
+    const file = () => { away(); fs.writeFileSync(parent, 'a file\n'); };
+    for (const [name, make, undo, want, to = 'posts/out.md'] of [
+      ['a missing folder', away, back, /out\.md is in a folder that does not exist/],
+      // Linux reads both as ENOTDIR, Windows as missing.
+      ['a file where the folder should be', file, back, /out\.md is in a folder that does not exist/],
+      ['a file where a folder above it should be', file, back, /deeper\/out\.md is in a folder that does not exist/, 'posts/deeper/out.md'],
+      // A real permission refusal needs another account on Windows, so the folder check is told no as the system would.
+      ['a folder this run cannot write to', () => t.mock.method(fs, 'accessSync', (file, mode) => {
+        if (file === parent && mode === fs.constants.W_OK) throw Object.assign(new Error('EACCES: permission denied'), { code: 'EACCES', syscall: 'access' });
+        return real(file, mode);
+      }), () => t.mock.restoreAll(), /out\.md is in a folder this run cannot write to \(EACCES\)/],
+    ]) {
+      make();
+      let got;
+      try { got = run(command, { decision: () => asked.push(name), to }); } finally { undo(); }
+      assert.equal(got.code, 1, `${name}: ${got.text}`);
+      assert.match(got.text, /^Not written: --out /, name);
+      assert.match(got.text, want, name);
+      assert.deepEqual(asked, [], `${name}: refused before the hook and the pre-flight`);
+      assert.equal(fs.existsSync(out), false, `${name}: no file`);
+    }
+    // The folder back as it was, the same command runs.
+    const again = run(command, { to: 'posts/out.md' });
+    assert.equal(again.code, 0, again.text);
+  });
+}
 
 // Red when an unexpected error's failed removal is not said before the error is thrown on.
 for (const command of ['body', 'verdict']) {
