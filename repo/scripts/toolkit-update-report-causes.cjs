@@ -108,6 +108,10 @@ const ORDER = new Map(CAUSES.map((row, index) => [row.id, index]));
 
 const MORE = 'There is more than one problem; the details list them all.';
 const NOT_CHECKED = 'This start ran out of time before it could check that again.';
+const MORE_REPORTS = 'There is more; see the newest reports too.';
+// The most UTF-8 bytes the session line gives its cause. The app cuts a start's whole text at a limit that line
+// shares with Toolkit's rules, so a longer line would cut the rules. Every report holds the full text.
+const CAUSE_LIMIT = 200;
 const digest = (parts) => crypto.createHash('sha256').update(JSON.stringify(parts)).digest('hex').slice(0, 16);
 
 // A key is [<app>:]<update|check|copy>:<cause>[:<kind>][:again]. One key per cause. A cause that covers several
@@ -210,6 +214,17 @@ function heldProblems(found, context, app, open) {
     const needsPerson = type && (!owner || owner === app) && !CAUSES[ORDER.get(id)].quiet && (again || !CAUSES[ORDER.get(id)].failure);
     return needsPerson ? { id, key, facts: null, again, held: true } : null;
   }).filter(Boolean);
+}
+
+// The cause in the session line, within CAUSE_LIMIT and without its last full stop: what happened always, then the
+// person's step and as many other sentences as fit, and `more`, which says where the rest is, for those that do not.
+function causeText({ happened, todo, note = '', others, more }) {
+  const said = (...parts) => parts.filter(Boolean).join(' ').replace(/\.$/, '');
+  for (let count = others.length; count >= 0; count -= 1) {
+    const text = said(happened, todo, note, ...others.slice(0, count), count < others.length ? more : '');
+    if (Buffer.byteLength(text, 'utf8') <= CAUSE_LIMIT) return text;
+  }
+  return said(happened, note, others.length ? more : '');
 }
 
 // Every problem a run found or left open behind a check that ran out of time, in table order: { id, key, facts,
@@ -391,7 +406,8 @@ class OpenProblems {
   }
 
   // What the session line says about the leading problem. One this start did not look at again comes first, so a
-  // check that ran out of time never takes its place; the line then names its own report and the others in words.
+  // check that ran out of time never takes its place; the line then names its own report and the others in words,
+  // each sentence once: several failures of one step share theirs.
   // While that report is gone (deleted by hand) the line names `written`, the report this start wrote; the record
   // keeps the old path. A problem not on record has no report to name.
   notice(problems, { written = '', exists = () => true, now = '' } = {}) {
@@ -399,10 +415,9 @@ class OpenProblems {
     const lead = held || problems[0];
     const { since, sessions, path: stored } = this.#known(lead.key) || { since: now, sessions: 1, path: '' };
     const path = written && !exists(stored) ? written : stored;
-    const rest = held ? [NOT_CHECKED, ...problems.filter((problem) => problem !== held && !problem.quiet).map((problem) => problem.happened)]
-      : problems.slice(1, 2).map(() => MORE);
-    const cause = [lead.happened, lead.todo, ...rest].filter(Boolean).join(' ').replace(/\.$/, '');
-    return { path, since, sessions, cause, waits: lead.waits };
+    const others = new Set(problems.filter((problem) => !problem.quiet && problem.happened !== lead.happened).map((problem) => problem.happened));
+    const rest = held ? { note: NOT_CHECKED, others: [...others], more: MORE_REPORTS } : { others: problems.length > 1 ? [MORE] : [], more: MORE };
+    return { path, since, sessions, cause: causeText({ ...lead, ...rest }), waits: lead.waits };
   }
 }
 
@@ -427,4 +442,4 @@ function reportTop({ problems, success, reportPath }) {
     `Toolkit's update needs a look. Read ${reportPath}, fix what it says, and ask me before removing any files or commits, or changing anything outside Toolkit.`];
 }
 
-module.exports = Object.freeze({ InstallChecks, OpenProblems, REPO_ERRORS, lookedAt, problemsIn, reportTop, successText });
+module.exports = Object.freeze({ CAUSE_LIMIT, InstallChecks, OpenProblems, REPO_ERRORS, lookedAt, problemsIn, reportTop, successText });

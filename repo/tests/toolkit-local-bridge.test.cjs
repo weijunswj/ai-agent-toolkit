@@ -3166,6 +3166,20 @@ test('the removed update-report open flags are refused and write nothing', () =>
   }
 });
 
+// #1546 row 223 (PR 2099 G2 M1). Setup from before those flags went, on a computer with no Toolkit folder yet,
+// fetches today's Toolkit and calls its bridge with these arguments, showing the person what the bridge prints.
+// Red before: nothing said that the same command run again finishes.
+test('an older setup whose call is refused tells the person to run the same setup command again', () => {
+  const root = tmpRoot();
+  const hub = path.join(root, 'hub', 'current');
+  for (const host of ['codex', 'claude-code']) {
+    const result = run(['--disable-update-report-open', '--setup-rows-seen', host, '--enable-update-reports', '--write', '--hub', hub], { env: isolatedHomeEnv(root) });
+    assert.equal(result.status, 1);
+    assert.match(result.stderr, /^FAIL: Unknown argument: --disable-update-report-open\. .* If an older Toolkit setup sent it, run the same setup command again: Toolkit is up to date now\.$/m);
+    assert.equal(fs.existsSync(path.join(hub, 'state.json')), false);
+  }
+});
+
 test('legacy persisted all-report opening migrates while retention is preserved', () => {
   const root = tmpRoot();
   const hub = path.join(root, 'hub', 'current');

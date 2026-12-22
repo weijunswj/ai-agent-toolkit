@@ -25,7 +25,7 @@ const { samePath } = require('./toolkit-canonical-path.cjs');
 const { accountCopyBehind, claudeAccountPluginFolders, refreshReminder } = require('./toolkit-claude-account-copy.cjs');
 const { whileTreeMoves } = require('./toolkit-update-marker.cjs');
 const { updateNotice } = require('./toolkit-update-notice.cjs');
-const { InstallChecks, OpenProblems, REPO_ERRORS, lookedAt, problemsIn, reportTop, successText } = require('./toolkit-update-report-causes.cjs');
+const { CAUSE_LIMIT, InstallChecks, OpenProblems, REPO_ERRORS, lookedAt, problemsIn, reportTop, successText } = require('./toolkit-update-report-causes.cjs');
 const { afterUpdateLine } = require('./toolkit-memory-tidy-tombstones.cjs');
 const updateLock = require('./toolkit-update-lock.cjs');
 const { releaseLock, lockOwnerLiveness, releaseRecoveryMarker } = updateLock;
@@ -185,7 +185,7 @@ function parseArgs(argv = process.argv.slice(2)) {
       printHelp();
       process.exit(0);
     } else {
-      throw new Error(`Unknown argument: ${arg}. Run the bridge with --help for the options to use instead.`);
+      throw new Error(`Unknown argument: ${arg}. Run the bridge with --help for the options to use instead. If an older Toolkit setup sent it, run the same setup command again: Toolkit is up to date now.`);
     }
   }
 
@@ -706,14 +706,15 @@ function validateAndUpdateRepo(state, args = {}) {
     const fetchResult = gitStepInTime(fetchWithCredentialFallback(repoPath, branch, fetchRef), ['fetch'], FETCH_TIMEOUT_MS, { fromCommit, branchSwitchedFrom });
     if (!fetchResult.ok) {
       const fetchError = commandOutput(fetchResult) || 'fetch failed';
-      const credentialHint = isCredentialError(fetchError)
-        ? `\nCredential hint: fetch failed in this environment. Run this command from the same shell/profile that already works for git fetch, or run \`gh auth login\` in this context, then rerun setup/refresh.`
+      const hint = isCredentialError(fetchError)
+        ? `Credential hint: fetch failed in this environment. Run this command from the same shell/profile that already works for git fetch, or run \`gh auth login\` in this context, then rerun setup/refresh.`
         : '';
-      throw repoUpdateError('skipped', `git fetch origin ${branch} failed: ${fetchError}${credentialHint}`, {
+      throw repoUpdateError('skipped', `git fetch origin ${branch} failed: ${fetchError}${hint && `\n${hint}`}`, {
         fromCommit,
         branchSwitchedFrom,
         error: REPO_ERRORS.FETCH_FAILED,
-        reason: gitReason(fetchResult)
+        reason: gitReason(fetchResult),
+        hint
       });
     }
     const fetchedCommit = requireGit(repoPath, ['rev-parse', `${fetchRef}^{commit}`], 'read fetched commit');
@@ -1565,6 +1566,24 @@ function maybePrintAgentRulesPreflight(args, state = null, hubPath = '') {
   return result;
 }
 
+// The start's line on the global rules. What holds them is said at every start until it is put right, beside any
+// update problem, so it stays within GLOBAL_RULES_LINE_LIMIT bytes: the first reason, cut if it must be, and every
+// other one that fits. The one start that restored something says all of it, with where the backup is.
+const GLOBAL_RULES_LINE_LIMIT = 180;
+const GLOBAL_RULES_REST = ' More in `setup toolkit`.';
+function printGlobalRulesLine(result) {
+  const lines = describeGlobalRules(result), held = lines.filter((line) => line.includes(': held, '));
+  console.log(`Toolkit global rules: ${result.status === 'held' && held.length ? heldText(held, GLOBAL_RULES_LINE_LIMIT - 'Toolkit global rules: '.length) : lines.join(' ')}`);
+}
+function heldText(held, limit) {
+  const fits = (text) => Buffer.byteLength(text, 'utf8') <= limit;
+  if (fits(held.join(' '))) return held.join(' ');
+  if (fits(`${held[0]}${GLOBAL_RULES_REST}`)) return `${held[0]}${GLOBAL_RULES_REST}`;
+  let words = held[0].split(' ');
+  while (words.length > 1 && !fits(`${words.join(' ')}...${GLOBAL_RULES_REST}`)) words = words.slice(0, -1);
+  return `${words.join(' ')}...${GLOBAL_RULES_REST}`;
+}
+
 // The Codex session-start hook keeps the Toolkit global rules in ~/.codex/AGENTS.md current, rendered
 // from the managed checkout (Claude Code does this in its install check). It runs only after setup
 // configured the bridge with auto-sync on. Silent on a routine refresh; it prints one line when it
@@ -1583,7 +1602,7 @@ function maybeRefreshCodexGlobalRules(args, state, environment = process.env) {
       codexDocLimit: state.codex_doc_limit_enabled === true ? 'raise' : 'none' }).refresh();
     const restored = result.files.some((file) => file.action === 'restored');
     const limitChanged = ['raised', 'restored-previous', 'deleted-file'].includes(result.doc_limit?.action);
-    if (result.status === 'held' || restored || limitChanged) console.log(`Toolkit global rules: ${describeGlobalRules(result).join(' ')}`);
+    if (result.status === 'held' || restored || limitChanged) printGlobalRulesLine(result);
     return result;
   } catch (error) {
     console.log(`Toolkit global rules could not be refreshed (${sanitizeOutputMessage(error.message)}). Run \`setup toolkit\` in Codex.`);
@@ -1889,7 +1908,11 @@ function buildUpdateReport({ args, state, checksum, context, problems, reportPat
   lines.push(`- checksum: ${inlineCode(checksum)}`);
   if (repo.error) {
     lines.push(`- warning/error: ${inlineCode(repo.error)}`);
-    if (repo.reason) lines.push(`- Git said: ${inlineCode(repo.reason.split(/\s+/).join(' ').slice(0, 500))}`);
+    // The failure in its own words: the session start prints only the problem line, so they are nowhere else.
+    const words = (text) => inlineCode(text.split(/\s+/).join(' ').slice(0, 500));
+    if (repo.reason) lines.push(`- Git said: ${words(repo.reason)}`);
+    else if (repo.message && repo.message !== repo.error) lines.push(`- in full: ${words(repo.message)}`);
+    if (repo.hint) lines.push(`- ${repo.hint}`);
     if (dirty) lines.push(`- Suggested fix: ${dirty.hint}.`);
   }
   return `${lines.join('\n')}\n`;
@@ -2156,6 +2179,8 @@ function sanitizeOutputMessage(message) {
 // have met it and that the owner hears first; a check that only ran out of time says so and asks for
 // nobody; otherwise "sync complete" when a report was written.
 // Never a full path: the report is named by its file name.
+// At its longest it takes UPDATE_LINE_LIMIT bytes: its fixed words and the cause's own limit.
+const UPDATE_LINE_LIMIT = 200 + CAUSE_LIMIT;
 function printUpdateReportLine(args, report) {
   const value = typeof report === 'string' ? { reportPath: report } : (report || {});
   const open = value.actionRequired;
@@ -2809,10 +2834,12 @@ class RepositoryAutoUpdateOperation {
   #write(snapshot) { writeHubSnapshot({ hubPath: this.#hubPath, args: this.#args, ...snapshot }, this.#testHooks); }
   #audit(snapshot, state) { return buildAudit({ args: this.#args, hubPath: this.#hubPath, ...snapshot, state }); }
 
-  // A hook run reports the failure and keeps the host session usable; a direct run fails.
-  #hookSafe(error, snapshot, state) {
+  // A hook run reports the failure and keeps the host session usable; a direct run fails. The problem line
+  // already told what stopped, and its report holds the error itself, so the error gets a line of its own only
+  // when no problem line was printed.
+  #hookSafe(error, snapshot, state, report) {
     if (!this.#args.hook) throw error;
-    hookSafeWarning(this.#args, error.message);
+    if (!report.actionRequired) hookSafeWarning(this.#args, error.message);
     return { status: 0, audit: this.#audit(snapshot, state) };
   }
 
@@ -2847,8 +2874,12 @@ class RepositoryAutoUpdateOperation {
     }
   }
 
+  // An error without details of its own came after the update finished (the record could not be saved), so the
+  // report tells what that update did.
   #recordUpdateFailure(error, state) {
-    const args = this.#args, details = error.repoUpdateDetails || {};
+    const args = this.#args, done = this.#updateResult;
+    const details = error.repoUpdateDetails || (done ? { fromCommit: done.fromCommit, toCommit: done.toCommit, changedFiles: done.changedFiles,
+      branchSwitchedFrom: done.branchSwitchedFrom, validationStatus: done.validation?.status } : {});
     let statusState = applyRepoUpdateStatus(state, error.repoUpdateStatus || 'skipped', {
       fromCommit: details.fromCommit || '', toCommit: details.toCommit || '', error: details.error || error.message });
     let snapshot = this.#snapshotFor(statusState);
@@ -2865,15 +2896,17 @@ class RepositoryAutoUpdateOperation {
           validationStatus: details.validationStatus || (error.repoUpdateStatus === 'validation-failed' ? 'failed' : 'not run'),
           branchSwitchedFrom: details.branchSwitchedFrom || '',
           error: details.error || error.message,
+          message: error.message,
           kind: details.kind || '',
-          reason: details.reason || ''
+          reason: details.reason || '',
+          hint: details.hint || ''
         },
         nativePluginCache: nativePluginCacheStatus(args, statusState)
       }, save: (changed) => this.#write({ ...snapshot, state: changed }) });
     statusState = report.state;
     snapshot = { ...snapshot, state: statusState };
     finishReport(args, report);
-    return this.#hookSafe(error, snapshot, statusState);
+    return this.#hookSafe(error, snapshot, statusState, report);
   }
 
   // Phase 2: re-derive the snapshot from the latest hub state.
@@ -2929,7 +2962,7 @@ class RepositoryAutoUpdateOperation {
         releaseLock(relock);
       }
       finishReport(args, report);
-      return this.#hookSafe(error, this.#snapshot, report.state);
+      return this.#hookSafe(error, this.#snapshot, report.state, report);
     }
   }
 
@@ -3396,6 +3429,9 @@ module.exports = {
   updateReportSignature,
   classifyUpdateReport,
   maybeWriteUpdateReport,
+  GLOBAL_RULES_LINE_LIMIT,
+  UPDATE_LINE_LIMIT,
+  printGlobalRulesLine,
   printUpdateReportLine,
   hookSkipLine,
   recordHookSkip,

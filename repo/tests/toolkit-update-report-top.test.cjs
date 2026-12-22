@@ -504,7 +504,7 @@ for (const [name, app, failure, late, happened, other = app] of HELD) {
     assert.equal(computer.opened.length, 2);
     assert.match(field(topOf(spent.text), 'What happened'), /keeps? running out of time/);
     assert.match(spent.line, happened);
-    assert.match(spent.line, /keeps? running out of time/);
+    assert.match(spent.line, /keeps? running out of time|This start ran out of time before it could check that again\. There is more; see the newest reports too\./);
     computer.start(other, late);
     assert.equal(computer.opened.length, 2);
 
@@ -559,6 +559,30 @@ test('a failure a late start did not look at keeps its own report, so a deleted 
     assert.equal(record(), third.reportPath);
     assert.equal(computer.opened.length, 1, 'no second window');
   }
+});
+
+// #1546 rows 221 and 222. Red before: each failure of one step added its sentence, 942 bytes here, so a Codex
+// start could pass the app's limit and lose the governed rules after it.
+test('the session line says each problem once and stays within its limit, however many ways a step failed', () => {
+  const { UPDATE_LINE_LIMIT } = require('../scripts/toolkit-local-bridge.cjs');
+  const computer = new Computer({ codex_plugin_auto_refresh_enabled: true });
+  computer.start(CODEX, codexCopy('refresh-failed'));
+  const unknown = ['the index file is damaged', 'the disk is full', 'the lock is held', 'access is denied', 'the object is missing'];
+  for (const words of unknown) computer.start(CODEX, skipped(`read current branch failed: fatal: ${words}`));
+  const { line } = computer.start(CODEX, repoFailure('git-out-of-time', LATE));
+  assert.ok(Buffer.byteLength(line, 'utf8') <= UPDATE_LINE_LIMIT, `${Buffer.byteLength(line, 'utf8')} bytes: ${line}`);
+  assert.equal(line.split("Toolkit's update did not finish.").length, 2, line);
+  assert.ok(line.includes('Toolkit could not update its copy in Codex.'), `another problem that fits is still named: ${line}`);
+
+  // More problems than fit: the first reason stays whole, then the line says where the rest is.
+  const full = new Computer({ codex_plugin_auto_refresh_enabled: true });
+  full.start(CODEX, codexCopy('refresh-failed'));
+  full.start(CODEX, checked(failingCheck('antigravity-skills')));
+  full.start(CODEX, STEPS_AT_END());
+  const many = full.start(CODEX, lateUpdate());
+  assert.match(many.line, /: Toolkit's own folder is up to date, but the last step of its update did not finish\. This start ran out of time before it could check that again\. There is more; see the newest reports too\. Update report: \S+\.md in the Toolkit update-report folder\. Tell the owner before other work\.$/);
+  for (const words of ['could not refresh its skills in Antigravity', 'could not update its copy in Codex']) assert.ok(many.text.includes(words), `the newest report lists: ${words}`);
+  assert.ok(Buffer.byteLength(many.line, 'utf8') <= UPDATE_LINE_LIMIT, many.line);
 });
 
 test('a late check in one app still says nothing about the other app\'s own failure', () => {
