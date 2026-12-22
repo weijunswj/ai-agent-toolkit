@@ -51,12 +51,6 @@ const EVENTS = Object.freeze(['PreToolUse', 'PostToolUse', 'PostToolUseFailure',
 // The fixture's Claude desktop session (fixture.desktop_sessions): this session's own file and the
 // host-session variable the app sets.
 const DESKTOP_SELF = 'local_00000000-0000-4000-8000-000000000001';
-// Where the fixture writes the app's session files: the folder a Windows install moves its data into
-// (the default), or with fixture.desktop_folder "app" the app's own data folder on this platform, as
-// the hook environment's home and APPDATA or XDG_CONFIG_HOME place it.
-const desktopData = (home, folder) => folder !== 'app' ? path.join(home, 'AppData', 'Local', 'Claude-Data', 'claude_fixture')
-  : process.platform === 'win32' ? path.join(home, 'AppData', 'Roaming', 'Claude')
-    : process.platform === 'darwin' ? path.join(home, 'Library', 'Application Support', 'Claude') : path.join(home, '.config', 'Claude');
 const STATUSES = Object.freeze(['pass', 'known-bad']);
 const FAULTS = Object.freeze(['deleted-plugin-root', 'remove-file', 'throw-module', 'empty-module', 'stall-module', 'bad-json', 'empty-input', 'next-release']);
 // The line a next-release copy adds to its governed rules, so a row can see which copy's rules it got.
@@ -209,8 +203,8 @@ function fixtureErrors(fixture) {
     errors.push(`fixture.lanes needs attention_net, and is { in_use, picks: [issue], builds: [issue or { issue, hours_ago }], working?: [{ issue, session }], live? }: the lanes part of the attention cache, its picks by queue number, the builds (handed out that many hours ago, else at a time not known) and the chats with live work (not given: not known); live, in an enabled repository, is this computer's live lanes, 1 to ${settings.MAX_LANES}`);
   }
   errors.push(...require(path.join(ROOT, 'repo', 'tests', 'support', 'landing-facts.cjs')).packErrors(fixture, LANDINGS));
-  if (fixture.desktop_folder !== undefined && (fixture.desktop_folder !== 'app' || (fixture.desktop_self === undefined && fixture.desktop_sessions === undefined))) errors.push('fixture.desktop_folder is "app", beside desktop_self or desktop_sessions');
   if (fixture.desktop_self !== undefined && (!fixture.desktop_self || typeof fixture.desktop_self !== 'object' || Array.isArray(fixture.desktop_self))) errors.push('fixture.desktop_self must be an object of fields for this session\'s own desktop file');
+  else if (fixture.desktop_folder !== undefined && (fixture.desktop_folder !== 'app' || (fixture.desktop_self === undefined && fixture.desktop_sessions === undefined))) errors.push('fixture.desktop_folder is "app", beside desktop_self or desktop_sessions');
   if (fixture.governance_parts !== undefined && (!fixture.repo || fixture.repo.governance !== 'enabled' || !fixture.governance_parts || typeof fixture.governance_parts !== 'object' || Array.isArray(fixture.governance_parts)
     || Object.keys(fixture.governance_parts).some(key => !['app', 'store', 'owed', 'paused', 'closed'].includes(key)) || (fixture.governance_parts.closed !== undefined && !(issues(fixture.governance_parts.closed) && fixture.lanes))
     || (fixture.governance_parts.paused !== undefined && (!Array.isArray(fixture.governance_parts.paused) || fixture.governance_parts.paused.some(item => !issues([item?.issue, item?.for]) || typeof item.because !== 'string' || !item.because))) || (fixture.governance_parts.owed !== undefined && (!Array.isArray(fixture.governance_parts.owed) || !fixture.governance_parts.owed.length || fixture.governance_parts.owed.length > 8 || fixture.governance_parts.owed.some(item => typeof item?.label !== 'string' || !item.label || typeof item.who !== 'string' || Object.keys(item).some(key => !['label', 'who'].includes(key)))))
@@ -540,7 +534,7 @@ class Fixture {
     this.#pluginRoot = pluginRoot;
     this.dir = dir;
     this.home = path.join(dir, 'home');
-    this.desktopSessions = path.join(desktopData(this.home, spec.desktop_folder), 'claude-code-sessions', 'a', 'b');
+    this.desktopSessions = path.join(spec.desktop_folder !== 'app' ? path.join(this.home, 'AppData', 'Local', 'Claude-Data', 'claude_fixture') : process.platform === 'win32' ? path.join(this.home, 'AppData', 'Roaming', 'Claude') : process.platform === 'darwin' ? path.join(this.home, 'Library', 'Application Support', 'Claude') : path.join(this.home, '.config', 'Claude'), 'claude-code-sessions', 'a', 'b');
     this.work = path.join(dir, 'work');
     this.trees = path.join(dir, 'trees');
     this.transcript = path.join(this.home, '.claude', 'projects', 'hook-pack', '11111111-1111-4111-8111-111111111111.jsonl');
@@ -1278,8 +1272,7 @@ function hookEnvironment(home) {
     env[key] = value;
   }
   return {
-    ...env, TOOLKIT_GOVERNANCE_OFFLINE: '1', HOME: home, USERPROFILE: home, APPDATA: path.join(home, 'AppData', 'Roaming'), LOCALAPPDATA: path.join(home, 'AppData', 'Local'),
-    XDG_CONFIG_HOME: path.join(home, '.config'),
+    ...env, TOOLKIT_GOVERNANCE_OFFLINE: '1', HOME: home, USERPROFILE: home, APPDATA: path.join(home, 'AppData', 'Roaming'), LOCALAPPDATA: path.join(home, 'AppData', 'Local'), XDG_CONFIG_HOME: path.join(home, '.config'),
     CLAUDE_CONFIG_DIR: path.join(home, '.claude'), CODEX_HOME: path.join(home, '.codex'),
     // Keep PowerShell's own module cache out of work/Microsoft on Windows.
     // The fixture-write guard still checks every file in the working tree.
