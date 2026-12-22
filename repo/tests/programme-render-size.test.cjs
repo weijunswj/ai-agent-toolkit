@@ -9,7 +9,7 @@ const { renderScaleFixture } = require('./support/programme-render-scale.cjs');
 
 test('72-row programme with four PRs per task and 106 waiting findings fits with margin', t => {
   const f = renderScaleFixture(state);
-  const graph = state.renderParentBlockBody(f.parent, f.children, f.issues, new Map(), f.facts());
+  const graph = state.renderParentBlockBody(f.parent, f.children, f.issues, f.facts());
   const current = state.renderCurrentBlockBody(f.parent, f.children, f.issues, f.now, null, f.facts());
   const projected = f.reconciler.projectBody(421, f.handWritten, graph, [], '3.56.0', null, current);
   t.diagnostic(JSON.stringify({ state: state.renderBlock(graph, '3.56.0').length, current: current.length, total: projected.body.length }));
@@ -37,7 +37,7 @@ test('72-row programme with four PRs per task and 106 waiting findings fits with
 
 test('DONE WHEN progress on every row keeps the 72-row graph, its rows and the parent page within budget', () => {
   const f = renderScaleFixture(state, { doneWhen: true });
-  const graph = state.renderParentBlockBody(f.parent, f.children, f.issues, new Map(), f.facts());
+  const graph = state.renderParentBlockBody(f.parent, f.children, f.issues, f.facts());
   const rows = graph.split('\n').filter(line => /^\|[^|\n]*\|#\d+\|/.test(line));
   assert.equal(rows.filter(line => /^\|[^|]*\|#\d+\|[^|]*\|Progress: 11\/12/.test(line)).length, 72, 'every row carries its count');
   // 127: the plain state WORKING is four characters longer than the NOW it replaced, and the Queue # cell adds up to three
@@ -51,7 +51,7 @@ test('DONE WHEN progress on every row keeps the 72-row graph, its rows and the p
 
 test('parent rows stay short and name no PR however many a task has; its task page lists every one', () => {
   const f = renderScaleFixture(state);
-  const render = () => state.renderParentBlockBody(f.parent, f.children, f.issues, new Map(), f.facts());
+  const render = () => state.renderParentBlockBody(f.parent, f.children, f.issues, f.facts());
   const rows = () => render().split('\n').filter(line => /^\|[^|\n]*\|#\d+\|/.test(line));
   assert.equal(rows().length, 72);
   const child = f.children.get(500);

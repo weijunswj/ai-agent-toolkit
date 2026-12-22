@@ -68,19 +68,11 @@ const HOUR_MS = 3600 * 1000;
 const HOLD_AT = 400;
 const sameText = (a, b) => String(a ?? '').replace(/\r\n/g, '\n') === String(b ?? '').replace(/\r\n/g, '\n');
 
-// A `YYYY-MM-DD HH:MM` Singapore time from a graph row, in milliseconds, or null.
-function sgtMs(text) {
-  const match = /^(\d{4}-\d{2}-\d{2}) (\d{2}:\d{2})$/.exec(String(text || '').trim());
-  if (!match) return null;
-  const ms = Date.parse(`${match[1]}T${match[2]}:00+08:00`);
-  return Number.isFinite(ms) ? ms : null;
-}
-
-// The graph block's lines with each table row parsed: { at, issue, status, time, text } by line index.
+// The graph block's lines with each table row parsed: { at, issue, status, text } by line index.
 function graphRows(lines) {
   return lines.map((line, at) => {
     const match = ROW.exec(line);
-    return match ? { at, issue: Number(match[2]), status: match[3], time: match[5], text: line } : null;
+    return match ? { at, issue: Number(match[2]), status: match[3], text: line } : null;
   }).filter(Boolean);
 }
 
@@ -329,12 +321,8 @@ class RowPainter {
       || FINISHED.includes(shown.get(entry.issue)) || !shown.has(entry.issue)).map(entry => entry.issue));
     const read = { ...state.boardFacts(parentDoc, docs, { now: this.now(), journals }), finished };
     const taskIssue = { number: issue, title: taskPage.title, closed_at: taskPage.closed_at };
-    // The row's update time: the document's, or the time the page already shows when that is later
-    // (a comment the pass read). A finished row shows its completion.
-    const started = state.taskStarted(child) && !state.isFinished(outcome, child);
-    const own = state.isFinished(outcome, child) ? Date.parse(state.completedAt(child, taskIssue) || '') : started ? Date.parse(child.private?.worked_at || child.volatile?.written_at || '') : NaN;
-    const times = [own, started ? sgtMs(drawn.time) : null].filter(Number.isFinite);
-    const at = times.length ? Math.max(...times) : null;
+    // The row's update time, from the document alone, as the full pass draws it (lastUpdatedAt).
+    const at = state.lastUpdatedAt(outcome, child, taskIssue);
     // A row the other tasks' documents could change (which task tracks a PR the page lists)
     // is a pass's to draw: it reads every document. Any other row draws the same whatever they hold.
     const [facts, ...others] = state.rowVariants(outcome, child, read);
@@ -514,4 +502,4 @@ class RowPainter {
   }
 }
 
-module.exports = Object.freeze({ ContentWrites, RowPainter, redrawRows, currentWithAttention, graphRows, sgtMs });
+module.exports = Object.freeze({ ContentWrites, RowPainter, redrawRows, currentWithAttention, graphRows });
