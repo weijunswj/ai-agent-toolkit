@@ -153,8 +153,11 @@ const POWERSHELL = /^(?:pwsh|powershell)$/;
 // cmd runs what follows /c, /k or /r (an old spelling of /c), which may stand glued behind its other options (/q/c) and
 // in front of the script's first word (/cgit). CMD_PLAIN is /c or /k by itself or in front of that word, CMD_ALONE by
 // itself only.
-const CMD_RUNS = String.raw`(?:[a-z](?::[^\s/]{0,64})?\/{1,2}){0,8}[ckr]`;
-const CMD_OPTION = new RegExp(String.raw`^\/{1,2}${CMD_RUNS}(.*)$`, 'is');
+// CMD_RUNS finds such a run anywhere in a text, so it reads eight glued options at most and stays in step with the
+// text's length; at a word's start (CMD_OPTION) the run is read however long it is.
+const CMD_RUN = String.raw`[a-z](?::[^\s/]{0,64})?\/{1,2}`;
+const CMD_RUNS = String.raw`(?:${CMD_RUN}){0,8}[ckr]`;
+const CMD_OPTION = new RegExp(String.raw`^\/{1,2}(?:${CMD_RUN})*[ckr](.*)$`, 'is');
 const CMD_PLAIN = /^\/{1,2}[ck]/i;
 const CMD_ALONE = /^\/{1,2}[ck]()$/i;
 const SCRIPT_OPTION = { posix: /^-[A-Za-z]*c$/, powershell: /^-(?:c|co|com|comm|comma|comman|command)$/i, cmd: /^\/[ck]$/i };
@@ -187,7 +190,14 @@ function shellCommands(text, { powershell = false, uncertainShell = false, cmd =
     for (const piece of braced ? braceWords(word, braces) : [word]) { words.push(piece); offsets.push(offset); expanding.push(expands); }
     word = ''; started = false; expands = false; braced = false;
   };
-  const finishCommand = (opensGroup = false, pipes = false) => { finishWord(); if (words.length) commands.push({ words, offsets, expanding, ...(opensGroup ? { opensGroup } : {}), ...(pipes ? { pipes } : {}) }); words = []; offsets = []; expanding = []; };
+  // A `|` right after a group's end (`tee >(cat) | sh`, `{ cat; } | bash`) hands on what the group's last command writes.
+  const finishCommand = (opensGroup = false, pipes = false) => {
+    finishWord();
+    const last = commands[commands.length - 1];
+    if (pipes && last && (!words.length || (words.length === 1 && words[0] === '}'))) last.pipes = true;
+    if (words.length) commands.push({ words, offsets, expanding, ...(opensGroup ? { opensGroup } : {}), ...(pipes ? { pipes } : {}) });
+    words = []; offsets = []; expanding = [];
+  };
   for (let index = 0; index < text.length; index += 1) {
     const char = text[index];
     const next = text[index + 1];
@@ -832,7 +842,7 @@ function readScript(text, { powershell = false, interpolation = false, cmd = fal
 }
 
 // The programs unwrap() reads through, with the options of each whose value is the next word.
-const WRAPPERS = { nohup: [], builtin: [], call: [], winpty: [], command: [], time: ['-f','-o'], sudo: ['-u','-g','-h','-p','-C','-T','-D','-R','-U'], doas: ['-u'], nice: ['-n'], timeout: ['-k','-s'], env: ['-u','--unset','-C','--chdir'], xargs: ['-I','-L','-n','-P','-d','-E','-s','-a','--replace','--max-lines','--max-args','--max-procs','--delimiter','--eof','--max-chars','--arg-file'], exec: ['-a'] };
+const WRAPPERS = { nohup: [], builtin: [], call: [], winpty: [], command: [], time: ['-f','-o','--format','--output'], sudo: ['-u','-g','-h','-p','-C','-T','-D','-R','-U','--user','--group','--host','--prompt','--close-from','--command-timeout','--chdir','--chroot','--other-user'], doas: ['-u'], nice: ['-n','--adjustment'], timeout: ['-k','-s','--kill-after','--signal'], env: ['-u','--unset','-C','--chdir'], xargs: ['-I','-L','-n','-P','-d','-E','-s','-a','--replace','--max-lines','--max-args','--max-procs','--delimiter','--eof','--max-chars','--arg-file'], exec: ['-a'] };
 // Strip only the documented wrapper subset, keeping expansion flags aligned with words.
 function unwrap(command) {
   let at = 0; let tight = null; let movesTarget = false; let hidden = false; let script; let scriptExpanding = false;

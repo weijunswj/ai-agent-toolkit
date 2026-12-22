@@ -29,6 +29,9 @@ const PACKAGE_RUNNER = /^(npm|yarn|bun)(?:\.(?:cmd|exe))?$/;
 const PACKAGE_RUNS = /^(?:exec|x|dlx)$/;
 // Their options whose value may be the next word.
 const PACKAGE_VALUE = ['--cwd', '--prefix', '--workspace', '-C', '-w'];
+// The package that npx, npm exec and yarn dlx fetch before they run a program (`yarn dlx -p x claude`): the value may be the
+// next word, so the program may stand after it.
+const PACKAGE_OPTION = /^(?:-p|--package)$/;
 // More of them, under any path, each with the options that take the next word as their value. The shared reader drops its
 // own wrappers (sudo, timeout) at a command's start; behind another program they are read here.
 const RUNNERS = Object.freeze({ ...WRAPPERS, setsid: [], stdbuf: ['-i', '-o', '-e', '--input', '--output', '--error'], ionice: ['-c', '-n', '--class', '--classdata'], watch: ['-n', '-q', '--interval', '--equexit'] });
@@ -37,7 +40,8 @@ const lastPart = word => String(word || '').split(/[\\/]/).pop().toLowerCase();
 const FIND_RUNS = /^-(?:exec|ok)(?:dir)?$/;
 // cmd's options for start, those with their value in the next word among them. Git Bash writes each with two slashes,
 // since it turns a word that starts with one into a path.
-const START_OPTION = /^\/{1,2}[a-z]+(?::.*)?$/is;
+// /d may hold its folder glued on, blanks and all (`/d"x y"` is one word, `/dx y`).
+const START_OPTION = /^\/{1,2}(?:[a-z]+(?::.*)?|d.+)$/is;
 const START_VALUE = /^\/{1,2}(?:d|node|affinity|machine)$/i;
 // What stands in quotes where cmd looks for a window title or a program: after a start and its options, after that
 // title, and after cmd's own /c. Read again as cmd's own words it has lost its quotes, so each is looked for in the
@@ -76,7 +80,7 @@ function startsHost(words, { titles, hosts, folders }, scripts) {
     if (word === undefined || seen.has(at)) continue;
     seen.add(at);
     const name = lastPart(word);
-    if (ASSIGNS.test(word) || (word.startsWith('-') && at > 0)) { places.push(at + 1); continue; }
+    if (ASSIGNS.test(word) || (word.startsWith('-') && at > 0)) { places.push(at + 1); if (PACKAGE_OPTION.test(word)) places.push(at + 2); continue; }
     const wraps = LAUNCH_WRAPPER.test(word);
     if (!wraps && (hostProgram(word) || endsOf(words, at, hosts).length)) return true;
     if (name === 'find' && !found) { found = true; words.forEach((one, index) => { if (index > at && FIND_RUNS.test(one)) places.push(index + 1); }); }
@@ -86,7 +90,8 @@ function startsHost(words, { titles, hosts, folders }, scripts) {
       const first = past(at + 1);
       for (const next of PACKAGE_VALUE.includes(words[first - 1]) ? [first, past(first + 1)] : [first]) {
         if (PACKAGE_RUNS.test(words[next] || '')) places.push(next + 1);
-        else if (packages !== 'npm' && hostProgram(words[words[next] === 'run' ? next + 1 : next])) return true;
+        // run's own options (`bun run --bun claude`) stand before the program.
+        else if (packages !== 'npm' && hostProgram(words[words[next] === 'run' ? past(next + 1) : next])) return true;
       }
     } else if (Object.hasOwn(RUNNERS, name) && !(name === 'command' && /^-[vV]$/.test(words[at + 1] || ''))) {
       // timeout's first word is how long it waits; `command -v claude` only says where claude is.
@@ -126,11 +131,17 @@ const POSIX_NAME = /^(?:bash|sh|zsh|dash|ksh)$/;
 const POSIX_VALUE = /^(?:[-+][A-Za-z]*[oO]|--rcfile|--init-file)$/;
 const POWERSHELL_VALUE = /^-(?:ep|ex(?:ec|ecutionpolicy)?|w(?:indowstyle)?|(?:in|out)putformat|version)$/i;
 const CMD_OPTION = /^(?:\/{1,2}[a-z](?::[^\s/]*)?)+$/i;
+// cmd runs a command and reads no input only with /c, /k or /r, glued behind other options or not; any other word it
+// leaves alone (`cmd foo` reads its input).
+const CMD_RUNS_SCRIPT = /^(?:\/{1,2}[a-z](?::[^\s/]*)?)*\/{1,2}[ckr]/i;
 function readsStdin(words) {
   const [shell = ''] = words;
   if (shell === '-' && words.length === 1) return true;
+  // A dot or source given the input's name runs it (`. /dev/stdin`).
+  if (/^(?:\.|source)$/.test(shell)) return SAYS_STDIN.test(words[1] || '') && !words[1].startsWith('-');
   if (!SHELLS.test(shell) && !shell.startsWith('-')) return false;
   const name = lastPart(shell).replace(/\.exe$/, '');
+  if (name === 'cmd' && !words.slice(1).some(word => CMD_RUNS_SCRIPT.test(word))) return true;
   const posix = POSIX_NAME.test(name);
   for (let at = shell.startsWith('-') ? 0 : 1; at < words.length; at += 1) {
     if (posix && SAYS_STDIN.test(words[at])) return true;
