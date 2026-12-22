@@ -169,21 +169,30 @@ function waitingLaunches({ calls = [], results = new Map(), errors = new Set(), 
   const starts = calls.filter(call => call && START.test(String(call.name || '')));
   const byTitle = new Map();
   const denied = new Map();
+  // Every try that has not gone through yet, however it was refused and whatever its age: { own, made, first }, `first`
+  // the turn the start was first tried in, which its retries keep (PR 2292 G2 M1).
+  let tries = [];
   let unknown = 0;
   for (const call of starts) {
     const input = call.input && typeof call.input === 'object' ? call.input : {};
     const title = oneLine(input.title);
     const proposal = oneLine(input.proposal_id);
     const own = title || `proposal:${proposal || call.id}`;
+    const made = startOf(call);
+    const again = tries.filter(item => matches(item.own, item.made, own, made));
+    const first = Math.min(made.turn, ...again.map(item => item.first));
+    const began = !errors.has(call.id) && /session_id: local_/.test(textOf(results.get(call.id)));
+    if (began) tries = tries.filter(item => !again.includes(item));
+    else tries.push({ own, made, first });
     if (!errors.has(call.id)) {
+      if (!began) continue;
       // A real start clears any earlier refusal of the same title, proposal or assignment.
-      if (!/session_id: local_/.test(textOf(results.get(call.id)))) continue;
-      const made = startOf(call);
-      // The turn it was first held up in: its own, or that of the refusal it tries again.
-      const since = Math.min(made.turn, ...[...byTitle].filter(([key, entry]) => matches(key, entry, own, made)).map(([, entry]) => entry.turn));
       drop(byTitle, own, made);
       // So does a start of the same gate for the same task, under any title or id (#1808 rows 214 and 232).
-      for (const [key, entry] of byTitle) if (supersedes(made, entry, since)) byTitle.delete(key);
+      for (const [key, entry] of byTitle) {
+        const last = Math.max(entry.turn, ...tries.filter(item => matches(item.own, item.made, key, entry)).map(item => item.made.turn));
+        if (supersedes(made, entry, last < first)) byTitle.delete(key);
+      }
       drop(denied, own, made);
       for (const [key, entry] of denied) {
         const match = sameGate(entry, made);
@@ -197,7 +206,7 @@ function waitingLaunches({ calls = [], results = new Map(), errors = new Set(), 
     const kind = refusalKind(results.get(call.id));
     if (kind === 'unknown') { unknown += 1; continue; }
     if (kind === 'known' || !Number.isFinite(call.at) || (!HELD.has(kind) && nowMs - call.at > WINDOW_MS)) continue;
-    const entry = { ...startOf(call), kind, fallback: kind === 'desktop' && call.ownerTurn === true };
+    const entry = { ...made, kind, fallback: kind === 'desktop' && call.ownerTurn === true };
     const before = heldStart(denied, own, entry);
     const related = [...byTitle].filter(([key, item]) => matches(key, item, own, entry) || sameGate(item, entry));
     if (!HELD.has(kind) && !before) {
@@ -254,12 +263,16 @@ function sameGate(entry, made) {
 }
 
 // Whether the real start `made` ends the waiting `entry`: one of the same gate, task and pull request, or a later
-// assignment of its gate and task. Later is by turns (`since`: the turn `made` was first tried in), so of two refused, or
-// tried, beside each other in one turn the first to start never ends the other; without turn numbers nothing is later.
-// An entry that names its pull request is left to that pull request, since a task may have several at review.
-function supersedes(made, entry, since) {
+// assignment of its gate and task. Later (`later`) is by turns: the turn `made` was first tried in comes after the
+// last turn `entry` was tried in. So of two tried beside each other the first to start never ends the other, nor does
+// one end a start tried again since; without turn numbers nothing is later. An entry that names its pull request is left
+// to that pull request, since a task may have several at review, and a plan or build that names one, such as a fix
+// round, is no newer version of the next one, which names none (PR 2292 G2 L1).
+function supersedes(made, entry, later) {
   const match = sameGate(entry, made);
-  return match === 'same' || (match === 'maybe' && entry.turn < since && !require('./toolkit-owed-ready-line.cjs').launchPrs(entry.brief).length);
+  if (match !== 'maybe') return match === 'same';
+  const { NEXT_GATE, launchPrs } = require('./toolkit-owed-ready-line.cjs');
+  return later && !launchPrs(entry.brief).length && !(Object.hasOwn(NEXT_GATE, made.gate) && launchPrs(made.brief).length);
 }
 
 // Only a turn the owner's own message opens tries again a start of this kind: a side-session event never does

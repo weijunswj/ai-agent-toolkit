@@ -328,6 +328,39 @@ test('red-first (#1808 row 232): a waiting start ends once its task is closed or
   }
 });
 
+// PR 2292 G2 M1: builds A and B of one task were refused in one turn, only B was tried again and refused again, and once B
+// started no reader named A. Red on da6a928.
+test('red-first (PR 2292 G2 M1): a start refused beside another is named by every reader once the other one starts', t => {
+  const waiting = require('../scripts/toolkit-claude-waiting-launches.cjs');
+  const fx = fixture(t).controller();
+  const B = { title: 'G1 #7 B', prompt: `Gate: G1\n${BUILDER}\nAssignment: g1-7-b\nDo it.` };
+  const start = (input, hoursAgo, result) => fx.call({ name: 'mcp__ccd_session__start_session', hoursAgo, error: Boolean(result), result: result || 'Started session "G1 #7 B" (session_id: local_00000000-0000-4000-9000-000000000071, name: g1-7-b). It runs on its own.', input: { initiation: 'user_asked', ...input } });
+  opens(fx, { owner: true, hoursAgo: 4 });
+  start({ title: 'G1 #7 A', prompt: `Gate: G1\n${BUILDER}\nAssignment: g1-7-a\nDo it.` }, 3.9, DENIED);
+  start(B, 3.8, DENIED);
+  opens(fx, { owner: true, hoursAgo: 3 });
+  start(B, 2.9, DENIED);
+  opens(fx, { owner: true, hoursAgo: 0.5 });
+  start(B, 0.4);
+  fx.writeTranscript().desktop().net([]);
+  fx.github.addIssue(7);
+  const section = sectionOf(fx.run(), MISSED);
+  assert.ok(section.includes('- "G1 #7 A", denied by the app\'s safety check at '), section);
+  assert.ok(!section.includes('G1 #7 B'), section);
+  const given = { environment: { CLAUDE_CONFIG_DIR: fx.dir, CLAUDE_CODE_SESSION_ID: SESSION }, nowMs: NOW, home: fx.home, localAppData: fx.deps.localAppData };
+  let out = '';
+  waiting.main(['list'], { ...given, cwd: fx.work, stdout: { write: text => { out += text; } } });
+  assert.match(out, /- G1 #7 A \(denied/, 'list');
+  assert.doesNotMatch(out, /- G1 #7 B /, 'list');
+  // The owner's next message, on time and with no room for the full read.
+  fx.rows.push({ type: 'assistant', sessionId: SESSION, timestamp: iso(NOW - 0.3 * HOUR), message: { role: 'assistant', stop_reason: 'end_turn', content: [{ type: 'text', text: 'Done.' }] } });
+  fx.writeTranscript();
+  for (const room of [true, false]) {
+    const context = waiting.promptContext({ cwd: fx.work, session_id: SESSION, prompt_id: 'p1', prompt: 'thanks', transcript_path: fx.transcript }, { ...given, governanceState: fx.deps.governanceState, room });
+    assert.match(context, /Start it first, before any other tool call, each with its same title and brief: G1 #7 A\./, `room ${room}`);
+  }
+});
+
 test('red-first (#1808 row 232): a start whose work could not be read keeps waiting, and the turn end says so', t => {
   const fx = waitsFor(t, 'G1 #2127', ['Gate: G1', BUILDER, 'Assignment: g1-2127-next'], github => { github.addIssue(2127, { state: 'closed' }); github.prerequisitesRefused = true; });
   const result = fx.run();
