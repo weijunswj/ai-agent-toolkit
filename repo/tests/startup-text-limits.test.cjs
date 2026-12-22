@@ -24,12 +24,18 @@ test('a part grown past its app limit fails, naming the app and the part', () =>
   const at = (input, edit) => { const found = input.skills.find(each => each.folder === skill); edit(found); return input; };
   const cases = [
     {
-      name: 'the governed rules grow the session-start text past 95% of the 10,000 hook limit',
-      change: input => ({ ...input, governedRules: `${input.governedRules}\n${'- A new governed rule line of a typical length.\n'.repeat(100)}` }),
+      name: 'the governed rules grow every hook text that carries them past 95% of the 10,000 hook limit',
+      change: input => {
+        const grown = `${input.governedRules}\n${'- A new governed rule line of a typical length.\n'.repeat(100)}`;
+        const sessions = input.sessions.map(session => ({ ...session, text: session.text.replace(input.governedRules, grown), pieces: session.pieces.map(([name, text]) => [name, name === 'governed rules' ? grown : text]) }));
+        return { ...input, governedRules: grown, sessions };
+      },
       expect: [
-        /^Claude Code: session-start text, ENABLED repository on a computer \(desktop app\) is [\d,]+ bytes, over 9,500 \(95% of the app's 10,000\); made of governed rules [\d,]+, ENABLED line [\d,]+, desktop asking line /,
-        /^Codex: session-start text, ENABLED repository on a computer is [\d,]+ bytes, over 9,500 \(95% of the app's 10,000\); made of governed rules [\d,]+, ENABLED line [\d,]+\. /,
-        /^Claude Code: session-start text, cloud session with one ENABLED repository is [\d,]+ bytes, over 9,500 .*; made of governed rules /,
+        /^Claude Code: session start after a compaction, ENABLED repository on a computer \(desktop app\) is [\d,]+ bytes, over 9,500 \(95% of the app's 10,000\); made of governed rules [\d,]+, ENABLED line [\d,]+, stale-copy line [\d,]+, catch-up line [\d,]+, slow-CI line [\d,]+, desktop asking line [\d,]+\. /,
+        /^Claude Code: first message of a chat, ENABLED repository on a computer \(the governed rules\) is [\d,]+ bytes, over 9,500 .*; made of governed rules /,
+        /^Claude Code: message after Toolkit moved during the chat .* is [\d,]+ bytes, over 9,500 .*; made of governed rules [\d,]+, stale-copy line /,
+        /^Claude Code: session start, cloud session with one ENABLED repository is [\d,]+ bytes, over 9,500 .*; made of governed rules [\d,]+, ENABLED line \(age recorded\) [\d,]+, stale-copy line [\d,]+, cloud line /,
+        /^Codex: session start, ENABLED repository on a computer \(whole output\) is [\d,]+ bytes, over 9,500 .*; made of governed rules [\d,]+, ENABLED line [\d,]+, stale-copy line [\d,]+, catch-up line [\d,]+, slow-CI line [\d,]+, Codex bridge warning [\d,]+, permissions line /,
       ],
     },
     {
@@ -95,13 +101,24 @@ test('a fixed field exactly at its app limit passes', () => {
   assert.deepEqual(problems, []);
 });
 
-test('the session-start text is measured as the hooks send it', () => {
+// Each hook text is what its entry point sent (sessionTexts), not text put together here: each line the
+// entry point adds that the check drives is in it, at its longest.
+test('the session text is what the entry points send, with each driven line in it at its longest', () => {
   const gate = require('../scripts/toolkit-governance-gate.cjs');
-  const hook = require('../scripts/toolkit-governance-hook.cjs');
+  const byPart = Object.fromEntries(shipped.sessions.map(session => [`${session.host}: ${session.part}`, session]));
+  const names = key => (byPart[key] || assert.fail(`no session text for ${key}: ${Object.keys(byPart).join('; ')}`)).pieces.map(([name]) => name);
+  const all = ['governed rules', 'ENABLED line', 'stale-copy line', 'catch-up line', 'slow-CI line'];
+  assert.deepEqual(names('Claude Code: session start after a compaction, ENABLED repository on a computer (desktop app)'), [...all, 'desktop asking line']);
+  assert.deepEqual(names('Claude Code: session start of a new chat, ENABLED repository on a computer (desktop app)'), ['ENABLED line (rules with the message)', 'stale-copy line', 'catch-up line', 'slow-CI line', 'desktop asking line']);
+  assert.deepEqual(names('Claude Code: first message of a chat, ENABLED repository on a computer (the governed rules)'), ['governed rules', 'ENABLED line']);
+  assert.deepEqual(names('Claude Code: message after Toolkit moved during the chat (the governed rules again, with the stale-copy notes)'), ['governed rules', 'stale-copy line']);
+  assert.deepEqual(names('Claude Code: session start, cloud session with one ENABLED repository'), ['governed rules', 'ENABLED line (age recorded)', 'stale-copy line', 'cloud line']);
+  assert.deepEqual(names('Codex: session start, ENABLED repository on a computer (whole output)'), [...all, 'Codex bridge warning', 'permissions line']);
   // Every session gets the rules with their version header (governedRulesCopy), not the bare file.
   assert.equal(shipped.governedRules, gate.governedRulesCopy().text);
   assert.match(shipped.governedRules, /^Toolkit-governed rules \(Toolkit \d+\.\d+\.\d+; /);
-  // The ENABLED line measured is the longest one decidedLine words: no other ENABLED state is longer.
+  // The ENABLED line is the longest one decidedLine words: no other ENABLED state is longer.
+  const enabled = shipped.sessions[0].pieces.find(([name]) => name === 'ENABLED line')[1];
   const others = [
     { state: 'ENABLED', notes: [] },
     { state: 'ENABLED', governed_effects_hold: true, notes: [] },
@@ -109,17 +126,47 @@ test('the session-start text is measured as the hooks send it', () => {
     { state: 'ENABLED', notes: ['last-refresh-failed'], merged: { refresh_error: 'cache-unwritable', fetched_at: new Date(Date.now() - 119 * 60000).toISOString() } },
     { state: 'ENABLED', notes: ['could-not-check-governance'], merged: { refresh_error: 'SOME_CODE' } },
   ];
-  for (const state of others) {
-    const line = gate.decidedLine(state);
-    assert.ok(Buffer.byteLength(shipped.enabledLine) >= Buffer.byteLength(line), `measured ENABLED line is shorter than: ${line}`);
+  for (const state of others) assert.ok(Buffer.byteLength(enabled) >= Buffer.byteLength(gate.decidedLine(state)), `measured ENABLED line is shorter than: ${gate.decidedLine(state)}`);
+  // The stale-copy line names every copy a refresh changes, the catch-up line is its longest wording,
+  // and the slow-CI line names three findings.
+  const piece = name => shipped.sessions[0].pieces.find(([each]) => each === name)[1];
+  assert.equal((piece('stale-copy line').match(/\(edited by hand\)/g) || []).length >= 5, true, piece('stale-copy line'));
+  assert.match(piece('catch-up line'), / was not moved: uncommitted changes\. The agent lists the changed files/);
+  assert.equal(piece('slow-CI line').split('; ').length >= 3, true, piece('slow-CI line'));
+  // Claude Code's session start never sends the out-of-date permissions line; Codex's does.
+  for (const session of shipped.sessions) assert.equal(/Toolkit permissions: /.test(session.text), session.host === 'Codex', `${session.host}: ${session.part}`);
+});
+
+// The notes name what each app's start sends that the check does not drive, and nothing it never sends.
+test('the not-checked notes name the lines left out, per app', () => {
+  const notes = startup.NOT_CHECKED.join('\n');
+  // Measured now, so not listed as left out: the catch-up, slow-CI and permissions lines.
+  assert.doesNotMatch(notes, /catch-up line that leads|slow-CI line|out-of-date permissions line, joined whole/);
+  // Left out, and named: the first-check line, and the catch-up line's list of replaced files.
+  assert.match(notes, /the first-check line \(this computer has not checked the Governance App and the evidence store yet\)/);
+  assert.match(notes, /the catch-up line that names the untracked files it replaced/);
+  // Claude Code's start never sends the permissions line, and its notes say so instead of listing it.
+  assert.match(notes, /Claude Code's session start never sends the out-of-date permissions line/);
+  // The Codex skill list budget note is whole: a configured max_context_tokens replaces the window.
+  assert.match(notes, /Codex skill list total: 2% of the context window .*, or 8,000 characters when the window is not known; a configured max_context_tokens replaces the context window in that 2%/);
+});
+
+// The bridge note says which copies print and when, and each installed-plugin line it names is one the
+// bridge prints.
+test('the bridge note names the lines the installed plugin prints, and when', () => {
+  const fs = require('node:fs');
+  const path = require('node:path');
+  const note = startup.NOT_CHECKED.find(line => line.startsWith('Claude Code alone, the bridge hook:'));
+  assert.ok(note, 'a bridge note');
+  assert.doesNotMatch(note, /comes only from a copy that is not the installed plugin/);
+  assert.match(note, /The installed plugin's bridge prints only when something needs saying: /);
+  assert.match(note, /A copy that is not the installed plugin also prints /);
+  assert.ok(startup.BRIDGE_INSTALLED_LINES.length >= 7, 'the installed lines are listed');
+  for (const { when, file, prints } of startup.BRIDGE_INSTALLED_LINES) {
+    assert.ok(note.includes(when), `the note names: ${when}`);
+    const source = fs.readFileSync(path.join(__dirname, '..', 'scripts', file), 'utf8');
+    assert.ok(source.includes(prints), `${file} prints ${prints}`);
   }
-  // Only the Claude Code hook adds the desktop asking line; Codex gets the governance text alone.
-  const parts = startup.measure(shipped);
-  const claude = parts.find(part => part.host === 'Claude Code' && /^session-start text, ENABLED repository on a computer/.test(part.part));
-  const codex = parts.find(part => part.host === 'Codex' && /^session-start text, ENABLED repository on a computer/.test(part.part));
-  assert.ok(claude && codex, 'one computer session-start row for each app');
-  assert.equal(claude.text, [shipped.enabledLine, shipped.governedRules, hook.ASKING_LINE].join('\n\n'));
-  assert.equal(codex.text, [shipped.enabledLine, shipped.governedRules].join('\n\n'));
 });
 
 test('the typical user section is about the size of a real one', () => {
