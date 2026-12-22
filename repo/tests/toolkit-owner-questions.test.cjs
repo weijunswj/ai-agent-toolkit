@@ -598,6 +598,7 @@ const PHRASES = Object.freeze([
   ['a Needs you list alone', `${NEEDS}**Choice of cards:**\n   - **A. Narrow the list:** x\n   - **B. Keep it:** y`, 'Choice of cards:', HELD],
   ['only "Reply A"', 'Two ways to show it. Reply A or B.\n\nA. Every turn\nB. Your turns', 'Two ways to show it. Reply A or B.', HELD],
   ['only a pick mark', 'Two ways to show it:\n- A. Every turn (recommended)\n- B. Your turns', 'Two ways to show it:', HELD],
+  ['a pick mark in other capitals', 'Two ways to show it:\n- A. Every turn (My Pick)\n- B. Your turns', 'Two ways to show it:', HELD],
   ['a pick mark that goes on', 'Two ways to show it:\n- A. Every turn (my pick: cheaper)\n- B. Your turns', 'Two ways to show it:', HELD],
   ['after another question', '**Why now?** It is due.\n\n1. **Region:** reply A or B.\n   - **A.** Near\n   - **B.** Far', 'Region: reply A or B.', HELD],
   ['"Reply A to ... Reply B to ..."', `${NEEDS}**Pick A or B:** Reply A to nudge the builder (my pick). Reply B to take control back.`, 'Pick A or B: Reply A to nudge the builder (my pick). Reply B to take control back.', HELD],
@@ -692,9 +693,96 @@ const PHRASES = Object.freeze([
   ['a bullet, not bold', '1. **Which port do we use?**\n   - A. The old one - it is simpler.\n   - B. A new one - more work.', KEPT, HELD],
   ['the number inside the bold, two questions', '**1. Which port do we use?**\n   - **A. The old one (my pick):** it is simpler.\n   - **B. A new one:** more work.\n\n**2. Which day?**\n   - **A. Today:** x\n   - **B. Monday:** y', KEPT, HELD],
   ['the number inside the bold, no empty line before', 'Done.\n**1. Question: Which port do we use?**\n   - **A. The old one:** x\n   - **B. A new one:** y\n**2. Which day?**\n   - **A. Today:** x\n   - **B. Monday:** y', KEPT, HELD],
+  // Row 252: one "reply" for both letters, or another word for it, shows two choices and asks for one.
+  ...[
+    ['"Reply A for ..., or B for ..."', 'Reply A for 8080, or B for 9090.'],
+    ['with no "or"', 'Reply A for 8080, B for 9090.'],
+    ['in two sentences', 'Reply A for 8080. B for 9090.'],
+    ['below a bold question', '**Which port do we use?**\n\nReply A for 8080 or B for 9090.'],
+    ['on the list', `${NEEDS}**Port:** reply A to keep 8080, B to take 9090.`],
+    ['its letters in quotes', 'Reply "A" to keep 8080 or "B" to take 9090.'],
+    ['its letters in bold', 'Reply **A** to keep 8080 or **B** to take 9090.'],
+    ['its choices in brackets', 'Reply A (8080) or B (9090).'],
+    ['three choices in brackets', `${NEEDS}**Memory tidy:** Reply A (make the listed changes), B (add the two notes too) or C (keep everything).`],
+    ['"Reply with"', 'Reply with A for 8080, or with B for 9090.'],
+    ['"Reply A:"', 'Reply A: keep 8080, B: take 9090.'],
+    ['"Pick"', 'Pick A for 8080 or B for 9090.'],
+    ['"Say"', 'Just say A to keep it, or B to drop it.'],
+    ['a question with "A for"', 'Which port: A for 8080, B for 9090?'],
+  ].map(([why, reply]) => [`one "reply" for both letters (row 252): ${why}`, reply, ASKED, HELD]),
+  ['"Reply A for ..." with the listed one\'s choices', `${STORE}\n\nReply A for the old one, or B for a new one.`, null, TO_Q1],
+  ['the listed one named, then "Reply A for ..."', `${NEEDS}**Q1** is still open: reply A for the old one, or B for a new one.`, null, TO_Q1],
+  ['a reply that is no answer', 'I will reply. A build runs, and plan B waits.', null, TO_Q1],
+  // Row 262: a line in plain words below a kept question asks nothing new, but what follows it can.
+  ...[
+    ['"Reply A" after it', `${STORE}\n\n**ELI5:** keep the old box or buy a new one. For the port, reply A to keep 8080, reply B to take 9090.`],
+    ['"Reply A" on the next line', `${STORE}\n\n**ELI5:** keep the old box or buy a new one.\nFor the port, reply A to keep 8080, reply B to take 9090.`],
+    ['a question after it', `${STORE}\n\n**ELI5:** keep the old box or buy a new one. And which port, A. 8080 or B. 9090?`],
+    ['a pick mark after it', `${STORE}\n\n**ELI5:** keep the old box or buy a new one. Port: A. 8080 (my pick), B. 9090.`],
+    ['letters after their words, for something else', `${STORE}\n\n**ELI5:** old box or new box? For the port, 8080 (A) or 9090 (B)?`],
+  ].map(([why, reply]) => [`the listed one, an ELI5 line, then an ask (row 262): ${why}`, reply, ASKED, HELD]),
+  // Row 262: one letter the owner picked takes no other choice with it.
+  ...[
+    ['a full stop, then "Reply A"', 'You picked A. Reply A to keep 8080, reply B to take 9090.'],
+    ['a full stop, then one "reply" for both', 'You picked A. Reply A for 8080, or B for 9090.'],
+    ['"went with"', 'You went with A. Reply A to keep 8080, reply B to take 9090.'],
+    ['"option A"', 'You chose option A. Reply A to keep 8080, reply B to take 9090.'],
+    ['in bold', '**You picked A.** Reply A to keep 8080, reply B to take 9090.'],
+    ['a pick mark', 'You picked B. Port A. 8080 (my pick), B. 9090.'],
+    ['an arrow', 'You chose the old store -> reply A for port 8080, reply B for 9090.'],
+    ['two hyphens', 'You chose the old store -- reply A for port 8080, reply B for 9090.'],
+    ['"with"', 'You chose the old store with port A. 8080 (my pick), B. 9090.'],
+    ['"which leaves"', 'You chose the old store which leaves the port reply A for 8080, or B for 9090.'],
+  ].map(([why, reply]) => [`a recap, then an ask (row 262): ${why}`, reply, ASKED, HELD]),
+  ['a recap of one letter', 'You picked A. B stays closed.', null, TO_Q1],
+  ['a recap of one letter over another', 'You picked A over B.', null, TO_Q1],
+  ['a recap, then what became of the choices', 'You picked A. Near so A. Near stays and B. Far goes.', null, TO_Q1],
+  // Row 263: an ask right below a kept question's choices, and choices far below or beside its words.
+  ['right below the listed one: a question', `${STORE}\nWhich port, A. 8080 or B. 9090?`, ASKED, HELD],
+  ['right below the listed one: "Reply A"', `${STORE}\nFor the port, reply A to keep 8080, reply B to take 9090.`, ASKED, HELD],
+  ['right below the listed one: a pick mark', `${STORE}\nPort: A. 8080 (my pick), B. 9090.`, ASKED, HELD],
+  ['right below the listed one: no ask', `${STORE}\nBoth work, and A is cheaper.`, null, TO_Q1],
+  ['the listed words, other choices far below', '**Which store do we use?**\n\n### Choices\n\nEast store A: free. West store B: free.', null, HELD],
+  ['the listed words, other choices after two facts', '**Which store do we use?**\n\n1. Both are free.\n2. Both work.\n\nTake the east store (A), take the west store (B).', null, HELD],
+  ...[
+    ['"for this"', 'You picked the old store for this A) 8080, B) 9090.'],
+    ['"which leaves"', 'You chose the old store which leaves A. 8080 and B. 9090.'],
+    ['"with"', 'You picked the old store with A. 8080 and B. 9090.'],
+  ].map(([why, reply]) => [`a bold question, a recap, then choices after ${why} (row 263)`, `**Which port do we use?**\n\n${reply}`, ASKED, HELD]),
+  // Row 252: more letter styles.
+  ...[
+    ['"A - ", one per line', '**Which port do we use?**\n- A - 8080\n- B - 9090'],
+    ['"A - ", in one line', 'Which port: A - 8080, B - 9090?'],
+    ['"A - " on the list', `${NEEDS}**Port:** pick one\n   - A - 8080\n   - B - 9090`],
+    ['"[A]", one per line', '**Which port do we use?**\n- [A] 8080\n- [B] 9090'],
+    ['"[A]", in one line', 'Which port do we use, [A] 8080 or [B] 9090?'],
+    ['"A =", one per line', '**Which port do we use?**\n- A = 8080\n- B = 9090'],
+    ['"A =", in one line', 'Which port do we use: A = 8080, B = 9090?'],
+    ['"**A (my pick):**"', '**Which port do we use?**\n- **A (my pick):** 8080\n- **B:** 9090'],
+    ['"option A (...)"', 'Do we use option A (8080) or option B (9090)?'],
+  ].map(([why, reply]) => [`letters as ${why} (row 252)`, reply, ASKED, HELD]),
+  ['letters set in a config', 'Set A = 5 and B = 6 in the config.', null, TO_Q1],
+  ['letters as references', 'See ref [A] and ref [B] in the notes.', null, TO_Q1],
+  // Row 252: names and a status line that cites the listed one ask nothing.
+  ['initials in two names (row 252)', 'Asked J. A. Smith and P. B. Jones about the lane.', null, TO_Q1],
+  ['a status line with the listed one\'s choices (row 252)', 'Still waiting on Q1 (A. old, B. new).', null, TO_Q1],
+  ['the same on the list (row 252)', `${NEEDS}**Q1** is still open (A. old, B. new).`, null, TO_Q1],
+  ['a status line with other choices', 'Still waiting on Q1 (A. east, B. west).', null, HELD],
+  ['a status line, then another ask', 'Q1 waits. The port: A. 8080 or B. 9090.', null, HELD],
+  // Row 263: the plain-words line with something before or between.
+  ...[
+    ['after a reason', 'Both work.\n\n**ELI5:** do we keep the old box (A) or buy a new box (B)?'],
+    ['after the pick', 'My pick is **A**.\n\n**ELI5:** do we keep the old box (A) or buy a new box (B)?'],
+    ['in a bullet', '- **ELI5:** do we keep the old box (A) or buy a new box (B)?'],
+    ['in a quote', '> **ELI5:** do we keep the old box (A) or buy a new box (B)?'],
+    ['in other plain words', 'In short: do we keep the old box (A) or buy a new box (B)?'],
+  ].map(([why, reply]) => [`the listed one, then an ELI5 line ${why} (row 263)`, `${STORE}\n\n${reply}`, null, TO_Q1]),
+  ['another question and its ELI5 line, told once (row 263)', '**Which port do we use?**\n- A. 8080\n- B. 9090\n\n**ELI5:** port 8080 (A) or port 9090 (B)?', ASKED, HELD],
+  // Row 249: the list and the format check read one number.
+  ['a Needs you list numbered inside the bold (row 249)', '**Needs you:**\n**1. Which port do we use?**\n   - **A. The old one:** x\n   - **B. A new one:** y', KEPT, HELD],
   ['Toolkit\'s own card', '1. **Question: Merge o/r#5 at abcdef1?** A. Merge, B. Not now', null, HELD],
 ]);
-test('red-first (#1808 rows 233, 234, 235 and 240; row 219 guarded): one reading decides which question is told as not kept and where a bare letter goes', async t => {
+test('red-first (#1808 rows 233, 234, 235, 240, 249, 252, 262 and 263; row 219 guarded): one reading decides which question is told as not kept and where a bare letter goes', async t => {
   for (const [why, reply, told, letter] of PHRASES) await t.test(why, t => {
     const fx = controller(t);
     fx.end(STORE);
@@ -743,6 +831,7 @@ test('red-first (#1808 row 220): a listed question shown under its own label wit
     assert.match(fx.prompt(`Q1 ${letter}`), CHANGED, `${why}: a later letter`);
   }
   // One word put in another's place is another choice, however long the rest is.
+  const LANE = 'Yes: make the task, move the rows and add Projects to the routing rule for every host we have';
   for (const [was, now] of [
     ['Start the second lane after the merge', 'Stop the second lane after the merge'],
     ['Turn the check on for every repository', 'Turn the check off for every repository'],
@@ -750,6 +839,13 @@ test('red-first (#1808 row 220): a listed question shown under its own label wit
     ['Keep the old store for now', 'Drop the old store for now'],
     ['Start the second lane once the merge is done and all of the checks on main are green', 'Stop the second lane once the merge is done and all of the checks on main are green'],
     ['Move staging before production', 'Move production before staging'],
+    // A step more or less is another choice: the owner agreed to what the list holds.
+    ['Merge now', 'Merge now and deploy to production'],
+    ['Merge now and deploy to production', 'Merge now'],
+    ['Merge now', 'Merge now. Then delete the branch'],
+    // One word turned round after "Yes:" or a semicolon, in a long choice.
+    [LANE, LANE.replace('add', 'remove')],
+    [LANE.replace('Yes: ', '').replace(',', ';'), LANE.replace('Yes: ', '').replace(',', ';').replace('add', 'remove')],
   ]) {
     const fx = controller(t);
     fx.end(ask('What next?', [was, 'Leave it as it is']));

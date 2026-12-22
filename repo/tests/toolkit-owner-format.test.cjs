@@ -119,6 +119,7 @@ test('row 59: a Needs-you heading with no numbered item under it is found; one w
     ['underscore bold, any case', '__needs you:__\n\n.'],
     ['status, then the heading with bullets only', 'PR 2061 merged.\n\n**Needs you:**\n- **Merge PR 2061:** tap Merge.'],
     ['items under a later heading do not count', '**Needs you:**\n\n## Done\n1. **Landed:** PR 2061.'],
+    ['a number inside the bold with no text', '**Needs you:**\n**1.** '],
     ['a second, empty heading', '**Needs you:**\n1. **Merge PR 2061:** tap Merge.\n\n**Needs you:**'],
   ];
   for (const [why, message] of empty) assert.equal(ownerFormat.emptyNeedsYou(message), true, why);
@@ -126,6 +127,10 @@ test('row 59: a Needs-you heading with no numbered item under it is found; one w
     ['a Needs you list', '**Needs you:**\n1. **Merge PR 2061:** tap Merge on the card.'],
     ['an item on the heading line', '**Needs you:** 1. **Merge PR 2061:** tap Merge.'],
     ['a ")" item after a blank line', '**Needs you:**\n\n1) **Test it:** open the page.'],
+    ['the number inside the bold (row 249)', '**Needs you:**\n**1. Merge PR 2061:** tap Merge.'],
+    ['the number inside underscores, ")"', '**Needs you:**\n__1) Merge PR 2061:__ tap Merge.'],
+    ['the number bold on its own', '**Needs you:**\n**1.** Merge PR 2061: tap Merge.'],
+    ['the number inside the bold, on the heading line', '**Needs you:** **1. Merge PR 2061:** tap Merge.'],
     ['a bare "."', '.'],
     ['prose that starts with the words', 'Needs you to tap Merge once CI is green.'],
     ['the words inside a line', 'The reply is only a **Needs you:** list or a ".".'],
