@@ -83,13 +83,39 @@ test('the result names only the checks that looked: one that was skipped or busy
   const antigravity = (status) => ({ antigravitySkills: { run: () => ({ status }) } });
   const env = (state) => ({ envHealth: { health: () => ({ state, summary: '', actions: [] }) } });
   assert.ok(looked(antigravity('current')).includes('antigravity-skills'));
-  for (const status of ['busy', 'no-source']) assert.equal(looked(antigravity(status)).includes('antigravity-skills'), false, status);
+  for (const status of ['busy', 'no-source', 'unread']) assert.equal(looked(antigravity(status)).includes('antigravity-skills'), false, status);
   assert.ok(looked(env('not-set-up')).includes('env'));
   assert.equal(looked(env('skipped')).includes('env'), false);
   assert.ok(looked({}).includes('depth'));
   assert.equal(looked({}, {}).includes('depth'), false, 'no topology, no depth check');
   for (const id of ['install-check', 'update-record', 'helpers', 'global-rules']) assert.ok(looked({}).includes(id), id);
   assert.equal(looked({}).includes('plugin'), false, 'a session start has no plugin facts');
+});
+
+// #1546 row 95: a check that could not read what it checks counted as looked at, so it closed an open problem.
+test('a check that could not read what it checks is not named as looked, whatever it reports', (t) => {
+  const hubPath = path.join(tmpRoot(), 'hub');
+  writeFile(path.join(hubPath, 'state.json'), 'not json');
+  const run = ({ helpers = NO_HELPER_FILES, globalRules = fakeGlobalRules(), depth = {}, env = {}, hub = path.join(hubPath, 'none') } = {}) => JSON.parse(JSON.stringify(
+    new ToolkitInstallHealthCheck({ toolkitRoot: repoRoot, expectedVersion: VERSION, hubPath: hub, helperPresets: helpers, globalRules,
+      depthSetting: { inspect: () => ({ state: 'claude-default', ...depth }) }, envHealth: { health: () => { if (env instanceof Error) throw env; return { state: 'passed', summary: 'fine', actions: [], ...env }; } } })
+      .run({ topology: 'root-only' })));
+  const kept = (why) => ({ ...NO_HELPER_FILES, retire: () => ({ app: 'claude-code', status: 'none', kept: [{ name: 'a.md', file: 'a.md', why }] }) });
+  for (const id of ['update-record', 'helpers', 'global-rules', 'depth', 'env']) assert.ok(run().looked.includes(id), id);
+  assert.ok(run({ helpers: kept('edited') }).looked.includes('helpers'), 'a file the user keeps was read');
+  for (const [id, options] of [
+    ['update-record', { hub: hubPath }],
+    ['helpers', { helpers: kept('unreadable') }],
+    ['global-rules', { globalRules: fakeGlobalRules(new Error('EBUSY')) }],
+    ['depth', { depth: { unread: true } }],
+    ['env', { env: { unread: true } }],
+    ['env', { env: new Error('locked') }],
+    ['env', { env: { state: 'not-set-up', unread: true } }],
+  ]) {
+    const result = run(options);
+    assert.equal(result.looked.includes(id), false, id);
+    assert.equal(result.checks.some((entry) => 'unread' in entry), false, 'the mark is not part of a printed entry');
+  }
 });
 
 test('the plugin check follows the setup facts and the copy Claude Code runs', (t) => {
