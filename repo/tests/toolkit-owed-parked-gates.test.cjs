@@ -335,6 +335,21 @@ test('red-first (#1808 row 163): the line about waiting starts is there at the o
   assert.equal(message(idle(started), 'thanks', { hook: at(1000) }), '');
 });
 
+// #1808 row 232: the late line said whatever the last turn end had saved, however old the refusals in it. Red on defe178.
+test('red-first (#1808 row 232): a prompt hook with no room names no waiting start past its day', t => {
+  const fx = parkCase(t, { by: 'task', then: fx2 => {
+    fx2.call({ name: START, hoursAgo: 4, error: true, result: REFUSED, input: { title: 'G1 #30', prompt: 'Gate: G1\nRoute: owner-claude BUILDER fixture-model/high\nAssignment: g1-30-1' } });
+    deny(fx2, { id: 'g1-31-1', title: 'G1 #31', hoursAgo: 1 });
+    return [];
+  } });
+  fx.run();
+  idle(fx);
+  const later = hours => message(fx, 'thanks', { hook: (input, options) => waiting.promptContext(input, { ...options, room: false, nowMs: NOW + hours * HOUR }) });
+  assert.match(later(0), /Start them first, .*: G1 #30; G1 #31\./);
+  assert.match(later(21), /Start it first, .*: G1 #31\./, '25 hours after the first refusal, 22 after the second');
+  assert.doesNotMatch(later(24), /Toolkit waiting session starts/);
+});
+
 test('red-first (PR 2225 G2 M1): a late hook never repeats a turn end that a later start overtook, denied or made', t => {
   const governance = require('../scripts/toolkit-governance-hook.cjs');
   const real = require('../scripts/toolkit-governance-gate.cjs');
@@ -858,9 +873,7 @@ test('red-first (#1808 row 169): a step that is the owner\'s own passes though i
     '**PR 2218, third review round:** over the two-round cap, so it needs your OK. Reply "go" to start a third review.',
     '**Raise the lane cap:** every lane is in use. Reply "go" to start a sixth build beside the five.',
     '**Plan for #1900:** read it, then reply "go" if it is right. The build starts after that.',
-    '**Sign in to Codex:** then reply "go" and I start the Codex review.',
-    // A start the owner said No to: only they bring it up again (#1808 row 214).
-    '**PR 21 review start:** you said no to this start on Monday. Reply "go" to start the review now.']) assert.equal(outcome(own), null, own);
+    '**Sign in to Codex:** then reply "go" and I start the Codex review.']) assert.equal(outcome(own), null, own);
   // Asks that only wait for a turn the owner opens, or that name a lane, an update or a round and ask for nothing else. A
   // start the app's safety check or auto mode refused is one of them: it waits for the owner's next message, which needs
   // no yes (#1808 row 214, PR 2268 G2 M2).
@@ -890,6 +903,23 @@ test('red-first (PR 2225 G2 L1): a plain start ask that only mentions a cap, a p
     'PR 2219 is past its review round cap. Reply "go" to start a third review round, or stop here.',
     'Reply "go" to raise the lane cap to 2 so I can start the next build.',
     'Reply "yes, start reviews from now on" and I start each review once its build is ready.']) assert.equal(outcome(own), null, own);
+});
+
+// #1808 row 223 (PR 2268 G2 M3): any Needs-you item that said the owner had said no passed as the owner's own step, so
+// the controller could ask for that start again. Red on defe178.
+test('red-first (#1808 row 223): a start the owner said No to is never asked for again, and a plain line naming its work passes', () => {
+  const { HELD_START, ownerFormat } = require('../scripts/toolkit-owner-format.cjs');
+  const reply = item => ownerFormat.replyNote(`**Needs you:**\n\n1. ${item}`);
+  for (const ask of ['**PR 21 review start:** you said no to this start on Monday. Reply "go" to start the review now.',
+    '**PR 21 review:** you declined this start. Say "start the review" when you want it.',
+    '**Build of #30:** the owner said no to it. Reply yes to start the build.']) {
+    assert.equal(reply(ask)?.outcome, 'START_ASK', ask);
+    assert.ok(reply(ask).note.includes(`A start the owner said No to is held. ${HELD_START}`), reply(ask).note);
+  }
+  assert.match(HELD_START, /^Start it only once the owner says yes, and never ask again: name in your closing message, once and in one plain line, the work that waits on their No\./);
+  assert.equal(waiting.HELD_STEPS.declined, HELD_START, 'one home for the words');
+  for (const line of ['**PR 21 review:** it waits, because you said no to its start.', '**Build of #30:** you declined it on Monday, so #30 stays where it is.',
+    '**PR 21 review:** you said no to it. Merge PR 21 without one? Reply yes or no.']) assert.equal(reply(line), null, line);
 });
 
 // ---- (a) at the start itself ----
