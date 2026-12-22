@@ -1507,7 +1507,11 @@ function scoreboard(results, seconds, { budgetSeconds, verbose, concurrency, fam
   out.write(`Family seconds add up each row's own time; ${concurrency} row(s) ran at a time.\n`);
   for (const line of lines) out.write(`${line}\n`);
   out.write(`${results.length} case(s) in ${seconds.toFixed(1)} s on ${process.platform}.\n`);
-  if (budgetSeconds && seconds > budgetSeconds) { out.write(`The pack took longer than its ${budgetSeconds} s budget.\n`); bad += 1; }
+  if (budgetSeconds && seconds > budgetSeconds) {
+    out.write(bad ? `The pack also took longer than its ${budgetSeconds} s budget.\n`
+      : `Every case passed: the pack was slow, not failed. It took longer than its ${budgetSeconds} s budget, so this job fails on time alone. Rerun it; if it is slow again, move a family to another group.\n`);
+    bad += 1;
+  }
   return bad ? 1 : 0;
 }
 

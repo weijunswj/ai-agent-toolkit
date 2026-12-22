@@ -42,39 +42,71 @@ const notesFile = name => `repo/docs/changelog.d/${name.replaceAll('/', '-')}.md
 const FIXED = '### Fixed\n\n- A change.\n';
 const ADDED = '### Added\n\n- A feature.\n';
 
+function runGit(repo, args, input) {
+  const result = spawnSync('git', args, { cwd: repo, encoding: 'utf8', input });
+  if (result.status !== 0) throw new Error(`git ${args.join(' ')}: ${result.stderr}`);
+  return result.stdout.trim();
+}
+
+function writeIn(repo, rel, text) {
+  fs.mkdirSync(path.dirname(path.join(repo, rel)), { recursive: true });
+  fs.writeFileSync(path.join(repo, rel), text);
+}
+
+// The scratch repository every fixture starts from, made once per test file and kept in memory: on
+// Windows a git start costs far more than writing these few files again, and git starts were nearly
+// all of these tests' time. No sample hooks (--template=), so there is little to write.
+let base = null;
+function baseRepository() {
+  if (base) return base;
+  const repo = fs.mkdtempSync(path.join(os.tmpdir(), 'merge-train-base-'));
+  try {
+    runGit(repo, ['init', '--quiet', '--template=', '--initial-branch=main']);
+    runGit(repo, ['remote', 'add', 'origin', 'https://github.com/example/repo.git']);
+    runGit(repo, ['config', 'user.name', 'Train test']);
+    runGit(repo, ['config', 'user.email', 'train@example.com']);
+    runGit(repo, ['config', 'commit.gpgsign', 'false']);
+    writeIn(repo, 'VERSION', '1.0.0\n');
+    writeIn(repo, 'a.txt', 'one\ntwo\nthree\n');
+    writeIn(repo, 'scripts/bump.cjs', BUMP_SCRIPT);
+    runGit(repo, ['add', '--all']);
+    runGit(repo, ['commit', '--quiet', '-m', 'base']);
+    const entries = fs.readdirSync(repo, { recursive: true, withFileTypes: true }).map(entry => [path.relative(repo, path.join(entry.parentPath, entry.name)), entry.isDirectory()]);
+    base = {
+      main: runGit(repo, ['rev-parse', 'HEAD']),
+      folders: entries.filter(([, folder]) => folder).map(([rel]) => rel),
+      files: entries.filter(([, folder]) => !folder).map(([rel]) => [rel, fs.readFileSync(path.join(repo, rel))]),
+    };
+  } finally {
+    fs.rmSync(repo, { recursive: true, force: true });
+  }
+  return base;
+}
+
 function fixture(t) {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), 'merge-train-test-'));
   t.after(() => fs.rmSync(root, { recursive: true, force: true }));
   const repo = path.join(root, 'repo');
-  fs.mkdirSync(repo);
-  const git = (...args) => {
-    const result = spawnSync('git', args, { cwd: repo, encoding: 'utf8' });
-    if (result.status !== 0) throw new Error(`git ${args.join(' ')}: ${result.stderr}`);
-    return result.stdout.trim();
-  };
-  const write = (rel, text) => { fs.mkdirSync(path.dirname(path.join(repo, rel)), { recursive: true }); fs.writeFileSync(path.join(repo, rel), text); };
-  git('init', '--quiet', '--initial-branch=main');
-  git('remote', 'add', 'origin', 'https://github.com/example/repo.git');
-  git('config', 'user.name', 'Train test');
-  git('config', 'user.email', 'train@example.com');
-  git('config', 'commit.gpgsign', 'false');
-  write('VERSION', '1.0.0\n');
-  write('a.txt', 'one\ntwo\nthree\n');
-  write('scripts/bump.cjs', BUMP_SCRIPT);
-  git('add', '--all');
-  git('commit', '--quiet', '-m', 'base');
-  const main = git('rev-parse', 'HEAD');
-  // `notes` is the branch's changelog fragment (a fix unless given; null for none); `message` its commit message.
-  const branch = (name, files, notes = FIXED, message = `work on ${name}`) => {
-    git('switch', '--quiet', '-c', name, main);
-    for (const [rel, text] of Object.entries(files)) write(rel, text);
-    if (notes) write(notesFile(name), notes);
-    git('add', '--all');
-    git('commit', '--quiet', '-m', message);
-    const head = git('rev-parse', 'HEAD');
-    git('switch', '--quiet', 'main');
+  const { main, folders, files: baseFiles } = baseRepository();
+  for (const rel of ['', ...folders]) fs.mkdirSync(path.join(repo, rel), { recursive: true });
+  for (const [rel, bytes] of baseFiles) fs.writeFileSync(path.join(repo, rel), bytes);
+  const git = (...args) => runGit(repo, args);
+  const write = (rel, text) => writeIn(repo, rel, text);
+  // A commit on branch `name` made from `from` (a branch that exists moves there), with `files` and the
+  // branch's changelog fragment (a fix unless `notes` is given; null for none) written; returns its SHA.
+  // One git start instead of the five of switch, add, commit, rev-parse and switch. The checkout ends on main.
+  const commitOn = (name, from, files, notes = FIXED, message = `work on ${name}`) => {
+    const parent = /^[0-9a-f]{40}$/.test(from) ? from : git('rev-parse', '--verify', `${from}^{commit}`);
+    const data = text => `data ${Buffer.byteLength(text)}\n${text}\n`;
+    const changed = Object.entries({ ...files, ...(notes ? { [notesFile(name)]: notes } : {}) });
+    const head = runGit(repo, ['-c', 'fastimport.unpackLimit=0', 'fast-import', '--quiet', '--force'], [
+      `commit refs/heads/${name}\nmark :1\ncommitter Train test <train@example.com> ${Math.floor(Date.now() / 1000)} +0000\n`,
+      data(`${message}\n`), `from ${parent}\n`, ...changed.map(([rel, text]) => `M 100644 inline ${rel}\n${data(text)}`), '\nget-mark :1\n',
+    ].join(''));
+    if (fs.readFileSync(path.join(repo, '.git', 'HEAD'), 'utf8').trim() !== 'ref: refs/heads/main') git('switch', '--quiet', 'main');
     return head;
   };
+  const branch = (name, files, notes, message) => commitOn(name, main, files, notes, message);
   const member = (pr, head, extra = {}) => ({ pr, head, g2: `G2 PASS report for ${pr}`, tier: 'NORMAL', uat: 'UAT: NOT_REQUIRED (internal)', links: [`Refs #${pr + 100}`], ...extra });
   const manifestFile = (value, name = 'manifest.json') => {
     const file = path.join(root, name);
@@ -107,7 +139,7 @@ function fixture(t) {
     return file;
   };
   const cli = (...args) => spawnSync(process.execPath, [SCRIPT, ...args, '--json'], { cwd: repo, encoding: 'utf8', env: { ...process.env, HOME: home, USERPROFILE: home } });
-  return { root, repo, git, write, main, branch, member, manifestFile, cli, opts, governed, noTrains, openTrain };
+  return { root, repo, git, write, main, branch, commitOn, member, manifestFile, cli, opts, governed, noTrains, openTrain };
 }
 
 // Writes this computer's fresh read of the binding merged on the default branch (null: none merged).

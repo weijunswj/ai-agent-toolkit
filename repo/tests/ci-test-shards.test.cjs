@@ -390,7 +390,7 @@ test('the hook pack groups of each system cover every corpus host case exactly o
   assert.deepEqual(corpus.errors, []);
   const bySystem = { linux: packGroups(WORKFLOW, 'linux'), windows: packGroups(WORKFLOW, 'windows') };
   assert.deepEqual(bySystem, { linux: [...shards.HOOK_PACK_LINUX_GROUPS], windows: [...shards.HOOK_PACK_WINDOWS_GROUPS] }, 'the workflow runs the groups the shard script names');
-  assert.equal(bySystem.linux.length, 4, 'four Linux jobs');
+  assert.equal(bySystem.linux.length, 5, 'five Linux jobs');
   assert.equal(bySystem.windows.length, 11, 'eleven Windows jobs');
   const families = [...new Set(corpus.rows.map(row => row.family))].sort();
   assert.deepEqual(packGroupProblems(bySystem, families, hookPackTexts()), []);
@@ -449,7 +449,7 @@ test('the hook pack group check names a missing, doubled or unknown family and a
   const problems = where => packGroupProblems(bySystem, families, where);
   for (const rel of HOOK_PACK_TEXTS) {
     assert.deepEqual(problems({ ...texts, [rel]: `${texts[rel]}\nThe four groups.\n` }), [`${rel} says "four groups"`]);
-    assert.deepEqual(problems({ ...texts, [rel]: `${texts[rel]}\nThe five Linux groups.\n` }), [`${rel} says "five Linux groups"`]);
+    assert.deepEqual(problems({ ...texts, [rel]: `${texts[rel]}\nThe six Linux groups.\n` }), [`${rel} says "six Linux groups"`]);
     assert.deepEqual(problems({ ...texts, [rel]: `${texts[rel]}\nThe nine\nWindows families.\n` }), [`${rel} says "nine Windows families"`]);
     assert.deepEqual(problems({ ...texts, [rel]: `${texts[rel]}\nThe closure-shell+push job.\n` }), [`${rel} names closure-shell+push`]);
   }
@@ -618,13 +618,13 @@ function assertValidateGuard(WORKFLOW) {
     ['the hook pack job removed', WORKFLOW.replace(/\n  hook-pack:\n[\s\S]*?(?=\n  hook-pack-windows:\n)/, '')],
     ['the hook pack dropped on Windows', WORKFLOW.replace('    runs-on: windows-latest\n    timeout-minutes: 15', '    runs-on: ubuntu-latest\n    timeout-minutes: 15')],
     ['the Windows pack job removed', WORKFLOW.replace(/\n  hook-pack-windows:\n[\s\S]*?(?=\n  issue-closure:\n)/, '')],
-    ['the closure matrix family dropped', WORKFLOW.replace('families: closure-matrix+closure-shell', 'families: closure-shell')],
+    ['the closure matrix family dropped', WORKFLOW.replace('families: closure-matrix+fault-stall-screen', 'families: fault-stall-screen')],
     ['a Windows family dropped', WORKFLOW.replace('families: closure-shell+fault\n', 'families: closure-shell\n')],
     ['a Windows family duplicated', WORKFLOW.replace('families: push\n', 'families: push+merge\n')],
     ['a Windows group dropped', WORKFLOW.replace('          - name: push\n            families: push\n', '')],
     ['the Windows group left unquoted for PowerShell', WORKFLOW.replace('--family "${{ matrix.pack.families }}" --budget-seconds 420', '--family ${{ matrix.pack.families }} --budget-seconds 420')],
     ['the Windows pack budget raised', WORKFLOW.replace(' --family "${{ matrix.pack.families }}" --budget-seconds 420', ' --family "${{ matrix.pack.families }}" --budget-seconds 480')],
-    ['a Linux group dropped', WORKFLOW.replace('          - name: fault-stall and 2 more\n            families: fault-stall+merge-sequence+merge-train\n', '')],
+    ['a Linux group dropped', WORKFLOW.replace('          - name: fault-stall and 1 more\n            families: fault-stall+merge-sequence\n', '')],
     ['a hook-pack job named by all its families, which GitHub cuts', WORKFLOW.replace('    name: hook-pack (${{ matrix.pack.name }})\n', '    name: hook-pack (${{ matrix.pack.families }})\n')],
     ['a hook-pack job with no name of its own', WORKFLOW.replace('    name: hook-pack (${{ matrix.pack.name }})\n', '')],
     ['the Linux pack budget raised', WORKFLOW.replace(' --budget-seconds 360', ' --budget-seconds 480')],

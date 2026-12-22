@@ -19,15 +19,7 @@ const { built, MEMBER_BODY } = require('./merge-train-fixture.cjs');
 const UNEQUAL = /differs from a fresh build of its members on main/;
 
 // A commit on a new branch made from `from`, with `files` written; returns its SHA.
-function commitOn(f, name, from, files) {
-  f.git('switch', '--quiet', '-C', name, from);
-  for (const [rel, text] of Object.entries(files)) f.write(rel, text);
-  f.git('add', '--all');
-  f.git('commit', '--quiet', '-m', `work on ${name}`);
-  const head = f.git('rev-parse', 'HEAD');
-  f.git('switch', '--quiet', 'main');
-  return head;
-}
+const commitOn = (f, name, from, files) => f.commitOn(name, from, files, null);
 
 // Merges `ref` into main the way GitHub lands a pull request (a merge commit), then returns to `back`.
 function landOnMain(f, ref, back) {
