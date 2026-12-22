@@ -93,7 +93,7 @@ test('the session line names the problem when its report cannot be written or it
   const driver = path.join(__dirname, 'support', 'toolkit-bridge-hooks-driver.cjs');
   const bridge = path.join(__dirname, '..', 'scripts', 'toolkit-local-bridge.cjs');
   for (let turn = 0; turn < 2; turn += 1) {
-    const unsaved = spawnSync(process.execPath, [driver, bridge, 'open-problem-unsaved', '--hub', hub, '--hook', '--sync-enabled', '--write', '--sync-source', 'repo'], { env, encoding: 'utf8' });
+    const unsaved = spawnSync(process.execPath, [driver, bridge, 'open-problem-unsaved', '--hub', hub, '--hook', '--sync-enabled', '--write', '--sync-source', 'repo'], { env: { ...process.env, ...env }, encoding: 'utf8' });
     assert.match(unsaved.stdout, PROBLEM);
     assert.match(unsaved.stderr, /EPERM: the record is in use/, 'and why the record is not there');
     assert.equal(met('update:dirty'), 0);
