@@ -855,7 +855,51 @@ test('red-first (row 180): a pull request two tasks track is one lane; a plan be
   const docs = new Map(fx.parent().outcomes.map(outcome => [outcome.issue, fx.child(outcome.issue)]));
   const board = new state.BoardFactsReader({ store: fx.store, now: new Date(fx.github.clock).toISOString() }).facts(fx.parent(), docs);
   assert.equal(state.lanesInUse(fx.parent(), docs, board), 3);
-  assert.deepEqual(state.liveCycles(fx.parent(), docs, board).map(state.cycleText), [`#${OTHER} PR #140`, `#${BUILDS[1]} G0 (quiet for a day, so counted until you confirm or close it)`, `#${BUILDS[1]} PR #141`]);
+  assert.deepEqual(state.liveCycles(fx.parent(), docs, board).map(state.cycleText), [`#${OTHER} PR #140`, `#${BUILDS[1]} G0 (quiet for over 3 hours, so counted until you confirm or close it)`, `#${BUILDS[1]} PR #141`]);
+});
+
+// #1808 row 257 (22 Dec 2026): #1047's pull request held a lane for days while another task blocked it, so a start the cap
+// had room for was refused. The start check, `show --queue`, the turn-end cache and the page read one count.
+test('red-first (row 257): work on a task another open task blocks holds no lane on any reader, and holds it again once unblocked', () => {
+  const cache = require('../../skills/github-program-reconciler/scripts/programme-attention-cache.cjs');
+  const fx = fixture();
+  fx.lanes(2);
+  const onPr = (issue, number, extra = {}) => fx.setGate(issue, { role: 'G1', state: 'RETIRED', assignment: { id: `g1-${issue}`, role: 'G1' } }, { pr: { ...fx.child(issue).pr, number, state: 'OPEN', head: sha(number) }, ...extra });
+  onPr(430, 140);
+  onPr(431, 141);
+  const page = issue => {
+    const docs = new Map(fx.parent().outcomes.map(outcome => [outcome.issue, fx.child(outcome.issue)]));
+    const board = new state.BoardFactsReader({ store: fx.store, now: new Date(fx.github.clock).toISOString() }).facts(fx.parent(), docs);
+    return { row: board.lanesOn(issue), sum: fx.parent().outcomes.reduce((sum, outcome) => sum + board.lanesOn(outcome.issue), 0), in_use: state.lanesInUse(fx.parent(), docs, board) };
+  };
+  const queue = () => fx.run(['show', '--queue'], { as: [] }).result.lanes;
+  const told = () => { assert.equal(fx.run(['attention'], { as: [] }).error, null); return cache.readCache(REPOSITORY, { attentionDir: fx.attentionDir }).lanes.in_use; };
+  const plan = (id, extra) => fx.assign('G0', id, { issue: 432, ...extra });
+  fx.refuses(plan('g0-a', skipQueue), 'LANE_CAP', 'both pull requests count');
+  assert.deepEqual([page(430), told()], [{ row: 1, sum: 2, in_use: 2 }, 2]);
+
+  fx.setGate(430, {}, WAITS_FOR_OTHER);
+  assert.deepEqual([page(430), page(431).row, told()], [{ row: 0, sum: 1, in_use: 1 }, 1, 1]);
+  assert.deepEqual([queue().cycles.map(state.cycleText), queue().blocked.map(state.cycleText)], [['#431 PR #141'], ['#430 PR #140']]);
+  assert.equal(plan('g0-b', skipQueue).error, null, 'its lane goes to the next task');
+
+  fx.setGate(430, {}, { blockers: [] });
+  assert.deepEqual([page(430).in_use, told(), queue().blocked], [3, 3, []], 'counted again, over the cap');
+  assert.equal(fx.child(432).gate.state, 'ASSIGNED', 'and nothing running is stopped');
+  fx.refuses(fx.assign('G0', 'g0-c', { issue: OTHER, ...skipQueue }), 'LANE_CAP', 'three of two');
+});
+
+test('(row 257): a wait for CI, a review, a landing or the owner still holds its lane, and so does a pull request a task at work shares', () => {
+  const inUse = (blockers, shared = false) => {
+    const fx = fixture();
+    for (const [issue, waits] of [[430, blockers], ...(shared ? [[431, []]] : [])]) fx.setGate(issue, {}, { pr: { ...fx.child(issue).pr, number: 140, state: 'OPEN', head: HEAD }, blockers: waits });
+    const lanes = fx.run(['show', '--queue'], { as: [] }).result.lanes;
+    return [lanes.cycles.length, lanes.blocked.length];
+  };
+  const other = WAITS_FOR_OTHER.blockers;
+  assert.deepEqual(inUse(other), [0, 1]);
+  for (const wait of ['waits for CI on its pull request', 'waits for its review', 'pr #101: that pull request lands first', 'owner #430 after 2026-12-10: the owner decides']) assert.deepEqual(inUse([wait]), [1, 0], wait);
+  assert.deepEqual(inUse(other, true), [1, 0], 'one lane, never named as not counted too');
 });
 
 // #1808 row 30 (PR 1964 G2 L1): where no controller settings are kept (the cloud sweep running a holder order) the start

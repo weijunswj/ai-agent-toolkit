@@ -899,7 +899,7 @@ test('agent UAT first (#1405): a merged task with a UAT owed and no agent result
   f.store.mutate('child',2,{writer:holder,parentDoc:f.parent(),change:doc=>({...doc,private:{...doc.private,agent_uat:agentRecord('FAILED')}})}); f.run();
   assert.deepEqual([statusOf(f),owedOn(f).waiting],['NEXT UP','Agent: UAT failed on PR #22']);
   f.store.mutate('child',2,{writer:holder,parentDoc:f.parent(),change:doc=>({...doc,private:{...doc.private,agent_uat:agentRecord('PASSED')}})}); f.run();
-  assert.deepEqual([statusOf(f),owedOn(f).waiting],['AWAITING SIGN-OFF','Owner: UAT on PR #22']);
+  assert.deepEqual([statusOf(f),owedOn(f).waiting],['WORKING · IN PROGRESS · 0 lanes','Sign-off due: Owner: UAT on PR #22']);
   const waitOf = () => state.ownerWaits(f.parent(),new Map([[2,f.child(2)]])).map(entry=>[entry.issue,entry.agent_uat,entry.uat_head,entry.pr_state,entry.head]);
   assert.deepEqual(waitOf(),[[2,'PASSED',UAT_HEAD,'MERGED',UAT_HEAD]]);
   // A UAT owed at a train merge names that head, not the PR head: the owner's OK is recorded there.
@@ -956,7 +956,7 @@ test('agent UAT first: a task owing the agent\'s UAT is next up, between its nei
   f.store.mutate('child',4,{writer:holder,parentDoc:f.parent(),change:doc=>({...doc,pr:{...doc.pr,number:44}})});
   f.run();
   const rows=f.github.issues.get(1).body.split('\n').filter(line=>/^\|[^|]*\|#\d+\|/.test(line)).map(line=>line.split('|').slice(2,4).join(' '));
-  assert.deepEqual(rows,['#2 NEXT UP','#3 WORKING · IN PROGRESS','#4 AWAITING SIGN-OFF'],'#3 was just assigned, so its G1 is starting');
+  assert.deepEqual(rows,['#2 NEXT UP','#3 WORKING · IN PROGRESS · 1 lane','#4 WORKING · IN PROGRESS · 0 lanes'],'#3 was just assigned, so its G1 is starting');
   assert.match(f.github.issues.get(1).body,/Order: every open task by Queue #, lowest first, whatever its status/);
 });
 
@@ -1435,5 +1435,5 @@ test('DONE WHEN progress: a single-issue pass keeps the count the graph shows fo
   f.pass().run({apply:true,issue:2});
   assert.deepEqual([waitingOf(f,2),waitingOf(f,3)],['Progress: 2/4, Nobody on it','Progress: 2/3, Nobody on it']);
   f.run();
-  assert.equal(waitingOf(f,3),'Progress: 3/3, Controller: close it','every row ticked and nothing owed: the controller\'s close is the sign-off');
+  assert.equal(waitingOf(f,3),'Progress: 3/3, Sign-off due: Controller: close it','every row ticked and nothing owed: the controller\'s close is the sign-off');
 });

@@ -289,6 +289,12 @@ test('red-first: S-gov-2 with every lane in use, the freeing gate with the highe
     assert.match(none, /\n- every lane is in use \(2 lanes in use, cap 2\) while governance waits on #41: no chat at work holds a plan or a build with no pull request yet, so no pause or interrupt of one frees a lane\. #41's gate starts once a pull request that holds a lane merges or closes, or the owner raises the cap \(toolkit governance, Live lanes\)\n/);
     assert.doesNotMatch(none, /#6|#9/);
   }
+  // A task another open task blocks takes no lane (#1808 row 257), so interrupting its gate frees none.
+  const held = slotsCase(t, { prs: [21, 22], builds: [] });
+  held.deps.liveLanes = () => 2;
+  Object.assign(held.lanes, { working: [chat(6, 'a', 3, 'main'), chat(9, 'b', 7, 'docs')], blocked: [{ issue: 9, pr: null, on: [50] }] });
+  governanceOwes(held);
+  assert.match(sectionOf(held.run(), 'Governance work waits for a lane'), /interrupt #6's gate on slice main/);
   // Lanes free under the cap: no lane is full, so nothing pauses.
   const free = slotsCase(t, { prs: [21, 22], builds: [] });
   free.lanes.working = fx.lanes.working;

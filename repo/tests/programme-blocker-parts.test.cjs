@@ -286,16 +286,16 @@ test('red-first (row 118): a held owner test stays off the owner\'s list until i
   // PR 2211 G2 L4: the sign-off line says the test waits, never that it is the owner's now. Red on 47f6dad.
   f.block(2, 'toolkit 99.0.0 holds the owner test: the fix ships there');
   f.hour();
-  assert.deepEqual([f.band(2), f.owedOwner(2)], [['AWAITING SIGN-OFF', 'the owner test waits on toolkit 99.0.0'], []]);
+  assert.deepEqual([f.band(2), f.owedOwner(2)], [['WORKING · IN PROGRESS', 'Sign-off due: the owner test waits on toolkit 99.0.0'], []]);
   f.block(2, 'toolkit 99.0.0: the next part ships there', 'toolkit 99.0.0 holds the owner test: the fix ships there');
   f.hour();
-  assert.deepEqual([f.band(2)[1], f.owedOwner(2)], ['Release 99.0.0; the owner test waits on toolkit 99.0.0', []]);
+  assert.deepEqual([f.band(2)[1].replace(/; quiet since .*$/, ''), f.owedOwner(2)], ['Sign-off due: Release 99.0.0; the owner test waits on toolkit 99.0.0', []]);
   // Met: the test is ready once the controller takes the blocker off, and no line asks for the close meanwhile.
   f.github.addComment(3, { body: 'TEST-9 OWNER-DECISION: go\n---\n- owner' });
   f.block(2, `owner #3 after ${new Date(f.github.clock).toISOString().slice(0, 10)} holds the owner test: they said when`);
   f.hour();
   assert.deepEqual([f.open('UNBLOCKED'), f.owedOwner(2)], [[2], []]);
-  assert.deepEqual(f.band(2), ['AWAITING SIGN-OFF', `the owner test is ready: owner #3 after ${new Date(f.github.clock).toISOString().slice(0, 10)} met`]);
+  assert.deepEqual(f.band(2).map(cell => cell.replace(/; quiet since .*$/, '')), ['WORKING · IN PROGRESS', `Sign-off due: the owner test is ready: owner #3 after ${new Date(f.github.clock).toISOString().slice(0, 10)} met`]);
   f.block(2);
   f.hour();
   assert.equal(f.owedOwner(2).length, 1, 'the blocker is gone');

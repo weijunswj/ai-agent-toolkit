@@ -126,7 +126,7 @@ const ready = (options = {}) => {
 
 test('red-first (row 145): a plain ack of READY_TO_CLOSE is refused and names every way on', () => {
   const fx = ready();
-  assert.match(fx.cell(), /^AWAITING SIGN-OFF \| .*Controller: close it$/);
+  assert.match(fx.cell(), /^WORKING · IN PROGRESS · 0 lanes \| .*Sign-off due: Controller: close it$/);
   const { id } = fx.finding();
   assert.throws(() => fx.hold(['ack', '--finding', id, '--next', 'close it tomorrow']), error => {
     assert.equal(error.code, 'FINDING_ACK_OWNER_ONLY');
@@ -297,7 +297,7 @@ test('red-first (row 145): a close handed to the owner reads as the owner\'s OK 
   fx.github.clock += 60000;
   fx.github.prs.get(60).mergedAt = fx.merged();
   fx.pass();
-  assert.match(fx.cell(), /Controller: close it$/);
+  assert.match(fx.cell(), /Controller: close it(?:; quiet since [^|]*)?$/);
   assert.deepEqual(fx.steps(), []);
   fx.hold(['ack', '--finding', fx.finding().id, '--next', 'reply ok to close #30', '--owner']);
   // The owner answers: closed, the finding goes.

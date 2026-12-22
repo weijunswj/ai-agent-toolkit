@@ -57,7 +57,7 @@ function blockerFindings({ parent, docs, scope, facts, readers, helpers }) {
 // than its newest event). It is a code older Toolkit copies refuse, so it waits for the binding's
 // min_toolkit (programme-readers.cjs).
 function boardRowFindings({ parent, docs, observed, findings, board: facts, facts: known, unread, helpers }) {
-  const { graphClass, taskBand, uatOwer, agentUatAt, shortSha, sgtMinute, cutText, LIVE_WINDOW_HOURS, NOW_BLOCKED, NOW_IN_PROGRESS, NOW_NEXT_UP } = helpers;
+  const { graphClass, taskBand, uatOwer, agentUatAt, shortSha, sgtMinute, cutText, AGENT_UAT_HOURS, NOW_BLOCKED, NOW_IN_PROGRESS, NOW_NEXT_UP } = helpers;
   const added = [];
   const unblocked = new Set(findings.filter(entry => entry.code === 'UNBLOCKED').map(entry => entry.issue));
   // Every PR this pass read, by number: the tracked ones and each task's discovered PR history.
@@ -67,7 +67,7 @@ function boardRowFindings({ parent, docs, observed, findings, board: facts, fact
   for (const outcome of parent.outcomes) {
     const doc = docs.get(outcome.issue);
     if (!doc || graphClass(outcome, doc) !== 'NOW') continue;
-    const { status, reason, atWork } = taskBand(outcome, doc, facts);
+    const { status, reason, atWork, signOff } = taskBand(outcome, doc, facts);
     const said = [];
     if (status === NOW_BLOCKED && !unblocked.has(outcome.issue)) {
       for (const text of doc.blockers || []) {
@@ -79,7 +79,7 @@ function boardRowFindings({ parent, docs, observed, findings, board: facts, fact
       }
     }
     // An idle row waiting on its own PR: a note keeps UNBLOCKED from being raised once it merges (PR 1823 G2 L5).
-    if (!atWork && [NOW_IN_PROGRESS, NOW_NEXT_UP].includes(status) && !unblocked.has(outcome.issue)) {
+    if (!atWork && !signOff && [NOW_IN_PROGRESS, NOW_NEXT_UP].includes(status) && !unblocked.has(outcome.issue)) {
       const own = ownPrWait(doc, facts);
       for (const text of doc.blockers || []) {
         const wait = blockerWait(text);
@@ -105,8 +105,8 @@ function boardRowFindings({ parent, docs, observed, findings, board: facts, fact
     // start time recorded (written before this binding read it), the row still says started with no result.
     if (uatOwer(doc) === 'agent' && agentUatAt(doc, doc.uat.at_head) === 'STARTED') {
       const started = Date.parse(String(doc.private.agent_uat.at ?? ''));
-      if (!Number.isFinite(started) || facts.now - started >= LIVE_WINDOW_HOURS * HOUR_MS) {
-        said.push(`its agent UAT at ${shortSha(doc.uat.at_head)} ${Number.isFinite(started) ? `started ${sgtMinute(started)} SGT and has no result after ${LIVE_WINDOW_HOURS} hours` : 'reads started with no start time recorded, so it never shows as at work'}: record its result, restart it, or dispose with the reason`);
+      if (!Number.isFinite(started) || facts.now - started >= AGENT_UAT_HOURS * HOUR_MS) {
+        said.push(`its agent UAT at ${shortSha(doc.uat.at_head)} ${Number.isFinite(started) ? `started ${sgtMinute(started)} SGT and has no result after ${AGENT_UAT_HOURS} hours` : 'reads started with no start time recorded, so it never shows as at work'}: record its result, restart it, or dispose with the reason`);
       }
     }
     if (said.length) added.push({ code: 'BOARD_ROW_STALE', issue: outcome.issue, detail: `shown ${status} (${cutText(reason, 120)}), but ${said.join('; ')}` });

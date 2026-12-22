@@ -175,7 +175,7 @@ function fixtureErrors(fixture) {
   if (fixture === undefined) return [];
   if (!fixture || typeof fixture !== 'object' || Array.isArray(fixture)) return ['fixture must be an object'];
   const errors = [];
-  for (const key of Object.keys(fixture)) if (!['repo', 'transcript', 'files', 'owner_session', 'gate_role', 'evidence_merge', 'slow_proposal', 'issue_closure', 'closure_cloud', 'closure_delay_ms', 'start_delay_ms', 'closure_transport', 'bank_open', 'attention_net', 'attention_holder', 'attention_owner_steps', 'desktop_sessions', 'gate_records', 'entrypoint', 'governance_parts', 'slow_ci', 'desktop_self', 'owed_check_aged_hours', 'landing', 'agent_uats', 'agent_uats_read_hours_ago', 'builders', 'side_transcripts', 'parent_live', 'waits', 'lanes', 'gate_chats', 'train_bump_files', 'transcript_older_mb', 'toolkit_link', 'ready_pulls', 'misplaced_class', 'landing_read_ms', 'main_org_workflow', 'closing_reads', 'desktop_folder'].includes(key)) errors.push(`fixture has unknown key ${key}`);
+  for (const key of Object.keys(fixture)) if (!['repo', 'transcript', 'files', 'owner_session', 'gate_role', 'evidence_merge', 'slow_proposal', 'issue_closure', 'closure_cloud', 'closure_delay_ms', 'start_delay_ms', 'closure_transport', 'bank_open', 'attention_net', 'attention_holder', 'attention_owner_steps', 'desktop_sessions', 'gate_records', 'entrypoint', 'governance_parts', 'slow_ci', 'desktop_self', 'owed_check_aged_hours', 'landing', 'agent_uats', 'agent_uats_read_hours_ago', 'builders', 'side_transcripts', 'parent_live', 'waits', 'lanes', 'gate_chats', 'train_bump_files', 'transcript_older_mb', 'toolkit_link', 'ready_pulls', 'misplaced_class', 'landing_read_ms', 'main_org_workflow', 'closing_reads', 'desktop_folder', 'build_checks'].includes(key)) errors.push(`fixture has unknown key ${key}`);
   if (fixture.gate_chats !== undefined && fixture.gate_chats !== 'unreadable' && (!Array.isArray(fixture.gate_chats) || !fixture.repo
     || fixture.gate_chats.some(entry => !entry || typeof entry !== 'object' || typeof entry.chat !== 'string' || !['G0', 'G1', 'G2'].includes(entry.gate)
       || (entry.state !== undefined && !require(path.join(ROOT, 'repo', 'scripts', 'toolkit-gate-chats.cjs')).STATES.includes(entry.state)) || [entry.head, entry.branch, entry.plan].filter(value => value !== undefined).length > 1
@@ -192,15 +192,19 @@ function fixtureErrors(fixture) {
       || entry.on.some(wait => !wait || !['task', 'pr'].includes(wait.kind) || !Number.isInteger(wait.number) || wait.number < 1 || typeof wait.cleared !== 'boolean' || (wait.own !== undefined && (wait.own !== true || wait.kind !== 'pr'))
         || Object.keys(wait).some(key => !['kind', 'number', 'cleared', 'own'].includes(key))))))
     errors.push('fixture.waits needs attention_net and no landing, and entries { issue, on: [{ kind: task|pr, number, cleared, own? }] }: tasks waiting only on a close or a merge, and what the live read finds');
+  if (fixture.build_checks !== undefined && (!Array.isArray(fixture.attention_net) || !Array.isArray(fixture.desktop_sessions) || fixture.landing !== undefined || fixture.waits !== undefined || !Number.isInteger(fixture.build_checks?.finished_minutes_ago)
+    || Object.keys(fixture.build_checks).some(key => !['finished_minutes_ago', 'one_runs'].includes(key)) || (fixture.build_checks.one_runs !== undefined && fixture.build_checks.one_runs !== true))) {
+    errors.push('fixture.build_checks needs attention_net and desktop_sessions, no landing and no waits, and { finished_minutes_ago, one_runs? }: what the live read finds of the checks on pull request #2');
+  }
   if (fixture.agent_uats_read_hours_ago !== undefined && (!Array.isArray(fixture.agent_uats) || typeof fixture.agent_uats_read_hours_ago !== 'number'
     || !(fixture.agent_uats_read_hours_ago > 0) || fixture.agent_uats_read_hours_ago > 24 * 30)) errors.push('fixture.agent_uats_read_hours_ago needs an agent_uats list and a number of hours above 0, at most 720');
   const issues = list => Array.isArray(list) && list.every(issue => Number.isInteger(issue) && issue > 0) && new Set(list).size === list.length;
   // `lanes.live` takes the settings writer's own range (#1467 row 109), so validate never passes a value it refuses.
   const settings = require('./toolkit-controller-settings.cjs');
   if (fixture.lanes !== undefined && (!Array.isArray(fixture.attention_net) || !fixture.lanes || typeof fixture.lanes !== 'object' || !Number.isInteger(fixture.lanes.in_use) || fixture.lanes.in_use < 0
-    || !issues(fixture.lanes.picks) || !Array.isArray(fixture.lanes.builds) || !issues(fixture.lanes.builds.map(entry => entry?.issue ?? entry)) || fixture.lanes.builds.some(entry => typeof entry === 'object' && (Object.keys(entry).sort().join() !== 'hours_ago,issue' || !(entry.hours_ago > 0))) || Object.keys(fixture.lanes).some(key => !['in_use', 'picks', 'builds', 'working', 'live'].includes(key))
+    || !issues(fixture.lanes.picks) || !Array.isArray(fixture.lanes.builds) || !issues(fixture.lanes.builds.map(entry => entry?.issue ?? entry)) || fixture.lanes.builds.some(entry => typeof entry === 'object' && (Object.keys(entry).sort().join() !== 'hours_ago,issue' || !(entry.hours_ago > 0))) || Object.keys(fixture.lanes).some(key => !['in_use', 'picks', 'builds', 'blocked', 'working', 'live'].includes(key)) || (fixture.lanes.blocked !== undefined && !issues(fixture.lanes.blocked))
     || (fixture.lanes.working !== undefined && (!Array.isArray(fixture.lanes.working) || fixture.lanes.working.some(entry => !Number.isInteger(entry?.issue) || typeof entry.session !== 'string' || !(entry.queue === undefined || (Number.isInteger(entry.queue) && entry.queue >= 1)) || Object.keys(entry).some(key => !['issue', 'session', 'queue', 'frees'].includes(key)) || !(entry.frees === undefined || entry.frees === false || typeof entry.frees === 'string')))) || (fixture.lanes.live !== undefined && (fixture.repo?.governance !== 'enabled' || !(Number.isInteger(fixture.lanes.live) && fixture.lanes.live >= 1 && fixture.lanes.live <= settings.MAX_LANES))))) {
-    errors.push(`fixture.lanes needs attention_net, and is { in_use, picks: [issue], builds: [issue or { issue, hours_ago }], working?: [{ issue, session, queue?, frees? }], live? }: the lanes part of the attention cache, its picks by queue number, the builds (handed out that many hours ago, else at a time not known) and the chats with live work (not given: not known); live, in an enabled repository, is this computer's live lanes, 1 to ${settings.MAX_LANES}`);
+    errors.push(`fixture.lanes needs attention_net, and is { in_use, picks: [issue], builds: [issue or { issue, hours_ago }], blocked?: [issue], working?: [{ issue, session, queue?, frees? }], live? }: the lanes part of the attention cache, its picks by queue number, the builds (handed out that many hours ago, else at a time not known), the tasks another open task blocks and the chats with live work (not given: not known); live, in an enabled repository, is this computer's live lanes, 1 to ${settings.MAX_LANES}`);
   }
   errors.push(...require(path.join(ROOT, 'repo', 'tests', 'support', 'landing-facts.cjs')).packErrors(fixture, LANDINGS));
   if (fixture.desktop_self !== undefined && (!fixture.desktop_self || typeof fixture.desktop_self !== 'object' || Array.isArray(fixture.desktop_self))) errors.push('fixture.desktop_self must be an object of fields for this session\'s own desktop file');
@@ -554,12 +558,12 @@ class Fixture {
       fs.writeFileSync(file, spec.repo.legacy_answer === 'damaged' ? '{damaged' : fs.readFileSync(path.join(ROOT, 'repo', 'tests', 'fixtures', 'governance-legacy-' + spec.repo.legacy_answer + '.json')));
     }
     if (spec.evidence_merge) this.#evidenceMerge(spec.evidence_merge);
-    else this.#githubFixture({ ...this.#accountFixture(spec), ...this.#closureFixture(spec), ...this.#landingFixture(spec), ...this.#parentFixture(spec), ...this.#waitsFixture(spec), ...this.#lanesFixture(spec) }, spec.slow_proposal === true, spec);
+    else this.#githubFixture({ ...this.#accountFixture(spec), ...this.#closureFixture(spec), ...this.#landingFixture(spec), ...this.#parentFixture(spec), ...this.#waitsFixture(spec), ...this.#buildChecksFixture(spec), ...this.#lanesFixture(spec) }, spec.slow_proposal === true, spec);
     // The live landing read at a controller's turn end, and the live parent re-check before a stop, read
     // GitHub only where governance reads are on.
     // A fresh attention cache (below) and a slow-CI check done just now keep the turn end from starting a
     // background refresh or check meanwhile (each would hold the fixture folder open).
-    if (spec.landing || spec.parent_live || spec.waits || spec.lanes) {
+    if (spec.landing || spec.parent_live || spec.waits || spec.build_checks || spec.lanes) {
       delete this.env.TOOLKIT_GOVERNANCE_OFFLINE;
       const { SlowCiRecord } = require(path.join(ROOT, 'repo', 'scripts', 'toolkit-slow-ci.cjs'));
       if (!spec.slow_ci && !new SlowCiRecord({ registryOptions: { userHome: this.home, testOnly: true }, now: () => this.#now() }).record(this.work, { items: [] })) {
@@ -591,7 +595,7 @@ class Fixture {
       // The lanes part (none unless given): the picks by queue number and the builds, each tracking no pull request.
       const named = spec.lanes || { in_use: 0, picks: [], builds: [] };
       const lanes = { in_use: named.in_use, picks: named.picks.map(issue => ({ issue, pr: null })), chores: { items: [], count: 0 }, held: [],
-        builds: named.builds.map(entry => ({ issue: entry.issue ?? entry, pr: null, since: entry.hours_ago ? this.#now(entry.hours_ago * 3600000).toISOString() : null, fix: null })), ...(named.working ? { working: named.working.map(entry => ({ issue: entry.issue, session: cache.gateSessionHash(entry.session), queue: entry.queue ?? null, ...(entry.frees === undefined ? {} : { frees: entry.frees }) })) } : {}) };
+        builds: named.builds.map(entry => ({ issue: entry.issue ?? entry, pr: null, since: entry.hours_ago ? this.#now(entry.hours_ago * 3600000).toISOString() : null, fix: null })), blocked: (named.blocked || []).map(issue => ({ issue, pr: null, on: [issue + 1000] })), ...(named.working ? { working: named.working.map(entry => ({ issue: entry.issue, session: cache.gateSessionHash(entry.session), queue: entry.queue ?? null, ...(entry.frees === undefined ? {} : { frees: entry.frees }) })) } : {}) };
       cache.writeCache(repository, { complete: true, net, ownerSteps, ...(agentUats ? { agentUats, waits } : {}), builders, lanes, holder: spec.attention_holder || null, heldLandings: this.#heldLandings(spec) }, { home: this.home });
       // A fresh cache whose agent-UAT list was read earlier, as an ack or dispose leaves it (they rewrite
       // the findings and keep the list as it was read).
@@ -994,6 +998,16 @@ class Fixture {
       else repository[`p${wait.number}`] = { merged: wait.cleared };
     }
     return { graphql: { data: { repository } } };
+  }
+
+  // What the turn-end read of an open build's checks finds on pull request #2 (toolkit-owed-checks-done.cjs).
+  #buildChecksFixture(spec) {
+    if (!spec.build_checks) return {};
+    const head = 'a'.repeat(40);
+    const done = { __typename: 'CheckRun', completedAt: this.#now(spec.build_checks.finished_minutes_ago * 60000).toISOString() };
+    const running = spec.build_checks.one_runs === true;
+    return { graphql: { data: { repository: { p2: { state: 'OPEN', headRefOid: head, commits: { nodes: [{ commit: { oid: head, committedDate: this.#now(3 * 3600000).toISOString(),
+      statusCheckRollup: { state: running ? 'PENDING' : 'SUCCESS', contexts: { nodes: [done, ...(running ? [{ __typename: 'CheckRun', completedAt: null }] : [])] } } } }] } } } } } };
   }
 
   // The cache's held landings: `ready_held` is `ready` with that pull request's LAND_DUE disposed at

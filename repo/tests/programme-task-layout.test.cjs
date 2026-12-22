@@ -1127,13 +1127,13 @@ for (const code of ['TASK_IDLE', 'TASK_MERGED_OPEN']) test(`an open ${code} find
   assert.deepEqual(finding(), before, 'an unread open PR list neither raises nor settles a work-queue finding');
 });
 
-test('the parent page counts the work queue and the graph row is the task, its number and AWAITING SIGN-OFF', () => {
+test('the parent page counts the work queue and the graph row is the task, its number and its sign-off due', () => {
   const f = idleRun({ merged: true, pr: { number: 900, state: 'MERGED' }, hours: 2 });
   f.reconciler().run({ apply: true });
   const body = f.github.issues.get(421).body;
   assert.match(body, /Attention: \d+ new, 0 acknowledged, 1 in the work queue/);
   assert.doesNotMatch(body, /\*\*Work queue\*\*/, 'CURRENT counts the work queue; the attention command lists it');
-  assert.match(body, /^\|Issue 806\|#806\|AWAITING SIGN-OFF\|Controller: close it\|/m, 'a merged task with nothing owed awaits its close, not in progress');
+  assert.match(body, /^\|Issue 806\|#806\|WORKING · IN PROGRESS · 0 lanes\|Sign-off due: Controller: close it\|/m, 'a merged task with nothing owed awaits its close, with nobody on it');
 });
 
 // Blocks that are only shown: an example of a block inside a code fence, a quote, a list item or

@@ -101,7 +101,7 @@ test('red-first (INT-TK421-1783): a blocked 3 sits between a running 2 and a run
   for (const issue of [12, 14]) f.mutate(issue, doc => state.assignGate(doc, { assignment: `g1-${issue}`, role: 'G1', now: new Date(epoch).toISOString() }));
   f.mutate(13, () => ({ blockers: ['task #17: lands first'] }));
   f.run();
-  const page = ['#11 QUEUED 1', '#12 WORKING · IN PROGRESS 2', '#13 BLOCKED 3', '#14 WORKING · IN PROGRESS 4', '#15 ON HOLD 5', '#16 NEXT UP 6', '#17 QUEUED 7', '#18 COMPLETED -'];
+  const page = ['#11 QUEUED 1', '#12 WORKING · IN PROGRESS · 1 lane 2', '#13 BLOCKED 3', '#14 WORKING · IN PROGRESS · 1 lane 4', '#15 ON HOLD 5', '#16 NEXT UP 6', '#17 QUEUED 7', '#18 COMPLETED -'];
   assert.deepEqual(f.queue(), page);
   const current = f.github.issues.get(1).body.split('**In progress**')[1].split('\n\n')[0].trim().split('\n');
   assert.deepEqual(current.map(line => line.split(' ')[1]), ['#12', '#14'], 'the In progress list in the same order');
@@ -149,7 +149,7 @@ test('red-first: a task keeps its number through every status until it closes', 
   const shown = () => { f.run(); return f.queue().find(line => line.startsWith('#3 ')); };
   assert.equal(shown(), '#3 QUEUED 2');
   f.mutate(3, doc => state.assignGate(doc, { assignment: 'g1-a1', role: 'G1', now: new Date(epoch).toISOString() }));
-  assert.equal(shown(), '#3 WORKING · IN PROGRESS 2');
+  assert.equal(shown(), '#3 WORKING · IN PROGRESS · 1 lane 2');
   f.mutate(3, () => ({ ...state.newChild({ repository: 'example.test/app', outcome: { issue: 3 } }), lifecycle: 'ACTIVE', blockers: ['task #4: lands first'] }));
   assert.equal(shown(), '#3 BLOCKED 2', 'a blocked task keeps and shows its number');
   f.mutate(3, () => ({ lifecycle: 'HOLD', blockers: [] }));
@@ -314,10 +314,10 @@ test('the page lists every status by queue number: a gate starting over a note, 
   f.mutate(6, () => ({ blockers: ['task #2: lands first'] }));
   f.run();
   assert.deepEqual(f.rows().map(([issue, status, waiting]) => `${issue} ${status} ${waiting}`), ['#2 QUEUED -', '#3 NEXT UP Agent: UAT on PR #33 owed, not started',
-    '#4 AWAITING SIGN-OFF Controller: close it', '#5 WORKING · IN PROGRESS G1 starting', '#6 BLOCKED Blocked: task #2: lands first']);
+    '#4 WORKING · IN PROGRESS · 0 lanes Sign-off due: Controller: close it', '#5 WORKING · IN PROGRESS · 1 lane G1 starting', '#6 BLOCKED Blocked: task #2: lands first']);
   const current = f.github.issues.get(1).body.split('**In progress**')[1].split('\n\n')[0];
-  assert.deepEqual(current.trim().split('\n').map(line => line.split(' ')[1]), ['#5'], 'only work a session is at leaves the holds');
-  assert.match(f.github.issues.get(1).body, /Holds: 3 /, 'the sign-off, the owed agent UAT and the blocked task are holds');
+  assert.deepEqual(current.trim().split('\n').map(line => line.split(' ')[1]), ['#4', '#5'], 'the two rows the graph shows in progress');
+  assert.match(f.github.issues.get(1).body, /Holds: 2 /, 'the owed agent UAT and the blocked task are holds');
 });
 
 test('the same state always gives the same bytes, whatever order the catalogue lists its tasks in', () => {
@@ -521,7 +521,7 @@ test('show --queue lists the pull request cycles running against this computer\'
     return json ? JSON.parse(out) : out;
   };
   const cycles = [{ issue: 2, slice: null, role: 'G1', assignment: 'g1-2-x', pr: null, head: null, quiet: false }, { issue: 3, slice: null, role: null, assignment: null, pr: 33, head: null, quiet: false }];
-  assert.deepEqual(show(2, true).lanes, { cycles, live: 2, cloud: false, unseen: '', passed: [] });
+  assert.deepEqual(show(2, true).lanes, { cycles, blocked: [], live: 2, cloud: false, unseen: '', passed: [] });
   assert.equal(show(2, true).queue.next, null, 'the open pull request of #3 holds its lane until it merges or closes');
   // #2 is at work, so the next free lane goes to another conflict-free slice of it first, then #4 (#1808 row 181).
   assert.deepEqual((({ next, more, then }) => [next, more, then])(show(3, true).queue), [2, true, 4]);

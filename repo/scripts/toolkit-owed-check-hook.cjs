@@ -1049,6 +1049,13 @@ function owedList({ root, repository, transcript, cache, cacheModule, refreshing
   unread.addAll(freed.notes);
   for (const text of freed.info) unread.info(text);
   if (freed.failed) unread.live(freed.failed.what, freed.failed);
+  // A build whose checks finished with no hand-over (#1808 row 258), and the waiter that wakes this chat for one still to
+  // finish while no session at work asks for it already.
+  if (desktop) {
+    const checks = require('./toolkit-owed-checks-done.cjs').checksDone({ repository, transcript, side, turns: { SideTranscripts, sideTurns }, env, deps, gate });
+    items.push(...checks.items, ...(results.working.length ? [] : waiterOwed(checks.pending, tasks, 'whose checks have not finished')));
+    if (checks.failed) unread.live(checks.failed.what, checks.failed);
+  }
   const fallback = entry => (entry.code === 'PR_HEAD_MOVED' && landing.failed && !reviewed(entry)) || (entry.code === 'UNBLOCKED' && freed.failed && !cover.task(entry.issue));
   const findings = { cache, cacheModule, live, nowMs, full: lanes.full, working, fallback };
   if (!cache || !Array.isArray(cache.net)) {
@@ -1166,6 +1173,7 @@ const SECTIONS = Object.freeze({
   ready: { title: 'Ready for the next gate', step: (command, rows, landing, turn) => `${rows.every(row => row.parked) ? '' : `Start each gate that has not started${turn.automated ? '' : ', this turn'}. `}${rows.some(row => row.parked) ? `${GO_AHEAD}.` : ''}`.trim() },
   park: { title: 'Gates to start now, parked, so each begins with no owner turn', step: () => `The app allows session starts in this turn and only messages in most later ones, so start each now: ${PARK}. Where no such gate will follow (a LIGHT change has no review), record the wait.` },
   moved: { title: 'Pull requests whose head moved past their G2 PASS, with no review running (read live from GitHub)', step: (command, rows, landing) => `Each needs a delta review (\`${landing.train('find', '--pr <n>')}\` says so): assign it this turn (${command('assign --issue <task> --role G2 --assignment g2d-<task>-pr<n>')}, its id naming pr<n>) and start it, or send a reviewer parked for it its go-ahead. A builder saying only the owner's merge OK is left does not make it ready. If the head should not have moved, say why in the pull request.` },
+  checksdone: { title: 'Builds whose checks finished with no hand-over (read live from GitHub)', step: () => require('./toolkit-owed-checks-done.cjs').STEP },
   result: { title: 'Session results not acted on', step: () => 'Read each session\'s final report now and act on it this turn: record it (gate-session, return, update), send the next step, or archive the session once its work is stored. One still at work (its own tests or CI) or parked on purpose has no result yet: mark it with `wait <ref> --because "<reason>" --check <hours>h` (the command below), and this check lists it again then, or once it reports.' },
   watch: { title: 'Sessions still at work, with nothing set to wake this chat when one returns', step: startStep },
   message: { title: 'Session messages not acted on', step: () => 'Read each message now and act on it this turn: answer it, record what it reports, or send the next step. One that only acknowledges needs nothing.' },
@@ -1617,6 +1625,6 @@ const pauseMain = name => (args, deps = {}) => {
 };
 const COMMANDS = Object.freeze({ 'wind-down': windDownMain, wait: waitMain, question: questionMain, pause: pauseMain('pause'), resume: pauseMain('resume') });
 
-module.exports = Object.freeze({ PAUSE_MS, SideTranscripts, boundRepository, chatMemory, check, main, resultsOwed, stateFile, controllersChat, pauseMain, questionMain, questionsHere, waitMain, windDownMain, ownerStartedChat, scanTranscript, finishedSideSessions, owedList, reasonText, STATE_SCHEMA });
+module.exports = Object.freeze({ PAUSE_MS, SideTranscripts, sideTurns, boundRepository, chatMemory, check, main, resultsOwed, stateFile, controllersChat, pauseMain, questionMain, questionsHere, waitMain, windDownMain, ownerStartedChat, scanTranscript, finishedSideSessions, owedList, reasonText, STATE_SCHEMA });
 
 if (require.main === module) process.exitCode = Object.hasOwn(COMMANDS, process.argv[2]) ? COMMANDS[process.argv[2]](process.argv.slice(3)) : main();

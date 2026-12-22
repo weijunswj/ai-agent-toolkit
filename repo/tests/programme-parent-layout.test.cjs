@@ -75,20 +75,20 @@ test('a gate at work is the current step and a UAT still owed shows after it; on
   Object.assign(child.uat, { state: 'PENDING', at_head: 'c'.repeat(40) });
   agentPassed(child);
   Object.assign(child.gate, { role: 'G1', state: 'ACTIVE', assignment: { id: 'a-504-g1', role: 'G1' } });
-  assert.equal(board(504), 'WORKING · IN PROGRESS | G1, then Owner: UAT on PR #2017');
+  assert.equal(board(504), 'WORKING · IN PROGRESS · 1 lane | G1, then Owner: UAT on PR #2017');
   assert.match(currentOf(f), /^- #504 [^\n]* · G1, then Owner: UAT on PR #2017$/m, 'CURRENT names no merged PR beside the new work');
   child.gate.state = 'ASSIGNED';
-  assert.equal(board(504), 'WORKING · IN PROGRESS | G1, then Owner: UAT on PR #2017', 'an assigned gate that checkpointed is at work too');
-  assert.equal(board(504, DAYS_AGO), 'AWAITING SIGN-OFF | Owner: UAT on PR #2017', 'a gate quiet for two days is nobody at work: merged, only the owner\'s UAT is left');
+  assert.equal(board(504), 'WORKING · IN PROGRESS · 1 lane | G1, then Owner: UAT on PR #2017', 'an assigned gate that checkpointed is at work too');
+  assert.equal(board(504, DAYS_AGO), 'WORKING · IN PROGRESS · 1 lane | Sign-off due: Owner: UAT on PR #2017', 'a gate quiet for two days is nobody at work: merged, only the owner\'s UAT is left; its open gate still holds its lane');
   for (const idle of ['SUBMITTED', 'INTERRUPTED', 'RETIRED']) {
     child.gate.state = idle;
-    assert.equal(board(504, null), 'AWAITING SIGN-OFF | Owner: UAT on PR #2017', `a ${idle} gate with no checkpoint is the close's to tidy`);
-    assert.doesNotMatch(currentOf(f, null), /^- #504 /m, 'a task nobody is on is a hold, not in progress');
+    assert.equal(board(504, null), 'WORKING · IN PROGRESS · 0 lanes | Sign-off due: Owner: UAT on PR #2017', `a ${idle} gate with no checkpoint is the close's to tidy`);
+    assert.match(currentOf(f, null), /^- #504 [^\n]* · Sign-off due: Owner: UAT on PR #2017$/m, 'CURRENT lists it as the graph does');
   }
   child.gate.state = 'ACTIVE';
   child.blockers = ['waits for PR 1098'];
   // The owner's UAT waits on that note, so it is not theirs yet (#1467 row 30): the note follows the gate.
-  assert.equal(board(504), 'WORKING · IN PROGRESS | G1, then Blocked: waits for PR 1098', 'a gate at work outranks a note');
+  assert.equal(board(504), 'WORKING · IN PROGRESS · 1 lane | G1, then Blocked: waits for PR 1098', 'a gate at work outranks a note');
   child.blockers = [];
   child.gate.state = 'WAITING_OWNER';
   assert.equal(board(504, null), 'BLOCKED | Owner: decision');
@@ -102,11 +102,11 @@ test('a task waiting on the owner with a UAT still owed awaits that sign-off; a 
   Object.assign(child.pr, { number: 2017, state: 'MERGED', head: 'c'.repeat(40) });
   Object.assign(child.uat, { state: 'PENDING', at_head: 'c'.repeat(40) });
   agentPassed(child);
-  assert.equal(board(504), 'AWAITING SIGN-OFF | Owner: UAT on PR #2017');
-  assert.doesNotMatch(currentOf(f), /^- #504 /m);
+  assert.equal(board(504), 'WORKING · IN PROGRESS · 0 lanes | Sign-off due: Owner: UAT on PR #2017');
+  assert.match(currentOf(f), /^- #504 [^\n]* · Sign-off due: Owner: UAT on PR #2017$/m);
   Object.assign(child.gate, { role: 'G2', state: 'WAITING_OWNER', assignment: { id: 'a-504-g2', role: 'G2' } });
   assert.equal(board(504, null), 'BLOCKED | Owner: decision', 'the gate asked the owner something');
-  assert.equal(board(504), 'WORKING · IN PROGRESS | G2, then Owner: decision', 'just returned, its session open');
+  assert.equal(board(504), 'WORKING · IN PROGRESS · 0 lanes | G2, then Owner: decision', 'just returned, its session open');
   assert.match(currentOf(f), /^- #504 [^\n]* · G2, then Owner: decision$/m, 'CURRENT names no merged PR beside the new work');
 });
 
@@ -169,12 +169,12 @@ test('a gate at work outranks a listed blocker on the board, and once it returns
   assert.equal(status(), 'QUEUED', 'planned with no PR');
   assert.equal(f.cell(621)[3], `Blocked: ${READABLE}`);
   f.children.set(621, state.assignGate(f.children.get(621), { assignment: 'a-621-g1', role: 'G1' }));
-  assert.equal(status(), 'WORKING · IN PROGRESS', 'a gate that checkpointed is work in progress, blocker or not');
+  assert.equal(status(), 'WORKING · IN PROGRESS · 1 lane', 'a gate that checkpointed is work in progress, blocker or not');
   assert.equal(f.cell(621)[3], `G1, then Blocked: ${READABLE}`);
   f.children.get(621).gate.state = 'ACTIVE';
-  assert.equal(status(), 'WORKING · IN PROGRESS');
+  assert.equal(status(), 'WORKING · IN PROGRESS · 1 lane');
   f.children.set(621, state.recordReturn(f.children.get(621), { returnId: 'r-621-g1', assignment: 'a-621-g1' }));
-  assert.equal(status(), 'WORKING · IN PROGRESS', 'the hand-off just after the return');
+  assert.equal(status(), 'WORKING · IN PROGRESS · 0 lanes', 'the hand-off just after the return');
   assert.equal(status(null), 'BLOCKED', 'with no checkpoint the return leaves the blocker standing');
   assert.equal(f.cell(621, null)[3], `Blocked: ${READABLE}`);
   assert.deepEqual(f.children.get(621).blockers, [READABLE], 'no blocker was cleared');
@@ -197,7 +197,7 @@ test('assign, reopen and a consume REOPEN keep every blocker, old lane-wait text
   assert.equal(board(), `BLOCKED | Blocked: ${OLD_WAIT}; ${READABLE}`, 'the old text is shown with the readable blocker');
   step(child => state.assignGate(child, { assignment: 'g1-641', role: 'G1' }));
   assert.deepEqual(f.children.get(641).blockers, [OLD_WAIT, READABLE], 'assign keeps every blocker');
-  assert.equal(board(), `WORKING · IN PROGRESS | G1, then Blocked: ${OLD_WAIT}; ${READABLE}`);
+  assert.equal(board(), `WORKING · IN PROGRESS · 1 lane | G1, then Blocked: ${OLD_WAIT}; ${READABLE}`);
   step(child => state.recordReturn(child, { returnId: 'g1-641.r1', assignment: 'g1-641' }));
   assert.equal(f.cell(641, null)[2], 'BLOCKED', 'a quiet submitted return does not outrank the blocker');
   step(child => state.consumeReturn(child, { returnId: 'g1-641.r1', verdict: 'REOPEN', writer, parentDoc: f.parent, liveHead: null }));
@@ -224,22 +224,22 @@ test('the gate route a Projects controller follows: each gate ends on its return
   };
   const board = checkpoint => `${f.cell(631, checkpoint)[2]} | ${f.cell(631, checkpoint)[3]}`;
   step(child => state.assignGate(child, { assignment: 'g0-631', role: 'G0' }));
-  assert.equal(board(), `WORKING · IN PROGRESS | G0, then Blocked: ${TRAIN}`);
+  assert.equal(board(), `WORKING · IN PROGRESS · 1 lane | G0, then Blocked: ${TRAIN}`);
   close('g0-631');
   assert.equal(f.children.get(631).gate.state, 'RETIRED');
   step(child => state.assignGate(child, { assignment: 'g1-631', role: 'G1' }));
-  assert.equal(board(), `WORKING · IN PROGRESS | G1, then Blocked: ${TRAIN}`, 'an accepted G0 needs no supersede');
+  assert.equal(board(), `WORKING · IN PROGRESS · 1 lane | G1, then Blocked: ${TRAIN}`, 'an accepted G0 needs no supersede');
   close('g1-631', null);
   assert.equal(board(null), `BLOCKED | Blocked: ${TRAIN}`, 'the recorded return ends the G1 on the board once its session is quiet');
   assert.throws(() => state.consumeReturn(f.children.get(631), { returnId: 'g1-631.r1', verdict: 'ACCEPT', writer, parentDoc: f.parent }), { code: 'EVIDENCE_STALE' }, 'a G1 is accepted only after a G2 PASS');
   assert.throws(() => state.assignGate(f.children.get(631), { assignment: 'g2-631', role: 'G2' }), { code: 'ASSIGNMENT_LIVE' }, 'the waiting G1 return is still live');
   step(child => state.assignGate(child, { assignment: 'g2-631', role: 'G2', supersede: true, reason: 'G2 follows G1' }));
-  assert.equal(board(), `WORKING · IN PROGRESS | G2, then Blocked: ${TRAIN}`);
+  assert.equal(board(), `WORKING · IN PROGRESS · 1 lane | G2, then Blocked: ${TRAIN}`);
   close('g2-631');
   assert.equal(board(), `BLOCKED | Blocked: ${TRAIN}`, 'the accepted G2 is no longer live');
   assert.ok(state.completionAccepted(f.children.get(631)), 'an accepted G2 counts toward completion');
   step(child => state.assignGate(child, { assignment: 'g1-631-r2', role: 'G1' }));
-  assert.equal(board(), `WORKING · IN PROGRESS | G1, then Blocked: ${TRAIN}`, 'a rework round after a G2 needs no supersede');
+  assert.equal(board(), `WORKING · IN PROGRESS · 1 lane | G1, then Blocked: ${TRAIN}`, 'a rework round after a G2 needs no supersede');
   step(child => state.interruptGate(child, { reason: 'the thread stopped with no result' }));
   assert.equal(board(), `BLOCKED | Blocked: ${TRAIN}`, 'an interrupted gate is not live');
 });
@@ -255,10 +255,10 @@ test('CURRENT lists only tasks in flight: a task nobody is on is a hold and left
 });
 
 // A task whose tracked task PR merged while its issue stays open, every row done and nothing left but
-// the owner's sign-off, reads `AWAITING SIGN-OFF`, never the gate that already returned. The
+// the owner's sign-off, reads `Sign-off due`, never the gate that already returned. The
 // fixture copies the shape the sweep recorded after two real merges: PR MERGED, lifecycle ACTIVE and an
 // accepted G2 left RETIRED with its role still set.
-const SIGN_OFF = 'AWAITING SIGN-OFF';
+const SIGN_OFF = 'WORKING · IN PROGRESS · 0 lanes';
 const MERGED_HEAD = 'c'.repeat(40);
 function mergedFixture() {
   const f = renderScaleFixture(state);
@@ -277,14 +277,14 @@ function mergedFixture() {
   return { f, graph, row, board, order, current, merge };
 }
 
-test('merged task, issue open, gate returned, nothing owed: AWAITING SIGN-OFF "Controller: close it"; held on purpose it is ON HOLD', () => {
+test('merged task, issue open, gate returned, nothing owed: the sign-off is due, "Controller: close it"; held on purpose it is ON HOLD', () => {
   const t = mergedFixture();
   t.merge(500);
-  assert.equal(t.board(500), `${SIGN_OFF} | Controller: close it`);
+  assert.equal(t.board(500), `${SIGN_OFF} | Sign-off due: Controller: close it`);
   t.merge(501, { lifecycle: 'HOLD' });
   assert.equal(t.board(501), 'ON HOLD | On hold');
   t.merge(502, { gate: { role: null, state: null, session_id: null, route: null, returns: [] } });
-  assert.equal(t.board(502), `${SIGN_OFF} | Controller: close it`, 'no gate recorded at all');
+  assert.equal(t.board(502), `${SIGN_OFF} | Sign-off due: Controller: close it`, 'no gate recorded at all');
 });
 
 test('merged and waiting on the owner with a UAT owed: the agent\'s UAT first (NEXT UP), then the owner\'s sign-off names the UAT', () => {
@@ -293,7 +293,7 @@ test('merged and waiting on the owner with a UAT owed: the agent\'s UAT first (N
   Object.assign(child.uat, { state: 'PENDING', at_head: MERGED_HEAD });
   assert.equal(t.board(501), 'NEXT UP | Agent: UAT on PR #3501 owed, not started', 'the agent\'s UAT comes first, and it is agent work, not sign-off');
   agentPassed(child);
-  assert.equal(t.board(501), `${SIGN_OFF} | Owner: UAT on PR #3501`);
+  assert.equal(t.board(501), `${SIGN_OFF} | Sign-off due: Owner: UAT on PR #3501`);
 });
 
 test('the open rows go by queue number across every status, the finished ones after them, and the order line says so', () => {
@@ -303,7 +303,7 @@ test('the open rows go by queue number across every status, the finished ones af
   t.f.children.get(503).blockers = ['task #510: the queued task lands first'];
   const order = t.order();
   const statusOf = issue => t.row(issue)[2];
-  assert.equal(statusOf(501), 'WORKING · IN PROGRESS');
+  assert.equal(statusOf(501), 'WORKING · IN PROGRESS · 1 lane');
   assert.ok(order.map(statusOf).includes(SIGN_OFF), 'the merged task awaits its sign-off');
   const ranks = order.map(issue => ['COMPLETED', 'RETIRED'].indexOf(statusOf(issue)));
   assert.ok(ranks.every((rank, i) => i === 0 || rank >= ranks[i - 1]), `finished rows after the open ones: ${order.map(statusOf).join(', ')}`);
@@ -313,11 +313,11 @@ test('the open rows go by queue number across every status, the finished ones af
   assert.match(t.graph(), /Order: every open task by Queue #, lowest first, whatever its status/);
 });
 
-test('CURRENT agrees with the graph: a merged task waiting for its sign-off is a hold, not work in progress', () => {
+test('CURRENT agrees with the graph: a merged task with its sign-off due is in progress on both, and no hold', () => {
   const t = mergedFixture();
   t.merge(500);
-  assert.equal(t.current().split('\n').find(text => text.startsWith('- #500 ')), undefined);
-  assert.match(t.current(), / · Holds: 8 · /, 'the merged task and the seven other started tasks');
+  assert.match(t.current(), /^- #500 [^\n]* · Sign-off due: Controller: close it$/m);
+  assert.match(t.current(), / · Holds: 7 · /, 'the seven other started tasks');
 });
 
 test('a readable blocker makes a merged task BLOCKED, so a multi-slice task waiting on its next slice never reads QUEUED', () => {
@@ -342,10 +342,10 @@ test('a task PR opened after the merge ends the sign-off: in progress under a ga
   tracked.prs.push({ number: 3500, state: 'MERGED', merge_sha: MERGED_HEAD });
   Object.assign(tracked.pr, { number: 3900, state: 'OPEN', head: 'd'.repeat(40), merge_sha: null });
   Object.assign(tracked.gate, { role: 'G2', state: 'ASSIGNED', assignment: { id: 'g2-500', role: 'G2' } });
-  assert.equal(t.board(500), 'WORKING · IN PROGRESS | G2');
+  assert.equal(t.board(500), 'WORKING · IN PROGRESS · 1 lane | G2');
   for (const prState of ['OPEN', 'DRAFT']) {
     t.merge(501).prs.push({ number: 3901, state: prState, head: 'e'.repeat(40) });
-    assert.equal(t.board(501), 'WORKING · IN PROGRESS | PR #3901 open: checks or review', `another task PR is ${prState}, with no gate at work`);
+    assert.equal(t.board(501), 'WORKING · IN PROGRESS · 0 lanes | PR #3901 open: checks or review', `another task PR is ${prState}, with no gate at work`);
     t.f.children.get(501).prs.pop();
   }
 });
@@ -353,11 +353,11 @@ test('a task PR opened after the merge ends the sign-off: in progress under a ga
 test('a gate still at the task keeps it in progress while its session checkpoints, whatever the merged PR; quiet it stays in progress for the controller to confirm; interrupted or past its hand-off it does not', () => {
   // One DONE WHEN row is still unticked, so a task nobody is on is NEXT UP with its gate's reason.
   for (const [gateState, live, quiet] of [
-    ['ASSIGNED', 'WORKING · IN PROGRESS | Progress: 1/2, G1', 'WORKING · IN PROGRESS | Progress: 1/2, G1 quiet since 2026-11-06 08:00 SGT, controller to confirm'],
-    ['ACTIVE', 'WORKING · IN PROGRESS | Progress: 1/2, G1', 'WORKING · IN PROGRESS | Progress: 1/2, G1 quiet since 2026-11-06 08:00 SGT, controller to confirm'],
-    ['SUBMITTED', 'WORKING · IN PROGRESS | Progress: 1/2, G1 returned, controller\'s step', 'NEXT UP | Progress: 1/2, G1 returned, controller\'s step'],
+    ['ASSIGNED', 'WORKING · IN PROGRESS · 1 lane | Progress: 1/2, G1', 'WORKING · IN PROGRESS · 1 lane | Progress: 1/2, G1 quiet since 2026-11-06 08:00 SGT, controller to confirm'],
+    ['ACTIVE', 'WORKING · IN PROGRESS · 1 lane | Progress: 1/2, G1', 'WORKING · IN PROGRESS · 1 lane | Progress: 1/2, G1 quiet since 2026-11-06 08:00 SGT, controller to confirm'],
+    ['SUBMITTED', 'WORKING · IN PROGRESS · 0 lanes | Progress: 1/2, G1 returned, controller\'s step', 'NEXT UP | Progress: 1/2, G1 returned, controller\'s step'],
     ['INTERRUPTED', 'NEXT UP | Progress: 1/2, G1 interrupted', 'NEXT UP | Progress: 1/2, G1 interrupted'],
-    ['WAITING_OWNER', 'WORKING · IN PROGRESS | Progress: 1/2, G1, then Owner: decision', 'BLOCKED | Progress: 1/2, Owner: decision']]) {
+    ['WAITING_OWNER', 'WORKING · IN PROGRESS · 0 lanes | Progress: 1/2, G1, then Owner: decision', 'BLOCKED | Progress: 1/2, Owner: decision']]) {
     const t = mergedFixture();
     const child = t.merge(500);
     child.private = { ...child.private, done_when: { ticked: 1, total: 2 } };
@@ -382,7 +382,7 @@ test('rows with no merged task PR draw no sign-off', () => {
   assert.equal(t.board(500), 'NEXT UP | Nobody on it');
   assert.equal(t.board(510), 'QUEUED | -');
   assert.equal(t.board(520), 'COMPLETED | -');
-  assert.ok(!rowsOf(t.graph()).some(line => cellsOf(line)[2] === SIGN_OFF), 'the fixture draws no sign-off row until a PR merges');
+  assert.ok(!rowsOf(t.graph()).some(line => cellsOf(line)[3].includes('Sign-off due')), 'the fixture draws no sign-off row until a PR merges');
 });
 
 test('CURRENT is slim: in progress, one attention line with holds, no Start next or finding lists', () => {
