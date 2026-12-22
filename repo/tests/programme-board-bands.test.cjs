@@ -1133,32 +1133,39 @@ test('red-first: a bookkeeping write leaves the work time alone; real work moves
     ['a started mark', next => ({ ...next, private: { ...next.private, started_at: iso(T0) } })],
     ['a next action', next => ({ ...next, next_action: 'Controller: read the review' })],
     ['the Toolkit version stamp', next => ({ ...next, volatile: { written_at: iso(T0), toolkit: '3.229.0' } })],
+    // #1467 row 232 (owner, 22 Dec 2026, INT-TK1467-5): row ticks, blockers, releases and lifecycle writes are
+    // the controller's records, not work on the task. Red on 41ad7d4: each moved the time.
+    ['a row ticked', next => ({ ...next, private: { ...next.private, done_when: { ticked: 2, total: 3 } } })],
+    ['a blocker recorded', next => ({ ...next, blockers: ['task #41: first'] })],
+    ['a release set', next => ({ ...next, release: 'v3.340.0' })],
+    ['the lifecycle', next => ({ ...next, lifecycle: 'WAITING_OWNER' })],
   ]) assert.equal(workedAfter(doc, change), EARLIER, name);
   for (const [name, change] of [
     ['a gate assigned', next => state.assignGate(next, { assignment: 'g1-40-b', role: 'G1', now: iso(T0) })],
-    ['a row ticked', next => ({ ...next, private: { ...next.private, done_when: { ticked: 2, total: 3 } } })],
+    ['a gate return', next => ({ ...next, gate: { ...next.gate, state: 'SUBMITTED', returns: [...next.gate.returns, { return_id: 'g1-40-r1', verdict: 'READY_FOR_G2', consumed: false, epoch: 1 }] } })],
+    ['a review verdict', next => ({ ...next, review: { ...next.review, verdicts: [...next.review.verdicts, { verdict: 'PASSED', head: SHA }] } })],
+    ['a PR opened', next => ({ ...next, prs: [...(next.prs || []), { number: 401, state: 'OPEN', merge_sha: null }] })],
+    ['a push to the task PR', next => ({ ...next, pr: { ...next.pr, head: 'b'.repeat(40) } })],
     ['the task PR merged', next => ({ ...next, pr: { ...next.pr, state: 'MERGED' } })],
-    ['a blocker recorded', next => ({ ...next, blockers: ['task #41: first'] })],
-    ['the lifecycle', next => ({ ...next, lifecycle: 'WAITING_OWNER' })],
+    ['the task PR closed', next => ({ ...next, pr: { ...next.pr, state: 'CLOSED' } })],
+    ['a UAT result', next => ({ ...next, uat: { state: 'PASSED', at_head: SHA } })],
   ]) assert.equal(workedAfter(doc, change), iso(T0), name);
   assert.equal(workedAfter(shape(42).doc, next => next), undefined, 'a document with no real work yet has no work time');
 });
 
-test('red-first: Last Updated shows the last real work and a person\'s comments, never a bookkeeping write, a bot or Toolkit\'s own comments', () => {
+// No comment is an input: the pass draws the row from the task's document alone (programme-row-paint.test.cjs
+// has the #1467 row 232 check that a pass reading a record comment leaves the time alone).
+test('Last Updated shows the last real work, never a bookkeeping write', () => {
   const task = shape(43, { pr: { number: 430, state: 'OPEN', head: SHA } });
   task.doc.private = { ...task.doc.private, worked_at: '2026-12-02T01:00:00.000Z' };
   task.doc.volatile = { written_at: '2026-12-02T09:00:00.000Z' };
   const parent = { ...state.newParent({ repository: REPO, parentIssue: 1, outcomes: [task.outcome] }), revision: 1 };
   const docs = new Map([[43, task.doc]]);
-  const cell = comments => state.renderParentBlockBody(parent, docs, new Map(), new Map([[43, comments]]), state.boardFacts(parent, docs, { now: T0 }))
+  const cell = () => state.renderParentBlockBody(parent, docs, new Map(), state.boardFacts(parent, docs, { now: T0 }))
     .split('\n').find(line => line.includes('|#43|')).split('|')[5];
-  const at = (hour, body, user = { login: 'owner', type: 'User' }) => ({ body, user, author_association: 'OWNER', created_at: `2026-12-02T${hour}:00:00Z` });
-  assert.equal(cell([]), '2026-12-02 09:00', 'the last real work (01:00Z), not the 09:00Z bookkeeping write');
-  assert.equal(cell([at('03', '<!-- toolkit-closing pr=430 -->\nClosing story'), at('04', 'Sweep note', { login: 'toolkit-sweep[bot]', type: 'Bot' }),
-    at('05', '<!-- programme-page-archive key=graph-queued-1 -->\nArchived rows')]), '2026-12-02 09:00', 'Toolkit and bot comments are not work');
-  assert.equal(cell([at('06', 'The owner asks a question')]), '2026-12-02 14:00', 'a person\'s comment is');
+  assert.equal(cell(), '2026-12-02 09:00', 'the last real work (01:00Z), not the 09:00Z bookkeeping write');
   delete task.doc.private.worked_at;
-  assert.equal(cell([]), '2026-12-02 17:00', 'before its first real work, a document shows its last write');
+  assert.equal(cell(), '2026-12-02 17:00', 'before its first real work, a document shows its last write');
 });
 
 // #1467 (owner, 4 Dec 2026): #1467 read Last Updated 3 Dec 23:49 SGT while its four stacked PRs got new
@@ -1173,21 +1180,6 @@ test('red-first (#1467): a push to a stacked open task PR moves Last Updated; a 
   assert.equal(workedAfter(doc, next => state.notePrHeads(next, [{ pr: 451, head: OLD }])), EARLIER, 'the same heads seen again are no work');
   assert.equal(workedAfter(doc, next => state.notePrHeads(next, [{ pr: 451, head: NEW }])), iso(T0), 'a new head on a stacked open PR is work');
   assert.equal(workedAfter(doc, next => state.notePrHeads(next, [{ pr: 450, head: NEW }])), EARLIER, 'a merged PR\'s head noted later is not');
-});
-
-// #1467 (owner, 4 Dec 2026): comments move Last Updated only from accounts that can write here (owner,
-// member or collaborator), the rule records use, so an outside account commenting on a public task never
-// moves it. Red on 1436c1b: any person's comment counted.
-test('red-first (#1467): only a comment from an account that can write here moves Last Updated', () => {
-  const task = shape(46, { pr: { number: 460, state: 'OPEN', head: SHA } });
-  task.doc.private = { ...task.doc.private, worked_at: '2026-12-02T01:00:00.000Z' };
-  const parent = { ...state.newParent({ repository: REPO, parentIssue: 1, outcomes: [task.outcome] }), revision: 1 };
-  const docs = new Map([[46, task.doc]]);
-  const cell = comments => state.renderParentBlockBody(parent, docs, new Map(), new Map([[46, comments]]), state.boardFacts(parent, docs, { now: T0 }))
-    .split('\n').find(line => line.includes('|#46|')).split('|')[5];
-  const at = (hour, association) => ({ body: 'A comment', user: { login: 'someone', type: 'User' }, author_association: association, created_at: `2026-12-02T${hour}:00:00Z` });
-  for (const association of ['NONE', 'CONTRIBUTOR', 'FIRST_TIME_CONTRIBUTOR', undefined]) assert.equal(cell([at('06', association)]), '2026-12-02 09:00', `${association}: an outside account's comment is not work`);
-  for (const association of ['OWNER', 'MEMBER', 'COLLABORATOR']) assert.equal(cell([at('06', association)]), '2026-12-02 14:00', `${association}: a writer's comment is`);
 });
 
 // S3 review L2: a document from before the stamp has no worked_at, so Last Updated fell back to its
@@ -1320,7 +1312,7 @@ test('red-first (INT-TK421-1760, -1783): LANE HELD is gone; every status is list
   tasks.push(shape(108, { lifecycle: 'PLANNED' }));
   parent.outcomes.push(tasks[7].outcome);
   const docs = new Map(tasks.map(task => [task.outcome.issue, task.doc]));
-  const body = state.renderParentBlockBody(parent, docs, new Map(), new Map(), state.boardFacts(parent, docs, { now: T0 }));
+  const body = state.renderParentBlockBody(parent, docs, new Map(), state.boardFacts(parent, docs, { now: T0 }));
   const rows = body.split('\n').filter(line => /^\|[^-]/.test(line) && !line.startsWith('| Task')).map(line => `#${line.split('|')[2].slice(1)} ${line.split('|')[3]}`);
   assert.deepEqual(rows, ['#101 ON HOLD', '#102 NEXT UP', '#103 AWAITING SIGN-OFF', '#104 BLOCKED', '#105 ON HOLD',
     '#106 WORKING · IN PROGRESS', '#107 NEXT UP', '#108 QUEUED']);
@@ -1353,7 +1345,7 @@ test('red-first (#1808 rows 183, 195): only IN PROGRESS reads WORKING ·; NEXT U
     shape(122, { pr: { number: 1220, state: 'MERGED', head: SHA }, rows: { ticked: 3, total: 3 } }), shape(123, { pr: { number: 1230, state: 'OPEN', head: SHA } })];
   const parent = { ...state.newParent({ repository: REPO, parentIssue: 1, outcomes: tasks.map(task => task.outcome) }), revision: 1 };
   const docs = new Map(tasks.map(task => [task.outcome.issue, task.doc]));
-  const body = state.renderParentBlockBody(parent, docs, new Map(), new Map(), state.boardFacts(parent, docs, { now: T0 }));
+  const body = state.renderParentBlockBody(parent, docs, new Map(), state.boardFacts(parent, docs, { now: T0 }));
   const cells = body.split('\n').filter(line => /^\|[^-]/.test(line) && !line.startsWith('| Task')).map(line => line.split('|')[3].trim());
   assert.deepEqual(cells, ['ON HOLD', 'NEXT UP', 'AWAITING SIGN-OFF', 'WORKING · IN PROGRESS']);
 });

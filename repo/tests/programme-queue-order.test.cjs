@@ -325,7 +325,7 @@ test('the same state always gives the same bytes, whatever order the catalogue l
   const parent = f.parent();
   const children = new Map(parent.outcomes.map(outcome => [outcome.issue, f.child(outcome.issue)]));
   const facts = doc => state.boardFacts(doc, children, { now: epoch });
-  const render = doc => [state.renderParentBlockBody(doc, children, new Map(), new Map(), facts(doc)), state.renderCurrentBlockBody(doc, children, new Map(), new Date(epoch).toISOString(), null, facts(doc))].join('\n');
+  const render = doc => [state.renderParentBlockBody(doc, children, new Map(), facts(doc)), state.renderCurrentBlockBody(doc, children, new Map(), new Date(epoch).toISOString(), null, facts(doc))].join('\n');
   const shuffled = { ...parent, outcomes: [...parent.outcomes].reverse() };
   assert.equal(render(shuffled), render(parent));
   assert.equal(render(parent), render(structuredClone(parent)));

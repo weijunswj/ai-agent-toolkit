@@ -530,7 +530,7 @@ test('a closed task page is frozen by the hidden task status line its block carr
 const { boardFactsOf } = require('./support/board-facts.cjs');
 const BOARD_NOW = '2026-11-09T00:00:00.000Z';
 const factsFor = (parent, children) => boardFactsOf(state, parent, children, { now: BOARD_NOW });
-const graphOf = (parent, children = new Map(), issues = new Map(), comments = new Map()) => state.renderParentBlockBody(parent, children, issues, comments, factsFor(parent, children));
+const graphOf = (parent, children = new Map(), issues = new Map()) => state.renderParentBlockBody(parent, children, issues, factsFor(parent, children));
 
 test('rendered blocks never contain private values and use the Toolkit marker format', () => {
   const secret = 'C:\\Users\\someone\\private-session-xyz';
@@ -682,7 +682,7 @@ test('the Programme Graph sorts every open task by queue number, whatever its st
   ], 'queue numbers 1 to 7, then the open task nobody placed, then the finished rows');
 });
 
-test('the Programme Graph renders deterministic Singapore update times from task state and comments', () => {
+test('the Programme Graph renders deterministic Singapore update times from task state', () => {
   const cases = [
     { class: 'COMPLETED', completed_at: '2026-11-01T06:38:59Z', closed_at: '2026-11-02T00:00:00Z', expected: '2026-11-01 14:38' },
     { class: 'COMPLETED', closed_at: '2026-10-31T16:30:00Z', expected: '2026-11-01 00:30' },
@@ -690,18 +690,10 @@ test('the Programme Graph renders deterministic Singapore update times from task
     { lifecycle: 'DONE', expected: '-' },
     { lifecycle: 'RETIRED', expected: '-' },
     { lifecycle: 'ACTIVE', written_at: '2026-11-01T06:38:59Z', expected: '2026-11-01 14:38' },
-    { lifecycle: 'ACTIVE', written_at: '2026-11-01T06:38:59Z', comments: [
-      { author_association: 'OWNER', body: 'New update', created_at: '2026-11-01T07:01:00Z' },
-      { author_association: 'OWNER', body: 'Older update', created_at: '2026-11-01T06:00:00Z' },
-    ], expected: '2026-11-01 15:01' },
-    { lifecycle: 'ACTIVE', written_at: '2026-10-31T16:30:00Z', comments: [
-      { author_association: 'OWNER', body: 'Topic\n<!-- programme-trace intent=own-index -->', created_at: '2026-11-02T00:00:00Z' },
-      { author_association: 'OWNER', body: 'Older update', created_at: '2026-10-31T15:00:00Z' },
-    ], expected: '2026-11-01 00:30' },
-    { lifecycle: 'ACTIVE', comments: [{ author_association: 'OWNER', body: 'First update', created_at: '2026-10-31T16:30:00Z' }], expected: '2026-11-01 00:30' },
+    { lifecycle: 'ACTIVE', written_at: '2026-10-31T16:30:00Z', expected: '2026-11-01 00:30' },
     { lifecycle: 'ACTIVE', expected: '-' },
-    { class: 'COMMITTED', written_at: '2026-11-01T06:38:59Z', comments: [{ author_association: 'OWNER', body: 'Queued', created_at: '2026-11-02T00:00:00Z' }], expected: '-' },
-    { class: 'OPTIONAL', written_at: '2026-11-01T06:38:59Z', comments: [{ author_association: 'OWNER', body: 'Optional', created_at: '2026-11-02T00:00:00Z' }], expected: '-' },
+    { class: 'COMMITTED', written_at: '2026-11-01T06:38:59Z', expected: '-' },
+    { class: 'OPTIONAL', written_at: '2026-11-01T06:38:59Z', expected: '-' },
   ];
   const outcomes = cases.map((entry, index) => ({ issue: index + 10, class: entry.class || 'COMMITTED', parent: 7, order: index }));
   const parent = state.newParent({ repository: 'acme/app', parentIssue: 7, outcomes });
@@ -712,8 +704,7 @@ test('the Programme Graph renders deterministic Singapore update times from task
       ...(entry.written_at ? { volatile: { written_at: entry.written_at } } : {}) }];
   }));
   const issues = new Map(outcomes.map((outcome, index) => [outcome.issue, { closed_at: cases[index].closed_at }]));
-  const comments = new Map(outcomes.map((outcome, index) => [outcome.issue, cases[index].comments || []]));
-  const render = () => state.renderBlock(graphOf(parent, children, issues, comments), '3.9.1');
+  const render = () => state.renderBlock(graphOf(parent, children, issues), '3.9.1');
   const body = render();
   assert.equal(render(), body, 'the same input renders the same block twice');
   for (const [index, outcome] of outcomes.entries()) {

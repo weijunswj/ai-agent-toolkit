@@ -1106,7 +1106,8 @@ test('a nested reorder keeps the NOW task time unchanged with parent-owned inten
   }
 });
 
-test('an issue-scoped pass keeps every NOW task comment time and skips queued task comments', () => {
+// No comment moves Last Updated (#1467 row 232, INT-TK1467-5): a sibling's row keeps the time its record gives.
+test('an issue-scoped pass reads every NOW task\'s comments once, skips queued ones, and keeps each sibling\'s time from its record', () => {
   const outcomes = [423, 424, 425].map((issue, order) => ({ issue, class: 'COMMITTED', parent: 421, order }));
   const { github, store, reconciler } = setup({ outcomes, issues: github => {
     for (const outcome of outcomes) github.addIssue(outcome.issue, { title: `Task ${outcome.issue}`, parent: 421 });
@@ -1119,7 +1120,7 @@ test('an issue-scoped pass keeps every NOW task comment time and skips queued ta
   comment(github, 424, 'Second task update.', { createdAt: '2026-11-01T10:00:00Z' });
   reconciler().run({ apply: true });
   const parent = github.issues.get(421).body;
-  const sibling = '|Task 424|#424|NEXT UP|Nobody on it|2026-11-01 18:00|';
+  const sibling = '|Task 424|#424|NEXT UP|Nobody on it|2026-11-01 14:13|';
   assert.ok(parent.includes(sibling));
   for (const apply of [false, true]) {
     const start = github.calls.length;
@@ -1134,12 +1135,11 @@ test('an issue-scoped pass keeps every NOW task comment time and skips queued ta
 
   comment(github, 423, 'A newer update.', { createdAt: '2026-11-01T11:00:00Z' });
   const plan = reconciler().plan({ issue: 423 });
-  assert.ok(plan.effects.find(effect => effect.kind === 'replace_block' && effect.target.issue === 421).body.includes(sibling), 'the scoped plan keeps the sibling comment time');
+  assert.equal(plan.effects.some(effect => effect.kind === 'replace_block' && effect.target.issue === 421), false, 'a newer comment is no work: the scoped plan has no programme page redraw');
   const before = patchCount(github, 421);
   assert.deepEqual(reconciler().run({ issue: 423, apply: true }).holds, []);
-  assert.ok(github.issues.get(421).body.includes(sibling), 'the scoped apply keeps the sibling comment time');
-  assert.equal(patchCount(github, 421) - before, 1);
-  assert.equal(reconciler().run({ issue: 423, apply: true }).summary, 'No changes');
+  assert.equal(github.issues.get(421).body, parent, 'the scoped apply keeps every row and its time');
+  assert.equal(patchCount(github, 421) - before, 0);
 });
 
 test('recovering a parent-owned PR link intent preserves the NOW task time', () => {
