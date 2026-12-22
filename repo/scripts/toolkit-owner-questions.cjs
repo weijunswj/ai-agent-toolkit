@@ -97,11 +97,11 @@ const MARK = /\s*\((?:my pick|recommended)(?:[:;,][^)\n]*)?\)/i;
 const BOLD_QUESTION = /\*\*([^*]+\?)\*\*|__([^_]+\?)__/g;
 // A choice's letter as a reply can show it. In either case with "." or ")"; in upper case also with ",", ":" or a
 // closing bold before a space ("A, near", "A: Near", "**A** - Near"); "Option" may come first. At the start of a
-// line also a table cell, "| A |". Small letters count only where `small`: under a Needs you heading alone, "a." and
-// "b." are steps.
-const markOf = (letter, small) => String.raw`(?:Option[ \t]+)?(?:\*\*|__)?\(?(?:[${letter}${small ? letter.toLowerCase() : ''}][.)]|[${letter}](?:,[ \t]+[a-z]|:(?:\*\*|__)?[ \t]|(?:\*\*|__)[ \t]))`;
-const atStart = (letter, small = true) => String.raw`^[ \t]*(?:[-*+][ \t]+)?(?:${markOf(letter, small)}|\|[ \t]*[${letter}][ \t]*\|)`;
-const inLine = (letter, small = true) => String.raw`(?:^|[\s(*_])${markOf(letter, small)}`;
+// line also a table cell, "| A |". `cued` false is a Needs you heading alone, with no "?", pick mark or "Reply A":
+// there "a." and "b." are steps, and within a line only "A." and "A)" mark a choice ("tap A, then tap B" is a step).
+const markOf = (letter, small, loose) => String.raw`(?:Option[ \t]+)?(?:\*\*|__)?\(?(?:[${letter}${small ? letter.toLowerCase() : ''}][.)]${loose ? String.raw`|[${letter}](?:,[ \t]+[a-z]|:(?:\*\*|__)?[ \t]|(?:\*\*|__)[ \t])` : ''})`;
+const atStart = (letter, cued = true) => String.raw`^[ \t]*(?:[-*+][ \t]+)?(?:${markOf(letter, cued, true)}|\|[ \t]*[${letter}][ \t]*\|)`;
+const inLine = (letter, cued = true) => String.raw`(?:^|[\s(*_])${markOf(letter, cued, cued)}`;
 const FIRST_CHOICE = new RegExp(atStart('A'));
 const ANY_CHOICE = new RegExp(atStart('A-H'));
 const A_IN_LINE = new RegExp(inLine('A'));
@@ -109,11 +109,13 @@ const A_IN_LINE = new RegExp(inLine('A'));
 const REPLY_PAIR = String.raw`\b[Rr]eply A\b[^\n]*\b[Rr]eply B\b`;
 // Lettered choices in a text: a line that starts with choice A, an A and a B in one text, or a reply pair. In one
 // line, "reply A. or B." names choices and shows none.
-const lettered = small => new RegExp(`${atStart('A', small)}|${inLine('A', small)}[\\s\\S]*${inLine('B', small)}|${REPLY_PAIR}`, 'm');
-const letteredLine = small => new RegExp(`${inLine('A', small)}(?![*_ \\t]*(?:or|and)\\b).*${inLine('B', small)}|${REPLY_PAIR}`);
-const LETTERED = Object.freeze({ any: lettered(true), upper: lettered(false), line: letteredLine(true), upperLine: letteredLine(false) });
-// A line that tells what the owner already chose asks nothing ("you picked A. Near, not B. Far").
+const lettered = cued => new RegExp(`${atStart('A', cued)}|${inLine('A', cued)}[\\s\\S]*${inLine('B', cued)}|${REPLY_PAIR}`, 'm');
+const letteredLine = cued => new RegExp(`${inLine('A', cued)}(?![*_ \\t]*(?:or|and)\\b).*${inLine('B', cued)}|${REPLY_PAIR}`);
+const LETTERED = Object.freeze({ any: lettered(true), listed: lettered(false), line: letteredLine(true), listedLine: letteredLine(false) });
+// A line that tells what the owner already chose, and asks nothing, has no choices ("you picked A. Near, not B.
+// Far."); with a "?" it may ask a new one.
 const RECORDED = /\b(?:you|they|the owner)[ \t]+(?:picked|chose|went with|answered)\b/i;
+const recapOnly = line => RECORDED.test(line) && !line.includes('?');
 // What asks for a choice without a question mark (cued): a choice marked as the pick, or "Reply A".
 const PICKED = /(?:^|[\s(*_])[A-H][.),][^\n]*\b(?:my pick|recommended)\b[^)\n]{0,80}\)/im;
 const REPLY_LETTER = /\b[Rr]eply (?:with )?(?:\*\*|["'`])?(?:[A-H]|[a-h] or [a-h])\b/;
@@ -181,7 +183,7 @@ function questionsIn(message) {
     const bold = [...line.matchAll(BOLD_QUESTION)];
     if (bold.length) found.push(...bold.map((match, index) => ({ text: match[1] || match[2], choices: [], tail: line.slice(match.index + match[0].length, bold[index + 1]?.index) })));
     else if (FIRST_CHOICE.test(line) && !near && !(open && !open.choices.length)) found.push({ text: lead, last, owner, choices: [], tail: line });
-    else if (!near && (line.includes('?') || cued(line) ? LETTERED.line : owner ? LETTERED.upperLine : null)?.test(line) && !RECORDED.test(line)) {
+    else if (!near && (line.includes('?') || cued(line) ? LETTERED.line : owner ? LETTERED.listedLine : null)?.test(line) && !recapOnly(line)) {
       // The question is what comes before the first letter, from its own label on where the line holds more than one;
       // with the letters in brackets it is the whole line.
       const first = /\(A[,)]/i.test(lead) ? -1 : lead.search(A_IN_LINE);
@@ -197,7 +199,7 @@ function questionsIn(message) {
     const plainly = text.includes('?') || cued(all);
     const asks = listed || plainly;
     const ask = shaped(asks ? text : earlier || text, labelsOf(choices), tail);
-    const letters = (listed && !plainly ? LETTERED.upper : LETTERED.any).test(all);
+    const letters = (listed && !plainly ? LETTERED.listed : LETTERED.any).test(all);
     return ask.whole ? ask : { ...ask, question: ask.question || 'a question with lettered choices', choose: (choices.length > 0 || letters) && (asks || Boolean(earlier)) };
   });
 }

@@ -674,3 +674,33 @@ test('red-first (#1808 row 133): the global rules\' question shape is kept as as
     assert.equal(fx.list(), `${STORE_LINE}\n`, why);
   }
 });
+
+// ---- PR 2275 G2 round 1 ----
+
+test('red-first (PR 2275 G2 M1): a line that recaps a choice and asks a new one is still told, and its letter goes to no other question', t => {
+  for (const reply of [
+    'Should we keep it? You picked A. Near last time, so A. Near or B. Far?',
+    '**Needs you:**\n1. **Region:** you chose A. Near for staging; for prod, A. Near or B. Far?',
+  ]) {
+    const fx = controller(t);
+    fx.end(STORE);
+    const said = fx.end(reply);
+    assert.equal(said.output?.reason?.split('was not kept').length, 2, `${reply}: ${said.output?.reason?.slice(0, 300)}`);
+    assert.match(fx.prompt('A'), NONE, reply);
+  }
+  // Control (row 128): a recap that asks nothing stays silent.
+  const fx = controller(t);
+  fx.end(STORE);
+  assert.equal(fx.end('Recorded: you picked A. Near (recommended), not B. Far.').outcome, 'REMINDED');
+  assert.match(fx.prompt('A'), /one question is open, so this letter answers it/);
+});
+
+test('red-first (PR 2275 G2 L1): plain steps under Needs you that name A and B in passing ask nothing', t => {
+  for (const step of ['tap A, then tap B.', 'run check A, then check B, then report back.', 'open the page at Section A: the top, then Section B: the bottom.']) {
+    const said = controller(t).end(`**Needs you:**\n1. **Test:** ${step}`);
+    assert.deepEqual(said, { outcome: 'NOTHING_OWED', output: null }, step);
+  }
+  // Controls: the same letter styles with a question mark, or one per line, are still choices.
+  assert.equal(controller(t).end('**Needs you:**\n1. **Store:** which one do we keep? A, the old one; B, a new one.').outcome, 'QUESTION_NOT_KEPT');
+  assert.equal(controller(t).end('**Needs you:**\n1. **Store:** pick one.\n   - A, the old one\n   - B, a new one').outcome, 'QUESTION_NOT_KEPT');
+});
