@@ -1259,7 +1259,7 @@ test('row 244: --queue-full takes only tasks with a few plain words each, keeps 
   const parse = text => cli.parseArgs(['assign', '--issue', '432', '--role', 'G1', '--assignment', 'g1-x', '--queue-full', text, '--session', 's', '--controller']);
   const accepts = text => { try { parse(text); return true; } catch (error) { if (error.code !== 'USAGE') throw error; return false; } };
   for (const good of ['424=waits on a release', '#424=rows need a.cjs, b.cjs; 425=waits on #424']) assert.equal(accepts(good), true, good);
-  for (const bad of ['424', '424=', '424=<why>', '424=ok', '=why not', '424=one; 424=two again', '424=a "quoted" word', '424=a $(word)', '424=line\nbreak', '0=why not', `424=${'long '.repeat(90)}`, `424=ghp_${'a'.repeat(36)}`]) assert.equal(accepts(bad), false, bad);
+  for (const bad of ['424', '424=', '424=<why>', '424=ok', '=why not', '424=one; 424=two again', '424=a "quoted" word', '424=a $(word)', '424=line\nbreak', '0=why not', `424=${'long '.repeat(110)}`, `424=ghp_${'a'.repeat(36)}`]) assert.equal(accepts(bad), false, bad);
   hostile.expectDefaultDeny(assert, accepts, hostile.shapes);
   assert.throws(() => cli.parseArgs(['assign', '--issue', '432', '--role', 'G1', '--assignment', 'g1-x', '--queue-full', '424=waits here', '--queue-skip', 'INT-TEST-8', '--session', 's', '--controller']), { code: 'USAGE' });
   assert.throws(() => cli.parseArgs(['interrupt', '--issue', '432', '--reason', 'x', '--queue-full', '424=waits here', '--session', 's', '--controller']), { code: 'USAGE' });
@@ -1281,4 +1281,91 @@ test('row 198: LANE_CAP names where the next free lane goes', () => {
   const run = fx.assign('G0', 'g0-other', { issue: OTHER });
   fx.refuses(run, 'LANE_CAP', 'one lane, in use');
   assert.match(run.error.message, new RegExp(`When a lane frees, it goes to another conflict-free slice of #${TASK} beside its running one, if it has one \\(queue 2\\)\\. Nothing was written\\.$`));
+});
+
+// PR 2294 G2 M2 and L1: whether a start asks about a task ahead, by the state that task is in. Red before this fix: one that
+// waits on its own pull request was skipped in silence, and one on hold with its gate still running, or with only the
+// owner's test left, was asked about.
+const ahead244 = (change, extra = {}) => {
+  const fx = fixture();
+  ok(fx.assign('G1', 'g1-1a'));
+  change(fx);
+  return fx.assign('G1', 'g1-2a', { issue: OTHER, ...extra }).error?.code ?? null;
+};
+const doneWhen = (fx, extra) => ({ ...fx.child(TASK).private, done_when: { ticked: 1, total: 5 }, ...extra });
+const prOf = (fx, state) => ({ pr: { ...fx.child(TASK).pr, number: 160, state, head: sha(160) }, prs: [{ number: 160, state, merge_sha: null }] });
+test('red-first (row 244): a task ahead that only waits on its own pull request, IN PROGRESS on the page, is asked about', () => {
+  const at = (blockers, seen) => ahead244(fx => {
+    fx.github.addPr(160, { head: sha(160), contexts: GREEN, branch: 'task/160', body: `Refs #${TASK}` });
+    fx.setGate(TASK, {}, { blockers, ...prOf(fx, 'OPEN'), private: doneWhen(fx) });
+    seen?.(fx.run(['show', '--queue'], { as: [] }).result.queue.rows.find(row => row.issue === TASK).band);
+  });
+  let band = null;
+  assert.equal(at([]), 'QUEUE_ORDER', 'control: no blocker');
+  assert.equal(at(['pr #160: its review and the merge'], value => { band = value; }), 'QUEUE_ORDER');
+  assert.match(band, /IN PROGRESS/);
+});
+test('red-first (row 244): a task ahead on hold with its gate running, or with only the owner\'s test left, is not asked about', () => {
+  const rows = { items: [{ id: 1, slice: 'S1', text: 'First' }, { id: 2, slice: 'You', text: 'The owner tries it' }], record: '1', set_at: '2026-10-23T00:00:00Z', taken: null, facts: { states: { 1: { state: 'done', prs: [160] } } } };
+  assert.deepEqual([
+    ahead244(fx => fx.setGate(TASK, {}, { lifecycle: 'HOLD' })),
+    ahead244(fx => fx.setGate(TASK, { state: 'RETIRED' }, { ...prOf(fx, 'MERGED'), private: doneWhen(fx, { done_when: { ticked: 1, total: 2 }, rows }) })),
+  ], [null, null]);
+});
+
+test('row 244: every state a task ahead can be in, and whether a start asks about it', () => {
+  const open = fx => ({ ...prOf(fx, 'OPEN'), private: doneWhen(fx) });
+  const rows = { items: [{ id: 1, slice: 'S1', text: 'First' }, { id: 2, slice: 'You', text: 'The owner tries it' }], record: '1', set_at: '2026-10-23T00:00:00Z', taken: null };
+  const seen = (gate, extra = () => ({})) => ahead244(fx => fx.setGate(TASK, gate, extra(fx)));
+  const asked = {
+    'building': seen({}),
+    'returned': seen({ state: 'SUBMITTED' }, open),
+    'in review': seen({ role: 'G2', assignment: { id: 'g2-1a', role: 'G2' } }, open),
+    'passed and waiting to merge': seen({ role: 'G2', state: 'RETIRED', assignment: { id: 'g2-1a', role: 'G2' } }, open),
+    'its build interrupted': seen({ state: 'INTERRUPTED' }, fx => ({ private: doneWhen(fx) })),
+    'landed with rows left': seen({ state: 'RETIRED' }, fx => ({ ...prOf(fx, 'MERGED'), private: doneWhen(fx) })),
+    'waiting on its own pull request': seen({}, fx => ({ ...open(fx), blockers: ['pr #160: its review and the merge'] })),
+    'a build row and the owner\'s test left': seen({}, fx => ({ private: doneWhen(fx, { rows }) })),
+  };
+  assert.deepEqual(Object.entries(asked).filter(([, code]) => code !== 'QUEUE_ORDER'), []);
+  const skipped = {
+    'waiting on another task': seen({}, () => ({ blockers: [`task #${BUILDS[2]} merged`] })),
+    'waiting on its own pull request and another task': seen({}, fx => ({ ...open(fx), blockers: ['pr #160: the merge', `task #${BUILDS[2]} merged`] })),
+    'waiting on another task\'s pull request': seen({}, () => ({ blockers: ['pr #999: the merge'] })),
+    'waiting on a release': seen({}, () => ({ blockers: ['toolkit 9.9.9: the release'] })),
+    'waiting on something in plain words': seen({}, () => ({ blockers: ['waits for a supplier reply'] })),
+    'its gate waiting for the owner\'s answer': seen({ state: 'WAITING_OWNER' }),
+    'on hold, nothing running': seen({ state: 'INTERRUPTED' }, () => ({ lifecycle: 'HOLD' })),
+    'set back to planned with its gate still running': seen({}, () => ({ lifecycle: 'PLANNED' })),
+    'every row ticked': seen({}, fx => ({ private: doneWhen(fx, { done_when: { ticked: 5, total: 5 } }) })),
+  };
+  assert.deepEqual(Object.entries(skipped).filter(([, code]) => code !== null), []);
+  // Not started: asked about, until it waits on an unfinished task it comes after; never without a queue number.
+  const queued = change => { const fx = fixture(); fx.store.mutate('parent', 421, { writer: controller, change: doc => ({ ...doc, outcomes: doc.outcomes.map(outcome => (outcome.issue === TASK ? change(outcome) : outcome)) }) }); return fx.assign('G1', 'g1-2a', { issue: OTHER }).error?.code ?? null; };
+  assert.deepEqual([queued(outcome => outcome), queued(outcome => ({ ...outcome, after: [BUILDS[2]] })), queued(outcome => ({ ...outcome, order: 0 }))], ['QUEUE_ORDER', null, null]);
+});
+
+// PR 2294 G2 L2. Red before this fix: the refusal named no length, and its own words were refused as too long for seven tasks.
+test('red-first (row 244): with nine tasks ahead the refusal says how long the answers may be, and its own words fit in one more call', () => {
+  const fx = fixture();
+  fx.lanes(9);
+  const more = [1433, 1434, 1435, 1436, 1437, 1438];
+  fx.store.mutate('parent', 421, { writer: controller, change: doc => ({ ...doc, outcomes: [...doc.outcomes, ...more.map((issue, i) => ({ ...doc.outcomes.at(-1), issue, order: 20 + i }))] }) });
+  for (const issue of more) fx.github.addIssue?.(issue, {});
+  const last = more.at(-1);
+  const asked = fx.assign('G0', 'g0-last', { issue: last });
+  fx.refuses(asked, 'QUEUE_ORDER', 'nine and more tasks are ahead');
+  const [, command] = /--queue-full "([^"]+)"/.exec(asked.error.message);
+  const ahead = command.split('; ').length;
+  assert.ok(ahead >= 9, `${ahead} ahead`);
+  const [, room, each] = /at most (\d+) characters in all, about (\d+) a task/.exec(asked.error.message) || [];
+  const words = 'rows need files of a running build';
+  assert.ok(asked.error.message.includes(words) && words.length <= Number(each), `${each} a task`);
+  ok(fx.assign('G0', 'g0-last', { issue: last, extra: ['--queue-full', command.replaceAll('<why>', words)] }));
+  assert.deepEqual(state.validateChild(fx.child(last)), []);
+  // The length it names is the length it takes, to the character.
+  const parse = text => { try { cli.parseArgs(['assign', '--issue', String(last), '--role', 'G0', '--assignment', 'g0-x', '--queue-full', text, '--session', 's', '--controller']); return null; } catch (error) { return error.message; } };
+  const fill = size => { const short = command.replaceAll('<why>', 'why'); return short + 'y'.repeat(size - short.length); };
+  assert.equal(parse(fill(Number(room))), null);
+  assert.match(parse(fill(Number(room) + 1)), new RegExp(`at most ${room} characters in all`));
 });

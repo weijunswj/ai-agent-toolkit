@@ -1869,7 +1869,7 @@ const inEachJob = (name, doc) => jobsOf(doc).views().flatMap(({ doc: view }) => 
 const finishedGatesOf = doc => inEachJob('finishedGatesOf', doc);
 const workingGates = doc => inEachJob('workingGates', doc);
 function workingChats(doc) {
-  return require('./gate-chat-close.cjs').workingChats(jobsOf(doc).views(), view => gateChatRule('workingGates', view));
+  return require('./gate-chat-close.cjs').workingChats(jobsOf(doc).views(), { gatesOf: view => gateChatRule('workingGates', view), heldBy: returnedCycle });
 }
 const unseenReturns = doc => inEachJob('unseenReturns', doc);
 // Across jobs only a chat known by its session counts as the same one: a chat recorded without an ID never hides
@@ -3191,10 +3191,16 @@ function pickOrder(parent, children, facts) {
     const held = [NOW_BLOCKED, NOW_SIGN_OFF, NOW_ON_HOLD].includes(band) || (band === QUEUED ? queuedWaits() : ownWaits());
     const waits = !working && held;
     const owner = Boolean(child) && (boardJobs(outcome, child, facts)[0].doc.gate?.state === 'WAITING_OWNER' || (child.lifecycle === 'WAITING_OWNER' && ownerAsk(child) !== null));
-    const blocked = Boolean(child) && !facts.unblocked.has(outcome.issue) && holdingWaits(child, parent.parent_issue).length > 0;
-    const takes = queueNumbers.numbered(outcome) && !held && !blocked && !owner && !(child && rowsDone(child));
+    // What a start past this task asks about (tasksAhead): open rows some lane could take now. A wait on the task's own
+    // pull request is its lane's own work and never blocks the rest (INT-TK421-1603); a gate still running on a parked
+    // task, or an owner's test as the only row left, leaves a lane nothing to take (PR 2294 G2 M2, L1).
+    const blocked = [NOW_BLOCKED, NOW_SIGN_OFF, NOW_ON_HOLD].includes(band) || (band === QUEUED && queuedWaits())
+      || (Boolean(child) && !facts.unblocked.has(outcome.issue) && holdingWaits(child, parent.parent_issue).some(entry => !ownPrSteps().ownPrWait(child, facts)(entry)));
+    const parked = graphClass(outcome, child) === 'NOW' && Boolean(laneParked(child));
+    const rowsLeft = !child || (!rowsDone(child) && !(child.private?.rows && !rowsReader().rowsLeft(child.private.rows, { except: ['You'] }).length));
+    const takes = queueNumbers.numbered(outcome) && !blocked && !parked && !owner && rowsLeft;
     const chore = controllerChore(outcome, child, facts);
-    return { outcome, number: queueNumbers.numbered(outcome) ? outcome.order : null, band, waits, takes, more: working && takes && !chore, chore: working || waits ? null : chore, working, live: working || workLive(outcome, child, facts) };
+    return { outcome, number: queueNumbers.numbered(outcome) ? outcome.order : null, band, waits, takes, more: working && takes && !held && !chore, chore: working || waits ? null : chore, working, live: working || workLive(outcome, child, facts) };
   });
   return { rows, cycles };
 }
@@ -3244,24 +3250,27 @@ function liveCycles(parent, docs, board) {
   });
 }
 
-// The build cycle a job's current G1 or G2 still holds by its newest return at a head, when no gate of the job is at work
-// and it tracks no open pull request (#1808 row 180, PR 2269 G2 M1): { pr, head }, `pr` the head's pull request when the
-// task knows it open (a slice's other pull request, or one the view does not track), null while no pass has recorded it.
-// Null when its pull request is recorded merged or closed (the cycle ended), when the current assignment returned no head
-// (nothing built), when it is a plan's, whose returned head is only where it was written, or when the job's gate is retired
-// or interrupted. An earlier assignment's return never counts, so a new plan of a job brings back no build that landed
-// long ago (#1808 row 225). The failure it prevents: on 22 Dec 2026 two
-// builds returned on open pull requests no pass had recorded yet and counted no lane for over an hour, so a new plan
-// could take their lanes and their own reviews were refused at the cap.
+// The build cycle a job still holds by the newest head one of its builds or reviews returned at, when no build or review
+// of the job is at work and it tracks no open pull request (#1808 rows 180 and 225, PR 2269 G2 M1, PR 2294 G2 M1): { pr,
+// head } or null. A head on a pull request the task knows open (`pr`) holds its lane whatever came after: an accepted
+// review waits for the merge, a new plan is a cycle beside it. One on a pull request merged or closed holds none. One no
+// pass has recorded yet (`pr` null) holds it only within the gate that returned it or the ones that took that gate over
+// (superseded, so a lost review leaves its build the lane): past an accepted or interrupted gate it may have landed long
+// ago. A plan's head is only where it was written and never counts. The failure it prevents: on 22 Dec 2026 two builds
+// returned on open pull requests no pass had recorded yet and counted no lane for over an hour, so a new plan could take
+// their lanes and their own reviews were refused at the cap.
 function returnedCycle(view) {
   const { state, assignment, returns } = view.gate || {};
-  if (['RETIRED', 'INTERRUPTED'].includes(state) || !['G1', 'G2'].includes(assignment?.role)) return null;
-  const head = (returns || []).findLast(entry => entry?.assignment === assignment.id && isSha(entry.at_head))?.at_head;
-  if (!head) return null;
+  const builds = role => ['G1', 'G2'].includes(role);
+  const last = (returns || []).findLast(entry => isSha(entry?.at_head) && builds(assignmentRole(view, entry.assignment)));
+  if (!last) return null;
   const { prs, headPr } = taskPrHeads(view);
-  const number = headPr.get(head);
-  if (!Number.isSafeInteger(number) || !prs.has(number)) return { pr: null, head };
-  return ['OPEN', 'DRAFT'].includes(prs.get(number).state) ? { pr: number, head } : null;
+  const number = headPr.get(last.at_head);
+  if (prs.has(number)) return ['OPEN', 'DRAFT'].includes(prs.get(number).state) ? { pr: number, head: last.at_head } : null;
+  const trail = view.private?.gate_history || [];
+  const takenOver = trail.slice(trail.findLastIndex(entry => entry.ended !== 'SUPERSEDED' || !builds(entry.role)) + 1).map(entry => entry.assignment);
+  const own = !['RETIRED', 'INTERRUPTED'].includes(state) && builds(assignment?.role) && [assignment.id, ...takenOver].includes(last.assignment);
+  return own ? { pr: null, head: last.at_head } : null;
 }
 
 // A live cycle as the lane count names it: `#424 G0`, `#425 PR #140`, `#430 slice b G1`, `#431 build at abc1234`

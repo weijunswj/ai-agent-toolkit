@@ -875,3 +875,67 @@ test('row 238: at a full cap whose live read fails the start stays refused at th
   fx.github.request = request;
   assert.equal(start(), null, 'a plain retry works');
 });
+
+// #1808 row 238, PR 2294 G2 M1: a build keeps its lane until its pull request merges or closes, listed by a pass or not.
+// Red before this fix: the lane went to another start, and the build's own next review was then refused at the cap.
+test('red-first (row 238): a passed review accepted on an open pull request no pass has listed keeps its lane, on a task with one job', () => {
+  const fx = fixture();
+  fx.ok(assign('g1-a1'));
+  fx.pr(SECOND_PR, SECOND_HEAD, { verdict: 'PASS' });
+  fx.ok(`return --issue ${TASK} --record r1 --assignment g1-a1 --at-head ${SECOND_HEAD}`);
+  fx.ok(assign('g2-a1', 'G2'), '--supersede', '--reason', 'review');
+  fx.ok(`return --issue ${TASK} --record r2 --assignment g2-a1 --at-head ${SECOND_HEAD}`);
+  fx.ok(consume('r2'));
+  fx.lanes(1);
+  assert.equal(run(fx, `assign --issue ${OTHER} --role G0 --assignment g0-o1`, '--queue-skip', 'INT-TEST-1').error?.code, 'LANE_CAP', 'its pull request still waits to merge');
+});
+test('red-first (row 238): a review whose chat closed before it returned leaves the build its lane, and the next review starts', () => {
+  const fx = fixture();
+  fx.ok(assign('g1-a1'));
+  fx.pr(SECOND_PR, SECOND_HEAD);
+  fx.ok(`return --issue ${TASK} --record r1 --assignment g1-a1 --at-head ${SECOND_HEAD}`);
+  fx.ok(assign('g2-a1', 'G2'), '--supersede', '--reason', 'review');
+  fx.ok(launched('g2-a1', 'chat-g2'));
+  fx.ok(`gate-session --issue ${TASK} --assignment g2-a1 --closed`);
+  fx.lanes(1);
+  const other = run(fx, `assign --issue ${OTHER} --role G0 --assignment g0-o1`, '--queue-skip', 'INT-TEST-1').error;
+  const next = run(fx, assign('g2-a2', 'G2'), '--supersede', '--reason', 'chat lost').error;
+  assert.deepEqual([other?.code, next?.code], ['LANE_CAP', undefined]);
+});
+
+test('red-first (row 238): the same for a lost fix round, and for a new plan beside the accepted build', () => {
+  const built = () => {
+    const fx = fixture();
+    fx.ok(assign('g1-a1'));
+    fx.pr(SECOND_PR, SECOND_HEAD, { verdict: 'PASS' });
+    fx.ok(`return --issue ${TASK} --record r1 --assignment g1-a1 --at-head ${SECOND_HEAD}`);
+    fx.lanes(1);
+    return fx;
+  };
+  const refused = (fx, cycles) => assert.match(run(fx, `assign --issue ${OTHER} --role G0 --assignment g0-o1`, '--queue-skip', 'INT-TEST-1').error?.message || 'started', new RegExp(`every lane is in use \\(${cycles}\\)`));
+  const fix = built();
+  fix.ok(assign('g1-a2'), '--supersede', '--reason', 'fix round');
+  fix.ok(launched('g1-a2', 'chat-fix'));
+  fix.ok(`gate-session --issue ${TASK} --assignment g1-a2 --closed`);
+  refused(fix, `1 of 1: #${TASK} PR #${SECOND_PR}`);
+  // A correction started with no --for-pr, on a pull request the task knows open: its interrupt frees no lane, and its chat is not named as freeing one.
+  const known = built();
+  known.ok(assign('g2-a1', 'G2'), '--supersede', '--reason', 'review');
+  known.ok(`return --issue ${TASK} --record r2 --assignment g2-a1 --at-head ${SECOND_HEAD}`);
+  known.ok(consume('r2'));
+  known.ok(`reopen --issue ${TASK} --assignment g1-a3 --role G1`, '--reason', 'correction');
+  known.ok(launched('g1-a3', 'chat-again'));
+  assert.deepEqual(state.workingChats(known.child()).map(({ frees }) => frees), [false]);
+  known.ok(`interrupt --issue ${TASK}`, '--reason', 'governance goes first');
+  refused(known, `1 of 1: #${TASK} PR #${SECOND_PR}`);
+  // An accepted build and the plan after it are two cycles; the pull request's ends when it merges.
+  const plan = built();
+  plan.ok(assign('g2-a1', 'G2'), '--supersede', '--reason', 'review');
+  plan.ok(`return --issue ${TASK} --record r2 --assignment g2-a1 --at-head ${SECOND_HEAD}`);
+  plan.ok(consume('r2'));
+  plan.lanes(2);
+  plan.ok(assign('g0-a2', 'G0'));
+  refused(plan, `2 of 2: #${TASK} G0, #${TASK} PR #${SECOND_PR}`);
+  Object.assign(plan.github.prs.get(SECOND_PR), { merged: true, state: 'MERGED', mergedAt: new Date(plan.github.clock).toISOString() });
+  assert.equal(run(plan, `assign --issue ${OTHER} --role G0 --assignment g0-o1`, '--queue-skip', 'INT-TEST-1').error, null);
+});

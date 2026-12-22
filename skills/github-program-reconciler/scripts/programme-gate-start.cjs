@@ -92,11 +92,14 @@ function checkQueueSkip(command, args, needs) {
 // Why each task ahead can take no more lanes (--queue-full "<task>=<why>; <task>=<why>"): a Map of task number to its few
 // words, or null for text that does not read. Default-deny: each task once, 3 or more plain characters of letters, digits,
 // spaces and . , : # ( ) / _ ' + - (so the "<why>" a refusal prints is no answer, and the text is safe in any shell's
-// quotes), and all of them within what a gate session entry keeps beside a later --replace reason.
+// quotes), and all of them within what a gate session entry's reason holds (every Toolkit reader takes 500 characters),
+// so nine tasks ahead still fit one answer each of the lengths the refusal suggests (PR 2294 G2 L2).
 const FULL = 'queue ahead can take no more lanes: ';
 const SKIPPED = 'started ahead of the queue: ';
-const ANSWER_LIMIT = 400;
+const ANSWER_LIMIT = 500;
 const fullText = answers => FULL + [...answers].map(([issue, why]) => `#${issue} ${why}`).join('; ');
+// The most characters --queue-full may hold for `count` tasks: fullText adds FULL, and one more for each task.
+const answerRoom = count => ANSWER_LIMIT - FULL.length - count;
 function readQueueFull(text) {
   const parts = String(text).split(';').map(part => /^\s*#?([1-9][0-9]{0,8})=([\p{L}\p{N}][\p{L}\p{N} .,:#()/_'+-]{2,})$/u.exec(part));
   if (parts.includes(null)) return null;
@@ -107,7 +110,7 @@ function checkQueueFull(command, args, needs, secretShapes) {
   needs(command === 'assign' || (command === 'reopen' && args.assignment), '--queue-full goes with assign, or reopen with --assignment: it says why each task ahead in the queue can take no more lanes.');
   needs(args['queue-skip'] === undefined, '--queue-full and --queue-skip are not given together: an owner\'s decision record passes the whole queue by itself.');
   needs(readQueueFull(args['queue-full']) !== null && !secretShapes.some(([, pattern]) => pattern.test(args['queue-full'])),
-    `--queue-full takes "<task>=<why>; <task>=<why>": each task once, a few plain words each (letters, digits, spaces and . , : # ( ) / _ ' + -), about ${ANSWER_LIMIT - FULL.length} characters in all.`);
+    `--queue-full takes "<task>=<why>; <task>=<why>": each task once, a few plain words each (letters, digits, spaces and . , : # ( ) / _ ' + -), at most ${answerRoom(String(args['queue-full']).split(';').length)} characters in all for that many tasks.`);
 }
 
 // The queue order check (owner, INT-TK1808-9, -10, -21; #1808 rows 198 and 244): lanes fill the lowest queue number first,
@@ -128,8 +131,10 @@ function refuseOutOfOrder({ issue, role, newWork, queueSkip, queueFull = null, a
   if (queueSkip) return `${SKIPPED}${queueSkip}`;
   const answers = queueFull === null ? new Map() : readQueueFull(queueFull);
   if (ahead.every(task => answers.has(task.issue))) return fullText(ahead.map(task => [task.issue, answers.get(task.issue)]));
+  const room = answerRoom(ahead.length);
+  const each = Math.floor((room - ahead.map(task => `${task.issue}=; `).join('').length) / ahead.length);
   const tasks = ahead.map(task => `#${task.issue} (queue ${task.number}${task.working ? ', at work' : ''})`).join(', ');
-  throw new ProgrammeError('QUEUE_ORDER', `${role} not assigned on #${issue} (${own === null ? 'no queue number' : `queue ${own}`}): ${tasks} ${ahead.length === 1 ? 'comes' : 'come'} first with open rows, not blocked, on hold or waiting on the owner. Lanes fill the lowest queue number first, as many as it can take, then the next. Start the next plan or build of the first one that can take a lane instead${own === null ? `, or give #${issue} its place in the queue first (${setArgs({ missing: [issue], shared: [] })})` : ''}. Where ${ahead.length === 1 ? 'it' : 'each'} can take no more lanes now, say why in a few words (its open rows need a file a running build changes or wait on something, or its ready pull request waits to land) and run ${again} --queue-full "${ahead.map(task => `${task.issue}=${answers.get(task.issue) ?? '<why>'}`).join('; ')}". Where the owner ordered this start ahead, run ${again} --queue-skip <the owner's decision record ID, INT-...>. Nothing was written.`);
+  throw new ProgrammeError('QUEUE_ORDER', `${role} not assigned on #${issue} (${own === null ? 'no queue number' : `queue ${own}`}): ${tasks} ${ahead.length === 1 ? 'comes' : 'come'} first with open rows, not blocked, on hold or waiting on the owner. Lanes fill the lowest queue number first, as many as it can take, then the next. Start the next plan or build of the first one that can take a lane instead${own === null ? `, or give #${issue} its place in the queue first (${setArgs({ missing: [issue], shared: [] })})` : ''}. Where ${ahead.length === 1 ? 'it' : 'each'} can take no more lanes now, say why in a few words (rows need files of a running build; rows wait on something; its pull request waits to land), at most ${room} characters in all, about ${each} a task, and run ${again} --queue-full "${ahead.map(task => `${task.issue}=${answers.get(task.issue) ?? '<why>'}`).join('; ')}". Where the owner ordered this start ahead, run ${again} --queue-skip <the owner's decision record ID, INT-...>. Nothing was written.`);
 }
 
 // The gate session entry of a start keeps its answer to the queue (refuseOutOfOrder) as its reason (an optional field
