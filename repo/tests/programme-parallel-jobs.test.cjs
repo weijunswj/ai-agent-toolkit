@@ -367,7 +367,7 @@ test('each job takes one lane, and each build one build slot', () => {
   fx.ok(`interrupt --issue ${TASK} --slice beta --reason lost`);
   assert.deepEqual(builds(), [TASK], 'the other build keeps its slot');
   fx.ok(`gate-session --issue ${TASK} --assignment g1-b1 --closed`);
-  fx.ok(`assign --issue ${OTHER} --role G0 --assignment g0-c1`);
+  fx.ok(`assign --issue ${OTHER} --role G0 --assignment g0-c1 --queue-skip INT-TEST-1`);
 });
 
 test('the open build cap counts every slice at build', () => {
@@ -519,7 +519,7 @@ function reviewWaits() {
   const fx = fixture(); fx.lanes(2);
   fx.pr(TASK_PR, TASK_HEAD); fx.tracks(TASK_PR);
   fx.ok(assign('g1-a1'), '--for-pr', String(TASK_PR)); fx.ok(launched('g1-a1', 'chat-a'));
-  fx.ok(`assign --issue ${OTHER} --role G0 --assignment g0-o1`);
+  fx.ok(`assign --issue ${OTHER} --role G0 --assignment g0-o1 --queue-skip INT-TEST-1`);
   fx.ok(`return --issue ${TASK} --record r1 --assignment g1-a1 --at-head ${TASK_HEAD}`);
   return fx;
 }
@@ -690,7 +690,7 @@ test('the queue page, the start check and the attention cache count one lane per
   assert.equal(fx.run(['attention'], []).error, null);
   assert.equal(cache.readCache(REPOSITORY, { attentionDir: fx.attentionDir }).lanes.in_use, 2);
   // One lane is left for a new plan, and then every lane is in use.
-  fx.ok(`assign --issue ${OTHER} --role G0 --assignment g0-o1`);
+  fx.ok(`assign --issue ${OTHER} --role G0 --assignment g0-o1 --queue-skip INT-TEST-1`);
   const { error } = run(fx, `assign --issue ${THIRD} --role G0 --assignment g0-n1`);
   assert.match(error?.message || '', /every lane is in use \(3 of 3: #424 slice main PR #\d+, #424 slice docs PR #\d+, #425 G0\)/);
   // The review findings name each slice with its own pull request.
@@ -853,7 +853,7 @@ test('red-first (row 238): at a full cap a build whose pull request landed since
   for (const noted of [false, true]) {
     const fx = reviewedUnseen(undefined, undefined, { noted });
     fx.lanes(2);
-    const start = () => run(fx, `assign --issue ${OTHER} --role G0 --assignment g0-o1`);
+    const start = () => run(fx, `assign --issue ${OTHER} --role G0 --assignment g0-o1 --queue-skip INT-TEST-1`);
     assert.match(start().error?.message || '', /every lane is in use \(2 of 2: #424 slice main PR #1852, #424 slice docs PR #1860\)/, 'both pull requests are open, and the refusal names them');
     landedBy(fx, TRAIN, [[TASK_PR, TASK_HEAD], [SECOND_PR, SECOND_HEAD]]);
     const before = reads(fx, /\/commits\/[0-9a-f]{40}\/pulls/);
@@ -868,7 +868,7 @@ test('row 238: at a full cap whose live read fails the start stays refused at th
   landedBy(fx, TRAIN, [[TASK_PR, TASK_HEAD], [SECOND_PR, SECOND_HEAD]]);
   const request = fx.github.request.bind(fx.github);
   fx.github.request = (method, path, body) => (/\/pulls\/\d+$/.test(path) ? { status: 502, json: null } : request(method, path, body));
-  const start = () => run(fx, `assign --issue ${OTHER} --role G0 --assignment g0-o1`).error;
+  const start = () => run(fx, `assign --issue ${OTHER} --role G0 --assignment g0-o1 --queue-skip INT-TEST-1`).error;
   const refused = start();
   assert.equal(refused?.code, 'LANE_CAP', refused?.message);
   assert.match(refused.message, /every lane is in use \(2 of 2: .* Whether one of them merged or closed since the last pass could not be read \(GH_FAILED\), so run it again if one did\. Nothing was written\.$/);

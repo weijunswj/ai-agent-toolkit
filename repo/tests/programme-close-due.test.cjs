@@ -373,7 +373,7 @@ test('red-first (#1467 R2): assign and reopen keep the assignment here with no h
     deps: { attentionDir: fx.attentionDir, nowMs: start + minutes * 60000 } }).items.map(item => item.key).sort();
   const start = fx.github.clock;
   assert.equal(fx.run(['assign', '--issue', '30', '--role', 'G1', '--assignment', 'g1']).error, null);
-  assert.equal(fx.run(['reopen', '--issue', '31', '--reason', 'a correction', '--assignment', 'd2']).error, null);
+  assert.equal(fx.run(['reopen', '--issue', '31', '--reason', 'a correction', '--assignment', 'd2', '--queue-skip', 'INT-TEST-1']).error, null);
   assert.deepEqual(kept(), [{ issue: 30, assignment: 'g1', host: null, sessions: 0, closed: false }, { issue: 31, assignment: 'd2', host: null, sessions: 0, closed: false }]);
   assert.deepEqual(owed(29), []);
   assert.deepEqual(owed(31), ['unlaunched:30:g1', 'unlaunched:31:d2']);
@@ -387,7 +387,7 @@ test('red-first (#1467 R2): assign and reopen keep the assignment here with no h
   assert.deepEqual(owed(31), ['unlaunched:31:d2']);
   // Stopped before its launch: an interrupt, or a successor assigned over it, closes it here; the live one stays.
   assert.equal(fx.run(['interrupt', '--issue', '31', '--reason', 'not needed']).error, null);
-  assert.equal(fx.run(['assign', '--issue', '31', '--role', 'G0', '--assignment', 'p1']).error, null);
+  assert.equal(fx.run(['assign', '--issue', '31', '--role', 'G0', '--assignment', 'p1', '--queue-skip', 'INT-TEST-1']).error, null);
   assert.equal(fx.run(['assign', '--issue', '31', '--role', 'G0', '--assignment', 'p2', '--supersede', '--reason', 'replanned']).error, null);
   assert.deepEqual(owed(120), ['unlaunched:31:p2']);
   assert.deepEqual(kept().filter(entry => entry.closed).map(entry => entry.assignment), ['d2', 'p1']);
@@ -606,7 +606,7 @@ function builders() {
     // The refusal a builder chat's push of feat-a gets from the hook, or null.
     push: (id, { cwd = folder, command = 'git push origin feat-a' } = {}) => route.preToolUse({ session_id: `cli-${id}`, transcript_path: transcript, cwd, effort: { level: 'high' }, tool_name: 'Bash', tool_input: { command } },
       { environment: { CLAUDE_CODE_HOST_SESSION_ID: id }, registry: route.loadRegistry(), notes: [], gateChats: store }),
-    assign: (assignment, { issue = 30, over = false } = {}) => ok(['assign', '--issue', String(issue), '--role', 'G1', '--assignment', assignment, ...(over ? ['--supersede', '--reason', 'fix round'] : [])]),
+    assign: (assignment, { issue = 30, over = false } = {}) => ok(['assign', '--issue', String(issue), '--role', 'G1', '--assignment', assignment, ...(over ? ['--supersede', '--reason', 'fix round'] : []), ...(issue === 30 ? [] : ['--queue-skip', 'INT-TEST-1'])]),
     bind: (assignment, id, { issue = 30 } = {}) => ok(['gate-session', '--issue', String(issue), '--assignment', assignment, '--host', 'claude-code', '--host-session', id]),
     close: (assignment, { issue = 30 } = {}) => ok(['gate-session', '--issue', String(issue), '--assignment', assignment, '--closed']),
   };

@@ -55,10 +55,10 @@
 //                                                      proof and the record it would post; with it, the record, then the
 //                                                      claim, both read back. Only this moves a parent's epoch
 //   claim --issue <n> --lane [--takeover]
-//   assign --issue <n> --role G0|G1|G2 --assignment <id> [--slice <name>] [--supersede --reason <text>] [--for-pr <n>] [--queue-skip <record ID>]
+//   assign --issue <n> --role G0|G1|G2 --assignment <id> [--slice <name>] [--supersede --reason <text>] [--for-pr <n>] [--queue-full <why> | --queue-skip <record ID>]
 //                                         --slice names a separate piece of the task that runs beside its own job
 //                                         (programme-jobs.cjs); on reopen and interrupt it names which job is meant
-//   reopen --issue <n> --reason <text> [--slice <name>] [--assignment <new id> [--role G0|G1|G2] [--for-pr <n>] [--queue-skip <record ID>]]
+//   reopen --issue <n> --reason <text> [--slice <name>] [--assignment <new id> [--role G0|G1|G2] [--for-pr <n>] [--queue-full <why> | --queue-skip <record ID>]]
 //                                                      every start needs a free lane under this computer's lane
 //                                                      cap first, then the queue order (QUEUE_ORDER); a new G1 build then waits while a ready PR
 //                                                      of its own task waits to land or open task work is
@@ -141,7 +141,7 @@ const COMMANDS = ['reconcile', 'refresh', 'show', 'init-parent', 'update-parent'
   'inventory', 'attention', 'ack', 'dispose', 'migrate-state', 'closing-comment', 'run-order', 'mark-archive', 'gate-session', 'done-when-rows', 'status', 'file', 'rows', 'shape', 'row-write'];
 const FLAGS = new Set(['--owner', '--apply', '--parent', '--include-private', '--takeover', '--route-read-back', '--json', '--controller', '--supersede', '--lane', '--refresh', '--dry-run', '--force-another', '--scheduled', '--closed', '--seen', '--replace', '--queue', '--open', '--turn-end', '--setup', '--rebuild', '--full', '--shift', '--check', '--add', '--number']);
 const VALUES = new Set(['--budget-ms', '--issue', '--parent-file', '--catalogue', '--patch', '--role', '--model', '--effort', '--record', '--consume', '--verdict', '--session',
-  '--prefix', '--repo-root', '--assignment', '--title', '--file', '--out', '--under', '--reason', '--at-head', '--surface', '--owner-stop', '--session-copy', '--message-file', '--finding', '--deadline-ms', '--plan-digest', '--pr', '--body-file', '--order', '--next', '--due', '--before', '--remove', '--host', '--host-session', '--for-pr', '--queue-skip', '--slice', '--set', '--tick', '--untick', '--reword', '--move', '--to']);
+  '--prefix', '--repo-root', '--assignment', '--title', '--file', '--out', '--under', '--reason', '--at-head', '--surface', '--owner-stop', '--session-copy', '--message-file', '--finding', '--deadline-ms', '--plan-digest', '--pr', '--body-file', '--order', '--next', '--due', '--before', '--remove', '--host', '--host-session', '--for-pr', '--queue-skip', '--queue-full', '--slice', '--set', '--tick', '--untick', '--reword', '--move', '--to']);
 const EXECUTOR_COMMANDS = ['bind', 'checkpoint'];
 const LANE_COMMANDS = ['assign', 'interrupt'];
 const DRY_RUN_COMMANDS = ['run-order', 'closing-comment', 'migrate-state', 'file', 'shape', 'rows', 'row-write'];
@@ -245,6 +245,7 @@ function parseArgs(argv) {
     args['for-pr'] = Number(args['for-pr']);
   }
   if (args['queue-skip'] !== undefined) gateStart.checkQueueSkip(command, args, needs);
+  if (args['queue-full'] !== undefined) gateStart.checkQueueFull(command, args, needs, state.SECRET_SHAPES);
   if (command === 'return') {
     needs(args.issue !== undefined && Boolean(args.record) !== Boolean(args.consume), 'return needs --issue <n> and either --record <id> --assignment <id> or --consume <id> --verdict ACCEPT|REOPEN|WAITING_OWNER.');
     needs(!args.record || args.assignment, 'return --record needs --assignment <id>.');
@@ -616,11 +617,11 @@ function refuseUnstartedAgentUat(context, parentDoc, role) {
 // programme-gate-start.cjs says. One refusal names the layer that stopped the start; nothing is written here. `next`
 // turns the task's document into the one the start would write. `slice` is the job it starts; `replaces` marks a
 // same-role successor of its gate still at work (ASSIGNED or ACTIVE; a returned gate's next step is new work). It returns
-// the --queue-skip ID the start used, or null.
-function refuseStart(context, parentDoc, { issue, role, forPr = null, successor = false, replaces = false, queueSkip = null, again, next }, deps) {
+// the start's answer to the queue (refuseOutOfOrder), or null.
+function refuseStart(context, parentDoc, { issue, role, forPr = null, successor = false, replaces = false, queueSkip = null, queueFull = null, again, next }, deps) {
   const newWork = role === 'G0' || (role === 'G1' && forPr === null && !successor);
   laneCapRefusal(context, parentDoc, { issue, role, next }, deps);
-  const skipped = gateStart.refuseOutOfOrder({ issue, role, newWork: newWork && !replaces, queueSkip, again }, () => queueAheadRead(context, parentDoc, issue, deps));
+  const skipped = gateStart.refuseOutOfOrder({ issue, role, newWork: newWork && !replaces, queueSkip, queueFull, again }, () => queueAheadRead(context, parentDoc, issue, deps));
   gateStart.refuseNewBuild({ role, forPr, successor, again }, {
     fixRoundPr: number => buildCapReader(context, deps).fixRoundPr({ issue, doc: context.store.read('child', issue).doc, number }),
     buildRefusal: () => {
@@ -649,10 +650,10 @@ function laneCapRefusal(context, parentDoc, { issue, role, next }, deps) {
   throw new ProgrammeError('LANE_CAP', `${role} not assigned: the lane cap${where} comes first, and every lane is in use (${cycles.length} of ${live}${cycles.length ? `: ${cycles.map(state.cycleText).join(', ')}` : ''}). A lane is one pull request's cycle, whichever task it is on: a G0 plan until it returns, or a G1 build through CI, its reviews and fix rounds and the owner's merge until its pull request merges or closes; a review, fix round or successor inside a cycle takes none.${takeoverWork.unseenNote(context, docs, { deps, now: nowText(deps) })} The open-PR cap never frees a lane. Nothing running is stopped: wait for a cycle to end, or the owner raises the cap (toolkit governance, Live lanes).${gateStart.nextLaneText(state.lanePickRow(parentDoc, docs, board))}${unread} Nothing was written.`);
 }
 
-// The task ahead of `issue` in the queue (state.queueAhead) and its own queue number, for gateStart.refuseOutOfOrder.
+// The tasks ahead of `issue` that can take a lane (state.tasksAhead) and its own queue number, for gateStart.refuseOutOfOrder.
 function queueAheadRead(context, parentDoc, issue, deps) {
   const docs = snapshotChildren(context, parentDoc);
-  return { ahead: state.queueAhead(parentDoc, docs, new state.BoardFactsReader({ store: context.store, now: nowText(deps) }).facts(parentDoc, docs), issue), own: queueNumbers.numberOf(parentDoc, issue) };
+  return { ahead: state.tasksAhead(parentDoc, docs, new state.BoardFactsReader({ store: context.store, now: nowText(deps) }).facts(parentDoc, docs), issue), own: queueNumbers.numberOf(parentDoc, issue) };
 }
 
 // The lane cap a start is held to (toolkit-controller-settings.cjs liveLanes): { live, cloud }, `live` the owner's count
@@ -1812,7 +1813,7 @@ const commands = {
       refuseUnstartedAgentUat(context, parentDoc, args.role);
       const successor = start.supersede && gate?.role === 'G1' && gateStart.SUCCESSOR_STATES.includes(gate.state) && !state.isFinished(outcome, current);
       const replaces = start.supersede && gate?.role === args.role && gateStart.SUCCESSOR_STATES.includes(gate.state);
-      skipped = refuseStart(context, parentDoc, { issue: args.issue, role: args.role, forPr: start.forPr, successor, replaces, queueSkip: args['queue-skip'] ?? null, again: gateStart.assignCommand({ issue: args.issue, role: args.role, assignment: args.assignment, supersede: start.supersede, slice: start.slice }),
+      skipped = refuseStart(context, parentDoc, { issue: args.issue, role: args.role, forPr: start.forPr, successor, replaces, queueSkip: args['queue-skip'] ?? null, queueFull: args['queue-full'] ?? null, again: gateStart.assignCommand({ issue: args.issue, role: args.role, assignment: args.assignment, supersede: start.supersede, slice: start.slice }),
         next: doc => state.assignGate(doc || state.newChild({ repository: context.repository, outcome }), start) }, deps);
     }
     const files = context.store.listJournals(args.issue);
@@ -1821,7 +1822,7 @@ const commands = {
     const result = context.store.mutate('child', args.issue, {
       writer, parentDoc, create: () => state.newChild({ repository: context.repository, outcome }),
       change: doc => {
-        const next = gateStart.noteQueueSkip(state.assignGate(doc, { ...start, seen: forPrHeads(heads, doc, start) }), args.assignment, skipped);
+        const next = gateStart.noteQueueAnswer(state.assignGate(doc, { ...start, seen: forPrHeads(heads, doc, start) }), args.assignment, skipped);
         sessionsDropped = gateSessionDrops(doc, next);
         return next && markJournalsSeen(next, files);
       },
@@ -1843,7 +1844,7 @@ const commands = {
     let skipped = null;
     if (gate?.state === 'RETIRED') {
       refuseUnstartedAgentUat(context, parentDoc, args.role || gate.role);
-      skipped = refuseStart(context, parentDoc, { issue: args.issue, role: args.role || gate.role, forPr: again.forPr, queueSkip: args['queue-skip'] ?? null,
+      skipped = refuseStart(context, parentDoc, { issue: args.issue, role: args.role || gate.role, forPr: again.forPr, queueSkip: args['queue-skip'] ?? null, queueFull: args['queue-full'] ?? null,
         again: gateStart.reopenCommand({ issue: args.issue, role: args.role || gate.role, assignment: args.assignment, slice: again.slice }),
         next: doc => doc && state.reopenGate(doc, again) }, deps);
     }
@@ -1851,7 +1852,7 @@ const commands = {
     let sessionsDropped = [];
     const heads = jobHeads(context);
     const result = context.store.mutate('child', args.issue, { writer, parentDoc, change: doc => {
-      const next = gateStart.noteQueueSkip(state.reopenGate(doc, { ...again, seen: forPrHeads(heads, doc, again) }), args.assignment, skipped);
+      const next = gateStart.noteQueueAnswer(state.reopenGate(doc, { ...again, seen: forPrHeads(heads, doc, again) }), args.assignment, skipped);
       sessionsDropped = gateSessionDrops(doc, next);
       return markJournalsSeen(next, files);
     } });

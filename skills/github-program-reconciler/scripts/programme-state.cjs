@@ -1935,7 +1935,7 @@ function recordGateSession(doc, { assignment, host = null, session = null, close
   }
   Object.assign(entry, { host, session: wanted });
   if (computer) entry.computer = computer; else delete entry.computer;
-  if (replace) entry.reason = String(reason).trim();
+  if (replace) entry.reason = require('./programme-gate-start.cjs').replacedReason(entry.reason, String(reason).trim(), JOURNAL_TEXT_LIMIT);
   return next;
 }
 
@@ -3176,10 +3176,11 @@ function controllerChore(outcome, child, facts) {
 // number: `working` (wholeBand atWork: a gate at work or starting, a return waiting on the owner, a running agent UAT),
 // `waits` (blocked, awaiting sign-off, on hold, waiting on its own pull request, or queued with a blocker or an unfinished
 // `after`) or `chore` (its next step is the controller's, controllerChore). A working task stays in its place as a pick for
-// another conflict-free slice (`more`, INT-TK1808-9) unless it waits or has a controller chore (a return waiting on the
-// controller); a quiet gate (`live`: assigned or active with no sign of work for a day, at work with a controller chore to
-// confirm it) is neither picked nor ahead. `after` loops (`cycles`) are set aside. Returns { rows: [{ outcome, number,
-// band, waits, chore, working, live, more }], cycles }; a task with no number has `number` null, sorts last and is never
+// another conflict-free slice (`more`, INT-TK1808-9) while it takes one and has no controller chore (a return or a merge
+// waiting on the controller). `takes` (INT-TK1808-21) is what a start past it is asked about (tasksAhead): open rows, and not
+// blocked, on hold or waiting on the owner, whatever its next step is. A quiet gate (`live`: assigned or active with no sign of work for a day,
+// with a controller chore to confirm it) is never picked. `after` loops (`cycles`) are set aside. Returns { rows: [{ outcome, number,
+// band, waits, takes, chore, working, live, more }], cycles }; a task with no number has `number` null, sorts last and is never
 // picked (lanePick).
 function pickOrder(parent, children, facts) {
   const active = parent.outcomes.filter(outcome => !isFinished(outcome, children.get(outcome.issue))).sort(queueNumbers.byNumber);
@@ -3198,9 +3199,11 @@ function pickOrder(parent, children, facts) {
     // An ON HOLD task is parked on purpose: the pick never takes it, and it keeps its number (INT-TK421-1679).
     const held = [NOW_BLOCKED, NOW_SIGN_OFF, NOW_ON_HOLD].includes(band) || (band === QUEUED ? queuedWaits() : ownWaits());
     const waits = !working && held;
-    // `more`: another slice beside the running one, never past a wait or the working task's own controller chore.
-    const more = working && !held && !controllerChore(outcome, child, facts);
-    return { outcome, number: queueNumbers.numbered(outcome) ? outcome.order : null, band, waits, chore: working || waits ? null : controllerChore(outcome, child, facts), working, live: working || workLive(outcome, child, facts), more };
+    const owner = Boolean(child) && (boardJobs(outcome, child, facts)[0].doc.gate?.state === 'WAITING_OWNER' || (child.lifecycle === 'WAITING_OWNER' && ownerAsk(child) !== null));
+    const blocked = Boolean(child) && !facts.unblocked.has(outcome.issue) && holdingWaits(child, parent.parent_issue).length > 0;
+    const takes = queueNumbers.numbered(outcome) && !held && !blocked && !owner && !(child && rowsDone(child));
+    const chore = controllerChore(outcome, child, facts);
+    return { outcome, number: queueNumbers.numbered(outcome) ? outcome.order : null, band, waits, takes, more: working && takes && !chore, chore: working || waits ? null : chore, working, live: working || workLive(outcome, child, facts) };
   });
   return { rows, cycles };
 }
@@ -3290,13 +3293,12 @@ function lanePickRow(parent, docs, board, { skip = new Set(), blockedBy = null }
   return pickOrder(parent, docs, board).rows.find(entry => lanePick(entry) && !skip.has(entry.outcome.issue) && open(entry.outcome) && !natively(entry.outcome)) || null;
 }
 
-// The task a new plan or build on `issue` would jump (#1808 row 198), or null: the first with a lower queue number (or the
-// same and a lower issue, byNumber) that can start with no live work; one with live work never counts. { issue, number }.
-function queueAhead(parent, docs, board, issue) {
+// The tasks a new plan or build on `issue` would pass (#1808 rows 198 and 244), in queue order: each with a lower queue
+// number (or the same and a lower issue, byNumber) that takes another lane (pickOrder `takes`): [{ issue, number, working }].
+function tasksAhead(parent, docs, board, issue) {
   const target = parent.outcomes.find(outcome => outcome.issue === issue);
-  if (!target) return null;
-  const row = pickOrder(parent, docs, board).rows.find(entry => entry.outcome.issue !== issue && queueNumbers.byNumber(entry.outcome, target) < 0 && lanePick(entry) && !entry.more);
-  return row ? { issue: row.outcome.issue, number: row.number } : null;
+  return target ? pickOrder(parent, docs, board).rows.filter(row => row.takes && row.outcome.issue !== issue && queueNumbers.byNumber(row.outcome, target) < 0)
+    .map(row => ({ issue: row.outcome.issue, number: row.number, working: row.working })) : [];
 }
 
 // The started tasks with rows left that no prerequisite blocks (laneHeld), lowest issue first: lane work, IN PROGRESS
@@ -12762,7 +12764,7 @@ module.exports = Object.freeze({
   REFRESH_MARK, workingChats, ghFailure, graphPr, claimsIssue, claimsFor,
   SETUP_HOLDER, isSetupSession, newParent, newOutcome, newChild, isHolder, isLaneHolder, parentRefusal, authoriseWrite, claimDocument, claimLane, assignGate, assignedJob, reopenGate, reopenedJob, interruptGate,
   quietGate,
-  recordReturn, consumeReturn, readyTasks, blockedTask, blockedTasks, foldJournals, validateJournal, currentGateAccepted, completionAccepted, applyPatch, noteOpenRows, refuseNewLegacy, legacyMigrationPatch, pickOrder, liveCycles, cycleText, lanesInUse, freeLanePick, lanePickRow, queueAhead, heldTasks, laneHeld, rowVariants, laneChores, controllerChore, CONTROLLER_CHORES, prerequisiteWaits, explainQueue, queueDueText, dependencyCycles, NOW_IN_PROGRESS, NOW_NEXT_UP, NOW_SIGN_OFF, NOW_ON_HOLD, NOW_BLOCKED, LIVE_WINDOW_HOURS, boardFacts, BoardFactsReader, journalsNeeded, jobsOf, taskBand, liveWork, workLive, blockerRecheckDue, waitFindingOpen, WAIT_FINDING_CODES, statusCell, waitingCell, taskStarted, gateSessionLive, gateSessionRecorded, graphOrder, isFinished, findingCodeProblems, RETIRED_FINDING_CODES,
+  recordReturn, consumeReturn, readyTasks, blockedTask, blockedTasks, foldJournals, validateJournal, currentGateAccepted, completionAccepted, applyPatch, noteOpenRows, refuseNewLegacy, legacyMigrationPatch, pickOrder, liveCycles, cycleText, lanesInUse, freeLanePick, lanePickRow, tasksAhead, heldTasks, laneHeld, rowVariants, laneChores, controllerChore, CONTROLLER_CHORES, prerequisiteWaits, explainQueue, queueDueText, dependencyCycles, NOW_IN_PROGRESS, NOW_NEXT_UP, NOW_SIGN_OFF, NOW_ON_HOLD, NOW_BLOCKED, LIVE_WINDOW_HOURS, boardFacts, BoardFactsReader, journalsNeeded, jobsOf, taskBand, liveWork, workLive, blockerRecheckDue, waitFindingOpen, WAIT_FINDING_CODES, statusCell, waitingCell, taskStarted, gateSessionLive, gateSessionRecorded, graphOrder, isFinished, findingCodeProblems, RETIRED_FINDING_CODES,
   graphRow, queueCell, shownRevisions, pageAhead, pageWriteDecision, PAGE_WRITERS, frozenTask, CURRENT_BLOCK_NAME, completedAt, sgtMinute, newestBlockVersion, versionNewer, normalizeBlockBody,
   evaluateChecks, frozenPage, titleCell, pageTitles, ownerWaits, waitsOnBlocker, OWED_UAT_STATES, uatOwer, agentUatUnstarted, agentUatsOwed, unstartedAgentUats, renderParentBlockBody, renderChildBlockBody, renderTraceBlockBody, renderCurrentBlockBody, renderRowsBlockBody, setRows, ROWS_BLOCK_NAME, renderBlock, blockDigest, findStateBlock, upsertStateBlock, upsertTraceBlock,
   orderMoves, intentId, describeEffect, resolveExecutable, isGitHubHost, originSlug, bindRepository,
