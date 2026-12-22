@@ -95,9 +95,10 @@ function reviewCapItems(landing) {
 // `picked` only when it named picks, so the free-lane item, which names a single pick, is left out only then:
 // at the cap, or with no pick to name, a merge waiting for the owner's card still names its free lane, which a G0,
 // G2 or fix round can take. `governed` are the tasks a governance row waits on that can start
-// (governanceStarts): they come before any queue pick (#1546 row 161).
+// (governanceStarts): they come before any queue pick (#1546 row 161). `held` are the tasks whose own ready pull request
+// waits to land, for the builds to park (nextBuilds).
 function freeSlots({ repository, cache, landing, loadReport, liveLanes, cover, governed = [] }) {
-  const out = { items: [], notes: [], picked: false };
+  const out = { items: [], notes: [], picked: false, held: [] };
   if (!landing.read || !Array.isArray(landing.open)) return out;
   const builds = cache?.lanes?.builds;
   if (!Array.isArray(builds)) {
@@ -109,16 +110,15 @@ function freeSlots({ repository, cache, landing, loadReport, liveLanes, cover, g
     return out;
   }
   const report = loadReport(builds);
+  out.held = report.held;
   const free = report.cap - report.count;
   if (free <= 0) return out;
   const plural = (n, word) => `${n} ${word}${n === 1 ? '' : 's'}`;
   const held = new Set(report.held);
-  const stacked = new Set((cache.net || []).filter(entry => entry.code === 'MERGE_WAIT_IDLE' && ['new', 'acknowledged'].includes(entry.state)).map(entry => entry.issue));
-  const waits = landing.ownerWait || [];
   let live = null;
   try { live = liveLanes(); } catch { live = null; }
   const lanesFree = Number.isInteger(live) ? Math.max(0, live - cache.lanes.in_use) : Infinity;
-  const startable = cache.lanes.picks.filter(entry => !stacked.has(entry.issue) && !waits.includes(entry.pr) && !held.has(entry.issue) && !governed.includes(entry.issue));
+  const startable = nextBuilds({ cache, landing, held: report.held }).filter(entry => !governed.includes(entry.issue));
   const ahead = governed.filter(issue => !held.has(issue)).slice(0, Math.min(free, lanesFree));
   const chosen = [...ahead, ...startPicks(startable, { lanesFree: lanesFree - ahead.length, limit: free - ahead.length }).map(entry => entry.issue)];
   const running = new Set((cache.lanes.working || []).map(entry => entry.issue));
@@ -140,4 +140,12 @@ function freeSlots({ repository, cache, landing, loadReport, liveLanes, cover, g
   return out;
 }
 
-module.exports = Object.freeze({ assignmentPrs, freeSlots, movedHeads, oneLine, reviewCapItems });
+// The cache's picks a build or plan may be named for, lowest queue number first: never a task whose earlier work is not
+// finished (its own ready pull request waits to land, `held`, or its own waits for the owner's merge card), nor one the
+// sweep names to start stacked.
+function nextBuilds({ cache, landing, held = [] }) {
+  const stacked = new Set((cache?.net || []).filter(entry => entry.code === 'MERGE_WAIT_IDLE' && ['new', 'acknowledged'].includes(entry.state)).map(entry => entry.issue));
+  return (cache?.lanes?.picks || []).filter(entry => !stacked.has(entry.issue) && !(landing.ownerWait || []).includes(entry.pr) && !held.includes(entry.issue));
+}
+
+module.exports = Object.freeze({ assignmentPrs, freeSlots, movedHeads, nextBuilds, oneLine, reviewCapItems });

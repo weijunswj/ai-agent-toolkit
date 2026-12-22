@@ -241,29 +241,35 @@ function askStates({ state, deps, gate, binding, operation, tasks, prs = [] }) {
   }
 }
 
-// Which of `issues` (the tasks governance waits on) are closed on GitHub now, and which waiting session starts are for
-// work that is over (`starts`: { id, task, prs }, toolkit-claude-waiting-launches.cjs workOf), in one request
-// (askStates): { closed: [number], ended: [start id], failed? }. The record naming the tasks is the last governance
+// Which of `issues` (the tasks governance waits on) are closed on GitHub now, which waiting session starts are for work
+// that is over (`starts`: { id, task, prs }, toolkit-claude-waiting-launches.cjs workOf), which of those a turn end found
+// over before are open again (`over`, the same shape; #1808 row 247), and which of `parked`
+// ({ tasks, prs }: the work of parked chats and ready lines the open list does not settle) are closed, in one request
+// (askStates): { closed: [number], ended: [start id], reopened: [start id], done: { tasks, prs }, failed? }. The record naming the tasks is the last governance
 // table's, so a task closed since stayed named first (PR 2186 G2 L6). A start's work is over once its task is closed,
 // or every pull request it names is merged or closed (#1808 row 232). What could not be read is not closed, so it
 // stays named, and the note says so. Where governance reads are off (a test run) it reads nothing unless a transport is
 // given, nor while `gate` is shut.
-function closedRead({ root, env, deps, issues, starts = [], gate = new LiveGate() }) {
-  const nothing = { closed: [], ended: [] };
-  if (!(issues.length + starts.length) || (!deps.landingTransport && env.TOOLKIT_GOVERNANCE_OFFLINE === '1')) return nothing;
-  const what = [...(issues.length ? ['whether the tasks governance waits on are closed'] : []), ...(starts.length ? ['whether the work the waiting session starts are for is still open'] : [])].join('; ');
-  const unread = failure => ({ ...nothing, failed: { what, ...failure } });
+function closedRead({ root, env, deps, issues, starts = [], over = [], parked = { tasks: [], prs: [] }, gate = new LiveGate() }) {
+  const nothing = { closed: [], ended: [], reopened: [], done: { tasks: [], prs: [] } };
+  if (!(issues.length + starts.length + over.length + parked.tasks.length + parked.prs.length) || (!deps.landingTransport && env.TOOLKIT_GOVERNANCE_OFFLINE === '1')) return nothing;
+  const what = [...(issues.length ? ['whether the tasks governance waits on are closed'] : []), ...(starts.length ? ['whether the work the waiting session starts are for is still open'] : []), ...(parked.tasks.length + parked.prs.length ? ['whether the work of parked chats and ready builds is still open'] : [])].join('; ');
+  // Work found over stays so while it cannot be read, which needs no word.
+  const unread = failure => (what ? { ...nothing, failed: { what, ...failure } } : nothing);
   if (gate.shut) return gate.shut.after ? nothing : unread(gate.shut);
   const state = require(path.join(SCRIPTS, 'programme-state.cjs'));
   let binding;
   try { binding = validBinding(root, state); } catch { return unread({ cause: 'other', why: 'the programme file could not be read' }); }
   const some = numbers => [...new Set(numbers)].slice(0, PREREQUISITE_LIMIT);
   const { found, failure } = askStates({ state, deps, gate, binding, operation: 'governedTaskStates',
-    tasks: some([...issues, ...starts.map(start => start.task).filter(Boolean)]), prs: some(starts.flatMap(start => start.prs)) });
+    tasks: some([...issues, ...[...starts, ...over].map(start => start.task).filter(Boolean), ...parked.tasks]), prs: some([...[...starts, ...over].flatMap(start => start.prs), ...parked.prs]) });
   if (!found) return unread(failure);
   const closed = number => found[`t${number}`]?.state === 'CLOSED';
-  const over = start => closed(start.task) || (start.prs.length > 0 && start.prs.every(number => found[`p${number}`]?.closed === true));
-  return { closed: issues.filter(closed), ended: starts.filter(over).map(start => start.id) };
+  const ended = number => found[`p${number}`]?.closed === true;
+  const finished = start => closed(start.task) || (start.prs.length > 0 && start.prs.every(ended));
+  // Open again only where every part was read.
+  const open = start => !finished(start) && (!start.task || found[`t${start.task}`]?.state === 'OPEN') && start.prs.every(number => typeof found[`p${number}`]?.closed === 'boolean');
+  return { closed: issues.filter(closed), ended: starts.filter(finished).map(start => start.id), reopened: over.filter(open).map(start => start.id), done: { tasks: parked.tasks.filter(closed), prs: parked.prs.filter(ended) } };
 }
 
 // The one live re-check before a stop (#1467 S5): the attention cache can hold a finding or close already

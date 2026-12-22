@@ -172,6 +172,9 @@ function waitingLaunches({ calls = [], results = new Map(), errors = new Set(), 
   // Every try that has not gone through yet, however it was refused and whatever its age: { own, made, first }, `first`
   // the turn the start was first tried in, which its retries keep (PR 2292 G2 M1).
   let tries = [];
+  // The starts that went through, as `tries` holds them: one started again under its id is no newer work than it was when
+  // first tried (#1808 row 253).
+  const begun = [];
   let unknown = 0;
   for (const call of starts) {
     const input = call.input && typeof call.input === 'object' ? call.input : {};
@@ -180,10 +183,12 @@ function waitingLaunches({ calls = [], results = new Map(), errors = new Set(), 
     const own = title || `proposal:${proposal || call.id}`;
     const made = startOf(call);
     const again = tries.filter(item => matches(item.own, item.made, own, made));
-    const first = Math.min(made.turn, ...again.map(item => item.first));
+    const first = Math.min(made.turn, ...[...again, ...begun.filter(item => sameStart(item, own, made))].map(item => item.first));
     const began = !errors.has(call.id) && /session_id: local_/.test(textOf(results.get(call.id)));
-    if (began) tries = tries.filter(item => !again.includes(item));
-    else tries.push({ own, made, first });
+    if (began) {
+      tries = tries.filter(item => !again.includes(item));
+      begun.push({ own, made, first });
+    } else tries.push({ own, made, first });
     if (!errors.has(call.id)) {
       if (!began) continue;
       // A real start clears any earlier refusal of the same title, proposal or assignment.
@@ -242,6 +247,12 @@ function matches(key, entry, own, made) {
   const id = assignmentId(made.assignment);
   return key === own || Boolean(made.proposal && entry.proposal === made.proposal) || Boolean(id && assignmentId(entry.assignment) === id);
 }
+// Whether a start that went through (`item`) is the one made again: the same assignment id, else, where one has none,
+// the same title or proposal.
+function sameStart(item, own, made) {
+  const ids = [item.made, made].map(entry => assignmentId(entry.assignment));
+  return ids.every(Boolean) ? ids[0] === ids[1] : matches(item.own, item.made, own, made);
+}
 function drop(entries, own, made) {
   for (const [key, entry] of entries) if (matches(key, entry, own, made)) entries.delete(key);
 }
@@ -253,12 +264,16 @@ function heldStart(denied, own, made) {
 // The other names `entry`'s gate was tried under, once each.
 const othersOf = (names, entry) => [...new Set(names)].filter(name => name !== nameOf(entry));
 // Whether two starts are for the same gate of the same task: 'same' on a pull request both name, 'maybe' where a
-// brief names none, else null.
+// brief names none, else null. Two that name different builds are never the same.
 function sameGate(entry, made) {
   const { taskOf, launchPrs } = require('./toolkit-owed-ready-line.cjs');
   if (!entry.gate || entry.gate !== made.gate || taskOf(entry.assignment) === null || taskOf(entry.assignment) !== taskOf(made.assignment)) return null;
   const [mine, theirs] = [launchPrs(entry.brief), launchPrs(made.brief)];
-  if (!mine.length || !theirs.length) return 'maybe';
+  if (!mine.length || !theirs.length) {
+    const { workNamed } = require('./toolkit-owed-builds.cjs');
+    const [ours, others] = [workNamed(entry.brief).makers, workNamed(made.brief).makers];
+    return ours.length && others.length && !ours.some(id => others.includes(id)) ? null : 'maybe';
+  }
   return mine.some(number => theirs.includes(number)) ? 'same' : null;
 }
 
@@ -292,31 +307,31 @@ const refusedHow = entry => (entry.kind === 'desktop' ? 'refused over Remote Con
 // retry in this one (a start after a stop may be refused because of the stop, RK1; a start denied again in that
 // turn waits for the next one). `ended` are the starts an earlier turn end found over (workOf), less those past their day.
 function turnEnd({ transcript, side, recorded, nowMs, ended = [] }) {
-  if (!transcript) return { entries: [], denied: [], items: [], notes: [], ended: [] };
+  if (!transcript) return { entries: [], denied: [], items: [], notes: [], ended: [], all: { entries: [], items: [] } };
   const startedTitles = side && !side.note ? side.started.map(entry => ({ title: entry.title, at: entry.at })) : [];
   const found = waitingLaunches({ ...transcript.starts, startedTitles, bound: boundOf(recorded), nowMs });
   const current = (transcript.turns || []).at(-1);
   const items = !current?.starts ? [] : found.entries.filter(entry => entry.turn < transcript.turns.length && (current.owner || !ownerTurnOnly(entry))).map(entry => ({ key: `waitmiss:${current.at}:${entry.id}`, section: 'waitmiss', daily: false,
     text: `${entry.title ? `"${entry.title}"` : toldAs(entry)}, ${refusedHow(entry)} at ${minute(entry.at)}${entry.gate ? ` (${entry.gate}${entry.assignment ? `, assignment ${entry.assignment}` : ''})` : ''}` }));
   const notes = found.unknown ? [{ kind: 'starts', text: `${found.unknown} session start${found.unknown === 1 ? '' : 's'} in this chat failed with an error this check does not know, so ${found.unknown === 1 ? 'it is' : 'they are'} not listed as waiting for the owner` }] : [];
-  return without({ entries: found.entries, denied: found.denied, items, notes, ended: [] }, ended);
+  return without({ denied: found.denied, notes, all: { entries: found.entries, items } }, ended);
 }
 
-// A turn end's read less the starts `ids` names, whose work is over; `ended` holds them.
+// A turn end's read less the starts `ids` names, whose work is over; `ended` holds them and `all` keeps every start, so
+// one whose task or pull request opens again comes back (#1808 row 247).
 function without(read, ids) {
-  const over = read.entries.map(entry => entry.id).filter(id => ids.includes(id));
-  return { ...read, entries: read.entries.filter(entry => !over.includes(entry.id)), items: read.items.filter(item => !over.some(id => item.key.endsWith(`:${id}`))), ended: [...read.ended, ...over] };
+  const { entries, items } = read.all;
+  const over = entries.map(entry => entry.id).filter(id => ids.includes(id));
+  return { ...read, entries: entries.filter(entry => !over.includes(entry.id)), items: items.filter(item => !over.some(id => item.key.endsWith(`:${id}`))), ended: over };
 }
 
 // What each waiting start is for, for the turn end's live read (toolkit-owed-live-reads.cjs closedRead): { id, task,
-// prs }, its task and, for a review, the pull requests its Assignment line names. One its brief only links decides
+// prs }, its task and, for a review, the pull requests its brief states (statedPrs). One its brief only links decides
 // nothing, nor does one in a build's id, which may be the merged one it follows; an agent UAT runs after its task's
 // merge and close, so neither ends it.
 function workOf(entries) {
-  const { plainPrs, taskOf } = require('./toolkit-owed-ready-line.cjs');
-  const { assignmentPrs } = require('./toolkit-owed-landing-items.cjs');
-  const prsOf = line => { const own = assignmentPrs(assignmentId(line)); return own.length ? own : plainPrs(line); };
-  return entries.filter(entry => !entry.agentUat).map(entry => ({ id: entry.id, task: taskOf(entry.assignment), prs: entry.gate === 'G2' ? prsOf(entry.assignment) : [] }))
+  const { statedPrs, taskOf } = require('./toolkit-owed-ready-line.cjs');
+  return entries.filter(entry => !entry.agentUat).map(entry => ({ id: entry.id, task: taskOf(entry.assignment), prs: entry.gate === 'G2' ? statedPrs(entry.brief) : [] }))
     .filter(work => work.task !== null || work.prs.length);
 }
 
@@ -330,7 +345,9 @@ const lastTry = entry => entry.again?.at ?? entry.at;
 // requests: launchPrs) and its Agent UAT line, the same readers the owed check reads its launches with:
 // `task(n)` any start for task n; `build(n)` a G0 or G1 for task n (a build slot's start); `agentUat(n, head)` an
 // agent UAT of task n at that head (or at no head); `review(pr, since)` a G2 for that pull request; `next(gate,
-// task, prs, since)` that gate for the task, on one of the pull requests when any are given. `since` (epoch ms)
+// task, prs, since, ours)` that gate for the task, on one of the pull requests when any are given, and of this build
+// alone where its brief says which it is for (`ours`, toolkit-owed-parked-gates.cjs); `builds` how many G0 and G1 starts
+// wait. `since` (epoch ms)
 // counts only a start made after it (after the PASS or the return it answers), so an older refused start of an
 // earlier round covers nothing. A start the app's safety check denied is the exception: it waits for the owner's next
 // message with its same brief whenever it was made, so it covers its gate at any age, and `next` also when its brief
@@ -345,7 +362,8 @@ const lastTry = entry => entry.again?.at ?? entry.at;
 // with no start of its own (`served` false).
 function coverOf(entries, denied = []) {
   const { plainPrs, taskOf, launchPrs } = require('./toolkit-owed-ready-line.cjs');
-  const read = entry => ({ gate: entry.gate, task: taskOf(entry.assignment), prs: launchPrs(entry.brief), agentUat: entry.agentUat, at: entry.at, kind: entry.kind });
+  const { workNamed } = require('./toolkit-owed-builds.cjs');
+  const read = entry => ({ gate: entry.gate, assignment: entry.assignment, task: taskOf(entry.assignment), work: workNamed(entry.brief), prs: launchPrs(entry.brief), agentUat: entry.agentUat, at: entry.at, kind: entry.kind });
   const waits = (entries || []).map(read);
   const refused = denied.map(entry => {
     const words = `${entry.title}\n${entry.brief}`;
@@ -355,16 +373,20 @@ function coverOf(entries, denied = []) {
   const list = [...waits, ...refused.filter(item => !item.passed)];
   const lasting = item => HELD.has(item.kind) || item.kind === 'denied';
   const after = (item, since) => !Number.isFinite(since) || item.at > since || lasting(item);
+  // Whether a start of the gate is on one of `prs`, where both name any; `bare`: whether one that names none is too.
+  const onPrs = (item, prs, bare) => !prs.length || (item.prs.length ? item.prs.some(number => prs.includes(number)) : bare);
+  const NOBODY = () => null;
   return Object.freeze({
     task: issue => list.some(item => item.task !== null && item.task === issue),
+    builds: waits.filter(item => item.gate === 'G0' || item.gate === 'G1').length,
     build: issue => list.some(item => (item.gate === 'G0' || item.gate === 'G1') && (item.task === issue || (item.task === null && item.named?.includes(issue)))),
     agentUat: (issue, head) => list.some(item => item.agentUat?.issue === issue && (item.agentUat.head === null || item.agentUat.head === head)),
     review: (pr, since) => list.some(item => item.gate === 'G2' && item.prs.includes(pr) && after(item, since)),
-    refused: (gate, task, prs = [], { since = -Infinity, served = false, sole = () => true } = {}) => refused.find(item => item.gate === gate && !(item.passed && served)
-      && (item.task !== null ? item.task === task && (!prs.length || !item.prs.length || item.prs.some(number => prs.includes(number)))
+    refused: (gate, task, prs = [], { since = -Infinity, served = false, sole = () => true, ours = NOBODY } = {}) => refused.find(item => item.gate === gate && !(item.passed && served)
+      && (item.task !== null ? item.task === task && ours(item) !== false && onPrs(item, prs, true)
         : item.named.length ? item.named.some(number => number === task || prs.includes(number)) : item.at > since && !served && sole(item.at))) ?? null,
-    next: (gate, task, prs = [], since) => waits.some(item => item.gate === gate && item.task === task
-      && (!prs.length || item.prs.some(number => prs.includes(number)) || (item.kind === 'denied' && !item.prs.length)) && after(item, since)),
+    next: (gate, task, prs = [], since, ours = NOBODY) => waits.some(item => item.gate === gate && item.task === task
+      && ours(item) !== false && onPrs(item, prs, item.kind === 'denied' || ours(item) === true) && after(item, since)),
   });
 }
 

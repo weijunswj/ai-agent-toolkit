@@ -103,7 +103,7 @@ test('red-first (b): a READY return reaches the reviewer parked before its pull 
   assert.equal(sectionOf(fx.run(), READY), '');
 });
 
-test('(b): one parked review serves one builder, and a go-ahead that names a pull request is for that one only', t => {
+test('red-first (#1808 row 251): a parked review that does not say its build is named for neither of two, and a go-ahead that names a pull request is for that one only', t => {
   const run = then => {
     const fx = opens(fixture(t).controller(), 'peer', 5);
     for (const n of [1, 2]) gate(fx, n, 'G1', `g1-11-a${n}`);
@@ -112,9 +112,9 @@ test('(b): one parked review serves one builder, and a go-ahead that names a pul
     for (const n of [1, 2]) isReady(fx, n);
     return items(sectionOf(fx.run(), READY));
   };
-  const parked = n => `- PR #${n} (#11) is ready for review at ccccccc; its review Gate 51 (session_id ${CHILD(51)}) is parked with no go-ahead`;
+  const unsure = n => `- PR #${n} (#11) is ready for review at ccccccc; no reviewer matched: 1 review of #11 is parked and does not say which build it is for. Read its brief and send it the go-ahead if it is for this one, else start one whose Task line says \`built by g1-11-a${n - 20}\``;
   const none = n => `- PR #${n} (#11) is ready for review at ccccccc; its review has not started`;
-  assert.equal(run(fx => fx), [parked(21), none(22)].join('\n'));
+  assert.equal(run(fx => fx), [unsure(21), unsure(22)].join('\n'));
   assert.equal(run(fx => fx.send({ to: CHILD(51), message: 'Go: review PR 22 now.' }, { hoursAgo: 1 })), none(21));
 });
 
@@ -260,12 +260,53 @@ test('red-first (a) and (c): a builder that started days ago still gets its revi
   assert.equal(run({ doc: { lastTurnEdgeAt: NOW - 30 * HOUR, latestUserFrameAt: NOW - 31 * HOUR } }).park, '');
 });
 
-test('red-first (a): the lowest queue number that can start is parked too, and no higher one', t => {
-  const lanes = { in_use: 1, picks: [{ issue: 30, pr: null }, { issue: 40, pr: null }], chores: { items: [], count: 0 }, held: [], builds: null };
-  const parked = fx => { gate(fx, 51, 'G2', 'g2-11-1', { held: true }); return [builder(51, { prs: [] })]; };
-  assert.equal(items(parkOf(parkCase(t, { lanes, then: parked }))), '- the next gate by queue number, #30 (assignment id g1-30-1): nobody is parked for it (a G0 takes a g0 id)');
-  const held = fx => [...parked(fx), (gate(fx, 60, 'G1', 'g1-30-1', { held: true }), builder(60, { prs: [] }))];
-  assert.equal(items(parkOf(parkCase(t, { lanes, then: held }))), '', 'one parked for #30 already');
+// INT-TK1808-22 (owner, 22 Dec 2026): parked builds and plans are the next ones in lane order, at most the live lanes.
+test('red-first (#1808 row 245): builds are parked in queue order until as many wait as this computer has live lanes, never one whose earlier work is not finished', t => {
+  const LANES = { in_use: 1, picks: [30, 40, 50].map(issue => ({ issue, pr: null })), chores: { items: [], count: 0 }, held: [], builds: null };
+  const asked = (live, { then = () => [], lanes = LANES, by = 'owner', set = () => {} } = {}) => {
+    const fx = parkCase(t, { by, lanes, then: fx2 => { gate(fx2, 51, 'G2', 'g2-11-1', { held: true }); return [builder(51, { prs: [] }), ...then(fx2)]; } });
+    fx.deps.liveLanes = () => live;
+    set(fx);
+    return sectionOf(fx.run(), PARK);
+  };
+  const line = (issue, why = 'nobody is parked for it') => `- the next gate by queue number, #${issue} (assignment id g1-${issue}-1): ${why} (a G0 takes a g0 id)`;
+  const hold = (n, kind, id) => fx => { gate(fx, n, kind, id, { held: true }); return [builder(n, { prs: [], completedTurns: 1 })]; };
+  const SLICE = 'another conflict-free slice beside its own work, if it has one';
+  assert.equal(items(asked(1)), line(30));
+  assert.equal(items(asked(2)), [line(30), line(40)].join('\n'));
+  // A parked build and a parked plan each count, and the task that has one keeps its place for another slice.
+  assert.equal(items(asked(1, { then: hold(60, 'G1', 'g1-30-1') })), '', 'the number is reached');
+  assert.equal(items(asked(1, { then: hold(60, 'G0', 'g0-30-1') })), '', 'a plan counts too');
+  assert.equal(items(asked(2, { then: hold(60, 'G1', 'g1-30-a') })), line(30, SLICE));
+  assert.match(asked(3, { then: hold(60, 'G1', 'g1-30-a') }), /Fill the ones named by queue number from the lowest: as many conflict-free slices as each task can take before the next one, and never more chats than are named here\./);
+  // So does a start that waits for the owner's message, whose own task is not asked for twice.
+  const waits = fx => { fx.call({ name: START, hoursAgo: 2, error: true, result: REFUSED, input: { title: 'G1 #30', prompt: `Gate: G1\nRoute: owner-claude BUILDER fixture-model/high\nAssignment: g1-30-1\n${HOLD}` } }); return []; };
+  assert.equal(items(asked(1, { then: waits })), '');
+  assert.equal(items(asked(2, { then: waits })), line(40));
+  // A task whose own pull request waits to land or for the owner, or that is to start stacked, is passed over.
+  const ready = fx => {
+    const [REVIEWER] = require('../scripts/toolkit-gate-route.cjs').loadRegistry().profiles['owner-claude'].reviewers;
+    fx.github.mainContexts = GREEN_RUN;
+    fx.github.addPr(60, { head: READY_HEAD, contexts: GREEN_RUN, createdAt: iso(NOW - 2 * HOUR), body: 'Owner: merge OK owed\nRefs #30' });
+    fx.github.addComment(60, { body: `Toolkit-G2: PASS ${READY_HEAD} tier=NORMAL\nRoute: host-verified ${REVIEWER.model}/${REVIEWER.reasoning} pin=owner-claude/${REVIEWER.reviewer_id}\nLows: 0\nMediums: 0`, association: 'OWNER' });
+  };
+  const full = { ...LANES, in_use: 9, builds: [1, 2, 3, 4, 5, 6, 7, 8, 9].map(n => ({ issue: 70 + n, pr: null })) };
+  assert.match(items(asked(1, { lanes: full, set: ready })), /#40 \(assignment id g1-40-1\)/, 'its own ready pull request waits');
+  // The lane cap is never said.
+  assert.doesNotMatch(asked(7), /\b7\b|live lanes|lane cap/);
+});
+
+test('red-first (#1808 row 245): the go-ahead of a parked build goes through the queue order check of any start', t => {
+  const { GO_AHEAD } = require('../scripts/toolkit-owed-parked-gates.cjs');
+  assert.match(GO_AHEAD, /assign its id to the task, then send its go-ahead .* The assign of a build or plan checks the queue order again, as for any start: if it refuses, send no go-ahead and leave the chat parked\./);
+  // The assign itself: a new build of a task with a lower one ahead of it is refused, whichever free id it was parked under.
+  const { refuseOutOfOrder } = require('../../skills/github-program-reconciler/scripts/programme-gate-start.cjs');
+  assert.throws(() => refuseOutOfOrder({ issue: 40, role: 'G1', newWork: true, again: 'assign' }, () => ({ number: 4, ahead: [{ issue: 30, number: 3 }] })), /#30/);
+  // One told to go with no assign is named until it has one: nothing gets it past the check in silence.
+  const fx = opens(fixture(t).controller(), 'peer', 5);
+  gate(fx, 60, 'G1', 'g1-40-1', { held: true });
+  fx.send({ to: CHILD(60), message: 'Go ahead: row 5.' }, { hoursAgo: 1 }).writeTranscript().net([]).desktop({}, [builder(60, { ...AT_WORK, prs: [] })]);
+  assert.match(sectionOf(fx.run(), 'Gate launches with no gate-session record'), /- G1 "Gate 60"/);
 });
 
 test('(a): a planner at work wants its build parked', t => {
@@ -809,6 +850,124 @@ test('red-first (#1808 row 172): the last verdict written on each of the builder
   assert.equal(two(['FAIL', 'PASS']), recheck('its review failed'));
   assert.equal(two(['PASS', 'PASS']), '');
   assert.equal(two(['FAIL', 'FAIL']).split('\n').length, 2, 'each its own recheck');
+});
+
+// ---- several builds of one task (#1808 rows 246, 248, 251 and 254) ----
+// Toolkit's own task had four builds at work on 22 Dec 2026, and every line matched their reviews by the task number.
+
+// Builders 1 and 2 of #11 (the ids given), then `then`: { fx, docs } to run, each builder at work or ready.
+const BUILDS = ['g1-11-lanes', 'g1-11-answers'];
+function twoBuilds(t, { ids = BUILDS, then = () => [], docs = [{}, {}], ready = [], by = 'peer' } = {}) {
+  const fx = opens(fixture(t).controller(), 'owner', 5);
+  ids.forEach((id, index) => { gate(fx, index + 1, 'G1', id); fx.record(index + 1, id, { issue: 11 }); });
+  const more = then(fx) || [];
+  fx.net([]);
+  opens(fx, by, 0.5).writeTranscript().desktop({}, [...ids.map((id, index) => builder(index + 1, { ...(ready.includes(index + 1) ? {} : AT_WORK), ...docs[index] })), ...more]);
+  ids.forEach((id, index) => (ready.includes(index + 1) ? isReady : isWorking)(fx, index + 1));
+  return fx;
+}
+const parkedReview = (fx, n, id, extra = '', hoursAgo = 3) => { gate(fx, n, 'G2', id, { held: true, hoursAgo, extra: `Job: review next\n${extra}` }); return builder(n, { prs: [], completedTurns: 1 }); };
+const wakes2 = section => [...section.matchAll(/PR #(\d+) \(#11\) is ready for review at ccccccc; its review Gate (\d+) /g)].map(match => [Number(match[1]), Number(match[2])]);
+
+test('red-first (#1808 row 251): each of two builds of a task gets the reviewer whose brief is for it, by its slice, the builder it names or its assignment', t => {
+  const run = (reviews, ids = BUILDS) => items(sectionOf(twoBuilds(t, { ids, ready: [1, 2], then: fx => reviews(fx) }).run(), READY));
+  // The other build's reviewer was parked first in each.
+  const right = [[21, 52], [22, 51]];
+  for (const [why, reviews, ids] of [
+    ['the builder its Task line names', fx => [parkedReview(fx, 51, 'g2-11-1', 'Task: #11 (owner/repo) rows 3 and 4 (answers), built by g1-11-b2.'), parkedReview(fx, 52, 'g2-11-2', 'Task: #11 (owner/repo): the PR from builder g1-11-b1.')], ['g1-11-b1', 'g1-11-b2']],
+    ['the slice in its id, though it links the other build\'s pull request', fx => [parkedReview(fx, 51, 'g2-11-answers', 'It lands after https://github.com/toolkit-test-fixture/owed/pull/21.'), parkedReview(fx, 52, 'g2-11-lanes', 'It lands before https://github.com/toolkit-test-fixture/owed/pull/22.')]],
+    ['the pull request in its id', fx => [parkedReview(fx, 51, 'g2-11-pr22-1'), parkedReview(fx, 52, 'g2-11-pr21-1')]],
+    ['one it names and one it is left with nothing to say of', fx => [parkedReview(fx, 51, 'g2-11-answers'), parkedReview(fx, 52, 'g2-11-lanes-2')]],
+  ]) assert.deepEqual(wakes2(run(reviews, ids)), right, why);
+  // A recheck names the round before it.
+  const recheck2 = fx => {
+    const docs = [[53, 'g2-11-7', 'g1-11-lanes'], [54, 'g2-11-8', 'g1-11-answers']].map(([n, id, by]) => { gate(fx, n, 'G2', id, { hoursAgo: 3.8, extra: `Task: #11, built by ${by}.\nJob: PR ${n - 32}` }); fx.record(n, id, { issue: 11 }); return closed(fx, n, FAILED[0].replace('21', String(n - 32))); });
+    return [...docs, parkedReview(fx, 51, 'g2-11-9', 'Task: #11: the recheck after round 1 by g2-11-8, if its findings need a fix round.'), parkedReview(fx, 52, 'g2-11-10', 'Task: #11: the recheck after round 1 by g2-11-7, if its findings need a fix round.')];
+  };
+  assert.deepEqual(wakes2(run(recheck2)), right, 'the round before it');
+});
+
+test('red-first (#1808 row 251): where no parked review says its build the line names none and says how to tell, and none is asked for again', t => {
+  const two = fx => [parkedReview(fx, 51, 'g2-11-1'), parkedReview(fx, 52, 'g2-11-2')];
+  const ready = items(sectionOf(twoBuilds(t, { ready: [1, 2], then: two }).run(), READY));
+  assert.equal(ready.split('\n')[0], '- PR #21 (#11) is ready for review at ccccccc; no reviewer matched: 2 reviews of #11 are parked and none says which build it is for. Read their briefs and send the go-ahead to the one for this, else start one whose Task line says `built by g1-11-lanes`');
+  assert.doesNotMatch(ready, /session_id|Gate 5/);
+  // One is matched, the other build's is not.
+  const one = items(sectionOf(twoBuilds(t, { ready: [1, 2], then: fx => [parkedReview(fx, 51, 'g2-11-answers')] }).run(), READY));
+  assert.match(one, /^- PR #21 \(#11\) is ready for review at ccccccc; its review has not started\n- PR #22 .*; its review Gate 51 /);
+  // Parked beside builds at work, neither named nor neutral ones are asked for a second time under new ids.
+  for (const then of [two, fx => [parkedReview(fx, 51, 'g2-11-answers'), parkedReview(fx, 52, 'g2-11-lanes')]]) assert.equal(items(sectionOf(twoBuilds(t, { by: 'owner', then }).run(), PARK)), '');
+  // With one neutral review for two builds, the second build still wants its own.
+  assert.equal(items(sectionOf(twoBuilds(t, { by: 'owner', then: fx => [parkedReview(fx, 51, 'g2-11-1')] }).run(), PARK)), '- the review of PR #22 (#11) (assignment id g2-11-pr22-1): its builder is at work and no review is parked beside it');
+  // A verdict at the head it returned settles the line, whoever was parked.
+  assert.doesNotMatch(items(sectionOf(twoBuilds(t, { ready: [1, 2], then: fx => { posted(fx, 'PASS'); return two(fx); } }).run(), READY)), /PR #21/);
+});
+
+test('red-first (#1808 row 254): a builder with no pull request yet is asked for its own review while another build\'s review of the task runs', t => {
+  const run = then => items(sectionOf(twoBuilds(t, { by: 'owner', docs: [{ prs: [] }, {}], then }).run(), PARK));
+  const own = '- the review of #11, built by g1-11-lanes (assignment id g2-11-1): its builder is at work and no review is parked beside it';
+  const other = '- the recheck of PR #22 (#11) (assignment id g2-11-pr22-2): its first review is at work and nobody is parked in case it fails';
+  assert.equal(run(fx => { gate(fx, 51, 'G2', 'g2-11-pr22-1', { hoursAgo: 3 }); fx.record(51, 'g2-11-pr22-1', { issue: 11 }); return [review(fx, 51)]; }), [own, other].join('\n'));
+  // A start of the other build's review that waits for the owner's message is not this one's either.
+  assert.equal(run(fx => { deny(fx, { id: 'g2-11-pr22-1', hoursAgo: 2 }); return []; }), own);
+  assert.equal(run(fx => { fx.call({ name: START, hoursAgo: 2, error: true, result: REFUSED, input: { title: 'Review', prompt: `Gate: G2\nRoute: owner-claude REVIEWER fixture-model/xhigh\nAssignment: g2-11-1\nTask: #11, built by g1-11-answers.\n${HOLD}` } }); return []; }), own.replace('g2-11-1)', 'g2-11-2)'));
+});
+
+test('red-first (#1808 row 246): a parked chat is called finished only once its own work is over, never because another build of its task returned', t => {
+  const side = (then, options = {}) => {
+    const fx = twoBuilds(t, { ids: ['g1-11-lanes'], docs: [{ isArchived: true }], then, ...options });
+    return items(sectionOf(fx.run(), SIDE));
+  };
+  const build = (n, id) => fx => { gate(fx, n, 'G1', id, { held: true, hoursAgo: 0.6 }); return [builder(n, { prs: [], completedTurns: 1 })]; };
+  // The case of 22 Dec 2026: a plan of the task was done and archived, and the build parked for its next rows was listed.
+  const planned = fx => { gate(fx, 3, 'G0', 'g0-11-plan'); fx.record(3, 'g0-11-plan', { issue: 11 }); return [builder(3, { prs: [], isArchived: true }), ...build(60, 'g1-11-board')(fx)]; };
+  assert.equal(side(planned), '');
+  // A review parked beside that build waits with it, though the build that returned was the task's only one at work.
+  assert.equal(side(fx => [...build(60, 'g1-11-board')(fx), parkedReview(fx, 61, 'g2-11-1', 'Task: #11, built by g1-11-board.')]), '');
+  assert.equal(side(fx => [...build(60, 'g1-11-board')(fx), parkedReview(fx, 61, 'g2-11-1')]), '');
+  // A review whose brief only links a merged pull request is not for it.
+  const linked = fx => { fx.github.addPr(33, { head: READY_HEAD, state: 'MERGED', merged: true }); return [{ ...builder(4, { prs: [{ prNumber: 33, state: 'MERGED', repo: 'toolkit-test-fixture/owed', own: true }] }), isArchived: true }, ...build(60, 'g1-11-board')(fx), parkedReview(fx, 61, 'g2-11-board', 'It follows https://github.com/toolkit-test-fixture/owed/pull/33.')]; };
+  assert.equal(side(linked), '');
+  // Over: its own build ended, its own assignment closed, its own task closed.
+  const over = (n, why) => `- Gate ${n}: session_id ${CHILD(n)}, parked and never used: ${why}`;
+  assert.equal(side(fx => [...build(60, 'g1-11-board')(fx), parkedReview(fx, 61, 'g2-11-lanes')]), over(61, 'the work it was parked for ended'));
+  assert.equal(side(fx => { const docs = planned(fx); fx.record(null, 'g1-11-board', { issue: 11, closed: true }); return docs; }), over(60, 'its assignment is closed'));
+  assert.equal(side(fx => { fx.github.addIssue(11, { state: 'closed' }); return planned(fx); }), over(60, 'its task is closed'));
+  // A builder archived while its pull request is still open on GitHub keeps the review parked for its next round.
+  assert.equal(side(fx => { fx.github.addPr(21, { head: READY_HEAD, contexts: GREEN_RUN, createdAt: iso(NOW - HOUR) }); return [parkedReview(fx, 61, 'g2-11-pr21-2')]; }), '');
+});
+
+test('red-first (#1808 row 246): a build parked for days is listed only once its task has no work left to start', t => {
+  const run = lanes => {
+    const fx = opens(fixture(t).controller(), 'peer', 60);
+    gate(fx, 60, 'G1', 'g1-11-board', { held: true, hoursAgo: 50 });
+    if (lanes) fx.lanes = lanes;
+    fx.writeTranscript().net([]).desktop({ createdAt: NOW - 90 * HOUR }, [builder(60, { prs: [], completedTurns: 1 })]);
+    return items(sectionOf(fx.run(), SIDE));
+  };
+  const lanes = picks => ({ in_use: 1, picks, chores: { items: [], count: 0 }, held: [], builds: null });
+  assert.equal(run(lanes([{ issue: 11, pr: null }])), '');
+  assert.match(run(lanes([])), /Gate 60: .* no go-ahead came in 50 hours$/);
+});
+
+test('red-first (#1808 row 248): the ready line names only pull requests that are still open', t => {
+  const own = (prNumber, state) => ({ prNumber, state, repo: 'toolkit-test-fixture/owed', own: true });
+  const run = (prs, then = () => {}) => {
+    const fx = opens(fixture(t).controller(), 'peer', 5);
+    gate(fx, 1, 'G1', 'g1-11-a1');
+    fx.record(1, 'g1-11-a1', { issue: 11 });
+    then(fx);
+    fx.writeTranscript().net([]).desktop({}, [builder(1, { prs })]);
+    isReady(fx, 1);
+    return items(sectionOf(fx.run(), READY));
+  };
+  const line = '- PR #22 (#11) is ready for review at ccccccc; its review has not started';
+  assert.equal(run([own(21, 'MERGED'), own(22, 'OPEN')]), line);
+  assert.equal(run([own(21, 'CLOSED')]), '');
+  // The app still shows one open that GitHub does not.
+  const merged = fx => fx.github.addPr(21, { head: READY_HEAD, state: 'MERGED', merged: true });
+  assert.equal(run([own(21, 'OPEN'), own(22, 'OPEN')], merged), line);
+  assert.equal(run([own(21, 'OPEN')], merged), '');
 });
 
 // ---- none pile up ----
