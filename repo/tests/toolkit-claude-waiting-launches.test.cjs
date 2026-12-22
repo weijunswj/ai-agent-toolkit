@@ -387,4 +387,3 @@ test('red-first (#1808 row 214): a start of the same gate, task and pull request
     assert.deepEqual(run([['Review 9', opening, 3, true, brief('G2', 'g2-7-pr9-1')], ['Review 10', started, 2, false, brief('G2', 'g2-7-pr10-1')]]), ['Review 9'], 'another pull request');
   }
 });
-
