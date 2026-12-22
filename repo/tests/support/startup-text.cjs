@@ -9,8 +9,9 @@
 //
 // The session text is what the hooks themselves send: each entry point (the Claude Code hook's session
 // start and message, Codex's session start) runs on stubbed state in a scratch folder, with each line it
-// can add that this file drives at its longest wording (sessionTexts). Lines it does not drive are named
-// in NOT_CHECKED.
+// can add that this file drives at its longest wording (sessionTexts). Every line the scanned senders
+// (SCANNED) can word is listed in SENT_LINES as driven, named in NOT_CHECKED or never sent there, and a
+// test reads their code (sentLines) so a new line fails until it is listed.
 //
 // node repo/tests/support/startup-text.cjs prints the measurement as Markdown, for the evidence store.
 // repo/tests/startup-text-limits.test.cjs fails CI when a part passes its limit, naming the part.
@@ -66,29 +67,171 @@ const LIMITS = Object.freeze({
   codexAgentsFiles: 64 * 1024,
 });
 
-// What the installed plugin's bridge prints at a Claude Code session start, and when: each with the
-// script that prints it and words it prints (the test checks the words are there), for the bridge note.
-const BRIDGE_INSTALLED_LINES = Object.freeze([
-  { when: 'a note on this repository\'s Toolkit files (instruction copies from an older setup, broken markers, or checks or rules that differ from the running copy or may come from a newer one), at every start while it holds', file: 'toolkit-local-bridge.cjs', prints: 'Toolkit note: ' },
-  { when: 'two lines while another session start holds the update lock', file: 'toolkit-local-bridge.cjs', prints: 'Toolkit: another session start is updating Toolkit on this computer now.' },
-  { when: 'one line while an update waits or needs action', file: 'toolkit-local-bridge.cjs', prints: 'in the Toolkit update-report folder.' },
-  { when: 'the update notice after this start moved Toolkit, with the memory tidy line after it', file: 'toolkit-local-bridge.cjs', prints: 'if (notice) console.log(notice);' },
-  { when: 'one line while automatic updates are turned off', file: 'toolkit-local-bridge.cjs', prints: 'auto-sync disabled; run node repo/scripts/toolkit-local-bridge.cjs --audit for status.' },
-  { when: 'one line while Bash is missing', file: 'toolkit-git-bash.cjs', prints: 'Bash (part of Git for Windows) is missing on this computer.' },
-  { when: 'one line when the hook run was skipped', file: 'toolkit-local-bridge.cjs', prints: 'Toolkit local bridge hook skipped: ' },
+// Every line the senders below can put in a session text or a message in an ENABLED repository, found
+// in their code by sentLines, with how this check treats it: 'driven' (measured at its longest by
+// sessionTexts, under its piece name), 'named' (in NOT_CHECKED, under its group) or 'other' (never in
+// that text, with why; `guard` is words the condition that keeps it out holds). A line in the code with
+// no entry fails the test, so a new line is named before it ships. Keyed by file, the function or
+// constant it is in, and its opening words (entryFor).
+const SENT_LINES = Object.freeze([
+  // toolkit-governance-gate.cjs: the computer session start (verdictLine) and the cloud one.
+  { file: 'toolkit-governance-gate.cjs', fn: 'verdictLine', opens: 'Toolkit governance: not decided yet, so this repository coun', how: 'other', why: 'an undecided repository, never an ENABLED one' },
+  { file: 'toolkit-governance-gate.cjs', fn: 'verdictLine', opens: 'Checkpoint: ${} more session${} here also failed their last ', how: 'named', group: 'computer', name: 'the checkpoint lines, which shrink or drop to fit' },
+  { file: 'toolkit-governance-gate.cjs', fn: 'programmeLines', opens: 'Checkpoint: last turn\'s record failed (${}); see ${} (sessio', how: 'named', group: 'computer', name: 'the checkpoint lines, which shrink or drop to fit' },
+  { file: 'toolkit-governance-gate.cjs', fn: 'UNCHECKED_LINE', opens: 'Toolkit governance: this computer has not checked the Govern', how: 'named', group: 'computer', name: 'the first-check line (this computer has not checked the Governance App and the evidence store yet)' },
+  { file: 'toolkit-governance-gate.cjs', fn: 'heldBlock', opens: 'Toolkit governance: held until setup is complete. In your fi', how: 'named', group: 'computer', name: 'the held-setup block' },
+  { file: 'toolkit-governance-gate.cjs', fn: 'heldBlock', opens: 'Held: ${}', how: 'named', group: 'computer', name: 'the held-setup block' },
+  { file: 'toolkit-governance-gate.cjs', fn: 'heldBlock', opens: 'Local copy: ${}', how: 'named', group: 'computer', name: 'the held-setup block' },
+  { file: 'toolkit-governance-gate.cjs', fn: 'heldBlock', opens: 'Setup: ${}', how: 'named', group: 'computer', name: 'the held-setup block' },
+  { file: 'toolkit-governance-ready.cjs', fn: 'HELD', opens: 'Governance is on but held until setup is complete: programme', how: 'named', group: 'computer', name: 'the held-setup block' },
+  { file: 'toolkit-governance-gate.cjs', fn: 'permissionsLine', opens: 'Toolkit permissions: ${}\'s Toolkit permission lines ${} are ', how: 'driven', name: 'permissions line' },
+  { file: 'toolkit-governance-gate.cjs', fn: 'NO_CONTROLLER_LINE', opens: 'No controller yet: type controller takeover in a new chat to', how: 'named', group: 'computer', name: 'the no-controller line' },
+  { file: 'toolkit-governance-gate.cjs', fn: 'stalePinLines', opens: '\u26a0\ufe0f Stale Toolkit copies: a refresh would change ${}${}. Cont', how: 'driven', name: 'stale-copy line' },
+  { file: 'toolkit-governance-gate.cjs', fn: 'stalePinLines', opens: '\u26a0\ufe0f Toolkit checkout shallow: ${} ${} made by a Toolkit commi', how: 'named', group: 'computer', name: 'the stale-copy line\'s other two forms (Toolkit checkout shallow, Toolkit checkout behind)' },
+  { file: 'toolkit-governance-gate.cjs', fn: 'stalePinLines', opens: '\u26a0\ufe0f Toolkit checkout behind: this computer\'s Toolkit checkout', how: 'named', group: 'computer', name: 'the stale-copy line\'s other two forms (Toolkit checkout shallow, Toolkit checkout behind)' },
+  { file: 'toolkit-governance-gate.cjs', fn: 'unavailableText', opens: 'Toolkit: couldn\'t check governance (${}). Continue with the ', how: 'named', group: 'short', name: 'the line that governance could not be checked' },
+  { file: 'toolkit-governance-gate.cjs', fn: 'governedRules', opens: 'Toolkit could not read its governed rules, so this session h', how: 'named', group: 'short', name: 'the line that this copy could not read its governed rules' },
+  { file: 'toolkit-governance-gate.cjs', fn: 'CLOUD_UNDECIDED', opens: 'Toolkit governance: not decided yet, so this repository coun', how: 'other', why: 'an undecided repository, never an ENABLED one' },
+  { file: 'toolkit-governance-gate.cjs', fn: 'cloudSessionText', opens: 'Repositories in this session:\n${}${}${}', how: 'driven', name: 'cloud repository lines' },
+  // toolkit-governance-parts.cjs and toolkit-governance-finish.cjs: lines verdictLine joins whole.
+  { file: 'toolkit-governance-parts.cjs', fn: 'sessionLines', opens: 'Toolkit governance: the Governance App is not set up on ${} ', how: 'named', group: 'computer', name: 'the Governance App lines (not set up, partly set up)' },
+  { file: 'toolkit-governance-parts.cjs', fn: 'sessionLines', opens: 'Toolkit governance: the Governance App is only partly set up', how: 'named', group: 'computer', name: 'the Governance App lines (not set up, partly set up)' },
+  { file: 'toolkit-governance-parts.cjs', fn: 'sessionLines', opens: 'Toolkit governance: the evidence store ${} named in the prog', how: 'named', group: 'computer', name: 'the evidence store line' },
+  { file: 'toolkit-governance-parts.cjs', fn: 'sessionLines', opens: 'Toolkit governance: ${}\'s settings have drifted from what go', how: 'named', group: 'computer', name: 'the settings-drift line' },
+  { file: 'toolkit-governance-parts.cjs', fn: 'sessionLines', opens: 'Once you have done what the user asked, run node "${}" setup', how: 'named', group: 'computer', name: 'the settings-drift line' },
+  { file: 'toolkit-governance-parts.cjs', fn: 'sessionLines', opens: 'In your first reply, tell the user once, in one line, what d', how: 'named', group: 'computer', name: 'the settings-drift line' },
+  { file: 'toolkit-governance-parts.cjs', fn: 'sessionLines', opens: 'Toolkit governance: Toolkit cannot confirm default-branch pr', how: 'named', group: 'computer', name: 'the line that default-branch protection cannot be confirmed because of workflow files' },
+  { file: 'toolkit-governance-parts.cjs', fn: 'sessionLines', opens: 'Toolkit governance: GitHub refused to start ${}: GitHub stop', how: 'named', group: 'computer', name: 'the line that GitHub refused to start a workflow' },
+  { file: 'toolkit-governance-parts.cjs', fn: 'sessionLines', opens: 'Toolkit governance: toolkit governance could not read ${} on', how: 'named', group: 'computer', name: 'the line for rows that could not be read' },
+  { file: 'toolkit-governance-finish.cjs', fn: 'sessionLines', opens: 'Toolkit: the last governance setup run here stopped without ', how: 'named', group: 'computer', name: 'the setup-finish lines' },
+  { file: 'toolkit-governance-finish.cjs', fn: 'sessionLines', opens: 'Toolkit: the governance turn-on is merged, so Toolkit is fin', how: 'named', group: 'computer', name: 'the setup-finish lines' },
+  // The catch-up and slow-CI lines.
+  { file: 'toolkit-repo-catchup.cjs', fn: 'behindLine', opens: 'Toolkit: local ${} is ${} behind origin/${} and was not move', how: 'driven', name: 'catch-up line' },
+  { file: 'toolkit-repo-catchup.cjs', fn: 'movedLine', opens: 'Toolkit: brought local ${} up to date with origin/${} (${} t', how: 'named', group: 'computer', name: 'the catch-up line for a checkout it moved, which names the untracked files it replaced, up to 256 with no cap of its own' },
+  { file: 'toolkit-slow-ci.cjs', fn: 'sessionStartLine', opens: 'Toolkit CI check: ${}. If this repository\'s CI is part of yo', how: 'driven', name: 'slow-CI line' },
+  // Claude Code's hook and the rules refresh it sends with a message.
+  { file: 'toolkit-governance-hook.cjs', fn: 'ASKING_LINE', opens: 'Asking the owner (the Claude desktop app; this stands over y', how: 'driven', name: 'desktop asking line' },
+  { file: 'toolkit-governance-hook.cjs', fn: 'CLOUD_LINE', opens: 'Toolkit governance (cloud session): the merge hold runs as o', how: 'driven', name: 'cloud line' },
+  { file: 'toolkit-governance-hook.cjs', fn: 'respondSteady', opens: 'Toolkit could not record merge approvals from this message. ', how: 'named', group: 'claude', name: 'the line that merge approvals could not be recorded' },
+  { file: 'toolkit-governance-hook.cjs', fn: 'firstRules', opens: 'Toolkit governance: ENABLED for this repository, but the Too', how: 'named', group: 'claude', name: 'the one-line pointer to the rules file, sent when the rules do not fit in the first message' },
+  { file: 'toolkit-governance-hook.cjs', fn: 'TREE_MOVING', opens: 'Toolkit: an update was still writing Toolkit\'s files after 1', how: 'named', group: 'short', name: 'the line that an update was still writing Toolkit\'s files' },
+  { file: 'toolkit-governance-hook.cjs', fn: 'failed', opens: 'Toolkit: the governance check failed, so nothing runs in thi', how: 'named', group: 'short', name: 'the line that the governance check failed' },
+  { file: 'toolkit-session-rules.cjs', fn: 'refreshText', opens: 'Toolkit changed in this chat from ${} to ${}: ${} the ones g', how: 'driven', name: 'rules refresh head' },
+  { file: 'toolkit-session-rules.cjs', fn: 'refreshText', opens: 'Toolkit\'s governed rules changed in this chat (Toolkit ${}):', how: 'named', group: 'claude', name: 'the refresh head for a rules change with no new version' },
+  { file: 'toolkit-session-rules.cjs', fn: 'NOTES_UNREAD', opens: 'Repository notes: start a new chat to see them.', how: 'named', group: 'claude', name: 'the refresh\'s one-line notes, when the notes could not be read, do not fit or are none' },
+  { file: 'toolkit-session-rules.cjs', fn: 'NOTES_NONE', opens: 'Repository notes: none from this Toolkit copy.', how: 'named', group: 'claude', name: 'the refresh\'s one-line notes, when the notes could not be read, do not fit or are none' },
+  { file: 'toolkit-codex-session-start.cjs', fn: 'WARNING', opens: 'Toolkit SessionStart skipped optional maintenance safely. Ru', how: 'driven', name: 'Codex bridge warning' },
+  // The bridge: everything it prints (console.log), at a session start or not.
+  { file: 'toolkit-local-bridge.cjs', fn: 'printHelp', opens: 'expr:[\n    \'Toolkit Local Bridge updater\',\n    \'\',\n    \'Dry-', how: 'other', why: 'the --help text' },
+  { file: 'toolkit-local-bridge.cjs', fn: 'maybePrintAgentRulesPreflight', opens: 'expr:seen.count > 1 ? `${message} (Seen at ${seen.count} ses', how: 'named', group: 'installed', name: 'a note on this repository\'s Toolkit files (instruction copies from an older setup, broken markers, or checks or rules that differ from the running copy or may come from a newer one), at every start while it holds' },
+  { file: 'toolkit-local-bridge.cjs', fn: 'maybeRefreshCodexGlobalRules', opens: 'Toolkit global rules: ${}', how: 'named', group: 'codex', name: 'the global rules line, when the bridge restored or held the global rules block or could not refresh it' },
+  { file: 'toolkit-local-bridge.cjs', fn: 'maybeRefreshCodexGlobalRules', opens: 'Toolkit global rules could not be refreshed (${}). Run `setu', how: 'named', group: 'codex', name: 'the global rules line, when the bridge restored or held the global rules block or could not refresh it' },
+  { file: 'toolkit-local-bridge.cjs', fn: 'printUpdateReportLine', opens: 'Toolkit: ${} (${}): ${}. Update report: ${} in the Toolkit u', how: 'named', group: 'installed', name: 'one line while an update waits or needs action' },
+  { file: 'toolkit-local-bridge.cjs', fn: 'printUpdateReportLine', opens: 'Toolkit local bridge sync complete.', how: 'named', group: 'installed', name: 'the sync complete line, after it wrote an update report that needs no action' },
+  { file: 'toolkit-local-bridge.cjs', fn: 'runStagingReconciliation', opens: 'expr:JSON.stringify(output, null, 2)', how: 'other', why: 'a --reconcile-staging run, which the hooks never start' },
+  { file: 'toolkit-local-bridge.cjs', fn: 'hookSafeWarning', opens: 'Toolkit local bridge hook skipped: ${}', how: 'named', group: 'installed', name: 'one line when the hook run was skipped' },
+  { file: 'toolkit-local-bridge.cjs', fn: '(top)', opens: 'expr:hookSkipLine(error.message, recordHookSkip(process.argv', how: 'named', group: 'installed', name: 'one line when the hook run was skipped' },
+  { file: 'toolkit-local-bridge.cjs', fn: 'runDelegatedRepoSync', opens: 'expr:result.stdout.trim()', how: 'other', why: 'a run that is not the hook', guard: '!args.hook' },
+  { file: 'toolkit-local-bridge.cjs', fn: 'updateRepository', opens: 'Toolkit local bridge: ${}; skipping repo auto-update.', how: 'named', group: 'installed', name: 'two lines while another session start holds the update lock' },
+  { file: 'toolkit-local-bridge.cjs', fn: 'updateRepository', opens: 'Toolkit: another session start is updating Toolkit on this c', how: 'named', group: 'installed', name: 'two lines while another session start holds the update lock' },
+  { file: 'toolkit-local-bridge.cjs', fn: 'finalReport', opens: 'Toolkit already up to date.', how: 'other', why: 'a run that is not the hook', guard: '!args.hook' },
+  { file: 'toolkit-local-bridge.cjs', fn: 'finalReport', opens: 'expr:JSON.stringify(finalAudit, null, 2)', how: 'other', why: 'an --audit run', guard: 'args.audit' },
+  { file: 'toolkit-local-bridge.cjs', fn: 'printNotice', opens: 'expr:notice', how: 'named', group: 'installed', name: 'the update notice after this start moved Toolkit, with the memory tidy line after it' },
+  { file: 'toolkit-local-bridge.cjs', fn: 'printNotice', opens: 'expr:removedNotes', how: 'named', group: 'installed', name: 'the update notice after this start moved Toolkit, with the memory tidy line after it' },
+  { file: 'toolkit-local-bridge.cjs', fn: 'persistActiveWrite', opens: 'Toolkit local bridge: ${}; skipping sync.', how: 'named', group: 'installed', name: 'one line while another session holds the lock when this one comes to save its sync' },
+  { file: 'toolkit-local-bridge.cjs', fn: 'persistActiveWrite', opens: 'Toolkit local bridge sync complete.', how: 'other', why: 'a run that is not the hook', guard: '!args.hook' },
+  { file: 'toolkit-local-bridge.cjs', fn: 'isolatedProjectCommand', opens: 'expr:JSON.stringify(result, null, 2)', how: 'other', why: 'a --copy-antigravity-skills run, which the hooks never start' },
+  { file: 'toolkit-local-bridge.cjs', fn: 'lockedSync', opens: 'Toolkit local bridge: ${}; skipping sync.', how: 'named', group: 'installed', name: 'one line while another session holds the lock when this one comes to save its sync' },
+  { file: 'toolkit-local-bridge.cjs', fn: 'lockedSync', opens: 'expr:JSON.stringify(finalAudit, null, 2)', how: 'other', why: 'an --audit run', guard: 'args.audit' },
+  { file: 'toolkit-local-bridge.cjs', fn: 'lockedSync', opens: 'Toolkit local bridge sync complete.', how: 'other', why: 'a run that is not the hook', guard: '!args.hook' },
+  { file: 'toolkit-local-bridge.cjs', fn: 'uninstalledClaudeCopy', opens: 'expr:line', how: 'named', group: 'copy', name: 'its own lines' },
+  { file: 'toolkit-local-bridge.cjs', fn: 'uninstalledClaudeCopy', opens: 'expr:JSON.stringify(refreshReminder(lines, steps))', how: 'named', group: 'copy', name: 'its own lines' },
+  { file: 'toolkit-local-bridge.cjs', fn: 'execute', opens: 'Toolkit local bridge: auto-sync disabled; run node repo/scri', how: 'named', group: 'installed', name: 'one line while automatic updates are turned off' },
+  { file: 'toolkit-local-bridge.cjs', fn: 'execute', opens: 'expr:MISSING_LINE', how: 'named', group: 'installed', name: 'one line while Bash is missing' },
+  { file: 'toolkit-local-bridge.cjs', fn: 'execute', opens: 'expr:JSON.stringify(audit, null, 2)', how: 'other', why: 'an --audit or dry run', guard: 'args.audit || !args.write' },
+  { file: 'toolkit-local-bridge.cjs', fn: 'execute', opens: 'Toolkit local bridge: nothing configured to sync.', how: 'other', why: 'a run that is not the hook', guard: '!args.hook' },
 ]);
 
+// Where sentLines looks: the functions and constants that word session text and messages, and every
+// print of the bridge (its session-start output is what it prints). A sender outside this list is
+// named in NOT_CHECKED by hand.
+const SCANNED = Object.freeze([
+  { file: 'toolkit-governance-gate.cjs', names: ['verdictLine', 'heldBlock', 'permissionsLine', 'programmeLines', 'stalePinLines', 'unavailableText', 'governedRules', 'cloudSessionText', 'UNCHECKED_LINE', 'NO_CONTROLLER_LINE', 'CLOUD_UNDECIDED'] },
+  { file: 'toolkit-governance-parts.cjs', names: ['sessionLines'] },
+  { file: 'toolkit-governance-finish.cjs', names: ['sessionLines'] },
+  { file: 'toolkit-governance-ready.cjs', names: ['partLines', 'HELD'] },
+  { file: 'toolkit-repo-catchup.cjs', names: ['behindLine', 'movedLine'] },
+  { file: 'toolkit-slow-ci.cjs', names: ['sessionStartLine'] },
+  { file: 'toolkit-governance-hook.cjs', names: ['respondSteady', 'firstRules', 'failed', 'slowCiLine', 'TREE_MOVING', 'ASKING_LINE', 'CLOUD_LINE'] },
+  { file: 'toolkit-session-rules.cjs', names: ['refreshText', 'NOTES_UNREAD', 'NOTES_NONE'] },
+  { file: 'toolkit-codex-session-start.cjs', names: ['sessionLines', 'main', 'WARNING'] },
+  { file: 'toolkit-local-bridge.cjs', prints: true },
+]);
+
+// Each line the SCANNED code can word: [{ file, fn, text, guard }]. In the named functions and
+// constants, every string that starts a sentence (a capital letter, the warning sign or a bracket, with
+// a space in it); in a file read for its prints, the first argument of each console.log, with the
+// condition of the nearest if around it as `guard`. `text` is the string (a template's texts joined by
+// `${}`), or `expr:` and the code of an argument that is not text. The repository's
+// scripts are read with the acorn dev dependency, as the readers-first check reads them, never run. A
+// string that starts with a value (a template that opens with ${}) is not found.
+function sentLines() {
+  const acorn = require('acorn');
+  const found = [];
+  for (const { file, names = [], prints = false } of SCANNED) {
+    const source = fs.readFileSync(path.join(SCRIPTS, file), 'utf8').replace(/\r\n/g, '\n');
+    const tree = acorn.parse(source, { ecmaVersion: 'latest', sourceType: 'script', allowHashBang: true, allowReturnOutsideFunction: true });
+    const code = node => source.slice(node.start, node.end);
+    const owner = parents => {
+      const fn = [...parents].reverse().find(node => node.type === 'FunctionDeclaration' || node.type === 'MethodDefinition');
+      if (fn) return fn.type === 'MethodDefinition' ? fn.key.name : fn.id.name;
+      const constant = parents.find(node => node.type === 'VariableDeclarator');
+      return constant && parents.indexOf(constant) === 2 ? constant.id.name : '(top)';
+    };
+    const textOf = node => (node.type === 'TemplateLiteral' ? node.quasis.map(quasi => quasi.value.cooked).join('${}') : node.type === 'Literal' && typeof node.value === 'string' ? node.value : null);
+    const walk = (node, parents) => {
+      if (!node || typeof node.type !== 'string') return;
+      if (prints && node.type === 'CallExpression' && code(node.callee) === 'console.log') {
+        const argument = node.arguments[0];
+        const text = textOf(argument);
+        const condition = [...parents].reverse().find(each => each.type === 'IfStatement');
+        found.push({ file, fn: owner(parents), text: text !== null ? text : `expr:${code(argument)}`, guard: condition ? code(condition.test) : '' });
+      } else if (!prints && parents.at(-1)?.type !== 'TemplateLiteral') {
+        const text = textOf(node);
+        const name = text === null ? null : owner(parents);
+        if (text !== null && names.includes(name) && /^[A-Z\u26a0(]/u.test(text) && / /.test(text)) found.push({ file, fn: name, text, guard: '' });
+      }
+      for (const value of Object.values(node)) {
+        if (Array.isArray(value)) value.forEach(child => walk(child, [...parents, node]));
+        else if (value && typeof value.type === 'string') walk(value, [...parents, node]);
+      }
+    };
+    walk(tree, []);
+  }
+  return found;
+}
+
+// The SENT_LINES entry for a line sentLines found: the one in its file and function whose opening words
+// start its text and hold at least its first 40 characters (all of it when shorter), so a new line that
+// only shares a short start with a listed one has no entry; else undefined.
+const OPENS_AT_LEAST = 40;
+const entryFor = line => SENT_LINES.find(entry => entry.file === line.file && entry.fn === line.fn && line.text.startsWith(entry.opens) && entry.opens.length >= Math.min(line.text.length, OPENS_AT_LEAST));
+
+const namesIn = group => [...new Set(SENT_LINES.filter(line => line.how === 'named' && line.group === group).map(line => line.name))].join('; ');
+
 // Limits and text left out, each with why: the app's own documentation or source gives no number
-// Toolkit could check against, or the entry point can send the line but sessionTexts does not drive it.
-// The 95% cap leaves 500 bytes of each hook text for the lines named here.
+// Toolkit could check against, or a sender can send the line but sessionTexts does not drive it (the
+// SENT_LINES groups, and by hand the lines of senders SCANNED does not read). The 95% cap leaves 500
+// bytes of each hook text, and the lines named here can need more than that together.
 const NOT_CHECKED = Object.freeze([
   'Claude Code skill listing total: a character budget that scales at 1% of the model\'s context window (skillListingBudgetFraction, code.claude.com/docs/en/skills); the docs do not say how 1% of the window becomes characters, and the budget is shared with every other plugin\'s skills. Over it, Claude Code drops the least-used skills\' descriptions. Measured, not checked.',
   'Codex skill list total: 2% of the context window in estimated tokens, or 8,000 characters when the window is not known; a configured max_context_tokens replaces the context window in that 2% (skill_metadata_budget in openai/codex codex-rs/ext/skills/src/render.rs, 0fc835be7b8d), and the budget is shared with every other skill Codex sees. Over it, Codex shortens descriptions, then leaves skills out. Measured, not checked.',
-  'Session-start lines not driven, on a computer in both apps (verdictLine in toolkit-governance-gate.cjs): the held-setup block, which replaces the setup-finish lines and the Governance App and evidence store lines; the setup-finish lines; the first-check line (this computer has not checked the Governance App and the evidence store yet); the Governance App and evidence store lines; the no-controller line; the checkpoint lines, which shrink or drop to fit; and the catch-up line that names the untracked files it replaced, a list of up to 256 names with no cap of its own. Only the checkpoint lines shrink to fit; the others are joined whole.',
-  'Claude Code alone, on a computer, not driven: after a compaction, the line on a governance question still waiting for the owner and the facts kept for the chat, each only in the room left; in the first message, the waiting-start, merge-approval, typed-command and open-question lines, which take room before the rules and leave a one-line pointer to the rules file when the rules no longer fit; in a later message, the setup rows a newer release added with no value here, said once. Claude Code\'s session start never sends the out-of-date permissions line (its turn-end check shows that), and over 10,000 bytes the hook leaves out the desktop asking line.',
+  `Session-start lines not driven, on a computer in both apps, each while its case holds (verdictLine in toolkit-governance-gate.cjs): ${namesIn('computer')}. The held-setup block takes the place of the setup-finish lines, the Governance App and evidence store lines, a catch-up line for a checkout that could not move, and the permissions line when the permission lines are a missing part; the other lines come beside it. Only the checkpoint lines shrink to fit; the others are joined whole.`,
+  `Claude Code alone, on a computer, not driven: ${namesIn('claude')}; after a compaction, the line on a governance question still waiting for the owner and the facts kept for the chat, each only in the room left; in the first message, the waiting-start, typed-command and open-question lines, which take room before the rules; in a later message, the setup rows a newer release added with no value here, said once. Claude Code's session start never sends the out-of-date permissions line (its turn-end check shows that), and over 10,000 bytes the hook leaves out the desktop asking line.`,
   'Claude Code alone, in a cloud session, not driven: the lines of further repositories, which shrink or drop to fit, and, at the first compaction, the one line that this computer\'s records hold nothing for the chat, in the room left.',
-  `Claude Code alone, the bridge hook: its own session-start output, a hook output of its own with its own 10,000-byte limit, so it takes no room from the governance text. The installed plugin's bridge prints only when something needs saying: ${BRIDGE_INSTALLED_LINES.map(line => line.when).join('; ')} (toolkit-local-bridge.cjs). A copy that is not the installed plugin also prints the line that this Claude app chat runs the Toolkit copy from the claude.ai account, then what the bridge of this PC's Toolkit folder prints; the uninstalled-copy line; the line that this copy is older than the Toolkit repository it works in, in a cloud session too; and the app copy's refresh reminder. None of them is measured, shortened or dropped.`,
-  'Codex alone, not driven: the bridge\'s own output, printed first; only its one-line warning, printed when the bridge fails, is measured in its place. Codex takes one hook run\'s whole output under one 2,500-token limit, so all of it shares the limit with the governance text, and the governance text is not told the room the bridge took. After a compaction, the facts kept for the chat, in the room left of 8,000 bytes.',
+  `Lines sent in place of the usual text, far below any limit: ${namesIn('short')}.`,
+  `Claude Code alone, the bridge hook: its own session-start output, a hook output of its own with its own 10,000-byte limit, so it takes no room from the governance text. The installed plugin's bridge prints these lines, each only in its case: ${namesIn('installed')} (toolkit-local-bridge.cjs). A copy that is not the installed plugin prints ${namesIn('copy')}: the line that this Claude app chat runs the Toolkit copy from the claude.ai account, then what the bridge of this PC's Toolkit folder prints; the uninstalled-copy line; the line that this copy is older than the Toolkit repository it works in, in a cloud session too; and the app copy's refresh reminder. None of them is measured, shortened or dropped.`,
+  `Codex alone, not driven: the bridge's own output, printed first (the installed plugin's lines above, and ${namesIn('codex')}); only its one-line warning, printed when the bridge fails, is measured in its place. Codex takes one hook run's whole output under one 2,500-token limit, so all of it shares the limit with the governance text, and the governance text is not told the room the bridge took. After a compaction, the facts kept for the chat, in the room left of 8,000 bytes.`,
 ]);
 
 const read = rel => fs.readFileSync(path.join(ROOT, rel), 'utf8').replace(/^\uFEFF/, '').replace(/\r\n/g, '\n');
@@ -141,8 +284,12 @@ function longestEnabledState(gate, { aged = false } = {}) {
 const USER_SECTION = `# My rules\n${'- A hand-written preference line of a typical length here.\n'.repeat(85)}`;
 // A repository name of the longest usual length (GitHub allows 100 characters for the name).
 const REPOSITORY = `example-owner/${'a'.repeat(86)}`;
-// A home folder that names no real person, for the commands the lines print.
+// A home folder that names no real person, and the paths the printed commands name under it: the
+// repository's checkout and the installed Toolkit checkout. Fixed, so the size is the same on every
+// computer and not that of a scratch folder.
 const HOME = '/home/example-user';
+const CHECKOUT = `${HOME}/work/${REPOSITORY.split('/')[1]}`;
+const TOOLKIT_CHECKOUT = `${HOME}/.ai-agent-toolkit/source/ai-agent-toolkit`;
 
 // Every copy row a refresh changes, as the installer plans them for an empty repository, each at its
 // longest state wording and pinned to an older Toolkit commit: the longest stale-copy line.
@@ -199,6 +346,15 @@ function scratchRepository(folder, state) {
   return { repo, registryOptions, identity };
 }
 
+// What `withLine` holds that `without` does not: the text between their common start and end.
+function added(without, withLine) {
+  let start = 0;
+  while (start < without.length && without[start] === withLine[start]) start += 1;
+  let end = 0;
+  while (end < without.length - start && without.at(-1 - end) === withLine.at(-1 - end)) end += 1;
+  return withLine.slice(start, withLine.length - end).replace(/^\n+|\n+$/g, '');
+}
+
 // What each entry point sends in an ENABLED repository, built by the entry points themselves on stubbed
 // state, with the lines this file drives at their longest: [{ host, part, text, pieces }], `pieces`
 // naming the known lines the text holds, for the failure message.
@@ -212,9 +368,9 @@ function sessionTexts(gate) {
     // The cloud text reads the state from this computer's cache, where the read's age is recorded.
     const aged = longestEnabledState(gate, { aged: true });
     const { repo, registryOptions, identity } = scratchRepository(folder, aged);
-    const state = { ...worst, programme_records_bind: true, repository: REPOSITORY, repository_id: identity.repository_id, root: repo };
+    const state = { ...worst, programme_records_bind: true, repository: REPOSITORY, repository_id: identity.repository_id, root: CHECKOUT };
     const rows = worstCopyRows();
-    const programmeDeps = { home: HOME, cloudWorkflowFindings: () => rows, permissions: () => ({ checked: true, app: 'Codex', missing: 99, stale: 99, repo: { missing: 1, stale: 1 } }) };
+    const programmeDeps = { home: HOME, toolkitRoot: TOOLKIT_CHECKOUT, cloudWorkflowFindings: () => rows, permissions: () => ({ checked: true, app: 'Codex', missing: 99, stale: 99, repo: { missing: 1, stale: 1 } }) };
     const staleLines = gate.staleCopyLines(state, registryOptions, programmeDeps);
     const catchUp = worstCatchUp(folder);
     const slowLine = script('toolkit-slow-ci.cjs').sessionStartLine(SLOW_CI_NOTE);
@@ -226,27 +382,35 @@ function sessionTexts(gate) {
       repoCatchUp: { catchUp: () => catchUp }, slowCi: { peek: () => ({ note: SLOW_CI_NOTE, markShown: () => true }) }, keepThis: { text: () => '' },
       mergeHold: { recordPromptNote: () => ({ count: 0, note: '' }) },
     };
-    const desktop = { CLAUDE_CODE_ENTRYPOINT: 'claude-desktop' };
+    // A scratch home for every entry point, so no marker in this computer's own home (an update running
+    // beside the test) changes what it sends.
+    const home = path.join(folder, 'home');
+    const environment = extra => ({ HOME: home, USERPROFILE: home, ...extra });
+    const desktop = environment({ CLAUDE_CODE_ENTRYPOINT: 'claude-desktop' });
     const contextOf = output => output?.hookSpecificOutput?.additionalContext || '';
     const start = (source, environment) => contextOf(hook.respond('SessionStart', { cwd: repo, session_id: 'startup-text', source }, { ...options, environment, sessionRules: { record() {}, forget() {} } }));
     const message = given => contextOf(hook.respond('UserPromptSubmit', { cwd: repo, session_id: 'startup-text', prompt: 'Carry on.' }, {
-      ...options, environment: {}, deadline: require('node:perf_hooks').performance.now() + 60000, staleNotes: () => staleLines,
+      ...options, environment: environment(), deadline: require('node:perf_hooks').performance.now() + 60000, staleNotes: () => staleLines,
       sessionRules: { given: () => given, record() {}, forget() {} } }));
-    const cloudGate = { ...base, cloudSessionText: (cwd, given) => gate.cloudSessionText(cwd, { ...given, staleCopies: target => gate.staleCopyLines(target, registryOptions, programmeDeps) }) };
-    const cloud = contextOf(hook.respond('SessionStart', { cwd: repo, session_id: 'startup-text', source: 'startup' }, { ...options, gate: cloudGate, environment: { CLAUDE_CODE_REMOTE: 'true' } }));
+    const cloudGate = { ...base, cloudSessionText: (cwd, given) => gate.cloudSessionText(cwd, { ...given, staleCopies: target => gate.staleCopyLines({ ...target, root: CHECKOUT }, registryOptions, programmeDeps) }) };
+    const cloud = contextOf(hook.respond('SessionStart', { cwd: repo, session_id: 'startup-text', source: 'startup' }, { ...options, gate: cloudGate, environment: environment({ CLAUDE_CODE_REMOTE: 'true' }) }));
     // Codex prints its whole output; the bridge fails here, so its one-line warning stands in for it.
     const printed = [];
     console.log = (...args) => printed.push(args.join(' '));
     try {
-      codexStart.main(codexStart.HOOK_ARGS, { bridge: { run: () => ({ status: 1 }) }, input: { hook_event_name: 'SessionStart', session_id: 'startup-text', source: 'startup', cwd: repo }, environment: {},
+      codexStart.main(codexStart.HOOK_ARGS, { bridge: { run: () => ({ status: 1 }) }, input: { hook_event_name: 'SessionStart', session_id: 'startup-text', source: 'startup', cwd: repo }, environment: environment(),
         gate: { ...base, sessionLine: (cwd, given) => gate.sessionLine(cwd, { ...given, registryOptions, stateReader: () => state, programmeDeps }) },
         catchUp: { catchUp: () => catchUp }, slowCi: { note: () => SLOW_CI_NOTE } });
     } finally { console.log = saved.log; }
+    // The permissions line whole: what Codex's session line holds with it and not without it.
+    const codexLine = permissionsAtStart => gate.sessionLine(repo, { registryOptions, stateReader: () => state, programmeDeps, host: 'codex', permissionsAtStart });
+    const permissions = added(codexLine(false), codexLine(true));
+    if (!permissions.startsWith('Toolkit permissions: ')) throw new Error(`the permissions line was not found: ${permissions.slice(0, 80)}`);
     const lines = {
       'governed rules': copy.text, 'ENABLED line': gate.decidedLine(state, null, 'the Toolkit-governed rules below'), 'ENABLED line (age recorded)': gate.decidedLine(aged),
       'ENABLED line (rules with the message)': gate.decidedLine(state, null, 'the Toolkit-governed rules, which Toolkit adds to the first message after a chat starts or resumes'),
       'stale-copy line': staleLines.join('\n'), 'catch-up line': catchUp, 'slow-CI line': slowLine, 'desktop asking line': hook.ASKING_LINE, 'cloud line': hook.CLOUD_LINE,
-      'Codex bridge warning': codexStart.WARNING,
+      'Codex bridge warning': codexStart.WARNING, 'permissions line': permissions,
     };
     const entries = [
       ['Claude Code', 'session start after a compaction, ENABLED repository on a computer (desktop app)', start('compact', desktop)],
@@ -258,10 +422,7 @@ function sessionTexts(gate) {
     ];
     return entries.map(([host, part, text]) => {
       if (!text.trim()) throw new Error(`${host}: ${part} sent nothing`);
-      // The permissions line names this computer's own places, so it is found in the text.
-      const permissions = text.match(/Toolkit permissions: [^\n]*?nothing waits on it\./);
-      const known = { ...lines, 'permissions line': permissions ? permissions[0] : null };
-      const pieces = Object.entries(known).filter(([, piece]) => piece && text.includes(piece));
+      const pieces = Object.entries(lines).filter(([, piece]) => piece && text.includes(piece));
       return { host, part, text, pieces };
     });
   } finally {
@@ -315,7 +476,7 @@ function measure(input) {
   add('Claude Code', 'this repository\'s AGENTS.md', input.rootAgents, { limit: LIMITS.claudeInstructionFile, unit: 'characters', cap: HARD_CAP });
   const codexFiles = `${USER_SECTION}\n${input.globalBlock}\n\n${input.rootAgents}`.replace(/\n/g, '\r\n');
   add('Codex', 'global rules block (~/.codex/AGENTS.md)', input.globalBlock);
-  add('Codex', 'user AGENTS.md and this repository\'s AGENTS.md together, with CRLF', codexFiles, { limit: LIMITS.codexAgentsFiles, unit: 'bytes', cap: HARD_CAP }, [['global rules block', input.globalBlock], ['root AGENTS.md', input.rootAgents], ['a typical user section', USER_SECTION]]);
+  add('Codex', 'user AGENTS.md and this repository\'s AGENTS.md together, with CRLF', codexFiles, { limit: LIMITS.codexAgentsFiles, unit: 'bytes', cap: HARD_CAP }, [['global rules block', input.globalBlock], ['root AGENTS.md', input.rootAgents], ['a typical user section', USER_SECTION]].map(([name, text]) => [name, text.replace(/\n/g, '\r\n')]));
   // Session text: what the entry points send in an ENABLED repository (sessionTexts).
   add('Claude Code and Codex', 'governed rules', input.governedRules);
   for (const session of input.sessions) add(session.host, session.part, session.text, { limit: LIMITS.hookText, unit: 'bytes', cap: HARD_CAP }, session.pieces);
@@ -338,7 +499,18 @@ function measure(input) {
 // code points, never more than that.
 const sizeIn = (text, unit) => (unit === 'bytes' ? bytes(text) : text.length);
 
-// One line for each part over its limit, naming the app, the part, its size and what it is made of.
+// The text with each named piece taken out once, longest first: what no piece accounts for.
+function leftOver(text, pieces) {
+  let rest = text;
+  for (const [, piece] of [...pieces].sort((a, b) => b[1].length - a[1].length)) {
+    const at = rest.indexOf(piece);
+    if (at >= 0) rest = rest.slice(0, at) + rest.slice(at + piece.length);
+  }
+  return rest;
+}
+
+// One line for each part over its limit, naming the app, the part, its size and what it is made of:
+// its named pieces and, as `other text`, the rest.
 function check(parts) {
   const problems = [];
   for (const part of parts) {
@@ -347,7 +519,7 @@ function check(parts) {
     const size = sizeIn(part.text, part.unit);
     if (size <= allowed) continue;
     const of = part.cap < 1 ? ` (${Math.round(part.cap * 100)}% of the app's ${part.limit.toLocaleString('en-US')})` : '';
-    const pieces = part.pieces ? `; made of ${part.pieces.map(([name, text]) => `${name} ${sizeIn(text, part.unit).toLocaleString('en-US')}`).join(', ')}` : '';
+    const pieces = part.pieces ? `; made of ${[...part.pieces, ['other text', leftOver(part.text, part.pieces)]].map(([name, text]) => `${name} ${sizeIn(text, part.unit).toLocaleString('en-US')}`).join(', ')}` : '';
     problems.push(`${part.host}: ${part.part} is ${size.toLocaleString('en-US')} ${part.unit}, over ${allowed.toLocaleString('en-US')}${of}${pieces}. Shorten it, or move detail into a file read when needed.`);
   }
   return problems;
@@ -378,6 +550,6 @@ function report(parts) {
   ].join('\n');
 }
 
-module.exports = Object.freeze({ BRIDGE_INSTALLED_LINES, HARD_CAP, LIMITS, NOT_CHECKED, USER_SECTION, check, frontmatterField, load, measure, report, tokens });
+module.exports = Object.freeze({ HARD_CAP, LIMITS, NOT_CHECKED, SENT_LINES, USER_SECTION, check, entryFor, frontmatterField, leftOver, load, measure, report, sentLines, tokens });
 
 if (require.main === module) process.stdout.write(`${report(measure(load()))}\n`);

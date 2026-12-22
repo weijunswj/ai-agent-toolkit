@@ -31,11 +31,11 @@ test('a part grown past its app limit fails, naming the app and the part', () =>
         return { ...input, governedRules: grown, sessions };
       },
       expect: [
-        /^Claude Code: session start after a compaction, ENABLED repository on a computer \(desktop app\) is [\d,]+ bytes, over 9,500 \(95% of the app's 10,000\); made of governed rules [\d,]+, ENABLED line [\d,]+, stale-copy line [\d,]+, catch-up line [\d,]+, slow-CI line [\d,]+, desktop asking line [\d,]+\. /,
+        /^Claude Code: session start after a compaction, ENABLED repository on a computer \(desktop app\) is [\d,]+ bytes, over 9,500 \(95% of the app's 10,000\); made of governed rules [\d,]+, ENABLED line [\d,]+, stale-copy line [\d,]+, catch-up line [\d,]+, slow-CI line [\d,]+, desktop asking line [\d,]+, other text [\d,]+\. /,
         /^Claude Code: first message of a chat, ENABLED repository on a computer \(the governed rules\) is [\d,]+ bytes, over 9,500 .*; made of governed rules /,
         /^Claude Code: message after Toolkit moved during the chat .* is [\d,]+ bytes, over 9,500 .*; made of governed rules [\d,]+, stale-copy line /,
         /^Claude Code: session start, cloud session with one ENABLED repository is [\d,]+ bytes, over 9,500 .*; made of governed rules [\d,]+, ENABLED line \(age recorded\) [\d,]+, stale-copy line [\d,]+, cloud line /,
-        /^Codex: session start, ENABLED repository on a computer \(whole output\) is [\d,]+ bytes, over 9,500 .*; made of governed rules [\d,]+, ENABLED line [\d,]+, stale-copy line [\d,]+, catch-up line [\d,]+, slow-CI line [\d,]+, Codex bridge warning [\d,]+, permissions line /,
+        /^Codex: session start, ENABLED repository on a computer \(whole output\) is [\d,]+ bytes, over 9,500 .*; made of governed rules [\d,]+, ENABLED line [\d,]+, stale-copy line [\d,]+, catch-up line [\d,]+, slow-CI line [\d,]+, Codex bridge warning [\d,]+, permissions line [\d,]+, other text [\d,]+\. /,
       ],
     },
     {
@@ -56,7 +56,7 @@ test('a part grown past its app limit fails, naming the app and the part', () =>
       change: input => ({ ...input, rootAgents: `${input.rootAgents}${'x'.repeat(38001 - input.rootAgents.length)}` }),
       expect: [
         /^Claude Code: this repository's AGENTS\.md is 38,001 characters, over 38,000 /,
-        /^Codex: user AGENTS\.md and this repository's AGENTS\.md together, with CRLF is [\d,]+ bytes, .*root AGENTS\.md 38,001/,
+        /^Codex: user AGENTS\.md and this repository's AGENTS\.md together, with CRLF is [\d,]+ bytes, .*root AGENTS\.md 38,\d{3}, /,
       ],
     },
     {
@@ -92,7 +92,23 @@ test('a part grown past its app limit fails, naming the app and the part', () =>
     const problems = problemsWith(change);
     assert.equal(problems.length, expect.length, `${name}: ${JSON.stringify(problems)}`);
     expect.forEach((pattern, index) => assert.match(problems[index], pattern, name));
+    // What a failure says it is made of adds up to its size: the named pieces and the other text.
+    for (const problem of problems.filter(each => each.includes('; made of '))) {
+      const [, size] = problem.match(/ is ([\d,]+) /);
+      const sizes = problem.split('; made of ')[1].replace(/\. Shorten it.*$/, '').split(', ').map(each => Number(each.match(/([\d,]+)$/)[1].replace(/,/g, '')));
+      assert.equal(sizes.reduce((sum, each) => sum + each, 0), Number(size.replace(/,/g, '')), problem);
+    }
   }
+});
+
+// A line the check does not know of shows as other text: the failure says how much of the size no
+// named piece accounts for.
+test('a new line in a session text fails, its size shown as other text', () => {
+  const extra = `New line. ${'x'.repeat(390)}`;
+  const problems = problemsWith(input => ({ ...input, sessions: input.sessions.map((session, index) => (index === 0 ? { ...session, text: `${session.text}${extra}\n` } : session)) }));
+  assert.equal(problems.length, 1, JSON.stringify(problems));
+  const other = Number(problems[0].match(/, other text ([\d,]+)\. /)[1].replace(/,/g, ''));
+  assert.ok(other >= 401, problems[0]);
 });
 
 test('a fixed field exactly at its app limit passes', () => {
@@ -137,36 +153,60 @@ test('the session text is what the entry points send, with each driven line in i
   for (const session of shipped.sessions) assert.equal(/Toolkit permissions: /.test(session.text), session.host === 'Codex', `${session.host}: ${session.part}`);
 });
 
-// The notes name what each app's start sends that the check does not drive, and nothing it never sends.
-test('the not-checked notes name the lines left out, per app', () => {
+// Every line the senders can word is listed (SENT_LINES), and every entry is a line they still word: a
+// new line fails here until it is driven or named, so the notes stay exact as the code changes.
+test('every line the senders can send has an entry, and every entry is one they send', () => {
+  const found = startup.sentLines();
+  assert.ok(found.length >= 60, `${found.length} lines found`);
+  const used = new Set();
+  for (const line of found) {
+    const entry = startup.entryFor(line);
+    assert.ok(entry, `${line.file} ${line.fn} can send a line with no entry in SENT_LINES; drive it in sessionTexts or name it in NOT_CHECKED: ${line.text.slice(0, 120)}`);
+    used.add(entry);
+    if (entry.guard) assert.ok(line.guard.includes(entry.guard), `${entry.fn} ${entry.opens}: printed under ${line.guard || 'no condition'}, not ${entry.guard}`);
+  }
+  for (const entry of startup.SENT_LINES) assert.ok(used.has(entry), `no longer sent, remove the entry: ${entry.file} ${entry.fn} ${entry.opens}`);
+});
+
+// Each listed line is measured, named in the notes, or one the session text never gets, with why.
+test('each listed line is driven, named in the notes, or kept out with a reason', () => {
   const notes = startup.NOT_CHECKED.join('\n');
-  // Measured now, so not listed as left out: the catch-up, slow-CI and permissions lines.
+  // A text holds a driven line's opening words when it holds their fixed parts in order (each ${} is a value).
+  const holds = (text, opens) => { let at = 0; return opens.split('${}').every(part => { const found = text.indexOf(part, at); at = found + part.length; return found >= 0; }); };
+  for (const entry of startup.SENT_LINES) {
+    if (entry.how === 'named') assert.ok(notes.includes(entry.name), `NOT_CHECKED does not name ${entry.name}`);
+    else if (entry.how === 'driven') assert.ok(shipped.sessions.some(session => holds(session.text, entry.opens)), `no session text holds the driven line ${entry.opens}`);
+    else assert.ok(entry.how === 'other' && entry.why, `${entry.fn} ${entry.opens}: driven, named or other with a reason`);
+  }
+  // The lines the notes once left out are named now.
+  for (const name of [/the settings-drift line/, /default-branch protection cannot be confirmed because of workflow files/, /GitHub refused to start a workflow/, /rows that could not be read/, /the sync complete line, after it wrote an update report/]) assert.match(notes, name);
+  // Measured, so not listed as left out: the catch-up, slow-CI and permissions lines.
   assert.doesNotMatch(notes, /catch-up line that leads|slow-CI line|out-of-date permissions line, joined whole/);
-  // Left out, and named: the first-check line, and the catch-up line's list of replaced files.
-  assert.match(notes, /the first-check line \(this computer has not checked the Governance App and the evidence store yet\)/);
-  assert.match(notes, /the catch-up line that names the untracked files it replaced/);
   // Claude Code's start never sends the permissions line, and its notes say so instead of listing it.
   assert.match(notes, /Claude Code's session start never sends the out-of-date permissions line/);
+  // The bridge note says which copies print what.
+  assert.match(notes, /The installed plugin's bridge prints these lines, each only in its case: /);
+  assert.match(notes, /A copy that is not the installed plugin prints its own lines: /);
   // The Codex skill list budget note is whole: a configured max_context_tokens replaces the window.
   assert.match(notes, /Codex skill list total: 2% of the context window .*, or 8,000 characters when the window is not known; a configured max_context_tokens replaces the context window in that 2%/);
 });
 
-// The bridge note says which copies print and when, and each installed-plugin line it names is one the
-// bridge prints.
-test('the bridge note names the lines the installed plugin prints, and when', () => {
-  const fs = require('node:fs');
-  const path = require('node:path');
-  const note = startup.NOT_CHECKED.find(line => line.startsWith('Claude Code alone, the bridge hook:'));
-  assert.ok(note, 'a bridge note');
-  assert.doesNotMatch(note, /comes only from a copy that is not the installed plugin/);
-  assert.match(note, /The installed plugin's bridge prints only when something needs saying: /);
-  assert.match(note, /A copy that is not the installed plugin also prints /);
-  assert.ok(startup.BRIDGE_INSTALLED_LINES.length >= 7, 'the installed lines are listed');
-  for (const { when, file, prints } of startup.BRIDGE_INSTALLED_LINES) {
-    assert.ok(note.includes(when), `the note names: ${when}`);
-    const source = fs.readFileSync(path.join(__dirname, '..', 'scripts', file), 'utf8');
-    assert.ok(source.includes(prints), `${file} prints ${prints}`);
+// The named pieces are whole: what no piece accounts for is the separators and a few fixed words, so a
+// piece found only in part would leave its rest here.
+test('what the named pieces leave over is separators and fixed words', () => {
+  const fixed = ['Toolkit changed in this chat from ', 'Repositories in this session:', '- example-owner/', 'The Toolkit-governed rules below bind only '];
+  for (const session of shipped.sessions) {
+    for (const line of startup.leftOver(session.text, session.pieces).split('\n').map(each => each.trim()).filter(Boolean)) {
+      assert.ok(fixed.some(words => line.startsWith(words)), `${session.host}: ${session.part}: text no piece accounts for: ${line.slice(0, 120)}`);
+    }
   }
+});
+
+// The paths the lines print are fixed, so the size is the same on every computer.
+test('no session text names a folder of this computer', () => {
+  const os = require('node:os');
+  const places = [os.tmpdir(), os.homedir()].flatMap(place => [place, place.replace(/\\/g, '/')]);
+  for (const session of shipped.sessions) for (const place of places) assert.ok(!session.text.includes(place), `${session.host}: ${session.part} names ${place}`);
 });
 
 test('the typical user section is about the size of a real one', () => {
