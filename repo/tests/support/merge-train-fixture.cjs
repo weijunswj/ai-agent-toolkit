@@ -32,7 +32,7 @@ const MEMBER_BODY = 'Change.\n\nUAT: NOT_REQUIRED (internal)\n';
 // it: the signed-in account, which opened train #50, and each member's review verdict ([pr, head, tier]).
 const VIEWER = 'example-builder';
 const routeFacts = (trainHead, members) => ({
-  viewer: VIEWER,
+  viewer: VIEWER, merge_states: { 50: 'clean' },
   pulls: [{ number: 50, draft: false, user: { login: VIEWER, type: 'User' }, base: { ref: 'main' }, head: { sha: trainHead } }],
   comments: Object.fromEntries(members.map(([pr, head, tier = 'NORMAL']) => [pr, [{ body: `Toolkit-G2: PASS ${head} tier=${tier}`, user: { login: VIEWER }, author_association: 'OWNER', created_at: '2026-12-16T00:00:00Z' }]])),
 });

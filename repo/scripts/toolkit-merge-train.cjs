@@ -11,7 +11,8 @@
 // rebuild them on the combined tree, commit the boarding merge with a Train-Regenerated trailer and record
 // them under the member's "regenerated" (catchup its merge of main, under "catchups"), and verify and the
 // fresh build replay that same rebuild. The script never
-// merges, pushes or writes to GitHub: `land` only checks, then names the train pull request and the
+// merges or pushes, and writes to GitHub only to close the train pull request a rebuild replaced
+// (close-replaced): `land` only checks, then names the train pull request and the
 // exact head the merging agent may merge, by the repository's normal merge route.
 //
 //   node repo/scripts/toolkit-merge-train.cjs find   --out <file> [--pr <n,n,...>] [--next-train] [--live <file>] [--json]   (toolkit-merge-train-finder.cjs)
@@ -23,6 +24,7 @@
 //   node repo/scripts/toolkit-merge-train.cjs split  --manifest <file> --out-prefix <path> [--json]
 //   node repo/scripts/toolkit-merge-train.cjs eject  --manifest <file> --branch <train branch> --pr <member PR> --reason <text> [--main <ref>] [--out <file>] [--json]
 //   node repo/scripts/toolkit-merge-train.cjs land   --manifest <file> --pr <train PR> --head <sha> [--main <ref>] [--live <file>] [--json]
+//   node repo/scripts/toolkit-merge-train.cjs close-replaced --manifest <new train's manifest> --pr <new train PR> [--main <ref>] [--json]   (toolkit-merge-train-replace.cjs)
 //   node repo/scripts/toolkit-merge-train.cjs load   [--json]
 //
 // load only reads: the open-PR cap's load (INT-TK421-1643), the very read `programme.cjs assign` refuses a
@@ -47,6 +49,7 @@
 //                    "regenerated": ["README.md", ...]   (written by build and join: generated files its boarding rebuilt) } ],
 //     "major": true,   (written by build --major: the owner chose a major release)
 //     "onto": { "pr": 40, "branch": "<train branch>", "head": "<40-hex train head>" },   (optional: written by find, or by build for a train stacked by --onto)
+//     "replaces": { "pr": 40, "branch": "<old train branch>", "head": "<40-hex>" },   (written by build --replaces, for close-replaced)
 //     "carried": [ { <a member entry>, "by": <the member whose head holds it> } ],   (written by build and join)
 //     "catchups": [ { "commit": "<merge of main>", "regenerated": ["README.md", ...] } ] }   (written by catchup: generated files it rebuilt)
 // A carried pull request boards inside another member's head instead of by a merge of its own; GitHub
@@ -78,7 +81,7 @@
 // is on, naming the rebuild on a new branch (<branch>-r2, -r3, ...) with --replaces <that train PR>:
 // that build counts the replaced train (and trains stacked on it) as its own, keeps the manifest's
 // "separate" reason, and names the steps that push the new branch, open its pull request and close the
-// one it replaces (and any train stacked on it). --onto another train's head combines new
+// one it replaces (close-replaced, which closes nothing else). --onto another train's head combines new
 // members while that train waits on CI: such a stacked train takes no bump and cannot land until
 // the earlier train has merged. Trains stack by default: build takes the manifest's "onto" (find
 // writes it while a train pull request is open) as --onto, at the exact head find saw, and prints the
@@ -87,7 +90,8 @@
 // and trains stacked on it, naming the train to stack onto; --separate "<reason>" builds on main
 // beside it on purpose and records the reason in the manifest. Then catchup --branch <the stacked train's branch>, in a temporary
 // worktree of its own like join, merges main in as one merge commit (no rebuild and no force-push), adds
-// the one bump and moves the branch forward; a main that does
+// the one bump and moves the branch forward (a train with its bump on already takes a newer main the same way,
+// its old bump reverted first: toolkit-merge-train-catchup.cjs); a main that does
 // not merge cleanly is refused, never hand-fixed, unless every conflicted file is one the train rebuilds. A stacked train that ejected a member (its head is
 // a recorded eject revert) still catches up; catchup drops the manifest's "stacked" and "onto". catchup
 // refuses, leaving the train as it was, when the result would not equal a fresh build (below). --out writes the boarded manifest, with the
@@ -172,7 +176,8 @@
 // as running for ten minutes after main's head was committed; --live's "main_checks", "main_workflow_runs"
 // and "main_statuses" list those (as find reads them) and "main_committed_at" that time, none listed and
 // no time meaning none running), re-runs verify, requires main to be inside the train (else main moved:
-// rebuild), every member's pull request open at its boarded head, the train pull request at --head with
+// rebuild), every member's pull request open at its boarded head, the train pull request at --head, called ready to merge
+// by GitHub too (readMergeState: it may require a check the binding does not list), with
 // every required check the merged binding lists GREEN there (required-checks.cjs, the reader every
 // merge path shares, each check passing only from its own workflow file at the commit the merged
 // binding was read from; --live's "checks", "workflow_runs" and "statuses" for that SHA), and an owner OK
@@ -192,7 +197,7 @@
 // toolkit-auto-merge-eligible.cjs at the train head, no member is RISKY and the merge hold's own check of the
 // pull request (toolkit-standing-merge.cjs) finds nothing that waits; else `owner` (a merge
 // card), with the reasons. --live reads those pull request facts from a JSON file
-// ({"<number>": {"state": "OPEN", "head": "<sha>", "body": "<live body>", "base": "<branch>", "title": "<title, optional>"}}, with "default_branch" and "pulls" in find's format) instead of `gh api`
+// ({"<number>": {"state": "OPEN", "head": "<sha>", "body": "<live body>", "base": "<branch>", "title": "<title, optional>"}}, with "default_branch", "pulls" and "merge_states" in find's format) instead of `gh api`
 // (REST); a member entry with no body is refused, never read as NOT_REQUIRED. A ready land says the
 // merge step plainly (merge_step). Route owner, where the merge guard asks: the agent runs the named
 // merge after giving its external effects, and the guard refuses it and shows its card (with task
@@ -235,12 +240,14 @@ const EJECT_PR_TRAILER = 'Train-Eject-PR';
 const { LandingCommands } = require('./toolkit-landing-commands.cjs'); // its steps' commands, by installed path
 const commands = new LandingCommands();
 // The steps the train prints, and why build or join leaves a pull request off.
-const { CONFLICT, CONFLICT_PATH, INSIDE, JOIN_CONFLICT, NO_AGENT_UAT, ON_MAIN, ON_STACKED, UNLISTED_BELOW, ejectedNext, rebuildLine, rebuildOf, rebuildStep, replaceSteps, stackSteps, offBase, ownerOkStep } = require('./toolkit-merge-train-steps.cjs');
+const { CATCH_UP, CATCH_UP_FIRST, CONFLICT, CONFLICT_PATH, INSIDE, JOIN_CONFLICT, NO_AGENT_UAT, ON_MAIN, ON_STACKED, UNLISTED_BELOW, ejectedNext, mergeStateLine, rebuildLine, rebuildOf, rebuildStep, REBUILD_ON_MAIN, replaceSteps, stackSteps, offBase, ownerOkStep } = require('./toolkit-merge-train-steps.cjs');
 const stack = new (require('./toolkit-merge-train-stack.cjs').TrainStack)({ git, isAncestor, openTrains: finder.openTrains, fail: message => { throw new TrainError(message, 1); }, steps: require('./toolkit-merge-train-steps.cjs') });
+const { TrainCatchup } = require('./toolkit-merge-train-catchup.cjs');
+const { PullRequestCalls, TrainReplacement } = require('./toolkit-merge-train-replace.cjs');
 const MAX_MEMBERS = require('../../skills/github-program-reconciler/scripts/landing-route.cjs').TRAIN_CAP;
-const COMMANDS = Object.freeze(['find', 'build', 'join', 'catchup', 'verify', 'body', 'split', 'land', 'eject', 'load']);
+const COMMANDS = Object.freeze(['find', 'build', 'join', 'catchup', 'verify', 'body', 'split', 'land', 'eject', 'close-replaced', 'load']);
 // The commands that start, grow or land a train; the others only check or unwind one.
-const SWITCHED = Object.freeze(['find', 'build', 'join', 'catchup', 'land']);
+const SWITCHED = Object.freeze(['find', 'build', 'join', 'catchup', 'land', 'close-replaced']);
 
 class TrainError extends Error {
   constructor(message, code = 2) { super(message); this.code = code; }
@@ -352,10 +359,10 @@ function checkManifest(value) {
   for (const flag of ['stacked', 'major']) {
     if (value[flag] !== undefined && typeof value[flag] !== 'boolean') throw new TrainError(`"${flag}" must be true or false`);
   }
-  if (value.onto !== undefined) {
-    const onto = value.onto;
-    if (!onto || !Number.isInteger(onto.pr) || onto.pr <= 0 || !SHA.test(onto.head || '') || !plainRef(onto.branch)) {
-      throw new TrainError('"onto" must name the open train to stack onto: { "pr": <number>, "branch": "<plain ref>", "head": "<full SHA>" }');
+  for (const [key, what] of [['onto', 'the open train to stack onto'], ['replaces', 'the open train this one replaces']]) {
+    const named = value[key];
+    if (named !== undefined && (!named || !Number.isInteger(named.pr) || named.pr <= 0 || !SHA.test(named.head || '') || !plainRef(named.branch))) {
+      throw new TrainError(`"${key}" must name ${what}: { "pr": <number>, "branch": "<plain ref>", "head": "<full SHA>" }`);
     }
   }
   if (value.separate !== undefined && (typeof value.separate !== 'string' || !value.separate.trim() || value.separate.includes('\n'))) {
@@ -653,6 +660,9 @@ function build(cwd, manifest, options) {
   delete manifest.catchups;
   delete manifest.rebumps; // a join's bump reverts are not on a rebuilt train, and verify looks for each
   if (!stacked) delete manifest.onto;
+  // The train this build replaces, as it is now: the one pull request close-replaced may close.
+  if (replaced) manifest.replaces = { pr: replaced.pr, branch: replaced.branch, head: replaced.head };
+  else delete manifest.replaces;
   // Stacked by --onto, it records the open train of ours at that head as its onto, as find does, for join.
   const at = stacked && !manifest.onto ? trains.find(entry => entry.head === onto && plainRef(entry.branch)) : null;
   if (at) manifest.onto = { pr: at.pr, branch: at.branch, head: onto };
@@ -727,7 +737,7 @@ function makeTrain(cwd, tree, { manifest, options, branch, main, onto, stacked, 
   return {
     ok: boarded.length > 0, branch, head, main, onto, stacked, level, bump, boarded: boarded.map(member => member.pr), carried: carried.map(entry => entry.pr), ejected: out.ejected,
     ...(separate ? { separate } : {}), ...(replace ? { replaces: replace.replaced.pr } : {}), next: ejectedNext(out.ejected, under),
-    steps: boarded.length ? [...(replace ? replaceSteps(replace.replaced, branch, { stacked, above: replace.above, defaultBranch: unlisted.open.defaultBranch }) : []), ...(under ? stackSteps(under, branch, unlisted.open.defaultBranch, options) : [])] : [],
+    steps: boarded.length ? [...(replace ? replaceSteps(replace.replaced, branch, { stacked, above: replace.above, defaultBranch: unlisted.open.defaultBranch, manifest: options.out || options.manifest }) : []), ...(under ? stackSteps(under, branch, unlisted.open.defaultBranch, options) : [])] : [],
   };
 }
 
@@ -781,6 +791,7 @@ function join(cwd, manifest, options) {
   manifest = stack.judged(cwd, manifest, main, start);
   const base = stack.base(cwd, manifest, main, { pr: add.join.pr, branch });
   const checked = verify(cwd, manifest, { main: base, head: start, stackedNoBump: true });
+  if (!checked.ok && base === main && !isAncestor(cwd, main, start)) return { ok: false, branch, head: start, main, problems: [`nothing joined: ${CATCH_UP_FIRST(branch, options)}`, ...checked.problems] };
   if (!checked.ok) return { ok: false, branch, head: start, main, problems: ['the train does not verify at the head find saw, so nothing joined', ...checked.problems] };
   // An open pull request a joiner holds but neither manifest lists would land unseen with the train.
   const { open, problem } = openPulls(cwd, manifest, options, 'join', [[[add.join.pr], 'train'], [joiners.map(member => member.pr), '']]);
@@ -904,40 +915,9 @@ function trainBranch(cwd, options, command) {
   return { branch, start: start.stdout };
 }
 
-function catchup(cwd, manifest, options) {
-  const { branch, start } = trainBranch(cwd, options, 'catchup');
-  const main = resolve(cwd, options.main, '--main');
-  const missing = manifest.members.filter(member => !isAncestor(cwd, member.head, start)).map(member => `#${member.pr}`);
-  if (missing.length) throw new TrainError(`${branch} is not this train: ${missing.join(', ')} not on it`, 1);
-  if (isAncestor(cwd, main, start)) throw new TrainError('main is already inside the train; nothing to catch up', 1);
-  // A stacked train ends in a merge, or in a recorded eject revert once a member left it; a plain
-  // commit at the end is a bump, so the train is not stacked.
-  const [tip, ...tipParents] = git(cwd, ['rev-list', '--parents', '-n', '1', start]).stdout.split(/\s+/);
-  const recorded = new Set(recordedReverts(manifest).map(revert => revert.commit));
-  if (tipParents.length !== 2 && !recorded.has(tip)) {
-    throw new TrainError('the train already carries its bump: only a stacked train (built with --onto) catches up; rebuild this one on main', 1);
-  }
-  return inScratchTree(cwd, start, tree => {
-    const merged = merges.merge(tree, main, `Merge train: catch up with main at ${main.slice(0, 12)}`, { catchUp: true });
-    if (!merged.ok) return { ok: false, branch, head: start, main, problems: [`main does not merge cleanly into the train${merged.why}: eject the clashing member (split or rebuild without it), never hand-fix`] };
-    const rebuilt = merged.regenerated ? { catchups: [...(manifest.catchups || []), { commit: git(tree, ['rev-parse', 'HEAD']).stdout, regenerated: merged.regenerated }] } : null;
-    const { level } = trainBump(tree, manifest, 'HEAD', main);
-    let bump = null;
-    // A catch-up merge with no bump after it would not verify, so a failed bump moves nothing.
-    try { bump = commitBump(tree, manifest, main, landing(manifest)); } catch (error) { return { ok: false, branch, head: start, main, level, problems: [error.message] }; }
-    const head = git(tree, ['rev-parse', 'HEAD']).stdout;
-    const unequal = landingEquivalence(cwd, manifest, main, head, true);
-    if (unequal.length) return { ok: false, branch, head: start, main, level, problems: ['nothing was caught up', ...unequal] };
-    git(cwd, ['branch', '--force', branch, head]);
-    // Caught up on main with its bump, the train is no longer stacked, so land no longer refuses it.
-    // The train it stacked onto has landed, so "onto" goes too: a later rebuild starts from main.
-    if ((manifest.stacked || manifest.onto || rebuilt) && (options.out || options.manifest)) {
-      const { stacked, onto, ...rest } = manifest;
-      fs.writeFileSync(options.out || options.manifest, `${JSON.stringify({ ...rest, ...rebuilt }, null, 2)}\n`);
-    }
-    return { ok: true, branch, head, main, level, bump };
-  });
-}
+// Brings main into a train on its branch (toolkit-merge-train-catchup.cjs).
+const catchup = (cwd, manifest, options) => new TrainCatchup({ git, resolve, isAncestor, inScratchTree, cleanMergeTree, commitBump, landing, landingEquivalence, merges, recordedReverts, trainBranch, trainBump, verify,
+  rebuildHint: REBUILD_ON_MAIN, fail: message => { throw new TrainError(message, 1); } }).run(cwd, manifest, options);
 
 function eject(cwd, manifest, options) {
   if (!Number.isInteger(options.pr) || options.pr <= 0) throw new TrainError('--pr must be the member pull request to eject');
@@ -1107,6 +1087,7 @@ function verify(cwd, manifest, options) {
   const leftByHead = new Map(left.map(entry => [entry.head, entry]));
   const catchups = new Map((manifest.catchups || []).map(entry => [entry.commit, entry.regenerated]));
   const reverts = new Map(recordedReverts(manifest).map(revert => [revert.commit, revert]));
+  const undone = new Set([...reverts.values()].map(revert => revert.of));
   const seen = new Map();
   const listed = git(cwd, ['rev-list', '--first-parent', '--reverse', '--parents', `${main}..${head}`]).stdout;
   const commits = listed ? listed.split('\n').map(line => line.trim().split(/\s+/)) : [];
@@ -1156,7 +1137,9 @@ function verify(cwd, manifest, options) {
       return;
     }
     plain.push(index);
-    const reason = reproducesBump(cwd, manifest, commit, parents[0], main);
+    // A bump the train reverted later was made on the main it held then, which a catch-up may have moved past.
+    const on = undone.has(commit) ? git(cwd, ['merge-base', main, commit]).stdout : main;
+    const reason = reproducesBump(cwd, manifest, commit, parents[0], on);
     if (reason) problems.push(`${short}: ${reason}`);
   });
   const last = commits.length - 1;
@@ -1354,19 +1337,19 @@ function split(manifest, prefix) {
   return { ok: true, halves: files };
 }
 
-// A pull request as land reads it, { state, head, body, base }: --live's entry for it, or GitHub's REST answer.
+// A pull request as land reads it, { state, head, body, base, title, branch }: --live's entry for it, or GitHub's REST answer.
 function livePr(repository, number, liveFile) {
   if (liveFile) {
     const facts = JSON.parse(fs.readFileSync(liveFile, 'utf8'))[String(number)];
     if (!facts) throw new TrainError(`--live has no entry for #${number}`);
-    return { state: facts.state, head: facts.head, body: facts.body, base: facts.base, title: facts.title };
+    return { state: facts.state, head: facts.head, body: facts.body, base: facts.base, title: facts.title, branch: facts.branch };
   }
   if (!repository) throw new TrainError('land needs "repository" in the manifest to read pull requests');
   // REST, not `gh pr view`: some hosts (cloud sessions among them) refuse GitHub's GraphQL API.
   const result = spawnSync('gh', ['api', `repos/${repository}/pulls/${number}`], { encoding: 'utf8', windowsHide: true, maxBuffer: 16 * 1024 * 1024 });
   if (result.error || result.status !== 0) throw new TrainError(`could not read #${number}: ${result.error ? result.error.message : (result.stderr || '').trim()}`);
   const value = JSON.parse(result.stdout);
-  return { state: value.merged ? 'MERGED' : String(value.state || '').toUpperCase(), head: value.head && value.head.sha, body: typeof value.body === 'string' ? value.body : '', base: value.base && value.base.ref, title: typeof value.title === 'string' ? value.title : '' };
+  return { state: value.merged ? 'MERGED' : String(value.state || '').toUpperCase(), head: value.head && value.head.sha, body: typeof value.body === 'string' ? value.body : '', base: value.base && value.base.ref, title: typeof value.title === 'string' ? value.title : '', branch: value.head?.ref };
 }
 
 // The check contexts at `sha` (required-checks.cjs): --live's "checks", "workflow_runs" and "statuses"
@@ -1457,12 +1440,18 @@ function land(cwd, manifest, options) {
   if (mainCi.state !== 'done') problems.push(mainCi.state === 'running'
     ? `main's required checks are still running at ${main.slice(0, 12)}: the train takes joiners until they finish (find, then join), then lands`
     : `main's checks at ${main.slice(0, 12)} could not be read: ${mainCi.why}, then land`);
-  if (!judged.stacked && !isAncestor(cwd, main, checked.head)) problems.push('main moved since the train was built: rebuild it on main and rerun CI');
+  const moved = !judged.stacked && !isAncestor(cwd, main, checked.head);
+  if (moved) problems.push(`main moved since the train was built: ${CATCH_UP(options)}; land once its CI passes at the new head`);
   const train = livePr(manifest.repository, options.pr, options.live);
   if (train.state !== 'OPEN') problems.push(`the train pull request #${options.pr} is ${train.state}`);
   if (train.head !== options.head) problems.push(`the train pull request head is ${String(train.head).slice(0, 12)}, not ${options.head.slice(0, 12)}`);
   const checksProblem = trainChecksProblem(cwd, manifest, options.head, options);
   if (checksProblem) problems.push(checksProblem);
+  else {
+    // The merged binding may not list every check GitHub requires, so GitHub's own answer counts too.
+    const state = options.live ? new finder.LiveFacts(options.live).mergeState(options.pr) : finder.readMergeState(manifest.repository, options.pr);
+    if (!finder.MERGES.includes(state) && !(moved && ['behind', 'dirty'].includes(state))) problems.push(mergeStateLine(state, { pr: options.pr, head: options.head, branch: train.branch }, options));
+  }
   // A carried pull request is checked as a member is: GitHub marks it
   // merged with the train.
   const words = new ClosingWords(manifest.repository, landing(manifest));
@@ -1709,10 +1698,10 @@ function findLoad(cwd, options) {
   try { return { load: readLoad(cwd, options).line }; } catch (error) { return { load: `not read: ${error.message}` }; }
 }
 
-// `registryOptions` and `programmeDeps` are only for tests (an isolated Toolkit user-state folder, and
-// the programme read's GitHub and store).
-function run(argv, cwd = process.cwd(), { registryOptions, programmeDeps } = {}) {
-  const options = { ...parseArgs(argv), ...(registryOptions ? { registryOptions } : {}), ...(programmeDeps ? { programmeDeps } : {}) };
+// `registryOptions`, `programmeDeps` and `pullCalls` are only for tests (an isolated Toolkit user-state folder, the
+// programme read's GitHub and store, and what stands in for close-replaced's calls to GitHub).
+function run(argv, cwd = process.cwd(), { registryOptions, programmeDeps, pullCalls } = {}) {
+  const options = { ...parseArgs(argv), ...(registryOptions ? { registryOptions } : {}), ...(programmeDeps ? { programmeDeps } : {}), ...(pullCalls ? { pullCalls } : {}) };
   if (options.command === 'load') return { ok: true, command: 'load', ...readLoad(cwd, options) };
   if (SWITCHED.includes(options.command)) requireTrains(cwd, options);
   if (options.command === 'find') {
@@ -1731,7 +1720,18 @@ function run(argv, cwd = process.cwd(), { registryOptions, programmeDeps } = {})
     return split(manifest, options.outPrefix);
   }
   if (options.command === 'eject') return eject(cwd, manifest, options);
+  if (options.command === 'close-replaced') return closeReplaced(cwd, manifest, options);
   return land(cwd, manifest, options);
+}
+
+// Closes the open train pull request this manifest's train replaces, and no other (toolkit-merge-train-replace.cjs).
+function closeReplaced(cwd, manifest, options) {
+  if (!Number.isInteger(options.pr) || options.pr <= 0) throw new TrainError('--pr must be the new train pull request number');
+  if (!manifest.repository) throw new TrainError('close-replaced needs "repository" in the manifest');
+  if (options.live && !options.pullCalls) throw new TrainError('close-replaced closes a pull request on GitHub, so it reads GitHub itself: drop --live');
+  const facts = options.live ? new finder.LiveFacts(options.live, manifest.repository) : new finder.GitHubFacts(manifest.repository, { batch: true });
+  const survey = new finder.LandingSurvey(cwd, { facts, maxMembers: MAX_MEMBERS, registryOptions: options.registryOptions });
+  return new TrainReplacement({ train: { git, isAncestor, landing, resolve, stack, verify }, calls: options.pullCalls || new PullRequestCalls(manifest.repository) }).run(cwd, manifest, options, survey);
 }
 
 // A result as the command prints it without --json.

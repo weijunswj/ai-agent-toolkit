@@ -95,7 +95,7 @@ test('M2: join\'s refusal for a joiner inside an earlier member prints the step 
   assert.equal(run(f, 'verify', '--manifest', first.out, '--head', rebuilt.head, '--main', 'main').ok, true);
   // The new train pull request (#51 on the new branch) lands; #50 was closed by build's step.
   const land = path.join(f.root, 'land.json');
-  fs.writeFileSync(land, JSON.stringify({ default_branch: 'main', ...checkFacts.live(rebuilt.head, checkFacts.GREEN), 51: { state: 'OPEN', base: 'main', head: rebuilt.head }, 2: { state: 'OPEN', head: m, body: MEMBER_BODY }, 7: { state: 'OPEN', head: j, body: MEMBER_BODY },
+  fs.writeFileSync(land, JSON.stringify({ default_branch: 'main', ...checkFacts.live(rebuilt.head, checkFacts.GREEN), merge_states: { 51: 'clean' }, 51: { state: 'OPEN', base: 'main', head: rebuilt.head }, 2: { state: 'OPEN', head: m, body: MEMBER_BODY }, 7: { state: 'OPEN', head: j, body: MEMBER_BODY },
     pulls: [...JSON.parse(fs.readFileSync(openPulls(f, 'land-open', [[7, j], [2, m]]), 'utf8')).pulls, trainPullOf(51, 'toolkit-train/one-r2', rebuilt.head, read(first.out))] }));
   const landed = run(f, 'land', '--manifest', first.out, '--pr', '51', '--head', rebuilt.head, '--main', 'main', '--live', land);
   assert.equal(landed.ok, true, JSON.stringify(landed.problems));
@@ -110,7 +110,7 @@ test('M2: land and a rebuild of an open train name that step for an unlisted pul
   const trainPull = { number: 50, draft: false, user: { login: 'example-builder' }, base: { ref: 'main' }, head: { sha: head, ref: 'toolkit-train/one', repo: { full_name: 'example/repo' } }, body: train.body(train.checkManifest(read(first.out))) };
   const pulls = [...JSON.parse(fs.readFileSync(openPulls(f, 'open', [[7, j], [2, m]]), 'utf8')).pulls, trainPull];
   const live = path.join(f.root, 'live.json');
-  fs.writeFileSync(live, JSON.stringify({ default_branch: 'main', ...checkFacts.live(head, checkFacts.GREEN), 50: { state: 'OPEN', base: 'main', head }, 2: { state: 'OPEN', head: m, body: MEMBER_BODY }, viewer: 'example-builder', pulls }));
+  fs.writeFileSync(live, JSON.stringify({ default_branch: 'main', ...checkFacts.live(head, checkFacts.GREEN), merge_states: { 50: 'clean' }, 50: { state: 'OPEN', base: 'main', head }, 2: { state: 'OPEN', head: m, body: MEMBER_BODY }, viewer: 'example-builder', pulls }));
   const step = `${boardStep(7, first.out, 'toolkit-train/one-r2', 50)}; or close #7 or push its next commit first`;
   const inside = `#7 is open and not on this train's manifest, but its head ${j.slice(0, 12)} is inside the train (#2's head holds it): GitHub would mark it merged when the train lands without the train counting it. To board it, ${step}`;
   const landed = run(f, 'land', '--manifest', first.out, '--pr', '50', '--head', head, '--main', 'main', '--live', live);
@@ -154,7 +154,7 @@ test('M3: land refuses a row ejected before boarding whose live head moved insid
   const live = path.join(f.root, 'live.json');
   // #4's author drops the conflicting commit: its live head is o4, which #2's head holds.
   const pulls = JSON.parse(fs.readFileSync(openPulls(f, 'later', [[4, o4], [2, m]]), 'utf8')).pulls;
-  fs.writeFileSync(live, JSON.stringify({ default_branch: 'main', ...checkFacts.live(head, checkFacts.GREEN), 70: { state: 'OPEN', base: 'main', head }, 2: { state: 'OPEN', head: m, body: MEMBER_BODY }, viewer: 'example-builder', pulls }));
+  fs.writeFileSync(live, JSON.stringify({ default_branch: 'main', ...checkFacts.live(head, checkFacts.GREEN), merge_states: { 70: 'clean' }, 70: { state: 'OPEN', base: 'main', head }, 2: { state: 'OPEN', head: m, body: MEMBER_BODY }, viewer: 'example-builder', pulls }));
   const landed = run(f, 'land', '--manifest', out, '--pr', '70', '--head', head, '--main', 'main', '--live', live);
   assert.equal(landed.ok, false, 'main landed the train and GitHub marked #4 merged, uncounted');
   assert.deepEqual(landed.problems, [`#4 is listed as ejected (it never boarded), but its live head ${o4.slice(0, 12)} is inside the train (#2's head holds it): GitHub would mark it merged when the train lands without the train counting it. To board it, ${boardStep(4, out, '<a new branch>', 70)}; or close #4 or push its next commit first`]);
@@ -272,7 +272,7 @@ test('M3: a rebuild of an open train never moves its pushed branch: it goes on a
   assert.equal(same.ok, false, 'build rebuilt the open train on its pushed branch');
   assert.deepEqual(same.problems, [`train #50 is open on toolkit-train/one, and a pushed train branch only moves forward (a rebuild is no fast-forward, and a force push is refused), so rebuild it on a new branch: ${rebuildOn(first.out, 'toolkit-train/one-r2', 50)}; build then names the steps that open the new train pull request and close #50`]);
   assert.equal(f.git('rev-parse', 'toolkit-train/one'), pushed);
-  // Followed as printed: a new branch on main, the old one as pushed, and the steps that replace #50 (and close #60 above it).
+  // Followed as printed: a new branch on main, the old one as pushed, and the steps that replace #50 (and leave closing #60 above it to the owner).
   const rebuilt = run(f, ...printedBuild(same.problems[0]), '--main', 'main', '--live', live);
   assert.equal(rebuilt.ok, true, JSON.stringify(rebuilt));
   assert.equal(rebuilt.branch, 'toolkit-train/one-r2');
@@ -280,9 +280,10 @@ test('M3: a rebuild of an open train never moves its pushed branch: it goes on a
   assert.equal(f.git('rev-parse', 'toolkit-train/one'), pushed, 'the rebuild moved the pushed train branch');
   assert.equal(f.git('rev-parse', 'toolkit-train/one-r2'), rebuilt.head);
   assert.equal(spawnSync('git', ['merge-base', '--is-ancestor', f.git('rev-parse', 'main'), rebuilt.head], { cwd: f.repo }).status, 0, 'the rebuild is on main');
+  const close = new (require('../scripts/toolkit-landing-commands.cjs').LandingCommands)().train('close-replaced', `--manifest ${first.out} --pr <the new train's number>`);
   assert.deepEqual(rebuilt.steps, [
-    'push toolkit-train/one-r2 (git push origin toolkit-train/one-r2) and open its train pull request (gh pr create --head toolkit-train/one-r2 --base main, with the body from body), then close train #50, which this train replaces: gh pr close 50 --comment "Rebuilt as the train on toolkit-train/one-r2"',
-    'train #60 is stacked on #50\'s old branch: close it too (gh pr close 60 --comment "Its base train was rebuilt on toolkit-train/one-r2"), then run find for its members, which boards them behind this train',
+    `push toolkit-train/one-r2 (git push origin toolkit-train/one-r2) and open its train pull request (gh pr create --head toolkit-train/one-r2 --base main, with the body from body), then close train #50, which this train replaces, with ${close}`,
+    'train #60 is stacked on #50\'s old branch: no train replaces it, so closing it is the owner\'s: ask them, then run find for its members, which boards them behind this train',
   ]);
   // --replaces names an open train pull request here, and only build takes it.
   const none = run(f, 'build', '--manifest', first.out, '--branch', 'toolkit-train/one-r3', '--replaces', '99', '--main', 'main', '--live', live);

@@ -188,7 +188,7 @@ test('a train stacked on a running train combines early, takes no bump and canno
   assert.equal(next.stacked, true);
   assert.equal(next.bump, null);
   const live = path.join(f.root, 'live.json');
-  fs.writeFileSync(live, JSON.stringify({ default_branch: 'main', ...checkFacts.live(next.head, checkFacts.GREEN), 9: { state: 'OPEN', base: 'main', head: next.head, body: MEMBER_BODY }, 2: { state: 'OPEN', head: two, body: MEMBER_BODY } }));
+  fs.writeFileSync(live, JSON.stringify({ default_branch: 'main', ...checkFacts.live(next.head, checkFacts.GREEN), merge_states: { 9: 'clean' }, 9: { state: 'OPEN', base: 'main', head: next.head, body: MEMBER_BODY }, 2: { state: 'OPEN', head: two, body: MEMBER_BODY } }));
   const landing = train.run(['land', '--manifest', out, '--pr', '9', '--head', next.head, '--main', 'main', '--live', live], f.repo, f.opts);
   assert.equal(landing.ok, false);
   assert.equal(landing.merge, null);
@@ -222,16 +222,20 @@ test('once the running train lands, catchup merges main into the stacked train, 
   const checked = train.run(['verify', '--manifest', out, '--head', 'toolkit-train/two', '--main', 'main'], f.repo, f.opts);
   assert.equal(checked.ok, true, JSON.stringify(checked));
   const live = path.join(f.root, 'live.json');
-  fs.writeFileSync(live, JSON.stringify({ default_branch: 'main', ...checkFacts.live(caught.head, checkFacts.GREEN), 9: { state: 'OPEN', base: 'main', head: caught.head, body: MEMBER_BODY }, 2: { state: 'OPEN', head: two, body: MEMBER_BODY } }));
+  fs.writeFileSync(live, JSON.stringify({ default_branch: 'main', ...checkFacts.live(caught.head, checkFacts.GREEN), merge_states: { 9: 'clean' }, 9: { state: 'OPEN', base: 'main', head: caught.head, body: MEMBER_BODY }, 2: { state: 'OPEN', head: two, body: MEMBER_BODY } }));
   const landing = train.run(['land', '--manifest', out, '--pr', '9', '--head', caught.head, '--main', 'main', '--live', live], f.repo, f.opts);
   assert.equal(landing.ok, true, JSON.stringify(landing));
   assert.throws(() => train.catchup(f.repo, manifest, { main: 'main', branch: 'toolkit-train/two' }), /main is already inside the train/);
-  // A train that already carries its bump never takes a second one.
+  // A train that already carries its bump goes on from it (#1030 row 152): the old bump is reverted, main comes
+  // in and one new bump ends the train.
   f.git('switch', '--quiet', 'main');
   f.write('e.txt', 'e\n');
   f.git('add', 'e.txt');
   f.git('commit', '--quiet', '-m', 'main moves again');
-  assert.throws(() => train.catchup(f.repo, manifest, { main: 'main', branch: 'toolkit-train/two' }), /already carries its bump: only a stacked train/);
+  const again = train.catchup(f.repo, manifest, { main: 'main', out, branch: 'toolkit-train/two' });
+  assert.equal(again.ok, true, JSON.stringify(again));
+  assert.deepEqual(again.reverts.map(revert => revert.of), [caught.head]);
+  assert.equal(f.git('show', `${again.head}:VERSION`), '1.1.0', 'one bump against main, never two');
 });
 
 // The release level comes from the notes alone, so a member with none needs no bump, and a major release is
@@ -297,7 +301,7 @@ test('land checks live heads, main and RISKY owner OKs before it names the one m
   const two = f.branch('pr-2', { 'c.txt': 'c\n' });
   const { result, out } = built(f, [f.member(1, one), f.member(2, two, { tier: 'RISKY', owner_ok: 'owner typed merge 2' })]);
   const live = path.join(f.root, 'live.json');
-  const facts = { default_branch: 'main', ...checkFacts.live(result.head, checkFacts.GREEN), 50: { state: 'OPEN', base: 'main', head: result.head, body: MEMBER_BODY }, 1: { state: 'OPEN', head: one, body: MEMBER_BODY }, 2: { state: 'OPEN', head: two, body: MEMBER_BODY } };
+  const facts = { default_branch: 'main', ...checkFacts.live(result.head, checkFacts.GREEN), merge_states: { 50: 'clean' }, 50: { state: 'OPEN', base: 'main', head: result.head, body: MEMBER_BODY }, 1: { state: 'OPEN', head: one, body: MEMBER_BODY }, 2: { state: 'OPEN', head: two, body: MEMBER_BODY } };
   fs.writeFileSync(live, JSON.stringify(facts));
   const ready = f.cli('land', '--manifest', out, '--pr', '50', '--head', result.head, '--main', 'main', '--live', live);
   assert.equal(ready.status, 0, ready.stdout);
