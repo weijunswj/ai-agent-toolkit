@@ -22,8 +22,8 @@ const { FakeGitHub } = require('./toolkit-programme-fake-github.cjs');
 
 const reviewCap = () => require(path.join(ROOT, 'skills/github-program-reconciler/scripts/review-cap.cjs'));
 
-const G2_STAMP = 'Route: host-verified opus-5.5/xhigh pin=owner-claude/opus';
-const G1_STAMP = 'Route: host-verified opus-5.5/high pin=owner-claude/BUILDER';
+const G2_STAMP = 'Route: host-verified opus-5.6/xhigh pin=owner-claude/opus';
+const G1_STAMP = 'Route: host-verified opus-5.6/high pin=owner-claude/BUILDER';
 // A 40-hex head for pull request n: k 0 is its current head, 1 to 9 older ones.
 const hx = (n, k = 0) => `${k.toString(16)}${n.toString(16).padStart(3, '0')}`.repeat(10);
 const START = Date.parse('2026-12-06T09:00:00Z');

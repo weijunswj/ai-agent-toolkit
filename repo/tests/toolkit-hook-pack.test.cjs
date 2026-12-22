@@ -582,3 +582,30 @@ test('gate rows read their pinned model from the stack registry, which the route
   assert.equal(gateRoute.registryModel(model), pin.model, 'read back as the pin in a Route line or a served model');
   assert.throws(() => pack.pinnedModel('owner-claude', 'NO_SUCH_MEMBER'), /no route owner-claude\/NO_SUCH_MEMBER/);
 });
+
+test('pin placeholders fill from a registry, and a row that only swaps a copied pin for its placeholder is unchanged at the base', () => {
+  const { fillPins } = require('../scripts/toolkit-hook-pack-expectations.cjs');
+  const gateRoute = require('../scripts/toolkit-gate-route.cjs');
+  const head = gateRoute.loadRegistry();
+  // The base: the registry before the owner-claude G0 and G1 pins moved, built from the retired G0 pin.
+  const old = head.retired.find(entry => entry.profile === 'owner-claude' && entry.member === 'DISCOVERY');
+  const base = structuredClone(head);
+  for (const member of ['DISCOVERY', 'BUILDER']) base.profiles['owner-claude'].routes[member].model = old.model;
+  base.profiles['owner-claude'].routes.DISCOVERY.reasoning = old.reasoning;
+  const pin = head.profiles['owner-claude'].routes.DISCOVERY;
+  const host = model => `claude-${model.replace('.', '-')}`;
+  const route = 'Route: owner-claude DISCOVERY {pin-model:owner-claude/DISCOVERY}/{pin-effort:owner-claude/DISCOVERY}';
+  assert.equal(fillPins(`${route} on {pin-host-model:owner-claude/DISCOVERY}`, head), `Route: owner-claude DISCOVERY ${pin.model}/${pin.reasoning} on ${host(pin.model)}`);
+  assert.equal(gateRoute.registryModel(host(pin.model)), pin.model, 'the host id reads back as the pin');
+  assert.deepEqual(fillPins({ [route]: [route] }, base), { [`Route: owner-claude DISCOVERY ${old.model}/${old.reasoning}`]: [`Route: owner-claude DISCOVERY ${old.model}/${old.reasoning}`] }, 'keys and arrays too');
+  assert.throws(() => fillPins('{pin-model:owner-claude/NO_SUCH}', head), /no route owner-claude\/NO_SUCH/);
+  assert.equal(fillPins('{pin-model:owner-claude/NO_SUCH}', head, { keep: true }), '{pin-model:owner-claude/NO_SUCH}');
+  const agent = (prompt, model) => row({ payload: { tool_name: 'Agent', tool_input: { prompt, model } } });
+  const copied = agent(`Route: owner-claude DISCOVERY ${old.model}/${old.reasoning}`, host(old.model));
+  const reading = agent(route, '{pin-host-model:owner-claude/DISCOVERY}');
+  assert.deepEqual(pack.expectationChanges([copied], [reading], base), [], 'swapping the copy for the placeholder reads the same at the base');
+  assert.deepEqual(pack.expectationChanges([copied], [reading]).map(change => change.change), ['payload changed'], 'compared as written it is a change');
+  assert.deepEqual(pack.expectationChanges([reading], [reading], base), [], 'a pin move changes the registry, not the rows that read it');
+  const other = agent(route.replace('{pin-effort:owner-claude/DISCOVERY}', '{pin-effort:owner-claude/DESIGN_CHALLENGE}'), '{pin-host-model:owner-claude/DISCOVERY}');
+  assert.deepEqual(pack.expectationChanges([copied], [other], base).map(change => change.change), ['payload changed'], 'a placeholder that reads another value at the base is a change');
+});

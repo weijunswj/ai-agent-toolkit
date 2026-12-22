@@ -19,6 +19,12 @@
 // wording-only docs pull request may add `Review class: wording-only` and run at high on the pinned
 // model; its stamp boards only a pull request whose every file is a LIGHT `.md` file.
 //
+// When the registry changes a pin it keeps the old one in its `retired` list with an `until` time. The
+// failure it prevents: a Toolkit update that moves a pin (Opus 5.5 to 5.6, 22 Dec 2026) refuses every
+// gate already running on the old pin at its next tool, so each one stops mid-build or mid-review. Until
+// that time a session whose brief names the retired pin and that runs on it passes, and its stamp
+// boards; the launch check accepts only today's pin, so a gate launched after the update starts on it.
+//
 // Proof, strongest first; a model's own answer about itself never counts:
 //   host-verified      the host's record shows both: effort from the hook input's effort level or
 //                      CLAUDE_EFFORT, model from the newest assistant entry the CLI wrote to the
@@ -44,7 +50,9 @@
 // text, so a session the hook does not run in, or a body the hook cannot read (a shell variable, a
 // file written in the same command), can carry any stamp (the finder trusts only the line, and RISKY
 // pull requests need a verified or attested one); after /clear the transcript starts again without the brief; until the
-// transcript has its first assistant entry only effort is checked. Two session-context shapes no host is
+// transcript has its first assistant entry only effort is checked; a gate launched after an update by a path
+// the launch check does not see (a proposal started by id, a cloud start, a person's own chat) with a brief
+// that still names a retired pin runs on it until that pin's `until` time. Two session-context shapes no host is
 // recorded sending are read as they are, not refused: the bare `<session-context>` form with no nonce (no
 // capture has shown it; a bare close the project instructions write can still leave their text after the
 // host's context, and quoted relays around it can decide), and raw tags in a coordinator's note or a wake's
@@ -93,11 +101,18 @@ const VERDICT = /Toolkit-G2: (?:PASS|FAIL) [0-9a-f]{40} tier=(?:LIGHT|NORMAL|RIS
 
 function loadRegistry(file = REGISTRY_PATH) { return JSON.parse(fs.readFileSync(file, 'utf8')); }
 
+// The prefix a host model id carries before the registry spelling.
+const HOST_PREFIX = 'claude-';
+
 // Registry spelling of a host model id: `claude-opus-5-5[1m]` -> `opus-5.5`.
 function registryModel(id) {
   if (typeof id !== 'string' || !id.trim()) return null;
-  return id.trim().toLowerCase().replace(/\[[^\]]*\]$/, '').replace(/^claude-/, '').replace(/-\d{8}$/, '').replace(/-(\d+)-(\d+)$/, '-$1.$2');
+  const bare = id.trim().toLowerCase().replace(/\[[^\]]*\]$/, '');
+  return (bare.startsWith(HOST_PREFIX) ? bare.slice(HOST_PREFIX.length) : bare).replace(/-\d{8}$/, '').replace(/-(\d+)-(\d+)$/, '-$1.$2');
 }
+
+// The host model id a registry model is served as: registryModel's inverse.
+const hostModelId = model => `${HOST_PREFIX}${model.replace(/-(\d+)\.(\d+)$/, '-$1-$2')}`;
 
 const profileOf = (registry, profile) => registry && registry.profiles && Object.hasOwn(registry.profiles, profile) ? registry.profiles[profile] : null;
 
@@ -378,12 +393,20 @@ function promptAfterBrief(file) {
 
 const refuse = (gate, reason) => ({ gate, deny: `Toolkit gate route check: ${reason}` });
 
+// The earlier pins of a member that still count at `now`: the registry's `retired` entries whose `until`
+// has not passed. An entry with an unreadable time never counts.
+const activeRetired = (pinned, now) => (pinned.retired || []).filter(entry => Number.isFinite(entry.until) && now < entry.until);
+
 // A gate brief's Route line read against the stack registry: { problem } saying what is wrong and the
 // fix, or { pin: { profile, member, model, effort }, registry } for the route the gate must run on.
 // The session's own route check (evaluate) and the Claude Code launch check
 // (toolkit-claude-gate-launch-hook.cjs) both call it, so a brief refused at launch is the brief the
 // started session would refuse. The registry loads only once the lines are well formed.
-function checkBriefRoute(registry, gate, brief, { settings } = {}) {
+// `retired: true` (the session's own check only) also accepts a Route line naming one of the member's
+// retired pins until its `until` time, as `pin` with `retired: true`: a gate started before the registry
+// changed its pin finishes on the route it was started on (gate rules: a newer registry never changes an
+// active run), while the launch check, which leaves it false, starts every new gate on today's pin.
+function checkBriefRoute(registry, gate, brief, { settings, retired = false, now = Date.now() } = {}) {
   if (brief.override !== null) return { problem: `the brief's Route override line "${brief.override}" is retired: every gate runs on its stack-registry pin. Launch it again without that line, on the pin.` };
   if (!brief.route) return { problem: `this ${gate} brief has no Route line, so nothing says which pin to check. Launch it again with one line \`Route: <profile> <member> <model>/<effort>\` copied from the stack registry, with model and effort pinned in the launch call.` };
   if (brief.route.malformed !== undefined) return { problem: `the brief's Route line "${brief.route.malformed}" is not \`Route: <profile> <member> <model>/<effort>\`. Launch it again with that line.` };
@@ -395,18 +418,23 @@ function checkBriefRoute(registry, gate, brief, { settings } = {}) {
   const pinned = pinFor(registry, profile, member, settings ? { settings } : {});
   if (!pinned) return { problem: `the stack registry has no route ${profile}/${brief.route.member}.${membersOf(registry, profile)} Launch again with \`Route: <profile> <member> <model>/<effort>\` naming one of them.` };
   if (gate === 'G2' ? !pinned.reviewer : pinned.reviewer || ROLE_MEMBER[gate] !== member) return { problem: `${profile}/${member} is not the ${gate} route${gate === 'G2' ? ' (a G2 names a reviewer id)' : ` (${ROLE_MEMBER[gate]})`}. Launch it again on the right route.` };
-  if (gate === 'G2' && brief.wording && brief.route.model === pinned.model && brief.route.effort === WORDING_EFFORT) {
-    return { pin: { profile, member, model: pinned.model, effort: WORDING_EFFORT }, registry };
+  // Today's pin first, then each retired pin that still counts.
+  const pins = [{ model: pinned.model, effort: pinned.effort }, ...(retired ? activeRetired(pinned, now).map(entry => ({ model: entry.model, effort: entry.effort, retired: true })) : [])];
+  const flag = candidate => (candidate.retired ? { retired: true } : {});
+  if (gate === 'G2' && brief.wording) {
+    const wording = pins.find(candidate => brief.route.model === candidate.model && brief.route.effort === WORDING_EFFORT);
+    if (wording) return { pin: { profile, member, model: wording.model, effort: WORDING_EFFORT, ...flag(wording) }, registry };
   }
-  if (brief.route.model !== pinned.model || brief.route.effort !== pinned.effort) {
+  const found = pins.find(candidate => brief.route.model === candidate.model && brief.route.effort === candidate.effort);
+  if (!found) {
     return { problem: `the brief's Route line asks for ${brief.route.model}/${brief.route.effort}, but the ${profile}/${member} pin is ${pinned.model}/${pinned.effort}. Launch it again on the pin.` };
   }
-  return { pin: { profile, member, model: pinned.model, effort: pinned.effort }, registry };
+  return { pin: { profile, member, model: found.model, effort: found.effort, ...flag(found) }, registry };
 }
 
 // The session's route decision: { gate: null, stamp: 'Route: UNVERIFIED' } for a session that is not
 // a gate; { gate, deny } for one that must not run; { gate, stamp, proof, pin } for one on its route.
-function evaluate({ input = {}, environment = process.env, registry, transcript, settings } = {}) {
+function evaluate({ input = {}, environment = process.env, registry, transcript, settings, now = Date.now() } = {}) {
   const file = typeof input.transcript_path === 'string' && input.transcript_path ? input.transcript_path : null;
   // The brief first; the served route only once the session is a gate.
   let read = transcript || (file ? readTranscript(file, { brief: true, served: false }) : { brief: null, model: null, effort: null });
@@ -418,7 +446,7 @@ function evaluate({ input = {}, environment = process.env, registry, transcript,
   if (!gate) return { gate: null, stamp: 'Route: UNVERIFIED' };
   const job = { job: brief.job, assignment: brief.assignment };
   if (brief.override === null && !brief.route && marked && !brief.gate) return { gate, stamp: 'Route: UNVERIFIED', brief: job };
-  const checked = checkBriefRoute(registry, gate, brief, { settings });
+  const checked = checkBriefRoute(registry, gate, brief, { settings, retired: true, now });
   if (checked.problem) return refuse(gate, checked.problem);
   registry = checked.registry;
   const { profile, member } = checked.pin;
@@ -828,18 +856,21 @@ function gateChatProblem(input, decision, { environment = process.env, notes = [
 // unverified or missing; a stamp carrying the retired ` override=` tail is off-pin. `want` is
 // 'reviewer' (a G2 verdict) or 'BUILDER' (a G1 body). `options.effort` is one more effort a reviewer
 // stamp may carry on the pinned model (the finder passes the wording-only effort for a pull request
-// of LIGHT `.md` files only).
+// of LIGHT `.md` files only). A stamp on one of the member's retired pins is on-pin until that pin's
+// `until` time (`options.now`, default the clock), so the work of a gate started before the pin changed
+// still boards.
 function stampStatus(line, want, registry, options = {}) {
   const match = typeof line === 'string' ? STAMP.exec(line.trim()) : null;
   if (!match) return { status: 'missing', stamp: null };
-  const [, proof, model, effort, profile, member, retired, attested] = match;
+  const [, proof, model, effort, profile, member, override, attested] = match;
   if (proof === 'UNVERIFIED') return { status: 'unverified', stamp: match[0] };
   if (!model || (proof === 'launcher-attested') !== Boolean(attested)) return { status: 'missing', stamp: null };
   const pinned = pinFor(registry || loadRegistry(), profile, member);
   const rightMember = pinned && (want === 'reviewer' ? pinned.reviewer : !pinned.reviewer && member === want);
-  if (!rightMember || retired) return { status: 'off-pin', stamp: match[0] };
-  const efforts = [pinned.effort, ...(pinned.reviewer && options.effort ? [options.effort] : [])];
-  return { status: model === pinned.model && efforts.includes(effort) ? 'on-pin' : 'off-pin', stamp: match[0] };
+  if (!rightMember || override) return { status: 'off-pin', stamp: match[0] };
+  const pins = [pinned, ...activeRetired(pinned, options.now ?? Date.now())];
+  const onPin = pins.some(pin => model === pin.model && [pin.effort, ...(pinned.reviewer && options.effort ? [options.effort] : [])].includes(effort));
+  return { status: onPin ? 'on-pin' : 'off-pin', stamp: match[0] };
 }
 
 // ---- Command line ----
@@ -868,5 +899,5 @@ function main(argv = process.argv.slice(2), environment = process.env, write = t
   return 0;
 }
 
-module.exports = Object.freeze({ EFFORTS, ROLE_MEMBER, WORDING_EFFORT, chatEffects, checkBriefRoute, declaredGate, evaluate, hostContexts, loadRegistry, main, membersOf, parseBrief, pinFor, preToolUse, readTranscript, registryModel, stampLines, stampStatus, transcriptFor });
+module.exports = Object.freeze({ EFFORTS, ROLE_MEMBER, WORDING_EFFORT, chatEffects, checkBriefRoute, declaredGate, evaluate, hostContexts, hostModelId, loadRegistry, main, membersOf, parseBrief, pinFor, preToolUse, readTranscript, registryModel, stampLines, stampStatus, transcriptFor });
 if (require.main === module) process.exitCode = main();
