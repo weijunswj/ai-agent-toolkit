@@ -283,13 +283,15 @@ function main(argv = process.argv.slice(2), { cwd = process.cwd(), environment =
   };
   try {
     if (UNSAFE_PATH.test(shown)) throw new Refused(`the --out path ${shown} cannot be read in a command (it holds a quote, $, backtick, backslash or control character). Name another.`);
+    // A folder the file cannot be made in is refused here, before the body's pre-flight, which takes most of a run.
+    // A file in a folder's place reads as ENOTDIR on Linux and as missing on Windows.
+    const folder = path.dirname(full);
+    const isFolder = (() => { try { return fs.statSync(folder, { throwIfNoEntry: false })?.isDirectory(); } catch (error) { if (error.code === 'ENOTDIR') return false; throw error; } })();
+    if (!isFolder) throw new Refused(`--out ${shown} is in a folder that does not exist. Make the folder, or name a file in one that does.`);
     // The saved report, the draft or any other file there is never written over, nor removed after a refusal.
     // An empty file is what a run stopped between its create and its write leaves, so the refusal names it.
     const there = fs.lstatSync(full, { throwIfNoEntry: false });
     if (there) throw new Refused(there.isFile() && !there.size ? `--out ${shown} already exists and is empty, as a run of this command stopped part way leaves it: delete it if that is what it is, or name a new file. This command writes only a file of its own.` : `--out ${shown} already exists. Name a new file: this command writes only a file of its own.`);
-    // A folder the file cannot be made in is refused here, before the body's pre-flight, which takes most of a run.
-    const folder = path.dirname(full);
-    if (!fs.statSync(folder, { throwIfNoEntry: false })?.isDirectory()) throw new Refused(`--out ${shown} is in a folder that does not exist. Make the folder, or name a file in one that does.`);
     try { fs.accessSync(folder, fs.constants.W_OK); } catch (error) { throw new Refused(`--out ${shown} is in a folder this run cannot write to (${error.code || error.message}). Name a file in another folder.`); }
     const decision = hook.decision();
     const lines = [];

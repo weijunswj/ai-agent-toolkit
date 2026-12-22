@@ -519,9 +519,12 @@ for (const command of ['body', 'verdict']) {
     const real = fs.accessSync;
     const away = () => fs.renameSync(parent, `${parent}-away`);
     const back = () => { fs.rmSync(parent, { force: true }); fs.renameSync(`${parent}-away`, parent); };
-    for (const [name, make, undo, want] of [
+    const file = () => { away(); fs.writeFileSync(parent, 'a file\n'); };
+    for (const [name, make, undo, want, to = 'posts/out.md'] of [
       ['a missing folder', away, back, /out\.md is in a folder that does not exist/],
-      ['a file where the folder should be', () => { away(); fs.writeFileSync(parent, 'a file\n'); }, back, /out\.md is in a folder that does not exist/],
+      // Linux reads both as ENOTDIR, Windows as missing.
+      ['a file where the folder should be', file, back, /out\.md is in a folder that does not exist/],
+      ['a file where a folder above it should be', file, back, /deeper\/out\.md is in a folder that does not exist/, 'posts/deeper/out.md'],
       // A real permission refusal needs another account on Windows, so the folder check is told no as the system would.
       ['a folder this run cannot write to', () => t.mock.method(fs, 'accessSync', (file, mode) => {
         if (file === parent && mode === fs.constants.W_OK) throw Object.assign(new Error('EACCES: permission denied'), { code: 'EACCES', syscall: 'access' });
@@ -530,7 +533,7 @@ for (const command of ['body', 'verdict']) {
     ]) {
       make();
       let got;
-      try { got = run(command, { decision: () => asked.push(name), to: 'posts/out.md' }); } finally { undo(); }
+      try { got = run(command, { decision: () => asked.push(name), to }); } finally { undo(); }
       assert.equal(got.code, 1, `${name}: ${got.text}`);
       assert.match(got.text, /^Not written: --out /, name);
       assert.match(got.text, want, name);
