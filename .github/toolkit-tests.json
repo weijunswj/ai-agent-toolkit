@@ -551,6 +551,7 @@
             "repo/tests/toolkit-claude-gate-launch-hook.test.cjs",
             "repo/tests/toolkit-claude-haiku-context.test.cjs",
             "repo/tests/toolkit-claude-hook-route.test.cjs",
+            "repo/tests/toolkit-claude-owner-away.test.cjs",
             "repo/tests/toolkit-claude-task-session.test.cjs",
             "repo/tests/toolkit-claude-waiting-launches.test.cjs",
             "repo/tests/toolkit-claude-waiting-start-prompt.test.cjs",
