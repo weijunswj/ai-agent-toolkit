@@ -1812,7 +1812,7 @@ class ToolkitGovernanceCli {
       this.#later.wrote(WROTE.off({ ...off, unsure: turnoff.unsureOf(state.repository, removed) }));
       return stop(turnoff.notRemoved(removed), 'check that this account administers the repository, then say toolkit governance off again');
     }
-    this.#later.wrote(WROTE.off({ ...off, unsure: [turnoff.pullOf(state.repository)] }));
+    this.#later.wrote(WROTE.off({ ...off, unsure: turnoff.pullOf(state.repository) }));
     this.#offPublished = null;
     const code = this.#turnOff(json, answer, failures);
     const published = this.#offPublished;

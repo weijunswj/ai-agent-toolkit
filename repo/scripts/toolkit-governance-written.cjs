@@ -71,7 +71,8 @@ class WrittenAnswers {
   }
 
   // Notes for each of `ids` (repositories) that an answer is about to write, and gives what notes how it ended ({ what,
-  // undo, unsure }, or null where it wrote nothing), the newest one counting.
+  // undo, unsure }, null where it wrote nothing, or { over: true } where it ended with no word of what it wrote), the
+  // newest one counting.
   started(ids, does) {
     const notes = ids.map(id => [id, this.#words.note(id, { by: this.#session, does })]);
     return wrote => { for (const [id, of] of notes) try { this.#words.note(id, { of, what: null, unsure: null, ...wrote }); } catch { /* said to have started */ } };
@@ -85,18 +86,18 @@ class WrittenAnswers {
     const end = ({ id }) => notes.findLast(note => note.of === id);
     const begun = notes.filter(note => {
       const last = note.does ? end(note) : null;
-      return note.does && (last ? last.at >= from && (last.what || last.unsure) : note.at >= from - RUNNING_MS);
+      return note.does && (last ? last.at >= from && (last.what || last.unsure || last.over) : note.at >= from - RUNNING_MS);
     });
     const known = sure && !notes.some(note => note.afresh && note.at >= from);
     if (!begun.length && known) return [];
     const lead = leadOf(begun.flatMap(({ does }) => does)), when = note => ago(note.at, this.#now());
     const yes = `your yes${begun.some(({ by }) => by === null || by !== this.#session) ? ' in another chat or in your own terminal' : ''}`;
-    const ended = begun.map(end).filter(Boolean), wrote = ended.filter(({ what }) => what), tried = ended.filter(({ unsure }) => unsure), unnoted = begun.filter(note => !end(note)).at(-1);
+    const ended = begun.map(end).filter(Boolean), wrote = ended.filter(({ what }) => what), tried = ended.filter(({ unsure }) => unsure), unnoted = begun.filter(note => !end(note) || end(note).over).at(-1);
     const undo = [...new Set(ended.map(note => note.undo).filter(Boolean))];
     return [...(wrote.length ? [`${lead}, ${yes} went ahead. What was written: ${wrote.map(note => `${note.what} (${when(note)})`).join('; ')}.`] : []),
       ...(tried.length ? [`${lead}, ${yes} ${wrote.length ? 'also ' : ''}tried to write ${tried.map(note => note.unsure).join('; ')}, and Toolkit cannot tell whether that went through (${when(tried.at(-1))}). ${NOW}`] : []),
       ...(undo.length ? [`To undo it: ${undo.join('; ')}.`] : []),
-      ...(unnoted ? [`${lead}, ${yes} started writing (${when(unnoted)}), and Toolkit has no note of ${ended.length ? 'all it wrote' : 'what it wrote'}. ${NOW}`] : []),
+      ...(unnoted ? [`${lead}, ${yes} started writing (${when(unnoted)}), and Toolkit has no note of ${wrote.length || tried.length ?'all it wrote' : 'what it wrote'}. ${NOW}`] : []),
       ...(known ? [] : [`${lead}, Toolkit cannot tell whether a yes of yours elsewhere wrote anything${begun.length ? ' more' : ''}. ${NOW}`])];
   }
 }

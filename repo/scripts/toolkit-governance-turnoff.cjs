@@ -97,7 +97,10 @@ function removeRulesets(slug, rulesets = ghRulesets, beforeWrite = () => {}) {
 // (toolkit-governance-written.cjs WROTE.off).
 const notRemoved = ({ reason, unsure }) => (unsure ? `Toolkit cannot tell whether its ruleset "${unsure}" came off (${reason})` : `Toolkit's rulesets could not be removed (${reason})`);
 const unsureOf = (slug, { unsure }) => (unsure ? [`the removal of the ruleset "${unsure}" on ${slug}`] : []);
-const pullOf = slug => `the turn-off pull request on ${slug}`;
+// The same for its pull request, where making it threw `error`: nothing where that is one given before anything is made
+// (toolkit-governance-proposal.cjs publishOff).
+const NOT_MADE = new Set(['PROPOSAL_BRANCH_CHANGED', 'PROPOSAL_BASE_INVALID', 'PROPOSAL_BINDING_INVALID']);
+const pullOf = (slug, error = null) => (NOT_MADE.has(error?.code) ? [] : [`the turn-off pull request on ${slug}`]);
 
 // ---- the files ------------------------------------------------------------------------------------
 
@@ -323,12 +326,12 @@ function turnOffByName(slug, { transport, rulesets = ghRulesets, records = null,
   if (removed.removed?.length) note({ stage: 'unprotected' });
   const unprotected = Boolean(removed.removed?.length) || before();
   if (!removed.ok && removed.reason !== 'plan-has-no-rulesets') return { ok: false, unprotected, unsure: unsureOf(slug, removed), reason: notRemoved(removed) };
-  const unsure = [pullOf(slug)];
+  const unsure = pullOf(slug);
   // A turn-off pull request a run before opened is the one, never a second.
   let published = open[0] ? { number: open[0].number, head: open[0].head, kept: [] } : null;
   if (!published) {
     beforeWrite();
-    try { published = transport.publishOff(slug); } catch (error) { return { ok: false, unprotected, unsure, reason: `the turn-off pull request could not be opened (${error.code || 'unavailable'})` }; }
+    try { published = transport.publishOff(slug); } catch (error) { return { ok: false, unprotected, unsure: pullOf(slug, error), reason: `the turn-off pull request could not be opened (${error.code || 'unavailable'})` }; }
   }
   let read;
   try { read = transport.read(slug, published.number); } catch (error) { return { ok: false, unprotected, unsure, reason: `the turn-off pull request could not be read back (${error.code || 'unavailable'})` }; }

@@ -17,12 +17,12 @@ const STILL = /^1\. \*\*Question: Still go ahead\?\*\*$/m;
 const SETTINGS = /\*\*Question: Fix the drifted GitHub settings\?\*\*/;
 const UPDATE = /\*\*Question: Bring the programme file up to date\?\*\*/;
 
-// The settings fix, with GitHub refusing the write.
+// The settings fix, whose write never reaches GitHub (`gh` could not start).
 function settingsRefused(t) {
   const ctx = governedSince(t);
   fakeGitHub(ctx);
   const tries = [];
-  ctx.cli = { ...ctx.cli, protectionWriter: (...args) => { tries.push(args); return { ok: false, reason: 'server-error' }; } };
+  ctx.cli = { ...ctx.cli, protectionWriter: (...args) => { tries.push(args); return { ok: false, reason: 'gh-unavailable', untouched: true }; } };
   return { ctx, tries };
 }
 // The programme file update. GitHub makes its pull request only where `github.made`, and never answers.

@@ -230,7 +230,7 @@ class AnswerCheck {
   constructor({ replies, yes = null, print, expected = null }) {
     this.#replies = replies;
     this.#yes = yes;
-    this.#print = print;
+    this.#print = lines => print(lines.map(line => this.say(line)));
     this.#expected = expected;
     this.#written = new WrittenAnswers({ words: replies.words, session: replies.session });
   }
@@ -245,14 +245,17 @@ class AnswerCheck {
     const later = writes(answer.chosen) ? new LaterWords({ words: this.#replies.words, repositoryId: state.repository_id, chat: this.#replies.session, stands, ...answer }) : null;
     try {
       later?.check();
-      this.#current = later && { later, ended: () => {}, started: notes };
+      this.#current = later && { later, ended: null, noted: false, started: notes };
       return { result: await work() };
     } catch (error) {
       if (!(error instanceof SaidMore)) throw error;
       const kind = yesIn(answer.chosen);
       if (kind && (!stands || error.more.no)) this.#yes(state).spend(kind);
       return { more: error.more };
-    } finally { this.#current = null; }
+    } finally {
+      if (this.#current?.ended && !this.#current.noted) this.#current.ended({ over: true });
+      this.#current = null;
+    }
   }
 
   // Called by every writer just before it writes, outside any catch of its own. Work no answer stands for (a finish
@@ -260,7 +263,11 @@ class AnswerCheck {
   beforeWrite() { if (this.#current?.later.beforeWrite()) this.#current.ended = this.#current.started(); }
 
   // Notes what that answer wrote (toolkit-governance-written.cjs WROTE), null where it ended with nothing written.
-  wrote(what) { this.#current?.ended(what); }
+  wrote(what) {
+    if (!this.#current?.ended) return;
+    this.#current.ended(what);
+    this.#current.noted = true;
+  }
 
   // Says what the owner's answers wrote since what `entry` answers was read (`entry.read`, ChatReplies.reading), each once,
   // before anything else is said to that answer. `leadOf` gives how it starts, from what they did (doesOf). Gives what they
@@ -285,8 +292,8 @@ class AnswerCheck {
   // What this run told of (tell), [] where nothing.
   get told() { return this.#told; }
 
-  // `text` as this run may say it. Once it told of a write, nothing after reads as if there was none: every line of the
-  // governance commands goes through here. The failure this prevents: "What was written: ..." followed by "so the answer was
+  // `text` as this run may say it. Once it told of a write, nothing after reads as if there was none: every line a
+  // governance command prints goes through here. The failure this prevents: "What was written: ..." followed by "so the answer was
   // not used and nothing was written".
   say(text) {
     if (!this.#told.length) return text;

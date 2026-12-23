@@ -155,6 +155,18 @@ test('red-first: what a yes to one item wrote is told to an answer to another, w
   assert.match(out, /^A new evidence store is set up with the controller\. Nothing more changed here\.$/m);
 });
 
+test('red-first: a yes that stands after a write with no clear answer is asked about with that write said to be unknown', async t => {
+  const { ctx } = repository(t);
+  writerOver(ctx, { taken: false, gh: timedOut });
+  await run(ctx, ['setup']);
+  await answers(ctx, '1A');
+  says(ctx, 'thanks');
+  const { out } = await run(ctx, ['setup']);
+  assert.match(out, new RegExp(`^Since you said yes, your yes tried to write ${RULESET}, and Toolkit cannot tell whether that went through \\(just now\\)\\.`, 'm'));
+  assert.match(out, /^You said yes to the GitHub settings fix, then: "thanks"\. Nothing more was written\.$/m);
+  assert.match(out, STILL);
+});
+
 test('control: an answer after a yes that wrote nothing, and one with no yes elsewhere, say nothing was written', async t => {
   const { ctx, github } = repository(t);
   await both(ctx);

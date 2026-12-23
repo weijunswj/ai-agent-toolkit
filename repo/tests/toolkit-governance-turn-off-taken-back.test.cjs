@@ -282,8 +282,8 @@ test('red-first: a B after the A in another chat turned governance off says so a
   await send(heard(ctx, 'A', SESSION), 'A');
   assert.ok(w.events.length > 0);
   const { out } = await send(heard(ctx, 'B', OTHER), 'B', OTHER);
-  assert.match(out, /^Not done here, but since Toolkit asked, your yes in another chat .*What was written: Toolkit's rulesets taken off, and the turn-off pull request https:\/\/github\.com\/example-owner\/example-repo\/pull\/9 \(just now\)\.$/m);
-  assert.match(out, /^To undo it: close that pull request without merging it, then say toolkit governance, which offers to put the rulesets back\.$/m);
+  assert.match(out, /^Not done here, but since Toolkit asked, your yes in another chat .*What was written: Toolkit's rulesets taken off on example-owner\/example-repo, and the turn-off pull request https:\/\/github\.com\/example-owner\/example-repo\/pull\/9 \(just now\)\.$/m);
+  assert.match(out, /^To undo it: close that pull request without merging it, then say toolkit governance in a copy of example-owner\/example-repo, which offers to put the rulesets back\.$/m);
 });
 
 test('control: with nothing said since, the printed publish command still turns governance off', async t => {
@@ -305,7 +305,7 @@ test('red-first: a half-finished turn-off is said to have the rulesets off by th
     assert.doesNotMatch(stop.out, /rulesets on example-owner\/two/);
     const kept = await send(says(reply), reply);
     assert.match(kept.out, BARE, reply);
-    if (reply === 'B') assert.match(kept.out, /^Not done: nothing more was written\.$/m);
+    if (reply === 'B') assert.match(kept.out, /^Not done here, but since Toolkit asked, your yes went ahead\. What was written: Toolkit's rulesets taken off on example-owner\/one, and the turn-off pull request /m);
     assert.deepEqual(touched(w), [NAMES[0]]);
     const planned = plan();
     assert.match(planned, /^- \*\*Protection off:\*\* example-owner\/one \(turn-off pull request https:\/\/github\.com\/example-owner\/one\/pull\/9\): /m);

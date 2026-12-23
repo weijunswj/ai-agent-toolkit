@@ -649,7 +649,7 @@ function ghSecurityWriter(slug, plan, { spawn = childProcess.spawnSync } = {}) {
   const results = [];
   const write = (setting, args, input = null) => {
     const outcome = ghRun(args, spawn, input);
-    results.push({ setting, ok: outcome.ok, reason: outcome.ok ? null : outcome.reason, ...(outcome.untouched ? { untouched: true } : {}) });
+    results.push({ setting, ok: outcome.ok, reason: outcome.ok ? null : outcome.reason, ...(typeof outcome.untouched === 'boolean' ? { untouched: outcome.untouched } : {}) });
   };
   if (plan.alerts) write('alerts', ['-X', 'PUT', `repos/${slug}/vulnerability-alerts`, '--silent']);
   if (plan.security_updates) write('security_updates', ['-X', 'PUT', `repos/${slug}/automated-security-fixes`, '--silent']);

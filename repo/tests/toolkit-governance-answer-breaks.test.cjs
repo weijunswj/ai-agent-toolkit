@@ -35,8 +35,8 @@ function computer(t) {
     return {
       asks: (chosen, step = null) => asks({ entry: { epoch, repository_id: id, root, bank_reference: 'shown' }, answer: '1A', step }, chosen),
       asksAll: kinds => asks({ kinds, state: { ...state, root }, reference: 'shown', answer: 'yes' }),
-      since: check.writtenSince && (entry => check.writtenSince(state, entry)),
-      no: () => { check.replied(state, { repository_id: id, bank_reference: replies.kept(id)?.question || replies.askedYes(id) }, 'B'); return said.join('\n'); },
+      since: read => { said.length = 0; check.tell(state, { read }); return said.join('\n').trim(); },
+      no: () => { check.replied(state, { repository_id: id, bank_reference: replies.kept(id)?.question || replies.askedYes(id) }, 'B'); return said.join('\n').trim(); },
       writes: async (chosen, work = () => {}, step = null) => (await check.under(state, { mark: words.mark(state.repository_id), chosen, parse: () => { throw new AnswerError('none'); }, first: '1A', to: [], step }, () => { check.beforeWrite(); work(done => check.wrote?.(done)); return true; })).result,
     };
   };
@@ -47,7 +47,7 @@ const did = what => note => note({ what, undo: `undo ${what}` });
 const NOTHING = 'Not done: nothing was written.';
 const pause = () => new Promise(done => { setTimeout(done, 5); });
 
-test('a no is told what the same answer wrote elsewhere, and only that', async t => {
+test('a no is told what was written elsewhere since it was asked, by the same answer or another', async t => {
   const got = [], see = (name, said) => got.push([name, said]);
   const elsewhere = async (name, ask, ...writes) => {
     const { chat } = computer(t), here = chat('here');
@@ -85,19 +85,21 @@ test('a no is told what the same answer wrote elsewhere, and only that', async t
   await pause();
   await other.chat('there', { repository_id: 'another' }).writes(FIX, did('the settings'));
   see('another repository', here.no());
-  const undo = what => `\nTo undo it: undo ${what}.`;
+  const undo = (...what) => `\nTo undo it: ${what.map(each => `undo ${each}`).join('; ')}.`;
+  // What another answer wrote, then that this one wrote nothing on top of it.
+  const beside = what => `${went(what).replace('Not done here, but since', 'Since')}${undo(what)}\n\nNot done: nothing more was written.`;
   assert.deepEqual(got, [
-    ['another answer', NOTHING],
-    ['this answer and another', went('the settings') + undo('the settings')],
-    ['two asked, one done', went('the update') + undo('the update')],
+    ['another answer', beside('the copies')],
+    ['this answer and another', went('the update (just now); the settings') + undo('the update', 'the settings')],
+    ['two asked, one done', went('the update (just now); the copies') + undo('the update', 'the copies')],
     ['a write that stopped halfway', started()],
     ['a write that ended with nothing', NOTHING],
     ['one done, then one that stopped', `${went('the settings')}${undo('the settings')}\n${started('all it wrote')}`],
-    ['a no to auto-merge, and a turn-off', NOTHING],
+    ['a no to auto-merge, and a turn-off', beside('the rulesets')],
     ['the turn-off, done by the owner\'s own command', went('the rulesets') + undo('the rulesets')],
-    ['a yes to another setup step', NOTHING],
+    ['a yes to another setup step', beside('something')],
     ['one of two repositories', went('two') + undo('two')],
-    ['other repositories', NOTHING],
+    ['other repositories', beside('two')],
     ['this same chat', went('the settings', '') + undo('the settings')],
     ['written before it was asked', NOTHING],
     ['another repository', NOTHING],
@@ -146,7 +148,7 @@ test('where what was written cannot be read or noted, a no never says that nothi
   fourth.asks(FIX);
   await pause();
   for (let count = 0; count < 3; count += 1) await crowded.chat('there').writes(COPIES, did('x'.repeat(40000)));
-  assert.equal(fourth.no(), UNKNOWN, 'the notes were started afresh');
+  assert.match(fourth.no(), /\nSince Toolkit asked, Toolkit cannot tell whether a yes of yours elsewhere wrote anything more\. /, 'the notes were started afresh');
 });
 
 // ---- words said while nothing in Toolkit's folder can be changed ----
@@ -177,24 +179,24 @@ test('an answer to a table that changed is told what was written since it was sh
   const { chat, words } = computer(t), here = chat('here');
   await chat('there').writes(COPIES, did('the copies'));
   await pause();
-  const shown = { words: words.mark('repository'), shown_at: new Date().toISOString() };
+  const shown = { mark: words.mark('repository'), at: new Date().toISOString() };
   await pause();
-  const said = () => (here.since ? here.since(shown) : []).join(' ');
+  const said = () => here.since(shown);
   assert.equal(said(), '', 'nothing since');
   await here.writes(FIX, did('the settings'));
-  assert.equal(said(), 'Since Toolkit showed it, your yes went ahead. What was written: the settings (just now). To undo it: undo the settings.', 'in this chat alone');
+  assert.equal(said(), 'Since Toolkit showed it, your yes went ahead. What was written: the settings (just now).\nTo undo it: undo the settings.', 'in this chat alone');
   await chat('there').writes(UPDATE, did('the update'));
-  assert.match(said(), /^Since Toolkit showed it, your yes in another chat or in your own terminal went ahead\. What was written: the settings \(just now\); the update \(just now\)\. /);
+  assert.match(said(), /^Since Toolkit showed it, your yes in another chat or in your own terminal went ahead\. What was written: the settings \(just now\); the update \(just now\)\.\n/);
   await chat('there').writes({ liveLanes: 5 });
   assert.match(said(), /Toolkit has no note of all it wrote\./);
-  assert.match((here.since ? here.since({ ...shown, words: null }) : []).join(' '), /What was written: the settings/, 'what is noted is said also where the mark cannot be read');
+  assert.match(here.since({ ...shown, mark: null }), /What was written: the settings[^]*Toolkit cannot tell whether a yes of yours elsewhere wrote anything more/, 'what is noted is said also where the mark cannot be read');
 });
 
 test('what was written is said with how long ago it was', async t => {
   const { WrittenAnswers } = require('../scripts/toolkit-governance-written.cjs');
   const { words } = computer(t), started = Date.now(), minute = 60000;
-  new WrittenAnswers({ words }).started('repository', ['settings'])({ what: 'the settings', undo: 'undo it' });
-  const mark = words.mark('repository'), said = later => new WrittenAnswers({ words, now: () => started + later + 1000 }).lines('repository', { mark, at: null }, 'Since')[0];
+  new WrittenAnswers({ words }).started(['repository'], ['settings'])({ what: 'the settings', undo: 'undo it' });
+  const mark = words.mark('repository'), said = later => new WrittenAnswers({ words, now: () => started + later + 1000 }).lines('repository', { mark, at: null }, () => 'Since')[0];
   for (const [later, text] of [[0, 'just now'], [-5 * minute, 'just now'], [minute, '1 minute ago'], [59 * minute, '59 minutes ago'], [60 * minute, '1 hour ago'], [23 * 60 * minute, '23 hours ago']]) assert.match(said(later), new RegExp(`the settings \\(${text}\\)\\.$`), text);
 });
 
@@ -202,12 +204,12 @@ test('what was written is said as it is, with how to undo it', () => {
   const { WROTE } = require('../scripts/toolkit-governance-written.cjs');
   assert.equal(WROTE.settings({}), null);
   assert.equal(WROTE.settings({ changed: [], unconfirmed: [] }), null);
-  const secret = WROTE.settings({ changed: ['secret scanning, turned on'] }), ruleset = WROTE.settings({ unconfirmed: ['the "one" ruleset: GitHub accepted it, but it was not found when read back'] });
+  const secret = WROTE.settings({ changed: ['secret scanning, turned on'], places: ['security'] }), ruleset = WROTE.settings({ unconfirmed: ['the "one" ruleset: GitHub accepted it, but it was not found when read back'], places: ['protection'] });
   assert.doesNotMatch(secret.undo, /Rulesets/);
   assert.match(ruleset.undo, /Rulesets/);
   assert.match(ruleset.what, /not found when read back/, 'one GitHub took but did not show is never said to be done');
   assert.equal(WROTE.copies('/work', []), null);
-  assert.equal(WROTE.off(false, null), null);
-  assert.deepEqual(WROTE.off(false, 'https://example.com/pull/1'), { what: 'the turn-off pull request https://example.com/pull/1', undo: 'close that pull request without merging it' });
-  assert.deepEqual(WROTE.off(true, null, 'example/one'), { what: 'Toolkit\'s rulesets taken off on example/one', undo: 'say toolkit governance in a copy of example/one, which offers to put the rulesets back' });
+  assert.equal(WROTE.off({ name: 'example/one' }), null);
+  assert.deepEqual(WROTE.off({ name: 'example/one', url: 'https://example.com/pull/1' }), { what: 'the turn-off pull request https://example.com/pull/1', unsure: null, undo: 'close that pull request without merging it' });
+  assert.deepEqual(WROTE.off({ name: 'example/one', bare: true }), { what: 'Toolkit\'s rulesets taken off on example/one', unsure: null, undo: 'say toolkit governance in a copy of example/one, which offers to put the rulesets back' });
 });

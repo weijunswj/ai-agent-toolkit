@@ -89,7 +89,7 @@ test('a governed repository shows its steps left, Toolkit permissions first with
   agentsLast(shown.out);
   const epoch = new gate.SessionEpochs({ registryOptions: ctx.registryOptions }).get(SESSION);
   const pending = new BankTickets({ registryOptions: ctx.registryOptions }).pendingFor(SESSION, epoch);
-  assert.deepEqual(Object.keys(pending).sort(), ['at', 'bank_reference', 'epoch', 'repository_id', 'repository_mark', 'root', 'shown_parts'], 'a change in words can answer it');
+  assert.deepEqual(Object.keys(pending).sort(), ['at', 'bank_reference', 'epoch', 'read', 'repository_id', 'repository_mark', 'root', 'shown_parts'], 'a change in words can answer it');
   assert.ok(Object.values(pending.shown_parts).every(value => /^[0-9a-f]{12}$/.test(value)), 'what was shown is kept as short hashes, never as text');
 });
 

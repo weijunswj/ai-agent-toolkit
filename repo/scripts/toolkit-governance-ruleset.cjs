@@ -121,18 +121,21 @@ function noForcePushRulesetBody() {
   };
 }
 
-// A `gh api` call that failed: { ok: false, reason }, with `untouched` on a write (`-X`) known to have changed nothing,
-// since GitHub refused it (HTTP 4xx but a timeout) or `gh` never started (no `result`).
-function ghFailure(args, reason, result = null) {
-  const known = result ? !result.error && /\bHTTP 4(?!08)\d\d\b/.test(`${result.stderr || ''}${result.stdout || ''}`) : true;
-  return { ok: false, reason, ...(args.includes('-X') && (known || result?.error?.code === 'ENOENT') ? { untouched: true } : {}) };
-}
 
 // Whether a write that failed is known to have changed nothing. Every other failure (no answer in time, a server error, an
 // answer that cannot be read) may have gone through, so it is read back, and said to be unknown where that does not settle
 // it. The failure this prevents: a ruleset GitHub took, whose answer ran out of time, was said to be nothing written.
 const REFUSALS = new Set(['forbidden', 'plan-has-no-rulesets', 'plan-has-no-protection', 'not-on-plan', 'refused-by-policy', 'ruleset-changed', 'repository-not-visible', 'not-visible', 'not-found', 'issues-off']);
-const untouched = done => done?.untouched === true || REFUSALS.has(done?.reason);
+const untouched = done => done?.untouched ?? REFUSALS.has(done?.reason);
+
+// A `gh api` call that failed: { ok: false, reason }, with `untouched` on a write (`-X`) where its reason alone does not
+// say it: true where GitHub refused it (the status `gh` ends with is 4xx, but no timeout) or `gh` never started (no
+// `result`), else false.
+function ghFailure(args, reason, result = null) {
+  const status = Number([...`${result?.stdout || ''}${result?.stderr || ''}`.matchAll(/\bHTTP (\d{3})\b/g)].at(-1)?.[1]);
+  const known = !result || result.error?.code === 'ENOENT' || (!result.error && status >= 400 && status < 500 && status !== 408);
+  return { ok: false, reason, ...(args.includes('-X') && known !== REFUSALS.has(reason) ? { untouched: known } : {}) };
+}
 
 function ghJson(args, spawn, input = null) {
   let result;
@@ -149,7 +152,7 @@ function ghJson(args, spawn, input = null) {
     const stderr = String(result.stderr || '') + String(result.stdout || '');
     if (/HTTP 403/.test(stderr) && /upgrade to github pro|make this repository public/i.test(stderr)) return { ok: false, reason: 'plan-has-no-rulesets' };
     // A 403 that is not a rate limit is a refusal for this account (for example not an admin).
-    if (/HTTP 403/.test(stderr) && !/rate limit/i.test(stderr)) return { ok: false, reason: 'forbidden' };
+    if (/HTTP 403/.test(stderr) && !/rate limit/i.test(stderr)) return ghFailure(args, 'forbidden', result);
     return ghFailure(args, /HTTP 404/.test(stderr) ? 'repository-not-visible' : 'gh-request-failed', result);
   }
   try { return { ok: true, value: JSON.parse(result.stdout) }; } catch { return { ok: false, reason: 'gh-output-invalid' }; }
