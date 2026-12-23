@@ -243,36 +243,32 @@ class AnswerCheck {
     const does = doesOf(answer.chosen, step), off = state.off || (does[0] === 'off' ? state : null);
     const notes = () => (off ? this.#written.started([off.repository_id, REMOVE_QUESTION], ['off', `off ${off.repository}`]) : this.#written.started([state.repository_id], does));
     const later = writes(answer.chosen) ? new LaterWords({ words: this.#replies.words, repositoryId: state.repository_id, chat: this.#replies.session, stands, ...answer }) : null;
+    let finished = false;
     try {
       later?.check();
-      this.#current = later && { later, ended: null, noted: false, shown: false, started: notes };
-      return { result: await work() };
+      this.#current = later && { later, ended: null, noted: false, started: notes };
+      const result = await work();
+      finished = true;
+      return { result };
     } catch (error) {
       if (!(error instanceof SaidMore)) throw error;
       const kind = yesIn(answer.chosen);
       if (kind && (!stands || error.more.no)) this.#yes(state).spend(kind);
       return { more: error.more };
     } finally {
-      if (this.#current?.ended && !this.#current.noted) this.#current.ended({ over: true });
+      const { ended = null, noted, seen } = this.#current || {}, { read } = this.#replies;
       this.#current = null;
+      if (ended && !noted) ended({ over: true });
+      // The next table or card this command shows comes after what it wrote, so the answer to that is not told of it. The
+      // failure this prevents: every setup card's answer told that the card before it "started writing".
+      if (finished && ended && read) this.#replies.read = { ...read, seen };
     }
   }
 
   // Called by every writer just before it writes, outside any catch of its own. Work no answer stands for (a finish
   // after the owner's merge) has nothing to check.
   beforeWrite() {
-    if (this.#current?.later.beforeWrite() || this.#current?.shown) Object.assign(this.#current, { ended: this.#current.started(), noted: false, shown: false });
-  }
-
-  // A table is read now, to show next (ChatReplies.reading): it shows what this answer wrote so far, so that has ended, and
-  // is not told again to the answer to that table. The failure this prevents: every setup card's answer told that the card
-  // before it "started writing".
-  reads(state) {
-    if (this.#current?.ended && !this.#current.noted) {
-      this.#current.ended({ over: true });
-      Object.assign(this.#current, { noted: true, shown: true });
-    }
-    this.#replies.reading(state.repository_id, { table: true });
+    if (this.#current?.later.beforeWrite()) Object.assign(this.#current, this.#current.started());
   }
 
   // Notes what that answer wrote (toolkit-governance-written.cjs WROTE), null where it ended with nothing written.

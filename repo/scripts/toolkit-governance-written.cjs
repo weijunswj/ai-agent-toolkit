@@ -70,23 +70,23 @@ class WrittenAnswers {
     this.#now = now;
   }
 
-  // Notes for each of `ids` (repositories) that an answer is about to write, and gives what notes how it ended ({ what,
-  // undo, unsure }, null where it wrote nothing, or { over: true } where it ended with no word of what it wrote), the
-  // newest one counting.
+  // Notes for each of `ids` (repositories) that an answer is about to write. Gives { seen, ended }: the ids of those notes,
+  // and what notes how it ended ({ what, undo, unsure }, null where it wrote nothing, or { over: true } where it ended with
+  // no word of what it wrote), the newest one counting.
   started(ids, does) {
     const notes = ids.map(id => [id, this.#words.note(id, { by: this.#session, does })]);
-    return wrote => { for (const [id, of] of notes) try { this.#words.note(id, { of, what: null, unsure: null, ...wrote }); } catch { /* said to have started */ } };
+    return { seen: notes.map(([, of]) => of), ended: wrote => { for (const [id, of] of notes) try { this.#words.note(id, { of, what: null, unsure: null, ...wrote }); } catch { /* said to have started */ } } };
   }
 
   // The lines that say what an answer wrote, and when, since `at` (a time as kept), one still being written then included;
-  // [] where nothing was. `mark` is the one given then (OwnerWords.mark), and `leadOf` gives how each line starts from
+  // [] where nothing was. `mark` is the one given then (OwnerWords.mark), `seen` the writes that what was shown came from, and `leadOf` gives how each line starts from
   // what those answers did (doesOf), [] where that is not known.
-  lines(repositoryId, { mark, at }, leadOf) {
+  lines(repositoryId, { mark, at, seen = [] }, leadOf) {
     const { notes, sure } = this.#words.notes(repositoryId, mark), from = Date.parse(at) || 0;
     const end = ({ id }) => notes.findLast(note => note.of === id);
     const begun = notes.filter(note => {
       const last = note.does ? end(note) : null;
-      return note.does && (last ? last.at >= from && (last.what || last.unsure || last.over) : note.at >= from - RUNNING_MS);
+      return note.does && !seen.includes(note.id) && (last ? last.at >= from && (last.what || last.unsure || last.over) : note.at >= from - RUNNING_MS);
     });
     const known = sure && !notes.some(note => note.afresh && note.at >= from);
     if (!begun.length && known) return [];

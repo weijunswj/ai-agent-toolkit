@@ -195,7 +195,7 @@ test('an answer to a table that changed is told what was written since it was sh
 test('what was written is said with how long ago it was', async t => {
   const { WrittenAnswers } = require('../scripts/toolkit-governance-written.cjs');
   const { words } = computer(t), started = Date.now(), minute = 60000;
-  new WrittenAnswers({ words }).started(['repository'], ['settings'])({ what: 'the settings', undo: 'undo it' });
+  new WrittenAnswers({ words }).started(['repository'], ['settings']).ended({ what: 'the settings', undo: 'undo it' });
   const mark = words.mark('repository'), said = later => new WrittenAnswers({ words, now: () => started + later + 1000 }).lines('repository', { mark, at: null }, () => 'Since')[0];
   for (const [later, text] of [[0, 'just now'], [-5 * minute, 'just now'], [minute, '1 minute ago'], [59 * minute, '59 minutes ago'], [60 * minute, '1 hour ago'], [23 * 60 * minute, '23 hours ago']]) assert.match(said(later), new RegExp(`the settings \\(${text}\\)\\.$`), text);
 });
