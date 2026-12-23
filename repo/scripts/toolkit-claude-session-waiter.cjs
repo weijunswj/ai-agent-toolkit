@@ -98,9 +98,11 @@ function returnedText(items) {
   const { HELD_STEPS } = require('./toolkit-claude-waiting-launches.cjs');
   const list = rows => rows.map(item => `- ${item.text}`).join('\n');
   const checks = items.filter(item => item.section === 'checksdone');
-  const free = items.filter(item => !HELD_STEPS[item.section] && !checks.includes(item));
+  const heads = items.filter(item => item.section === 'newhead');
+  const free = items.filter(item => !HELD_STEPS[item.section] && !checks.includes(item) && !heads.includes(item));
   return [
     ...(free.length ? [`${list(free)}\nAct on each now: read its final report, record it, then send its next step, start its next gate, or archive it once its work is stored.${free.some(item => item.parked) ? ` ${require('./toolkit-owed-parked-gates.cjs').GO_AHEAD}.` : ''}`] : []),
+    ...(heads.length ? [`${list(heads)}\nRead its builder's final report and record it. ${require('./toolkit-owed-ready-line.cjs').NEW_HEAD}`] : []),
     ...(checks.length ? [`${list(checks)}\n${require('./toolkit-owed-checks-done.cjs').STEP}`] : []),
     ...Object.entries(HELD_STEPS).map(([section, step]) => [items.filter(item => item.section === section), step]).filter(([rows]) => rows.length)
       .map(([rows, step]) => `${list(rows)}\nRead its final report and record it. ${step}`),

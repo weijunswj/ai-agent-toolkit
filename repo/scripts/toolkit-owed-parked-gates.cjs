@@ -68,7 +68,7 @@ const NEXT_ROUND = Object.freeze({ FAIL: 'its review failed', FIX: 'its review p
 const EFFORTS = Object.freeze(['low', 'medium', 'high', 'xhigh', 'max']);
 
 class ParkedGates {
-  #own; #launches; #side; #archived; #readOf; #nowMs; #used; #ended;
+  #own; #launches; #side; #archived; #readOf; #nowMs; #pauseMs; #used; #ended;
   // Which build each gate chat is for (toolkit-owed-builds.cjs).
   #links;
   // The side sessions whose app file could not be read this time: they count as still going on, never as ended.
@@ -77,12 +77,15 @@ class ParkedGates {
   #over = new Set();
   // The spare each builder was given: a parked chat that does not say its build, so it serves one builder only.
   #given = new Map();
-  // Builders whose next gate the ready line already settles.
-  #settled = new Set();
+  // The builders whose next gate the ready line already settles, each with the pull requests it settles, or true for all.
+  #settled = new Map();
+  // The parked chats a ready line names, or may mean.
+  #due = new Set();
 
-  // `readOf(entry)`: { turns, paused } from a side session's own transcript, or null; `paused` while a job it
-  // started is not back.
-  constructor({ repository, transcript, side, recorded = [], waiting = [], readOf = () => null, nowMs }) {
+  // `readOf(entry)`: { turns, paused, newer, stopped } from a side session's own transcript, or null; `paused` while a
+  // job it started is not back, for `pauseMs` at most, `newer` where it went on past the turn the app shows as its last,
+  // and `stopped` when it was stopped, where nothing has woken it since.
+  constructor({ repository, transcript, side, recorded = [], waiting = [], readOf = () => null, nowMs, pauseMs = 0 }) {
     this.#own = String(repository).toLowerCase();
     this.#launches = transcript.launches;
     this.#side = new Map(side.started.map(entry => [entry.session, entry]));
@@ -90,6 +93,7 @@ class ParkedGates {
     this.#unread = side.unread || new Set();
     this.#readOf = readOf;
     this.#nowMs = nowMs;
+    this.#pauseMs = pauseMs;
     const assignments = [...(transcript.launchedAssignments || []), ...waiting.map(entry => entry.assignment), ...(recorded || []).map(record => record.assignment)];
     this.#used = new Set(assignments.map(assignmentId).filter(Boolean).map(id => id.toLowerCase()));
     this.#ended = new Set((recorded || []).filter(record => record.closed).map(record => String(record.assignment).toLowerCase()));
@@ -151,6 +155,26 @@ class ParkedGates {
       return !this.#gone(item) || (item.gate === 'G2' && !item.held && ['PASS', 'FAIL', 'FIX'].includes(this.#outcome(item, prs.length ? prs : this.#pullRequests(item), landing)));
     });
   }
+  // Whether a review is for the pull request `number` (null: whatever its build made): it names that one, or none.
+  isFor(item, number) { const named = this.#named(item); return number === null || !named.length || named.includes(number); }
+  // The review among `next` that is at work on the pull request `number`, or null: it has its go-ahead and gave no
+  // verdict yet (#1808 row 287). One archived or stopped is over, and so is one that ended a turn it worked in with no
+  // job left to wait for. One whose turn cannot be read, or did nothing yet, counts as at work for `pauseMs` after it
+  // ended, and one the app shows running for a day after it last moved, so none hides the next review for good.
+  atWork(next, number, landing) {
+    return next.filter(item => item.gate === 'G2' && !item.held && !this.#gone(item) && this.isFor(item, number)).find(item => {
+      if (this.#unread.has(item.session)) return true;
+      const entry = this.#side.get(item.session);
+      if (!entry || ['PASS', 'FAIL', 'FIX'].includes(this.#outcome(item, number === null ? this.#pullRequests(item) : [number], landing))) return false;
+      const since = item.goAheadAt ?? item.at;
+      const read = this.#readOf(entry);
+      if (ParkedGates.#stopped(read, since)) return false;
+      if (read?.paused) return true;
+      if (entry.running || !(entry.endedAt > since)) return this.#active(item);
+      return !read?.turns.some(turn => turn.lastAt > since && turn.tools > 0) && this.#nowMs - entry.endedAt < this.#pauseMs;
+    }) ?? null;
+  }
+  static #stopped(read, since) { return read?.stopped > since; }
   // Which of the parked chats in `next` is woken, or null: the one whose turn it is, so a chat parked for a later round
   // waits until one ran (PR 2219 G2 L1: a failed review's recheck started in place of the first review); then the one
   // parked first, unless that is only a guess (`alone`) and a later one's brief names this build (PR 2307 G2 M1).
@@ -185,7 +209,10 @@ class ParkedGates {
     const beside = this.#launches.some(item => item !== launch && item.gate === launch.gate && !item.held && taskOf(item.assignment) === taskOf(launch.assignment) && this.#goesOn(item));
     return beside ? `, ${launch.gate === 'G0' ? 'planned' : 'built'} by ${assignmentId(launch.assignment)}` : '';
   }
-  settle(launch) { this.#settled.add(launch.session); }
+  // `which`: the pull requests its line settles, or true for the builder whole.
+  settle(launch, which) { if (which === true || which.length) this.#settled.set(launch.session, which); else this.unsettle(launch.session); }
+  // A ready line names these parked chats, so none of them is one too many.
+  wakes(items) { for (const item of items) this.#due.add(item.session); }
   unsettle(session) { this.#settled.delete(session); }
 
   // A free assignment id: neutral, so it stays right whichever round uses it, and never used here before.
@@ -208,7 +235,7 @@ class ParkedGates {
   }
   // What the review `launch` of the pull requests `prs` came to: the verdict posted there, else the one in its closing
   // words, null while it is at work, NONE once it ended with no verdict to be found, or UNKNOWN where that was not
-  // looked for (a turn end right after a stop reads nothing live).
+  // looked for (a turn end right after a stop reads nothing live). One stopped on the way ended.
   #outcome(launch, prs, landing) {
     const since = launch.goAheadAt ?? launch.at;
     const posted = this.#posted(since, prs, landing);
@@ -218,8 +245,10 @@ class ParkedGates {
     const text = (read?.turns || []).filter(turn => turn.lastAt > since && turn.tools > 0).map(turn => String(turn.text || ''));
     const line = text.flatMap(part => [...part.matchAll(VERDICT)]).at(-1);
     if (line) return line[1] || line[2];
-    if (!entry || entry.running || read?.paused || !(entry.endedAt > since) || (read && !text.length)) return null;
-    const words = verdictWords(text.at(-1) || '', prs);
+    const stopped = ParkedGates.#stopped(read, since);
+    if (!stopped && (!entry || entry.running || read?.paused || !(entry.endedAt > since) || (read && !text.length))) return null;
+    // A stopped turn has no closing words, only the last ones it wrote on the way.
+    const words = stopped ? null : verdictWords(text.at(-1) || '', prs);
     if (words) return words;
     return landing?.read || landing?.failed ? 'NONE' : 'UNKNOWN';
   }
@@ -244,20 +273,21 @@ class ParkedGates {
   }
 
   // The gates to start parked: the next gate of every builder and planner at work, the next round of a review at
-  // its first round or failed at any, and the builds and plans of `picks` (the tasks that can start, lowest queue number
-  // first, nextBuilds), each with nobody parked or waiting to start for it and no start the owner said No to
-  // (`cover.refused`). `landing` is the live read of the open pull requests and `liveLanes()` this computer's lane cap,
-  // which throws where the setting cannot be read.
-  items({ cover, lanes, landing, picks = [], liveLanes }) {
+  // its first round or failed at any, and the one build or plan kept parked for the project: a planner's next build or the
+  // first of `picks` (the tasks that can start, lowest queue number first, nextBuilds). Each has nobody parked or waiting
+  // to start for it and no start the owner said No to (`cover.refused`). `landing` is the live read of the open pull
+  // requests.
+  items({ cover, lanes, landing, picks = [] }) {
     const out = [];
+    const beside = [];
     const add = (key, name, id, why) => out.push({ key: `park:${key}`, section: 'park', daily: true, name, id, text: `${name} (assignment id ${id}): ${why}` });
     for (const launch of this.#launches) {
       const gate = NEXT_GATE[launch.gate];
       const entry = this.#side.get(launch.session);
       const task = taskOf(launch.assignment);
-      if (!gate || launch.held || !task || !entry || this.#gone(launch) || this.#settled.has(launch.session)) continue;
+      if (!gate || launch.held || !task || !entry || this.#gone(launch) || this.#settled.get(launch.session) === true) continue;
       if (this.#landed(launch) || !this.#active(launch)) continue;
-      const prs = this.#pullRequests(launch).filter(number => !this.#shown(launch).some(pr => pr.repo === this.#own && pr.number === number && this.#closed(pr)));
+      const prs = this.#pullRequests(launch).filter(number => !this.#settled.get(launch.session)?.includes(number) && !this.#shown(launch).some(pr => pr.repo === this.#own && pr.number === number && this.#closed(pr)));
       const next = this.nextOf(launch, prs, landing).filter(item => item.held || item.at > launch.at);
       const ours = this.ours(launch);
       const started = next.filter(item => !item.held);
@@ -269,7 +299,7 @@ class ParkedGates {
       if (parked ? !this.#named(parked).length || !last || prs.every(number => this.#named(parked).includes(number)) : this.spareFor(launch)) continue;
       if (launch.gate === 'G0') {
         if (covered(prs, last?.at)) continue;
-        if (!last) add(`build:${launch.session}`, `the build of ${named(prs)}`, this.#freeId(`g1-${task}`), 'its planner is at work and no build is parked beside it');
+        if (!last) beside.push({ issue: task, key: `build:${launch.session}`, name: `the build of ${named(prs)}` });
         continue;
       }
       if (!last) {
@@ -290,24 +320,66 @@ class ParkedGates {
         else if (outcome === null && started.length === 1 && this.#side.has(review.session)) add(key, `the recheck of ${named(numbers)}`, this.#freeId(base(numbers)), 'its first review is at work and nobody is parked in case it fails');
       }
     }
-    // Parked builds and plans are the next ones in queue order, at most as many as the live lanes (INT-TK1808-22): those
-    // parked, those whose start waits and those asked for beside a planner above count, and the queue fills the rest. A
-    // task with chats of its own keeps its place for another slice (INT-TK1808-9), which the controller judges at hand-out.
-    // With the lane cap unread, one is kept parked.
-    const building = item => (item.gate === 'G0' || item.gate === 'G1') && !this.#gone(item) && !this.#landed(item) && this.#here(item);
-    const spent = new Set(this.unused({ lanes }).map(entry => entry.session));
-    const ready = this.#launches.filter(item => item.held && building(item) && !spent.has(item.session)).length + (cover?.builds ?? 0) + out.filter(item => item.key.startsWith('park:build:')).length;
-    let cap;
-    try { cap = liveLanes(); } catch { cap = null; }
-    const room = Math.max(0, (Number.isInteger(cap) ? cap : 1) - ready);
-    for (const { issue } of picks.filter(entry => !cover?.build(entry.issue)).slice(0, room)) {
-      const chats = this.#launches.filter(item => building(item) && taskOf(item.assignment) === issue).length;
-      const beside = chats > 0 || (lanes?.working || []).some(entry => entry.issue === issue);
+    // One build or plan is kept parked for the project, the next in lane order, however many lanes there are
+    // (INT-TK1808-26): with more, chats sat parked for days and went stale. One parked, or whose parked start waits, is that
+    // one. A task with chats of its own keeps its place for another slice (INT-TK1808-9), which the controller judges at
+    // hand-out.
+    if (cover?.parked || this.#parkedBuilds(lanes).length) return out;
+    const place = ParkedGates.#laneOrder(lanes);
+    const first = beside.sort((a, b) => place(a.issue) - place(b.issue))[0];
+    const pick = picks.find(entry => !cover?.build(entry.issue));
+    if (first && !(pick && place(pick.issue) < place(first.issue))) add(first.key, first.name, this.#freeId(`g1-${first.issue}`), 'its planner is at work and no build is parked beside it');
+    else if (pick) {
+      const { issue } = pick;
+      const chats = this.#launches.filter(item => this.#building(item) && taskOf(item.assignment) === issue).length;
+      const more = chats > 0 || (lanes?.working || []).some(entry => entry.issue === issue);
       add(`next:${issue}${chats ? `:${chats}` : ''}`, `the next gate by queue number, #${issue}`, this.#freeId(`g1-${issue}`),
-        `${beside ? 'another conflict-free slice beside its own work, if it has one' : 'nobody is parked for it'} (a G0 takes a g0 id)`);
+        `${more ? 'another conflict-free slice beside its own work, if it has one' : 'nobody is parked for it'} (a G0 takes a g0 id)`);
       out.at(-1).queued = true;
     }
     return out;
+  }
+  #building(item) { return (item.gate === 'G0' || item.gate === 'G1') && !this.#gone(item) && !this.#landed(item) && this.#here(item); }
+  // The builds and plans that sit parked: held, still wanted (unused) and not at work already, as one the owner or
+  // another chat sent on is, though this chat sent it nothing.
+  #parkedBuilds(lanes) {
+    const spent = new Set(this.unused({ lanes }).map(entry => entry.session));
+    return this.#launches.filter(item => item.held && this.#building(item) && !spent.has(item.session) && !this.#wentAhead(item));
+  }
+  #wentAhead(item) {
+    const entry = this.#side.get(item.session);
+    if (!entry) return false;
+    return entry.prs.length > 0 || (entry.running && entry.turns > 0) || (this.#readOf(entry)?.turns || []).slice(1).some(turn => turn.tools > 0);
+  }
+  // Where a task stands in lane order: its place among the next tasks, or Infinity where it has none there. A task at work
+  // that has none comes first, as its lane is its own already; the tasks governance waits on (`first`) go before the rest.
+  static #laneOrder(lanes, first = []) {
+    const order = [...first, ...(lanes?.picks || []).map(entry => entry.issue)];
+    const working = new Set((lanes?.working || []).map(entry => entry.issue));
+    return issue => (order.includes(issue) ? order.indexOf(issue) : working.has(issue) ? -1 : Infinity);
+  }
+
+  // The builds and plans parked beyond the one kept, as { session, title, why, once }, each named once to archive: all but
+  // the first in lane order. A parked reviewer is never one: a reviewer waits for its own build. Nor is a chat that may
+  // hold anything but its READY: one whose go-ahead was sent by anyone, whose assignment is recorded or whose effort was
+  // raised (its go-ahead is on its way), that a ready line names, the owner asked the app to keep, or that did, wrote or
+  // started something, or could not be read. With the lane order not known, none is named.
+  surplus({ lanes, recorded, first = [] }) {
+    if (!recorded) return [];
+    const order = ParkedGates.#laneOrder(lanes, first);
+    const place = item => order(taskOf(item.assignment));
+    const assigned = new Set(recorded.map(record => record.assignment.toLowerCase()));
+    const parked = this.#parkedBuilds(lanes).filter(item => !this.#due.has(item.session) && !item.raise && !assigned.has(assignmentId(item.assignment).toLowerCase()));
+    const [keep] = [...parked].sort((a, b) => (place(a) - place(b) || a.at - b.at));
+    if (!keep || !Number.isFinite(place(keep))) return [];
+    return parked.filter(item => item !== keep && this.#onlyReady(item))
+      .map(item => ({ session: item.session, title: item.title, prs: [], once: true, why: `parked for ${taskOf(item.assignment) === null ? 'no task it names' : `#${taskOf(item.assignment)}`}, and only one build or plan is kept parked` }));
+  }
+  // Whether a parked chat did nothing but answer its brief.
+  #onlyReady(item) {
+    const entry = this.#side.get(item.session);
+    const read = entry && !entry.running && !entry.kept && entry.turns === 1 && !entry.prs.length ? this.#readOf(entry) : null;
+    return Boolean(read) && !read.newer && !read.paused && read.turns.length === 1 && read.turns[0].tools === 0 && read.turns[0].text.trim().length > 0;
   }
 
   // The gates that got their go-ahead below the effort their brief pins and have not finished.
@@ -360,13 +432,13 @@ class ParkedGates {
   }
 }
 
-// The finished side sessions `entries` ({ session, title, prs, why? }) as items to archive. One whose archive call was
-// refused twice (`refused`: the call and its one retry) is the owner's to archive now, listed once.
+// The side sessions `entries` ({ session, title, prs, why?, once? }) as items to archive, `once` for one named only once.
+// One whose archive call was refused twice (`refused`: the call and its one retry) is the owner's to archive now, listed once.
 function archiveItems(entries, refused) {
-  return entries.map(({ session, title, prs, why }) => {
+  return entries.map(({ session, title, prs, why, once }) => {
     const text = `${title || '(no title)'}: session_id ${session}`;
     if ((refused?.get(session) || 0) >= 2) return { key: `refused:${session}`, section: 'refused', daily: false, text };
-    return { key: `side:${session}`, section: 'side', daily: true, text: `${text}${why ? `, ${why}` : prs.length ? `, PR ${prs.map(n => `#${n}`).join(', ')} merged or closed` : ''}` };
+    return { key: `${once ? 'spare' : 'side'}:${session}`, section: once ? 'spare' : 'side', daily: !once, text: `${text}${why ? `, ${why}` : prs.length ? `, PR ${prs.map(n => `#${n}`).join(', ')} merged or closed` : ''}` };
   });
 }
 

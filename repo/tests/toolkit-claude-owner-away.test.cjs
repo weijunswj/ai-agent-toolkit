@@ -345,10 +345,10 @@ function startsWait(t, numbers = [6]) {
   for (const n of numbers) refuse(fx, n);
   turn(fx, 'event', 0.5).writeTranscript().desktop().net([]);
   fx.run();
-  fx.wind = (word, code = 0) => {
+  fx.wind = (word, code = 0, flags = []) => {
     let out = '';
     const write = text => { out += text; };
-    assert.equal(owedCheck.windDownMain([word], { ...fx.deps, env: { CLAUDE_CODE_SESSION_ID: SESSION }, stdout: { write }, stderr: { write } }), code);
+    assert.equal(owedCheck.windDownMain([word, ...flags], { ...fx.deps, cwd: fx.work, env: { CLAUDE_CONFIG_DIR: fx.dir, ...(flags.length ? {} : { CLAUDE_CODE_SESSION_ID: SESSION }) }, stdout: { write }, stderr: { write } }), code);
     return out;
   };
   // Every line the turn end shows, to the controller or the owner.
@@ -400,6 +400,43 @@ test('red-first (PR 2327 G2 L5): the answer to a wind-down yes names what it lea
   drop(fx);
   assert.match(fx.wind('yes'), /no`: G1 #7; G2 #9\./, 'never a dropped one');
   assert.doesNotMatch(startsWait(t, []).wind('yes'), /Left out/, 'none waits');
+});
+
+// PR 2327 G2 L10: the answer named the starts of the last turn end. Red on 99c8c9c.
+test('red-first (PR 2327 G2 L10): the answer to a wind-down yes names what waits at that moment, not at the last turn end', t => {
+  const START = 'mcp__ccd_session__start_session';
+  const began = (fx, n, prompt, title = `G1 #${n}`) => fx.call({ name: START, hoursAgo: 0, input: { initiation: 'user_asked', title, prompt }, result: `Started session "${title}" (session_id: local_00000000-0000-4000-9000-${String(n).padStart(12, '0')}, name: g).` });
+  const g1 = n => `Gate: G1\nRoute: owner-claude BUILDER fixture-model/high\nAssignment: g1-${n}-s1\nBuild it.`;
+  const g2 = (id, job = '') => `Gate: G2\nRoute: owner-claude REVIEWER fixture-model/xhigh\nAssignment: ${id}\n${job}`;
+  // The owner's yes comes a minute after the turn end that asked; `then` is what the chat did in between.
+  const left = (numbers, then, { starts = [], flags = [] } = {}) => {
+    const fx = startsWait(t, numbers);
+    const memory = owedCheck.chatMemory(SESSION, { home: fx.home });
+    memory.write({ ...memory.read(), checked_at: NOW - 60000, starts: starts.map(name => ({ name })) });
+    then(fx);
+    fx.writeTranscript();
+    return /: ([^:]*)\. See the refused ones/.exec(fx.wind('yes', 0, flags))?.[1] ?? '';
+  };
+  assert.equal(left([6, 7], fx => began(fx, 6, g1(6))), 'G1 #7', 'one started since');
+  assert.equal(left([6], fx => began(fx, 6, g1(6))), '', 'the only one started since');
+  assert.equal(left([6], fx => refuse(fx, 8, 0)), 'G1 #6; G1 #8', 'one first refused in this turn');
+  assert.equal(left([6], fx => refuse(fx, 8, 0), { flags: ['--session', SESSION] }), 'G1 #6; G1 #8', 'for the chat the flag names');
+  // The gates that turn end named and nobody had tried.
+  assert.equal(left([], fx => began(fx, 9, g1(9)), { starts: ['the next gate of #9, #12', 'the build of #13'] }), 'the next gate of #12; the build of #13');
+  assert.equal(left([], fx => began(fx, 21, g2('g2-11-pr21-1'), 'Review'), { starts: ['the review of PR #21 (#11)', 'the review of PR #22 (#11)'] }), 'the review of PR #22 (#11)');
+  // The break list: a start since that ends none of the gates named, or only the one it is for.
+  for (const [why, starts, then, right] of [
+    ['of another task', ['the next gate of #9'], fx => began(fx, 12, g1(12)), 'the next gate of #9'],
+    ['a build, and the gate named is a review of its task', ['the review of PR #21 (#13)'], fx => began(fx, 13, g1(13)), 'the review of PR #21 (#13)'],
+    ['a review that names no pull request, with two of its task named', ['the review of PR #21 (#11)', 'the review of PR #22 (#11)'], fx => began(fx, 21, g2('g2-11-x'), 'Review'), 'the review of PR #21 (#11); the review of PR #22 (#11)'],
+    ['made before that turn end', ['the next gate of #9'], fx => fx.call({ name: START, hoursAgo: 1, input: { title: 'G1 #9', prompt: g1(9) }, result: 'Started session "G1 #9" (session_id: local_00000000-0000-4000-9000-000000000009, name: g).' }), 'the next gate of #9'],
+    ['denied by the safety check', ['the next gate of #9'], fx => fx.call({ name: START, hoursAgo: 0, error: true, input: { title: 'G1 #9', prompt: g1(9) }, result: 'Permission for this action was denied by the Claude Code auto mode classifier. Reason: [x].' }), 'G1 #9'],
+    ['that failed for another reason', ['the next gate of #9'], fx => fx.call({ name: START, hoursAgo: 0, error: true, input: { title: 'G1 #9', prompt: g1(9) }, result: 'The app is busy.' }), 'the next gate of #9'],
+  ]) assert.equal(left([], then, { starts }), right, why);
+  // With no transcript to read it says so, and names the last turn end's.
+  const lost = startsWait(t, [6]);
+  fs.rmSync(lost.transcript);
+  assert.match(lost.wind('yes'), /\nThis chat's transcript could not be read, so these are the ones its last turn end named, and a start made or refused since is not counted: G1 #6\. /);
 });
 
 test('red-first (PR 2327 G2 L1): a drop, a wind-down answer and a recorded wait say they were not saved while another program holds the memory', t => {

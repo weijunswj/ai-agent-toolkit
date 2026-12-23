@@ -66,7 +66,20 @@ const FULL_LANES = /\b(?:every|all|both)\b.{0,20}\blanes?\b.*\b(?:full|taken|bus
 const NO_LANE = /\b(?:no|without a) (?:free lane|lanes? (?:is|are) (?:free|left|open))\b/i;
 // The work itself takes no place under the cap.
 const NOT_HELD = /\b(?:takes?|needs?|uses?|counts? as) no\b|\b(?:does not|doesn['\u2019]t) (?:take|need|use|count)\b/i;
-const PAST = /\b(?:any(?:way|how)|regardless|despite|even though|while|past|beyond|over|beside|on top)\b/i;
+// Going past it. A word that also joins two facts ("while the builds run", "over the weekend") says so only of the cap,
+// the lanes or what stands for them (#1808 row 289).
+const PAST = /\b(?:any(?:way|how)|regardless|on top)\b|\b(?:past|beyond)\s+(?:it|them|that)\b|\b(?:past|beyond|over)\s+(?:(?:the|its|a|this|that|my|your)\s+)?(?:[\w-]+\s+){0,2}(?:caps?|limits?|lanes?)\b|\b(?:while|though|despite)\b[^.;]{0,30}\b(?:cap|limit|lanes?)\b/i;
+// A build beside the ones at work, never one beside a review.
+const BESIDE = /\bbeside\s+(?:the\s+|those\s+|these\s+)?(?:\d+|one|two|three|four|five|six|seven|eight|nine|others?|builds?|lanes?)\b/i;
+// The gate each start is of: the first one named after each word that starts it, and one joined to it by "and". A build or
+// a review that the sentence only mentions is not what it asks for (PR 2327 G2 L9).
+const KIND = '(?:(?:re-?)?(?:review|check)(?:er)?s?|rounds?|G2|build(?:er)?s?|G1|lanes?)';
+const STARTED = new RegExp(`\\b(?:start|begin|open|launch|run|resume|proceed|go ahead)(?:s|ing)?\\b[^.:;,\\n]{0,80}?\\b(${KIND})\\b(?:[^.:;,\\n]{0,30}?\\b(?:and|plus|or)\\s+(?:(?:the|a|an|its|another)\\s+)?(${KIND})\\b)?`, 'gi');
+const kindOf = word => (/^(?:build|G1|lane)/i.test(word) ? 'build' : 'review');
+function startsOf(ask) {
+  const named = [...ask.matchAll(STARTED)].flatMap(match => [match[1], match[2]]).filter(Boolean);
+  return new Set((named.length ? named : (new RegExp(`\\b${KIND}\\b`, 'i').exec(ask) || [])).map(kindOf));
+}
 const MORE = '\\b(?:third|fourth|fifth|sixth|seventh|eighth|ninth|tenth|another|extra|one more)\\b[^,]{0,30}\\b';
 const MORE_BUILDS = new RegExp(`${MORE}(?:lane|build)\\b`, 'i');
 const MORE_ROUNDS = new RegExp(`${MORE}(?:re-?)?(?:round|review|check)s?\\b|\\bnext (?:review )?round\\b`, 'i');
@@ -75,16 +88,19 @@ function pastLimit(item) {
   if (NOT_HELD.test(item)) return false;
   // What the start is, up to a remark hung on its end ("..., which starts anyway").
   const asks = sentencesOf(item).filter(sentence => START_WORD.test(sentence)).map(sentence => sentence.slice(sentence.search(START_WORD)).split(/, (?:which|it|and it|since|as)\b/i)[0]);
-  return clausesOf(item).some(clause => {
+  const past = (ask, clause) => {
     const lanes = FULL_LANES.test(clause) || NO_LANE.test(clause);
     if (!NO_LANE.test(clause) && (EMPTY_CAP.test(clause) || !(lanes || FULL_CAP.test(clause)))) return false;
     const rounds = !lanes && /\bround\b/i.test(clause);
-    return asks.some(ask => {
-      if (!rounds) return /\b(?:builds?|builders?|G1|lane)\b/i.test(ask) && (PAST.test(ask) || MORE_BUILDS.test(ask));
-      const named = numbersIn(clause), asked = numbersIn(ask);
-      return /\b(?:rounds?|(?:re-?)?reviews?|rechecks?|G2)\b/i.test(ask) && (PAST.test(ask) || MORE_ROUNDS.test(ask)) && !(named.length && asked.length && !asked.some(number => named.includes(number)));
-    });
-  });
+    const started = startsOf(ask);
+    if (started.size !== 1 || !started.has(rounds ? 'review' : 'build')) return false;
+    if (!rounds) return PAST.test(ask) || BESIDE.test(ask) || MORE_BUILDS.test(ask);
+    // The numbers of what is started, not of what runs beside it.
+    const named = numbersIn(clause), asked = numbersIn(ask.split(/\b(?:while|beside|though)\b/i)[0]);
+    return (PAST.test(ask) || MORE_ROUNDS.test(ask)) && !(named.length && asked.length && !asked.some(number => named.includes(number)));
+  };
+  // Each start asked for, so a plain one behind one that goes past the cap is not let through with it.
+  return asks.length > 0 && asks.every(ask => clausesOf(item).some(clause => past(ask, clause)));
 }
 // One rule for a standing yes: the sentence that asks for the word also promises to start later work too without asking.
 // One that says the app or the controller does not do so promises nothing.

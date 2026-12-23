@@ -50,14 +50,14 @@ const TOLD_LIMIT = 500;
 const CHECK_MAX_HOURS = 24;
 
 // A session's result or message that arrives while the controller works on a stop waits for the next turn end.
-const ARRIVALS = new Set(['result', 'message', 'ready']);
+const ARRIVALS = new Set(['result', 'message', 'ready', 'newhead']);
 // Told once, never sent back.
 const TOLD_ONCE = new Set(['waitmiss', 'windstart', 'declined']);
 // Settled by a numbered Needs-you item in the reply, and leaving the list once told, so never read again.
 const OWNERS = new Set(['owner', 'ownerack', 'refused', 'winddown', 'takeover']);
 const LEAVES_ONCE_TOLD = new Set(['refused', 'winddown', 'takeover']);
 // Listed in one stop and in none after it.
-const LISTED_ONCE = new Set(['refused', 'declined']);
+const LISTED_ONCE = new Set(['refused', 'declined', 'newhead', 'spare']);
 // Answered on the parent itself (ack or dispose), never by a wait kept here.
 const ANSWERED = new Set(['findings', 'close']);
 // The findings a live read restates: after a stop nothing is read live, so a cached one this chat was not told

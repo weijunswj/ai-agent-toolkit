@@ -350,8 +350,8 @@ const lastTry = entry => entry.again?.at ?? entry.at;
 // `task(n)` any start for task n; `build(n)` a G0 or G1 for task n (a build slot's start); `agentUat(n, head)` an
 // agent UAT of task n at that head (or at no head); `review(pr, since)` a G2 for that pull request; `next(gate,
 // task, prs, since, ours)` that gate for the task, on one of the pull requests when any are given, and of this build
-// alone where its brief says which it is for (`ours`, toolkit-owed-parked-gates.cjs); `builds` how many G0 and G1 starts
-// wait. `since` (epoch ms)
+// alone where its brief says which it is for (`ours`, toolkit-owed-parked-gates.cjs); `parked` how many G0 and G1 starts
+// wait whose brief parks them (a start that is to begin at once parks nothing). `since` (epoch ms)
 // counts only a start made after it (after the PASS or the return it answers), so an older refused start of an
 // earlier round covers nothing. A start the app's safety check denied is the exception: it waits for the owner's next
 // message with its same brief whenever it was made, so it covers its gate at any age, and `next` also when its brief
@@ -367,7 +367,8 @@ const lastTry = entry => entry.again?.at ?? entry.at;
 function coverOf(entries, denied = []) {
   const { plainPrs, taskOf, launchPrs } = require('./toolkit-owed-ready-line.cjs');
   const { workNamed } = require('./toolkit-owed-builds.cjs');
-  const read = entry => ({ gate: entry.gate, assignment: entry.assignment, task: taskOf(entry.assignment), work: workNamed(entry.brief), prs: launchPrs(entry.brief), agentUat: entry.agentUat, at: entry.at, kind: entry.kind });
+  const { heldBrief } = require('./toolkit-gate-brief.cjs');
+  const read = entry => ({ gate: entry.gate, assignment: entry.assignment, task: taskOf(entry.assignment), work: workNamed(entry.brief), prs: launchPrs(entry.brief), agentUat: entry.agentUat, at: entry.at, kind: entry.kind, held: heldBrief(entry.brief) });
   const waits = (entries || []).map(read);
   const refused = denied.map(entry => {
     const words = `${entry.title}\n${entry.brief}`;
@@ -382,7 +383,7 @@ function coverOf(entries, denied = []) {
   const NOBODY = () => null;
   return Object.freeze({
     task: issue => list.some(item => item.task !== null && item.task === issue),
-    builds: waits.filter(item => item.gate === 'G0' || item.gate === 'G1').length,
+    parked: waits.filter(item => (item.gate === 'G0' || item.gate === 'G1') && item.held).length,
     build: issue => list.some(item => (item.gate === 'G0' || item.gate === 'G1') && (item.task === issue || (item.task === null && item.named?.includes(issue)))),
     agentUat: (issue, head) => list.some(item => item.agentUat?.issue === issue && (item.agentUat.head === null || item.agentUat.head === head)),
     review: (pr, since) => list.some(item => item.gate === 'G2' && item.prs.includes(pr) && after(item, since)),
@@ -499,8 +500,8 @@ function boundAssignments(cwd, { home } = {}) {
 // The records with a session bound, as `waitingLaunches` reads them.
 const boundOf = records => (records || []).filter(record => record.sessions.length && !record.closed).map(record => ({ assignment: record.assignment, at: Date.parse(record.at) }));
 
-// This chat's waiting launches: { entries, note }. The note says why none could be read. The transcript
-// and session are this chat's own (CLAUDE_CODE_SESSION_ID), or the ones a hook was given; `cwd` names the
+// This chat's waiting launches: { entries, begun, note }, `begun` the starts that went through. The note says why none
+// could be read. The transcript and session are this chat's own (CLAUDE_CODE_SESSION_ID), or the ones a hook was given; `cwd` names the
 // repository whose gate-session records are read.
 function read(environment, { nowMs = Date.now(), localAppData, home, cwd = process.cwd(), file = route().transcriptFor(environment), sessionId = environment.CLAUDE_CODE_SESSION_ID } = {}) {
   if (!file) return { entries: [], note: 'no transcript for this chat was found (CLAUDE_CODE_SESSION_ID), so refused session starts were not checked' };
@@ -516,7 +517,8 @@ function read(environment, { nowMs = Date.now(), localAppData, home, cwd = proce
   // Every assignment a start here named and that is not to be asked for as a gate nobody tried: launched, held (the
   // owner said No), or denied by the safety check and so waiting under its own brief.
   const assigned = [...scan.launchedAssignments, ...[...denied, ...first.filter(entry => entry.kind === 'denied')].map(entry => entry.assignment).filter(Boolean)];
-  if (!first.length && !denied.length) return { entries: [], denied: [], note: null, controller, starts, assigned };
+  const begun = given.calls.filter(call => !given.errors.has(call.id) && /session_id: local_/.test(textOf(given.results.get(call.id)))).map(startOf);
+  if (!first.length && !denied.length) return { entries: [], denied: [], begun, note: null, controller, starts, assigned };
   // Only the session files written since the oldest refusal can clear one.
   const startedTitles = startedFromHere(environment, Math.min(...[...first, ...denied].map(entry => entry.at)), { localAppData });
   const open = waitingLaunches({ ...given, startedTitles, bound: boundAssignments(cwd, { home }) });
@@ -524,7 +526,7 @@ function read(environment, { nowMs = Date.now(), localAppData, home, cwd = proce
   const memory = memoryOf(sessionId, home);
   const ended = endedOf(memory);
   const off = droppedOf(memory);
-  return { entries: open.entries.filter(entry => !ended.includes(entry.id) && !off.includes(entry.id)), dropped: open.entries.filter(entry => off.includes(entry.id)).map(entry => ({ ...entry, reason: memory.dropped[entry.id].reason })), denied: open.denied.filter(entry => nowMs - lastTry(entry) <= WINDOW_MS), note: null, controller, starts, assigned };
+  return { entries: open.entries.filter(entry => !ended.includes(entry.id) && !off.includes(entry.id)), dropped: open.entries.filter(entry => off.includes(entry.id)).map(entry => ({ ...entry, reason: memory.dropped[entry.id].reason })), denied: open.denied.filter(entry => nowMs - lastTry(entry) <= WINDOW_MS), begun, note: null, controller, starts, assigned };
 }
 
 // How much of the end of the transcript is read to tell a turn under way (turnUnderWay).
@@ -640,11 +642,48 @@ function overtaken({ file, sessionId }, mark, until) {
 }
 const triedIn = row => row?.type === 'assistant' && Array.isArray(row.message?.content) && row.message.content.some(part => part?.type === 'tool_use' && START.test(String(part.name || '')));
 const memoryOf = (sessionId, home) => require('./toolkit-owed-check-hook.cjs').chatMemory(sessionId, { home }).read();
-// What the owner's `wind-down yes` leaves out of every line from now on: the starts and gates the last turn end named, or ''.
-function leftOut(memory) {
-  const names = [...(Array.isArray(memory?.refused) ? memory.refused : []).map(toldAs), ...untriedStarts(memory).map(entry => entry.name)];
-  return names.length ? `Left out from now on, and named again after a \`wind-down no\`: ${titlesOf(names, name => name)}. See the refused ones with ${listCommand()}.\n` : '';
+// What the owner's `wind-down yes` leaves out of every line from now on, or '': the starts that wait at this moment, read
+// from the chat's own transcript, and the gates the last turn end named that no start since was for (PR 2327 G2 L10: it
+// named that turn end's starts, so one started since read as left out and one first refused since was missing). Where the
+// transcript cannot be read it says so and names what that turn end did.
+function leftOut(memory, environment, { sessionId, ...options }) {
+  const found = read({ ...environment, CLAUDE_CODE_SESSION_ID: sessionId }, options);
+  const names = found.note ? [...(Array.isArray(memory?.refused) ? memory.refused : []).map(toldAs), ...untriedStarts(memory).map(entry => entry.name)]
+    : [...found.entries.map(toldAs), ...stillUntried(memory, found)];
+  const said = found.note ? `This chat's transcript could not be read, so these are the ones its last turn end named, and a start made or refused since is not counted` : 'Left out from now on, and named again after a `wind-down no`';
+  return names.length ? `${said}: ${titlesOf(names, name => name)}. See the refused ones with ${listCommand()}.\n` : '';
 }
+// The gates the last turn end named, by name, that no start tried since is for, whether it went through, waits or was
+// refused by the owner (`found`, read). A name of several tasks keeps the ones left. The names are the turn end's own:
+// "the next gate of #6, #9", "the build of #7", "the review of PR #21 (#7)", "the agent UAT of #34", "g1-7-a on #7".
+function stillUntried(memory, { entries, denied, begun, assigned }) {
+  const { launchPrs, taskOf } = require('./toolkit-owed-ready-line.cjs');
+  const used = new Set(assigned.map(assignmentId));
+  const since = [...begun, ...entries, ...denied].filter(entry => !(lastTry(entry) <= memory?.checked_at));
+  const builds = new Set(since.filter(entry => entry.gate === 'G0' || entry.gate === 'G1').map(entry => taskOf(entry.assignment)));
+  const reviews = since.filter(entry => entry.gate === 'G2').map(entry => ({ task: taskOf(entry.assignment), prs: launchPrs(entry.brief) }));
+  const uats = new Set(since.map(entry => entry.agentUat?.issue).filter(Boolean));
+  const reviewOf = name => { const [, prs = '', task = ''] = /^the (?:review|recheck) of (?:PR (#\d+(?:, #\d+)*))?(?: ?\(?#(\d+))?/.exec(name) || []; return prs || task ? { prs: numbersOf(prs), task: Number(task) } : null; };
+  const untried = untriedStarts(memory, { assigned });
+  return untried.flatMap(({ name }) => {
+    const review = reviewOf(name);
+    if (review) {
+      const left = review.prs.filter(number => !reviews.some(made => made.prs.includes(number)));
+      // A start that names no pull request may be for any of its task's reviews, so it ends one only where that is the one.
+      const alone = untried.filter(other => reviewOf(other.name)?.task === review.task).length === 1;
+      return (review.prs.length ? left.length : true) && !(alone && reviews.some(made => !made.prs.length && made.task === review.task)) ? [name] : [];
+    }
+    const uat = /^the agent UAT of #(\d+)/.exec(name);
+    if (uat) return uats.has(Number(uat[1])) ? [] : [name];
+    const next = /^(the (?:next gate|build)[^#]*)(#\d+(?:, #\d+)*)(.*)$/.exec(name);
+    if (next) {
+      const left = numbersOf(next[2]).filter(number => !builds.has(number));
+      return left.length ? [`${next[1]}${left.map(number => `#${number}`).join(', ')}${next[3]}`] : [];
+    }
+    return used.has(assignmentId(name)) ? [] : [name];
+  });
+}
+const numbersOf = text => [...text.matchAll(/#(\d+)/g)].map(match => Number(match[1]));
 // The waiting starts a turn end found over, by call id, as that memory holds them.
 const endedOf = memory => (Array.isArray(memory?.ended) ? memory.ended : []);
 // The ones the controller dropped, by call id: { id: { at, reason } }.
@@ -785,7 +824,7 @@ function main(argv = process.argv.slice(2), { environment = process.env, stdout 
   return 0;
 }
 
-module.exports = Object.freeze({ HELD_STEPS, WINDOW_MS, boundOf, coverOf, droppedIn, droppedOf, endedOf, governed, leftOut, line, listCommand, main, openedTurn, ownerOpening, promptContext, promptOpening, read, refusalContext, refusalKind, sideEventOpening, startedFromHere, toKeep, turnEnd, turnRefused, turnUnderWay, uatNotStarted, waitingLaunches, without, workOf });
+module.exports = Object.freeze({ HELD_STEPS, WINDOW_MS, boundOf, coverOf, droppedIn, droppedOf, endedOf, governed, interrupted, leftOut, line, listCommand, main, openedTurn, ownerOpening, promptContext, promptOpening, read, refusalContext, refusalKind, sideEventOpening, startedFromHere, toKeep, turnEnd, turnRefused, turnUnderWay, uatNotStarted, waitingLaunches, without, workOf });
 
 // Run once this file has loaded: a module a command reads loads this one again by name, which Node refuses while the
 // running program is still loading and its exports are frozen.
