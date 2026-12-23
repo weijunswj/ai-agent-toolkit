@@ -91,7 +91,7 @@ test('a loop of the shell reader that stops moving on ends the read, and every c
       const loaded = {};
       for (const one of NAMES) {
         const file = path.join(scripts, one); let step = -1; let source = fs.readFileSync(file, 'utf8');
-        if (one === name) source = source.replace(/\\b(onward|nextLine)\\.to\\(/g, whole => ((step += 1) === number ? whole + '0 * ' : whole));
+        if (one === name) source = source.replace(/\\bonward\\.to\\(/g, whole => ((step += 1) === number ? whole + '0 * ' : whole));
         const copy = new Module(file); copy.filename = file; copy.paths = []; copy.require = asked => (asked.startsWith('./') ? loaded[path.basename(asked)] : require(asked));
         copy._compile(source, file); copy.loaded = true; loaded[one] = copy.exports; require.cache[file] = copy;
       }
@@ -99,7 +99,7 @@ test('a loop of the shell reader that stops moving on ends the read, and every c
     };
     const out = { steps: [], checks: {} };
     for (const name of NAMES) {
-      const steps = fs.readFileSync(path.join(scripts, name), 'utf8').match(/\\b(?:onward|nextLine)\\.to\\(/g).length;
+      const steps = fs.readFileSync(path.join(scripts, name), 'utf8').match(/\\bonward\\.to\\(/g).length;
       for (let number = 0; number < steps; number += 1) {
         const reader = load(name, number); const ends = new Set();
         for (const text of texts) for (const options of [{}, { powershell: true }, { uncertainShell: true }]) for (const read of [() => reader.shellCommands(text, options), () => reader.scriptCommands(text, options), () => reader.splitAsShell(text, options)]) { try { read(); ends.add('read'); } catch (error) { ends.add(error.code || error.message); } }
@@ -114,7 +114,7 @@ test('a loop of the shell reader that stops moving on ends the read, and every c
     out.checks.attribution = guard.attributionDecision({ ...input, tool_input: { command: 'gh pr edit 5 --body x' } }, { host: 'claude' }).hookSpecificOutput?.permissionDecisionReason;
     out.checks.other = guard.attributionDecision({ ...input, tool_input: { command: 'echo a' } }, { host: 'claude' });
     process.stdout.write(JSON.stringify(out));`, { texts });
-  assert.ok(found.steps.length >= 8, `steps: ${found.steps.length}`);
+  assert.equal(found.steps.length, 7, `steps: ${found.steps.length}`);
   assert.deepEqual(found.steps.filter(([, , stuck, others]) => !stuck || others.length), []);
   assert.match(found.checks.hold, /could not read this shell command: its reader stopped moving on/);
   assert.match(found.checks.attribution, /its reader stopped moving on/);

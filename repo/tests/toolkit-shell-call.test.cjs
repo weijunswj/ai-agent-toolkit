@@ -366,7 +366,8 @@ test('closure commands read supported positions, wrapper chains and nested scrip
 
 test('literal document text survives CRLF, tab-stripped heredocs and here-strings', () => {
   for(const command of ["gh pr edit 7 --body \"$(cat <<'EOF'\nRefs #1\nEOF\n)\"", "gh pr edit 7 --body \"$(cat <<-EOF\r\n\tRefs #1\r\n\tEOF\r\n)\"", "gh pr edit 7 --body @'\nRefs #1\n'@"]) {
-    const read=closureReader.scriptCommands(command)[0];
+    // @' opens a here-string in PowerShell alone: bash keeps both @ in the word.
+    const read=closureReader.scriptCommands(command,{powershell:command.includes("@'")})[0];
     assert.equal(closureReader.wordText(read,read.words.indexOf('--body')+1).value,'Refs #1',command);
   }
   assert.equal(closureReader.closureWriteCandidate({tool_name:'Bash',tool_input:{command:'cat <<< "gh issue close later"'}}),false);

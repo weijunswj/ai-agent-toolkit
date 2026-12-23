@@ -155,26 +155,33 @@ const PRINTS_WORDS = /^(?:echo|printf|write-output|write-host)$/i;
 // program writes to (`tee >(bash)`) among them: each printed word, since printf's first is its format, and all of
 // them joined, with written line breaks as such.
 // A group behind a | reads what was printed to it wherever in the group its shell stands (`echo '...' | (true; sh)`), as the
-// program a variable names (`while read -r l; do $l; done`) or as that variable's own text (`sh -c "$l"`) too.
+// program a variable names (`while read -r l; do $l; done`) or as that variable's own text (`sh -c "$l"`) too. In PowerShell a
+// variable runs only when it is called, by & or a dot (`% { & $_ }`) or as a shell's text (`iex $_`): alone it is printed.
 const RUNS_VARIABLE = /^"?\$(?:\w|\{\w)/;
+function runsVariable({ words: [first = '', second = ''], powershell, psLike, called, fed }) {
+  if (psLike && (first === '.' ? RUNS_VARIABLE.test(second) : first.startsWith('.') && RUNS_VARIABLE.test(first.slice(1)))) return true;
+  return RUNS_VARIABLE.test(first) && (called || !(powershell || fed?.loop));
+}
 function pipedScripts(commands) {
   const scripts = []; let printed = []; let given = [];
   // What each group is given ({ list, from }: what was printed to it, and the group whose input goes on to it), taken once; and
   // the group whose own input the pipeline under way hands on.
   const inputs = new Map(); let carried = null;
   const take = input => { for (let one = input; one && !one.taken; one = one.from) { one.taken = true; for (const script of one.list) scripts.push(script); } };
-  for (const { words, allWords = words, pipes, fed } of commands) {
+  for (const command of commands) {
+    const { words, allWords = words, pipes, fed } = command;
     const opens = allWords.at(-1) === '>';
     if (fed && !inputs.has(fed)) { inputs.set(fed, { list: printed, from: carried, taken: false }); printed = []; carried = null; }
     const input = inputs.get(fed);
     // A second program tee writes to (`tee >(cat) >(sh)`) is given what the first was.
     if (opens && !printed.length) printed = [...given];
     if (readsStdin(words)) { for (const script of printed) scripts.push(script); printed = []; take(carried); take(input); }
-    else if (input && RUNS_VARIABLE.test(words[0] || '')) take(input);
+    else if (input && runsVariable(command)) take(input);
     if (opens) given = [...printed];
     if (!pipes && !opens) { printed = []; carried = null; continue; }
     if (input) carried = input;
-    const said = PRINTS_WORDS.test(words[0] || '') ? words.slice(1) : words.length === 1 ? words : [];
+    // A value alone is printed, and so is each of a PowerShell list ('a', 'b').
+    const said = PRINTS_WORDS.test(words[0] || '') ? words.slice(1) : words.slice(0, -1).every(word => word.endsWith(',')) ? words.flatMap(word => [word, ...word.split(',')]) : [];
     printed.push(...new Set([...said, said.join(' ')].filter(Boolean).map(script => script.replace(/\\[nr]/g, '\n'))));
   }
   return scripts;

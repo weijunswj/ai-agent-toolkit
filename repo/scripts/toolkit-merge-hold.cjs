@@ -274,7 +274,7 @@ const MAX_APPROVALS = 100;
 const MAX_PROMPT_CHARS = 8000;
 const MAX_COMMAND_CHARS = 1024 * 1024;
 
-const { STORE_PUSH_MESSAGE, WordsInOrder, braceBudget, SHELLS, SHELL_TOOLS, ShellCall, MOVES_TARGET, connectorTarget, argvText, assignVariable, assignmentOf, absoluteShellPath, folderWord, joinedLines, plainGitLine, readGaveUp, runAt, scriptCommands, scriptContext, wordText, stdinText, fileIsGenerated, ghCommand, commandWord, mentions, runsProgram, shellCommands, shellOf, shellPath, shellReadings } = require('./toolkit-shell-call.cjs');
+const { STORE_PUSH_MESSAGE, WordsInOrder, braceBudget, SHELLS, SHELL_TOOLS, ShellCall, MOVES_TARGET, connectorTarget, argvText, assignVariable, assignmentOf, absoluteShellPath, folderWord, joinedLines, verbatimText, plainGitLine, readGaveUp, runAt, scriptCommands, scriptContext, wordText, stdinText, fileIsGenerated, ghCommand, commandWord, mentions, runsProgram, shellCommands, shellOf, shellPath, shellReadings } = require('./toolkit-shell-call.cjs');
 const { readPushes } = require('./toolkit-push-reader.cjs');
 const { CLIMBS, CheckoutExit, realFolder, within } = require('./toolkit-checkout-exit.cjs');
 const { PushDestinations, gitDirs } = require('./toolkit-push-destinations.cjs');
@@ -1282,7 +1282,7 @@ function sharedCommands(text, shell, braces, unread = null, settled = '') {
   const context = shell === 'posix' ? { powershell: false, uncertainShell: false } : shell === 'powershell' ? { powershell: true, uncertainShell: false } : { powershell: false, uncertainShell: true };
   if (braces) context.braces = braces;
   if (unread) context.unread = unread;
-  if (settled) context.settled = settled;
+  if (settled) Object.assign(context, { settled }, settled === 'powershell' ? { powershell: true, uncertainShell: false } : {}); // read by PowerShell's escapes too
   try { return scriptCommands(String(text), context); } catch (error) { if (readGaveUp(error)) throw error; return null; }
 }
 
@@ -2572,14 +2572,14 @@ function decide(input, options = {}) {
 // a backtick in PowerShell (any where the shell is unknown), with a blank between, so the line after another mark stays a command
 // of its own. `tight` joins every mark, as a script handed to another shell is read, with nothing between, as bash and cmd join
 // a word (`user\` and `-state` on the next line is `user-state`), but for PowerShell's backtick. `readings` are what a refusal is
-// looked for in: both, and where the shell is unknown and a line ends in a closed backtick span, the text as bash reads it.
+// looked for in: both, and where the shell is unknown, the text as bash reads a line that ends in a closed backtick span, and as PowerShell reads --%.
 const CONTINUES = { posix: '\\', powershell: '`' };
 const SPAN_ENDS_LINE = /`[^`\r\n]*`\r?\n/;
 function continuedReadings(given, shell) {
-  const joined = between => joinedLines(given, between, { powershell: shell === 'powershell', unknown: !shell }).replace(STOP_PARSING, '$1');
-  const textIn = known => joined(mark => (!known || mark === CONTINUES[known] ? ' ' : `${mark}\n`));
-  const text = textIn(shell); const tight = joined(mark => (mark === '`' ? ' ' : ''));
-  return { text, tight, readings: [...new Set([text, tight, ...(!shell && SPAN_ENDS_LINE.test(given) ? [textIn('posix')] : [])])] };
+  const joined = (between, known) => { const one = joinedLines(given, between, { powershell: shell === 'powershell', unknown: !shell }); return (known === 'powershell' ? verbatimText(one) : one).replace(STOP_PARSING, '$1'); };
+  const textIn = known => joined(mark => (!known || mark === CONTINUES[known] ? ' ' : `${mark}\n`), known);
+  const text = textIn(shell); const tight = joined(mark => (mark === '`' ? ' ' : ''), shell);
+  return { text, tight, readings: [...new Set([text, tight, ...(!shell && SPAN_ENDS_LINE.test(given) ? [textIn('posix')] : []), ...(!shell && /\s--%\s/.test(given) ? [textIn('powershell')] : [])])] };
 }
 // Whether a shell command too long or too costly to read may merge, push or touch Toolkit's user-state
 // files: the words as written or as the shell may spell them (mentions), in both of those readings.
