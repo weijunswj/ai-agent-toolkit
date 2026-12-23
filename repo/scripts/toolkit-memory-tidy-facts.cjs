@@ -13,6 +13,11 @@
 // - controllerNamed, lanesNamed, missingPaths: the earlier controller writers and epochs, lane counts
 //   and missing Toolkit paths a note names. The failure it prevents: a note that contradicts the
 //   current holder, lane setting or release keeps steering later chats.
+// - notesLinked: the notes a MEMORY.md line links in any form but a plain one. The failure it prevents:
+//   such a line reported as pointing at no note, or left behind when its note goes.
+// - repeatedNotes and lineRepeats: the notes whose words are largely in another note, and what a
+//   MEMORY.md line's words are largely in. The failure it prevents: the same facts kept twice, one
+//   copy going stale unnoticed. They are hints for the agent, never a reason to remove by themselves.
 
 const fs = require('node:fs');
 const path = require('node:path');
@@ -40,6 +45,14 @@ const TIE_BEFORE = /[ \t*(>-]/;
 const FENCE = /^ {0,3}(?:```|~~~)/;
 const EPOCH = /\bepoch ([0-9]{1,6})\b/gi;
 const HOLDER = /^[A-Za-z0-9._-]{1,100}$/;
+// Two notes are close when at least 3 spans of 4 words, and 4 in 10 of the smaller's spans, are in both;
+// a line repeats a text that holds 3 in 4 of its telling words (3 letters or more, or a number), of at
+// least 4.
+const SPAN_WORDS = 4;
+const SPANS_SHARED = 3;
+const SPAN_SHARE = 0.4;
+const LINE_WORDS = 4;
+const LINE_SHARE = 0.75;
 // Lane phrases and the value each names: "2 lanes", "5 live lanes", "5-lane cap", "live_lanes ... 9",
 // "lanes ... uncapped". Bounded gaps, one sentence and one line at most.
 const LANE_PHRASES = Object.freeze([
@@ -175,6 +188,55 @@ function missingPaths(text, root, pattern) {
   return unique(out);
 }
 
+// The notes among `notes` ({ file, link_name }) that a MEMORY.md line links in a form other than a plain
+// `](name.md)`: a leading ./, a #section, a title, or an encoded or spaced name; and by [[name]] where the
+// line holds no other link (beside one, a [[name]] is only a mention, unless `mentions` asks for those).
+function notesLinked(line, notes, { mentions = false } = {}) {
+  const names = new Map();
+  for (const note of notes) for (const name of [note.file, note.link_name, note.file.replace(/\.md$/, '')]) if (name) names.set(name.toLowerCase(), note.file);
+  const targets = [...String(line).matchAll(/\]\(([^)]*)\)/g)].map(match => {
+    const target = match[1].trim().replace(/\s+(?:"[^"]*"|'[^']*')$/, '').replace(/^<(.*)>$/, '$1').replace(/[?#].*$/, '').replace(/^(?:\.\/)+/, '');
+    try { return decodeURIComponent(target); } catch { return target; }
+  }).filter(target => /\.md$/i.test(target));
+  const wiki = mentions || !/\]\(|:\/\//.test(line) ? [...String(line).matchAll(/\[\[([^\]\n]{1,120})\]\]/g)].map(match => match[1].trim()) : [];
+  return [...new Set([...targets, ...wiki].map(name => names.get(name.toLowerCase())).filter(Boolean))];
+}
+
+// The notes whose words are largely in another note of the same folder: a Map of file to the other
+// files, closest first. `notes` is [{ file, text, front }]; the description and body are read, a path or
+// address as one word (two notes that name the same file are not close for that alone).
+function repeatedNotes(notes) {
+  const spans = notes.map(note => {
+    const out = new Set();
+    for (const part of [(note.front && note.front.description) || '', bodyOf(note.text)]) {
+      const list = plainWords(part.replace(/\S*\/\S*/g, item => item.replace(/[^\p{L}\p{N}]+/gu, '')));
+      for (let at = 0; at + SPAN_WORDS <= list.length; at += 1) out.add(list.slice(at, at + SPAN_WORDS).join(' '));
+    }
+    return out;
+  });
+  const holders = new Map();
+  spans.forEach((set, at) => { for (const span of set) { if (!holders.has(span)) holders.set(span, []); holders.get(span).push(at); } });
+  const out = new Map();
+  spans.forEach((set, at) => {
+    const shared = new Map();
+    for (const span of set) for (const other of holders.get(span)) if (other !== at) shared.set(other, (shared.get(other) || 0) + 1);
+    const close = [...shared].filter(([other, count]) => count >= SPANS_SHARED && count >= SPAN_SHARE * Math.min(set.size, spans[other].size)).sort((a, b) => b[1] - a[1] || a[0] - b[0]);
+    if (close.length) out.set(notes[at].file, unique(close.map(([other]) => notes[other].file)));
+  });
+  return out;
+}
+
+// The words of a text or line that tell it apart: 3 letters or more, or a number; links left out.
+const tellingWords = text => new Set(plainWords(String(text).replace(/\]\([^)]*\)/g, ']').replace(/\bhttps?:\S+/g, ' ')).filter(word => word.length >= 3 || /\p{N}/u.test(word)));
+
+// What holds most of a MEMORY.md line's telling words: the names of `sources` ([{ name, words }], the
+// words as tellingWords gives them), in their order.
+function lineRepeats(line, sources) {
+  const own = [...tellingWords(line)];
+  if (own.length < LINE_WORDS) return [];
+  return unique(sources.filter(source => own.filter(word => source.words.has(word)).length >= LINE_SHARE * own.length).map(source => source.name));
+}
+
 // The default reader of the parent's holder and epoch for the repository at `main`
 // (programme.cjs ownerParentHolder): { holder, epoch }, null with no parent document; throws when
 // the programme cannot be read (governance off included).
@@ -195,4 +257,4 @@ function readLiveLanes(main) {
   return require('./toolkit-controller-settings.cjs').liveLanes({ repositoryId, repository: named ? `${named[1]}/${named[2]}`.toLowerCase() : '' });
 }
 
-module.exports = Object.freeze({ INVISIBLE, TIES_PER_NOTE, bodyOf, tiesOf, bodyNew, readProblem, controllerNamed, lanesNamed, missingPaths, readProgramme, readLiveLanes });
+module.exports = Object.freeze({ INVISIBLE, TIES_PER_NOTE, bodyOf, tiesOf, bodyNew, readProblem, controllerNamed, lanesNamed, missingPaths, notesLinked, repeatedNotes, tellingWords, lineRepeats, readProgramme, readLiveLanes });
