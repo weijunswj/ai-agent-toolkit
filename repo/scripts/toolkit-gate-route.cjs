@@ -727,7 +727,7 @@ function shellBodies(input) {
   if (!SHELL.test(String(input && input.tool_name || '')) || typeof tool.command !== 'string' || !/\bgh\b/.test(tool.command)) return out;
   const shellCall = require('./toolkit-shell-call.cjs');
   const STDIN = /^(?:-|\/dev\/stdin)$/;
-  const commands = shellCall.closureCommands(input, { host: 'claude' });
+  const commands = shellCall.closureCommands(input);
   for (const [index, command] of commands.entries()) {
     const gh = shellCall.ghCommand(command.words);
     if (!gh) continue;

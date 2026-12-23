@@ -44,6 +44,14 @@ test('Codex closure deadline shrinks across reads and leaves manifest shutdown m
   assert.deepEqual(timeouts,[hook.CODEX_DEADLINE_MS,hook.CODEX_DEADLINE_MS-read,hook.CODEX_DEADLINE_MS-2*read].map(Math.round));
 });
 
+test('the Codex hook reads a Bash call as PowerShell may run it too', async t => {
+  const hook = require('../scripts/toolkit-codex-helper-hook.cjs');
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'codex-two-readings-')); t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+  const command = String.raw`echo "a\" ; gh issue close 9001 -R example.test/app ; echo \"b"`;
+  const result = await hook.decide({ cwd: dir, tool_name: 'Bash', tool_input: { command } }, {}, { transport: { request() { assert.fail('no read is needed'); } } });
+  assert.match(result.hookSpecificOutput?.permissionDecisionReason || '', /shell quoting around this GitHub write can be read two ways/);
+});
+
 test('Codex uses one evidence cache and consumes a merge only after attribution and closure',async t=>{
   const gatePath=require.resolve('../scripts/toolkit-governance-gate.cjs');
   const holdPath=require.resolve('../scripts/toolkit-merge-hold.cjs');
@@ -1078,7 +1086,7 @@ test('6A: every call the merge hold or the issue closure check refuses on Codex 
         assert.equal(hook.flagged(call), true, `the merge hold refuses ${JSON.stringify(command)} in ${cwd === work ? 'a work folder' : 'Toolkit\'s folder'}, so the quick screen must flag it`);
       }
       let closure;
-      try { closure = closureWriteCandidate(call) || Boolean(issueClosureDecision(call, { host: 'codex', guard: refusing, deadline: Infinity })); } catch { closure = true; }
+      try { closure = closureWriteCandidate(call) || Boolean(issueClosureDecision(call, { bashMayBePowershell: true, guard: refusing, deadline: Infinity })); } catch { closure = true; }
       if (closure) {
         closures += 1;
         assert.equal(hook.flagged(call), true, `the issue closure check reads ${JSON.stringify(command)} as a GitHub write, so the quick screen must flag it`);

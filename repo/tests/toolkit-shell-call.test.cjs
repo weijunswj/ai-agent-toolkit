@@ -54,7 +54,7 @@ test('AT7: M3 readable call shapes preserve closure decisions across Codex shell
   for (const tool_name of ['Bash', 'exec_command', 'shell', 'local_shell', 'PowerShell']) {
     for (const [command, candidate] of cases) {
       for (const tool_input of [{ command }, { cmd: command }, { command, workdir: process.cwd() }, { command: [tool_name === 'PowerShell' ? 'pwsh' : 'bash', '-c', command] }]) {
-        assert.equal(closureReader.closureWriteCandidate({ tool_name, tool_input }, { host: 'codex' }), candidate, `${tool_name}: ${command}`);
+        assert.equal(closureReader.closureWriteCandidate({ tool_name, tool_input }, { bashMayBePowershell: true }), candidate, `${tool_name}: ${command}`);
         const guarded = command.includes('issue close 9001') && !command.startsWith('echo') || command.includes('Closes #9001') || command.startsWith('gh api');
         const withRepo = { ...tool_input };
         // Explicit identity keeps this decision table offline, including the PR text cases.
@@ -63,7 +63,7 @@ test('AT7: M3 readable call shapes preserve closure decisions across Codex shell
           else if (typeof withRepo.cmd === 'string') withRepo.cmd += ' -R example.test/app';
           else withRepo.command = [...withRepo.command.slice(0, 2), withRepo.command[2] + ' -R example.test/app'];
         }
-        assert.equal(Boolean(closure.issueClosureDecision({ tool_name, tool_input: withRepo }, { host: 'codex', guard })?.deny), guarded, `${tool_name}: closure decision for ${command}`);
+        assert.equal(Boolean(closure.issueClosureDecision({ tool_name, tool_input: withRepo }, { bashMayBePowershell: true, guard })?.deny), guarded, `${tool_name}: closure decision for ${command}`);
       }
     }
   }
@@ -87,18 +87,18 @@ test('AT7b: M3 rows 7, 9, 10 and 11 read the same under every Codex shell name a
 test('AT8: Codex Bash gets the PowerShell alternate reading without changing Claude Bash', () => {
   const command = String.raw`echo "a\" ; gh issue close 9001 ; echo \"b"`;
   const input = { tool_name: 'Bash', tool_input: { command } };
-  assert.throws(() => closureReader.closureCommands(input, { host: 'codex' }), /shell quoting/);
-  assert.equal(closureReader.closureWriteCandidate(input, { host: 'claude' }), false);
-  assert.equal(closureReader.closureWriteCandidate({ ...input, tool_input: { command, shell: 'bash' } }, { host: 'codex' }), false, 'a named POSIX shell is unambiguous');
+  assert.throws(() => closureReader.closureCommands(input, { bashMayBePowershell: true }), /shell quoting/);
+  assert.equal(closureReader.closureWriteCandidate(input), false);
+  assert.equal(closureReader.closureWriteCandidate({ ...input, tool_input: { command, shell: 'bash' } }, { bashMayBePowershell: true }), false, 'a named POSIX shell is unambiguous');
   const issue = require('../scripts/toolkit-issue-closure.cjs');
-  const deny = issue.issueClosureDecision(input, { host: 'codex' }).deny;
+  const deny = issue.issueClosureDecision(input, { bashMayBePowershell: true }).deny;
   assert.equal(deny, 'Toolkit: The shell quoting around this GitHub write can be read two ways, so it was refused. Run the GitHub write as its own command, without backslash-escaped quotes around it.');
   assert.doesNotMatch(deny, /Toolkit: Toolkit|explicit repository, PR or issue number/);
 });
 
 test('AT9: alternate reading retains ordinary escaped quotes, reads and Refs text', () => {
   for (const command of [String.raw`echo "a\"b"`, 'gh pr view 7', String.raw`gh pr create --title T --body "Refs #9001 \"quoted\""`]) {
-    assert.doesNotThrow(() => closureReader.closureCommands({ tool_name: 'Bash', tool_input: { command } }, { host: 'codex' }), command);
+    assert.doesNotThrow(() => closureReader.closureCommands({ tool_name: 'Bash', tool_input: { command } }, { bashMayBePowershell: true }), command);
   }
 });
 
@@ -668,7 +668,7 @@ test('attached blocks, comments and stop-parsing scans retain the hostile input 
 // EXEC and CXB are where PowerShell may run the command (Codex exec_command and Codex Bash), CB is
 // Claude Bash (POSIX only). The guard allows every write it is shown, so each refusal below comes from
 // the reader itself; `judged` means the guard was shown the write.
-const MATRIX_READINGS = { PS: ['PowerShell', 'claude'], EXEC: ['exec_command', 'codex'], CXB: ['Bash', 'codex'], CB: ['Bash', 'claude'] };
+const MATRIX_READINGS = { PS: ['PowerShell', false], EXEC: ['exec_command', true], CXB: ['Bash', true], CB: ['Bash', false] };
 const AMB_ONLY = { PS: 'refuse', EXEC: 'refuse', CXB: 'refuse', CB: 'allow' };
 const ALL = { PS: 'refuse', EXEC: 'refuse', CXB: 'refuse', CB: 'refuse' };
 const NONE = { PS: 'allow', EXEC: 'allow', CXB: 'allow', CB: 'allow' };
@@ -676,8 +676,8 @@ function matrixDecide(reading, command) {
   const closure = require('../scripts/toolkit-issue-closure.cjs');
   const seen = [];
   const guard = { assertClosable: n => { seen.push(`close ${n}`); return { status: 'allowed' }; }, checkTexts: () => { seen.push('texts'); return { status: 'allowed' }; }, checkEdit: () => { seen.push('edit'); return { status: 'allowed' }; } };
-  const [tool_name, host] = MATRIX_READINGS[reading];
-  const result = closure.issueClosureDecision({ tool_name, tool_input: { command } }, { host, guard });
+  const [tool_name, bashMayBePowershell] = MATRIX_READINGS[reading];
+  const result = closure.issueClosureDecision({ tool_name, tool_input: { command } }, { bashMayBePowershell, guard });
   return result?.deny ? 'refuse' : seen.length ? 'judged' : 'allow';
 }
 function matrixWrong(rows) {
@@ -779,7 +779,7 @@ test('779 new refusals hold under hostile suffixes and stay bounded', () => {
   }
   // One long argument after a -c script, read the way Codex Bash reads it (both readings).
   for (const [head, unit] of [["sh -c '$1' x '", '"gh"'], ["sh -c '$1' x '", 'gh '], ["sh -c 'g$1 $2' x '", 'h issue close ']]) {
-    const result = hostile.timing(text => { try { closureReader.closureWriteCandidate({ tool_name: 'Bash', tool_input: { command: text } }, { host: 'codex' }); } catch (error) { assert.match(error.message, /bound exceeded|two ways/); } }, size => head + unit.repeat(Math.floor((size - head.length - 1) / unit.length)) + "'", SCAN_TIMING);
+    const result = hostile.timing(text => { try { closureReader.closureWriteCandidate({ tool_name: 'Bash', tool_input: { command: text } }, { bashMayBePowershell: true }); } catch (error) { assert.match(error.message, /bound exceeded|two ways/); } }, size => head + unit.repeat(Math.floor((size - head.length - 1) / unit.length)) + "'", SCAN_TIMING);
     assert.ok(result.ok, `${head}${unit}: ${result.message}`);
   }
 });
@@ -814,7 +814,7 @@ test('779 recheck: gh among -c words, nested placements, piped block groups and 
   // M-d: without -R, a folder change or GH_REPO decides the repository, so a move only the PowerShell
   // reading runs makes the two readings name different writes.
   const twoWays = (tool_name, command) => {
-    try { closureReader.closureCommands({ tool_name, tool_input: { command } }, { host: 'codex' }); return false; } catch (error) { return /two ways/.test(error.message); }
+    try { closureReader.closureCommands({ tool_name, tool_input: { command } }, { bashMayBePowershell: true }); return false; } catch (error) { return /two ways/.test(error.message); }
   };
   for (const tool of ['exec_command', 'Bash']) {
     for (const move of [`$env:GH_REPO='other.test/app'`, String.raw`cd ..\other`, String.raw`Set-Location C:\other`]) {
@@ -912,7 +912,7 @@ test('the Terminal panel tool is read as an unknown shell, so both the bash and 
   assert.equal(call.text, 'gh pr merge 5 --merge');
   assert.equal(call.folder, path.join(os.tmpdir(), 'tab'));
   assert.equal(shellOf(input, 'claude'), null);
-  assert.equal(scriptContext(input, { host: 'claude' }).uncertainShell, true);
+  assert.equal(scriptContext(input).uncertainShell, true);
   // A Terminal call with no command at all cannot be read; one that could merge is refused.
   assert.equal(ShellCall.from({ tool_name: 'mcp__terminal__run_in_terminal', tool_input: { cwd: os.tmpdir(), title: 'gh pr merge 5' } }).refusal(), UNREADABLE);
 });
