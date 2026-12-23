@@ -786,6 +786,36 @@ test('P-17: the workflows are read at the merged default-branch commit, not the 
   assert.match(fs.readFileSync(path.join(__dirname, '..', 'scripts', 'toolkit-governance-protection.cjs'), 'utf8'), /require\('\.\/toolkit-governance-binding\.cjs'\)\.defaultRunGit/, 'the default runner is the binding reader\'s');
 });
 
+// One git start for each workflow made every settings check slow on Windows, and with it Toolkit's own
+// tests of them (#2249): however many workflows there are, two git runs read them. A workflow git does
+// not give whole is unreadable, never a repository without that check.
+test('P-17: every merged workflow is read in one git run, and one git does not give whole is unreadable', (t) => {
+  const job = name => `name: ${name}\non:\n  pull_request:\n  push:\n    branches:\n      - main\njobs:\n  ${name}:\n    runs-on: ubuntu-latest\n    steps:\n      - run: echo done\n`;
+  const root = repo(t, { 'a.yml': job('alpha'), 'b.yml': job('beta'), 'c.yml': job('gamma') });
+  const commit = headOf(root);
+  const own = github({ checks: ['alpha', 'beta', 'gamma'].map(context => ({ context, integration_id: 15368 })) });
+  const { defaultRunGit } = require('../scripts/toolkit-governance-binding.cjs');
+  const check = change => {
+    const verbs = [];
+    const runGit = (args, options) => { verbs.push(args.find(arg => ['ls-tree', 'cat-file'].includes(arg))); return change(args, defaultRunGit(args, options), options); };
+    return { P3: protection.defaultBranchProtection(root, { requiredChecks: ['alpha', 'beta', 'gamma'], reader: own, commit, runGit }).checks.P3, verbs };
+  };
+  const whole = check((args, result) => result);
+  assert.equal(whole.P3.status, 'ok', JSON.stringify(whole.P3));
+  assert.deepEqual(whole.verbs, ['ls-tree', 'cat-file']);
+  const blobs = change => (args, result) => (args[0] === 'cat-file' ? { ...result, stdout: change(result.stdout) } : result);
+  for (const [name, change, unread] of [
+    ['a blob git does not have', out => { const end = out.indexOf(10); const size = Number(out.toString('utf8', 0, end).split(' ')[2]); return Buffer.concat([Buffer.from(`${out.toString('utf8', 0, 40)} missing\n`), out.subarray(end + 1 + size + 1)]); }, ['a.yml']],
+    ['output cut short', out => out.subarray(0, out.length - 5), ['c.yml']],
+    ['no output', () => Buffer.alloc(0), ['a.yml', 'b.yml', 'c.yml']],
+  ]) {
+    const { P3 } = check(blobs(change));
+    assert.equal(P3.status, 'unverified', `${name}: ${JSON.stringify(P3)}`);
+    for (const file of ['a.yml', 'b.yml', 'c.yml']) assert.equal(JSON.stringify(P3.details).includes(file), unread.includes(file), `${name}: ${file}`);
+  }
+  assert.equal(check((args, result) => (args[0] === 'cat-file' ? { ...result, status: null } : result)).P3.status, 'unverified', 'a git that fails');
+});
+
 // A real CI file (SQAG, 28 November 2026) gives a service's `options` a folded block scalar: the
 // whole file used to be unverified, so its required check had no producer and Toolkit's ruleset was
 // never offered. Block text under a key the reader never reads is skipped; where it reads, it is not.

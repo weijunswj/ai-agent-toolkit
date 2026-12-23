@@ -29,6 +29,7 @@ const os = require('node:os');
 const path = require('node:path');
 const { spawnSync } = require('node:child_process');
 const { removeHeld } = require('../toolkit-held-remove.cjs');
+const { directGitEnv } = require('./direct-git.cjs');
 const nodeTest = require('./pieces/node-test.cjs');
 
 const ROOT = path.resolve(__dirname, '..', '..', '..');
@@ -568,6 +569,8 @@ class TestRun {
     // Fixture repositories name origins that do not exist: governance never reads the network in a
     // test run (a credential helper asked about them leaves files in the run folder).
     env.TOOLKIT_GOVERNANCE_OFFLINE = '1';
+    // On Windows each git the tests start is then one process, not a starter and the real program.
+    Object.assign(env, directGitEnv(this.env));
     if (this.clockOffsetDays !== null) Object.assign(env, piece.clockEnv(this.env, this.clockOffsetDays));
     return env;
   }

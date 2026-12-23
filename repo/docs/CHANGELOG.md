@@ -1,5 +1,38 @@
 # Toolkit Changelog
 
+## 3.341.5
+
+### Fixed
+
+- Toolkit's own test files on Windows start git directly instead of through Git's starter program, and the merge train tests build their sample repository once per file, so the slowest files take less of their time budget.
+- The settings check behind `toolkit governance` reads every merged workflow in one git run instead of one run for each workflow, so it answers sooner on Windows. A workflow git does not give whole still counts as unreadable.
+- The hook pack runs in five Linux groups instead of four, balanced so the slowest runner seen still fits, with every family kept. A pack that is only over its time budget now says it was slow, not failed.
+
+## 3.341.4
+
+### Changed
+
+- **The hook graph check reads node in any shell command:** a shell command line in hook code now counts as starting node wherever node is named in it, whatever program runs it (`cross-env A=1 node t.cjs`, `ssh host node t.cjs`, `stdbuf -oL node t.cjs`), so a change that such a line hides waits for the owner. Before, only runners on a short list counted. Programs that never run their arguments (`echo`, `git log`, `git commit`) may still name node, unless their output goes to a command that could run it (`echo node t.cjs | sh`, `$(which node) t.cjs`). A quoted node command given to them (`git commit -m "node t.cjs now says why"`) no longer counts where the whole line is quiet; it still counts where anything else on the line could run it: another program, a file, a setting such as `GIT_EDITOR`, or a substitution.
+
+### Fixed
+
+- **Hook graph check, node beside a shell character:** `@node t.cjs`, node in a PowerShell block (`where { node t.cjs }`) and a command a `for /f` loop reads (`in ('where node')`) are flagged instead of passing unseen.
+- **Hook graph check, command lines built from parts:** `'cd ' + dir + ' && node ' + script`, the same through a const or a template, a list joined into such a line by any text (`['cd x', 'node t.cjs'].join(' && ')`), and a program given a list that names node or holds a command line starting it (`spawn('ssh', ['host', 'cd x && node t.cjs'])`) are flagged instead of passing unseen.
+- **Hook graph check, child_process handed on:** child_process exported straight from its require, returned by an arrow, spread, chosen by a conditional, passed to a call, put in a list or in a group, exported as it is declared (`export const run = cp.fork`), or read through `.then` of its import is flagged.
+- **A hook file nested too deep to check is named:** the merge refusal and the hook scope check now say which file is nested too deep to check. Before, the refusal said only that the walk failed unexpectedly.
+- **The hook graph check is faster:** it asks once whether a path is a file and skips names that cannot hold a path, about an eighth less work on the real hooks, and its speed test prints the cost it measured when it passes.
+
+## 3.341.3
+
+### Fixed
+
+- **An update failure only one app has opens one window:** with no network or no Git in only one of Codex and Claude Code, the other app's good start closed the problem, so the report opened again at every turn. Such a failure is now closed only by an app that met it. A problem of Toolkit's own folder is still closed by either app. A Claude Code start without Git now gets its report too, instead of only a line that the hook was skipped.
+- **A check that could not read closes nothing:** when Python was missing or slow, Codex's config was not read and an open problem with it was closed, then opened again. That start now leaves the problem open. The same holds for an old helper file, Claude Code's settings, and Toolkit's records of the subagent limit, of its saved keys and of its copies in Antigravity: a record that is unreadable or damaged no longer counts as no record.
+- **Different failures open their own report:** the first and second check of Toolkit's own files, a copy in use and a missing setup helper, a locked git index and one without write rights, and damaged and unreadable global rules no longer count as one problem. Failed fetches still count as one, and so do failures inside Codex's setup helper; the bridge guide lists which failures count as one. The report of a failed fetch now gives git's own reason. A problem already open when this version arrives can open one more time.
+- **With update reports turned off, Claude Code starts are quick again:** a finished update now closes its open problems, so the next start no longer runs the whole update.
+- **Update reports say what the folder is on:** when an update did not happen, the details no longer call the published commit the one Toolkit was updated to. They name the folder's real commit, say it did not move, and name the published commit as not applied.
+- **A failed save opens no window, and the session line names the real problem:** the report opens only after its record is saved, so a record that fails at every start no longer opens it each time, and the session line names the problem even when nothing can be saved. When the report itself cannot be written, the line still names the problem and says so.
+
 ## 3.341.2
 
 ### Fixed

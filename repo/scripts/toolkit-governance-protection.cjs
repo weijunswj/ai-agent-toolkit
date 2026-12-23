@@ -666,6 +666,27 @@ function readWorkflow(input) {
   return { triggers, jobs, problems };
 }
 
+// The texts of blobs, read in one `git cat-file --batch` run: a Map of id to text, without each one git
+// did not give. One git start for each workflow was half of all the git starts of a settings check, which
+// on Windows is most of its time.
+function blobTexts(git, ids) {
+  const texts = new Map();
+  if (!ids.length) return texts;
+  const read = git(['cat-file', '--batch'], { input: `${ids.join('\n')}\n`, maxBuffer: ids.length * (MAX_WORKFLOW_BYTES + 256) });
+  const out = read && read.status === 0 ? Buffer.from(read.stdout) : Buffer.alloc(0);
+  for (let at = 0, end = out.indexOf(10); end !== -1; end = out.indexOf(10, at)) {
+    const line = out.toString('utf8', at, end);
+    const header = /^([0-9a-f]{40,64}) blob (\d+)$/.exec(line);
+    at = end + 1;
+    if (!header) { if (/ missing$/.test(line)) continue; break; }
+    const size = Number(header[2]);
+    if (at + size >= out.length) break;
+    texts.set(header[1], out.toString('utf8', at, at + size));
+    at += size + 1;
+  }
+  return texts;
+}
+
 // Every workflow under .github/workflows at `commit`, the default-branch head the merged binding was
 // read from: [{ file, workflow }] or [{ file, error }]. Never the working tree: governance pull
 // requests merge on GitHub and leave the checkout as it was, so the working tree can lack a workflow
@@ -675,7 +696,7 @@ function readWorkflow(input) {
 // the commit cannot be read here.
 function readMergedWorkflows(root, commit, { runGit = require('./toolkit-governance-binding.cjs').defaultRunGit } = {}) {
   if (typeof root !== 'string' || !/^[0-9a-f]{40}(?:[0-9a-f]{24})?$/i.test(String(commit || ''))) return null;
-  const git = args => { try { return runGit(args, { cwd: root, timeout: GH_TIMEOUT_MS }); } catch { return null; } };
+  const git = (args, more) => { try { return runGit(args, { cwd: root, timeout: GH_TIMEOUT_MS, ...more }); } catch { return null; } };
   const listed = git(['-c', 'core.quotePath=false', 'ls-tree', '-l', '-z', commit, '--', '.github/workflows/']);
   if (!listed || listed.status !== 0) return null;
   const found = [];
@@ -686,10 +707,11 @@ function readMergedWorkflows(root, commit, { runGit = require('./toolkit-governa
     if (!/\.ya?ml$/i.test(name)) continue;
     const file = `.github/workflows/${name}`;
     if (type !== 'blob' || !/^1006(?:44|55)$/.test(mode) || Number(size) > MAX_WORKFLOW_BYTES) { found.push({ file, error: 'unreadable' }); continue; }
-    const blob = git(['cat-file', 'blob', object]);
-    found.push(blob && blob.status === 0 ? { file, workflow: readWorkflow(String(blob.stdout)) } : { file, error: 'unreadable' });
+    found.push({ file, object });
   }
-  return found.sort((a, b) => (a.file < b.file ? -1 : a.file > b.file ? 1 : 0));
+  const texts = blobTexts(git, found.flatMap(entry => entry.object || []));
+  const read = ({ file, object, error }) => (error || !texts.has(object) ? { file, error: 'unreadable' } : { file, workflow: readWorkflow(texts.get(object)) });
+  return found.map(read).sort((a, b) => (a.file < b.file ? -1 : a.file > b.file ? 1 : 0));
 }
 
 function globMatches(pattern, value) {

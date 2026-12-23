@@ -119,14 +119,16 @@ jobs:
       fail-fast: false
       matrix:
         pack:
-          - name: attribution and 9 more
-            families: attribution+closure-powershell+gate-chat+governance+governance-session+merge+merge-folder+merge-launch+owner-replies+push
-          - name: closure-matrix and 4 more
-            families: closure-matrix+closure-shell+env-edit+fault+fault-stall-screen
-          - name: fault-stall and 2 more
-            families: fault-stall+merge-sequence+merge-train
-          - name: fault-stall-closure and 2 more
-            families: fault-stall-closure+issue-closure+merge-auto
+          - name: attribution and 6 more
+            families: attribution+closure-powershell+closure-shell+fault+gate-chat+governance+governance-session
+          - name: closure-matrix and 2 more
+            families: closure-matrix+fault-stall-screen+merge-folder
+          - name: env-edit and 2 more
+            families: env-edit+fault-stall-closure+issue-closure
+          - name: fault-stall and 1 more
+            families: fault-stall+merge-sequence
+          - name: merge and 5 more
+            families: merge+merge-auto+merge-launch+merge-train+owner-replies+push
     steps:
       - name: Checkout
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1

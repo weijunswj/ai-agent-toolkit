@@ -8,10 +8,10 @@
 // INT-TK421-1686 asks; a fixed field the app reads as written is checked at the limit itself.
 //
 // The session text is what the hooks themselves send: each entry point (the Claude Code hook's session
-// start and message, Codex's session start) runs on stubbed state in a scratch folder, with each line it
-// can add that this file drives at its longest wording (sessionTexts). Every line the scanned senders
-// (SCANNED) can word is listed in SENT_LINES as driven, named in NOT_CHECKED or never sent there, and a
-// test reads their code (sentLines) so a new line fails until it is listed.
+// start and message, Codex's session start, the bridge's update problem line) runs on stubbed state in a
+// scratch folder, with each line it can add that this file drives at its longest wording (sessionTexts).
+// Every line the scanned senders (SCANNED) can word is listed in SENT_LINES as driven, named in NOT_CHECKED
+// or never sent there, and a test reads their code (sentLines) so a new line fails until it is listed.
 //
 // node repo/tests/support/startup-text.cjs prints the measurement as Markdown, for the evidence store.
 // repo/tests/startup-text-limits.test.cjs fails CI when a part passes its limit, naming the part.
@@ -126,7 +126,7 @@ const SENT_LINES = Object.freeze([
   { file: 'toolkit-local-bridge.cjs', fn: 'maybePrintAgentRulesPreflight', opens: 'expr:seen.count > 1 ? `${message} (Seen at ${seen.count} ses', how: 'named', group: 'installed', name: 'a note on this repository\'s Toolkit files (instruction copies from an older setup, broken markers, or checks or rules that differ from the running copy or may come from a newer one), at every start while it holds' },
   { file: 'toolkit-local-bridge.cjs', fn: 'maybeRefreshCodexGlobalRules', opens: 'Toolkit global rules: ${}', how: 'named', group: 'codex', name: 'the global rules line, when the bridge restored or held the global rules block or could not refresh it' },
   { file: 'toolkit-local-bridge.cjs', fn: 'maybeRefreshCodexGlobalRules', opens: 'Toolkit global rules could not be refreshed (${}). Run `setu', how: 'named', group: 'codex', name: 'the global rules line, when the bridge restored or held the global rules block or could not refresh it' },
-  { file: 'toolkit-local-bridge.cjs', fn: 'printUpdateReportLine', opens: 'Toolkit: ${} (${}): ${}. Update report: ${} in the Toolkit u', how: 'named', group: 'installed', name: 'one line while an update waits or needs action' },
+  { file: 'toolkit-local-bridge.cjs', fn: 'printUpdateReportLine', opens: 'Toolkit: ${} (${}): ${}. ${}${}', how: 'driven', name: 'update problem line' },
   { file: 'toolkit-local-bridge.cjs', fn: 'printUpdateReportLine', opens: 'Toolkit local bridge sync complete.', how: 'named', group: 'installed', name: 'the sync complete line, after it wrote an update report that needs no action' },
   { file: 'toolkit-local-bridge.cjs', fn: 'runStagingReconciliation', opens: 'expr:JSON.stringify(output, null, 2)', how: 'other', why: 'a --reconcile-staging run, which the hooks never start' },
   { file: 'toolkit-local-bridge.cjs', fn: 'hookSafeWarning', opens: 'Toolkit local bridge hook skipped: ${}', how: 'named', group: 'installed', name: 'one line when the hook run was skipped' },
@@ -230,8 +230,9 @@ const NOT_CHECKED = Object.freeze([
   `Claude Code alone, on a computer, not driven: ${namesIn('claude')}; after a compaction, the line on a governance question still waiting for the owner and the facts kept for the chat, each only in the room left; in the first message, the waiting-start, typed-command and open-question lines, which take room before the rules; in a later message, the setup rows a newer release added with no value here, said once. Claude Code's session start never sends the out-of-date permissions line (its turn-end check shows that), and over 10,000 bytes the hook leaves out the desktop asking line.`,
   'Claude Code alone, in a cloud session, not driven: the lines of further repositories, which shrink or drop to fit, and, at the first compaction, the one line that this computer\'s records hold nothing for the chat, in the room left.',
   `Lines sent in place of the usual text, far below any limit: ${namesIn('short')}.`,
-  `Claude Code alone, the bridge hook: its own session-start output, a hook output of its own with its own 10,000-byte limit, so it takes no room from the governance text. The installed plugin's bridge prints these lines, each only in its case: ${namesIn('installed')} (toolkit-local-bridge.cjs). A copy that is not the installed plugin prints ${namesIn('copy')}: the line that this Claude app chat runs the Toolkit copy from the claude.ai account, then what the bridge of this PC's Toolkit folder prints; the uninstalled-copy line; the line that this copy is older than the Toolkit repository it works in, in a cloud session too; and the app copy's refresh reminder. None of them is measured, shortened or dropped.`,
-  `Codex alone, not driven: the bridge's own output, printed first (the installed plugin's lines above, and ${namesIn('codex')}); only its one-line warning, printed when the bridge fails, is measured in its place. Codex takes one hook run's whole output under one 2,500-token limit, so all of it shares the limit with the governance text, and the governance text is not told the room the bridge took. After a compaction, the facts kept for the chat, in the room left of 8,000 bytes.`,
+  `Claude Code alone, the bridge hook: its own session-start output, a hook output of its own with its own 10,000-byte limit, so it takes no room from the governance text. The installed plugin's bridge prints these lines, each only in its case: ${namesIn('installed')} (toolkit-local-bridge.cjs). A copy that is not the installed plugin prints ${namesIn('copy')}: the line that this Claude app chat runs the Toolkit copy from the claude.ai account, then what the bridge of this PC's Toolkit folder prints; the uninstalled-copy line; the line that this copy is older than the Toolkit repository it works in, in a cloud session too; and the app copy's refresh reminder. Of all these only the update problem line is measured, alone; none is shortened or dropped.`,
+  'Both apps, the bridge\'s update problem line past what is measured: with a problem left open by an earlier start, a start that runs out of time names every open problem in a sentence each. It is measured with each check, the update and the app\'s copy failed once; a step that failed in several ways at different starts, and passed at none since, adds a sentence for each way, with no cap of its own.',
+  `Codex alone, not driven: the bridge's own output, printed first (the installed plugin's lines above, and ${namesIn('codex')}); only its one-line warning, printed when the bridge fails, or its update problem line is measured in its place. Codex takes one hook run's whole output under one 2,500-token limit, so all of it shares the limit with the governance text, and the governance text is not told the room the bridge took. After a compaction, the facts kept for the chat, in the room left of 8,000 bytes.`,
 ]);
 
 const read = rel => fs.readFileSync(path.join(ROOT, rel), 'utf8').replace(/^\uFEFF/, '').replace(/\r\n/g, '\n');
@@ -324,6 +325,61 @@ function worstCatchUp(root) {
 // The slow-CI line's note at its longest: three lopsided findings with names at the 120-character cap.
 const SLOW_CI_NOTE = Object.freeze({ name: REPOSITORY, findings: [1, 2, 3].map(n => ({ code: 'speed.lopsided', slow: `${n}${'s'.repeat(119)}`, slow_seconds: 7200, fast: `${n}${'f'.repeat(119)}`, fast_seconds: 60 })) });
 
+// The bridge's line for an update that needs action, at its longest wording for one app: every check, the
+// update and the app's copy failed once and stay open, then every start runs out of time, so the line names
+// each of them. The problems come from the bridge's own record of them (toolkit-update-report-causes.cjs),
+// met by one start after another, and the bridge prints the line. Every place the update can fail and every
+// step that can run out of time after it is tried. A step that failed in several ways at different starts
+// adds a sentence for each, with no cap: NOT_CHECKED names that.
+const UPDATE_APPS = Object.freeze({
+  'claude-plugin': { appName: 'Claude Code', checks: ['update-record', 'helpers', 'global-rules', 'depth', 'env', 'antigravity-skills'], copy: '' },
+  'codex-plugin': { appName: 'Codex', checks: ['global-rules', 'antigravity-skills'], copy: 'refresh-failed' },
+});
+function worstUpdateLine(app) {
+  const { OpenProblems, REPO_ERRORS, lookedAt, problemsIn } = script('toolkit-update-report-causes.cjs');
+  const { printUpdateReportLine } = script('toolkit-local-bridge.cjs');
+  const { appName, checks, copy } = UPDATE_APPS[app];
+  const report = '/toolkit-update-20261222-000000-99.md';
+  const failedChecks = { status: 'action-required', looked: [], checks: checks.map(id => ({ id, status: 'action-required' })) };
+  const failures = [...Object.values(REPO_ERRORS).filter(error => error !== REPO_ERRORS.READERS_BUSY).map(error => ({ status: 'skipped', error })),
+    { status: 'validation-failed' }, { status: 'sync-delegation-failed' }];
+  // What one start can run out of time on: a step of the update (the copy is then only compared, or its refresh
+  // runs out of time too), or, in Claude Code, the check of the installation.
+  const late = [...['git-out-of-time', 'validation-out-of-time'].map(status => ({ repo: { status }, nativePluginCache: { status: copy && 'stale' } })),
+    { repo: { status: 'sync-out-of-time' }, nativePluginCache: { status: copy && 'refresh-out-of-time' } },
+    ...(copy ? [] : [{ repo: { status: 'up-to-date' }, installCheck: { status: 'action-required', outOfTime: true } }])];
+  const lineAfter = starts => {
+    let stored = null, line = '';
+    starts.forEach((context, index) => {
+      const now = new Date(Date.UTC(2026, 11, 1, index)).toISOString();
+      // The last start is one of a long row of them.
+      if (index === starts.length - 1) stored = Object.fromEntries(Object.entries(stored).map(([key, entry]) => [key, { ...entry, sessions: 99998 }]));
+      const open = new OpenProblems(stored, app);
+      const found = problemsIn(context, { app, appName, retries: true, open, now });
+      open.settle(found, lookedAt(context, app));
+      const problems = open.ranked(found, now);
+      open.meet(problems, { now, written: open.unwritten(problems, () => true), path: report });
+      stored = open.value();
+      line = printedBy(() => printUpdateReportLine({ hook: true }, { actionRequired: open.notice(problems, { written: report, now }) }));
+    });
+    return line.trimEnd();
+  };
+  const lines = failures.flatMap(repo => late.map(stopped => lineAfter([
+    { repo: { status: 'up-to-date' }, installCheck: failedChecks, nativePluginCache: { status: copy, kind: 'helper-failed' } },
+    { repo, nativePluginCache: { status: copy && 'stale' } }, stopped, stopped, stopped])));
+  return lines.reduce((most, line) => (bytes(line) > bytes(most) ? line : most));
+}
+
+// What `run` prints, through console.log or straight to standard output.
+function printedBy(run) {
+  const saved = { log: console.log, write: process.stdout.write };
+  let printed = '';
+  console.log = (...args) => { printed += `${args.join(' ')}\n`; };
+  process.stdout.write = chunk => { printed += Buffer.from(chunk).toString('utf8'); return true; };
+  try { run(); } finally { console.log = saved.log; process.stdout.write = saved.write; }
+  return printed;
+}
+
 // A scratch git repository with REPOSITORY as its origin, whose merged binding this computer read last
 // with a later read failed (the ENABLED line at its longest), in a scratch user state.
 function scratchRepository(folder, state) {
@@ -362,7 +418,7 @@ function sessionTexts(gate) {
   const hook = script('toolkit-governance-hook.cjs');
   const codexStart = script('toolkit-codex-session-start.cjs');
   const folder = fs.mkdtempSync(path.join(os.tmpdir(), 'toolkit-startup-text-'));
-  const saved = { PLUGIN_ROOT: process.env.PLUGIN_ROOT, log: console.log };
+  const saved = { PLUGIN_ROOT: process.env.PLUGIN_ROOT };
   try {
     const worst = longestEnabledState(gate);
     // The cloud text reads the state from this computer's cache, where the read's age is recorded.
@@ -394,14 +450,14 @@ function sessionTexts(gate) {
       sessionRules: { given: () => given, record() {}, forget() {} } }));
     const cloudGate = { ...base, cloudSessionText: (cwd, given) => gate.cloudSessionText(cwd, { ...given, staleCopies: target => gate.staleCopyLines({ ...target, root: CHECKOUT }, registryOptions, programmeDeps) }) };
     const cloud = contextOf(hook.respond('SessionStart', { cwd: repo, session_id: 'startup-text', source: 'startup' }, { ...options, gate: cloudGate, environment: environment({ CLAUDE_CODE_REMOTE: 'true' }) }));
-    // Codex prints its whole output; the bridge fails here, so its one-line warning stands in for it.
-    const printed = [];
-    console.log = (...args) => printed.push(args.join(' '));
-    try {
-      codexStart.main(codexStart.HOOK_ARGS, { bridge: { run: () => ({ status: 1 }) }, input: { hook_event_name: 'SessionStart', session_id: 'startup-text', source: 'startup', cwd: repo }, environment: environment(),
+    // Codex prints its whole output, the bridge's first: here its one-line warning, when the bridge fails, or
+    // the bridge's update problem line.
+    const updateLines = Object.fromEntries(Object.keys(UPDATE_APPS).map(app => [app, worstUpdateLine(app)]));
+    const codex = run => printedBy(() => {
+      codexStart.main(codexStart.HOOK_ARGS, { bridge: { run }, input: { hook_event_name: 'SessionStart', session_id: 'startup-text', source: 'startup', cwd: repo }, environment: environment(),
         gate: { ...base, sessionLine: (cwd, given) => gate.sessionLine(cwd, { ...given, registryOptions, stateReader: () => state, programmeDeps }) },
         catchUp: { catchUp: () => catchUp }, slowCi: { note: () => SLOW_CI_NOTE } });
-    } finally { console.log = saved.log; }
+    });
     // The permissions line whole: what Codex's session line holds with it and not without it.
     const codexLine = permissionsAtStart => gate.sessionLine(repo, { registryOptions, stateReader: () => state, programmeDeps, host: 'codex', permissionsAtStart });
     const permissions = added(codexLine(false), codexLine(true));
@@ -411,6 +467,7 @@ function sessionTexts(gate) {
       'ENABLED line (rules with the message)': gate.decidedLine(state, null, 'the Toolkit-governed rules, which Toolkit adds to the first message after a chat starts or resumes'),
       'stale-copy line': staleLines.join('\n'), 'catch-up line': catchUp, 'slow-CI line': slowLine, 'desktop asking line': hook.ASKING_LINE, 'cloud line': hook.CLOUD_LINE,
       'Codex bridge warning': codexStart.WARNING, 'permissions line': permissions,
+      'update problem line': updateLines['claude-plugin'], 'update problem line (Codex)': updateLines['codex-plugin'],
     };
     const entries = [
       ['Claude Code', 'session start after a compaction, ENABLED repository on a computer (desktop app)', start('compact', desktop)],
@@ -418,7 +475,9 @@ function sessionTexts(gate) {
       ['Claude Code', 'first message of a chat, ENABLED repository on a computer (the governed rules)', message(null)],
       ['Claude Code', 'message after Toolkit moved during the chat (the governed rules again, with the stale-copy notes)', message(`0.0.1:${'0'.repeat(12)}`)],
       ['Claude Code', 'session start, cloud session with one ENABLED repository', cloud],
-      ['Codex', 'session start, ENABLED repository on a computer (whole output)', `${printed.join('\n')}\n`],
+      ['Claude Code', 'session start, the bridge hook\'s own output with an update that needs action', `${updateLines['claude-plugin']}\n`],
+      ['Codex', 'session start, ENABLED repository on a computer (whole output)', codex(() => ({ status: 1 }))],
+      ['Codex', 'session start with an update that needs action, ENABLED repository on a computer (whole output)', codex(() => { console.log(updateLines['codex-plugin']); return { status: 0 }; })],
     ];
     return entries.map(([host, part, text]) => {
       if (!text.trim()) throw new Error(`${host}: ${part} sent nothing`);

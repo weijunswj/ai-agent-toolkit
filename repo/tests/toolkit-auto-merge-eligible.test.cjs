@@ -352,6 +352,8 @@ const GRAPH_ROWS = [
     { eligible: false, reasons: [['repo/scripts/dyn-target.cjs', /could not be followed: .*dyn-target\.cjs.* is missing$/]] }],
   ['a stamp-only change in a reached module', { 'repo/scripts/b.cjs': edit('repo/scripts/b.cjs', text => text.replace("'1.0.0'", "'1.0.1'")) },
     { eligible: true, reasons: [] }],
+  ['a reached module nested too deep to check', { 'repo/scripts/b.cjs': `'use strict';\nmodule.exports = ${'{ a: '.repeat(50000)}{ execArgv: x }${' }'.repeat(50000)};\n` },
+    { eligible: false, reasons: [['repo/scripts/b.cjs', /^the hook load graph could not be followed: repo\/scripts\/b\.cjs is nested too deep to check$/]] }],
   ['a file no hook reaches', { 'repo/scripts/unrelated.cjs': "'use strict';\nmodule.exports = 'changed';\n", 'repo/docs/x.md': 'docs\n' },
     { eligible: true, reasons: [] }],
 ];
