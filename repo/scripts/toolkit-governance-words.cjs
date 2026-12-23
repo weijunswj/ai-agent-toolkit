@@ -20,6 +20,7 @@ const crypto = require('node:crypto');
 const fs = require('node:fs');
 const path = require('node:path');
 const util = require('node:util');
+const { answerIn, leavesOut, spelled } = require('./toolkit-governance-reading.cjs');
 const { afterReminders, recordSoon } = require('./toolkit-message-sender.cjs');
 
 const WORDS_FOLDER = 'governance-owner-words';
@@ -41,13 +42,12 @@ const APP_PAGE = /\b(?:settings?|answers?)[ ./_-]?(?:(?:pages?|screens?|tabs?|pa
 const BROKEN = /\b(?:(?:do|does|did|is|are|was|were|will|can) ?(?:not|n't)|won't|can't) (?:load|open|work|show|render|save|fit|scroll|respond)(?:ing)?\b/gi;
 const BUILDS = /\b(?:make|add|put|move|build|create|design|style|rename|typo|bug|blank|crash(?:es|ed)?)\b/i;
 const GITHUBS = /\b(?:off|back|toolkit|github|repo|repository|branch)\b/i;
-// Words that may hold something back.
-const HOLDS = /\b(?:no|not|never|none|nothing|leave|stop|cancel|keep|hold|wait|undo|revert|skip|without|alone|but|except|only|unless)\b|n't\b/i;
-function namesIt(text) {
+function namesIt(words) {
+  const text = spelled(words);
   if (!NAMES_IT.test(text)) return false;
   if (NAMES_IT.test(text.replace(APP_PAGE, ' '))) return true;
   const rest = text.replace(BROKEN, ' '), file = [...text.matchAll(APP_PAGE)].every(match => match[1]);
-  return HOLDS.test(rest) || GITHUBS.test(rest) || !(file || rest !== text || BUILDS.test(text));
+  return leavesOut(rest) || GITHUBS.test(rest) || !(file || rest !== text || BUILDS.test(text));
 }
 
 const MAX_WORDS = 200;
@@ -60,12 +60,6 @@ const MAX_READ = 12;
 const plainWords = text => {
   const line = String(text).replace(/[\s\p{C}]+/gu, ' ').trim().replace(/[\w+/=.-]{24,}/g, '[...]');
   return line.length > MAX_WORDS ? `${line.slice(0, MAX_WORDS)}...` : line;
-};
-// A plain answer to a question of Toolkit's, also as a tap on a card that put one gives it, or null for any other words.
-const CARD = /^"(?:\d\. )?(?:Question: )?(?:Still go ahead|Fix the drifted GitHub settings|Bring the programme file up to date)\?": /;
-const answerIn = text => {
-  const said = String(text).trim().replace(CARD, '');
-  return /^(?:(?:\d{1,2}(?:\.\d{1,2})?[ .:]*)?[a-e]|yes|no)(?:[ ,]+\d{1,2}(?:\.\d{1,2})?[ .:]*[a-e])*[.!]*$|^[ab]\. (?:yes|no)$/i.test(said) ? said : null;
 };
 
 const short = value => crypto.createHash('sha256').update(String(value)).digest('hex').slice(0, 16);
@@ -158,20 +152,32 @@ class OwnerWords {
     }
   }
 
-  // The mark an answer about this repository given now carries, or null where it cannot be read.
+  // Whether words said now could still be saved, or end every mark (the last resort of #save). Where they could not, the
+  // owner may have said something that left no trace, so nothing is known to be unsaid (#1546 row 186).
+  #canSave() {
+    const probe = path.join(path.dirname(this.#folder), `${WORDS_FOLDER}.probe`);
+    try {
+      for (const [file, flag] of [[this.#seal, 'r+'], [probe, 'w']]) whileHeld(() => fs.closeSync(fs.openSync(file, flag, 0o600)));
+      whileHeld(() => fs.rmSync(probe, { force: true }));
+      return true;
+    } catch { return false; }
+  }
+
+  // The mark an answer about this repository given now carries, or null where it cannot be read. It covers remove
+  // toolkit's record too, which says what was said before it there.
   mark(repositoryId) {
-    try { return [...[repositoryId, ANY].map(key => OwnerWords.#mark(this.#record(key))), this.#sealed(true)].join('/'); } catch { return null; }
+    try { return [...[repositoryId, ANY, REMOVE_QUESTION].map(key => OwnerWords.#mark(this.#record(key))), this.#sealed(true)].join('/'); } catch { return null; }
   }
 
   // What the owner said after `mark` that may bear on an answer about this repository, the oldest first, as
   // [{ id, text, by, here, to, off, sender, answer }], `text` null where the words cannot be read back and `here` whether
   // they were said in chat `sessionId`; null where that cannot be told at all.
   since(repositoryId, mark, sessionId = null) {
-    const entries = this.#after(repositoryId, mark);
+    const entries = this.#canSave() ? this.#after(repositoryId, mark) : null;
     if (!entries || entries.length > MAX_READ) return null;
     // A message that kept governance on is also on the record as it was heard: it is the one message.
-    const one = ({ sender }) => { const same = entries.filter(entry => util.isDeepStrictEqual(sender, entry.sender)); return same.find(({ off }) => off) || same[0]; };
-    return entries.filter(entry => !entry.sender || one(entry) === entry)
+    const twice = entry => entries.some(other => (entry.off ? false : entry.of ? other.id === entry.of : other.off && other.of === entry.id));
+    return entries.filter(entry => !twice(entry))
       .map(entry => ({ ...entry, here: Boolean(sessionId) && entry.by === short(sessionId), text: this.#read(entry.sender, entry.answer) })).filter(({ text }) => text !== undefined);
   }
 
@@ -189,24 +195,32 @@ class OwnerWords {
     return record?.own && record.name !== 'other' ? afterReminders(record.text) ?? record.text : null;
   }
 
-  // The plain answer chat `sessionId` gave last, where its last message was nothing more: for an app that gives no pointer.
-  #plainBy(sessionId) {
+  // The message `sender` points to as it was heard, or, for an app that gives no pointer, the last one of chat
+  // `sessionId`; null where neither is on the record.
+  #heard(sender, sessionId) {
     try {
-      const said = [REMOVE_QUESTION, ANY].flatMap(key => this.#record(key).split('\n').filter(Boolean).map(line => JSON.parse(line)));
-      return said.filter(({ by }) => sessionId && by === short(sessionId)).sort((a, b) => a.at - b.at).at(-1)?.answer ?? null;
+      const said = [REMOVE_QUESTION, ANY].flatMap(key => OwnerWords.#entries(this.#record(key)));
+      return said.filter(entry => (sender ? util.isDeepStrictEqual(sender, entry.sender) : sessionId && entry.by === short(sessionId))).sort((a, b) => a.at - b.at).at(-1) ?? null;
     } catch { return null; }
   }
 
+  static #entries(record) { return record.split('\n').filter(Boolean).map(line => JSON.parse(line)); }
+
   #after(repositoryId, mark) {
     const marks = typeof mark === 'string' ? mark.split('/') : [];
-    if (marks.length !== 3) return null;
+    if (marks.length !== 4) return null;
     try {
-      if (this.#sealed() !== marks[2]) return null;
-      const entries = [repositoryId, ANY].flatMap((key, index) => {
+      if (this.#sealed() !== marks[3]) return null;
+      const before = new Set();
+      const [said, any] = [repositoryId, ANY, REMOVE_QUESTION].map((key, index) => {
         const record = this.#record(key), given = marks[index] ? Number.parseInt(marks[index], 10) : 0;
         if (OwnerWords.#mark(record.slice(0, given)) !== marks[index]) throw new Error('not the record the mark was read from');
-        return record.slice(given).split('\n').filter(Boolean).map(line => JSON.parse(line));
+        for (const { id } of OwnerWords.#entries(record.slice(0, given))) before.add(id);
+        return OwnerWords.#entries(record.slice(given));
       });
+      // A message said before the mark stays before it, however late the command that kept governance on noted it (#1546
+      // row 190).
+      const entries = [...said, ...any].filter(({ of }) => !before.has(of));
       return entries.some(entry => entry.afresh) ? null : entries.sort((a, b) => a.at - b.at);
     } catch { return null; }
   }
@@ -254,8 +268,9 @@ class OwnerWords {
   // once hid that no (PR 2218 G2 H1).
   keptOn({ sender = null, sessionId = null }, repositories, only) {
     if (!repositories.length) return;
-    const text = sender ? this.whole(sender) : this.#plainBy(sessionId), off = text !== null && only(text);
-    this.#save(repositories, { by: null, sender, answer: off ? answerIn(text) : null, to: REMOVE_QUESTION, ...(off ? { off } : {}) });
+    const heard = this.#heard(sender, sessionId), text = sender ? this.whole(sender) : heard?.answer ?? null, off = text !== null && only(text);
+    // In the order it was said, as the message it is (`of`).
+    this.#save(repositories, { by: null, sender, answer: off ? answerIn(text) : null, to: REMOVE_QUESTION, ...(heard ? { of: heard.id, at: heard.at } : {}), ...(off ? { off } : {}) });
   }
 }
 
@@ -322,4 +337,4 @@ class KeptAnswers {
   }
 }
 
-module.exports = Object.freeze({ HOLDS, KeptAnswers, OwnerWords, REMOVE_QUESTION, answerIn, plainWords });
+module.exports = Object.freeze({ KeptAnswers, OwnerWords, REMOVE_QUESTION, plainWords });
