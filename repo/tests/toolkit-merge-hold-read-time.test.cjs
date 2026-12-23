@@ -63,6 +63,18 @@ test('the hold, the closing check and the screens read long odd text in step wit
     const result = growth(text => decide(ctx, BASH[2], text), size => piece.repeat(Math.floor(size / piece.length)), { maxSize: 1 << 17 });
     assert.ok(result.ok, `${JSON.stringify(piece)}: ${result.message}`);
   }
+  // Red before (#1807 row 129, PR 2299 G2 L6): a long run of one escape beside a line that goes on, and many heredocs in one
+  // backtick span whose marker stands after it, each took four times as long and more for twice the text.
+  for (const [lead, piece, end] of [['echo a\\\n', '\\', ' b'], ['echo a^\n', '^', ' b'], ['echo a`\n', '`', ' b'], ['x=`', 'cat <<A\n', '`\nA\n']]) {
+    const result = growth(text => decide(ctx, BASH[2], text), size => lead + piece.repeat(Math.floor(size / piece.length)) + end, { maxSize: 1 << 17 });
+    assert.ok(result.ok, `${JSON.stringify(lead + piece)}: ${result.message}`);
+  }
+  // What a launch and a push are read by once more: values, comments, cases, documents and groups behind a pipe, each beside words
+  // that ask for those reads.
+  for (const [piece, end = ''] of [['y=${x%% #*}; '], ['case x in x) a;; esac; '], ['case x in x) '], ['echo a # it\'s\n'], ['$x#a\n'], ['<# a #>& b; '], ['cat <<A <<B; ', '\nA\nB\n'], ['<<A ', '\nA\n'.repeat(200)], ["@'\na\n'@ b; "], ['echo a | (sh; '], ['echo a | (cat) | '], ['echo a | if '], ['(echo a; ', ') | sh'.repeat(200)], ['sh; ', ') | sh']]) {
+    const result = growth(text => decide(ctx, BASH[2], text), size => `echo merge; git push origin x; echo a | (${piece.repeat(Math.floor(size / piece.length))}${end}`, { maxSize: 1 << 16 });
+    assert.ok(result.ok, `${JSON.stringify(piece)} beside a merge and a push: ${result.message}`);
+  }
   // The same beside what makes the reader look for a hidden word: a write to a filled-in path, or a command
   // that is all holes. Red before: these took four times as long for twice the text, since each git or gh
   // read every option after it again (only long commands show it, so the sizes start large).
@@ -81,7 +93,7 @@ test('the hold, the closing check and the screens read long odd text in step wit
   // Shells inside one another, each with a quoted word and a later /c, ask for the same text again and again. Red before:
   // it was read each time, so four of them took about 15 times as long as one, and 128 KB took 10 to 20 seconds.
   const nested = (levels, size) => `${'cmd //c "a b" /c '.repeat(levels)}${'"a b" /c c '.repeat(Math.floor(size / 11))}`;
-  const closes = text => closure.issueClosureDecision({ cwd: ctx.repo, tool_name: 'Bash', tool_input: { command: text } }, { host: 'codex', guard: { assertClosable: () => ({ status: 'allowed' }), checkEdit: () => ({ status: 'allowed' }), checkTexts: () => ({ status: 'allowed' }) } });
+  const closes = text => closure.issueClosureDecision({ cwd: ctx.repo, tool_name: 'Bash', tool_input: { command: text } }, { bashMayBePowershell: true, guard: { assertClosable: () => ({ status: 'allowed' }), checkEdit: () => ({ status: 'allowed' }), checkTexts: () => ({ status: 'allowed' }) } });
   for (const [name, read] of [['Claude', text => decide(ctx, BASH[0], text)], ['Codex', text => decide(ctx, BASH[2], text)], ['the closing check', closes]]) {
     const longer = growth(read, size => nested(4, size), { maxSize: 1 << 17 });
     assert.ok(longer.ok, `${name}, four shells inside one another: ${longer.message}`);
