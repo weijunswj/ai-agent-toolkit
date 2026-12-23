@@ -158,7 +158,7 @@ jobs:
       matrix:
         pack:
           - name: attribution and 1 more
-            families: attribution+merge-auto
+            families: attribution+governance
           - name: closure-matrix
             families: closure-matrix
           - name: closure-powershell and 1 more
@@ -166,17 +166,17 @@ jobs:
           - name: closure-shell and 1 more
             families: closure-shell+fault-stall-screen
           - name: env-edit and 2 more
-            families: env-edit+governance+owner-replies
-          - name: fault and 1 more
-            families: fault+issue-closure
+            families: env-edit+fault+merge
           - name: fault-stall-closure and 1 more
             families: fault-stall-closure+merge-folder
-          - name: gate-chat and 2 more
-            families: gate-chat+merge+merge-train
+          - name: gate-chat and 1 more
+            families: gate-chat+merge-auto
           - name: governance-session and 1 more
             families: governance-session+merge-launch
-          - name: merge-sequence
-            families: merge-sequence
+          - name: issue-closure and 1 more
+            families: issue-closure+merge-train
+          - name: merge-sequence and 1 more
+            families: merge-sequence+owner-replies
           - name: push
             families: push
     steps:

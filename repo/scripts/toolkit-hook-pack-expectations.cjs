@@ -6,6 +6,7 @@
 
 const fs = require('node:fs');
 const path = require('node:path');
+const { LATE, brokenAnswer, crashed } = require('./toolkit-hook-pack-ends.cjs');
 const { knownBadHosts } = require('./toolkit-hook-pack-known-bad.cjs');
 
 // What is wrong with one `expect` (a row's, or one host's in `expect_by_host`), as validate reports it.
@@ -33,21 +34,31 @@ function contextProblems(expect, context = '') {
   return problems;
 }
 
-const STOPPED = 'stopped at its timeout';
+// A failed hook's entry is `<name> (<how>)` (failureOf in toolkit-hook-pack-ends.cjs).
 const nameOf = entry => entry.replace(/ \(.*$/, '');
+const howOf = entry => entry.slice(nameOf(entry).length + 2, -1);
 const meantFailures = expect => new Set([...(expect.failed_hooks || []), ...(expect.reason?.endsWith(':failure') ? [expect.reason.replace(/:failure$/, '')] : [])]);
-const unmeantFailures = (expect, failed) => failed.filter(entry => !meantFailures(expect).has(nameOf(entry)));
-// The hooks whose answer a call did not hear: each was stopped at its timeout, and the call does not mean to break it.
-// None when another hook crashed, since a crash stands whatever the stopped one would have said.
-const unheardHooks = (expect, failed = []) => {
-  const unmeant = unmeantFailures(expect, failed);
-  return unmeant.every(entry => entry.endsWith(`(${STOPPED})`)) ? unmeant : [];
-};
+// A call breaks a hook by a crash or a stop, so a hook that ends well with half an answer is never meant.
+const unmeantFailures = (expect, failed) => failed.filter(entry => brokenAnswer(howOf(entry)) || !meantFailures(expect).has(nameOf(entry)));
+// What a hook that was cut short can leave behind, half written: a file.
+const LEFT_BEHIND = /^(?:a fixture file changed: |a local governance decision was written$)/;
+// The hooks that leave a call's result unknown, since a busy computer does the same to a hook that is right: one that
+// was stopped, ended by a signal or gave half an answer, unless the call means to break it, and one that says its time
+// ran out (`late`, an earlier step's included). None when something else stands whatever those would have said: a hook
+// that crashed by itself, or a problem the runner saw. A changed file does not stand beside any hook cut short, one the
+// call means to break included: that hook may have left it.
+function unheardHooks(expect, { failed = [], problems = [], late = [] }) {
+  const others = failed.filter(entry => !late.includes(nameOf(entry)));
+  const short = entry => !crashed(howOf(entry));
+  const slow = late.map(name => `${name} (${LATE})`);
+  const unmeant = unmeantFailures(expect, others);
+  if (!unmeant.every(short) || problems.some(problem => !LEFT_BEHIND.test(problem) && !late.some(name => problem.startsWith(`${name} `)))) return [];
+  return [...(problems.length ? others.filter(short) : unmeant), ...slow];
+}
 
-// What is wrong with the hooks that failed on a call (each `<name> (<how>)`, from hookDecision), or null. A hook
-// that crashed or was stopped at its timeout gave no answer, so by default it fails the call's expectation whatever
-// the host then did. A call meant to break one names it (`failed_hooks`, or a `:failure` reason), and then that hook,
-// and no other, must fail.
+// What is wrong with the hooks that failed on a call, or null. A hook that crashed, was stopped at its timeout or
+// gave half an answer gave none, so by default it fails the call's expectation whatever the host then did. A call
+// meant to break one names it (`failed_hooks`, or a `:failure` reason), and then that hook, and no other, must fail.
 function failedHookProblem(expect, failed = []) {
   const meant = meantFailures(expect);
   const unmeant = unmeantFailures(expect, failed);
@@ -139,4 +150,4 @@ function ownerMessageProblems(host, name, stdout) {
   return line === null ? [] : [`${name} showed the owner a message that names no owner step: ${String(line).slice(0, 160)}`];
 }
 
-module.exports = Object.freeze({ ownerMessageProblems, STOPPED, contextProblems, failedHookProblem, unheardHooks, expectErrors, expectationChanges, explainedRows, fillPins, pinValue });
+module.exports = Object.freeze({ ownerMessageProblems, contextProblems, failedHookProblem, unheardHooks, expectErrors, expectationChanges, explainedRows, fillPins, pinValue });

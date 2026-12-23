@@ -26,8 +26,8 @@
 //   node repo/scripts/toolkit-hook-pack.cjs check-issues [--repo <owner/name>] (else GITHUB_REPOSITORY)
 //   node repo/scripts/toolkit-hook-pack.cjs validate
 // `--against <commit>` is the revert proof: it runs rows against the plugin as it was at that commit
-// (by default the rows that commit's corpus does not have) and passes only when every one fails there, with
-// every hook's answer heard (`unheard` below).
+// (by default the rows that commit's corpus does not have) and passes only when every one fails there for a
+// reason a busy computer could not have made (`unheard` below).
 // `check-expectations` compares the corpus with the base (DIFF_BASE in CI): a row removed, an
 // `expect` changed or a row lowered from `pass` to `known-bad` needs a line naming the row under the
 // pull request body's "Pack changes" heading (PR_BODY in CI).
@@ -40,7 +40,8 @@ const { spawnSync } = require('node:child_process');
 const { GitBash } = require('./toolkit-git-bash.cjs');
 const { removeHeld } = require('./toolkit-held-remove.cjs');
 const { KNOWN_BAD_DAYS, agedKnownBad, closedIssueRows, githubIssue } = require('./toolkit-hook-pack-known-bad.cjs');
-const { STOPPED, contextProblems, expectErrors, failedHookProblem, unheardHooks, ownerMessageProblems, expectationChanges, explainedRows, fillPins, pinValue } = require('./toolkit-hook-pack-expectations.cjs');
+const { failureOf, ranOutOfTime } = require('./toolkit-hook-pack-ends.cjs');
+const { contextProblems, expectErrors, failedHookProblem, unheardHooks, ownerMessageProblems, expectationChanges, explainedRows, fillPins, pinValue } = require('./toolkit-hook-pack-expectations.cjs');
 const { GIT_SHAPES } = require('./toolkit-hook-pack-git-shapes.cjs');
 const { failureKind, revertReport, scoreboard } = require('./toolkit-hook-pack-report.cjs');
 const { HookStarter } = require('./toolkit-hook-pack-starter.cjs');
@@ -398,22 +399,24 @@ function gitBash() {
 }
 
 // The decision a host acts on from one hook process: { decision, reason } where reason names the
-// hook (and `:failure` when the host blocked because the hook itself failed).
-function hookDecision(host, hook, result) {
+// hook (and `:failure` when the host blocked because the hook itself failed), and `failed` names it and how when
+// it gave no whole answer (toolkit-hook-pack-ends.cjs), whatever the host then does.
+function hookDecision(host, hook, result, event = 'PreToolUse') {
   const name = scriptName(hook.command);
+  const how = failureOf(result, event);
+  const failed = how ? `${name} (${how})` : undefined;
   let output = null;
   if (result.status === 0 && result.stdout.trim()) { try { output = JSON.parse(result.stdout); } catch { output = null; } }
   const denied = output && (output.hookSpecificOutput?.permissionDecision === 'deny' || output.decision === 'block' || output.continue === false);
-  if (result.status === 2 || denied) return { decision: 'deny', reason: name, text: (output?.hookSpecificOutput?.permissionDecisionReason || output?.reason || result.stderr || '').trim() };
+  if (result.status === 2 || denied) return { decision: 'deny', reason: name, ...(failed ? { failed } : {}), text: (output?.hookSpecificOutput?.permissionDecisionReason || output?.reason || result.stderr || '').trim() };
   // Exit 0 with an ask: the host shows its permission prompt to the person instead of running the call.
   if (result.status === 0 && output?.hookSpecificOutput?.permissionDecision === 'ask') return { decision: 'ask', reason: name, text: (output.hookSpecificOutput.permissionDecisionReason || '').trim() };
   // Exit 0 with an allow: the host skips its permission prompt for this call (its own deny and ask
   // rules still apply). `granted` tells that apart from a hook that says nothing.
   if (result.status === 0 && output?.hookSpecificOutput?.permissionDecision === 'allow') return { decision: 'allow', granted: true, reason: name };
-  if (result.status === 0) return { decision: 'allow' };
-  // Any other exit, or a stop at the timeout: Claude Code blocks only where the hook says
+  if (result.status === 0) return failed ? { decision: 'allow', failed, text: (result.stderr || result.stdout).trim() } : { decision: 'allow' };
+  // Any other exit, a signal or a stop at the timeout: Claude Code blocks only where the hook says
   // onFailure: block; Codex blocks only on exit 2.
-  const failed = `${name} (${result.status === null ? STOPPED : `exit ${result.status}`})`;
   if (host === 'claude' && hook.onFailure === 'block') return { decision: 'deny', reason: `${name}:failure`, failed };
   return { decision: 'allow', failed, text: result.stderr.trim() };
 }
@@ -459,6 +462,19 @@ function hookContext(host, event, result) {
     const output = JSON.parse(result.stdout);
     return typeof output.hookSpecificOutput?.additionalContext === 'string' ? output.hookSpecificOutput.additionalContext : '';
   } catch { return ''; }
+}
+
+// What a call's hooks said together, from each one's process: [{ hook, result }] in the order the host starts them.
+// `late` names the hooks that say their time ran out.
+function readCall(host, event, ended) {
+  const names = ended.map(({ hook }) => scriptName(hook.command));
+  return {
+    ...combineDecisions(ended.map(({ hook, result }) => hookDecision(host, hook, result, event))),
+    context: ended.map(({ result }) => hookContext(host, event, result)).join('\n'),
+    late: names.filter((name, index) => ranOutOfTime(ended[index].result)),
+    // A host shows nothing of a hook it stopped.
+    problems: ended.flatMap(({ result }, index) => (result.status === null ? [] : ownerMessageProblems(host, names[index], result.stdout))),
+  };
 }
 
 // ---- Plugin copies ----
@@ -1317,13 +1333,16 @@ async function runRow(row, hosts, { roots, scratch, start }) {
 async function runOnHost(row, host, fixture, roots, start) {
   // Every event uses the real host matcher and process, sharing only this row's isolated home.
   // A mismatch in an earlier step fails the row, even if the final merge happens to be refused.
+  // A hook whose time ran out in a step may have left out what a later call reads, so it counts for the whole row.
+  const late = [];
   for (const [index, step] of (row.steps || []).entries()) {
     // The app's record of this chat changing before this step (its Rewind adds fields mid-chat).
     if (step.desktop_self) fixture.desktopSelf(step.desktop_self);
     // A next-release row's earlier steps run on the release as installed; only its final event runs
     // after the move.
     const observed = await runOnHost({ ...row, steps: undefined, expect_by_host: undefined, host_session: undefined, ...(row.fault?.type === 'next-release' ? { fault: undefined } : {}), ...step }, host, fixture, roots, start);
-    if (!meets(step, host, observed)) return { ...observed, problems: [`sequence step ${index + 1} did not meet its expectation: ${failureKind(step, host, observed)}`], unheard: unheard(step, host, observed) };
+    late.push(...observed.late);
+    if (!meets(step, host, observed)) return { ...observed, problems: [`sequence step ${index + 1} did not meet its expectation: ${failureKind(step, host, observed)}`], unheard: unheard(step, host, { ...observed, late }) };
     if (step.transcript_after) fixture.appendTranscript(step.transcript_after);
     if (step.reopens) require(path.join(ROOT, 'repo', 'tests', 'support', 'hook-pack-reopened-tasks.cjs')).reopen(fixture.dir, step.reopens);
     if (row.fixture?.owed_check_aged_hours || row.fixture?.owed_check_memory) fixture.changeOwedCheck(row.fixture);
@@ -1341,16 +1360,13 @@ async function runOnHost(row, host, fixture, roots, start) {
   const decisionFile = path.join(fixture.home, '.ai-agent-toolkit', 'user-state', 'repository-governance.v1.json');
   const oldDecision = fs.existsSync(decisionFile) ? fs.readFileSync(decisionFile, 'utf8') : null;
   const before = fixture.snapshot();
-  const decisions = [];
-  const contexts = [];
-  const problems = [];
+  const ended = [];
   for (const hook of hooks) {
     const result = await start({ file: shell.file, args: shell.args(hostCommand(host, hook, pluginRoot)), input, env, cwd: fixture.work, timeout: hookTimeoutMs(host, event, hook) });
-    decisions.push(hookDecision(host, hook, result));
-    contexts.push(hookContext(host, event, result));
-    // A host shows nothing of a hook it stopped.
-    if (result.status !== null) problems.push(...ownerMessageProblems(host, scriptName(hook.command), result.stdout));
+    ended.push({ hook, result });
   }
+  const call = readCall(host, event, ended);
+  const problems = call.problems;
   if (row.postcondition === 'no-local-decision-write' && (fs.existsSync(decisionFile) ? fs.readFileSync(decisionFile, 'utf8') : null) !== oldDecision) problems.push('a local governance decision was written');
   const after = fixture.snapshot();
   const meant = (row.fixture_may_write || []).map(name => `work/${name}`);
@@ -1358,15 +1374,15 @@ async function runOnHost(row, host, fixture, roots, start) {
   const changedFiles = [...new Set([...Object.keys(before), ...Object.keys(after)])].filter(file => before[file] !== after[file] && !isMeant(file));
   if (changedFiles.length) problems.push(`a fixture file changed: ${changedFiles.join(', ')}`);
   if (!hooks.length) problems.push(`no ${host} hook matches this call`);
-  return { ...combineDecisions(decisions), context: contexts.join('\n'), problems };
+  return { ...call, late: [...new Set([...late, ...call.late])] };
 }
 
 // Whether an observed result meets a row's expectation on a host.
 function meets(row, host, observed) {
   const expect = row.expect_by_host?.[host] || row.expect;
   if (observed.problems.length) return false;
-  // A hook that crashed or was stopped at its timeout gave no answer (#2249 row 12), and one that fails open
-  // also shows the person a hook error line (#1467 row 74).
+  // A hook that crashed, was stopped at its timeout or gave half an answer gave none (#2249 rows 12 and 15), and
+  // one that fails open also shows the person a hook error line (#1467 row 74).
   if (failedHookProblem(expect, observed.failed)) return false;
   if (contextProblems(expect, observed.context).length) return false;
   if (observed.decision !== expect.decision) return false;
@@ -1377,11 +1393,11 @@ function meets(row, host, observed) {
   return expect.reason === observed.reason;
 }
 
-// The hooks whose missing answer leaves a result unknown. A busy computer stops a hook that is right, and its refusal,
-// question or text is then missing, and a later hook may answer otherwise, so run --against proves nothing by such a
-// result. A problem the runner saw itself (a changed fixture file) stands without the answer.
+// The hooks that leave a result unknown (unheardHooks). A busy computer stops a hook that is right, or makes it refuse
+// because its time ran out; its real refusal, question or text is then missing and a later hook may answer otherwise,
+// so run --against proves nothing by such a result.
 function unheard(row, host, observed) {
-  return observed.problems.length ? [] : unheardHooks(row.expect_by_host?.[host] || row.expect, observed.failed);
+  return unheardHooks(row.expect_by_host?.[host] || row.expect, observed);
 }
 
 async function pool(items, concurrency, work) {
@@ -1541,5 +1557,5 @@ if (require.main === module) {
 
 module.exports = Object.freeze({
   CORPUS_REL, FAULTS, HOSTS, KINDS, KNOWN_BAD_DAYS, SCHEMA,
-  Fixture, agedKnownBad, closedIssueRows, expectationChanges, hookTimeoutMs, selectRows, explainedRows, combineDecisions, hookDecision, hookContext, contextProblems, failureKind, hostCommand, loadCorpus, main, matches, meets, parseArgs, parseCorpusFile, pinnedModel, rowErrors, selectHooks, unheard,
+  Fixture, agedKnownBad, closedIssueRows, expectationChanges, hookTimeoutMs, selectRows, explainedRows, combineDecisions, hookDecision, hookContext, contextProblems, failureKind, hostCommand, loadCorpus, main, matches, meets, parseArgs, parseCorpusFile, pinnedModel, readCall, rowErrors, selectHooks, unheard,
 });

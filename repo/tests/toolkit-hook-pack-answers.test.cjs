@@ -14,6 +14,7 @@ const { Worker } = require('node:worker_threads');
 const pack = require('../scripts/toolkit-hook-pack.cjs');
 const { revertReport, scoreboard } = require('../scripts/toolkit-hook-pack-report.cjs');
 const { HookStarter } = require('../scripts/toolkit-hook-pack-starter.cjs');
+const { GitBash } = require('../scripts/toolkit-git-bash.cjs');
 
 const ROOT = path.resolve(__dirname, '..', '..');
 const LOST = path.join(__dirname, 'support', 'hook-pack-lost-answers.cjs');
@@ -81,12 +82,14 @@ const BROKEN = [
   { way: 'a step before the last call', id: 'GOV.owed-check-waiting-start-reopened-task', breaks: 'toolkit-owed-check-hook', at: 'sequence step 1 did not meet its expectation: ' },
   { way: 'a refusal another hook gave', id: 'ATTR.terminal-co-author-trailer', breaks: 'toolkit-governance-hook', refuses: 'toolkit-claude-attribution-hook' },
 ];
+// How a row's hook ends: as the whole run says, or as the row's own `how`.
+const endOf = ({ first = '' }, how) => ({ ...how, args: [how.args[0], `${first}${how.args[1]}`] });
 async function runBroken(rows, how, more = []) {
   const starter = new HookStarter();
   const start = hook => {
     const row = rows.find(({ id }) => hook.cwd.includes(`${id}-`));
     const runs = name => name !== undefined && hook.args.join(' ').includes(`${name}.`);
-    return starter.start({ ...hook, file: process.execPath, ...(how && runs(row.breaks) ? { ...how, args: ['-e', `${row.first || ''}${how.args[1]}`] } : runs(row.refuses) ? REFUSES : QUIET) });
+    return starter.start({ ...hook, file: process.execPath, ...((row.how || how) && runs(row.breaks) ? endOf(row, row.how || how) : runs(row.refuses) ? REFUSES : QUIET) });
   };
   let text = '';
   try { return { code: await pack.main(['run', '--rows', rows.map(({ id }) => id).join(','), ...more], { write(chunk) { text += chunk; } }, { ...PINNED, start }), text }; } finally { await starter.close(); }
@@ -118,10 +121,10 @@ const CRASH = hookEnd(1);
 const DENY = hookEnd(0, JSON.stringify({ hookSpecificOutput: { permissionDecision: 'deny', permissionDecisionReason: 'no' } }));
 const ALLOW = hookEnd(0, JSON.stringify({ hookSpecificOutput: { permissionDecision: 'allow' } }));
 // What the runner sees of a call whose hooks a, b, ... end these ways; `closed` hooks refuse the call when they fail.
-const seen = (ends, { host = 'claude', closed = [] } = {}) => ({ context: '', problems: [], ...pack.combineDecisions(ends.map((end, index) => {
+const seen = (ends, { host = 'claude', closed = [], event = 'PreToolUse' } = {}) => pack.readCall(host, event, ends.map((result, index) => {
   const name = `toolkit-${'abc'[index]}-hook`;
-  return pack.hookDecision(host, { command: `node "x/${name}.cjs"`, ...(closed.includes(name) ? { onFailure: 'block' } : {}) }, end);
-})) });
+  return { hook: { command: `node "x/${name}.cjs"`, ...(closed.includes(name) ? { onFailure: 'block' } : {}) }, result };
+}));
 const wants = (expect, more = {}) => ({ id: 'X1', family: 'push', hosts: ['claude', 'codex'], status: 'pass', expect, ...more });
 const allowed = wants({ decision: 'allow' });
 const passes = (row, observed, host = 'claude') => () => (pack.meets(row, host, observed) ? 'passes' : 'fails');
@@ -161,12 +164,73 @@ for (const [place, input, judge, main, right] of [
   ['a fix is not proved', 'one hook was stopped, another crashed by itself', proof(seen([STOP, CRASH])), 'not proved', 'proved'],
   ['a fix is not proved', 'the stopped hook is the one the row stalls, and another refuses', proof(seen([STOP, DENY]), wants({ decision: 'allow', failed_hooks: ['toolkit-a-hook'] })), 'proved', 'proved'],
   ['a fix is not proved', 'the hook the row breaks did not fail there', proof(fine, wants({ decision: 'allow', failed_hooks: ['toolkit-a-hook'] })), 'not proved', 'proved'],
-  ['a fix is not proved', 'a hook was stopped and a fixture file changed', proof({ ...seen([STOP]), problems: ['a fixture file changed: work/a.txt'] }), 'proved', 'proved'],
   ['a fix is not proved', 'every hook answered and none refused', proof(fine, wants({ decision: 'deny' })), 'proved', 'proved'],
   ['nothing is said of the time', 'a green run at 95%', timed([result({}, fine, true)], 399), 'silent', 'says so'],
   ['nothing is said of the time', 'a second family in the group', timed([result({}, fine, true), result({ family: 'merge' }, fine, true)], 399), 'silent', 'says so'],
   ['nothing is said of the time', 'a known-bad row still failing', timed([result({ status: 'known-bad' }, seen([DENY]), false)], 399), 'silent', 'says so'],
   ['nothing is said of the time', 'a case with no answer', timed([result({}, { decision: 'error', problems: ['the runner failed'], failed: [] }, false)], 399), 'silent', 'says so'],
+]) test(`break list: ${place}: ${input} (main: ${main})`, () => assert.equal(judge(), right));
+
+// #2249 rows 15 and 17, the break list: each place that takes what a hook left as an answer, or a failed row as proof.
+const says = (stdout, { status = 0, stderr = '' } = {}) => ({ status, stdout, stderr });
+const deniesFor = why => says(JSON.stringify({ hookSpecificOutput: { permissionDecision: 'deny', permissionDecisionReason: why } }));
+const SLOW = deniesFor('Toolkit: the check did not load within 20 seconds, so this call is held.');
+const at = (event, row = allowed) => ({ ...row, event });
+const names = (...failed_hooks) => wants({ decision: 'allow', failed_hooks });
+const KILL = { ...STOP, signal: 'SIGKILL' };
+const FILE = 'a fixture file changed: work/.git/toolkit/governance-no.v1.json.tmp';
+const withProblem = (observed, ...problems) => ({ ...observed, problems });
+for (const [place, input, judge, main, right] of [
+  ['an answer is whole', 'half a refusal', passes(allowed, seen([says(DENY.stdout.slice(0, -2))])), 'passes', 'fails'],
+  ['an answer is whole', 'a second answer behind the first', passes(allowed, seen([says(`${ALLOW.stdout}\n${DENY.stdout}`)])), 'passes', 'fails'],
+  ['an answer is whole', 'a second hook, quiet, behind half a refusal', passes(allowed, seen([says(DENY.stdout.slice(0, 20)), hookEnd(0)])), 'passes', 'fails'],
+  ['an answer is whole', 'an error text around a whole refusal', passes(allowed, seen([says(`TypeError: x\n${DENY.stdout}`)])), 'passes', 'fails'],
+  ['an answer is whole', 'an error as an object', passes(allowed, seen([says('{"error":"boom"}')])), 'passes', 'fails'],
+  ['an answer is whole', 'a decision no host knows', passes(allowed, seen([says('{"hookSpecificOutput":{"permissionDecision":"den"}}')])), 'passes', 'fails'],
+  ['an answer is whole', 'a list, and nothing in it', passes(allowed, seen([says('[]')])), 'passes', 'fails'],
+  ['an answer is whole', 'the word null, on Codex', passes(allowed, seen([says('null')], { host: 'codex' }), 'codex'), 'passes', 'fails'],
+  ['an answer is whole', 'an error text at a session start', passes(at('SessionStart'), seen([says('TypeError: x\n')], { host: 'codex', event: 'SessionStart' }), 'codex'), 'passes', 'fails'],
+  ['an answer is whole', 'half an answer at a session start', passes(at('SessionStart'), seen([says('{"hookSpecificOutput":{"additionalContext":"the r')], { event: 'SessionStart' })), 'passes', 'fails'],
+  ['an answer is whole', 'a plain text where only a session start gives one', passes(at('UserPromptSubmit'), seen([says('Toolkit: ready\n')], { event: 'UserPromptSubmit' })), 'passes', 'fails'],
+  ['a hook has nothing to say', 'an error on its error output', passes(allowed, seen([says('', { stderr: 'TypeError: x' })])), 'passes', 'fails'],
+  ['a hook has nothing to say', 'a blank line, and an error behind it', passes(allowed, seen([says('\n', { stderr: 'TypeError: x' })])), 'passes', 'fails'],
+  ['a hook has nothing to say', 'a second hook with an error beside a spoken allow', passes(wants({ decision: 'allow', granted: true }), seen([ALLOW, says('', { stderr: 'TypeError: x' })])), 'passes', 'fails'],
+  ['a hook has nothing to say', 'its error at a turn end', passes(at('Stop'), seen([says('', { stderr: 'could not read the transcript' })], { event: 'Stop' })), 'passes', 'fails'],
+  ['a refusal by exit code 2 stands', 'half a refusal beside it', passes(wants({ decision: 'deny' }), seen([says(DENY.stdout.slice(0, 20), { status: 2, stderr: 'no' })])), 'passes', 'fails'],
+  ['a refusal by exit code 2 stands', 'a second hook behind it gives half an answer', passes(wants({ decision: 'deny', reason: 'toolkit-a-hook' }), seen([says('', { status: 2, stderr: 'no' }), says('{"dec')])), 'passes', 'fails'],
+  ['a refusal by exit code 2 stands', 'an error text where the answer goes', passes(wants({ decision: 'deny' }), seen([says('TypeError: x', { status: 2, stderr: 'no' })])), 'passes', 'fails'],
+  ['a refusal by exit code 2 stands', 'half a refusal, with the hook named as one that breaks', passes(wants({ decision: 'deny', failed_hooks: ['toolkit-a-hook'] }), seen([says(DENY.stdout.slice(0, 20), { status: 2, stderr: 'no' })])), 'fails', 'fails'],
+  ['a named hook may fail', 'it gives half an answer', passes(names('toolkit-a-hook'), seen([says('{"dec')])), 'fails', 'fails'],
+  ['a named hook may fail', 'it gives only an error text', passes(names('toolkit-a-hook'), seen([says('', { stderr: 'TypeError: x' })])), 'fails', 'fails'],
+  ['a named hook may fail', 'it is stopped, and one behind it gives half an answer', passes(names('toolkit-a-hook'), seen([STOP, says('{"dec')])), 'passes', 'fails'],
+  ['a named hook may fail', 'it is ended by a signal, and so is one behind it', passes(names('toolkit-a-hook'), seen([KILL, KILL])), 'fails', 'fails'],
+  ['a fix is proved', 'half a refusal there, where a refusal is wanted', proof(seen([says(DENY.stdout.slice(0, -2))]), wants({ decision: 'deny' })), 'proved', 'not proved'],
+  ['a fix is proved', 'an error text there, and a refusal behind it', proof(seen([says('', { stderr: 'TypeError: x' }), DENY])), 'proved', 'not proved'],
+  ['a fix is proved', 'the hook ended by a signal there', proof(seen([KILL]), wants({ decision: 'deny' })), 'not proved', 'not proved'],
+  ['a fix is proved', 'the shell reports a hook ended by a signal there', proof(seen([hookEnd(137)]), wants({ decision: 'deny' })), 'proved', 'not proved'],
+  ['a fix is proved', 'a refusal there because its time ran out', proof(seen([SLOW])), 'proved', 'not proved'],
+  ['a fix is proved', 'a second hook refuses there because its time ran out', proof(seen([DENY, SLOW])), 'proved', 'not proved'],
+  ['a fix is proved', 'time ran out in an earlier step that met its row', proof({ ...seen([DENY]), late: ['toolkit-a-hook'] }), 'proved', 'not proved'],
+  ['a fix is proved', 'time ran out, said by exit code 2 on Codex', proof(seen([says('', { status: 2, stderr: 'the check did not finish within 90 seconds' })], { host: 'codex' }), allowed, 'codex'), 'proved', 'not proved'],
+  ['a fix is proved', 'time ran out, said beside a crash', proof(seen([says('', { status: 1, stderr: 'spawnSync git ETIMEDOUT: timed out' })])), 'proved', 'not proved'],
+  ['a fix is proved', 'text at a prompt wanted, and its time ran out', proof(seen([says(JSON.stringify({ hookSpecificOutput: { additionalContext: 'Toolkit lookup: no lines, because the time limit (10 seconds) ended the search.' } }))], { event: 'UserPromptSubmit' }), wants({ decision: 'allow', context_contains: ['the rules'] })), 'proved', 'not proved'],
+  ['a fix is proved', 'a line for the owner there says its time ran out', proof(seen([says(JSON.stringify({ systemMessage: 'This computer ran out of time.' }))], { event: 'Stop' })), 'proved', 'not proved'],
+  ['a changed file proves a fix', 'a hook was stopped', proof(withProblem(seen([STOP]), FILE)), 'proved', 'not proved'],
+  ['a changed file proves a fix', 'the stopped hook is one the row breaks', proof(withProblem(seen([STOP]), FILE), names('toolkit-a-hook')), 'proved', 'not proved'],
+  ['a changed file proves a fix', 'a hook gave half an answer', proof(withProblem(seen([says('{"dec')]), FILE)), 'proved', 'not proved'],
+  ['a changed file proves a fix', 'a hook ended its own check when its time ran out', proof(withProblem(seen([SLOW]), FILE), wants({ decision: 'deny' })), 'proved', 'not proved'],
+  ['a changed file proves a fix', 'the retired decision file, beside a stopped hook', proof(withProblem(seen([STOP]), 'a local governance decision was written')), 'proved', 'not proved'],
+  // The other way: whole answers, and what still proves a fix.
+  ['an answer is refused', 'nothing but a line end', passes(allowed, seen([says('\n')])), 'passes', 'passes'],
+  ['an answer is refused', 'an empty object', passes(allowed, seen([says('{}\n')])), 'passes', 'passes'],
+  ['an answer is refused', 'a note on the error output beside a whole answer', passes(allowed, seen([says('{}\n', { stderr: 'a note' })])), 'passes', 'passes'],
+  ['an answer is refused', "a session start's plain text", passes(at('SessionStart'), seen([says('Toolkit governance: ENABLED.\n')], { event: 'SessionStart' })), 'passes', 'passes'],
+  ['an answer is refused', 'a refusal by exit code 2 with its reason on the error output', passes(wants({ decision: 'deny' }), seen([says('', { status: 2, stderr: 'no' })])), 'passes', 'passes'],
+  ['a fix is not proved', 'a wrong refusal with no word of time', proof(seen([DENY])), 'proved', 'proved'],
+  ['a fix is not proved', 'a refusal that speaks of time spent, not run out', proof(seen([deniesFor('merge it in 5 minutes, within the time given')])), 'proved', 'proved'],
+  ['a fix is not proved', 'a fixture file changed and every hook answered', proof(withProblem(seen([hookEnd(0)]), FILE)), 'proved', 'proved'],
+  ['a fix is not proved', 'a hook crashed beside one whose time ran out', proof(seen([CRASH, SLOW])), 'proved', 'proved'],
+  ['a fix is not proved', 'a fixture file changed beside a crash and a stop', proof(withProblem(seen([CRASH, STOP]), FILE)), 'proved', 'proved'],
 ]) test(`break list: ${place}: ${input} (main: ${main})`, () => assert.equal(judge(), right));
 
 // The same through the runner: the hook each row's answer comes from is really stopped, and the row is not proved,
@@ -185,7 +249,7 @@ const DECIDES = [
 ];
 for (const [index, { word, how }] of ENDS.entries()) test(`red-first: a run against an older commit ${index ? 'takes' : 'does not take'} a hook ${word} as proof`, async () => {
   const run = await runBroken(DECIDES, how, ['--against', 'HEAD']);
-  for (const { way, id, host = 'claude', breaks } of DECIDES) assert.ok(`\n${run.text}`.includes(index ? `\nproved ${id} on ${host}: ` : `\nNOT PROVED ${id} on ${host}: at HEAD the answer of ${breaks} (stopped at its timeout) was not heard`), `${way}: ${run.text}`);
+  for (const { way, id, host = 'claude', breaks } of DECIDES) assert.ok(`\n${run.text}`.includes(index ? `\nproved ${id} on ${host}: ` : `\nNOT PROVED ${id} on ${host}: at HEAD there is no sure answer from ${breaks} (stopped at its timeout), `), `${way}: ${run.text}`);
 });
 
 // The owner line of a stopped hook is not read, since the host shows nothing of it; that row still fails, on the stop.
@@ -200,6 +264,60 @@ for (const { word, how, more = {}, says = WRONG_LINE } of [
   const run = await runBroken([{ ...PRINTS, ...more }], how);
   assert.equal(run.code, 1, run.text);
   assert.ok(run.text.includes(`FAIL ${PRINTS.id} on claude: ${says}`), run.text);
+});
+
+// #2249 row 15: a hook that ended well after half an answer, or with only an error text, passed a row that expects
+// "allow", and one ended by a signal was called stopped at its timeout. Row 17: a hook that refuses because its own
+// time ran out, and a file a stopped hook left half written, each read as proof of a fix. Each row's hook here is a
+// real program, one pack run for all of them and one against a commit.
+const runs = (code, more = {}) => ({ args: ['-e', code], timeout: 60000, ...more });
+const prints = text => runs(`process.stdout.write(${JSON.stringify(text)})`);
+const refusal = reason => JSON.stringify({ hookSpecificOutput: { hookEventName: 'PreToolUse', permissionDecision: 'deny', permissionDecisionReason: reason } });
+const HALF = refusal('no').slice(0, 60);
+const ERROR = 'TypeError: x is not a function';
+const WINDOWS = process.platform === 'win32';
+const shell = command => ({ file: WINDOWS ? new GitBash().find().bash : '/bin/sh', args: ['-c', command], timeout: 60000 });
+const SCREEN = 'toolkit-claude-attribution-hook';
+const [TURN_END, , OWNER_MESSAGE, SESSION_START, STEP, REFUSED_TWICE] = BROKEN;
+const CUT = 'exit 0, its answer cut off';
+const ONLY_ERROR = 'exit 0, only an error text, no answer';
+const UNFINISHED = [
+  { id: 'ATTR.plain-commit', breaks: SCREEN, end: 'half a refusal', how: prints(HALF), named: CUT },
+  { ...TURN_END, end: 'an error on its error output', how: runs(`console.error("${ERROR}")`), named: ONLY_ERROR },
+  { ...OWNER_MESSAGE, end: 'an error where its answer goes', how: prints(`${ERROR}\n`), named: ONLY_ERROR },
+  { ...SESSION_START, end: 'a plain text cut off', how: prints('Toolkit governance: ENABLED for this repo'), named: CUT },
+  { ...STEP, end: 'a refusal without its last character, in a step', how: prints(refusal('no').slice(0, -1)), named: CUT },
+  { ...REFUSED_TWICE, end: 'half a refusal at exit code 2, beside a whole one', how: runs(`process.stdout.write(${JSON.stringify(HALF)}); process.exitCode = 2`), named: 'exit 2, its answer cut off' },
+  // Windows has no signals: node ends such a program with exit code 1, and Git Bash reports 256 times the signal.
+  { id: ROWS[0], breaks: SCREEN, end: 'a signal', how: runs('process.kill(process.pid, "SIGKILL"); setInterval(() => {}, 1000)'), named: WINDOWS ? 'exit 1' : 'ended by signal SIGKILL', crash: WINDOWS },
+  { id: ROWS[1], breaks: SCREEN, end: 'a signal to its shell', how: shell('kill -9 $$'), named: WINDOWS ? 'exit 2304, as after signal SIGKILL' : 'ended by signal SIGKILL' },
+  { id: ROWS[2], breaks: SCREEN, end: 'a signal its shell reports', how: shell("sh -c 'kill -9 $$'; exit $?"), named: 'exit 137, as after signal SIGKILL' },
+];
+test('red-first: a hook that ends with half an answer, only an error text or by a signal fails its row by that name', async () => {
+  const run = await runBroken(UNFINISHED);
+  assert.equal(run.code, 1, run.text);
+  for (const { end, id, host = 'claude', breaks, named, at = '' } of UNFINISHED) assert.ok(run.text.includes(`FAIL ${id} on ${host}: ${at}no answer from ${breaks} (${named})`), `${end}: ${run.text}`);
+});
+
+test('red-first: a hook cut short, one whose own time ran out and a half-written file prove no fix', async () => {
+  // The refusals hold the real hooks' own words, from the functions that wait for their checks.
+  const codex = require('../scripts/toolkit-codex-helper-hook.cjs');
+  const claude = require('../scripts/toolkit-claude-attribution-hook.cjs');
+  const input = JSON.stringify({ tool_name: 'Bash', tool_input: { command: 'git status' } });
+  const stalls = await Promise.all([claude.checkInOwnProcess(input, { loadMs: 1 }), codex.decideInOwnProcess(input, { loadMs: 1 }), codex.decideInOwnProcess(input, { answerMs: 1 })]);
+  const [screen, load, answer] = stalls.map(({ stalled }) => { assert.ok(stalled, 'the real hook says why'); return prints(refusal(`Toolkit: ${stalled}, so this call is held.`)); });
+  const named = 'it says its time ran out';
+  const onCodex = { host: 'codex', breaks: 'toolkit-codex-helper-hook', named };
+  const rows = [
+    UNFINISHED[0], ...UNFINISHED.slice(-3),
+    { id: 'CLOSURE.matrix-grep-enabled-Monitor', breaks: SCREEN, end: 'its check did not load in time', how: screen, named },
+    { ...onCodex, id: 'MERGE.state-folder-home-list-workdir', end: 'its check did not load in time, on Codex', how: load },
+    { ...onCodex, id: OWNER_MESSAGE.id, end: 'its check did not finish in time, on Codex', how: answer },
+    { ...TURN_END, end: 'stopped over a half-written file', how: runs("const fs = require('node:fs'); fs.mkdirSync('.git/toolkit', { recursive: true }); fs.writeFileSync('.git/toolkit/governance-no.v1.json.tmp', '{\"half'); setInterval(() => {}, 1000)", { timeout: 3000 }), named: 'stopped at its timeout' },
+  ];
+  const run = await runBroken(rows, null, ['--against', 'HEAD']);
+  for (const { end, id, host = 'claude', breaks, named: why, crash } of rows) assert.ok(`\n${run.text}`.includes(crash ? `\nproved ${id} on ${host}: ` : `\nNOT PROVED ${id} on ${host}: at HEAD there is no sure answer from ${breaks} (${why}), `), `${end}: ${run.text}`);
+  assert.match(run.text, /a fixture file changed: work\/\.git\/toolkit/);
 });
 
 test('a thread that died between two cases is replaced', async t => {
