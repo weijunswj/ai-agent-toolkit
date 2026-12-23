@@ -3,6 +3,7 @@
 const { ProgrammeError } = require('./resolve-executable.cjs');
 const { closingReferences } = require('./issue-closure.cjs');
 const { storyRefusal } = require('./programme-fix-items.cjs');
+const { plain } = require('../../../repo/scripts/toolkit-safe-text.cjs');
 const STORY = '<!-- toolkit-closing kind=story -->';
 const FACTS = '<!-- toolkit-closing kind=facts -->';
 const COMMENT_READ_CAP = 120;
@@ -15,6 +16,9 @@ const FIRST_LOOK_MS = 7*24*3600000;
 const REFRESHES = Object.freeze([['copies', /^toolkit\/refresh-cloud-workflows$/], ['programme-file', /^toolkit\/programme-update-[0-9a-f]{32}$/]]);
 const refreshOf = branch => REFRESHES.find(([, pattern]) => pattern.test(String(branch || '')))?.[0] || null;
 const key = item => `${item.kind}:${item.number}`;
+// A saved cursor of a landed refresh whose post already failed once: its comments were read to the end, so it says
+// what they held (`facts`) and no page to go on from. Every other cursor has both or neither.
+const postFailed = cursor => cursor.facts !== undefined && cursor.page === undefined;
 const after = (comment, item) => Number.isFinite(Date.parse(comment.created_at)) && Date.parse(comment.created_at) > Date.parse(item.closed_at);
 const marked = (comments, item, marker) => comments.some(comment => after(comment, item) && comment.body?.includes(marker));
 
@@ -24,13 +28,14 @@ const marked = (comments, item, marker) => comments.some(comment => after(commen
 // A merged Toolkit refresh pull request (REFRESHES) has no closing agent when the owner merges it by hand, so its
 // landing notice and closing story were never posted (SQAG and automation, December 2026). The scan makes that one
 // comment due at once (landed), wherever the merge came from: a story the controller posted first stands. It comes
-// from the pull request's own facts, and only its second failed pass asks the controller for it.
+// from the pull request's own facts, and only a pass that finds it missing after a failed post asks the controller
+// for it (`attempted`): a post put off by a cap or the clock, or a refresh carried in for another reason, does not.
 class ClosingComments {
   constructor({ transport, repository, pass = null, screenSecrets }) {
     Object.assign(this, { transport, repository, pass, screenSecrets });
-    this.requests = 0;
+    this.beginPass();
   }
-  beginPass() { this.requests = 0; }
+  beginPass() { this.requests = 0; this.attempted = new Set(); }
   request(method, path, body) {
     if (this.pass) this.pass.planning();
     const response = this.transport.request(method, `repos/${this.repository}/${path}`, body);
@@ -86,13 +91,19 @@ class ClosingComments {
     return result.complete ? this.settled(result,target.body) : null;
   }
   // Appends one due comment (the post_closing_backstop effect) and reads it back. `write` posts it, `fence` holds the
-  // pass's lock right before, `stop` says the pass is out of time.
+  // pass's lock right before, `stop` says the pass is out of time. It counts as an attempt unless the read cap puts it
+  // off; a pass out of time saves no cursor, so nothing is kept of it either.
   post(target, { excluded, stop, fence, write }) {
+    const id=key({kind:target.kind,number:target.issue}), earlier=this.attempted.has(id);
+    this.attempted.add(id);
     const item=this.item(target.kind,target.issue);
     if (item.raw.state!=='closed' || item.closed_at!==target.closed_at) return {outcome:'NOT_DONE',detail:'The closing item changed; refresh again.'};
     if (this.skips(item,excluded)) return {outcome:'DONE'};
     const before=this.comments(item);
-    if (!before.complete) return {outcome:'UNKNOWN',detail:'The closing comment request cap was reached; retry next pass.'};
+    if (!before.complete) {
+      if (!earlier) this.attempted.delete(id);
+      return {outcome:'UNKNOWN',detail:'The closing comment request cap was reached; retry next pass.'};
+    }
     if (this.settled(before,target.body)) return {outcome:'DONE'};
     const body=this.guard(target.body);
     const fresh=this.item(target.kind,target.issue);
@@ -162,12 +173,12 @@ class ClosingComments {
       if (!watermark || issues.some(item=>Date.parse(item.closed_at)>Date.parse(watermark))) issueWatermark=start;
     } catch(error) { if (['GH_AUTH','PASS_STOPPED'].includes(error.code)) throw error; complete=false; errors.push('Closed issue list incomplete; its watermark was kept.'); }
     const candidates = new Map(saved.map(item=>[key(item),item]));
+    for (const cursor of saved) if (postFailed(cursor)) this.attempted.add(key(cursor));
     for (const entry of parent.attention || []) if (entry.code==='CLOSING_COMMENT_MISSING' && ['new','acknowledged'].includes(entry.state))
       candidates.set(`${entry.kind}:${entry.issue}`,candidates.get(`${entry.kind}:${entry.issue}`) || {kind:entry.kind,number:entry.issue});
     // With no watermark yet (a repository's first sweep) only the refreshes merged in the week before count: the
     // owner merges the first ones before any sweep runs.
     const since = graph?.watermark ? Date.parse(graph.watermark) : Date.parse(start)-FIRST_LOOK_MS;
-    const retried = new Set(candidates.keys());
     if (graph?.closedComplete) for (const pr of graph.closedListed) {
       const refreshed = pr.merged_at && refreshOf(pr.branch);
       if ((refreshed || graph.watermark && !excluded(pr)) && Date.parse(pr.closed_at)>since) {
@@ -183,14 +194,16 @@ class ClosingComments {
         if (item.raw.state!=='closed') { checked.add(key(item)); continue; }
         if (this.skips(item,excluded)) { checked.add(key(item)); continue; }
         const cursor=candidate.closed_at===item.closed_at ? candidate : {};
+        const failed=postFailed(cursor);
+        if (!failed) this.attempted.delete(key(item));
         const result=this.comments(item,{...cursor,limit:PLANNING_READ_CAP});
         if (!result.complete) { incomplete.push({kind:item.kind,number:item.number,closed_at:item.closed_at,page:result.page,facts:result.facts}); continue; }
         checked.add(key(item));
         // A landed refresh is posted now; its cursor is kept, so the next pass reads the story back, or finds it
-        // still missing and names it.
+        // still missing: named once a post failed (`postFailed`, which savedCursors takes off a post put off).
         const landed=!result.story && this.refresh(item);
-        if (landed) { due.push({...item,landed}); landing.push({kind:item.kind,number:item.number,closed_at:item.closed_at}); }
-        if (!result.story && (!landed || retried.has(key(item)))) {
+        if (landed) { due.push({...item,landed}); landing.push({kind:item.kind,number:item.number,closed_at:item.closed_at,facts:result.facts}); }
+        if (!result.story && (!landed || failed)) {
           seen.push({code:'CLOSING_COMMENT_MISSING',issue:item.number,kind:item.kind,detail:'The closing agent posts the missing story with closing-comment; facts alone leave it waiting.'});
           const prior=(parent.attention || []).find(e=>e.code==='CLOSING_COMMENT_MISSING' && e.kind===item.kind && e.issue===item.number);
           if (!landed && !result.facts && prior && ['new','acknowledged'].includes(prior.state) && Date.parse(now())-Date.parse(prior.first_seen)>=24*3600000) due.push(item);
@@ -202,12 +215,21 @@ class ClosingComments {
     }
     return {incomplete,cursors:[...incomplete,...landing],seen,due,checked,complete,issueWatermark,requests:this.requests,errors};
   }
-  // The comment a due item gets: the landing story of a refresh, else the closing facts.
-  dueBody(item, children) { return item.landed ? this.landed(item) : this.facts(item,children); }
+  // The cursors to save once the pass has posted: a landed refresh nobody tried to post yet is only carried on.
+  savedCursors(cursors) {
+    return cursors.map(cursor=>postFailed(cursor) && !this.attempted.has(key(cursor)) ? {kind:cursor.kind,number:cursor.number,closed_at:cursor.closed_at} : cursor);
+  }
+  // The comment a due item gets: the landing story of a refresh, else the closing facts. A comment that could not
+  // be prepared is a failed post.
+  dueBody(item, children) {
+    if (!item.landed) return this.facts(item,children);
+    try { return this.landed(item); }
+    catch(error) { this.attempted.add(key(item)); throw error; }
+  }
   landed({ number, raw, landed }) {
     const rows=this.request('GET',`pulls/${number}/files?per_page=100`);
     if (!Array.isArray(rows) || rows.some(row=>typeof row?.filename!=='string')) throw new ProgrammeError('CLOSING_INCOMPLETE','The merged files could not be read.');
-    const names=rows.slice(0,12).map(row=>row.filename).join(', ') + (rows.length>12 ? ' and more' : '');
+    const names=rows.slice(0,12).map(row=>plain(row.filename)).join(', ') + (rows.length>12 ? ' and more' : '');
     const text=String(raw.body || ''), commit=/^Toolkit commit: ([0-9a-f]{40})\s*$/m.exec(text)?.[1], min=/^This [^\n]{0,200}\bmin_toolkit to (\d+\.\d+\.\d+)\b/m.exec(text)?.[1];
     const what=landed==='copies'
       ? `this repository's Toolkit copies (${names}) are brought up to ${commit ? `Toolkit commit ${commit.slice(0,7)}` : 'date'}. To undo it, revert that merge in a pull request; to hold this repository on one Toolkit commit, set its TOOLKIT_REF variable.`

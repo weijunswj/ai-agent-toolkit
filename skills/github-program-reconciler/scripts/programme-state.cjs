@@ -12464,7 +12464,7 @@ class Reconciler {
       requireRefresh();
       try {
         const result=mutateDoc('parent',parentNumber,{change:doc=>{
-          doc.private={...doc.private,closing_scan:effect.pending,...(effect.watermark ? {graph_issue_watermark:effect.watermark}:{})}; return doc;
+          doc.private={...doc.private,closing_scan:this.closing.savedCursors(effect.pending),...(effect.watermark ? {graph_issue_watermark:effect.watermark}:{})}; return doc;
         }});
         record(effect,result.outcome==='NOOP'?'NOOP':'DONE');
       } catch(error) {

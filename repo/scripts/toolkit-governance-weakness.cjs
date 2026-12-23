@@ -14,6 +14,7 @@
 const crypto = require('node:crypto');
 const childProcess = require('node:child_process');
 const { resolvePathExecutable } = require('./claude-process-launch.cjs');
+const { plain } = require('./toolkit-safe-text.cjs');
 
 const GH_TIMEOUT_MS = 15000;
 const MAX_OUTPUT = 8 * 1024 * 1024;
@@ -88,10 +89,6 @@ function wordsFor(finding) {
     fix: `Check the finding; if it holds: ${words.fix} Otherwise keep the job's name, trigger, needs and condition in plain YAML so Toolkit can confirm it.`,
   };
 }
-
-// Text from the repository's own files, made safe for an issue: one line, no mention that notifies
-// or comment that opens inside it and hides the rest of the page.
-const plain = (text, max = 200) => String(text ?? '').replace(/[\u0000-\u001f\u007f]+/g, ' ').replace(/@/g, '(at)').replace(/<!--/g, '< !--').trim().slice(0, max);
 
 // One key per weakness: what kind, which check, which file. The words may change between Toolkit
 // releases; the key does not, so a rerun finds the task it filed.
