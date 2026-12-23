@@ -15,7 +15,7 @@ const test = require('node:test');
 const { changesBetween, updateNotice, MAX_CHANGES, UNRECORDED_SETTINGS } = require('../scripts/toolkit-update-notice.cjs');
 const marker = require('../scripts/toolkit-update-marker.cjs');
 const {
-  repoRoot, script, NOTICE, tmpRoot, writeJson, readJson, git, installToolkit, staleManagedCheckout, recordCheckout, hook, validations,
+  repoRoot, script, NOTICE, tmpRoot, writeJson, readJson, git, installToolkit, staleManagedCheckout, sharedManagedCheckout, recordCheckout, hook, validations,
 } = require('./support/toolkit-auto-update-fixture.cjs');
 
 test('an update gives one notice; a session start with nothing new does no fetch or validation and stays silent', (t) => {
@@ -71,7 +71,7 @@ test('an update gives one notice; a session start with nothing new does no fetch
 
 test('a checkout moved by hand runs the full path once even when it matches the remote', (t) => {
   const root = tmpRoot(t);
-  const { origin, managed, upstream } = staleManagedCheckout(root);
+  const { origin, managed, upstream } = sharedManagedCheckout(t);
   installToolkit(root, managed);
   const hub = recordCheckout(root, managed, origin, { last_repo_update_status: 'up-to-date', last_repo_update_to_commit: git(managed, ['rev-parse', 'HEAD']) });
   git(managed, ['pull', '--ff-only', 'origin', 'main']);
@@ -86,7 +86,7 @@ test('a checkout moved by hand runs the full path once even when it matches the 
 
 test('a computer where automatic updates were turned off updates anyway and records when that was overridden', (t) => {
   const root = tmpRoot(t);
-  const { origin, managed, upstream } = staleManagedCheckout(root);
+  const { origin, managed, upstream } = sharedManagedCheckout(t);
   installToolkit(root, managed);
   const hub = recordCheckout(root, managed, origin, { repo_auto_update_enabled: false, auto_sync_enabled: false });
   const result = hook(root, hub, managed, { bridge: path.join(managed, 'repo', 'scripts', 'toolkit-local-bridge.cjs') });
@@ -137,9 +137,10 @@ test('a move that brings a setup row an app\'s last setup run did not show is co
     // Row 14: setup ran before rows were recorded, so nothing can be counted; the move says so once.
     { name: 'no setup run recorded its rows', seen: undefined, unset: {}, said: [], unrecorded: true },
   ];
+  const { origin, managed, upstream, reset } = sharedManagedCheckout(t);
   for (const row of cases) {
     const root = tmpRoot(t);
-    const { origin, managed, upstream } = staleManagedCheckout(root);
+    reset();
     installToolkit(root, managed);
     const hub = recordCheckout(root, managed, origin, row.seen ? { setup_rows_seen: row.seen } : {});
     const result = hook(root, hub, managed, { bridge: path.join(managed, 'repo', 'scripts', 'toolkit-local-bridge.cjs') });
@@ -265,7 +266,7 @@ test('the tree-moving marker makes a reader wait, and a stale, dead or missing o
 
 test('a session start that finds another one updating is told it may run moved files without the notice', (t) => {
   const root = tmpRoot(t);
-  const { origin, managed } = staleManagedCheckout(root);
+  const { origin, managed } = sharedManagedCheckout(t);
   installToolkit(root, managed);
   const hub = recordCheckout(root, managed, origin);
   const head = git(managed, ['rev-parse', 'HEAD']);
@@ -316,7 +317,7 @@ test('a reader holds a move off for its whole run; a dead or stale reader does n
 // action-needed update report.
 test('a move a reader holds off past the wait is one plain line, not an action-needed report', (t) => {
   const root = tmpRoot(t);
-  const { origin, managed } = staleManagedCheckout(root);
+  const { origin, managed } = sharedManagedCheckout(t);
   installToolkit(root, managed);
   const hub = recordCheckout(root, managed, origin, { update_report_enabled: true });
   const head = git(managed, ['rev-parse', 'HEAD']);

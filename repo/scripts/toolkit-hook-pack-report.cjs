@@ -22,18 +22,23 @@ function failureKind(row, host, observed) {
   return `${observed.decision === 'ask' ? 'asked' : 'refused'} by ${observed.reason}, expected ${expect.reason}`;
 }
 
+// A case whose hooks gave no answer (the runner failed) shows nothing: it is neither a known-bad row still
+// failing nor a row that fails at an older commit.
+const unanswered = observed => observed.decision === 'error';
+
 // The table and the exit code: 1 when a row is not as it expects, or the run is over its time budget.
 function scoreboard(results, seconds, { budgetSeconds, verbose, concurrency, familySeconds }, out) {
   const families = new Map();
   const lines = [];
+  const stillBad = [];
   let bad = 0;
   for (const { row, host, observed, met } of results) {
     const entry = families.get(row.family) || { cases: 0, pass: 0, knownBad: 0, falseBlocks: 0, leaks: 0, other: 0 };
     families.set(row.family, entry);
     entry.cases += 1;
-    const knownBad = knownBadHosts(row).includes(host);
+    const knownBad = !unanswered(observed) && knownBadHosts(row).includes(host);
     if (!knownBad && met) entry.pass += 1;
-    else if (knownBad && !met) entry.knownBad += 1;
+    else if (knownBad && !met) { entry.knownBad += 1; stillBad.push(`${row.id} on ${host}`); }
     else if (knownBad) { bad += 1; entry.other += 1; lines.push(`NOW PASSES ${row.id} on ${host}: mark it passing there (lane: ${row.lane})`); }
     else {
       bad += 1;
@@ -52,7 +57,7 @@ function scoreboard(results, seconds, { budgetSeconds, verbose, concurrency, fam
   out.write(`${results.length} case(s) in ${seconds.toFixed(1)} s on ${process.platform}.\n`);
   if (budgetSeconds && seconds > budgetSeconds) {
     out.write(bad ? `The pack also took longer than its ${budgetSeconds} s budget.\n`
-      : `Every case passed: the pack was slow, not failed. It took longer than its ${budgetSeconds} s budget, so this job fails on time alone. Rerun it; if it is slow again, move a family to another group.\n`);
+      : `${stillBad.length ? `No case failed unexpectedly (known bad and still failing: ${stillBad.join(', ')})` : 'Every case passed'}: the pack was slow, not failed. It took longer than its ${budgetSeconds} s budget, so this job fails on time alone. Rerun it; if it is slow again, move a family to another group.\n`);
     bad += 1;
   }
   return bad ? 1 : 0;
@@ -62,6 +67,7 @@ function revertReport(results, against, seconds, out, verbose = false) {
   let bad = 0;
   for (const { row, host, observed, met } of results) {
     if (met) { bad += 1; out.write(`NOT PROVED ${row.id} on ${host}: it already passes at ${against}, so it does not show the fix\n`); }
+    else if (unanswered(observed)) { bad += 1; out.write(`NOT PROVED ${row.id} on ${host}: it gave no answer at ${against} (${failureKind(row, host, observed)})\n`); }
     else out.write(`proved ${row.id} on ${host}: fails at ${against} (${failureKind(row, host, observed)})\n`);
     if (verbose) out.write(`  outcome: ${JSON.stringify(observed)}\n`);
   }

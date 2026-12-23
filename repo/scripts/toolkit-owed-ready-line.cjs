@@ -28,7 +28,8 @@ function taskOf(assignment) {
 
 // The pull requests a gate launch is for, from the first of these that names any: the `pr<N>` parts of its
 // Assignment id (assignmentPrs), the pull requests its Assignment line names in plain text ("PR 1891", "pull
-// request #1891"), then every pull request link in its brief; none when it names none. PR 1974 G2 M3: the 8 Dec
+// request #1891"), its `Job: PR <n>` line, the merge train it reviews (trainOf; these four are the ones it states:
+// statedPrs), then, for any gate but a train's review, every pull request link in its brief; none when it names none. PR 1974 G2 M3: the 8 Dec
 // 2026 review g2-1808-s6 named PR 1891 only in plain text ("Assignment: g2-1808-s6 (issue ...#1808, PR 1891,
 // round 1, full review)"), so it matched no builder and the ready line said its review had not started while it
 // ran. A plain mention elsewhere in the brief is not read (PR 2079 G2 M2): a brief that cites a sibling ("builds
@@ -37,19 +38,34 @@ function taskOf(assignment) {
 // is the line's first word (backticks dropped), so `g2-7-pr5 (round 2)` names PR 5 as `g2-7-pr5` does. A planner's or
 // builder's brief links the work it follows, never its own pull request, so its links are not read (PR 2219 G2 L12:
 // another pull request's failed review decided for it); the app shows its own.
+const jobPrs = text => (match => (match ? [Number(match[1])] : []))(/^[ \t]*`?Job:[ \t]*`?PR #?(\d+)\b/m.exec(text));
 const PLAIN_PR = /(?<![\w-])(?:pr|pull request)[ \t]*#?(\d+)(?!\w)/gi;
 const plainPrs = text => [...new Set([...String(text || '').matchAll(PLAIN_PR)].map(match => Number(match[1])))];
+const parsedBrief = brief => require('./toolkit-gate-route.cjs').parseBrief(brief, { opening: false });
+const TASK_LINE = /^[ \t]*(?:[-*][ \t]+)?(?:\*\*)?Task:.*$/im;
+const taskLine = brief => TASK_LINE.exec(String(brief || ''))?.[0] ?? '';
+// The merge train a review is of, as { pr }, null for its number where the brief gives none, or null for any other gate:
+// its id says so (`g2-7-train40`, `g2-train-40`, `g2t-7-next-train`), or its Job or Task line opens on it ("a delta review
+// of merge train PR 40", "Task: #7 merge train PR 40 (members ...)"). It states that pull request and links its members',
+// which are other builds' work (PR 2307 G2 M1).
+const TRAIN_ID = /^(?:g2t-|g2[a-z]?-(?:\d+-)?train(\d+)|g2[a-z]?-train-(\d+))/i;
+const TRAIN_LINE = /\b(?:review|recheck|check|delta) of (?:the )?(?:merge )?train (?:PR|pull request)[ \t]*#?(\d+)\b|^\W*Task:[ \t]*[^#\n]{0,80}#\d+[ \t]*(?:\([^)\n]*\))?[ \t]*:?[ \t]*(?:the )?(?:merge )?train (?:PR|pull request)[ \t]*#?(\d+)\b/im;
+function trainOf(brief) {
+  const { assignment, job } = parsedBrief(brief);
+  const id = TRAIN_ID.exec(assignmentId(assignment));
+  const line = TRAIN_LINE.exec(`Job: ${job ?? ''}\n${taskLine(brief)}`);
+  const number = id?.[1] ?? id?.[2] ?? line?.[1] ?? line?.[2];
+  return id || line ? { pr: number ? Number(number) : null } : null;
+}
+function statedPrs(brief) {
+  const { assignment, job } = parsedBrief(brief);
+  for (const found of [assignmentPrs(assignmentId(assignment)), plainPrs(assignment), jobPrs(`Job: ${job ?? ''}`)]) if (found.length) return found;
+  return [trainOf(brief)?.pr].filter(Boolean);
+}
 function launchPrs(brief) {
-  const { declaredGate, parseBrief } = require('./toolkit-gate-route.cjs');
-  const parsed = parseBrief(brief, { opening: false });
-  const { assignment } = parsed;
-  const id = assignmentId(assignment);
-  const linked = () => [...new Set([...String(brief || '').matchAll(/github\.com\/[\w.-]+\/[\w.-]+\/pull\/(\d+)\b/g)].map(match => Number(match[1])))];
-  for (const read of [() => assignmentPrs(id), () => plainPrs(assignment), ...(Object.hasOwn(NEXT_GATE, declaredGate(parsed)) ? [] : [linked])]) {
-    const found = read();
-    if (found.length) return found;
-  }
-  return [];
+  const stated = statedPrs(brief);
+  if (stated.length || trainOf(brief) || Object.hasOwn(NEXT_GATE, require('./toolkit-gate-route.cjs').declaredGate(parsedBrief(brief)))) return stated;
+  return [...new Set([...String(brief || '').matchAll(/github\.com\/[\w.-]+\/[\w.-]+\/pull\/(\d+)\b/g)].map(match => Number(match[1])))];
 }
 
 // The pull request a go-ahead gives a parked `gate`, as launchPrs gives them: its `Job: PR <n>` line's. A review's
@@ -59,9 +75,9 @@ function launchPrs(brief) {
 const REVIEWS_PR = [/\b(?:re-?)?(?:review|check|delta)(?:[ \t]+of)?[ \t:]+(?:the[ \t]+)?(?:pr|pull request)[ \t]*#?(\d+)(?!\w)/i, /(?<![\w-])(?:pr|pull request)[ \t]*#?(\d+)[ \t]+at[ \t]+(?:head[ \t]+)?`?[0-9a-f]{7,40}\b/i];
 function messagePrs(text, gate) {
   const body = String(text || '');
-  const job = /^[ \t]*`?Job:[ \t]*`?PR (\d+)\b/m.exec(body);
+  const [job] = jobPrs(body);
   const reviewed = () => REVIEWS_PR.map(pattern => pattern.exec(body)?.[1]).find(Boolean) ?? plainPrs(body)[0] ?? /\/pull\/(\d+)\b/.exec(body)?.[1];
-  const found = job ? job[1] : gate === 'G2' ? reviewed() : undefined;
+  const found = job ?? (gate === 'G2' ? reviewed() : undefined);
   return found === undefined ? [] : [Number(found)];
 }
 
@@ -129,11 +145,15 @@ function firstClosing(turn, turns, launch) {
 // is read default-deny (programme-checkpoint.cjs parseReturnBlock), and the task from the launch's
 // Assignment line (taskOf); else no ready turn, and the turn stays a generic result. The return counts
 // from the first turn that carried it (same return_id and at_head), so a repeated block is not ready again
-// (PR 1974 G2 M1); the next gate is matched by `gates` (toolkit-owed-parked-gates.cjs ParkedGates nextOf): to the
-// builder's pull requests, so parallel builders on a task keep their own lines (G2 M2), with one parked before
-// the pull request existed as that builder's spare. Null for no ready turn;
+// (PR 1974 G2 M1); the next gate is matched by `gates` (toolkit-owed-parked-gates.cjs ParkedGates nextOf) to this
+// build, so parallel builders on a task keep their own lines (G2 M2). Where parked chats of the task do not say which
+// build they are for, the line says so and names none. Null for no ready turn, and for a builder whose every pull request
+// is merged or closed, whose turn is then an ordinary result;
 // else `item`, null once a matched next gate started or got its go-ahead after the return, once a programme
-// record here consumed it, or when the owner said No to the start made for it.
+// record here consumed it, or when the owner said No to the start made for it. Its `tell(prs)` words the line for the pull
+// requests still open, for a caller that read them live.
+// The states of a pull request whose work is over.
+const OVER = new Set(['MERGED', 'CLOSED']);
 const NEXT_GATE = Object.freeze({ G1: { next: 'G2', asks: ['READY_FOR_G2', 'ACCEPT'] }, G0: { next: 'G1', asks: ['PLAN_READY', 'ACCEPT'] } });
 function readyLine({ entry, launch, turns, quiet, transcript, own, cover, gates }) {
   const gate = NEXT_GATE[launch.gate];
@@ -146,8 +166,11 @@ function readyLine({ entry, launch, turns, quiet, transcript, own, cover, gates 
   if (!block || !gate.asks.includes(block.verdict_requested) || (launch.gate === 'G1' && !/^[0-9a-f]{40}$/.test(block.at_head || ''))) return null;
   const same = item => carries(item) && (found => found?.return_id === block.return_id && (found.at_head || '') === (block.at_head || ''))(parseReturnBlock(item.text).entry);
   const since = turns.find(same).lastAt;
-  const prs = [...new Set(entry.prs.filter(pr => pr.repo === own).map(pr => pr.number))];
-  const next = gates.nextOf(launch, task, prs);
+  const shown = entry.prs.filter(pr => pr.repo === own);
+  const prs = [...new Set(shown.filter(pr => !OVER.has(pr.state)).map(pr => pr.number))];
+  if (shown.length && !prs.length) return null;
+  const next = gates.nextOf(launch, prs);
+  const ours = gates.ours(launch);
   // A `return --consume <id>` record naming exactly this return (never a longer id that starts with it).
   const consumes = command => {
     const words = command.split(/\s+/).map(word => word.replace(/^['"]|['"]$/g, ''));
@@ -155,23 +178,25 @@ function readyLine({ entry, launch, turns, quiet, transcript, own, cover, gates 
   };
   const consumed = transcript.records.some(record => record.at > since && consumes(record.command));
   // A start of the next gate that waits for the owner's next message covers it too (#2069 S2).
-  if (consumed || next.some(item => !item.held && (item.goAheadAt ?? item.at) > since) || cover?.next(gate.next, task, prs, since)) return { item: null, started: !consumed };
+  if (consumed || next.some(item => !item.held && (item.goAheadAt ?? item.at) > since) || cover?.next(gate.next, task, prs, since, ours)) return { item: null, started: !consumed };
   // A launch still held waits for its go-ahead whenever it was made (a review parked beside its builder).
-  const parked = gates.turnOf(next, launch);
+  const parked = gates.turnOf(next);
+  const unsure = parked ? [] : gates.unmatched(launch);
   // One the owner said No to is never asked for again: the work that now waits on it is said once.
-  const refused = parked ? null : cover?.refused(gate.next, task, prs, { since: launch.at, served: next.length > 0, sole: at => gates.soleTask(at) });
-  if (parked) gates.give(parked, launch);
-  const state = parked ? `its ${launch.gate === 'G1' ? 'review' : 'build'} ${parked.title || '(no title)'} (session_id ${parked.session}) is parked with no go-ahead`
-    : `its ${launch.gate === 'G1' ? 'review' : 'build'} has not started`;
-  const what = launch.gate === 'G1'
-    ? `${prs.length ? `PR ${prs.map(number => `#${number}`).join(', ')} (#${task})` : `#${task}`} is ready for review at ${block.at_head.slice(0, 7)}`
-    : `#${task}'s plan is ready (${block.return_id})`;
-  if (refused) {
-    const name = launch.gate === 'G1' ? 'review' : 'build';
-    return { item: { key: `${refused.kind}:${entry.session}:${block.return_id}:${block.at_head || ''}`, section: refused.kind, daily: false, text: `${what}; the owner said no to its ${name}'s start` }, started: false };
-  }
-  return { item: { key: `ready:${entry.session}:${block.return_id}:${block.at_head || ''}:${parked ? parked.session : ''}`, section: 'ready', parked: Boolean(parked), name: parked ? null : `the ${launch.gate === 'G1' ? 'review' : 'build'} of ${prs.length ? `PR ${prs.map(number => `#${number}`).join(', ')} (#${task})` : `#${task}`}`, text: `${what}; ${state}`,
-    covers: launch.gate === 'G1' ? prs.map(number => `${number}:${block.at_head}`) : [], builder: entry.session, since } };
+  const refused = parked || unsure.length ? null : cover?.refused(gate.next, task, prs, { since: launch.at, served: next.length > 0, sole: at => gates.soleTask(at), ours });
+  if (unsure.length) gates.spareFor(launch);
+  const name = launch.gate === 'G1' ? 'review' : 'build';
+  const state = parked ? `its ${name} ${parked.title || '(no title)'} (session_id ${parked.session}) is parked with no go-ahead`
+    : unsure.length ? `no ${launch.gate === 'G1' ? 'reviewer' : 'builder'} matched: ${unsure.length === 1 ? `1 ${name} of #${task} is parked and does not say` : `${unsure.length} ${name}s of #${task} are parked and none says`} which ${launch.gate === 'G1' ? 'build' : 'plan'} it is for. Read ${unsure.length === 1 ? 'its brief and send it the go-ahead if it is for this one' : 'their briefs and send the go-ahead to the one for this'}, else start one whose Task line says \`${launch.gate === 'G1' ? 'built' : 'planned'} by ${assignmentId(launch.assignment)}\``
+    : `its ${name} has not started`;
+  const work = numbers => (numbers.length ? `PR ${numbers.map(number => `#${number}`).join(', ')} (#${task})` : `#${task}${gates.madeBy(launch)}`);
+  const tell = numbers => {
+    const what = launch.gate === 'G1' ? `${work(numbers)} is ready for review at ${block.at_head.slice(0, 7)}` : `#${task}'s plan is ready (${block.return_id})`;
+    return { text: `${what}; ${refused ? `the owner said no to its ${name}'s start` : state}`, ...(refused ? {} : { name: parked || unsure.length ? null : `the ${name} of ${work(numbers)}`, covers: launch.gate === 'G1' ? numbers.map(number => `${number}:${block.at_head}`) : [] }) };
+  };
+  const key = `${entry.session}:${block.return_id}:${block.at_head || ''}`;
+  if (refused) return { item: { key: `${refused.kind}:${key}`, section: refused.kind, daily: false, ...tell(prs), prs, tell }, started: false };
+  return { item: { key: `ready:${key}:${parked ? parked.session : unsure.length ? 'unmatched' : ''}`, section: 'ready', parked: Boolean(parked) || unsure.length > 0, unmatched: unsure.length > 0, ...tell(prs), prs, tell, builder: entry.session, since } };
 }
 
-module.exports = Object.freeze({ NEXT_GATE, assignmentId, firstClosing, launchPrs, messagePrs, noWork, plainPrs, readyLine, reports, standing, taskOf });
+module.exports = Object.freeze({ NEXT_GATE, assignmentId, firstClosing, launchPrs, messagePrs, noWork, plainPrs, readyLine, reports, standing, statedPrs, taskLine, taskOf, trainOf });
