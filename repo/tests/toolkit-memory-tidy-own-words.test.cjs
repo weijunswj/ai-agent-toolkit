@@ -502,6 +502,9 @@ test('break list: fields, words under a list item, and the correct cases the saf
     ['a # line a few columns in, then words above dashes', () => under('### Never\n\n  # Shop\nIt is old.\n---\n## Fridays', PLANT), gone(['  # Shop', 'It is old.', '---', '## Fridays'], PLANT)],
     ['words above a line of = right below an item that is a heading', () => under('### Never\n\n1. # Shop\nIt is old.\n===\n## Fridays', PLANT), gone(['1. # Shop', 'It is old.', '===', '## Fridays'], PLANT)],
     ['a # line a few columns in, in a section that ended', () => under('## Shop\n  # Never\nIt is old.\n## Fridays', PLANT), gone(['  # Never', 'It is old.', '## Fridays'], PLANT)],
+    ['an underlined heading that starts above an item far in', () => under('### Never\n\nThe shop:\n    1986. It is old\n---\n### Fridays', PLANT), gone(['The shop:', '    1986. It is old', '### Fridays'], PLANT)],
+    ['an underlined heading that starts with a table edge', () => under('### Never\n\n| Shop |\nIt is old\n---\n### Fridays', PLANT), gone(['| Shop |', 'It is old', '---', '### Fridays'], PLANT)],
+    ['a fence that never closes, itself, below a list', () => under('## Never\n- a\n- b', '```', 'npm x\n'), gone(['## Never'], '```')],
     // A line that may go on with what is right above it, or be code.
     ['code right below what may be a heading', () => under('- Never\n\nIt is old:\n  # Shop', '    npm x'), gone(['- Never', 'It is old:', '  # Shop'], '    npm x')],
     ['words below a bare list mark', () => under('- Never\n\n-', '  water'), gone(['- Never', '-'], '  water')],

@@ -75,7 +75,8 @@ function frontLines(text) {
 // heading, `table` (the line of its first row) and `bare` (an empty first cell) on a row, and on an item
 // `inner` (the column its words start at), `broken` (they are a heading, a quote, HTML or nothing, so no line
 // below goes on with them) and `loose`: the lines of it that are not indented under it, which a reader may take
-// for a line of their own. `under` is the level of a heading its last lines may be.
+// for a line of their own. `under` is the level of a heading its last lines may be, and `starts` says that the
+// first line of a code block is surely a fence.
 //
 // `sure` is false where the line may be something else: in HTML or a comment, after a fence that may not close
 // where it seems to, a table with no separator row, an item that may be the text or code it stands in, and a
@@ -88,7 +89,7 @@ function blocksOf(lines, front = 0) {
   const add = (kind, { line, text }, more = {}) => {
     const block = { kind, lines: [line], depth: depthOf(text), parts: [text], ...more, sure: line - lines[0].line > unsure && more.sure !== false };
     // An item right above a line that may go on with it may hold it.
-    if (!block.sure && open && open.kind === 'item') open.sure = false;
+    if (!block.sure && !block.starts && open && open.kind === 'item') open.sure = false;
     blocks.push(block);
     return block;
   };
@@ -129,9 +130,12 @@ function blocksOf(lines, front = 0) {
       const close = until(i + 1, below => new RegExp(`^\\s*${fence[1][0]}{${fence[1].length},}\\s*$`).test(below));
       const depth = depthOf(text);
       const tidy = close < lines.length && depthOf(lines[close].text) === depth && lines.slice(i, close).every(({ text: inside }) => !inside.trim() || depthOf(inside) >= depth);
+      // 4 or more columns in, right below other words, it may be more of those words. Else its first line is surely
+      // a fence, whatever the lines below it are.
+      const sure = !(last && depth > 3);
+      const starts = sure && i > unsure;
       if (!tidy || (i <= unsure && close > unsure)) unsure = lines.length;
-      // 4 or more columns in, right below other words, it may be more of those words.
-      const code = add('code', lines[i], { sure: !(last && depth > 3) });
+      const code = add('code', lines[i], { sure, starts });
       open = null;
       for (; i < close && i + 1 < lines.length; i += 1) {
         code.lines.push(lines[i + 1].line);
@@ -184,7 +188,12 @@ function linesAbove(text, { short = false } = {}) {
   // words above dashes. The lines from it down may stand under it.
   const marks = raw.map(({ text: words }) => (/^\s*(#{1,6})(?:\s|$)/.exec(words) || ['', '#######'])[1].length);
   const mayHead = (block, level) => {
-    if (block.level < level || block.under < level) return block.lines;
+    if (block.level < level || block.under < level) {
+      // Its words may start above the block.
+      const lines = [...block.lines];
+      while (lines[0] > 1 && raw[lines[0] - 2].text.trim() && !HEADING.test(raw[lines[0] - 2].text)) lines.unshift(lines[0] - 1);
+      return lines;
+    }
     const from = block.kind === 'code' && block.sure ? -1 : block.lines.findIndex(number => marks[number - 1] < level);
     return from < 0 ? [] : block.lines.slice(from).filter(number => !short || marks[number - 1] < level);
   };
@@ -194,10 +203,10 @@ function linesAbove(text, { short = false } = {}) {
     const above = own.lines.filter(number => number < line && (!short || opensMore(raw[number - 1].text)));
     if (own.kind === 'front') return fieldAbove(raw, blocks.slice(0, next).filter(block => block.kind === 'front').map(block => block.lines[0]), line).filter(number => !short || depthOf(raw[number - 1].text) < depthOf(raw[line - 1].text) || opensMore(raw[number - 1].text));
     // A line that may go on with the lines right above it stands under each of them, and as deep as the deepest.
-    const unclear = own.sure === false || (own.loose || []).includes(line) || (own.lines[0] < line && (own.broken || own.lines.some(number => number <= line && (MAY_START.test(raw[number - 1].text) || (own.kind === 'text' && raw[number - 1].text.includes('|'))))));
+    const unclear = (own.sure === false && !(own.starts && line === own.lines[0])) || (own.loose || []).includes(line) || (own.lines[0] < line && (own.broken || own.lines.some(number => number <= line && (MAY_START.test(raw[number - 1].text) || (own.kind === 'text' && raw[number - 1].text.includes('|'))))));
     const joined = [];
     for (let at = line - 1; unclear && !short && at > 0 && raw[at - 1].text.trim(); at -= 1) joined.push(at);
-    for (let at = next - 1; own.sure === false && !short && at >= 0 && blocks[at].sure === false; at -= 1) if (!joined.length || blocks[at].lines[0] < joined[joined.length - 1]) joined.push(...blocks[at].lines);
+    for (let at = next - 1; unclear && own.sure === false && !short && at >= 0 && blocks[at].sure === false; at -= 1) if (!joined.length || blocks[at].lines[0] < joined[joined.length - 1]) joined.push(...blocks[at].lines);
     const deep = unclear && !short ? Math.max(own.depth, ...[line, ...joined].map(number => depths[number - 1])) : own.depth;
     let level = own.kind === 'head' && own.sure ? own.level : 7;
     let { depth, bare } = own;
