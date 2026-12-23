@@ -9,7 +9,9 @@
 // started is working. With several at work, ready builders sat for about 8 hours on 7 and 8 December 2026, and for
 // an hour on 17 December while the owner saw only ".".
 //
-// It watches the app's session files with the system's file-change events and asks nobody on a timer. What counts as
+// It watches the app's session files with the system's file-change events. One thing raises no such event: the checks of a
+// build finishing with nobody told, so that alone is read on a timer (CHECKS_MS, toolkit-owed-checks-done.cjs), which
+// asks GitHub only while such a build waits (#1808 row 258). What counts as
 // a return is the owed check's own reading (resultsOwed), less what that check already told this chat. Reading once
 // after the watch is up leaves no gap: a return since the last turn end is found then.
 //
@@ -30,6 +32,8 @@ const { sessionFiles, startStep, titles } = require('./toolkit-claude-desktop-ch
 
 // Returns this close together arrive as one.
 const SETTLE_MS = 20 * 1000;
+// How often the builds left waiting on their checks are read.
+const CHECKS_MS = 5 * 60 * 1000;
 // The returns a claim keeps as reported; far more than one turn brings.
 const REPORTED_MAX = 100;
 const owedCheck = () => require('./toolkit-owed-check-hook.cjs');
@@ -60,8 +64,9 @@ class StartedSessions {
       return true;
     } catch (error) { return error.code !== 'ENOENT'; }
   }
-  // { items, working }: the returns this chat was not told of, and the sessions still at work.
-  read() {
+  // { items, working }: the returns this chat was not told of, and the sessions still at work; with `checks`, also the
+  // builds whose checks finished with no hand-over. GitHub not answering leaves those to the next read and the turn end.
+  read({ checks = false } = {}) {
     const hook = owedCheck();
     const nowMs = this.#deps.nowMs ?? Date.now();
     const projects = path.join(this.#env.CLAUDE_CONFIG_DIR || path.join(this.#deps.home || os.homedir(), '.claude'), 'projects');
@@ -80,8 +85,10 @@ class StartedSessions {
     const cover = launches.coverOf(waiting, denied);
     const turn = new TurnEnd({ memory, nowMs, transcript });
     const { items, working } = hook.resultsOwed({ repository, transcript, side, nowMs, self: this.#self, cover, recorded, waiting: [...waiting, ...denied], checkDue: session => turn.checkDue(session) });
+    // Its own copy of `deps`, since the deadline of a turn end's live reads belongs to one.
+    const done = checks ? require('./toolkit-owed-checks-done.cjs').checksDone({ repository, transcript, side, turns: owedCheck(), env: this.#env, deps: { ...this.#deps } }).items : [];
     // A session's message opens a turn by itself.
-    return { items: turn.untold(items.filter(item => item.section !== 'message')), working };
+    return { items: turn.untold([...items.filter(item => item.section !== 'message'), ...done]), working };
   }
 }
 
@@ -90,26 +97,29 @@ class StartedSessions {
 function returnedText(items) {
   const { HELD_STEPS } = require('./toolkit-claude-waiting-launches.cjs');
   const list = rows => rows.map(item => `- ${item.text}`).join('\n');
-  const free = items.filter(item => !HELD_STEPS[item.section]);
+  const checks = items.filter(item => item.section === 'checksdone');
+  const free = items.filter(item => !HELD_STEPS[item.section] && !checks.includes(item));
   return [
     ...(free.length ? [`${list(free)}\nAct on each now: read its final report, record it, then send its next step, start its next gate, or archive it once its work is stored.${free.some(item => item.parked) ? ` ${require('./toolkit-owed-parked-gates.cjs').GO_AHEAD}.` : ''}`] : []),
+    ...(checks.length ? [`${list(checks)}\n${require('./toolkit-owed-checks-done.cjs').STEP}`] : []),
     ...Object.entries(HELD_STEPS).map(([section, step]) => [items.filter(item => item.section === section), step]).filter(([rows]) => rows.length)
       .map(([rows, step]) => `${list(rows)}\nRead its final report and record it. ${step}`),
   ].join('\n');
 }
 
 class SessionWaiter {
-  #sessions; #watch; #settleMs; #limitMs;
+  #sessions; #watch; #settleMs; #limitMs; #checksMs;
   #id = crypto.randomUUID();
   #reported = [];
   #watchers = [];
   #settle = null;
   #limit = null;
+  #checks = null;
   #done;
   // `limitMs`: with no return for this long it ends and says so, so none outlives a closed app for long; the owed
   // check lists a pause after as long.
-  constructor({ sessions, watch = fs.watch, settleMs = SETTLE_MS, limitMs = owedCheck().PAUSE_MS }) {
-    this.#sessions = sessions; this.#watch = watch; this.#settleMs = settleMs; this.#limitMs = limitMs;
+  constructor({ sessions, watch = fs.watch, settleMs = SETTLE_MS, limitMs = owedCheck().PAUSE_MS, checksMs = CHECKS_MS }) {
+    this.#sessions = sessions; this.#watch = watch; this.#settleMs = settleMs; this.#limitMs = limitMs; this.#checksMs = checksMs;
   }
   // Resolves once, to { outcome, text }: RETURNED, LIMIT, FAILED or REPLACED.
   run() {
@@ -123,7 +133,8 @@ class SessionWaiter {
         this.#reported = this.#holder(claim)?.reported ?? [];
         this.#claim(claim);
         for (const folder of folders) this.#follow(folder, name => { if (this.#sessions.returned(folder, name)) this.#soon(); });
-        this.#limit = setTimeout(() => this.#try(() => this.#look(true)), this.#limitMs);
+        this.#limit = setTimeout(() => this.#try(() => this.#look({ atLimit: true })), this.#limitMs);
+        this.#checks = setInterval(() => { try { this.#look({ checks: true }); } catch { /* read again at the next one, and the look at the limit says what fails */ } }, this.#checksMs);
         // A first read that fails, as a busy file can make it on a full computer, is tried again as a later one is.
         let found = true;
         try { found = this.#read().items.length > 0; } catch { /* the look below reads again, and says what fails */ }
@@ -155,12 +166,12 @@ class SessionWaiter {
       if (again && this.#watchers.length) this.#soon(false);
     }), this.#settleMs);
   }
-  #read() {
-    const { items, working } = this.#sessions.read();
+  #read(options) {
+    const { items, working } = this.#sessions.read(options);
     return { items: items.filter(item => !this.#reported.includes(hashOf(item.key))), working };
   }
-  #look(atLimit = false) {
-    const { items, working } = this.#read();
+  #look({ atLimit = false, checks = false } = {}) {
+    const { items, working } = this.#read({ checks });
     this.#reported.push(...items.map(item => hashOf(item.key)));
     if (items.length) this.#claim(this.#sessions.claim);
     if (items.length) return this.#end('RETURNED', `work came back here.\n${returnedText(items)}${working.length ? ` Still at work: ${titles(working)}. ${startStep()}` : ''}`);
@@ -170,6 +181,7 @@ class SessionWaiter {
   #end(outcome, text) {
     clearTimeout(this.#settle);
     clearTimeout(this.#limit);
+    clearInterval(this.#checks);
     for (const watcher of this.#watchers.splice(0)) watcher.close();
     this.#done({ outcome, text: `Toolkit session waiter: ${text}` });
   }
@@ -181,6 +193,6 @@ async function main({ env = process.env, cwd = process.cwd(), stdout = process.s
   return outcome === 'FAILED' ? 1 : 0;
 }
 
-module.exports = Object.freeze({ SETTLE_MS, SessionWaiter, StartedSessions, main });
+module.exports = Object.freeze({ CHECKS_MS, SETTLE_MS, SessionWaiter, StartedSessions, main });
 
 if (require.main === module) main().then(code => { process.exitCode = code; });

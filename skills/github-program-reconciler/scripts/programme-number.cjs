@@ -100,7 +100,7 @@ class NumberCommand {
 // (programme-takeover-work.cjs unseenNote), and `passed`, why each open start went past the tasks ahead of it
 // (programme-gate-start.cjs queueAnswers).
 function queueLanes(parentDoc, children, facts, { live, cloud = false, unseen }) {
-  const lanes = { cycles: state.liveCycles(parentDoc, children, facts), live, cloud, unseen, passed: queueAnswers(children) };
+  const lanes = { cycles: state.liveCycles(parentDoc, children, facts), blocked: state.blockedCycles(parentDoc, children, facts), live, cloud, unseen, passed: queueAnswers(children) };
   const lanesFree = Number.isSafeInteger(live) ? Math.max(0, live - lanes.cycles.length) : Infinity;
   return { queue: state.explainQueue(parentDoc, children, facts, { lanesFree }), lanes };
 }
@@ -117,7 +117,7 @@ function formatQueue(result) {
     ...(rows.length ? rows.map(row => `${row.number ?? '-'}. #${row.issue} · ${row.band} · ${row.why}`) : ['No open tasks.']),
     ...(problems ? [`Queue numbers due: ${state.queueDueText(problems)}.`] : []),
     ...cycles.map(loop => `Loop (after set aside, DEPENDENCY_CYCLE): ${loop.map(number => `#${number}`).join(', ')}`),
-    ...(result.verdicts_unread ? [`G2 verdicts not read (${result.verdicts_unread}): a merge due here may be a builder's fix due.`] : []),
+    ...(result.verdicts_unread ? ['The G2 verdicts could not be read this time: a merge due here may be a builder\'s fix due.'] : []),
     ...laneLines(result.lanes)];
   return `${lines.join('\n')}\n`;
 }
@@ -129,7 +129,8 @@ function laneLines(lanes) {
   const used = lanes.cycles.length;
   const cap = lanes.live === null ? 'cap not known (the controller settings file on this computer cannot be used)' : `cap ${lanes.live}${lanes.cloud ? " (Toolkit's default: no controller settings are kept where this runs)" : ''}`;
   const over = Number.isSafeInteger(lanes.live) && used > lanes.live ? ` Over the cap: every running cycle goes on, and no new one starts until fewer than ${lanes.live} run.` : '';
-  return [`${used} ${used === 1 ? 'lane' : 'lanes'} in use, ${cap}: ${lanes.cycles.map(state.cycleText).join(', ') || 'none'}.${over}`, ...(lanes.unseen ? [lanes.unseen] : []),
+  return [`${used} ${used === 1 ? 'lane' : 'lanes'} in use, ${cap}: ${lanes.cycles.map(state.cycleText).join(', ') || 'none'}.${over}`,
+    ...(lanes.blocked.length ? [`Not counted, because another open task blocks each: ${lanes.blocked.map(state.cycleText).join(', ')}.`] : []), ...(lanes.unseen ? [lanes.unseen] : []),
     ...lanes.passed.map(({ issue, assignment, answer }) => `#${issue} ${assignment}: ${answer}`)];
 }
 
