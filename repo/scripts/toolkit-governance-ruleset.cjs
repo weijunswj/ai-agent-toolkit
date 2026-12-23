@@ -121,6 +121,22 @@ function noForcePushRulesetBody() {
   };
 }
 
+
+// Whether a write that failed is known to have changed nothing. Every other failure (no answer in time, a server error, an
+// answer that cannot be read) may have gone through, so it is read back, and said to be unknown where that does not settle
+// it. The failure this prevents: a ruleset GitHub took, whose answer ran out of time, was said to be nothing written.
+const REFUSALS = new Set(['forbidden', 'plan-has-no-rulesets', 'plan-has-no-protection', 'not-on-plan', 'refused-by-policy', 'ruleset-changed', 'repository-not-visible', 'not-visible', 'not-found', 'issues-off']);
+const untouched = done => done?.untouched ?? REFUSALS.has(done?.reason);
+
+// A `gh api` call that failed: { ok: false, reason }, with `untouched` on a write (`-X`) where its reason alone does not
+// say it: true where GitHub refused it (the status `gh` ends with is 4xx, but no timeout) or `gh` never started (no
+// `result`), else false.
+function ghFailure(args, reason, result = null) {
+  const status = Number([...`${result?.stdout || ''}${result?.stderr || ''}`.matchAll(/\bHTTP (\d{3})\b/g)].at(-1)?.[1]);
+  const known = !result || result.error?.code === 'ENOENT' || (!result.error && status >= 400 && status < 500 && status !== 408);
+  return { ok: false, reason, ...(args.includes('-X') && known !== REFUSALS.has(reason) ? { untouched: known } : {}) };
+}
+
 function ghJson(args, spawn, input = null) {
   let result;
   try {
@@ -129,15 +145,15 @@ function ghJson(args, spawn, input = null) {
       ...(input === null ? {} : { input }),
     });
   } catch {
-    return { ok: false, reason: 'gh-unavailable' };
+    return ghFailure(args, 'gh-unavailable');
   }
-  if (!result || result.error) return { ok: false, reason: 'gh-unavailable' };
+  if (!result || result.error) return ghFailure(args, 'gh-unavailable', result || { error: {} });
   if (result.status !== 0) {
     const stderr = String(result.stderr || '') + String(result.stdout || '');
     if (/HTTP 403/.test(stderr) && /upgrade to github pro|make this repository public/i.test(stderr)) return { ok: false, reason: 'plan-has-no-rulesets' };
     // A 403 that is not a rate limit is a refusal for this account (for example not an admin).
-    if (/HTTP 403/.test(stderr) && !/rate limit/i.test(stderr)) return { ok: false, reason: 'forbidden' };
-    return { ok: false, reason: /HTTP 404/.test(stderr) ? 'repository-not-visible' : 'gh-request-failed' };
+    if (/HTTP 403/.test(stderr) && !/rate limit/i.test(stderr)) return ghFailure(args, 'forbidden', result);
+    return ghFailure(args, /HTTP 404/.test(stderr) ? 'repository-not-visible' : 'gh-request-failed', result);
   }
   try { return { ok: true, value: JSON.parse(result.stdout) }; } catch { return { ok: false, reason: 'gh-output-invalid' }; }
 }
@@ -176,18 +192,18 @@ function ghRulesetCreator(slug, { spawn = childProcess.spawnSync } = {}) {
 function ghDependabotExclusionWriter(slug, entry, { spawn = childProcess.spawnSync } = {}) {
   const endpoint = `repos/${slug}/rulesets/${entry.id}`;
   const before = ghJson([endpoint], spawn);
-  if (!before.ok) return before;
+  if (!before.ok) return { ...before, untouched: true };
   const ruleset = before.value;
   if (!oldShape(ruleset) || ruleset.id !== entry.id || ruleset.name !== entry.name) return { ok: false, reason: 'ruleset-changed' };
   const conditions = { ...ruleset.conditions, ref_name: { ...ruleset.conditions.ref_name, exclude: [DEPENDABOT_BRANCHES] } };
   const written = ghJson(['-X', 'PUT', endpoint, '--input', '-'], spawn, JSON.stringify({ conditions }));
-  if (!written.ok) return written;
+  if (untouched(written)) return written;
   const after = ghJson([endpoint], spawn);
   const same = (a, b) => JSON.stringify(a) === JSON.stringify(b);
   const holds = after.ok && blocksForcePushes(after.value) && excludesOnlyDependabot(after.value)
     && same(after.value.conditions.ref_name.include, ruleset.conditions.ref_name.include)
     && ['name', 'target', 'enforcement', 'rules', 'bypass_actors'].every(key => same(after.value[key], ruleset[key]));
-  return holds ? { ok: true } : { ok: false, reason: 'not-read-back' };
+  return holds ? { ok: true } : written.ok ? { ok: false, reason: 'not-read-back' } : written;
 }
 
 // { status: present | old-shape | missing | not-enforceable | unverified | not-applicable, reason, bypass } for the repository
@@ -251,5 +267,5 @@ function ghKeepStateRulesetCreator(slug, { spawn = childProcess.spawnSync } = {}
   return created.value && Number.isInteger(created.value.id) ? { ok: true, id: created.value.id } : { ok: false, reason: 'gh-output-invalid' };
 }
 
-module.exports = Object.freeze({ RULESET_NAME, DEPENDABOT_BRANCHES, DEPENDABOT_SAMPLE_BRANCH, blockerName, ghJson, ghDependabotExclusionWriter, rulesetVerdict, noForcePushRulesetBody, ghRulesetReader, ghRulesetCreator, noForcePushRuleset,
+module.exports = Object.freeze({ RULESET_NAME, DEPENDABOT_BRANCHES, DEPENDABOT_SAMPLE_BRANCH, blockerName, ghFailure, ghJson, untouched, ghDependabotExclusionWriter, rulesetVerdict, noForcePushRulesetBody, ghRulesetReader, ghRulesetCreator, noForcePushRuleset,
   KEEP_STATE_RULESET_NAME, STATE_BRANCH, keepStateRulesetBody, keepStateVerdict, keepStateRuleset, ghKeepStateRulesetCreator });

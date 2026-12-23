@@ -402,6 +402,28 @@ test('the hook pack groups of each system cover every corpus host case exactly o
   }
 });
 
+// The most seconds each family's rows took together on a Windows runner (the pack's own table), over 47 Validate
+// runs of 22 and 23 December 2026 on main and pull requests. A new family gets the figure of its first CI run.
+const WINDOWS_SLOWEST = Object.freeze({
+  attribution: 72, 'closure-matrix': 639, 'closure-powershell': 337, 'closure-shell': 391, 'env-edit': 25, fault: 179, 'fault-stall': 376,
+  'fault-stall-closure': 418, 'fault-stall-screen': 328, 'gate-chat': 126, governance: 545, 'governance-session': 256, 'issue-closure': 535,
+  merge: 433, 'merge-auto': 568, 'merge-folder': 203, 'merge-launch': 405, 'merge-sequence': 566, 'merge-train': 142, 'owner-replies': 116, push: 643,
+});
+
+// #2249 row 14: closure-powershell+merge-auto took 423.1 s of its 420 s on main with every case passing (Validate run
+// 51281152846), and nothing said the group could not fit on a slow runner.
+test('red-first: every Windows hook pack group stays under 90% of its budget with each family at its slowest', () => {
+  const families = [...new Set(shards.HOOK_PACK_WINDOWS_GROUPS.flatMap(group => group.split('+')))].sort();
+  assert.deepEqual(Object.keys(WINDOWS_SLOWEST).sort(), families, 'each family has its slowest measured time');
+  const budget = Number(/hook-pack-windows:[\s\S]*?--budget-seconds (\d+)/.exec(WORKFLOW)[1]);
+  assert.equal(budget, 420, 'the budget is not raised to make a group fit');
+  // A Windows runner has four processors, so the pack runs two rows at a time; its own start and end add 2%.
+  const seconds = group => group.split('+').reduce((sum, family) => sum + WINDOWS_SLOWEST[family], 0) / 2 * 1.02;
+  const over = groups => groups.filter(group => seconds(group) >= 0.9 * budget);
+  assert.deepEqual(over(shards.HOOK_PACK_WINDOWS_GROUPS), []);
+  assert.deepEqual(over(['closure-powershell+merge-auto']), ['closure-powershell+merge-auto'], 'the grouping that turned main red');
+});
+
 // Red before: GitHub cuts a check name after 100 characters, and a hook-pack job's name held all the families of its
 // group, so the route never found it in an earlier run (Validate run 50595040730, 20 December 2026).
 test('no job a light run reuses has a name GitHub cuts, and the CI check names one that has', () => {
@@ -619,7 +641,7 @@ function assertValidateGuard(WORKFLOW) {
     ['the hook pack dropped on Windows', WORKFLOW.replace('    runs-on: windows-latest\n    timeout-minutes: 15', '    runs-on: ubuntu-latest\n    timeout-minutes: 15')],
     ['the Windows pack job removed', WORKFLOW.replace(/\n  hook-pack-windows:\n[\s\S]*?(?=\n  issue-closure:\n)/, '')],
     ['the closure matrix family dropped', WORKFLOW.replace('families: closure-matrix+fault-stall-screen', 'families: fault-stall-screen')],
-    ['a Windows family dropped', WORKFLOW.replace('families: closure-shell+fault\n', 'families: closure-shell\n')],
+    ['a Windows family dropped', WORKFLOW.replace('families: fault+issue-closure\n', 'families: fault\n')],
     ['a Windows family duplicated', WORKFLOW.replace('families: push\n', 'families: push+merge\n')],
     ['a Windows group dropped', WORKFLOW.replace('          - name: push\n            families: push\n', '')],
     ['the Windows group left unquoted for PowerShell', WORKFLOW.replace('--family "${{ matrix.pack.families }}" --budget-seconds 420', '--family ${{ matrix.pack.families }} --budget-seconds 420')],

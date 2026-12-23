@@ -14,7 +14,7 @@
 //
 // The failures this prevents: a kept 1A, and one used at once, wrote a ruleset after the owner's 1B in the same
 // chat, after their 1B in another chat, and after "cancel that" (PR 2205 G2 H1 and H2); after words that could not be
-// saved at that moment (#1546 row 178); and a C to remove toolkit ended an agreed settings fix as a "no" (row 182).
+// saved at that moment (#1546 rows 178 and 220); and a C to remove toolkit ended an agreed settings fix as a "no" (row 182).
 
 const crypto = require('node:crypto');
 const fs = require('node:fs');
@@ -96,28 +96,42 @@ function prune(folder, kind, at) {
 // One small file per repository, only ever added to, so two chats that speak at once never lose one another's
 // words; a mark is how long that file is and the id of what was added last.
 class OwnerWords {
-  #folder; #seal; #now;
+  #folder; #seal; #lost; #now;
 
   // `folder` is Toolkit's private user state (toolkit-user-state.cjs userStateDirectory).
   constructor({ folder, now = () => new Date() }) {
     this.#folder = path.join(folder, WORDS_FOLDER);
     // Beside the folder, so it can still go where nothing in there can be written.
     this.#seal = path.join(folder, `${WORDS_FOLDER}.seal`);
+    // Beside Toolkit's own folder (~/.ai-agent-toolkit): there only from words nothing in that folder could hold until the
+    // next read (#settle).
+    this.#lost = path.join(folder, '..', '..', `.toolkit-words-not-saved-${short(folder)}`);
     this.#now = now;
   }
 
   #file(kind, key) { return path.join(this.#folder, `${kind}-${key === ANY ? 'any' : short(key)}`); }
 
-  #record(key) {
-    try { return fs.readFileSync(this.#file('said', key), 'utf8'); } catch (error) {
+  #record(key, kind = 'said') {
+    try { return fs.readFileSync(this.#file(kind, key), 'utf8'); } catch (error) {
       if (error.code === 'ENOENT') return '';
       throw error;
     }
   }
 
+  // Removes the id every mark carries. Where nothing in Toolkit's folder can be changed, a note outside it has the next read
+  // that can do so.
+  #endMarks() {
+    try { whileHeld(() => fs.rmSync(this.#seal, { force: true })); } catch { fs.writeFileSync(this.#lost, ''); }
+  }
+  #settle() {
+    if (!fs.existsSync(this.#lost)) return;
+    for (const file of [this.#seal, this.#lost]) whileHeld(() => fs.rmSync(file, { force: true }));
+  }
+
   // The id every mark carries. Words that could not be saved remove it (#save), which works on a full disk too: no mark
   // given before then can be placed any more, so each answer under one is asked about. `make` starts a new one.
   #sealed(make = false) {
+    this.#settle();
     const read = () => {
       try { return JSON.parse(fs.readFileSync(this.#seal, 'utf8')); } catch (error) {
         if (error.code && error.code !== 'ENOENT') throw error;
@@ -134,8 +148,8 @@ class OwnerWords {
 
   #entry(value) { return { at: this.#now().getTime(), ...value, id: crypto.randomBytes(4).toString('hex') }; }
 
-  #add(key, said) {
-    const file = this.#file('said', key);
+  #add(key, said, kind = 'said') {
+    const file = this.#file(kind, key);
     if ((fs.statSync(file, { throwIfNoEntry: false })?.size || 0) > MAX_RECORD) writeWhole(file, this.#entry({ afresh: true }));
     whileHeld(() => fs.appendFileSync(file, `${JSON.stringify(said)}\n`, { mode: 0o600 }));
   }
@@ -148,12 +162,12 @@ class OwnerWords {
     try { fs.mkdirSync(this.#folder, { recursive: true }); } catch { /* the writes below say so */ }
     // Where one repository's file cannot be written, the words count for every repository.
     try { keys.forEach(key => this.#add(key, entry)); } catch {
-      try { this.#add(ANY, entry); } catch { whileHeld(() => fs.rmSync(this.#seal, { force: true })); }
+      try { this.#add(ANY, entry); } catch { this.#endMarks(); }
     }
   }
 
-  // Whether words said now could still be saved, or end every mark (the last resort of #save). Where they could not, the
-  // owner may have said something that left no trace, so nothing is known to be unsaid (#1546 row 186).
+  // Whether words said now could still be saved, or end every mark. Where they could not, the owner may have said something
+  // that left no trace yet, so nothing is known to be unsaid (#1546 row 186).
   #canSave() {
     const probe = path.join(path.dirname(this.#folder), `${WORDS_FOLDER}.probe`);
     try {
@@ -161,6 +175,30 @@ class OwnerWords {
       whileHeld(() => fs.rmSync(probe, { force: true }));
       return true;
     } catch { return false; }
+  }
+
+  // What an answer about this repository wrote, kept the same way (toolkit-governance-written.cjs): adds `value` and gives its
+  // id. One that starts a write (`does`) and cannot be kept ends every mark, so no answer given before it is told that nothing
+  // was written.
+  note(repositoryId, value) {
+    const entry = this.#entry(value);
+    try {
+      fs.mkdirSync(this.#folder, { recursive: true });
+      this.#add(repositoryId, entry, 'wrote');
+    } catch (error) {
+      if (!value.does) throw error;
+      this.#endMarks();
+    }
+    return entry.id;
+  }
+
+  // Those notes, and whether they are all there were since `mark` was given: { notes, sure }.
+  notes(repositoryId, mark) {
+    let notes = [];
+    try {
+      notes = OwnerWords.#entries(this.#record(repositoryId, 'wrote'));
+      return { notes, sure: this.#sealed() === String(mark).split('/')[3] };
+    } catch { return { notes, sure: false }; }
   }
 
   // The mark an answer about this repository given now carries, or null where it cannot be read. It covers remove

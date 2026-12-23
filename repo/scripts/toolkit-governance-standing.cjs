@@ -68,6 +68,9 @@ class StandingYes {
     this.#record(kind, { words: this.#given, of: identityOf(offer), parts: Object.fromEntries(Object.entries(parts).map(([part, what]) => [part, identityOf(what)])) });
   }
 
+  // From when what answers wrote is told beside the yes (toolkit-governance-later-words.cjs tell): { mark, at }, or null.
+  given(kind) { const yes = this.#yesTo(kind); return yes && { mark: yes.words, at: yes.at }; }
+
   // The mark the yes was given under, and a new one once the owner said it still goes.
   mark(kind) { return this.#yesTo(kind)?.words ?? null; }
   renew(kind, mark) { this.#change(kind, { words: mark, asked: false }); }

@@ -18,8 +18,9 @@ function expectErrors(expect, label) {
     && (!Array.isArray(expect[key]) || !expect[key].length || expect[key].some(text => typeof text !== 'string' || !text.trim())
       || new Set(expect[key]).size !== expect[key].length)) errors.push(`${label}.${key} must list unique nonempty strings`);
   if (expect.granted !== undefined && (typeof expect.granted !== 'boolean' || expect.decision !== 'allow')) errors.push(`${label}.granted is true or false, with decision allow: whether a hook told the host "allow"`);
-  if (expect.no_failure !== undefined && (expect.no_failure !== true || expect.decision !== 'allow')) errors.push(`${label}.no_failure is true, with decision allow: no hook the call reached failed (exited non-zero or hit its timeout)`);
-  for (const key of Object.keys(expect)) if (!['decision', 'reason', 'granted', 'context_contains', 'context_excludes', 'no_failure'].includes(key)) errors.push(`${label} has unknown key ${key}`);
+  if (expect.failed_hooks !== undefined && (!Array.isArray(expect.failed_hooks) || !expect.failed_hooks.length || expect.failed_hooks.some(name => typeof name !== 'string' || !/^[a-z0-9.-]+$/.test(name))
+    || new Set(expect.failed_hooks).size !== expect.failed_hooks.length)) errors.push(`${label}.failed_hooks lists the hooks (script file names without .cjs) this call is meant to break; left out, none may fail`);
+  for (const key of Object.keys(expect)) if (!['decision', 'reason', 'granted', 'context_contains', 'context_excludes', 'failed_hooks'].includes(key)) errors.push(`${label} has unknown key ${key}`);
   return errors;
 }
 
@@ -30,6 +31,30 @@ function contextProblems(expect, context = '') {
   }
   for (const text of expect.context_excludes || []) if (context.includes(text)) problems.push('excluded context present');
   return problems;
+}
+
+const STOPPED = 'stopped at its timeout';
+const nameOf = entry => entry.replace(/ \(.*$/, '');
+const meantFailures = expect => new Set([...(expect.failed_hooks || []), ...(expect.reason?.endsWith(':failure') ? [expect.reason.replace(/:failure$/, '')] : [])]);
+const unmeantFailures = (expect, failed) => failed.filter(entry => !meantFailures(expect).has(nameOf(entry)));
+// The hooks whose answer a call did not hear: each was stopped at its timeout, and the call does not mean to break it.
+// None when another hook crashed, since a crash stands whatever the stopped one would have said.
+const unheardHooks = (expect, failed = []) => {
+  const unmeant = unmeantFailures(expect, failed);
+  return unmeant.every(entry => entry.endsWith(`(${STOPPED})`)) ? unmeant : [];
+};
+
+// What is wrong with the hooks that failed on a call (each `<name> (<how>)`, from hookDecision), or null. A hook
+// that crashed or was stopped at its timeout gave no answer, so by default it fails the call's expectation whatever
+// the host then did. A call meant to break one names it (`failed_hooks`, or a `:failure` reason), and then that hook,
+// and no other, must fail.
+function failedHookProblem(expect, failed = []) {
+  const meant = meantFailures(expect);
+  const unmeant = unmeantFailures(expect, failed);
+  if (unmeant.length) return `no answer from ${unmeant.join(', ')}: a hook that fails is no answer`;
+  const names = new Set(failed.map(nameOf));
+  const ran = [...meant].filter(name => !names.has(name));
+  return ran.length ? `${ran.join(', ')} did not fail, though the row says it does` : null;
 }
 
 // A row's stack-registry pin placeholders, so a gate row reads the registry instead of copying a model id or
@@ -114,4 +139,4 @@ function ownerMessageProblems(host, name, stdout) {
   return line === null ? [] : [`${name} showed the owner a message that names no owner step: ${String(line).slice(0, 160)}`];
 }
 
-module.exports = Object.freeze({ ownerMessageProblems, contextProblems, expectErrors, expectationChanges, explainedRows, fillPins, pinValue });
+module.exports = Object.freeze({ ownerMessageProblems, STOPPED, contextProblems, failedHookProblem, unheardHooks, expectErrors, expectationChanges, explainedRows, fillPins, pinValue });

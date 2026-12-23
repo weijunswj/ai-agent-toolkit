@@ -57,7 +57,7 @@ const VERIFY_JOB_SETS = Object.freeze(['gate', 'validate', 'tests']);
 const JOB_ORDER = Object.freeze(['route', ...TEST_JOBS, 'issue-closure', 'gate', 'validate']);
 // The hook-pack groups: each matrix member runs the families joined by +.
 const HOOK_PACK_LINUX_GROUPS = Object.freeze(['attribution+closure-powershell+closure-shell+fault+gate-chat+governance+governance-session', 'closure-matrix+fault-stall-screen+merge-folder', 'env-edit+fault-stall-closure+issue-closure', 'fault-stall+merge-sequence', 'merge+merge-auto+merge-launch+merge-train+owner-replies+push']);
-const HOOK_PACK_WINDOWS_GROUPS = Object.freeze(['attribution+issue-closure', 'closure-matrix', 'closure-powershell+merge-auto', 'closure-shell+fault', 'env-edit+governance+owner-replies', 'fault-stall+governance-session', 'fault-stall-closure+gate-chat+merge-folder', 'fault-stall-screen+merge-launch', 'merge+merge-train', 'merge-sequence', 'push']);
+const HOOK_PACK_WINDOWS_GROUPS = Object.freeze(['attribution+merge-auto', 'closure-matrix', 'closure-powershell+fault-stall', 'closure-shell+fault-stall-screen', 'env-edit+governance+owner-replies', 'fault+issue-closure', 'fault-stall-closure+merge-folder', 'gate-chat+merge+merge-train', 'governance-session+merge-launch', 'merge-sequence', 'push']);
 // GitHub cuts a check name after this many characters (97 and "..."), and a cut name is no longer the
 // job's, so every job a light run reuses has a name that stays whole (checkNameErrors).
 const MAX_CHECK_NAME = 100;
@@ -201,10 +201,10 @@ const CLOCK_AHEAD_JOB = [
 // Each system splits the hook pack into groups of families balanced by measured time (the pack's
 // scoreboard gives each family's seconds), each group in its own job: not one job per family, since
 // every job waits for one of the account's 20 concurrent runner slots. Windows starts its hooks far
-// more slowly, so it has more groups. A slow runner takes up to 1.4 times the usual time, so a
-// group's usual time stays well under its budget: 360 seconds on Linux, 420 on Windows. A group
-// joins its families with + (PowerShell would split an
-// unquoted comma list into an array); the value is quoted so the shell passes one word.
+// more slowly, so it has more groups. A slow runner takes up to about 1.25 times the usual time, so a
+// group stays under 90% of its budget with every family at the slowest time seen: 360 seconds on
+// Linux, 420 on Windows. A group joins its families with + (PowerShell would split an unquoted
+// comma list into an array); the value is quoted so the shell passes one word.
 // Both jobs are required, and fail-fast stays off for every group. The job's name holds the group's short
 // name, since a name with every family in it is cut (MAX_CHECK_NAME).
 function hookPackJob(name, runsOn, groups, budgetSeconds) {

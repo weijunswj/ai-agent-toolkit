@@ -358,12 +358,14 @@ class BankTickets {
   // Notes that this run of the session was shown these questions (or the summary). A newer note
   // replaces an older one and drops any live ticket of the session, so a ticket always answers what
   // was shown last. `used` notes that an answer to it was already used. `parts` ({ part name: short
-  // hash }, see shownParts) lets a reply to something that changed since name what changed.
-  shown(sessionId, { epoch, repositoryMark = null, repositoryId, root, bankReference: reference, used = false, parts = null }) {
+  // hash }, see shownParts) lets a reply to something that changed since name what changed. `read` ({ mark, at }) is from
+  // when it was read, so a reply is told what other answers wrote since (toolkit-governance-written.cjs).
+  shown(sessionId, { epoch, repositoryMark = null, repositoryId, root, bankReference: reference, used = false, parts = null, read = null }) {
     if (typeof sessionId !== 'string' || sessionId === '' || !EPOCH.test(String(epoch))) return false;
     const data = this.#read();
     data.shown[sessionId] = {
-      epoch, repository_mark: repositoryMark, repository_id: repositoryId, root, bank_reference: reference, ...(validParts(parts) ? { shown_parts: parts } : {}), ...(used ? { used: true } : {}), at: this.#now().toISOString(),
+      epoch, repository_mark: repositoryMark, repository_id: repositoryId, root, bank_reference: reference, ...(validParts(parts) ? { shown_parts: parts } : {}), ...(used ? { used: true } : {}),
+      read: read || { mark: this.#words.mark(repositoryId), at: this.#now().toISOString() }, at: this.#now().toISOString(),
     };
     delete data.tickets[sessionId];
     delete data.asked[sessionId];
@@ -461,7 +463,7 @@ class BankTickets {
     if (!this.#fresh(entry, late ? LATE_MS : MAX_AGE_MS) || entry.epoch !== epoch) return null;
     const ticket = crypto.randomBytes(16).toString('hex');
     delete data.shown[sessionId];
-    data.tickets[sessionId] = { hash: hash(ticket), epoch, repository_mark: entry.repository_mark ?? null, repository_id: entry.repository_id, root: entry.root, bank_reference: entry.bank_reference, ...(validParts(entry.shown_parts) ? { shown_parts: entry.shown_parts } : {}), ...(entry.used === true ? { used: true } : {}), ...(sender ? { sender } : {}), words: this.#words.mark(entry.repository_id), shown_at: entry.at, at: this.#now().toISOString() };
+    data.tickets[sessionId] = { hash: hash(ticket), epoch, repository_mark: entry.repository_mark ?? null, repository_id: entry.repository_id, root: entry.root, bank_reference: entry.bank_reference, ...(validParts(entry.shown_parts) ? { shown_parts: entry.shown_parts } : {}), ...(entry.used === true ? { used: true } : {}), ...(sender ? { sender } : {}), read: entry.read, words: this.#words.mark(entry.repository_id), shown_at: entry.at, at: this.#now().toISOString() };
     this.#save(data);
     return ticket;
   }
@@ -489,9 +491,9 @@ class BankTickets {
   // again for the same run, repository mark and repository, so the owner's next own reply answers them
   // the same way, with a new one-use ticket, and they are not shown again. `bankReference` names what
   // that reply now answers. `used` is true once an answer was used, and stays true for the replies after it.
-  rearm(sessionId, entry, { bankReference: reference, used = false, parts = null }) {
+  rearm(sessionId, entry, { bankReference: reference, used = false, parts = null, read = entry?.read }) {
     if (!entry || typeof entry !== 'object') return false;
-    return this.shown(sessionId, { epoch: entry.epoch, repositoryMark: entry.repository_mark ?? null, repositoryId: entry.repository_id, root: entry.root, bankReference: reference, used: used || entry.used === true, parts });
+    return this.shown(sessionId, { epoch: entry.epoch, repositoryMark: entry.repository_mark ?? null, repositoryId: entry.repository_id, root: entry.root, bankReference: reference, used: used || entry.used === true, parts, read });
   }
 
   // Notes that the owner asked for the questions or the table in this run (they typed toolkit governance), so the

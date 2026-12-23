@@ -204,7 +204,7 @@ test('NF-07: the repair refuses a ruleset that changed since it was shown, and n
   ];
   for (const [label, onWrite] of differs) assert.deepEqual(rulesetGitHub([oldShape()], { onWrite }).exclusionWriter(slug, shown), { ok: false, reason: 'not-read-back' }, label);
   assert.deepEqual(rulesetGitHub([oldShape()], { refuse: { PUT: 'gh: Must have admin rights (HTTP 403)' } }).exclusionWriter(slug, shown), { ok: false, reason: 'forbidden' });
-  assert.deepEqual(rulesetGitHub([]).exclusionWriter(slug, shown), { ok: false, reason: 'repository-not-visible' });
+  assert.deepEqual(rulesetGitHub([]).exclusionWriter(slug, shown), { ok: false, reason: 'repository-not-visible', untouched: true }, 'it could not be read, so nothing was sent');
 });
 
 // ---- the governance summary's one yes ----------------------------------------------------------
