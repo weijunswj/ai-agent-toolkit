@@ -53,6 +53,7 @@
     "repo/tests/support/hook-pack-open-train.cjs",
     "repo/tests/support/hook-pack-own-train.cjs",
     "repo/tests/support/hook-pack-remotes.cjs",
+    "repo/tests/support/hook-pack-reopened-tasks.cjs",
     "repo/tests/support/closing-facts.cjs",
     "repo/tests/support/landing-facts.cjs",
     "repo/tests/support/check-facts.cjs",
