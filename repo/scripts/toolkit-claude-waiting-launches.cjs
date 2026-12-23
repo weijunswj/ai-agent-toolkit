@@ -760,4 +760,6 @@ function main(argv = process.argv.slice(2), { environment = process.env, stdout 
 
 module.exports = Object.freeze({ HELD_STEPS, WINDOW_MS, boundOf, coverOf, droppedIn, droppedOf, endedOf, governed, line, listCommand, main, openedTurn, ownerOpening, promptContext, promptOpening, read, refusalContext, refusalKind, sideEventOpening, startedFromHere, turnEnd, turnRefused, turnUnderWay, waitingLaunches, without, workOf });
 
-if (require.main === module) process.exitCode = main();
+// Run once this file has loaded: a module a command reads loads this one again by name, which Node refuses while the
+// running program is still loading and its exports are frozen.
+if (require.main === module) setImmediate(() => { process.exitCode = main(); });

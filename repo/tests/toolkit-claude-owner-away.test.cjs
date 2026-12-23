@@ -226,6 +226,27 @@ test('red-first (#1808 row 280): the controller drops one waiting start with a r
   assert.match(fx.turnEnd(), /G1 #6/);
 });
 
+// Every line about waiting starts names these commands. Red on f3749fd: run as a program, `list` always said that this
+// chat's transcript could not be read, since the program could not load itself again.
+test('red-first (#1808 rows 123 and 280): list and drop work as the controller runs them, each a program of its own', t => {
+  // The program reads the real clock, so the refusal is moved to an hour ago.
+  const fx = startsWait(t, [6]);
+  fx.rows = fx.rows.map(row => ({ ...row, timestamp: iso(Date.now() - HOUR) }));
+  fx.writeTranscript();
+  const run = (...args) => {
+    const { status, stdout, stderr } = require('node:child_process').spawnSync(process.execPath, [require.resolve('../scripts/toolkit-claude-waiting-launches.cjs'), ...args],
+      { cwd: fx.work, encoding: 'utf8', env: { ...process.env, HOME: fx.home, USERPROFILE: fx.home, LOCALAPPDATA: fx.deps.localAppData, CLAUDE_CONFIG_DIR: fx.dir, CLAUDE_CODE_SESSION_ID: SESSION } });
+    assert.equal(stderr, '');
+    return { status, stdout };
+  };
+  const list = run('list');
+  assert.equal(list.status, 0);
+  const [, ref] = /- G1 #6 \(refused; ref ([0-9a-f]{6})\)/.exec(list.stdout) || assert.fail(list.stdout);
+  assert.match(run('drop', ref, '--because', 'done').stdout, /^Dropped: G1 #6\./);
+  assert.deepEqual(run('list'), { status: 0, stdout: 'No waiting launches.\nDropped: G1 #6 (done)\n' });
+  assert.equal(run('drop', ref, '--because', 'done').status, 1);
+});
+
 test('red-first (#1808 row 123): a prompt hook out of time with no turn end to go by says so and how to see the starts', t => {
   const fx = startsWait(t);
   fs.rmSync(owedCheck.stateFile(SESSION, { home: fx.home }));
@@ -279,7 +300,7 @@ const BREAK = {
     'an answer to a card that was never put up': named(fx => fx.tap('Merge', { id: 'toolu_never' })),
     'the card of another pull request answered': named(fx => { fx.write(back()); fx.card({ pr: 61 }); fx.tap('Merge', { pr: 61 }); }),
     'free text in place of a tap': named(fx => { fx.write(back()); fx.card(); fx.tap('later please'); }),
-    'a turn end that read another repository\'s open pull requests': named(fx => { const { HeldMerges } = require('../scripts/toolkit-claude-held-merges.cjs'); new HeldMerges('user', { home: fx.home }).keepOpen('owner/b', []); }),
+    'a turn end that read another repository\'s open pull requests': named(fx => { const { HeldMerges } = require('../scripts/toolkit-claude-held-merges.cjs'); new HeldMerges(fx.memoryFile).keepOpen('owner/b', []); }),
   },
   'the prompt hook names no held merge: still named': {
     'the owner\'s message carries the app\'s reminder': t => { const fx = chat(t, AWAY); fx.merge(); fx.write(back()); return /owner\/a#618/.test(fx.says('<system-reminder>\nLinked sessions now\n</system-reminder>\n\nK')); },

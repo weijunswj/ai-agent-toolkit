@@ -980,7 +980,7 @@ function owedList({ root, repository, transcript, cache, cacheModule, refreshing
   const landing = controller ? landingRead({ root, repository, env, deps, gate }) : { read: false, items: [], notes: [] };
   unread.addAll(landing.notes);
   // A merge whose card waits for the owner waits no more once its pull request is not open (#1808 row 267).
-  if (landing.read && sessionId) new (require('./toolkit-claude-held-merges.cjs').HeldMerges)(sessionId, { home: deps.home, nowMs }).keepOpen(repository, landing.open.map(pr => pr.number));
+  if (landing.read && sessionId) new (require('./toolkit-claude-held-merges.cjs').HeldMerges)(stateFile(sessionId, { home: deps.home }), nowMs).keepOpen(repository, landing.open.map(pr => pr.number));
   if (landing.failed) unread.live(landing.failed.what, landing.failed);
   // A builder whose every pull request has a verdict at the head it returned waits for no review, whoever gave it.
   for (const item of items.filter(entry => entry.covers?.length && (!entry.parked || entry.unmatched) && entry.covers.every(key => (landing.posted || []).some(one => `${one.number}:${one.head}` === key && Date.parse(one.at) > entry.since)))) {

@@ -50,10 +50,10 @@ function fixture({ agent = null, uat = { state: 'PENDING', at_head: HEAD }, read
   fx.parent = () => store.read('parent', 421).doc;
   fx.child = n => store.read('child', n).doc;
   // As the controller (the default), or with no session for a read such as attention.
-  fx.run = (argv, { controllerRun = true, environment = {} } = {}) => {
+  fx.run = (argv, { controllerRun = true, environment = {}, home } = {}) => {
     fx.output = '';
     const deps = { transport: github, binding, originUrl: 'https://github.com/acme/app.git', settingsHome: fx.lanesHome, repoRoot: tmp(), toolkitVersion: '3.9.0', lockFile: path.join(tmp(), 'pass.lock'),
-      attentionDir: fx.attentionDir, environment, localAppData: tmp(), now: () => new Date(github.clock).toISOString(), stdout: { write: text => { fx.output += text; } }, stderr: { write: () => {} } };
+      attentionDir: fx.attentionDir, environment, ...(home ? { home } : {}), localAppData: tmp(), now: () => new Date(github.clock).toISOString(), stdout: { write: text => { fx.output += text; } }, stderr: { write: () => {} } };
     try {
       cli.main([...argv, ...(controllerRun ? ['--session', controller.session, '--controller'] : []), '--json'], deps);
       return { result: JSON.parse(fx.output.split(/\n(?=\{)/).at(-1)), error: null };

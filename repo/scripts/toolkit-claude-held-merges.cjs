@@ -50,13 +50,13 @@ function ownerHere(file, sessionId, nowMs) {
   } catch { return null; }
 }
 
-// The merges one chat keeps, in a file beside the owed check's memory of it: { repository, pr, sha, at }, one a pull request.
+// The merges one chat keeps, in a file beside the owed check's memory of it (`memoryFile`, given, as that check is the
+// running program at a turn end and cannot be loaded again there): { repository, pr, sha, at }, one a pull request.
 class HeldMerges {
   #memory; #nowMs;
-  constructor(sessionId, { home, nowMs = Date.now() } = {}) {
+  constructor(memoryFile, nowMs = Date.now()) {
     const { ChatMemory } = require('./toolkit-owed-turn-end.cjs');
-    const file = require('./toolkit-owed-check-hook.cjs').stateFile(sessionId, { home });
-    this.#memory = new ChatMemory(file.replace(/\.json$/, '.merges.json'), HELD_SCHEMA);
+    this.#memory = new ChatMemory(memoryFile.replace(/\.json$/, '.merges.json'), HELD_SCHEMA);
     this.#nowMs = nowMs;
   }
   // { merges, lost }: `lost` says there is a file and it cannot be read; nothing is then written over it.
@@ -85,7 +85,7 @@ const same = (item, repository, pr) => item.repository.toLowerCase() === reposit
 
 const homeOf = options => options.home ?? (options.registryOptions?.testOnly === true ? options.registryOptions.userHome ?? options.registryOptions.home : undefined);
 const nowOf = options => options.nowMs ?? (options.now ? options.now().getTime() : Date.now());
-const keptFor = (sessionId, options) => new HeldMerges(sessionId, { home: homeOf(options), nowMs: nowOf(options) });
+const keptFor = (sessionId, options) => new HeldMerges(require('./toolkit-owed-check-hook.cjs').stateFile(sessionId, { home: homeOf(options) }), nowOf(options));
 // A controller's chat on this computer, where the owner is known not to be here.
 function ownerAway(input, options) {
   if (options.cloud === true || typeof input?.session_id !== 'string' || typeof input.transcript_path !== 'string') return false;
