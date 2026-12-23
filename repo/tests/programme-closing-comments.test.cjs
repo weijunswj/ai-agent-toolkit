@@ -303,6 +303,61 @@ test('a landing story that could not be posted is tried again, and a second fail
   f.run(); assert.equal(stories(f, 20).length, 1);
   f.run(); assert.equal(f.gaps().length, 0); assert.equal(stories(f, 20).length, 1);
 });
+// #1546 row 195: only a refresh whose landing post already failed once is the controller's. Each of these was carried in
+// from an earlier pass for another reason, so its first post is still ahead and nothing is missing yet.
+test('red-first (#1546 row 195): a refresh whose post waited for the 20-post cap is not named when its post comes', () => {
+  const f = fixture();
+  const numbers = Array.from({ length: 25 }, (_, i) => 100 + i);
+  for (const number of numbers) { f.close('pr', number, { branch: COPIES, body: COPIES_BODY }); changed(f, number, ['.github/workflows/plain-text.yml']); }
+  const posted = () => numbers.filter(number => stories(f, number).length === 1).length;
+  f.run(); assert.deepEqual([posted(), f.gaps().length], [20, 0]);
+  f.run(); assert.deepEqual([posted(), f.gaps().map(entry => entry.issue)], [25, []]);
+  f.run(); assert.deepEqual([posted(), f.gaps().length, f.parent().private.closing_scan], [25, 0, []]);
+});
+test('red-first (#1546 row 195): a refresh closed unmerged, named, then merged by hand is not named again when its landing post comes', () => {
+  const f = fixture(); f.close('pr', 20, { merged: false, branch: COPIES, body: COPIES_BODY });
+  f.run(); assert.deepEqual(f.gaps().map(entry => entry.issue), [20], 'the unmerged close asks for its story');
+  f.advance(1); f.close('pr', 20, { branch: COPIES, body: COPIES_BODY }); changed(f, 20, ['.github/workflows/plain-text.yml']);
+  f.run(); assert.deepEqual([stories(f, 20).length, f.gaps()], [1, []]);
+});
+test('red-first (#1546 row 195): a refresh whose comments took two passes to read is not named when its landing post comes', () => {
+  const f = fixture(); f.close('pr', 20, { branch: COPIES, body: COPIES_BODY }); changed(f, 20, ['.github/workflows/plain-text.yml']);
+  for (let n = 0; n < 6100; n += 1) f.github.addComment(20, { body: 'Conversation.' });
+  f.run(); assert.deepEqual([stories(f, 20).length, f.parent().private.closing_scan[0].page], [0, 61], 'not read to the end yet');
+  f.run(); assert.deepEqual(f.gaps(), []);
+});
+test('red-first (#1546 row 195): a refresh whose post waited for the comment read cap is not named when its post comes', () => {
+  // Three pages of comments each: planning reads 60 pages, then ten posts read the other 60 the pass may.
+  const f = fixture(), numbers = Array.from({ length: 20 }, (_, i) => 100 + i);
+  for (const number of numbers) {
+    f.close('pr', number, { branch: COPIES, body: COPIES_BODY }); changed(f, number, ['.github/workflows/plain-text.yml']);
+    for (let n = 0; n < 250; n += 1) f.github.addComment(number, { body: 'Conversation.' });
+  }
+  const posted = () => numbers.filter(number => stories(f, number).length === 1).length;
+  f.run(); assert.deepEqual([posted(), f.gaps().length], [10, 0]);
+  for (let pass = 0; pass < 4; pass += 1) { f.run(); assert.deepEqual(f.gaps(), [], `pass ${pass + 2}`); }
+  assert.equal(posted(), 20);
+});
+test('a landing post GitHub refused is named on the next pass, and stays named while a later pass puts it off', () => {
+  const f = fixture(); f.close('pr', 20, { branch: COPIES, body: COPIES_BODY }); changed(f, 20, ['.github/workflows/plain-text.yml']);
+  f.github.intercept(call => (call.method === 'POST' && /issues\/20\/comments$/.test(call.path) ? { status: 502, json: {} } : null));
+  f.run(); assert.deepEqual([stories(f, 20).length, f.gaps().length], [0, 0]);
+  f.run(); assert.deepEqual([stories(f, 20).length, f.gaps().map(entry => entry.issue)], [0, [20]]);
+  let clock = 0;
+  const late = f.pass(true, new state.RefreshBudget({ nowMs: () => clock, budgetMs: 600000 })), plan = late.plan();
+  clock = 480001; late.apply(plan);
+  f.run(); assert.deepEqual(f.gaps().map(entry => entry.issue), [20]);
+});
+// #1546 row 196: a merged file name is the repository's own text, so in the notice it may not notify anyone or hide the rest.
+test('red-first (#1546 row 196): file names in the landing story notify nobody and hide nothing', () => {
+  const f = fixture(); f.close('pr', 20, { branch: COPIES, body: COPIES_BODY });
+  changed(f, 20, ['packages/@fixture-org/tool.yml', '<!-- .yml', '<!-- toolkit-closing kind=facts -->', 'two\nlines.yml']);
+  f.run();
+  const [{ body }] = stories(f, 20);
+  assert.ok(!body.includes('@'), body);
+  assert.deepEqual(body.match(/<!--[^\n]*/g), [STORY], 'only the story marker is a comment');
+  assert.match(body.split('\n')[0], /^\*\*Landed [^\n]*packages\/\(at\)fixture-org\/tool\.yml, < !-- \.yml, [^\n]*two lines\.yml\)[^\n]*TOOLKIT_REF variable\.\*\*$/);
+});
 test('facts already posted never stand in for the landing story, and a crash after the post never posts twice', () => {
   const f = fixture(); f.close('pr', 20, { branch: COPIES, body: COPIES_BODY }); changed(f, 20, ['.github/workflows/plain-text.yml']);
   f.github.addComment(20, { body: `Closing facts only.\n\n${FACTS}` });

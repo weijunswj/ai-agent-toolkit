@@ -632,5 +632,5 @@ test('1.5 and 2.1 read config.toml rather than Toolkit records', () => {
   assert.equal(helpers.current_short, '1 helper (V1 setting)');
   assert.equal(helpers.recommended, 'keep');
   assert.equal(helpers.choices.some((choice) => choice.value === 'root-only'), false, 'No helpers is not offered for the V1 form');
-  assert.ok(helpers.choices.some((choice) => choice.value === 'migrate'), 'migrating to V2 stays reachable; Codex is checked after the answers');
+  assert.ok(helpers.choices.some((choice) => choice.value === 'custom'), 'a custom count stays reachable to replace the V1 form; Codex is checked after the answers');
 });

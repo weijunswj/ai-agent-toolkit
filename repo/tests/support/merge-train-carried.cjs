@@ -7,23 +7,14 @@ const fs = require('node:fs');
 const path = require('node:path');
 const { spawnSync } = require('node:child_process');
 const train = require('../../scripts/toolkit-merge-train.cjs');
-const { ADDED, FIXED, notesFile } = require('./merge-train-fixture.cjs');
+const { ADDED } = require('./merge-train-fixture.cjs');
 
 const run = (f, ...args) => train.run(args, f.repo, f.opts);
 const read = file => JSON.parse(fs.readFileSync(file, 'utf8'));
 
 // A commit on branch `name` made from `from`, with `files` and the branch's changelog fragment (a fix
 // unless `notes` is given) written; returns its SHA.
-function commitOn(f, name, from, files, notes = FIXED) {
-  f.git('switch', '--quiet', '-C', name, from);
-  for (const [rel, text] of Object.entries(files)) f.write(rel, text);
-  f.write(notesFile(name), notes);
-  f.git('add', '--all');
-  f.git('commit', '--quiet', '-m', `work on ${name}`);
-  const head = f.git('rev-parse', 'HEAD');
-  f.git('switch', '--quiet', 'main');
-  return head;
-}
+const commitOn = (f, name, from, files, notes) => f.commitOn(name, from, files, notes);
 
 // Branch `name` made from `from`, with `ref` merged in and `files` written over the result (a
 // conflict resolved by hand, as a builder does on its own branch); returns the merge commit.

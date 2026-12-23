@@ -282,3 +282,32 @@ test('#1808 rows 66 and 67: a pick-order or comma tail holds as a prerequisite; 
     assert.equal(laneWait(text, own), false, text);
   }
 });
+
+// PR 2277 G2 L1 and L2 (#1808 rows 227 and 228): each part of a reason, split at a comma, a dash or a bracket, is read by
+// itself. Red on 8c9365b: a comma joining two slot waits held the task, and a dash or bracket tail hid a real wait.
+test('red-first (#1808 rows 227 and 228): a slot wait holds the task only when a comma, dash or bracket part of it is not a slot wait', () => {
+  const { laneWait } = require(path.join(ROOT, 'skills/github-program-reconciler/scripts/programme-blockers.cjs'));
+  const lane = reason => laneWait(`pr #2092: ${reason}`, { issue: 2, parent: 1 });
+  for (const reason of ['build slots are full, a new G1 starts in the next free slot', 'build slots are full, its G1 starts when one frees',
+    'all 9 build slots are in use, its next slice starts when one frees', 'no free slot, its G1 starts when one frees', 'slot cap reached, starts when a slot frees',
+    'build slots are full - its G1 starts when one frees', 'lanes are busy \u2014 its G1 starts when one frees', 'build slots are full (its G1 starts when one frees)',
+    // A count of the slots, or what fills them, is no reason of its own.
+    'build slots are full (9 of 9)', 'build slots (9/9) are full', 'build slots are full - 9 of 9 in use', 'build slots are full (PRs 1958, 1960 and builds on #1585)',
+    // A list of numbers after "after" is one part.
+    'waits for a free slot after #1030, #2044 and #2050', 'waits for a free slot after #1030, #2044 and #2050 land']) {
+    assert.equal(lane(reason), true, reason);
+  }
+  for (const reason of ['lanes are busy - another task must land first', 'lanes are busy -#2092 must land first', 'lanes are busy \u2013 #2092 must land first', 'lanes are busy \u2014 #2092 must land first',
+    'build slots are full (and #2092 must land first)', 'build slots (#2092 must land first) are full', 'no free slots (until #2092 lands)', 'waits for a free slot - #2092 must land first',
+    'slot cap of 9 reached - #2092 lands first', 'its G1 starts when one frees - after the schema change', 'build slots are full, its G1 starts when one frees, #2092 must land first',
+    'build slots are full (9 of 9, #2092 must land first)', 'waits for a free slot, #2092', 'waits for a free slot (#2092)', 'build slots are full, 12', '9 of 9', 'build slots are full, the slot reader',
+    // A bracket left open or nested is not read.
+    'build slots are full (#2092 must land first', 'build slots are full (9 of 9 (#2092 must land first))']) {
+    assert.equal(lane(reason), false, reason);
+  }
+  const hostile = require('./support/hostile-inputs.cjs');
+  for (const build of [size => `build slots are full (9${' PRs'.repeat(size / 4)} x)`, size => `waits for a free slot after #1${',#1'.repeat(size / 3)}`, size => '('.repeat(size)]) {
+    const timed = hostile.timing(text => lane(text), build);
+    assert.ok(timed.ok, timed.message);
+  }
+});

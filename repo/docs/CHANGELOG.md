@@ -1,5 +1,117 @@
 # Toolkit Changelog
 
+## 3.341.7
+
+### Fixed
+
+- **A clear yes in your own words is a yes:** "Yes, fix them", "yeah let's do it", "1A looks good" and "yes pls" are taken as the plain answer to a governance question, and end "Still go ahead?" at once, instead of being asked about again. That question now also says to answer with a plain A or B.
+- **A yes that holds something back is asked about:** "fix the settings, don't touch the rulesets" (also typed with a phone's curly apostrophe, or as "dont"), "yep, rulesets stay as they are", "fix them tomorrow", "go ahead once the release is out" and "fix them?" are asked about once, quoted whole, before anything is written. "It's fine now, thanks" only says how things are, so it is never taken as a yes.
+- **"Still go ahead?" stays open until you answer it:** once Toolkit asks about a yes that still stands, no later run and no other chat writes before you say yes. Where GitHub cannot be read meanwhile, the message says Toolkit will ask you once it can, not that it uses your answer by itself, and it then does ask.
+- **Your words are quoted in the order you said them:** a "keep governance on" said in another chat before your `1A` is no longer quoted as said after it, and a tap on "C. Keep all on" counts as that answer alone.
+- **A locked Toolkit folder is asked about, not guessed:** where nothing in Toolkit's own folder can be changed, so what you said since could not be saved, an earlier yes is asked about and nothing is written. The first run after this update may ask once more about a yes given before it.
+
+## 3.341.6
+
+### Fixed
+
+- **A first controller takeover never reuses a record number:** it stopped reading at the newest comments that named any record, so a comment quoting an old record could give a used number out again. It now reads every comment in the repository, and stops when anyone, an account that has since left included, named a number at or above the one it would use, or when not every comment could be read. GitHub serves only the newest 30,000 comments, so in a repository with about that many or more it always stops and asks. The message names the record, the comment to post and how exact its first line must be, and that answer stands for every comment before it. A record named among the newest 1,000 comments by an account that can write still gives the next number; this replaces the earlier note that any other case stops. A later takeover reads all of the newest 1,000 comments before it takes the highest number.
+- **A short page of comments is no longer taken as the last:** a takeover takes a list as read to its end only when GitHub names no next page. An empty page that names a next one no longer shows that the old controller stopped or that no record exists.
+- **A landing story is asked for only when it is really missing:** a Toolkit refresh carried over from an earlier programme refresh for another reason (more than 20 posts due, too many comments to read, an earlier close without a merge) was named as a missing story in the same pass that posted it. Now only one whose post already failed once is named.
+- **File names in a landing story are made safe:** a name with `@` no longer notifies an account, and one with `<!--` no longer hides the rest of the notice.
+
+## 3.341.5
+
+### Fixed
+
+- Toolkit's own test files on Windows start git directly instead of through Git's starter program, and the merge train tests build their sample repository once per file, so the slowest files take less of their time budget.
+- The settings check behind `toolkit governance` reads every merged workflow in one git run instead of one run for each workflow, so it answers sooner on Windows. A workflow git does not give whole still counts as unreadable.
+- The hook pack runs in five Linux groups instead of four, balanced so the slowest runner seen still fits, with every family kept. A pack that is only over its time budget now says it was slow, not failed.
+
+## 3.341.4
+
+### Changed
+
+- **The hook graph check reads node in any shell command:** a shell command line in hook code now counts as starting node wherever node is named in it, whatever program runs it (`cross-env A=1 node t.cjs`, `ssh host node t.cjs`, `stdbuf -oL node t.cjs`), so a change that such a line hides waits for the owner. Before, only runners on a short list counted. Programs that never run their arguments (`echo`, `git log`, `git commit`) may still name node, unless their output goes to a command that could run it (`echo node t.cjs | sh`, `$(which node) t.cjs`). A quoted node command given to them (`git commit -m "node t.cjs now says why"`) no longer counts where the whole line is quiet; it still counts where anything else on the line could run it: another program, a file, a setting such as `GIT_EDITOR`, or a substitution.
+
+### Fixed
+
+- **Hook graph check, node beside a shell character:** `@node t.cjs`, node in a PowerShell block (`where { node t.cjs }`) and a command a `for /f` loop reads (`in ('where node')`) are flagged instead of passing unseen.
+- **Hook graph check, command lines built from parts:** `'cd ' + dir + ' && node ' + script`, the same through a const or a template, a list joined into such a line by any text (`['cd x', 'node t.cjs'].join(' && ')`), and a program given a list that names node or holds a command line starting it (`spawn('ssh', ['host', 'cd x && node t.cjs'])`) are flagged instead of passing unseen.
+- **Hook graph check, child_process handed on:** child_process exported straight from its require, returned by an arrow, spread, chosen by a conditional, passed to a call, put in a list or in a group, exported as it is declared (`export const run = cp.fork`), or read through `.then` of its import is flagged.
+- **A hook file nested too deep to check is named:** the merge refusal and the hook scope check now say which file is nested too deep to check. Before, the refusal said only that the walk failed unexpectedly.
+- **The hook graph check is faster:** it asks once whether a path is a file and skips names that cannot hold a path, about an eighth less work on the real hooks, and its speed test prints the cost it measured when it passes.
+
+## 3.341.3
+
+### Fixed
+
+- **An update failure only one app has opens one window:** with no network or no Git in only one of Codex and Claude Code, the other app's good start closed the problem, so the report opened again at every turn. Such a failure is now closed only by an app that met it. A problem of Toolkit's own folder is still closed by either app. A Claude Code start without Git now gets its report too, instead of only a line that the hook was skipped.
+- **A check that could not read closes nothing:** when Python was missing or slow, Codex's config was not read and an open problem with it was closed, then opened again. That start now leaves the problem open. The same holds for an old helper file, Claude Code's settings, and Toolkit's records of the subagent limit, of its saved keys and of its copies in Antigravity: a record that is unreadable or damaged no longer counts as no record.
+- **Different failures open their own report:** the first and second check of Toolkit's own files, a copy in use and a missing setup helper, a locked git index and one without write rights, and damaged and unreadable global rules no longer count as one problem. Failed fetches still count as one, and so do failures inside Codex's setup helper; the bridge guide lists which failures count as one. The report of a failed fetch now gives git's own reason. A problem already open when this version arrives can open one more time.
+- **With update reports turned off, Claude Code starts are quick again:** a finished update now closes its open problems, so the next start no longer runs the whole update.
+- **Update reports say what the folder is on:** when an update did not happen, the details no longer call the published commit the one Toolkit was updated to. They name the folder's real commit, say it did not move, and name the published commit as not applied.
+- **A failed save opens no window, and the session line names the real problem:** the report opens only after its record is saved, so a record that fails at every start no longer opens it each time, and the session line names the problem even when nothing can be saved. When the report itself cannot be written, the line still names the problem and says so.
+
+## 3.341.2
+
+### Fixed
+
+- **Owner questions are read in one place:** the turn-end check and the prompt hook now use one reading of what a reply asks, so a bare "A" from the owner is held whenever another open question could take it. Choices in a line with the question mark after them or on the next line, a line that recaps an earlier choice and asks again, and lettered choices with no question mark no longer send the letter to the wrong question. Where it is unsure whether a line asks, the letter is held.
+- **Unkept questions are told, plain steps are not:** a lettered question with its question mark after the choices is now said to be not kept, and steps such as "open tab A. Then open tab B." are no longer sent back. A question whose number stands inside the bold (`**1. Which one?**`) is kept like any other.
+- **Changed choices are noticed:** when a listed question is shown again with really different choices, even by one word such as "stop" for "start", the agent is told once to close it and ask again, and the owner's letter is held until then.
+- **The Needs you list names its own questions:** a question named only elsewhere in the reply counts as left out, and a pick mark inside a choice no longer makes a question look incomplete at every turn end.
+
+### Removed
+
+- **Old setup flags and answers:** setup no longer takes `--codex-delegation-control`, `--enable-update-report-open`, `--disable-update-report-open`, `--skip-update-report-open` or `--keep-update-report-open`, and the Codex helper question no longer takes the old `skip`, `ram-safe` or `advanced` answers. The bridge no longer takes `--enable-update-report-open` or `--disable-update-report-open`. Each one changed nothing or only renamed a current answer; each is now refused before setup writes anything, and the message says what to use instead: the accepted helper answers, or `--help` for a flag. Use `--codex-helper-capacity one-helper` (or `keep`, `custom`, `root-only`, `remove`).
+- **The Codex `migrate` helper answer:** the helper question no longer offers Migrate legacy setting, and the setup summary no longer prints the "Old Toolkit helper block migrated" line. An ordinary helper answer (one helper or a custom count) now replaces the old Toolkit helper block (one helper, depth 1): setup shows the exact preview, then writes it with backup, restore and drift checks, asking no `apply` for Toolkit's own block; Remove also reaches that block and asks for `apply`; Keep current leaves it as it is.
+- **The fixed refresh notice:** the controller rules and the repository rules skill no longer ask an agent to print a set sentence after an in-gate refresh. The agent still continues in the same session, and reading files still does not reload hooks, tools or permissions.
+- **The repository map in the plugin check:** the Claude Code and Codex plugin checks no longer require `repo/ARCHITECTURE.md` in the installed copy, since nothing reads it at run time, so a map-only edit no longer marks an installed plugin as stale.
+
+### Changed
+
+- **No-backwards-compatibility rule:** this repository's `AGENTS.md` now also lets a reader upgrade data older versions stored (state documents, store files, page markers) until every known store is upgraded, with its removal trigger named, and says neither exception discards active or unknown recovery effects.
+
+## 3.341.1
+
+### Fixed
+
+- **A dropped row or a plan link never blocks a close by its own characters:** a task page's rows table is now drawn with the tildes of a dropped row's text and a pipe in the plan link escaped, so the closing check reads every row as drawn. A row struck through only up to an escaped tilde, which GitHub shows as open, no longer counts as dropped.
+- **A FIX part written in another way is said, not missed:** under a heading such as `### FIX (owner, 3 Dec)`, or with its items only in a code block, a task's FIX part now reads as "could not be read", so whoever closes the task is asked to check it on the page.
+- **Live lanes are only ever saved as 1 to 9:** the settings code refuses any other number. When a change of another setting replaces an older saved value such as `uncapped`, it says so and records it, as the controller takeover does.
+- **A wait for a build slot is read part by part:** "build slots are full, its G1 starts when one frees" no longer shows a task as Blocked, and "lanes are busy - another task must land first" no longer hides the real wait after the dash. A bracket is read the same way, unless it only counts or lists what fills the slots.
+
+## 3.341.0
+
+### Added
+
+- **A lane start asks whether a lower queue number can take one more lane:** a new plan or build is refused (`QUEUE_ORDER`) while any task ahead of it in the queue has open rows and is not blocked, on hold or waiting on the owner, even with work already running on it or a wait on its own pull request. One refusal names every such task in queue order with the command to run again. `assign` and `reopen` take `--queue-full "<task>=<why>; <task>=<why>"` to say why each can take no more lanes now; the refusal says how long the answers may be, the gate log keeps them and `show --queue` shows them. Reviews, fix rounds, successors and urgent work (queue 0) are never asked, and `--queue-skip` with the owner's decision record still passes. Holder orders take both options too.
+
+### Fixed
+
+- **A passed review is accepted on the pull request it names:** `return --consume` finds the pull request a return was made on by the head it names, read live from GitHub, whether it is open, merged on its own or carried to main by a merge train. A pull request opened, reviewed and landed between two passes was listed on no job, so its passed review was refused and its job kept counting as a build at work. Only the task's own pull request counts: its body names the task, and the controller's account or a bot opened it.
+- **A merge train's review is accepted for a member no pass has listed yet:** the train still has to have really carried a pull request of the task.
+- **A pass moves a task on from a merged pull request that has returns on it:** those returns no longer hold every write of the task, so its other open and merged pull requests are listed again.
+- **A landed pull request holds no lane:** before a start is refused at the lane cap, each counted pull request is read live, and one merged or closed since the last pass gives its lane up. If that read fails, the refusal stands and says so.
+- **A returned plan, or a build that landed long ago, holds no lane:** a new plan on that job no longer counts the old build again.
+- **A build keeps its lane until its pull request merges or closes, listed by a pass or not:** also once its review passed, when a review or fix round is lost before it returns, and beside a new plan.
+- **Governance advice at a full cap names what really frees a lane:** the turn-end check names the plan, or build with no pull request yet, with the highest queue number, and says to interrupt it, since stopping its chat alone frees nothing. When every lane is a pull request's, it says that no pause frees one, and what does.
+
+## 3.340.3
+
+### Fixed
+
+- **Old session starts stop coming back:** a session start the app refused is no longer asked for once a later build or review of the same task has started, its task is closed, or the pull request it was to review is merged or closed. Before, the end of a turn could ask for a start denied a day earlier although its work was done.
+- **The late reminder keeps to one day:** on a busy computer, the line at the top of your message no longer names a refused start that is over a day old.
+- **A start you said No to is never asked for again:** a list item that asks you to say "go" for it is sent back to the controller, which names the waiting work in one plain line instead.
+
+## 3.340.2
+
+### Changed
+
+- **The startup text check measures what a chat really gets:** the session text it checks is now built by the hooks themselves on stubbed state, not put together in the test: the Claude Code session start after a compaction and of a new chat, the first message that brings the governed rules, the message after Toolkit moved during a chat, the cloud session start and the whole Codex session start. The stale-copy, catch-up, slow-CI and Codex permissions lines are driven at their longest wording, and the paths they print are fixed, so the size is the same on every computer. A text over its limit fails CI with the size of each line it knows and, as other text, the rest, so a line it does not know of shows there.
+- **The "not checked" notes name every line left out:** per app, each line a start or message can send that the check does not drive. The functions that word the session lines and the bridge's output are listed line by line, and a test reads their code and fails when a line has no entry, so a new line there is named before it ships. The bridge note names what the installed plugin's bridge prints and when, the sync complete line included. The Codex skill list note says a configured context size replaces the context window in its 2% budget.
+
 ## 3.340.1
 
 ### Changed

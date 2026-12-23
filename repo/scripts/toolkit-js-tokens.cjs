@@ -125,7 +125,9 @@ function tokenize(src) {
       i = j;
       return true;
     }
-    const punct = (PUNCTUATORS_BY_FIRST.get(c) || []).find(p => src.startsWith(p, i)) || c;
+    // Most punctuators are brackets, commas and the like, which start no longer one.
+    const longer = PUNCTUATORS_BY_FIRST.get(c);
+    const punct = (longer && longer.find(p => src.startsWith(p, i))) || c;
     tokens.push({ type: 'punct', value: punct, at: i });
     i += punct.length;
     return true;

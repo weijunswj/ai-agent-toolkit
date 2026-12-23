@@ -11,7 +11,7 @@ const { spawnSync } = require('node:child_process');
 const test = require('node:test');
 const hostile = require('./support/hostile-inputs.cjs');
 const { SCOPE, check, inventory, ownerGraph, readScope } = require('../scripts/check-hook-scope.cjs');
-const { TreeReader, dataPathsOf, edgesOf } = require('../scripts/toolkit-hook-graph.cjs');
+const { GraphError, TreeReader, dataPathsOf, edgesOf, graph } = require('../scripts/toolkit-hook-graph.cjs');
 
 const ROOT = path.resolve(__dirname, '..', '..');
 const SCRIPT = path.join(ROOT, 'repo', 'scripts', 'check-hook-scope.cjs');
@@ -560,6 +560,53 @@ test('launch and load forms beyond the plain ones are followed or flagged, never
     ["'npx node@20 t.cjs' and 'npm exec -- node t.cjs'", "cp.execSync('npx node@20 t.cjs');\ncp.execSync('npm exec -- node t.cjs');", { flagged: [/^execSync\('npx node@20/, /^execSync\('npm exec -- node/] }],
     ['bash -c "node t.cjs"', `cp.execSync('bash -c "node t.cjs"');`, { flagged: [/^execSync\('bash -c "node t\.cjs".*shell command line/] }],
     ["sh -c given 'cd x && node t.cjs'", "cp.spawnSync('sh', ['-c', 'cd x && node t.cjs']);", { flagged: [/^spawnSync\(\.\.\., \['cd x && node t\.cjs.*shell command line/] }],
+    // node named anywhere in a command counts, whatever runs it
+    ...['cross-env A=1 node t.cjs', 'dotenv -- node t.cjs', 'stdbuf -oL node t.cjs', 'winpty node t.cjs', 'ssh host node t.cjs', 'git bisect run node t.cjs', 'nodemon --exec=node t.cjs']
+      .map(line => [`'${line}'`, `cp.execSync('${line}');`, { flagged: [new RegExp(`^execSync\\('${line}\\.\\.\\.'\\) is a shell command line`)] }]),
+    ["'cd ' + dir + ' && node ' + script", "cp.execSync('cd ' + dir + ' && node ' + script);", { flagged: [/^execSync\('cd '\+dir\+' && node '\+script\) is a shell command line/] }],
+    ["a const holding 'cd ' + dir + ' && node ' + script", "const line = 'cd ' + dir + ' && node ' + script;\ncp.execSync(line);", { flagged: [/^execSync\(line\) is a shell command line/] }],
+    ['a const template with two parts', 'const line = `cd ${dir} &&\n node ${script}`;\ncp.execSync(line);', { flagged: [/^execSync\(line\) is a shell command line/] }],
+    ['a template joined with such a text', "cp.execSync(`cd ${dir}` + ' && node t.cjs');", { flagged: [/^execSync\(.* && node t\.cjs'\) is a shell command line/] }],
+    ["(ok ? 'cross-env node ' : '') + script", "cp.execSync((ok ? 'cross-env node ' : '') + script);", { flagged: [/^execSync\(\(ok\?'cross-env node ':''\)\+script\) is a shell command line/] }],
+    ["['cross-env', 'node', script].join(' ')", "cp.execSync(['cross-env', 'node', script].join(' '));", { flagged: [/^execSync\(\['cross-env','node',script\]\.join\(' '\)\) is a shell command line/] }],
+    ['a const list joined into such a line', "const parts = ['cross-env', 'node', script];\ncp.execSync(parts.join(' '));", { flagged: [/^execSync\(parts\) is a shell command line/] }],
+    ["sh -c given 'cd ' + dir + ' && node ' + script", "cp.spawnSync('sh', ['-c', 'cd ' + dir + ' && node ' + script]);", { flagged: [/^spawnSync\(\.\.\., \['cd '\+dir\+' && node '\+script\]\) is a shell command line/] }],
+    ["spawn('cross-env', ['A=1', 'node', t])", `cp.spawn('cross-env', ['A=1', 'node', ${T}]);`, { flagged: [/^spawn\('cross-env', \['A=1'.*starts node through another program/] }],
+    ["spawn(runner, ['--', 'node', t]), a program the check cannot evaluate", `cp.spawn(runner, ['--', 'node', ${T}]);`, { flagged: [/^spawn\(runner, \['--'.*starts node through another program/] }],
+    ["execFileSync('ssh', ['host', 'node t.cjs'])", "cp.execFileSync('ssh', ['host', 'node t.cjs']);", { flagged: [/^execFileSync\('ssh', \['host'.*starts node through another program/] }],
+    ["ssh given 'cd x && node t.cjs'", "cp.spawnSync('ssh', ['host', 'cd x && node t.cjs']);", { flagged: [/^spawnSync\('ssh', \['host'.*starts node through another program/] }],
+    ["timeout given a list item 'cd . && node ' + script", "cp.spawnSync('timeout', ['5', 'sh', '-c', 'cd . && node ' + script]);", { flagged: [/^spawnSync\('timeout', \['5'.*starts node through another program/] }],
+    ["['cd x', 'node t.cjs'].join(' && ')", "cp.execSync(['cd x', 'node t.cjs'].join(' && '));", { flagged: [/^execSync\(\['cd x','node t\.cjs'\]\.join\(' && '\)\) is a shell command line/] }],
+    ["['cd x', 'node ' + script].join(separator)", "cp.execSync(['cd x', 'node ' + script].join(separator));", { flagged: [/^execSync\(\['cd x','node '\+script\]\.join\(separator\)\) is a shell command line/] }],
+    ["an echo line and 'sh' joined by ' | '", "cp.execSync(['echo \"node t.cjs\"', 'sh'].join(' | '));", { flagged: [/^execSync\(\['echo.*is a shell command line/] }],
+    // The rest of the line is out of the reader's sight, so node text a quiet program is given counts.
+    ['an echo line piped to a shell joined on', "cp.execSync('echo \"node t.cjs\" | ' + shell);", { flagged: [/^execSync\('echo "node t\.cjs"/] }],
+    ['the same, unquoted', "cp.execSync('echo node t.cjs | ' + shell);", { flagged: [/^execSync\('echo node t\.cjs/] }],
+    ['a const echo line with more joined on', "const line = 'echo \"node t.cjs\"';\ncp.execSync(line + ' | sh');", { flagged: [/^execSync\(line\) is a shell command line/] }],
+    ['a template echo line piped to a part of its own', 'cp.execSync(`echo "node t.cjs" | ${shell}`);', { flagged: [/^execSync\('echo "node t\.cjs"/] }],
+    ['a list joined to an echo line with more joined on', "cp.execSync(['echo', '\"node t.cjs\"'].join(' ') + ' | sh');", { flagged: [/^execSync\(\['echo'.*is a shell command line/] }],
+    ['a shell given an echo line and the pipe after it', "cp.spawnSync('cmd', ['/c', 'echo \"node t.cjs\"', '| sh']);", { flagged: [/^spawnSync\(\.\.\., \['echo "node t\.cjs"/] }],
+    ['echo given node text and the pipe after it, with a shell', "cp.spawnSync('echo', ['node t.cjs', '| sh'], { shell: true });", { flagged: [/^spawnSync\('echo', \['node t\.cjs'.*starts node through another program/] }],
+    ['an echo line given with a list, and a shell', "cp.spawnSync('echo \"node t.cjs\"', ['| sh'], { shell: true });", { flagged: [/^spawnSync\('echo "node t\.cjs"/] }],
+    // child_process itself handed on other than by a name's own statement
+    ["module.exports = require('node:child_process')", "module.exports = require('node:child_process');", { flagged: [/^require\('node:child_process'\) hands on child_process/] }],
+    ["module.exports.cp = require('node:child_process')", "module.exports.cp = require('node:child_process');", { flagged: [/^require\('node:child_process'\) hands on child_process/] }],
+    ["module.exports = { cp: require('node:child_process') }", "module.exports = { cp: require('node:child_process') };", { flagged: [/^require\('node:child_process'\) hands on child_process/] }],
+    ["module.exports = { ...require('node:worker_threads') }", "module.exports = { ...require('node:worker_threads') };", { flagged: [/^require\('node:worker_threads'\) hands on worker_threads/] }],
+    ['module.exports = () => cp', 'module.exports = () => cp;', { flagged: [/^child_process handed on \(\(\)=>cp;\)/] }],
+    ['module.exports = ok ? cp : null', 'module.exports = ok ? cp : null;', { flagged: [/^child_process handed on \(=ok\?cp:\)/] }],
+    ['module.exports = ok ? null : cp', 'module.exports = ok ? null : cp;', { flagged: [/^child_process handed on \(\?null:cp;\)/] }],
+    ['module.exports = given || cp', 'module.exports = given || cp;', { flagged: [/^child_process handed on \(=given\|\|cp;\)/] }],
+    ['module.exports = (cp)', 'module.exports = (cp);', { flagged: [/^child_process handed on \(exports=\(cp\)\)/] }],
+    ["(cp)['fork'](t)", `(cp)['fork'](${T});`, { flagged: [/^child_process handed on \(.*\(cp\)\)/] }],
+    ['module.exports = { ...cp }', 'module.exports = { ...cp };', { flagged: [/^child_process handed on \(=\{\.\.\.cp\}\)/] }],
+    ['child_process passed to a call', 'install(1, cp);', { flagged: [/^child_process handed on \(\(1,cp\)\)/] }],
+    ["require('node:child_process') passed to a call", "install(require('node:child_process'));", { flagged: [/^require\('node:child_process'\) hands on child_process/] }],
+    ['child_process put in a list', 'module.exports = [cp];', { flagged: [/^child_process handed on \(exports=\[cp\]\)/] }],
+    ['export const of a dynamic import of child_process', "export const cpx = await import('node:child_process');", { esm: true, flagged: [/^child_process handed on by an export \(export const cpx\)/] }],
+    ['export const run = cpn.fork', "import * as cpn from 'node:child_process';\nexport const run = cpn.fork;", { esm: true, flagged: [/^fork handed on by an export \(export const run\)/] }],
+    ['a later name of an export const, and one it destructures', "import * as cpn from 'node:child_process';\nexport const one = { a: 1, b: [2] }, run = cpn.fork;\nexport const { fork } = cpn;", { esm: true, flagged: [/^fork handed on by an export \(export const run\)/, /^fork handed on by an export \(export const fork\)/] }],
+    ['a held dynamic import of child_process read through then', "const cpx = await import('node:child_process').then(m => m.default);\ncpx[name]();", { flagged: [/^import\('node:child_process'\) hands on child_process/] }],
     // child_process itself, or fork, handed on; a string import name followed
     ['child_process exported by its required name', 'export { cp };', { flagged: [/^child_process handed on by an export \(export\{cp\}\)/] }],
     ['a namespace import of child_process exported', "import * as ns from 'node:child_process';\nexport { ns as run };", { esm: true, flagged: [/^child_process handed on by an export \(export\{ns as run\}\)/] }],
@@ -644,6 +691,12 @@ test('launch and load forms beyond the plain ones are followed or flagged, never
     'const repoFacts = { fork: false, archived: false };',
     'const { execFile } = cp;',
     "cp.execSync('git log --grep node');\ncp.execSync('echo node');\ncp.execSync('npm test');",
+    // Programs that never run what they are given, also with a text about node, and child_process read
+    // further, tested, or taken for its functions.
+    "cp.execSync('git commit -m \"say how node t.cjs runs\"');\ncp.execSync('git log ' + range + ' -- node_modules');\ncp.spawnSync('git', ['commit', '-m', 'node t.cjs']);\ncp.spawnSync('which', ['node']);",
+    // Quoted node text is excused on a line read whole: by value, through a const, joined from a list.
+    "const said = 'git commit -m \"node t.cjs now says why\"';\ncp.execSync(said);\ncp.execSync(said, { cwd });\ncp.execSync(['echo', '\"node t.cjs\"'].join(' '));\ncp.execSync(['echo node', 'npm test'].join(' && '));",
+    "const spawnOf = given || cp.spawn;\nconst sync = (cp).spawnSync;\nif (cp) run(1);\nfunction starts(path, cp) { return cp.spawnSync; }\nconst arrow = (cp, x) => cp.spawn;\nconst bound = cp.spawn.bind(cp);\nconst [first, cp2] = both;\nconst { spawnSync: go, ...others } = require('node:child_process');\nconst once = require('node:child_process').execFile;",
   ].join('\n'));
   assert.deepEqual({ ...quiet }, { loads: [], data: [], spawned: [], unresolved: [], unresolvedSpawns: [], specScripts: [] });
 });
@@ -660,7 +713,15 @@ test('a long export clause, object literal or const command line is read in line
   const exportClause = size => `import { fork } from 'node:child_process';\nexport { ${names(size, n => `fork as r${n}`)} };\n`;
   const objectLiteral = size => `const { fork } = require('node:child_process');\nmodule.exports = { ${names(size, () => 'fork')} };\n`;
   const constLine = size => `const cp = require('node:child_process');\nconst line = 'echo ${'x '.repeat(Math.ceil(size / 4))}; node t.cjs';\n${'cp.execSync(line);\n'.repeat(Math.ceil(size / 40))}`;
-  for (const [label, build] of [['an export clause', exportClause], ['an object literal', objectLiteral], ['a const command line passed to many calls', constLine]]) {
+  const joinedLine = size => `const cp = require('node:child_process');\nconst line = 'echo ' + ${"'x' + ".repeat(Math.ceil(size / 12))}'y';\n${'cp.execSync(line + 1);\n'.repeat(Math.ceil(size / 44))}`;
+  const groups = size => `const cp = require('node:child_process');\nmodule.exports = ${'('.repeat(Math.ceil(size / 2))}cp${')'.repeat(Math.ceil(size / 2))};\n`;
+  const nested = size => `const cp = require('node:child_process');\nconst x = 'node ';\n${'cp.exec('.repeat(Math.ceil(size / 10))}1${')'.repeat(Math.ceil(size / 10))};\n`;
+  const exported = size => `import * as cp from 'node:child_process';\n${'export const a = [1]\n'.repeat(Math.ceil(size / 21))}`;
+  // Each call joins the list with a separator of its own, and with a blank.
+  const joins = size => Array.from({ length: Math.ceil(size / 128) }, (_, n) => `cp.execSync(parts.join(' ${n} '));\ncp.execSync(parts.join(' '));\n`).join('');
+  const joinedList = size => `const cp = require('node:child_process');\nconst parts = [${"'x', ".repeat(Math.ceil(size / 10))}'nodes'];\n${joins(size)}const n = 'node t';\n`;
+  for (const [label, build] of [['a const list joined by many calls', joinedList], ['an export clause', exportClause], ['an object literal', objectLiteral], ['a const command line passed to many calls', constLine],
+    ['a joined const command line passed to many calls', joinedLine], ['child_process in many groups', groups], ['calls in calls', nested], ['many exported declarations with no semicolon', exported]]) {
     const read = hostile.timing(source => edgesOf(reader, 'repo/scripts/u.cjs', source), build);
     assert.ok(read.ok, `${label}: ${read.message}`);
   }
@@ -673,6 +734,35 @@ test('a long export clause, object literal or const command line is read in line
 // the hook. NODE_OPTIONS is split as node splits it.
 test('a shell command line or NODE_OPTIONS value is read in one pass', () => {
   const { preloadsOf, startsNode } = require('../scripts/toolkit-hook-graph-forms.cjs');
+  // Each runner of the review's list, and the ways a program that never runs its arguments still feeds node
+  // to one that does: a substitution, a pipe, an option or a setting holding node.
+  for (const line of ['cross-env A=1 node t.cjs', 'dotenv -- node t.cjs', 'stdbuf -oL node t.cjs', 'winpty node t.cjs', 'ssh host node t.cjs', "ssh host 'node t.cjs'",
+    '$(which node) t.cjs', '"$(which node)" t.cjs', '`which node` t.cjs', 'echo "$(node t.cjs)"', 'echo node t.cjs | sh', 'echo node t.cjs | cat | sh', '(echo node t.cjs) | sh', 'echo node t.cjs |& sh', './test node t.cjs', "echo it's & node t.cjs & echo it's", 'echo \\"; node t.cjs; echo \\"', 'echo "a\\"b" ; node t.cjs ; echo "c"', 'echo "node t.cjs" 2>&1 | sh', 'cat t.cjs | /usr/bin/node', 'sh <(echo node t.cjs)', 'node<t.cjs', '>out node t.cjs',
+    'git bisect run node t.cjs', 'git submodule foreach node t.cjs', 'git -c alias.x=!node x', 'git rebase --exec "node t.cjs"', 'pm2 start t.cjs --interpreter=node', 'N=node; $N t.cjs', 'env /usr/bin/node', 'cd x; ./bin/node',
+    'if true; then node t.cjs; fi', 'find . -exec node t.cjs +', `a "b 'c \\"d node t\\"'"`]) assert.equal(startsNode(line), true, line);
+  // Quoted node text given to a quiet program counts where anything else on the line may run it (PR 2298's
+  // review ran most of these: each started t.cjs), by every reason the reader has to call a line quiet.
+  for (const line of [
+    // the program's name, where a setting or an option runs the text or keeps it
+    'GIT_EXTERNAL_DIFF="node t.cjs" git diff', 'GIT_EDITOR="node t.cjs" git commit', 'PAGER="node t.cjs" git log', 'GIT_EXTERNAL_DIFF=./node git diff', 'GIT_EDITOR=sh git commit -e -m "node t.cjs"',
+    'printf -v X "node t.cjs"; $X', 'printf -v X "node t.cjs"; eval "$X"', 'printf -v GIT_EDITOR "node t.cjs"; git commit', 'git log --format="node t.cjs" -1 --output=.git/hooks/pre-commit; git commit', 'echo "node t.cjs" | cp /dev/stdin .git/hooks/pre-commit; git commit',
+    // the command, where another one of the line runs its output
+    '(echo "node t.cjs"; echo true) | sh', '((echo "node t.cjs"); true) | sh', '{ true; echo "node t.cjs"; } | sh', 'for x in a; do true; echo "node t.cjs"; done | sh', 'if true; then true; echo "node t.cjs"; fi | sh', 'case a in a) echo "node t.cjs";; esac | sh', 'f() { true; echo "node t.cjs"; }; f | sh',
+    "bash -c 'echo \"node t.cjs\"' | sh", "echo \"node t.cjs\" it's | sh & echo it's",
+    // the output, where it goes to a file, also one git runs by itself
+    'echo "node t.cjs" > >(sh)', 'echo "node t.cjs" > x.sh; sh x.sh', 'echo "node t.cjs" >> x.sh; sh x.sh', 'echo "node t.cjs" &> x.sh; sh x.sh', 'echo "node t.cjs" >| x.sh; sh x.sh', 'echo "node t.cjs" 1> x.sh; sh x.sh', 'echo "node t.cjs" > nul.sh; ls', 'printf "node t.cjs" > .git/hooks/pre-commit; git commit',
+    '{ true; echo "node t.cjs"; } > x.sh; sh x.sh', '(echo "node t.cjs"; true) > x.sh; sh x.sh', 'exec 3> x.sh; echo "node t.cjs" >&3; sh x.sh', 'cat <<< "node t.cjs" > x.sh; sh x.sh',
+    // the quotes, where a shell may end them elsewhere
+    'echo ^" & node t.cjs ^"', 'echo "$(cd "$D" && node t.cjs)"', 'git commit -m "$(cat "x"; node t.cjs)"', 'echo "$(test -f "t.cjs" && node t.cjs)" > out.txt', 'echo "$(sh -c "node t.cjs")"', 'echo "$("node" t.cjs)"', 'echo "`cd "$D" && node t.cjs`"',
+    "echo 'node t.cjs' # 6\"\nsh x", 'echo "node t.cjs" # "\nsh x # "', 'cat <<E\necho "\nE\necho " node t.cjs" | cat | sh # "', 'echo "node t.cjs" > x.sh; sh x.sh; echo "',
+    // the word, where a character of the shell touches it, a block holds it or a loop reads its command
+    'node$(true) t.cjs', './x "a b"/node', '@node t.cjs', '^node t.cjs', 'call,node t.cjs', 'powershell -c "& {node t.cjs}"', 'powershell -c "1..3 | %{node t.cjs}"', 'powershell -c "1 | where { node t.cjs }"', 'powershell -c "1 | where{node t.cjs}"', 'bash -c "{node,t.cjs}"',
+    "for /f \"delims=\" %n in ('where node') do \"%n\" t.cjs", "for /f %n in ( 'which node' ) do %n t.cjs",
+  ]) assert.equal(startsNode(line), true, line);
+  for (const line of ['git commit -m "node t.cjs now says why"', 'git log --grep="node t" | head -1', 'echo "node t.cjs" >&2', 'echo "node t.cjs" 2>&1 | cat', 'git log --format="node %s" 2>/dev/null', 'cd x && git add . && git commit -m "node t.cjs now says why"',
+    'cd "$(git rev-parse --show-toplevel)/node_modules" && ls', 'which node > /dev/null && npm test', 'cat ${DIR}/x; echo node', 'git log HEAD@{1} node']) assert.equal(startsNode(line), false, line);
+  for (const line of ['which node', 'where node', 'echo node t.cjs', 'echo "node t.cjs"', 'git commit -m "run node t.cjs; then stop"', "echo 'node t.cjs'", 'git log --grep=node | head -1', 'ls; echo node && npm test', 'NODE_ENV=test echo node', 'grep -r node . || true', 'test -x /usr/bin/node',
+    'C:/Program Files/nodejs/node.exe', '"C:\\Program Files\\nodejs\\node.exe"', 'prettier --check node.md', 'npm run node-tests']) assert.equal(startsNode(line), false, line);
   for (const line of ['node t.cjs', 'git status; node t.cjs', '"C:/Program Files/nodejs/node.exe" t.cjs', 'sudo -u x node t.cjs', "sh -c 'cd x && node t.cjs'", 'x $(node t.cjs)']) assert.equal(startsNode(line), true, line);
   for (const line of ['node', '"node"', '/usr/bin/node', 'git log --grep node', 'echo node', 'npm test', 'nodemon t.cjs', 'cd node_modules && ls']) assert.equal(startsNode(line), false, line);
   assert.deepEqual(preloadsOf('--max-old-space-size=99 --require "C:/a b/x.cjs" -r y.cjs --import=z.mjs --inspect'), ['C:/a b/x.cjs', 'y.cjs', 'z.mjs']);
@@ -682,6 +772,11 @@ test('a shell command line or NODE_OPTIONS value is read in one pass', () => {
     ['quotes inside quotes', size => `sh -c "${"bash -c 'n' ".repeat(Math.ceil(size / 14))}"`],
     ['quotes left open', size => `node "${"'".repeat(size)}`],
     ['runner flags before node', size => `${'npx -y '.repeat(Math.ceil(size / 7))}node t.cjs`],
+    ['substitutions left open', size => 'echo node $('.repeat(Math.ceil(size / 12)).replaceAll('node', 'nodes')],
+    ['versions with no end', size => `echo ${'=node@'.repeat(Math.ceil(size / 6))}/`],
+    ['blocks and redirects', size => `echo "node t" ${'{ >&2 '.repeat(Math.ceil(size / 6))}`],
+    ['quotes in substitutions', size => `echo ${'"$(x "'.repeat(Math.ceil(size / 6))}`],
+    ['quoted parts after a quiet program', size => `echo ${'"node t" '.repeat(Math.ceil(size / 9))}`],
   ]) {
     const read = hostile.timing(startsNode, build, { maxSize: 1 << 18 });
     assert.ok(read.ok, `${label}: ${read.message}`);
@@ -780,16 +875,30 @@ test('the scripts a declared launch spec names are in its loads', t => {
 });
 
 // The walk over the real hooks runs on every standing merge and in every hook pack merge row, so it
-// stays near the cost of a plain scan of the same files (it was about 6 scans before the second
-// hook-graph review's forms, then about 12), measured as work against those scans, so load changes nothing.
-test('the hook graph walk over the real hooks stays within a few plain scans of the same files', () => {
+// stays near the cost of a plain scan of the same files (about 5 scans; it crept to 6.6 before file checks
+// and names were read once), measured as work against those scans, so load changes nothing. A pass prints
+// the scans it measured, so a change that eats the room shows before one turns this red.
+test('the hook graph walk over the real hooks stays within a few plain scans of the same files', t => {
   const { ownerReach } = require('../scripts/toolkit-hook-graph.cjs');
   const texts = [...ownerReach(new TreeReader(ROOT)).nodes.keys()].map(rel => fs.readFileSync(path.join(ROOT, ...rel.split('/')), 'utf8'));
   const scan = text => text.match(/[\w$]+|\S/g).length;
   const walk = hostile.pace(() => ownerReach(new TreeReader(ROOT)), texts.join('\n'), { maxPasses: WALK_SCANS, pass: scan });
+  t.diagnostic(`hook graph walk: ${walk.passes.toFixed(1)} plain scans, limit ${WALK_SCANS}`);
   assert.ok(walk.ok, walk.message);
 });
 const WALK_SCANS = 7;
+
+// Brackets or templates nested thousands deep end the readers' own calls. The walk stopped with no file
+// named, and the merge's refusal said only that it failed unexpectedly.
+test('a file nested too deep to check is named, by the walk and by the check', t => {
+  for (const [label, text] of [['objects', `const deep = ${'{ a: '.repeat(50000)}{ execArgv: x }${' }'.repeat(50000)};\n`], ['templates', `const deep = ${'`${'.repeat(50000)}1${'}`'.repeat(50000)};\n`]]) {
+    const root = tempRoot(t, 'deep');
+    write(root, 'repo/scripts/c.cjs', ENTRY('./deep.cjs'));
+    write(root, 'repo/scripts/deep.cjs', text);
+    assert.throws(() => graph(new TreeReader(root), ['repo/scripts/c.cjs']), error => error instanceof GraphError && error.file === 'repo/scripts/deep.cjs' && error.message === 'repo/scripts/deep.cjs is nested too deep to check', label);
+    has(fixture(t, { claude: { Stop: ['repo/scripts/c.cjs'] }, files: { 'repo/scripts/c.cjs': ENTRY('./deep.cjs'), 'repo/scripts/deep.cjs': text } })(), /^repo\/scripts\/deep\.cjs is nested too deep to check$/);
+  }
+});
 
 test('a boundary is not walked, and a tracked hooks.json no harness lists fails', t => {
   const files = { 'repo/scripts/c.cjs': ENTRY('./updater.cjs'), 'repo/scripts/x.cjs': ENTRY('./updater.cjs'), 'repo/scripts/updater.cjs': ENTRY('./inner.cjs'), 'repo/scripts/inner.cjs': "'use strict';\nconst SHELLS = ['Bash'];\n" };

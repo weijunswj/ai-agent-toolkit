@@ -55,10 +55,10 @@
 //                                                      proof and the record it would post; with it, the record, then the
 //                                                      claim, both read back. Only this moves a parent's epoch
 //   claim --issue <n> --lane [--takeover]
-//   assign --issue <n> --role G0|G1|G2 --assignment <id> [--slice <name>] [--supersede --reason <text>] [--for-pr <n>] [--queue-skip <record ID>]
+//   assign --issue <n> --role G0|G1|G2 --assignment <id> [--slice <name>] [--supersede --reason <text>] [--for-pr <n>] [--queue-full <why> | --queue-skip <record ID>]
 //                                         --slice names a separate piece of the task that runs beside its own job
 //                                         (programme-jobs.cjs); on reopen and interrupt it names which job is meant
-//   reopen --issue <n> --reason <text> [--slice <name>] [--assignment <new id> [--role G0|G1|G2] [--for-pr <n>] [--queue-skip <record ID>]]
+//   reopen --issue <n> --reason <text> [--slice <name>] [--assignment <new id> [--role G0|G1|G2] [--for-pr <n>] [--queue-full <why> | --queue-skip <record ID>]]
 //                                                      every start needs a free lane under this computer's lane
 //                                                      cap first, then the queue order (QUEUE_ORDER); a new G1 build then waits while a ready PR
 //                                                      of its own task waits to land or open task work is
@@ -141,7 +141,7 @@ const COMMANDS = ['reconcile', 'refresh', 'show', 'init-parent', 'update-parent'
   'inventory', 'attention', 'ack', 'dispose', 'migrate-state', 'closing-comment', 'run-order', 'mark-archive', 'gate-session', 'done-when-rows', 'status', 'file', 'rows', 'shape', 'row-write'];
 const FLAGS = new Set(['--owner', '--apply', '--parent', '--include-private', '--takeover', '--route-read-back', '--json', '--controller', '--supersede', '--lane', '--refresh', '--dry-run', '--force-another', '--scheduled', '--closed', '--seen', '--replace', '--queue', '--open', '--turn-end', '--setup', '--rebuild', '--full', '--shift', '--check', '--add', '--number']);
 const VALUES = new Set(['--budget-ms', '--issue', '--parent-file', '--catalogue', '--patch', '--role', '--model', '--effort', '--record', '--consume', '--verdict', '--session',
-  '--prefix', '--repo-root', '--assignment', '--title', '--file', '--out', '--under', '--reason', '--at-head', '--surface', '--owner-stop', '--session-copy', '--message-file', '--finding', '--deadline-ms', '--plan-digest', '--pr', '--body-file', '--order', '--next', '--due', '--before', '--remove', '--host', '--host-session', '--for-pr', '--queue-skip', '--slice', '--set', '--tick', '--untick', '--reword', '--move', '--to']);
+  '--prefix', '--repo-root', '--assignment', '--title', '--file', '--out', '--under', '--reason', '--at-head', '--surface', '--owner-stop', '--session-copy', '--message-file', '--finding', '--deadline-ms', '--plan-digest', '--pr', '--body-file', '--order', '--next', '--due', '--before', '--remove', '--host', '--host-session', '--for-pr', '--queue-skip', '--queue-full', '--slice', '--set', '--tick', '--untick', '--reword', '--move', '--to']);
 const EXECUTOR_COMMANDS = ['bind', 'checkpoint'];
 const LANE_COMMANDS = ['assign', 'interrupt'];
 const DRY_RUN_COMMANDS = ['run-order', 'closing-comment', 'migrate-state', 'file', 'shape', 'rows', 'row-write'];
@@ -245,6 +245,7 @@ function parseArgs(argv) {
     args['for-pr'] = Number(args['for-pr']);
   }
   if (args['queue-skip'] !== undefined) gateStart.checkQueueSkip(command, args, needs);
+  if (args['queue-full'] !== undefined) gateStart.checkQueueFull(command, args, needs, state.SECRET_SHAPES);
   if (command === 'return') {
     needs(args.issue !== undefined && Boolean(args.record) !== Boolean(args.consume), 'return needs --issue <n> and either --record <id> --assignment <id> or --consume <id> --verdict ACCEPT|REOPEN|WAITING_OWNER.');
     needs(!args.record || args.assignment, 'return --record needs --assignment <id>.');
@@ -616,11 +617,11 @@ function refuseUnstartedAgentUat(context, parentDoc, role) {
 // programme-gate-start.cjs says. One refusal names the layer that stopped the start; nothing is written here. `next`
 // turns the task's document into the one the start would write. `slice` is the job it starts; `replaces` marks a
 // same-role successor of its gate still at work (ASSIGNED or ACTIVE; a returned gate's next step is new work). It returns
-// the --queue-skip ID the start used, or null.
-function refuseStart(context, parentDoc, { issue, role, forPr = null, successor = false, replaces = false, queueSkip = null, again, next }, deps) {
+// the start's answer to the queue (refuseOutOfOrder), or null.
+function refuseStart(context, parentDoc, { issue, role, forPr = null, successor = false, replaces = false, queueSkip = null, queueFull = null, again, next }, deps) {
   const newWork = role === 'G0' || (role === 'G1' && forPr === null && !successor);
   laneCapRefusal(context, parentDoc, { issue, role, next }, deps);
-  const skipped = gateStart.refuseOutOfOrder({ issue, role, newWork: newWork && !replaces, queueSkip, again }, () => queueAheadRead(context, parentDoc, issue, deps));
+  const skipped = gateStart.refuseOutOfOrder({ issue, role, newWork: newWork && !replaces, queueSkip, queueFull, again }, () => queueAheadRead(context, parentDoc, issue, deps));
   gateStart.refuseNewBuild({ role, forPr, successor, again }, {
     fixRoundPr: number => buildCapReader(context, deps).fixRoundPr({ issue, doc: context.store.read('child', issue).doc, number }),
     buildRefusal: () => {
@@ -638,24 +639,21 @@ function refuseStart(context, parentDoc, { issue, role, forPr = null, successor 
 function laneCapRefusal(context, parentDoc, { issue, role, next }, deps) {
   const { live, cloud } = laneCapOf(context);
   if (live === null) throw new ProgrammeError('LANE_CAP', `${role} not assigned: this computer's controller settings file cannot be used, so how many pull request cycles may run at once is not known. See what is wrong with toolkit-controller-settings.cjs show --here, and fix or remove the file on the owner's word. Nothing was written.`);
-  const docs = snapshotChildren(context, parentDoc);
-  let after;
-  // A start its own write would refuse is left to that write, which names the real reason.
-  try { after = next(docs.get(issue) || null); } catch (error) { if (error.code) return; throw error; }
-  if (!after) return;
-  const facts = map => new state.BoardFactsReader({ store: context.store, now: nowText(deps) }).facts(parentDoc, map);
-  const board = facts(docs);
-  const cycles = state.liveCycles(parentDoc, docs, board);
-  const total = state.lanesInUse(parentDoc, new Map(docs).set(issue, after), facts(new Map(docs).set(issue, after)));
-  if (total <= cycles.length || total <= live) return;
+  const count = docs => {
+    const board = new state.BoardFactsReader({ store: context.store, now: nowText(deps) }).facts(parentDoc, docs);
+    return { board, cycles: state.liveCycles(parentDoc, docs, board) };
+  };
+  const full = gateStart.pastLaneCap({ docs: snapshotChildren(context, parentDoc), issue, next, live, count, liveDocs: (docs, cycles) => jobHeads(context).cyclesNow(docs, cycles) });
+  if (!full) return;
+  const { docs, board, cycles, unread } = full;
   const where = cloud ? ` (no controller settings are kept where this runs, as in the cloud sweep, so it uses Toolkit's default of ${live})` : '';
-  throw new ProgrammeError('LANE_CAP', `${role} not assigned: the lane cap${where} comes first, and every lane is in use (${cycles.length} of ${live}${cycles.length ? `: ${cycles.map(state.cycleText).join(', ')}` : ''}). A lane is one pull request's cycle, whichever task it is on: a G0 plan until it returns, or a G1 build through CI, its reviews and fix rounds and the owner's merge until its pull request merges or closes; a review, fix round or successor inside a cycle takes none.${takeoverWork.unseenNote(context, docs, { deps, now: nowText(deps) })} The open-PR cap never frees a lane. Nothing running is stopped: wait for a cycle to end, or the owner raises the cap (toolkit governance, Live lanes).${gateStart.nextLaneText(state.lanePickRow(parentDoc, docs, board))} Nothing was written.`);
+  throw new ProgrammeError('LANE_CAP', `${role} not assigned: the lane cap${where} comes first, and every lane is in use (${cycles.length} of ${live}${cycles.length ? `: ${cycles.map(state.cycleText).join(', ')}` : ''}). A lane is one pull request's cycle, whichever task it is on: a G0 plan until it returns, or a G1 build through CI, its reviews and fix rounds and the owner's merge until its pull request merges or closes; a review, fix round or successor inside a cycle takes none.${takeoverWork.unseenNote(context, docs, { deps, now: nowText(deps) })} The open-PR cap never frees a lane. Nothing running is stopped: wait for a cycle to end, or the owner raises the cap (toolkit governance, Live lanes).${gateStart.nextLaneText(state.lanePickRow(parentDoc, docs, board))}${unread} Nothing was written.`);
 }
 
-// The task ahead of `issue` in the queue (state.queueAhead) and its own queue number, for gateStart.refuseOutOfOrder.
+// The tasks ahead of `issue` that can take a lane (state.tasksAhead) and its own queue number, for gateStart.refuseOutOfOrder.
 function queueAheadRead(context, parentDoc, issue, deps) {
   const docs = snapshotChildren(context, parentDoc);
-  return { ahead: state.queueAhead(parentDoc, docs, new state.BoardFactsReader({ store: context.store, now: nowText(deps) }).facts(parentDoc, docs), issue), own: queueNumbers.numberOf(parentDoc, issue) };
+  return { ahead: state.tasksAhead(parentDoc, docs, new state.BoardFactsReader({ store: context.store, now: nowText(deps) }).facts(parentDoc, docs), issue), own: queueNumbers.numberOf(parentDoc, issue) };
 }
 
 // The lane cap a start is held to (toolkit-controller-settings.cjs liveLanes): { live, cloud }, `live` the owner's count
@@ -911,7 +909,7 @@ function laneFacts(context, parentDoc, docs, deps) {
   try {
     const board = new state.BoardFactsReader({ store: context.store, now: nowText(deps) }).facts(parentDoc, docs);
     const { builds } = state.buildTasks(docs);
-    const [blocked, working] = [state.blockedTasks(parentDoc, docs), [...docs].flatMap(([issue, doc]) => workingChats(doc).map(session => ({ issue, session, queue: queueNumbers.numberOf(parentDoc, issue) })))];
+    const [blocked, working] = [state.blockedTasks(parentDoc, docs), [...docs].flatMap(([issue, doc]) => workingChats(doc).map(chat => ({ issue, ...chat, queue: queueNumbers.numberOf(parentDoc, issue) })))];
     return { lanes: { in_use: state.lanesInUse(parentDoc, docs, board), picks: takeoverWork.lanePicks(parentDoc, docs, board), chores: state.laneChores(parentDoc, docs, board, { limit: attentionCache.CHORES_LIMIT }),
       held: state.heldTasks(parentDoc, docs, board).slice(0, attentionCache.LANES_HELD_LIMIT), builds: builds.length > attentionCache.BUILDER_LIMIT ? null : builds, blocked: blocked.length > attentionCache.BUILDER_LIMIT ? null : blocked, working: working.length > attentionCache.BUILDER_LIMIT ? null : working } };
   } catch (error) {
@@ -953,7 +951,7 @@ function cacheOwnerStep(context, parentDoc, issue, result, deps = {}) {
 }
 
 // Its build, pick and chats at work, so a gate given this turn takes its build slot and no list asks to close a chat bound again.
-const workingChats = doc => [...new Set(state.workingGates(doc).map(entry => attentionCache.gateSessionHash(entry.session)))];
+const workingChats = doc => state.workingChats(doc).map(({ session, frees }) => ({ session: attentionCache.gateSessionHash(session), frees }));
 const cacheLanes = (context, issue, doc, deps, part = {}) => attentionCache.patchLanes(context.repository, issue, { builds: state.buildTasks(new Map([[issue, doc]])).builds, started: state.jobsOf(doc).live().length > 0, working: workingChats(doc), ...part }, deps);
 
 // The gate session entry an accepted gate-session, assign or reopen left, kept for the turn-end owed check as above, with its
@@ -1264,9 +1262,14 @@ function refuseHeadless(child, atHead, slice) {
 
 // The pull requests a task's jobs returned on, read live where no pass has seen the head (programme-job-heads.cjs), and
 // what a start needs of them: nothing, unless it takes a pull request (`forPr`) on a task with, or about to have, a slice.
+// A pull request is a task's own by the sweep's rule: its body names the task and this controller's account or a bot
+// opened it.
 function jobHeads(context) {
-  const { JobHeads } = require('./programme-job-heads.cjs');
-  return new JobHeads({ reader: new state.ProgrammeGraphReader({ transport: context.transport, repository: context.repository }), jobsOf: state.jobsOf, trainRows: require('./issue-closure.cjs').mergeTrainRows });
+  const { JobHeads, PullReads } = require('./programme-job-heads.cjs');
+  const { repository } = context;
+  const reader = new state.ProgrammeGraphReader({ transport: context.transport, repository, login: context.login || null, cloudOwner: context.cloudOwner ?? null });
+  return new JobHeads({ reader, pullReads: new PullReads({ transport: context.transport, repository, failure: state.ghFailure }), jobsOf: state.jobsOf, trainCarried: require('./issue-closure.cjs').trainCarried, facts: raw => state.graphPr(raw, repository),
+    claims: (pr, issue) => state.claimsIssue(pr.body, issue, pr.number, repository) && state.claimsFor(reader.ownAccount(), pr) });
 }
 const forPrHeads = (heads, doc, { slice, forPr }) => (forPr !== null && (state.jobsOf(doc).named || ![null, MAIN].includes(slice)) ? heads.seen(doc) : []);
 
@@ -1286,8 +1289,8 @@ function liveHead(context, child, returnId, slice) {
 // and no task PR holds a verdict for it or sits at it, the verdict may be on a merge train that carried
 // one of the task's PRs (trainReview). { verdict, head, link, pr } when found, else { checked: [PR
 // numbers looked at] } so the refusal names them. `child` is the document as the return's job sees it, and
-// `task` the whole one: a train carries any PR of the task, whichever job holds it.
-function g2Review(context, child, returnId, task, slice) {
+// `task` the whole one: a train carries any PR of the task, whichever job holds it. `heads` reads the train's members.
+function g2Review(context, child, returnId, { task, slice, heads }) {
   const finder = verdictFinder('a G2 return');
   const reader = new state.ProgrammeGraphReader({ transport: context.transport, repository: context.repository });
   const named = child.gate.returns.find(entry => entry.return_id === returnId)?.at_head;
@@ -1299,30 +1302,32 @@ function g2Review(context, child, returnId, task, slice) {
   if (found) return { verdict: found.verdict, head, link: found.link, pr: pr.number };
   // A task PR at the named head is the reviewed PR, verdict or not: no train is read for it.
   if (!full || (pr.number && (pr.live || reader.pullRequest(pr.number))?.head === full)) return { checked: pr.checked };
-  return trainReview(context, reader, task, full, pr.checked, finder);
+  return trainReview(context, { reader, child: task, head: full, checked: pr.checked, finder, heads });
 }
 
 // The verdict of a merge train PR that carried one of this task's PRs, for a G2 return made at the
 // train's head (a train's G2 is recorded on a member's task; the train itself is in no task's PR list).
 // GitHub's commit-to-PR list for the head only finds candidates; each counts only when, read live, its
-// head is the return's head, its member table lists one of the task's PRs (the tracked one, or one the
-// task lists not stored CLOSED), the train really carried that PR (issue-closure.cjs trainCarried) and
+// head is the return's head, its member table lists one of the task's PRs (the tracked one, one the task lists
+// not stored CLOSED, or one no pass has listed yet that is its own read live), the train really carried that PR
+// (issue-closure.cjs trainCarried) and
 // it holds a trusted verdict for the head. Two candidates that count refuse with PR_AMBIGUOUS; none
 // gives { checked } with the candidates added. A failed read throws GH_FAILED: there is no fallback.
 // The failure it prevents: a train's G2 that can never be consumed, or another task's review read here.
-function trainReview(context, reader, child, head, checked, finder) {
+function trainReview(context, { reader, child, head, checked, finder, heads }) {
   const { trainCarried } = require('./issue-closure.cjs');
   const tracked = child.pr?.number ? [child.pr.number] : [];
+  const closed = new Set((child.prs || []).filter(pr => pr?.state === 'CLOSED' && !tracked.includes(pr.number)).map(pr => pr.number));
   const own = new Set([...tracked, ...checked, ...(child.prs || []).filter(pr => pr?.state !== 'CLOSED').map(pr => pr.number)].filter(number => Number.isSafeInteger(number)));
-  if (!own.size) return { checked };
-  const candidates = reader.commitPullRequests(head).filter(number => !checked.includes(number));
+  const candidates = heads.numbersAt(head).filter(number => !checked.includes(number));
   const members = new Map();
   const member = number => { if (!members.has(number)) members.set(number, reader.pullRequest(number)); return members.get(number); };
   const counted = [];
   for (const number of candidates) {
     const train = reader.pullRequest(number);
     if (train?.head !== head || !Array.isArray(train.train)) continue;
-    if (!train.train.some(row => own.has(row.pr) && trainCarried(train, member(row.pr), row.head))) continue;
+    const carried = train.train.filter(row => !closed.has(row.pr) && trainCarried(train, member(row.pr), row.head));
+    if (!carried.some(row => own.has(row.pr)) && !carried.some(row => heads.claimed(row.pr, child.issue))) continue;
     const found = finder.verdictFor(prComments(context, number), head);
     if (found) counted.push({ verdict: found.verdict, head, link: found.link, pr: number });
   }
@@ -1808,7 +1813,7 @@ const commands = {
       refuseUnstartedAgentUat(context, parentDoc, args.role);
       const successor = start.supersede && gate?.role === 'G1' && gateStart.SUCCESSOR_STATES.includes(gate.state) && !state.isFinished(outcome, current);
       const replaces = start.supersede && gate?.role === args.role && gateStart.SUCCESSOR_STATES.includes(gate.state);
-      skipped = refuseStart(context, parentDoc, { issue: args.issue, role: args.role, forPr: start.forPr, successor, replaces, queueSkip: args['queue-skip'] ?? null, again: gateStart.assignCommand({ issue: args.issue, role: args.role, assignment: args.assignment, supersede: start.supersede, slice: start.slice }),
+      skipped = refuseStart(context, parentDoc, { issue: args.issue, role: args.role, forPr: start.forPr, successor, replaces, queueSkip: args['queue-skip'] ?? null, queueFull: args['queue-full'] ?? null, again: gateStart.assignCommand({ issue: args.issue, role: args.role, assignment: args.assignment, supersede: start.supersede, slice: start.slice }),
         next: doc => state.assignGate(doc || state.newChild({ repository: context.repository, outcome }), start) }, deps);
     }
     const files = context.store.listJournals(args.issue);
@@ -1817,7 +1822,7 @@ const commands = {
     const result = context.store.mutate('child', args.issue, {
       writer, parentDoc, create: () => state.newChild({ repository: context.repository, outcome }),
       change: doc => {
-        const next = gateStart.noteQueueSkip(state.assignGate(doc, { ...start, seen: forPrHeads(heads, doc, start) }), args.assignment, skipped);
+        const next = gateStart.noteQueueAnswer(state.assignGate(doc, { ...start, seen: forPrHeads(heads, doc, start) }), args.assignment, skipped);
         sessionsDropped = gateSessionDrops(doc, next);
         return next && markJournalsSeen(next, files);
       },
@@ -1839,7 +1844,7 @@ const commands = {
     let skipped = null;
     if (gate?.state === 'RETIRED') {
       refuseUnstartedAgentUat(context, parentDoc, args.role || gate.role);
-      skipped = refuseStart(context, parentDoc, { issue: args.issue, role: args.role || gate.role, forPr: again.forPr, queueSkip: args['queue-skip'] ?? null,
+      skipped = refuseStart(context, parentDoc, { issue: args.issue, role: args.role || gate.role, forPr: again.forPr, queueSkip: args['queue-skip'] ?? null, queueFull: args['queue-full'] ?? null,
         again: gateStart.reopenCommand({ issue: args.issue, role: args.role || gate.role, assignment: args.assignment, slice: again.slice }),
         next: doc => doc && state.reopenGate(doc, again) }, deps);
     }
@@ -1847,7 +1852,7 @@ const commands = {
     let sessionsDropped = [];
     const heads = jobHeads(context);
     const result = context.store.mutate('child', args.issue, { writer, parentDoc, change: doc => {
-      const next = gateStart.noteQueueSkip(state.reopenGate(doc, { ...again, seen: forPrHeads(heads, doc, again) }), args.assignment, skipped);
+      const next = gateStart.noteQueueAnswer(state.reopenGate(doc, { ...again, seen: forPrHeads(heads, doc, again) }), args.assignment, skipped);
       sessionsDropped = gateSessionDrops(doc, next);
       return markJournalsSeen(next, files);
     } });
@@ -2013,11 +2018,13 @@ const commands = {
       change = doc => state.recordReturn(doc, { returnId: args.record, assignment: args.assignment, atHead, seen: atHead && state.jobsOf(doc).named ? heads.seen(doc, atHead) : [] });
     } else {
       const stored = context.store.read('child', args.issue).doc;
-      // The return is judged inside the job that holds it, by that job's own gate, review and pull requests. With several
-      // jobs, whose pull request is whose is read live first, where a return's head is one no pass has seen.
+      // The return is judged inside the job that holds it, by that job's own gate, review and pull requests. The pull
+      // request its head was made on is read live first where no pass has seen that head, with several jobs also whose
+      // pull request every other unseen returned head is.
       const holder = state.jobsOf(stored).ofReturn(args.consume);
       const judges = args.verdict === 'ACCEPT' || (args.verdict === 'REOPEN' && holder !== null && state.jobsOf(stored).view(holder).gate.role === 'G2');
-      const seen = judges && holder !== null && state.jobsOf(stored).named ? heads.seen(stored) : [];
+      const atHead = holder === null ? null : state.jobsOf(stored).view(holder).gate.returns.find(entry => entry.return_id === args.consume).at_head;
+      const seen = !judges || holder === null ? [] : state.jobsOf(stored).named ? heads.seen(stored, atHead) : heads.at(stored, atHead);
       const task = withHeads(stored, seen);
       const child = holder === null ? task : state.jobsOf(task).judged(holder);
       // An unknown return reads nothing (consumeReturn refuses it). A REOPEN whose PR is ambiguous still
@@ -2027,7 +2034,7 @@ const commands = {
       const built = known && args.verdict === 'ACCEPT' && child.gate.role === 'G1' ? liveHead(context, child, args.consume, sliced) : null;
       const head = built ? built.head : undefined;
       const g2 = () => {
-        try { return g2Review(context, child, args.consume, task, sliced); } catch (error) { if (error.code === 'PR_AMBIGUOUS' && args.verdict === 'REOPEN') return null; throw error; }
+        try { return g2Review(context, child, args.consume, { task, slice: sliced, heads }); } catch (error) { if (error.code === 'PR_AMBIGUOUS' && args.verdict === 'REOPEN') return null; throw error; }
       };
       const review = known && child.gate.role === 'G2' && ['ACCEPT', 'REOPEN'].includes(args.verdict) ? g2()
         : head && !child.review.verdicts.some(item => item.verdict === 'PASSED' && item.head === head) ? g1Carry(context, built.number, head) : undefined;

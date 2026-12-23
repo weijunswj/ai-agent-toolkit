@@ -38,8 +38,9 @@
 //   left and no prerequisite, for the kept-through-compaction block), and the tasks the open-PR cap counts as builds (`builds`: each task number
 //   and the pull request number its document tracks or null, programme-state.cjs buildTasks; optional, an older cache
 //   holds none) and the tasks another open task blocks, whose work that cap leaves out (`blocked`, programme-state.cjs
-//   blockedTasks; optional as `builds` is), for the turn-end free build slot check, and the chats with live work (`working`: each task number, its queue number or null, and
-//   the host session as a hash only, programme-state.cjs workingGates), so the turn-end check asks for no close or archive
+//   blockedTasks; optional as `builds` is), for the turn-end free build slot check, and the chats with live work (`working`: each task number, its queue number or null,
+//   the host session as a hash only, and the slice whose interrupt frees a lane (`frees`, false for none, null when an older writer left it
+//   out), gate-chat-close.cjs workingChats), so the turn-end check asks for no close or archive
 //   of a chat that went on under a newer assignment; unknown reads as null, never none. With when they were read (`lanes_as_of`). Written with the owner steps; a list that could not be read
 //   is `lanes: null` with a reason code. Optional like `owner_steps`.
 // - the gate sessions `programme.cjs gate-session` recorded from this computer, one file per
@@ -74,6 +75,8 @@ const LANE_PICKS = require('./landing-route.cjs').OPEN_PR_CAP;
 const CHORES_LIMIT = 8;
 // The most held tasks the lanes part keeps; a longer list is malformed (more than any live lane setting).
 const LANES_HELD_LIMIT = 50;
+// A slice's name (programme-jobs.cjs), the task's own job's included.
+const SLICE = /^[a-z0-9][a-z0-9-]{0,39}$/;
 const CHORE_KINDS = Object.freeze(['merge', 'returned', 'quiet', 'note', 'rows', 'findings', 'close']);
 // At most this many waiting tasks are kept, each with at most WAIT_ON_LIMIT prerequisites.
 const WAIT_LIMIT = 200;
@@ -216,8 +219,8 @@ function decidedOf(value) {
 
 // The lanes in use, the next tasks for a free lane, the controller's chores, the held tasks and the builds: { in_use,
 // picks: [{ issue, pr }], chores: { items: [{ issue, kind }], count }, held: [issue] or null, builds: [{ issue, pr, since, fix }] or null,
-// blocked: [{ issue, pr, on: [issue] }] or null, working: [{ issue, session, queue }] or null }, when well formed, else null. A cache an older Toolkit wrote has no `held`, `builds`, `blocked` or
-// `working`, or no `since` and `fix` in a build, or no `queue` on a working chat; that and null read as null (unknown, never none).
+// blocked: [{ issue, pr, on: [issue] }] or null, working: [{ issue, session, queue, frees }] or null }, when well formed, else null. A cache an older Toolkit wrote has no `held`, `builds`, `blocked` or
+// `working`, or no `since` and `fix` in a build, or no `queue` or `frees` on a working chat; that and null read as null (unknown, never none).
 function lanesOf(value) {
   if (!value || typeof value !== 'object' || Array.isArray(value) || !Number.isSafeInteger(value.in_use) || value.in_use < 0) return null;
   if (!Array.isArray(value.picks) || value.picks.length > LANE_PICKS) return null;
@@ -269,8 +272,9 @@ function lanesOf(value) {
     working = [];
     for (const entry of value.working) {
       if (!entry || typeof entry !== 'object' || Array.isArray(entry) || !positive(entry.issue) || !/^[0-9a-f]{32}$/.test(String(entry.session)) || !(entry.queue === undefined || entry.queue === null || entry.queue === 0 || positive(entry.queue))
+        || !([undefined, null, false].includes(entry.frees) || (typeof entry.frees === 'string' && SLICE.test(entry.frees)))
         || working.some(other => other.issue === entry.issue && other.session === entry.session)) return null;
-      working.push({ issue: entry.issue, session: entry.session, queue: entry.queue ?? null });
+      working.push({ issue: entry.issue, session: entry.session, queue: entry.queue ?? null, frees: entry.frees ?? null });
     }
   }
   return { in_use: value.in_use, picks, chores: { items, count: chores.count }, held, builds, blocked, working };
@@ -444,7 +448,7 @@ function patchBuilders(repository, issue, entries, deps = {}) {
 }
 
 // After an accepted controller write on one task, that task's part of the lanes: its builds (`builds`: its
-// buildTasks entries, one per slice at build, none when nothing builds), its chats with live work (`working`: session hashes), the tasks
+// buildTasks entries, one per slice at build, none when nothing builds), its chats with live work (`working`: each session hash with the slice whose interrupt frees a lane), the tasks
 // that block it (`blocked`: its blockedTasks entry, null when none does, left out to keep what is held; once the task itself is `finished` it blocks no other), and,
 // once it has a live gate (`started`), it leaves the picks, so the turn-end free build slot check neither names
 // a task started this turn nor counts its slot as free. A builds, blocked or working list the cache does not hold stays
@@ -460,7 +464,7 @@ function patchLanes(repository, issue, { builds: own = [], blocked = undefined, 
     ?.map(entry => (finished ? { ...entry, on: entry.on.filter(number => number !== issue) } : entry)).filter(entry => entry.on.length) ?? null;
   // The task keeps the queue number the last whole write gave it; the next whole write reads it afresh.
   const queue = before.lanes.working?.find(entry => entry.issue === issue)?.queue ?? null;
-  const atWork = patched(before.lanes.working, [...new Set(working)].map(session => ({ issue, session, queue })));
+  const atWork = patched(before.lanes.working, working.map(({ session, frees }) => ({ issue, session, queue, frees })));
   const lanes = lanesOf({ ...before.lanes, picks: started ? before.lanes.picks.filter(entry => entry.issue !== issue) : before.lanes.picks, builds, blocked: waits, working: atWork });
   if (!lanes) return false;
   if (JSON.stringify(lanes) === JSON.stringify(before.lanes)) return true;

@@ -56,7 +56,7 @@ const LEG_SETS = Object.freeze({ legs: LEG_JOBS, gate: TEST_JOBS, validate: REQU
 const VERIFY_JOB_SETS = Object.freeze(['gate', 'validate', 'tests']);
 const JOB_ORDER = Object.freeze(['route', ...TEST_JOBS, 'issue-closure', 'gate', 'validate']);
 // The hook-pack groups: each matrix member runs the families joined by +.
-const HOOK_PACK_LINUX_GROUPS = Object.freeze(['attribution+closure-powershell+gate-chat+governance+governance-session+merge+merge-folder+merge-launch+owner-replies+push', 'closure-matrix+closure-shell+env-edit+fault+fault-stall-screen', 'fault-stall+merge-sequence+merge-train', 'fault-stall-closure+issue-closure+merge-auto']);
+const HOOK_PACK_LINUX_GROUPS = Object.freeze(['attribution+closure-powershell+closure-shell+fault+gate-chat+governance+governance-session', 'closure-matrix+fault-stall-screen+merge-folder', 'env-edit+fault-stall-closure+issue-closure', 'fault-stall+merge-sequence', 'merge+merge-auto+merge-launch+merge-train+owner-replies+push']);
 const HOOK_PACK_WINDOWS_GROUPS = Object.freeze(['attribution+issue-closure', 'closure-matrix', 'closure-powershell+merge-auto', 'closure-shell+fault', 'env-edit+governance+owner-replies', 'fault-stall+governance-session', 'fault-stall-closure+gate-chat+merge-folder', 'fault-stall-screen+merge-launch', 'merge+merge-train', 'merge-sequence', 'push']);
 // GitHub cuts a check name after this many characters (97 and "..."), and a cut name is no longer the
 // job's, so every job a light run reuses has a name that stays whole (checkNameErrors).

@@ -21,10 +21,13 @@ const LETTERS = 'ABCDEFGH';
 const MAX_SENTENCES = 2;
 // The notes the turn-end owed check (toolkit-owed-check-hook.cjs) stops a controller's turn with once, when
 // its reply breaks the reply format (replyNote below).
+// What to do about a start the owner said No to: the one home of these words, here and at the turn end
+// (toolkit-claude-waiting-launches.cjs HELD_STEPS).
+const HELD_START = 'Start it only once the owner says yes, and never ask again: name in your closing message, once and in one plain line, the work that waits on their No. If it is no longer needed, say so on its task.';
 const REPLY_NOTES = Object.freeze({
   DOT_ADDED: 'Toolkit owed check: your last reply put a lone "." line after other text. The "." stands alone: a turn-end reply is only "." when no step is the owner\'s, only the **Needs you:** list when one is, or a direct answer to the owner\'s question. Now reply with only "." (or only the **Needs you:** list), without restating the rest.',
   EMPTY_NEEDS_YOU: 'Toolkit owed check: your last reply printed a **Needs you:** heading with no numbered item under it. With no owner step the reply is a bare ".", with no heading; with one, each step is a numbered item under the heading. Now reply with only "." (or only the **Needs you:** numbered list), without restating the rest.',
-  START_ASK: 'Toolkit owed check: your last reply asks the owner to say "start" or "go" for a gate. That is never their step. A parked gate gets its go-ahead from you now, as a message, in any turn; a gate nobody started is yours to start in a turn the app allows, and the owner\'s next message opens one whatever it says (this check shows them that line itself). A start the app\'s safety check or auto mode refused waits the same way and needs no yes: the owner\'s next message starts it. Only a start the owner said No to stays theirs. Do what this turn allows now, then reply with the **Needs you:** list without that item, or with only "." when nothing is left.',
+  START_ASK: 'Toolkit owed check: your last reply asks the owner to say "start" or "go" for a gate. That is never their step. A parked gate gets its go-ahead from you now, as a message, in any turn; a gate nobody started is yours to start in a turn the app allows, and the owner\'s next message opens one whatever it says (this check shows them that line itself). A start the app\'s safety check or auto mode refused waits the same way and needs no yes: the owner\'s next message starts it. A start the owner said No to is held. ' + HELD_START + ' Do what this turn allows now, then reply with the **Needs you:** list without that item, or with only "." when nothing is left.',
 });
 // A Needs-you item that asks the owner to say a starting word for a gate, and for nothing else (asksToStart): it
 // gives a starting word to say (START_WORD) about a gate (GATE_WORD), and either the words to say start a gate
@@ -39,9 +42,6 @@ const STARTS_GATE = new RegExp(`\\b(?:start|launch|open|park|begin|run|resume)(?
 const APPROVAL_WORD = /\b(?:merg|deploy|releas|publish|delet|remov|approv|confirm)|\bland(?:ing)?\b|\blive\b|\bserver\b/i;
 // Lettered choices, a question, or money.
 const CHOICE_OR_MONEY = /\*\*[A-H]\.|\([A-H][,)]|\b[A-H](?:\/| or )[B-H]\b|\?(?=[\s*"')]|$)|\$\d|\bcosts?\b|\bpaid\b|\bspend/i;
-// A start the owner said No to: only they bring it up again. One the app's safety check or auto mode refused is no
-// such step: it waits for the owner's next message like any other (#1808 row 214, PR 2268 G2 M2).
-const OWNER_NO = /\b(?:you|the owner) (?:said no|declined|turned (?:it |this )?down|rejected)\b/i;
 // A message for another chat, or a chat of their own to open, as in an owner test.
 const THEIR_CHAT = /\bin (?:the|another|its) (?!desktop\b|app\b)[^.:;,\n]{0,60}?\b(?:chat|session)\b|\bin a (?:new|fresh) (?:\w+ )?chat,? (?:type|say|send|run|paste)\b|(?:[:.,][\s*]*|\b(?:then|and) )(?:start|open) a (?:new|fresh) (?:\w+ )?chat\b/i;
 // A limit of theirs, a standing OK, or a plan they say is right. The ask must be the limit or the OK itself: a cap they
@@ -52,8 +52,9 @@ const THEIR_LIMIT = new RegExp(`\\b(?:raise|raising|lift|increase|bump|change|pa
 // A step only they can do, which the item opens with.
 const THEIR_STEP = /\*\*(?:Update|Install|Sign in|Log in|Trust)\b/i;
 // Always the owner's, as their own kinds (#1808 row 169: a standing OK and a short third lane were sent back as start
-// asks).
-const OWNERS_CALL = [CHOICE_OR_MONEY, OWNER_NO, THEIR_CHAT, THEIR_LIMIT, THEIR_STEP];
+// asks). A start is never one, whoever refused it: one the app refused waits for the owner's next message, and one the
+// owner said No to is held (#1808 rows 214 and 223, PR 2268 G2 M2 and M3).
+const OWNERS_CALL = [CHOICE_OR_MONEY, THEIR_CHAT, THEIR_LIMIT, THEIR_STEP];
 // A Needs-you heading line (emptyNeedsYou): "Needs you" at the start of a line, bold or not, as a Markdown
 // heading or not, then a colon inside or after the bold; a Markdown heading may leave the colon out. The
 // groups are the heading mark, the bold mark, the colon inside the bold, and the rest of the line.
@@ -258,4 +259,4 @@ function needsYouRest(line) {
 
 const ownerFormat = Object.freeze(new OwnerFormat());
 
-module.exports = Object.freeze({ ATX_HEADING, LETTERS, MAX_SENTENCES, REPLY_NOTES, OwnerFormat, OwnerFormatError, fenceStep, needsYouRest, ownerFormat, replyLines });
+module.exports = Object.freeze({ ATX_HEADING, HELD_START, LETTERS, MAX_SENTENCES, REPLY_NOTES, OwnerFormat, OwnerFormatError, fenceStep, needsYouRest, ownerFormat, replyLines });

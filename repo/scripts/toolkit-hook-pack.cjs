@@ -38,9 +38,10 @@ const crypto = require('node:crypto');
 const { spawn, spawnSync } = require('node:child_process');
 const { GitBash } = require('./toolkit-git-bash.cjs');
 const { removeHeld } = require('./toolkit-held-remove.cjs');
-const { KNOWN_BAD_DAYS, agedKnownBad, closedIssueRows, githubIssue, knownBadHosts } = require('./toolkit-hook-pack-known-bad.cjs');
+const { KNOWN_BAD_DAYS, agedKnownBad, closedIssueRows, githubIssue } = require('./toolkit-hook-pack-known-bad.cjs');
 const { contextProblems, expectErrors, ownerMessageProblems, expectationChanges, explainedRows, fillPins, pinValue } = require('./toolkit-hook-pack-expectations.cjs');
 const { GIT_SHAPES } = require('./toolkit-hook-pack-git-shapes.cjs');
+const { failureKind, revertReport, scoreboard } = require('./toolkit-hook-pack-report.cjs');
 
 const ROOT = path.resolve(__dirname, '..', '..');
 const CORPUS_REL = 'repo/tests/hook-pack/corpus';
@@ -199,8 +200,8 @@ function fixtureErrors(fixture) {
   const settings = require('./toolkit-controller-settings.cjs');
   if (fixture.lanes !== undefined && (!Array.isArray(fixture.attention_net) || !fixture.lanes || typeof fixture.lanes !== 'object' || !Number.isInteger(fixture.lanes.in_use) || fixture.lanes.in_use < 0
     || !issues(fixture.lanes.picks) || !Array.isArray(fixture.lanes.builds) || !issues(fixture.lanes.builds.map(entry => entry?.issue ?? entry)) || fixture.lanes.builds.some(entry => typeof entry === 'object' && (Object.keys(entry).sort().join() !== 'hours_ago,issue' || !(entry.hours_ago > 0))) || Object.keys(fixture.lanes).some(key => !['in_use', 'picks', 'builds', 'working', 'live'].includes(key))
-    || (fixture.lanes.working !== undefined && (!Array.isArray(fixture.lanes.working) || fixture.lanes.working.some(entry => !Number.isInteger(entry?.issue) || typeof entry.session !== 'string' || !(entry.queue === undefined || (Number.isInteger(entry.queue) && entry.queue >= 1)) || Object.keys(entry).some(key => !['issue', 'session', 'queue'].includes(key))))) || (fixture.lanes.live !== undefined && (fixture.repo?.governance !== 'enabled' || !(Number.isInteger(fixture.lanes.live) && fixture.lanes.live >= 1 && fixture.lanes.live <= settings.MAX_LANES))))) {
-    errors.push(`fixture.lanes needs attention_net, and is { in_use, picks: [issue], builds: [issue or { issue, hours_ago }], working?: [{ issue, session }], live? }: the lanes part of the attention cache, its picks by queue number, the builds (handed out that many hours ago, else at a time not known) and the chats with live work (not given: not known); live, in an enabled repository, is this computer's live lanes, 1 to ${settings.MAX_LANES}`);
+    || (fixture.lanes.working !== undefined && (!Array.isArray(fixture.lanes.working) || fixture.lanes.working.some(entry => !Number.isInteger(entry?.issue) || typeof entry.session !== 'string' || !(entry.queue === undefined || (Number.isInteger(entry.queue) && entry.queue >= 1)) || Object.keys(entry).some(key => !['issue', 'session', 'queue', 'frees'].includes(key)) || !(entry.frees === undefined || entry.frees === false || typeof entry.frees === 'string')))) || (fixture.lanes.live !== undefined && (fixture.repo?.governance !== 'enabled' || !(Number.isInteger(fixture.lanes.live) && fixture.lanes.live >= 1 && fixture.lanes.live <= settings.MAX_LANES))))) {
+    errors.push(`fixture.lanes needs attention_net, and is { in_use, picks: [issue], builds: [issue or { issue, hours_ago }], working?: [{ issue, session, queue?, frees? }], live? }: the lanes part of the attention cache, its picks by queue number, the builds (handed out that many hours ago, else at a time not known) and the chats with live work (not given: not known); live, in an enabled repository, is this computer's live lanes, 1 to ${settings.MAX_LANES}`);
   }
   errors.push(...require(path.join(ROOT, 'repo', 'tests', 'support', 'landing-facts.cjs')).packErrors(fixture, LANDINGS));
   if (fixture.desktop_self !== undefined && (!fixture.desktop_self || typeof fixture.desktop_self !== 'object' || Array.isArray(fixture.desktop_self))) errors.push('fixture.desktop_self must be an object of fields for this session\'s own desktop file');
@@ -234,7 +235,7 @@ function fixtureErrors(fixture) {
   if (fixture.closure_delay_ms !== undefined && (!Number.isInteger(fixture.closure_delay_ms) || fixture.closure_delay_ms < 1 || fixture.closure_delay_ms > 60000)) errors.push('closure_delay_ms must be bounded');
   if (fixture.start_delay_ms !== undefined && (!Number.isInteger(fixture.start_delay_ms) || fixture.start_delay_ms < 1 || fixture.start_delay_ms > 5000)) errors.push('start_delay_ms must be bounded');
   if (fixture.closure_transport !== undefined && !['missing', 'signed-out'].includes(fixture.closure_transport)) errors.push('closure_transport must name an isolated failure');
-  if (fixture.issue_closure !== undefined && (!['open-child', 'closed-child', 'nested-open', 'unavailable', 'target-pr', 'missing-gone', 'retained-title', 'train-members', 'train-carried', 'train-carried-diverged', 'train-ejected', 'train-sibling', 'train-sibling-row', 'owner-test-recorded', 'owner-test-unrecorded', 'owner-test-outsider', 'owner-test-edited', 'rows-left', 'rows-table-split-strike', 'rows-table-summary-pipe', 'rows-table-settled', 'merging-train-two-closes'].includes(fixture.issue_closure) || !fixture.repo)) errors.push('fixture.issue_closure needs a repository and a supported native child state');
+  if (fixture.issue_closure !== undefined && (!['open-child', 'closed-child', 'nested-open', 'unavailable', 'target-pr', 'missing-gone', 'retained-title', 'train-members', 'train-carried', 'train-carried-diverged', 'train-ejected', 'train-sibling', 'train-sibling-row', 'owner-test-recorded', 'owner-test-unrecorded', 'owner-test-outsider', 'owner-test-edited', 'rows-left', ...rowsTable().KINDS, 'merging-train-two-closes'].includes(fixture.issue_closure) || !fixture.repo)) errors.push('fixture.issue_closure needs a repository and a supported native child state');
   if (fixture.train_bump_files !== undefined && (!/^train-/.test(String(fixture.issue_closure)) || !Array.isArray(fixture.train_bump_files) || !fixture.train_bump_files.length
     || fixture.train_bump_files.some(entry => !entry || typeof entry.filename !== 'string' || entry.status !== 'modified' || typeof entry.patch !== 'string'
       || Object.keys(entry).some(key => !['filename', 'status', 'patch'].includes(key))))) errors.push('fixture.train_bump_files needs a train issue_closure and entries { filename, status: modified, patch }: the other files the train\'s bump commit changes');
@@ -528,6 +529,7 @@ function git(cwd, args, options = {}) {
 }
 
 const transcripts = () => require(path.join(ROOT, 'repo', 'tests', 'hook-pack', 'long-transcript.cjs'));
+const rowsTable = () => require(path.join(ROOT, 'repo', 'tests', 'hook-pack', 'rows-table.cjs'));
 class Fixture {
   #pluginRoot; // the plugin copy the row's hooks run from, for a fixture value read from it
   constructor(dir, spec = {}, { pluginRoot = null } = {}) {
@@ -591,7 +593,7 @@ class Fixture {
       // The lanes part (none unless given): the picks by queue number and the builds, each tracking no pull request.
       const named = spec.lanes || { in_use: 0, picks: [], builds: [] };
       const lanes = { in_use: named.in_use, picks: named.picks.map(issue => ({ issue, pr: null })), chores: { items: [], count: 0 }, held: [],
-        builds: named.builds.map(entry => ({ issue: entry.issue ?? entry, pr: null, since: entry.hours_ago ? this.#now(entry.hours_ago * 3600000).toISOString() : null, fix: null })), ...(named.working ? { working: named.working.map(entry => ({ issue: entry.issue, session: cache.gateSessionHash(entry.session), queue: entry.queue ?? null })) } : {}) };
+        builds: named.builds.map(entry => ({ issue: entry.issue ?? entry, pr: null, since: entry.hours_ago ? this.#now(entry.hours_ago * 3600000).toISOString() : null, fix: null })), ...(named.working ? { working: named.working.map(entry => ({ issue: entry.issue, session: cache.gateSessionHash(entry.session), queue: entry.queue ?? null, ...(entry.frees === undefined ? {} : { frees: entry.frees }) })) } : {}) };
       cache.writeCache(repository, { complete: true, net, ownerSteps, ...(agentUats ? { agentUats, waits } : {}), builders, lanes, holder: spec.attention_holder || null, heldLandings: this.#heldLandings(spec) }, { home: this.home });
       // A fresh cache whose agent-UAT list was read earlier, as an ack or dispose leaves it (they rewrite
       // the findings and keep the list as it was read).
@@ -854,14 +856,8 @@ class Fixture {
       parent.body = ['## DONE WHEN', '', '- [x] the first row', '- [ ] the second row', ''].join('\n');
       result[`repos/${repository}/issues/1/timeline?per_page=100&page=1`] = [];
     }
-    // Issue 1 has rows set: its drawn ROWS table shows row 1 done and row 2 as `rows-table-*` names it
-    // (PR 1935 G2 L6): `split-strike` struck in two parts (open on GitHub), `summary-pipe` hidden in a
-    // summary-like line holding pipes (both must keep a closing word waiting), `settled` dropped whole.
-    if (/^rows-table-/.test(spec.issue_closure)) {
-      const row2 = { 'split-strike': '| \u2b1c 2 | ~~**S2** the second~~ row ~~left~~ |  |', 'summary-pipe': '9 of 9 | \u2b1c 2 | **S2** the second row |',
-        settled: '| \u2b1c 2 | ~~**S2** the second row~~ |  |' }[spec.issue_closure.replace(/^rows-table-/, '')];
-      parent.body = ['## DONE WHEN', '', '<!-- AI-AGENT-TOOLKIT:programme-state:BEGIN ROWS v2 toolkit=3.270.2 sha256=a371a0d93a6b -->', '| Row | What | PRs |', '|---|---|---|',
-        '| \u2705 1 | **S1** the first row |  |', row2, '', '1 of 1 \u00b7 rows set', '<!-- AI-AGENT-TOOLKIT:programme-state:END ROWS -->', ''].join('\n');
+    if (rowsTable().KINDS.includes(spec.issue_closure)) {
+      parent.body = rowsTable().page(spec.issue_closure);
       result[`repos/${repository}/issues/1/timeline?per_page=100&page=1`] = [];
     }
     if (/^train-/.test(spec.issue_closure)) Object.assign(result, this.#mergedTrainFixture(repository, spec.issue_closure.replace(/^train-/, ''), spec.train_bump_files || []));
@@ -1393,22 +1389,6 @@ function meets(row, host, observed) {
   return expect.reason === observed.reason;
 }
 
-function failureKind(row, host, observed) {
-  const expect = row.expect_by_host?.[host] || row.expect;
-  if (observed.problems.length) return observed.problems.join('; ');
-  const context = contextProblems(expect, observed.context);
-  if (context.length) return context.join('; ');
-  if (expect.decision === 'allow' && observed.decision === 'deny') return `false block (refused by ${observed.reason})`;
-  if (expect.decision === 'allow' && observed.decision === 'ask') return `false block (asked by ${observed.reason})`;
-  if (expect.decision === 'ask' && observed.decision === 'deny') return `false block (refused by ${observed.reason})`;
-  if (expect.decision === 'deny' && observed.decision === 'ask') return `leak (asked instead of refused, by ${observed.reason})`;
-  if ((expect.decision === 'deny' || expect.decision === 'ask') && observed.decision === 'allow') return `leak (allowed${observed.failed.length ? `; ${observed.failed.join(', ')} failed and the host ran the call` : ''})`;
-  if (expect.no_failure && observed.decision === 'allow' && observed.failed?.length) return `allowed, but ${observed.failed.join(', ')} failed: the host shows a hook error line`;
-  if (expect.granted !== undefined && observed.decision === 'allow' && observed.granted !== expect.granted) return expect.granted ? 'allowed, but no hook told the host "allow" (its permission check still runs)' : 'a hook told the host "allow", skipping its permission check';
-  if (expect.reason === undefined) return `refused only because ${observed.reason.replace(/:failure$/, '')} itself failed; a row that expects that names the reason`;
-  return `${observed.decision === 'ask' ? 'asked' : 'refused'} by ${observed.reason}, expected ${expect.reason}`;
-}
-
 async function pool(items, concurrency, work) {
   const results = new Array(items.length);
   let next = 0;
@@ -1478,48 +1458,6 @@ async function run(options, out = process.stdout) {
   } finally {
     fs.rmSync(scratch, { recursive: true, force: true });
   }
-}
-
-function scoreboard(results, seconds, { budgetSeconds, verbose, concurrency, familySeconds }, out) {
-  const families = new Map();
-  const lines = [];
-  let bad = 0;
-  for (const { row, host, observed, met } of results) {
-    const entry = families.get(row.family) || { cases: 0, pass: 0, knownBad: 0, falseBlocks: 0, leaks: 0, other: 0 };
-    families.set(row.family, entry);
-    entry.cases += 1;
-    const knownBad = knownBadHosts(row).includes(host);
-    if (!knownBad && met) entry.pass += 1;
-    else if (knownBad && !met) entry.knownBad += 1;
-    else if (knownBad) { bad += 1; entry.other += 1; lines.push(`NOW PASSES ${row.id} on ${host}: mark it passing there (lane: ${row.lane})`); }
-    else {
-      bad += 1;
-      const kind = failureKind(row, host, observed);
-      if (kind.startsWith('false block')) entry.falseBlocks += 1; else if (kind.startsWith('leak')) entry.leaks += 1; else entry.other += 1;
-      lines.push(`FAIL ${row.id} on ${host}: ${kind}`);
-      if (verbose && observed.text && !(row.expect_by_host?.[host] || row.expect).context_contains && !(row.expect_by_host?.[host] || row.expect).context_excludes) lines.push(`  ${observed.decision === 'ask' ? 'ask' : 'refusal'}: ${observed.text.replace(/\s+/g, ' ').slice(0, 400)}`);
-    }
-  }
-  out.write('family          cases  pass  known-bad  false-blocks  leaks  other  seconds\n');
-  for (const [name, entry] of [...families].sort()) {
-    out.write(`${name.padEnd(15)} ${String(entry.cases).padStart(5)} ${String(entry.pass).padStart(5)} ${String(entry.knownBad).padStart(10)} ${String(entry.falseBlocks).padStart(13)} ${String(entry.leaks).padStart(6)} ${String(entry.other).padStart(6)} ${(familySeconds.get(name) || 0).toFixed(1).padStart(8)}\n`);
-  }
-  out.write(`Family seconds add up each row's own time; ${concurrency} row(s) ran at a time.\n`);
-  for (const line of lines) out.write(`${line}\n`);
-  out.write(`${results.length} case(s) in ${seconds.toFixed(1)} s on ${process.platform}.\n`);
-  if (budgetSeconds && seconds > budgetSeconds) { out.write(`The pack took longer than its ${budgetSeconds} s budget.\n`); bad += 1; }
-  return bad ? 1 : 0;
-}
-
-function revertReport(results, against, seconds, out, verbose = false) {
-  let bad = 0;
-  for (const { row, host, observed, met } of results) {
-    if (met) { bad += 1; out.write(`NOT PROVED ${row.id} on ${host}: it already passes at ${against}, so it does not show the fix\n`); }
-    else out.write(`proved ${row.id} on ${host}: fails at ${against} (${failureKind(row, host, observed)})\n`);
-    if (verbose) out.write(`  outcome: ${JSON.stringify(observed)}\n`);
-  }
-  out.write(`${results.length} case(s) against ${against} in ${seconds.toFixed(1)} s.\n`);
-  return bad ? 1 : 0;
 }
 
 // ---- Expectation changes ----

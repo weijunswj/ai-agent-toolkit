@@ -1049,7 +1049,7 @@ test('both banks put Keep current first and keep the other choices in their orig
     updateReports: ['enable', 'disable', 'keep'],
     updateReportRetention: ['default', 'custom', 'keep'],
     codexDocLimit: ['enable', 'disable', 'keep'],
-    codexHelperCapacity: ['one-helper', 'root-only', 'custom', 'keep', 'migrate', 'remove'],
+    codexHelperCapacity: ['one-helper', 'root-only', 'custom', 'keep', 'remove'],
     codexPluginAutoRefresh: ['enable', 'disable', 'keep'],
     codexPluginBehavior: ['install', 'instructions', 'keep'],
     claudeTopology: ['root-only', 'broader-native', 'keep'],
@@ -1078,22 +1078,17 @@ test('both banks put Keep current first and keep the other choices in their orig
   }
 });
 
-test('Codex helper Skip remains a Keep current alias with migration and removal limited to matching blocks', () => {
-  for (const argv of [['--codex-helper-capacity', 'skip'], ['--codex-helper-capacity=skip'], ['--codex-delegation-control', 'skip']]) {
-    assert.equal(core.parseArgs(argv).setupChoices.codexHelperCapacity, 'keep', argv.join(' '));
-  }
-  for (const [ownership, status, migrate, remove] of [
-    ['', 'unconfigured', false, false],
-    ['user-owned', 'configured', false, false],
-    ['toolkit-managed-v2', 'configured', false, true],
-    ['toolkit-managed-v1', 'migration-required', true, true],
+test('Codex helper choices offer removal only for a Toolkit block and no migrate or skip choice', () => {
+  for (const [ownership, status, remove] of [
+    ['', 'unconfigured', false],
+    ['user-owned', 'configured', false],
+    ['toolkit-managed-v2', 'configured', true],
+    ['toolkit-managed-v1', 'migration-required', true],
   ]) {
     const current = core.documentationFixtureState();
     current.delegation = { ownership, status, helper_count: 1, detail: 'Fixture helper capacity.' };
     const row = core.setupQuestionSpecs(core.parseArgs(['--plan']), current).find((row) => row.id === 'codex-helper-capacity');
-    assert.equal(row.choices.some((choice) => choice.value === 'skip'), false);
-    assert.equal(core.resolveDisplayedChoiceAnswer(row, 'SKIP'), 'keep');
-    assert.equal(row.choices.some((choice) => choice.value === 'migrate'), migrate, ownership);
+    assert.equal(row.choices.some((choice) => ['skip', 'migrate'].includes(choice.value)), false, ownership);
     assert.equal(row.choices.some((choice) => choice.value === 'remove'), remove, ownership);
   }
 });

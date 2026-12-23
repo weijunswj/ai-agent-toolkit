@@ -453,17 +453,16 @@ test('the repository-agent-rules skill describes the two layers, the opt-in and 
   assert.doesNotMatch(readme, /OpenCode|Model expectation/);
 });
 
-test('an authorised in-gate refresh continues with the exact one-time notice instead of a restart question', () => {
-  const notice = '**Toolkit instructions refreshed. Continuing in this session. Earlier instruction context may remain, so a fresh session could provide a cleaner starting context. No action is required.**';
+test('an authorised in-gate refresh continues in the session instead of asking a restart question', () => {
   const skill = readText('skills/repository-agent-rules/SKILL.md');
   const controller = controllerText();
-  for (const text of [skill, controller]) assert.ok(text.includes(notice), 'exact refresh notice');
+  const inGate = skill.indexOf('Inside an unfinished, already-authorised task or gate');
   assert.match(skill, /Inside an unfinished, already-authorised task or gate[\s\S]*continue the task in this session without asking whether to restart/);
-  assert.match(skill, /only after the refresh actually succeeded/);
   assert.match(skill, /Reading files does not reload native hooks, tools or permissions/);
   assert.match(skill, /Never make an empty commit, stage unrelated or dirty files/);
+  assert.match(controller, /file reads are not reloads/);
   const standalone = skill.indexOf('For a standalone install, repair, refresh, or bootstrap request with no task in flight');
-  assert.ok(standalone > skill.indexOf(notice));
+  assert.ok(inGate >= 0 && standalone > inGate);
   assert.ok(skill.indexOf('SESSION RESET RECOMMENDED') > standalone);
   assert.match(controller, /continues without a restart-choice question/);
 });

@@ -508,8 +508,10 @@ for (const [name, app, failure, late, happened, other = app] of HELD) {
     computer.start(other, late);
     assert.equal(computer.opened.length, 2);
 
-    // Once a start looks and finds it fixed, it is gone.
+    // Once a start looks and finds it fixed, it is gone; checks that were late in the other app are gone once they
+    // finish there.
     computer.start(app, checked(passingWith(failure)));
+    if (other !== app) computer.start(other, checked(passing));
     assert.equal(computer.state.open_action_report, null);
   });
 }
@@ -597,6 +599,152 @@ test('cleanup keeps the report of every open problem', () => {
   assert.deepEqual(openReportPaths(computer.state).sort(), [claude, codex].sort());
   cleanupUpdateReports({ retentionDays: 1, nowMs: Date.now() + 30 * 24 * 60 * 60 * 1000, keepPaths: openReportPaths(computer.state) });
   assert.ok(fs.existsSync(claude) && fs.existsSync(codex));
+});
+
+// #1546 row 94: the update that finished in one app closed the failure only the other app has, so each turn of the
+// other one opened its report again (1, 1, 1). Red before: every per-app case.
+const inTurn = (app, failure, turns = 3) => {
+  const computer = new Computer();
+  const other = app === CLAUDE ? CODEX : CLAUDE;
+  const fine = { repo: { status: 'up-to-date' }, nativePluginCache: {}, installCheck: null };
+  const opened = [];
+  for (let turn = 0; turn < turns; turn += 1) {
+    const before = computer.opened.length;
+    computer.start(app, failure);
+    opened.push(computer.opened.length - before);
+    assert.equal(computer.start(other, fine).line, '', 'the app without the failure says nothing');
+  }
+  return { computer, other, fine, opened };
+};
+const NO_GIT = skipped('Command not found on PATH: git');
+const MERGE_STOPPED = (words) => repoFailure('skipped', REPO_ERRORS.MERGE_FAILED, { toCommit: COMMIT_B, reason: words });
+for (const [name, failure] of [['no network', skipped(REPO_ERRORS.FETCH_FAILED)], ['no Git', NO_GIT], ['no right to write the folder', MERGE_STOPPED("fatal: Unable to create 'C:/work/toolkit/.git/index.lock': Permission denied")],
+  ['a check that fails only there', repoFailure('validation-failed', 'a check', { toCommit: COMMIT_B, kind: 'files' })]]) {
+  test(`an update failure only one app has opens once while the apps take turns: ${name}`, () => {
+    for (const app of [CLAUDE, CODEX]) {
+      const { computer, other, fine, opened } = inTurn(app, failure);
+      assert.deepEqual(opened, [1, 0, 0]);
+      // The app that passed meets it later: new for that app, and the first one still has it.
+      computer.start(other, failure);
+      assert.equal(computer.opened.length, 2);
+      computer.start(app, failure);
+      assert.equal(computer.opened.length, 2);
+      // Each app closes its own; then it is new again.
+      computer.start(other, fine);
+      computer.start(app, fine);
+      assert.equal(computer.state.open_action_report, null);
+      computer.start(app, failure);
+      assert.equal(computer.opened.length, 3);
+    }
+  });
+}
+
+test('a problem of the folder itself is closed by either app', () => {
+  for (const error of [REPO_ERRORS.PATH_MISSING, REPO_ERRORS.NOT_GIT, REPO_ERRORS.REMOTE_MISSING, REPO_ERRORS.REMOTE_MISMATCH, REPO_ERRORS.DIRTY, REPO_ERRORS.NOT_FAST_FORWARD]) {
+    const computer = new Computer();
+    computer.start(CODEX, skipped(error));
+    computer.start(CLAUDE, checked(null));
+    assert.equal(computer.state.open_action_report, null, error);
+    computer.start(CODEX, skipped(error));
+    assert.equal(computer.opened.length, 2, error);
+  }
+});
+
+test('one app is not told about an update failure only the other has when its own checks run out of time', () => {
+  const computer = new Computer();
+  computer.start(CODEX, skipped(REPO_ERRORS.FETCH_FAILED));
+  const { line } = computer.start(CLAUDE, repoFailure('git-out-of-time', LATE));
+  assert.match(line, /no action needed yet/);
+  assert.doesNotMatch(line, /could not check for updates/);
+});
+
+// #1546 row 97: these pairs shared one key, so the second failure opened no window. Red before: every pair.
+const held = (kind, summary) => checked(new InstallChecks().add('global-rules', { id: 'global-rules', label: 'Global rules', status: 'action-required', summary, action: summary, kind }).result());
+const LOCKED = (words) => `fatal: Unable to create 'C:/work/toolkit/.git/index.lock': ${words}`;
+const copyFailed = (kind) => ({ repo: { status: 'up-to-date' }, nativePluginCache: { status: 'refresh-failed', errors: [RAW], kind }, installCheck: null });
+const ownCheck = (kind) => repoFailure('validation-failed', 'a check', { toCommit: COMMIT_B, kind });
+for (const [name, first, second] of [
+  ["the first check of Toolkit's own files, then the second", ownCheck('files'), ownCheck('tests')],
+  ['the Codex copy in use, then its helper missing', copyFailed('helper-failed'), copyFailed('helper-missing')],
+  ['a locked index, then no right to write it, in a merge', MERGE_STOPPED(LOCKED('File exists.')), MERGE_STOPPED(LOCKED('Permission denied'))],
+  ['a locked index, then no right to write it, at an unnamed step', skipped(`read current branch failed: ${LOCKED('File exists.')}`), skipped(`read current branch failed: ${LOCKED('Permission denied')}`)],
+  ['damaged rules markers, then a file that is not UTF-8', held('codex-broken', 'markers'), held('codex-not-utf8', 'encoding')],
+]) {
+  test(`two different failures open two windows: ${name}`, () => {
+    const computer = new Computer();
+    for (const context of [first, second, first, second]) computer.start(CODEX, context);
+    assert.equal(computer.opened.length, 2, 'each once, also when they take turns');
+    computer.start(CODEX, { ...checked(passing), nativePluginCache: { status: 'fresh' } });
+    assert.equal(computer.state.open_action_report, null, 'and a start that passes the step closes both');
+  });
+}
+
+test('a check held for two reasons at once stays one problem while one of them is left, and a new reason opens', () => {
+  const computer = new Computer();
+  for (const kind of ['codex-broken+limit-invalid', 'limit-invalid', 'codex-broken']) computer.start(CODEX, held(kind, kind));
+  assert.equal(computer.opened.length, 1);
+  computer.start(CODEX, held('codex-not-utf8', 'encoding'));
+  assert.equal(computer.opened.length, 2);
+});
+
+test('one reason with another path, number or hint is one problem, and the report gives git\'s own words', () => {
+  const computer = new Computer();
+  const first = computer.start(CLAUDE, MERGE_STOPPED(LOCKED('File exists.\n\nAnother git process seems to be running')));
+  computer.start(CLAUDE, MERGE_STOPPED("Updating a1b2c3d..b1b2c3d\nfatal: Unable to create 'D:/other/.git/index.lock': File exists."));
+  assert.equal(computer.opened.length, 1);
+  assert.match(first.text, /- Git said: `fatal: Unable to create 'C:\/work\/toolkit\/\.git\/index\.lock': File exists\./);
+});
+
+// #1546 row 96: with reports off nothing closed an open update problem, so every Claude Code start ran the whole update.
+test('with update reports turned off, a start still closes what it solved, and writes and opens nothing', () => {
+  const computer = new Computer();
+  computer.start(CLAUDE, skipped(REPO_ERRORS.DIRTY));
+  computer.state.update_report_enabled = false;
+  const late = computer.start(CLAUDE, skipped(REPO_ERRORS.FETCH_FAILED));
+  assert.deepEqual([late.reportPath, late.line, late.stateChanged], ['', '', true], 'the fetch comes after the folder check');
+  computer.state.open_action_report = { 'update:diverged': { path: 'C:\\old.md', facts: '', since: '', sessions: 1 } };
+  const finished = computer.start(CLAUDE, checked(passing));
+  assert.equal(finished.stateChanged, true);
+  assert.equal(computer.state.open_action_report, null);
+  assert.equal(computer.opened.length, 1);
+});
+
+// #1546 row 87: the report opened before its record was saved, so a record that fails at every start opened it every
+// time; and a report folder that could not be written hid the problem behind its own error.
+test('a record that cannot be saved opens no window, and the start still names the problem before the save error', () => {
+  const computer = new Computer();
+  const order = [];
+  const args = { hook: true, repoUpdateNow: false, openUpdateReport: false, suppressUpdateReport: false, syncSource: CLAUDE };
+  const start = (save) => maybeWriteUpdateReport({ args, hubPath: 'unused', state: JSON.parse(JSON.stringify(computer.state)), checksum: 'x',
+    context: skipped(REPO_ERRORS.DIRTY), save, openReport: () => order.push('open') });
+  const refused = new Error('EPERM: operation not permitted');
+  for (let turn = 0; turn < 3; turn += 1) {
+    const result = start(() => { order.push('save'); throw refused; });
+    assert.equal(result.failure, refused);
+    assert.match(result.actionRequired.cause, /files in its own folder were changed/);
+  }
+  assert.deepEqual(order, ['save', 'save', 'save'], 'red before: a window at every start');
+  assert.equal(start(() => order.push('save')).failure, undefined);
+  assert.deepEqual(order.slice(3), ['save', 'open'], 'saved first, then opened');
+});
+
+test('a report that cannot be written is said beside the problem, and the start that can write it opens it', () => {
+  const computer = new Computer();
+  const args = { hook: true, repoUpdateNow: false, openUpdateReport: false, suppressUpdateReport: false, syncSource: CLAUDE };
+  const failure = new Error('ENOTDIR: not a directory');
+  const lines = [];
+  for (let turn = 0; turn < 2; turn += 1) {
+    const result = maybeWriteUpdateReport({ args, hubPath: 'unused', state: computer.state, checksum: 'x', context: skipped(REPO_ERRORS.DIRTY),
+      writeReport() { throw failure; }, openReport: () => assert.fail('nothing to open') });
+    assert.equal(result.failure, failure);
+    assert.equal(result.state.open_action_report, null, 'a problem nobody was shown is not on record');
+    const log = console.log;
+    console.log = (line) => lines.push(line);
+    try { printUpdateReportLine({ hook: true }, result); } finally { console.log = log; }
+  }
+  for (const line of lines) assert.equal(line, 'Toolkit: action needed (this session start): Toolkit did not update, because files in its own folder were changed. Its update report could not be written. Tell the owner before other work.');
+  assert.equal(computer.start(CLAUDE, skipped(REPO_ERRORS.DIRTY)).line.includes('Update report: toolkit-update-'), true);
+  assert.equal(computer.opened.length, 1);
 });
 
 test('a stored record in another shape is no open problem', () => {

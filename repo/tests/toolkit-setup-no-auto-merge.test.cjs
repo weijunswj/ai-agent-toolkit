@@ -132,13 +132,16 @@ test('no script, skill or plugin hook runs a pull request merge', () => {
         assert.doesNotMatch(pageReader, /\brequire\b|\bimport\b|\bprocess\b|\bfetch\b|\bfs\.|spawn|\bexec(?:Sync|File|FileSync)?\s*\(\s*['"`]/);
         const hookGraph = fs.readFileSync(path.join(root, 'repo', 'scripts', 'toolkit-hook-graph.cjs'), 'utf8');
         // Its own loads are its top-level requires, and the only `require(` texts in it (its finding
-        // messages name the call from the token they read): Node's own modules, its tokenizer and its
-        // form readers.
-        assert.deepEqual([...hookGraph.matchAll(/^const [^=]+= require\(([^)]*)\)/gm)].map((match) => match[1].trim()), ["'node:fs'", "'node:path'", "'node:child_process'", "'./toolkit-js-tokens.cjs'", "'./toolkit-hook-graph-forms.cjs'"]);
-        assert.deepEqual([...hookGraph.matchAll(/\brequire\s*\(/g)].length, 5, 'five loads and no other require text');
+        // messages name the call from the token they read): Node's own modules, its tokenizer, its form
+        // readers and the names a file binds.
+        assert.deepEqual([...hookGraph.matchAll(/^const [^=]+= require\(([^)]*)\)/gm)].map((match) => match[1].trim()), ["'node:fs'", "'node:path'", "'node:child_process'", "'./toolkit-js-tokens.cjs'", "'./toolkit-hook-graph-forms.cjs'", "'./toolkit-hook-graph-bindings.cjs'"]);
+        assert.deepEqual([...hookGraph.matchAll(/\brequire\s*\(/g)].length, 6, 'six loads and no other require text');
         // The tokenizer loads nothing, reads no files and starts nothing.
         const tokens = fs.readFileSync(path.join(root, 'repo', 'scripts', 'toolkit-js-tokens.cjs'), 'utf8');
         assert.doesNotMatch(tokens, /\brequire\b|\bimport\b|\bprocess\b|\bfetch\b|\bfs\.|spawn|exec/);
+        // Nor does the reader of the names a file binds.
+        const bindings = fs.readFileSync(path.join(root, 'repo', 'scripts', 'toolkit-hook-graph-bindings.cjs'), 'utf8');
+        assert.doesNotMatch(bindings, /\brequire\b|\bimport\b|\bprocess\b|\bfetch\b|\bfs\.|spawn|exec/);
         // The form readers load nothing, read no files and start nothing (they name require, import and
         // the launch words only as the text they read).
         const forms = fs.readFileSync(path.join(root, 'repo', 'scripts', 'toolkit-hook-graph-forms.cjs'), 'utf8');
