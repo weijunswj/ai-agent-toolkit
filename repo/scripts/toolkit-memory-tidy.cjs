@@ -33,9 +33,9 @@
 //
 // What the owner sees (toolkit-memory-tidy-text.cjs): the list is one table of only what is proposed for
 // removal or a rewrite, with one line that counts the rest; the preview shows a rewritten note as its
-// changed lines and a removed one as its MEMORY.md line and every line its proof does not hold, whose
-// number the list gives. The failure it prevents: the few notes to decide on are lost among the many that
-// stay, or a note takes words with it that the owner never saw.
+// changed lines and a removed one as its MEMORY.md line and every line that the note it repeats does not
+// hold, whose number the list gives, each with what it stands under. The failure it prevents: the few
+// notes to decide on are lost among the many, or words go that the owner never saw or saw without a "Never".
 //
 // Repeats: check lists the MEMORY.md lines that point at no note file (`no-note`), a second line for a
 // note (`duplicate`) and a line to a note that is gone (`missing`), and flags a note whose words are
@@ -119,7 +119,7 @@ const {
   readFolder,
 } = require('./toolkit-memory-tidy-read.cjs');
 const tombstones = require('./toolkit-memory-tidy-tombstones.cjs');
-const { ownLines, quoteContext, quoted, saidUnits } = require('./toolkit-memory-tidy-words.cjs');
+const { ownLines, quoteContext, quoted, saidUnits, standing, underWords } = require('./toolkit-memory-tidy-words.cjs');
 const { VERDICTS, actionOf, ownerList, previewText, problemWords } = require('./toolkit-memory-tidy-text.cjs');
 
 const ROOT = path.resolve(__dirname, '..', '..');
@@ -415,7 +415,8 @@ class MemoryTidy {
       for (const row of problems) {
         const text = row.line ? lines[row.line - 1].text : null;
         index.push({ n: 0, folder: folder.id, ...row, repeats: row.kind === 'no-note' ? noteFacts.lineRepeats(text, sources.filter(source => source.name !== `${INDEX} line ${row.line}`)) : [] });
-        indexTexts.push(text);
+        const under = row.line ? underWords(standing(file.text)(row.line)) : '';
+        indexTexts.push(under ? `${text} (${under})` : text);
       }
     }
     notes.forEach((row, at) => { row.n = at + 1; });
@@ -741,13 +742,12 @@ class MemoryTidy {
     return [];
   }
 
-  // A removal's own lines against its proof (toolkit-memory-tidy-words.cjs ownLines). A note that repeats
-  // another is compared with that note as it is and as proposed, so the list and the preview agree.
+  // A removal's own lines (toolkit-memory-tidy-words.cjs ownLines). A note that repeats another is compared
+  // with that note as it is and as proposed.
   #own(row, folders, peers) {
     const cover = row.verdict === 'repeat' && peers.find(item => item.folder === row.folder && item.file === row.evidence.note);
-    const quote = row.verdict === 'repo-fact' ? row.move.line : row.evidence && row.evidence.quote;
     const texts = cover && [this.#noteText(cover, folders), cover.rewrite].filter(text => typeof text === 'string');
-    return { ...ownLines(this.#noteText(row, folders), cover ? { texts } : quote ? { quote } : null, row.file), head: cover ? quoted(saidUnits(bodyOf(texts[0])), quote)[0].head : null };
+    return { ...ownLines(this.#noteText(row, folders), cover ? { texts } : null, row.file), head: cover ? quoted(saidUnits(bodyOf(texts[0])), row.evidence.quote)[0].head : null };
   }
 
   #evidenceProblems(row, at, folders) {
@@ -845,7 +845,7 @@ class MemoryTidy {
       if (!mine.length) continue;
       const { index, notes } = readFolder(folder.path);
       const byFile = new Map(notes.map(note => [note.file, note]));
-      const change = { folder, index_sha256: index ? sha(index.bytes) : null, removes: [], rewrites: [], held: [], fixes: [], drops: [], links: [] };
+      const change = { folder, index_text: index ? index.text : '', index_sha256: index ? sha(index.bytes) : null, removes: [], rewrites: [], held: [], fixes: [], drops: [], links: [] };
       for (const row of mine) {
         if (!Object.hasOwn(row, 'file')) continue;
         const note = byFile.get(row.file);

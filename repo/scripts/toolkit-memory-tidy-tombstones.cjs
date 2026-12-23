@@ -223,14 +223,14 @@ class EvidenceCorpus {
     return null;
   }
 
-  // Whether a current rule, doc, skill or controller page says a removed note's words as whole sentences.
-  // Never AGENTS.md or a script, as in find.
-  says(text, since) {
-    const [first] = sentencesOf(text);
+  // Whether a current rule, doc, skill or controller page says a removed note's words ({ head, text }) as
+  // whole sentences, under the same lines. Never AGENTS.md or a script, as in find.
+  says(item, since) {
+    const [first] = sentencesOf(item.text);
     for (const [file, whole, folded] of this.#all()) {
       if (SCRIPT.test(file) || !folded.includes(first)) continue;
       if (!this.#units.has(file)) this.#units.set(file, saidUnits(whole));
-      if (says(this.#units.get(file), { head: null, text }, since)) return true;
+      if (says(this.#units.get(file), item, since)) return true;
     }
     return false;
   }
@@ -350,7 +350,7 @@ class Tombstones {
     if (!evidence || evidence.flag) return { status: 'holds' };
     if (evidence.note) {
       const { items, since } = this.#repeated(dir, entry);
-      const lost = [...new Set(items.filter(item => !this.#stillSaid(this.#notesIn(ledger.folder), item, since)).map(item => item.text.replace(/\.$/, '')))];
+      const lost = [...new Set(items.filter(item => !this.#stillSaid(this.#notesIn(ledger.folder), item, since)).map(item => `${item.head ? `${item.head} > ` : ''}${(item.plain || item.text).replace(/\.$/, '')}`))];
       if (!lost.length) return { status: 'holds' };
       return this.#compare === true ? { status: 'note-lost', lost } : { status: 'unchecked' };
     }
@@ -391,7 +391,7 @@ class Tombstones {
   }
 
   #stillSaid(notes, item, since) {
-    return [...notes.values()].some(units => says(units, item, since)) || (this.#compare === true && this.#corpus.says(item.text, since));
+    return [...notes.values()].some(units => says(units, item, since)) || (this.#compare === true && this.#corpus.says(item, since));
   }
 
   // The notes removed earlier that lean on a note a run would change. `after` maps each such file to its

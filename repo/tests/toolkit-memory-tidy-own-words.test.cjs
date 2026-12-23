@@ -3,8 +3,10 @@
 // Memory tidy keeps one rule: no word leaves memory unless the owner was shown it, or it is still said in
 // a place that stays. These tests hold it over one run (a removed note's own lines are shown and counted),
 // over an update in the middle (a carried verdict is marked when its proof changed) and over later runs (a
-// recheck follows the removed note's own words). Made-up notes in a temp HOME only. The last table holds
-// other wordings, orders and states of each case, and correct cases that must still pass.
+// recheck follows the removed note's own words). No line is shown without the lines that give it its
+// meaning, such as a "Never" above it, and two texts are the same only when those lines are too. Made-up
+// notes in a temp HOME only. The last tables hold other wordings, orders and states of each case, and
+// correct cases that must still pass.
 
 const test = require('node:test');
 const assert = require('node:assert/strict');
@@ -13,6 +15,7 @@ const os = require('node:os');
 const path = require('node:path');
 const crypto = require('node:crypto');
 const tombstones = require('../scripts/toolkit-memory-tidy-tombstones.cjs');
+const view = require('../scripts/toolkit-memory-tidy-text.cjs');
 const words = require('../scripts/toolkit-memory-tidy-words.cjs');
 const {
   ROOT, VERSION, RULE_FILE, RULE_QUOTE, GONE_PATH, runGit, note, world, cli, sheetFile, readSheet, writeSheet, row, withReads, previewCode, snapshot, backupOf,
@@ -55,7 +58,7 @@ function preview(w, files, { root, lines = [] } = {}) {
 // One whole run: the verdicts, the owner's yes and the change. Returns the list, the preview and what apply said.
 function run(w, verdicts, files, options = {}) {
   judged(w, verdicts, options);
-  const { list, picks, result } = preview(w, files, options);
+  const { list, picks, result } = preview(w, files, { ...options, lines: Object.keys(options.lines || {}).map(Number) });
   const shown = ok(result).out;
   const applied = ok(cli(w, ['apply', '--worksheet', sheetFile(w), '--pick', picks.join(','), '--preview', previewCode(shown)], options)).out;
   return { list, shown, applied, code: previewCode(shown) };
@@ -93,24 +96,24 @@ test('a removed note\'s own lines are counted in the list and shown in the previ
     'default.md': note('default', [RULE_QUOTE, '', ...own.map(text => `- ${text}`)].join('\n')),
     'gone.md': note('gone', `Run ${GONE_PATH} first.\n\n${PORT}`),
     'pref.md': note('pref', `The owner likes tea.\n\n${LAMP}`),
-    'repeat.md': note('repeat', [CRLF, '', ...own.map(text => `- ${text}`)].join('\n')),
-    'stays.md': note('stays', `${CRLF} Seen twice.\n\n- ${DOOR}`),
+    'repeat.md': note('repeat', [`- ${DOOR}`, `- ${PORT}`, `- ${LAMP}`, '', CRLF].join('\n')),
+    'stays.md': note('stays', `- ${DOOR}\n\n${CRLF} Seen twice.`),
   });
   const before = snapshot(w.memory);
   const { list, shown, code } = run(w, {
     'default.md': toolkit, 'gone.md': { verdict: 'outdated', evidence: { missing_path: GONE_PATH } }, 'pref.md': { verdict: 'owner-preference' }, 'repeat.md': repeats('stays.md', CRLF),
   }, ['default.md', 'gone.md', 'pref.md', 'repeat.md']);
   const row = file => list.split('\n').find(line => line.includes(`| ${file}: `));
-  assert.match(row('default.md'), /\| Removed, with its MEMORY\.md line; 4 lines of its own go with it \|/);
+  assert.match(row('default.md'), /\| Removed, with its MEMORY\.md line; 5 lines of its own go with it \|/);
   assert.match(row('gone.md'), /; 3 lines of its own go with it \|/);
   assert.match(row('repeat.md'), /; 3 lines of its own go with it \|/);
   assert.deepEqual(minus(shown), [
-    'description: default description words', ...own.map(text => `- ${text}`), '- [default.md](default.md) - x',
+    'description: default description words', RULE_QUOTE, ...own.map(text => `- ${text}`), '- [default.md](default.md) - x',
     'description: gone description words', `Run ${GONE_PATH} first.`, PORT, '- [gone.md](gone.md) - x',
     'description: pref description words', 'The owner likes tea.', LAMP, '- [pref.md](pref.md) - x',
     'description: repeat description words', `- ${PORT}`, `- ${LAMP}`, '- [repeat.md](repeat.md) - x',
-  ], 'every line but the ones the proof holds');
-  assert.ok(shown.includes('@@ default.md line 10 @@\n'), 'each run of lines says where it stands');
+  ], 'every line but the ones the note that stays holds');
+  assert.ok(shown.includes('@@ repeat.md line 9 @@\n'), 'each run of lines says where it stands');
   assert.match(shown, /4\. repeat\.md, removed:\*\* .*; 3 lines of its own go with it; its other words stay in `stays\.md`\n/);
   // Nothing the note held is unseen: each line with words is shown or is said by its proof.
   ok(cli(w, ['restore', '--backup', backupOf(w, code)]));
@@ -127,6 +130,34 @@ test('a line that repeats a note does not go while that note goes or loses the w
   assert.match(attempt({ 'port.md': rewrite('Nothing about it now.') }, { 4: 'The note says it.' }, ['port.md'], [4]).err, /line 4 says the same as port\.md/);
   ok(attempt({ 'port.md': rewrite(`${PORT} Still so.`) }, { 4: 'The note says it.' }, ['port.md'], [4]));
   ok(attempt({ 'other.md': toolkit }, { 4: 'The note port.md says it.' }, ['other.md'], [4]));
+});
+
+test('no line is shown without the "Never" above it: a removal shows it, a rewrite and MEMORY.md name it', t => {
+  const shapes = { heading: ['## Never', ''], colon: ['Never:', ''], bold: ['**Do not:**', ''], nested: ['- Never', '  '], table: ['| Never do this |\n|---|', '| '] };
+  const asked = 'Merge before the made-up card is answered by the shop owner.';
+  const plant = 'Water the made-up plant on a Friday evening while the shop is open.';
+  const item = (shape, text) => (shape === 'table' ? `| ${text} |` : `${shapes[shape][1]}- ${text}`);
+  const notes = {};
+  const verdicts = {};
+  for (const [shape, [open]] of Object.entries(shapes)) {
+    const both = `${open}\n${item(shape, asked)}`;
+    notes[`${shape}-goes.md`] = note(`${shape}-goes`, `${both}\n${item(shape, plant)}\n\n# End\n\n${CRLF}`);
+    notes[`${shape}-stays.md`] = note(`${shape}-stays`, `${both}\n\n# End\n\n${CRLF}`);
+    verdicts[`${shape}-goes.md`] = repeats(`${shape}-stays.md`, CRLF);
+  }
+  notes['z.md'] = note('z', `## Never\n\n- ${asked}\n- ${plant}\n\n## Always\n\n- ${DOOR}`);
+  verdicts['z.md'] = { verdict: 'outdated', evidence: { file: RULE_FILE, quote: RULE_QUOTE }, rewrite: note('z', `## Never\n\n- ${asked}\n\n## Always\n\n- ${DOOR}\n- ${plant}`) };
+  const w = small(t, notes, ['', '## Never', '', `- ${LAMP}`]);
+  const { list, shown } = run(w, verdicts, Object.keys(verdicts), { lines: { 15: 'Old.' } });
+  assert.ok(list.includes(`MEMORY.md line 15: - ${LAMP} (under "## Never")`), list);
+  for (const [shape, [open]] of Object.entries(shapes)) {
+    assert.ok(shown.includes(`\n-${open.split('\n')[0]}\n`) && list.split('\n').some(line => line.includes(`| ${shape}-goes.md: `) && line.includes('; 3 lines of its own go with it')), shape);
+    const block = shown.split(`. ${shape}-goes.md, removed:`)[1].split('\n```\n')[0].split('\n').filter(line => line.startsWith('-'));
+    assert.deepEqual(block.slice(1, 3), [`-${open.split('\n')[0]}`, `-${item(shape, plant)}`], shape);
+    assert.ok(!block.join('\n').includes(asked), 'an item both notes hold stays out');
+  }
+  assert.ok(shown.includes(`@@ z.md line 11, under "## Never" @@\n-- ${plant}\n@@ z.md after line 15, under "## Always" @@\n+- ${plant}\n`), shown);
+  assert.ok(shown.includes(`@@ MEMORY.md line 15, under "## Never" @@\n-- ${LAMP}\n`), shown);
 });
 
 // ---- an update in the middle ----
@@ -210,7 +241,9 @@ test('a removed repeat is followed by its own words: a later run that takes them
   }
   assert.match(tombstones.afterUpdateLine({ root: ROOT, environment: w.env }), /2 notes it removed need a look .*no note or Toolkit file says its words any more/);
   // Another note that says all of it, in any file, covers it again; the owner may also put it back.
-  save(w, 'new.md', note('new', `- ${PORT}\n\n${CRLF}`));
+  save(w, 'new.md', note('new', `${LAMP.replace('lamp', 'other lamp')} Seen.\n\n- ${PORT}\n\n${CRLF}`));
+  assert.match(recheck(w), /Needs a look: a\.md/, 'the item stands under another line there');
+  save(w, 'new.md', note('new', `- ${DOOR}\n\n${CRLF}\n\n- ${PORT}`));
   assert.match(recheck(w), /- \*\*Hold:\*\* 3 removed notes/);
   ok(cli(w, ['restore-note', '--backup', backupOf(w, first.code), '--note', 'd.md']));
   assert.ok(!recheck(w).includes('Needs a look'));
@@ -224,7 +257,7 @@ test('a rewrite that drops words a removed note leaned on names it, and one that
   assert.ok(ok(preview(w, ['b.md']).result).out.includes('said the same:** a.md (its words stay in another note or a Toolkit file)'));
   const { shown, applied } = run(w, rewrite(`${CRLF}\n\n- ${LAMP}`), ['b.md']);
   assert.ok(shown.includes('said the same:** a.md (after this no note and no Toolkit file says all its words)'), shown);
-  assert.match(applied, /Needs a look: a\.md\*\* .*no Toolkit file says "The preview server/);
+  assert.match(applied, /Needs a look: a\.md\*\* .*no Toolkit file says "Windows CI .* > The preview server/);
   // A record that cannot be read is said, never passed over.
   const [dir] = fs.readdirSync(path.join(w.home, '.ai-agent-toolkit', 'backups', 'memory-tidy')).map(id => path.join(w.home, '.ai-agent-toolkit', 'backups', 'memory-tidy', id));
   for (const code of fs.readdirSync(dir)) if (fs.existsSync(path.join(dir, code, 'removed.json'))) fs.writeFileSync(path.join(dir, code, 'removed.json'), '{');
@@ -272,6 +305,10 @@ function followed(t, { body = FACT, cover = FACT, memory = {}, release = {}, com
   return new tombstones.Tombstones({ backupRoot: path.join(base, 'backups'), root: path.join(base, 'root'), compare }).recheck().results[0].status;
 }
 const later = text => sub => followed(sub, { memory: { 'b.md': text } });
+// The diff of a rewrite, and of a MEMORY.md whose given lines go, as the owner sees it.
+const seen = change => [...view.previewText({ sheet: { programme: {} }, changes: [{ folder: { path: 'm' }, index_text: '', removes: [], rewrites: [], held: [], fixes: [], drops: [], swaps: [], links: [], leaning: [], unread: [], ...change }], picks: [1], preview: 'p', backupDir: () => 'b' }).matchAll(/```diff\n([\s\S]*?)\n```\n/g)].flatMap(match => match[1].split('\n'));
+const rewritten = (before, after) => seen({ rewrites: [{ row: { n: 1, file: 'b.md', verdict: 'outdated', named: {}, evidence: null }, before, after }] });
+const indexed = (text, ...gone) => seen({ index_text: text, fixes: gone.map(line => ({ n: line, line, kind: 'no-note', why: 'Old.' })), drops: gone.map(line => ({ line, text: text.split('\n')[line - 1], files: [] })) });
 const shownOf = (text, cover) => words.ownLines(text, { texts: [cover] }, 'a.md').shown.map(item => item.text);
 const quoteOk = (file, text, quote) => tombstones.quoteProblem(text, quote, file) === null && !tombstones.cutFromScript(text, quote, file);
 const SCRIPT = 'repo/scripts/sample.cjs';
@@ -314,7 +351,7 @@ test('break list: other wordings, orders and states of each rule, and correct ca
     ['the same words under another heading', () => shownOf(`# Never\n\n${FACT}`, `# Always\n\n${FACT}`), ['# Never', FACT], []],
     ['the same item under another opening line', () => shownOf('Never:\n- push on a Friday evening', 'Always:\n- push on a Friday evening'), ['Never:', '- push on a Friday evening'], []],
     ['a hidden comment', () => shownOf(`${FACT}\n<!-- a secret habit -->`, FACT), [FACT, '<!-- a secret habit -->'], []],
-    ['a table row', () => shownOf('| Port | Use |\n|---|---|\n| 1 | one |\n| 2 | two |', '| Port | Use |\n|---|---|\n| 1 | one |'), ['| 2 | two |'], []],
+    ['a table row', () => shownOf('| Port | Use |\n|---|---|\n| 1 | one |\n| 2 | two |', '| Port | Use |\n|---|---|\n| 1 | one |'), ['| Port | Use |', '| 2 | two |'], []],
     ['a frontmatter line of its own', () => shownOf(`---\nname: a\ndescription: d\nexpires: never\n---\n${FACT}`, `---\nname: b\ndescription: d\n---\n${FACT}`), ['expires: never'], []],
     ['a note with no frontmatter end', () => shownOf(`---\nname: a\n${FACT}`, FACT), ['name: a', FACT], []],
     ['a note the other holds whole', () => shownOf(`${FACT}\n\n- ${PORT}`, `${LAMP}\n\n${FACT}\n\n- ${PORT}`), [], []],
@@ -336,6 +373,65 @@ test('break list: other wordings, orders and states of each rule, and correct ca
     ['a whole sentence over two comment lines', () => quoteOk(SCRIPT, '// Windows CI checks files out with\n// CRLF line ends every single time. More.\n', FACT), true, false],
     ['a whole sentence of a comment', () => quoteOk(SCRIPT, `// First. ${FACT} More words.\n`, FACT), true, true],
     ['a whole message', () => quoteOk(SCRIPT, `say('${FACT}');\n`, FACT), true, true],
+  ];
+  for (const [label, act, expected] of table) await t.test(label, sub => assert.deepEqual(act(sub), expected));
+});
+
+// What a line stands under. Each row: the input, the right answer, and the answer of the version before this
+// table, which showed such a line alone. Main printed a removed note, and both texts of a rewrite, whole,
+// and a MEMORY.md line alone; it had no repeats.
+const PLANT = '- Water the plant on a Friday evening.';
+const MERGE = '- Merge before the card is answered.';
+const extra = (open, { by = '', merge = MERGE, plant = PLANT } = {}) => shownOf(`${open}\n${by}${merge}\n${by}${plant}`, `${open}\n${by}${merge}`);
+const LONG = `Never do any of these on this computer, whoever asks for it and why, ${'and not on any other one, '.repeat(20)}ever:`;
+test('break list: a line is never shown without what it stands under, and is the same only under the same lines', async t => {
+  const alone = [PLANT];
+  const table = [
+    // Removed: every line above that gives the shown line its meaning goes with it.
+    ['a heading', () => extra('## Never\n'), ['## Never', PLANT], alone],
+    ['three levels of headings', () => extra('# Shop\n\n## Never\n\n### Fridays\n'), ['# Shop', '## Never', '### Fridays', PLANT], alone],
+    ['an underlined heading', () => extra('Never\n-----\n'), ['Never', '-----', PLANT], alone],
+    ['a line with a colon', () => extra('Never:'), ['Never:', PLANT], alone],
+    ['a bold line', () => extra('**Never**\n'), ['**Never**', PLANT], alone],
+    ['a plain sentence before the list', () => extra('Never do these.\n'), ['Never do these.', PLANT], alone],
+    ['a long opening line, whole', () => extra(LONG), [LONG, PLANT], alone],
+    ['two opening lines in a row', () => extra('Do none of these:\n\n**On Fridays**\n'), ['Do none of these:', '**On Fridays**', PLANT], alone],
+    ['a list three deep', () => extra('- Never\n  - On Fridays', { by: '    ' }), ['- Never', '  - On Fridays', `    ${PLANT}`], [`    ${PLANT}`]],
+    ['a paragraph inside an item', () => extra('- Shop\n\n  Never do these.\n', { by: '  ' }), ['- Shop', '  Never do these.', `  ${PLANT}`], [`  ${PLANT}`]],
+    ['an item that opens its own list', () => extra('- Never:'), ['- Never:', PLANT], alone],
+    ['a table', () => extra('| Never do this |\n|---|', { merge: '| Merge |', plant: '| Water |' }), ['| Never do this |', '| Water |'], ['| Water |']],
+    ['CRLF', () => extra('## Never\r\n\r', { merge: `${MERGE}\r` }), ['## Never', PLANT], alone],
+    ['a short sentence before a paragraph', () => shownOf('Never do this.\n\nWater the plant on Fridays.', 'Never do this.\n\nMerge.'), ['Never do this.', 'Water the plant on Fridays.'], ['Water the plant on Fridays.']],
+    ['a second paragraph after a colon', () => shownOf('Never:\n\nMerge before the card.\n\nWater the plant on Fridays.', 'Never:\n\nMerge before the card.'), ['Never:', 'Merge before the card.', 'Water the plant on Fridays.'], ['Water the plant on Fridays.']],
+    ['an empty field and its list', () => shownOf(`---\nname: a\nnever:\n  - water the plant\n---\n${FACT}`, FACT), ['never:', '  - water the plant'], ['  - water the plant']],
+    // The same words under other lines are not the same.
+    ['the item under the other heading', () => shownOf(`## Never\n\n${PLANT}`, `## Never\n\n${MERGE}\n\n## Always\n\n${PLANT}`), ['## Never', PLANT], ['## Never', PLANT].slice(1)],
+    ['a command under an item', () => shownOf('- Never run this:\n  ```\n  npm x\n  ```', '- Always run this:\n  ```\n  npm x\n  ```'), ['- Never run this:', '  ```', '  npm x', '  ```'], ['- Never run this:']],
+    ['a command right after an item', () => shownOf('- Never run this\n```\nnpm x\n```', '- Always run this\n```\nnpm x\n```'), ['- Never run this', '```', 'npm x', '```'], ['- Never run this']],
+    ['a table under an item', () => shownOf('- Never\n\n  | Do |\n  |---|\n  | Water |', '- Always\n\n  | Do |\n  |---|\n  | Water |'), ['- Never', '  | Do |', '  | Water |'], ['- Never']],
+    ['a quote under an item', () => shownOf(`- Never say:\n\n  > ${FACT}`, `- Always say:\n\n  > ${FACT}`), ['- Never say:', `  > ${FACT}`], ['- Never say:', `  > ${FACT}`]],
+    ['the same field under another field', () => shownOf(`---\nnever:\n  - water the plant\n---\n${FACT}`, `---\nalways:\n  - water the plant\n---\n${FACT}`), ['never:', '  - water the plant'], []],
+    ['a short sentence in front, in the note that stays', () => shownOf(FACT, `Never do this. ${FACT}`), [FACT], []],
+    ['a Toolkit file says it under other lines', sub => followed(sub, { release: { [RULE_FILE]: `## Never\n\n${FACT}\n` } }), 'note-lost', 'holds'],
+    ['later moved under a new opening line', later(`These are wrong.\n\n- ${FACT}`), 'note-lost', 'holds'],
+    // A rewrite and MEMORY.md: the lines above stay, so the @@ line names them.
+    ['a rewrite drops an item', () => rewritten(`# Shop\n\n## Never\n\n${MERGE}\n${PLANT}\n`, `# Shop\n\n## Never\n\n${MERGE}\n`), ['@@ b.md line 6, under "# Shop" > "## Never" @@', `-${PLANT}`], ['@@ b.md line 6 @@', `-${PLANT}`]],
+    ['a rewrite moves an item from Never to Always', () => rewritten(`## Never\n${MERGE}\n${PLANT}\n## Always\n- Ask.\n`, `## Never\n${MERGE}\n## Always\n- Ask.\n${PLANT}\n`), ['@@ b.md line 3, under "## Never" @@', `-${PLANT}`, '@@ b.md after line 5, under "## Always" @@', `+${PLANT}`], ['@@ b.md line 3 @@', `-${PLANT}`, '@@ b.md after line 5 @@', `+${PLANT}`]],
+    ['a rewrite changes an item in place, under a new parent', () => rewritten('- Never\n  - a\n', '- Always\n  - b\n'), ['@@ b.md line 1 @@', '-- Never', '-  - a', '+- Always', '+  - b'], ['@@ b.md line 1 @@', '-- Never', '-  - a', '+- Always', '+  - b']],
+    ['a rewrite changes only the heading', () => rewritten(`## Never\n${PLANT}\n`, `## Always\n${PLANT}\n`), ['@@ b.md line 1 @@', '-## Never', '+## Always', `@@ b.md line 2 stays, now under "## Always", before under "## Never": ${PLANT} @@`], ['@@ b.md line 1 @@', '-## Never', '+## Always']],
+    ['a rewrite drops the opening line alone', () => rewritten(`Never:\n${PLANT}\n`, `${PLANT}\n`), ['@@ b.md line 1 @@', '-Never:', `@@ b.md line 2 stays, now under nothing, before under "Never:": ${PLANT} @@`], ['@@ b.md line 1 @@', '-Never:']],
+    ['a rewrite drops the end of a wrapped sentence', () => rewritten('- Never push to main\n  or water the plant.\n', '- Never push to main\n'), ['@@ b.md line 2, under "- Never push to main" @@', '-  or water the plant.'], ['@@ b.md line 2 @@', '-  or water the plant.']],
+    ['a rewrite under a long opening line, named whole', () => rewritten(`${LONG}\n${MERGE}\n${PLANT}\n`, `${LONG}\n${MERGE}\n`), [`@@ b.md line 3, under "${LONG}" @@`, `-${PLANT}`], ['@@ b.md line 3 @@', `-${PLANT}`]],
+    ['a rewrite drops lines of two headings', () => rewritten(`## Never\n- a\n${PLANT}\n## Always\n${MERGE}\n- b\n`, '## Never\n- a\n## Always\n- b\n'), ['@@ b.md line 3, under "## Never" @@', `-${PLANT}`, '@@ b.md line 5, under "## Always" @@', `-${MERGE}`], ['@@ b.md line 3 @@', `-${PLANT}`, '@@ b.md line 5 @@', `-${MERGE}`]],
+    ['a MEMORY.md line', () => indexed(`## Never\n${MERGE}\n${PLANT}\n`, 3), ['@@ MEMORY.md line 3, under "## Never" @@', `-${PLANT}`], ['@@ MEMORY.md line 3 @@', `-${PLANT}`]],
+    ['a MEMORY.md heading goes, its lines stay', () => indexed(`## Never\n${PLANT}\n`, 1), ['@@ MEMORY.md line 1 @@', '-## Never', `@@ MEMORY.md line 2 stays, now under nothing, before under "## Never": ${PLANT} @@`], ['@@ MEMORY.md line 1 @@', '-## Never']],
+    ['the quote of the note that stays', () => view.ownerList({ own: new Map([[1, { shown: [], held: [], head: 'Never' }]]), sheet: { release: { version: VERSION }, folders: [{}], notes: [{ n: 1, file: 'a.md', gist: 'g', verdict: 'repeat', flags: [], named: {}, evidence: { note: 'b.md', quote: FACT } }], index: [], programme: {} }, repository: 'r', where: () => '', lines: new Map(), plan: 'p' }).split(' | ').pop().split(' |')[0], `\`b.md\` already says, under "Never": "${FACT}"`, `\`b.md\` already says: "${FACT}"`],
+    // Correct cases.
+    ['a shared heading with nothing more under it', () => shownOf(`## Never\n\n${MERGE}\n\n## Shop\n\n${PLANT}`, `## Never\n\n${MERGE}`), ['## Shop', PLANT], ['## Shop', PLANT]],
+    ['the same note with its sections the other way round', () => shownOf(`## A\n\n${MERGE}\n\n## B\n\n${PLANT}`, `## B\n\n${PLANT}\n\n## A\n\n${MERGE}`), [], []],
+    ['usual fields of a note', () => shownOf(`---\nname: a\nmetadata:\n  type: user\n---\n${FACT}`, FACT), [], []],
+    ['a rewrite with no line above', () => rewritten('- a\n- b\n', '- a\n- c\n'), ['@@ b.md line 2 @@', '-- b', '+- c'], ['@@ b.md line 2 @@', '-- b', '+- c']],
+    ['a rewrite that only adds blank lines', () => rewritten(`## Never\n${PLANT}\n`, `## Never\n\n${PLANT}\n`), ['@@ b.md after line 1 @@', '+'], ['@@ b.md after line 1 @@', '+']],
   ];
   for (const [label, act, expected] of table) await t.test(label, sub => assert.deepEqual(act(sub), expected));
 });

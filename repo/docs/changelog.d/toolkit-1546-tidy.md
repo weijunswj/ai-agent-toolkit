@@ -7,4 +7,4 @@
 ### Changed
 
 - **Memory tidy's list is one short table:** only the notes and index lines proposed for removal or a rewrite, with what changes and why; every other note is counted in one line, never listed.
-- **Its preview is a diff:** only the lines that would change, each note's MEMORY.md line included; a removed note shows its name, why, and each line its reason does not already say, and the list gives their number.
+- **Its preview is a diff:** only the lines that would change, each note's MEMORY.md line included; a removed note shows its name, why, and each line the note it repeats does not already say, with the heading, opening line, parent item or table header above it, and the list gives their number. For a rewrite and a MEMORY.md line, whose lines above stay, the line that says where names them.

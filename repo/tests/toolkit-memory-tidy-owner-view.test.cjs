@@ -62,7 +62,7 @@ test('the owner\'s list is one table of only what is proposed, and the rest is o
 
 test('the preview shows a removed note as its own lines and its MEMORY.md line, and a rewrite as only its changed lines', t => {
   const long = Array.from({ length: 12 }, (_, at) => `Line ${at} stays as it is.`);
-  const old = note('b-long', [...long, 'The old step.', '```', 'The end.'].join('\n'));
+  const old = note('b-long', [...long, '', 'The old step.', '```', 'The end.'].join('\n'));
   const next = old.replace('The old step.', 'The new step.').replace('```\n', '').replace('Line 0 stays as it is.\n', '').replace('The end.', 'The end.\nLine 0 stays as it is.');
   const own = 'Never add attribution footers to any commit at all.';
   const w = small(t, { 'a.md': note('a', `${own}\n\n${RULE_QUOTE}`), 'b-long.md': old, 'c.md': note('c', 'Kept body words here.') });
@@ -77,10 +77,11 @@ test('the preview shows a removed note as its own lines and its MEMORY.md line, 
   assert.ok(!shown.includes('Line 5 stays'), 'a line that stays is not shown');
   const blocks = [...shown.matchAll(/```diff\n([\s\S]*?)\n```\n/g)].map(match => match[1]);
   assert.deepEqual(blocks, [
-    `@@ a.md line 3 @@\n-description: a description words\n@@ a.md line 8 @@\n-${own}\n@@ MEMORY.md line 1 @@\n-- [a.md](a.md) - x`,
-    ['@@ b-long.md line 8 @@', '-Line 0 stays as it is.', '@@ b-long.md line 20 @@', '-The old step.', '-```', '+The new step.', '@@ b-long.md after line 22 @@', '+Line 0 stays as it is.', '@@ MEMORY.md line 2 @@', '-- [b-long.md](b-long.md) - x', `+${newLine}`].join('\n'),
+    `@@ a.md line 3 @@\n-description: a description words\n@@ a.md line 8 @@\n-${own}\n@@ a.md line 10 @@\n-${RULE_QUOTE}\n@@ MEMORY.md line 1 @@\n-- [a.md](a.md) - x`,
+    ['@@ b-long.md line 8 @@', '-Line 0 stays as it is.', '@@ b-long.md line 21 @@', '-The old step.', '-```', '+The new step.', '@@ b-long.md after line 23, under "The end." @@', '+Line 0 stays as it is.',
+      '@@ b-long.md line 9 stays, now under nothing, before under "Line 0 stays as it is.": Line 1 stays as it is. @@', '@@ b-long.md line 23 stays, now under "The new step.", before under "The old step.": The end. @@', '@@ MEMORY.md line 2 @@', '-- [b-long.md](b-long.md) - x', `+${newLine}`].join('\n'),
   ], 'one diff per picked note, its MEMORY.md line in it');
-  assert.ok(shown.includes(`**1. a.md, removed:** Toolkit already says: "${RULE_QUOTE}" (\`${RULE_FILE}\`); 2 lines of its own go with it\n`));
+  assert.ok(shown.includes(`**1. a.md, removed:** Toolkit already says: "${RULE_QUOTE}" (\`${RULE_FILE}\`); 3 lines of its own go with it\n`));
   // The lines shown are the lines written.
   ok(apply(w, previewCode(shown), [1, 2]));
   const after = snapshot(w.memory);
@@ -108,10 +109,10 @@ test('MEMORY.md lines that point at no note file, a second line for a note and a
   sheet.index.find(entry => entry.n === 4).why = 'Repeats the old facts of takeover.md.';
   writeSheet(w, sheet);
   const list = ok(verify(w)).out;
-  assert.ok(list.includes(`| 4 | MEMORY.md line 3: ${orphan} | The line goes | Repeats the old facts of takeover.md. |`), list);
+  assert.ok(list.includes(`| 4 | MEMORY.md line 3: ${orphan} (under "# Index") | The line goes | Repeats the old facts of takeover.md. |`), list);
   assert.match(list, /stays:\*\* 2 notes \(kept as memory: 2\); in MEMORY\.md, 2 lines that point at no note\./);
   const shown = ok(preview(w, planCode(list), [4, 5, 6])).out;
-  assert.ok(shown.includes(`**4. MEMORY.md line 3, removed:** Repeats the old facts of takeover.md.\n\n\`\`\`diff\n@@ MEMORY.md line 3 @@\n-${orphan}\n\`\`\`\n`), shown);
+  assert.ok(shown.includes(`**4. MEMORY.md line 3, removed:** Repeats the old facts of takeover.md.\n\n\`\`\`diff\n@@ MEMORY.md line 3, under "# Index" @@\n-${orphan}\n\`\`\`\n`), shown);
   const notes = snapshot(w.memory);
   ok(apply(w, previewCode(shown), [4, 5, 6]));
   assert.equal(fs.readFileSync(path.join(w.memory, 'MEMORY.md'), 'utf8'), '# Index\n\n- [Takeover](takeover.md) - holder\n- [B](b.md) - b\n- Always squash small commits.\n---\n');
@@ -297,7 +298,7 @@ const diff = (before, after) => {
 };
 const keptRow = extra => ({ n: 1, folder: 'f', file: 'k.md', verdict: 'keep', gist: 'g', why: 'w', flags: [], named: {}, evidence: null, body_new: true, indexed: true, ...extra });
 const listOf = (notes, index = []) => view.ownerList({ own: new Map(notes.map(entry => [entry.n, { shown: [], held: [] }])), sheet: { release: { version: VERSION }, folders: [{}], notes, index, programme: {} }, repository: 'r', where: () => '', lines: new Map(), plan: 'p' });
-const previewOf = change => view.previewText({ sheet: { programme: {} }, changes: [{ folder: { path: 'm' }, removes: [], rewrites: [], held: [], fixes: [], drops: [], swaps: [], links: [], leaning: [], unread: [], ...change }], picks: [1], preview: 'p', backupDir: () => 'b' });
+const previewOf = change => view.previewText({ sheet: { programme: {} }, changes: [{ folder: { path: 'm' }, index_text: '', removes: [], rewrites: [], held: [], fixes: [], drops: [], swaps: [], links: [], leaning: [], unread: [], ...change }], picks: [1], preview: 'p', backupDir: () => 'b' });
 const NONE = { shown: [], held: [] };
 const quotes = (file, body, quote) => tombstones.evidenceFile(file) && tombstones.quoteProblem(body, quote, file) === null;
 // Records of removals as apply writes them, one backup each, and what recheck says of the first.

@@ -6,16 +6,18 @@
 //   with one line that counts the rest. The failure it prevents: the few notes to decide on are lost
 //   among the many that stay.
 // - previewText: what the picks would change, as diffs. A removed note is one line (its name and why)
-//   with, as removed lines, each of its own lines that its proof does not hold and its MEMORY.md lines; a
-//   rewritten note is its changed lines only. Under either, the notes removed earlier that lean on it. The
-//   failures it prevents: the owner has to compare two full texts to see what a yes would do, or a yes
-//   takes words the owner never saw.
+//   with, as removed lines, each of its own lines that the note it repeats does not hold, what those stand
+//   under, and its MEMORY.md lines; a rewritten note is its changed lines only. Where the lines above stay
+//   (a rewrite, MEMORY.md), the @@ line names them. Under either, the notes removed earlier that lean on
+//   it. The failures it prevents: the owner has to compare two full texts to see what a yes would do, or a
+//   yes takes words the owner never saw, or saw without the "Never" above them.
 // - lineDiff: the lines that change between two texts, from a real line comparison, so a moved or
 //   repeated line shows too. Every change a write would make is shown: the lines, a character that
 //   does not show on screen (written as its code), and a change of line ends.
 
 const INDEX = 'MEMORY.md';
 const { INVISIBLE } = require('./toolkit-memory-tidy-facts.cjs');
+const { standing, underWords } = require('./toolkit-memory-tidy-words.cjs');
 
 const VERDICTS = Object.freeze({
   default: 'Already a Toolkit default',
@@ -110,7 +112,68 @@ function lineEndChanges(before, after, hunks) {
   return out;
 }
 
-const hunkLines = (file, hunks) => hunks.flatMap(hunk => [`@@ ${file} ${hunk.adds ? (hunk.line ? `after line ${hunk.line}` : 'at the top') : `line ${hunk.line}`} @@`, ...hunk.minus.map(line => `-${shown(line)}`), ...hunk.plus.map(line => `+${shown(line)}`)]);
+const at = (place, under) => `@@ ${place}${under ? `, ${shown(under)}` : ''} @@`;
+
+// The hunks from `before` to `after` as diff lines. Each @@ line names what the lines below it stand
+// under, but for the ones the hunk itself shows; a new @@ line starts where that changes.
+function hunkLines(file, hunks, before, after) {
+  const [was, is] = [standing(before), standing(after)];
+  const out = [];
+  let moved = 0;
+  for (const hunk of hunks) {
+    const from = hunk.adds ? hunk.line + 1 : hunk.line;
+    const side = (mark, texts, first, over) => {
+      const rows = texts.map((text, step) => {
+        const above = over(first + step);
+        return { mark, line: first + step, text, under: above && underWords(above.filter(item => !item.lines.every(line => line >= first && line < first + step))) };
+      });
+      // A blank line, a rule or a table's dashes go with the line after them, else the one before.
+      for (let i = rows.length - 1; i >= 0; i -= 1) if (rows[i].under === null) rows[i].under = i + 1 < rows.length ? rows[i + 1].under : null;
+      rows.forEach((row, i) => { if (row.under === null) row.under = i ? rows[i - 1].under : ''; });
+      return rows;
+    };
+    let current = null;
+    for (const row of [...side('-', hunk.minus, from, was), ...side('+', hunk.plus, from + moved, is)]) {
+      if (row.under !== current) {
+        const place = row.mark === '-' ? `line ${row.line}` : `${current === null ? '' : 'new text '}${hunk.adds && !hunk.line ? 'at the top' : hunk.adds ? `after line ${hunk.line}` : `for line ${hunk.line}`}`;
+        out.push(at(`${file} ${place}`, row.under));
+        current = row.under;
+      }
+      out.push(`${row.mark}${shown(row.text)}`);
+    }
+    moved += hunk.plus.length - hunk.minus.length;
+  }
+  return out;
+}
+
+// The lines that stay as they are but stand under other lines after a change, as @@ lines: a heading that
+// goes or comes in above them changes what they say. Lines in a row with the same change share one.
+function movedUnder(file, hunks, before, after) {
+  const [was, is] = [standing(before), standing(after)];
+  const old = linesOf(before);
+  const groups = [];
+  let next = 1;
+  let moved = 0;
+  const stay = until => {
+    for (; next < until; next += 1) {
+      const [a, b] = [[...(was(next) || [])], [...(is(next + moved) || [])]];
+      while (a.length && b.length && a[a.length - 1].plain === b[b.length - 1].plain) { a.pop(); b.pop(); }
+      if (!a.length && !b.length) continue;
+      const key = JSON.stringify([a, b].map(list => list.map(item => item.text)));
+      const last = groups[groups.length - 1];
+      if (last && last.key === key) last.texts.push(old[next - 1]);
+      else groups.push({ key, line: next, texts: [old[next - 1]], now: underWords(b), then: underWords(a) });
+    }
+  };
+  for (const hunk of hunks) {
+    stay(hunk.adds ? hunk.line + 1 : hunk.line);
+    next += hunk.minus.length;
+    moved += hunk.plus.length - hunk.minus.length;
+  }
+  stay(old.length + 1);
+  return groups.map(({ line, texts, now, then }) => `@@ ${file} line ${line} stays, now ${shown(now) || 'under nothing'}, before ${shown(then) || 'under nothing'}: ${texts.map(text => shown(text.trim())).join(' / ')} @@`);
+}
+
 // Every line in the block starts with @@, - or +, so no text in it can close the block.
 const diffBlock = lines => ['```diff', ...lines, '```'];
 
@@ -134,12 +197,13 @@ function flagReasons(row, programme) {
   return out;
 }
 
-// Why a note row is proposed or goes, in one line.
-function noteReason(row, programme) {
+// Why a note row is proposed or goes, in one line. `head` is what the quote stands under in the note it
+// repeats.
+function noteReason(row, programme, head = '') {
   const out = [];
   const evidence = row.evidence || {};
   if (evidence.file) out.push(`${evidence.file.startsWith('repo/scripts/') ? 'a Toolkit script says' : 'Toolkit already says'}: "${fold(evidence.quote)}" (\`${evidence.file}\`)`);
-  if (evidence.note) out.push(`\`${evidence.note}\` already says: "${fold(evidence.quote)}"`);
+  if (evidence.note) out.push(`\`${evidence.note}\` already says${head ? `, under "${head}"` : ''}: "${fold(evidence.quote)}"`);
   if (evidence.missing_path) out.push(`Toolkit no longer has \`${evidence.missing_path}\`, which this note relies on`);
   if (row.verdict === 'owner-preference') out.push(`${VERDICTS[row.verdict]}, on the owner's own pick`);
   if (row.verdict === 'repo-fact') out.push(VERDICTS[row.verdict]);
@@ -184,7 +248,7 @@ function restLine(sheet) {
   return `**Everything else stays:** ${parts.join('; ') || 'there is nothing else'}.`;
 }
 
-// How many of a removed note's own lines its proof does not hold.
+// How many of a removed note's lines the preview shows: its own, and what they stand under.
 const ownCount = own => (own.shown.length ? `${plural(own.shown.length, 'line')} of its own ${own.shown.length === 1 ? 'goes' : 'go'} with it` : 'no line of its own goes with it');
 
 // The owner's list. `own` holds each proposed removal's own lines, by row number. `where` names a row's
@@ -200,7 +264,7 @@ function ownerList({ sheet, own, repository, where, lines, plan }) {
       const index = row.indexed ? `, with its ${INDEX} line` : '';
       const counted = action === 'rewrite' ? '' : `; ${ownCount(own.get(row.n))}`;
       const what = { remove: `Removed${index}`, rewrite: `Rewritten${row.index_line ? `, with its ${INDEX} line` : ''}`, move: `Removed${index}, once ${row.move ? `\`${row.move.file}\` on the default branch holds "${row.move.line}"` : ''}` }[action];
-      rows.push([row.n, `${row.file}${where(row)}: ${row.gist}`, what + counted, noteReason(row, sheet.programme)]);
+      rows.push([row.n, `${row.file}${where(row)}: ${row.gist}`, what + counted, noteReason(row, sheet.programme, (own.get(row.n) || {}).head || '')]);
     }
   }
   if (rows.length) {
@@ -225,14 +289,15 @@ function previewText({ sheet, changes, picks, preview, backupDir }) {
     if (many) out.push('', `**In \`${change.folder.path}\`**`);
     // Each MEMORY.md line that goes is shown once, under the first picked row it belongs to.
     const shownAt = new Map();
+    const above = standing(change.index_text);
     const dropsOf = (owns, title) => {
       const fresh = [];
-      const above = [];
+      const elsewhere = [];
       for (const drop of change.drops.filter(owns)) {
-        if (shownAt.has(drop.line)) above.push(`${INDEX} line ${drop.line} goes too, shown under ${shownAt.get(drop.line)}`);
-        else { shownAt.set(drop.line, title); fresh.push(`@@ ${INDEX} line ${drop.line} @@`, `-${shown(drop.text)}`); }
+        if (shownAt.has(drop.line)) elsewhere.push(`${INDEX} line ${drop.line} goes too, shown under ${shownAt.get(drop.line)}`);
+        else { shownAt.set(drop.line, title); fresh.push(at(`${INDEX} line ${drop.line}`, underWords(above(drop.line))), `-${shown(drop.text)}`); }
       }
-      return { fresh, above };
+      return { fresh, elsewhere };
     };
     const block = (title, state, why, lines, also = [], file = null) => {
       out.push('', `**${title}, ${state}:** ${inline(why)}${also.length ? `; ${also.join('; ')}` : ''}`);
@@ -242,16 +307,16 @@ function previewText({ sheet, changes, picks, preview, backupDir }) {
     };
     for (const entry of change.removes) {
       const title = `${entry.row.n}. ${entry.row.file}`;
-      const { fresh, above } = dropsOf(drop => drop.files.includes(entry.row.file), title);
+      const { fresh, elsewhere } = dropsOf(drop => drop.files.includes(entry.row.file), title);
       const { shown: own, held } = entry.own;
-      const lines = own.flatMap(({ line, text }, at) => [...(at && own[at - 1].line === line - 1 ? [] : [`@@ ${entry.row.file} line ${line} @@`]), `-${shown(text)}`]);
-      const also = [ownCount(entry.own), ...(entry.row.verdict === 'repeat' && held.length ? [`its other words stay in \`${entry.row.evidence.note}\``] : []), ...(fresh.length || above.length ? above : [`it has no ${INDEX} line`])];
-      block(title, 'removed', noteReason(entry.row, sheet.programme) + (entry.moved ? `, now held by ${entry.moved.label}: "${entry.moved.line}"` : ''), [...lines, ...fresh], also, entry.row.file);
+      const lines = own.flatMap(({ line, text }, step) => [...(step && own[step - 1].line === line - 1 ? [] : [`@@ ${entry.row.file} line ${line} @@`]), `-${shown(text)}`]);
+      const also = [ownCount(entry.own), ...(entry.row.verdict === 'repeat' && held.length ? [`its other words stay in \`${entry.row.evidence.note}\``] : []), ...(fresh.length || elsewhere.length ? elsewhere : [`it has no ${INDEX} line`])];
+      block(title, 'removed', noteReason(entry.row, sheet.programme, entry.own.head || '') + (entry.moved ? `, now held by ${entry.moved.label}: "${entry.moved.line}"` : ''), [...lines, ...fresh], also, entry.row.file);
     }
     for (const entry of change.rewrites) {
       const hunks = lineDiff(entry.before, entry.after);
       const swap = change.swaps.find(item => item.file === entry.row.file);
-      const lines = [...hunkLines(entry.row.file, hunks), ...(swap ? [`@@ ${INDEX} line ${swap.line} @@`, `-${shown(swap.text)}`, `+${shown(swap.next)}`] : [])];
+      const lines = [...hunkLines(entry.row.file, hunks, entry.before, entry.after), ...movedUnder(entry.row.file, hunks, entry.before, entry.after), ...(swap ? [at(`${INDEX} line ${swap.line}`, underWords(above(swap.line))), `-${shown(swap.text)}`, `+${shown(swap.next)}`] : [])];
       const also = lineEndChanges(entry.before, entry.after, hunks);
       block(`${entry.row.n}. ${entry.row.file}`, 'rewritten', noteReason(entry.row, sheet.programme), lines, lines.length || also.length ? also : ['its new text is the same as now, so nothing changes'], entry.row.file);
     }
@@ -260,9 +325,14 @@ function previewText({ sheet, changes, picks, preview, backupDir }) {
     }
     for (const row of change.fixes) {
       const title = `${row.n}. ${INDEX} line ${row.line}`;
-      const { fresh, above } = dropsOf(drop => drop.line === row.line, title);
-      block(title, 'removed', indexReason(row), fresh, above);
+      const { fresh, elsewhere } = dropsOf(drop => drop.line === row.line, title);
+      block(title, 'removed', indexReason(row), fresh, elsewhere);
     }
+    const gone = new Set(change.drops.map(drop => drop.line));
+    const swapped = new Map(change.swaps.map(swap => [swap.line, swap.next]));
+    const indexAfter = linesOf(change.index_text).flatMap((text, step) => (gone.has(step + 1) ? [] : [swapped.get(step + 1) || text])).join('\n');
+    const indexMoved = movedUnder(INDEX, lineDiff(change.index_text, indexAfter), change.index_text, indexAfter);
+    if (indexMoved.length) out.push('', `**In ${INDEX}, these lines stay but stand under other lines after this:**`, '', ...diffBlock(indexMoved));
     for (const { dir, why } of change.unread) out.push('', `**Not checked:** the backup \`${dir}\`: ${why}, so a note removed earlier that leans on these may be missing here`);
     if (change.links.length) out.push('', `**Left pointing at a removed note** (not edited): ${change.links.map(link => `${link.file} (${link.to.join(', ')})`).join('; ')}`);
     if (change.removes.length || change.rewrites.length || change.drops.length) {
@@ -273,4 +343,4 @@ function previewText({ sheet, changes, picks, preview, backupDir }) {
   return out.join('\n');
 }
 
-module.exports = Object.freeze({ VERDICTS, actionOf, cell, inline, lineDiff, lineEndChanges, ownerList, previewText, problemWords });
+module.exports = Object.freeze({ VERDICTS, actionOf, cell, hunkLines, inline, lineDiff, lineEndChanges, movedUnder, ownerList, previewText, problemWords });
