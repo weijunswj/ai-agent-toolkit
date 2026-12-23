@@ -3,12 +3,14 @@
 // What a hook test pack run prints (repo/scripts/toolkit-hook-pack.cjs): how each row missed what it
 // expects, the table and verdict of a run, and the report of a run against an older commit.
 
-const { contextProblems } = require('./toolkit-hook-pack-expectations.cjs');
+const { contextProblems, failedHookProblem } = require('./toolkit-hook-pack-expectations.cjs');
 const { knownBadHosts } = require('./toolkit-hook-pack-known-bad.cjs');
 
 function failureKind(row, host, observed) {
   const expect = row.expect_by_host?.[host] || row.expect;
   if (observed.problems.length) return observed.problems.join('; ');
+  const failure = observed.decision === expect.decision && failedHookProblem(expect, observed.failed);
+  if (failure) return failure;
   const context = contextProblems(expect, observed.context);
   if (context.length) return context.join('; ');
   if (expect.decision === 'allow' && observed.decision === 'deny') return `false block (refused by ${observed.reason})`;
@@ -16,7 +18,6 @@ function failureKind(row, host, observed) {
   if (expect.decision === 'ask' && observed.decision === 'deny') return `false block (refused by ${observed.reason})`;
   if (expect.decision === 'deny' && observed.decision === 'ask') return `leak (asked instead of refused, by ${observed.reason})`;
   if ((expect.decision === 'deny' || expect.decision === 'ask') && observed.decision === 'allow') return `leak (allowed${observed.failed.length ? `; ${observed.failed.join(', ')} failed and the host ran the call` : ''})`;
-  if (expect.no_failure && observed.decision === 'allow' && observed.failed?.length) return `allowed, but ${observed.failed.join(', ')} failed: the host shows a hook error line`;
   if (expect.granted !== undefined && observed.decision === 'allow' && observed.granted !== expect.granted) return expect.granted ? 'allowed, but no hook told the host "allow" (its permission check still runs)' : 'a hook told the host "allow", skipping its permission check';
   if (expect.reason === undefined) return `refused only because ${observed.reason.replace(/:failure$/, '')} itself failed; a row that expects that names the reason`;
   return `${observed.decision === 'ask' ? 'asked' : 'refused'} by ${observed.reason}, expected ${expect.reason}`;
@@ -26,8 +27,13 @@ function failureKind(row, host, observed) {
 // failing nor a row that fails at an older commit.
 const unanswered = observed => observed.decision === 'error';
 
-// The table and the exit code: 1 when a row is not as it expects, or the run is over its time budget.
-function scoreboard(results, seconds, { budgetSeconds, verbose, concurrency, familySeconds }, out) {
+// A run past this share of its time budget passes, and says so where a green run is read: the same group can go
+// over on a slower runner.
+const NEAR_BUDGET = 0.9;
+
+// The table and the exit code: 1 when a row is not as it expects, or the run is over its time budget. `annotate`
+// also puts the near-budget line on the GitHub run's page.
+function scoreboard(results, seconds, { budgetSeconds, verbose, concurrency, familySeconds, annotate = false }, out) {
   const families = new Map();
   const lines = [];
   const stillBad = [];
@@ -55,6 +61,12 @@ function scoreboard(results, seconds, { budgetSeconds, verbose, concurrency, fam
   out.write(`Family seconds add up each row's own time; ${concurrency} row(s) ran at a time.\n`);
   for (const line of lines) out.write(`${line}\n`);
   out.write(`${results.length} case(s) in ${seconds.toFixed(1)} s on ${process.platform}.\n`);
+  if (budgetSeconds) {
+    const share = `Group ${[...families.keys()].sort().join('+')} on ${process.platform}: ${seconds.toFixed(1)} s, ${(100 * seconds / budgetSeconds).toFixed(1)}% of its ${budgetSeconds} s budget.`;
+    const near = `That is over ${100 * NEAR_BUDGET}%: move a family to another group before a slower runner turns this job red.`;
+    out.write(`${share}\n`);
+    if (seconds > NEAR_BUDGET * budgetSeconds && seconds <= budgetSeconds) out.write(annotate ? `::warning title=Hook pack group near its time budget::${share} ${near}\n` : `${near}\n`);
+  }
   if (budgetSeconds && seconds > budgetSeconds) {
     out.write(bad ? `The pack also took longer than its ${budgetSeconds} s budget.\n`
       : `${stillBad.length ? `No case failed unexpectedly (known bad and still failing: ${stillBad.join(', ')})` : 'Every case passed'}: the pack was slow, not failed. It took longer than its ${budgetSeconds} s budget, so this job fails on time alone. Rerun it; if it is slow again, move a family to another group.\n`);
@@ -65,9 +77,10 @@ function scoreboard(results, seconds, { budgetSeconds, verbose, concurrency, fam
 
 function revertReport(results, against, seconds, out, verbose = false) {
   let bad = 0;
-  for (const { row, host, observed, met } of results) {
+  for (const { row, host, observed, met, unheard = [] } of results) {
     if (met) { bad += 1; out.write(`NOT PROVED ${row.id} on ${host}: it already passes at ${against}, so it does not show the fix\n`); }
     else if (unanswered(observed)) { bad += 1; out.write(`NOT PROVED ${row.id} on ${host}: it gave no answer at ${against} (${failureKind(row, host, observed)})\n`); }
+    else if (unheard.length) { bad += 1; out.write(`NOT PROVED ${row.id} on ${host}: at ${against} the answer of ${unheard.join(', ')} was not heard, which a busy computer does too (${failureKind(row, host, observed)}); run it again, or show the slow hook with a test of its own\n`); }
     else out.write(`proved ${row.id} on ${host}: fails at ${against} (${failureKind(row, host, observed)})\n`);
     if (verbose) out.write(`  outcome: ${JSON.stringify(observed)}\n`);
   }
