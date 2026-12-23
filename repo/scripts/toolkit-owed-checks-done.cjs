@@ -18,17 +18,19 @@ const path = require('node:path');
 
 const SCRIPTS = path.join(__dirname, '..', '..', 'skills', 'github-program-reconciler', 'scripts');
 const DONE_MS = 15 * 60 * 1000;
+// A chat whose newest call has no result yet is at work for this long: of 598 builders' chats in the 14 days to 23 December
+// 2026, 111 foreground commands ran 15 to 36 minutes. A longer one may have been left open by an app that closed.
+const CALL_MS = 60 * 60 * 1000;
 // The pull requests one read asks GitHub for, far more than the build limit allows.
 const BUILDS_MAX = 30;
 const STEP = 'Read each builder\'s chat now and send it on: its checks finished, so it fixes a red one or hands over. A builder that no longer answers is interrupted and its work goes to a new chat.';
 
-const didWork = turn => turn.tools > 0;
-
 // The builds that may wait: [{ entry, pr, returns }], one per open pull request of `repository` the app shows as a live
-// G1 chat's own, unless that chat worked in the last DONE_MS or its newest turn that did work handed over. `returns` are
-// the times of its hand-overs. A chat whose transcript cannot be read is left out: its result is listed as unread.
+// G1 chat's own, unless that chat worked in the last DONE_MS (CALL_MS in a call) or its newest turn that did work handed over. `returns` are
+// the times of its hand-overs. A chat whose transcript cannot be read is left out: its result is listed as unread. The chat is
+// read up to now: the app stamps a turn's edge as the turn starts too, so a read up to that edge named a builder at work.
 function waitingBuilds({ repository, transcript, side, turns, nowMs }) {
-  const { reports } = require('./toolkit-owed-ready-line.cjs');
+  const { reports, standing } = require('./toolkit-owed-ready-line.cjs');
   const own = String(repository).toLowerCase();
   const transcripts = new turns.SideTranscripts(transcript.file);
   return side.started.flatMap(entry => {
@@ -36,11 +38,12 @@ function waitingBuilds({ repository, transcript, side, turns, nowMs }) {
     const prs = entry.prs.filter(pr => pr.repo === own && pr.state === 'OPEN');
     if (launch?.gate !== 'G1' || launch.held || entry.archived || transcript.archived.includes(entry.session) || !prs.length) return [];
     const found = transcripts.find(entry.cli);
-    const read = found && turns.sideTurns(found.file, found.id, -Infinity, Number.isFinite(entry.endedAt) ? entry.endedAt : nowMs);
+    const read = found && turns.sideTurns(found.file, found.id, -Infinity, nowMs);
     if (!read?.turns.length) return [];
-    const works = nowMs - read.turns.at(-1).lastAt < DONE_MS;
+    const newest = read.turns.at(-1);
+    const works = nowMs - newest.lastAt < (newest.open.size ? CALL_MS : DONE_MS);
     const returns = read.turns.filter(turn => reports(turn, launch));
-    if (works || (returns.length && returns.at(-1) === read.turns.filter(didWork).at(-1))) return [];
+    if (works || returns.includes(standing(read.turns, launch))) return [];
     const names = [...entry.names, ...launch.names];
     const told = Math.max(-Infinity, ...transcript.messages.filter(message => names.includes(message.target)).map(message => message.at));
     return prs.map(pr => ({ entry, pr: pr.number, returns: returns.map(turn => turn.lastAt), told }));

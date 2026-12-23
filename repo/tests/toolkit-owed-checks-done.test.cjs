@@ -55,6 +55,33 @@ for (const [name, options] of [
   test(`(#1808 row 258): a session ${name} is not named`, t => assert.equal(sectionOf(build(t, options).run(WAITED), DONE), ''));
 }
 
+// PR 2305 G2 M1: a turn a background notice opens is stamped as it starts, in the same field as a turn's end, and leaves the last
+// message's time as it was. So a builder at work on red checks was called one that no longer answers.
+const NOTICE = { type: 'user', origin: { kind: 'task-notification', producer: 'p', runId: 'r' }, message: { role: 'user', content: 'The watch ended.' } };
+const at = minutes => ({ sessionId: builderCli(1), timestamp: iso(NOW - minutes * MINUTE) });
+const says = (minutes, text) => ({ type: 'assistant', message: { role: 'assistant', content: [{ type: 'text', text }] }, ...at(minutes) });
+const runs = (minutes, back = null, command = 'node --test repo/tests/x.test.cjs') => [
+  { type: 'assistant', message: { role: 'assistant', content: [{ type: 'tool_use', id: `run_${minutes}`, name: 'Bash', input: { command } }] }, ...at(minutes) },
+  ...(back === null ? [] : [{ type: 'user', message: { role: 'user', content: [{ type: 'tool_result', tool_use_id: `run_${minutes}`, content: 'ok' }] }, ...at(back) }])];
+// The builder of `build`, whose watch's notice opened a turn 38 minutes ago with `rows` in it so far.
+function woken(t, rows) {
+  const fx = build(t, { doc: { lastTurnEdgeAt: NOW - 38 * MINUTE, latestUserFrameAt: NOW - 3 * HOUR } });
+  const before = readyTurn({ n: 1, text: 'CI is running.', endedAt: NOW - 50 * MINUTE, calls: [WATCH] });
+  writeSide(fx, [...before, { ...NOTICE, ...at(38) }, ...rows], { cli: builderCli(1), folder: 'builder-1' });
+  return sectionOf(fx.run(WAITED), DONE);
+}
+test('red-first (#1808 row 258): a builder in the middle of its turn, or that just handed over, is not named', t => {
+  assert.equal(woken(t, [...runs(30, 29), ...runs(3, 1)]), '', 'at work, its last row a minute old');
+  assert.equal(woken(t, [...runs(30, 29), says(20, returnText())]), '', 'handed over, its turn not yet marked as ended');
+  assert.equal(woken(t, runs(30)), '', 'in one command for half an hour');
+  assert.match(woken(t, [...runs(30, 29), says(28, 'Looking into it.')]), /PR #21/, 'control: it stopped 28 minutes ago with no hand-over');
+});
+test('(#1808 row 258): a call with no result for over an hour is no work', t => {
+  const fx = build(t, { contexts: finishedAt(90), doc: { lastTurnEdgeAt: NOW - 80 * MINUTE, latestUserFrameAt: NOW - 3 * HOUR } });
+  writeSide(fx, [{ ...NOTICE, ...at(80) }, ...runs(70)], { cli: builderCli(1), folder: 'builder-1' });
+  assert.match(sectionOf(fx.run(WAITED), DONE), /PR #21/);
+});
+
 test('(#1808 row 258): a message to the builder after its checks finished answers it, one before them does not', t => {
   const fx = build(t);
   fx.send({ to: 'gate-1' }, { hoursAgo: 0.5 }).writeTranscript();

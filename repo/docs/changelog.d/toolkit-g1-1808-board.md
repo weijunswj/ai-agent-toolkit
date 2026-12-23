@@ -1,8 +1,8 @@
 ### Added
 
 - **Lanes on the board:** each row of the programme graph that is in progress counts the lanes on it now, such as `WORKING · IN PROGRESS · 2 lanes`, and names each one, a slice whose pull request only waits to land included. It is the lane cap's own count, so the page adds up to the lanes in use; the cap itself never shows on it.
-- **A finished build nobody was told of is named:** when all checks of a builder's pull request have been finished for 15 minutes and its chat has not handed over, the controller's turn end names it once and the session waiter wakes the controller.
-- **Quiet since:** a row in progress with no work for 3 hours ends with "quiet since" and the time, whatever its next step, unless it waits on the owner or a running check.
+- **A finished build nobody was told of is named:** when all checks of a builder's pull request have been finished for 15 minutes and its chat neither is at work nor has handed over, the controller's turn end names it once and the session waiter wakes the controller.
+- **Quiet since:** a row in progress with no work for 3 hours ends with "quiet since" and the time, whatever its next step, unless it waits on the owner or a running check. A slice gone quiet says so beside whatever else its task waits on.
 
 ### Changed
 

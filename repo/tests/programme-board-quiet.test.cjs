@@ -167,6 +167,71 @@ test('red-first (#1808 row 266): a row names every lane it counts, the slice who
   assert.deepEqual(returned.row(182), ['WORKING · IN PROGRESS · 1 lane', "slice answers: G1; slice plan: G0 returned, controller's step (no lane)"], 'a returned plan holds none and says so');
 });
 
+// A task whose first build has a pull request of its own, with G1 slices beside it: { name, ago (hours since its last checkpoint),
+// state, closed }.
+function sliced(issue, shapeOf, slices) {
+  const task = shape(issue, { gate: { role: 'G2', id: `g2-${issue}-a`, state: 'RETIRED', session: 'closed', at: T0 - 40 * HOUR, closedAt: T0 - 30 * HOUR }, ...shapeOf });
+  task.doc.gate.returns = [{ return_id: `g2-${issue}-a-r1`, assignment: `g2-${issue}-a`, verdict: 'ACCEPT', at_head: SHA, consumed: true, epoch: 1 }];
+  const times = new Map([[`g2-${issue}-a`, iso(T0 - 30 * HOUR)]]);
+  for (const { name, ago, state: gate = 'ACTIVE', closed } of slices) {
+    const id = `g1-${issue}-${name}`;
+    task.doc = state.recordGateSession(state.assignGate(task.doc, { slice: name, assignment: id, role: 'G1', now: iso(T0 - 40 * HOUR) }), { assignment: id, host: 'claude-code' });
+    if (closed) task.doc = state.recordGateSession(task.doc, { assignment: id, closed: true, now: iso(T0 - ago * HOUR) });
+    task.doc.private.jobs.find(job => job.name === name).gate.state = gate;
+    times.set(id, iso(T0 - ago * HOUR));
+  }
+  workedAt(task, 30);
+  const facts = { ...factsFor(task), journals: new Map([[issue, times]]) };
+  facts.lanesOn = () => state.liveCycles({ outcomes: [task.outcome] }, new Map([[issue, task.doc]]), facts);
+  const band = state.taskBand(task.outcome, task.doc, facts);
+  return { row: `${band.status} | ${band.reason}`, quiet: state.quietGate(task.outcome, task.doc, facts)?.role ?? null, lanes: facts.lanesOn().length };
+}
+const OPEN = { pr: { number: 2300, state: 'OPEN', head: SHA }, review: PASSED };
+const MERGED = { pr: { number: 2300, state: 'MERGED', head: SHA } };
+const OWNER_TEST = { ...MERGED, uat: { state: 'PENDING', at_head: SHA }, agent: { state: 'PASSED', at_head: SHA, evidence: 'evidence/uat/RUN.md' } };
+const silent = hour => `G1 quiet since 2026-12-02 ${hour}:00 SGT, controller to confirm`;
+
+// PR 2305 G2 M2: a slice silent for hours read "Merge due" for the pull request of the task's first build.
+test('red-first (#1808 row 259): a slice gone quiet says so and is raised, whatever the task itself waits on', () => {
+  const answers = { name: 'answers', ago: 5 };
+  const cases = [
+    ['a merge due', OPEN, '; slice main: Merge due: PR #2300', 2],
+    ['the owner\'s test', OWNER_TEST, '; Owner: UAT on PR #2300 owed', 1],
+    ['the agent\'s test', { ...MERGED, uat: { state: 'PENDING', at_head: SHA } }, '; Agent: UAT on PR #2300 owed', 1],
+    ['nothing: every row is done', { ...MERGED, rows: { ticked: 2, total: 2 } }, '', 1],
+  ];
+  for (const [what, task, rest, lanes] of cases) {
+    assert.deepEqual(sliced(230, task, [answers]), { row: `WORKING · IN PROGRESS | slice answers: ${silent(20)}${rest}`, quiet: 'slice answers G1', lanes }, what);
+  }
+  assert.equal(sliced(230, OPEN, [answers, { name: 'stories', ago: 1 }]).row, `WORKING · IN PROGRESS | slice stories: G1; slice answers: ${silent(20)}; slice main: Merge due: PR #2300`);
+  assert.match(sliced(230, OPEN, [answers, { name: 'stories', ago: 5 }]).row, /slice answers: G1 quiet since .*; slice stories: G1 quiet since .*; slice main: Merge due: PR #2300$/);
+});
+
+test('red-first (#1808 row 266): a slice never takes the merge or the test of another build as its own step', () => {
+  assert.equal(sliced(231, OPEN, [{ name: 'answers', ago: 5, closed: true }]).row, `WORKING · IN PROGRESS | slice answers: G1 active, session closed (no lane); slice main: Merge due: PR #2300${QUIET}`);
+  assert.equal(sliced(231, OWNER_TEST, [{ name: 'answers', ago: 5, closed: true }]).row, 'WORKING · IN PROGRESS | Sign-off due: Owner: UAT on PR #2300');
+  const testing = { ...MERGED, uat: { state: 'PENDING', at_head: SHA }, agent: { state: 'STARTED', at_head: SHA, at: iso(T0 - HOUR), evidence: 'evidence/uat/RUN.md' } };
+  assert.equal(sliced(231, testing, [{ name: 'answers', ago: 5, closed: true }]).row, 'WORKING · IN PROGRESS | slice answers: G1 active, session closed; Agent: UAT on PR #2300');
+  const held = sliced(231, { ...OPEN, blockers: ['task #999: its schema lands first'] }, [{ name: 'answers', ago: 5 }]).row;
+  assert.equal(held.match(/Merge due/g).length, 1, held);
+});
+
+// PR 2305 G2 M3.
+test('red-first (#1808 row 259): a gate that waits for the owner\'s decision never gets a quiet time, at any age', () => {
+  for (const ago of [2, 4, 5.5, 8, 30]) {
+    const alone = shape(232, { gate: { role: 'G1', id: 'g1-232-a', state: 'WAITING_OWNER', at: T0 - 40 * HOUR, session: 'open' } });
+    const read = bandOf(workedAt(alone, 35), { journal: T0 - ago * HOUR });
+    assert.match(read, /Owner: decision/, `${ago} hours`);
+    assert.doesNotMatch(read, /quiet/, `${ago} hours`);
+    const { row } = sliced(232, OPEN, [{ name: 'answers', ago, state: 'WAITING_OWNER' }]);
+    assert.match(row, /slice answers: .*Owner: decision/, row);
+    assert.doesNotMatch(row, /quiet/, row);
+  }
+  const { row, quiet } = sliced(232, OPEN, [{ name: 'answers', ago: 8, state: 'WAITING_OWNER' }, { name: 'stories', ago: 8 }]);
+  assert.match(row, /slice stories: G1 quiet since/, 'a silent builder beside it still shows');
+  assert.equal(quiet, 'slice stories G1');
+});
+
 test('red-first (#1808 row 266): a blocked or held row that still holds a lane counts and names it, so the page adds up to the lanes in use', () => {
   const open = issue => ({ number: issue * 10, state: 'OPEN', head: SHA });
   const { row, inUse } = board([

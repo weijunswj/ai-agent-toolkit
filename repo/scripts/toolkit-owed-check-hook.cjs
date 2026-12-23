@@ -180,7 +180,7 @@ const CACHE_OLD_MS = 3 * 60 * 60 * 1000;
 const { freeSlots, movedHeads, oneLine, reviewCapItems } = require('./toolkit-owed-landing-items.cjs');
 const waitingLaunches = () => require('./toolkit-claude-waiting-launches.cjs');
 const { LiveGate, closedRead, landingRead, parentRecheck, unblockRead, unblockedStep } = require('./toolkit-owed-live-reads.cjs');
-const { NEXT_GATE, assignmentId, firstClosing, launchPrs, messagePrs, readyLine, reports, taskOf } = require('./toolkit-owed-ready-line.cjs');
+const { NEXT_GATE, assignmentId, firstClosing, launchPrs, messagePrs, noWork, readyLine, reports, taskOf } = require('./toolkit-owed-ready-line.cjs');
 const { GO_AHEAD, PARK, ParkedGates } = require('./toolkit-owed-parked-gates.cjs');
 const { ChatMemory, RESTATED, TurnEnd, hashOf, refOf, waitable } = require('./toolkit-owed-turn-end.cjs');
 const { UnreadReads, heldWhy, unsavedWhy } = require('./toolkit-owed-unread.cjs');
@@ -479,8 +479,8 @@ class SideTranscripts {
 // transcript: each one's start and what started it (a message, and which session sent it; a
 // background-task wake; its brief or another prompt), its tool calls, how many of them wrote something
 // or sent a message, how many left something for others (`delivers`: a push, store or GitHub write, a
-// message, a question), the background waits it started that had not come back by its end (`waits`) and
-// its last reply text (`text`). Also how many background jobs any of them started had not come back by now
+// message, a question), the background waits it started that had not come back by its end (`waits`), its
+// calls with no result yet (`open`) and its last reply text (`text`). Also how many background jobs any of them started had not come back by now
 // (`running`), and whether the session is on a newer turn already, one its own finished job woke included, or
 // went on with the turn the app marked as ended (`newer`): { turns, running, newer }. Null when neither that turn nor
 // a later one is there.
@@ -495,7 +495,7 @@ function sideTurns(file, cliId, sinceMs, endedAt) {
   const rows = [until(endedAt + EDGE_SLACK_MS), newer ? until(Infinity) : []].find(found => found.some(row => row.type === 'assistant'));
   if (!rows) return null;
   // The rows before the tail's first turn start belong to a turn whose start is not in the tail.
-  let turn = { from: 'unknown', by: null, tools: 0, writes: 0, sends: 0, delivers: 0, waits: new Set(), asks: false, lastAt: -Infinity, text: '' };
+  let turn = { from: 'unknown', by: null, tools: 0, writes: 0, sends: 0, delivers: 0, waits: new Set(), open: new Set(), asks: false, lastAt: -Infinity, text: '' };
   const turns = [turn];
   let starts = 0;
   const running = new Set();
@@ -507,12 +507,13 @@ function sideTurns(file, cliId, sinceMs, endedAt) {
       const kind = row.origin?.kind;
       if (kind === 'task-notification') for (const id of ended(typeof content === 'string' ? content : toolText(content))) running.delete(id);
       turn = { from: kind === 'peer' ? 'message' : kind === 'task-notification' ? 'task' : starts === 0 && tail.complete ? 'brief' : 'other',
-        by: kind === 'peer' ? String(row.origin.from || '') : null, tools: 0, writes: 0, sends: 0, delivers: 0, waits: new Set(), asks: false, lastAt: Date.parse(row.timestamp), text: '' };
+        by: kind === 'peer' ? String(row.origin.from || '') : null, tools: 0, writes: 0, sends: 0, delivers: 0, waits: new Set(), open: new Set(), asks: false, lastAt: Date.parse(row.timestamp), text: '' };
       turns.push(turn);
       starts += 1;
       continue;
     }
     turn.lastAt = Math.max(turn.lastAt, Date.parse(row.timestamp));
+    if (row.type === 'user' && Array.isArray(content)) for (const part of content) if (part?.type === 'tool_result') turn.open.delete(part.tool_use_id);
     // A background call the app refused never started, so nothing of it runs (PR 2218's builder, #1030 row 136).
     if (row.type === 'user' && Array.isArray(content)) for (const part of content) if (part?.type === 'tool_result' && part.is_error === true) { turn.waits.delete(part.tool_use_id); running.delete(part.tool_use_id); }
     // A background wait whose result came back within the turn is no longer running. Claude Code records a
@@ -524,6 +525,7 @@ function sideTurns(file, cliId, sinceMs, endedAt) {
       if (part?.type === 'text' && typeof part.text === 'string' && part.text.trim()) turn.text = part.text;
       if (part?.type !== 'tool_use') continue;
       turn.tools += 1;
+      turn.open.add(part.id);
       const name = String(part.name || '');
       const command = String(part.input?.command || '');
       if (/(?:^|__)(?:SendMessage|send_message)$/.test(name)) { turn.sends += 1; turn.delivers += 1; }
@@ -535,10 +537,6 @@ function sideTurns(file, cliId, sinceMs, endedAt) {
   return { turns: turns.filter(item => item.lastAt > sinceMs), running: running.size, newer };
 }
 
-// A turn that did no work is no result to act on (INT-TK421-1525, S1): one with no tool call (an
-// acknowledgement, "Parked", "Holding", a held session's READY), or a background-task wake that wrote
-// nothing and sent nothing. On 2-3 Dec 2026, 36 of 116 stops listed such a turn.
-const noWork = turn => turn.tools === 0 || (turn.from === 'task' && turn.writes === 0 && turn.sends === 0);
 // A turn that a message from this chat (`self`) started and that wrote nothing only answers that message:
 // no new report (#1467 S7).
 const onlyAnswers = (turn, self) => turn.from === 'message' && Boolean(self) && turn.by === self && turn.writes === 0;

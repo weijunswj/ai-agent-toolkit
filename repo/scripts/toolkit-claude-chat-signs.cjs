@@ -25,8 +25,8 @@ function limitStop(row) {
   return { why: 'limit', at: isoOf(timeOf(row.timestamp)), ...(Number.isSafeInteger(resets) && resets > 0 ? { until: isoOf(resets * 1000) } : {}) };
 }
 
-// Whether the newest question among `rows` (oldest first) still waits for its answer: the app's question tool with no
-// answer back, or a turn-end box that asks with no message since.
+// The newest question among `rows` (oldest first) that still waits for its answer, or null: 'question', the app's question
+// tool with no answer back, or 'box', a turn-end box that asks with no message since.
 function asksNow(rows) {
   let open = null;
   for (const row of rows) {
@@ -41,7 +41,15 @@ function asksNow(rows) {
       else if (/(?:^|__)wrap_up$/.test(String(part.name)) && String(part.input?.ask || '').trim()) open = { tool: 'box', id: part.id };
     }
   }
-  return open !== null;
+  return open?.tool ?? null;
+}
+
+// Whether the chat handed its gate over, by the turn that says where it stands. A question in that turn's end box does not
+// undo it.
+function handedOver(turns, gate) {
+  const { reports, standing } = require('./toolkit-owed-ready-line.cjs');
+  const last = standing(turns, { gate });
+  return Boolean(last) && reports({ ...last, asks: false }, { gate });
 }
 
 // `of({ session, role })`: { seen } (milliseconds) or { stopped }, for the chat of one gate session entry, or null.
@@ -64,20 +72,20 @@ class ClaudeChats {
       const limit = limitStop(last);
       if (limit) return { stopped: limit };
       const lastAt = timeOf(last.timestamp);
-      if (asksNow(rows)) return { stopped: { why: 'owner', at: isoOf(lastAt) } };
-      const ended = Number(record.lastTurnEdgeAt);
-      if (ended >= Number(record.latestUserFrameAt || 0)) {
-        const turns = hook.sideTurns(found.file, found.id, -Infinity, ended)?.turns || [];
-        if (turns.length && require('./toolkit-owed-ready-line.cjs').reports(turns.at(-1), { gate: role })) return { stopped: { why: 'returned', at: isoOf(lastAt) } };
-        if (tail.complete && this.#parked(rows)) return { stopped: { why: 'parked', at: isoOf(lastAt) } };
-      }
+      const asks = asksNow(rows);
+      // The app stamps a turn's edge as it starts too, so what the chat did is read up to now, never up to that edge.
+      const between = Number(record.lastTurnEdgeAt) >= Number(record.latestUserFrameAt || 0);
+      if (between && asks !== 'question' && handedOver(hook.sideTurns(found.file, found.id, -Infinity, Infinity)?.turns || [], role)) return { stopped: { why: 'returned', at: isoOf(lastAt) } };
+      if (asks) return { stopped: { why: 'owner', at: isoOf(lastAt) } };
+      if (between && tail.complete && this.#parked(rows)) return { stopped: { why: 'parked', at: isoOf(lastAt) } };
       return { seen: timeOf(rows.at(-1).timestamp) };
     } catch { return null; }
   }
 
-  // Whether the chat is still at its first turn, which its brief holds to READY.
+  // Whether the chat is still at its first turn, which its brief holds to READY. Another chat's message, its go-ahead, opens
+  // a turn too, though Claude Code marks that row as its own.
   #parked(rows) {
-    const opened = rows.filter(row => row.type === 'user' && !parts(row).some(part => part?.type === 'tool_result') && row.isMeta !== true);
+    const opened = rows.filter(row => row.type === 'user' && !parts(row).some(part => part?.type === 'tool_result') && (row.isMeta !== true || row.origin?.kind === 'peer'));
     const text = typeof opened[0]?.message?.content === 'string' ? opened[0].message.content : parts(opened[0]).map(part => part?.text || '').join('\n');
     return opened.length === 1 && require('./toolkit-gate-brief.cjs').heldBrief(text);
   }

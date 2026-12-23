@@ -14,22 +14,26 @@
 
 const fs = require('node:fs');
 const path = require('node:path');
+const { QUIET_HOURS } = require('./programme-quiet.cjs');
 
 const REPO_SCRIPTS = path.join(__dirname, '..', '..', '..', 'repo', 'scripts');
 const ADAPTER = /^toolkit-[a-z]+-chat-signs\.cjs$/;
-// A sign is written only this long after the last recorded one, well inside the quiet limit, so a chat at work costs
-// one state write an hour.
+// A sign is written only this long after the last recorded one, so a chat at work costs one state write an hour. Once the
+// recorded one is that close to the quiet limit every newer one is written, so no row says quiet early or gives an older time.
 const SEEN_STEP_MS = 60 * 60 * 1000;
+const EXACT_FROM_MS = QUIET_HOURS * 60 * 60 * 1000 - SEEN_STEP_MS;
 
 const timeOf = value => Date.parse(String(value ?? ''));
 const isoOf = ms => new Date(ms).toISOString();
 
 class ChatSigns {
-  #ready; #hosts;
+  #ready; #hosts; #now;
   #read = new Map();
   // `ready`: { seen, stopped }, whether every Toolkit copy the repository allows reads each key (programme-readers.cjs).
-  constructor({ env, deps, ready }) {
+  // `now`: the pass's clock, in milliseconds.
+  constructor({ env, deps, ready, now = () => deps?.nowMs ?? Date.now() }) {
     this.#ready = ready;
+    this.#now = now;
     this.#hosts = new Map(fs.readdirSync(REPO_SCRIPTS).filter(name => ADAPTER.test(name)).map(name => {
       const { HOST, Chats } = require(path.join(REPO_SCRIPTS, name));
       return [HOST, new Chats({ env, deps })];
@@ -51,7 +55,8 @@ class ChatSigns {
     if (sign.stopped) return !this.#ready.stopped || JSON.stringify(sign.stopped) === JSON.stringify(entry.stopped) ? entry : { ...entry, stopped: sign.stopped };
     const { stopped, ...rest } = entry;
     const recorded = Math.max(...[entry.seen_at, entry.at].map(timeOf).filter(Number.isFinite));
-    const seen = sign.seen - recorded >= SEEN_STEP_MS ? { ...rest, seen_at: isoOf(sign.seen) } : rest;
+    const due = sign.seen - recorded >= SEEN_STEP_MS || (sign.seen > recorded && this.#now() - recorded >= EXACT_FROM_MS);
+    const seen = due ? { ...rest, seen_at: isoOf(sign.seen) } : rest;
     return stopped || seen !== rest ? seen : entry;
   }
 
@@ -67,7 +72,8 @@ class ChatSigns {
 function chatSignsOf(binding, cloud, deps) {
   if (cloud || deps.rehearsal || (deps.originUrl && !deps.chats)) return null;
   const { CHAT_STOP_READERS_SINCE, readersReady } = require('./programme-readers.cjs');
-  return new ChatSigns({ ...(deps.chats || { env: deps.environment || process.env }), ready: { seen: readersReady(binding), stopped: readersReady(binding, CHAT_STOP_READERS_SINCE) } });
+  return new ChatSigns({ ...(deps.chats || { env: deps.environment || process.env }), ready: { seen: readersReady(binding), stopped: readersReady(binding, CHAT_STOP_READERS_SINCE) },
+    ...(deps.now ? { now: () => timeOf(deps.now()) } : {}) });
 }
 
 module.exports = Object.freeze({ ChatSigns, SEEN_STEP_MS, chatSignsOf });

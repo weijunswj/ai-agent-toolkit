@@ -70,6 +70,24 @@ class LaneCycles {
   }
 }
 
+// Why a task is parked, in words, or null: put on hold, or set back to planned (setBack).
+function laneParked(child) {
+  if (child?.lifecycle === 'HOLD') return 'put on hold';
+  return setBack(child) ? 'set back to planned' : null;
+}
+
+// True when a started task reads PLANNED because it was set back, not because it was never moved on (#1808 row 211):
+// PLANNED with no open pull request of its own (a planned task with its PR open is started by that PR), unless only
+// merged work started it. A task filed PLANNED whose rows a pull request built for another task landed (no gate ever
+// worked on it, and a merged pull request or a ticked row is what started it) was never set back: it is lane work.
+// A gate's trail (a role, a return or a recorded gate session) means a gate worked on it, so PLANNED again is a set-back.
+function setBack(child) {
+  if (child?.lifecycle !== 'PLANNED' || ['OPEN', 'DRAFT'].includes(child.pr?.state)) return false;
+  const gated = Boolean(child.gate?.role || child.gate?.returns?.length || child.private?.gate_sessions?.length);
+  const merged = [child.pr, ...(child.prs || [])].some(pr => pr?.state === 'MERGED') || (child.private?.done_when?.ticked || 0) > 0;
+  return gated || !merged;
+}
+
 // A row's reason, naming every lane its status cell counts and no other (#1808 row 266). `lead` is what the row leads with and
 // `beside` the task's other live jobs, each { name, reason, live }; `cycles` are its lanes (byTask); `stepOf(cycle)` says what a
 // lane nobody is at work on waits for, such as its merge; `moving` is false on a BLOCKED or ON HOLD row, whose words say what holds
@@ -96,4 +114,4 @@ function nameLanes({ lead, beside, cycles, stepOf, moving }) {
   return [...said, ...waiting.map(({ name, reason }) => label(name, reason))].filter(text => text !== '-').join('; ') || '-';
 }
 
-module.exports = Object.freeze({ LaneCycles, nameLanes });
+module.exports = Object.freeze({ LaneCycles, laneParked, nameLanes, setBack });

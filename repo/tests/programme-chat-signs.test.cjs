@@ -109,6 +109,50 @@ test('(#1808 row 258): a chat that went on after its stop loses the note, and on
   assert.equal(same.noted, same.task);
 });
 
+const task1 = { issue: 1, class: 'COMMITTED', parent: 421, order: 1 };
+const rowOf = (noted, journal) => state.taskBand(task1, noted, state.boardFacts({ outcomes: [task1], attention: [] }, new Map([[1, noted]]), { now: NOW, journals: new Map([[1, new Map([['g1-1-a', iso(journal)]])]]) })).reason;
+
+// PR 2305 G2 L1: a sign was written only when an hour newer than the last, so a row said quiet up to an hour early.
+test('red-first (#1808 row 258): near the quiet limit every newer sign is written, so no row says quiet early or gives an older time', t => {
+  const seen = (last, recorded) => chat(t, says('Running the tests.', NOW - last * MINUTE), { ended: 0, entry: { seen_at: iso(NOW - recorded * MINUTE) } });
+  const at = minutes => iso(NOW - minutes * MINUTE - 1000);
+  const working = seen(125, 181);
+  assert.equal(working.entry.seen_at, at(125));
+  assert.equal(rowOf(working.noted, NOW - 8 * HOUR), 'G1');
+  assert.equal(seen(65, 121).entry.seen_at, at(65), 'so the hourly sweep, which reads no chat, does not say it either');
+  assert.match(rowOf(seen(185, 239).noted, NOW - 8 * HOUR), /^G1 quiet since 2026-11-23 16:54 SGT/, 'the time is the chat\'s last row');
+  const early = seen(65, 119);
+  assert.equal(early.noted, early.task, 'further from the limit an hour still passes between two writes');
+});
+
+// PR 2305 G2 L2.
+test('red-first (#1808 row 258): a hand-over reads as one with a question in its end box, or with a notice after it that did nothing', t => {
+  const box = { name: 'mcp__ccd_turn__wrap_up', input: { ask: 'Start the review?', recap: 'PR ready.' } };
+  const over = (extra = {}) => readyTurn({ n: 1, text: returnText(), endedAt: NOW - 2 * HOUR, ...extra });
+  const notice = (calls, text = 'That watch ended as expected.') => { const rows = turnRows({ from: 'task', calls, cli: builderCli(1), endedAt: NOW - HOUR, tag: 'notice' }); rows.at(-1).message.content[0].text = text; return rows; };
+  const why = (rows, options) => chat(t, rows, options).entry.stopped?.why;
+  assert.equal(why(over({ calls: [box] }), { ended: NOW - 2 * HOUR }), 'returned');
+  // The app stamps the notice's turn as it starts and leaves the last message's time as it was.
+  const stamped = { ended: NOW - HOUR - 10 * MINUTE, doc: { latestUserFrameAt: NOW - 3 * HOUR } };
+  assert.equal(why([...over(), ...notice([])], stamped), 'returned');
+  assert.equal(why([...over(), ...notice([{ name: 'Bash', input: { command: 'gh pr checks 21' } }])], stamped), 'returned', 'a look at the checks takes nothing back');
+  assert.equal(why([...over(), ...notice([{ name: 'Edit', input: { file_path: 'a' } }])], stamped), undefined, 'one that went on building does');
+  assert.equal(why([...over(), ...notice([{ name: 'AskUserQuestion', input: { questions: [] } }]).slice(0, 2)], stamped), 'owner', 'and an open question after it is the owner\'s');
+});
+
+test('red-first (#1808 row 258): a held chat that got its go-ahead from another chat is not parked', t => {
+  const brief = turnRows({ from: 'brief', cli: builderCli(1), endedAt: NOW - 9 * HOUR });
+  brief[0].message.content = `Gate: G1\n${FIRST_TURN_LINE}`;
+  const went = chat(t, [...brief, ...says('Building.')]);
+  assert.equal(went.entry.stopped, undefined);
+  assert.equal(went.entry.seen_at, LAST);
+});
+
+test('red-first (#1808 row 259): a stopped chat\'s row counts its quiet time from the stop, not from an older checkpoint', t => {
+  const { noted } = chat(t, readyTurn({ n: 1, text: returnText(), endedAt: NOW - 4 * HOUR }), { ended: NOW - 4 * HOUR });
+  assert.equal(rowOf(noted, NOW - 8 * HOUR), "G1 handed over, controller's step; quiet since 2026-11-23 15:59 SGT");
+});
+
 test('(#1808 row 258): a chat it cannot be sure of gets no sign: no session file, an archived one, no transcript, a damaged file, a closed or other host\'s session', t => {
   const rows = limited(null);
   for (const [what, options, given = rows] of [
