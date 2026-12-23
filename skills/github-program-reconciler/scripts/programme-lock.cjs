@@ -93,6 +93,9 @@ function takeLock(file, deps = {}) {
     const draft = `${file}.${token}.draft`;
     fs.writeFileSync(draft, JSON.stringify({ schema: LOCK_SCHEMA, token, pid: process.pid, host: os.hostname(), boot_id: (deps.boot || thisBoot()).bootId, uptime: (deps.boot || thisBoot()).uptime, at: new Date(now()).toISOString() }), { mode: 0o600 });
     try {
+      // Its first beat, by this computer's clock as every later one, whatever clock the disk keeps.
+      const born = new Date();
+      fs.utimesSync(draft, born, born);
       fs.linkSync(draft, file);
       if (recovered && deps.onStale) deps.onStale();
       return handle;
