@@ -159,6 +159,7 @@
     { "kind": "library", "reason": "The facts a chat keeps through compaction, read from this computer's records, the same for every harness; each host's session start decides when to add them.", "path": "repo/scripts/toolkit-keep-this.cjs" },
     { "kind": "library", "reason": "The evidence store binding the kept-through-compaction facts read for a gate chat's handover link on every harness, and the git finder it loads.", "paths": ["repo/scripts/toolkit-store.cjs", "skills/secure-ci-cd/scripts/local-security-scan.cjs"] },
     { "kind": "library", "reason": "Finds and starts the Claude CLI for setup and review runs; no hook decision reads it.", "path": "repo/scripts/claude-process-launch.cjs" },
+    { "kind": "library", "reason": "Makes text from the repository's own files safe to post in an issue or comment, the same for every harness; no hook decision reads it.", "path": "repo/scripts/toolkit-safe-text.cjs" },
     { "kind": "library", "reason": "Installers of the vendored plain-text and personal-data checks, read to compare a governed copy with its source.", "paths": ["skills/secure-ci-cd/scripts/install-plain-text-check.cjs", "skills/secure-ci-cd/scripts/install-personal-data-guard.cjs", "skills/secure-ci-cd/scripts/personal-data-guard.cjs"] }
   ],
   "boundaries": [
