@@ -194,7 +194,8 @@ test('red-first (PR 2327 G2 L2): a chat whose rows do not say who sent the messa
     assert.equal(fx.card(), null, name);
     assert.match(fx.merge(), /"question":"Merge owner\/a#618 at 62405eb\?"/, name);
     fx.write([...AWAY, ...ends(18), row(3, 2), ...ends(1), opens(4, 0, 'event')]);
-    assert.equal(fx.card(), null, `${name}, two minutes before an event's turn`);
+    // Two minutes before an event's turn, only a row that names a person counts (round 2, M1).
+    if (marks.origin?.kind === 'human') assert.equal(fx.card(), null, name); else assert.match(fx.card(), HELD, name);
     fx.write(AWAY);
     fx.merge();
     fx.write([...AWAY, ...ends(1), row(9, 0, { promptId: 'p1' })]);
@@ -206,8 +207,8 @@ test('red-first (PR 2327 G2 L2): a chat whose rows do not say who sent the messa
 const CI_NOTE = '<ci-monitor-event>checks passed</ci-monitor-event>';
 const REMINDED = `<system-reminder>\nLinked sessions now\n</system-reminder>\n\n${CI_NOTE}`;
 const note = (ago, prompt = CI_NOTE, marks = {}) => at(ago, { type: 'attachment', attachment: { type: 'queued_command', commandMode: 'prompt', prompt, ...marks } });
-// The rule: the row that opened the turn says who is here, and so does any row known to be the owner's since; a row in
-// the turn with no mark says nothing either way.
+// The rule: a row that names nobody decides only where it opened the turn under way; in the last five minutes only a
+// named owner or person, or a card tap, counts.
 test('red-first (PR 2327 G2 round 2): a note with no sender in an event\'s turn holds the card as the turn does, and takes nothing from the owner\'s own', t => {
   for (const [name, rows] of [['a CI event', [note(1)]], ['one behind a reminder', [note(1, REMINDED)]], ['one side-session event after another', [note(4, '<side-sessions-event>done</side-sessions-event>'), note(1, '<side-sessions-event>done</side-sessions-event>')]]]) {
     const fx = chat(t, [...AWAY, ...rows]);
@@ -224,6 +225,8 @@ test('red-first (PR 2327 G2 round 2): a note with no sender in an event\'s turn 
     ['a turn whose own opening row has no mark', [...AWAY, ...ends(18), nobody(3, 17), works(16), note(1)]],
     ['the same with another session\'s message in it', [...AWAY, ...ends(18), nobody(3, 17), works(16), joins(1, 'peer')]],
     ['the same with a row the app marks as an event\'s', [...AWAY, ...ends(18), nobody(3, 17), works(16), opens(3, 1, 'event')]],
+    ['a message a minute ago that names a person, not typed', [...AWAY, note(1, 'x', { origin: { kind: 'human' }, textNotTyped: true })]],
+    ['a turn a person opened two minutes ago, not typed', [...AWAY, ...ends(18), opens(3, 2, 'owner', { textNotTyped: true }), ...ends(1.5), opens(4, 1, 'event')]],
     ['a chat whose rows never carry a mark', [nobody(1, 60), ...ends(58), nobody(2, 20), works(19), note(1)]],
   ]) assert.equal(chat(t, rows).card(), null, name);
   // Neither a note's own prompt nor a CI event that opens a turn is told that the owner is here now.
@@ -541,7 +544,10 @@ const BREAK = {
     'in the turn before, which an event opened too': cardHeld([...AWAY, note(3), ...ends(2), opens(3, 1, 'event')]),
     'in the owner\'s own turn, long over': cardHeld([opens(1, 90, 'owner'), note(4), ...ends(3), opens(2, 2, 'event')]),
     'a mark not known here': cardHeld([...AWAY, joins(1, 'future')]),
-    'a person\'s, whose text the app says was not typed': cardHeld([...AWAY, note(1, 'x', { origin: { kind: 'human' }, textNotTyped: true })]),
+    'a finished task\'s with no origin': cardHeld([...AWAY, note(1, 'x', { commandMode: 'task-notification' })]),
+    'an opening that names nobody three minutes ago, then the event\'s': cardHeld([opens(1, 60, 'owner'), ...ends(58), opens(2, 20, 'event'), ...ends(4), opens(3, 3, 'nobody'), ...ends(2), opens(4, 1, 'event')]),
+    'the same, a note behind both': cardHeld([opens(1, 60, 'owner'), ...ends(58), opens(2, 3, 'nobody'), note(2.5), ...ends(2), opens(3, 1, 'event'), note(0.5)]),
+    'a person\'s of six minutes ago': cardHeld([...AWAY, note(6, 'x', { origin: { kind: 'human' }, textNotTyped: true })]),
     'one with the turn\'s own number': cardHeld([...AWAY, opens(2, 1, 'nobody')]),
     'one with the last turn\'s number': cardHeld([...AWAY, opens(2, 3, 'nobody'), ...ends(2), opens(3, 1, 'event')]),
     'one after the owner\'s message of six minutes ago': cardHeld([...AWAY, joins(6), note(1)]),

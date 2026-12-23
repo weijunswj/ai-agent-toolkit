@@ -1170,6 +1170,24 @@ test('red-first (PR 2225 G2 L4, L5): going past a cap and an unquoted standing O
     'Reply "go" to start the G2 review of PR 2225: auto mode won\'t let me start it outside your turn.']) assert.equal(outcome(ask), 'START_ASK', ask);
 });
 
+// PR 2327 G2 L8: a real ask past a full cap, said in other words, was sent back with a note that such an ask is never the
+// owner's step, so it could not be asked at all. The note shows the form that passes; its own example is what is tried.
+test('red-first (PR 2327 G2 L8): the note for a start ask shows how to ask past a full cap, and that form passes', () => {
+  const { ownerFormat } = require('../scripts/toolkit-owner-format.cjs');
+  const outcome = ask => ownerFormat.replyNote(`**Needs you:**\n\n1. ${ask}`)?.outcome ?? null;
+  const { outcome: sent, note } = ownerFormat.replyNote('**Needs you:**\n\n1. PR 5 is at its round cap. Say "go" to start G2 round 3.');
+  assert.equal(sent, 'START_ASK');
+  assert.doesNotMatch(note, /never their step/);
+  const example = /such as `([^`]+)`/.exec(note)?.[1];
+  assert.match(example, /^The lane cap is full: .* past it\.$/);
+  assert.equal(outcome(example), null, example);
+  assert.equal(outcome(`**Build of #7:** ${example}`), null, 'behind a bold name');
+  // Its form, for the asks the reviewer named and for each word to say.
+  for (const ask of ['PR 5 is at its round cap: say "go" to start G2 round 3 past it.', 'The lane cap is full: reply "go" to start the build of #1467 past it.', 'The round cap of PR 5 is reached: reply "start" to start the review of PR 5 past it.', 'The lane cap is full: reply "go" to begin the G1 of #7 past it.']) assert.equal(outcome(ask), null, ask);
+  // The form does not free an ask the cap does not hold, or one under no full cap.
+  for (const ask of ['The lane cap is full: reply "go" to start the review of PR 5 past it.', 'The lane cap is not full: reply "go" to start the build of #7 past it.', 'PR 9 is at its round cap: say "go" to start the review of PR 5 past it.']) assert.equal(outcome(ask), 'START_ASK', ask);
+});
+
 // PR 2327 G2 L4: the words near a cap decided, in both directions. The rule is that the item says as a plain fact now that
 // a cap is full, and its ask goes past it for the work that cap holds; or that the ask itself promises to ask no more.
 test('red-first (PR 2327 G2 L4): only an ask that goes past a full limit, or ends the asking, is the owner\'s', () => {

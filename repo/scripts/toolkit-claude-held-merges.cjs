@@ -36,35 +36,32 @@ const OFFERED = /Merges pull request (\d{1,6}) of ([\w.-]+\/[\w.-]+) into its ba
 const tapped = row => row.type === 'user' && !row.isSidechain && row.forkedFrom === undefined && Object.keys(row.toolUseResult?.answers ?? {}).length > 0 && row.toolUseResult.afkTimeoutMs === undefined;
 
 // Whether the owner is here: true in a turn a message of theirs opened, or NEAR_MS after one or after a card tap; false
-// where neither is so; null when that cannot be told, and 'late'
-// when the time ran out first (`until`, on performance.now()'s clock).
-// The row that opened a turn, the oldest with its number, says whose it is, and so does any row known to be the owner's
-// since. A row in the turn with no mark says nothing either way: the app puts such notes (a CI event, a side-session
-// event) into a controller's running turn many times an hour, and each brought the card up with the owner away. So it
-// cannot be told only where the opening row of this turn, or of one NEAR_MS ago, has no mark, or the read failed.
+// where neither is so; null when that cannot be told, and 'late' when the time ran out first (`until`, on
+// performance.now()'s clock). A row that names nobody decides only where it opened this turn (the oldest with its
+// number): the app puts such notes (a CI event, a side-session event) into a controller's running turn many times an
+// hour, and each brought the card up with the owner away. In the last NEAR_MS only a row that names the owner, or a
+// person, counts.
 function ownerHere(file, sessionId, nowMs, until) {
   const { senderOf, turnOpening } = require('./toolkit-message-sender.cjs');
   try {
     const rows = require('./toolkit-transcript-tail.cjs').entriesBack(file, { wanted: /"turnPosition"|"queued_command"|"answers"/, limit: LOOK_BYTES, until });
     let current = null, opener = null;
-    const unmarked = () => opener !== null && ['person', 'unnamed'].includes(opener.sender) && (opener.turn === current || opener.ago <= NEAR_MS);
     for (let next = rows.next(); ; next = rows.next()) {
-      if (next.done) return next.value === null ? 'late' : next.value && opener && !unmarked() ? false : null;
+      if (next.done) return next.value === null ? 'late' : next.value && opener === 'other' ? false : null;
       const row = next.value;
       if (typeof row.sessionId === 'string' && row.sessionId !== sessionId) continue;
       const ago = nowMs - Date.parse(row.timestamp);
       // Written at a time still to come: the clock was put back since, so how long ago anything was cannot be told.
       if (ago < -NEAR_MS) return null;
       const opens = turnOpening(row);
-      const turn = opens ? row.turnPosition.turnIndex : null;
-      if (opens) current ??= turn;
-      const inTurn = opens && turn === current;
+      if (opens) current ??= row.turnPosition.turnIndex;
+      const inTurn = opens && row.turnPosition.turnIndex === current;
       const sender = tapped(row) ? 'owner' : senderOf(row);
       if (sender === 'owner' && (inTurn || ago <= NEAR_MS)) return true;
-      if (!opens) continue;
-      if (opener?.turn !== turn && unmarked()) return null;
-      opener = { turn, sender, ago };
-      if (!inTurn && ago > NEAR_MS) return false;
+      if (sender === 'person' && ago <= NEAR_MS) return null;
+      if (inTurn) opener = sender;
+      else if (opens && opener !== 'other') return null;
+      else if (opens && ago > NEAR_MS) return false;
     }
   } catch { return null; }
 }
