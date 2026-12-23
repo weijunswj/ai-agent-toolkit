@@ -1073,6 +1073,12 @@ function foldAttention(current, options) {
   return next === current ? current || [] : boundAttention(next);
 }
 
+// Resolves `entry` at `now`. With `facts` (as foldList takes it) one nobody answered keeps its clock for a quick return.
+function resolveFinding(entry, now, facts) {
+  if (facts) findingFacts().noteResolved(entry);
+  return Object.assign(entry, { state: 'resolved', changed_at: now });
+}
+
 // foldAttention without the bound: the next list, or `current` itself when nothing changes.
 // `dropHeldReasons`: min_toolkit is below FREEZE_REASONS_READERS_SINCE, so no FREEZE_HELD keeps its reasons.
 // `facts`: min_toolkit is at FINDING_FACTS_READERS_SINCE, so findings keep their facts and history
@@ -1142,9 +1148,7 @@ function foldList(current, { source, seen = [], complete, now, hold = [], finish
     changed = true;
   };
   const resolve = entry => {
-    if (facts) findingFacts().noteResolved(entry);
-    entry.state = 'resolved';
-    entry.changed_at = now;
+    resolveFinding(entry, now, facts);
     changed = true;
   };
   const held = new Set();
@@ -1413,11 +1417,11 @@ function notesReady(binding) {
 // The parent's open QUEUE_NUMBER_DUE after a write that gave queue numbers (doc: that parent document;
 // problems: openProblems over the tasks open now, or null): resolved when nothing is left, else naming only
 // what is still missing or shared, so the finding never outlives the number command that settled it.
-function settleQueueFinding(doc, problems, now) {
+function settleQueueFinding(doc, problems, now, facts = false) {
   const id = findingId('reconcile', 'QUEUE_NUMBER_DUE', doc.parent_issue, null);
   const same = entry => JSON.stringify(canonical(entry.diagnostics)) === JSON.stringify(canonical(problems));
   const settle = entry => entry.id !== id || !OPEN_FINDING_STATES.includes(entry.state) ? entry
-    : !problems ? { ...entry, state: 'resolved', changed_at: now }
+    : !problems ? resolveFinding({ ...entry }, now, facts)
       : same(entry) ? entry : { ...entry, diagnostics: problems };
   const result = parentAttentionWrite(doc, list => list.some(entry => settle(entry) !== entry) ? list.map(settle) : list, { now });
   return result.changed ? { ...doc, attention: result.attention, private: result.private } : doc;
@@ -12428,7 +12432,7 @@ class Reconciler {
       }
       if (!holds.length && !this.pass.stop()) {
         mutateDoc('parent', parentNumber, { change: doc => {
-          const resolve = list => list.some(entry => canResolveSize(entry)) ? list.map(entry => canResolveSize(entry) ? { ...entry, state: 'resolved', changed_at: this.now() } : entry) : list;
+          const resolve = list => list.some(entry => canResolveSize(entry)) ? list.map(entry => canResolveSize(entry) ? resolveFinding({ ...entry }, this.now(), factsReady(this.binding)) : entry) : list;
           return this.foldParent('size', doc, resolve) ? doc : null;
         } });
       }

@@ -110,6 +110,13 @@ const KINDS = {
     text: value => `PR #${value.pr}${slice(value.job)} merged and the gate's session is closed, but the gate was not retired: ${GATE_REASONS[value.why]}`, same: () => true },
 };
 const FACT_CODES = Object.freeze(Object.keys(KINDS));
+// Whether two details of one finding are about the same thing. Of the codes whose details are kept elsewhere
+// (validateParent), only a queue number names the tasks it is about; the others count or describe the one thing the
+// finding's own id names (a page's size, why it is not frozen), so any two of them are about the same.
+const queueTasks = ({ missing, shared }) => [...missing, ...shared.flatMap(({ issues }) => issues)];
+const SAME_CAUSE = { ...Object.fromEntries(Object.entries(KINDS).map(([code, { same }]) => [code, same])),
+  QUEUE_NUMBER_DUE: (a, b) => queueTasks(a).some(issue => queueTasks(b).includes(issue)) };
+const sameCause = (code, a, b) => !a || !b || !Object.hasOwn(SAME_CAUSE, code) || SAME_CAUSE[code](a, b);
 
 const factsValid = (code, value) => Object.hasOwn(KINDS, code) && KINDS[code].valid(value);
 // A finding's stored facts in words, null when it keeps none.
@@ -149,8 +156,7 @@ const noteResolved = entry => withHistory(entry, { ...entry.history, answered: a
 // answered it, it dropped out for at most RETURN_HOURS and nothing newer (`event`, or a fact dated `since`) brought it back.
 function noteReopened(entry, { now, event, since, facts, why, at, pr }) {
   const back = entry.history?.since;
-  const same = !facts || !entry.diagnostics || KINDS[entry.code].same(entry.diagnostics, facts);
-  if (back && !event && same && !(Date.parse(since) > Date.parse(back)) && Date.parse(now) - Date.parse(entry.changed_at) <= RETURN_HOURS * HOUR_MS) {
+  if (back && !event && sameCause(entry.code, entry.diagnostics, facts) && !(Date.parse(since) > Date.parse(back)) && Date.parse(now) - Date.parse(entry.changed_at) <= RETURN_HOURS * HOUR_MS) {
     withHistory(entry, { ...entry.history, since: null });
     return back;
   }

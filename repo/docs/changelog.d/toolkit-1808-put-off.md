@@ -7,8 +7,9 @@
 
 ### Fixed
 
+- **A finding that comes back no longer stops every refresh:** a page over its size budget again, a stopped pass, a page not frozen, a missing queue number, an archive comment or section in doubt, or a filed setup task that came back after it had cleared made each pass fail, so no page and no attention list was refreshed. Each now opens again as any finding does. One that nobody answered and that is back within a day keeps counting from when it was first raised, also after a page was redrawn or the queue numbers were given; a queue number finding about other tasks counts afresh.
 - **Reconciler guide:** a merge train opened while a builder is at work stays quiet while its members are open at their reviewed heads, and comes up only once a member has moved on.
 
 ### Older copies must update
 
-- **Governed repositories raise min_toolkit to this release:** it adds the readers gate `NOT_COUNTED_READERS_SINCE` and what waits for it in the `diagnostics` of `ROWS_UNTICKED`, which older copies refuse: `notes` (`pr`, `url`, `series` and `why` as `author`, `early`, `untagged`, `other_series`, `above`, `several`, `unnamed` or `unreadable`) and `comments` (`unread`). An answer to a `NEXT_ACTION_STALE` moved off the list keeps its `diagnostics` from the same release.
+- **Governed repositories raise min_toolkit to this release:** it adds the readers gate `NOT_COUNTED_READERS_SINCE` and what waits for it in the `diagnostics` of `ROWS_UNTICKED`, which older copies refuse: `notes` (`pr`, `url`, `series` and `why` as `author`, `early`, `untagged`, `other_series`, `above`, `several`, `unnamed` or `unreadable`) and `comments` (`unread`). An answer to a `NEXT_ACTION_STALE` moved off the list keeps its `diagnostics` from the same release, as one to a `PASS_STOPPED` does.

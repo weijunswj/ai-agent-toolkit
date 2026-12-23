@@ -3,13 +3,15 @@
 // The break list of #1808 rows 285 and 286: every place in the change that lets an answer through, takes a finding as a new
 // one, or leaves a comment unsaid, each with inputs that meet its condition as coded and must still be refused, kept or
 // said, and every way the first review and its sibling check found an old answer kept for a newer step, a reason that is not
-// true of its comment, an answer offered that is refused, and a wait said as unread for ever. `expected` was written before
+// true of its comment, an answer offered that is refused, a wait said as unread for ever, and a finding that comes back and
+// stops the pass (row 300). `expected` was written before
 // the run. Run against an older source with A2A_SOURCE_ROOT.
 
 const assert = require('node:assert/strict');
 const test = require('node:test');
+const fs = require('node:fs');
 const path = require('node:path');
-const { BELOW, HOUR, MINUTE, READY, SCRIPTS, TASK, controller, fixture, sha, state } = require('./support/stale-findings-fixture.cjs');
+const { BELOW, HOUR, MINUTE, READY, ROOT, SCRIPTS, TASK, controller, fixture, sha, state } = require('./support/stale-findings-fixture.cjs');
 const { BlockerFacts, keptOpenProblem } = require(path.join(SCRIPTS, 'programme-blockers.cjs'));
 
 const said = run => { try { run(); return 'taken'; } catch (error) { return error.code !== 'FINDING_NEEDS_WORK' ? `${error.code} ${error.message}` : /could not be read/.test(error.message) ? 'refused, unread' : 'refused'; } };
@@ -107,7 +109,109 @@ const agentUat = (at = null) => { const fx = fixture(); fx.gate('g1-own', 'G1');
 const offered = text => (text === 'nothing' ? text : /dispose/.test(text) ? 'offers a dispose' : 'offers none');
 const blockedOn = (blocker, fails = () => false, change = () => {}) => { const fx = unticked(); blocked(fx, [blocker]); change(fx); fx.fails = fails; return fx.dispose(); };
 
+// Every finding code that stores details, read from the code list by what a run keeps, so a new code is covered as it is added.
+const NOW = '2026-12-20T00:00:00.000Z';
+const DETAILED = Object.entries(state.FINDING_CODES).filter(([code, { source }]) => state.foldList([], { source, complete: true, now: NOW, facts: true, notes: true,
+  seen: [{ code, issue: TASK, head: sha(1), diagnostics: { any: 1 } }] })[0]?.diagnostics).map(([code]) => code);
+// Details of `code` as the shipped schema allows them.
+const SCHEMA = JSON.parse(fs.readFileSync(path.join(ROOT, 'repo/contracts/programme-state/parent-state-v1.schema.json'), 'utf8'));
+const TEXTS = [NOW, 'api', '1'.repeat(64), 'https://github.com/acme/app/issues/30#issuecomment-1'];
+function sample(rule, whole = false) {
+  const at = rule.$ref ? { ...rule.$ref.split('/').slice(1).reduce((node, key) => node[key], SCHEMA), ...rule, $ref: undefined } : rule;
+  if (at.$ref) return sample(at, whole);
+  if ('const' in at) return at.const;
+  if (at.enum) return at.enum[0];
+  if (at.allOf) return sample(Object.assign({}, ...at.allOf.map(part => (part.$ref ? part.$ref.split('/').slice(1).reduce((node, key) => node[key], SCHEMA) : part))), whole);
+  if (at.type === 'integer') return at.minimum ?? 0;
+  if (at.type === 'array') return Array.from({ length: Math.max(1, at.minItems ?? 0) }, (_, index) => { const item = sample(at.items, whole); return Number.isInteger(item) ? item + index : item; });
+  if (at.type === 'string') return at.format === 'date-time' ? NOW : TEXTS.find(text => new RegExp(at.pattern ?? '').test(text));
+  return Object.fromEntries((whole ? Object.keys(at.properties) : at.required ?? []).map(key => [key, sample(at.properties[key], whole)]));
+}
+function rulesOf(code, rule = SCHEMA.properties.attention.items, found = []) {
+  for (const part of [rule, ...(rule.allOf ?? [])]) {
+    if (part.properties?.diagnostics) found.push(part.properties.diagnostics);
+    const names = part.if?.properties?.code;
+    if (names) rulesOf(code, (names.const === code || names.enum?.includes(code) ? part.then : part.else) ?? {}, found);
+  }
+  return found;
+}
+// The size and stop counters must also add up, which a schema cannot say.
+const SIZE = (total, threshold = 100) => ({ projected_total: total, threshold, required_reduction: Math.max(0, total - threshold + 1), largest_sections: [{ kind: 'hand_written', section: 1, size: total }], remainder: 0 });
+// The first of them, with the kind the code needs, that a stored programme takes.
+function report(code, given = null) {
+  const found = rulesOf(code).at(-1), doc = fixture().parent();
+  assert.ok(found, `the schema gives ${code} no details`);
+  const fits = (diagnostics, kind) => { try { return !state.validateParent({ ...doc, attention: [{ id: state.findingId('reconcile', code, TASK, null, kind), source: 'reconcile', code, issue: TASK, head: null, state: 'new', first_seen: NOW, changed_at: NOW, diagnostics, ...(kind ? { kind } : {}) }] }).length; } catch { return false; } };
+  for (const diagnostics of given ? [given] : [sample(found), sample(found, true), SIZE(150)]) for (const kind of [undefined, 'g1-a', 'pr', 'store', '2d']) if (fits(diagnostics, kind)) return { code, issue: TASK, diagnostics, ...(kind ? { kind } : {}) };
+  return assert.fail(`no sample of ${code} is one a programme stores`);
+}
+// Real passes that report `code` with the details `first`, then without it, then with `again`; what its clock is then.
+// `between` runs before it clears, `hours` go by before it is back.
+function back(code, { first = null, again = first, between = () => {}, hours = 1 } = {}) {
+  const fx = fixture();
+  let reported = null;
+  fx.step('Controller: draw the page');
+  class Reporting extends state.Reconciler {
+    planAttention(parent, projected, observed, only, override, inventory, effects, findings, ...rest) {
+      const others = findings.filter(finding => finding.code !== code);
+      findings.splice(0, findings.length, ...others, ...(reported ? [reported] : []));
+      return super.planAttention(parent, projected, observed, only, override, inventory, effects, findings, ...rest);
+    }
+  }
+  const pass = value => { reported = value; fx.later(MINUTE); fx.began = fx.now(); const { transport, binding } = fx.deps();
+    const report = new Reporting({ store: fx.store, reader: new state.ProgrammeGraphReader({ transport, repository: 'acme/app' }), mutator: new state.GitHubMutator({ transport, repository: 'acme/app' }),
+      binding, writer: state.refreshWriter(fx.parent()), toolkitVersion: '9.9.9', refreshFacts: true, now: fx.now }).run({ apply: true });
+    assert.deepEqual(report.errors || [], []); return fx.entry(code); };
+  const raised = pass(report(code, first));
+  assert.equal(raised?.state, 'new', `${code} was raised`);
+  between(fx, raised);
+  // Some clear only at the end of a second pass, and an archive comment nobody can trust only by its answer.
+  for (let tries = 0; tries < 3 && fx.entry(code).state !== 'resolved'; tries += 1) { fx.step(`Controller: step ${tries}`); pass(null); }
+  if (fx.entry(code).state !== 'resolved') fx.ok(`dispose --finding ${raised.id}`, '--reason', 'restored');
+  assert.notEqual(fx.entry(code).state, 'new', `${code} cleared`);
+  fx.later(hours * HOUR);
+  const wanted = report(code, again), entry = pass(wanted);
+  assert.deepEqual(entry.diagnostics, wanted.diagnostics);
+  return `${entry.state} ${entry.changed_at >= fx.began ? 'afresh' : entry.changed_at === raised.changed_at ? 'earlier clock' : entry.changed_at}`;
+}
+// A code reported once for each event is new each time: told by what a run does with an answered one.
+const oneTime = code => { const { source } = state.FINDING_CODES[code], seen = [{ code, issue: TASK }];
+  const list = state.foldList([], { source, seen, complete: true, now: NOW }).map(entry => ({ ...entry, state: 'disposed' }));
+  return state.foldList(list, { source, seen, complete: true, now: NOW })[0].state === 'new'; };
+const due = (...missing) => ({ missing, shared: [] });
+const shared = (...issues) => ({ missing: [], shared: [{ number: 1, issues }] });
+// A real page over its size budget, shortened, then over it again.
+const longPage = () => { const fx = fixture(), page = fx.github.issues.get(TASK), short = page.body;
+  const size = words => { fx.step(`Controller: ${words}`); page.body = page.body.replace(/\nP\.[^\n]*\n/, () => `\nP.${' word'.repeat(words)}\n`); fx.pass(); return fx.entry('BODY_OVER_BUDGET'); };
+  assert.ok(short.includes('\nP.\n'));
+  const first = size(4000); assert.equal(first?.state, 'new'); assert.equal(size(0).state, 'resolved');
+  const again = size(4200); return `${again.state} ${again.changed_at === first.changed_at ? 'earlier clock' : 'afresh'}`; };
+// Tasks with no queue number, numbered by the command, then with none again.
+const numbered = () => { const fx = fixture(), first = fx.raised('QUEUE_NUMBER_DUE', 421);
+  const { outcomes } = fx.parent();
+  assert.equal(first?.state, 'new'); fx.ok('number --set 30=1,31=2', '--reason', 'first order');
+  assert.equal(fx.entry('QUEUE_NUMBER_DUE', 421).state, 'resolved');
+  const { doc, sha: blob } = fx.store.read('parent', 421), { queue_numbers: gone, ...rest } = doc.private;
+  fx.store.write('parent', 421, { ...doc, outcomes, private: rest }, { sha: blob, previous: doc });
+  const again = fx.raised('QUEUE_NUMBER_DUE', 421); return `${again?.state} ${again?.changed_at === first.changed_at ? 'earlier clock' : 'afresh'}`; };
+
 const TABLE = {
+  // The rule: a finding that comes back is judged by what its details say it is about, and where they say nothing of that,
+  // the finding itself is what it is about (row 300).
+  'a finding that comes back stops the pass or takes the wrong clock': [
+    ...DETAILED.map(code => [`${code}, back within the hour`, () => back(code), `new ${oneTime(code) ? 'afresh' : 'earlier clock'}`]),
+    ...DETAILED.map(code => [`${code}, back after two days`, () => back(code, { hours: 48 }), 'new afresh']),
+    ['a real page over its budget, shortened, then over it again', longPage, 'new earlier clock'],
+    ['tasks numbered by the command, then with no number again', numbered, 'new earlier clock'],
+    ['a page over its budget by another size', () => back('BODY_OVER_BUDGET', { first: SIZE(150), again: SIZE(170) }), 'new earlier clock'],
+    ['a page not frozen for another reason', () => back('FREEZE_HELD', { first: { reasons: ['live_gate'] }, again: { reasons: ['owed_uat'] } }), 'new earlier clock'],
+    ['another stopped pass', () => back('PASS_STOPPED', { again: { ...report('PASS_STOPPED').diagnostics, started_at: '2026-12-20T01:00:00.000Z' } }), 'new afresh'],
+    ['the same task with no queue number, and one more', () => back('QUEUE_NUMBER_DUE', { first: due(30), again: due(30, 31) }), 'new earlier clock'],
+    ['another task with no queue number', () => back('QUEUE_NUMBER_DUE', { first: due(30), again: due(31) }), 'new afresh'],
+    ['a task with no queue number, back sharing one', () => back('QUEUE_NUMBER_DUE', { first: due(30), again: shared(30, 31) }), 'new earlier clock'],
+    ['another page of tasks sharing a number', () => back('QUEUE_NUMBER_DUE', { first: shared(30, 31), again: shared(32, 33) }), 'new afresh'],
+    ['a page over its budget, acknowledged before it cleared, back once that ran out', () => back('BODY_OVER_BUDGET', { hours: 50, between: (fx, entry) => fx.ok(`ack --finding ${entry.id}`, '--next', 'later') }), 'new afresh'],
+  ],
   // The rule: an answer to a stale next step lasts until a moment after it when every step was up to date, whatever a pass
   // read, moved or ran out meanwhile (first review, M1).
   'an old answer is kept for a newer step': [

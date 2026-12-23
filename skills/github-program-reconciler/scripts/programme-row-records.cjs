@@ -18,7 +18,7 @@
 
 const { doneWhenChecks } = require('./programme-child-rows.cjs');
 const { entriesFromComments, writerComments } = require('./decision-history.cjs');
-const { isArchiveComment, splitTag } = require('./decision-tags.cjs');
+const { commentTagLabel, isArchiveComment, splitTag } = require('./decision-tags.cjs');
 const { INDEX_COMMENT_MARKER, isBot, recordId } = require('./decision-trace-audit.cjs');
 const facts = require('./programme-finding-facts.cjs');
 
@@ -77,7 +77,7 @@ class RowRecords {
   // at all is said only when it reads as a claim made since the merge: a row dropped or moved needs none named.
   reason(comment, pr) {
     if (isArchiveComment(comment.body) || String(comment.body ?? '').includes(INDEX_COMMENT_MARKER)) return null;
-    const { tag, text } = splitTag(comment.body);
+    const { text } = splitTag(comment.body), tag = commentTagLabel(comment.body);
     const lines = this.rows.rowsLines(text).map(line => ({ parsed: this.rows.parseRowsLine(line, { record: true }), task: /^Rows(?:\s*#?(\d+))?\s*:/.exec(line) }))
       .filter(({ parsed, task }) => (parsed ? [null, this.issue].includes(parsed.task) : task && [undefined, String(this.issue)].includes(task[1])));
     if (!lines.length) return null;
