@@ -26,6 +26,7 @@ function failureKind(row, host, observed) {
 function scoreboard(results, seconds, { budgetSeconds, verbose, concurrency, familySeconds }, out) {
   const families = new Map();
   const lines = [];
+  const stillBad = [];
   let bad = 0;
   for (const { row, host, observed, met } of results) {
     const entry = families.get(row.family) || { cases: 0, pass: 0, knownBad: 0, falseBlocks: 0, leaks: 0, other: 0 };
@@ -33,7 +34,7 @@ function scoreboard(results, seconds, { budgetSeconds, verbose, concurrency, fam
     entry.cases += 1;
     const knownBad = knownBadHosts(row).includes(host);
     if (!knownBad && met) entry.pass += 1;
-    else if (knownBad && !met) entry.knownBad += 1;
+    else if (knownBad && !met) { entry.knownBad += 1; stillBad.push(`${row.id} on ${host}`); }
     else if (knownBad) { bad += 1; entry.other += 1; lines.push(`NOW PASSES ${row.id} on ${host}: mark it passing there (lane: ${row.lane})`); }
     else {
       bad += 1;
@@ -52,7 +53,7 @@ function scoreboard(results, seconds, { budgetSeconds, verbose, concurrency, fam
   out.write(`${results.length} case(s) in ${seconds.toFixed(1)} s on ${process.platform}.\n`);
   if (budgetSeconds && seconds > budgetSeconds) {
     out.write(bad ? `The pack also took longer than its ${budgetSeconds} s budget.\n`
-      : `Every case passed: the pack was slow, not failed. It took longer than its ${budgetSeconds} s budget, so this job fails on time alone. Rerun it; if it is slow again, move a family to another group.\n`);
+      : `${stillBad.length ? `No case failed unexpectedly (known bad and still failing: ${stillBad.join(', ')})` : 'Every case passed'}: the pack was slow, not failed. It took longer than its ${budgetSeconds} s budget, so this job fails on time alone. Rerun it; if it is slow again, move a family to another group.\n`);
     bad += 1;
   }
   return bad ? 1 : 0;

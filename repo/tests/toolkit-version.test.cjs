@@ -13,7 +13,7 @@ const test = require('node:test');
 const { gitCopy, trackedFiles, withParser } = require('./support/version-lane.cjs');
 const { readersFirstProblems } = require('../scripts/toolkit-readers-first.cjs');
 const { TOOLKIT_VERSION, VERSION_REL_PATH, compareVersions, readToolkitVersion } = require('../scripts/toolkit-version.cjs');
-const { MANIFEST_REL_PATHS, parseArgs } = require('../scripts/bump-version.cjs');
+const { MANIFEST_REL_PATHS, bumpNext, parseArgs } = require('../scripts/bump-version.cjs');
 const {
   CHANGELOG_REL_PATH, changelogAt, changelogHeadings, filesAtCommit, headingOf, heldHeadingsProblem, levelAt, mergeSections, nextSkillVersion, nextVersion, topChangelogVersion,
   unreleasedProblems, versionAt, versionProblems,
@@ -122,14 +122,14 @@ test('the release level is read from a commit\'s own changelog notes', (t) => {
   const run = (...args) => { const out = spawnSync('git', args, { cwd: copy, encoding: 'utf8' }); assert.equal(out.status, 0, out.stderr); return out.stdout.trim(); };
   run('init', '-q', '-b', 'main');
   const at = (files) => {
-    run('rm', '-rqf', '--ignore-unmatch', '.');
+    for (const name of fs.readdirSync(copy)) if (name !== '.git') fs.rmSync(path.join(copy, name), { recursive: true });
     for (const [rel, text] of Object.entries({ [CHANGELOG_REL_PATH]: '# Toolkit Changelog\n\n## 1.0.0\n\n### Added\n\n- Old.\n', 'repo/docs/changelog.d/README.md': '### Added\n', ...files })) {
       fs.mkdirSync(path.dirname(path.join(copy, rel)), { recursive: true });
       fs.writeFileSync(path.join(copy, rel), text);
     }
     run('add', '-A');
-    run('-c', 'user.name=Test', '-c', 'user.email=test@example.invalid', '-c', 'commit.gpgsign=false', 'commit', '-q', '--allow-empty', '-m', 'notes');
-    return run('rev-parse', 'HEAD');
+    // The commit's own line names it: "[main 0123abc] notes".
+    return /^\[main (?:\(root-commit\) )?([0-9a-f]+)\]/.exec(run('-c', 'user.name=Test', '-c', 'user.email=test@example.invalid', '-c', 'commit.gpgsign=false', 'commit', '--allow-empty', '-m', 'notes'))[1];
   };
   const fixed = '### Fixed\n\n- A fix that says ### Added in its words.\n';
   const none = at({});
@@ -191,7 +191,7 @@ test('--next sets the base version plus one, folds the fragment and bumps a chan
   assert.match(lane.read(SKILL), /^Version: \d{4}-\d{2}-\d{2}\.\d+$/m);
   assert.notEqual(/^Version: (.*)$/m.exec(lane.read(SKILL))[1], /^Version: (.*)$/m.exec(fs.readFileSync(path.join(repoRoot, SKILL), 'utf8'))[1]);
 
-  lane.commit('bump');
+  lane.commitTracked('bump');
   assert.deepEqual(versionProblems({ workspace: lane.copy, base: 'base' }), [], 'the bumped head passes CI');
   const validation = spawnSync(process.execPath, [path.join(lane.copy, 'repo', 'scripts', 'validate-toolkit.cjs')], { cwd: lane.copy, encoding: 'utf8', env: withParser({ ...process.env, DIFF_BASE: 'base' }) });
   assert.equal(validation.status, 0, validation.stderr || validation.stdout);
@@ -232,83 +232,80 @@ test('red-first: --next and the CI guard read a base CHANGELOG over 1 MiB whole'
   const changelog = lane.read(CHANGELOG_REL_PATH);
   assert.equal(topChangelogVersion(changelog), nextVersion(TOOLKIT_VERSION, 'patch'));
   assert.ok(changelog.endsWith(`${older}\n`), 'the older entries are kept to the end');
-  lane.commit('bump');
+  lane.commitTracked('bump');
   assert.deepEqual(versionProblems({ workspace: lane.copy, base: 'base' }), [], 'the bumped head passes CI');
 });
 
 test('--next refuses without writing when the lane is not ready', (t) => {
   const lane = gitCopy(t);
-  const refuse = (pattern, message, version = TOOLKIT_VERSION) => {
-    const before = lane.run('status', '--porcelain');
-    const result = lane.bump('--next', 'patch', '--base', 'base');
-    assert.equal(result.status, 1, message);
-    assert.match(result.stderr, pattern, message);
-    assert.equal(lane.run('status', '--porcelain'), before, `${message}: nothing written`);
+  const refuse = (pattern, message, { version = TOOLKIT_VERSION, base = 'base', status = '' } = {}) => {
+    let said = '';
+    assert.throws(() => bumpNext({ level: 'patch', base, workspace: lane.copy }), (error) => { said = error.message; return true; }, message);
+    assert.match(said, pattern, message);
+    assert.equal(lane.run('status', '--porcelain'), status, `${message}: nothing written`);
     assert.equal(readToolkitVersion(path.join(lane.copy, ...VERSION_REL_PATH.split('/'))), version, message);
+    return said;
   };
-  refuse(/no changelog fragment/, 'no fragment');
+  // The command itself exits 1 with the refusal and writes nothing; every other refusal is asked of the
+  // function it runs, without a new process for each.
+  const said = refuse(/no changelog fragment/, 'no fragment');
+  const command = lane.bump('--next', 'patch', '--base', 'base');
+  assert.deepEqual([command.status, command.stdout, command.stderr.trim()], [1, '', `bump-version: ${said}`]);
+  assert.equal(lane.run('status', '--porcelain'), '', 'the command wrote nothing');
 
   lane.write(FRAGMENT, NOTES);
-  refuse(/uncommitted changes/, 'dirty tree');
+  refuse(/uncommitted changes/, 'dirty tree', { status: `?? ${FRAGMENT}` });
   lane.commit('lane work');
 
-  lane.write(FRAGMENT, '## 9.9.9\n\n- **A change:** what it does.\n');
-  lane.commit('bad fragment');
-  refuse(/"###" section headings only/, 'a fragment with its own version heading');
-  lane.write(FRAGMENT, NOTES);
-  lane.commit('good fragment');
-
   for (const [bad, pattern, message] of [
+    ['## 9.9.9\n\n- **A change:** what it does.\n', /"###" section headings only/, 'a fragment with its own version heading'],
     ['Title:\n\n### Lane\n\n- A change.\n', /empty Title: line/, 'an empty title'],
     ['### Lane\n\nTitle: late\n\n- A change.\n', /Title: line that is not its first line/, 'a late title'],
     ['Some words first.\n\n### Lane\n\n- A change.\n', /text before its first "###"/, 'stray text before the first section'],
     ['- A change with no section.\n', /no "###" section heading/, 'no section heading'],
   ]) {
     lane.write(FRAGMENT, bad);
-    lane.commit(message);
+    lane.commitTracked(message);
     refuse(pattern, message);
   }
   lane.write(FRAGMENT, NOTES);
-  lane.commit('good fragment again');
 
-  const changelog = () => lane.read(CHANGELOG_REL_PATH).replace(/\r\n/g, '\n');
-  const top = changelog().match(/^## .*$/m)[0];
+  // Each edit starts from the base's changelog.
+  const changelog = lane.read(CHANGELOG_REL_PATH);
+  const top = changelog.match(/^## .*$/m)[0].trimEnd();
   for (const [edit, pattern, message] of [
     [(text) => text.replace('# Toolkit Changelog\n\n', '# Toolkit Changelog\n\n## 9.9.9\n\n- Old style.\n\n'), /it adds "## 9\.9\.9"/, 'an old-style heading on top'],
     [(text) => text.replace('# Toolkit Changelog\n\n', `# Toolkit Changelog\n\n${top}\n\n- Reused number.\n\n`), /headings differ from the base's/, "a heading that reuses main's number"],
     [(text) => text.replace(/(^## [^\n]*\n[\s\S]*?)\n## /m, '$1\n## 9.9.9\n\n- Below the top.\n\n## '), /it adds "## 9\.9\.9"/, "a heading below main's top one"],
     [(text) => text.replace('# Toolkit Changelog\n\n', '# Toolkit Changelog\n\n## Unreleased\n\n- Notes.\n\n## Unreleased\n\n- More.\n\n'), /headings differ from the base's/, 'two Unreleased sections'],
   ]) {
-    lane.write(CHANGELOG_REL_PATH, edit(changelog()));
-    lane.commit(message);
+    lane.write(CHANGELOG_REL_PATH, edit(changelog.replace(/\r\n/g, '\n')));
+    lane.commitTracked(message);
     refuse(pattern, message);
-    lane.run('revert', '--no-edit', 'HEAD');
   }
+  lane.write(CHANGELOG_REL_PATH, changelog);
+  lane.commitTracked('the notes and changelog as they were');
 
   const setOwn = lane.bump('9.9.9');
   assert.equal(setOwn.status, 0, setOwn.stderr);
-  lane.commit('own version');
-  refuse(/this branch sets 9\.9\.9/, 'a lane that set its own version', '9.9.9');
+  lane.commitTracked('own version');
+  refuse(/this branch sets 9\.9\.9/, 'a lane that set its own version', { version: '9.9.9' });
   lane.run('reset', '-q', '--hard', 'HEAD~1');
 
   const bumped = lane.bump('--next', 'patch', '--base', 'base');
   assert.equal(bumped.status, 0, bumped.stderr);
-  lane.commit('bump');
-  refuse(/already bumped to .*run toolkit-rebump-prs/, 'a second --next', nextVersion(TOOLKIT_VERSION, 'patch'));
+  lane.commitTracked('bump');
+  refuse(/already bumped to .*run toolkit-rebump-prs/, 'a second --next', { version: nextVersion(TOOLKIT_VERSION, 'patch') });
   lane.run('reset', '-q', '--hard', 'HEAD~1');
 
   lane.run('checkout', '-q', 'main');
   const next = nextVersion(TOOLKIT_VERSION, 'patch');
   lane.write(CHANGELOG_REL_PATH, `${lane.read(CHANGELOG_REL_PATH).replace(/\r\n/g, '\n').trimEnd()}\n\n##\t${next}\n\n- An old entry that took the number.\n`);
-  lane.commit('main moved');
+  lane.commitTracked('main moved');
   lane.run('checkout', '-q', 'lane');
-  const behind = lane.bump('--next', 'patch', '--base', 'main');
-  assert.equal(behind.status, 1);
-  assert.match(behind.stderr, /does not contain main yet; merge it in first/);
+  refuse(/does not contain main yet; merge it in first/, 'a lane behind main', { base: 'main' });
   lane.run('merge', '-q', '--no-edit', 'main');
-  const taken = lane.bump('--next', 'patch', '--base', 'main');
-  assert.equal(taken.status, 1);
-  assert.ok(taken.stderr.includes(`the CHANGELOG already has a ${next} heading`), taken.stderr);
+  assert.ok(refuse(/the CHANGELOG already has a /, 'a taken number', { base: 'main' }).includes(`the CHANGELOG already has a ${next} heading`));
 });
 
 // A readers gate a branch adds or changes names the release that branch becomes, which only the merge
@@ -339,7 +336,7 @@ test('red-first: --next sets a gate the branch changed to the release it becomes
   lane.commit('other work');
   const other = lane.bump('--next', 'patch', '--base', 'base');
   assert.equal(other.status, 0, other.stderr || other.stdout);
-  lane.commit('other bump');
+  lane.commitTracked('other bump');
   lane.run('checkout', '-q', 'main');
   lane.run('merge', '-q', '--ff-only', 'other');
   lane.run('checkout', '-q', 'lane');
@@ -354,7 +351,7 @@ test('red-first: --next sets a gate the branch changed to the release it becomes
   assert.equal(gateOf(lane.read(GATED), 'FREEZE_REASONS_READERS_SINCE'), becomes, 'the gate names the release this branch becomes');
   assert.equal(gateOf(lane.read(GATED), 'NEW_READERS_SINCE'), lane.untouched, 'a gate this branch left alone stays');
   assert.ok(landed.stdout.includes(`Set FREEZE_REASONS_READERS_SINCE in ${GATED} from ${reviewed} to ${becomes}, the release this branch becomes.`), landed.stdout);
-  lane.commit('bump');
+  lane.commitTracked('bump');
   assert.deepEqual(readersFirstProblems({ workspace: lane.copy, base: 'main' }), [], 'the bumped head passes readers-first');
 });
 
@@ -367,7 +364,7 @@ test('red-first: a merge train bump above the branch\'s own level sets the gate 
   assert.equal(gateOf(lane.read(GATED), 'FREEZE_REASONS_READERS_SINCE'), becomes);
   lane.run('add', '-A');
   const tree = lane.run('write-tree');
-  lane.commit('train bump');
+  lane.run('commit', '-q', '-m', 'train bump');
   assert.deepEqual(readersFirstProblems({ workspace: lane.copy, base: 'base' }), [], 'the train head passes readers-first');
   // A merge train's verify reruns the bump command on the same members and needs the same tree.
   lane.run('checkout', '-q', '-b', 'fresh', reviewHead);
@@ -396,7 +393,7 @@ test('red-first: the real --next bump that moves a gate, and eject\'s revert of 
   const lane = gatedLane(t, nextVersion(TOOLKIT_VERSION, 'major'));
   const bumped = lane.bump('--next', 'patch', '--base', 'base');
   assert.equal(bumped.status, 0, bumped.stderr || bumped.stdout);
-  lane.commit('bump');
+  lane.commitTracked('bump');
   const bump = commitFiles(lane, 'HEAD');
   assert.ok(bump.some(file => file.filename === GATED), 'the bump commit moves the gate');
   assert.equal(trainBumpFiles(bump), true, 'the bump commit is version-only');
@@ -426,7 +423,7 @@ test('red-first: the real --next bump that moves a gate, and eject\'s revert of 
 test('--next folds an older "## Unreleased" section with the fragments', (t) => {
   const lane = gitCopy(t);
   lane.write(CHANGELOG_REL_PATH, lane.read(CHANGELOG_REL_PATH).replace(/\r\n/g, '\n').replace('# Toolkit Changelog\n\n', '# Toolkit Changelog\n\n## Unreleased\n\n### Older lane\n\n- **Old way:** a note.\n\n'));
-  lane.commit('unreleased notes');
+  lane.commitTracked('unreleased notes');
   assert.deepEqual(versionProblems({ workspace: lane.copy, base: 'base' }), [], 'one Unreleased section on top is allowed while open');
   const alone = lane.bump('--next', 'minor', '--base', 'base');
   assert.equal(alone.status, 0, alone.stderr || alone.stdout);
@@ -440,7 +437,7 @@ test('--next folds an older "## Unreleased" section with the fragments', (t) => 
   const folded = lane.read(CHANGELOG_REL_PATH);
   assert.ok(folded.includes(`## ${next} (lane work)\n\n### Lane\n\n- **A change:** what it does.\n\n### Older lane\n\n- **Old way:** a note.\n\n## ${TOOLKIT_VERSION}`), folded.slice(0, 600));
   assert.equal(changelogHeadings(folded).some((heading) => heading.startsWith('## Unreleased')), false, 'no Unreleased heading is left');
-  lane.commit('bump');
+  lane.commitTracked('bump');
   assert.deepEqual(versionProblems({ workspace: lane.copy, base: 'base' }), []);
 });
 
@@ -478,7 +475,7 @@ test('the CI guard reads indented and tab headings', (t) => {
 test('the guard and --next check the format of "## Unreleased" notes', (t) => {
   const lane = gitCopy(t);
   lane.write(CHANGELOG_REL_PATH, lane.read(CHANGELOG_REL_PATH).replace(/\r\n/g, '\n').replace('# Toolkit Changelog\n\n', '# Toolkit Changelog\n\n## Unreleased\n\n- A bullet with no section.\n\n'));
-  lane.commit('bare unreleased');
+  lane.commitTracked('bare unreleased');
   assert.match(versionProblems({ workspace: lane.copy, base: 'base' }).join('\n'), /the "## Unreleased" section has no "###" section heading/);
   const result = lane.bump('--next', 'patch', '--base', 'base');
   assert.equal(result.status, 1);
@@ -488,7 +485,7 @@ test('the guard and --next check the format of "## Unreleased" notes', (t) => {
   assert.deepEqual(unreleasedProblems('### Lane\n\n- A note.'), []);
   lane.run('checkout', '-q', '--', '.');
   lane.write(CHANGELOG_REL_PATH, lane.read(CHANGELOG_REL_PATH).replace('- A bullet with no section.\n', 'Title: words\n\n### Lane\n\n- A note.\n'));
-  lane.commit('titled unreleased notes');
+  lane.commitTracked('titled unreleased notes');
   assert.match(versionProblems({ workspace: lane.copy, base: 'base' }).join('\n'), /the "## Unreleased" section cannot start with a Title: line/);
   const titled = lane.bump('--next', 'patch', '--base', 'base');
   assert.equal(titled.status, 1);
@@ -499,7 +496,7 @@ test('a base that already holds "## Unreleased" folds with the lane at merge', (
   const lane = gitCopy(t);
   lane.run('checkout', '-q', 'main');
   lane.write(CHANGELOG_REL_PATH, lane.read(CHANGELOG_REL_PATH).replace(/\r\n/g, '\n').replace('# Toolkit Changelog\n\n', '# Toolkit Changelog\n\n## Unreleased (older lane)\n\n### Lane\n\n- **Old way:** a note.\n\n'));
-  lane.commit('main holds unreleased notes');
+  lane.commitTracked('main holds unreleased notes');
   lane.run('checkout', '-q', 'lane');
   lane.run('merge', '-q', '--no-edit', 'main');
   lane.write(FRAGMENT, NOTES);
@@ -509,14 +506,14 @@ test('a base that already holds "## Unreleased" folds with the lane at merge', (
 
   const withUnreleased = lane.read(CHANGELOG_REL_PATH).replace(/\r\n/g, '\n');
   lane.write(CHANGELOG_REL_PATH, withUnreleased.split('## Unreleased (older lane)\n\n### Lane\n\n- **Old way:** a note.\n\n').join(''));
-  lane.commit('drop main notes');
+  lane.commitTracked('drop main notes');
   assert.match(versionProblems({ workspace: lane.copy, base: 'main' }).join('\n'), /base's "## Unreleased" section is missing from this branch/);
   const dropped = lane.bump('--next', 'patch', '--base', 'main');
   assert.equal(dropped.status, 1, 'notes main holds are never dropped');
   assert.match(dropped.stderr, /base's "## Unreleased" section is missing from this branch/);
   lane.run('revert', '--no-edit', 'HEAD');
   lane.write(CHANGELOG_REL_PATH, withUnreleased.replace('- **Old way:** a note.\n', '- **New way:** another note.\n'));
-  lane.commit('rewrite main notes');
+  lane.commitTracked('rewrite main notes');
   assert.match(versionProblems({ workspace: lane.copy, base: 'main' }).join('\n'), /drops notes the base holds there \(missing "- \*\*Old way:\*\* a note\."\)/);
   const rewritten = lane.bump('--next', 'patch', '--base', 'main');
   assert.equal(rewritten.status, 1, 'notes main holds are never rewritten away');
@@ -530,7 +527,7 @@ test('a base that already holds "## Unreleased" folds with the lane at merge', (
   assert.ok(folded.includes(`## ${next} (lane work; other work; older lane)\n\n### Lane\n\n- **A change:** what it does.\n- **Other:** more.\n- **Old way:** a note.\n\n## ${TOOLKIT_VERSION}`), folded.slice(0, 600));
   assert.equal(changelogHeadings(folded).some((heading) => heading.startsWith('## Unreleased')), false, 'no Unreleased heading is left');
   assert.equal(folded.includes('\uFEFF'), false, 'the byte order mark is dropped');
-  lane.commit('bump');
+  lane.commitTracked('bump');
   assert.deepEqual(versionProblems({ workspace: lane.copy, base: 'main' }), [], 'the bumped lane passes against a base with Unreleased');
   lane.write(CHANGELOG_REL_PATH, folded.replace('- **Old way:** a note.\n', ''));
   assert.match(versionProblems({ workspace: lane.copy, base: 'main' }).join('\n'), /notes are not all under the new heading \(missing "- \*\*Old way:\*\* a note\."\)/, 'a bump that drops main\'s notes');
@@ -560,7 +557,8 @@ test('the CI guard fails stale, skipped and half-done versions', (t) => {
 
   const skipped = nextVersion(nextVersion(TOOLKIT_VERSION, 'patch'), 'patch');
   assert.equal(lane.bump(skipped).status, 0);
-  assert.ok(check().includes(`version ${skipped} is not the next version after the base's`), check());
+  const ahead = check();
+  assert.ok(ahead.includes(`version ${skipped} is not the next version after the base's`), ahead);
 
   const next = nextVersion(TOOLKIT_VERSION, 'patch');
   assert.equal(lane.bump(next).status, 0);
