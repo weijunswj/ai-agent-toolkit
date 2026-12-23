@@ -9,7 +9,7 @@
 const assert = require('node:assert/strict');
 const test = require('node:test');
 const { PullRequestCalls } = require('../scripts/toolkit-merge-train-replace.cjs');
-const { Calls, pass, rebuilt } = require('./support/merge-train-replace-fixture.cjs');
+const { Calls, ME, pass, rebuilt } =require('./support/merge-train-replace-fixture.cjs');
 
 test('row 153: the rebuild\'s step closes the train it replaces, says where every member is, and leaves the branch', t => {
   const { f, one, two, first, result, manifest, open, close } = rebuilt(t);
