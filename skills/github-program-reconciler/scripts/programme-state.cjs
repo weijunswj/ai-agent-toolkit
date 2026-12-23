@@ -1072,9 +1072,8 @@ function foldAttention(current, options) {
 
 // foldAttention without the bound: the next list, or `current` itself when nothing changes.
 // `dropHeldReasons`: min_toolkit is below FREEZE_REASONS_READERS_SINCE, so no FREEZE_HELD keeps its reasons.
-// `facts`: min_toolkit is at FINDING_FACTS_READERS_SINCE, so findings keep the facts they were raised for and why
-// their clock restarted (programme-finding-facts.cjs); false, neither is written and any stored goes, as an older copy
-// that may run here refuses it.
+// `facts`: min_toolkit is at FINDING_FACTS_READERS_SINCE, so findings keep their facts and history
+// (programme-finding-facts.cjs); false, neither is written and any stored goes, as an older copy here refuses it.
 function foldList(current, { source, seen = [], complete, now, hold = [], finished = [], dropHeldReasons = false, facts = false }) {
   const list = Array.isArray(current) ? current.map(entry => ({ ...entry })) : [];
   const byId = new Map(list.map(entry => [entry.id, entry]));
@@ -1375,10 +1374,12 @@ function writeParentAttention(doc, change, options) {
   return result;
 }
 
-// The change that applies folds (foldAttention's options, at `now`) to the whole list.
-// `facts`: as foldList takes it, for every fold.
+// The change that applies folds (foldAttention's options, at `now`; `facts` as foldList takes it) to the whole list.
 const attentionFolds = (folds, now, facts = false) => list => folds.reduce((next, fold) => foldList(next, { ...fold, now, facts }), list);
-const factsReady = binding => require('./programme-readers.cjs').readersReady(binding, require('./programme-readers.cjs').FINDING_FACTS_READERS_SINCE);
+function factsReady(binding) {
+  const { FINDING_FACTS_READERS_SINCE, readersReady } = require('./programme-readers.cjs');
+  return readersReady(binding, FINDING_FACTS_READERS_SINCE);
+}
 
 // The parent's open QUEUE_NUMBER_DUE after a write that gave queue numbers (doc: that parent document;
 // problems: openProblems over the tasks open now, or null): resolved when nothing is left, else naming only
@@ -10025,10 +10026,9 @@ class Reconciler {
     findings.push(...drift().nextActionDrift(tasks));
   }
 
-  // The gates of one task whose pull request merged with nobody having accepted their return (programme-landed-gates.cjs):
-  // the document with each retired that a PASS at the merged head covers, and the `landed` list the write repeats on the
-  // document it reads. The others raise GATE_LEFT_OPEN, once every copy the binding allows reads its facts. A finished
-  // task has no board row to put right.
+  // One task's gates left open after their merge (programme-landed-gates.cjs): the document with each one a PASS covers
+  // retired, and the `landed` list the write repeats on the document it reads. The others raise GATE_LEFT_OPEN, once
+  // every copy the binding allows reads its facts. A finished task has no board row to put right.
   settleLanded(outcome, doc, observed, journals, findings) {
     if (isFinished(outcome, doc) || observed.issues.get(outcome.issue)?.state !== 'open') return { doc, landed: [] };
     const gates = this.landedGates();
