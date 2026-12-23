@@ -19,16 +19,23 @@
 const { doneWhenChecks } = require('./programme-child-rows.cjs');
 const { entriesFromComments, writerComments } = require('./decision-history.cjs');
 const { isArchiveComment, splitTag } = require('./decision-tags.cjs');
-const { isBot } = require('./decision-trace-audit.cjs');
+const { INDEX_COMMENT_MARKER, isBot, recordId } = require('./decision-trace-audit.cjs');
 const facts = require('./programme-finding-facts.cjs');
 
 const time = value => Date.parse(value ?? '');
+// Whether `text` holds a record ID of another series than `prefix`: the same words with another number in them
+// (`INT-TK1808-16` where `INT-TK421-` counts). One a `SUPERSEDES=` names is the record replaced, not its own.
+const otherSeries = (text, prefix) => {
+  const shape = value => value.replace(/\d+/g, '0');
+  return text.replace(/SUPERSEDES=[A-Za-z0-9._-]+/g, ' ').split(/[^A-Za-z0-9._-]+/).filter(word => word.length <= 60).map(word => /^(.*?)\d+[._-]*$/.exec(word)?.[1])
+    .some(series => series && series !== prefix && shape(series) === shape(prefix));
+};
 const oldestFirst = (a, b) => (time(a.created_at) || 0) - (time(b.created_at) || 0) || Number(a.id) - Number(b.id);
 
 // The rows records among the comments of task `issue`, as read.
 class RowRecords {
   constructor(issue, comments, { rows, repository, prefix }) {
-    Object.assign(this, { issue, rows, repository, comments: [...comments].sort(oldestFirst), writers: new Set(writerComments(comments)) });
+    Object.assign(this, { issue, rows, repository, prefix, comments: [...comments].sort(oldestFirst), writers: new Set(writerComments(comments)) });
     this.records = entriesFromComments(issue, this.comments.filter(comment => this.writers.has(comment)), { repo: repository, prefix }).entries.filter(entry => entry.record);
     this.recorded = new Set(this.records.map(entry => entry.id));
   }
@@ -43,7 +50,7 @@ class RowRecords {
   claim(pr) { return this.newest(pr)?.claim || null; }
 
   // The newest comment with a rows line for this task and that pull request that is not counted, and the one reason:
-  // { pr, why, url }, or null with none, or with a counted record after it. One that names the pull request comes before one
+  // { pr, why, url, series? }, or null with none, or with a counted record after it. One that names the pull request comes before one
   // that names none, and one from an account that can write here before any other's, so neither is hidden.
   passedOver(pr) {
     const counted = this.newest(pr)?.entry;
@@ -51,7 +58,7 @@ class RowRecords {
       .map(comment => ({ comment, why: this.reason(comment, pr) })).filter(entry => entry.why);
     const own = found.filter(entry => entry.why !== 'author');
     const last = own.filter(entry => this.about(entry.comment, pr) === 'this').at(-1) || own.at(-1) || found.at(-1);
-    return last ? { pr: pr.number, why: last.why, url: `https://github.com/${this.repository}/issues/${this.issue}#issuecomment-${last.comment.id}` } : null;
+    return last ? { pr: pr.number, why: last.why, url: `https://github.com/${this.repository}/issues/${this.issue}#issuecomment-${last.comment.id}`, ...(facts.ID_REASONS.includes(last.why) ? { series: this.prefix } : {}) } : null;
   }
 
   // What a comment is about by the numbers in it: 'this' pull request in any form (`PR #60`, `PR 60`, `#60`, its link),
@@ -69,8 +76,8 @@ class RowRecords {
   // this task, or another number alone. What a new comment alone puts right comes first. One that names no pull request
   // at all is said only when it reads as a claim made since the merge: a row dropped or moved needs none named.
   reason(comment, pr) {
-    if (isArchiveComment(comment.body)) return null;
-    const { text } = splitTag(comment.body);
+    if (isArchiveComment(comment.body) || String(comment.body ?? '').includes(INDEX_COMMENT_MARKER)) return null;
+    const { tag, text } = splitTag(comment.body);
     const lines = this.rows.rowsLines(text).map(line => ({ parsed: this.rows.parseRowsLine(line, { record: true }), task: /^Rows(?:\s*#?(\d+))?\s*:/.exec(line) }))
       .filter(({ parsed, task }) => (parsed ? [null, this.issue].includes(parsed.task) : task && [undefined, String(this.issue)].includes(task[1])));
     if (!lines.length) return null;
@@ -80,7 +87,7 @@ class RowRecords {
     if (about === 'none') return writer && !early && lines.some(({ parsed }) => parsed && (parsed.none || parsed.items.some(item => ['done', 'part', 'undo'].includes(item.kind)))) ? 'unnamed' : null;
     if (!writer) return 'author';
     if (early) return 'early';
-    if (!this.recorded.has(String(comment.id))) return 'untagged';
+    if (!this.recorded.has(String(comment.id))) return recordId(tag, this.prefix) ? 'above' : otherSeries(`${tag ?? ''}\n${text}`, this.prefix) ? 'other_series' : 'untagged';
     if (named.size > (named.has(pr.number) ? 1 : 0)) return 'several';
     if (!named.has(pr.number)) return 'unnamed';
     return lines.some(line => line.parsed) ? null : 'unreadable';

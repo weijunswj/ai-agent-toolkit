@@ -1001,7 +1001,7 @@ const installedToolkit = (context, deps) => require('../../../repo/scripts/toolk
 function answerFacts(context, deps) {
   const request = (...args) => context.transport.request(...args), repository = context.repository;
   const reader = new state.ProgrammeGraphReader({ transport: context.transport, repository: context.repository });
-  return new (require('./programme-blockers.cjs').BlockerFacts)({ request, repository, version: () => installedToolkit(context, deps) || undefined, pageRows: require('./programme-moved-rows.cjs').rowReader({ request, repository }),
+  return new (require('./programme-blockers.cjs').BlockerFacts)({ request, repository, version: () => installedToolkit(context, deps) || null, pageRows: require('./programme-moved-rows.cjs').rowReader({ request, repository }),
     prefix: context.binding.record_prefix, history: require('./decision-history.cjs'), readComments: n => reader.comments(n) });
 }
 

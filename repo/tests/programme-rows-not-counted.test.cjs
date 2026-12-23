@@ -31,7 +31,7 @@ test('row 286, red-first: each reason a comment was not counted is said with its
   for (const [why, body, extra, said] of [
     ['author', record(`${SECRET_WORDS}, PR #60\n\nRows: 1`), { association: 'NONE' }, /its author is a bot or an account that cannot write here/],
     ['author', record(`${SECRET_WORDS}, PR #60\n\nRows: 1`), { type: 'Bot', login: 'helper[bot]' }, /its author is a bot/],
-    ['untagged', `${SECRET_WORDS}, PR #60\n\nRows #${TASK}: 1`, {}, /it has no record ID \(a tag on its first line/],
+    ['untagged', `${SECRET_WORDS}, PR #60\n\nRows #${TASK}: 1`, {}, /it has no record ID of the series that counts here, `INT-TK421-<number>` \(a tag on its first line/],
     ['untagged', `Task 30 rows\n---\n${SECRET_WORDS}, PR #60\n\nRows: none`, {}, /it has no record ID/],
     ['several', record(`${SECRET_WORDS}, PR #60 and PR #61\n\nRows: 1`), {}, /it names more than one pull request/],
     ['unnamed', record(`${SECRET_WORDS}, https://github.com/acme/app/pull/60\n\nRows: 1`), {}, /it does not name the pull request as `PR #60`/],
@@ -92,7 +92,7 @@ test('row 286, red-first: comments that could not be read are said as unread on 
   fx.fails = () => false;
   fx.later(3 * HOUR);
   fx.prints('refresh --json');
-  assert.deepEqual(fx.open('ROWS_UNTICKED').diagnostics.notes, [{ pr: 60, why: 'untagged', url: link(id) }]);
+  assert.deepEqual(fx.open('ROWS_UNTICKED').diagnostics.notes, [{ pr: 60, why: 'untagged', url: link(id), series: 'INT-TK421-' }]);
 });
 
 test('row 286: a pass that read no comments of the task carries its finding and says so, and raises none on a guess', () => {

@@ -35,18 +35,23 @@ const rowEntry = entry => shaped(entry, { pr: isNumber, why: why => Object.hasOw
   && (entry.why === 'unlined') === (entry.rows === undefined);
 
 // Beside them, once every copy the binding allows reads it (NOT_COUNTED_READERS_SINCE): `notes`, a comment with a rows line
-// that was found but not counted for a pull request, { pr, why, url }, its link and never its words (#1808 row 286); and
+// that was found but not counted for a pull request, { pr, why, url }, its link and never its words (#1808 row 286), with the
+// record ID series that counts (`series`, the binding's prefix) where the reason is its ID; and
 // `comments`, 'unread' when the last pass could not read the task's comments.
 const NOT_COUNTED = {
   author: () => 'its author is a bot or an account that cannot write here',
   early: () => 'it was made before the merge',
-  untagged: () => 'it has no record ID (a tag on its first line, `---` under it, then the ID and the text)',
+  untagged: ({ series }) => `it has no record ID of the series that counts here, \`${series}<number>\` (a tag on its first line, \`---\` under it, then the ID and the text)`,
+  other_series: ({ series }) => `it holds only a record ID of another series, and only \`${series}<number>\` counts here`,
+  above: () => 'its record ID stands in the tag line above the `---`, where none is read: it belongs in the text under it',
   several: () => 'it names more than one pull request',
   unnamed: ({ pr }) => `it does not name the pull request as \`PR #${pr}\``,
   unreadable: ({ pr }) => `its rows line for PR #${pr} does not read as one`,
 };
 const COMMENT_URL = /^https:\/\/github\.com\/[A-Za-z0-9_-]{1,39}\/[A-Za-z0-9._-]{1,100}\/issues\/[1-9][0-9]{0,8}#issuecomment-[1-9][0-9]{0,15}$/;
-const isNote = note => shaped(note, { pr: isNumber, why: why => Object.hasOwn(NOT_COUNTED, why), url: url => typeof url === 'string' && COMMENT_URL.test(url) });
+const ID_REASONS = Object.freeze(['untagged', 'other_series', 'above']);
+const isNote = note => shaped(note, { pr: isNumber, why: why => Object.hasOwn(NOT_COUNTED, why), url: url => typeof url === 'string' && COMMENT_URL.test(url) },
+  { series: series => typeof series === 'string' && /^[A-Za-z0-9._-]{1,40}$/.test(series) }) && ID_REASONS.includes(note.why) === (note.series !== undefined);
 const UNREAD_COMMENTS = "the task's comments could not be read last time, so whether one records its rows is not known";
 const noteTexts = value => [...(value.notes || []).map(note => `a comment with a rows line was found but not counted for PR #${note.pr}, since ${NOT_COUNTED[note.why](note)}: ${note.url}`),
   ...(value.comments ? [UNREAD_COMMENTS] : [])];
@@ -165,4 +170,4 @@ const raisedFor = entry => [factsText(entry), historyText(entry)].filter(Boolean
 // The same for a listed finding's JSON: { raised_for?, history? }.
 const listed = entry => ({ ...(raisedFor(entry) ? { raised_for: raisedFor(entry) } : {}), ...(entry.history ? { history: entry.history } : {}) });
 
-module.exports = Object.freeze({ FACT_CODES, FACTS_LIMIT, ROWS_LIMIT, RETURN_HOURS, UNREAD_COMMENTS, bounded, factsText, factsValid, historyValid, listed, noteAnswer, noteReopened, noteResolved, raisedFor, withoutNotes });
+module.exports = Object.freeze({ FACT_CODES, ID_REASONS, FACTS_LIMIT, ROWS_LIMIT, RETURN_HOURS, UNREAD_COMMENTS, bounded, factsText, factsValid, historyValid, listed, noteAnswer, noteReopened, noteResolved, raisedFor, withoutNotes });

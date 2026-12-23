@@ -539,7 +539,7 @@ const FINDING_CODES = Object.freeze({
   OWNER_OK_CLOSE: { source: 'reconcile', net: true, no_dispose: true, next_action: 'Controller: the task\'s PR merged, its agent UAT PASSED, no gate is open and every DONE WHEN row is ticked, so only the owner\'s OK to close is left: put "reply ok to close" for it in your next ask to the owner and ack this finding, then close the task with its closing comment on the owner\'s OK' },
   PAGE_SHAPE: { source: 'reconcile', net: true, next_action: 'Controller: this task page lacks a fixed part (the detail names it). Write PROBLEM, FIX, IF WE SKIP, DONE WHEN rows and a `Nearest child:` line from the task\'s own words, mark what nobody wrote as `Not written yet.` and ask the owner; new tasks are filed with the file command of the reconciler' },
   POLISH_CAP: { source: 'reconcile', net: true, no_dispose: true, next_action: 'Controller: the polish task is full (8 rows) or over its cap (more rows, or more than one polish task open): ship it as one PR and open a fresh one, or move rows out until it is under the cap and only one polish task is open' },
-  ROWS_UNTICKED: { source: 'reconcile', queue: true, on_blocker: 'dispose', next_action: 'Controller: check each named row is the one its merged PR built (ids with no row number can move), then tick it, or mark it `(part)` in the PR body if unfinished; if the ids moved or the PR has no rows line, add a record comment on the task naming the PR with `Rows #<task>: <row ids>` or `: none`' },
+  ROWS_UNTICKED: { source: 'reconcile', queue: true, on_blocker: 'dispose', next_action: 'Controller: check each named row is what its merged PR built (ids with no row number can move), then tick it, or mark it `(part)` in the PR body if unfinished; if ids moved or it has no rows line, add a parent-series record comment on the task naming the PR with `Rows #<task>: <row ids>` or `: none`' },
   CLOSED_ROWS_UNTICKED: { source: 'reconcile', net: true, no_dispose: true, next_action: 'Controller: this task closed as completed with a DONE WHEN or ROWS checkbox row unticked: tick each row its merged PRs delivered, tick a row moved to another task with where it went (moved to #n), or reopen the task for the rest. It resolves once every row is ticked' },
   LIMIT_NOT_HOLDING: { source: 'reconcile', net: true, next_action: 'Controller: an entry under ACCEPTED KNOWN LIMITS on this task page does not hold (the detail names its line and why), so it counts as an open row and the task cannot close: fix its `Approved:` record link or `Doc:` line, get the owner\'s record for it, or turn it back into a row. It resolves once every entry holds' },
   ROWS_CLAIM: { source: 'reconcile', net: true, next_action: 'Controller: a PR claims a row of this task that it does not have or that is dropped, or merged claiming a row its newest G2 verdict does not list. Have its builder fix the Rows line, or settle the row with a record line on the task. It resolves once the claims read clean' },
@@ -1017,8 +1017,9 @@ function validateKept(errors, kept) {
     check(errors, record.note === undefined || (isText(record.note) && record.note.length <= ATTENTION_NOTE_LIMIT), `${at}.note must be text of at most ${ATTENTION_NOTE_LIMIT} characters, or left out`);
     check(errors, record.history === undefined || findingFacts().historyValid(record.history), `${at}.history must be a finding's history`);
     if (record.diagnostics !== undefined) {
-      check(errors, record.code === 'PASS_STOPPED', `${at}.diagnostics belong only to a stopped pass`);
+      check(errors, KEPT_FACT_CODES.includes(record.code), `${at}.diagnostics belong only to ${KEPT_FACT_CODES.join(' or ')}`);
       if (record.code === 'PASS_STOPPED') validatePassDiagnostics(errors, record.diagnostics, `${at}.diagnostics`);
+      if (record.code === 'NEXT_ACTION_STALE') check(errors, findingFacts().factsValid(record.code, record.diagnostics), `${at}.diagnostics must be the facts of a stale next action`);
     }
     check(errors, FINDING_ID.test(id) && Boolean(source) && id === findingId(source, record.code, record.issue, record.head, record.kind), `${at} must be keyed by the finding's own id`);
   }
@@ -1146,8 +1147,11 @@ function foldList(current, { source, seen = [], complete, now, hold = [], finish
     entry.changed_at = now;
     changed = true;
   };
+  const held = new Set();
   for (const finding of seen) {
     if (!Object.hasOwn(FINDING_CODES, finding.code) || FINDING_CODES[finding.code].source !== source) continue;
+    // One this pass could not judge (nextActionDrift) stays as it stands, answer and facts.
+    if (finding.held) { const id = findingId(source, finding.code, finding.issue); seenIds.add(id); held.add(id); continue; }
     // One that cleared and came back between two passes opens as it would with a pass in between.
     const gone = finding.cleared && byId.get(findingId(source, finding.code, finding.issue));
     if (gone && gone.changed_at === finding.cleared && gone.state !== 'resolved') resolve(gone);
@@ -1174,8 +1178,11 @@ function foldList(current, { source, seen = [], complete, now, hold = [], finish
     delete entry.diagnostics;
     changed = true;
   }
-  // After this run's reports, so a fresh event reopens as itself, not as a missed promise.
-  if (expireAcknowledged(list, now)) changed = true;
+  // After this run's reports, so a fresh event reopens as itself, not as a missed promise. Running out moves
+  // `changed_at`, the time of the answer, so one judged by that time runs out only in a run that judged it: until then
+  // every reader takes it as run out by its due time (ackOverdue).
+  const judged = entry => !held.has(entry.id) && (seenIds.has(entry.id) || (complete && entry.source === source && !hold.includes(entry.id)));
+  if (expireAcknowledged(list, now, entry => FINDING_CODES[entry.code]?.on_blocker !== 'ack' || judged(entry))) changed = true;
   for (const entry of complete ? list : []) {
     // Only the reconciler's complete successful redraw/readback settles a size finding. This also
     // protects an affected page first reported by another writer after the planning snapshot.
@@ -1210,12 +1217,12 @@ function ackOverdue(entry, time) {
   return OPEN_FINDING_STATES.includes(entry.state) && due !== null && due <= time;
 }
 
-// Acknowledged findings past due become new again, in place; true when any did.
-function expireAcknowledged(list, now) {
+// Acknowledged findings past due that `judged` lets through become new again, in place; true when any did.
+function expireAcknowledged(list, now, judged) {
   const time = Date.parse(now);
   let changed = false;
   for (const entry of list) {
-    if (entry.state !== 'acknowledged' || !ackOverdue(entry, time) || unknownFinding(entry)) continue;
+    if (entry.state !== 'acknowledged' || !ackOverdue(entry, time) || unknownFinding(entry) || !judged(entry)) continue;
     entry.due = new Date(ackDue(entry)).toISOString();
     entry.state = 'new';
     entry.changed_at = now;
@@ -1244,7 +1251,9 @@ function boundAttention(list) {
 // or resolved while its acknowledgement's due time is less than KEPT_ACK_HOURS past) is kept as a record
 // under its finding id: { code, issue, head?, kind?, answer: 'disposed' | 'acknowledged', at, due?, note?,
 // diagnostics?, history? }, `at` being the entry's last change, `note` its reason or next step (moved out of
-// attention_notes) and `diagnostics` only a stopped pass's, which tell one stop from another. Every write
+// attention_notes) and `diagnostics` only what tells the event answered from a later one (KEPT_FACT_CODES): a stopped
+// pass's, and the step a stale next action was raised for (#1808 row 285), kept once every copy the binding allows reads
+// it (NOT_COUNTED_READERS_SINCE). Every write
 // folds the list and the records as one list (writeParentAttention), so whether an entry was pruned
 // never changes how its answer reads: a record settles as its entry would, and a finding raised again
 // takes its answer back. A record goes when it settles (a work-queue one resolves), its task page is
@@ -1252,6 +1261,7 @@ function boundAttention(list) {
 // ATTENTION_KEPT_LIMIT records, oldest acknowledgements first, then oldest disposals (counted for the pass report).
 const ATTENTION_KEPT_LIMIT = 400;
 const KEPT_ACK_HOURS = 72;
+const KEPT_FACT_CODES = Object.freeze(['PASS_STOPPED', 'NEXT_ACTION_STALE']);
 const KEPT_FIELDS = ['code', 'issue', 'head', 'kind', 'answer', 'at', 'due', 'note', 'diagnostics', 'history'];
 const findingSource = code => Object.hasOwn(FINDING_CODES, code) ? FINDING_CODES[code].source : Object.hasOwn(RETIRED_FINDING_CODES, code) ? RETIRED_FINDING_CODES[code] : null;
 
@@ -1272,22 +1282,25 @@ function keptEntry(id, record) {
     ...(record.due ? { due: record.due } : {}), ...(record.diagnostics ? { diagnostics: clone(record.diagnostics) } : {}), ...(record.history ? { history: clone(record.history) } : {}), ...(record.kind ? { kind: record.kind } : {}) };
 }
 
-// The record an entry out of the list leaves, or null when it holds no answer at `time`.
-function keptRecord(entry, note, time) {
+// The record an entry out of the list leaves, or null when it holds no answer at `time`. `stepFacts`: a stale next
+// action's facts may be stored.
+function keptRecord(entry, note, time, stepFacts) {
   const acked = entry.state === 'resolved' && Boolean(entry.due) && Date.parse(entry.due) + KEPT_ACK_HOURS * HOUR_MS > time;
   if (entry.state !== 'disposed' && !acked) return null;
   return { code: entry.code, issue: entry.issue ?? null, ...(entry.head ? { head: entry.head } : {}), ...(entry.kind ? { kind: entry.kind } : {}),
     answer: entry.state === 'disposed' ? 'disposed' : 'acknowledged', at: entry.changed_at, ...(entry.due ? { due: entry.due } : {}),
     ...(isText(note) ? { note: note.slice(0, ATTENTION_NOTE_LIMIT) } : {}), ...(entry.history ? { history: clone(entry.history) } : {}),
-    ...(entry.code === 'PASS_STOPPED' && isObject(entry.diagnostics) ? { diagnostics: clone(entry.diagnostics) } : {}) };
+    ...(KEPT_FACT_CODES.includes(entry.code) && (stepFacts || entry.code === 'PASS_STOPPED') && isObject(entry.diagnostics) ? { diagnostics: clone(entry.diagnostics) } : {}) };
 }
 
-// The list with every kept answer as its entry: what a list with no bound would hold. A reader that looks
-// for an answer (a hold, a disposed landing) reads this, never the list alone.
+// The list with every kept answer as its entry: what a list with no bound would hold, and what a write folds. A reader
+// that looks for an answer (a hold, a disposed landing, a stale next action) reads this, never the list alone.
 function attentionEntries(doc) {
-  const list = Array.isArray(doc?.attention) ? doc.attention : [];
+  const kept = keptRecords(doc), notes = isObject(doc?.private?.attention_notes) ? doc.private.attention_notes : {};
+  const answered = entry => { const record = kept[entry?.id]; return (isObject(record) && !unknownFinding(record) && keptOverOlderCopy(entry, entry.id, record, notes)) || entry; };
+  const list = (Array.isArray(doc?.attention) ? doc.attention : []).map(answered);
   const ids = new Set(list.map(entry => entry?.id));
-  return [...list, ...Object.entries(keptRecords(doc)).filter(([id, record]) => !ids.has(id) && FINDING_ID.test(id) && isObject(record)).map(([id, record]) => keptEntry(id, record))];
+  return [...list, ...Object.entries(kept).filter(([id, record]) => !ids.has(id) && FINDING_ID.test(id) && isObject(record)).map(([id, record]) => keptEntry(id, record))];
 }
 
 // An entry an older Toolkit copy, which folds no kept answers, raised again while its answer was kept: new
@@ -1301,6 +1314,8 @@ function keptOverOlderCopy(entry, id, record, notes) {
   if (entry.state === 'resolved' && !WORK_QUEUE_CODES.has(entry.code)) return keptEntry(id, record);
   if (entry.state !== 'new') return null;
   if (record.answer === 'disposed') return keptEntry(id, record);
+  // A next action that went stale again needs its own answer, here as in the list (foldList).
+  if (FINDING_CODES[entry.code]?.on_blocker === 'ack') return null;
   // As the list does: a promise more than KEPT_ACK_HOURS past due when raised again is gone (plain new). The
   // acknowledgement keeps its own time (the record's `at`), so a close or merge after it still drops it.
   return Date.parse(entry.first_seen) < Date.parse(record.due) + KEPT_ACK_HOURS * HOUR_MS ? { ...keptEntry(id, record), state: 'acknowledged' } : null;
@@ -1310,8 +1325,9 @@ function keptOverOlderCopy(entry, id, record, notes) {
 // their entries) to the next one, or returns it unchanged; the result is split back into the list
 // (boundAttention) and the kept answers, each note moving with its answer. `frozen` names issues whose
 // task page is frozen: their kept answers go. Pure: returns { attention, private, changed, dropped },
-// `dropped` counting the answers the ATTENTION_KEPT_LIMIT bound dropped.
-function parentAttentionWrite(doc, change, { now, frozen = [] } = {}) {
+// `dropped` counting the answers the ATTENTION_KEPT_LIMIT bound dropped. `stepFacts`: whether kept answers may hold a stale
+// next action's facts; left out, a record keeps what it has.
+function parentAttentionWrite(doc, change, { now, frozen = [], stepFacts } = {}) {
   const list = Array.isArray(doc?.attention) ? doc.attention : [];
   const priv = isObject(doc?.private) ? doc.private : {};
   const notes = isObject(priv.attention_notes) ? priv.attention_notes : {};
@@ -1341,7 +1357,7 @@ function parentAttentionWrite(doc, change, { now, frozen = [] } = {}) {
   const folded = change(whole) || whole;
   const time = Date.parse(now);
   const frozenIssues = new Set(frozen);
-  const leave = entry => frozenIssues.has(entry.issue) && entry.kind !== 'store' || Object.hasOwn(RETIRED_FINDING_CODES, entry.code) ? null : keptRecord(entry, allNotes[entry.id], time);
+  const leave = entry => frozenIssues.has(entry.issue) && entry.kind !== 'store' || Object.hasOwn(RETIRED_FINDING_CODES, entry.code) ? null : keptRecord(entry, allNotes[entry.id], time, stepFacts ?? isObject(kept[entry.id]?.diagnostics));
   const listed = [];
   for (const entry of folded) {
     if (fromKept.has(entry.id) && !OPEN_FINDING_STATES.includes(entry.state)) {
@@ -1463,7 +1479,7 @@ function answerFinding(doc, { id, state, reason = null, next = null, due = null,
   const again = state === 'acknowledged' && row.on_blocker === 'ack' && current === 'new' && Boolean(entry.due || entry.state === 'acknowledged');
   if (again || (state === 'disposed' && row.on_blocker === 'dispose' && current !== 'disposed')) {
     const task = readChild(entry.issue);
-    const problem = require('./programme-blockers.cjs').putOffProblem(entry.issue, task && checkBlockers(task));
+    const problem = require('./programme-blockers.cjs').putOffProblem(entry.issue, task ? checkBlockers(task) : []);
     const kept = findingFacts().raisedFor(entry);
     if (problem) throw new ProgrammeError('FINDING_NEEDS_WORK', `Finding ${id} (${entry.code}) is still true as last read${again ? `, after its acknowledgement ran out at ${new Date(ackDue(entry)).toISOString()}: a second ack in a row` : ': a dispose'} is taken only while #${entry.issue} lists a blocker that is not met yet: ${problem}. What clears it${kept ? ` (raised for: ${kept})` : ''}: ${findingNextAction(entry, doc.attention)}${again ? ', in new words (the same words keep their old time)' : ''}. The next refresh then ends it by itself.`);
   }
@@ -9431,7 +9447,7 @@ class Reconciler {
     const now = this.now();
     // Through the parent's one attention writer, so a kept answer is taken back, never raised anew.
     const change = this.folded([{ source: 'reconcile', complete: false, seen: findings }], now);
-    if (!parentAttentionWrite(plan.parent, change, { now }).changed) {
+    if (!this.attentionWrite(plan.parent, change, { now }).changed) {
       report.findings.push(...findings.map(withNextAction));
       return;
     }
@@ -10957,7 +10973,7 @@ class Reconciler {
     const stored = parent.attention || [];
     // Kept answers of tasks whose page is frozen go (see ATTENTION_KEPT_LIMIT).
     const frozen = parent.outcomes.filter(outcome => frozenTask(observed.issues.get(outcome.issue), projected.get(outcome.issue))).map(outcome => outcome.issue);
-    const written = parentAttentionWrite(parent, this.folded(folds, now), { now, frozen });
+    const written = this.attentionWrite(parent, this.folded(folds, now), { now, frozen });
     let next = written.attention;
     // A refusal or lost headroom is found while writing, so a full pass rechecks it. An over-budget
     // page is found here, while planning, and folds like any other finding: no recheck, so a page
@@ -10986,7 +11002,7 @@ class Reconciler {
     const reconcile = folds.find(fold => fold.source === 'reconcile');
     if (reconcile) {
       reconcile.seen = seen();
-      const final = parentAttentionWrite(parent, this.folded(folds, now), { now, frozen }).attention;
+      const final = this.attentionWrite(parent, this.folded(folds, now), { now, frozen }).attention;
       // Adding attention can itself overflow CURRENT. Include that finding once before measuring
       // again; the numeric diagnostics are not rendered in CURRENT, so no size feedback loop.
       if (attentionLine(final, now) !== attentionLine(next, now)) { next = final; redraw(next); reconcile.seen = seen(); }
@@ -12457,7 +12473,7 @@ class Reconciler {
       // fold rule and keep every unrelated finding unchanged.
       const stoppedFold = doc => this.folded([{ source: 'reconcile', complete: true, seen: plan.findings.filter(entry => entry.code === 'PASS_STOPPED'),
         hold: attentionEntries(doc).filter(entry => entry.code !== 'PASS_STOPPED').map(entry => entry.id) }], this.now());
-      const next = parentAttentionWrite(parentDoc, stoppedFold(parentDoc), { now: this.now() }).attention;
+      const next = this.attentionWrite(parentDoc, stoppedFold(parentDoc), { now: this.now() }).attention;
       if (JSON.stringify(next) !== JSON.stringify(parentDoc.attention)) {
         finalAttention = next;
         finalRedraw = true; redrawing = true; renderPages(true); redrawing = false;
@@ -12493,11 +12509,14 @@ class Reconciler {
   // The change these folds make, with the facts and history findings keep once every copy the binding allows reads them.
   folded(folds, now) { return attentionFolds(folds, now, factsReady(this.binding), notesReady(this.binding)); }
 
+  // parentAttentionWrite with what this binding lets the kept answers hold.
+  attentionWrite(doc, change, options) { return parentAttentionWrite(doc, change, { ...options, stepFacts: notesReady(this.binding) }); }
+
   // Writes the parent's attention through writeParentAttention, at this pass's time unless given. The
   // kept answers its bound dropped are counted under `key`, the last write winning, so a write retried
   // on a newer document counts once; the pass report sums them (kept_dropped).
   foldParent(key, doc, change, { now = this.now(), frozen = [] } = {}) {
-    const result = writeParentAttention(doc, change, { now, frozen });
+    const result = writeParentAttention(doc, change, { now, frozen, stepFacts: notesReady(this.binding) });
     (this.keptDrops ||= new Map()).set(key, result.dropped);
     return result.changed;
   }

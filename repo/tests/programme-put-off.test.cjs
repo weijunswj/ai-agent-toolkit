@@ -180,9 +180,9 @@ test('row 285: every kind of blocker is read as the sweep reads it, and only one
   assert.match(putOffProblem(TASK, null), /could not be read, so nothing was written/);
 });
 
-test('row 285: a refused answer changes nothing, and a task whose state is missing is said as unread', () => {
+test('row 285: a refused answer changes nothing, and a task with no stored state lists no blocker, which no new read changes', () => {
   const fx = unticked();
   const doc = structuredClone(fx.parent());
-  assert.throws(() => state.answerFinding(doc, { id: fx.id, state: 'disposed', reason: 'later', now: fx.now(), readChild: () => null }), { code: 'FINDING_NEEDS_WORK', message: /the blockers of #30 could not be read/ });
+  assert.throws(() => state.answerFinding(doc, { id: fx.id, state: 'disposed', reason: 'later', now: fx.now(), readChild: () => null }), { code: 'FINDING_NEEDS_WORK', message: /not met yet: #30 lists no blocker\./ });
   assert.deepEqual(doc, fx.parent());
 });

@@ -2,11 +2,15 @@
 
 // The break list of #1808 rows 285 and 286: every place in the change that lets an answer through, takes a finding as a new
 // one, or leaves a comment unsaid, each with inputs that meet its condition as coded and must still be refused, kept or
-// said. `expected` was written before the run. Run against an older source with A2A_SOURCE_ROOT.
+// said, and every way the first review and its sibling check found an old answer kept for a newer step, a reason that is not
+// true of its comment, an answer offered that is refused, and a wait said as unread for ever. `expected` was written before
+// the run. Run against an older source with A2A_SOURCE_ROOT.
 
 const assert = require('node:assert/strict');
 const test = require('node:test');
-const { HOUR, MINUTE, TASK, fixture } = require('./support/stale-findings-fixture.cjs');
+const path = require('node:path');
+const { BELOW, HOUR, MINUTE, READY, SCRIPTS, TASK, controller, fixture, sha, state } = require('./support/stale-findings-fixture.cjs');
+const { BlockerFacts, keptOpenProblem } = require(path.join(SCRIPTS, 'programme-blockers.cjs'));
 
 const said = run => { try { run(); return 'taken'; } catch (error) { return error.code !== 'FINDING_NEEDS_WORK' ? `${error.code} ${error.message}` : /could not be read/.test(error.message) ? 'refused, unread' : 'refused'; } };
 const answer = (fx, command, ...extra) => said(() => fx.ok(command, ...extra));
@@ -61,7 +65,117 @@ function unread(failing, change = () => {}) {
   return [TASK, 31].map(issue => { const entry = fx.entry('ROWS_UNTICKED', issue); return `${entry.state}${entry.diagnostics.comments ? ' unread' : ''}`; }).join(', ');
 }
 
+// A stale next step with a second pull request open, answered as `command` says; then what happened, then a whole pass.
+// `left` is what the finding is after it; `next` the answer to one more ack once a day has gone by.
+function answered(command, minToolkit = READY) {
+  const fx = fixture({ minToolkit });
+  fx.openPr(60); fx.openPr(61); fx.step('Controller: wait for the review'); fx.verdict(60, 'FAIL');
+  fx.id = fx.raised('NEXT_ACTION_STALE').id;
+  fx.answer = given => (given === 'dispose' ? fx.ok(`dispose --finding ${fx.id}`, '--reason', 'known') : fx.ok(`ack --finding ${fx.id}`, '--next', 'later'));
+  if (command) fx.answer(command);
+  fx.left = () => { fx.raised('NEXT_ACTION_STALE'); return fx.entry('NEXT_ACTION_STALE')?.state ?? (fx.parent().private.attention_kept?.[fx.id] ? 'kept off the list' : 'gone'); };
+  fx.next = () => { fx.later(25 * HOUR); fx.raised('NEXT_ACTION_STALE'); return answer(fx, `ack --finding ${fx.id}`, '--next', 'later'); };
+  return fx;
+}
+const newStep = fx => fx.step('Executor: fix round');
+// A pass while a read fails, as `fails` says.
+const partly = (fx, fails) => { fx.fails = fails; fx.later(MINUTE); fx.pass(); fx.fails = () => false; };
+const noVerdicts = (method, endpoint, body) => /riskTiers/.test(body?.query || '');
+const noOpenList = (method, endpoint, body) => /pulls\?state=/.test(endpoint) || /pullRequests\(/.test(body?.query || '');
+// A write to the programme that reads no next step.
+const otherWrite = fx => fx.prints('reconcile --apply --issue 31', '--session', controller.session, '--controller', '--json');
+// 200 newer answers, so the next pass moves this one off the list.
+const crowd = fx => { const { doc, sha: blob } = fx.store.read('parent', 421);
+  const others = Array.from({ length: 200 }, (_, index) => ({ id: state.findingId('reconcile', 'CHILD_ADDED', 1000 + index, null), source: 'reconcile', code: 'CHILD_ADDED', issue: 1000 + index, head: null, state: 'disposed', first_seen: fx.now(), changed_at: fx.now() }));
+  fx.store.write('parent', 421, { ...doc, attention: [...doc.attention, ...others] }, { sha: blob, previous: doc });
+  fx.raised('NEXT_ACTION_STALE');
+  assert.ok(fx.parent().private.attention_kept[fx.id], 'the answer moved off the list'); };
+// An older copy, which reads no kept answer, raised the finding again as new.
+const olderCopy = fx => { fx.later(MINUTE); const { doc, sha: blob } = fx.store.read('parent', 421);
+  const again = { id: fx.id, source: 'reconcile', code: 'NEXT_ACTION_STALE', issue: TASK, head: null, state: 'new', first_seen: fx.now(), changed_at: fx.now() };
+  fx.store.write('parent', 421, { ...doc, attention: [...doc.attention.filter(entry => entry.id !== fx.id).slice(1), again] }, { sha: blob, previous: doc }); };
+// The reason in the words the finding prints for one comment on pull request #60.
+const words = body => { const fx = unticked(null); say(fx, body); fx.raised('ROWS_UNTICKED'); return /but not counted for PR #60, since (.*?): https/.exec(fx.prints('attention'))?.[1] ?? 'nothing'; };
+// What `owner #<n>` gives for the owner records of `body` posted on #31, as a ready close kept open reads them.
+const keptOpen = (target, body = null) => { const fx = fixture(); if (body) say(fx, body, {}, 31);
+  const reader = new state.ProgrammeGraphReader({ transport: fx.github, repository: 'acme/app' });
+  const facts = new BlockerFacts({ request: (...args) => fx.github.request(...args), repository: 'acme/app', prefix: 'INT-TK421-', history: require(path.join(SCRIPTS, 'decision-history.cjs')), readComments: n => reader.comments(n) });
+  return keptOpenProblem({ issue: target, state: 'new', changed_at: '2026-12-20T00:00:00Z' }, `owner #${target} after 2026-12-20: they said so`, 421, (...named) => facts.ownerSince(...named)) ?? 'taken'; };
+const agentUat = (at = null) => { const fx = fixture(); fx.gate('g1-own', 'G1'); fx.openPr(60); fx.pass();
+  fx.patch(doc => { doc.uat = { ...doc.uat, state: 'PENDING', at_head: sha(60) }; doc.private.agent_uat = { state: 'STARTED', at_head: sha(60), evidence: 'evidence/uat/REPORT.md', ...(at ? { at } : {}) }; });
+  fx.later(25 * HOUR); fx.later(MINUTE); return fx.pass().findings.find(entry => entry.code === 'BOARD_ROW_STALE' && entry.issue === TASK)?.detail ?? 'nothing'; };
+const offered = text => (text === 'nothing' ? text : /dispose/.test(text) ? 'offers a dispose' : 'offers none');
+const blockedOn = (blocker, fails = () => false, change = () => {}) => { const fx = unticked(); blocked(fx, [blocker]); change(fx); fx.fails = fails; return fx.dispose(); };
+
 const TABLE = {
+  // The rule: an answer to a stale next step lasts until a moment after it when every step was up to date, whatever a pass
+  // read, moved or ran out meanwhile (first review, M1).
+  'an old answer is kept for a newer step': [
+    ['a pass whose verdict read failed saw it first, disposed', () => { const fx = answered('dispose'); newStep(fx); fx.merge(61); partly(fx, noVerdicts); return fx.left(); }, 'new'],
+    ['a pass whose verdict read failed saw it first, acknowledged', () => { const fx = answered('ack'); newStep(fx); fx.merge(61); partly(fx, noVerdicts); return fx.next(); }, 'taken'],
+    ['a pass that could not list the open pull requests saw it first', () => { const fx = answered('dispose'); newStep(fx); fx.merge(61); partly(fx, noOpenList); return fx.left(); }, 'new'],
+    ['two such passes in a row', () => { const fx = answered('dispose'); newStep(fx); fx.merge(61); partly(fx, noVerdicts); partly(fx, noOpenList); return fx.left(); }, 'new'],
+    ['such a pass, the answer given after the step was set', () => { const fx = answered(); newStep(fx); fx.answer('dispose'); fx.merge(61); partly(fx, noVerdicts); return fx.left(); }, 'new'],
+    ['such a pass with nothing stale yet, the ack given after the step was set', () => { const fx = answered(); newStep(fx); fx.answer('ack'); partly(fx, noVerdicts); fx.merge(61); return fx.next(); }, 'taken'],
+    ['the ack ran out in such a pass', () => { const fx = answered(); newStep(fx); fx.answer('ack'); fx.merge(61); fx.later(25 * HOUR); partly(fx, noVerdicts); fx.raised('NEXT_ACTION_STALE'); return answer(fx, `ack --finding ${fx.id}`, '--next', 'later'); }, 'taken'],
+    ['the ack ran out in a write for another task', () => { const fx = answered('ack'); fx.later(23 * HOUR); newStep(fx); fx.merge(61); fx.later(2 * HOUR); otherWrite(fx); fx.raised('NEXT_ACTION_STALE'); return answer(fx, `ack --finding ${fx.id}`, '--next', 'later'); }, 'taken'],
+    ['the same below the facts release', () => { const fx = answered('ack', BELOW); fx.later(23 * HOUR); newStep(fx); fx.merge(61); fx.later(2 * HOUR); otherWrite(fx); fx.raised('NEXT_ACTION_STALE'); return answer(fx, `ack --finding ${fx.id}`, '--next', 'later'); }, 'taken'],
+    ['the step was set, then disposed of, and the answer moved off a full list', () => { const fx = answered(); newStep(fx); fx.answer('dispose'); crowd(fx); fx.merge(61); return fx.left(); }, 'new'],
+    ['disposed of and moved off a full list, then the step was set', () => { const fx = answered('dispose'); crowd(fx); newStep(fx); fx.merge(61); return fx.left(); }, 'new'],
+    ['off a full list, and a pass that could not read everything saw it first', () => { const fx = answered(); newStep(fx); fx.answer('dispose'); crowd(fx); fx.merge(61); partly(fx, noVerdicts); return fx.left(); }, 'new'],
+    ['the step was set, then a running ack was put in other words, then it went stale', () => { const fx = answered('ack'); newStep(fx); fx.ok(`ack --finding ${fx.id}`, '--next', 'after tea'); fx.merge(61); return fx.next(); }, 'taken'],
+    ['an older copy raised it again beside the answer it does not read', () => { const fx = answered('dispose', BELOW); crowd(fx); newStep(fx); fx.merge(61); olderCopy(fx); return fx.left(); }, 'new'],
+    ['an older copy raised it again beside a promise made for the step before', () => { const fx = answered('ack', BELOW); newStep(fx); fx.raised('NEXT_ACTION_STALE'); crowd(fx); fx.merge(61); olderCopy(fx); return fx.left(); }, 'new'],
+    // The other way round: nothing was up to date since the answer, so it stands.
+    ['stale on the new step before it was disposed of, seen by a pass that could not read everything', () => { const fx = answered(); newStep(fx); fx.merge(61); fx.answer('dispose'); partly(fx, noVerdicts); return fx.left(); }, 'disposed'],
+    ['another event on the same step, seen by a pass that could not read everything', () => { const fx = answered('dispose'); fx.merge(61); partly(fx, noVerdicts); return fx.left(); }, 'disposed'],
+    ['another event on the same step, its answer off a full list', () => { const fx = answered('dispose'); crowd(fx); fx.merge(61); return fx.left(); }, 'kept off the list'],
+    ['the ack ran out in a write for another task, the step never set', () => { const fx = answered('ack'); fx.merge(61); fx.later(25 * HOUR); otherWrite(fx); fx.raised('NEXT_ACTION_STALE'); return answer(fx, `ack --finding ${fx.id}`, '--next', 'later'); }, 'refused'],
+    ['an older copy raised it again, the step never set', () => { const fx = answered('dispose', BELOW); crowd(fx); olderCopy(fx); return fx.left(); }, 'kept off the list'],
+    ['one slice\'s step was set while the task\'s own had already gone stale', () => { const fx = slices(); fx.ack(); fx.openPr(61); fx.merge(61); fx.sliceStep('api'); fx.verdict(60, 'PASS'); fx.later(25 * HOUR); fx.raised('NEXT_ACTION_STALE'); return fx.ack(); }, 'refused'],
+  ],
+  // The rule: a reason is true of its comment and names what would make it count (first review, M2).
+  'a reason is not true of its comment': [
+    ['an ID of the task\'s own series', () => alone(`Task 30 rows\n---\nINT-TK30-4: PR #60\n\nRows #${TASK}: 1`), '60 other_series'],
+    ['the same with no tag line', () => alone(`INT-TK1467-3 ROWS-RECORD: PR #60 settled row 1\n\nRows #${TASK}: 1`), '60 other_series'],
+    ['an ID of another series in the tag line', () => alone('INT-TK30-4 ROWS\n---\nPR #60\n\nRows: 1'), '60 other_series'],
+    ['an ID of another series that replaces a counted one', () => alone('INT-TK30-4: PR #60 SUPERSEDES=INT-TK421-3\n\nRows: 1'), '60 other_series'],
+    ['a counted ID in the tag line, where none is read', () => alone('INT-TK421-7 ROWS RECORD\n---\nPR #60\n\nRows: 1'), '60 above'],
+    ['only the ID it replaces', () => alone('PR #60 SUPERSEDES=INT-TK421-3\n\nRows: 1'), '60 untagged'],
+    ['only another series\' ID it replaces', () => alone('PR #60 SUPERSEDES=INT-TK30-3\n\nRows: 1'), '60 untagged'],
+    ['the series with no number', () => alone('INT-TK421-: PR #60\n\nRows: 1'), '60 untagged'],
+    ['other words with a number', () => alone('SHA-256 of PR #60\n\nRows: 1'), '60 untagged'],
+    ['a counted ID beside one of another series', () => alone('INT-TK30-4: PR #60, recorded as INT-TK421-7\n\nRows: none'), 'nothing'],
+    ['an index of decisions, which is no record', () => alone('<!-- decision-trace-index -->\nINT-TK421-7: PR #60\n\nRows: 1'), 'nothing'],
+    ['what no ID says', () => words(`PR #60\n\nRows #${TASK}: 1`), 'it has no record ID of the series that counts here, `INT-TK421-<number>` (a tag on its first line, `---` under it, then the ID and the text)'],
+    ['what another series says', () => words('INT-TK30-4: PR #60\n\nRows: 1'), 'it holds only a record ID of another series, and only `INT-TK421-<number>` counts here'],
+    ['what an ID in the tag line says', () => words('INT-TK421-7 ROWS RECORD\n---\nPR #60\n\nRows: 1'), 'its record ID stands in the tag line above the `---`, where none is read: it belongs in the text under it'],
+    ['an owner record of the task\'s own series, for a close kept open', () => keptOpen(31, 'INT-TK31-2 OWNER-DECISION: keep it open'), "#31 has no owner record (OWNER-DECISION or SCOPE-CONFIRMED, with a record ID of the programme's own series) since 2026-12-20"],
+    ['one of the counted series', () => keptOpen(31, 'INT-TK421-2 OWNER-DECISION: keep it open'), 'taken'],
+  ],
+  // The rule: no text offers an answer the command refuses (first review, L1).
+  'a text offers an answer that is refused': [
+    ['an agent UAT with no result for a day', () => offered(agentUat()), 'offers none'],
+    ['the next step of each finding no dispose, or no plain dispose, answers', () => Object.entries(state.FINDING_CODES).filter(([, row]) => (row.no_dispose || row.on_blocker === 'dispose') && /\bdispose/.test(row.next_action)).map(([code]) => code).join(', ') || 'none', 'none'],
+    ['the refused dispose itself', () => { const fx = unticked(); try { fx.ok(`dispose --finding ${fx.id}`, '--reason', 'later'); } catch (error) { return /or dispose/.test(error.message) ? 'offers a dispose' : 'offers none'; } return 'taken'; }, 'offers none'],
+    ['the refused ack of a work queue finding', () => { const fx = unticked(); try { fx.ok(`ack --finding ${fx.id}`, '--next', 'later'); } catch (error) { return /or dispose --finding/.test(error.message) ? 'offers a dispose' : 'offers none'; } return 'taken'; }, 'offers none'],
+    ['the closing line of attention', () => (/One that only its work answers refuses both and names that work/.test(unticked().prints('attention')) ? 'said' : 'not said'), 'said'],
+  ],
+  // The rule: unread is said only where a new read could tell (first review, L2).
+  'a wait is said as unread though no read can tell': [
+    ['the owner\'s word at an issue that does not exist', () => blockedOn('owner #999 after 2026-12-20: their word'), 'refused'],
+    ['the whole of a task that does not exist', () => blockedOn('task #999: first'), 'refused'],
+    ['a row of a task that does not exist', () => blockedOn('task #999 row 2: first'), 'refused'],
+    ['a pull request that does not exist', () => blockedOn('pr #999: first'), 'refused'],
+    ['a close kept open by the owner\'s word at an issue that does not exist', () => keptOpen(999), 'there is no #999 here'],
+    ['a missing issue raises the dead blocker, not a wait', () => { const fx = fixture(); fx.gate('g1-own', 'G1'); blocked(fx, ['owner #999 after 2026-12-20: their word']); fx.later(MINUTE); return fx.pass().findings.find(entry => entry.code === 'BLOCKER_DEAD')?.detail ?? 'nothing'; }, 'there is no #999 here, so this can never be met: "owner #999 after 2026-12-20: their word"'],
+    ['a version file that is no JSON', () => { const facts = new BlockerFacts({ request: () => ({ status: 200, json: { content: Buffer.from('not json').toString('base64') } }), repository: 'acme/app', prefix: 'INT-TK421-' }); return String(facts.version()); }, 'null'],
+    // The other way round: a new read could tell.
+    ['the owner\'s word at an issue whose comments failed to read', () => blockedOn('owner #31 after 2026-12-20: their word', (method, endpoint) => /issues\/31\/comments/.test(endpoint)), 'refused, unread'],
+    ['a missing issue when neither read answers', () => blockedOn('owner #999 after 2026-12-20: their word', (method, endpoint) => /issues\/999/.test(endpoint)), 'refused, unread'],
+    ['the owner\'s word at an issue with none yet', () => blockedOn('owner #31 after 2026-12-20: their word'), 'taken'],
+    ['the owner\'s word on a pull request', () => blockedOn('owner #70 after 2026-12-20: their word', undefined, fx => otherPr(fx, 70)), 'taken'],
+  ],
   'a second ack goes through on a blocker not met yet': [
     ['its one blocker merged since', () => after(fx => { otherPr(fx, 70, { merged: true, mergedAt: fx.now() }); blocked(fx, ['pr #70: first']); }), 'refused'],
     ['its one blocker is the task itself', () => after(fx => blocked(fx, [`task #${TASK}: its own rows`])), 'refused'],
