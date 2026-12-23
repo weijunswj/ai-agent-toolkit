@@ -300,7 +300,7 @@ const BREAK = {
     'an answer to a card that was never put up': named(fx => fx.tap('Merge', { id: 'toolu_never' })),
     'the card of another pull request answered': named(fx => { fx.write(back()); fx.card({ pr: 61 }); fx.tap('Merge', { pr: 61 }); }),
     'free text in place of a tap': named(fx => { fx.write(back()); fx.card(); fx.tap('later please'); }),
-    'a turn end that read another repository\'s open pull requests': named(fx => { const { HeldMerges } = require('../scripts/toolkit-claude-held-merges.cjs'); new HeldMerges(fx.memoryFile).keepOpen('owner/b', []); }),
+    'a turn end that read another repository\'s open pull requests': named(fx => { const { HeldMerges } = require('../scripts/toolkit-claude-held-merge-store.cjs'); new HeldMerges(fx.memoryFile).keepOpen('owner/b', []); }),
   },
   'the prompt hook names no held merge: still named': {
     'the owner\'s message carries the app\'s reminder': t => { const fx = chat(t, AWAY); fx.merge(); fx.write(back()); return /owner\/a#618/.test(fx.says('<system-reminder>\nLinked sessions now\n</system-reminder>\n\nK')); },

@@ -16,13 +16,13 @@
 // Other chats (a gate, an ordinary chat, a cloud session, Codex) hold nothing else up and are unchanged, as is a
 // controller's first turn, before the owed check keeps a memory of its chat.
 
-const HELD_SCHEMA = 'toolkit.held-merges.v1';
 // How long after a message the owner still counts as here.
 const NEAR_MS = 5 * 60 * 1000;
-// A merge kept longer than this is no longer named: the turn-end check still lists its pull request.
-const KEEP_MS = 7 * 24 * 60 * 60 * 1000;
 // How far back the start of a turn is looked for.
 const LOOK_BYTES = 256 * 1024 * 1024;
+const { HeldMerges } = require('./toolkit-claude-held-merge-store.cjs');
+const { LandingCommands } = require('./toolkit-landing-commands.cjs');
+
 const CARD_TOOL = 'AskUserQuestion';
 // Where the merge hold's offer of its card starts, and what the card in it merges.
 const OFFER = 'Toolkit\'s merge card is how the user approves this merge';
@@ -50,38 +50,6 @@ function ownerHere(file, sessionId, nowMs) {
   } catch { return null; }
 }
 
-// The merges one chat keeps, in a file beside the owed check's memory of it (`memoryFile`, given, as that check is the
-// running program at a turn end and cannot be loaded again there): { repository, pr, sha, at }, one a pull request.
-class HeldMerges {
-  #memory; #nowMs;
-  constructor(memoryFile, nowMs = Date.now()) {
-    const { ChatMemory } = require('./toolkit-owed-turn-end.cjs');
-    this.#memory = new ChatMemory(memoryFile.replace(/\.json$/, '.merges.json'), HELD_SCHEMA);
-    this.#nowMs = nowMs;
-  }
-  // { merges, lost }: `lost` says there is a file and it cannot be read; nothing is then written over it.
-  read() {
-    const stored = this.#memory.read();
-    const merges = (Array.isArray(stored?.merges) ? stored.merges : []).filter(item => typeof item?.repository === 'string' && Number.isInteger(item.pr) && typeof item.sha === 'string' && this.#nowMs - item.at < KEEP_MS);
-    return { merges, lost: !stored && this.#memory.kept };
-  }
-  // Whether it was saved.
-  hold({ repository, pr, sha }) {
-    const { merges, lost } = this.read();
-    return !lost && this.#memory.write({ merges: [...merges.filter(item => !same(item, repository, pr)), { repository, pr, sha, at: this.#nowMs }] });
-  }
-  settle(repository, pr) { this.#keep(item => !same(item, repository, pr)); }
-  // At a turn end that read which pull requests of `repository` are open: the others need no card.
-  keepOpen(repository, open) { this.#keep(item => item.repository.toLowerCase() !== repository.toLowerCase() || open.includes(item.pr)); }
-  #keep(wanted) {
-    const { merges } = this.read();
-    const kept = merges.filter(wanted);
-    if (kept.length < merges.length) this.#memory.write({ merges: kept });
-  }
-  // A file that cannot be read starts again, once the controller was told so.
-  restart() { this.#memory.write({ merges: [] }); }
-}
-const same = (item, repository, pr) => item.repository.toLowerCase() === repository.toLowerCase() && item.pr === pr;
 
 const homeOf = options => options.home ?? (options.registryOptions?.testOnly === true ? options.registryOptions.userHome ?? options.registryOptions.home : undefined);
 const nowOf = options => options.nowMs ?? (options.now ? options.now().getTime() : Date.now());
@@ -145,9 +113,9 @@ function promptContext(input, options) {
     if (lost) options.afterAnswer?.push(() => store.restart());
     const named = merges.map(item => `${item.repository}#${item.pr} (then at ${item.sha.slice(0, 7)})`).join('; ');
     return [`Toolkit merges waiting for the user: ${lost ? 'which ones could not be read, so take every merge on your last Needs you list.' : `the merge card for ${named} was held back until the user was here, as they are now.`}`,
-      'After any session starts named here and before other work, take each in turn: read its state, newest head and checks. One merged or closed needs nothing. One whose checks are green gets its merge summary, then its merge run at that newest head (gh pr merge <n> --merge --match-head-commit <its full head>), which lands it or gives the card to show. One not green stays on the Needs you list, and work goes on.',
+      `After any session starts named here and before other work, take each in turn: read its state, newest head and checks. One merged or closed needs nothing. One whose checks are green gets its merge summary, then its merge run at that newest head (${LandingCommands.merge('<n>', '<its full head>')}), which lands it or gives the card to show. One not green stays on the Needs you list, and work goes on.`,
       'A merge this message already approves needs no card.', ...(by === 'unsure' ? ['If another session or the app sent this message, show no card now.'] : [])].join(' ');
   } catch { return ''; }
 }
 
-module.exports = Object.freeze({ HeldMerges, NEAR_MS, answered, cardWaits, ownerHere, promptContext, refusalNow });
+module.exports = Object.freeze({ NEAR_MS, answered, cardWaits, ownerHere, promptContext, refusalNow });

@@ -54,6 +54,10 @@ class WindDown {
   // Whether an owed item is left out: a new start, while the chat winds down.
   holds(item) { return this.winding && (START_SECTIONS.has(item.section) || (item.section === 'ready' && !item.parked)); }
 
+  // Those of the `waiting` session starts to name: none while the chat winds down. Each stays in the check's memory
+  // (`refused`), so a `wind-down no` names it again (#1808 row 280).
+  startsOf(waiting) { return this.winding ? [] : waiting; }
+
   // The unfinished read of a transcript the scan read only in part (`transcript.window`), or none.
   static windowNotes(transcript) {
     if (!transcript?.window) return [];

@@ -642,6 +642,21 @@ const endedOf = memory => (Array.isArray(memory?.ended) ? memory.ended : []);
 // The ones the controller dropped, by call id, kept for the day a refused start waits: { id: { at, reason } }.
 const droppedIn = (memory, nowMs) => Object.fromEntries(Object.entries(memory?.dropped || {}).filter(([, item]) => nowMs - item?.at <= WINDOW_MS));
 const droppedOf = memory => Object.keys(memory?.dropped || {});
+// What a turn end keeps of the starts in that memory: those over, those dropped (from `previous`) and those that wait.
+function toKeep({ ended, waiting }, previous, nowMs) {
+  const dropped = droppedIn(previous, nowMs);
+  return { ...(ended.length ? { ended } : {}), ...(Object.keys(dropped).length ? { dropped } : {}),
+    ...(waiting.length ? { refused: waiting.map(({ title, at, proposal, fallback }) => ({ title, at, ...(proposal ? { proposal } : {}), ...(fallback ? { fallback } : {}) })) } : {}) };
+}
+// Why the agent UAT of #issue has not started, by `found` (read), or null where no refused start of it is known.
+function uatNotStarted(found, issue) {
+  const of = list => (list || []).find(entry => entry.agentUat?.issue === issue);
+  const told = (entry, how, next) => `The agent UAT start for #${issue}, "${entry.title}", was refused by ${how}. Nothing was written. ${next}, then record STARTED.`;
+  const waits = of(found.entries), dropped = of(found.dropped), denied = of(found.denied);
+  if (waits) return told(waits, 'the app and has not started since', 'It waits for the owner\'s next message, which needs no ask: start it first in that turn, before any other tool call');
+  if (dropped) return told(dropped, `the app and then dropped (${dropped.reason}), so it has not started`, 'Start it anew in a turn the owner\'s own message opens');
+  return denied ? told(denied, 'the owner and has not started since', 'Only the owner brings it up again: wait for their yes, start it in the turn it opens') : null;
+}
 const windingDown = memory => new (require('./toolkit-owed-check-wind-down.cjs').WindDown)(memory?.wind_down).winding;
 // The gates the last turn end named and nobody started (the owed check's `memory`, `starts`: { name, id }), less those
 // a start here named since.
@@ -758,7 +773,7 @@ function main(argv = process.argv.slice(2), { environment = process.env, stdout 
   return 0;
 }
 
-module.exports = Object.freeze({ HELD_STEPS, WINDOW_MS, boundOf, coverOf, droppedIn, droppedOf, endedOf, governed, line, listCommand, main, openedTurn, ownerOpening, promptContext, promptOpening, read, refusalContext, refusalKind, sideEventOpening, startedFromHere, turnEnd, turnRefused, turnUnderWay, waitingLaunches, without, workOf });
+module.exports = Object.freeze({ HELD_STEPS, WINDOW_MS, boundOf, coverOf, droppedIn, droppedOf, endedOf, governed, line, listCommand, main, openedTurn, ownerOpening, promptContext, promptOpening, read, refusalContext, refusalKind, sideEventOpening, startedFromHere, toKeep, turnEnd, turnRefused, turnUnderWay, uatNotStarted, waitingLaunches, without, workOf });
 
 // Run once this file has loaded: a module a command reads loads this one again by name, which Node refuses while the
 // running program is still loading and its exports are frozen.

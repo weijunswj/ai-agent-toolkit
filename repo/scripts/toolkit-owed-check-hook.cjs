@@ -979,8 +979,7 @@ function owedList({ root, repository, transcript, cache, cacheModule, refreshing
   // The live reads, and what is judged from them.
   const landing = controller ? landingRead({ root, repository, env, deps, gate }) : { read: false, items: [], notes: [] };
   unread.addAll(landing.notes);
-  // A merge whose card waits for the owner waits no more once its pull request is not open (#1808 row 267).
-  if (landing.read && sessionId) new (require('./toolkit-claude-held-merges.cjs').HeldMerges)(stateFile(sessionId, { home: deps.home }), nowMs).keepOpen(repository, landing.open.map(pr => pr.number));
+  if (landing.read && sessionId) new (require('./toolkit-claude-held-merge-store.cjs').HeldMerges)(stateFile(sessionId, { home: deps.home }), nowMs).keepOpen(repository, landing.open.map(pr => pr.number));
   if (landing.failed) unread.live(landing.failed.what, landing.failed);
   // A builder whose every pull request has a verdict at the head it returned waits for no review, whoever gave it.
   for (const item of items.filter(entry => entry.covers?.length && (!entry.parked || entry.unmatched) && entry.covers.every(key => (landing.posted || []).some(one => `${one.number}:${one.head}` === key && Date.parse(one.at) > entry.since)))) {
@@ -1477,9 +1476,7 @@ function owedCheck(input, deps = {}) {
   const parks = owed.automated ? owed.items.filter(item => item.section === 'park') : [];
   owed.items = owed.items.filter(item => !parks.includes(item));
   const untried = owed.turned ? turn.open([...owed.items, ...parks]).items.filter(item => item.name) : [];
-  // While the chat winds down no start waits for the owner's next message; each stays in the memory (`refused`), so a
-  // `wind-down no` names it again (#1808 row 280).
-  const starts = windDown.winding ? [] : owed.waiting;
+  const starts = windDown.startsOf(owed.waiting);
   if (starts.length + untried.length) lines.push({ step: 'next-message-starts', text: waitingLaunches().line(starts, untried) });
   const owners = addOwnerLines(lines);
   if (owners.unbuilt.length && ownerStartedChat(env, deps)) unread.add('owner-line', owners.unbuilt.map(({ text }) => `a line for the owner could not be shown to them: "${oneLine(text, 200)}"`).join('; '));
@@ -1513,12 +1510,11 @@ function owedCheck(input, deps = {}) {
     unread.info(`The attention cache holds only the ${cacheModule.NET_LIMIT} most actionable open findings (work-queue and new ones first, the newest first), so the least actionable and oldest may be missing here (run ${given.attention} to list them all)`);
   }
   const cutOff = turn.cutOff;
-  const dropped = waitingLaunches().droppedIn(previous, nowMs);
   // The wind-down's asks are made once each: a stop that lists one remembers it.
   const remember = () => {
     const wind = (judged.decision.list ? windDown.after(judged.items, nowMs) : windDown).state;
     return { ...turn.after(judged.decision, judged.items, { liveFailed: unread.liveFailed, slow: gate.slow || cutOff, finishedAt: clock() }), ...(untried.length ? { starts: untried.map(({ name, id }) => ({ name, ...(id ? { id } : {}) })) } : {}),
-      ...(owed.ended.length ? { ended: owed.ended } : {}), ...(Object.keys(dropped).length ? { dropped } : {}), ...(owed.waiting.length ? { refused: owed.waiting.map(({ title, at, proposal, fallback }) => ({ title, at, ...(proposal ? { proposal } : {}), ...(fallback ? { fallback } : {}) })) } : {}), ...(Object.values(wind).some(value => value !== null) ? { wind_down: wind } : {}) };
+      ...waitingLaunches().toKeep(owed, previous, nowMs),...(Object.values(wind).some(value => value !== null) ? { wind_down: wind } : {}) };
   };
   const prepared = memory.prepare(remember());
   if (!prepared && says.saved) {
