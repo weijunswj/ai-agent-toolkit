@@ -20,6 +20,9 @@ function screenedHostError(error) {
 const UNVERIFIED = 'Codex config check: not verified, because Codex could not be started or did not answer in time.';
 const CONFIG_REFUSAL = /config\/read failed|must be at least 1|unknown variant|unknown field|invalid type|missing field|TOML|toml|parse error|deserializ/;
 
+// The longest one check may take, before setup says it could not verify the file.
+const CONFIG_CHECK_LIMIT_MS = 45000;
+
 class CodexConfigLoadCheck {
   #options;
   constructor(options = {}) { this.#options = options; }
@@ -28,7 +31,7 @@ class CodexConfigLoadCheck {
     if (this.#options.probe) return this.#options.probe(configPath);
     const result = spawnSync(process.execPath, [__filename, '--probe', path.dirname(configPath), this.#options.codexCommand || ''], {
       env: this.#options.environment || process.env,
-      cwd: path.dirname(configPath), encoding: 'utf8', windowsHide: true, timeout: 45000,
+      cwd: path.dirname(configPath), encoding: 'utf8', windowsHide: true, timeout: CONFIG_CHECK_LIMIT_MS,
       maxBuffer: 16384,
     });
     // A check that did not finish proves nothing either way: say so and keep the write.
@@ -109,7 +112,7 @@ async function probeAppServer(codexHome, explicit) {
   return { status: 'unverified', detail: UNVERIFIED };
 }
 
-module.exports = { CodexConfigLoadCheck, probeErrorVerdict, screenedHostError };
+module.exports = { CONFIG_CHECK_LIMIT_MS, CodexConfigLoadCheck, probeErrorVerdict, screenedHostError };
 
 if (require.main === module && process.argv[2] === '--probe') {
   probeAppServer(process.argv[3], process.argv[4]).then(

@@ -506,20 +506,21 @@ test('AT16: --check holds unless Codex reports every Toolkit hook trusted at the
   });
 });
 
-test('AT16b: an answer that never comes or cannot be read holds within the time limit and leaves no process', async t => {
+test('AT16b: an answer that never comes or cannot be read holds within the time limit and leaves no process', { concurrency: 2 }, async t => {
   assert.equal(CHECK_TIMEOUT_MS, 20000);
-  for (const mode of ['hang', 'garbled']) await t.test(mode, async t => {
+  // Side by side, each with time for a slow start: the stand-in must be at work when the limit comes.
+  await Promise.all(['hang', 'garbled'].map(mode => t.test(mode, async t => {
     const f = fixture(t);
     write(path.join(f.codexHome, 'fake-hooks-list.json'), JSON.stringify({ mode }));
     const started = Date.now();
-    const r = await launchCheck({ codexHome: f.codexHome, codex: FAKE, timeoutMs: 500 });
+    const r = await launchCheck({ codexHome: f.codexHome, codex: FAKE, timeoutMs: 4500 });
     assert.equal(r.code, 1);
     assert.match(r.line, /unverified/);
     assert.match(r.line, /\(timeout\)/);
     assert.ok(Date.now() - started < 10000, mode);
     const pid = Number(calls(f).find(line => line.startsWith('pid ')).slice(4));
     assert.throws(() => process.kill(pid, 0), { code: 'ESRCH' }, `${mode}: fake app-server pid ${pid} must be gone`);
-  });
+  })));
 });
 
 test('AT16c: a named Codex the system cannot start holds as cannot be started, not as unreadable', { skip: process.platform === 'win32' }, async t => {

@@ -10,7 +10,7 @@ const ownerTerminal = require('./owner-terminal.cjs');
 const delegation = require('./codex-delegation-config.cjs');
 const { describeResult: describeGlobalRules } = require('./toolkit-global-rules.cjs');
 const { CodexToolkitInstall, describeHookStates } = require('./toolkit-codex-install-state.cjs');
-const { writeBudgetMs } = require('./setup-codex-toolkit-plugin.cjs');
+const { verifyBudgetMs, writeBudgetMs } = require('./setup-codex-toolkit-plugin.cjs');
 
 // The helper answers that change config.toml, so setup checks the runtime with Codex first.
 const HELPER_CHANGES = Object.freeze(['one-helper', 'root-only', 'custom', 'remove']);
@@ -223,7 +223,7 @@ function defineCodexSetup({ RUNTIMES, defaultCodexPluginCachePath, expectedToolk
       label: 'node repo/scripts/setup-codex-toolkit-plugin.cjs --verify --json',
       args: setupCodexArgs(args, '--verify'),
       cwd: args.repoRoot,
-      timeout: 120000,
+      timeout: verifyBudgetMs(args.codexCli),
       allowRefreshRequired: true
     });
     const expectedVersion = expectedToolkitVersion(args.repoRoot, 'codex');
@@ -250,7 +250,7 @@ function defineCodexSetup({ RUNTIMES, defaultCodexPluginCachePath, expectedToolk
       label: 'node repo/scripts/setup-codex-toolkit-plugin.cjs --write --json',
       args: setupCodexArgs(args, '--write'),
       cwd: args.repoRoot,
-      timeout: writeBudgetMs()
+      timeout: writeBudgetMs(args.codexCli)
     });
     const summary = runNativePluginJsonPhase({
       platform: 'Codex post-mutation',
@@ -258,7 +258,7 @@ function defineCodexSetup({ RUNTIMES, defaultCodexPluginCachePath, expectedToolk
       label: 'node repo/scripts/setup-codex-toolkit-plugin.cjs --verify --json',
       args: setupCodexArgs(args, '--verify'),
       cwd: args.repoRoot,
-      timeout: 120000
+      timeout: verifyBudgetMs(args.codexCli)
     });
     return {
       status: 'refreshed',

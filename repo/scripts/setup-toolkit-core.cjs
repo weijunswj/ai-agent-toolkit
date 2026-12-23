@@ -57,6 +57,7 @@ const MANAGED_QUESTION_BANK_PROTOCOL = 'setup-toolkit-managed-question-bank-v2';
 const MANAGED_PROTOCOL_PROBE_FLAG = '--managed-question-bank-protocol-probe';
 const MANAGED_PROTOCOL_ENV = 'AI_AGENT_TOOLKIT_MANAGED_QUESTION_BANK_PROTOCOL';
 const MANAGED_DELEGATION_DEPTH_ENV = 'AI_AGENT_TOOLKIT_MANAGED_DELEGATION_DEPTH';
+// Until the managed setup has shown its questions. The work after that has a limit for each of its own steps.
 const MANAGED_CHILD_TIMEOUT_MS = 300000;
 const MANAGED_STDIN_MAX_BYTES = 64 * 1024;
 const MANAGED_BANK_MAX_BYTES = 1024 * 1024;
@@ -961,6 +962,7 @@ async function runManagedQuestionBankChild(managedScript, managedRoot, argv, opt
       }
       if (stdout.length) fs.writeSync(1, stdout);
       forwarded = true;
+      clearTimeout(timer);
       refreshKept = true;
       forwardOffset = stdout.length;
       child.stdio[4].end(`${refreshRun ? REFRESH_KEPT_ACKNOWLEDGEMENT : NOTHING_TO_CHANGE_ACKNOWLEDGEMENT}\n`);
@@ -976,6 +978,7 @@ async function runManagedQuestionBankChild(managedScript, managedRoot, argv, opt
       }
       fs.writeSync(1, inspected.bank);
       forwarded = true;
+      clearTimeout(timer);
       forwardOffset = inspected.end;
       child.stdio[4].end('question-bank-visible\n');
     };
@@ -1018,7 +1021,6 @@ async function runManagedQuestionBankChild(managedScript, managedRoot, argv, opt
       if (settled) return;
       settled = true;
       if (refreshKept) {
-        if (timedOut) return reject(new Error(managedFailureMessage('timeout')));
         if (earlyClassification) return reject(new Error(managedFailureMessage(earlyClassification)));
         if (signal) return reject(new Error(managedFailureMessage('signal')));
         if (stdout.includes(QUESTION_BANK_BEGIN) || stdout.includes(QUESTION_BANK_COMPLETE)) return reject(new Error(managedFailureMessage('invalid-control-receipt')));

@@ -72,23 +72,28 @@ function fixture(t) {
 
 const keeperPid = f => Number(calls(f).find(line => line.startsWith('keeper '))?.split(' ')[1]);
 
+// How long a request may take when the stand-in never answers. It must cover a slow start: the stand-in hands its pipes to a
+// keeper first. And the check must be over while that keeper, which stays 10 s, still holds them. An answered request
+// ends with its answer, so it keeps the check's own limit.
+const NO_ANSWER_MS = 4500;
+
 test('AT16c: an answer already received is kept when Codex cannot be stopped; no answer still holds', async t => {
   for (const mode of ['answer-orphan', 'answer-stay', 'hang-orphan', 'write-caller']) await t.test(mode, async t => {
     const f = fixture(t);
     write(path.join(f.codexHome, 'fake-hooks-list.json'), JSON.stringify({ mode: mode === 'write-caller' ? 'answer-orphan' : mode, result: trustedReply(f) }));
-    const started = Date.now();
     if (mode === 'write-caller') {
       const { runAppServerRequest } = require('../scripts/codex-app-server.cjs');
       await assert.rejects(runAppServerRequest(FAKE, f.codexHome, { method: 'hooks/list', params: {} },
-        { cwd: f.codexHome, timeoutMs: 5000, closeTimeoutMs: 200, forceExitTimeoutMs: 200 }),
+        { cwd: f.codexHome, timeoutMs: 20000, closeTimeoutMs: 200, forceExitTimeoutMs: 200 }),
       error => error.reason === 'stuck' && /did not exit after bounded process-tree termination/.test(error.message));
     } else {
-      const r = await launchCheck({ codexHome: f.codexHome, codex: FAKE, timeoutMs: 500 });
+      const r = await launchCheck({ codexHome: f.codexHome, codex: FAKE, ...(mode === 'hang-orphan' && { timeoutMs: NO_ANSWER_MS }) });
       assert.equal(r.code, mode === 'hang-orphan' ? 1 : 0, r.line);
       assert.match(r.line, mode === 'hang-orphan' ? /\(timeout\)/ : /^All 6 Toolkit hooks are on in Codex\.$/);
     }
-    assert.ok(Date.now() - started < 10000, mode);
-    if (mode !== 'answer-stay') { assert.ok(keeperPid(f)); assert.doesNotThrow(() => process.kill(keeperPid(f), 0)); }
+    // Not waited out: the keeper still holds the pipes, and the fake that stays was stopped before it ended by itself.
+    if (mode === 'answer-stay') assert.ok(!calls(f).some(line => line.startsWith('exit ')), calls(f).join('; '));
+    else { assert.ok(keeperPid(f)); assert.doesNotThrow(() => process.kill(keeperPid(f), 0)); }
   });
 });
 
@@ -144,12 +149,12 @@ test('AT21: --check asks only the named Codex (--codex, else CODEX_TOOLKIT_CODEX
 // An async guard kills a stalled check rather than letting its inherited pipes stall the suite.
 function boundedCheck(f, args) {
   return new Promise((resolve, reject) => {
-    const started = Date.now(); let stdout = ''; let stderr = ''; let guarded = false;
+    let stdout = ''; let stderr = ''; let guarded = false;
     const child = childProcess.spawn(process.execPath, args, { env: { ...process.env, CODEX_HOME: f.codexHome, CODEX_TOOLKIT_CODEX_CLI: FAKE }, windowsHide: true, stdio: ['ignore', 'pipe', 'pipe'] });
     child.stdout.on('data', data => { stdout += data; }); child.stderr.on('data', data => { stderr += data; });
     const timer = setTimeout(() => { guarded = true; child.kill('SIGKILL'); child.stdout.destroy(); child.stderr.destroy(); }, 45000);
     child.once('error', error => { clearTimeout(timer); reject(error); });
-    child.once('close', status => { clearTimeout(timer); resolve({ status, stdout, stderr, guarded, seconds: (Date.now() - started) / 1000 }); });
+    child.once('close', status => { clearTimeout(timer); resolve({ status, stdout, stderr, guarded }); });
   });
 }
 
@@ -157,13 +162,12 @@ test('AT22: --check ends within its bound when Codex cannot be stopped, with or 
   const results = await Promise.allSettled(['answer-orphan', 'hang-orphan'].map(async mode => {
     const f = fixture(t);
     write(path.join(f.codexHome, 'fake-hooks-list.json'), JSON.stringify({ mode, result: trustedReply(f) }));
-    const harness = `require(${JSON.stringify(SCRIPT)}).launchCheck({codexHome:process.env.CODEX_HOME,codex:process.env.CODEX_TOOLKIT_CODEX_CLI,timeoutMs:500}).then(r=>{console.log(r.line);process.exitCode=r.code;});`;
+    const harness = `require(${JSON.stringify(SCRIPT)}).launchCheck({codexHome:process.env.CODEX_HOME,codex:process.env.CODEX_TOOLKIT_CODEX_CLI,timeoutMs:${NO_ANSWER_MS}}).then(r=>{console.log(r.line);process.exitCode=r.code;});`;
     const r = await boundedCheck(f, mode === 'answer-orphan' ? [SCRIPT, '--check'] : ['-e', harness]);
     assert.equal(r.guarded, false, `${mode}: 45 s guard fired`);
     assert.equal(r.status, mode === 'answer-orphan' ? 0 : 1, r.stdout + r.stderr);
-    assert.ok(r.seconds < 10, `${mode}: ${r.seconds} s`);
     assert.match(r.stdout, mode === 'answer-orphan' ? /^All 6 Toolkit hooks are on in Codex\.\r?\n$/ : /\(timeout\)/);
-    assert.ok(keeperPid(f)); assert.doesNotThrow(() => process.kill(keeperPid(f), 0));
+    assert.ok(keeperPid(f)); assert.doesNotThrow(() => process.kill(keeperPid(f), 0)); // over while its pipes were still held
   }));
   // Even a failed control must wait for the other guarded command before the ordered teardown.
   for (const result of results) if (result.status === 'rejected') throw result.reason;
@@ -305,8 +309,8 @@ test.describe('a stop goes only to a Codex that has not ended', { concurrency: S
     write(path.join(f.codexHome, 'fake-hooks-list.json'), JSON.stringify({ mode, result: { data: [] } }));
     return f;
   });
-  const outcomes = await Promise.all(fakes.map(f => run(FAKE, f.codexHome, { method: 'hooks/list', params: {} },
-    { cwd: f.codexHome, timeoutMs: 4000, closeTimeoutMs: 300, forceExitTimeoutMs: 1000, settleWithoutExit: true })
+  const outcomes = await Promise.all(fakes.map((f, index) => run(FAKE, f.codexHome, { method: 'hooks/list', params: {} },
+    { cwd: f.codexHome, timeoutMs: ends[index] === 'answered' ? 20000 : NO_ANSWER_MS, closeTimeoutMs: 300, forceExitTimeoutMs: 1000, settleWithoutExit: true })
     .then(() => 'answered', error => error.reason)));
   assert.deepEqual(outcomes, ends);
   const started = fakes.map(f => Number(calls(f).find(line => line.startsWith('pid ')).split(' ')[1]));

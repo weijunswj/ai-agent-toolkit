@@ -8,7 +8,7 @@ const path = require('node:path');
 const { spawn, spawnSync } = require('node:child_process');
 const { CHILD_EXIT_SETTLE_CAP_MS, assertExecutableAvailable, directSpawnParts, waitForChildExit } = require('./claude-process-launch.cjs');
 const { TOOLKIT_VERSION } = require('./toolkit-version.cjs');
-const { CodexConfigLoadCheck } = require('./codex-config-load-check.cjs');
+const { CONFIG_CHECK_LIMIT_MS, CodexConfigLoadCheck } = require('./codex-config-load-check.cjs');
 const { captureCodexConfigSnapshot } = require('./codex-delegation-backup.cjs');
 const { backupRoot: codexBackupRoot } = require('./codex-delegation-common.cjs');
 
@@ -926,23 +926,23 @@ function commandTimeoutMs() {
 }
 
 function pluginAddDeadlineMs() {
-  if (process.env.CODEX_TOOLKIT_CODEX_PLUGIN_ADD_DEADLINE_MS) {
-    return positiveIntEnv('CODEX_TOOLKIT_CODEX_PLUGIN_ADD_DEADLINE_MS', 120000);
-  }
-  if (process.env.CODEX_TOOLKIT_CODEX_CLI_ADD_TIMEOUT_MS) {
-    return positiveIntEnv('CODEX_TOOLKIT_CODEX_CLI_ADD_TIMEOUT_MS', 120000);
-  }
-  return 120000;
+  const own = 'CODEX_TOOLKIT_CODEX_PLUGIN_ADD_DEADLINE_MS';
+  return positiveIntEnv(process.env[own] ? own : 'CODEX_TOOLKIT_CODEX_CLI_ADD_TIMEOUT_MS', 120000);
 }
 
 function pluginAddPollMs() {
   return positiveIntEnv('CODEX_TOOLKIT_CODEX_PLUGIN_ADD_POLL_MS', 500);
 }
 
-// The outer limit for one --write run: the add's own deadline, the two plugin lists that may follow
-// it (the one under way when it passes and the one read after that), and a minute for the other steps.
-function writeBudgetMs() {
-  return pluginAddDeadlineMs() + 2 * commandTimeoutMs() + 60000;
+// The outer limits for one --verify and one --write run count every step at its own longest, so they never end a run
+// that is still at work: a write ended after the plugin remove leaves no plugin, and the next one is refused. The most
+// Codex calls before the add is a rebind with a copy to remove. After it: the list under way at its limit and one more.
+const [CLI_PROBE_LIMIT_MS, OWN_WORK_MS, CALLS_BEFORE_ADD, CALLS_AFTER_ADD] = [10000, 60000, 10, 2];
+function verifyBudgetMs(explicitCommand = '', calls = 1) {
+  return commandCandidates(explicitCommand).length * CLI_PROBE_LIMIT_MS + calls * commandTimeoutMs() + OWN_WORK_MS;
+}
+function writeBudgetMs(explicitCommand = '') {
+  return verifyBudgetMs(explicitCommand, CALLS_BEFORE_ADD + CALLS_AFTER_ADD) + pluginAddDeadlineMs() + CONFIG_CHECK_LIMIT_MS;
 }
 
 function codexSpawnParts(command, args) {
@@ -986,7 +986,7 @@ function resolveCodexCommand(explicitCommand) {
       failures.push(formatWindowsAliasFailure(command, error.message));
       continue;
     }
-    const result = spawnSync(parts.command, parts.args, { encoding: 'utf8', timeout: 10000, windowsHide: true });
+    const result = spawnSync(parts.command, parts.args, { encoding: 'utf8', timeout: CLI_PROBE_LIMIT_MS, windowsHide: true });
     if (result.status === 0 && /Manage Codex plugins/.test(`${result.stdout}${result.stderr}`)) {
       return { command, failures };
     }
@@ -1783,7 +1783,7 @@ class CodexPluginInstallOperation {
     this.#start();
     let readAtLimit = false;
     for (;;) {
-      const readAfterExit = Boolean(this.#childExit || this.#childError);
+      const readAfterExit = Boolean(this.#childExit);
       const verified = await this.#pollOnce();
       if (verified) return verified;
       this.#failIfChildFailed();
@@ -1958,7 +1958,7 @@ async function main(argv = process.argv.slice(2), dependencies = {}) {
 }
 
 module.exports = {
-  writeBudgetMs,
+  verifyBudgetMs, writeBudgetMs,
   TOOLKIT_PLUGIN_NAME,
   TOOLKIT_MARKETPLACE_NAME,
   EXPECTED_TOOLKIT_VERSION,

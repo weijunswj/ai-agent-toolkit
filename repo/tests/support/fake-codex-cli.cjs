@@ -97,6 +97,7 @@ const codexHome = process.env.CODEX_HOME;
 const statePath = path.join(codexHome, 'state.json');
 const configPath = path.join(codexHome, 'config.toml');
 const args = process.argv.slice(2);
+fs.appendFileSync(path.join(codexHome, 'all-calls.log'), args.join(' ') + '\\n');
 if (args[0] === 'app-server') {
   require('node:readline').createInterface({ input: process.stdin }).on('line', line => {
     const request = JSON.parse(line);
@@ -112,8 +113,9 @@ const installDelayMs = ${JSON.stringify(options.installDelayMs || 0)};
 const hangAfterInstall = ${JSON.stringify(Boolean(options.hangAfterInstall))};
 const exitAfterInstallMs = ${JSON.stringify(options.exitAfterInstallMs || 0)};
 // A plugin list that starts while plugin add is at work reads the state from before it, and answers only once the
-// add is done and setup's limit has passed. The add waits for that read, so the order never depends on how fast the
-// computer is. 'once' slows that list alone, 'always' every list after it too.
+// add has ended and setup's limit has passed. The add waits for that read, and this list says when the limit passes
+// (codex-add-clock.cjs, which a run with this option loads), so the order never depends on how fast the computer is.
+// 'once' slows that list alone, 'always' every list after it too, 'seen' the first that starts after setup saw the add end.
 const listOutlastsLimit = ${JSON.stringify(options.listOutlastsLimit || '')};
 const addedVersion = ${JSON.stringify(options.addedVersion || '')};
 const exitCodeAfterInstall = ${JSON.stringify(options.exitCodeAfterInstall || 0)};
@@ -123,12 +125,19 @@ const addLandsNothing = ${JSON.stringify(Boolean(options.addLandsNothing))};
 const listsFail = ${JSON.stringify(options.listsFail || '')};
 const beside = (name) => path.join(codexHome, name);
 const pause = (ms) => Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, ms);
-function waitFor(name) {
+function waitFor(name, there = () => fs.existsSync(beside(name))) {
   const until = Date.now() + 25000;
-  while (!fs.existsSync(beside(name))) {
+  while (!there()) {
     if (Date.now() > until) throw new Error('the fake waited too long for ' + name);
     pause(10);
   }
+}
+// The add's program has ended. On Linux it stays as a defunct entry (Z) until setup, which waits for this list, sees it.
+function addEnded() {
+  const pid = Number(fs.readFileSync(beside('add-started'), 'utf8'));
+  if (!pid) return false;
+  try { process.kill(pid, 0); } catch { return true; }
+  try { return /\\) Z /.test(fs.readFileSync('/proc/' + pid + '/stat', 'utf8')); } catch { return false; }
 }
 const configPrefix = ${JSON.stringify(FAKE_CONFIG_PREFIX)};
 const behaviour = ${JSON.stringify(options.behaviour || {})};
@@ -283,13 +292,15 @@ if (args[0] === 'plugin' && args[1] === 'marketplace' && args[2] === 'remove') {
 if (args[0] === 'plugin' && args[1] === 'list') {
   const state = readState();
   if (fs.existsSync(beside('add-started'))) {
-    fs.appendFileSync(beside('lists.log'), (fs.existsSync(beside('add-done')) ? 'after' : 'before') + '\\n');
+    const began = fs.existsSync(beside('add-end-seen')) ? 'seen' : fs.existsSync(beside('add-done')) ? 'after' : 'before';
+    fs.appendFileSync(beside('lists.log'), began + '\\n');
     const first = !fs.existsSync(beside('list-read'));
-    const slow = Boolean(listOutlastsLimit) && (first || listOutlastsLimit === 'always');
+    const slow = listOutlastsLimit === 'seen' ? began === 'seen' : Boolean(listOutlastsLimit) && (first || listOutlastsLimit === 'always');
     fs.writeFileSync(beside('list-read'), '');
     if (slow) {
-      waitFor('add-done');
-      pause(Number(process.env.CODEX_TOOLKIT_CODEX_PLUGIN_ADD_DEADLINE_MS));
+      if (hangAfterInstall) waitFor('add-done');
+      else waitFor('the add to end', addEnded);
+      fs.writeFileSync(beside('limit-passed'), '');
     }
     if (listsFail === 'all' || (listsFail === 'slow' && slow) || (listsFail === 'later' && !first)) fail('plugin list refused by fixture');
   }
@@ -323,14 +334,15 @@ if (args[0] === 'plugin' && args[1] === 'add') {
   const startState = readState();
   recordCall(startState);
   fs.writeFileSync(statePath, JSON.stringify(startState, null, 2) + '\\n');
-  fs.writeFileSync(beside('add-started'), '');
+  fs.writeFileSync(beside('add-started'), String(process.pid));
   const addDone = () => fs.writeFileSync(beside('add-done'), '');
   process.on('exit', addDone);
   if (listOutlastsLimit || listsFail === 'later') waitFor('list-read');
   if (!startState.marketplaceRoot) fail('plugin marketplace ai-agent-toolkit-local is not configured');
   if (behaviour.pluginAddFails) fail('plugin add refused by fixture');
   const finishInstall = () => {
-    if (addLandsNothing) return process.exit(0);
+    if (addLandsNothing && !hangAfterInstall) return process.exit(0);
+    if (addLandsNothing) { addDone(); return setInterval(() => {}, 1000); }
     const state = readState();
     installCache(state.marketplaceRoot);
     state.installed = true;
@@ -384,6 +396,7 @@ function readFakeState(codexHome) {
 
 function runSetupWrite(codexHome, fakeCodexPath, options = {}) {
   const args = [
+    ...(options.preload ? ['--require', path.join(__dirname, options.preload)] : []),
     path.join(repoRoot, 'repo', 'scripts', 'setup-codex-toolkit-plugin.cjs'),
     '--write'
   ];
@@ -482,7 +495,7 @@ function runSetupVerify(codexHome, fakeCodexPath, extraEnv = {}) {
       ...extraEnv
     },
     encoding: 'utf8',
-    timeout: 5000,
+    timeout: 60000, // as for a write
     windowsHide: true
   });
 }
