@@ -2,9 +2,8 @@
 
 // When a question about an owner's answer has to stay open, and when not (#1546 rows 186, 190 to 193 and 220): a tap, the
 // order things were said in, a read that fails, a question not answered yet, a folder nothing can be saved in, and a yes
-// in another chat. Real prompt
-// check, real commands, a fixture GitHub that records every write. What the words of an answer mean is
-// toolkit-governance-owner-phrases.test.cjs's.
+// in another chat. Real prompt check, real commands, a fixture GitHub that records every write. What the words of an
+// answer mean is toolkit-governance-owner-phrases.test.cjs's.
 
 const assert = require('node:assert/strict');
 const fs = require('node:fs');
@@ -109,12 +108,27 @@ test('red-first: a yes that stands and was asked about waits for the owner\'s wo
 
 // ---- row 186: nothing in Toolkit's own folder can be changed ----
 
-// Locks `folder` and all in it against writes and deletes, for real; gives what unlocks it.
+// Whether `file` can still be changed: a folder by a new file in it, a file by being opened to add to it.
+function changeable(file) {
+  const stat = fs.statSync(file, { throwIfNoEntry: false });
+  if (!stat) return false;
+  const folder = stat.isDirectory(), probe = folder ? path.join(file, 'try') : file;
+  try { fs.closeSync(fs.openSync(probe, 'a')); } catch { return false; }
+  if (folder) fs.rmSync(probe, { force: true });
+  return true;
+}
+// Locks `folder` and all in it against writes and deletes, for real; gives what unlocks it. On Windows CI words were
+// once saved in there all the same, so it is set again until every file and folder holds.
 function lock(folder) {
   const all = fs.readdirSync(folder, { recursive: true, withFileTypes: true }).map(entry => path.join(entry.parentPath, entry.name));
   if (process.platform === 'win32') {
     const icacls = (...args) => { const done = runProbe({ file: 'icacls', args: [folder, ...args] }, { timeoutMs: 60000, maxPrograms: 4 }); assert.equal(done.status, 0, done.stderr || done.stdout); };
-    icacls('/deny', '*S-1-1-0:(OI)(CI)(WD,AD,WEA,WA,DE,DC)');
+    let open = [folder, ...all];
+    for (let tries = 0; open.length && tries < 5; tries += 1) {
+      icacls('/deny', '*S-1-1-0:(OI)(CI)(WD,AD,WEA,WA,DE,DC)');
+      open = [folder, ...all].filter(changeable);
+    }
+    assert.deepEqual(open, [], 'the folder is locked, with all in it');
     return () => icacls('/remove:d', '*S-1-1-0');
   }
   const modes = [folder, ...all].map(file => [file, fs.statSync(file).mode]);

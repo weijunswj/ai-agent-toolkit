@@ -129,7 +129,7 @@ const FAMILIES = {
 // The check in front of every write, with `message` as the owner's own and `later` said since. What Toolkit's records
 // would give it is handed over; reading the message is all its own.
 const check = (message, asked = null, later = []) => new AnswerCheck({ print: () => {}, yes: () => ({ spend() {} }), replies: { session: 'chat',
-  asked: () => asked, drop() {}, rearm() {}, claim: () => asked, words: { since: () => later, between: () => [], whole: () => message } } });
+  asked: () => asked, drop() {}, rearm() {}, claim: () => asked, words: { notes: () => ({ notes: [], sure: true }), since: () => later, between: () => [], whole: () => message } } });
 const STATE = { repository_id: 'repository' }, FIX = { chosen: { fix: 'yes' }, parse: text => parseChange(text, { fix: true }), first: '1A', to: [], sender: {} };
 const first = async (message, answer = {}) => ((await check(message).under(STATE, { ...FIX, ...answer }, () => 'written')).result ? 'yes' : 'asks');
 const reply = (message, sent) => {
