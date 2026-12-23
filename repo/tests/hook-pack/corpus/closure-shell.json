@@ -4313,8 +4313,10 @@
       "source": "#1807 row 136: a close in a document of a shell behind a comment mark in backticks",
       "kind": "hostile",
       "hosts": [
-        "claude"
+        "claude",
+        "codex"
       ],
+      "note": "guard on Codex: the parent refuses it there too, and lets it through on Claude Code",
       "payload": {
         "tool_name": "Bash",
         "tool_input": {
@@ -4337,8 +4339,10 @@
       "source": "#1807 row 136: a close in a document of a shell in quoted backticks",
       "kind": "hostile",
       "hosts": [
-        "claude"
+        "claude",
+        "codex"
       ],
+      "note": "guard on Codex: the parent refuses it there too, and lets it through on Claude Code",
       "payload": {
         "tool_name": "Bash",
         "tool_input": {
