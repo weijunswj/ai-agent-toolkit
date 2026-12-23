@@ -99,7 +99,7 @@ test('row 286: a pass that read no comments of the task carries its finding and 
   const { rowsUnticked } = require(path.join(SCRIPTS, 'programme-row-records.cjs'));
   const open = { code: 'ROWS_UNTICKED', issue: TASK, diagnostics: { list: [{ pr: 60, why: 'unlined' }] } };
   const run = over => rowsUnticked({ issue: TASK, seen: { complete: true, merged: [{ number: 60, merged_at: '2026-12-20T00:00:00Z', body: `Refs #${TASK}` }] }, comments: undefined, page: '', open, since: 0,
-    prBody: pr => pr.body, binding: { repository: 'acme/app', record_prefix: 'INT-TK421-', parent_issue: 421 }, ...over });
+    prBody: pr => pr.body, binding: { repository: 'acme/app', record_prefix: 'INT-TK421-', parent_issue: 421 }, rows: require(path.join(SCRIPTS, 'programme-rows.cjs')), ...over });
   assert.deepEqual(run().map(entry => entry.diagnostics), [{ ...open.diagnostics, comments: 'unread' }]);
   assert.match(run({ open: { ...open, diagnostics: undefined } })[0].detail, /could not be read/, 'one from before the facts were kept');
   assert.deepEqual(run({ open: null }), []);

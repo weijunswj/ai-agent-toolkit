@@ -13,10 +13,10 @@
 // line on both counts, the newest such record winning. On a page with no row numbers yet an id is the row's place when
 // the pull request merged, so once a row is added above it the controller records the rows as the page numbers them now
 // (G2 M1 on PR 1888). A comment with a rows line that was found and not counted is named beside it with its link and the
-// one reason (#1808 row 286), never quoted.
+// one reason (#1808 row 286), never quoted. `rows` is programme-rows.cjs, passed in, not required: it reads back through
+// programme-state.cjs, which requires this file.
 
 const { doneWhenChecks } = require('./programme-child-rows.cjs');
-const { prClaims, parseRowsLine, recordClaim, rowsLines } = require('./programme-rows.cjs');
 const { entriesFromComments, writerComments } = require('./decision-history.cjs');
 const { isArchiveComment, splitTag } = require('./decision-tags.cjs');
 const { isBot } = require('./decision-trace-audit.cjs');
@@ -27,8 +27,8 @@ const oldestFirst = (a, b) => (time(a.created_at) || 0) - (time(b.created_at) ||
 
 // The rows records among the comments of task `issue`, as read.
 class RowRecords {
-  constructor(issue, comments, { repository, prefix }) {
-    Object.assign(this, { issue, repository, comments: [...comments].sort(oldestFirst), writers: new Set(writerComments(comments)) });
+  constructor(issue, comments, { rows, repository, prefix }) {
+    Object.assign(this, { issue, rows, repository, comments: [...comments].sort(oldestFirst), writers: new Set(writerComments(comments)) });
     this.records = entriesFromComments(issue, this.comments.filter(comment => this.writers.has(comment)), { repo: repository, prefix }).entries.filter(entry => entry.record);
     this.recorded = new Set(this.records.map(entry => entry.id));
   }
@@ -37,7 +37,7 @@ class RowRecords {
   // made before the merge (a plan, say) speaks for no merged pull request (PR 1888 G2 L3).
   newest(pr) {
     return this.records.filter(entry => time(entry.created_at) >= time(pr.merged_at))
-      .map(entry => ({ entry, claim: recordClaim(entry.text, { task: this.issue, pr: pr.number }) })).filter(found => found.claim).at(-1) || null;
+      .map(entry => ({ entry, claim: this.rows.recordClaim(entry.text, { task: this.issue, pr: pr.number }) })).filter(found => found.claim).at(-1) || null;
   }
 
   claim(pr) { return this.newest(pr)?.claim || null; }
@@ -58,7 +58,7 @@ class RowRecords {
   reason(comment, pr) {
     if (isArchiveComment(comment.body)) return null;
     const { text } = splitTag(comment.body);
-    const lines = rowsLines(text).map(line => ({ parsed: parseRowsLine(line, { record: true }), task: /^Rows(?: #(\d+))?\s*:/.exec(line) }))
+    const lines = this.rows.rowsLines(text).map(line => ({ parsed: this.rows.parseRowsLine(line, { record: true }), task: /^Rows(?: #(\d+))?\s*:/.exec(line) }))
       .filter(({ parsed, task }) => (parsed ? [null, this.issue].includes(parsed.task) : task && [undefined, String(this.issue)].includes(task[1])));
     if (!lines.length) return null;
     const named = new Set([...text.matchAll(/\bPR #(\d+)\b/g)].map(match => Number(match[1])));
@@ -79,16 +79,16 @@ class RowRecords {
 // which tick themselves, and `open` its open finding. `fact_at` is the newest merge named, so a dispose answers the merges
 // it saw and a later one opens it again. Train carriers are left out (their members answer). A pass that did not read
 // the pull requests or the comments decides nothing: the open finding is carried as it stands (unreadComments).
-function rowsUnticked({ issue, seen, comments, page, open, since, prBody, binding }) {
+function rowsUnticked({ issue, seen, comments, page, open, since, prBody, binding, rows: reader }) {
   const carry = () => (open ? [Array.isArray(comments) ? { code: open.code, issue, detail: facts.factsText(open) } : unreadComments(open)] : []);
   if (!seen?.complete || !Array.isArray(seen.merged)) return carry();
   const due = seen.merged.filter(pr => time(pr.merged_at) >= since).map(pr => ({ ...pr, body: prBody(pr) }));
   if (due.some(pr => pr.body === null)) return carry();
-  const read = due.map(pr => ({ pr, ...prClaims(pr.body, { parent: binding.parent_issue, repository: binding.repository }) })).filter(entry => entry.tasks.includes(issue));
+  const read = due.map(pr => ({ pr, ...reader.prClaims(pr.body, { parent: binding.parent_issue, repository: binding.repository }) })).filter(entry => entry.tasks.includes(issue));
   const unlined = read.filter(entry => !entry.claims.has(issue));
   if (!unlined.length && (page === null || !read.length)) return [];
   if (!Array.isArray(comments)) return carry();
-  const records = new RowRecords(issue, comments, { repository: binding.repository, prefix: binding.record_prefix });
+  const records = new RowRecords(issue, comments, { rows: reader, repository: binding.repository, prefix: binding.record_prefix });
   const list = unlined.filter(entry => !records.claim(entry.pr)).map(entry => ({ pr: entry.pr.number, why: 'unlined' }));
   if (page !== null) {
     const checks = doneWhenChecks(page), unticked = new Set(checks.filter(row => !row.ticked).map(row => row.id));

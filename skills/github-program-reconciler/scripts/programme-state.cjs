@@ -9617,7 +9617,7 @@ class Reconciler {
   // reads an open one as the rows chore (boardFacts rowsDue).
   rowsUnticked(parent, outcome, observed, findings, { page = null } = {}) {
     findings.push(...require('./programme-row-records.cjs').rowsUnticked({ issue: outcome.issue, seen: observed.prGraph?.discovery?.get(outcome.issue), comments: observed.comments.get(outcome.issue), page,
-      open: this.openRowsUnticked(parent, outcome.issue), since: ROWS_LINE_SINCE, prBody: pr => this.prBody(pr), binding: { ...this.binding, parent_issue: parent.parent_issue } }));
+      open: this.openRowsUnticked(parent, outcome.issue), since: ROWS_LINE_SINCE, prBody: pr => this.prBody(pr), binding: { ...this.binding, parent_issue: parent.parent_issue }, rows: rowsReader() }));
   }
 
   openRowsUnticked(parent, issue) { return openFindings(parent.attention || []).find(entry => entry.code === 'ROWS_UNTICKED' && entry.issue === issue) || null; }
@@ -9649,7 +9649,7 @@ class Reconciler {
     if (!comments) {
       try { comments = this.reader.comments(outcome.issue); } catch (error) { if (STOPS_PASS.has(error.code)) throw error; return null; }
     }
-    const records = new (require('./programme-row-records.cjs').RowRecords)(outcome.issue, comments, { repository: this.binding.repository, prefix: this.binding.record_prefix });
+    const records = new (require('./programme-row-records.cjs').RowRecords)(outcome.issue, comments, { rows: rowsReader(), repository: this.binding.repository, prefix: this.binding.record_prefix });
     return left(pr => records.claim(pr));
   }
 
