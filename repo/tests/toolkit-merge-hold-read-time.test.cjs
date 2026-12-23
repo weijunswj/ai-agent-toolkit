@@ -63,6 +63,18 @@ test('the hold, the closing check and the screens read long odd text in step wit
     const result = growth(text => decide(ctx, BASH[2], text), size => piece.repeat(Math.floor(size / piece.length)), { maxSize: 1 << 17 });
     assert.ok(result.ok, `${JSON.stringify(piece)}: ${result.message}`);
   }
+  // Red before (#1807 row 129, PR 2299 G2 L6): a long run of one escape beside a line that goes on, and many heredocs in one
+  // backtick span whose marker stands after it, each took four times as long and more for twice the text.
+  for (const [lead, piece, end] of [['echo a\\\n', '\\', ' b'], ['echo a^\n', '^', ' b'], ['echo a`\n', '`', ' b'], ['x=`', 'cat <<A\n', '`\nA\n']]) {
+    const result = growth(text => decide(ctx, BASH[2], text), size => lead + piece.repeat(Math.floor(size / piece.length)) + end, { maxSize: 1 << 17 });
+    assert.ok(result.ok, `${JSON.stringify(lead + piece)}: ${result.message}`);
+  }
+  // What a launch and a push are read by once more: values, comments, cases, documents and groups behind a pipe, each beside words
+  // that ask for those reads.
+  for (const [piece, end = ''] of [['y=${x%% #*}; '], ['case x in x) a;; esac; '], ['case x in x) '], ['echo a # it\'s\n'], ['$x#a\n'], ['<# a #>& b; '], ['cat <<A <<B; ', '\nA\nB\n'], ['<<A ', '\nA\n'.repeat(200)], ["@'\na\n'@ b; "], ['echo a | (sh; '], ['echo a | (cat) | '], ['echo a | if '], ['(echo a; ', ') | sh'.repeat(200)], ['sh; ', ') | sh']]) {
+    const result = growth(text => decide(ctx, BASH[2], text), size => `echo merge; git push origin x; echo a | (${piece.repeat(Math.floor(size / piece.length))}${end}`, { maxSize: 1 << 16 });
+    assert.ok(result.ok, `${JSON.stringify(piece)} beside a merge and a push: ${result.message}`);
+  }
   // The same beside what makes the reader look for a hidden word: a write to a filled-in path, or a command
   // that is all holes. Red before: these took four times as long for twice the text, since each git or gh
   // read every option after it again (only long commands show it, so the sizes start large).

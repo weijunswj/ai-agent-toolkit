@@ -154,31 +154,44 @@ const PRINTS_WORDS = /^(?:echo|printf|write-output|write-host)$/i;
 // The scripts a command prints into a shell (`echo 'claude -p x' | bash`), past the programs between them, one a
 // program writes to (`tee >(bash)`) among them: each printed word, since printf's first is its format, and all of
 // them joined, with written line breaks as such.
+// A group behind a | reads what was printed to it wherever in the group its shell stands (`echo '...' | (true; sh)`), as the
+// program a variable names (`while read -r l; do $l; done`) or as that variable's own text (`sh -c "$l"`) too.
+const RUNS_VARIABLE = /^"?\$(?:\w|\{\w)/;
 function pipedScripts(commands) {
   const scripts = []; let printed = []; let given = [];
-  for (const { words, allWords = words, pipes } of commands) {
+  // What each group is given ({ list, from }: what was printed to it, and the group whose input goes on to it), taken once; and
+  // the group whose own input the pipeline under way hands on.
+  const inputs = new Map(); let carried = null;
+  const take = input => { for (let one = input; one && !one.taken; one = one.from) { one.taken = true; for (const script of one.list) scripts.push(script); } };
+  for (const { words, allWords = words, pipes, fed } of commands) {
     const opens = allWords.at(-1) === '>';
+    if (fed && !inputs.has(fed)) { inputs.set(fed, { list: printed, from: carried, taken: false }); printed = []; carried = null; }
+    const input = inputs.get(fed);
     // A second program tee writes to (`tee >(cat) >(sh)`) is given what the first was.
     if (opens && !printed.length) printed = [...given];
-    if (readsStdin(words)) { scripts.push(...printed); printed = []; }
+    if (readsStdin(words)) { for (const script of printed) scripts.push(script); printed = []; take(carried); take(input); }
+    else if (input && RUNS_VARIABLE.test(words[0] || '')) take(input);
     if (opens) given = [...printed];
-    if (!pipes && !opens) { printed = []; continue; }
+    if (!pipes && !opens) { printed = []; carried = null; continue; }
+    if (input) carried = input;
     const said = PRINTS_WORDS.test(words[0] || '') ? words.slice(1) : words.length === 1 ? words : [];
     printed.push(...new Set([...said, said.join(' ')].filter(Boolean).map(script => script.replace(/\\[nr]/g, '\n'))));
   }
   return scripts;
 }
 // A command's text, read on the commands the hold's shell reader finds in it:
-//   - commandsOf(text, shell, unread): those commands, or null; unread.cut is set when part of the text is left unread;
+//   - commandsOf(text, shell, unread, settled): those commands, or null; unread.cut is set when part of the text is left unread;
+//   - readingsOf(text, shell): each further way to settle the text before it is read (`settled`), none where that changes nothing;
 //   - segmentOf(command): its leading assignments and program words, wrappers dropped;
 //   - spelledOut(text): the text as written and with the shell's quote and escape marks dropped.
 class HostLaunches {
-  constructor({ commandsOf, segmentOf, spelledOut }) { Object.assign(this, { commandsOf, segmentOf, spelledOut }); }
+  constructor({ commandsOf, readingsOf, segmentOf, spelledOut }) { Object.assign(this, { commandsOf, readingsOf, segmentOf, spelledOut }); }
 
+  // The commands of the text as written, and those of each settled reading, read when first asked for.
   read(text, shell) {
-    const unread = { cut: false };
+    const unread = { cut: false }; let settled;
     const shared = this.commandsOf(text, shell, unread);
-    return { shared, cut: unread.cut };
+    return { shared, get cut() { return unread.cut; }, settled: () => (settled ??= this.readingsOf(text, shell).map(one => this.commandsOf(text, shell, unread, one))) };
   }
 
   // The reader's commands (`read`) keep a quoted NAME=value whole and a heredoc body as data, so a host name in a
@@ -186,14 +199,16 @@ class HostLaunches {
   // it could not read the whole text (nested too deeply, or not at all), the text also counts as a launch when it
   // names claude or codex as a word, as written or spelled out (cl"aude"). A $ before a quote is bash's ('claude' and
   // $'claude' are one word), so a text with one is read without it too.
-  starts(text, shell, read = this.read(text, shell), depth = 0) {
-    const { shared, cut } = read;
-    const pieces = quotedPieces(text); const scripts = new Set();
-    if ((shared || []).some(command => startsHost(this.segmentOf(command), pieces, scripts) || startsHost(command.words, pieces, scripts))) return true;
-    if ((shared === null || cut) && this.spelledOut(text).some(reading => HOST_NAMED.test(reading))) return true;
+  // The readings of one text give the same inner texts again, so each is read once at its depth (`seen`).
+  starts(text, shell, read = this.read(text, shell), depth = 0, seen = new Set()) {
+    const pieces = quotedPieces(text); const scripts = new Set(/\$['"]/.test(text) ? [text.replace(/\$(?=['"])/g, '')] : []);
+    for (const commands of [read.shared, ...read.settled()]) {
+      if ((commands || []).some(command => startsHost(this.segmentOf(command), pieces, scripts) || startsHost(command.words, pieces, scripts))) return true;
+      if ((commands === null || read.cut) && this.spelledOut(text).some(reading => HOST_NAMED.test(reading))) return true;
+      for (const script of pipedScripts(commands || [])) scripts.add(script);
+    }
     if (depth > 3) return false;
-    const inner = [...(/\$['"]/.test(text) ? [text.replace(/\$(?=['"])/g, '')] : []), ...scripts, ...pipedScripts(shared || [])];
-    return inner.some(one => this.starts(one, shell, undefined, depth + 1));
+    return [...scripts].some(one => { const key = `${depth} ${one}`; if (seen.has(key)) return false; seen.add(key); return this.starts(one, shell, undefined, depth + 1, seen); });
   }
 }
 

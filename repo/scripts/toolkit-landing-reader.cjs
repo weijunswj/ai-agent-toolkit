@@ -146,9 +146,10 @@ const NAMES_CMD = /\bcmd\b/i;
 const cmdHoles = (text, cmd) => { const read = text.replace(/\{\}/g, HOLE).replace(CMD_VARIABLE, HOLE); return cmd ? read.replace(CMD_DELAYED, HOLE) : read; };
 
 // The readings of a command's text a shell may make, holes in place: as written, and as `shell` splits it, or as bash and
-// PowerShell each do where it may be PowerShell's.
+// PowerShell each do where it may be PowerShell's, which has two: a # glued to a variable or a number is a comment in an
+// expression, and text in a command's words.
 function readingsOf(text, shell) {
-  const splits = shell === 'posix' ? [{}] : [{}, { powershell: true }];
+  const splits = shell === 'posix' ? [{}] : [{}, { powershell: true }, { powershell: true, tight: true }];
   const texts = new Set([text, ...splits.map(split => splitAsShell(text, split))]);
   return [...new Set([...texts].flatMap(spelledReadings))];
 }

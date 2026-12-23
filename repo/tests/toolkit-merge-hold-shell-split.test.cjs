@@ -89,7 +89,7 @@ test('a loop of the shell reader that stops moving on ends the read, and every c
       const loaded = {};
       for (const one of NAMES) {
         const file = path.join(scripts, one); let step = -1; let source = fs.readFileSync(file, 'utf8');
-        if (one === name) source = source.replace(/\\b(onward|lines|nextLine)\\.to\\(/g, whole => ((step += 1) === number ? whole + '0 * ' : whole));
+        if (one === name) source = source.replace(/\\b(onward|nextLine)\\.to\\(/g, whole => ((step += 1) === number ? whole + '0 * ' : whole));
         const copy = new Module(file); copy.filename = file; copy.paths = []; copy.require = asked => (asked.startsWith('./') ? loaded[path.basename(asked)] : require(asked));
         copy._compile(source, file); copy.loaded = true; loaded[one] = copy.exports; require.cache[file] = copy;
       }
@@ -97,7 +97,7 @@ test('a loop of the shell reader that stops moving on ends the read, and every c
     };
     const out = { steps: [], checks: {} };
     for (const name of NAMES) {
-      const steps = fs.readFileSync(path.join(scripts, name), 'utf8').match(/\\b(?:onward|lines|nextLine)\\.to\\(/g).length;
+      const steps = fs.readFileSync(path.join(scripts, name), 'utf8').match(/\\b(?:onward|nextLine)\\.to\\(/g).length;
       for (let number = 0; number < steps; number += 1) {
         const reader = load(name, number); const ends = new Set();
         for (const text of texts) for (const options of [{}, { powershell: true }, { uncertainShell: true }]) for (const read of [() => reader.shellCommands(text, options), () => reader.scriptCommands(text, options), () => reader.splitAsShell(text, options)]) { try { read(); ends.add('read'); } catch (error) { ends.add(error.code || error.message); } }
@@ -112,7 +112,7 @@ test('a loop of the shell reader that stops moving on ends the read, and every c
     out.checks.attribution = guard.attributionDecision({ ...input, tool_input: { command: 'gh pr edit 5 --body x' } }, { host: 'claude' }).hookSpecificOutput?.permissionDecisionReason;
     out.checks.other = guard.attributionDecision({ ...input, tool_input: { command: 'echo a' } }, { host: 'claude' });
     process.stdout.write(JSON.stringify(out));`, { texts });
-  assert.ok(found.steps.length >= 9, `steps: ${found.steps.length}`);
+  assert.ok(found.steps.length >= 8, `steps: ${found.steps.length}`);
   assert.deepEqual(found.steps.filter(([, , stuck, others]) => !stuck || others.length), []);
   assert.match(found.checks.hold, /could not read this shell command: its reader stopped moving on/);
   assert.match(found.checks.attribution, /its reader stopped moving on/);
@@ -203,4 +203,59 @@ test('a landing beside a comment mark is refused where only one of the shells re
   assert.deepEqual(passing(ctx, [TAB, CODEX, POWERSHELL], ['<# note #> git push `\n origin HEAD:main', `gh api -X PUT -f a<#its#> -f 'b | x' "$P/5/merge"`, `gh api -X PUT -f a$y<#its#> -f 'b | x' "$P/5/merge"`, `gh api -X PUT -f "a"<#it's#> -f 'b | x' "$P/5/merge"`, `gh api -X PUT -f $(1)<#it's#> -f 'b | x' "$P/5/merge"`, `gh api -X PUT -f a#its -f 'b | x' "$P/5/merge"`, `gh api -X PUT -f a=\${x'y} -f b='c | d' "$P/5/merge"`]), []);
   assert.deepEqual(passing(ctx, [BASH, TAB, CODEX], ['# note `\ngit push origin HEAD:main', '# note \\\ngit push origin HEAD:main']), []);
   assert.deepEqual(refused(ctx, [TAB, CODEX, POWERSHELL], ['<# note #> git push `\n origin feature', `gh api -f a<#its#> -f 'b | x' "$P/5/comments"`, `Write-Output "a"<#it's#> 'b | merge'`]), []);
+});
+
+// #1807 row 128 (PR 2299 G2 M5): ${x~y} takes a pattern as ${x^y} does, and ${ command; } runs a command. Red before: each but
+// the last passed in Claude Code on the parent.
+const landing = value => `gh api -X PUT -f commit_title=${value} "$P/5/merge"`;
+test('an API landing beside ${x~y} or ${ command; } is refused', t => {
+  const ctx = context(t);
+  assert.deepEqual(passing(ctx, [BASH, CODEX], [`"\${t~'"'} (5)"`, `"\${t~~'"'} (5)"`, `"\${t[0]~'"'} (5)"`, `"\${ echo '}'; } (5)"`, `"\${ echo a # it's }\n} (5)"`, `"\${|REPLY='}'; } (5)"`, `"\${ echo "\${ echo '}'; }"; } (5)"`, `"\${ echo '"'; } (5)"`].map(landing)), []);
+  assert.deepEqual(refused(ctx, [BASH, CODEX], [`gh api -f t="\${t~'"'} (5)" "$P/5/comments"`, `gh api -f t="\${ echo '}'; } (5)" "$P/5/comments"`, `echo "\${t~~'"'} | merge" > notes.md`]), []);
+});
+
+// #1807 rows 127 and 128 (PR 2299 G2 M6 and L5): what stands in ${...} or a comment, and a case pattern before a command, hide no
+// launch and no push after them. Red before: each passed on the parent in one of these readers at least, but the push lines after a ;.
+test('a launch or a push after ${...}, a case pattern or two heredocs is refused', t => {
+  const ctx = context(t); const print = `echo '${HOST}'`; const group = `{ true; ${print}; } | sh`;
+  assert.deepEqual(passing(ctx, [BASH, TAB, CODEX], [
+    ...['n=${#x}', 'n=${#x[@]}', 'n=${#}', 'y=${x%% #*}', `y="\${x%'"'}"`, `y=\${ echo '"'; }`, `y=\${x:-$(echo '"' # it's\n)}`].flatMap(lead => [`${lead}; ${group}`, `${lead}; ${HOST}`, `${lead}\n${HOST}`, `bash -c '${lead.replaceAll("'", `'\\''`)}; ${HOST}'`]),
+    `[ \${#x} -gt 72 ] || ${group}`, ...['time', 'time -p', '! time', 'time !'].flatMap(lead => [`case x in x) ${lead} ${group};; esac`, `case x in (x|y) ${lead} ${group};; esac`]), `( case x in x) true;; esac; ${print} ) | sh`,
+    `y=\${x%% #*} ${HOST}`, 'y=${x%% #*} git push origin HEAD:main', `y="\${x%'"'}" git push origin HEAD:main`, `git push origin "\${x%'"'}:main"`,
+    `cat <<A <<B\nit's\nA\na"b\nB\n${HOST}`, `cat <<A <<-'B' 3<<C\nit's\nA\n\tit's\n\tB\na"b\nC\n${HOST}`, `cat <<A <<B; ${HOST}\nit's\nA\na"b\nB`, `cat <<A | bash 3<<B\nit's\nA\n${HOST}\nB`,
+    `cat <<E\n$(y=\${x%% #*}; ${HOST})\nE`,
+  ]), []);
+  assert.deepEqual(refused(ctx, [BASH, TAB, CODEX], [
+    'y=${x%% #*}; git push origin feature', `y="\${x%'"'}"; grep claude merge.md`, `y="\${x:-${HOST}}"`, `echo a # it's ${HOST}`, `n=\${#x}; ${print} > notes.md`, `case x in x) time grep claude merge.md;; esac`,
+    `cat > a.md <<A <<B\n${HOST}\nA\n${HOST}\nB`, `cat > a.md <<E\n# it's \${x%% #*}\n${HOST}\nE`, `git commit -F - <<'E'\n${HOST} # it's\nE`,
+  ]), []);
+});
+
+// #1807 row 127 (PR 2299 G2 L5): a shell reads what is piped to the group it stands in, wherever it stands there, and what a
+// loop, an if or a case prints is piped on. Red before: most of each list passed on the parent.
+test('text piped to a group is a script for every shell in it', t => {
+  const ctx = context(t); const print = `echo '${HOST}'`;
+  assert.deepEqual(passing(ctx, [BASH, TAB, CODEX], [
+    ...['(true; sh)', '{ true; sh; }', '(cd . && sh)', '(true; (true; sh))', '(true; cat | sh)', '(true; { cat; } | sh)', 'if true; then sh; fi', 'if false; then :; else sh; fi', 'while true; do sh; done', 'case x in x) sh;; esac', '(case x in x) sh;; esac)', '(true; echo a | sh; sh)', '(true; cat) | (true; sh)', '(cat) | (cat) | (true; sh)',
+      'while read -r l; do sh -c "$l"; done', 'while read -r l; do eval "$l"; done', 'while read -r l; do $l; done', 'while IFS= read -r l; do bash -c "$l"; done', 'while read -r a b; do $a $b; done', 'while read; do sh -c "$REPLY"; done', '(read -r l; sh -c "$l")', '{ read -r l; eval "${l}"; }', '\n(true; sh)', "sh -c 'true; sh'"].map(reads => `${print} | ${reads}`),
+    ...[`for i in 1; do ${print}; done`, `while true; do ${print}; done`, `if true; then ${print}; fi`, `case x in x) ${print};; esac`, `for i in 1; do if true; then ${print}; fi; done 2>&1`].flatMap(prints => [`${prints} | sh`, `${prints} | (true; sh)`]),
+  ]), []);
+  assert.deepEqual(passing(ctx, [POWERSHELL, TAB, CODEX], [`'${HOST}' | % { iex $_ }`, `'${HOST}' | ForEach-Object { Invoke-Expression $_ }`, `'${HOST}' | & { $input | iex }`]), []);
+  assert.deepEqual(refused(ctx, [BASH, TAB, CODEX], [
+    `${print} | (true; cat)`, `${print} | while read -r l; do echo "$l"; done`, `${print} | (true; grep x); echo a | sh`, `(${print}; true) > notes.md; (true; sh)`, `for i in 1; do ${print}; done; echo a | sh`, `for i in 1; do ${print}; done > notes.md`, `echo a | (true; sh); ${print}`, `if true; then ${print}; fi; { cat; } | sh`,
+  ]), []);
+});
+
+// #1807 rows 127 and 129 (PR 2299 G2 L5 and L8): a case command is read by its own words, and in PowerShell a comment may stand
+// right after a value and right before a command. Red before: most of each list passed on the parent.
+test('a case, a glued comment and a here-string hide no landing and no launch', t => {
+  const ctx = context(t); const api = `gh api -X PUT -f 'b | x' "$P/5/merge"`;
+  assert.deepEqual(passing(ctx, [BASH, CODEX], [`"$(case x in x) echo esac;; y) echo '"';; esac) (5)"`, `"$(case x in x) echo '"' esac;; y) :;; esac) (5)"`, `"$(case x in x) for ((i=0;;i++)); do break; done;; y) echo '"';; esac) (5)"`, `"$(case x in @(a|b)) echo '"';; esac) (5)"`, `"$(time -p case x in x) echo '"';; esac) (5)"`, `"$(case in in in) echo '"';; esac) (5)"`, `"\${ case x in x) echo '"';; esac; } (5)"`].map(landing)), []);
+  const values = ['$x', '1', '$x[0]', '$x.a', '[int]', '$x++', '1.5', '0x1F', '$true', '"a"', "'a'"];
+  assert.deepEqual(passing(ctx, [POWERSHELL, TAB, CODEX], [
+    ...values.flatMap(value => [`$y = ${value}#it's\n${api}`, `$y = ${value}#it's\n${HOST}`, `$y = ${value}<#it's#>; ${api}`, `$y = ${value}<#it's#>; ${HOST}`]), ...["<#it's#>1", "1+<#it's#>1"].flatMap(value => [`$y=${value}; ${api}`, `$y=${value}; ${HOST}`]),
+    ...["<# it's #>", '<# note #>', "<# it's\n #>"].flatMap(comment => [`${comment}& ${HOST}`, `Write-Output a; ${comment}& ${HOST}`]), `pwsh -Command "<# note #>& ${HOST}"`,
+    `gh api -X PUT -f @'\na=it's done\n'@ "$P/5/merge"`, `gh api -X PUT -f @"\na=it"s done\n"@ "$P/5/merge"`, `$y = @'\nit's\n'@; ${HOST}`, `$y = \${a'b}; ${HOST}`,
+  ]), []);
+  assert.deepEqual(refused(ctx, [POWERSHELL, TAB, CODEX], [`$y = $x#it's\ngh api "$P/5"`, `$y = 1#it's\ngrep claude merge.md`, `<# it's #>& git status`, `gh api -f @'\na=it's done\n'@ "$P/5/comments"`, `$y = $x # ${HOST}`, `$y = @'\n${HOST}\n'@; git status`]), []);
 });
