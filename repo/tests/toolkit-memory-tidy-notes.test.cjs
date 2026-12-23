@@ -214,10 +214,10 @@ test('workarounds: a closed tie the agent judged out of date is marked in the ow
   const g = row(sheet, 'g-closed.md').n;
   const b = row(sheet, 'b-outdated.md').n;
   // The flagged note is in the owner's list like any other, marked, and pickable by the owner only.
-  assert.ok(verify.out.includes(`- **${g}. g-closed.md**: Works around a fixed merge bug.\n  - **Its fix task #12 has closed** and the agent checked that this release has the fix\n  - **Toolkit no longer has:** \`${GONE_PATH}\`, which this note relies on\n  - **If you pick it:** the note goes`));
-  const picks = /\*\*Can be picked:\*\* ([0-9, ]+)/.exec(verify.out)[1].split(', ').map(Number);
-  assert.ok(picks.includes(g) && picks.includes(b), 'offered to the owner like any out-of-date note');
-  assert.ok(verify.out.includes(`- **${row(sheet, 'h-open.md').n}. h-open.md**: Fix not in this release yet.\n  - **Its fix task #13 has closed**\n`), 'a closed tie the agent kept is marked, with no shipped claim');
+  assert.ok(verify.out.includes(`| ${g} | g-closed.md: Works around a fixed merge bug. | Removed, with its MEMORY.md line | Toolkit no longer has \`${GONE_PATH}\`, which this note relies on; its fix task #12 has closed and the agent checked that this release has the fix |`), verify.out);
+  assert.ok(verify.out.includes(`\n| ${b} | b-outdated.md: `), 'offered to the owner like any out-of-date note');
+  assert.ok(!verify.out.includes('h-open.md'), 'a kept note is counted, never listed');
+  assert.match(verify.out, /\*\*Everything else stays:\*\* 8 notes \(your own preferences: 1, kept as memory: 7\), 1 of them flagged and judged to stay \(fix task closed: 1\)\./, 'a closed tie the agent kept is counted');
   assert.doesNotMatch(verify.out, /without asking the owner|removes these itself/);
   // Nothing changes until the owner's yes to the exact preview; then the usual record.
   assert.ok(fs.existsSync(path.join(w.memory, 'g-closed.md')));
@@ -322,7 +322,7 @@ test('verify: a verdict must quote the note\'s body beyond its description, so a
   const w = takeoverWorld(t);
   assert.equal(cli(w, ['check', '--out', sheetFile(w)]).code, 0);
   const base = readSheet(w);
-  assert.equal(base.schema, 'toolkit-memory-tidy/2');
+  assert.equal(base.schema, 'toolkit-memory-tidy/3');
   assert.equal(row(base, TAKEOVER).body_new, true);
   assert.equal(row(base, 'echo.md').body_new, false, 'the body only repeats the description');
   const attempt = (change, expected) => {
@@ -350,8 +350,8 @@ test('verify: a verdict must quote the note\'s body beyond its description, so a
     attempt(sheet => { row(sheet, TAKEOVER).read = `the dry run proves${shape.text} the old writer stopped`; }, /give read|the read quote is not in the note's body/);
   }
   const passed = attempt(sheet => { row(sheet, TAKEOVER).read = 'the dry run   proves the old writer stopped.'; }, null);
-  assert.ok(passed.out.includes('- **1. echo.md**: A note.\n  - **Its body adds nothing quotable to its description**'), passed.out);
   const summary = fs.readFileSync(path.join(w.scratchDir, 'store-summary.md'), 'utf8');
+  assert.match(summary, /echo\.md`: kept as memory, with why; its body adds nothing quotable to its description\./);
   assert.ok(!summary.includes('dry run'), 'the store summary never holds the read quote');
 });
 
@@ -437,7 +437,7 @@ test('check: a note naming a lane count other than this computer\'s controller s
   writeSheet(w, keepAll(w, sheet));
   const listed = cli(w, ['verify', '--worksheet', sheetFile(w)], { lanes: () => 9 });
   assert.equal(listed.code, 0, listed.err);
-  assert.ok(listed.out.includes('  - **Names a different lane count:** 5-lane cap; 5 lanes (this computer\'s controller settings: 9 live lanes)'), listed.out);
+  assert.ok(listed.out.includes('flagged and judged to stay (names another lane count: 3)'), listed.out);
   assert.match(cli(w, ['verify', '--worksheet', sheetFile(w)], { lanes: () => 2 }).err, /The programme flags differ/);
   const two = lanesWorld();
   assert.equal(cli(two, ['check', '--out', sheetFile(two)], { lanes: () => 2 }).code, 0);
@@ -466,7 +466,7 @@ test('check: a note naming a Toolkit path this release lacks is flagged; present
   writeSheet(w, keepAll(w, sheet));
   const listed = cli(w, ['verify', '--worksheet', sheetFile(w)]);
   assert.equal(listed.code, 0, listed.err);
-  assert.ok(listed.out.includes('  - **Names a Toolkit path this release lacks:** `repo/scripts/toolkit-retired-example-1980.cjs`'), listed.out);
+  assert.ok(listed.out.includes('flagged and judged to stay (names a Toolkit path this release lacks: 1)'), listed.out);
 });
 
 test('takeover: the predecessor\'s takeover note is offered for a rewrite to the current holder with its MEMORY.md line, and changes only on the owner\'s yes (#1980 T6)', t => {
@@ -496,8 +496,7 @@ test('takeover: the predecessor\'s takeover note is offered for a rewrite to the
   const verify = cli(w, ['verify', '--worksheet', sheetFile(w)], { programme: HOLDER });
   assert.equal(verify.code, 0, verify.err);
   const n = row(fresh, TAKEOVER).n;
-  assert.ok(verify.out.includes(`- **${n}. ${TAKEOVER}**: Names the controller before last.\n  - **Names an earlier controller:** claude-code-desktop-controller-4, claude-code-desktop-controller-3, epoch 10, epoch 9 (the parent is held by claude-code-desktop-controller-8 at epoch 14)\n  - **If you pick it:** the note is rewritten`), verify.out);
-  assert.ok(/\*\*Can be picked:\*\* ([0-9, ]+)/.exec(verify.out)[1].split(', ').map(Number).includes(n));
+  assert.ok(verify.out.includes(`| ${n} | ${TAKEOVER}: Names the controller before last. | Rewritten, with its MEMORY.md line | Names an earlier controller: claude-code-desktop-controller-4, claude-code-desktop-controller-3, epoch 10, epoch 9 (the parent is held by claude-code-desktop-controller-8 at epoch 14) |`), verify.out);
   const plan = /Plan code \(for the agent\): ([0-9a-f]{16})/.exec(verify.out)[1];
   const before = snapshot(w.memory);
   // Keeping everything changes nothing.
@@ -505,8 +504,9 @@ test('takeover: the predecessor\'s takeover note is offered for a rewrite to the
   assert.deepEqual(snapshot(w.memory), before);
   const preview = cli(w, ['preview', '--worksheet', sheetFile(w), '--plan', plan, '--pick', String(n)], { programme: HOLDER });
   assert.equal(preview.code, 0, preview.err);
-  assert.ok(preview.out.includes(`**Rewritten: ${n}. ${TAKEOVER}**`));
-  assert.ok(preview.out.includes(`- **Its ${'MEMORY.md'} line:**\n  - **Goes:** ${TAKEOVER_LINE}\n  - **Comes in:** ${newLine}`), preview.out);
+  assert.ok(preview.out.includes(`**${n}. ${TAKEOVER}, rewritten:** Names an earlier controller: `), preview.out);
+  assert.match(preview.out, /\n@@ MEMORY\.md line [0-9]+ @@\n/);
+  assert.ok(preview.out.includes(` @@\n-${TAKEOVER_LINE}\n+${newLine}\n\`\`\`\n`), preview.out);
   assert.deepEqual(snapshot(w.memory), before, 'a preview changes nothing');
   const applied = cli(w, ['apply', '--worksheet', sheetFile(w), '--pick', String(n), '--preview', previewCode(preview.out)], { programme: HOLDER });
   assert.equal(applied.code, 0, applied.err);
@@ -525,7 +525,7 @@ test('verify: a worksheet from the earlier schema is refused with run check agai
   writeSheet(w, { ...sheet, schema: 'toolkit-memory-tidy/1' });
   const result = cli(w, ['verify', '--worksheet', sheetFile(w)]);
   assert.equal(result.code, 1);
-  assert.match(result.err, /This worksheet is from an earlier memory tidy \(toolkit-memory-tidy\/1\)\. Run check again\./);
+  assert.match(result.err, /This worksheet is from another release's memory tidy \(toolkit-memory-tidy\/1\)\. Run check again\. To keep the verdicts already given, add --carry /);
 });
 
 // ---- PR 2029 review rows: the read quote's word edges and index line, joined ties, own folders ----
@@ -573,7 +573,8 @@ test('read quote: text the note\'s MEMORY.md line holds is no proof the note was
   writeSheet(w, sheet);
   const passed = cli(w, ['verify', '--worksheet', sheetFile(w)]);
   assert.equal(passed.code, 0, passed.err);
-  assert.match(passed.out, /\*\*\d+\. line-only\.md\*\*: A note\.\n {2}- \*\*Its body adds nothing quotable to its description\*\*/);
+  // It stays, so the list only counts it; the store summary says its body was not quoted.
+  assert.match(fs.readFileSync(path.join(w.scratchDir, 'store-summary.md'), 'utf8'), /line-only\.md`: kept as memory, with why; its body adds nothing quotable to its description\./);
 });
 
 test('missing path: a repository\'s own folder of a Toolkit name is never flagged or taken as missing; in Toolkit itself it is (G2 L4)', t => {
