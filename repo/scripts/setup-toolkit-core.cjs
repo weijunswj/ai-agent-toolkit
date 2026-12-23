@@ -1373,22 +1373,30 @@ const copyFailure = (error) => (error?.code ? `file error ${error.code}` : error
 const setupRefreshLock = () => new SetupRefreshLock({ lock: refreshLock(() => require('./toolkit-local-bridge.cjs')) });
 // Printed under its row's label ("Toolkit skills in Antigravity:", "Official n8n skills:"), like a failed copy.
 // Setup is where a damaged record of Toolkit's copies is put right, before anything is copied or removed.
-const RECORD_REBUILT = 'rebuilt the damaged record of these copies (the damaged one is kept in ~/.ai-agent-toolkit/backups/damaged-records); ';
+// What it says about that: `rebuilds` holds each record's result (ManagedSkillCopies.rebuildRecord).
+function recordsRebuilt(rebuilds) {
+  const done = rebuilds.filter(Boolean);
+  if (!done.length) return '';
+  const matched = done.reduce((sum, rebuild) => sum + rebuild.matched, 0);
+  const counted = matched ? `, counting ${matched} folder${matched === 1 ? '' : 's'} as Toolkit's because ${matched === 1 ? 'it matches' : 'they match'} this Toolkit version exactly` : '';
+  return `rebuilt the damaged record of these copies (the damaged one is kept in ~/.ai-agent-toolkit/backups/damaged-records)${counted}; `;
+}
 const refreshHeld = (lock) => `another Toolkit run was updating Toolkit's copies for over ${lock.waitSeconds} s, so setup wrote nothing; run setup again`;
+
+// This run's answer for the skill copies in Antigravity. The n8n copies there follow it too: copies alone would not
+// do, because a rebuilt record can hold none, when every folder there counts as the user's own.
+const portableCopyChoice = (args) => args.setupChoices?.antigravitySkills || 'keep';
 
 // Keeps Toolkit's copies of the official n8n skills current in this app's skills folder (and Antigravity's).
 // Toolkit only copies the skills: the n8n plugin is the owner's, in every app. Their record is shared with
 // the session-start refresh, so the copy holds the refresh lock.
-// This run's answer for the skill copies in Antigravity. The n8n copies there follow it too: copies alone would not
-// do, because a rebuilt record can hold none, when every folder there counts as the user's own.
-const portableCopyChoice = (args) => args.setupChoices?.antigravitySkills || 'keep';
 function installOfficialN8nSkills(args, owner = new OfficialN8nSkills({ toolkitRoot: args.repoRoot, host: args.host, antigravity: portableCopyChoice(args) === 'copy' || antigravityState(args).copies }), notice = null,
   writeLock = setupRefreshLock()) {
   try {
     const run = writeLock.run(() => ({ rebuilt: owner.rebuildRecord(), result: owner.install() }));
     if (run.held) return `not copied (${refreshHeld(writeLock)}).`;
     notice?.addCopies(run.value.result);
-    return `${run.value.rebuilt ? RECORD_REBUILT : ''}${n8nSkillsSummary(run.value.result)}.`;
+    return `${recordsRebuilt([run.value.rebuilt])}${n8nSkillsSummary(run.value.result)}.`;
   } catch (error) { return `not copied (${copyFailure(error)}).`; }
 }
 
@@ -1528,7 +1536,8 @@ function applyAntigravitySkills(args, owner = new AntigravityGlobalSkills({ tool
   try {
     const run = writeLock.run(() => {
       // Before the answer is saved: with a record that cannot be read nothing can change, so nothing is saved either.
-      const rebuilt = (choice === 'copy' ? [owner] : [owner, n8n]).filter((copies) => copies.rebuildRecord()).length ? RECORD_REBUILT : '';
+      const rebuilds = new Map((choice === 'copy' ? [owner] : [owner, n8n]).map((copies) => [copies, copies.rebuildRecord()]));
+      const rebuilt = recordsRebuilt([...rebuilds.values()]);
       offRecord.set('antigravity-skills', choice === 'remove');
       if (choice === 'copy') {
         const result = owner.install();
@@ -1536,9 +1545,12 @@ function applyAntigravitySkills(args, owner = new AntigravityGlobalSkills({ tool
         return `${rebuilt}${globalCopySummary(result)}.`;
       }
       // Toolkit's n8n skill copies in Antigravity go with them.
-      const removed = owner.remove().length + n8n.remove(n8n.antigravityTarget()).length;
+      const target = n8n.antigravityTarget();
+      const removed = owner.remove().length + n8n.remove(target).length;
       notice?.addAntigravity(removed);
-      return `${rebuilt}removed ${removed} Toolkit skill folders.`;
+      // A rebuilt record can miss Toolkit's older copies: they stay, so the answer names them.
+      const left = [...rebuilds].flatMap(([copies, rebuild]) => (rebuild ? copies.unrecorded(target) : []));
+      return `${rebuilt}removed ${removed} Toolkit skill folders${left.length ? `; left ${left.join(', ')}, which Toolkit cannot prove are its own: delete them yourself if you do not want them` : ''}.`;
     });
     return run.held ? `not changed (${refreshHeld(writeLock)}).` : run.value;
   } catch (error) { return `not changed (${copyFailure(error)}).`; }

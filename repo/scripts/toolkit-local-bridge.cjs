@@ -1568,12 +1568,18 @@ function maybePrintAgentRulesPreflight(args, state = null, hubPath = '') {
 
 // The start's line on the global rules. What holds them is said at every start until it is put right, beside any
 // update problem, so it stays within GLOBAL_RULES_LINE_LIMIT bytes: the first reason, cut if it must be, and every
-// other one that fits. The one start that restored something says all of it, with where the backup is.
+// other one that fits. The one start that also put back a Toolkit block the user had edited says that instead, with
+// where the edited copy is: no later start knows it, and each says again what holds the rules. Only config.toml can
+// hold them then, because a held AGENTS.md is never written.
 const GLOBAL_RULES_LINE_LIMIT = 180;
 const GLOBAL_RULES_REST = ' More in `setup toolkit`.';
 function printGlobalRulesLine(result) {
   const lines = describeGlobalRules(result), held = lines.filter((line) => line.includes(': held, '));
-  console.log(`Toolkit global rules: ${result.status === 'held' && held.length ? heldText(held, GLOBAL_RULES_LINE_LIMIT - 'Toolkit global rules: '.length) : lines.join(' ')}`);
+  const restored = result.files.some((file) => file.action === 'restored');
+  const text = result.status !== 'held' || !held.length ? lines.join(' ')
+    : restored ? `replaced your edit in the Toolkit block; copy in ${result.backup_display}. config.toml is held: see \`setup toolkit\`.`
+      : heldText(held, GLOBAL_RULES_LINE_LIMIT - 'Toolkit global rules: '.length);
+  console.log(`Toolkit global rules: ${text}`);
 }
 function heldText(held, limit) {
   const fits = (text) => Buffer.byteLength(text, 'utf8') <= limit;

@@ -219,14 +219,14 @@ function heldProblems(found, context, app, open) {
 }
 
 // The cause in the session line, within CAUSE_LIMIT and without its last full stop: what happened always, then the
-// person's step and as many other sentences as fit, and `more`, which says where the rest is, for those that do not.
+// person's step and as many other sentences as fit, and `more`, which says where the rest is, when any of them does not.
 function causeText({ happened, todo, note = '', others, more }) {
   const said = (...parts) => parts.filter(Boolean).join(' ').replace(/\.$/, '');
   for (let count = others.length; count >= 0; count -= 1) {
     const text = said(happened, todo, note, ...others.slice(0, count), count < others.length ? more : '');
     if (Buffer.byteLength(text, 'utf8') <= CAUSE_LIMIT) return text;
   }
-  return said(happened, note, others.length ? more : '');
+  return said(happened, note, todo || others.length ? more : '');
 }
 
 // Every problem a run found or left open behind a check that ran out of time, in table order: { id, key, facts,

@@ -102,7 +102,8 @@ class ManagedSkillCopies {
     catch (error) { if (error.code) throw error; return false; }
   }
 
-  // Setup's repair of a damaged record; true when it wrote a new one. The new record holds the folders the damaged
+  // Setup's repair of a damaged record: false when there was none to repair, else { matched }, how many folders count
+  // as Toolkit's only because they match this version. The new record holds the folders the damaged
   // one still names and the folders that are exact copies of this Toolkit version. Any other folder of the same
   // name counts as the user's own copy, so a copy Toolkit can no longer prove is its own is never written over.
   // The damaged record is kept in the backups folder. A record another program holds is no damage: this throws.
@@ -111,13 +112,16 @@ class ManagedSkillCopies {
     if (record.state === RECORD.UNREADABLE) throw new CopiesRecordUnread(record);
     if (record.state !== RECORD.DAMAGED) return false;
     const ledger = this.#namedIn(record.text);
+    let matched = 0;
     for (const target of this.#claimTargets()) {
-      const exact = this.skillNames().filter((skill) => this.#exactCopy(skill, path.join(target, skill)));
-      ledger[target] = [...new Set([...(ledger[target] || []), ...exact])].sort();
+      const named = new Set(ledger[target] || []);
+      const exact = this.skillNames().filter((skill) => !named.has(skill) && this.#exactCopy(skill, path.join(target, skill)));
+      ledger[target] = [...named, ...exact].sort();
+      matched += exact.length;
     }
     this.#record.backUp();
     this.#saveLedger(ledger);
-    return true;
+    return { matched };
   }
 
   // Whether a Toolkit-owned folder matches the source (CRLF and LF count as the same text).
@@ -137,6 +141,12 @@ class ManagedSkillCopies {
 
   // Whether Toolkit has copies recorded.
   hasCopies() { return Object.values(this.#readLedger()).some((names) => names.length); }
+
+  // The skills whose folder in this target Toolkit has not recorded as its own.
+  unrecorded(target) {
+    const owned = new Set(this.#readLedger()[target] || []);
+    return this.skillNames().filter((skill) => !owned.has(skill) && fs.existsSync(path.join(target, skill)));
+  }
 
   // { target, skill, state: 'current' | 'stale' | 'missing' | 'hand-copy' } for every skill and target.
   inspect() { return this.#inspect(this.#readLedger()); }

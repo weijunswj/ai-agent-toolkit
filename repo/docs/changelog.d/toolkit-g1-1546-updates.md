@@ -5,7 +5,8 @@
 ### Fixed
 
 - **Codex rules cut at a session start:** a start with both of those lines could pass the size Codex takes, which cut Toolkit's rules. The startup text check now measures the two lines together, at their limits.
-- **Damaged records of copied skills:** Toolkit no longer takes a damaged or unreadable record of the skills it copied for no copies, so it no longer closes an open problem, writes over a good record or loses track of its copies. Each session start names such a record, and `setup toolkit` rebuilds a damaged one, keeps the old one as a backup and leaves your own folders alone.
+- **Damaged records of copied skills:** Toolkit no longer takes a damaged or unreadable record of the skills it copied for no copies, so it no longer closes an open problem, writes over a good record or loses track of its copies. Each session start names such a record, and `setup toolkit` rebuilds a damaged one, keeps the old one as a backup and leaves your own folders alone. It says how many folders it counted as Toolkit's because they match, and names the ones it left.
+- **Removed copies that came back:** a session start that runs while setup removes Toolkit's skills from Antigravity no longer copies them back.
 - **Damaged record of the Claude Code subagent limit:** it is named at each session start, and setup rebuilds it.
 - **`remove toolkit`** lists copies and settings whose record does not read as left alone, instead of leaving them out.
 - **Antigravity folder that cannot be looked at:** setup still sees Toolkit's copies there, so it no longer offers to start over or removes the official n8n skills beside them.

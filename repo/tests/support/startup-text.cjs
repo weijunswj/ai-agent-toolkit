@@ -231,7 +231,7 @@ const NOT_CHECKED = Object.freeze([
   'Claude Code alone, in a cloud session, not driven: the lines of further repositories, which shrink or drop to fit, and, at the first compaction, the one line that this computer\'s records hold nothing for the chat, in the room left.',
   `Lines sent in place of the usual text, far below any limit: ${namesIn('short')}.`,
   `Claude Code alone, the bridge hook: its own session-start output, a hook output of its own with its own 10,000-byte limit, so it takes no room from the governance text. The installed plugin's bridge prints these lines, each only in its case: ${namesIn('installed')} (toolkit-local-bridge.cjs). A copy that is not the installed plugin prints ${namesIn('copy')}: the line that this Claude app chat runs the Toolkit copy from the claude.ai account, then what the bridge of this PC's Toolkit folder prints; the uninstalled-copy line; the line that this copy is older than the Toolkit repository it works in, in a cloud session too; and the app copy's refresh reminder. Of all these only the update problem line has a limit of its own, and it is measured alone, at that limit; no other one is shortened or dropped.`,
-  `Codex alone, not driven: the bridge's own output, printed first (the installed plugin's lines above, ${namesIn('codex')}, and, at the one start that restored the global rules or changed Codex's instruction limit, a line that says so in full); only its one-line warning, printed when the bridge fails, or the two lines an update problem can keep it printing together, on held global rules and on that problem, each at its own limit, are measured in its place. Codex takes one hook run's whole output under one 2,500-token limit, so all of it shares the limit with the governance text, and the governance text is not told the room the bridge took. After a compaction, the facts kept for the chat, in the room left of 8,000 bytes.`,
+  `Codex alone, not driven: the bridge's own output, printed first (the installed plugin's lines above, ${namesIn('codex')}, and, at the one start that restored the global rules while nothing held them, or changed Codex's instruction limit, a line that says so in full); only its one-line warning, printed when the bridge fails, or the two lines an update problem can keep it printing together, on held global rules and on that problem, each at its own limit, are measured in its place. Codex takes one hook run's whole output under one 2,500-token limit, so all of it shares the limit with the governance text, and the governance text is not told the room the bridge took. After a compaction, the facts kept for the chat, in the room left of 8,000 bytes.`,
 ]);
 
 const read = rel => fs.readFileSync(path.join(ROOT, rel), 'utf8').replace(/^\uFEFF/, '').replace(/\r\n/g, '\n');
@@ -370,7 +370,8 @@ function worstUpdateLine(app) {
   return atLimit(line, UPDATE_LINE_LIMIT);
 }
 
-// The bridge's line on Codex's global rules while something holds them, in each way they can be held.
+// The bridge's line on Codex's global rules while something holds them, in each way they can be held, and at the
+// start that also put back an edited block.
 function worstRulesLine() {
   const { GLOBAL_RULES_LINE_LIMIT, printGlobalRulesLine } = script('toolkit-local-bridge.cjs');
   const rules = { harness: 'codex', display: '~/.codex/AGENTS.md', state: 'current', action: 'unchanged' };
@@ -382,6 +383,7 @@ function worstRulesLine() {
     { files: [rules], doc_limit: limit('invalid', `config.toml does not parse as TOML (${'an unexpected character '.repeat(20)})`) },
     { files: [rules], doc_limit: limit('ineffective', `project_doc_max_bytes is also set under ${Array.from({ length: 20 }, (each, index) => `profiles.example-${index}`).join(', ')}`) },
     { files: [{ ...rules, state: 'broken', detail: broken }], doc_limit: limit('broken', broken) },
+    { files: [{ ...rules, action: 'restored' }], doc_limit: limit('broken', broken), backup_display: '~/.ai-agent-toolkit/backups/global-rules/2026-12-22T00-00-00-000Z' },
   ];
   const lines = held.map(result => printedBy(() => printGlobalRulesLine({ status: 'held', covered: [], ...result })).trimEnd());
   return atLimit(lines.reduce((most, line) => (bytes(line) > bytes(most) ? line : most)), GLOBAL_RULES_LINE_LIMIT);

@@ -304,8 +304,9 @@ class SetupRefreshLock {
 // copy edited by hand between Toolkit updates waits for the next update or setup.
 // A record of Toolkit's copies that is there but does not read says nothing about them: its copies are left
 // alone, nothing is stamped, and the next start tries again. Each record is read once before the lock, which
-// every start does and names what is wrong with it, and once under the lock, by the copy run itself, because
-// another start may have changed it in between; either read stops on a record that does not read.
+// every start does and names what is wrong with it, and again under the lock, because another start or setup may
+// have changed it in between: copies that setup removed by then stay gone. Any read stops on a record that does
+// not read.
 // run() never throws: { status, copied, pruned, source, error, unread, records }, status one of not-opted-in,
 // no-source, current, not-installed, busy, unread, updated, failed; `unread` also marks a refresh that could read
 // only one of the two records. `records` holds one line for each record that does not read.
@@ -356,6 +357,8 @@ class AntigravitySessionRefresh {
     const lock = this.#lock(this.#folder);
     if (!lock.acquired) return result('busy');
     try {
+      const still = this.#reading(this.#portable, records, () => this.#portable.hasCopies());
+      if (!still) return result(still === null ? 'unread' : 'not-opted-in');
       const tried = [this.#portable, this.#n8n].map((owner) => this.#reading(owner, records, () => owner.install()));
       const runs = tried.filter(Boolean);
       const unread = runs.length < tried.length;

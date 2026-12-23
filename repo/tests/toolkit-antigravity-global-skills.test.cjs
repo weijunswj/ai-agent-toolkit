@@ -693,6 +693,45 @@ test('with a damaged record, the remove answer takes Toolkit\'s copies and leave
   assert.deepEqual(f.n8n.recorded().map((row) => row.target), [path.join(f.homeDir, '.agents', 'skills')], 'the app folder\'s copies stay recorded');
 });
 
+// PR 2312 G2 L2. Red before: setup said only how many folders it removed, so the older copies stayed with no word.
+test('after a rebuild, the remove answer names the folders it left and says how many it took because they match', (t) => {
+  const f = opted(t);
+  v2(f); // alpha and the n8n copies are older than the checkout now; beta still matches it
+  for (const name of [PORTABLE_RECORD, N8N_RECORD]) DAMAGES[0][1](recordFile(f, name));
+  assert.equal(setupAnswer(f, 'remove'), 'rebuilt the damaged record of these copies (the damaged one is kept in ~/.ai-agent-toolkit/backups/damaged-records), '
+    + "counting 1 folder as Toolkit's because it matches this Toolkit version exactly; removed 1 Toolkit skill folders; "
+    + 'left alpha, n8n-one-official, which Toolkit cannot prove are its own: delete them yourself if you do not want them.');
+  assert.deepEqual(fs.readdirSync(f.target).sort(), ['alpha', 'n8n-one-official']);
+  assert.equal(setupAnswer(f, 'remove'), 'removed 0 Toolkit skill folders.', 'with a good record the user\'s own folders are not listed');
+});
+
+test('a rebuild counts only the folders the damaged record no longer names', (t) => {
+  const f = opted(t);
+  const file = recordFile(f, PORTABLE_RECORD);
+  const text = fs.readFileSync(file, 'utf8');
+  fs.writeFileSync(file, text.slice(0, text.indexOf('"beta"') + 3));
+  assert.match(setupAnswer(f, 'copy'), /counting 1 folder as Toolkit's because it matches this Toolkit version exactly; 2 already current\.$/);
+  fs.writeFileSync(file, text.slice(0, text.indexOf('"beta"') + 6));
+  const named = setupAnswer(f, 'copy');
+  assert.match(named, /^rebuilt /);
+  assert.doesNotMatch(named, /counting/);
+  // The n8n record covers every app's folder, so its count does too.
+  DAMAGES[0][1](recordFile(f, N8N_RECORD));
+  assert.match(core.installOfficialN8nSkills({ host: 'codex' }, f.n8n, null, freeLock(f)), /counting 2 folders as Toolkit's because they match this Toolkit version exactly; /);
+});
+
+// PR 2312 G2 L5. Red before: the start copied every folder back, though the user had just chosen Remove.
+test('copies that setup removes between a start\'s two reads stay gone', (t) => {
+  const f = opted(t);
+  v2(f);
+  const result = f.refresh({ lock: (folder) => { assert.match(setupAnswer(f, 'remove'), /removed 3 Toolkit skill folders\.$/); return bridgeLock()(folder); } });
+  assert.deepEqual([result.status, result.copied], ['not-opted-in', 0]);
+  assert.equal(fs.existsSync(lockFile(f.homeDir)), false, 'the lock is free again');
+  assert.deepEqual(fs.readdirSync(f.target), []);
+  assert.equal(f.portable.hasCopies(), false);
+  assert.equal(fs.existsSync(f.stampPath), false);
+});
+
 test('setup changes nothing and saves no answer while another program holds the record', (t) => {
   const f = opted(t);
   v2(f);

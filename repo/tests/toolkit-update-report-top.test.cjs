@@ -587,6 +587,21 @@ test('the session line says each problem once and stays within its limit, howeve
   assert.ok(Buffer.byteLength(many.line, 'utf8') <= UPDATE_LINE_LIMIT, many.line);
 });
 
+// PR 2312 G2 L3. Red before: the next step did not fit and nothing said it was left out.
+test('a next step that does not fit the session line is pointed to, also when no other problem is open', () => {
+  let dropped = 0;
+  for (const status of ['git-out-of-time', 'validation-out-of-time', 'sync-out-of-time']) {
+    const computer = new Computer();
+    for (let count = 0; count < 4; count += 1) computer.start(CLAUDE, repoFailure(status, LATE), { after: 60 });
+    const { line } = computer.start(CLAUDE, { ...lateInstall, repo: { status: 'skipped', error: REPO_ERRORS.READERS_BUSY } });
+    assert.match(line, /keeps? running out of time.*This start ran out of time before it could check that again\./, status);
+    const step = line.includes('Close the programs you are not using');
+    assert.equal(line.includes('There is more; see the newest reports too.'), !step, line);
+    if (!step) dropped += 1;
+  }
+  assert.ok(dropped, 'at least one step does not fit');
+});
+
 test('a late check in one app still says nothing about the other app\'s own failure', () => {
   const computer = new Computer();
   computer.start(CLAUDE, checked(failingCheck('plugin')));
