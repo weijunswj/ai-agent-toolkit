@@ -409,20 +409,27 @@ test('red-first: a governed body that names a task with no rows line is refused;
 });
 
 // A body of 2,908 characters passed the check, and the PR page the board drew was about 3,400: the
-// check counted only the body, not the PATH and STATUS blocks the board adds for each task it names.
-test('red-first: a governed body under 3,000 that the board blocks would push over the budget is refused; one with room passes', () => {
+// check counted only the body, not what the board adds for each task it names (its PATH block).
+test('red-first: a governed body under 3,000 that the board block would push over the budget is refused; one with room passes', () => {
   const problems = (body) => prBody.lineProblems(body, { governed: true, parent: 421 });
   const named = (length) => `${pad(length)}Rows: 1\n\nRefs #1599\n`;
   const near = named(2900);
   assert.ok(near.length < prBody.PR_PAGE_BUDGET);
-  assert.match(problems(near).join('\n'), /^the body is \d+ characters without the board's blocks, and with the PATH and STATUS blocks the programme board adds for the tasks it names the page is at least \d+, at or over the 3000-character pull request page budget/);
+  assert.match(problems(near).join('\n'), /^the body is \d+ characters without the board's block, and with the PATH block the programme board adds for the tasks it names the page is at least \d+, at or over the 3000-character pull request page budget/);
   assert.deepEqual(problems(named(2300)), [], 'room for the blocks passes');
   assert.deepEqual(problems(pad(2900)), [], 'a body that names no task gets no blocks');
-  // A body copied from the live page holds the blocks already: they count once, not twice.
+  // A body copied from the live page holds PATH already: it counts once, not twice. The status block an older
+  // Toolkit drew counts nothing, since the board takes it out; one the board leaves on the page counts in full.
   const state = require('../../skills/github-program-reconciler/scripts/programme-state.cjs');
   const nav = state.renderBlock(state.renderPrNavBlockBody([[421, 1599]], 1632), '3.213.12', state.NAV_BLOCK_NAME);
-  const status = state.renderBlock(state.renderPrStatusBlockBody(1632, null, [{ issue: 1599, child: null }]), '3.213.12');
-  assert.deepEqual(problems(`${nav}\n\n${named(2300)}\n${status}\n`), [], 'a live copy with its blocks passes as its own text does');
+  const drawn = '<!-- programme-pr-status pr=1632 -->\n# STATUS\n\n#1599: no state yet.';
+  const status = state.renderBlock(drawn, '3.213.12');
+  const copy = block => problems(`${nav}\n\n${named(2700)}\n${block}\n`).length;
+  assert.equal(problems(named(2700)).length, 0);
+  assert.equal(prBody.lineProblems(`${pad(2800)}Rows #1599: 1\nRows #1540: 1\n\nRefs #1599, #1540\n`, { governed: true, parent: 421 }).length, 1, 'each further task adds a PATH line');
+  assert.equal(copy(status), 0, 'a live copy with its blocks passes as its own text does');
+  assert.equal(copy(state.renderBlock('<!-- programme-state child=1599@4 -->\n# PR GRAPH\n\nNone yet.', '3.213.12')), 1, 'a pasted task page block stays on the page, so it counts');
+  assert.equal(copy(status.replace('no state yet.', 'my own words.')), 1, 'a status block somebody edited stays on the page, so it counts');
 });
 
 test('two tasks need one line each; a bare line, a malformed line, a line in a list or code, or a line for an unnamed task is refused', () => {

@@ -1304,11 +1304,11 @@ test('task pages and their open PRs start with Parent > Child > PR links; merged
   store.mutate('child', 470, { writer, parentDoc, change: doc => state.applyPatch('child', doc, { candidate: { branch: 'h2-claude' } }) });
   const report = reconciler().run({ apply: true });
   assert.deepEqual(report.holds, []);
-  assert.ok(report.results.some(entry => entry.text === 'Write the PATH and STATUS blocks at the top of PR #601' && entry.outcome === 'DONE'));
+  assert.ok(report.results.some(entry => entry.text === 'Write the PATH block at the top of PR #601' && entry.outcome === 'DONE'));
   const path = body => /# PATH\n<!-- programme-nav -->\n([^\n]*)/.exec(body)[1];
   assert.equal(path(github.issues.get(469).body), '#421 > #467 > #469 > PR #601', 'a nested task shows every parent');
   assert.equal(path(github.issues.get(470).body), '#421 > #467 > #470 > PR #602');
-  assert.match(github.prs.get(601).body, /^<!-- AI-AGENT-TOOLKIT:programme-state:BEGIN NAV [^\n]*\n# PATH\n<!-- programme-nav -->\n#421 > #467 > #469 > PR #601\n<!-- AI-AGENT-TOOLKIT:programme-state:END NAV -->\n\nCodex host support\.\n\n<!-- AI-AGENT-TOOLKIT:programme-state:BEGIN STATE [^\n]*\n<!-- programme-pr-status pr=601 -->\n# STATUS\n\n#469: Gate - · Review none yet · UAT - · Release -\n\n# AGENT CONTEXT\n\n[^\n]*`programme\.cjs trace 469`\n<!-- AI-AGENT-TOOLKIT:programme-state:END STATE -->\n$/, 'PATH on top, the description exactly as written, then STATUS and AGENT CONTEXT');
+  assert.match(github.prs.get(601).body, /^<!-- AI-AGENT-TOOLKIT:programme-state:BEGIN NAV [^\n]*\n# PATH\n<!-- programme-nav -->\n#421 > #467 > #469 > PR #601\n<!-- AI-AGENT-TOOLKIT:programme-state:END NAV -->\n\nCodex host support\.$/, 'PATH on top, then the description exactly as written');
   assert.equal(github.prs.get(602).body, 'Claude host support.', 'a merged PR is not edited');
   assert.equal(reconciler().run().summary, 'No changes');
 });
