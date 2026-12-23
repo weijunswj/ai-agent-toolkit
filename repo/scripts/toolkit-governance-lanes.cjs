@@ -40,7 +40,7 @@ class LiveLanes {
       }
       const result = new settings.ControllerSettings({ file, environment: this.#environment }).set({ live_lanes: liveLanes }, { ownerSaid: said });
       if (this.read(state) !== liveLanes) return failed('it did not read back');
-      return { ok: true, line: result.changed.length ? `Live lanes: ${words} from now on. The controller's next gate start follows it, and nothing running is stopped.` : `Live lanes is already ${words}. Nothing changed.` };
+      return { ok: true, changed: result.changed.length > 0, line: result.changed.length ? `Live lanes: ${words} from now on. The controller's next gate start follows it, and nothing running is stopped.` : `Live lanes is already ${words}. Nothing changed.` };
     } catch (error) {
       if (!error.code) throw error;
       return failed(error.code.startsWith('SETTINGS_') ? error.message : `the settings file could not be written (${error.code})`);

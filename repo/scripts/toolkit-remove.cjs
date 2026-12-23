@@ -496,7 +496,7 @@ function chosenRepositories(answer, listed) {
   const text = trimmed.replace(/ +/g, ' ');
   const lower = text.toLowerCase();
   const card = '(?:1(?: ?\\. ?| )?)?';
-  if (new RegExp(`^(?:${card}a(?: \\(turn off all\\))?|turn off (?:them )?all|turn (?:them|them all|all) off|all)$`).test(lower)) return [...listed];
+  if (new RegExp(`^(?:${card}a(?: \\(turn off all\\))?|turn off all|all)$`).test(lower)) return [...listed];
   if (new RegExp(`^(?:${card}c(?: \\(keep all on\\))?|keep all on|keep all|none)$`).test(lower)) return [];
   const lettered = new RegExp(`^(?:${card}b(?: \\(choose which\\))?|choose which)(?:[ .,:;]+|$)`).exec(lower);
   const words = text.slice(lettered ? lettered[0].length : 0).split(/[\s,;]+/).map(word => word.replace(/[.:!)]+$/, '')).filter(word => word && !/^and$/i.test(word));
@@ -521,6 +521,7 @@ async function turnOffChosen(removal, args, governed, { log, deps, turnoff, envi
   const bank = require('./toolkit-governance-bank.cjs');
   const { ChatReplies, REFERENCE_PREFIX } = require('./toolkit-governance-replies.cjs');
   const { AnswerCheck, noLine } = require('./toolkit-governance-later-words.cjs');
+  const { WROTE } = require('./toolkit-governance-written.cjs');
   const { AnswerError } = require('./toolkit-governance-journey.cjs');
   const question = { repository_id: bank.REMOVE_QUESTION };
   const show = lines => { for (const line of lines) log(line); };
@@ -577,13 +578,16 @@ async function turnOffChosen(removal, args, governed, { log, deps, turnoff, envi
   const transport = deps.transport || new (require('./toolkit-governance-proposal.cjs').GitHubProposalTransport)();
   const records = deps.records || new turnoff.TurnOffRecords({ registryOptions });
   const lines = ['**Turn governance off first**'], opened = [], stopped = [];
-  // A plain yes to that question is all of them; it marks no choice as its pick.
-  const under = { mark: entry.words ?? null, chosen: parse(answer()), parse, plain: { chosen: parse('A'), marked: false }, first: answer(), to: [reference, entry.question], asked: entry.question, confirmed: entry.confirmed, sender: entry.sender };
+  const under = { mark: entry.words ?? null, chosen: parse(answer()), parse, first: answer(), to: [reference, entry.question], asked: entry.question, confirmed: entry.confirmed, sender: entry.sender };
   const bare = [], done = [];
   let more = null;
   for (const name of chosen) {
     let result;
-    ({ result, more = null } = await check.under(question, under, () => turnoff.turnOffByName(name, { transport, rulesets: deps.rulesets || turnoff.ghRulesets, records, beforeWrite: () => check.beforeWrite() })));
+    ({ result, more = null } = await check.under(question, under, () => {
+      const off = turnoff.turnOffByName(name, { transport, rulesets: deps.rulesets || turnoff.ghRulesets, records, beforeWrite: () => check.beforeWrite() });
+      if (off.unprotected || off.pr) check.wrote(WROTE.off(off.unprotected, off.pr?.url, name));
+      return off;
+    }));
     if (more) break;
     if (result.unprotected) off.add(name);
     if (result.ok) {
@@ -604,7 +608,7 @@ async function turnOffChosen(removal, args, governed, { log, deps, turnoff, envi
     const left = { ...more, part: done.length > 0 };
     show([...(lines.length > 1 ? lines : []), ...bareLines([...off].filter(name => !bare.includes(name))), ...(more.no ? [noLine(left)] : [])]);
     if (more.no) keep(chosen.filter(name => !done.includes(name)), more.from.sender, () => true);
-    else check.ask(left, { entry: { ...entry, bank_reference: reference, part: left.part }, answer: answer() }, {}, 'Say remove toolkit to be asked again.');
+    else check.ask(left, { entry: { ...entry, bank_reference: reference, part: left.part }, answer: answer() }, under.chosen, 'Say remove toolkit to be asked again.');
     show(['', ...(more.no ? keepLines() : [AGENT_LINE, ...(check.asking ? ['- Put the line and the question above in your closing message as printed and end your turn. The owner\'s own reply comes with a one-use ticket and the exact turn-off command: send it as that says. Never answer for them.'] : ['- Show the owner the line above and end your turn.']), ...startedLines()])]);
     return 0;
   }

@@ -180,7 +180,7 @@ test('control: a yes that stands is used at once after a time in which nothing w
 // ---- row 220: an answer after another chat's yes ----
 
 const OTHER = 'session-other';
-const DONE = /^Not done here, but it was already done: since Toolkit asked, your yes in another chat or in your own terminal went ahead\. What was written: the "Toolkit: protected default branch" ruleset on the default branch, added\.$/m;
+const DONE = /^Not done here, but since Toolkit asked, your yes in another chat or in your own terminal went ahead\. What was written: the "Toolkit: protected default branch" ruleset on the default branch, added \(just now\)\.$/m;
 const UNDO = /^To undo it: change it back on GitHub\. Where on GitHub: the repository's Settings, then Rules, then Rulesets/m;
 test('red-first: a B after the A in another chat says what was already written and how to undo it', async t => {
   const { ctx, github } = await agreed(t);
@@ -222,7 +222,7 @@ test('red-first: a pull request another chat prepared is named, with how to undo
   assert.match((await send(ctx, says(ctx, '1A next sprint', OTHER), '1A', OTHER)).out, STILL);
   await answers(ctx, '1A');
   const { out } = await answers(ctx, 'B', OTHER);
-  assert.match(out, /What was written: a pull request for the programme file update, https:\/\/github\.com\/toolkit-test-fixture\/card\/pull\/12\.$/m);
+  assert.match(out, /What was written: a pull request for the programme file update, https:\/\/github\.com\/toolkit-test-fixture\/card\/pull\/12 \(just now\)\.$/m);
   assert.match(out, /^To undo it: close that pull request without merging it\.$/m);
 });
 

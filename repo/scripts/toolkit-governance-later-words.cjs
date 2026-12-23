@@ -6,8 +6,8 @@
 //   - nothing, or only that same answer again: the write goes on;
 //   - a clear no to it (1B): nothing is written and nothing is asked;
 //   - anything else: Toolkit neither writes nor drops the answer. It asks once, quoting both, and the answer waits.
-// The answer's own message counts too: an agent puts "1A, but leave the rulesets alone" as 1A, so a message with anything
-// in it beside an answer is asked about, quoted whole (saysMore; PR 2218). Putting that question is never its answer:
+// The answer's own message counts too: an agent puts "1A, but leave the rulesets alone" as 1A, so a message that holds a
+// plain answer and more words is asked about, quoted whole (saysMore; PR 2218). Putting that question is never its answer:
 // only the owner's yes to it (replied, `confirmed`) lets the answer go on, whatever runs or can be read meanwhile. How a
 // message is read, as a plain answer or as more than one, is toolkit-governance-reading.cjs's alone.
 // No list of phrases decides it: one let "forget it" through and ended an answer on "thanks" at the same time. A letter or
@@ -20,11 +20,12 @@
 const util = require('node:util');
 const { ownerFormat } = require('./toolkit-owner-format.cjs');
 const { AnswerError } = require('./toolkit-governance-journey.cjs');
-const { CHOSEN_PART, REFERENCE_PREFIX } = require('./toolkit-governance-replies.cjs');
-const { STANDS, YESES, writtenLines, yesIn } = require('./toolkit-governance-standing.cjs');
+const { REFERENCE_PREFIX } = require('./toolkit-governance-replies.cjs');
+const { STANDS, YESES, yesIn } = require('./toolkit-governance-standing.cjs');
 const { answerIn, plainAnswer, saysMore } = require('./toolkit-governance-reading.cjs');
 const { parseChange } = require('./toolkit-governance-summary.cjs');
 const { plainWords } = require('./toolkit-governance-words.cjs');
+const { WrittenAnswers, doesOf } = require('./toolkit-governance-written.cjs');
 
 // What a parsed answer (toolkit-governance-summary.cjs parseChange, toolkit-governance-journey.cjs parseStep) says
 // where it says no.
@@ -39,8 +40,8 @@ const noAnswer = () => { throw new AnswerError('said since'); };
 const SAID_OFF = Object.freeze({ chosen: Object.freeze({ value: 'off' }), parse: noAnswer, first: 'turn off governance', to: Object.freeze([]) });
 // Whether an answer (`chosen`) turns governance off, here or for the repositories remove toolkit lists.
 const turnsOff = chosen => chosen.value === 'off' || Object.hasOwn(chosen, 'turnOff');
-// Whether an answer is one to a card (a setup step, a turn-off, remove toolkit), which offers to fix or update nothing.
-const toCard = chosen => ['value', 'turnOff'].some(key => Object.hasOwn(chosen, key));
+// Whether an answer is a yes to a yes or no question, a setup step's too: beside one, any words the reading does not know ask.
+const isYes = chosen => yesIn(chosen) !== null || ['yes', 'on'].includes(chosen.value);
 const SHOWN = 80;
 const listed = names => (names.length > 1 ? `${names.slice(0, -1).join(', ')} and ${names.at(-1)}` : names[0]);
 
@@ -66,18 +67,15 @@ class SaidMore extends Error {
 // the question it answers, `first` how it is quoted, and `to` the references of that question. `asked` is the reference
 // of the question whether it still goes ahead, where that was put (a plain A or B answers it), and `confirmed` the one of
 // those they said yes to; `waits` says a question about it was put, in any chat, and is not answered yet. `chat` is the chat it
-// was given in, `stands` whether it is a yes that stands, and `sender` the pointer to its own message. `plain` is what a plain
-// yes to the question chooses there, and whether that is the choice it marks as its pick ({ chosen, marked }), or null where
-// that is not one thing.
+// was given in, `stands` whether it is a yes that stands, and `sender` the pointer to its own message.
 class LaterWords {
-  #since; #chosen; #parse; #first; #asked; #to; #stands; #own; #waits; #plain; #writing = false;
+  #since; #chosen; #parse; #first; #asked; #to; #stands; #own; #waits; #writing = false;
 
-  constructor({ words, repositoryId, mark, chosen, parse, first, to, asked = null, confirmed = null, waits = Boolean(asked) && confirmed !== asked, chat = null, stands = false, sender = null, plain = null }) {
+  constructor({ words, repositoryId, mark, chosen, parse, first, to, asked = null, confirmed = null, waits = Boolean(asked) && confirmed !== asked, chat = null, stands = false, sender = null }) {
     this.#since = () => words.since(repositoryId, mark, chat)?.filter(({ off }) => !off || turnsOff(chosen)) ?? null;
     this.#chosen = LaterWords.#meant(chosen);
     this.#parse = parse;
     this.#first = first;
-    this.#plain = plain;
     this.#asked = Boolean(asked);
     this.#to = to;
     this.#stands = stands;
@@ -114,17 +112,17 @@ class LaterWords {
     return keys.every(key => NO.has(meant[key])) ? 'no' : 'unclear';
   }
 
-  // Whether `text` is this very answer, or a plain yes where that is this answer.
+  // Whether `text` is this very answer, or a plain yes.
   #means(text) {
     try { return util.isDeepStrictEqual(LaterWords.#meant(this.#parse(text)), this.#chosen); } catch (error) {
       if (!(error instanceof AnswerError)) throw error;
-      return /^y(?:es)?$/i.test(text) && (!this.#plain || util.isDeepStrictEqual(this.#plain.chosen, this.#chosen));
+      return /^y(?:es)?$/i.test(text);
     }
   }
 
   // { no, first, said } (SaidMore), or null where the answer still goes.
   more() {
-    const said = this.#since(), own = this.#own(), alone = own !== null && saysMore(own, text => this.#means(text), { fixes: !toCard(this.#chosen), pick: this.#plain?.marked === true }) ? this.#first : null;
+    const said = this.#since(), own = this.#own(), alone = own !== null && saysMore(own, text => this.#means(text), isYes(this.#chosen)) ? this.#first : null;
     const first = alone ? quoted([plainWords(own)]) : this.#first;
     if (said === null) return { no: false, first, said: null, alone };
     const bears = said.map(entry => this.#bears(entry)), no = bears.lastIndexOf('no');
@@ -139,10 +137,12 @@ class LaterWords {
     if (more) throw new SaidMore(more);
   }
 
+  // True in front of the first write alone.
   beforeWrite() {
-    if (this.#writing) return;
+    if (this.#writing) return false;
     this.check();
     this.#writing = true;
+    return true;
   }
 }
 
@@ -196,11 +196,9 @@ const stillLines = (more, what = null) => [`${then(more)} ${nothingLine(more)}`,
 ] })];
 
 // The reply to that question about `answer`, a yes of `kind` (yesIn) where it is one: 'yes' (the same answer again, or
-// what it does, too), 'no', or null for anything else, such as a yes and a no in one. `fixes` is whether it fixes or updates
-// something.
-const plain = text => text.trim().replace(/[.!]+$/, '').toLowerCase();
-function stillAnswer(reply, answer, kind = null, fixes = Boolean(kind)) {
-  const { answer: left, agrees } = plainAnswer(reply, { fixes }), said = plain(left);
+// what it does, too), 'no', or null for anything else, such as a yes and a no in one.
+function stillAnswer(reply, answer, kind = null) {
+  const plain = text => text.trim().replace(/[.!]+$/, '').toLowerCase(), { answer: left, agrees } = plainAnswer(reply), said = plain(left);
   if (/^(?:1 ?\.? ?)?b(?:\W+no)?$|^no?$/.test(said)) return agrees ? null : 'no';
   return /^(?:1 ?\.? ?)?a$|^yes$/.test(said) || [said, plain(reply)].includes(plain(answer)) || (kind && names(agrees ? left.replace(/^and /i, '') : left, kind)) ? 'yes' : null;
 }
@@ -225,7 +223,7 @@ function placed(view, text) {
 // owner's yeses that stand (StandingYes), `print(lines)` shows the owner lines, and `expected(error)` says whether a
 // refusal's own message is for the owner. `yes` and `expected` are left out where no answer stands (toolkit-remove.cjs).
 class AnswerCheck {
-  #replies; #yes; #print; #expected; #current = null;
+  #replies; #yes; #print; #expected; #written; #current = null;
   // Whether this run ended with the question (ask), for its Agents line.
   asking = false;
 
@@ -234,15 +232,16 @@ class AnswerCheck {
     this.#yes = yes;
     this.#print = print;
     this.#expected = expected;
+    this.#written = new WrittenAnswers({ words: replies.words, session: replies.session });
   }
 
   // Does `work` under `answer` (LaterWords): { result }, or { more } where the owner said more before its first write.
   // Then the yes the work may have just saved goes too; one that stood before it (`stands`) goes only on a no.
-  async under(state, { stands = false, ...answer }, work) {
+  async under(state, { stands = false, step = null, ...answer }, work) {
     const later = writes(answer.chosen) ? new LaterWords({ words: this.#replies.words, repositoryId: state.repository_id, chat: this.#replies.session, stands, ...answer }) : null;
     try {
       later?.check();
-      this.#current = later;
+      this.#current = later && { later, ended: () => {}, started: () => this.#written.started(state.repository_id, doesOf(answer.chosen, step)) };
       return { result: await work() };
     } catch (error) {
       if (!(error instanceof SaidMore)) throw error;
@@ -254,29 +253,32 @@ class AnswerCheck {
 
   // Called by every writer just before it writes, outside any catch of its own. Work no answer stands for (a finish
   // after the owner's merge) has nothing to check.
-  beforeWrite() { this.#current?.beforeWrite(); }
+  beforeWrite() { if (this.#current?.later.beforeWrite()) this.#current.ended = this.#current.started(); }
+
+  // Notes what that answer wrote (toolkit-governance-written.cjs WROTE), null where it ended with nothing written.
+  wrote(what) { this.#current?.ended(what); }
+
+  // What was written since `entry`'s table was shown, for an answer to it that is not used.
+  writtenSince(state, entry) { return this.#written.lines(state.repository_id, { mark: entry.words, at: entry.shown_at || entry.at }, 'Since Toolkit showed it'); }
 
   // The check for an Enter that covers several repositories (OwnerEnter), given now.
   entered(given) { return new OwnerEnter({ words: this.#replies.words, ...given }); }
 
   // Asks once whether an earlier answer (`chosen`, as parsed) still goes ahead (ChatReplies.ask `about`); `again` says how
   // the owner sees the question where that cannot be noted. Returns the exit code.
-  ask(more, about, chosen = {}, again = 'Type toolkit governance to see it again.') {
+  ask(more, { step = null, kinds = null, entry, answer, state, reference, parts }, chosen = {}, again = 'Type toolkit governance to see it again.') {
     const kind = yesIn(chosen);
-    this.asking = this.#replies.ask({ ...about, kind });
+    this.asking = this.#replies.ask({ entry, answer, state, reference, parts, kinds, kind, does: kinds || doesOf(chosen, step) });
     this.#print(this.asking ? stillLines(more, kind && YESES[kind].name) : [unsureLine(more, `Toolkit could not note the question (its user-state folder could not be written), so your answer is not used. ${again}`)]);
     return 0;
   }
 
   // Whether Toolkit asks about a kept answer (`entry`) once more before it uses it: its question is still open, it said it
-  // would (`asks`), or its own message said more than the answer. A no writes nothing, so it is never asked about. What the
-  // answer is to cannot be read just now, so a yes is one in plain words, and any other answer is only the same words.
-  asksFirst({ asks = false, question = null, confirmed = null, answer, sender = null, shown_parts: shown = null }) {
+  // would (`asks`), or its own message said more than the answer. A no writes nothing, so it is never asked about.
+  asksFirst({ asks = false, question = null, confirmed = null, answer, sender = null }) {
     if (question) return confirmed !== question;
     const own = this.#replies.words.whole(sender), given = answer.replace(REFERENCE_PREFIX, ''), sent = stillAnswer(given.replace(/^\d\W*/, ''), '');
-    const kind = sent ? null : Object.keys(YESES).find(name => names(given, name)) || null, fixes = Boolean(kind) || Object.hasOwn(shown || {}, CHOSEN_PART);
-    const same = text => (sent || kind ? stillAnswer(text, given, kind, fixes) === 'yes' : plain(text) === plain(given));
-    return asks || (own !== null && sent !== 'no' && saysMore(own, same, { fixes }));
+    return asks || (own !== null && sent !== 'no' && saysMore(own, text => stillAnswer(text, given) === 'yes', sent === 'yes'));
   }
 
   // What the owner's reply (`entry`, its spent ticket) answers: { entry, answers }. One to that question gives the
@@ -286,13 +288,13 @@ class AnswerCheck {
   replied(state, entry, answers) {
     const asked = this.#replies.asked(entry);
     if (!asked) return { entry, answers };
-    const { kinds } = asked, kind = kinds ? (kinds.length === 1 ? kinds[0] : null) : asked.about, fixes = Boolean(kinds || kind);
-    const reads = text => stillAnswer(text, asked.answer, kind, fixes), still = reads(answers.replace(REFERENCE_PREFIX, ''));
+    const { kinds } = asked, kind = kinds ? (kinds.length === 1 ? kinds[0] : null) : asked.about;
+    const reads = text => stillAnswer(text, asked.answer, kind), still = reads(answers.replace(REFERENCE_PREFIX, ''));
     if (!still) return { entry: { ...asked, words: entry.words, sender: entry.sender, question: null }, answers, instead: true };
     if (still === 'no') {
       this.#replies.drop();
       for (const kind of kinds || []) this.#yes(state).spend(kind);
-      const written = writtenLines(this.#yes?.(state).wroteSince(asked.at) || [], 'Not done here, but it was already done: since Toolkit asked');
+      const written = this.#written.lines(state.repository_id, { mark: asked.asked, at: asked.at, does: asked.does }, 'Not done here, but since Toolkit asked');
       this.#print(written.length ? written : [`Not done: ${nothing(asked)} was written.`]);
       if (!kinds) this.#replies.rearm(asked, { bankReference: asked.bank_reference, used: true, parts: asked.shown_parts || null });
       return { entry: false, only: text => reads(text) === 'no' };
@@ -300,7 +302,7 @@ class AnswerCheck {
     // Words said in another chat between the question and this yes may take it back, and so may more words beside it, so
     // the question is put again. A Keep all on there ends a turn-off alone: the check of the answer itself reads it.
     const { words } = this.#replies, own = words.whole(entry.sender);
-    const before = own !== null && saysMore(own, text => reads(text) === 'yes', { fixes }) ? null : words.between(state.repository_id, asked.asked, entry.words, this.#replies.session);
+    const before = own !== null && saysMore(own, text => reads(text) === 'yes') ? null : words.between(state.repository_id, asked.asked, entry.words, this.#replies.session);
     const alone = before?.every(({ off }) => off) === true;
     for (const kind of alone && kinds || []) this.#yes(state).renew(kind, entry.words);
     const taken = !alone || kinds ? null : this.#replies.claim(state.repository_id);

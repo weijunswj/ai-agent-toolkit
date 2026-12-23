@@ -55,13 +55,6 @@ class AnswerError extends Error {
   }
 }
 
-// What a plain yes to a card chooses, and that the card marks it as its pick: the first choice of each, whose question asks
-// for that one (toolkit-governance-later-words.cjs `plain`).
-function pickOf(step, options) {
-  const pick = choices(step.key, options).find(choice => choice.recommended);
-  return pick ? { chosen: { value: pick.value }, marked: true } : null;
-}
-
 function heading(step) { return `**Step ${step.number} of ${TOTAL}: ${step.title}**`; }
 
 // The choices a card step offers, in the order shown (A, B, C), best first: each with the words its
@@ -73,7 +66,7 @@ function choices(key, { disabled = false } = {}) {
     return disabled
       ? [{ value: 'yes', label: 'Yes', recommended: true, reason: 'one setup pull request turns it back on, and only after you merge it.', words: ['yes', 'y', 'turn it back on', 'turn it on'] },
         { value: 'no', label: 'No', reason: 'governance stays off, and nothing changes.', words: ['no', 'n', 'keep it off'] }]
-      : [{ value: 'yes', label: 'Yes', recommended: true, reason: 'setup goes on one step at a time: the evidence store, task auto-merge, then the setup pull request for you to merge.', words: ['yes', 'y', 'turn it on'] },
+      : [{ value: 'yes', label: 'Yes', recommended: true, reason: 'setup goes on one step at a time: the evidence store, task auto-merge, then the setup pull request for you to merge.', words: ['yes', 'y'] },
         { value: 'later', label: 'Later', reason: 'nothing is written, and Toolkit asks again next session.', words: ['later', 'not now'] },
         { value: 'no', label: 'No', reason: 'governance stays off in this clone only, and nothing goes to GitHub.', words: ['no', 'n'] }];
   }
@@ -83,7 +76,7 @@ function choices(key, { disabled = false } = {}) {
       { value: 'none', label: 'No store (governance stays off)', reason: 'setup stops here, and nothing is made.', words: ['no store', 'none'] }];
   }
   if (key === 'auto-merge') {
-    return [{ value: 'on', label: 'Yes', recommended: true, reason: 'a reviewed task pull request with green checks lands on its own in a merge train, a patch or minor Dependabot update merges once its checks pass, and you get a notice after.', words: ['yes', 'y', 'on', 'turn it on'] },
+    return [{ value: 'on', label: 'Yes', recommended: true, reason: 'a reviewed task pull request with green checks lands on its own in a merge train, a patch or minor Dependabot update merges once its checks pass, and you get a notice after.', words: ['yes', 'y', 'on'] },
       { value: 'off', label: 'No', reason: 'each one waits for your approval.', words: ['no', 'n', 'off'] }];
   }
   // Asked only when setup resumes at step 4 (the answer to step 3 makes the pull request at once).
@@ -550,5 +543,5 @@ function ownerTextProblems(text) {
 
 module.exports = Object.freeze({
   STEPS, STEP, TOTAL, STORE_NAME, AnswerError, JourneyRecords, RECORDS_BASENAME,
-  SWEEP_WAIT_MINUTES, appLines, cardLines, cardParts, choices, commandStopped, currentStep, knownStop, doneLine, drawnBlock, drawnLine, heading, mergedLines, parentOutcomes, parentStopped, permissionsLines, ownerTextProblems, pageSettled, parseStep, pickOf, protectionFacts, protectionLines, pullRequestLines, refusedLines, runningLine, stepReference, stoppedLine, sweepLines, unreadAccessLines,
+  SWEEP_WAIT_MINUTES, appLines, cardLines, cardParts, choices, commandStopped, currentStep, knownStop, doneLine, drawnBlock, drawnLine, heading, mergedLines, parentOutcomes, parentStopped, permissionsLines, ownerTextProblems, pageSettled, parseStep, protectionFacts, protectionLines, pullRequestLines, refusedLines, runningLine, stepReference, stoppedLine, sweepLines, unreadAccessLines,
 });

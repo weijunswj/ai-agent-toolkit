@@ -13,10 +13,8 @@ const { AGENT_SHELL_MARKERS } = require('./agent-shell-markers.cjs');
 const fs = require('node:fs');
 const os = require('node:os');
 const crypto = require('node:crypto');
-const util = require('node:util');
 const { GovernanceProposals, GitHubProposalTransport, BANK_ONLY, PROPOSAL_ERRORS, adoptionNotReady, publishStopped, publishError } = require('./toolkit-governance-proposal.cjs');
 const governance = require('./toolkit-governance-state.cjs');
-const { withoutRetiredKeys, withoutRetiredKeysText } = require('../../skills/github-program-reconciler/scripts/programme-state.cjs');
 const conformance = require('./toolkit-governance-conformance.cjs');
 const gate = require('./toolkit-governance-gate.cjs');
 const discovery = require('./toolkit-governance-discovery.cjs');
@@ -34,9 +32,10 @@ const summary = require('./toolkit-governance-summary.cjs');
 const takeoverCheck = require('./toolkit-governance-takeover.cjs');
 const { AnswerCheck, SAID_OFF, noLine, placed, unsureLine } = require('./toolkit-governance-later-words.cjs');
 const { CHOSEN_PART, ChatReplies, MERGED_SETTINGS, REFERENCE_PREFIX, answered, changedLead, heldLines, notTold, saidIn } = require('./toolkit-governance-replies.cjs');
-const { StandingYes, settled, writtenLines } = require('./toolkit-governance-standing.cjs');
+const { StandingYes, settled } = require('./toolkit-governance-standing.cjs');
 const cleanupRoute = require('./toolkit-governance-cleanup.cjs');
-const { mergedUpdate, ProgrammeUpdateWriter, UPDATE_LANDS, RAISE_LANDS, RAISE_LANDS_OWNER } = require('./toolkit-governance-update.cjs');
+const { mergedUpdate, ProgrammeUpdateWriter, switchText, withoutRetired, UPDATE_LANDS, RAISE_LANDS, RAISE_LANDS_OWNER } = require('./toolkit-governance-update.cjs');
+const { WROTE } = require('./toolkit-governance-written.cjs');
 const { LiveLanes, MAX_LANES } = require('./toolkit-governance-lanes.cjs');
 const adopt = require('./toolkit-governance-adopt.cjs');
 const { GovernanceMaintenance, appendRunRecord } = require('./toolkit-governance-migration.cjs');
@@ -97,8 +96,6 @@ const USAGE = `Usage: ${governance.governanceCommand('<status|discover|enable|di
   + `       ${governance.governanceCommand('visibility [--expect public|private|internal] [--json]')} (the controller, when the sweep reports a visibility change: writes what the visibility allows, each read back, with no question)\n`
   + `       ${governance.governanceCommand('takeover-check [--file-tasks]')} (the controller takeover's read of every table row, or, where governance is off, of whether off is real; JSON; it writes nothing to GitHub, but --file-tasks, for a takeover that has claimed, files each CI weakness as the controller's task)\n`;
 
-// How the owner undoes a pull request their yes made (StandingYes.wrote).
-const CLOSE_IT = 'close that pull request without merging it';
 class GovernanceCliError extends Error {
   constructor(message, exitCode = 2) {
     super(message);
@@ -702,12 +699,10 @@ class ToolkitGovernanceCli {
   }
 
   // What was shown changed since (another session, or GitHub): the answer is not used, what changed is named
-  // where the note says, with what their yes elsewhere wrote, and what stands now is shown in its place, open for the
+  // where the note says, with what another answer wrote since, and what stands now is shown in its place, open for the
   // owner's next reply.
   #changedSince(state, { view, reference, parts }, entry) {
-    const written = writtenLines(this.#yes(state).wroteSince(entry.shown_at || entry.at), 'Since Toolkit showed it');
-    if (written.length) this.#print(false, {}, [...written, '']);
-    const lead = changedLead(entry, parts);
+    const lead = [this.#later.writtenSince(state, entry).join('\n'), changedLead(entry, parts)].filter(Boolean).join('\n\n');
     if (!view.show) { this.#print(false, {}, [lead, '', ...(view.lines || ['Say toolkit governance to see setup\'s next step.'])]); return BANK_SHOWN; }
     if (view.kind === 'summary') this.#replies.tableShown(state, reference, parts);
     return this.#again(entry, reference, [`${lead} Here it is as it stands now:`, '', view.show()], view.kind === 'summary' ? CHANGE_ANOTHER : REPLY_AGAIN, parts);
@@ -737,13 +732,13 @@ class ToolkitGovernanceCli {
     let code = null, more = null;
     this.#replies.drop();
     try {
-      ({ result: code = null, more = null } = await this.#later.under(state, { mark: entry.words ?? null, chosen, parse: view.parse, first: saidIn({ answer }), to: [reference, entry.bank_reference, entry.question], asked: entry.question, confirmed: entry.confirmed, waits: entry.asks || undefined, sender: entry.sender, plain: view.plain }, () => {
+      ({ result: code = null, more = null } = await this.#later.under(state, { mark: entry.words ?? null, chosen, parse: view.parse, first: saidIn({ answer }), to: [reference, entry.bank_reference, entry.question], asked: entry.question, confirmed: entry.confirmed, waits: entry.asks || undefined, sender: entry.sender, step: view.step?.key }, () => {
         if (lead) this.#print(false, {}, lead);
         return this.#applyView(view, state, chosen, found);
       }));
       // Nothing was written: a clear no ends the answer, and anything else is asked about once.
       if (more?.no) return again([noLine(more)], view.kind === 'summary' ? CHANGE_ANOTHER : 'Say toolkit governance to see this step again.');
-      return more ? this.#later.ask(more, { entry: { ...entry, bank_reference: reference, shown_parts: parts }, answer }, chosen) : code;
+      return more ? this.#later.ask(more, { entry: { ...entry, bank_reference: reference, shown_parts: parts }, answer, step: view.step?.key }, chosen) : code;
     } finally {
       const next = more ? null : this.#nextView;
       this.#nextView = null;
@@ -855,7 +850,7 @@ class ToolkitGovernanceCli {
         this.#print(false, {}, [`${error.message} Nothing was written. ${current.kind === 'summary' ? CHANGE_ANOTHER : REPLY_AGAIN}`]);
         continue;
       }
-      const { result: code, more } = await this.#later.under(state, { mark: this.#given, chosen, parse: current.parse, first: reply, to: [current.reference || reference] }, () => this.#applyView(current, state, chosen, found));
+      const { result: code, more } = await this.#later.under(state, { mark: this.#given, chosen, parse: current.parse, first: reply, to: [current.reference || reference], step: current.step?.key }, () => this.#applyView(current, state, chosen, found));
       if (more) {
         this.#print(false, {}, [more.no ? noLine(more) : unsureLine(more, 'To go ahead, type your answer again.')]);
         continue;
@@ -938,8 +933,6 @@ class ToolkitGovernanceCli {
     const unchanged = at => { shown(); return summary.unchangedLine(shownFacts, at); };
     const cleanable = Boolean(copies && copies.ok && copiesRow(copies)?.files > 0);
     const asked = summary.questionNumbers(facts);
-    // A plain yes is one to the only question open, which marks Yes as its pick.
-    const open = ['update', 'fix'].filter(name => asked[name]), plainly = open.length === 1 ? { chosen: { [open[0]]: 'yes' }, marked: true } : null;
     const fix = facts.settings?.fix || null;
     // The settings as they stand after a yes, in one line: the GitHub settings read again (the table is shown once).
     const table = () => {
@@ -950,7 +943,7 @@ class ToolkitGovernanceCli {
     const agents = [named ? governanceBank.agentsMerge(named.number, governanceBank.MERGE_TICKET.summary) : governanceBank.agentsSummary(), this.#unreadRows(state, facts)].filter(Boolean).join(' ');
     // The steps still left once an answer is applied, from the facts as that answer leaves them.
     const left = (adjust = value => value) => summary.stepsLeftLines(adjust(facts));
-    return { kind: 'summary', plain: plainly, kinds, due, waits: agreed.waits, asked: plain || !kinds.length ? null : () => this.#summaryView({ state, merged, read, copies, finished, facts: before, asked: kinds }), show: shown, unchanged, parts: [...summary.summaryParts(facts), [CHOSEN_PART, merged || null]], agents, update: facts.update, fix, fixParts: facts.settings?.fixParts, table, left, standing: () => summary.standing(facts), parse: reply => summary.parseChange(reply, { table: summary.summaryRows(facts).rows, copies: cleanable && !facts.copies?.agreed, rows: summary.rowConversionOffered(facts), update: Boolean(asked.update), fix: Boolean(asked.fix), agreed: kinds }) };
+    return { kind: 'summary', kinds, due, waits: agreed.waits, asked: plain || !kinds.length ? null : () => this.#summaryView({ state, merged, read, copies, finished, facts: before, asked: kinds }), show: shown, unchanged, parts: [...summary.summaryParts(facts), [CHOSEN_PART, merged || null]], agents, update: facts.update, fix, fixParts: facts.settings?.fixParts, table, left, standing: () => summary.standing(facts), parse: reply => summary.parseChange(reply, { table: summary.summaryRows(facts).rows, copies: cleanable && !facts.copies?.agreed, rows: summary.rowConversionOffered(facts), update: Boolean(asked.update), fix: Boolean(asked.fix), agreed: kinds }) };
   }
 
   // The setup step that is not done yet (toolkit-governance-journey.cjs), from the answers this
@@ -973,7 +966,7 @@ class ToolkitGovernanceCli {
     const text = lines.join('\n');
     return { kind: 'journey', step, answers, facts, lines, show: () => text, parts: [[step.title, lines]],
       reference: journey.stepReference(state.repository_id, step, lines), agents: governanceBank.agentsJourney(),
-      plain: journey.pickOf(step, { disabled }), parse: reply => journey.parseStep(step, reply, { disabled }) };
+      parse: reply => journey.parseStep(step, reply, { disabled }) };
   }
 
   // The owner's answer to the step shown, applied: the answer kept, the step's own effect (the store
@@ -1385,8 +1378,7 @@ class ToolkitGovernanceCli {
     const outcome = await this.#maintenance({ write: () => true }, null).finish(state.root || this.#cwd, { sweep: false, ownRulesets: fix.own_rulesets || [], dependabotRulesets: fix.dependabot_rulesets || [], switchedOff: fix.workflows || [] });
     // Anything written and read back spends the yes: what is left is a smaller fix, asked as that.
     if (outcome.changed?.length) this.#yes(state).spend('settings');
-    const wrote = [...(outcome.changed || []), ...(outcome.unconfirmed || [])], ruleset = item => /\bruleset\b/.test(item);
-    if (wrote.length) this.#yes(state).wrote(wrote.join('; '), `change it back on GitHub. ${[wrote.some(ruleset) ? summary.WHERE.protection : null, wrote.every(ruleset) ? null : summary.WHERE.security].filter(Boolean).join('. ')}`);
+    this.#later.wrote(WROTE.settings(outcome));
     let after = null;
     if (outcome.result !== 'not-ready' && table) {
       try { after = table(); } catch { after = ['The summary table could not be read again just now; say toolkit governance to see it.']; }
@@ -1602,7 +1594,7 @@ class ToolkitGovernanceCli {
       if (!chosen.agreed) this.#yes(state).say('update', [update.offer, update.raise?.url || null]);
       const prepared = this.#updateWriter().prepare(state.root, update.offer, update.raise);
       this.#yes(state).spend('update');
-      this.#yes(state).wrote(`a pull request for the programme file update, ${prepared.url}`, CLOSE_IT);
+      this.#later.wrote(WROTE.update(prepared));
       const lands = Boolean(prepared.raise_only && update.task_auto_merge);
       this.#mergeNumber = lands ? null : numbered(prepared);
       const opened = { number: prepared.number, url: prepared.url, ...(lands ? { lands: true } : {}) };
@@ -1612,6 +1604,7 @@ class ToolkitGovernanceCli {
     if (chosen.liveLanes) {
       this.#later.beforeWrite();
       const set = this.#lanes().set(state, chosen);
+      if (set.ok) this.#later.wrote(set.changed ? WROTE.lanes(chosen.liveLanes) : null);
       this.#print(false, {}, [set.line]);
       return set.ok ? 0 : 2;
     }
@@ -1639,7 +1632,7 @@ class ToolkitGovernanceCli {
       this.#later.beforeWrite();
       const cleaned = this.#cleanup(state.root, true);
       if (cleaned.ok) this.#yes(state).spend('copies');
-      if (cleaned.changes.length) this.#yes(state).wrote(`Toolkit's instruction copies removed in ${state.root} (${cleaned.changes.map(({ file }) => file).join(', ')})`, 'in that folder, put them back with git restore before they are committed');
+      this.#later.wrote(WROTE.copies(state.root, cleaned.changes));
       this.#print(false, {}, cleaned.lines);
       return cleaned.ok ? 0 : 1;
     }
@@ -1651,7 +1644,7 @@ class ToolkitGovernanceCli {
         return 0;
       }
       this.#mergeNumber = numbered(prepared);
-      this.#yes(state).wrote(`a pull request that sets auto-merge ${chosen.taskAutoMerge}, ${prepared.url}`, CLOSE_IT);
+      this.#later.wrote(WROTE.autoMerge(chosen.taskAutoMerge, prepared));
       this.#print(false, {}, [`Prepared ${prepared.url}: it sets auto-merge ${chosen.taskAutoMerge} for task pull requests, merge trains and Dependabot patch and minor updates, and changes nothing else. It applies only after you merge it.`, governance.taskSwitchVersionLine(), this.#copiesLine(), ...stillLeft(facts => ({ ...facts, merge: prepared.url }))]);
       return 0;
     }
@@ -1809,20 +1802,16 @@ class ToolkitGovernanceCli {
     // GitHub Free has no rulesets on a private repository: there are none to remove.
     const bare = removed.removed?.length > 0;
     if (bare) this.#unprotected(state);
-    const wrote = url => this.#yes(state).wrote([bare ? 'Toolkit\'s rulesets taken off' : null, url ? `the turn-off pull request ${url}` : null].filter(Boolean).join(', and '),
-      [url ? CLOSE_IT : null, bare ? 'say toolkit governance, which offers to put the rulesets back' : null].filter(Boolean).join(', then '));
-    if (!removed.ok && removed.reason !== 'plan-has-no-rulesets') {
-      if (bare) wrote(null);
-      return stop(`Toolkit's rulesets could not be removed (${removed.reason})`, 'check that this account administers the repository, then say toolkit governance off again');
-    }
+    if (bare) this.#later.wrote(WROTE.off(bare, null));
+    if (!removed.ok && removed.reason !== 'plan-has-no-rulesets') return stop(`Toolkit's rulesets could not be removed (${removed.reason})`, 'check that this account administers the repository, then say toolkit governance off again');
     this.#offPublished = null;
     const code = this.#turnOff(json, answer, failures);
     const published = this.#offPublished;
     if (code === 0 && published && state.repository_id) {
       new turnoff.TurnOffRecords({ registryOptions: this.#registryOptions }).set(state.repository_id, { stage: 'pr', pr: published.number, url: published.url });
-      wrote(published.url);
+      this.#later.wrote(WROTE.off(bare, published.url));
       this.#turnOffNumber = Number.isSafeInteger(published.number) ? published.number : null;
-    } else if (bare) wrote(null);
+    }
     return code;
   }
 
@@ -1870,7 +1859,7 @@ class ToolkitGovernanceCli {
       const text = [...before, ...lines].join('\n');
       return { kind: 'off', step, lines, show: () => text, parts: [[`Turn off governance: ${step.title}`, lines]],
         reference: turnoff.stepReference(state.repository_id, step, lines), agents: governanceBank.agentsJourney(),
-        plain: journey.pickOf(step), parse: reply => journey.parseStep(step, reply) };
+        parse: reply => journey.parseStep(step, reply) };
     };
     const line = (lines, code = 0) => ({ kind: 'line', code, lines, agents: governanceBank.agentsAfterAnswer() });
     if (record.stage === 'asked') {
@@ -1991,26 +1980,6 @@ class ToolkitGovernanceCli {
     const heading = ownerTerminal.facts([['Turns off', 'repository governance, on every computer'], ['Applies', 'only after the owner merges the pull request']]);
     return this.#offUnless(json, this.#replies.words.mark(before.repository_id), () => this.#prepareOff({ json, failures: this.#stderr, heading }));
   }
-}
-
-// The merged binding (text and parsed) without its retired keys, in its own layout, so a switch pull
-// request drops a carried key in the same diff and changes nothing else.
-function withoutRetired(mergedText, parsed) {
-  return { text: withoutRetiredKeysText(mergedText), binding: withoutRetiredKeys(parsed) };
-}
-
-// The merged binding text with only the switches changed, so the owner's diff shows only that: each
-// existing value is replaced in place inside its own section, a member a section does not hold yet
-// goes at the end of that (flat) section, and a section the binding lacks goes before the top-level
-// closing brace, in its layout. `changes` is { section: { member: value } } (governance.autoMergeChanges).
-// The result must parse to the merged binding plus the switches; anything else is rendered whole.
-function switchText(mergedText, parsed, changes) {
-  const text = String(mergedText).replace(/^\uFEFF/, '');
-  const expected = governance.withSwitchChanges(parsed, changes);
-  const edited = governance.switchChangesText(text, parsed, changes);
-  let same = false;
-  try { same = edited !== null && util.isDeepStrictEqual(JSON.parse(edited), expected); } catch { same = false; }
-  return same ? edited : `${JSON.stringify(expected, null, 2)}\n`;
 }
 
 function isInteractiveTerminal() {

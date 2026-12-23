@@ -117,15 +117,16 @@ class ChatReplies {
   }
 
   // Notes the question whether `answer` still goes ahead (toolkit-governance-later-words.cjs), open for the owner's next
-  // reply: the answer waits with it. `entry` is its spent ticket, `kind` what it is a yes to; for yeses that stand (`kinds`), what was shown now
-  // (`state`, `reference`, `parts`). False where it could not be noted.
-  ask({ entry = null, answer = 'yes', kind = null, kinds = null, state = null, reference = null, parts = null }) {
+  // reply: the answer waits with it. `entry` is its spent ticket, `kind` what it is a yes to and `does` what it would write
+  // (toolkit-governance-written.cjs doesOf); for yeses that stand (`kinds`), what was shown now (`state`, `reference`,
+  // `parts`). False where it could not be noted.
+  ask({ entry = null, answer = 'yes', kind = null, does = null, kinds = null, state = null, reference = null, parts = null }) {
     const question = `${governanceBank.STILL_PREFIX}${crypto.randomBytes(5).toString('hex')}`;
     try {
       const about = entry || { epoch: this.epoch(), repository_mark: this.#epochs.repository(state.repository_id), repository_id: state.repository_id, root: state.root, bank_reference: reference, shown_parts: parts, kinds };
       if (!this.session || !about.epoch) return false;
       // `asked` is the mark the question is put under: what was said between it and the reply counts too.
-      this.#kept.keep(this.session, { ...about, about: kind, asks: false, question, asked: this.words.mark(about.repository_id) }, answer);
+      this.#kept.keep(this.session, { ...about, about: kind, does, asks: false, question, asked: this.words.mark(about.repository_id) }, answer);
       return this.#tickets.shown(this.session, { epoch: about.epoch, repositoryMark: about.repository_mark ?? null, repositoryId: about.repository_id, root: about.root, bankReference: question });
     } catch { return false; }
   }

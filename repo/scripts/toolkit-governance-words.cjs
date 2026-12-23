@@ -111,8 +111,8 @@ class OwnerWords {
 
   #file(kind, key) { return path.join(this.#folder, `${kind}-${key === ANY ? 'any' : short(key)}`); }
 
-  #record(key) {
-    try { return fs.readFileSync(this.#file('said', key), 'utf8'); } catch (error) {
+  #record(key, kind = 'said') {
+    try { return fs.readFileSync(this.#file(kind, key), 'utf8'); } catch (error) {
       if (error.code === 'ENOENT') return '';
       throw error;
     }
@@ -148,8 +148,8 @@ class OwnerWords {
 
   #entry(value) { return { at: this.#now().getTime(), ...value, id: crypto.randomBytes(4).toString('hex') }; }
 
-  #add(key, said) {
-    const file = this.#file('said', key);
+  #add(key, said, kind = 'said') {
+    const file = this.#file(kind, key);
     if ((fs.statSync(file, { throwIfNoEntry: false })?.size || 0) > MAX_RECORD) writeWhole(file, this.#entry({ afresh: true }));
     whileHeld(() => fs.appendFileSync(file, `${JSON.stringify(said)}\n`, { mode: 0o600 }));
   }
@@ -175,6 +175,30 @@ class OwnerWords {
       whileHeld(() => fs.rmSync(probe, { force: true }));
       return true;
     } catch { return false; }
+  }
+
+  // What an answer about this repository wrote, kept the same way (toolkit-governance-written.cjs): adds `value` and gives its
+  // id. One that starts a write (`does`) and cannot be kept ends every mark, so no answer given before it is told that nothing
+  // was written.
+  note(repositoryId, value) {
+    const entry = this.#entry(value);
+    try {
+      fs.mkdirSync(this.#folder, { recursive: true });
+      this.#add(repositoryId, entry, 'wrote');
+    } catch (error) {
+      if (!value.does) throw error;
+      this.#endMarks();
+    }
+    return entry.id;
+  }
+
+  // Those notes, and whether they are all there were since `mark` was given: { notes, sure }.
+  notes(repositoryId, mark) {
+    let notes = [];
+    try {
+      notes = OwnerWords.#entries(this.#record(repositoryId, 'wrote'));
+      return { notes, sure: this.#sealed() === String(mark).split('/')[3] };
+    } catch { return { notes, sure: false }; }
   }
 
   // The mark an answer about this repository given now carries, or null where it cannot be read. It covers remove
