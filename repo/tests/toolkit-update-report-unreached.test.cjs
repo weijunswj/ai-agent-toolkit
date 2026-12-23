@@ -265,6 +265,23 @@ for (const [how, damage] of [
   });
 }
 
+test('a damaged record of the copies is one problem, named at each start until the record reads again', () => {
+  const { copies, stamp, start, met } = antigravityThatCannotRefresh();
+  fs.rmSync(stamp, { recursive: true });
+  const KEY = 'check:copy-records';
+  start();
+  assert.equal(met(KEY), 0);
+  const bytes = fs.readFileSync(copies);
+  fs.writeFileSync(copies, bytes.subarray(0, bytes.length >> 1));
+  for (const starts of [1, 2, 3]) {
+    assert.match(start(), /action needed \(.*\): Toolkit cannot read its record of the skills it copied\. Say "setup toolkit" in Codex/);
+    assert.equal(met(KEY), starts);
+  }
+  fs.writeFileSync(copies, bytes);
+  start();
+  assert.equal(met(KEY), 0);
+});
+
 test('Codex rules Toolkit had to leave alone stay one problem through a start whose rules refresh stopped', () => {
   const { root, start, met } = codexChecks();
   const rules = path.join(root, '.codex', 'AGENTS.md');

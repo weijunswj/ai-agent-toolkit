@@ -71,6 +71,8 @@ const CAUSES = Object.freeze([
   { id: 'depth', happened: 'Your {app} settings need a fix.', hint: SEE_CHECK },
   { id: 'env', happened: "Toolkit's saved keys need a look.", hint: SEE_CHECK },
   { id: 'antigravity-skills', happened: 'Toolkit could not refresh its skills in Antigravity.', todo: 'Close Antigravity, then start a new session.', hint: SEE_CHECK, shared: true },
+  { id: 'copy-records', happened: 'Toolkit cannot read its record of the skills it copied.', todo: SETUP_STEP, hint: SEE_CHECK, shared: true },
+  { id: 'depth-record', happened: "Toolkit cannot read its record of {app}'s subagent limit.", todo: SETUP_STEP, hint: SEE_CHECK },
   { id: 'dirty', errors: [REPO_ERRORS.DIRTY], happened: 'Toolkit did not update, because files in its own folder were changed.',
     hint: 'the configured Toolkit source checkout{folder} has uncommitted changes, so startup updates stay skipped until it is clean: commit or stash them there, or run `setup toolkit` to use a dedicated clean `main` checkout' },
   { id: 'fetch-failed', errors: [REPO_ERRORS.FETCH_FAILED], happened: 'Toolkit could not check for updates.', todo: 'Check your internet connection. Toolkit tries again at the next start.' },

@@ -18,7 +18,7 @@ const {
   markOwnedStaging,
   reconcileOwnedStaging
 } = require('./toolkit-staging-generations.cjs');
-const { AntigravitySessionRefresh, copyPortableSkills, refreshLock, sessionRefreshCheck, sessionRefreshLooked } = require('./toolkit-antigravity-project-skills.cjs');
+const { addSessionRefreshChecks, AntigravitySessionRefresh, copyPortableSkills, refreshLock } = require('./toolkit-antigravity-project-skills.cjs');
 const { ClaudePluginRegistry, namedBash } = require('./toolkit-claude-plugin-registry.cjs');
 const { GitBash, MISSING_LINE } = require('./toolkit-git-bash.cjs');
 const { samePath } = require('./toolkit-canonical-path.cjs');
@@ -1632,7 +1632,7 @@ function codexSessionStartChecks(globalRules, hubPath) {
   if (globalRules) found.add('global-rules', codexGlobalRulesCheck(globalRules), { unread: globalRules.unread === true });
   const checkout = normalizedState(readJsonIfExists(path.join(hubPath, 'state.json'))).repo_path;
   const refresh = new AntigravitySessionRefresh({ checkout, lock: refreshLock(() => ({ acquireLock, releaseLock })) }).run();
-  found.add('antigravity-skills', sessionRefreshCheck(refresh), { unread: !sessionRefreshLooked(refresh) });
+  addSessionRefreshChecks(found, refresh);
   return found.result();
 }
 

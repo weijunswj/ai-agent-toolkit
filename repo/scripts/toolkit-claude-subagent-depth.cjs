@@ -10,9 +10,9 @@
 const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
-const crypto = require('node:crypto');
 const { HostJsonConfigWrite } = require('./host-json-config-write.cjs');
 const { canonicalPath } = require('./toolkit-canonical-path.cjs');
+const { RECORD, ToolkitRecordFile, recordTrouble, unread } = require('./toolkit-record-file.cjs');
 
 const SETTING = 'CLAUDE_CODE_MAX_SUBAGENT_SPAWN_DEPTH';
 // https://code.claude.com/docs/en/sub-agents#let-subagents-spawn-their-own-subagents
@@ -34,8 +34,26 @@ function withoutEntry(entries, key) {
   return rest;
 }
 
+// The entries of a parsed record, or null when it is not one.
+function entriesIn(parsed) {
+  const entries = parsed?.schema === RECORD_SCHEMA ? parsed.entries : null;
+  return entries && typeof entries === 'object' && !Array.isArray(entries) ? entries : null;
+}
+// The entries a damaged record still holds whole. A record in another format holds none: what it says is not known.
+function wholeEntriesIn(text) {
+  const entries = {};
+  if (!text.includes(`"${RECORD_SCHEMA}"`)) return entries;
+  for (const [part] of text.matchAll(/\{[^{}]*\}/g)) {
+    let entry;
+    try { entry = JSON.parse(part); } catch { continue; }
+    if (typeof entry.settings_path === 'string' && path.isAbsolute(entry.settings_path) && typeof entry.value === 'string') entries[canonicalPath(entry.settings_path)] = entry;
+  }
+  return entries;
+}
+const troubleOf = (record) => (unread(record) ? `Toolkit's record of that setting ${recordTrouble(record)}` : '');
+
 class ClaudeSubagentDepthSetting {
-  #settingsPath; #recordPath; #settingsWriter; #lockWaitMs;
+  #settingsPath; #recordPath; #record; #settingsWriter; #lockWaitMs;
 
   constructor({ environment = process.env, controlRoot, settingsWriteOptions, lockWaitMs = LOCK_WAIT_MS } = {}) {
     this.#lockWaitMs = lockWaitMs;
@@ -44,6 +62,7 @@ class ClaudeSubagentDepthSetting {
     this.#settingsPath = path.resolve(configDir, 'settings.json');
     this.#settingsWriter = new HostJsonConfigWrite(this.#settingsPath, path.join(path.resolve(root), 'backups', 'claude-settings'), settingsWriteOptions);
     this.#recordPath = path.join(path.resolve(root), 'claude-subagent-depth.json');
+    this.#record = new ToolkitRecordFile(this.#recordPath, { understand: entriesIn, backupDir: path.join(path.resolve(root), 'backups', 'damaged-records') });
   }
 
   // The settings file as raw text and parsed object; null text when the file is absent.
@@ -63,33 +82,21 @@ class ClaudeSubagentDepthSetting {
     return { text, settings };
   }
 
-  // The ownership record as { entries }. One that is there but cannot be read, is damaged or is in another schema
-  // reads as empty, with `unread`.
-  #readRecord() {
-    let parsed;
-    try { parsed = JSON.parse(fs.readFileSync(this.#recordPath, 'utf8')); }
-    catch (error) { return { entries: {}, unread: error.code !== 'ENOENT' }; }
-    const entries = parsed?.schema === RECORD_SCHEMA ? parsed.entries : null;
-    return entries && typeof entries === 'object' && !Array.isArray(entries) ? { entries } : { entries: {}, unread: true };
-  }
-
   // No entries left means no record file, so an empty record is never left behind.
-  #saveRecord(entries) {
-    if (Object.keys(entries).length === 0) { fs.rmSync(this.#recordPath, { force: true }); return; }
-    fs.mkdirSync(path.dirname(this.#recordPath), { recursive: true });
-    this.#atomicWrite(this.#recordPath, `${JSON.stringify({ schema: RECORD_SCHEMA, entries }, null, 2)}\n`);
+  #saveRecord(entries) { this.#record.save(Object.keys(entries).length ? { schema: RECORD_SCHEMA, entries } : null); }
+
+  // Setup's repair of a damaged record: the entries it still holds whole, with the damaged record kept in the
+  // backups folder. A value whose entry is lost counts as the owner's, so it is kept.
+  #rebuilt(record) {
+    const entries = wholeEntriesIn(record.text);
+    this.#record.backUp();
+    this.#saveRecord(entries);
+    return entries;
   }
 
   // Drops only this settings file's entry; entries for other settings files are never touched.
   #forgetEntry(key, record) {
     if (Object.hasOwn(record.entries, key)) this.#saveRecord(withoutEntry(record.entries, key));
-  }
-
-  #atomicWrite(file, text) {
-    const temp = `${file}.${process.pid}.${crypto.randomUUID()}.tmp`;
-    fs.writeFileSync(temp, text, { encoding: 'utf8', flag: 'wx' });
-    try { fs.renameSync(temp, file); }
-    catch (error) { fs.rmSync(temp, { force: true }); throw error; }
   }
 
   // Writes the settings only when the file still holds the bytes this run read, so a
@@ -112,13 +119,15 @@ class ClaudeSubagentDepthSetting {
   }
 
   // `unread`: the settings or the ownership record could not be read, so whether Toolkit's value is there is unknown.
+  // `record_trouble`: what is wrong with the record, when it is there but does not read.
   inspect() {
-    const read = this.#readSettings(), record = this.#readRecord();
-    const found = this.#stateOf(read, entryOf(record.entries, canonicalPath(this.#settingsPath)));
-    return read.error || record.unread ? { ...found, unread: true } : found;
+    const read = this.#readSettings(), record = this.#record.read(), trouble = troubleOf(record);
+    const found = this.#stateOf(read, entryOf(record.value || {}, canonicalPath(this.#settingsPath)));
+    return { ...found, ...(read.error || trouble ? { unread: true } : {}), ...(trouble ? { record_trouble: trouble } : {}) };
   }
 
-  // choice: disable | keep. Returns { status, changed, state, value?, detail? }.
+  // choice: disable | keep. Returns { status, changed, state, value?, detail?, record_rebuilt? }.
+  // A damaged record is rebuilt first; one that cannot be read holds everything.
   // Every choice settles this settings file's entry: it is dropped when the key is absent or the owner changed
   // it, and kept while Toolkit still owns the value.
   apply(choice) {
@@ -150,7 +159,13 @@ class ClaudeSubagentDepthSetting {
   #applyLocked(choice) {
     const read = this.#readSettings();
     const key = canonicalPath(this.#settingsPath);
-    const record = this.#readRecord();
+    const stored = this.#record.read();
+    if (stored.state === RECORD.UNREADABLE) return { status: 'held', changed: false, ...this.#stateOf(read), detail: `${troubleOf(stored)}.` };
+    if (stored.state !== RECORD.DAMAGED) return this.#settle(choice, read, key, { entries: stored.value || {} });
+    return { ...this.#settle(choice, read, key, { entries: this.#rebuilt(stored) }), record_rebuilt: true };
+  }
+
+  #settle(choice, read, key, record) {
     const before = this.#stateOf(read, entryOf(record.entries, key));
     if (choice === 'keep') {
       this.#settleKeep(key, record, before.state);

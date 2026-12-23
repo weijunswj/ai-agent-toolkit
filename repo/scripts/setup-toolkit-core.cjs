@@ -1372,6 +1372,8 @@ const copyFailure = (error) => (error?.code ? `file error ${error.code}` : error
 // refresh in another app never copies or records alongside them. The bridge is loaded only when locking.
 const setupRefreshLock = () => new SetupRefreshLock({ lock: refreshLock(() => require('./toolkit-local-bridge.cjs')) });
 // Printed under its row's label ("Toolkit skills in Antigravity:", "Official n8n skills:"), like a failed copy.
+// Setup is where a damaged record of Toolkit's copies is put right, before anything is copied or removed.
+const RECORD_REBUILT = 'rebuilt the damaged record of these copies (the damaged one is kept in ~/.ai-agent-toolkit/backups/damaged-records); ';
 const refreshHeld = (lock) => `another Toolkit run was updating Toolkit's copies for over ${lock.waitSeconds} s, so setup wrote nothing; run setup again`;
 
 // Keeps Toolkit's copies of the official n8n skills current in this app's skills folder (and Antigravity's).
@@ -1380,25 +1382,31 @@ const refreshHeld = (lock) => `another Toolkit run was updating Toolkit's copies
 function installOfficialN8nSkills(args, owner = new OfficialN8nSkills({ toolkitRoot: args.repoRoot, host: args.host, antigravity: antigravityState(args).copies }), notice = null,
   writeLock = setupRefreshLock()) {
   try {
-    const run = writeLock.run(() => owner.install());
+    const run = writeLock.run(() => ({ rebuilt: owner.rebuildRecord(), result: owner.install() }));
     if (run.held) return `not copied (${refreshHeld(writeLock)}).`;
-    notice?.addCopies(run.value);
-    return `${n8nSkillsSummary(run.value)}.`;
+    notice?.addCopies(run.value.result);
+    return `${run.value.rebuilt ? RECORD_REBUILT : ''}${n8nSkillsSummary(run.value.result)}.`;
   } catch (error) { return `not copied (${copyFailure(error)}).`; }
 }
 
-// Whether Antigravity is installed and whether Toolkit's copies of its skills are already there.
+// Whether Antigravity is installed and whether Toolkit's copies of its skills are already there. The two are looked
+// up apart, so a ~/.gemini that cannot be looked at never hides the copies. A record that does not read says the
+// owner chose the copies: they count as there, with `record` saying what is wrong ('damaged' or 'unreadable').
 function antigravityState(args, owner = new AntigravityGlobalSkills({ toolkitRoot: args.repoRoot })) {
-  let installed; let copies;
-  try { installed = owner.installed(); copies = owner.hasCopies(); }
-  catch { return { installed: false, copies: false, outOfDate: 0 }; }
+  let installed = false; let copies;
+  try { installed = owner.installed(); } catch { /* not known, so not claimed */ }
+  try { copies = owner.hasCopies(); }
+  catch (error) { return { installed, copies: true, outOfDate: null, record: error.record }; }
   if (!copies) return { installed, copies, outOfDate: 0 };
   // Toolkit's copies that a copy run would change (ManagedSkillCopies.outOfDate). Reading the copies can
   // fail (a link or an unreadable file); that never hides the copies: it shows as null, "could not check".
   try { return { installed, copies, outOfDate: owner.outOfDate() }; } catch { return { installed, copies, outOfDate: null }; }
 }
 
+const RECORD_TROUBLE = Object.freeze({ damaged: "Toolkit's record of them is damaged", unreadable: "Toolkit's record of them cannot be read now" });
+
 function antigravitySkillsOutcome(state) {
+  if (state?.copies && state.record) return `Toolkit's skills are in Antigravity's global skills folder; ${RECORD_TROUBLE[state.record]}, so setup could not check them.`;
   if (state?.copies && state.outOfDate === null) return "Toolkit's skills are in Antigravity's global skills folder; setup could not check whether they match this Toolkit version.";
   if (state?.copies && state.outOfDate) return `Toolkit's skills are in Antigravity's global skills folder; ${state.outOfDate} of Toolkit's copies there are out of date or missing.`;
   if (state?.copies) return "Toolkit's skills are in Antigravity's global skills folder and match this Toolkit version.";
@@ -1410,7 +1418,8 @@ function antigravitySkillsOutcome(state) {
 // Toolkit update.
 function antigravitySkillsRecommendation(state) {
   if (!state?.copies) return { value: 'keep', outcome: 'Leave Antigravity unchanged.', reason: 'The copy is opt-in: choose it if you use Toolkit skills in Antigravity.' };
-  const reason = state.outOfDate === null ? 'You chose to copy them before; setup could not check whether they match this Toolkit version, so it refreshes them.'
+  const reason = state.record ? `You chose to copy them before; ${RECORD_TROUBLE[state.record]}, so setup ${state.record === 'damaged' ? 'rebuilds it and refreshes them' : 'tries again when it copies them'}.`
+    : state.outOfDate === null ? 'You chose to copy them before; setup could not check whether they match this Toolkit version, so it refreshes them.'
     : state.outOfDate ? `You chose to copy them before, and ${state.outOfDate} need refreshing; Keep current refreshes them.`
       : 'You chose to copy them before, and they match this Toolkit version.';
   return { value: 'copy', outcome: "Keep Toolkit's skills in Antigravity current.", reason };
@@ -1515,16 +1524,18 @@ function applyAntigravitySkills(args, owner = new AntigravityGlobalSkills({ tool
   if (choice !== 'copy' && choice !== 'remove') return '';
   try {
     const run = writeLock.run(() => {
+      // Before the answer is saved: with a record that cannot be read nothing can change, so nothing is saved either.
+      const rebuilt = (choice === 'copy' ? [owner] : [owner, n8n]).filter((copies) => copies.rebuildRecord()).length ? RECORD_REBUILT : '';
       offRecord.set('antigravity-skills', choice === 'remove');
       if (choice === 'copy') {
         const result = owner.install();
         notice?.addAntigravity(result.copied.length + (result.pruned?.length || 0));
-        return `${globalCopySummary(result)}.`;
+        return `${rebuilt}${globalCopySummary(result)}.`;
       }
       // Toolkit's n8n skill copies in Antigravity go with them.
       const removed = owner.remove().length + n8n.remove(n8n.antigravityTarget()).length;
       notice?.addAntigravity(removed);
-      return `removed ${removed} Toolkit skill folders.`;
+      return `${rebuilt}removed ${removed} Toolkit skill folders.`;
     });
     return run.held ? `not changed (${refreshHeld(writeLock)}).` : run.value;
   } catch (error) { return `not changed (${copyFailure(error)}).`; }
@@ -1532,6 +1543,7 @@ function applyAntigravitySkills(args, owner = new AntigravityGlobalSkills({ tool
 
 function claudeSubagentDepthOutcome(depth) {
   if (depth?.state === SUBAGENT_DEPTH_STATES.TOOLKIT) return 'Your Claude Code user settings still hold Toolkit\'s old CLAUDE_CODE_MAX_SUBAGENT_SPAWN_DEPTH=1; Toolkit no longer sets it, and setup removes it.';
+  if (depth?.state === SUBAGENT_DEPTH_STATES.OWNER && depth.record_trouble) return `CLAUDE_CODE_MAX_SUBAGENT_SPAWN_DEPTH=${depth.value} is set in your Claude Code user settings; ${depth.record_trouble}, so setup cannot tell yet whether Toolkit set it.`;
   if (depth?.state === SUBAGENT_DEPTH_STATES.OWNER) return `You set CLAUDE_CODE_MAX_SUBAGENT_SPAWN_DEPTH=${depth.value} in your Claude Code user settings yourself; Toolkit leaves it unchanged.`;
   if (depth?.state === SUBAGENT_DEPTH_STATES.DEFAULT) return 'CLAUDE_CODE_MAX_SUBAGENT_SPAWN_DEPTH is not set in your Claude Code user settings, so Claude Code\'s own subagent limit applies.';
   if (depth?.state === SUBAGENT_DEPTH_STATES.UNREADABLE) return `${depth.detail} Toolkit will not change it.`;
@@ -3752,7 +3764,7 @@ function profileOutcomeSummary(delegation) {
 function subagentDepthOutcomeSummary(result) {
   if (!result) return 'unchanged';
   if (result.status === 'held') return `held; ${result.detail} Toolkit did not change it.`;
-  const effect = claudeSubagentDepthOutcome(result);
+  const effect = `${result.record_rebuilt ? "Toolkit's damaged record of this setting was rebuilt and the damaged one kept as a backup; a value it no longer names counts as yours. " : ''}${claudeSubagentDepthOutcome(result)}`;
   return result.changed ? `changed; ${effect}` : `unchanged; ${effect}`;
 }
 

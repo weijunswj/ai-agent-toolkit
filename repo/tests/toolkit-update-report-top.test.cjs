@@ -88,6 +88,8 @@ const CAUSES = [
   ['depth', CLAUDE, checked(failingCheck('depth')), /Claude Code settings need a fix/, null],
   ['env', CLAUDE, checked(failingCheck('env')), /saved keys need a look/, null],
   ['antigravity-skills', CLAUDE, checked(failingCheck('antigravity-skills')), /could not refresh its skills in Antigravity/, /Close Antigravity, then start a new session/],
+  ['copy-records', CLAUDE, checked(failingCheck('copy-records')), /cannot read its record of the skills it copied/, /Say "setup toolkit" in Claude Code/],
+  ['depth-record', CLAUDE, checked(failingCheck('depth-record')), /cannot read its record of Claude Code's subagent limit/, /Say "setup toolkit" in Claude Code/],
   ['dirty working tree', CLAUDE, skipped('dirty working tree'), /did not update, because files in its own folder were changed/, null],
   ['fetch failed', CLAUDE, skipped('fetch failed'), /could not check for updates/, /Check your internet connection\. Toolkit tries again at the next start/],
   ['repo_path does not exist', CLAUDE, skipped('repo_path does not exist'), /did not update, because its own folder is missing or not set up the way it expects/, null],

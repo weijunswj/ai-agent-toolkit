@@ -35,6 +35,8 @@ class OfficialN8nSkills extends ManagedSkillCopies {
       ledgerSchema: LEDGER_SCHEMA,
       // This app's skills folder, plus Antigravity's when the user keeps Toolkit's skills there.
       targets: () => [...(host === ANTIGRAVITY_ONLY ? [] : [path.join(homeDir, ...HOST_TARGETS[host])]), ...(antigravity ? [path.join(homeDir, ...ANTIGRAVITY_TARGET)] : [])],
+      // Every app's copies share the record, so a rebuild from one app looks for the other's too.
+      claimTargets: () => [...Object.values(HOST_TARGETS), ...(antigravity ? [ANTIGRAVITY_TARGET] : [])].map((parts) => path.join(homeDir, ...parts)),
     });
     this.#homeDir = homeDir;
   }

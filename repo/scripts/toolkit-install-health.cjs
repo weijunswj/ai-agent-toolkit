@@ -15,7 +15,8 @@
 // Notices that block nothing: an older saved Projects controller skill, and an older Toolkit copy
 // from the user's claude.ai account in the Claude desktop app (read only; claude.ai alone updates it).
 // At session start only: Toolkit's skill copies in Antigravity, refreshed from the managed checkout
-// once the user chose them in setup (reported only when changed or failed).
+// once the user chose them in setup (reported only when changed or failed), and Toolkit's records of the
+// skills it copied (reported only when one does not read).
 // It never reports Codex's Toolkit state: Codex reports that in its own setup and checks.
 //
 // Usage (session-start hook): node repo/scripts/toolkit-install-health.cjs --session-start [--hub <path>]
@@ -32,7 +33,7 @@ const { ClaudeSubagentDepthSetting, SETTING: DEPTH_SETTING, STATES: DEPTH } = re
 const { ToolkitEnv } = require('./toolkit-env.cjs');
 const { accountCopyBehind, claudeAccountPluginFolders, claudeAccountToolkitVersion } = require('./toolkit-claude-account-copy.cjs');
 const { skillCard, defaultSyncedDir } = require('./toolkit-projects-skill-card.cjs');
-const { AntigravitySessionRefresh, refreshLock, sessionRefreshCheck, sessionRefreshLooked } = require('./toolkit-antigravity-project-skills.cjs');
+const { addSessionRefreshChecks, AntigravitySessionRefresh, refreshLock } = require('./toolkit-antigravity-project-skills.cjs');
 const { InstallChecks } = require('./toolkit-update-report-causes.cjs');
 
 const STATUS = Object.freeze({ PASSED: 'passed', RESTART: 'restart-required', ACTION: 'action-required' });
@@ -255,9 +256,13 @@ class ToolkitInstallHealthCheck {
 
   // Toolkit no longer sets Claude Code's subagent depth (#1466): setup removes the one-layer value Toolkit
   // recorded writing, and keeps a value the owner set. The check reports a leftover Toolkit value.
-  #depthSetting() {
+  // Toolkit's record of writing that value is a check of its own: while it does not read, whose value is there
+  // stays unknown, and setup puts the record right.
+  #depthChecks(found) {
     const depth = this.#depth.inspect();
-    return { ...this.#depthEntry(depth), unread: depth.unread === true };
+    found.add('depth', this.#depthEntry(depth), { unread: depth.unread === true });
+    found.add('depth-record', depth.record_trouble ? this.#check('depth-record', 'Record of the Claude Code depth setting', STATUS.ACTION,
+      `${depth.record_trouble}.`, 'Run `setup toolkit`: it rebuilds a damaged record and keeps the damaged one as a backup.') : null);
   }
 
   #depthEntry(depth) {
@@ -269,6 +274,7 @@ class ToolkitInstallHealthCheck {
       return this.#check('depth', label, STATUS.ACTION, `Toolkit's old ${DEPTH_SETTING}=${depth.value} is still in your Claude Code user settings; Toolkit no longer sets it.`,
         'Run `setup toolkit` to remove it; a value you set yourself is kept.');
     }
+    if (depth.state === DEPTH.OWNER && depth.record_trouble) return this.#check('depth', label, STATUS.PASSED, `${DEPTH_SETTING}=${depth.value} is set; Toolkit cannot tell whether it wrote it.`);
     if (depth.state === DEPTH.OWNER) return this.#check('depth', label, STATUS.PASSED, `your own ${DEPTH_SETTING}=${depth.value} is kept; Toolkit does not change it.`);
     return this.#check('depth', label, STATUS.PASSED, "not set by Toolkit; Claude Code's own subagent limit applies.");
   }
@@ -297,12 +303,12 @@ class ToolkitInstallHealthCheck {
     add('update-record', this.#updateRecord());
     add('helpers', this.#helperPresets(refreshHelpers, projectDirectories));
     add('global-rules', this.#globalRulesCheck());
-    if (topology === 'root-only' || topology === 'broader-native') add('depth', this.#depthSetting());
+    if (topology === 'root-only' || topology === 'broader-native') this.#depthChecks(found);
     if (this.#env) this.#envCheck(found);
     found.add('projects-skill', this.#projectsSkillCheck());
     found.add('account-plugin', this.#accountPluginCheck());
     const refresh = this.#antigravity?.run();
-    if (refresh) found.add('antigravity-skills', sessionRefreshCheck(refresh), { unread: !sessionRefreshLooked(refresh) });
+    if (refresh) addSessionRefreshChecks(found, refresh);
     return { version: this.#expectedVersion, ...found.result() };
   }
 }

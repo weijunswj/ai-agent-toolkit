@@ -1013,3 +1013,18 @@ test('the Toolkit folder: an entry still held when the wait ends is reported fai
   assert.match(results[0].reason, /^Could not remove the Toolkit folder entry .+source: still failing after 300 ms of retries \(EPERM: operation not permitted/);
   assert.equal(fs.readFileSync(path.join(source, 'x'), 'utf8'), 'x');
 });
+
+test('a removal lists copies and a setting whose Toolkit record is damaged as left alone, never as nothing there', t => {
+  const h = fullHome(t);
+  const cut = file => { const bytes = fs.readFileSync(file); fs.writeFileSync(file, bytes.subarray(0, bytes.length >> 1)); };
+  cut(path.join(h.folder, 'n8n-official-skills.json'));
+  cut(path.join(h.folder, 'agent-control', 'claude-subagent-depth.json'));
+  const plan = h.make().plan();
+  const held = key => plan.parts.find(part => part.key === key).items.filter(item => item.action === 'held');
+  assert.match(held('skill_copies')[0].detail, /record of these copies is damaged; run `setup toolkit` first/);
+  assert.match(held('claude_settings')[0].detail, /record of that setting is damaged, so it cannot tell whose value this is/);
+  assert.match(removal.describePlan(plan).join('\n'), /\*\*Skill copies:\*\* skill folders in a record Toolkit cannot read: left alone/);
+  const result = h.make().apply(plan.code);
+  assert.ok(fs.readdirSync(path.join(h.home, '.claude', 'skills')).length > 1, 'the copies stay');
+  assert.equal(result.parts.find(part => part.key === 'skill_copies').held.length, 1);
+});
