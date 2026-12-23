@@ -180,13 +180,15 @@ function fixtureErrors(fixture) {
   if (fixture === undefined) return [];
   if (!fixture || typeof fixture !== 'object' || Array.isArray(fixture)) return ['fixture must be an object'];
   const errors = [];
-  for (const key of Object.keys(fixture)) if (!['repo', 'transcript', 'files', 'owner_session', 'gate_role', 'evidence_merge', 'slow_proposal', 'issue_closure', 'closure_cloud', 'closure_delay_ms', 'start_delay_ms', 'closure_transport', 'bank_open', 'attention_net', 'attention_holder', 'attention_owner_steps', 'desktop_sessions', 'gate_records', 'entrypoint', 'governance_parts', 'slow_ci', 'desktop_self', 'owed_check_aged_hours', 'landing', 'agent_uats', 'agent_uats_read_hours_ago', 'builders', 'side_transcripts', 'parent_live', 'waits', 'lanes', 'gate_chats', 'train_bump_files', 'transcript_older_mb', 'toolkit_link', 'ready_pulls', 'misplaced_class', 'landing_read_ms', 'main_org_workflow', 'closing_reads', 'desktop_folder', 'build_checks'].includes(key)) errors.push(`fixture has unknown key ${key}`);
+  for (const key of Object.keys(fixture)) if (!['repo', 'transcript', 'files', 'owner_session', 'gate_role', 'evidence_merge', 'slow_proposal', 'issue_closure', 'closure_cloud', 'closure_delay_ms', 'start_delay_ms', 'closure_transport', 'bank_open', 'attention_net', 'attention_holder', 'attention_owner_steps', 'desktop_sessions', 'gate_records', 'entrypoint', 'governance_parts', 'slow_ci', 'desktop_self', 'owed_check_aged_hours', 'owed_check_memory', 'landing', 'agent_uats', 'agent_uats_read_hours_ago', 'builders', 'side_transcripts', 'parent_live', 'waits', 'lanes', 'gate_chats', 'train_bump_files', 'transcript_older_mb', 'toolkit_link', 'ready_pulls', 'misplaced_class', 'landing_read_ms', 'main_org_workflow', 'closing_reads', 'desktop_folder', 'build_checks'].includes(key)) errors.push(`fixture has unknown key ${key}`);
   if (fixture.gate_chats !== undefined && fixture.gate_chats !== 'unreadable' && (!Array.isArray(fixture.gate_chats) || !fixture.repo
     || fixture.gate_chats.some(entry => !entry || typeof entry !== 'object' || typeof entry.chat !== 'string' || !['G0', 'G1', 'G2'].includes(entry.gate)
       || (entry.state !== undefined && !require(path.join(ROOT, 'repo', 'scripts', 'toolkit-gate-chats.cjs')).STATES.includes(entry.state)) || [entry.head, entry.branch, entry.plan].filter(value => value !== undefined).length > 1
       || Object.keys(entry).some(key => !['chat', 'gate', 'state', 'head', 'branch', 'plan', 'broken'].includes(key))))) errors.push('fixture.gate_chats is unreadable, or a list of { chat, gate, state?, head|branch|plan?, broken? } with a repository');
   if (fixture.owed_check_aged_hours !== undefined && (!fixture.repo || fixture.repo.governance !== 'enabled' || typeof fixture.owed_check_aged_hours !== 'number'
     || !(fixture.owed_check_aged_hours > 0) || fixture.owed_check_aged_hours > 24 * 30)) errors.push('fixture.owed_check_aged_hours needs an enabled repository and a number of hours above 0, at most 720');
+  if (fixture.owed_check_memory !== undefined && (fixture.repo?.governance !== 'enabled' || !fixture.owed_check_memory || typeof fixture.owed_check_memory !== 'object'
+    || Object.keys(fixture.owed_check_memory).some(key => !['wind_down', 'dropped', 'starts'].includes(key)))) errors.push('fixture.owed_check_memory needs an enabled repository and any of wind_down, dropped and starts');
   if (fixture.slow_ci !== undefined && !['shards', 'lopsided', 'both'].includes(fixture.slow_ci)) errors.push('fixture.slow_ci is shards, lopsided or both: a daily slow-CI result not shown yet');
   if (fixture.agent_uats !== undefined && (!Array.isArray(fixture.attention_net) || !(fixture.agent_uats === 'not-recorded' || (Array.isArray(fixture.agent_uats) && fixture.agent_uats.every(entry => entry && Number.isInteger(entry.issue) && entry.issue > 0 && (entry.pr === undefined || (Number.isInteger(entry.pr) && entry.pr > 0)) && Object.keys(entry).every(key => ['issue', 'pr'].includes(key))))))) errors.push('fixture.agent_uats needs attention_net, and is not-recorded or entries { issue, pr? }');
   if (fixture.builders !== undefined && (!Array.isArray(fixture.attention_net) || !Array.isArray(fixture.builders) || !Array.isArray(fixture.desktop_sessions)
@@ -1238,14 +1240,15 @@ cp.spawnSync = function(file, args, options) {
   // Every file and folder the hooks could change, with its hash. The index and lock files git
   // rewrites when it only reads are left out.
   // The turn-end owed check's memory for this row's session, its last stop moved back `hours`, as if
-  // that long passed since (a memory without a stop time, as an older check wrote it, is left alone).
-  ageOwedCheck(hours) {
+  // that long passed since (one with no stop time keeps none), and with the row's own fields in it. A session with no
+  // memory gets none.
+  changeOwedCheck({ owed_check_aged_hours: hours, owed_check_memory: fields = {} }) {
     const hash = require(path.join(ROOT, 'skills', 'github-program-reconciler', 'scripts', 'programme-checkpoint.cjs')).sessionHash(HOOK_SESSION_ID);
     const file = path.join(this.home, '.ai-agent-toolkit', 'user-state', 'owed-check', `${hash}.json`);
     if (!fs.existsSync(file)) return;
     const memory = JSON.parse(fs.readFileSync(file, 'utf8'));
-    if (!Number.isSafeInteger(memory.stopped_at)) return;
-    fs.writeFileSync(file, `${JSON.stringify({ ...memory, stopped_at: memory.stopped_at - Math.round(hours * 3600000) })}\n`);
+    const aged = hours && Number.isSafeInteger(memory.stopped_at) ? { stopped_at: memory.stopped_at - Math.round(hours * 3600000) } : {};
+    fs.writeFileSync(file, `${JSON.stringify({ ...memory, ...fields, ...aged })}\n`);
   }
 
   snapshot() {
@@ -1323,7 +1326,7 @@ async function runOnHost(row, host, fixture, roots, start) {
     if (!meets(step, host, observed)) return { ...observed, problems: [`sequence step ${index + 1} did not meet its expectation: ${failureKind(step, host, observed)}`], unheard: unheard(step, host, observed) };
     if (step.transcript_after) fixture.appendTranscript(step.transcript_after);
     if (step.reopens) require(path.join(ROOT, 'repo', 'tests', 'support', 'hook-pack-reopened-tasks.cjs')).reopen(fixture.dir, step.reopens);
-    if (row.fixture?.owed_check_aged_hours) fixture.ageOwedCheck(row.fixture.owed_check_aged_hours);
+    if (row.fixture?.owed_check_aged_hours || row.fixture?.owed_check_memory) fixture.changeOwedCheck(row.fixture);
   }
   const pluginRoot = roots.forFault(row.fault);
   const event = row.event || 'PreToolUse';

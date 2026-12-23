@@ -913,7 +913,7 @@ function unrecordedTurns(root, nowMs, deps) {
 // The list, local files first: everything this computer holds is worked out before any live read, so a slow
 // computer still gets it (`gate`, toolkit-owed-live-reads.cjs LiveGate). What could not be read goes to
 // `unread` (toolkit-owed-unread.cjs), whose items the caller adds once every read is done.
-function owedList({ root, repository, transcript, cache, cacheModule, refreshing = false, self, env, deps, unread = new UnreadReads(), gate = new LiveGate(), checkDue, tasks, ended = [] }) {
+function owedList({ root, repository, transcript, cache, cacheModule, refreshing = false, self, env, deps, unread = new UnreadReads(), gate = new LiveGate(), checkDue, tasks, sessionId = null, ended = [], dropped = [] }) {
   const command = args => require('./toolkit-user-state.cjs').programmeCommand(args, { userHome: deps.home });
   const nowMs = deps.nowMs ?? Date.now();
   const controller = Boolean(transcript && transcript.controller);
@@ -927,7 +927,7 @@ function owedList({ root, repository, transcript, cache, cacheModule, refreshing
   const recorded = transcript ? cacheModule.readGateSessions(repository, deps) : [];
   const working = new WorkingChats(cache, recorded);
   // Read first: a start item a waiting launch already covers is not owed (#2069 S2, coverOf).
-  let waitingRead = waitingLaunches().turnEnd({ transcript, side, recorded, nowMs, ended });
+  let waitingRead = waitingLaunches().turnEnd({ transcript, side, recorded, nowMs, ended, dropped });
   unread.addAll(waitingRead.notes);
   // So is one the owner said No to: only they bring it up again (`denied`, the held starts).
   let cover = waitingLaunches().coverOf(waitingRead.entries, waitingRead.denied);
@@ -979,6 +979,7 @@ function owedList({ root, repository, transcript, cache, cacheModule, refreshing
   // The live reads, and what is judged from them.
   const landing = controller ? landingRead({ root, repository, env, deps, gate }) : { read: false, items: [], notes: [] };
   unread.addAll(landing.notes);
+  if (landing.read && sessionId) new (require('./toolkit-claude-held-merge-store.cjs').HeldMerges)(stateFile(sessionId, { home: deps.home }), nowMs).keepOpen(repository, landing.open.map(pr => pr.number));
   if (landing.failed) unread.live(landing.failed.what, landing.failed);
   // A builder whose every pull request has a verdict at the head it returned waits for no review, whoever gave it.
   for (const item of items.filter(entry => entry.covers?.length && (!entry.parked || entry.unmatched) && entry.covers.every(key => (landing.posted || []).some(one => `${one.number}:${one.head}` === key && Date.parse(one.at) > entry.since)))) {
@@ -1148,7 +1149,7 @@ const LIVE_WORK = 'If it refuses because the session still has live work, first 
 // An owner test nobody needed to ask for (#1390): evidence the controller can read may already settle it.
 const UAT_EVIDENCE = 'Before naming an owner test (UAT), check whether evidence you can read settles it (an agent UAT that passed, the merged pull request\'s UAT: line, the checks at its head); if it does, record that instead of asking.';
 const SECTIONS = Object.freeze({
-  waitmiss: { title: 'Owner turn ended without the waiting session starts', step: () => `Start each first at the owner's next message, before any other tool call, with its same title and brief (${waitingLaunches().listCommand()} prints them); the prompt hook lists them at the top of that turn. Never retry it in this turn: a start after this stop may be refused because of the stop. While starts wait keep chained background work short: an owner message sent into a running turn opens no turn. It is not the owner's step: keep it off the Needs you list: the owner owes no go-ahead for it.` },
+  waitmiss: { title: 'Owner turn ended without the waiting session starts', step: () => `Start each first at the owner's next message, before any other tool call, with its same title and brief (${waitingLaunches().listCommand()} prints them); the prompt hook lists them at the top of that turn. Never retry it in this turn: a start after this stop may be refused because of the stop. While starts wait keep chained background work short: an owner message sent into a running turn opens no turn. Drop one no longer wanted (the same list says how). It is not the owner's step: keep it off the Needs you list: the owner owes no go-ahead for it.` },
   declined: { title: 'Work that waits on a start the owner said no to', step: () => waitingLaunches().HELD_STEPS.declined },
   winddown: { title: 'This chat\'s transcript passed the owed check\'s read window', step: () => `Ask the owner once, in plain words, whether to wind this chat down and hand over to a fresh controller chat; this check never asks again in this chat. Record their answer: \`${windDownCommand('yes')}\` or \`${windDownCommand('no')}\`. On yes this chat starts no new gate or session, lets the ones in flight finish their turns and lands what is ready, and this check asks for the handover at the first quiet point (no landing in flight, no session this chat started still working). On no nothing more is asked.` },
   windstart: { title: 'Sessions started after the owner chose to wind down', step: () => 'The owner chose to wind this chat down: start no new gate or session here. Let each one listed finish its turn or stop it; new work waits for the next controller chat.' },
@@ -1317,7 +1318,7 @@ function pruneOld(stamp) {
   try {
     const newest = fs.statSync(stamp).mtimeMs;
     for (const name of fs.readdirSync(folder)) {
-      if (!/\.(?:permissions|waiter|tmp)$/.test(name)) continue;
+      if (!/\.(?:permissions|waiter|tmp|draft)$/.test(name)) continue;
       const file = path.join(folder, name);
       try { if (newest - fs.statSync(file).mtimeMs > STAMP_KEEP_MS) fs.rmSync(file, { force: true }); } catch { /* the next new chat tries again */ }
     }
@@ -1450,7 +1451,7 @@ function owedCheck(input, deps = {}) {
   const cacheAgeMs = cache ? nowMs - Date.parse(cache.as_of) : 0;
   if (transcript && cacheAgeMs > CACHE_OLD_MS) unread.add('cache-old', `the attention cache is ${cacheModule.ageText(cacheAgeMs)} old, though a background refresh should run every hour`);
   const command = args => require('./toolkit-user-state.cjs').programmeCommand(args, { userHome: deps.home });
-  const owed = transcript ? owedList({ root, repository, transcript, cache, cacheModule, refreshing, self, env, deps, unread, gate, checkDue: session => turn.checkDue(session), tasks: input.background_tasks, ended: waitingLaunches().endedOf(previous) }) : { items: [], waiting: [], ended: waitingLaunches().endedOf(previous) };
+  const owed = transcript ? owedList({ root, repository, transcript, cache, cacheModule, refreshing, self, env, deps, unread, gate, checkDue: session => turn.checkDue(session), tasks: input.background_tasks, sessionId, ended: waitingLaunches().endedOf(previous), dropped: waitingLaunches().droppedOf(previous) }) : { items: [], waiting: [], ended: waitingLaunches().endedOf(previous) };
   // The owner steps lead the list; they need the transcript too, since only a controller's chat shows them.
   const owner = transcript ? ownerStepsDue({ cache, cacheModule, env, deps, nowMs }) : { items: [], lines: [], notes: [] };
   unread.addAll(owner.notes);
@@ -1475,7 +1476,8 @@ function owedCheck(input, deps = {}) {
   const parks = owed.automated ? owed.items.filter(item => item.section === 'park') : [];
   owed.items = owed.items.filter(item => !parks.includes(item));
   const untried = owed.turned ? turn.open([...owed.items, ...parks]).items.filter(item => item.name) : [];
-  if (owed.waiting.length + untried.length) lines.push({ step: 'next-message-starts', text: waitingLaunches().line(owed.waiting, untried) });
+  const starts = windDown.startsOf(owed.waiting);
+  if (starts.length + untried.length) lines.push({ step: 'next-message-starts', text: waitingLaunches().line(starts, untried) });
   const owners = addOwnerLines(lines);
   if (owners.unbuilt.length && ownerStartedChat(env, deps)) unread.add('owner-line', owners.unbuilt.map(({ text }) => `a line for the owner could not be shown to them: "${oneLine(text, 200)}"`).join('; '));
   const given = { attention: command('attention'), show: args => command(`show ${args}`), record: command('gate-session --issue <n> --assignment <id> --host claude-code --host-session <session_id>'),
@@ -1512,7 +1514,7 @@ function owedCheck(input, deps = {}) {
   const remember = () => {
     const wind = (judged.decision.list ? windDown.after(judged.items, nowMs) : windDown).state;
     return { ...turn.after(judged.decision, judged.items, { liveFailed: unread.liveFailed, slow: gate.slow || cutOff, finishedAt: clock() }), ...(untried.length ? { starts: untried.map(({ name, id }) => ({ name, ...(id ? { id } : {}) })) } : {}),
-      ...(owed.ended.length ? { ended: owed.ended } : {}), ...(owed.waiting.length ? { refused: owed.waiting.map(({ title, at, proposal, fallback }) => ({ title, at, ...(proposal ? { proposal } : {}), ...(fallback ? { fallback } : {}) })) } : {}), ...(Object.values(wind).some(value => value !== null) ? { wind_down: wind } : {}) };
+      ...waitingLaunches().toKeep(owed, previous),...(Object.values(wind).some(value => value !== null) ? { wind_down: wind } : {}) };
   };
   const prepared = memory.prepare(remember());
   if (!prepared && says.saved) {
@@ -1530,7 +1532,7 @@ function owedCheck(input, deps = {}) {
     // Findings read live just now carry no cache age.
     const cacheAge = !rechecked && cacheAgeMs > cacheModule.STALE_MS ? cacheModule.ageText(cacheAgeMs) : null;
     const reason = decision.list
-      ? [reasonText(items, command, { cacheAge, waiting: owed.waiting, landing: owed.landing, automated: owed.automated === true, notes: unread.notes, waits: waiting, passed: decision.passed.length, refs: decision.refs, cutOff, questions: asked.open }), reply?.note]
+      ? [reasonText(items, command, { cacheAge, waiting: starts, landing: owed.landing, automated: owed.automated === true, notes: unread.notes, waits: waiting, passed: decision.passed.length, refs: decision.refs, cutOff, questions: asked.open }), reply?.note]
       : [reply.note, require('./toolkit-owner-questions.cjs').stopText(asked.open), ...(reads.length ? [`${SECTIONS.reads.title}:\n${reads.map(item => `- ${item.text}`).join('\n')}`] : [])];
     return { outcome: !decision.list ? reply.outcome : afterStop ? 'SENT_BACK' : 'BLOCK', output: { decision: 'block', reason: reason.filter(Boolean).join('\n\n') }, commit };
   }
@@ -1592,7 +1594,7 @@ function commandMain(owner, name, args, deps) {
     return CLI_SESSION.test(sessionId) ? chatMemory(sessionId, deps) : null;
   };
   const refusal = `toolkit-owed-check-hook.cjs ${name} needs this chat's session id: run it from this chat's own shell (CLAUDE_CODE_SESSION_ID), or pass --session <session id> (the Claude Code session id, not the desktop app's local_ one).\n`;
-  return owner.command(args, { memory, refusal, nowMs: deps.nowMs ?? Date.now(), stdout: deps.stdout || process.stdout, stderr: deps.stderr || process.stderr });
+  return owner.command(args, { memory, refusal, leftOut: kept => waitingLaunches().leftOut(kept), nowMs: deps.nowMs ?? Date.now(), stdout: deps.stdout || process.stdout, stderr: deps.stderr || process.stderr });
 }
 const windDownMain = (args, deps = {}) => commandMain(WindDown, 'wind-down', args, deps);
 const waitMain = (args, deps = {}) => commandMain(TurnEnd, 'wait', args, deps);
