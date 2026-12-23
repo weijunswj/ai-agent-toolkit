@@ -71,7 +71,7 @@ const FINDING_FACTS_READERS_SINCE = '3.344.0';
 // The first release whose readers know a rows comment that was found but not counted, and comments that could not be read
 // (`notes` and `comments` in the facts of a ROWS_UNTICKED, #1808 row 286); an older copy refuses the document. They are
 // stored only once the binding's min_toolkit is at or above it; the merge bump sets it to the release that ships those readers.
-const NOT_COUNTED_READERS_SINCE = '3.345.0';
+const NOT_COUNTED_READERS_SINCE = '3.346.0';
 
 // True when every Toolkit copy the binding lets run here reads what `since` added: the binding's
 // min_toolkit is at or above it.
