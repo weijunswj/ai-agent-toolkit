@@ -19,7 +19,8 @@ const { BuildLinks } = require('./toolkit-owed-builds.cjs');
 
 // A parked gate with no live work it may be for is named for archiving once it waited this long.
 const UNUSED_MS = 48 * 60 * 60 * 1000;
-// A builder is at work until this long after its last move, however long ago it started.
+// A builder counts as at work until this long after its last move, however long ago it started. No text says it is: one that
+// moved an hour ago may have stopped, as toolkit-owed-checks-done.cjs then says.
 const ACTIVE_MS = 24 * 60 * 60 * 1000;
 
 // How to park a gate, and how to set a parked one going; one home for every text that says either.
@@ -276,7 +277,7 @@ class ParkedGates {
         const posted = this.#posted(launch.at, prs, landing);
         if (covered(prs) || posted === 'PASS') continue;
         if (posted) add(`review:${launch.session}:1`, `the recheck of ${named(prs)}`, this.#freeId(base(prs)), `${NEXT_ROUND[posted]} and nobody is parked for the next round`);
-        else add(`review:${launch.session}`, `the review of ${named(prs)}`, this.#freeId(base(prs)), 'its builder is at work and no review is parked beside it');
+        else add(`review:${launch.session}`, `the review of ${named(prs)}`, this.#freeId(base(prs)), 'its build is not finished and no review is parked beside it');
         continue;
       }
       const reviews = this.#lastReviews(started, prs);

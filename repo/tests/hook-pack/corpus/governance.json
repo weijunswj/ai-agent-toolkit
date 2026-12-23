@@ -7079,7 +7079,7 @@
         "reason": "toolkit-owed-check-hook",
         "context_contains": [
           "Gates to start now, parked, so each begins with no owner turn (2):",
-          "- the review of #7, built by g1-7-lanes (assignment id g2-7-1): its builder is at work and no review is parked beside it",
+          "- the review of #7, built by g1-7-lanes (assignment id g2-7-1): its build is not finished and no review is parked beside it",
           "- the recheck of PR #6 (#7) (assignment id g2-7-pr6-2): its first review is at work and nobody is parked in case it fails"
         ]
       },
@@ -7335,7 +7335,7 @@
         "reason": "toolkit-owed-check-hook",
         "context_contains": [
           "Gates to start now, parked, so each begins with no owner turn (1):",
-          "- the review of PR #5 (#7) (assignment id g2-7-pr5-1): its builder is at work and no review is parked beside it"
+          "- the review of PR #5 (#7) (assignment id g2-7-pr5-1): its build is not finished and no review is parked beside it"
         ],
         "context_excludes": [
           "Ready for the next gate"

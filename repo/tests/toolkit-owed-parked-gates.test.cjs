@@ -153,10 +153,10 @@ const parkOf = fx => sectionOf(fx.run(), PARK);
 
 test('red-first (a) and (c): in a turn the app allows starts in, a builder at work with no review parked is named with a free id', t => {
   const park = parkOf(parkCase(t));
-  assert.equal(items(park), '- the review of PR #21 (#11) (assignment id g2-11-pr21-1): its builder is at work and no review is parked beside it');
+  assert.equal(items(park), '- the review of PR #21 (#11) (assignment id g2-11-pr21-1): its build is not finished and no review is parked beside it');
   assert.ok(park.includes(`The app allows session starts in this turn and only messages in most later ones, so start each now: its brief holds the line \`${HOLD}\``), park);
   // Before the pull request exists the id names the task alone.
-  assert.equal(items(parkOf(parkCase(t, { doc: { ...AT_WORK, prs: [] } }))), '- the review of #11 (assignment id g2-11-1): its builder is at work and no review is parked beside it');
+  assert.equal(items(parkOf(parkCase(t, { doc: { ...AT_WORK, prs: [] } }))), '- the review of #11 (assignment id g2-11-1): its build is not finished and no review is parked beside it');
   // An id once used here is never given again, the launched, the refused and the recorded ones included.
   const used = parkCase(t, { then: fx => { fx.record(null, 'g2-11-pr21-1', { issue: 11, closed: true }); return []; } });
   assert.match(items(parkOf(used)), /assignment id g2-11-pr21-2\)/);
@@ -251,7 +251,7 @@ test('red-first (a) and (c): a builder that started days ago still gets its revi
     const result = fx.run();
     return Object.fromEntries([['park', PARK], ['side', SIDE], ['ready', READY]].map(([key, title]) => [key, items(sectionOf(result, title))]));
   };
-  assert.match(run({}).park, /^- the review of PR #21 \(#11\) \(assignment id g2-11-pr21-1\): its builder is at work/);
+  assert.match(run({}).park, /^- the review of PR #21 \(#11\) \(assignment id g2-11-pr21-1\): its build is not finished/);
   const failed = run({ then: fx => { gate(fx, 51, 'G2', 'g2-11-pr21-1', { hoursAgo: 30 }); fx.record(51, 'g2-11-pr21-1', { issue: 11 }); return [closed(fx, 51, FAILED[0])]; } });
   assert.equal(failed.park, recheck('its review failed'));
   const parked = fx => { gate(fx, 51, 'G2', 'g2-11-pr21-1', { held: true, hoursAgo: 50 }); return [builder(51, { prs: [], completedTurns: 1, ...DAYS })]; };
@@ -910,14 +910,14 @@ test('red-first (#1808 row 251): where no parked review says its build the line 
   // Parked beside builds at work, neither named nor neutral ones are asked for a second time under new ids.
   for (const then of [two, fx => [parkedReview(fx, 51, 'g2-11-answers'), parkedReview(fx, 52, 'g2-11-lanes')]]) assert.equal(items(sectionOf(twoBuilds(t, { by: 'owner', then }).run(), PARK)), '');
   // With one neutral review for two builds, the second build still wants its own.
-  assert.equal(items(sectionOf(twoBuilds(t, { by: 'owner', then: fx => [parkedReview(fx, 51, 'g2-11-1')] }).run(), PARK)), '- the review of PR #22 (#11) (assignment id g2-11-pr22-1): its builder is at work and no review is parked beside it');
+  assert.equal(items(sectionOf(twoBuilds(t, { by: 'owner', then: fx => [parkedReview(fx, 51, 'g2-11-1')] }).run(), PARK)), '- the review of PR #22 (#11) (assignment id g2-11-pr22-1): its build is not finished and no review is parked beside it');
   // A verdict at the head it returned settles the line, whoever was parked.
   assert.doesNotMatch(items(sectionOf(twoBuilds(t, { ready: [1, 2], then: fx => { posted(fx, 'PASS'); return two(fx); } }).run(), READY)), /PR #21/);
 });
 
 test('red-first (#1808 row 254): a builder with no pull request yet is asked for its own review while another build\'s review of the task runs', t => {
   const run = then => items(sectionOf(twoBuilds(t, { by: 'owner', docs: [{ prs: [] }, {}], then }).run(), PARK));
-  const own = '- the review of #11, built by g1-11-lanes (assignment id g2-11-1): its builder is at work and no review is parked beside it';
+  const own = '- the review of #11, built by g1-11-lanes (assignment id g2-11-1): its build is not finished and no review is parked beside it';
   const other = '- the recheck of PR #22 (#11) (assignment id g2-11-pr22-2): its first review is at work and nobody is parked in case it fails';
   assert.equal(run(fx => { gate(fx, 51, 'G2', 'g2-11-pr22-1', { hoursAgo: 3 }); fx.record(51, 'g2-11-pr22-1', { issue: 11 }); return [review(fx, 51)]; }), [own, other].join('\n'));
   // A start of the other build's review that waits for the owner's message is not this one's either.
@@ -999,7 +999,7 @@ test('red-first (PR 2307 G2 M1): a review that does not say its build is the onl
 });
 
 test('red-first (PR 2307 G2 M1): a merge train\'s review is no build\'s review, parked, waiting to start or gone by its go-ahead', t => {
-  const ask = '- the review of PR #21 (#11) (assignment id g2-11-pr21-1): its builder is at work and no review is parked beside it';
+  const ask = '- the review of PR #21 (#11) (assignment id g2-11-pr21-1): its build is not finished and no review is parked beside it';
   const FORMS = [['g2-11-train40', TRAIN], ['g2-11-7', TRAIN], ['g2t-11-next-train', ''], ['g2-11-7', 'Job: a delta review of merge train PR 40 at the head the controller names.\nMembers https://github.com/toolkit-test-fixture/owed/pull/21.']];
   const parked = (id, text) => fx => { gate(fx, 51, 'G2', id, { held: true, hoursAgo: 3, extra: text }); return [builder(51, { prs: [], completedTurns: 1 })]; };
   const waits = (id, text) => fx => { fx.call({ name: START, hoursAgo: 2, error: true, result: DENIED, input: { title: 'Train', prompt: `Gate: G2\nRoute: owner-claude REVIEWER fixture-model/xhigh\nAssignment: ${id}\n${text}\n${HOLD}` } }); return []; };
@@ -1192,4 +1192,23 @@ test('red-first (a): a gate that starts at once is followed by the step that par
   const off = note('', false);
   assert.match(off, /it binds to assignment g1-11-a1|It binds to assignment g1-11-a1/);
   assert.doesNotMatch(off, /In this same turn/, 'nothing new is said where governance is off');
+});
+
+// The turn end names a build whose checks finished with no hand-over (toolkit-owed-checks-done.cjs) and pairs chats with
+// builds here, from the same chats: both read one builder in one turn end, and neither may say the other is wrong.
+test('red-first (#1808 rows 254 and 258): a quiet builder whose checks finished is never called at work beside the line that says it stopped, and its parked review waits', t => {
+  const DONE = 'Builds whose checks finished with no hand-over (read live from GitHub)';
+  const quiet = { prs: [{ prNumber: 21, state: 'OPEN', repo: 'toolkit-test-fixture/owed', own: true }], ...AT_WORK };
+  const run = then => {
+    const fx = twoBuilds(t, { ids: ['g1-11-lanes'], by: 'owner', docs: [quiet], then });
+    fx.github.addPr(21, { head: READY_HEAD, contexts: GREEN_RUN, createdAt: iso(NOW - 4 * HOUR) });
+    return fx.run();
+  };
+  const alone = run();
+  assert.match(items(sectionOf(alone, DONE)), /^- PR #21 at ccccccc: every check finished 60 minutes ago \(all passed\), and its builder Gate 1 \(session_id \S+\) has not handed over$/);
+  assert.equal(items(sectionOf(alone, PARK)), '- the review of PR #21 (#11) (assignment id g2-11-pr21-1): its build is not finished and no review is parked beside it');
+  // Its own review, parked, is neither woken nor listed as finished: the build still owes its hand-over.
+  const parked = run(fx => [parkedReview(fx, 51, 'g2-11-9', 'Task: #11, built by g1-11-lanes.')]);
+  assert.match(items(sectionOf(parked, DONE)), /^- PR #21 /);
+  for (const title of [PARK, READY, SIDE]) assert.doesNotMatch(items(sectionOf(parked, title)), /Gate 51|PR #21/, title);
 });
