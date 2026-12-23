@@ -17,7 +17,7 @@ const timedOut = () => ({ status: null, signal: 'SIGTERM', stdout: '', stderr: '
 const quoted = (first, then) => `You said ${first}, then: "${then}".`;
 
 // A governed repository with a settings fix to ask about. `during` runs inside a protection read, and `busy` makes
-// every one run out of time. `refuse` makes GitHub refuse the write, so the owner's yes still stands after it.
+// every one run out of time. `refuse` stops the write before GitHub has it (`gh` could not start), so the owner's yes still stands after it.
 function repository(t, { refuse = false } = {}) {
   const ctx = governedSince(t);
   const github = fakeGitHub(ctx);
@@ -25,7 +25,7 @@ function repository(t, { refuse = false } = {}) {
   const load = { during: null, busy: false, refuse, tries: 0 };
   ctx.cli = { ...ctx.cli,
     protectionReader: slug => { load.during?.(); return load.busy ? protection.ghProtectionReader(slug, { spawn: timedOut }) : read(slug); },
-    protectionWriter: (...args) => { load.tries += 1; return load.refuse ? { ok: false, reason: 'server-error' } : write(...args); } };
+    protectionWriter: (...args) => { load.tries += 1; return load.refuse ? { ok: false, reason: 'gh-unavailable', untouched: true } : write(...args); } };
   return { ctx, github, load };
 }
 // The agent sends `answer` with the ticket the owner's message came with.
@@ -59,7 +59,7 @@ function removeChat(t, ctx, names = [SLUG], { recorded = true, pointer = true, t
     return r.lines.join('\n');
   };
 }
-// A repository whose settings fix the owner agreed to and GitHub refused, so that yes stands.
+// A repository whose settings fix the owner agreed to and Toolkit could not send, so that yes stands.
 async function agreed(t) {
   const all = repository(t, { refuse: true });
   await run(all.ctx, ['setup']);

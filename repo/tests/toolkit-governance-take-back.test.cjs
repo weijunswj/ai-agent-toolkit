@@ -17,12 +17,12 @@ const STILL = /^1\. \*\*Question: Still go ahead\?\*\*$/m;
 const SETTINGS = /\*\*Question: Fix the drifted GitHub settings\?\*\*/;
 const UPDATE = /\*\*Question: Bring the programme file up to date\?\*\*/;
 
-// The settings fix, with GitHub refusing the write.
+// The settings fix, whose write never reaches GitHub (`gh` could not start).
 function settingsRefused(t) {
   const ctx = governedSince(t);
   fakeGitHub(ctx);
   const tries = [];
-  ctx.cli = { ...ctx.cli, protectionWriter: (...args) => { tries.push(args); return { ok: false, reason: 'server-error' }; } };
+  ctx.cli = { ...ctx.cli, protectionWriter: (...args) => { tries.push(args); return { ok: false, reason: 'gh-unavailable', untouched: true }; } };
   return { ctx, tries };
 }
 // The programme file update. GitHub makes its pull request only where `github.made`, and never answers.
@@ -66,7 +66,9 @@ test('red-first: the same for the programme file update, answered 1B or in words
     const { ctx, tries } = updateRefused(t);
     assert.match((await run(ctx, ['setup'])).out, UPDATE);
     await reply(ctx, '1A');
-    assert.match((await reply(ctx, words)).out, /^Programme file: not updated\. Nothing was written; Toolkit asks again next time\.$/m, words);
+    const { out } = await reply(ctx, words);
+    assert.match(out, /^Since Toolkit showed it, your yes started writing \(just now\), and Toolkit has no note of what it wrote\./m, 'GitHub never answered');
+    assert.match(out, /^Programme file: left as it is now\. Nothing more was written; Toolkit asks again next time\.$/m, words);
     askAgain(ctx);
     assert.match((await run(ctx, ['setup'])).out, UPDATE, words);
     assert.equal(tries.length, 1, words);
@@ -96,7 +98,7 @@ test('red-first: a no said in a message that got no ticket is asked about before
   assert.doesNotMatch(says(ctx, 'actually, do not touch the programme file'), /--ticket/);
   askAgain(ctx);
   const next = await run(ctx, ['setup']);
-  assert.ok(next.out.includes('then: "thanks" and "actually, do not touch the programme file". Nothing was written.'), next.out);
+  assert.ok(next.out.includes('then: "thanks" and "actually, do not touch the programme file". Nothing more was written.'), next.out);
   assert.match(next.out, STILL);
   assert.equal(tries.length, 1);
 });
@@ -111,7 +113,7 @@ test('red-first: the same for the instruction copies cleanup', async t => {
   const busy = ['rmSync', 'writeFileSync'].map(name => t.mock.method(fs, name, refuse(fs[name])));
   await reply(ctx, 'clean up copies');
   busy.forEach(mock => mock.mock.restore());
-  assert.match((await reply(ctx, 'do not clean up copies')).out, /^Toolkit instruction copies: not removed\. Nothing was written\.$/m);
+  assert.match((await reply(ctx, 'do not clean up copies')).out, /started writing \(just now\), and Toolkit has no note of what it wrote\.[^]*\nToolkit instruction copies: left as it is now\. Nothing more was written\.$/m);
   askAgain(ctx);
   assert.match(rowOf((await run(ctx, ['setup'])).out, 'Toolkit instruction copies'), /say clean up copies/);
   assert.ok(fs.readFileSync(copy, 'utf8') === ctx.copy, 'still there');
