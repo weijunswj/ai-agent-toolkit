@@ -1,5 +1,36 @@
 # Toolkit Changelog
 
+## 3.344.0
+
+### Fixed
+
+- **The merge hold reads more of a shell command as the shell does:** a session launch whose text holds the letters merge, or an API merge, is now refused where one of these stood before it and hid it:
+  - A quote or a comment mark in a `${...}`, in a command inside one, or in an index that holds an index.
+  - `${ command; }`, `${x~y}`, a `case`, and a PowerShell comment glued to a value or right before `&`.
+  - Two documents opened on one line, or a PowerShell here-string with more behind it.
+- **Text piped to a group is read as a script for each shell in it:** `echo ... | (true; sh)`, a loop that runs each line it reads, and text printed in a loop, an `if` or a `case` that is piped to a shell.
+- **The second document on a line is read as a document:** its text no longer counts as commands, and a pull request body given that way is checked for closing words.
+- **One reader says where a document in a command starts and ends:** a launch or an issue close after one is no longer hidden by a shift (`1<<B`), brackets, a backtick span, a marker with quotes or signs in it, a here-string with more glued to it, or a `<<` that PowerShell takes as text. Where the reader cannot tell, the text counts as commands.
+- **A document given to a shell inside a group is read as its script:** `{ sh <<A; }`, and one whose group is piped to a shell further down.
+- **Text a PowerShell loop only prints starts nothing:** `% { $_ }` passes, and `% { & $_ }` is still refused.
+- **Long runs of one escape character, and many documents in one backtick span, are read in step with their length.**
+- **Known gaps named:** a launch given to a shell by `xargs -I{} sh -c '{}'` or by a function that reads its input, and a gh call built by trimming a document's text.
+
+### Added
+
+- **A next step that went stale is found when a gate moves:** the stale next action finding used to look only at the last merge and close. It now also comes up when a gate returned, a review verdict was posted or a pull request opened after the step was set, on the task's own job or any slice (a slice's merge too), and it names the event and its time. A step set after the event, or by the command that recorded it, stays quiet, and so does a pull request opened by a builder still at work until that builder's gate ends. A read that failed never clears it.
+- **A merged slice whose review was never accepted no longer stays on the board:** a refresh pass retires the gate where its pull request merged, every chat of it is closed and the newest verdict at the merged head is a PASS. Anything less raises one finding, `GATE_LEFT_OPEN`, that names the slice, the assignment, the pull request and the reason. A gate still at work, an open pull request or an unread verdict is never retired, a next step that is the owner's keeps its words, and the reviewer on record stays: a builder is never written down as one.
+- **The attention list shows what a finding was raised for:** `attention`, `trace <n>`, the handover file and the turn-end status print the facts of `ROWS_UNTICKED`, `BOARD_ROW_STALE`, `NEXT_ACTION_STALE` and `GATE_LEFT_OPEN`: which rows of which merged pull request, which board fact, which event and when. The turn-end status now lists the two stale board findings too. New facts alone reopen no answered finding.
+- **A reopened finding says why its clock started again:** it names what opened it (the pull request and its merge time, a close, new blockers or its condition coming back) and how often it was answered before. One that nobody answered, that drops out of a pass and is back within a day, keeps its earlier clock.
+
+### Older copies must update
+
+- **Governed repositories raise min_toolkit to this release:** it adds the readers gate `FINDING_FACTS_READERS_SINCE` and what waits for it, all of which older copies refuse:
+  - The finding code `GATE_LEFT_OPEN`, with the facts `pr`, `job` and `why` (`no_verdict`, `failed`, `other_head`, `unread`, `unproven`, `open_pr` or `return_waiting`).
+  - Facts in the `diagnostics` of `ROWS_UNTICKED` (`list` of `pr`, `why` as `unlined`, `unticked` or `shared`, `rows` and `more`), of `BOARD_ROW_STALE` (`list` of `why` as `blocked_task_closed`, `blocked_pr_merged`, `own_pr_merged`, `blocker_met`, `issue_closed`, `pr_merged`, `pr_closed` or `uat_no_result`, `number` and `at`) and of `NEXT_ACTION_STALE` (`set_at`, `at`, `pr`, `job` and `event` as `merge`, `close`, `returned`, `verdict` or `opened`).
+  - The finding key `history`, also on a kept answer: `answered`, `since` and `reopened` with its `why` (`merge`, `close`, `blockers`, `event` or `back`), `at` and `pr`.
+  - The gate return key `at` and the slice key `next_action_at`.
+
 ## 3.343.5
 
 ### Changed
