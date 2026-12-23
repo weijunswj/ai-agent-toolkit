@@ -8,6 +8,7 @@ const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
 const { spawnSync } = require('node:child_process');
+const { after } = require('node:test');
 const { BRIDGE_VERSION } = require('../../scripts/toolkit-local-bridge.cjs');
 
 const repoRoot = path.resolve(__dirname, '..', '..', '..');
@@ -102,6 +103,43 @@ function staleManagedCheckout(root) {
   return { origin, seed, managed, upstream: git(seed, ['rev-parse', 'HEAD']) };
 }
 
+// One sample for the tests of a file, in a folder of its own beside their homes: making it copies and commits
+// some 450 files, which took a third of that file's time on Windows. A test that ends puts the managed
+// checkout back one commit behind its origin. Use it only to update the checkout: a test that changes the
+// origin or the seed makes its own (staleManagedCheckout), and one that updates it more than once calls reset().
+const idle = [];
+after(() => { for (const sample of idle.splice(0)) fs.rmSync(sample.root, { recursive: true, force: true }); });
+function sharedManagedCheckout(t) {
+  const sample = idle.pop() || newSample();
+  t.after(() => {
+    // A checkout that cannot be put back exactly is never handed on: the next test makes its own.
+    try { sample.reset(); } catch (error) { fs.rmSync(sample.root, { recursive: true, force: true }); t.diagnostic(`the shared checkout was not reused: ${error.message}`); return; }
+    idle.push(sample);
+  });
+  return { origin: sample.origin, managed: sample.managed, upstream: sample.upstream, reset: sample.reset };
+}
+
+function newSample() {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'toolkit-auto-update-'));
+  const { origin, managed, upstream } = staleManagedCheckout(root);
+  const config = path.join(managed, '.git', 'config');
+  const state = () => ({
+    config: fs.readFileSync(config, 'utf8'),
+    refs: git(managed, ['for-each-ref', '--format=%(HEAD) %(objectname) %(refname)']),
+    status: git(managed, ['status', '--porcelain', '--ignored']),
+    origin: git(origin, ['rev-parse', 'main']),
+  });
+  const start = state();
+  const stale = git(managed, ['rev-parse', 'HEAD']);
+  const reset = () => {
+    git(managed, ['checkout', '-q', '-f', '-B', 'main', stale]);
+    git(managed, ['update-ref', 'refs/remotes/origin/main', stale]);
+    for (const name of ['FETCH_HEAD', 'ORIG_HEAD']) fs.rmSync(path.join(managed, '.git', name), { force: true });
+    assert.deepEqual(state(), start, 'the shared checkout is behind its origin again');
+  };
+  return { root, origin, managed, upstream, reset };
+}
+
 function recordCheckout(root, managed, origin, extra = {}) {
   const hub = path.join(root, '.ai-agent-toolkit', 'current');
   writeJson(path.join(hub, 'state.json'), {
@@ -138,5 +176,5 @@ function validations(log) {
 
 module.exports = {
   repoRoot, script, NOTICE, tmpRoot, writeJson, readJson, git, env, installToolkit,
-  staleManagedCheckout, recordCheckout, accountCopy, hook, validations,
+  staleManagedCheckout, sharedManagedCheckout, recordCheckout, accountCopy, hook, validations,
 };
