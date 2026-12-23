@@ -40,7 +40,7 @@ const { spawnSync } = require('node:child_process');
 const { GitBash } = require('./toolkit-git-bash.cjs');
 const { removeHeld } = require('./toolkit-held-remove.cjs');
 const { KNOWN_BAD_DAYS, agedKnownBad, closedIssueRows, githubIssue } = require('./toolkit-hook-pack-known-bad.cjs');
-const { failureOf, ranOutOfTime } = require('./toolkit-hook-pack-ends.cjs');
+const { failureOf, ranOut, readAnswer } = require('./toolkit-hook-pack-ends.cjs');
 const { contextProblems, expectErrors, failedHookProblem, unheardHooks, ownerMessageProblems, expectationChanges, explainedRows, fillPins, pinValue } = require('./toolkit-hook-pack-expectations.cjs');
 const { GIT_SHAPES } = require('./toolkit-hook-pack-git-shapes.cjs');
 const { failureKind, revertReport, scoreboard } = require('./toolkit-hook-pack-report.cjs');
@@ -403,22 +403,22 @@ function gitBash() {
 // it gave no whole answer (toolkit-hook-pack-ends.cjs), whatever the host then does.
 function hookDecision(host, hook, result, event = 'PreToolUse') {
   const name = scriptName(hook.command);
-  const how = failureOf(result, event);
-  const failed = how ? `${name} (${how})` : undefined;
-  let output = null;
-  if (result.status === 0 && result.stdout.trim()) { try { output = JSON.parse(result.stdout); } catch { output = null; } }
+  const how = failureOf(result, event, host);
+  // On every way out, whatever the answer decides.
+  const fault = how ? { failed: `${name} (${how})` } : {};
+  const output = result.status === 0 ? readAnswer(host, event, result).output : null;
   const denied = output && (output.hookSpecificOutput?.permissionDecision === 'deny' || output.decision === 'block' || output.continue === false);
-  if (result.status === 2 || denied) return { decision: 'deny', reason: name, ...(failed ? { failed } : {}), text: (output?.hookSpecificOutput?.permissionDecisionReason || output?.reason || result.stderr || '').trim() };
+  if (result.status === 2 || denied) return { decision: 'deny', reason: name, ...fault, text: String(output?.hookSpecificOutput?.permissionDecisionReason || output?.reason || result.stderr || '').trim() };
   // Exit 0 with an ask: the host shows its permission prompt to the person instead of running the call.
-  if (result.status === 0 && output?.hookSpecificOutput?.permissionDecision === 'ask') return { decision: 'ask', reason: name, text: (output.hookSpecificOutput.permissionDecisionReason || '').trim() };
+  if (result.status === 0 && output?.hookSpecificOutput?.permissionDecision === 'ask') return { decision: 'ask', reason: name, ...fault, text: String(output.hookSpecificOutput.permissionDecisionReason || '').trim() };
   // Exit 0 with an allow: the host skips its permission prompt for this call (its own deny and ask
   // rules still apply). `granted` tells that apart from a hook that says nothing.
-  if (result.status === 0 && output?.hookSpecificOutput?.permissionDecision === 'allow') return { decision: 'allow', granted: true, reason: name };
-  if (result.status === 0) return failed ? { decision: 'allow', failed, text: (result.stderr || result.stdout).trim() } : { decision: 'allow' };
+  if (result.status === 0 && output?.hookSpecificOutput?.permissionDecision === 'allow') return { decision: 'allow', granted: true, reason: name, ...fault };
+  if (result.status === 0) return how ? { decision: 'allow', ...fault, text: (result.stderr || result.stdout).trim() } : { decision: 'allow' };
   // Any other exit, a signal or a stop at the timeout: Claude Code blocks only where the hook says
   // onFailure: block; Codex blocks only on exit 2.
-  if (host === 'claude' && hook.onFailure === 'block') return { decision: 'deny', reason: `${name}:failure`, failed };
-  return { decision: 'allow', failed, text: result.stderr.trim() };
+  if (host === 'claude' && hook.onFailure === 'block') return { decision: 'deny', reason: `${name}:failure`, ...fault };
+  return { decision: 'allow', ...fault, text: result.stderr.trim() };
 }
 
 function scriptName(command) {
@@ -441,39 +441,33 @@ function combineDecisions(decisions) {
 
 // Read only the surface delivered as context by each host, never stderr diagnostics.
 function hookContext(host, event, result) {
+  const { output } = readAnswer(host, event, result);
   if (result.status !== 0 || !['SessionStart', 'UserPromptSubmit', 'PreToolUse', 'PostToolUse', 'PostToolUseFailure', 'PermissionDenied', 'Stop'].includes(event)) return '';
   // Claude Code acts on one answer to a refusal by its auto mode: retry, which tells the agent it may
   // try the call again (its other output never reaches the agent). A row checks it as the context `retry`.
-  if (event === 'PermissionDenied') {
-    try { return JSON.parse(result.stdout).hookSpecificOutput?.retry === true ? 'retry' : ''; } catch { return ''; }
-  }
+  if (event === 'PermissionDenied') return output?.hookSpecificOutput?.retry === true ? 'retry' : '';
   // A Stop row checks the text a turn end shows the owner, or the reason a stop hands the agent to go on with.
   if (event === 'Stop') {
-    try {
-      const output = JSON.parse(result.stdout);
-      if (output.decision === 'block') return typeof output.reason === 'string' ? output.reason : '';
-      return typeof output.systemMessage === 'string' ? output.systemMessage : '';
-    } catch { return ''; }
+    const text = output?.decision === 'block' ? output.reason : output?.systemMessage;
+    return typeof text === 'string' ? text : '';
   }
   // Codex takes a session start's plain stdout as context; both hosts send prompt and after-tool
   // context as JSON.
   if (host === 'codex' && event === 'SessionStart') return result.stdout;
-  try {
-    const output = JSON.parse(result.stdout);
-    return typeof output.hookSpecificOutput?.additionalContext === 'string' ? output.hookSpecificOutput.additionalContext : '';
-  } catch { return ''; }
+  const text = output?.hookSpecificOutput?.additionalContext;
+  return typeof text === 'string' ? text : '';
 }
 
 // What a call's hooks said together, from each one's process: [{ hook, result }] in the order the host starts them.
-// `late` names the hooks that say their time ran out.
+// `late` names the hooks that say time or memory ran out.
 function readCall(host, event, ended) {
   const names = ended.map(({ hook }) => scriptName(hook.command));
   return {
     ...combineDecisions(ended.map(({ hook, result }) => hookDecision(host, hook, result, event))),
     context: ended.map(({ result }) => hookContext(host, event, result)).join('\n'),
-    late: names.filter((name, index) => ranOutOfTime(ended[index].result)),
+    late: names.filter((name, index) => ranOut(ended[index].result)),
     // A host shows nothing of a hook it stopped.
-    problems: ended.flatMap(({ result }, index) => (result.status === null ? [] : ownerMessageProblems(host, names[index], result.stdout))),
+    problems: ended.flatMap(({ result }, index) => (result.status === null ? [] : ownerMessageProblems(host, names[index], readAnswer(host, event, result).output))),
   };
 }
 

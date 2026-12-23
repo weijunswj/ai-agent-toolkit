@@ -43,8 +43,8 @@ const unmeantFailures = (expect, failed) => failed.filter(entry => brokenAnswer(
 // What a hook that was cut short can leave behind, half written: a file.
 const LEFT_BEHIND = /^(?:a fixture file changed: |a local governance decision was written$)/;
 // The hooks that leave a call's result unknown, since a busy computer does the same to a hook that is right: one that
-// was stopped, ended by a signal or gave half an answer, unless the call means to break it, and one that says its time
-// ran out (`late`, an earlier step's included). None when something else stands whatever those would have said: a hook
+// was stopped, ended by a signal or gave half an answer, unless the call means to break it, and one that says time
+// or memory ran out (`late`, an earlier step's included). None when something else stands whatever those would have said: a hook
 // that crashed by itself, or a problem the runner saw. A changed file does not stand beside any hook cut short, one the
 // call means to break included: that hook may have left it.
 function unheardHooks(expect, { failed = [], problems = [], late = [] }) {
@@ -138,14 +138,12 @@ function explainedRows(body) {
   return explained;
 }
 
-// What is wrong with the owner message a hook printed on `host`, or nothing: each line must name an owner step of
+// What is wrong with the owner message in a hook's answer (readAnswer) on `host`, or nothing: each line must name an owner step of
 // that host's hook route (toolkit-<host>-hook-route.cjs ownerFault), whichever file printed it (INT-TK421-1733). A
 // host with no route of its own is not checked.
-function ownerMessageProblems(host, name, stdout) {
+function ownerMessageProblems(host, name, output) {
   const route = path.join(__dirname, `toolkit-${host}-hook-route.cjs`);
   if (!fs.existsSync(route)) return [];
-  let output = null;
-  try { output = JSON.parse(stdout); } catch { return []; }
   const line = require(route).ownerFault(output);
   return line === null ? [] : [`${name} showed the owner a message that names no owner step: ${String(line).slice(0, 160)}`];
 }

@@ -73,7 +73,7 @@ for (const { way, at, lost, says, ...fault } of FAULTS) test(`${lost ? 'a lost a
 // nothing. Each run holds these real rows, their hooks quiet programs that let the call through, but for each row's
 // `breaks`: it really hangs and is stopped at its limit, or it crashes. No row names a hook it means to break.
 const QUIET = { args: ['-e', ''], timeout: 60000 };
-const REFUSES = { args: ['-e', 'process.exit(2)'], timeout: 60000 };
+const REFUSES = { args: ['-e', 'console.error("no"); process.exitCode = 2'], timeout: 60000 };
 const BROKEN = [
   { way: 'a turn end', id: 'GOV.owed-check-free-slots-none-at-cap', breaks: 'toolkit-owed-check-hook' },
   { way: 'a turn end whose other hook answers', id: 'GOV.owed-check-live-recheck-answered-finding-silent', breaks: 'toolkit-programme-checkpoint-hook' },
@@ -118,8 +118,8 @@ const hookEnd = (status, stdout = '') => ({ status, stdout, stderr: '' });
 const STOP = hookEnd(null);
 const CLOSED = { closed: ['toolkit-a-hook'] };
 const CRASH = hookEnd(1);
-const DENY = hookEnd(0, JSON.stringify({ hookSpecificOutput: { permissionDecision: 'deny', permissionDecisionReason: 'no' } }));
-const ALLOW = hookEnd(0, JSON.stringify({ hookSpecificOutput: { permissionDecision: 'allow' } }));
+const DENY = hookEnd(0, JSON.stringify({ hookSpecificOutput: { hookEventName: 'PreToolUse', permissionDecision: 'deny', permissionDecisionReason: 'no' } }));
+const ALLOW = hookEnd(0, JSON.stringify({ hookSpecificOutput: { hookEventName: 'PreToolUse', permissionDecision: 'allow' } }));
 // What the runner sees of a call whose hooks a, b, ... end these ways; `closed` hooks refuse the call when they fail.
 const seen = (ends, { host = 'claude', closed = [], event = 'PreToolUse' } = {}) => pack.readCall(host, event, ends.map((result, index) => {
   const name = `toolkit-${'abc'[index]}-hook`;
@@ -173,7 +173,7 @@ for (const [place, input, judge, main, right] of [
 
 // #2249 rows 15 and 17, the break list: each place that takes what a hook left as an answer, or a failed row as proof.
 const says = (stdout, { status = 0, stderr = '' } = {}) => ({ status, stdout, stderr });
-const deniesFor = why => says(JSON.stringify({ hookSpecificOutput: { permissionDecision: 'deny', permissionDecisionReason: why } }));
+const deniesFor = why => says(JSON.stringify({ hookSpecificOutput: { hookEventName: 'PreToolUse', permissionDecision: 'deny', permissionDecisionReason: why } }));
 const SLOW = deniesFor('Toolkit: the check did not load within 20 seconds, so this call is held.');
 const at = (event, row = allowed) => ({ ...row, event });
 const names = (...failed_hooks) => wants({ decision: 'allow', failed_hooks });
@@ -212,8 +212,8 @@ for (const [place, input, judge, main, right] of [
   ['a fix is proved', 'a second hook refuses there because its time ran out', proof(seen([DENY, SLOW])), 'proved', 'not proved'],
   ['a fix is proved', 'time ran out in an earlier step that met its row', proof({ ...seen([DENY]), late: ['toolkit-a-hook'] }), 'proved', 'not proved'],
   ['a fix is proved', 'time ran out, said by exit code 2 on Codex', proof(seen([says('', { status: 2, stderr: 'the check did not finish within 90 seconds' })], { host: 'codex' }), allowed, 'codex'), 'proved', 'not proved'],
-  ['a fix is proved', 'time ran out, said beside a crash', proof(seen([says('', { status: 1, stderr: 'spawnSync git ETIMEDOUT: timed out' })])), 'proved', 'not proved'],
-  ['a fix is proved', 'text at a prompt wanted, and its time ran out', proof(seen([says(JSON.stringify({ hookSpecificOutput: { additionalContext: 'Toolkit lookup: no lines, because the time limit (10 seconds) ended the search.' } }))], { event: 'UserPromptSubmit' }), wants({ decision: 'allow', context_contains: ['the rules'] })), 'proved', 'not proved'],
+  ['a fix is proved', 'time ran out, as Node says it beside a crash', proof(seen([says('', { status: 1, stderr: 'Error: spawnSync git ETIMEDOUT' })])), 'proved', 'not proved'],
+  ['a fix is proved', 'text at a prompt wanted, and its time ran out', proof(seen([says(JSON.stringify({ hookSpecificOutput: { hookEventName: 'UserPromptSubmit', additionalContext: 'Toolkit lookup: no lines, because the time limit (10 seconds) ended the search.' } }))], { event: 'UserPromptSubmit' }), wants({ decision: 'allow', context_contains: ['the rules'] })), 'proved', 'not proved'],
   ['a fix is proved', 'a line for the owner there says its time ran out', proof(seen([says(JSON.stringify({ systemMessage: 'This computer ran out of time.' }))], { event: 'Stop' })), 'proved', 'not proved'],
   ['a changed file proves a fix', 'a hook was stopped', proof(withProblem(seen([STOP]), FILE)), 'proved', 'not proved'],
   ['a changed file proves a fix', 'the stopped hook is one the row breaks', proof(withProblem(seen([STOP]), FILE), names('toolkit-a-hook')), 'proved', 'not proved'],
@@ -231,6 +231,73 @@ for (const [place, input, judge, main, right] of [
   ['a fix is not proved', 'a fixture file changed and every hook answered', proof(withProblem(seen([hookEnd(0)]), FILE)), 'proved', 'proved'],
   ['a fix is not proved', 'a hook crashed beside one whose time ran out', proof(seen([CRASH, SLOW])), 'proved', 'proved'],
   ['a fix is not proved', 'a fixture file changed beside a crash and a stop', proof(withProblem(seen([CRASH, STOP]), FILE)), 'proved', 'proved'],
+]) test(`break list: ${place}: ${input} (main: ${main})`, () => assert.equal(judge(), right));
+
+// #2249 fix round 1, the siblings: every other end a busy computer can make, which proves nothing, and every other
+// answer its host would not take whole, which is broken whatever it decides.
+const MARK = '\uFEFF';
+const pre = own => ({ hookSpecificOutput: { hookEventName: 'PreToolUse', ...own } });
+const json = (output, more) => says(JSON.stringify(output), more);
+const DENIES = { permissionDecision: 'deny', permissionDecisionReason: 'no' };
+const [asks, denied] = [wants({ decision: 'ask' }), wants({ decision: 'deny' })];
+const spoken = wants({ decision: 'allow', granted: true });
+const onCodex = (row, output) => passes(row, seen([json(output)], { host: 'codex' }), 'codex');
+const turnEnd = (output, expect = { decision: 'allow' }) => passes({ ...wants(expect), event: 'Stop' }, seen([says(`${MARK}${JSON.stringify(output)}`)], { event: 'Stop' }));
+for (const [place, input, judge, main, right] of [
+  ['a busy computer proves nothing', 'its own time', proof(seen([deniesFor('Toolkit ran out of its own time before reading the pull request.')])), 'proved', 'not proved'],
+  ['a busy computer proves nothing', 'our own time', proof(seen([deniesFor('GitHub was not read: this ran out of our own time.')])), 'proved', 'not proved'],
+  ['a busy computer proves nothing', 'its own seconds', proof(seen([deniesFor('git here ran out of its 20 seconds.')])), 'proved', 'not proved'],
+  ['a busy computer proves nothing', 'longer than its limit', proof(seen([deniesFor('Toolkit cannot check this: it took longer than 30 seconds.')])), 'proved', 'not proved'],
+  ['a busy computer proves nothing', 'over its limit', proof(seen([deniesFor('the local checks alone took over 40 seconds, so it was not started.')])), 'proved', 'not proved'],
+  ['a busy computer proves nothing', 'a deadline that passed', proof(seen([deniesFor('the read deadline passed')])), 'proved', 'not proved'],
+  ['a busy computer proves nothing', 'the words of gh', proof(seen([deniesFor('Get "https://api.github.com": context deadline exceeded')])), 'proved', 'not proved'],
+  ['a busy computer proves nothing', 'the words of an aborted fetch', proof(seen([deniesFor('TimeoutError: The operation was aborted due to timeout')])), 'proved', 'not proved'],
+  ['a busy computer proves nothing', 'a store another session holds', proof(seen([deniesFor('the state branch was busy; nothing was written')])), 'proved', 'not proved'],
+  ['a busy computer proves nothing', 'a line break inside the words', proof(seen([deniesFor('Toolkit ran out\nof time.')])), 'proved', 'not proved'],
+  ['a busy computer proves nothing', 'no memory to start git, beside a crash', proof(seen([says('', { status: 1, stderr: 'Error: spawnSync git ENOMEM' })])), 'proved', 'not proved'],
+  ['a busy computer proves nothing', 'memory ran out, beside a crash', proof(seen([says('', { status: 1, stderr: 'FATAL ERROR: Reached heap limit Allocation failed - JavaScript heap out of memory' })])), 'proved', 'not proved'],
+  ['a busy computer proves nothing', 'Node ended itself with 134', proof(seen([says('', { status: 134, stderr: '' })])), 'proved', 'not proved'],
+  ['a busy computer proves nothing', 'Windows ended it', proof(seen([says('', { status: 0xC0000409, stderr: '' })])), 'proved', 'not proved'],
+  ['a busy computer proves nothing', 'Windows could not load a library', proof(seen([says('', { status: 0xC0000142, stderr: '' })])), 'proved', 'not proved'],
+  ['a busy computer proves nothing', 'a signal Node does not name on Windows', proof(seen([says('', { status: 135, stderr: '' })])), 'proved', 'not proved'],
+  ['a busy computer proves nothing', 'time ran out for another hook, in an earlier step', proof({ ...seen([DENY]), late: ['toolkit-b-hook'] }), 'proved', 'not proved'],
+  ['a broken answer keeps its fault', 'an ask with a field no host reads', passes(asks, seen([json({ ...pre({ permissionDecision: 'ask' }), error: 'boom' })])), 'passes', 'fails'],
+  ['a broken answer keeps its fault', 'an ask with its reason in the wrong place', passes(asks, seen([json({ ...pre({ permissionDecision: 'ask' }), permissionDecisionReason: 'why' })])), 'passes', 'fails'],
+  ['a broken answer keeps its fault', 'an allow with a field no host reads', passes(allowed, seen([json({ ...pre({ permissionDecision: 'allow' }), error: 'boom' })])), 'passes', 'fails'],
+  ['a broken answer keeps its fault', 'a spoken allow with a decision no host knows', passes(spoken, seen([json({ ...pre({ permissionDecision: 'allow' }), decision: 'blok' })])), 'passes', 'fails'],
+  ['a broken answer keeps its fault', 'a broken ask behind a whole one', passes(asks, seen([json(pre({ permissionDecision: 'ask' })), json({ ...pre({ permissionDecision: 'ask' }), error: 'boom' })])), 'passes', 'fails'],
+  ['a broken answer keeps its fault', 'a broken ask, from a hook the row names as one that breaks', passes(wants({ decision: 'ask', failed_hooks: ['toolkit-a-hook'] }), seen([json({ ...pre({ permissionDecision: 'ask' }), error: 'boom' })])), 'fails', 'fails'],
+  ['a broken answer keeps its fault', 'a broken ask there proves no fix', proof(seen([json({ ...pre({ permissionDecision: 'ask' }), error: 'boom' })])), 'proved', 'not proved'],
+  ['a broken answer keeps its fault', 'a misspelt key beside the event name', passes(allowed, seen([json(pre({ permisionDecision: 'deny', permissionDecisionReason: 'no' }))])), 'passes', 'fails'],
+  ['a broken answer keeps its fault', 'no event name', passes(denied, seen([json({ hookSpecificOutput: DENIES })])), 'passes', 'fails'],
+  ['a broken answer keeps its fault', 'the name of another event', passes(denied, seen([json({ hookSpecificOutput: { ...DENIES, hookEventName: 'Stop' } })])), 'passes', 'fails'],
+  ['a broken answer keeps its fault', 'a field of another event, at a prompt', passes({ ...denied, event: 'UserPromptSubmit' }, seen([json({ hookSpecificOutput: { ...DENIES, hookEventName: 'UserPromptSubmit' } })], { event: 'UserPromptSubmit' })), 'passes', 'fails'],
+  ['a broken answer keeps its fault', 'a reason that is no text', passes(denied, seen([json(pre({ permissionDecision: 'deny', permissionDecisionReason: 5 }))])), 'breaks', 'fails'],
+  ['a broken answer keeps its fault', 'a stop given as a word', passes(allowed, seen([json({ continue: 'false' })])), 'passes', 'fails'],
+  ['a broken answer keeps its fault', 'a refusal with a blank reason', passes(denied, seen([json(pre({ permissionDecision: 'deny', permissionDecisionReason: ' ' }))])), 'passes', 'fails'],
+  ['a broken answer keeps its fault', 'a turn end held with no reason', passes({ ...denied, event: 'Stop' }, seen([json({ decision: 'block' })], { event: 'Stop' })), 'passes', 'fails'],
+  ['a broken answer keeps its fault', 'exit code 2 with no text', passes(denied, seen([says('', { status: 2 })])), 'passes', 'fails'],
+  ['a broken answer keeps its fault', 'exit code 2, its refusal only where the answer goes', passes(denied, seen([json(pre(DENIES), { status: 2 })])), 'passes', 'fails'],
+  ['an answer is read as its host reads it', 'a refusal behind a byte-order mark, an allow wanted', passes(allowed, seen([says(`${MARK}${DENY.stdout}`)])), 'passes', 'fails'],
+  ['an answer is read as its host reads it', 'a refusal behind a byte-order mark, on Claude Code', passes(denied, seen([says(`${MARK}${DENY.stdout}`)])), 'fails', 'passes'],
+  ['an answer is read as its host reads it', 'a refusal behind a byte-order mark, on Codex', passes(allowed, seen([says(`${MARK}${DENY.stdout}`)], { host: 'codex' }), 'codex'), 'passes', 'fails'],
+  ['an answer is read as its host reads it', 'a wrong line for the owner behind a byte-order mark', turnEnd({ systemMessage: 'hello' }), 'passes', 'fails'],
+  ['an answer is read as its host reads it', 'the text wanted behind a byte-order mark', turnEnd({ decision: 'block', reason: 'the rules' }, { decision: 'deny', context_contains: ['the rules'] }), 'fails', 'passes'],
+  ['an answer is read as its host reads it', 'an ask on Codex', onCodex(asks, pre({ permissionDecision: 'ask', permissionDecisionReason: 'sure?' })), 'passes', 'fails'],
+  ['an answer is read as its host reads it', 'a bare allow on Codex', onCodex(allowed, pre({ permissionDecision: 'allow' })), 'passes', 'fails'],
+  ['an answer is read as its host reads it', 'a stop of the turn on Codex', onCodex(denied, { continue: false }), 'passes', 'fails'],
+  ['an answer is read as its host reads it', 'a reason without a decision on Codex', onCodex(allowed, pre({ permissionDecisionReason: 'no' })), 'passes', 'fails'],
+  ['a right case is stopped', 'a whole ask', passes(asks, seen([json(pre({ permissionDecision: 'ask', permissionDecisionReason: 'sure?' }))])), 'passes', 'passes'],
+  ['a right case is stopped', 'a whole spoken allow', passes(spoken, seen([ALLOW])), 'passes', 'passes'],
+  ['a right case is stopped', 'a note with no decision, on Codex', onCodex(allowed, pre({ additionalContext: 'a note' })), 'passes', 'passes'],
+  ['a right case is stopped', 'an allow with a changed call, on Codex', onCodex(spoken, pre({ permissionDecision: 'allow', updatedInput: { command: 'ls' } })), 'passes', 'passes'],
+  ['a right case is stopped', 'the one answer to a refusal by auto mode', passes({ ...wants({ decision: 'allow', context_contains: ['retry'] }), event: 'PermissionDenied' }, seen([json({ hookSpecificOutput: { hookEventName: 'PermissionDenied', retry: true } })], { event: 'PermissionDenied' })), 'passes', 'passes'],
+  ['a right case is stopped', 'a turn end held with its reason', passes({ ...denied, event: 'Stop' }, seen([json({ decision: 'block', reason: 'go on' })], { event: 'Stop' })), 'passes', 'passes'],
+  ['a right case is stopped', 'exit code 2 with its reason, on Codex', passes(denied, seen([says('', { status: 2, stderr: 'no' })], { host: 'codex' }), 'codex'), 'passes', 'passes'],
+  ['a right case is stopped', 'a crash with a code of its own', proof(seen([says('', { status: 3, stderr: 'boom' })])), 'proved', 'proved'],
+  ['a right case is stopped', 'a wrong refusal that says this time', proof(seen([deniesFor('This time the body names no row, so it is refused.')])), 'proved', 'proved'],
+  ['a right case is stopped', 'a wrong refusal over a size limit', proof(seen([deniesFor('its brace expansions are nested too deeply to read in time, so it was refused.')])), 'proved', 'proved'],
+  ['a right case is stopped', 'a wrong refusal that names a wait', proof(seen([deniesFor('Wait 5 minutes, then ask again within the same chat.')])), 'proved', 'proved'],
 ]) test(`break list: ${place}: ${input} (main: ${main})`, () => assert.equal(judge(), right));
 
 // The same through the runner: the hook each row's answer comes from is really stopped, and the row is not proved,
@@ -306,7 +373,7 @@ test('red-first: a hook cut short, one whose own time ran out and a half-written
   const input = JSON.stringify({ tool_name: 'Bash', tool_input: { command: 'git status' } });
   const stalls = await Promise.all([claude.checkInOwnProcess(input, { loadMs: 1 }), codex.decideInOwnProcess(input, { loadMs: 1 }), codex.decideInOwnProcess(input, { answerMs: 1 })]);
   const [screen, load, answer] = stalls.map(({ stalled }) => { assert.ok(stalled, 'the real hook says why'); return prints(refusal(`Toolkit: ${stalled}, so this call is held.`)); });
-  const named = 'it says its time ran out';
+  const named = 'it says this computer ran out of time or memory';
   const onCodex = { host: 'codex', breaks: 'toolkit-codex-helper-hook', named };
   const rows = [
     UNFINISHED[0], ...UNFINISHED.slice(-3),
