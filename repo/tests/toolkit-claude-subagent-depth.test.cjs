@@ -388,7 +388,7 @@ for (const [how, damage, entryLeft] of DEPTH_DAMAGES) {
     const f = fixture(t);
     seedToolkit(f);
     damage(f.recordPath);
-    assert.equal(f.setting().inspect().record_trouble, "Toolkit's record of that setting is damaged");
+    assert.equal(f.setting().inspect().record_trouble, `Toolkit's record of ${SETTING} is damaged`);
     const result = f.setting().apply('disable');
     assert.equal(result.record_rebuilt, true);
     assert.equal(result.status, entryLeft ? 'claude-default' : 'owner-value-kept');
@@ -409,7 +409,7 @@ test('an ownership record another program holds stops setup from changing the se
   fs.readFileSync = (file, ...rest) => { if (file === f.recordPath) throw Object.assign(new Error('held'), { code: 'EACCES' }); return real(file, ...rest); };
   const results = ['disable', 'keep'].map(choice => f.setting().apply(choice));
   fs.readFileSync = real;
-  for (const result of results) assert.deepEqual([result.status, result.changed, result.detail], ['held', false, "Toolkit's record of that setting cannot be read (file error EACCES)."]);
+  for (const result of results) assert.deepEqual([result.status, result.changed, result.detail], ['held', false, `Toolkit's record of ${SETTING} cannot be read (file error EACCES).`]);
   assert.equal(fs.readFileSync(f.settingsPath, 'utf8'), settings);
   assert.equal(fs.readFileSync(f.recordPath, 'utf8'), record);
 });

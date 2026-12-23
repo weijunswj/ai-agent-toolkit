@@ -1379,10 +1379,10 @@ const refreshHeld = (lock) => `another Toolkit run was updating Toolkit's copies
 // Keeps Toolkit's copies of the official n8n skills current in this app's skills folder (and Antigravity's).
 // Toolkit only copies the skills: the n8n plugin is the owner's, in every app. Their record is shared with
 // the session-start refresh, so the copy holds the refresh lock.
-// The n8n copies in Antigravity follow the answer of this run. Copies alone would not do: a rebuilt record can hold
-// none, when every folder there counts as the user's own.
-const wantsAntigravityCopies = (args) => args.setupChoices?.antigravitySkills === 'copy' || antigravityState(args).copies;
-function installOfficialN8nSkills(args, owner = new OfficialN8nSkills({ toolkitRoot: args.repoRoot, host: args.host, antigravity: wantsAntigravityCopies(args) }), notice = null,
+// This run's answer for the skill copies in Antigravity. The n8n copies there follow it too: copies alone would not
+// do, because a rebuilt record can hold none, when every folder there counts as the user's own.
+const portableCopyChoice = (args) => args.setupChoices?.antigravitySkills || 'keep';
+function installOfficialN8nSkills(args, owner = new OfficialN8nSkills({ toolkitRoot: args.repoRoot, host: args.host, antigravity: portableCopyChoice(args) === 'copy' || antigravityState(args).copies }), notice = null,
   writeLock = setupRefreshLock()) {
   try {
     const run = writeLock.run(() => ({ rebuilt: owner.rebuildRecord(), result: owner.install() }));
@@ -1409,11 +1409,11 @@ function antigravityState(args, owner = new AntigravityGlobalSkills({ toolkitRoo
 const RECORD_TROUBLE = Object.freeze({ damaged: "Toolkit's record of them is damaged", unreadable: "Toolkit's record of them cannot be read now" });
 
 function antigravitySkillsOutcome(state) {
-  if (state?.copies && state.record) return `Toolkit's skills are in Antigravity's global skills folder; ${RECORD_TROUBLE[state.record]}, so setup could not check them.`;
-  if (state?.copies && state.outOfDate === null) return "Toolkit's skills are in Antigravity's global skills folder; setup could not check whether they match this Toolkit version.";
-  if (state?.copies && state.outOfDate) return `Toolkit's skills are in Antigravity's global skills folder; ${state.outOfDate} of Toolkit's copies there are out of date or missing.`;
-  if (state?.copies) return "Toolkit's skills are in Antigravity's global skills folder and match this Toolkit version.";
-  return "Toolkit's skills are not in Antigravity's global skills folder.";
+  if (!state?.copies) return "Toolkit's skills are not in Antigravity's global skills folder.";
+  const standing = state.record ? `; ${RECORD_TROUBLE[state.record]}, so setup could not check them`
+    : state.outOfDate === null ? '; setup could not check whether they match this Toolkit version'
+      : state.outOfDate ? `; ${state.outOfDate} of Toolkit's copies there are out of date or missing` : ' and match this Toolkit version';
+  return `Toolkit's skills are in Antigravity's global skills folder${standing}.`;
 }
 
 // With Toolkit's copies there, the owner already chose "Copy and keep updated": that is the saved answer,
@@ -1523,7 +1523,7 @@ function antigravityStrongDefaultRow(args, current, outcome, copies) {
 function applyAntigravitySkills(args, owner = new AntigravityGlobalSkills({ toolkitRoot: args.repoRoot }),
   n8n = new OfficialN8nSkills({ toolkitRoot: args.repoRoot, host: args.host, antigravity: true }), notice = null, offRecord = new SetupOwnerOffRecord(),
   writeLock = setupRefreshLock()) {
-  const choice = args.setupChoices.antigravitySkills || 'keep';
+  const choice = portableCopyChoice(args);
   if (choice !== 'copy' && choice !== 'remove') return '';
   try {
     const run = writeLock.run(() => {
@@ -1546,7 +1546,7 @@ function applyAntigravitySkills(args, owner = new AntigravityGlobalSkills({ tool
 
 function claudeSubagentDepthOutcome(depth) {
   if (depth?.state === SUBAGENT_DEPTH_STATES.TOOLKIT) return 'Your Claude Code user settings still hold Toolkit\'s old CLAUDE_CODE_MAX_SUBAGENT_SPAWN_DEPTH=1; Toolkit no longer sets it, and setup removes it.';
-  if (depth?.state === SUBAGENT_DEPTH_STATES.OWNER && depth.record_trouble) return `CLAUDE_CODE_MAX_SUBAGENT_SPAWN_DEPTH=${depth.value} is set in your Claude Code user settings; ${depth.record_trouble}, so setup cannot tell yet whether Toolkit set it.`;
+  if (depth?.state === SUBAGENT_DEPTH_STATES.OWNER && depth.record_trouble) return `${depth.record_trouble}, so setup cannot tell yet whether the value ${depth.value} set there is yours.`;
   if (depth?.state === SUBAGENT_DEPTH_STATES.OWNER) return `You set CLAUDE_CODE_MAX_SUBAGENT_SPAWN_DEPTH=${depth.value} in your Claude Code user settings yourself; Toolkit leaves it unchanged.`;
   if (depth?.state === SUBAGENT_DEPTH_STATES.DEFAULT) return 'CLAUDE_CODE_MAX_SUBAGENT_SPAWN_DEPTH is not set in your Claude Code user settings, so Claude Code\'s own subagent limit applies.';
   if (depth?.state === SUBAGENT_DEPTH_STATES.UNREADABLE) return `${depth.detail} Toolkit will not change it.`;

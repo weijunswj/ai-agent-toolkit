@@ -1022,7 +1022,7 @@ test('a removal lists copies and a setting whose Toolkit record is damaged as le
   const plan = h.make().plan();
   const held = key => plan.parts.find(part => part.key === key).items.filter(item => item.action === 'held');
   assert.match(held('skill_copies')[0].detail, /record of these copies is damaged; run `setup toolkit` first/);
-  assert.match(held('claude_settings')[0].detail, /record of that setting is damaged, so it cannot tell whose value this is/);
+  assert.match(held('claude_settings')[0].detail, /record of CLAUDE_CODE_MAX_SUBAGENT_SPAWN_DEPTH is damaged, so it cannot tell whose value this is/);
   assert.match(removal.describePlan(plan).join('\n'), /\*\*Skill copies:\*\* skill folders in a record Toolkit cannot read: left alone/);
   const result = h.make().apply(plan.code);
   assert.ok(fs.readdirSync(path.join(h.home, '.claude', 'skills')).length > 1, 'the copies stay');

@@ -50,7 +50,7 @@ function wholeEntriesIn(text) {
   }
   return entries;
 }
-const troubleOf = (record) => (unread(record) ? `Toolkit's record of that setting ${recordTrouble(record)}` : '');
+const troubleOf = (record) => (unread(record) ? `Toolkit's record of ${SETTING} ${recordTrouble(record)}` : '');
 
 class ClaudeSubagentDepthSetting {
   #settingsPath; #recordPath; #record; #settingsWriter; #lockWaitMs;
