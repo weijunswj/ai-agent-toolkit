@@ -64,7 +64,8 @@ const ghRulesets = Object.freeze({
 });
 
 // Removes Toolkit's own rulesets and reads them back gone: { ok: true, removed: [names] } or
-// { ok: false, reason, removed }. A ruleset with another name is never touched. `beforeWrite` is called once they
+// { ok: false, reason, removed, unsure }, `unsure` the ruleset whose removal got no clear answer from GitHub and is not
+// read back gone. A ruleset with another name is never touched. `beforeWrite` is called once they
 // are listed, just before the first is removed, and what it throws ends the turn-off
 // (toolkit-governance-later-words.cjs).
 function removeRulesets(slug, rulesets = ghRulesets, beforeWrite = () => {}) {
@@ -78,7 +79,12 @@ function removeRulesets(slug, rulesets = ghRulesets, beforeWrite = () => {}) {
   for (const entry of ours) {
     let done;
     try { done = rulesets.remove(slug, entry.id); } catch { done = { ok: false, reason: 'unread' }; }
-    if (!done.ok) return { ok: false, reason: done.reason || 'refused', removed };
+    if (!done.ok) {
+      const refused = { ok: false, reason: done.reason || 'refused', removed };
+      if (require('./toolkit-governance-ruleset.cjs').untouched(done)) return refused;
+      const now = list();
+      if (!now.ok || now.rulesets.some(({ id }) => id === entry.id)) return { ...refused, unsure: entry.name };
+    }
     removed.push(entry.name);
   }
   const after = list();
@@ -86,6 +92,12 @@ function removeRulesets(slug, rulesets = ghRulesets, beforeWrite = () => {}) {
   if (after.rulesets.some(entry => names.includes(entry.name))) return { ok: false, reason: 'still-there', removed };
   return { ok: true, removed };
 }
+
+// Why a turn-off stopped at that, and what it tried on `slug` that GitHub gave no clear answer to, as its note names it
+// (toolkit-governance-written.cjs WROTE.off).
+const notRemoved = ({ reason, unsure }) => (unsure ? `Toolkit cannot tell whether its ruleset "${unsure}" came off (${reason})` : `Toolkit's rulesets could not be removed (${reason})`);
+const unsureOf = (slug, { unsure }) => (unsure ? [`the removal of the ruleset "${unsure}" on ${slug}`] : []);
+const pullOf = slug => `the turn-off pull request on ${slug}`;
 
 // ---- the files ------------------------------------------------------------------------------------
 
@@ -293,7 +305,8 @@ function governedRepositories({ registryOptions = {}, run = ghRun, known = null,
 // opened, read back. No local no is written, since there may be no clone. With `records`
 // (TurnOffRecords), rulesets that came off with no pull request after them are noted `unprotected`, and
 // an opened one `pr`, so `toolkit governance` in a clone carries on from there. { ok, pr: { number, url },
-// kept, reused, unprotected? } or { ok: false, reason, unprotected }: `unprotected` when Toolkit's rulesets are off.
+// kept, reused, unprotected? } or { ok: false, reason, unprotected, unsure }: `unprotected` when Toolkit's rulesets are off,
+// and `unsure` what was tried there with no clear answer.
 // `beforeWrite` is called just before the first change on GitHub, as in removeRulesets.
 function turnOffByName(slug, { transport, rulesets = ghRulesets, records = null, beforeWrite = () => {} } = {}) {
   if (!SLUG.test(String(slug))) return { ok: false, reason: 'not a repository name' };
@@ -309,16 +322,17 @@ function turnOffByName(slug, { transport, rulesets = ghRulesets, records = null,
   const removed = removeRulesets(slug, rulesets, beforeWrite);
   if (removed.removed?.length) note({ stage: 'unprotected' });
   const unprotected = Boolean(removed.removed?.length) || before();
-  if (!removed.ok && removed.reason !== 'plan-has-no-rulesets') return { ok: false, unprotected, reason: `Toolkit's rulesets could not be removed (${removed.reason})` };
+  if (!removed.ok && removed.reason !== 'plan-has-no-rulesets') return { ok: false, unprotected, unsure: unsureOf(slug, removed), reason: notRemoved(removed) };
+  const unsure = [pullOf(slug)];
   // A turn-off pull request a run before opened is the one, never a second.
   let published = open[0] ? { number: open[0].number, head: open[0].head, kept: [] } : null;
   if (!published) {
     beforeWrite();
-    try { published = transport.publishOff(slug); } catch (error) { return { ok: false, unprotected, reason: `the turn-off pull request could not be opened (${error.code || 'unavailable'})` }; }
+    try { published = transport.publishOff(slug); } catch (error) { return { ok: false, unprotected, unsure, reason: `the turn-off pull request could not be opened (${error.code || 'unavailable'})` }; }
   }
   let read;
-  try { read = transport.read(slug, published.number); } catch (error) { return { ok: false, unprotected, reason: `the turn-off pull request could not be read back (${error.code || 'unavailable'})` }; }
-  if (read.answer !== 'no' || read.head !== published.head) return { ok: false, unprotected, reason: 'the turn-off pull request did not read back as opened' };
+  try { read = transport.read(slug, published.number); } catch (error) { return { ok: false, unprotected, unsure, reason: `the turn-off pull request could not be read back (${error.code || 'unavailable'})` }; }
+  if (read.answer !== 'no' || read.head !== published.head) return { ok: false, unprotected, unsure, reason: 'the turn-off pull request did not read back as opened' };
   note({ stage: 'pr', pr: read.number, url: read.url });
   return { ok: true, pr: { number: read.number, url: read.url }, kept: published.kept || [], reused: Boolean(open[0]), ...(unprotected ? { unprotected } : {}) };
 }
@@ -426,5 +440,5 @@ class TurnOffRecords {
 
 module.exports = Object.freeze({
   ACCOUNT_UNREAD, BINDING, PLAIN_TEXT, RECORDS_BASENAME, administeredRepositories, leaveInstallation, STEPS, TOTAL, UNREADABLE, TurnOffRecords, candidateFiles, cardLines, dependabotEntries, ghRulesets, heading,
-  governedRepositories, installationsUrl, keptLines, mergedLine, offFiles, programmeFileState, removeApp, repositoryIdOf, removeRulesets, removedAppLine, rulesetNames, runningLine, stepReference, toolkitText, turnOffByName,
+  governedRepositories, installationsUrl, keptLines, mergedLine, notRemoved, offFiles, pullOf, unsureOf, programmeFileState, removeApp, repositoryIdOf, removeRulesets, removedAppLine, rulesetNames, runningLine, stepReference, toolkitText, turnOffByName,
 });

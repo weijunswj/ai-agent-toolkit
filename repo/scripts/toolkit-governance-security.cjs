@@ -43,6 +43,7 @@ const path = require('node:path');
 
 const { resolvePathExecutable } = require('./claude-process-launch.cjs');
 const governance = require('./toolkit-governance-state.cjs');
+const { ghFailure, untouched } = require('./toolkit-governance-ruleset.cjs');
 
 const GH_TIMEOUT_MS = 15000;
 const MAX_OUTPUT = 1024 * 1024;
@@ -507,20 +508,20 @@ function ghRun(args, spawn, input = null) {
       ...(input === null ? {} : { input }),
     });
   } catch {
-    return { ok: false, reason: 'gh-unavailable' };
+    return ghFailure(args, 'gh-unavailable');
   }
-  if (!result || result.error) return { ok: false, reason: 'gh-unavailable' };
+  if (!result || result.error) return ghFailure(args, 'gh-unavailable', result || { error: {} });
   if (result.status !== 0) {
     const text = String(result.stderr || '') + String(result.stdout || '');
     // A ref GitHub cannot resolve is not "no such file".
     if (/HTTP 404/.test(text)) return { ok: false, reason: /no commit found/i.test(text) ? 'ref-not-found' : /no analysis found/i.test(text) ? 'no-analysis' : 'not-found' };
     if (/HTTP 40[39]|HTTP 422/.test(text)) {
-      if (/SAML|OAuth App access restrictions|rate limit/i.test(text)) return { ok: false, reason: /HTTP 403/.test(text) ? 'forbidden' : 'gh-request-failed' };
+      if (/SAML|OAuth App access restrictions|rate limit/i.test(text)) return ghFailure(args, /HTTP 403/.test(text) ? 'forbidden' : 'gh-request-failed', result);
       if (/advanced security must be enabled|code scanning is not enabled|code security|secret protection|not available (?:on|for) (?:this|your) (?:plan|repository)|upgrade your plan|requires GitHub (?:Team|Enterprise)/i.test(text)) return { ok: false, reason: 'not-on-plan' };
       if (/(?:disabled|prohibited|not allowed|blocked) by (?:your |the )?(?:organi[sz]ation|enterprise)|(?:organi[sz]ation|enterprise) policy/i.test(text)) return { ok: false, reason: 'refused-by-policy' };
-      return { ok: false, reason: /HTTP 403/.test(text) ? 'forbidden' : 'gh-request-failed' };
+      return ghFailure(args, /HTTP 403/.test(text) ? 'forbidden' : 'gh-request-failed', result);
     }
-    return { ok: false, reason: 'gh-request-failed' };
+    return ghFailure(args, 'gh-request-failed', result);
   }
   const stdout = String(result.stdout || '').trim();
   if (!stdout) return { ok: true, value: null };
@@ -648,7 +649,7 @@ function ghSecurityWriter(slug, plan, { spawn = childProcess.spawnSync } = {}) {
   const results = [];
   const write = (setting, args, input = null) => {
     const outcome = ghRun(args, spawn, input);
-    results.push({ setting, ok: outcome.ok, reason: outcome.ok ? null : outcome.reason });
+    results.push({ setting, ok: outcome.ok, reason: outcome.ok ? null : outcome.reason, ...(outcome.untouched ? { untouched: true } : {}) });
   };
   if (plan.alerts) write('alerts', ['-X', 'PUT', `repos/${slug}/vulnerability-alerts`, '--silent']);
   if (plan.security_updates) write('security_updates', ['-X', 'PUT', `repos/${slug}/automated-security-fixes`, '--silent']);
@@ -693,7 +694,8 @@ function writeSecurityFiles(root, files, { toolkitRoot = ROOT, into = root } = {
 
 // Turns on what `result` (a dependencySecurity verdict) lists as fixes and writes its missing files,
 // then reads back through `reread()`. { prior, settings, files, unavailable, still_off, unconfirmed,
-// read_back, result } with result:
+// unsure, read_back, result }, `unsure` the settings whose write got no clear answer and does not read back
+// on (one that does counts as written), with result:
 //   'nothing'     nothing to do;
 //   'unverified'  GitHub could not be read first (nothing is written then), or the read-back failed,
 //                 as a whole or for any one written setting (listed in `unconfirmed`);
@@ -704,7 +706,7 @@ function writeSecurityFiles(root, files, { toolkitRoot = ROOT, into = root } = {
 // change can be undone by hand.
 function applySecurity(root, result, { writer = ghSecurityWriter, fileWriter = writeSecurityFiles, reread = null } = {}) {
   const prior = result.settings || null;
-  const empty = { prior, settings: [], files: [], unavailable: [], still_off: [], unconfirmed: [], read_back: false };
+  const empty = { prior, settings: [], files: [], unavailable: [], still_off: [], unconfirmed: [], unsure: [], read_back: false };
   if (!result.fixes) return { ...empty, result: 'unverified' };
   const fixes = result.fixes;
   const wantSettings = Object.values(fixes).some(Boolean);
@@ -727,16 +729,20 @@ function applySecurity(root, result, { writer = ghSecurityWriter, fileWriter = w
   const readBack = Boolean(after && after.settings);
   const stillOff = [];
   const unconfirmed = [];
-  for (const entry of settings.filter(item => item.ok)) {
+  const unsure = [];
+  const isOn = entry => readBack && Boolean(READ_BACK[entry.setting]?.every(key => ['enabled', true].includes(after.settings[key])));
+  settings = settings.map(entry => (!entry.ok && !untouched(entry) && isOn(entry) ? { ...entry, ok: true, reason: null } : entry));
+  for (const entry of settings) {
+    if (!entry.ok && !untouched(entry)) unsure.push(entry.setting);
+    if (!entry.ok || isOn(entry)) continue;
     if (!READ_BACK[entry.setting]) { unconfirmed.push(entry.setting); continue; }
     const values = READ_BACK[entry.setting].map(key => (readBack ? after.settings[key] : undefined));
-    if (values.every(item => item === 'enabled' || item === true)) continue;
     if (values.some(item => item === 'disabled' || item === false)) stillOff.push(entry.setting);
     else unconfirmed.push(entry.setting);
   }
   const failed = settings.some(entry => !entry.ok && !UNAVAILABLE.includes(entry.reason)) || files.some(entry => entry.result !== 'written') || stillOff.length > 0;
   const status = failed ? 'failed' : unconfirmed.length > 0 ? 'unverified' : 'applied';
-  return { prior, settings, files, unavailable, still_off: stillOff, unconfirmed, read_back: readBack, result: status };
+  return { prior, settings, files, unavailable, still_off: stillOff, unconfirmed, unsure, read_back: readBack, result: status };
 }
 
 // The read values that show each written setting on. A written setting with no entry here can never
@@ -762,6 +768,7 @@ function describeOutcome(slug, root, result, outcome) {
     const label = SETTING_LABELS[entry.setting] || entry.setting;
     if (entry.ok) lines.push(`- ${slug}: ${label} turned on.`);
     else if (UNAVAILABLE.includes(entry.reason) && (outcome.unavailable || []).includes(entry.setting)) lines.push(`- ${slug}: ${label} left alone: GitHub does not allow it here (${entry.reason === 'not-on-plan' ? 'not on this plan' : 'an organisation or enterprise policy'}).`);
+    else if ((outcome.unsure || []).includes(entry.setting)) lines.push(`- ${slug}: ${label}: no clear answer came back (${entry.reason}), so it may or may not be on.`);
     else lines.push(`- ${slug}: ${label} not turned on (${entry.reason}).`);
   }
   for (const entry of outcome.files) lines.push(`- ${root}: ${entry.file} ${entry.result}${entry.result === 'written' ? '; commit it through a pull request' : ''}.`);

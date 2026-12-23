@@ -24,7 +24,7 @@ const { REFERENCE_PREFIX } = require('./toolkit-governance-replies.cjs');
 const { STANDS, YESES, yesIn } = require('./toolkit-governance-standing.cjs');
 const { answerIn, plainAnswer, saysMore } = require('./toolkit-governance-reading.cjs');
 const { parseChange } = require('./toolkit-governance-summary.cjs');
-const { plainWords } = require('./toolkit-governance-words.cjs');
+const { REMOVE_QUESTION, plainWords } = require('./toolkit-governance-words.cjs');
 const { WrittenAnswers, doesOf } = require('./toolkit-governance-written.cjs');
 
 // What a parsed answer (toolkit-governance-summary.cjs parseChange, toolkit-governance-journey.cjs parseStep) says
@@ -223,7 +223,7 @@ function placed(view, text) {
 // owner's yeses that stand (StandingYes), `print(lines)` shows the owner lines, and `expected(error)` says whether a
 // refusal's own message is for the owner. `yes` and `expected` are left out where no answer stands (toolkit-remove.cjs).
 class AnswerCheck {
-  #replies; #yes; #print; #expected; #written; #current = null;
+  #replies; #yes; #print; #expected; #written; #current = null; #told = [];
   // Whether this run ended with the question (ask), for its Agents line.
   asking = false;
 
@@ -237,11 +237,15 @@ class AnswerCheck {
 
   // Does `work` under `answer` (LaterWords): { result }, or { more } where the owner said more before its first write.
   // Then the yes the work may have just saved goes too; one that stood before it (`stands`) goes only on a no.
+  // A turn-off is noted for its repository (`state.off` where the answer covers several) and for remove toolkit's question,
+  // so an answer in either place is told of it.
   async under(state, { stands = false, step = null, ...answer }, work) {
+    const does = doesOf(answer.chosen, step), off = state.off || (does[0] === 'off' ? state : null);
+    const notes = () => (off ? this.#written.started([off.repository_id, REMOVE_QUESTION], ['off', `off ${off.repository}`]) : this.#written.started([state.repository_id], does));
     const later = writes(answer.chosen) ? new LaterWords({ words: this.#replies.words, repositoryId: state.repository_id, chat: this.#replies.session, stands, ...answer }) : null;
     try {
       later?.check();
-      this.#current = later && { later, ended: () => {}, started: () => this.#written.started(state.repository_id, doesOf(answer.chosen, step)) };
+      this.#current = later && { later, ended: () => {}, started: notes };
       return { result: await work() };
     } catch (error) {
       if (!(error instanceof SaidMore)) throw error;
@@ -258,8 +262,36 @@ class AnswerCheck {
   // Notes what that answer wrote (toolkit-governance-written.cjs WROTE), null where it ended with nothing written.
   wrote(what) { this.#current?.ended(what); }
 
-  // What was written since `entry`'s table was shown, for an answer to it that is not used.
-  writtenSince(state, entry) { return this.#written.lines(state.repository_id, { mark: entry.words, at: entry.shown_at || entry.at }, 'Since Toolkit showed it'); }
+  // Says what the owner's answers wrote since what `entry` answers was read (`entry.read`, ChatReplies.reading), each once,
+  // before anything else is said to that answer. `leadOf` gives how it starts, from what they did (doesOf). Gives what they
+  // did, or null where there was nothing to say.
+  tell(state, entry, leadOf = () => 'Since Toolkit showed it') {
+    const now = this.#replies.reading(state.repository_id), did = [];
+    const lines = this.#written.lines(state.repository_id, entry.read || { at: entry.at }, does => { did.push(...does); return leadOf(does); });
+    entry.read = now;
+    if (!lines.length) return null;
+    this.#told = lines;
+    this.#print([...lines, '']);
+    return did;
+  }
+
+  // The same for the owner's yeses that stand (`kinds`), since they gave them, then `lines` about them.
+  tellStanding(state, kinds, lines = []) {
+    const given = kinds.map(kind => this.#yes(state).given(kind)).filter(Boolean).sort((a, b) => Date.parse(a.at) - Date.parse(b.at));
+    if (given.length) this.tell(state, { read: given[0] }, () => 'Since you said yes');
+    if (lines.length) this.#print(lines);
+  }
+
+  // What this run told of (tell), [] where nothing.
+  get told() { return this.#told; }
+
+  // `text` as this run may say it. Once it told of a write, nothing after reads as if there was none: every line of the
+  // governance commands goes through here. The failure this prevents: "What was written: ..." followed by "so the answer was
+  // not used and nothing was written".
+  say(text) {
+    if (!this.#told.length) return text;
+    return text.replace(/\b([Nn])othing (?=(?:was (?:written|changed|made|turned off|prepared)|changed)\b)/g, '$1othing more ').replace(/: not (?:changed|updated|removed)\b/g, ': left as it is now');
+  }
 
   // The check for an Enter that covers several repositories (OwnerEnter), given now.
   entered(given) { return new OwnerEnter({ words: this.#replies.words, ...given }); }
@@ -268,7 +300,7 @@ class AnswerCheck {
   // the owner sees the question where that cannot be noted. Returns the exit code.
   ask(more, { step = null, kinds = null, entry, answer, state, reference, parts }, chosen = {}, again = 'Type toolkit governance to see it again.') {
     const kind = yesIn(chosen);
-    this.asking = this.#replies.ask({ entry, answer, state, reference, parts, kinds, kind, does: kinds || doesOf(chosen, step) });
+    this.asking = this.#replies.ask({ entry, answer, state, reference, parts, kinds, kind, part: entry?.part || this.#told.length > 0, does: kinds || doesOf(chosen, step) });
     this.#print(this.asking ? stillLines(more, kind && YESES[kind].name) : [unsureLine(more, `Toolkit could not note the question (its user-state folder could not be written), so your answer is not used. ${again}`)]);
     return 0;
   }
@@ -294,19 +326,21 @@ class AnswerCheck {
     if (still === 'no') {
       this.#replies.drop();
       for (const kind of kinds || []) this.#yes(state).spend(kind);
-      const written = this.#written.lines(state.repository_id, { mark: asked.asked, at: asked.at, does: asked.does }, 'Not done here, but since Toolkit asked');
-      this.#print(written.length ? written : [`Not done: ${nothing(asked)} was written.`]);
+      const same = does => !does.length || does.some(name => asked.does.includes(name));
+      const did = this.tell(state, asked, does => (same(does) ? 'Not done here, but since Toolkit asked' : 'Since Toolkit asked'));
+      if (!did || !same(did)) this.#print([`Not done: ${nothing(asked)} was written.`]);
       if (!kinds) this.#replies.rearm(asked, { bankReference: asked.bank_reference, used: true, parts: asked.shown_parts || null });
       return { entry: false, only: text => reads(text) === 'no' };
     }
     // Words said in another chat between the question and this yes may take it back, and so may more words beside it, so
     // the question is put again. A Keep all on there ends a turn-off alone: the check of the answer itself reads it.
+    this.tell(state, asked, () => 'Since Toolkit asked');
     const { words } = this.#replies, own = words.whole(entry.sender);
     const before = own !== null && saysMore(own, text => reads(text) === 'yes') ? null : words.between(state.repository_id, asked.asked, entry.words, this.#replies.session);
     const alone = before?.every(({ off }) => off) === true;
     for (const kind of alone && kinds || []) this.#yes(state).renew(kind, entry.words);
     const taken = !alone || kinds ? null : this.#replies.claim(state.repository_id);
-    return taken ? { entry: { ...taken, confirmed: taken.question, words: before.length ? asked.asked : entry.words }, answers: taken.answer } : { entry: null, answers: null };
+    return taken ? { entry: { ...taken, read: asked.read, confirmed: taken.question, words: before.length ? asked.asked : entry.words }, answers: taken.answer } : { entry: null, answers: null };
   }
 
   // Does what the owner's earlier yeses cover (`view.due`), each said first. One that fails says why and keeps its yes.
@@ -317,6 +351,7 @@ class AnswerCheck {
     // about again, in any chat, also where nothing was said since (#1546 row 193).
     const asked = this.#replies.askedYes(state.repository_id);
     const doubts = [];
+    this.tellStanding(state, view.due.map(({ kind }) => kind));
     for (const { kind, run } of view.due) {
       const { name, chosen } = YESES[kind];
       const { more } = await this.under(state, { stands: true, mark: this.#yes(state).mark(kind), chosen, parse, first: `yes to ${name}`, to: [referenceOf(asking), asked], asked, waits: this.#yes(state).waits(kind) }, async () => {

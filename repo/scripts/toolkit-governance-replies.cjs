@@ -62,6 +62,8 @@ function changedLead(entry, parts) {
 
 class ChatReplies {
   #registryOptions; #tickets; #epochs; #kept;
+  // From when the table this run read last holds (reading), null before the first.
+  read = null;
 
   // `session` this chat's id where the host gave one; `cloud` a cloud session, which skips the reply check, so the
   // owner's chat answer there can never be recorded.
@@ -77,6 +79,14 @@ class ChatReplies {
   }
 
   epoch() { return this.session ? this.#epochs.get(this.session) : null; }
+
+  // From when what other answers wrote is told (toolkit-governance-later-words.cjs tell): { mark, at }, as of now. Taken
+  // before GitHub is read for a table (`table`), it goes with whatever this run shows from that read.
+  reading(repositoryId, { table = false } = {}) {
+    const read = { mark: this.words.mark(repositoryId), at: new Date().toISOString() };
+    if (table) this.read = read;
+    return read;
+  }
 
   // Whether the owner said yes to the session-start governance question in this run.
   agreed(repositoryId) {
@@ -118,16 +128,17 @@ class ChatReplies {
 
   // Notes the question whether `answer` still goes ahead (toolkit-governance-later-words.cjs), open for the owner's next
   // reply: the answer waits with it. `entry` is its spent ticket, `kind` what it is a yes to and `does` what it would write
-  // (toolkit-governance-written.cjs doesOf); for yeses that stand (`kinds`), what was shown now (`state`, `reference`,
-  // `parts`). False where it could not be noted.
-  ask({ entry = null, answer = 'yes', kind = null, does = null, kinds = null, state = null, reference = null, parts = null }) {
+  // (toolkit-governance-written.cjs doesOf), `part` whether something was already written; for yeses that stand (`kinds`),
+  // what was shown now (`state`, `reference`, `parts`). False where it could not be noted.
+  ask({ entry = null, answer = 'yes', kind = null, does = null, part = false, kinds = null, state = null, reference = null, parts = null }) {
     const question = `${governanceBank.STILL_PREFIX}${crypto.randomBytes(5).toString('hex')}`;
     try {
       const about = entry || { epoch: this.epoch(), repository_mark: this.#epochs.repository(state.repository_id), repository_id: state.repository_id, root: state.root, bank_reference: reference, shown_parts: parts, kinds };
       if (!this.session || !about.epoch) return false;
       // `asked` is the mark the question is put under: what was said between it and the reply counts too.
-      this.#kept.keep(this.session, { ...about, about: kind, does, asks: false, question, asked: this.words.mark(about.repository_id) }, answer);
-      return this.#tickets.shown(this.session, { epoch: about.epoch, repositoryMark: about.repository_mark ?? null, repositoryId: about.repository_id, root: about.root, bankReference: question });
+      const read = about.read || this.reading(about.repository_id);
+      this.#kept.keep(this.session, { ...about, read, about: kind, does, part, asks: false, question, asked: this.words.mark(about.repository_id) }, answer);
+      return this.#tickets.shown(this.session, { epoch: about.epoch, repositoryMark: about.repository_mark ?? null, repositoryId: about.repository_id, root: about.root, bankReference: question, read });
     } catch { return false; }
   }
 
@@ -166,13 +177,13 @@ class ChatReplies {
 
   // Notes the same questions again for this run, so the owner's next own reply answers them; false where that failed.
   rearm(entry, note) {
-    try { return this.#tickets.rearm(this.session, entry, note); } catch { return false; }
+    try { return this.#tickets.rearm(this.session, entry, { ...note, read: this.read || entry.read }); } catch { return false; }
   }
 
   // Notes what an answer led to as newly shown, so the next reply answers that.
   next(entry, reference, parts) {
     try {
-      return this.#tickets.shown(this.session, { epoch: entry.epoch, repositoryMark: entry.repository_mark ?? null, repositoryId: entry.repository_id, root: entry.root, bankReference: reference, parts: governanceBank.shownParts(parts) });
+      return this.#tickets.shown(this.session, { epoch: entry.epoch, repositoryMark: entry.repository_mark ?? null, repositoryId: entry.repository_id, root: entry.root, bankReference: reference, parts: governanceBank.shownParts(parts), read: this.read });
     } catch { return false; }
   }
 
@@ -181,7 +192,7 @@ class ChatReplies {
   note(state, reference, parts) {
     try {
       return Boolean(this.session) && Boolean(this.#tickets.shown(this.session, {
-        epoch: this.epoch(), repositoryMark: this.#epochs.repository(state.repository_id), repositoryId: state.repository_id, root: state.root, bankReference: reference, parts,
+        epoch: this.epoch(), repositoryMark: this.#epochs.repository(state.repository_id), repositoryId: state.repository_id, root: state.root, bankReference: reference, parts, read: this.read,
       }));
     } catch { return false; }
   }

@@ -51,13 +51,13 @@ class DoneWhenBackfillStep {
   // `beforeWrite` is called once the pages are read: what it throws stops the change and goes on to the caller.
   apply(state, beforeWrite = () => {}) {
     if (!this.#backfill || !state?.root) return { ok: false, lines: ['The DONE WHEN rows cannot be converted from here. Nothing was written.'] };
-    let result, stopped = null;
-    try { result = this.#backfill(state.root, { apply: true, beforeWrite: () => { try { beforeWrite(); } catch (error) { stopped = error; throw error; } } }); }
+    let result, stopped = null, begun = false;
+    try { result = this.#backfill(state.root, { apply: true, beforeWrite: () => { try { beforeWrite(); begun = true; } catch (error) { stopped = error; throw error; } } }); }
     catch (error) {
       if (stopped) throw stopped;
       // Said as setup's step 7 says a stop: its cause and what to do, and "again in a moment" only where a retry can pass.
       const [why, fix] = journey.commandStopped({ code: error?.code, message: error?.message }, `say ${SAY}`, { unanswered: 'Toolkit gave no reason' });
-      return { ok: false, lines: [`The DONE WHEN rows were not converted: ${why}. Nothing was written.`, '', ownerFormat.nextLine(fix)] };
+      return { ok: false, lines: [begun ? `The DONE WHEN rows were not all converted: ${why}. Toolkit cannot tell how many pages it changed.` : `The DONE WHEN rows were not converted: ${why}. Nothing was written.`, '', ownerFormat.nextLine(fix)] };
     }
     const done = (result.results || []).filter(entry => entry.outcome === 'DONE');
     const refused = (result.results || []).filter(entry => entry.outcome !== 'DONE');
@@ -66,7 +66,7 @@ class DoneWhenBackfillStep {
     const said = entry => (journey.knownStop(entry.code) ? journey.commandStopped({ code: entry.code }, `say ${SAY}`) : null);
     const fixes = [...new Set(refused.map(said).filter(Boolean).map(([, fix]) => fix))];
     return { ok: !refused.length, lines: [
-      done.length ? `Converted the DONE WHEN rows on ${done.length} task page(s): ${list(done.map(entry => entry.issue))}. Each page was saved to the private store first and read back after.` : 'No task page had DONE WHEN rows to convert. Nothing was written.',
+      done.length ? `Converted the DONE WHEN rows on ${done.length} task page(s): ${list(done.map(entry => entry.issue))}. Each page was saved to the private store first and read back after.` : refused.length ? 'No task page is confirmed converted.' : 'No task page had DONE WHEN rows to convert. Nothing was written.',
       ...refused.map(entry => (said(entry) ? `#${entry.issue} was not changed: ${said(entry)[0]}.` : `#${entry.issue} was not changed (${entry.code}): ${entry.detail}`)),
       ...(result.missing?.length ? [`Still without checkbox rows, for the controller to write: ${list(result.missing.map(page => page.issue))}.`] : []),
       ...(fixes.length ? ['', ...fixes.map(fix => ownerFormat.nextLine(fix))] : []),

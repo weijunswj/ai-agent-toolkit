@@ -27,18 +27,22 @@ class LiveLanes {
     return settings.liveLanes({ repositoryId: state.repository_id, repository: state.repository, registryOptions: this.#registryOptions }) ?? 'unreadable';
   }
 
-  // The owner's change, made and read back: { ok, line }. A missing file is made first, so the change the row
-  // offers is never refused until a takeover has run (INT-TK421-1738 point 7).
+  // The owner's change, made and read back: { ok, line }, `unsure` where it failed after a write may have gone through. A
+  // missing file is made first, so the change the row offers is never refused until a takeover has run (INT-TK421-1738
+  // point 7).
   set(state, { liveLanes, said }) {
     const words = String(liveLanes);
-    const failed = why => ({ ok: false, line: `Live lanes: not changed, because ${why.replace(/\.$/, '')}. Nothing was written.` });
+    let begun = false;
+    const failed = why => ({ ok: false, unsure: begun, line: begun ? `Live lanes: Toolkit cannot tell whether they changed, because ${why.replace(/\.$/, '')}. Say toolkit governance to see how they stand now.` : `Live lanes: not changed, because ${why.replace(/\.$/, '')}. Nothing was written.` });
     try {
       const file = this.#file(state);
       if (!fs.existsSync(file)) {
         const made = this.#settingsMaker ? this.#settingsMaker(state.root) : null;
+        begun = fs.existsSync(file);
         if (!made || !fs.existsSync(file)) return failed(made?.text || 'this computer has no controller settings file yet, and it could not be made from here');
       }
       const result = new settings.ControllerSettings({ file, environment: this.#environment }).set({ live_lanes: liveLanes }, { ownerSaid: said });
+      begun = true;
       if (this.read(state) !== liveLanes) return failed('it did not read back');
       return { ok: true, changed: result.changed.length > 0, line: result.changed.length ? `Live lanes: ${words} from now on. The controller's next gate start follows it, and nothing running is stopped.` : `Live lanes is already ${words}. Nothing changed.` };
     } catch (error) {

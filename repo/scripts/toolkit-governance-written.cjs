@@ -3,31 +3,42 @@
 // What the owner's answers wrote, for an answer another chat was still asked for (#1546 row 220): "Not done: nothing was
 // written" was said in one chat after their yes in another had written it. Every answer that writes is noted just before its
 // first write (started), whatever it writes, and what it wrote and how to undo it after (ended), beside the owner's words
-// (toolkit-governance-words.cjs OwnerWords.note). A write that stopped halfway, or that has no note of how it ended, is said
-// to have started, and where the notes cannot be read that is said, never that nothing was written.
+// (toolkit-governance-words.cjs OwnerWords.note). "Nothing was written" is said only where these notes show it: a write that
+// got no clear answer is said to be unknown, one that stopped halfway or has no note of how it ended to have started, and
+// where the notes cannot be read that is said.
 
+const { listed } = require('./toolkit-governance-finish.cjs');
 const summary = require('./toolkit-governance-summary.cjs');
 const { yesIn } = require('./toolkit-governance-standing.cjs');
 
-// What each answer wrote, in the owner's words, and how they undo it: { what, undo }, or null where nothing was.
+// What each answer wrote, in the owner's words, and how they undo it: { what, undo, unsure }, `unsure` naming what it tried
+// that got no clear answer, or null where nothing was written and nothing is unsure.
 const CLOSE_IT = 'close that pull request without merging it';
 const pull = (what, url) => ({ what: `${what}, ${url}`, undo: CLOSE_IT });
 const WROTE = Object.freeze({
-  settings({ changed, unconfirmed }) {
-    const items = [...(changed || []), ...(unconfirmed || [])], ruleset = item => /\bruleset\b/.test(item);
-    const where = [items.some(ruleset) ? summary.WHERE.protection : null, items.every(ruleset) ? null : summary.WHERE.security].filter(Boolean);
-    return items.length ? { what: items.join('; '), undo: `change it back on GitHub. ${where.join('. ')}` } : null;
+  // `outcome` is GovernanceMaintenance.finish's (toolkit-governance-migration.cjs).
+  settings({ changed = [], unconfirmed = [], unsure = [], places = [], wrote_files: { root = null, files = [] } = {}, filed = [] }) {
+    const tasks = filed.length > 1 ? 'tasks' : 'task', named = filed.map(number => `#${number}`).join(', ');
+    const what = [...changed, ...unconfirmed, files.length ? `${listed(files)} in ${root}` : null, filed.length ? `${tasks} ${named} for your controller` : null].filter(Boolean);
+    if (!what.length && !unsure.length) return null;
+    const on = ['protection', 'security', 'actions'].filter(place => places.includes(place)).map(place => summary.WHERE[place]);
+    const undo = [on.length ? `change it back on GitHub. ${on.join('. ')}` : null,
+      files.length ? `in that folder, before ${files.length > 1 ? 'they are' : 'it is'} committed, delete ${listed(files)}, or put back with git restore what was there before` : null,
+      filed.length ? `close ${tasks} ${named}` : null].filter(Boolean);
+    return { what: what.join('; ') || null, unsure: listed(unsure) || null, undo: undo.join('; ') || null };
   },
   update: ({ url }) => pull('a pull request for the programme file update', url),
   autoMerge: (to, { url }) => pull(`a pull request that sets auto-merge ${to}`, url),
   lanes: count => ({ what: `live lanes set to ${count} on this computer`, undo: 'say live lanes with the number you want' }),
   copies: (root, changes) => (changes.length ? { what: `Toolkit's instruction copies removed in ${root} (${changes.map(({ file }) => file).join(', ')})`, undo: 'in that folder, put them back with git restore before they are committed' } : null),
-  // `bare` is whether Toolkit's rulesets came off, `url` the turn-off pull request where there is one, `name` the repository
-  // where the owner chose among several.
-  off(bare, url, name = null) {
-    if (!bare && !url) return null;
-    const on = name ? ` on ${name}` : '', said = [bare ? `Toolkit's rulesets taken off${on}` : null, url ? `the turn-off pull request ${url}` : null];
-    return { what: said.filter(Boolean).join(', and '), undo: [url ? CLOSE_IT : null, bare ? `say toolkit governance${name ? ` in a copy of ${name}` : ''}, which offers to put the rulesets back` : null].filter(Boolean).join(', then ') };
+  app: name => ({ what: `the Governance App taken off ${name}`, undo: `say toolkit governance in a copy of ${name}, which sets it up again` }),
+  // Governance turned off on the repository `name`: `bare` is whether Toolkit's rulesets came off, `url` the turn-off pull
+  // request where there is one, and `unsure` what was tried there with no clear answer.
+  off({ name, bare = false, url = null, unsure = [] }) {
+    if (!bare && !url && !unsure.length) return null;
+    const said = [bare ? `Toolkit's rulesets taken off on ${name}` : null, url ? `the turn-off pull request ${url}` : null].filter(Boolean);
+    return { what: said.join(', and ') || null, unsure: listed(unsure) || null,
+      undo: [url ? CLOSE_IT : null, bare || unsure.length ? `say toolkit governance in a copy of ${name}, which offers to put the rulesets back` : null].filter(Boolean).join(', then ') };
   },
 });
 
@@ -46,6 +57,10 @@ function ago(at, now) {
   return minutes < 1 ? 'just now' : `${count} ${unit}${count === 1 ? '' : 's'} ago`;
 }
 
+// How long before a table was shown a write with no note of its end may still have been running.
+const RUNNING_MS = 10 * 60000;
+const NOW = 'Say toolkit governance to see how it stands now.';
+
 class WrittenAnswers {
   #words; #session; #now;
 
@@ -55,26 +70,34 @@ class WrittenAnswers {
     this.#now = now;
   }
 
-  // Notes that an answer is about to write, and gives what notes how it ended ({ what, undo }, or null where it wrote
-  // nothing), the newest one counting.
-  started(repositoryId, does) {
-    const of = this.#words.note(repositoryId, { by: this.#session, does });
-    return wrote => { try { this.#words.note(repositoryId, { of, what: null, ...wrote }); } catch { /* said to have started */ } };
+  // Notes for each of `ids` (repositories) that an answer is about to write, and gives what notes how it ended ({ what,
+  // undo, unsure }, or null where it wrote nothing), the newest one counting.
+  started(ids, does) {
+    const notes = ids.map(id => [id, this.#words.note(id, { by: this.#session, does })]);
+    return wrote => { for (const [id, of] of notes) try { this.#words.note(id, { of, what: null, unsure: null, ...wrote }); } catch { /* said to have started */ } };
   }
 
-  // The lines that say, after `lead`, what was written and when since `at` (a time as kept), by an answer that does one of
-  // `does` where that is given; [] where nothing was. `mark` is the one given then (OwnerWords.mark).
-  lines(repositoryId, { mark, at, does = null }, lead) {
+  // The lines that say what an answer wrote, and when, since `at` (a time as kept), one still being written then included;
+  // [] where nothing was. `mark` is the one given then (OwnerWords.mark), and `leadOf` gives how each line starts from
+  // what those answers did (doesOf), [] where that is not known.
+  lines(repositoryId, { mark, at }, leadOf) {
     const { notes, sure } = this.#words.notes(repositoryId, mark), from = Date.parse(at) || 0;
     const end = ({ id }) => notes.findLast(note => note.of === id);
-    const begun = notes.filter(note => note.does && note.at >= from && (!does || note.does.some(name => does.includes(name))) && end(note)?.what !== null);
-    const ended = begun.map(end).filter(Boolean);
-    const unsure = sure && !notes.some(note => note.afresh && note.at >= from) ? [] : [`${lead}, Toolkit cannot tell whether a yes of yours elsewhere wrote anything${begun.length ? ' more' : ''}. Say toolkit governance to see how it stands now.`];
-    if (!begun.length) return unsure;
+    const begun = notes.filter(note => {
+      const last = note.does ? end(note) : null;
+      return note.does && (last ? last.at >= from && (last.what || last.unsure) : note.at >= from - RUNNING_MS);
+    });
+    const known = sure && !notes.some(note => note.afresh && note.at >= from);
+    if (!begun.length && known) return [];
+    const lead = leadOf(begun.flatMap(({ does }) => does)), when = note => ago(note.at, this.#now());
     const yes = `your yes${begun.some(({ by }) => by === null || by !== this.#session) ? ' in another chat or in your own terminal' : ''}`;
-    const when = note => ago(note.at, this.#now()), unnoted = begun.filter(note => !end(note)).at(-1);
-    return [...(ended.length ? [`${lead}, ${yes} went ahead. What was written: ${ended.map(note => `${note.what} (${when(note)})`).join('; ')}.`, `To undo it: ${[...new Set(ended.map(({ undo }) => undo))].join('; ')}.`] : []),
-      ...(unnoted ? [`${lead}, ${yes} started writing (${when(unnoted)}), and Toolkit has no note of ${ended.length ? 'all it wrote' : 'what it wrote'}. Say toolkit governance to see how it stands now.`] : []), ...unsure];
+    const ended = begun.map(end).filter(Boolean), wrote = ended.filter(({ what }) => what), tried = ended.filter(({ unsure }) => unsure), unnoted = begun.filter(note => !end(note)).at(-1);
+    const undo = [...new Set(ended.map(note => note.undo).filter(Boolean))];
+    return [...(wrote.length ? [`${lead}, ${yes} went ahead. What was written: ${wrote.map(note => `${note.what} (${when(note)})`).join('; ')}.`] : []),
+      ...(tried.length ? [`${lead}, ${yes} ${wrote.length ? 'also ' : ''}tried to write ${tried.map(note => note.unsure).join('; ')}, and Toolkit cannot tell whether that went through (${when(tried.at(-1))}). ${NOW}`] : []),
+      ...(undo.length ? [`To undo it: ${undo.join('; ')}.`] : []),
+      ...(unnoted ? [`${lead}, ${yes} started writing (${when(unnoted)}), and Toolkit has no note of ${ended.length ? 'all it wrote' : 'what it wrote'}. ${NOW}`] : []),
+      ...(known ? [] : [`${lead}, Toolkit cannot tell whether a yes of yours elsewhere wrote anything${begun.length ? ' more' : ''}. ${NOW}`])];
   }
 }
 
