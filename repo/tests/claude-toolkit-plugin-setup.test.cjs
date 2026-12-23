@@ -5,6 +5,7 @@ const assert = require('node:assert/strict');
 const crypto = require('node:crypto');
 const fs = require('node:fs');
 const path = require('node:path');
+const { spawnSync } = require('node:child_process');
 const test = require('node:test');
 
 const { repoRoot, setup, tmpRoot, writeJson, expectedVersion, installedList, runSetup, writeFakeClaude, readFakeClaudeState, listWhileHalfWritten } = require('./support/claude-plugin-run.cjs');
@@ -614,6 +615,15 @@ const HELD_FILE_ROWS = [
     assert.throws(() => writeWhole(file, 'new'), { code: 'EPERM' });
     assert.equal(fs.readFileSync(file, 'utf8'), 'old');
   }],
+  ['a rename refused once is tried again on Windows, and the write lands', (t, file) => {
+    const { renameSync } = fs;
+    const answers = ['EPERM'];
+    t.mock.method(fs, 'renameSync', (...args) => { if (answers.length) throw refusal(answers.shift()); return renameSync(...args); });
+    if (process.platform === 'win32') writeWhole(file, 'new');
+    else assert.throws(() => writeWhole(file, 'new'), { code: 'EPERM' });
+    assert.deepEqual(answers, []);
+    assert.equal(fs.readFileSync(file, 'utf8'), process.platform === 'win32' ? 'new' : 'old');
+  }],
   ['a file gone behind a refusal that passes is an error', (t, file) => {
     const answers = ['EBUSY', 'ENOENT'];
     t.mock.method(fs, 'readFileSync', () => { throw refusal(answers.shift()); });
@@ -636,6 +646,22 @@ for (const [name, check] of HELD_FILE_ROWS) {
     const file = path.join(tmpRoot(), 'state.json');
     fs.writeFileSync(file, 'old');
     check(t, file);
+  });
+}
+
+// Windows refuses a file for a moment while another program has it. The stand-in's own command meets one refusal, of
+// its write and then of its read, and still does its work; anywhere else a refusal ends it.
+for (const [call, what] of [['renameSync', 'write'], ['readFileSync', 'read']]) {
+  test(`the stand-in's update goes on after one refused ${what} of its state on Windows`, () => {
+    const stateDir = tmpRoot();
+    const fakeClaude = writeFakeClaude(stateDir, { initialInstalled: true, installedVersion: '2.3.0' });
+    const refusedAt = path.join(stateDir, 'refused');
+    const result = spawnSync(process.execPath, ['--require', path.join(__dirname, 'support', 'refuse-once.cjs'), fakeClaude, 'plugin', 'update', setup.pluginId()],
+      { encoding: 'utf8', windowsHide: true, env: { ...process.env, REFUSE_CALL: call, REFUSE_OF: 'state.json', REFUSED_AT: refusedAt } });
+    assert.equal(fs.existsSync(refusedAt), true, 'the refusal was met');
+    const landed = process.platform === 'win32';
+    assert.equal(result.status === 0, landed, result.stderr);
+    assert.equal(readFakeClaudeState(stateDir).version, landed ? expectedVersion() : '2.3.0');
   });
 }
 
@@ -698,8 +724,8 @@ test('setup orchestrator outer Claude timeouts cover the helper verification bud
   assert.equal(budgets.write, setup.writeBudgetMs());
   assert.ok(budgets.verify >= 10000 + 120000, 'verify budget covers probe + one plugin list');
   assert.ok(
-    budgets.write >= setup.mutationDeadlineMs() * 2 + 120000 * 4 + 10000,
-    'write budget covers both mutation phases plus the sync command steps'
+    budgets.write >= setup.mutationDeadlineMs() * 2 + 120000 * 7 + 10000,
+    'write budget covers both mutation phases, each with two list reads past its limit, plus the sync command steps'
   );
   assert.ok(Number.isFinite(budgets.write) && budgets.write < 60 * 60 * 1000, 'write budget stays bounded');
 
