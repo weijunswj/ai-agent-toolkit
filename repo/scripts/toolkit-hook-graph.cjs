@@ -46,14 +46,13 @@
 // name), child_process or worker_threads itself handed on whole, by a name that holds it or as
 // its require gives it (exported, returned, an arrow's value, assigned to a member, a branch of a
 // conditional or of `||`, spread, yielded, passed to a call, put in a list, an object literal or a class
-// field, in a group or a sequence, awaited;
-// also `export { default } from` it) or taken by a dynamic import no name holds whole (also one read
-// through `.then`), npx, or any program a child_process function is given, with a list naming node (literal
-// or held in a const), and a shell command line that names node in any of its commands (`cd x && node t`, `cross-env A=1 node t`,
-// a path to node, a quoted part), unless its program is one the forms module lists as never running its
-// arguments (`echo`, `git log`; for a quoted part, every one of the line), given to a child_process function by value,
-// through a const, joined with + from texts any of which starts node, or from a list with join, directly
-// or held in a const. Beside a launch spec that holds node's path, the repository scripts it
+// field, in a group or a sequence, awaited; also `export { default } from` it) or taken by a dynamic import
+// no name holds whole (also one read through `.then`), npx, or any program a child_process function is given,
+// with a list naming node (literal or held in a const), and a shell command line that names node in any of
+// its commands (`cd x && node t`, `cross-env A=1 node t`, a path to node, a quoted part), unless its program
+// is one the forms module lists as never running its arguments (`echo`, `git log`; for a quoted part, every
+// one of the line), given to a child_process function by value, through a const, joined with + from texts any
+// of which starts node, or from a list with join, directly or held in a const. Beside a launch spec that holds node's path, the repository scripts it
 // names are listed (`specScripts`: its items, a const list it names, and what this file's own calls
 // pass in a helper parameter's place), so the scope check can hold that site's declared loads to them.
 // Data files: a required file that is not a script is reached; a file read with a file read is not
@@ -725,7 +724,7 @@ function edgesOf(reader, rel, source, tokens = tokenize(source)) {
     if (before.value === '...') return tokens[members.enclosing(from)]?.value !== '{' || literalBrace(members.enclosing(from));
     if (HANDS_ON.has(before.value)) return true;
     if (before.value === 'default') return prior === 'export';
-    if (before.value === '=') return named || grouped ? prior !== '}' : prior === ']' || ['.', '?.', '#'].includes(tokens[from - 3]?.value) || (!['const', 'let', 'var'].includes(tokens[from - 3]?.value) && members.classField(from));
+    if (before.value === '=') return named || grouped ? prior !== '}' : prior === ']' || ['.', '?.', '#'].includes(tokens[from - 3]?.value) || (prior !== '}' && !['const', 'let', 'var'].includes(tokens[from - 3]?.value) && members.classField(from));
     // A key's value, or the last branch of a conditional.
     if (before.value === ':') return !['{', ','].includes(tokens[from - 3]?.value) || literalBrace(members.enclosing(from));
     if (named && literalValue(from)) return true;
