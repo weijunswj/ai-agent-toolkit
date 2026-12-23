@@ -362,8 +362,10 @@ test('break list: a turn-off that failed says nothing changed only where GitHub 
   ]);
 });
 
-test('break list: a rows conversion that stopped says nothing was written only before its first write', async () => {
-  const convert = backfill => () => nothingSaid(new DoneWhenBackfillStep({ registryOptions: { stateDirectory: os.tmpdir(), testOnly: true }, backfill }).apply({ root: '/work', repository_id: 'repository' }, () => {}).lines);
+test('break list: a rows conversion that stopped says nothing was written only before its first write', async t => {
+  const home = fs.mkdtempSync(path.join(os.tmpdir(), 'toolkit-rows-breaks-'));
+  t.after(() => fs.rmSync(home, { recursive: true, force: true }));
+  const convert = backfill => () => nothingSaid(new DoneWhenBackfillStep({ registryOptions: { stateDirectory: path.join(home, 'state'), testOnly: true }, backfill }).apply({ root: '/work', repository_id: 'repository' }, () => {}).lines);
   const stop = () => { throw Object.assign(new Error('down'), { code: 'GITHUB_TIMEOUT' }); };
   await table('toolkit-governance-done-when.cjs apply', [
     ['stopped while the pages were read', NOTHING, convert(stop)],
