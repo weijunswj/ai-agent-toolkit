@@ -13,6 +13,7 @@ const security = require('./toolkit-governance-security.cjs');
 const workflows = require('./toolkit-governance-workflows.cjs');
 const { BY_HAND } = require('./toolkit-governance-first-sweep.cjs');
 const { userStateDirectory } = require('./toolkit-user-state.cjs');
+const { untouched } = ruleset;
 const RECORD_SCHEMA = 'toolkit.governance-migration.v1';
 const RECORD_BASENAME = 'governance-migration.v1.json';
 class SettingsOperationHistory {
@@ -153,6 +154,14 @@ function protectionNotes(result) {
   ];
 }
 
+// How a write that failed is kept: `written` where GitHub took it but it did not read back, `unsure` where no clear
+// answer came back and reading it back does not show it (toolkit-governance-ruleset.cjs untouched).
+function failure(done, fallback) {
+  const reason = done?.reason || fallback, written = done?.ok === true || reason === 'not-read-back';
+  return { reason, written, ...(written || untouched(done) ? {} : { unsure: true }) };
+}
+const unclear = ({ reason }) => `no clear answer came back (${reason}), so it may or may not be done`;
+
 // The historical migrate command retains its separately approved protection/security work.
 // It never reads, copies, repairs or writes a historical local governance answer. Keep the command
 // name for existing operators until the explicit migration route separates inventory and maintenance.
@@ -247,7 +256,8 @@ class GovernanceMaintenance {
   // the repository's own old-shape force-push rulesets ({ id, name }) the owner was shown; Toolkit's
   // own old-shape ruleset is repaired in every finish. `switchedOff` is Toolkit's workflows ({ name, file })
   // the owner was shown as switched off on GitHub: each is switched on and read back.
-  // { result: 'not-ready' } or { result: 'done' | 'failed', reason, on, unavailable, held, reports, files }.
+  // { result: 'not-ready' } or { result: 'done' | 'failed', reason, on, unavailable, held, reports, files } and what this
+  // run wrote (#changed), with `filed` its new controller tasks.
   async finish(root, { sweep = false, ownRulesets = null, dependabotRulesets = [], switchedOff = [] } = {}) {
     const state = governance.governanceState(root, this.#registryOptions);
     const slug = slugFor(root);
@@ -263,7 +273,7 @@ class GovernanceMaintenance {
     const securities = await this.#applySecurity(rows);
     if (rulesets.length || owned.length || protections.length || securities.length) this.#writeRecord([], [...rulesets, ...owned], protections, securities);
     const on = [], unavailable = [], held = [], retry = [], reports = [], controller = [];
-    const { changed, unconfirmed } = GovernanceMaintenance.#changed({ rulesets, owned, protections, securities });
+    const wrote = GovernanceMaintenance.#changed({ rulesets, owned, protections, securities }), { changed, unconfirmed, unsure } = wrote;
     const reader = this.#rulesetReader ? { reader: this.#rulesetReader } : {};
     // GitHub's own answer to a refused write goes into the reason, so a refusal that repeats is not
     // hidden behind "not read back". A refusal for this account (forbidden: not an admin) does not
@@ -300,25 +310,30 @@ class GovernanceMaintenance {
     else this.#protectionEnd(rows[0], { on, unavailable, held, retry, controller }, { rulesetsUnavailable: noForcePush.status === 'not-enforceable' });
     const unmerged = [];
     this.#securityEnd(rows[0], securities, { on, unavailable, held, retry, because, controller, unmerged });
-    if (switchedOff.length) this.#workflowsOn(slug, switchedOff, { changed, unconfirmed, on, held, retry, admin, forbidden, because });
+    if (switchedOff.length) this.#workflowsOn(slug, switchedOff, { ...wrote, on, held, retry, admin, forbidden, because });
     const owed = sweep ? this.#sweepEnd(slug, { held, reports }) : null;
     // Security files written into this working tree, by this run or an earlier one, still need a pull
     // request; the result says so.
     const files = [...new Set([...securities.flatMap(entry => (entry.files || []).filter(file => file.result === 'written').map(file => file.file)), ...unmerged])];
-    return { result: retry.length ? 'failed' : 'done', reason: [...new Set(retry)].join('; '), changed, unconfirmed, on, unavailable, held, controller: this.fileWeaknesses(rows[0], controller), reports, files, ...(owed ? { sweep_owed: owed } : {}) };
+    if (controller.length && this.#weaknessTasks) this.#beforeWrite();
+    const tasks = this.fileWeaknesses(rows[0], controller), filed = [...new Set(tasks.filter(({ task }) => ['filed', 'unlinked'].includes(task.state)).map(({ task }) => task.number))];
+    if (tasks.some(({ task }) => task.unsure)) unsure.push('a new task for your controller');
+    return { result: retry.length ? 'failed' : 'done', reason: [...new Set(retry)].join('; '), changed, unconfirmed, unsure, wrote_files: { root: rows[0].root, files: wrote.files }, places: [...wrote.places], filed, on, unavailable, held, controller: tasks, reports, files, ...(owed ? { sweep_owed: owed } : {}) };
   }
 
   // Toolkit's workflows switched on at GitHub, then read back once.
-  #workflowsOn(slug, entries, { changed, unconfirmed, on, held, retry, admin, forbidden, because }) {
+  #workflowsOn(slug, entries, { changed, unconfirmed, unsure, places, on, held, retry, admin, forbidden, because }) {
     const name = entry => `the ${entry.name} workflow`;
     if (entries.length) this.#beforeWrite();
-    const written = entries.map(entry => { let done; try { done = this.#workflowWriter(slug, entry.file); } catch { done = null; } return { ...entry, ok: done?.ok === true, reason: done?.reason || 'no answer' }; });
+    const written = entries.map(entry => { let done; try { done = this.#workflowWriter(slug, entry.file); } catch { done = null; } return { ...entry, ok: done?.ok === true, sent: !untouched(done), reason: done?.reason || 'no answer' }; });
     const now = workflows.workflowState(slug, { reader: this.#workflowReader });
+    if (written.some(entry => entry.sent)) places.add('actions');
     for (const entry of written) {
-      if (now.active?.has(entry.file)) { on.push(name(entry)); if (entry.ok) changed.push(`${name(entry)}, switched on`); }
+      if (now.active?.has(entry.file)) { on.push(name(entry)); if (entry.sent) changed.push(`${name(entry)}, switched on`); }
       else if (!entry.ok && forbidden([entry.reason])) held.push({ name: name(entry), step: admin });
       else {
         if (entry.ok) unconfirmed.push(`${name(entry)}: GitHub accepted it, but it was not read back as on`);
+        else if (entry.sent) unsure.push(name(entry));
         retry.push(`${name(entry)} was not read back as on${entry.ok ? '' : because([entry.reason])}`);
       }
     }
@@ -345,28 +360,35 @@ class GovernanceMaintenance {
 
   // What this run wrote, each once, in plain words: { changed } (written and read back: the rulesets
   // added, the repository's own rulesets changed, Toolkit's default-branch ruleset added or updated, each
-  // free security setting turned on and read back on) and { unconfirmed } (GitHub accepted the write,
-  // but reading it back does not show it yet). A write GitHub accepted is never left out.
-  // The failure this prevents: after a yes whose write did not read back, the result said "Nothing
+  // free security setting turned on and read back on), { unconfirmed } (GitHub accepted the write,
+  // but reading it back does not show it yet) and { unsure } (no clear answer came back, and reading it
+  // back does not show it), with { files } written into the working tree and { places } on GitHub where the
+  // owner undoes any of it (toolkit-governance-summary.cjs WHERE). Only a write known to have changed nothing is
+  // left out. The failure this prevents: after a yes whose write did not read back, the result said "Nothing
   // was changed on GitHub" (G2 round 1, M1).
   static #changed({ rulesets, owned, protections, securities }) {
-    const changed = [], unconfirmed = [];
+    const changed = [], unconfirmed = [], unsure = [], files = [], places = new Set();
+    if ([...rulesets, ...owned, ...protections].some(entry => entry.result !== 'failed' || entry.written || entry.unsure)) places.add('protection');
     for (const entry of rulesets) {
       const name = `the "${entry.ruleset === 'keep-programme-state' ? ruleset.KEEP_STATE_RULESET_NAME : ruleset.RULESET_NAME}" ruleset`;
       if (entry.repaired) {
         const old = `${entry.repaired.toolkit ? 'the' : 'the repository\'s own'} "${entry.repaired.name}" ruleset`;
         if (entry.result === 'repaired') changed.push(`${old}, which now leaves Dependabot's own branches out`);
         else if (entry.written) unconfirmed.push(`${old}: GitHub accepted the change, but reading it back does not show Dependabot's branches left out`);
+        else if (entry.unsure) unsure.push(old);
       } else if (entry.result === 'added') changed.push(`${name}, added`);
       else if (entry.written) unconfirmed.push(`${name}: GitHub accepted it, but it was not found when read back`);
+      else if (entry.unsure) unsure.push(name);
     }
     for (const entry of owned) {
       if (entry.result === 'changed') changed.push(`the repository's own ruleset "${entry.name}", changed`);
       else if (entry.written) unconfirmed.push(`the repository's own ruleset "${entry.name}": GitHub accepted the change, but reading it back does not show it as shown`);
+      else if (entry.unsure) unsure.push(`the repository's own ruleset "${entry.name}"`);
     }
     for (const entry of protections) {
       if (['added', 'updated'].includes(entry.result)) changed.push(`the "${protection.RULESET_NAME}" ruleset on the default branch, ${entry.result}`);
       else if (entry.written) unconfirmed.push(`the "${protection.RULESET_NAME}" ruleset on the default branch: GitHub accepted it, but reading it back still shows drift`);
+      else if (entry.unsure) unsure.push(`the "${protection.RULESET_NAME}" ruleset on the default branch`);
     }
     const label = setting => security.SETTING_LABELS[setting] || setting;
     for (const entry of securities) {
@@ -375,8 +397,11 @@ class GovernanceMaintenance {
       if (turned.length) changed.push(`${turned.join(', ')}, turned on`);
       for (const setting of entry.still_off || []) unconfirmed.push(`${label(setting)}: GitHub accepted it, but it still reads off`);
       for (const setting of entry.unconfirmed || []) unconfirmed.push(`${label(setting)}: GitHub accepted it, but it could not be read back`);
+      unsure.push(...(entry.unsure || []).map(label));
+      if (entry.unsure?.length || (entry.settings || []).some(item => item.ok)) places.add('security');
+      for (const { file, result } of entry.files || []) (result === 'written' ? files : unsure).push(result === 'written' ? file : file === 'all' ? 'files in this working tree\'s .github folder' : `${file} in this working tree`);
     }
-    return { changed: [...new Set(changed)], unconfirmed: [...new Set(unconfirmed)] };
+    return { changed: [...new Set(changed)], unconfirmed: [...new Set(unconfirmed)], unsure: [...new Set(unsure)], files, places };
   }
 
   // Where the first-install sweep ended: its report line or an owner step, never a reason to run the
@@ -533,18 +558,22 @@ class GovernanceMaintenance {
         let written;
         try { written = this.#dependabotExclusionWriter(row.slug, entry); } catch { written = { ok: false, reason: 'writer-failed' }; }
         const ok = Boolean(written && written.ok);
-        const reason = (written && written.reason) || 'unknown';
-        this.#say(`- ${row.slug}: "${entry.name}" ${ok ? 'now leaves Dependabot\'s own branches out, read back' : `not changed (${reason})`}.`);
-        results.push({ repository_id: row.state.repository_id, repaired: { name: entry.name, toolkit: entry.toolkit }, result: ok ? 'repaired' : 'failed', ...(ok ? {} : { reason, written: reason === 'not-read-back' }) });
+        const failed = ok ? {} : failure(written, 'unknown');
+        this.#say(`- ${row.slug}: "${entry.name}" ${ok ? 'now leaves Dependabot\'s own branches out, read back' : failed.unsure ? unclear(failed) : `not changed (${failed.reason})`}.`);
+        results.push({ repository_id: row.state.repository_id, repaired: { name: entry.name, toolkit: entry.toolkit }, result: ok ? 'repaired' : 'failed', ...failed });
       }
       if (row.old.length) continue;
-      const created = this.#rulesetCreator(row.slug);
-      const verified = created && created.ok ? ruleset.noForcePushRuleset(row.root, this.#rulesetReader ? { reader: this.#rulesetReader } : {}) : null;
-      const ok = verified && verified.status === 'present';
-      this.#say(`- ${row.slug}: ${ok ? 'ruleset added and read back' : `not added (${created && created.reason ? created.reason : 'read-back did not find it'})`}.`);
-      results.push({ repository_id: row.state.repository_id, result: ok ? 'added' : 'failed', ...(ok ? {} : { reason: created && created.reason ? created.reason : 'not-read-back', written: Boolean(created && created.ok) }) });
+      results.push({ repository_id: row.state.repository_id, ...this.#added(row, this.#rulesetCreator(row.slug), 'ruleset', reader => ruleset.noForcePushRuleset(row.root, reader)) });
     }
     return results;
+  }
+
+  // Where a new ruleset ended, from what its writer gave (`created`): read back wherever GitHub may have taken it.
+  #added(row, created, name, read) {
+    const ok = !untouched(created) && read(this.#rulesetReader ? { reader: this.#rulesetReader } : {}).status === 'present';
+    const failed = ok ? {} : failure(created, 'not-read-back');
+    this.#say(`- ${row.slug}: ${ok ? `${name} added and read back` : failed.unsure ? `${name}: ${unclear(failed)}` : `not added (${created?.reason || 'read-back did not find it'})`}.`);
+    return { result: ok ? 'added' : 'failed', ...failed };
   }
 
   // The finish path: the same list and writes as before, with no question (finish gives its yes), but
@@ -575,15 +604,10 @@ class GovernanceMaintenance {
   }
 
   async #applyStateRulesets(missing) {
-    const reader = this.#rulesetReader ? { reader: this.#rulesetReader } : {};
     const results = [];
     for (const row of missing) {
       if (!await this.#mayWrite(row)) continue;
-      const created = this.#stateRulesetCreator(row.slug);
-      const verified = created && created.ok ? ruleset.keepStateRuleset(row.root, reader) : null;
-      const ok = verified && verified.status === 'present';
-      this.#say(`- ${row.slug}: ${ok ? 'programme state ruleset added and read back' : `not added (${created && created.reason ? created.reason : 'read-back did not find it'})`}.`);
-      results.push({ repository_id: row.state.repository_id, ruleset: 'keep-programme-state', result: ok ? 'added' : 'failed', ...(ok ? {} : { reason: created && created.reason ? created.reason : 'not-read-back', written: Boolean(created && created.ok) }) });
+      results.push({ repository_id: row.state.repository_id, ruleset: 'keep-programme-state', ...this.#added(row, this.#stateRulesetCreator(row.slug), 'programme state ruleset', reader => ruleset.keepStateRuleset(row.root, reader)) });
     }
     return results;
   }
@@ -642,9 +666,9 @@ class GovernanceMaintenance {
       const existing = result.toolkit_ruleset ? result.toolkit_ruleset.id : null;
       let written;
       try { written = this.#protectionWriter(row.slug, requiredChecks, existing); } catch { written = { ok: false, reason: 'writer-failed' }; }
-      if (!written || !written.ok) {
-        this.#say(`- ${row.slug}: not ${existing ? 'updated' : 'added'} (${written && written.reason ? written.reason : 'unknown'}).`);
-        results.push({ repository_id: row.state.repository_id, result: 'failed', reason: written && written.reason ? written.reason : 'unknown' });
+      if (untouched(written)) {
+        this.#say(`- ${row.slug}: not ${existing ? 'updated' : 'added'} (${written.reason}).`);
+        results.push({ repository_id: row.state.repository_id, result: 'failed', reason: written.reason });
         continue;
       }
       // Read back: nothing left for Toolkit's ruleset to fix, the settings read, and Toolkit's ruleset
@@ -652,6 +676,12 @@ class GovernanceMaintenance {
       const after = this.#protectionFor(row).result;
       const fixed = !rulesetFixes(after) && ['P1', 'P5'].every(id => after.checks[id] && after.checks[id].status !== 'unverified')
         && Array.isArray(after.toolkit_ruleset_left) && after.toolkit_ruleset_left.length === 0;
+      if (!fixed && !written?.ok) {
+        const failed = failure(written, 'unknown');
+        this.#say(`- ${row.slug}: the default branch's ruleset: ${unclear(failed)}.`);
+        results.push({ repository_id: row.state.repository_id, result: 'failed', ...failed });
+        continue;
+      }
       this.#say(`- ${row.slug}: ruleset ${existing ? 'updated' : 'added'}${fixed ? ' and read back' : ', but reading it back still shows drift'}.`);
       if (after.status === 'drift') this.#byHand(row, after);
       results.push({ repository_id: row.state.repository_id, result: fixed ? (existing ? 'updated' : 'added') : 'failed', ...(fixed ? {} : { written: true }) });
@@ -688,9 +718,9 @@ class GovernanceMaintenance {
     for (const entry of entries) {
       let written;
       try { written = this.#ownRulesetWriter(row.slug, entry); } catch { written = { ok: false, reason: 'writer-failed' }; }
-      const ok = Boolean(written && written.ok);
-      this.#say(`- ${row.slug}: the repository's own ruleset "${entry.name}" ${ok ? 'changed and read back' : `not changed (${written && written.reason ? written.reason : 'unknown'})`}.`);
-      results.push({ repository_id: row.state.repository_id, ruleset: `own:${entry.id}`, name: entry.name, result: ok ? 'changed' : 'failed', ...(ok ? {} : { reason: written && written.reason ? written.reason : 'unknown', written: written?.reason === 'not-read-back' }) });
+      const ok = Boolean(written && written.ok), failed = ok ? {} : failure(written, 'unknown');
+      this.#say(`- ${row.slug}: the repository's own ruleset "${entry.name}"${ok ? ' changed and read back' : failed.unsure ? `: ${unclear(failed)}` : ` not changed (${failed.reason})`}.`);
+      results.push({ repository_id: row.state.repository_id, ruleset: `own:${entry.id}`, name: entry.name, result: ok ? 'changed' : 'failed', ...failed });
     }
     return results;
   }
@@ -708,7 +738,7 @@ class GovernanceMaintenance {
         writer: this.#securityWriter, fileWriter: this.#securityFileWriter, reread: () => this.#securityFor(row),
       });
       for (const line of security.describeOutcome(row.slug, row.root, result, outcome)) this.#say(line);
-      if (outcome.result !== 'nothing') results.push({ repository_id: row.state.repository_id, prior: outcome.prior, settings: outcome.settings, files: outcome.files, unavailable: outcome.unavailable, still_off: outcome.still_off, unconfirmed: outcome.unconfirmed, result: outcome.result });
+      if (outcome.result !== 'nothing') results.push({ repository_id: row.state.repository_id, prior: outcome.prior, settings: outcome.settings, files: outcome.files, unavailable: outcome.unavailable, still_off: outcome.still_off, unconfirmed: outcome.unconfirmed, unsure: outcome.unsure, result: outcome.result });
     }
     return results;
   }

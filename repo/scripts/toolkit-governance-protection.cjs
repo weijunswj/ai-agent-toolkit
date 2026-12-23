@@ -77,6 +77,7 @@ const childProcess = require('node:child_process');
 const { resolvePathExecutable } = require('./claude-process-launch.cjs');
 const { TOOLKIT_REPOSITORY, TOOLKIT_PATH } = require('./toolkit-cloud-workflows-render.cjs');
 const governance = require('./toolkit-governance-state.cjs');
+const { ghFailure, untouched } = require('./toolkit-governance-ruleset.cjs');
 
 const GH_TIMEOUT_MS = 15000;
 const MAX_OUTPUT = 1024 * 1024;
@@ -977,16 +978,16 @@ function ghJson(args, spawn, input = null) {
       ...(input === null ? {} : { input }),
     });
   } catch {
-    return { ok: false, reason: 'gh-unavailable' };
+    return ghFailure(args, 'gh-unavailable');
   }
-  if (!result || result.error) return { ok: false, reason: 'gh-unavailable' };
+  if (!result || result.error) return ghFailure(args, 'gh-unavailable', result || { error: {} });
   if (result.status !== 0) {
     const stderr = String(result.stderr || '') + String(result.stdout || '');
     if (/Branch not protected/i.test(stderr)) return { ok: false, reason: 'branch-not-protected' };
     if (/HTTP 403/.test(stderr) && /upgrade to github pro|make this repository public/i.test(stderr)) return { ok: false, reason: 'plan-has-no-protection' };
     // A 403 that is not a rate limit is a refusal for this account (for example not an admin).
-    if (/HTTP 403/.test(stderr) && !/rate limit/i.test(stderr)) return { ok: false, reason: 'forbidden' };
-    return { ok: false, reason: /HTTP 404/.test(stderr) ? 'not-visible' : 'gh-request-failed' };
+    if (/HTTP 403/.test(stderr) && !/rate limit/i.test(stderr)) return ghFailure(args, 'forbidden', result);
+    return ghFailure(args, /HTTP 404/.test(stderr) ? 'not-visible' : 'gh-request-failed', result);
   }
   try { return { ok: true, value: JSON.parse(result.stdout) }; } catch { return { ok: false, reason: 'gh-output-invalid' }; }
 }
@@ -1150,18 +1151,18 @@ function applyOwnChanges(rules, changes) {
 function ghOwnRulesetWriter(slug, entry, { spawn = childProcess.spawnSync } = {}) {
   const endpoint = `repos/${slug}/rulesets/${entry.id}`;
   const before = ghJson([endpoint], spawn);
-  if (!before.ok) return before;
+  if (!before.ok) return { ...before, untouched: true };
   const ruleset = before.value || {};
   const same = (a, b) => JSON.stringify(a) === JSON.stringify(b);
   if (ruleset.id !== entry.id || ruleset.name !== entry.name || ruleset.source_type !== 'Repository' || !same(ownBranches(ruleset), entry.branches)) return { ok: false, reason: 'ruleset-changed' };
   const rules = applyOwnChanges(ruleset.rules, entry.changes);
   if (!rules) return { ok: false, reason: 'ruleset-changed' };
   const written = ghJson(['-X', 'PUT', endpoint, '--input', '-'], spawn, JSON.stringify({ rules }));
-  if (!written.ok) return written;
-  const after = ghJson([endpoint], spawn);
-  if (!after.ok) return { ok: false, reason: 'not-read-back' };
+  if (untouched(written)) return written;
+  const after = ghJson([endpoint], spawn), unread = written.ok ? { ok: false, reason: 'not-read-back' } : written;
+  if (!after.ok) return unread;
   const kept = ['name', 'target', 'enforcement', 'conditions', 'bypass_actors'];
-  if (!after.value || kept.some(key => !same(after.value[key], ruleset[key]))) return { ok: false, reason: 'not-read-back' };
+  if (!after.value || kept.some(key => !same(after.value[key], ruleset[key]))) return unread;
   const back = after.value.rules || [];
   const holds = entry.changes.every(change => {
     const rule = back.find(item => item && item.type === OWN_SETTINGS[change.setting].rule && item.parameters);
@@ -1169,7 +1170,7 @@ function ghOwnRulesetWriter(slug, entry, { spawn = childProcess.spawnSync } = {}
     if (change.setting === 'pinned_checks') return change.before.every(context => (rule.parameters.required_status_checks || []).some(item => item.context === context && item.integration_id === GITHUB_ACTIONS_APP_ID));
     return JSON.stringify(rule.parameters[OWN_SETTINGS[change.setting].parameter]) === JSON.stringify(change.after);
   });
-  return holds ? { ok: true } : { ok: false, reason: 'not-read-back' };
+  return holds ? { ok: true } : unread;
 }
 
 // One plain line for a shown change: the ruleset, then each setting from before to after.

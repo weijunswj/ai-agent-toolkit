@@ -67,7 +67,7 @@ test('red-first: words that could not be saved at that moment are asked about, n
     await unsaved(t, () => says(ctx, words, session));
     const sent = await send(ctx, context, '1A');
     assert.deepEqual(github.writes, [], words);
-    assert.match(sent.out, /^You said 1A, and Toolkit cannot tell whether you wrote more since\. Nothing was written\.$/m);
+    assert.match(sent.out, /^You said 1A, and Toolkit cannot tell whether you wrote more since\. Nothing more was written\.$/m);
     assert.match(sent.out, STILL);
     // The owner's word settles it, and the record works again.
     await answers(ctx, 'A');

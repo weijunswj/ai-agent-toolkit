@@ -8586,7 +8586,7 @@ class Reconciler {
       const doc = children.get(outcome.issue)?.doc;
       if (!journals.has(outcome.issue) && doc && hasJournals(doc)) journals.set(outcome.issue, this.readJournals(doc));
     }
-    // Every open PR that names a catalogued task gets the links and status blocks, so the open
+    // Every open PR that names a catalogued task gets the links block (its status shows on the task page only), so the open
     // list is read on every pass that plans page writes.
     const openList = prGraph ? prGraph.openListed : this.reader.openPullRequests();
     const references = prGraph ? prGraph.openReferences : referencedIssues(openList, { repository: this.binding.repository, account: this.reader.ownAccount(), recorded: recordedOn(issue => children.get(issue)?.doc) });
