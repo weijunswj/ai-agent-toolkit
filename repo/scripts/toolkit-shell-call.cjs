@@ -27,6 +27,7 @@
 
 const os = require('node:os');
 const path = require('node:path');
+const { Onward, joinedLines, runAt, splitAsShell } = require('./toolkit-shell-layout.cjs');
 
 // Every tool that runs a command line. A new one goes here and in the Claude attribution hook's
 // matcher; repo/tests/toolkit-shell-call.test.cjs fails when a known command tool is missing.
@@ -136,13 +137,6 @@ function runsProgram(word, program) {
   return pattern.test(text) || pattern.test(withoutSpellingMarks(text)) || pattern.test(shellSpelling(text));
 }
 
-// The readers take ordinary text a run at a time, not a character at a time: a command near the read
-// limit is a million characters, and a string grown by one for each costs more than reading them.
-// The run `pattern` (sticky: characters its reader gives no meaning) finds at `at`, or ''.
-function runAt(pattern, text, at) {
-  pattern.lastIndex = at;
-  return pattern.test(text) ? text.slice(at, pattern.lastIndex) : '';
-}
 const WORD_RUN = /[^\s"'`\\$#;|&(){<>]+/y;
 const QUOTED_RUNS = { "'": /[^']+/y, '"': /[^"`\\$]+/y };
 const SCRIPT_RUN = /[^$`\\"'()<#{}&;|\n]+/y;
@@ -172,7 +166,8 @@ const SHELLS = /(?:^|[\\/])(?:bash|sh|zsh|dash|ksh|pwsh|powershell|cmd|eval|invo
 // in Windows paths stay.
 // A cmd script (`cmd: true`) has no backslash or backtick escapes, single quotes or # comments.
 // A command cut by an opening parenthesis is marked `opensGroup`: in PowerShell its next argument
-// is the group's value, which this reader does not see. One whose output a `|` hands on is marked `pipes`.
+// is the group's value, which this reader does not see. One whose output a `|` hands on is marked `pipes`, and so is each
+// command of a group in parentheses that a `|` follows, whatever redirections stand between (`(cat; true) 2>&1 | sh`).
 // By default a backtick escapes the next character, as PowerShell reads it, so one reading stands for
 // both shells. `backtickSpans` (a bash-only reading, never with `powershell`) reads a backtick span as
 // bash does: one command substitution kept whole in its word, spaces included, its value unknown
@@ -190,15 +185,23 @@ function shellCommands(text, { powershell = false, uncertainShell = false, cmd =
     for (const piece of braced ? braceWords(word, braces) : [word]) { words.push(piece); offsets.push(offset); expanding.push(expands); }
     word = ''; started = false; expands = false; braced = false;
   };
-  // A `|` right after a group's end (`tee >(cat) | sh`, `{ cat; } | bash`) hands on what the group's last command writes.
+  // Where each open group's commands start, and those of the group that ended with nothing but words after it (-1 for none).
+  // `piped` gives where the marked commands from a place on end, so groups inside one another are marked once.
+  const groups = []; let ended = -1; const piped = new Map();
   const finishCommand = (opensGroup = false, pipes = false) => {
     finishWord();
-    const last = commands[commands.length - 1];
-    if (pipes && last && (!words.length || (words.length === 1 && words[0] === '}'))) last.pipes = true;
+    // A group with no command in it marks none.
+    if (pipes && ended >= 0 && ended < commands.length) {
+      const onward = new Onward(ended);
+      for (let at = ended; at < commands.length; at = onward.to(piped.get(at) ?? at + 1)) commands[at].pipes = true;
+      piped.set(ended, commands.length);
+    }
+    ended = -1;
     if (words.length) commands.push({ words, offsets, expanding, ...(opensGroup ? { opensGroup } : {}), ...(pipes ? { pipes } : {}) });
     words = []; offsets = []; expanding = [];
   };
-  for (let index = 0; index < text.length; index += 1) {
+  const onward = new Onward();
+  for (let index = 0; index < text.length; index = onward.to(index + 1)) {
     const char = text[index];
     const next = text[index + 1];
     if (!started) offset = index;
@@ -249,6 +252,8 @@ function shellCommands(text, { powershell = false, uncertainShell = false, cmd =
     }
     if (char === ';' || char === '|' || char === '\n' || char === '(' || char === ')' || (char === '&' && next === '&')) {
       finishCommand(char === '(', char === '|' && next !== '|');
+      if (char === '(') groups.push(commands.length);
+      else if (char === ')' && groups.length) ended = groups.pop();
       if ((char === '|' || char === '&') && next === char) index += 1;
     } else if (/\s/.test(char)) finishWord();
     else {
@@ -294,6 +299,9 @@ const MAX_BRACE_WORDS = 64;
 const braceBudget = (text) => ({ left: 8 * String(text).length + 65536 });
 const BRACE_LIMIT = 'Toolkit could not read this shell command: its brace expansions ({a,b}) are too many or nested too deeply to read in time, so it was refused. Write the words out in full.';
 const braceLimit = () => Object.assign(new Error(BRACE_LIMIT), { code: 'SHELL_BRACE_LIMIT' });
+// Whether an error says the reader gave a command up, for its brace expansions or a place it could not get past (Onward): its
+// message is the reason a check refuses with.
+const readGaveUp = error => error?.code === 'SHELL_BRACE_LIMIT' || error?.code === 'SHELL_READ_STUCK';
 function braceWords(word, braces) {
   const pending = [word]; const done = [];
   while (pending.length && done.length < MAX_BRACE_WORDS) {
@@ -654,7 +662,8 @@ function readScript(text, { powershell = false, interpolation = false, cmd = fal
   const mayOpen = !interpolation && !cmd && /<<|@['"]/.test(text);
   if (mayOpen) lines.forEach((line, i) => { lastExact.set(line, i); lastTabbed.set(line.replace(/^\t+/, ''), i); });
   const parts = []; const documentState = { quote: '', frames: [], powershell };
-  for (let n = 0; n < lines.length; n++) {
+  const nextLine = new Onward();
+  for (let n = 0; n < lines.length; n = nextLine.to(n + 1)) {
     let line = lines[n];
     const { here, doc } = mayOpen ? documentOpening(line, documentState) : {};
     if (here || doc) {
@@ -704,7 +713,8 @@ function readScript(text, { powershell = false, interpolation = false, cmd = fal
   const statementScans = new Map(); const groupScans = new Map(); const pipedFrom = new Map();
   const scanTo = (from, statements) => {
     const memo = statements ? groupScans : statementScans; const visited = []; let q = ''; let found = { kind: 'end', at: source.length };
-    for (let j = from; j < source.length; j++) {
+    const onward = new Onward(from);
+    for (let j = from; j < source.length; j = onward.to(j + 1)) {
       if (!q) { if (memo.has(j)) { found = memo.get(j); break; } visited.push(j); }
       const c = source[j];
       if (q !== "'" && escapes(c)) { j++; continue; }
@@ -725,7 +735,7 @@ function readScript(text, { powershell = false, interpolation = false, cmd = fal
   // A block is piped on when its own statement pipes, or when a group around it ends and the
   // statement around that group pipes, however many groups out.
   const pipedOn = from => {
-    const visited = []; let piped = false;
+    const visited = []; let piped = false; const onward = new Onward(from);
     for (let j = from; ; ) {
       if (j >= source.length) { piped = pipedOut; break; }
       if (pipedFrom.has(j)) { piped = pipedFrom.get(j); break; }
@@ -734,7 +744,7 @@ function readScript(text, { powershell = false, interpolation = false, cmd = fal
       if (statement.kind === 'pipe') { piped = true; break; }
       const group = statement.kind === 'group' ? statement : scanTo(statement.at + 1, true);
       if (group.kind !== 'group') { piped = pipedOut; break; }
-      j = group.at + 1;
+      j = onward.to(group.at + 1);
     }
     for (const j of visited) pipedFrom.set(j, piped);
     return piped;
@@ -774,7 +784,8 @@ function readScript(text, { powershell = false, interpolation = false, cmd = fal
     const end = braceEnds.get(start) ?? -1;
     return end > 0 && marks[end] - marks[start + 1] > 0 ? end : -1;
   };
-  for (let i = 0; i < source.length; i++) {
+  const onward = new Onward();
+  for (let i = 0; i < source.length; i = onward.to(i + 1)) {
     const c = source[i];
     if (blanks.has(i)) { emit(' '); continue; }
     // A blank may stand inside single quotes as this loop reads them, so a run stops at each `)` then.
@@ -809,6 +820,8 @@ function readScript(text, { powershell = false, interpolation = false, cmd = fal
       if (unbalancedBlock) { emit(c); continue; }
       const prefix = prefixText.trim();
       const keyword = /^(?:for(?:each)?|while|until|if|elif|elseif|else|do|then|try|catch|finally|switch|function|filter|%|\.|foreach-object|invoke-command|icm|start-job|measure-command)(?:\b|\s|$)|^[\w-]+\s*\(\s*\)\s*$/i.test(prefix);
+      // Outside PowerShell one opens after what may stand before a command too: !, time, coproc, a parenthesis, or a case pattern's end.
+      const leads = !powershell && /\s/.test(source[i + 1] || '') && /^(?:(?:[(!]+|time|-p|--)(?:\s+|$))+$|^coproc(?:\s+\w+)?$|[(!)]$/.test(prefix);
       const attached = i > 0 && !/[\s;&|()}]/.test(source[i - 1]) && source[i - 1] !== '@' && !keyword;
       if (attached) {
         const end = balanced(i, '{', '}');
@@ -822,8 +835,8 @@ function readScript(text, { powershell = false, interpolation = false, cmd = fal
         const end = braceWordEnd(i);
         if (end > 0) { emit(source.slice(i, end + 1)); i = end; continue; }
       }
-      if (!prefix || keyword || blocks.at(-1) === 'switch') {
-        blocks.push(/^switch\b/i.test(prefix) ? 'switch' : 'block'); emit(';'); boundary(); continue;
+      if (!prefix || keyword || leads || blocks.at(-1) === 'switch') {
+        blocks.push(/^switch\b/i.test(prefix) ? 'switch' : 'block'); emit('('); boundary(); continue;
       }
       if (!powershell) { if (i > bodyReadTo && !noBody) { const end = balanced(i, '{', '}'); if (end < 0) noBody = true; else { bodyReadTo = end; if (runsGh(prefix, source.slice(i + 1, end), i, end)) nested.push({ text: source.slice(i + 1, end), hidden: true }); } } emit(c); continue; }
       const end = balanced(i, '{', '}');
@@ -831,7 +844,8 @@ function readScript(text, { powershell = false, interpolation = false, cmd = fal
       if (runsGh(prefix, source.slice(i + 1, end), i, end)) nested.push({ text: source.slice(i + 1, end), hidden: true });
       emit(" '__inert_block__' "); i = end; boundary(); continue;
     }
-    if (c === '}' && blocks.length) { blocks.pop(); emit(';'); boundary(); continue; }
+    // A block is a group in what this gives, so shellCommands reads both kinds alike.
+    if (c === '}' && blocks.length) { blocks.pop(); emit(')'); boundary(); continue; }
     // A lone `&` ends the statement, unless an unescaped `<` or `>` right before it makes it a redirection
     // (`2>&1`); an escaped `\>` is text, so the gh command after `echo \>&` still runs (#1467 row 115).
     if (c === '&' && source[i + 1] !== '&' && source[i - 1] !== '&' && (!/[<>]/.test(source[i - 1] || ' ') || escapedAt === i - 1) && source[i + 1] !== '>') { emit(';'); boundary(); continue; }
@@ -841,15 +855,36 @@ function readScript(text, { powershell = false, interpolation = false, cmd = fal
   return { clean: chunks.join(''), docs, nested };
 }
 
-// The programs unwrap() reads through, with the options of each whose value is the next word.
-const WRAPPERS = { nohup: [], builtin: [], call: [], winpty: [], command: [], time: ['-f','-o','--format','--output'], sudo: ['-u','-g','-h','-p','-C','-T','-D','-R','-U','--user','--group','--host','--prompt','--close-from','--command-timeout','--chdir','--chroot','--other-user'], doas: ['-u'], nice: ['-n','--adjustment'], timeout: ['-k','-s','--kill-after','--signal'], env: ['-u','--unset','-C','--chdir'], xargs: ['-I','-L','-n','-P','-d','-E','-s','-a','--replace','--max-lines','--max-args','--max-procs','--delimiter','--eof','--max-chars','--arg-file'], exec: ['-a'] };
+// The programs unwrap() reads through, with the options of each whose value is the next word, as each program's own help gives
+// them (GNU's, and macOS's and FreeBSD's where they have more). One with a ? takes its value glued on alone (`xargs -iR`, `--replace=R`), so the next word is the program or its option.
+const WRAPPERS = { nohup: [], builtin: [], call: [], winpty: [], command: [], time: ['-f','-o','--format','--output'], sudo: ['-a','-u','-g','-h','-p','-C','-T','-D','-R','-U','-r','-t','-c','--user','--group','--host','--prompt','--close-from','--command-timeout','--chdir','--chroot','--other-user','--role','--type','--login-class','--auth-type'], doas: ['-u','-a'], nice: ['-n','--adjustment'], timeout: ['-k','-s','--kill-after','--signal'], env: ['-u','--unset','-C','--chdir','-a','--argv0','--env0-from','-P','-L','-U'], xargs: ['-I','-J','-R','-S','-L','-n','-P','-d','-E','-s','-a','-i?','-l?','-e?','--max-args','--max-procs','--delimiter','--process-slot-var','--max-chars','--arg-file'], exec: ['-a'] };
+// Whether `word` is `long`, written out or shortened as GNU programs take it (`--sig` is --signal), its value glued on or not.
+const shortens = (word, long) => { const name = word.split('=', 1)[0]; return name.length > 2 && long.startsWith(name); };
+// Whether a wrapper's option takes the next word as its value: one of `options`, a long one shortened, or a group of short ones
+// that ends in one (`-vs KILL`). A value glued on (`-sKILL`, `--signal=KILL`) leaves the next word alone, and so does sudo's
+// --login, however short, which takes none although --login-class does.
+function valueFollows(options, word) {
+  if (word.startsWith('--')) return !shortens(word, '--login') && !word.includes('=') && options.some(option => shortens(word, option));
+  const at = valueAt(options, word);
+  return at === word.length - 1 && options.includes(`-${word[at]}`);
+}
+// Where the first letter that takes a value stands in a group of short options, or -1: what follows it is that value.
+function valueAt(options, word) { return [...word].findIndex((letter, index) => index > 0 && (options.includes(`-${letter}`) || options.includes(`-${letter}?`))); }
+// Whether a sudo option starts a login shell, which starts in that user's home folder: -i, in a group too, or --login.
+function startsLogin(word) {
+  if (word.startsWith('--')) return shortens(word, '--login');
+  const at = valueAt(WRAPPERS.sudo, word);
+  return /^-./.test(word) && word.slice(1, at < 0 ? undefined : at).includes('i');
+}
 // Strip only the documented wrapper subset, keeping expansion flags aligned with words.
 function unwrap(command) {
   let at = 0; let tight = null; let movesTarget = false; let hidden = false; let script; let scriptExpanding = false;
   const word = i => tight !== null && i === 0 ? tight : command.words[at + i];
   const drop = n => { at = Math.min(command.words.length, at + n); tight = null; };
-  let tightReads = 0;
+  let tightReads = 0; const onward = new Onward(-1);
   for (;;) {
+    // Each turn drops a word, or is one of the eight that read a word's glued value.
+    onward.to(at * 16 + tightReads);
     const before = (command.words.length - at);
     while (/^(?:do|then|else|elif|if|while|until|!)$/i.test(word(0) || '')) drop(1);
     const assignment = /^(?:\[[^\]]+\])*\$[\w:]+$/;
@@ -868,14 +903,14 @@ function unwrap(command) {
       while ((command.words.length - at)) {
         if (/^[A-Za-z_]\w*=/.test(word(0))) { if (/^GH_REPO=/.test(word(0))) movesTarget = true; drop(1); continue; }
         if (word(0) === '--') { drop(1); break; }
-        const split = name === 'env' && /^(?:-[iv0]*S|--split-string(?==|$))=?(.*)$/s.exec(word(0));
+        const split = name === 'env' && (/^-[iv0]*S=?(.*)$/s.exec(word(0)) || (shortens(word(0), '--split-string') && /^[^=]*=?(.*)$/s.exec(word(0))));
         if (split) { script = split[1] || word(1); scriptExpanding = Boolean(command.expanding[at + (split[1] ? 0 : 1)]); drop(split[1] ? 1 : 2); break; }
         // The options that move the folder the program runs in, alone, glued or clustered (`env -iC x`, `sudo -uD x`).
-        if (name === 'env' && /^(?:-[A-Za-z]*C|--chdir(?:=|$))/.test(word(0))) movesTarget = true;
-        if (name === 'sudo' && /^(?:-[A-Za-z]*[DR]|--ch(?:dir|root)(?:=|$))/.test(word(0))) movesTarget = true;
+        if (name === 'env' && (/^-[A-Za-z]*C/.test(word(0)) || shortens(word(0), '--chdir'))) movesTarget = true;
+        if (name === 'sudo' && (/^-[A-Za-z]*[DR]/.test(word(0)) || shortens(word(0), '--chdir') || shortens(word(0), '--chroot') || startsLogin(word(0)))) movesTarget = true;
         if (!word(0).startsWith('-')) break;
         const flag = word(0); drop(1);
-        if (WRAPPERS[name].includes(flag)) drop(1);
+        if (valueFollows(WRAPPERS[name], flag)) drop(1);
       }
       if (name === 'timeout' && (command.words.length - at)) drop(1);
     }
@@ -1339,4 +1374,4 @@ function githubSlug(url) {
   return match ? match[1].toLowerCase() : null;
 }
 
-module.exports = Object.freeze({ CMD_RUNS, GUARDED_SCREEN: GUARDED, WRAPPERS, WordsInOrder, braceBudget, commandWord, mentions, runsProgram, spellingReadings, withoutSpellingMarks, STORE_PUSH_MESSAGE, githubSlug, SHELLS, SHELL_TOOL_NAMES, SHELL_TOOLS, UNREADABLE, ShellCall, MOVES_TARGET, GRAPHQL_OPERATION, connectorTarget, closureCommands, executableCommands, scriptCommands, scriptContext, wordText, stdinText, fileIsGenerated, ghCommand, closureWriteCandidate, absoluteShellPath, argvText, assignVariable, assignmentOf, folderWord, plainGitLine, quoteWords, runAt, shellCommands, shellOf, shellPath, shellReadings });
+module.exports = Object.freeze({ CMD_RUNS, GUARDED_SCREEN: GUARDED, WRAPPERS, WordsInOrder, braceBudget, commandWord, joinedLines, mentions, runsProgram, spellingReadings, splitAsShell, valueFollows, withoutSpellingMarks, STORE_PUSH_MESSAGE, githubSlug, SHELLS, SHELL_TOOL_NAMES, SHELL_TOOLS, UNREADABLE, ShellCall, MOVES_TARGET, GRAPHQL_OPERATION, connectorTarget, closureCommands, executableCommands, scriptCommands, scriptContext, wordText, stdinText, fileIsGenerated, ghCommand, closureWriteCandidate, absoluteShellPath, argvText, assignVariable, assignmentOf, folderWord, plainGitLine, quoteWords, readGaveUp, runAt, shellCommands, shellOf, shellPath, shellReadings });
