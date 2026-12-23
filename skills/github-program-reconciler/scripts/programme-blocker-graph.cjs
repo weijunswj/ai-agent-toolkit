@@ -131,7 +131,7 @@ function blockerGraph({ tasks, state, gaining, moves, ticked = () => false }) {
 // stuck finding, and a page it did not read no whole-task one: those open and disposed findings are carried as they stand.
 // The caller writes them only once the binding's readers know the codes (newReadersReady).
 function blockerGraphFindings({ parent, docs, observed, findings, board, facts, helpers }) {
-  const { openFindings, isFinished, splitWaits, holdingWaits, taskStarted, pickOrder, workLive, laneParked, laneHeld, controllerChore, canStart, ownerAsk, uatOwer, taskBand, cutText, publicText, closureRows } = helpers;
+  const { openFindings, isFinished, splitWaits, holdingWaits, taskStarted, pickOrder, workLive, laneHeld, controllerChore, canStart, ownerAsk, uatOwer, taskBand, cutText, publicText, closureRows } = helpers;
   const added = [];
   // A finding this pass cannot decide is carried as it stands, open or disposed: one dropped here would settle as resolved
   // and come back new on the next readable pass, losing the controller's disposal (PR 2107 G2 L4).
@@ -167,7 +167,7 @@ function blockerGraphFindings({ parent, docs, observed, findings, board, facts, 
     if (!outcome || !doc) return undefined;
     if (isFinished(outcome, doc)) return { moves: true };
     const live = workLive(outcome, doc, board);
-    const parked = taskStarted(doc) ? laneParked(doc) : null;
+    const parked = taskStarted(doc) ? require('./programme-lane-cycles.cjs').laneParked(doc) : null;
     if (parked && !live) return { moves: false, why: parked };
     const row = picks.get(number);
     if (live || laneHeld(outcome, doc, board) || controllerChore(outcome, doc, board) || (row && canStart(row))) return { moves: true };

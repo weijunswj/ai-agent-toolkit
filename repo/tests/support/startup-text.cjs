@@ -124,13 +124,13 @@ const SENT_LINES = Object.freeze([
   // The bridge: everything it prints (console.log), at a session start or not.
   { file: 'toolkit-local-bridge.cjs', fn: 'printHelp', opens: 'expr:[\n    \'Toolkit Local Bridge updater\',\n    \'\',\n    \'Dry-', how: 'other', why: 'the --help text' },
   { file: 'toolkit-local-bridge.cjs', fn: 'maybePrintAgentRulesPreflight', opens: 'expr:seen.count > 1 ? `${message} (Seen at ${seen.count} ses', how: 'named', group: 'installed', name: 'a note on this repository\'s Toolkit files (instruction copies from an older setup, broken markers, or checks or rules that differ from the running copy or may come from a newer one), at every start while it holds' },
-  { file: 'toolkit-local-bridge.cjs', fn: 'maybeRefreshCodexGlobalRules', opens: 'Toolkit global rules: ${}', how: 'named', group: 'codex', name: 'the global rules line, when the bridge restored or held the global rules block or could not refresh it' },
-  { file: 'toolkit-local-bridge.cjs', fn: 'maybeRefreshCodexGlobalRules', opens: 'Toolkit global rules could not be refreshed (${}). Run `setu', how: 'named', group: 'codex', name: 'the global rules line, when the bridge restored or held the global rules block or could not refresh it' },
+  { file: 'toolkit-local-bridge.cjs', fn: 'printGlobalRulesLine', opens: 'Toolkit global rules: ${}', how: 'driven', name: 'held global rules line' },
+  { file: 'toolkit-local-bridge.cjs', fn: 'maybeRefreshCodexGlobalRules', opens: 'Toolkit global rules could not be refreshed (${}). Run `setu', how: 'named', group: 'codex', name: 'the line that the global rules could not be refreshed' },
   { file: 'toolkit-local-bridge.cjs', fn: 'printUpdateReportLine', opens: 'Toolkit: ${} (${}): ${}. ${}${}', how: 'driven', name: 'update problem line' },
   { file: 'toolkit-local-bridge.cjs', fn: 'printUpdateReportLine', opens: 'Toolkit local bridge sync complete.', how: 'named', group: 'installed', name: 'the sync complete line, after it wrote an update report that needs no action' },
   { file: 'toolkit-local-bridge.cjs', fn: 'runStagingReconciliation', opens: 'expr:JSON.stringify(output, null, 2)', how: 'other', why: 'a --reconcile-staging run, which the hooks never start' },
-  { file: 'toolkit-local-bridge.cjs', fn: 'hookSafeWarning', opens: 'Toolkit local bridge hook skipped: ${}', how: 'named', group: 'installed', name: 'one line when the hook run was skipped' },
-  { file: 'toolkit-local-bridge.cjs', fn: '(top)', opens: 'expr:hookSkipLine(error.message, recordHookSkip(process.argv', how: 'named', group: 'installed', name: 'one line when the hook run was skipped' },
+  { file: 'toolkit-local-bridge.cjs', fn: 'hookSafeWarning', opens: 'Toolkit local bridge hook skipped: ${}', how: 'named', group: 'installed', name: 'one line when the hook run was skipped or stopped with no update problem line' },
+  { file: 'toolkit-local-bridge.cjs', fn: '(top)', opens: 'expr:hookSkipLine(error.message, recordHookSkip(process.argv', how: 'named', group: 'installed', name: 'one line when the hook run was skipped or stopped with no update problem line' },
   { file: 'toolkit-local-bridge.cjs', fn: 'runDelegatedRepoSync', opens: 'expr:result.stdout.trim()', how: 'other', why: 'a run that is not the hook', guard: '!args.hook' },
   { file: 'toolkit-local-bridge.cjs', fn: 'updateRepository', opens: 'Toolkit local bridge: ${}; skipping repo auto-update.', how: 'named', group: 'installed', name: 'two lines while another session start holds the update lock' },
   { file: 'toolkit-local-bridge.cjs', fn: 'updateRepository', opens: 'Toolkit: another session start is updating Toolkit on this c', how: 'named', group: 'installed', name: 'two lines while another session start holds the update lock' },
@@ -230,9 +230,8 @@ const NOT_CHECKED = Object.freeze([
   `Claude Code alone, on a computer, not driven: ${namesIn('claude')}; after a compaction, the line on a governance question still waiting for the owner and the facts kept for the chat, each only in the room left; in the first message, the waiting-start, typed-command and open-question lines, which take room before the rules; in a later message, the setup rows a newer release added with no value here, said once. Claude Code's session start never sends the out-of-date permissions line (its turn-end check shows that), and over 10,000 bytes the hook leaves out the desktop asking line.`,
   'Claude Code alone, in a cloud session, not driven: the lines of further repositories, which shrink or drop to fit, and, at the first compaction, the one line that this computer\'s records hold nothing for the chat, in the room left.',
   `Lines sent in place of the usual text, far below any limit: ${namesIn('short')}.`,
-  `Claude Code alone, the bridge hook: its own session-start output, a hook output of its own with its own 10,000-byte limit, so it takes no room from the governance text. The installed plugin's bridge prints these lines, each only in its case: ${namesIn('installed')} (toolkit-local-bridge.cjs). A copy that is not the installed plugin prints ${namesIn('copy')}: the line that this Claude app chat runs the Toolkit copy from the claude.ai account, then what the bridge of this PC's Toolkit folder prints; the uninstalled-copy line; the line that this copy is older than the Toolkit repository it works in, in a cloud session too; and the app copy's refresh reminder. Of all these only the update problem line is measured, alone; none is shortened or dropped.`,
-  'Both apps, the bridge\'s update problem line past what is measured: with a problem left open by an earlier start, a start that runs out of time names every open problem in a sentence each. It is measured with each check, the update and the app\'s copy failed once; a step that failed in several ways at different starts, and passed at none since, adds a sentence for each way, with no cap of its own.',
-  `Codex alone, not driven: the bridge's own output, printed first (the installed plugin's lines above, and ${namesIn('codex')}); only its one-line warning, printed when the bridge fails, or its update problem line is measured in its place. Codex takes one hook run's whole output under one 2,500-token limit, so all of it shares the limit with the governance text, and the governance text is not told the room the bridge took. After a compaction, the facts kept for the chat, in the room left of 8,000 bytes.`,
+  `Claude Code alone, the bridge hook: its own session-start output, a hook output of its own with its own 10,000-byte limit, so it takes no room from the governance text. The installed plugin's bridge prints these lines, each only in its case: ${namesIn('installed')} (toolkit-local-bridge.cjs). A copy that is not the installed plugin prints ${namesIn('copy')}: the line that this Claude app chat runs the Toolkit copy from the claude.ai account, then what the bridge of this PC's Toolkit folder prints; the uninstalled-copy line; the line that this copy is older than the Toolkit repository it works in, in a cloud session too; and the app copy's refresh reminder. Of all these only the update problem line has a limit of its own, and it is measured alone, at that limit; no other one is shortened or dropped.`,
+  `Codex alone, not driven: the bridge's own output, printed first (the installed plugin's lines above, ${namesIn('codex')}, and, at the one start that restored the global rules while nothing held them, or changed Codex's instruction limit, a line that says so in full); only its one-line warning, printed when the bridge fails, or the two lines an update problem can keep it printing together, on held global rules and on that problem, each at its own limit, are measured in its place. Codex takes one hook run's whole output under one 2,500-token limit, so all of it shares the limit with the governance text, and the governance text is not told the room the bridge took. After a compaction, the facts kept for the chat, in the room left of 8,000 bytes.`,
 ]);
 
 const read = rel => fs.readFileSync(path.join(ROOT, rel), 'utf8').replace(/^\uFEFF/, '').replace(/\r\n/g, '\n');
@@ -325,19 +324,19 @@ function worstCatchUp(root) {
 // The slow-CI line's note at its longest: three lopsided findings with names at the 120-character cap.
 const SLOW_CI_NOTE = Object.freeze({ name: REPOSITORY, findings: [1, 2, 3].map(n => ({ code: 'speed.lopsided', slow: `${n}${'s'.repeat(119)}`, slow_seconds: 7200, fast: `${n}${'f'.repeat(119)}`, fast_seconds: 60 })) });
 
-// The bridge's line for an update that needs action, at its longest wording for one app: every check, the
-// update and the app's copy failed once and stay open, then every start runs out of time, so the line names
-// each of them. The problems come from the bridge's own record of them (toolkit-update-report-causes.cjs),
-// met by one start after another, and the bridge prints the line. Every place the update can fail and every
-// step that can run out of time after it is tried. A step that failed in several ways at different starts
-// adds a sentence for each, with no cap: NOT_CHECKED names that.
+// The bridge's line for an update that needs action, for one app: its longest one when every check, the update
+// (in one way, then in another) and the app's copy failed and stay open, then every start runs out of time, so
+// the line has more to say than it has room for. The problems come from the bridge's own record of them
+// (toolkit-update-report-causes.cjs), met by one start after another, and the bridge prints the line, here at
+// its longest count. Every pair of ways the update can fail and every step that can run out of time after them
+// is tried, and a line over the bridge's own limit for it fails here.
 const UPDATE_APPS = Object.freeze({
   'claude-plugin': { appName: 'Claude Code', checks: ['update-record', 'helpers', 'global-rules', 'depth', 'env', 'antigravity-skills'], copy: '' },
   'codex-plugin': { appName: 'Codex', checks: ['global-rules', 'antigravity-skills'], copy: 'refresh-failed' },
 });
 function worstUpdateLine(app) {
   const { OpenProblems, REPO_ERRORS, lookedAt, problemsIn } = script('toolkit-update-report-causes.cjs');
-  const { printUpdateReportLine } = script('toolkit-local-bridge.cjs');
+  const { UPDATE_LINE_LIMIT, printUpdateReportLine } = script('toolkit-local-bridge.cjs');
   const { appName, checks, copy } = UPDATE_APPS[app];
   const report = '/toolkit-update-20261222-000000-99.md';
   const failedChecks = { status: 'action-required', looked: [], checks: checks.map(id => ({ id, status: 'action-required' })) };
@@ -348,26 +347,52 @@ function worstUpdateLine(app) {
   const late = [...['git-out-of-time', 'validation-out-of-time'].map(status => ({ repo: { status }, nativePluginCache: { status: copy && 'stale' } })),
     { repo: { status: 'sync-out-of-time' }, nativePluginCache: { status: copy && 'refresh-out-of-time' } },
     ...(copy ? [] : [{ repo: { status: 'up-to-date' }, installCheck: { status: 'action-required', outOfTime: true } }])];
-  const lineAfter = starts => {
-    let stored = null, line = '';
+  const longer = (most, line) => (bytes(line) > bytes(most) ? line : most);
+  const longestOver = starts => {
+    let stored = null, longest = '';
     starts.forEach((context, index) => {
       const now = new Date(Date.UTC(2026, 11, 1, index)).toISOString();
-      // The last start is one of a long row of them.
-      if (index === starts.length - 1) stored = Object.fromEntries(Object.entries(stored).map(([key, entry]) => [key, { ...entry, sessions: 99998 }]));
       const open = new OpenProblems(stored, app);
       const found = problemsIn(context, { app, appName, retries: true, open, now });
       open.settle(found, lookedAt(context, app));
       const problems = open.ranked(found, now);
       open.meet(problems, { now, written: open.unwritten(problems, () => true), path: report });
       stored = open.value();
-      line = printedBy(() => printUpdateReportLine({ hook: true }, { actionRequired: open.notice(problems, { written: report, now }) }));
+      // One of a long row of starts.
+      longest = longer(longest, printedBy(() => printUpdateReportLine({ hook: true }, { actionRequired: { ...open.notice(problems, { written: report, now }), sessions: 99999 } })).trimEnd());
     });
-    return line.trimEnd();
+    return longest;
   };
-  const lines = failures.flatMap(repo => late.map(stopped => lineAfter([
+  const compared = { nativePluginCache: { status: copy && 'stale' } };
+  const line = failures.flatMap(repo => failures.flatMap(next => late.map(stopped => longestOver([
     { repo: { status: 'up-to-date' }, installCheck: failedChecks, nativePluginCache: { status: copy, kind: 'helper-failed' } },
-    { repo, nativePluginCache: { status: copy && 'stale' } }, stopped, stopped, stopped])));
-  return lines.reduce((most, line) => (bytes(line) > bytes(most) ? line : most));
+    { repo, ...compared }, { repo: next, ...compared }, stopped, stopped, stopped])))).reduce(longer);
+  return atLimit(line, UPDATE_LINE_LIMIT);
+}
+
+// The bridge's line on Codex's global rules while something holds them, in each way they can be held, and at the
+// start that also put back an edited block.
+function worstRulesLine() {
+  const { GLOBAL_RULES_LINE_LIMIT, printGlobalRulesLine } = script('toolkit-local-bridge.cjs');
+  const rules = { harness: 'codex', display: '~/.codex/AGENTS.md', state: 'current', action: 'unchanged' };
+  const broken = 'BEGIN GLOBAL-RULES without END';
+  const limit = (state, detail) => ({ state, detail, action: 'held', display: '~/.codex/config.toml' });
+  const held = [
+    { files: [{ ...rules, state: 'broken', detail: broken }] },
+    { files: [{ ...rules, state: 'not-utf8', detail: 'the file is not UTF-8 text (for example UTF-16), so Toolkit will not rewrite it' }] },
+    { files: [rules], doc_limit: limit('invalid', `config.toml does not parse as TOML (${'an unexpected character '.repeat(20)})`) },
+    { files: [rules], doc_limit: limit('ineffective', `project_doc_max_bytes is also set under ${Array.from({ length: 20 }, (each, index) => `profiles.example-${index}`).join(', ')}`) },
+    { files: [{ ...rules, state: 'broken', detail: broken }], doc_limit: limit('broken', broken) },
+    { files: [{ ...rules, action: 'restored' }], doc_limit: limit('broken', broken), backup_display: '~/.ai-agent-toolkit/backups/global-rules/2026-12-22T00-00-00-000Z' },
+  ];
+  const lines = held.map(result => printedBy(() => printGlobalRulesLine({ status: 'held', covered: [], ...result })).trimEnd());
+  return atLimit(lines.reduce((most, line) => (bytes(line) > bytes(most) ? line : most)), GLOBAL_RULES_LINE_LIMIT);
+}
+
+// A line measured at the limit the bridge sets it: the longest one met, filled up to the limit.
+function atLimit(line, limit) {
+  if (bytes(line) > limit) throw new Error(`a line of the bridge is ${bytes(line)} bytes, over its limit of ${limit}: ${line}`);
+  return line + ' '.repeat(limit - bytes(line));
 }
 
 // What `run` prints, through console.log or straight to standard output.
@@ -451,7 +476,8 @@ function sessionTexts(gate) {
     const cloudGate = { ...base, cloudSessionText: (cwd, given) => gate.cloudSessionText(cwd, { ...given, staleCopies: target => gate.staleCopyLines({ ...target, root: CHECKOUT }, registryOptions, programmeDeps) }) };
     const cloud = contextOf(hook.respond('SessionStart', { cwd: repo, session_id: 'startup-text', source: 'startup' }, { ...options, gate: cloudGate, environment: environment({ CLAUDE_CODE_REMOTE: 'true' }) }));
     // Codex prints its whole output, the bridge's first: here its one-line warning, when the bridge fails, or
-    // the bridge's update problem line.
+    // the lines it prints together, at every start, while its rules are held and an update problem is open.
+    const rulesLine = worstRulesLine();
     const updateLines = Object.fromEntries(Object.keys(UPDATE_APPS).map(app => [app, worstUpdateLine(app)]));
     const codex = run => printedBy(() => {
       codexStart.main(codexStart.HOOK_ARGS, { bridge: { run }, input: { hook_event_name: 'SessionStart', session_id: 'startup-text', source: 'startup', cwd: repo }, environment: environment(),
@@ -467,7 +493,7 @@ function sessionTexts(gate) {
       'ENABLED line (rules with the message)': gate.decidedLine(state, null, 'the Toolkit-governed rules, which Toolkit adds to the first message after a chat starts or resumes'),
       'stale-copy line': staleLines.join('\n'), 'catch-up line': catchUp, 'slow-CI line': slowLine, 'desktop asking line': hook.ASKING_LINE, 'cloud line': hook.CLOUD_LINE,
       'Codex bridge warning': codexStart.WARNING, 'permissions line': permissions,
-      'update problem line': updateLines['claude-plugin'], 'update problem line (Codex)': updateLines['codex-plugin'],
+      'held global rules line': rulesLine, 'update problem line': updateLines['claude-plugin'], 'update problem line (Codex)': updateLines['codex-plugin'],
     };
     const entries = [
       ['Claude Code', 'session start after a compaction, ENABLED repository on a computer (desktop app)', start('compact', desktop)],
@@ -477,7 +503,7 @@ function sessionTexts(gate) {
       ['Claude Code', 'session start, cloud session with one ENABLED repository', cloud],
       ['Claude Code', 'session start, the bridge hook\'s own output with an update that needs action', `${updateLines['claude-plugin']}\n`],
       ['Codex', 'session start, ENABLED repository on a computer (whole output)', codex(() => ({ status: 1 }))],
-      ['Codex', 'session start with an update that needs action, ENABLED repository on a computer (whole output)', codex(() => { console.log(updateLines['codex-plugin']); return { status: 0 }; })],
+      ['Codex', 'session start with held global rules and an update that needs action, ENABLED repository on a computer (whole output)', codex(() => { console.log(rulesLine); console.log(updateLines['codex-plugin']); return { status: 0 }; })],
     ];
     return entries.map(([host, part, text]) => {
       if (!text.trim()) throw new Error(`${host}: ${part} sent nothing`);

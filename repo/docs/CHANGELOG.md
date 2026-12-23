@@ -1,5 +1,69 @@
 # Toolkit Changelog
 
+## 3.343.0 (Merge trains keep up with main)
+
+### Added
+
+- **A rebuilt merge train closes the pull request it replaces:** `toolkit-merge-train.cjs close-replaced` closes the old train pull request with a comment naming the new one, once the new one is open and holds every member at the same or a newer reviewed head, or the reason one was left out is recorded. It closes nothing but the open train of the signed-in account that the rebuild named, never a member or a train the new one stacks on, and leaves the branch.
+
+### Changed
+
+- **A merge train with its version bump takes a newer main:** when another landing gets in first, `catchup` reverts the bump, merges main in and bumps once again, so the same pull request goes on with every member at its reviewed head. A conflict is refused, and `land` and `join` name this step instead of a rebuild.
+- **A merge train that needs a new head takes joiners:** a train that still owes its catch-up with main, or that GitHub blocks though its listed checks passed, no longer sends the next ready pull request to one more train.
+
+### Fixed
+
+- **A merge train GitHub blocks no longer reads as ready:** `find` and `land` read GitHub's own answer beside the repository's listed checks, so a check only GitHub requires counts too, and `land` names the way out.
+- **A merge train step that fails part way can be run again:** `build`, `join`, `catchup` and `eject` now change the train's branch and its manifest together or not at all.
+- **Hook changes: more hidden node starts wait for the owner.** The check that decides whether a merge changes hook code now also counts, as starting node:
+  - Lines whose quotes or redirects a shell reads another way: a double quote inside single quotes, an escaped redirect sign before `&`, bash 5.3's `${ command; }`, PowerShell's curly quotes, and a variable a quiet command sets.
+  - Unquoted node text sent on by a redirect into a command, or by a group, `if` or loop piped into one.
+  - An argument list held in a `const`, npx given a package version or a `-c` line, and a line or list the code changes before it runs.
+  - A quoted node text whose call sets `env` or `stdio`, which may run it or keep it, also in a shell's own list. Output that is piped, inherited or ignored still asks nothing.
+  - A program, list item or part of a line that can be node: a condition (`win ? 'node.exe' : 'node'`), a default (`name || 'node'`), or a `const` holding one.
+  - child_process handed on by a sequence, `await`, `yield`, a class field or a member set by a key.
+- **Known gaps named:** code that runs what a quiet line printed (given to another call, as its `input`, or read back later), a list that is itself a condition, and a text or list held by `let` are listed as not followed. No hook does this today.
+
+## 3.342.0
+
+### Fixed
+
+- **One "reply" for both letters is a question:** "Reply A for 8080, or B for 9090" now counts as an ask, so your "A" to it no longer answers another open question. So do choices written "A - ...", "A = ...", "[A] ..." and "A (my pick): ...".
+- **An ask after a recap or a plain-words line is seen:** what follows "you picked A.", an ELI5 line or a kept question's last choice is read as an ask of its own.
+- **Your letter gets through more often:** an ELI5 line below a question, a status line that only says the open question still waits, and two people's initials no longer make a bare "A" unclear. Where such a line could ask something else, your letter is still held.
+- **A changed choice is noticed:** a step added or left out ("Merge now", then "Merge now and deploy"), or one word turned into its opposite late in a long choice, holds the letter until the question is asked again.
+- **A Needs you list numbered inside the bold is accepted:** "**1. Restart the app:** ..." is no longer sent back as an empty list, and a question left out of such a list is named.
+- **Codex rules cut at a session start:** a start with both of those lines could pass the size Codex takes, which cut Toolkit's rules. The startup text check now measures the two lines together, at their limits.
+- **Damaged records of copied skills:** Toolkit no longer takes a damaged or unreadable record of the skills it copied for no copies, so it no longer closes an open problem, writes over a good record or loses track of its copies. Each session start names such a record, and `setup toolkit` rebuilds a damaged one, keeps the old one as a backup and leaves your own folders alone. It says how many folders it counted as Toolkit's because they match, and names the ones it left.
+- **Removed copies that came back:** a session start that runs while setup removes Toolkit's skills from Antigravity no longer copies them back.
+- **Damaged record of the Claude Code subagent limit:** it is named at each session start, and setup rebuilds it.
+- **`remove toolkit`** lists copies and settings whose record does not read as left alone, instead of leaving them out.
+- **Antigravity folder that cannot be looked at:** setup still sees Toolkit's copies there, so it no longer offers to start over or removes the official n8n skills beside them.
+- **Update reports:** when a start updated Toolkit and then could not save its record, the report names the update it made.
+- **Older setup that stops at an unknown option:** the message now says to run the same setup command again.
+- **Docs:** a typed helper count (such as 1) replaces the exact old Toolkit helper block; One helper and Keep current leave it as it is.
+- **A blocked task takes no lane:** work on a task that another open task blocks is left out of the lane count, the start check, the queue list and the turn end, and counts again once unblocked. Nothing running is stopped, and no gate of such a task is named to interrupt for governance work.
+- **Organisation repositories say what is due:** the cloud sweep's board reads the verdict a pull request's own author wrote, so it says "Merge due" or "Fix due" there too. Another account's verdict still counts for nothing, and landing findings stay held.
+- **No internal codes on the board:** a verdict that could not be read is said in plain words.
+
+### Changed
+
+- **Shorter session start lines:** the line about an update problem shows each sentence once and has a set limit. It keeps what happened first and says "There is more; see the newest reports too." when something does not fit; the reports still hold everything. The Codex line about global rules that Toolkit holds has a limit too. The "hook skipped" line shows only when no problem line did, and the report now holds the error in its own words.
+- **Quiet after 3 hours, not a day:** one limit, read by every part of Toolkit that calls a build quiet. A chat that handed over, is parked, waits for the owner or stopped at a usage limit is not called quiet, and the board says which it is.
+- **No separate sign-off status:** a task with only its sign-off left reads `WORKING · IN PROGRESS · 0 lanes` with what is due, in place of `AWAITING SIGN-OFF`.
+- **"Blocked" only on a blocked task:** a task never started reads `QUEUED` with "Not started, waits on ..." instead of "Blocked: ...".
+- **An open pull request says its step:** "Checks running" or "Fix due" where its checks or its review say so.
+
+### Added
+
+- **Lanes on the board:** each row of the programme graph that is in progress counts the lanes on it now, such as `WORKING · IN PROGRESS · 2 lanes`, and names each one, a slice whose pull request only waits to land included. It is the lane cap's own count, so the page adds up to the lanes in use; the cap itself never shows on it.
+- **A finished build nobody was told of is named:** when all checks of a builder's pull request have been finished for 15 minutes and its chat neither is at work nor has handed over, the controller's turn end names it once and the session waiter wakes the controller.
+- **Quiet since:** a row in progress with no work for 3 hours ends with "quiet since" and the time, whatever its next step, unless it waits on the owner or a running check. A slice gone quiet says so beside whatever else its task waits on.
+
+### Older copies must update
+
+- **Governed repositories raise min_toolkit to this release:** it adds the readers gate `CHAT_STOP_READERS_SINCE` and the gate session key `stopped` with its reasons, which older copies refuse.
+
 ## 3.341.8
 
 ### Fixed
@@ -74,7 +138,7 @@
 ### Removed
 
 - **Old setup flags and answers:** setup no longer takes `--codex-delegation-control`, `--enable-update-report-open`, `--disable-update-report-open`, `--skip-update-report-open` or `--keep-update-report-open`, and the Codex helper question no longer takes the old `skip`, `ram-safe` or `advanced` answers. The bridge no longer takes `--enable-update-report-open` or `--disable-update-report-open`. Each one changed nothing or only renamed a current answer; each is now refused before setup writes anything, and the message says what to use instead: the accepted helper answers, or `--help` for a flag. Use `--codex-helper-capacity one-helper` (or `keep`, `custom`, `root-only`, `remove`).
-- **The Codex `migrate` helper answer:** the helper question no longer offers Migrate legacy setting, and the setup summary no longer prints the "Old Toolkit helper block migrated" line. An ordinary helper answer (one helper or a custom count) now replaces the old Toolkit helper block (one helper, depth 1): setup shows the exact preview, then writes it with backup, restore and drift checks, asking no `apply` for Toolkit's own block; Remove also reaches that block and asks for `apply`; Keep current leaves it as it is.
+- **The Codex `migrate` helper answer:** the helper question no longer offers Migrate legacy setting, and the setup summary no longer prints the "Old Toolkit helper block migrated" line. A typed helper count (such as 1) replaces the exact old Toolkit helper block; One helper and Keep current leave it as it is. For a typed count, setup shows the exact preview, then writes it with backup, restore and drift checks, asking no `apply` for Toolkit's own block; Remove also reaches that block and asks for `apply`.
 - **The fixed refresh notice:** the controller rules and the repository rules skill no longer ask an agent to print a set sentence after an in-gate refresh. The agent still continues in the same session, and reading files still does not reload hooks, tools or permissions.
 - **The repository map in the plugin check:** the Claude Code and Codex plugin checks no longer require `repo/ARCHITECTURE.md` in the installed copy, since nothing reads it at run time, so a map-only edit no longer marks an installed plugin as stale.
 

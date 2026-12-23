@@ -58,6 +58,10 @@ test('a train\'s own version bump, a commit on no RISKY path and a catch-up with
   s.main = moved;
   s.head = merge(f, s.built, moved);
   lands(s);
+  // #1030 row 152: a train that had its bump took the newer default branch: bump, its revert, main, a new bump.
+  const reverted = commit(f, commit(f, s.built, { [STAMPED]: stamped('1.0.1') }), { [STAMPED]: stamped('1.0.0') }, 'Merge train: revert the bump to catch up with main');
+  s.head = commit(f, merge(f, reverted, moved), { [STAMPED]: stamped('1.0.1') });
+  lands(s);
   f.git('update-ref', 'refs/remotes/origin/main', 'main');
 });
 

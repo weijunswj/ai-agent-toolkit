@@ -56,7 +56,7 @@ test('land refuses a member whose live UAT line is missing, invalid or stricter 
       if (row.agent) value.members[0].agent_uat = row.agent;
       fs.writeFileSync(manifest, JSON.stringify(value));
       const member = { state: 'OPEN', head: one, ...(row.live === null ? {} : { body: row.live }) };
-      fs.writeFileSync(live, JSON.stringify({ default_branch: 'main', ...checkFacts.live(result.head , checkFacts.GREEN), 50: { state: 'OPEN', base: 'main', head: result.head }, 1: member, 2: { state: 'OPEN', head: two, body: MEMBER_BODY } }));
+      fs.writeFileSync(live, JSON.stringify({ default_branch: 'main', ...checkFacts.live(result.head , checkFacts.GREEN), merge_states: { 50: 'clean' }, 50: { state: 'OPEN', base: 'main', head: result.head }, 1: member, 2: { state: 'OPEN', head: two, body: MEMBER_BODY } }));
       if (row.throws) { assert.throws(land, row.throws); return; }
       const landing = land();
       if (row.refuse) {
@@ -77,7 +77,7 @@ test('land refuses a member whose live UAT line is missing, invalid or stricter 
     });
   }
   // Untouched: the boarded manifest still lands at the same facts.
-  fs.writeFileSync(live, JSON.stringify({ default_branch: 'main', ...checkFacts.live(result.head , checkFacts.GREEN), 50: { state: 'OPEN', base: 'main', head: result.head }, 1: { state: 'OPEN', head: one, body: MEMBER_BODY }, 2: { state: 'OPEN', head: two, body: MEMBER_BODY } }));
+  fs.writeFileSync(live, JSON.stringify({ default_branch: 'main', ...checkFacts.live(result.head , checkFacts.GREEN), merge_states: { 50: 'clean' }, 50: { state: 'OPEN', base: 'main', head: result.head }, 1: { state: 'OPEN', head: one, body: MEMBER_BODY }, 2: { state: 'OPEN', head: two, body: MEMBER_BODY } }));
   assert.equal(train.run(['land', '--manifest', out, '--pr', '50', '--head', result.head, '--main', 'main', '--live', live], f.repo, f.opts).ok, true);
 });
 
@@ -149,7 +149,7 @@ test('land refuses a live title or body whose closing word names a task no membe
   assert.equal(result.ok, true, JSON.stringify(result));
   const live = path.join(f.root, 'live.json');
   const land = (oneFacts, trainFacts = {}) => {
-    fs.writeFileSync(live, JSON.stringify({ default_branch: 'main', ...checkFacts.live(result.head, checkFacts.GREEN), 50: { state: 'OPEN', base: 'main', head: result.head, ...trainFacts },
+    fs.writeFileSync(live, JSON.stringify({ default_branch: 'main', ...checkFacts.live(result.head, checkFacts.GREEN), merge_states: { 50: 'clean' }, 50: { state: 'OPEN', base: 'main', head: result.head, ...trainFacts },
       1: { state: 'OPEN', head: one, body: MEMBER_BODY, ...oneFacts }, 2: { state: 'OPEN', head: two, body: `${MEMBER_BODY}\nCloses #34\n` } }));
     return train.run(['land', '--manifest', out, '--pr', '50', '--head', result.head, '--main', 'main', '--live', live], f.repo, f.opts);
   };

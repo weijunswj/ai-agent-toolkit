@@ -524,6 +524,21 @@ class FakeGitHub {
       }
       return ok(200, { data: { repository } });
     }
+    // The turn-end read of the checks at each open build's head (toolkit-owed-checks-done.cjs): the state GitHub gives the
+    // whole is FAILURE from the first red one on, though another still runs.
+    if (/\bbuildChecks\b/.test(body.query)) {
+      if (this.buildChecksRefused) return ok(502, { message: 'Bad gateway' });
+      const repository = {};
+      for (const [, alias, number] of body.query.matchAll(/(p\d+): pullRequest\(number:(\d+)\)/g)) {
+        const pr = this.prs.get(Number(number));
+        const nodes = pr ? checkFacts.rolled(pr.contexts) : [];
+        const red = nodes.some(node => ['FAILURE', 'ERROR'].includes(node.conclusion ?? node.state));
+        const running = nodes.some(node => (node.__typename === 'CheckRun' ? node.status !== 'COMPLETED' : node.state === 'PENDING'));
+        repository[alias] = pr ? { state: pr.merged ? 'MERGED' : pr.state, headRefOid: pr.head, commits: { nodes: [{ commit: { oid: pr.rollupOid, committedDate: pr.createdAt,
+          statusCheckRollup: nodes.length ? { state: red ? 'FAILURE' : running ? 'PENDING' : 'SUCCESS', contexts: { nodes } } : null } }] } } : null;
+      }
+      return ok(200, { data: { repository } });
+    }
     // The status read: each task's title, body and newest comments (the count the query asks for).
     if (body.query.includes('taskStatusPages')) {
       const repository = {};

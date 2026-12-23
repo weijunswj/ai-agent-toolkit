@@ -500,7 +500,7 @@ function openContext(args, deps = {}) {
   // GitHub says that owner is a user account; elsewhere the signed-in user. The reader reads either when it
   // needs it.
   const cloudOwner = cloud ? String(environment.GITHUB_REPOSITORY_OWNER || '') : null;
-  return { binding, transport, repository, store, writer, version, repoRoot, now: deps.now, cloud, contentWrites, login: cloud ? environment.SWEEP_LOGIN : null, cloudOwner, settingsHome: settingsHomeOf(repoRoot, cloud, deps) };
+  return { binding, transport, repository, store, writer, version, repoRoot, now: deps.now, cloud, contentWrites, login: cloud ? environment.SWEEP_LOGIN : null, cloudOwner, settingsHome: settingsHomeOf(repoRoot, cloud, deps), chatSigns: require('./programme-chat-signs.cjs').chatSignsOf(binding, cloud, deps) };
 }
 
 // Where this computer keeps the controller settings for the repository (toolkit-controller-settings.cjs
@@ -1386,6 +1386,7 @@ function makeReconciler(context) {
     pass: context.pass, readCache: context.readCache || null, pageWriter: context.pageWriter || 'refresh',
     // Only the cloud sweep writes a bot-archived programme page's archive comments (archiveReadOnly).
     cloud: context.cloud === true,
+    chatSigns: context.chatSigns || null,
     rowMoves: rowWrite.sweepMoves({ transport: context.transport, repository: context.repository, binding: context.binding, pause: context.pause }),
   });
 }
@@ -1889,7 +1890,7 @@ const commands = {
       : args.host ? gateChats(context, args, deps).reopen(result.doc) : null;
     return { ...writeResult('child', args.issue, result, writer), ...painted(paintTask(context, deps, args.issue, result, parentDoc)), ...(chats ? { gate_chats: chats.said } : {}),
       next_action: args.closed ? `Controller: the next pass resolves its CLOSE_DUE finding${chats?.next || ''}`
-        : args.seen ? `Controller: the task reads IN PROGRESS for another ${state.LIVE_WINDOW_HOURS} hours; the next pass resolves its TASK_IDLE`
+        : args.seen ? `Controller: the task reads IN PROGRESS for another ${state.QUIET_HOURS} hours; the next pass resolves its TASK_IDLE`
           : 'Controller: once the gate is finished and its report stored, archive its session and run gate-session --closed' };
   },
 
