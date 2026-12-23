@@ -1,8 +1,9 @@
-Title: faster Windows tests and hook pack rows that hold on a busy computer
+Title: faster Windows tests and a hook pack that holds on a busy computer
 
 ### Fixed
 
-- **Hook pack rows on a busy computer:** the rows for a session start that waits for the owner's next message now include the turn end before that message, as every real chat has. Without it, a prompt hook that a computer at full load started late had nothing saved to read, and two of the rows failed there. A new row starts both hooks 5 seconds late and proves the line still comes.
+- **Hook pack on a busy computer:** the pack now starts and times hooks on a thread of their own. It used to do that on the thread that also builds each row's sample repository, so at full load a hook that had answered in time could be reported as stopped at its timeout, and its row failed for nothing.
+- **Hook pack rows for a waiting session start:** they now include the turn end before the owner's message, as every real chat has. A prompt hook that starts late reads only what that turn end saved, so without it these rows failed when the hook started 5 seconds late.
 - **Slow hook pack message:** a pack that is only slow no longer says every case passed while a known-bad row still fails. It says no case failed unexpectedly and names those rows.
 - **Hook pack guide:** it now gives the measured slowdown of the slowest Linux runner, 1.97 times the usual time for the other families together and 2.26 times for one of them.
 

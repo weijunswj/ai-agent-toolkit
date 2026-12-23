@@ -249,6 +249,20 @@ test('a pack over its time budget fails and says whether it was only slow', asyn
   assert.doesNotMatch(failed.text, /not failed/);
 });
 
+// #2249: the runner built sample repositories on the thread that timed the hooks, so on a busy computer a
+// hook that had answered at once was reported as stopped at its timeout, and rows failed for nothing.
+test('red-first: a hook that answered in time is not reported as stopped while the runner is busy', async t => {
+  const { HookStarter } = require('../scripts/toolkit-hook-pack-starter.cjs');
+  const starter = new HookStarter();
+  t.after(() => starter.close());
+  const node = (script, timeout) => starter.start({ file: process.execPath, args: ['-e', script], input: 'x', env: process.env, cwd: ROOT, timeout });
+  const quick = node("process.stdin.on('data', text => console.log('read ' + text))", 6000);
+  const stuck = node('setInterval(() => {}, 1000)', 500);
+  Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 7000);
+  assert.deepEqual(await quick, { status: 0, stdout: 'read x\n', stderr: '' });
+  assert.equal((await stuck).status, null, 'a hook past its timeout is still stopped');
+});
+
 // PR 2302 G2 L2 (#2249): with a known-bad row still failing, the slow line said every case passed.
 test('red-first: a slow pack names the known-bad rows that still fail', () => {
   const { scoreboard } = require('../scripts/toolkit-hook-pack-report.cjs');
