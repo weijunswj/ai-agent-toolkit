@@ -15,13 +15,13 @@
 // items another call adds), a list that is itself a condition (`x ? ['node', t] : []`), a text or a list a
 // `let` holds, a program that is a condition given to a helper (`run(win ? 'node.exe' : 'node', [t])`),
 // unquoted node text a quiet program prints that is written to a file and then run, or that a value joined on
-// in the code sends to a shell, node under another program name (`nodejs`), the process's argv destructured
-// as a list, template-literal keys, `global.process`, `--eval=` code before a script, and a data file named
-// other than by a path from the reading module's own folder (from the working folder, a setting or a caller's
-// argument). The readers follow what one call is given, not what the program prints or keeps, so they also
-// miss code that runs a quiet line's output: given to another call, or as its `input`, or read back by a
-// later call (`git commit -m "node t"`, then `git log | sh`), or printed by a shell inside the line (`bash -c
-// 'echo node t' | sh`).
+// in the code sends to a shell, node under another program name (`nodejs`) or split by quotes in a text that
+// never spells it whole (`no""de t.cjs`), the process's argv destructured as a list, template-literal keys,
+// `global.process`, `--eval=` code before a script, and a data file named other than by a path from the
+// reading module's own folder (from the working folder, a setting or a caller's argument). The readers follow
+// what one call is given, not what the program prints or keeps, so they also miss code that runs a quiet
+// line's output: given to another call, or as its `input`, or read back by a later call (`git commit -m "node
+// t"`, then `git log | sh`), or printed by a shell inside the line (`bash -c 'echo node t' | sh`).
 
 // A word that names node: node or a path to it, also as an option's or a setting's value (`node@20` as
 // npx names a version, `--exec=node`, `RUN=/usr/bin/node`) or after a git alias's `!`, cmd's `@` or `^`.
