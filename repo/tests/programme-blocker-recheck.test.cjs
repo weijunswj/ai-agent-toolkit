@@ -220,7 +220,7 @@ test('status --turn-end rechecks each blocked task live, `toolkit` against the i
   out = ''; cli.main(['status', '--turn-end'], deps('3.213.4'));
   assert.match(out, /^Turn-end check of #1 \(state revision \d+\); installed Toolkit: 3\.213\.4\.$/m);
   assert.match(out, /^#2 BLOCKED: UNBLOCKED: remove its blockers and resume it in its own lane when it waited only on its own pull request, else at its own queue number\n- met: toolkit 3\.213\.4: the account copy ships the fix\n- met: task #1592: setup lands$/m);
-  assert.match(out, /^Open findings to answer: BLOCKED_RECHECK #2$/m, 'the sweep, with no version file here, asked for a hand recheck');
+  assert.match(out, /^Open findings to answer: BOARD_ROW_STALE #2, BLOCKED_RECHECK #2$/m, 'the sweep, with no version file here, asked for a hand recheck');
   assert.equal(writes(), before, 'read-only');
   assert.deepEqual(fs.readdirSync(dir), []);
 });

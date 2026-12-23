@@ -3,6 +3,7 @@
 // How `programme.cjs attention` reads on screen: the findings with their next actions, the owner waits and the open
 // pull requests. Text only: it reads no state and writes nothing.
 const state = require('./programme-state.cjs');
+const raised = entry => (entry.raised_for ? [`  Raised for: ${entry.raised_for}.`] : []);
 
 function formatBodyDiagnostics(d) {
   if (!d) return [];
@@ -49,7 +50,7 @@ function formatAttention(result) {
     ...result.callout.entries.map(entry => `- ${entry.id} ${entry.code} ${entry.ref}: ${entry.state === 'overdue' ? `promise overdue ${entry.hours} h` : `new for ${entry.hours} h`}`), '');
   // Work-queue findings first: each is a task on the graph that needs the controller's next step now.
   const queue = result.findings.filter(entry => state.WORK_QUEUE_CODES.has(entry.code));
-  if (queue.length) lines.push('', 'Work queue (act on each now: a lane, a state change or a close; never ack)', ...queue.map(entry => `- ${entry.id}${entry.state === 'acknowledged' ? ' acknowledged' : ''} ${entry.code} #${entry.issue}: ${entry.next_action}`), '');
+  if (queue.length) lines.push('', 'Work queue (act on each now: a lane, a state change or a close; never ack)', ...queue.flatMap(entry => [`- ${entry.id}${entry.state === 'acknowledged' ? ' acknowledged' : ''} ${entry.code} #${entry.issue}: ${entry.next_action}`, ...raised(entry)]), '');
   // Each task whose board cell asks something of the owner; the coordinator keeps each one in front of the owner until done.
   if (result.owner_waits) lines.push(...(queue.length ? [] : ['']), `Owner waits (${result.owner_waits.length})`, ...result.owner_waits.map(wait => `- ${[`#${wait.issue} ${wait.ask}${wait.after ? ` after ${wait.after}` : ''}`,
     wait.pr ? `PR #${wait.pr}` : null, wait.head ? wait.head.slice(0, 7) : null].filter(Boolean).join(' · ')}`), '');
@@ -57,6 +58,7 @@ function formatAttention(result) {
   lines.push(...formatOpenPrs(result));
   for (const entry of result.findings.filter(item => !state.WORK_QUEUE_CODES.has(item.code))) {
     lines.push(`- ${entry.id} ${entry.state} ${entry.code}${state.refText(entry)}${entry.head ? ` at ${entry.head.slice(0, 7)}` : ''}: ${entry.next_action}`);
+    lines.push(...raised(entry));
     if (entry.code === 'CLOSE_DUE') lines.push(`  Session: ${entry.session ? `${entry.host} ${entry.session}` : `${entry.host || 'host not recorded'}, no session ID recorded: find it by the assignment ID or title`}`);
     if (entry.due) lines.push(`  ${entry.overdue ? 'OVERDUE: the step promised by' : 'Promised by'} ${entry.due}${entry.promised ? `: ${entry.promised}` : ''}`);
     if (entry.fix_items?.length) lines.push('  FIX items to check against the rows:', ...entry.fix_items.map(text => `  - ${text}`));

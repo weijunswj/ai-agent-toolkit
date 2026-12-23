@@ -171,4 +171,4 @@ function unclaimedRow(where, pr, account, scope) {
     next: `held: your GitHub login could not be read (${account.reason}), so whose pull request this is was not judged`, ...facts };
 }
 
-module.exports = { OwnAccount, aboardProblems, accountOfUser, claimsFor, commentAuthor, openerOf, readSignedIn, recordedOn, signedInThrough, unclaimedRow, unjudgedCloses };
+module.exports = { OwnAccount, aboardProblems, accountOfUser, botOpened, claimsFor, commentAuthor, openerOf, readSignedIn, recordedOn, signedInThrough, unclaimedRow, unjudgedCloses };

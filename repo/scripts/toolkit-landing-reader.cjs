@@ -46,8 +46,8 @@
 // with nothing in the text that names GitHub's API (`./hub api -X PUT "$U"`), a repository with an API
 // word's own name behind a filled-in owner (`repos/$O/pages/$W`), a path that shows only part of a landing's word
 // beside a filled-in start (`$B/re$X`), api itself in a variable beside a path filled in in part
-// (`O="api -X PUT"; gh $O "${P}5/merge"`), and a command
-// whose hidden words leave no landing word in the text (`gh repo $V`, `gh api -X POST "$URL"`).
+// (`O="api -X PUT"; gh $O "${P}5/merge"`), a gh call a
+// heredoc's text gives once trimmed (`${a% x} merge 5`), and a command whose hidden words leave no landing word in the text (`gh repo $V`, `gh api -X POST "$URL"`).
 
 const { commandWord, runAt, runsProgram, spellingReadings, splitAsShell } = require('./toolkit-shell-call.cjs');
 
@@ -146,9 +146,10 @@ const NAMES_CMD = /\bcmd\b/i;
 const cmdHoles = (text, cmd) => { const read = text.replace(/\{\}/g, HOLE).replace(CMD_VARIABLE, HOLE); return cmd ? read.replace(CMD_DELAYED, HOLE) : read; };
 
 // The readings of a command's text a shell may make, holes in place: as written, and as `shell` splits it, or as bash and
-// PowerShell each do where it may be PowerShell's.
+// PowerShell each do where it may be PowerShell's, which has two: a # glued to a variable or a number is a comment in an
+// expression, and text in a command's words.
 function readingsOf(text, shell) {
-  const splits = shell === 'posix' ? [{}] : [{}, { powershell: true }];
+  const splits = shell === 'posix' ? [{}] : [{}, { powershell: true }, { powershell: true, tight: true }];
   const texts = new Set([text, ...splits.map(split => splitAsShell(text, split))]);
   return [...new Set([...texts].flatMap(spelledReadings))];
 }

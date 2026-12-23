@@ -1,0 +1,144 @@
+'use strict';
+
+// What a stored finding keeps beside its code: the facts it was raised for (`diagnostics`) and why its clock
+// runs from where it does (`history`). Both hold fixed fields only (kinds, row, issue and pull request numbers,
+// times, a slice or assignment name), never page, comment or blocker text, and the words are made from them here,
+// so `attention`, `trace`, the handover file and the turn-end line all say the same. Pure: it reads and writes
+// nothing. Older Toolkit copies refuse both, so a pass stores them only once the binding's min_toolkit is at
+// programme-readers.cjs FINDING_FACTS_READERS_SINCE.
+
+// At most this many entries in one finding, and rows in one entry; what is left out is counted (`more`).
+const FACTS_LIMIT = 10;
+const ROWS_LIMIT = 20;
+// A finding nobody answered that drops out of a pass and is back within this time keeps its earlier clock.
+const RETURN_HOURS = 24;
+const HOUR_MS = 60 * 60 * 1000;
+
+const isNumber = value => Number.isSafeInteger(value) && value > 0;
+const isTime = value => typeof value === 'string' && /^\d{4}-\d\d-\d\dT[\d:.]+Z$/.test(value) && Number.isFinite(Date.parse(value));
+const isName = value => typeof value === 'string' && /^[A-Za-z0-9][A-Za-z0-9._-]{0,59}$/.test(value);
+const isObject = value => Boolean(value) && typeof value === 'object' && !Array.isArray(value);
+const minute = at => `${new Date(at).toISOString().slice(0, 16)}Z`;
+// `value` has exactly the `needed` keys and any of the `extra` ones, each passing its test.
+const shaped = (value, needed, extra = {}) => isObject(value) && Object.keys(needed).every(key => Object.hasOwn(value, key))
+  && Object.entries(value).every(([key, item]) => (needed[key] || extra[key])?.(item) === true);
+const listOf = (value, test, limit) => Array.isArray(value) && value.length > 0 && value.length <= limit && value.every(test);
+const plural = (list, word) => `${word}${list.length === 1 ? '' : 's'}`;
+
+// ROWS_UNTICKED, one entry per merged pull request and reason: { pr, why, rows? }.
+const ROW_REASONS = {
+  unlined: ({ pr }) => `merged PR #${pr} names this task with no rows line`,
+  unticked: ({ pr, rows, more }) => `merged PR #${pr} settled ${plural(rows, 'row')} ${rows.join(', ')}${more ? ` and ${more} more` : ''} still unticked on the page`,
+  shared: ({ pr, rows, more }) => `merged PR #${pr} settled row ${rows.join(', ')}${more ? ` and ${more} more` : ''}, a number more than one row on the page has: take it off the newer one, and the next row-write gives that row its own`,
+};
+const rowEntry = entry => shaped(entry, { pr: isNumber, why: why => Object.hasOwn(ROW_REASONS, why) }, { rows: rows => listOf(rows, isNumber, ROWS_LIMIT), more: isNumber })
+  && (entry.why === 'unlined') === (entry.rows === undefined);
+
+// BOARD_ROW_STALE, one entry per contradiction: { why, number?, at? }.
+const BOARD_REASONS = {
+  blocked_task_closed: ({ number }) => `it is shown blocked on task #${number}, which closed`,
+  blocked_pr_merged: ({ number }) => `it is shown blocked on PR #${number}, which merged`,
+  own_pr_merged: ({ number }) => `it is shown waiting on its own PR #${number}, which merged`,
+  blocker_met: ({ number }) => `it still lists a blocker${number ? ` on #${number}` : ''} that is met`,
+  issue_closed: ({ at }) => `its issue closed${at ? ` at ${minute(at)}` : ''} while its state still shows it started and unfinished`,
+  pr_merged: ({ number }) => `its PR #${number} is merged while its state still says open`,
+  pr_closed: ({ number }) => `its PR #${number} is closed while its state still says open`,
+  uat_no_result: ({ at }) => `its agent UAT ${at ? `started at ${minute(at)}` : 'reads started with no start time'} and has no result`,
+};
+const boardEntry = entry => shaped(entry, { why: why => Object.hasOwn(BOARD_REASONS, why) }, { number: isNumber, at: isTime });
+
+// NEXT_ACTION_STALE: what happened after the step was set: { set_at, event, at, pr?, job? }.
+const EVENTS = {
+  merge: ({ pr }) => `the merge of PR #${pr}`,
+  close: () => 'the issue close',
+  returned: () => 'a gate returned',
+  verdict: ({ pr }) => `a review verdict on PR #${pr}`,
+  opened: ({ pr }) => `PR #${pr} was opened`,
+};
+
+// GATE_LEFT_OPEN: why a pass could not retire the gate of a merged pull request: { pr, why, job? }.
+const GATE_REASONS = {
+  no_verdict: 'no review verdict that counts is on it',
+  failed: 'the newest verdict at its merged head is not a PASS',
+  other_head: 'the newest verdict names another head than the one that merged',
+  unread: 'its verdicts could not be read this time',
+  unproven: 'nothing recorded says it is this assignment\'s own',
+  open_pr: 'another pull request that may be the job\'s is still open',
+  return_waiting: 'a return at a head that is not that pull request\'s still waits for a verdict',
+};
+
+const listText = (reasons, value) => [...value.list.map(entry => reasons[entry.why](entry)), ...(value.more ? [`and ${value.more} more`] : [])].join('; ');
+const slice = job => (job ? ` (slice ${job})` : '');
+const KINDS = {
+  ROWS_UNTICKED: { valid: value => shaped(value, { list: list => listOf(list, rowEntry, FACTS_LIMIT) }, { more: isNumber }), text: value => listText(ROW_REASONS, value),
+    same: (a, b) => a.list.some(x => b.list.some(y => x.pr === y.pr && (x.rows || [0]).some(row => (y.rows || [0]).includes(row)))) },
+  BOARD_ROW_STALE: { valid: value => shaped(value, { list: list => listOf(list, boardEntry, FACTS_LIMIT) }, { more: isNumber }), text: value => listText(BOARD_REASONS, value),
+    same: (a, b) => a.list.some(x => b.list.some(y => x.why === y.why && x.number === y.number && x.at === y.at)) },
+  NEXT_ACTION_STALE: { valid: value => shaped(value, { set_at: isTime, event: event => Object.hasOwn(EVENTS, event), at: isTime }, { pr: isNumber, job: isName }) && ['close', 'returned'].includes(value.event) === (value.pr === undefined),
+    text: value => `the next action was set at ${minute(value.set_at)}, before ${EVENTS[value.event](value)}${slice(value.job)} at ${minute(value.at)}`,
+    same: (a, b) => a.set_at === b.set_at },
+  GATE_LEFT_OPEN: { valid: value => shaped(value, { pr: isNumber, why: why => Object.hasOwn(GATE_REASONS, why) }, { job: isName }),
+    text: value => `PR #${value.pr}${slice(value.job)} merged and the gate's session is closed, but the gate was not retired: ${GATE_REASONS[value.why]}`, same: () => true },
+};
+const FACT_CODES = Object.freeze(Object.keys(KINDS));
+
+const factsValid = (code, value) => Object.hasOwn(KINDS, code) && KINDS[code].valid(value);
+// A finding's stored facts in words, null when it keeps none.
+const factsText = entry => (entry?.diagnostics && factsValid(entry.code, entry.diagnostics) ? KINDS[entry.code].text(entry.diagnostics) : null);
+
+// A list of facts as stored: at most FACTS_LIMIT entries and ROWS_LIMIT rows in each, the rest counted.
+function bounded(entries) {
+  const cut = ({ rows, ...entry }) => ({ ...entry, ...(rows ? { rows: rows.slice(0, ROWS_LIMIT), ...(rows.length > ROWS_LIMIT ? { more: rows.length - ROWS_LIMIT } : {}) } : {}) });
+  return { list: entries.slice(0, FACTS_LIMIT).map(cut), ...(entries.length > FACTS_LIMIT ? { more: entries.length - FACTS_LIMIT } : {}) };
+}
+
+// `history`: { answered?, reopened?, since? }. `answered` counts the answers (ack or dispose) it was given;
+// `reopened` ({ why, at, pr? }) is what opened it again last; `since` is the clock of an entry that resolved with
+// nobody having answered it.
+const REOPENED = {
+  merge: ({ pr, at }) => `the merge of ${pr ? `PR #${pr}` : 'a pull request'} at ${minute(at)}`,
+  close: ({ at }) => `the close at ${minute(at)}`,
+  blockers: ({ at }) => `blockers set at ${minute(at)}`,
+  event: ({ at }) => `a new report at ${minute(at)}`,
+  back: ({ at }) => `its condition, back at ${minute(at)}`,
+};
+const historyValid = value => isObject(value) && Object.keys(value).length > 0
+  && shaped(value, {}, { answered: isNumber, since: isTime, reopened: item => shaped(item, { why: why => Object.hasOwn(REOPENED, why), at: isTime }, { pr: isNumber }) });
+
+// How often an entry was answered. One from before the count was kept shows at least the answer it holds.
+const answeredOf = entry => Math.max(entry.history?.answered || 0, entry.due || ['acknowledged', 'disposed'].includes(entry.state) ? 1 : 0);
+const withHistory = (entry, history) => {
+  const kept = Object.fromEntries(Object.entries(history).filter(([, value]) => value));
+  if (Object.keys(kept).length) entry.history = kept; else delete entry.history;
+};
+
+// The entry is about to be answered (never a restated step): one more, and its unanswered clock is over.
+const noteAnswer = entry => withHistory(entry, { ...entry.history, answered: answeredOf(entry) + 1, since: null });
+// The entry resolves: with nobody having answered it, its clock is kept for a quick return.
+const noteResolved = entry => withHistory(entry, { ...entry.history, answered: answeredOf(entry), since: entry.state === 'new' ? entry.changed_at : null });
+// The entry opens again as new. Returns the time its age counts from: `now`, or its earlier clock when nobody had
+// answered it, it dropped out for at most RETURN_HOURS and nothing newer (`event`, or a fact dated `since`) brought it back.
+function noteReopened(entry, { now, event, since, facts, why, at, pr }) {
+  const back = entry.history?.since;
+  const same = !facts || !entry.diagnostics || KINDS[entry.code].same(entry.diagnostics, facts);
+  if (back && !event && same && !(Date.parse(since) > Date.parse(back)) && Date.parse(now) - Date.parse(entry.changed_at) <= RETURN_HOURS * HOUR_MS) {
+    withHistory(entry, { ...entry.history, since: null });
+    return back;
+  }
+  withHistory(entry, { answered: answeredOf(entry), reopened: { why, at: new Date(at).toISOString(), ...(isNumber(pr) ? { pr } : {}) } });
+  return now;
+}
+const historyText = entry => {
+  const { answered, reopened } = entry?.history || {};
+  // An acknowledgement that ran out leaves the entry new with its due time.
+  const last = entry?.state === 'new' && entry.due ? `its acknowledgement, which ran out at ${minute(entry.due)}` : reopened ? REOPENED[reopened.why](reopened) : null;
+  if (!last) return null;
+  const times = Math.max(answered || 0, entry.due ? 1 : 0);
+  return `opened again by ${last}; ${times === 0 ? 'never answered' : times === 1 ? 'answered once' : `answered ${times} times`} before`;
+};
+// What a finding was raised for and what opened it again, in one line, null when it keeps neither.
+const raisedFor = entry => [factsText(entry), historyText(entry)].filter(Boolean).join('; ') || null;
+// The same for a listed finding's JSON: { raised_for?, history? }.
+const listed = entry => ({ ...(raisedFor(entry) ? { raised_for: raisedFor(entry) } : {}), ...(entry.history ? { history: entry.history } : {}) });
+
+module.exports = Object.freeze({ FACT_CODES, FACTS_LIMIT, ROWS_LIMIT, RETURN_HOURS, bounded, factsText, factsValid, historyValid, listed, noteAnswer, noteReopened, noteResolved, raisedFor });

@@ -72,8 +72,8 @@ test('reference drift: only a closed issue outside the programme that an open ta
   assert.deepEqual(drift.referenceDrift([{ number: 900, prs: [950], facts: null }], context), [], 'an unread issue is never guessed');
 });
 
-test('next action drift: set before the latest merge or close, never guessed for an older document', () => {
-  const task = (since, at) => ({ number: 806, nextAction: 'Executor: start G1', since, latest: at ? { at, what: 'the merge of PR #950' } : null });
+test('next action drift: set before the latest event, never guessed for an older document', () => {
+  const task = (own, at) => ({ number: 806, steps: { own, atWork: true, slices: new Map() }, events: at ? [{ event: 'merge', at, pr: 950 }] : [] });
   assert.deepEqual(drift.nextActionDrift([task('2026-11-01T00:00:00Z', '2026-11-01T00:00:00Z'), task('2026-11-02T00:00:00Z', '2026-11-01T00:00:00Z'), task(null, '2026-11-02T00:00:00Z'), task('2026-11-01T00:00:00Z', null)]), []);
   const [stale] = drift.nextActionDrift([task('2026-11-01T00:00:00Z', '2026-11-02T03:04:00Z')]);
   assert.equal(stale.code, 'NEXT_ACTION_STALE');

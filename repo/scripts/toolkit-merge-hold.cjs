@@ -224,12 +224,11 @@ const STOP_PARSING = /(^|\s)--%(?=\s|$)/g;
 // the variable itself).
 //
 // Not covered: a fresh `codex exec` launch from a running Codex shell still keeps standing as it
-// did before, host launches through Start-Process and the like, or in a script a
-// shell gets from a loop, an if, a process substitution or a substitution (while ...; done | bash, eval "$(echo ...)"),
-// a host started through a variable, alias or function, launch text the shell reshapes before the
-// new session reads it (variables or substitutions that spell the letters merge only after
-// expansion; quote marks and escapes that split the letters are read as the shell joins them,
-// mergeLetters, but other rewrites are not: $'...' escapes in the letters of merge such as \x65 or
+// did before, host launches through Start-Process and the like, or in a script a shell gets from a process substitution, a
+// substitution (eval "$(echo ...)"), a function that reads its input or xargs (xargs -I{} sh -c '{}'), a host started through
+// a variable, alias or function, launch text the shell reshapes before the new session reads it (variables or substitutions
+// that spell the letters merge only after expansion; quote marks and escapes that split the letters are read as the shell
+// joins them, mergeLetters, but other rewrites are not: $'...' escapes in the letters of merge such as \x65 or
 // \145, PowerShell's `u{65}, brace expansion and PowerShell string joins such as ('mer'+'ge')),
 // pushes wrapped in a program that is not a shell (timeout, Start-Process, xargs and the like), a
 // prompt file fed to a hook script, other hook-feed wrappers or Node flags (including node -e
@@ -275,7 +274,7 @@ const MAX_APPROVALS = 100;
 const MAX_PROMPT_CHARS = 8000;
 const MAX_COMMAND_CHARS = 1024 * 1024;
 
-const { STORE_PUSH_MESSAGE, WordsInOrder, braceBudget, SHELLS, SHELL_TOOLS, ShellCall, MOVES_TARGET, connectorTarget, argvText, assignVariable, assignmentOf, absoluteShellPath, folderWord, joinedLines, plainGitLine, readGaveUp, runAt, scriptCommands, scriptContext, wordText, stdinText, fileIsGenerated, ghCommand, commandWord, mentions, runsProgram, shellCommands, shellOf, shellPath, shellReadings } = require('./toolkit-shell-call.cjs');
+const { STORE_PUSH_MESSAGE, WordsInOrder, braceBudget, SHELLS, SHELL_TOOLS, ShellCall, MOVES_TARGET, connectorTarget, argvText, assignVariable, assignmentOf, absoluteShellPath, folderWord, joinedLines, verbatimText, plainGitLine, readGaveUp, runAt, scriptCommands, scriptContext, wordText, stdinText, fileIsGenerated, ghCommand, commandWord, mentions, runsProgram, shellCommands, shellOf, shellPath, shellReadings } = require('./toolkit-shell-call.cjs');
 const { readPushes } = require('./toolkit-push-reader.cjs');
 const { CLIMBS, CheckoutExit, realFolder, within } = require('./toolkit-checkout-exit.cjs');
 const { PushDestinations, gitDirs } = require('./toolkit-push-destinations.cjs');
@@ -1278,11 +1277,12 @@ function segments(text) {
 // the shell reads them (O\'Brien is one word), wrappers (env, nohup, time, then, !, ( ), $( )) and
 // nested scripts (bash -c, pwsh -Command) unwrapped. null when it cannot read the text (too deep).
 // `braces` is the brace budget of the whole command when `text` is one of its parts (braceBudget).
-// `unread`, when given, gets `cut: true` if the reader left part of the text unread (nested too deep).
-function sharedCommands(text, shell, braces, unread = null) {
+// `unread`, when given, gets `cut: true` if the reader left part of the text unread (nested too deep); `settled`: settledReadings.
+function sharedCommands(text, shell, braces, unread = null, settled = '') {
   const context = shell === 'posix' ? { powershell: false, uncertainShell: false } : shell === 'powershell' ? { powershell: true, uncertainShell: false } : { powershell: false, uncertainShell: true };
   if (braces) context.braces = braces;
   if (unread) context.unread = unread;
+  if (settled) Object.assign(context, { settled }, settled === 'powershell' ? { powershell: true, uncertainShell: false } : {}); // read by PowerShell's escapes too
   try { return scriptCommands(String(text), context); } catch (error) { if (readGaveUp(error)) throw error; return null; }
 }
 
@@ -1300,7 +1300,7 @@ function sharedSegment(command) {
   return [...lead.filter(word => /^[A-Za-z_][A-Za-z0-9_]*=/.test(word)), ...program];
 }
 
-const launches = new HostLaunches({ commandsOf: (text, shell, unread) => sharedCommands(text, shell, null, unread), segmentOf: sharedSegment, spelledOut: launchReadings });
+const launches = new HostLaunches({ commandsOf: (text, shell, unread, settled) => sharedCommands(text, shell, null, unread, settled), segmentOf: sharedSegment, spelledOut: launchReadings });
 
 // The refusal for a `gh pr merge` the shell runs that the merge reader (GH_PR_MERGE, which reads raw
 // text and judges each merge it finds) does not judge, or ''. Each segment is read the split way
@@ -1904,7 +1904,7 @@ function launchReads() {
   const found = new Map();
   return (text, shell) => {
     const key = `${shell === 'posix' || shell === 'powershell' ? shell : ''} ${text}`;
-    if (!found.has(key)) { const read = launches.read(text, shell); let starts; found.set(key, { shared: read.shared, starts: () => (starts ??= launches.starts(text, shell, read)) }); }
+    if (!found.has(key)) { const read = launches.read(text, shell); let starts; found.set(key, { shared: read.shared, settled: read.settled, starts: () => (starts ??= launches.starts(text, shell, read)) }); }
     return found.get(key);
   };
 }
@@ -1920,14 +1920,14 @@ function shellRefusal(text, cwd, registryOptions, shell, destinations, launched)
   const sessionStartFeed = hookStartFeed(text);
   if (HOOK_FEED.test(text) && clearedEnvironment(text)) return refuse('merge authority must come from the user, so a command that names Toolkit\'s hook scripts and starts with an empty environment is refused. ' + HOOK_TESTS);
   if (HOOK_FEED.test(text) && ((PROMPT_HOOK_FEED.test(text) && (FEED_WORDS.test(text) || (TOOL_FEED_WORDS.test(text) && runsScript(text)))) || sessionStartFeed)) return refuse('merge authority must come from the user, so commands that load Toolkit\'s hook scripts or feed them a prompt, tool or session-start event are refused. ' + HOOK_TESTS);
-  // Pushes are judged on two readings, and a refusal under either stands: the split reading
+  // Pushes are judged on each reading, and a refusal under any stands: the split reading
   // (segments) and the shared shell reader's (sharedCommands), which reads quotes and escapes as the
-  // shell does (O\'Brien, "g"it, "HEAD:ma"in) and unwraps wrappers and nested scripts.
+  // shell does (O\'Brien, "g"it, "HEAD:ma"in) and unwraps wrappers and nested scripts, of the text as written and settled.
   const read = launched(text, shell);
   const { shared } = read;
   if (shared === null && /\b(?:push|merge)\b/i.test(text)) return refuse('Toolkit\'s shell reader cannot read this command (shells nested too deeply), and it may push or merge, so it is refused. Split it into plain commands.');
   if (mergeLetters(text) && read.starts()) return refuse(LAUNCH_REFUSAL);
-  const sharedParts = (shared || []).filter(command => !command.unreadableGh).map(sharedSegment).filter(words => words.length > 0);
+  const partsOf = commands => (commands || []).filter(command => !command.unreadableGh).map(sharedSegment).filter(words => words.length > 0);
   if (GH_REPO_SYNC.test(text)) return refuse('`gh repo sync` writes to a default branch without a pull request, so it is refused. Ask the user to run it themselves.');
   const unjudged = unjudgedMerge(text, shell);
   if (unjudged) return refuse(unjudged);
@@ -1935,7 +1935,7 @@ function shellRefusal(text, cwd, registryOptions, shell, destinations, launched)
   const api = /\bgh(?:\.exe)?\s+api\b/i.test(text);
   const alwaysRefused = alwaysRefusedApi(() => defaultBranchOf(cwd));
   if (api && alwaysRefused(text)) return refuse('this API call merges or moves a branch in a way an approval cannot cover (GraphQL merges, the merge queue, branch merges or a ref write to the default branch), so it is refused. Use `gh pr merge <number> --match-head-commit <sha>` after the user approves, or ask the user to do it.');
-  const reasons = [...new Set([...pushReasons(segments(text), cwd, { destinations, shell, read: readPushes(text, { folder: cwd, shell }).readings.flat().filter(({ sub, stored }) => sub === 'push' && !stored) }), ...pushReasons(sharedParts, cwd, { destinations, shell })])];
+  const reasons = [...new Set([...pushReasons(segments(text), cwd, { destinations, shell, read: readPushes(text, { folder: cwd, shell }).readings.flat().filter(({ sub, stored }) => sub === 'push' && !stored) }), ...[shared, ...(mentions(/\bpush\b/i, text) ? read.settled() : [])].flatMap(commands => pushReasons(partsOf(commands), cwd, { destinations, shell }))])];
   if (reasons.length) return refuse(reasons.join(' Also: '));
   // Any landing left once those judged as approvals (shellMerges) are out; only unjudgedMerge compares targets.
   if (mayHoldUnreadLanding(text, { judged: [{ pattern: GH_PR_MERGE, keep: 2 }, ...(api ? [{ pattern: PULL_MERGE_PATH }] : [])], commands: shared || [], shell, alwaysRefused, branchOf: () => defaultBranchOf(cwd) })) return refuse(UNREAD_LANDING);
@@ -2572,14 +2572,14 @@ function decide(input, options = {}) {
 // a backtick in PowerShell (any where the shell is unknown), with a blank between, so the line after another mark stays a command
 // of its own. `tight` joins every mark, as a script handed to another shell is read, with nothing between, as bash and cmd join
 // a word (`user\` and `-state` on the next line is `user-state`), but for PowerShell's backtick. `readings` are what a refusal is
-// looked for in: both, and where the shell is unknown and a line ends in a closed backtick span, the text as bash reads it.
+// looked for in: both, and where the shell is unknown, the text as bash reads a line that ends in a closed backtick span, and as PowerShell reads --%.
 const CONTINUES = { posix: '\\', powershell: '`' };
 const SPAN_ENDS_LINE = /`[^`\r\n]*`\r?\n/;
 function continuedReadings(given, shell) {
-  const joined = between => joinedLines(given, between, { powershell: shell === 'powershell', unknown: !shell }).replace(STOP_PARSING, '$1');
-  const textIn = known => joined(mark => (!known || mark === CONTINUES[known] ? ' ' : `${mark}\n`));
-  const text = textIn(shell); const tight = joined(mark => (mark === '`' ? ' ' : ''));
-  return { text, tight, readings: [...new Set([text, tight, ...(!shell && SPAN_ENDS_LINE.test(given) ? [textIn('posix')] : [])])] };
+  const joined = (between, known) => { const one = joinedLines(given, between, { powershell: shell === 'powershell', unknown: !shell }); return (known === 'powershell' ? verbatimText(one) : one).replace(STOP_PARSING, '$1'); };
+  const textIn = known => joined(mark => (!known || mark === CONTINUES[known] ? ' ' : `${mark}\n`), known);
+  const text = textIn(shell); const tight = joined(mark => (mark === '`' ? ' ' : ''), shell);
+  return { text, tight, readings: [...new Set([text, tight, ...(!shell && SPAN_ENDS_LINE.test(given) ? [textIn('posix')] : []), ...(!shell && /\s--%\s/.test(given) ? [textIn('powershell')] : [])])] };
 }
 // Whether a shell command too long or too costly to read may merge, push or touch Toolkit's user-state
 // files: the words as written or as the shell may spell them (mentions), in both of those readings.
