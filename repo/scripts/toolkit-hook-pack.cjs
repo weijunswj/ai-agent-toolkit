@@ -39,7 +39,7 @@ const { spawnSync } = require('node:child_process');
 const { GitBash } = require('./toolkit-git-bash.cjs');
 const { removeHeld } = require('./toolkit-held-remove.cjs');
 const { KNOWN_BAD_DAYS, agedKnownBad, closedIssueRows, githubIssue } = require('./toolkit-hook-pack-known-bad.cjs');
-const { contextProblems, expectErrors, ownerMessageProblems, expectationChanges, explainedRows, fillPins, pinValue } = require('./toolkit-hook-pack-expectations.cjs');
+const { STOPPED, contextProblems, expectErrors, failedHookProblem, withoutStopped, ownerMessageProblems, expectationChanges, explainedRows, fillPins, pinValue } = require('./toolkit-hook-pack-expectations.cjs');
 const { GIT_SHAPES } = require('./toolkit-hook-pack-git-shapes.cjs');
 const { failureKind, revertReport, scoreboard } = require('./toolkit-hook-pack-report.cjs');
 const { HookStarter } = require('./toolkit-hook-pack-starter.cjs');
@@ -410,8 +410,9 @@ function hookDecision(host, hook, result) {
   if (result.status === 0) return { decision: 'allow' };
   // Any other exit, or a stop at the timeout: Claude Code blocks only where the hook says
   // onFailure: block; Codex blocks only on exit 2.
-  if (host === 'claude' && hook.onFailure === 'block') return { decision: 'deny', reason: `${name}:failure` };
-  return { decision: 'allow', failed: `${name} (${result.status === null ? 'stopped at its timeout' : `exit ${result.status}`})`, text: result.stderr.trim() };
+  const failed = `${name} (${result.status === null ? STOPPED : `exit ${result.status}`})`;
+  if (host === 'claude' && hook.onFailure === 'block') return { decision: 'deny', reason: `${name}:failure`, failed };
+  return { decision: 'allow', failed, text: result.stderr.trim() };
 }
 
 function scriptName(command) {
@@ -1318,7 +1319,7 @@ async function runOnHost(row, host, fixture, roots, start) {
     // A next-release row's earlier steps run on the release as installed; only its final event runs
     // after the move.
     const observed = await runOnHost({ ...row, steps: undefined, expect_by_host: undefined, host_session: undefined, ...(row.fault?.type === 'next-release' ? { fault: undefined } : {}), ...step }, host, fixture, roots, start);
-    if (!meets(step, host, observed)) return { ...observed, problems: [...observed.problems, `sequence step ${index + 1} did not meet its expectation`] };
+    if (!meets(step, host, observed)) return { ...observed, problems: [`sequence step ${index + 1} did not meet its expectation: ${failureKind(step, host, observed)}`], onlyStopped: onlyStopped(step, host, observed) };
     if (step.transcript_after) fixture.appendTranscript(step.transcript_after);
     if (step.reopens) require(path.join(ROOT, 'repo', 'tests', 'support', 'hook-pack-reopened-tasks.cjs')).reopen(fixture.dir, step.reopens);
     if (row.fixture?.owed_check_aged_hours) fixture.ageOwedCheck(row.fixture.owed_check_aged_hours);
@@ -1359,16 +1360,23 @@ async function runOnHost(row, host, fixture, roots, start) {
 function meets(row, host, observed) {
   const expect = row.expect_by_host?.[host] || row.expect;
   if (observed.problems.length) return false;
+  // A hook that crashed or was stopped at its timeout gave no answer (#2249 row 12), and one that fails open
+  // also shows the person a hook error line (#1467 row 74).
+  if (failedHookProblem(expect, observed.failed)) return false;
   if (contextProblems(expect, observed.context).length) return false;
-  if (row.fixture?.evidence_merge && observed.failed?.length) return false;
-  // A hook that fails open still shows the person a hook error line (#1467 row 74).
-  if (expect.no_failure && observed.failed?.length) return false;
   if (observed.decision !== expect.decision) return false;
   if (expect.granted !== undefined && observed.granted !== expect.granted) return false;
   // A refusal only because a hook itself failed (onFailure: block) proves nothing about what the
   // hooks decide, so it meets a row only when the row names it.
   if (expect.reason === undefined) return !observed.reason?.endsWith(':failure');
   return expect.reason === observed.reason;
+}
+
+// Whether a result misses its expectation only because a hook was stopped at its timeout, which a busy computer
+// does to a hook that is right: run --against then proves nothing by it.
+function onlyStopped(row, host, observed) {
+  const failed = withoutStopped(row.expect_by_host?.[host] || row.expect, observed.failed);
+  return failed.length !== (observed.failed || []).length && meets(row, host, { ...observed, failed });
 }
 
 async function pool(items, concurrency, work) {
@@ -1434,12 +1442,12 @@ async function run(options, out = process.stdout) {
       familySeconds.set(row.family, (familySeconds.get(row.family) || 0) + (clock() - rowStarted) / 1000);
       if (options.verbose) out.write(`row outcome ${row.id}: ${JSON.stringify(outcomes)}\n`);
       running.delete(row.id);
-      return outcomes.map(({ host, observed }) => ({ row, host, observed, met: meets(row, host, observed) }));
+      return outcomes.map(({ host, observed }) => ({ row, host, observed, met: meets(row, host, observed), onlyStopped: observed.onlyStopped || onlyStopped(row, host, observed) }));
     });
     if (watchdog) clearTimeout(watchdog);
     const results = perRow.flat();
     const seconds = (clock() - started) / 1000;
-    return options.against ? revertReport(results, options.against, seconds, out, options.verbose) : scoreboard(results, seconds, { ...options, concurrency, familySeconds }, out);
+    return options.against ? revertReport(results, options.against, seconds, out, options.verbose) : scoreboard(results, seconds, { ...options, concurrency, familySeconds, annotate: process.env.GITHUB_ACTIONS === 'true' }, out);
   } finally {
     await starter.close();
     fs.rmSync(scratch, { recursive: true, force: true });

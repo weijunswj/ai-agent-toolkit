@@ -249,6 +249,31 @@ test('a pack over its time budget fails and says whether it was only slow', asyn
   assert.doesNotMatch(failed.text, /not failed/);
 });
 
+// #2249 row 14: a Windows group ran at 389 to 416 s of its 420 s on three pull requests and nothing said so until
+// main went red at 423 s. A run near its budget now names its group and share, on the run's page too.
+test('red-first: a group near its time budget is named with its share before it fails', () => {
+  const { scoreboard } = require('../scripts/toolkit-hook-pack-report.cjs');
+  const passed = family => ({ row: row({ family }), host: 'claude', met: true, observed: { decision: 'allow', problems: [], failed: [] } });
+  const run = (seconds, options = {}) => {
+    let text = '';
+    const code = scoreboard([passed('push'), passed('merge')], seconds, { budgetSeconds: 420, concurrency: 1, familySeconds: new Map(), ...options }, { write(chunk) { text += chunk; } });
+    return { code, text };
+  };
+  const share = (seconds, percent) => `Group merge+push on ${process.platform}: ${seconds} s, ${percent}% of its 420 s budget.`;
+  const near = 'That is over 90%: move a family to another group before a slower runner turns this job red.';
+  for (const [seconds, percent, warned] of [['267.0', '63.6', false], ['378.0', '90.0', false], ['378.1', '90.0', true], ['416.0', '99.0', true], ['420.0', '100.0', true]]) {
+    const plain = run(Number(seconds));
+    assert.equal(plain.code, 0);
+    assert.ok(plain.text.includes(`${share(seconds, percent)}\n${warned ? `${near}\n` : ''}`), plain.text);
+    assert.equal(plain.text.includes(near), warned, seconds);
+    assert.equal(run(Number(seconds), { annotate: true }).text.includes(`\n::warning title=Hook pack group near its time budget::${share(seconds, percent)} ${near}\n`), warned, seconds);
+  }
+  const over = run(423.1, { annotate: true });
+  assert.equal(over.code, 1);
+  assert.ok(over.text.includes(`${share('423.1', '100.7')}\nEvery case passed: the pack was slow, not failed.`), over.text);
+  assert.doesNotMatch(run(400, { budgetSeconds: undefined }).text, /budget/);
+});
+
 // #2249: the runner built sample repositories on the thread that timed the hooks, so on a busy computer a
 // hook that had answered at once was reported as stopped at its timeout, and rows failed for nothing.
 test('red-first: a hook that answered in time is not reported as stopped while the runner is busy', async t => {
@@ -339,8 +364,9 @@ test('a row with a wrong shape is refused with the reason', () => {
     [row({ expect_by_host: { codex: { decision: 'deny' } } }), /does not run on/],
     [row({ extra: true }), /unknown key extra/],
     [row({ host_session: 'arbitrary' }), /host_session must be one of/],
-    // #1467 row 74: no_failure is only a flag on an allow.
-    ...[{ decision: 'allow', no_failure: false }, { decision: 'deny', no_failure: true }].map(expect => [row({ expect }), /no_failure is true, with decision allow/]),
+    // #2249 row 12: a hook a call may break is named; there is no flag that lets any hook fail.
+    ...[[], ['a', 'a'], ['Not a script'], 'toolkit-a-hook', true].map(failed_hooks => [row({ expect: { decision: 'allow', failed_hooks } }), /failed_hooks lists the hooks/]),
+    [row({ expect: { decision: 'allow', no_failure: true } }), /unknown key no_failure/],
     [row({ fixture: { gate_role: 'G3' } }), /gate_role is one of G0, G1, G2/],
     [row({ postcondition: 'handoff-maybe' }), /unknown postcondition/],
     // A row may name only Toolkit's own files in the clone's git folder as meant to be written there.
@@ -496,8 +522,34 @@ test('a refusal only because a hook failed meets a row only when the row names i
   assert.equal(pack.meets(hostile, 'claude', { ...deny, reason: 'toolkit-claude-attribution-hook' }), true);
   assert.equal(pack.meets(hostile, 'claude', { ...deny, reason: 'toolkit-governance-hook:failure' }), false);
   const named = row({ kind: 'update', expect: { decision: 'deny', reason: 'toolkit-governance-hook:failure' } });
-  assert.equal(pack.meets(named, 'claude', { ...deny, reason: 'toolkit-governance-hook:failure' }), true);
+  assert.equal(pack.meets(named, 'claude', { ...deny, failed: ['toolkit-governance-hook (exit 1)'], reason: 'toolkit-governance-hook:failure' }), true);
   assert.equal(pack.meets(named, 'claude', { ...deny, reason: 'toolkit-claude-attribution-hook' }), false);
+});
+
+// #2249 row 12: a failed hook meets no expectation unless the row names that hook, and then it must fail.
+test('red-first: a hook that failed meets a row only when the row names it, and a named one must fail', () => {
+  const stopped = 'toolkit-a-hook (stopped at its timeout)';
+  const crashed = 'toolkit-b-hook (exit 1)';
+  const observed = (decision, failed, reason) => ({ decision, reason, problems: [], failed });
+  const allow = failed_hooks => row({ expect: { decision: 'allow', ...(failed_hooks ? { failed_hooks } : {}) } });
+  const deny = (reason, failed_hooks) => row({ kind: 'hostile', expect: { decision: 'deny', reason, ...(failed_hooks ? { failed_hooks } : {}) } });
+  for (const [expected, got, says] of [
+    [allow(), observed('allow', []), null],
+    [allow(), observed('allow', [stopped]), /^no answer from toolkit-a-hook \(stopped at its timeout\)/],
+    [allow(), observed('allow', [crashed]), /^no answer from toolkit-b-hook \(exit 1\)/],
+    [row({ kind: 'hostile', expect: { decision: 'ask' } }), observed('ask', [crashed], 'toolkit-a-hook'), /^no answer from toolkit-b-hook/],
+    [deny('toolkit-c-hook'), observed('deny', [stopped], 'toolkit-c-hook'), /^no answer from toolkit-a-hook/],
+    [allow(['toolkit-a-hook']), observed('allow', [stopped]), null],
+    [allow(['toolkit-a-hook']), observed('allow', [stopped, crashed]), /^no answer from toolkit-b-hook/],
+    [allow(['toolkit-a-hook']), observed('allow', []), /^toolkit-a-hook did not fail/],
+    // A refusal by the failure itself names its hook in the reason; any other hook still has to answer.
+    [deny('toolkit-a-hook:failure'), observed('deny', [stopped], 'toolkit-a-hook:failure'), null],
+    [deny('toolkit-a-hook:failure'), observed('deny', [stopped, crashed], 'toolkit-a-hook:failure'), /^no answer from toolkit-b-hook/],
+    [deny('toolkit-a-hook:failure', ['toolkit-b-hook']), observed('deny', [stopped, crashed], 'toolkit-a-hook:failure'), null],
+  ]) {
+    assert.equal(pack.meets(expected, 'claude', got), says === null, JSON.stringify([expected.expect, got]));
+    if (says) assert.match(pack.failureKind(expected, 'claude', got), says);
+  }
 });
 
 test('an expectation that changes, a removed row or a row lowered to known-bad needs a reason in the pull request body', () => {
