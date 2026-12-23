@@ -3,7 +3,7 @@
 // The jobs of one task: parallel slices of it, each with its own assignment, gate chats, returns, review
 // verdicts and pull requests (#1467 row 61). A task's own job, MAIN, is the document's `gate`, `review` and
 // `next_action` with `private.gate_history` and `private.fix_round`, as it always was. Each further job has a
-// name and lives in `private.jobs` ({ name, gate, review, next_action, history, fix_round? }); its gate chats
+// name and lives in `private.jobs` ({ name, gate, review, next_action, history, fix_round?, next_action_at? }); its gate chats
 // are the `private.gate_sessions` entries whose `job` is that name. The failure this prevents: on 17 December
 // 2026 the review of a train's shared file ran beside a task's fix round, and no assignment of its own could
 // be recorded for it without replacing the builder's.
@@ -76,11 +76,12 @@ function jobsProblems(doc, liveStates) {
   if (jobs === undefined) return sessions.some(entry => entry?.job !== undefined) ? ['private.gate_sessions names a job the task does not have'] : [];
   const keys = ['name', 'gate', 'review', 'next_action', 'history'];
   const shaped = Array.isArray(jobs) && jobs.length > 0 && jobs.length <= JOBS_LIMIT && jobs.every(job => job && typeof job === 'object' && !Array.isArray(job)
-    && keys.every(key => Object.hasOwn(job, key)) && Object.keys(job).every(key => [...keys, 'fix_round'].includes(key))
+    && keys.every(key => Object.hasOwn(job, key)) && Object.keys(job).every(key => [...keys, 'fix_round', 'next_action_at'].includes(key))
     && JOB_NAME.test(String(job.name)) && job.name !== MAIN && job.gate && typeof job.gate === 'object' && job.review && typeof job.review === 'object'
     && typeof job.next_action === 'string' && job.next_action.trim() !== '' && Array.isArray(job.history)
-    && (job.fix_round === undefined || require('./landing-route.cjs').fixRoundValid(job.fix_round)));
-  if (!shaped) return [`private.jobs must list 1 to ${JOBS_LIMIT} jobs, each with name (lowercase letters, digits and dashes, never "${MAIN}"), gate, review, next_action, history and an optional fix_round`];
+    && (job.fix_round === undefined || require('./landing-route.cjs').fixRoundValid(job.fix_round))
+    && (job.next_action_at === undefined || Number.isFinite(Date.parse(job.next_action_at))));
+  if (!shaped) return [`private.jobs must list 1 to ${JOBS_LIMIT} jobs, each with name (lowercase letters, digits and dashes, never "${MAIN}"), gate, review, next_action, history and an optional fix_round and next_action_at (a date and time)`];
   const names = jobs.map(job => job.name);
   if (new Set(names).size !== names.length) return ['private.jobs must not repeat a name'];
   if (sessions.some(entry => entry?.job !== undefined && !names.includes(entry.job))) return ['private.gate_sessions names a job the task does not have'];
@@ -167,6 +168,8 @@ class TaskJobs {
     const searching = this.#searching();
     return searching.length === 1 ? searching[0] : null;
   }
+  // The job pull request `number` is shown with (#holder), null for nobody's.
+  holding(number) { return this.#holder(number); }
   // The job other than `name` that says `number` is its own, null when job `name` says so itself.
   holderOf(number, name) { return this.has(name) && this.#own(name).has(number) ? null : this.#claimant(number); }
   // The other job a return of job `name` at `head` cannot be beside: one that built the pull request there, or, for a
@@ -302,7 +305,7 @@ class TaskJobs {
       Object.assign(next, clone({ gate: view.gate, review: view.review, next_action: view.next_action }));
       for (const [key, value] of [['gate_history', history], ['fix_round', fix]]) if (value === undefined) delete next.private[key]; else next.private[key] = clone(value);
     } else {
-      next.private.jobs = next.private.jobs.map(job => (job.name !== name ? job : clone({ name, gate: view.gate, review: view.review, next_action: view.next_action, history: history || [], ...(fix === undefined ? {} : { fix_round: fix }) })));
+      next.private.jobs = next.private.jobs.map(job => (job.name !== name ? job : clone({ name, gate: view.gate, review: view.review, next_action: view.next_action, history: history || [], ...(fix === undefined ? {} : { fix_round: fix }), ...(job.next_action_at === undefined ? {} : { next_action_at: job.next_action_at }) })));
     }
     const own = clone(listOf(view.private.gate_sessions)).map(entry => (name === MAIN ? entry : { ...entry, job: name }));
     next.private.gate_sessions = boundSessions(inOrder(listOf(next.private.gate_sessions).filter(entry => jobName(entry) !== name), own), new TaskJobs(next, this.#live).liveAssignments(), sessionsLimit);

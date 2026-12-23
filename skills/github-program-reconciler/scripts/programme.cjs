@@ -1013,7 +1013,7 @@ function answer(args, context, deps, answerState) {
   const facts = ownerFacts(context);
   const result = context.store.mutate('parent', context.binding.parent_issue, { writer,
     change: doc => state.answerFinding(doc, { id: args.finding, state: answerState, reason: args.reason || null, next: args.next || null, due: args.due || null, owner: Boolean(args.owner), now: nowText(deps),
-      readChild: issue => context.store.read('child', issue).doc, ownerSince: (...named) => facts.ownerSince(...named) }) });
+      readChild: issue => context.store.read('child', issue).doc, ownerSince: (...named) => facts.ownerSince(...named), facts: state.factsReady(context.binding) }) });
   if (!deps.rehearsal) cacheAttention(context, result.doc, true, deps);
   const entry = (result.doc?.attention || []).find(item => item.id === args.finding);
   const drawn = result.doc ? paint(context, deps, painter => painter.paintAttention({ parentDoc: result.doc, finding: entry })) : null;
@@ -1499,7 +1499,7 @@ const commands = {
       ...(entry.code === 'READY_TO_CLOSE' ? { fix_items: require('./programme-fix-items.cjs').pageFixItems((...call) => context.transport.request(...call), context.repository, entry.issue, require('./programme-page-layout.cjs')) } : {}),
       ...(entry.due ? { due: entry.due, overdue: state.ackOverdue(entry, Date.parse(nowText(deps))) } : {}),
       ...(entry.due && parentDoc.private?.attention_notes?.[entry.id] ? { promised: parentDoc.private.attention_notes[entry.id] } : {}),
-      ...(entry.diagnostics ? { diagnostics: entry.diagnostics } : {}) }));
+      ...require('./programme-finding-facts.cjs').listed(entry), ...(entry.diagnostics ? { diagnostics: entry.diagnostics } : {}) }));
     // The stale-work net's callout: net findings unanswered past their callout time (new for 4 hours, 24 for a
     // catch-all code, at once for some; or acknowledged past their due time).
     const callout = state.netCallout(parentDoc.attention, nowText(deps));
@@ -2157,7 +2157,8 @@ function traceCommand(rest, deps, out) {
   const origin = state.originSlug(originUrl);
   if (!origin) throw new ProgrammeError('REPO_IDENTITY_MISMATCH', 'The origin remote must name a github.com repository.');
   const history = deps.decisionHistory || require('./decision-history.cjs');
-  return history.main(['--repo', origin, '--child', String(issue), ...passed], out, { gh: deps.gh });
+  return require('./programme-status.cjs').traced(history.main(['--repo', origin, '--child', String(issue), ...passed], out, { gh: deps.gh }),
+    { issue, out, json: passed.includes('--json'), read: () => readParent(openContext({ command: 'trace', 'repo-root': repoRoot }, deps)).attention });
 }
 
 function main(argv = process.argv.slice(2), deps = {}) {

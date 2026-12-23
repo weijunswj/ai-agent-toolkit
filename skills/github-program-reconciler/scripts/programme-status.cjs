@@ -11,7 +11,7 @@ const { isOwnerRecord, recheck, BlockerFacts } = require('./programme-blockers.c
 
 const { MOVED } = require('./programme-child-rows.cjs');
 // The open findings the controller's turn-end read lists until each is answered.
-const TURN_END_CODES = Object.freeze(['UNBLOCKED', 'BLOCKED_RECHECK', 'ROWS_UNTICKED']);
+const TURN_END_CODES = Object.freeze(['UNBLOCKED', 'BLOCKED_RECHECK', 'ROWS_UNTICKED', 'BOARD_ROW_STALE', 'NEXT_ACTION_STALE']);
 const GENERATED = ['programme-trace intent=', 'programme-page-archive key=', '<!-- AI-AGENT-TOOLKIT:'];
 
 // DONE WHEN rows of a task page: { ticked, total, moved }, where a moved row is one whose text says
@@ -122,7 +122,7 @@ class TaskStatusReader {
         ...recheck(docs.get(outcome.issue).blockers, facts, compareVersions, { issue: outcome.issue, parent: binding.parent_issue }) }))
       .sort((a, b) => Number(b.status === state.NOW_BLOCKED) - Number(a.status === state.NOW_BLOCKED));
     const findings = state.openFindings(parentDoc.attention || []).filter(entry => TURN_END_CODES.includes(entry.code))
-      .map(entry => ({ code: entry.code, issue: entry.issue, state: entry.state }));
+      .map(entry => ({ code: entry.code, issue: entry.issue, state: entry.state, raised_for: require('./programme-finding-facts.cjs').raisedFor(entry) }));
     return { parent: binding.parent_issue, revision: parentDoc.revision, installed: installedVersion || null, blocked, findings };
   }
 
@@ -203,8 +203,27 @@ function formatTurnEnd(result) {
     lines.push('', `#${task.issue} ${task.status}: ${verdict}`);
     for (const entry of task.entries) lines.push(`- ${entry.result}: ${entry.text}${entry.why ? ` (${entry.why})` : ''}`);
   }
-  lines.push('', result.findings.length ? `Open findings to answer: ${result.findings.map(entry => `${entry.code} #${entry.issue}${entry.state === 'acknowledged' ? ' (acknowledged)' : ''}`).join(', ')}` : 'Open findings to answer: none.');
+  lines.push('', result.findings.length ? `Open findings to answer: ${result.findings.map(entry => `${entry.code} #${entry.issue}${entry.state === 'acknowledged' ? ' (acknowledged)' : ''}`).join(', ')}` : 'Open findings to answer: none.',
+    ...result.findings.filter(entry => entry.raised_for).map(entry => `- ${entry.code} #${entry.issue}: ${entry.raised_for}`));
   return `${lines.join('\n')}\n`;
+}
+
+// After `trace` printed its decision history (exit code `code`): the task's open findings, each with what it was raised
+// for. One that could not be read is said, never none. With --json the output stays the decision history alone;
+// `attention --json` holds the findings.
+function traced(code, { issue, out, json, read }) {
+  if (json) return code;
+  const state = require('./programme-state.cjs');
+  let lines;
+  try {
+    const open = state.openFindings(read()).filter(entry => entry.issue === issue);
+    lines = [`Open findings on #${issue}: ${open.length || 'none'}.`, ...open.map(entry => `- ${entry.state === 'acknowledged' ? '(acknowledged) ' : ''}${state.findingText(entry)}`)];
+  } catch (error) {
+    if (!error.code) throw error;
+    lines = [`Open findings on #${issue}: not read (${error.code}).`];
+  }
+  out.write(`\n${lines.join('\n')}\n`);
+  return code;
 }
 
 // The text the command prints: one block per task.
@@ -226,4 +245,4 @@ function formatStatus(result) {
   return `${lines.join('\n')}\n`;
 }
 
-module.exports = { TaskStatusReader, formatStatus, formatTurnEnd, TURN_END_CODES, taskProgress, latestOwnerRecord, latestComment, progressLine, firstLine };
+module.exports = { TaskStatusReader, formatStatus, formatTurnEnd, traced, TURN_END_CODES, taskProgress, latestOwnerRecord, latestComment, progressLine, firstLine };
