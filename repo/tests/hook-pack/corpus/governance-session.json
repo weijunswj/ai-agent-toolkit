@@ -10,9 +10,9 @@
       "note": "Claude Code only: no other harness has the message lookup hook.",
       "event": "UserPromptSubmit",
       "fixture": { "repo": { "governance": "enabled", "branch": "feature" } },
-      "steps": [{ "event": "UserPromptSubmit", "payload": { "prompt": "ok go" }, "expect": { "decision": "allow", "no_failure": true, "context_excludes": ["Toolkit lookup:"] } }],
+      "steps": [{ "event": "UserPromptSubmit", "payload": { "prompt": "ok go" }, "expect": { "decision": "allow", "context_excludes": ["Toolkit lookup:"] } }],
       "payload": { "prompt": "When do the parcels leave the warehouse each week?" },
-      "expect": { "decision": "allow", "no_failure": true, "context_contains": ["Toolkit lookup: there is no copy of this repository's records on this computer yet"] },
+      "expect": { "decision": "allow", "context_contains": ["Toolkit lookup: there is no copy of this repository's records on this computer yet"] },
       "status": "pass"
     },
     {

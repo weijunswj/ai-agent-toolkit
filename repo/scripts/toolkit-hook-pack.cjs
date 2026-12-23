@@ -26,7 +26,8 @@
 //   node repo/scripts/toolkit-hook-pack.cjs check-issues [--repo <owner/name>] (else GITHUB_REPOSITORY)
 //   node repo/scripts/toolkit-hook-pack.cjs validate
 // `--against <commit>` is the revert proof: it runs rows against the plugin as it was at that commit
-// (by default the rows that commit's corpus does not have) and passes only when every one fails there.
+// (by default the rows that commit's corpus does not have) and passes only when every one fails there, with
+// every hook's answer heard (`unheard` below).
 // `check-expectations` compares the corpus with the base (DIFF_BASE in CI): a row removed, an
 // `expect` changed or a row lowered from `pass` to `known-bad` needs a line naming the row under the
 // pull request body's "Pack changes" heading (PR_BODY in CI).
@@ -39,7 +40,7 @@ const { spawnSync } = require('node:child_process');
 const { GitBash } = require('./toolkit-git-bash.cjs');
 const { removeHeld } = require('./toolkit-held-remove.cjs');
 const { KNOWN_BAD_DAYS, agedKnownBad, closedIssueRows, githubIssue } = require('./toolkit-hook-pack-known-bad.cjs');
-const { contextProblems, expectErrors, ownerMessageProblems, expectationChanges, explainedRows, fillPins, pinValue } = require('./toolkit-hook-pack-expectations.cjs');
+const { STOPPED, contextProblems, expectErrors, failedHookProblem, unheardHooks, ownerMessageProblems, expectationChanges, explainedRows, fillPins, pinValue } = require('./toolkit-hook-pack-expectations.cjs');
 const { GIT_SHAPES } = require('./toolkit-hook-pack-git-shapes.cjs');
 const { failureKind, revertReport, scoreboard } = require('./toolkit-hook-pack-report.cjs');
 const { HookStarter } = require('./toolkit-hook-pack-starter.cjs');
@@ -410,8 +411,9 @@ function hookDecision(host, hook, result) {
   if (result.status === 0) return { decision: 'allow' };
   // Any other exit, or a stop at the timeout: Claude Code blocks only where the hook says
   // onFailure: block; Codex blocks only on exit 2.
-  if (host === 'claude' && hook.onFailure === 'block') return { decision: 'deny', reason: `${name}:failure` };
-  return { decision: 'allow', failed: `${name} (${result.status === null ? 'stopped at its timeout' : `exit ${result.status}`})`, text: result.stderr.trim() };
+  const failed = `${name} (${result.status === null ? STOPPED : `exit ${result.status}`})`;
+  if (host === 'claude' && hook.onFailure === 'block') return { decision: 'deny', reason: `${name}:failure`, failed };
+  return { decision: 'allow', failed, text: result.stderr.trim() };
 }
 
 function scriptName(command) {
@@ -1318,7 +1320,7 @@ async function runOnHost(row, host, fixture, roots, start) {
     // A next-release row's earlier steps run on the release as installed; only its final event runs
     // after the move.
     const observed = await runOnHost({ ...row, steps: undefined, expect_by_host: undefined, host_session: undefined, ...(row.fault?.type === 'next-release' ? { fault: undefined } : {}), ...step }, host, fixture, roots, start);
-    if (!meets(step, host, observed)) return { ...observed, problems: [...observed.problems, `sequence step ${index + 1} did not meet its expectation`] };
+    if (!meets(step, host, observed)) return { ...observed, problems: [`sequence step ${index + 1} did not meet its expectation: ${failureKind(step, host, observed)}`], unheard: unheard(step, host, observed) };
     if (step.transcript_after) fixture.appendTranscript(step.transcript_after);
     if (step.reopens) require(path.join(ROOT, 'repo', 'tests', 'support', 'hook-pack-reopened-tasks.cjs')).reopen(fixture.dir, step.reopens);
     if (row.fixture?.owed_check_aged_hours) fixture.ageOwedCheck(row.fixture.owed_check_aged_hours);
@@ -1343,7 +1345,8 @@ async function runOnHost(row, host, fixture, roots, start) {
     const result = await start({ file: shell.file, args: shell.args(hostCommand(host, hook, pluginRoot)), input, env, cwd: fixture.work, timeout: hookTimeoutMs(host, event, hook) });
     decisions.push(hookDecision(host, hook, result));
     contexts.push(hookContext(host, event, result));
-    problems.push(...ownerMessageProblems(host, scriptName(hook.command), result.stdout));
+    // A host shows nothing of a hook it stopped.
+    if (result.status !== null) problems.push(...ownerMessageProblems(host, scriptName(hook.command), result.stdout));
   }
   if (row.postcondition === 'no-local-decision-write' && (fs.existsSync(decisionFile) ? fs.readFileSync(decisionFile, 'utf8') : null) !== oldDecision) problems.push('a local governance decision was written');
   const after = fixture.snapshot();
@@ -1359,16 +1362,23 @@ async function runOnHost(row, host, fixture, roots, start) {
 function meets(row, host, observed) {
   const expect = row.expect_by_host?.[host] || row.expect;
   if (observed.problems.length) return false;
+  // A hook that crashed or was stopped at its timeout gave no answer (#2249 row 12), and one that fails open
+  // also shows the person a hook error line (#1467 row 74).
+  if (failedHookProblem(expect, observed.failed)) return false;
   if (contextProblems(expect, observed.context).length) return false;
-  if (row.fixture?.evidence_merge && observed.failed?.length) return false;
-  // A hook that fails open still shows the person a hook error line (#1467 row 74).
-  if (expect.no_failure && observed.failed?.length) return false;
   if (observed.decision !== expect.decision) return false;
   if (expect.granted !== undefined && observed.granted !== expect.granted) return false;
   // A refusal only because a hook itself failed (onFailure: block) proves nothing about what the
   // hooks decide, so it meets a row only when the row names it.
   if (expect.reason === undefined) return !observed.reason?.endsWith(':failure');
   return expect.reason === observed.reason;
+}
+
+// The hooks whose missing answer leaves a result unknown. A busy computer stops a hook that is right, and its refusal,
+// question or text is then missing, and a later hook may answer otherwise, so run --against proves nothing by such a
+// result. A problem the runner saw itself (a changed fixture file) stands without the answer.
+function unheard(row, host, observed) {
+  return observed.problems.length ? [] : unheardHooks(row.expect_by_host?.[host] || row.expect, observed.failed);
 }
 
 async function pool(items, concurrency, work) {
@@ -1434,12 +1444,12 @@ async function run(options, out = process.stdout) {
       familySeconds.set(row.family, (familySeconds.get(row.family) || 0) + (clock() - rowStarted) / 1000);
       if (options.verbose) out.write(`row outcome ${row.id}: ${JSON.stringify(outcomes)}\n`);
       running.delete(row.id);
-      return outcomes.map(({ host, observed }) => ({ row, host, observed, met: meets(row, host, observed) }));
+      return outcomes.map(({ host, observed }) => ({ row, host, observed, met: meets(row, host, observed), unheard: observed.unheard || unheard(row, host, observed) }));
     });
     if (watchdog) clearTimeout(watchdog);
     const results = perRow.flat();
     const seconds = (clock() - started) / 1000;
-    return options.against ? revertReport(results, options.against, seconds, out, options.verbose) : scoreboard(results, seconds, { ...options, concurrency, familySeconds }, out);
+    return options.against ? revertReport(results, options.against, seconds, out, options.verbose) : scoreboard(results, seconds, { ...options, concurrency, familySeconds, annotate: process.env.GITHUB_ACTIONS === 'true' }, out);
   } finally {
     await starter.close();
     fs.rmSync(scratch, { recursive: true, force: true });
@@ -1528,5 +1538,5 @@ if (require.main === module) {
 
 module.exports = Object.freeze({
   CORPUS_REL, FAULTS, HOSTS, KINDS, KNOWN_BAD_DAYS, SCHEMA,
-  Fixture, agedKnownBad, closedIssueRows, expectationChanges, hookTimeoutMs, selectRows, explainedRows, combineDecisions, hookDecision, hookContext, contextProblems, failureKind, hostCommand, loadCorpus, main, matches, meets, parseArgs, parseCorpusFile, pinnedModel, rowErrors, selectHooks,
+  Fixture, agedKnownBad, closedIssueRows, expectationChanges, hookTimeoutMs, selectRows, explainedRows, combineDecisions, hookDecision, hookContext, contextProblems, failureKind, hostCommand, loadCorpus, main, matches, meets, parseArgs, parseCorpusFile, pinnedModel, rowErrors, selectHooks, unheard,
 });
