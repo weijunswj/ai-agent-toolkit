@@ -4,22 +4,27 @@
 //
 // apply writes `removed.json` into each backup folder it makes, before it changes any note: every
 // note it will remove, with the note's checksum, its verdict and the evidence verify accepted (a
-// quote of Toolkit text, a Toolkit path that was gone, or a confirmed flag). Each entry starts
-// `pending`; after the change it is `applied`, or `put-back` when the run put the folder back. A
+// quote of Toolkit text, a quote of another note, a Toolkit path that was gone, or a confirmed flag).
+// Each entry starts `pending`; after the change it is `applied`, or `put-back` when the run put the folder back. A
 // later restore marks entries `put-back` (the whole folder) or `restored` (one note).
 //
 // recheck reads those records and, for each applied entry, checks that the note is still gone from
 // memory, that its backup copy is there and matches its checksum, and that the Toolkit text its
 // removal quoted is still in the release (or, for a missing path, that the path is still gone). A
-// quote found in another current Toolkit file counts as moved, not lost. A lost quote, a path that is
-// back or a backup copy that is gone names the note and its folder, and a lost quote or a returned
-// path offers to put the note back from the backup on the owner's yes. A pending entry (a run that
+// repeat's quote must still stand, in whole sentences, in a note of the folder or a current Toolkit file,
+// whichever that is and whatever happened to the note it repeated. A quote whose paragraph now says it is retired
+// or no longer so, in words the release it went by did not have there, no longer covers its note (when that
+// release can be read from this checkout's history). A quote found in another current Toolkit file counts
+// as moved, not lost. A lost quote, a path that is back or a backup copy that is gone names the note and
+// its folder, and a lost quote or a returned path offers to put the note back from the backup on the owner's yes. A pending entry (a run that
 // stopped part-way) is reported for a look, never dropped. recheck only reads: it writes no memory
 // folder, backup or record, so any session may run it. It reads no governance or programme state, so
 // it works the same in every repository.
 //
 // The failure it prevents: a note removed as covered by Toolkit text loses that cover when a later
-// release drops or rewords the text, and nobody notices that a rule the owner relied on is gone.
+// release drops or rewords the text, and nobody notices that a rule the owner relied on is gone. The
+// same for a repeat: the note that said it too is removed or rewritten in a later run, on other grounds.
+// `leaning` names, before a run, the notes removed earlier whose quote stood in a note the run changes.
 //
 // recheck checks every record, newest first, so no removal is passed over and no limit needs naming;
 // each backup's manifest is read, and each cited quote looked up, once per recheck. The bridge calls
@@ -30,6 +35,8 @@ const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
 const crypto = require('node:crypto');
+const { spawnSync } = require('node:child_process');
+const { quoted, saidUnits, scriptUnits, takenBackSince } = require('./toolkit-memory-tidy-words.cjs');
 
 const SCHEMA = 'toolkit-memory-tidy-removed/1';
 const MANIFEST_SCHEMA = 'toolkit-memory-tidy-backup/1';
@@ -41,29 +48,48 @@ const FOLDER_ID = /^f[0-9a-f]{8}$/;
 const SHA256 = /^[0-9a-f]{64}$/;
 const NOTE_FILE = /^[A-Za-z0-9._-]{1,200}\.md$/;
 const RELATIVE_PATH = /^[A-Za-z0-9._-]+(?:\/[A-Za-z0-9._-]+)*$/;
-const VERDICTS = Object.freeze(['default', 'outdated', 'repo-fact', 'owner-preference']);
+const VERDICTS = Object.freeze(['default', 'outdated', 'repeat', 'repo-fact', 'owner-preference']);
 const STATES = Object.freeze(['pending', 'applied', 'put-back', 'restored']);
 const FLAGS = Object.freeze(['controller-superseded', 'lane-count']);
 const MAX_LEDGER = 1024 * 1024;
 const MAX_CORPUS_FILE = 1024 * 1024;
 
-// Where a removal's quote may come from: the release's current rules, docs, skills and hooks. History,
-// audits and third-party text never stand in for a current rule.
+// Where a removal's quote may come from: the release's current rules, docs, skills, controller pages and
+// scripts, and AGENTS.md, the Toolkit repository's own rules (verify takes that one only for the
+// Toolkit repository's notes, whose chats load it). History, audits and third-party text never stand in
+// for a current rule.
 const EVIDENCE_ROOTS = Object.freeze(['repo/contracts/', 'repo/docs/', 'skills/']);
 const EVIDENCE_EXCLUDED = Object.freeze(['repo/contracts/third-party/', 'repo/docs/CHANGELOG.md', 'repo/docs/changelog.d/', 'repo/docs/audits/']);
+const REPOSITORY_RULES = 'AGENTS.md';
+const CONTROLLER_PAGE = /^repo\/(?:CONTROLLER|controller\/[A-Za-z0-9._-]+)\.md$/;
+const SCRIPT = /^repo\/scripts\/(?:[A-Za-z0-9._-]+\/)*[A-Za-z0-9._-]+\.(?:cjs|js|ps1|sh)$/;
 const HOOK_SCRIPT = /^repo\/scripts\/[A-Za-z0-9._-]*(?:hook|guard)[A-Za-z0-9._-]*\.(?:cjs|js|ps1)$/;
 
 const sha = data => crypto.createHash('sha256').update(data).digest('hex');
 const fold = text => String(text).replace(/\s+/g, ' ').trim();
+// A quote without the list mark it was copied with.
+const bare = quote => fold(quote).replace(/^(?:[-*+]|\d{1,9}[.)]) /, '');
 const wordCount = text => (fold(text).match(/\S+/g) || []).length;
+
+// A script that is no hook or guard.
+const codeFile = file => SCRIPT.test(file) && !HOOK_SCRIPT.test(file);
+
+// Whether a quote from a script is only part of a sentence there: words cut after "no longer" would prove
+// the opposite of what the script says. Never for another file.
+const cutFromScript = (text, quote, file) => SCRIPT.test(file) && !quoted(scriptUnits(text, file), quote);
 
 // Whether a file's text holds a removal's quote as verify takes it, and recheck checks it: word for
 // word, and a quote under 8 words only as a whole line of rule text of 4 words or more (a list
-// marker aside), never a heading. Returns null when it holds, else 'absent' or 'short'.
-function quoteProblem(text, quote) {
+// marker aside), never a heading. In a script that is no hook or guard a short line is ordinary code,
+// so there a quote needs its 8 words, and it counts only as whole sentences of one comment or message.
+// Returns null when it holds, else 'absent', 'short' or 'cut'.
+function quoteProblem(text, quote, file = '') {
   const wanted = fold(quote);
-  if (!fold(text).includes(wanted)) return 'absent';
-  if (wordCount(wanted) >= 8) return null;
+  // A comment's sentence may run over several lines, so in a script it is read without the comment marks.
+  const whole = SCRIPT.test(file) && !cutFromScript(text, quote, file);
+  if (!whole && !fold(text).includes(wanted)) return 'absent';
+  if (wordCount(wanted) >= 8) return whole || !codeFile(file) ? null : 'cut';
+  if (codeFile(file)) return 'short';
   if (wordCount(wanted) >= 4 && String(text).split(/\r?\n/).some(line => !/^\s*#/.test(line) && fold(line.replace(/^\s*(?:[-*+]|\d+[.)])\s+/, '')) === wanted)) return null;
   return 'short';
 }
@@ -73,7 +99,7 @@ const exactKeys = (value, keys) => isObject(value) && Object.keys(value).length 
 const canon = file => { let full = path.resolve(file); try { full = fs.realpathSync.native(full); } catch { /* not there */ } return WIN ? full.toLowerCase() : full; };
 const folderId = folder => `f${sha(canon(folder)).slice(0, 8)}`;
 const evidenceFile = file => typeof file === 'string' && RELATIVE_PATH.test(file) && !file.split('/').includes('..')
-  && (EVIDENCE_ROOTS.some(root => file.startsWith(root)) || HOOK_SCRIPT.test(file)) && !EVIDENCE_EXCLUDED.some(excluded => file === excluded || file.startsWith(excluded));
+  && (EVIDENCE_ROOTS.some(root => file.startsWith(root)) || SCRIPT.test(file) || CONTROLLER_PAGE.test(file) || file === REPOSITORY_RULES) && !EVIDENCE_EXCLUDED.some(excluded => file === excluded || file.startsWith(excluded));
 
 // Toolkit's memory tidy backups folder for a user's home, as apply writes it.
 function backupRootFor(environment = process.env) {
@@ -97,6 +123,9 @@ class LedgerError extends Error {
 function validEvidence(evidence) {
   if (evidence === null) return true;
   if (exactKeys(evidence, ['file', 'quote'])) return evidenceFile(evidence.file) && typeof evidence.quote === 'string' && evidence.quote.trim() !== '' && evidence.quote.length <= 1000;
+  if (exactKeys(evidence, ['note', 'quote'])) {
+    return typeof evidence.note === 'string' && NOTE_FILE.test(evidence.note) && typeof evidence.quote === 'string' && evidence.quote.trim() !== '' && evidence.quote.length <= 1000;
+  }
   if (exactKeys(evidence, ['missing_path'])) return typeof evidence.missing_path === 'string' && RELATIVE_PATH.test(evidence.missing_path) && !evidence.missing_path.split('/').includes('..');
   if (exactKeys(evidence, ['flag'])) return FLAGS.includes(evidence.flag);
   return false;
@@ -162,7 +191,7 @@ function settle(dir, to, { from = ['pending'], file = null } = {}) {
 // The text of the release's current evidence files, read once per recheck and only when a quote is
 // not in the file its removal cited (to tell a moved quote from a lost one).
 class EvidenceCorpus {
-  #root; #files = null; #covers = new Map();
+  #root; #files = null; #covers = new Map(); #said = new Map();
   constructor(root) { this.#root = root; }
 
   // Whether a removal's quote still covers it: { status: 'holds' } when the cited file holds it,
@@ -173,7 +202,7 @@ class EvidenceCorpus {
       let text = null;
       try { text = fs.readFileSync(path.join(this.#root, ...file.split('/')), 'utf8'); } catch { /* gone: not evidence */ }
       let result = { status: 'holds' };
-      if (text === null || quoteProblem(text, quote) !== null) {
+      if (text === null || quoteProblem(text, quote, file) !== null) {
         const moved = this.find(quote, file);
         result = moved ? { status: 'moved', moved_to: moved } : { status: 'lost' };
       }
@@ -183,10 +212,21 @@ class EvidenceCorpus {
   }
 
   // The first current evidence file other than `skip` that holds the quote as verify takes it, or null.
+  // Never AGENTS.md: only the Toolkit repository's chats load it, and a record does not say whose note it
+  // was. A script that is no hook or guard only when `skip` is one too: a script may hold a dropped
+  // rule's words just to clean them up.
   find(quote, skip) {
     const wanted = fold(quote);
-    for (const [file, text, folded] of this.#all()) if (file !== skip && folded.includes(wanted) && quoteProblem(text, quote) === null) return file;
+    const fromCode = codeFile(skip);
+    for (const [file, text, folded] of this.#all()) if (file !== skip && (fromCode || !codeFile(file)) && folded.includes(wanted) && quoteProblem(text, quote, file) === null) return file;
     return null;
+  }
+
+  // Whether a current rule, doc, skill or controller page holds a quote in whole sentences. Never
+  // AGENTS.md or a script, as in find. Worked out once per quote.
+  says(quote) {
+    if (!this.#said.has(quote)) this.#said.set(quote, this.#all().some(([file, text, folded]) => !SCRIPT.test(file) && folded.includes(bare(quote)) && quoted(saidUnits(text), quote)));
+    return this.#said.get(quote);
   }
 
   #all() {
@@ -200,18 +240,12 @@ class EvidenceCorpus {
         if (entry.isDirectory()) walk(`${child}/`);
         else if (entry.isFile() && evidenceFile(child)) {
           const full = path.join(this.#root, ...child.split('/'));
-          try { if (fs.statSync(full).size <= MAX_CORPUS_FILE) { const text = fs.readFileSync(full, 'utf8'); this.#files.push([child, text, fold(text)]); } } catch { /* unreadable: not evidence */ }
+          try { if (fs.statSync(full).size <= MAX_CORPUS_FILE) { const text = fs.readFileSync(full, 'utf8'); this.#files.push([child, text, fold(SCRIPT.test(child) ? text.replace(/^[ \t]*(?:\/\/+|#+|\*+) ?/gm, '') : text)]); } } catch { /* unreadable: not evidence */ }
         }
       }
     };
-    for (const root of EVIDENCE_ROOTS) walk(root);
-    let scripts = [];
-    try { scripts = fs.readdirSync(path.join(this.#root, 'repo', 'scripts')).sort(); } catch { /* none */ }
-    for (const name of scripts) {
-      const file = `repo/scripts/${name}`;
-      if (!HOOK_SCRIPT.test(file)) continue;
-      try { const text = fs.readFileSync(path.join(this.#root, 'repo', 'scripts', name), 'utf8'); this.#files.push([file, text, fold(text)]); } catch { /* unreadable */ }
-    }
+    for (const root of [...EVIDENCE_ROOTS, 'repo/controller/', 'repo/scripts/']) walk(root);
+    try { const text = fs.readFileSync(path.join(this.#root, 'repo', 'CONTROLLER.md'), 'utf8'); this.#files.push(['repo/CONTROLLER.md', text, fold(text)]); } catch { /* none */ }
     return this.#files;
   }
 }
@@ -221,16 +255,18 @@ class EvidenceCorpus {
 // status: 'holds' (gone, in its backup, its cover still there), 'moved' (its quote is in another
 // current file), 'unchecked' (gone and in its backup; the release could not be compared), 'by-hand'
 // (the same note is back in memory: put back by hand, no longer checked), and, needing a look:
-// 'lost' (its quote is in no current file), 'path-back' (its missing path is in the release again),
+// 'lost' (its quote is in no current file), 'note-lost' (a repeat's quote stands in no note of the
+// folder and no current file in whole sentences), 'taken-back' (new words around its quote, in `now_in`, say it
+// is retired or no longer so), 'path-back' (its missing path is in the release again),
 // 'no-backup' (its backup copy is gone or does not match), 'pending' (the run that removed it stopped
 // part-way), 'unread' (the record cannot be read; file is null). A different note that reuses the
 // removed note's file name is not itself a problem: the removed note is still gone, so it is checked
 // as any other, with `reused` set so a lost cover says to compare the two by hand.
-const NEEDS_LOOK = Object.freeze(['lost', 'path-back', 'no-backup', 'pending', 'unread']);
-const OFFERS_PUT_BACK = Object.freeze(['lost', 'path-back']);
+const NEEDS_LOOK = Object.freeze(['lost', 'note-lost', 'taken-back', 'path-back', 'no-backup', 'pending', 'unread']);
+const OFFERS_PUT_BACK = Object.freeze(['lost', 'note-lost', 'taken-back', 'path-back']);
 
 class Tombstones {
-  #backupRoot; #root; #compare; #corpus;
+  #backupRoot; #compare; #root; #corpus; #manifests = new Map(); #notes = new Map();
 
   // `backupRoot` is the memory tidy backups folder; `root` the Toolkit release the quotes are checked
   // in; `compare` false when that release cannot be compared (the reason goes in the result).
@@ -261,23 +297,29 @@ class Tombstones {
     return dirs;
   }
 
-  // Every entry of the chosen folders, checked: { results, counts, notCompared }. Records go newest
-  // first (by when apply made them); one that cannot be read, so cannot be dated, comes first.
-  recheck({ ids = null } = {}) {
-    const results = [];
+  // The chosen folders' records, newest first (by when apply made them), and those that cannot be read.
+  #load(ids) {
+    const unread = [];
     const records = [];
     for (const dir of this.#recordDirs(ids)) {
-      try { records.push({ dir, ledger: readLedger(dir) }); } catch (error) {
-        results.push({ dir, folder: null, preview: path.basename(dir), file: null, verdict: null, evidence: null, status: 'unread', why: error.message });
-      }
+      try { records.push({ dir, ledger: readLedger(dir) }); } catch (error) { unread.push({ dir, why: error.message }); }
     }
     const made = record => { const at = Date.parse(record.ledger.made_at); return Number.isNaN(at) ? -Infinity : at; };
     records.sort((a, b) => made(b) - made(a) || (a.dir < b.dir ? -1 : 1));
-    const manifests = new Map();
+    this.#manifests = new Map();
+    this.#notes = new Map();
+    return { records, unread };
+  }
+
+  // Every entry of the chosen folders, checked: { results, counts, notCompared }. Records go newest
+  // first; one that cannot be read, so cannot be dated, comes first.
+  recheck({ ids = null } = {}) {
+    const { records, unread } = this.#load(ids);
+    const results = unread.map(({ dir, why }) => ({ dir, folder: null, preview: path.basename(dir), file: null, verdict: null, evidence: null, status: 'unread', why }));
     for (const { dir, ledger } of records) {
       for (const entry of ledger.notes) {
         if (!['pending', 'applied'].includes(entry.state)) continue;
-        results.push({ dir, folder: ledger.folder, preview: ledger.preview, file: entry.file, verdict: entry.verdict, evidence: entry.evidence, ...this.#check(dir, ledger, entry, manifests) });
+        results.push({ dir, folder: ledger.folder, preview: ledger.preview, file: entry.file, verdict: entry.verdict, evidence: entry.evidence, ...this.#check(dir, ledger, entry) });
       }
     }
     const counts = {};
@@ -285,39 +327,97 @@ class Tombstones {
     return { results, counts, notCompared: this.#compare === true ? null : this.#compare };
   }
 
-  #check(dir, ledger, entry, manifests) {
+  #check(dir, ledger, entry) {
     if (entry.state === 'pending') return { status: 'pending' };
     const inMemory = path.join(ledger.folder, entry.file);
     let present = null;
     try { present = fs.readFileSync(inMemory); } catch { /* gone, as it should be */ }
     if (present && sha(present) === entry.sha256) return { status: 'by-hand' };
-    const result = this.#cover(dir, ledger, entry, manifests);
+    const result = this.#cover(dir, ledger, entry);
     return present ? { ...result, reused: true } : result;
   }
 
   // A removed note's backup copy and cover, checked.
-  #cover(dir, ledger, entry, manifests) {
-    if (!Tombstones.#inBackup(dir, ledger, entry, manifests)) return { status: 'no-backup' };
+  #cover(dir, ledger, entry) {
+    if (!this.#inBackup(dir, ledger, entry)) return { status: 'no-backup' };
     const evidence = entry.evidence;
     if (!evidence || evidence.flag) return { status: 'holds' };
+    if (evidence.note) {
+      if (this.#stands(this.#notesIn(ledger.folder), dir, evidence)) return { status: 'holds' };
+      return this.#compare === true ? { status: 'note-lost' } : { status: 'unchecked' };
+    }
     if (this.#compare !== true) return { status: 'unchecked' };
     if (evidence.missing_path) return { status: fs.existsSync(path.join(this.#root, ...evidence.missing_path.split('/'))) ? 'path-back' : 'holds' };
-    return { ...this.#corpus.cover(evidence.file, evidence.quote) };
+    const result = { ...this.#corpus.cover(evidence.file, evidence.quote) };
+    if (result.status === 'lost') return result;
+    const file = result.moved_to || evidence.file;
+    const { commit } = ledger.release;
+    const before = () => {
+      if (!/^[0-9a-f]{40}$/.test(commit)) return null;
+      const { status, stdout } = spawnSync('git', ['-C', this.#root, 'show', `${commit}:${evidence.file}`], { encoding: 'utf8', windowsHide: true });
+      return status === 0 ? { text: stdout, file: evidence.file } : null;
+    };
+    return takenBackSince(fs.readFileSync(path.join(this.#root, ...file.split('/')), 'utf8'), evidence.quote, file, before) ? { status: 'taken-back', now_in: file } : result;
+  }
+
+  // Whether a repeat's quote still stands in one of `notes` (file to text), or in a current Toolkit file.
+  #stands(notes, dir, evidence) {
+    return [...notes.values()].some(text => this.#holds(text, dir, evidence)) || (this.#compare === true && this.#corpus.says(evidence.quote));
+  }
+
+  // Whether a note's text holds a repeat's quote in whole sentences that no new words around it, against
+  // the backup's copy of the note it was quoted from, take back.
+  #holds(text, dir, { note, quote }) {
+    if (!text || !fold(text).includes(bare(quote)) || !quoted(saidUnits(text), quote)) return false;
+    return !takenBackSince(text, bare(quote), '', () => { try { return { text: fs.readFileSync(path.join(dir, 'files', note), 'utf8'), file: '' }; } catch { return null; } });
+  }
+
+  // The notes in a memory folder now, as { file: text }; MEMORY.md is no note.
+  #notesIn(folder) {
+    const key = canon(folder);
+    if (!this.#notes.has(key)) {
+      const notes = new Map();
+      let names = [];
+      try { names = fs.readdirSync(folder); } catch { /* gone: it says nothing */ }
+      for (const name of names.filter(item => item.endsWith('.md') && item !== 'MEMORY.md')) try { notes.set(name, fs.readFileSync(path.join(folder, name), 'utf8')); } catch { /* unreadable: it says nothing */ }
+      this.#notes.set(key, notes);
+    }
+    return this.#notes.get(key);
+  }
+
+  // The notes removed earlier that lean on a note a run would change. `after` maps each such file to its
+  // new text, null for a removal. Returns { leaning: [{ file, on: [files], stays }], unread: [{ dir, why }] },
+  // `stays` when its quote still stands in a note or a Toolkit file after the run.
+  leaning(folder, after) {
+    const { records, unread } = this.#load([folderId(folder)]);
+    const now = this.#notesIn(folder);
+    const next = new Map([...now].filter(([file]) => !after.has(file)));
+    for (const [file, text] of after) if (text !== null) next.set(file, text);
+    const leaning = [];
+    for (const { dir, ledger } of records) {
+      for (const entry of ledger.notes.filter(item => item.evidence && item.evidence.note && ['applied', 'pending'].includes(item.state))) {
+        if (this.#check(dir, ledger, { ...entry, state: 'applied' }).status === 'by-hand') continue;
+        const stays = this.#inBackup(dir, ledger, entry) && this.#stands(next, dir, entry.evidence);
+        const on = [...after.keys()].filter(file => file === entry.evidence.note || (!stays && this.#holds(now.get(file), dir, entry.evidence)));
+        if (on.length) leaning.push({ file: entry.file, on, stays });
+      }
+    }
+    return { leaning, unread };
   }
 
   // Whether the backup holds the note's copy, matching both the manifest and the removed note. The
   // manifest is read and checked once per backup: its files map, or null when it is not one for
   // this record's folder.
-  static #inBackup(dir, ledger, entry, manifests) {
-    if (!manifests.has(dir)) {
+  #inBackup(dir, ledger, entry) {
+    if (!this.#manifests.has(dir)) {
       let files = null;
       try {
         const manifest = JSON.parse(fs.readFileSync(path.join(dir, 'manifest.json'), 'utf8'));
         if (isObject(manifest) && manifest.schema === MANIFEST_SCHEMA && canon(manifest.folder) === canon(ledger.folder) && isObject(manifest.files)) files = manifest.files;
       } catch { /* no readable manifest: no copy */ }
-      manifests.set(dir, files);
+      this.#manifests.set(dir, files);
     }
-    const files = manifests.get(dir);
+    const files = this.#manifests.get(dir);
     if (!files) return false;
     try {
       const digest = files[entry.file];
@@ -345,6 +445,8 @@ function recheckText(result, { script, environment = process.env, quiet = false,
     : `**Offer the owner:** put it back from its backup on their yes: \`node "${script}" restore-note --backup "${item.dir}" --note ${item.file}\``);
   for (const item of results) {
     if (item.status === 'lost') out.push(`- **Needs a look: ${item.file}** (${where(item)}): the Toolkit text its removal quoted is no longer in this release: "${fold(item.evidence.quote)}" (\`${item.evidence.file}\`). ${putBack(item)}`);
+    else if (item.status === 'note-lost') out.push(`- **Needs a look: ${item.file}** (${where(item)}): it went because ${item.evidence.note} said the same, and now no note there and no Toolkit file still says "${fold(item.evidence.quote)}". ${putBack(item)}`);
+    else if (item.status === 'taken-back') out.push(`- **Needs a look: ${item.file}** (${where(item)}): this release still holds the text its removal quoted, but new words around it in \`${item.now_in}\` say it is retired or no longer so: "${fold(item.evidence.quote)}". ${putBack(item)}`);
     else if (item.status === 'path-back') out.push(`- **Needs a look: ${item.file}** (${where(item)}): this release has \`${item.evidence.missing_path}\` again, which its removal said was gone. ${putBack(item)}`);
     else if (item.status === 'no-backup') out.push(`- **Needs a look: ${item.file}** (${where(item)}): its backup copy in \`${homeRelative(item.dir, environment)}\` is gone or does not match its checksum, so it cannot be put back from there.`);
     else if (item.status === 'pending') out.push(`- **Needs a look: ${item.file}** (${where(item)}): the run that removed it stopped part-way, so its record is still pending. Look at the folder and its backup \`${homeRelative(item.dir, environment)}\`; restore the folder from that backup on the owner's OK if notes are missing.`);
@@ -366,7 +468,7 @@ function afterUpdateLine({ root, environment = process.env } = {}) {
     const { results } = new Tombstones({ backupRoot: backupRootFor(environment), root }).recheck();
     const look = results.filter(item => NEEDS_LOOK.includes(item.status));
     if (!look.length) return '';
-    const words = { lost: 'the Toolkit text that covered it is gone', 'path-back': 'the Toolkit path it relied on is back', 'no-backup': 'its backup copy is gone', pending: 'the run that removed it stopped part-way', unread: 'its backup record cannot be read' };
+    const words = { lost: 'the Toolkit text that covered it is gone', 'note-lost': 'no note or Toolkit file still says what it was removed for', 'taken-back': 'new words around the Toolkit text that covered it take it back', 'path-back': 'the Toolkit path it relied on is back', 'no-backup': 'its backup copy is gone', pending: 'the run that removed it stopped part-way', unread: 'its backup record cannot be read' };
     const named = look.slice(0, 3).map(item => `${item.file || 'a backup'} in ${homeRelative(item.folder || item.dir, environment)}: ${words[item.status]}`);
     const more = look.length > 3 ? `; and ${look.length - 3} more` : '';
     return `Memory tidy: ${plural(look.length, 'note')} it removed ${look.length === 1 ? 'needs' : 'need'} a look after this update (${named.join('; ')}${more}); say toolkit memory tidy in that repository to see them and what to do.`;
@@ -376,6 +478,6 @@ function afterUpdateLine({ root, environment = process.env } = {}) {
 }
 
 module.exports = Object.freeze({
-  SCHEMA, MANIFEST_SCHEMA, LEDGER, ENTRY_LIMIT, EVIDENCE_ROOTS, EVIDENCE_EXCLUDED, HOOK_SCRIPT, NEEDS_LOOK, OFFERS_PUT_BACK,
-  Tombstones, LedgerError, afterUpdateLine, backupRootFor, canon, evidenceFile, folderId, homeRelative, quoteProblem, readLedger, recheckText, recordRemovals, settle,
+  SCHEMA, MANIFEST_SCHEMA, LEDGER, ENTRY_LIMIT, EVIDENCE_ROOTS, EVIDENCE_EXCLUDED, HOOK_SCRIPT, REPOSITORY_RULES, NEEDS_LOOK, OFFERS_PUT_BACK,
+  Tombstones, LedgerError, afterUpdateLine, backupRootFor, canon, cutFromScript, evidenceFile, folderId, homeRelative, quoteProblem, readLedger, recheckText, recordRemovals, settle,
 });
