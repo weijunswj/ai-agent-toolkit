@@ -181,7 +181,7 @@ function answer(event, input, options) {
     // under the one invocation deadline.
     options = { ...options, evidenceResponses: new Map(), scopeProofs: options.scopeProofs || new Map() };
     const merge = mergeDecision(input, { ...options, consume: false });
-    if (merge) return { hookSpecificOutput: { hookEventName: 'PreToolUse', permissionDecision: 'deny', permissionDecisionReason: merge.deny } };
+    if (merge) return { hookSpecificOutput: { hookEventName: 'PreToolUse', permissionDecision: 'deny', permissionDecisionReason: cardLater(merge.deny, input, options) } };
     // A gate session off its stack-registry pin, a verdict or G1 body with the wrong route stamp, or a
     // gate chat's effect for another job (one gate chat per job; its fail-open notes ride on the answer).
     const notes = [];
@@ -223,6 +223,12 @@ function waitingStarts(input, options, room) {
       ...(options.nowMs !== undefined ? { nowMs: options.nowMs } : {}), localAppData: options.localAppData, home: options.home, governanceState: options.governanceState, room });
   } catch { return ''; }
 }
+
+// The merges whose card waits for the owner to be here (toolkit-claude-held-merges.cjs, #1808 row 267). A module that
+// cannot load leaves the card and every refusal as the merge hold gave them, and says nothing at the prompt.
+const holdOf = options => () => options.mergeHold || mergeHold();
+const heldMerges = (name, otherwise, ...args) => { try { return require('./toolkit-claude-held-merges.cjs')[name](...args); } catch { return otherwise; } };
+const cardLater = (reason, input, options) => heldMerges('refusalNow', reason, reason, input, options, holdOf(options));
 
 // Which open owner question this message answers (toolkit-claude-owner-questions.cjs promptContext): advice only.
 // `governance` says the governance gate read the message first, `room` whether there is time left to read the list.
@@ -287,7 +293,7 @@ function respondSteady(event, input, options) {
       // Session starts the app refused lead, since they go before any other tool call (#1467 S1).
       const typed = decision.context || sent.author === 'other' ? '' : sent.author ? unprovenCommand(sent) : commandLine(sent.prompt);
       const room = () => options.deadline === undefined || options.deadline - require('node:perf_hooks').performance.now() >= OPTIONAL_READ_MS;
-      const said = [cloud ? '' : waitingStarts(input, options, room()), decision.context, approvalNote, typed,
+      const said = [cloud ? '' : waitingStarts(input, options, room()), heldMerges('promptContext', '', input, options), decision.context, approvalNote, typed,
         cloud ? '' : openQuestions(input, sent, options, { governance: Boolean(decision.context), room: room() })].filter(Boolean).join('\n');
       // The chat's governed rules: whole with its first message, or the new ones once Toolkit moved.
       const refresh = cloud ? null : messageRules(input, gate, options, HOST_TEXT_LIMIT - (said ? Buffer.byteLength(`${said}\n\n`, 'utf8') : 0), states);
@@ -303,6 +309,9 @@ function respondSteady(event, input, options) {
         let redirect = null;
         try { redirect = (options.mergeHold || mergeHold()).cardRedirect(input, cardOptions); } catch { /* shown: at worst a second tap */ }
         if (redirect) return { hookSpecificOutput: { hookEventName: 'PreToolUse', permissionDecision: 'deny', permissionDecisionReason: redirect.deny } };
+        // Toolkit's own card waits while the owner is not here: an open one holds the whole turn.
+        const waits = heldMerges('cardWaits', null, input, options, holdOf(options));
+        if (waits) return { hookSpecificOutput: { hookEventName: 'PreToolUse', permissionDecision: 'deny', permissionDecisionReason: waits } };
         // Notes an exact merge card so its answer can count; it refuses nothing.
         try { (options.mergeHold || mergeHold()).cardAsked(input, cardOptions); } catch { /* an unnoted card records nothing */ }
       }
@@ -310,14 +319,14 @@ function respondSteady(event, input, options) {
       if (closure.hookSpecificOutput?.permissionDecision) return closure;
       // The final pass: one exact merge the hold has checked in full gets Claude Code's allow.
       const merge = mergeDecision(input, { ...options, checked: true });
-      if (merge?.deny) return { hookSpecificOutput: { hookEventName: 'PreToolUse', permissionDecision: 'deny', permissionDecisionReason: merge.deny } };
+      if (merge?.deny) return { hookSpecificOutput: { hookEventName: 'PreToolUse', permissionDecision: 'deny', permissionDecisionReason: cardLater(merge.deny, input, options) } };
       const allow = cloud ? null : hostAllow(input, merge);
       if (allow) return { hookSpecificOutput: { hookEventName: 'PreToolUse', permissionDecision: 'allow', permissionDecisionReason: allow } };
       // A landing step auto mode refused just before, tried again: its answer (the merge card, or the
       // exact allowed land command), never auto mode's same refusal (toolkit-refused-landing.cjs).
       if (!allow) {
         const refused = refusedLanding(input, options);
-        if (refused) return { hookSpecificOutput: { hookEventName: 'PreToolUse', permissionDecision: 'deny', permissionDecisionReason: refused.deny } };
+        if (refused) return { hookSpecificOutput: { hookEventName: 'PreToolUse', permissionDecision: 'deny', permissionDecisionReason: cardLater(refused.deny, input, options) } };
       }
       // A cloud closure advisory (a note for the agent) is given only when nothing refuses the call.
       return closure;
@@ -326,7 +335,10 @@ function respondSteady(event, input, options) {
       if (input.tool_name !== 'AskUserQuestion') return {};
       // Toolkit's own merge card first: its tap is a merge approval and never a governance reply.
       const card = (options.mergeHold || mergeHold()).cardAnswered(input, { environment: options.environment || process.env, registryOptions: options.registryOptions, now: options.now, host: 'claude', continuation: continuationOf(options) });
-      if (card) return { hookSpecificOutput: { hookEventName: 'PostToolUse', additionalContext: card.context } };
+      if (card) {
+        heldMerges('answered', null, input, options, holdOf(options), card.context);
+        return { hookSpecificOutput: { hookEventName: 'PostToolUse', additionalContext: card.context } };
+      }
       // Any other card the app chose to show: the owner's taps answer Toolkit's governance questions
       // where they wait in this run, the way a typed reply would.
       const reply = cloud ? null : new gate.PromptHold(options).carded({ cwd: input.cwd, sessionId: gate.sessionIdOf(input), toolResponse: input.tool_response });

@@ -46,15 +46,22 @@ const CHOICE_OR_MONEY = /\*\*[A-H]\.|\([A-H][,)]|\b[A-H](?:\/| or )[B-H]\b|\?(?=
 const THEIR_CHAT = /\bin (?:the|another|its) (?!desktop\b|app\b)[^.:;,\n]{0,60}?\b(?:chat|session)\b|\bin a (?:new|fresh) (?:\w+ )?chat,? (?:type|say|send|run|paste)\b|(?:[:.,][\s*]*|\b(?:then|and) )(?:start|open) a (?:new|fresh) (?:\w+ )?chat\b/i;
 // A limit of theirs, a standing OK, or a plan they say is right. The ask must be the limit or the OK itself: a cap they
 // raise or one the work is past, or "from now on" in the words they say. A cap with room, or a promise of the
-// controller's own, is no step of theirs (PR 2225 G2 L1).
-const STANDING_WORDS = '\\b(?:from now on|when(?:ever)? they(?:[\'\u2019]re| are) ready)\\b';
-const THEIR_LIMIT = new RegExp(`\\b(?:raise|raising|lift|increase|bump|change|past|over|above|beyond|reached|hit|exceeds?)\\b[^.:;,()\\n]{0,30}\\bcap\\b|\\bopen (?:a|another|one more)\\b[^.:;\\n]{0,20}\\blane\\b|\\bstanding (?:ok|okay|yes|permission)\\b|"[^"\\n]*?${STANDING_WORDS}[^"\\n]*"|\u201c[^\u201d\\n]*?${STANDING_WORDS}[^\u201d\\n]*\u201d|\`[^\`\\n]*?${STANDING_WORDS}[^\`\\n]*\`|\\bif (?:it|that|this|the plan) (?:is|looks) (?:right|fine|good|ok)\\b`, 'i');
+// controller's own, is no step of theirs (PR 2225 G2 L1), unless the promise is to ask them no more (L4).
+const STANDING_WORDS = /\b(?:from now on|when(?:ever)? they(?:['\u2019]re| are) ready)\b/i;
+// The words between two quote marks, each mark used once, so what stands between two quoted words is not quoted.
+const QUOTED = /"[^"\n]*"|\u201c[^\u201d\n]*\u201d|`[^`\n]*`/g;
+const STANDING_OK = { test: item => (item.match(QUOTED) || []).some(words => STANDING_WORDS.test(words)) };
+const THEIR_LIMIT = new RegExp(['\\b(?:raise|raising|lift|increase|bump|change|past|over|above|beyond|reached|hit|exceeds?)\\b[^.:;,()\\n]{0,30}\\bcap\\b',
+  // A cap said to be full, where the ask is to start past it (not one the cap does not hold), and work at its round cap.
+  '\\bcap (?:is|was|has been) (?:now |already )?(?:full|reached|hit)\\b(?:(?!\\b(?:but|though|needs? no)\\b)[^\\n])*\\b(?:start|open|launch|begin|go)\\b[^.;\\n]*\\banyway\\b', '(?<!\\bnot |n[\'\u2019]t )\\bat (?:its|the|their) (?:review )?round cap\\b',
+  '\\bopen (?:a|another|one more)\\b[^.:;\\n]{0,20}\\blane\\b', '\\bstanding (?:ok|okay|yes|permission)\\b', '\\bfrom now on without asking\\b',
+  '\\bif (?:it|that|this|the plan) (?:is|looks) (?:right|fine|good|ok)\\b'].join('|'), 'i');
 // A step only they can do, which the item opens with.
 const THEIR_STEP = /\*\*(?:Update|Install|Sign in|Log in|Trust)\b/i;
 // Always the owner's, as their own kinds (#1808 row 169: a standing OK and a short third lane were sent back as start
 // asks). A start is never one, whoever refused it: one the app refused waits for the owner's next message, and one the
 // owner said No to is held (#1808 rows 214 and 223, PR 2268 G2 M2 and M3).
-const OWNERS_CALL = [CHOICE_OR_MONEY, THEIR_CHAT, THEIR_LIMIT, THEIR_STEP];
+const OWNERS_CALL = [CHOICE_OR_MONEY, THEIR_CHAT, THEIR_LIMIT, STANDING_OK, THEIR_STEP];
 // A Needs-you heading line (emptyNeedsYou): "Needs you" at the start of a line, bold or not, as a Markdown
 // heading or not, then a colon inside or after the bold; a Markdown heading may leave the colon out. The
 // groups are the heading mark, the bold mark, the colon inside the bold, and the rest of the line.

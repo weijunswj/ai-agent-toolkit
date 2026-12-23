@@ -1159,6 +1159,17 @@ test('red-first (PR 2225 G2 L1): a plain start ask that only mentions a cap, a p
     'Reply "yes, start reviews from now on" and I start each review once its build is ready.']) assert.equal(outcome(own), null, own);
 });
 
+// PR 2225 G2 L4 and L5 (#1808 rows 189 and 190), the review's own shapes. Red on f3749fd.
+test('red-first (PR 2225 G2 L4, L5): going past a cap and an unquoted standing OK are the owner\'s; "from now on" between two quotes is not', () => {
+  const { ownerFormat } = require('../scripts/toolkit-owner-format.cjs');
+  const outcome = item => ownerFormat.replyNote(`**Needs you:**\n\n1. ${item}`)?.outcome ?? null;
+  for (const own of ['The lane cap is full (2 of 2). Reply "go" to start the G1 build of #1807 anyway, or wait.', 'The lane cap is reached; reply "go" to start a third build anyway.',
+    'Reply "go" and I\'ll start each review from now on without asking you.', 'PR 2219 is at its round cap of 2. Say "go" to start a third review round.']) assert.equal(outcome(own), null, own);
+  for (const ask of ['Reply "start" and I\'ll start the review of PR 2225, and do the same from now on; or say "wait".',
+    'Reply "go" to start the G2 review of PR 2225: auto mode lets me start sessions only on your own words.',
+    'Reply "go" to start the G2 review of PR 2225: auto mode won\'t let me start it outside your turn.']) assert.equal(outcome(ask), 'START_ASK', ask);
+});
+
 // #1808 row 223 (PR 2268 G2 M3): any Needs-you item that said the owner had said no passed as the owner's own step, so
 // the controller could ask for that start again. Red on defe178.
 test('red-first (#1808 row 223): a start the owner said No to is never asked for again, and a plain line naming its work passes', () => {

@@ -56,6 +56,40 @@ function lineStart(file, offset, limit) {
   } finally { fs.closeSync(handle); }
 }
 
+// The entries of `file` whose line matches `wanted`, newest first, read a megabyte at a time so a reader that finds
+// what it looks for stops there. It ends at the start of the file, or once `limit` bytes were read: the return value
+// is whether it reached the start. Throws where the file cannot be read.
+function* entriesBack(file, { wanted, limit }) {
+  const CHUNK = 1024 * 1024;
+  const handle = fs.openSync(file, 'r');
+  try {
+    let end = fs.fstatSync(handle).size;
+    let left = limit;
+    // The parts of the line whose start is not read yet, oldest first.
+    let parts = [];
+    const entryOf = line => { const text = line.toString('utf8'); const entry = wanted.test(text) ? parse(text) : null; return entry && typeof entry === 'object' ? entry : null; };
+    while (end > 0 && left > 0) {
+      const length = Math.min(CHUNK, end, left);
+      const buffer = Buffer.alloc(length);
+      if (fs.readSync(handle, buffer, 0, length, end - length) !== length) throw new Error('the transcript changed while it was read');
+      end -= length;
+      left -= length;
+      let to = length;
+      for (let at = buffer.lastIndexOf(0x0a); at >= 0; at = at > 0 ? buffer.lastIndexOf(0x0a, at - 1) : -1) {
+        const entry = entryOf(Buffer.concat([buffer.subarray(at + 1, to), ...parts]));
+        parts = [];
+        to = at;
+        if (entry) yield entry;
+      }
+      parts.unshift(buffer.subarray(0, to));
+    }
+    if (end > 0) return false;
+    const first = entryOf(Buffer.concat(parts));
+    if (first) yield first;
+    return true;
+  } finally { fs.closeSync(handle); }
+}
+
 // { model, effort } the CLI wrote on the newest main-thread assistant entry; missing parts are null.
 // `sidechain` reads a subagent's own transcript, whose entries are all sidechain entries.
 function servedRoute(entries, { sidechain = false } = {}) {
@@ -113,4 +147,4 @@ function skillLoadedSinceCompaction(tail, skill) {
   return false;
 }
 
-module.exports = Object.freeze({ EFFORTS, readTail, servedRoute, startedModel, skillLoadedSinceCompaction });
+module.exports = Object.freeze({ EFFORTS, entriesBack, readTail, servedRoute, startedModel, skillLoadedSinceCompaction });

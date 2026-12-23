@@ -18,9 +18,10 @@
 const ANSWERS = Object.freeze(['yes', 'no']);
 // The starts the check names while a chat runs as normal, left out while it winds down by the owner's choice:
 // free build slots, free lanes and freed tasks (a new gate each), landed tasks' agent UAT sessions, gate
-// assignments with no launch, gates to park, and moved heads' delta reviews (a new session each). A ready line stays only
+// assignments with no launch, gates to park, moved heads' delta reviews (a new session each) and the starts the app refused
+// that wait for the owner's next message. A ready line stays only
 // while its next gate is parked, since its go-ahead starts nothing new (PR 2079 G2 M1).
-const START_SECTIONS = Object.freeze(new Set(['slots', 'freelane', 'unblocked', 'agentuat', 'unlaunched', 'moved', 'park']));
+const START_SECTIONS = Object.freeze(new Set(['slots', 'freelane', 'unblocked', 'agentuat', 'unlaunched', 'moved', 'park', 'waitmiss']));
 const MIB = 1024 * 1024;
 const USAGE = 'Usage: toolkit-owed-check-hook.cjs wind-down yes|no [--session <session id>]\n';
 

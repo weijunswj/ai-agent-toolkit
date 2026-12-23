@@ -88,6 +88,11 @@ function nameOf(record, turnOrigin) {
   return turnOrigin !== undefined && record.textNotTyped !== true ? 'owner' : 'person';
 }
 
+// Whether `row` is the record of a message the owner sent into a running turn: it opens no turn, and shows they are here.
+function ownerJoined(row) {
+  return row?.type === 'attachment' && row.attachment?.type === 'queued_command' && !row.isSidechain && row.forkedFrom === undefined && nameOf(row.attachment, null) === 'owner';
+}
+
 // The one name for the records of one batch (no reply between them) that could each be the message's own.
 function nameAll(names) {
   if (names.every(name => name === names[0])) return names[0];
@@ -182,4 +187,4 @@ function firstOwn(entries, nowMs) {
   return { entry: null, why };
 }
 
-module.exports = Object.freeze({ RECORD_WAIT_MS, afterReminders, firstOwn, notOwner, pointerTo, recordSoon, refusal, sayOnce, turnOpening, unrecorded });
+module.exports = Object.freeze({ RECORD_WAIT_MS, afterReminders, firstOwn, notOwner, ownerJoined, pointerTo, recordSoon, refusal, sayOnce, turnOpening, unrecorded });
