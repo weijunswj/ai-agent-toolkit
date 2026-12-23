@@ -2455,14 +2455,14 @@ function decide(input, options = {}) {
 // a backtick in PowerShell (any where the shell is unknown), with a blank between, so the line after another mark stays a command
 // of its own. `tight` joins every mark, as a script handed to another shell is read, with nothing between, as bash and cmd join
 // a word (`user\` and `-state` on the next line is `user-state`), but for PowerShell's backtick. `readings` are what a refusal is
-// looked for in: both, and where the shell is unknown, the text as bash reads a line that ends in a closed backtick span, and as PowerShell reads --%.
+// looked for in: both, as bash joins a text whose document may stand behind a line that ends in a backtick, and where the shell is unknown, as bash reads a line that ends in a closed backtick span, and as PowerShell reads --%.
 const CONTINUES = { posix: '\\', powershell: '`' };
-const SPAN_ENDS_LINE = /`[^`\r\n]*`\r?\n/;
+const SPAN_ENDS_LINE = /`[^`\r\n]*`\r?\n/; const TICK_ENDS_LINE = /`\r?\n/;
 function continuedReadings(given, shell) {
   const joined = (between, known) => { const one = joinedLines(given, between, { powershell: shell === 'powershell', unknown: !shell }); return (known === 'powershell' ? verbatimText(one) : one).replace(STOP_PARSING, '$1'); };
   const textIn = known => joined(mark => (!known || mark === CONTINUES[known] ? ' ' : `${mark}\n`), known);
   const text = textIn(shell); const tight = joined(mark => (mark === '`' ? ' ' : ''), shell);
-  return { text, tight, readings: [...new Set([text, tight, ...(!shell && SPAN_ENDS_LINE.test(given) ? [textIn('posix')] : []), ...(!shell && /\s--%\s/.test(given) ? [textIn('powershell')] : [])])] };
+  return { text, tight, readings: [...new Set([text, tight, ...(shell !== 'powershell' && given.includes('<<') && TICK_ENDS_LINE.test(given) ? [joined(mark => (mark === '\\' ? '' : `${mark}\n`), 'posix')] : []), ...(!shell && SPAN_ENDS_LINE.test(given) ? [textIn('posix')] : []), ...(!shell && /\s--%\s/.test(given) ? [textIn('powershell')] : [])])] };
 }
 // Whether a shell command too long or too costly to read may merge, push or touch Toolkit's user-state
 // files: the words as written or as the shell may spell them (mentions), in both of those readings.

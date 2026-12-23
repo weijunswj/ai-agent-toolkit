@@ -70,11 +70,14 @@ class Onward {
 const KEPT_SEPARATOR = /[;|&\r\n()]/;
 const LAYOUT_RUN = { '': /[^\s"'`\\$#<@;&|(){}\u2018-\u201e]+/y, '[': /[^\s"'`\\$[\]]+/y, "'": /[^'`\u2018-\u201b;|&\r\n()]+/y, '"': /[^"`\\$;|&\r\n()\u201c-\u201e]+/y, $: /[^'`\\;|&\r\n()]+/y, prose: /[^`\\$]+/y };
 // A heredoc's marker: the whole word, whose quotes and escapes the shell takes off, but what stands in $(...), ${...} or a backtick
-// span is part of it as written (AS_WRITTEN). A word this does not read to its end is a marker that cannot be told.
+// span is part of it as written (AS_WRITTEN). A line continuation before it, in it or behind it is dropped, as the shell drops it. A word
+// this does not read to its end is a marker that cannot be told.
 const AS_WRITTEN = String.raw`\$\((?:[^()\\\r\n]|\([^()\\\r\n]*\))*\)|\$\{[^{}\\\r\n]*\}|${'`'}[^${'`'}\\\r\n]*${'`'}`;
 const QUOTED_MARK = String.raw`\\([^\r\n])|\$?(?:'([^'\r\n]*)'|"((?:[^"\\\r\n]|\\[^\r\n])*)")`;
-const HEREDOC = new RegExp(String.raw`<<(-?)[ \t]*((?:${AS_WRITTEN}|${QUOTED_MARK}|[^\s;&|()<>'"\\$${'`'}]|\$(?!['"({]))+)(?=[\s;&|)<>]|$)`, 'y');
+const JOINED = String.raw`\\\r?\n`;
+const HEREDOC = new RegExp(String.raw`<<(-?)(?:[ \t]|${JOINED})*((?:${JOINED}|${AS_WRITTEN}|${QUOTED_MARK}|[^\s;&|()<>'"\\$${'`'}]|\$(?!['"({]))+)(?=[\s;&|)<>]|$)`, 'y');
 const MARK_PIECES = new RegExp(`(${AS_WRITTEN})|${QUOTED_MARK}`, 'g');
+const unjoined = word => word.replace(new RegExp(JOINED, 'g'), '');
 const markerOf = word => (/^#|\$'[^']*\\/.test(word) ? null : word.replace(MARK_PIECES, (_, whole = '', one = '', single = '', double = '') => whole + one + single + double.replace(/\\(["\\$`])/g, '$1')));
 const fillsIn = word => !/['"\\]/.test(word.replace(new RegExp(AS_WRITTEN, 'g'), ''));
 // A marker every reader takes the same way: a plain name, or plain text in one pair of quotes.
@@ -268,7 +271,7 @@ function shellLayout(text, { powershell = false, prose = false, tight = false } 
       if (kind !== '=(' && !testing) {
         HEREDOC.lastIndex = at; const read = HEREDOC.exec(text); const opener = read && HEREDOC.lastIndex <= spanEnd ? read : null; const to = opener ? HEREDOC.lastIndex : at + 2;
         // In (( the word behind << is an operand to a )) and a marker to a ), so its text is read on from behind the <<.
-        waiting.push({ marker: opener ? markerOf(opener[2]) : null, tabs: opener?.[1] === '-', fills: fillsIn(opener?.[2] ?? ''), plain: !broken && PLAIN_MARK.test(opener?.[2] ?? ''), from: at, to, closed: false });
+        waiting.push({ marker: opener ? markerOf(unjoined(opener[2])) : null, tabs: opener?.[1] === '-', fills: fillsIn(unjoined(opener?.[2] ?? '')), plain: !broken && !opener?.[0].includes('\n') && PLAIN_MARK.test(opener?.[2] ?? ''), from: at, to, closed: false });
         if (opener) for (let one = to - opener[2].length; one < to; one += 1) if (KEPT_SEPARATOR.test(text[one])) kept.push(one);
         at = to - 1; glued = true; continue;
       }
