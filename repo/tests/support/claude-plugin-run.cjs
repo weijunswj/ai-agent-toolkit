@@ -266,22 +266,24 @@ function readFakeClaudeState(stateDir) {
 
 // Runs the fake's plugin command, holds its write of `fileName` half-way and reads the plugin list there, and
 // again once the command has finished. Returns both reads.
-async function listWhileHalfWritten(fakeClaude, pluginArgs, fileName, env = process.env) {
+async function listWhileHalfWritten(fakeClaude, pluginArgs, fileName, env = process.env, node = process.execPath) {
   const dir = path.dirname(fakeClaude);
   const signals = { HALF_WRITE_OF: fileName, HALF_WRITE_AT: path.join(dir, 'half-written'), HALF_WRITE_GO: path.join(dir, 'go-on') };
   const list = () => spawnSync(process.execPath, [fakeClaude, 'plugin', 'list', '--json'], { encoding: 'utf8', windowsHide: true, env });
-  const child = spawn(process.execPath, ['--require', path.join(__dirname, 'half-write.cjs'), fakeClaude, 'plugin', ...pluginArgs],
+  const child = spawn(node, ['--require', path.join(__dirname, 'half-write.cjs'), fakeClaude, 'plugin', ...pluginArgs],
     { stdio: 'ignore', windowsHide: true, env: { ...env, ...signals } });
-  const exited = new Promise((resolve, reject) => { child.on('exit', resolve); child.on('error', reject); });
-  let code = null;
-  exited.then((value) => { code = value; }, () => {});
+  let ended = '';
+  const over = new Promise((resolve) => {
+    child.on('exit', (code, signal) => { ended = `ended with ${code ?? signal}`; resolve(); });
+    child.on('error', (error) => { ended = `could not start (${error.code})`; resolve(); });
+  });
   while (!fs.existsSync(signals.HALF_WRITE_AT)) {
-    if (code !== null) throw new Error(`the fake ended with ${code} and never wrote ${fileName}`);
+    if (ended) throw new Error(`the fake ${ended} and never wrote ${fileName}`);
     await new Promise((resolve) => setTimeout(resolve, 10));
   }
   const during = list();
   fs.writeFileSync(signals.HALF_WRITE_GO, '');
-  await exited;
+  await over;
   return { during, after: list() };
 }
 

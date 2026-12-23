@@ -478,6 +478,24 @@ test('a plugin list read while an update is half-way writing sees the install re
   assert.deepEqual(JSON.parse(after.stdout).map((entry) => entry.version), [expectedVersion()]);
 });
 
+// The registry fake takes a record it cannot read for an empty one: it then lists no plugin, so setup says it is
+// not installed, never that it is current.
+test('an install record that cannot be read lists no plugin', () => {
+  for (const [name, spoil] of [
+    ['gone', (file) => fs.rmSync(file)],
+    ['half a file, a whole one beside it', (file) => { fs.copyFileSync(file, `${file}.1.tmp`); fs.truncateSync(file, 40); }],
+    ['two records in one file', (file) => fs.appendFileSync(file, fs.readFileSync(file))],
+    ['a folder in its place', (file) => { fs.rmSync(file); fs.mkdirSync(file); }],
+  ]) {
+    const stateDir = tmpRoot();
+    const fake = writeRegistryFakeClaude(stateDir, { recordVersion: expectedVersion() });
+    spoil(registryPaths(stateDir).installed);
+    const result = runSetup('--verify', fake);
+    assert.equal(result.status, 1, `${name}: ${result.stdout}`);
+    assert.match(result.stderr, /is not installed/, name);
+  }
+});
+
 // Matrix rows 1 to 3 through setup's own Claude plugin step: the result names the registered version.
 function runCorePluginStep(stateDir, fake, { step = 'runClaudeNativePluginSetup', args = {} } = {}) {
   const runner = path.join(stateDir, 'run-core-step.cjs');
