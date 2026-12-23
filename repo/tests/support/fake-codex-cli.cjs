@@ -118,7 +118,8 @@ const listOutlastsLimit = ${JSON.stringify(options.listOutlastsLimit || '')};
 const addedVersion = ${JSON.stringify(options.addedVersion || '')};
 const exitCodeAfterInstall = ${JSON.stringify(options.exitCodeAfterInstall || 0)};
 const addLandsNothing = ${JSON.stringify(Boolean(options.addLandsNothing))};
-// Which lists fail once an add is at work: '', 'slow' (only the one that outlasts the limit) or 'all'.
+// Which lists fail once an add is at work: '', 'slow' (only the one that outlasts the limit), 'later' (each after the
+// first, which the add waits for) or 'all'.
 const listsFail = ${JSON.stringify(options.listsFail || '')};
 const beside = (name) => path.join(codexHome, name);
 const pause = (ms) => Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, ms);
@@ -283,13 +284,14 @@ if (args[0] === 'plugin' && args[1] === 'list') {
   const state = readState();
   if (fs.existsSync(beside('add-started'))) {
     fs.appendFileSync(beside('lists.log'), (fs.existsSync(beside('add-done')) ? 'after' : 'before') + '\\n');
-    const slow = Boolean(listOutlastsLimit) && (!fs.existsSync(beside('list-read')) || listOutlastsLimit === 'always');
+    const first = !fs.existsSync(beside('list-read'));
+    const slow = Boolean(listOutlastsLimit) && (first || listOutlastsLimit === 'always');
+    fs.writeFileSync(beside('list-read'), '');
     if (slow) {
-      fs.writeFileSync(beside('list-read'), '');
       waitFor('add-done');
       pause(Number(process.env.CODEX_TOOLKIT_CODEX_PLUGIN_ADD_DEADLINE_MS));
     }
-    if (listsFail === 'all' || (listsFail === 'slow' && slow)) fail('plugin list refused by fixture');
+    if (listsFail === 'all' || (listsFail === 'slow' && slow) || (listsFail === 'later' && !first)) fail('plugin list refused by fixture');
   }
   const visible = state.installed && state.marketplaceRoot;
   writeJson({
@@ -324,7 +326,7 @@ if (args[0] === 'plugin' && args[1] === 'add') {
   fs.writeFileSync(beside('add-started'), '');
   const addDone = () => fs.writeFileSync(beside('add-done'), '');
   process.on('exit', addDone);
-  if (listOutlastsLimit) waitFor('list-read');
+  if (listOutlastsLimit || listsFail === 'later') waitFor('list-read');
   if (!startState.marketplaceRoot) fail('plugin marketplace ai-agent-toolkit-local is not configured');
   if (behaviour.pluginAddFails) fail('plugin add refused by fixture');
   const finishInstall = () => {

@@ -1521,10 +1521,10 @@ class CodexToolkitWriteTransaction {
         throw new Error(`codex plugin remove ${pluginId()} --json did not remove the installed plugin according to readback`);
       }
     }
-    const addOutcome = await runCodexAddAndVerify(this.#command, ['plugin', 'add', pluginId(), '--json'], {
+    const addOutcome = await new CodexPluginInstallOperation(this.#command, ['plugin', 'add', pluginId(), '--json'], {
       codexHome: this.#options.codexHome,
       repoRoot: this.#options.repoRoot
-    });
+    }).run();
     this.#pluginChanged = this.#pluginChanged || addOutcome.hookChanged;
     if (addOutcome.warning) this.#warnings.push(addOutcome.warning);
     this.#complete({ installed_version: addOutcome.state.installed?.version || null });
@@ -1729,15 +1729,12 @@ class CodexPluginInstallOperation {
     }
   }
 
-  // Lets an exit that happened during a synchronous list read be seen.
-  #seePastExit() { return new Promise((resolve) => setImmediate(resolve)); }
-
   // One verification pass; returns the verified result or null to keep polling.
   async #pollOnce() {
     const options = this.#options;
     try {
+      [this.#lastState, this.#lastListError] = [null, null]; // a failure names this read's cause, not an older one's
       const pluginList = runCodexJson(this.#command, ['plugin', 'list', '--json', '--available']);
-      this.#lastListError = null;
       try {
         const prepared = prepareInstalledSessionStartIfPresent(options);
         this.#hookChanged = this.#hookChanged || prepared.hooksChanged;
@@ -1753,7 +1750,7 @@ class CodexPluginInstallOperation {
       // The synchronous list call starves the event loop, so an add that already
       // exited may not have had its exit event processed yet. See that event first, then
       // wait for one, within the settle cap and the add deadline, before calling it lingering.
-      await this.#seePastExit();
+      await new Promise((resolve) => setImmediate(resolve));
       if (!this.#childExit && !this.#childError) {
         const remainingMs = this.#deadlineMs - (Date.now() - this.#startedAt);
         await waitForChildExit(this.#child, Math.min(CHILD_EXIT_SETTLE_CAP_MS, remainingMs));
@@ -1791,20 +1788,14 @@ class CodexPluginInstallOperation {
       if (verified) return verified;
       this.#failIfChildFailed();
       const remainingMs = this.#deadlineMs - (Date.now() - this.#startedAt);
-      if (remainingMs > 0) {
-        await sleep(Math.min(this.#pollMs, remainingMs));
-        continue;
-      }
+      if (remainingMs > 0) { await sleep(Math.min(this.#pollMs, remainingMs)); continue; }
       if (readAtLimit || readAfterExit) break;
       readAtLimit = true;
-      await this.#seePastExit();
+      await new Promise((resolve) => setImmediate(resolve)); // see an exit that came during that read
     }
     terminateChild(this.#child);
     throw new Error(`${this.#label} did not produce a verified install within ${this.#deadlineMs}ms; installed-state verification failed: ${this.#verificationErrors}`);
   }
-}
-async function runCodexAddAndVerify(command, addArgs, options) {
-  return new CodexPluginInstallOperation(command,addArgs,options).run();
 }
 
 function parseArgs(argv = process.argv.slice(2)) {

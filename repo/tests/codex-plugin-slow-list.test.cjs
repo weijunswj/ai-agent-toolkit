@@ -55,8 +55,9 @@ for (const [input, options, lists] of [
   assert.equal(run.calls.filter((call) => call === PLUGIN_REMOVE_CALL).length, options.initialInstalled ? 1 : 0);
 });
 
-// NOT LANDED: what must still fail at the limit, and did before the one more read. READ MORE: the last read began before the add ended, so one more read,
-// and only one, may call it installed. NO MORE: the last read began after it ended, so that read decides.
+// NOT LANDED: what must still fail at the limit, and did before the one more read. READ MORE: the last read began before
+// the add ended, so one more read, and only one, may call it installed. NO MORE: the last read began after it ended, so
+// that read decides.
 const LIMIT = /did not produce a verified install within 1500ms; installed-state verification failed: /;
 for (const [place, input, options, failure] of [
   ['READ MORE', 'plain: the add ended and installed nothing', { addLandsNothing: true }, LIMIT],
@@ -67,6 +68,7 @@ for (const [place, input, options, failure] of [
   ['NO MORE', 'plain: the add ended and installed nothing', { addLandsNothing: true, listOutlastsLimit: '' }, LIMIT],
   ['NO MORE', 'the add installed an old version', { addedVersion: '2.4.0', omitSessionStart: true, listOutlastsLimit: '' }, LIMIT],
   ['NO MORE', 'the reads after the add fail', { listsFail: 'all', listOutlastsLimit: '' }, /plugin list refused by fixture/],
+  ['NO MORE', 'one read answers and the ones after it fail, so the failure is what is said', { listsFail: 'later', listOutlastsLimit: '' }, /verification failed: codex plugin list --json --available failed: Error: plugin list refused by fixture/],
   ['NO MORE', 'the add ended with an error', { behaviour: { pluginAddFails: true }, listOutlastsLimit: '' }, /plugin add .* exited with 1; /]
 ]) test(`${place}: ${input}: still called failed`, (t) => {
   const run = write(t, options);
