@@ -248,7 +248,7 @@ class AnswerCheck {
       later?.check();
       this.#current = later && { later, ended: null, noted: false, started: notes };
       const result = await work();
-      finished = true;
+      finished = result === 0;
       return { result };
     } catch (error) {
       if (!(error instanceof SaidMore)) throw error;
@@ -259,8 +259,8 @@ class AnswerCheck {
       const { ended = null, noted, seen } = this.#current || {}, { read } = this.#replies;
       this.#current = null;
       if (ended && !noted) ended({ over: true });
-      // The next table or card this command shows comes after what it wrote, so the answer to that is not told of it. The
-      // failure this prevents: every setup card's answer told that the card before it "started writing".
+      // The next table or card shown by a command that ended well comes after what it wrote, so the answer to that is not
+      // told of it. The failure this prevents: every setup card's answer told that the card before it "started writing".
       if (finished && ended && read) this.#replies.read = { ...read, seen };
     }
   }

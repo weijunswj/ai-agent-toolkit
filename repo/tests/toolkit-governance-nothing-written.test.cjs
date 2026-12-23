@@ -175,7 +175,15 @@ test('break list: a note is left out only where it ended with nothing, or before
       const { chat } = computer(t), here = chat('here');
       here.starts();
       await pause();
-      await here.writes(FIX);
+      await here.writes(FIX, () => 0);
+      here.shows();
+      return names(here.told(), 'started writing');
+    }],
+    ['shown by that command, which stopped halfway', 'started writing', async () => {
+      const { chat } = computer(t), here = chat('here');
+      here.starts();
+      await pause();
+      await here.writes(FIX, () => 1);
       here.shows();
       return names(here.told(), 'started writing');
     }],
@@ -184,7 +192,7 @@ test('break list: a note is left out only where it ended with nothing, or before
       here.starts();
       await pause();
       await chat('there').writes(UPDATE, did('the update'));
-      await here.writes(FIX);
+      await here.writes(FIX, () => 0);
       here.shows();
       return names(here.told(), 'started writing', 'the update');
     }],
