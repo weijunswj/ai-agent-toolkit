@@ -201,7 +201,7 @@ const CLOCK_AHEAD_JOB = [
 // Each system splits the hook pack into groups of families balanced by measured time (the pack's
 // scoreboard gives each family's seconds), each group in its own job: not one job per family, since
 // every job waits for one of the account's 20 concurrent runner slots. Windows starts its hooks far
-// more slowly, so it has more groups. A slow runner takes up to about 1.5 times the usual time, so a
+// more slowly, so it has more groups. A slow runner takes up to about 1.25 times the usual time, so a
 // group stays under 90% of its budget with every family at the slowest time seen: 360 seconds on
 // Linux, 420 on Windows. A group joins its families with + (PowerShell would split an unquoted
 // comma list into an array); the value is quoted so the shell passes one word.
