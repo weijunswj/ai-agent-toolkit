@@ -3,7 +3,7 @@
 // The jobs of one task: parallel slices of it, each with its own assignment, gate chats, returns, review
 // verdicts and pull requests (#1467 row 61). A task's own job, MAIN, is the document's `gate`, `review` and
 // `next_action` with `private.gate_history` and `private.fix_round`, as it always was. Each further job has a
-// name and lives in `private.jobs` ({ name, gate, review, next_action, history, fix_round? }); its gate chats
+// name and lives in `private.jobs` ({ name, gate, review, next_action, history, fix_round?, next_action_at? }); its gate chats
 // are the `private.gate_sessions` entries whose `job` is that name. The failure this prevents: on 17 December
 // 2026 the review of a train's shared file ran beside a task's fix round, and no assignment of its own could
 // be recorded for it without replacing the builder's.
@@ -25,12 +25,14 @@ const JOB_NAME = /^[a-z0-9][a-z0-9-]{0,39}$/;
 // The named jobs one task keeps, ended ones included; past it the oldest that is wholly over goes.
 const JOBS_LIMIT = 12;
 const ENDED = Object.freeze(['RETIRED', 'INTERRUPTED']);
+const AT_WORK = Object.freeze(['ASSIGNED', 'ACTIVE']);
 
 const isNumber = value => Number.isSafeInteger(value) && value > 0;
 const isSha = value => typeof value === 'string' && /^[0-9a-f]{40}$/.test(value);
 const listOf = value => (Array.isArray(value) ? value : []);
 const clone = value => JSON.parse(JSON.stringify(value));
 const jobName = entry => entry?.job ?? MAIN;
+const time = value => Date.parse(value ?? '');
 // A job as messages and the board name it: the word --slice takes.
 const sliceText = name => `slice ${name}`;
 
@@ -41,6 +43,18 @@ function taskPrHeads(doc) {
   const headPr = new Map(listOf(doc?.private?.pr_heads).map(entry => [entry.head, entry.pr]));
   for (const pr of [doc?.pr, ...prs.values()]) if (isNumber(pr?.number) && isSha(pr.head) && !headPr.has(pr.head)) headPr.set(pr.head, pr.number);
   return { prs, headPr };
+}
+
+// The assignment one job's gate (`view`, its document) stands assigned or active on, with what its recorded chats say:
+// { id, role, since, open, closed }, or null with no chat recorded. `since` is when it was given out, `open` whether a
+// chat of it is surely open, `closed` when the last one closed, null unless all of them surely are.
+function standing({ gate, private: kept }) {
+  const id = gate?.assignment?.id;
+  const chats = id && AT_WORK.includes(gate.state) ? listOf(kept?.gate_sessions).filter(entry => entry.assignment === id) : [];
+  if (!chats.length) return null;
+  const seen = entry => time(entry.seen_at ?? entry.at);
+  return { id, role: gate.assignment.role, since: Math.min(...chats.map(entry => time(entry.at))), open: chats.some(entry => !entry.closed_at || time(entry.closed_at) < seen(entry)),
+    closed: chats.every(entry => time(entry.closed_at) >= seen(entry)) ? Math.max(...chats.map(entry => time(entry.closed_at))) : null };
 }
 
 // The heads a task keeps (private.pr_heads) with those read live (programme-job-heads.cjs: [{ pr, head, now, record }])
@@ -76,11 +90,12 @@ function jobsProblems(doc, liveStates) {
   if (jobs === undefined) return sessions.some(entry => entry?.job !== undefined) ? ['private.gate_sessions names a job the task does not have'] : [];
   const keys = ['name', 'gate', 'review', 'next_action', 'history'];
   const shaped = Array.isArray(jobs) && jobs.length > 0 && jobs.length <= JOBS_LIMIT && jobs.every(job => job && typeof job === 'object' && !Array.isArray(job)
-    && keys.every(key => Object.hasOwn(job, key)) && Object.keys(job).every(key => [...keys, 'fix_round'].includes(key))
+    && keys.every(key => Object.hasOwn(job, key)) && Object.keys(job).every(key => [...keys, 'fix_round', 'next_action_at'].includes(key))
     && JOB_NAME.test(String(job.name)) && job.name !== MAIN && job.gate && typeof job.gate === 'object' && job.review && typeof job.review === 'object'
     && typeof job.next_action === 'string' && job.next_action.trim() !== '' && Array.isArray(job.history)
-    && (job.fix_round === undefined || require('./landing-route.cjs').fixRoundValid(job.fix_round)));
-  if (!shaped) return [`private.jobs must list 1 to ${JOBS_LIMIT} jobs, each with name (lowercase letters, digits and dashes, never "${MAIN}"), gate, review, next_action, history and an optional fix_round`];
+    && (job.fix_round === undefined || require('./landing-route.cjs').fixRoundValid(job.fix_round))
+    && (job.next_action_at === undefined || Number.isFinite(Date.parse(job.next_action_at))));
+  if (!shaped) return [`private.jobs must list 1 to ${JOBS_LIMIT} jobs, each with name (lowercase letters, digits and dashes, never "${MAIN}"), gate, review, next_action, history and an optional fix_round and next_action_at (a date and time)`];
   const names = jobs.map(job => job.name);
   if (new Set(names).size !== names.length) return ['private.jobs must not repeat a name'];
   if (sessions.some(entry => entry?.job !== undefined && !names.includes(entry.job))) return ['private.gate_sessions names a job the task does not have'];
@@ -166,6 +181,26 @@ class TaskJobs {
     if (said !== null || !['OPEN', 'DRAFT'].includes(taskPrHeads(this.#doc).prs.get(number)?.state)) return said;
     const searching = this.#searching();
     return searching.length === 1 ? searching[0] : null;
+  }
+  // The job pull request `number` is shown with (#holder), null for nobody's.
+  holding(number) { return this.#holder(number); }
+  // Which of the task's open pull requests `opened` ([{ number, at, builder }]) a builder at work accounts for, as a Set of
+  // numbers: each one of a job whose builder is at work, and of those no job says is its own, one for every builder at work
+  // with none known yet, the first opened since it was given out. `builder` is false for one no builder opens.
+  buildsNow(opened) {
+    const { headPr } = taskPrHeads(this.#doc);
+    const working = new Map(this.gated().map(({ name, doc }) => [name, standing(doc)]).filter(([, gate]) => gate?.role === 'G1' && gate.open));
+    const waiting = new Map([...working].filter(([name, { id }]) => this.#fixOf(name)?.assignment !== id
+      && !listOf(this.#gateOf(name)?.returns).some(entry => entry.assignment === id && headPr.has(entry.at_head))).map(([name, { since }]) => [name, since]));
+    const out = new Set();
+    for (const { number, at, builder } of [...opened].sort((a, b) => time(a.at) - time(b.at))) {
+      const said = this.#claimant(number);
+      const name = said ?? (builder ? [...waiting].find(([, since]) => since <= time(at))?.[0] : undefined);
+      if (!working.has(name)) continue;
+      out.add(number);
+      if (waiting.get(name) <= time(at)) waiting.delete(name);
+    }
+    return out;
   }
   // The job other than `name` that says `number` is its own, null when job `name` says so itself.
   holderOf(number, name) { return this.has(name) && this.#own(name).has(number) ? null : this.#claimant(number); }
@@ -302,7 +337,7 @@ class TaskJobs {
       Object.assign(next, clone({ gate: view.gate, review: view.review, next_action: view.next_action }));
       for (const [key, value] of [['gate_history', history], ['fix_round', fix]]) if (value === undefined) delete next.private[key]; else next.private[key] = clone(value);
     } else {
-      next.private.jobs = next.private.jobs.map(job => (job.name !== name ? job : clone({ name, gate: view.gate, review: view.review, next_action: view.next_action, history: history || [], ...(fix === undefined ? {} : { fix_round: fix }) })));
+      next.private.jobs = next.private.jobs.map(job => (job.name !== name ? job : clone({ name, gate: view.gate, review: view.review, next_action: view.next_action, history: history || [], ...(fix === undefined ? {} : { fix_round: fix }), ...(job.next_action_at === undefined ? {} : { next_action_at: job.next_action_at }) })));
     }
     const own = clone(listOf(view.private.gate_sessions)).map(entry => (name === MAIN ? entry : { ...entry, job: name }));
     next.private.gate_sessions = boundSessions(inOrder(listOf(next.private.gate_sessions).filter(entry => jobName(entry) !== name), own), new TaskJobs(next, this.#live).liveAssignments(), sessionsLimit);
@@ -348,4 +383,4 @@ function boundSessions(list, live, limit) {
   return kept;
 }
 
-module.exports = Object.freeze({ MAIN, JOBS_LIMIT, TaskJobs, jobsProblems, sliceText, taskPrHeads, withEnded, withHeads });
+module.exports = Object.freeze({ MAIN, JOBS_LIMIT, TaskJobs, jobsProblems, sliceText, standing, taskPrHeads, withEnded, withHeads });

@@ -4,11 +4,13 @@
 // read. Each takes the parent, its task docs, the pass's blocker facts (programme-blockers.cjs BlockerFacts) and
 // `helpers`, programme-state.cjs's exports (passed in, not required back), and returns the findings to add.
 const { blockerWait, checkBlocker, heldPhrase, recheck, waitPhrase } = require('./programme-blockers.cjs');
+const { bounded } = require('./programme-finding-facts.cjs');
 const { ownPrWait } = require('./programme-own-prs.cjs');
 const { compareVersions } = require('../../../repo/scripts/toolkit-version.cjs');
 
 const HOUR_MS = 60 * 60 * 1000;
 const isNumber = value => Number.isSafeInteger(value) && value >= 1;
+const utc = value => (Number.isFinite(Date.parse(value ?? '')) ? { at: new Date(value).toISOString() } : {});
 
 // Blocked tasks are rechecked on every pass (INT-TK421-1425). For each started task that lists blockers
 // (programme-blockers.cjs clauses), a session at work on it or not (blockerRecheckDue): UNBLOCKED (work queue) when every entry is readable and
@@ -69,13 +71,15 @@ function boardRowFindings({ parent, docs, observed, findings, board: facts, fact
     if (!doc || graphClass(outcome, doc) !== 'NOW') continue;
     const { status, reason, atWork, signOff } = taskBand(outcome, doc, facts);
     const said = [];
+    const shown = [];
+    const say = (text, why, fact = {}) => { said.push(text); shown.push({ why, ...fact }); };
     if (status === NOW_BLOCKED && !unblocked.has(outcome.issue)) {
       for (const text of doc.blockers || []) {
         const wait = blockerWait(text);
         if (wait?.row || wait?.holds) continue;
-        if (wait?.kind === 'task' && known.known('issue', wait.target)?.state === 'closed') said.push(`it is shown blocked on task #${wait.target}, which closed`);
+        if (wait?.kind === 'task' && known.known('issue', wait.target)?.state === 'closed') say(`it is shown blocked on task #${wait.target}, which closed`, 'blocked_task_closed', { number: wait.target });
         const pr = wait?.kind === 'pr' ? known.known('pr', wait.target) ?? prsRead.get(wait.target) : null;
-        if (pr && (pr.merged === true || pr.state === 'MERGED')) said.push(`it is shown blocked on PR #${wait.target}, which merged`);
+        if (pr && (pr.merged === true || pr.state === 'MERGED')) say(`it is shown blocked on PR #${wait.target}, which merged`, 'blocked_pr_merged', { number: wait.target });
       }
     }
     // An idle row waiting on its own PR: a note keeps UNBLOCKED from being raised once it merges (PR 1823 G2 L5).
@@ -85,7 +89,7 @@ function boardRowFindings({ parent, docs, observed, findings, board: facts, fact
         const wait = blockerWait(text);
         if (wait?.holds || !own({ wait })) continue;
         const pr = known.known('pr', wait.target) ?? prsRead.get(wait.target);
-        if (pr && (pr.merged === true || pr.state === 'MERGED')) said.push(`it is shown waiting on its own PR #${wait.target}, which merged`);
+        if (pr && (pr.merged === true || pr.state === 'MERGED')) say(`it is shown waiting on its own PR #${wait.target}, which merged`, 'own_pr_merged', { number: wait.target });
       }
     }
     // A blocker on a row, or one that holds only a part of the task, is checked itself: met beside one that is not, no
@@ -93,23 +97,23 @@ function boardRowFindings({ parent, docs, observed, findings, board: facts, fact
     for (const text of unblocked.has(outcome.issue) ? [] : doc.blockers || []) {
       const wait = blockerWait(text);
       if (!(wait?.row || wait?.holds) || checkBlocker(text, known, compareVersions, { issue: outcome.issue, parent: parent.parent_issue }).result !== 'met') continue;
-      said.push(`it still lists ${waitPhrase(wait)}${wait.holds ? ` holding ${heldPhrase(wait.holds)}` : ''}, which is met: remove that blocker`);
+      say(`it still lists ${waitPhrase(wait)}${wait.holds ? ` holding ${heldPhrase(wait.holds)}` : ''}, which is met: remove that blocker`, 'blocker_met', isNumber(wait.target) ? { number: wait.target } : {});
     }
     if (!unread?.has(outcome.issue)) {
       const issue = observed.issues.get(outcome.issue);
-      if (issue?.state === 'closed') said.push(`its issue closed${issue.closed_at ? ` at ${String(issue.closed_at).slice(0, 16)}Z` : ''} while its state still shows it started and unfinished`);
+      if (issue?.state === 'closed') say(`its issue closed${issue.closed_at ? ` at ${String(issue.closed_at).slice(0, 16)}Z` : ''} while its state still shows it started and unfinished`, 'issue_closed', utc(issue.closed_at));
       const pr = isNumber(doc.pr?.number) && ['OPEN', 'DRAFT'].includes(doc.pr.state) ? prsRead.get(doc.pr.number) : null;
-      if (pr && ['MERGED', 'CLOSED'].includes(pr.state)) said.push(`its PR #${doc.pr.number} is ${pr.state.toLowerCase()} while its state still says open`);
+      if (pr && ['MERGED', 'CLOSED'].includes(pr.state)) say(`its PR #${doc.pr.number} is ${pr.state.toLowerCase()} while its state still says open`, `pr_${pr.state.toLowerCase()}`, { number: doc.pr.number });
     }
     // An agent UAT recorded STARTED reads as work in progress for a day (liveWork); past that, or with no
     // start time recorded (written before this binding read it), the row still says started with no result.
     if (uatOwer(doc) === 'agent' && agentUatAt(doc, doc.uat.at_head) === 'STARTED') {
       const started = Date.parse(String(doc.private.agent_uat.at ?? ''));
       if (!Number.isFinite(started) || facts.now - started >= AGENT_UAT_HOURS * HOUR_MS) {
-        said.push(`its agent UAT at ${shortSha(doc.uat.at_head)} ${Number.isFinite(started) ? `started ${sgtMinute(started)} SGT and has no result after ${AGENT_UAT_HOURS} hours` : 'reads started with no start time recorded, so it never shows as at work'}: record its result, restart it, or dispose with the reason`);
+        say(`its agent UAT at ${shortSha(doc.uat.at_head)} ${Number.isFinite(started) ? `started ${sgtMinute(started)} SGT and has no result after ${AGENT_UAT_HOURS} hours` : 'reads started with no start time recorded, so it never shows as at work'}: record its result, restart it, or dispose with the reason`, 'uat_no_result', Number.isFinite(started) ? { at: new Date(started).toISOString() } : {});
       }
     }
-    if (said.length) added.push({ code: 'BOARD_ROW_STALE', issue: outcome.issue, detail: `shown ${status} (${cutText(reason, 120)}), but ${said.join('; ')}` });
+    if (said.length) added.push({ code: 'BOARD_ROW_STALE', issue: outcome.issue, diagnostics: bounded(shown), detail: `shown ${status} (${cutText(reason, 120)}), but ${said.join('; ')}` });
   }
   return added;
 }
