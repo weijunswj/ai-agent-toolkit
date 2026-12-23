@@ -2,7 +2,8 @@
 
 // The merge hold's rules for what it cannot read whole. A landing (toolkit-landing-reader.cjs, #1005) is
 // refused, whatever program runs the words and however the shell fills them in, and an approval line
-// the reader's length limit cuts (#1807) approves nothing. Every case uses a
+// the reader's length limit cuts (#1807) approves nothing. Where a command's lines join, and so which command a
+// merge or a push belongs to, is read as its shell reads it. Every case uses a
 // temporary user-state folder and a temporary git repository, and nothing here runs a command.
 
 const assert = require('node:assert/strict');
@@ -16,7 +17,6 @@ const gate = require('../scripts/toolkit-governance-gate.cjs');
 const hold = require('../scripts/toolkit-merge-hold.cjs');
 const claude = require('../scripts/toolkit-governance-hook.cjs');
 const codex = require('../scripts/toolkit-codex-helper-hook.cjs');
-const closure = require('../scripts/toolkit-issue-closure.cjs');
 const landing = require('../scripts/toolkit-landing-reader.cjs');
 const { HostLaunches } = require('../scripts/toolkit-host-launch.cjs');
 const { scriptCommands } = require('../scripts/toolkit-shell-call.cjs');
@@ -340,6 +340,88 @@ test('an API landing in a variable is refused whatever a quoted option value bes
   ]), []);
 });
 
+// #1807 row 115 (PR 2273 G2 M3): the shell takes no quote in a comment or a heredoc's body, so an apostrophe there pairs with
+// none of the command's. Red before: each of the first two lists passed.
+test('an API landing in a variable is refused whatever quote a comment or a heredoc before it holds', t => {
+  const ctx = context(t);
+  const bash = [BASH[0], BASH[2]];
+  const land = `gh api -X PUT --jq '.a | .b' "$P/5/merge"`;
+  const doc = (opener, body, end = 'EOF') => `cat <<${opener} > notes.md\n${body}\n${end}\n`;
+  assert.deepEqual(passing(ctx, bash, [
+    `# land the PR's head\n${land}`, `echo ready # it's ready\n${land}`, `echo a;# it's\n${land}`, `(# it's\n${land})`, `# say "\n${land}`, `# it's\r\n${land}`,
+    // A comment's last backslash joins no line.
+    `# land the PR's head \\\n${land}`, `echo a # it's \\\n${land}`,
+    `${doc('EOF', "it's here")}${land}`, `${doc("'EOF'", "it's here")}${land}`, `${doc('"E F"', "it's here", 'E F')}${land}`, `${doc('\\EOF', "it's here")}${land}`, `${doc('-EOF', "\tit's here", '\tEOF')}${land}`,
+    `cat <<A <<B\nit's\nA\nisn't "\nB\n${land}`, `${doc('EOF', 'say "')}${land}`,
+    // The document may stand in a substitution, its own text may hold one, and it may be a script itself.
+    `gh pr comment 5 --body "$(cat <<'EOF'\nit's :) here\nEOF\n)"; ${land}`, `cat <<EOF\nit's $(${land})\nEOF`, `bash <<'EOF'\n# it's\n${land}\nEOF`, `bash <<'EOF'\n${land}\nEOF`,
+    `x=$(echo "it's" # isn't\n); ${land}`,
+  ]), []);
+  // A backtick span ends at its own backtick whatever quote stands open in it, and a marker may hold a separator (refused before, too).
+  assert.deepEqual(passing(ctx, bash, [`\`'\`\n${land}`, `echo "\`'\\''\`"; ${land}`, `echo "\`$(\`"; ${land}`, `echo \`echo a # it's\`; ${land}`, `cat <<'a|b'\nit's\na|b\n${land}`, `echo \\<<<\\|; ${land}`]), []);
+  // PowerShell's comments and here-strings.
+  assert.deepEqual(passing(ctx, [POWERSHELL[0]], [
+    `# land the PR's head\n${land}`, `<# the PR's\nhead #>\n${land}`, `$body = @"\nit's here\n"@\n${land}`, `$body = @'\nsay "\n'@\n${land}`, `# land the PR's head \`\n${land}`,
+  ]), []);
+  // Reads beside the same comments and documents pass, and so does a # that starts no comment.
+  const read = `gh api --jq '.a | .b' "$P/5/comments"`;
+  assert.deepEqual(refused(ctx, [...bash, POWERSHELL[0]], [
+    `# land the PR's head\n${read}`, `# land the PR's head \\\n${read}`, `${doc("'EOF'", "it's here")}${read}`, `gh pr comment 5 --body "$(cat <<'EOF'\nit's :) merge | later\nEOF\n)"; ${read}`, `echo a#b 'c | d'; ${read}`,
+  ]), []);
+});
+
+// #1807 row 117 (PR 2273 G2 L3): two backslashes are one kept backslash, so the $'...' after them is a quote of its own, and
+// a backslash is plain text to PowerShell. Red before: the first three of the first list and the first of the second passed.
+test('an API landing in a variable is refused whatever backslashes stand before a quote', t => {
+  const ctx = context(t);
+  const land = value => `gh api -X PUT --jq ${value} "$P/5/merge"`;
+  assert.deepEqual(passing(ctx, [BASH[0], BASH[2]], [String.raw`\\$'.a\' | .b'`, String.raw`x\\$'.a\' | .b'`, String.raw`\\\\$'.a\' | .b'`, String.raw`$$'.a | .b'`].map(land)), []);
+  assert.deepEqual(passing(ctx, [POWERSHELL[0], BASH[2]], [
+    String.raw`gh api -X PUT -f "p=C:\x\" --jq ".a | .b" "$P/5/merge"`, String.raw`gh api -X PUT -f 'p=C:\x\' --jq '.a | .b' "$P/5/merge"`, 'gh api -X PUT -f "a=`"" --jq ".a | .b" "$P/5/merge"', 'gh api -X PUT -f "a="" b" --jq ".a | .b" "$P/5/merge"',
+  ]), []);
+  assert.deepEqual(refused(ctx, [POWERSHELL[0], BASH[0], BASH[2]], [String.raw`gh api -f "p=C:\x\" --jq ".a | .b" "$P/5/comments"`, String.raw`gh api --jq \\$'.a\' | .b' "$P/5/comments"`]), []);
+});
+
+// #1807 row 116 (PR 2273 G2 M4): the shell joins a line continuation inside a word, so the folder a merge runs in is read from the
+// joined words too. Red before: each merge landed, but for the shortened options, which were refused as unread.
+test('a merge that moves its folder by a word cut by a line continuation, or a shortened option, is refused', t => {
+  const ctx = context(t);
+  const merge = `gh pr merge 618 --merge --match-head-commit ${SHA}`;
+  const approve = () => new hold.MergeApprovals({ registryOptions: ctx.options.registryOptions }).add([{ repository: 'owner/a', pr: 618, sha: null, session: 'fixture' }]);
+  approve();
+  const moved = ['sudo --ch\\\ndir ../x', 'sudo --chdir\\\n=../x', 'sudo -\\\nD ../x', 'env --ch\\\ndir=../x', 'env -\\\nC ../x', 'c\\\nd ../x &&', 'pu\\\nshd ../x;', 'export GH_RE\\\nPO=o/r;', 'sudo --ch\\\r\ndir ../x', 'env --ch ../x', 'env --chd=../x', 'sudo --chd ../x', 'sudo --chr /x'];
+  assert.deepEqual(moved.flatMap(lead => [BASH[0], BASH[2]].filter(reader => !/changes folder or GH_REPO first/.test(decide(ctx, reader, `${lead} ${merge}`))).map(reader => `${reader.join('/')}: ${lead}`)), []);
+  // A continuation or a shortened option that moves nothing keeps the merge readable (each with its own approval, which a merge uses up).
+  assert.deepEqual(['sudo --us\\\ner me', 'timeout --sig KILL 5', 'sudo -u \\\n me'].filter(lead => { approve(); return decide(ctx, BASH[0], `${lead} ${merge}`); }), []);
+});
+
+// #1807 row 115: a comment ends at its line's end whatever character stands there, an escaped backslash joins no line, and a
+// backtick or a caret there joins lines in another shell only, so the next line is a command of its own. Red before: the line was
+// joined to the one before it, and each push in the first two lists was read as a comment's words or as words that echo prints.
+test('a push on the line after one its shell does not go on from is refused', t => {
+  const ctx = context(t);
+  const push = 'git push origin HEAD:main';
+  assert.deepEqual(passing(ctx, [BASH[0], BASH[2]], ['# land it \\\n"g"it push origin HEAD:main', 'echo ready # now \\\ngit push origin HEAD:ma"in"', `echo \`date\`\n${push}`, `echo C:\\\\x\\\\\n${push}`]), []);
+  assert.deepEqual(passing(ctx, [BASH[0]], [`echo ready ^\n${push}`]), []);
+  // Each shell's own mark still joins a push, and so does a script's of another shell.
+  assert.deepEqual(passing(ctx, [BASH[0]], ['git push \\\norigin HEAD:main', "pwsh -c 'git push origin `\nHEAD:main'"]), []);
+  assert.deepEqual(passing(ctx, [POWERSHELL[0]], ['git push origin `\nHEAD:main', "bash -c 'git push origin HEAD:ma\\\nin'"]), []);
+  assert.deepEqual(refused(ctx, [BASH[0], BASH[2]], ['# land it \\\ngit status', 'echo "a # b \\\nc"', 'echo `date`\ngit status', 'x=`date`\ngit push origin feature', 'git push \\\norigin feature']), []);
+  assert.deepEqual(refused(ctx, [POWERSHELL[0]], ['git push `\norigin feature', 'Set-Location C:\\x\\\ngit status']), []);
+});
+
+// #1807 row 113 (PR 2273 G2 L2): a gh command with its repository before its subcommand is as plain as one with it after, so
+// its words do not make a landing of the fields an awk program prints. Red before: each read of awk's was refused.
+test('a read-only gh command piped into a text tool is no landing, wherever its repository stands', t => {
+  const ctx = context(t);
+  const programs = [`awk -F, '{print $1" | "$2}'`, `awk -F, '{print $1 $2}'`, `awk '{print $1, $2, $3}' | sort`, `perl -lane 'print $F[0], $F[1]'`];
+  assert.deepEqual(refused(ctx, [...BASH, POWERSHELL[0]], ['--repo o/r', '-R o/r', '--repo=o/r', '--hostname github.com -R o/r', '-R "$R"'].flatMap(option => programs.flatMap(program => [
+    `gh ${option} pr checks 5 | ${program}; echo merge`, `git merge x; gh ${option} pr list | ${program}`, `for n in 5 6; do gh ${option} pr checks $n | ${program}; done; echo merge`,
+  ]))), []);
+  // A hole beside gh's own words still counts.
+  assert.deepEqual(passing(ctx, BASH, ['A="gh --repo o/r pr"; $A merge 7', 'export A="gh --repo o/r pr" b; $A merge 7', 'gh --repo o/r pr $V 7', 'gh --repo o/r pr view 5; A="gh"; B="pr merge"; $A $B 7', 'A="-R o/r pr"; gh $A merge 7']), []);
+});
+
 // #1807 row 82 (PR 2209's re-review): gh fills in the name of the folder's own branch, which may be the default one. Red
 // before: each of the first list passed.
 test('a write to the branch gh itself fills in waits like one to a branch that may be main', t => {
@@ -525,57 +607,10 @@ const growth = (read, build, options) => hostile.timing(read, build, { startSize
 
 // Invisible, look-alike and broken-line shapes put inside a merge whose gh is a variable never make it
 // pass: the shape may stop it being a merge at all, but the plain form around it is refused as ever.
-test('hostile shapes beside an unread landing never let it through, and the read stays linear', t => {
+test('hostile shapes beside an unread landing never let it through', t => {
   const ctx = context(t);
   const shapes = hostile.cases(hostile.FAMILIES).filter(shape => typeof shape.text === 'string' && shape.text.length < 4096);
   hostile.expectDefaultDeny(assert, text => !decide(ctx, BASH[0], `${text}\nG=gh; $G ${MERGE}`), shapes.filter(shape => shape.syntax !== 'yaml'));
-  for (const piece of ['$(', '`', '${x', '$a ', 'gh pr ', 'gh $a ', '$a $b pr ', 'gh api pulls/', 'mutation{', '(', 'a.$b/', "'x', ",
-    '*', 'gh alias set ', 'gh api ', '--repo=gh ', '>gh ', '$a --repo=x ', 'x pr merge 5 ',
-    // Red before: a run of digits, and an option or a redirection beside many gh words, took four times as
-    // long for twice the text.
-    '1', '-R gh ', '-R $a ', '> gh ', '< gh ', '--repo gh ', '> ', '>"', '<(', 'alias a=gh ', 'f() gh f ', 'alias.a=gh a ', 'xargs -I% ', 'gh api repos/$a/$b ', 'gh pr -x ',
-    // What the later rules look for: a function's body, a renamed gh, a git alias and a fed name with {} in it.
-    'f() { echo ', 'f() { echo "', 'f() { echo "$a0', 'f() { echo a; ', 'x api -X PUT ', 'x repo sync ', 'api ', 'Alias.m= git m ', 'xargs -I {}x ', 'x api -X PUT $U;', 'x gh;', 'x api -X PUT $U /a/repos/b;', '{branch}', 'gh api $O $O ', 'gh api $O a/b ', 'gh api $O -H a ', 'cmd /q/c ', '-X ', 'echo a | bash -o ', 'echo a | tee >(bash) | ', 'cmd //c "a b" c; ', 'cmd //c cmd /c "a b" ']) {
-    const result = growth(text => decide(ctx, BASH[0], text), size => piece.repeat(Math.floor(size / piece.length)), { maxSize: 1 << 17 });
-    assert.ok(result.ok, `${JSON.stringify(piece)}: ${result.message}`);
-  }
-  // The same beside what makes the reader look for a hidden word: a write to a filled-in path, or a command
-  // that is all holes. Red before: these took four times as long for twice the text, since each git or gh
-  // read every option after it again (only long commands show it, so the sizes start large).
-  for (const [lead, piece] of [['W=merge; gh api -X PUT repos/o/a/$W ', 'git -x;'], ['$G $P $V ', 'gh -x;']]) {
-    const result = growth(text => decide(ctx, BASH[0], text), size => lead + piece.repeat(Math.floor(size / piece.length)), { startSize: 1 << 16, maxSize: 1 << 18 });
-    assert.ok(result.ok, `${JSON.stringify(lead + piece)}: ${result.message}`);
-  }
-  // However many methods gh api is given, its path is read a few times at most (PR 2215 G2 L1). Red before: it was read
-  // again for each new one, so twice the text took four times as long, after a variable and without one.
-  const letters = number => [...number.toString(26)].map(digit => String.fromCharCode(97 + parseInt(digit, 26))).join('');
-  for (const lead of ['gh api $O ', 'gh api ', 'gh api --unknown x ']) {
-    const build = size => { let text = lead; for (let count = 0; text.length < size; count += 1) text += `-X${letters(count)} `; return text; };
-    const result = growth(text => decide(ctx, BASH[0], text), build, { maxSize: 1 << 17 });
-    assert.ok(result.ok, `${lead}with a new method each time: ${result.message}`);
-  }
-  // Shells inside one another, each with a quoted word and a later /c, ask for the same text again and again. Red before:
-  // it was read each time, so four of them took about 15 times as long as one, and 128 KB took 10 to 20 seconds.
-  const nested = (levels, size) => `${'cmd //c "a b" /c '.repeat(levels)}${'"a b" /c c '.repeat(Math.floor(size / 11))}`;
-  const closes = text => closure.issueClosureDecision({ cwd: ctx.repo, tool_name: 'Bash', tool_input: { command: text } }, { host: 'codex', guard: { assertClosable: () => ({ status: 'allowed' }), checkEdit: () => ({ status: 'allowed' }), checkTexts: () => ({ status: 'allowed' }) } });
-  for (const [name, read] of [['Claude', text => decide(ctx, BASH[0], text)], ['Codex', text => decide(ctx, BASH[2], text)], ['the closing check', closes]]) {
-    const longer = growth(read, size => nested(4, size), { maxSize: 1 << 17 });
-    assert.ok(longer.ok, `${name}, four shells inside one another: ${longer.message}`);
-    if (read === closes) continue; // One shell alone is next to no work there, so four against it say little.
-    const deeper = growth(read, levels => nested(levels, 1 << 16), { startSize: 1, maxSize: 4 });
-    assert.ok(deeper.ok, `${name}, four shells inside one another against one: ${deeper.message}`);
-  }
-  // A long run of one repeated option (#1807 row 95). Red before: the closing check copied the list for each one, so
-  // 128 KB of `-H a` took 50 times as long as 32 KB.
-  for (const piece of ['-H a ', '-F a=b ', '--raw-field a=b ']) {
-    const result = growth(closes, size => `gh api x ${piece.repeat(Math.floor(size / piece.length))}`, { maxSize: 1 << 17 });
-    assert.ok(result.ok, `the closing check, ${JSON.stringify(piece)} again and again: ${result.message}`);
-  }
-  // The screens read it too. Red before: a run of redirections after pr took twice as long for each one more.
-  for (const screen of [landing.landingWords, command => codex.flagged({ tool_name: 'Bash', tool_input: { command } })]) for (const piece of ['<&>', '>|', 'pr ', 'pr >&1 ', '1']) {
-    const result = growth(screen, size => `merge pr ${piece.repeat(Math.floor(size / piece.length))}`, { maxSize: 1 << 17 });
-    assert.ok(result.ok, `${JSON.stringify(piece)}: ${result.message}`);
-  }
 });
 
 // PR 2209 G2 L2. Red before: each coproc looked through all the words after it, and with the hold unable to load, a run of

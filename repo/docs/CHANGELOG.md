@@ -1,5 +1,25 @@
 # Toolkit Changelog
 
+## 3.341.8
+
+### Fixed
+
+- **Merge hold:** an API merge whose path is in a variable is refused whatever quote stands in a comment or a heredoc before it (`# land the PR's head`) or in a `${...}` or a `case` in a `$(...)` beside it (`-f t="${t%'"'}"`), after two backslashes before `$'...'`, and in PowerShell after a quoted value that ends in a backslash (`"C:\x\"`).
+- **Merge hold:** the line after a comment that ends in a backslash, in an escaped backslash or in a mark that only another shell reads as a line continuation, is read as a command of its own, so a push or a merge there is seen.
+- **Merge hold:** a merge behind a `cd` or a wrapper option that moves the folder is refused also when a line continuation cuts the word (`sudo --ch\` and `dir ../x` on the next line) or the option is shortened (`env --ch ../x`), and so is one behind a `sudo` login shell (`sudo -iu me`).
+- **Merge hold:** a Claude or Codex launch is read past shortened and grouped wrapper options (`timeout --sig KILL 5`, `nice --adj 5`, `sudo --us me`, `timeout -vs KILL 5`, `env -vu X`, `time -ao f`), `sudo -r`, `-t`, `-c` and `-a`, `doas -a`, options whose value may be left out (`xargs --replace`), those only macOS or FreeBSD has (`xargs -J`), and a group of several commands piped to a shell (`(cat; true) | sh`), after `time` or `!` too. An approved merge behind such an option that only sets a value is no longer refused as unread.
+- **Merge hold:** a read-only `gh` command that names its repository first (`gh --repo o/r pr checks 5`) and is piped into `awk` or another text tool is no longer refused as a merge.
+
+## 3.341.7
+
+### Fixed
+
+- **A clear yes in your own words is a yes:** "Yes, fix them", "yeah let's do it", "1A looks good" and "yes pls" are taken as the plain answer to a governance question, and end "Still go ahead?" at once, instead of being asked about again. That question now also says to answer with a plain A or B.
+- **A yes that holds something back is asked about:** "fix the settings, don't touch the rulesets" (also typed with a phone's curly apostrophe, or as "dont"), "yep, rulesets stay as they are", "fix them tomorrow", "go ahead once the release is out" and "fix them?" are asked about once, quoted whole, before anything is written. "It's fine now, thanks" only says how things are, so it is never taken as a yes.
+- **"Still go ahead?" stays open until you answer it:** once Toolkit asks about a yes that still stands, no later run and no other chat writes before you say yes. Where GitHub cannot be read meanwhile, the message says Toolkit will ask you once it can, not that it uses your answer by itself, and it then does ask.
+- **Your words are quoted in the order you said them:** a "keep governance on" said in another chat before your `1A` is no longer quoted as said after it, and a tap on "C. Keep all on" counts as that answer alone.
+- **A locked Toolkit folder is asked about, not guessed:** where nothing in Toolkit's own folder can be changed, so what you said since could not be saved, an earlier yes is asked about and nothing is written. The first run after this update may ask once more about a yes given before it.
+
 ## 3.341.6
 
 ### Fixed

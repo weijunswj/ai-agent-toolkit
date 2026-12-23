@@ -14,9 +14,12 @@ const { KeptAnswers, OwnerWords } = require('./toolkit-governance-words.cjs');
 const { userStateDirectory } = require('./toolkit-user-state.cjs');
 
 // What the owner is told when a read their answer needs did not finish: the answer is kept, neither used nor
-// refused, and used by itself once a read works and shows nothing changed (owner decision INT-TK421-1775).
+// refused, and used by itself once a read works and shows nothing changed (owner decision INT-TK421-1775), or asked
+// about then (`asks`: AnswerCheck.asksFirst).
 const MERGED_SETTINGS = 'the settings merged for this repository';
-const heldLines = (what, again = false) => [`Your answer is ${again ? 'still ' : ''}kept, not used yet: a read of ${what} ran out of time on this computer (as when it is busy) or failed, so Toolkit cannot tell whether what it showed has changed. Nothing was written.`, 'Toolkit uses it by itself once the read works and shows nothing changed, so it need not be said again. To change it or take it back, just say so here: once you write anything else in this chat, Toolkit asks you once before it uses it.'];
+const heldLines = (what, { again = false, asks = false } = {}) => [`Your answer is ${again ? 'still ' : ''}kept, not used yet: a read of ${what} ran out of time on this computer (as when it is busy) or failed, so Toolkit cannot tell whether what it showed has changed. Nothing was written.`, asks
+  ? 'Once the read works, Toolkit asks you whether it still goes ahead, and writes nothing before you say yes. To change it or take it back, just say so here.'
+  : 'Toolkit uses it by itself once the read works and shows nothing changed, so it need not be said again. To change it or take it back, just say so here: once you write anything else in this chat, Toolkit asks you once before it uses it.'];
 
 // ---- an answer against what stands now ----
 
@@ -114,15 +117,15 @@ class ChatReplies {
   }
 
   // Notes the question whether `answer` still goes ahead (toolkit-governance-later-words.cjs), open for the owner's next
-  // reply: the answer waits with it. `entry` is its spent ticket; for yeses that stand (`kinds`), what was shown now
+  // reply: the answer waits with it. `entry` is its spent ticket, `kind` what it is a yes to; for yeses that stand (`kinds`), what was shown now
   // (`state`, `reference`, `parts`). False where it could not be noted.
-  ask({ entry = null, answer = 'yes', kinds = null, state = null, reference = null, parts = null }) {
+  ask({ entry = null, answer = 'yes', kind = null, kinds = null, state = null, reference = null, parts = null }) {
     const question = `${governanceBank.STILL_PREFIX}${crypto.randomBytes(5).toString('hex')}`;
     try {
       const about = entry || { epoch: this.epoch(), repository_mark: this.#epochs.repository(state.repository_id), repository_id: state.repository_id, root: state.root, bank_reference: reference, shown_parts: parts, kinds };
       if (!this.session || !about.epoch) return false;
       // `asked` is the mark the question is put under: what was said between it and the reply counts too.
-      this.#kept.keep(this.session, { ...about, question, asked: this.words.mark(about.repository_id) }, answer);
+      this.#kept.keep(this.session, { ...about, about: kind, asks: false, question, asked: this.words.mark(about.repository_id) }, answer);
       return this.#tickets.shown(this.session, { epoch: about.epoch, repositoryMark: about.repository_mark ?? null, repositoryId: about.repository_id, root: about.root, bankReference: question });
     } catch { return false; }
   }

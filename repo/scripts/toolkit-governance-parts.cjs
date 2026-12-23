@@ -367,7 +367,7 @@ function owedOf(registryOptions, repository) {
 const YES_KINDS = Object.freeze(['settings', 'update', 'copies']);
 const YES_HASH = /^[0-9a-f]{16}$/;
 const cleanYes = yes => (yes && YES_HASH.test(String(yes.of)) && Number.isFinite(Date.parse(yes.at || '')) && yes.parts && typeof yes.parts === 'object' && Object.values(yes.parts).every(value => YES_HASH.test(String(value)))
-  ? { of: yes.of, parts: yes.parts, words: typeof yes.words === 'string' ? yes.words : null, at: yes.at } : null);
+  ? { of: yes.of, parts: yes.parts, words: typeof yes.words === 'string' ? yes.words : null, ...(yes.asked === true ? { asked: true } : {}), at: yes.at } : null);
 function recordYes(registryOptions, repositoryId, kind, yes, { now = new Date() } = {}) {
   if (typeof repositoryId !== 'string' || !repositoryId || !YES_KINDS.includes(kind)) return null;
   const kept = yes && cleanYes({ ...yes, at: now.toISOString() });
@@ -382,7 +382,7 @@ function recordYes(registryOptions, repositoryId, kind, yes, { now = new Date() 
 
 // The yes of `kind` saved for the repository with `repositoryId`: { of, parts, words, at } or null. Local read
 // only; any failure is null, so nothing is taken as yes that cannot be read. `words` is the mark it was given
-// under (toolkit-governance-words.cjs).
+// under (toolkit-governance-words.cjs), and `asked` is there while the owner is asked whether it still goes ahead.
 function yesOf(registryOptions, repositoryId, kind) {
   try { return cleanYes(read(registryOptions).repositories[repositoryId]?.yes?.[kind]); } catch { return null; }
 }

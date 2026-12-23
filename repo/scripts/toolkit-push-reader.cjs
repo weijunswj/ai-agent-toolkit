@@ -943,7 +943,7 @@ function readPushes(command, { folder, confirmed = true, shell = null } = {}) {
     const shells = shell === 'posix' ? [false] : shell === 'powershell' ? [true] : [false, true];
     return { readings: shells.map((powershell) => new PushReader(text, { powershell, shell, ...place }).read()), refusal: '' };
   } catch (error) {
-    return { readings: [], refusal: unreadableMessage(error instanceof Unreadable ? error.message : error?.code === 'SHELL_BRACE_LIMIT' ? 'brace lists that are too many or too deep to read' : 'an error while reading it') };
+    return { readings: [], refusal: unreadableMessage(error instanceof Unreadable ? error.message : error?.code === 'SHELL_BRACE_LIMIT' ? 'brace lists that are too many or too deep to read' : error?.code === 'SHELL_READ_STUCK' ? 'a place its reader could not get past' : 'an error while reading it') };
   }
 }
 
