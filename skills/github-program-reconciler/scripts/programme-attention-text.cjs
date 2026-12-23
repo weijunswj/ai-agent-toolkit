@@ -66,7 +66,7 @@ function formatAttention(result) {
     lines.push(...formatBodyDiagnostics(entry.diagnostics));
   }
   if (result.kept?.count) lines.push('', `Kept answers: ${result.kept.count} (${result.kept.disposed} disposed, ${result.kept.acknowledged} acknowledged), off the list; a finding raised again takes its answer back.`);
-  if (result.findings.length) lines.push('', 'The controller answers each new finding in this turn: fix it, or ack --finding <id> --next <step> [--due <time>], or dispose --finding <id> --reason <text>. An overdue promise goes to the owner once, with the exact step.');
+  if (result.findings.length) lines.push('', 'The controller answers each new finding in this turn: fix it, or ack --finding <id> --next <step> [--due <time>], or dispose --finding <id> --reason <text>. One that only its work answers refuses both and names that work. An overdue promise goes to the owner once, with the exact step.');
   return `${lines.join('\n')}\n`;
 }
 

@@ -189,11 +189,16 @@
   "$defs": {
     "knownFindingCode": { "enum": ["ISSUE_MISSING", "NATIVE_PARENT_UNEXPECTED", "NATIVE_CHILD_UNKNOWN", "DEPENDENCY_IMPLIES_PARENT", "PR_HEAD_MOVED", "CHECKS_RED", "READY_TO_CLOSE", "CHILD_STATE_CONFLICT", "CLOSED_WITHOUT_ACCEPTANCE", "CHILD_REOPENED", "CHILD_ADDED", "SETUP_TASK_FILED", "PR_WITHOUT_TASK", "PR_SCAN_HELD", "CLOSING_COMMENT_MISSING", "MANAGED_BLOCK_BROKEN", "BODY_TOO_LARGE", "PAGE_LAYOUT_HELD", "BODY_NEAR_LIMIT", "BODY_OVER_BUDGET", "ARCHIVE_COMMENT_UNTRUSTED", "ARCHIVE_SECTION_UNSAFE", "PASS_STOPPED", "TRACE_UNLINKED", "TRACE_SUPERSEDED_UNMARKED", "TASK_IDLE", "TASK_MERGED_OPEN", "PR_UNTRACKED", "COMPLETED_PR_MISSING", "PR_DISCOVERY_INCOMPLETE", "RETURN_CAPTURED", "STALE_ASSIGNMENT", "JOURNAL_ERROR", "JOURNAL_INVALID", "CLASS_LEGACY", "RELEASE_UPDATE_FAILED", "QUEUE_NUMBER_DUE", "DEPENDENCY_CYCLE", "DUPLICATE_HIERARCHY", "NEEDS_PLACEMENT", "CLOSED_PARENT_OPEN_CHILD", "INVENTORY_INCOMPLETE", "ATTENTION_FULL", "SWEEP_TASK_UNREADABLE", "STATE_BRANCH_BUSY", "GRAPHQL_REFUSED", "SWEEP_STUCK", "CLOUD_LAYOUT_STALE", "CHILD_NOT_NATIVE", "BLOCKS_MISSING", "BLOCK_BEHIND", "PR_NAV_MISSING", "NEXT_ACTION_STALE", "UNBLOCKED", "BLOCKER_DEAD", "BLOCKER_LOOP", "BLOCKER_CLOSED", "BLOCKER_WHOLE_TASK", "BLOCKER_CHAIN_STUCK", "WAIT_AGED", "BOARD_ROW_STALE", "BLOCKED_RECHECK", "AGENT_UAT_UNSTARTED", "OWNER_OK_CLOSE", "PAGE_SHAPE", "POLISH_CAP", "ROWS_UNTICKED", "CLOSED_ROWS_UNTICKED", "ROWS_CLAIM", "ROWS_EDITED", "ROWS_LOST", "FREEZE_HELD", "GATE_LEFT_OPEN", "DONE_WHEN_ROWS_MISSING", "LIMIT_NOT_HOLDING", "CLOSE_DUE", "PR_UNOWNED", "PR_RED_UNOWNED", "BOT_PR_OPEN", "DEPENDENCY_PR_OWNER", "TRAIN_BOARD_DUE", "LAND_DUE", "MERGE_WAIT_IDLE", "REVIEW_DUE", "MAIN_RED", "HANDOVER_STALE", "VISIBILITY_CHANGED"] },
     "rowsFacts": {
-      "type": "object", "description": "ROWS_UNTICKED: the merged pull requests it was raised for and the rows each settled; more counts what was left out.", "additionalProperties": false, "required": ["list"],
+      "type": "object", "description": "ROWS_UNTICKED: the merged pull requests it was raised for and the rows each settled; more counts what was left out. notes: a comment with a rows line found but not counted, its link and the reason, never its words, with the record ID series that counts (series) where the reason is its ID. comments: the last pass could not read the task's comments.", "additionalProperties": false, "required": ["list"],
       "properties": {
         "list": { "type": "array", "minItems": 1, "maxItems": 10, "items": { "type": "object", "additionalProperties": false, "required": ["pr", "why"], "properties": {
           "pr": { "type": "integer", "minimum": 1 }, "why": { "enum": ["unlined", "unticked", "shared"] }, "rows": { "type": "array", "minItems": 1, "maxItems": 20, "items": { "type": "integer", "minimum": 1 } }, "more": { "type": "integer", "minimum": 1 } } } },
-        "more": { "type": "integer", "minimum": 1 }
+        "more": { "type": "integer", "minimum": 1 },
+        "notes": { "type": "array", "minItems": 1, "maxItems": 10, "items": { "type": "object", "additionalProperties": false, "required": ["pr", "why", "url"], "properties": {
+          "pr": { "type": "integer", "minimum": 1 }, "why": { "enum": ["author", "early", "untagged", "other_series", "above", "several", "unnamed", "unreadable"] },
+          "series": { "type": "string", "pattern": "^[A-Za-z0-9._-]{1,40}$" },
+          "url": { "type": "string", "pattern": "^https://github\\.com/[A-Za-z0-9_-]{1,39}/[A-Za-z0-9._-]{1,100}/issues/[1-9][0-9]{0,8}#issuecomment-[1-9][0-9]{0,15}$" } } } },
+        "comments": { "const": "unread" }
       }
     },
     "boardFacts": {

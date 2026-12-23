@@ -614,7 +614,7 @@ test('red-first (G2 M1 on PR 1737, round 2): a single-task or holder pass keeps 
 // #1467 row 7 (seen 3 Dec 2026 on another governed repository: four rows read "Agent: UAT on PR #<n> owed,
 // started" for up to 2.5 days with no finding): an agent UAT recorded STARTED is work in progress for a
 // day; past that, or with no start time recorded, BOARD_ROW_STALE names it so the controller answers with
-// the result, a restart or a reason. Red on 67a402f: no check, the row stood unseen.
+// the result or a restart. Red on 67a402f: no check, the row stood unseen.
 test('red-first (#1467): an agent UAT started more than a day ago with no result raises BOARD_ROW_STALE', () => {
   const f = fixture([]);
   // The store a binding that reads `private.agent_uat.at` opens (openStore): each new run is stamped.
@@ -629,7 +629,7 @@ test('red-first (#1467): an agent UAT started more than a day ago with no result
   assert.equal(f.waiting(2), 'Agent: UAT on PR #1579 owed, started');
   assert.deepEqual(f.open('BOARD_ROW_STALE'), [2]);
   assert.match(report.findings.find(entry => entry.code === 'BOARD_ROW_STALE').detail,
-    /but its agent UAT at aaaaaaa started \d{4}-\d{2}-\d{2} \d{2}:\d{2} SGT and has no result after 24 hours: record its result, restart it, or dispose with the reason$/);
+    /but its agent UAT at aaaaaaa started \d{4}-\d{2}-\d{2} \d{2}:\d{2} SGT and has no result after 24 hours: record its result or restart it$/);
   // A restart (a new run, so a new start time) clears it.
   record('evidence/uat/REPORT-2.md');
   f.time(epoch + 26 * HOUR); f.run();
