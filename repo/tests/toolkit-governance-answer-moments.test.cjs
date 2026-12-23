@@ -6,6 +6,7 @@
 // answer mean is toolkit-governance-owner-phrases.test.cjs's.
 
 const assert = require('node:assert/strict');
+const crypto = require('node:crypto');
 const fs = require('node:fs');
 const path = require('node:path');
 const test = require('node:test');
@@ -108,28 +109,35 @@ test('red-first: a yes that stands and was asked about waits for the owner\'s wo
 
 // ---- row 186: nothing in Toolkit's own folder can be changed ----
 
-// Whether `file` can still be changed: a folder by a new file in it, a file by being opened to add to it.
-function changeable(file) {
+// Whether `file` can still be changed: a folder by a new file in it (`made` keeps one that cannot be removed again), a file
+// by being opened to add to it.
+function changeable(file, made) {
   const stat = fs.statSync(file, { throwIfNoEntry: false });
   if (!stat) return false;
-  const folder = stat.isDirectory(), probe = folder ? path.join(file, 'try') : file;
+  const probe = stat.isDirectory() ? path.join(file, `try-${crypto.randomUUID()}`) : file;
   try { fs.closeSync(fs.openSync(probe, 'a')); } catch { return false; }
-  if (folder) fs.rmSync(probe, { force: true });
+  if (probe !== file) try { fs.rmSync(probe); } catch { made.push(probe); }
   return true;
 }
-// Locks `folder` and all in it against writes and deletes, for real; gives what unlocks it. On Windows CI words were
-// once saved in there all the same, so it is set again until every file and folder holds.
+// Locks `folder` and all in it against writes and deletes, for real; gives what unlocks it. On Windows CI a folder in there
+// still took new files right after the lock was set, so it is set on each file and folder, until all of them hold.
 function lock(folder) {
   const all = fs.readdirSync(folder, { recursive: true, withFileTypes: true }).map(entry => path.join(entry.parentPath, entry.name));
   if (process.platform === 'win32') {
-    const icacls = (...args) => { const done = runProbe({ file: 'icacls', args: [folder, ...args] }, { timeoutMs: 60000, maxPrograms: 4 }); assert.equal(done.status, 0, done.stderr || done.stdout); };
+    const icacls = (file, ...args) => { const done = runProbe({ file: 'icacls', args: [file, ...args] }, { timeoutMs: 60000, maxPrograms: 4 }); assert.equal(done.status, 0, done.stderr || done.stdout); return done.stdout; };
+    const made = [];
+    const unlock = () => { icacls(folder, '/remove:d', '*S-1-1-0', '/T'); for (const probe of made) fs.rmSync(probe, { force: true }); };
     let open = [folder, ...all];
     for (let tries = 0; open.length && tries < 5; tries += 1) {
-      icacls('/deny', '*S-1-1-0:(OI)(CI)(WD,AD,WEA,WA,DE,DC)');
-      open = [folder, ...all].filter(changeable);
+      icacls(folder, '/deny', '*S-1-1-0:(OI)(CI)(WD,AD,WEA,WA,DE,DC)', '/T');
+      open = [folder, ...all].filter(file => changeable(file, made));
     }
-    assert.deepEqual(open, [], 'the folder is locked, with all in it');
-    return () => icacls('/remove:d', '*S-1-1-0');
+    if (open.length) {
+      const rights = icacls(open[0]);
+      unlock();
+      assert.fail(`${open.length} of ${all.length + 1} files and folders can still be changed, the first with these rights: ${rights}`);
+    }
+    return unlock;
   }
   const modes = [folder, ...all].map(file => [file, fs.statSync(file).mode]);
   for (const [file, mode] of modes.toReversed()) fs.chmodSync(file, mode & 0o555);
