@@ -672,6 +672,7 @@
             "repo/tests/programme-status.test.cjs",
             "repo/tests/programme-sweep-parity.test.cjs",
             "repo/tests/programme-takeover-versions.test.cjs",
+            "repo/tests/programme-pr-page.test.cjs",
             "repo/tests/programme-task-layout.test.cjs",
             "repo/tests/refresh-shard-timings.test.cjs",
             "repo/tests/remove-temp-folder.test.cjs",
