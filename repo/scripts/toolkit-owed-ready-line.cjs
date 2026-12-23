@@ -28,8 +28,8 @@ function taskOf(assignment) {
 
 // The pull requests a gate launch is for, from the first of these that names any: the `pr<N>` parts of its
 // Assignment id (assignmentPrs), the pull requests its Assignment line names in plain text ("PR 1891", "pull
-// request #1891"), its `Job: PR <n>` line (these three are the ones it states: statedPrs), then every pull request link
-// in its brief; none when it names none. PR 1974 G2 M3: the 8 Dec
+// request #1891"), its `Job: PR <n>` line, the merge train it reviews (trainOf; these four are the ones it states:
+// statedPrs), then, for any gate but a train's review, every pull request link in its brief; none when it names none. PR 1974 G2 M3: the 8 Dec
 // 2026 review g2-1808-s6 named PR 1891 only in plain text ("Assignment: g2-1808-s6 (issue ...#1808, PR 1891,
 // round 1, full review)"), so it matched no builder and the ready line said its review had not started while it
 // ran. A plain mention elsewhere in the brief is not read (PR 2079 G2 M2): a brief that cites a sibling ("builds
@@ -42,14 +42,29 @@ const jobPrs = text => (match => (match ? [Number(match[1])] : []))(/^[ \t]*`?Jo
 const PLAIN_PR = /(?<![\w-])(?:pr|pull request)[ \t]*#?(\d+)(?!\w)/gi;
 const plainPrs = text => [...new Set([...String(text || '').matchAll(PLAIN_PR)].map(match => Number(match[1])))];
 const parsedBrief = brief => require('./toolkit-gate-route.cjs').parseBrief(brief, { opening: false });
+const TASK_LINE = /^[ \t]*(?:[-*][ \t]+)?(?:\*\*)?Task:.*$/im;
+const taskLine = brief => TASK_LINE.exec(String(brief || ''))?.[0] ?? '';
+// The merge train a review is of, as { pr }, null for its number where the brief gives none, or null for any other gate:
+// its id says so (`g2-7-train40`, `g2-train-40`, `g2t-7-next-train`), or its Job or Task line opens on it ("a delta review
+// of merge train PR 40", "Task: #7 merge train PR 40 (members ...)"). It states that pull request and links its members',
+// which are other builds' work (PR 2307 G2 M1).
+const TRAIN_ID = /^(?:g2t-|g2[a-z]?-(?:\d+-)?train(\d+)|g2[a-z]?-train-(\d+))/i;
+const TRAIN_LINE = /\b(?:review|recheck|check|delta) of (?:the )?(?:merge )?train (?:PR|pull request)[ \t]*#?(\d+)\b|^\W*Task:[ \t]*[^#\n]{0,80}#\d+[ \t]*(?:\([^)\n]*\))?[ \t]*:?[ \t]*(?:the )?(?:merge )?train (?:PR|pull request)[ \t]*#?(\d+)\b/im;
+function trainOf(brief) {
+  const { assignment, job } = parsedBrief(brief);
+  const id = TRAIN_ID.exec(assignmentId(assignment));
+  const line = TRAIN_LINE.exec(`Job: ${job ?? ''}\n${taskLine(brief)}`);
+  const number = id?.[1] ?? id?.[2] ?? line?.[1] ?? line?.[2];
+  return id || line ? { pr: number ? Number(number) : null } : null;
+}
 function statedPrs(brief) {
   const { assignment, job } = parsedBrief(brief);
-  for (const found of [assignmentPrs(assignmentId(assignment)), plainPrs(assignment)]) if (found.length) return found;
-  return jobPrs(`Job: ${job ?? ''}`);
+  for (const found of [assignmentPrs(assignmentId(assignment)), plainPrs(assignment), jobPrs(`Job: ${job ?? ''}`)]) if (found.length) return found;
+  return [trainOf(brief)?.pr].filter(Boolean);
 }
 function launchPrs(brief) {
   const stated = statedPrs(brief);
-  if (stated.length || Object.hasOwn(NEXT_GATE, require('./toolkit-gate-route.cjs').declaredGate(parsedBrief(brief)))) return stated;
+  if (stated.length || trainOf(brief) || Object.hasOwn(NEXT_GATE, require('./toolkit-gate-route.cjs').declaredGate(parsedBrief(brief)))) return stated;
   return [...new Set([...String(brief || '').matchAll(/github\.com\/[\w.-]+\/[\w.-]+\/pull\/(\d+)\b/g)].map(match => Number(match[1])))];
 }
 
@@ -177,4 +192,4 @@ function readyLine({ entry, launch, turns, quiet, transcript, own, cover, gates 
   return { item: { key: `ready:${key}:${parked ? parked.session : unsure.length ? 'unmatched' : ''}`, section: 'ready', parked: Boolean(parked) || unsure.length > 0, unmatched: unsure.length > 0, ...tell(prs), prs, tell, builder: entry.session, since } };
 }
 
-module.exports = Object.freeze({ NEXT_GATE, assignmentId, firstClosing, launchPrs, messagePrs, plainPrs, readyLine, reports, statedPrs, taskOf });
+module.exports = Object.freeze({ NEXT_GATE, assignmentId, firstClosing, launchPrs, messagePrs, plainPrs, readyLine, reports, statedPrs, taskLine, taskOf, trainOf });

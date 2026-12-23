@@ -9,7 +9,7 @@
 //
 // It reads only the briefs, pull requests and chats it is given. Where they do not say which build, it says so.
 
-const { NEXT_GATE, assignmentId, messagePrs, statedPrs, taskOf } = require('./toolkit-owed-ready-line.cjs');
+const { NEXT_GATE, assignmentId, messagePrs, plainPrs, statedPrs, taskLine, taskOf, trainOf } = require('./toolkit-owed-ready-line.cjs');
 
 // The gate whose work each gate takes on.
 const BEFORE = Object.freeze(Object.fromEntries(Object.entries(NEXT_GATE).map(([gate, { next }]) => [next, gate])));
@@ -19,7 +19,6 @@ const BEFORE = Object.freeze(Object.fromEntries(Object.entries(NEXT_GATE).map(([
 // follows: "the recheck after round 1 by g2-7-lanes".
 const MADE_BY = /\b(?:built by|planned by|builder|planner)[ \t]*:?[ \t]+[`*]*(g[01][a-z]?-\d[\w.-]*)/gi;
 const ROUND_BY = /\bby[ \t]+[`*]*(g2[a-z]?-\d[\w.-]*)/gi;
-const TASK_LINE = /^[ \t]*(?:[-*][ \t]+)?(?:\*\*)?Task:.*$/im;
 const idsIn = (text, pattern) => [...new Set([...String(text).matchAll(pattern)].map(match => match[1].toLowerCase().replace(/[.-]+$/, '')))];
 
 // The slice an assignment id names (`g1-7-lanes` and `g2-7-lanes-2` are both `lanes`), or '' for a neutral id: numbers,
@@ -27,15 +26,17 @@ const idsIn = (text, pattern) => [...new Set([...String(text).matchAll(pattern)]
 const sliceOf = id => String(id).toLowerCase().replace(/^[a-z]+\d*[a-z]*-\d+/, '').split('-').filter(part => part && !/^(?:\d+|r\d+|pr\d+)$/.test(part)).join('-');
 const idOf = item => assignmentId(item.assignment).toLowerCase();
 
-// What a brief says of the work it is for: { prs, makers, rounds }: the pull requests it states, never one it only
-// links, and, from its Assignment, Job and Task lines alone (the rest may mention the builds beside it), the builds (or
-// plans) it names and the earlier rounds it follows.
+// What a brief says of the work it is for: { prs, makers, rounds, others, train }: the pull requests it states, never one
+// it only links; from its Assignment, Job and Task lines alone (the rest may mention the builds beside it), the builds (or
+// plans) it names and the earlier rounds it follows; whether its Task line gives a pull request (`others`); and whether it
+// is a merge train's review (`train`).
 function workNamed(brief) {
   const { declaredGate, parseBrief } = require('./toolkit-gate-route.cjs');
   const parsed = parseBrief(brief, { opening: false });
   const before = { G1: 'g0', G2: 'g1' }[declaredGate(parsed)];
-  const lines = [parsed.assignment, parsed.job, TASK_LINE.exec(String(brief || ''))?.[0]].filter(Boolean).join('\n');
-  return { prs: statedPrs(brief), makers: before ? idsIn(lines, MADE_BY).filter(id => id.startsWith(before)) : [], rounds: idsIn(lines, ROUND_BY) };
+  const lines = [parsed.assignment, parsed.job, taskLine(brief)].filter(Boolean).join('\n');
+  return { prs: statedPrs(brief), makers: before ? idsIn(lines, MADE_BY).filter(id => id.startsWith(before)) : [], rounds: idsIn(lines, ROUND_BY),
+    others: plainPrs(taskLine(brief)).length > 0, train: trainOf(brief) !== null };
 }
 
 class BuildLinks {
@@ -52,11 +53,13 @@ class BuildLinks {
     return task === null ? [] : this.#launches.filter(other => other.gate === BEFORE[item.gate] && taskOf(other.assignment) === task);
   }
 
-  // The builds a gate chat (or a start of one: { gate, assignment, work, prs, at }) is for, as { by, builds, maybe }. The
-  // first of these that tells decides: the pull request it states, the build it names, the earlier round it follows, the
-  // slice in its assignment id, a pull request it only links, then the only build at work when it was parked (`alone`).
-  // `by` is null where none tells, and `maybe` holds the builds it may then be for. Builds that share a pull request
-  // (a second builder took it over) are one.
+  // The builds a gate chat (or a start of one: { gate, assignment, work, prs, at }) is for, as { by, builds, maybe }. A
+  // merge train's review is no build's (`train`). Else the first of these that tells decides: the pull request it states,
+  // the build it names, the earlier round it follows, the slice in its assignment id, a pull request it only links whose
+  // build goes on, then the task's only build (`alone`). That last one is a guess, so it holds only where no other build of
+  // the task is parked or at work, and the brief links and its Task line gives no pull request (PR 2307 G2 M1). `by` is null
+  // where none tells, and `maybe` holds the builds it may then be for. Builds that share a pull request (a second builder
+  // took it over) are one.
   of(item) { return this.#find(item, new Set()); }
   #find(item, seen) {
     if (this.#found.has(item)) return this.#found.get(item);
@@ -66,6 +69,7 @@ class BuildLinks {
     return found;
   }
   #read(item, seen) {
+    if (item.work.train) return { by: 'train', builds: [], maybe: [] };
     const all = this.ofTask(item);
     const { prs, makers, rounds } = item.work;
     const match = (by, builds) => ({ by, builds: all.filter(build => builds.includes(build) || this.#prsOf(build).some(number => builds.some(other => this.#prsOf(other).includes(number)))), maybe: [] });
@@ -81,14 +85,14 @@ class BuildLinks {
     const open = prs.length ? all.filter(build => !this.#prsOf(build).length) : all;
     const slice = sliceOf(idOf(item));
     const links = prs.length ? [] : item.prs;
-    const told = one('slice', slice ? open.filter(build => sliceOf(idOf(build)) === slice) : []) || one('link', having(links));
+    const told = one('slice', slice ? open.filter(build => sliceOf(idOf(build)) === slice) : []) || one('link', having(links).filter(build => this.#goesOn(build)));
     if (told) return told;
-    const running = open.filter(build => !build.held && this.#goesOn(build));
-    const base = running.length ? running : open.filter(build => !build.held && !this.#gone(build));
-    const before = base.filter(build => build.at < item.at);
-    const pool = before.length ? before : base;
-    if (pool.length === 1 && !links.length) return match('alone', pool);
-    return pool.length ? { by: null, builds: [], maybe: pool } : { by: prs.length ? 'pr' : null, builds: [], maybe: [] };
+    const live = all.filter(build => !this.#gone(build) && (build.held || this.#goesOn(build)));
+    const pool = live.length ? live : all.filter(build => !build.held && !this.#gone(build));
+    const alone = pool.some(build => build.held || !open.includes(build)) || links.length || item.work.others ? null : one('alone', pool);
+    if (alone) return alone;
+    const maybe = pool.filter(build => open.includes(build));
+    return { by: prs.length && !maybe.length ? 'pr' : null, builds: [], maybe };
   }
 }
 

@@ -20,13 +20,15 @@ function assignmentPrs(assignment) {
 // moved past its last passing review, needing a delta review (`landing.moved`), while no review of that head
 // is assigned or running. A review counts when it started after that PASS was written: a G2 this chat
 // launched whose brief names the pull request (launchPrs; held ones too, archived ones not), or an open G2
-// assignment recorded on this computer (an id starting g2) whose id names pr<N>, or names no pull request and
-// whose task is the one the attention cache's builders give for it (one naming another pull request is that one's,
-// such as a train review beside the task's own), or a G2 start for it that waits for the owner's next message (`cover`,
+// assignment recorded on this computer (an id starting g2) whose id, or the brief of the launch it was recorded for,
+// names pr<N>, or where neither names a pull request, whose task is the one the attention cache's builders give for it
+// (one naming another pull request is that one's, such as a train review beside the task's own), or a G2 start for it that waits for the owner's next message (`cover`,
 // toolkit-claude-waiting-launches.cjs coverOf, #2069 S2). `covered` holds the `<pr>:<head>` pairs a ready line
 // already names, so one pull request is never named twice. A head whose check got no answer (`unread`, why) is
 // not known to need one: `unfinished` names it with the two commits to compare by hand, and it is never in `items`.
-function movedHeads({ repository, landing, transcript, recorded, cache, covered, cover }) {
+// `assignmentId` reads the id of an Assignment line (toolkit-owed-ready-line.cjs, which requires this file).
+function movedHeads({ repository, landing, transcript, recorded, cache, covered, cover, assignmentId }) {
+  const launchedFor = assignment => transcript.launches.filter(launch => assignmentId(launch.assignment) === assignment).flatMap(launch => launch.prs);
   const items = [];
   const unread = [];
   for (const entry of landing.moved || []) {
@@ -35,7 +37,7 @@ function movedHeads({ repository, landing, transcript, recorded, cache, covered,
     const after = at => !Number.isFinite(since) || at > since;
     const task = (cache?.builders || []).find(builder => builder.pr === entry.number)?.issue ?? null;
     const launched = transcript.launches.some(launch => launch.gate === 'G2' && launch.prs.includes(entry.number) && !transcript.archived.includes(launch.session) && after(launch.at));
-    const forThis = ({ assignment, issue }) => { const named = assignmentPrs(assignment); return named.length ? named.includes(entry.number) : task !== null && issue === task; };
+    const forThis = ({ assignment, issue }) => { const named = [assignmentPrs(assignment), launchedFor(assignment)].find(prs => prs.length) || []; return named.length ? named.includes(entry.number) : task !== null && issue === task; };
     const assigned = (recorded || []).some(record => !record.closed && /^g2/i.test(record.assignment) && forThis(record) && after(Date.parse(record.at)));
     if (launched || assigned || cover?.review(entry.number, since)) continue;
     if (entry.unread) { unread.push(entry); continue; }
@@ -101,6 +103,9 @@ function freeSlots({ repository, cache, landing, loadReport, liveLanes, cover, g
   const out = { items: [], notes: [], picked: false, held: [] };
   if (!landing.read || !Array.isArray(landing.open)) return out;
   const builds = cache?.lanes?.builds;
+  // A ready pull request holds its own task whether or not the builds with none could be read.
+  const report = loadReport(Array.isArray(builds) ? builds : []);
+  out.held = report.held;
   if (!Array.isArray(builds)) {
     // A cache with no lanes part at all (NOT_RECORDED: never written by a Toolkit that keeps lanes, or held by
     // the cloud sweep) says nothing, as the free-lane check says nothing until a merge waits; lanes an older
@@ -109,8 +114,6 @@ function freeSlots({ repository, cache, landing, loadReport, liveLanes, cover, g
     out.notes.push({ kind: 'cache:builds', text: `free build slots were not checked: the attention cache does not hold the builds the open-PR cap counts (${cache?.lanes ? 'an older Toolkit wrote it, or it had more builds than it keeps' : heldWhy(cache?.lanes_unknown)})` });
     return out;
   }
-  const report = loadReport(builds);
-  out.held = report.held;
   const free = report.cap - report.count;
   if (free <= 0) return out;
   const plural = (n, word) => `${n} ${word}${n === 1 ? '' : 's'}`;
@@ -142,8 +145,9 @@ function freeSlots({ repository, cache, landing, loadReport, liveLanes, cover, g
 
 // The cache's picks a build or plan may be named for, lowest queue number first: never a task whose earlier work is not
 // finished (its own ready pull request waits to land, `held`, or its own waits for the owner's merge card), nor one the
-// sweep names to start stacked.
+// sweep names to start stacked. None while the open pull requests were not read, since that cannot be told then.
 function nextBuilds({ cache, landing, held = [] }) {
+  if (!landing.read) return [];
   const stacked = new Set((cache?.net || []).filter(entry => entry.code === 'MERGE_WAIT_IDLE' && ['new', 'acknowledged'].includes(entry.state)).map(entry => entry.issue));
   return (cache?.lanes?.picks || []).filter(entry => !stacked.has(entry.issue) && !(landing.ownerWait || []).includes(entry.pr) && !held.includes(entry.issue));
 }

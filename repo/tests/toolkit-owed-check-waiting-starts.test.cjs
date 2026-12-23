@@ -148,6 +148,17 @@ test('#2069 S2 G0 4: a delta review whose start waits is not asked for again', t
   // PR 2106 G2d L5: nor does a waiting review of another pull request.
   const other = moved(fx => refuse(fx, 'G2 PR 22', ['Gate: G2', ROUTE.replace('host-verified', 'owner-claude REVIEWER'), 'Assignment: g2-11-pr22'], 1));
   assert.match(sectionOf(other, MOVED), /- PR #21 moved from its G2 PASS/, said(other));
+  // PR 2307 G2 M1, siblings: nor one of a merge train that links it as a member, nor a review of the task's other pull
+  // request at work under an id that names none.
+  const LINK = 'https://github.com/toolkit-test-fixture/owed/pull/21';
+  const train = moved(fx => refuse(fx, 'G2 train', ['Gate: G2', ROUTE.replace('host-verified', 'owner-claude REVIEWER'), 'Assignment: g2-11-train40', `Members: ${LINK}`], 1));
+  assert.match(sectionOf(train, MOVED), /- PR #21 moved from its G2 PASS/, said(train));
+  const beside = prs => moved(fx => {
+    fx.builders = [{ issue: 11, pr: 21, builder: 'a'.repeat(32), at: iso(NOW - 9 * HOUR) }];
+    fx.launch(51, { gate: 'G2', hoursAgo: 1, brief: `Assignment: g2-11-8\nJob: PR ${prs}` }).record(51, 'g2-11-8', { issue: 11 });
+  });
+  assert.match(sectionOf(beside(22), MOVED), /- PR #21 .*moved from its G2 PASS/);
+  assert.equal(sectionOf(beside(21), MOVED), '');
 });
 
 // INT-TK2069-1 (owner, 14 Dec 2026, Q1 A): the line "Starts on your next message: ..." shows at every turn end
@@ -410,6 +421,17 @@ test('red-first (#1808 row 254): a review started for one build never ends the w
   start('Review A', 'g2-7-1', 'g1-7-a', 3.9, true);
   opens(fx, { owner: true, hoursAgo: 3 });
   start('Review B', 'g2-7-2', 'g1-7-b', 2.9, false);
+  opens(fx, { owner: true, hoursAgo: 0.5 }).writeTranscript().desktop().net([]);
+  assert.match(sectionOf(fx.run(), MISSED), /- "Review A", denied by/);
+});
+
+test('red-first (PR 2307 G2 M1, siblings): a merge train\'s review started later never ends a build\'s waiting review', t => {
+  const fx = fixture(t).controller();
+  opens(fx, { owner: true, hoursAgo: 4 });
+  const start = (title, id, task, hoursAgo, refused) => fx.call({ name: 'mcp__ccd_session__start_session', hoursAgo, error: refused, result: refused ? DENIED : 'Started session "x" (session_id: local_00000000-0000-4000-9000-000000000091, name: x). It runs on its own.', input: { initiation: 'user_asked', title, prompt: [...REVIEW, `Assignment: ${id}`, task].join('\n') } });
+  start('Review A', 'g2-7-1', 'Task: #7 (owner/repo).', 3.9, true);
+  opens(fx, { owner: true, hoursAgo: 3 });
+  start('Train', 'g2-7-2', 'Task: #7 (owner/repo) merge train PR 40 (members PR 32 and PR 34).', 2.9, false);
   opens(fx, { owner: true, hoursAgo: 0.5 }).writeTranscript().desktop().net([]);
   assert.match(sectionOf(fx.run(), MISSED), /- "Review A", denied by/);
 });

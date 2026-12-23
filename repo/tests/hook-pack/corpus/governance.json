@@ -5920,7 +5920,8 @@
           "Ready for the next gate (2):",
           "- PR #5 (#7) is ready for review at ccccccc; its review G2 lanes (session_id local_00000000-0000-4000-8000-000000000005) is parked with no go-ahead",
           "- PR #6 (#7) is ready for review at ccccccc; its review G2 answers (session_id local_00000000-0000-4000-8000-000000000004) is parked with no go-ahead",
-          "The assign of a build or plan checks the queue order again, as for any start: if it refuses, send no go-ahead and leave the chat parked."
+          "where each task it names can take no more lanes, run it again with the reason in `--queue-full`, as the refusal prints it, then send the go-ahead",
+          "Never leave the lane empty over it."
         ],
         "context_excludes": ["no reviewer matched"]
       },
@@ -5976,6 +5977,180 @@
         "context_excludes": ["local_00000000-0000-4000-8000-000000000004", "local_00000000-0000-4000-8000-000000000005", "its review has not started"]
       },
       "note": "Neither brief says its build, so no chat is named.",
+      "status": "pass"
+    },
+    {
+      "id": "GOV.owed-check-ready-review-named-build-first",
+      "source": "PR 2307 G2 M1: a review that did not say its build, parked first, was named for the build that returned instead of that build's own",
+      "hosts": ["claude"],
+      "event": "Stop",
+      "payload": { "stop_hook_active": false },
+      "kind": "state",
+      "fixture": {
+        "repo": { "governance": "enabled", "name": "owed" },
+        "attention_net": [],
+        "transcript": [
+          { "type": "assistant", "timestamp": "{minutes_ago:90}", "sessionId": "hook-pack", "message": { "role": "assistant", "stop_reason": "tool_use", "content": [{ "type": "tool_use", "id": "toolu_start_1", "name": "mcp__ccd_session__start_session", "input": { "initiation": "user_asked", "title": "G1 lanes", "prompt": "Gate: G1\nRoute: owner-claude BUILDER fixture-model/high\nAssignment: g1-7-lanes\nBuild it." } }] } },
+          { "type": "user", "timestamp": "{minutes_ago:90}", "sessionId": "hook-pack", "message": { "role": "user", "content": [{ "type": "tool_result", "tool_use_id": "toolu_start_1", "content": [{ "type": "text", "text": "Started session \"G1 lanes\" (session_id: local_00000000-0000-4000-8000-000000000002, name: fixture-2). It runs on its own." }] }] } },
+          { "type": "assistant", "timestamp": "{minutes_ago:89}", "sessionId": "hook-pack", "message": { "role": "assistant", "stop_reason": "tool_use", "content": [{ "type": "tool_use", "id": "toolu_start_2", "name": "mcp__ccd_session__start_session", "input": { "initiation": "user_asked", "title": "G2 train", "prompt": "Gate: G2\nRoute: owner-claude REVIEWER fixture-model/high\nAssignment: g2-7-8\nTask: #7 merge train PR 40 (members PR 32 and PR 34): the short delta review of the one file both change.\nFirst turn: reply only READY, then stop. The controller sends the go-ahead." } }] } },
+          { "type": "user", "timestamp": "{minutes_ago:89}", "sessionId": "hook-pack", "message": { "role": "user", "content": [{ "type": "tool_result", "tool_use_id": "toolu_start_2", "content": [{ "type": "text", "text": "Started session \"G2 train\" (session_id: local_00000000-0000-4000-8000-000000000003, name: fixture-3). It runs on its own." }] }] } },
+          { "type": "assistant", "timestamp": "{minutes_ago:88}", "sessionId": "hook-pack", "message": { "role": "assistant", "stop_reason": "tool_use", "content": [{ "type": "tool_use", "id": "toolu_start_3", "name": "mcp__ccd_session__start_session", "input": { "initiation": "user_asked", "title": "G2 unsure", "prompt": "Gate: G2\nRoute: owner-claude REVIEWER fixture-model/high\nAssignment: g2-7-1\nFirst turn: reply only READY, then stop. The controller sends the go-ahead." } }] } },
+          { "type": "user", "timestamp": "{minutes_ago:88}", "sessionId": "hook-pack", "message": { "role": "user", "content": [{ "type": "tool_result", "tool_use_id": "toolu_start_3", "content": [{ "type": "text", "text": "Started session \"G2 unsure\" (session_id: local_00000000-0000-4000-8000-000000000004, name: fixture-4). It runs on its own." }] }] } },
+          { "type": "assistant", "timestamp": "{minutes_ago:87}", "sessionId": "hook-pack", "message": { "role": "assistant", "stop_reason": "tool_use", "content": [{ "type": "tool_use", "id": "toolu_start_4", "name": "mcp__ccd_session__start_session", "input": { "initiation": "user_asked", "title": "G2 lanes", "prompt": "Gate: G2\nRoute: owner-claude REVIEWER fixture-model/high\nAssignment: g2-7-2\nTask: #7 rows 1 and 2, built by g1-7-lanes.\nFirst turn: reply only READY, then stop. The controller sends the go-ahead." } }] } },
+          { "type": "user", "timestamp": "{minutes_ago:87}", "sessionId": "hook-pack", "message": { "role": "user", "content": [{ "type": "tool_result", "tool_use_id": "toolu_start_4", "content": [{ "type": "text", "text": "Started session \"G2 lanes\" (session_id: local_00000000-0000-4000-8000-000000000005, name: fixture-5). It runs on its own." }] }] } }
+        ],
+        "desktop_sessions": [
+          { "isArchived": false, "prs": [{ "prNumber": 5, "state": "OPEN", "repo": "toolkit-test-fixture/hook-pack-owed", "own": true }], "completedTurns": 2, "cliSessionId": "22222222-2222-4222-8222-000000000002", "lastTurnEdgeAt": "{minutes_ago:30}", "latestUserFrameAt": "{minutes_ago:60}" },
+          { "isArchived": false, "prs": [], "completedTurns": 1, "cliSessionId": "22222222-2222-4222-8222-000000000003", "lastTurnEdgeAt": "{minutes_ago:88}", "latestUserFrameAt": "{minutes_ago:89}" },
+          { "isArchived": false, "prs": [], "completedTurns": 1, "cliSessionId": "22222222-2222-4222-8222-000000000004", "lastTurnEdgeAt": "{minutes_ago:87}", "latestUserFrameAt": "{minutes_ago:88}" },
+          { "isArchived": false, "prs": [], "completedTurns": 1, "cliSessionId": "22222222-2222-4222-8222-000000000005", "lastTurnEdgeAt": "{minutes_ago:86}", "latestUserFrameAt": "{minutes_ago:87}" }
+        ],
+        "side_transcripts": {
+          "22222222-2222-4222-8222-000000000002": [
+            { "type": "user", "isMeta": true, "origin": { "kind": "peer", "from": "local_00000000-0000-4000-8000-000000000001", "name": "Controller" }, "message": { "role": "user", "content": "Build it." }, "timestamp": "{minutes_ago:50}" },
+            { "type": "assistant", "message": { "role": "assistant", "content": [{ "type": "tool_use", "id": "toolu_side_1", "name": "Bash", "input": { "command": "git push origin toolkit/x" } }] }, "timestamp": "{minutes_ago:45}" },
+            { "type": "user", "message": { "role": "user", "content": [{ "type": "tool_result", "tool_use_id": "toolu_side_1", "content": "ok" }] }, "timestamp": "{minutes_ago:45}" },
+            { "type": "assistant", "message": { "role": "assistant", "content": [{ "type": "text", "text": "Ready for review.\n\n```toolkit-return\nreturn_id: g1-r1\nverdict_requested: READY_FOR_G2\nat_head: cccccccccccccccccccccccccccccccccccccccc\nnext_action: review it\nblockers: none\n```" }] }, "timestamp": "{minutes_ago:31}" }
+          ]
+        }
+      },
+      "expect": {
+        "decision": "deny",
+        "reason": "toolkit-owed-check-hook",
+        "context_contains": [
+          "- PR #5 (#7) is ready for review at ccccccc; its review G2 lanes (session_id local_00000000-0000-4000-8000-000000000005) is parked with no go-ahead"
+        ],
+        "context_excludes": [
+          "no reviewer matched",
+          "local_00000000-0000-4000-8000-000000000003) is parked with no go-ahead",
+          "local_00000000-0000-4000-8000-000000000004) is parked with no go-ahead"
+        ]
+      },
+      "note": "A merge train's review and one that says nothing were parked before the review that names the build.",
+      "status": "pass"
+    },
+    {
+      "id": "GOV.owed-check-ready-review-unsure-beside-a-parked-build",
+      "source": "PR 2307 G2 M1: with one build of a task at work, a review that did not say its build was taken for it although another build of the task was parked",
+      "hosts": ["claude"],
+      "event": "Stop",
+      "payload": { "stop_hook_active": false },
+      "kind": "state",
+      "fixture": {
+        "repo": { "governance": "enabled", "name": "owed" },
+        "attention_net": [],
+        "transcript": [
+          { "type": "assistant", "timestamp": "{minutes_ago:90}", "sessionId": "hook-pack", "message": { "role": "assistant", "stop_reason": "tool_use", "content": [{ "type": "tool_use", "id": "toolu_start_1", "name": "mcp__ccd_session__start_session", "input": { "initiation": "user_asked", "title": "G1 lanes", "prompt": "Gate: G1\nRoute: owner-claude BUILDER fixture-model/high\nAssignment: g1-7-lanes\nBuild it." } }] } },
+          { "type": "user", "timestamp": "{minutes_ago:90}", "sessionId": "hook-pack", "message": { "role": "user", "content": [{ "type": "tool_result", "tool_use_id": "toolu_start_1", "content": [{ "type": "text", "text": "Started session \"G1 lanes\" (session_id: local_00000000-0000-4000-8000-000000000002, name: fixture-2). It runs on its own." }] }] } },
+          { "type": "assistant", "timestamp": "{minutes_ago:89}", "sessionId": "hook-pack", "message": { "role": "assistant", "stop_reason": "tool_use", "content": [{ "type": "tool_use", "id": "toolu_start_2", "name": "mcp__ccd_session__start_session", "input": { "initiation": "user_asked", "title": "G1 board", "prompt": "Gate: G1\nRoute: owner-claude BUILDER fixture-model/high\nAssignment: g1-7-board\nFirst turn: reply only READY, then stop. The controller sends the go-ahead." } }] } },
+          { "type": "user", "timestamp": "{minutes_ago:89}", "sessionId": "hook-pack", "message": { "role": "user", "content": [{ "type": "tool_result", "tool_use_id": "toolu_start_2", "content": [{ "type": "text", "text": "Started session \"G1 board\" (session_id: local_00000000-0000-4000-8000-000000000003, name: fixture-3). It runs on its own." }] }] } },
+          { "type": "assistant", "timestamp": "{minutes_ago:88}", "sessionId": "hook-pack", "message": { "role": "assistant", "stop_reason": "tool_use", "content": [{ "type": "tool_use", "id": "toolu_start_3", "name": "mcp__ccd_session__start_session", "input": { "initiation": "user_asked", "title": "G2 unsure", "prompt": "Gate: G2\nRoute: owner-claude REVIEWER fixture-model/high\nAssignment: g2-7-1\nFirst turn: reply only READY, then stop. The controller sends the go-ahead." } }] } },
+          { "type": "user", "timestamp": "{minutes_ago:88}", "sessionId": "hook-pack", "message": { "role": "user", "content": [{ "type": "tool_result", "tool_use_id": "toolu_start_3", "content": [{ "type": "text", "text": "Started session \"G2 unsure\" (session_id: local_00000000-0000-4000-8000-000000000004, name: fixture-4). It runs on its own." }] }] } }
+        ],
+        "desktop_sessions": [
+          { "isArchived": false, "prs": [{ "prNumber": 5, "state": "OPEN", "repo": "toolkit-test-fixture/hook-pack-owed", "own": true }], "completedTurns": 2, "cliSessionId": "22222222-2222-4222-8222-000000000002", "lastTurnEdgeAt": "{minutes_ago:30}", "latestUserFrameAt": "{minutes_ago:60}" },
+          { "isArchived": false, "prs": [], "completedTurns": 1, "cliSessionId": "22222222-2222-4222-8222-000000000003", "lastTurnEdgeAt": "{minutes_ago:88}", "latestUserFrameAt": "{minutes_ago:89}" },
+          { "isArchived": false, "prs": [], "completedTurns": 1, "cliSessionId": "22222222-2222-4222-8222-000000000004", "lastTurnEdgeAt": "{minutes_ago:87}", "latestUserFrameAt": "{minutes_ago:88}" }
+        ],
+        "side_transcripts": {
+          "22222222-2222-4222-8222-000000000002": [
+            { "type": "user", "isMeta": true, "origin": { "kind": "peer", "from": "local_00000000-0000-4000-8000-000000000001", "name": "Controller" }, "message": { "role": "user", "content": "Build it." }, "timestamp": "{minutes_ago:50}" },
+            { "type": "assistant", "message": { "role": "assistant", "content": [{ "type": "tool_use", "id": "toolu_side_1", "name": "Bash", "input": { "command": "git push origin toolkit/x" } }] }, "timestamp": "{minutes_ago:45}" },
+            { "type": "user", "message": { "role": "user", "content": [{ "type": "tool_result", "tool_use_id": "toolu_side_1", "content": "ok" }] }, "timestamp": "{minutes_ago:45}" },
+            { "type": "assistant", "message": { "role": "assistant", "content": [{ "type": "text", "text": "Ready for review.\n\n```toolkit-return\nreturn_id: g1-r1\nverdict_requested: READY_FOR_G2\nat_head: cccccccccccccccccccccccccccccccccccccccc\nnext_action: review it\nblockers: none\n```" }] }, "timestamp": "{minutes_ago:31}" }
+          ]
+        }
+      },
+      "expect": {
+        "decision": "deny",
+        "reason": "toolkit-owed-check-hook",
+        "context_contains": [
+          "- PR #5 (#7) is ready for review at ccccccc; no reviewer matched: 1 review of #7 is parked and does not say which build it is for."
+        ],
+        "context_excludes": [
+          "local_00000000-0000-4000-8000-000000000004) is parked with no go-ahead"
+        ]
+      },
+      "note": "The review may be the parked build's, so no chat is named.",
+      "status": "pass"
+    },
+    {
+      "id": "GOV.owed-check-review-linking-merged-work-kept",
+      "source": "PR 2307 G2 L1: a parked review that links a merged pull request as background was listed as finished while its builder worked",
+      "hosts": ["claude"],
+      "event": "Stop",
+      "payload": { "stop_hook_active": false },
+      "kind": "state",
+      "fixture": {
+        "repo": { "governance": "enabled", "name": "owed" },
+        "attention_net": [],
+        "transcript": [
+          { "type": "assistant", "timestamp": "{minutes_ago:95}", "sessionId": "hook-pack", "message": { "role": "assistant", "stop_reason": "tool_use", "content": [{ "type": "tool_use", "id": "toolu_start_1", "name": "mcp__ccd_session__start_session", "input": { "initiation": "user_asked", "title": "G1 old", "prompt": "Gate: G1\nRoute: owner-claude BUILDER fixture-model/high\nAssignment: g1-7-old\nBuild it." } }] } },
+          { "type": "user", "timestamp": "{minutes_ago:95}", "sessionId": "hook-pack", "message": { "role": "user", "content": [{ "type": "tool_result", "tool_use_id": "toolu_start_1", "content": [{ "type": "text", "text": "Started session \"G1 old\" (session_id: local_00000000-0000-4000-8000-000000000002, name: fixture-2). It runs on its own." }] }] } },
+          { "type": "assistant", "timestamp": "{minutes_ago:90}", "sessionId": "hook-pack", "message": { "role": "assistant", "stop_reason": "tool_use", "content": [{ "type": "tool_use", "id": "toolu_start_2", "name": "mcp__ccd_session__start_session", "input": { "initiation": "user_asked", "title": "G1 lanes", "prompt": "Gate: G1\nRoute: owner-claude BUILDER fixture-model/high\nAssignment: g1-7-lanes\nBuild it." } }] } },
+          { "type": "user", "timestamp": "{minutes_ago:90}", "sessionId": "hook-pack", "message": { "role": "user", "content": [{ "type": "tool_result", "tool_use_id": "toolu_start_2", "content": [{ "type": "text", "text": "Started session \"G1 lanes\" (session_id: local_00000000-0000-4000-8000-000000000003, name: fixture-3). It runs on its own." }] }] } },
+          { "type": "assistant", "timestamp": "{minutes_ago:88}", "sessionId": "hook-pack", "message": { "role": "assistant", "stop_reason": "tool_use", "content": [{ "type": "tool_use", "id": "toolu_start_3", "name": "mcp__ccd_session__start_session", "input": { "initiation": "user_asked", "title": "G2 next", "prompt": "Gate: G2\nRoute: owner-claude REVIEWER fixture-model/high\nAssignment: g2-7-1\nIt follows https://github.com/toolkit-test-fixture/hook-pack-owed/pull/33.\nFirst turn: reply only READY, then stop. The controller sends the go-ahead." } }] } },
+          { "type": "user", "timestamp": "{minutes_ago:88}", "sessionId": "hook-pack", "message": { "role": "user", "content": [{ "type": "tool_result", "tool_use_id": "toolu_start_3", "content": [{ "type": "text", "text": "Started session \"G2 next\" (session_id: local_00000000-0000-4000-8000-000000000004, name: fixture-4). It runs on its own." }] }] } }
+        ],
+        "desktop_sessions": [
+          { "isArchived": true, "prs": [{ "prNumber": 33, "state": "MERGED", "repo": "toolkit-test-fixture/hook-pack-owed", "own": true }], "completedTurns": 2, "cliSessionId": "22222222-2222-4222-8222-000000000002", "lastTurnEdgeAt": "{minutes_ago:30}", "latestUserFrameAt": "{minutes_ago:60}" },
+          { "isArchived": false, "prs": [], "completedTurns": 2, "cliSessionId": "22222222-2222-4222-8222-000000000003", "lastTurnEdgeAt": "{minutes_ago:60}", "latestUserFrameAt": "{minutes_ago:30}" },
+          { "isArchived": false, "prs": [], "completedTurns": 1, "cliSessionId": "22222222-2222-4222-8222-000000000004", "lastTurnEdgeAt": "{minutes_ago:87}", "latestUserFrameAt": "{minutes_ago:88}" }
+        ],
+        "side_transcripts": {
+          "22222222-2222-4222-8222-000000000003": [
+            { "type": "user", "isMeta": true, "origin": { "kind": "peer", "from": "local_00000000-0000-4000-8000-000000000001", "name": "Controller" }, "message": { "role": "user", "content": "Build it." }, "timestamp": "{minutes_ago:50}" },
+            { "type": "assistant", "message": { "role": "assistant", "content": [{ "type": "tool_use", "id": "toolu_side_1", "name": "Bash", "input": { "command": "git push origin toolkit/x" } }] }, "timestamp": "{minutes_ago:45}" },
+            { "type": "user", "message": { "role": "user", "content": [{ "type": "tool_result", "tool_use_id": "toolu_side_1", "content": "ok" }] }, "timestamp": "{minutes_ago:45}" }
+          ]
+        },
+        "gate_records": [
+          { "issue": 7, "assignment": "g1-7-lanes", "session": "local_00000000-0000-4000-8000-000000000003" }
+        ]
+      },
+      "expect": {
+        "decision": "deny",
+        "reason": "toolkit-owed-check-hook",
+        "context_contains": [
+          "- 1 at work: "
+        ],
+        "context_excludes": [
+          "parked and never used"
+        ]
+      },
+      "note": "The builder of the next rows is at work, so its review still waits. The turn end stops only for that builder.",
+      "status": "pass"
+    },
+    {
+      "id": "GOV.owed-check-parked-build-kept-while-lanes-unread",
+      "source": "PR 2307 G2 L2: a build parked for two days was listed as finished when part of the lanes could not be read",
+      "hosts": ["claude"],
+      "event": "Stop",
+      "payload": { "stop_hook_active": false },
+      "kind": "state",
+      "fixture": {
+        "repo": { "governance": "enabled", "name": "owed" },
+        "attention_net": [],
+        "lanes": { "in_use": 0, "picks": [], "builds": [] },
+        "transcript": [
+          { "type": "assistant", "timestamp": "{minutes_ago:3000}", "sessionId": "hook-pack", "message": { "role": "assistant", "stop_reason": "tool_use", "content": [{ "type": "tool_use", "id": "toolu_start_1", "name": "mcp__ccd_session__start_session", "input": { "initiation": "user_asked", "title": "G1 board", "prompt": "Gate: G1\nRoute: owner-claude BUILDER fixture-model/high\nAssignment: g1-7-board\nFirst turn: reply only READY, then stop. The controller sends the go-ahead." } }] } },
+          { "type": "user", "timestamp": "{minutes_ago:3000}", "sessionId": "hook-pack", "message": { "role": "user", "content": [{ "type": "tool_result", "tool_use_id": "toolu_start_1", "content": [{ "type": "text", "text": "Started session \"G1 board\" (session_id: local_00000000-0000-4000-8000-000000000002, name: fixture-2). It runs on its own." }] }] } }
+        ],
+        "desktop_sessions": [
+          { "isArchived": false, "prs": [], "completedTurns": 1, "cliSessionId": "22222222-2222-4222-8222-000000000002", "lastTurnEdgeAt": "{minutes_ago:2999}", "latestUserFrameAt": "{minutes_ago:3000}" }
+        ]
+      },
+      "expect": {
+        "decision": "deny",
+        "reason": "toolkit-owed-check-hook",
+        "context_contains": [
+          "- Not checked live: whether the work of parked chats and ready builds is still open"
+        ],
+        "context_excludes": [
+          "parked and never used"
+        ]
+      },
+      "note": "The cache holds no blocked tasks and no chats at work: not read, which is no \"nothing left to start\". The turn end stops only for the read of the task, which the fixture does not answer.",
       "status": "pass"
     },
     {

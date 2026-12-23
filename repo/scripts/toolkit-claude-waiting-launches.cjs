@@ -264,15 +264,15 @@ function heldStart(denied, own, made) {
 // The other names `entry`'s gate was tried under, once each.
 const othersOf = (names, entry) => [...new Set(names)].filter(name => name !== nameOf(entry));
 // Whether two starts are for the same gate of the same task: 'same' on a pull request both name, 'maybe' where a
-// brief names none, else null. Two that name different builds are never the same.
+// brief names none, else null. Two that name different builds are never the same, nor are a merge train's review and a build's.
 function sameGate(entry, made) {
   const { taskOf, launchPrs } = require('./toolkit-owed-ready-line.cjs');
   if (!entry.gate || entry.gate !== made.gate || taskOf(entry.assignment) === null || taskOf(entry.assignment) !== taskOf(made.assignment)) return null;
   const [mine, theirs] = [launchPrs(entry.brief), launchPrs(made.brief)];
   if (!mine.length || !theirs.length) {
     const { workNamed } = require('./toolkit-owed-builds.cjs');
-    const [ours, others] = [workNamed(entry.brief).makers, workNamed(made.brief).makers];
-    return ours.length && others.length && !ours.some(id => others.includes(id)) ? null : 'maybe';
+    const [ours, others] = [workNamed(entry.brief), workNamed(made.brief)];
+    return ours.train !== others.train || (ours.makers.length && others.makers.length && !ours.makers.some(id => others.makers.includes(id))) ? null : 'maybe';
   }
   return mine.some(number => theirs.includes(number)) ? 'same' : null;
 }

@@ -567,7 +567,7 @@ const FORMAT_NOTE = 'the Claude desktop app\'s session files are not in the form
 // went on past their first turn.
 function finishedSideSessions(self, env, deps) {
   const files = sessionFiles(env, deps);
-  const none = note => ({ due: [], archived: new Set(), movedOn: new Set(), started: [], note });
+  const none = note => ({ due: [], archived: new Set(), movedOn: new Set(), unread: new Set(), started: [], note });
   if (files.length > SESSION_FILES_MAX) return none(`there are over ${SESSION_FILES_MAX} desktop session files, so finished side sessions were not checked`);
   const ownFile = files.find(file => path.basename(file) === `${self}.json`);
   if (!ownFile) return none('this session\'s own file was not found among the Claude desktop app\'s session files, so finished side sessions were not checked');
@@ -575,18 +575,18 @@ function finishedSideSessions(self, env, deps) {
   try { own = JSON.parse(fs.readFileSync(ownFile, 'utf8')); } catch { return none(FORMAT_NOTE); }
   if (own?.sessionId !== self || typeof own.isArchived !== 'boolean' || !Number.isFinite(own.createdAt)) return none(FORMAT_NOTE);
   const due = [];
-  const archived = new Set();
-  const movedOn = new Set();
+  // `unread`: the sessions whose file is there but could not be read this time, so nothing takes them as ended.
+  const [archived, movedOn, unread] = [new Set(), new Set(), new Set()];
   const started = [];
   for (const file of files) {
     if (file === ownFile) continue;
     // A file last written before this session started cannot be a session it started.
-    try { if (fs.statSync(file).mtimeMs < own.createdAt) continue; } catch { continue; }
-    let text;
-    try { text = fs.readFileSync(file, 'utf8'); } catch { continue; }
-    if (!text.includes(self)) continue;
     let doc;
-    try { doc = JSON.parse(text); } catch { continue; }
+    try {
+      if (fs.statSync(file).mtimeMs < own.createdAt) continue;
+      const text = fs.readFileSync(file, 'utf8');
+      doc = text.trimEnd().endsWith('}') && !text.includes(self) ? null : JSON.parse(text);
+    } catch (error) { if (error.code !== 'ENOENT') unread.add(path.basename(file, '.json')); continue; }
     if (doc?.spawnedFrom?.sessionId !== self) continue;
     if (typeof doc.isArchived !== 'boolean' || (doc.prs !== undefined && !Array.isArray(doc.prs)) || !CLAUDE_SESSION.test(String(doc.sessionId))) return none(FORMAT_NOTE);
     if (doc.isArchived) archived.add(doc.sessionId);
@@ -613,7 +613,7 @@ function finishedSideSessions(self, env, deps) {
     if (!(Number(doc.lastTurnEdgeAt) >= Number(doc.latestUserFrameAt || 0))) continue;
     due.push({ session: doc.sessionId, title: oneLine(doc.spawnedFrom.title || doc.title), prs: doc.prs.map(pr => Number(pr.prNumber)).filter(Number.isInteger) });
   }
-  return { due, archived, movedOn, started, note: null };
+  return { due, archived, movedOn, unread, started, note: null };
 }
 
 // ---- the owed list ---------------------------------------------------------------------------------
@@ -1031,7 +1031,7 @@ function owedList({ root, repository, transcript, cache, cacheModule, refreshing
   // A moved head with no review running (#1808, INT-TK421-1703), after the ready lines it defers to.
   if (controller && landing.moved?.length) {
     const covered = new Set(items.flatMap(item => item.covers || []));
-    const heads = movedHeads({ repository, landing, transcript, recorded, cache, covered, cover });
+    const heads = movedHeads({ repository, landing, transcript, recorded, cache, covered, cover, assignmentId });
     items.push(...heads.items);
     for (const head of heads.unfinished) unread.live(head.what, head);
   }

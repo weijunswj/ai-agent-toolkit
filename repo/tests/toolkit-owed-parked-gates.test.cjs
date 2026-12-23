@@ -8,6 +8,7 @@
 // message advice over a temp home, checkout, transcripts and desktop files (support/owed-check-fixture.cjs).
 
 const assert = require('node:assert/strict');
+const fs = require('node:fs');
 const test = require('node:test');
 
 const waiting = require('../scripts/toolkit-claude-waiting-launches.cjs');
@@ -292,16 +293,27 @@ test('red-first (#1808 row 245): builds are parked in queue order until as many 
   };
   const full = { ...LANES, in_use: 9, builds: [1, 2, 3, 4, 5, 6, 7, 8, 9].map(n => ({ issue: 70 + n, pr: null })) };
   assert.match(items(asked(1, { lanes: full, set: ready })), /#40 \(assignment id g1-40-1\)/, 'its own ready pull request waits');
+  // PR 2307 G2 L2, siblings: so too where the builds could not be read, and nobody is named while the pull requests could not.
+  assert.match(items(asked(1, { set: ready })), /#40 \(assignment id g1-40-1\)/, 'the builds were not read');
+  assert.equal(items(asked(1, { set: fx => fx.github.intercept(() => ({ status: 502, json: {} })) })), '', 'GitHub was not read');
   // The lane cap is never said.
   assert.doesNotMatch(asked(7), /\b7\b|live lanes|lane cap/);
 });
 
 test('red-first (#1808 row 245): the go-ahead of a parked build goes through the queue order check of any start', t => {
   const { GO_AHEAD } = require('../scripts/toolkit-owed-parked-gates.cjs');
-  assert.match(GO_AHEAD, /assign its id to the task, then send its go-ahead .* The assign of a build or plan checks the queue order again, as for any start: if it refuses, send no go-ahead and leave the chat parked\./);
-  // The assign itself: a new build of a task with a lower one ahead of it is refused, whichever free id it was parked under.
+  assert.match(GO_AHEAD, /assign its id to the task, then send its go-ahead .* The assign of a build or plan checks the queue order again, as for any start\./);
+  // The assign itself: a new build of a task with a lower one ahead of it is refused, whichever free id it was parked under,
+  // and takes the reason as its answer, as the go-ahead says (PR 2307 G2 L3: it said to leave the chat parked there).
   const { refuseOutOfOrder } = require('../../skills/github-program-reconciler/scripts/programme-gate-start.cjs');
-  assert.throws(() => refuseOutOfOrder({ issue: 40, role: 'G1', newWork: true, again: 'assign' }, () => ({ number: 4, ahead: [{ issue: 30, number: 3 }] })), /#30/);
+  const assign = queueFull => refuseOutOfOrder({ issue: 40, role: 'G1', newWork: true, again: 'assign', queueFull }, () => ({ own: 4, ahead: [{ issue: 30, number: 3 }] }));
+  let refusal;
+  assert.throws(() => assign(null), error => { refusal = error; return true; });
+  assert.match(refusal.message, /#30 .* run assign --queue-full "30=<why>"/);
+  assert.match(assign('30=its pull request waits to land'), /#30 its pull request waits to land/);
+  for (const word of [refusal.code, '--queue-full']) assert.ok(GO_AHEAD.includes(`\`${word}\``), word);
+  assert.match(GO_AHEAD, /where each task it names can take no more lanes, run it again with the reason in `--queue-full`, as the refusal prints it, then send the go-ahead; where one can take a lane, start the next plan or build of that task instead, a parked one first\. Never leave the lane empty over it\./);
+  assert.doesNotMatch(GO_AHEAD, /if it refuses, send no go-ahead/);
   // One told to go with no assign is named until it has one: nothing gets it past the check in silence.
   const fx = opens(fixture(t).controller(), 'peer', 5);
   gate(fx, 60, 'G1', 'g1-40-1', { held: true });
@@ -945,9 +957,92 @@ test('red-first (#1808 row 246): a build parked for days is listed only once its
     fx.writeTranscript().net([]).desktop({ createdAt: NOW - 90 * HOUR }, [builder(60, { prs: [], completedTurns: 1 })]);
     return items(sectionOf(fx.run(), SIDE));
   };
-  const lanes = picks => ({ in_use: 1, picks, chores: { items: [], count: 0 }, held: [], builds: null });
+  const lanes = (picks, parts = {}) => ({ in_use: 1, picks, chores: { items: [], count: 0 }, held: [], builds: [], blocked: [], working: [], ...parts });
   assert.equal(run(lanes([{ issue: 11, pr: null }])), '');
   assert.match(run(lanes([])), /Gate 60: .* no go-ahead came in 50 hours$/);
+  // PR 2307 G2 L2: lanes, or a part of them, that could not be read are no "no work left", nor is a full list of next tasks.
+  assert.equal(run(null), '', 'no lanes read');
+  for (const part of ['held', 'builds', 'blocked', 'working']) assert.equal(run(lanes([], { [part]: null })), '', `${part} not read`);
+  const { OPEN_PR_CAP } = require('../../skills/github-program-reconciler/scripts/landing-route.cjs');
+  assert.equal(run(lanes(Array.from({ length: OPEN_PR_CAP }, (_, index) => ({ issue: 70 + index, pr: null })))), '', 'the list stops at the build slots');
+});
+
+// PR 2307 G2 M1: a review that says nothing of its build was taken for the build that returned, before that build's own.
+const TRAIN = 'Task: #11 (toolkit-test-fixture/owed) merge train PR 40 (members PR 32 and PR 34, both already passed): the short delta review of the one file both change.';
+const namedFor = fx => /PR #21 \(#11\).*; its review Gate (\d+) \(session_id/.exec(items(sectionOf(fx.run(), READY)))?.[1] ?? null;
+test('red-first (PR 2307 G2 M1): the review whose brief names the build that returned goes first, never one of other work parked before it', t => {
+  const one = reviews => namedFor(twoBuilds(t, { ids: ['g1-11-lanes'], ready: [1], then: reviews }));
+  const own = fx => parkedReview(fx, 52, 'g2-11-9', 'Task: #11 rows 1 and 2, built by g1-11-lanes.', 3);
+  assert.equal(one(fx => [parkedReview(fx, 51, 'g2-11-train40', TRAIN, 3.5), own(fx)]), '52', 'a merge train');
+  assert.equal(one(fx => [parkedReview(fx, 51, 'g2-11-8', '', 3.5), own(fx)]), '52', 'one that says nothing');
+  assert.equal(one(fx => [parkedReview(fx, 51, 'g2-11-8', '', 3.5), parkedReview(fx, 52, 'g2-11-lanes', '', 3)]), '52', 'by its slice');
+  // A recheck parked for later still waits its turn.
+  assert.equal(one(fx => [parkedReview(fx, 51, 'g2-11-8', '', 3.5), parkedReview(fx, 52, 'g2r-11-9', 'Task: #11, built by g1-11-lanes.', 3)]), '51');
+  // Two builds at work: the other's review was parked just before that build started, and says so only in its text.
+  const two = reviews => twoBuilds(t, { ids: ['g1-11-a'], ready: [1], then: fx => {
+    const before = parkedReview(fx, 51, 'g2-11-8', 'Task: #11 rows 5 and 6.\nThe go-ahead names the pull request once builder g1-11-b returns.', 3.4);
+    gate(fx, 2, 'G1', 'g1-11-b', { hoursAgo: 3.3 });
+    fx.record(2, 'g1-11-b', { issue: 11 });
+    isWorking(fx, 2);
+    return [builder(2, { prs: [], ...AT_WORK }), before, ...reviews(fx)];
+  } });
+  assert.equal(namedFor(two(fx => [parkedReview(fx, 52, 'g2-11-9', 'Task: #11 rows 1 and 2, built by g1-11-a.', 3)])), '52');
+  assert.match(items(sectionOf(two(() => []).run(), READY)), /PR #21 .*; no reviewer matched: 1 review of #11 is parked and does not say which build it is for/);
+});
+
+test('red-first (PR 2307 G2 M1): a review that does not say its build is the only build\'s, unless another is parked or its Task line gives a pull request', t => {
+  const run = reviews => items(sectionOf(twoBuilds(t, { ids: ['g1-11-lanes'], ready: [1], then: reviews }).run(), READY));
+  assert.match(run(fx => [parkedReview(fx, 51, 'g2-11-8')]), /its review Gate 51 /);
+  const unsure = /no reviewer matched: 1 review of #11 is parked/;
+  assert.match(run(fx => { gate(fx, 60, 'G1', 'g1-11-board', { held: true }); return [builder(60, { prs: [] }), parkedReview(fx, 51, 'g2-11-8')]; }), unsure);
+  assert.match(run(fx => [parkedReview(fx, 51, 'g2-11-8', 'Task: #11: the recheck of PR 40, if it needs one.')]), unsure);
+});
+
+test('red-first (PR 2307 G2 M1): a merge train\'s review is no build\'s review, parked, waiting to start or gone by its go-ahead', t => {
+  const ask = '- the review of PR #21 (#11) (assignment id g2-11-pr21-1): its builder is at work and no review is parked beside it';
+  const FORMS = [['g2-11-train40', TRAIN], ['g2-11-7', TRAIN], ['g2t-11-next-train', ''], ['g2-11-7', 'Job: a delta review of merge train PR 40 at the head the controller names.\nMembers https://github.com/toolkit-test-fixture/owed/pull/21.']];
+  const parked = (id, text) => fx => { gate(fx, 51, 'G2', id, { held: true, hoursAgo: 3, extra: text }); return [builder(51, { prs: [], completedTurns: 1 })]; };
+  const waits = (id, text) => fx => { fx.call({ name: START, hoursAgo: 2, error: true, result: DENIED, input: { title: 'Train', prompt: `Gate: G2\nRoute: owner-claude REVIEWER fixture-model/xhigh\nAssignment: ${id}\n${text}\n${HOLD}` } }); return []; };
+  for (const [id, text] of FORMS) for (const form of [parked, waits]) {
+    assert.equal(items(sectionOf(twoBuilds(t, { ids: ['g1-11-lanes'], by: 'owner', then: form(id, text) }).run(), PARK)), ask, `${id} ${text.slice(0, 30)}`);
+  }
+  // Told to go on the train, it is not the review of a build whose pull request the app does not show yet.
+  const started = twoBuilds(t, { ids: ['g1-11-lanes'], by: 'owner', docs: [{ prs: [] }], then: fx => { const docs = parked(...FORMS[2])(fx); fx.send({ to: CHILD(51), message: 'Go: review PR 40 now.' }, { hoursAgo: 1 }).record(51, FORMS[2][0], { issue: 11 }); return docs; } });
+  assert.match(items(sectionOf(started.run(), PARK)), /^- the review of #11 .*no review is parked beside it$/);
+  // A build about trains is a build, and its review its own.
+  assert.equal(namedFor(twoBuilds(t, { ids: ['g1-11-trains', 'g1-11-b'], ready: [1], then: fx => [parkedReview(fx, 51, 'g2-11-trains', 'Task: #11 rows 3 and 4 (merge train follow-ups).')] })), '51');
+});
+
+test('red-first (PR 2307 G2 L1): a review that links a merged pull request as background is not finished while a build of its task works', t => {
+  const MERGED = { prNumber: 33, state: 'MERGED', repo: 'toolkit-test-fixture/owed', own: true };
+  const BACKGROUND = 'It follows https://github.com/toolkit-test-fixture/owed/pull/33.';
+  // `before`: that pull request's own builder is a chat here too.
+  const run = (id, { before = false, docs = [{ prs: [] }] } = {}) => {
+    const fx = twoBuilds(t, { ids: ['g1-11-lanes'], docs, then: fx2 => {
+      fx2.github.addPr(33, { head: READY_HEAD, state: 'MERGED', merged: true });
+      if (before) gate(fx2, 4, 'G1', 'g1-11-old', { hoursAgo: 4.5 });
+      return [...(before ? [builder(4, { prs: [MERGED] })] : [builder(4, { prs: [MERGED], spawnedFrom: { sessionId: SELF, title: 'Other' } })]), parkedReview(fx2, 61, id, BACKGROUND)];
+    } });
+    return items(sectionOf(fx.run(), SIDE)).split('\n').filter(line => line.includes('Gate 61')).join('\n');
+  };
+  assert.equal(run('g2-11-1'), '');
+  assert.equal(run('g2-11-1', { before: true }), '');
+  // Over once no build of the task goes on, and where the brief states that pull request as its work.
+  const over = `- Gate 61: session_id ${CHILD(61)}, parked and never used: its pull request is merged or closed`;
+  assert.equal(run('g2-11-1', { docs: [{ isArchived: true, prs: [] }] }), over);
+  assert.equal(run('g2-11-pr33-2'), over);
+});
+
+test('red-first (PR 2307 G2 L2, siblings): a builder whose app file cannot be read this time is not an ended one', t => {
+  const run = broken => {
+    const fx = twoBuilds(t, { ids: ['g1-11-lanes'], then: fx2 => [parkedReview(fx2, 61, 'g2-11-9', 'Task: #11, built by g1-11-lanes.')] });
+    const file = require('../scripts/toolkit-claude-desktop-chat.cjs').sessionFiles(fx.deps.env, fx.deps).find(name => name.endsWith(`${CHILD(1)}.json`));
+    if (broken === null) fs.rmSync(file); else fs.writeFileSync(file, broken);
+    return items(sectionOf(fx.run(), SIDE));
+  };
+  assert.equal(run('{"sessionId":'), '', 'cut off mid-write');
+  assert.equal(run(''), '', 'empty for a moment');
+  assert.match(run(null), /Gate 61: .*the work it was parked for ended$/, 'a deleted one is gone');
 });
 
 test('red-first (#1808 row 248): the ready line names only pull requests that are still open', t => {
