@@ -1514,7 +1514,7 @@ function owedCheck(input, deps = {}) {
   const remember = () => {
     const wind = (judged.decision.list ? windDown.after(judged.items, nowMs) : windDown).state;
     return { ...turn.after(judged.decision, judged.items, { liveFailed: unread.liveFailed, slow: gate.slow || cutOff, finishedAt: clock() }), ...(untried.length ? { starts: untried.map(({ name, id }) => ({ name, ...(id ? { id } : {}) })) } : {}),
-      ...waitingLaunches().toKeep(owed, previous, nowMs),...(Object.values(wind).some(value => value !== null) ? { wind_down: wind } : {}) };
+      ...waitingLaunches().toKeep(owed, previous),...(Object.values(wind).some(value => value !== null) ? { wind_down: wind } : {}) };
   };
   const prepared = memory.prepare(remember());
   if (!prepared && says.saved) {

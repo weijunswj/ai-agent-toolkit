@@ -233,6 +233,65 @@ test('red-first (PR 2327 G2 L6): with no time left to look for who opened the tu
   assert.match(fx.card(), HELD);
 });
 
+// The computer's clock may jump while a merge waits (a time change, or a wake with a wrong clock): 400 days ahead, or an
+// hour back. A stored time then says nothing sure, so nothing saved is lost by it and no card is held on it alone.
+const AHEAD = 400 * 24 * 60;
+const jumps = (fx, minutes) => { fx.options.now = () => new Date(Date.now() + minutes * MIN); };
+const LONG_AWAY = [opens(1, 90, 'owner'), ...ends(88), opens(2, 20, 'event'), works(19)];
+test('red-first (PR 2327, clock jumps): a clock put back holds no card on a time still to come, and one put ahead loses none', t => {
+  for (const [name, rows] of [['a tap two minutes before', [...LONG_AWAY, taps(2)]], ['a message two minutes before', [...LONG_AWAY, joins(2)]], ['the owner away', LONG_AWAY]]) {
+    const fx = chat(t, rows);
+    jumps(fx, -60);
+    assert.equal(fx.card(), null, `an hour back, ${name}`);
+    // Ahead, the tap looks old: the card waits, and is named at the owner's next turn whichever way the clock then goes.
+    jumps(fx, AHEAD);
+    assert.match(fx.card(), HELD, `ahead, ${name}`);
+    fx.write(back());
+    assert.match(fx.says('K'), WAITS, name);
+    jumps(fx, 0);
+    assert.match(fx.says('K'), WAITS, `${name}, the clock put right`);
+  }
+  for (const minutes of [AHEAD, -60]) {
+    const fx = chat(t, [opens(1, 30, 'owner'), works(1)]);
+    jumps(fx, minutes);
+    assert.equal(fx.card(), null, 'their own turn, whatever the clock says');
+  }
+});
+
+test('red-first (PR 2327, clock jumps): a merge held before the clock jumped is still there once it is put right', t => {
+  for (const minutes of [AHEAD, -60]) {
+    const fx = chat(t, AWAY);
+    fx.merge();
+    // Held or settled while the clock is wrong, by the turn end too.
+    const { HeldMerges } = require('../scripts/toolkit-claude-held-merge-store.cjs');
+    const store = new HeldMerges(fx.memoryFile, Date.now() + minutes * MIN);
+    store.hold({ repository: 'owner/a', pr: 700, sha: SHA });
+    store.hold({ repository: 'owner/b', pr: 701, sha: SHA });
+    store.settle('owner/a', 700);
+    store.keepOpen('owner/b', []);
+    fx.write(back());
+    assert.match(fx.says('K'), WAITS, String(minutes));
+    assert.doesNotMatch(fx.says('K'), /#70[01]/, 'the settled ones are gone');
+  }
+});
+
+test('red-first (PR 2327, clock jumps): a lock in use holds however far the clock moved, and one lost while it slept saves nothing', t => {
+  const fx = chat(t, AWAY);
+  const lock = takeLock(`${fx.held}.lock`);
+  for (const minutes of [AHEAD, -60]) {
+    const then = new Date(Date.now() - minutes * MIN);
+    fs.utimesSync(`${fx.held}.lock`, then, then);
+    assert.match(fx.card(), /Toolkit could not save it/, String(minutes));
+  }
+  lock.release();
+  const memory = owedCheck.chatMemory('user', { home: fx.home });
+  memory.write({ kept: 1 });
+  const taken = memory.update(() => { fs.writeFileSync(`${fx.memoryFile}.lock`, '{}'); return { kept: 2 }; });
+  assert.equal(taken, false);
+  assert.equal(memory.read().kept, 1);
+  assert.deepEqual(fs.readdirSync(path.dirname(fx.memoryFile)).filter(name => name.endsWith('.tmp')), []);
+});
+
 // ---- waiting session starts ----
 
 const REFUSED = "Start sessions only on the user's own words to you here; this turn runs an automated event, another session's message, or the task another session gave you.";
@@ -390,6 +449,25 @@ test('red-first (#1808 row 188): the last turn end counts however long the turn 
   fx.run();
   assert.match(fx.says({ room: false }), /G1 #6/);
   assert.equal(fx.says({ room: false }), fx.says(), 'the same words');
+});
+
+test('red-first (PR 2327, clock jumps): a dropped start stays dropped, and the last turn end is still found', t => {
+  for (const jump of [400 * 24 * HOUR, -HOUR]) {
+    const fx = startsWait(t, [6, 7]);
+    drop(fx);
+    fx.deps.nowMs = NOW + jump;
+    fx.run();
+    fx.deps.nowMs = NOW;
+    fx.run();
+    for (const said of [fx.says(), fx.says({ room: false })]) {
+      assert.doesNotMatch(said, /G1 #6/, String(jump));
+      assert.match(said, /G1 #7/, String(jump));
+    }
+  }
+  // A later turn stamped before the saved one, as after a clock put back, is not taken for an older one.
+  const fx = startsWait(t, [6]);
+  assert.match(fx.says({ room: false, then: () => turn(fx, 'event', 1.5) }), /G1 #6/, 'an hour back');
+  assert.match(fx.says({ room: false, then: () => turn(fx, 'event', -400 * 24) }), /G1 #6/, 'ahead');
 });
 
 // ---- break list ----

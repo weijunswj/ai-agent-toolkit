@@ -149,7 +149,11 @@ class ChatMemory {
     try {
       const stored = this.read();
       const value = change(stored, !stored && this.kept);
-      return value !== undefined && lock.owns() && this.write(value);
+      if (value === undefined || !this.prepare(value)) return false;
+      // Asked last: a lock held over a long sleep may be another program's by now, which has written since.
+      if (lock.owns()) return this.commit();
+      this.#drop();
+      return false;
     } finally { lock.release(); }
   }
   #lock(waitMs) {

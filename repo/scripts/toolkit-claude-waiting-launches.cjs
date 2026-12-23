@@ -621,7 +621,8 @@ function refusedText(entries, by) {
 // longer says what waits: a start denied since waits under its own brief, so it is not asked for again as a gate
 // nobody tried, nor is one made since asked for twice
 // (PR 2225 G2 M1: a turn interrupted, or whose check crashed or was cut off, saves nothing). Turns, not clocks, decide:
-// the saved turn is found by its number however long it was (#1808 row 188), and only a row older than it ends the look.
+// the saved turn is found by its number however long it was (#1808 row 188), and only a row older than it by number
+// and by time ends the look, since a clock put back stamps later turns earlier.
 function overtaken({ file, sessionId }, mark, until) {
   const [index, opened] = typeof mark?.turn === 'string' ? mark.turn.split(':').map(Number) : [];
   if (!Number.isFinite(opened)) return true;
@@ -634,7 +635,7 @@ function overtaken({ file, sessionId }, mark, until) {
     if (triedIn(row)) started = true;
     if (!turnOpening(row)) continue;
     const at = Date.parse(row.timestamp);
-    if (row.turnPosition.turnIndex === index) { if (at === opened) return false; } else if (started || at < opened) return true;
+    if (row.turnPosition.turnIndex === index) { if (at === opened) return false; } else if (started || (at < opened && row.turnPosition.turnIndex < index)) return true;
   }
 }
 const triedIn = row => row?.type === 'assistant' && Array.isArray(row.message?.content) && row.message.content.some(part => part?.type === 'tool_use' && START.test(String(part.name || '')));
@@ -646,12 +647,13 @@ function leftOut(memory) {
 }
 // The waiting starts a turn end found over, by call id, as that memory holds them.
 const endedOf = memory => (Array.isArray(memory?.ended) ? memory.ended : []);
-// The ones the controller dropped, by call id, kept for the day a refused start waits: { id: { at, reason } }.
-const droppedIn = (memory, nowMs) => Object.fromEntries(Object.entries(memory?.dropped || {}).filter(([, item]) => nowMs - item?.at <= WINDOW_MS));
+// The ones the controller dropped, by call id: { id: { at, reason } }.
+// The newest drops, by count and never by age: a clock that jumped ahead for a while would bring a dropped start back.
+const droppedIn = memory => Object.fromEntries(Object.entries(memory?.dropped || {}).slice(-50));
 const droppedOf = memory => Object.keys(memory?.dropped || {});
 // What a turn end keeps of the starts in that memory: those over, those dropped (from `previous`) and those that wait.
-function toKeep({ ended, waiting }, previous, nowMs) {
-  const dropped = droppedIn(previous, nowMs);
+function toKeep({ ended, waiting }, previous) {
+  const dropped = droppedIn(previous);
   return { ...(ended.length ? { ended } : {}), ...(Object.keys(dropped).length ? { dropped } : {}),
     ...(waiting.length ? { refused: waiting.map(({ title, at, proposal, fallback }) => ({ title, at, ...(proposal ? { proposal } : {}), ...(fallback ? { fallback } : {}) })) } : {}) };
 }
@@ -773,7 +775,7 @@ function main(argv = process.argv.slice(2), { environment = process.env, stdout 
     if (named.length !== 1) { stdout.write(`Not dropped: no waiting start has the ref ${ref}. See them with ${listCommand()}\n`); return 1; }
     const store = require('./toolkit-owed-check-hook.cjs').chatMemory(environment.CLAUDE_CODE_SESSION_ID, { home });
     // Only a turn end of a controller's chat starts that memory, and one that cannot be read is never written over.
-    const saved = store.update(memory => memory && ({ ...memory, dropped: { ...droppedIn(memory, nowMs), [named[0].id]: { at: nowMs, reason: oneLine(reason) } }, refused: (memory.refused || []).filter(entry => entry.at !== named[0].at || entry.title !== named[0].title) }));
+    const saved = store.update(memory => memory && ({ ...memory, dropped: { ...droppedIn(memory), [named[0].id]: { at: nowMs, reason: oneLine(reason) } }, refused: (memory.refused || []).filter(entry => entry.at !== named[0].at || entry.title !== named[0].title) }));
     stdout.write(saved ? `Dropped: ${toldAs(named[0])}. It is not named or started again; start it anew if it is wanted after all.\n` : 'Not dropped: this chat\'s owed-check memory could not be read or saved. Try again after its next turn end.\n');
     return saved ? 0 : 1;
   }

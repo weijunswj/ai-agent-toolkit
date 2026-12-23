@@ -48,10 +48,12 @@ function ownerHere(file, sessionId, nowMs, until) {
       const row = next.value;
       if (typeof row.sessionId === 'string' && row.sessionId !== sessionId) continue;
       const ago = nowMs - Date.parse(row.timestamp);
+      // Written at a time still to come: the clock was put back since, so how long ago anything was cannot be told.
+      if (ago < -NEAR_MS) return null;
       const opens = turnOpening(row);
       if (opens) current ??= row.turnPosition.turnIndex;
       const inTurn = opens && row.turnPosition.turnIndex === current;
-      if (inTurn || Math.abs(ago) <= NEAR_MS) {
+      if (inTurn || ago <= NEAR_MS) {
         const sender = tapped(row) ? 'owner' : senderOf(row);
         if (sender && sender !== 'other') return sender === 'owner' ? true : null;
       }
