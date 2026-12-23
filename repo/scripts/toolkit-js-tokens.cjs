@@ -206,6 +206,12 @@ class MemberSlots {
     const open = this.#inside[k];
     return open >= 0 && tokens[open].value === '{' && (this.#classBody(open) || this.objectLiteral(open));
   }
+  // Whether token k is part of a class field (`class A { static cp = ... }`), directly in a class body.
+  classField(k) {
+    this.#index();
+    const open = this.#inside[k];
+    return open >= 0 && this.#tokens[open].value === '{' && this.#classBody(open);
+  }
   // The innermost open bracket token k sits in, or -1.
   enclosing(k) {
     this.#index();

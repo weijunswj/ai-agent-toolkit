@@ -6,6 +6,20 @@
 // worker_threads, and its import and export clauses. Each reader takes one pass over its text or
 // tokens, so a long or hostile file costs no more than reading it. It loads nothing, reads no files and
 // starts nothing.
+//
+// Known gaps of the whole graph, neither followed nor flagged (examples, not a complete list): a node program
+// reached only through a variable that never held node's path (a path from a setting), a shell command line
+// built elsewhere and passed to a helper or to a renamed child_process function, a spec script another file
+// hands to a helper, fork or Worker through a computed key the check cannot evaluate, a command line another
+// call builds (`util.format('node %s', t)`), an argument list the file does not write out (a parameter, or items
+// another call adds), unquoted node text a quiet program prints that is written to a file and then run, or that
+// a value joined on in the code sends to a shell, node under another program name (`nodejs`), process.argv
+// destructured as a list, template-literal keys, `global.process`, `--eval=` code before a script, and a data
+// file named other than by a path from the reading module's own folder (from the working folder, a setting or a
+// caller's argument). The readers follow what one call is given, not what the program prints or keeps, so
+// they also miss code that runs a quiet line's output: given to another call, or as its `input`, or read back by
+// a later call (`git commit -m "node t"`, then `git log | sh`), or printed by a shell inside the line
+// (`bash -c 'echo node t' | sh`).
 
 // A word that names node: node or a path to it, also as an option's or a setting's value (`node@20` as
 // npx names a version, `--exec=node`, `RUN=/usr/bin/node`) or after a git alias's `!`, cmd's `@` or `^`.
@@ -20,9 +34,10 @@ const QUIET_PROGRAMS = new Set(['echo', 'printf', 'cd', 'pushd', 'ls', 'dir', 'c
 // options (an alias set with `-c`), so it is quiet only with one of these straight after it.
 const QUIET_GIT = new Set(['add', 'branch', 'cat-file', 'checkout', 'commit', 'diff', 'log', 'ls-files', 'ls-tree', 'merge-base', 'mv', 'reset', 'restore', 'rev-list', 'rev-parse', 'rm', 'show', 'status', 'switch', 'tag']);
 // What lets a quiet program keep its text or its input where a later command may run it: a copy, and an
-// option that names a file (`git log --output=x`) or a variable (`printf -v X`).
+// option that names a file (`git log --output=x`) or a variable (`printf -v X`), read without the characters a
+// shell drops (`\-v`); a word the shell fills in (`$X`, cmd's `%X%` or `!X!`) may be one.
 const KEEPING_PROGRAMS = new Set(['cp', 'mv']);
-const KEEPING_OPTION = /^(?:-v|--ou)/;
+const KEEPING_OPTION = /^(?:-v|--ou)|\$|%\w+%|!\w+!/;
 // An environment setting before a command (`NODE_ENV=test node t.cjs`).
 const SETTING = /^[A-Za-z_][A-Za-z0-9_]*=/;
 // Characters that end one command of a line outside quotes, and those that end only a word.
@@ -32,8 +47,11 @@ const WORD_ENDS = new Set([' ', '\t', '<', '>', ',', '}']);
 // as a plain character): it ends a command or writes to a file.
 const COMMAND_IN = /[;&|()`\n\r>]/;
 // Where a quoted part ends is not sure: quotes inside a substitution (`"$(cat "x")"`) or a here-document, or
-// one that may be a plain character (`\"`, cmd's `^"`, PowerShell's backtick).
-const UNSURE_QUOTES = /[\\^]["']|\$\(|`|(?<!<)<<(?!<)/;
+// one that may be a plain character (`\"`, cmd's `^"`, PowerShell's backtick) or follows bash's `$`.
+const UNSURE_QUOTES = /[\\^$]["']|\$\(|`|(?<!<)<<(?!<)/;
+// What the reader below does not follow, in quotes or not: bash 5.3's `${ command; }`, a redirect into a
+// command (`> >(sh)`) and PowerShell's curly quotes. Node named anywhere on such a line counts.
+const UNREAD = /\$\{[\s|(]|>\(|[\u2018-\u201e]/;
 // Where a redirect writes that keeps nothing: another output (`>&2`), closed, or thrown away.
 const NO_FILE = /^>?\s?(?:&\s?[12-]|\/dev\/(?:null|stdout|stderr)|nul)(?=[\s;&|)]|$)/i;
 // Node flags whose value is a module loaded before the main script.
@@ -53,15 +71,21 @@ function judged(words) {
   if (at < 0 || words.slice(0, at).some(namesNode)) return { quiet: false, keepsNothing: false };
   const name = programName(words[at].text);
   const quiet = name === 'git' ? QUIET_GIT.has(words[at + 1]?.text) : QUIET_PROGRAMS.has(name);
-  return { quiet, keepsNothing: quiet && at === 0 && !KEEPING_PROGRAMS.has(name) && !words.some(word => KEEPING_OPTION.test(word.text)) };
+  return { quiet, keepsNothing: quiet && at === 0 && !KEEPING_PROGRAMS.has(name) && !words.some(word => KEEPING_OPTION.test(word.text.replace(/[\\^]/g, ''))) };
 }
 
-// Whether a program given a list of arguments starts node: an argument names node or, read as a command line
-// of its own, starts it. A program that never runs its arguments may name node, unless an argument would end
-// its command were the list given to a shell (`shell: true`).
-function listStartsNode(program, args) {
-  const words = [program, ...args].map(text => ({ text, line: startsNode(text, { depth: 1 }), bare: false }));
-  return words.some(namesNode) && !(judged(words).quiet && !args.some(text => COMMAND_IN.test(text)));
+// What a program's list of arguments holds, read once however many calls it is given to: whether one names node
+// or, read as a command line of its own, starts it (`names`), whether one would end its command were the list
+// given to a shell (`ends`), and whether one is a node command line, more than node's name (`lines`).
+const argument = text => ({ text, line: startsNode(text, { depth: 1 }), bare: false });
+function readList(args) {
+  return { first: args[0] ?? '', names: args.some(text => namesNode(argument(text))), ends: args.some(text => COMMAND_IN.test(text)), lines: args.some(text => startsNode(text, { part: true })) };
+}
+// Whether a program given such a list starts node. One that never runs its arguments may name it, unless a
+// shell may end its command there (`shell: true`) or the call's options may run what it is given (`part`).
+function listStartsNode(program, list, part = false) {
+  const words = [argument(program), { text: list.first }];
+  return (namesNode(words[0]) || list.names) && (!judged(words).quiet || list.ends || (part && list.lines));
 }
 
 // A lone program (`node`, a path to node, one with a blank in a folder's name) is no command line.
@@ -74,16 +98,17 @@ function loneProgram(line) {
 // Whether a shell command line starts node. Node named by a plain word of a command (`node t.cjs`,
 // `cd x && node t.cjs`, `cross-env A=1 node t.cjs`) counts unless that command's program never runs its
 // arguments (above) and its output reaches no command that may run it (`$(which node) t.cjs`,
-// `echo node t.cjs | sh`). A quoted part that starts node (`sh -c "node t"`) counts unless the whole line is
-// quiet: every command keeps nothing, none writes to a file, and where each quoted part ends is sure. Where it
-// is not (also a quote left open, or one in a comment), node named anywhere counts. `part`: more text is
-// joined to the line out of the reader's sight, so it is never quiet as a whole.
+// `echo node t.cjs | sh`, also in a group piped on). A quoted part that starts node (`sh -c "node t"`) counts
+// unless the whole line is quiet: every command keeps nothing, none writes to a file, and where each quoted
+// part ends is sure. Where it is not (also a quote left open, or one in a comment), node named anywhere counts.
+// `part`: more text is joined to the line, or a setting or a file given beside it, out of the reader's sight,
+// so it is never quiet as a whole.
 function startsNode(line, { part = false, depth = 0 } = {}) {
   if (typeof line !== 'string' || !/node/i.test(line)) return false;
   if (depth === 0 && loneProgram(line)) return false;
   // A quoted part is read once more, two levels at most (each level changes the quote kind).
   const hasQuotes = /["']/.test(line);
-  if (depth > 2 || (hasQuotes && UNSURE_QUOTES.test(line))) return NODE_NAMED.test(line);
+  if (depth > 2 || UNREAD.test(line) || (hasQuotes && UNSURE_QUOTES.test(line))) return NODE_NAMED.test(line);
   let words = [];
   let word = null;
   let found = false;
@@ -91,8 +116,10 @@ function startsNode(line, { part = false, depth = 0 } = {}) {
   const brackets = [];
   let substitutions = 0;
   let ticks = false;
-  // Node named by a quiet command whose output goes on to the next one.
+  // Node named by a quiet command whose output goes on to the next one, and by any quiet command so far: a
+  // group, loop or function piped on later may have printed it.
   let fed = false;
+  let printed = false;
   // Whether a quoted part starts node, and whether the line may run it. A quoted part of another line is
   // not judged alone: what its command prints goes where that line's output goes.
   let quoted = false;
@@ -102,14 +129,15 @@ function startsNode(line, { part = false, depth = 0 } = {}) {
   const endWord = () => { if (word) words.push(word); word = null; };
   const endCommand = (end, piped = false) => {
     endWord();
-    if (!words.length) { if (end === ';' || end === '&') fed = false; return; }
+    if (!words.length) { fed = piped ? fed || printed : fed && end !== ';' && end !== '&'; return; }
     const { quiet, keepsNothing } = judged(words);
     const named = fed || words.some(item => isNodeWord(item.text));
     if (words.some(item => item.line)) quoted = true;
     if (!keepsNothing) loud = true;
     if ((named && (ticks || substitutions > 0 || !quiet)) || (quoted && loud)) found = true;
+    printed ||= named;
     // A block (PowerShell's `where { ... }`) is given what its command is.
-    fed = (named && (piped || end === ')')) || (fed && end === '{');
+    fed = (named && (piped || end === ')')) || (printed && piped && !quiet) || (fed && end === '{');
     words = [];
   };
   for (let k = 0; k < line.length && !found; k += 1) {
@@ -118,6 +146,8 @@ function startsNode(line, { part = false, depth = 0 } = {}) {
       const close = line.indexOf(char, k + 1);
       if (close < 0) return NODE_NAMED.test(line);
       const inner = line.slice(k + 1, close);
+      // An odd double quote in it opens one for cmd, so where the parts after it end is not sure.
+      if (char === "'" && inner.split('"').length % 2 === 0) return NODE_NAMED.test(line);
       word ??= { text: '', line: false, bare: false };
       if (startsNode(inner, { depth: depth + 1 })) word.line = true;
       if (looped && NODE_NAMED.test(inner)) found = true;
@@ -127,8 +157,8 @@ function startsNode(line, { part = false, depth = 0 } = {}) {
     } else if (WORD_ENDS.has(char)) {
       endWord();
       if (char === '>' && line[k - 1] !== '>' && !NO_FILE.test(line.slice(k + 1, k + 24))) loud = true;
-    // The `&` of a redirect (`2>&1`) ends nothing.
-    } else if (COMMAND_ENDS.has(char) && !(char === '&' && /[<>]/.test(line[k - 1] ?? ''))) {
+    // The `&` of a redirect (`2>&1`) ends nothing; one after an escaped `>` (`\>&`, cmd's `^>&`) does.
+    } else if (COMMAND_ENDS.has(char) && !(char === '&' && /[<>]/.test(line[k - 1] ?? '') && !/[\\^`]/.test(line[k - 2] ?? ''))) {
       const next = char === '|' ? line[k + 1] : '';
       // The `$` of a substitution is no part of the word before it (`node$(true) t`).
       if (char === '(' && word) word.text = word.text.replace(/\$$/, '');
@@ -195,6 +225,34 @@ function preloadsIn(words) {
 
 // The modules a NODE_OPTIONS value preloads.
 const preloadsOf = value => preloadsIn(optionWords(value));
+
+// The text of one argument or list item from tokens[from], up to `limit` tokens: a finding's context
+// (six), or a site a declaration names (an argument, whole up to SITE_TOKENS).
+const SITE_TOKENS = 24;
+function shown(tokens, from, limit = 6) {
+  let depth = 0;
+  const out = [];
+  for (let k = from; k < tokens.length && out.length < limit; k += 1) {
+    const value = tokens[k].value;
+    if (tokens[k].type === 'punct' && ['(', '[', '{'].includes(value)) depth += 1;
+    else if (tokens[k].type === 'punct' && [')', ']', '}', ','].includes(value)) { if (depth === 0) break; if (value !== ',') depth -= 1; }
+    out.push(tokens[k].type === 'string' ? `'${value}'` : value);
+  }
+  return out.join('');
+}
+
+// Words before a bracket that make no call.
+const NOT_CALLS = new Set(['if', 'while', 'for', 'switch', 'catch', 'with', 'return', 'typeof', 'await', 'function']);
+// The name of the call whose first argument starts at tokens[k] (a template's own `${...}` tokens
+// come before it), or null.
+function calleeOf(tokens, k) {
+  let start = k;
+  while (start > 0 && tokens[start - 1].at > tokens[k].at) start -= 1;
+  const open = tokens[start - 1];
+  const callee = tokens[start - 2];
+  if (open?.value !== '(' || callee?.type !== 'ident' || NOT_CALLS.has(callee.value)) return null;
+  return callee.value;
+}
 
 // ---------------------------------------------------------------------------------------------
 // Names a file gives what the walker follows, each read in one pass over its tokens.
@@ -351,4 +409,4 @@ function importedFrom(tokens, at, pairs) {
   return tokens[at]?.value === 'from' && tokens[at + 1]?.type === 'string' ? tokens[at + 1].value : null;
 }
 
-module.exports = { NODE_NAMED, PRELOAD_FLAGS, PROCESS_MODULES, aliasesOf, clauseOf, listStartsNode, moduleNamesOf, nodeNamesOf, preloadsIn, preloadsOf, processNamesOf, startsNode };
+module.exports = { NODE_NAMED, PRELOAD_FLAGS, PROCESS_MODULES, SITE_TOKENS, aliasesOf, calleeOf, clauseOf, listStartsNode, moduleNamesOf, nodeNamesOf, preloadsIn, preloadsOf, processNamesOf, readList, shown, startsNode };
