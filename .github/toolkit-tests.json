@@ -25,6 +25,7 @@
             "repo/tests/agent-onboarding.test.cjs",
             "repo/tests/audit-project-source-locks.test.cjs",
             "repo/tests/bare-name-spawn.test.cjs",
+            "repo/tests/bump-version-next.test.cjs",
             "repo/tests/check-harness-fence.test.cjs",
             "repo/tests/check-project-source-updates.test.cjs",
             "repo/tests/check-script-references.test.cjs",
@@ -473,6 +474,7 @@
           "id": "windows-2",
           "files": [
             "repo/tests/audit-project-source-locks.test.cjs",
+            "repo/tests/bump-version-next.test.cjs",
             "repo/tests/check-harness-fence.test.cjs",
             "repo/tests/controller-takeover-playbook.test.cjs",
             "repo/tests/decision-history.test.cjs",
