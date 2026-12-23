@@ -15,6 +15,7 @@ const WINDOWS_POWERSHELL = path.join(process.env.SystemRoot || process.env.SYSTE
 const powershellFile = (script, ...args) => ['-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass', '-File', script, ...args];
 
 // `cases` is [{ launcher, input }], input a string; the answer is one { status, stdout, stderr } each, in order.
+// `timeout` is for one input, as for a launcher started alone: the run ends at the first that takes longer.
 function launcherBatch(cases, { env = process.env, timeout = 30000 } = {}) {
   const folder = fs.mkdtempSync(path.join(os.tmpdir(), 'toolkit-launcher-batch-'));
   let stdin;
@@ -22,8 +23,9 @@ function launcherBatch(cases, { env = process.env, timeout = 30000 } = {}) {
     fs.writeFileSync(path.join(folder, 'cases.json'), JSON.stringify(cases.map(({ launcher, input }) => ({ launcher, input: Buffer.from(input, 'utf8').toString('base64') }))));
     fs.writeFileSync(path.join(folder, 'stdin'), '');
     stdin = fs.openSync(path.join(folder, 'stdin'), 'r');
-    const run = spawnSync(WINDOWS_POWERSHELL, powershellFile(DRIVER, folder), { stdio: [stdin, 'pipe', 'pipe'], env, encoding: 'utf8', timeout: timeout * cases.length, windowsHide: true });
-    assert.equal(run.status, 0, `the launcher batch did not finish: ${run.error?.message || run.stderr}`);
+    const run = spawnSync(WINDOWS_POWERSHELL, powershellFile(DRIVER, folder, String(timeout)), { stdio: [stdin, 'pipe', 'pipe'], env, encoding: 'utf8', timeout: timeout * (cases.length + 1), windowsHide: true });
+    const current = path.join(folder, 'current');
+    assert.equal(run.status, 0, `the launcher batch did not finish input ${fs.existsSync(current) ? fs.readFileSync(current, 'utf8') : 1} of ${cases.length} (limit ${timeout / 1000} s for one): ${run.error?.message || run.stderr}`);
     const results = JSON.parse(fs.readFileSync(path.join(folder, 'results.json'), 'utf8'));
     assert.equal(results.length, cases.length, 'one answer for each input');
     return results;

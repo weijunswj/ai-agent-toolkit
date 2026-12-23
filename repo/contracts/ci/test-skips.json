@@ -1189,6 +1189,14 @@
     },
     {
       "file": "repo/tests/toolkit-codex-helper-hook.test.cjs",
+      "test": "an input that hangs ends the shared launcher run after the limit for one input, and is named",
+      "systems": [
+        "linux"
+      ],
+      "reason": "Windows-only behaviour; the test runs on the Windows leg"
+    },
+    {
+      "file": "repo/tests/toolkit-codex-helper-hook.test.cjs",
       "test": "the broken Windows launcher decides a long command within the hook limit",
       "systems": [
         "linux"

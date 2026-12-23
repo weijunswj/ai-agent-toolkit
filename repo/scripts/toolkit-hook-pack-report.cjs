@@ -22,6 +22,10 @@ function failureKind(row, host, observed) {
   return `${observed.decision === 'ask' ? 'asked' : 'refused'} by ${observed.reason}, expected ${expect.reason}`;
 }
 
+// A case whose hooks gave no answer (the runner failed) shows nothing: it is neither a known-bad row still
+// failing nor a row that fails at an older commit.
+const unanswered = observed => observed.decision === 'error';
+
 // The table and the exit code: 1 when a row is not as it expects, or the run is over its time budget.
 function scoreboard(results, seconds, { budgetSeconds, verbose, concurrency, familySeconds }, out) {
   const families = new Map();
@@ -32,7 +36,7 @@ function scoreboard(results, seconds, { budgetSeconds, verbose, concurrency, fam
     const entry = families.get(row.family) || { cases: 0, pass: 0, knownBad: 0, falseBlocks: 0, leaks: 0, other: 0 };
     families.set(row.family, entry);
     entry.cases += 1;
-    const knownBad = knownBadHosts(row).includes(host);
+    const knownBad = !unanswered(observed) && knownBadHosts(row).includes(host);
     if (!knownBad && met) entry.pass += 1;
     else if (knownBad && !met) { entry.knownBad += 1; stillBad.push(`${row.id} on ${host}`); }
     else if (knownBad) { bad += 1; entry.other += 1; lines.push(`NOW PASSES ${row.id} on ${host}: mark it passing there (lane: ${row.lane})`); }
@@ -63,6 +67,7 @@ function revertReport(results, against, seconds, out, verbose = false) {
   let bad = 0;
   for (const { row, host, observed, met } of results) {
     if (met) { bad += 1; out.write(`NOT PROVED ${row.id} on ${host}: it already passes at ${against}, so it does not show the fix\n`); }
+    else if (unanswered(observed)) { bad += 1; out.write(`NOT PROVED ${row.id} on ${host}: it gave no answer at ${against} (${failureKind(row, host, observed)})\n`); }
     else out.write(`proved ${row.id} on ${host}: fails at ${against} (${failureKind(row, host, observed)})\n`);
     if (verbose) out.write(`  outcome: ${JSON.stringify(observed)}\n`);
   }

@@ -454,6 +454,18 @@ function runBrokenWindowsLaunchers(t, cases) {
   }), { env: noPath() });
 }
 
+// PR 2314 G2 L1 (#2249): the wait was the limit times the number of inputs, so one that hung failed after 18 minutes.
+test('an input that hangs ends the shared launcher run after the limit for one input, and is named', { skip: process.platform !== 'win32' }, t => {
+  const folder = fs.mkdtempSync(path.join(os.tmpdir(), 'toolkit-launcher-hang-'));
+  t.after(() => fs.rmSync(folder, { recursive: true, force: true }));
+  const launcher = (name, text) => { fs.writeFileSync(path.join(folder, name), text); return { launcher: path.join(folder, name), input: '{}' }; };
+  const quick = launcher('quick.ps1', 'exit 0');
+  const hangs = launcher('hangs.ps1', '[Threading.Thread]::Sleep(600000)');
+  const started = Date.now();
+  assert.throws(() => launcherBatch([quick, hangs, ...Array(30).fill(quick)], { timeout: 5000 }), /did not finish input 2 of 32 \(limit 5 s for one\)/);
+  assert.ok(Date.now() - started < 32 * 5000, 'not the limit times the number of inputs');
+});
+
 // PR 1967 G2d L3 (#1005): the launcher's screen took time that grew with the square of the command (80,000
 // characters of git words took 35 s), so a long command outlasted Codex's hook limit and Codex ran it. The
 // limit here is that one, from hooks.json, and no smaller one: a busy computer may be slow, and at this

@@ -1407,7 +1407,8 @@ async function run(options, out = process.stdout) {
     const old = new Set(corpusAt(options.against).rows.map(row => row.id));
     rows = rows.filter(row => !old.has(row.id));
   }
-  if (!rows.length) { out.write('No hook pack rows were selected, so nothing was proved.\n'); return 1; }
+  const hostsOf = row => row.hosts.filter(host => !options.host || host === options.host);
+  if (!rows.some(row => hostsOf(row).length)) { out.write('No hook pack rows were selected, so nothing was proved.\n'); return 1; }
   const scratch = fs.realpathSync.native(fs.mkdtempSync(path.join(os.tmpdir(), 'hook-pack-')));
   const starter = new HookStarter();
   const start = options.start || (hook => starter.start(hook));
@@ -1421,7 +1422,7 @@ async function run(options, out = process.stdout) {
     // Each family's own seconds (its rows' times added up), so CI can group families by measured time.
     const familySeconds = new Map();
     const perRow = await pool(rows, concurrency, async row => {
-      const hosts = row.hosts.filter(host => !options.host || host === options.host);
+      const hosts = hostsOf(row);
       let outcomes;
       running.add(row.id);
       const rowStarted = clock();
@@ -1510,7 +1511,16 @@ async function main(argv = process.argv.slice(2), out = process.stdout, { now, r
   }
 }
 
-if (require.main === module) main().then(code => { process.exitCode = code; });
+if (require.main === module) {
+  // A run that ends before its own answer (something ended the program early) is never a pass.
+  let answered = false;
+  process.on('exit', () => {
+    if (answered) return;
+    process.exitCode = 1;
+    process.stdout.write('The hook pack ended before every case had its answer, so nothing was proved.\n');
+  });
+  main().then(code => { answered = true; process.exitCode = code; });
+}
 
 module.exports = Object.freeze({
   CORPUS_REL, FAULTS, HOSTS, KINDS, KNOWN_BAD_DAYS, SCHEMA,
