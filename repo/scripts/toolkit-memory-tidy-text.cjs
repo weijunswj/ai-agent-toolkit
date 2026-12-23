@@ -6,8 +6,10 @@
 //   with one line that counts the rest. The failure it prevents: the few notes to decide on are lost
 //   among the many that stay.
 // - previewText: what the picks would change, as diffs. A removed note is one line (its name and why)
-//   with its MEMORY.md lines as removed lines; a rewritten note is its changed lines only. The failure
-//   it prevents: the owner has to compare two full texts to see what a yes would do.
+//   with, as removed lines, each of its own lines that its proof does not hold and its MEMORY.md lines; a
+//   rewritten note is its changed lines only. Under either, the notes removed earlier that lean on it. The
+//   failures it prevents: the owner has to compare two full texts to see what a yes would do, or a yes
+//   takes words the owner never saw.
 // - lineDiff: the lines that change between two texts, from a real line comparison, so a moved or
 //   repeated line shows too. Every change a write would make is shown: the lines, a character that
 //   does not show on screen (written as its code), and a change of line ends.
@@ -136,7 +138,7 @@ function flagReasons(row, programme) {
 function noteReason(row, programme) {
   const out = [];
   const evidence = row.evidence || {};
-  if (evidence.file) out.push(`Toolkit already says: "${fold(evidence.quote)}" (\`${evidence.file}\`)`);
+  if (evidence.file) out.push(`${evidence.file.startsWith('repo/scripts/') ? 'a Toolkit script says' : 'Toolkit already says'}: "${fold(evidence.quote)}" (\`${evidence.file}\`)`);
   if (evidence.note) out.push(`\`${evidence.note}\` already says: "${fold(evidence.quote)}"`);
   if (evidence.missing_path) out.push(`Toolkit no longer has \`${evidence.missing_path}\`, which this note relies on`);
   if (row.verdict === 'owner-preference') out.push(`${VERDICTS[row.verdict]}, on the owner's own pick`);
@@ -182,9 +184,13 @@ function restLine(sheet) {
   return `**Everything else stays:** ${parts.join('; ') || 'there is nothing else'}.`;
 }
 
-// The owner's list. `where` names a row's folder ('' with one folder) and `lines` holds each
+// How many of a removed note's own lines its proof does not hold.
+const ownCount = own => (own.shown.length ? `${plural(own.shown.length, 'line')} of its own ${own.shown.length === 1 ? 'goes' : 'go'} with it` : 'no line of its own goes with it');
+
+// The owner's list. `own` holds each proposed removal's own lines, by row number. `where` names a row's
+// folder ('' with one folder) and `lines` holds each
 // MEMORY.md row's own line, by row number.
-function ownerList({ sheet, repository, where, lines, plan }) {
+function ownerList({ sheet, own, repository, where, lines, plan }) {
   const out = [`**Memory notes of ${repository}** (Toolkit ${sheet.release.version}; ${plural(sheet.notes.length, 'note')} in ${plural(sheet.folders.length, 'folder')})`, ''];
   const rows = [];
   for (const row of [...sheet.notes, ...sheet.index].filter(proposed)) {
@@ -192,8 +198,9 @@ function ownerList({ sheet, repository, where, lines, plan }) {
     if (action === 'fix') rows.push([row.n, `${INDEX} line ${row.line}${where(row)}: ${lines.get(row.n)}`, 'The line goes', indexReason(row)]);
     else {
       const index = row.indexed ? `, with its ${INDEX} line` : '';
+      const counted = action === 'rewrite' ? '' : `; ${ownCount(own.get(row.n))}`;
       const what = { remove: `Removed${index}`, rewrite: `Rewritten${row.index_line ? `, with its ${INDEX} line` : ''}`, move: `Removed${index}, once ${row.move ? `\`${row.move.file}\` on the default branch holds "${row.move.line}"` : ''}` }[action];
-      rows.push([row.n, `${row.file}${where(row)}: ${row.gist}`, what, noteReason(row, sheet.programme)]);
+      rows.push([row.n, `${row.file}${where(row)}: ${row.gist}`, what + counted, noteReason(row, sheet.programme)]);
     }
   }
   if (rows.length) {
@@ -227,21 +234,26 @@ function previewText({ sheet, changes, picks, preview, backupDir }) {
       }
       return { fresh, above };
     };
-    const block = (title, state, why, lines, also = []) => {
+    const block = (title, state, why, lines, also = [], file = null) => {
       out.push('', `**${title}, ${state}:** ${inline(why)}${also.length ? `; ${also.join('; ')}` : ''}`);
       if (lines.length) out.push('', ...diffBlock(lines));
+      const leaning = change.leaning.filter(item => item.on.includes(file));
+      if (leaning.length) out.push('', `**Removed earlier because this note said the same:** ${leaning.map(item => `${item.file} (${item.stays ? 'its words stay in another note or a Toolkit file' : 'after this no note and no Toolkit file says all its words'})`).join('; ')}`);
     };
     for (const entry of change.removes) {
       const title = `${entry.row.n}. ${entry.row.file}`;
       const { fresh, above } = dropsOf(drop => drop.files.includes(entry.row.file), title);
-      block(title, 'removed', noteReason(entry.row, sheet.programme) + (entry.moved ? `, now held by ${entry.moved.label}: "${entry.moved.line}"` : ''), fresh, fresh.length || above.length ? above : [`it has no ${INDEX} line`]);
+      const { shown: own, held } = entry.own;
+      const lines = own.flatMap(({ line, text }, at) => [...(at && own[at - 1].line === line - 1 ? [] : [`@@ ${entry.row.file} line ${line} @@`]), `-${shown(text)}`]);
+      const also = [ownCount(entry.own), ...(entry.row.verdict === 'repeat' && held.length ? [`its other words stay in \`${entry.row.evidence.note}\``] : []), ...(fresh.length || above.length ? above : [`it has no ${INDEX} line`])];
+      block(title, 'removed', noteReason(entry.row, sheet.programme) + (entry.moved ? `, now held by ${entry.moved.label}: "${entry.moved.line}"` : ''), [...lines, ...fresh], also, entry.row.file);
     }
     for (const entry of change.rewrites) {
       const hunks = lineDiff(entry.before, entry.after);
       const swap = change.swaps.find(item => item.file === entry.row.file);
       const lines = [...hunkLines(entry.row.file, hunks), ...(swap ? [`@@ ${INDEX} line ${swap.line} @@`, `-${shown(swap.text)}`, `+${shown(swap.next)}`] : [])];
       const also = lineEndChanges(entry.before, entry.after, hunks);
-      block(`${entry.row.n}. ${entry.row.file}`, 'rewritten', noteReason(entry.row, sheet.programme), lines, lines.length || also.length ? also : ['its new text is the same as now, so nothing changes']);
+      block(`${entry.row.n}. ${entry.row.file}`, 'rewritten', noteReason(entry.row, sheet.programme), lines, lines.length || also.length ? also : ['its new text is the same as now, so nothing changes'], entry.row.file);
     }
     for (const entry of change.held) {
       out.push('', `**${entry.row.n}. ${entry.row.file}, held, nothing changes:** its new home (${entry.holds.label}) does not hold "${inline(entry.holds.line)}" yet${entry.holds.why ? `, and ${entry.holds.why}` : ''}; once a reviewed change puts that line there, fetch and preview again`);
@@ -251,6 +263,7 @@ function previewText({ sheet, changes, picks, preview, backupDir }) {
       const { fresh, above } = dropsOf(drop => drop.line === row.line, title);
       block(title, 'removed', indexReason(row), fresh, above);
     }
+    for (const { dir, why } of change.unread) out.push('', `**Not checked:** the backup \`${dir}\`: ${why}, so a note removed earlier that leans on these may be missing here`);
     if (change.links.length) out.push('', `**Left pointing at a removed note** (not edited): ${change.links.map(link => `${link.file} (${link.to.join(', ')})`).join('; ')}`);
     if (change.removes.length || change.rewrites.length || change.drops.length) {
       out.push('', `**Before anything changes:** the whole folder is copied to \`${backupDir(change.folder, preview)}\`, with a checksum list, and read back; the agent puts it back from there on your OK.`);

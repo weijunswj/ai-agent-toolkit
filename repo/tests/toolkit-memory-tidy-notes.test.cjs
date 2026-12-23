@@ -214,7 +214,7 @@ test('workarounds: a closed tie the agent judged out of date is marked in the ow
   const g = row(sheet, 'g-closed.md').n;
   const b = row(sheet, 'b-outdated.md').n;
   // The flagged note is in the owner's list like any other, marked, and pickable by the owner only.
-  assert.ok(verify.out.includes(`| ${g} | g-closed.md: Works around a fixed merge bug. | Removed, with its MEMORY.md line | Toolkit no longer has \`${GONE_PATH}\`, which this note relies on; its fix task #12 has closed and the agent checked that this release has the fix |`), verify.out);
+  assert.ok(verify.out.includes(`| ${g} | g-closed.md: Works around a fixed merge bug. | Removed, with its MEMORY.md line; 3 lines of its own go with it | Toolkit no longer has \`${GONE_PATH}\`, which this note relies on; its fix task #12 has closed and the agent checked that this release has the fix |`), verify.out);
   assert.ok(verify.out.includes(`\n| ${b} | b-outdated.md: `), 'offered to the owner like any out-of-date note');
   assert.ok(!verify.out.includes('h-open.md'), 'a kept note is counted, never listed');
   assert.match(verify.out, /\*\*Everything else stays:\*\* 8 notes \(your own preferences: 1, kept as memory: 7\), 1 of them flagged and judged to stay \(fix task closed: 1\)\./, 'a closed tie the agent kept is counted');

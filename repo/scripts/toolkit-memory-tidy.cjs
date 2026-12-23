@@ -32,20 +32,23 @@
 // skills or hooks (or, for outdated, a Toolkit path the note names that this release lacks).
 //
 // What the owner sees (toolkit-memory-tidy-text.cjs): the list is one table of only what is proposed for
-// removal or a rewrite, with one line that counts the rest; the preview shows a removed note as one line
-// and its MEMORY.md line, and a rewritten one as its changed lines, never a full text. The failure it
-// prevents: the few notes to decide on are lost among the many that stay.
+// removal or a rewrite, with one line that counts the rest; the preview shows a rewritten note as its
+// changed lines and a removed one as its MEMORY.md line and every line its proof does not hold, whose
+// number the list gives. The failure it prevents: the few notes to decide on are lost among the many that
+// stay, or a note takes words with it that the owner never saw.
 //
 // Repeats: check lists the MEMORY.md lines that point at no note file (`no-note`), a second line for a
 // note (`duplicate`) and a line to a note that is gone (`missing`), and flags a note whose words are
 // largely in another (`repeats`). A note that repeats another goes with the `repeat` verdict and a quote
 // the other note holds, and only while that other note stays; a no-note line goes with the agent's
-// one-line `why`. The failure it prevents: the same facts kept twice, the old copy still steering chats.
+// one-line `why`, and never together with the note it repeats. The failure it prevents: the same facts
+// kept twice, the old copy still steering chats.
 //
 // Carried verdicts: `check --carry <earlier worksheet>` starts from the verdicts given before Toolkit or
-// the memory changed, matched by note file. A verdict whose note, flags or evidence changed keeps its
-// text but is marked in `recheck`, and verify refuses it until the agent judged it again and set
-// `recheck` to null. The failure it prevents: an update in the middle of a tidy throws every verdict away.
+// the memory changed, matched by note file. A verdict whose note, flags or evidence changed (the whole
+// note it repeats, or the paragraph around its Toolkit quote) keeps its text but is marked in `recheck`,
+// and verify refuses it until the agent judged it again and set `recheck` to null. The failure it
+// prevents: an update in the middle of a tidy throws every verdict away.
 //
 // Reading: each verdict carries `read`, 6 or more words copied from the note's body that are not in
 // its description or name; it is null only when check found the body adds no such words (body_new
@@ -75,9 +78,10 @@
 // Removed notes: apply records each note it removes in its backup (toolkit-memory-tidy-tombstones.cjs)
 // before changing any, and recheck (after apply, at each check, by hand, and from the bridge after a
 // Toolkit update) checks that each is still gone, still in its backup and still covered by the text
-// its removal quoted. A lost cover names the note and offers restore-note, which puts back only that
-// note and its MEMORY.md line on the owner's yes. The failure it prevents: a later release drops the
-// Toolkit text a removal relied on, and the owner's rule is gone from both places unnoticed.
+// its removal quoted, or, for a repeat, that its own words are still said. A lost cover names the note
+// and offers restore-note, which puts back only that note and its MEMORY.md line on the owner's yes. The
+// failure it prevents: a later release drops the Toolkit text a removal relied on, or a later run the
+// other note, and the owner's rule is gone from both places unnoticed.
 //
 // Scope: only the memory folders of the repository it runs for (by Git identity), never another
 // repository's, a parent folder's, Projects or Codex. It writes no file outside those memory folders
@@ -115,6 +119,7 @@ const {
   readFolder,
 } = require('./toolkit-memory-tidy-read.cjs');
 const tombstones = require('./toolkit-memory-tidy-tombstones.cjs');
+const { ownLines, quoteContext, quoted, saidUnits } = require('./toolkit-memory-tidy-words.cjs');
 const { VERDICTS, actionOf, ownerList, previewText, problemWords } = require('./toolkit-memory-tidy-text.cjs');
 
 const ROOT = path.resolve(__dirname, '..', '..');
@@ -533,7 +538,7 @@ class MemoryTidy {
     const changed = new Set(sheet.notes.filter(row => was.get(`${row.folder}/${row.file}`) !== row.sha256).map(row => `${row.folder}/${row.file}`));
     const now = new Set(sheet.notes.map(row => `${row.folder}/${row.file}`));
     for (const key of was.keys()) if (!now.has(key)) changed.add(key);
-    for (const [row, old] of taken) row.recheck = this.#recheckReason(row, old, { sheet, earlier, folders, facts, differs });
+    for (const [row, old] of taken) row.recheck = this.#recheckReason(row, old, { sheet, earlier, folders, facts, differs, changed });
     for (const row of sheet.index) {
       const [old, ...rest] = lines.get(lineKey(row)) || [];
       if (!old) continue;
@@ -552,7 +557,7 @@ class MemoryTidy {
   }
 
   // Why a carried note verdict needs another look, or null when all it was given on still holds.
-  #recheckReason(row, old, { sheet, earlier, folders, facts, differs }) {
+  #recheckReason(row, old, { sheet, earlier, folders, facts, differs, changed }) {
     if (Object.hasOwn(old, 'recheck') && old.recheck !== null) return earlierMark(old.recheck);
     if (old.sha256 !== row.sha256) return 'the note changed';
     if (differs(old.flags, row.flags) || differs(old.named, row.named)) return 'what check flags on it changed';
@@ -560,7 +565,13 @@ class MemoryTidy {
     if (problem) return problem.replace(/^Row \d+ \([^)]*\): /, '').replace(/\.$/, '');
     const indexOf = list => (list.find(folder => isObject(folder) && folder.id === row.folder) || {}).index_sha256;
     if (row.index_line !== null && indexOf(earlier.folders) !== indexOf(sheet.folders)) return `${INDEX} changed`;
-    return null;
+    const { note, file, quote } = row.evidence || {};
+    if (note && changed.has(`${row.folder}/${note}`)) return `${note} changed`;
+    if (!file) return null;
+    const was = isObject(earlier.release) && /^[0-9a-f]{40}$/.test(earlier.release.commit) ? git(this.#root, ['show', `${earlier.release.commit}:${file}`]) : null;
+    if (was === null) return `${file} could not be read as it was in the earlier release`;
+    const around = text => quoteContext(text, quote, file);
+    return around(was) && around(was) === around(fs.readFileSync(path.join(this.#root, file), 'utf8')) ? null : `the text around its quote in ${file} changed`;
   }
 
   // The repository a tie names, as { owner, name }, when it is this repository's github.com origin
@@ -725,7 +736,18 @@ class MemoryTidy {
     const problem = texts.map(text => tombstones.quoteProblem(text, evidence.quote)).find(Boolean);
     if (problem === 'absent') return [`${at}: ${cover.file} does not hold that quote word for word in its body${texts.length > 1 ? ', now and in its proposed new text' : ''}.`];
     if (problem) return [`${at}: the quote is under 8 words and is not a whole line of ${cover.file}.`];
+    const parts = texts.map(text => quoted(saidUnits(text), evidence.quote)[0]);
+    if (parts.some(part => !part || part.head !== parts[0].head)) return [`${at}: the quote is not whole sentences of one paragraph or list item of ${cover.file}${texts.length > 1 ? ', now and in its proposed new text' : ''}. Copy each sentence from its first word to its last.`];
     return [];
+  }
+
+  // A removal's own lines against its proof (toolkit-memory-tidy-words.cjs ownLines). A note that repeats
+  // another is compared with that note as it is and as proposed, so the list and the preview agree.
+  #own(row, folders, peers) {
+    const cover = row.verdict === 'repeat' && peers.find(item => item.folder === row.folder && item.file === row.evidence.note);
+    const quote = row.verdict === 'repo-fact' ? row.move.line : row.evidence && row.evidence.quote;
+    const texts = cover && [this.#noteText(cover, folders), cover.rewrite].filter(text => typeof text === 'string');
+    return { ...ownLines(this.#noteText(row, folders), cover ? { texts } : quote ? { quote } : null, row.file), head: cover ? quoted(saidUnits(bodyOf(texts[0])), quote)[0].head : null };
   }
 
   #evidenceProblems(row, at, folders) {
@@ -757,13 +779,15 @@ class MemoryTidy {
     const problem = tombstones.quoteProblem(text, quote, file);
     if (problem === 'absent') return [`${at}: ${file} does not hold that quote word for word.`];
     if (problem === 'short') return [`${at}: the quote is under 8 words and is not a whole line of ${file}.`];
+    if (tombstones.cutFromScript(text, quote, file)) return [`${at}: the quote is not whole sentences of one comment or message in ${file}. Copy each sentence from its first word to its last.`];
     return [];
   }
 
   verify({ worksheet }) {
     const { sheet, folders, plan, now } = this.#checked(worksheet);
     this.#confirmFindings(sheet, now);
-    const list = ownerList({ sheet, repository: repoName(sheet.repository.origin, sheet.repository.main), where: this.#where(folders), lines: now.indexTexts, plan });
+    const own = new Map(sheet.notes.filter(row => ['remove', 'move'].includes(actionOf(row))).map(row => [row.n, this.#own(row, folders, sheet.notes)]));
+    const list = ownerList({ sheet, own, repository: repoName(sheet.repository.origin, sheet.repository.main), where: this.#where(folders), lines: now.indexTexts, plan });
     const summaryFile = this.#requireLocalPath(path.join(path.dirname(path.resolve(worksheet)), 'store-summary.md'), 'store summary');
     const summary = storeSummary(sheet, plan, this.#now());
     const secrets = require('../../skills/secure-ci-cd/scripts/secret-patterns.cjs');
@@ -827,10 +851,10 @@ class MemoryTidy {
         const note = byFile.get(row.file);
         const action = actionOf(row);
         if (action === 'rewrite') change.rewrites.push({ row, before: note.text, after: row.rewrite });
-        else if (action === 'remove') change.removes.push({ row, text: note.text });
+        else if (action === 'remove') change.removes.push({ row, text: note.text, own: this.#own(row, folders, sheet.notes) });
         else {
           const holds = this.#destinationHolds(row.move);
-          if (holds.holds) change.removes.push({ row, text: note.text, moved: holds });
+          if (holds.holds) change.removes.push({ row, text: note.text, own: this.#own(row, folders, sheet.notes), moved: holds });
           else change.held.push({ row, holds });
         }
       }
@@ -851,6 +875,11 @@ class MemoryTidy {
       for (const row of mine.filter(item => !Object.hasOwn(item, 'file'))) {
         const entry = lines.find(line => line.line === row.line);
         if (!entry || sha(entry.text) !== row.line_sha256) throw new TidyError('TIDY_STALE', `${INDEX} changed since check (row ${row.n}). Run check again.`);
+        // A line that repeats a note stays while that note goes, or is rewritten without its words.
+        const next = new Map([...[...gone].map(name => [name, '']), ...change.rewrites.map(item => [item.row.file, item.after])]);
+        const said = row.kind === 'no-note' ? row.why.split(/[^A-Za-z0-9._-]+/).map(word => word.replace(/\.+$/, '')) : [];
+        const both = row.kind === 'no-note' ? [...next].filter(([name, text]) => (row.repeats.includes(name) || said.includes(name)) && (gone.has(name) || (row.repeats.includes(name) && !noteFacts.lineRepeats(entry.text, [{ name, words: noteFacts.tellingWords(text) }]).length))).map(([name]) => name) : [];
+        if (both.length) throw new TidyError('TIDY_PICK', `${INDEX} line ${row.line} says the same as ${both.join(', ')}, and these picks change both, so what it says could go from both places. Pick one of the two.`);
         change.fixes.push(row);
         if (!change.drops.some(drop => drop.line === entry.line)) change.drops.push({ line: entry.line, text: entry.text, files: [] });
       }
@@ -875,6 +904,9 @@ class MemoryTidy {
         if (named.length) change.links.push({ file: `${INDEX} line ${line.line}`, to: named });
       }
       if (change.removes.length || change.rewrites.length || change.drops.length) filesIn(folder.path);
+      // The notes removed earlier that would lose their words with this run, or lean on a note it changes.
+      const after = new Map([...change.removes.map(entry => [entry.row.file, null]), ...change.rewrites.map(entry => [entry.row.file, entry.after])]);
+      try { Object.assign(change, this.#tombstones().leaning(folder.path, after)); } catch (error) { Object.assign(change, { leaning: [], unread: [{ dir: this.#backupRoot(), why: error.code || error.name }] }); }
       plans.push(change);
     }
     const preview = code16({
@@ -956,7 +988,7 @@ class MemoryTidy {
       // recheck can tell whether what covered them still holds.
       for (const change of removing) {
         tombstones.recordRemovals(backups.get(change).dir, { folder: change.folder.path, preview, release: checked.sheet.release, madeAt: this.#now().toISOString(),
-          removes: change.removes.map(entry => ({ file: entry.row.file, sha256: entry.row.sha256, verdict: entry.row.verdict, evidence: entry.row.evidence })) });
+          removes: change.removes.map(entry => ({ file: entry.row.file, sha256: entry.row.sha256, verdict: entry.row.verdict, evidence: entry.row.verdict === 'repeat' ? { ...entry.row.evidence, head: entry.own.head, held: entry.own.held } : entry.row.evidence })) });
       }
     } catch (error) {
       for (const made of backups.values()) if (made.created) fs.rmSync(made.dir, { recursive: true, force: true });
@@ -995,7 +1027,8 @@ class MemoryTidy {
     for (const change of removing) {
       try { tombstones.settle(backups.get(change).dir, 'applied'); } catch (error) { unsettled.push(`- **The record of removed notes in \`${backups.get(change).dir}\` was not updated** (${error.message}); a recheck shows its notes as pending.`); }
     }
-    const recheck = this.#recheckText({ ids: removing.map(change => change.folder.id), quiet: true });
+    // A rewrite can take words an earlier removal leans on, so every changed folder is rechecked.
+    const recheck = this.#recheckText({ ids: touched.map(change => change.folder.id), quiet: true });
     return { done, text: [appliedText(done, preview), ...unsettled, recheck].filter(Boolean).join('\n\n') };
   }
 
@@ -1162,16 +1195,19 @@ class MemoryTidy {
 
   // ---- recheck ----
 
-  // The removed notes of this repository's memory folders (`all`: every folder on this computer),
-  // checked against this release when the user's global rules came from it, as one text for a chat.
-  #recheckText({ ids = null, quiet = false } = {}) {
+  // The records of removed notes, compared with this release when the user's global rules came from it.
+  #tombstones() {
     let compare = true;
     try { this.#requireLoadedRelease(); } catch (error) { compare = error.message.replace(/\.$/, ''); }
+    return new tombstones.Tombstones({ backupRoot: this.#backupRoot(), root: this.#root, compare });
+  }
+
+  // The removed notes of the given folders (null: every folder on this computer), checked, as one text.
+  #recheckText({ ids = null, quiet = false } = {}) {
     let release = null;
     try { release = this.#release().version; } catch { /* named as unknown */ }
     try {
-      const result = new tombstones.Tombstones({ backupRoot: this.#backupRoot(), root: this.#root, compare }).recheck({ ids });
-      return tombstones.recheckText(result, { script: __filename, environment: this.#environment, quiet, version: release, all: ids === null });
+      return tombstones.recheckText(this.#tombstones().recheck({ ids }), { script: __filename, environment: this.#environment, quiet, version: release, all: ids === null });
     } catch (error) {
       return `**Removed notes were not checked again:** the backups folder could not be read (${error.code || error.name}).`;
     }

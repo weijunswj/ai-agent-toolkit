@@ -17,6 +17,7 @@ const tidyModule = require('../scripts/toolkit-memory-tidy.cjs');
 const facts = require('../scripts/toolkit-memory-tidy-facts.cjs');
 const view = require('../scripts/toolkit-memory-tidy-text.cjs');
 const tombstones = require('../scripts/toolkit-memory-tidy-tombstones.cjs');
+const words = require('../scripts/toolkit-memory-tidy-words.cjs');
 const {
   ROOT, VERSION, RULE_FILE, RULE_QUOTE, GONE_PATH, runGit, note, world, cli, sheetFile, readSheet, writeSheet, row, withReads, filled, previewCode, snapshot, backupOf,
 } = require('./support/memory-tidy-fixture.cjs');
@@ -50,7 +51,7 @@ test('the owner\'s list is one table of only what is proposed, and the rest is o
   const table = out.split('\n').filter(line => line.startsWith('|'));
   assert.equal(table[0], '| No. | Note | What changes | Why |');
   assert.deepEqual(table.slice(2).map(line => line.split(' | ')[0]), ['| 1', '| 2', '| 3', '| 7', '| 8'], 'only the notes and lines proposed to go or be rewritten');
-  assert.ok(table[2].startsWith('| 1 | a-default.md: No footers \\| ever \\<!-- in PRs. | Removed, with its MEMORY.md line | '), 'a pipe or a comment mark in the words neither ends the cell nor hides it');
+  assert.ok(table[2].startsWith('| 1 | a-default.md: No footers \\| ever \\<!-- in PRs. | Removed, with its MEMORY.md line; 2 lines of its own go with it | '), 'a pipe or a comment mark in the words neither ends the cell nor hides it');
   assert.ok(table[3].startsWith(`| 2 | b-outdated.md: Runs a script Toolkit retired. | Rewritten | Toolkit no longer has \`${GONE_PATH}\`, which this note relies on`));
   assert.ok(table[5].startsWith('| 7 | MEMORY.md line 7: - [A again](a-default.md) - duplicate | The line goes | A second line for `a-default.md` |'));
   for (const file of ['d-pref.md', 'e-gap.md', 'f-keep.md', 'Short replies', 'lose backslashes']) assert.ok(!out.includes(file), `${file} stays, so it is only counted`);
@@ -59,12 +60,12 @@ test('the owner\'s list is one table of only what is proposed, and the rest is o
   assert.match(out, /- \*\*Remove one of your own preference notes:\*\* name it; none goes unless you do\./);
 });
 
-test('the preview shows a removed note as one line with its MEMORY.md line, and a rewrite as only its changed lines', t => {
+test('the preview shows a removed note as its own lines and its MEMORY.md line, and a rewrite as only its changed lines', t => {
   const long = Array.from({ length: 12 }, (_, at) => `Line ${at} stays as it is.`);
   const old = note('b-long', [...long, 'The old step.', '```', 'The end.'].join('\n'));
   const next = old.replace('The old step.', 'The new step.').replace('```\n', '').replace('Line 0 stays as it is.\n', '').replace('The end.', 'The end.\nLine 0 stays as it is.');
-  const words = 'Never add attribution footers to any commit at all.';
-  const w = small(t, { 'a.md': note('a', words), 'b-long.md': old, 'c.md': note('c', 'Kept body words here.') });
+  const own = 'Never add attribution footers to any commit at all.';
+  const w = small(t, { 'a.md': note('a', `${own}\n\n${RULE_QUOTE}`), 'b-long.md': old, 'c.md': note('c', 'Kept body words here.') });
   checked(w);
   const sheet = readSheet(w);
   Object.assign(row(sheet, 'a.md'), { verdict: 'default', gist: 'Footers.', evidence: { file: RULE_FILE, quote: RULE_QUOTE } });
@@ -73,14 +74,13 @@ test('the preview shows a removed note as one line with its MEMORY.md line, and 
   writeSheet(w, keep(w, sheet));
   const before = snapshot(w.memory);
   const shown = ok(preview(w, planCode(ok(verify(w)).out), [1, 2])).out;
-  assert.ok(!shown.includes(words), 'a removed note is never printed whole');
   assert.ok(!shown.includes('Line 5 stays'), 'a line that stays is not shown');
   const blocks = [...shown.matchAll(/```diff\n([\s\S]*?)\n```\n/g)].map(match => match[1]);
   assert.deepEqual(blocks, [
-    '@@ MEMORY.md line 1 @@\n-- [a.md](a.md) - x',
+    `@@ a.md line 3 @@\n-description: a description words\n@@ a.md line 8 @@\n-${own}\n@@ MEMORY.md line 1 @@\n-- [a.md](a.md) - x`,
     ['@@ b-long.md line 8 @@', '-Line 0 stays as it is.', '@@ b-long.md line 20 @@', '-The old step.', '-```', '+The new step.', '@@ b-long.md after line 22 @@', '+Line 0 stays as it is.', '@@ MEMORY.md line 2 @@', '-- [b-long.md](b-long.md) - x', `+${newLine}`].join('\n'),
   ], 'one diff per picked note, its MEMORY.md line in it');
-  assert.ok(shown.includes(`**1. a.md, removed:** Toolkit already says: "${RULE_QUOTE}" (\`${RULE_FILE}\`)\n`));
+  assert.ok(shown.includes(`**1. a.md, removed:** Toolkit already says: "${RULE_QUOTE}" (\`${RULE_FILE}\`); 2 lines of its own go with it\n`));
   // The lines shown are the lines written.
   ok(apply(w, previewCode(shown), [1, 2]));
   const after = snapshot(w.memory);
@@ -133,19 +133,20 @@ test('a note that repeats another is flagged and goes only while the note it rep
     ['words it lacks', sheet => { again(sheet).evidence = { note: 'other.md', quote: fact }; }, /other\.md does not hold that quote word for word/],
     ['a few words', sheet => { again(sheet).evidence = { note: 'crlf.md', quote: 'CRLF line ends' }; }, /under 8 words and is not a whole line of crlf\.md/],
     ['each repeats the other', sheet => { Object.assign(row(sheet, 'crlf.md'), { verdict: 'repeat', why: null, evidence: { note: 'crlf-again.md', quote: fact } }); }, /crlf\.md is itself proposed to go, so it cannot cover this note/],
+    ['a part of a sentence', sheet => { again(sheet).evidence = { note: 'crlf.md', quote: 'files out with CRLF line ends, so build every fixture from an LF read.' }; }, /the quote is not whole sentences of one paragraph or list item of crlf\.md/],
     ['the cover is rewritten without it', sheet => { Object.assign(row(sheet, 'crlf.md'), { verdict: 'outdated', why: null, evidence: { file: RULE_FILE, quote: RULE_QUOTE }, rewrite: note('crlf', 'Something new.') }); }, /does not hold that quote word for word in its body, now and in its proposed new text/],
   ]) assert.match(attempt(change).err, expected, label);
   // The cover is an owner preference: it stays unless picked, and both picked is refused.
   const pref = ok(attempt(sheet => { Object.assign(row(sheet, 'crlf.md'), { verdict: 'owner-preference', why: null }); })).out;
   assert.match(preview(w, planCode(pref), [1, 2]).err, /crlf-again\.md goes only because crlf\.md says the same, and these picks remove both\. Pick one of the two\./);
   const list = ok(attempt(() => {})).out;
-  assert.ok(list.includes(`| 1 | crlf-again.md: CRLF. | Removed, with its MEMORY.md line | \`crlf.md\` already says: "${fact}" |`), list);
+  assert.ok(list.includes(`| 1 | crlf-again.md: CRLF. | Removed, with its MEMORY.md line; 2 lines of its own go with it | \`crlf.md\` already says: "${fact}" |`), list);
   assert.ok(!fs.readFileSync(path.join(w.scratchDir, 'store-summary.md'), 'utf8').includes('Windows CI'), 'the store summary holds no note text');
   const applied = ok(apply(w, previewCode(ok(preview(w, planCode(list), [1])).out), [1]));
   assert.match(applied.out, /- \*\*Hold:\*\* 1 removed note/);
   fs.writeFileSync(path.join(w.memory, 'crlf.md'), note('crlf', 'Rewritten since.'));
-  assert.match(ok(cli(w, ['recheck'])).out, /Needs a look: crlf-again\.md\*\* .*the note it repeated, crlf\.md, is gone, cannot be read or no longer says ".*restore-note --backup/);
-  assert.match(tombstones.afterUpdateLine({ root: ROOT, environment: w.env }), /1 note it removed needs a look .*the note that covered it no longer says it/);
+  assert.match(ok(cli(w, ['recheck'])).out, /Needs a look: crlf-again\.md\*\* .*it went because crlf\.md said the same, and now no note there and no Toolkit file says ".*restore-note --backup/);
+  assert.match(tombstones.afterUpdateLine({ root: ROOT, environment: w.env }), /1 note it removed needs a look .*no note or Toolkit file says its words any more/);
 });
 
 // ---- an update in the middle of a tidy ----
@@ -160,7 +161,7 @@ test('a fresh check carries earlier verdicts by note file and marks only the row
   Object.assign(row(sheet, 'b.md'), { verdict: 'default', why: null, gist: 'Old script.', evidence: { file: RULE_FILE, quote: 'This rule was in the earlier release and this release has dropped it.' } });
   Object.assign(row(sheet, 'd.md'), { verdict: 'owner-preference', why: null, gist: 'Replies.' });
   Object.assign(sheet.index[0], { verdict: 'fix', why: 'An old takeover pointer.' });
-  sheet.release = { version: '3.0.0', commit: '0'.repeat(40) };
+  sheet.release = { version: '3.0.0', commit: runGit(ROOT, 'rev-parse', 'HEAD') };
   writeSheet(w, sheet);
   const stale = verify(w).err;
   const earlier = path.join(w.scratchDir, 'earlier.json');
@@ -228,8 +229,10 @@ test('a carried verdict that leans on another note or on MEMORY.md is marked whe
 
 // ---- proof sources ----
 
-// The first line of a repository file with 12 words or more and no quote mark, without its marker.
+// The first line of a repository file with 12 words or more and no quote mark, without its marker; of a
+// script, its first whole sentence of 12 words or more.
 const sentence = (file, marker) => {
+  if (file === SCRIPT_FILE) return words.scriptUnits(fs.readFileSync(path.join(ROOT, file), 'utf8'), file).flatMap(unit => unit.sentences).find(text => text.split(' ').length >= 12 && !/"/.test(text));
   const line = fs.readFileSync(path.join(ROOT, file), 'utf8').split(/\r?\n/).find(text => marker.test(text) && text.split(/\s+/).length >= 12 && !/"/.test(text));
   return line.replace(marker, '').trim();
 };
@@ -293,8 +296,9 @@ const diff = (before, after) => {
   return [...hunks.flatMap(hunk => [...hunk.minus.map(line => `-${line}`), ...hunk.plus.map(line => `+${line}`)]), ...view.lineEndChanges(before, after, hunks)];
 };
 const keptRow = extra => ({ n: 1, folder: 'f', file: 'k.md', verdict: 'keep', gist: 'g', why: 'w', flags: [], named: {}, evidence: null, body_new: true, indexed: true, ...extra });
-const listOf = (notes, index = []) => view.ownerList({ sheet: { release: { version: VERSION }, folders: [{}], notes, index, programme: {} }, repository: 'r', where: () => '', lines: new Map(), plan: 'p' });
-const previewOf = change => view.previewText({ sheet: { programme: {} }, changes: [{ folder: { path: 'm' }, removes: [], rewrites: [], held: [], fixes: [], drops: [], swaps: [], links: [], ...change }], picks: [1], preview: 'p', backupDir: () => 'b' });
+const listOf = (notes, index = []) => view.ownerList({ own: new Map(notes.map(entry => [entry.n, { shown: [], held: [] }])), sheet: { release: { version: VERSION }, folders: [{}], notes, index, programme: {} }, repository: 'r', where: () => '', lines: new Map(), plan: 'p' });
+const previewOf = change => view.previewText({ sheet: { programme: {} }, changes: [{ folder: { path: 'm' }, removes: [], rewrites: [], held: [], fixes: [], drops: [], swaps: [], links: [], leaning: [], unread: [], ...change }], picks: [1], preview: 'p', backupDir: () => 'b' });
+const NONE = { shown: [], held: [] };
 const quotes = (file, body, quote) => tombstones.evidenceFile(file) && tombstones.quoteProblem(body, quote, file) === null;
 // Records of removals as apply writes them, one backup each, and what recheck says of the first.
 // `removed` is [{ file, body, evidence, verdict, spoil }]; `release` and `memory` map a file to its text.
@@ -321,7 +325,7 @@ const statusOf = (t, removed, { release = {}, memory = {} } = {}) => {
 // How a removal that quoted `cited` reads when only `holder` holds the quote now.
 const covered = (t, cited, holder) => statusOf(t, [{ file: 'n.md', evidence: { file: cited, quote: RULE_QUOTE } }], { release: { [holder]: `// ${RULE_QUOTE}\n` } });
 const FACT = 'Windows CI checks files out with CRLF line ends every single time.';
-const again = { file: 'n.md', verdict: 'repeat', evidence: { note: 'cover.md', quote: FACT } };
+const again = { file: 'n.md', verdict: 'repeat', evidence: { note: 'cover.md', quote: FACT, head: '', held: [] } };
 const cover = { file: 'cover.md', body: FACT, evidence: { file: RULE_FILE, quote: RULE_QUOTE } };
 const kept = { release: { [RULE_FILE]: `${RULE_QUOTE}\n` } };
 
@@ -349,8 +353,8 @@ test('break list: inputs that meet each condition and must still be stopped, ask
     ['an index past the limit, with nothing proposed', () => /Nothing to remove or rewrite[\s\S]*in MEMORY\.md, index past the start-load limit/.test(listOf([keptRow()], [{ n: 2, folder: 'f', kind: 'over-limit', line: null, target: null, verdict: 'keep' }])), true, 'none'],
     ['a preference beside a proposed note', () => /your own preferences: 1[\s\S]*own preference notes:\*\* name it/.test(listOf([keptRow({ verdict: 'owner-preference' }), keptRow({ n: 2, verdict: 'default', evidence: { file: RULE_FILE, quote: 'q' } })])), true, 'none'],
     // The preview shows a line once, or says a pick changes nothing.
-    ['a removed note with no MEMORY.md line', () => /1\. k\.md, removed:\*\* .*; it has no MEMORY\.md line/.test(previewOf({ removes: [{ row: keptRow({ verdict: 'owner-preference' }) }] })), true, 'none'],
-    ['one MEMORY.md line for two removed notes', () => /-both\n[\s\S]*2\. l\.md, removed:\*\* .*; MEMORY\.md line 4 goes too, shown under 1\. k\.md/.test(previewOf({ removes: [{ row: keptRow({ verdict: 'owner-preference' }) }, { row: keptRow({ n: 2, file: 'l.md', verdict: 'owner-preference' }) }], drops: [{ line: 4, text: 'both', files: ['k.md', 'l.md'] }] })), true, 'none'],
+    ['a removed note with no MEMORY.md line', () => /1\. k\.md, removed:\*\* .*; it has no MEMORY\.md line/.test(previewOf({ removes: [{ own: NONE, row: keptRow({ verdict: 'owner-preference' }) }] })), true, 'none'],
+    ['one MEMORY.md line for two removed notes', () => /-both\n[\s\S]*2\. l\.md, removed:\*\* .*; MEMORY\.md line 4 goes too, shown under 1\. k\.md/.test(previewOf({ removes: [{ own: NONE, row: keptRow({ verdict: 'owner-preference' }) }, { own: NONE, row: keptRow({ n: 2, file: 'l.md', verdict: 'owner-preference' }) }], drops: [{ line: 4, text: 'both', files: ['k.md', 'l.md'] }] })), true, 'none'],
     ['a rewrite that is the text it has now', () => /its new text is the same as now, so nothing changes/.test(previewOf({ rewrites: [{ row: keptRow({ verdict: 'outdated' }), before: 'x\n', after: 'x\n' }] })), true, 'none'],
     ['a changed line that would close the block', () => previewOf({ rewrites: [{ row: keptRow({ verdict: 'outdated' }), before: 'x\n', after: '```\nhidden\n' }] }).includes('-x\n+```\n+hidden\n```\n'), true, 'none'],
     // What counts as proof.
@@ -365,12 +369,14 @@ test('break list: inputs that meet each condition and must still be stopped, ask
     ['a dropped rule left only in an audit', sub => covered(sub, RULE_FILE, 'repo/docs/audits/old.md'), 'lost', 'lost'],
     ['a script\'s dropped words left only in a data file beside it', sub => covered(sub, SCRIPT_FILE, 'repo/scripts/list.json'), 'lost', 'none'],
     ['a rule moved to a controller page', sub => covered(sub, RULE_FILE, 'repo/controller/gates.md'), 'moved', 'lost'],
-    // A removed repeat counts as covered once its cover went too.
-    ['the cover went later and Toolkit still says it', sub => statusOf(sub, [again, cover], kept), 'holds', 'none'],
+    // A removed repeat counts as covered once its cover went too, only while its own words are still said.
+    ['the cover went later and Toolkit says something else it held', sub => statusOf(sub, [again, cover], kept), 'note-lost', 'none'],
+    ['the cover went later and Toolkit says the same words', sub => statusOf(sub, [again, cover], { release: { [RULE_FILE]: `${RULE_QUOTE}\n\n${FACT}\n` } }), 'holds', 'none'],
+    ['the cover was the owner\'s own preference and went on their pick', sub => statusOf(sub, [again, { ...cover, verdict: 'owner-preference', evidence: null }], kept), 'note-lost', 'none'],
     ['the cover went later and Toolkit dropped it since', sub => statusOf(sub, [again, cover]), 'note-lost', 'none'],
     ['the cover had lost the words before it went', sub => statusOf(sub, [again, { ...cover, body: 'Rewritten.' }], kept), 'note-lost', 'none'],
     ['the cover\'s backup copy does not match', sub => statusOf(sub, [again, { ...cover, spoil: true }], kept), 'note-lost', 'none'],
-    ['two removed notes that name each other', sub => statusOf(sub, [{ ...again, body: FACT }, { ...cover, verdict: 'repeat', evidence: { note: 'n.md', quote: FACT } }], kept), 'note-lost', 'none'],
+    ['two removed notes that name each other', sub => statusOf(sub, [{ ...again, body: FACT }, { ...cover, verdict: 'repeat', evidence: { note: 'n.md', quote: FACT, head: '', held: [] } }], kept), 'note-lost', 'none'],
     ['the cover deleted by hand', sub => statusOf(sub, [again], kept), 'note-lost', 'none'],
     // Close is not the same: these only ever hint, and a removal still needs an exact quote.
     ['two notes that share only a template', () => facts.repeatedNotes([{ file: 'a', text: 'Why: the owner said so. Run the tests.' }, { file: 'b', text: 'Why: the owner said so. Never push on Friday evenings at all.' }]).size, 0, 'none'],
