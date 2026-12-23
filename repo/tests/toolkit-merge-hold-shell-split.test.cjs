@@ -1,0 +1,206 @@
+'use strict';
+
+// How the merge hold splits a command's text (toolkit-shell-layout.cjs, toolkit-shell-call.cjs): it always comes to an end,
+// and a quote in ${...} or a case, a word before a group and a wrapper's options are read as the shell and the program read
+// them. Every case uses a temporary user-state folder and a temporary git repository, and no command in it is run.
+
+const assert = require('node:assert/strict');
+const fs = require('node:fs');
+const os = require('node:os');
+const path = require('node:path');
+const { spawnSync } = require('node:child_process');
+const test = require('node:test');
+
+const hold = require('../scripts/toolkit-merge-hold.cjs');
+const { shellCommands } = require('../scripts/toolkit-shell-call.cjs');
+const hostile = require('./support/hostile-inputs.cjs');
+const closureGuard ={ checkPullRequest: () => ({ status: 'allowed' }) };
+
+const SCRIPTS = path.join(__dirname, '..', 'scripts');
+const SHA = '62405ebd4c27859d66036e18f13c856c645d366d';
+
+// A clone-shaped repository on a feature branch, origin on github.com, and a temporary home.
+function context(t) {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'toolkit-shell-split-'));
+  t.after(() => fs.rmSync(root, { recursive: true, force: true }));
+  const repo = path.join(root, 'a');
+  fs.mkdirSync(repo, { recursive: true });
+  for (const args of [['init', '-q', '-b', 'feature'], ['remote', 'add', 'origin', 'https://github.com/owner/a.git']]) {
+    const result = spawnSync('git', args, { cwd: repo, encoding: 'utf8' });
+    assert.equal(result.status, 0, result.stderr);
+  }
+  const remotes = path.join(repo, '.git', 'refs', 'remotes', 'origin');
+  fs.mkdirSync(remotes, { recursive: true });
+  fs.writeFileSync(path.join(remotes, 'main'), `${SHA}\n`);
+  fs.writeFileSync(path.join(remotes, 'HEAD'), 'ref: refs/remotes/origin/main\n');
+  require('./toolkit-governed-fixture-support.cjs').recordAbsent(repo, { home: path.join(root, 'home') });
+  const registryPath = path.join(root, 'home', '.ai-agent-toolkit', 'user-state', 'repository-governance.v1.json');
+  return { root, repo, options: { closureGuard, registryOptions: { registryPath, testOnly: true, home: path.join(root, 'home') } } };
+}
+
+// A bash command, one in a shell the hold cannot name (the terminal tab, Codex), and a PowerShell one.
+const BASH = ['claude', 'Bash']; const TAB = ['claude', 'mcp__terminal__run_in_terminal']; const CODEX = ['codex', 'Bash']; const POWERSHELL = ['claude', 'PowerShell'];
+const decide = (ctx, [host, tool], command) => hold.decide({ cwd: ctx.repo, tool_name: tool, tool_input: { command } }, { ...ctx.options, environment: {}, host })?.deny || '';
+const passing = (ctx, readers, commands) => commands.flatMap(command => readers.filter(reader => !decide(ctx, reader, command)).map(reader => `${reader.join('/')}: ${command.slice(0, 160)}`));
+const refused = (ctx, readers, commands) => commands.flatMap(command => readers.map(reader => [reader, decide(ctx, reader, command)]).filter(([, deny]) => deny).map(([reader, deny]) => `${reader.join('/')}: ${command.slice(0, 160)} => ${deny.slice(0, 90)}`));
+
+// Runs `script` in a program of its own, which is stopped after its time, since a read with no end would hold this file for
+// good. Gives what it prints as JSON.
+function apart(t, script, given) {
+  const folder = fs.mkdtempSync(path.join(os.tmpdir(), 'toolkit-shell-split-apart-'));
+  t.after(() => fs.rmSync(folder, { recursive: true, force: true }));
+  const file = path.join(folder, 'script.cjs'); fs.writeFileSync(file, script); fs.writeFileSync(path.join(folder, 'given.json'), JSON.stringify(given));
+  const run = spawnSync(process.execPath, [file, SCRIPTS, path.join(folder, 'given.json')], { encoding: 'utf8', timeout: 90000, windowsHide: true });
+  assert.equal(run.error?.code, undefined, 'the read never came to an end');
+  assert.equal(run.status, 0, run.stderr);
+  return JSON.parse(run.stdout);
+}
+
+// #1807 row 112 (PR 2299 G2 M1): a group with no command in it, ending a group that a pipe follows, sent the walk over the
+// piped commands back to the place it stood at. Red before: the first of each kind never came to an end, so the hook's time ran
+// out and the call ran unchecked.
+const EMPTY_GROUPS = ['(a()|b)|', '(a() | b) | c', '((a()|b)|c)|d', '(a ()|()|b)|c', '{ a() | b; } | c', '()|a', '(())|a', '(()|())|a', '(a|())|b', '(a;()|b)|c|()|d',
+  '(Get-Content a.txt | ForEach-Object { $_.Trim() } | Sort-Object) | Set-Content b.txt',
+  '$x = (Get-ChildItem | ForEach-Object { $_.Name.ToLower() } | Select-Object -Unique) | Out-String',
+  "cat > a.js <<'EOF'\nconst re = /(a()|b)|c/;\nEOF", '(f() | mask) | 1\n(base() | re.M) | re.S\n(a() | b()) | c()'];
+test('a command with an empty group beside a pipe is read to its end, and passes', t => {
+  const read = apart(t, `
+    const [, , scripts, given] = process.argv; const { shellCommands, scriptCommands } = require(require('node:path').join(scripts, 'toolkit-shell-call.cjs'));
+    const texts = JSON.parse(require('node:fs').readFileSync(given, 'utf8')); let read = 0;
+    for (const text of texts) for (const options of [{}, { powershell: true }, { uncertainShell: true }]) { shellCommands(text, options); scriptCommands(text, options); read += 1; }
+    process.stdout.write(JSON.stringify(read));`, EMPTY_GROUPS);
+  assert.equal(read, EMPTY_GROUPS.length * 3);
+  const ctx = context(t);
+  assert.deepEqual(refused(ctx, [BASH, TAB, CODEX, POWERSHELL], EMPTY_GROUPS), []);
+  // Each command in a piped group is still marked once, whatever groups stand in it.
+  const marked = text => shellCommands(text).filter(command => command.pipes).map(command => command.words.join(' '));
+  assert.deepEqual(['(a|b)|c', '((a;b);c)|d', '(a;(b;c)|d)|e', '((a;b)|c;(d;e))|f', '(a()|b)|c', '(a;b);c|d', '()|a|b'].map(marked), [['a', 'b'], ['a', 'b', 'c'], ['a', 'b', 'c', 'd'], ['a', 'b', 'c', 'd', 'e'], ['a', 'b'], ['c'], ['a']]);
+});
+
+// The hard end of the readers' loops, whatever makes one stand still: each loop's step is made to stand still in turn, and the
+// read must end with the reader's own reason. Red before: there was no such end, so each would go on for good.
+test('a loop of the shell reader that stops moving on ends the read, and every check refuses with the plain reason', t => {
+  const texts = ['echo a; echo b\necho c', '(a;b)|c', 'cat <<E\na\nb\nE\necho b', 'sudo env A=1 nice -n 5 a b', '. { . { gh a }; b }; c; d', '& { gh a }.b; c', "echo {gh a} | b\n{ gh c } | d; (e; { gh f } ) | g", '$(gh a; b) | c', '& { echo { gh a } } | c', '( x { gh a } ; b ) ; c | d'];
+  const found = apart(t, `
+    const [, , scripts, given] = process.argv; const fs = require('node:fs'); const path = require('node:path'); const Module = require('node:module');
+    const { texts } = JSON.parse(fs.readFileSync(given, 'utf8')); const NAMES = ['toolkit-shell-layout.cjs', 'toolkit-shell-call.cjs'];
+    // The two reader files, with step \`number\` of \`name\` standing still.
+    const load = (name, number) => {
+      const loaded = {};
+      for (const one of NAMES) {
+        const file = path.join(scripts, one); let step = -1; let source = fs.readFileSync(file, 'utf8');
+        if (one === name) source = source.replace(/\\b(onward|lines|nextLine)\\.to\\(/g, whole => ((step += 1) === number ? whole + '0 * ' : whole));
+        const copy = new Module(file); copy.filename = file; copy.paths = []; copy.require = asked => (asked.startsWith('./') ? loaded[path.basename(asked)] : require(asked));
+        copy._compile(source, file); copy.loaded = true; loaded[one] = copy.exports; require.cache[file] = copy;
+      }
+      return loaded[NAMES[1]];
+    };
+    const out = { steps: [], checks: {} };
+    for (const name of NAMES) {
+      const steps = fs.readFileSync(path.join(scripts, name), 'utf8').match(/\\b(?:onward|lines|nextLine)\\.to\\(/g).length;
+      for (let number = 0; number < steps; number += 1) {
+        const reader = load(name, number); const ends = new Set();
+        for (const text of texts) for (const options of [{}, { powershell: true }, { uncertainShell: true }]) for (const read of [() => reader.shellCommands(text, options), () => reader.scriptCommands(text, options), () => reader.splitAsShell(text, options)]) { try { read(); ends.add('read'); } catch (error) { ends.add(error.code || error.message); } }
+        out.steps.push([name, number, ends.has('SHELL_READ_STUCK'), [...ends].filter(end => end !== 'read' && end !== 'SHELL_READ_STUCK')]);
+      }
+    }
+    // The checks that read a command with it, with the main loop of the command reader standing still.
+    load(NAMES[1], 1);
+    const command = 'git push origin feature'; const input = { cwd: scripts, tool_name: 'Bash', tool_input: { command } };
+    out.checks.hold = require(path.join(scripts, 'toolkit-merge-hold.cjs')).decide(input, { host: 'claude', environment: {} })?.deny;
+    const guard = require(path.join(scripts, 'toolkit-attribution-guard.cjs'));
+    out.checks.attribution = guard.attributionDecision({ ...input, tool_input: { command: 'gh pr edit 5 --body x' } }, { host: 'claude' }).hookSpecificOutput?.permissionDecisionReason;
+    out.checks.other = guard.attributionDecision({ ...input, tool_input: { command: 'echo a' } }, { host: 'claude' });
+    process.stdout.write(JSON.stringify(out));`, { texts });
+  assert.ok(found.steps.length >= 9, `steps: ${found.steps.length}`);
+  assert.deepEqual(found.steps.filter(([, , stuck, others]) => !stuck || others.length), []);
+  assert.match(found.checks.hold, /could not read this shell command: its reader stopped moving on/);
+  assert.match(found.checks.attribution, /its reader stopped moving on/);
+  assert.deepEqual(found.checks.other, {});
+});
+
+// Values, cases and empty groups one after another or inside one another, in Codex, where the text is read as bash's and as PowerShell's.
+test('long text of ${...}, case and empty groups is read in step with its length', t => {
+  const ctx = context(t);
+  for (const piece of ['${', '"${', '${x%"', '"${x%\'', '${a}', '${ ', '$(case x in x) ', '"$(case ', '$(case x in x) a;; esac)', '()|', '(a()|']) {
+    const result = hostile.timing(text => decide(ctx, CODEX, text), size => piece.repeat(Math.floor(size / piece.length)), { startSize: 8192, maxSize: 1 << 17 });
+    assert.ok(result.ok, `${JSON.stringify(piece)}: ${result.message}`);
+  }
+});
+
+// #1807 row 113 (PR 2299 G2 M2): ${...} is part of its word to its own }, so a quote or a # in it pairs with nothing after it.
+// Red before: those marked passed on the parent (a quote in a pattern, a # after a blank), and the case commands on main too.
+test('an API landing in a variable is refused whatever stands in a ${...} or a $(...) beside it', t => {
+  const ctx = context(t);
+  const land = value => `gh api -X PUT -f commit_title=${value} "$P/5/merge"`;
+  assert.deepEqual(passing(ctx, [BASH, CODEX], [
+    // A pattern's quotes, in double quotes too.
+    `"\${t%'"'} (5)"`, `"\${t#'"'} (#5)"`, `"\${t##*'"'} (5)"`, `"\${t/'"'/x} (5)"`, `"\${t//\\"/x} (5)"`, `"\${t^^'"'} (5)"`, `"\${t,,'"'} (5)"`, `"\${!t%'"'} (5)"`, `"\${t[0]%'"'} (5)"`, `"\${@#'"'} (5)"`, `\${t%$'\\''} --jq '.a | .b'`,
+    // A value's quotes: a single one is text in double quotes.
+    `"\${t:-'} (5)"`, `"\${t:-"a|b"} (5)"`, `"\${t:-$(echo '"')} (5)"`, `"\${t:-\`echo '"'\`} (5)"`, `"\${t:-\${y%'"'}} (5)"`, `\${t:-'a}b|c'}`, `\${t:-"a}b|c"}`, `\${t:-\\'} --jq '.a | .b'`, '${t:-a\nb}', '"${t:-a\n(b}"',
+    // No comment starts in one.
+    `\${x// #/} --jq '.a | .b'`, `\${x%% #*} --jq '.a | .b'`, `\${t:- #a} --jq '.a | .b'`, `\${#t} --jq '.a | .b'`,
+    // A command's own quotes, a case's patterns and a comment.
+    `"\${ echo '"'; } (5)"`, `\${ echo 'a|b'; }`, `"$(echo '"' # it's\n) (5)"`, `"$((1 << 2)) (5)"`,
+    `"$(case x in x) echo '"';; esac) (5)"`, `"$(case x in (x) echo '"';; esac) (5)"`, `"$( (case x in x) echo '"';; esac) ) (5)"`, `"$(if true; then case x in y|x) echo '"';; z) :;; esac; fi) (5)"`, `"$(case x in x) case y in y) echo '"';; esac;; esac) (5)"`, `"$(case 'a b' in *' '*) echo '"';; esac) (5)"`, `"$(echo case) (5)"`, `"$(echo a; echo esac) (5)"`,
+  ].map(land)), []);
+  // A push on the line after a ${...} with a # in it goes on from it.
+  assert.deepEqual(passing(ctx, [BASH, CODEX], ['y=${x%% #*}', 'y=${x// #/}', 'y=${x:- #1}', 'y="${x%% #*}"', 'y=${ echo a#b; }', 'y=${#x}'].flatMap(lead => [`${lead}; git push origin \\\n  HEAD:main`, `${lead}; git \\\npush origin HEAD:main`])), []);
+  // Reads and pushes to another branch beside the same pass.
+  assert.deepEqual(refused(ctx, [BASH, CODEX], [
+    `gh api -f t="\${t%'"'} (5)" "$P/5/comments"`, `gh api --jq "\${x// #/}" "$P/5"`, `gh api -f t="$(case x in x) echo '"';; esac) (5)" "$P/5/comments"`, 'y=${x%% #*}; git push origin \\\n  feature', `case $x in a) echo "it's";; esac; git status`, `echo "\${x%'"'} | merge" > notes.md`,
+  ]), []);
+});
+
+// #1807 row 112 (PR 2299 G2 M3): an option whose value may be left out takes it glued on alone, so the next word is the program.
+// Red before: each of the first list passed on the parent, those written out in full on main too, and the second on main.
+const HOST = 'claude -p merge';
+test('a launch is read past each wrapper option as its program takes it', t => {
+  const ctx = context(t); const readers = [BASH, CODEX];
+  const behind = (wrapper, options) => options.map(option => `${wrapper} ${option} ${HOST}`);
+  assert.deepEqual(passing(ctx, readers, [
+    ...behind('echo x | xargs', ['--replace', '--replac', '--repl', '--r', '--max-lines', '--max-line', '--max-l', '--eof', '--eo', '--replace=X', '--eof=x', '-i', '-iI', '-iL', '-e', '-eE', '-l', '-l2', '-ti', '-0r', '--null', '--no-run', '--open', '--exit']), 'echo merge | xargs --repl codex exec {}',
+    ...behind('sudo', ['--login', '--logi', '--log', '--lo', '-i', '-s', '--set-home', '--preserve-env', '--pre', '--non', '--stdin', '--reset']), ...behind('env', ['-i', '-v', '--block-signal', '--default', '--list', '--debug']), ...behind('watch', ['-d', '--diff']),
+  ]), []);
+  assert.deepEqual(passing(ctx, readers, [
+    ...behind('echo x | xargs', ['-I X', '-0I X', '-J %', '-R 2', '-S 9', '-L 1', '-n 1', '-tn 1', '-P 2', '-d ,', '-E x', '-s 900', '-a f', '--max-a 1', '--max-p 2', '--max-c 900', '--del ,', '--ar f', '--process-slot-var V', '--pro V']),
+    ...behind('sudo', ['-iu me', '-a x', '--auth x', '--us me', '--gr g', '--prom x', '--cl 3', '--command 5', '--other me', '--rol r', '--typ t', '--login-c x', '--chd /x', '--chr /x']), ...behind('doas', ['-u me', '-a x']),
+    ...behind('env', ['-u X', '-iu X', '--unse X', '-C .', '--ch .', '-a x', '--argv0 x', '--argv x', '-P /bin']), ...behind('timeout', ['-vk 1 5', '--kil 1 5', '--sig KILL 5', '--fore 5']), ...behind('nice', ['--adj 5', '-n5', '-5']), ...behind('exec', ['-la x', '-cl']),
+    ...behind('/usr/bin/time', ['-f x', '-ao f', '--form x', '--out f', '-v']), ...behind('stdbuf', ['--out L', '-oL']), ...behind('ionice', ['-c 2', '--class 2', '-c2 -n 0']), ...behind('watch', ['-n 5', '-tn 5', '--int 5', '--eq 5', '-s d']), ...behind('setsid', ['-w', '--wa']),
+  ]), []);
+  // The same before another program starts no host.
+  assert.deepEqual(refused(ctx, readers, ['echo x | xargs --repl grep claude merge.md', 'echo claude | xargs --max-l echo merge', 'sudo --logi grep claude merge.md', 'env --argv x grep claude merge.md', 'echo x | xargs -I claude grep merge claude']), []);
+});
+
+// #1807 row 112 (PR 2299 G2 M4): a group opens after !, time and what else may stand before one, so what its commands print is
+// piped on. Red before: each passed on the parent whose lead is time, !, (, a case pattern, or coproc, as did the first on main.
+test('text a group prints to a shell is a script, whatever word stands before the group', t => {
+  const ctx = context(t);
+  const print = `echo '${HOST}'`; const groups = [`{ true; ${print}; }`, `{ :; ${print}; :; }`, `( true; ${print} )`, `{ ${print}; }`];
+  const leads = ['', 'time ', '! ', 'time -p ', 'time -- ', 'time ! ', '! time ', '! ! ', 'time\t', 'true && ', 'true || ', 'true; ', 'true & ', 'true | ', 'coproc '];
+  assert.deepEqual(passing(ctx, [BASH, CODEX], [
+    ...leads.flatMap(lead => groups.flatMap(group => [`${lead}${group} | sh`, `${lead}${group} | (cat | sh)`])),
+    ...groups.flatMap(group => [`if ! ${group} | sh; then :; fi`, `if true; then ${group} | sh; else time ${group} | sh; fi`, `while ! ${group} | sh; do break; done`, `for i in 1; do ${group} | sh; done`, `f() ${group} | sh; f`, `case x in y|x) ${group} | sh;; esac`, `case x in (x) ${group} | sh;; esac`, `( ${group} | sh )`, `(${group} | sh)`, `$(${group} | sh)`]),
+  ]), []);
+  assert.deepEqual(refused(ctx, [BASH, CODEX], [`time { true; ${print}; } | grep x`, `! { true; echo a; } | sh`, `time { true; ${print}; }; echo a | sh`, `echo time { ${print}; }`]), []);
+});
+
+// #1807 row 116 (PR 2299 G2 L1): a login shell starts in its user's home folder. Red before: an approved merge behind one landed there.
+test('a merge behind sudo in a login shell is refused as one that moves its folder', t => {
+  const ctx = context(t); const merge = `gh pr merge 618 --merge --match-head-commit ${SHA}`;
+  const approve = () => new hold.MergeApprovals({ registryOptions: ctx.options.registryOptions }).add([{ repository: 'owner/a', pr: 618, sha: null, session: 'fixture' }]);
+  approve();
+  const login = ['sudo -i', 'sudo -ni', 'sudo -iu me', 'sudo -Hiu me', 'sudo -i -u me', 'sudo -u me -i', 'sudo --login', 'sudo --logi', 'sudo --log', 'sudo --lo', 'sudo --login --us me', 'sudo --lo\\\ngin -u me'];
+  assert.deepEqual(login.flatMap(lead => [BASH, CODEX].filter(reader => !/changes folder or GH_REPO first/.test(decide(ctx, reader, `${lead} ${merge}`))).map(reader => `${reader.join('/')}: ${lead}`)), []);
+  // An i in an option's value starts none (each with its own approval, which a merge uses up).
+  assert.deepEqual(['sudo -u wei', 'sudo -uwei', 'sudo -nu wei', 'sudo -pi', 'sudo --login-class staff', 'sudo -E'].filter(lead => { approve(); return decide(ctx, BASH, `${lead} ${merge}`); }), []);
+});
+
+// #1807 row 115 (PR 2299 G2 L2): where the shell is not known, a comment ends a line only where bash and PowerShell both read
+// one, and a # or <# inside a PowerShell word is text. Red before: each but the last two passed on the parent.
+test('a landing beside a comment mark is refused where only one of the shells reads a comment', t => {
+  const ctx = context(t);
+  assert.deepEqual(passing(ctx, [TAB, CODEX, POWERSHELL], ['<# note #> git push `\n origin HEAD:main', `gh api -X PUT -f a<#its#> -f 'b | x' "$P/5/merge"`, `gh api -X PUT -f a$y<#its#> -f 'b | x' "$P/5/merge"`, `gh api -X PUT -f "a"<#it's#> -f 'b | x' "$P/5/merge"`, `gh api -X PUT -f $(1)<#it's#> -f 'b | x' "$P/5/merge"`, `gh api -X PUT -f a#its -f 'b | x' "$P/5/merge"`, `gh api -X PUT -f a=\${x'y} -f b='c | d' "$P/5/merge"`]), []);
+  assert.deepEqual(passing(ctx, [BASH, TAB, CODEX], ['# note `\ngit push origin HEAD:main', '# note \\\ngit push origin HEAD:main']), []);
+  assert.deepEqual(refused(ctx, [TAB, CODEX, POWERSHELL], ['<# note #> git push `\n origin feature', `gh api -f a<#its#> -f 'b | x' "$P/5/comments"`, `Write-Output "a"<#it's#> 'b | merge'`]), []);
+});

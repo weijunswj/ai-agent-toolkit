@@ -820,9 +820,13 @@ function chatEffects(input, verdicts) {
 // The check fails open with a note ({ text, step }, for this chat) in `notes`, except for a G2 comment that may be a second verdict: one
 // whose chat record exists and cannot be read (the policy), one whose body cannot be read, and a
 // verdict when the check cannot run; and except for a call that may carry a chat effect (CHAT_EFFECT)
-// whose brace expansions the shell reader cannot read in time (SHELL_BRACE_LIMIT): the reader worked,
-// the command is what cannot be read, so a padded bind or save under another job cannot pass.
-const CHAT_BRACE_LIMIT = 'Toolkit gate chat check: this call may push, open a pull request, bind a plan or save evidence, and its brace expansions ({a,b}) are too many or nested too deeply to read in time, so Toolkit cannot tell which job it is for and it was refused. Write the words out in full.';
+// the shell reader gave up (readGaveUp: too many brace expansions, or a place it could not get past): the
+// command is what cannot be read, so a padded bind or save under another job cannot pass.
+const CHAT_MAY_ACT = 'Toolkit gate chat check: this call may push, open a pull request, bind a plan or save evidence, and';
+const CHAT_GAVE_UP = {
+  SHELL_BRACE_LIMIT: `${CHAT_MAY_ACT} its brace expansions ({a,b}) are too many or nested too deeply to read in time, so Toolkit cannot tell which job it is for and it was refused. Write the words out in full.`,
+  SHELL_READ_STUCK: `${CHAT_MAY_ACT} Toolkit's reader stopped moving on at one place in it, so Toolkit cannot tell which job it is for and it was refused. Write it as simpler commands, or put the text in a file first.`,
+};
 function gateChatProblem(input, decision, { environment = process.env, notes = [], gateChats } = {}) {
   if (!['G0', 'G1', 'G2'].includes(decision.gate)) return null;
   try {
@@ -839,7 +843,7 @@ function gateChatProblem(input, decision, { environment = process.env, notes = [
     return result.deny || null;
   } catch (error) {
     const command = input && input.tool_input && input.tool_input.command;
-    if (error && error.code === 'SHELL_BRACE_LIMIT' && mayCarryChatEffect(command)) return CHAT_BRACE_LIMIT;
+    if (error && Object.hasOwn(CHAT_GAVE_UP, error.code) && mayCarryChatEffect(command)) return CHAT_GAVE_UP[error.code];
     // A possible second verdict refuses, as an unreadable record does (owner decision); the rest passes with a note.
     let verdict = false;
     if (decision.gate === 'G2') { try { const read = verdictHeads(input); verdict = read.unread || read.heads.length > 0; } catch { verdict = true; } }

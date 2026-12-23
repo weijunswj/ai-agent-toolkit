@@ -178,10 +178,12 @@ test('no script, skill or plugin hook runs a pull request merge', () => {
         const receipts = fs.readFileSync(path.join(root, 'repo', 'scripts', 'toolkit-copies-receipt.cjs'), 'utf8');
         assert.deepEqual([...new Set([...receipts.matchAll(/\brequire\s*\(([^)]*)\)/g)].map((match) => match[1].trim()))].sort(), ["'./toolkit-user-state.cjs'", "'node:fs'", "'node:path'"]);
         assert.doesNotMatch(receipts, /\bimport\s*\(|child_process|(?<![.\w])(?:spawn|exec|execFile|fork)(?:Sync)?\s*\(|\bfetch\s*\(|node:https?\b|node:net\b|\.request\(/);
-        // The shell-call reader it loads only reads its input.
-        const reader = fs.readFileSync(path.join(root, 'repo', 'scripts', 'toolkit-shell-call.cjs'), 'utf8');
-        assert.deepEqual([...reader.matchAll(/\brequire\s*\(([^)]*)\)/g)].map((match) => match[1].trim()), ["'node:os'", "'node:path'"]);
-        assert.doesNotMatch(reader, /\bimport\s*\(|child_process|(?<![.\w])(?:spawn|exec|execFile|fork)(?:Sync)?\s*\(|\bfetch\s*\(|node:https?\b|node:net\b/);
+        // The shell-call reader it loads, and the scan of a command's layout that one loads, only read their input.
+        for (const [file, loads] of [['toolkit-shell-call.cjs', ["'node:os'", "'node:path'", "'./toolkit-shell-layout.cjs'"]], ['toolkit-shell-layout.cjs', []]]) {
+          const reader = fs.readFileSync(path.join(root, 'repo', 'scripts', file), 'utf8');
+          assert.deepEqual([...reader.matchAll(/\brequire\s*\(([^)]*)\)/g)].map((match) => match[1].trim()), loads);
+          assert.doesNotMatch(reader, /\bimport\s*\(|child_process|(?<![.\w])(?:spawn|exec|execFile|fork)(?:Sync)?\s*\(|\bfetch\s*\(|node:https?\b|node:net\b/);
+        }
         // The standalone shell diagnostic must not gain file, subprocess or network imports.
         const diagnostic = fs.readFileSync(path.join(root, 'repo', 'scripts', 'toolkit-session-shell-check.cjs'), 'utf8');
         assert.doesNotMatch(diagnostic, /\brequire\b|\bimport\b/);
