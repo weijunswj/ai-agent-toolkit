@@ -72,6 +72,10 @@ function replaceSteps(replaced, branch, { stacked, above = [], defaultBranch, ma
   ];
 }
 
+// Why a train that stacks on open train `pr`, which its build names with --replaces, or on a train above it, is refused:
+// it needs that train open. build tells by the open trains' bases, close-replaced by the commits the new train holds.
+const standsOnReplaced = pr => `this train stacks on train #${pr}, the one --replaces names, or on a train above it, so it holds that train's commits and replaces nothing: rebuild it on the default branch (build --replaces ${pr} with no --onto, and no "onto" in its manifest)`;
+
 // The step that boards pull request `pr` into an open train it is inside of: find judges it alone and
 // writes its member entry (find with the train's members named skips them as already on an open train,
 // so it never rebuilds that train), the entry goes into the train's manifest, and the rebuild boards it as
@@ -142,4 +146,4 @@ function ownerOkStep({ card, pr, head, manifest, members, blocked }) {
   return `${blocked ? 'clear the other problems first, since an OK is for one head only; then ' : ''}give the owner this train's external effects, naming RISKY ${names}, and ${ask}. Once they approve, set "owner_ok" on ${names} in ${manifest} to a link to that answer, then run ${again}`;
 }
 
-module.exports = Object.freeze({ CATCH_UP, CATCH_UP_FIRST, CONFLICT, CONFLICT_PATH, INSIDE, JOIN_CONFLICT, NO_AGENT_UAT, ON_MAIN, ON_STACKED, REBUILD_ON_MAIN, STACK_NO_ONTO, UNLISTED_BELOW, ejectedNext, mergeStateLine, nextBranch, rebuildLine, rebuildOf, rebuildStep, replaceSteps, stackAbsent, stackedLine, stackGone, stackNotBelow, stackSelf, stackSteps, offBase, ownerOkStep });
+module.exports = Object.freeze({ CATCH_UP, CATCH_UP_FIRST, CONFLICT, CONFLICT_PATH, INSIDE, JOIN_CONFLICT, NO_AGENT_UAT, ON_MAIN, ON_STACKED, REBUILD_ON_MAIN, STACK_NO_ONTO, UNLISTED_BELOW, ejectedNext, mergeStateLine, nextBranch, rebuildLine, rebuildOf, rebuildStep, replaceSteps, stackAbsent, stackedLine, stackGone, stackNotBelow, stackSelf, stackSteps, standsOnReplaced, offBase, ownerOkStep });

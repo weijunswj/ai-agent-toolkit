@@ -22,6 +22,7 @@
 
 const { spawnSync } = require('node:child_process');
 const { mergeTrainRows } = require('../../skills/github-program-reconciler/scripts/issue-closure.cjs');
+const { standsOnReplaced } = require('./toolkit-merge-train-steps.cjs');
 
 const SHA = /^[0-9a-f]{40}$/;
 const BOARDED = /^Merge train: board #([1-9]\d{0,8}) at [0-9a-f]{12}$/;
@@ -43,7 +44,7 @@ function stacksOn({ git, isAncestor }, cwd, { old, trains, main, head }) {
   if (absent) return `#${absent.pr}'s head ${short(absent.head)} is not here: git fetch origin ${absent.branch}, then run this again`;
   const own = git(cwd, ['rev-list', '--first-parent', old.head, ...[main, ...below.map(entry => entry.head)].map(sha => `^${sha}`)]).stdout.split('\n').filter(Boolean);
   if (!own.length) return `--main holds train #${old.pr}'s head ${short(old.head)}, though that train is open: give the default branch as --main`;
-  return isAncestor(cwd, own.at(-1), head) ? `this train holds the commits of train #${old.pr}, the one --replaces names, so it stacks on that train and replaces nothing: rebuild it on the default branch (build --replaces ${old.pr} with no --onto, and no "onto" in its manifest)` : null;
+  return isAncestor(cwd, own.at(-1), head) ? standsOnReplaced(old.pr) : null;
 }
 
 // The three GitHub calls the close takes, through `gh api` (REST).
@@ -210,4 +211,4 @@ class TrainReplacement {
   }
 }
 
-module.exports = { PullRequestCalls, stacksOn, TrainReplacement };
+module.exports = { PullRequestCalls, TrainReplacement };

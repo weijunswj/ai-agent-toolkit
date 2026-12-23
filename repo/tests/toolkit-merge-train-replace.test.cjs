@@ -140,7 +140,7 @@ const refusedClose = ({ answer, writes }, expected) => {
 
 test('row 153: a train that stacks on the one it names, or on a train above it, replaces nothing', t => {
   const { f, old, make, opened, closes } = beside(t);
-  const holds = /this train holds the commits of train #50, the one --replaces names, so it stacks on that train and replaces nothing: rebuild it on the default branch \(build --replaces 50 with no --onto/;
+  const holds = /this train stacks on train #50, the one --replaces names, or on a train above it, so it holds that train's commits and replaces nothing: rebuild it on the default branch \(build --replaces 50 with no --onto/;
   const replaces = { pr: 50, branch: 'toolkit-train/one', head: old.head.sha };
   // Named at the build: refused there, and no branch or manifest is made.
   const direct = make([1, 2, 3], [old], 'direct', '--onto', old.head.sha, '--replaces', '50');

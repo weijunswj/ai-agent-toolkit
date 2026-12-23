@@ -240,10 +240,10 @@ const EJECT_PR_TRAILER = 'Train-Eject-PR';
 const { LandingCommands } = require('./toolkit-landing-commands.cjs'); // its steps' commands, by installed path
 const commands = new LandingCommands();
 // The steps the train prints, and why build or join leaves a pull request off.
-const { CATCH_UP, CATCH_UP_FIRST, CONFLICT, CONFLICT_PATH, INSIDE, JOIN_CONFLICT, NO_AGENT_UAT, ON_MAIN, ON_STACKED, UNLISTED_BELOW, ejectedNext, mergeStateLine, rebuildLine, rebuildOf, rebuildStep, REBUILD_ON_MAIN, replaceSteps, stackSteps, offBase, ownerOkStep } = require('./toolkit-merge-train-steps.cjs');
+const { CATCH_UP, CATCH_UP_FIRST, CONFLICT, CONFLICT_PATH, INSIDE, JOIN_CONFLICT, NO_AGENT_UAT, ON_MAIN, ON_STACKED, UNLISTED_BELOW, ejectedNext, mergeStateLine, rebuildLine, rebuildOf, rebuildStep, REBUILD_ON_MAIN, replaceSteps, stackSteps, standsOnReplaced, offBase, ownerOkStep } = require('./toolkit-merge-train-steps.cjs');
 const stack = new (require('./toolkit-merge-train-stack.cjs').TrainStack)({ git, isAncestor, openTrains: finder.openTrains, fail: message => { throw new TrainError(message, 1); }, steps: require('./toolkit-merge-train-steps.cjs') });
 const { TrainCatchup } = require('./toolkit-merge-train-catchup.cjs');
-const { PullRequestCalls, stacksOn, TrainReplacement } = require('./toolkit-merge-train-replace.cjs');
+const { PullRequestCalls, TrainReplacement } = require('./toolkit-merge-train-replace.cjs');
 const moveTrain = require('./toolkit-merge-train-move.cjs').trainMover(git);
 const MAX_MEMBERS = require('../../skills/github-program-reconciler/scripts/landing-route.cjs').TRAIN_CAP;
 const COMMANDS = Object.freeze(['find', 'build', 'join', 'catchup', 'verify', 'body', 'split', 'land', 'eject', 'close-replaced', 'load']);
@@ -637,8 +637,7 @@ function build(cwd, manifest, options) {
   if (options.replaces !== undefined && !replaced) return refuse([`#${options.replaces} is no open train pull request here, so there is nothing to replace: drop --replaces, or run find again`]);
   const theirs = replaced && finder.replaceProblem(open, replaced, listedOn(open.pulls.find(pull => pull.number === replaced.pr).body), landing(manifest).map(entry => entry.pr));
   if (theirs) return refuse([theirs]);
-  const holds = replaced && stacked && stacksOn({ git, isAncestor }, cwd, { old: replaced, trains, main, head: onto });
-  if (holds) return refuse([holds]);
+  if (replaced && stacked && [replaced, ...finder.stackedOn(trains, replaced.branch)].some(entry => entry.head === onto)) return refuse([standsOnReplaced(replaced.pr)]);
   if (!stacked && !separate) {
     const beside = finder.trainsBeside(open, branch, replaced);
     if (beside.length) return refuse(beside);
