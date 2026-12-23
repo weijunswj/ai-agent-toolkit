@@ -14,7 +14,10 @@ const tidyModule = require('../../scripts/toolkit-memory-tidy.cjs');
 const ROOT = path.resolve(__dirname, '..', '..', '..');
 const VERSION = JSON.parse(fs.readFileSync(path.join(ROOT, 'repo/contracts/toolkit-local-bridge/version.json'), 'utf8')).version;
 const RULE_FILE = 'repo/contracts/agent-rules/global-rules.md';
+// The reason a note goes on RULE_QUOTE: the headings above that rule and the line that opens its list, then the rule.
+const ruleSays = quote => { const lines = fs.readFileSync(path.join(ROOT, RULE_FILE), 'utf8').split(/\r?\n/); const above = lines.slice(0, lines.indexOf(`- ${quote}`)); return `Toolkit already says, below ${[/^# /, /^## /, /:$/].map(kind => `"${above.filter(line => kind.test(line)).pop()}"`).join(', ')}: "${quote}"`; };
 const RULE_QUOTE = 'No AI attribution in commits or PRs: no Co-Authored-By or session trailers, session links or "Generated with" footers.';
+const RULE_SAYS = ruleSays(RULE_QUOTE);
 const GONE_PATH = 'repo/scripts/toolkit-memory-tidy-retired-example.cjs';
 const FACT_LINE = 'Worktrees need NODE_PATH pointing at the main checkout for ajv tests.';
 
@@ -173,4 +176,4 @@ function snapshot(folder) {
 const backups = w => path.join(w.home, '.ai-agent-toolkit', 'backups', 'memory-tidy');
 const backupOf = (w, code, memory = w.memory) => path.join(backups(w), tidyModule.folderId(memory), code);
 
-module.exports = Object.freeze({ ROOT, VERSION, RULE_FILE, RULE_QUOTE, GONE_PATH, FACT_LINE, runGit, top, note, world, writeNotes, NO_PARENT, NO_LANES, cli, cliBare, sheetFile, readSheet, writeSheet, row, withReads, filled, verified, indexRow, previewCode, snapshot, backups, backupOf });
+module.exports = Object.freeze({ ROOT, VERSION, RULE_FILE, RULE_QUOTE, RULE_SAYS, GONE_PATH, FACT_LINE, runGit, top, note, world, writeNotes, NO_PARENT, NO_LANES, cli, cliBare, sheetFile, readSheet, writeSheet, row, withReads, filled, verified, indexRow, previewCode, snapshot, backups, backupOf });

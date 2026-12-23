@@ -1,294 +1,212 @@
 'use strict';
 
-// Whether a text still says something, for memory tidy. The rule it serves: no word leaves memory unless
-// the owner was shown it, or it is still said in a place that stays.
+// How memory tidy reads a text: the lines above a line, and whether a text says a quote whole.
 //
-// A text is read as units: a paragraph, a list item, a table row, a heading or a code block. A unit's
-// `text` starts with the line it hangs from when that line ends with a colon ("Never: push on a Friday"),
-// and `under` is every line it stands under: headings, opening line, parent items, table header. A unit
-// says a sentence only whole and under the same lines, so words cut from "this is no longer true: ..." or
-// moved below "Retired" never count.
+// A text is read as blocks (blocksOf): a paragraph, a list item, a table row, a heading or a code block.
 //
-// - unitsOf and says: that reading, and the one test every caller uses.
-// Later words that take a sentence back ("This is no longer true." beside it) count against it too, when
-// the caller says which words were there before.
-//
-// - standing: the same lines above, for a line of a text. The failure it prevents: the owner is shown
-//   "Push on a Friday" where the note says "Never" on the line above it.
-// - ownLines: the lines of a note that the note it repeats does not hold, with what they stand under,
-//   which the list counts and the preview shows. The failure it prevents: a removed note takes facts with
-//   it that the owner never saw.
+// - linesAbove: the lines above a line that may give it its meaning. It is the one place that decides
+//   this, for a rewrite, for MEMORY.md and, in its short form, for the reason a note goes. The failure it
+//   prevents: the owner is shown "Push on a Friday" where a line above it says "Never".
+// - quoted: whether a text holds a quote as whole sentences of one block. An item under a line that ends
+//   with a colon starts with that line's words, so words cut from "this is no longer true: ..." never
+//   count. The failure it prevents: a note goes for words that say the opposite where they stand.
 // - scriptUnits: the sentences of a script's comments and messages. The failure it prevents: a few words
 //   cut from a comment about a retired rule count as that rule.
 // - quoteContext and takenBackSince: the paragraph around a quote, and whether new words there take it
-//   back. The failure they prevent: a verdict carried over, or a removal that still "holds", although the
+//   back. The failures they prevent: a verdict carried over, or a removal that still "holds", although the
 //   rule its quote stands in was retired.
 
 const FRONT = /^---\r?\n([\s\S]*?)\r?\n---(?:\r?\n|$)/;
-const ITEM = /^(\s*)(?:[-*+]|\d{1,9}[.)])\s+(.*)$/;
-const HEADING = /^ {0,3}(#{1,6})(?:\s+(.*?))?\s*$/;
+const ITEM = /^\s*(?:[-*+]|\d{1,9}[.)])\s+(.*)$/;
+// A heading that is indented may stand in a list item, so it is read as an ordinary line: it ends nothing.
+const HEADING = /^(#{1,6})(?:\s+(.*?))?\s*$/;
 const UNDERLINE = /^ {0,3}(=+|-+)\s*$/;
 const RULE = /^ {0,3}([-*_])(?:[ \t]*\1){2,}[ \t]*$/;
 const FENCE = /^\s*(`{3,}|~{3,})/;
-const LEADS_ON = /:[*_`)"']*$/;
+const ROW = /^\s*\|/;
+const LEADS_ON = /[:\uff1a][*_`)"'\]]*$/;
+const WHOLLY_BOLD = /^(\*{1,3}|_{1,3})(\S.*?)\1[:.!?]*$/;
 const TAKEN_BACK = /\b(?:no longer|not any ?more|retired|outdated|out of date|obsolete|superseded|deprecated|untrue|not true|was true|(?:does|do) not (?:hold|apply))\b/i;
-const NOTE_TYPES = /^(?:user|feedback|project|reference)$/;
-// A sentence of fewer words than this ("Restart it.") says nothing on its own: only the same whole unit holds it.
+// A quote of fewer words than this ("Restart it.") says nothing on its own: only a block that is just it holds it.
 const FEW_WORDS = 4;
-// A sentence of at most this many words may speak of what comes right after it (isShort).
-const SHORT_WORDS = 8;
 // What stands in a script for a value put in at run time, so no quote runs across one.
 const VALUE = '\u{fffc}';
 
 const fold = text => String(text).replace(/\s+/g, ' ').trim();
 const wordsIn = text => (fold(text).match(/\S+/g) || []).length;
-const headOf = under => under.map(unit => unit.plain).filter(Boolean).join(' > ');
+const numbered = (text, from = 1) => String(text).split('\n').map((raw, at) => ({ line: from + at, text: raw.replace(/\r$/, '') }));
+// How far a line is indented, a tab counted to the next multiple of 4 as markdown does.
+const depthOf = text => { let depth = 0; for (const mark of /^\s*/.exec(text)[0]) depth += mark === '\t' ? 4 - (depth % 4) : 1; return depth; };
 
-// A folded text cut into its sentences. A stop ends a sentence only before a capital, a number or an
-// opening mark, and never after a short form such as "e.g.": where it is unclear the sentence is the
-// longer one.
-function cutSentences(text) {
+// Whether a line or block opens what follows it: it ends with a colon, is wholly bold or italic, or is a
+// heading inside a list item. A quote mark, a list mark, a check box and a table's edges do not count.
+function opensMore(text) {
+  const words = fold(text).replace(/^(?:>\s?)+/, '').replace(/^(?:[-*+]|\d{1,9}[.)]) /, '').replace(/^\[[ xX]\] /, '').replace(/^\|\s*|[|\s]+$/g, '');
+  const bold = WHOLLY_BOLD.exec(words);
+  return LEADS_ON.test(words) || Boolean(bold && !bold[2].includes(bold[1])) || /^#{1,6} /.test(words);
+}
+
+// How many lines the frontmatter of a text takes, 0 with none. A block between two rules that is not all
+// fields, lists and nested lines is no frontmatter.
+function frontLines(text) {
+  const front = FRONT.exec(text);
+  if (!front || !/^[A-Za-z_][\w-]*:/.test(front[1]) || /^(?!\s|-\s|[A-Za-z_][\w-]*:)./m.test(front[1])) return 0;
+  return front[1].split('\n').length + 2;
+}
+
+// The blocks of `lines` ([{ line, text }]) in order, the first `front` of them frontmatter, a block each:
+// { kind: front, head, text, item, row, code or rule, lines, depth, words, opens }, with `level` on a
+// heading, `table` (the line of its first row) and `bare` (an empty first cell) on a row, and `loose` on an item:
+// the lines of it that are not indented under it, which a reader may take for a line of their own.
+function blocksOf(lines, front = 0) {
+  const blocks = [];
+  let open = null;
+  const add = (kind, { line, text }, more = {}) => { const block = { kind, lines: [line], depth: depthOf(text), parts: [text], ...more }; blocks.push(block); return block; };
+  for (let i = 0; i < lines.length; i += 1) {
+    const { line, text } = lines[i];
+    const last = blocks[blocks.length - 1];
+    if (i < front) { add(text.trim() && text.trim() !== '---' ? 'front' : 'rule', lines[i]); continue; }
+    const fence = FENCE.exec(text);
+    if (fence) {
+      open = null;
+      const code = add('code', lines[i], {});
+      while (i + 1 < lines.length) {
+        i += 1;
+        code.lines.push(lines[i].line);
+        code.parts.push(lines[i].text);
+        if (new RegExp(`^\\s*${fence[1][0]}{${fence[1].length},}\\s*$`).test(lines[i].text)) break;
+      }
+      continue;
+    }
+    if (!text.trim()) { open = null; continue; }
+    const mark = HEADING.exec(text);
+    if (mark) { open = null; add('head', lines[i], { level: mark[1].length, parts: [mark[2] || ''] }); continue; }
+    if (open && open.kind === 'text' && UNDERLINE.test(text)) { Object.assign(open, { kind: 'head', level: text.trim()[0] === '=' ? 1 : 2 }).lines.push(line); open = null; continue; }
+    if (RULE.test(text)) { open = null; add('rule', lines[i]); continue; }
+    if (ROW.test(text)) {
+      open = null;
+      const table = last && last.table && last.lines[0] === line - 1 ? last.table : line;
+      add(/^[\s|:-]+$/.test(text) && /-/.test(text) ? 'rule' : 'row', lines[i], { bare: /^\s*\|\s*\|/.test(text), table });
+      continue;
+    }
+    const item = ITEM.exec(text);
+    if (item) { open = add('item', lines[i], { parts: [item[1]], loose: [] }); continue; }
+    if (open) {
+      open.lines.push(line);
+      open.parts.push(text);
+      if (open.kind === 'item' && depthOf(text) <= open.depth) open.loose.push(line);
+    } else open = add('text', lines[i]);
+  }
+  return blocks.map(({ parts, ...block }) => { const words = fold(parts.join(' ')); return { ...block, words, opens: !['front', 'code', 'head', 'rule'].includes(block.kind) && [words, ...parts].some(opensMore) }; });
+}
+const blocksIn = text => blocksOf(numbered(text), frontLines(text));
+
+// The lines above a line of a text that may give it its meaning, as a function of the line's number: the
+// headings above it and, up to the next heading of the same or a higher level, every line that is no list
+// item or table row at its own depth or deeper, and every one of those that opens what follows it. Nothing
+// here guesses where an opening line stops. The start of its own paragraph, item or table is above it too.
+// A field of the frontmatter stands only under the fields it is nested in, and those above no other line.
+// `short` names only the headings, the lines that open what follows and the items the line is indented under.
+function linesAbove(text, { short = false } = {}) {
+  const raw = numbered(text);
+  const blocks = blocksIn(text);
+  return line => {
+    const next = blocks.findIndex(block => block.lines[block.lines.length - 1] >= line);
+    const own = next >= 0 && blocks[next].lines[0] <= line ? blocks[next] : { kind: 'none', lines: [], depth: 0 };
+    const above = own.lines.filter(number => number < line && (!short || opensMore(raw[number - 1].text)));
+    const listed = block => /^\s*-(?:\s|$)/.test(raw[block.lines[0] - 1].text);
+    let level = own.kind === 'head' ? own.level : 7;
+    let { depth, bare } = own;
+    let below = own;
+    let held = [];
+    for (let at = (next < 0 ? blocks.length : next) - 1; at >= 0; at -= 1) {
+      const block = blocks[at];
+      if (own.kind === 'front') {
+        if (block.kind === 'front' && (block.depth < below.depth || (block.depth === below.depth && listed(below) && !listed(block)))) { above.push(...block.lines); below = block; }
+        continue;
+      }
+      if (block.kind === 'front' || block.kind === 'rule') continue;
+      if (block.kind === 'head') {
+        if (block.level < level) { above.push(...held, ...block.lines); level = block.level; }
+        held = [];
+        depth = 0;
+        continue;
+      }
+      // A row with an empty first cell goes on with the row above it.
+      const goesOn = bare && block.table === own.table;
+      if (goesOn) bare = block.bare;
+      const takes = block.opens || (short
+        ? block.kind === 'item' && block.depth < depth
+        : ['text', 'code'].includes(block.kind) || block.depth < own.depth || block.lines[0] === own.table || goesOn);
+      held.push(...(takes ? block.lines : (!short && block.loose) || []));
+      depth = Math.min(depth, block.depth);
+    }
+    return [...above, ...held].sort((a, b) => a - b);
+  };
+}
+
+// The words of a note's description, or '' when it has none.
+function describedAs(text) {
+  const front = numbered(text).slice(1, Math.max(frontLines(text) - 1, 0)).map(({ text: words }) => words);
+  const from = front.findIndex(words => /^description:/.test(words));
+  if (from < 0) return '';
+  const to = front.findIndex((words, at) => at > from && /^\S/.test(words));
+  return fold(front.slice(from, to < 0 ? front.length : to).join(' ')).replace(/^description: ?(?:[|>][+-]? )?/, '').replace(/^(['"])(.*)\1$/, '$2');
+}
+
+// How many lines with words a text has, and how many of them another text lacks word for word: a plain
+// comparison of lines. `others` are that text's versions (as it is and as proposed); each must hold a line.
+function countLines(text, others) {
+  const lines = words => numbered(words).map(({ text: line }) => fold(line)).filter(Boolean);
+  const held = others.map(other => new Set(lines(other)));
+  const mine = lines(text);
+  return { lines: mine.length, apart: held.length ? mine.filter(line => !held.every(set => set.has(line))).length : null };
+}
+
+// A folded text as its sentences, each without its last full stop. A stop ends a sentence only before a
+// capital, a number or an opening mark, and never after a short form such as "e.g.": where it is unclear
+// the sentence is the longer one.
+function sentencesOf(text) {
   const out = [];
   for (const part of fold(text).split(/(?<=[.!?]["')\]*_`]*) (?=["'([*_`]*[\p{Lu}\p{N}])/u)) {
     if (out.length && /(?:^|[\s("'])(?:e\.g|i\.e|etc|vs|cf|approx|no)\.$/i.test(out[out.length - 1])) out[out.length - 1] += ` ${part}`;
     else out.push(part);
   }
-  return out;
-}
-// The same, each without its last full stop.
-const sentencesOf = text => cutSentences(text).map(part => part.replace(/\.$/, '')).filter(Boolean);
-
-// An opening line that stands over what follows it until the next heading or opening line: one that ends
-// with a colon or is wholly bold or italic.
-const opensAll = text => LEADS_ON.test(text) || /^([*_]{1,3})[^*_]+\1[:.!]?$/.test(text);
-// A sentence so short ("Never do this.") that what comes right after it may be what it speaks of.
-const isShort = text => wordsIn(text) <= SHORT_WORDS;
-const chain = unit => [...unit.under, unit];
-// One level of a text that lines stand in: the whole of it below a heading (no `unit`), or a list item.
-// It keeps its last paragraph (`next` while nothing came after it), its opening line (`used` once a line
-// stood under that) and its last item that opens the ones after it (`flat`).
-const level = (unit = null, outer = null) => ({ unit, outer, paragraph: null, next: false, opener: null, used: false, flat: null });
-
-// What a line that opens now stands under in a level, as units from the top down: the one place that
-// decides it, for what the owner is shown and for whether two texts say the same.
-function standsUnder(at, heads, kind, opens) {
-  const base = at.unit ? chain(at.unit) : heads;
-  // A list, table, quote or code block stands under the paragraph before it, and an item also under an
-  // item of its own list that ends with a colon and has nothing below it.
-  const flat = kind === 'item' && at.flat ? [at.flat] : [];
-  if (kind !== 'text') return [...(at.paragraph ? chain(at.paragraph) : base), ...flat];
-  if (at.next && at.paragraph.sentences.length === 1 && isShort(at.paragraph.plain)) return chain(at.paragraph);
-  return at.opener && !(opens && at.used) ? chain(at.opener) : base;
+  return out.map(part => part.replace(/\.$/, '')).filter(Boolean);
 }
 
-// The units of markdown `lines` ([{ line, text }]), in order: { head, under, text, sentences, lines,
-// plain, loose }. `under` is what the unit stands under (standsUnder) and `head` its words, `plain` is a
-// unit's text without the line it hangs from, and `loose` marks a paragraph.
-function blockUnits(lines) {
+// The blocks that hold words, each with its `text` and `sentences`. A list item hangs from its parent item,
+// and a first-level one, a table row and a paragraph from the paragraph before it, when that ends with a
+// colon: its text then starts with that one's.
+function unitsFrom(blocks) {
   const units = [];
-  let heads = [];
   let items = [];
-  let root = level();
   let lead = '';
-  let open = null;
-  const add = (text, at, { over = '', under = [], raw = false, loose = false } = {}) => {
-    const plain = raw ? text : fold(text);
-    const full = over ? `${over} ${plain}` : plain;
-    const unit = { head: headOf(under), under, text: full, plain, sentences: raw && !over ? [plain] : sentencesOf(full), lines: at, loose };
-    if (plain) units.push(unit);
-    return unit;
-  };
-  // The list items a line stands in: those it is indented below. A block right after a list belongs to
-  // its last item whatever its indent, and so does a paragraph when that item ends with a colon.
-  const itemsOver = (indent, kind) => {
-    const over = items.filter(item => item.indent < indent);
-    const follows = items.length && (kind === 'block' || (kind === 'text' && LEADS_ON.test(items[items.length - 1].unit.plain)));
-    return over.length || !follows ? over : items;
-  };
-  const place = (text, at, { indent, kind, raw = false, loose = false }) => {
-    const over = itemsOver(indent, kind);
-    const here = over.length ? over[over.length - 1] : root;
-    const parent = here.unit;
-    const opens = kind === 'text' && opensAll(fold(text));
-    const unit = add(text, at, { over: parent ? (LEADS_ON.test(parent.plain) ? parent.text : '') : lead, under: standsUnder(here, heads, kind, opens), raw, loose });
-    here.used = true;
-    here.next = kind === 'text';
-    if (here.outer && here.outer.flat === parent) here.outer.flat = null;
-    if (kind === 'item') {
-      items = [...over, { ...level(unit, here), indent }];
-      if (LEADS_ON.test(unit.plain)) here.flat = unit;
-    } else if (kind === 'text') {
-      items = over;
-      here.flat = null;
-      here.paragraph = unit;
-      if (opens) { here.opener = unit; here.used = false; }
-      if (!parent) lead = LEADS_ON.test(unit.plain) ? unit.text : '';
-    }
-    return unit;
-  };
-  const close = () => {
-    if (!open) return;
-    const { kind, text, at, indent } = open;
-    open = null;
-    place(text.join(' '), at, { indent, kind: kind === 'text' && /^\s*>/.test(text[0]) ? 'block' : kind, loose: kind === 'text' });
-  };
-  const heading = (depth, text, at) => {
-    heads = heads.filter(unit => unit.depth < depth);
-    items = [];
-    root = level();
-    lead = '';
-    heads = [...heads, Object.assign(add(text, at, { under: heads }), { depth })];
-  };
-  let table = null;
-  for (let i = 0; i < lines.length; i += 1) {
-    const { line, text } = lines[i];
-    const indent = /^\s*/.exec(text)[0].length;
-    const fence = FENCE.exec(text);
-    if (fence) {
-      close();
-      const at = [line];
-      const code = [text];
-      while (i + 1 < lines.length) {
-        i += 1;
-        at.push(lines[i].line);
-        code.push(lines[i].text);
-        if (new RegExp(`^\\s*${fence[1][0]}{${fence[1].length},}\\s*$`).test(lines[i].text)) break;
-      }
-      place(code.join('\n'), at, { indent, kind: 'block', raw: true });
-      continue;
-    }
-    if (!/^\s*\|/.test(text)) table = null;
-    if (!text.trim()) { close(); continue; }
-    const mark = HEADING.exec(text);
-    if (mark) { close(); heading(mark[1].length, mark[2] || '', [line]); continue; }
-    if (open && open.kind === 'text' && UNDERLINE.test(text)) { const { text: words, at } = open; open = null; heading(text.trim()[0] === '=' ? 1 : 2, words.join(' '), [...at, line]); continue; }
-    if (RULE.test(text)) { close(); continue; }
-    if (/^\s*\|/.test(text)) {
-      close();
-      if (/^[\s|:-]+$/.test(text)) continue;
-      if (table) add(text, [line], { over: table.over, under: chain(table.unit) });
-      else { const unit = place(text, [line], { indent, kind: 'block' }); table = { unit, over: unit.text.slice(0, -unit.plain.length).trim() }; }
-      continue;
-    }
-    const item = ITEM.exec(text);
-    if (item) { close(); open = { kind: 'item', indent, text: [item[2]], at: [line] }; continue; }
-    if (open) { open.text.push(text); open.at.push(line); } else open = { kind: 'text', indent, text: [text], at: [line] };
+  for (const block of blocks.filter(({ kind, words }) => kind !== 'rule' && words)) {
+    const words = block.kind === 'front' ? block.words.replace(/^[A-Za-z_][\w-]*: (['"]?)(.*)\1$/, '$2') : block.words;
+    const parents = items.filter(item => item.depth < block.depth);
+    const parent = parents[parents.length - 1];
+    const over = ['front', 'head'].includes(block.kind) ? '' : parent ? (LEADS_ON.test(parent.words) ? parent.text : '') : lead;
+    const text = over ? `${over} ${words}` : words;
+    const unit = { ...block, text, sentences: sentencesOf(text) };
+    units.push(unit);
+    if (block.kind === 'item') items = [...parents, unit];
+    else if (block.kind === 'head' || (block.kind === 'text' && !parent)) { items = []; lead = block.kind === 'text' && LEADS_ON.test(words) ? text : ''; }
   }
-  close();
   return units;
 }
-
-const numbered = (text, from = 1) => text.split('\n').map((raw, at) => ({ line: from + at, text: raw.replace(/\r$/, '') }));
-
-// The units of a note or a document. Its frontmatter's description is a unit of its own words, and every
-// other frontmatter line one as written, under the lines it is nested in, but for the ones that hold no
-// words of the note (its own file name, its type, the opening of `metadata`). A block between two rules
-// that is not all fields, lists and nested lines is no frontmatter.
-function unitsOf(text, { file = '' } = {}) {
-  const front = FRONT.exec(text);
-  if (!front || !/^[A-Za-z_][\w-]*:/.test(front[1]) || /^(?!\s|-\s|[A-Za-z_][\w-]*:)./m.test(front[1])) return blockUnits(numbered(text));
-  const units = [];
-  let over = [];
-  for (const { line, text: raw } of numbered(front[1], 2)) {
-    const field = /^\s*([A-Za-z_][\w-]*):[ \t]*(.*?)\s*$/.exec(raw);
-    const value = field ? field[2].replace(/^(['"])(.*)\1$/, '$2') : raw;
-    if (!raw.trim() || (field && ((field[1] === 'metadata' && !value) || (field[1] === 'name' && `${value}.md` === file) || (field[1] === 'type' && NOTE_TYPES.test(value))))) continue;
-    const words = fold(field && field[1] === 'description' && value ? value : raw);
-    const indent = /^\s*/.exec(raw)[0].length;
-    const item = /^\s*-(?:\s|$)/.test(raw);
-    over = over.filter(entry => entry.indent < indent || (item && !entry.item && entry.indent === indent));
-    const under = over.map(entry => entry.unit);
-    const unit = { head: headOf(under), under, text: words, plain: words, sentences: sentencesOf(words), lines: [line] };
-    units.push(unit);
-    over.push({ indent, item, unit });
-  }
-  return [...units, ...blockUnits(numbered(text.slice(front[0].length), front[0].split('\n').length))];
-}
+const unitsOf = text => unitsFrom(blocksIn(text));
 
 // The units a note or document says to its reader: what stands in an HTML comment does not count.
 const saidUnits = text => unitsOf(String(text).replace(/<!--[\s\S]*?(?:-->|$)/g, found => found.replace(/[^\n]+/g, '')));
 
-// Whether `part` stands whole and in a row in `all`, not right after a short sentence ("Never do this.")
-// that `since` does not know, when there is one.
-const runIn = (all, part, since = null) => part.length > 0 && all.some((_, at) => part.every((sentence, step) => all[at + step] === sentence)
-  && (since === null || at === 0 || !isShort(all[at - 1]) || since.includes(all[at - 1])));
-
-// Whether a unit says something new, in itself or in the paragraph beside it, that takes its other words
-// back: a sentence that is neither in `part` nor in the text known before (`since`, folded).
-function takenBack(units, at, part, since) {
-  const beside = [units[at - 1], units[at + 1]].filter(unit => unit && unit.loose && (unit.head === units[at].head || unit.under[unit.under.length - 1] === units[at]));
-  return [units[at], ...beside].flatMap(unit => unit.sentences).some(sentence => TAKEN_BACK.test(sentence) && !part.includes(sentence) && !since.includes(fold(sentence)));
-}
-
-// Whether `units` say `item` ({ head, text }): all its sentences whole, in a row, in one unit under the
-// same head (any head when `head` is null). With `since`, not where new words beside it take it back or
-// open it.
-function says(units, item, since = null) {
-  const part = sentencesOf(item.text);
-  const few = wordsIn(item.text) < FEW_WORDS;
-  return units.some((unit, at) => (item.head === null || unit.head === item.head) && (unit.text === item.text || (!few && runIn(unit.sentences, part, since)))
-    && (since === null || !takenBack(units, at, part, since)));
-}
-
-// The parts of `units` a quote is, as `says` takes them later, or [] when the quote is no whole sentence
-// of them.
+// Whether `units` hold a quote as whole sentences, in a row, of one unit.
 function quoted(units, quote) {
   const text = fold(quote).replace(/^(?:[-*+]|\d{1,9}[.)]) /, '');
-  const unit = units.find(item => says([item], { head: null, text }));
-  return unit ? [{ head: unit.head, text }] : [];
+  const part = sentencesOf(text);
+  return units.some(unit => fold(unit.text) === text
+    || (wordsIn(text) >= FEW_WORDS && unit.sentences.some((_, at) => part.every((sentence, step) => unit.sentences[at + step] === sentence))));
 }
-
-// What each line of a text stands under, as a function of its number: [{ lines, plain, text }] from the
-// top down, `text` as written. A later line of a paragraph or item also stands under the start of the
-// sentence it goes on with and a short sentence before that.
-function standing(text) {
-  const raw = numbered(text);
-  const written = (lines, plain) => ({ lines, plain, text: fold(lines.map(line => raw[line - 1].text).join(' ')) });
-  const startOf = (lines, at) => {
-    const before = fold(lines.slice(0, at).map(line => raw[line - 1].text).join(' '));
-    const parts = cutSentences(`${before} ${raw[lines[at] - 1].text}`);
-    let from = 0;
-    let step = 0;
-    while (step + 1 < parts.length && from + parts[step].length < before.length) { from += parts[step].length + 1; step += 1; }
-    const goesOn = from + parts[step].length > before.length;
-    const last = goesOn ? step - 1 : step;
-    return `${last >= 0 && isShort(parts[last]) ? parts[last] : ''} ${goesOn ? before.slice(from) : ''}`.trim();
-  };
-  const above = new Map();
-  for (const unit of unitsOf(text)) {
-    const over = unit.under.filter(item => item.plain).map(item => written(item.lines, item.plain));
-    unit.lines.forEach((line, at) => {
-      const start = at && !FENCE.test(raw[unit.lines[0] - 1].text) ? startOf(unit.lines, at) : '';
-      above.set(line, start ? [...over, { lines: unit.lines.slice(0, at), plain: '', text: start }] : over);
-    });
-  }
-  return line => above.get(line) || null;
-}
-// Those lines in words, for the owner, or ''.
-const underWords = over => (over && over.length ? `under ${over.map(item => `"${item.text}"`).join(' > ')}` : '');
-
-// A removed note's lines against the note it repeats: { shown: [{ line, text }], held: [[from, to]] }.
-// `proof` is { texts } for the note that stays, now and as proposed (each must hold a line for it to stay
-// hidden), or null for any other proof, which shows every line with words. `shown` are the lines not held
-// and all they stand under; `held` are the others, as ranges.
-function ownLines(text, proof, file) {
-  const holders = proof && proof.texts.map(saidUnits);
-  const since = fold(text);
-  const raw = numbered(text);
-  const shown = new Set();
-  const held = [];
-  for (const unit of unitsOf(text, { file })) {
-    if (holders && holders.every(units => says(units, unit, since))) held.push(unit);
-    else chain(unit).forEach(item => item.lines.forEach(line => shown.add(line)));
-  }
-  return {
-    shown: [...shown].sort((a, b) => a - b).map(line => ({ line, text: raw[line - 1].text })),
-    held: held.filter(unit => !shown.has(unit.lines[0])).map(unit => [unit.lines[0], unit.lines[unit.lines.length - 1]]),
-  };
-}
-
-// What the lines in `held` (ranges) of a removed note's text say, as items for `says`.
-const heldItems = (text, held) => unitsOf(text).filter(unit => held.some(([from, to]) => unit.lines[0] >= from && unit.lines[0] <= to)).map(({ head, text: said, plain }) => ({ head, text: said, plain }));
 
 // The units of a script a person reads: its comments, and its messages (a quoted text that is not joined
 // to another). `file` names the script, for its comment mark.
@@ -296,45 +214,61 @@ function scriptUnits(text, file) {
   const hash = /\.(?:ps1|sh)$/.test(file);
   const units = [];
   let block = [];
-  const flush = () => { units.push(...blockUnits(block)); block = []; };
+  const flush = () => { units.push(...unitsFrom(blocksOf(block))); block = []; };
   for (const { line, text: raw } of numbered(text)) {
     const comment = (hash ? /^\s*#+ ?(.*)$/ : /^\s*(?:\/\/+|\/\*+|\*+(?!\/)) ?(.*?)(?:\s*\*\/)?$/).exec(raw);
     if (comment) { block.push({ line, text: comment[1] }); continue; }
     flush();
     for (const found of raw.matchAll(/(['"`])((?:\\.|(?!\1)[^\\])*)\1/g)) {
       const joined = /\+\s*$/.test(raw.slice(0, found.index)) || /^\s*\+/.test(raw.slice(found.index + found[0].length));
-      if (!joined) units.push(...blockUnits([{ line, text: found[2].replace(/\$\{[^}]*\}+/g, VALUE).replace(/\\(['"`])/g, '$1') }]));
+      if (!joined) units.push(...unitsFrom(blocksOf([{ line, text: found[2].replace(/\$\{[^}]*\}+/g, VALUE).replace(/\\(['"`])/g, '$1') }])));
     }
     const after = /(?:^|[\s;{}),])(?:\/\/|#)\s+(.*)$/.exec(raw.replace(/(['"`])(?:\\.|(?!\1)[^\\])*\1/g, ' '));
-    if (after && (hash ? / #\s/ : /\/\/\s/).test(raw)) units.push(...blockUnits([{ line, text: after[1] }]));
+    if (after && (hash ? / #\s/ : /\/\/\s/).test(raw)) units.push(...unitsFrom(blocksOf([{ line, text: after[1] }])));
   }
   flush();
   return units;
 }
 
-// The paragraph around each place a text holds a quote, with the headings and list items above it and a
-// paragraph or heading right before it, as one string to compare; '' when the text does not hold it. In a
-// script (`file` names one) it is the comment or message, with the comment right before it.
-function quoteContext(text, quote, file = '') {
+// Each place a text holds a quote, over line ends or not, as [first line, last line].
+function placesOf(text, quote) {
   const wanted = fold(quote);
-  if (!file.endsWith('.md') && file) {
-    const units = scriptUnits(String(text), file);
-    const found = units.flatMap((unit, at) => (unit.text.includes(wanted) ? [[at && units[at - 1].lines[units[at - 1].lines.length - 1] >= unit.lines[0] - 2 ? units[at - 1].text : '', unit.head, unit.text]] : []));
-    return found.length ? JSON.stringify(found) : '';
-  }
   let folded = '';
   const lineOf = [];
-  for (const { line, text: raw } of numbered(String(text))) for (const word of raw.split(/\s+/).filter(Boolean)) { const next = folded ? ` ${word}` : word; folded += next; for (let i = 0; i < next.length; i += 1) lineOf.push(line); }
-  const spans = [];
-  for (let at = wanted ? folded.indexOf(wanted) : -1; at >= 0; at = folded.indexOf(wanted, at + 1)) spans.push([lineOf[at + (folded[at] === ' ' ? 1 : 0)], lineOf[at + wanted.length - 1]]);
-  if (!spans.length) return '';
-  const raw = numbered(String(text));
-  const units = unitsOf(String(text));
-  return JSON.stringify(spans.map(([from, to]) => {
-    const inside = units.filter(unit => unit.lines.some(line => line >= from && line <= to));
-    const before = units[units.indexOf(inside[0]) - 1];
-    const beside = before && !ITEM.test(raw[before.lines[0] - 1].text) && !/^\s*\|/.test(raw[before.lines[0] - 1].text) ? before.text : '';
-    return [beside, ...inside.map(unit => [unit.head, unit.text])];
+  for (const { line, text: raw } of numbered(text)) for (const word of raw.split(/\s+/).filter(Boolean)) { const next = folded ? ` ${word}` : word; folded += next; for (let i = 0; i < next.length; i += 1) lineOf.push(line); }
+  const places = [];
+  for (let at = wanted ? folded.indexOf(wanted) : -1; at >= 0; at = folded.indexOf(wanted, at + 1)) places.push([lineOf[at], lineOf[at + wanted.length - 1]]);
+  return places;
+}
+
+// What a quote stands below in a text's body, as written: the short form of linesAbove, for every place that
+// holds it, so a "Never" above the second place is named too.
+function quoteBelow(text, quote) {
+  const places = placesOf(text, quote).map(([from]) => from);
+  const body = places.filter(from => from > frontLines(text));
+  const lines = new Set((body.length ? body : places).flatMap(linesAbove(text, { short: true })));
+  return textsAt(text, [...lines].sort((a, b) => a - b));
+}
+const textsAt = (text, lines) => { const raw = numbered(text); return lines.map(line => fold(raw[line - 1].text)); };
+
+// The paragraph around each place a text holds a quote, with what it stands below (linesAbove, short) and
+// a paragraph or heading right before or a paragraph right after it, as one string to compare; '' when the
+// text does not hold it. In a script (`file` names one) it is the comment or message, with the comment
+// right before it.
+function quoteContext(text, quote, file = '') {
+  if (!file.endsWith('.md') && file) {
+    const units = scriptUnits(String(text), file);
+    const found = units.flatMap((unit, at) => (fold(unit.text).includes(fold(quote)) ? [[at && units[at - 1].lines[units[at - 1].lines.length - 1] >= unit.lines[0] - 2 ? units[at - 1].text : '', unit.text]] : []));
+    return found.length ? JSON.stringify(found) : '';
+  }
+  const places = placesOf(text, quote);
+  if (!places.length) return '';
+  const units = unitsOf(text);
+  const above = linesAbove(text, { short: true });
+  const beside = (unit, kinds) => (unit && kinds.includes(unit.kind) ? unit.text : '');
+  return JSON.stringify(places.map(([from, to]) => {
+    const inside = units.filter(unit => unit.lines[0] <= to && unit.lines[unit.lines.length - 1] >= from);
+    return [...textsAt(text, above(from)), beside(units[units.indexOf(inside[0]) - 1], ['text', 'head', 'code']), ...inside.map(unit => unit.text), beside(units[units.indexOf(inside[inside.length - 1]) + 1], ['text'])];
   }));
 }
 
@@ -342,7 +276,7 @@ function quoteContext(text, quote, file = '') {
 // `before` gives the earlier { text, file }, read only when such words are there, or null when it cannot be
 // read: then nothing is said about it.
 function takenBackSince(text, quote, file, before) {
-  const spans = context => (context ? JSON.parse(context).map(span => span.flat().flatMap(part => part.split(' > ')).flatMap(sentencesOf)) : []);
+  const spans = context => (context ? JSON.parse(context).map(span => span.flatMap(sentencesOf)) : []);
   const backs = spans(quoteContext(text, quote, file)).map(span => span.filter(sentence => TAKEN_BACK.test(sentence.replace(fold(quote), ''))));
   if (!backs.length || backs.some(span => !span.length)) return false;
   const was = before();
@@ -350,4 +284,4 @@ function takenBackSince(text, quote, file, before) {
   return then.length > 0 && backs.every(span => span.some(sentence => !then.includes(sentence)));
 }
 
-module.exports = Object.freeze({ fold, heldItems, ownLines, quoteContext, quoted, says, saidUnits, scriptUnits, sentencesOf, standing, takenBackSince, underWords, unitsOf });
+module.exports = Object.freeze({ countLines, describedAs, frontLines, linesAbove, quoteBelow, quoteContext, quoted, saidUnits, scriptUnits, takenBackSince, textsAt });

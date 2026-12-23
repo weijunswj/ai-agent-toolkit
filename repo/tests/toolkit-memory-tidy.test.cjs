@@ -13,7 +13,7 @@ const path = require('node:path');
 const tidyModule = require('../scripts/toolkit-memory-tidy.cjs');
 const hostile = require('./support/hostile-inputs.cjs');
 const {
-  ROOT, VERSION, RULE_FILE, RULE_QUOTE, GONE_PATH, FACT_LINE, runGit, top, note, world, cli, cliBare, sheetFile, readSheet, writeSheet, row, filled, verified, previewCode, snapshot, backups, backupOf,
+  ROOT, VERSION, RULE_FILE, RULE_QUOTE, RULE_SAYS, GONE_PATH, FACT_LINE, runGit, top, note, world, cli, cliBare, sheetFile, readSheet, writeSheet, row, filled, verified, previewCode, snapshot, backups, backupOf,
 } = require('./support/memory-tidy-fixture.cjs');
 
 // ---- find ----
@@ -172,7 +172,7 @@ test('verify: hostile shapes in the fields a decision reads are each refused, ne
 test('verify: prints the owner list and a plan code; the store summary holds file names, verdicts and Toolkit text only; a secret-shaped gist is refused (G0 test 7)', t => {
   const w = world(t);
   const { out } = verified(w);
-  assert.ok(out.includes(`| 1 | a-default.md: No attribution footers in commits or PRs. | Removed, with its MEMORY.md line; 2 lines of its own go with it | Toolkit already says: "${RULE_QUOTE}" (\`${RULE_FILE}\`) |`));
+  assert.ok(out.includes(`| 1 | a-default.md: No attribution footers in commits or PRs. | Removed, with its MEMORY.md line; 7 lines go | ${RULE_SAYS} (\`${RULE_FILE}\`) |`));
   assert.match(out, /For GitHub \(counts only\): 6 notes in 1 folder: 1 already a toolkit default, 1 out of date or against toolkit, 1 this repository's own fact, 1 the owner's own preference, 1 toolkit gap, 1 kept as memory, with why; 2 index rows\./);
   assert.doesNotMatch(out, /```/, 'the owner list is never a code block');
   const summary = fs.readFileSync(path.join(w.scratchDir, 'store-summary.md'), 'utf8');
@@ -201,12 +201,13 @@ test('preview: shows each change as a diff, names the backup folder and changes 
   const result = cli(w, ['preview', '--worksheet', sheetFile(w), '--plan', plan, '--pick', '1,2,3,7,8']);
   assert.equal(result.code, 0, result.err);
   const out = result.out;
-  assert.ok(out.includes(`**1. a-default.md, removed:** Toolkit already says: "${RULE_QUOTE}" (\`${RULE_FILE}\`); 2 lines of its own go with it\n\n\`\`\`diff\n@@ a-default.md line 3 @@\n-description: a-default description words\n@@ a-default.md line 8 @@\n-Never add attribution footers to commits or pull requests.\n@@ MEMORY.md line 1 @@\n-- [A default](a-default.md) - attribution\n@@ MEMORY.md line 7 @@\n-- [A again](a-default.md) - duplicate\n\`\`\`\n`));
-  assert.ok(out.includes(`\n\`\`\`diff\n@@ b-outdated.md line 8 @@\n-Run ${GONE_PATH} before every merge.\n+Run the current merge check before every merge.\n\`\`\`\n`));
+  assert.ok(out.includes(`**1. a-default.md, removed:** ${RULE_SAYS} (\`${RULE_FILE}\`); 7 lines go; MEMORY.md lines 1, 7 go too, shown below\n\n\`\`\`diff\n@@ a-default.md, the whole note @@\n${note('a-default', 'Never add attribution footers to commits or pull requests.').trimEnd().split('\n').map(line => `-${line}`).join('\n')}\n\`\`\`\n`), out);
+  assert.ok(out.includes(`\n\`\`\`diff\n@@ b-outdated.md, described as "b-outdated description words" @@\n@@ b-outdated.md line 8 @@\n-Run ${GONE_PATH} before every merge.\n+Run the current merge check before every merge.\n\`\`\`\n`));
   assert.ok(out.includes('**3. c-fact.md, held, nothing changes:**'));
   assert.ok(out.includes(`does not hold "${FACT_LINE}" yet`));
-  assert.ok(out.includes('**7. MEMORY.md line 7, removed:** A second line for `a-default.md`; MEMORY.md line 7 goes too, shown under 1. a-default.md'));
-  assert.ok(out.includes('**8. MEMORY.md line 8, removed:** Links `z-gone.md`, which is not there\n\n```diff\n@@ MEMORY.md line 8 @@\n-- [Z gone](z-gone.md) - missing\n```\n'));
+  assert.ok(out.includes('**7. MEMORY.md line 7, removed:** A second line for `a-default.md`; shown below\n'));
+  assert.ok(out.includes('**8. MEMORY.md line 8, removed:** Links `z-gone.md`, which is not there; shown below\n'));
+  assert.match(out, /\*\*MEMORY\.md, 3 lines change:\*\*\n\n```diff\n@@ MEMORY\.md line 1 @@\n-- \[A default\]\(a-default\.md\) - attribution\n@@ MEMORY\.md line 7, after 5 lines that stay @@\n-- \[A again\]\(a-default\.md\) - duplicate\n-- \[Z gone\]\(z-gone\.md\) - missing\n```\n/);
   assert.ok(out.includes('**Left pointing at a removed note** (not edited): f-keep.md (a-default.md)'), 'a [[link]] that would dangle is listed');
   assert.ok(out.includes(`copied to \`${backupOf(w, previewCode(out))}\``), 'the preview names the backup folder under the Toolkit backups folder');
   assert.deepEqual(snapshot(w.memory), before);

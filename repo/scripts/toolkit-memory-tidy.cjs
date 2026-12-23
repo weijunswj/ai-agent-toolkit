@@ -32,10 +32,9 @@
 // skills or hooks (or, for outdated, a Toolkit path the note names that this release lacks).
 //
 // What the owner sees (toolkit-memory-tidy-text.cjs): the list is one table of only what is proposed for
-// removal or a rewrite, with one line that counts the rest; the preview shows a rewritten note as its
-// changed lines and a removed one as its MEMORY.md line and every line that the note it repeats does not
-// hold, whose number the list gives, each with what it stands under. The failure it prevents: the few
-// notes to decide on are lost among the many, or words go that the owner never saw or saw without a "Never".
+// removal or a rewrite, with one line that counts the rest; the preview shows a removed note whole, and a
+// rewritten one and MEMORY.md as their changed lines with the lines above them. The failure it prevents: the
+// few notes to decide on are lost among the many, or words go that the owner never saw or saw without a "Never".
 //
 // Repeats: check lists the MEMORY.md lines that point at no note file (`no-note`), a second line for a
 // note (`duplicate`) and a line to a note that is gone (`missing`), and flags a note whose words are
@@ -78,7 +77,7 @@
 // Removed notes: apply records each note it removes in its backup (toolkit-memory-tidy-tombstones.cjs)
 // before changing any, and recheck (after apply, at each check, by hand, and from the bridge after a
 // Toolkit update) checks that each is still gone, still in its backup and still covered by the text
-// its removal quoted, or, for a repeat, that its own words are still said. A lost cover names the note
+// its removal quoted. A lost cover names the note
 // and offers restore-note, which puts back only that note and its MEMORY.md line on the owner's yes. The
 // failure it prevents: a later release drops the Toolkit text a removal relied on, or a later run the
 // other note, and the owner's rule is gone from both places unnoticed.
@@ -119,7 +118,7 @@ const {
   readFolder,
 } = require('./toolkit-memory-tidy-read.cjs');
 const tombstones = require('./toolkit-memory-tidy-tombstones.cjs');
-const { ownLines, quoteContext, quoted, saidUnits, standing, underWords } = require('./toolkit-memory-tidy-words.cjs');
+const { countLines, linesAbove, quoteBelow, quoteContext, quoted, saidUnits, textsAt } = require('./toolkit-memory-tidy-words.cjs');
 const { VERDICTS, actionOf, ownerList, previewText, problemWords } = require('./toolkit-memory-tidy-text.cjs');
 
 const ROOT = path.resolve(__dirname, '..', '..');
@@ -415,8 +414,8 @@ class MemoryTidy {
       for (const row of problems) {
         const text = row.line ? lines[row.line - 1].text : null;
         index.push({ n: 0, folder: folder.id, ...row, repeats: row.kind === 'no-note' ? noteFacts.lineRepeats(text, sources.filter(source => source.name !== `${INDEX} line ${row.line}`)) : [] });
-        const under = row.line ? underWords(standing(file.text)(row.line)) : '';
-        indexTexts.push(under ? `${text} (${under})` : text);
+        const below = row.line ? textsAt(file.text, linesAbove(file.text)(row.line)) : [];
+        indexTexts.push(below.length ? `${text} (below ${below.map(line => `"${line}"`).join(', ')})` : text);
       }
     }
     notes.forEach((row, at) => { row.n = at + 1; });
@@ -737,17 +736,17 @@ class MemoryTidy {
     const problem = texts.map(text => tombstones.quoteProblem(text, evidence.quote)).find(Boolean);
     if (problem === 'absent') return [`${at}: ${cover.file} does not hold that quote word for word in its body${texts.length > 1 ? ', now and in its proposed new text' : ''}.`];
     if (problem) return [`${at}: the quote is under 8 words and is not a whole line of ${cover.file}.`];
-    const parts = texts.map(text => quoted(saidUnits(text), evidence.quote)[0]);
-    if (parts.some(part => !part || part.head !== parts[0].head)) return [`${at}: the quote is not whole sentences of one paragraph or list item of ${cover.file}${texts.length > 1 ? ', now and in its proposed new text' : ''}. Copy each sentence from its first word to its last.`];
+    if (!texts.every(text => quoted(saidUnits(text), evidence.quote))) return [`${at}: the quote is not whole sentences of one paragraph or list item of ${cover.file}${texts.length > 1 ? ', now and in its proposed new text' : ''}. Copy each sentence from its first word to its last.`];
     return [];
   }
 
-  // A removal's own lines (toolkit-memory-tidy-words.cjs ownLines). A note that repeats another is compared
-  // with that note as it is and as proposed.
-  #own(row, folders, peers) {
-    const cover = row.verdict === 'repeat' && peers.find(item => item.folder === row.folder && item.file === row.evidence.note);
-    const texts = cover && [this.#noteText(cover, folders), cover.rewrite].filter(text => typeof text === 'string');
-    return { ...ownLines(this.#noteText(row, folders), cover ? { texts } : null, row.file), head: cover ? quoted(saidUnits(bodyOf(texts[0])), row.evidence.quote)[0].head : null };
+  // What the owner reads about a proposed note: its line counts (countLines) and what its quote stands below.
+  #about(row, folders, peers) {
+    const { note, file, quote } = row.evidence || {};
+    const cover = note && peers.find(item => item.folder === row.folder && item.file === note);
+    const texts = cover ? [this.#noteText(cover, folders), cover.rewrite].filter(text => typeof text === 'string') : [];
+    const source = cover ? texts[0] : file && file.endsWith('.md') ? fs.readFileSync(path.join(this.#root, file), 'utf8') : '';
+    return { ...countLines(this.#noteText(row, folders), texts), below: quoteBelow(source, quote) };
   }
 
   #evidenceProblems(row, at, folders) {
@@ -786,8 +785,8 @@ class MemoryTidy {
   verify({ worksheet }) {
     const { sheet, folders, plan, now } = this.#checked(worksheet);
     this.#confirmFindings(sheet, now);
-    const own = new Map(sheet.notes.filter(row => ['remove', 'move'].includes(actionOf(row))).map(row => [row.n, this.#own(row, folders, sheet.notes)]));
-    const list = ownerList({ sheet, own, repository: repoName(sheet.repository.origin, sheet.repository.main), where: this.#where(folders), lines: now.indexTexts, plan });
+    const about = new Map(sheet.notes.filter(row => actionOf(row) !== 'keep').map(row => [row.n, this.#about(row, folders, sheet.notes)]));
+    const list = ownerList({ sheet, about, repository: repoName(sheet.repository.origin, sheet.repository.main), where: this.#where(folders), lines: now.indexTexts, plan });
     const summaryFile = this.#requireLocalPath(path.join(path.dirname(path.resolve(worksheet)), 'store-summary.md'), 'store summary');
     const summary = storeSummary(sheet, plan, this.#now());
     const secrets = require('../../skills/secure-ci-cd/scripts/secret-patterns.cjs');
@@ -850,11 +849,12 @@ class MemoryTidy {
         if (!Object.hasOwn(row, 'file')) continue;
         const note = byFile.get(row.file);
         const action = actionOf(row);
-        if (action === 'rewrite') change.rewrites.push({ row, before: note.text, after: row.rewrite });
-        else if (action === 'remove') change.removes.push({ row, text: note.text, own: this.#own(row, folders, sheet.notes) });
+        const about = this.#about(row, folders, sheet.notes);
+        if (action === 'rewrite') change.rewrites.push({ row, before: note.text, after: row.rewrite, about });
+        else if (action === 'remove') change.removes.push({ row, text: note.text, about });
         else {
           const holds = this.#destinationHolds(row.move);
-          if (holds.holds) change.removes.push({ row, text: note.text, own: this.#own(row, folders, sheet.notes), moved: holds });
+          if (holds.holds) change.removes.push({ row, text: note.text, about, moved: holds });
           else change.held.push({ row, holds });
         }
       }
@@ -904,7 +904,7 @@ class MemoryTidy {
         if (named.length) change.links.push({ file: `${INDEX} line ${line.line}`, to: named });
       }
       if (change.removes.length || change.rewrites.length || change.drops.length) filesIn(folder.path);
-      // The notes removed earlier that would lose their words with this run, or lean on a note it changes.
+      // The notes removed earlier that lean on a note this run changes, or whose quote would go with it.
       const after = new Map([...change.removes.map(entry => [entry.row.file, null]), ...change.rewrites.map(entry => [entry.row.file, entry.after])]);
       try { Object.assign(change, this.#tombstones().leaning(folder.path, after)); } catch (error) { Object.assign(change, { leaning: [], unread: [{ dir: this.#backupRoot(), why: error.code || error.name }] }); }
       plans.push(change);
@@ -988,7 +988,7 @@ class MemoryTidy {
       // recheck can tell whether what covered them still holds.
       for (const change of removing) {
         tombstones.recordRemovals(backups.get(change).dir, { folder: change.folder.path, preview, release: checked.sheet.release, madeAt: this.#now().toISOString(),
-          removes: change.removes.map(entry => ({ file: entry.row.file, sha256: entry.row.sha256, verdict: entry.row.verdict, evidence: entry.row.verdict === 'repeat' ? { ...entry.row.evidence, head: entry.own.head, held: entry.own.held } : entry.row.evidence })) });
+          removes: change.removes.map(entry => ({ file: entry.row.file, sha256: entry.row.sha256, verdict: entry.row.verdict, evidence: entry.row.evidence })) });
       }
     } catch (error) {
       for (const made of backups.values()) if (made.created) fs.rmSync(made.dir, { recursive: true, force: true });

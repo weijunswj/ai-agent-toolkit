@@ -214,7 +214,7 @@ test('workarounds: a closed tie the agent judged out of date is marked in the ow
   const g = row(sheet, 'g-closed.md').n;
   const b = row(sheet, 'b-outdated.md').n;
   // The flagged note is in the owner's list like any other, marked, and pickable by the owner only.
-  assert.ok(verify.out.includes(`| ${g} | g-closed.md: Works around a fixed merge bug. | Removed, with its MEMORY.md line; 3 lines of its own go with it | Toolkit no longer has \`${GONE_PATH}\`, which this note relies on; its fix task #12 has closed and the agent checked that this release has the fix |`), verify.out);
+  assert.ok(verify.out.includes(`| ${g} | g-closed.md: Works around a fixed merge bug. | Removed, with its MEMORY.md line; 8 lines go | Toolkit no longer has \`${GONE_PATH}\`, which this note relies on; its fix task #12 has closed and the agent checked that this release has the fix |`), verify.out);
   assert.ok(verify.out.includes(`\n| ${b} | b-outdated.md: `), 'offered to the owner like any out-of-date note');
   assert.ok(!verify.out.includes('h-open.md'), 'a kept note is counted, never listed');
   assert.match(verify.out, /\*\*Everything else stays:\*\* 8 notes \(your own preferences: 1, kept as memory: 7\), 1 of them flagged and judged to stay \(fix task closed: 1\)\./, 'a closed tie the agent kept is counted');
@@ -506,7 +506,7 @@ test('takeover: the predecessor\'s takeover note is offered for a rewrite to the
   assert.equal(preview.code, 0, preview.err);
   assert.ok(preview.out.includes(`**${n}. ${TAKEOVER}, rewritten:** Names an earlier controller: `), preview.out);
   assert.match(preview.out, /\n@@ MEMORY\.md line [0-9]+ @@\n/);
-  assert.ok(preview.out.includes(` @@\n-${TAKEOVER_LINE}\n+${newLine}\n\`\`\`\n`), preview.out);
+  assert.match(preview.out.split(` @@\n-${TAKEOVER_LINE}\n+${newLine}\n`)[1], /^@@ [0-9]+ lines below stay @@\n```\n/, preview.out);
   assert.deepEqual(snapshot(w.memory), before, 'a preview changes nothing');
   const applied = cli(w, ['apply', '--worksheet', sheetFile(w), '--pick', String(n), '--preview', previewCode(preview.out)], { programme: HOLDER });
   assert.equal(applied.code, 0, applied.err);
