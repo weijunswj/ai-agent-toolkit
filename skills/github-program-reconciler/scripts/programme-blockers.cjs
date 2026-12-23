@@ -323,6 +323,19 @@ function keptOpenProblem(entry, reason, parentIssue, ownerSince) {
   return found ? null : `#${wait.target} has no owner record (OWNER-DECISION or SCOPE-CONFIRMED) since ${wait.after}${naming === null ? '' : ` that names #${naming}`}`;
 }
 
+// Why no blocker of task `issue` holds the work a finding waits for (#1808 row 285), or null when one does: a second
+// acknowledgement in a row, or a dispose while the fact still holds, puts that work off only for a wait a check reads as
+// not met yet. `entries` is what recheck read of its blockers, null when the task's document or the check is missing.
+// A blocker that could not be read is said as that, never as met or as none.
+function putOffProblem(issue, entries) {
+  if (!entries) return `the blockers of #${issue} could not be read, so nothing was written: run the command again`;
+  if (entries.some(entry => entry.result === 'unmet')) return null;
+  const said = (result, what) => entries.filter(entry => entry.result === result).map(entry => `${entry.kind ? `its blocker "${waitPhrase(entry)}"` : 'a blocker of it in free words'} ${what}`);
+  const unread = said('unknown', 'could not be read, which says neither that it is met nor that it holds');
+  if (unread.length) return `${unread.join(' and ')}, so nothing was written: run the command again`;
+  return [...said('met', 'is met'), ...said('dead', 'can never be met'), ...said('lane', "is its lane's own wait"), ...said('unreadable', 'names nothing a check can read here')].join(' and ') || `#${issue} lists no blocker`;
+}
+
 // The task's blockers, each with what a check reads in it (blockerWait; null for free text) and whether it
 // is the lane's own wait (`lane`, laneWait: a `task #<n>` naming the task itself or
 // the programme's parent `parent`, or a wait for a build slot, a free lane or the pick order, never a
@@ -378,4 +391,4 @@ function waitsOn(entries, shown) {
   }).join('; ');
 }
 
-module.exports = Object.freeze({ CLAUSES, blockerWait, waitPhrase, heldPhrase, laneWait, blockerWaits, splitWaits, isOwnerRecord, utcDay, checkBlocker, recheck, partsNote, waitsOn, keptOpenProblem, BlockerFacts });
+module.exports = Object.freeze({ CLAUSES, blockerWait, waitPhrase, heldPhrase, laneWait, blockerWaits, splitWaits, isOwnerRecord, utcDay, checkBlocker, recheck, putOffProblem, partsNote, waitsOn, keptOpenProblem, BlockerFacts });

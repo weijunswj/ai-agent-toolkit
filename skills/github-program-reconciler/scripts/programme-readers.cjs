@@ -68,6 +68,11 @@ const CHAT_STOP_READERS_SINCE = '3.342.0';
 // above it; the merge bump sets it to the release that ships those readers.
 const FINDING_FACTS_READERS_SINCE = '3.344.0';
 
+// The first release whose readers know a rows comment that was found but not counted, and comments that could not be read
+// (`notes` and `comments` in the facts of a ROWS_UNTICKED, #1808 row 286); an older copy refuses the document. They are
+// stored only once the binding's min_toolkit is at or above it; the merge bump sets it to the release that ships those readers.
+const NOT_COUNTED_READERS_SINCE = '3.345.0';
+
 // True when every Toolkit copy the binding lets run here reads what `since` added: the binding's
 // min_toolkit is at or above it.
 function readersReady(binding, since = NEW_READERS_SINCE) {
@@ -75,4 +80,4 @@ function readersReady(binding, since = NEW_READERS_SINCE) {
   return Boolean(since && typeof binding?.min_toolkit === 'string' && /^\d+\.\d+\.\d+$/.test(binding.min_toolkit) && compareVersions(binding.min_toolkit, since) >= 0);
 }
 
-module.exports = Object.freeze({ NEW_READERS_SINCE, FREEZE_REASONS_READERS_SINCE, CHILD_REOPEN_READERS_SINCE, RETURN_VERDICTS_READERS_SINCE, GATE_COMPUTER_READERS_SINCE, ROW_NUMBERS_READERS_SINCE, BLOCKER_PARTS_READERS_SINCE, MOVED_ROWS_READERS_SINCE, PARALLEL_JOBS_READERS_SINCE, QUEUE_ZERO_READERS_SINCE, CHAT_STOP_READERS_SINCE, FINDING_FACTS_READERS_SINCE, readersReady });
+module.exports = Object.freeze({ NEW_READERS_SINCE, FREEZE_REASONS_READERS_SINCE, CHILD_REOPEN_READERS_SINCE, RETURN_VERDICTS_READERS_SINCE, GATE_COMPUTER_READERS_SINCE, ROW_NUMBERS_READERS_SINCE, BLOCKER_PARTS_READERS_SINCE, MOVED_ROWS_READERS_SINCE, PARALLEL_JOBS_READERS_SINCE, QUEUE_ZERO_READERS_SINCE, CHAT_STOP_READERS_SINCE, FINDING_FACTS_READERS_SINCE, NOT_COUNTED_READERS_SINCE, readersReady });

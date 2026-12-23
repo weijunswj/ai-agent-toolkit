@@ -104,11 +104,14 @@ function stepEvents(number, doc, observed, jobs) {
 // `open` is the task's open finding, if any. Whatever this pass could or could not read, one whose facts are kept stays
 // until the step it was raised for is set again; one with none stays through a pass that did not read every event
 // (`unread`). So a read that failed, or a pull request that closed since, never reads as a step that is up to date.
+// `kept` is the task's unresolved finding, a disposed one too: when the step it was raised for was set again and no event it
+// had already seen is still ahead of its step, it cleared between two passes, and what is stale now is a new one
+// (`cleared`, the `changed_at` that was judged; #1808 row 285). Never said while `unread`.
 function nextActionDrift(tasks) {
   const { factsText } = require('./programme-finding-facts.cjs');
   const time = value => Date.parse(value ?? '');
   const findings = [];
-  for (const { number, steps, events, open = null, unread = false } of tasks) {
+  for (const { number, steps, events, open = null, kept = open, unread = false } of tasks) {
     const setAt = job => {
       if (!job || !steps.atWork || !steps.slices?.has(job)) return time(steps.own);
       const slice = time(steps.slices.get(job));
@@ -117,7 +120,9 @@ function nextActionDrift(tasks) {
     const [latest] = events.filter(entry => time(entry.at) > setAt(entry.job)).sort((a, b) => time(b.at) - time(a.at));
     if (latest) {
       const diagnostics = { ...latest, at: new Date(latest.at).toISOString(), set_at: new Date(setAt(latest.job)).toISOString() };
-      findings.push({ code: 'NEXT_ACTION_STALE', issue: number, diagnostics, detail: factsText({ code: 'NEXT_ACTION_STALE', diagnostics }) });
+      const again = kept && (kept.diagnostics ? setAt(kept.diagnostics.job) > time(kept.diagnostics.set_at) : setAt(latest.job) > time(kept.changed_at));
+      const cleared = again && !unread && !events.some(entry => time(entry.at) > setAt(entry.job) && time(entry.at) <= time(kept.changed_at));
+      findings.push({ code: 'NEXT_ACTION_STALE', issue: number, diagnostics, detail: factsText({ code: 'NEXT_ACTION_STALE', diagnostics }), ...(cleared ? { cleared: kept.changed_at } : {}) });
       continue;
     }
     const facts = open?.diagnostics;
