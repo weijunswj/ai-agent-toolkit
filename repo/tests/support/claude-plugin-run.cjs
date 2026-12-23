@@ -5,7 +5,9 @@
 const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
-const { spawnSync } = require('node:child_process');
+const { spawn, spawnSync } = require('node:child_process');
+
+const { readWhole } = require('./whole-file.cjs');
 
 const repoRoot = path.resolve(__dirname, '..', '..', '..');
 const setup = require('../../scripts/setup-claude-toolkit-plugin.cjs');
@@ -39,6 +41,8 @@ function installedList(options = {}) {
   };
 }
 
+// options.reinstallDeadlineMs: the limit for the reinstall behind an update, when the test's own limit in
+// options.env is meant for the update alone.
 function runSetup(mode, fakeClaudePath, extraArgs = [], options = {}) {
   // Short fixture-specific mutation deadlines and fast polling keep the
   // verification-driven install/update loops from waiting real minutes.
@@ -49,8 +53,10 @@ function runSetup(mode, fakeClaudePath, extraArgs = [], options = {}) {
     HOME: path.dirname(path.resolve(fakeClaudePath)),
     USERPROFILE: path.dirname(path.resolve(fakeClaudePath)),
     CLAUDE_CONFIG_DIR: path.join(path.dirname(path.resolve(fakeClaudePath)), '.claude'),
+    ...(options.reinstallDeadlineMs ? { TOOLKIT_TEST_REINSTALL_DEADLINE_MS: String(options.reinstallDeadlineMs) } : {}),
   };
   const args = [
+    ...(options.reinstallDeadlineMs ? ['--require', path.join(__dirname, 'claude-reinstall-limit.cjs')] : []),
     path.join(repoRoot, 'repo', 'scripts', 'setup-claude-toolkit-plugin.cjs'),
     mode,
     '--json',
@@ -99,23 +105,26 @@ function writeFakeClaude(stateDir, options = {}) {
   // like a CLI that finishes its real work and takes a moment to shut down.
   const exitDelayAfterUpdateMs = options.exitDelayAfterUpdateMs || 0;
   const installNeverLands = Boolean(options.installNeverLands);
+  // A slow install does its work only after this delay, as on a busy computer.
+  const installDelayMs = options.installDelayMs || 0;
   const updateSilentNoop = Boolean(options.updateSilentNoop);
   const updatedVersion = options.updatedVersion || expectedVersion();
   fs.writeFileSync(fakeClaudeScript, `
 'use strict';
 
 const fs = require('node:fs');
+const { readWhole, writeWhole } = require(${JSON.stringify(path.join(__dirname, 'whole-file.cjs'))});
 
 const statePath = ${JSON.stringify(path.join(stateDir, 'state.json'))};
 const pidPath = ${JSON.stringify(path.join(stateDir, 'mutation.pid'))};
 const args = process.argv.slice(2);
 
 function readState() {
-  return JSON.parse(fs.readFileSync(statePath, 'utf8'));
+  return JSON.parse(readWhole(statePath));
 }
 
 function writeState(state) {
-  fs.writeFileSync(statePath, JSON.stringify(state, null, 2) + '\\n');
+  writeWhole(statePath, JSON.stringify(state, null, 2) + '\\n');
 }
 
 function linger() {
@@ -149,6 +158,7 @@ if (args[0] === 'plugin' && args[1] === 'install') {
     process.stderr.write('fake install failure\\n');
     process.exit(1);
   }
+  if (${JSON.stringify(installDelayMs)} > 0) Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, ${JSON.stringify(installDelayMs)});
   const state = readState();
   state.installCount += 1;
   if (${JSON.stringify(installNeverLands)}) {
@@ -251,7 +261,28 @@ process.exit(9);
 }
 
 function readFakeClaudeState(stateDir) {
-  return JSON.parse(fs.readFileSync(path.join(stateDir, 'state.json'), 'utf8'));
+  return JSON.parse(readWhole(path.join(stateDir, 'state.json')));
 }
 
-module.exports = { repoRoot, setup, tmpRoot, writeJson, expectedVersion, installedList, runSetup, writeFakeClaude, readFakeClaudeState };
+// Runs the fake's plugin command, holds its write of `fileName` half-way and reads the plugin list there, and
+// again once the command has finished. Returns both reads.
+async function listWhileHalfWritten(fakeClaude, pluginArgs, fileName, env = process.env) {
+  const dir = path.dirname(fakeClaude);
+  const signals = { HALF_WRITE_OF: fileName, HALF_WRITE_AT: path.join(dir, 'half-written'), HALF_WRITE_GO: path.join(dir, 'go-on') };
+  const list = () => spawnSync(process.execPath, [fakeClaude, 'plugin', 'list', '--json'], { encoding: 'utf8', windowsHide: true, env });
+  const child = spawn(process.execPath, ['--require', path.join(__dirname, 'half-write.cjs'), fakeClaude, 'plugin', ...pluginArgs],
+    { stdio: 'ignore', windowsHide: true, env: { ...env, ...signals } });
+  const exited = new Promise((resolve, reject) => { child.on('exit', resolve); child.on('error', reject); });
+  let code = null;
+  exited.then((value) => { code = value; }, () => {});
+  while (!fs.existsSync(signals.HALF_WRITE_AT)) {
+    if (code !== null) throw new Error(`the fake ended with ${code} and never wrote ${fileName}`);
+    await new Promise((resolve) => setTimeout(resolve, 10));
+  }
+  const during = list();
+  fs.writeFileSync(signals.HALF_WRITE_GO, '');
+  await exited;
+  return { during, after: list() };
+}
+
+module.exports = { repoRoot, setup, tmpRoot, writeJson, expectedVersion, installedList, runSetup, writeFakeClaude, readFakeClaudeState, listWhileHalfWritten };

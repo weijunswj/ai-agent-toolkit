@@ -10,7 +10,7 @@ const path = require('node:path');
 const { spawnSync } = require('node:child_process');
 const test = require('node:test');
 
-const { repoRoot, setup, tmpRoot, writeJson, expectedVersion, installedList, runSetup } = require('./support/claude-plugin-run.cjs');
+const { repoRoot, setup, tmpRoot, writeJson, expectedVersion, installedList, runSetup, listWhileHalfWritten } = require('./support/claude-plugin-run.cjs');
 
 // --- Registration matrix (G0 plan for refresh keeping the registered copy current, section 3) ---
 
@@ -81,6 +81,7 @@ function writeRegistryFakeClaude(stateDir, options = {}) {
   fs.writeFileSync(script, `'use strict';
 const fs = require('node:fs');
 const path = require('node:path');
+const { readWhole, writeWhole } = require(${JSON.stringify(path.join(__dirname, 'support', 'whole-file.cjs'))});
 const options = ${JSON.stringify({ recordVersion, updateNoop: Boolean(options.updateNoop), installStale: Boolean(options.installStale), corruptRegistry: Boolean(options.corruptRegistry), updateFails: Boolean(options.updateFails), installFails: Boolean(options.installFails), updateDisables: Boolean(options.updateDisables), listFailsAfterUpdate: Boolean(options.listFailsAfterUpdate), updateDelayMs: options.updateDelayMs || 0, updateMovesSource: Boolean(options.updateMovesSource) })};
 const id = ${JSON.stringify(REGISTRY_FAKE_PLUGIN_ID)};
 const market = ${JSON.stringify(setup.TOOLKIT_MARKETPLACE_NAME)};
@@ -90,15 +91,15 @@ const files = { installed: path.join(pluginsDir, 'installed_plugins.json'), know
   settings: path.join(configDir, 'settings.json'), calls: ${JSON.stringify(paths.calls)}, events: ${JSON.stringify(paths.events)} };
 const logEvent = (event) => fs.appendFileSync(files.events, event + '\\n');
 const cacheFor = (version) => path.join(pluginsDir, 'cache', market, ${JSON.stringify(setup.TOOLKIT_PLUGIN_NAME)}, version);
-const read = (file, fallback) => { try { return JSON.parse(fs.readFileSync(file, 'utf8')); } catch { return fallback; } };
-const write = (file, value) => { fs.mkdirSync(path.dirname(file), { recursive: true }); fs.writeFileSync(file, JSON.stringify(value, null, 2) + '\\n'); };
+const read = (file, fallback) => { try { return JSON.parse(readWhole(file)); } catch { return fallback; } };
+const write = (file, value) => writeWhole(file, JSON.stringify(value, null, 2) + '\\n');
 const count = (name) => { const calls = read(files.calls, {}); calls[name] = (calls[name] || 0) + 1; write(files.calls, calls); };
 const folder = () => read(files.known, {})[market]?.source?.path || '';
 const folderVersion = () => read(path.join(folder(), '.claude-plugin', 'plugin.json'), {}).version || '';
 const registry = () => read(files.installed, { version: 2, plugins: {} });
 const writeCopy = (version) => write(path.join(cacheFor(version), '.claude-plugin', 'plugin.json'), { name: 'ai-agent-toolkit', version });
 const args = process.argv.slice(2);
-const registryUnreadable = () => { try { JSON.parse(fs.readFileSync(files.installed, 'utf8')); return false; } catch { return true; } };
+const registryUnreadable = () => { try { JSON.parse(readWhole(files.installed)); return false; } catch { return true; } };
 if (args[0] === 'plugin' && ['install', 'uninstall'].includes(args[1]) && options.corruptRegistry && registryUnreadable()) {
   count(args[1]);
   process.stderr.write('Failed to read installed_plugins.json\\n');
@@ -465,6 +466,16 @@ test('a plugin update that leaves installed_plugins.json unreadable restores its
   const backup = /Backup: (.+?installed_plugins-native-[^\s]+\.json\.original)/.exec(result.stderr)?.[1];
   assert.ok(backup, result.stderr);
   assert.deepEqual(fs.readFileSync(backup), original);
+});
+
+test('a plugin list read while an update is half-way writing sees the install record whole', async () => {
+  const stateDir = tmpRoot();
+  const old = releasesFrom(expectedVersion(), -2);
+  const fake = writeRegistryFakeClaude(stateDir, { recordVersion: old });
+  const { during, after } = await listWhileHalfWritten(fake, ['update', REGISTRY_FAKE_PLUGIN_ID], 'installed_plugins.json', { ...process.env, CLAUDE_CONFIG_DIR: registryPaths(stateDir).configDir });
+  // This fake takes a file it cannot read for an empty one, so half a record would list no plugin at all.
+  assert.deepEqual(JSON.parse(during.stdout).map((entry) => entry.version), [old]);
+  assert.deepEqual(JSON.parse(after.stdout).map((entry) => entry.version), [expectedVersion()]);
 });
 
 // Matrix rows 1 to 3 through setup's own Claude plugin step: the result names the registered version.

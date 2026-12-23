@@ -7,7 +7,7 @@ const fs = require('node:fs');
 const path = require('node:path');
 const test = require('node:test');
 
-const { repoRoot, setup, tmpRoot, writeJson, expectedVersion, installedList, runSetup, writeFakeClaude, readFakeClaudeState } = require('./support/claude-plugin-run.cjs');
+const { repoRoot, setup, tmpRoot, writeJson, expectedVersion, installedList, runSetup, writeFakeClaude, readFakeClaudeState, listWhileHalfWritten } = require('./support/claude-plugin-run.cjs');
 const { controllerFiles } = require('./support/controller-text.cjs');
 
 test('Claude Toolkit plugin source validates manifest and marketplace wrapper', () => {
@@ -570,11 +570,14 @@ test('Claude Toolkit plugin update that exits but never verifies falls back to r
   const fakeClaude = writeFakeClaude(stateDir, {
     initialInstalled: true,
     installedVersion: '2.3.0',
-    updateSilentNoop: true
+    updateSilentNoop: true,
+    installDelayMs: 2000
   });
 
+  // The short limit is the update's. The reinstall takes longer than that, as on a busy computer, and must
+  // still finish. It ends the wait itself, so its own long limit costs nothing.
   const env = { ...process.env, CLAUDE_TOOLKIT_CLAUDE_PLUGIN_MUTATION_DEADLINE_MS: '1500', CLAUDE_TOOLKIT_CLAUDE_PLUGIN_MUTATION_POLL_MS: '50' };
-  const writeResult = runSetup('--write', fakeClaude, [], { env });
+  const writeResult = runSetup('--write', fakeClaude, [], { env, reinstallDeadlineMs: 25000 });
   assert.equal(writeResult.status, 0, writeResult.stderr);
   const summary = JSON.parse(writeResult.stdout);
   assert.equal(summary.ok, true);
@@ -589,6 +592,15 @@ test('Claude Toolkit plugin update that exits but never verifies falls back to r
   assert.equal(state.installed, true);
   assert.ok(state.uninstallCount >= 1, 'fallback must uninstall the stale install first');
   assert.ok(state.installCount >= 1, 'fallback must reinstall through the marketplace path');
+});
+
+test('a plugin list read while an update is half-way writing its state sees the state whole', async () => {
+  const stateDir = tmpRoot();
+  const fakeClaude = writeFakeClaude(stateDir, { initialInstalled: true, installedVersion: '2.3.0' });
+  const { during, after } = await listWhileHalfWritten(fakeClaude, ['update', setup.pluginId()], 'state.json');
+  assert.equal(during.status, 0, during.stderr);
+  assert.equal(JSON.parse(during.stdout).installed[0].version, '2.3.0');
+  assert.equal(JSON.parse(after.stdout).installed[0].version, expectedVersion());
 });
 
 test('Claude Toolkit plugin mutation polling tolerates transient plugin list failures until verification succeeds', () => {
