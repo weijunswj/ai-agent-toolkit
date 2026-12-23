@@ -205,6 +205,11 @@
                   "toolkit_assisted"
                 ],
                 "description": "native: captured from the executor's checkpoint journal; toolkit_assisted: recorded by the controller from the executor's report."
+              },
+              "at": {
+                "type": "string",
+                "format": "date-time",
+                "description": "When the return was recorded."
               }
             }
           }

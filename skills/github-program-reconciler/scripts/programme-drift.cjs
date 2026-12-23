@@ -69,27 +69,83 @@ function referenceDrift(candidates, { parentIssue, catalogued, registered }) {
   return findings;
 }
 
-// tasks: [{ number, nextAction, since, latest: { at, what } | null }]; `since` is when the next action
-// was last set (null for a document written before the time was kept: never reported).
+// What nextActionDrift judges task `number` by: when its next steps were set, and what this pass read to have happened on
+// it: the merge of any of its pull requests, its close, a gate's return on any job (`jobs`, its TaskJobs), and each of its open
+// pull requests opened or given a review verdict. One a builder at work accounts for (TaskJobs buildsNow; never a bot's or
+// a merge train's) is the expected step and no event, until that builder's gate ends. `unread` when one of those reads is
+// missing or failed.
+function stepEvents(number, doc, observed, jobs) {
+  const { MAIN } = require('./programme-jobs.cjs');
+  const { botOpened, openerOf } = require('./own-account.cjs');
+  const on = name => (name && name !== MAIN ? { job: name } : {});
+  const pr = observed.prs.get(number);
+  const issue = observed.issues.get(number);
+  const seen = observed.prGraph?.discovery?.get(number);
+  // The tracked one as this pass read it, and every other the task has: a slice's merge is an event of its own.
+  const merged = new Map([...(seen?.complete ? seen.prs || [] : []), ...(pr ? [pr] : [])].filter(entry => entry.merged_at).map(entry => [entry.number, entry.merged_at]));
+  const events = [...[...merged].map(([of, at]) => ({ event: 'merge', at, pr: of, ...on(jobs.holding(of)) })), ...(issue?.closed_at ? [{ event: 'close', at: issue.closed_at }] : []),
+    ...jobs.views().flatMap(({ name, doc: view }) => view.gate.returns.map(entry => ({ event: 'returned', at: entry.at, ...on(name) })))];
+  const listed = observed.prGraph?.openComplete ? observed.prGraph.openListed : null;
+  const { boarding, boarding_unread: failed } = observed.openPrs || { boarding_unread: true };
+  const own = new Map((seen?.complete ? seen.prs || [] : []).filter(entry => entry.state === 'OPEN').map(entry => [entry.number, on(jobs.holding(entry.number))]));
+  const opened = (listed || []).filter(item => own.has(item.number));
+  const expected = jobs.buildsNow(opened.map(item => ({ number: item.number, at: item.created_at, builder: Boolean(openerOf(item)) && !botOpened(item) && !item.train?.length })));
+  for (const item of opened) if (!expected.has(item.number)) events.push({ event: 'opened', at: item.created_at, pr: item.number, ...own.get(item.number) });
+  for (const item of boarding?.posted || []) if (own.has(item.number)) events.push({ event: 'verdict', at: item.at, pr: item.number, ...own.get(item.number) });
+  return { events, unread: !issue || !seen?.complete || !Array.isArray(seen.prs) || !listed || Boolean(failed),
+    steps: { own: doc.private?.next_action_at || null, atWork: jobs.live().some(({ name }) => name === MAIN), slices: new Map((doc.private?.jobs || []).map(job => [job.name, job.next_action_at || null])) } };
+}
+
+// tasks: [{ number, steps, events, open, unread }]. `events` is what happened on the task: [{ event, at, pr?, job? }],
+// `job` the slice it happened on. `steps` says when each next action was last set ({ own, slices: Map(name -> time) },
+// null or missing for one from before the time was kept, which is never reported on a guess) and `atWork`, whether the
+// task's own job has a gate at work. A slice's event is judged by the newer of the slice's step and the task's own; with
+// no gate of the task's own at work, its own step is the one `status --issue` shows as next and is judged alone.
+// `open` is the task's open finding, if any. Whatever this pass could or could not read, one whose facts are kept stays
+// until the step it was raised for is set again; one with none stays through a pass that did not read every event
+// (`unread`). So a read that failed, or a pull request that closed since, never reads as a step that is up to date.
 function nextActionDrift(tasks) {
+  const { factsText } = require('./programme-finding-facts.cjs');
+  const time = value => Date.parse(value ?? '');
   const findings = [];
-  for (const task of tasks) {
-    const since = Date.parse(task.since || '');
-    const latest = Date.parse(task.latest?.at || '');
-    if (!Number.isFinite(since) || !Number.isFinite(latest) || latest <= since) continue;
-    findings.push({ code: 'NEXT_ACTION_STALE', issue: task.number, detail: `the next action was set at ${new Date(since).toISOString().slice(0, 16)}Z, before ${task.latest.what} at ${new Date(latest).toISOString().slice(0, 16)}Z` });
+  for (const { number, steps, events, open = null, unread = false } of tasks) {
+    const setAt = job => {
+      if (!job || !steps.atWork || !steps.slices?.has(job)) return time(steps.own);
+      const slice = time(steps.slices.get(job));
+      return Number.isFinite(slice) ? Math.max(slice, time(steps.own) || 0) : NaN;
+    };
+    const [latest] = events.filter(entry => time(entry.at) > setAt(entry.job)).sort((a, b) => time(b.at) - time(a.at));
+    if (latest) {
+      const diagnostics = { ...latest, at: new Date(latest.at).toISOString(), set_at: new Date(setAt(latest.job)).toISOString() };
+      findings.push({ code: 'NEXT_ACTION_STALE', issue: number, diagnostics, detail: factsText({ code: 'NEXT_ACTION_STALE', diagnostics }) });
+      continue;
+    }
+    const facts = open?.diagnostics;
+    if (facts ? !(setAt(facts.job) > time(facts.set_at)) : open && unread && !(setAt() >= time(open.changed_at))) findings.push({ code: 'NEXT_ACTION_STALE', issue: number, ...(facts ? { detail: factsText(open) } : {}) });
   }
   return findings;
 }
 
-// Keeps when the next action was last set, in the document's private part, on every write that
-// creates the document or changes its next action. An older document keeps no time until its next
-// action changes, so it is never reported as stale on a guess.
-function stampNextAction(previous, next, now) {
+// What says a gate moved: its state, its assignment and its returns.
+const gateMark = gate => JSON.stringify([gate?.state ?? null, gate?.assignment?.id ?? null, (gate?.returns || []).map(entry => [entry.return_id, entry.consumed, entry.verdict ?? null])]);
+// A pass that retired a gate on its merge (programme-landed-gates.cjs) and left the words set no step.
+const retiredByMerge = (was, is) => is?.at(-1)?.ended === 'MERGED' && !(was || []).some(entry => entry.ended === 'MERGED' && entry.assignment === is.at(-1).assignment);
+const stepMoved = (was, is, wasTrail, isTrail) => was?.next_action !== is.next_action || (gateMark(was.gate) !== gateMark(is.gate) && !retiredByMerge(wasTrail, isTrail));
+
+// Keeps when each next action was last set, in the document's private part, on every write that creates the document,
+// changes the action or moves its gate (the command that moves a gate sets its next action too, the same words or not).
+// An older document keeps no time until then, so it is never reported as stale on a guess. With `facts` (the readers
+// know them), a named job's step (`next_action_at`) and each return's recording (`at`) keep their times as well.
+function stampNextAction(previous, next, now, { facts = false } = {}) {
   if (next?.next_action === undefined) return next;
-  if (previous && previous.next_action === next.next_action) return next;
-  next.private = { ...(next.private || {}), next_action_at: now };
+  if (!previous || stepMoved(previous, next, previous.private?.gate_history, next.private?.gate_history)) next.private = { ...(next.private || {}), next_action_at: now };
+  if (!facts) return next;
+  const before = new Map((previous?.private?.jobs || []).map(job => [job.name, job]));
+  const known = new Set([previous?.gate, ...[...before.values()].map(job => job.gate)].flatMap(gate => gate?.returns || []).map(entry => entry.return_id));
+  const jobs = (next.private?.jobs || []).map(job => (!before.has(job.name) || stepMoved(before.get(job.name), job, before.get(job.name).history, job.history) ? { ...job, next_action_at: now } : job));
+  if (jobs.length) next.private = { ...next.private, jobs };
+  for (const gate of [next.gate, ...jobs.map(job => job.gate)]) for (const entry of gate?.returns || []) if (!known.has(entry.return_id) && entry.at === undefined) entry.at = now;
   return next;
 }
 
-module.exports = Object.freeze({ drawnRevision, DRIFT_CODES, REFERENCE_READS, EXPLAINING_CODES, pageDrift, prNavDrift, referenceCandidates, referenceDrift, nextActionDrift, stampNextAction });
+module.exports = Object.freeze({ drawnRevision, DRIFT_CODES, REFERENCE_READS, EXPLAINING_CODES, pageDrift, prNavDrift, referenceCandidates, referenceDrift, nextActionDrift, stampNextAction, stepEvents });

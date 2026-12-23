@@ -131,9 +131,10 @@
           "first_seen": { "type": "string", "minLength": 1 },
           "changed_at": { "type": "string", "minLength": 1 },
           "due": { "type": "string", "minLength": 1, "description": "When an acknowledgement's promised next step is due; past it the finding is new again and waiting on the owner." },
-          "diagnostics": { "anyOf": [{ "$ref": "#/$defs/newerDiagnostics" }, { "$ref": "#/$defs/bodySizeDiagnostics" }, { "$ref": "#/$defs/passStoppedDiagnostics" }, { "$ref": "#/$defs/archiveTrustDiagnostics" }, { "$ref": "#/$defs/archiveSectionDiagnostics" }, { "$ref": "#/$defs/setupTaskDiagnostics" }, { "$ref": "#/$defs/freezeHeldDiagnostics" }, { "$ref": "#/$defs/queueNumberDiagnostics" }] }
+          "history": { "$ref": "#/$defs/findingHistory" },
+          "diagnostics": { "anyOf": [{ "$ref": "#/$defs/newerDiagnostics" }, { "$ref": "#/$defs/rowsFacts" }, { "$ref": "#/$defs/boardFacts" }, { "$ref": "#/$defs/stepFacts" }, { "$ref": "#/$defs/gateFacts" }, { "$ref": "#/$defs/bodySizeDiagnostics" }, { "$ref": "#/$defs/passStoppedDiagnostics" }, { "$ref": "#/$defs/archiveTrustDiagnostics" }, { "$ref": "#/$defs/archiveSectionDiagnostics" }, { "$ref": "#/$defs/setupTaskDiagnostics" }, { "$ref": "#/$defs/freezeHeldDiagnostics" }, { "$ref": "#/$defs/queueNumberDiagnostics" }] }
         },
-        "allOf": [{"if":{"properties":{"code":{"const":"CLOSING_COMMENT_MISSING"}}},"then":{"required":["kind"],"properties":{"kind":{"enum":["pr","issue"]}}},"else":{"if":{"properties":{"code":{"const":"CLOSE_DUE"}}},"then":{"required":["kind"]},"else":{"if":{"properties":{"code":{"const":"PR_UNOWNED"}}},"then":{"properties":{"kind":{"const":"store"}}},"else":{"if":{"properties":{"code":{"const":"WAIT_AGED"}}},"then":{"required":["kind"],"properties":{"kind":{"type":"string","pattern":"^[1-9][0-9]{0,3}d$"}}},"else":{"if":{"properties":{"code":{"$ref":"#/$defs/knownFindingCode"}}},"then":{"not":{"required":["kind"]}}}}}}}],
+        "allOf": [{"if":{"properties":{"code":{"const":"CLOSING_COMMENT_MISSING"}}},"then":{"required":["kind"],"properties":{"kind":{"enum":["pr","issue"]}}},"else":{"if":{"properties":{"code":{"enum":["CLOSE_DUE","GATE_LEFT_OPEN"]}}},"then":{"required":["kind"]},"else":{"if":{"properties":{"code":{"const":"PR_UNOWNED"}}},"then":{"properties":{"kind":{"const":"store"}}},"else":{"if":{"properties":{"code":{"const":"WAIT_AGED"}}},"then":{"required":["kind"],"properties":{"kind":{"type":"string","pattern":"^[1-9][0-9]{0,3}d$"}}},"else":{"if":{"properties":{"code":{"$ref":"#/$defs/knownFindingCode"}}},"then":{"not":{"required":["kind"]}}}}}}}],
         "if": { "properties": { "code": { "enum": ["BODY_TOO_LARGE", "BODY_NEAR_LIMIT", "BODY_OVER_BUDGET"] } } },
         "then": { "required": ["diagnostics"], "properties": { "diagnostics": { "$ref": "#/$defs/bodySizeDiagnostics" } } },
         "else": {
@@ -154,7 +155,18 @@
                   "else": {
                     "if": { "properties": { "code": { "const": "QUEUE_NUMBER_DUE" } } },
                     "then": { "required": ["diagnostics"], "properties": { "diagnostics": { "$ref": "#/$defs/queueNumberDiagnostics" } } },
-                    "else": { "if": { "properties": { "code": { "$ref": "#/$defs/knownFindingCode" } } }, "then": { "not": { "required": ["diagnostics"] } } }
+                    "else": {
+                      "if": { "properties": { "code": { "enum": ["ROWS_UNTICKED", "BOARD_ROW_STALE", "NEXT_ACTION_STALE", "GATE_LEFT_OPEN"] } } },
+                      "then": {
+                        "allOf": [
+                          { "if": { "properties": { "code": { "const": "ROWS_UNTICKED" } } }, "then": { "properties": { "diagnostics": { "$ref": "#/$defs/rowsFacts" } } } },
+                          { "if": { "properties": { "code": { "const": "BOARD_ROW_STALE" } } }, "then": { "properties": { "diagnostics": { "$ref": "#/$defs/boardFacts" } } } },
+                          { "if": { "properties": { "code": { "const": "NEXT_ACTION_STALE" } } }, "then": { "properties": { "diagnostics": { "$ref": "#/$defs/stepFacts" } } } },
+                          { "if": { "properties": { "code": { "const": "GATE_LEFT_OPEN" } } }, "then": { "properties": { "diagnostics": { "$ref": "#/$defs/gateFacts" } } } }
+                        ]
+                      },
+                      "else": { "if": { "properties": { "code": { "$ref": "#/$defs/knownFindingCode" } } }, "then": { "not": { "required": ["diagnostics"] } } }
+                    }
                   }
                 }
               }
@@ -175,7 +187,38 @@
     }
   },
   "$defs": {
-    "knownFindingCode": { "enum": ["ISSUE_MISSING", "NATIVE_PARENT_UNEXPECTED", "NATIVE_CHILD_UNKNOWN", "DEPENDENCY_IMPLIES_PARENT", "PR_HEAD_MOVED", "CHECKS_RED", "READY_TO_CLOSE", "CHILD_STATE_CONFLICT", "CLOSED_WITHOUT_ACCEPTANCE", "CHILD_REOPENED", "CHILD_ADDED", "SETUP_TASK_FILED", "PR_WITHOUT_TASK", "PR_SCAN_HELD", "CLOSING_COMMENT_MISSING", "MANAGED_BLOCK_BROKEN", "BODY_TOO_LARGE", "PAGE_LAYOUT_HELD", "BODY_NEAR_LIMIT", "BODY_OVER_BUDGET", "ARCHIVE_COMMENT_UNTRUSTED", "ARCHIVE_SECTION_UNSAFE", "PASS_STOPPED", "TRACE_UNLINKED", "TRACE_SUPERSEDED_UNMARKED", "TASK_IDLE", "TASK_MERGED_OPEN", "PR_UNTRACKED", "COMPLETED_PR_MISSING", "PR_DISCOVERY_INCOMPLETE", "RETURN_CAPTURED", "STALE_ASSIGNMENT", "JOURNAL_ERROR", "JOURNAL_INVALID", "CLASS_LEGACY", "RELEASE_UPDATE_FAILED", "QUEUE_NUMBER_DUE", "DEPENDENCY_CYCLE", "DUPLICATE_HIERARCHY", "NEEDS_PLACEMENT", "CLOSED_PARENT_OPEN_CHILD", "INVENTORY_INCOMPLETE", "ATTENTION_FULL", "SWEEP_TASK_UNREADABLE", "STATE_BRANCH_BUSY", "GRAPHQL_REFUSED", "SWEEP_STUCK", "CLOUD_LAYOUT_STALE", "CHILD_NOT_NATIVE", "BLOCKS_MISSING", "BLOCK_BEHIND", "PR_NAV_MISSING", "NEXT_ACTION_STALE", "UNBLOCKED", "BLOCKER_DEAD", "BLOCKER_LOOP", "BLOCKER_CLOSED", "BLOCKER_WHOLE_TASK", "BLOCKER_CHAIN_STUCK", "WAIT_AGED", "BOARD_ROW_STALE", "BLOCKED_RECHECK", "AGENT_UAT_UNSTARTED", "OWNER_OK_CLOSE", "PAGE_SHAPE", "POLISH_CAP", "ROWS_UNTICKED", "CLOSED_ROWS_UNTICKED", "ROWS_CLAIM", "ROWS_EDITED", "ROWS_LOST", "FREEZE_HELD", "DONE_WHEN_ROWS_MISSING", "LIMIT_NOT_HOLDING", "CLOSE_DUE", "PR_UNOWNED", "PR_RED_UNOWNED", "BOT_PR_OPEN", "DEPENDENCY_PR_OWNER", "TRAIN_BOARD_DUE", "LAND_DUE", "MERGE_WAIT_IDLE", "REVIEW_DUE", "MAIN_RED", "HANDOVER_STALE", "VISIBILITY_CHANGED"] },
+    "knownFindingCode": { "enum": ["ISSUE_MISSING", "NATIVE_PARENT_UNEXPECTED", "NATIVE_CHILD_UNKNOWN", "DEPENDENCY_IMPLIES_PARENT", "PR_HEAD_MOVED", "CHECKS_RED", "READY_TO_CLOSE", "CHILD_STATE_CONFLICT", "CLOSED_WITHOUT_ACCEPTANCE", "CHILD_REOPENED", "CHILD_ADDED", "SETUP_TASK_FILED", "PR_WITHOUT_TASK", "PR_SCAN_HELD", "CLOSING_COMMENT_MISSING", "MANAGED_BLOCK_BROKEN", "BODY_TOO_LARGE", "PAGE_LAYOUT_HELD", "BODY_NEAR_LIMIT", "BODY_OVER_BUDGET", "ARCHIVE_COMMENT_UNTRUSTED", "ARCHIVE_SECTION_UNSAFE", "PASS_STOPPED", "TRACE_UNLINKED", "TRACE_SUPERSEDED_UNMARKED", "TASK_IDLE", "TASK_MERGED_OPEN", "PR_UNTRACKED", "COMPLETED_PR_MISSING", "PR_DISCOVERY_INCOMPLETE", "RETURN_CAPTURED", "STALE_ASSIGNMENT", "JOURNAL_ERROR", "JOURNAL_INVALID", "CLASS_LEGACY", "RELEASE_UPDATE_FAILED", "QUEUE_NUMBER_DUE", "DEPENDENCY_CYCLE", "DUPLICATE_HIERARCHY", "NEEDS_PLACEMENT", "CLOSED_PARENT_OPEN_CHILD", "INVENTORY_INCOMPLETE", "ATTENTION_FULL", "SWEEP_TASK_UNREADABLE", "STATE_BRANCH_BUSY", "GRAPHQL_REFUSED", "SWEEP_STUCK", "CLOUD_LAYOUT_STALE", "CHILD_NOT_NATIVE", "BLOCKS_MISSING", "BLOCK_BEHIND", "PR_NAV_MISSING", "NEXT_ACTION_STALE", "UNBLOCKED", "BLOCKER_DEAD", "BLOCKER_LOOP", "BLOCKER_CLOSED", "BLOCKER_WHOLE_TASK", "BLOCKER_CHAIN_STUCK", "WAIT_AGED", "BOARD_ROW_STALE", "BLOCKED_RECHECK", "AGENT_UAT_UNSTARTED", "OWNER_OK_CLOSE", "PAGE_SHAPE", "POLISH_CAP", "ROWS_UNTICKED", "CLOSED_ROWS_UNTICKED", "ROWS_CLAIM", "ROWS_EDITED", "ROWS_LOST", "FREEZE_HELD", "GATE_LEFT_OPEN", "DONE_WHEN_ROWS_MISSING", "LIMIT_NOT_HOLDING", "CLOSE_DUE", "PR_UNOWNED", "PR_RED_UNOWNED", "BOT_PR_OPEN", "DEPENDENCY_PR_OWNER", "TRAIN_BOARD_DUE", "LAND_DUE", "MERGE_WAIT_IDLE", "REVIEW_DUE", "MAIN_RED", "HANDOVER_STALE", "VISIBILITY_CHANGED"] },
+    "rowsFacts": {
+      "type": "object", "description": "ROWS_UNTICKED: the merged pull requests it was raised for and the rows each settled; more counts what was left out.", "additionalProperties": false, "required": ["list"],
+      "properties": {
+        "list": { "type": "array", "minItems": 1, "maxItems": 10, "items": { "type": "object", "additionalProperties": false, "required": ["pr", "why"], "properties": {
+          "pr": { "type": "integer", "minimum": 1 }, "why": { "enum": ["unlined", "unticked", "shared"] }, "rows": { "type": "array", "minItems": 1, "maxItems": 20, "items": { "type": "integer", "minimum": 1 } }, "more": { "type": "integer", "minimum": 1 } } } },
+        "more": { "type": "integer", "minimum": 1 }
+      }
+    },
+    "boardFacts": {
+      "type": "object", "description": "BOARD_ROW_STALE: each fact the board row contradicts.", "additionalProperties": false, "required": ["list"],
+      "properties": {
+        "list": { "type": "array", "minItems": 1, "maxItems": 10, "items": { "type": "object", "additionalProperties": false, "required": ["why"], "properties": {
+          "why": { "enum": ["blocked_task_closed", "blocked_pr_merged", "own_pr_merged", "blocker_met", "issue_closed", "pr_merged", "pr_closed", "uat_no_result"] }, "number": { "type": "integer", "minimum": 1 }, "at": { "type": "string", "format": "date-time" } } } },
+        "more": { "type": "integer", "minimum": 1 }
+      }
+    },
+    "stepFacts": {
+      "type": "object", "description": "NEXT_ACTION_STALE: when the next step was set and what happened after it, on which slice.", "additionalProperties": false, "required": ["set_at", "event", "at"],
+      "properties": { "set_at": { "type": "string", "format": "date-time" }, "event": { "enum": ["merge", "close", "returned", "verdict", "opened"] }, "at": { "type": "string", "format": "date-time" }, "pr": { "type": "integer", "minimum": 1 }, "job": { "type": "string", "pattern": "^[A-Za-z0-9][A-Za-z0-9._-]{0,59}$" } }
+    },
+    "gateFacts": {
+      "type": "object", "description": "GATE_LEFT_OPEN: the merged pull request and why its gate was not retired.", "additionalProperties": false, "required": ["pr", "why"],
+      "properties": { "pr": { "type": "integer", "minimum": 1 }, "why": { "enum": ["no_verdict", "failed", "other_head", "unread", "unproven", "open_pr", "return_waiting"] }, "job": { "type": "string", "pattern": "^[A-Za-z0-9][A-Za-z0-9._-]{0,59}$" } }
+    },
+    "findingHistory": {
+      "type": "object", "description": "How often the finding was answered, what opened it again last, and the clock of one that resolved with nobody having answered it.", "additionalProperties": false, "minProperties": 1,
+      "properties": {
+        "answered": { "type": "integer", "minimum": 1 }, "since": { "type": "string", "format": "date-time" },
+        "reopened": { "type": "object", "additionalProperties": false, "required": ["why", "at"], "properties": { "why": { "enum": ["merge", "close", "blockers", "event", "back"] }, "at": { "type": "string", "format": "date-time" }, "pr": { "type": "integer", "minimum": 1 } } }
+      }
+    },
     "newerDiagnostics": { "type": "object", "description": "Diagnostics of a code a newer Toolkit added; a known code's diagnostics are checked by the conditions below." },
     "archiveTarget": {
       "type": "object", "additionalProperties": false,
