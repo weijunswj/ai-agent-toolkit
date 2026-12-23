@@ -10,8 +10,10 @@
 // script fed to a shell, a tool it has never heard of).
 //
 // How a place is read:
-//   - the text is read as each shell may spell it (quotes, escapes, carets, braces and line
-//     continuations undone: toolkit-shell-call.cjs spellingReadings);
+//   - the text is read as written and as the shell splits it (toolkit-shell-call.cjs splitAsShell): a separator in a quoted
+//     value ends no command, and a quote in a comment or a heredoc's body pairs with none of the command's;
+//   - each is read as each shell may spell it (quotes, escapes, carets, braces and line continuations undone:
+//     spellingReadings);
 //   - what is filled in later is a HOLE: a variable, `$(...)`, a backtick span, a PowerShell `& (...)`,
 //     the name xargs or parallel puts its input in ({}, or any name after -I), a cmd for loop's %i. What
 //     stands inside one is read as a command of its own. A hole may be any word or several, so
@@ -44,10 +46,10 @@
 // with nothing in the text that names GitHub's API (`./hub api -X PUT "$U"`), a repository with an API
 // word's own name behind a filled-in owner (`repos/$O/pages/$W`), a path that shows only part of a landing's word
 // beside a filled-in start (`$B/re$X`), api itself in a variable beside a path filled in in part
-// (`O="api -X PUT"; gh $O "${P}5/merge"`), and a command whose hidden words leave no landing word in the text
-// (`gh repo $V`, `gh api -X POST "$URL"`).
+// (`O="api -X PUT"; gh $O "${P}5/merge"`), and a command
+// whose hidden words leave no landing word in the text (`gh repo $V`, `gh api -X POST "$URL"`).
 
-const { commandWord, runAt, runsProgram, spellingReadings } = require('./toolkit-shell-call.cjs');
+const { commandWord, runAt, runsProgram, spellingReadings, splitAsShell } = require('./toolkit-shell-call.cjs');
 
 const HOLE = '\u0001';
 // Stands where a landing the hold judges was: it ends a command, and is no word.
@@ -78,6 +80,9 @@ const MOST_FED_NAMES = 8;
 // command is not plain, and its words count as loose. One after a ! is a git alias's, whose words go on
 // where git reads the alias.
 const PLAIN_GH = /(^|[^\w!-])gh(?:\.exe)?(?:[ \t]+-\S+){0,16}[ \t]+(?:api|[a-z][a-z-]*[ \t]+[a-z][a-z-]*)(?![\w=-])/g;
+// The same with its repository or host as the next word (`gh --repo o/r pr checks 5`), where the command starts: in a
+// variable's value (`A="gh --repo o/r pr"`) its words are only half of one.
+const PLAIN_GH_REPOSITORY = /((?:^|[\n;|&({\u0002])[ \t]{0,8}(?:(?:do|then|else|if|while|until|!)[ \t]{1,8})?)gh(?:\.exe)?(?:[ \t]+(?:(?:-R|--repo|--hostname)[ \t]+[^\s;|&()-][^\s;|&()]*|-\S+)){1,16}[ \t]+(?:api|[a-z][a-z-]*[ \t]+[a-z][a-z-]*)(?![\w=-])/g;
 const PLAIN_GIT_MERGE = /\bgit(?:[ \t]+-\S+){0,16}[ \t]+merge\b/g;
 const WORD_BREAK = /[\s=,;|&(){}[\]<>:\u0001\u0002]+/;
 // Programs whose words are only printed, and a command that only prints: nothing it prints goes on to
@@ -140,8 +145,14 @@ function withHoles(text, spans) {
 const NAMES_CMD = /\bcmd\b/i;
 const cmdHoles = (text, cmd) => { const read = text.replace(/\{\}/g, HOLE).replace(CMD_VARIABLE, HOLE); return cmd ? read.replace(CMD_DELAYED, HOLE) : read; };
 
-// The readings of a command's text a shell may make, holes in place.
-function readingsOf(text) {
+// The readings of a command's text a shell may make, holes in place: as written, and as `shell` splits it, or as bash and
+// PowerShell each do where it may be PowerShell's.
+function readingsOf(text, shell) {
+  const splits = shell === 'posix' ? [{}] : [{}, { powershell: true }];
+  const texts = new Set([text, ...splits.map(split => splitAsShell(text, split))]);
+  return [...new Set([...texts].flatMap(spelledReadings))];
+}
+function spelledReadings(text) {
   let plain = text.replace(/\^/g, '').replace(/\$(?:\{IFS\}|IFS\b)/g, ' ');
   plain = cmdHoles(plain, NAMES_CMD.test(plain));
   if (/%\S\s{1,8}in\b/i.test(plain)) plain = plain.replace(CMD_LOOP, HOLE);
@@ -163,31 +174,9 @@ function readingsOf(text) {
   for (const base of bases) {
     // Quotes dropped and the path marks kept (C:\tools\gh.exe), a written line break or tab a blank.
     readings.add(plainOf(base));
-    // Beside it, the separators a closed quote holds as blanks, so the words after `--jq '.[] | .x'` stay in its command.
-    const joined = quotedSeparatorsBlanked(base);
-    if (joined !== base) readings.add(plainOf(joined));
     for (const reading of spellingReadings(base)) readings.add(reading);
   }
   return [...readings];
-}
-
-// The text with each separator the shell keeps inside a word made a blank: to the program it is text, never the end of
-// its command (#1807 row 93). Quotes are paired as bash pairs them: a backslash outside quotes, in double quotes and in
-// $'...' keeps the next character (a quote or a separator) in the word, and single quotes take no escape. A quote that
-// never closes blanks nothing. One pass, so it costs the text's length.
-const KEPT_SEPARATOR = /[;|&\r\n()]/;
-function quotedSeparatorsBlanked(text) {
-  let out = ''; let from = 0; let open = null;
-  for (let at = 0; at < text.length; at += 1) {
-    const char = text[at];
-    if (!open) {
-      if (char === '\\' && KEPT_SEPARATOR.test(text[at + 1] || '')) { out += `${text.slice(from, at + 1)} `; from = at + 2; at += 1; }
-      else if (char === '\\') at += 1;
-      else if (char === '"' || char === "'") { out += text.slice(from, at); from = at; open = char === "'" && text[at - 1] === '$' && text[at - 2] !== '\\' ? '$' : char; }
-    } else if (char === '\\' && open !== "'") at += 1;
-    else if (char === (open === '$' ? "'" : open)) { out += text.slice(from, at + 1).replace(new RegExp(KEPT_SEPARATOR.source, 'g'), ' '); from = at + 1; open = null; }
-  }
-  return out + text.slice(from);
 }
 
 // A reading with the names xargs or parallel fill in as holes: null when it names none, and false when it
@@ -475,7 +464,7 @@ class Reading {
 
   // Whether the text holds each name somewhere a plainly written gh command does not account for.
   names(...names) {
-    this.loose = this.loose || new Set(this.text.replace(PLAIN_GH, '$1 ').split(WORD_BREAK).map(word => (fitsGh(word || '-') === 2 ? 'gh' : word)));
+    this.loose = this.loose || new Set(this.text.replace(PLAIN_GH, '$1 ').replace(PLAIN_GH_REPOSITORY, '$1 ').split(WORD_BREAK).map(word => (fitsGh(word || '-') === 2 ? 'gh' : word)));
     return names.every(name => this.loose.has(name));
   }
   // Whether one of `words` stands anywhere, in a path too, but for git's own merge.
@@ -621,10 +610,11 @@ function aliasNamesMerge(text) {
 
 // Whether `text` may hold a landing besides the ones in `judged`, the patterns of the landings the
 // hold reads and judges itself (each with the whole landing up to its end as its match, or up to its
-// first argument when `keep` names that group). `commands` are the shared shell reader's commands,
+// first argument when `keep` names that group). `commands` are the shared shell reader's commands, `shell` the shell
+// that runs the text where it is known ('posix' or 'powershell'),
 // `alwaysRefused` tests a text for the API writes no approval covers and `branchOf` gives the default
 // branch's name.
-function mayHoldUnreadLanding(given, { judged = [], commands = [], alwaysRefused = () => false, branchOf = () => 'main' } = {}) {
+function mayHoldUnreadLanding(given, { judged = [], commands = [], shell = null, alwaysRefused = () => false, branchOf = () => 'main' } = {}) {
   const text = withoutPrinters(String(given));
   if (aliasNamesMerge(text)) return true;
   if (ONLY_PRINTS.test(text)) return false;
@@ -633,8 +623,8 @@ function mayHoldUnreadLanding(given, { judged = [], commands = [], alwaysRefused
   let rest = text.replace(/[\u0001\u0002]/g, ' ');
   for (const { pattern, keep } of judged) rest = rest.replace(new RegExp(pattern.source, `${pattern.flags.replace('g', '')}g`), (...match) => `${READ}${keep ? match[keep] : ''}`);
   let whole = null; let github = null;
-  const readings = readingsOf(rest);
-  const namesGithub = () => (github ??= readingsOf(rest.replace(HOME_FOLDER, '~').replace(GH_SETTING, '')).some(reading => new Reading(reading, alwaysRefused, headNames).namesGithub()));
+  const readings = readingsOf(rest, shell);
+  const namesGithub = () => (github ??= readingsOf(rest.replace(HOME_FOLDER, '~').replace(GH_SETTING, ''), shell).some(reading => new Reading(reading, alwaysRefused, headNames).namesGithub()));
   if (renamedGh(commands, NAMES_CMD.test(rest), () => (whole ??= new Reading(rest, alwaysRefused, headNames)), namesGithub)) return true;
   return readings.some(reading => {
     const fed = fedNames(reading);

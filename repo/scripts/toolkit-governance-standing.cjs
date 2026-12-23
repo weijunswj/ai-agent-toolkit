@@ -27,7 +27,7 @@ const YESES = Object.freeze({
 });
 // The yes an answer (`chosen`, as parsed) is, or null.
 const yesIn = chosen => Object.keys(YESES).find(kind => util.isDeepStrictEqual(YESES[kind].chosen, chosen)) || null;
-const WAITS = 'GitHub settings: your earlier yes to this same fix is kept. Part of it could not be read just now, so nothing was written and it is not asked again; Toolkit applies it once every part of it reads. To take the yes back, say do not fix the settings.';
+const waitsLine = asks => `GitHub settings: your earlier yes to this same fix is kept. Part of it could not be read just now, so nothing was written${asks ? '; once every part of it reads, Toolkit asks you whether it still goes ahead' : ' and it is not asked again; Toolkit applies it once every part of it reads'}. To take the yes back, say do not fix the settings.`;
 
 // Whether one part of a settings fix (toolkit-governance-summary.cjs settingsRows `fixParts`) now reads back
 // in place on GitHub. A part that could not be read, or that only writes into the working tree, is never in
@@ -69,19 +69,27 @@ class StandingYes {
   }
 
   // The mark the yes was given under, and a new one once the owner said it still goes.
-  mark(kind) { return records.yesOf(this.#registryOptions, this.#id, kind)?.words ?? null; }
-  renew(kind, mark) {
-    const yes = records.yesOf(this.#registryOptions, this.#id, kind);
-    if (yes) this.#record(kind, { ...yes, words: mark });
+  mark(kind) { return this.#yesTo(kind)?.words ?? null; }
+  renew(kind, mark) { this.#change(kind, { words: mark, asked: false }); }
+
+  // Notes that the owner is asked whether the yes still goes ahead, and whether that waits for their word: kept with the
+  // yes itself, so no other chat and no later run takes it as answered.
+  doubt(kind) { this.#change(kind, { asked: true }); }
+  waits(kind) { return this.#yesTo(kind)?.asked === true; }
+
+  #yesTo(kind) { return this.#id ? records.yesOf(this.#registryOptions, this.#id, kind) : null; }
+  #change(kind, change) {
+    const yes = this.#yesTo(kind);
+    if (yes) this.#record(kind, { ...yes, ...change });
   }
 
-  spend(kind) { if (this.#id && records.yesOf(this.#registryOptions, this.#id, kind)) this.#record(kind, null); }
+  spend(kind) { if (this.#yesTo(kind)) this.#record(kind, null); }
 
   // Whether a saved yes covers `offer` as it stands now: 'stands', 'waits' (the offer is smaller only because
   // part of what the yes covers could not be read, `unread`) or null. A yes to anything else is dropped here,
   // so what is offered now is asked once.
   judge(kind, offer, { parts = {}, unread = false } = {}) {
-    const yes = this.#id ? records.yesOf(this.#registryOptions, this.#id, kind) : null;
+    const yes = this.#yesTo(kind);
     if (!yes || !offer) return null;
     if (yes.of === identityOf(offer)) return 'stands';
     const covered = Object.entries(parts);
@@ -95,7 +103,7 @@ class StandingYes {
   // yes stayed, and after the owner removed the ruleset the next setup wrote it again with no question (PR
   // 2186 G2 M6).
   settle(reads) {
-    const yes = this.#id ? records.yesOf(this.#registryOptions, this.#id, 'settings') : null;
+    const yes = this.#yesTo('settings');
     if (yes && Object.keys(yes.parts).some(part => inPlace(reads, part))) this.spend('settings');
   }
 
@@ -106,7 +114,8 @@ class StandingYes {
 }
 
 // The offers of a summary (`facts`) the owner already said yes to (`yes`): { facts, kinds, waits }, `facts` with none of
-// them asked, `kinds` those a yes covers, and `waits` where the settings fix among them waits for a part to be read.
+// them asked, `kinds` those a yes covers, and `waits` what is said where the settings fix among them waits for a part to be
+// read, else null.
 function settled(yes, facts, { root, copies }) {
   const kinds = [];
   const { fix = null, fixParts = {} } = facts.settings || {};
@@ -127,7 +136,7 @@ function settled(yes, facts, { root, copies }) {
     kinds.push('copies');
     facts = { ...facts, copies: { ...facts.copies, agreed: true } };
   }
-  return { facts, kinds, waits: settings === 'waits' };
+  return { facts, kinds, waits: settings === 'waits' ? waitsLine(yes.waits('settings')) : null };
 }
 
 // The governance table last shown in full for one repository, in any chat on this computer, so a chat the owner
@@ -152,4 +161,4 @@ class LastShown {
   }
 }
 
-module.exports = Object.freeze({ LastShown, STANDS, WAITS, YESES, StandingYes, settled, yesIn });
+module.exports = Object.freeze({ LastShown, STANDS, YESES, StandingYes, settled, yesIn });

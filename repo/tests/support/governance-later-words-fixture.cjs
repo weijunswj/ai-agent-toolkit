@@ -40,16 +40,20 @@ function askedOnce(result, first, then) {
 }
 
 // remove toolkit's plan for the same repository and computer. The function it gives is the owner's `message` there, put
-// by the agent as `sent`; it gives what they are told.
-function removeChat(t, ctx, names = [SLUG], { recorded = true, pointer = true } = {}) {
+// by the agent as `sent`; it gives what they are told. `tap` is their tap on a card in its place, and `meanwhile` what they
+// say there, or do, before the agent's command runs.
+function removeChat(t, ctx, names = [SLUG], { recorded = true, pointer = true, tap = false } = {}) {
   const home = path.resolve(path.dirname(ctx.registryOptions.registryPath), '..', '..');
   const r = removal(t, names.map(name => ({ repository: name, state: 'on' })), { home, transport: { canWrite: () => false }, rulesets: {} });
   assert.equal(r.main(['plan']), 0, r.errors.join('\n'));
   const code = r.code();
   return async (message, sent = message, meanwhile = null) => {
-    const context = pointer ? says(ctx, message, REMOVING, { recorded })
-      : new gate.PromptHold({ registryOptions: ctx.registryOptions, environment: {} }).decide({ cwd: ctx.repo, prompt: message, sessionId: REMOVING }).context;
-    if (meanwhile) says(ctx, meanwhile, REMOVING);
+    const hold = new gate.PromptHold({ registryOptions: ctx.registryOptions, environment: {} });
+    const context = tap ? hold.carded({ cwd: ctx.repo, sessionId: REMOVING, toolResponse: { answers: { 'Turn governance off first?': message } } }).context
+      : pointer ? says(ctx, message, REMOVING, { recorded })
+      : hold.decide({ cwd: ctx.repo, prompt: message, sessionId: REMOVING }).context;
+    if (typeof meanwhile === 'function') meanwhile();
+    else if (meanwhile) says(ctx, meanwhile, REMOVING);
     r.lines.length = 0;
     await r.main(['turn-off', '--confirm', code, '--answers', `${/--answers "([^:"]+): ANSWER"/.exec(context)[1]}: ${sent}`, '--ticket', /--ticket ([0-9a-f]{32})/.exec(context)[1]]);
     return r.lines.join('\n');

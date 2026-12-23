@@ -38,7 +38,7 @@
 const fs = require('node:fs');
 const path = require('node:path');
 const { spawnSync } = require('node:child_process');
-const { SCOPE, SCRIPT_EXTENSIONS, TreeReader, chainTo, dataPathsOf, graph, hookEntriesOf, siteMismatch, tokenize } = require('./toolkit-hook-graph.cjs');
+const { GraphError, SCOPE, SCRIPT_EXTENSIONS, TreeReader, chainTo, dataPathsOf, graph, hookEntriesOf, siteMismatch, tokenize } = require('./toolkit-hook-graph.cjs');
 const { diffBase } = require('./toolkit-diff-base.cjs');
 
 const SCHEMA = 'toolkit-hook-scope/v1';
@@ -152,7 +152,15 @@ function ownerGraph(root, scope, inv = inventory(root, scope)) {
 // ---------------------------------------------------------------------------------------------
 // The check.
 
-function check(root, { baseScope = null, trackedFiles } = {}) {
+function check(root, options = {}) {
+  try { return checkTree(root, options); }
+  catch (error) {
+    // A file the walker cannot read at all (nested too deep) is this check's one finding.
+    if (error instanceof GraphError) return { errors: [error.message], notes: [] };
+    throw error;
+  }
+}
+function checkTree(root, { baseScope = null, trackedFiles } = {}) {
   let parsed;
   try { parsed = readScope(fs.readFileSync(path.join(root, SCOPE), 'utf8')); }
   catch (error) { return { errors: [`${SCOPE} is not readable JSON (${error.message})`], notes: [] }; }

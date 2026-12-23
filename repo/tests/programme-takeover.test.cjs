@@ -602,6 +602,173 @@ test('a parent past 1,000 comments that may have an earlier record refuses and s
   }
 });
 
+// PR 2138 G2 M3 (#1546 row 88): the read stopped at the newest page that named any record, so a comment quoting an
+// old one gave out the number after the quote, and a number an account that left had used was never compared.
+const RECORDS = ['001', '002', '003', '004', '005', '006', '007'];
+const quoted = ({ records = RECORDS, by = {}, gap, quote = `As ${PREFIX}002 says, keep it.`, holder = SETUP }) => {
+  const fx = fixture({ holder });
+  for (const number of records) fx.github.addComment(421, { body: `${PREFIX}${number} OWNER-DECISION: earlier`, ...by });
+  for (let n = 0; n < gap; n += 1) fx.github.addComment(423, { body: 'chat' });
+  if (quote) fx.github.addComment(423, { body: quote });
+  turned(fx, 'enabled');
+  fx.wait(11);
+  return fx;
+};
+const LEFT = { login: 'left', association: 'NONE' };
+
+test('red-first (#1546 row 88): a newer comment that quotes an old record never brings a used number back', () => {
+  for (const [why, holder] of [['a first takeover', SETUP], ['a later takeover', controller]]) {
+    for (const gap of [99, 150, 900]) {
+      const run = quoted({ gap, holder }).takeover();
+      assert.equal(run.result?.record.record_id, `${PREFIX}008`, `${why}, ${gap} comments between: ${run.error?.message}`);
+    }
+  }
+  // Further back than the newest 1,000 comments: the first takeover stops, names the highest record, and its way out works.
+  const far = quoted({ gap: 1001 });
+  const stopped = far.takeover();
+  assert.equal(stopped.error?.code, 'RECORD_NUMBER_UNREADABLE');
+  wroteNothing(far, stopped, 'a record above the number');
+  assert.ok(stopped.error.message.includes(`already names record ${PREFIX}007`) && stopped.error.message.includes(`so ${PREFIX}003 could be a number used before`), stopped.error.message);
+  far.github.addComment(421, { body: `Newest record: ${PREFIX}007` });
+  // The answer holds however many comments follow it, a quote of an old record among them.
+  chat(far);
+  far.github.addComment(423, { body: `As ${PREFIX}002 says.` });
+  assert.equal(far.takeover().result?.record.record_id, `${PREFIX}008`);
+});
+
+test('red-first (#1546 row 88): a number an account that left has used stops the first takeover, the very next one included', () => {
+  for (const [why, records, quote] of [['higher than a member\'s quote', RECORDS, undefined], ['the very number it would use', ['003'], undefined]]) {
+    const fx = quoted({ records, by: LEFT, gap: 5, quote });
+    const run = fx.takeover();
+    assert.equal(run.error?.code, 'RECORD_NUMBER_UNREADABLE', why);
+    wroteNothing(fx, run, why);
+    assert.ok(run.error.message.includes('by left'), run.error.message);
+    const newest = `${PREFIX}${records.at(-1)}`;
+    fx.github.addComment(421, { body: `Newest record: ${newest}` });
+    assert.equal(fx.takeover().result?.record.record_id, `${PREFIX}${String(Number(records.at(-1)) + 1).padStart(3, '0')}`, why);
+  }
+});
+
+test('the answer to a named number stands for the comments before it, from an account that can write here and on the parent only', () => {
+  // A stranger's number that is no record: the answer names the real newest one, or that there is none.
+  const stranger = { login: 'stranger', association: 'NONE' };
+  for (const [answer, next] of [[`Newest record: ${PREFIX}002`, '003'], [`No record yet: ${PREFIX}000`, '001']]) {
+    const fx = fixture({ holder: SETUP });
+    fx.github.addComment(423, { body: `${PREFIX}999999999 mine`, ...stranger });
+    assert.equal(fx.takeover().error?.code, 'RECORD_NUMBER_UNREADABLE');
+    fx.github.addComment(421, { body: answer, ...stranger });
+    assert.equal(fx.takeover().error?.code, 'RECORD_NUMBER_UNREADABLE', 'a stranger never answers');
+    fx.github.addComment(423, { body: answer });
+    assert.equal(fx.takeover().error?.code, 'RECORD_NUMBER_UNREADABLE', 'nor does a comment on another issue');
+    fx.github.addComment(421, { body: `The message says: comment "${answer}" there.` });
+    assert.equal(fx.takeover().error?.code, 'RECORD_NUMBER_UNREADABLE', 'nor one that only quotes it');
+    fx.github.addComment(421, { body: answer });
+    const { result } = fx.dry();
+    assert.ok(result.record?.line.startsWith(`${PREFIX}${next} TAKEOVER: `), JSON.stringify(result.holds));
+    // A number named after the answer is a new question.
+    fx.github.addComment(423, { body: `${PREFIX}050 mine`, ...stranger });
+    assert.equal(fx.takeover().error?.code, 'RECORD_NUMBER_UNREADABLE', 'a later number is asked about again');
+  }
+});
+
+// PR 2306 G2 M1: GitHub serves no page past 300. Read live: page 299 names page 300 as next and last, page 300 is
+// full and names only the page before it and the first, and page 301 answers HTTP 422.
+test('red-first (#1546 row 88): GitHub\'s page 300 is never taken as the end of the comments', () => {
+  const LIMIT = 300;
+  const at = /issues\/comments\?.*&page=(\d+)$/;
+  const row = (id, body) => ({ id, body, author_association: 'OWNER', user: { login: 'x' }, created_at: '2026-10-01T00:00:00Z', issue_url: `https://api.github.com/repos/${REPO}/issues/421` });
+  // `pages` full pages of chat, the newest comment `first`, and `last` rows on the oldest page served.
+  const listed = ({ pages, first = 'chat', last = 100 }) => {
+    const fx = fixture({ holder: SETUP });
+    fx.github.intercept(call => {
+      const page = Number(at.exec(call.path)?.[1]);
+      if (!page) return undefined;
+      if (page > Math.min(pages, LIMIT)) return { status: 422, json: { message: 'In order to keep the API fast for everyone, pagination is limited for this resource.' }, headers: {} };
+      const oldest = page === Math.min(pages, LIMIT);
+      const to = (number, rel) => `<https://api.github.com/repositories/1/issues/comments?per_page=100&page=${number}>; rel="${rel}"`;
+      const link = [...(page > 1 ? [to(page - 1, 'prev')] : []), ...(oldest ? [] : [to(page + 1, 'next'), to(Math.min(pages, LIMIT), 'last')]), ...(page > 1 ? [to(1, 'first')] : [])].join(', ');
+      const json = Array.from({ length: oldest ? last : 100 }, (_, n) => row(1000000 - page * 100 - n, page === 1 && n === 0 ? first : 'chat'));
+      return { status: 200, json, headers: { date: new Date(fx.github.clock).toUTCString(), link } };
+    });
+    return fx;
+  };
+  const quote = `As ${PREFIX}002 says, keep it.`;
+  for (const [why, shape, said] of [
+    ['no record among those read', { pages: 305 }, `^No ${PREFIX} record is among the newest 30000 comments of ${REPO}, and one may be further back`],
+    ['a quote of an old record among them', { pages: 305, first: quote }, `^${PREFIX}002 is the highest record among the newest 30000 comments of ${REPO}, and a higher one may be further back`],
+    ['page 300 not full', { pages: 305, last: 60 }, '^No .* among the newest 29960 comments of '],
+  ]) {
+    const fx = listed(shape);
+    const run = fx.takeover();
+    assert.equal(run.error?.code, 'RECORD_NUMBER_UNREADABLE', `${why}: ${run.result?.record.record_id}`);
+    assert.match(run.error.message, new RegExp(said), why);
+    wroteNothing(fx, run, why);
+  }
+  // The way out the message names works there, and a list that ends before page 300 was read to its end.
+  for (const [why, shape, next] of [['the answer', { pages: 305, first: `Newest record: ${PREFIX}007` }, '008'], ['a list of 299 pages', { pages: 299 }, '001']]) {
+    const { result, error } = listed(shape).dry();
+    assert.ok(result?.record?.line.startsWith(`${PREFIX}${next} TAKEOVER: `), `${why}: ${error?.message || JSON.stringify(result.holds)}`);
+  }
+});
+
+test('red-first (PR 2306 G2 L1): a near miss of the answer is refused, and the message says how exact it must be', () => {
+  const answer = `Newest record: ${PREFIX}007`;
+  for (const near of [`"${answer}"`, `**Newest record:** ${PREFIX}007`, `newest record: ${PREFIX}007`, ` ${answer}`, `Newest record: \`${PREFIX}007\``, `${answer} is the newest`, `${PREFIX}003 NOTE: the newest record\n---\n${answer}`]) {
+    const fx = quoted({ gap: 5, quote: null });
+    fx.github.addComment(423, { body: `${PREFIX}900 mine`, ...LEFT });
+    fx.github.addComment(421, { body: near });
+    const run = fx.takeover();
+    assert.equal(run.error?.code, 'RECORD_NUMBER_UNREADABLE', near);
+    assert.ok(run.error.message.includes('That comment is taken as the answer only when its whole first line is exactly the text between the quotes, with nothing before or after it on that line and no line above it, from an account that can write to acme/app.'), run.error.message);
+    // The same line as the message asks for it is taken.
+    fx.github.addComment(421, { body: answer });
+    assert.equal(fx.takeover().result?.record.record_id, `${PREFIX}008`, near);
+  }
+});
+
+// PR 2138 G2 L9 (#1546 row 91): GitHub may give a page fewer rows than asked for; only its Link header says it is the last.
+test('red-first (#1546 row 91): a short page is not the last one while GitHub names a next page', () => {
+  // The answer of one comments page, short of its last rows from page 2 on, with GitHub's Link header.
+  const paged = fx => fx.github.intercept(call => {
+    const at = /issues\/comments\?.*&page=(\d+)$/.exec(call.path);
+    if (!at) return undefined;
+    const answer = fx.github.route(call.method, call.path);
+    const number = Number(at[1]);
+    const more = fx.github.comments.size > number * 100;
+    const link = [...(number > 1 ? ['<https://api.github.com/x?page=1>; rel="first"'] : []), ...(more ? [`<https://api.github.com/x?page=${number + 1}>; rel="next"`] : [])].join(', ');
+    return { status: 200, json: number === 2 ? answer.json.slice(0, 60) : answer.json, headers: { date: new Date(fx.github.clock).toUTCString(), ...(link ? { link } : {}) } };
+  });
+  for (const [why, holder] of [['a first takeover', SETUP], ['a later takeover', controller]]) {
+    const fx = quoted({ records: ['004'], gap: 350, quote: null, holder });
+    paged(fx);
+    const run = fx.takeover();
+    assert.equal(run.result?.record.record_id, `${PREFIX}005`, `${why}: ${run.error?.message}`);
+  }
+  // A full page that GitHub names no next page for is the last: nothing further is asked for.
+  const whole = fixture({ holder: SETUP });
+  while (whole.github.comments.size < 200) whole.github.addComment(423, { body: 'chat' });
+  paged(whole);
+  whole.github.intercept(call => (/issues\/comments\?.*&page=3$/.test(call.path) ? { status: 422, json: { message: 'no such page' }, headers: {} } : undefined));
+  const { result, error } = whole.dry();
+  assert.ok(result?.record?.line.startsWith(`${PREFIX}001 TAKEOVER: `), error?.message || JSON.stringify(result.holds));
+});
+
+// The sibling of the last page read as the end: an empty page that names a next one has read nothing.
+test('red-first (#1546 row 91): an empty page that names a next page is no proof of a stop, nor that no record exists', () => {
+  const empty = { status: 200, json: [], headers: { link: '<https://api.github.com/x?page=2>; rel="next"' } };
+  const held = fixture();
+  held.github.intercept(call => (/\/activity\?/.test(call.path) ? empty : undefined));
+  const stop = held.takeover();
+  assert.equal(stop.error?.code, 'STOP_UNREADABLE');
+  assert.ok(stop.error.message.includes('merges'), stop.error.message);
+  wroteNothing(held, stop, 'merges');
+  const first = fixture({ holder: SETUP });
+  first.github.intercept(call => (/issues\/comments\?/.test(call.path) ? empty : undefined));
+  const number = first.takeover();
+  assert.equal(number.error?.code, 'GH_FAILED');
+  wroteNothing(first, number, 'comments');
+});
+
 // --- The closure matrix ---
 
 const refused = code => ({ code });

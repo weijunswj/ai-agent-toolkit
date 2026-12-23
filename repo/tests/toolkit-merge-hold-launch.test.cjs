@@ -283,6 +283,32 @@ test('a launch is read past long options with their value in the next word, a ru
   assert.deepEqual(others.flatMap(command => readers.filter(([host, tool]) => launchRefused(ctx, tool, command, host)).map(reader => `${reader.join(' ')}: ${command}`)), []);
 });
 
+// #1807 row 112 (PR 2273 G2 L1). Red before: each of the first list started.
+test('a launch is read past shortened and grouped wrapper options, and past a group of commands piped to a shell', t => {
+  const ctx = context(t);
+  const readers = [['claude', 'Bash'], ['claude', 'PowerShell'], ['codex', 'Bash']];
+  const started = commands => commands.flatMap(command => readers.filter(([host, tool]) => !launchRefused(ctx, tool, command, host)).map(reader => `${reader.join(' ')}: ${command}`));
+  const L = '-p merge';
+  const wrapped = [
+    'timeout --sig KILL 5', 'timeout --s KILL 5', 'timeout --kill 1 5', 'nice --adj 5', 'sudo --us me', 'env --uns X', 'time --out f', 'stdbuf --out L',
+    'timeout -vs KILL 5', 'timeout -vk 1 5', 'env -vu X', 'env -iu X', 'time -ao f', 'sudo -nu me', 'exec -ca x',
+    'sudo -r x', 'sudo --role x', 'sudo -t x', 'sudo --type x', 'sudo -c x', 'sudo --login-class x', 'doas -a x', 'doas -na x',
+  ];
+  assert.deepEqual(started([
+    ...wrapped.flatMap(wrapper => [`${wrapper} claude ${L}`, `setsid ${wrapper} claude ${L}`]), `env --split 'claude ${L}'`,
+    ...['(cat; true) | sh', '{ cat; true; } | bash', '{ true; cat; } | bash', '(true; cat) | bash -s', '((cat; true); true) | sh', '{ cat; true; } 2>/dev/null | sh', '(cat && true) 2>&1 | bash', '{ { cat; true; }; true; } | bash'].map(shell => `echo 'claude ${L}' | ${shell}`),
+    `{ echo 'claude ${L}'; true; } | bash`, `(echo 'claude ${L}'; true) | sh`,
+  ]), []);
+  // The same options and groups where no host starts.
+  const others = [
+    'timeout --sig KILL 5 grep claude merge.md', 'timeout -vs KILL 5 cat claude/merge.md', 'env -vu X node claude.js merge', 'sudo -r x cat claude/merge.md', 'sudo --login ls claude merge', 'timeout -vsKILL 5 grep claude merge.md',
+    "echo 'claude merge' | (cat; true) | grep x", "echo 'claude merge' | { cat; true; } | grep x", "(echo 'claude merge'; true); echo hi | bash", "(echo 'claude merge'; true) || bash", "{ echo 'claude merge'; true; } > x.md; cat y | sh",
+  ];
+  assert.deepEqual(others.flatMap(command => readers.filter(([host, tool]) => launchRefused(ctx, tool, command, host)).map(reader => `${reader.join(' ')}: ${command}`)), []);
+  // An option with its value glued on, or that takes none, leaves the next word as the program (refused before, too).
+  assert.deepEqual(started([`timeout -vsKILL 5 claude ${L}`, `sudo --login claude ${L}`, `sudo -uroot claude ${L}`, `env -v claude ${L}`]), []);
+});
+
 // PR 2227 G2 M1. Red before (at that head, not on main): the names of a shell's input were read for bash alone, so
 // the same launch piped to cmd or PowerShell by that name started.
 test('a launch piped to cmd or PowerShell by the name of its input is refused', t => {

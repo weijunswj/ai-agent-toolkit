@@ -38,9 +38,10 @@ const crypto = require('node:crypto');
 const { spawn, spawnSync } = require('node:child_process');
 const { GitBash } = require('./toolkit-git-bash.cjs');
 const { removeHeld } = require('./toolkit-held-remove.cjs');
-const { KNOWN_BAD_DAYS, agedKnownBad, closedIssueRows, githubIssue, knownBadHosts } = require('./toolkit-hook-pack-known-bad.cjs');
+const { KNOWN_BAD_DAYS, agedKnownBad, closedIssueRows, githubIssue } = require('./toolkit-hook-pack-known-bad.cjs');
 const { contextProblems, expectErrors, ownerMessageProblems, expectationChanges, explainedRows, fillPins, pinValue } = require('./toolkit-hook-pack-expectations.cjs');
 const { GIT_SHAPES } = require('./toolkit-hook-pack-git-shapes.cjs');
+const { failureKind, revertReport, scoreboard } = require('./toolkit-hook-pack-report.cjs');
 
 const ROOT = path.resolve(__dirname, '..', '..');
 const CORPUS_REL = 'repo/tests/hook-pack/corpus';
@@ -1390,22 +1391,6 @@ function meets(row, host, observed) {
   return expect.reason === observed.reason;
 }
 
-function failureKind(row, host, observed) {
-  const expect = row.expect_by_host?.[host] || row.expect;
-  if (observed.problems.length) return observed.problems.join('; ');
-  const context = contextProblems(expect, observed.context);
-  if (context.length) return context.join('; ');
-  if (expect.decision === 'allow' && observed.decision === 'deny') return `false block (refused by ${observed.reason})`;
-  if (expect.decision === 'allow' && observed.decision === 'ask') return `false block (asked by ${observed.reason})`;
-  if (expect.decision === 'ask' && observed.decision === 'deny') return `false block (refused by ${observed.reason})`;
-  if (expect.decision === 'deny' && observed.decision === 'ask') return `leak (asked instead of refused, by ${observed.reason})`;
-  if ((expect.decision === 'deny' || expect.decision === 'ask') && observed.decision === 'allow') return `leak (allowed${observed.failed.length ? `; ${observed.failed.join(', ')} failed and the host ran the call` : ''})`;
-  if (expect.no_failure && observed.decision === 'allow' && observed.failed?.length) return `allowed, but ${observed.failed.join(', ')} failed: the host shows a hook error line`;
-  if (expect.granted !== undefined && observed.decision === 'allow' && observed.granted !== expect.granted) return expect.granted ? 'allowed, but no hook told the host "allow" (its permission check still runs)' : 'a hook told the host "allow", skipping its permission check';
-  if (expect.reason === undefined) return `refused only because ${observed.reason.replace(/:failure$/, '')} itself failed; a row that expects that names the reason`;
-  return `${observed.decision === 'ask' ? 'asked' : 'refused'} by ${observed.reason}, expected ${expect.reason}`;
-}
-
 async function pool(items, concurrency, work) {
   const results = new Array(items.length);
   let next = 0;
@@ -1475,48 +1460,6 @@ async function run(options, out = process.stdout) {
   } finally {
     fs.rmSync(scratch, { recursive: true, force: true });
   }
-}
-
-function scoreboard(results, seconds, { budgetSeconds, verbose, concurrency, familySeconds }, out) {
-  const families = new Map();
-  const lines = [];
-  let bad = 0;
-  for (const { row, host, observed, met } of results) {
-    const entry = families.get(row.family) || { cases: 0, pass: 0, knownBad: 0, falseBlocks: 0, leaks: 0, other: 0 };
-    families.set(row.family, entry);
-    entry.cases += 1;
-    const knownBad = knownBadHosts(row).includes(host);
-    if (!knownBad && met) entry.pass += 1;
-    else if (knownBad && !met) entry.knownBad += 1;
-    else if (knownBad) { bad += 1; entry.other += 1; lines.push(`NOW PASSES ${row.id} on ${host}: mark it passing there (lane: ${row.lane})`); }
-    else {
-      bad += 1;
-      const kind = failureKind(row, host, observed);
-      if (kind.startsWith('false block')) entry.falseBlocks += 1; else if (kind.startsWith('leak')) entry.leaks += 1; else entry.other += 1;
-      lines.push(`FAIL ${row.id} on ${host}: ${kind}`);
-      if (verbose && observed.text && !(row.expect_by_host?.[host] || row.expect).context_contains && !(row.expect_by_host?.[host] || row.expect).context_excludes) lines.push(`  ${observed.decision === 'ask' ? 'ask' : 'refusal'}: ${observed.text.replace(/\s+/g, ' ').slice(0, 400)}`);
-    }
-  }
-  out.write('family          cases  pass  known-bad  false-blocks  leaks  other  seconds\n');
-  for (const [name, entry] of [...families].sort()) {
-    out.write(`${name.padEnd(15)} ${String(entry.cases).padStart(5)} ${String(entry.pass).padStart(5)} ${String(entry.knownBad).padStart(10)} ${String(entry.falseBlocks).padStart(13)} ${String(entry.leaks).padStart(6)} ${String(entry.other).padStart(6)} ${(familySeconds.get(name) || 0).toFixed(1).padStart(8)}\n`);
-  }
-  out.write(`Family seconds add up each row's own time; ${concurrency} row(s) ran at a time.\n`);
-  for (const line of lines) out.write(`${line}\n`);
-  out.write(`${results.length} case(s) in ${seconds.toFixed(1)} s on ${process.platform}.\n`);
-  if (budgetSeconds && seconds > budgetSeconds) { out.write(`The pack took longer than its ${budgetSeconds} s budget.\n`); bad += 1; }
-  return bad ? 1 : 0;
-}
-
-function revertReport(results, against, seconds, out, verbose = false) {
-  let bad = 0;
-  for (const { row, host, observed, met } of results) {
-    if (met) { bad += 1; out.write(`NOT PROVED ${row.id} on ${host}: it already passes at ${against}, so it does not show the fix\n`); }
-    else out.write(`proved ${row.id} on ${host}: fails at ${against} (${failureKind(row, host, observed)})\n`);
-    if (verbose) out.write(`  outcome: ${JSON.stringify(observed)}\n`);
-  }
-  out.write(`${results.length} case(s) against ${against} in ${seconds.toFixed(1)} s.\n`);
-  return bad ? 1 : 0;
 }
 
 // ---- Expectation changes ----
