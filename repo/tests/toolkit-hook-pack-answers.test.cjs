@@ -5,6 +5,8 @@
 // that expect a silent hook, since those pass on any answer that is only an exit code.
 
 const assert = require('node:assert/strict');
+const fs = require('node:fs');
+const os = require('node:os');
 const path = require('node:path');
 const test = require('node:test');
 const { spawnSync } = require('node:child_process');
@@ -113,8 +115,11 @@ test('a lost answer is not a known-bad row still failing, nor proof against an o
 for (const [way, fault, says, args] of [
   ['something ends it early with exit code 0', 'exit', { stdout: /^The hook pack ended before every case had its answer, so nothing was proved\.$/m }, []],
   ['it runs out of memory', 'memory', { stderr: /out of memory/i }, ['--max-old-space-size=200']],
-]) test(`a run that ends before its answers is red: ${way}`, () => {
-  const run = spawnSync(process.execPath, [...args, '-r', LOST, 'repo/scripts/toolkit-hook-pack.cjs', 'run', '--rows', ROWS.join(',')], { cwd: ROOT, encoding: 'utf8', timeout: 300000, env: { ...process.env, HOOK_PACK_RUNNER_FAULT: fault } });
+]) test(`a run that ends before its answers is red: ${way}`, t => {
+  // Such a run cannot remove its own scratch folder, so its temp folder goes with the test.
+  const temp = fs.mkdtempSync(path.join(os.tmpdir(), 'hook-pack-ended-'));
+  t.after(() => fs.rmSync(temp, { recursive: true, force: true }));
+  const run = spawnSync(process.execPath, [...args, '-r', LOST, 'repo/scripts/toolkit-hook-pack.cjs', 'run', '--rows', ROWS.join(',')], { cwd: ROOT, encoding: 'utf8', timeout: 300000, env: { ...process.env, TEMP: temp, TMP: temp, TMPDIR: temp, HOOK_PACK_RUNNER_FAULT: fault } });
   assert.notEqual(run.status, 0, run.stdout);
   assert.notEqual(run.error?.code, 'ETIMEDOUT');
   for (const [stream, text] of Object.entries(says)) assert.match(run[stream], text);
