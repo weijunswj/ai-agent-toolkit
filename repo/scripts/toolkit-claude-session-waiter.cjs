@@ -71,7 +71,7 @@ class StartedSessions {
     const nowMs = this.#deps.nowMs ?? Date.now();
     const projects = path.join(this.#env.CLAUDE_CONFIG_DIR || path.join(this.#deps.home || os.homedir(), '.claude'), 'projects');
     // Found by its id in any project's folder; the path given is only a place to look from.
-    const found = new hook.SideTranscripts(path.join(projects, '-', '-')).find([this.#chat]);
+    const found = new (require('./toolkit-side-turns.cjs').SideTranscripts)(path.join(projects, '-', '-')).find([this.#chat]);
     const memory = hook.chatMemory(this.#chat, this.#deps).read();
     if (!found || !memory) throw new Error(found ? 'what this chat was already told could not be read' : 'this chat\'s transcript was not found');
     const root = require('../../skills/github-program-reconciler/scripts/programme-refresh-trigger.cjs').governedRoot(this.#cwd);
@@ -86,7 +86,7 @@ class StartedSessions {
     const turn = new TurnEnd({ memory, nowMs, transcript });
     const { items, working } = hook.resultsOwed({ repository, transcript, side, nowMs, self: this.#self, cover, recorded, waiting: [...waiting, ...denied], checkDue: session => turn.checkDue(session) });
     // Its own copy of `deps`, since the deadline of a turn end's live reads belongs to one.
-    const done = checks ? require('./toolkit-owed-checks-done.cjs').checksDone({ repository, transcript, side, turns: owedCheck(), env: this.#env, deps: { ...this.#deps } }).items : [];
+    const done = checks ? require('./toolkit-owed-checks-done.cjs').checksDone({ repository, transcript, side, env: this.#env, deps: { ...this.#deps } }).items : [];
     // A session's message opens a turn by itself.
     return { items: turn.untold([...items.filter(item => item.section !== 'message'), ...done]), working };
   }

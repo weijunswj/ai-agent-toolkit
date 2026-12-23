@@ -261,7 +261,7 @@ test('red-first (a) and (c): a builder that started days ago still gets its revi
   assert.equal(run({ doc: { lastTurnEdgeAt: NOW - 30 * HOUR, latestUserFrameAt: NOW - 31 * HOUR } }).park, '');
 });
 
-// INT-TK1808-26 (owner, 24 Dec 2026): one build or plan is parked for the project, the next in lane order, however many
+// INT-TK1808-26 (owner, 23 Dec 2026): one build or plan is parked for the project, the next in lane order, however many
 // lanes there are. Red on 99c8c9c, which parked as many as the live lanes.
 test('red-first (#1808 rows 245 and 297): one build or plan is parked for the project, the next in lane order, never one whose earlier work is not finished', t => {
   const LANES = { in_use: 1, picks: [30, 40, 50].map(issue => ({ issue, pr: null })), chores: { items: [], count: 0 }, held: [], builds: null };

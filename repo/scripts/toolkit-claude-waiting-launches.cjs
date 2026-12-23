@@ -52,6 +52,7 @@
 const fs = require('node:fs');
 const path = require('node:path');
 const { afterReminders, senderOf, turnOpening } = require('./toolkit-message-sender.cjs');
+const { interrupted } = require('./toolkit-side-turns.cjs');
 
 const START = /(?:^|__)start_session$/;
 const WINDOW_MS = 24 * 60 * 60 * 1000;
@@ -427,12 +428,6 @@ const dropCommand = ref => `node "${__filename}" drop ${ref} --because "<reason>
 // A waiting start's short name for `drop`, as the owed check names its entries.
 const refOf = entry => require('./toolkit-owed-turn-end.cjs').refOf({ key: entry.id });
 
-// Claude Code's own interrupt marker, as a whole user message: plain text or one text part.
-const INTERRUPT = /^\[Request interrupted by user(?: for tool use)?\]$/;
-function interrupted(content) {
-  if (typeof content === 'string') return INTERRUPT.test(content.trim());
-  return Array.isArray(content) && content.length === 1 && content[0]?.type === 'text' && INTERRUPT.test(String(content[0].text).trim());
-}
 
 // Whether a turn is under way at the end of `rows` (a transcript's newest entries, oldest first), so a
 // message arriving now joins it instead of opening a turn (F5 of the #1467 G0 plan: the app queues it into
@@ -503,12 +498,12 @@ const boundOf = records => (records || []).filter(record => record.sessions.leng
 // This chat's waiting launches: { entries, begun, note }, `begun` the starts that went through. The note says why none
 // could be read. The transcript and session are this chat's own (CLAUDE_CODE_SESSION_ID), or the ones a hook was given; `cwd` names the
 // repository whose gate-session records are read.
-function read(environment, { nowMs = Date.now(), localAppData, home, cwd = process.cwd(), file = route().transcriptFor(environment), sessionId = environment.CLAUDE_CODE_SESSION_ID } = {}) {
+function read(environment, { nowMs = Date.now(), localAppData, home, cwd = process.cwd(), file = route().transcriptFor(environment), sessionId = environment.CLAUDE_CODE_SESSION_ID, windowBytes } = {}) {
   if (!file) return { entries: [], note: 'no transcript for this chat was found (CLAUDE_CODE_SESSION_ID), so refused session starts were not checked' };
   let scan;
   // The start calls the turn-end check reads (its scanTranscript), so both skip copied rows by one rule:
   // a branch's copied rows never count, and a continuation's count unless the chat they name went on.
-  try { scan = require('./toolkit-owed-check-hook.cjs').scanTranscript(file, sessionId, nowMs); } catch { return { entries: [], note: `this chat's transcript could not be read (${path.basename(file)}), so refused session starts were not checked` }; }
+  try { scan = require('./toolkit-owed-check-hook.cjs').scanTranscript(file, sessionId, nowMs, { windowBytes }); } catch { return { entries: [], note: `this chat's transcript could not be read (${path.basename(file)}), so refused session starts were not checked` }; }
   const given = { ...scan.starts, nowMs };
   // `controller`: this chat acted as the controller (the owed check's own test, scanTranscript).
   const controller = scan.controller === true;
@@ -518,7 +513,9 @@ function read(environment, { nowMs = Date.now(), localAppData, home, cwd = proce
   // owner said No), or denied by the safety check and so waiting under its own brief.
   const assigned = [...scan.launchedAssignments, ...[...denied, ...first.filter(entry => entry.kind === 'denied')].map(entry => entry.assignment).filter(Boolean)];
   const begun = given.calls.filter(call => !given.errors.has(call.id) && /session_id: local_/.test(textOf(given.results.get(call.id)))).map(startOf);
-  if (!first.length && !denied.length) return { entries: [], denied: [], begun, note: null, controller, starts, assigned };
+  // `cut`: only the newest part of a very long transcript was read, so an older start is not among these.
+  const cut = scan.window !== null;
+  if (!first.length && !denied.length) return { cut, entries: [], denied: [], begun, note: null, controller, starts, assigned };
   // Only the session files written since the oldest refusal can clear one.
   const startedTitles = startedFromHere(environment, Math.min(...[...first, ...denied].map(entry => entry.at)), { localAppData });
   const open = waitingLaunches({ ...given, startedTitles, bound: boundAssignments(cwd, { home }) });
@@ -526,7 +523,7 @@ function read(environment, { nowMs = Date.now(), localAppData, home, cwd = proce
   const memory = memoryOf(sessionId, home);
   const ended = endedOf(memory);
   const off = droppedOf(memory);
-  return { entries: open.entries.filter(entry => !ended.includes(entry.id) && !off.includes(entry.id)), dropped: open.entries.filter(entry => off.includes(entry.id)).map(entry => ({ ...entry, reason: memory.dropped[entry.id].reason })), denied: open.denied.filter(entry => nowMs - lastTry(entry) <= WINDOW_MS), begun, note: null, controller, starts, assigned };
+  return { cut, entries: open.entries.filter(entry => !ended.includes(entry.id) && !off.includes(entry.id)), dropped: open.entries.filter(entry => off.includes(entry.id)).map(entry => ({ ...entry, reason: memory.dropped[entry.id].reason })), denied: open.denied.filter(entry => nowMs - lastTry(entry) <= WINDOW_MS), begun, note: null, controller, starts, assigned };
 }
 
 // How much of the end of the transcript is read to tell a turn under way (turnUnderWay).
@@ -642,16 +639,21 @@ function overtaken({ file, sessionId }, mark, until) {
 }
 const triedIn = row => row?.type === 'assistant' && Array.isArray(row.message?.content) && row.message.content.some(part => part?.type === 'tool_use' && START.test(String(part.name || '')));
 const memoryOf = (sessionId, home) => require('./toolkit-owed-check-hook.cjs').chatMemory(sessionId, { home }).read();
+const CUT = 'Only the newest part of this chat\'s transcript was read, so a start refused before it is not counted.';
 // What the owner's `wind-down yes` leaves out of every line from now on, or '': the starts that wait at this moment, read
 // from the chat's own transcript, and the gates the last turn end named that no start since was for (PR 2327 G2 L10: it
 // named that turn end's starts, so one started since read as left out and one first refused since was missing). Where the
-// transcript cannot be read it says so and names what that turn end did.
+// transcript cannot be read it says so and names what that turn end did. A read that failed or was cut is said even with
+// nothing to name, since none found is then not none waiting (PR 2338 G2 L2).
 function leftOut(memory, environment, { sessionId, ...options }) {
   const found = read({ ...environment, CLAUDE_CODE_SESSION_ID: sessionId }, options);
   const names = found.note ? [...(Array.isArray(memory?.refused) ? memory.refused : []).map(toldAs), ...untriedStarts(memory).map(entry => entry.name)]
     : [...found.entries.map(toldAs), ...stillUntried(memory, found)];
-  const said = found.note ? `This chat's transcript could not be read, so these are the ones its last turn end named, and a start made or refused since is not counted` : 'Left out from now on, and named again after a `wind-down no`';
-  return names.length ? `${said}: ${titlesOf(names, name => name)}. See the refused ones with ${listCommand()}.\n` : '';
+  const see = `See the refused ones with ${listCommand()}.\n`;
+  const cut = found.cut ? ` ${CUT}` : '';
+  if (found.note) return `This chat's transcript could not be read, so ${names.length ? `these are the ones its last turn end named, and a start made or refused since is not counted: ${titlesOf(names, name => name)}. ${see}` : 'the starts that wait now are not known, and its last turn end named none.\n'}`;
+  if (!names.length) return cut ? `No start that waits was found.${cut}\n` : '';
+  return `Left out from now on, and named again after a \`wind-down no\`: ${titlesOf(names, name => name)}.${cut} ${see}`;
 }
 // The gates the last turn end named, by name, that no start tried since is for, whether it went through, waits or was
 // refused by the owner (`found`, read). A name of several tasks keeps the ones left. The names are the turn end's own:
@@ -803,11 +805,11 @@ function promptContext(input, { environment = process.env, nowMs = Date.now(), l
 const USAGE = 'Usage: node repo/scripts/toolkit-claude-waiting-launches.cjs list | drop <ref> --because "<reason>"\n';
 // `list`: this chat's waiting launches, from its own transcript and the desktop app's started sessions. `drop` takes one
 // off for good, with the reason kept beside it: a later try the app refuses waits again as its own.
-function main(argv = process.argv.slice(2), { environment = process.env, stdout = process.stdout, nowMs = Date.now(), localAppData, home, cwd } = {}) {
+function main(argv = process.argv.slice(2), { environment = process.env, stdout = process.stdout, nowMs = Date.now(), localAppData, home, cwd, windowBytes } = {}) {
   const [command, ref, flag, reason, ...rest] = argv;
   const drops = command === 'drop' && ref && flag === '--because' && oneLine(reason) && !rest.length;
   if (!drops && !(command === 'list' && argv.length === 1)) { stdout.write(USAGE); return 2; }
-  const { entries, dropped = [], note } = read(environment, { nowMs, localAppData, home, cwd });
+  const { entries, dropped = [], note, cut } = read(environment, { nowMs, localAppData, home, cwd, windowBytes });
   if (note) { stdout.write(`Waiting launches cannot be listed: ${note}.\n`); return 1; }
   if (drops) {
     const named = entries.filter(entry => refOf(entry) === ref);
@@ -820,11 +822,11 @@ function main(argv = process.argv.slice(2), { environment = process.env, stdout 
   }
   const lines = entries.length ? [line(entries), ...entries.map(describe), `One no longer wanted: ${dropCommand('<ref>')}`] : ['No waiting launches.'];
   if (entries.length && windingDown(memoryOf(environment.CLAUDE_CODE_SESSION_ID, home))) lines.unshift('The owner chose to wind this chat down, so start none of these here.');
-  stdout.write(`${[...lines, ...dropped.map(entry => `Dropped: ${toldAs(entry)} (${entry.reason})`)].join('\n')}\n`);
+  stdout.write(`${[...lines, ...dropped.map(entry => `Dropped: ${toldAs(entry)} (${entry.reason})`), ...(cut ? [CUT] : [])].join('\n')}\n`);
   return 0;
 }
 
-module.exports = Object.freeze({ HELD_STEPS, WINDOW_MS, boundOf, coverOf, droppedIn, droppedOf, endedOf, governed, interrupted, leftOut, line, listCommand, main, openedTurn, ownerOpening, promptContext, promptOpening, read, refusalContext, refusalKind, sideEventOpening, startedFromHere, toKeep, turnEnd, turnRefused, turnUnderWay, uatNotStarted, waitingLaunches, without, workOf });
+module.exports = Object.freeze({ HELD_STEPS, WINDOW_MS, boundOf, coverOf, droppedIn, droppedOf, endedOf, governed, leftOut, line, listCommand, main, openedTurn, ownerOpening, promptContext, promptOpening, read, refusalContext, refusalKind, sideEventOpening, startedFromHere, toKeep, turnEnd, turnRefused, turnUnderWay, uatNotStarted, waitingLaunches, without, workOf });
 
 // Run once this file has loaded: a module a command reads loads this one again by name, which Node refuses while the
 // running program is still loading and its exports are frozen.

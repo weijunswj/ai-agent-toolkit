@@ -71,33 +71,40 @@ const NOT_HELD = /\b(?:takes?|needs?|uses?|counts? as) no\b|\b(?:does not|doesn[
 const PAST = /\b(?:any(?:way|how)|regardless|on top)\b|\b(?:past|beyond)\s+(?:it|them|that)\b|\b(?:past|beyond|over)\s+(?:(?:the|its|a|this|that|my|your)\s+)?(?:[\w-]+\s+){0,2}(?:caps?|limits?|lanes?)\b|\b(?:while|though|despite)\b[^.;]{0,30}\b(?:cap|limit|lanes?)\b/i;
 // A build beside the ones at work, never one beside a review.
 const BESIDE = /\bbeside\s+(?:the\s+|those\s+|these\s+)?(?:\d+|one|two|three|four|five|six|seven|eight|nine|others?|builds?|lanes?)\b/i;
-// The gate each start is of: the first one named after each word that starts it, and one joined to it by "and". A build or
-// a review that the sentence only mentions is not what it asks for (PR 2327 G2 L9).
-const KIND = '(?:(?:re-?)?(?:review|check)(?:er)?s?|rounds?|G2|build(?:er)?s?|G1|lanes?)';
-const STARTED = new RegExp(`\\b(?:start|begin|open|launch|run|resume|proceed|go ahead)(?:s|ing)?\\b[^.:;,\\n]{0,80}?\\b(${KIND})\\b(?:[^.:;,\\n]{0,30}?\\b(?:and|plus|or)\\s+(?:(?:the|a|an|its|another)\\s+)?(${KIND})\\b)?`, 'gi');
-const kindOf = word => (/^(?:build|G1|lane)/i.test(word) ? 'build' : 'review');
-function startsOf(ask) {
-  const named = [...ask.matchAll(STARTED)].flatMap(match => [match[1], match[2]]).filter(Boolean);
-  return new Set((named.length ? named : (new RegExp(`\\b${KIND}\\b`, 'i').exec(ask) || [])).map(kindOf));
-}
+// The starts an ask is for, as [{ kind, text }]: the first gate named in each part of it, since a start joined to another
+// ("then the review of PR 5", "and wake the reviewer") is a start of its own (PR 2338 G2 L3). A build or a review that the
+// ask only mentions, as one at work beside it, is not what it asks for (PR 2327 G2 L9). Wrong on purpose: a joined part
+// that names a gate and starts none is sent back, and is asked again without it.
+const GATE_KIND = /\b(?:(re-?checks?\b|checks? of\b|(?:re-?)?review(?:er|ed|ing)?s?\b|rounds?\b|G2\b)|(?:build(?:er)?s?|G1|lanes?)\b)/i;
+const JOINED = /\bas well as\b|\b(?:together |along )?with (?=(?:the|an?|another)\b)|\b(?:followed by|after (?:that|it|which)|then|and|plus|or|also|next)\b|[,:&+]/i;
+const MENTIONED = /\b(?:while|though|although|despite|beside|because|since|if|when|once|until|unless|after (?!that\b|it\b|which\b))\b.*?(?=,\s*(?:and|then|plus|also)\b|\bthen\b|$)/gi;
+// A sentence that goes on with the ask before it, by how it opens or as one more start.
+const GOES_ON = { test: sentence => /^[\s*_(]*(?:(?:and|or|plus|also|next|afterwards?|then)\b|after (?:that|it)\b|(?:it|that|this) also\b)/i.test(sentence)
+  || (/\b(?:too|also|as well)\b/i.test(sentence) && /\b(?:start|begin|open|launch|wake|resume)(?:s|ing)?\b/i.test(sentence)) };
+const startsOf = ask => ask.replace(MENTIONED, ' ').split(JOINED).flatMap(part => { const found = GATE_KIND.exec(part); return found ? [{ kind: found[1] ? 'review' : 'build', text: part }] : []; });
 const MORE = '\\b(?:third|fourth|fifth|sixth|seventh|eighth|ninth|tenth|another|extra|one more)\\b[^,]{0,30}\\b';
 const MORE_BUILDS = new RegExp(`${MORE}(?:lane|build)\\b`, 'i');
 const MORE_ROUNDS = new RegExp(`${MORE}(?:re-?)?(?:round|review|check)s?\\b|\\bnext (?:review )?round\\b`, 'i');
 const numbersIn = text => text.match(/#\d+|\b(?:PR|pull request) #?\d+/gi)?.map(word => word.replace(/\D/g, '')) ?? [];
 function pastLimit(item) {
   if (NOT_HELD.test(item)) return false;
-  // What the start is, up to a remark hung on its end ("..., which starts anyway").
-  const asks = sentencesOf(item).filter(sentence => START_WORD.test(sentence)).map(sentence => sentence.slice(sentence.search(START_WORD)).split(/, (?:which|it|and it|since|as)\b/i)[0]);
+  // What the start is, up to a remark hung on its end ("..., which starts anyway"), with each sentence that goes on with it.
+  const asks = [];
+  for (const sentence of sentencesOf(item)) {
+    if (START_WORD.test(sentence)) asks.push(sentence.slice(sentence.search(START_WORD)).split(/, (?:which|it|and it|since|as (?!well\b))\b/i)[0]);
+    else if (asks.length && GOES_ON.test(sentence)) asks.push(`${asks.pop()}, then ${sentence}`);
+  }
   const past = (ask, clause) => {
     const lanes = FULL_LANES.test(clause) || NO_LANE.test(clause);
     if (!NO_LANE.test(clause) && (EMPTY_CAP.test(clause) || !(lanes || FULL_CAP.test(clause)))) return false;
     const rounds = !lanes && /\bround\b/i.test(clause);
     const started = startsOf(ask);
-    if (started.size !== 1 || !started.has(rounds ? 'review' : 'build')) return false;
+    if (!started.length || started.some(start => start.kind !== (rounds ? 'review' : 'build'))) return false;
     if (!rounds) return PAST.test(ask) || BESIDE.test(ask) || MORE_BUILDS.test(ask);
-    // The numbers of what is started, not of what runs beside it.
-    const named = numbersIn(clause), asked = numbersIn(ask.split(/\b(?:while|beside|though)\b/i)[0]);
-    return (PAST.test(ask) || MORE_ROUNDS.test(ask)) && !(named.length && asked.length && !asked.some(number => named.includes(number)));
+    // The numbers of what is started, not of what runs beside it: each start of its own is one of that cap.
+    const named = numbersIn(clause);
+    const others = text => { const asked = numbersIn(text); return named.length > 0 && asked.length > 0 && !asked.some(number => named.includes(number)); };
+    return (PAST.test(ask) || MORE_ROUNDS.test(ask)) && ![ask.split(/\b(?:while|beside|though)\b/i)[0], ...started.map(start => start.text)].some(others);
   };
   // Each start asked for, so a plain one behind one that goes past the cap is not let through with it.
   return asks.length > 0 && asks.every(ask => clausesOf(item).some(clause => past(ask, clause)));

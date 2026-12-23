@@ -57,7 +57,7 @@ const TOLD_ONCE = new Set(['waitmiss', 'windstart', 'declined']);
 const OWNERS = new Set(['owner', 'ownerack', 'refused', 'winddown', 'takeover']);
 const LEAVES_ONCE_TOLD = new Set(['refused', 'winddown', 'takeover']);
 // Listed in one stop and in none after it.
-const LISTED_ONCE = new Set(['refused', 'declined', 'newhead', 'spare']);
+const LISTED_ONCE = new Set(['refused', 'declined', 'newhead', 'deadreview', 'spare']);
 // Answered on the parent itself (ack or dispose), never by a wait kept here.
 const ANSWERED = new Set(['findings', 'close']);
 // The findings a live read restates: after a stop nothing is read live, so a cached one this chat was not told

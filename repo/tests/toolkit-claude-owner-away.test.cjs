@@ -439,6 +439,27 @@ test('red-first (PR 2327 G2 L10): the answer to a wind-down yes names what waits
   assert.match(lost.wind('yes'), /\nThis chat's transcript could not be read, so these are the ones its last turn end named, and a start made or refused since is not counted: G1 #6\. /);
 });
 
+// Rule: an answer that names nothing says why wherever the read behind it did not finish.
+test('red-first (PR 2338 G2 L2): the answer to a wind-down yes says that the read failed or was cut with no names to give too', t => {
+  const CUT = "Only the newest part of this chat's transcript was read, so a start refused before it is not counted.";
+  const after = said => said.split('first quiet point.\n')[1];
+  const none = then => { const fx = startsWait(t, []); then(fx); return after(fx.wind('yes')); };
+  assert.equal(none(fx => fs.rmSync(fx.transcript)), "This chat's transcript could not be read, so the starts that wait now are not known, and its last turn end named none.\n");
+  assert.equal(none(() => {}), '', 'read whole, and none waits');
+  // Cut: the refused start is older than what is read.
+  const cut = numbers => { const fx = startsWait(t, numbers); fx.shell('x', { hoursAgo: 0.1, result: 'x'.repeat(4000) }).writeTranscript(); fx.deps.transcriptWindowBytes = 5000; return fx; };
+  assert.equal(after(cut([6]).wind('yes')), `No start that waits was found. ${CUT}\n`, 'none in the part read');
+  const some = cut([]);
+  refuse(some, 8, 0);
+  some.writeTranscript();
+  assert.ok(after(some.wind('yes')).startsWith(`Left out from now on, and named again after a \`wind-down no\`: G1 #8. ${CUT} See the refused ones with `));
+  // The list the answer points to says it too.
+  let listed = '';
+  const fx = cut([6]);
+  waiting.main(['list'], { environment: { CLAUDE_CODE_SESSION_ID: SESSION, CLAUDE_CONFIG_DIR: fx.dir }, stdout: { write: text => { listed += text; } }, nowMs: NOW, localAppData: fx.deps.localAppData, home: fx.home, cwd: fx.work, windowBytes: 5000 });
+  assert.equal(listed, `No waiting launches.\n${CUT}\n`);
+});
+
 test('red-first (PR 2327 G2 L1): a drop, a wind-down answer and a recorded wait say they were not saved while another program holds the memory', t => {
   const fx = startsWait(t, [6]);
   const ref = fx.ref('G1 #6');

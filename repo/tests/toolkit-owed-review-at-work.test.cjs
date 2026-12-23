@@ -7,13 +7,15 @@
 // (support/owed-check-fixture.cjs), whose clock is fixed.
 
 const assert = require('node:assert/strict');
+const fs = require('node:fs');
+const path = require('node:path');
 const test = require('node:test');
 
 const { main } = require('../scripts/toolkit-claude-session-waiter.cjs');
 const { CHILD, GREEN_RUN, HOUR, NOW, READY_HEAD, SELF, SESSION, builderCli, builderDoc, fixture, iso, readyTurn, returnText, sectionOf, turnRows, writeSide } = require('./support/owed-check-fixture.cjs');
 
 const HOLD = 'First turn: reply only READY, then stop. The controller sends the go-ahead.';
-const TITLES = { ready: 'Ready for the next gate', head: 'Reviews at work whose pull request has a new head', park: 'Gates to start now, parked, so each begins with no owner turn', spare: 'Builds and plans parked beyond the one kept', refused: 'Archive refused by the app', side: 'Finished side sessions, not archived' };
+const TITLES = { dead: 'Reviews that look dead', ready: 'Ready for the next gate', head: 'Reviews at work whose pull request has a new head', park: 'Gates to start now, parked, so each begins with no owner turn', spare: 'Builds and plans parked beyond the one kept', refused: 'Archive refused by the app', side: 'Finished side sessions, not archived' };
 const OLD_HEAD = 'a'.repeat(40);
 const lines = section => section.split('\n').filter(line => line.startsWith('- ')).join('\n');
 const told = result => Object.fromEntries(Object.entries(TITLES).map(([key, title]) => [key, lines(sectionOf(result, title))]));
@@ -34,19 +36,20 @@ const WORK = { name: 'Bash', input: { command: 'git log' } };
 const GO = 1.5, RETURNED = 1;
 // Builder 1 of #11 handed its pull requests over at OLD_HEAD 3 hours ago; review 51 got its go-ahead 1.5 hours ago; the
 // builder then merged main and handed READY_HEAD over an hour ago. Recheck 52 is parked. `review` is what became of the
-// review: { doc, rows, brief, go, id }; `prs` the pull requests the app shows; `then` adds to the chat before its turn end.
+// review: { doc, rows, brief, go, goAt, id }, `goAt` the hours since its go-ahead; `prs` the pull requests the app shows; `then` adds to the chat before its turn end.
 function atReview(t, { review = {}, prs = [21], heads = {}, by = 'peer', recheck = true, then = () => {}, more = [], late = [] } = {}) {
   const fx = opens(fixture(t).controller(), 'owner', 5);
   gate(fx, 1, 'G1', 'g1-11-a1', { hoursAgo: 4.9 });
   fx.record(1, 'g1-11-a1', { issue: 11 });
   gate(fx, 51, 'G2', review.id || 'g2-11-pr21-1', { held: true, extra: review.brief || '' });
   if (recheck) gate(fx, 52, 'G2', 'g2-11-pr21-2', { held: true });
-  fx.send({ to: CHILD(51), message: review.go || `Go ahead.\nJob: PR 21 at ${OLD_HEAD}` }, { hoursAgo: GO }).record(51, review.id || 'g2-11-pr21-1', { issue: 11 });
+  const goAt = review.goAt ?? GO;
+  fx.send({ to: CHILD(51), message: review.go || `Go ahead.\nJob: PR 21 at ${OLD_HEAD}` }, { hoursAgo: goAt }).record(51, review.id || 'g2-11-pr21-1', { issue: 11 });
   then(fx);
   fx.net([]);
   for (const [number, head] of Object.entries(heads)) fx.github.addPr(Number(number), { head, contexts: GREEN_RUN, createdAt: iso(NOW - 4 * HOUR) });
   opens(fx, by, 0.4).writeTranscript().desktop({}, [doc(1, { prs: shows(...prs), completedTurns: 3, lastTurnEdgeAt: NOW - RETURNED * HOUR, latestUserFrameAt: NOW - 1.2 * HOUR }),
-    ...(review.doc === null ? [] : [doc(51, { prs: [], completedTurns: 1, lastTurnEdgeAt: NOW - 3 * HOUR, latestUserFrameAt: NOW - GO * HOUR, ...review.doc })]),
+    ...(review.doc === null ? [] : [doc(51, { prs: [], completedTurns: 1, lastTurnEdgeAt: NOW - 3 * HOUR, latestUserFrameAt: NOW - goAt * HOUR, ...review.doc })]),
     ...(recheck ? [doc(52, { prs: [], completedTurns: 1 })] : []), ...more]);
   side(fx, 1, [...readyTurn({ n: 1, text: returnText({ head: OLD_HEAD }), endedAt: NOW - 3 * HOUR }), ...readyTurn({ n: 1, text: returnText(), endedAt: NOW - RETURNED * HOUR }), ...late]);
   if (review.rows) side(fx, 51, review.rows);
@@ -218,6 +221,35 @@ const waits = (id, first = '') => fx => { fx.call({ name: START, hoursAgo: 2, er
 const note = ask => () => ownerFormat.replyNote(`**Needs you:**\n\n1. ${ask}`)?.outcome ?? null;
 const told2 = (first, then) => t => { const fx = first(t); fx.run(); then(fx); return told(fx.run()); };
 
+// A review that got its go-ahead `goAt` hours ago (2.8: after the builder's first return, before its second), whose last own
+// row is `last` hours old (null: no transcript). `shown`: [ready, new head, whether it is said to look dead].
+const quietly = (last, { goAt = 2.8, calls = [WORK], doc: file = {}, extra = [], review: given = {}, ...options } = {}) => t => atReview(t, { ...options,
+  review: { goAt, doc: file, ...(last === null ? {} : { rows: [...turnRows({ from: 'brief', cli: builderCli(51), endedAt: NOW - 3 * HOUR, tag: 'a' }), ...turnRows({ calls, cli: builderCli(51), endedAt: NOW - last * HOUR, tag: 'b' }), ...extra] }), ...given } });
+const shown = result => { const { ready, head, dead } = told(result); return [ready, head, dead]; };
+const quiet = (...given) => t => shown(quietly(...given)(t).run());
+const DEAD = (hours, prs = '#21') => `- Gate 51 (session_id ${CHILD(51)}), the review of PR ${prs}: no verdict was found, and nothing in its chat moved for ${hours} hours`;
+const WAIT = { name: 'Bash', input: { command: 'gh pr checks 21 --watch', run_in_background: true } };
+const noFile = goAt => t => { const fx = quietly(null, { goAt })(t); fs.writeFileSync(path.join(fx.sessions, `${CHILD(51)}.json`), '{"cut'); return fx; };
+// The lanes with the tasks `next` and, at work, `working` as [task, queue number] each.
+const lanesOf = (next, working = [], extra = {}) => ({ ...FULL, picks: next.map(issue => ({ issue, pr: null })), working: working.map(([issue, queue]) => ({ issue, session: gateSessionHash(String(issue)), queue })), blocked: [], ...extra });
+const PAIR = { 60: 'g1-40-1', 61: 'g1-30-1' };
+const OTHER = { 60: 'g1-99-1', 61: 'g1-30-1' };
+// #30's own pull request 60 passed its review and waits for the owner's merge card.
+const waitsToLand = fx => {
+  const [REVIEWER] = require('../scripts/toolkit-gate-route.cjs').loadRegistry().profiles['owner-claude'].reviewers;
+  fx.github.mainContexts = GREEN_RUN;
+  fx.github.addPr(60, { head: READY_HEAD, contexts: GREEN_RUN, createdAt: iso(NOW - 2 * HOUR), body: 'Owner: merge OK owed\nRefs #30' });
+  fx.github.addComment(60, { body: `Toolkit-G2: PASS ${READY_HEAD} tier=NORMAL\nRoute: host-verified ${REVIEWER.model}/${REVIEWER.reasoning} pin=owner-claude/${REVIEWER.reviewer_id}\nLows: 0\nMediums: 0`, association: 'OWNER' });
+};
+const full = then => fx => { fx.deps.liveLanes = () => 3; return then?.(fx); };
+const placed = options => spares({ ...options, then: full(options.then) });
+const stacks = t => { const fx = parkedBuilds(t, { ids: PAIR, lanes: lanesOf([30, 40]), then: full() }); fx.net([{ code: 'MERGE_WAIT_IDLE', issue: 30, state: 'new', changed_at: iso(NOW - HOUR) }]); return told(fx.run()).spare; };
+// A planner of #11 at work beside the next tasks, and which build is asked for.
+const planner = lanes => t => {
+  const fx = parkedBuilds(t, { ids: {}, lanes, then: fx2 => { full()(fx2); gate(fx2, 1, 'G0', 'g0-11-a1'); fx2.record(1, 'g0-11-a1', { issue: 11 }); side(fx2, 1, turnRows({ from: 'brief', cli: builderCli(1), endedAt: NOW - 3 * HOUR })); return [doc(1, { prs: [], lastTurnEdgeAt: NOW - 3 * HOUR, latestUserFrameAt: NOW - HOUR })]; } });
+  return /#(\d+)/.exec(told(fx.run()).park)?.[1];
+};
+
 // place: { input: [what the turn end says, the right answer] }
 const BREAK = {
   'a review at work names no other review (ParkedGates.atWork)': {
@@ -226,6 +258,28 @@ const BREAK = {
     'a second review beside it is at work, on another pull request, and its own gave a verdict': [review({ review: { rows: ended('PR 21: **Verdict: FAIL**'), doc: OVER }, then: more(53, 'g2-11-pr22-1'), more: [doc(53, { prs: [], completedTurns: 1, lastTurnEdgeAt: NOW - 3 * HOUR, latestUserFrameAt: NOW - GO * HOUR })] }), [RECHECK, '']],
     'its app file is gone': [review({ review: { doc: null } }), [RECHECK, '']],
     'its transcript is not there and it ended over two hours ago': [t => { const fx = atReview(t, { review: { go: 'Go ahead.', doc: { completedTurns: 2, lastTurnEdgeAt: NOW - 2.2 * HOUR, latestUserFrameAt: NOW - 2.5 * HOUR } }, then: fx2 => { fx2.rows = fx2.rows.map(row => (JSON.stringify(row).includes('Go ahead.') || JSON.stringify(row).includes('Sent') ? { ...row, timestamp: iso(NOW - 2.5 * HOUR) } : row)); } }); return told(fx.run()).ready; }, RECHECK],
+  },
+  // Rule: a review is at work only while its own transcript, or a bounded time, says so; its verdict ends it first, and one
+  // that looks dead is said once and hides no next review (PR 2338 G2 L1 and L4).
+  'a review that stopped moving is at work no more, and is said once (ParkedGates.#stateOf, dead)': {
+    'the app shows it running and its last row is hours old': [quiet(2.5), [RECHECK, '', DEAD(2)]],
+    'the app shows its turn ended, with a job never back': [quiet(2.5, { calls: [WORK, WAIT], doc: { lastTurnEdgeAt: NOW - 2.5 * HOUR } }), [RECHECK, '', DEAD(2)]],
+    'it never wrote a row after its go-ahead': [quiet(null), [RECHECK, '', DEAD(2)]],
+    'its app file cannot be read, hours after its go-ahead': [t => shown(noFile(2.8)(t).run()), [RECHECK, '', `- Gate 51 (session_id ${CHILD(51)}), the review of PR #21: no verdict was found, its app file cannot be read, and its go-ahead was sent 2 hours ago`]],
+    'its app file cannot be read, soon after its go-ahead': [t => shown(noFile(1.5)(t).run()), ['', NEWS, '']],
+    'its app file cannot be read, and its verdict is posted': [t => { const fx = noFile(1.5)(t); verdictOn(21)(fx); return shown(fx.run()); }, [RECHECK, '', '']],
+    'the app shows it running, and its verdict is posted': [quiet(0.5, { then: verdictOn(21) }), [RECHECK, '', '']],
+    'its verdict is posted, and it stopped moving': [quiet(2.5, { then: verdictOn(21, { hoursAgo: 2.6 }) }), [RECHECK, '', '']],
+    'it still writes, long past the turn edge the app shows': [quiet(0.2, { doc: { lastTurnEdgeAt: NOW - 2.79 * HOUR }, review: { rows: [...turnRows({ from: 'brief', cli: builderCli(51), endedAt: NOW - 3 * HOUR, tag: 'a' }), ...turnRows({ calls: [WORK], cli: builderCli(51), endedAt: NOW - 2.79 * HOUR, tag: 'b' }), ...turnRows({ calls: [WORK], cli: builderCli(51), endedAt: NOW - 0.2 * HOUR, tag: 'c' }).slice(1)] } }), ['', NEWS, '']],
+    'it is of two pull requests, and gave its verdict on one': [t => told(quietly(2.5, { prs: [21, 22], heads: { 22: READY_HEAD }, then: verdictOn(21), review: { go: `Go ahead.\nJob: PR 21 at ${OLD_HEAD} and PR 22 at ${OLD_HEAD}`, id: 'g2-11-pr21-pr22-1' } })(t).run()).dead, DEAD(2, '#22')],
+    'it was sent a message an hour ago': [quiet(2.5, { doc: { latestUserFrameAt: NOW - HOUR } }), ['', NEWS, '']],
+    'GitHub could not be read': [quiet(2.5, { then: offline }), [RECHECK, '', DEAD(2)]],
+    'nobody is parked for its next round, and its builder handed over once': [t => { const fx = quietly(2.5, { recheck: false, by: 'owner' })(t); side(fx, 1, readyTurn({ n: 1, text: returnText({ head: OLD_HEAD }), endedAt: NOW - 3 * HOUR })); const { park, dead } = told(fx.run()); return [park, dead]; }, ['- the recheck of PR #21 (#11) (assignment id g2-11-pr21-2): its review looks dead and nobody is parked for the next round', DEAD(2)]],
+    'the second turn end': [told2(quietly(2.5), () => {}), result => result.dead === '' && result.ready === ''],
+    'it moved again and stopped again': [told2(quietly(2.7), fx => side(fx, 51, turnRows({ calls: [WORK], cli: builderCli(51), endedAt: NOW - 2.1 * HOUR }))), result => result.dead === DEAD(2)],
+    'it was archived': [quiet(2.5, { doc: { isArchived: true } }), [RECHECK, '', '']],
+    'it was stopped': [quiet(2.5, { extra: [{ ...marker(), timestamp: iso(NOW - 2.4 * HOUR) }] }), [RECHECK, '', '']],
+    'its assignment is closed': [quiet(2.5, { then: fx => fx.record(51, 'g2-11-pr21-1', { issue: 11, closed: true }) }), [RECHECK, '', '']],
   },
   'a new head the review was given is not said again (readyLine told)': {
     'it was given the head before': [review({ then: fx => fx.send({ to: CHILD(51), message: `Still ${OLD_HEAD}` }, { hoursAgo: 0.8 }) }), ['', NEWS]],
@@ -274,6 +328,36 @@ const BREAK = {
     'a reviewer parked beside the one kept': [spares({ ids: { 60: 'g2-50-1', 61: 'g1-30-1' } }), ''],
     'the other parked one was sent on, so this is the one kept': [spares({ ids: TWO, then: fx => { fx.send({ to: CHILD(61) }, { hoursAgo: 0.1 }); } }), ''],
   },
+  // Rule: a parked build is named to archive only where one parked build is known to start before every other, so the next
+  // in lane order never is; one that cannot start comes last, and where a place is not known none is named (PR 2338 G2 M2).
+  'the next build in lane order is never named to archive (LaneOrder)': {
+    'the later one was just given work, so it left the next ones': [placed({ ids: PAIR, lanes: lanesOf([30], [[30, 1], [40, 2]]) }), spare(60, 40)],
+    'the other is at work but blocked': [placed({ ids: OTHER, lanes: lanesOf([30], [[99, 1]], { blocked: [{ issue: 99, pr: null, on: [5] }] }) }), spare(60, 99)],
+    'the other is at work and on hold, which nothing cached says': [placed({ ids: OTHER, lanes: lanesOf([30], [[99, 1]]) }), ''],
+    'the other is started, with rows left': [placed({ ids: OTHER, lanes: lanesOf([30], [[99, 1]], { held: [99] }) }), ''],
+    'the one just given work has the lower queue number': [placed({ ids: PAIR, lanes: lanesOf([40], [[30, 1], [40, 2]]) }), ''],
+    'the one just given work has a higher number, and the next one is not at work': [placed({ ids: PAIR, lanes: lanesOf([30], [[40, 2]]) }), ''],
+    'no queue number is kept for them': [placed({ ids: PAIR, lanes: lanesOf([30], [[30, null], [40, null]]) }), ''],
+    'they share a queue number': [placed({ ids: PAIR, lanes: lanesOf([30], [[30, 2], [40, 2]]) }), ''],
+    'the lanes list the other nowhere': [placed({ ids: OTHER, lanes: lanesOf([30]) }), ''],
+    'the other names no task': [placed({ ids: { 60: 'g1-x', 61: 'g1-30-1' }, lanes: lanesOf([30]) }), ''],
+    'a third one\'s place is not known': [placed({ ids: { ...PAIR, 62: 'g1-99-1' }, lanes: lanesOf([30, 40], [[99, 3]]) }), ''],
+    'the first one\'s own pull request waits for the owner': [placed({ ids: PAIR, lanes: { ...lanesOf([40]), picks: [{ issue: 30, pr: 60 }, { issue: 40, pr: null }] }, then: waitsToLand }), spare(61, 30)],
+    'the first one is to start stacked': [stacks, ''],
+    'the first one is blocked, though still listed as next': [placed({ ids: PAIR, lanes: lanesOf([30, 40], [], { blocked: [{ issue: 30, pr: null, on: [5] }] }) }), spare(61, 30)],
+    'both are blocked': [placed({ ids: PAIR, lanes: lanesOf([50], [], { blocked: [30, 40].map(issue => ({ issue, pr: null, on: [5] })) }) }), ''],
+    'governance waits on the later one': [placed({ ids: PAIR, lanes: lanesOf([30, 40]), then: governs('#40') }), spare(61, 30)],
+    'governance waits on the later one, which was just given work': [placed({ ids: PAIR, lanes: lanesOf([30], [[40, 2]]), then: governs('#40') }), ''],
+    'two for the first task': [placed({ ids: { 60: 'g1-30-1', 61: 'g1-30-2', 62: 'g1-40-1' }, lanes: lanesOf([30, 40]) }), [spare(61, 30), spare(62, 40)].join('\n')],
+    'plain: both are next': [placed({ ids: PAIR, lanes: lanesOf([30, 40]) }), spare(60, 40)],
+  },
+  'a planner\'s build is asked for before the next task only where none is known to come before it (ParkedGates.items)': {
+    'its task is blocked': [planner(lanesOf([30], [[11, 1]], { blocked: [{ issue: 11, pr: null, on: [5] }] })), '30'],
+    'its task has the higher queue number': [planner(lanesOf([30], [[11, 3], [30, 2]])), '30'],
+    'its task has the lower queue number': [planner(lanesOf([30], [[11, 1], [30, 2]])), '11'],
+    'its place is not known': [planner(lanesOf([30], [[11, null]])), '11'],
+    'it is blocked and nothing is next': [planner(lanesOf([], [[11, 1]], { blocked: [{ issue: 11, pr: null, on: [5] }] })), '11'],
+  },
   'a ready line is judged again with what GitHub shows (owedList)': {
     'the verdict is on another pull request': [review({ prs: [21, 22], heads: { 21: READY_HEAD }, then: verdictOn(22, { head: THIRD_HEAD }) }), ['', NEWS]],
     'the verdict is older than the go-ahead': [review({ then: verdictOn(21, { hoursAgo: 2 }) }), ['', NEWS]],
@@ -291,6 +375,27 @@ const BREAK = {
     'a second ask behind one that goes past it': [note('The lane cap is full. Reply "go" to start the build of #7 past it. Say "go" to start the review of PR 5.'), 'START_ASK'],
     'a build and a review together': [note('The lane cap is full. Reply "go" to start the build of #7 and the review of PR 5 anyway.'), 'START_ASK'],
     'the round cap of another pull request': [note('PR 9 is at its round cap. Say "go" to start a third review round of PR 5 while PR 9 waits.'), 'START_ASK'],
+    // Rule: a start joined to another is a start of its own, and each must be one that the full cap holds (PR 2338 G2 L3).
+    'joined by then': [note('The lane cap is full. Reply "go" to start the build of #7 anyway, then the review of PR 5.'), 'START_ASK'],
+    'joined by and, with another word for start': [note('The lane cap is full. Reply "go" to start the build of #7 past it and wake the reviewer of PR 5.'), 'START_ASK'],
+    'joined by a comma': [note('The lane cap is full. Reply "go" to start the build of #7 past it, the review of PR 5 too.'), 'START_ASK'],
+    'joined by plus, after a remark': [note('The lane cap is full. Reply "go" to start the build of #7 past it while the others run, plus the recheck of PR 5.'), 'START_ASK'],
+    'joined by as well as': [note('The lane cap is full. Reply "go" to start the build of #7 past it, as well as the review of PR 5.'), 'START_ASK'],
+    'joined by followed by': [note('The lane cap is full. Reply "go" to start the build of #7 past it, followed by the review of PR 5.'), 'START_ASK'],
+    'joined across a semicolon': [note('The lane cap is full. Reply "go" to start the build of #7 past it; then the review of PR 5.'), 'START_ASK'],
+    'joined in a sentence of its own': [note('The lane cap is full. Reply "go" to start the build of #7 past it. Then the review of PR 5.'), 'START_ASK'],
+    'the joined one is a verb': [note('The lane cap is full. Reply "go" to start the build of #7 past it, then have PR 5 reviewed.'), 'START_ASK'],
+    'a build joined to a review round': [note('PR 5 is at its round cap. Say "go" to start a third review round past it, then the build of #7.'), 'START_ASK'],
+    'a round of a pull request under its cap, joined': [note('PR 5 is at its round cap. Say "go" to start a third review round of PR 5 anyway, then the review of PR 9.'), 'START_ASK'],
+    'the joined one comes first': [note('The lane cap is full. Reply "go" to wake the reviewer of PR 5 and start the build of #7 past it.'), 'START_ASK'],
+    'one more start in the sentence behind it': [note('The lane cap is full. Reply "go" to start the build of #7 past it. The review of PR 5 starts too.'), 'START_ASK'],
+    'behind a mention': [note('The lane cap is full. Reply "go" to start the build of #7 past it because it waits, and the review of PR 5.'), 'START_ASK'],
+    'right: the sentence behind it only tells': [note('The lane cap is full. Reply "go" to start the build of #7 past it. The review of PR 5 is at work.'), null],
+    'right: its checks named in a remark': [note('The lane cap is full. Reply "go" to start the build of #7 past it, then I will tell you when its checks are green.'), null],
+    'right: two builds joined, both past the lanes': [note('The lane cap is full. Reply "go" to start the build of #7 past it, then the build of #8.'), null],
+    'right: a review only mentioned': [note('The lane cap is full. Reply "go" to start the build of #7 past it while the review of PR 5 runs.'), null],
+    'right: a joined remark with no gate in it': [note('The lane cap is full. Reply "go" to start the build of #7 past it, and I will report back.'), null],
+    'right: a round past its cap with a remark': [note('PR 5 is at its round cap. Say "go" to start a third review round of PR 5 anyway, then I will report back.'), null],
     'over in another sense': [note('The lane cap is full. Reply "go" to start the build of #7 over the weekend.'), 'START_ASK'],
   },
 };
