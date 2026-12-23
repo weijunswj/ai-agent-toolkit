@@ -163,12 +163,16 @@ test('row 283: a change of facts alone reopens no answered finding, and the new 
   assert.equal(minute(entry.diagnostics.at), minute(fx.github.clock - MINUTE));
 });
 
+// A blocker still ahead, so the task's unticked rows may be disposed of (row 285).
+const held = fx => fx.patch(doc => { doc.blockers = ['task #31: its page comes first']; });
+
 test('row 283: below the release whose readers know them, nothing new is stored, and a lowered binding takes them out again', () => {
   const fx = fixture({ minToolkit: BELOW });
   settled(fx, 60, '1');
   fx.gate('g1-api', 'G1', 'api');
   const entry = fx.raised('ROWS_UNTICKED');
   assert.deepEqual([entry.diagnostics, entry.history, fx.job('api').next_action_at], [undefined, undefined, undefined]);
+  held(fx);
   fx.ok(`dispose --finding ${entry.id}`, '--reason', 'answered');
   assert.equal(fx.entry('ROWS_UNTICKED').history, undefined);
   const list = state.foldList([{ ...entry, diagnostics: { list: [{ pr: 60, why: 'unlined' }] }, history: { answered: 1 } }], { source: 'reconcile', seen: [], complete: false, now: fx.now() });
@@ -193,6 +197,7 @@ test('row 284, red-first: a merge that opens an answered finding again is named 
   const fx = fixture();
   settled(fx, 60, '1');
   const { id, first_seen: first } = fx.raised('ROWS_UNTICKED');
+  held(fx);
   fx.ok(`dispose --finding ${id}`, '--reason', 'ticked on the next page write');
   fx.later(30 * HOUR);
   settled(fx, 61, '2');

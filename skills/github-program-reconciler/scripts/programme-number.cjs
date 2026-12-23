@@ -86,7 +86,7 @@ class NumberCommand {
       if (set.refused) throw new ProgrammeError('NUMBER_REFUSED', `No queue number was changed: ${set.refused}.`);
       changed = set.changed;
       // The open QUEUE_NUMBER_DUE settles in this same write, against the same live task list.
-      return state.settleQueueFinding(set.doc, queueNumbers.openProblems(set.doc, open), this.now);
+      return state.settleQueueFinding(set.doc, queueNumbers.openProblems(set.doc, open), this.now, state.factsReady(this.context.binding));
     } });
     const left = queueNumbers.openProblems(result.doc, open);
     return { ...this.written(result, writer), changed, problems: left, ...this.paint(painter => painter.paintNumbers({ parentDoc: result.doc })),

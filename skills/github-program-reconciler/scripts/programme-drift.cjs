@@ -104,24 +104,35 @@ function stepEvents(number, doc, observed, jobs) {
 // `open` is the task's open finding, if any. Whatever this pass could or could not read, one whose facts are kept stays
 // until the step it was raised for is set again; one with none stays through a pass that did not read every event
 // (`unread`). So a read that failed, or a pull request that closed since, never reads as a step that is up to date.
+// `kept` is the task's unresolved finding, a disposed one too. Its answer lasts until a moment after it when no step was
+// stale: what is stale since is a new finding (`cleared`, the `changed_at` judged), whether or not a pass ran at that
+// moment (#1808 row 285). With an event unread, only a step set since the answer proves that moment; without that the
+// answer is `held`: it and its facts stay as they are for a pass that can tell.
 function nextActionDrift(tasks) {
   const { factsText } = require('./programme-finding-facts.cjs');
   const time = value => Date.parse(value ?? '');
   const findings = [];
-  for (const { number, steps, events, open = null, unread = false } of tasks) {
+  for (const { number, steps, events, open = null, kept = open, unread = false } of tasks) {
     const setAt = job => {
       if (!job || !steps.atWork || !steps.slices?.has(job)) return time(steps.own);
       const slice = time(steps.slices.get(job));
       return Number.isFinite(slice) ? Math.max(slice, time(steps.own) || 0) : NaN;
     };
-    const [latest] = events.filter(entry => time(entry.at) > setAt(entry.job)).sort((a, b) => time(b.at) - time(a.at));
-    if (latest) {
+    const answered = time(kept?.changed_at), facts = kept?.diagnostics;
+    const sure = !unread || [null, ...(steps.slices?.keys() || [])].every(job => !(setAt(job) < answered));
+    const stale = events.filter(entry => time(entry.at) > setAt(entry.job)).sort((a, b) => time(b.at) - time(a.at));
+    if (stale.length) {
+      const [latest] = stale, first = time(stale.at(-1).at);
       const diagnostics = { ...latest, at: new Date(latest.at).toISOString(), set_at: new Date(setAt(latest.job)).toISOString() };
-      findings.push({ code: 'NEXT_ACTION_STALE', issue: number, diagnostics, detail: factsText({ code: 'NEXT_ACTION_STALE', diagnostics }) });
+      const again = facts ? setAt(facts.job) > time(facts.set_at) : setAt(latest.job) > answered;
+      const clear = kept && again && first > answered && !events.some(entry => time(entry.at) < first && setAt(entry.job) >= first);
+      if (clear && !sure) findings.push({ code: 'NEXT_ACTION_STALE', issue: number, held: true, ...(facts ? { detail: factsText(kept) } : {}) });
+      else findings.push({ code: 'NEXT_ACTION_STALE', issue: number, diagnostics, detail: factsText({ code: 'NEXT_ACTION_STALE', diagnostics }), ...(clear ? { cleared: kept.changed_at } : {}) });
       continue;
     }
-    const facts = open?.diagnostics;
-    if (facts ? !(setAt(facts.job) > time(facts.set_at)) : open && unread && !(setAt() >= time(open.changed_at))) findings.push({ code: 'NEXT_ACTION_STALE', issue: number, ...(facts ? { detail: factsText(open) } : {}) });
+    if (!open) continue;
+    const unset = facts && !(setAt(facts.job) > time(facts.set_at));
+    if (unset || !sure) findings.push({ code: 'NEXT_ACTION_STALE', issue: number, ...(unset ? {} : { held: true }), ...(facts ? { detail: factsText(open) } : {}) });
   }
   return findings;
 }

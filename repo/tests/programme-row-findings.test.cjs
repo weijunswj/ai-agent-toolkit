@@ -627,6 +627,8 @@ test('red-first (#1808 S2 G2 L1): a dispose answers the merges it saw; a PR that
   fx.pass();
   const entry = unticked(fx)[0];
   assert.ok(entry);
+  fx.store.mutate('child', 30, { writer: controller, parentDoc: fx.store.read('parent', 421).doc, change: doc => ({ ...doc, blockers: ['pr #90: row B needs it'] }) });
+  fx.github.addPr(90, { head: sha(90), body: 'Other work' });
   const disposed = fx.run(['dispose', '--finding', entry.id, '--reason', 'row B waits for a later slice', '--session', controller.session, '--controller']);
   assert.equal(disposed.error ?? null, null, JSON.stringify(disposed));
   fx.pass();
@@ -643,6 +645,7 @@ test('red-first (#1808 S2 G2 L1): a dispose answers the merges it saw; a PR that
 // body decides. Red on 2f3576b: L3-1 and L3-2 raised nothing.
 test('PR 1888 G2 L3: a record stands in for a merged PR only when it names that PR alone and was made after its merge', () => {
   const at = text => Date.parse(text);
+  const passed = (pr, why) => `a comment with a rows line was found but not counted for PR #${pr}, since ${why}: https://github.com/acme/app/issues/30#issuecomment-7000000003`;
   const run = (records, prs = [[60, null, '2026-12-02T01:00:00Z']]) => {
     const fx = fixture({ page: pageOf([[true, 'Row A'], [false, 'Row B']]) });
     for (const [number, rows, mergedAt] of prs) fx.pr(number, rows, { mergedAt, ...(rows === null ? { body: 'Refs #30' } : {}) });
@@ -650,10 +653,10 @@ test('PR 1888 G2 L3: a record stands in for a merged PR only when it names that 
     fx.github.clock = at('2026-12-03T00:00:00Z');
     return detailOf(fx.pass());
   };
-  assert.equal(run([[300, 'PR #60 will build row B.\n\nRows: 2 (part)', '2026-12-02T00:00:00Z']]), 'merged PR #60 names this task with no rows line',
+  assert.equal(run([[300, 'PR #60 will build row B.\n\nRows: 2 (part)', '2026-12-02T00:00:00Z']]), `merged PR #60 names this task with no rows line; ${passed(60, 'it was made before the merge')}`,
     'L3-1: a record made before the merge (a plan) does not stand in for the line');
   assert.equal(run([[301, 'PR #60 and PR #61 built row B.\n\nRows: 2 (part)', '2026-12-02T02:00:00Z']], [[60, null, '2026-12-02T01:00:00Z'], [61, null, '2026-12-02T01:00:00Z']]),
-    'merged PR #61, #60 names this task with no rows line', 'L3-2: a record naming two PRs speaks for neither');
+    `${[61, 60].map(n => `merged PR #${n} names this task with no rows line`).join('; ')}; ${[61, 60].map(n => passed(n, 'it names more than one pull request')).join('; ')}`, 'L3-2: a record naming two PRs speaks for neither');
   assert.equal(run([[302, 'PR #60 started row B.\n\nRows: 2 (part)', '2026-12-02T01:00:00Z']]), null, 'L3-3 control: a record naming the PR alone, made at its merge, stands in');
   assert.equal(run([[303, 'PR #60 built row B.\n\nRows: 2', '2026-12-02T02:00:00Z'], [304, 'PR #60 only started row B.\n\nRows: 2 (part)', '2026-12-02T03:00:00Z']]), null,
     'L3-4 control: of two qualifying records the newest wins');
@@ -661,5 +664,5 @@ test('PR 1888 G2 L3: a record stands in for a merged PR only when it names that 
     'merged PR #60 settled row 2 still unticked on the page', 'L3-4 control: the newest qualifying record wins the other way too');
   // A record naming two PRs, made after a PR whose own body has a line: the body decides.
   assert.equal(run([[307, 'PR #60 and PR #61: none of this.\n\nRows: none', '2026-12-02T02:00:00Z']], [[60, '2', '2026-12-02T01:00:00Z']]),
-    'merged PR #60 settled row 2 still unticked on the page', 'the body line decides when no record names the PR alone');
+    `merged PR #60 settled row 2 still unticked on the page; ${passed(60, 'it names more than one pull request')}`, 'the body line decides when no record names the PR alone');
 });

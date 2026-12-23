@@ -86,7 +86,7 @@
     {
       "file": "repo/CONTROLLER.md",
       "rule": "**Work queue:**",
-      "rule_sha": "2f59b63a4625",
+      "rule_sha": "ff5db98461f4",
       "covers": "The reconciler lists every open task by its queue number, whatever its status, which only the controller's number command sets, and raises QUEUE_NUMBER_DUE for an open task with none or a shared one; keeps QUEUED for tasks never started; works each started task's band out at render time from session facts (WORKING · IN PROGRESS only while a session or an agent UAT is at work, its live gate is quiet, its own pull request is open or its sign-off is due; NEXT UP, BLOCKED or ON HOLD with its reason otherwise); raises TASK_IDLE and TASK_MERGED_OPEN for started tasks nothing is moving, UNBLOCKED once a blocked task's readable blockers are met, and, following each task blocker through the graph, BLOCKER_LOOP, BLOCKER_CLOSED and BLOCKER_CHAIN_STUCK for waits that can never clear; refuses to acknowledge them and lists them first. A wait on the whole of a task that keeps gaining rows raises BLOCKER_WHOLE_TASK, a net finding acknowledged with its reason. Each task's queue number, and its next step, are the controller's judgement. Nothing checks that the owner agreed before an open task's number changed: the command takes the reason and keeps it in queue_numbers, and naming the agreement there is the controller's.",
       "enforced_by": [
         {

@@ -158,7 +158,7 @@ function laneWait(text, { issue = null, parent = null } = {}) {
 //   row(n, id)        { state: 'ticked' | 'open' | 'gone' | 'unsure', why? } | null (no such issue) | undefined (not read)
 //   pr(n)             { merged, closed } | null (no such pull request) | undefined (not read)
 //   version()         'x.y.z' | null (no version to read here) | undefined (not read)
-//   ownerSince(n, d)  true | false | undefined (not read)
+//   ownerSince(n, d)  true | false | null (no such issue) | undefined (not read)
 // `compare` orders two versions (-1, 0, 1).
 function checkBlocker(text, facts, compare, own = {}) {
   const wait = blockerWait(text);
@@ -168,7 +168,7 @@ function checkBlocker(text, facts, compare, own = {}) {
     : wait.kind === 'toolkit' ? facts.version() : facts.ownerSince(wait.target, wait.after);
   if (fact === undefined) return { text, ...wait, result: 'unknown' };
   // What does not exist is never met; with no version file to read, a release is unreadable here, not missing.
-  if (fact === null) return { text, ...wait, ...(wait.kind === 'toolkit' ? { result: 'unreadable' } : { result: 'dead', why: wait.kind === 'pr' ? `there is no pull request #${wait.target} here` : `#${wait.target} is no task here` }) };
+  if (fact === null) return { text, ...wait, ...(wait.kind === 'toolkit' ? { result: 'unreadable' } : { result: 'dead', why: wait.kind === 'pr' ? `there is no pull request #${wait.target} here` : wait.kind === 'owner' ? `there is no #${wait.target} here` : `#${wait.target} is no task here` }) };
   if (wait.row) return { text, ...wait, result: { ticked: 'met', open: 'unmet', gone: 'dead', unsure: 'unreadable' }[fact.state], ...(fact.why ? { why: fact.why } : {}) };
   if (wait.kind === 'pr' && fact.merged !== true && fact.closed === true) return { text, ...wait, result: 'dead', why: `PR #${wait.target} was closed unmerged` };
   const met = wait.kind === 'task' ? fact.state === 'closed' : wait.kind === 'pr' ? fact.merged === true
@@ -288,16 +288,20 @@ class BlockerFacts {
       if (this.versionOf) return this.versionOf();
       const read = this.get('contents/repo/contracts/toolkit-local-bridge/version.json');
       if (!read) return read;
-      const version = JSON.parse(Buffer.from(String(read.content || ''), 'base64').toString('utf8')).version;
+      let version = null;
+      try { version = JSON.parse(Buffer.from(String(read.content || ''), 'base64').toString('utf8'))?.version; } catch { /* a file that is no JSON names no version, however often it is read */ }
       return /^\d+\.\d+\.\d+$/.test(String(version || '')) ? version : null;
     });
   }
 
-  // Whether issue n has an owner record made that day or later; with `naming`, one that names that task (`#<n>`).
+  // Whether issue n has an owner record made that day or later; with `naming`, one that names that task (`#<n>`). null when
+  // there is no such issue: its comments fail to read each time, so only the issue itself tells that from a read to try again.
   ownerSince(n, day, naming = null) {
     const names = new RegExp(`(?<![\\w/#-])#${naming}(?![0-9])`);
     return this.once(`owner ${n} ${day} ${naming}`, () => {
-      const comments = this.history.writerComments(this.seenComments.get(n) || this.readComments(n));
+      let read = this.seenComments.get(n);
+      try { read ||= this.readComments(n); } catch (error) { if (this.stops.has(error.code) || this.get(`issues/${n}`) !== null) throw error; return null; }
+      const comments = this.history.writerComments(read);
       const { entries } = this.history.entriesFromComments(n, comments, { repo: this.repository, prefix: this.prefix });
       return entries.some(entry => isOwnerRecord(entry) && utcDay(entry.created_at) >= day && (naming === null || names.test(`${entry.tag || ''}\n${entry.text}`)));
     });
@@ -308,7 +312,7 @@ class BlockerFacts {
 // 148): any words used to end the finding until the next merge, with nothing to check them by. It names an owner record
 // on the task, or one on the programme's parent that names the task (the parent gets owner records most days, about
 // anything: PR 2211 G2 L1), no older than this finding, in a blocker's own words; `ownerSince(n, day, naming)` is
-// BlockerFacts.ownerSince, undefined when it could not be read.
+// BlockerFacts.ownerSince: undefined when it could not be read, null when there is no such issue.
 function keptOpenProblem(entry, reason, parentIssue, ownerSince) {
   const wait = blockerWait(reason);
   // A finding a later merge raised again is new since then, and an acknowledged one since it was first seen.
@@ -320,7 +324,21 @@ function keptOpenProblem(entry, reason, parentIssue, ownerSince) {
   const naming = wait.target === entry.issue ? null : entry.issue;
   const found = ownerSince(wait.target, wait.after, naming);
   if (found === undefined) return `the records on #${wait.target} could not be read, so nothing was written: run the command again`;
-  return found ? null : `#${wait.target} has no owner record (OWNER-DECISION or SCOPE-CONFIRMED) since ${wait.after}${naming === null ? '' : ` that names #${naming}`}`;
+  if (found === null) return `there is no #${wait.target} here`;
+  return found ? null : `#${wait.target} has no owner record (OWNER-DECISION or SCOPE-CONFIRMED, with a record ID of the programme's own series) since ${wait.after}${naming === null ? '' : ` that names #${naming}`}`;
+}
+
+// Why no blocker of task `issue` holds the work a finding waits for (#1808 row 285), or null when one does: a second
+// acknowledgement in a row, or a dispose while the fact still holds, puts that work off only for a wait a check reads as
+// not met yet. `entries` is what recheck read of its blockers, null when the check is missing and none for a task with no document.
+// A blocker that could not be read is said as that, never as met or as none.
+function putOffProblem(issue, entries) {
+  if (!entries) return `the blockers of #${issue} could not be read, so nothing was written: run the command again`;
+  if (entries.some(entry => entry.result === 'unmet')) return null;
+  const said = (result, what) => entries.filter(entry => entry.result === result).map(entry => `${entry.kind ? `its blocker "${waitPhrase(entry)}"` : 'a blocker of it in free words'} ${what}`);
+  const unread = said('unknown', 'could not be read, which says neither that it is met nor that it holds');
+  if (unread.length) return `${unread.join(' and ')}, so nothing was written: run the command again`;
+  return [...said('met', 'is met'), ...said('dead', 'can never be met'), ...said('lane', "is its lane's own wait"), ...said('unreadable', 'names nothing a check can read here')].join(' and ') || `#${issue} lists no blocker`;
 }
 
 // The task's blockers, each with what a check reads in it (blockerWait; null for free text) and whether it
@@ -378,4 +396,4 @@ function waitsOn(entries, shown) {
   }).join('; ');
 }
 
-module.exports = Object.freeze({ CLAUSES, blockerWait, waitPhrase, heldPhrase, laneWait, blockerWaits, splitWaits, isOwnerRecord, utcDay, checkBlocker, recheck, partsNote, waitsOn, keptOpenProblem, BlockerFacts });
+module.exports = Object.freeze({ CLAUSES, blockerWait, waitPhrase, heldPhrase, laneWait, blockerWaits, splitWaits, isOwnerRecord, utcDay, checkBlocker, recheck, putOffProblem, partsNote, waitsOn, keptOpenProblem, BlockerFacts });
