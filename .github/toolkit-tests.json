@@ -509,6 +509,7 @@
             "repo/tests/toolkit-change-local-hygiene.test.cjs",
             "repo/tests/toolkit-claude-env-edit-hook.test.cjs",
             "repo/tests/toolkit-claude-hook-route.test.cjs",
+            "repo/tests/toolkit-claude-owner-away.test.cjs",
             "repo/tests/toolkit-cleanup.test.cjs",
             "repo/tests/toolkit-closing-read.test.cjs",
             "repo/tests/toolkit-codex-helper-hook.test.cjs",

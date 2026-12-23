@@ -15,7 +15,8 @@ const crypto = require('node:crypto');
 // The lock is taken over only when its owner is provably gone: on this host, its process has ended;
 // its last beat is older than this computer's last start; on another host (a shared profile), it has
 // not beaten for LOCK_STALE_MS. A live process that has
-// not beaten for LOCK_ABANDONED_MS is taken to be an unrelated process that reused a dead owner's id
+// not beaten for LOCK_ABANDONED_MS, by the clock and by this computer's uptime since the lock was written (a clock
+// change moves the first and not the second), is taken to be an unrelated process that reused a dead owner's id
 // (a pass beats at least every few minutes while awake); if it is in fact a pass waking from a long
 // sleep, it finds its token gone and stops before its next request. Anything at the path that is not
 // a lock file is replaced. A lock is moved aside and checked before it is replaced, and an owner
@@ -67,7 +68,7 @@ function lockState(file, nowMs, alive = pidAlive, boot = thisBoot(), staleMs = L
   // in use again. Windows Fast Startup keeps the uptime counter across a shutdown, so there only a
   // restart counts as a new boot; the abandon limit covers the rest.
   const gone = seen.lock.host === os.hostname()
-    ? !alive(seen.lock.pid) || silent > LOCK_ABANDONED_MS || earlierBoot(seen.lock, boot)
+    ? !alive(seen.lock.pid) || (silent > LOCK_ABANDONED_MS && !((boot.uptime - seen.lock.uptime) * 1000 <= LOCK_ABANDONED_MS)) || earlierBoot(seen.lock, boot)
     : silent > staleMs || silent < -staleMs;
   return gone ? { stale: true, seen } : { held: true, seen };
 }

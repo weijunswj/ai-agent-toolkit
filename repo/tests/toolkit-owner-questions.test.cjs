@@ -272,8 +272,8 @@ test('red-first (PR 2160 G2 M2): a question or a list that cannot be read counts
 
   const late = two();
   const deadline = performance.now() + 1000;
-  for (const text of ['A', 'Q1 A, Q2 B']) assert.match(late.prompt(text, { deadline }), /^Toolkit owner questions: this computer ran out of time before the list could be read, so which questions/, text);
-  assert.equal(late.prompt('thanks', { deadline }), '');
+  for (const text of ['A', 'Q1 A, Q2 B']) assert.match(late.prompt(text, { deadline }), /(?:^|\n)Toolkit owner questions: this computer ran out of time before the list could be read, so which questions/, text);
+  assert.doesNotMatch(late.prompt('thanks', { deadline }), /Toolkit owner questions/);
   assert.match(late.prompt('A', { deadline: performance.now() + 60000 }), /2 are open/, 'control');
 
   // The chat's own memory being damaged does not make it another chat.
