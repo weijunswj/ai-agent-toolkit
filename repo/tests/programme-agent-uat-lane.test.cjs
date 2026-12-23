@@ -50,10 +50,10 @@ function fixture({ agent = null, uat = { state: 'PENDING', at_head: HEAD }, read
   fx.parent = () => store.read('parent', 421).doc;
   fx.child = n => store.read('child', n).doc;
   // As the controller (the default), or with no session for a read such as attention.
-  fx.run = (argv, { controllerRun = true, environment = {} } = {}) => {
+  fx.run = (argv, { controllerRun = true, environment = {}, home } = {}) => {
     fx.output = '';
     const deps = { transport: github, binding, originUrl: 'https://github.com/acme/app.git', settingsHome: fx.lanesHome, repoRoot: tmp(), toolkitVersion: '3.9.0', lockFile: path.join(tmp(), 'pass.lock'),
-      attentionDir: fx.attentionDir, environment, localAppData: tmp(), now: () => new Date(github.clock).toISOString(), stdout: { write: text => { fx.output += text; } }, stderr: { write: () => {} } };
+      attentionDir: fx.attentionDir, environment, ...(home ? { home } : {}), localAppData: tmp(), now: () => new Date(github.clock).toISOString(), stdout: { write: text => { fx.output += text; } }, stderr: { write: () => {} } };
     try {
       cli.main([...argv, ...(controllerRun ? ['--session', controller.session, '--controller'] : []), '--json'], deps);
       return { result: JSON.parse(fx.output.split(/\n(?=\{)/).at(-1)), error: null };
@@ -440,6 +440,25 @@ test('S4.12b a refusal copied in from a chat that went on blocks nothing, as the
     const run = started(fx, environment);
     assert.equal(run.error?.code ?? null, expected, `update: ${why}: ${run.error?.message}`);
   }
+});
+
+// #1808 row 280: a dropped start is no longer named, but it never went through. Red on f3749fd: none could be dropped.
+test('red-first (#1808 row 280): a UAT start that was refused and then dropped is refused a STARTED record too, until it goes through', () => {
+  const waiting = require('../scripts/toolkit-claude-waiting-launches.cjs');
+  const owed = require('../scripts/toolkit-owed-check-hook.cjs');
+  const fx = fixture();
+  const home = tmp();
+  const nowMs = new Date(fx.github.clock).getTime();
+  const environment = chat(fx, [['Agent UAT #423', UAT_BRIEF, true]]);
+  owed.chatMemory(CHAT, { home }).write({});
+  const say = args => { let out = ''; waiting.main(args, { environment, home, nowMs, stdout: { write: text => { out += text; } } }); return out; };
+  assert.match(say(['drop', /ref ([0-9a-f]{6})\)/.exec(say(['list']))[1], '--because', 'not needed']), /^Dropped: /);
+  const record1 = env => fx.run(['update', '--issue', String(LANDED), '--patch', fx.patch({ private: { agent_uat: record('STARTED') } })], { environment: env, home });
+  const run = record1(environment);
+  assert.equal(run.error?.code, 'WAITING_LAUNCH');
+  assert.match(run.error.message, /was refused by the app and then dropped \(not needed\), so it has not started\. Nothing was written\./);
+  assert.equal(fx.child(LANDED).private.agent_uat, undefined, 'the store is unchanged');
+  assert.equal(record1(chat(fx, [['Agent UAT #423', UAT_BRIEF, true], ['Agent UAT #423', UAT_BRIEF, false]])).error, null, 'started after all');
 });
 
 test('S4.13 outside a Claude Code chat, or with no readable transcript, the STARTED record is written with one note', () => {

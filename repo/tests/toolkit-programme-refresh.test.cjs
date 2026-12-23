@@ -246,11 +246,13 @@ test('a long burst stops at the pass limit and leaves the flag for the next refr
 
 test('a pass that loses its lock stops before its next GitHub request', () => {
   const cases = {
-    // A sleep longer than the abandon limit: another pass takes the lock from the live process.
+    // A sleep longer than the abandon limit, which the computer's uptime counts too: another pass takes the lock from the live process.
     suspended: () => {
       const old = new Date(Date.now() - cli.LOCK_ABANDONED_MS - 60000);
       fs.utimesSync(fx.lockFile, old, old);
-      assert.ok(cli.takeLock(fx.lockFile), 'the second pass took the lock');
+      assert.equal(cli.takeLock(fx.lockFile), null, 'the clock alone takes no lock');
+      const { boot_id: bootId, uptime } = JSON.parse(fs.readFileSync(fx.lockFile, 'utf8'));
+      assert.ok(cli.takeLock(fx.lockFile, { boot: { bootId, uptime: uptime + cli.LOCK_ABANDONED_MS / 1000 + 60 } }), 'the second pass took the lock');
     },
     // Any other way the lock at the path stops being this pass's (a three-way take-over).
     replaced: () => {
@@ -348,6 +350,9 @@ const LOCK_MATRIX = [
   { name: 'live process, lock from an earlier boot by boot id', setup: f => writeLock(f, { bootId: 'old', uptime: 10 }), alive: true, taken: true, boot: { bootId: 'new', uptime: 7200 } },
   { name: 'live process, same boot, soon after start, clock moved forward', setup: f => writeLock(f, { bootId: 'b', uptime: 120, beatMs: -3600000 }), alive: true, taken: false, boot: { bootId: 'b', uptime: 300 } },
   { name: 'live process, same boot by uptime, clock moved forward', setup: f => writeLock(f, { uptime: 120, beatMs: -3600000 }), alive: true, taken: false, boot: { bootId: null, uptime: 300 } },
+  { name: 'live process, same boot by uptime, clock moved 400 days forward', setup: f => writeLock(f, { uptime: 120, beatMs: -400 * 86400000 }), alive: true, taken: false, boot: { bootId: null, uptime: 300 } },
+  { name: 'live process, same boot by uptime, clock moved an hour back', setup: f => writeLock(f, { uptime: 120, beatMs: 3600000 }), alive: true, taken: false, boot: { bootId: null, uptime: 300 } },
+  { name: 'dead owner, clock moved 400 days forward', setup: f => writeLock(f, { uptime: 120, beatMs: -400 * 86400000 }), alive: false, taken: true, boot: { bootId: null, uptime: 300 } },
   { name: 'owner on another host, fresh beat', setup: f => writeLock(f, { host: 'elsewhere' }), alive: false, taken: false },
   { name: 'owner on another host, silent past the limit', setup: f => writeLock(f, { host: 'elsewhere', beatMs: -cli.LOCK_STALE_MS - 60000 }), alive: false, taken: true },
   { name: 'unreadable file', setup: f => fs.writeFileSync(f, 'not json'), alive: true, taken: true },

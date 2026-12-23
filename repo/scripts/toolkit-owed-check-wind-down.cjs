@@ -18,9 +18,10 @@
 const ANSWERS = Object.freeze(['yes', 'no']);
 // The starts the check names while a chat runs as normal, left out while it winds down by the owner's choice:
 // free build slots, free lanes and freed tasks (a new gate each), landed tasks' agent UAT sessions, gate
-// assignments with no launch, gates to park, and moved heads' delta reviews (a new session each). A ready line stays only
+// assignments with no launch, gates to park, moved heads' delta reviews (a new session each) and the starts the app refused
+// that wait for the owner's next message. A ready line stays only
 // while its next gate is parked, since its go-ahead starts nothing new (PR 2079 G2 M1).
-const START_SECTIONS = Object.freeze(new Set(['slots', 'freelane', 'unblocked', 'agentuat', 'unlaunched', 'moved', 'park']));
+const START_SECTIONS = Object.freeze(new Set(['slots', 'freelane', 'unblocked', 'agentuat', 'unlaunched', 'moved', 'park', 'waitmiss']));
 const MIB = 1024 * 1024;
 const USAGE = 'Usage: toolkit-owed-check-hook.cjs wind-down yes|no [--session <session id>]\n';
 
@@ -52,6 +53,10 @@ class WindDown {
 
   // Whether an owed item is left out: a new start, while the chat winds down.
   holds(item) { return this.winding && (START_SECTIONS.has(item.section) || (item.section === 'ready' && !item.parked)); }
+
+  // Those of the `waiting` session starts to name: none while the chat winds down. Each stays in the check's memory
+  // (`refused`), so a `wind-down no` names it again (#1808 row 280).
+  startsOf(waiting) { return this.winding ? [] : waiting; }
 
   // The unfinished read of a transcript the scan read only in part (`transcript.window`), or none.
   static windowNotes(transcript) {
@@ -97,8 +102,9 @@ class WindDown {
   // The `wind-down yes|no [--session <id>]` command once the host has its arguments: records the owner's
   // answer in the chat's owed-check memory, keeping the rest of it. `memory(id)` is the host's { read, write }
   // of that memory for an explicit `--session` id or, given null, the chat's own; null when it knows no such
-  // session (`refusal` then says why). Returns the exit code: 0 recorded, 1 refused (nothing written).
-  static command(args, { memory, refusal, nowMs, stdout, stderr }) {
+  // session (`refusal` then says why). `leftOut(memory)` names the waiting session starts a yes leaves out, said once.
+  // Returns the exit code: 0 recorded, 1 refused (nothing written).
+  static command(args, { memory, refusal, leftOut, nowMs, stdout, stderr }) {
     const [answer, flag, value, ...rest] = args;
     if (!ANSWERS.includes(answer) || rest.length || (flag !== undefined && (flag !== '--session' || value === undefined))) {
       stderr.write(USAGE);
@@ -109,13 +115,14 @@ class WindDown {
       stderr.write(refusal);
       return 1;
     }
-    const previous = store.read() || {};
-    if (!store.write({ ...previous, wind_down: new WindDown(previous.wind_down).record(answer, nowMs).state })) {
+    let previous = {};
+    const recorded = now => { previous = now || {}; return { ...previous, wind_down: new WindDown(previous.wind_down).record(answer, nowMs).state }; };
+    if (!store.update(recorded)) {
       stderr.write('The owner\'s answer could not be saved in the owed check\'s memory, so nothing changed; run the command again.\n');
       return 1;
     }
     stdout.write(answer === 'yes'
-      ? 'Recorded the owner\'s answer: yes. This chat now winds down: start no new gate or session, let the ones in flight finish their turns and land what is ready; the owed check asks for `controller takeover` at the first quiet point.\n'
+      ? 'Recorded the owner\'s answer: yes. This chat now winds down: start no new gate or session, let the ones in flight finish their turns and land what is ready; the owed check asks for `controller takeover` at the first quiet point.\n' + (new WindDown(previous.wind_down).winding ? '' : leftOut(previous))
       : 'Recorded the owner\'s answer: no. This chat carries on as normal, and the owed check asks nothing more about winding down.\n');
     return 0;
   }

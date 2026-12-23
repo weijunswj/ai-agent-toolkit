@@ -16,6 +16,11 @@ const { TOOLKIT_VERSION } = require('../../scripts/toolkit-version.cjs');
 
 const repoRoot = path.resolve(__dirname, '..', '..', '..');
 
+// What a lane's pull request changes in these tests: its changelog fragment, and the Projects skill.
+const FRAGMENT = 'repo/docs/changelog.d/lane.md';
+const SKILL = 'repo/contracts/claude-projects/web-controller-projects/SKILL.md';
+const NOTES = 'Title: lane work\n\n### Lane\n\n- **A change:** what it does.\n';
+
 function trackedFiles() {
   const result = spawnSync('git', ['ls-files', '-co', '--exclude-standard', '-z'], { cwd: repoRoot, encoding: 'utf8' });
   assert.equal(result.status, 0, result.stderr);
@@ -97,4 +102,4 @@ function newCopy() {
   return { copy, run, write, read, commit, commitTracked, bump, reset };
 }
 
-module.exports = Object.freeze({ gitCopy, trackedFiles, withParser });
+module.exports = Object.freeze({ FRAGMENT, NOTES, SKILL, gitCopy, trackedFiles, withParser });

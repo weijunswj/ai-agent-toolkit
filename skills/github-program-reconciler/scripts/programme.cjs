@@ -1173,16 +1173,10 @@ function refuseWaitingLaunch(issue, deps) {
   const environment = deps.environment || process.env;
   if (!environment.CLAUDE_CODE_SESSION_ID) return 'not a Claude Code chat (no CLAUDE_CODE_SESSION_ID), so refused session starts were not checked';
   const waiting = require('../../../repo/scripts/toolkit-claude-waiting-launches.cjs');
-  const found = waiting.read(environment, { nowMs: deps.now ? Date.parse(deps.now()) : Date.now(), localAppData: deps.localAppData });
+  const found = waiting.read(environment, { nowMs: deps.now ? Date.parse(deps.now()) : Date.now(), localAppData: deps.localAppData, home: deps.home });
   if (found.note) return found.note;
-  const entry = found.entries.find(item => item.agentUat?.issue === issue);
-  if (entry) {
-    throw new ProgrammeError('WAITING_LAUNCH', `The agent UAT start for #${issue}, "${entry.title}", was refused by the app and has not started since. Nothing was written. It waits for the owner's next message, which needs no ask: start it first in that turn, before any other tool call, then record STARTED.`);
-  }
-  const denied = (found.denied || []).find(item => item.agentUat?.issue === issue);
-  if (denied) {
-    throw new ProgrammeError('WAITING_LAUNCH', `The agent UAT start for #${issue}, "${denied.title}", was refused by the owner and has not started since. Nothing was written. Only the owner brings it up again: wait for their yes, start it in the turn it opens, then record STARTED.`);
-  }
+  const why = waiting.uatNotStarted(found, issue);
+  if (why) throw new ProgrammeError('WAITING_LAUNCH', why);
   return null;
 }
 

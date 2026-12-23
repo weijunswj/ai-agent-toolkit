@@ -228,8 +228,9 @@ test('S4.15 list prints each waiting launch of this chat from its own transcript
   const two = run();
   assert.equal(two.code, 0);
   assert.match(two.out, /^2 sessions start on your next message: G1 fixture; Agent UAT #34\n/);
-  assert.match(two.out, /- G1 fixture \(refused\)\n {2}assignment: g1-1430-x; Agent UAT: none\n {2}brief:\n {4}Gate: G1/);
-  assert.match(two.out, new RegExp(`- Agent UAT #34 \\(refused over Remote Control\\)\\n {2}assignment: none; Agent UAT: #34 at ${HEAD}`));
+  assert.match(two.out, /- G1 fixture \(refused; ref [0-9a-f]{6}\)\n {2}assignment: g1-1430-x; Agent UAT: none\n {2}brief:\n {4}Gate: G1/);
+  assert.match(two.out, new RegExp(`- Agent UAT #34 \\(refused over Remote Control; ref [0-9a-f]{6}\\)\\n {2}assignment: none; Agent UAT: #34 at ${HEAD}`));
+  assert.match(two.out, /\nOne no longer wanted: node "[^"]+" drop <ref> --because "<reason>"\n$/);
   assert.doesNotMatch(two.out, /say go/);
   write([['t1', 'G1 fixture', started, false, 'Build it.']]);
   assert.deepEqual(run(), { code: 0, out: 'No waiting launches.\n' });

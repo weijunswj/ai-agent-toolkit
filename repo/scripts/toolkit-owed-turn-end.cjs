@@ -91,6 +91,9 @@ function patiently(work, left = { tries: 25 }) {
   }
 }
 
+// How long an update waits for another program's: each holds the file for milliseconds, longer at full CPU.
+const LOCK_WAIT_MS = 5000;
+
 class ChatMemory {
   #file;
   #schema;
@@ -136,6 +139,34 @@ class ChatMemory {
   }
   #drop() { try { fs.rmSync(this.#beside, { force: true }); } catch { /* removed with the old stamps (toolkit-owed-check-hook.cjs pruneOld) */ } }
   write(value) { return this.prepare(value) && this.commit(); }
+  // Reads, changes and writes with no other update in between: two programs that each read the same memory and wrote it
+  // back lost one's change, and both said saved (PR 2327 G2 L1). `change(stored, lost)` gets what is kept, null where
+  // nothing is or (`lost`) where it cannot be read, and returns what to keep, or undefined to leave it. Whether it was
+  // saved: false too where the lock was not got within `waitMs`.
+  update(change, waitMs = LOCK_WAIT_MS) {
+    const lock = this.#lock(waitMs);
+    if (!lock) return false;
+    try {
+      const stored = this.read();
+      const value = change(stored, !stored && this.kept);
+      if (value === undefined || !this.prepare(value)) return false;
+      // Asked last: a lock held over a long sleep may be another program's by now, which has written since.
+      if (lock.owns()) return this.commit();
+      this.#drop();
+      return false;
+    } finally { lock.release(); }
+  }
+  #lock(waitMs) {
+    const { takeLock } = require('../../skills/github-program-reconciler/scripts/programme-lock.cjs');
+    for (const until = performance.now() + waitMs; ;) {
+      try {
+        const lock = takeLock(`${this.#file}.lock`);
+        if (lock) return lock;
+      } catch (error) { if (!BUSY.has(error.code)) return null; }
+      if (performance.now() >= until) return null;
+      Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 20);
+    }
+  }
 }
 
 class TurnEnd {
@@ -384,12 +415,12 @@ class TurnEnd {
       const sessions = [...chosen.values()].map(entry => entry?.session);
       if (!sessions.every(Boolean)) return fail('Not saved: --check marks a session still at work, so it takes refs of session results only. Record any other entry without it.');
       const until = nowMs + hours * HOUR_MS;
-      if (!store.write({ ...previous, checks: { ...(previous.checks || {}), ...Object.fromEntries(sessions.map(hash => [hash, { at: nowMs, until, reason: why }])) } })) return fail(UNSAVED);
+      if (!store.update(now => ({ ...(now || previous), checks: { ...((now || previous).checks || {}), ...Object.fromEntries(sessions.map(hash => [hash, { at: nowMs, until, reason: why }])) } }))) return fail(UNSAVED);
       stdout.write(`Saved: ${sessions.length} ${sessions.length === 1 ? 'session is' : 'sessions are'} still at work (${why}). This check lists ${sessions.length === 1 ? 'it' : 'each'} again at ${new Date(until).toISOString().slice(0, 16)}Z, or sooner once it returns its work or asks something.\n`);
       return 0;
     }
-    const waits = { ...(previous.waits || {}), ...Object.fromEntries([...chosen].map(([hash, entry]) => [hash, { at: nowMs, reason: why, ...(entry?.fact ? { fact: entry.fact } : {}) }])) };
-    if (!store.write({ ...previous, waits })) return fail(UNSAVED);
+    const waits = Object.fromEntries([...chosen].map(([hash, entry]) => [hash, { at: nowMs, reason: why, ...(entry?.fact ? { fact: entry.fact } : {}) }]));
+    if (!store.update(now => ({ ...(now || previous), waits: { ...((now || previous).waits || {}), ...waits } }))) return fail(UNSAVED);
     stdout.write(`Saved: ${chosen.size} ${chosen.size === 1 ? 'entry waits' : 'entries wait'} (${why}), for 24 hours or until ${chosen.size === 1 ? 'it changes' : 'they change'}.\n`);
     return 0;
   }
