@@ -88,6 +88,12 @@ const TABLE = {
     ['what it was raised for went away and something else came, the step never set', () => { const fx = fixture(); fx.step('Controller: wait'); fx.openPr(60); fx.id = fx.raised('NEXT_ACTION_STALE').id; answer(fx, `ack --finding ${fx.id}`, '--next', 'later');
       Object.assign(fx.github.prs.get(60), { state: 'CLOSED', closedAt: fx.now() }); fx.openPr(61); fx.later(25 * HOUR); fx.raised('NEXT_ACTION_STALE'); return answer(fx, `ack --finding ${fx.id}`, '--next', 'later'); }, 'refused'],
     ['a disposed one with another event on the same step', () => { const fx = stale(); fx.ok(`dispose --finding ${fx.id}`, '--reason', 'known'); fx.verdict(60, 'PASS'); fx.raised('NEXT_ACTION_STALE'); return fx.entry('NEXT_ACTION_STALE').state; }, 'disposed'],
+    ['another task\'s step was set', () => after(fx => { fx.later(MINUTE); fx.patch(doc => { doc.next_action = 'Executor: go on'; }, 31); fx.verdict(60, 'PASS'); fx.raised('NEXT_ACTION_STALE'); }), 'refused'],
+    ['its blockers were rewritten and the step was not', () => after(fx => { blocked(fx, ['task #31: first']); fx.raised('NEXT_ACTION_STALE'); blocked(fx, []); fx.raised('NEXT_ACTION_STALE'); }), 'refused'],
+    ['its step was set and went stale with no pass, then the running ack was put in other words', () => { const fx = stale(); fx.ack(); fx.step('Executor: fix round'); fx.verdict(60, 'PASS'); fx.ok(`ack --finding ${fx.id}`, '--next', 'after tea'); fx.later(25 * HOUR); fx.raised('NEXT_ACTION_STALE'); return fx.ack(); }, 'refused'],
+    // The other way round: these did clear, and must not be held to the earlier answer.
+    ['a disposed one whose step was set, a quiet pass, and stale again', () => { const fx = stale(); fx.ok(`dispose --finding ${fx.id}`, '--reason', 'known'); fx.step('Executor: fix round'); fx.raised('NEXT_ACTION_STALE'); fx.verdict(60, 'PASS'); fx.raised('NEXT_ACTION_STALE'); return fx.entry('NEXT_ACTION_STALE').state; }, 'new'],
+    ['its step was set, and the pass between could not list the open pull requests', () => after(fx => { fx.step('Executor: fix round'); fx.fails = (method, endpoint, body) => /pulls\?state=/.test(endpoint) || /pullRequests\(/.test(body?.query || ''); fx.raised('NEXT_ACTION_STALE'); fx.fails = () => false; fx.verdict(60, 'PASS'); fx.raised('NEXT_ACTION_STALE'); }), 'taken'],
     ['an ack still running with another event on the same step', () => { const fx = stale(); fx.ack(); fx.verdict(60, 'PASS'); return fx.raised('NEXT_ACTION_STALE').state; }, 'acknowledged'],
   ],
   'a dispose of rows or a board row goes through': [
@@ -112,7 +118,17 @@ const TABLE = {
     ['names it beside another it calls PR', () => alone(record('PR #61, and #60 too\n\nRows: 1')), '60 several'],
     ['lower case', () => alone(record('pr #60 built it\n\nRows: 1')), '60 unnamed'],
     ['an author association this copy does not know', () => alone(record('PR #60\n\nRows: 1'), { association: 'VISITOR' }), '60 author'],
+    ['names no pull request at all', () => alone(record('row 1 is built\n\nRows: 1')), '60 unnamed'],
+    ['no hash, as rows records here have been written', () => alone(`Rows record for merged PR 60.\n\nRows #${TASK}: 1`), '60 untagged'],
+    ['the hash run into the word', () => alone(record('PR#60\n\nRows: 1')), '60 unnamed'],
+    ['in full words with no hash', () => alone(record('pull request 60 built it\n\nRows: 1')), '60 unnamed'],
+    ['the task number run into the word', () => alone(record(`PR #60\n\nRows#${TASK}: 1`)), '60 unreadable'],
+    ['one that names none after one that names it', () => noted(fx => say(fx, record('row 2 is built\n\nRows: 2'))), '60 untagged'],
     // Not about this pull request or this task: saying it was not counted for it would be false.
+    ['another number alone', () => alone(record('#61 built it\n\nRows: 1')), 'nothing'],
+    ['a row dropped, which needs no pull request named', () => alone(record('row 2 goes\n\nRows: 2 (dropped)')), 'nothing'],
+    ['a plan from before the merge that names none', () => { const fx = fixture(); fx.openPr(60); say(fx, `The next slice\n\nRows #${TASK}: 1`); fx.merge(60); return notes(fx); }, 'nothing'],
+    ['a stranger\'s that names none', () => alone(record('row 1 is built\n\nRows: 1'), { association: 'NONE' }), 'nothing'],
     ['a longer number', () => alone(record('PR #600 built it\n\nRows: 1')), 'nothing'],
     ['another repository\'s pull request', () => alone(record('https://github.com/acme/other/pull/60 and acme/other#60\n\nRows: 1')), 'nothing'],
     ['rows of another task alone', () => alone('PR #60\n\nRows #31: 1'), 'nothing'],

@@ -43,30 +43,41 @@ class RowRecords {
   claim(pr) { return this.newest(pr)?.claim || null; }
 
   // The newest comment with a rows line for this task and that pull request that is not counted, and the one reason:
-  // { pr, why, url }, or null with none, or with a counted record after it. One from an account that can write here comes
-  // before any other's, so nobody else's comment hides it.
+  // { pr, why, url }, or null with none, or with a counted record after it. One that names the pull request comes before one
+  // that names none, and one from an account that can write here before any other's, so neither is hidden.
   passedOver(pr) {
     const counted = this.newest(pr)?.entry;
     const found = this.comments.filter(comment => !counted || oldestFirst(comment, counted) > 0)
       .map(comment => ({ comment, why: this.reason(comment, pr) })).filter(entry => entry.why);
-    const last = found.filter(entry => entry.why !== 'author').at(-1) || found.at(-1);
+    const own = found.filter(entry => entry.why !== 'author');
+    const last = own.filter(entry => this.about(entry.comment, pr) === 'this').at(-1) || own.at(-1) || found.at(-1);
     return last ? { pr: pr.number, why: last.why, url: `https://github.com/${this.repository}/issues/${this.issue}#issuecomment-${last.comment.id}` } : null;
   }
 
+  // What a comment is about by the numbers in it: 'this' pull request in any form (`PR #60`, `PR 60`, `#60`, its link),
+  // 'other' for another number alone, or 'none' when it holds none but the task's own.
+  about(comment, pr) {
+    const text = String(comment.body ?? ''), here = this.repository.replace(/[.]/g, '\\.');
+    if (new RegExp(`(?:(?<![\\w/&])#|\\b(?:PR|pull request) ?#?|github\\.com/${here}/pull/)${pr.number}(?!\\d)`, 'i').test(text)) return 'this';
+    const numbers = [...text.matchAll(/#(\d+)|\b(?:PR|pull request)s? ?(\d+)|\/pull\/(\d+)/gi)].map(match => Number(match[1] ?? match[2] ?? match[3]));
+    return numbers.some(number => number !== this.issue) ? 'other' : 'none';
+  }
+
   // Why one comment is not counted for the pull request; null when it is, or is about something else: no rows line for
-  // this task, or another pull request alone. What a new comment alone puts right comes first.
+  // this task, or another number alone. What a new comment alone puts right comes first. One that names no pull request
+  // at all is said only when it reads as a claim made since the merge: a row dropped or moved needs none named.
   reason(comment, pr) {
     if (isArchiveComment(comment.body)) return null;
     const { text } = splitTag(comment.body);
-    const lines = this.rows.rowsLines(text).map(line => ({ parsed: this.rows.parseRowsLine(line, { record: true }), task: /^Rows(?: #(\d+))?\s*:/.exec(line) }))
+    const lines = this.rows.rowsLines(text).map(line => ({ parsed: this.rows.parseRowsLine(line, { record: true }), task: /^Rows(?:\s*#?(\d+))?\s*:/.exec(line) }))
       .filter(({ parsed, task }) => (parsed ? [null, this.issue].includes(parsed.task) : task && [undefined, String(this.issue)].includes(task[1])));
     if (!lines.length) return null;
     const named = new Set([...text.matchAll(/\bPR #(\d+)\b/g)].map(match => Number(match[1])));
-    const here = this.repository.replace(/[.]/g, '\\.');
-    const mentioned = new RegExp(`(?:(?<![\\w/&])#|\\bPR |github\\.com/${here}/pull/)${pr.number}(?!\\d)`, 'i').test(comment.body);
-    if (!named.has(pr.number) && !mentioned) return null;
-    if (!this.writers.has(comment) || isBot(comment)) return 'author';
-    if (time(comment.created_at) < time(pr.merged_at)) return 'early';
+    const about = this.about(comment, pr), writer = this.writers.has(comment) && !isBot(comment), early = time(comment.created_at) < time(pr.merged_at);
+    if (about === 'other') return null;
+    if (about === 'none') return writer && !early && lines.some(({ parsed }) => parsed && (parsed.none || parsed.items.some(item => ['done', 'part', 'undo'].includes(item.kind)))) ? 'unnamed' : null;
+    if (!writer) return 'author';
+    if (early) return 'early';
     if (!this.recorded.has(String(comment.id))) return 'untagged';
     if (named.size > (named.has(pr.number) ? 1 : 0)) return 'several';
     if (!named.has(pr.number)) return 'unnamed';

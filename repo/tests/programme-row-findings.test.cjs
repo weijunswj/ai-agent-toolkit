@@ -645,7 +645,7 @@ test('red-first (#1808 S2 G2 L1): a dispose answers the merges it saw; a PR that
 // body decides. Red on 2f3576b: L3-1 and L3-2 raised nothing.
 test('PR 1888 G2 L3: a record stands in for a merged PR only when it names that PR alone and was made after its merge', () => {
   const at = text => Date.parse(text);
-  const passed = (pr, why) => `a comment with a rows line was found for PR #${pr} but not counted, since ${why}: https://github.com/acme/app/issues/30#issuecomment-7000000003`;
+  const passed = (pr, why) => `a comment with a rows line was found but not counted for PR #${pr}, since ${why}: https://github.com/acme/app/issues/30#issuecomment-7000000003`;
   const run = (records, prs = [[60, null, '2026-12-02T01:00:00Z']]) => {
     const fx = fixture({ page: pageOf([[true, 'Row A'], [false, 'Row B']]) });
     for (const [number, rows, mergedAt] of prs) fx.pr(number, rows, { mergedAt, ...(rows === null ? { body: 'Refs #30' } : {}) });

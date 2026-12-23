@@ -48,7 +48,7 @@ const NOT_COUNTED = {
 const COMMENT_URL = /^https:\/\/github\.com\/[A-Za-z0-9_-]{1,39}\/[A-Za-z0-9._-]{1,100}\/issues\/[1-9][0-9]{0,8}#issuecomment-[1-9][0-9]{0,15}$/;
 const isNote = note => shaped(note, { pr: isNumber, why: why => Object.hasOwn(NOT_COUNTED, why), url: url => typeof url === 'string' && COMMENT_URL.test(url) });
 const UNREAD_COMMENTS = "the task's comments could not be read last time, so whether one records its rows is not known";
-const noteTexts = value => [...(value.notes || []).map(note => `a comment with a rows line was found for PR #${note.pr} but not counted, since ${NOT_COUNTED[note.why](note)}: ${note.url}`),
+const noteTexts = value => [...(value.notes || []).map(note => `a comment with a rows line was found but not counted for PR #${note.pr}, since ${NOT_COUNTED[note.why](note)}: ${note.url}`),
   ...(value.comments ? [UNREAD_COMMENTS] : [])];
 // The same facts without either, for a binding below that release: `value` itself when it holds neither.
 function withoutNotes(value) {
