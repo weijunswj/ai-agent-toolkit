@@ -100,7 +100,7 @@ test('row 149: land refuses a train GitHub does not call ready to merge, naming 
   assert.equal(blocked.ok, false);
   assert.equal(blocked.merge, null);
   assert.equal(blocked.problems.length, 1, blocked.problems.join('\n'));
-  assert.match(blocked.problems[0], new RegExp(`^GitHub does not call train #50 ready to merge at ${short} \\(blocked\\) though its listed checks passed: .*\\(gh pr checks 50 names it\\)\\. Once it passes, land again; else the train needs a new head, so it takes joiners again: run find .* build --manifest .* --branch toolkit-train/one-r2 --replaces 50 `));
+  assert.match(blocked.problems[0], new RegExp(`^GitHub does not call train #50 ready to merge at ${short} \\(blocked\\) though its listed checks passed: another rule of GitHub's holds it, which its pull request page names \\(https://github\\.com/example/repo/pull/50\\): a check the merged binding does not list \\(gh pr checks 50 shows it\\), or one that is no check, such as code quality, a review or an open conversation\\. Clear it there, then land again; if only a new head can clear it, the train takes joiners again: run find .* build --manifest .* --branch toolkit-train/one-r2 --replaces 50 `));
   assert.match(land('behind').problems[0], /\(the default branch moved past it\): fetch, then run catchup on its branch \(node ".*" catchup --manifest .* --branch toolkit-train\/one\) and push it/);
   assert.deepEqual(land(null).problems, [`GitHub does not call train #50 ready to merge at ${short} (its answer could not be read): run land again shortly`]);
   // Its own checks still running is the one reason named: GitHub blocks it for the same one.

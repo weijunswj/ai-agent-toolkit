@@ -125,6 +125,7 @@ const TOOLKIT = Object.freeze([
   [/^repo\/scripts\/toolkit-merge-train-closing\.cjs$/, 'the merge train\'s check of closing words it would carry to main'],
   [/^repo\/scripts\/toolkit-merge-train-catchup\.cjs$/, 'the merge train\'s catch-up, which rewrites its one version bump'],
   [/^repo\/scripts\/toolkit-merge-train-replace\.cjs$/, 'the merge train step that closes the train pull request it replaces'],
+  [/^repo\/scripts\/toolkit-merge-train-move\.cjs$/, 'the merge train step that moves its branch and writes its manifest together'],
   [/^repo\/scripts\/toolkit-merge-train-stack\.cjs$/, 'the merge train\'s judge of a stacked train from the train below it'],
   [/^repo\/scripts\/toolkit-rebump-(?:prs|report)\.cjs$/, 'the re-bump scripts that run with the push key'],
   [/^repo\/scripts\/toolkit-rebump-action\.sh$/, 'the re-bump scripts that run with the push key'],

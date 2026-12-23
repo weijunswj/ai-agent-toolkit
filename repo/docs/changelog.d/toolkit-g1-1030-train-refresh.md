@@ -2,7 +2,7 @@ Title: Merge trains keep up with main
 
 ### Added
 
-- **A rebuilt merge train closes the pull request it replaces:** `toolkit-merge-train.cjs close-replaced` closes the old train pull request with a comment naming the new one, once the new one is open and holds every member at the same or a newer reviewed head, or the reason one was left out is recorded. It closes nothing but the open train of the signed-in account that the rebuild named, never a member, and leaves the branch.
+- **A rebuilt merge train closes the pull request it replaces:** `toolkit-merge-train.cjs close-replaced` closes the old train pull request with a comment naming the new one, once the new one is open and holds every member at the same or a newer reviewed head, or the reason one was left out is recorded. It closes nothing but the open train of the signed-in account that the rebuild named, never a member or a train the new one stacks on, and leaves the branch.
 
 ### Changed
 
@@ -12,3 +12,4 @@ Title: Merge trains keep up with main
 ### Fixed
 
 - **A merge train GitHub blocks no longer reads as ready:** `find` and `land` read GitHub's own answer beside the repository's listed checks, so a check only GitHub requires counts too, and `land` names the way out.
+- **A merge train step that fails part way can be run again:** `build`, `join`, `catchup` and `eject` now change the train's branch and its manifest together or not at all.

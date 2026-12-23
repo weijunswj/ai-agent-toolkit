@@ -49,10 +49,10 @@ const CATCH_UP_FIRST = (branch, options) => `main moved past this train, so it c
 // Why land refuses a train whose listed checks passed while GitHub does not call its merge ready (`state`: REST
 // mergeable_state, null when it could not be read), and the way out of each. GitHub can require a check the merged
 // binding does not list, so its listed checks alone never make a train ready.
-function mergeStateLine(state, { pr, head, branch }, options) {
+function mergeStateLine(state, { pr, head, branch, repository }, options) {
   const at = `GitHub does not call train #${pr} ready to merge at ${head.slice(0, 12)}`;
   if (state === 'behind' || state === 'dirty') return `${at} (${state === 'dirty' ? 'it conflicts with the default branch' : 'the default branch moved past it'}): fetch, then ${CATCH_UP(options, branch)}`;
-  if (state === 'blocked') return `${at} (blocked) though its listed checks passed: a check GitHub requires and the merged binding does not list has not passed there (gh pr checks ${pr} names it). Once it passes, land again; else the train needs a new head, so it takes joiners again: run find for a ready pull request and join it, or ${rebuildLine(options.manifest, rebuildOf({ pr, branch }))}`;
+  if (state === 'blocked') return `${at} (blocked) though its listed checks passed: another rule of GitHub's holds it, which its pull request page names (https://github.com/${repository}/pull/${pr}): a check the merged binding does not list (gh pr checks ${pr} shows it), or one that is no check, such as code quality, a review or an open conversation. Clear it there, then land again; if only a new head can clear it, the train takes joiners again: run find for a ready pull request and join it, or ${rebuildLine(options.manifest, rebuildOf({ pr, branch }))}`;
   if (state === 'draft') return `${at}: it is a draft; mark it ready for review, then land again`;
   return `${at} (${state === 'unknown' ? 'it is still working that out' : state === null ? 'its answer could not be read' : `it says ${state}`}): run land again shortly`;
 }

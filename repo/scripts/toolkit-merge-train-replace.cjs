@@ -8,12 +8,16 @@
 //   - the new train's manifest names it as the train that build replaced (--replaces): no other number is taken;
 //   - it is an open train pull request of this repository, opened by the signed-in account, on the branch and at the
 //     head that build saw, and on no train's member list, so a member is never closed;
-//   - the new train pull request is another one: open, not a draft, opened by the same account, not based on the old
-//     train's branch, and its live head verifies as the train this manifest describes;
+//   - the new train pull request is another one: open, not a draft, opened by the same account, based on the default
+//     branch or on an open train that is neither the old one nor stacked on it, and its live head verifies as the train
+//     this manifest describes;
+//   - the new head holds none of the old train's own commits: a train stacked on the old one, or on a train above it,
+//     needs the old one open and replaces nothing;
 //   - every member of the old train (its body's table and its branch's own boarding merges) is on the new one, in the
 //     manifest and in the live body's table, at the same head or at a newer one whose review stands; one that is
 //     not must have landed already, or have the reason it was left out under the manifest's "ejected".
-// It then reads the old pull request once more, comments on it, naming the new one and every member, and closes it.
+// Judging takes a while, so it then reads both pull requests once more and closes nothing when either changed. Last, it
+// comments on the old one, naming the new one and every member, and closes it.
 // It never merges, and the old branch stays: deleting a branch is the owner's.
 
 const { spawnSync } = require('node:child_process');
@@ -24,18 +28,36 @@ const BOARDED = /^Merge train: board #([1-9]\d{0,8}) at [0-9a-f]{12}$/;
 const EJECTED = /^Train-Eject-PR: #([1-9]\d{0,8})$/m;
 const short = sha => String(sha).slice(0, 12);
 
+// Why the train at `head` holds commits of open train `old` ({ pr, branch, head }), so it stacks on that train or on one
+// above it and replaces nothing, or null. The old train may have moved on since the new one took its commits, so its
+// oldest own commit is looked for, not its head. The commits of the trains it stacks on itself (`trains`: the open
+// ones) are not its own: a rebuild may stack on those too.
+function stacksOn({ git, isAncestor }, cwd, { old, trains, main, head }) {
+  const below = [];
+  for (let base = trains.find(entry => entry.pr === old.pr)?.base; base;) {
+    const under = trains.find(entry => entry.branch === base && entry.pr !== old.pr && !below.includes(entry));
+    if (under) below.push(under);
+    base = under?.base;
+  }
+  const absent = [old, ...below].find(entry => git(cwd, ['cat-file', '-e', `${entry.head}^{commit}`], { allowFail: true }).status !== 0);
+  if (absent) return `#${absent.pr}'s head ${short(absent.head)} is not here: git fetch origin ${absent.branch}, then run this again`;
+  const own = git(cwd, ['rev-list', '--first-parent', old.head, ...[main, ...below.map(entry => entry.head)].map(sha => `^${sha}`)]).stdout.split('\n').filter(Boolean);
+  if (!own.length) return `--main holds train #${old.pr}'s head ${short(old.head)}, though that train is open: give the default branch as --main`;
+  return isAncestor(cwd, own.at(-1), head) ? `this train holds the commits of train #${old.pr}, the one --replaces names, so it stacks on that train and replaces nothing: rebuild it on the default branch (build --replaces ${old.pr} with no --onto, and no "onto" in its manifest)` : null;
+}
+
 // The three GitHub calls the close takes, through `gh api` (REST).
 class PullRequestCalls {
   #repository;
   #spawn;
   constructor(repository, { spawn = spawnSync } = {}) { this.#repository = repository; this.#spawn = spawn; }
 
-  // { state, head, merged } of pull request `number` now.
+  // { state, head, merged, draft, base, body } of pull request `number` now.
   read(number) { return PullRequestCalls.#facts(this.#call('GET', `pulls/${number}`)); }
   comment(number, body) { this.#call('POST', `issues/${number}/comments`, { body }); }
   close(number) { return PullRequestCalls.#facts(this.#call('PATCH', `pulls/${number}`, { state: 'closed' })); }
 
-  static #facts(pull) { return { state: pull.state, head: pull.head?.sha, merged: pull.merged === true }; }
+  static #facts(pull) { return { state: pull.state, head: pull.head?.sha, merged: pull.merged === true, draft: pull.draft === true, base: pull.base?.ref, body: pull.body }; }
 
   #call(method, path, body) {
     const args = ['api', '-X', method, `repos/${this.#repository}/${path}`, ...(body ? ['--input', '-'] : [])];
@@ -49,7 +71,7 @@ class TrainReplacement {
   #train;
   #calls;
 
-  // `train`: the merge train's own steps (toolkit-merge-train.cjs), { git, isAncestor, landing, resolve, stack, verify }.
+  // `train`: the merge train's own steps (toolkit-merge-train.cjs), { git, isAncestor, landing, resolve, stack, stackedOn, verify }.
   // `calls`: PullRequestCalls, or a test's stand-in.
   constructor({ train, calls }) { this.#train = train; this.#calls = calls; }
 
@@ -64,14 +86,26 @@ class TrainReplacement {
     if (problems.length) return refuse(problems);
     const { left, moved, problems: missing } = this.#members(cwd, manifest, pr, mainRef, file, survey);
     if (missing.length) return refuse(missing);
-    const now = this.#calls.read(old.pr);
-    if (now.state !== 'open' || now.merged || now.head !== old.head) return refuse([`#${old.pr} changed while this ran (${now.merged ? 'merged' : now.state} at ${short(now.head)}): look at it, then run this again`]);
     const comment = this.#comment(pr, { left, moved });
     // Said once: a run that stopped after the comment does not repeat it.
-    if (!survey.account.ownComments(survey.facts.comments(old.pr)).some(entry => entry.body === comment)) this.#calls.comment(old.pr, comment);
+    const said = survey.account.ownComments(survey.facts.comments(old.pr)).some(entry => entry.body === comment);
+    const changed = [old.pr, pr].map(number => this.#changed(survey.pulls.find(entry => entry.number === number))).filter(Boolean);
+    if (changed.length) return refuse(changed);
+    if (!said) this.#calls.comment(old.pr, comment);
     const after = this.#calls.close(old.pr);
     if (after.state !== 'closed') return refuse([`GitHub still shows #${old.pr} ${after.state}: run this again`]);
     return answer({ ok: true, closed: old.pr, comment, next: [`train #${old.pr} is closed and train #${pr} goes on in its place; the branch ${old.branch} stays (deleting a branch is the owner's)`] });
+  }
+
+  // Why `pull`, as the survey read it, is no longer what was judged, or null.
+  #changed(pull) {
+    const now = this.#calls.read(pull.number);
+    const rows = body => JSON.stringify(mergeTrainRows(body));
+    const what = now.merged || now.state !== 'open' || now.head !== pull.head.sha ? `${now.merged ? 'merged' : now.state} at ${short(now.head)}`
+      : now.base !== pull.base.ref ? `now based on ${now.base}`
+        : now.draft !== (pull.draft === true) ? `now ${now.draft ? 'a draft' : 'ready for review'}`
+          : rows(now.body) !== rows(pull.body) ? 'its body lists other members' : null;
+    return what && `#${pull.number} changed while this ran (${what}): look at it, then run this again`;
   }
 
   // Why the pull request the manifest replaces is not an open train of ours, as that build saw it.
@@ -90,17 +124,24 @@ class TrainReplacement {
   }
 
   // Why pull request `pr` is not the open train this manifest describes.
-  #newProblems(cwd, manifest, pr, mainRef, { pulls, trains, account }) {
-    const { git, isAncestor, resolve, stack, verify } = this.#train;
+  #newProblems(cwd, manifest, pr, mainRef, { pulls, trains, account, branch }) {
+    const { git, isAncestor, resolve, stack, stackedOn, verify } = this.#train;
+    const old = manifest.replaces;
     const pull = pulls.find(entry => entry.number === pr);
     if (!pull) return [`the new train pull request #${pr} is not open here: open it first`];
     if (!trains.some(entry => entry.pr === pr) || !account.opened(pull)) return [`#${pr} is no open train pull request ${account.login} opened here: give it the body from body`];
     if (pull.draft) return [`the new train pull request #${pr} is a draft: mark it ready for review first`];
-    if (pull.base.ref === manifest.replaces.branch) return [`the new train pull request #${pr} is based on ${pull.base.ref}, the branch of the train it replaces`];
+    const based = `the new train pull request #${pr} is based on ${pull.base.ref}`;
+    if (pull.base.ref === old.branch) return [`${based}, the branch of the train it replaces`];
+    const above = stackedOn(trains, old.branch).find(entry => entry.branch === pull.base.ref);
+    if (above) return [`${based}, the branch of train #${above.pr}, which stacks on the train it replaces`];
+    if (pull.base.ref !== branch && !trains.some(entry => entry.pr !== pr && entry.branch === pull.base.ref)) return [`${based}, which is neither ${branch} nor the branch of an open train: change its base first (gh pr edit ${pr} --base ${branch})`];
     const head = pull.head.sha;
     if (!SHA.test(head || '') || git(cwd, ['cat-file', '-e', `${head}^{commit}`], { allowFail: true }).status !== 0) return [`#${pr}'s head ${short(head)} is not here: git fetch origin ${pull.head.ref}, then run this again`];
     // Judged from the main it holds, or a stacked one from the train below, so a main that moved on since holds nothing up.
     const main = resolve(cwd, mainRef, '--main');
+    const holds = stacksOn(this.#train, cwd, { old, trains, main, head });
+    if (holds) return [holds];
     const judged = stack.judged(cwd, manifest, main, head);
     const base = judged.stacked ? stack.base(cwd, judged, main, null, 'close-replaced') : isAncestor(cwd, main, head) ? main : git(cwd, ['merge-base', main, head]).stdout;
     const checked = verify(cwd, judged, { main: base, head, stackedNoBump: true });
@@ -113,7 +154,6 @@ class TrainReplacement {
     const { pulls } = survey;
     const main = resolve(cwd, mainRef, '--main');
     const old = manifest.replaces;
-    if (git(cwd, ['cat-file', '-e', `${old.head}^{commit}`], { allowFail: true }).status !== 0) return { problems: [`#${old.pr}'s head ${short(old.head)} is not here: git fetch origin ${old.branch}, then run this again`] };
     const bodyOf = number => pulls.find(entry => entry.number === number).body;
     // A stacked train's branch also holds the boardings of the open train below, which that train's own table lists.
     const elsewhere = new Set(survey.trains.filter(entry => ![old.pr, pr].includes(entry.pr)).flatMap(entry => mergeTrainRows(bodyOf(entry.pr)).map(row => row.pr)));
@@ -170,4 +210,4 @@ class TrainReplacement {
   }
 }
 
-module.exports = { PullRequestCalls, TrainReplacement };
+module.exports = { PullRequestCalls, stacksOn, TrainReplacement };

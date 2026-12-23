@@ -11,15 +11,14 @@
 // included, refuses, and so does a train that does not verify before or after. The way out is then a
 // rebuild on main on a new branch (build --replaces).
 //
-// A refusal leaves the branch and the manifest as they were.
-
-const fs = require('node:fs');
+// A refusal leaves the branch and the manifest as they were, and so does a branch or a manifest file that cannot be
+// written (toolkit-merge-train-move.cjs).
 
 class TrainCatchup {
   #train;
 
   // `train`: the merge train's own steps (toolkit-merge-train.cjs), { git, resolve, isAncestor, inScratchTree,
-  // cleanMergeTree, commitBump, landing, landingEquivalence, merges, recordedReverts, rebuildHint, trainBranch,
+  // cleanMergeTree, commitBump, landing, landingEquivalence, merges, moveTrain, recordedReverts, rebuildHint, trainBranch,
   // trainBump, verify, fail(message) }.
   constructor(train) { this.#train = train; }
 
@@ -40,7 +39,7 @@ class TrainCatchup {
   }
 
   #stacked(cwd, manifest, options, { branch, start, main }) {
-    const { git, inScratchTree, merges, landingEquivalence } = this.#train;
+    const { git, inScratchTree, merges, moveTrain, landingEquivalence } = this.#train;
     const refuse = (problems, extra = {}) => ({ ok: false, branch, head: start, main, ...extra, problems });
     return inScratchTree(cwd, start, tree => {
       const merged = merges.merge(tree, main, this.#message(main), { catchUp: true });
@@ -52,14 +51,13 @@ class TrainCatchup {
       const head = git(tree, ['rev-parse', 'HEAD']).stdout;
       const unequal = landingEquivalence(cwd, manifest, main, head, true);
       if (unequal.length) return refuse(['nothing was caught up', ...unequal], { level });
-      git(cwd, ['branch', '--force', branch, head]);
-      if (manifest.stacked || manifest.onto || rebuilt) this.#save({ ...manifest, ...rebuilt }, options);
+      moveTrain(cwd, branch, head, this.#onMain({ ...manifest, ...rebuilt }), manifest.stacked || manifest.onto || rebuilt ? options.out || options.manifest : null);
       return { ok: true, branch, head, main, level, bump };
     });
   }
 
   #bumped(cwd, manifest, options, { branch, start, main, bump: old }) {
-    const { git, cleanMergeTree, inScratchTree, merges, rebuildHint, verify } = this.#train;
+    const { git, cleanMergeTree, inScratchTree, merges, moveTrain, rebuildHint, verify } = this.#train;
     const refuse = (...problems) => ({ ok: false, branch, head: start, main, problems: ['nothing was caught up', ...problems] });
     // Its bump says the train stands on main already, whatever a manifest left behind says of a train below.
     const own = this.#onMain(manifest);
@@ -81,8 +79,7 @@ class TrainCatchup {
       // Every member at its reviewed head, main in by Git's own merge, one bump at the end, equal to a fresh build.
       const after = verify(cwd, caught, { main, head });
       if (!after.ok) return refuse(...after.problems);
-      this.#save(caught, options);
-      git(cwd, ['branch', '--force', branch, head]);
+      moveTrain(cwd, branch, head, caught, options.out || options.manifest);
       return { ok: true, branch, head, main, level, bump, reverts: [revert],
         next: [`push ${branch} (no force: it only moved forward), so its CI runs on the new head; the train's pull request and every member's reviewed head stay as they are, and an owner's OK for the old head does not cover the new one`] };
     });
@@ -99,11 +96,6 @@ class TrainCatchup {
   // Caught up on main with its bump, the train is no longer stacked, so land no longer refuses it. The train
   // it stacked onto has landed, so "onto" goes too: a later rebuild starts from main.
   #onMain({ stacked, onto, ...rest }) { return rest; }
-
-  #save(manifest, options) {
-    const file = options.out || options.manifest;
-    if (file) fs.writeFileSync(file, `${JSON.stringify(this.#onMain(manifest), null, 2)}\n`);
-  }
 }
 
 module.exports = { TrainCatchup };
