@@ -7,7 +7,8 @@ const fs = require('node:fs');
 const path = require('node:path');
 const test = require('node:test');
 
-const { repoRoot, setup, tmpRoot, writeJson, expectedVersion, installedList, runSetup, writeFakeClaude, readFakeClaudeState } = require('./support/claude-plugin-run.cjs');
+const { repoRoot, setup, tmpRoot, writeJson, expectedVersion, installedList, runSetup, writeFakeClaude, readFakeClaudeState, listWhileHalfWritten } = require('./support/claude-plugin-run.cjs');
+const { readWhole, writeWhole } = require('./support/whole-file.cjs');
 const { controllerFiles } = require('./support/controller-text.cjs');
 
 test('Claude Toolkit plugin source validates manifest and marketplace wrapper', () => {
@@ -570,17 +571,20 @@ test('Claude Toolkit plugin update that exits but never verifies falls back to r
   const fakeClaude = writeFakeClaude(stateDir, {
     initialInstalled: true,
     installedVersion: '2.3.0',
-    updateSilentNoop: true
+    updateSilentNoop: true,
+    installDelayMs: 2000
   });
 
+  // The short limit is the update's. The reinstall takes longer than that, as on a busy computer, and must
+  // still finish. It ends the wait itself, so its own long limit costs nothing.
   const env = { ...process.env, CLAUDE_TOOLKIT_CLAUDE_PLUGIN_MUTATION_DEADLINE_MS: '1500', CLAUDE_TOOLKIT_CLAUDE_PLUGIN_MUTATION_POLL_MS: '50' };
-  const writeResult = runSetup('--write', fakeClaude, [], { env });
+  const writeResult = runSetup('--write', fakeClaude, [], { env, reinstallDeadlineMs: 25000 });
   assert.equal(writeResult.status, 0, writeResult.stderr);
   const summary = JSON.parse(writeResult.stdout);
   assert.equal(summary.ok, true);
   assert.equal(summary.version, expectedVersion());
   assert.ok(
-    summary.warnings.some((warning) => /plugin update did not produce a verified current install before its deadline, falling back to uninstall \+ reinstall/i.test(warning)),
+    summary.warnings.some((warning) => /plugin update did not produce a verified current install before its deadline, falling back to uninstall \+ reinstall: .* within 1500ms/i.test(warning)),
     summary.warnings.join('\n')
   );
 
@@ -589,6 +593,75 @@ test('Claude Toolkit plugin update that exits but never verifies falls back to r
   assert.equal(state.installed, true);
   assert.ok(state.uninstallCount >= 1, 'fallback must uninstall the stale install first');
   assert.ok(state.installCount >= 1, 'fallback must reinstall through the marketplace path');
+});
+
+test('a plugin list read while an update is half-way writing its state sees the state whole', async () => {
+  const stateDir = tmpRoot();
+  const fakeClaude = writeFakeClaude(stateDir, { initialInstalled: true, installedVersion: '2.3.0' });
+  const { during, after } = await listWhileHalfWritten(fakeClaude, ['update', setup.pluginId()], 'state.json');
+  assert.equal(during.status, 0, during.stderr);
+  assert.equal(JSON.parse(during.stdout).installed[0].version, '2.3.0');
+  assert.equal(JSON.parse(after.stdout).installed[0].version, expectedVersion());
+});
+
+// What the shared fixtures above still refuse: each row meets the condition the fixture lets pass, and is wrong.
+const refusal = (code) => Object.assign(new Error(code), { code });
+const HELD_FILE_ROWS = [
+  ['a file refused for good is an error, not a wait without end', (t, file) => {
+    let clock = 0;
+    t.mock.method(Date, 'now', () => (clock += 3000));
+    t.mock.method(fs, 'renameSync', () => { throw refusal('EPERM'); });
+    assert.throws(() => writeWhole(file, 'new'), { code: 'EPERM' });
+    assert.equal(fs.readFileSync(file, 'utf8'), 'old');
+  }],
+  ['a file gone behind a refusal that passes is an error', (t, file) => {
+    const answers = ['EBUSY', 'ENOENT'];
+    t.mock.method(fs, 'readFileSync', () => { throw refusal(answers.shift()); });
+    assert.throws(() => readWhole(file), { code: process.platform === 'win32' ? 'ENOENT' : 'EBUSY' });
+  }],
+  ["another program's unfinished file beside it is neither read nor touched", (t, file) => {
+    fs.writeFileSync(`${file}.1.tmp`, 'hal');
+    assert.equal(readWhole(file), 'old');
+    writeWhole(file, 'new');
+    assert.equal(readWhole(file), 'new');
+    assert.equal(fs.readFileSync(`${file}.1.tmp`, 'utf8'), 'hal');
+  }],
+  ['a file that is not there is an error at once', (t, file) => {
+    fs.rmSync(file);
+    assert.throws(() => readWhole(file), { code: 'ENOENT' });
+  }],
+];
+for (const [name, check] of HELD_FILE_ROWS) {
+  test(`the file the stand-in programs share: ${name}`, (t) => {
+    const file = path.join(tmpRoot(), 'state.json');
+    fs.writeFileSync(file, 'old');
+    check(t, file);
+  });
+}
+
+// The reinstall's own limit still ends a reinstall that does not come good, and leaves the update's limit short.
+// A command that ends by itself gets a long limit, so a busy computer cannot make the limit end it first.
+for (const [name, fakeOptions, [updateMs, reinstallMs], expected] of [
+  ['never lands', { installNeverLands: true }, [1500, 1000], /plugin install .* did not produce a verified install within 1000ms.*is not installed/],
+  ['fails behind an update that failed', { failUpdate: true, updateSilentNoop: false, failInstall: true }, [25000, 25000], /plugin install .* exited with 1; .*is not installed/],
+  ['lands but its plugin list is never readable', { failListTimes: 1000 }, [1500, 1000], /plugin install .* did not produce a verified install within 1000ms/],
+]) {
+  test(`a reinstall with a limit of its own that ${name} still fails setup`, () => {
+    const fakeClaude = writeFakeClaude(tmpRoot(), { initialInstalled: true, installedVersion: '2.3.0', updateSilentNoop: true, ...fakeOptions });
+    const env = { ...process.env, CLAUDE_TOOLKIT_CLAUDE_PLUGIN_MUTATION_DEADLINE_MS: String(updateMs), CLAUDE_TOOLKIT_CLAUDE_PLUGIN_MUTATION_POLL_MS: '50' };
+    const result = runSetup('--write', fakeClaude, [], { env, reinstallDeadlineMs: reinstallMs });
+    assert.equal(result.status, 1, result.stdout);
+    assert.match(result.stderr, expected);
+  });
+}
+
+test('the half-way read fails, and does not wait for ever, when nothing is written half-way', async () => {
+  const fake = () => writeFakeClaude(tmpRoot(), { initialInstalled: true, failUpdate: true });
+  const update = ['update', setup.pluginId()];
+  await assert.rejects(listWhileHalfWritten(fake(), ['list'], 'state.json'), /ended with 0 and never wrote state\.json/);
+  await assert.rejects(listWhileHalfWritten(fake(), update, 'state.json'), /ended with 1 and never wrote state\.json/);
+  await assert.rejects(listWhileHalfWritten(fake(), ['uninstall', setup.pluginId()], 'other.json'), /ended with 0 and never wrote other\.json/);
+  await assert.rejects(listWhileHalfWritten(fake(), update, 'state.json', process.env, path.join(tmpRoot(), 'no-such-node')), /could not start \(ENOENT\)/);
 });
 
 test('Claude Toolkit plugin mutation polling tolerates transient plugin list failures until verification succeeds', () => {
