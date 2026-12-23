@@ -57,10 +57,12 @@ class RowRecords {
   // What a comment is about by the numbers in it: 'this' pull request in any form (`PR #60`, `PR 60`, `#60`, its link),
   // 'other' for another number alone, or 'none' when it holds none but the task's own.
   about(comment, pr) {
-    const text = String(comment.body ?? ''), here = this.repository.replace(/[.]/g, '\\.');
-    if (new RegExp(`(?:(?<![\\w/&])#|\\b(?:PR|pull request) ?#?|github\\.com/${here}/pull/)${pr.number}(?!\\d)`, 'i').test(text)) return 'this';
-    const numbers = [...text.matchAll(/#(\d+)|\b(?:PR|pull request)s? ?(\d+)|\/pull\/(\d+)/gi)].map(match => Number(match[1] ?? match[2] ?? match[3]));
-    return numbers.some(number => number !== this.issue) ? 'other' : 'none';
+    const text = String(comment.body ?? ''), here = this.repository.toLowerCase();
+    const said = [...text.matchAll(/(?<![\w/&])#(\d+)|\b(?:PR|pull request)s? ?#?(\d+)|github\.com\/([\w.-]+\/[\w.-]+)\/pull\/(\d+)/gi)]
+      .filter(([, , , repository]) => !repository || repository.toLowerCase() === here).map(([, hash, word, , link]) => Number(hash ?? word ?? link));
+    if (said.includes(pr.number)) return 'this';
+    const elsewhere = [...text.matchAll(/#(\d+)|\/pull\/(\d+)/g)].map(([, hash, link]) => Number(hash ?? link));
+    return [...said, ...elsewhere].some(number => number !== this.issue) ? 'other' : 'none';
   }
 
   // Why one comment is not counted for the pull request; null when it is, or is about something else: no rows line for
