@@ -1268,6 +1268,54 @@
       "reason": "Windows-only behaviour (Windows only); the test runs on the Windows leg"
     },
     {
+      "file": "repo/tests/toolkit-codex-launch-check.test.cjs",
+      "test": "AT28: a Codex that has ended is sent no stop: it answered, and another program holds its pipes",
+      "systems": [
+        "linux"
+      ],
+      "reason": "Windows-only behaviour (a stop sent by process number); the test runs on the Windows leg"
+    },
+    {
+      "file": "repo/tests/toolkit-codex-launch-check.test.cjs",
+      "test": "AT28: a Codex that has ended is sent no stop: it never answered, and another program holds its pipes",
+      "systems": [
+        "linux"
+      ],
+      "reason": "Windows-only behaviour (a stop sent by process number); the test runs on the Windows leg"
+    },
+    {
+      "file": "repo/tests/toolkit-codex-launch-check.test.cjs",
+      "test": "AT28: a Codex that has not ended is still stopped: plain: it never answers",
+      "systems": [
+        "linux"
+      ],
+      "reason": "Windows-only behaviour (a stop sent by process number); the test runs on the Windows leg"
+    },
+    {
+      "file": "repo/tests/toolkit-codex-launch-check.test.cjs",
+      "test": "AT28: a Codex that has not ended is still stopped: it answered and stays",
+      "systems": [
+        "linux"
+      ],
+      "reason": "Windows-only behaviour (a stop sent by process number); the test runs on the Windows leg"
+    },
+    {
+      "file": "repo/tests/toolkit-codex-launch-check.test.cjs",
+      "test": "AT28: a Codex that has not ended is still stopped: a second one is open, and the first has ended",
+      "systems": [
+        "linux"
+      ],
+      "reason": "Windows-only behaviour (a stop sent by process number); the test runs on the Windows leg"
+    },
+    {
+      "file": "repo/tests/toolkit-codex-launch-check.test.cjs",
+      "test": "AT28: a Codex that has not ended is still stopped: its answer cannot be read",
+      "systems": [
+        "linux"
+      ],
+      "reason": "Windows-only behaviour (a stop sent by process number); the test runs on the Windows leg"
+    },
+    {
       "file": "repo/tests/toolkit-controller-settings.test.cjs",
       "test": "a linked settings file stays a link",
       "systems": [

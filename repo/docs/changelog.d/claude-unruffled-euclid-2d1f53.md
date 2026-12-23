@@ -1,0 +1,4 @@
+### Fixed
+
+- **Toolkit no longer ends an unrelated program on Windows when it stops a Codex helper process:** after asking Codex to check its settings, Toolkit could send a stop to the process number of a Codex that had already ended. Windows may have given that number to another program, which then closed with no message. The stop now goes only to a Codex that is still running.
+- **Codex plugin setup no longer calls a good install failed when the plugin list is slow:** when setup's time limit ran out while Codex was still answering its plugin list, and that answer then failed, setup reported a finished install as failed. It now reads the list once more before it decides, and it no longer warns that an install which had ended did not exit cleanly. Setup's own outer time limit for this step grows from 3 to 7 minutes to allow for that read.

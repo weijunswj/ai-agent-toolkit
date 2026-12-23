@@ -939,6 +939,12 @@ function pluginAddPollMs() {
   return positiveIntEnv('CODEX_TOOLKIT_CODEX_PLUGIN_ADD_POLL_MS', 500);
 }
 
+// The outer limit for one --write run: the add's own deadline, the two plugin lists that may follow
+// it (the one under way when it passes and the one read after that), and a minute for the other steps.
+function writeBudgetMs() {
+  return pluginAddDeadlineMs() + 2 * commandTimeoutMs() + 60000;
+}
+
 function codexSpawnParts(command, args) {
   return directSpawnParts(command, args, { label: 'Codex CLI', searchPastRefused: true });
 }
@@ -1699,7 +1705,9 @@ function nextStepsForState(state) {
 
 // One `codex plugin add` run: start the add command detached, then poll the installed
 // plugin list until the Toolkit install verifies, the add command fails, or the deadline
-// passes. Verified installed state is the source of truth, not the child's exit.
+// passes. Verified installed state is the source of truth, not the child's exit. A list that
+// began before the add ended may show the state from before it, so one is read once more
+// before the deadline decides.
 class CodexPluginInstallOperation {
   #command; #addArgs; #options;
   #deadlineMs = pluginAddDeadlineMs(); #pollMs = pluginAddPollMs(); #startedAt = Date.now();
@@ -1721,6 +1729,9 @@ class CodexPluginInstallOperation {
     }
   }
 
+  // Lets an exit that happened during a synchronous list read be seen.
+  #seePastExit() { return new Promise((resolve) => setImmediate(resolve)); }
+
   // One verification pass; returns the verified result or null to keep polling.
   async #pollOnce() {
     const options = this.#options;
@@ -1740,8 +1751,9 @@ class CodexPluginInstallOperation {
       });
       if (!this.#lastState.ok) return null;
       // The synchronous list call starves the event loop, so an add that already
-      // exited may not have had its exit event processed yet. Wait for that event,
-      // within the settle cap and the add deadline, before calling it lingering.
+      // exited may not have had its exit event processed yet. See that event first, then
+      // wait for one, within the settle cap and the add deadline, before calling it lingering.
+      await this.#seePastExit();
       if (!this.#childExit && !this.#childError) {
         const remainingMs = this.#deadlineMs - (Date.now() - this.#startedAt);
         await waitForChildExit(this.#child, Math.min(CHILD_EXIT_SETTLE_CAP_MS, remainingMs));
@@ -1772,11 +1784,20 @@ class CodexPluginInstallOperation {
 
   async run() {
     this.#start();
-    while (Date.now() - this.#startedAt <= this.#deadlineMs) {
+    let readAtLimit = false;
+    for (;;) {
+      const readAfterExit = Boolean(this.#childExit || this.#childError);
       const verified = await this.#pollOnce();
       if (verified) return verified;
       this.#failIfChildFailed();
-      await sleep(this.#pollMs);
+      const remainingMs = this.#deadlineMs - (Date.now() - this.#startedAt);
+      if (remainingMs > 0) {
+        await sleep(Math.min(this.#pollMs, remainingMs));
+        continue;
+      }
+      if (readAtLimit || readAfterExit) break;
+      readAtLimit = true;
+      await this.#seePastExit();
     }
     terminateChild(this.#child);
     throw new Error(`${this.#label} did not produce a verified install within ${this.#deadlineMs}ms; installed-state verification failed: ${this.#verificationErrors}`);
@@ -1946,6 +1967,7 @@ async function main(argv = process.argv.slice(2), dependencies = {}) {
 }
 
 module.exports = {
+  writeBudgetMs,
   TOOLKIT_PLUGIN_NAME,
   TOOLKIT_MARKETPLACE_NAME,
   EXPECTED_TOOLKIT_VERSION,

@@ -111,6 +111,24 @@ const installDelayMs = ${JSON.stringify(options.installDelayMs || 0)};
 // normal CLI; hangAfterInstall keeps it running instead, like a CLI that never exits.
 const hangAfterInstall = ${JSON.stringify(Boolean(options.hangAfterInstall))};
 const exitAfterInstallMs = ${JSON.stringify(options.exitAfterInstallMs || 0)};
+// A plugin list that starts while plugin add is at work reads the state from before it, and answers only once the
+// add is done and setup's limit has passed. The add waits for that read, so the order never depends on how fast the
+// computer is. 'once' slows that list alone, 'always' every list after it too.
+const listOutlastsLimit = ${JSON.stringify(options.listOutlastsLimit || '')};
+const addedVersion = ${JSON.stringify(options.addedVersion || '')};
+const exitCodeAfterInstall = ${JSON.stringify(options.exitCodeAfterInstall || 0)};
+const addLandsNothing = ${JSON.stringify(Boolean(options.addLandsNothing))};
+// Which lists fail once an add is at work: '', 'slow' (only the one that outlasts the limit) or 'all'.
+const listsFail = ${JSON.stringify(options.listsFail || '')};
+const beside = (name) => path.join(codexHome, name);
+const pause = (ms) => Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, ms);
+function waitFor(name) {
+  const until = Date.now() + 25000;
+  while (!fs.existsSync(beside(name))) {
+    if (Date.now() > until) throw new Error('the fake waited too long for ' + name);
+    pause(10);
+  }
+}
 const configPrefix = ${JSON.stringify(FAKE_CONFIG_PREFIX)};
 const behaviour = ${JSON.stringify(options.behaviour || {})};
 
@@ -263,6 +281,16 @@ if (args[0] === 'plugin' && args[1] === 'marketplace' && args[2] === 'remove') {
 
 if (args[0] === 'plugin' && args[1] === 'list') {
   const state = readState();
+  if (fs.existsSync(beside('add-started'))) {
+    fs.appendFileSync(beside('lists.log'), (fs.existsSync(beside('add-done')) ? 'after' : 'before') + '\\n');
+    const slow = Boolean(listOutlastsLimit) && (!fs.existsSync(beside('list-read')) || listOutlastsLimit === 'always');
+    if (slow) {
+      fs.writeFileSync(beside('list-read'), '');
+      waitFor('add-done');
+      pause(Number(process.env.CODEX_TOOLKIT_CODEX_PLUGIN_ADD_DEADLINE_MS));
+    }
+    if (listsFail === 'all' || (listsFail === 'slow' && slow)) fail('plugin list refused by fixture');
+  }
   const visible = state.installed && state.marketplaceRoot;
   writeJson({
     installed: visible ? [
@@ -293,17 +321,23 @@ if (args[0] === 'plugin' && args[1] === 'add') {
   const startState = readState();
   recordCall(startState);
   fs.writeFileSync(statePath, JSON.stringify(startState, null, 2) + '\\n');
+  fs.writeFileSync(beside('add-started'), '');
+  const addDone = () => fs.writeFileSync(beside('add-done'), '');
+  process.on('exit', addDone);
+  if (listOutlastsLimit) waitFor('list-read');
   if (!startState.marketplaceRoot) fail('plugin marketplace ai-agent-toolkit-local is not configured');
   if (behaviour.pluginAddFails) fail('plugin add refused by fixture');
   const finishInstall = () => {
+    if (addLandsNothing) return process.exit(0);
     const state = readState();
     installCache(state.marketplaceRoot);
     state.installed = true;
-    state.installedVersion = ${JSON.stringify(expectedToolkitVersion)};
+    state.installedVersion = addedVersion || ${JSON.stringify(expectedToolkitVersion)};
     writeState(state);
+    addDone();
     process.stdout.write(JSON.stringify({ pluginId: args[2], authPolicy: 'ON_USE' }) + '\\n');
     if (hangAfterInstall) setInterval(() => {}, 1000);
-    else setTimeout(() => process.exit(0), exitAfterInstallMs);
+    else setTimeout(() => process.exit(exitCodeAfterInstall), exitAfterInstallMs);
   };
   if (installDelayMs > 0) setTimeout(finishInstall, installDelayMs);
   else finishInstall();
