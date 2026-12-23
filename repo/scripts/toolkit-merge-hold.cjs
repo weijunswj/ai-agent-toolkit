@@ -224,12 +224,11 @@ const STOP_PARSING = /(^|\s)--%(?=\s|$)/g;
 // the variable itself).
 //
 // Not covered: a fresh `codex exec` launch from a running Codex shell still keeps standing as it
-// did before, host launches through Start-Process and the like, or in a script a
-// shell gets from a loop, an if, a process substitution or a substitution (while ...; done | bash, eval "$(echo ...)"),
-// a host started through a variable, alias or function, launch text the shell reshapes before the
-// new session reads it (variables or substitutions that spell the letters merge only after
-// expansion; quote marks and escapes that split the letters are read as the shell joins them,
-// mergeLetters, but other rewrites are not: $'...' escapes in the letters of merge such as \x65 or
+// did before, host launches through Start-Process and the like, or in a script a shell gets from a process substitution, a
+// substitution (eval "$(echo ...)"), a function that reads its input or xargs (xargs -I{} sh -c '{}'), a host started through
+// a variable, alias or function, launch text the shell reshapes before the new session reads it (variables or substitutions
+// that spell the letters merge only after expansion; quote marks and escapes that split the letters are read as the shell
+// joins them, mergeLetters, but other rewrites are not: $'...' escapes in the letters of merge such as \x65 or
 // \145, PowerShell's `u{65}, brace expansion and PowerShell string joins such as ('mer'+'ge')),
 // pushes wrapped in a program that is not a shell (timeout, Start-Process, xargs and the like), a
 // prompt file fed to a hook script, other hook-feed wrappers or Node flags (including node -e

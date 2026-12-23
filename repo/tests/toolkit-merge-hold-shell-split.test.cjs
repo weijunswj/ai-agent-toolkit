@@ -12,6 +12,8 @@ const { spawnSync } = require('node:child_process');
 const test = require('node:test');
 
 const hold = require('../scripts/toolkit-merge-hold.cjs');
+const closure = require('../scripts/toolkit-issue-closure.cjs');
+const { attributionRefusal } = require('../scripts/toolkit-attribution-guard.cjs');
 const { shellCommands } = require('../scripts/toolkit-shell-call.cjs');
 const hostile = require('./support/hostile-inputs.cjs');
 const closureGuard ={ checkPullRequest: () => ({ status: 'allowed' }) };
@@ -273,4 +275,65 @@ test('a command kept from a ${...}, and a piped group inside another, are read',
   assert.deepEqual(refused(ctx, [BASH, TAB, CODEX], [
     'y="${z:-$(echo ${w%% #*}; git push origin feature)}"', `y="\${z:-$(echo \${w%% #*} ${HOST})}"`, `echo a | (true; ${print} | (true; cat)); echo b | sh`, `${print} | (true; echo a | (true; cat)); echo b | (true; sh)`,
   ]), []);
+});
+
+// #1807 rows 127 to 129: every place where the readers drop, skip or end something, or take two things as one, with commands that
+// meet its condition and must still be stopped. The first entry of each place holds the parent's answers, in order (s stopped, p
+// passed; one letter each for BASH, TAB and CODEX, or for POWERSHELL, TAB and CODEX). Now each is stopped.
+const PRINT = `echo '${HOST}'`; const PUSH = 'git push origin HEAD:main'; const API = `gh api -X PUT -f a='b | c' "$P/5/merge"`; const QUOTE = `'"'`;
+const BASH_BREAKS = {
+  'x~y pattern': ['pss pss pss pss', `gh api -X PUT -f t="\${t~${QUOTE}} (5)" "$P/5/merge"`, `echo "\${t~${QUOTE}}"; ${API}`, `gh api -X PUT -f t="\${t~${QUOTE}}\${u~~${QUOTE}} (5)" "$P/5/merge"`, `gh api -X PUT -f t="\${t[a[0]]~${QUOTE}} (5)" "$P/5/merge"`],
+  'case word': ['sss sss ppp ppp ppp', `gh api -X PUT -f t="$(echo case) (5)" "$P/5/merge"`, `echo "$(echo case x in x)"; ${HOST}`, `echo "$(echo esac; case x in x) echo ${QUOTE};; esac)"; ${HOST}`, `echo "$(coproc N case x in x) echo ${QUOTE};; esac)"; ${HOST}`, `echo "$(f() case x in x) echo ${QUOTE};; esac; f)"; ${HOST}`],
+  'pattern bracket': ['ppp ppp ppp ppp', `echo "$(case x in x) echo ${QUOTE};; esac)"; ${HOST}`, `echo "$(case x in x) ${HOST};; esac)"`, `echo "$(case x in x) case y in y) echo ${QUOTE};; esac;; esac)"; ${HOST}`, `echo "$(case ')' in ')') echo ${QUOTE};; esac)"; ${HOST}`],
+  'case body groups': ['ppp sss ppp ppp', `echo "$(case x in x) for ((;;)); do echo ${QUOTE}; break; done;; esac)"; ${HOST}`, `case x in x) for ((;;)); do ${HOST}; done;; esac`, `echo "$(case x in x) (case y in y) echo ${QUOTE};; esac);; esac)"; ${HOST}`, `echo "$(case x in x) echo \\(;; y) echo ${QUOTE};; esac)"; ${HOST}`],
+  'comment dropped': ['sss sss sss sss sss', `echo a#b; ${HOST}`, `echo \\# it; ${HOST}`, `echo a # it's\necho b # it's\n${HOST}`, `echo $((16#ff)); ${HOST}`, `echo "\${x}"# it; ${HOST}`],
+  'value as name': ['sss ppp ppp ppp', `echo "\${x%% #*}"; ${HOST}`, `echo \${x%% #*} $(${HOST})`, `echo "\${x%% #*}\${y%%${QUOTE}*}"; ${HOST}`, `echo "\${t[a[0]]%${QUOTE}}"; ${HOST}`],
+  'command value': ['sss ppp sss ppp ppp', `echo "\${ echo '}'; }"; ${HOST}`, `echo "\${ ${HOST}; }"`, `echo "\${ echo "\${ echo '}'; }"; }"; ${HOST}`, `echo "\${ echo } ${QUOTE}; }"; ${HOST}`, `echo "\${ echo { ${QUOTE}; }"; ${HOST}`],
+  'body end': ['sss sss ppp sss sss', `cat <<A\nit's\nA\n${HOST}`, `cat <<A; ${HOST}\nit's\nA`, `cat <<A <<A\nit's\nA\nit's\nA\n${HOST}`, `cat <<A\nA \nit's\nA\n${HOST}`, `cat <<A\nx\n${HOST}`],
+  'every body data': ['sss sss sss sss', `cat <<A <<B | sh\nx\nA\n${HOST}\nB`, `cat <<A; bash <<B\nx\nA\n${HOST}\nB`, `bash <<A 3<<B\n${HOST}\nA\nx\nB`, `cat <<A <<B\nx\nA\n${HOST}`],
+  'opener in text': ['sss sss sss sss sss sss sss sss ppp', `cat <<A "<<B"\nx\nA\n${HOST}\nB`, `cat <<A # <<B\nx\nA\n${HOST}\nB`, `cat <<A '<<B' <<C\nx\nA\ny\nC\n${HOST}\nB`, `cat <<A $((1<<B))\nx\nA\n${HOST}\nB`, `cat <<A; a[1<<B]=2\nx\nA\n${HOST}\nB`, `cat <<A $[1<<B]\nx\nA\n${HOST}\nB`, `cat <<A; ((x=1<<B))\nx\nA\n${HOST}\nB`, `cat <<A \${x:1<<B}\nx\nA\n${HOST}\nB`, `echo $((1<<B))\n${HOST}\nB`],
+  'group closed': ['ppp sss ppp ppp ppp ppp ppp', `echo a | (true); ${PRINT} | (true; sh)`, `${PRINT} | (cat) | sh`, `${PRINT} | if true; then (true); sh; fi`, `${PRINT} | (echo fi; sh)`, `${PRINT} | while read -r l; do case $l in done) :;; esac; sh; done`, `${PRINT} | while read -r l; do case $l in a) :;; fi) :;; esac; sh; done`, `${PRINT} | while read -r l; do echo a; echo done; sh; done`],
+  'input read once': ['sss sss ppp ppp', `${PRINT} | (sh; sh)`, `echo a | (sh; ${PRINT} | sh)`, `echo a | (true; sh); ${PRINT} | (true; sh)`, `${PRINT} | (true; grep x; sh)`],
+  'text read once': ['sss sss sss sss', `echo a | sh; ${PRINT} | sh`, `echo a | sh; echo a | sh; ${HOST}`, `${PRINT} | sh; ${PRINT} | sh`, `echo 'echo a | sh' | sh; echo "${PRINT} | sh" | sh`],
+  'no marks, one read': ['sss sss sss sss', HOST, `x=1; ${HOST}`, `cat <<A <<B; ${HOST}\nx\nA\ny\nB`, `(true; ${HOST})`],
+  'push named': ['sss sss sss sss ppp', `y=\${x%% #*}; ${PUSH}`, `y="\${x%${QUOTE}}" git pu"sh" origin HEAD:main`, `y="\${x%${QUOTE}}"; git pu\\sh origin HEAD:main`, `y="\${x%${QUOTE}}"; git $'pu\\x73h' origin HEAD:main`, `y="\${x%${QUOTE}}"; {git,push,origin,HEAD:main}`],
+  'script in a pipe': ['ppp ppp ppp ppp', `${PRINT} | sh -c 'true; sh'`, `echo a | sh -c "${PRINT} | (true; sh)"`, `${PRINT} | sh -c 'cat | (true; sh)'`, `${PRINT} | bash -c "bash -c 'true; sh'"`],
+  'variable runs': ['ppp ppp ppp ppp ppp ppp', `${PRINT} | while read -r l; do $l; done`, `${PRINT} | while read -r l; do env $l; done`, `${PRINT} | while read -r l; do exec $l; done`, `${PRINT} | while read -r l; do nohup $l; done`, `${PRINT} | while read -r l; do time $l; done`, `${PRINT} | (mapfile -t a; "\${a[@]}")`],
+  'group word': ['ppp sss ppp ppp ppp', `${PRINT} | (true; time sh)`, `${PRINT} | { ! sh; }`, `${PRINT} | until false; do for i in 1; do sh; done; done`, `${PRINT} | select x in a; do sh; done`, `for i in 1; do ${PRINT}; done | sh`],
+  'joined lines': ['sss sss sss sss', `gh api -X PUT -f a=b \\\n "$P/5/merge"`, `echo a\\\\\n${HOST}`, `cl\\\naude -p merge`, `echo a # b\\\n${HOST}`],
+};
+const POWERSHELL_BREAKS = {
+  'glued comment': ['ppp sss sss ppp sss ppp sss ppp', `$y = $x#it's\n${HOST}`, `$y = $x#a; b\n${HOST}`, `$y = $x#it's\n$z = 1#it's\n${HOST}`, `$y = 5kb#it's\n${HOST}`, `$y = $x.a("b")#it's\n${HOST}`, `$y = $env:A#it's\n${HOST}`, `$y = @(1)#it's\n${HOST}`, `$y = -not $x#it's\n${HOST}`],
+  'glued comment, landing': ['ppp ppp sss ppp', `$y = $x#it's\n${API}`, `$y = 1#it's\n${API}`, `$y = $x#it's\n$z = $x#it's\n${API}`, `$y = 5kb#it's\n${API}`],
+  'here-string word': ['ppp ppp ppp sss', `gh api -X PUT -f @'\na=it's\n'@ "$P/5/merge"`, `$y = @'\nit's\n'@; ${HOST}`, `$y = @'\nit's\n'@ + @"\nit"s\n"@; ${HOST}`, `$y = @'\nit's\n '@\n'@; ${HOST}`],
+  'block comment': ['ppp sss ppp ppp', `<# it's #>& ${HOST}`, `<# a #> ${HOST}`, `<# it's #><# it"s #>& ${HOST}`, `$y = 1<# it's #>; ${HOST}`],
+  'braced name': ['ppp sss ppp sss', `$y = \${a'b}; ${HOST}`, `$y = \${a#b}; ${HOST}`, `$y = \${a'b} + \${c"d}; ${HOST}`, `echo "\${a'b}"; ${HOST}`],
+  'piped block': ['ppp ppp sss sss', `'${HOST}' | % { iex $_ }`, `'${HOST}' | % { $_ | iex }`, `'a' | % { '${HOST}' | iex }`, `'a' | % { $x }; '${HOST}' | iex`],
+};
+for (const [name, readers, table] of [['bash', [BASH, TAB, CODEX], BASH_BREAKS], ['PowerShell', [POWERSHELL, TAB, CODEX], POWERSHELL_BREAKS]]) test(`nothing the ${name} readers drop, end or read once hides a landing, a launch or a push`, t => {
+  const ctx = context(t);
+  for (const [place, [parent, ...commands]] of Object.entries(table)) {
+    assert.equal(parent.split(' ').length, commands.length, place);
+    assert.deepEqual(passing(ctx, readers, commands), [], place);
+  }
+});
+test('text that only prints, or stands in a document, beside the same shapes passes', t => {
+  const ctx = context(t);
+  assert.deepEqual(refused(ctx, [BASH, TAB, CODEX], [
+    `cat <<A\nit's\n${HOST}`, `cat > a.md <<A $((1<<2))\n${HOST}\nA`, `cat > a.md <<A <<B; echo $((1<<2))\n${HOST}\nA\n${HOST}\nB`, `echo "\${ echo } ${QUOTE}; }"; git status`, `echo "\${t[a[0]]%${QUOTE}}"; grep claude merge.md`,
+    `echo a | while read -r l; do case $l in a) :;; fi) :;; esac; sh; done; ${PRINT}`, `echo "$(coproc N case x in x) echo ${QUOTE};; esac)"; grep claude merge.md`,
+  ]), []);
+});
+
+// The closing and attribution checks read by the same reader: a command they must refuse is refused beside several documents, a
+// shift and a group too. Red before: the pull request whose body is the second document on its line.
+test('the closing and attribution checks refuse what they must beside the same shapes', () => {
+  const no = () => ({ status: 'refused', reason: 'open native descendants' }); const guard = { assertClosable: no, checkTexts: no, checkEdit: no, checkPullRequest: no };
+  const trailer = 'Co-Authored-By: Claude <noreply@anthropic.com>'; const close = 'gh issue close 1 -R o/r'; const commit = `git commit -m "Fix" -m "${trailer}"`;
+  const shapes = [X => `cat <<A <<B\nit's\nA\ny\nB\n${X}`, X => `cat <<A <<B; ${X}\nx\nA\ny\nB`, X => `bash <<A 3<<B\n${X}\nA\nx\nB`, X => `cat <<A <<B | bash\nx\nA\n${X}\nB`, X => `cat <<A $((1<<B))\nx\nA\n${X}\nB`, X => `cat <<A; a[1<<B]=2\nx\nA\n${X}\nB`, X => `cat <<A # <<B\nx\nA\n${X}\nB`, X => `cat <<A <<B\nx\nA\n$(${X})\nB`,
+    X => `if true; then ${X}; fi | cat`, X => `case x in fi) ${X};; esac`, X => `echo a | (true; ${X})`, X => `echo a | while read -r l; do ${X}; done`, X => `<# it's #>& ${X}`];
+  const documents = (command, text) => [`${command} <<'A' 3<<'B'\n${text}\nA\nx\nB`, `${command} 3<<'A' <<'B'\nx\nA\n${text}\nB`, `cat <<A; ${command} <<'B'\nx\nA\n${text}\nB`];
+  const closes = command => ['Bash', 'exec_command', 'PowerShell'].every(tool_name => closure.issueClosureDecision({ tool_name, tool_input: { command } }, { guard })?.deny);
+  assert.deepEqual([...shapes.map(shape => shape(close)), ...documents("gh pr create -R o/r --title T --body-file -", 'Closes #1')].filter(command => !closes(command)), []);
+  assert.deepEqual([...shapes.map(shape => shape(commit)), ...documents('git commit -F -', trailer)].filter(command => !attributionRefusal(command, os.tmpdir())), []);
 });

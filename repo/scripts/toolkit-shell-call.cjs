@@ -27,7 +27,7 @@
 
 const os = require('node:os');
 const path = require('node:path');
-const { Onward, joinedLines, runAt, settledReadings, settledText, splitAsShell } = require('./toolkit-shell-layout.cjs');
+const { Onward, joinedLines, runAt, settledReadings, settledText, shifts, splitAsShell } = require('./toolkit-shell-layout.cjs');
 
 // Every tool that runs a command line. A new one goes here and in the Claude attribution hook's
 // matcher; repo/tests/toolkit-shell-call.test.cjs fails when a known command tool is missing.
@@ -169,12 +169,13 @@ const SHELLS = /(?:^|[\\/])(?:bash|sh|zsh|dash|ksh|pwsh|powershell|cmd|eval|invo
 // is the group's value, which this reader does not see. One whose output a `|` hands on is marked `pipes`, and so is each
 // command of a group that a `|` follows, in parentheses or in bash's if, case and loops, whatever redirections stand between
 // (`(cat; true) 2>&1 | sh`). Each command of a group that stands behind a `|` holds the same `fed`, an object of that group's own:
-// any of them may read what was piped to it. One in several such groups holds the innermost one's. A command that stands behind a `|` itself is marked `behind`.
+// any of them may read what was piped to it. One in several such groups holds the innermost one's. A command that stands behind a
+// `|` itself is marked `behind`.
 // By default a backtick escapes the next character, as PowerShell reads it, so one reading stands for
 // both shells. `backtickSpans` (a bash-only reading, never with `powershell`) reads a backtick span as
 // bash does: one command substitution kept whole in its word, spaces included, its value unknown
 // (expanding), so `> \`echo push.log\`` is one redirection target (#1467 row 112).
-const GROUP_OPENS = /^(?:if|while|until|for|select|case)$/; const GROUP_ENDS = /^(?:fi|done|esac)$/; const GROUP_LEADS = /^(?:then|do|else|elif|!|time|-p|--)$/;
+const GROUP_ENDS = Object.freeze({ if: 'fi', while: 'done', until: 'done', for: 'done', select: 'done', case: 'esac' }); const GROUP_LEADS = /^(?:then|do|else|elif|!|time|-p|--)$/;
 function shellCommands(text, { powershell = false, uncertainShell = false, cmd = false, backtickSpans = false, braces = braceBudget(text) } = {}) {
   const commands = [];
   let words = []; let offsets = []; let expanding = []; let expands = false; let word = ''; let started = false; let quote = ''; let offset = 0; let braced = false;
@@ -188,19 +189,22 @@ function shellCommands(text, { powershell = false, uncertainShell = false, cmd =
     for (const piece of braced ? braceWords(word, braces) : [word]) { words.push(piece); offsets.push(offset); expanding.push(expands); }
     word = ''; started = false; expands = false; braced = false;
   };
-  // Each open group ({ from, around, word }: where its commands start, the `fed` around it, and whether a word of bash opened it,
-  // not a parenthesis), and where the group's commands start that ended with nothing but words after it (-1 for none).
+  // Each open group ({ from, around, end, cases }: where its commands start, the `fed` around it, the word of bash that ends it,
+  // '' for one in parentheses, and how many case commands are open in those), and where the group's commands start that ended with
+  // nothing but words after it (-1 for none).
   // `piped` gives where the marked commands from a place on end, so groups inside one another are marked once. `behind` says a
   // `|` stands before the command under way.
   const groups = []; let ended = -1; const piped = new Map(); let behind = false; let fed = null;
-  const openGroup = (from, byWord, stands) => { groups.push({ from, around: fed, word: byWord }); if (stands) fed = {}; };
+  const openGroup = (from, end, stands) => { groups.push({ from, around: fed, end, cases: (end && groups.at(-1)?.end ? groups.at(-1).cases : 0) + (end === 'esac' ? 1 : 0) }); if (stands) fed = {}; };
   const closeGroup = () => { const group = groups.pop(); fed = group.around; return group.from; };
+  // A word ends the group it belongs to alone: in a case, `fi)` is a pattern. esac ends what a pattern such as `if)` seemed to open.
+  const endsGroup = word => { const group = groups.at(-1); if (!group?.end) return false; if (word === 'esac' && group.cases) { while (groups.at(-1).end !== word) closeGroup(); return true; } return group.end === word; };
   const finishCommand = (opensGroup = false, pipes = false) => {
     finishWord();
     const stands = behind; if (words.length) behind = false;
     if (!powershell && !cmd && words.length) {
-      if (GROUP_ENDS.test(words[0]) && groups.at(-1)?.word) ended = closeGroup();
-      else for (const lead of words) { if (GROUP_OPENS.test(lead)) openGroup(commands.length, true, stands); else if (!GROUP_LEADS.test(lead)) break; if (/^(?:for|select|case)$/.test(lead)) break; }
+      if (endsGroup(words[0])) ended = closeGroup();
+      else for (const lead of words) { if (Object.hasOwn(GROUP_ENDS, lead)) openGroup(commands.length, GROUP_ENDS[lead], stands); else if (!GROUP_LEADS.test(lead)) break; if (/^(?:for|select|case)$/.test(lead)) break; }
     }
     // A group with no command in it marks none.
     if (pipes && ended >= 0 && ended < commands.length) {
@@ -210,7 +214,7 @@ function shellCommands(text, { powershell = false, uncertainShell = false, cmd =
     }
     ended = -1;
     // What opens the group stands in it for what is piped to it (`| % { iex $_ }`), but for a file made of one (`| tee >(sh)`).
-    if (opensGroup) { openGroup(commands.length + (words.length ? 1 : 0), false, stands && !/^[<>]$/.test(words.at(-1) || '')); behind = false; }
+    if (opensGroup) { openGroup(commands.length + (words.length ? 1 : 0), '', stands && !/^[<>]$/.test(words.at(-1) || '')); behind = false; }
     if (words.length) commands.push({ words, offsets, expanding, ...(opensGroup ? { opensGroup } : {}), ...(pipes ? { pipes } : {}), ...(fed ? { fed } : {}), ...(stands ? { behind: true } : {}) });
     words = []; offsets = []; expanding = [];
     if (pipes) behind = true;
@@ -267,7 +271,7 @@ function shellCommands(text, { powershell = false, uncertainShell = false, cmd =
     }
     if (char === ';' || char === '|' || char === '\n' || char === '(' || char === ')' || (char === '&' && next === '&')) {
       finishCommand(char === '(', char === '|' && next !== '|');
-      if (char === ')') { while (groups.at(-1)?.word) closeGroup(); if (groups.length) ended = closeGroup(); }
+      if (char === ')') { while (groups.at(-1)?.end) closeGroup(); if (groups.length) ended = closeGroup(); }
       if ((char === '|' || char === '&') && next === char) index += 1;
     } else if (/\s/.test(char)) finishWord();
     else {
@@ -660,7 +664,7 @@ function documentOpening(line, state, from) {
     if (state.quote) { if (c === state.quote) state.quote = ''; continue; }
     if (c === '#' && (i === 0 || /[\s;&|{}()]/.test(line[i - 1]))) break;
     if (c === '@' && /['"]/.test(line[i + 1] || '') && /^\s*$/.test(line.slice(i + 2))) return { here: { 1: line[i + 1], index: i } };
-    if (c === '<' && line[i + 1] === '<' && line[i - 1] !== '<' && line[i + 2] !== '<') {
+    if (c === '<' && line[i + 1] === '<' && line[i - 1] !== '<' && line[i + 2] !== '<' && !shifts(line, i)) {
       pattern.lastIndex = i; const doc = pattern.exec(line); if (doc) return { doc };
     }
     if (c === "'" || c === '"') { state.quote = c; continue; }

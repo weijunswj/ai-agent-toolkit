@@ -38,22 +38,34 @@ class Onward {
 //   - a comment starts where a word would and ends with its line; a body ends at its marker's own line, and one whose marker
 //     never comes is no body. A quote or ${ that never closes keeps nothing. PowerShell ends a word where the quote or $(...) it
 //     started with closes, so a comment may start there; inside a word, <# and # are text.
-// Gives `kept`, those separators' places, and `patterns`, the ones among them that end a case pattern in a $(...); `cuts`, the
-// comments and bodies in order ({ from, to, body, comment, fills }: a body ends at `body`, where its marker's line starts, and
-// `fills` says the shell fills in what stands in it); and `comments`, the place each comment ends, those inside a body among
-// them. `prose` reads a body as its text, whose quotes are no quotes.
-// Not covered: a comment glued to a variable or a number in a PowerShell expression (`$y = $x#it's`), which is read as text, as
-// PowerShell reads it in a command's words.
+// Gives `kept`, those separators' places; `swaps`, what a place is read as for a reader that knows no case and no ${ ...; };
+// `values`, each ${...} and the commands in it ({ from, to, commands }); `cuts`, the comments and bodies in order ({ from, to,
+// body, comment, fills, opener }: a body ends at `body`, where its marker's line starts, `fills` says the shell fills in what
+// stands in it, and `opener` is where a here-string starts); and `comments`, the place each comment ends, those inside a body
+// among them. `prose` reads a body as its text, whose quotes are no quotes. `tight` reads a # glued to a value in PowerShell
+// (`$y = $x#it's`) as a comment, as an expression does; without it the # is text, as in a command's words.
+// Not covered: a shift (1<<B) in arithmetic that spans lines, or 256 characters from the bracket it stands in, which is read as
+// a heredoc where its word stands on a later line alone.
 const KEPT_SEPARATOR = /[;|&\r\n()]/;
 const LAYOUT_RUN = { '': /[^\s"'`\\$#<@;&|(){}\u2018-\u201e]+/y, "'": /[^'`\u2018-\u201b;|&\r\n()]+/y, '"': /[^"`\\$;|&\r\n()\u201c-\u201e]+/y, $: /[^'`\\;|&\r\n()]+/y, prose: /[^`\\$]+/y };
 const HEREDOC = /<<(-?)[ \t]*((?:\\[^\r\n]|'[^'\r\n]*'|"[^"\r\n]*"|[^\s;&|()<>'"\\`])+)/y;
 const HERE_STRING = /@(['"])[ \t]*\r?\n/y;
 const MOST_NESTED_BODIES = 4;
-// A ${...} that takes a pattern: ${x%y}, ${x#y}, ${x/y/z}, ${x^y}, ${x,y}, ${x~y}, with an index or a ! before the name.
-const TAKES_PATTERN = /\$\{!?(?:\w+|[-@*#?$!])(?:\[[^\]\n]{0,64}\])?[#%/^,~]/y;
+// A ${...} that takes a pattern: ${x%y}, ${x#y}, ${x/y/z}, ${x^y}, ${x,y}, ${x~y}, with an index (which may hold one: ${x[a[0]]%y})
+// or a ! before the name.
+const TAKES_PATTERN = /\$\{!?(?:\w+|[-@*#?$!])(?:\[(?:[^[\]\n]|\[[^[\]\n]{0,64}\]){0,64}\])?[#%/^,~]/y;
+// Whether a << at `at` is a shift in bash's ((...)), $((...)), $[...] or name[...] on its line, which opens no heredoc.
+function shifts(text, at) {
+  const [line] = text.slice(Math.max(0, at - 256), at).split('\n').slice(-1); const [rest] = text.slice(at, at + 256).split('\n', 1);
+  return [['((', '))'], ['[', ']']].some(([opens, ends]) => {
+    const from = line.lastIndexOf(opens);
+    return from >= 0 && !line.includes(ends, from) && rest.includes(ends) && (opens === '((' || /[\w$]/.test(line[from - 1] || ''));
+  });
+}
 const VALUES = { value: true, pattern: true };
-// The words of bash after which a command starts, as it does after a separator.
-const LEADS_COMMAND = /^(?:!|then|do|else|elif|if|while|until|time|-p|coproc)$/;
+// The words of bash after which a command, or a } that ends some, may start, as after a separator; and a name coproc gives.
+const LEADS_COMMAND = /^(?:!|then|do|else|elif|if|while|until|time|-p|coproc|fi|done|esac|\]\])$/;
+const NAMES_COPROC = /\bcoproc[ \t]+\w+[ \t]+$/;
 // What a comment may stand glued to in a PowerShell expression: a variable, a number, a [type], a closed quote or bracket, an
 // operator. In a command's own words the same # is text, and nothing here says which it is, so `tight` is a reading of its own.
 const BEFORE_TIGHT = /(?:[\])}"'=+*/%,-]|(?:^|[^\w$.:-])(?:\$[\w:]+|\d[\w.]*)(?:\.\w+)*)$/;
@@ -123,8 +135,8 @@ function shellLayout(text, { powershell = false, prose = false, tight = false } 
       if (!quote && !glued && !powershell && !VALUES[kind]) {
         if (part === 'word') { if (run === 'in' && text.slice(current.at, at).trim()) Object.assign(current, { part: 'pattern', begun: false }); }
         else if (run === 'esac' && current && (part === 'pattern' ? !current.begun : led)) cases.pop();
-        else if (run === 'case' && led && part !== 'pattern') cases.push({ part: 'word', at: at + run.length, begun: false, groups: 0 });
-        fresh = led && LEADS_COMMAND.test(run);
+        else if (run === 'case' && part !== 'pattern' && (led || NAMES_COPROC.test(text.slice(Math.max(0, at - 64), at)))) cases.push({ part: 'word', at: at + run.length, begun: false, groups: 0 });
+        fresh = LEADS_COMMAND.test(run) && (led || run === ']]');
       }
       if (part === 'pattern') current.begun = true;
       at += run.length - 1; glued = true; continue;
@@ -184,7 +196,7 @@ function shellLayout(text, { powershell = false, prose = false, tight = false } 
     }
     if (!powershell && char === '<' && next === '<') {
       if (text[at + 2] === '<') { at += 2; glued = false; continue; }
-      HEREDOC.lastIndex = at; const opener = HEREDOC.exec(text);
+      HEREDOC.lastIndex = at; const opener = shifts(text, at) ? null : HEREDOC.exec(text);
       if (opener && HEREDOC.lastIndex <= spanEnd) {
         for (let one = HEREDOC.lastIndex - opener[2].length; one < HEREDOC.lastIndex; one += 1) if (KEPT_SEPARATOR.test(text[one])) kept.push(one);
         waiting.push({ marker: opener[2].replace(/\\(.)|['"]/g, '$1'), tabs: opener[1] === '-', fills: !/['"\\]/.test(opener[2]) });
@@ -207,8 +219,9 @@ function shellLayout(text, { powershell = false, prose = false, tight = false } 
     if (part === 'body' && char === '(') current.groups += 1;
     else if (part === 'body' && char === ')' && current.groups > 0) current.groups -= 1;
     else if (part === 'body' && !current.groups && char === ';' && /[;&]/.test(next || '')) { current.part = 'pattern'; current.begun = false; at += next === ';' && text[at + 2] === '&' ? 2 : 1; glued = false; continue; }
-    if (kind === '(' || (kind === '{' && !glued)) { if (char === kind) depth += 1; else if (char === (kind === '(' ? ')' : '}') && --depth === 0) { if (kind === '{') { swaps.set(at, ')'); kept.push(at); } leave(at + 1); continue; } }
-    fresh = /[;&|\n)]/.test(char) || (char === '(' && !glued) || (led && /[\s{]/.test(char));
+    // A { or } groups commands only where one may start (`echo }` prints it).
+    if (kind === '(' || (kind === '{' && led)) { if (char === kind) depth += 1; else if (char === (kind === '(' ? ')' : '}') && --depth === 0) { if (kind === '{') { swaps.set(at, ')'); kept.push(at); } leave(at + 1); continue; } }
+    fresh = /[;&|\n)]/.test(char) || (led && char === '}') || (char === '(' && !glued) || (led && /[\s{]/.test(char));
     glued = !/[\s;&|()<>]/.test(char);
   }
   const opened = [...frames, { quote, mark, kind, start }].map(openedAt).find(place => place >= 0);
@@ -282,4 +295,4 @@ function joinedLines(text, between, { powershell = false, unknown = false } = {}
   return given.replace(/((?<!\\)\\+|(?<!`)`+|(?<!\^)\^+)\r?\n/g, (whole, marks, at) => (ends.has(at + whole.length - 1) ? '\n' : marks.length % 2 === 0 ? `${marks}\n` : marks.slice(1) + between(marks[0])));
 }
 
-module.exports = Object.freeze({ Onward, joinedLines, runAt, settledReadings, settledText, splitAsShell });
+module.exports = Object.freeze({ Onward, joinedLines, runAt, settledReadings, settledText, shifts, splitAsShell });
