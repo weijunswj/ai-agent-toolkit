@@ -620,7 +620,7 @@ test('the Programme Graph has six columns, works out each open status, sorts eve
   const statusOf = Object.fromEntries(rows.map(row => [`#${issueOf(row)}`, row[2]]));
   for (const [issue, expected, why] of [
     ['#11', 'BLOCKED', 'an open PR, held by a readable blocker: started, so never QUEUED'],
-    ['#8', 'WORKING · IN PROGRESS', 'a gate at work wins over a release'],
+    ['#8', 'WORKING · IN PROGRESS · 1 lane', 'a gate at work wins over a release'],
     ['#10', 'QUEUED', 'a planned release does not change the group'],
     ['#17', 'BLOCKED', 'waiting on the owner\'s decision, nobody at work'],
     ['#19', 'QUEUED', 'an optional task with a release shows as QUEUED'],
@@ -630,7 +630,7 @@ test('the Programme Graph has six columns, works out each open status, sorts eve
     ['#12', 'COMPLETED', 'a finished row says so'],
     ['#9', 'RETIRED', 'a retired row says so'],
   ]) assert.equal(statusOf[issue], expected, `${issue}: ${why}`);
-  assert.deepEqual(rows[7], ['Shared host contract', '#8', 'WORKING · IN PROGRESS', 'G1', '-', '9'], 'the issue title, then the child number, the gate a task in progress waits on and its own queue number; PRs and description are on the task page');
+  assert.deepEqual(rows[7], ['Shared host contract', '#8', 'WORKING · IN PROGRESS · 1 lane', 'G1', '-', '9'], 'the issue title, then the child number, the gate a task in progress waits on and its own queue number; PRs and description are on the task page');
   assert.equal(body.includes('One contract for both hosts'), false);
   assert.equal(/#549|#552|#553/.test(body), false, 'the parent names no PRs; each task page lists them');
   assert.equal(rows[3][0], 'Toolkit 3.11.0: per-repository governance states', 'the whole title as GitHub shows it');
@@ -672,10 +672,10 @@ test('the Programme Graph sorts every open task by queue number, whatever its st
     '#2 NEXT UP',
     '#5 BLOCKED',
     '#8 QUEUED',
-    '#4 WORKING · IN PROGRESS',
+    '#4 WORKING · IN PROGRESS · 1 lane',
     '#6 QUEUED',
     '#10 QUEUED',
-    '#3 WORKING · IN PROGRESS',
+    '#3 WORKING · IN PROGRESS · 1 lane',
     '#9 QUEUED',
     '#11 COMPLETED',
     '#12 RETIRED',
@@ -749,7 +749,7 @@ test('the generated CURRENT summary is slim: work a session is at on, with its P
     '**In progress**',
     '- #1 Task 1 · PR #541 · G1',
     '- #2 Task 2 · PR #543 · G1, then Agent: UAT on PR #543', // the G1 at work is the current step; the owed UAT comes after it, the agent's first
-    '- #4 Task 4 · G2, then Blocked: needs the key', // a blocker is not an owner step; the gate at work keeps the task in flight
+    '- #4 Task 4 · G2, then waits: needs the key', // a blocker is not an owner step; the gate at work keeps the task in flight
     '',
     '**Attention: clear** · Holds: 2 · Full list: `programme.cjs attention`',
   ].join('\n'), 'a decision owed by the owner (#3) and a task with only a note (#5) are holds; queued work and next actions show in the graph and on the task pages; a finished task is never a hold');

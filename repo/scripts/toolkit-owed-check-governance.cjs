@@ -49,6 +49,7 @@ function governanceStarts(cache, tasks) {
 // request yet, frees one (the cache's `frees`): of those the one with the highest queue number is named, its chat keeping
 // its context for the assignment that goes on from there. With none, the entry says so and what does start the
 // governance gate (#1808 row 218). Lanes that cannot be read are the free-lane check's note. `liveLanes` reads the lane cap.
+// A chat on a task another open task blocks is left out: it takes no lane, so an interrupt frees none (#1808 row 257).
 // A lane already paused for that task (`paused`, toolkit-owed-check-paused.cjs) is enough: no second one is named.
 function governancePause({ cache, governed, liveLanes, paused = [] }) {
   if (!governed.length || !cache?.lanes || paused.some(entry => entry.for === governed[0])) return [];
@@ -59,7 +60,8 @@ function governancePause({ cache, governed, liveLanes, paused = [] }) {
   const task = governed[0];
   const item = (which, step) => [{ key: `govpause:${task}:${which}`, section: 'govpause', daily: true, live: true,
     text: `every lane is in use (${cache.lanes.in_use} ${cache.lanes.in_use === 1 ? 'lane' : 'lanes'} in use, cap ${live}) while governance waits on #${task}: ${step}` }];
-  const others = cache.lanes.working.filter(entry => !governed.includes(entry.issue));
+  const blocked = new Set((cache.lanes.blocked || []).map(entry => entry.issue));
+  const others = cache.lanes.working.filter(entry => !governed.includes(entry.issue) && !blocked.has(entry.issue));
   const free = others.filter(entry => entry.frees);
   const then = `start #${task}'s gate in its lane, and assign the interrupted gate again once #${task}'s gate is done`;
   if (others.some(entry => entry.frees === null) || free.some(entry => entry.queue === null)) {

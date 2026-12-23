@@ -465,7 +465,7 @@ async function holdRefreshLock(t, homeDir, lingerMs) {
 // The owner's install, recording which process held the refresh lock at the moment it wrote.
 function watched(owner, homeDir, seen) {
   return { install: () => { seen.push(JSON.parse(fs.readFileSync(lockFile(homeDir), 'utf8')).pid); return owner.install(); },
-    remove: (...args) => owner.remove(...args), antigravityTarget: () => owner.antigravityTarget() };
+    rebuildRecord: () => owner.rebuildRecord(), remove: (...args) => owner.remove(...args), antigravityTarget: () => owner.antigravityTarget() };
 }
 
 test("setup's Antigravity writes wait for a session start's refresh lock, report one that stays held, and never write alongside it", async (t) => {
@@ -530,4 +530,240 @@ test('setup and a session-start refresh, one after the other, leave both skill r
   assert.match(core.installOfficialN8nSkills({ host: 'claude-code' }, claude, null, lock), /updated/);
   complete('the refresh, then setup');
   assert.equal(fs.readFileSync(path.join(f.homeDir, '.claude', 'skills', 'n8n-one-official', 'SKILL.md'), 'utf8'), 'n8n v3\n');
+});
+
+// A record of Toolkit's copies that does not read: nothing acts on it as if it were empty, every start names it
+// and setup rebuilds it.
+const { InstallChecks } = require('../scripts/toolkit-update-report-causes.cjs');
+const recordFile = (f, name) => path.join(f.homeDir, '.ai-agent-toolkit', name);
+const PORTABLE_RECORD = 'antigravity-toolkit-skills.json';
+const N8N_RECORD = 'n8n-official-skills.json';
+const fsError = (code) => Object.assign(new Error(`${code}: held by the test`), { code });
+// Makes fs[method] throw for one path, for the calls `fails(count)` picks.
+function failing(t, method, file, code, fails = () => true) {
+  const real = fs[method];
+  let count = 0;
+  fs[method] = (target, ...rest) => {
+    if (typeof target === 'string' && path.resolve(target) === path.resolve(file) && fails(count += 1)) throw fsError(code);
+    return real(target, ...rest);
+  };
+  const restore = () => { fs[method] = real; };
+  t.after(restore);
+  return restore;
+}
+const bytesOf = (file) => (fs.statSync(file).isFile() ? fs.readFileSync(file, 'utf8') : 'a folder');
+const freeLock = (f) => new SetupRefreshLock({ homeDir: f.homeDir, lock: () => ({ acquired: true, release() {} }) });
+function setupAnswer(f, choice, offRecord = { set() {} }) {
+  return core.applyAntigravitySkills({ setupChoices: { antigravitySkills: choice } }, f.portable, f.n8n, null, offRecord, freeLock(f));
+}
+const keptRecords = (f) => { try { return fs.readdirSync(path.join(f.homeDir, '.ai-agent-toolkit', 'backups', 'damaged-records')).sort(); } catch { return []; } };
+function v2(f) {
+  writeIn(path.join(f.checkout, 'skills', 'alpha', 'SKILL.md'), 'alpha v2\n');
+  writeIn(path.join(f.checkout, ...N8N_REL, 'n8n-one-official', 'SKILL.md'), 'n8n v2\n');
+  f.commit('two');
+}
+
+for (const [how, damage] of [...DAMAGES, ['held by another program', null]]) {
+  test(`a record that does not read stops the look, the copy and the removal, and stays as it is: ${how}`, (t) => {
+    const f = opted(t);
+    v2(f);
+    const file = recordFile(f, PORTABLE_RECORD);
+    if (damage) damage(file);
+    const [copies, record] = [snapshot(f.target), bytesOf(file)];
+    const restore = damage ? () => {} : failing(t, 'readFileSync', file, 'EACCES');
+    for (const run of ['hasCopies', 'install', 'remove', 'recorded', 'outOfDate']) {
+      assert.throws(() => f.portable[run](), damage ? /^Error: Toolkit's record of these copies is damaged$/ : /cannot be read \(file error EACCES\)$/, run);
+    }
+    restore();
+    assert.deepEqual(snapshot(f.target), copies);
+    assert.equal(bytesOf(file), record);
+  });
+}
+
+test('a record another program holds for a moment is read again before it counts as one that cannot be read', (t) => {
+  const f = opted(t);
+  failing(t, 'readFileSync', recordFile(f, PORTABLE_RECORD), 'EBUSY', (count) => count === 1);
+  assert.equal(f.portable.hasCopies(), true);
+});
+
+for (const [name, first] of [[PORTABLE_RECORD, 'alpha'], [N8N_RECORD, 'n8n-one-official']]) {
+  test(`a later read of the record that fails in the same refresh closes nothing and writes nothing over it: ${name}`, (t) => {
+    const f = opted(t);
+    v2(f);
+    const file = recordFile(f, name);
+    const before = fs.readFileSync(file, 'utf8');
+    const old = f.read(first, 'SKILL.md');
+    const restore = failing(t, 'readFileSync', file, 'EBUSY', (count) => count > 1);
+    const result = f.refresh();
+    restore();
+    assert.equal(sessionRefreshLooked(result), false, 'an open problem stays open');
+    assert.match(result.records.join(), /cannot be read \(file error EBUSY\)/, 'and the start says why');
+    assert.equal(fs.readFileSync(file, 'utf8'), before);
+    assert.equal(f.read(first, 'SKILL.md'), old);
+    assert.equal(fs.existsSync(f.stampPath), false, 'the next start tries again');
+    assert.equal(f.refresh().status, 'updated');
+    assert.equal(sessionRefreshLooked(f.refresh()), true);
+  });
+}
+
+for (const [name, says] of [[PORTABLE_RECORD, 'Toolkit skills in Antigravity'], [N8N_RECORD, 'official n8n skills']]) {
+  test(`a damaged record is named at each start until setup rebuilds it: ${name}`, (t) => {
+    const { addSessionRefreshChecks } = require('../scripts/toolkit-antigravity-project-skills.cjs');
+    const f = opted(t);
+    const named = () => {
+      const found = new InstallChecks();
+      addSessionRefreshChecks(found, f.refresh());
+      const result = found.result();
+      assert.ok(result.looked.includes('copy-records'));
+      return result.checks.find((entry) => entry.id === 'copy-records');
+    };
+    assert.equal(named(), undefined);
+    DAMAGES[1][1](recordFile(f, name));
+    for (const start of ['first', 'second', 'third']) {
+      const entry = named();
+      assert.equal(entry?.status, 'action-required', start);
+      assert.match(entry.summary, new RegExp(`^${says}: Toolkit's record of these copies is damaged\\.`));
+      assert.match(entry.action, /`setup toolkit`/);
+    }
+    setupAnswer(f, 'copy');
+    core.installOfficialN8nSkills({ host: 'codex' }, f.n8n, null, freeLock(f));
+    assert.equal(named(), undefined);
+  });
+}
+
+for (const [how, damage] of DAMAGES) {
+  test(`setup rebuilds a damaged record: Toolkit's copies are current again, the user's own stay, the damaged one is kept: ${how}`, (t) => {
+    const f = opted(t);
+    // The user's own folder under a name Toolkit adds later.
+    writeIn(path.join(f.target, 'gamma', 'SKILL.md'), 'my own gamma\n');
+    writeIn(path.join(f.checkout, 'skills', 'gamma', 'SKILL.md'), 'gamma v1\n');
+    f.commit('gamma');
+    const [portable, n8n] = [recordFile(f, PORTABLE_RECORD), recordFile(f, N8N_RECORD)];
+    const good = [portable, n8n].map((file) => JSON.parse(fs.readFileSync(file, 'utf8')));
+    damage(portable); damage(n8n);
+
+    assert.match(setupAnswer(f, 'copy'), /^rebuilt the damaged record of these copies .*kept your own copies of gamma/);
+    assert.match(core.installOfficialN8nSkills({ host: 'codex' }, f.n8n, null, freeLock(f)), /^rebuilt the damaged record of these copies /);
+    assert.deepEqual([portable, n8n].map((file) => JSON.parse(fs.readFileSync(file, 'utf8'))), good, 'the other app\'s folder is in the n8n record too');
+    assert.equal(f.read('gamma', 'SKILL.md'), 'my own gamma\n');
+    assert.equal(keptRecords(f).length, 2);
+
+    v2(f);
+    assert.equal(f.refresh().status, 'updated');
+    assert.deepEqual([f.read('alpha', 'SKILL.md'), f.read('n8n-one-official', 'SKILL.md')], ['alpha v2\n', 'n8n v2\n']);
+    assert.doesNotMatch(setupAnswer(f, 'copy'), /rebuilt/, 'once');
+  });
+}
+
+test('setup takes the copies a cut-off record still names as its own, and an older copy it cannot prove as the user\'s', (t) => {
+  const f = opted(t);
+  v2(f); // the copies are older than the checkout now, so none is an exact copy
+  writeIn(path.join(f.checkout, 'skills', 'beta', 'SKILL.md'), 'beta v2\n');
+  f.commit('beta');
+  const file = recordFile(f, PORTABLE_RECORD);
+  const text = fs.readFileSync(file, 'utf8');
+  fs.writeFileSync(file, text.slice(0, text.indexOf('"beta"') + 3));
+  assert.match(setupAnswer(f, 'copy'), /1 folder copies updated; kept your own copies of beta/);
+  assert.deepEqual([f.read('alpha', 'SKILL.md'), f.read('beta', 'SKILL.md')], ['alpha v2\n', 'beta v1\n']);
+  assert.deepEqual(f.portable.recorded().map((row) => row.skill), ['alpha']);
+});
+
+test('the copy answer keeps the n8n copies in Antigravity when the rebuilt record can claim no other folder there', (t) => {
+  const f = opted(t);
+  for (const name of ['alpha', 'beta']) writeIn(path.join(f.checkout, 'skills', name, 'SKILL.md'), `${name} v2\n`);
+  f.commit('two');
+  DAMAGES[0][1](recordFile(f, PORTABLE_RECORD));
+  assert.match(setupAnswer(f, 'copy'), /kept your own copies of alpha, beta/);
+  assert.equal(f.portable.hasCopies(), false);
+  const real = os.homedir;
+  t.after(() => { os.homedir = real; });
+  os.homedir = () => f.homeDir;
+  const said = core.installOfficialN8nSkills({ host: 'codex', repoRoot: f.checkout, setupChoices: { antigravitySkills: 'copy' } }, undefined, null, freeLock(f));
+  os.homedir = real;
+  assert.doesNotMatch(said, /removed/);
+  assert.equal(f.read('n8n-one-official', 'SKILL.md'), 'n8n v1\n');
+});
+
+test('with a damaged record, the remove answer takes Toolkit\'s copies and leaves the user\'s own', (t) => {
+  const f = opted(t);
+  writeIn(path.join(f.target, 'mine', 'SKILL.md'), 'mine\n');
+  for (const name of [PORTABLE_RECORD, N8N_RECORD]) DAMAGES[1][1](recordFile(f, name));
+  assert.match(setupAnswer(f, 'remove'), /removed 3 Toolkit skill folders\.$/);
+  assert.deepEqual(fs.readdirSync(f.target), ['mine']);
+  assert.deepEqual(f.n8n.recorded().map((row) => row.target), [path.join(f.homeDir, '.agents', 'skills')], 'the app folder\'s copies stay recorded');
+});
+
+// PR 2312 G2 L2. Red before: setup said only how many folders it removed, so the older copies stayed with no word.
+test('after a rebuild, the remove answer names the folders it left and says how many it took because they match', (t) => {
+  const f = opted(t);
+  v2(f); // alpha and the n8n copies are older than the checkout now; beta still matches it
+  for (const name of [PORTABLE_RECORD, N8N_RECORD]) DAMAGES[0][1](recordFile(f, name));
+  assert.equal(setupAnswer(f, 'remove'), 'rebuilt the damaged record of these copies (the damaged one is kept in ~/.ai-agent-toolkit/backups/damaged-records), '
+    + "counting 1 folder as Toolkit's because it matches this Toolkit version exactly; removed 1 Toolkit skill folders; "
+    + 'left alpha, n8n-one-official, which Toolkit cannot prove are its own: delete them yourself if you do not want them.');
+  assert.deepEqual(fs.readdirSync(f.target).sort(), ['alpha', 'n8n-one-official']);
+  assert.equal(setupAnswer(f, 'remove'), 'removed 0 Toolkit skill folders.', 'with a good record the user\'s own folders are not listed');
+});
+
+test('a rebuild counts only the folders the damaged record no longer names', (t) => {
+  const f = opted(t);
+  const file = recordFile(f, PORTABLE_RECORD);
+  const text = fs.readFileSync(file, 'utf8');
+  fs.writeFileSync(file, text.slice(0, text.indexOf('"beta"') + 3));
+  assert.match(setupAnswer(f, 'copy'), /counting 1 folder as Toolkit's because it matches this Toolkit version exactly; 2 already current\.$/);
+  fs.writeFileSync(file, text.slice(0, text.indexOf('"beta"') + 6));
+  const named = setupAnswer(f, 'copy');
+  assert.match(named, /^rebuilt /);
+  assert.doesNotMatch(named, /counting/);
+  // The n8n record covers every app's folder, so its count does too.
+  DAMAGES[0][1](recordFile(f, N8N_RECORD));
+  assert.match(core.installOfficialN8nSkills({ host: 'codex' }, f.n8n, null, freeLock(f)), /counting 2 folders as Toolkit's because they match this Toolkit version exactly; /);
+});
+
+// PR 2312 G2 L5. Red before: the start copied every folder back, though the user had just chosen Remove.
+test('copies that setup removes between a start\'s two reads stay gone', (t) => {
+  const f = opted(t);
+  v2(f);
+  const result = f.refresh({ lock: (folder) => { assert.match(setupAnswer(f, 'remove'), /removed 3 Toolkit skill folders\.$/); return bridgeLock()(folder); } });
+  assert.deepEqual([result.status, result.copied], ['not-opted-in', 0]);
+  assert.equal(fs.existsSync(lockFile(f.homeDir)), false, 'the lock is free again');
+  assert.deepEqual(fs.readdirSync(f.target), []);
+  assert.equal(f.portable.hasCopies(), false);
+  assert.equal(fs.existsSync(f.stampPath), false);
+});
+
+test('setup changes nothing and saves no answer while another program holds the record', (t) => {
+  const f = opted(t);
+  v2(f);
+  const restore = failing(t, 'readFileSync', recordFile(f, PORTABLE_RECORD), 'EPERM');
+  const saved = [];
+  for (const choice of ['copy', 'remove']) {
+    assert.equal(setupAnswer(f, choice, { set: (...answer) => saved.push(answer) }), "not changed (Toolkit's record of these copies cannot be read (file error EPERM)).");
+  }
+  restore();
+  assert.deepEqual(saved, []);
+  assert.equal(f.read('alpha', 'SKILL.md'), 'alpha v1\n');
+  assert.deepEqual(keptRecords(f), [], 'a good record is never set aside');
+});
+
+test('setup shows copies whose record is damaged as there, so its n8n copies beside them stay', (t) => {
+  const f = opted(t);
+  DAMAGES[1][1](recordFile(f, PORTABLE_RECORD));
+  const state = core.antigravityState({ repoRoot: f.checkout }, f.portable);
+  assert.deepEqual(state, { installed: true, copies: true, outOfDate: null, record: 'damaged' });
+  const row = core.setupQuestionSpecs(core.parseArgs(['--plan', '--host', 'codex']), { ...core.documentationFixtureState(), antigravity: state })
+    .find((spec) => spec.id === 'antigravity-skills');
+  assert.equal(row.recommended, 'copy');
+  assert.match(JSON.stringify(row), /Toolkit's record of them is damaged, so setup rebuilds it and refreshes them/);
+});
+
+test('a ~/.gemini folder that cannot be looked at is a failed refresh, and never hides the copies from setup', (t) => {
+  const f = opted(t);
+  v2(f);
+  failing(t, 'statSync', path.join(f.homeDir, '.gemini'), 'EACCES');
+  const result = f.refresh();
+  assert.deepEqual([result.status, result.error], ['failed', 'EACCES']);
+  assert.match(sessionRefreshCheck(result).summary, /file error EACCES/);
+  assert.equal(f.read('alpha', 'SKILL.md'), 'alpha v1\n');
+  assert.deepEqual(core.antigravityState({ repoRoot: f.checkout }, f.portable), { installed: false, copies: true, outOfDate: 1 });
 });

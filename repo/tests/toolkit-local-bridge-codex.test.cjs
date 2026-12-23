@@ -319,6 +319,27 @@ test('hook auto-refreshes stale Codex native plugin cache only after setup opt-i
   assert.equal(state.codex_plugin_auto_refresh_enabled, true);
 });
 
+// The session start prints only the problem line, so the report is where the error itself and what helps with it are.
+test('a report holds the error in its own words and what helps with a refused sign-in', () => {
+  for (const [refused, holds] of [
+    ['fetch', ['Git said: `could not read Username', 'Credential hint: fetch failed in this environment. ', 'gh auth login']],
+    ['remote', ['in full: `origin remote does not match configured Toolkit repo remote: ']],
+  ]) {
+    const fixture = createRepoAutoUpdateFixture();
+    const hub = path.join(fixture.root, 'hub', 'current');
+    const env = isolatedHomeEnv(fixture.root, { PATH: process.env.PATH });
+    const setup = run(['--hub', hub, '--repo-path', fixture.repo, '--repo-remote', fixture.origin, '--enable-auto-sync', '--write'], { env });
+    assert.equal(setup.status, 0, setup.stderr);
+    if (refused === 'remote') git(fixture.repo, ['remote', 'set-url', 'origin', 'https://github.com/example-owner/other.git']);
+    // A git remote helper of the fixture's own stands in for a server that refuses the sign-in.
+    else git(fixture.repo, ['config', 'remote.origin.uploadpack', 'echo could not read Username >&2; false']);
+    const start = run(['--hub', hub, '--hook', '--sync-enabled', '--write', '--sync-source', 'codex-plugin'], { env });
+    assert.equal(start.stdout.trim().split('\n').length, 1, start.stdout);
+    const { text } = readLatestReport(hub);
+    for (const words of holds) assert.ok(text.includes(words), `${refused}: ${words}\n${text}`);
+  }
+});
+
 test('Codex auto-refresh runs before a delegated hub sync failure', () => {
   const fixture = createRepoAutoUpdateFixture();
   const hub = path.join(fixture.root, 'hub', 'current');
@@ -356,7 +377,7 @@ test('Codex auto-refresh runs before a delegated hub sync failure', () => {
   });
   assert.equal(result.status, 0, result.stderr);
   assert.match(result.stdout, /^Toolkit: action needed \(this session start\): .+ Tell the owner before other work\.$/m);
-  assert.match(result.stdout, /delegated repo sync failed/);
+  assert.equal(result.stdout.trim().split('\n').length, 1, 'the error itself is in the report, not in a second line');
   assert.deepEqual(
     verifyInstalledCacheFreshness(stalePluginRoot, fixture.repo),
     [],

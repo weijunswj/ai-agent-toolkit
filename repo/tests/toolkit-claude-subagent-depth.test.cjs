@@ -376,3 +376,40 @@ function baseState() {
     nativePlugin: { status: 'fresh' },
   };
 }
+
+// A damaged record was silent at every start and setup left it as it was.
+const DEPTH_DAMAGES = [
+  ['cut off after its entry', (file) => { const text = fs.readFileSync(file, 'utf8'); fs.writeFileSync(file, text.slice(0, text.lastIndexOf('}') - 3)); }, true],
+  ['cut off inside its entry', (file) => { const text = fs.readFileSync(file, 'utf8'); fs.writeFileSync(file, text.slice(0, text.indexOf('"value"'))); }, false],
+  ['a folder in its place', (file) => { fs.rmSync(file); fs.mkdirSync(file); }, false],
+];
+for (const [how, damage, entryLeft] of DEPTH_DAMAGES) {
+  test(`setup rebuilds a damaged ownership record and removes only a value it still names: ${how}`, t => {
+    const f = fixture(t);
+    seedToolkit(f);
+    damage(f.recordPath);
+    assert.equal(f.setting().inspect().record_trouble, `Toolkit's record of ${SETTING} is damaged`);
+    const result = f.setting().apply('disable');
+    assert.equal(result.record_rebuilt, true);
+    assert.equal(result.status, entryLeft ? 'claude-default' : 'owner-value-kept');
+    assert.equal(fs.existsSync(f.settingsPath), !entryLeft, 'a value no whole entry names is kept');
+    assert.equal(fs.existsSync(f.recordPath), false);
+    assert.equal(fs.readdirSync(path.join(f.controlRoot, 'backups', 'damaged-records')).length, 1, 'the damaged record is kept');
+    const after = f.setting().inspect();
+    assert.deepEqual([after.unread, after.record_trouble], [undefined, undefined]);
+  });
+}
+
+test('an ownership record another program holds stops setup from changing the setting, and is never set aside', t => {
+  const f = fixture(t);
+  seedToolkit(f);
+  const [settings, record] = [fs.readFileSync(f.settingsPath, 'utf8'), fs.readFileSync(f.recordPath, 'utf8')];
+  const real = fs.readFileSync;
+  t.after(() => { fs.readFileSync = real; });
+  fs.readFileSync = (file, ...rest) => { if (file === f.recordPath) throw Object.assign(new Error('held'), { code: 'EACCES' }); return real(file, ...rest); };
+  const results = ['disable', 'keep'].map(choice => f.setting().apply(choice));
+  fs.readFileSync = real;
+  for (const result of results) assert.deepEqual([result.status, result.changed, result.detail], ['held', false, `Toolkit's record of ${SETTING} cannot be read (file error EACCES).`]);
+  assert.equal(fs.readFileSync(f.settingsPath, 'utf8'), settings);
+  assert.equal(fs.readFileSync(f.recordPath, 'utf8'), record);
+});
