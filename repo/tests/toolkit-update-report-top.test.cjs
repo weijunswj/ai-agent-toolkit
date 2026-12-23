@@ -88,6 +88,8 @@ const CAUSES = [
   ['depth', CLAUDE, checked(failingCheck('depth')), /Claude Code settings need a fix/, null],
   ['env', CLAUDE, checked(failingCheck('env')), /saved keys need a look/, null],
   ['antigravity-skills', CLAUDE, checked(failingCheck('antigravity-skills')), /could not refresh its skills in Antigravity/, /Close Antigravity, then start a new session/],
+  ['copy-records', CLAUDE, checked(failingCheck('copy-records')), /cannot read its record of the skills it copied/, /Say "setup toolkit" in Claude Code/],
+  ['depth-record', CLAUDE, checked(failingCheck('depth-record')), /cannot read its record of Claude Code's subagent limit/, /Say "setup toolkit" in Claude Code/],
   ['dirty working tree', CLAUDE, skipped('dirty working tree'), /did not update, because files in its own folder were changed/, null],
   ['fetch failed', CLAUDE, skipped('fetch failed'), /could not check for updates/, /Check your internet connection\. Toolkit tries again at the next start/],
   ['repo_path does not exist', CLAUDE, skipped('repo_path does not exist'), /did not update, because its own folder is missing or not set up the way it expects/, null],
@@ -504,7 +506,7 @@ for (const [name, app, failure, late, happened, other = app] of HELD) {
     assert.equal(computer.opened.length, 2);
     assert.match(field(topOf(spent.text), 'What happened'), /keeps? running out of time/);
     assert.match(spent.line, happened);
-    assert.match(spent.line, /keeps? running out of time/);
+    assert.match(spent.line, /keeps? running out of time|This start ran out of time before it could check that again\. There is more; see the newest reports too\./);
     computer.start(other, late);
     assert.equal(computer.opened.length, 2);
 
@@ -559,6 +561,45 @@ test('a failure a late start did not look at keeps its own report, so a deleted 
     assert.equal(record(), third.reportPath);
     assert.equal(computer.opened.length, 1, 'no second window');
   }
+});
+
+// #1546 rows 221 and 222. Red before: each failure of one step added its sentence, 942 bytes here, so a Codex
+// start could pass the app's limit and lose the governed rules after it.
+test('the session line says each problem once and stays within its limit, however many ways a step failed', () => {
+  const { UPDATE_LINE_LIMIT } = require('../scripts/toolkit-local-bridge.cjs');
+  const computer = new Computer({ codex_plugin_auto_refresh_enabled: true });
+  computer.start(CODEX, codexCopy('refresh-failed'));
+  const unknown = ['the index file is damaged', 'the disk is full', 'the lock is held', 'access is denied', 'the object is missing'];
+  for (const words of unknown) computer.start(CODEX, skipped(`read current branch failed: fatal: ${words}`));
+  const { line } = computer.start(CODEX, repoFailure('git-out-of-time', LATE));
+  assert.ok(Buffer.byteLength(line, 'utf8') <= UPDATE_LINE_LIMIT, `${Buffer.byteLength(line, 'utf8')} bytes: ${line}`);
+  assert.equal(line.split("Toolkit's update did not finish.").length, 2, line);
+  assert.ok(line.includes('Toolkit could not update its copy in Codex.'), `another problem that fits is still named: ${line}`);
+
+  // More problems than fit: the first reason stays whole, then the line says where the rest is.
+  const full = new Computer({ codex_plugin_auto_refresh_enabled: true });
+  full.start(CODEX, codexCopy('refresh-failed'));
+  full.start(CODEX, checked(failingCheck('antigravity-skills')));
+  full.start(CODEX, STEPS_AT_END());
+  const many = full.start(CODEX, lateUpdate());
+  assert.match(many.line, /: Toolkit's own folder is up to date, but the last step of its update did not finish\. This start ran out of time before it could check that again\. There is more; see the newest reports too\. Update report: \S+\.md in the Toolkit update-report folder\. Tell the owner before other work\.$/);
+  for (const words of ['could not refresh its skills in Antigravity', 'could not update its copy in Codex']) assert.ok(many.text.includes(words), `the newest report lists: ${words}`);
+  assert.ok(Buffer.byteLength(many.line, 'utf8') <= UPDATE_LINE_LIMIT, many.line);
+});
+
+// PR 2312 G2 L3. Red before: the next step did not fit and nothing said it was left out.
+test('a next step that does not fit the session line is pointed to, also when no other problem is open', () => {
+  let dropped = 0;
+  for (const status of ['git-out-of-time', 'validation-out-of-time', 'sync-out-of-time']) {
+    const computer = new Computer();
+    for (let count = 0; count < 4; count += 1) computer.start(CLAUDE, repoFailure(status, LATE), { after: 60 });
+    const { line } = computer.start(CLAUDE, { ...lateInstall, repo: { status: 'skipped', error: REPO_ERRORS.READERS_BUSY } });
+    assert.match(line, /keeps? running out of time.*This start ran out of time before it could check that again\./, status);
+    const step = line.includes('Close the programs you are not using');
+    assert.equal(line.includes('There is more; see the newest reports too.'), !step, line);
+    if (!step) dropped += 1;
+  }
+  assert.ok(dropped, 'at least one step does not fit');
 });
 
 test('a late check in one app still says nothing about the other app\'s own failure', () => {

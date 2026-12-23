@@ -36,7 +36,7 @@ test('a part grown past its app limit fails, naming the app and the part', () =>
         /^Claude Code: message after Toolkit moved during the chat .* is [\d,]+ bytes, over 9,500 .*; made of governed rules [\d,]+, stale-copy line /,
         /^Claude Code: session start, cloud session with one ENABLED repository is [\d,]+ bytes, over 9,500 .*; made of governed rules [\d,]+, ENABLED line \(age recorded\) [\d,]+, stale-copy line [\d,]+, cloud line /,
         /^Codex: session start, ENABLED repository on a computer \(whole output\) is [\d,]+ bytes, over 9,500 .*; made of governed rules [\d,]+, ENABLED line [\d,]+, stale-copy line [\d,]+, catch-up line [\d,]+, slow-CI line [\d,]+, Codex bridge warning [\d,]+, permissions line [\d,]+, other text [\d,]+\. /,
-        /^Codex: session start with an update that needs action, ENABLED repository on a computer \(whole output\) is [\d,]+ bytes, over 9,500 .*; made of governed rules [\d,]+, .*, permissions line [\d,]+, update problem line \(Codex\) [\d,]+, other text [\d,]+\. /,
+        /^Codex: session start with held global rules and an update that needs action, ENABLED repository on a computer \(whole output\) is [\d,]+ bytes, over 9,500 .*; made of governed rules [\d,]+, .*, permissions line [\d,]+, held global rules line [\d,]+, update problem line \(Codex\) [\d,]+, other text [\d,]+\. /,
       ],
     },
     {
@@ -132,7 +132,7 @@ test('the session text is what the entry points send, with each driven line in i
   assert.deepEqual(names('Claude Code: session start, cloud session with one ENABLED repository'), ['governed rules', 'ENABLED line (age recorded)', 'stale-copy line', 'cloud line']);
   assert.deepEqual(names('Codex: session start, ENABLED repository on a computer (whole output)'), [...all, 'Codex bridge warning', 'permissions line']);
   assert.deepEqual(names('Claude Code: session start, the bridge hook\'s own output with an update that needs action'), ['update problem line']);
-  assert.deepEqual(names('Codex: session start with an update that needs action, ENABLED repository on a computer (whole output)'), [...all, 'permissions line', 'update problem line (Codex)']);
+  assert.deepEqual(names('Codex: session start with held global rules and an update that needs action, ENABLED repository on a computer (whole output)'), [...all, 'permissions line', 'held global rules line', 'update problem line (Codex)']);
   // Every session gets the rules with their version header (governedRulesCopy), not the bare file.
   assert.equal(shipped.governedRules, gate.governedRulesCopy().text);
   assert.match(shipped.governedRules, /^Toolkit-governed rules \(Toolkit \d+\.\d+\.\d+; /);
@@ -152,18 +152,19 @@ test('the session text is what the entry points send, with each driven line in i
   assert.equal((piece('stale-copy line').match(/\(edited by hand\)/g) || []).length >= 5, true, piece('stale-copy line'));
   assert.match(piece('catch-up line'), / was not moved: uncommitted changes\. The agent lists the changed files/);
   assert.equal(piece('slow-CI line').split('; ').length >= 3, true, piece('slow-CI line'));
-  // The update problem line names its report and every problem each app can have open at once: a check, the
-  // update and, in Codex, the app's copy, each failed once, with the steps that now keep running out of time.
-  const updateLine = name => shipped.sessions.flatMap(session => session.pieces).find(([each]) => each === name)[1];
-  const keepsStopping = /keeps? running out of time/g;
-  for (const [name, holds, stopped] of [
-    ['update problem line', ['Toolkit\'s record of its own updates cannot be read', 'Some old Toolkit files could not be removed.', 'Toolkit\'s rules for Claude Code need a look.', 'Your Claude Code settings need a fix.', 'Toolkit\'s saved keys need a look.', 'Toolkit could not refresh its skills in Antigravity.'], 1],
-    ['update problem line (Codex)', ['Toolkit\'s rules for Codex need a look.', 'Toolkit could not refresh its skills in Antigravity.', 'Toolkit could not update its copy in Codex.'], 2],
+  // The bridge's lines are measured at the limits the bridge sets them, and the longest ones met come close: a
+  // limit far above every real line would take room from the rules for nothing.
+  const { GLOBAL_RULES_LINE_LIMIT, UPDATE_LINE_LIMIT } = require('../scripts/toolkit-local-bridge.cjs');
+  const bridgeLine = name => shipped.sessions.flatMap(session => session.pieces).find(([each]) => each === name)[1];
+  const update = /^Toolkit: action needed \(99999 session starts in a row since 2026-12-01\): .* This start ran out of time before it could check that again\. .*Update report: toolkit-update-20261222-000000-99\.md in the Toolkit update-report folder\. Tell the owner before other work\.$/;
+  for (const [name, limit, words] of [
+    ['update problem line', UPDATE_LINE_LIMIT, update], ['update problem line (Codex)', UPDATE_LINE_LIMIT, update],
+    ['held global rules line', GLOBAL_RULES_LINE_LIMIT, /^Toolkit global rules: Codex .*: held, .*More in `setup toolkit`\.$/],
   ]) {
-    const line = updateLine(name);
-    assert.match(line, /^Toolkit: action needed \(99999 session starts in a row since 2026-12-01\): .* Update report: toolkit-update-20261222-000000-99\.md in the Toolkit update-report folder\. Tell the owner before other work\.$/);
-    for (const words of [...holds, 'This start ran out of time before it could check that again.']) assert.ok(line.includes(words), `${name} leaves out: ${words}`);
-    assert.equal(line.match(keepsStopping).length, stopped, line);
+    const line = bridgeLine(name);
+    assert.equal(Buffer.byteLength(line, 'utf8'), limit, name);
+    assert.match(line.trimEnd(), words);
+    assert.ok(line.trimEnd().length > limit - 20, `${name}: ${line.trimEnd().length} of ${limit}`);
   }
   // Claude Code's session start never sends the out-of-date permissions line; Codex's does.
   for (const session of shipped.sessions) assert.equal(/Toolkit permissions: /.test(session.text), session.host === 'Codex', `${session.host}: ${session.part}`);
@@ -203,9 +204,10 @@ test('each listed line is driven, named in the notes, or kept out with a reason'
   // The bridge note says which copies print what.
   assert.match(notes, /The installed plugin's bridge prints these lines, each only in its case: /);
   assert.match(notes, /A copy that is not the installed plugin prints its own lines: /);
-  // The update problem line is measured with each step failed once; the notes say what can still make it longer.
+  // The update problem line has a limit and is measured at it, so nothing can make it longer.
   assert.doesNotMatch(notes, /one line while an update waits or needs action/);
-  assert.match(notes, /a step that failed in several ways at different starts, and passed at none since, adds a sentence for each way, with no cap of its own/);
+  assert.match(notes, /only the update problem line has a limit of its own, and it is measured alone, at that limit/);
+  assert.match(notes, /on held global rules and on that problem, each at its own limit, are measured in its place/);
   // The Codex skill list budget note is whole: a configured max_context_tokens replaces the window.
   assert.match(notes, /Codex skill list total: 2% of the context window .*, or 8,000 characters when the window is not known; a configured max_context_tokens replaces the context window in that 2%/);
 });

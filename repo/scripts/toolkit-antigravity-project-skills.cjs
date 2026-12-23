@@ -5,7 +5,7 @@ const crypto = require('node:crypto');
 const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
-const { ManagedSkillCopies, copySummary } = require('./toolkit-skill-copies.cjs');
+const { CopiesRecordUnread, ManagedSkillCopies, copySummary } = require('./toolkit-skill-copies.cjs');
 const { OfficialN8nSkills } = require('./toolkit-n8n-official-skills.cjs');
 
 const SKILL_NAME_PATTERN = /^[a-z0-9]+(?:-[a-z0-9]+)*$/;
@@ -302,11 +302,14 @@ class SetupRefreshLock {
 // Antigravity's folder; a skipped or failed run leaves the stamp, so the next start tries again. Only
 // Toolkit's recorded folders are written: hand copies and the apps' own folders stay as they are, and a
 // copy edited by hand between Toolkit updates waits for the next update or setup.
-// A record of Toolkit's copies that is there but cannot be read says nothing about them: its copies are left
-// alone, nothing is stamped, and the next start tries again.
-// run() never throws: { status, copied, pruned, source, error, unread }, status one of not-opted-in, no-source,
-// current, not-installed, busy, unread, updated, failed; `unread` also marks a refresh that could read only one
-// of the two records.
+// A record of Toolkit's copies that is there but does not read says nothing about them: its copies are left
+// alone, nothing is stamped, and the next start tries again. Each record is read once before the lock, which
+// every start does and names what is wrong with it, and again under the lock, because another start or setup may
+// have changed it in between: copies that setup removed by then stay gone. Any read stops on a record that does
+// not read.
+// run() never throws: { status, copied, pruned, source, error, unread, records }, status one of not-opted-in,
+// no-source, current, not-installed, busy, unread, updated, failed; `unread` also marks a refresh that could read
+// only one of the two records. `records` holds one line for each record that does not read.
 class AntigravitySessionRefresh {
   #checkout; #folder; #lock; #portable; #n8n;
   constructor({ checkout, homeDir = os.homedir(), lock } = {}) {
@@ -332,10 +335,21 @@ class AntigravitySessionRefresh {
     fs.renameSync(temp, file);
   }
 
-  #refresh() {
+  // What reading an owner's record gives, or null when the record does not read, which `records` then names.
+  #reading(owner, records, read) {
+    try { return read(); }
+    catch (error) {
+      if (!(error instanceof CopiesRecordUnread)) throw error;
+      records.set(owner, `${owner === this.#portable ? 'Toolkit skills in Antigravity' : 'official n8n skills'}: ${error.message}`);
+      return null;
+    }
+  }
+
+  #refresh(records) {
     const result = (status, extra = {}) => ({ status, copied: 0, pruned: 0, ...extra });
-    if (this.#portable.recordUnread()) return result('unread');
-    if (!this.#portable.hasCopies()) return result('not-opted-in');
+    const [portable] = [this.#portable, this.#n8n].map((owner) => this.#reading(owner, records, () => owner.hasCopies()));
+    if (portable === null) return result('unread');
+    if (!portable) return result('not-opted-in');
     if (!this.#checkout || !CHECKOUT_FILES.every((parts) => fs.existsSync(path.join(this.#checkout, ...parts)))) return result('no-source');
     const commit = checkoutCommit(this.#checkout);
     if (commit && this.#stamped() === commit) return result('current');
@@ -343,8 +357,11 @@ class AntigravitySessionRefresh {
     const lock = this.#lock(this.#folder);
     if (!lock.acquired) return result('busy');
     try {
-      const unread = this.#n8n.recordUnread();
-      const runs = (unread ? [this.#portable] : [this.#portable, this.#n8n]).filter((owner) => owner.outOfDate() > 0).map((owner) => owner.install());
+      const still = this.#reading(this.#portable, records, () => this.#portable.hasCopies());
+      if (!still) return result(still === null ? 'unread' : 'not-opted-in');
+      const tried = [this.#portable, this.#n8n].map((owner) => this.#reading(owner, records, () => owner.install()));
+      const runs = tried.filter(Boolean);
+      const unread = runs.length < tried.length;
       if (commit && !unread) this.#stamp(commit);
       const copied = runs.reduce((sum, run) => sum + run.copied.length, 0);
       const pruned = runs.reduce((sum, run) => sum + run.pruned.length, 0);
@@ -354,7 +371,10 @@ class AntigravitySessionRefresh {
 
   run() {
     // A file-system error is named by its code only, so no private path reaches the report.
-    try { return this.#refresh(); } catch (error) { return { status: 'failed', copied: 0, pruned: 0, error: error?.code || error?.message || String(error) }; }
+    const records = new Map();
+    let result;
+    try { result = this.#refresh(records); } catch (error) { result = { status: 'failed', copied: 0, pruned: 0, error: error?.code || error?.message || String(error) }; }
+    return { ...result, records: [...records.values()] };
   }
 }
 
@@ -362,7 +382,21 @@ class AntigravitySessionRefresh {
 // source to compare with, or a record of the copies that cannot be read, leaves that open.
 const sessionRefreshLooked = (result) => !['busy', 'no-source', 'unread'].includes(result.status) && result.unread !== true;
 
-// The session-start install check for a refresh: only a change or a failure reports.
+// The session-start install checks a refresh answers, added to `found` (InstallChecks): how the copies stand, and
+// whether Toolkit's records of them read. The records are looked at in every start, also when nothing is copied.
+function addSessionRefreshChecks(found, result) {
+  found.add('antigravity-skills', sessionRefreshCheck(result), { unread: !sessionRefreshLooked(result) });
+  found.add('copy-records', copyRecordsCheck(result));
+}
+
+function copyRecordsCheck({ records = [] }) {
+  if (!records.length) return null;
+  return { id: 'copy-records', label: 'Records of copied skills', status: 'action-required',
+    summary: `${records.join('; ')}. Toolkit leaves those copies as they are until its record reads again.`,
+    action: 'Run `setup toolkit`: it rebuilds a damaged record and keeps the damaged one in `~/.ai-agent-toolkit/backups/damaged-records`. For a record that cannot be read, close the program that holds it, then start a new session.' };
+}
+
+// How the copies stand: only a change or a failure reports.
 function sessionRefreshCheck(result) {
   const label = 'Antigravity skills';
   if (result?.status === 'updated') {
@@ -411,4 +445,4 @@ if (require.main === module) {
   }
 }
 
-module.exports = { AntigravityGlobalSkills, AntigravitySessionRefresh, INTERNAL_SKILLS, SetupRefreshLock, checkoutCommit, copyPortableSkills, globalCopySummary, parseArgs, refreshLock, run, sessionRefreshCheck, sessionRefreshLooked };
+module.exports = { addSessionRefreshChecks, AntigravityGlobalSkills, AntigravitySessionRefresh, INTERNAL_SKILLS, SetupRefreshLock, checkoutCommit, copyPortableSkills, globalCopySummary, parseArgs, refreshLock, run, sessionRefreshCheck, sessionRefreshLooked };
