@@ -7,7 +7,7 @@
 
 const fs = require('node:fs');
 const path = require('node:path');
-const crypto = require('node:crypto');
+const { RECORD, ToolkitRecordFile, recordTrouble, unread } = require('./toolkit-record-file.cjs');
 
 const normalized = (buffer) => buffer.toString('utf8').replace(/\r\n/g, '\n');
 const SKILL_FOLDER = /^[A-Za-z0-9]+(?:[-_][A-Za-z0-9]+)*$/;
@@ -29,15 +29,27 @@ function listFiles(root, relative = '') {
   return files;
 }
 
+// The record of Toolkit's copies is there but does not read. Without it no folder is known to be Toolkit's own, so
+// whatever needed it stops: nothing is copied, removed or recorded.
+class CopiesRecordUnread extends Error {
+  constructor(record) {
+    super(`Toolkit's record of these copies ${recordTrouble(record)}`);
+    this.record = record.state;
+  }
+}
+
 class ManagedSkillCopies {
-  #sourceRoot; #ledgerPath; #ledgerSchema; #targets; #include;
+  #sourceRoot; #record; #ledgerSchema; #targets; #claimTargets; #include;
 
   // targets: () => the folders to copy into. include: (name) => whether a source folder is copied.
-  constructor({ sourceRoot, ledgerPath, ledgerSchema, targets, include = () => true }) {
+  // claimTargets: () => the folders in which rebuildRecord may take an exact copy as Toolkit's own.
+  constructor({ sourceRoot, ledgerPath, ledgerSchema, targets, claimTargets = targets, include = () => true }) {
     this.#sourceRoot = sourceRoot;
-    this.#ledgerPath = ledgerPath;
+    this.#record = new ToolkitRecordFile(ledgerPath, { understand: (parsed) => this.#understood(parsed),
+      backupDir: path.join(path.dirname(ledgerPath), 'backups', 'damaged-records') });
     this.#ledgerSchema = ledgerSchema;
     this.#targets = targets;
+    this.#claimTargets = claimTargets;
     this.#include = include;
   }
 
@@ -48,32 +60,68 @@ class ManagedSkillCopies {
       .filter((entry) => entry.isDirectory() && this.#include(entry.name)).map((entry) => entry.name).sort();
   }
 
-  // The recorded folders by target, or null when the record is there but cannot be read or understood.
-  #storedLedger() {
-    let parsed;
-    try { parsed = JSON.parse(fs.readFileSync(this.#ledgerPath, 'utf8')); }
-    catch (error) { return error.code === 'ENOENT' ? {} : null; }
-    if (parsed?.schema !== this.#ledgerSchema || !parsed.targets || typeof parsed.targets !== 'object') return null;
+  // The recorded folders by target, or null when this is not a record of these copies.
+  #understood(parsed) {
+    if (parsed?.schema !== this.#ledgerSchema || !parsed.targets || typeof parsed.targets !== 'object' || Array.isArray(parsed.targets)) return null;
     // Entries that are not a plain skill folder inside a skills folder are dropped, never acted on.
     return Object.fromEntries(Object.entries(parsed.targets)
       .map(([target, names]) => [target, Array.isArray(names) ? names.filter((name) => safeEntry(target, name)) : []])
       .filter(([target, names]) => safeEntry(target, 'x') && names.length));
   }
 
-  // Without a record Toolkit can read, no folder is known to be its own, so none is changed or removed.
-  #readLedger() { return this.#storedLedger() || {}; }
-
-  // Whether the record is there but cannot be read: nothing is known then about Toolkit's copies, which is not
-  // the same as having none.
-  recordUnread() { return this.#storedLedger() === null; }
+  // Every read of the record goes through here, so none takes a record that does not read for "no copies".
+  #readLedger() {
+    const record = this.#record.read();
+    if (unread(record)) throw new CopiesRecordUnread(record);
+    return record.value || {};
+  }
 
   #saveLedger(targets) {
     const live = Object.fromEntries(Object.entries(targets).filter(([, names]) => names.length));
-    if (!Object.keys(live).length) { fs.rmSync(this.#ledgerPath, { force: true }); return; }
-    fs.mkdirSync(path.dirname(this.#ledgerPath), { recursive: true });
-    const temp = `${this.#ledgerPath}.${process.pid}.${crypto.randomUUID()}.tmp`;
-    fs.writeFileSync(temp, `${JSON.stringify({ schema: this.#ledgerSchema, targets: live }, null, 2)}\n`, { flag: 'wx' });
-    fs.renameSync(temp, this.#ledgerPath);
+    this.#record.save(Object.keys(live).length ? { schema: this.#ledgerSchema, targets: live } : null);
+  }
+
+  // The folders a damaged record still names: whole names, each under the skills folder it was recorded for. A
+  // record in another format names none: what its names mean is not known.
+  #namedIn(text) {
+    const targets = {};
+    if (!text.includes(`"${this.#ledgerSchema}"`)) return targets;
+    let target = '';
+    for (const [, raw, key] of text.matchAll(/"((?:[^"\\]|\\.)*)"(\s*:)?/g)) {
+      let value = '';
+      try { value = JSON.parse(`"${raw}"`); } catch { /* not a whole name */ }
+      if (key) target = safeEntry(value, 'x') ? value : '';
+      else if (target && safeEntry(target, value)) targets[target] = [...(targets[target] || []), value];
+    }
+    return targets;
+  }
+
+  // Whether a folder holds exactly what Toolkit would copy there. A link in it is the user's own.
+  #exactCopy(skill, targetDir) {
+    try { return this.#current(path.join(this.#sourceRoot, skill), targetDir); }
+    catch (error) { if (error.code) throw error; return false; }
+  }
+
+  // Setup's repair of a damaged record: false when there was none to repair, else { matched }, how many folders count
+  // as Toolkit's only because they match this version. The new record holds the folders the damaged
+  // one still names and the folders that are exact copies of this Toolkit version. Any other folder of the same
+  // name counts as the user's own copy, so a copy Toolkit can no longer prove is its own is never written over.
+  // The damaged record is kept in the backups folder. A record another program holds is no damage: this throws.
+  rebuildRecord() {
+    const record = this.#record.read();
+    if (record.state === RECORD.UNREADABLE) throw new CopiesRecordUnread(record);
+    if (record.state !== RECORD.DAMAGED) return false;
+    const ledger = this.#namedIn(record.text);
+    let matched = 0;
+    for (const target of this.#claimTargets()) {
+      const named = new Set(ledger[target] || []);
+      const exact = this.skillNames().filter((skill) => !named.has(skill) && this.#exactCopy(skill, path.join(target, skill)));
+      ledger[target] = [...named, ...exact].sort();
+      matched += exact.length;
+    }
+    this.#record.backUp();
+    this.#saveLedger(ledger);
+    return { matched };
   }
 
   // Whether a Toolkit-owned folder matches the source (CRLF and LF count as the same text).
@@ -94,9 +142,16 @@ class ManagedSkillCopies {
   // Whether Toolkit has copies recorded.
   hasCopies() { return Object.values(this.#readLedger()).some((names) => names.length); }
 
+  // The skills whose folder in this target Toolkit has not recorded as its own.
+  unrecorded(target) {
+    const owned = new Set(this.#readLedger()[target] || []);
+    return this.skillNames().filter((skill) => !owned.has(skill) && fs.existsSync(path.join(target, skill)));
+  }
+
   // { target, skill, state: 'current' | 'stale' | 'missing' | 'hand-copy' } for every skill and target.
-  inspect() {
-    const ledger = this.#readLedger();
+  inspect() { return this.#inspect(this.#readLedger()); }
+
+  #inspect(ledger) {
     const rows = [];
     for (const target of this.targets()) {
       const owned = new Set(ledger[target] || []);
@@ -121,7 +176,7 @@ class ManagedSkillCopies {
   }
 
   // Copies missing and stale Toolkit-owned folders and removes Toolkit's copies of skills that are no
-  // longer in the source; hand copies stay as they are.
+  // longer in the source; hand copies stay as they are. The record is read once, before anything changes.
   install() {
     const ledger = this.#readLedger();
     const result = { copied: [], current: [], handCopies: [], pruned: [] };
@@ -131,7 +186,7 @@ class ManagedSkillCopies {
       for (const name of stale) { fs.rmSync(path.join(target, name), { recursive: true, force: true }); result.pruned.push({ target, skill: name }); }
       if (stale.length) { ledger[target] = ledger[target].filter((name) => names.has(name)); this.#saveLedger(ledger); }
     }
-    for (const row of this.inspect()) {
+    for (const row of this.#inspect(ledger)) {
       if (row.state === 'hand-copy') { result.handCopies.push(row); continue; }
       if (row.state === 'current') { result.current.push(row); continue; }
       const targetDir = path.join(row.target, row.skill);
@@ -179,4 +234,4 @@ function copySummary(result) {
   return parts;
 }
 
-module.exports = Object.freeze({ ManagedSkillCopies, copySummary });
+module.exports = Object.freeze({ CopiesRecordUnread, ManagedSkillCopies, copySummary });

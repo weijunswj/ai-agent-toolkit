@@ -149,6 +149,37 @@ test('a hand-edited block is reported when restored, in the install check and th
   assert.ok(read(codex).includes('## Precedence And Safety Floor'));
 });
 
+// PR 2312 G2 L1. Red before: the line said only what holds the rules, so the user never read that the edit was gone.
+for (const [how, config] of [
+  ['broken Toolkit lines', '# AI-AGENT-TOOLKIT:global-rules:BEGIN PROJECT-DOC-MAX-BYTES previous=none\nproject_doc_max_bytes = 65536\n'],
+  ['not UTF-8', Buffer.concat([Buffer.from([0xff, 0xfe]), Buffer.from('model = "x"\n', 'utf16le')])],
+  ['not TOML', 'model = = "x"\n'],
+]) {
+  test(`a Codex start that replaces an edit while config.toml holds the rules says both, within the line's limit: ${how}`, () => {
+    const h = home();
+    rules(h, { harnesses: ['codex'] }).refresh();
+    const codex = harnessFile('codex', h.env);
+    const edited = read(codex).replace('## Precedence And Safety Floor', '## Precedence (edited)');
+    fs.writeFileSync(codex, edited);
+    fs.writeFileSync(path.join(path.dirname(codex), 'config.toml'), config);
+    const { GLOBAL_RULES_LINE_LIMIT, maybeRefreshCodexGlobalRules } = require('../scripts/toolkit-local-bridge.cjs');
+    const state = { hub_version: 1, auto_sync_enabled: true, repo_path: ROOT, codex_doc_limit_enabled: true };
+    const lines = [];
+    const start = () => {
+      const log = console.log;
+      console.log = (...args) => lines.push(args.join(' '));
+      try { return maybeRefreshCodexGlobalRules({ hook: true, syncSource: 'codex-plugin' }, state, h.env); }
+      finally { console.log = log; }
+    };
+    assert.equal(start().status, 'held');
+    assert.match(lines[0], /^Toolkit global rules: replaced your edit in the Toolkit block; copy in ~\/\.ai-agent-toolkit\/backups\/global-rules\/\S+Z\. config\.toml is held: see `setup toolkit`\.$/);
+    assert.equal(read(path.join(h.root, /~\/(\S+Z)\. /.exec(lines[0])[1], 'codex-AGENTS.md')), edited, 'the folder it names holds the edited copy');
+    assert.equal(start().status, 'held');
+    assert.match(lines[1], /config\.toml\): held, /, 'the next start says what holds the rules');
+    assert.deepEqual(lines.filter((line) => Buffer.byteLength(line, 'utf8') > GLOBAL_RULES_LINE_LIMIT), []);
+  });
+}
+
 test('a removal holds through Claude Code and Codex session starts until setup installs again', () => {
   const h = home();
   const codex = harnessFile('codex', h.env);

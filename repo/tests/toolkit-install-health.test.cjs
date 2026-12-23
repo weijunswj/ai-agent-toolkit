@@ -495,3 +495,21 @@ test('the Claude app account copy check reports an older claude.ai copy with the
   put('plugin_toolkit/.claude-plugin/plugin.json', { version: 'latest' });
   assert.equal(find(check(folders)), undefined);
 });
+
+test('a record of the depth setting that does not read is named until it reads again, apart from the setting itself', (t) => {
+  const run = (depth) => new ToolkitInstallHealthCheck({ toolkitRoot: repoRoot, expectedVersion: VERSION, hubPath: path.join(tmpRoot(), 'none'), helperPresets: NO_HELPER_FILES,
+    globalRules: fakeGlobalRules(), depthSetting: { inspect: () => depth } }).run({ topology: 'root-only' });
+  const trouble = { unread: true, record_trouble: "Toolkit's record of that setting is damaged" };
+  for (const depth of [{ state: 'claude-default', ...trouble }, { state: 'owner-value', value: '1', ...trouble }]) {
+    const result = run(depth);
+    const entry = byId(result, 'depth-record');
+    assert.equal(entry.status, STATUS.ACTION);
+    assert.match(entry.summary, /^Toolkit's record of that setting is damaged\.$/);
+    assert.ok(result.looked.includes('depth-record'));
+    assert.equal(result.looked.includes('depth'), false);
+    assert.doesNotMatch(byId(result, 'depth').summary, /your own/, 'whose value it is stays open');
+  }
+  const fine = run({ state: 'claude-default' });
+  assert.equal(byId(fine, 'depth-record'), undefined);
+  assert.ok(fine.looked.includes('depth-record'));
+});
