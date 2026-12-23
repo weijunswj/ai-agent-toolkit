@@ -1278,24 +1278,13 @@ function segments(text) {
 // the shell reads them (O\'Brien is one word), wrappers (env, nohup, time, then, !, ( ), $( )) and
 // nested scripts (bash -c, pwsh -Command) unwrapped. null when it cannot read the text (too deep).
 // `braces` is the brace budget of the whole command when `text` is one of its parts (braceBudget).
-// `unread`, when given, gets `cut: true` if the reader left part of the text unread (nested too deep). `settled` names a shell's
-// layout to settle the text by first (settledReadings).
+// `unread`, when given, gets `cut: true` if the reader left part of the text unread (nested too deep); `settled`: settledReadings.
 function sharedCommands(text, shell, braces, unread = null, settled = '') {
   const context = shell === 'posix' ? { powershell: false, uncertainShell: false } : shell === 'powershell' ? { powershell: true, uncertainShell: false } : { powershell: false, uncertainShell: true };
   if (braces) context.braces = braces;
   if (unread) context.unread = unread;
   if (settled) context.settled = settled;
   try { return scriptCommands(String(text), context); } catch (error) { if (readGaveUp(error)) throw error; return null; }
-}
-
-// The layouts a launch or a push is read by once more beside the text as written: the shared reader pairs quotes with no
-// ${...}, comment, case pattern or here-string in mind, so what one of these holds may hide the command after it from it
-// (`y=${x%% #*}; claude ...`). PowerShell has two, since a # glued to a variable or a number is a comment in an expression and
-// text in a command's words. A text with none of these reads the same settled, so it is read once.
-const SETTLES = /\$\{|#|@['"]|\bcase\b/;
-function settledReadings(text, shell) {
-  if (!SETTLES.test(text)) return [];
-  return shell === 'posix' ? ['tight'] : shell === 'powershell' ? ['powershell', 'tight'] : ['posix', 'powershell', 'tight'];
 }
 
 // A shared-reader command as the push and launch checks read a segment: its leading environment
@@ -1312,7 +1301,7 @@ function sharedSegment(command) {
   return [...lead.filter(word => /^[A-Za-z_][A-Za-z0-9_]*=/.test(word)), ...program];
 }
 
-const launches = new HostLaunches({ readingsOf: settledReadings, commandsOf: (text, shell, unread, settled) => sharedCommands(text, shell, null, unread, settled), segmentOf: sharedSegment, spelledOut: launchReadings });
+const launches = new HostLaunches({ commandsOf: (text, shell, unread, settled) => sharedCommands(text, shell, null, unread, settled), segmentOf: sharedSegment, spelledOut: launchReadings });
 
 // The refusal for a `gh pr merge` the shell runs that the merge reader (GH_PR_MERGE, which reads raw
 // text and judges each merge it finds) does not judge, or ''. Each segment is read the split way

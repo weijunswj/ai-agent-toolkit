@@ -618,7 +618,7 @@ test('hostile shapes beside an unread landing never let it through', t => {
 // check (the test above), and each reader is timed alone, where a slow one is not hidden by the rest of the decision.
 test('the launch reader and the short check for a hold that cannot load read long odd text in step with its length', t => {
   const ctx = context(t);
-  const launches = new HostLaunches({ commandsOf: text => [{ words: text.split(' ') }], readingsOf: () => [], segmentOf: command => command.words, spelledOut: text => [text] });
+  const launches = new HostLaunches({ commandsOf: text => [{ words: text.split(' ') }], segmentOf: command => command.words, spelledOut: text => [text] });
   const broken = { decide() { throw new Error('boom'); }, mayMerge() { throw new Error('boom'); } };
   const short = command => claude.respond('PreToolUse', { cwd: os.tmpdir(), tool_name: 'Bash', tool_input: { command } }, { environment: {}, ...ctx.options, mergeHold: broken });
   const cases = [

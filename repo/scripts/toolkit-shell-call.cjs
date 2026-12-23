@@ -27,7 +27,7 @@
 
 const os = require('node:os');
 const path = require('node:path');
-const { Onward, joinedLines, runAt, settledText, splitAsShell } = require('./toolkit-shell-layout.cjs');
+const { Onward, joinedLines, runAt, settledReadings, settledText, splitAsShell } = require('./toolkit-shell-layout.cjs');
 
 // Every tool that runs a command line. A new one goes here and in the Claude attribution hook's
 // matcher; repo/tests/toolkit-shell-call.test.cjs fails when a known command tool is missing.
@@ -169,7 +169,7 @@ const SHELLS = /(?:^|[\\/])(?:bash|sh|zsh|dash|ksh|pwsh|powershell|cmd|eval|invo
 // is the group's value, which this reader does not see. One whose output a `|` hands on is marked `pipes`, and so is each
 // command of a group that a `|` follows, in parentheses or in bash's if, case and loops, whatever redirections stand between
 // (`(cat; true) 2>&1 | sh`). Each command of a group that stands behind a `|` holds the same `fed`, an object of that group's own:
-// any of them may read what was piped to it. A command that stands behind a `|` itself is marked `behind`.
+// any of them may read what was piped to it. One in several such groups holds the innermost one's. A command that stands behind a `|` itself is marked `behind`.
 // By default a backtick escapes the next character, as PowerShell reads it, so one reading stands for
 // both shells. `backtickSpans` (a bash-only reading, never with `powershell`) reads a backtick span as
 // bash does: one command substitution kept whole in its word, spaces included, its value unknown
@@ -188,13 +188,13 @@ function shellCommands(text, { powershell = false, uncertainShell = false, cmd =
     for (const piece of braced ? braceWords(word, braces) : [word]) { words.push(piece); offsets.push(offset); expanding.push(expands); }
     word = ''; started = false; expands = false; braced = false;
   };
-  // Each open group ({ from, fed, word }: where its commands start, whether it is what `fed` stands for, and whether a word of
-  // bash opened it, not a parenthesis), and where the group's commands start that ended with nothing but words after it (-1 for none).
+  // Each open group ({ from, around, word }: where its commands start, the `fed` around it, and whether a word of bash opened it,
+  // not a parenthesis), and where the group's commands start that ended with nothing but words after it (-1 for none).
   // `piped` gives where the marked commands from a place on end, so groups inside one another are marked once. `behind` says a
   // `|` stands before the command under way.
   const groups = []; let ended = -1; const piped = new Map(); let behind = false; let fed = null;
-  const openGroup = (from, byWord, stands) => { const own = stands && !fed; if (own) fed = {}; groups.push({ from, fed: own, word: byWord }); };
-  const closeGroup = () => { const group = groups.pop(); if (group.fed) fed = null; return group.from; };
+  const openGroup = (from, byWord, stands) => { groups.push({ from, around: fed, word: byWord }); if (stands) fed = {}; };
+  const closeGroup = () => { const group = groups.pop(); fed = group.around; return group.from; };
   const finishCommand = (opensGroup = false, pipes = false) => {
     finishWord();
     const stands = behind; if (words.length) behind = false;
@@ -1255,9 +1255,10 @@ function readCommands(text, depth, context) {
       const fromDocument = documentScript(script, docs); script = fromDocument.text; outerExpansion ||= fromDocument.expands;
       const inner = [script, ...alsoRuns.filter(Boolean)].flatMap((one, at) => executableCommands(one, depth + 1, { ...nextContext, cmd: program === 'cmd' && at === 0, powershell: POWERSHELL.test(program) ? true : knownShell ? false : context.powershell, uncertainShell: knownShell ? false : context.uncertainShell, codexBash: knownShell ? false : context.codexBash, outerExpansion, movesTarget }));
       // What a shell runs writes where the shell does, so a pipe behind it is theirs too (`cmd /c more | bash`).
-      // What stands behind a | hands its input to the shell in its script (`| sh -c 'true; sh'`), as a group does.
+      // What stands behind a | hands its input to the shell in its script (`| sh -c 'true; sh'`), as a group does, but for a
+      // group in that script with an input of its own.
       const { pipes, fed = command.behind && {} } = command;
-      result.push(...(pipes || fed ? inner.map(one => ({ ...one, ...(pipes ? { pipes } : {}), ...(fed ? { fed } : {}) })) : inner));
+      result.push(...(pipes || fed ? inner.map(one => ({ ...one, ...(pipes ? { pipes } : {}), ...(fed ? { fed: one.fed || fed } : {}) })) : inner));
       // PowerShell hands cmd.exe a script with legacy quoting, so embedded quotes may not quote there.
       if (program === 'cmd' && powershellLike(context) && script.includes('"') && /\bgh\b/i.test(script)) result.push(...executableCommands(script.replace(/"/g, ' '), depth + 1, { ...nextContext, cmd: true, powershell: false, uncertainShell: false, codexBash: false, outerExpansion, movesTarget, hidden: true }));
       if (/^(?:eval|iex|invoke-expression)$/.test(program) && inner.some(command => command.movesTarget)) movesTarget = true;
@@ -1394,4 +1395,4 @@ function githubSlug(url) {
   return match ? match[1].toLowerCase() : null;
 }
 
-module.exports = Object.freeze({ CMD_RUNS, GUARDED_SCREEN: GUARDED, WRAPPERS, WordsInOrder, braceBudget, commandWord, joinedLines, mentions, runsProgram, spellingReadings, splitAsShell, valueFollows, withoutSpellingMarks, STORE_PUSH_MESSAGE, githubSlug, SHELLS, SHELL_TOOL_NAMES, SHELL_TOOLS, UNREADABLE, ShellCall, MOVES_TARGET, GRAPHQL_OPERATION, connectorTarget, closureCommands, executableCommands, scriptCommands, scriptContext, wordText, stdinText, fileIsGenerated, ghCommand, closureWriteCandidate, absoluteShellPath, argvText, assignVariable, assignmentOf, folderWord, plainGitLine, quoteWords, readGaveUp, runAt, shellCommands, shellOf, shellPath, shellReadings });
+module.exports = Object.freeze({ CMD_RUNS, GUARDED_SCREEN: GUARDED, WRAPPERS, WordsInOrder, braceBudget, commandWord, joinedLines, mentions, runsProgram, spellingReadings, splitAsShell, valueFollows, withoutSpellingMarks, STORE_PUSH_MESSAGE, githubSlug, SHELLS, SHELL_TOOL_NAMES, SHELL_TOOLS, UNREADABLE, ShellCall, MOVES_TARGET, GRAPHQL_OPERATION, connectorTarget, closureCommands, executableCommands, scriptCommands, scriptContext, wordText, stdinText, fileIsGenerated, ghCommand, closureWriteCandidate, absoluteShellPath, argvText, assignVariable, assignmentOf, folderWord, plainGitLine, quoteWords, readGaveUp, runAt, settledReadings, shellCommands, shellOf, shellPath, shellReadings });

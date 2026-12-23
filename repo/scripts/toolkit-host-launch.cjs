@@ -4,7 +4,7 @@
 // refuses one whose text holds the letters merge. The hold hands in how it reads a command (HostLaunches); the text
 // is only ever read, never run. What it does not read is in the hold's Not covered list.
 
-const { CMD_RUNS, SHELLS, WRAPPERS, spellingReadings, valueFollows } = require('./toolkit-shell-call.cjs');
+const { CMD_RUNS, SHELLS, WRAPPERS, settledReadings, spellingReadings, valueFollows } = require('./toolkit-shell-call.cjs');
 
 // A coding-agent host program: a word whose last path part is exactly claude, claude-code or codex,
 // with an optional @<version> and .exe, .cmd or .ps1 (C:/tools/codex.cmd, @openai/codex,
@@ -180,18 +180,18 @@ function pipedScripts(commands) {
   return scripts;
 }
 // A command's text, read on the commands the hold's shell reader finds in it:
-//   - commandsOf(text, shell, unread, settled): those commands, or null; unread.cut is set when part of the text is left unread;
-//   - readingsOf(text, shell): each further way to settle the text before it is read (`settled`), none where that changes nothing;
+//   - commandsOf(text, shell, unread, settled): those commands, or null; unread.cut is set when part of the text is left unread,
+//     and `settled` is one further way to settle the text before it is read (settledReadings), or nothing;
 //   - segmentOf(command): its leading assignments and program words, wrappers dropped;
 //   - spelledOut(text): the text as written and with the shell's quote and escape marks dropped.
 class HostLaunches {
-  constructor({ commandsOf, readingsOf, segmentOf, spelledOut }) { Object.assign(this, { commandsOf, readingsOf, segmentOf, spelledOut }); }
+  constructor({ commandsOf, segmentOf, spelledOut }) { Object.assign(this, { commandsOf, segmentOf, spelledOut }); }
 
   // The commands of the text as written, and those of each settled reading, read when first asked for.
   read(text, shell) {
     const unread = { cut: false }; let settled;
     const shared = this.commandsOf(text, shell, unread);
-    return { shared, get cut() { return unread.cut; }, settled: () => (settled ??= this.readingsOf(text, shell).map(one => this.commandsOf(text, shell, unread, one))) };
+    return { shared, get cut() { return unread.cut; }, settled: () => (settled ??= settledReadings(text, shell).map(one => this.commandsOf(text, shell, unread, one))) };
   }
 
   // The reader's commands (`read`) keep a quoted NAME=value whole and a heredoc body as data, so a host name in a

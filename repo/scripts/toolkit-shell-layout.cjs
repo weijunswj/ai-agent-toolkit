@@ -66,19 +66,22 @@ function shellLayout(text, { powershell = false, prose = false, tight = false } 
   // how deep its brackets are, and each case command open in it, innermost last; whether a word is under way; whether the quote or
   // $(...) open here started its word; and whether a command starts here.
   let quote = prose ? 'prose' : ''; let mark = 0; let kind = ''; let start = 0; let depth = 0; let cases = []; let glued = false; let first = false; let fresh = true;
-  // The outermost ${...} under way, and the outermost $(...), backtick span or ${ ...; } inside it, whose commands run.
-  let value = null; let inner = null;
+  // The ${...} under way that stands in no other one but by way of a command: where it starts, and the $(...), backtick spans and
+  // ${ ...; } in it, whose commands run ({ from, to }). Each of those starts with none under way, so a ${...} in it is its own.
+  let value = null;
   // Where the backtick span under way ends: at its next unescaped backtick, whatever quote or $(...) stands open inside it.
   // A heredoc opened inside it has no body after it.
   let spanEnd = Infinity; let outside = 0;
   const enter = (opened, at) => {
-    if (value) { if (!inner && !VALUES[opened]) inner = { from: at, level: frames.length }; } else if (VALUES[opened]) value = { from: at, commands: [], level: frames.length };
     if (!quote) first = !glued;
-    frames.push({ quote, mark, kind, start, depth, cases, first }); quote = ''; kind = opened; start = kept.length; depth = 1; cases = []; glued = false; fresh = true;
+    frames.push({ quote, mark, kind, start, depth, cases, first, value });
+    if (VALUES[opened]) value ??= { from: at, commands: [] }; else { value?.commands.push({ from: at, to: at }); value = null; }
+    quote = ''; kind = opened; start = kept.length; depth = 1; cases = []; glued = false; fresh = true;
   };
   const leave = to => {
-    ({ quote, mark, kind, start, depth, cases, first } = frames.pop()); glued = !powershell || !first; fresh = false;
-    if (inner) { if (frames.length === inner.level) { value.commands.push(text.slice(inner.from, to)); inner = null; } } else if (value && frames.length === value.level) { values.push({ from: value.from, to, commands: value.commands }); value = null; }
+    const ran = !VALUES[kind]; const had = value;
+    ({ quote, mark, kind, start, depth, cases, first, value } = frames.pop()); glued = !powershell || !first; fresh = false;
+    if (ran && value) value.commands.at(-1).to = to; else if (!ran && !value) values.push({ ...had, to });
   };
   const open = (opened, width = 1) => { quote = opened; mark = kept.length; first = !glued; glued = true; return width - 1; };
   const close = () => { quote = ''; glued = !powershell || !first; };
@@ -237,12 +240,15 @@ function splitAsShell(text, { powershell = false, prose = false, tight = false }
 }
 
 // A text as a reader of commands may take it whatever stands in its ${...}: each ${...} is its name alone, with the $(...) and
-// backtick spans in it behind it, ${ ...; } is $( ...; ), a comment is gone, a case pattern ends its line and a here-string with
-// more behind it is a plain quoted word. Heredoc bodies, quotes and separators stay as they are. Named failure: a quote or # in
-// ${x%% #*} hid the command after it from the reader, which pairs quotes with no ${...} in mind.
+// backtick spans in it behind it, settled the same way, ${ ...; } is $( ...; ), a comment is gone, a case pattern ends its line
+// and a here-string with more behind it is a plain quoted word. Heredoc bodies, quotes and separators stay as they are. Named
+// failure: a quote or # in ${x%% #*} hid the command after it from the reader, which pairs quotes with no ${...} in mind.
 function settledText(text, { powershell = false, prose = false, tight = false } = {}) {
   const { swaps, values, cuts } = shellLayout(text, { powershell, prose, tight }, MOST_NESTED_BODIES);
-  const edits = values.map(({ from, to, commands }) => ({ from, to, as: `\${${/^\$\{[!#]?([A-Za-z_]\w*)/.exec(text.slice(from, from + 128))?.[1] ?? 'x'}}${commands.join('')}` }));
+  // What stands between a value's commands goes, so what is settled in them is an edit of its own.
+  const edits = values.flatMap(({ from, to, commands }) => [...commands, { from: to }].map((command, at) => ({
+    from: at ? commands[at - 1].to : from, to: command.from, as: at ? '' : `\${${/^\$\{[!#]?([A-Za-z_]\w*)/.exec(text.slice(from, from + 128))?.[1] ?? 'x'}}`,
+  })));
   for (const [at, as] of swaps) edits.push({ from: at, to: at + 1, as });
   for (const { from, to, body, comment, opener } of cuts) {
     if (comment) edits.push({ from, to, as: ' ' });
@@ -252,6 +258,16 @@ function settledText(text, { powershell = false, prose = false, tight = false } 
   const parts = []; let at = 0;
   for (const { from, to, as } of edits.sort((one, two) => one.from - two.from || two.to - one.to)) if (from >= at) { parts.push(text.slice(at, from), as); at = to; }
   return parts.join('') + text.slice(at);
+}
+
+// The layouts a launch or a push is read by once more beside the text as written: the shared reader pairs quotes with no
+// ${...}, comment, case pattern or here-string in mind, so what one of these holds may hide the command after it from it
+// (`y=${x%% #*}; claude ...`). PowerShell has two, since a # glued to a variable or a number is a comment in an expression and
+// text in a command's words. A text with none of these reads the same settled, so it is read once.
+const SETTLES = /\$\{|#|@['"]|\bcase\b/;
+function settledReadings(text, shell) {
+  if (!SETTLES.test(text)) return [];
+  return shell === 'posix' ? ['tight'] : shell === 'powershell' ? ['powershell', 'tight'] : ['posix', 'powershell', 'tight'];
 }
 
 // A text with each line continuation (a backslash, a PowerShell backtick or a cmd caret before a line end) joined by what
@@ -266,4 +282,4 @@ function joinedLines(text, between, { powershell = false, unknown = false } = {}
   return given.replace(/((?<!\\)\\+|(?<!`)`+|(?<!\^)\^+)\r?\n/g, (whole, marks, at) => (ends.has(at + whole.length - 1) ? '\n' : marks.length % 2 === 0 ? `${marks}\n` : marks.slice(1) + between(marks[0])));
 }
 
-module.exports = Object.freeze({ Onward, joinedLines, runAt, settledText, splitAsShell });
+module.exports = Object.freeze({ Onward, joinedLines, runAt, settledReadings, settledText, splitAsShell });

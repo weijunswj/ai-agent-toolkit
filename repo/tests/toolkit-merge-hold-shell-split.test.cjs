@@ -259,3 +259,18 @@ test('a case, a glued comment and a here-string hide no landing and no launch', 
   ]), []);
   assert.deepEqual(refused(ctx, [POWERSHELL, TAB, CODEX], [`$y = $x#it's\ngh api "$P/5"`, `$y = 1#it's\ngrep claude merge.md`, `<# it's #>& git status`, `gh api -f @'\na=it's done\n'@ "$P/5/comments"`, `$y = $x # ${HOST}`, `$y = @'\n${HOST}\n'@; git status`]), []);
 });
+
+// #1807 row 127: a command kept from a ${...} is settled too, however deep it stands, and a group behind a pipe reads what was
+// piped to it wherever else it stands. Red before: each of the first list but the first passed on the parent and on this change's
+// first head.
+test('a command kept from a ${...}, and a piped group inside another, are read', t => {
+  const ctx = context(t); const print = `echo '${HOST}'`;
+  assert.deepEqual(passing(ctx, [BASH, TAB, CODEX], [
+    `y="\${z:-\`echo \${w%% #*}; ${HOST}\`}"`,
+    `y="\${x%% #*}\${z:-$(echo \${w%% #*}; ${HOST})}"`, `y="\${z:-$(echo \${w:-$(echo \${v%% #*}; ${HOST})})}"`, `y="\${z:-\${ echo \${w%% #*}; ${HOST}; }}"`, 'y="${z:-$(echo ${w%% #*}; git push origin HEAD:main)}"',
+    `echo a | (true; ${print} | (true; sh))`, `echo a | sh -c "${print} | (true; sh)"`, `echo a | while read -r l; do ${print} | { true; sh; }; done`, `echo a | (true; echo b | (true; ${print} | (true; sh)))`,
+  ]), []);
+  assert.deepEqual(refused(ctx, [BASH, TAB, CODEX], [
+    'y="${z:-$(echo ${w%% #*}; git push origin feature)}"', `y="\${z:-$(echo \${w%% #*} ${HOST})}"`, `echo a | (true; ${print} | (true; cat)); echo b | sh`, `${print} | (true; echo a | (true; cat)); echo b | (true; sh)`,
+  ]), []);
+});
