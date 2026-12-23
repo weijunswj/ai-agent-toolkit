@@ -45,7 +45,7 @@ const os = require('node:os');
 const { spawnSync } = require('node:child_process');
 const { detectPrText } = require('../../skills/secure-ci-cd/scripts/personal-data-guard.cjs');
 const { agentUatVerdict, uatVerdict } = require('./toolkit-auto-merge-eligible.cjs');
-const { validateBinding, bindingEnabled, renderBlock, renderPrNavBlockBody, renderPrStatusBlockBody, NAV_BLOCK_NAME } = require('../../skills/github-program-reconciler/scripts/programme-state.cjs');
+const { validateBinding, bindingEnabled, renderBlock, renderPrNavBlockBody, oldPrStatus, NAV_BLOCK_NAME } = require('../../skills/github-program-reconciler/scripts/programme-state.cjs');
 const { prClaims, namedTasks } = require('../../skills/github-program-reconciler/scripts/programme-rows.cjs');
 const { fragmentFiles } = require('./toolkit-version-at-merge.cjs');
 const { withoutBlocks } = require('../../skills/github-program-reconciler/scripts/programme-page-layout.cjs');
@@ -110,12 +110,13 @@ function cleanBody(text) {
 function lineProblems(body, { governed = false, parent = null, repository = null }) {
   const problems = [];
   if (governed) problems.push(...prClaims(body, { parent, repository }).problems);
-  // A body copied from the live page already holds the board's blocks; they are counted once, as redrawn.
-  const own = governed ? withoutBlocks(body, [NAV_BLOCK_NAME, 'STATE']) : body;
+  // A body copied from the live page already holds the board's PATH block, which is counted once, as redrawn;
+  // the status block an older Toolkit drew there is taken out by the board (oldPrStatus), so it is not counted.
+  const own = governed ? withoutBlocks(body, oldPrStatus(body) ? [NAV_BLOCK_NAME, 'STATE'] : [NAV_BLOCK_NAME]) : body;
   const drawn = governed ? own.length + boardBlocks(own, parent, repository) : body.length;
   if (governed && drawn >= PR_PAGE_BUDGET) problems.push(drawn === own.length
     ? `the body is ${own.length} characters, at or over the ${PR_PAGE_BUDGET}-character pull request page budget the programme board checks: trim it to the CHANGE shape`
-    : `the body is ${own.length} characters without the board's blocks, and with the PATH and STATUS blocks the programme board adds for the tasks it names the page is at least ${drawn}, at or over the ${PR_PAGE_BUDGET}-character pull request page budget: trim it to the CHANGE shape`);
+    : `the body is ${own.length} characters without the board's block, and with the PATH block the programme board adds for the tasks it names the page is at least ${drawn}, at or over the ${PR_PAGE_BUDGET}-character pull request page budget: trim it to the CHANGE shape`);
   const uat = uatVerdict(body);
   if (!uat.mergeable) {
     problems.push(uat.state === 'absent'
@@ -131,16 +132,15 @@ function lineProblems(body, { governed = false, parent = null, repository = null
   return problems;
 }
 
-// The characters the programme board adds to a PR page that names tasks (its PATH and STATUS blocks,
-// as the sweep renders them with no task state yet): the least the drawn page can add, so a body that
-// passes here is never over budget only because of them. A PR that names no task gets no blocks.
+// The characters the programme board adds to a PR page that names tasks (its PATH block): the least the drawn
+// page can add, so a body that passes here is never over budget only because of it. A PR that names no task
+// gets no block.
 function boardBlocks(body, parent, repository = null) {
   const tasks = namedTasks(body, { repository }).filter(number => number !== parent);
   if (!tasks.length) return 0;
   const chains = tasks.map(task => (parent ? [parent, task] : [task]));
   const nav = renderBlock(renderPrNavBlockBody(chains, 1), '0.0.0', NAV_BLOCK_NAME);
-  const status = renderBlock(renderPrStatusBlockBody(1, null, tasks.map(issue => ({ issue, child: null }))), '0.0.0');
-  return nav.length + status.length + 4;
+  return nav.length + 2;
 }
 
 const NO_FRAGMENT = 'this branch holds no changelog fragment, so it lands with no new version and installed copies do not get it: add one (repo/docs/changelog.d/README.md) if it changes anything the plugin ships';

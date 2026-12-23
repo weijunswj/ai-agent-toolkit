@@ -586,14 +586,14 @@ test('a slice\'s pull request opened first: --for-pr on it is taken, and it is n
   const fx = fixture(); twoBuilders(fx);
   fx.pr(SECOND_PR, SECOND_HEAD); sweep(fx);
   const builders = () => state.prBuilders(fx.parent(), docsOf(fx)).map(entry => [entry.pr, entry.session]);
-  const status = number => state.renderPrStatusBlockBody(number, fx.github.prs.get(number).head, [{ issue: TASK, child: fx.child() }]).split('\n')[3];
+  const gate = number => { const { role, state: step } = state.jobsOf(fx.child()).forPr(number).gate || {}; return [role, step].filter(Boolean).join(' '); };
   assert.deepEqual(builders(), [], 'either builder may have opened it');
-  assert.match(status(SECOND_PR), /Gate - · Review none yet/);
+  assert.equal(gate(SECOND_PR), '');
   fx.pr(TASK_PR, TASK_HEAD); sweep(fx);
   fx.ok(`return --issue ${TASK} --record ra --assignment g1-a1 --at-head ${TASK_HEAD}`);
   // The task's own builder named its pull request, so the one left is the only other builder's.
   assert.deepEqual(builders(), [[TASK_PR, 'session-chat-a'], [SECOND_PR, 'session-chat-b']]);
-  assert.match(status(SECOND_PR), /Gate G1 ASSIGNED · Review none yet/);
+  assert.equal(gate(SECOND_PR), 'G1 ASSIGNED');
   fx.ok(assign('g1-b2', 'G1', 'docs'), '--supersede', '--reason', 'fix', '--for-pr', String(SECOND_PR));
   fx.ok(launched('g1-b2', 'chat-b2'));
   assert.deepEqual(builders(), [[TASK_PR, 'session-chat-a'], [SECOND_PR, 'session-chat-b2']]);
