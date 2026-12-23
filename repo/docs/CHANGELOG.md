@@ -1,5 +1,14 @@
 # Toolkit Changelog
 
+## 3.341.6
+
+### Fixed
+
+- **A first controller takeover never reuses a record number:** it stopped reading at the newest comments that named any record, so a comment quoting an old record could give a used number out again. It now reads every comment in the repository, and stops when anyone, an account that has since left included, named a number at or above the one it would use, or when not every comment could be read. GitHub serves only the newest 30,000 comments, so in a repository with about that many or more it always stops and asks. The message names the record, the comment to post and how exact its first line must be, and that answer stands for every comment before it. A record named among the newest 1,000 comments by an account that can write still gives the next number; this replaces the earlier note that any other case stops. A later takeover reads all of the newest 1,000 comments before it takes the highest number.
+- **A short page of comments is no longer taken as the last:** a takeover takes a list as read to its end only when GitHub names no next page. An empty page that names a next one no longer shows that the old controller stopped or that no record exists.
+- **A landing story is asked for only when it is really missing:** a Toolkit refresh carried over from an earlier programme refresh for another reason (more than 20 posts due, too many comments to read, an earlier close without a merge) was named as a missing story in the same pass that posted it. Now only one whose post already failed once is named.
+- **File names in a landing story are made safe:** a name with `@` no longer notifies an account, and one with `<!--` no longer hides the rest of the notice.
+
 ## 3.341.5
 
 ### Fixed
