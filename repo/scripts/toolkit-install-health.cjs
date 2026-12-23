@@ -262,7 +262,7 @@ class ToolkitInstallHealthCheck {
     const depth = this.#depth.inspect();
     found.add('depth', this.#depthEntry(depth), { unread: depth.unread === true });
     found.add('depth-record', depth.record_trouble ? this.#check('depth-record', 'Record of the Claude Code depth setting', STATUS.ACTION,
-      `${depth.record_trouble}.`, 'Run `setup toolkit`: it rebuilds a damaged record and keeps the damaged one as a backup.') : null);
+      `${depth.record_trouble}.`, 'Run `setup toolkit`: it rebuilds a damaged record and keeps the damaged one as a backup. For a record that cannot be read, close the program that holds it, then start a new session.') : null);
   }
 
   #depthEntry(depth) {

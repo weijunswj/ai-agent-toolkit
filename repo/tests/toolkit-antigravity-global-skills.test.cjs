@@ -668,6 +668,22 @@ test('setup takes the copies a cut-off record still names as its own, and an old
   assert.deepEqual(f.portable.recorded().map((row) => row.skill), ['alpha']);
 });
 
+test('the copy answer keeps the n8n copies in Antigravity when the rebuilt record can claim no other folder there', (t) => {
+  const f = opted(t);
+  for (const name of ['alpha', 'beta']) writeIn(path.join(f.checkout, 'skills', name, 'SKILL.md'), `${name} v2\n`);
+  f.commit('two');
+  DAMAGES[0][1](recordFile(f, PORTABLE_RECORD));
+  assert.match(setupAnswer(f, 'copy'), /kept your own copies of alpha, beta/);
+  assert.equal(f.portable.hasCopies(), false);
+  const real = os.homedir;
+  t.after(() => { os.homedir = real; });
+  os.homedir = () => f.homeDir;
+  const said = core.installOfficialN8nSkills({ host: 'codex', repoRoot: f.checkout, setupChoices: { antigravitySkills: 'copy' } }, undefined, null, freeLock(f));
+  os.homedir = real;
+  assert.doesNotMatch(said, /removed/);
+  assert.equal(f.read('n8n-one-official', 'SKILL.md'), 'n8n v1\n');
+});
+
 test('with a damaged record, the remove answer takes Toolkit\'s copies and leaves the user\'s own', (t) => {
   const f = opted(t);
   writeIn(path.join(f.target, 'mine', 'SKILL.md'), 'mine\n');

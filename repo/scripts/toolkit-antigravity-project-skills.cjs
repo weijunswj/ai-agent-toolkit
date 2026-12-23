@@ -390,7 +390,7 @@ function copyRecordsCheck({ records = [] }) {
   if (!records.length) return null;
   return { id: 'copy-records', label: 'Records of copied skills', status: 'action-required',
     summary: `${records.join('; ')}. Toolkit leaves those copies as they are until its record reads again.`,
-    action: 'Run `setup toolkit`: it rebuilds a damaged record and keeps the damaged one in `~/.ai-agent-toolkit/backups/damaged-records`.' };
+    action: 'Run `setup toolkit`: it rebuilds a damaged record and keeps the damaged one in `~/.ai-agent-toolkit/backups/damaged-records`. For a record that cannot be read, close the program that holds it, then start a new session.' };
 }
 
 // How the copies stand: only a change or a failure reports.

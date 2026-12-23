@@ -1379,7 +1379,10 @@ const refreshHeld = (lock) => `another Toolkit run was updating Toolkit's copies
 // Keeps Toolkit's copies of the official n8n skills current in this app's skills folder (and Antigravity's).
 // Toolkit only copies the skills: the n8n plugin is the owner's, in every app. Their record is shared with
 // the session-start refresh, so the copy holds the refresh lock.
-function installOfficialN8nSkills(args, owner = new OfficialN8nSkills({ toolkitRoot: args.repoRoot, host: args.host, antigravity: antigravityState(args).copies }), notice = null,
+// The n8n copies in Antigravity follow the answer of this run. Copies alone would not do: a rebuilt record can hold
+// none, when every folder there counts as the user's own.
+const wantsAntigravityCopies = (args) => args.setupChoices?.antigravitySkills === 'copy' || antigravityState(args).copies;
+function installOfficialN8nSkills(args, owner = new OfficialN8nSkills({ toolkitRoot: args.repoRoot, host: args.host, antigravity: wantsAntigravityCopies(args) }), notice = null,
   writeLock = setupRefreshLock()) {
   try {
     const run = writeLock.run(() => ({ rebuilt: owner.rebuildRecord(), result: owner.install() }));
