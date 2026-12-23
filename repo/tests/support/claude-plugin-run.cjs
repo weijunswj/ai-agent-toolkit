@@ -108,6 +108,10 @@ function writeFakeClaude(stateDir, options = {}) {
   // A slow install does its work only after this delay, as on a busy computer.
   const installDelayMs = options.installDelayMs || 0;
   const updateSilentNoop = Boolean(options.updateSilentNoop);
+  // A plugin list that starts while the install or update is at work reads the state from before it, and answers
+  // only once that command is done and setup's limit has passed. The command waits for that read, so the order
+  // never depends on how fast the computer is. 'once' slows that list alone, 'always' every list after it too.
+  const listOutlastsLimit = options.listOutlastsLimit || '';
   const updatedVersion = options.updatedVersion || expectedVersion();
   fs.writeFileSync(fakeClaudeScript, `
 'use strict';
@@ -127,7 +131,22 @@ function writeState(state) {
   writeWhole(statePath, JSON.stringify(state, null, 2) + '\\n');
 }
 
+const beside = (name) => require('node:path').join(${JSON.stringify(stateDir)}, name);
+const pause = (ms) => Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, ms);
+function waitFor(name) {
+  const until = Date.now() + 25000;
+  while (!fs.existsSync(beside(name))) {
+    if (Date.now() > until) throw new Error('the fake waited too long for ' + name);
+    pause(10);
+  }
+}
+// The command's last step: its state is written.
+function commandDone() {
+  if (${JSON.stringify(Boolean(listOutlastsLimit))}) fs.writeFileSync(beside('command-done'), '');
+}
+
 function linger() {
+  commandDone();
   setInterval(() => {}, 1000);
 }
 
@@ -151,6 +170,10 @@ if (args[0] === 'plugin' && args[1] === 'marketplace' && args[2] === 'add') {
 if (args[0] === 'plugin' && (args[1] === 'install' || args[1] === 'update')) {
   // Recorded before any state change, so a test can check the process was ended.
   fs.writeFileSync(pidPath, String(process.pid));
+  if (${JSON.stringify(Boolean(listOutlastsLimit))}) {
+    process.on('exit', commandDone);
+    waitFor('list-read');
+  }
 }
 
 if (args[0] === 'plugin' && args[1] === 'install') {
@@ -226,7 +249,14 @@ if (args[0] === 'plugin' && (args[1] === 'uninstall' || args[1] === 'remove')) {
 }
 
 if (args[0] === 'plugin' && args[1] === 'list') {
+  const working = fs.existsSync(pidPath);
   const state = readState();
+  if (working) fs.appendFileSync(beside('lists.log'), (fs.existsSync(beside('command-done')) ? 'after' : 'before') + '\\n');
+  if (working && ${JSON.stringify(Boolean(listOutlastsLimit))} && (!fs.existsSync(beside('list-read')) || ${JSON.stringify(listOutlastsLimit === 'always')})) {
+    fs.writeFileSync(beside('list-read'), '');
+    waitFor('command-done');
+    pause(Number(process.env.CLAUDE_TOOLKIT_CLAUDE_PLUGIN_MUTATION_DEADLINE_MS));
+  }
   // Transient list failures arm only after a mutation was invoked, so they
   // land inside the verification polling loop rather than failing the
   // initial pre-mutation state read.

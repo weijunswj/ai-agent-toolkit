@@ -13,7 +13,7 @@ const path = require('node:path');
 const tidyModule = require('../scripts/toolkit-memory-tidy.cjs');
 const hostile = require('./support/hostile-inputs.cjs');
 const {
-  ROOT, VERSION, RULE_FILE, RULE_QUOTE, GONE_PATH, FACT_LINE, runGit, top, note, world, cli, cliBare, sheetFile, readSheet, writeSheet, row, filled, verified, previewCode, snapshot, backups, backupOf,
+  ROOT, VERSION, RULE_FILE, RULE_QUOTE, RULE_SAYS, GONE_PATH, FACT_LINE, runGit, top, note, world, cli, cliBare, sheetFile, readSheet, writeSheet, row, filled, verified, previewCode, snapshot, backups, backupOf,
 } = require('./support/memory-tidy-fixture.cjs');
 
 // ---- find ----
@@ -90,7 +90,7 @@ test('check: a duplicate line, a missing target, an unindexed note and an index 
   const w = world(t, { notes: false });
   fs.writeFileSync(path.join(w.memory, 'a.md'), note('a', 'A.'));
   fs.writeFileSync(path.join(w.memory, 'b.md'), note('b', 'B.'));
-  const filler = Array.from({ length: 200 }, (_, at) => `filler line ${at}`);
+  const filler = Array.from({ length: 200 }, () => '');
   fs.writeFileSync(path.join(w.memory, 'MEMORY.md'), ['- [A](a.md)', '- [A again](a.md)', '- [Gone](gone.md)', ...filler].join('\n'));
   assert.equal(cli(w, ['check', '--out', sheetFile(w)]).code, 0);
   const sheet = readSheet(w);
@@ -169,13 +169,10 @@ test('verify: hostile shapes in the fields a decision reads are each refused, ne
   assert.equal(fs.existsSync(path.join(w.scratchDir, 'store-summary.md')), false);
 });
 
-test('verify: prints the grouped owner list and a plan code; the store summary holds file names, verdicts and Toolkit text only; a secret-shaped gist is refused (G0 test 7)', t => {
+test('verify: prints the owner list and a plan code; the store summary holds file names, verdicts and Toolkit text only; a secret-shaped gist is refused (G0 test 7)', t => {
   const w = world(t);
   const { out } = verified(w);
-  for (const heading of ['Already a Toolkit default', 'Out of date or against Toolkit', "This repository's own fact", "The owner's own preference", 'Toolkit gap', 'Kept as memory, with why', 'Index fixes', 'Your answer']) assert.match(out, new RegExp(`\\*\\*${heading.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}\\*\\*`), heading);
-  assert.ok(out.includes(`- **1. a-default.md**: No attribution footers in commits or PRs.\n  - **Toolkit already says:** "${RULE_QUOTE}" (\`${RULE_FILE}\`)`));
-  assert.match(out, /\*\*Can be picked:\*\* 1, 2, 3, 4, 7, 8/);
-  assert.ok(out.includes('- **4. d-pref.md**: Short replies.\n  - **Its body adds nothing quotable to its description**\n  - **Stays unless you pick it:** it is yours to decide; Toolkit never moves or writes it'));
+  assert.ok(out.includes(`| 1 | a-default.md: No attribution footers in commits or PRs. | Removed, with its MEMORY.md line; 7 lines go | ${RULE_SAYS} (\`${RULE_FILE}\`) |`));
   assert.match(out, /For GitHub \(counts only\): 6 notes in 1 folder: 1 already a toolkit default, 1 out of date or against toolkit, 1 this repository's own fact, 1 the owner's own preference, 1 toolkit gap, 1 kept as memory, with why; 2 index rows\./);
   assert.doesNotMatch(out, /```/, 'the owner list is never a code block');
   const summary = fs.readFileSync(path.join(w.scratchDir, 'store-summary.md'), 'utf8');
@@ -187,33 +184,32 @@ test('verify: prints the grouped owner list and a plan code; the store summary h
   filled(w, sheet => { row(sheet, 'f-keep.md').gist = `Token ${token} lives here.`; });
   const refused = cli(w, ['verify', '--worksheet', sheetFile(w)]);
   assert.equal(refused.code, 1);
-  assert.match(refused.err, /shaped like a secret is in owner list line \d+ \(GitHub token\)/);
+  assert.match(refused.err, /shaped like a secret is in row 6's gist, so nothing was written or shown/, 'a kept note is not listed, and its words are still read');
+  assert.match(refused.err, /Reword it/);
   assert.ok(!refused.err.includes(token));
   assert.equal(fs.existsSync(path.join(w.scratchDir, 'store-summary.md')), false);
+  filled(w, sheet => { row(sheet, 'a-default.md').gist = `Token ${token} lives here.`; });
+  assert.match(cli(w, ['verify', '--worksheet', sheetFile(w)]).err, /shaped like a secret is in owner list line \d+ \(GitHub token\)/);
 });
 
 // ---- preview ----
 
-test('preview: shows each change in full, names the backup folder and changes nothing (G0 test 13)', t => {
+test('preview: shows each change as a diff, names the backup folder and changes nothing (G0 test 13)', t => {
   const w = world(t);
   const { plan } = verified(w, sheet => { row(sheet, 'b-outdated.md').rewrite = note('b-outdated', 'Run the current merge check before every merge.'); });
   const before = snapshot(w.memory);
   const result = cli(w, ['preview', '--worksheet', sheetFile(w), '--plan', plan, '--pick', '1,2,3,7,8']);
   assert.equal(result.code, 0, result.err);
   const out = result.out;
-  assert.ok(out.includes(`**Goes: 1. a-default.md** (\`${path.join(w.memory, 'a-default.md')}\`)`));
-  assert.ok(out.includes('> Never add attribution footers to commits or pull requests.'), 'full current text');
-  assert.ok(out.includes('**Rewritten: 2. b-outdated.md**'));
-  assert.ok(out.includes(`  - **Goes:** Run ${GONE_PATH} before every merge.`));
-  assert.ok(out.includes('  - **Comes in:** Run the current merge check before every merge.'));
-  assert.ok(out.includes('**Held, nothing changes: 3. c-fact.md**'));
+  assert.ok(out.includes(`**1. a-default.md, removed:** ${RULE_SAYS} (\`${RULE_FILE}\`); 7 lines go; MEMORY.md lines 1, 7 go too, shown below\n\n\`\`\`diff\n@@ a-default.md, the whole note @@\n${note('a-default', 'Never add attribution footers to commits or pull requests.').trimEnd().split('\n').map(line => `-${line}`).join('\n')}\n\`\`\`\n`), out);
+  assert.ok(out.includes(`\n\`\`\`diff\n@@ b-outdated.md, described as "b-outdated description words" @@\n@@ b-outdated.md line 8 @@\n-Run ${GONE_PATH} before every merge.\n+Run the current merge check before every merge.\n\`\`\`\n`));
+  assert.ok(out.includes('**3. c-fact.md, held, nothing changes:**'));
   assert.ok(out.includes(`does not hold "${FACT_LINE}" yet`));
-  assert.ok(out.includes('- **Line 1** (links a-default.md): - [A default](a-default.md) - attribution'));
-  assert.ok(out.includes('- **Line 7** (links a-default.md): - [A again](a-default.md) - duplicate'));
-  assert.ok(out.includes('- **Line 8** (links z-gone.md, which is not there): - [Z gone](z-gone.md) - missing'));
-  assert.ok(out.includes('- **f-keep.md:** a-default.md'), 'a [[link]] that would dangle is listed');
-  assert.ok(out.includes(`copied first to \`${backupOf(w, previewCode(out))}\``), 'the preview names the backup folder under the Toolkit backups folder');
-  assert.doesNotMatch(out, /```/);
+  assert.ok(out.includes('**7. MEMORY.md line 7, removed:** A second line for `a-default.md`; shown below\n'));
+  assert.ok(out.includes('**8. MEMORY.md line 8, removed:** Links `z-gone.md`, which is not there; shown below\n'));
+  assert.match(out, /\*\*MEMORY\.md, 3 lines change:\*\*\n\n```diff\n@@ MEMORY\.md line 1 @@\n-- \[A default\]\(a-default\.md\) - attribution\n@@ MEMORY\.md line 7, after 5 lines that stay @@\n-- \[A again\]\(a-default\.md\) - duplicate\n-- \[Z gone\]\(z-gone\.md\) - missing\n```\n/);
+  assert.ok(out.includes('**Left pointing at a removed note** (not edited): f-keep.md (a-default.md)'), 'a [[link]] that would dangle is listed');
+  assert.ok(out.includes(`copied to \`${backupOf(w, previewCode(out))}\``), 'the preview names the backup folder under the Toolkit backups folder');
   assert.deepEqual(snapshot(w.memory), before);
   assert.equal(fs.existsSync(backups(w)), false);
   const stale = cli(w, ['preview', '--worksheet', sheetFile(w), '--plan', '0'.repeat(16), '--pick', '1']);
@@ -247,7 +243,8 @@ test('the owner is always offered keep everything first, also when every note wo
   Object.assign(kept.notes[0], { verdict: 'keep', gist: 'PATH fact.', why: 'One computer only.' });
   writeSheet(keepOnly, kept);
   const nothing = cli(keepOnly, ['verify', '--worksheet', sheetFile(keepOnly)]);
-  assert.match(nothing.out, /- \*\*Keep everything:\*\* nothing changes and no backup is made\.\n- \*\*Nothing here can change:\*\*/);
+  assert.match(nothing.out, /- \*\*Keep everything:\*\* nothing changes and no backup is made\.\n\nPlan code/);
+  assert.match(nothing.out, /\*\*Nothing to remove or rewrite:\*\* no change is proposed\.\n\n\*\*Everything else stays:\*\* 1 note \(kept as memory: 1\)\./);
 });
 
 // ---- keep-all ----
@@ -380,7 +377,7 @@ test('apply: a move goes only once the default branch holds its line; until then
   runGit(w.main, 'push', '-q', 'origin', 'HEAD:main');
   runGit(w.main, 'fetch', '-q');
   const goes = cli(w, ['preview', '--worksheet', sheetFile(w), '--plan', plan, '--pick', '3']);
-  assert.ok(goes.out.includes(`- **Its new home holds:** "${FACT_LINE}" (AGENTS.md on origin/main)`));
+  assert.ok(goes.out.includes(`now held by AGENTS.md on origin/main: "${FACT_LINE}"`));
   const moved = cli(w, ['apply', '--worksheet', sheetFile(w), '--pick', '3', '--preview', previewCode(goes.out)]);
   assert.equal(moved.code, 0, moved.err);
   assert.equal(fs.existsSync(path.join(w.memory, 'c-fact.md')), false);
@@ -446,8 +443,7 @@ test('an owner preference is only marked, and goes only on the owner own pick (G
   const n = row(sheet, 'd-pref.md').n;
   assert.ok(!/does not hold|own instructions hold/.test(out));
   const preview = cli(w, ['preview', '--worksheet', sheetFile(w), '--plan', plan, '--pick', String(n)]);
-  assert.ok(preview.out.includes(`**Goes: ${n}. d-pref.md**`));
-  assert.ok(preview.out.includes("- **Why:** The owner's own preference, on the owner's own pick"));
+  assert.ok(preview.out.includes(`**${n}. d-pref.md, removed:** The owner's own preference, on the owner's own pick`));
   const applied = cli(w, ['apply', '--worksheet', sheetFile(w), '--pick', String(n), '--preview', previewCode(preview.out)]);
   assert.equal(applied.code, 0, applied.err);
   assert.equal(fs.existsSync(path.join(w.memory, 'd-pref.md')), false);
