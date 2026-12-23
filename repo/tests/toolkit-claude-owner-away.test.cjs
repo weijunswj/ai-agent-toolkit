@@ -202,6 +202,40 @@ test('red-first (PR 2327 G2 L2): a chat whose rows do not say who sent the messa
   }
 });
 
+// Notes the app drops into a running turn with no word on who sent them, as real chats hold them (Dec 2026).
+const CI_NOTE = '<ci-monitor-event>checks passed</ci-monitor-event>';
+const REMINDED = `<system-reminder>\nLinked sessions now\n</system-reminder>\n\n${CI_NOTE}`;
+const note = (ago, prompt = CI_NOTE, marks = {}) => at(ago, { type: 'attachment', attachment: { type: 'queued_command', commandMode: 'prompt', prompt, ...marks } });
+// The rule: the row that opened the turn says who is here, and so does any row known to be the owner's since; a row in
+// the turn with no mark says nothing either way.
+test('red-first (PR 2327 G2 round 2): a note with no sender in an event\'s turn holds the card as the turn does, and takes nothing from the owner\'s own', t => {
+  for (const [name, rows] of [['a CI event', [note(1)]], ['one behind a reminder', [note(1, REMINDED)]], ['one side-session event after another', [note(4, '<side-sessions-event>done</side-sessions-event>'), note(1, '<side-sessions-event>done</side-sessions-event>')]]]) {
+    const fx = chat(t, [...AWAY, ...rows]);
+    assert.match(fx.merge(), HELD, name);
+    assert.match(fx.card(), HELD, name);
+  }
+  const nobody = (turn, ago) => opens(turn, ago, 'nobody');
+  for (const [name, rows] of [
+    ['a turn the owner opened', [opens(1, 60, 'owner'), works(59), note(1)]],
+    ['their message two minutes ago, a note behind it', [...AWAY, joins(2), note(1)]],
+    ['their message two minutes ago, a note before it', [...AWAY, note(3), joins(2)]],
+    ['a card tap two minutes ago, a note behind it', [...AWAY, taps(2), note(1)]],
+    ['their turn four minutes ago, then an event\'s with a note', [opens(1, 4, 'owner'), ...ends(3), opens(2, 2, 'event'), note(1)]],
+    ['a turn whose own opening row has no mark', [...AWAY, ...ends(18), nobody(3, 17), works(16), note(1)]],
+    ['the same with another session\'s message in it', [...AWAY, ...ends(18), nobody(3, 17), works(16), joins(1, 'peer')]],
+    ['the same with a row the app marks as an event\'s', [...AWAY, ...ends(18), nobody(3, 17), works(16), opens(3, 1, 'event')]],
+    ['a chat whose rows never carry a mark', [nobody(1, 60), ...ends(58), nobody(2, 20), works(19), note(1)]],
+  ]) assert.equal(chat(t, rows).card(), null, name);
+  // Neither a note's own prompt nor a CI event that opens a turn is told that the owner is here now.
+  const fx = chat(t, AWAY);
+  fx.merge();
+  assert.equal(fx.says(REMINDED, 'p7'), '', 'joins the turn');
+  fx.write([...AWAY, ...ends(1)]);
+  for (const text of [CI_NOTE, REMINDED, '<scheduled-task name="x">go</scheduled-task>']) assert.equal(fx.says(text, 'p8'), '', `opens one, its row not written yet: ${text}`);
+  fx.write(back());
+  assert.match(fx.says('K'), WAITS);
+});
+
 test('red-first (PR 2327 G2 L3): a tap on any question card counts for five minutes like a message', t => {
   for (const [name, row] of [['a tap', taps(2)], ['a tap with a note', taps(4, undefined, { annotations: { 'Which name?': { notes: 'x' } } })]]) assert.equal(chat(t, [...AWAY, row]).card(), null, name);
 });
@@ -499,6 +533,20 @@ const BREAK = {
     'a turn a scheduled task opened': cardHeld([opens(1, 60, 'owner'), ...ends(58), opens(2, 20, 'nobody', { turnOrigin: 'scheduled' })]),
     'a turn the app carried on by itself': cardHeld([opens(1, 60, 'owner'), ...ends(58), opens(2, 20, 'nobody', { turnOrigin: 'auto_continuation' })]),
     'a row of the app\'s own with a person\'s mark': cardHeld([opens(1, 60, 'owner'), ...ends(58), opens(2, 20, 'owner', { isMeta: true })]),
+  },
+  'a row in the turn has no mark of who sent it (ownerHere), so the card goes up: held where the turn\'s own row says': {
+    'twenty notes in five minutes': cardHeld([...AWAY, ...Array.from({ length: 20 }, (_, index) => note(4 - index / 6))]),
+    'in a turn another session opened': cardHeld([opens(1, 60, 'owner'), ...ends(58), opens(2, 20, 'peer'), note(1)]),
+    'in a turn a finished task opened': cardHeld([opens(1, 60, 'owner'), ...ends(58), opens(2, 20, 'task'), note(1)]),
+    'in the turn before, which an event opened too': cardHeld([...AWAY, note(3), ...ends(2), opens(3, 1, 'event')]),
+    'in the owner\'s own turn, long over': cardHeld([opens(1, 90, 'owner'), note(4), ...ends(3), opens(2, 2, 'event')]),
+    'a mark not known here': cardHeld([...AWAY, joins(1, 'future')]),
+    'a person\'s, whose text the app says was not typed': cardHeld([...AWAY, note(1, 'x', { origin: { kind: 'human' }, textNotTyped: true })]),
+    'one with the turn\'s own number': cardHeld([...AWAY, opens(2, 1, 'nobody')]),
+    'one with the last turn\'s number': cardHeld([...AWAY, opens(2, 3, 'nobody'), ...ends(2), opens(3, 1, 'event')]),
+    'one after the owner\'s message of six minutes ago': cardHeld([...AWAY, joins(6), note(1)]),
+    'one after a card the app answered by itself': cardHeld([...AWAY, taps(2, undefined, { afkTimeoutMs: 60000 }), note(1)]),
+    'one three megabytes long': cardHeld([...AWAY, note(1, 'x'.repeat(3 * 1024 * 1024))]),
   },
   'the time ran out, so the card goes up (LOOK_MS, deadline): held where the look was made': {
     'the turn opened in the part always read': cardHeld([...LONG, ...AWAY], {}, fx => { fx.options.deadline = performance.now() - 1; }),

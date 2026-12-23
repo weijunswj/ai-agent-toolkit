@@ -597,7 +597,7 @@ function refusalContext(input, { environment = process.env, nowMs = Date.now(), 
 // itself marks in the text can be told apart, so the advice says what to do if someone else sent the message. The
 // failure it prevents: in the 14 days to 19 Dec 2026 no owner turn on those versions was told of its waiting starts (none
 // of 89).
-const NOT_OWNERS = /^\s*<(?:system-reminder|task-notification|cross-session-message|agent-message)\b/;
+const NOT_OWNERS = /^\s*<(?:system-reminder|task-notification|cross-session-message|agent-message|ci-monitor-event|scheduled-task)\b/;
 function openedBy(opening, input) {
   if (opening) return ownerOpening(opening) ? 'owner' : sideEventOpening(opening) ? 'event' : ['person', 'unnamed'].includes(senderOf(opening)) ? 'unmarked' : null;
   if (typeof input.prompt_id !== 'string' || !input.prompt_id || typeof input.prompt !== 'string') return null;
