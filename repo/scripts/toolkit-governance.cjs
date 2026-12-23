@@ -783,7 +783,7 @@ class ToolkitGovernanceCli {
   // Everything the setup step or the summary is drawn from, read now: the view, what the discovery found,
   // and the reference and parts that bind an answer to what was shown.
   #readView(state) {
-    this.#replies.reading(state.repository_id, { table: true });
+    this.#later.reads(state);
     // The open governance pull requests are read again first, so one closed outside Toolkit no longer
     // reads as pending (it would hold the turn-on with a misleading "not ready" line). A merged file that
     // turns governance off is turned on the same way, so an open turn-on is found there too.

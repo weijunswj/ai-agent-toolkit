@@ -245,7 +245,7 @@ class AnswerCheck {
     const later = writes(answer.chosen) ? new LaterWords({ words: this.#replies.words, repositoryId: state.repository_id, chat: this.#replies.session, stands, ...answer }) : null;
     try {
       later?.check();
-      this.#current = later && { later, ended: null, noted: false, started: notes };
+      this.#current = later && { later, ended: null, noted: false, shown: false, started: notes };
       return { result: await work() };
     } catch (error) {
       if (!(error instanceof SaidMore)) throw error;
@@ -260,7 +260,20 @@ class AnswerCheck {
 
   // Called by every writer just before it writes, outside any catch of its own. Work no answer stands for (a finish
   // after the owner's merge) has nothing to check.
-  beforeWrite() { if (this.#current?.later.beforeWrite()) this.#current.ended = this.#current.started(); }
+  beforeWrite() {
+    if (this.#current?.later.beforeWrite() || this.#current?.shown) Object.assign(this.#current, { ended: this.#current.started(), noted: false, shown: false });
+  }
+
+  // A table is read now, to show next (ChatReplies.reading): it shows what this answer wrote so far, so that has ended, and
+  // is not told again to the answer to that table. The failure this prevents: every setup card's answer told that the card
+  // before it "started writing".
+  reads(state) {
+    if (this.#current?.ended && !this.#current.noted) {
+      this.#current.ended({ over: true });
+      Object.assign(this.#current, { noted: true, shown: true });
+    }
+    this.#replies.reading(state.repository_id, { table: true });
+  }
 
   // Notes what that answer wrote (toolkit-governance-written.cjs WROTE), null where it ended with nothing written.
   wrote(what) {

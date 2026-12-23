@@ -123,6 +123,9 @@ function computer(t) {
     const take = () => said.splice(0).join('\n').trim();
     let entry = null;
     return {
+      // A table shown by the command that is writing, as setup's next card is, and one more write after it.
+      shows: () => { check.reads(state); entry = { read: replies.read }; },
+      more: () => check.beforeWrite(),
       reads: () => { entry = { read: replies.reading(id) }; },
       told: () => { check.tell(state, entry); return take(); },
       says: line => check.say(line),
@@ -166,6 +169,16 @@ test('break list: a note is left out only where it ended with nothing, or before
       await chat('there').writes(FIX);
       await pause();
       here.reads();
+      return names(here.told(), 'started writing');
+    }],
+    ['shown by the command that wrote, as setup\'s next card is', NOTHING, async () => {
+      const { chat } = computer(t), here = chat('here');
+      await here.writes(FIX, async () => { await pause(); here.shows(); await pause(); });
+      return names(here.told(), 'started writing');
+    }],
+    ['shown by that command, which then wrote more', 'started writing', async () => {
+      const { chat } = computer(t), here = chat('here');
+      await here.writes(FIX, async () => { await pause(); here.shows(); await pause(); here.more(); });
       return names(here.told(), 'started writing');
     }],
     ['the notes cannot be read', UNKNOWN, async () => {
