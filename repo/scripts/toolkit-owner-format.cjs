@@ -59,8 +59,9 @@ const OWNERS_CALL = [CHOICE_OR_MONEY, THEIR_CHAT, THEIR_LIMIT, THEIR_STEP];
 // heading or not, then a colon inside or after the bold; a Markdown heading may leave the colon out. The
 // groups are the heading mark, the bold mark, the colon inside the bold, and the rest of the line.
 const NEEDS_YOU = /^ {0,3}(#{1,6}[ \t]+)?(\*\*|__)?needs you(:?)([\s\S]*)$/i;
-// A numbered list item with some text (the Needs you list's items are "1. **Title:** what they do").
-const NUMBERED = /^ {0,3}\d{1,9}[.)][ \t]+\S/;
+// The number of a list item, before its bold, inside it or bold on its own ("1. **Title:** what they
+// do", "**1. Title:** ...", "**1.** ...").
+const NUMBER = /^ {0,3}(?:(?:\*\*|__)\d{1,9}[.)](?:\*\*|__)|(\*\*|__)?\d{1,9}[.)])[ \t]+/;
 const ATX_HEADING = /^ {0,3}#{1,6}(?:[ \t]|$)/;
 
 class OwnerFormatError extends Error {
@@ -187,8 +188,8 @@ class OwnerFormat {
       if (rest !== null || ATX_HEADING.test(line)) {
         if (open) return true;
         // An item on the heading's own line counts, after any space or a break Markdown does not end a line on.
-        open = rest !== null && !NUMBERED.test(rest.replace(/^[\s\u0085]+/, ''));
-      } else if (open && NUMBERED.test(line)) open = false;
+        open = rest !== null && !numberedItem(rest.replace(/^[\s\u0085]+/, ''))?.trim();
+      } else if (open && numberedItem(line)?.trim()) open = false;
     }
     return open;
   }
@@ -215,7 +216,7 @@ class OwnerFormat {
       const rest = needsYouRest(line);
       if (rest !== null || ATX_HEADING.test(line)) open = rest !== null;
       if (!open) continue;
-      if (rest !== null || NUMBERED.test(line)) items.push(rest ?? line);
+      if (rest !== null || numberedItem(line)?.trim()) items.push(rest ?? line);
       else items[items.length - 1] += ` ${line.trim()}`;
     }
     return items.some(item => START_WORD.test(item) && GATE_WORD.test(item) && !OWNERS_CALL.some(pattern => pattern.test(item)) &&(SAYS_START.test(item) || (STARTS_GATE.test(item) && !APPROVAL_WORD.test(item))));
@@ -231,6 +232,14 @@ class OwnerFormat {
 
 // A reply's lines as Markdown ends them (LF, CR, CRLF), after any byte order mark.
 const replyLines = message => message.replace(/^\uFEFF/, '').split(/\r\n|\r|\n/);
+
+// The text of a numbered list item without its number, its bold kept whole ("**1. Which?**" gives "**Which?**"); ""
+// for one with no text, and null when the line is none. Every reader of a reply's numbered items takes them from here,
+// so a list numbered inside the bold is not questions to one of them and an empty list to the other.
+function numberedItem(line) {
+  const number = NUMBER.exec(line);
+  return number && (number[1] || '') + line.slice(number[0].length);
+}
 
 // One line's effect on fenced code: given the fence open before it (null for none), the fence open after it,
 // and whether the line is a fence line or inside one.
@@ -259,4 +268,4 @@ function needsYouRest(line) {
 
 const ownerFormat = Object.freeze(new OwnerFormat());
 
-module.exports = Object.freeze({ ATX_HEADING, HELD_START, LETTERS, MAX_SENTENCES, REPLY_NOTES, OwnerFormat, OwnerFormatError, fenceStep, needsYouRest, ownerFormat, replyLines });
+module.exports = Object.freeze({ ATX_HEADING, HELD_START, LETTERS, MAX_SENTENCES, REPLY_NOTES, OwnerFormat, OwnerFormatError, fenceStep, needsYouRest, numberedItem, ownerFormat, replyLines });
