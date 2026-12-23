@@ -151,7 +151,7 @@ test('red-first: where nothing in the user-state folder can be changed, a yes th
     says(ctx, 'cancel that', SESSION);
     const { out } = await run(ctx, ['setup']);
     assert.deepEqual(github.writes, []);
-    assert.match(out, /^You said yes to the GitHub settings fix, and Toolkit cannot tell whether you wrote more since\. Nothing was written\./m);
+    assert.match(out, /^Since you said yes, Toolkit cannot tell whether a yes of yours elsewhere wrote anything\. Say toolkit governance to see how it stands now\.\n\nYou said yes to the GitHub settings fix, and Toolkit cannot tell whether you wrote more since\. Nothing more was written\./m, 'not said as nothing written: the notes cannot be read');
   } finally { unlock(); }
 });
 
@@ -171,7 +171,7 @@ test('red-first: words said while nothing could be saved are not lost: the first
     await whileLocked(ctx, 'cancel that', ran);
     const { out } = await run(ctx, ['setup']);
     assert.deepEqual(github.writes, [], out);
-    assert.match(out, /^You said yes to the GitHub settings fix, and Toolkit cannot tell whether you wrote more since\. Nothing was written\.$/m);
+    assert.match(out, /^Since you said yes, Toolkit cannot tell whether a yes of yours elsewhere wrote anything\. Say toolkit governance to see how it stands now\.\n\nYou said yes to the GitHub settings fix, and Toolkit cannot tell whether you wrote more since\. Nothing more was written\.$/m);
     assert.match(out, STILL);
     assert.doesNotMatch((await answers(ctx, 'A')).out, STILL, 'asked once');
     assert.equal(github.writes.length, 1);
