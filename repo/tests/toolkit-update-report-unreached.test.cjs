@@ -12,7 +12,7 @@ const fs = require('node:fs');
 const path = require('node:path');
 const { spawnSync } = require('node:child_process');
 const test = require('node:test');
-const { acquireLock, releaseLock } = require('../scripts/toolkit-local-bridge.cjs');
+const { GLOBAL_RULES_LINE_LIMIT, UPDATE_LINE_LIMIT, acquireLock, releaseLock, updateReportDir } = require('../scripts/toolkit-local-bridge.cjs');
 const {
   commitAll, createMinimalToolkitSource, createRepoAutoUpdateFixture, git, isolatedHomeEnv, readJson, run, tmpRoot, writeFile
 } = require('./support/toolkit-local-bridge-fixture.cjs');
@@ -118,6 +118,43 @@ test('the session line names the problem when its report cannot be written or it
   const byHand = driven('nothing-saved', { hub, env, hook: [], flags: ['--enable-auto-sync'] });
   assert.notEqual(byHand.status, 0);
   assert.match(byHand.stderr, /EPERM: the record is in use/);
+});
+
+// #1546 row 219 (PR 2291 G2 L5). Red before: the report said this start did not move the folder, that no commit
+// changed and that no check ran.
+test('a start that moved the folder and then cannot save its record says so in its report', () => {
+  const fixture = createRepoAutoUpdateFixture();
+  const { hub, env } = computer(fixture.root, fixture.repo, { origin: fixture.origin });
+  const head = () => git(fixture.repo, ['rev-parse', 'HEAD']).trim();
+  const before = head();
+  writeFile(path.join(fixture.upstream, 'VERSION.txt'), 'next\n');
+  commitAll(fixture.upstream, 'next release');
+  git(fixture.upstream, ['push', 'origin', 'main']);
+  const { stdout } = driven('nothing-saved', { hub, env });
+  const after = head();
+  assert.notEqual(after, before, 'the start moved the folder');
+  assert.match(stdout, /action needed \(this session start\): Toolkit's update did not finish\./);
+  const name = /Update report: (\S+\.md) in/.exec(stdout)[1];
+  const text = fs.readFileSync(path.join(updateReportDir(), name), 'utf8');
+  assert.ok(text.includes(`this start moved it there from \`${before}\`, then stopped`), text);
+  assert.match(text, /VERSION\.txt/, 'the changed files');
+  assert.match(text, /hook-light validation: `?passed/);
+  assert.doesNotMatch(text, /did not move it|No repo commit change/);
+});
+
+// #1546 row 222. Red before: the error got a second line of its own, five lines long for git's words, which no
+// check of Codex's start size counted.
+test('a Codex start whose update stops while its rules are held prints two lines, each within its limit', () => {
+  const fixture = createRepoAutoUpdateFixture();
+  const { start, record } = computer(fixture.root, fixture.repo, { origin: fixture.origin, app: CODEX });
+  writeFile(path.join(fixture.root, '.codex', 'AGENTS.md'), '<!-- AI-AGENT-TOOLKIT:repo/contracts/agent-rules/global-rules.md:BEGIN GLOBAL-RULES v2 toolkit=0.0.0 sha256=000000000000 -->\nrules\n');
+  const lines = offline(fixture.origin, start).split('\n');
+  assert.deepEqual([lines.length, lines[2]], [3, ''], lines.join('\n'));
+  assert.match(lines[0], /^Toolkit global rules: Codex \(~\/\.codex\/AGENTS\.md\): held, the Toolkit markers are broken /);
+  assert.match(lines[1], /^Toolkit: action needed \(this session start\): Toolkit could not check for updates\. .* Tell the owner before other work\.$/);
+  assert.ok(Buffer.byteLength(lines[0], 'utf8') <= GLOBAL_RULES_LINE_LIMIT, lines[0]);
+  assert.ok(Buffer.byteLength(lines[1], 'utf8') <= UPDATE_LINE_LIMIT, lines[1]);
+  assert.match(fs.readFileSync(record()['update:fetch-failed'].path, 'utf8'), /Git said: `fatal: .* does not appear to be a git repository/, 'the error is in the report the line names');
 });
 
 function codexCopyThatCannotRefresh() {
@@ -227,6 +264,23 @@ for (const [how, damage] of [
     assert.equal(met(KEY), 0, 'no record at all is an answer: Toolkit keeps no copies there');
   });
 }
+
+test('a damaged record of the copies is one problem, named at each start until the record reads again', () => {
+  const { copies, stamp, start, met } = antigravityThatCannotRefresh();
+  fs.rmSync(stamp, { recursive: true });
+  const KEY = 'check:copy-records';
+  start();
+  assert.equal(met(KEY), 0);
+  const bytes = fs.readFileSync(copies);
+  fs.writeFileSync(copies, bytes.subarray(0, bytes.length >> 1));
+  for (const starts of [1, 2, 3]) {
+    assert.match(start(), /action needed \(.*\): Toolkit cannot read its record of the skills it copied\. Say "setup toolkit" in Codex/);
+    assert.equal(met(KEY), starts);
+  }
+  fs.writeFileSync(copies, bytes);
+  start();
+  assert.equal(met(KEY), 0);
+});
 
 test('Codex rules Toolkit had to leave alone stay one problem through a start whose rules refresh stopped', () => {
   const { root, start, met } = codexChecks();

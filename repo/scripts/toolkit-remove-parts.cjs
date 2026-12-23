@@ -31,6 +31,7 @@ const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
 const { removeHeld, TIMEOUT_MS: HELD_WAIT_MS } = require('./toolkit-held-remove.cjs');
+const { CopiesRecordUnread } = require('./toolkit-skill-copies.cjs');
 
 const PLUGIN_ID = 'ai-agent-toolkit@ai-agent-toolkit-local';
 const MARKETPLACE = 'ai-agent-toolkit-local';
@@ -102,6 +103,7 @@ class ClaudeDepthPart {
   plan() {
     const state = this.#setting.inspect();
     if (state.state === 'toolkit-one-layer') return [{ what: this.#what, action: 'remove', detail: "Toolkit's value; Claude Code goes back to its default", backup: true }];
+    if (state.state === 'owner-value' && state.record_trouble) return [{ what: this.#what, action: 'held', detail: `${state.record_trouble}, so it cannot tell whose value this is; run \`setup toolkit\` first` }];
     if (state.state === 'owner-value') return [{ what: this.#what, action: 'keep', detail: 'your own value' }];
     if (state.state === 'unreadable') return [{ what: this.#what, action: 'held', detail: state.detail || 'the settings file could not be read' }];
     return [];
@@ -286,6 +288,9 @@ class HelperAgentFilesPart {
   }
 }
 
+// What the plan calls copies whose record does not read; both records share it.
+const UNREAD_COPIES = 'skill folders in a record Toolkit cannot read';
+
 // Skill folders Toolkit copied and recorded: the official n8n skills and the Antigravity copies.
 class SkillCopiesPart {
   key = 'skill_copies'; title = 'Skill folders Toolkit copied'; label = 'Skill copies'; unit = 'skill folders Toolkit copied'; shared = "Antigravity's skill copies";
@@ -304,9 +309,20 @@ class SkillCopiesPart {
     const hit = this.#apps.find(entry => path.resolve(entry.dir).toLowerCase() === path.resolve(target).toLowerCase());
     return hit ? hit.app : 'shared';
   }
+  // A record that does not read leaves its copies unnamed, so it is listed as left alone, never as no copies.
+  #recorded(owner) {
+    try { return owner.recorded(); }
+    catch (error) {
+      if (!(error instanceof CopiesRecordUnread)) throw error;
+      return [{ held: `${error.message}; run \`setup toolkit\` first` }];
+    }
+  }
   plan() {
-    return this.#owners.flatMap(owner => owner.recorded()).map(({ target, skill }) => ({ what: display(this.#home, path.join(target, skill)), action: 'remove', app: this.#appOf(target), target: display(this.#home, target) }))
-      .sort((a, b) => a.what.localeCompare(b.what));
+    const recorded = this.#owners.flatMap(owner => this.#recorded(owner));
+    const unread = [...new Set(recorded.filter(entry => entry.held).map(entry => entry.held))];
+    return [...recorded.filter(entry => !entry.held).map(({ target, skill }) => ({ what: display(this.#home, path.join(target, skill)), action: 'remove', app: this.#appOf(target), target: display(this.#home, target) }))
+      .sort((a, b) => a.what.localeCompare(b.what)),
+    ...(unread.length ? [{ what: UNREAD_COPIES, action: 'held', detail: unread.join('; '), app: 'any' }] : [])];
   }
   // Removes the recorded copies only in the folders the plan listed, so another app's copies stay.
   apply(items) {
@@ -315,7 +331,9 @@ class SkillCopiesPart {
     const removed = new Set();
     const failures = [];
     for (const owner of this.#owners) {
-      for (const target of [...new Set(owner.recorded().map(entry => entry.target))].filter(dir => targets.has(display(this.#home, dir)))) {
+      const recorded = this.#recorded(owner);
+      failures.push(...recorded.filter(entry => entry.held).map(entry => safe(entry.held)));
+      for (const target of [...new Set(recorded.filter(entry => !entry.held).map(entry => entry.target))].filter(dir => targets.has(display(this.#home, dir)))) {
         try { for (const { target: dir, skill } of owner.remove(target)) removed.add(display(this.#home, path.join(dir, skill))); }
         catch (error) { failures.push(safe(error)); }
       }

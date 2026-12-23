@@ -334,7 +334,7 @@ for (const [clause, reason] of [['toolkit 3.300.0: the account copy ships the fi
     const f = fixture([clause]);
     f.setVersion('3.229.0');
     f.run();
-    assert.deepEqual([f.status(2), f.waiting(2)], ['AWAITING SIGN-OFF', reason]);
+    assert.deepEqual([f.status(2), f.waiting(2)], ['WORKING · IN PROGRESS', `Sign-off due: ${reason}`]);
     f.time(epoch + 26 * HOUR); f.run();
     assert.deepEqual(aged(f), ['2 1d']);
     f.time(epoch + 50 * HOUR); f.run();
@@ -566,7 +566,7 @@ test('red-first (G2 H1 on PR 1737): a sign-off row whose merged PR still owes th
   const f = fixture([]);
   f.github.prs.get(1579).body = 'Refs #2\n\nUAT: OWNER_TEST_NEEDED (the owner runs setup on their own PC)';
   f.run();
-  const cell = () => (f.github.issues.get(1).body.split('\n').find(line => line.includes('#2') && line.includes('AWAITING SIGN-OFF')) || '');
+  const cell = () => (f.github.issues.get(1).body.split('\n').find(line => line.includes('#2') && line.includes('Sign-off due: ')) || '');
   assert.match(cell(), /Owner: UAT on PR #1579 \(its UAT line\)/);
   assert.doesNotMatch(cell(), /Controller: close it/);
   assert.deepEqual(f.open('BOARD_ROW_STALE'), [], 'the cell names it, so the row agrees with the facts');
@@ -578,7 +578,7 @@ test('red-first (G2 H1 on PR 1737): a sign-off row whose merged PR still owes th
   const clean = fixture([]);
   clean.github.prs.get(1579).body = 'Refs #2\n\nUAT: NOT_REQUIRED (no behaviour change)';
   clean.run();
-  assert.match(clean.github.issues.get(1).body.split('\n').find(line => line.includes('#2') && line.includes('AWAITING SIGN-OFF')) || '', /Controller: close it/);
+  assert.match(clean.github.issues.get(1).body.split('\n').find(line => line.includes('#2') && line.includes('Sign-off due: ')) || '', /Controller: close it/);
 });
 
 // The same cell through a pass that reads no other task (G2 M1 on PR 1737, round 2, and L1 on PR 1733,
@@ -589,7 +589,7 @@ test('red-first (G2 M1 on PR 1737, round 2): a single-task or holder pass keeps 
   const f = fixture([]);
   f.github.prs.get(1579).body = 'Refs #2\n\nUAT: OWNER_TEST_NEEDED (the owner runs setup on their own PC)';
   f.run();
-  const cell = () => (f.github.issues.get(1).body.split('\n').find(line => line.includes('#2') && line.includes('AWAITING SIGN-OFF')) || '');
+  const cell = () => (f.github.issues.get(1).body.split('\n').find(line => line.includes('#2') && line.includes('Sign-off due: ')) || '');
   const page = () => f.github.issues.get(1).body;
   assert.match(cell(), /Owner: UAT on PR #1579 \(its UAT line\)/, 'the refresh draws the owed test');
   // #3's row moves, so a single-task pass on #3 writes the parent page.
