@@ -1,5 +1,32 @@
 # Toolkit Changelog
 
+## 3.341.7
+
+### Fixed
+
+- **A clear yes in your own words is a yes:** "Yes, fix them", "yeah let's do it", "1A looks good" and "yes pls" are taken as the plain answer to a governance question, and end "Still go ahead?" at once, instead of being asked about again. That question now also says to answer with a plain A or B.
+- **A yes that holds something back is asked about:** "fix the settings, don't touch the rulesets" (also typed with a phone's curly apostrophe, or as "dont"), "yep, rulesets stay as they are", "fix them tomorrow", "go ahead once the release is out" and "fix them?" are asked about once, quoted whole, before anything is written. "It's fine now, thanks" only says how things are, so it is never taken as a yes.
+- **"Still go ahead?" stays open until you answer it:** once Toolkit asks about a yes that still stands, no later run and no other chat writes before you say yes. Where GitHub cannot be read meanwhile, the message says Toolkit will ask you once it can, not that it uses your answer by itself, and it then does ask.
+- **Your words are quoted in the order you said them:** a "keep governance on" said in another chat before your `1A` is no longer quoted as said after it, and a tap on "C. Keep all on" counts as that answer alone.
+- **A locked Toolkit folder is asked about, not guessed:** where nothing in Toolkit's own folder can be changed, so what you said since could not be saved, an earlier yes is asked about and nothing is written. The first run after this update may ask once more about a yes given before it.
+
+## 3.341.6
+
+### Fixed
+
+- **A first controller takeover never reuses a record number:** it stopped reading at the newest comments that named any record, so a comment quoting an old record could give a used number out again. It now reads every comment in the repository, and stops when anyone, an account that has since left included, named a number at or above the one it would use, or when not every comment could be read. GitHub serves only the newest 30,000 comments, so in a repository with about that many or more it always stops and asks. The message names the record, the comment to post and how exact its first line must be, and that answer stands for every comment before it. A record named among the newest 1,000 comments by an account that can write still gives the next number; this replaces the earlier note that any other case stops. A later takeover reads all of the newest 1,000 comments before it takes the highest number.
+- **A short page of comments is no longer taken as the last:** a takeover takes a list as read to its end only when GitHub names no next page. An empty page that names a next one no longer shows that the old controller stopped or that no record exists.
+- **A landing story is asked for only when it is really missing:** a Toolkit refresh carried over from an earlier programme refresh for another reason (more than 20 posts due, too many comments to read, an earlier close without a merge) was named as a missing story in the same pass that posted it. Now only one whose post already failed once is named.
+- **File names in a landing story are made safe:** a name with `@` no longer notifies an account, and one with `<!--` no longer hides the rest of the notice.
+
+## 3.341.5
+
+### Fixed
+
+- Toolkit's own test files on Windows start git directly instead of through Git's starter program, and the merge train tests build their sample repository once per file, so the slowest files take less of their time budget.
+- The settings check behind `toolkit governance` reads every merged workflow in one git run instead of one run for each workflow, so it answers sooner on Windows. A workflow git does not give whole still counts as unreadable.
+- The hook pack runs in five Linux groups instead of four, balanced so the slowest runner seen still fits, with every family kept. A pack that is only over its time budget now says it was slow, not failed.
+
 ## 3.341.4
 
 ### Changed

@@ -232,6 +232,23 @@ test('the runner applies the known-bad age check with the clock it is given, aft
   assert.ok(text.includes(`row ${known[0].id} has been known-bad since ${known[0].added}`), text);
 });
 
+// A slow runner once turned the pack red with every case passing, and the log read like a failure (#2249).
+test('a pack over its time budget fails and says whether it was only slow', async () => {
+  const run = async start => {
+    let text = ''; let ticks = 0;
+    const code = await pack.main(['run', '--rows', 'ATTR.co-author-trailer', '--host', 'claude', '--budget-seconds', '360'], { write(chunk) { text += chunk; } }, { ...PINNED, start, clock: () => (ticks += 1) * 200000 });
+    return { code, text };
+  };
+  const slow = await run();
+  assert.equal(slow.code, 1);
+  assert.match(slow.text, /^Every case passed: the pack was slow, not failed\. It took longer than its 360 s budget/m);
+  const failed = await run(() => Promise.resolve({ status: 0, stdout: '', stderr: '' }));
+  assert.equal(failed.code, 1);
+  assert.match(failed.text, /^FAIL ATTR\.co-author-trailer/m);
+  assert.match(failed.text, /^The pack also took longer than its 360 s budget\.$/m);
+  assert.doesNotMatch(failed.text, /not failed/);
+});
+
 test('evidence merge fixtures accept only isolated binding and metadata cases', () => {
   const fixture = { repo: { governance: 'undecided', name: 'evidence' }, evidence_merge: { from: 'store' } };
   assert.deepEqual(pack.rowErrors(row({ fixture })), []);
