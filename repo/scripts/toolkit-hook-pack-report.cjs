@@ -77,10 +77,10 @@ function scoreboard(results, seconds, { budgetSeconds, verbose, concurrency, fam
 
 function revertReport(results, against, seconds, out, verbose = false) {
   let bad = 0;
-  for (const { row, host, observed, met, onlyStopped } of results) {
+  for (const { row, host, observed, met, unheard = [] } of results) {
     if (met) { bad += 1; out.write(`NOT PROVED ${row.id} on ${host}: it already passes at ${against}, so it does not show the fix\n`); }
     else if (unanswered(observed)) { bad += 1; out.write(`NOT PROVED ${row.id} on ${host}: it gave no answer at ${against} (${failureKind(row, host, observed)})\n`); }
-    else if (onlyStopped) { bad += 1; out.write(`NOT PROVED ${row.id} on ${host}: at ${against} it only misses the answer of a hook stopped at its timeout, which a busy computer does too (${failureKind(row, host, observed)}); run it again, or show the slow hook with a test of its own\n`); }
+    else if (unheard.length) { bad += 1; out.write(`NOT PROVED ${row.id} on ${host}: at ${against} the answer of ${unheard.join(', ')} was not heard, which a busy computer does too (${failureKind(row, host, observed)}); run it again, or show the slow hook with a test of its own\n`); }
     else out.write(`proved ${row.id} on ${host}: fails at ${against} (${failureKind(row, host, observed)})\n`);
     if (verbose) out.write(`  outcome: ${JSON.stringify(observed)}\n`);
   }

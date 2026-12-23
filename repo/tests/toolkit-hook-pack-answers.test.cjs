@@ -86,7 +86,7 @@ async function runBroken(rows, how, more = []) {
   const start = hook => {
     const row = rows.find(({ id }) => hook.cwd.includes(`${id}-`));
     const runs = name => name !== undefined && hook.args.join(' ').includes(`${name}.`);
-    return starter.start({ ...hook, file: process.execPath, ...(how && runs(row.breaks) ? how : runs(row.refuses) ? REFUSES : QUIET) });
+    return starter.start({ ...hook, file: process.execPath, ...(how && runs(row.breaks) ? { ...how, args: ['-e', `${row.first || ''}${how.args[1]}`] } : runs(row.refuses) ? REFUSES : QUIET) });
   };
   let text = '';
   try { return { code: await pack.main(['run', '--rows', rows.map(({ id }) => id).join(','), ...more], { write(chunk) { text += chunk; } }, { ...PINNED, start }), text }; } finally { await starter.close(); }
@@ -113,6 +113,7 @@ test('the same rows pass when every hook answers', async () => {
 // of the time, with inputs that meet it but must still be caught. `main` is the answer before the change (3.343.2).
 const hookEnd = (status, stdout = '') => ({ status, stdout, stderr: '' });
 const STOP = hookEnd(null);
+const CLOSED = { closed: ['toolkit-a-hook'] };
 const CRASH = hookEnd(1);
 const DENY = hookEnd(0, JSON.stringify({ hookSpecificOutput: { permissionDecision: 'deny', permissionDecisionReason: 'no' } }));
 const ALLOW = hookEnd(0, JSON.stringify({ hookSpecificOutput: { permissionDecision: 'allow' } }));
@@ -125,7 +126,7 @@ const wants = (expect, more = {}) => ({ id: 'X1', family: 'push', hosts: ['claud
 const allowed = wants({ decision: 'allow' });
 const passes = (row, observed, host = 'claude') => () => (pack.meets(row, host, observed) ? 'passes' : 'fails');
 const said = report => () => { let text = ''; const code = report({ write(chunk) { text += chunk; } }); return { code, text }; };
-const proof = (observed, onlyStopped) => () => (said(out => revertReport([{ row: allowed, host: 'claude', observed, met: pack.meets(allowed, 'claude', observed), onlyStopped }], 'abc1234', 1, out))().code ? 'not proved' : 'proved');
+const proof = (observed, row = allowed, host = 'claude') => () => (said(out => revertReport([{ row, host, observed, met: pack.meets(row, host, observed), unheard: pack.unheard(row, host, observed) }], 'abc1234', 1, out))().code ? 'not proved' : 'proved');
 const timed = (results, seconds) => () => (/^That is over 90%/m.test(said(out => scoreboard(results, seconds, { budgetSeconds: 420, concurrency: 1, familySeconds: new Map() }, out))().text) ? 'says so' : 'silent');
 const result = (more, observed, met) => ({ row: wants({ decision: 'allow' }, more), host: 'claude', observed, met });
 const fine = seen([hookEnd(0)]);
@@ -138,24 +139,67 @@ for (const [place, input, judge, main, right] of [
   ['a named hook may fail', 'another hook behind it stops too', passes(wants({ decision: 'allow', failed_hooks: ['toolkit-a-hook'] }), seen([CRASH, STOP])), 'passes', 'fails'],
   ['a named hook may fail', 'only a hook with a longer name fails', passes(wants({ decision: 'allow', failed_hooks: ['toolkit-a'] }), seen([CRASH])), 'passes', 'fails'],
   ['a named hook may fail', 'a refusal names one, and a second one fails closed', passes(wants({ decision: 'deny', reason: 'toolkit-a-hook:failure' }), seen([STOP, STOP], { closed: ['toolkit-a-hook', 'toolkit-b-hook'] })), 'passes', 'fails'],
-  ['a fix is proved', 'the old hook was only stopped', proof(seen([STOP]), true), 'not proved', 'not proved'],
-  ['a fix is proved', 'an earlier step was only stopped', proof({ ...seen([STOP]), problems: ['sequence step 1 did not meet its expectation: no answer'] }, true), 'proved', 'not proved'],
   ['a fix is proved', 'the row passes there', proof(fine), 'not proved', 'not proved'],
   ['a fix is proved', 'the runner got no answer there', proof({ decision: 'error', problems: ['the runner failed'], failed: [] }), 'not proved', 'not proved'],
+  ['a fix is proved', 'an allow wanted, a hook stopped', proof(seen([STOP])), 'not proved', 'not proved'],
+  ['a fix is proved', 'a refusal wanted of the stopped hook', proof(seen([STOP]), wants({ decision: 'deny' })), 'proved', 'not proved'],
+  ['a fix is proved', 'a refusal wanted by name of a stopped hook that fails closed', proof(seen([STOP], CLOSED), wants({ decision: 'deny', reason: 'toolkit-a-hook' })), 'proved', 'not proved'],
+  ['a fix is proved', 'an allow wanted past a stopped hook that fails closed', proof(seen([STOP], CLOSED)), 'proved', 'not proved'],
+  ['a fix is proved', 'an ask wanted of the stopped hook', proof(seen([STOP]), wants({ decision: 'ask', reason: 'toolkit-a-hook' })), 'proved', 'not proved'],
+  ['a fix is proved', 'a spoken allow wanted of the stopped hook', proof(seen([STOP]), wants({ decision: 'allow', granted: true })), 'proved', 'not proved'],
+  ['a fix is proved', 'text at a prompt wanted of the stopped hook', proof(seen([STOP]), wants({ decision: 'allow', context_contains: ['the rules'] }, { event: 'UserPromptSubmit' })), 'proved', 'not proved'],
+  ['a fix is proved', 'text at a turn end wanted of the stopped hook', proof(seen([STOP]), wants({ decision: 'deny', reason: 'toolkit-a-hook', context_contains: ['still at work'] }, { event: 'Stop' })), 'proved', 'not proved'],
+  ['a fix is proved', 'the hook was stopped after it printed the refusal wanted', proof(seen([hookEnd(null, DENY.stdout)]), wants({ decision: 'deny' })), 'proved', 'not proved'],
+  ['a fix is proved', 'two hooks stopped, a refusal wanted of the second', proof(seen([STOP, STOP]), wants({ decision: 'deny', reason: 'toolkit-b-hook' })), 'proved', 'not proved'],
+  ['a fix is proved', 'a hook stopped, and one behind it refuses', proof(seen([STOP, DENY])), 'proved', 'not proved'],
+  ['a fix is proved', 'the hook the row breaks answers, and one behind it is stopped', proof(seen([hookEnd(0), STOP]), wants({ decision: 'allow', failed_hooks: ['toolkit-a-hook'] })), 'not proved', 'not proved'],
+  ['a fix is proved', 'a refusal wanted on Codex only, stopped there', proof(seen([STOP], { host: 'codex' }), wants({ decision: 'allow' }, { expect_by_host: { codex: { decision: 'deny' } } }), 'codex'), 'proved', 'not proved'],
+  ['a fix is proved', 'the row names the stopped hook, its Codex answer does not', proof(seen([STOP], { host: 'codex' }), wants({ decision: 'allow', failed_hooks: ['toolkit-a-hook'] }, { expect_by_host: { codex: { decision: 'deny' } } }), 'codex'), 'proved', 'not proved'],
+  // The other way: what still proves a fix.
+  ['a fix is not proved', 'the hook crashed there', proof(seen([CRASH])), 'not proved', 'proved'],
+  ['a fix is not proved', 'a hook that fails closed crashed there', proof(seen([CRASH], CLOSED), wants({ decision: 'deny', reason: 'toolkit-a-hook' })), 'proved', 'proved'],
+  ['a fix is not proved', 'one hook was stopped, another crashed by itself', proof(seen([STOP, CRASH])), 'not proved', 'proved'],
+  ['a fix is not proved', 'the stopped hook is the one the row stalls, and another refuses', proof(seen([STOP, DENY]), wants({ decision: 'allow', failed_hooks: ['toolkit-a-hook'] })), 'proved', 'proved'],
+  ['a fix is not proved', 'the hook the row breaks did not fail there', proof(fine, wants({ decision: 'allow', failed_hooks: ['toolkit-a-hook'] })), 'not proved', 'proved'],
+  ['a fix is not proved', 'a hook was stopped and a fixture file changed', proof({ ...seen([STOP]), problems: ['a fixture file changed: work/a.txt'] }), 'proved', 'proved'],
+  ['a fix is not proved', 'every hook answered and none refused', proof(fine, wants({ decision: 'deny' })), 'proved', 'proved'],
   ['nothing is said of the time', 'a green run at 95%', timed([result({}, fine, true)], 399), 'silent', 'says so'],
   ['nothing is said of the time', 'a second family in the group', timed([result({}, fine, true), result({ family: 'merge' }, fine, true)], 399), 'silent', 'says so'],
   ['nothing is said of the time', 'a known-bad row still failing', timed([result({ status: 'known-bad' }, seen([DENY]), false)], 399), 'silent', 'says so'],
   ['nothing is said of the time', 'a case with no answer', timed([result({}, { decision: 'error', problems: ['the runner failed'], failed: [] }, false)], 399), 'silent', 'says so'],
 ]) test(`break list: ${place}: ${input} (main: ${main})`, () => assert.equal(judge(), right));
 
-// The runner itself marks a row that only missed a stopped hook's answer, in its last call or an earlier step, so a
-// slow computer never proves a fix; a crash there still does.
-test('a run against an older commit does not take a stopped hook as proof', async () => {
-  const rows = BROKEN.filter(({ way }) => ['a turn end', 'a step before the last call'].includes(way));
-  const [stopped, crashed] = await Promise.all(ENDS.map(({ how }) => runBroken(rows, how, ['--against', 'HEAD'])));
-  assert.equal(stopped.code, 1, stopped.text);
-  for (const { id } of rows) assert.match(stopped.text, new RegExp(`^NOT PROVED ${id.replaceAll('.', '\\.')} on claude: at HEAD it only misses the answer of a hook stopped at its timeout`, 'm'));
-  assert.equal(crashed.code, 0, crashed.text);
+// The same through the runner: the hook each row's answer comes from is really stopped, and the row is not proved,
+// whatever that hook decides or adds. When it crashes instead, the row is proved.
+const DECIDES = [
+  ...BROKEN.filter(({ way }) => ['a turn end', 'a step before the last call'].includes(way)),
+  { way: 'an allow past a hook that fails closed', id: 'ATTR.plain-commit', breaks: 'toolkit-governance-hook' },
+  { way: 'a refusal', id: 'ATTR.terminal-co-author-trailer', breaks: 'toolkit-claude-attribution-hook' },
+  { way: 'a refusal of a hook that fails closed', id: 'GATECHAT.R3-job-head-mismatch-refused', breaks: 'toolkit-governance-hook' },
+  { way: 'an ask', id: 'D4.claude-explore-outside-gate-run', breaks: 'toolkit-claude-agent-hook' },
+  { way: 'text at a prompt', id: 'GOV.first-message-rules', breaks: 'toolkit-governance-hook' },
+  { way: 'text at a turn end', id: 'GOV.owed-check-start-refused-for-its-turn-asks-no-more', breaks: 'toolkit-owed-check-hook' },
+  { way: 'an owner message on Codex', id: 'CMD.toolkit-governance-check-is-not-a-command', host: 'codex', breaks: 'toolkit-codex-helper-hook' },
+  // It prints a line that names no owner step, which the host never shows once it stops the hook.
+  { way: 'a turn end stopped after it printed', id: 'GOV.owed-check-live-recheck-answered-finding-silent', breaks: 'toolkit-programme-checkpoint-hook', first: 'process.stdout.write(JSON.stringify({ systemMessage: "hello" }));' },
+];
+for (const [index, { word, how }] of ENDS.entries()) test(`red-first: a run against an older commit ${index ? 'takes' : 'does not take'} a hook ${word} as proof`, async () => {
+  const run = await runBroken(DECIDES, how, ['--against', 'HEAD']);
+  for (const { way, id, host = 'claude', breaks } of DECIDES) assert.ok(`\n${run.text}`.includes(index ? `\nproved ${id} on ${host}: ` : `\nNOT PROVED ${id} on ${host}: at HEAD the answer of ${breaks} (stopped at its timeout) was not heard`), `${way}: ${run.text}`);
+});
+
+// The owner line of a stopped hook is not read, since the host shows nothing of it; that row still fails, on the stop.
+const PRINTS = DECIDES.find(({ first }) => first);
+const WRONG_LINE = `${PRINTS.breaks} showed the owner a message that names no owner step: hello`;
+for (const { word, how, more = {}, says = WRONG_LINE } of [
+  { word: 'that ends well', how: QUIET },
+  { word: 'that crashes', how: ENDS[1].how },
+  { word: 'with another behind it that refuses', how: QUIET, more: { refuses: 'toolkit-owed-check-hook' } },
+  { word: 'stopped at its limit', how: ENDS[0].how, says: `no answer from ${PRINTS.breaks} (stopped at its timeout)` },
+]) test(`a wrong line for the owner fails the row, from a hook ${word}`, async () => {
+  const run = await runBroken([{ ...PRINTS, ...more }], how);
+  assert.equal(run.code, 1, run.text);
+  assert.ok(run.text.includes(`FAIL ${PRINTS.id} on claude: ${says}`), run.text);
 });
 
 test('a thread that died between two cases is replaced', async t => {

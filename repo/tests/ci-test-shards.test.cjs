@@ -402,11 +402,11 @@ test('the hook pack groups of each system cover every corpus host case exactly o
   }
 });
 
-// The most seconds each family's rows took together on a Windows runner (the pack's own table), over 38 Validate
-// runs of 23 December 2026 on main and pull requests. A new family gets the figure of its first CI run.
+// The most seconds each family's rows took together on a Windows runner (the pack's own table), over 47 Validate
+// runs of 22 and 23 December 2026 on main and pull requests. A new family gets the figure of its first CI run.
 const WINDOWS_SLOWEST = Object.freeze({
-  attribution: 72, 'closure-matrix': 631, 'closure-powershell': 337, 'closure-shell': 391, 'env-edit': 25, fault: 179, 'fault-stall': 376,
-  'fault-stall-closure': 418, 'fault-stall-screen': 328, 'gate-chat': 126, governance: 545, 'governance-session': 251, 'issue-closure': 531,
+  attribution: 72, 'closure-matrix': 639, 'closure-powershell': 337, 'closure-shell': 391, 'env-edit': 25, fault: 179, 'fault-stall': 376,
+  'fault-stall-closure': 418, 'fault-stall-screen': 328, 'gate-chat': 126, governance: 545, 'governance-session': 256, 'issue-closure': 535,
   merge: 433, 'merge-auto': 568, 'merge-folder': 203, 'merge-launch': 405, 'merge-sequence': 566, 'merge-train': 142, 'owner-replies': 116, push: 643,
 });
 

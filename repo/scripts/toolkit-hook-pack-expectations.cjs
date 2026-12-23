@@ -37,11 +37,11 @@ const STOPPED = 'stopped at its timeout';
 const nameOf = entry => entry.replace(/ \(.*$/, '');
 const meantFailures = expect => new Set([...(expect.failed_hooks || []), ...(expect.reason?.endsWith(':failure') ? [expect.reason.replace(/:failure$/, '')] : [])]);
 const unmeantFailures = (expect, failed) => failed.filter(entry => !meantFailures(expect).has(nameOf(entry)));
-// The failures left once each hook the call does not mean to break, and that was only stopped at its timeout, is
-// taken out: what a run on a computer with time to spare would have seen of them.
-const withoutStopped = (expect, failed = []) => {
-  const unmeant = new Set(unmeantFailures(expect, failed));
-  return failed.filter(entry => !(unmeant.has(entry) && entry.endsWith(`(${STOPPED})`)));
+// The hooks whose answer a call did not hear: each was stopped at its timeout, and the call does not mean to break it.
+// None when another hook crashed, since a crash stands whatever the stopped one would have said.
+const unheardHooks = (expect, failed = []) => {
+  const unmeant = unmeantFailures(expect, failed);
+  return unmeant.every(entry => entry.endsWith(`(${STOPPED})`)) ? unmeant : [];
 };
 
 // What is wrong with the hooks that failed on a call (each `<name> (<how>)`, from hookDecision), or null. A hook
@@ -51,7 +51,7 @@ const withoutStopped = (expect, failed = []) => {
 function failedHookProblem(expect, failed = []) {
   const meant = meantFailures(expect);
   const unmeant = unmeantFailures(expect, failed);
-  if (unmeant.length) return `no answer from ${unmeant.join(', ')}: a hook that fails is no answer, so this proves nothing`;
+  if (unmeant.length) return `no answer from ${unmeant.join(', ')}: a hook that fails is no answer`;
   const names = new Set(failed.map(nameOf));
   const ran = [...meant].filter(name => !names.has(name));
   return ran.length ? `${ran.join(', ')} did not fail, though the row says it does` : null;
@@ -139,4 +139,4 @@ function ownerMessageProblems(host, name, stdout) {
   return line === null ? [] : [`${name} showed the owner a message that names no owner step: ${String(line).slice(0, 160)}`];
 }
 
-module.exports = Object.freeze({ ownerMessageProblems, STOPPED, contextProblems, failedHookProblem, withoutStopped, expectErrors, expectationChanges, explainedRows, fillPins, pinValue });
+module.exports = Object.freeze({ ownerMessageProblems, STOPPED, contextProblems, failedHookProblem, unheardHooks, expectErrors, expectationChanges, explainedRows, fillPins, pinValue });
