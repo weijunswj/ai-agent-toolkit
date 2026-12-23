@@ -19,6 +19,7 @@ const hold = require('../scripts/toolkit-merge-hold.cjs');
 const owedCheck = require('../scripts/toolkit-owed-check-hook.cjs');
 const waiting = require('../scripts/toolkit-claude-waiting-launches.cjs');
 const { ownerFormat } = require('../scripts/toolkit-owner-format.cjs');
+const { takeLock } = require('../../skills/github-program-reconciler/scripts/programme-lock.cjs');
 const { allowedFor, signedIn } = require('./support/own-account-github.cjs');
 const { SESSION, NOW, HOUR, iso, fixture, GREEN_RUN } = require('./support/owed-check-fixture.cjs');
 
@@ -38,6 +39,10 @@ const BY = {
 };
 const opens = (turn, ago, by, fields = {}) => at(ago, { type: 'user', turnPosition: { promptIndex: turn, turnIndex: turn }, ...BY[by], message: { role: 'user', content: by === 'owner' ? 'K' : '<side-sessions-event>done</side-sessions-event>' }, ...fields });
 const joins = (ago, kind = 'human') => at(ago, { type: 'attachment', attachment: { type: 'queued_command', prompt: 'still here', origin: { kind } } });
+// A question card as its answer comes back: `answers` empty where it was closed, `extra` what else the app adds.
+const taps = (ago, answers = { 'Which name?': 'A' }, extra = {}, fields = {}) => at(ago, { type: 'user', message: { role: 'user', content: [{ type: 'tool_result', tool_use_id: 'toolu_q', content: 'x' }] }, toolUseResult: { questions: [{ question: 'Which name?' }], answers, ...extra }, ...fields });
+// More of the running turn than one read of the transcript's end holds.
+const LONG = Array.from({ length: 3 }, () => at(2, { type: 'user', message: { role: 'user', content: 'x'.repeat(1024 * 1024) } }));
 const works = ago => at(ago, { type: 'assistant', message: { role: 'assistant', stop_reason: 'tool_use', content: [{ type: 'tool_use', id: `toolu_${ago}`, name: 'Bash', input: { command: 'git status' } }] } });
 const ends = ago => [at(ago, { type: 'assistant', message: { role: 'assistant', stop_reason: 'end_turn', content: [{ type: 'text', text: 'Done.' }] } }), at(ago, { type: 'system', subtype: 'stop_hook_summary', toolUseID: `stop-${ago}`, hookErrors: [] })];
 // The owner's turn an hour ago, then one a side-session event opened: the owner is away.
@@ -60,12 +65,16 @@ function chat(t, rows, { memory = true, environment = {} } = {}) {
   const send = (event, fields) => claudeHook.respond(event, { cwd, session_id: 'user', transcript_path: file, hook_event_name: event, ...fields }, options);
   send('SessionStart', { source: 'startup' });
   let calls = 0;
+  const cardCall = ({ pr = 618, sha = SHA, repository = 'owner/a' }) => ({ tool_name: 'AskUserQuestion', tool_use_id: `toolu_card_${calls += 1}`, tool_input: hold.mergeCard(repository, pr, sha) });
   const denied = out => (out.hookSpecificOutput?.permissionDecision === 'deny' ? out.hookSpecificOutput.permissionDecisionReason : null);
   return {
     root, home, write, held: memoryFile.replace(/\.json$/, '.merges.json'), memoryFile,
     // The merge run, and the merge card put up: the refusal each gets, or null.
     merge: ({ pr = 618, sha = SHA } = {}) => denied(send('PreToolUse', { tool_name: 'Bash', tool_input: { command: `gh pr merge ${pr} --repo owner/a --merge --match-head-commit ${sha}` } })),
-    card: ({ pr = 618, sha = SHA, repository = 'owner/a' } = {}) => denied(send('PreToolUse', { tool_name: 'AskUserQuestion', tool_use_id: `toolu_card_${calls += 1}`, tool_input: hold.mergeCard(repository, pr, sha) })),
+    card: (which = {}) => denied(send('PreToolUse', cardCall(which))),
+    // What a card that goes up is told, or undefined; `options` is what each hook call is given.
+    noteWith: (which = {}) => { const out = send('PreToolUse', cardCall(which)); assert.equal(denied(out), null); return out.hookSpecificOutput?.additionalContext; },
+    options,
     // A tap on the card last put up, as the host hands it back.
     tap: (label, { pr = 618, sha = SHA, id = `toolu_card_${calls}`, extra = {} } = {}) => {
       const input = hold.mergeCard('owner/a', pr, sha);
@@ -154,6 +163,76 @@ test('#1808 row 267: held merges that cannot be read are said at the owner\'s tu
   assert.match(fx.says('K'), /^Toolkit merges waiting for the user: which ones could not be read, so take every merge on your last Needs you list\./);
 });
 
+// PR 2327 G2 L1: two hook programs that held a merge at the same moment read the same file, and the second wrote over
+// the first's while both said saved.
+test('red-first (PR 2327 G2 L1): merges held by several programs at once are all kept, and one that cannot get at the file says so', async t => {
+  const fx = chat(t, AWAY);
+  const store = require.resolve('../scripts/toolkit-claude-held-merge-store.cjs');
+  const start = Date.now() + 1500;
+  const program = `const { HeldMerges } = require(process.argv[1]); const [file, from, start] = process.argv.slice(2);
+    while (Date.now() < Number(start)) {}
+    for (let n = 0; n < 12; n += 1) if (new HeldMerges(file).hold({ repository: 'owner/a', pr: Number(from) + n, sha: '${SHA}' })) console.log(Number(from) + n);`;
+  const said = await Promise.all([100, 200, 300].map(from => new Promise((done, failed) => {
+    require('node:child_process').execFile(process.execPath, ['-e', program, store, fx.memoryFile, String(from), String(start)], (error, out) => (error ? failed(error) : done(out.trim().split(/\s+/).filter(Boolean).map(Number))));
+  })));
+  const { HeldMerges } = require(store);
+  const kept = new HeldMerges(fx.memoryFile).read().merges.map(item => item.pr).sort();
+  assert.ok(kept.length > 12, 'more than one program saved');
+  assert.deepEqual(kept, said.flat().sort(), 'each one told it was saved is there');
+  // Another program holds the file: no card and no false word, and the next try saves.
+  const lock = takeLock(`${fx.held}.lock`);
+  assert.match(fx.card(), /Toolkit could not save it, so run this merge again yourself at the top of the user's next turn\./);
+  lock.release();
+  assert.match(fx.card(), HELD);
+});
+
+test('red-first (PR 2327 G2 L2): a chat whose rows do not say who sent the message shows the card, and its next turn names a held one', t => {
+  const unmarked = { 'the SDK\'s own mark': { turnOrigin: 'sdk' }, 'no mark at all': {}, 'a person, with no word on the turn': { origin: { kind: 'human' } }, 'a mark not known here': { origin: { kind: 'future' }, turnOrigin: 'future' }, 'a person whose text was not typed': { ...BY.owner, textNotTyped: true } };
+  for (const [name, marks] of Object.entries(unmarked)) {
+    const row = (turn, ago, fields) => ({ ...opens(turn, ago, 'nobody'), ...marks, ...fields });
+    const fx = chat(t, [row(1, 60), ...ends(58), row(2, 20), works(19)]);
+    assert.equal(fx.card(), null, name);
+    assert.match(fx.merge(), /"question":"Merge owner\/a#618 at 62405eb\?"/, name);
+    fx.write([...AWAY, ...ends(18), row(3, 2), ...ends(1), opens(4, 0, 'event')]);
+    assert.equal(fx.card(), null, `${name}, two minutes before an event's turn`);
+    fx.write(AWAY);
+    fx.merge();
+    fx.write([...AWAY, ...ends(1), row(9, 0, { promptId: 'p1' })]);
+    assert.match(fx.says('K'), /^Toolkit merges waiting for the user: .*owner\/a#618/, name);
+  }
+});
+
+test('red-first (PR 2327 G2 L3): a tap on any question card counts for five minutes like a message', t => {
+  for (const [name, row] of [['a tap', taps(2)], ['a tap with a note', taps(4, undefined, { annotations: { 'Which name?': { notes: 'x' } } })]]) assert.equal(chat(t, [...AWAY, row]).card(), null, name);
+});
+
+// The app hands the owner's message over with the notes that came in behind it, as one row of two text blocks.
+test('#1808 row 267: the owner\'s "." that arrives in one row with a batch of notes opens their turn', t => {
+  const notes = '<system-reminder>\n<side-sessions-event>Two sessions you started ended a turn: "Fixture build A" and "Fixture review B".</side-sessions-event>\n</system-reminder>';
+  const fx = chat(t, AWAY);
+  fx.merge();
+  fx.write([...AWAY, ...ends(1), opens(3, 0, 'owner', { promptId: 'p1', message: { role: 'user', content: [{ type: 'text', text: notes }, { type: 'text', text: '.' }] } })]);
+  assert.match(fx.says(`${notes}\n.`), WAITS);
+  assert.equal(fx.card(), null);
+});
+
+test('red-first (PR 2327 G2 L6): with no time left to look for who opened the turn, the card goes up and says why', t => {
+  const LATE = /Toolkit: this computer ran out of time checking whether the user is here, so the merge card goes up as it does when they are\.$/;
+  const fx = chat(t, [...AWAY, ...LONG]);
+  assert.match(fx.card(), HELD, 'with time');
+  fx.options.deadline = performance.now() - 1;
+  assert.match(fx.noteWith(), LATE);
+  // The merge run itself has its own time limit, so its refusal is put to the same look directly.
+  const { refusalNow } = require('../scripts/toolkit-claude-held-merges.cjs');
+  const offer = `No approval. Toolkit's merge card is how the user approves this merge, so show ${JSON.stringify(hold.mergeCard('owner/a', 618, SHA))}.`;
+  const said = refusalNow(offer, { session_id: 'user', transcript_path: path.join(fx.root, 'chat.jsonl') }, fx.options, () => hold);
+  assert.ok(said.startsWith(offer), said);
+  assert.match(said, LATE);
+  // One read of the end is always made, so what it shows still counts.
+  fx.write([...LONG, ...AWAY]);
+  assert.match(fx.card(), HELD);
+});
+
 // ---- waiting session starts ----
 
 const REFUSED = "Start sessions only on the user's own words to you here; this turn runs an automated event, another session's message, or the task another session gave you.";
@@ -170,17 +249,22 @@ function startsWait(t, numbers = [6]) {
   for (const n of numbers) refuse(fx, n);
   turn(fx, 'event', 0.5).writeTranscript().desktop().net([]);
   fx.run();
-  fx.wind = word => assert.equal(owedCheck.windDownMain([word], { ...fx.deps, env: { CLAUDE_CODE_SESSION_ID: SESSION }, stdout: { write() {} } }), 0);
+  fx.wind = (word, code = 0) => {
+    let out = '';
+    const write = text => { out += text; };
+    assert.equal(owedCheck.windDownMain([word], { ...fx.deps, env: { CLAUDE_CODE_SESSION_ID: SESSION }, stdout: { write }, stderr: { write } }), code);
+    return out;
+  };
   // Every line the turn end shows, to the controller or the owner.
   fx.turnEnd = () => { const { output } = fx.run(); return [output?.reason, output?.systemMessage].filter(Boolean).join('\n'); };
   // The prompt hook's line at a message of the owner's that opens a turn; `room` false is a hook that started late.
-  fx.says = ({ room = true, by = 'owner', then = () => {} } = {}) => {
+  fx.says = ({ room = true, until, by = 'owner', then = () => {} } = {}) => {
     const rows = [...fx.rows];
     then(fx);
     fx.rows.push({ type: 'assistant', sessionId: SESSION, timestamp: iso(NOW), message: { role: 'assistant', stop_reason: 'end_turn', content: [{ type: 'text', text: 'Done.' }] } }, { type: 'system', subtype: 'stop_hook_summary', sessionId: SESSION, timestamp: iso(NOW), toolUseID: 'stop', hookErrors: [] });
     turn(fx, by, 0, { promptId: 'p' }).writeTranscript();
     fx.rows = rows;
-    const said = waiting.promptContext({ cwd: fx.work, session_id: SESSION, prompt_id: 'p', transcript_path: fx.transcript, prompt: 'K' }, { ...fx.deps, environment: {}, room });
+    const said = waiting.promptContext({ cwd: fx.work, session_id: SESSION, prompt_id: 'p', transcript_path: fx.transcript, prompt: 'K' }, { ...fx.deps, environment: {}, room, until });
     fx.writeTranscript();
     return said;
   };
@@ -208,6 +292,46 @@ test('red-first (#1808 row 280): winding down leaves waiting starts out of every
   assert.match(fx.turnEnd(), LINE);
   assert.match(fx.says(), /G1 #6; G1 #7/);
   assert.match(fx.says({ room: false }), /G1 #6; G1 #7/);
+});
+
+test('red-first (PR 2327 G2 L5): the answer to a wind-down yes names what it leaves out, once', t => {
+  const fx = startsWait(t, [6, 7]);
+  const memory = owedCheck.chatMemory(SESSION, { home: fx.home });
+  memory.write({ ...memory.read(), starts: [{ name: 'G2 #9' }] });
+  assert.match(fx.wind('yes'), /^Recorded the owner's answer: yes\. .*\nLeft out from now on, and named again after a `wind-down no`: G1 #6; G1 #7; G2 #9\. See the refused ones with node "[^"]+toolkit-claude-waiting-launches\.cjs" list\.\n$/);
+  assert.doesNotMatch(fx.wind('yes'), /Left out/, 'a second yes');
+  assert.doesNotMatch(fx.wind('no'), /Left out/);
+  drop(fx);
+  assert.match(fx.wind('yes'), /no`: G1 #7; G2 #9\./, 'never a dropped one');
+  assert.doesNotMatch(startsWait(t, []).wind('yes'), /Left out/, 'none waits');
+});
+
+test('red-first (PR 2327 G2 L1): a drop, a wind-down answer and a recorded wait say they were not saved while another program holds the memory', t => {
+  const fx = startsWait(t, [6]);
+  const ref = fx.ref('G1 #6');
+  const memory = owedCheck.chatMemory(SESSION, { home: fx.home });
+  memory.write({ ...memory.read(), waitable: { abcdef012345: {} } });
+  const wait = () => owedCheck.waitMain(['all', '--because', 'a build runs'], { ...fx.deps, env: { CLAUDE_CODE_SESSION_ID: SESSION }, stdout: { write() {} }, stderr: { write() {} } });
+  const lock = takeLock(`${owedCheck.stateFile(SESSION, { home: fx.home })}.lock`);
+  assert.equal(fx.main('drop', ref, '--because', 'done').code, 1);
+  assert.match(fx.wind('yes', 1), /could not be saved/);
+  assert.equal(wait(), 1);
+  lock.release();
+  assert.equal(wait(), 0);
+  assert.equal(fx.main('drop', ref, '--because', 'done').code, 0);
+});
+
+test('red-first (PR 2327 G2 L6): a look for the last turn end that runs out of time says so beside the starts it could read', t => {
+  const fx = startsWait(t, [6]);
+  const memory = owedCheck.chatMemory(SESSION, { home: fx.home });
+  memory.write({ ...memory.read(), starts: [{ name: 'G2 #9' }] });
+  const then = () => { for (let n = 0; n < 5; n += 1) fx.shell('x', { hoursAgo: 0.4, result: 'x'.repeat(300000) }); };
+  assert.match(fx.says({ then }), /G1 #6.*G2 #9/, 'with time');
+  const said = fx.says({ then, until: performance.now() - 1 });
+  assert.match(said, /G1 #6/);
+  assert.match(said, /this computer ran out of time checking for session starts/);
+  assert.doesNotMatch(said, /G2 #9/);
+  assert.match(fx.says({ then, room: false, until: performance.now() - 1 }), /^Toolkit waiting session starts: this computer ran out of time/);
 });
 
 test('red-first (#1808 row 280): the controller drops one waiting start with a reason, and only that one', t => {
@@ -250,7 +374,7 @@ test('red-first (#1808 rows 123 and 280): list and drop work as the controller r
 test('red-first (#1808 row 123): a prompt hook out of time with no turn end to go by says so and how to see the starts', t => {
   const fx = startsWait(t);
   fs.rmSync(owedCheck.stateFile(SESSION, { home: fx.home }));
-  assert.match(fx.says({ room: false }), /^Toolkit waiting session starts: the check for session starts that wait for the owner's message ran out of time, so any there are is not named here\. See them with node "[^"]+toolkit-claude-waiting-launches\.cjs" list /);
+  assert.match(fx.says({ room: false }), /^Toolkit waiting session starts: this computer ran out of time checking for session starts that wait for the owner's message, so any there are is not named here\. See them with node "[^"]+toolkit-claude-waiting-launches\.cjs" list /);
   assert.match(fx.says(), /G1 #6/, 'with time it names them');
   assert.equal(fx.says({ room: false, by: 'event' }), '', 'an event\'s turn');
 });
@@ -283,6 +407,25 @@ const BREAK = {
     'their turn, then an event\'s turn behind it': cardHeld([opens(1, 90, 'owner'), ...ends(30), opens(2, 29, 'event')]),
     'another session\'s message joined a minute ago': cardHeld([...AWAY, joins(1, 'peer')]),
     'the row of the owner\'s fresh message is another chat\'s': cardHeld([...AWAY, opens(3, 1, 'owner', { sessionId: 'other' })]),
+  },
+  'a card tap shows the owner is here (tapped), so the card goes up: held where nobody tapped just now': {
+    'six minutes ago': cardHeld([...AWAY, taps(6)]),
+    'a card closed with no answer': cardHeld([...AWAY, taps(2, {})]),
+    'one the app answered when its time ran out': cardHeld([...AWAY, taps(2, undefined, { afkTimeoutMs: 60000 })]),
+    'a tap in another chat': cardHeld([...AWAY, taps(2, undefined, {}, { sessionId: 'other' })]),
+    'a helper\'s own card': cardHeld([...AWAY, taps(2, undefined, {}, { isSidechain: true })]),
+    'a tap copied from another chat': cardHeld([...AWAY, taps(2, undefined, {}, { forkedFrom: { sessionId: 'other' } })]),
+  },
+  'a row does not say who sent it (senderOf), so the card goes up: held where the rows that count do': {
+    'an unmarked turn ten minutes before the event\'s': cardHeld([opens(1, 30, 'nobody'), ...ends(29), opens(2, 20, 'event')]),
+    'a turn a scheduled task opened': cardHeld([opens(1, 60, 'owner'), ...ends(58), opens(2, 20, 'nobody', { turnOrigin: 'scheduled' })]),
+    'a turn the app carried on by itself': cardHeld([opens(1, 60, 'owner'), ...ends(58), opens(2, 20, 'nobody', { turnOrigin: 'auto_continuation' })]),
+    'a row of the app\'s own with a person\'s mark': cardHeld([opens(1, 60, 'owner'), ...ends(58), opens(2, 20, 'owner', { isMeta: true })]),
+  },
+  'the time ran out, so the card goes up (LOOK_MS, deadline): held where the look was made': {
+    'the turn opened in the part always read': cardHeld([...LONG, ...AWAY], {}, fx => { fx.options.deadline = performance.now() - 1; }),
+    'some time left': cardHeld([...AWAY, ...LONG], {}, fx => { fx.options.deadline = performance.now() + 8000; }),
+    'another program holds the held merges': cardHeld(AWAY, {}, fx => takeLock(`${fx.held}.lock`)),
   },
   'who opened the turn cannot be told, so the card goes up (ownerHere null): held where it can': {
     'an event\'s turn three megabytes long': cardHeld([...AWAY, ...Array.from({ length: 3 }, () => at(10, { type: 'user', message: { role: 'user', content: 'x'.repeat(1024 * 1024) } }))]),
@@ -335,10 +478,16 @@ const BREAK = {
     'asked, with no answer yet': waitsFor(fx => { const memory = owedCheck.chatMemory(SESSION, { home: fx.home }); memory.write({ ...memory.read(), wind_down: { asked_at: 1 } }); }),
   },
   'the last turn end still counts for a late hook: never what a later start overtook': {
-    'a start made since': t => { const fx = startsWait(t, [6]); return /^Toolkit waiting session starts: the check .* ran out of time/.test(fx.says({ room: false, then: () => { turn(fx, 'owner', 0.3); refuse(fx, 6, 0.2); } })); },
-    'a turn with a start and four long results behind it': t => { const fx = startsWait(t, [6]); return /^Toolkit waiting session starts: the check .* ran out of time/.test(fx.says({ room: false, then: () => { turn(fx, 'owner', 0.3); refuse(fx, 6, 0.2); for (let n = 0; n < 4; n += 1) fx.shell('x', { hoursAgo: 0.1, result: 'x'.repeat(200000) }); } })); },
-    'two turns since, a start in the first': t => { const fx = startsWait(t, [6]); return /^Toolkit waiting session starts: the check .* ran out of time/.test(fx.says({ room: false, then: () => { turn(fx, 'owner', 0.3); refuse(fx, 6, 0.2); turn(fx, 'event', 0.1); } })); },
+    'a start made since': t => { const fx = startsWait(t, [6]); return /^Toolkit waiting session starts: this computer ran out of time/.test(fx.says({ room: false, then: () => { turn(fx, 'owner', 0.3); refuse(fx, 6, 0.2); } })); },
+    'a turn with a start and four long results behind it': t => { const fx = startsWait(t, [6]); return /^Toolkit waiting session starts: this computer ran out of time/.test(fx.says({ room: false, then: () => { turn(fx, 'owner', 0.3); refuse(fx, 6, 0.2); for (let n = 0; n < 4; n += 1) fx.shell('x', { hoursAgo: 0.1, result: 'x'.repeat(200000) }); } })); },
+    'two turns since, a start in the first': t => { const fx = startsWait(t, [6]); return /^Toolkit waiting session starts: this computer ran out of time/.test(fx.says({ room: false, then: () => { turn(fx, 'owner', 0.3); refuse(fx, 6, 0.2); turn(fx, 'event', 0.1); } })); },
     'a memory that cannot be read': t => { const fx = startsWait(t, [6]); fs.writeFileSync(owedCheck.stateFile(SESSION, { home: fx.home }), '{broken'); return /ran out of time/.test(late(fx)); },
+  },
+  'an ask past a full limit or for no more asking (pastLimit, asksNoMore): still sent back': {
+    'a lane cap holds no review': own('The lane cap is full. Reply "go" to start the review of PR 5 anyway.'),
+    'full last week': own('The lane cap was full last week. Reply "go" to start the build of #7 anyway.'),
+    'another pull request\'s round cap': own('PR 9 is at its round cap. Say "go" to start a third review round of PR 5.'),
+    'a promise the app denies': own('Reply "go" to start the review of PR 5; the app won\'t let me start each one without asking.'),
   },
   'an owner step, not a start ask (THEIR_LIMIT, STANDING_OK): still sent back': {
     'the cap is not the ask': own('Reply "go" to start the review of PR 5; the lane cap is not full.'),

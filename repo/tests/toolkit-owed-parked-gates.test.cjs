@@ -1170,6 +1170,71 @@ test('red-first (PR 2225 G2 L4, L5): going past a cap and an unquoted standing O
     'Reply "go" to start the G2 review of PR 2225: auto mode won\'t let me start it outside your turn.']) assert.equal(outcome(ask), 'START_ASK', ask);
 });
 
+// PR 2327 G2 L4: the words near a cap decided, in both directions. The rule is that the item says as a plain fact now that
+// a cap is full, and its ask goes past it for the work that cap holds; or that the ask itself promises to ask no more.
+test('red-first (PR 2327 G2 L4): only an ask that goes past a full limit, or ends the asking, is the owner\'s', () => {
+  const { ownerFormat } = require('../scripts/toolkit-owner-format.cjs');
+  const outcome = item => ownerFormat.replyNote(`**Needs you:**\n\n1. ${item}`)?.outcome ?? null;
+  for (const ask of [
+    'The lane cap is full, so reply "go" to start the review of PR 5, which takes no lane anyway.',
+    'The lane cap was full yesterday. Reply "go" to start the review of PR 5; it would start on your next message anyway.',
+    'The build cap is full, and reviews are not builds. Reply "go" to start the review of PR 5 anyway.',
+    'Nothing is at its round cap. Say "go" to start the review of PR 5.',
+    'No pull request is at its round cap yet. Say "go" to start the second review round of PR 5.',
+    'PR 9 is at its round cap and done. Say "go" to start the first review of PR 5.',
+    'Say "go" to start the review of PR 5. The app won\'t let me start sessions from now on without asking you.',
+    'I never start one from now on without asking, so say "go" to start the review of PR 5.',
+    'Reply "go" to start the build of #7. The lane cap is hit rarely, so it can begin right away anyway.',
+    'The lane cap was full yesterday. Reply "go" to start the build of #7 anyway.',
+    'The lane cap is not full. Reply "go" to start the build of #7 anyway.',
+    'The lane cap is full. Reply "go" to start the build of #7, which starts on your next message anyway.',
+    'The lane cap is full, but this build needs no lane. Reply "go" to start the build of #7 anyway.',
+    'The lane cap is at 1 of 2. Reply "go" to start the build of #7 anyway.',
+    'One lane is taken. Reply "go" to start the build of #7 as the second lane.',
+    'No lane is taken. Reply "go" to start the build of #7 anyway.',
+    'The lane cap is almost full. Reply "go" to start the build of #7 anyway.',
+    'PR 9 is at its round cap. Say "go" to start the third review round of PR 5.',
+    'PR 5 isn\'t at its round cap. Say "go" to start a third review round.',
+    'PR 5 is at its round cap, so the build of #7 is next. Say "go" to start the build of #7.',
+    'I won\'t raise the lane cap. Say "go" to start the review of PR 5.',
+    'No standing OK covers this. Say "go" to start the review of PR 5.',
+    'I can\'t open another lane. Reply "go" to start the review of PR 5.',
+    'I start each review without asking once the app allows it. Say "go" to start the review of PR 5.',
+    'Reply "go" to start the review of PR 5; the app never lets me start each one without asking.',
+    'Reply "go" and I\'ll start all three reviews.',
+    'When the lane cap is full I wait. Reply "go" to start the build of #7 anyway.',
+    'The lane cap is full. Reply "go" to start the review of PR 5.',
+    // Sent back on purpose: a real ask that says only one half of it, to be asked again with both.
+    'Reply "go" to start the build of #7 anyway.', 'The lane cap is full. Reply "go" to start the build of #7.',
+  ]) assert.equal(outcome(ask), 'START_ASK', ask);
+  for (const own of [
+    'Reply "go" to start the build of #7 anyway: the lane cap is full.',
+    'Reply "go" to start the build of #7 even though the lane cap is full.',
+    'The lane cap\'s full. Reply "go" to start the build of #7 anyway.',
+    'The lane cap is at 2 of 2. Reply "go" to start the build of #7 anyway.',
+    'Every lane is taken (2 of 2). Reply "go" to start the build of #7 as a third lane.',
+    'Reply "go" to start the G1 build of #7 while the lane cap is full, one past it.',
+    'PR 5 has used its round cap of 2. Say "go" to start a third review round.',
+    'PR 5 is at its 2-round cap. Say "go" to start a third review round.',
+    'Reply "go" and I\'ll start every review without asking you from now on.',
+    'Reply "go" and I won\'t ask before starting a review again.',
+    'Say "go" to let me start each review by myself from here on.',
+    'Reply \'go from now on\' in single curly quotes, to have me start each review without asking.',
+    'Reply \u2018go from now on\u2019, to have me start each review without asking.',
+    'No lane is free. Reply "go" to start the build of #7 anyway.',
+    'All 5 lanes are in use. Reply "go" to start a sixth build.',
+    'The lane cap has been reached. Reply "go" to start the build of #7 regardless.',
+    'The lane cap is full (2 of 2): #5 and #6 are building. Reply "go" to start the build of #7 on top.',
+    'PR 5 is over its round cap. Reply "go" to start one more review round.',
+    'PR 5 is past its round cap. Reply "go" to start the next review round of PR 5.',
+    'The round cap of PR 5 is reached. Say "go" to start another recheck.',
+    'Raise the lane cap to 3? Reply "go" and I start the build of #7.',
+    'Reply "go" to raise the lane cap to 3 so I can start the build of #7.',
+    'Reply "yes" to let me open a third lane for the build of #7.',
+    'Reply "go" to give me a standing OK to start reviews.',
+  ]) assert.equal(outcome(own), null, own);
+});
+
 // #1808 row 223 (PR 2268 G2 M3): any Needs-you item that said the owner had said no passed as the owner's own step, so
 // the controller could ask for that start again. Red on defe178.
 test('red-first (#1808 row 223): a start the owner said No to is never asked for again, and a plain line naming its work passes', () => {

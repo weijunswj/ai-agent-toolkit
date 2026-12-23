@@ -220,7 +220,7 @@ function commandLine(prompt) {
 function waitingStarts(input, options, room) {
   try {
     return require('./toolkit-claude-waiting-launches.cjs').promptContext(input, { environment: options.environment || process.env,
-      ...(options.nowMs !== undefined ? { nowMs: options.nowMs } : {}), localAppData: options.localAppData, home: options.home, governanceState: options.governanceState, room });
+      ...(options.nowMs !== undefined ? { nowMs: options.nowMs } : {}), localAppData: options.localAppData, home: options.home, governanceState: options.governanceState, room, until: options.deadline });
   } catch { return ''; }
 }
 
@@ -311,9 +311,10 @@ function respondSteady(event, input, options) {
         if (redirect) return { hookSpecificOutput: { hookEventName: 'PreToolUse', permissionDecision: 'deny', permissionDecisionReason: redirect.deny } };
         // Toolkit's own card waits while the owner is not here: an open one holds the whole turn.
         const waits = heldMerges('cardWaits', null, input, options, holdOf(options));
-        if (waits) return { hookSpecificOutput: { hookEventName: 'PreToolUse', permissionDecision: 'deny', permissionDecisionReason: waits } };
+        if (waits?.deny) return { hookSpecificOutput: { hookEventName: 'PreToolUse', permissionDecision: 'deny', permissionDecisionReason: waits.deny } };
         // Notes an exact merge card so its answer can count; it refuses nothing.
         try { (options.mergeHold || mergeHold()).cardAsked(input, cardOptions); } catch { /* an unnoted card records nothing */ }
+        if (waits?.note) return { hookSpecificOutput: { hookEventName: 'PreToolUse', additionalContext: waits.note } };
       }
       const closure = closureDecision(input, options);
       if (closure.hookSpecificOutput?.permissionDecision) return closure;

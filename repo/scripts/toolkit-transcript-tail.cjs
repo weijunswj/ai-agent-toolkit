@@ -57,9 +57,10 @@ function lineStart(file, offset, limit) {
 }
 
 // The entries of `file` whose line matches `wanted`, newest first, read a megabyte at a time so a reader that finds
-// what it looks for stops there. It ends at the start of the file, or once `limit` bytes were read: the return value
-// is whether it reached the start. Throws where the file cannot be read.
-function* entriesBack(file, { wanted, limit }) {
+// what it looks for stops there. It ends at the start of the file (it returns true), once `limit` bytes were read
+// (false), or at `until`, on performance.now()'s clock (null: it ran out of time, after a megabyte at least). Throws
+// where the file cannot be read.
+function* entriesBack(file, { wanted, limit, until = Infinity }) {
   const CHUNK = 1024 * 1024;
   const handle = fs.openSync(file, 'r');
   try {
@@ -68,7 +69,8 @@ function* entriesBack(file, { wanted, limit }) {
     // The parts of the line whose start is not read yet, oldest first.
     let parts = [];
     const entryOf = line => { const text = line.toString('utf8'); const entry = wanted.test(text) ? parse(text) : null; return entry && typeof entry === 'object' ? entry : null; };
-    while (end > 0 && left > 0) {
+    for (let first = true; end > 0 && left > 0; first = false) {
+      if (!first && performance.now() >= until) return null;
       const length = Math.min(CHUNK, end, left);
       const buffer = Buffer.alloc(length);
       if (fs.readSync(handle, buffer, 0, length, end - length) !== length) throw new Error('the transcript changed while it was read');

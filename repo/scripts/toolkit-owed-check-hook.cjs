@@ -1318,7 +1318,7 @@ function pruneOld(stamp) {
   try {
     const newest = fs.statSync(stamp).mtimeMs;
     for (const name of fs.readdirSync(folder)) {
-      if (!/\.(?:permissions|waiter|tmp)$/.test(name)) continue;
+      if (!/\.(?:permissions|waiter|tmp|draft)$/.test(name)) continue;
       const file = path.join(folder, name);
       try { if (newest - fs.statSync(file).mtimeMs > STAMP_KEEP_MS) fs.rmSync(file, { force: true }); } catch { /* the next new chat tries again */ }
     }
@@ -1594,7 +1594,7 @@ function commandMain(owner, name, args, deps) {
     return CLI_SESSION.test(sessionId) ? chatMemory(sessionId, deps) : null;
   };
   const refusal = `toolkit-owed-check-hook.cjs ${name} needs this chat's session id: run it from this chat's own shell (CLAUDE_CODE_SESSION_ID), or pass --session <session id> (the Claude Code session id, not the desktop app's local_ one).\n`;
-  return owner.command(args, { memory, refusal, nowMs: deps.nowMs ?? Date.now(), stdout: deps.stdout || process.stdout, stderr: deps.stderr || process.stderr });
+  return owner.command(args, { memory, refusal, leftOut: kept => waitingLaunches().leftOut(kept), nowMs: deps.nowMs ?? Date.now(), stdout: deps.stdout || process.stdout, stderr: deps.stderr || process.stderr });
 }
 const windDownMain = (args, deps = {}) => commandMain(WindDown, 'wind-down', args, deps);
 const waitMain = (args, deps = {}) => commandMain(TurnEnd, 'wait', args, deps);

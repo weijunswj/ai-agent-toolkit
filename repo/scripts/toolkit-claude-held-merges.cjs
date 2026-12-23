@@ -3,7 +3,7 @@
 // Merges that wait for the owner to be here (Claude Code, #1808 row 267, INT-TK421-1445), for the governance hook
 // (toolkit-governance-hook.cjs). Toolkit's merge card is a question, and an open question holds the whole turn. So in
 // a controller's chat the card goes up only in a turn the owner's own message opened, or within NEAR_MS of a message
-// of theirs. In any other turn the merge is kept here and goes on the Needs you list with its summary, the turn ends,
+// or a card tap of theirs. In any other turn the merge is kept here and goes on the Needs you list with its summary, the turn ends,
 // and the owner's next turn starts with it (promptContext), at whatever head is newest and green then.
 //
 // The failure it prevents: a card put up in a turn a side-session event opened stayed open for hours while the owner
@@ -12,14 +12,17 @@
 // It only ever holds a card back. What approves a merge is still the merge hold's to say (toolkit-merge-hold.cjs): a
 // tap on its exact card or a merge line the owner types, each for the head it names, and what is kept here is a pull
 // request to ask about, never an approval. Where who opened the turn cannot be told (a transcript that cannot be read,
-// or one with no turn numbers) the card goes up as before, since a card held for good would leave no way to approve.
+// one with no turn numbers or no mark of who sent the message, or no time left to look) the card goes up as before,
+// since a card held for good would leave no way to approve.
 // Other chats (a gate, an ordinary chat, a cloud session, Codex) hold nothing else up and are unchanged, as is a
 // controller's first turn, before the owed check keeps a memory of its chat.
 
-// How long after a message the owner still counts as here.
+// How long after a message or a tap the owner still counts as here.
 const NEAR_MS = 5 * 60 * 1000;
 // How far back the start of a turn is looked for.
 const LOOK_BYTES = 256 * 1024 * 1024;
+// How long that look may take: with the merge hold's own 90 seconds before it, well inside the host's 120.
+const LOOK_MS = 10000;
 const { HeldMerges } = require('./toolkit-claude-held-merge-store.cjs');
 const { LandingCommands } = require('./toolkit-landing-commands.cjs');
 
@@ -28,51 +31,63 @@ const CARD_TOOL = 'AskUserQuestion';
 const OFFER = 'Toolkit\'s merge card is how the user approves this merge';
 const OFFERED = /Merges pull request (\d{1,6}) of ([\w.-]+\/[\w.-]+) into its base branch, at commit ([0-9a-f]{40})\./;
 
-// Whether the owner is here: true in a turn a message of theirs opened, or NEAR_MS after one; false in any other;
-// null when that cannot be told.
-function ownerHere(file, sessionId, nowMs) {
-  const { ownerJoined, turnOpening } = require('./toolkit-message-sender.cjs');
-  const { ownerOpening } = require('./toolkit-claude-waiting-launches.cjs');
+// A question card the owner answered: its answers come back. One closed, or one the app answered by itself when its
+// time ran out (afkTimeoutMs), shows nobody.
+const tapped = row => row.type === 'user' && !row.isSidechain && row.forkedFrom === undefined && Object.keys(row.toolUseResult?.answers ?? {}).length > 0 && row.toolUseResult.afkTimeoutMs === undefined;
+
+// Whether the owner is here: true in a turn a message of theirs opened, or NEAR_MS after one or after a card tap; false
+// where every message that could show it is known to be from someone else; null when that cannot be told, and 'late'
+// when the time ran out first (`until`, on performance.now()'s clock).
+function ownerHere(file, sessionId, nowMs, until) {
+  const { senderOf, turnOpening } = require('./toolkit-message-sender.cjs');
   try {
-    const rows = require('./toolkit-transcript-tail.cjs').entriesBack(file, { wanted: /"turnPosition"|"queued_command"/, limit: LOOK_BYTES });
+    const rows = require('./toolkit-transcript-tail.cjs').entriesBack(file, { wanted: /"turnPosition"|"queued_command"|"answers"/, limit: LOOK_BYTES, until });
     let current = null;
     for (let next = rows.next(); ; next = rows.next()) {
-      if (next.done) return next.value && current !== null ? false : null;
+      if (next.done) return next.value === null ? 'late' : next.value && current !== null ? false : null;
       const row = next.value;
       if (typeof row.sessionId === 'string' && row.sessionId !== sessionId) continue;
       const ago = nowMs - Date.parse(row.timestamp);
       const opens = turnOpening(row);
       if (opens) current ??= row.turnPosition.turnIndex;
       const inTurn = opens && row.turnPosition.turnIndex === current;
-      if (inTurn ? ownerOpening(row) : (opens ? ownerOpening(row) : ownerJoined(row)) && Math.abs(ago) <= NEAR_MS) return true;
+      if (inTurn || Math.abs(ago) <= NEAR_MS) {
+        const sender = tapped(row) ? 'owner' : senderOf(row);
+        if (sender && sender !== 'other') return sender === 'owner' ? true : null;
+      }
       if (opens && !inTurn && ago > NEAR_MS) return false;
     }
   } catch { return null; }
 }
 
-
 const homeOf = options => options.home ?? (options.registryOptions?.testOnly === true ? options.registryOptions.userHome ?? options.registryOptions.home : undefined);
 const nowOf = options => options.nowMs ?? (options.now ? options.now().getTime() : Date.now());
 const keptFor = (sessionId, options) => new HeldMerges(require('./toolkit-owed-check-hook.cjs').stateFile(sessionId, { home: homeOf(options) }), nowOf(options));
-// A controller's chat on this computer, where the owner is known not to be here.
+// In a controller's chat on this computer, 'away' where the owner is known not to be here and 'late' where the time ran
+// out before that was known; null anywhere else.
 function ownerAway(input, options) {
-  if (options.cloud === true || typeof input?.session_id !== 'string' || typeof input.transcript_path !== 'string') return false;
-  return require('./toolkit-owed-check-hook.cjs').controllersChat(input.session_id, { home: homeOf(options) }) && ownerHere(input.transcript_path, input.session_id, nowOf(options)) === false;
+  if (options.cloud === true || typeof input?.session_id !== 'string' || typeof input.transcript_path !== 'string') return null;
+  if (!require('./toolkit-owed-check-hook.cjs').controllersChat(input.session_id, { home: homeOf(options) })) return null;
+  const here = ownerHere(input.transcript_path, input.session_id, nowOf(options), Math.min(performance.now() + LOOK_MS, options.deadline ?? Infinity));
+  return here === false ? 'away' : here === 'late' ? 'late' : null;
 }
+const LATE = 'Toolkit: this computer ran out of time checking whether the user is here, so the merge card goes up as it does when they are.';
 
 // What to do with a merge whose card waits; `saved` false means nothing brings it back by itself.
 function waitText({ repository, pr, sha }, saved) {
-  return [`The user is not here to answer a merge card (no message of theirs opened this turn or came in the last ${NEAR_MS / 60000} minutes), and an open card would hold all other work, so show none now and ask no merge question of your own.`,
+  return [`The user is not here to answer a merge card (no message of theirs opened this turn, and none and no card tap came in the last ${NEAR_MS / 60000} minutes), and an open card would hold all other work, so show none now and ask no merge question of your own.`,
     `Put this merge on the **Needs you:** list with its merge summary: pull request ${pr} of ${repository} at ${sha.slice(0, 7)}. Nothing else waits for it: go on with other work and let this turn end.`,
     saved ? 'Toolkit names it at the top of the user\'s next turn, and the card goes up then, for the newest green head.' : 'Toolkit could not save it, so run this merge again yourself at the top of the user\'s next turn.',
     'A merge line the user types still counts.'].join(' ');
 }
 
-// PreToolUse, the merge card itself: why it waits, or null when it may go up.
+// PreToolUse, the merge card itself: { deny } with why it waits, { note } where it goes up for want of time, or null.
 function cardWaits(input, options, hold) {
   try {
     const card = input.tool_name === CARD_TOOL ? hold().cardOf(input.tool_input) : null;
-    return card && ownerAway(input, options) ? `Toolkit: ${waitText(card, keptFor(input.session_id, options).hold(card))}` : null;
+    const away = card && ownerAway(input, options);
+    if (away === 'late') return { note: LATE };
+    return away ? { deny: `Toolkit: ${waitText(card, keptFor(input.session_id, options).hold(card))}` } : null;
   } catch { return null; }
 }
 
@@ -86,7 +101,8 @@ function refusalNow(reason, input, options, hold) {
     const shown = JSON.stringify(hold().mergeCard(card.repository, card.pr, card.sha));
     const end = reason.indexOf(shown);
     const start = reason.lastIndexOf(OFFER, end);
-    if (end < 0 || start < 0 || !ownerAway(input, options)) return reason;
+    const away = end < 0 || start < 0 ? null : ownerAway(input, options);
+    if (away !== 'away') return away ? `${reason} ${LATE}` : reason;
     return `${reason.slice(0, start)}${waitText(card, keptFor(input.session_id, options).hold(card))}${reason.slice(end + shown.length)}`;
   } catch { return reason; }
 }
@@ -101,7 +117,7 @@ function answered(input, options, hold, context) {
 }
 
 // The top of a turn the owner's own message opens: the merges that waited for it, to put up before other work. '' in
-// any other turn, and in a chat with none.
+// any other turn, and in a chat with none. One whose row does not say who opened it counts, as it does for the card.
 function promptContext(input, options) {
   try {
     if (options.cloud === true || typeof input?.session_id !== 'string') return '';
@@ -109,12 +125,12 @@ function promptContext(input, options) {
     const { merges, lost } = store.read();
     if (!merges.length && !lost) return '';
     const by = require('./toolkit-claude-waiting-launches.cjs').openedTurn(input)?.by;
-    if (by !== 'owner' && by !== 'unsure') return '';
+    if (!['owner', 'unsure', 'unmarked'].includes(by)) return '';
     if (lost) options.afterAnswer?.push(() => store.restart());
     const named = merges.map(item => `${item.repository}#${item.pr} (then at ${item.sha.slice(0, 7)})`).join('; ');
     return [`Toolkit merges waiting for the user: ${lost ? 'which ones could not be read, so take every merge on your last Needs you list.' : `the merge card for ${named} was held back until the user was here, as they are now.`}`,
       `After any session starts named here and before other work, take each in turn: read its state, newest head and checks. One merged or closed needs nothing. One whose checks are green gets its merge summary, then its merge run at that newest head (${LandingCommands.merge('<n>', '<its full head>')}), which lands it or gives the card to show. One not green stays on the Needs you list, and work goes on.`,
-      'A merge this message already approves needs no card.', ...(by === 'unsure' ? ['If another session or the app sent this message, show no card now.'] : [])].join(' ');
+      'A merge this message already approves needs no card.', ...(by !== 'owner' ? ['If another session or the app sent this message, show no card now.'] : [])].join(' ');
   } catch { return ''; }
 }
 

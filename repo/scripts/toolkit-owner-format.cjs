@@ -44,24 +44,60 @@ const APPROVAL_WORD = /\b(?:merg|deploy|releas|publish|delet|remov|approv|confir
 const CHOICE_OR_MONEY = /\*\*[A-H]\.|\([A-H][,)]|\b[A-H](?:\/| or )[B-H]\b|\?(?=[\s*"')]|$)|\$\d|\bcosts?\b|\bpaid\b|\bspend/i;
 // A message for another chat, or a chat of their own to open, as in an owner test.
 const THEIR_CHAT = /\bin (?:the|another|its) (?!desktop\b|app\b)[^.:;,\n]{0,60}?\b(?:chat|session)\b|\bin a (?:new|fresh) (?:\w+ )?chat,? (?:type|say|send|run|paste)\b|(?:[:.,][\s*]*|\b(?:then|and) )(?:start|open) a (?:new|fresh) (?:\w+ )?chat\b/i;
-// A limit of theirs, a standing OK, or a plan they say is right. The ask must be the limit or the OK itself: a cap they
-// raise or one the work is past, or "from now on" in the words they say. A cap with room, or a promise of the
-// controller's own, is no step of theirs (PR 2225 G2 L1), unless the promise is to ask them no more (L4).
+// A limit of theirs they raise, a standing OK, or a plan they say is right. A clause that denies one is none
+// (PR 2327 G2 L4); past a full limit and a promise to ask no more have their own rules (pastLimit, asksNoMore).
 const STANDING_WORDS = /\b(?:from now on|when(?:ever)? they(?:['\u2019]re| are) ready)\b/i;
 // The words between two quote marks, each mark used once, so what stands between two quoted words is not quoted.
 const QUOTED = /"[^"\n]*"|\u201c[^\u201d\n]*\u201d|`[^`\n]*`/g;
 const STANDING_OK = { test: item => (item.match(QUOTED) || []).some(words => STANDING_WORDS.test(words)) };
-const THEIR_LIMIT = new RegExp(['\\b(?:raise|raising|lift|increase|bump|change|past|over|above|beyond|reached|hit|exceeds?)\\b[^.:;,()\\n]{0,30}\\bcap\\b',
-  // A cap said to be full, where the ask is to start past it (not one the cap does not hold), and work at its round cap.
-  '\\bcap (?:is|was|has been) (?:now |already )?(?:full|reached|hit)\\b(?:(?!\\b(?:but|though|needs? no)\\b)[^\\n])*\\b(?:start|open|launch|begin|go)\\b[^.;\\n]*\\banyway\\b', '(?<!\\bnot |n[\'\u2019]t )\\bat (?:its|the|their) (?:review )?round cap\\b',
-  '\\bopen (?:a|another|one more)\\b[^.:;\\n]{0,20}\\blane\\b', '\\bstanding (?:ok|okay|yes|permission)\\b', '\\bfrom now on without asking\\b',
-  '\\bif (?:it|that|this|the plan) (?:is|looks) (?:right|fine|good|ok)\\b'].join('|'), 'i');
+const DENIED = /\b(?:not|never|no|nothing|none|neither|cannot|without)\b|n['\u2019]t\b/i;
+const THEIR_LIMIT = { test: item => clausesOf(item).some(clause => /\b(?:rais(?:e|ing)|lift|increase|bump|change)\b[^()]{0,30}\bcap\b|\bopen (?:a|another|one more)\b.{0,20}\blane\b|\bstanding (?:ok|okay|yes|permission)\b/i.test(clause) && !DENIED.test(clause))
+  || /\bif (?:it|that|this|the plan) (?:is|looks) (?:right|fine|good|ok)\b/i.test(item) };
+// The sentences of an item, and their clauses. A number's point ("3.336") ends none.
+const sentencesOf = item => item.split(/[.!?]+(?=[\s*"'\u201d)]|$)|[;\n]/);
+const clausesOf = item => sentencesOf(item).flatMap(sentence => sentence.split(/[,:]|\b(?:so|but|because)\b/));
+// One rule for an ask to go past a limit: the item says, as a plain fact now, that a cap is full, and the sentence that
+// asks for the start says it goes past it, for the kind of work that cap holds. A round cap holds review rounds, any
+// other cap or the lanes hold builds. Words that only stand near a cap prove neither half. Wrong on purpose: a real ask
+// that says only one half is sent back, and is asked again with both.
+const EMPTY_CAP = /\b(?:not|never|no|nothing|none|neither|rarely|seldom|was|were|until|unless|if|once|when|almost|nearly)\b|n['\u2019]t\b/i;
+const FULL_CAP = /\bcap\b.*\b(?:full|reached|hit|used up|(\d+) of \1)\b|\b(?:at|past|over|above|beyond|reached|hit|used|exceeds?)\b.{0,30}\bcap\b/i;
+const FULL_LANES = /\b(?:every|all|both)\b.{0,20}\blanes?\b.*\b(?:full|taken|busy|used|in use)\b/i;
+const NO_LANE = /\b(?:no|without a) (?:free lane|lanes? (?:is|are) (?:free|left|open))\b/i;
+// The work itself takes no place under the cap.
+const NOT_HELD = /\b(?:takes?|needs?|uses?|counts? as) no\b|\b(?:does not|doesn['\u2019]t) (?:take|need|use|count)\b/i;
+const PAST = /\b(?:any(?:way|how)|regardless|despite|even though|while|past|beyond|over|beside|on top)\b/i;
+const MORE = '\\b(?:third|fourth|fifth|sixth|seventh|eighth|ninth|tenth|another|extra|one more)\\b[^,]{0,30}\\b';
+const MORE_BUILDS = new RegExp(`${MORE}(?:lane|build)\\b`, 'i');
+const MORE_ROUNDS = new RegExp(`${MORE}(?:re-?)?(?:round|review|check)s?\\b|\\bnext (?:review )?round\\b`, 'i');
+const numbersIn = text => text.match(/#\d+|\b(?:PR|pull request) #?\d+/gi)?.map(word => word.replace(/\D/g, '')) ?? [];
+function pastLimit(item) {
+  if (NOT_HELD.test(item)) return false;
+  // What the start is, up to a remark hung on its end ("..., which starts anyway").
+  const asks = sentencesOf(item).filter(sentence => START_WORD.test(sentence)).map(sentence => sentence.slice(sentence.search(START_WORD)).split(/, (?:which|it|and it|since|as)\b/i)[0]);
+  return clausesOf(item).some(clause => {
+    const lanes = FULL_LANES.test(clause) || NO_LANE.test(clause);
+    if (!NO_LANE.test(clause) && (EMPTY_CAP.test(clause) || !(lanes || FULL_CAP.test(clause)))) return false;
+    const rounds = !lanes && /\bround\b/i.test(clause);
+    return asks.some(ask => {
+      if (!rounds) return /\b(?:builds?|builders?|G1|lane)\b/i.test(ask) && (PAST.test(ask) || MORE_BUILDS.test(ask));
+      const named = numbersIn(clause), asked = numbersIn(ask);
+      return /\b(?:rounds?|(?:re-?)?reviews?|rechecks?|G2)\b/i.test(ask) && (PAST.test(ask) || MORE_ROUNDS.test(ask)) && !(named.length && asked.length && !asked.some(number => named.includes(number)));
+    });
+  });
+}
+// One rule for a standing yes: the sentence that asks for the word also promises to start later work too without asking.
+// One that says the app or the controller does not do so promises nothing.
+const LASTING = /\b(?:from (?:now|here) on|each|every|all|always|again|any more)\b/i;
+const UNASKED = /\bwithout (?:asking|a question)\b|\b(?:won['\u2019]t|will not|not|never|stop) ask(?:ing)?\b|\bby myself\b|\bon my own\b/i;
+const NOT_PROMISED = /\b(?:not|never|cannot)\b(?! ask)|n['\u2019]t\b(?! ask)/i;
+const asksNoMore = item => sentencesOf(item).some(sentence => START_WORD.test(sentence) && LASTING.test(sentence) && UNASKED.test(sentence) && !NOT_PROMISED.test(sentence));
 // A step only they can do, which the item opens with.
 const THEIR_STEP = /\*\*(?:Update|Install|Sign in|Log in|Trust)\b/i;
 // Always the owner's, as their own kinds (#1808 row 169: a standing OK and a short third lane were sent back as start
 // asks). A start is never one, whoever refused it: one the app refused waits for the owner's next message, and one the
 // owner said No to is held (#1808 rows 214 and 223, PR 2268 G2 M2 and M3).
-const OWNERS_CALL = [CHOICE_OR_MONEY, THEIR_CHAT, THEIR_LIMIT, STANDING_OK, THEIR_STEP];
+const OWNERS_CALL = [CHOICE_OR_MONEY, THEIR_CHAT, THEIR_LIMIT, { test: pastLimit }, STANDING_OK, { test: asksNoMore }, THEIR_STEP];
 // A Needs-you heading line (emptyNeedsYou): "Needs you" at the start of a line, bold or not, as a Markdown
 // heading or not, then a colon inside or after the bold; a Markdown heading may leave the colon out. The
 // groups are the heading mark, the bold mark, the colon inside the bold, and the rest of the line.

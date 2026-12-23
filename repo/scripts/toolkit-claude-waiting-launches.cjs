@@ -51,7 +51,7 @@
 
 const fs = require('node:fs');
 const path = require('node:path');
-const { afterReminders, turnOpening } = require('./toolkit-message-sender.cjs');
+const { afterReminders, senderOf, turnOpening } = require('./toolkit-message-sender.cjs');
 
 const START = /(?:^|__)start_session$/;
 const WINDOW_MS = 24 * 60 * 60 * 1000;
@@ -591,14 +591,15 @@ function refusalContext(input, { environment = process.env, nowMs = Date.now(), 
 }
 
 // Who opened the turn this prompt starts: 'owner', 'event' (a side-session event), 'unsure' (the owner, as far as
-// the hook can tell) or null. Where the app wrote the prompt's opening row (promptOpening), the row decides and
+// the hook can tell), 'unmarked' (its row does not say) or null. Where the app wrote the prompt's opening row
+// (promptOpening), the row decides and
 // never the text (#2069 S1). With none (Claude Code from 2.1.347 writes it after the hook), only what the app
 // itself marks in the text can be told apart, so the advice says what to do if someone else sent the message. The
 // failure it prevents: in the 14 days to 19 Dec 2026 no owner turn on those versions was told of its waiting starts (none
 // of 89).
 const NOT_OWNERS = /^\s*<(?:system-reminder|task-notification|cross-session-message|agent-message)\b/;
 function openedBy(opening, input) {
-  if (opening) return ownerOpening(opening) ? 'owner' : sideEventOpening(opening) ? 'event' : null;
+  if (opening) return ownerOpening(opening) ? 'owner' : sideEventOpening(opening) ? 'event' : ['person', 'unnamed'].includes(senderOf(opening)) ? 'unmarked' : null;
   if (typeof input.prompt_id !== 'string' || !input.prompt_id || typeof input.prompt !== 'string') return null;
   if (sideEventText(input.prompt)) return 'event';
   const { author } = require('./toolkit-claude-owner-prompt.cjs').ownerPrompt(input);
@@ -615,18 +616,19 @@ function refusedText(entries, by) {
 }
 
 // Whether a session start came in a turn after the one whose end was saved (`mark`, its `turn` as "<turn index>:<opening
-// ms>"), or null where that turn is further back than ROW_BYTES. Then the saved turn end no
+// ms>"), or null where that turn is further back than ROW_BYTES, or 'late' where the time
+// ran out first (`until`). Then the saved turn end no
 // longer says what waits: a start denied since waits under its own brief, so it is not asked for again as a gate
 // nobody tried, nor is one made since asked for twice
 // (PR 2225 G2 M1: a turn interrupted, or whose check crashed or was cut off, saves nothing). Turns, not clocks, decide:
 // the saved turn is found by its number however long it was (#1808 row 188), and only a row older than it ends the look.
-function overtaken({ file, sessionId }, mark) {
+function overtaken({ file, sessionId }, mark, until) {
   const [index, opened] = typeof mark?.turn === 'string' ? mark.turn.split(':').map(Number) : [];
   if (!Number.isFinite(opened)) return true;
-  const rows = require('./toolkit-transcript-tail.cjs').entriesBack(file, { wanted: /"turnPosition"|start_session/, limit: ROW_BYTES });
+  const rows = require('./toolkit-transcript-tail.cjs').entriesBack(file, { wanted: /"turnPosition"|start_session/, limit: ROW_BYTES, until });
   let started = false;
   for (let next = rows.next(); ; next = rows.next()) {
-    if (next.done) return next.value ? true : null;
+    if (next.done) return next.value === null ? 'late' : next.value ? true : null;
     const row = next.value;
     if (typeof row.sessionId === 'string' && row.sessionId !== sessionId) continue;
     if (triedIn(row)) started = true;
@@ -637,6 +639,11 @@ function overtaken({ file, sessionId }, mark) {
 }
 const triedIn = row => row?.type === 'assistant' && Array.isArray(row.message?.content) && row.message.content.some(part => part?.type === 'tool_use' && START.test(String(part.name || '')));
 const memoryOf = (sessionId, home) => require('./toolkit-owed-check-hook.cjs').chatMemory(sessionId, { home }).read();
+// What the owner's `wind-down yes` leaves out of every line from now on: the starts and gates the last turn end named, or ''.
+function leftOut(memory) {
+  const names = [...(Array.isArray(memory?.refused) ? memory.refused : []).map(toldAs), ...untriedStarts(memory).map(entry => entry.name)];
+  return names.length ? `Left out from now on, and named again after a \`wind-down no\`: ${titlesOf(names, name => name)}. See the refused ones with ${listCommand()}.\n` : '';
+}
 // The waiting starts a turn end found over, by call id, as that memory holds them.
 const endedOf = memory => (Array.isArray(memory?.ended) ? memory.ended : []);
 // The ones the controller dropped, by call id, kept for the day a refused start waits: { id: { at, reason } }.
@@ -697,7 +704,7 @@ function refusedIn(rows) {
   const tried = new Set(rows.filter(triedIn).flatMap(row => row.message.content.map(part => part?.id)));
   return rows.some(row => row?.type === 'user' && Array.isArray(row.message?.content) && row.message.content.some(part => part?.type === 'tool_result' && part.is_error === true && tried.has(part.tool_use_id)));
 }
-const OUT_OF_TIME = () => `Toolkit waiting session starts: the check for session starts that wait for the owner's message ran out of time, so any there are is not named here. See them with ${listCommand()} and start each one it lists first, with its same title and brief; the next turn end names any gate still to start. The owner owes no go-ahead for them.`;
+const OUT_OF_TIME = () => `Toolkit waiting session starts: this computer ran out of time checking for session starts that wait for the owner's message, so any there are is not named here. See them with ${listCommand()} and start each one it lists first, with its same title and brief; the next turn end names any gate still to start. The owner owes no go-ahead for them.`;
 
 // The context for the top of a turn the app allows session starts in (#1467 S1, M3 rows 4 and 5): this chat's
 // waiting launches and the gates its last turn end named but nobody started, to start first, before any other tool
@@ -713,11 +720,11 @@ const OUT_OF_TIME = () => `Toolkit waiting session starts: the check for session
 // the transcript's last 256 KB and, when no turn is under way, one scan of the whole transcript (the owed check's
 // scanTranscript, about 0.55 s for a 39 MB transcript on the owner's computer) plus, only when a refusal is found,
 // the desktop session files written since it.
-function promptContext(input, { environment = process.env, nowMs = Date.now(), localAppData, home, governanceState, room = true } = {}) {
+function promptContext(input, { environment = process.env, nowMs = Date.now(), localAppData, home, governanceState, room = true, until } = {}) {
   try {
     const chat = governedChat(input, { environment, governanceState, known: !room });
     const turn = chat && openedTurn(input);
-    if (!turn) return '';
+    if (!turn || turn.by === 'unmarked') return '';
     const { file, sessionId } = chat;
     const { by, rows } = turn;
     const memory = memoryOf(sessionId, home);
@@ -731,7 +738,7 @@ function promptContext(input, { environment = process.env, nowMs = Date.now(), l
     const answer = (entries, starts) => said(refusedText(entries, by), untriedText(starts));
     if (!room) {
       if (by === 'event') return '';
-      if (memory && overtaken(chat, memory.mark) === false) {
+      if (memory && overtaken(chat, memory.mark, until) === false) {
         return answer((Array.isArray(memory.refused) ? memory.refused : []).filter(entry => nowMs - entry.at <= WINDOW_MS), untriedStarts(memory));
       }
       // A chat this check keeps a memory of is a controller's; another is one only where a start of its own was refused.
@@ -744,7 +751,11 @@ function promptContext(input, { environment = process.env, nowMs = Date.now(), l
     if (by === 'event' && (!starts || entries.some(entry => entry.kind === 'desktop'))) return '';
     // A start the safety check denied, newly made since that turn end, may be one of its gates under another name.
     const since = [...denied, ...entries.filter(entry => entry.kind === 'denied')];
-    return answer(by === 'event' ? entries.filter(entry => !ownerTurnOnly(entry)) : entries, memory && overtaken(chat, memory.mark) === false ? untriedStarts(memory, { assigned, denied: since }) : []);
+    const named = by === 'event' ? entries.filter(entry => !ownerTurnOnly(entry)) : entries;
+    const past = memory ? overtaken(chat, memory.mark, until) : true;
+    // Out of time only for the gates nobody tried yet: said where the last turn end named any.
+    if (past === 'late' && untriedStarts(memory).length) return said(refusedText(named, by), OUT_OF_TIME());
+    return answer(named, past === false ? untriedStarts(memory, { assigned, denied: since }) : []);
   } catch { return ''; }
 }
 
@@ -761,9 +772,8 @@ function main(argv = process.argv.slice(2), { environment = process.env, stdout 
     const named = entries.filter(entry => refOf(entry) === ref);
     if (named.length !== 1) { stdout.write(`Not dropped: no waiting start has the ref ${ref}. See them with ${listCommand()}\n`); return 1; }
     const store = require('./toolkit-owed-check-hook.cjs').chatMemory(environment.CLAUDE_CODE_SESSION_ID, { home });
-    const memory = store.read();
     // Only a turn end of a controller's chat starts that memory, and one that cannot be read is never written over.
-    const saved = memory && store.write({ ...memory, dropped: { ...droppedIn(memory, nowMs), [named[0].id]: { at: nowMs, reason: oneLine(reason) } }, refused: (memory.refused || []).filter(entry => entry.at !== named[0].at || entry.title !== named[0].title) });
+    const saved = store.update(memory => memory && ({ ...memory, dropped: { ...droppedIn(memory, nowMs), [named[0].id]: { at: nowMs, reason: oneLine(reason) } }, refused: (memory.refused || []).filter(entry => entry.at !== named[0].at || entry.title !== named[0].title) }));
     stdout.write(saved ? `Dropped: ${toldAs(named[0])}. It is not named or started again; start it anew if it is wanted after all.\n` : 'Not dropped: this chat\'s owed-check memory could not be read or saved. Try again after its next turn end.\n');
     return saved ? 0 : 1;
   }
@@ -773,7 +783,7 @@ function main(argv = process.argv.slice(2), { environment = process.env, stdout 
   return 0;
 }
 
-module.exports = Object.freeze({ HELD_STEPS, WINDOW_MS, boundOf, coverOf, droppedIn, droppedOf, endedOf, governed, line, listCommand, main, openedTurn, ownerOpening, promptContext, promptOpening, read, refusalContext, refusalKind, sideEventOpening, startedFromHere, toKeep, turnEnd, turnRefused, turnUnderWay, uatNotStarted, waitingLaunches, without, workOf });
+module.exports = Object.freeze({ HELD_STEPS, WINDOW_MS, boundOf, coverOf, droppedIn, droppedOf, endedOf, governed, leftOut, line, listCommand, main, openedTurn, ownerOpening, promptContext, promptOpening, read, refusalContext, refusalKind, sideEventOpening, startedFromHere, toKeep, turnEnd, turnRefused, turnUnderWay, uatNotStarted, waitingLaunches, without, workOf });
 
 // Run once this file has loaded: a module a command reads loads this one again by name, which Node refuses while the
 // running program is still loading and its exports are frozen.
