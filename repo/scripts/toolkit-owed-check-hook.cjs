@@ -181,7 +181,7 @@ const { freeSlots, movedHeads, nextBuilds, oneLine, reviewCapItems } = require('
 const waitingLaunches = () => require('./toolkit-claude-waiting-launches.cjs');
 const { LiveGate, closedRead, landingRead, parentRecheck, unblockRead, unblockedStep } = require('./toolkit-owed-live-reads.cjs');
 const { givenWork, workNamed } = require('./toolkit-owed-builds.cjs');
-const { NEXT_GATE, assignmentId, firstClosing, launchPrs, readyLine, reports, taskOf } = require('./toolkit-owed-ready-line.cjs');
+const { NEXT_GATE, assignmentId, firstClosing, launchPrs, noWork, readyLine, reports, taskOf } = require('./toolkit-owed-ready-line.cjs');
 const { GO_AHEAD, PARK, ParkedGates, archiveItems } = require('./toolkit-owed-parked-gates.cjs');
 const { ChatMemory, RESTATED, TurnEnd, hashOf, refOf, waitable } = require('./toolkit-owed-turn-end.cjs');
 const { UnreadReads, heldWhy, unsavedWhy } = require('./toolkit-owed-unread.cjs');
@@ -480,8 +480,8 @@ class SideTranscripts {
 // transcript: each one's start and what started it (a message, and which session sent it; a
 // background-task wake; its brief or another prompt), its tool calls, how many of them wrote something
 // or sent a message, how many left something for others (`delivers`: a push, store or GitHub write, a
-// message, a question), the background waits it started that had not come back by its end (`waits`) and
-// its last reply text (`text`). Also how many background jobs any of them started had not come back by now
+// message, a question), the background waits it started that had not come back by its end (`waits`), its
+// calls with no result yet (`open`) and its last reply text (`text`). Also how many background jobs any of them started had not come back by now
 // (`running`), and whether the session is on a newer turn already, one its own finished job woke included, or
 // went on with the turn the app marked as ended (`newer`): { turns, running, newer }. Null when neither that turn nor
 // a later one is there.
@@ -496,7 +496,7 @@ function sideTurns(file, cliId, sinceMs, endedAt) {
   const rows = [until(endedAt + EDGE_SLACK_MS), newer ? until(Infinity) : []].find(found => found.some(row => row.type === 'assistant'));
   if (!rows) return null;
   // The rows before the tail's first turn start belong to a turn whose start is not in the tail.
-  let turn = { from: 'unknown', by: null, tools: 0, writes: 0, sends: 0, delivers: 0, waits: new Set(), asks: false, lastAt: -Infinity, text: '' };
+  let turn = { from: 'unknown', by: null, tools: 0, writes: 0, sends: 0, delivers: 0, waits: new Set(), open: new Set(), asks: false, lastAt: -Infinity, text: '' };
   const turns = [turn];
   let starts = 0;
   const running = new Set();
@@ -508,12 +508,13 @@ function sideTurns(file, cliId, sinceMs, endedAt) {
       const kind = row.origin?.kind;
       if (kind === 'task-notification') for (const id of ended(typeof content === 'string' ? content : toolText(content))) running.delete(id);
       turn = { from: kind === 'peer' ? 'message' : kind === 'task-notification' ? 'task' : starts === 0 && tail.complete ? 'brief' : 'other',
-        by: kind === 'peer' ? String(row.origin.from || '') : null, tools: 0, writes: 0, sends: 0, delivers: 0, waits: new Set(), asks: false, lastAt: Date.parse(row.timestamp), text: '' };
+        by: kind === 'peer' ? String(row.origin.from || '') : null, tools: 0, writes: 0, sends: 0, delivers: 0, waits: new Set(), open: new Set(), asks: false, lastAt: Date.parse(row.timestamp), text: '' };
       turns.push(turn);
       starts += 1;
       continue;
     }
     turn.lastAt = Math.max(turn.lastAt, Date.parse(row.timestamp));
+    if (row.type === 'user' && Array.isArray(content)) for (const part of content) if (part?.type === 'tool_result') turn.open.delete(part.tool_use_id);
     // A background call the app refused never started, so nothing of it runs (PR 2218's builder, #1030 row 136).
     if (row.type === 'user' && Array.isArray(content)) for (const part of content) if (part?.type === 'tool_result' && part.is_error === true) { turn.waits.delete(part.tool_use_id); running.delete(part.tool_use_id); }
     // A background wait whose result came back within the turn is no longer running. Claude Code records a
@@ -525,6 +526,7 @@ function sideTurns(file, cliId, sinceMs, endedAt) {
       if (part?.type === 'text' && typeof part.text === 'string' && part.text.trim()) turn.text = part.text;
       if (part?.type !== 'tool_use') continue;
       turn.tools += 1;
+      turn.open.add(part.id);
       const name = String(part.name || '');
       const command = String(part.input?.command || '');
       if (/(?:^|__)(?:SendMessage|send_message)$/.test(name)) { turn.sends += 1; turn.delivers += 1; }
@@ -536,10 +538,6 @@ function sideTurns(file, cliId, sinceMs, endedAt) {
   return { turns: turns.filter(item => item.lastAt > sinceMs), running: running.size, newer };
 }
 
-// A turn that did no work is no result to act on (INT-TK421-1525, S1): one with no tool call (an
-// acknowledgement, "Parked", "Holding", a held session's READY), or a background-task wake that wrote
-// nothing and sent nothing. On 2-3 Dec 2026, 36 of 116 stops listed such a turn.
-const noWork = turn => turn.tools === 0 || (turn.from === 'task' && turn.writes === 0 && turn.sends === 0);
 // A turn that a message from this chat (`self`) started and that wrote nothing only answers that message:
 // no new report (#1467 S7).
 const onlyAnswers = (turn, self) => turn.from === 'message' && Boolean(self) && turn.by === self && turn.writes === 0;
@@ -1049,6 +1047,7 @@ function owedList({ root, repository, transcript, cache, cacheModule, refreshing
   unread.addAll(freed.notes);
   for (const text of freed.info) unread.info(text);
   if (freed.failed) unread.live(freed.failed.what, freed.failed);
+  if (desktop) require('./toolkit-owed-checks-done.cjs').addTo({ items, unread }, { repository, transcript, side, turns: { SideTranscripts, sideTurns }, env, deps, gate }, pending => (results.working.length ? [] : waiterOwed(pending, tasks, 'whose checks have not finished')));
   const fallback = entry => (entry.code === 'PR_HEAD_MOVED' && landing.failed && !reviewed(entry)) || (entry.code === 'UNBLOCKED' && freed.failed && !cover.task(entry.issue));
   const findings = { cache, cacheModule, live, nowMs, full: lanes.full, working, fallback };
   if (!cache || !Array.isArray(cache.net)) {
@@ -1166,6 +1165,7 @@ const SECTIONS = Object.freeze({
   ready: { title: 'Ready for the next gate', step: (command, rows, landing, turn) => `${rows.every(row => row.parked) ? '' : `Start each gate that has not started${turn.automated ? '' : ', this turn'}. `}${rows.some(row => row.parked) ? `${GO_AHEAD}.` : ''}`.trim() },
   park: { title: 'Gates to start now, parked, so each begins with no owner turn', step: (command, rows) => `The app allows session starts in this turn and only messages in most later ones, so start each now: ${PARK}.${rows.some(row => row.queued) ? ' Fill the ones named by queue number from the lowest: as many conflict-free slices as each task can take before the next one, and never more chats than are named here.' : ''} Where no such gate will follow (a LIGHT change has no review), record the wait.` },
   moved: { title: 'Pull requests whose head moved past their G2 PASS, with no review running (read live from GitHub)', step: (command, rows, landing) => `Each needs a delta review (\`${landing.train('find', '--pr <n>')}\` says so): assign it this turn (${command('assign --issue <task> --role G2 --assignment g2d-<task>-pr<n>')}, its id naming pr<n>) and start it, or send a reviewer parked for it its go-ahead. A builder saying only the owner's merge OK is left does not make it ready. If the head should not have moved, say why in the pull request.` },
+  checksdone: { title: 'Builds whose checks finished with no hand-over (read live from GitHub)', step: () => require('./toolkit-owed-checks-done.cjs').STEP },
   result: { title: 'Session results not acted on', step: () => 'Read each session\'s final report now and act on it this turn: record it (gate-session, return, update), send the next step, or archive the session once its work is stored. One still at work (its own tests or CI) or parked on purpose has no result yet: mark it with `wait <ref> --because "<reason>" --check <hours>h` (the command below), and this check lists it again then, or once it reports.' },
   watch: { title: 'Sessions still at work, with nothing set to wake this chat when one returns', step: startStep },
   message: { title: 'Session messages not acted on', step: () => 'Read each message now and act on it this turn: answer it, record what it reports, or send the next step. One that only acknowledges needs nothing.' },
@@ -1617,6 +1617,6 @@ const pauseMain = name => (args, deps = {}) => {
 };
 const COMMANDS = Object.freeze({ 'wind-down': windDownMain, wait: waitMain, question: questionMain, pause: pauseMain('pause'), resume: pauseMain('resume') });
 
-module.exports = Object.freeze({ PAUSE_MS, SideTranscripts, boundRepository, chatMemory, check, main, resultsOwed, stateFile, controllersChat, pauseMain, questionMain, questionsHere, waitMain, windDownMain, ownerStartedChat, scanTranscript, finishedSideSessions, owedList, reasonText, STATE_SCHEMA });
+module.exports = Object.freeze({ PAUSE_MS, SideTranscripts, sideTurns, boundRepository, chatMemory, check, main, resultsOwed, stateFile, controllersChat, pauseMain, questionMain, questionsHere, waitMain, windDownMain, ownerStartedChat, scanTranscript, finishedSideSessions, owedList, reasonText, STATE_SCHEMA });
 
 if (require.main === module) process.exitCode = Object.hasOwn(COMMANDS, process.argv[2]) ? COMMANDS[process.argv[2]](process.argv.slice(3)) : main();

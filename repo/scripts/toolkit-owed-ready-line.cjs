@@ -119,6 +119,13 @@ function givesVerdict(text) {
 // A turn whose end is a result whatever still runs: it carries a return block or hands its work over in plain words
 // (handsOver), it is a review's verdict, or it asked the owner something.
 const reports = (turn, launch) => turn.asks || turn.text.includes('```toolkit-return') || handsOver(turn.text, launch?.gate) || /\bToolkit-G2:/.test(turn.text) || (launch?.gate === 'G2' && (/\b(?:PASS|FAIL)\b/.test(turn.text) || givesVerdict(turn.text)));
+// A turn that did no work is no result to act on (INT-TK421-1525, S1): one with no tool call (an
+// acknowledgement, "Parked", "Holding", a held session's READY), or a background-task wake that wrote
+// nothing and sent nothing. On 2-3 Dec 2026, 36 of 116 stops listed such a turn.
+const noWork = turn => turn.tools === 0 || (turn.from === 'task' && turn.writes === 0 && turn.sends === 0);
+// The newest turn that says where a chat stands, or undefined: one that did work or reports. A turn after a hand-over that
+// only read or answered, such as the one a background job's notice opens, takes nothing back.
+const standing = (turns, launch) => turns.findLast(turn => !noWork(turn) || reports(turn, launch));
 // Whether `turn` of `turns` ends in its gate's closing word (a hand-over or a verdict) for the first time, or at
 // another commit than before. That is a result however little the turn itself did: a builder that pushed earlier often
 // only reads its green checks and closes (#1030 row 136). The same closing said again is none.
@@ -192,4 +199,4 @@ function readyLine({ entry, launch, turns, quiet, transcript, own, cover, gates 
   return { item: { key: `ready:${key}:${parked ? parked.session : unsure.length ? 'unmatched' : ''}`, section: 'ready', parked: Boolean(parked) || unsure.length > 0, unmatched: unsure.length > 0, ...tell(prs), prs, tell, builder: entry.session, since } };
 }
 
-module.exports = Object.freeze({ NEXT_GATE, assignmentId, firstClosing, launchPrs, messagePrs, plainPrs, readyLine, reports, statedPrs, taskLine, taskOf, trainOf });
+module.exports = Object.freeze({ NEXT_GATE, assignmentId, firstClosing, launchPrs, messagePrs, noWork, plainPrs, readyLine, reports, standing, statedPrs, taskLine, taskOf, trainOf });

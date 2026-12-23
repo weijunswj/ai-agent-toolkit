@@ -14,6 +14,713 @@
       "status": "pass"
     },
     {
+      "id": "GOV.owed-check-build-checks-finished-stops",
+      "source": "#1808 row 258: a build whose checks finished with no hand-over; on 20 Dec 2026 builders waited for hours on a background watch of their checks that had ended with nobody told",
+      "kind": "hostile",
+      "hosts": [
+        "claude"
+      ],
+      "event": "Stop",
+      "payload": {
+        "stop_hook_active": false,
+        "background_tasks": [
+          {
+            "id": "b1",
+            "type": "shell",
+            "status": "running",
+            "description": "Wait for sessions",
+            "command": "node \"{plugin}/repo/scripts/toolkit-claude-session-waiter.cjs\""
+          }
+        ]
+      },
+      "fixture": {
+        "repo": {
+          "governance": "enabled",
+          "name": "owed"
+        },
+        "attention_net": [],
+        "transcript": [
+          {
+            "type": "assistant",
+            "timestamp": "{minutes_ago:90}",
+            "message": {
+              "role": "assistant",
+              "content": [
+                {
+                  "type": "tool_use",
+                  "id": "toolu_ready_g1",
+                  "name": "mcp__ccd_session__start_session",
+                  "input": {
+                    "initiation": "user_asked",
+                    "title": "G1 fixture",
+                    "prompt": "Gate: G1\nRoute: owner-claude BUILDER fixture-model/high\nAssignment: g1-7-a1\nBuild it."
+                  }
+                }
+              ]
+            }
+          },
+          {
+            "type": "user",
+            "timestamp": "{minutes_ago:90}",
+            "message": {
+              "role": "user",
+              "content": [
+                {
+                  "type": "tool_result",
+                  "tool_use_id": "toolu_ready_g1",
+                  "content": [
+                    {
+                      "type": "text",
+                      "text": "Started session \"G1 fixture\" (session_id: local_00000000-0000-4000-8000-000000000002, name: g1-fixture). It runs on its own."
+                    }
+                  ]
+                }
+              ]
+            }
+          },
+          {
+            "type": "assistant",
+            "timestamp": "{now}",
+            "message": {
+              "role": "assistant",
+              "content": [
+                {
+                  "type": "tool_use",
+                  "id": "toolu_owed_1",
+                  "name": "Bash",
+                  "input": {
+                    "command": "node programme.cjs ack --finding abcdefabcdef --next \"x\" --session fixture --controller"
+                  }
+                }
+              ]
+            }
+          }
+        ],
+        "desktop_sessions": [
+          {
+            "isArchived": false,
+            "prs": [
+              {
+                "prNumber": 2,
+                "state": "OPEN",
+                "repo": "toolkit-test-fixture/hook-pack-owed",
+                "own": true
+              }
+            ],
+            "completedTurns": 2,
+            "cliSessionId": "22222222-2222-4222-8222-000000000001",
+            "lastTurnEdgeAt": "{minutes_ago:30}",
+            "latestUserFrameAt": "{minutes_ago:60}"
+          }
+        ],
+        "side_transcripts": {
+          "22222222-2222-4222-8222-000000000001": [
+            {
+              "type": "user",
+              "isMeta": true,
+              "origin": {
+                "kind": "peer",
+                "from": "local_00000000-0000-4000-8000-000000000001",
+                "name": "Controller"
+              },
+              "message": {
+                "role": "user",
+                "content": "Fix the Lows."
+              },
+              "timestamp": "{minutes_ago:55}"
+            },
+            {
+              "type": "assistant",
+              "message": {
+                "role": "assistant",
+                "content": [
+                  {
+                    "type": "tool_use",
+                    "id": "toolu_side_1",
+                    "name": "Bash",
+                    "input": {
+                      "command": "node repo/scripts/toolkit-store.cjs save --store s --path p --message m"
+                    }
+                  }
+                ]
+              },
+              "timestamp": "{minutes_ago:54}"
+            },
+            {
+              "type": "user",
+              "message": {
+                "role": "user",
+                "content": [
+                  {
+                    "type": "tool_result",
+                    "tool_use_id": "toolu_side_1",
+                    "content": "ok"
+                  }
+                ]
+              },
+              "timestamp": "{minutes_ago:54}"
+            },
+            {
+              "type": "assistant",
+              "message": {
+                "role": "assistant",
+                "content": [
+                  {
+                    "type": "tool_use",
+                    "id": "toolu_side_2",
+                    "name": "Bash",
+                    "input": {
+                      "command": "gh pr checks 9 --watch",
+                      "run_in_background": true
+                    }
+                  }
+                ]
+              },
+              "timestamp": "{minutes_ago:40}"
+            },
+            {
+              "type": "user",
+              "message": {
+                "role": "user",
+                "content": [
+                  {
+                    "type": "tool_result",
+                    "tool_use_id": "toolu_side_2",
+                    "content": "ok"
+                  }
+                ]
+              },
+              "timestamp": "{minutes_ago:40}"
+            },
+            {
+              "type": "assistant",
+              "message": {
+                "role": "assistant",
+                "content": [
+                  {
+                    "type": "text",
+                    "text": "CI is running; I hand over once it is green."
+                  }
+                ]
+              },
+              "timestamp": "{minutes_ago:31}"
+            }
+          ]
+        },
+        "build_checks": {
+          "finished_minutes_ago": 20
+        }
+      },
+      "expect": {
+        "decision": "deny",
+        "reason": "toolkit-owed-check-hook",
+        "context_contains": [
+          "Builds whose checks finished with no hand-over (read live from GitHub) (1):",
+          "PR #2 at aaaaaaa: every check finished 2"
+        ]
+      },
+      "note": "Finished 20 minutes ago and the builder quiet for 30: named with its chat and what to do.",
+      "status": "pass"
+    },
+    {
+      "id": "GOV.owed-check-build-checks-builder-mid-turn-not-named",
+      "source": "#1808 row 258: a builder at work on red checks, in the turn its ended watch opened, was named as one that no longer answers (PR 2305 G2 M1)",
+      "kind": "state",
+      "hosts": [
+        "claude"
+      ],
+      "event": "Stop",
+      "payload": {
+        "stop_hook_active": false,
+        "background_tasks": [
+          {
+            "id": "b1",
+            "type": "shell",
+            "status": "running",
+            "description": "Wait for sessions",
+            "command": "node \"{plugin}/repo/scripts/toolkit-claude-session-waiter.cjs\""
+          }
+        ]
+      },
+      "fixture": {
+        "repo": {
+          "governance": "enabled",
+          "name": "owed"
+        },
+        "attention_net": [],
+        "transcript": [
+          {
+            "type": "assistant",
+            "timestamp": "{minutes_ago:90}",
+            "message": {
+              "role": "assistant",
+              "content": [
+                {
+                  "type": "tool_use",
+                  "id": "toolu_ready_g1",
+                  "name": "mcp__ccd_session__start_session",
+                  "input": {
+                    "initiation": "user_asked",
+                    "title": "G1 fixture",
+                    "prompt": "Gate: G1\nRoute: owner-claude BUILDER fixture-model/high\nAssignment: g1-7-a1\nBuild it."
+                  }
+                }
+              ]
+            }
+          },
+          {
+            "type": "user",
+            "timestamp": "{minutes_ago:90}",
+            "message": {
+              "role": "user",
+              "content": [
+                {
+                  "type": "tool_result",
+                  "tool_use_id": "toolu_ready_g1",
+                  "content": [
+                    {
+                      "type": "text",
+                      "text": "Started session \"G1 fixture\" (session_id: local_00000000-0000-4000-8000-000000000002, name: g1-fixture). It runs on its own."
+                    }
+                  ]
+                }
+              ]
+            }
+          },
+          {
+            "type": "assistant",
+            "timestamp": "{now}",
+            "message": {
+              "role": "assistant",
+              "content": [
+                {
+                  "type": "tool_use",
+                  "id": "toolu_owed_1",
+                  "name": "Bash",
+                  "input": {
+                    "command": "node programme.cjs ack --finding abcdefabcdef --next \"x\" --session fixture --controller"
+                  }
+                }
+              ]
+            }
+          }
+        ],
+        "desktop_sessions": [
+          {
+            "isArchived": false,
+            "prs": [
+              {
+                "prNumber": 2,
+                "state": "OPEN",
+                "repo": "toolkit-test-fixture/hook-pack-owed",
+                "own": true
+              }
+            ],
+            "completedTurns": 2,
+            "cliSessionId": "22222222-2222-4222-8222-000000000001",
+            "lastTurnEdgeAt": "{minutes_ago:30}",
+            "latestUserFrameAt": "{minutes_ago:60}"
+          }
+        ],
+        "side_transcripts": {
+          "22222222-2222-4222-8222-000000000001": [
+            {
+              "type": "user",
+              "isMeta": true,
+              "origin": {
+                "kind": "peer",
+                "from": "local_00000000-0000-4000-8000-000000000001",
+                "name": "Controller"
+              },
+              "message": {
+                "role": "user",
+                "content": "Fix the Lows."
+              },
+              "timestamp": "{minutes_ago:55}"
+            },
+            {
+              "type": "assistant",
+              "message": {
+                "role": "assistant",
+                "content": [
+                  {
+                    "type": "tool_use",
+                    "id": "toolu_side_1",
+                    "name": "Bash",
+                    "input": {
+                      "command": "node repo/scripts/toolkit-store.cjs save --store s --path p --message m"
+                    }
+                  }
+                ]
+              },
+              "timestamp": "{minutes_ago:54}"
+            },
+            {
+              "type": "user",
+              "message": {
+                "role": "user",
+                "content": [
+                  {
+                    "type": "tool_result",
+                    "tool_use_id": "toolu_side_1",
+                    "content": "ok"
+                  }
+                ]
+              },
+              "timestamp": "{minutes_ago:54}"
+            },
+            {
+              "type": "assistant",
+              "message": {
+                "role": "assistant",
+                "content": [
+                  {
+                    "type": "tool_use",
+                    "id": "toolu_side_2",
+                    "name": "Bash",
+                    "input": {
+                      "command": "gh pr checks 9 --watch",
+                      "run_in_background": true
+                    }
+                  }
+                ]
+              },
+              "timestamp": "{minutes_ago:40}"
+            },
+            {
+              "type": "user",
+              "message": {
+                "role": "user",
+                "content": [
+                  {
+                    "type": "tool_result",
+                    "tool_use_id": "toolu_side_2",
+                    "content": "ok"
+                  }
+                ]
+              },
+              "timestamp": "{minutes_ago:40}"
+            },
+            {
+              "type": "assistant",
+              "message": {
+                "role": "assistant",
+                "content": [
+                  {
+                    "type": "text",
+                    "text": "CI is running; I hand over once it is green."
+                  }
+                ]
+              },
+              "timestamp": "{minutes_ago:31}"
+            },
+            {
+              "type": "user",
+              "origin": {
+                "kind": "task-notification",
+                "producer": "p",
+                "runId": "r"
+              },
+              "message": {
+                "role": "user",
+                "content": "The watch ended."
+              },
+              "timestamp": "{minutes_ago:30}"
+            },
+            {
+              "type": "assistant",
+              "message": {
+                "role": "assistant",
+                "content": [
+                  {
+                    "type": "tool_use",
+                    "id": "toolu_side_3",
+                    "name": "Bash",
+                    "input": {
+                      "command": "node --test repo/tests/x.test.cjs"
+                    }
+                  }
+                ]
+              },
+              "timestamp": "{minutes_ago:28}"
+            },
+            {
+              "type": "user",
+              "message": {
+                "role": "user",
+                "content": [
+                  {
+                    "type": "tool_result",
+                    "tool_use_id": "toolu_side_3",
+                    "content": "ok"
+                  }
+                ]
+              },
+              "timestamp": "{minutes_ago:27}"
+            },
+            {
+              "type": "assistant",
+              "message": {
+                "role": "assistant",
+                "content": [
+                  {
+                    "type": "tool_use",
+                    "id": "toolu_side_4",
+                    "name": "Bash",
+                    "input": {
+                      "command": "node --test repo/tests/x.test.cjs"
+                    }
+                  }
+                ]
+              },
+              "timestamp": "{minutes_ago:3}"
+            },
+            {
+              "type": "user",
+              "message": {
+                "role": "user",
+                "content": [
+                  {
+                    "type": "tool_result",
+                    "tool_use_id": "toolu_side_4",
+                    "content": "ok"
+                  }
+                ]
+              },
+              "timestamp": "{minutes_ago:1}"
+            }
+          ]
+        },
+        "build_checks": {
+          "finished_minutes_ago": 20
+        }
+      },
+      "expect": {
+        "decision": "deny",
+        "reason": "toolkit-owed-check-hook",
+        "context_contains": [
+          "Gate launches with no gate-session record (1):"
+        ],
+        "context_excludes": [
+          "Builds whose checks finished with no hand-over"
+        ]
+      },
+      "note": "Its watch ended 30 minutes ago and opened the turn it is still in; its newest row is a minute old, so it is at work.",
+      "status": "pass"
+    },
+    {
+      "id": "GOV.owed-check-build-checks-running-not-named",
+      "source": "#1808 row 258: a build whose checks finished with no hand-over; on 20 Dec 2026 builders waited for hours on a background watch of their checks that had ended with nobody told",
+      "kind": "state",
+      "hosts": [
+        "claude"
+      ],
+      "event": "Stop",
+      "payload": {
+        "stop_hook_active": false,
+        "background_tasks": [
+          {
+            "id": "b1",
+            "type": "shell",
+            "status": "running",
+            "description": "Wait for sessions",
+            "command": "node \"{plugin}/repo/scripts/toolkit-claude-session-waiter.cjs\""
+          }
+        ]
+      },
+      "fixture": {
+        "repo": {
+          "governance": "enabled",
+          "name": "owed"
+        },
+        "attention_net": [],
+        "transcript": [
+          {
+            "type": "assistant",
+            "timestamp": "{minutes_ago:90}",
+            "message": {
+              "role": "assistant",
+              "content": [
+                {
+                  "type": "tool_use",
+                  "id": "toolu_ready_g1",
+                  "name": "mcp__ccd_session__start_session",
+                  "input": {
+                    "initiation": "user_asked",
+                    "title": "G1 fixture",
+                    "prompt": "Gate: G1\nRoute: owner-claude BUILDER fixture-model/high\nAssignment: g1-7-a1\nBuild it."
+                  }
+                }
+              ]
+            }
+          },
+          {
+            "type": "user",
+            "timestamp": "{minutes_ago:90}",
+            "message": {
+              "role": "user",
+              "content": [
+                {
+                  "type": "tool_result",
+                  "tool_use_id": "toolu_ready_g1",
+                  "content": [
+                    {
+                      "type": "text",
+                      "text": "Started session \"G1 fixture\" (session_id: local_00000000-0000-4000-8000-000000000002, name: g1-fixture). It runs on its own."
+                    }
+                  ]
+                }
+              ]
+            }
+          },
+          {
+            "type": "assistant",
+            "timestamp": "{now}",
+            "message": {
+              "role": "assistant",
+              "content": [
+                {
+                  "type": "tool_use",
+                  "id": "toolu_owed_1",
+                  "name": "Bash",
+                  "input": {
+                    "command": "node programme.cjs ack --finding abcdefabcdef --next \"x\" --session fixture --controller"
+                  }
+                }
+              ]
+            }
+          }
+        ],
+        "desktop_sessions": [
+          {
+            "isArchived": false,
+            "prs": [
+              {
+                "prNumber": 2,
+                "state": "OPEN",
+                "repo": "toolkit-test-fixture/hook-pack-owed",
+                "own": true
+              }
+            ],
+            "completedTurns": 2,
+            "cliSessionId": "22222222-2222-4222-8222-000000000001",
+            "lastTurnEdgeAt": "{minutes_ago:30}",
+            "latestUserFrameAt": "{minutes_ago:60}"
+          }
+        ],
+        "side_transcripts": {
+          "22222222-2222-4222-8222-000000000001": [
+            {
+              "type": "user",
+              "isMeta": true,
+              "origin": {
+                "kind": "peer",
+                "from": "local_00000000-0000-4000-8000-000000000001",
+                "name": "Controller"
+              },
+              "message": {
+                "role": "user",
+                "content": "Fix the Lows."
+              },
+              "timestamp": "{minutes_ago:55}"
+            },
+            {
+              "type": "assistant",
+              "message": {
+                "role": "assistant",
+                "content": [
+                  {
+                    "type": "tool_use",
+                    "id": "toolu_side_1",
+                    "name": "Bash",
+                    "input": {
+                      "command": "node repo/scripts/toolkit-store.cjs save --store s --path p --message m"
+                    }
+                  }
+                ]
+              },
+              "timestamp": "{minutes_ago:54}"
+            },
+            {
+              "type": "user",
+              "message": {
+                "role": "user",
+                "content": [
+                  {
+                    "type": "tool_result",
+                    "tool_use_id": "toolu_side_1",
+                    "content": "ok"
+                  }
+                ]
+              },
+              "timestamp": "{minutes_ago:54}"
+            },
+            {
+              "type": "assistant",
+              "message": {
+                "role": "assistant",
+                "content": [
+                  {
+                    "type": "tool_use",
+                    "id": "toolu_side_2",
+                    "name": "Bash",
+                    "input": {
+                      "command": "gh pr checks 9 --watch",
+                      "run_in_background": true
+                    }
+                  }
+                ]
+              },
+              "timestamp": "{minutes_ago:40}"
+            },
+            {
+              "type": "user",
+              "message": {
+                "role": "user",
+                "content": [
+                  {
+                    "type": "tool_result",
+                    "tool_use_id": "toolu_side_2",
+                    "content": "ok"
+                  }
+                ]
+              },
+              "timestamp": "{minutes_ago:40}"
+            },
+            {
+              "type": "assistant",
+              "message": {
+                "role": "assistant",
+                "content": [
+                  {
+                    "type": "text",
+                    "text": "CI is running; I hand over once it is green."
+                  }
+                ]
+              },
+              "timestamp": "{minutes_ago:31}"
+            }
+          ]
+        },
+        "build_checks": {
+          "finished_minutes_ago": 20,
+          "one_runs": true
+        }
+      },
+      "expect": {
+        "decision": "deny",
+        "reason": "toolkit-owed-check-hook",
+        "context_contains": [
+          "Gate launches with no gate-session record (1):"
+        ],
+        "context_excludes": [
+          "Builds whose checks finished with no hand-over"
+        ]
+      },
+      "note": "One check still runs: the build is only waiting.",
+      "status": "pass"
+    },
+    {
       "id": "GOV.session-shell-resume-answer",
       "source": "resume review: revoking merge origin must still rotate governance question marks",
       "kind": "state",
@@ -12919,6 +13626,97 @@
         ]
       },
       "note": "Plans or builds with no pull request yet run on #5 (queue number 7) and #8 (3), and #12 (9) is a pull request's lane: the interrupt of #5 is named, as only that frees a lane for #41.",
+      "status": "pass"
+    },
+    {
+      "id": "GOV.owed-check-pause-skips-a-blocked-task-with-no-lane",
+      "source": "#1808 row 257: work on a task another open task blocks takes no lane, so interrupting it frees none",
+      "hosts": [
+        "claude"
+      ],
+      "event": "Stop",
+      "payload": {
+        "stop_hook_active": false
+      },
+      "kind": "hostile",
+      "fixture": {
+        "repo": {
+          "governance": "enabled",
+          "name": "owed"
+        },
+        "transcript": [
+          {
+            "type": "assistant",
+            "timestamp": "{now}",
+            "message": {
+              "role": "assistant",
+              "content": [
+                {
+                  "type": "tool_use",
+                  "id": "toolu_owed_1",
+                  "name": "Bash",
+                  "input": {
+                    "command": "node programme.cjs ack --finding abcdefabcdef --next \"x\" --session fixture --controller"
+                  }
+                }
+              ]
+            }
+          }
+        ],
+        "attention_net": [],
+        "governance_parts": {
+          "owed": [
+            {
+              "label": "Dependabot auto-merge",
+              "who": "your controller fixes this: task #41"
+            }
+          ]
+        },
+        "lanes": {
+          "in_use": 3,
+          "picks": [
+            6
+          ],
+          "builds": [
+            5,
+            8
+          ],
+          "working": [
+            {
+              "issue": 5,
+              "session": "fixture-chat-a",
+              "queue": 7,
+              "frees": "main"
+            },
+            {
+              "issue": 8,
+              "session": "fixture-chat-b",
+              "queue": 3,
+              "frees": "main"
+            },
+            {
+              "issue": 12,
+              "session": "fixture-chat-c",
+              "queue": 9,
+              "frees": false
+            }
+          ],
+          "live": 3,
+          "blocked": [
+            5
+          ]
+        }
+      },
+      "expect": {
+        "decision": "deny",
+        "context_contains": [
+          "interrupt #8's gate on slice main, the one with the highest queue number (3) whose lane an interrupt frees"
+        ],
+        "context_excludes": [
+          "interrupt #5's gate"
+        ]
+      },
+      "note": "#5 has the highest queue number, but another open task blocks it, so its plan takes no lane: #8's gate is named instead.",
       "status": "pass"
     },
     {

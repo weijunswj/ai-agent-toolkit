@@ -228,12 +228,18 @@ function unblockRead({ root, cache, env, deps, cover, gate = new LiveGate() }) {
 // The states of issues (`t<n>`) and pull requests (`p<n>`) by number, in one GraphQL request within the deadline
 // the parent re-check shares (recheckTransport): { found } or { failure }.
 function askStates({ state, deps, gate, binding, operation, tasks, prs = [] }) {
+  return askRepository({ state, deps, gate, repository: binding.repository, operation,
+    fields: [...tasks.map(number => `t${number}: issue(number:${number}) { state }`), ...prs.map(number => `p${number}: pullRequest(number:${number}) { merged closed }`)] });
+}
+
+// One read of `fields` (GraphQL fields of the repository, each with its own alias) within that same deadline:
+// { found } or { failure }.
+function askRepository({ state, deps, gate, repository, operation, fields }) {
   const live = new LiveRead(PARENT_DEADLINE_MS);
-  const [owner, name] = binding.repository.split('/');
-  const fields = [...tasks.map(number => `t${number}: issue(number:${number}) { state }`), ...prs.map(number => `p${number}: pullRequest(number:${number}) { merged closed }`)].join('\n');
+  const [owner, name] = repository.split('/');
   try {
     const transport = readOnlyTransport(live.watch(recheckTransport(state, deps)));
-    const response = transport.request('POST', 'graphql', { query: `query ${operation}($owner:String!,$name:String!){repository(owner:$owner,name:$name){${fields}}}`, variables: { owner, name } });
+    const response = transport.request('POST', 'graphql', { query: `query ${operation}($owner:String!,$name:String!){repository(owner:$owner,name:$name){${fields.join('\n')}}}`, variables: { owner, name } });
     const found = response?.status === 200 ? response.json?.data?.repository : null;
     return found ? { found } : { failure: gate.failed(live.failure()) };
   } catch (error) {
@@ -356,4 +362,4 @@ function unblockedStep(command, rows) {
     : `${free} The ${own} marked as their own pull request waited only on that, so they never left their lanes: each continues in its own lane once its met blockers are removed.`;
 }
 
-module.exports = Object.freeze({ LATEST_START_MS, LIVE_READ_DEADLINES_MS, LiveGate, closedRead, landingRead, parentRecheck, recheckTransport, unblockRead, unblockedStep });
+module.exports = Object.freeze({ LATEST_START_MS, LIVE_READ_DEADLINES_MS, LiveGate, askRepository, closedRead, landingRead, parentRecheck, recheckTransport, unblockRead, unblockedStep });
