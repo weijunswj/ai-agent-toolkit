@@ -394,14 +394,15 @@ function settledReadings(text, shell) {
 
 // A text with each line continuation (a backslash, a PowerShell backtick or a cmd caret before a line end) joined by what
 // `between` gives for its mark. The shell joins none at a comment's end, nor at a mark that another one escapes (`a\\`), so the
-// line after either stays a command of its own. Where the shell is `unknown`, only a comment both shells read there ends one.
-function joinedLines(text, between, { powershell = false, unknown = false } = {}) {
+// line after either stays a command of its own. Where the shell is `unknown`, only a comment both shells read there ends one. `untold` reads a
+// marker that goes on over a line continuation as one that cannot be told: no line behind it is a document's.
+function joinedLines(text, between, { powershell = false, unknown = false, untold = false } = {}) {
   const given = String(text);
   if (!/[\\`^]\r?\n/.test(given)) return given;
   const endsIn = shell => new Set(given.includes('#') ? shellLayout(given, shell).comments : []);
   const ends = endsIn({ powershell }); const asWritten = new Set();
   // Lines of a body the shell takes as written are not joined.
-  if (/<<|@['"]/.test(given)) for (const { from, body, fills } of documentsIn(given, { powershell: powershell || unknown, unsure: unknown }).opened) if (!fills) for (let end = given.indexOf('\n', from); end >= 0 && end < body; end = given.indexOf('\n', end + 1)) asWritten.add(end);
+  if (/<<|@['"]/.test(given)) for (const { from, body, fills, heredoc } of documentsIn(given, { powershell: powershell || unknown, unsure: unknown }).opened) if (untold && heredoc && given.slice(heredoc.from, heredoc.to).includes('\n')) break; else if (!fills) for (let end = given.indexOf('\n', from); end >= 0 && end < body; end = given.indexOf('\n', end + 1)) asWritten.add(end);
   if (unknown && ends.size) { const others = endsIn({ powershell: !powershell }); for (const end of ends) if (!others.has(end)) ends.delete(end); }
   return given.replace(/((?<!\\)\\+|(?<!`)`+|(?<!\^)\^+)\r?\n/g, (whole, marks, at) => (asWritten.has(at + whole.length - 1) ? whole : ends.has(at + whole.length - 1) ? '\n' : marks.length % 2 === 0 ? `${marks}\n` : marks.slice(1) + between(marks[0])));
 }
