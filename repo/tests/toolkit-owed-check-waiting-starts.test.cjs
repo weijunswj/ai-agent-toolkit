@@ -65,12 +65,13 @@ test('#2069 S2 G0 1 and 4: a free build slot whose start already waits is not as
   const slots = sectionOf(result, SLOTS);
   assert.match(slots, /3 build slots free: fill from the lowest queue number that can start: #9, then #11 \(a task that waits or is a controller chore is skipped\); #6 already waits to start at the owner's next message\n/);
   assert.doesNotMatch(slots.split('\n')[1], /#14/, 'the waiting start keeps its slot');
-  // With every pick's start waiting, nothing is owed: the owner's line names it instead.
+  // With every free slot's start waiting, nothing is owed: the owner's line names them, and the next task in queue order,
+  // to be parked (#1808 row 245).
   const all = slotsCase(t, { then: fx2 => ['G1 #6', 'G1 #9', 'G1 #11'].reduce((acc, title) => refuse(acc, title, ['Gate: G1', BUILDER, `Assignment: g1-${title.slice(4)}-s1`], 2), fx2) });
   const quiet = all.run();
   assert.equal(sectionOf(quiet, SLOTS), '');
   assert.equal(quiet.outcome, 'REMINDED', JSON.stringify(quiet));
-  assert.match(quiet.output.systemMessage, /^3 sessions start on your next message: G1 #6; G1 #9; G1 #11$/);
+  assert.match(quiet.output.systemMessage, /^4 sessions start on your next message: G1 #6; G1 #9; G1 #11; the next gate by queue number, #14$/);
   // Only a build's own start (G0 or G1) keeps a slot: a waiting agent UAT of #6 does not.
   const uat = slotsCase(t, { then: fx2 => refuse(fx2, 'Agent UAT #6', ['Agent UAT: #6', 'Assignment: uat-6'], 2) }).run();
   assert.match(sectionOf(uat, SLOTS), /fill from the lowest queue number that can start: #6, then #9, then #11 \(/);
@@ -147,6 +148,17 @@ test('#2069 S2 G0 4: a delta review whose start waits is not asked for again', t
   // PR 2106 G2d L5: nor does a waiting review of another pull request.
   const other = moved(fx => refuse(fx, 'G2 PR 22', ['Gate: G2', ROUTE.replace('host-verified', 'owner-claude REVIEWER'), 'Assignment: g2-11-pr22'], 1));
   assert.match(sectionOf(other, MOVED), /- PR #21 moved from its G2 PASS/, said(other));
+  // PR 2307 G2 M1, siblings: nor one of a merge train that links it as a member, nor a review of the task's other pull
+  // request at work under an id that names none.
+  const LINK = 'https://github.com/toolkit-test-fixture/owed/pull/21';
+  const train = moved(fx => refuse(fx, 'G2 train', ['Gate: G2', ROUTE.replace('host-verified', 'owner-claude REVIEWER'), 'Assignment: g2-11-train40', `Members: ${LINK}`], 1));
+  assert.match(sectionOf(train, MOVED), /- PR #21 moved from its G2 PASS/, said(train));
+  const beside = prs => moved(fx => {
+    fx.builders = [{ issue: 11, pr: 21, builder: 'a'.repeat(32), at: iso(NOW - 9 * HOUR) }];
+    fx.launch(51, { gate: 'G2', hoursAgo: 1, brief: `Assignment: g2-11-8\nJob: PR ${prs}` }).record(51, 'g2-11-8', { issue: 11 });
+  });
+  assert.match(sectionOf(beside(22), MOVED), /- PR #21 .*moved from its G2 PASS/);
+  assert.equal(sectionOf(beside(21), MOVED), '');
 });
 
 // INT-TK2069-1 (owner, 14 Dec 2026, Q1 A): the line "Starts on your next message: ..." shows at every turn end
@@ -359,6 +371,69 @@ test('red-first (PR 2292 G2 M1): a start refused beside another is named by ever
     const context = waiting.promptContext({ cwd: fx.work, session_id: SESSION, prompt_id: 'p1', prompt: 'thanks', transcript_path: fx.transcript }, { ...given, governanceState: fx.deps.governanceState, room });
     assert.match(context, /Start it first, before any other tool call, each with its same title and brief: G1 #7 A\./, `room ${room}`);
   }
+});
+
+// PR 2292 G2 L2: a build whose task closed stayed ended when the task opened again, and nothing asked for it.
+test('red-first (#1808 row 247): a waiting start comes back when its task or pull request opens again, and stays ended while that cannot be read', t => {
+  for (const [title, lines, close, reopen] of [
+    ['G1 #2127', ['Gate: G1', BUILDER, 'Assignment: g1-2127-next'], github => github.addIssue(2127, { state: 'closed' }), github => github.addIssue(2127)],
+    ['G2 PR 2226', [...REVIEW, 'Assignment: g2-2068-pr2226-1'], github => { github.addIssue(2068); github.addPr(2226, { head: HEAD, state: 'CLOSED' }); }, github => github.addPr(2226, { head: HEAD, contexts: GREEN_RUN, createdAt: iso(NOW - HOUR) })],
+  ]) {
+    const fx = waitsFor(t, title, lines, close);
+    assert.equal(fx.run().outcome, 'NOTHING_OWED', title);
+    reopen(fx.github);
+    fx.github.prerequisitesRefused = true;
+    assert.equal(fx.run().outcome, 'NOTHING_OWED', `${title}: not read`);
+    fx.github.prerequisitesRefused = false;
+    assert.ok(sectionOf(fx.run(), MISSED).includes(`- "${title}", denied by the app's safety check at `), title);
+  }
+});
+
+// PR 2292 G2 L5: two orders that dropped a waiting start in silence. Each start: [title, assignment line, extra, turn, refused].
+test('red-first (#1808 row 253): a build started again under its own id, or a fix round named on its Job line, ends no other waiting build', t => {
+  const waits = starts => {
+    const fx = fixture(t).controller();
+    let turn = 0;
+    starts.forEach(([title, id, extra, at, refused], index) => {
+      if (at !== turn) opens(fx, { owner: true, hoursAgo: 6 - at });
+      turn = at;
+      fx.call({ name: 'mcp__ccd_session__start_session', hoursAgo: 5.9 - at - index / 100, error: refused, result: refused ? DENIED : `Started session "${title}" (session_id: local_00000000-0000-4000-9000-00000000008${index}, name: g-${index}). It runs on its own.`,
+        input: { initiation: 'user_asked', title, prompt: `Gate: G1\n${BUILDER}\nAssignment: ${id}\n${extra}\nDo it.` } });
+    });
+    opens(fx, { owner: true, hoursAgo: 0.5 }).writeTranscript().desktop().net([]);
+    fx.github.addIssue(7);
+    return [...sectionOf(fx.run(), MISSED).matchAll(/^- "([^"]+)", denied/gm)].map(match => match[1]);
+  };
+  const A = ['G1 #7 A', 'g1-7-a', '', 1, true];
+  // B, first tried beside A, went through and was started again later.
+  assert.deepEqual(waits([A, ['G1 #7 B', 'g1-7-b', '', 1, true], ['G1 #7 B', 'g1-7-b', '', 2, false], ['G1 #7 B again', 'g1-7-b', '', 3, false]]), ['G1 #7 A']);
+  assert.deepEqual(waits([A, ['G1 #7 B', 'g1-7-b', '', 1, false], ['G1 #7 B', 'g1-7-b', '', 3, false]]), ['G1 #7 A']);
+  // A fix round of an open pull request, named only on its Job line.
+  assert.deepEqual(waits([A, ['G1 #7 fixes', 'g1-7-fix', 'Job: PR 21 fix round', 2, false]]), ['G1 #7 A']);
+  // A newer build of the task still ends an older start (row 232).
+  assert.deepEqual(waits([A, ['G1 #7 C', 'g1-7-c', '', 2, false]]), []);
+});
+
+test('red-first (#1808 row 254): a review started for one build never ends the waiting review of another', t => {
+  const fx = fixture(t).controller();
+  opens(fx, { owner: true, hoursAgo: 4 });
+  const start = (title, id, by, hoursAgo, refused) => fx.call({ name: 'mcp__ccd_session__start_session', hoursAgo, error: refused, result: refused ? DENIED : 'Started session "x" (session_id: local_00000000-0000-4000-9000-000000000091, name: x). It runs on its own.', input: { initiation: 'user_asked', title, prompt: [...REVIEW, `Assignment: ${id}`, `Task: #7 (owner/repo), built by ${by}.`].join('\n') } });
+  start('Review A', 'g2-7-1', 'g1-7-a', 3.9, true);
+  opens(fx, { owner: true, hoursAgo: 3 });
+  start('Review B', 'g2-7-2', 'g1-7-b', 2.9, false);
+  opens(fx, { owner: true, hoursAgo: 0.5 }).writeTranscript().desktop().net([]);
+  assert.match(sectionOf(fx.run(), MISSED), /- "Review A", denied by/);
+});
+
+test('red-first (PR 2307 G2 M1, siblings): a merge train\'s review started later never ends a build\'s waiting review', t => {
+  const fx = fixture(t).controller();
+  opens(fx, { owner: true, hoursAgo: 4 });
+  const start = (title, id, task, hoursAgo, refused) => fx.call({ name: 'mcp__ccd_session__start_session', hoursAgo, error: refused, result: refused ? DENIED : 'Started session "x" (session_id: local_00000000-0000-4000-9000-000000000091, name: x). It runs on its own.', input: { initiation: 'user_asked', title, prompt: [...REVIEW, `Assignment: ${id}`, task].join('\n') } });
+  start('Review A', 'g2-7-1', 'Task: #7 (owner/repo).', 3.9, true);
+  opens(fx, { owner: true, hoursAgo: 3 });
+  start('Train', 'g2-7-2', 'Task: #7 (owner/repo) merge train PR 40 (members PR 32 and PR 34).', 2.9, false);
+  opens(fx, { owner: true, hoursAgo: 0.5 }).writeTranscript().desktop().net([]);
+  assert.match(sectionOf(fx.run(), MISSED), /- "Review A", denied by/);
 });
 
 test('red-first (#1808 row 232): a start whose work could not be read keeps waiting, and the turn end says so', t => {
