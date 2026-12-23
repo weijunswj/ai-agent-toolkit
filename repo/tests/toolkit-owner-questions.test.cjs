@@ -551,11 +551,16 @@ test('red-first (#1808 row 130, PR 2172 G2 L6): a listed question asked again in
 // list), and where the owner's next bare "A" goes: held for none, or to Q1. In December 2026 three review rounds each
 // found new shapes that sent the letter to the wrong question; a new shape is a row here.
 const HELD = 'held';
+// Held because the listed question was last shown with other choices.
+const OTHERS = 'others';
 const TO_Q1 = 'Q1';
 const KEPT = 'kept';
 // Told, in whatever words name it.
 const ASKED = 'asked';
 const NEEDS = '**Needs you:**\n1. ';
+// Listed questions whose choices answer almost any question.
+const MERGE = ask('Do we merge 2300 now?', ['Yes', 'No']);
+const WHEN = ask('When do we merge?', ['Now', 'Later']);
 const PHRASES = Object.freeze([
   // The question mark before, among, after and below the choices.
   ['no number', '**Which?**\n- **A. One:** x\n- **B. Two:** y', 'Which?', HELD],
@@ -775,17 +780,77 @@ const PHRASES = Object.freeze([
     ['after the pick', 'My pick is **A**.\n\n**ELI5:** do we keep the old box (A) or buy a new box (B)?'],
     ['in a bullet', '- **ELI5:** do we keep the old box (A) or buy a new box (B)?'],
     ['in a quote', '> **ELI5:** do we keep the old box (A) or buy a new box (B)?'],
-    ['in other plain words', 'In short: do we keep the old box (A) or buy a new box (B)?'],
+    ['with its letters first', '- ELI5: A. keep the old box, B. buy a new box.'],
   ].map(([why, reply]) => [`the listed one, then an ELI5 line ${why} (row 263)`, `${STORE}\n\n${reply}`, null, TO_Q1]),
   ['another question and its ELI5 line, told once (row 263)', '**Which port do we use?**\n- A. 8080\n- B. 9090\n\n**ELI5:** port 8080 (A) or port 9090 (B)?', ASKED, HELD],
+  // A line that names the listed question lets its letter through only when it says no more than that this one waits.
+  ...[
+    ['asked once it is done, on the list', `${NEEDS}**Restart the app, once Q1 is done?** A. Yes; B. No.`],
+    ['asked in the next sentence', 'Q1 is still open. Do we also restart the app? A. Yes (my pick), B. No.'],
+    ['the asker\'s own number', '**Q1. Do we restart the app?**\n- A. Yes\n- B. No'],
+    ['set aside', 'Q1 aside, do we deploy? A. Yes, B. No.'],
+    ['asked with no "?"', `${NEEDS}**Q1 restart:** A. Yes; B. No.`],
+    ['answered, then the next thing', 'You answered Q1. Now the app restart: A. Yes (my pick), B. No.'],
+    ['a question after its choices', 'Q1 is still open (A. Yes, B. No). Do we restart the app too?'],
+    ['a question on the next line', `${NEEDS}**Q1** is still open (A. Yes, B. No).\n\nRestart the app too?`],
+  ].map(([why, reply]) => [`names the listed one, asks something else: ${why}`, reply, ASKED, HELD, MERGE]),
+  // Told as shown under Q1 in other words, not as one that was not kept.
+  ['names the listed one after words on something else', 'The app needs a restart, as in Q1: A. Yes (my pick), B. No.', null, HELD, MERGE],
+  ['names the listed one, with its own two choices and no more', `${NEEDS}**Q1** is still open: A. Yes, B. No.`, null, TO_Q1, MERGE],
+  ['names the listed one, "Reply A for ..., reply B for ..."', 'Q1 is still open. Reply A for yes, reply B for no.', null, TO_Q1, MERGE],
+  // "Reply A for ..., or B for ..." is the listed one's only right below it, with its choices and no more.
+  ...[
+    ['then a question', 'Reply A for the old one, or B for a new one. Which region, A. near or B. far?'],
+    ['then a pick mark', 'Reply A for the old one, or B for a new one. Region: A. near (my pick), B. far.'],
+    ['then a bold question', 'Reply A for the old one, or B for a new one. **Which region, A. near or B. far?**'],
+    ['then another "Reply A"', 'Reply A for the old one, reply B for a new one. For the region, reply A for the near one, reply B for the far one.'],
+    ['below a line that leads to it', '**Restart the app:**\n\nReply A for the old one, reply B for a new one.'],
+  ].map(([why, reply]) => [`"Reply A" with the listed choices, ${why}`, `${STORE}\n\n${reply}`, ASKED, HELD]),
+  ...[
+    ['under another item', '\n\n2. **Restart the app:** it holds the old build.\n\nReply A for yes, reply B for no.'],
+    ['under a paragraph on something else', '\n\nThe app needs a restart too.\n\nReply A for yes, reply B for no.'],
+    ['under words right below the choices', '\nFor the restart:\n\nReply A for yes, reply B for no.'],
+    ['with more said than the choices', '\n\nReply A for yes, reply B for no, on the restart too.'],
+  ].map(([why, reply]) => [`"Reply A for yes, reply B for no" ${why}`, `${MERGE}${reply}`, ASKED, HELD, MERGE]),
+  ['"Reply A for yes, reply B for no" right below', `${MERGE}\n\nReply A for yes, reply B for no.`, null, TO_Q1, MERGE],
+  ['"Reply A for yes, reply B for no" below the ELI5 line', `${MERGE}\n\nELI5: do we merge, yes (A) or no (B)?\n\nReply A for yes, reply B for no.`, null, TO_Q1, MERGE],
+  // Only ELI5 says a question again, and past a mark or another line only in words that fit no other question.
+  ...[
+    ['"In short"', STORE, 'In short, for the region: take near (A) or far (B)?'],
+    ['"TL;DR"', STORE, '**TL;DR:** A. merge 2300 now (my pick), or B. wait for the deploy.'],
+    ['"In plain words"', STORE, '**In plain words:** merge 2300 now (A) or wait for the deploy (B)?'],
+    ['"In short" with choices that fit any question', WHEN, 'In short: restart the app now (A) or later (B)?'],
+    ['ELI5 in a quote, other choices', STORE, '> ELI5: for the port, 8080 (A) or 9090 (B)?'],
+    ['ELI5 in a bullet, choices that fit any question', WHEN, '- ELI5: restart the app now (A) or later (B)?'],
+    ['ELI5 after a paragraph, choices that fit any question', WHEN, 'The app needs a restart too.\n\nELI5: restart it now (A) or later (B)?'],
+    ['ELI5 under another item', STORE, '2. **Restart the app:** it is due.\n\nELI5: with the old one (A) or a new one (B)?'],
+    ['ELI5 after a paragraph, then more', STORE, 'Both work.\n\nELI5: keep the old one (A) or buy a new one (B)? And restart the app.'],
+  ].map(([why, listed, reply]) => [`plain words that ask something else: ${why}`, `${listed}\n\n${reply}`, ASKED, HELD, listed]),
+  // A letter after an initial or a thing's name is a choice; only two people's names are none.
+  ...[
+    ['a drive', 'The files are on drive Z. A. Keep them there, or B. move them to C?'],
+    ['a phase', 'This covers phase X. A. ship it now (my pick), B. wait a week.'],
+    ['a size', 'It needs a size, M or L. A. M (my pick), B. L.'],
+    ['a plan, on the list', `${NEEDS}We are on plan K. A. 8080 (my pick), B. 9090.`],
+    ['a drive, and the second letter with a colon', 'The files are on drive Z. A. Keep them there, B: Move them to C?'],
+  ].map(([why, reply]) => [`a single letter before "A.": ${why}`, reply, ASKED, HELD]),
+  // A question's number after "you answered" opens a new ask as often as it closes one.
+  ['a recap that names a question, then asks', 'You answered Q4: A. 8080 (my pick), B. 9090.', ASKED, HELD],
+  // Choices far below a question's own words are its own.
+  ['another bold question, the listed one\'s choices far below', '**Do we restart the app?**\n\n### Choices\n\nHere A: Yes. Here B: No.', null, HELD, MERGE],
+  ['the listed words under its label, other choices after two facts', '**Q1: Which store do we use?**\n\n1. Both are free.\n2. Both work.\n\nTake the east store (A), take the west store (B).', null, OTHERS],
+  ['the listed words under its label, its own choices after two facts', '**Q1: Which store do we use?**\n\n1. Both are free.\n2. Both work.\n\nThe old one (A), a new one (B).', null, TO_Q1],
+  ['choices in one line, a bold question on the next', 'Once Q1 is done, restart the app:\nA - yes, B - no\n**Which region?**', ASKED, HELD, MERGE],
+  ['the listed one\'s choices, then another pair', 'A - the old one, B - a new one\nNext the port: A. 8080, B. 9090.', null, HELD],
+  ['choices with no ask, then "Reply A" for them', 'Two ways:\n- A. Near\n- B. Far\n\nReply A for near, reply B for far.', ASKED, HELD],
   // Row 249: the list and the format check read one number.
   ['a Needs you list numbered inside the bold (row 249)', '**Needs you:**\n**1. Which port do we use?**\n   - **A. The old one:** x\n   - **B. A new one:** y', KEPT, HELD],
   ['Toolkit\'s own card', '1. **Question: Merge o/r#5 at abcdef1?** A. Merge, B. Not now', null, HELD],
 ]);
 test('red-first (#1808 rows 233, 234, 235, 240, 249, 252, 262 and 263; row 219 guarded): one reading decides which question is told as not kept and where a bare letter goes', async t => {
-  for (const [why, reply, told, letter] of PHRASES) await t.test(why, t => {
+  for (const [why, reply, told, letter, listed = STORE] of PHRASES) await t.test(why, t => {
     const fx = controller(t);
-    fx.end(STORE);
+    fx.end(listed);
     const reason = fx.end(reply).output?.reason || '';
     if (told === null || told === KEPT) assert.doesNotMatch(reason, /was not kept/);
     else {
@@ -794,7 +859,7 @@ test('red-first (#1808 rows 233, 234, 235, 240, 249, 252, 262 and 263; row 219 g
       assert.match(reason, /numbered, fully bold.* question add --text/);
     }
     if (told === KEPT) assert.match(fx.list(), /\nOpen question Q2: Which port do we use\? A\. The old one; B\. A new one\. /);
-    assert.match(fx.prompt('A'), letter === HELD ? NONE : /one question is open, so this letter answers it\. Q1 \("Which store do we use\?"\): A, The old one\./);
+    assert.match(fx.prompt('A'), letter === OTHERS ? /was last shown with other choices \(A\. Take the east store; B\. take the west store\).*Apply A to neither/ : letter === HELD ? listed === STORE ? NONE : /names no question/ : listed === STORE ? /one question is open, so this letter answers it\. Q1 \("Which store do we use\?"\): A, The old one\./ : /one question is open, so this letter answers it\. Q1 /);
   });
 });
 

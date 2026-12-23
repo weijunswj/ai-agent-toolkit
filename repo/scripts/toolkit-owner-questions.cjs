@@ -110,11 +110,10 @@ const endsAsking = text => /\?[\s*_)"'`]*$/.test(text);
 
 // The pick mark is the asker's, never part of a choice's words, wherever in them it stands.
 const pickMark = (most = '') => String.raw`\((?:my pick|recommended)(?:[:;,][^)\n]{0,${most}})?\)`;
-// A choice's letter as a reply can show it: "A." or "A)", but not a name's initial ("J. A. Smith"); `loose`, also
-// "A, near", "A: Near", "**A** - Near", "A - Near", "A = near", "[A] near" and "A (my pick): near"; `small`, also "a."
-// and "a)"; and `within` a line, where it is not the word "A", also "A for near", "A to go near" and "A (near)".
-// "Option" may come first.
-const markOf = (letter, small, loose, within = false) => String.raw`(?:[Oo]ption[ \t]+)?(?:\*\*|__)?\(?(?<!(?<![A-Za-z])[J-Z]\. ?)(?:[${letter}${small ? letter.toLowerCase() : ''}][.)]${loose ? String.raw`|\[[${letter}]\](?=\s)|[${letter}](?:,(?=\s+[a-z])|:(?=(?:\*\*|__)?\s)|(?:\*\*|__)(?=\s)|[ \t]+(?:[=\u2013\u2014-](?=\s)|${pickMark(200)}:?))` : ''}${loose && within ? String.raw`|["'\x60]?[${letter}]["'\x60]?(?=[ \t]+(?:(?:for|to|if)\b|\())` : ''})`;
+// A choice's letter as a reply can show it: "A." or "A)"; `loose`, also "A, near", "A: Near", "**A** - Near",
+// "A - Near", "A = near", "[A] near" and "A (my pick): near"; `small`, also "a." and "a)"; and `within` a line, where it
+// is not the word "A", also "A for near", "A to go near" and "A (near)". "Option" may come first.
+const markOf = (letter, small, loose, within = false) => String.raw`(?:[Oo]ption[ \t]+)?(?:\*\*|__)?\(?(?:[${letter}${small ? letter.toLowerCase() : ''}][.)]${loose ? String.raw`|\[[${letter}]\](?=\s)|[${letter}](?:,(?=\s+[a-z])|:(?=(?:\*\*|__)?\s)|(?:\*\*|__)(?=\s)|[ \t]+(?:[=\u2013\u2014-](?=\s)|${pickMark(200)}:?))` : ''}${loose && within ? String.raw`|["'\x60]?[${letter}]["'\x60]?(?=[ \t]+(?:(?:for|to|if)\b|\())` : ''})`;
 // At the start of a line, also as a table cell ("| A |"), and anywhere in one.
 const atStart = (letter, small = true) => String.raw`^[ \t]*(?:(?:[-*+]|\d{1,3}[.)])[ \t]+)?(?:${markOf(letter, small, true)}|\|[ \t]*[${letter}][ \t]*\|)`;
 const inLine = (letter, loose = true) => String.raw`(?:^|[\s(*_])${markOf(letter, loose, loose, true)}`;
@@ -152,6 +151,8 @@ const anyPair = loose => inOrder(String.raw`${inLine('A', loose)}(?![*_\s]{0,9}(
 const lineStart = small => { const mark = new RegExp(atStart('A', small), 'm'); return text => mark.test(text); };
 const SHOWS = Object.freeze({ list: lineStart(true), capitals: lineStart(false), asked: choicePair(true), alone: choicePair(false),
   any: anyPair(true), named: anyPair(false) });
+// Whether a text shows a second pair of choices after its first.
+const twoPairs = text => { const rest = text.split(new RegExp(inLine('B'))).slice(1).join('\nB. '); return SHOWS.any(rest); };
 // What asks for a choice without a question mark: a choice marked as the pick, or "Reply A".
 const LETTERED = /(?:^|[\s(*_])(?:[A-Ha-h][.),]|[A-H][ \t]+\()/;
 const PICK = /\b(?:my pick|recommended)\b[^)\n]{0,80}\)/i;
@@ -164,9 +165,12 @@ const unmarked = text => text.replace(MARKS, '');
 // reply's. That is one letter right after the verb, or in brackets where the clause ends, and no other: the clause ends
 // as soon as another choice may start, at a second letter, a mark, a dash, the line's end, or "and", "so", "but",
 // "then" or "now". One that offers more ("or") stays, and so does all of a text with a "?" or "Reply A".
-const CHOSEN = String.raw`(?:(?:[\s:*_"'\x60(]|\b(?:option|choice|with|q\d+)\b)*(?<![A-Za-z])[A-H][.):,])?(?:(?!\s(?:[-\u2013\u2014]\s|(?:and|so|but|then|now|not|over|instead of|rather than)\b)|\(?(?<![A-Za-z])[A-H][.):,])[^.;:,?!\n])*(?:\([A-H]\)(?=[*_]*(?:[.;:!\n]|$|,?[ \t]+(?:and )?(?:not|over|instead of|rather than)\b|\s(?:[-\u2013\u2014]\s|(?:and|so|but|then|now)\b))))?`;
+const CHOSEN = String.raw`(?::?(?:[\s*_"'\x60(]|\b(?:option|choice|with|q\d+)\b)*(?<![A-Za-z])[A-H][.):,])?(?:(?!\s(?:[-\u2013\u2014]\s|(?:and|so|but|then|now|not|over|instead of|rather than)\b)|\(?(?<![A-Za-z])[A-H][.):,])[^.;:,?!\n])*(?:\([A-H]\)(?=[*_]*(?:[.;:!\n]|$|,?[ \t]+(?:and )?(?:not|over|instead of|rather than)\b|\s(?:[-\u2013\u2014]\s|(?:and|so|but|then|now)\b))))?`;
 const RECORDED = new RegExp(String.raw`\b(?:you|they|the owner)[ \t]+(?:picked|chose|went with|answered)\b${CHOSEN}(?:,?[ \t]+(?:and )?(?:not|over|instead of|rather than)\b${CHOSEN})?`, 'gi');
 const withoutRecorded = text => (text.includes('?') || REPLY_LETTER.test(text) || replyPair(text) ? text : text.replace(RECORDED, clause => (/\bor\b/i.test(clause) ? clause : '')));
+
+// Two people's names with the initials A and B are no choices.
+const NAMES = /(?<![A-Za-z])[J-Z]\. ?A\. ?[A-Z][a-z]+ and [J-Z]\. ?B\. ?[A-Z][a-z]+/g;
 
 // The choices' labels. A label is the choice's bold text; with only the letter bold it ends at the first colon, and
 // with nothing bold at the first colon or dash between spaces. Where that makes two labels the same ("Mode: fast",
@@ -180,8 +184,12 @@ function labelsOf(choices) {
   });
   return new Set(labels.map(textKey)).size === labels.length ? labels : texts.map(choice => choice.replace(/\*\*|__/g, ' '));
 }
-// The labels of the choices a text shows by letter, in order from A.
+// The labels of the choices a text shows by letter, in order from A; with each letter in brackets after its words
+// ("the old one (A) or a new one (B)"), those words.
+const AFTER_WORDS = /\([A-H]\)(?=[*_]*(?:[\s,;]*$|[.,;:!?]|\s+(?:or|and)\b))/g;
 function labelsIn(text) {
+  const after = text.split(AFTER_WORDS);
+  if (after.length > 2 && text.match(AFTER_WORDS).every((mark, index) => mark[1] === LETTERS[index])) return after.slice(0, -1).map(words => words.split(/[.;:!?](?=[\s*_])|\n/).at(-1).replace(/^[\s,*_]*(?:or|and)?\b/, ''));
   const found = [];
   for (const letter of LETTERS) {
     const mark = new RegExp(`${atStart(letter)}|${inLine(letter)}`, 'gm');
@@ -195,7 +203,7 @@ function labelsIn(text) {
 
 // A reply split into its blocks, fenced code left out: a heading, a paragraph, a list item, or a line that starts
 // with a choice's letter, each with the lines that go on with it; one that asks something new right below a nested
-// choice stands on its own. `first` is its first line, `said` its whole text, `text` that without what the owner
+// choice, or holds a bold question right below any, stands on its own. `first` is its first line, `said` its whole text, `text` that without what the owner
 // already chose, and `recap` whether it says any; `owner` says it is on the Needs you list, `gap` that an empty line
 // came before it, `indented` that its first line is, `outdented` that any of its lines is not, and `choice` that it
 // starts with a letter.
@@ -214,7 +222,7 @@ function blocksOf(message) {
     if (heading) owner = rest !== null;
     const indented = /^[ \t]/.test(line);
     const choice = ANY_CHOICE.test(line);
-    if (open && !heading && !choice && !isItem(line) && !(open.choice && open.indented && asksAnew(line)) && !/^[ \t]*\|/.test(line)) {
+    if (open && !heading && !choice && !isItem(line) && !(open.choice && (open.indented ? asksAnew(line) : new RegExp(BOLD_QUESTION.source).test(line))) && !/^[ \t]*\|/.test(line)) {
       open.lines.push(line.trim());
       open.outdented ||= !indented;
     } else {
@@ -226,8 +234,9 @@ function blocksOf(message) {
     gap = false;
   }
   return blocks.map(({ lines, ...block }) => {
-    const [said, text] = [lines.join('\n'), withoutRecorded(lines.join('\n'))].map(all => all.replace(/\n/g, ' '));
-    return { ...block, said, text, recap: text !== said };
+    const [said, named] = [lines.join('\n'), lines.join('\n').replace(NAMES, '')];
+    const text = withoutRecorded(named);
+    return { ...block, said: said.replace(/\n/g, ' '), text: text.replace(/\n/g, ' '), recap: text !== named };
   });
 }
 // The text of a reply's Needs you list.
@@ -238,8 +247,7 @@ const asksAnew = text => cued(text) || SHOWS.any(text) || BRACKETS.test(text) ||
 // A line that says the choices above it again in plain words, as the owner's rules ask for ("ELI5: do we keep the old
 // one (A) or buy a new one (B)?"), whatever marks stand before it. It asks nothing new when its letters stand after
 // their words, in brackets, with no question before them, or when it starts with a choice and names each letter once.
-const PLAIN_WORDS = /^[^\p{L}\p{N}]*(?:ELI5|In short|In plain words|TL;DR)\b[\s:*_]*(.*)$/isu;
-const AFTER_WORDS = /\([A-H]\)(?=[*_]*(?:[\s,;]*$|[.,;:!?]|\s+(?:or|and)\b))/g;
+const PLAIN_WORDS = /^[^\p{L}\p{N}]*ELI5\b[\s:*_]*(.*)$/isu;
 const EVERY_A = new RegExp(`${atStart('A')}|${inLine('A')}`, 'gm');
 const ANSWERS = new RegExp(`${SAY}$`);
 const ANSWER_LINE = new RegExp(`^(?:(?:so|just|please)\\s+)?${SAY}`, 'i');
@@ -251,18 +259,25 @@ function saysAgain(text) {
   const letters = said.search(AFTER_WORDS);
   return letters >= 0 && !said.slice(0, letters).includes('?') && !asksAnew(said.replace(AFTER_WORDS, ''));
 }
-// Whether a line below an ask's choices says them again: in plain words, and with something between, each letter beside
-// a word that is only its own choice's; or as "Reply A for ..., or B for ..." with the same choices.
-function repeats(text, { choices, tail }, beside) {
+// Words that answer any question, and the small ones around a choice: they say nothing of which question is meant.
+const ANY_ANSWER = new Set('yes no not ok now later wait today tomorrow first next one'.split(' '));
+const SMALL = new Set('a an the one it this that of to for if you want with keep take use buy get go have is and or reply answer say type send pick choose please'.split(' '));
+// Whether shown labels are a question's choices and say nothing besides: an extra word may be what else is asked.
+const onlyChoices = (options, labels) => labels.length === options.length && labels.every((label, index) => sameChoice(options, index, label)
+  && wordsOf(label) && wordsOf(unmarked(label)).split(' ').every(word => SMALL.has(word) || wordsOf(options[index].label).split(' ').includes(word)));
+// Whether a line below an ask's choices only says them again, so that its letters are theirs. "Reply A for ..., or B for
+// ..." does, once, with their words and no more, right below them (`right`: 'choices', or 'words' with only such lines
+// between). A line in plain words does right below them, with no mark before it; else only where each letter stands
+// with a word that is that choice's alone and answers no other question, and nothing follows the last one.
+function repeats(text, { choices, tail }, right) {
   const options = (choices.length ? labelsOf(choices) : labelsIn(tail)).map(label => ({ label }));
-  if (saysAgain(text)) {
-    const words = options.map(({ label }) => new Set(wordsOf(label).split(' ').filter(word => word.length > 2 && word !== 'the')));
-    const said = text.split(/\(([A-H])\)/);
-    return (beside && choices.length > 0) || (said.length > 2 && said.every((letter, at) => at % 2 === 0
-      || wordsOf(said[at - 1]).split(' ').some(word => words[LETTERS.indexOf(letter)]?.has(word) && words.filter(set => set.has(word)).length === 1)));
-  }
+  const again = saysAgain(text);
   const labels = labelsIn(text);
-  return ANSWER_LINE.test(plain(text)) && replyPair(text) && labels.length === options.length && labels.every((label, index) => sameChoice(options, index, label));
+  if (!again) return Boolean(right) && ANSWER_LINE.test(plain(text)) && replyPair(text) && !text.includes('?') && text.match(EVERY_A)?.length === 1 && onlyChoices(options, labels);
+  if (right === 'choices' && choices.length > 0 && /^(?:\*\*|__)?ELI5\b/i.test(text.trim())) return true;
+  const words = options.map(({ label }) => wordsOf(label).split(' ').filter(word => !SMALL.has(word) && !ANY_ANSWER.has(word)));
+  return labels.length === options.length && labels.every((label, at) => wordsOf(label).split(' ').some(word => words[at].includes(word) && words.filter(set => set.includes(word)).length === 1))
+    && !/[.;:!?][\s*_]+[\p{L}\p{N}]/u.test(labels.at(-1)) && !/[\p{L}\p{N}]/u.test(text.split(AFTER_WORDS).slice(1).at(-1) ?? '');
 }
 
 // The questions a reply asks the owner: the one reading every check here uses. Each is as shaped, with `owner`, on
@@ -277,7 +292,7 @@ function questionsIn(message) {
   if (typeof message !== 'string') return [];
   const found = [];
   const blocks = blocksOf(message);
-  const add = (block, given) => { found.push({ last: '', owner: block.owner, choices: [], tail: '', later: '', unsure: false, ending: false, marked: false, after: null, ...given }); return found.at(-1); };
+  const add = (block, given) => { found.push({ last: '', owner: block.owner, recap: block.recap, choices: [], tail: '', later: '', unsure: false, ending: false, marked: false, after: null, before: given.text, ...given }); return found.at(-1); };
   let open = null;
   // A near question whose first choice may still come, the last block that asked anything, the words that lead to the
   // block being read, and the question whose choices ended just before it.
@@ -285,16 +300,17 @@ function questionsIn(message) {
   let last = '';
   let lead = '';
   let ended = null;
-  // The last ask that shows choices, until a heading or another "?", and whether they end just before this block: a
-  // line below may say them again (repeats).
+  // The last ask that shows choices, until a heading, a list item, a line that ends in ":" or another "?", and what stands between them and this
+  // block: nothing ('choices'), only lines that say them again ('words'), or more (''). A line below may do so too
+  // (repeats).
   let above = null;
-  let beside = false;
+  let beside = '';
   for (const [index, block] of blocks.entries()) {
     const { first, text } = block;
     const before = ended;
     const right = beside;
     ended = null;
-    beside = false;
+    beside = '';
     const asked = questionLine(first);
     if (asked) {
       open = add(block, { text: asked[1] });
@@ -312,15 +328,17 @@ function questionsIn(message) {
       open.tail += `\n${text}`;
       near = false;
       above = open;
-      beside = true;
       if (block.outdented) open = null;
+      else beside = 'choices';
       continue;
     }
     // It says the choices above it again, so its letters are theirs.
     if (above && !block.choice && repeats(text, above, right)) {
-      if (before && endsAsking(text)) before.after = block;
+      // Below choices that did not ask, it does.
+      if (!above.choices.length) above.after = block;
       open = null;
       lead = '';
+      beside = right && 'words';
       continue;
     }
     if (block.outdented) open = null;
@@ -345,7 +363,7 @@ function questionsIn(message) {
       // with the letters in brackets, or after "reply", it is the whole block.
       const at = /\(A[.,):]/i.test(lead) ? -1 : lead.search(A_IN_LINE);
       const letter = ANSWERS.test(lead.slice(0, at + 1)) ? -1 : at;
-      ended = add(block, { text: lead.slice(0, letter < 0 ? lead.length : letter).replace(/^.*\b(?=Q\d{1,7}:)/i, ''), tail: text, ending: marked });
+      ended = add(block, { text: lead.slice(0, letter < 0 ? lead.length : letter).replace(/^.*\b(?=Q\d{1,7}:)/i, ''), before: lead, tail: text, ending: marked });
       lead = '';
     } else if (near) current.tail += `\n${text}`;
     else {
@@ -356,9 +374,9 @@ function questionsIn(message) {
       else if (current) current.later += `\n${text}`;
     }
     near = bold.length > 0 || (near && !FIRST_CHOICE.test(first));
-    beside = Boolean(ended) || (bold.length > 0 && SHOWS.any(text));
+    beside = ended || (bold.length > 0 && SHOWS.any(text)) ? 'choices' : '';
     if (beside) above = ended || found.at(-1);
-    else if (block.heading || marked) above = null;
+    else if (block.heading || marked || /:[\s*_]*$/.test(text) || (!block.indented && isItem(first))) above = null;
     if (marked) last = plain(block.said);
   }
   const shows = ({ text, choices, tail, owner }, asks) => {
@@ -366,7 +384,7 @@ function questionsIn(message) {
     return choices.length > 0 || replyPair(all) || [owner && !asks ? SHOWS.capitals : SHOWS.list, asks ? SHOWS.asked : SHOWS.alone].some(shape => shape(all));
   };
   return found.map(entry => {
-    const { text, last: earlier, owner, choices, tail, later: below, unsure, ending, marked, after } = entry;
+    const { text, last: earlier, owner, choices, tail, later: below, unsure, ending, marked, after, before, recap } = entry;
     const all = `${text}\n${tail}`;
     const first = text.includes('?') || cued(all);
     // The mark that ends the last choice asks for them all; a list with one in an earlier choice too is a check list.
@@ -374,11 +392,11 @@ function questionsIn(message) {
     const asks = first || later;
     const ask = { ...shaped(asks || owner ? text : earlier || text, labelsOf(choices), tail), owner };
     if (ask.whole) return { ...ask, labels: ask.options.map(({ label }) => label) };
-    if (unsure) return { ...ask, labels: labelsIn(tail), question: ask.question || NO_WORDS, lettered: true, choose: false };
+    if (unsure) return { ...ask, before, recap, labels: labelsIn(tail), question: ask.question || NO_WORDS, lettered: true, choose: false };
     const shown = shows(entry, asks);
     const lettered = shown || (asks && SHOWS.any(all));
     const far = !lettered && SHOWS[owner && !asks ? 'named' : 'any'](`${all}\n${below}`);
-    return { ...ask, ...(far ? { tail: `${tail}\n${below}` } : {}), labels: labelsIn(tail), question: ask.question || NO_WORDS, lettered: lettered || far, choose: first ? lettered : shown && (later || owner || Boolean(earlier)) };
+    return { ...ask, before, recap, below: far ? below : '', followed: Boolean(after), labels: labelsIn(far ? `${tail}\n${below}` : tail), question: ask.question || NO_WORDS, lettered: lettered || far, choose: first ? lettered : shown && (later || owner || Boolean(earlier)) };
   });
 }
 
@@ -727,6 +745,9 @@ const answerShaped = prompt => { const text = answerText(prompt); return Boolean
 // What the controller is told when what is open could not be read at all: `why` in a few words.
 const unreadContext = why => `Toolkit owner questions: ${why}, so which questions to the owner are open is not known. Apply a letter to none of them: ask the owner, in one line, which question it answers.`;
 
+// A status line that says only that a question, by its label, waits for the owner.
+const WAITS = /^(?:(?:Q\d{1,7}|(?:still|only|just|waiting|waits|awaiting|pending|unanswered|open|is|remains|on|for|the|you|your|owner|question|reply|answer|pick|with)\b|not answered\b|yet\b)[\s:*_"'(.,-]*)+$/i;
+
 // Of the questions this chat's last turn asked (`asks`, as shaped, each with `at`, when, and `last`, whether the turn
 // ended with it), those open and not on the list, so no question counts as answered or missing because it was never
 // kept: the turn end did not run, could not save it, or cannot keep its shape. Each as { question, options, number:
@@ -737,15 +758,20 @@ const unreadContext = why => `Toolkit owner questions: ${why}, so which question
 function notKept(asks, { open, closed }) {
   const loose = [];
   const before = new Map(open.map(entry => [entry, entry.shown]));
-  // One that names a listed one by its label only, with that one's choices, in short or whole ("Q1 waits (A. old, B.
-  // new)"), is that one. One whose choices were not read is the listed one with its words, unless it shows lettered
-  // choices of its own; and one that only names a listed one's choices, and asks nothing, is that one, unless it is an
-  // item of its own on the Needs you list.
-  const cites = (entry, { question, number, tail = '', labels = [] }) => tail.match(EVERY_A)?.length === 1 && tail.search(RECORDED) < 0 && new Set([...(number ? [number] : []), ...[...question.matchAll(/\bQ(\d{1,7})\b/g)].map(match => Number(match[1]))]).size === 1
-    && (number === entry.number ? question === NO_WORDS : question.includes(nameOf(entry.number))) && labels.length === entry.options.length && labels.every((label, index) => sameChoice(entry.options, index, label));
+  // One that says only that a listed one waits, by its label, with that one's choices and no more, in short or whole
+  // ("Q1 waits (A. old, B. new)"), is that one; with any other word before or after them, or a question right below, it
+  // may ask something else. One whose choices were not read is the listed one with its words, unless it shows lettered
+  // choices of its own, right there or further below; and one that only names a listed one's choices, and asks nothing,
+  // is that one, unless it is an item of its own on the Needs you list, stands beside what the owner already chose or
+  // shows a second pair.
+  const cites = (entry, { before = '', tail = '', labels = [], followed }) => {
+    const said = before.split(A_IN_LINE)[0];
+    return WAITS.test(said) && [...new Set(said.match(/Q\d+/gi))].join() === nameOf(entry.number) && !followed && !tail.includes('?') && tail.match(EVERY_A)?.length === 1 && onlyChoices(entry.options, labels);
+  };
+  const shown = ({ tail, below = '' }) => `${tail}\n${below}`;
   const same = (entry, ask) => ownLabel(entry, ask) || (!ask.whole && cites(entry, ask)) || (ask.whole ? sameQuestion(entry, ask)
-    : textKey(entry.question) === textKey(ask.question) ? !A_IN_LINE.test(ask.tail) || showsChoices(ask.tail, entry)
-      : ask.lettered && !ask.choose && !ask.owner && entry.options.length > 1 && showsChoices(ask.tail, entry));
+    : textKey(entry.question) === textKey(ask.question) ? !A_IN_LINE.test(shown(ask)) || showsChoices(shown(ask), entry)
+      : ask.lettered && !ask.choose && !ask.owner && !ask.recap && !ask.tail.includes('?') && !twoPairs(ask.tail) && entry.options.length > 1 && showsChoices(ask.tail, entry));
   for (const ask of asks.filter(entry => entry.whole || entry.lettered || 'box' in entry)) {
     const listed = open.find(entry => same(entry, ask));
     if (listed) {
