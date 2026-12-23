@@ -150,7 +150,7 @@ test('every way an earlier run differs from this code runs in full', async () =>
   const validateCases = [
     ['a cancelled Windows pack group', (r) => { r.jobs.find((job) => job.name === 'hook-pack-windows (fault-stall and 1 more)').conclusion = 'cancelled'; }, /hook-pack-windows \(fault-stall and 1 more\) finished as cancelled/],
     ['a skipped clock-ahead run (an earlier light run)', (r) => { r.jobs.find((job) => job.name === 'tests-clock-ahead').conclusion = 'skipped'; }, /tests-clock-ahead finished as skipped/],
-    ['a job still running', (r) => { Object.assign(r.jobs.find((job) => job.name === 'hook-pack (closure-matrix and 4 more)'), { status: 'in_progress', conclusion: null }); }, /hook-pack \(closure-matrix and 4 more\) finished as in_progress/],
+    ['a job still running', (r) => { Object.assign(r.jobs.find((job) => job.name === 'hook-pack (closure-matrix and 2 more)'), { status: 'in_progress', conclusion: null }); }, /hook-pack \(closure-matrix and 2 more\) finished as in_progress/],
     ['no clock-ahead summary', (r) => { r.artifacts = []; }, /kept no clock-ahead-summary artifact/],
     ['a Toolkit Tests run in place of a Validate run', (r) => { r.run.path = TESTS.path; }, /ran \.github\/workflows\/toolkit-tests\.yml, not \.github\/workflows\/validate\.yml/],
   ];
