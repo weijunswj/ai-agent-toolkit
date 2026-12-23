@@ -1050,7 +1050,7 @@ test('apply shows state writes from the same pass on the parent without a second
   const doc = store.read('child', 423).doc;
   const expected = new Date(Date.parse(doc.private.worked_at) + 8 * 60 * 60 * 1000).toISOString().slice(0, 16).replace('T', ' ');
   const parent = github.issues.get(421).body;
-  assert.ok(parent.includes(`|Issue 423|#423|WORKING · IN PROGRESS|PR #540 open: checks or review|${expected}|`), 'the parent shows the task\'s last real work (its lifecycle and PR), whatever bookkeeping the pass wrote');
+  assert.ok(parent.includes(`|Issue 423|#423|WORKING · IN PROGRESS · 1 lane|PR #540 open: checks or review; quiet since ${expected} SGT|${expected}|`), 'the parent shows the task\'s last real work (its lifecycle and PR), whatever bookkeeping the pass wrote');
   assert.equal(patchCount(github, 421) - before, 1, 'the parent is edited once in this pass');
   const writes = { commits: github.commits, mutations: github.mutations() };
   assert.equal(reconciler().run({ apply: true }).summary, 'No changes');
@@ -1180,7 +1180,7 @@ test('recovering a parent-owned PR link intent preserves the NOW task time', () 
   assert.deepEqual(doc.pending_effects, []);
   const expected = new Date(Date.parse(doc.private.worked_at) + 8 * 60 * 60 * 1000).toISOString().slice(0, 16).replace('T', ' ');
   const parent = github.issues.get(421).body;
-  assert.ok(parent.includes(`|Issue 423|#423|WORKING · IN PROGRESS|PR #540 open: checks or review|${expected}|`));
+  assert.ok(parent.includes(`|Issue 423|#423|WORKING · IN PROGRESS · 1 lane|PR #540 open: checks or review; quiet since ${expected} SGT|${expected}|`));
   assert.equal(patchCount(github, 421) - before, 0, 'recovery needs no unchanged parent edit');
   assert.deepEqual(store.read('parent', 421).doc.pending_effects, []);
   assert.equal(patchCount(github, 540), prPatches + 1, 'the landed PR link write is not replayed');
@@ -1451,7 +1451,7 @@ test('a moved PR head marks evidence STALE_HEAD and updates both projections tog
   assert.match(parentBlock, new RegExp(`423:${doc.revision}\\b`));
   assert.match(childBlock, new RegExp(`child=423@${doc.revision} -->`));
   assert.match(childBlock, /^\|[^|]*\|#540\|OPEN\b[^|]*\|-\|$/m, 'the open PR leads the PR GRAPH; GitHub shows its head');
-  assert.match(parentBlock, /^\|Issue 423\|#423\|WORKING · IN PROGRESS\|Progress: 0\/1, PR #540 open: checks or review\|-\|\d+\|$/m, 'an open PR in checks or review is work in progress, with no live gate session');
+  assert.match(parentBlock, /^\|Issue 423\|#423\|WORKING · IN PROGRESS · 1 lane\|Progress: 0\/1, Checks running: PR #540\|-\|\d+\|$/m, 'an open PR in checks or review is work in progress, with no live gate session');
 });
 
 test('a body edited between read and write is held, then completed on the next pass with the edit kept', () => {

@@ -231,11 +231,11 @@ const titles = working => working.map(entry => entry.title || '(no title)').join
 // How the controller starts the waiter, one home for every text that asks for it.
 const startStep = () => `Start the waiter now, as a background command of the Bash tool (run_in_background true) on its own, exactly: \`node "${WAITER.replace(/\\/g, '/')}"\`. It ends when one returns, which opens a turn here; read its output then.`;
 
-// The entry while sessions this chat started are at work (`working`) and no waiter runs among the host's `tasks`
-// (the turn end's background_tasks).
-function waiterOwed(working, tasks) {
+// The entry while sessions this chat started are at work (`working`), or wait for something else `doing` names, and no
+// waiter runs among the host's `tasks` (the turn end's background_tasks).
+function waiterOwed(working, tasks, doing = 'at work') {
   if (!working.length || (Array.isArray(tasks) ? tasks : []).some(task => task?.status === 'running' && String(task.command).includes(path.basename(WAITER)))) return [];
-  return [{ key: `watch:${working.map(entry => entry.session).sort().join(',')}`, section: 'watch', daily: true, text: `${working.length} at work: ${titles(working)}` }];
+  return [{ key: `watch:${working.map(entry => entry.session).sort().join(',')}`, section: 'watch', daily: true, text: `${working.length} ${doing}: ${titles(working)}` }];
 }
 
 module.exports = Object.freeze({ continuation, movedChat, recordMoved, recordProof, recordStartedBy, rewindAncestors, sessionFiles, startStep, startedBySession, titles, waiterOwed, MAX_EDGES, MAX_RECORD_BYTES, MAX_STEPS });

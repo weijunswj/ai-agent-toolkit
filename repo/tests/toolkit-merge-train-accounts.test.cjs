@@ -188,7 +188,7 @@ test('build: never stacks onto a teammate\'s open train, by --onto or a manifest
 // The sweep's landing findings (programme-state.cjs boardingOf through a real refresh pass on a fake
 // GitHub): LAND_DUE and TRAIN_BOARD_DUE only for our own pull requests and from our own verdicts.
 // `bindingExtra`: more binding keys (min_toolkit, for a finding code older copies refuse).
-function sweep(bindingExtra = {}) {
+function sweep(bindingExtra = {}, docs = []) {
   const repository = 'acme/app';
   const github = new FakeGitHub({ repository, store: 'acme/state-store' });
   github.login = 'owner';
@@ -202,7 +202,11 @@ function sweep(bindingExtra = {}) {
   });
   github.addIssue(421, { body: '## CURRENT\n' });
   const store = new state.StateStore({ transport: github, store: binding.store, now: () => new Date(github.clock).toISOString(), toolkitVersion: '3.9.0' });
-  store.write('parent', 421, state.claimDocument(state.newParent({ repository, parentIssue: 421, outcomes: [] }), { session: 'controller-1', prefix: 'INT-TK421-' }, {}), { sha: null, previous: null });
+  store.write('parent', 421, state.claimDocument(state.newParent({ repository, parentIssue: 421, outcomes: docs.map(({ issue }, index) => ({ issue, class: 'COMMITTED', parent: 421, order: index + 1 })) }), { session: 'controller-1', prefix: 'INT-TK421-' }, {}), { sha: null, previous: null });
+  for (const { issue, change } of docs) {
+    github.addIssue(issue, { parent: 421 });
+    store.write('child', issue, change(state.newChild({ repository, outcome: { issue, class: 'COMMITTED', parent: 421, order: 1 } })), { sha: null, previous: null });
+  }
   const check = (status, conclusion) => [{ __typename: 'CheckRun', name: 'validate', status, conclusion, completedAt: status === 'COMPLETED' ? '2026-12-11T08:00:00Z' : null, databaseId: 1,
     checkSuite: { app: { databaseId: 15368 }, workflowRun: { event: 'pull_request', file: { path: '.github/workflows/validate.yml' } } }, isRequired: false }];
   const fx = { github, GREEN: check('COMPLETED', 'SUCCESS'), RUNNING: check('IN_PROGRESS', null), refuseUser: () => { userRefused = true; } };
@@ -343,6 +347,44 @@ test('cloud sweep: acts for the repository owner when it is a user account; an o
     assert.deepEqual(run(options).open('LAND_DUE'), [], `${what}: nothing is judged`);
     assert.deepEqual(run({ ...options, raised: true }).open('LAND_DUE'), [8], `${what}: a raised finding is held, never cleared`);
   }
+});
+
+// #1808 row 259 (22 Dec 2026): the board of an organisation's repository said "Merge or fix due (ACCOUNT_UNREAD)" on every
+// reviewed pull request, since its cloud sweep acts for no user account. Each cell now reads the verdict the pull
+// request's own author wrote; the landing findings stay held, and another account's verdict still counts for nothing.
+const reviewed = (issue, number) => ({ issue, change: doc => ({ ...doc, lifecycle: 'ACTIVE', pr: { ...doc.pr, number, state: 'OPEN', head: sha(number) },
+  review: { ...doc.review, state: 'PASSED', verdicts: [{ reviewer: 'reviewer-1', head: sha(number), verdict: 'PASSED' }] } }) });
+test('red-first (row 259): an organisation\'s cloud sweep says "Merge due" and "Fix due" as the controller\'s own pass does, and no board line shows an internal code', () => {
+  const world = () => {
+    const fx = sweep({}, [reviewed(11, 8), reviewed(12, 9), reviewed(13, 10)]);
+    fx.github.repos.get('acme/app').owner.type = 'Organization';
+    fx.github.login = ME;
+    for (const [number, issue] of [[8, 11], [9, 12], [10, 13]]) fx.pr(number, { by: ME, body: `Change.\n\nBump: patch\nUAT: NOT_REQUIRED (internal)\n\nRefs #${issue}` });
+    fx.pass(8, ME);
+    fx.github.addComment(9, { body: `Toolkit-G2: PASS ${sha(9)} tier=NORMAL\n${G2_STAMP}\nLows: 1\nMediums: 0`, login: ME, association: 'COLLABORATOR' });
+    // The only verdict on #10 a teammate wrote, listing a fix: it decides nothing.
+    fx.github.addComment(10, { body: `Toolkit-G2: PASS ${sha(10)} tier=NORMAL\n${G2_STAMP}\nLows: 1\nMediums: 0`, login: MATE, association: 'COLLABORATOR' });
+    return fx;
+  };
+  const steps = fx => fx.github.issues.get(421).body.split('\n').filter(line => /^\|Issue 1\d\|/.test(line)).map(line => /(?:Merge|Fix|Merge or fix) due[^|;<]*/.exec(line)?.[0].trim() ?? line);
+  const own = world();
+  own.run();
+  const cloud = world();
+  cloud.cloud('acme');
+  assert.deepEqual(steps(cloud), ['Merge due: PR #8', 'Fix due: PR #9 (its G2 PASS lists fixes)', 'Merge due: PR #10']);
+  assert.deepEqual(steps(cloud), steps(own), 'the same words on both');
+  assert.deepEqual([own.open('LAND_DUE'), cloud.open('LAND_DUE')], [[8], []], 'the landing findings stay the controller\'s');
+  // Its verdict read fails, or a bot opened the pull request: words, never a code.
+  const refused = world();
+  const request = refused.github.request;
+  refused.github.request = (method, endpoint, body) => (endpoint === 'graphql' && /headRefName baseRefName body files\(/.test(body?.query || '') ? { status: 502, json: null } : request(method, endpoint, body));
+  refused.cloud('acme');
+  const bot = world();
+  bot.github.prs.get(8).author = 'renovate[bot]';
+  bot.cloud('acme');
+  for (const [what, fx] of [['cloud', cloud], ['unread', refused], ['bot', bot]]) assert.doesNotMatch(fx.github.issues.get(421).body, /ACCOUNT_UNREAD|GITHUB_|HTTP_|\(([A-Z]+_)+[A-Z]+\)/, what);
+  assert.match(steps(bot)[0], /^Merge or fix due: PR #8 \(its G2 verdict could not be read this time\)$/);
+  assert.match(steps(refused)[0], /^Merge or fix due: PR #8 \(its G2 verdict could not be read this time\)$/);
 });
 
 // PR 2073 G2 M1: the cloud sweep of an organisation's repository reads no login, so it judges none of a

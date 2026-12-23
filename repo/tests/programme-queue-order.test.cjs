@@ -101,7 +101,7 @@ test('red-first (INT-TK421-1783): a blocked 3 sits between a running 2 and a run
   for (const issue of [12, 14]) f.mutate(issue, doc => state.assignGate(doc, { assignment: `g1-${issue}`, role: 'G1', now: new Date(epoch).toISOString() }));
   f.mutate(13, () => ({ blockers: ['task #17: lands first'] }));
   f.run();
-  const page = ['#11 QUEUED 1', '#12 WORKING · IN PROGRESS 2', '#13 BLOCKED 3', '#14 WORKING · IN PROGRESS 4', '#15 ON HOLD 5', '#16 NEXT UP 6', '#17 QUEUED 7', '#18 COMPLETED -'];
+  const page = ['#11 QUEUED 1', '#12 WORKING · IN PROGRESS · 1 lane 2', '#13 BLOCKED 3', '#14 WORKING · IN PROGRESS · 1 lane 4', '#15 ON HOLD 5', '#16 NEXT UP 6', '#17 QUEUED 7', '#18 COMPLETED -'];
   assert.deepEqual(f.queue(), page);
   const current = f.github.issues.get(1).body.split('**In progress**')[1].split('\n\n')[0].trim().split('\n');
   assert.deepEqual(current.map(line => line.split(' ')[1]), ['#12', '#14'], 'the In progress list in the same order');
@@ -149,7 +149,7 @@ test('red-first: a task keeps its number through every status until it closes', 
   const shown = () => { f.run(); return f.queue().find(line => line.startsWith('#3 ')); };
   assert.equal(shown(), '#3 QUEUED 2');
   f.mutate(3, doc => state.assignGate(doc, { assignment: 'g1-a1', role: 'G1', now: new Date(epoch).toISOString() }));
-  assert.equal(shown(), '#3 WORKING · IN PROGRESS 2');
+  assert.equal(shown(), '#3 WORKING · IN PROGRESS · 1 lane 2');
   f.mutate(3, () => ({ ...state.newChild({ repository: 'example.test/app', outcome: { issue: 3 } }), lifecycle: 'ACTIVE', blockers: ['task #4: lands first'] }));
   assert.equal(shown(), '#3 BLOCKED 2', 'a blocked task keeps and shows its number');
   f.mutate(3, () => ({ lifecycle: 'HOLD', blockers: [] }));
@@ -314,10 +314,10 @@ test('the page lists every status by queue number: a gate starting over a note, 
   f.mutate(6, () => ({ blockers: ['task #2: lands first'] }));
   f.run();
   assert.deepEqual(f.rows().map(([issue, status, waiting]) => `${issue} ${status} ${waiting}`), ['#2 QUEUED -', '#3 NEXT UP Agent: UAT on PR #33 owed, not started',
-    '#4 AWAITING SIGN-OFF Controller: close it', '#5 WORKING · IN PROGRESS G1 starting', '#6 BLOCKED Blocked: task #2: lands first']);
+    '#4 WORKING · IN PROGRESS · 0 lanes Sign-off due: Controller: close it', '#5 WORKING · IN PROGRESS · 1 lane G1 starting', '#6 BLOCKED Blocked: task #2: lands first']);
   const current = f.github.issues.get(1).body.split('**In progress**')[1].split('\n\n')[0];
-  assert.deepEqual(current.trim().split('\n').map(line => line.split(' ')[1]), ['#5'], 'only work a session is at leaves the holds');
-  assert.match(f.github.issues.get(1).body, /Holds: 3 /, 'the sign-off, the owed agent UAT and the blocked task are holds');
+  assert.deepEqual(current.trim().split('\n').map(line => line.split(' ')[1]), ['#4', '#5'], 'the two rows the graph shows in progress');
+  assert.match(f.github.issues.get(1).body, /Holds: 2 /, 'the owed agent UAT and the blocked task are holds');
 });
 
 test('the same state always gives the same bytes, whatever order the catalogue lists its tasks in', () => {
@@ -340,14 +340,14 @@ test('red-first: the lowest number that can start wins over a started task; one 
   const f = fixture([{ issue: 2, after: [9] }, { issue: 3 }, { issue: 4 }, { issue: 5, after: [2] }, { issue: 9, lifecycle: 'ACTIVE' }]);
   f.run();
   assert.deepEqual(f.rows().map(([issue, status, waiting]) => `${issue} ${status} ${waiting}`),
-    ['#2 QUEUED waits on #9', '#3 QUEUED -', '#4 QUEUED -', '#5 QUEUED waits on #2', '#9 NEXT UP Nobody on it']);
+    ['#2 QUEUED Not started, waits on #9', '#3 QUEUED -', '#4 QUEUED -', '#5 QUEUED Not started, waits on #2', '#9 NEXT UP Nobody on it']);
   const { parent, children, facts } = boardOf(f);
   const queue = state.explainQueue(parent, children, facts);
   assert.deepEqual(queue.rows.map(row => [row.number, row.issue, row.band, row.waits]),
     [[1, 2, 'QUEUED', true], [2, 3, 'QUEUED', false], [3, 4, 'QUEUED', false], [4, 5, 'QUEUED', true], [5, 9, 'NEXT UP', false]]);
   assert.equal(queue.next, 3, 'number 2 starts before the started number 5');
   assert.equal(state.freeLanePick(parent, children, facts), 3, 'the free-lane line takes the same one');
-  assert.equal(queue.rows[0].why, 'waits (waits on #9), after #9');
+  assert.equal(queue.rows[0].why, 'waits (Not started, waits on #9), after #9');
   assert.equal(state.explainQueue(parent, children, facts, { lanesFree: 1 }).next, 3, 'a started task nobody is on holds no lane');
   assert.equal(state.explainQueue(parent, children, facts, { lanesFree: 0 }).next, null, 'and starts in none when none is free');
   // Once #9 closes, number 1 can start.
@@ -406,7 +406,7 @@ test('a never-started task listing a blocker (shaped like #1223) keeps its numbe
   const f = fixture([{ issue: 2 }, { issue: 3 }, { issue: 4 }]);
   f.mutate(2, () => ({ blockers: ['owner #2 after 2026-12-09: Projects scheduled tasks stay paused'] }));
   f.run();
-  assert.deepEqual(f.rows().map(([issue, , waiting]) => `${issue} ${waiting}`), ['#2 Blocked: owner #2 after 2026-12-09: Projects scheduled tasks stay paused', '#3 -', '#4 -']);
+  assert.deepEqual(f.rows().map(([issue, , waiting]) => `${issue} ${waiting}`), ['#2 Not started, waits on owner #2 after 2026-12-09: Projects scheduled tasks stay paused', '#3 -', '#4 -']);
   const { parent, children, facts } = boardOf(f);
   assert.equal(state.explainQueue(parent, children, facts).next, 3);
 });
@@ -426,7 +426,7 @@ test('a finished prerequisite is met; one already started (NOW) is not, so the d
   const f = fixture([{ issue: 2, after: [4, 5] }, { issue: 3 }, { issue: 4, lifecycle: 'ACTIVE' }, { issue: 5, lifecycle: 'DONE' }]);
   f.run();
   assert.deepEqual(issuesOf(f.rows()), [2, 3, 4, 5]);
-  assert.equal(f.rows().find(([issue]) => issue === '#2')[2], 'waits on #4');
+  assert.equal(f.rows().find(([issue]) => issue === '#2')[2], 'Not started, waits on #4');
   const g = fixture([{ issue: 2, after: [5] }, { issue: 3 }, { issue: 5, lifecycle: 'DONE' }]);
   g.run();
   assert.deepEqual(issuesOf(g.rows()), [2, 3, 5], 'a finished prerequisite leaves the dependent in its own place');
@@ -521,7 +521,7 @@ test('show --queue lists the pull request cycles running against this computer\'
     return json ? JSON.parse(out) : out;
   };
   const cycles = [{ issue: 2, slice: null, role: 'G1', assignment: 'g1-2-x', pr: null, head: null, quiet: false }, { issue: 3, slice: null, role: null, assignment: null, pr: 33, head: null, quiet: false }];
-  assert.deepEqual(show(2, true).lanes, { cycles, live: 2, cloud: false, unseen: '', passed: [] });
+  assert.deepEqual(show(2, true).lanes, { cycles, blocked: [], live: 2, cloud: false, unseen: '', passed: [] });
   assert.equal(show(2, true).queue.next, null, 'the open pull request of #3 holds its lane until it merges or closes');
   // #2 is at work, so the next free lane goes to another conflict-free slice of it first, then #4 (#1808 row 181).
   assert.deepEqual((({ next, more, then }) => [next, more, then])(show(3, true).queue), [2, true, 4]);
@@ -656,7 +656,7 @@ test('show --queue says "can start" on each task that can, whatever its `after` 
   const queue = state.explainQueue(parent, children, facts);
   assert.equal(queue.next, 2);
   assert.deepEqual(queue.rows.map(row => [row.issue, row.why]), [[2, 'can start (after #3 does not hold it)'], [3, 'can start'], [4, 'can start (after #5 does not hold it)'], [5, 'can start (after #4 does not hold it)'],
-    [6, 'can start (after #7 does not hold it)'], [8, 'waits (waits on #3), after #3'], [9, 'no queue number yet, never picked, after #7']]);
+    [6, 'can start (after #7 does not hold it)'], [8, 'waits (Not started, waits on #3), after #3'], [9, 'no queue number yet, never picked, after #7']]);
 });
 
 test('#1467 row 173: every place that tells the controller about queue numbers says the owner agrees before an open task\'s number changes', () => {
@@ -691,7 +691,7 @@ test('show --queue lists every open task by its number with whether it can start
   assert.equal(cli.main(['show', '--queue', '--json'], deps), 0);
   const result = JSON.parse(out);
   assert.equal(result.queue.next, 6, 'the lowest number that can start: 1 and 2 wait on #9');
-  assert.deepEqual(result.queue.rows.map(row => [row.number, row.issue, row.why]), [[1, 8, 'waits (waits on #9), after #9'], [2, 3, 'waits (waits on #9), after #9'], [3, 6, 'can start'], [4, 5, 'can start'],
+  assert.deepEqual(result.queue.rows.map(row => [row.number, row.issue, row.why]), [[1, 8, 'waits (Not started, waits on #9), after #9'], [2, 3, 'waits (Not started, waits on #9), after #9'], [3, 6, 'can start'], [4, 5, 'can start'],
     [5, 2, 'can start'], [6, 7, 'can start'], [7, 9, 'can start'], [8, 4, 'can start'], [null, 11, 'no queue number yet, never picked']]);
   assert.deepEqual(result.queue.problems, { missing: [11], shared: [] });
   out = '';
