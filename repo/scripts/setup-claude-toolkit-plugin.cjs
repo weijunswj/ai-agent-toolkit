@@ -577,11 +577,12 @@ function verifyBudgetMs(explicitCommand = '') {
 }
 
 // Worst-case wall-clock budget for one full `--write` run. Each mutation
-// phase may take its verification deadline plus one in-flight plugin list
-// call that started just before the deadline expired. This is a ceiling for
-// the orchestrator's outer timeout, not an expected duration.
+// phase may take its verification deadline, one in-flight plugin list call
+// that started just before the deadline expired, and the one read after the
+// deadline that follows a read begun before the command ended. This is a
+// ceiling for the orchestrator's outer timeout, not an expected duration.
 function writeBudgetMs(explicitCommand = '') {
-  const mutationPhase = mutationDeadlineMs() + commandTimeoutMs();
+  const mutationPhase = mutationDeadlineMs() + 2 * commandTimeoutMs();
   return resolutionBudgetMs(explicitCommand) // full CLI candidate resolution
     + commandTimeoutMs() // initial plugin list
     + mutationPhase // in-place plugin update + state polling
@@ -687,6 +688,7 @@ class ClaudePluginMutationOperation {
   // command left. An earlier read may predate the command's effect, and a command still running at the
   // deadline leaves none (its state is unknown).
   #stateAfterExit = null;
+  #lastReadAfterExit = false;
 
   constructor(command, mutationArgs, options = {}) {
     this.#command = command; this.#mutationArgs = mutationArgs; this.#options = options;
@@ -718,6 +720,7 @@ class ClaudePluginMutationOperation {
   async #pollOnce() {
     const options = this.#options;
     const afterExit = Boolean(this.#childExit || this.#childError);
+    this.#lastReadAfterExit = afterExit;
     try {
       const pluginList = runClaudeJson(this.#command, ['plugin', 'list', '--json']);
       this.#lastListError = null;
@@ -771,13 +774,22 @@ class ClaudePluginMutationOperation {
     this.#startedAt = Date.now();
     const startFailure = this.#start();
     if (startFailure) return startFailure;
+    let readAtLimit = false;
     for (;;) {
       const verified = await this.#pollOnce();
       if (verified) return verified;
       const childFailure = this.#childFailure();
       if (childFailure) return childFailure;
       const remainingMs = this.#deadlineMs - (Date.now() - this.#startedAt);
-      if (remainingMs <= 0) break;
+      if (remainingMs <= 0) {
+        // A slow plugin list can outlast the deadline, and the command can land its change while that read
+        // is under way. A read begun before the command ended may show the state from before the change, so
+        // read once more, first letting an exit that happened during the synchronous read be seen.
+        if (readAtLimit || this.#lastReadAfterExit) break;
+        readAtLimit = true;
+        await new Promise((resolve) => setImmediate(resolve));
+        continue;
+      }
       // Every wait is capped to the remaining deadline so an oversized poll
       // interval can never keep this helper asleep past its advertised
       // deadline; after the last partial wait the loop performs one final
