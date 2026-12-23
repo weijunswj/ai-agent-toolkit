@@ -85,6 +85,14 @@ class StandingYes {
 
   spend(kind) { if (this.#yesTo(kind)) this.#record(kind, null); }
 
+  // Notes what a yes of theirs just wrote, and how to undo it, and gives what was written since `at`: an answer another chat
+  // was still asked for says so, never that nothing was written (#1546 row 220).
+  wrote(what, undo) {
+    if (!this.#id) return;
+    try { records.recordWrote(this.#registryOptions, this.#id, { what, undo }); } catch { /* not saved: another chat's no says less */ }
+  }
+  wroteSince(at) { return this.#id ? records.wroteOf(this.#registryOptions, this.#id).filter(entry => entry.at > at) : []; }
+
   // Whether a saved yes covers `offer` as it stands now: 'stands', 'waits' (the offer is smaller only because
   // part of what the yes covers could not be read, `unread`) or null. A yes to anything else is dropped here,
   // so what is offered now is asked once.
@@ -111,6 +119,12 @@ class StandingYes {
     if (!this.#id) return;
     try { records.recordYes(this.#registryOptions, this.#id, kind, yes); } catch { /* not saved: the owner is asked again */ }
   }
+}
+
+// What the owner is told of what their yeses wrote (StandingYes.wroteSince), after `lead`; [] where that is nothing.
+function writtenLines(written, lead) {
+  const all = key => [...new Set(written.map(entry => entry[key]))].join('; ');
+  return written.length ? [`${lead}, your yes in another chat or in your own terminal went ahead. What was written: ${all('what')}.`, `To undo it: ${all('undo')}.`] : [];
 }
 
 // The offers of a summary (`facts`) the owner already said yes to (`yes`): { facts, kinds, waits }, `facts` with none of
@@ -161,4 +175,4 @@ class LastShown {
   }
 }
 
-module.exports = Object.freeze({ LastShown, STANDS, YESES, StandingYes, settled, yesIn });
+module.exports = Object.freeze({ LastShown, STANDS, YESES, StandingYes, settled, writtenLines, yesIn });

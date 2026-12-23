@@ -1,7 +1,8 @@
 'use strict';
 
-// When a question about an owner's answer has to stay open, and when not (#1546 rows 186 and 190 to 193): a tap, the order
-// things were said in, a read that fails, a question not answered yet, and a folder nothing can be saved in. Real prompt
+// When a question about an owner's answer has to stay open, and when not (#1546 rows 186, 190 to 193 and 220): a tap, the
+// order things were said in, a read that fails, a question not answered yet, a folder nothing can be saved in, and a yes
+// in another chat. Real prompt
 // check, real commands, a fixture GitHub that records every write. What the words of an answer mean is
 // toolkit-governance-owner-phrases.test.cjs's.
 
@@ -11,7 +12,7 @@ const path = require('node:path');
 const test = require('node:test');
 
 const { userStateDirectory } = require('../scripts/toolkit-user-state.cjs');
-const { answers, otherChat, run, says, SESSION } = require('./support/governance-summary-fixture.cjs');
+const { QUIET, answers, askAgain, fixture, inChat, otherChat, run, says, SESSION } = require('./support/governance-summary-fixture.cjs');
 const { agreed, quoted, removeChat, repository, send, STILL } = require('./support/governance-later-words-fixture.cjs');
 const { runProbe } = require('./support/probe-runner.cjs');
 
@@ -130,4 +131,108 @@ test('red-first: where nothing in the user-state folder can be changed, a yes th
     assert.deepEqual(github.writes, []);
     assert.match(out, /^You said yes to the GitHub settings fix, and Toolkit cannot tell whether you wrote more since\. Nothing was written\./m);
   } finally { unlock(); }
+});
+
+// ---- row 220: after that folder can be written again ----
+
+// The owner's `words` while nothing in Toolkit's folder can be changed; `ran` is setup run meanwhile.
+async function whileLocked(ctx, words, ran) {
+  const unlock = lock(userStateDirectory(ctx.registryOptions));
+  try {
+    if (words) says(ctx, words);
+    if (ran) await run(ctx, ['setup']);
+  } finally { unlock(); }
+}
+test('red-first: words said while nothing could be saved are not lost: the first setup after it asks once more before it writes', async t => {
+  for (const ran of [false, true]) {
+    const { ctx, github } = await agreed(t);
+    await whileLocked(ctx, 'cancel that', ran);
+    const { out } = await run(ctx, ['setup']);
+    assert.deepEqual(github.writes, [], out);
+    assert.match(out, /^You said yes to the GitHub settings fix, and Toolkit cannot tell whether you wrote more since\. Nothing was written\.$/m);
+    assert.match(out, STILL);
+    assert.doesNotMatch((await answers(ctx, 'A')).out, STILL, 'asked once');
+    assert.equal(github.writes.length, 1);
+  }
+  // The same for an answer kept for a read that failed.
+  const { ctx, github, load } = repository(t);
+  await run(ctx, ['setup']);
+  load.busy = true;
+  await answers(ctx, '1A');
+  await whileLocked(ctx, 'cancel that', false);
+  load.busy = false;
+  assert.match((await run(ctx, ['setup'])).out, STILL);
+  assert.deepEqual(github.writes, []);
+});
+
+test('control: a yes that stands is used at once after a time in which nothing was said, and an answer given after it is not asked about', async t => {
+  const quiet = await agreed(t);
+  await whileLocked(quiet.ctx, null, false);
+  assert.doesNotMatch((await run(quiet.ctx, ['setup'])).out, STILL);
+  assert.equal(quiet.github.writes.length, 1);
+  const { ctx, github } = repository(t);
+  await run(ctx, ['setup']);
+  await whileLocked(ctx, 'morning', false);
+  assert.doesNotMatch((await answers(ctx, '1A')).out, STILL);
+  assert.equal(github.writes.length, 1);
+});
+
+// ---- row 220: an answer after another chat's yes ----
+
+const OTHER = 'session-other';
+const DONE = /^Not done here, but it was already done: since Toolkit asked, your yes in another chat or in your own terminal went ahead\. What was written: the "Toolkit: protected default branch" ruleset on the default branch, added\.$/m;
+const UNDO = /^To undo it: change it back on GitHub\. Where on GitHub: the repository's Settings, then Rules, then Rulesets/m;
+test('red-first: a B after the A in another chat says what was already written and how to undo it', async t => {
+  const { ctx, github } = await agreed(t);
+  says(ctx, 'thanks');
+  assert.match((await run(ctx, ['setup'])).out, STILL);
+  assert.match((await run(otherChat(ctx, OTHER), ['setup'])).out, STILL);
+  await answers(ctx, 'A');
+  assert.equal(github.writes.length, 1);
+  const { out } = await answers(ctx, 'B', OTHER);
+  assert.match(out, DONE);
+  assert.match(out, UNDO);
+  assert.doesNotMatch(out, /nothing was written/i);
+  assert.equal(github.writes.length, 1);
+});
+
+test('red-first: the same for a 1A or a 1B to the table another chat already answered', async t => {
+  for (const said of ['1A', '1B']) {
+    const { ctx, github } = repository(t);
+    await run(ctx, ['setup']);
+    otherChat(ctx, OTHER);
+    await answers(ctx, 'toolkit governance', OTHER);
+    await run(inChat(ctx, OTHER), ['setup']);
+    await answers(ctx, '1A');
+    assert.equal(github.writes.length, 1);
+    const { out } = await answers(ctx, said, OTHER);
+    assert.match(out, /^Since Toolkit showed it, your yes in another chat or in your own terminal went ahead\. What was written: the "Toolkit: protected default branch" ruleset/m);
+    assert.match(out, UNDO);
+    assert.equal(github.writes.length, 1);
+  }
+});
+
+test('red-first: a pull request another chat prepared is named, with how to undo it', async t => {
+  const ctx = fixture(t, { quiet: true, minToolkit: '0.1.0' }), pull = { number: 12, url: 'https://github.com/toolkit-test-fixture/card/pull/12' };
+  ctx.cli = { ...QUIET, switchTransport: { openProgrammeUpdate: () => null, openRefresh: () => null, publishProgrammeUpdate: () => pull } };
+  await run(ctx, ['setup']);
+  otherChat(ctx, OTHER);
+  await answers(ctx, 'toolkit governance', OTHER);
+  await run(inChat(ctx, OTHER), ['setup']);
+  assert.match((await send(ctx, says(ctx, '1A next sprint', OTHER), '1A', OTHER)).out, STILL);
+  await answers(ctx, '1A');
+  const { out } = await answers(ctx, 'B', OTHER);
+  assert.match(out, /What was written: a pull request for the programme file update, https:\/\/github\.com\/toolkit-test-fixture\/card\/pull\/12\.$/m);
+  assert.match(out, /^To undo it: close that pull request without merging it\.$/m);
+});
+
+test('control: a B with nothing written elsewhere says nothing was written, also after an earlier yes was done', async t => {
+  const { ctx, github } = await agreed(t);
+  await run(ctx, ['setup']);
+  assert.equal(github.writes.length, 1);
+  github.own = null;
+  askAgain(ctx);
+  await run(ctx, ['setup']);
+  assert.match((await send(ctx, says(ctx, '1A, but wait'), '1A')).out, STILL);
+  assert.match((await answers(ctx, 'B')).out, /^Not done: nothing was written\.$/m);
 });

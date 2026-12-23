@@ -496,7 +496,7 @@ function chosenRepositories(answer, listed) {
   const text = trimmed.replace(/ +/g, ' ');
   const lower = text.toLowerCase();
   const card = '(?:1(?: ?\\. ?| )?)?';
-  if (new RegExp(`^(?:${card}a(?: \\(turn off all\\))?|turn off all|all)$`).test(lower)) return [...listed];
+  if (new RegExp(`^(?:${card}a(?: \\(turn off all\\))?|turn off (?:them )?all|turn (?:them|them all|all) off|all)$`).test(lower)) return [...listed];
   if (new RegExp(`^(?:${card}c(?: \\(keep all on\\))?|keep all on|keep all|none)$`).test(lower)) return [];
   const lettered = new RegExp(`^(?:${card}b(?: \\(choose which\\))?|choose which)(?:[ .,:;]+|$)`).exec(lower);
   const words = text.slice(lettered ? lettered[0].length : 0).split(/[\s,;]+/).map(word => word.replace(/[.:!)]+$/, '')).filter(word => word && !/^and$/i.test(word));
@@ -577,7 +577,8 @@ async function turnOffChosen(removal, args, governed, { log, deps, turnoff, envi
   const transport = deps.transport || new (require('./toolkit-governance-proposal.cjs').GitHubProposalTransport)();
   const records = deps.records || new turnoff.TurnOffRecords({ registryOptions });
   const lines = ['**Turn governance off first**'], opened = [], stopped = [];
-  const under = { mark: entry.words ?? null, chosen: parse(answer()), parse, first: answer(), to: [reference, entry.question], asked: entry.question, confirmed: entry.confirmed, sender: entry.sender };
+  // A plain yes to that question is all of them; it marks no choice as its pick.
+  const under = { mark: entry.words ?? null, chosen: parse(answer()), parse, plain: { chosen: parse('A'), marked: false }, first: answer(), to: [reference, entry.question], asked: entry.question, confirmed: entry.confirmed, sender: entry.sender };
   const bare = [], done = [];
   let more = null;
   for (const name of chosen) {

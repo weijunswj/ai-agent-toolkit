@@ -272,6 +272,37 @@ test('red-first: the turn-off card\'s A with more words around it takes no rules
   assert.ok(w.events.length > 0);
 });
 
+// Row 228: the card reads an answer like any other question.
+test('red-first: the turn-off card and remove toolkit take no answer that puts it off or asks about it, and take a short yes at once', async t => {
+  for (const [message, writes] of [['turn it off next sprint', false], ['explain it', false], ['yes, turn it off', true]]) {
+    const { ctx, w, send } = shared(t);
+    await cli(ctx, w, ['off']);
+    const { out } = await send(heard(ctx, message, SESSION), 'A');
+    assert.equal(w.events.length > 0, writes, message);
+    assert.equal(askedOnce(out), !writes, out);
+  }
+  for (const [message, off] of [['turn them off next sprint', []], ['explain it', []], ['your pick', []], ['turn them all off please', NAMES]]) {
+    const { w, says, send } = removing(t);
+    const { out } = await send(says(message), 'A');
+    assert.deepEqual(touched(w), off, message);
+    assert.equal(askedOnce(out), !off.length, out);
+  }
+});
+
+// Row 220: the question whether an A still goes ahead is open in two chats.
+test('red-first: a B after the A in another chat turned governance off says so and how to undo it', async t => {
+  const { ctx, w, send } = shared(t);
+  for (const session of [OTHER, SESSION]) {
+    await cli(ctx, w, ['off'], inChat(session));
+    assert.ok(askedOnce((await send(heard(ctx, 'A next sprint', session), 'A', session)).out));
+  }
+  await send(heard(ctx, 'A', SESSION), 'A');
+  assert.ok(w.events.length > 0);
+  const { out } = await send(heard(ctx, 'B', OTHER), 'B', OTHER);
+  assert.match(out, /^Not done here, but it was already done: .*What was written: Toolkit's rulesets taken off, and the turn-off pull request https:\/\/github\.com\/example-owner\/example-repo\/pull\/9\.$/m);
+  assert.match(out, /^To undo it: close that pull request without merging it, then say toolkit governance, which offers to put the rulesets back\.$/m);
+});
+
 test('control: with nothing said since, the printed publish command still turns governance off', async t => {
   const { w, publish } = await interrupted(t);
   const { code, out, err } = await publish();
