@@ -78,7 +78,7 @@ test('land refuses a train pull request that is not based on the default branch,
   assert.equal(result.ok, true, JSON.stringify(result));
   const live = path.join(f.root, 'land.json');
   const land = (base, extra = { default_branch: 'main' }) => {
-    fs.writeFileSync(live, JSON.stringify({ ...extra, pulls: [], ...checkFacts.live(result.head, checkFacts.GREEN),
+    fs.writeFileSync(live, JSON.stringify({ ...extra, pulls: [], merge_states: { 50: 'clean' }, ...checkFacts.live(result.head, checkFacts.GREEN),
       50: { state: 'OPEN', head: result.head, body: MEMBER_BODY, ...(base === undefined ? {} : { base }) }, 1: { state: 'OPEN', head: one, body: MEMBER_BODY, base: 'main' } }));
     return run(f, 'land', '--manifest', out, '--pr', '50', '--head', result.head, '--main', 'main', '--live', live);
   };

@@ -95,7 +95,7 @@ test('land refuses while the ejected pull request points at any commit the train
   const { out } = built(f, [f.member(1, one), f.member(2, two)]);
   const ejected = train.run(['eject', '--manifest', out, '--branch', 'toolkit-train/one', '--pr', '2', '--reason', 'failed review', '--main', 'main'], f.repo, f.opts);
   const live = path.join(f.root, 'live.json');
-  fs.writeFileSync(live, JSON.stringify({ default_branch: 'main', ...checkFacts.live(ejected.head, checkFacts.GREEN), 70: { state: 'OPEN', base: 'main', head: ejected.head, body: MEMBER_BODY }, 1: { state: 'OPEN', head: one, body: MEMBER_BODY }, 2: { state: 'OPEN', head: early, body: MEMBER_BODY } }));
+  fs.writeFileSync(live, JSON.stringify({ default_branch: 'main', ...checkFacts.live(ejected.head, checkFacts.GREEN), merge_states: { 70: 'clean' }, 70: { state: 'OPEN', base: 'main', head: ejected.head, body: MEMBER_BODY }, 1: { state: 'OPEN', head: one, body: MEMBER_BODY }, 2: { state: 'OPEN', head: early, body: MEMBER_BODY } }));
   const refused = train.run(['land', '--manifest', out, '--pr', '70', '--head', ejected.head, '--main', 'main', '--live', live], f.repo, f.opts);
   assert.ok(refused.problems.some(problem => new RegExp(`ejected #2 is still open at ${early.slice(0, 12)}, which the train carries`).test(problem)), refused.problems.join('\n'));
 });
@@ -118,13 +118,13 @@ test('verify refuses a train that drops its bump, stacked or not, and land refus
   assert.ok(stackedCheck.problems.some(problem => /the train has no bump commit: build it on main, or run catchup on a stacked train/.test(problem)), stackedCheck.problems.join('\n'));
   assert.throws(() => train.checkManifest({ members: [f.member(4, '4'.repeat(40))], stacked: 'yes' }), /"stacked" must be true or false/);
   const live = path.join(f.root, 'live.json');
-  fs.writeFileSync(live, JSON.stringify({ default_branch: 'main', ...checkFacts.live(stacked.head, checkFacts.GREEN), 80: { state: 'OPEN', base: 'main', head: stacked.head, body: MEMBER_BODY }, 3: { state: 'OPEN', head: three, body: MEMBER_BODY } }));
+  fs.writeFileSync(live, JSON.stringify({ default_branch: 'main', ...checkFacts.live(stacked.head, checkFacts.GREEN), merge_states: { 80: 'clean' }, 80: { state: 'OPEN', base: 'main', head: stacked.head, body: MEMBER_BODY }, 3: { state: 'OPEN', head: three, body: MEMBER_BODY } }));
   const landing = train.run(['land', '--manifest', stackedOut, '--pr', '80', '--head', stacked.head, '--main', result.head, '--live', live], f.repo, f.opts);
   assert.equal(landing.ok, false, 'a stacked train never lands, even against the train it stacks on');
   assert.ok(landing.problems.some(problem => /the train is stacked .* catch it up on main first/.test(problem)), landing.problems.join('\n'));
   const flagged = path.join(f.root, 'flagged.json');
   fs.writeFileSync(flagged, JSON.stringify({ ...JSON.parse(fs.readFileSync(out, 'utf8')), stacked: true }));
-  fs.writeFileSync(live, JSON.stringify({ default_branch: 'main', ...checkFacts.live(noBump, checkFacts.GREEN), 81: { state: 'OPEN', base: 'main', head: noBump, body: MEMBER_BODY }, 1: { state: 'OPEN', head: one, body: MEMBER_BODY }, 2: { state: 'OPEN', head: two, body: MEMBER_BODY } }));
+  fs.writeFileSync(live, JSON.stringify({ default_branch: 'main', ...checkFacts.live(noBump, checkFacts.GREEN), merge_states: { 81: 'clean' }, 81: { state: 'OPEN', base: 'main', head: noBump, body: MEMBER_BODY }, 1: { state: 'OPEN', head: one, body: MEMBER_BODY }, 2: { state: 'OPEN', head: two, body: MEMBER_BODY } }));
   const dodged = train.run(['land', '--manifest', flagged, '--pr', '81', '--head', noBump, '--main', 'main', '--live', live], f.repo, f.opts);
   assert.equal(dodged.ok, false, 'marking a train on main stacked does not dodge its bump at land');
   assert.ok(dodged.problems.some(problem => /the train is stacked .* catch it up on main first/.test(problem)), dodged.problems.join('\n'));

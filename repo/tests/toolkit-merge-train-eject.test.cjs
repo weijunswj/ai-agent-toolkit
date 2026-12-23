@@ -159,7 +159,7 @@ test('a stacked train ejects with one revert, and land waits until the ejected p
   const solo = built(f, [f.member(1, one), f.member(2, two)]);
   const ejected = train.run(['eject', '--manifest', solo.out, '--branch', 'toolkit-train/one', '--pr', '2', '--reason', 'failed review', '--main', 'main'], f.repo, f.opts);
   const live = path.join(f.root, 'live.json');
-  const facts = { default_branch: 'main', ...checkFacts.live(ejected.head, checkFacts.GREEN), 60: { state: 'OPEN', base: 'main', head: ejected.head, body: MEMBER_BODY }, 1: { state: 'OPEN', head: one, body: MEMBER_BODY }, 2: { state: 'OPEN', head: two, body: MEMBER_BODY } };
+  const facts = { default_branch: 'main', ...checkFacts.live(ejected.head, checkFacts.GREEN), merge_states: { 60: 'clean' }, 60: { state: 'OPEN', base: 'main', head: ejected.head, body: MEMBER_BODY }, 1: { state: 'OPEN', head: one, body: MEMBER_BODY }, 2: { state: 'OPEN', head: two, body: MEMBER_BODY } };
   fs.writeFileSync(live, JSON.stringify(facts));
   const waiting = train.run(['land', '--manifest', solo.out, '--pr', '60', '--head', ejected.head, '--main', 'main', '--live', live], f.repo, f.opts);
   assert.equal(waiting.ok, false);

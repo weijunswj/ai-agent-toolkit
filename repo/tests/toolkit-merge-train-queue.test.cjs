@@ -187,7 +187,7 @@ test('land waits while main\'s required checks run: the train still takes joiner
   const first = built(f, [f.member(1, one)]);
   const live = main => {
     const file = path.join(f.root, `land-${main.length}.json`);
-    fs.writeFileSync(file, JSON.stringify({ default_branch: 'main', ...checkFacts.live(first.result.head, checkFacts.GREEN), 50: { state: 'OPEN', base: 'main', head: first.result.head, body: '' }, 1: { state: 'OPEN', head: one, body: 'Change.\n\nBump: patch\nUAT: NOT_REQUIRED (internal)\n' }, ...checkFacts.live(null, main) }));
+    fs.writeFileSync(file, JSON.stringify({ default_branch: 'main', ...checkFacts.live(first.result.head, checkFacts.GREEN), merge_states: { 50: 'clean' }, 50: { state: 'OPEN', base: 'main', head: first.result.head, body: '' }, 1: { state: 'OPEN', head: one, body: 'Change.\n\nBump: patch\nUAT: NOT_REQUIRED (internal)\n' }, ...checkFacts.live(null, main) }));
     return file;
   };
   const busy = train.run(['land', '--manifest', first.out, '--pr', '50', '--head', first.result.head, '--main', 'main', '--live', live(running)], f.repo, f.opts);
@@ -218,7 +218,7 @@ test('a required check with no run yet at a new main head counts as running, unt
   const first = built(f, [f.member(1, one)]);
   const live = at => {
     const file = path.join(f.root, `land-${Date.parse(at)}.json`);
-    fs.writeFileSync(file, JSON.stringify({ default_branch: 'main', ...checkFacts.live(first.result.head, checkFacts.GREEN), 50: { state: 'OPEN', base: 'main', head: first.result.head, body: '' }, 1: { state: 'OPEN', head: one, body: 'Change.\n\nBump: patch\nUAT: NOT_REQUIRED (internal)\n' }, main_checks: [], main_committed_at: at }));
+    fs.writeFileSync(file, JSON.stringify({ default_branch: 'main', ...checkFacts.live(first.result.head, checkFacts.GREEN), merge_states: { 50: 'clean' }, 50: { state: 'OPEN', base: 'main', head: first.result.head, body: '' }, 1: { state: 'OPEN', head: one, body: 'Change.\n\nBump: patch\nUAT: NOT_REQUIRED (internal)\n' }, main_checks: [], main_committed_at: at }));
     return file;
   };
   const waits = train.run(['land', '--manifest', first.out, '--pr', '50', '--head', first.result.head, '--main', 'main', '--live', live(fresh)], f.repo, f.opts);

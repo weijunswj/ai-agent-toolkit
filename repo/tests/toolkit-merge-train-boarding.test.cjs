@@ -134,7 +134,7 @@ test('row 146: find joins no train whose required checks are green at its head; 
   const head = first.result.head;
   const withTrainChecks = runs => {
     const file = liveWithTrain(f, head, [2]);
-    const value = JSON.parse(fs.readFileSync(file, 'utf8'));
+    const value = { ...JSON.parse(fs.readFileSync(file, 'utf8')), merge_states: { 50: 'clean' } };
     const at = checkFacts.live(head, runs);
     for (const key of ['checks', 'workflow_runs', 'statuses']) value[key] = { ...value[key], ...at[key] };
     fs.writeFileSync(file, JSON.stringify(value));
