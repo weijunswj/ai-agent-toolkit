@@ -30,7 +30,7 @@ test('land refuses an open pull request inside a member ejected after boarding',
   // #9 is opened at x1 (a split of #1) after the eject; #1 itself is closed, so the ejected-open check passes.
   const live = path.join(f.root, 'live.json');
   const pulls = JSON.parse(fs.readFileSync(openPulls(f, 'open', [[9, x1], [2, y], [70, head]]), 'utf8')).pulls;
-  fs.writeFileSync(live, JSON.stringify({ default_branch: 'main', ...checkFacts.live(head, checkFacts.GREEN), 70: { state: 'OPEN', base: 'main', head },
+  fs.writeFileSync(live, JSON.stringify({ default_branch: 'main', ...checkFacts.live(head, checkFacts.GREEN), merge_states: { 70: 'clean' }, 70: { state: 'OPEN', base: 'main', head },
     1: { state: 'CLOSED', head: x2, body: MEMBER_BODY }, 2: { state: 'OPEN', head: y, body: MEMBER_BODY }, pulls }));
   const landed = run(f, 'land', '--manifest', out, '--pr', '70', '--head', head, '--main', 'main', '--live', live);
   assert.equal(landed.ok, false, 'main landed the train and GitHub marked #9 merged with its change reverted');

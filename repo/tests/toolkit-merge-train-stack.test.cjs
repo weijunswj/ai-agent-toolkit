@@ -127,7 +127,7 @@ test('a ready land lists the closing stories, the sessions to archive and the wo
   f.git('worktree', 'add', '--quiet', lane, 'pr-1');
   f.git('worktree', 'add', '--quiet', '--detach', path.join(f.repo, '.claude', 'worktrees', 'chat-2'), two);
   const live = path.join(f.root, 'live.json');
-  fs.writeFileSync(live, JSON.stringify({ default_branch: 'main', ...checkFacts.live(result.head, checkFacts.GREEN), 50: { state: 'OPEN', base: 'main', head: result.head, body: MEMBER_BODY }, 1: { state: 'OPEN', head: one, body: MEMBER_BODY }, 2: { state: 'OPEN', head: two, body: MEMBER_BODY } }));
+  fs.writeFileSync(live, JSON.stringify({ default_branch: 'main', ...checkFacts.live(result.head, checkFacts.GREEN), merge_states: { 50: 'clean' }, 50: { state: 'OPEN', base: 'main', head: result.head, body: MEMBER_BODY }, 1: { state: 'OPEN', head: one, body: MEMBER_BODY }, 2: { state: 'OPEN', head: two, body: MEMBER_BODY } }));
   const landing = train.run(['land', '--manifest', out, '--pr', '50', '--head', result.head, '--main', 'main', '--live', live], f.repo, f.opts);
   assert.equal(landing.ok, true, JSON.stringify(landing));
   const [stories, agentUat, sessions, ...trees] = landing.steps;
@@ -162,7 +162,7 @@ test('S3.1 a ready land names each owner-test member\'s agent UAT start with its
   assert.equal(result.ok, true, JSON.stringify(result));
   const ownerBody = `Change.\n\nBump: patch\n${test1}\nAgent UAT: PASSED (fixture)\n`;
   const live = path.join(f.root, 'live.json');
-  fs.writeFileSync(live, JSON.stringify({ default_branch: 'main', ...checkFacts.live(result.head, checkFacts.GREEN), 50: { state: 'OPEN', base: 'main', head: result.head, body: MEMBER_BODY }, 1: { state: 'OPEN', head: one, body: ownerBody }, 2: { state: 'OPEN', head: two, body: MEMBER_BODY } }));
+  fs.writeFileSync(live, JSON.stringify({ default_branch: 'main', ...checkFacts.live(result.head, checkFacts.GREEN), merge_states: { 50: 'clean' }, 50: { state: 'OPEN', base: 'main', head: result.head, body: MEMBER_BODY }, 1: { state: 'OPEN', head: one, body: ownerBody }, 2: { state: 'OPEN', head: two, body: MEMBER_BODY } }));
   const landing = train.run(['land', '--manifest', out, '--pr', '50', '--head', result.head, '--main', 'main', '--live', live], f.repo, f.opts);
   assert.equal(landing.ok, true, JSON.stringify(landing));
   const owed = landing.steps.filter(line => /^agent UAT/.test(line));
