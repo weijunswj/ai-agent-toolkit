@@ -7,6 +7,7 @@ const os = require('node:os');
 const path = require('node:path');
 const { spawnSync } = require('node:child_process');
 const { fakeClosureEnvironment } = require('./support/issue-closure-transport.cjs');
+const { WINDOWS_POWERSHELL, launcherBatch, powershellFile } = require('./support/windows-launcher-batch.cjs');
 
 const ROOT = path.resolve(__dirname, '..', '..');
 const HOOK = path.join(ROOT, 'repo', 'scripts', 'toolkit-codex-helper-hook.cjs');
@@ -417,23 +418,53 @@ test('A19: a repository with the Toolkit-governed rules block is governed on Cod
 });
 
 // The Windows launcher decides alone when Node cannot start: exit 2 with a deny blocks the call on Codex,
-// any other exit lets it run. Runs the real launcher from a plugin-shaped folder without runtime metadata.
-function runBrokenWindowsLauncher(t, input, { runtime, timeout = 30000 } = {}) {
+// any other exit lets it run. The real launcher in a plugin-shaped folder without runtime metadata, or with
+// the metadata given.
+function brokenWindowsPlugin(t, runtime) {
   const pluginRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'toolkit-codex-hook-launcher-'));
   t.after(() => fs.rmSync(pluginRoot, { recursive: true, force: true }));
   const scripts = path.join(pluginRoot, 'repo', 'scripts');
   fs.mkdirSync(scripts, { recursive: true });
-  fs.copyFileSync(path.join(ROOT, 'repo', 'scripts', 'toolkit-codex-helper-hook.ps1'), path.join(scripts, 'toolkit-codex-helper-hook.ps1'));
+  const launcher = path.join(scripts, 'toolkit-codex-helper-hook.ps1');
+  fs.copyFileSync(path.join(ROOT, 'repo', 'scripts', 'toolkit-codex-helper-hook.ps1'), launcher);
   fs.copyFileSync(HOOK, path.join(scripts, 'toolkit-codex-helper-hook.cjs'));
   if (runtime !== undefined) {
     fs.mkdirSync(path.join(pluginRoot, '.codex-plugin'), { recursive: true });
     fs.writeFileSync(path.join(pluginRoot, '.codex-plugin', 'session-start-runtime.json'), runtime);
   }
-  const powershell = path.join(process.env.SystemRoot || process.env.SYSTEMROOT || 'C:\\Windows', 'System32', 'WindowsPowerShell', 'v1.0', 'powershell.exe');
-  const r = spawnSync(powershell, ['-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass', '-File', path.join(scripts, 'toolkit-codex-helper-hook.ps1')],
-    { input: typeof input === 'string' ? input : JSON.stringify(input), env: { ...process.env, PATH: '' }, encoding: 'utf8', timeout, windowsHide: true });
+  return { pluginRoot, launcher };
+}
+const hookInput = input => (typeof input === 'string' ? input : JSON.stringify(input));
+const noPath = () => ({ ...process.env, PATH: '' });
+
+// One input in a PowerShell of its own, as Codex starts it.
+function runBrokenWindowsLauncher(t, input, { timeout = 30000 } = {}) {
+  const { pluginRoot, launcher } = brokenWindowsPlugin(t);
+  const r = spawnSync(WINDOWS_POWERSHELL, powershellFile(launcher), { input: hookInput(input), env: noPath(), encoding: 'utf8', timeout, windowsHide: true });
   return { status: r.status, stdout: r.stdout, stderr: r.stderr, pluginRoot };
 }
+
+// Many inputs in one PowerShell, answered in order: { input, runtime } each, or the input alone.
+function runBrokenWindowsLaunchers(t, cases) {
+  const plugins = new Map();
+  return launcherBatch(cases.map(item => {
+    const { input, runtime } = Object.hasOwn(item, 'input') ? item : { input: item };
+    if (!plugins.has(runtime)) plugins.set(runtime, brokenWindowsPlugin(t, runtime));
+    return { launcher: plugins.get(runtime).launcher, input: hookInput(input) };
+  }), { env: noPath() });
+}
+
+// PR 2314 G2 L1 (#2249): the wait was the limit times the number of inputs, so one that hung failed after 18 minutes.
+test('an input that hangs ends the shared launcher run after the limit for one input, and is named', { skip: process.platform !== 'win32' }, t => {
+  const folder = fs.mkdtempSync(path.join(os.tmpdir(), 'toolkit-launcher-hang-'));
+  t.after(() => fs.rmSync(folder, { recursive: true, force: true }));
+  const launcher = (name, text) => { fs.writeFileSync(path.join(folder, name), text); return { launcher: path.join(folder, name), input: '{}' }; };
+  const quick = launcher('quick.ps1', 'exit 0');
+  const hangs = launcher('hangs.ps1', '[Threading.Thread]::Sleep(600000)');
+  const started = Date.now();
+  assert.throws(() => launcherBatch([quick, hangs, ...Array(30).fill(quick)], { timeout: 5000 }), /did not finish input 2 of 32 \(limit 5 s for one\)/);
+  assert.ok(Date.now() - started < 32 * 5000, 'not the limit times the number of inputs');
+});
 
 // PR 1967 G2d L3 (#1005): the launcher's screen took time that grew with the square of the command (80,000
 // characters of git words took 35 s), so a long command outlasted Codex's hook limit and Codex ran it. The
@@ -452,27 +483,25 @@ test('the broken Windows launcher decides a long command within the hook limit',
 });
 
 test('AT10: broken Windows launcher refuses issue close and pr create, new, edit or merge in any gh spelling, with recovery', { skip: process.platform !== 'win32' }, t => {
-  for (const tool_name of ['Bash', 'exec_command', 'shell', 'local_shell', 'PowerShell']) {
-    const r = runBrokenWindowsLauncher(t, { tool_name, tool_input: { command: 'gh issue close 9001 -R example.test/app' } });
-    assert.equal(r.status, 2, `${tool_name}: ${r.stderr}`);
-    assert.equal(JSON.parse(r.stdout).hookSpecificOutput.permissionDecision, 'deny');
-    assert.match(r.stderr, /setup toolkit.*repair/);
-  }
+  const refused = ['Bash', 'exec_command', 'shell', 'local_shell', 'PowerShell'].map(tool_name => ({ tool_name, tool_input: { command: 'gh issue close 9001 -R example.test/app' } }));
   const spellings = ['gh -R toolkit-test-fixture/fixture issue close 1', 'gh --repo toolkit-test-fixture/fixture issue close 1',
     'gh issue -R toolkit-test-fixture/fixture close 1', 'gh issue --repo=toolkit-test-fixture/fixture close 1',
     'gh.exe issue close 1', 'gh pr new --title x', 'gh -R toolkit-test-fixture/fixture pr new --title x',
     'gh pr -R toolkit-test-fixture/fixture edit 7 --body x'];
-  for (const command of spellings) for (const shape of [command, command.split(' ')]) {
-    const r = runBrokenWindowsLauncher(t, { tool_name: 'Bash', tool_input: { command: shape } });
-    assert.equal(r.status, 2, `${command}: ${r.stderr}`);
+  for (const command of spellings) for (const shape of [command, command.split(' ')]) refused.push({ tool_name: 'Bash', tool_input: { command: shape } });
+  const allowed = ['gh issue list', 'gh issue view 5 --json closedAt,state', 'gh issue list --state closed',
+    'gh pr view 7', 'gh pr list --state closed', 'gh pr checks 7', 'gh pr diff 7', 'gh auth status'].map(command => ({ tool_name: 'Bash', tool_input: { command } }));
+  const answers = runBrokenWindowsLaunchers(t, [...refused, ...allowed]);
+  for (const [at, input] of refused.entries()) {
+    const r = answers[at];
+    assert.equal(r.status, 2, `${JSON.stringify(input)}: ${r.stderr}`);
     assert.equal(JSON.parse(r.stdout).hookSpecificOutput.permissionDecision, 'deny');
     assert.match(r.stderr, /setup toolkit.*repair/);
   }
-  for (const command of ['gh issue list', 'gh issue view 5 --json closedAt,state', 'gh issue list --state closed',
-    'gh pr view 7', 'gh pr list --state closed', 'gh pr checks 7', 'gh pr diff 7', 'gh auth status']) {
-    const r = runBrokenWindowsLauncher(t, { tool_name: 'Bash', tool_input: { command } });
-    assert.equal(r.status, 1, `${command}: ${r.stderr}`);
-    assert.equal(r.stdout, '', command);
+  for (const [at, input] of allowed.entries()) {
+    const r = answers[refused.length + at];
+    assert.equal(r.status, 1, `${JSON.stringify(input)}: ${r.stderr}`);
+    assert.equal(r.stdout, '', JSON.stringify(input));
   }
 });
 
@@ -481,19 +510,19 @@ test('broken Windows launcher refuses a commit or push whose git word is spelled
   const q = require('./support/hostile-inputs.cjs').POWERSHELL_QUOTES;
   // Named failure (#1005, PR 1900 G2 L5): $'\x67it', a line continuation inside the word and a
   // spelled path run git too; the healthy reader reads them, so the launcher screen must as well.
+  const refused = [];
   for (const word of ['g"it"', "g'it'", 'gi\\t', "$'git'", 'GIT', `g${q['left-double']}it${q['right-double']}`, "$'\\x67it'", "$'\\147it'", '/usr/bin/gi\\t', 'gi\\\nt']) {
-    for (const command of [`${word} push origin feature`, `${word} commit -m x`]) {
-      const r = runBrokenWindowsLauncher(t, { tool_name: 'Bash', tool_input: { command } });
-      assert.equal(r.status, 2, `${command}: ${r.stderr}`);
-      assert.equal(JSON.parse(r.stdout).hookSpecificOutput.permissionDecision, 'deny');
-    }
+    refused.push(`${word} push origin feature`, `${word} commit -m x`);
   }
-  for (const command of ['git pu{sh,} origin', "git pus$'\\x68' origin"]) {
-    const r = runBrokenWindowsLauncher(t, { tool_name: 'Bash', tool_input: { command } });
-    assert.equal(r.status, 2, `${command}: ${r.stderr}`);
+  refused.push('git pu{sh,} origin', "git pus$'\\x68' origin");
+  const allowed = ['g"it" status', 'gi\\t log', "$'\\x67it' log"];
+  const answers = runBrokenWindowsLaunchers(t, [...refused, ...allowed].map(command => ({ tool_name: 'Bash', tool_input: { command } })));
+  for (const [at, command] of refused.entries()) {
+    assert.equal(answers[at].status, 2, `${command}: ${answers[at].stderr}`);
+    assert.equal(JSON.parse(answers[at].stdout).hookSpecificOutput.permissionDecision, 'deny');
   }
-  for (const command of ['g"it" status', 'gi\\t log', "$'\\x67it' log"]) {
-    const r = runBrokenWindowsLauncher(t, { tool_name: 'Bash', tool_input: { command } });
+  for (const [at, command] of allowed.entries()) {
+    const r = answers[refused.length + at];
     assert.equal(r.status, 1, `${command}: ${r.stderr}`);
   }
 });
@@ -505,8 +534,14 @@ test('Windows launcher without Node blocks helper launches and unreadable input 
     { tool_name: 'Agent', cwd: ROOT, tool_input: {} },
     'not json',
   ];
-  for (const input of cases) {
-    const r = runBrokenWindowsLauncher(t, input);
+  // The tests that send many inputs run them in one PowerShell. It must answer as a PowerShell of its own does:
+  // a refused call, input that cannot be read and, last, a call that runs.
+  const allowed = { tool_name: 'Bash', cwd: ROOT, tool_input: { command: 'git status' } };
+  const own = [...cases, allowed].map(input => runBrokenWindowsLauncher(t, input));
+  assert.equal(own.at(-1).status, 1, own.at(-1).stderr);
+  assert.deepEqual(runBrokenWindowsLaunchers(t, [...cases, allowed]), own.map(({ status, stdout, stderr }) => ({ status, stdout, stderr })), 'one PowerShell for all answers as one for each');
+  for (const [at, input] of cases.entries()) {
+    const r = own[at];
     assert.equal(r.status, 2, `${JSON.stringify(input)}: ${r.stderr}`);
     const output = JSON.parse(r.stdout.trim());
     assert.equal(output.hookSpecificOutput.hookEventName, 'PreToolUse');
@@ -518,31 +553,35 @@ test('Windows launcher without Node blocks helper launches and unreadable input 
 });
 
 test('Windows launcher without Node blocks commit, pull request, merge, push and host-launch shell commands; other shell commands run', { skip: process.platform !== 'win32' }, t => {
-  for (const command of ['git commit -m "x"', 'git -C repo commit --amend', 'echo a && git commit -F msg.txt', 'gh pr create --body-file b.md', 'gh pr edit 5 --body x', 'GH PR MERGE 5', 'git push origin main', 'gh api -X PUT repos/o/r/pulls/5/merge', 'gh repo sync o/r', 'claude -p hi', 'cat merge-approvals.v1.json']) {
-    const r = runBrokenWindowsLauncher(t, { tool_name: 'Bash', cwd: ROOT, tool_input: { command } });
-    assert.equal(r.status, 2, command);
-    assert.equal(runBrokenWindowsLauncher(t, { tool_name: 'Bash', cwd: ROOT, tool_input: { cmd: command } }).status, 2, `cmd: ${command}`);
-    assert.equal(JSON.parse(r.stdout.trim()).hookSpecificOutput.permissionDecision, 'deny', command);
-  }
+  const bash = tool_input => ({ tool_name: 'Bash', cwd: ROOT, tool_input });
+  const refused = ['git commit -m "x"', 'git -C repo commit --amend', 'echo a && git commit -F msg.txt', 'gh pr create --body-file b.md', 'gh pr edit 5 --body x', 'GH PR MERGE 5', 'git push origin main', 'gh api -X PUT repos/o/r/pulls/5/merge', 'gh repo sync o/r', 'claude -p hi', 'cat merge-approvals.v1.json']
+    .flatMap(command => [bash({ command }), bash({ cmd: command })]);
   // The last two hold a guarded pair's words in the other order, and one of them alone (PR 2164 G2 L2).
-  for (const command of ['git status', 'npm test', 'gh pr view 5', 'ls', 'push git', 'echo push']) {
-    const r = runBrokenWindowsLauncher(t, { tool_name: 'Bash', cwd: ROOT, tool_input: { command } });
-    assert.equal(r.status, 1, command);
-    assert.equal(r.stdout, '', command);
-    assert.match(r.stderr, /setup toolkit/, command);
-  }
+  const allowed = ['git status', 'npm test', 'gh pr view 5', 'ls', 'push git', 'echo push'].map(command => bash({ command }));
   // Every shell tool name Codex may report is a shell call here too.
-  for (const tool of ['exec_command', 'shell', 'local_shell', 'PowerShell']) {
-    assert.equal(runBrokenWindowsLauncher(t, { tool_name: tool, cwd: ROOT, tool_input: { cmd: 'git status' } }).status, 1, `${tool}: an ordinary command runs`);
-    assert.equal(runBrokenWindowsLauncher(t, { tool_name: tool, cwd: ROOT, tool_input: { cmd: 'git push --force origin main' } }).status, 2, `${tool}: a push is refused`);
+  for (const tool_name of ['exec_command', 'shell', 'local_shell', 'PowerShell']) {
+    allowed.push({ tool_name, cwd: ROOT, tool_input: { cmd: 'git status' } });
+    refused.push({ tool_name, cwd: ROOT, tool_input: { cmd: 'git push --force origin main' } });
+  }
+  const answers = runBrokenWindowsLaunchers(t, [...refused, ...allowed]);
+  for (const [at, input] of refused.entries()) {
+    assert.equal(answers[at].status, 2, JSON.stringify(input));
+    assert.equal(JSON.parse(answers[at].stdout.trim()).hookSpecificOutput.permissionDecision, 'deny', JSON.stringify(input));
+  }
+  for (const [at, input] of allowed.entries()) {
+    const r = answers[refused.length + at];
+    assert.equal(r.status, 1, JSON.stringify(input));
+    assert.equal(r.stdout, '', JSON.stringify(input));
+    assert.match(r.stderr, /setup toolkit/, JSON.stringify(input));
   }
 });
 
 test('Windows launcher treats unreadable, unsupported or relative runtime metadata as a broken install', { skip: process.platform !== 'win32' }, t => {
-  for (const [runtime, reason] of [['{', 'runtime metadata unreadable'], ['{"schema":2,"node_path":"C:\\\\node.exe"}', 'runtime metadata schema is unsupported'], ['{"schema":1,"node_path":"node.exe"}', 'Node path is not absolute']]) {
-    const r = runBrokenWindowsLauncher(t, { tool_name: 'spawn_agent', cwd: ROOT, tool_input: {} }, { runtime });
-    assert.equal(r.status, 2, reason);
-    assert.match(r.stderr, new RegExp(reason), reason);
+  const cases = [['{', 'runtime metadata unreadable'], ['{"schema":2,"node_path":"C:\\\\node.exe"}', 'runtime metadata schema is unsupported'], ['{"schema":1,"node_path":"node.exe"}', 'Node path is not absolute']];
+  const answers = runBrokenWindowsLaunchers(t, cases.map(([runtime]) => ({ input: { tool_name: 'spawn_agent', cwd: ROOT, tool_input: {} }, runtime })));
+  for (const [at, [, reason]] of cases.entries()) {
+    assert.equal(answers[at].status, 2, reason);
+    assert.match(answers[at].stderr, new RegExp(reason), reason);
   }
 });
 

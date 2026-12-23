@@ -35,13 +35,14 @@ const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
 const crypto = require('node:crypto');
-const { spawn, spawnSync } = require('node:child_process');
+const { spawnSync } = require('node:child_process');
 const { GitBash } = require('./toolkit-git-bash.cjs');
 const { removeHeld } = require('./toolkit-held-remove.cjs');
 const { KNOWN_BAD_DAYS, agedKnownBad, closedIssueRows, githubIssue } = require('./toolkit-hook-pack-known-bad.cjs');
 const { contextProblems, expectErrors, ownerMessageProblems, expectationChanges, explainedRows, fillPins, pinValue } = require('./toolkit-hook-pack-expectations.cjs');
 const { GIT_SHAPES } = require('./toolkit-hook-pack-git-shapes.cjs');
 const { failureKind, revertReport, scoreboard } = require('./toolkit-hook-pack-report.cjs');
+const { HookStarter } = require('./toolkit-hook-pack-starter.cjs');
 
 const ROOT = path.resolve(__dirname, '..', '..');
 const CORPUS_REL = 'repo/tests/hook-pack/corpus';
@@ -1282,29 +1283,6 @@ function hookEnvironment(home) {
 
 // ---- Running ----
 
-function startProcess({ file, args, input, env, cwd, timeout }) {
-  return new Promise(resolve => {
-    let child;
-    // Elsewhere than Windows the shell gets its own process group, so stopping it stops the hook too.
-    try { child = spawn(file, args, { env, cwd, windowsHide: true, detached: process.platform !== 'win32' }); } catch (error) { resolve({ status: -1, stdout: '', stderr: String(error.message) }); return; }
-    let stdout = '', stderr = '', stopped = false;
-    const timer = setTimeout(() => { stopped = true; stopTree(child); }, timeout);
-    child.stdout.setEncoding('utf8'); child.stderr.setEncoding('utf8');
-    child.stdout.on('data', chunk => { stdout += chunk; });
-    child.stderr.on('data', chunk => { stderr += chunk; });
-    child.on('error', error => { stderr += String(error && error.message); });
-    child.on('close', code => { clearTimeout(timer); resolve({ status: stopped ? null : code, stdout, stderr }); });
-    child.stdin.on('error', () => {});
-    child.stdin.end(input);
-  });
-}
-
-// A shell's children outlive it when only the shell is stopped, so stop the whole tree.
-function stopTree(child) {
-  if (process.platform === 'win32') spawnSync('taskkill', ['/pid', String(child.pid), '/t', '/f'], { windowsHide: true, stdio: 'ignore' });
-  else { try { process.kill(-child.pid, 'SIGKILL'); } catch { child.kill('SIGKILL'); } }
-}
-
 // One row on each of its hosts, one fixture between them: [{ host, observed }], where observed is
 // { decision, reason, problems[] }. The fixture's home is put back as it was built before each host,
 // so what one host's hooks record there never reaches the other's.
@@ -1330,8 +1308,8 @@ async function runRow(row, hosts, { roots, scratch, start }) {
   return results;
 }
 
-// `start` runs one hook process (startProcess; tests record what each hook is given).
-async function runOnHost(row, host, fixture, roots, start = startProcess) {
+// `start` runs one hook process (HookStarter; tests record what each hook is given).
+async function runOnHost(row, host, fixture, roots, start) {
   // Every event uses the real host matcher and process, sharing only this row's isolated home.
   // A mismatch in an earlier step fails the row, even if the final merge happens to be refused.
   for (const [index, step] of (row.steps || []).entries()) {
@@ -1433,8 +1411,11 @@ async function run(options, out = process.stdout) {
     const old = new Set(corpusAt(options.against).rows.map(row => row.id));
     rows = rows.filter(row => !old.has(row.id));
   }
-  if (!rows.length) { out.write('No hook pack rows were selected, so nothing was proved.\n'); return 1; }
+  const hostsOf = row => row.hosts.filter(host => !options.host || host === options.host);
+  if (!rows.some(row => hostsOf(row).length)) { out.write('No hook pack rows were selected, so nothing was proved.\n'); return 1; }
   const scratch = fs.realpathSync.native(fs.mkdtempSync(path.join(os.tmpdir(), 'hook-pack-')));
+  const starter = new HookStarter();
+  const start = options.start || (hook => starter.start(hook));
   try {
     const roots = new PluginRoots(scratch, { against: options.against });
     // Past its budget the run names the rows still running, so a stalled row shows in the log.
@@ -1445,11 +1426,11 @@ async function run(options, out = process.stdout) {
     // Each family's own seconds (its rows' times added up), so CI can group families by measured time.
     const familySeconds = new Map();
     const perRow = await pool(rows, concurrency, async row => {
-      const hosts = row.hosts.filter(host => !options.host || host === options.host);
+      const hosts = hostsOf(row);
       let outcomes;
       running.add(row.id);
       const rowStarted = clock();
-      try { outcomes = await runRow(row, hosts, { roots, scratch, start: options.start }); } catch (error) { outcomes = hosts.map(host => ({ host, observed: { decision: 'error', problems: [`the runner failed: ${error.message}`], failed: [] } })); }
+      try { outcomes = await runRow(row, hosts, { roots, scratch, start }); } catch (error) { outcomes = hosts.map(host => ({ host, observed: { decision: 'error', problems: [`the runner failed: ${error.message}`], failed: [] } })); }
       familySeconds.set(row.family, (familySeconds.get(row.family) || 0) + (clock() - rowStarted) / 1000);
       if (options.verbose) out.write(`row outcome ${row.id}: ${JSON.stringify(outcomes)}\n`);
       running.delete(row.id);
@@ -1460,6 +1441,7 @@ async function run(options, out = process.stdout) {
     const seconds = (clock() - started) / 1000;
     return options.against ? revertReport(results, options.against, seconds, out, options.verbose) : scoreboard(results, seconds, { ...options, concurrency, familySeconds }, out);
   } finally {
+    await starter.close();
     fs.rmSync(scratch, { recursive: true, force: true });
   }
 }
@@ -1533,7 +1515,16 @@ async function main(argv = process.argv.slice(2), out = process.stdout, { now, r
   }
 }
 
-if (require.main === module) main().then(code => { process.exitCode = code; });
+if (require.main === module) {
+  // A run that ends before its own answer (something ended the program early) is never a pass.
+  let answered = false;
+  process.on('exit', () => {
+    if (answered) return;
+    process.exitCode = 1;
+    process.stdout.write('The hook pack ended before every case had its answer, so nothing was proved.\n');
+  });
+  main().then(code => { answered = true; process.exitCode = code; });
+}
 
 module.exports = Object.freeze({
   CORPUS_REL, FAULTS, HOSTS, KINDS, KNOWN_BAD_DAYS, SCHEMA,

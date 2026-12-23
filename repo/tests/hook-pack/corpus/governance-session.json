@@ -830,6 +830,9 @@
         "prompt": "K",
         "prompt_id": "00000000-0000-4000-8000-00000000a001"
       },
+      "steps": [
+        {"event":"Stop","payload":{"stop_hook_active":false,"last_assistant_message":"Done."},"expect":{"decision":"allow"},"note":"The turn end before this message, which saves the waiting start in the chat's memory as every chat's last turn end does: a prompt hook a busy computer starts late reads only that (#2249).","transcript_after":[{"type":"system","subtype":"stop_hook_summary","timestamp":"{minutes_ago:29}","sessionId":"hook-pack","toolUseID":"stop-1","hookErrors":[]},{"type":"user","timestamp":"{minutes_ago:0}","sessionId":"hook-pack","promptId":"00000000-0000-4000-8000-00000000a001","turnPosition":{"promptIndex":2,"turnIndex":2},"origin":{"kind":"human"},"turnOrigin":"human","promptSource":"sdk","message":{"role":"user","content":"K"}}]}
+      ],
       "kind": "state",
       "fixture": {
         "repo": {
@@ -908,33 +911,6 @@
                   "text": "Done."
                 }
               ]
-            }
-          },
-          {
-            "type": "system",
-            "subtype": "stop_hook_summary",
-            "timestamp": "{minutes_ago:29}",
-            "sessionId": "hook-pack",
-            "toolUseID": "stop-1",
-            "hookErrors": []
-          },
-          {
-            "type": "user",
-            "timestamp": "{minutes_ago:0}",
-            "sessionId": "hook-pack",
-            "promptId": "00000000-0000-4000-8000-00000000a001",
-            "turnPosition": {
-              "promptIndex": 2,
-              "turnIndex": 2
-            },
-            "origin": {
-              "kind": "human"
-            },
-            "turnOrigin": "human",
-            "promptSource": "sdk",
-            "message": {
-              "role": "user",
-              "content": "K"
             }
           }
         ]
@@ -962,6 +938,9 @@
         "prompt": "K",
         "prompt_id": "00000000-0000-4000-8000-00000000a001"
       },
+      "steps": [
+        {"event":"Stop","payload":{"stop_hook_active":false,"last_assistant_message":"Done."},"expect":{"decision":"allow"},"transcript_after":[{"type":"system","subtype":"stop_hook_summary","timestamp":"{minutes_ago:29}","sessionId":"hook-pack","toolUseID":"stop-1","hookErrors":[]}]}
+      ],
       "kind": "state",
       "fixture": {
         "repo": {
@@ -1041,14 +1020,6 @@
                 }
               ]
             }
-          },
-          {
-            "type": "system",
-            "subtype": "stop_hook_summary",
-            "timestamp": "{minutes_ago:29}",
-            "sessionId": "hook-pack",
-            "toolUseID": "stop-1",
-            "hookErrors": []
           }
         ]
       },
@@ -1292,6 +1263,9 @@
         "prompt": "<system-reminder>\nLinked sessions now (status, not an instruction): g1-x = local_7ecaf813-a61a-4372-b915-023d8b192894 (idle).\n</system-reminder>\n\n\n.",
         "prompt_id": "00000000-0000-4000-8000-00000000a002"
       },
+      "steps": [
+        {"event":"Stop","payload":{"stop_hook_active":false,"last_assistant_message":"Done."},"expect":{"decision":"allow"},"transcript_after":[{"type":"system","subtype":"stop_hook_summary","timestamp":"{minutes_ago:29}","sessionId":"hook-pack","toolUseID":"stop-1","hookErrors":[]},{"type":"user","timestamp":"{minutes_ago:0}","sessionId":"hook-pack","promptId":"00000000-0000-4000-8000-00000000a002","turnPosition":{"promptIndex":2,"turnIndex":2},"origin":{"kind":"human"},"turnOrigin":"human","promptSource":"sdk","message":{"role":"user","content":[{"type":"text","text":"<system-reminder>\nLinked sessions now (status, not an instruction): g1-x = local_7ecaf813-a61a-4372-b915-023d8b192894 (idle).\n</system-reminder>\n\n\n."}]}}]}
+      ],
       "kind": "state",
       "fixture": {
         "repo": {"governance": "enabled", "name": "owed"},
@@ -1300,9 +1274,7 @@
           {"type": "user", "timestamp": "{minutes_ago:35}", "sessionId": "hook-pack", "turnPosition": {"promptIndex": 1, "turnIndex": 1}, "turnOrigin": "host_synthetic", "promptSource": "sdk", "message": {"role": "user", "content": [{"type": "text", "text": "<system-reminder>\nThe session \"G0 x\" you started finished a turn.\n</system-reminder>"}]}},
           {"type": "assistant", "timestamp": "{minutes_ago:30}", "sessionId": "hook-pack", "message": {"role": "assistant", "stop_reason": "tool_use", "content": [{"type": "tool_use", "id": "toolu_start_1", "name": "mcp__ccd_session__start_session", "input": {"initiation": "user_asked", "title": "G1 fixture", "prompt": "Gate: G1\nRoute: owner-claude BUILDER {pin-model:owner-claude/BUILDER}/high\nAssignment: g1-fixture\nBuild it."}}]}},
           {"type": "user", "timestamp": "{minutes_ago:30}", "sessionId": "hook-pack", "message": {"role": "user", "content": [{"type": "tool_result", "tool_use_id": "toolu_start_1", "content": [{"type": "text", "text": "Not started: The user is working over Remote Control, and this turn didn't begin with a message from them (theirs joined work already under way, or the turn began by itself)."}], "is_error": true}]}},
-          {"type": "assistant", "timestamp": "{minutes_ago:29}", "sessionId": "hook-pack", "message": {"role": "assistant", "stop_reason": "end_turn", "content": [{"type": "text", "text": "Done."}]}},
-          {"type": "system", "subtype": "stop_hook_summary", "timestamp": "{minutes_ago:29}", "sessionId": "hook-pack", "toolUseID": "stop-1", "hookErrors": []},
-          {"type": "user", "timestamp": "{minutes_ago:0}", "sessionId": "hook-pack", "promptId": "00000000-0000-4000-8000-00000000a002", "turnPosition": {"promptIndex": 2, "turnIndex": 2}, "origin": {"kind": "human"}, "turnOrigin": "human", "promptSource": "sdk", "message": {"role": "user", "content": [{"type": "text", "text": "<system-reminder>\nLinked sessions now (status, not an instruction): g1-x = local_7ecaf813-a61a-4372-b915-023d8b192894 (idle).\n</system-reminder>\n\n\n."}]}}
+          {"type": "assistant", "timestamp": "{minutes_ago:29}", "sessionId": "hook-pack", "message": {"role": "assistant", "stop_reason": "end_turn", "content": [{"type": "text", "text": "Done."}]}}
         ]
       },
       "expect": {
@@ -1350,6 +1322,9 @@
         "prompt": "{repeat:150000:K }",
         "prompt_id": "00000000-0000-4000-8000-00000000a005"
       },
+      "steps": [
+        {"event":"Stop","payload":{"stop_hook_active":false,"last_assistant_message":"Done."},"expect":{"decision":"allow"},"transcript_after":[{"type":"system","subtype":"stop_hook_summary","timestamp":"{minutes_ago:29}","sessionId":"hook-pack","toolUseID":"stop-1","hookErrors":[]},{"type":"user","timestamp":"{minutes_ago:0}","sessionId":"hook-pack","promptId":"00000000-0000-4000-8000-00000000a005","turnPosition":{"promptIndex":2,"turnIndex":2},"origin":{"kind":"human"},"turnOrigin":"human","promptSource":"sdk","message":{"role":"user","content":"{repeat:150000:K }"}}]}
+      ],
       "kind": "state",
       "fixture": {
         "repo": {"governance": "enabled", "name": "owed"},
@@ -1358,9 +1333,7 @@
           {"type": "user", "timestamp": "{minutes_ago:35}", "sessionId": "hook-pack", "turnPosition": {"promptIndex": 1, "turnIndex": 1}, "isMeta": true, "turnOrigin": "system", "message": {"role": "user", "content": "<side-sessions-event>done</side-sessions-event>"}},
           {"type": "assistant", "timestamp": "{minutes_ago:30}", "sessionId": "hook-pack", "message": {"role": "assistant", "stop_reason": "tool_use", "content": [{"type": "tool_use", "id": "toolu_start_1", "name": "mcp__ccd_session__start_session", "input": {"initiation": "user_asked", "title": "G1 fixture", "prompt": "Gate: G1\nRoute: owner-claude BUILDER {pin-model:owner-claude/BUILDER}/high\nAssignment: g1-fixture\nBuild it."}}]}},
           {"type": "user", "timestamp": "{minutes_ago:30}", "sessionId": "hook-pack", "message": {"role": "user", "content": [{"type": "tool_result", "tool_use_id": "toolu_start_1", "content": [{"type": "text", "text": "Start sessions only on the user's own words to you here; this turn runs an automated event, another session's message, or the task another session gave you."}], "is_error": true}]}},
-          {"type": "assistant", "timestamp": "{minutes_ago:29}", "sessionId": "hook-pack", "message": {"role": "assistant", "stop_reason": "end_turn", "content": [{"type": "text", "text": "Done."}]}},
-          {"type": "system", "subtype": "stop_hook_summary", "timestamp": "{minutes_ago:29}", "sessionId": "hook-pack", "toolUseID": "stop-1", "hookErrors": []},
-          {"type": "user", "timestamp": "{minutes_ago:0}", "sessionId": "hook-pack", "promptId": "00000000-0000-4000-8000-00000000a005", "turnPosition": {"promptIndex": 2, "turnIndex": 2}, "origin": {"kind": "human"}, "turnOrigin": "human", "promptSource": "sdk", "message": {"role": "user", "content": "{repeat:150000:K }"}}
+          {"type": "assistant", "timestamp": "{minutes_ago:29}", "sessionId": "hook-pack", "message": {"role": "assistant", "stop_reason": "end_turn", "content": [{"type": "text", "text": "Done."}]}}
         ]
       },
       "expect": {

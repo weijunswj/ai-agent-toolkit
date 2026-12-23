@@ -249,6 +249,37 @@ test('a pack over its time budget fails and says whether it was only slow', asyn
   assert.doesNotMatch(failed.text, /not failed/);
 });
 
+// #2249: the runner built sample repositories on the thread that timed the hooks, so on a busy computer a
+// hook that had answered at once was reported as stopped at its timeout, and rows failed for nothing.
+test('red-first: a hook that answered in time is not reported as stopped while the runner is busy', async t => {
+  const { HookStarter } = require('../scripts/toolkit-hook-pack-starter.cjs');
+  const starter = new HookStarter();
+  t.after(() => starter.close());
+  const node = (script, timeout) => starter.start({ file: process.execPath, args: ['-e', script], input: 'x', env: process.env, cwd: ROOT, timeout });
+  const quick = node("process.stdin.on('data', text => console.log('read ' + text))", 6000);
+  const stuck = node('setInterval(() => {}, 1000)', 500);
+  Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 7000);
+  assert.deepEqual(await quick, { status: 0, stdout: 'read x\n', stderr: '' });
+  assert.equal((await stuck).status, null, 'a hook past its timeout is still stopped');
+});
+
+// PR 2302 G2 L2 (#2249): with a known-bad row still failing, the slow line said every case passed.
+test('red-first: a slow pack names the known-bad rows that still fail', () => {
+  const { scoreboard } = require('../scripts/toolkit-hook-pack-report.cjs');
+  const result = (extra, met) => ({ row: row({ family: 'push', ...extra }), host: 'claude', met, observed: { decision: 'allow', problems: [], failed: [] } });
+  const known = { id: 'X2', status: 'known-bad', hosts: ['claude', 'codex'], known_bad_on: ['claude'] };
+  const run = results => {
+    let text = '';
+    const code = scoreboard(results, 400, { budgetSeconds: 360, concurrency: 1, familySeconds: new Map() }, { write(chunk) { text += chunk; } });
+    return { code, text };
+  };
+  const slow = run([result({}, true), result(known, false)]);
+  assert.equal(slow.code, 1);
+  assert.match(slow.text, /^No case failed unexpectedly \(known bad and still failing: X2 on claude\): the pack was slow, not failed\. It took longer than its 360 s budget/m);
+  assert.doesNotMatch(slow.text, /Every case passed/);
+  assert.match(run([result({}, true)]).text, /^Every case passed: the pack was slow, not failed\./m);
+});
+
 test('evidence merge fixtures accept only isolated binding and metadata cases', () => {
   const fixture = { repo: { governance: 'undecided', name: 'evidence' }, evidence_merge: { from: 'store' } };
   assert.deepEqual(pack.rowErrors(row({ fixture })), []);

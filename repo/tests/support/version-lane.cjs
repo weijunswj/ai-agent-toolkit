@@ -37,8 +37,8 @@ function gitCopy(t) {
     try { lane.reset(); } catch (error) { removeTempFolder(lane.copy); t.diagnostic(`the shared copy was not reused: ${error.message}`); return; }
     idle.push(lane);
   });
-  const { copy, run, write, read, commit, bump } = lane;
-  return { copy, run, write, read, commit, bump };
+  const { copy, run, write, read, commit, commitTracked, bump } = lane;
+  return { copy, run, write, read, commit, commitTracked, bump };
 }
 
 function newCopy() {
@@ -62,12 +62,9 @@ function newCopy() {
     return result.stdout.trim();
   };
   run('init', '-q', '-b', 'main');
-  run('config', 'user.email', 'test@example.invalid');
-  run('config', 'user.name', 'Test');
-  run('config', 'core.autocrlf', 'false');
+  const config = path.join(copy, '.git', 'config');
   // No background gc or maintenance after a commit, which could still be writing objects at cleanup.
-  run('config', 'gc.auto', '0');
-  run('config', 'maintenance.auto', 'false');
+  fs.appendFileSync(config, '[user]\n\temail = test@example.invalid\n\tname = Test\n[core]\n\tautocrlf = false\n[gc]\n\tauto = 0\n[maintenance]\n\tauto = false\n');
   run('add', '-A');
   run('commit', '-q', '-m', 'base');
   run('tag', 'base');
@@ -78,22 +75,26 @@ function newCopy() {
   };
   const read = (rel) => fs.readFileSync(path.join(copy, rel), 'utf8');
   const commit = (message) => { run('add', '-A'); run('commit', '-q', '-m', message); };
+  // One git run instead of two, for a change that adds no file: a file git does not know yet stays out.
+  const commitTracked = (message) => run('commit', '-q', '-a', '-m', message);
   const bump = (...args) => spawnSync(process.execPath, [path.join(copy, 'repo', 'scripts', 'bump-version.cjs'), ...args], { cwd: copy, encoding: 'utf8' });
-  const config = path.join(copy, '.git', 'config');
-  const start = { config: fs.readFileSync(config), base: run('rev-parse', 'base'), refs: run('for-each-ref'), status: run('status', '--porcelain', '--ignored') };
+  // Every ref, with a star at the branch that is checked out.
+  const refs = () => run('for-each-ref', '--format=%(HEAD) %(objectname) %(refname)');
+  const status = () => run('status', '--porcelain', '--ignored');
+  const start = { config: fs.readFileSync(config), base: run('rev-parse', 'base'), refs: refs(), status: status() };
   // Back to the state above: the lane branch at the base commit, no other ref, no file of the test before.
+  // Few git runs, since every test ends with this one.
   const reset = () => {
     fs.writeFileSync(config, start.config);
-    run('reset', '-q', '--hard');
-    run('checkout', '-q', '-f', '--detach', start.base);
-    run('clean', '-ffdxq');
-    for (const ref of run('for-each-ref', '--format=%(refname)').split('\n').filter(Boolean)) run('update-ref', '-d', ref);
-    run('branch', 'main', start.base);
-    run('tag', 'base', start.base);
-    run('checkout', '-q', '-b', 'lane');
-    assert.deepEqual({ refs: run('for-each-ref'), status: run('status', '--porcelain', '--ignored'), head: run('rev-parse', 'HEAD') }, { refs: start.refs, status: start.status, head: start.base }, 'the shared copy is back at its base');
+    run('checkout', '-q', '-f', '-B', 'lane', start.base);
+    const kept = ['refs/heads/lane', 'refs/heads/main', 'refs/tags/base'];
+    const others = run('for-each-ref', '--format=%(refname)').split('\n').filter((ref) => ref && !kept.includes(ref));
+    const moved = spawnSync('git', ['update-ref', '--stdin'], { cwd: copy, encoding: 'utf8', input: [...others.map((ref) => `delete ${ref}\n`), ...kept.map((ref) => `update ${ref} ${start.base}\n`)].join('') });
+    assert.equal(moved.status, 0, moved.stderr);
+    if (status() !== start.status) run('clean', '-ffdxq');
+    assert.deepEqual({ refs: refs(), status: status() }, { refs: start.refs, status: start.status }, 'the shared copy is back at its base');
   };
-  return { copy, run, write, read, commit, bump, reset };
+  return { copy, run, write, read, commit, commitTracked, bump, reset };
 }
 
 module.exports = Object.freeze({ gitCopy, trackedFiles, withParser });
