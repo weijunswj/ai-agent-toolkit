@@ -73,9 +73,11 @@
 // and, at the front of the queue (based on the default branch), for as long as main's required checks
 // are running; the moment they finish it closes to joiners and lands. A train whose body records a
 // failed boarding (an `Ejected:` line, or a conflict row under `### Ejected`) takes no more joiners
-// either, nor does a front train whose required checks are all green at its head (it is next to merge, and a
-// join would restart its CI and move the owner's merge card back; INT-TK1030-4 and -5: a stacked train still
-// takes joiners, green or not). So the ready pull requests join that train (the manifest gets `join: { pr, branch, head }`
+// either, nor does a front train that is green at its head: its listed checks passed there and GitHub does not
+// hold its merge back (it is next to merge, and a join would restart its CI and move the owner's merge card back;
+// INT-TK1030-4 and -5: a stacked train still takes joiners, green or not). A front train that needs a new head
+// before it can merge counts as stacked: one that still owes its catch-up with main, or one GitHub blocks though
+// its listed checks passed. So the ready pull requests join that train (the manifest gets `join: { pr, branch, head }`
 // and `toolkit-merge-train.cjs join` adds them to it, its CI then runs again), or, when it is closed,
 // start the next train stacked behind it (`onto`, as build reads it). With no open train while main's
 // checks run, even one ready pull request starts a train on main. With no open train while a pull
@@ -101,11 +103,13 @@
 //     "files": { "12": ["path/a.txt"] },
 //     "merge_bases": { "main...<sha>": "<sha>" }, "contents": { "<sha>:<path>": "<text>" },
 //     "main_checks": [ <check run> ], "main_workflow_runs": [ <workflow run> ], "main_statuses": [ <status> ],
-//     "branches": ["<branch on GitHub>"],
+//     "branches": ["<branch on GitHub>"], "merge_states": { "12": "<GitHub's mergeable_state for that pull request>" }, "main_head": "<sha>",
 //     "main_committed_at": "<ISO>", "issues": { "<n>": <issue, as issues/<n> answers it: a pull request carries pull_request> },
 //     "api": { "repos/<owner>/<repo>/compare/<a>...<b>": { ... } } }
 // ("api" holds GitHub's own REST answers by path, for the carry reader; a path not listed reads as
 // unreadable, so the carry is unknown and the pull request is skipped.)
+// ("merge_states" is what find and land read of a train's own merge; one not listed is unread, which is never
+// green. "main_head" is the default branch's head, which "merge_bases" compares a train with.)
 // ("main_checks", "main_workflow_runs" and "main_statuses" are those at the default branch's head and
 // "main_committed_at" when that head was committed: a required check with no GitHub Actions run listed
 // counts as running for ten minutes after it, and with no time given the head is old, so none listed
@@ -222,15 +226,16 @@ class GitHubFacts {
       return this.#batch?.checks(sha) ?? readCommitChecks(this.repository, sha, this.#spawn);
     });
   }
-  // The default branch's head: { checks, committedAt }, its contexts and when it was committed.
+  // The default branch's head: { head, checks, committedAt }, its contexts and when it was committed.
   mainChecks(branch) {
     const open = this.#open();
-    if (open?.defaultBranch === branch) return { checks: this.checks(open.main.head), committedAt: open.main.committedAt };
+    if (open?.defaultBranch === branch) return { head: open.main.head, checks: this.checks(open.main.head), committedAt: open.main.committedAt };
     const result = this.#spawn('gh', ['api', `repos/${this.repository}/commits/${encodeURIComponent(branch)}`, '--jq', '[.sha, .commit.committer.date] | @tsv'], { encoding: 'utf8', windowsHide: true });
     const [head, at] = String(result.stdout || '').trim().split('\t');
     if (result.error || result.status !== 0 || !SHA40.test(head || '') || !Number.isFinite(Date.parse(at))) throw new Error(`could not read ${branch}'s head and when it was committed`);
-    return { checks: this.checks(head), committedAt: at };
+    return { head, checks: this.checks(head), committedAt: at };
   }
+  mergeState(number) { return readMergeState(this.repository, number, { spawn: this.#spawn }); }
   files(number) { return this.#once(`files:${number}`, () => this.#batch?.files(number) ?? this.#api(`repos/${this.repository}/pulls/${number}/files?per_page=100`).map(file => file.filename)); }
   mergeBase(branch, head) {
     const open = this.#open();
@@ -316,7 +321,8 @@ class LiveFacts {
   branches(prefix) { return (this.facts.branches || []).filter(name => name.startsWith(prefix)); }
   viewer() { return typeof this.facts.viewer === 'string' ? OwnAccount.of(this.facts.viewer, 'the --live file\'s viewer') : OwnAccount.unread('the --live file names no viewer'); }
   checks(sha) { return liveChecks(this.facts, sha); }
-  mainChecks() { return { checks: liveChecks(this.facts, null), committedAt: this.facts.main_committed_at || null }; }
+  mainChecks() { return { head: this.facts.main_head || null, checks: liveChecks(this.facts, null), committedAt: this.facts.main_committed_at || null }; }
+  mergeState(number) { return (this.facts.merge_states || {})[String(number)] || null; }
   files(number) { return (this.facts.files || {})[String(number)] || []; }
   mergeBase(base, head) { return (this.facts.merge_bases || {})[`${base}...${head}`] || base; }
   text(ref, file) { const value = (this.facts.contents || {})[`${ref}:${file}`]; return typeof value === 'string' ? value : null; }
@@ -330,6 +336,24 @@ class LiveFacts {
     } }));
   }
 }
+
+// What GitHub says about merging open pull request `number` now (REST `mergeable_state`: clean, unstable,
+// blocked, behind, dirty, draft, ...), or null when it could not be read. GitHub works it out only once asked, so
+// an `unknown` is asked again twice, `wait(ms)` apart, and then returned as it is.
+function readMergeState(repository, number, { spawn = spawnSync, wait = pause } = {}) {
+  for (let tries = 1; ; tries += 1) {
+    const result = spawn('gh', ['api', `repos/${repository}/pulls/${number}`, '--jq', '.mergeable_state'], { encoding: 'utf8', windowsHide: true });
+    if (result.error || result.status !== 0) return null;
+    const state = String(result.stdout || '').trim();
+    if (state && state !== 'unknown') return state;
+    if (tries === 3) return 'unknown';
+    wait(2000);
+  }
+}
+const pause = ms => { Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, ms); };
+// The states GitHub merges in: every check it requires passed (`unstable`: one it does not require did not;
+// `has_hooks`: a server hook runs first). Any other, one GitHub adds later included, is no green train.
+const MERGES = Object.freeze(['clean', 'unstable', 'has_hooks']);
 
 // The newest verdict comment for `head` from an account that can write here, or null (g2-verdict.cjs),
 // with a body-only carry floor read from the lines after the route stamp.
@@ -850,8 +874,8 @@ class LandingSurvey {
   // The pull request whose judging first met a read GitHub did not answer (facts.failedRead), or null.
   #failedAt = null;
   #main = null;
+  #running = null;
   #lone = null;
-  #green = null;
 
   constructor(cwd, { facts, maxMembers, registryOptions = {} }) {
     const { repository } = facts;
@@ -896,6 +920,19 @@ class LandingSurvey {
     return this.#judged.get(pull.number);
   }
 
+  // Why no review stands at the head of `pull`, or null: the review part of judge, whichever train holds it.
+  reviewProblem(pull) {
+    const { facts, tiers } = this;
+    const { number, head: { sha: head } } = pull;
+    const comments = this.account.ownComments(facts.comments(number));
+    const verdict = verdictFor(comments, head);
+    if (verdict && verdict.verdict !== 'PASS' && !verdict.carry) return `its newest verdict for ${head.slice(0, 12)} is FAIL`;
+    const files = facts.files(number);
+    const tier = riskTier.classify(files.map(file => ({ path: file })), tiers).tier;
+    return (verdict && capProblem(pull, facts, comments, verdict, head))
+      || reviewFor(pull, facts, verdict, files, uatVerdict(String(pull.body || '')).state, tier, tiers, comments).skip || null;
+  }
+
   // Why a skip (judged) may not be what GitHub holds, or null: a read went unanswered, so the pull request
   // may well be ready. The failure it prevents: a lone landing let through because a ready pull request read
   // as "not ready" when GitHub was down or slow. Failures are kept for the whole survey, since an unanswered
@@ -919,21 +956,37 @@ class LandingSurvey {
   }
 
   get mainRunning() {
-    if (this.#main === null) {
-      const main = this.facts.mainChecks(this.branch);
-      this.#main = mainRunning(main.checks, this.required, { committedAt: main.committedAt, producers: this.producers });
-    }
-    return this.#main;
+    this.#main ??= this.facts.mainChecks(this.branch);
+    return (this.#running ??= mainRunning(this.#main.checks, this.required, { committedAt: this.#main.committedAt, producers: this.producers }));
   }
 
-  // Whether the last train's required checks all passed at its head: then a front train takes no joiners
-  // (INT-TK1030-4 and -5). With no required check listed nothing shows it green. find reads it only where it can
-  // change the route: a front train while main's checks run (with them done it takes no joiners anyway, and a
-  // stacked train takes them green or not); the lone landing check never does, since any open train keeps a
-  // pull request from landing alone. A failed read throws.
-  get tipGreen() {
-    this.#green ??= Boolean(this.tip && this.required.length) && !missingChecks(this.facts.checks(this.tip.head), this.required, this.producers).length;
-    return this.#green;
+  // How near the last train is to its merge, for a front train (one based on the default branch): { green, new_head }.
+  //   green     its listed checks passed at its head and GitHub does not hold its merge back, so it takes no
+  //             joiners (INT-TK1030-4 and -5). GitHub may require a check the merged binding does not list (train
+  //             PR 2271 read ready on 22 Dec 2026 while GitHub blocked it), so both must say so. An answer that
+  //             is unknown or could not be read is not green, and with no check listed nothing is.
+  //   new_head  why it cannot merge at its head whatever main's checks do, so it takes joiners as a stacked train
+  //             does: it still owes its catch-up with main, which reruns its checks anyway (one GitHub moved
+  //             onto the default branch when the train below landed), or GitHub blocks it with its listed checks passed.
+  // find reads it only for a front train with a ready pull request, and the train's checks only where they can
+  // change the route; the lone landing check never does, since any open train keeps a pull request from landing alone.
+  tipLanding() {
+    const { facts, tip, branch } = this;
+    const state = facts.mergeState(tip.pr);
+    if (['behind', 'dirty'].includes(state) || this.#behind(tip.head)) return { green: false, new_head: `it still owes its catch-up with ${branch}, which reruns its checks anyway` };
+    const passed = (this.mainRunning || state === 'blocked') && this.#listedPassed(tip.head);
+    return { green: passed && MERGES.includes(state), new_head: passed && state === 'blocked' ? `GitHub blocks it at its head ${tip.head.slice(0, 12)} though its listed checks passed, and a join brings a new head` : null };
+  }
+
+  // Whether every listed check passed at `head`; one that could not be read did not.
+  #listedPassed(head) {
+    try { return this.required.length > 0 && !missingChecks(this.facts.checks(head), this.required, this.producers).length; } catch { return false; }
+  }
+
+  // Whether `head` is known not to hold the default branch's head (a read that fails says nothing).
+  #behind(head) {
+    const main = this.#main?.head;
+    try { return Boolean(main) && this.facts.mergeBase(main, head) !== main; } catch { return false; }
   }
 
   // The owner's landing rule (landing-route.cjs) for these ready pull requests: merge alone, start or join a
@@ -981,7 +1034,7 @@ function find(cwd, options, maxMembers) {
     if (!pulls.some(pull => pull.number === number)) skipped.push(`#${number}: not an open pull request here`);
   }
   const running = survey.mainRunning;
-  if (ready.length && tip && !tip.closed && !options.nextTrain && tip.base === branch && running) tip.green = survey.tipGreen;
+  if (ready.length && tip && !tip.closed && !options.nextTrain && tip.base === branch) Object.assign(tip, survey.tipLanding());
   const plan = survey.route(ready.map(member => member.pr), { nextTrain: Boolean(options.nextTrain) });
   const members = ready.filter(member => plan.board.includes(member.pr));
   const later = plan.later.map(pr => `#${pr}`);
@@ -1004,7 +1057,7 @@ function find(cwd, options, maxMembers) {
   if (plan.route === 'JOIN') {
     const join = { pr: tip.pr, branch: tip.branch, head: tip.head };
     fs.writeFileSync(options.out, `${JSON.stringify({ repository, join, members }, null, 2)}\n`);
-    const next = [`join ${members.map(member => `#${member.pr}`).join(', ')} to train #${tip.pr} (${tip.branch} at ${tip.head.slice(0, 12)}; ${tip.base === branch ? `${state}, so it still takes joiners` : 'it waits behind another train'}): fetch it, then ${landing.train('join', `--manifest <train #${tip.pr}'s manifest> --add ${options.out}`)}; push it (no force) and its CI runs again`];
+    const next = [`join ${members.map(member => `#${member.pr}`).join(', ')} to train #${tip.pr} (${tip.branch} at ${tip.head.slice(0, 12)}; ${tip.base !== branch ? 'it waits behind another train' : tip.new_head ? `${tip.new_head}, so it takes joiners` : `${state}, so it still takes joiners`}): fetch it, then ${landing.train('join', `--manifest <train #${tip.pr}'s manifest> --add ${options.out}`)}; push it (no force) and its CI runs again`];
     if (others.length) next.push(`${others.map(entry => `#${entry.pr}`).join(', ')} ${others.length > 1 ? 'are' : 'is'} also open on a chain of its own: this joins the newest, #${tip.pr}`);
     if (later.length) next.push(`train #${tip.pr} is full: ${later.join(', ')} start${later.length === 1 ? 's' : ''} the next train behind it (find --next-train)`);
     return { ok: true, written: true, out: options.out, ready: members.map(member => `#${member.pr}`), skipped, main_ci: running ? 'running' : 'done', join, next };
@@ -1026,4 +1079,4 @@ function find(cwd, options, maxMembers) {
     ...(onto ? { onto } : {}), next };
 }
 
-module.exports = { VERDICT, BoardingFailures, branchTaken, GitHubFacts, LandingSurvey, LiveFacts, find, liveChecks, mainRunning, missingChecks, openForBoarding, openTrains, packChanges, plainRef, refProblem, readCommitChecks, readOpenPulls, replaceProblem, trainsBeside, reviewFor, stackTip, stackedOn, verdictFor };
+module.exports = { VERDICT, BoardingFailures, branchTaken, GitHubFacts, LandingSurvey, LiveFacts, find, liveChecks, mainRunning, missingChecks, MERGES, openForBoarding, openTrains, packChanges, plainRef, refProblem, readCommitChecks, readMergeState, readOpenPulls, replaceProblem, trainsBeside, reviewFor, stackTip, stackedOn, verdictFor };

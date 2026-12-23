@@ -277,7 +277,7 @@ test('main\'s CI at a new head runs until each required check has a run from its
   const trainHead = first.result.head;
   const land = runs => {
     const file = path.join(f.root, `land-main-${Math.random().toString(16).slice(2)}.json`);
-    fs.writeFileSync(file, JSON.stringify({ default_branch: 'main', 50: { state: 'OPEN', base: 'main', head: trainHead, body: '' }, 1: { state: 'OPEN', head: one, body: MEMBER_BODY },
+    fs.writeFileSync(file, JSON.stringify({ default_branch: 'main', merge_states: { 50: 'clean' }, 50: { state: 'OPEN', base: 'main', head: trainHead, body: '' }, 1: { state: 'OPEN', head: one, body: MEMBER_BODY },
       ...facts.live(null, runs), main_committed_at: fresh, ...facts.live(trainHead, [{ id: 1 }]) }));
     return train.run(['land', '--manifest', first.out, '--pr', '50', '--head', trainHead, '--main', 'main', '--live', file], f.repo, f.opts).problems.filter(problem => /^main's/.test(problem));
   };
@@ -716,7 +716,7 @@ test('train land refuses unless the train pull request\'s own required checks ar
   const land = (runs, statuses = []) => {
     const file = path.join(f.root, `land-${Math.random().toString(16).slice(2)}.json`);
     // main is done (its head committed long ago with validate green there).
-    fs.writeFileSync(file, JSON.stringify({ default_branch: 'main', 50: { state: 'OPEN', base: 'main', head: trainHead, body: '' }, 1: { state: 'OPEN', head: one, body: MEMBER_BODY },
+    fs.writeFileSync(file, JSON.stringify({ default_branch: 'main', merge_states: { 50: 'clean' }, 50: { state: 'OPEN', base: 'main', head: trainHead, body: '' }, 1: { state: 'OPEN', head: one, body: MEMBER_BODY },
       ...facts.live(null, [{ id: 1, event: 'push' }]), main_committed_at: '2026-12-01T00:00:00Z', ...facts.live(trainHead, runs, statuses) }));
     return train.run(['land', '--manifest', first.out, '--pr', '50', '--head', trainHead, '--main', 'main', '--live', file], f.repo, f.opts);
   };

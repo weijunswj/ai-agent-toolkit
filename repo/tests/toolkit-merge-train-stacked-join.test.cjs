@@ -315,7 +315,7 @@ test('verify refuses a stacked train that owes no bump, and land names catchup, 
   const landed = verifyAt();
   assert.deepEqual([landed.ok, landed.problems], [false, STACKED], 'the train below landed, and this one has not caught up');
   const live = path.join(f.root, 'live.json');
-  fs.writeFileSync(live, JSON.stringify({ default_branch: 'main', ...checkFacts.live(second.head, checkFacts.GREEN), 51: { state: 'OPEN', base: 'main', head: second.head, body: 'Change.\n\nUAT: NOT_REQUIRED (internal)\n' }, 2: { state: 'OPEN', head: two, body: 'Change.\n\nUAT: NOT_REQUIRED (internal)\n' } }));
+  fs.writeFileSync(live, JSON.stringify({ default_branch: 'main', ...checkFacts.live(second.head, checkFacts.GREEN), merge_states: { 51: 'clean' }, 51: { state: 'OPEN', base: 'main', head: second.head, body: 'Change.\n\nUAT: NOT_REQUIRED (internal)\n' }, 2: { state: 'OPEN', head: two, body: 'Change.\n\nUAT: NOT_REQUIRED (internal)\n' } }));
   const landing = train.run(['land', '--manifest', manifest, '--pr', '51', '--head', second.head, '--main', 'main', '--live', live], f.repo, f.opts);
   assert.deepEqual([landing.ok, landing.problems], [false, [`${STACKED[0]} and land`]]);
 

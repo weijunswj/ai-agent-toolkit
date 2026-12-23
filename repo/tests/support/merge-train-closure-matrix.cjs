@@ -176,7 +176,7 @@ const MATRIX = [
       const checked = verify(f, out);
       assert.equal(checked.ok, true, checked.problems.join('\n'));
       const live = path.join(f.root, 'live.json');
-      fs.writeFileSync(live, JSON.stringify({ default_branch: 'main', ...checkFacts.live(caught.head, checkFacts.GREEN), 9: { state: 'OPEN', base: 'main', head: caught.head, body: MEMBER_BODY }, 2: { state: 'CLOSED', head: x2, body: MEMBER_BODY }, 3: { state: 'OPEN', head: z, body: MEMBER_BODY } }));
+      fs.writeFileSync(live, JSON.stringify({ default_branch: 'main', ...checkFacts.live(caught.head, checkFacts.GREEN), merge_states: { 9: 'clean' }, 9: { state: 'OPEN', base: 'main', head: caught.head, body: MEMBER_BODY }, 2: { state: 'CLOSED', head: x2, body: MEMBER_BODY }, 3: { state: 'OPEN', head: z, body: MEMBER_BODY } }));
       const landing = run(f, 'land', '--manifest', out, '--pr', '9', '--head', caught.head, '--main', 'main', '--live', live);
       assert.equal(landing.ok, true, landing.problems.join('\n'));
       landOnMain(f, caught.head);
@@ -239,7 +239,7 @@ const MATRIX = [
       const ejected = eject(f, out, 'main', 'toolkit-train/one');
       assert.equal(ejected.ok, true, JSON.stringify(ejected));
       const live = path.join(f.root, 'live.json');
-      fs.writeFileSync(live, JSON.stringify({ default_branch: 'main', ...checkFacts.live(ejected.head, checkFacts.GREEN), 9: { state: 'OPEN', base: 'main', head: ejected.head, body: MEMBER_BODY }, 2: { state: 'CLOSED', head: x2, body: MEMBER_BODY }, 3: { state: 'OPEN', head: z, body: MEMBER_BODY } }));
+      fs.writeFileSync(live, JSON.stringify({ default_branch: 'main', ...checkFacts.live(ejected.head, checkFacts.GREEN), merge_states: { 9: 'clean' }, 9: { state: 'OPEN', base: 'main', head: ejected.head, body: MEMBER_BODY }, 2: { state: 'CLOSED', head: x2, body: MEMBER_BODY }, 3: { state: 'OPEN', head: z, body: MEMBER_BODY } }));
       const land = () => run(f, 'land', '--manifest', out, '--pr', '9', '--head', ejected.head, '--main', 'main', '--live', live);
       assert.equal(land().ok, true, 'the train is sound for the main land checked');
       landOnMain(f, commitOn(f, 'pr-4', x1, { 'w.txt': 'w\n' }));

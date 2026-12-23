@@ -41,19 +41,40 @@ function rebuildLine(manifest, rebuild) {
   return commands.train('build', `--manifest ${manifest} --branch ${rebuild.branch} --replaces ${rebuild.replaces} --out ${manifest}`);
 }
 
+// How a train main moved past goes on: its own branch takes the new main and a fresh bump (catchup), so the
+// same pull request goes on; where catchup refuses, the rebuild that replaces it.
+const REBUILD_ON_MAIN = 'rebuild the train on main on a new branch (build with --replaces <its pull request>), leaving out any member that no longer merges cleanly onto main';
+const CATCH_UP = (options, branch = "<this train's branch>") => `run catchup on its branch (${commands.train('catchup', `--manifest ${options.manifest || '<its manifest>'} --branch ${branch}`)}) and push it; where catchup refuses, ${REBUILD_ON_MAIN}`;
+const CATCH_UP_FIRST = (branch, options) => `main moved past this train, so it catches up first: ${CATCH_UP(options, branch)}. Then run find again, which says where the pull requests go`;
+// Why land refuses a train whose listed checks passed while GitHub does not call its merge ready (`state`: REST
+// mergeable_state, null when it could not be read), and the way out of each. GitHub can require a check the merged
+// binding does not list, so its listed checks alone never make a train ready.
+function mergeStateLine(state, { pr, head, branch, repository }, options) {
+  const at = `GitHub does not call train #${pr} ready to merge at ${head.slice(0, 12)}`;
+  if (state === 'behind' || state === 'dirty') return `${at} (${state === 'dirty' ? 'it conflicts with the default branch' : 'the default branch moved past it'}): fetch, then ${CATCH_UP(options, branch)}`;
+  if (state === 'blocked') return `${at} (blocked) though its listed checks passed: another rule of GitHub's holds it, which its pull request page names (https://github.com/${repository}/pull/${pr}): a check the merged binding does not list (gh pr checks ${pr} shows it), or one that is no check, such as code quality, a review or an open conversation. Clear it there, then land again; if only a new head can clear it, the train takes joiners again: run find for a ready pull request and join it, or ${rebuildLine(options.manifest, rebuildOf({ pr, branch }))}`;
+  if (state === 'draft') return `${at}: it is a draft; mark it ready for review, then land again`;
+  return `${at} (${state === 'unknown' ? 'it is still working that out' : state === null ? 'its answer could not be read' : `it says ${state}`}): run land again shortly`;
+}
+
 // What build names after a rebuild of the open train it replaces ({ pr, branch }; the trains stacked on
 // it, `above`): the new branch is pushed (a new branch, so no force), its pull request opened (a stacked
-// one's base line comes from stackSteps), then the old train pull request closed. A train stacked on the
-// old branch is closed too, and its members board again from find. The old branches stay: deleting a
+// one's base line comes from stackSteps), then the old train pull request closed by close-replaced, which
+// checks that the new one holds every member first. A train stacked on the old branch is replaced by nothing, so
+// closing it is the owner's; its members then board again from find. The old branches stay: deleting a
 // branch is the owner's.
-function replaceSteps(replaced, branch, { stacked, above = [], defaultBranch }) {
-  const close = `close train #${replaced.pr}, which this train replaces: gh pr close ${replaced.pr} --comment "Rebuilt as the train on ${branch}"`;
+function replaceSteps(replaced, branch, { stacked, above = [], defaultBranch, manifest }) {
+  const close = `close train #${replaced.pr}, which this train replaces, with ${commands.train('close-replaced', `--manifest ${manifest} --pr <the new train's number>`)}`;
   return [
     stacked ? `push ${branch} (git push origin ${branch}), open its pull request as below, then ${close}`
       : `push ${branch} (git push origin ${branch}) and open its train pull request (gh pr create --head ${branch} --base ${defaultBranch}, with the body from body), then ${close}`,
-    ...above.map(entry => `train #${entry.pr} is stacked on #${replaced.pr}'s old branch: close it too (gh pr close ${entry.pr} --comment "Its base train was rebuilt on ${branch}"), then run find for its members, which boards them behind this train`),
+    ...above.map(entry => `train #${entry.pr} is stacked on #${replaced.pr}'s old branch: no train replaces it, so closing it is the owner's: ask them, then run find for its members, which boards them behind this train`),
   ];
 }
+
+// Why a train that stacks on open train `pr`, which its build names with --replaces, or on a train above it, is refused:
+// it needs that train open. build tells by the open trains' bases, close-replaced by the commits the new train holds.
+const standsOnReplaced = pr => `this train stacks on train #${pr}, the one --replaces names, or on a train above it, so it holds that train's commits and replaces nothing: rebuild it on the default branch (build --replaces ${pr} with no --onto, and no "onto" in its manifest)`;
 
 // The step that boards pull request `pr` into an open train it is inside of: find judges it alone and
 // writes its member entry (find with the train's members named skips them as already on an open train,
@@ -125,4 +146,4 @@ function ownerOkStep({ card, pr, head, manifest, members, blocked }) {
   return `${blocked ? 'clear the other problems first, since an OK is for one head only; then ' : ''}give the owner this train's external effects, naming RISKY ${names}, and ${ask}. Once they approve, set "owner_ok" on ${names} in ${manifest} to a link to that answer, then run ${again}`;
 }
 
-module.exports = Object.freeze({ CONFLICT, CONFLICT_PATH, INSIDE, JOIN_CONFLICT, NO_AGENT_UAT, ON_MAIN, ON_STACKED, STACK_NO_ONTO, UNLISTED_BELOW, ejectedNext, nextBranch, rebuildLine, rebuildOf, rebuildStep, replaceSteps, stackAbsent, stackedLine, stackGone, stackNotBelow, stackSelf, stackSteps, offBase, ownerOkStep });
+module.exports = Object.freeze({ CATCH_UP, CATCH_UP_FIRST, CONFLICT, CONFLICT_PATH, INSIDE, JOIN_CONFLICT, NO_AGENT_UAT, ON_MAIN, ON_STACKED, REBUILD_ON_MAIN, STACK_NO_ONTO, UNLISTED_BELOW, ejectedNext, mergeStateLine, nextBranch, rebuildLine, rebuildOf, rebuildStep, replaceSteps, stackAbsent, stackedLine, stackGone, stackNotBelow, stackSelf, stackSteps, standsOnReplaced, offBase, ownerOkStep });

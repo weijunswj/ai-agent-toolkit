@@ -36,7 +36,7 @@ const verify = (f, file, head, main = 'main') => run(f, 'verify', '--manifest', 
 function landWith(f, built, facts, file = built.out) {
   const live = path.join(f.root, 'live.json');
   const head = built.result.head;
-  fs.writeFileSync(live, JSON.stringify({ default_branch: 'main', ...checkFacts.live(head, checkFacts.GREEN), 70: { state: 'OPEN', base: 'main', head },
+  fs.writeFileSync(live, JSON.stringify({ default_branch: 'main', ...checkFacts.live(head, checkFacts.GREEN), merge_states: { 70: 'clean' }, 70: { state: 'OPEN', base: 'main', head },
     3: { state: 'OPEN', head: built.c, body: MEMBER_BODY }, 2: { state: 'OPEN', head: built.b, body: MEMBER_BODY }, 1: { state: 'OPEN', head: built.a2, body: MEMBER_BODY }, ...facts }));
   return run(f, 'land', '--manifest', file, '--pr', '70', '--head', head, '--main', 'main', '--live', live);
 }
