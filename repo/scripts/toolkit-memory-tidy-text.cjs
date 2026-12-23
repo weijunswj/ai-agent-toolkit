@@ -16,7 +16,7 @@
 
 const INDEX = 'MEMORY.md';
 const { INVISIBLE } = require('./toolkit-memory-tidy-facts.cjs');
-const { describedAs, frontLines, linesAbove } = require('./toolkit-memory-tidy-words.cjs');
+const { describedAs, descriptionLines, frontLines, linesAbove } = require('./toolkit-memory-tidy-words.cjs');
 
 const VERDICTS = Object.freeze({
   default: 'Already a Toolkit default',
@@ -113,7 +113,8 @@ function lineEndChanges(before, after, hunks) {
 
 // A change of a file as diff lines: each hunk's lines and, once each and as written, the lines above them
 // that may give them their meaning (linesAbove). Of the others, those below a change are counted. When a line
-// below the frontmatter changes, the first line names the note's description, which may be such a line too.
+// below the frontmatter changes, the first line names the note's description, which may be such a line too; a
+// description that changes as well is shown whole.
 function changeLines(file, hunks, before, after) {
   const entries = [];
   const kept = linesOf(before);
@@ -138,6 +139,7 @@ function changeLines(file, hunks, before, after) {
   const description = describedAs(before);
   const body = entries.some(({ mark, old: was, next: now }) => mark !== ' ' && (mark === '-' ? was > frontLines(before) : now > frontLines(after)));
   if (body && description && description === describedAs(after)) out.push(`@@ ${file}, described as "${shown(description)}" @@`);
+  else if (body) { descriptionLines(before).forEach(line => need.old.add(line)); descriptionLines(after).forEach(line => need.next.add(line)); }
   let apart = true;
   let changed = false;
   let hidden = 0;

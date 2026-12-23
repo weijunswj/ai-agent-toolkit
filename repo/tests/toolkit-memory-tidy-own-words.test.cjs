@@ -338,6 +338,7 @@ test('break list: other wordings, orders and states of each rule, and correct ca
     ['a date line and a title on top', later(`# Made-up shop\n\nChecked on 3 Dec.\n\n${FACT}`), 'holds', 'holds'],
     ['wrapped, as a list item', later(`- ${FACT.replace('CRLF', 'CRLF\r\n ')}`), 'holds', 'holds'],
     ['words that take something back were there before', sub => followed(sub, { cover: `The old runner is retired. ${FACT}`, memory: { 'b.md': `The old runner is retired. ${FACT}` } }), 'holds', 'holds'],
+    ['under another heading: only whether the quote stands is asked', later(`## Never\n\n${FACT}`), 'holds', 'holds'],
     ['in another note', sub => followed(sub, { memory: { 'c.md': FACT } }), 'holds', 'note-lost'],
     ['in a Toolkit rule', sub => followed(sub, { release: { [RULE_FILE]: `- Rule: x.\n\n${FACT}\n` } }), 'holds', 'note-lost'],
     // How many of a removed note's lines the note that stays lacks: a plain comparison of lines.
@@ -433,6 +434,123 @@ test('break list: a changed line is shown with every line above it that may give
     if (!before.startsWith('---')) await t.test(`${label}, CRLF`, () => assert.deepEqual(inDiff(rewritten(before.replace(/\n/g, '\r\n'), after.replace(/\n/g, '\r\n'))), expected));
     if (!before.startsWith('---') && expected.filter(line => /^[-+]/.test(line)).length === 1 && expected[expected.length - 1].startsWith('-')) await t.test(`${label}, in MEMORY.md`, () => assert.deepEqual(inDiff(indexed(before, before.trimEnd().split('\n').length)), expected));
     await t.test(`${label}, removed`, () => assert.deepEqual(removed(before, after).slice(1), before.trimEnd().split('\n').map(line => `-${line}`)));
+  }
+});
+
+// What cannot be told apart for sure is named, and the walk goes on up. Each row: what stands between the heading
+// "## Never" and the line that goes. Every line of it but a blank one is shown, and the heading always. A third
+// field gives the lines shown instead: all down to the line that goes, where it may still be code or a comment.
+const NO_HEADING = [
+  ['a quote, then a rule', '> The owner said so.\n---'],
+  ['a quote over two lines, then a rule', '> The owner\nsaid so.\n---'],
+  ['a comment, then a rule', '<!-- from the shop -->\n---'],
+  ['a link definition, then a rule', '[shop]: https://example.com\n---'],
+  ['a line with a table edge, then a rule', 'Ask | wait\n---'],
+  ['a bare list mark, then a rule', '-\n---'],
+  ['a line of HTML, then a rule', '<b>Shop</b>\n---'],
+  ['an indented paragraph, then a rule', '  It is old.\n---'],
+  ['code by its indent, then a rule', '    npm run old\n---'],
+  ['a # line in a comment', '<!--\n# Shop\n-->'],
+  ['a # line in a comment that never closes', '<!--\n# Shop', ['<!--', '# Shop', MERGE]],
+  ['a # line in HTML', '<div>\n# Shop\n</div>'],
+  ['a # line in a script tag, below a blank line', '<script>\n\n# Shop\n</script>'],
+  ['a # line after a fence that closes only further in', '```\n# Shop\n    ```\nnpm x\n```\n# Shop\n```', ['```', '# Shop', '    ```', 'npm x', '```', '# Shop', '```', MERGE]],
+  ['a # line after a fence that a line further out may end', '  ```\nnpm x\n# Shop\n  ```\n# Shop', ['  ```', 'npm x', '# Shop', '  ```', '# Shop', MERGE]],
+  ['a # line after a fence that starts in an item', '- ```\n  npm x\n# Shop', ['- ```', '  npm x', '# Shop', MERGE]],
+  ['a # line after a fence that never closes', '~~~\nnpm x\n# Shop', ['~~~', 'npm x', '# Shop', '', MERGE]],
+  ['a # line in code, after words in three backticks', '```npm run x``` was the old way.\n\n```\n# start the shop\nnpm start\n```'],
+  ['a # with a space that does not break', '#\u00a0Shop'],
+  ['a # line a few columns in', '  # Shop'],
+  ['a table row with no separator row', '| Shop |'],
+  ['a table whose separator has fewer cells', '| Shop | Friday |\n|---|\n| a | b |', ['| Shop | Friday |', '| a | b |']],
+  ['a number that goes on with a sentence', 'The shop opened in\n1986. It is old.'],
+  ['a number that goes on with a line right after an item', '- Shop\nIt opened in\n1986. It is old.'],
+  ['an item as far in as code', '      - old'],
+  ['an item far in, right below a quote', '- Shop\n> It is so.\n    - old'],
+  ['a table that goes on with a paragraph further in', '- Shop\n\n    It is old\n| a | b |\n|---|---|\n| c | d |', ['    It is old', '| a | b |', '| c | d |']],
+];
+
+test('break list: a line that is not surely a heading, an item or a row is named, and the heading above it too', async t => {
+  for (const [label, between, shown = between.split('\n').filter(Boolean)] of NO_HEADING) {
+    const [before, after] = drops(`## Never\n\n${between}\n\n${MERGE}`);
+    const expected = above(['## Never', ...shown]);
+    for (const [name, ends] of [['', '\n'], [', CRLF', '\r\n']]) await t.test(`${label}${name}`, () => assert.deepEqual(inDiff(rewritten(before.replace(/\n/g, ends), after.replace(/\n/g, ends))), expected));
+    await t.test(`${label}, in MEMORY.md`, () => assert.deepEqual(inDiff(indexed(before, before.trimEnd().split('\n').length)), expected));
+  }
+});
+
+test('break list: fields, words under a list item, and the correct cases the safe rule must not stop', async t => {
+  const field = (lines, line, rest = '') => rewritten(`---\nname: a\n${lines}\n${line}\n${rest}---\n${FACT}\n`, `---\nname: a\n${lines}\n${rest}---\n${FACT}\n`);
+  const under = (lines, line, rest = '') => rewritten(`${lines}\n${line}\n${rest}`, `${lines}\n${rest}`);
+  const gone = (lines, line) => [...lines.map(text => ` ${text}`), `-${line}`];
+  const FOLDED = ['description: >-', '  Never do any of these on the shop computer:', '  merge on a Monday,'];
+  const PLAIN = ['description: Rules for the shop computer.', '  Never do any of these,'];
+  const table = [
+    // A field: the earlier lines of the same value, and the names it stands under.
+    ['a folded description', () => field(FOLDED.join('\n'), '  water the plant', 'type: user\n'), gone(FOLDED, '  water the plant')],
+    ['a plain description over three lines', () => field(PLAIN.join('\n'), '  water the plant', 'type: user\n'), gone(PLAIN, '  water the plant')],
+    ['a description in quotes', () => field('description: "Never do any of these,', '  water the plant"'), gone(['description: "Never do any of these,'], '  water the plant"')],
+    ['a value kept as written, further in and out', () => field('rule: |\n    Never:\n  - merge', '  - water'), gone(['rule: |', '    Never:', '  - merge'], '  - water')],
+    ['a value that starts on the next line', () => field('rule:\n  Never do any of these,', '  water the plant'), gone(['rule:', '  Never do any of these,'], '  water the plant')],
+    ['a value inside another field', () => field('shop:\n  day: Friday\n  rule: |\n    Never:', '    water'), gone(['shop:', '  rule: |', '    Never:'], '    water')],
+    ['a list entry over two lines', () => field('never:\n  - merge\n  - water the plant', '    on a Friday'), gone(['never:', '  - water the plant'], '    on a Friday')],
+    ['frontmatter with a comment is read as text, whole', () => rewritten(`---\nname: a\n# Never\nrule: x\n---\n${MERGE}\n`, `---\nname: a\n# Never\n---\n${MERGE}\n`).slice(0, 6), ['@@ b.md line 1 @@', ' ---', ' name: a', ' # Never', '-rule: x', '@@ 2 lines below stay @@']],
+    ['a description that changes with the body is whole', () => rewritten(`---\n${FOLDED.join('\n')}\n  water\n---\n- a\n`, `---\n${FOLDED.join('\n')}\n  push\n---\n- b\n`), [...FOLDED.map(line => ` ${line}`), '-  water', '+  push', '-- a', '+- b']],
+    ['a sibling field is not named', () => field('shop:\n  day: Friday', '  rule: x'), gone(['shop:'], '  rule: x')],
+    ['a field beside a long one is not under it', () => field(FOLDED.join('\n'), 'type: user'), ['-type: user']],
+    // What may be a heading above the heading of the line's own section.
+    ['a # line a few columns in, then words above dashes', () => under('### Never\n\n  # Shop\nIt is old.\n---\n## Fridays', PLANT), gone(['  # Shop', 'It is old.', '---', '## Fridays'], PLANT)],
+    ['words above a line of = right below an item that is a heading', () => under('### Never\n\n1. # Shop\nIt is old.\n===\n## Fridays', PLANT), gone(['1. # Shop', 'It is old.', '===', '## Fridays'], PLANT)],
+    ['a # line a few columns in, in a section that ended', () => under('## Shop\n  # Never\nIt is old.\n## Fridays', PLANT), gone(['  # Never', 'It is old.', '## Fridays'], PLANT)],
+    // A line that may go on with what is right above it, or be code.
+    ['code right below what may be a heading', () => under('- Never\n\nIt is old:\n  # Shop', '    npm x'), gone(['- Never', 'It is old:', '  # Shop'], '    npm x')],
+    ['words below a bare list mark', () => under('- Never\n\n-', '  water'), gone(['- Never', '-'], '  water')],
+    // Words under a list item, whatever they are.
+    ['a command under an item', () => under('- Never\n\n  ```\n  npm x', '  npm y', '  ```\n'), gone(['- Never', '  ```', '  npm x'], '  npm y')],
+    ['a table row under an item', () => under('- Never\n\n  | a | b |\n  |---|---|\n  | x | y |', '  | w | z |'), gone(['- Never', '  | a | b |'], '  | w | z |')],
+    ['a quote under an item', () => under('- Never\n  > merge', '  > water'), gone(['- Never', '  > merge'], '  > water')],
+    ['a line that changes together with its parent item', () => rewritten('- Never\n  - water\n', '- Always\n  - water now\n'), ['-- Never', '-  - water', '+- Always', '+  - water now']],
+    ['only blank lines come in', () => rewritten('## Never\n- a\n- b\n', '## Never\n\n- a\n- b\n'), [' ## Never', '+']],
+    ['only blank lines go', () => rewritten('- a\n\n- b\n', '- a\n- b\n'), ['-']],
+    // Correct cases: what is surely a heading, an item or a row still leaves its section, list or table.
+    ...[
+      ['a heading', '## Shop'],
+      ['a heading that closes with marks', '## Shop ##'],
+      ['an underlined heading', 'The shop\non Fridays\n---'],
+      ['a heading underlined twice', 'The shop\n==='],
+    ].map(([label, head]) => [`${label} still ends the section above`, () => under(`## Never\n\n${MERGE}\n\n${head}\n`, PLANT), gone(head.split('\n'), PLANT)]),
+    ...[
+      ['a closed comment', '<!--\n### a\n-->'],
+      ['closed HTML', '<div>\n### a\n</div>'],
+      ['closed code', '```\n# a\n```'],
+      ['closed code in an item', '- a\n\n  ```\n  # a\n  ```'],
+      ['a comment on one line', 'It is <!-- old --> here.'],
+    ].map(([label, text]) => [`${label} does not reach the heading below it`, () => under(`## Never\n\n${text}\n\n## Shop\n`, PLANT), gone(['## Shop'], PLANT)]),
+    ['the numbers of one list are not named', () => under('1. a\n2. b\n3. c', '4. d'), ['-4. d']],
+    ['items with words in code are not named', () => under('- run `a | b`\n- run ```c``` now', PLANT), [`-${PLANT}`]],
+    ['the rows of a whole table are not named', () => under('| a | b |\n|---|---|\n| c | d |\n| e | f |', '| g | h |'), gone(['| a | b |'], '| g | h |')],
+    ['a table without outer edges is whole', () => under('Rule | What\n--- | ---\nNever | merge', 'Never | water'), gone(['Rule | What', '--- | ---', 'Never | merge'], 'Never | water')],
+    // The reason of the list uses the same rule.
+    ['a reason: a quote, then a rule', () => reason(`## Never\n\n> The owner said so.\n---\n\n${FACT}`), `\`c.md\` already says, below "## Never", "> The owner said so.", "---": "${FACT}"`],
+    ['a reason: a comment, then a rule', () => reason(`## Never\n\n<!-- old -->\n---\n\n${FACT}`), `\`c.md\` already says, below "## Never", "\\<!-- old -->", "---": "${FACT}"`],
+    ['a reason: a plain sentence and code that closes name nothing', () => reason(`It is so.\n\n~~~\n# a\n~~~\n\n${FACT}`), `\`c.md\` already says: "${FACT}"`],
+  ];
+  for (const [label, act, expected] of table) await t.test(label, sub => { const found = act(sub); assert.deepEqual(Array.isArray(found) && !expected[0].startsWith('@@') ? inDiff(found) : found, expected); });
+});
+
+// Counted in processor time, so a busy computer does not fail it. An earlier version needed 3 to 9
+// seconds for one paragraph of 1,500 lines of which one changed; now it is under a tenth of a second.
+test('a long text is shown in seconds, when one line of it changes and when every line does', () => {
+  const texts = { 'one paragraph': [1500, i => `line ${i} of it`], 'one list': [1500, i => `- item ${i}`], 'a comment that never closes': [700, i => (i ? `- item ${i}` : '<!-- old')] };
+  for (const [label, [length, line]] of Object.entries(texts)) {
+    const text = changes => `${Array.from({ length }, (_, i) => `${line(i)}${i && changes(i) ? ' now' : ''}`).join('\n')}\n`;
+    for (const [changes, marked, limit] of [[i => i === length - 2, 2, 1.5], [() => true, 2 * (length - 1), 6]]) {
+      const from = process.cpuUsage();
+      const lines = inDiff(rewritten(text(() => false), text(changes)));
+      const { user, system } = process.cpuUsage(from);
+      assert.equal(lines.filter(shown => /^[-+]/.test(shown)).length, marked, label);
+      assert.ok((user + system) / 1e6 < limit, `${label}, ${marked} lines: ${(user + system) / 1e6} s`);
+    }
   }
 });
 
