@@ -69,12 +69,11 @@ const fs = require('node:fs');
 const path = require('node:path');
 const { spawnSync } = require('node:child_process');
 const { MemberSlots, matchedBrackets, tokenize } = require('./toolkit-js-tokens.cjs');
-const { NODE_NAMED, PRELOAD_FLAGS, PROCESS_MODULES, SITE_TOKENS, aliasesOf, calleeOf, clauseOf, listStartsNode, moduleNamesOf, nodeNamesOf, preloadsIn, preloadsOf, processNamesOf, readList, shown, startsNode } = require('./toolkit-hook-graph-forms.cjs');
+const { GivenTexts, NODE_NAMED, PRELOAD_FLAGS, PROCESS_MODULES, PROCESS_RUNNERS, SITE_TOKENS, aliasesOf, calleeOf, clauseOf, endsCommand, featuresOf, listStartsNode, moduleNamesOf, namesNodeText, nodeNamesOf, plainOptions, preloadsIn, preloadsOf, processNamesOf, readList, shown, startsNode } = require('./toolkit-hook-graph-forms.cjs');
 const { Bindings, CONTROL_WORDS } = require('./toolkit-hook-graph-bindings.cjs');
 
 const SCOPE = 'repo/contracts/hooks/hook-scope.json';
 const SCRIPT_EXTENSIONS = Object.freeze(['.cjs', '.js', '.mjs']);
-const PROCESS_RUNNERS = new Set(['exec', 'execSync', 'spawn', 'spawnSync', 'execFile', 'execFileSync']);
 // Node by name or by a path to it, and the shells a launch list can start node through.
 const NODE_PROGRAM = /(?:^|[\\/])node(?:\.exe)?$/i;
 // NODE_OPTIONS in any letter case: node on Windows reads the variable so.
@@ -281,19 +280,6 @@ function programAt(tokens, k, context) {
   return null;
 }
 
-// A path segment that names node or a shell, anywhere in a text: every value a path expression can
-// give is built from a file's string literals and its own path, segment by segment, so a file with no
-// such segment, no node command line and no ' node ' word can name no node program (the launch reader
-// below skips it).
-const PROGRAM_SEGMENT = /(?:^|[\\/])(?:node|cmd|sh|bash|zsh|dash|pwsh|powershell|env)(?:\.exe)?(?:$|[\\/])/i;
-// Every program word holds one of these (bash, zsh, dash, pwsh and powershell hold sh): a quick
-// first test for the many strings that hold none.
-const PROGRAM_PART = /node|cmd|sh|env/i;
-const namesProgram = value => PROGRAM_PART.test(value) && PROGRAM_SEGMENT.test(value);
-// A string that may be (part of) a command line starting node. Only a call named like a child_process
-// function runs one, so a file without such a name is not asked.
-const namesNodeLine = value => NODE_NAMED.test(value);
-
 // The bracket pairs, bindings and node names of one file, each built on first use: most files load
 // only literal paths and start no node process, and need none of them.
 class FileContext {
@@ -333,63 +319,23 @@ class FileContext {
         if (tokens[k].value !== '=' || tokens[k].type !== 'punct' || tokens[k - 1].type !== 'ident') continue;
         const name = tokens[k - 1].value;
         const values = this.#assigned.get(name);
-        if (values) values.push(tokens[k + 1]);
-        else this.#assigned.set(name, [tokens[k + 1]]);
+        if (values) values.push(k + 1);
+        else this.#assigned.set(name, [k + 1]);
       }
     }
     return this.#assigned.has(name);
+  }
+  // Where the values so given to a name start.
+  assigned(name) {
+    return this.mayHold(name) ? this.#assigned.get(name) : [];
   }
   // Whether one of those values may be a path expression (evaluate): it starts with a text, a word of
   // such an expression or another name with a value. Most names hold an object, a call or a function.
   mayHoldText(name) {
     if (!this.mayHold(name)) return false;
-    if (!this.#texts.has(name)) this.#texts.set(name, this.#assigned.get(name).some(({ type, value }) => type === 'string' || type === 'template' || (type === 'ident' && (PATH_WORDS.has(value) || this.#assigned.has(value)))));
+    if (!this.#texts.has(name)) this.#texts.set(name, this.#assigned.get(name).map(at => this.#tokens[at]).some(({ type, value }) => type === 'string' || type === 'template' || (type === 'ident' && (PATH_WORDS.has(value) || this.#assigned.has(value)))));
     return this.#texts.get(name);
   }
-}
-
-// What a file holds that the slower readers need: a read of node's path (an execPath, argv0 or argv
-// token, process read through a computed key, or process reached other than by its name: a
-// 'process' string, `(process)`, globalThis, a name bound to it), a string that may be such a key
-// (`keyed`), a fork or Worker word, child_process or worker_threads required or imported, an
-// `import` or `export` word (`esm`), and a string naming node or a shell (or a folder that does).
-function featuresOf(tokens, dir, file) {
-  let reads = false;
-  let keyed = false;
-  let forks = false;
-  let workers = false;
-  let childProcess = false;
-  let workerThreads = false;
-  let esm = false;
-  // path.resolve of relative parts starts from the working folder.
-  let programs = PROGRAM_SEGMENT.test(dir) || PROGRAM_SEGMENT.test(file) || PROGRAM_SEGMENT.test(process.cwd());
-  const lines = [];
-  for (let k = 0; k < tokens.length; k += 1) {
-    const { type, value } = tokens[k];
-    if (type === 'string' || type === 'template') {
-      if (value.includes('execPath') || value.includes('argv')) reads = keyed = true;
-      else if (PROCESS_MODULES.has(value)) reads = true;
-      // Only a require's or a dynamic import's argument or an import's module can name child_process
-      // or worker_threads (as moduleNamesOf reads them).
-      if ((tokens[k - 1]?.value === '(' && ['require', 'import'].includes(tokens[k - 2]?.value)) || (tokens[k - 1]?.type === 'ident' && ['from', 'import'].includes(tokens[k - 1].value))) {
-        if (value.includes('child_process')) childProcess = true;
-        else if (value.includes('worker_threads')) workerThreads = true;
-      } else if (value === 'fork') forks = true;
-      else if (value === 'Worker') workers = true;
-      if (!programs) { if (namesProgram(value)) programs = true; else if (/node/i.test(value)) lines.push(value); }
-    } else if (type === 'ident') {
-      if (value === 'execPath' || value === 'argv0' || value === 'argv' || value === 'globalThis') reads = true;
-      else if (value === 'process') {
-        const next = tokens[k + 1]?.value;
-        if (next === '[' || (next === '?.' && tokens[k + 2]?.value === '[') || (next === ')' && tokens[k - 1]?.value === '(')
-          || (tokens[k - 1]?.value === '=' && tokens[k - 1].type === 'punct' && !['.', '?.', '(', '['].includes(next))) reads = true;
-      } else if (value === 'fork') forks = true;
-      else if (value === 'Worker') workers = true;
-      else if (value === 'import' || value === 'export') esm = true;
-    }
-  }
-  if (!programs && lines.length && tokens.some(token => token.type === 'ident' && PROCESS_RUNNERS.has(token.value))) programs = lines.some(namesNodeLine);
-  return { reads, keyed, forks, workers, childProcess, workerThreads, esm, programs };
 }
 
 // What one script loads: the repository scripts it requires or imports (`loads`), the other files it
@@ -425,8 +371,13 @@ function edgesOf(reader, rel, source, tokens = tokenize(source)) {
   const lineStarts = new Map();
   const listTexts = new Map();
   const listReads = new Map();
+  let nodeCounts = null;
   const joinedLines = new Map();
   let templates = null;
+  // What an expression the check cannot evaluate can give: a text naming node, and one that ends a command.
+  const givenBy = test => { let texts = null; return () => (texts ??= new GivenTexts(tokens, context, test)); };
+  const nodeGiven = givenBy(namesNodeText);
+  const endGiven = givenBy(endsCommand);
   const kept = (map, key, read) => { if (!map.has(key)) map.set(key, read()); return map.get(key); };
   // Whether a text is a command line starting node; `part` where it is not the whole line.
   const nodeLine = (value, part) => kept(nodeLines, `${part} ${value}`, () => startsNode(value, { part }));
@@ -572,8 +523,8 @@ function edgesOf(reader, rel, source, tokens = tokenize(source)) {
   const covered = new Set();
   const cover = (from, to) => { for (let at = from; at < to; at += 1) covered.add(at); };
   for (let k = 0; (context.reads || context.programs) && k < tokens.length; k += 1) {
-    // Only a name, a text, a group or a list can be a program or a command line.
-    if (tokens[k].type === 'punct' ? tokens[k].value !== '(' && tokens[k].value !== '[' : tokens[k].type === 'number' || tokens[k].type === 'regex') continue;
+    // Only a name, a text, a group, a list or a condition can be a program or a command line.
+    if (tokens[k].type === 'punct' ? !['(', '[', '!'].includes(tokens[k].value) : tokens[k].type === 'number' || tokens[k].type === 'regex') continue;
     const callee = calleeOf(tokens, k);
     const runs = callee !== null && context.programs && PROCESS_RUNNERS.has(callee);
     const line = runs ? commandLine(k) : null;
@@ -596,7 +547,7 @@ function edgesOf(reader, rel, source, tokens = tokenize(source)) {
       // npx's list, and a shell's held in a const, which is flagged rather than followed.
       if (after === ',' && program.kind !== 'node' && runnerList(callee, k, program.kind === 'npx' ? 'npx' : 'a shell')) continue;
       if (program.kind === 'node') { unresolvedSpawns.push(`${program.text} in ${callee}(...) with no argument list starts node with a script the check cannot follow`); continue; }
-    } else if (runs && runnerList(callee, k)) continue;
+    } else if (runs && (eitherProgram(callee, k) || runnerList(callee, k))) continue;
     // Node's path read anywhere but as a launch's program or a lone call argument, from the head of
     // its chain (a name, or a group not called); an object key and a destructuring pattern are not reads.
     if (!context.reads || covered.has(k) || context.nodeNames.sites.has(k)) continue;
@@ -928,14 +879,12 @@ function edgesOf(reader, rel, source, tokens = tokenize(source)) {
   // and no list follows it, which a shell reads as more of the line (`spawn(line, ['| sh'], { shell: true })`).
   function endsLine(at) {
     const value = tokens[at]?.value;
-    return value === undefined || value === ')' || value === ';' || (value === ',' && plainOptions(at + 1));
+    return value === undefined || value === ')' || value === ';' || (value === ',' && plainOptions(tokens, context.pairs, at + 1));
   }
-  // Whether tokens[at] opens a call's options written out, with none that may run or keep what the program is
-  // given or prints: a setting (`env: { GIT_EDITOR: 'sh' }`) or a file (`stdio: [0, fd]`).
-  function plainOptions(at) {
-    if (tokens[at]?.value !== '{') return false;
-    for (let item = at + 1; item > 0 && tokens[item] && tokens[item].value !== '}'; item = skipItem(item)) if (['env', 'stdio', '...', '['].includes(tokens[item].value)) return false;
-    return true;
+  // Whether what follows the argument at tokens[at] may run or keep what the program is given (plainOptions).
+  function runsBeside(at) {
+    const options = skipItem(at);
+    return options > 0 && !plainOptions(tokens, context.pairs, options);
   }
   // Whether the expression at tokens[from] (an argument, a list item or a const's value) builds a command
   // line that starts node: any text in it does (`'cd ' + d + ' && node ' + t`), 'node' with more
@@ -952,7 +901,7 @@ function edgesOf(reader, rel, source, tokens = tokenize(source)) {
     // A const list spread into another one (`[...ARGS, t]`).
     if (tokens[from].value === '...') {
       const open = tokens[from + 1]?.type === 'ident' ? listFrom(from + 1) : -1;
-      return open >= 0 && listRead(open).names;
+      if (open >= 0 && listRead(open).names) return true;
     }
     // Whether the piece that ends before tokens[end] is not the whole line.
     const piece = (start, end) => part || start !== from || !endsLine(end);
@@ -961,7 +910,7 @@ function edgesOf(reader, rel, source, tokens = tokenize(source)) {
       const { type, value, expressions } = tokens[at];
       const next = tokens[at + 1]?.value;
       if (type === 'string' || type === 'template') {
-        if (nodeLine(value, expressions || piece(at, at + 1)) || (next === '+' && NODE_PROGRAM.test(value.trim()))) return true;
+        if (nodeLine(value, expressions || piece(at, at + 1)) || (expressions && nodeLine(filled(tokens[at]), true)) || (next === '+' && NODE_PROGRAM.test(value.trim()))) return true;
       } else if (type === 'ident') {
         // A value straight after a value starts the next statement (no `;` between them).
         const last = tokens[at - 1];
@@ -974,13 +923,17 @@ function edgesOf(reader, rel, source, tokens = tokenize(source)) {
         // A text or a list read further (`line.concat(' | sh')`) is not the whole line.
         const further = joined < 0 && ['.', '?.'].includes(next);
         const list = joined >= 0 || further ? listAt(bound) : null;
-        if (list ? joinedLine(...list, joined, further || piece(at, joined + 1)) : joined < 0 && (lineAt(bound, further || piece(at, at + 1)) || (next === '+' && ['string', 'template'].includes(tokens[bound].type) && NODE_PROGRAM.test(tokens[bound].value.trim())))) return true;
+        if (list ? joinedLine(...list, joined, further || piece(at, joined + 1)) : joined < 0 && (lineAt(bound, further || piece(at, at + 1)) || (next === '+' && nodeGiven().holds(bound)))) return true;
       } else if (type === 'punct') {
         if (value === ')' && groups > 0) { groups -= 1; continue; }
         if ([',', ';', ')', ']', '}', '=>'].includes(value)) return false;
         if (!context.pairs.has(at)) continue;
-        if (value === '(' && !calledBy(at - 1)) { groups += 1; continue; }
         const close = context.pairs.get(at);
+        if (value === '(' && !calledBy(at - 1)) {
+          if (['+', '.', '?.'].includes(tokens[close + 1]?.value) && nodeGiven().gives(at, close)) return true;
+          groups += 1;
+          continue;
+        }
         const joined = value === '[' ? joinAfter(close) : -1;
         const further = value === '[' && joined < 0 && ['.', '?.'].includes(tokens[close + 1]?.value);
         if ((joined >= 0 || further) && joinedLine(at, close, joined, further || piece(at, joined + 1))) return true;
@@ -988,6 +941,11 @@ function edgesOf(reader, rel, source, tokens = tokenize(source)) {
       }
     }
     return false;
+  }
+  // A template's text with node's name in each `${}` part that can give it (`${win ? 'node.exe' : 'node'} t`).
+  function filled({ value, holes }) {
+    const parts = holes.map(({ place, from, to }, n) => `${value.slice(n ? holes[n - 1].place : 0, place)}${nodeGiven().gives(from, to) ? 'node' : ''}`);
+    return `${parts.join('')}${value.slice(holes.at(-1).place)}`;
   }
   // The closing bracket of the `.join(...)` after the list or name at tokens[at], or -1.
   function joinAfter(at) {
@@ -1016,26 +974,35 @@ function edgesOf(reader, rel, source, tokens = tokenize(source)) {
     const between = /[|>(`]/.test(given) ? ' | ' : /[;&\n\r]/.test(given) ? ' ; ' : ' ';
     return kept(joinedLines, `${open}${between}${part}`, () => {
       const words = listWords(open + 1, close);
-      return NODE_PROGRAM.test(words[0]?.trim()) || NPX_PROGRAM.test(words[0]?.trim()) || startsNode(words.join(between), { part: part || words.includes('?') });
+      return NODE_PROGRAM.test(words[0]?.trim()) || NPX_PROGRAM.test(words[0]?.trim()) || startsNode(words.join(between), { part: part || words.includes('?') || words.includes('node ?') });
     });
   }
   // The items of the list literal from tokens[at] to tokens[close], each its text; for one the check cannot
-  // evaluate, '?', or a node command where it builds one (`'cd x && node ' + t`).
+  // evaluate, '?', or a node command where it can give node's name (`win ? 'node.exe' : 'node'`) or builds one
+  // (`'cd x && node ' + t`).
   function listWords(at, close) {
     return kept(listTexts, at, () => {
       const words = [];
       for (let item = at; item >= 0 && item < close;) {
         const read = evaluate(tokens, item, context);
         const whole = read && [',', ']'].includes(tokens[read.end]?.value);
-        words.push(whole ? read.value : lineAt(item, true) ? 'node ?' : '?');
-        item = whole ? read.end + 1 : skipItem(item);
+        const next = whole ? read.end + 1 : skipItem(item);
+        const end = next < 0 ? close : next;
+        words.push(whole ? read.value : mayName(item, end) ? 'node ?' : '?');
+        item = next;
       }
       return words;
     });
   }
-  // What the list at tokens[open] holds (readList), read once however many calls it is given to.
+  // Whether the list item from tokens[at] up to `end`, which the check cannot evaluate, may name node.
+  function mayName(at, end) {
+    return lineAt(at, true) || nodeGiven().gives(at, end);
+  }
+  // What the list at tokens[open] holds (readList), read once however many calls it is given to; any item of
+  // one that names node may end its command, evaluated or not.
   function listRead(open) {
-    return kept(listReads, open, () => readList(listWords(open + 1, context.pairs.get(open))));
+    const close = context.pairs.get(open);
+    return kept(listReads, open, () => { const list = readList(listWords(open + 1, close)); return list.names && !list.ends ? { ...list, ends: endGiven().gives(open + 1, close) } : list; });
   }
   // A program that is not node given a list naming node, literal or held in a const
   // (`spawn('cross-env', ['A=1', 'node', t])`, npx's `['-c', 'node t']`): flagged, unless the program never runs
@@ -1046,9 +1013,25 @@ function edgesOf(reader, rel, source, tokens = tokenize(source)) {
     const from = read ? program.end + 1 : skipItem(k);
     const open = listFrom(from);
     if (open < 0) return false;
-    const options = skipItem(from);
-    if (!listStartsNode(read ? program.value : '?', listRead(open), options > 0 && !plainOptions(options))) return false;
+    if (!listStartsNode(read ? program.value : '?', listRead(open), runsBeside(from)) && !(through === 'npx' && namesNodeIn(open))) return false;
     unresolvedSpawns.push(`${callee}(${shown(tokens, k)}, [${shown(tokens, open + 1, SITE_TOKENS)}]) starts node through ${through}, which the check cannot follow`);
+    return true;
+  }
+  // Whether npx's list at tokens[open] holds node's name anywhere, also where a condition only tests it.
+  function namesNodeIn(open) {
+    if (!nodeCounts) {
+      nodeCounts = new Uint32Array(tokens.length + 1);
+      for (let at = 0; at < tokens.length; at += 1) nodeCounts[at + 1] = nodeCounts[at] + (NODE_PROGRAM.test(evaluate(tokens, at, context)?.value.trim() ?? '') ? 1 : 0);
+    }
+    return nodeCounts[context.pairs.get(open)] > nodeCounts[open];
+  }
+  // A child_process function given a program the check cannot evaluate that can be node
+  // (`spawn(win ? 'node.exe' : 'node', [t])`), and more beside it: flagged. exec's text is a command line.
+  function eitherProgram(callee, k) {
+    const next = skipItem(k);
+    if (next < 0 || callee === 'exec' || callee === 'execSync') return false;
+    if (evaluate(tokens, k, context)?.end === next - 1 || !nodeGiven().gives(k, next)) return false;
+    unresolvedSpawns.push(`${callee}(${shown(tokens, k, SITE_TOKENS)}, ...) may start node with a script the check cannot follow`);
     return true;
   }
   // A node launch `callee(program, [...])`: the first list item that is not a node flag is the script,
@@ -1058,13 +1041,16 @@ function edgesOf(reader, rel, source, tokens = tokenize(source)) {
     if (!scriptsFrom(callee, at + 1)) unresolvedSpawns.push(`${callee}(${program}, [${shown(tokens, at + 1, SITE_TOKENS)}]) names no script the check can follow`);
   }
   // A shell given a literal list: a 'node' item starts the scripts after it; a node command line item
-  // cannot be followed, also one joined with +.
+  // cannot be followed, also one joined with + or beside options that may run it (runsBeside).
   function shellList(callee, at) {
+    const close = context.pairs.get(at - 1) ?? tokens.length;
+    const beside = runsBeside(at - 1);
     while (at >= 0 && tokens[at] && tokens[at].value !== ']') {
       const item = evaluate(tokens, at, context);
       if (!item || ![',', ']'].includes(tokens[item.end]?.value)) {
-        if (lineAt(at, true)) { unresolvedSpawns.push(`${callee}(..., [${shown(tokens, at, SITE_TOKENS)}]) is a shell command line the check cannot follow`); return; }
-        at = skipItem(at);
+        const next = skipItem(at);
+        if (mayName(at, next < 0 ? close : next)) { unresolvedSpawns.push(`${callee}(..., [${shown(tokens, at, SITE_TOKENS)}]) is a shell command line the check cannot follow`); return; }
+        at = next;
         continue;
       }
       if (NODE_PROGRAM.test(item.value)) {
@@ -1072,7 +1058,7 @@ function edgesOf(reader, rel, source, tokens = tokenize(source)) {
         if (!scriptsFrom(callee, next)) unresolvedSpawns.push(`${callee}(..., ['node', ${shown(tokens, next, SITE_TOKENS)}]) names no script the check can follow`);
         return;
       }
-      if (nodeLine(item.value, tokens[item.end].value === ',')) { unresolvedSpawns.push(`${callee}(..., ['${item.value.slice(0, 40)}...']) is a shell command line the check cannot follow`); return; }
+      if (nodeLine(item.value, beside || tokens[item.end].value === ',')) { unresolvedSpawns.push(`${callee}(..., ['${item.value.slice(0, 40)}...']) is a shell command line the check cannot follow`); return; }
       at = tokens[item.end].value === ',' ? item.end + 1 : item.end;
     }
   }

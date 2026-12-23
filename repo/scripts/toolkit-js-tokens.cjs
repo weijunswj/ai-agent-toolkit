@@ -33,17 +33,20 @@ function tokenize(src) {
     if (prev.type === 'ident') return KEYWORDS_BEFORE_REGEX.has(prev.value);
     return false;
   };
-  // Reads a template literal from the opening backtick; `${...}` parts are tokenized in place.
+  // Reads a template literal from the opening backtick; `${...}` parts are tokenized in place, and `holes`
+  // says where each stood: its place in the text and its tokens, from the first up to the one after the last.
   const template = () => {
     const start = i;
     let value = '';
     let expressions = false;
+    const holes = [];
     i += 1;
     while (i < src.length && src[i] !== '`') {
       if (src[i] === '\\') { value += src.slice(i, i + 2); i += 2; continue; }
       if (src[i] === '$' && src[i + 1] === '{') {
         expressions = true;
         i += 2;
+        const from = tokens.length;
         let depth = 0;
         while (i < src.length) {
           const before = tokens.length;
@@ -56,13 +59,14 @@ function tokenize(src) {
             }
           }
         }
+        holes.push({ place: value.length, from, to: tokens.length });
         continue;
       }
       value += src[i];
       i += 1;
     }
     i += 1;
-    tokens.push({ type: 'template', value, expressions, at: start });
+    tokens.push({ type: 'template', value, expressions, holes, at: start });
   };
   const quoted = quote => {
     const start = i;

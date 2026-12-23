@@ -734,6 +734,220 @@ test('launch and load forms beyond the plain ones are followed or flagged, never
   assert.deepEqual({ ...quiet }, { loads: [], data: [], spawned: [], unresolved: [], unresolvedSpawns: [], specScripts: [] });
 });
 
+// Every other way to break the rules PR 2315's first review found broken, each as a call or a shell line:
+// 1. An expression the check cannot evaluate counts as every text it can give (not one it only tests).
+// 2. A quick answer may only say yes; where it finds nothing, the line or list is read on as before.
+// 3. The call's options count whichever way the line is given to a shell.
+// 4. An option written out that keeps nothing changes nothing.
+const READ_CALLS = [
+  [true, "an item that can give node is node, in npx's list and in any other program's", [
+    "cp.spawnSync('npx', [win ? 'node.exe' : 'node', T]);",
+    "cp.spawnSync('npx', [version ? `node@${version}` : 'node', T]);",
+    "cp.spawnSync('npx', [name || 'node', T]);",
+    "cp.spawnSync('npx', [name ?? 'node', T]);",
+    "cp.spawnSync('npx', [...(quiet ? ['-q', 'node'] : ['node']), T]);",
+    "cp.spawnSync('npx', ['-y', ['node', T]].flat());",
+    "const NODE = 'node';\ncp.spawnSync('npx', [name || NODE, T]);",
+    "run('npx', [win ? 'node.exe' : 'node', T]);",
+    "cp.spawnSync('npx', [pick('node'), T]);",
+    "cp.spawnSync('npx', [x ? 'node@20' : 'node@22', T]);",
+    "cp.spawnSync('npx', [`node@${v}`, T]);",
+    "cp.spawnSync('npx', [('node'), T]);",
+    "cp.spawnSync('npx', [kind === 'node' ? kind : 'deno', T]);",
+    "cp.spawnSync('cross-env', [win ? 'node.exe' : 'node', T]);",
+    "cp.spawnSync('cross-env', ['A=1', name || 'node', T]);",
+    "cp.spawnSync('cross-env', [...(quiet ? ['-q', 'node'] : ['node']), T]);",
+    "cp.spawnSync('cross-env', [pick('node'), T]);",
+    "cp.spawnSync('cross-env', [x ? 'node@20' : 'node@22', T]);",
+    "cp.spawnSync('cross-env', [x ? '--exec=node' : '', T]);",
+    "cp.spawnSync('cross-env', [{ a: 'node' }.a, T]);",
+    "cp.spawnSync('cross-env', [`${dir}/node`, T]);",
+    "cp.spawnSync('cross-env', [dir + '/node', T]);",
+    "cp.spawnSync('cross-env', [path.join(bin, 'node'), T]);",
+    "const NODE = win ? 'node.exe' : 'node';\ncp.spawnSync('cross-env', [NODE, T]);",
+    "const NODE = win ? 'node.exe' : 'node';\ncp.spawnSync('npx', [NODE, T]);",
+    "const NODE = name || 'node';\ncp.spawnSync('cross-env', [x || NODE, T]);",
+    "const NODE = win ? 'node.exe' : 'node'\nconst OTHER = NODE\ncp.spawnSync('cross-env', [OTHER, T]);",
+    "const args = [win ? 'node.exe' : 'node', T];\ncp.spawnSync('cross-env', args);",
+    "const args = [win ? 'node.exe' : 'node'];\ncp.spawnSync('cross-env', [...args, T]);",
+    "const args = [win ? 'node.exe' : 'node'];\ncp.spawnSync('cross-env', args.concat(T));",
+    "const args = [win ? 'node.exe' : 'node'];\ncp.spawnSync('cross-env', [...(x ? args : []), T]);",
+    "cp.spawnSync(tool, [win ? 'node.exe' : 'node', T]);",
+    "cp.spawnSync('git', [cmd, win ? 'node.exe' : 'node', T]);",
+    "cp.spawnSync('git', ['bisect', 'run', win ? 'node.exe' : 'node', T]);",
+    "cp.spawnSync('cross-env', [win ? 'node.exe' : 'node', T], { env });",
+  ]],
+  [true, "the same in a shell's own list", [
+    "cp.spawnSync('sh', ['-c', '\"$0\" \"$@\"', win ? 'node.exe' : 'node', T]);",
+    "cp.spawnSync('cmd', ['/c', win ? 'node.exe' : 'node', T]);",
+    "cp.spawnSync('cmd', ['/c', name || 'node', T]);",
+    "cp.spawnSync('cmd', ['/c', ...(x ? ['node'] : ['node.exe']), T]);",
+    "const NODE = win ? 'node.exe' : 'node';\ncp.spawnSync('cmd', ['/c', NODE, T]);",
+    "cp.spawnSync('cmd', ['/c', ...['node', T]]);",
+    "const args = ['/c', win ? 'node.exe' : 'node', T];\ncp.spawnSync('cmd', args);",
+    "const words = ['node', T];\ncp.spawnSync('cmd', ['/c', ...words]);",
+  ]],
+  [true, "the same in a list joined into a line", [
+    "cp.execSync([win ? 'node.exe' : 'node', 't.cjs'].join(' '));",
+    "cp.execSync(['cross-env', name || 'node', 't.cjs'].join(' '));",
+    "cp.execSync(['cross-env', ...(x ? ['node'] : ['node.exe']), 't.cjs'].join(' '));",
+    "const NODE = win ? 'node.exe' : 'node';\ncp.execSync([NODE, 't.cjs'].join(' '));",
+  ]],
+  [true, "the same for the program itself", [
+    "cp.spawnSync(win ? 'node.exe' : 'node', [T]);",
+    "cp.spawnSync(name || 'node', [T]);",
+    "const NODE = win ? 'node.exe' : 'node';\ncp.spawnSync(NODE, [T]);",
+    "cp.spawnSync(name || 'node', args);",
+  ]],
+  [true, "the same in a text or a template joined into a line", [
+    "cp.execSync((win ? 'node.exe' : 'node') + ' t.cjs');",
+    "cp.execSync('cross-env ' + (win ? 'node.exe' : 'node') + ' t.cjs');",
+    "cp.execSync(`${win ? 'node.exe' : 'node'} t.cjs`);",
+    "const NODE = 'node';\ncp.execSync(`${NODE} t.cjs`);",
+    "const NODE = win ? 'node.exe' : 'node';\ncp.execSync(NODE + ' t.cjs');",
+    "const NODE = win ? 'node.exe' : 'node';\ncp.execSync(`${NODE} t.cjs`);",
+    "cp.execSync((name || 'node') + ' t.cjs');",
+    "cp.execSync('node'.concat(' t.cjs'));",
+  ]],
+  [true, "an item that can end the command does", [
+    "cp.spawnSync('echo', [x ? 'a; node t.cjs' : 'b'], { shell: true });",
+    "cp.spawnSync('git', ['log', x ? 'a & node t.cjs' : 'b'], { shell: true });",
+    "cp.spawnSync('echo', ['node t.cjs', x ? '| sh' : '']);",
+  ]],
+  [true, "a spread is read on where the quick answer finds nothing", [
+    "cp.spawnSync('cross-env', [...'node t.cjs'.split(' ')]);",
+    "cp.spawnSync('cross-env', [...['cd x', 'node t.cjs'].join(' && ')]);",
+    "cp.spawnSync('x', [...LINE, 'cd x && node t.cjs']);",
+    "const LINE = 'node t.cjs';\ncp.spawnSync('cross-env', [...LINE.split(' ')]);",
+    "const LINE = 'node t.cjs';\ncp.spawnSync('sh', ['-c', ...LINE]);",
+  ]],
+  [true, "a joined list is read as it was where an item can end a command", [
+    "cp.execSync([x || 'a; b', 'echo node'].join(' '));",
+    "cp.execSync([x ? '| sh' : '', 'echo node', y].join(' '), { cwd });",
+  ]],
+  [true, "options that may run or keep the text count, whichever way the line is given", [
+    "cp.spawnSync('bash', ['-c', 'git commit -e -m \"node t.cjs\"'], { env: { ...process.env, GIT_EDITOR: 'sh' } });",
+    "cp.spawnSync('bash', ['-c', 'echo \"node t.cjs\"'], { stdio: ['ignore', fd, 2] });",
+    "cp.execFileSync('bash', ['-c', 'echo \"node t.cjs\"'], options);",
+    "cp.spawnSync('bash', ['-c', 'echo \"node t.cjs\"'], { ...options });",
+    "const args = ['-c', 'echo \"node t.cjs\"'];\ncp.spawnSync('bash', args, { env });",
+    "cp.execSync('echo \"node t.cjs\"', { shell: 'bash', env });",
+    "cp.spawnSync('npx', ['-c', 'echo \"node t.cjs\"'], { env });",
+    "cp.spawnSync('git', ['commit', '-m', 'node t.cjs'], { 'env': env });",
+    "cp.spawnSync('git', ['commit', '-m', 'node t.cjs'], { get env() { return e; } });",
+    "cp.spawnSync('git', ['commit', '-m', 'node t.cjs'], { stdio: [0, fd] });",
+    "cp.spawnSync('git', ['commit', '-m', 'node t.cjs'], { stdio: 'pipe', env });",
+    "cp.execSync('echo \"node t.cjs\"', { stdio: x ? 'pipe' : fd });",
+    "cp.execSync('echo \"node t.cjs\"', { stdio: [0, 1, 2, 3] });",
+    "cp.execSync('echo \"node t.cjs\"', { env: process.env.X });",
+  ]],
+  [false, "options that keep nothing do not", [
+    "cp.execSync('git commit -m \"move to node 22\"', { stdio: 'inherit' });",
+    "cp.execSync('git commit -m \"move to node 22\"', { cwd, encoding: 'utf8', stdio: 'pipe' });",
+    "cp.execFileSync('git', ['commit', '-m', 'move to node 22'], { cwd, stdio: ['ignore', 'pipe', 'pipe'] });",
+    "cp.execSync('git commit -m \"move to node 22\"', { stdio: [0, 1, 2] });",
+    "cp.execSync('git commit -m \"move to node 22\"', { stdio: [null, 'pipe', undefined] });",
+    "cp.execSync('git commit -m \"move to node 22\"', { stdio: loud ? 'inherit' : 'pipe' });",
+    "cp.execSync('git commit -m \"move to node 22\"', { 'stdio': 'ignore', cwd });",
+    "cp.execSync('git commit -m \"move to node 22\"', { cwd, env: process.env });",
+    "cp.spawnSync('bash', ['-c', 'git commit -m \"move to node 22\"'], { stdio: 'inherit' });",
+    "cp.spawnSync('bash', ['-c', 'git commit -m \"move to node 22\"']);",
+    "cp.spawnSync('bash', ['-c', 'git commit -m \"move to node 22\"'], { cwd, encoding: 'utf8' });",
+  ]],
+  [true, "a const that holds one, also by a call that gives back what it is given", [
+    "const NODE = path.join(bin, 'node');\ncp.spawnSync('cross-env', [NODE, T]);",
+    "const NODE = (win ? 'node.exe' : 'node');\ncp.spawnSync('cross-env', [NODE, T]);",
+    "const args = ['node'].concat(T);\ncp.spawnSync('cross-env', [...args]);",
+  ]],
+  [false, "what a call was given is no text of its result", [
+    "const out = read('node');\ncp.spawnSync('npm', ['run', out.trim()]);",
+    "const found = read('node');\ncp.spawnSync('tool', [found.path, x || found]);",
+  ]],
+  [false, "a text a condition only tests, or a key, is not given; a quiet program may name node", [
+    "cp.spawnSync('git', [kind === 'node' ? 'log' : 'status']);",
+    "cp.spawnSync('cross-env', [kind === 'node' ? 'a' : 'b', T]);",
+    "cp.spawnSync('cross-env', ['node' === kind ? 'a' : 'b', T]);",
+    "cp.spawnSync('cross-env', [kind !== 'node' && 'a', T]);",
+    "cp.spawnSync('cross-env', [...(kind == 'node' ? ['a'] : ['b']), T]);",
+    "cp.spawnSync('sh', ['-c', kind === 'node' ? 'a' : 'b']);",
+    "cp.execSync([kind === 'node' ? 'a' : 'b', 'c'].join(' '));",
+    "const TOOL = kind === 'node' ? 'a' : 'b';\ncp.spawnSync('cross-env', [TOOL, T]);",
+    "cp.spawnSync('cross-env', [kinds.node, map['node'], T]);",
+    "cp.spawnSync('cross-env', [x ? 'node_modules' : 'node-x', T]);",
+    "cp.spawnSync('git', ['log', x ? 'node' : 'deno']);",
+    "cp.spawnSync('git', ['add', ...(x ? ['node'] : [])]);",
+    "cp.spawnSync('which', [win ? 'node.exe' : 'node']);",
+    "const NODE = win ? 'node.exe' : 'node';\nfind(NODE);\ncp.spawnSync('git', ['log', NODE]);",
+    "cp.spawnSync('which', [name || 'node']);\ncp.spawnSync('x', [y]);",
+    "cp.execSync('git log ' + (x ? 'node' : 'deno'));",
+    "cp.execSync(`git log ${x ? 'node' : 'deno'}`);",
+    "cp.spawnSync(kind === 'node' ? 'a' : 'b', [T]);",
+    "find(win ? 'node.exe' : 'node');",
+    "cp.spawnSync('which', ['node'], { stdio: 'pipe' });",
+  ]],
+  [false, "the known gaps the header names", [
+    "run(win ? 'node.exe' : 'node', [T]);",
+    "cp.spawnSync('cross-env', x ? ['node', T] : []);",
+    "let args = ['node', T];\ncp.spawnSync('cross-env', args);",
+    "let NODE = 'node';\ncp.spawnSync('cross-env', [NODE, T]);",
+    "const args = x ? ['node', T] : ['node.exe', T];\ncp.spawnSync('cross-env', args);",
+  ]],
+];
+const READ_LINES = [
+  [true, "an escaped redirect sign before & is read both ways", [
+    "env A=^>& echo node t.cjs",
+    "env A=x^>& test node t.cjs",
+    "env A=\\\\>& echo node t.cjs",
+    "env A=^<& echo node t.cjs",
+    "env A=`>& echo node t.cjs",
+    "env A=\\>& echo node t.cjs",
+    "env A=^^>& echo node t.cjs",
+    "sudo ^>&echo node t.cjs",
+    "env A=^>& echo \"node t.cjs\"",
+    "env A=^>& (which node)",
+    "echo done -^>& node t.cjs",
+    "echo x ^>& cat; node t.cjs",
+  ]],
+  [true, "a line with a form the reader does not follow is read on where node is not spelled plainly", [
+    "no\"\"de ./node.cjs > >(cat)",
+    "no\"\"de ./node.cjs \"${X}\" ${ true; }",
+    "no\"\"de ./node.cjs ${| true; }",
+    "no\"\"de ./node.cjs 'say \"hi'",
+    "no\"\"de ./node.cjs \u2019",
+    "no\"\"de ./node.cjs \u201cx\u201d",
+    "no\"\"de ./node.cjs $'x'",
+    "no\"\"de ./node.cjs $\"x\"",
+    "no\"\"de ./node.cjs ^>& x",
+    "echo $'x'; no\"\"de ./node.cjs",
+    "echo 'say \"hi'; no\"\"de ./node.cjs",
+    "no\"\"de ./node.cjs 'a \"b' | cat",
+    "sh -c 'no\"\"de ./node.cjs' > >(cat)",
+    "n''ode node.cjs > >(cat)",
+    "\"no\"de x/node.cjs $'a'",
+    "sh -c \"no''de node.cjs\" \u2019",
+  ]],
+  [false, "the same signs with no node start", [
+    "echo node 2>&1",
+    "echo \"node t.cjs\" >&2",
+    "echo 'a \"b\" c' node",
+    "npm test > >(cat)",
+    "git commit -m $'a' node_modules",
+    "which node > /dev/null 2>&1",
+    "git commit -m 'say \"hi'",
+    "echo ^>& x",
+  ]],
+];
+test('a node start is flagged however the call or the line writes it, and what starts none stays quiet', () => {
+  const { startsNode } = require('../scripts/toolkit-hook-graph-forms.cjs');
+  const reader = new TreeReader(ROOT);
+  const flags = body => {
+    const { spawned, unresolvedSpawns } = edgesOf(reader, 'repo/scripts/u.cjs', `const path = require('node:path');\nconst cp = require('node:child_process');\nconst T = path.join(__dirname, 't.cjs');\n${body}\n`);
+    return spawned.length + unresolvedSpawns.length > 0;
+  };
+  const wrong = [[READ_CALLS, flags], [READ_LINES, line => startsNode(line)]].flatMap(([rows, read]) => rows.flatMap(([want, rule, bodies]) => bodies.filter(body => read(body) !== want).map(body => `${want ? 'silent' : 'flagged'} (${rule}): ${body}`)));
+  assert.deepEqual(wrong, []);
+});
+
 // A long export clause or object literal of fork names is read in one pass: an earlier walker read the
 // whole run of names again for each fork in it, so 4,000 names took 10 s and 8,000 ran out of memory,
 // and the hook failed with no word that it ran out of time. A long const command line passed to many
@@ -753,10 +967,15 @@ test('a long export clause, object literal or const command line is read in line
   // The same list given, and spread, to many programs.
   const givenList = size => `const cp = require('node:child_process');\nconst parts = [${"'x', ".repeat(Math.ceil(size / 10))}'nodes'];\n${Array.from({ length: Math.ceil(size / 96) }, (_, n) => `cp.spawn('x${n}', parts, { env });\ncp.spawn('x${n}', [...parts, t]);\n`).join('')}const n = 'node t';\n`;
   const sequences = size => `const cp = require('node:child_process');\nmodule.exports = ${'(0, '.repeat(Math.ceil(size / 5))}cp${')'.repeat(Math.ceil(size / 5))};\n`;
+  // Conditions, calls in calls and consts the reader of what an expression can give walks.
+  const conditions = size => `const cp = require('node:child_process');\ncp.spawn('x', [${"k === 'node' ? a : ".repeat(Math.ceil(size / 18))}b, t]);\n`;
+  const runnersIn = size => { const count = Math.ceil(size / 30); return `const cp = require('node:child_process');\n${"cp.spawn('npx', [a ? 'y' : ".repeat(count)}1${'])'.repeat(count)};\nconst n = 'node t';\n`; };
+  const templateParts = size => `const cp = require('node:child_process');\ncp.execSync(\`git log ${"${x ? 'node' : 'y'}s ".repeat(Math.ceil(size / 21))}\`);\n`;
+  const eitherNames = size => `const cp = require('node:child_process');\nconst NODE = w ? 'node.exe' : 'node';\n${"cp.spawn('x', [a || NODE]);\n".repeat(Math.ceil(size / 28))}`;
   // Each call joins the list with a separator of its own, and with a blank.
   const joins = size => Array.from({ length: Math.ceil(size / 128) }, (_, n) => `cp.execSync(parts.join(' ${n} '));\ncp.execSync(parts.join(' '));\n`).join('');
   const joinedList = size => `const cp = require('node:child_process');\nconst parts = [${"'x', ".repeat(Math.ceil(size / 10))}'nodes'];\n${joins(size)}const n = 'node t';\n`;
-  for (const [label, build] of [['a const list joined by many calls', joinedList], ['a const list given to many programs', givenList], ['child_process in many sequences', sequences], ['an export clause', exportClause], ['an object literal', objectLiteral], ['a const command line passed to many calls', constLine],
+  for (const [label, build] of [['a const list joined by many calls', joinedList], ['a const list given to many programs', givenList], ['child_process in many sequences', sequences], ['conditions in a list', conditions], ['npx in the list of npx', runnersIn], ['a const that can give node, in many lists', eitherNames], ['conditions in a template', templateParts], ['an export clause', exportClause], ['an object literal', objectLiteral], ['a const command line passed to many calls', constLine],
     ['a joined const command line passed to many calls', joinedLine], ['child_process in many groups', groups], ['calls in calls', nested], ['many exported declarations with no semicolon', exported]]) {
     const read = hostile.timing(source => edgesOf(reader, 'repo/scripts/u.cjs', source), build);
     assert.ok(read.ok, `${label}: ${read.message}`);
