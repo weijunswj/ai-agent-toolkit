@@ -1,5 +1,45 @@
 # Toolkit Changelog
 
+## 3.342.0
+
+### Fixed
+
+- **One "reply" for both letters is a question:** "Reply A for 8080, or B for 9090" now counts as an ask, so your "A" to it no longer answers another open question. So do choices written "A - ...", "A = ...", "[A] ..." and "A (my pick): ...".
+- **An ask after a recap or a plain-words line is seen:** what follows "you picked A.", an ELI5 line or a kept question's last choice is read as an ask of its own.
+- **Your letter gets through more often:** an ELI5 line below a question, a status line that only says the open question still waits, and two people's initials no longer make a bare "A" unclear. Where such a line could ask something else, your letter is still held.
+- **A changed choice is noticed:** a step added or left out ("Merge now", then "Merge now and deploy"), or one word turned into its opposite late in a long choice, holds the letter until the question is asked again.
+- **A Needs you list numbered inside the bold is accepted:** "**1. Restart the app:** ..." is no longer sent back as an empty list, and a question left out of such a list is named.
+- **Codex rules cut at a session start:** a start with both of those lines could pass the size Codex takes, which cut Toolkit's rules. The startup text check now measures the two lines together, at their limits.
+- **Damaged records of copied skills:** Toolkit no longer takes a damaged or unreadable record of the skills it copied for no copies, so it no longer closes an open problem, writes over a good record or loses track of its copies. Each session start names such a record, and `setup toolkit` rebuilds a damaged one, keeps the old one as a backup and leaves your own folders alone. It says how many folders it counted as Toolkit's because they match, and names the ones it left.
+- **Removed copies that came back:** a session start that runs while setup removes Toolkit's skills from Antigravity no longer copies them back.
+- **Damaged record of the Claude Code subagent limit:** it is named at each session start, and setup rebuilds it.
+- **`remove toolkit`** lists copies and settings whose record does not read as left alone, instead of leaving them out.
+- **Antigravity folder that cannot be looked at:** setup still sees Toolkit's copies there, so it no longer offers to start over or removes the official n8n skills beside them.
+- **Update reports:** when a start updated Toolkit and then could not save its record, the report names the update it made.
+- **Older setup that stops at an unknown option:** the message now says to run the same setup command again.
+- **Docs:** a typed helper count (such as 1) replaces the exact old Toolkit helper block; One helper and Keep current leave it as it is.
+- **A blocked task takes no lane:** work on a task that another open task blocks is left out of the lane count, the start check, the queue list and the turn end, and counts again once unblocked. Nothing running is stopped, and no gate of such a task is named to interrupt for governance work.
+- **Organisation repositories say what is due:** the cloud sweep's board reads the verdict a pull request's own author wrote, so it says "Merge due" or "Fix due" there too. Another account's verdict still counts for nothing, and landing findings stay held.
+- **No internal codes on the board:** a verdict that could not be read is said in plain words.
+
+### Changed
+
+- **Shorter session start lines:** the line about an update problem shows each sentence once and has a set limit. It keeps what happened first and says "There is more; see the newest reports too." when something does not fit; the reports still hold everything. The Codex line about global rules that Toolkit holds has a limit too. The "hook skipped" line shows only when no problem line did, and the report now holds the error in its own words.
+- **Quiet after 3 hours, not a day:** one limit, read by every part of Toolkit that calls a build quiet. A chat that handed over, is parked, waits for the owner or stopped at a usage limit is not called quiet, and the board says which it is.
+- **No separate sign-off status:** a task with only its sign-off left reads `WORKING · IN PROGRESS · 0 lanes` with what is due, in place of `AWAITING SIGN-OFF`.
+- **"Blocked" only on a blocked task:** a task never started reads `QUEUED` with "Not started, waits on ..." instead of "Blocked: ...".
+- **An open pull request says its step:** "Checks running" or "Fix due" where its checks or its review say so.
+
+### Added
+
+- **Lanes on the board:** each row of the programme graph that is in progress counts the lanes on it now, such as `WORKING · IN PROGRESS · 2 lanes`, and names each one, a slice whose pull request only waits to land included. It is the lane cap's own count, so the page adds up to the lanes in use; the cap itself never shows on it.
+- **A finished build nobody was told of is named:** when all checks of a builder's pull request have been finished for 15 minutes and its chat neither is at work nor has handed over, the controller's turn end names it once and the session waiter wakes the controller.
+- **Quiet since:** a row in progress with no work for 3 hours ends with "quiet since" and the time, whatever its next step, unless it waits on the owner or a running check. A slice gone quiet says so beside whatever else its task waits on.
+
+### Older copies must update
+
+- **Governed repositories raise min_toolkit to this release:** it adds the readers gate `CHAT_STOP_READERS_SINCE` and the gate session key `stopped` with its reasons, which older copies refuse.
+
 ## 3.341.8
 
 ### Fixed
