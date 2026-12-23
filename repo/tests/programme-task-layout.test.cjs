@@ -1,19 +1,13 @@
 'use strict';
 
-// The fixed layout of task pages and task PR pages: what is laid out, what is held, and the saved
+// The fixed layout of task pages: what is laid out, what is held, and the saved
 // copy that comes before any write that moves hand-written text.
 
 const assert = require('node:assert/strict');
 const test = require('node:test');
 const state = require('../../skills/github-program-reconciler/scripts/programme-state.cjs');
 const layout = require('../../skills/github-program-reconciler/scripts/programme-page-layout.cjs');
-const { FakeGitHub } = require('./toolkit-programme-fake-github.cjs');
-
-const VERSION = '3.9.1';
-const SHA_A = 'a'.repeat(40);
-const writer = { session: 'controller-1', prefix: 'INT-TK421-' };
-const HOUR = 60 * 60 * 1000;
-const START = Date.parse('2026-11-01T00:00:00Z');
+const { setup, VERSION, SHA_A, writer, HOUR, START } = require('./support/programme-task-page-fixture.cjs');
 
 const GENERATED = [
   ['NAV', state.renderNavBlockBody([421, 806], null)],
@@ -32,32 +26,6 @@ const OLD_PAGE = [
   '## Plan', '', 'Slice 1.', '',
   '## Notes', '', 'Keep me.', '',
 ].join('\n');
-
-function setup({ outcomes = [{ issue: 806, class: 'COMMITTED', order: 1 }], bodies = {}, closed = [], clock = null } = {}) {
-  const repository = 'acme/app';
-  const github = new FakeGitHub({ repository, store: 'acme/state-store' });
-  const binding = {
-    schema: state.SCHEMA.binding, repository, parent_issue: 421, record_prefix: 'INT-TK421-', writer_prefix: 'INT-TK421-',
-    store: { kind: 'github', repository: 'acme/state-store', branch: 'main', path: `state/${repository}/` }, required_checks: ['validate'],
-  };
-  github.addIssue(421, { body: '## CURRENT\nHand-written controller prose.\n' });
-  for (const outcome of outcomes) {
-    github.addIssue(outcome.issue, { body: bodies[outcome.issue] ?? `Body of ${outcome.issue}`, parent: outcome.parent || 421, state: closed.includes(outcome.issue) ? 'closed' : 'open' });
-  }
-  let ticks = 0;
-  const time = { now: START };
-  const now = clock ? () => new Date(time.now).toISOString() : () => `T${ticks += 1}`;
-  const store = new state.StateStore({ transport: github, store: binding.store, now, toolkitVersion: VERSION });
-  store.write('parent', 421, state.claimDocument(state.newParent({ repository, parentIssue: 421, outcomes: outcomes.map(outcome => ({ parent: 421, ...outcome })) }), writer, {}), { sha: null, previous: null });
-  const reconciler = (version = VERSION, options = {}) => new state.Reconciler({
-    store, reader: new state.ProgrammeGraphReader({ transport: github, repository }),
-    mutator: new state.GitHubMutator({ transport: github, repository }), binding, writer, toolkitVersion: version,
-    ...(clock ? { now } : {}), ...options,
-  });
-  const copies = () => github.calls.filter(call => call.method === 'PUT' && call.path.includes('page-copies'));
-  const bodyWrites = number => github.calls.filter(call => call.method === 'PATCH' && call.path.endsWith(`/issues/${number}`));
-  return { github, store, binding, reconciler, time, copies, bodyWrites };
-}
 
 // The task text between PATH and the generated blocks, and the generated blocks' names in order.
 const taskPart = body => body.slice(body.indexOf('-->', body.indexOf(':END NAV')) + 3, body.indexOf('<!-- AI-AGENT-TOOLKIT:programme-state:BEGIN STATE'));
@@ -368,81 +336,33 @@ test('a task page ends with one AGENT CONTEXT line; the programme page has no DE
   assert.match(state.renderTraceBlockBody(806, [], 'acme/app'), /\nDecisions: `programme\.cjs trace 806` · None yet\.$/);
 });
 
-test('a PR page status names each task on one line, then one AGENT CONTEXT line', () => {
-  const one = state.renderPrStatusBlockBody(900, SHA_A, [{ issue: 806, child: childDoc({ gate: { role: 'G2', state: 'ACTIVE' }, review: { state: 'PASS', verdicts: [{ head: SHA_A, verdict: 'PASS' }] }, uat: { state: 'NOT_REQUIRED' }, release: '3.67.0' }) }]);
-  assert.equal(one, ['<!-- programme-pr-status pr=900 -->', '# STATUS', '', '#806: Gate G2 ACTIVE · Review PASS at aaaaaaa · UAT NOT_REQUIRED · Release 3.67.0', '',
-    '# AGENT CONTEXT', '', 'Decisions and handover live on the task: `programme.cjs trace 806`'].join('\n'));
-  const two = state.renderPrStatusBlockBody(900, SHA_A, [{ issue: 806, child: null }, { issue: 807, child: childDoc() }]);
-  assert.match(two, /\n- #806: no state yet\.\n- #807: Gate - · Review none yet · UAT - · Release -\n/);
-  assert.match(two, /`programme\.cjs trace 806`, `programme\.cjs trace 807`$/);
-});
-
-// #1808 row 143: the line counted every verdict of the task, so a new PR read as reviewed at an earlier head.
-test('red-first (row 143): a PR STATUS line counts only its own PR\'s verdicts', () => {
-  const [SHA_B, SHA_C] = ['b'.repeat(40), 'c'.repeat(40)];
-  const child = childDoc({ pr: { number: 901, state: 'OPEN', head: SHA_C }, prs: [{ number: 900, state: 'MERGED', head: SHA_A }, { number: 901, state: 'OPEN', head: SHA_C }],
-    review: { state: 'PASSED', verdicts: [{ reviewer: 'g2-900', head: SHA_A, verdict: 'PASSED' }] }, private: { pr_heads: [{ pr: 900, head: SHA_A }, { pr: 901, head: SHA_B }, { pr: 901, head: SHA_C }] } });
-  const review = (pr, head, change = {}) => /Review (.*?) · UAT/.exec(state.renderPrStatusBlockBody(pr, head, [{ issue: 806, child: { ...child, ...change } }]))[1];
-  assert.equal(review(901, SHA_C), 'none yet', 'the task\'s other PR was reviewed, this one never was');
-  assert.equal(review(900, SHA_A), 'PASSED at aaaaaaa');
-  const both = { review: { state: 'PASSED', verdicts: [...child.review.verdicts, { reviewer: 'g2-901', head: SHA_B, verdict: 'PASSED' }] } };
-  assert.equal(review(901, SHA_C, both), 'none at this head (an earlier head was reviewed)', 'its own earlier head');
-  assert.equal(review(901, SHA_C, { review: { state: 'IN_REVIEW', verdicts: child.review.verdicts } }), 'IN_REVIEW', 'the tracked PR\'s review is under way');
-  assert.equal(review(902, SHA_B, { review: { state: 'IN_REVIEW', verdicts: [] } }), 'none yet', 'the state is the tracked PR\'s, not another\'s');
-});
-
-// PR 2207 G2 M2: the heads kept on a task with more than 20 PRs dropped an open PR's reviewed head first, so after
-// one push its line read `none yet`. Red on deb22f3.
-test('red-first (row 143): on a task with more than 20 PRs a reviewed PR never reads as not reviewed', () => {
+// PR 2207 G2 M2: the heads kept on a task with more than 20 PRs dropped an open PR's reviewed head first. Red on deb22f3.
+test('red-first (row 143): a task with more than 20 PRs keeps a reviewed PR\'s reviewed head through later pushes', () => {
   const head = number => number.toString(16).padStart(40, 'd');
   const merged = Array.from({ length: 25 }, (_, at) => ({ number: 800 + at, state: 'MERGED', head: head(800 + at) }));
   const at = (sha, change = {}) => { const open = { number: 901, state: 'OPEN', head: sha }; return { pr: open, prs: [...merged, open], ...change }; };
-  const line = child => /Review (.*?) · UAT/.exec(state.renderPrStatusBlockBody(901, child.pr.head, [{ issue: 806, child }]))[1];
   const pushes = (child, count) => Array.from({ length: count }, (_, push) => head(1000 + push)).reduce((doc, sha) => state.notePrHeads({ ...doc, ...at(sha) }, [{ pr: 901, head: sha }]), child);
-  const [FIRST, SECOND] = [head(901), head(902)];
+  const FIRST = head(901);
   const seen = state.notePrHeads(childDoc(at(FIRST)), merged.map(pr => ({ pr: pr.number, head: pr.head })));
-  assert.equal(line(pushes(seen, 1)), 'none yet', 'never reviewed');
   const reviewed = { ...seen, review: { state: 'NOT_PASSED', verdicts: [{ reviewer: 'g2-901', head: FIRST, verdict: 'NOT_PASSED' }] } };
-  assert.equal(line(reviewed), `NOT_PASSED at ${FIRST.slice(0, 7)}`);
   for (const count of [1, 2, 30]) {
     const pushed = pushes(reviewed, count);
-    assert.equal(line(pushed), 'none at this head (an earlier head was reviewed)', `${count} pushes later`);
+    assert.ok(pushed.private.pr_heads.some(entry => entry.pr === 901 && entry.head === FIRST), `${count} pushes later`);
     assert.ok(pushed.private.pr_heads.length <= 20);
     assert.ok(pushed.private.pr_heads.some(entry => entry.head === pushed.pr.head), 'the present head stays');
   }
-  // A verdict whose PR the task no longer knows could be this PR's, so the line claims neither.
-  const unknown = { ...pushes(seen, 1), review: { state: 'PASSED', verdicts: [{ reviewer: 'g2', head: SECOND, verdict: 'PASSED' }] } };
-  assert.equal(line(unknown), 'none at this head');
 });
 
-// PR 2207 G2 L5 (#1808 row 150): a G2 return the controller had not consumed counted as no review, so after a push the
-// line read `none yet`. Red on 3.331.8.
-test('red-first (row 150): a G2 return not recorded as a verdict yet counts as a review of its head', () => {
-  const [SHA_B, SHA_C] = ['b'.repeat(40), 'c'.repeat(40)];
+// PR 2207 G2 L5 (#1808 row 150): a G2 return the controller had not consumed counted as no review. Red on 3.331.8.
+test('red-first (row 150): the head of a G2 return not recorded as a verdict yet is kept as a recorded verdict\'s is', () => {
+  const SHA_B = 'b'.repeat(40);
   const start = childDoc({ lifecycle: 'ACTIVE', fence: { writer: 'fixture', epoch: 1 }, pr: { number: 901, state: 'OPEN', head: SHA_B } });
   const gate = (doc, assignment, role, atHead) => state.recordReturn(state.assignGate(doc, { assignment, role }), { returnId: `r-${assignment}`, assignment, atHead });
   const at = (doc, sha) => state.notePrHeads({ ...doc, pr: { ...doc.pr, head: sha } }, [{ pr: 901, head: sha }]);
-  const line = doc => /Review (.*?) · UAT/.exec(state.renderPrStatusBlockBody(901, doc.pr.head, [{ issue: 806, child: doc }]))[1];
   const built = at(gate(start, 'g1-a', 'G1', SHA_B), SHA_B);
-  assert.equal(line(built), 'none yet', 'a builder return is no review');
   const returned = gate(state.interruptGate(built, { reason: 'reviewed next' }), 'g2-a', 'G2', SHA_B);
-  assert.equal(line(returned), 'returned at bbbbbbb, no verdict recorded');
-  assert.equal(line(at(returned, SHA_C)), 'none at this head (an earlier head was reviewed)');
-  // Its head is kept past the limit as a recorded verdict's is.
   const many = Array.from({ length: 30 }, (_, push) => (push + 1).toString(16).padStart(40, 'd')).reduce(at, returned);
   assert.ok(many.private.pr_heads.some(entry => entry.head === SHA_B));
-  assert.equal(line(many), 'none at this head (an earlier head was reviewed)');
-});
-
-test('a PR page puts STATUS and AGENT CONTEXT under the description, and moves them back there when text is added below', () => {
-  const nav = state.renderBlock(state.renderPrNavBlockBody([[421, 806]], 900), VERSION, state.NAV_BLOCK_NAME);
-  const status = state.renderBlock(state.renderPrStatusBlockBody(900, SHA_A, [{ issue: 806, child: null }]), VERSION);
-  const first = state.upsertPrBlocks('**WHY**\n\nThe change.\n', nav, status);
-  assert.equal(first, `${nav}\n\n**WHY**\n\nThe change.\n\n${status}\n`);
-  assert.equal(state.upsertPrBlocks(first, nav, status), first, 'in place when already last');
-  const older = `${nav}\n\n${status}\n\n**WHY**\n\nThe change.\n`;
-  assert.equal(state.upsertPrBlocks(older, nav, status), first, 'a page from an older Toolkit gets its status moved under the description');
-  assert.equal(state.upsertPrBlocks(`${first}\nAdded later.\n`, nav, status), `${nav}\n\n**WHY**\n\nThe change.\n\nAdded later.\n\n${status}\n`);
 });
 
 test('a closed task page that already shows its finished status is frozen: never redrawn', () => {
@@ -736,51 +656,6 @@ test('a task adopted from a native sub-issue gets its blocks in the same pass', 
   assert.equal(layout.inOrder(body), true);
   assert.match(body, /#421 > #900/);
   assert.match(body, /\n# TASK\n\n## WHY\n\n### PROBLEM\n\nNew\.\n\n<!-- AI-AGENT-TOOLKIT:programme-state:BEGIN STATE /);
-});
-
-test('every open PR that names a task gets PATH on top and STATUS under its description, which stays as written', () => {
-  const f = setup({ outcomes: [{ issue: 806, class: 'COMMITTED', order: 1 }, { issue: 807, class: 'COMMITTED', order: 2 }] });
-  f.reconciler().run({ apply: true });
-  f.github.addPr(900, { head: SHA_A, branch: 'feature', body: 'Layout work.\n\nRefs #806\nRefs #807' });
-  f.github.addPr(901, { head: SHA_A, state: 'MERGED', merged: true, branch: 'old', body: 'Closes #806' });
-  f.github.addPr(902, { head: SHA_A, branch: 'elsewhere', body: 'Names no task.' });
-  const report = f.reconciler().run({ apply: true });
-  assert.deepEqual(report.holds, []);
-  const body = f.github.prs.get(900).body;
-  assert.match(body, /^<!-- AI-AGENT-TOOLKIT:programme-state:BEGIN NAV [^\n]*\n# PATH\n<!-- programme-nav -->\n/);
-  assert.match(body, /#421 > #806 > PR #900/);
-  assert.match(body, /#421 > #807 > PR #900/);
-  assert.match(body, /<!-- programme-pr-status pr=900 -->\n# STATUS\n/);
-  assert.match(body, /- #806: Gate [^\n]* · Review [^\n]* · UAT [^\n]* · Release [^\n]*\n- #807: /);
-  assert.match(body, /\n# AGENT CONTEXT\n\n[^\n]*`programme\.cjs trace 806`/);
-  assert.ok(body.includes(':END NAV -->\n\nLayout work.\n\nRefs #806\nRefs #807\n\n<!-- AI-AGENT-TOOLKIT:programme-state:BEGIN STATE '), 'the description between the blocks is byte for byte what was written');
-  assert.equal(f.github.prs.get(901).body, 'Closes #806', 'a merged PR is never edited');
-  assert.equal(f.github.prs.get(902).body, 'Names no task.', 'a PR that names no task is left alone');
-  assert.equal(f.reconciler().run().effects.filter(effect => effect.kind === 'replace_pr_nav').length, 0, 'the PR page settles');
-});
-
-test('a PR that closed between planning and writing is not edited', () => {
-  const f = setup();
-  f.reconciler().run({ apply: true });
-  f.github.addPr(900, { head: SHA_A, branch: 'feature', body: 'Refs #806' });
-  const pass = f.reconciler();
-  const plan = pass.plan();
-  assert.ok(plan.effects.some(effect => effect.kind === 'replace_pr_nav' && effect.target.pr === 900));
-  Object.assign(f.github.prs.get(900), { state: 'CLOSED' });
-  pass.apply(plan);
-  assert.equal(f.github.prs.get(900).body, 'Refs #806');
-});
-
-test('a PR page written by a newer Toolkit is held, so two computers never flip it', () => {
-  const f = setup();
-  f.reconciler().run({ apply: true });
-  f.github.addPr(900, { head: SHA_A, branch: 'feature', body: 'Refs #806' });
-  f.reconciler('9.0.0').run({ apply: true });
-  const newer = f.github.prs.get(900).body;
-  assert.match(newer, /toolkit=9\.0\.0/);
-  f.github.addComment(806, { body: 'Scope\n---\nA new decision' });
-  f.reconciler(VERSION).run({ apply: true });
-  assert.equal(f.github.prs.get(900).body, newer);
 });
 
 test('the status block of a block-holding page never lands inside the PATH block', () => {
@@ -1151,18 +1026,17 @@ const QUOTED = [
   'After the examples.',
 ].join('\n');
 
-test('a PR description that shows STATE and NAV blocks as examples keeps them byte for byte, and gets its own blocks around it', () => {
+test('a PR description that shows STATE and NAV blocks as examples keeps them byte for byte, and gets its own PATH above it', () => {
   const f = setup();
   f.reconciler().run({ apply: true });
   const description = `${QUOTED}\n\nRefs #806`;
   f.github.addPr(900, { head: SHA_A, branch: 'feature', body: description });
   assert.deepEqual(f.reconciler().run({ apply: true }).holds, []);
   const body = f.github.prs.get(900).body;
-  const nav = state.findStateBlock(body, 'NAV').block, status = state.findStateBlock(body, 'STATE').block;
-  assert.equal(body.slice(nav.end, status.start), `\n\n${description}\n\n`, 'the description, examples included, is exactly what was written');
+  const nav = state.findStateBlock(body, 'NAV').block;
+  assert.equal(nav.start, 0);
+  assert.equal(body.slice(nav.end), `\n\n${description}`, 'the description, examples included, is exactly what was written');
   assert.match(nav.body, /#421 > #806 > PR #900/);
-  assert.match(status.body, /programme-pr-status pr=900/);
-  assert.ok(nav.start === 0 && status.start > body.indexOf('After the examples.'), 'PATH sits above the description and STATUS below it');
   const pass = f.reconciler().run();
   assert.equal(pass.effects.filter(effect => effect.kind === 'replace_pr_nav').length, 0, 'the PR page settles');
   assert.equal(pass.findings.some(finding => finding.code === 'MANAGED_BLOCK_BROKEN'), false);
@@ -1178,9 +1052,7 @@ test('a PR page with real blocks is still updated in place, examples or not', ()
   assert.deepEqual(f.reconciler().run({ apply: true }).holds, []);
   const body = f.github.prs.get(900).body;
   assert.match(state.findStateBlock(body, 'NAV').block.body, /#421 > #807 > PR #900/);
-  assert.match(state.findStateBlock(body, 'STATE').block.body, /- #807: /);
-  // The line added under the old STATUS block joins the description with one blank line between.
-  assert.ok(body.includes(`:END NAV -->\n\n${QUOTED}\n\nRefs #806\n\nRefs #807\n\n<!-- AI-AGENT-TOOLKIT:programme-state:BEGIN STATE `), 'only the real blocks changed, and STATUS moved back under the added line');
+  assert.ok(body.endsWith(`:END NAV -->\n\n${QUOTED}\n\nRefs #806\nRefs #807`), 'only the real PATH block changed');
   assert.equal(body.split(':BEGIN NAV ').length - 1, 3, 'one real PATH block and the two examples: no second real block was added');
 });
 
@@ -1352,16 +1224,12 @@ for (const [where, page] of Object.entries(ANCHORS)) {
     }
   });
 
-  test(`a PR description that starts inside ${where} gets PATH and STATUS once and settles`, () => {
+  test(`a PR description that starts inside ${where} gets PATH once and settles`, () => {
     const f = setup();
     f.reconciler().run({ apply: true });
     f.github.addPr(900, { head: SHA_A, branch: 'feature', body: `${page}\nRefs #806` });
-    threePasses(f, () => f.github.prs.get(900).body, { NAV: 1, STATE: 1 }, where);
-    const body = f.github.prs.get(900).body;
-    const description = `${page}\nRefs #806`;
-    // A description that ends inside an open block keeps STATUS on top, where no block can swallow it.
-    if (layout.markdownLines(description).unfinished) assert.ok(body.endsWith(`-->\n\n${description}`), 'the description is exactly what was written');
-    else assert.ok(body.includes(`:END NAV -->\n\n${description}\n\n<!-- AI-AGENT-TOOLKIT:programme-state:BEGIN STATE `) && body.endsWith(':END STATE -->\n'), 'the description is exactly what was written, between PATH and STATUS');
+    threePasses(f, () => f.github.prs.get(900).body, { NAV: 1 }, where);
+    assert.ok(f.github.prs.get(900).body.endsWith(`:END NAV -->\n\n${page}\nRefs #806`), 'the description is exactly what was written');
   });
 }
 

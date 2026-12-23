@@ -1338,9 +1338,10 @@
       },
       "expect": {
         "decision": "allow",
-        "context_contains": ["Start it first, before any other tool call, each with its same title and brief: G1 fixture."]
+        "context_contains": ["Start it first, before any other tool call, each with its same title and brief: G1 fixture."],
+        "context_excludes": ["If another session or the app sent this message"]
       },
-      "note": "The 300 KB opening row is cut by the 256 KB tail; the prompt hook reads it whole (up to 32 MB back) when the tail lacks this prompt's row. Claude Code only: the waiting-start reader is Claude desktop only.",
+      "note": "The 300 KB opening row is cut by the 256 KB tail; the prompt hook reads it whole (up to 32 MB back) when the tail lacks this prompt's row. Without that read the start is still listed, with the line for a message whose sender is not known, so the row refuses that line. Claude Code only: the waiting-start reader is Claude desktop only.",
       "status": "pass"
     },
     {

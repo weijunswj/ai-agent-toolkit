@@ -4431,33 +4431,6 @@ function renderChildBlockBody(child, outcome, titles = null) {
   ].join('\n');
 }
 
-// The status block of an open PR page, printed under the description: one STATUS line per task the
-// PR works on, from that task's state, then one AGENT CONTEXT line. A review verdict counts only at
-// the PR's present head. A verdict at another head says "an earlier head was reviewed" only when that
-// head is known to be this PR's, and the task's own review state stands for the PR it tracks, never
-// for another: a verdict on one of the task's other PRs says nothing here. A verdict whose PR is not known
-// may be this PR's, so the line then says only that none is at this head.
-function renderPrStatusBlockBody(pr, head, tasks) {
-  const lines = tasks.map(({ issue, child: task }) => {
-    if (!task) return `#${issue}: no state yet.`;
-    // The gate and the review are those of the task's job this PR belongs to.
-    const child = jobsOf(task).forPr(pr);
-    const gate = [child.gate?.role, child.gate?.state].filter(Boolean).join(' ') || '-';
-    const verdicts = child.review?.verdicts || [];
-    const atHead = isSha(head) ? verdicts.filter(verdict => verdict.head === head) : [];
-    const { headPr } = taskPrHeads(child);
-    const reviewed = [...reviewedHeads(child)];
-    const state = child.review?.state && !DECIDED_REVIEW.includes(child.review.state) && (child.pr?.number ?? pr) === pr ? publicText(child.review.state) : 'none yet';
-    const review = atHead.length ? `${atHead.map(verdict => publicText(verdict.verdict)).join(', ')} at ${shortSha(head)}`
-      : isSha(head) && reviewed.includes(head) ? `returned at ${shortSha(head)}, no verdict recorded`
-        : reviewed.some(seen => headPr.get(seen) === pr) ? 'none at this head (an earlier head was reviewed)'
-          : state === 'none yet' && reviewed.some(seen => !headPr.has(seen)) ? 'none at this head' : state;
-    return `#${issue}: Gate ${publicText(gate)} · Review ${review} · UAT ${publicText(child.uat?.state || '-')} · Release ${publicText(child.release || '-')}`;
-  });
-  return [`<!-- programme-pr-status pr=${pr} -->`, '# STATUS', '', ...(lines.length > 1 ? lines.map(line => `- ${line}`) : lines), '',
-    '# AGENT CONTEXT', '', `Decisions and handover live on the task: ${tasks.map(({ issue }) => `\`programme.cjs trace ${issue}\``).join(', ')}`].join('\n');
-}
-
 // A task page frozen at close (programme-freeze.cjs): closed, with the mark on its last line, or with
 // the state's entry (private.frozen) when the mark was taken out by hand. A pass never writes it, reads
 // it past its row in the lists or reports on it until its issue is open again; then it is thawed.
@@ -4851,42 +4824,27 @@ function upsertNavBlock(text, rendered) {
   return `${block}${eol}${after ? `${eol}${after}` : ''}`;
 }
 
-// A PR description in the fixed order: the links block at the very top, what the author wrote,
-// then the status block (STATUS and AGENT CONTEXT) last. The author's text stays byte for byte; a
-// status block with text under it moves back to the end. A description that ends inside a code
-// block, HTML block or details section would swallow a block put after it, so there the status
-// block sits right under the links block instead.
-function upsertPrBlocks(text, nav, status) {
-  let body = upsertNavBlock(text, nav);
-  const eol = /\r\n/.test(body) ? '\r\n' : '\n';
-  const block = status.split('\n').join(eol);
-  const found = findStateBlock(body);
-  if (found.error) throw new ProgrammeError('MANAGED_BLOCK_BROKEN', found.error);
-  if (prStatusPlaced(body, found.block, findStateBlock(body, NAV_BLOCK_NAME).block)) return body.slice(0, found.block.start) + block + body.slice(found.block.end);
-  if (found.block) {
-    const before = trimEnd(body.slice(0, found.block.start));
-    const after = trimStart(body.slice(found.block.end));
-    body = before && after ? `${before}${eol}${eol}${after}` : before || after;
+// A PR page: the links block at the very top, then what the author wrote, byte for byte. Nothing that changes
+// with a gate, a review or a release goes there: GitHub runs every check of a pull request again on each edit
+// of its body, so the status is on the task page alone. The status block an older Toolkit drew is taken out;
+// remove that (oldPrStatus) once no open pull request holds one.
+function upsertPrLinks(text, nav) {
+  let body = String(text || '');
+  const old = oldPrStatus(body);
+  if (old) {
+    const eol = /\r\n/.test(body) ? '\r\n' : '\n';
+    const before = trimEnd(body.slice(0, old.start));
+    const after = trimStart(body.slice(old.end));
+    body = before && after ? `${before}${eol}${eol}${after}` : before ? `${before}${eol}` : after;
   }
-  const at = findStateBlock(body, NAV_BLOCK_NAME).block.end;
-  if (prStatusOnTop(body)) {
-    const rest = trimStart(body.slice(at));
-    return `${body.slice(0, at)}${eol}${eol}${block}${rest ? `${eol}${eol}${rest}` : eol}`;
-  }
-  return `${trimEnd(body)}${eol}${eol}${block}${eol}`;
+  return upsertNavBlock(body, nav);
 }
 
-// Whether the author's text (the page without its blocks) ends inside a code block, HTML block or
-// details section, so the status block goes on top.
-function prStatusOnTop(body) {
-  return pageLayout().markdownLines(pageLayout().withoutBlocks(body, [NAV_BLOCK_NAME, BLOCK_NAME])).unfinished;
-}
-
-// Whether a PR page's status block is in its place: last, or right under the links block when the
-// author's text does not close.
-function prStatusPlaced(body, block, links) {
-  if (!block || !links || block.start < links.end) return false;
-  return prStatusOnTop(body) ? !body.slice(links.end, block.start).trim() : !body.slice(block.end).trim();
+// The status block an older Toolkit drew on a PR page, or null: only a block that opens with that page's own
+// marker and that nobody edited, so a task page's block an author pasted, and words typed into the block, stay.
+function oldPrStatus(body) {
+  const { block } = findStateBlock(body);
+  return block && !block.tampered && /^<!-- programme-pr-status pr=\d+ -->(?:\n|$)/.test(block.body) ? block : null;
 }
 
 // Index comment bodies for a topic's comment links, each under the comment size limit. The links
@@ -7683,8 +7641,8 @@ const CLOSE_FIELDS = ['lifecycle', 'completed_at', 'before_close', 'closed_by_sw
 const GRAPH_BOTS = new Set(['dependabot[bot]', 'github-actions[bot]', 'app/github-actions']);
 // The weekly timing refresh may use the owner's gh sign-in rather than an Actions token.
 const GRAPH_GENERATED_BRANCH_PREFIX = 'toolkit/shard-timings-';
-// A merge train pull request carries its members' work: it joins no task's PR history, PATH or
-// STATUS blocks or backfill, and is never a PR without a task; each member it carried stays its own
+// A merge train pull request carries its members' work: it joins no task's PR history, PATH
+// block or backfill, and is never a PR without a task; each member it carried stays its own
 // task's PR. Its body's member table alone proves nothing: a PR is a carrier only where a member it
 // names is in the same set and was really carried by it (issue-closure.cjs trainCarried).
 function trainRows(body) {
@@ -8369,7 +8327,7 @@ const EFFECT_TEXT = {
   reorder: effect => `Move #${effect.target.issue} ${effect.target.before !== undefined ? `before #${effect.target.before}` : `after #${effect.target.after}`} under #${effect.target.parent}`,
   replace_block: effect => (effect.relay ? `Lay out #${effect.target.issue}'s page in the fixed order (PATH, TASK, PLAN, PR GRAPH, AGENT CONTEXT, then the hand-written text); its hand-written text moves, and a copy of the page is saved first`
     : effect.state === false ? `Update the ${staleParts(effect)} in #${effect.target.issue}'s body` : `${effect.insert ? 'Add' : effect.move ? 'Move' : 'Update'} the state block in #${effect.target.issue}'s body`),
-  replace_pr_nav: effect => `Write the PATH and STATUS blocks at the top of PR #${effect.target.pr}`,
+  replace_pr_nav: effect => `Write the PATH block at the top of PR #${effect.target.pr}`,
   update_attention: effect => `Update the attention findings on #${effect.target.issue} (${effect.line} after this pass)`,
   release_update: effect => `Run the release data update${effect.ids.length === 1 ? '' : 's'} ${effect.ids.join(', ')} on #${effect.target.issue}'s state document, once, and record it`,
   post_index_comment: effect => effect.target.directory ? `Move #${effect.target.issue}'s comment topics into index pages` : `Move #${effect.target.issue}'s "${effect.label || effect.target.tag || OTHER_COMMENTS}" comment trace (${effect.lines.length} link(s)) into a new index comment`,
@@ -8634,7 +8592,6 @@ class Reconciler {
     const references = prGraph ? prGraph.openReferences : referencedIssues(openList, { repository: this.binding.repository, account: this.reader.ownAccount(), recorded: recordedOn(issue => children.get(issue)?.doc) });
     // What holds a detach: as `references`, but with the login unread any person's open pull request naming a task holds it (as the apply checks).
     const detachHolds = this.reader.ownAccount().known ? references : referencedIssues(openList, { repository: this.binding.repository, account: this.reader.ownAccount(), recorded: () => true });
-    const prHeads = new Map(openList.map(pr => [pr.number, pr.head_sha || null]));
     // When each open PR last changed; a row from an older cache has none and counts as moving.
     const prUpdated = new Map(openList.map(pr => [pr.number, pr.updated_at || null]));
     const comments = new Map([parent.parent_issue, ...outcomes.map(outcome => outcome.issue)].filter(number => issues.get(number)).map(number => [number,
@@ -8664,7 +8621,7 @@ class Reconciler {
     const titles = sweep ? sweep.titles : this.unreadTitles(parent.outcomes, issues);
     if (closing && !sweep) this.pass.planning();
     this.pass.phaseAt('planning');
-    return { issues, subIssues, blockedBy, prs, outcomes, journals, references, detachHolds, comments, prPages, prHeads, prUpdated, discovery, additions, prGraph, closing, openPrs, boardVerdicts, rowStates, titles,
+    return { issues, subIssues, blockedBy, prs, outcomes, journals, references, detachHolds, comments, prPages, prUpdated, discovery, additions, prGraph, closing, openPrs, boardVerdicts, rowStates, titles,
       ...(sweep ? { sweep: { ...sweep.result, scoped } } : {}) };
   }
 
@@ -10576,13 +10533,8 @@ class Reconciler {
   }
 
   // Every open or draft PR that names a catalogued task (the task's tracked PR, or a PR whose text
-  // says Refs or Closes for it) starts with a PATH block and a STATUS block. The PR's own
-  // description is left as written below them, and a merged or closed PR is never edited.
-  prPageBodies(parent, docs, pr, issues, head) {
-    const chains = issues.map(issue => this.chainFor(parent, issue));
-    return { nav: renderPrNavBlockBody(chains, pr), status: renderPrStatusBlockBody(pr, head, issues.map(issue => ({ issue, child: docs.get(issue) || null }))) };
-  }
-
+  // says Refs or Closes for it) starts with a PATH block. The PR's own description is left as written
+  // below it, and a merged or closed PR is never edited.
   prTasks(parent, docs, observed, only = null) {
     const tasks = new Map();
     const add = (pr, issue) => { if (!tasks.has(pr)) tasks.set(pr, []); if (!tasks.get(pr).includes(issue)) tasks.get(pr).push(issue); };
@@ -10595,11 +10547,6 @@ class Reconciler {
     return tasks;
   }
 
-  prHead(docs, observed, pr, issues) {
-    const tracked = issues.map(issue => docs.get(issue)?.pr).find(entry => entry?.number === pr && isSha(entry.head));
-    return tracked?.head || observed.prHeads?.get(pr) || null;
-  }
-
   diffPrPages(parent, docs, observed, only, effects, findings) {
     for (const [pr, issues] of this.prTasks(parent, docs, observed, only)) {
       const page = observed.prPages?.get(pr);
@@ -10607,18 +10554,16 @@ class Reconciler {
       const nav = findStateBlock(page.body, NAV_BLOCK_NAME);
       const status = findStateBlock(page.body, BLOCK_NAME);
       if (nav.error || status.error) continue;
-      const bodies = this.prPageBodies(parent, docs, pr, issues, this.prHead(docs, observed, pr, issues));
-      const same = (found, body) => Boolean(found.block) && normalizeBlockBody(found.block.body) === normalizeBlockBody(body) && !found.block.tampered;
-      const settled = same(nav, bodies.nav) && same(status, bodies.status) && prStatusPlaced(page.body, status.block, nav.block);
+      const body = renderPrNavBlockBody(issues.map(issue => this.chainFor(parent, issue)), pr);
+      const settled = Boolean(nav.block) && normalizeBlockBody(nav.block.body) === normalizeBlockBody(body) && !nav.block.tampered && !oldPrStatus(page.body);
       // The budget is checked on the page as it will read after this pass, so a settled page still raises it.
-      const version = this.toolkitVersion || '0.0.0';
-      const drawn = settled ? page.body : upsertPrBlocks(page.body, renderBlock(bodies.nav, version, NAV_BLOCK_NAME), renderBlock(bodies.status, version));
+      const drawn = settled ? page.body : upsertPrLinks(page.body, renderBlock(body, this.toolkitVersion || '0.0.0', NAV_BLOCK_NAME));
       const over = pageBudgetFinding(pr, drawn, PAGE_BUDGETS.pr);
       if (over) findings.push({ ...over, kind: 'pr' });
       // A page read now that fits its budget lets an earlier over-budget finding resolve, redrawn or not.
       else this.fitPrPages.add(pr);
       if (settled) continue;
-      effects.push({ kind: 'replace_pr_nav', target: { issue: issues[0], pr, digest: blockDigest(bodies.nav), status: blockDigest(bodies.status) }, body: bodies.nav, status_body: bodies.status });
+      effects.push({ kind: 'replace_pr_nav', target: { issue: issues[0], pr, digest: blockDigest(body) }, body });
     }
   }
 
@@ -10858,8 +10803,7 @@ class Reconciler {
         } else if (effect.kind === 'replace_pr_nav') {
           const page = this.reader.issue(target.pr);
           const nav = page ? findStateBlock(page.body, NAV_BLOCK_NAME).block : undefined;
-          const status = page && target.status ? findStateBlock(page.body).block : undefined;
-          done = page ? Boolean(nav && blockDigest(nav.body) === target.digest && (!target.status || (status && blockDigest(status.body) === target.status))) : null;
+          done = page ? Boolean(nav && blockDigest(nav.body) === target.digest && !oldPrStatus(page.body)) : null;
         } else if (effect.kind === 'post_index_comment') {
           const comments = observed.comments.get(target.issue) || this.reader.comments(target.issue);
           done = indexReadback(comments, effect.intent_id, target.parts);
@@ -12354,9 +12298,8 @@ class Reconciler {
       if (newest && versionNewer(newest, this.toolkitVersion)) { record(effect, 'HELD', `written by Toolkit ${newest}`); hold(effect, 'BLOCK_NEWER_TOOLKIT', `PR #${pr} was written by Toolkit ${newest}, newer than this copy (${this.toolkitVersion}); update Toolkit on this computer, then run again`); continue; }
       let next;
       try {
-        next = effect.status_body ? upsertPrBlocks(before.body, renderBlock(effect.body, this.toolkitVersion, NAV_BLOCK_NAME), renderBlock(effect.status_body, this.toolkitVersion))
-          : upsertNavBlock(before.body, renderBlock(effect.body, this.toolkitVersion, NAV_BLOCK_NAME));
-        assertBlocksReadBack(next, [[NAV_BLOCK_NAME, effect.body], [BLOCK_NAME, effect.status_body]], `PR #${pr}`);
+        next = upsertPrLinks(before.body, renderBlock(effect.body, this.toolkitVersion, NAV_BLOCK_NAME));
+        assertBlocksReadBack(next, [[NAV_BLOCK_NAME, effect.body]], `PR #${pr}`);
       } catch (error) { record(effect, 'HELD', error.message); hold(effect, error.code, error.message); continue; }
       if (next === before.body) { record(effect, 'NOOP'); continue; }
       withIntent(effect, () => {
@@ -12764,7 +12707,7 @@ module.exports = Object.freeze({
   ProgrammeInventory, INVENTORY_CLASSES, INVENTORY_DEADLINE_MS, registeredParents,
   STATE_BRANCH, STATE_PATH, STATE_SCHEMA, SIDECAR_KEEP, BranchStateStore, STATE_BACKENDS, openStore, publicView, validatePublic, documentName,
   refreshWriter, isDecisionHolder, sha256, sessionsOf,
-  SAFE_LIMIT, PAGE_BUDGETS, pageBudgetFinding, CHILD_REOPEN_PER_PASS, childReopenNotice, renderContextBlockBody, renderNavBlockBody, renderPrNavBlockBody, renderPrStatusBlockBody, upsertPrBlocks, upsertNavBlock, assertBlocksReadBack, NAV_BLOCK_NAME, latestPr, MAX_RELAYS_PER_PASS, TASK_IDLE_HOURS, TASK_MERGED_OPEN_HOURS, REVIEW_BIND_HOURS, KEPT_OPEN_IDLE_HOURS, stampChild, PR_STALE_HOURS, BLOCKED_SKIP_DAYS, WORK_QUEUE_CODES, workQueue, findingNextAction, NET_CODES, WAIT_AGED_HOURS, NET_CALLOUT_HOURS, CATCH_ALL_HOURS, NEAREST_WINDOW_DAYS, netCallout, GATE_SESSION_HOSTS, GATE_SESSIONS_LIMIT, recordGateSession, closeDueOf, workingGates, unseenReturns, closeDueSessions, KIND_CODES, refText, OPEN_PR_CODES, openPrRows, DEPENDENCY_BOTS, dependencyUpdate, readOpenPrFacts, readBoardVerdicts, notePrHeads, boardingOf, landingDue, heldLandings, buildTasks, buildLoad, BuildCapReader, reviewDueOf, reviewsDueOf, fixDueOf, prBuilders,
+  SAFE_LIMIT, PAGE_BUDGETS, pageBudgetFinding, CHILD_REOPEN_PER_PASS, childReopenNotice, renderContextBlockBody, renderNavBlockBody, renderPrNavBlockBody, upsertPrLinks, oldPrStatus, upsertNavBlock, assertBlocksReadBack, NAV_BLOCK_NAME, latestPr, MAX_RELAYS_PER_PASS, TASK_IDLE_HOURS, TASK_MERGED_OPEN_HOURS, REVIEW_BIND_HOURS, KEPT_OPEN_IDLE_HOURS, stampChild, PR_STALE_HOURS, BLOCKED_SKIP_DAYS, WORK_QUEUE_CODES, workQueue, findingNextAction, NET_CODES, WAIT_AGED_HOURS, NET_CALLOUT_HOURS, CATCH_ALL_HOURS, NEAREST_WINDOW_DAYS, netCallout, GATE_SESSION_HOSTS, GATE_SESSIONS_LIMIT, recordGateSession, closeDueOf, workingGates, unseenReturns, closeDueSessions, KIND_CODES, refText, OPEN_PR_CODES, openPrRows, DEPENDENCY_BOTS, dependencyUpdate, readOpenPrFacts, readBoardVerdicts, notePrHeads, boardingOf, landingDue, heldLandings, buildTasks, buildLoad, BuildCapReader, reviewDueOf, reviewsDueOf, fixDueOf, prBuilders,
   contextCommentIds, excludedGraphPr, StateBatch, validateSweepRecord, validateSweepHistory, SWEEP_HISTORY_SCHEMA, ROTATION_PASSES, PASS_PHASES, STOPS_PASS,
   DISCOVERY_BASE, discoveryBudget, CHANGED_PAGES, LIST_PAGE_GUARD, LIVE_GATE_STATES, TERMINAL_LIFECYCLES, cutText, publicText, graphClass, agentUatAt, shortSha, splitWaits, holdingWaits, canStart, ownerAsk,
 });
