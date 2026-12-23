@@ -19,22 +19,19 @@
 //     for a verdict. (Returns on that pull request are closed with the gate, as accepting its review closes them.)
 // Pure apart from `readComments`, which is asked only for a merged pull request that passed every other check.
 
-const { MAIN, taskPrHeads } = require('./programme-jobs.cjs');
+const { MAIN, standing, taskPrHeads } = require('./programme-jobs.cjs');
 const { newestVerdict, postedVerdicts, verdictFor } = require('./g2-verdict.cjs');
 
-const AT_WORK = ['ASSIGNED', 'ACTIVE'];
+// The reviewer recorded for a PASS the records tie to nobody.
+const NOT_NAMED = 'a reviewer the record does not name';
 const listOf = value => (Array.isArray(value) ? value : []);
 const time = value => Date.parse(value ?? '');
 
 // The assignment of `view` (one job's document) when its gate stands as assigned or active and every chat of it is
 // closed: { id, role, since, closed }, else null. Read again on the document a write holds.
 function leftOpen(view) {
-  const { gate } = view;
-  const id = gate?.assignment?.id;
-  if (!id || !AT_WORK.includes(gate.state) || !['G1', 'G2'].includes(gate.assignment.role)) return null;
-  const chats = listOf(view.private?.gate_sessions).filter(entry => entry.assignment === id);
-  if (!chats.length || !chats.every(entry => time(entry.closed_at) >= time(entry.seen_at ?? entry.at))) return null;
-  return { id, role: gate.assignment.role, since: Math.min(...chats.map(entry => time(entry.at))), closed: Math.max(...chats.map(entry => time(entry.closed_at))) };
+  const gate = standing(view);
+  return gate && gate.closed !== null && ['G1', 'G2'].includes(gate.role) ? gate : null;
 }
 
 // Whether the checkpoint journals of assignment `gate` (leftOpen) leave its chat in doubt: one that could not be read,
@@ -63,8 +60,9 @@ class LandedGates {
     return own ? headPr.get(own.at_head) : null;
   }
 
-  // What this pass does about one task (one not finished): { retire: [{ job, assignment, pr, head, merged, closes }],
-  // findings, unread }, `closes` the waiting returns that go with the gate. `doc` is the task's document with this
+  // What this pass does about one task (one not finished): { retire: [{ job, assignment, pr, head, merged, closes, passed }],
+  // findings, unread }, `closes` the waiting returns that go with the gate and `passed` whether the PASS was written since
+  // the gate was given out. `doc` is the task's document with this
   // pass's facts, `seen` its pull requests (discovery) and `journals` its checkpoint journals, each as read this pass.
   judge(doc, { seen, journals }) {
     const jobs = this.jobsOf(doc);
@@ -84,29 +82,33 @@ class LandedGates {
       const pr = proven === null ? seen.prs.filter(entry => after(entry) && !others(entry.number)).sort((a, b) => time(b.merged_at) - time(a.merged_at))[0] : live.get(proven);
       if (!after(pr) || (open && proven === null)) continue;
       const waiting = listOf(view.gate.returns).filter(entry => !entry.consumed);
-      const why = proven === null ? 'unproven' : open ? 'open_pr' : waiting.some(entry => headPr.get(entry.at_head) !== pr.number) ? 'return_waiting' : this.#refusal(pr);
+      const { why, at } = proven === null ? { why: 'unproven' } : open ? { why: 'open_pr' } : waiting.some(entry => headPr.get(entry.at_head) !== pr.number) ? { why: 'return_waiting' } : this.#judged(pr);
       if (why) out.findings.push({ code: 'GATE_LEFT_OPEN', issue: doc.issue, kind: gate.id, diagnostics: { pr: pr.number, why, ...(name === MAIN ? {} : { job: name }) } });
-      else out.retire.push({ job: name, assignment: gate.id, pr: pr.number, head: pr.head, merged: pr.merged_at, closes: waiting.map(entry => entry.return_id) });
+      else out.retire.push({ job: name, assignment: gate.id, pr: pr.number, head: pr.head, merged: pr.merged_at, closes: waiting.map(entry => entry.return_id), passed: time(at) >= gate.since });
     }
     return out;
   }
 
-  // What the verdicts on merged pull request `pr` say against retiring its gate, or null for a PASS at the merged head.
-  #refusal(pr) {
+  // What the verdicts on merged pull request `pr` say: { why } against retiring its gate, or { at } for a PASS at the
+  // merged head, when it was first written.
+  #judged(pr) {
     const comments = this.readComments(pr.number);
-    if (!Array.isArray(comments) || !pr.head) return 'unread';
+    if (!Array.isArray(comments) || !pr.head) return { why: 'unread' };
     const newest = newestVerdict(comments);
-    if (!newest) return 'no_verdict';
+    if (!newest) return { why: 'no_verdict' };
     // The newest by its writing and by its last edit: an old PASS edited after a newer FAIL never decides alone.
     const last = [newest, postedVerdicts(comments).at(-1)];
-    if (last.some(entry => entry.head !== pr.head)) return 'other_head';
-    return last.every(entry => entry.verdict === 'PASS') && verdictFor(comments, pr.head).resolution !== 'invalid' ? null : 'failed';
+    if (last.some(entry => entry.head !== pr.head)) return { why: 'other_head' };
+    const passed = verdictFor(comments, pr.head);
+    return last.every(entry => entry.verdict === 'PASS') && passed.resolution !== 'invalid' ? { at: passed.created } : { why: 'failed' };
   }
 
   // `doc` with the gate of `entry` (one of judge's `retire`) retired, its verdict recorded and the job's next step set;
   // `doc` itself when that gate has moved on since it was judged. A step that is the owner's, or was set after the merge
-  // or at a time nobody kept, keeps its words, and stampNextAction keeps the time it was set.
-  retire(doc, { job, assignment, pr, head, merged, closes }, now) {
+  // or at a time nobody kept, keeps its words, and stampNextAction keeps the time it was set. The reviewer any job recorded
+  // for a PASS at that head stays; with none, this gate is named only as a review whose PASS came after it was given out.
+  retire(doc, { job, assignment, pr, head, merged, closes, passed }, now) {
+    const known = this.jobsOf(doc).views().flatMap(({ doc: view }) => listOf(view.review?.verdicts)).find(item => item.head === head && item.verdict === 'PASSED');
     const setAt = job === MAIN ? doc.private?.next_action_at : listOf(doc.private?.jobs).find(entry => entry.name === job)?.next_action_at;
     return this.changeJob(doc, job, view => {
       const next = JSON.parse(JSON.stringify(view));
@@ -120,7 +122,7 @@ class LandedGates {
         this.logGate(next, { assignment: entry.assignment || null, role, ended: 'CLOSED_BY_MERGE', return_id: entry.return_id, verdict: entry.verdict, at: now });
       }
       gate.state = 'RETIRED';
-      review.verdicts = [...review.verdicts.filter(item => item.head !== head), { reviewer: assignment, head, verdict: 'PASSED' }];
+      review.verdicts = [...review.verdicts.filter(item => item.head !== head), { reviewer: known?.reviewer ?? (passed && gate.assignment.role === 'G2' ? assignment : NOT_NAMED), head, verdict: 'PASSED' }];
       review.state = 'PASSED';
       this.logGate(next, { assignment, role: gate.assignment.role, ended: 'MERGED', pr, at: now });
       if (time(setAt) <= time(merged) && !/^\s*Owner\b/i.test(next.next_action)) next.next_action = `Controller: PR #${pr} merged on a PASS, so its ${gate.assignment.role} gate is retired; assign the next gate or record completion`;

@@ -58,7 +58,7 @@ const EVENTS = {
 
 // GATE_LEFT_OPEN: why a pass could not retire the gate of a merged pull request: { pr, why, job? }.
 const GATE_REASONS = {
-  no_verdict: 'no review verdict is on it',
+  no_verdict: 'no review verdict that counts is on it',
   failed: 'the newest verdict at its merged head is not a PASS',
   other_head: 'the newest verdict names another head than the one that merged',
   unread: 'its verdicts could not be read this time',

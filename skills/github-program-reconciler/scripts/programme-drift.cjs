@@ -70,20 +70,27 @@ function referenceDrift(candidates, { parentIssue, catalogued, registered }) {
 }
 
 // What nextActionDrift judges task `number` by: when its next steps were set, and what this pass read to have happened on
-// it: the merge of its pull request, its close, a gate's return on any job (`jobs`, its TaskJobs), and each of its open
-// pull requests opened or given a review verdict. `unread` when one of those reads is missing or failed.
+// it: the merge of any of its pull requests, its close, a gate's return on any job (`jobs`, its TaskJobs), and each of its open
+// pull requests opened or given a review verdict. One a builder at work accounts for (TaskJobs buildsNow; never a bot's or
+// a merge train's) is the expected step and no event, until that builder's gate ends. `unread` when one of those reads is
+// missing or failed.
 function stepEvents(number, doc, observed, jobs) {
   const { MAIN } = require('./programme-jobs.cjs');
+  const { botOpened, openerOf } = require('./own-account.cjs');
   const on = name => (name && name !== MAIN ? { job: name } : {});
   const pr = observed.prs.get(number);
   const issue = observed.issues.get(number);
-  const events = [...(pr?.merged_at ? [{ event: 'merge', at: pr.merged_at, pr: pr.number }] : []), ...(issue?.closed_at ? [{ event: 'close', at: issue.closed_at }] : []),
-    ...jobs.views().flatMap(({ name, doc: view }) => view.gate.returns.map(entry => ({ event: 'returned', at: entry.at, ...on(name) })))];
   const seen = observed.prGraph?.discovery?.get(number);
+  // The tracked one as this pass read it, and every other the task has: a slice's merge is an event of its own.
+  const merged = new Map([...(seen?.complete ? seen.prs || [] : []), ...(pr ? [pr] : [])].filter(entry => entry.merged_at).map(entry => [entry.number, entry.merged_at]));
+  const events = [...[...merged].map(([of, at]) => ({ event: 'merge', at, pr: of, ...on(jobs.holding(of)) })), ...(issue?.closed_at ? [{ event: 'close', at: issue.closed_at }] : []),
+    ...jobs.views().flatMap(({ name, doc: view }) => view.gate.returns.map(entry => ({ event: 'returned', at: entry.at, ...on(name) })))];
   const listed = observed.prGraph?.openComplete ? observed.prGraph.openListed : null;
   const { boarding, boarding_unread: failed } = observed.openPrs || { boarding_unread: true };
   const own = new Map((seen?.complete ? seen.prs || [] : []).filter(entry => entry.state === 'OPEN').map(entry => [entry.number, on(jobs.holding(entry.number))]));
-  for (const item of listed || []) if (own.has(item.number)) events.push({ event: 'opened', at: item.created_at, pr: item.number, ...own.get(item.number) });
+  const opened = (listed || []).filter(item => own.has(item.number));
+  const expected = jobs.buildsNow(opened.map(item => ({ number: item.number, at: item.created_at, builder: Boolean(openerOf(item)) && !botOpened(item) && !item.train?.length })));
+  for (const item of opened) if (!expected.has(item.number)) events.push({ event: 'opened', at: item.created_at, pr: item.number, ...own.get(item.number) });
   for (const item of boarding?.posted || []) if (own.has(item.number)) events.push({ event: 'verdict', at: item.at, pr: item.number, ...own.get(item.number) });
   return { events, unread: !issue || !seen?.complete || !Array.isArray(seen.prs) || !listed || Boolean(failed),
     steps: { own: doc.private?.next_action_at || null, atWork: jobs.live().some(({ name }) => name === MAIN), slices: new Map((doc.private?.jobs || []).map(job => [job.name, job.next_action_at || null])) } };
@@ -93,7 +100,7 @@ function stepEvents(number, doc, observed, jobs) {
 // `job` the slice it happened on. `steps` says when each next action was last set ({ own, slices: Map(name -> time) },
 // null or missing for one from before the time was kept, which is never reported on a guess) and `atWork`, whether the
 // task's own job has a gate at work. A slice's event is judged by the newer of the slice's step and the task's own; with
-// no gate of the task's own at work, its own step is the one the board shows for the whole task and is judged alone.
+// no gate of the task's own at work, its own step is the one `status --issue` shows as next and is judged alone.
 // `open` is the task's open finding, if any. Whatever this pass could or could not read, one whose facts are kept stays
 // until the step it was raised for is set again; one with none stays through a pass that did not read every event
 // (`unread`). So a read that failed, or a pull request that closed since, never reads as a step that is up to date.

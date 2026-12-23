@@ -48,6 +48,26 @@ test('the finding\'s other route: a recorded return consumed as ACCEPT where the
   assert.deepEqual(fx.after(), ['RETIRED', null]);
 });
 
+// A builder's fix round on pull request #60 after its review was accepted, its chat closed with nothing pushed.
+function fixRound({ slice = 'api', fixSlice = slice } = {}) {
+  const fx = fixture();
+  const on = name => (name ? ` --slice ${name}` : '');
+  fx.openPr(60); fx.pass();
+  fx.gate('g1-a', 'G1', slice); fx.returned('g1-a', 60); fx.close('g1-a');
+  fx.gate('g2-a', 'G2', slice, true); fx.verdict(60, 'PASS'); fx.returned('g2-a', 60);
+  fx.ok(`return --issue ${TASK} --consume ret-g2-a --verdict ACCEPT`); fx.close('g2-a');
+  fx.ok(`reopen --issue ${TASK}${on(fixSlice)} --role G1 --assignment g1-b --for-pr 60 --reason a-low`);
+  fx.ok(`gate-session --issue ${TASK} --assignment g1-b --host codex-app --host-session chat-g1-b`);
+  fx.close('g1-b'); fx.merge(60); fx.later(MINUTE); fx.pass();
+  return fx;
+}
+for (const slice of ['api', null]) test(`red-first: a fix round ${slice ? 'on a slice' : 'of the task\'s own'} retired by its merge never records its builder as the reviewer`, () => {
+  const fx = fixRound({ slice });
+  const { gate, review } = slice ? fx.job(slice) : fx.child();
+  assert.deepEqual([gate.assignment.id, gate.state], ['g1-b', 'RETIRED']);
+  assert.deepEqual(review.verdicts, [{ reviewer: 'g2-a', head: HEAD, verdict: 'PASSED' }], 'the reviewer on record');
+});
+
 const patchJob = change => fx => fx.patch(doc => change(doc.private.jobs[0], doc));
 // Another writer's change lands just before the pass's own first commit reaches the store.
 const beforeCommit = (fx, change) => {

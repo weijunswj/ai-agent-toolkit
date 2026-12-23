@@ -6,7 +6,7 @@
 
 const assert = require('node:assert/strict');
 const test = require('node:test');
-const { HEAD, MINUTE, TASK, fixture, landed, sha, state } = require('./support/stale-findings-fixture.cjs');
+const { BELOW, HEAD, MINUTE, TASK, fixture, landed, sha, state } = require('./support/stale-findings-fixture.cjs');
 
 const job = (fx, name) => doc => doc.private.jobs.find(entry => entry.name === name);
 const chatOf = (doc, id) => doc.private.gate_sessions.find(entry => entry.assignment === id);
@@ -39,7 +39,93 @@ function clock(entry, gone, back, seen = {}) {
   return `${out.state} ${out.changed_at === back ? 'afresh' : out.changed_at === entry.changed_at ? 'earlier clock' : out.changed_at}`;
 }
 
+// The reviewers the task's jobs record for the merged head once a pass retired the gate, as the closing comment reads them.
+const reviewers = fx => { fx.later(MINUTE); fx.pass(); return state.jobsOf(fx.child()).views().flatMap(({ doc }) => doc.review.verdicts).map(item => `${item.reviewer} ${item.verdict}`).join(', '); };
+const NOBODY = 'a reviewer the record does not name PASSED';
+// A builder's gate on slice api whose pull request #60 merged on a PASS nobody recorded.
+function builderLeft(word = 'PASS', head = HEAD) {
+  const fx = fixture();
+  fx.openPr(60); fx.pass();
+  fx.gate('g1-a', 'G1', 'api'); fx.returned('g1-a', 60);
+  fx.patch(doc => { const { gate } = job(fx, 'api')(doc); gate.returns[0].consumed = true; gate.returns[0].verdict = 'REOPEN'; gate.state = 'ACTIVE'; });
+  if (word) fx.verdict(60, word, head);
+  fx.close('g1-a'); fx.merge(60);
+  return fx;
+}
+// What GATE_LEFT_OPEN says, then whether the step it gives for this gate goes through and clears it.
+function follow(fx, how, head = HEAD) {
+  const said = fx.after ? fx.left() : (fx.later(MINUTE), fx.pass(), fx.open('GATE_LEFT_OPEN')?.diagnostics.why ?? '-');
+  try {
+    if (how === 'accept') {
+      fx.ok(`return --issue ${TASK} --record ret-left --assignment g2-a --at-head ${head}`);
+      fx.ok(`return --issue ${TASK} --consume ret-left --verdict ACCEPT`);
+    } else fx.ok(`interrupt --issue ${TASK} --slice api --reason landed`);
+  } catch (error) { return `${said}, refused ${error.code}`; }
+  fx.later(MINUTE); fx.pass();
+  return `${said}, ${fx.open('GATE_LEFT_OPEN') ? 'still open' : 'cleared'}`;
+}
+// A task whose own step was set, then builders given out on slices, each at work with no pull request known.
+function building(...slices) {
+  const fx = fixture();
+  fx.step('Controller: the slices are at work');
+  for (const name of slices) fx.gate(`g1-${name}`, 'G1', name);
+  return fx;
+}
+
 const TABLE = {
+  'a retired gate names who reviewed the merged head': [
+    ['a review whose own PASS it is', () => reviewers(landed()), 'g2-a PASSED'],
+    ['a builder\'s gate, the review never recorded', () => reviewers(builderLeft()), NOBODY],
+    ['a second reviewer who posted nothing, the first one\'s PASS not recorded', () => { const fx = landed({ merge: false }); fx.gate('g2-b', 'G2', 'api', true); fx.close('g2-b'); fx.merge(60); return reviewers(fx); }, NOBODY],
+    ['a second reviewer who posted nothing, the first one\'s PASS recorded', () => { const fx = landed({ merge: false }); fx.patch(doc => { job(fx, 'api')(doc).review = { state: 'PASSED', verdicts: [{ reviewer: 'g2-a', head: HEAD, verdict: 'PASSED' }] }; }); fx.gate('g2-b', 'G2', 'api', true); fx.close('g2-b'); fx.merge(60); return reviewers(fx); }, 'g2-a PASSED'],
+    ['the first reviewer\'s PASS edited while the second one was on it', () => { const fx = landed({ word: null, merge: false }); const id = fx.verdict(60, 'PASS'); fx.gate('g2-b', 'G2', 'api', true); edited(fx, id); fx.close('g2-b'); fx.merge(60); return reviewers(fx); }, NOBODY],
+    ['the review recorded on another job of the task', () => { const fx = builderLeft(); fx.patch(doc => { doc.review = { state: 'PASSED', verdicts: [{ reviewer: 'g2-main', head: HEAD, verdict: 'PASSED' }] }; }); return reviewers(fx); }, 'g2-main PASSED, g2-main PASSED'],
+    ['a FAIL recorded at that head before the PASS', () => { const fx = landed(); fx.patch(doc => { job(fx, 'api')(doc).review = { state: 'NOT_PASSED', verdicts: [{ reviewer: 'g2-old', head: HEAD, verdict: 'NOT_PASSED' }] }; }); return reviewers(fx); }, 'g2-a PASSED'],
+    ['a PASS recorded at an earlier head only', () => { const fx = builderLeft(); fx.patch(doc => { job(fx, 'api')(doc).review = { state: 'PASSED', verdicts: [{ reviewer: 'g2-old', head: sha(59), verdict: 'PASSED' }] }; }); return reviewers(fx); }, `g2-old PASSED, ${NOBODY}`],
+    ['the verdicts could not be read', () => { const fx = builderLeft(); fx.fails = (method, endpoint, body) => /files\(first:100\)/.test(body?.query || ''); return `${reviewers(fx)}${fx.job('api').gate.state}`; }, 'ACTIVE'],
+  ],
+  'the step a gate left open is given goes through': [
+    ['a review, the PASS at an earlier head, returned at that head', () => { const fx = landed({ head: sha(59) }); return follow(fx, 'accept', sha(59)); }, 'ASSIGNED other_head, cleared'],
+    ['the same returned at the merged head, as it used to say', () => { const fx = landed({ head: sha(59) }); return follow(fx, 'accept', HEAD); }, 'ASSIGNED other_head, refused EVIDENCE_MISSING'],
+    ['a review whose newest verdict is a FAIL, ended', () => follow(landed({ word: 'FAIL' }), 'end'), 'ASSIGNED failed, cleared'],
+    ['a review with no verdict, ended', () => follow(landed({ word: null }), 'end'), 'ASSIGNED no_verdict, cleared'],
+    ['a review only another account passed, ended', () => follow(landed({ verdict: { login: 'someone-else', association: 'COLLABORATOR' } }), 'end'), 'ASSIGNED no_verdict, cleared'],
+    ['a review whose PASS is there while another pull request is open', () => { const fx = landed(); fx.openPr(61); return follow(fx, 'accept'); }, 'ASSIGNED open_pr, cleared'],
+    ['a review whose PASS is there and nothing ties the pull request to it', () => { const fx = landed(); fx.patch(doc => { job(fx, 'api')(doc).gate.returns = []; }); return follow(fx, 'accept'); }, 'ASSIGNED unproven, cleared'],
+    ['a review whose PASS is there and an older return waits', () => { const fx = landed(); fx.patch(doc => { job(fx, 'api')(doc).gate.returns.push({ return_id: 'ret-old', verdict: null, consumed: false, epoch: 1, assignment: 'g1-a', at_head: sha(58), mode: 'native' }); }); return follow(fx, 'accept'); }, 'ASSIGNED return_waiting, cleared'],
+    ['a builder, the PASS at an earlier head, ended', () => follow(builderLeft('PASS', sha(59)), 'end'), 'other_head, cleared'],
+    ['a builder, the newest verdict a FAIL, ended', () => follow(builderLeft('FAIL'), 'end'), 'failed, cleared'],
+  ],
+  'what a finding says is true for every cause': [
+    ...[['a verdict', fx => fx.verdict(60, 'PASS')], ['a second pull request', fx => fx.openPr(61)], ['a merge', fx => fx.merge(60)], ['a draft', fx => fx.openPr(61, undefined, { isDraft: true })]].map(([what, happens]) =>
+      [`${what}, on a copy that keeps no facts yet`, () => { const fx = fixture({ minToolkit: BELOW }); fx.openPr(60); fx.step('Controller: wait'); happens(fx); const entry = fx.raised('NEXT_ACTION_STALE');
+        return `${entry ? 'raised' : 'quiet'}${['attention', 'status --turn-end', `trace ${TASK}`].some(command => /latest merge or close/.test(fx.prints(command))) ? ', names a merge or close' : ''}`; }, 'raised']),
+    ['another account\'s verdict on a gate left open', () => { const fx = landed({ verdict: { login: 'someone-else', association: 'COLLABORATOR' } }); fx.after(); return /no review verdict that counts is on it/.test(fx.prints('attention')) ? 'none that counts' : 'none'; }, 'none that counts'],
+  ],
+  'an opened pull request a builder at work accounts for is no event': [
+    // Quiet: the expected step.
+    ['the only builder\'s own', () => { const fx = building('api'); fx.openPr(60); return step(fx); }, 'quiet'],
+    ['the own job\'s builder\'s', () => { const fx = fixture(); fx.gate('g1-own', 'G1'); fx.openPr(60); return step(fx); }, 'quiet'],
+    ['two builders, one each', () => { const fx = building('api', 'web'); fx.openPr(60); fx.openPr(61); return step(fx); }, 'quiet'],
+    ['a builder\'s draft made ready later', () => { const fx = building('api'); fx.openPr(60, undefined, { isDraft: true }); const before = step(fx); fx.later(MINUTE); fx.github.prs.get(60).isDraft = false; return `${before} ${step(fx)}`; }, 'quiet quiet'],
+    ['its return handed back, the builder at work on it again', () => { const fx = building('api'); fx.openPr(60); fx.pass(); fx.returned('g1-api', 60); fx.ok(`return --issue ${TASK} --consume ret-g1-api --verdict REOPEN`); fx.step('Controller: the api slice goes on'); fx.patch(doc => { doc.private.next_action_at = '2026-12-20T00:00:30.000Z'; for (const item of job(fx, 'api')(doc).gate.returns) delete item.at; }); return step(fx); }, 'quiet'],
+    // Raised: no builder at work accounts for it.
+    ['its chat closed with no return', () => { const fx = building('api'); fx.openPr(60); const before = step(fx); fx.close('g1-api'); return `${before} ${step(fx)}`; }, 'quiet opened api'],
+    ['its gate interrupted', () => { const fx = building('api'); fx.openPr(60); fx.pass(); fx.ok(`interrupt --issue ${TASK} --slice api --reason stopped`); return step(fx).split(' ')[0]; }, 'opened'],
+    ['a second one by the same builder', () => { const fx = building('api'); fx.openPr(60); fx.openPr(61); return `${step(fx).split(' ')[0]} ${fx.open('NEXT_ACTION_STALE')?.diagnostics.pr}`; }, 'opened 61'],
+    ['a third one with two builders at work', () => { const fx = building('api', 'web'); for (const pr of [60, 61, 62]) fx.openPr(pr); return `${step(fx).split(' ')[0]} ${fx.open('NEXT_ACTION_STALE')?.diagnostics.pr}`; }, 'opened 62'],
+    ['one more than the builders, one of the two chats closed', () => { const fx = building('api', 'web'); fx.openPr(60); fx.openPr(61); fx.close('g1-web'); return step(fx).split(' ')[0]; }, 'opened'],
+    ['one opened before the builder was given out', () => { const fx = fixture(); fx.step('Controller: wait'); fx.openPr(60); fx.gate('g1-api', 'G1', 'api'); return step(fx).split(' ')[0]; }, 'opened'],
+    ['a new one by a builder on a fix round of another', () => { const fx = building('api'); fx.openPr(60); fx.pass(); fx.patch(doc => { job(fx, 'api')(doc).fix_round = { assignment: 'g1-api', pr: 60 }; }); fx.openPr(61); return `${step(fx).split(' ')[0]} ${fx.open('NEXT_ACTION_STALE')?.diagnostics.pr}`; }, 'opened 61'],
+    ['a bot\'s, while a builder is at work', () => { const fx = building('api'); fx.openPr(60, undefined, { author: 'updates[bot]' }); return step(fx).split(' ')[0]; }, 'opened'],
+    ['only a reviewer at work', () => { const fx = fixture(); fx.openPr(60); fx.pass(); fx.gate('g1-api', 'G1', 'api'); fx.returned('g1-api', 60); fx.gate('g2-api', 'G2', 'api', true); fx.step('Controller: wait'); fx.openPr(61); return step(fx).split(' ')[0]; }, 'opened'],
+    ['only a planner at work', () => { const fx = fixture(); fx.gate('g0-own', 'G0'); fx.openPr(60); return step(fx); }, 'opened'],
+    ['a chat close that cannot be read', () => { const fx = building('api'); fx.close('g1-api'); const doc = fx.child(); const at = fx.now(); const quiet = () => state.jobsOf(doc).buildsNow([{ number: 60, at, builder: true }]).has(60); doc.private.gate_sessions[0].closed_at = 'later'; const unread = quiet(); doc.private.gate_sessions[0].closed_at = null; return `${unread ? 'quiet' : 'event'} ${quiet() ? 'quiet' : 'event'}`; }, 'event quiet'],
+    ['the list failed after it came up, the builder at work again', () => { const fx = building('api'); fx.openPr(60); fx.openPr(61); const before = step(fx).split(' ')[0]; fx.fails = pulls; return `${before} ${step(fx).split(' ')[0]}`; }, 'opened opened'],
+    ['another account\'s, which is no pull request of this controller\'s, before and after the builder\'s own', () => { const fx = building('api'); fx.openPr(61, undefined, { author: 'someone-else' }); const before = step(fx); fx.openPr(60); fx.openPr(62); return `${before} ${step(fx).split(' ')[0]} ${fx.open('NEXT_ACTION_STALE')?.diagnostics.pr}`; }, 'quiet opened 62'],
+    ['a slice\'s merged while its builder was at work', () => { const fx = fixture(); fx.openPr(60); fx.pass(); fx.step('Controller: wait'); fx.gate('g1-api', 'G1', 'api'); fx.openPr(61); const before = step(fx); fx.merge(61); return `${before} ${step(fx).split(' ')[0]} ${fx.open('NEXT_ACTION_STALE')?.diagnostics.pr}`; }, 'quiet merge 61'],
+    ['a verdict on the one that is quiet', () => { const fx = building('api'); fx.openPr(60); fx.verdict(60, 'FAIL'); return step(fx).split(' ')[0]; }, 'verdict'],
+  ],
   'a gate counts as left when every chat of it is closed': [
     ['its chat was recorded again after the close', () => { const fx = landed(); fx.patch(doc => { chatOf(doc, 'g2-a').closed_at = null; }); return fx.left(); }, 'ASSIGNED -'],
     ['a second reviewer took the gate over and is at work', () => { const fx = landed({ merge: false }); fx.gate('g2-b', 'G2', 'api', true); fx.merge(60); return fx.left(); }, 'ASSIGNED -'],
@@ -78,7 +164,7 @@ const TABLE = {
   ],
   'a newer step quiets an event': [
     ['another slice\'s step', () => { const fx = twoJobs(); fx.verdict(60, 'FAIL'); fx.gate('g1-docs', 'G1', 'docs'); return step(fx); }, 'verdict api'],
-    ['the own job\'s event, the slice\'s step', () => { const fx = twoJobs(); fx.openPr(61); fx.patch(doc => { doc.pr = { ...doc.pr }; }); fx.later(MINUTE); fx.patch(doc => { job(fx, 'api')(doc).next_action = 'Controller: later'; }); return step(fx); }, 'opened'],
+    ['the own job\'s event, the slice\'s step', () => { const fx = twoJobs(); fx.openPr(61); fx.openPr(62); fx.later(MINUTE); fx.patch(doc => { job(fx, 'api')(doc).next_action = 'Controller: later'; }); return step(fx); }, 'opened'],
     ['a step set before a second verdict', () => { const fx = twoJobs(); fx.verdict(60, 'FAIL'); fx.step('Executor: fix round'); fx.verdict(60, 'PASS'); return step(fx); }, 'verdict api'],
     ['a step whose words are the same as before, never set again', () => { const fx = fixture(); fx.openPr(60); fx.step('Controller: wait'); fx.verdict(60, 'FAIL'); fx.patch(doc => { doc.next_action = 'Controller: wait'; doc.release = '3.0.0'; }); return step(fx); }, 'verdict'],
   ],
@@ -86,7 +172,7 @@ const TABLE = {
     ['only its chat was closed', () => { const fx = twoJobs(); fx.verdict(60, 'FAIL'); fx.close('g1-api'); return step(fx); }, 'verdict api'],
     ['only the chat of the own job was closed', () => { const fx = fixture(); fx.gate('g1-own', 'G1'); fx.openPr(60); fx.close('g1-own'); return step(fx); }, 'opened'],
     ['a pass wrote the document', () => { const fx = fixture(); fx.step('Controller: wait'); fx.openPr(60); fx.pass(); fx.pass(); return step(fx); }, 'opened'],
-    ['the other job\'s gate moved', () => { const fx = twoJobs(); fx.openPr(61); fx.gate('g1-docs', 'G1', 'docs'); return step(fx); }, 'opened'],
+    ['the other job\'s gate moved', () => { const fx = twoJobs(); fx.openPr(61); fx.openPr(62); fx.gate('g1-docs', 'G1', 'docs'); return step(fx); }, 'opened'],
   ],
   'only what a pass read of the task\'s open pull requests is an event': [
     ['a draft', () => { const fx = fixture(); fx.step('Executor: build'); fx.openPr(60, undefined, { isDraft: true }); return step(fx); }, 'opened'],

@@ -25,12 +25,14 @@ const JOB_NAME = /^[a-z0-9][a-z0-9-]{0,39}$/;
 // The named jobs one task keeps, ended ones included; past it the oldest that is wholly over goes.
 const JOBS_LIMIT = 12;
 const ENDED = Object.freeze(['RETIRED', 'INTERRUPTED']);
+const AT_WORK = Object.freeze(['ASSIGNED', 'ACTIVE']);
 
 const isNumber = value => Number.isSafeInteger(value) && value > 0;
 const isSha = value => typeof value === 'string' && /^[0-9a-f]{40}$/.test(value);
 const listOf = value => (Array.isArray(value) ? value : []);
 const clone = value => JSON.parse(JSON.stringify(value));
 const jobName = entry => entry?.job ?? MAIN;
+const time = value => Date.parse(value ?? '');
 // A job as messages and the board name it: the word --slice takes.
 const sliceText = name => `slice ${name}`;
 
@@ -41,6 +43,18 @@ function taskPrHeads(doc) {
   const headPr = new Map(listOf(doc?.private?.pr_heads).map(entry => [entry.head, entry.pr]));
   for (const pr of [doc?.pr, ...prs.values()]) if (isNumber(pr?.number) && isSha(pr.head) && !headPr.has(pr.head)) headPr.set(pr.head, pr.number);
   return { prs, headPr };
+}
+
+// The assignment one job's gate (`view`, its document) stands assigned or active on, with what its recorded chats say:
+// { id, role, since, open, closed }, or null with no chat recorded. `since` is when it was given out, `open` whether a
+// chat of it is surely open, `closed` when the last one closed, null unless all of them surely are.
+function standing({ gate, private: kept }) {
+  const id = gate?.assignment?.id;
+  const chats = id && AT_WORK.includes(gate.state) ? listOf(kept?.gate_sessions).filter(entry => entry.assignment === id) : [];
+  if (!chats.length) return null;
+  const seen = entry => time(entry.seen_at ?? entry.at);
+  return { id, role: gate.assignment.role, since: Math.min(...chats.map(entry => time(entry.at))), open: chats.some(entry => !entry.closed_at || time(entry.closed_at) < seen(entry)),
+    closed: chats.every(entry => time(entry.closed_at) >= seen(entry)) ? Math.max(...chats.map(entry => time(entry.closed_at))) : null };
 }
 
 // The heads a task keeps (private.pr_heads) with those read live (programme-job-heads.cjs: [{ pr, head, now, record }])
@@ -170,6 +184,24 @@ class TaskJobs {
   }
   // The job pull request `number` is shown with (#holder), null for nobody's.
   holding(number) { return this.#holder(number); }
+  // Which of the task's open pull requests `opened` ([{ number, at, builder }]) a builder at work accounts for, as a Set of
+  // numbers: each one of a job whose builder is at work, and of those no job says is its own, one for every builder at work
+  // with none known yet, the first opened since it was given out. `builder` is false for one no builder opens.
+  buildsNow(opened) {
+    const { headPr } = taskPrHeads(this.#doc);
+    const working = new Map(this.gated().map(({ name, doc }) => [name, standing(doc)]).filter(([, gate]) => gate?.role === 'G1' && gate.open));
+    const waiting = new Map([...working].filter(([name, { id }]) => this.#fixOf(name)?.assignment !== id
+      && !listOf(this.#gateOf(name)?.returns).some(entry => entry.assignment === id && headPr.has(entry.at_head))).map(([name, { since }]) => [name, since]));
+    const out = new Set();
+    for (const { number, at, builder } of [...opened].sort((a, b) => time(a.at) - time(b.at))) {
+      const said = this.#claimant(number);
+      const name = said ?? (builder ? [...waiting].find(([, since]) => since <= time(at))?.[0] : undefined);
+      if (!working.has(name)) continue;
+      out.add(number);
+      if (waiting.get(name) <= time(at)) waiting.delete(name);
+    }
+    return out;
+  }
   // The job other than `name` that says `number` is its own, null when job `name` says so itself.
   holderOf(number, name) { return this.has(name) && this.#own(name).has(number) ? null : this.#claimant(number); }
   // The other job a return of job `name` at `head` cannot be beside: one that built the pull request there, or, for a
@@ -351,4 +383,4 @@ function boundSessions(list, live, limit) {
   return kept;
 }
 
-module.exports = Object.freeze({ MAIN, JOBS_LIMIT, TaskJobs, jobsProblems, sliceText, taskPrHeads, withEnded, withHeads });
+module.exports = Object.freeze({ MAIN, JOBS_LIMIT, TaskJobs, jobsProblems, sliceText, standing, taskPrHeads, withEnded, withHeads });
