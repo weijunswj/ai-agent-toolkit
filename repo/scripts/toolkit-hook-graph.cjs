@@ -346,7 +346,7 @@ class FileContext {
 function edgesOf(reader, rel, source, tokens = tokenize(source)) {
   const file = path.join(reader.root, rel);
   const dir = path.dirname(file);
-  const features = featuresOf(tokens, dir, file);
+  const features = featuresOf(tokens, [dir, file, process.cwd()]);
   const context = new FileContext({ tokens, dir, file, ...features });
   const loads = new Set();
   const data = new Set();

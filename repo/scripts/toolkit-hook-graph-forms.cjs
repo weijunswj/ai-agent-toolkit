@@ -444,7 +444,9 @@ const PROCESS_RUNNERS = new Set(['exec', 'execSync', 'spawn', 'spawnSync', 'exec
 // 'process' string, `(process)`, globalThis, a name bound to it), a string that may be such a key
 // (`keyed`), a fork or Worker word, child_process or worker_threads required or imported, an
 // `import` or `export` word (`esm`), and a string naming node or a shell (or a folder that does).
-function featuresOf(tokens, dir, file) {
+// `folders`: the paths a value may be built from (the file, its folder, and the working folder, where
+// path.resolve of relative parts starts).
+function featuresOf(tokens, folders) {
   let reads = false;
   let keyed = false;
   let forks = false;
@@ -452,8 +454,7 @@ function featuresOf(tokens, dir, file) {
   let childProcess = false;
   let workerThreads = false;
   let esm = false;
-  // path.resolve of relative parts starts from the working folder.
-  let programs = PROGRAM_SEGMENT.test(dir) || PROGRAM_SEGMENT.test(file) || PROGRAM_SEGMENT.test(process.cwd());
+  let programs = folders.some(folder => PROGRAM_SEGMENT.test(folder));
   const lines = [];
   for (let k = 0; k < tokens.length; k += 1) {
     const { type, value } = tokens[k];
