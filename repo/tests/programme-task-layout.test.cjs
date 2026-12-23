@@ -792,15 +792,25 @@ test('a settled pull request page says nothing for another one, and a page that 
 });
 
 test('a write whose readback failed counts as done only once PATH is right and the old status is gone', () => {
-  for (const [left, outcome] of [[`${PR_FRESH}\n\n${PR_TEXT}\n`, 'DONE'], [`${PR_LINKS}\n\n${PR_TEXT}\n\n${PR_STATUS()}\n`, 'NOT_DONE'], [`${PR_TEXT}\n`, 'NOT_DONE']]) {
+  for (const [left, outcome] of [[`${PR_FRESH}\n\n${PR_TEXT}\n`, 'DONE'], [`${PR_LINKS}\n\n${PR_TEXT}\n\n${PR_STATUS()}\n`, 'NOT_DONE'], [`${PR_TEXT}\n`, 'NOT_DONE'],
+    [`${PR_FRESH.replace('#421 > #806', '#421 > #999')}\n\n${PR_TEXT}\n`, 'NOT_DONE'], [null, 'unreadable']]) {
     const f = setup();
     f.reconciler().run({ apply: true });
     f.github.addPr(900, { head: SHA_A, branch: 'feature', body: `${PR_LINKS}\n\n${PR_TEXT}\n\n${PR_STATUS()}\n` });
     let fail = 5; // every read of one write
     f.github.intercept(call => (fail && call.body?.query?.includes('pageHistory') && call.body.variables.number === 900 && f.bodyWrites(900).length ? (fail -= 1, { status: 502, json: { message: 'Bad gateway' } }) : undefined));
     assert.ok(f.reconciler().run({ apply: true }).holds.some(hold => hold.code === 'EFFECT_UNKNOWN'));
-    f.github.prs.get(900).body = left;
-    assert.deepEqual(f.reconciler().plan().resolutions.map(entry => entry.outcome), [outcome]);
+    if (left === null) {
+      // The page cannot be read: the pass stops with the write still open, never counted as done.
+      let down = true;
+      f.github.intercept(call => (down && call.method === 'GET' && /\/issues\/900(?:\?|$)/.test(call.path) ? { status: 502, json: { message: 'Bad gateway' } } : undefined));
+      assert.throws(() => f.reconciler().run({ apply: true }), error => error.code === 'GH_FAILED');
+      assert.equal(f.store.read('parent', 421).doc.pending_effects.filter(effect => effect.kind === 'replace_pr_nav' && effect.state !== 'DONE').length, 1);
+      down = false;
+    } else {
+      f.github.prs.get(900).body = left;
+      assert.deepEqual(f.reconciler().plan().resolutions.map(entry => entry.outcome), [outcome]);
+    }
     assert.deepEqual(f.reconciler().run({ apply: true }).holds, []);
     assert.equal(f.github.prs.get(900).body, `${PR_FRESH}\n\n${PR_TEXT}\n`);
   }
