@@ -1,13 +1,35 @@
 'use strict';
 
 // Whether a repository's merged programme file is behind this Toolkit, and the update pull request already
-// open for it, for `toolkit governance` and `programme-update` (toolkit-governance.cjs). Reads only; the one
-// rule for what an update holds is toolkit-governance-summary.cjs programmeUpdate.
+// open for it, for `toolkit governance` and `programme-update` (toolkit-governance.cjs), and the text a switch
+// pull request gives that file. The one rule for what an update holds is toolkit-governance-summary.cjs programmeUpdate.
 
+const util = require('node:util');
+const { withoutRetiredKeys, withoutRetiredKeysText } = require('../../skills/github-program-reconciler/scripts/programme-state.cjs');
 const bindingCache = require('./toolkit-governance-binding.cjs');
 const cleanupRoute = require('./toolkit-governance-cleanup.cjs');
 const governance = require('./toolkit-governance-state.cjs');
 const summary = require('./toolkit-governance-summary.cjs');
+
+// The merged binding (text and parsed) without its retired keys, in its own layout, so a switch pull
+// request drops a carried key in the same diff and changes nothing else.
+function withoutRetired(mergedText, parsed) {
+  return { text: withoutRetiredKeysText(mergedText), binding: withoutRetiredKeys(parsed) };
+}
+
+// The merged binding text with only the switches changed, so the owner's diff shows only that: each
+// existing value is replaced in place inside its own section, a member a section does not hold yet
+// goes at the end of that (flat) section, and a section the binding lacks goes before the top-level
+// closing brace, in its layout. `changes` is { section: { member: value } } (governance.autoMergeChanges).
+// The result must parse to the merged binding plus the switches; anything else is rendered whole.
+function switchText(mergedText, parsed, changes) {
+  const text = String(mergedText).replace(/^\uFEFF/, '');
+  const expected = governance.withSwitchChanges(parsed, changes);
+  const edited = governance.switchChangesText(text, parsed, changes);
+  let same = false;
+  try { same = edited !== null && util.isDeepStrictEqual(JSON.parse(edited), expected); } catch { same = false; }
+  return same ? edited : `${JSON.stringify(expected, null, 2)}\n`;
+}
 
 // Whether an open programme file update (its head's programme file `text`) still sets less than this
 // Toolkit derives, by the one rule (toolkit-governance-summary.cjs programmeUpdate). A head that cannot
@@ -158,4 +180,4 @@ class ProgrammeUpdateWriter {
   }
 }
 
-module.exports = Object.freeze({ mergedUpdate, ProgrammeUpdateWriter, openBehind, UPDATE_LANDS, RAISE_LANDS, RAISE_LANDS_OWNER });
+module.exports = Object.freeze({ mergedUpdate, ProgrammeUpdateWriter, openBehind, switchText, withoutRetired, UPDATE_LANDS, RAISE_LANDS, RAISE_LANDS_OWNER });

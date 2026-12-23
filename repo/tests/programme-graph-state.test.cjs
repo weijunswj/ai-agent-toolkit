@@ -1112,7 +1112,7 @@ test('merge train carrier: a merged train stays out of task history and backfill
   assert.ok(!(f.parent().attention || []).some(e => e.code === 'PR_WITHOUT_TASK' && e.issue === 30));
 });
 
-test('merge train carrier: an open train gets no PATH or STATUS block and no task history', () => {
+test('merge train carrier: an open train gets no PATH block and no task history', () => {
   const f = fixture([2]); pr(f,21,{body:'Refs #2'}); pr(f,30,{body:trainBody([21],[2])});
   const before = f.github.prs.get(30).body;
   assert.deepEqual(f.run().holds,[]);

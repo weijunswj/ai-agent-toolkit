@@ -1,5 +1,38 @@
 # Toolkit Changelog
 
+## 3.343.4 (a stopped hook never passes the hook pack, and Windows groups that fit)
+
+### Fixed
+
+- **Hook pack rows whose hook failed:** a hook that crashed or was stopped at its timeout now fails the row, or the step of a row, that reached it, and the run names the hook. Such a hook used to count as "allow", so a turn end stopped at its limit passed. A row that breaks a hook on purpose names it in `failed_hooks`, and then that hook must fail. This replaces the `no_failure` flag, which a row had to ask for.
+- **Hook pack revert proof:** `run --against` no longer calls a row proved when a hook was stopped at its timeout in the older commit, whatever that hook decides or adds. A row that names the stopped hook as one it breaks, another hook that crashed there and a fixture file that changed still count as proof.
+- **Windows hook pack groups:** families moved between groups, since one group reached 423 of its 420 seconds with every case passing. Each group now stays at or below 87% of its budget with every family at the slowest time measured, and a test holds every group under 90%. The number of jobs, the budgets and the cases are unchanged.
+
+### Changed
+
+- **Hook pack time report:** every run names its group and its share of the time budget. Past 90% a run that still passes also puts a warning on the GitHub run's page.
+
+## 3.343.3
+
+### Fixed
+
+- Words said while Toolkit's own folder cannot be changed are no longer lost: the first setup after it asks once more before it writes.
+- An answer to a governance question, yes or no, that comes after your yes in another chat already went ahead says what was written, files in your folder included, how long ago and how to undo it, not that nothing was written. A yes that stopped halfway, or notes that cannot be read, are said as that.
+- A change GitHub gave no clear answer to, such as a timeout, is read back, and said to be unknown where it does not show. It was reported as not done.
+
+## 3.343.2
+
+### Changed
+
+- **A gate move no longer restarts a pull request's checks:** the programme board keeps only the `# PATH` links in a pull request's body. The `# STATUS` and `# AGENT CONTEXT` parts it rewrote at every gate, review, UAT and release change are gone, since GitHub runs all checks again on each body edit. The status stands on the task page's PR GRAPH, and each review verdict in its own comment on the pull request.
+- **One last edit:** the first pass takes the old status block out of each open pull request that has one, which runs that pull request's checks once more. A block somebody edited by hand stays as written.
+- The board no longer drops a task page's block an author pasted into a pull request description.
+- The pull request body check counts only what the board still adds, so a description has about 300 characters more room, and it counts a pasted block that stays on the page.
+
+### Fixed
+
+- The hook test pack row for an owner's very large message now fails when the prompt hook stops reading that message whole.
+
 ## 3.343.1 (faster Windows tests and a hook pack that holds on a busy computer)
 
 ### Fixed

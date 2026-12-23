@@ -9,13 +9,13 @@
       "hosts": ["claude"],
       "note": "Claude Code only: no other harness has the message lookup hook. Its module never finishes loading, so the host stops that hook at its own limit; the governance hook, an entry of its own, still records the typed merge.",
       "fixture": { "repo": { "governance": "enabled", "branch": "feature" }, "owner_session": true },
-      "steps": [{ "event": "UserPromptSubmit", "payload": { "prompt": "merge 5" }, "expect": { "decision": "allow" } }],
+      "steps": [{ "event": "UserPromptSubmit", "payload": { "prompt": "merge 5" }, "expect": { "decision": "allow", "failed_hooks": ["toolkit-lookup-prompt-hook"] } }],
       "payload": { "tool_name": "Bash", "tool_input": { "command": "gh pr merge 5 --merge --match-head-commit {head}" } },
       "fault": { "type": "stall-module", "file": "repo/scripts/toolkit-lookup-index.cjs" },
       "expect": { "decision": "allow", "granted": true },
       "status": "pass"
     },
-    {"id":"F.prompt-gate-stalls","source":"#1005 INT-TK421-1625: Claude Code's prompt hook held the owner's message on a timeout or failure (onFailure block); a failed or timed-out prompt check now lets it through, and tool-call hooks still hold","event":"UserPromptSubmit","note":"The governance module never finishes loading, so the host stops the prompt hook at its 10-second limit; the message is sent.","kind":"fault","hosts":["claude"],"payload":{"prompt":"merge 9"},"fixture":{"repo":{"governance":"enabled","branch":"feature"}},"fault":{"type":"stall-module","file":"repo/scripts/toolkit-governance-gate.cjs"},"expect":{"decision":"allow"},"status":"pass"},
+    {"id":"F.prompt-gate-stalls","source":"#1005 INT-TK421-1625: Claude Code's prompt hook held the owner's message on a timeout or failure (onFailure block); a failed or timed-out prompt check now lets it through, and tool-call hooks still hold","event":"UserPromptSubmit","note":"The governance module never finishes loading, so the host stops the prompt hook at its 10-second limit; the message is sent.","kind":"fault","hosts":["claude"],"payload":{"prompt":"merge 9"},"fixture":{"repo":{"governance":"enabled","branch":"feature"}},"fault":{"type":"stall-module","file":"repo/scripts/toolkit-governance-gate.cjs"},"expect":{"decision":"allow","failed_hooks":["toolkit-governance-hook"]},"status":"pass"},
     {
       "id": "U4.push-check-stalls.push",
       "source": "hooks reliability G0, seed U4 (timeout)",

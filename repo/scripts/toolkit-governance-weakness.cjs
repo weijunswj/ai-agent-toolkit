@@ -15,6 +15,7 @@ const crypto = require('node:crypto');
 const childProcess = require('node:child_process');
 const { resolvePathExecutable } = require('./claude-process-launch.cjs');
 const { plain } = require('./toolkit-safe-text.cjs');
+const { untouched } = require('./toolkit-governance-ruleset.cjs');
 
 const GH_TIMEOUT_MS = 15000;
 const MAX_OUTPUT = 8 * 1024 * 1024;
@@ -218,7 +219,7 @@ class WeaknessTasks {
   // state 'filed' (new child under the parent), 'open' (filed before, still open; `under` the issue the
   // controller moved it to, where that is not the parent), 'relinked' (open,
   // and now linked under the parent), 'unlinked' (filed, but not linked under the parent) or
-  // 'not-filed'. Nothing is written when the open list cannot be read.
+  // 'not-filed' (`unsure` where GitHub may have it all the same). Nothing is written when the open list cannot be read.
   // Findings with the same key (one check's weakness said twice) share one task.
   file(repository, parent, findings) {
     const all = Array.isArray(findings) ? findings : [];
@@ -235,7 +236,7 @@ class WeaknessTasks {
       if (open.found.has(key)) { outcomes.set(key, this.#relink(repository, parent, open.found.get(key))); continue; }
       const created = this.#request('POST', `repos/${repository}/issues`, taskFor(finding, detailsOf(key)));
       if (!created.ok || !Number.isSafeInteger(created.value?.number) || !Number.isSafeInteger(created.value?.id)) {
-        outcomes.set(key, { state: 'not-filed', why: whyOf(created.ok ? 'gh-output-invalid' : created.reason) });
+        outcomes.set(key, { state: 'not-filed', why: whyOf(created.ok ? 'gh-output-invalid' : created.reason), ...(untouched(created) ? {} : { unsure: true }) });
         continue;
       }
       const linked = this.#request('POST', `repos/${repository}/issues/${parent}/sub_issues`, { sub_issue_id: created.value.id });

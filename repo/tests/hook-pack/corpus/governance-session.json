@@ -10,9 +10,9 @@
       "note": "Claude Code only: no other harness has the message lookup hook.",
       "event": "UserPromptSubmit",
       "fixture": { "repo": { "governance": "enabled", "branch": "feature" } },
-      "steps": [{ "event": "UserPromptSubmit", "payload": { "prompt": "ok go" }, "expect": { "decision": "allow", "no_failure": true, "context_excludes": ["Toolkit lookup:"] } }],
+      "steps": [{ "event": "UserPromptSubmit", "payload": { "prompt": "ok go" }, "expect": { "decision": "allow", "context_excludes": ["Toolkit lookup:"] } }],
       "payload": { "prompt": "When do the parcels leave the warehouse each week?" },
-      "expect": { "decision": "allow", "no_failure": true, "context_contains": ["Toolkit lookup: there is no copy of this repository's records on this computer yet"] },
+      "expect": { "decision": "allow", "context_contains": ["Toolkit lookup: there is no copy of this repository's records on this computer yet"] },
       "status": "pass"
     },
     {
@@ -1338,9 +1338,10 @@
       },
       "expect": {
         "decision": "allow",
-        "context_contains": ["Start it first, before any other tool call, each with its same title and brief: G1 fixture."]
+        "context_contains": ["Start it first, before any other tool call, each with its same title and brief: G1 fixture."],
+        "context_excludes": ["If another session or the app sent this message"]
       },
-      "note": "The 300 KB opening row is cut by the 256 KB tail; the prompt hook reads it whole (up to 32 MB back) when the tail lacks this prompt's row. Claude Code only: the waiting-start reader is Claude desktop only.",
+      "note": "The 300 KB opening row is cut by the 256 KB tail; the prompt hook reads it whole (up to 32 MB back) when the tail lacks this prompt's row. Without that read the start is still listed, with the line for a message whose sender is not known, so the row refuses that line. Claude Code only: the waiting-start reader is Claude desktop only.",
       "status": "pass"
     },
     {

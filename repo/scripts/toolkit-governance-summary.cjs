@@ -261,7 +261,8 @@ const unreadWhy = reason => UNREAD_WHY[reason] || String(reason || 'no answer');
 // terminal (SQAG, 28 November 2026).
 const WHERE = Object.freeze({
   protection: 'Where on GitHub: the repository\'s Settings, then Rules, then Rulesets, for required checks, merge methods and up-to-date branches; Settings, then General, under Pull Requests, for the merge buttons',
-  security: 'Where on GitHub: the repository\'s Settings, then the security settings in its sidebar (Advanced Security, or Code security on some accounts), for scanning and Dependabot; Settings, then General, under Pull Requests, for auto-merge',
+  security: 'Where on GitHub: the repository\'s Settings, then the security settings in its sidebar (Advanced Security, or Code security on some accounts), for scanning and Dependabot; Settings, then General, under Pull Requests, for auto-merge and deleting merged branches',
+  actions: 'Where on GitHub: the repository\'s Actions tab, then the workflow in the list on the left, then its menu (three dots), then Disable workflow',
 });
 
 // The rows from the live reads (`reads`: conformance.settingsReads's rulesetResult, protectionResult
@@ -594,6 +595,7 @@ function fixResultLines(outcome) {
   if (!outcome || outcome.result === 'not-ready') return ['GitHub settings: not changed, because the programme file is not merged and read back here. Nothing was written.'];
   const changed = [...new Set(outcome.changed || [])];
   const unconfirmed = [...new Set(outcome.unconfirmed || [])];
+  const unsure = [...new Set(outcome.unsure || [])];
   const left = [...new Set([
     ...(outcome.controller || []).map(controllerLine),
     ...(outcome.files?.length ? [`Your controller commits ${listed(outcome.files)} through a pull request: Toolkit wrote ${outcome.files.length > 1 ? 'them' : 'it'} in this working tree.`] : []),
@@ -601,10 +603,8 @@ function fixResultLines(outcome) {
     ...(outcome.result !== 'done' ? [`Not confirmed yet: ${outcome.reason || 'GitHub could not be written'}. Say refresh governance to try again, or toolkit governance to see what is left.`] : []),
   ])];
   const bullet = item => `- ${item.charAt(0).toUpperCase()}${item.slice(1)}`;
-  const lines = [
-    ...(changed.length ? ['**Changed and read back:**', ...changed.map(bullet)] : []),
-    ...(unconfirmed.length ? [...(changed.length ? [''] : []), '**Written, not confirmed yet:**', ...unconfirmed.map(bullet)] : []),
-  ];
+  const lines = [['**Changed and read back:**', changed], ['**Written, not confirmed yet:**', unconfirmed], ['**Tried, with no clear answer, so each may or may not be done:**', unsure]]
+    .filter(([, items]) => items.length).flatMap(([head, items], index) => [...(index ? [''] : []), head, ...items.map(bullet)]);
   if (!lines.length) lines.push('**Nothing was changed on GitHub.**');
   if (outcome.unavailable?.length) lines.push('', `Not available on GitHub Free, so nothing was written for ${outcome.unavailable.length > 1 ? 'them' : 'it'}: ${listed(outcome.unavailable)}.`);
   if (left.length) lines.push('', '**Left to do:**', ...left.map(item => `- ${item}`));

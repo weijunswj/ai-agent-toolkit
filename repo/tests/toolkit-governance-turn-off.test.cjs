@@ -517,7 +517,7 @@ test('a by-name turn-off whose pull request fails after the rulesets came off is
   w.transport.publishOff = branchChanged;
   const records = new turnoff.TurnOffRecords({ registryOptions: ctx.registryOptions });
   const result = turnoff.turnOffByName(SLUG, { transport: w.transport, rulesets: w.rulesetHelpers, records });
-  assert.deepEqual(result, { ok: false, unprotected: true, reason: 'the turn-off pull request could not be opened (PROPOSAL_BRANCH_CHANGED)' });
+  assert.deepEqual(result, { ok: false, unprotected: true, unsure: [], reason: 'the turn-off pull request could not be opened (PROPOSAL_BRANCH_CHANGED)' });
   assert.deepEqual(records.get(ctx.id), { stage: 'unprotected' });
   const shown = await cli(ctx, w, ['off']);
   assert.match(shown.out, /^The turn-off did not finish, so governance is still on for example-owner\/example-repo but Toolkit's rulesets are off\.$/m);
