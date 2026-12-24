@@ -174,8 +174,11 @@ class TaskJobs {
   // unsure, build }. `built` holds the pull requests its builders returned on and its fix round's, `reviewed` those its
   // reviewers returned on (never a planner's), `unsure` those of a return whose role no record says. `build` is its newest
   // build, or null: { pr, head, seeking }, with `pr` the open pull request it works on or null, `head` the newest head it
-  // returned at while no pass has said whose that is, else null, and `seeking` true while its pull request is not known. A
-  // builder that took over another's gate goes on with that one's pull request; one after a review is a new build.
+  // returned at while no pass has said whose that is, else null, and `seeking` true while its pull request is not known; `line`
+  // is that builder and those whose work it goes on with, newest first. A builder goes on with the pull request the ones
+  // before it in its job returned on until a review of that is accepted or a plan comes between: a failed, replaced or interrupted review,
+  // and a builder that was replaced or interrupted, end no pull request. The failure it prevents: a fix round started with no
+  // --for-pr counted as a second lane beside its own pull request, and was refused at a full cap.
   worked(name) {
     const { headPr } = taskPrHeads(this.#doc);
     const gate = this.#gateOf(name);
@@ -186,14 +189,29 @@ class TaskJobs {
     const current = gate?.assignment?.role === 'G1';
     const id = current ? gate.assignment.id : ends.findLast(entry => entry.role === 'G1')?.assignment
       ?? listOf(this.#doc?.private?.gate_sessions).findLast(entry => jobName(entry) === name && entry.role === 'G1')?.assignment ?? null;
-    const line = new Set([id]);
-    for (let at = (current ? ends.length : ends.findLastIndex(entry => entry.assignment === id)) - 1; ends[at]?.ended === 'SUPERSEDED' && ends[at].role === 'G1'; at -= 1) line.add(ends[at].assignment);
-    const own = returns.filter(entry => line.has(entry.assignment) && isSha(entry.head));
+    const line = [id];
+    for (let at = (current ? ends.length : ends.findLastIndex(entry => entry.assignment === id)) - 1; ['SUPERSEDED', 'INTERRUPTED'].includes(ends[at]?.ended) && ends[at].role !== 'G0'; at -= 1) if (ends[at].role === 'G1') line.push(ends[at].assignment);
+    const own = returns.filter(entry => line.includes(entry.assignment) && isSha(entry.head));
     const named = fix?.assignment === id ? fix.pr : own.findLast(entry => entry.pr !== null)?.pr ?? null;
     const pr = this.open.has(named) ? named : null;
     const head = own.length && own.at(-1).pr === null ? own.at(-1).head : null;
     return { built: new Set([fix?.pr, ...on('G1')].filter(isNumber)), reviewed: new Set(on('G2')), unsure: new Set(on(null)),
-      build: id === null ? null : { pr, head, seeking: pr === null && (named === null || head !== null || (current && AT_WORK.includes(gate.state))) } };
+      build: id === null ? null : { line, pr, head, seeking: pr === null && (named === null || head !== null || (current && AT_WORK.includes(gate.state))) } };
+  }
+
+  // The open pull request the job of assignment `id` goes on with, or null for a start that is new work.
+  goesOnWith(id) { const name = this.ofAssignment(id); return name === null ? null : this.worked(name).build?.pr ?? null; }
+
+  // What is at work on the task now, as a start may name it (programme-queue-answers.cjs): { gates, prs }, the assignments of its
+  // live plans and builds, with each build a review reads or whose pull request is open, and its open pull requests.
+  atWork() {
+    const gates = this.names.flatMap(name => {
+      const gate = this.#gateOf(name);
+      const live = this.#live.includes(gate?.state);
+      const { build } = this.worked(name);
+      return [...(live && gate.role !== 'G2' ? [gate.assignment?.id] : []), ...(build && (build.pr !== null || (live && gate.role === 'G2')) ? [build.line[0]] : [])];
+    });
+    return { gates: new Set(gates.filter(Boolean)), prs: this.open };
   }
 
   // The jobs with a builder whose pull request is not known: its newest build names none, by its fix round or by a
@@ -354,8 +372,8 @@ class TaskJobs {
 
   // The job that holds an assignment, live or ended, or null; and the one that holds a return.
   ofAssignment(id) {
-    return this.views().find(({ doc }) => doc.gate?.assignment?.id === id || listOf(doc.gate?.returns).some(entry => entry.assignment === id)
-      || listOf(doc.private?.gate_sessions).some(entry => entry.assignment === id) || listOf(doc.private?.gate_history).some(entry => entry?.assignment === id))?.name ?? null;
+    return this.views().find(({ doc }) => doc?.gate?.assignment?.id === id || listOf(doc?.gate?.returns).some(entry => entry.assignment === id)
+      || listOf(doc?.private?.gate_sessions).some(entry => entry.assignment === id) || listOf(doc?.private?.gate_history).some(entry => entry?.assignment === id))?.name ?? null;
   }
   ofReturn(id) { return this.views().find(({ doc }) => listOf(doc.gate?.returns).some(entry => entry.return_id === id))?.name ?? null; }
 

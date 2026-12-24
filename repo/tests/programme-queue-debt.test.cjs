@@ -1,8 +1,8 @@
 'use strict';
 
 // What a start may say of the tasks ahead of it in the queue, and what it then owes them (#1808 row 298). The failure this
-// prevents: a plan for the task at queue 15 passed the tasks at 10 and 12 with "has no builder chat open yet". Any three
-// characters were a reason, so it started, and nothing then named the two: the next free lane went to a lower number again.
+// prevents: a plan for the task at queue 15 passed the tasks at 10 and 12 with "has no builder chat open yet". Any words
+// were a reason, so it started, and nothing then named the two: the next free lane went to a lower number again.
 //
 // Every row goes through the real assign, reopen, return and holder order commands on a fake GitHub and a scratch store.
 
@@ -21,7 +21,7 @@ const { LaneWorld, head } = require('./support/lane-world.cjs');
 const [LOW, SHORT, SKIP, START] = [210, 306, 390, 250];
 const full = (...pairs) => ['--queue-full', pairs.map(([issue, why]) => `${issue}=${why}`).join('; ')];
 const noChat = (...issues) => ['--queue-no-chat', issues.join(',')];
-const GOOD = 'its open rows need programme.cjs, which g1-low changes';
+const GOOD = 'files g1-low';
 function fixture() {
   const w = new LaneWorld({ tasks: [LOW, SHORT, SKIP, START] });
   w.gate(LOW, 'G1', 'g1-low');
@@ -38,50 +38,59 @@ function orderCheck(op) {
   try { holderOrder.validateOrder(order, { nowMs: () => Date.parse(now) }); return true; } catch (error) { assert.equal(error.code, 'ORDER_INVALID', error.stack); return error.message; }
 }
 // The skipped start of the story: 390 had no chat, 306 and the task at work gave a reason.
-const skipped = (w = fixture()) => passes(w, start(w, ...full([LOW, GOOD], [SHORT, 'waits on a release']), ...noChat(SKIP)));
+const skipped = (w = fixture()) => passes(w, start(w, ...full([LOW, GOOD], [SHORT, 'waits 9.9.9']), ...noChat(SKIP)));
 const owed = w => queue(w).queue.next === SKIP;
 
-test('red-first (row 298): a missing chat is no reason to pass a task: only those tasks are named, and the good answers are kept', () => {
+test('red-first (row 298): a missing chat is no reason to pass a task, in any words: the refusal names the task and what to do', () => {
   const w = fixture();
-  const none = 'has no builder chat open yet';
   const before = JSON.stringify(w.child(START));
-  const message = refused(start(w, ...full([LOW, GOOD], [SHORT, none], [SKIP, none])));
-  assert.match(message, /^G0 not assigned on #250 \(queue 4\): #306, #390: a chat that is not open yet is no reason to pass a task\. Open its chat first, at the next turn the app allows it/);
-  assert.doesNotMatch(message, /#210/, 'the task with a good reason is not named again');
-  assert.ok(message.includes(`run assign --issue 250 --role G0 --assignment g0-start --queue-full "${LOW}=${GOOD}" --queue-no-chat "306,390"`), message);
+  // Every wording the review of this change got past a check of words, alone and behind each choice.
+  const words = ['has no builder chat open yet', 'its brief is not written', 'its go-ahead is not sent', 'its builder is still being set up', 'the app refused the start', 'nobody is building it', 'its window did not open', 'no slot in the app',
+    'its next build is ready, but the app starts its chat only once the owner writes', 'a chat', 'its chat', 'chat 1'];
+  for (const [i, why] of words.flatMap(text => ['', 'files ', 'pr ', 'building ', 'waits ', 'owner '].map(kind => kind + text)).entries()) {
+    const { error } = start(w, ...full([LOW, GOOD], [SHORT, GOOD], [SKIP, why]));
+    assert.equal(error?.code, 'USAGE', why);
+    if (i === 0) assert.match(error.message, /^What --queue-full says of #390 is not one of its choices\. .* A chat that is not open yet is none of these: open that task's chat first, .* name the task in --queue-no-chat "<task>,<task>" instead, and it is owed the next free lane\.$/);
+  }
+  // One name alone reads as a build, and none of that name is at work.
+  assert.match(refused(start(w, ...full([LOW, GOOD], [SHORT, GOOD], [SKIP, 'building chat']))), /#390: building chat: no such plan or build is at work on #390\. /);
+  // The good answers are kept in the command it prints, and that task's chat is what to open.
+  const message = refused(start(w, ...full([LOW, GOOD], [SHORT, 'waits 9.9.9'])));
+  assert.ok(message.includes(`run assign --issue 250 --role G0 --assignment g0-start --queue-full "${LOW}=${GOOD}; ${SHORT}=waits 9.9.9; ${SKIP}=<choice>"`), message);
+  assert.match(message, /A chat that is not open yet is none of these: open that task's chat first, at the next turn the app allows it, and give it this lane\./);
   assert.equal(JSON.stringify(w.child(START)), before, 'nothing written');
-  // One of the two has a good reason: only the other is named.
-  const mixed = refused(start(w, ...full([LOW, GOOD], [SHORT, 'waits on a release'], [SKIP, none])));
-  assert.match(mixed, /: #390: a chat/);
-  assert.ok(mixed.includes(`--queue-full "${LOW}=${GOOD}; ${SHORT}=waits on a release" --queue-no-chat "390"`), mixed);
-  // The command it prints is the one that starts it.
-  passes(w, start(w, ...full([LOW, GOOD], [SHORT, 'waits on a release']), ...noChat(SKIP)));
+  passes(w, start(w, ...full([LOW, GOOD], [SHORT, 'waits 9.9.9']), ...noChat(SKIP)));
 });
 
-const SAID = {
-  chat: ['has no builder chat open yet', 'its next build waits for the owner\'s next message', 'its next build is ready, but the app starts its chat only once the owner writes', 'nobody is parked for it', 'files: no chat is open for it yet',
-    'rows 3 and 4 need a new chat', 'its builder is not launched yet', 'no session yet'],
-  part: ['most of its rows need programme.cjs', 'its other rows wait for ten main pushes or are small test rows for its next slice', 'some rows wait on PR 7', 'all but one row wait on PR 7', 'rows 1 and 2 wait on PR 7, row 5 can start', 'because', 'busy now'],
-  passes: ['rows 5 and 6 are in its running PR 2302, and rows 1 and 4 need 10 main pushes', 'its other rows need files its three running builds change', 'PR 2321 waits to land in a train', 'every other slice shares files with PR 2336', 'waits on a release',
-    'rows wait on g1-1a', 'rows need files of a running build', 'its rows need toolkit-gate-chats.cjs, which g1-1a changes', 'most of its rows need a.cjs, and the rest wait on PR 7', 'its session is not finished yet, and every row needs its files',
-    // Kept on purpose: it says the task's builds hold their lanes, which is neither a missing chat nor part of its rows.
-    'its two builds already hold their lanes, and this is the same lane carried on'],
+// #390 has PR 690 in review and a slice at work, #306 a plan; PR 141 of #390 merged.
+function busy() {
+  const w = new LaneWorld({ tasks: [LOW, SHORT, SKIP, START] });
+  w.gate(LOW, 'G1', 'g1-low');
+  w.gate(SHORT, 'G0', 'g0-short');
+  w.built(SKIP, 690);
+  w.gate(SKIP, 'G2', 'g2-690', { over: true });
+  w.gate(SKIP, 'G1', 'g1-slice', { slice: 'b' });
+  w.pr(141, [SKIP]);
+  w.merged(141);
+  w.pass(SKIP, 690, [141]);
+  return w;
+}
+const HOLDS = {
+  passes: ['files g1-low', 'files g0-short', 'files 690', 'files #690', 'pr 690', 'building g1-690', 'building g1-slice', 'building 690', 'waits 9.9.9', 'waits 10 pushes', 'waits 2027-01-05', 'owner', 'building g1-slice, waits 10 pushes, owner'],
+  over: ['pr 141', 'files 141', 'building 141', 'pr 999', 'building g1-low', 'building g0-short', 'files g1-gone', 'building g2-690', 'waits 2025-01-05', 'building g1-slice, pr 141'],
 };
-for (const [kind, said] of Object.entries(SAID)) test(`red-first (row 298): the words a reason may use: ${kind}`, () => {
-  const asks = { chat: /: #390: a chat that is not open yet/, part: /: #390: the reason does not cover all its open rows\. .*390=<why>/ };
-  const w = fixture();
-  for (const [i, why] of said.entries()) {
-    w.id = `g0-start-${i}`;
-    const run = start(w, ...full([LOW, GOOD], [SHORT, GOOD], [SKIP, why]));
-    if (asks[kind]) assert.match(refused(run), asks[kind], why);
-    else { passes(w, run); w.ok(`interrupt --issue ${START} --reason next-case`); }
+for (const [kind, said] of Object.entries(HOLDS)) test(`red-first (row 298): what holds a task's rows, by what is at work: ${kind}`, () => {
+  for (const why of said) {
+    const w = busy();
+    const run = start(w, ...full([LOW, GOOD], [SHORT, 'building g0-short'], [SKIP, why]));
+    if (kind === 'passes') passes(w, run); else assert.match(refused(run), /#390: [^:]*: (?:no such|that day)[^;]*\. Lanes fill .*390=<choice>"/, why);
   }
 });
 
 test('red-first (row 298): a skipped task is owed the next free lane, for every reader, until its own new plan or build starts', () => {
   const w = skipped();
   const entry = () => w.child(START).private.gate_sessions.at(-1);
-  assert.equal(entry().reason, `skipped, no chat could open: #${SKIP}; queue ahead can take no more lanes: #${LOW} ${GOOD}; #${SHORT} waits on a release`);
+  assert.equal(entry().reason, `skipped, no chat could open: #${SKIP}; queue ahead can take no more lanes: #${LOW} ${GOOD}; #${SHORT} waits 9.9.9`);
   assert.deepEqual(state.validateChild(w.child(START)), []);
   const shown = queue(w);
   assert.match(number.formatQueue(shown), /Next: #390\.\n3\. #390 .* owed the next free lane, as a start skipped it with no chat to open\n1\. #210 /);
@@ -99,6 +108,7 @@ test('red-first (row 298): a skipped task is owed the next free lane, for every 
   passes(w, w.start(SKIP, 'G0', 'g0-skip', { queue: [] }));
   assert.ok(!owed(w), 'paid by its own plan');
   assert.deepEqual(w.cached().picks.map(pick => [pick.issue, pick.owed]).filter(([, is]) => is), []);
+  w.launched(SKIP, 'g0-skip');
   w.ok(`interrupt --issue ${SKIP} --reason over`);
   assert.equal(queue(w).queue.next, LOW, 'and it is back at its own number');
 });
@@ -123,6 +133,40 @@ test('red-first (row 298): work already going on at a skipped task pays nothing;
   still('at work, it takes the next lane for another slice');
   w.gate(SKIP, 'G1', 'g1-more', { slice: 'more', queue: [] });
   assert.ok(!debt(), 'a new build');
+});
+
+// What the first start of a skipped task's own does to its debt, by how that start went on. Red at the first review of this change.
+const STARTS = {
+  'a plan interrupted before its chat opened': [w => { w.gate(SKIP, 'G0', 'g0-a', { queue: [] }); w.ok(`interrupt --issue ${SKIP} --reason no-chat`); }, true],
+  'a build interrupted before its chat opened': [w => { w.gate(SKIP, 'G1', 'g1-a', { queue: [] }); w.ok(`interrupt --issue ${SKIP} --reason no-chat`); }, true],
+  'a slice interrupted before its chat opened': [w => { w.gate(SKIP, 'G1', 'g1-a', { slice: 'a', queue: [] }); w.ok(`interrupt --issue ${SKIP} --slice a --reason no-chat`); }, true],
+  'its successor never opened either': [w => { w.gate(SKIP, 'G0', 'g0-a', { queue: [] }); w.gate(SKIP, 'G0', 'g0-b', { over: true, queue: [] }); w.ok(`interrupt --issue ${SKIP} --reason no-chat`); }, true],
+  'its successor is at work': [w => { w.gate(SKIP, 'G0', 'g0-a', { queue: [] }); w.gate(SKIP, 'G0', 'g0-b', { over: true, queue: [] }); }, false],
+  'a plan at work, its chat not recorded yet': [w => w.gate(SKIP, 'G0', 'g0-a', { queue: [] }), false],
+  'a plan interrupted after its chat opened': [w => { w.gate(SKIP, 'G0', 'g0-a', { queue: [] }); w.launched(SKIP, 'g0-a'); w.ok(`interrupt --issue ${SKIP} --reason over`); }, false],
+  'a plan that returned with no chat recorded': [w => { w.gate(SKIP, 'G0', 'g0-a', { queue: [] }); w.back(SKIP, 'g0-a', head(1)); w.ok(`interrupt --issue ${SKIP} --reason over`); }, false],
+  'started again after one that never opened': [w => { w.gate(SKIP, 'G0', 'g0-a', { queue: [] }); w.ok(`interrupt --issue ${SKIP} --reason no-chat`); w.gate(SKIP, 'G0', 'g0-b', { queue: [] }); }, false],
+};
+for (const [what, [steps, owes]] of Object.entries(STARTS)) test(`red-first (row 298): what a skipped task's own start pays: ${what}`, () => {
+  const w = skipped();
+  steps(w);
+  assert.equal(require('../../skills/github-program-reconciler/scripts/programme-queue-answers.cjs').owedFirst(w.docs(), 20).has(SKIP), owes);
+});
+
+test('red-first (row 298): a fix round with no --for-pr is asked about no task ahead and pays nothing', () => {
+  const w = new LaneWorld({ tasks: [LOW, SHORT, SKIP, START] });
+  w.gate(LOW, 'G1', 'g1-low');
+  w.built(SKIP, 140);
+  skipped(w);
+  w.reviewed(SKIP, 140, 'FAIL');
+  w.gate(SKIP, 'G1', 'g1-fix', { over: true, queue: [] });
+  assert.equal(w.child(SKIP).private.gate_sessions.at(-1).reason, 'goes on with work already started');
+  assert.ok(require('../../skills/github-program-reconciler/scripts/programme-queue-answers.cjs').owedFirst(w.docs(), 20).has(SKIP));
+  // After a review that passed only --for-pr can tell: the queue's refusal names it too.
+  const passed = new LaneWorld({ tasks: [LOW, START] });
+  passed.built(START, 150);
+  passed.passed(START, 150);
+  assert.match(refused(passed.start(START, 'G1', 'g1-again', { queue: [] })), /it is no new work: run assign --issue 250 --role G1 --assignment g1-again --for-pr 150\. /);
 });
 
 test('row 298: a skipped task that can take no lane is not put first, and urgent work still goes before it', () => {
@@ -150,7 +194,7 @@ test('red-first (row 298): reopen and a holder order are held to the same answer
   const w = fixture();
   w.gate(START, 'G0', 'g0-first');
   w.ok(`return --issue ${START} --consume ${w.back(START, 'g0-first', head(1))} --verdict ACCEPT`);
-  const bad = full([LOW, GOOD], [SHORT, GOOD], [SKIP, 'no chat is open for it yet']);
+  const bad = full([LOW, GOOD], [SHORT, GOOD]);
   refused(w.reopen(START, 'G1', 'g1-start', { queue: bad }));
   passes(w, w.reopen(START, 'G1', 'g1-start', { queue: [...full([LOW, GOOD], [SHORT, GOOD]), ...noChat(SKIP)] }));
   assert.ok(owed(w));
@@ -168,8 +212,8 @@ test('row 298: --queue-no-chat takes task numbers and nothing else, and a kept a
   for (const good of ['390', '390,306', '#390, #306']) assert.equal(accepts(good), true, good);
   for (const bad of ['', '390,390', '390;306', '0', '390,', '<task>', '390=why', '390 306']) assert.equal(accepts(bad), false, bad);
   hostile.expectDefaultDeny(assert, accepts, hostile.shapes);
-  assert.equal(parse(...noChat(390), ...full([306, 'waits here'])), true);
-  assert.equal(parse(...noChat(390), ...full([390, 'waits here'])), false, 'one answer for each task');
+  assert.equal(parse(...noChat(390), ...full([306, 'owner'])), true);
+  assert.equal(parse(...noChat(390), ...full([390, 'owner'])), false, 'one answer for each task');
   const { replacedReason, owedFirst, queueAnswers } = require('../../skills/github-program-reconciler/scripts/programme-queue-answers.cjs');
   const kept = `skipped, no chat could open: #306, #390; queue ahead can take no more lanes: #210 ${'long '.repeat(60)}`;
   const docs = reason => new Map([[250, { private: { gate_sessions: [{ assignment: 'g0-start', role: 'G0', at: '2026-12-22T00:00:00Z', closed_at: null, reason }] } }]]);

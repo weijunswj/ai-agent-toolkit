@@ -47,7 +47,7 @@ function atCap(cap, steps, fails = null) {
 
 // Queue 1 is at work; 306 (2) and 390 (3) are ahead of the start of 250 (4), which skips 390.
 const [LOW, SHORT, SKIP, START] = [210, 306, 390, 250];
-const GOOD = 'its open rows need programme.cjs, which g1-low changes';
+const GOOD = 'files g1-low';
 const full = pairs => ['--queue-full', Object.entries(pairs).map(([issue, why]) => `${issue}=${why}`).join('; ')];
 const noChat = (...issues) => ['--queue-no-chat', issues.join(',')];
 function line(...skips) {
@@ -60,15 +60,19 @@ function skip(w, id, ...skips) {
   const { error } = w.start(START, 'G0', id, { queue: [...full(Object.fromEntries([LOW, SHORT, SKIP].filter(issue => !skips.includes(issue)).map(issue => [issue, GOOD]))), ...noChat(...skips)] });
   assert.equal(error, null, error?.message);
 }
-// The tasks a refusal asks about again, with what it asks, or started.
-function asks(answers, { skips = [], w = line(), issue = START } = {}) {
-  const { error } = w.start(issue, 'G0', `g0-${issue}-x`, { queue: [...(Object.keys(answers).length ? full(answers) : []), ...(skips.length ? noChat(...skips) : [])] });
+// What a refusal names: the choices that hold nothing (`over`), else the tasks ahead (`first`), the format (`unread`), or started.
+function asks(answers, { skips = [], w = line(), issue = START, role = 'G0', options = {} } = {}) {
+  const { error } = w.start(issue, role, `${role.toLowerCase()}-${issue}-x`, { ...options, queue: [...(Object.keys(answers).length ? full(answers) : []), ...(skips.length ? noChat(...skips) : [])] });
   if (!error) return 'started';
+  const numbers = text => text.match(/#\d+/g).join(' ');
+  if (error.code === 'USAGE') return `unread ${numbers(/says of (.*?) is not one/.exec(error.message)[1])}`;
   assert.equal(error.code, 'QUEUE_ORDER', error.message);
-  const why = [[/((?:#\d+(?:, )?)+): a chat/, 'chat'], [/((?:#\d+(?:, )?)+): the reason does not cover/, 'rows'], [/((?:#\d+ \([^)]*\)(?:, )?)+) comes? first/, 'first']];
-  return why.map(([pattern, word]) => [pattern.exec(error.message)?.[1], word]).filter(([found]) => found).map(([found, word]) => `${word} ${found.match(/#\d+/g).join(' ')}`).join('; ');
+  const over = /waiting on the owner\. ((?:#\d+: .*?\. )+)Lanes fill/.exec(error.message)?.[1];
+  return over ? `over ${[...over.matchAll(/(?:^|\. )(#\d+): /g)].map(([, issue]) => issue).join(' ')}` : `first ${numbers(/: (#\d+ \(.*?\)) comes? first/.exec(error.message)[1])}`;
 }
-const said = why => asks({ [LOW]: GOOD, [SHORT]: GOOD, [SKIP]: why });
+const said = (why, steps = () => {}) => { const w = line(); steps(w); return asks({ [LOW]: GOOD, [SHORT]: GOOD, [SKIP]: why }, { w }); };
+// The start of #250's next builder, with #210 ahead of it: started where it is asked nothing.
+const goesOn = (steps, options = {}) => { const w = new LaneWorld({ tasks: [LOW, START] }); w.built(START, 140); steps(w); return asks({}, { w, role: 'G1', options }); };
 const next = (w, steps = () => {}) => { steps(w); return `#${w.ok('show --queue').queue.next}`; };
 const later = (w, steps) => { steps(w); return [...require('../../skills/github-program-reconciler/scripts/programme-queue-answers.cjs').owedFirst(w.docs(), 20)].sort((a, b) => a - b).map(issue => `#${issue}`).join(' ') || 'nobody'; };
 
@@ -115,23 +119,29 @@ const BREAKS = [
   ['read live', 'a second task\'s pull request still open', () => atCap(1, w => { w.built(250, 140); w.built(270, 270); w.merged(140); }), 'LANE_CAP'],
   ['read live', 'GitHub does not answer about it', () => atCap(1, w => { w.built(250, 140); w.merged(140); }, /pullRequest|pulls/), 'LANE_CAP'],
 
-  // programme-queue-answers.cjs answerGap: a reason passes unless its words say a chat is missing or rows are left over.
-  ['a chat missing', 'plain, in other words', () => said('its builder has yet to start'), 'chat #390'],
-  ['a chat missing', 'behind a good reason', () => said('PR 7 waits to land, and its next build has no chat'), 'chat #390'],
-  ['a chat missing', 'two tasks with one each', () => asks({ [LOW]: GOOD, [SHORT]: 'the app refuses a new chat this turn', [SKIP]: 'waits for the owner to type' }), 'chat #306 #390'],
-  ['a chat missing', 'nobody could look', () => said('could not check whether its chat is open'), 'chat #390'],
-  ['rows left over', 'plain, in other words', () => said('nearly every row needs a.cjs'), 'rows #390'],
-  ['rows left over', 'behind a good reason', () => said('row 3 waits on PR 7, the rest can start'), 'rows #390'],
-  ['rows left over', 'two tasks, one with a chat missing', () => asks({ [LOW]: 'half of it is in PR 7', [SHORT]: GOOD, [SKIP]: 'no G1 is parked' }), 'chat #390; rows #210'],
-  ['rows left over', 'they could not be read', () => said('could not read its other rows'), 'rows #390'],
-  // The same function, where a word of a chat or of some rows is no such thing: what waits is said, or a file is named.
-  ['a named wait', 'a chat missing beside a file named like one', () => said('needs no-chat-yet.cjs, but no chat is open'), 'chat #390'],
-  ['a named wait', 'the owner behind a wait that is named', () => said('no builder can start before PR 7 lands, and the owner is asleep'), 'chat #390'],
-  ['a named wait', 'the rest named, and free', () => said('most of its rows need a.cjs and the rest are free'), 'rows #390'],
-  ['a named wait', 'the rest named, and not read', () => said('most of its rows need a.cjs, the others are not checked'), 'rows #390'],
+  // programme-jobs.cjs worked: a builder goes on with its job's pull request, so it takes no lane of its own, unless its work is new.
+  ['goes on, no lane', 'its review passed', () => lanes(w => { waiting(w); w.gate(250, 'G1', 'g1-next'); }), '#250 PR #140, #250 G1'],
+  ['goes on, no lane', 'a new plan was assigned since, over the failed review', () => lanes(w => { w.built(250, 140); w.reviewed(250, 140, 'FAIL'); w.gate(250, 'G0', 'g0-new', { over: true }); w.gate(250, 'G1', 'g1-next', { over: true }); }), '#250 PR #140, #250 G1'],
+  ['goes on, no lane', 'another slice, its own review failed too', () => lanes(w => { w.built(250, 140); w.reviewed(250, 140, 'FAIL'); w.gate(250, 'G1', 'g1-b', { slice: 'b' }); }), '#250 slice main PR #140, #250 slice b G1'],
+  ['goes on, no lane', 'the fix round opened a second pull request, the first still open', () => lanes(w => { w.built(250, 140); w.reviewed(250, 140, 'FAIL'); w.gate(250, 'G1', 'g1-141', { over: true }); w.built(250, 141, { fresh: false, others: [140] }); }), '#250 PR #140, #250 PR #141'],
+  // programme.cjs refuseStart: a builder that goes on with an open pull request is not asked about the queue.
+  ['goes on, not asked', 'its review passed', () => goesOn(w => w.passed(START, 140)), 'first #210'],
+  ['goes on, not asked', 'its pull request merged', () => goesOn(w => { w.reviewed(START, 140, 'FAIL'); w.merged(140); w.pass(START, 140); }, { over: true }), 'first #210'],
+  ['goes on, not asked', 'a new slice beside the failed one', () => goesOn(w => w.reviewed(START, 140, 'FAIL'), { slice: 'b' }), 'first #210'],
+  ['goes on, not asked', 'a plan over the failed review', () => { const w = new LaneWorld({ tasks: [LOW, START] }); w.built(START, 140); w.reviewed(START, 140, 'FAIL'); return asks({}, { w, options: { over: true } }); }, 'first #210'],
+  // programme-queue-answers.cjs readQueueFull: only a fixed choice is an answer, so a missing chat is none in any words.
+  ['reads as a choice', 'plain words', () => said('has no builder chat open yet'), 'unread #390'],
+  ['reads as a choice', 'behind the word of a choice', () => said('waits its chat'), 'unread #390'],
+  ['reads as a choice', 'beside a good choice', () => said('files g1-low, its builder is being set up'), 'unread #390'],
+  ['reads as a choice', 'two tasks, one with the owner\'s next message', () => asks({ [LOW]: GOOD, [SHORT]: 'owner writes', [SKIP]: 'pr chat' }), 'unread #306 #390'],
+  // programme-queue-answers.cjs choiceOver: a choice passes only where what it names is at work or open now.
+  ['holds its rows', 'the build of another task as its own', () => said('building g1-low'), 'over #390'],
+  ['holds its rows', 'its build was interrupted with no pull request', () => said('building g1-gone', w => { w.gate(SKIP, 'G1', 'g1-gone'); w.ok(`interrupt --issue ${SKIP} --reason over`); }), 'over #390'],
+  ['holds its rows', 'a pull request that closed', () => said('pr 141', w => { w.built(SKIP, 690); w.pr(141, [SKIP]); w.merged(141); w.pass(SKIP, 690, [141]); }), 'over #390'],
+  ['holds its rows', 'a name that is only a word, beside a good choice', () => said('files g1-low, building chat'), 'over #390'],
   // programme-gate-start.cjs refuseOutOfOrder: --queue-no-chat lets a start past the tasks it names.
   ['skipped by option', 'one of two named, the other with no answer', () => asks({ [LOW]: GOOD }, { skips: [SKIP] }), 'first #210 #306 #390'],
-  ['skipped by option', 'one named, another\'s chat missing too', () => asks({ [LOW]: GOOD, [SHORT]: 'no chat yet' }, { skips: [SKIP] }), 'chat #306'],
+  ['skipped by option', 'one named, another\'s chat missing too', () => asks({ [LOW]: GOOD, [SHORT]: 'no chat yet' }, { skips: [SKIP] }), 'unread #306'],
   ['skipped by option', 'only a task that is not ahead is named', () => asks({ [LOW]: GOOD, [SHORT]: GOOD }, { skips: [START] }), 'first #210 #306 #390'],
   ['skipped by option', 'the task named was skipped before: it is asked about again', () => { const w = line(SKIP); w.ok(`interrupt --issue ${START} --reason over`); return asks({ [LOW]: GOOD, [SHORT]: GOOD }, { w }); }, 'first #390 #210 #306'],
   // programme-queue-answers.cjs owedFirst: a skipped task is owed no more once a new plan or build of it starts later.
@@ -139,6 +149,11 @@ const BREAKS = [
   ['paid', 'skipped again after its own build', () => later(line(SKIP), w => { w.ok(`interrupt --issue ${START} --reason over`); w.gate(SKIP, 'G1', 'g1-s', { slice: 's', queue: [] }); skip(w, 'g0-again', SKIP); }), '#390'],
   ['paid', 'two skipped, one started', () => later(line(SHORT, SKIP), w => w.gate(SKIP, 'G0', 'g0-390', { queue: full({ [SHORT]: GOOD }) })), '#306'],
   ['paid', 'its own list of chats is gone', () => later(line(SKIP), w => w.change(SKIP, doc => { const { gate_sessions: gone, ...kept } = doc.private; return { ...doc, private: kept }; })), '#390'],
+  // programme-queue-answers.cjs gotGoing: a start of its own pays, unless it was interrupted with no chat of it ever open.
+  ['got going', 'interrupted with no chat, a review of another build since', () => later(line(SKIP), w => { w.gate(SKIP, 'G1', 'g1-s', { slice: 's' }); w.ok(`interrupt --issue ${SKIP} --slice s --reason none`); w.gate(SKIP, 'G2', 'g2-s'); }), '#390'],
+  ['got going', 'closed and interrupted, no launch ever recorded', () => later(line(SKIP), w => { w.gate(SKIP, 'G0', 'g0-s'); w.ok(`interrupt --issue ${SKIP} --reason none`); w.ok(`gate-session --issue ${SKIP} --assignment g0-s --closed`); }), '#390'],
+  ['got going', 'three in a row that never opened', () => later(line(SKIP), w => { w.gate(SKIP, 'G0', 'g0-1'); for (const n of [2, 3]) w.gate(SKIP, 'G0', `g0-${n}`, { over: true }); w.ok(`interrupt --issue ${SKIP} --reason none`); }), '#390'],
+  ['got going', 'a slice never opened, the task\'s own fix round at work', () => { const w = line(); w.built(SKIP, 140); skip(w, 'g0-start', SKIP); return later(w, () => { w.gate(SKIP, 'G1', 'g1-s', { slice: 's' }); w.ok(`interrupt --issue ${SKIP} --slice s --reason none`); w.reviewed(SKIP, 140, 'FAIL'); w.gate(SKIP, 'G1', 'g1-fix', { over: true, slice: 'main' }); }); }, '#390'],
   // programme-state.cjs pickOrder and tasksAhead: an owed task that takes no lane is not put first, and its own start passes lower numbers.
   ['owed first', 'the first owed is blocked, the second is not', () => next(line(SHORT, SKIP), w => w.change(SHORT, doc => ({ ...doc, blockers: ['waits for a supplier reply'] }))), '#390'],
   ['owed first', 'two owed go by number', () => next(line(SHORT, SKIP)), '#306'],

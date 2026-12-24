@@ -55,10 +55,10 @@
 //                                                      proof and the record it would post; with it, the record, then the
 //                                                      claim, both read back. Only this moves a parent's epoch
 //   claim --issue <n> --lane [--takeover]
-//   assign --issue <n> --role G0|G1|G2 --assignment <id> [--slice <name>] [--supersede --reason <text>] [--for-pr <n>] [--queue-full <why>] [--queue-no-chat <tasks>] | [--queue-skip <record ID>]
+//   assign --issue <n> --role G0|G1|G2 --assignment <id> [--slice <name>] [--supersede --reason <text>] [--for-pr <n>] [--queue-full <choices>] [--queue-no-chat <tasks>] | [--queue-skip <record ID>]
 //                                         --slice names a separate piece of the task that runs beside its own job
 //                                         (programme-jobs.cjs); on reopen and interrupt it names which job is meant
-//   reopen --issue <n> --reason <text> [--slice <name>] [--assignment <new id> [--role G0|G1|G2] [--for-pr <n>] [--queue-full <why>] [--queue-no-chat <tasks>] | [--queue-skip <record ID>]]
+//   reopen --issue <n> --reason <text> [--slice <name>] [--assignment <new id> [--role G0|G1|G2] [--for-pr <n>] [--queue-full <choices>] [--queue-no-chat <tasks>] | [--queue-skip <record ID>]]
 //                                                      every start needs a free lane under this computer's lane
 //                                                      cap first, then the queue order (QUEUE_ORDER); a new G1 build then waits while a ready PR
 //                                                      of its own task waits to land or open task work is
@@ -618,10 +618,12 @@ function refuseUnstartedAgentUat(context, parentDoc, role) {
 // turns the task's document into the one the start would write. `slice` is the job it starts; `replaces` marks a
 // same-role successor of its gate still at work (ASSIGNED or ACTIVE; a returned gate's next step is new work). It returns
 // the start's answer to the queue (refuseOutOfOrder), or null.
-function refuseStart(context, parentDoc, { issue, role, forPr = null, successor = false, replaces = false, queueSkip = null, queueFull = null, queueNoChat = null, again, next }, deps) {
-  const newWork = role === 'G0' || (role === 'G1' && forPr === null && !successor);
-  laneCapRefusal(context, parentDoc, { issue, role, next }, deps);
-  const skipped = gateStart.refuseOutOfOrder({ issue, role, newWork: newWork && !replaces, queueSkip, queueFull, queueNoChat, again }, () => queueAheadRead(context, parentDoc, issue, deps));
+function refuseStart(context, parentDoc, { issue, role, assignment, forPr = null, successor = false, replaces = false, queueSkip = null, queueFull = null, queueNoChat = null, again, next }, deps) {
+  const jobs = state.jobsOf(gateStart.startedDoc(next, context.store.read('child', issue).doc));
+  const newWork = role === 'G0' || (role === 'G1' && forPr === null && !successor && !jobs.goesOnWith(assignment));
+  const fixRoundOf = task => gateStart.fixRoundText({ role, forPr, assignment, again, jobs: task });
+  laneCapRefusal(context, parentDoc, { issue, role, next, fixRoundOf }, deps);
+  const skipped = gateStart.refuseOutOfOrder({ issue, role, newWork: newWork && !replaces, queueSkip, queueFull, queueNoChat, again, fixRound: fixRoundOf(jobs) }, () => queueAheadRead(context, parentDoc, issue, deps));
   gateStart.refuseNewBuild({ role, forPr, successor, again }, {
     fixRoundPr: number => buildCapReader(context, deps).fixRoundPr({ issue, doc: context.store.read('child', issue).doc, number }),
     buildRefusal: () => {
@@ -636,7 +638,7 @@ function refuseStart(context, parentDoc, { issue, role, forPr = null, successor 
 // add a live pull request cycle (state.liveCycles) past this computer's lane cap is refused, naming the cycles. A
 // review, fix round or successor inside a cycle adds none, so it passes at a full cap; so does a repeated order.
 // Nothing running is stopped: over a lowered cap, every running cycle goes on and only new ones wait.
-function laneCapRefusal(context, parentDoc, { issue, role, next }, deps) {
+function laneCapRefusal(context, parentDoc, { issue, role, next, fixRoundOf }, deps) {
   const { live, cloud } = laneCapOf(context);
   if (live === null) throw new ProgrammeError('LANE_CAP', `${role} not assigned: this computer's controller settings file cannot be used, so how many pull request cycles may run at once is not known. See what is wrong with toolkit-controller-settings.cjs show --here, and fix or remove the file on the owner's word. Nothing was written.`);
   const count = docs => {
@@ -647,13 +649,14 @@ function laneCapRefusal(context, parentDoc, { issue, role, next }, deps) {
   if (!full) return;
   const { docs, board, cycles, unread } = full;
   const where = cloud ? ` (no controller settings are kept where this runs, as in the cloud sweep, so it uses Toolkit's default of ${live})` : '';
-  throw new ProgrammeError('LANE_CAP', `${role} not assigned: the lane cap${where} comes first, and every lane is in use (${cycles.length} of ${live}${cycles.length ? `: ${cycles.map(state.cycleText).join(', ')}` : ''}). A lane is one pull request's cycle, whichever task it is on: a G0 plan until it returns, or a G1 build through CI, its reviews and fix rounds and the owner's merge until its pull request merges or closes; a review, fix round or successor inside a cycle takes none.${takeoverWork.unseenNote(context, docs, { deps, now: nowText(deps) })} The open-PR cap never frees a lane. Nothing running is stopped: wait for a cycle to end, or the owner raises the cap (toolkit governance, Live lanes).${gateStart.nextLaneText(state.lanePickRow(parentDoc, docs, board))}${unread} Nothing was written.`);
+  throw new ProgrammeError('LANE_CAP', `${role} not assigned: the lane cap${where} comes first, and every lane is in use (${cycles.length} of ${live}${cycles.length ? `: ${cycles.map(state.cycleText).join(', ')}` : ''}). A lane is one pull request's cycle, whichever task it is on: a G0 plan until it returns, or a G1 build through CI, its reviews and fix rounds and the owner's merge until its pull request merges or closes; a review, fix round or successor inside a cycle takes none.${takeoverWork.unseenNote(context, docs, { deps, now: nowText(deps) })} The open-PR cap never frees a lane. Nothing running is stopped: wait for a cycle to end, or the owner raises the cap (toolkit governance, Live lanes).${gateStart.nextLaneText(state.lanePickRow(parentDoc, docs, board))}${fixRoundOf(state.jobsOf(gateStart.startedDoc(next, docs.get(issue))))}${unread} Nothing was written.`);
 }
 
-// The tasks ahead of `issue` that can take a lane (state.tasksAhead) and its own queue number, for gateStart.refuseOutOfOrder.
+// For gateStart.refuseOutOfOrder: the tasks ahead of `issue` (state.tasksAhead), its queue number, what is at work on each task and the day.
 function queueAheadRead(context, parentDoc, issue, deps) {
   const docs = snapshotChildren(context, parentDoc);
-  return { ahead: state.tasksAhead(parentDoc, docs, new state.BoardFactsReader({ store: context.store, now: nowText(deps) }).facts(parentDoc, docs), issue), own: queueNumbers.numberOf(parentDoc, issue) };
+  return { ahead: state.tasksAhead(parentDoc, docs, new state.BoardFactsReader({ store: context.store, now: nowText(deps) }).facts(parentDoc, docs), issue), own: queueNumbers.numberOf(parentDoc, issue),
+    work: new Map([...docs].map(([number, doc]) => [number, state.jobsOf(doc).atWork()])), today: nowText(deps).slice(0, 10) };
 }
 
 // The lane cap a start is held to (toolkit-controller-settings.cjs liveLanes): { live, cloud }, `live` the owner's count
@@ -1811,7 +1814,7 @@ const commands = {
       refuseUnstartedAgentUat(context, parentDoc, args.role);
       const successor = start.supersede && gate?.role === 'G1' && gateStart.SUCCESSOR_STATES.includes(gate.state) && !state.isFinished(outcome, current);
       const replaces = start.supersede && gate?.role === args.role && gateStart.SUCCESSOR_STATES.includes(gate.state);
-      skipped = refuseStart(context, parentDoc, { issue: args.issue, role: args.role, forPr: start.forPr, successor, replaces, queueSkip: args['queue-skip'] ?? null, queueFull: args['queue-full'] ?? null, queueNoChat: args['queue-no-chat'] ?? null, again: gateStart.assignCommand({ issue: args.issue, role: args.role, assignment: args.assignment, supersede: start.supersede, slice: start.slice }),
+      skipped = refuseStart(context, parentDoc, { issue: args.issue, role: args.role, assignment: args.assignment, forPr: start.forPr, successor, replaces, queueSkip: args['queue-skip'] ?? null, queueFull: args['queue-full'] ?? null, queueNoChat: args['queue-no-chat'] ?? null, again: gateStart.assignCommand({ issue: args.issue, role: args.role, assignment: args.assignment, supersede: start.supersede, slice: start.slice }),
         next: doc => state.assignGate(doc || state.newChild({ repository: context.repository, outcome }), start) }, deps);
     }
     const files = context.store.listJournals(args.issue);
@@ -1842,7 +1845,7 @@ const commands = {
     let skipped = null;
     if (gate?.state === 'RETIRED') {
       refuseUnstartedAgentUat(context, parentDoc, args.role || gate.role);
-      skipped = refuseStart(context, parentDoc, { issue: args.issue, role: args.role || gate.role, forPr: again.forPr, queueSkip: args['queue-skip'] ?? null, queueFull: args['queue-full'] ?? null, queueNoChat: args['queue-no-chat'] ?? null,
+      skipped = refuseStart(context, parentDoc, { issue: args.issue, role: args.role || gate.role, assignment: args.assignment, forPr: again.forPr, queueSkip: args['queue-skip'] ?? null, queueFull: args['queue-full'] ?? null, queueNoChat: args['queue-no-chat'] ?? null,
         again: gateStart.reopenCommand({ issue: args.issue, role: args.role || gate.role, assignment: args.assignment, slice: again.slice }),
         next: doc => doc && state.reopenGate(doc, again) }, deps);
     }

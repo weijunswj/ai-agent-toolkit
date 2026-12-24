@@ -89,7 +89,27 @@ for (const [what, steps, lanes] of OWNED) {
 }
 
 // Seen live on another repository: #209 tracks #703, which #260's gate builds, and lists its own #702 beside it. The count said 4 of 5
-// and gave #260 no lane. A gate that has not returned leaves no record of which one it builds, so every form is held.
+// and gave #260 no lane. #209's builder there is the fix round of #702 after its review failed, started with no --for-pr. A gate that
+// has not returned leaves no record of which one it builds, so every form is held.
+test('red-first (row 296): the live case with its real gate trail: the fix round of #702 takes no second lane', () => {
+  const w = new LaneWorld({ tasks: [209, 260, 445, 446, 575, 600] });
+  w.built(209, 702);
+  w.reviewed(209, 702, 'FAIL');
+  w.gate(209, 'G1', 'g1-209-logout-3', { over: true });
+  w.gate(260, 'G1', 'g1-260-5');
+  w.pr(703, [209, 260]);
+  w.pass(260, 703);
+  w.pass(209, 703, [702]);
+  w.built(445, 704);
+  w.gate(446, 'G1', 'g1-446');
+  w.built(575, 700);
+  assert.deepEqual(w.cycles(), ['#209 PR #702', '#260 PR #703', '#445 PR #704', '#446 G1', '#575 PR #700']);
+  assert.deepEqual([w.told(), w.row(209)[0], w.row(260)[0]], [{ board: 5, queue: 5, cached: 5 }, 1, 1]);
+  w.lanes(5);
+  assert.equal(w.start(600, 'G0', 'g0-600').error?.code, 'LANE_CAP');
+  w.lanes(6);
+  assert.equal(w.start(600, 'G0', 'g0-600').error, null);
+});
 for (const lower of [false, true]) for (const higher of [false, true]) {
   test(`red-first (row 296): the live case, #209 ${lower ? 'returned' : 'at work'} and #260 ${higher ? 'returned' : 'at work'}: five lanes, the shared one on #260`, () => {
     const w = new LaneWorld({ tasks: [209, 260, 445, 446, 575, 600] });
@@ -109,6 +129,41 @@ for (const lower of [false, true]) for (const higher of [false, true]) {
     assert.equal(w.start(600, 'G0', 'g0-600').error, null);
   });
 }
+
+// How a job's next builder starts with no --for-pr after #140 returned, and the lanes it then has. Red at the first review of this
+// change: a review or an interrupt between two builders made a second lane, and a fix round was refused at a full cap.
+const AGAIN = { over: true };
+const lost = w => w.ok('interrupt --issue 250 --reason lost');
+const NEXT_BUILDER = {
+  'its review failed': [w => w.reviewed(250, 140, 'FAIL'), AGAIN, '#250 PR #140'],
+  'its review was replaced by the builder': [w => w.gate(250, 'G2', 'g2-a', AGAIN), AGAIN, '#250 PR #140'],
+  'a lost reviewer was replaced first': [w => { w.gate(250, 'G2', 'g2-a', AGAIN); w.gate(250, 'G2', 'g2-b', AGAIN); }, AGAIN, '#250 PR #140'],
+  'its review was interrupted': [w => { w.gate(250, 'G2', 'g2-a', AGAIN); lost(w); }, {}, '#250 PR #140'],
+  'the builder was interrupted': [lost, {}, '#250 PR #140'],
+  'a second fix round, the first reviewed too': [w => { w.reviewed(250, 140, 'FAIL'); w.gate(250, 'G1', 'g1-f1', AGAIN); w.pr(140, [250], 2); w.back(250, 'g1-f1', head(140, 2)); w.gate(250, 'G2', 'g2-b', AGAIN); }, AGAIN, '#250 PR #140'],
+  'a --for-pr round interrupted before it returned': [w => { w.reviewed(250, 140, 'FAIL'); w.gate(250, 'G1', 'g1-f1', { over: true, fix: 140 }); lost(w); }, {}, '#250 PR #140'],
+  // New work: only --for-pr could tell these from a fix round.
+  'its review passed': [w => w.passed(250, 140), {}, '#250 PR #140, #250 G1'],
+  'a new plan was accepted since': [w => { w.reviewed(250, 140, 'FAIL'); w.gate(250, 'G0', 'g0-b', AGAIN); w.ok(`return --issue 250 --consume ${w.back(250, 'g0-b', head(140))} --verdict ACCEPT`); }, {}, '#250 PR #140, #250 G1'],
+  '#140 merged': [w => { w.reviewed(250, 140, 'FAIL'); w.merged(140); w.pass(250, 140); }, AGAIN, '#250 G1'],
+};
+for (const [what, [before, options, lanes]] of Object.entries(NEXT_BUILDER)) test(`red-first (row 296): the next builder with no --for-pr: ${what}`, () => {
+  const world = cap => { const w = new LaneWorld({ tasks: [250, 260] }); w.built(250, 140); before(w); w.lanes(cap); return w; };
+  const count = lanes.split(', ').length;
+  const full = world(1);
+  const { error } = full.start(250, 'G1', 'g1-next', options);
+  assert.equal(error?.code ?? null, count > 1 ? 'LANE_CAP' : null, error?.message);
+  // A refusal names the one thing that tells a fix round, and that command starts it.
+  if (error) {
+    assert.match(error.message, /If this build goes on with the task's open pull request \(a fix round, main merge or CI fix\), it is no new work: run assign --issue 250 --role G1 --assignment g1-next --for-pr 140\. Nothing was written\.$/);
+    full.gate(250, 'G1', 'g1-next', { fix: 140 });
+    assert.deepEqual(full.cycles(), ['#250 PR #140']);
+  }
+  const w = world(9);
+  w.gate(250, 'G1', 'g1-next', options);
+  assert.equal(w.cycles().join(', '), lanes);
+  assert.deepEqual(w.told(), { board: count, queue: count, cached: count });
+});
 
 test('red-first (row 296): the row of a task names the pull request its lane is on, not the other task\'s', () => {
   const w = world();

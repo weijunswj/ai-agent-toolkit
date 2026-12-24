@@ -242,16 +242,12 @@ function waitsNote(load) {
 // `doc` is the document as that build's job sees it (programme-jobs.cjs view).
 // `pr` is the pull request the task tracks (or null), `since` when the build was handed out (null when the
 // document does not say) and `fix` the open pull request it surely works on, or null: its fix round's (fixRound), else the one it returned on (`made`). A
-// successor of a lost session goes on with that session's work, so its build dates from the first of them.
+// builder that goes on with another's work (`line`, programme-jobs.cjs worked) has a build that dates from the first of them.
 // `others` lists the open pull requests another builder made (programme-jobs.cjs builtByOthers), left out when there is none.
-function buildOf(issue, doc, others = [], made = null) {
-  const { gate_sessions: sessions, gate_history: history } = doc.private || {};
-  const at = assignment => (Array.isArray(sessions) ? sessions : []).find(entry => entry.assignment === assignment)?.at ?? null;
-  let since = at(doc.gate.assignment?.id);
-  for (const entry of [...(Array.isArray(history) ? history : [])].reverse()) {
-    if (entry.role !== 'G1' || entry.ended !== 'SUPERSEDED' || !since) break;
-    since = at(entry.assignment);
-  }
+function buildOf(issue, doc, others, build) {
+  const { line, pr: made } = build ?? { line: [], pr: null };
+  const sessions = doc.private?.gate_sessions;
+  const since = (Array.isArray(sessions) ? sessions : []).find(entry => entry.assignment === line.at(-1))?.at ?? null;
   const fix = doc.private?.fix_round;
   return { issue, pr: Number.isSafeInteger(doc.pr?.number) && doc.pr.number > 0 ? doc.pr.number : null, since, fix: fix?.assignment === doc.gate.assignment?.id ? fix?.pr ?? made : made, ...(others.length ? { others } : {}) };
 }

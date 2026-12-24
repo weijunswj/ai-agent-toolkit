@@ -115,7 +115,7 @@
       "file": "repo/CONTROLLER.md",
       "rule": "**Lane order:**",
       "rule_sha": "de7d3c7e40b3",
-      "covers": "a new plan or build that passes a lower queue number is refused (QUEUE_ORDER) until the start says why each task ahead can take no more lanes (a missing chat, or a reason for only some of its rows, is asked for again), names the ones no chat could open for, which are then owed the next free lane, or names the owner's record; whether two slices share a file is the controller's to judge",
+      "covers": "a new plan or build that passes a lower queue number is refused (QUEUE_ORDER) until the start says in fixed choices what holds the open rows of each task ahead (a missing chat is none of them, and a build or pull request named must be at work or open), names the ones no chat could open for, which are then owed the next free lane, or names the owner's record; whether two slices share a file is the controller's to judge",
       "enforced_by": [
         {
           "kind": "reconciler",

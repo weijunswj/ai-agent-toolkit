@@ -3,7 +3,7 @@
 // A start's answer to the queue order check (programme-gate-start.cjs refuseOutOfOrder): why it went past the tasks ahead of
 // it. This module owns the options that carry it, the text it is kept as and what that text says later. The start's gate
 // session entry keeps it as its `reason`, an optional field every Toolkit reader takes, in one of these forms:
-//   queue ahead can take no more lanes: #306 waits on a release        --queue-full
+//   queue ahead can take no more lanes: #306 files g1-7, waits 10 pushes   --queue-full (an older entry holds free words)
 //   skipped, no chat could open: #390, #446                            --queue-no-chat; both of these joined by `; `
 //   started ahead of the queue: INT-TK421-9                            --queue-skip, the owner's decision record
 //   goes on with work already started                                  a plan or build start the queue is never asked about
@@ -19,26 +19,66 @@ const REPLACED = '; session replaced: ';
 const ANSWER_LIMIT = 500;
 
 const noChatText = issues => NO_CHAT + issues.map(issue => `#${issue}`).join(', ');
-const fullText = answers => FULL + [...answers].map(([issue, why]) => `#${issue} ${why}`).join('; ');
+const fullText = answers => FULL + [...answers].map(([issue, choices]) => `#${issue} ${choicesText(choices)}`).join('; ');
 // The answer as it is kept: the skipped tasks first, so a cut never reaches them.
 const answerText = ({ full = [], noChat = [] }) => [noChat.length ? noChatText(noChat) : null, [...full].length ? fullText(full) : null].filter(Boolean).join('; ');
-// The most characters --queue-full may hold for `count` tasks beside the skipped ones: fullText adds FULL, and one more for each task.
-const answerRoom = (count, noChat = []) => ANSWER_LIMIT - FULL.length - count - (noChat.length ? noChatText(noChat).length + 2 : 0);
 
 // The owner's decision record a start ahead of the queue names (--queue-skip): INT-<tag>-<number>,
 // nothing else. Default-deny: any other text, spacing or character is refused.
 const QUEUE_SKIP = /^INT-[A-Z][A-Z0-9]{0,19}-[1-9][0-9]{0,6}$/;
 
-// Why each task ahead can take no more lanes (--queue-full "<task>=<why>; <task>=<why>"): a Map of task number to its few
-// words, or null for text that does not read. Default-deny: each task once, 3 or more plain characters of letters, digits,
-// spaces and . , : # ( ) / _ ' + - (so the "<why>" a refusal prints is no answer, and the text is safe in any shell's
-// quotes), and all of them within what a gate session entry's reason holds, so nine tasks ahead still fit one answer each
-// of the lengths the refusal suggests (PR 2294 G2 L2).
+// What can hold a task's open rows, as --queue-full takes it: one or more of these for each task, which together cover every
+// open row. A chat that is not open yet is none of them, in any words, so it goes only through --queue-no-chat.
+const PR = '#?([1-9][0-9]{0,8})';
+const BUILD_OR_PR = new RegExp(`^(?:${PR}|([A-Za-z0-9][A-Za-z0-9._-]{0,59}))$`);
+const CHOICES = Object.freeze({
+  files: { takes: '<build or PR>', says: 'they change files it changes', on: BUILD_OR_PR },
+  pr: { takes: '<n>', says: 'they are in it or wait for it to land', on: new RegExp(`^${PR}$`) },
+  building: { takes: '<build or PR>', says: 'it is at work on them there now', on: BUILD_OR_PR },
+  waits: { takes: '<x.y.z, YYYY-MM-DD or <n> pushes>', says: 'they wait for that release, day or number of pushes to the default branch', on: /^()([0-9]{1,5}\.[0-9]{1,5}\.[0-9]{1,5}|20[0-9]{2}-(?:0[1-9]|1[0-2])-(?:0[1-9]|[12][0-9]|3[01])|[1-9][0-9]{0,3} pushes)$/ },
+  owner: { takes: '', says: 'only the owner can give the answer or run the test they need, never just their next message', on: /^()()$/ },
+});
+const CHOICE_LIST = Object.entries(CHOICES).map(([kind, { takes, says }]) => `${[kind, takes].filter(Boolean).join(' ')} (${says})`).join('; ');
+// What to do about a missing chat, as each refusal of --queue-full says it.
+const NO_CHAT_STEP = 'A chat that is not open yet is none of these: open that task\'s chat first, at the next turn the app allows it, and give it this lane. Only where none can open before the lane would stand empty, name the task in --queue-no-chat "<task>,<task>" instead, and it is owed the next free lane.';
+
+// One choice, { kind, pr, name, text }, or null: `pr` the pull request it names and `name` the build, release, day or pushes.
+function readChoice(text) {
+  const [, kind, rest] = /^\s*([a-z]+)(?: +(\S.*?))?\s*$/.exec(text) || [];
+  const on = Object.hasOwn(CHOICES, String(kind)) ? CHOICES[kind].on.exec(rest ?? '') : null;
+  if (kind === 'waits' && /^\d{4}-/.test(rest) && new Date(`${rest}T00:00:00Z`).getUTCDate() !== Number(rest.slice(8))) return null;
+  return on && { kind, pr: on[1] ? Number(on[1]) : null, name: on[2] || null, text: [kind, on[1] ? `#${on[1]}` : on[2]].filter(Boolean).join(' ') };
+}
+
+// What holds the open rows of each task ahead (--queue-full "<task>=<choice>, <choice>; <task>=<choice>"): a Map of task number
+// to its choices, or null for text that does not read. Default-deny: each task once, each of its choices once.
+const partsOf = text => String(text).split(';').map(part => /^\s*#?([1-9][0-9]{0,8})=(.*)$/s.exec(part)).map(part => part && [Number(part[1]), part[2].split(',').map(readChoice)]);
+const reads = ([, choices]) => !choices.includes(null) && new Set(choices.map(choice => choice.text)).size === choices.length;
 function readQueueFull(text) {
-  const parts = String(text).split(';').map(part => /^\s*#?([1-9][0-9]{0,8})=([\p{L}\p{N}][\p{L}\p{N} .,:#()/_'+-]{2,})$/u.exec(part));
-  if (parts.includes(null)) return null;
-  const answers = new Map(parts.map(([, issue, why]) => [Number(issue), why.trim()]));
+  const parts = partsOf(text);
+  if (!parts.every(part => part && reads(part))) return null;
+  const answers = new Map(parts);
   return answers.size === parts.length ? answers : null;
+}
+const choicesText = choices => choices.map(choice => choice.text).join(', ');
+
+// Why a choice given for task `issue` holds nothing now, in words, or null, by the state the start has read: `work` is what is at
+// work on each task (Map: issue -> programme-jobs.cjs atWork) and `today` the day. A build or pull request must be at work or
+// open there: on the task itself for `building`, on any for the others. A release and a number of pushes are not looked up.
+function choiceOver({ kind, pr, name, text }, { issue, work, today }) {
+  if (kind === 'owner') return null;
+  if (kind === 'waits') return name.includes('-') && name <= today ? `${text}: that day has come` : null;
+  const on = kind === 'building' ? [work.get(issue)].filter(Boolean) : [...work.values()];
+  if (on.some(({ gates, prs }) => (pr === null ? gates.has(name) : prs.has(pr)))) return null;
+  return `${text}: ${pr === null ? 'no such plan or build is at work' : 'no such pull request was open at the last pass'} on ${kind === 'building' ? `#${issue}` : 'any task'}`;
+}
+
+// A choice that reads and names something at work now, to show how one is written: { issue, text }.
+function choiceExample(issues, work) {
+  const named = ({ gates = [], prs = [] } = {}) => [...gates, ...[...prs].map(pr => `#${pr}`)][0];
+  const own = issues.find(issue => named(work.get(issue)));
+  const any = [...work.values()].map(named).find(Boolean);
+  return own ? { issue: own, text: `building ${named(work.get(own))}` } : { issue: issues[0], text: any ? `files ${any}` : 'waits 10 pushes' };
 }
 
 // The tasks passed over because no chat could open for them (--queue-no-chat "<task>,<task>"): their numbers, each once, or
@@ -64,61 +104,14 @@ function checkQueueAnswer(command, args, needs, secretShapes) {
     needs(skipped !== null, '--queue-no-chat takes task numbers, "<task>,<task>": each task once, and nothing else.');
   }
   if (full === undefined) return;
-  needs(starts, '--queue-full goes with assign, or reopen with --assignment: it says why each task ahead in the queue can take no more lanes.');
+  needs(starts, '--queue-full goes with assign, or reopen with --assignment: it says what holds the open rows of each task ahead in the queue.');
   const answers = readQueueFull(full);
-  needs(answers !== null && answerText({ full: answers, noChat: skipped }).length <= ANSWER_LIMIT && !secretShapes.some(([, pattern]) => pattern.test(full)),
-    `--queue-full takes "<task>=<why>; <task>=<why>": each task once, a few plain words each (letters, digits, spaces and . , : # ( ) / _ ' + -), at most ${answerRoom(String(full).split(';').length, skipped)} characters in all for that many tasks.`);
+  const unread = partsOf(full).filter(part => part && !reads(part)).map(([issue]) => `#${issue}`);
+  needs(answers !== null && !secretShapes.some(([, pattern]) => pattern.test(full)), `${unread.length ? `What --queue-full says of ${unread.join(', ')} is not one of its choices. ` : ''}--queue-full takes "<task>=<choice>, <choice>; <task>=<choice>", each task once with what holds all its open rows. A choice is one of: ${CHOICE_LIST}. ${NO_CHAT_STEP}`);
+  const size = answerText({ full: answers, noChat: skipped }).length;
+  needs(size <= ANSWER_LIMIT, `--queue-full is ${size - ANSWER_LIMIT} characters too long to keep: give each task only the choices that cover its open rows.`);
   const twice = skipped.filter(issue => answers.has(issue));
   needs(!twice.length, `${twice.map(issue => `#${issue}`).join(', ')} ${twice.length === 1 ? 'is' : 'are'} in both --queue-full and --queue-no-chat: say one of the two for each task.`);
-}
-
-// What a reason leaves open (#1808 row 298), or null: `chat` where it says only that no chat or builder is there to start
-// the task, which is something to open and no reason to pass it; `part` where it does not cover every open row of the task:
-// it names some of them, says one can start or was not read, or gives no reason at all. It reads the words alone, one
-// clause at a time, so a good reason beside a missing chat is asked about too. It is a question asked again and never a
-// proof: a reason that means the same in words not listed here still passes. The name of a file, an assignment or a
-// pull request is no chat, whatever is in it.
-const any = (...texts) => new RegExp(texts.join('|'), 'i');
-// A chat itself, never what works on chats: "needs a new chat", not "needs the session reader".
-const CHAT = any(String.raw`\b(?:chat|session|thread|conversation)s?(?=$| (?:is|are|was|were|has|have|had|can|could|cannot|can't|may|will|would|won't|does|did|doesn't|didn't|isn't|hasn't|that|to|yet|until|before|opens?|opened|opening|starts?|started|running|parked|for|on|at|from|in|now|here|or|so|as|only|once|still|later|first|left|there|exists?|needed|missing|not|never|this|next|waits?|closed|refused|limit)\b)`);
-const MAKER = /\b(?:builders?|planners?|workers?|agents?|gate|g0|g1)\b/i;
-const LACKS = /\b(?:no|not|never|none|cannot|without|lacks?|lacking|needs?|needed|waits?|waiting|awaits?|awaiting|wants?|only|once|until|unless|yet|later|next|before|first|still|could|missing|gone|closed|refuse[sd]?|free|limit)\b|n't\b/i;
-const STARTED = /\b(?:open(?:ed|s)?|start(?:ed|s)?|launch(?:ed)?|park(?:ed)?|assign(?:ed)?|spawn(?:ed)?|made|picked|up|there|free|here|ready|new)\b/i;
-const NO_MAKER = /\b(?:(?:no|without|lacks?|lacking)(?: (?:a|an|any))?|(?:needs?|awaits?|wants?|waits? for|waiting for) (?:a|an|another|some|its (?:new|next|own)))(?: (?:new|free|next|own|other|more|open|live|parked))* (?:builder|planner|worker|agent|g0|g1)s?\b/i;
-const NOBODY = any(
-  String.raw`\b(?:nobody|no one|no-one|noone|nothing)(?: [\w']+){0,3} (?:parked|launched|assigned|on it|at work|working|free|there|picked it up|to (?:start|build|take|do) it)\b`,
-  String.raw`\bnot (?:yet )?(?:been )?(?:parked|launched|handed out)\b|\bun(?:parked|launched)\b|\byet to be (?:parked|launched|opened|started)\b`,
-  // "waits for the owner's next message", "once the owner writes"; never "waits for the owner to pick a price".
-  String.raw`\bowner\b.*\b(?:writes?|types?|messages?|speaks|turn|prompt|back|wakes?|awake|asleep|away|offline)\b|\bnext (?:message|turn|prompt)\b`);
-// What it waits for is said, and is no chat: "no builder can start before PR 7 lands".
-const WAITS_FOR = /\b(?:until|before|once|after|till|as|while)\b.*\b(?:PR|pull request|release|build|review|push(?:es)?|files?|rows?|merges?|lands?|landed)\b/i;
-const HAS_ONE = /\b(?:finish(?:ed)?|done|over|return(?:s|ed)?|complete[sd]?|ended|merged|landed|holds?)\b/i;
-const noChat = clause => NOBODY.test(clause) || (!WAITS_FOR.test(clause) && !HAS_ONE.test(clause)
-  && ((CHAT.test(clause) && LACKS.test(clause)) || NO_MAKER.test(clause) || (MAKER.test(clause) && STARTED.test(clause) && /\b(?:no|not|never|cannot|yet)\b|n't\b/i.test(clause))));
-
-const SOME = any(
-  // "most of its rows need a.cjs", "some of it waits on PR 7", "at least two rows wait"; never "its other rows wait".
-  String.raw`\b(?:most|some|many|several|half|a few|a couple|the majority|(?:nearly|almost) (?:all|every)|not (?:all|every)|at least \w+|(?:one|two|three|four|five|six) of)\b(?: of)?(?: (?:its|the|these|those|their|open|other|own|big|small))* (?:rows?|it|them|work|slices?)\b`,
-  String.raw`\b(?:the|its) (?:big|bigger|large|larger|largest|small|smaller|main|hard|easy|first|important)(?: \w+)? (?:rows?|parts?|slices?)\b|\b(?:mostly|mainly|partly|largely|in part)\b`,
-  String.raw`\b(?:all|every|each|everything|rows?)\b[^,:.()]*\b(?:but|except|save|bar|apart from|other than)\b(?! (?:need|wait|share|are|is|its|the)\b)|\b(?:except|apart from)\b`);
-// Said after such words, these name what the other rows wait on.
-const THE_REST = /\b(?:rest|others?|remaining|remainder)\b|\band (?:one|two|three|rows? \d)/i;
-const STARTABLE = any(
-  // "row 5 can start", "the rest are free", "small test rows for its next slice"; never "can start only once PR 7 lands".
-  String.raw`\b(?:rows?|rest|others?|one|it|slices?)(?: [\w']+){0,3} (?:can|could) (?:still |now )?(?:start|be built|be taken)\b(?! (?:only|once|after|before|when|until|as soon))`,
-  String.raw`\b(?:rows?|rest|others?)(?: \w+){0,2} (?:is|are) (?:still |now )?(?:free|spare|startable|ready)\b`,
-  String.raw`\b(?:are|is|only|just|leaves?|leaving)(?: \w+){0,2} (?:small|spare|easy|quick|startable|loose|leftover|free)(?: \w+)? rows?\b`,
-  String.raw`\b(?:are|is|left|kept|saved)(?: \w+){0,3} for (?:its|the|a) (?:next|later|new|other) (?:slice|build|plan|lane)\b(?!,? (?:which|that))`);
-const UNREAD = /\b(?:not|never|cannot|un)(?: \w+)? ?(?:read|checked|known|sure|looked|tell)\b|n't (?:read|check|know|tell|sure)\b|\b(?:unknown|unclear|unsure|unread|unchecked)\b/i;
-const FILLER = /^(?:because|reasons?|why|busy|later|blocked|full|waits?|waiting|yes|no|none|nothing|skip|skipped|it|is|are|can|cannot|not|so|just|the|an?|its|now|yet|more|take|lanes?|rows?|open|see|above|same|as|said|before|please|na|tbd|todo|x+|[0-9]+)$/i;
-// Without the names of files, assignments and pull requests: a word with a dot, `_` or slash in it, a digit, or two or more hyphens.
-const plain = why => why.replace(/[^\s,:()]+/g, word => (/\w[._]\w|\d.*-|-.*\d|-.*-|[/].*[/-]|-.*[/]/.test(word) ? 'it' : word.replaceAll('/', ' '))).replace(/\s+/g, ' ').trim();
-function answerGap(why) {
-  const text = plain(why);
-  if (text.split(/[,:.()]+ ?| (?:and|but) /).some(clause => noChat(clause.trim()))) return 'chat';
-  const some = SOME.exec(text);
-  if ((some && !THE_REST.test(text.slice(some.index + some[0].length))) || STARTABLE.test(text) || UNREAD.test(text)) return 'part';
-  return why.split(/[\s,.:()/]+/).filter(Boolean).every(word => FILLER.test(word)) ? 'part' : null;
 }
 
 // The gate session entry of start `assignment` keeps its answer, so the gate log and `show --queue` say why it went past
@@ -159,16 +152,28 @@ function queueAnswers(docs) {
 }
 
 // The tasks owed the next free lane (#1808 row 298), a Set: each one a start skipped with no chat to open (the start's chat
-// closed or not), until a new plan or build of it starts later. A review, a fix round or a successor of it pays nothing. A task
-// keeps its newest `limit` entries, so one whose full list is all later than the skip has had its turn, and a skip
-// ends with the entry that holds it. The failure it prevents: a start passed two tasks as they had no chat open yet, and
-// nothing then named them, so the next free lane went to a lower number again.
+// closed or not), until a new plan or build of it starts later. A review, or a start that goes on with work already there, pays
+// nothing, nor does one interrupted before any chat of it opened (gotGoing). A task keeps its newest `limit` entries, so one whose
+// full list is all later than the skip has had its turn, and a skip ends with the entry that holds it. The failure it prevents: a
+// start passed two tasks as they had no chat open yet, and nothing then named them, so the next free lane went to a lower number again.
 function owedFirst(docs, limit) {
-  const paid = (issue, at) => {
-    const later = sessionsOf(docs.get(issue)).filter(entry => Date.parse(entry.at) > at);
-    return later.length >= limit || later.some(entry => entry.role !== 'G2' && !goesOn(entry.reason));
+  const paid = (doc, at) => {
+    const later = sessionsOf(doc).filter(entry => Date.parse(entry.at) > at);
+    return later.length >= limit || later.some(entry => entry.role !== 'G2' && !goesOn(entry.reason) && gotGoing(doc, entry));
   };
-  return new Set([...docs.values()].flatMap(doc => sessionsOf(doc).flatMap(entry => skippedIn(entry.reason).filter(issue => !paid(issue, Date.parse(entry.at))))));
+  return new Set([...docs.values()].flatMap(doc => sessionsOf(doc).flatMap(entry => skippedIn(entry.reason).filter(issue => !paid(docs.get(issue), Date.parse(entry.at))))));
 }
 
-module.exports = Object.freeze({ GOES_ON, SKIPPED, answerGap, answerRoom, answerText, checkQueueAnswer, noteQueueAnswer, owedFirst, queueAnswers, readNoChat, readQueueFull, replacedReason });
+// Whether start `entry` of a task still stands or had a chat: false where it was interrupted with no chat recorded, none seen at
+// work and nothing returned, or where every start that took it over ended that way.
+function gotGoing(doc, entry) {
+  const job = (doc.private.jobs || []).find(({ name }) => name === entry.job) ?? { gate: doc.gate, history: doc.private.gate_history };
+  if (entry.host || entry.seen_at || (job.gate?.returns || []).some(({ assignment }) => assignment === entry.assignment)) return true;
+  const ended = (job.history || []).findLast(({ assignment, ended: how }) => assignment === entry.assignment && ['SUPERSEDED', 'INTERRUPTED'].includes(how))?.ended;
+  if (ended !== 'SUPERSEDED') return ended === undefined;
+  const list = sessionsOf(doc).filter(item => item.job === entry.job);
+  const next = list[list.indexOf(entry) + 1];
+  return !next || (next.role !== 'G2' && gotGoing(doc, next));
+}
+
+module.exports = Object.freeze({ CHOICE_LIST, GOES_ON, NO_CHAT_STEP, SKIPPED, answerText, checkQueueAnswer, choiceExample, choiceOver, choicesText, noteQueueAnswer, owedFirst, queueAnswers, readNoChat, readQueueFull, replacedReason });

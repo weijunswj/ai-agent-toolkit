@@ -8188,7 +8188,7 @@ function buildTasks(children) {
   const others = builtByOthers(new Map([...children].map(([issue, doc]) => [issue, jobsOf(doc)])));
   const live = [...children].flatMap(([issue, doc]) => jobsOf(doc).live().filter(({ doc: view }) => view.gate.role === 'G1').map(({ name, doc: view }) => [issue, view, name]));
   const finished = ([, doc]) => TERMINAL_LIFECYCLES.includes(doc.lifecycle);
-  const builds = live.filter(entry => !finished(entry)).map(([issue, doc, name]) => require('./landing-route.cjs').buildOf(issue, doc, others(issue, name), jobsOf(children.get(issue)).worked(name).build?.pr)).sort((a, b) => a.issue - b.issue);
+  const builds = live.filter(entry => !finished(entry)).map(([issue, doc, name]) => require('./landing-route.cjs').buildOf(issue, doc, others(issue, name), jobsOf(children.get(issue)).worked(name).build)).sort((a, b) => a.issue - b.issue);
   return { builds, skipped: [...new Set(live.filter(finished).map(([issue]) => issue))].sort((a, b) => a - b) };
 }
 
