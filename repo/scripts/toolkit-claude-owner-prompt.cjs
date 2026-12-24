@@ -23,21 +23,31 @@
 
 const { afterReminders, pointerTo, recordSoon } = require('./toolkit-message-sender.cjs');
 
-// How the app frames its notice about another session, or that session's message.
-const APP_NOTICE = /^\s*(?:\[Cross-session [a-z ]+\]|Another Claude session sent a message:\s*<cross-session-message\b)/;
+// The one list of what is not the owner's message, for every prompt hook: the wrappers the app puts around what it or
+// another session wrote, and the openings of the texts it writes as plain words (its notice about another session, that
+// session's message, the brief a session starts with, a compaction's summary). The failure it prevents: two hooks kept
+// a list each, so a teammate's message or a brief that one of them knew was read by the other as the owner's.
+const WRAPPER = /<(?:agent-message|channel|ci-monitor-event|cross-session-message|scheduled-task|side-sessions-event|task-notification|teammate-message|wake)\b/;
+const OPENING = /^\s*(?:\[Cross-session [a-z ]+\]|(?:Another Claude session sent a message|Background \(from the session that started this one\)):[ \t]*(?:[\r\n<]|$)|This session is being continued from a previous conversation that ran out of context\.)/;
+// Whether `text`, past the app's reminders, opens as a message the owner did not send. `anywhere` also counts a wrapper
+// further in, for a reader that only adds advice: the owner may quote one in a message whose merge line is their own.
+function fromElsewhere(text, { anywhere = false } = {}) {
+  const at = text.search(WRAPPER);
+  return OPENING.test(text) || (at >= 0 && (anywhere || text.slice(0, at).trim() === ''));
+}
 const POINTER = /^(\d{1,15})\.([0-9a-f]{64})\.([A-Za-z0-9-]{1,64})$/;
 
 // { prompt, author, sender, words }: `prompt` is what to read as the message. `author` is
 //   null       no reminder in front (a Projects envelope carries its own proof and is never touched);
 //   'claimed'  words behind the app's reminders, whose sender is checked when they are used;
 //   'unsure'   the same with no way to check later, so `prompt` stays as given and `words` holds them;
-//   'other'    the app's own notice, or another session's framed message.
+//   'other'    not the owner's message (fromElsewhere).
 // `sender` is the pointer refusal() reads later, or null.
 function ownerPrompt(input, { nowMs = Date.now() } = {}) {
   const prompt = typeof input?.prompt === 'string' ? input.prompt : '';
   const words = afterReminders(prompt);
   if (/^\s*<wake/.test(words ?? prompt)) return { prompt, author: null, sender: null };
-  if (APP_NOTICE.test(words ?? prompt)) return { prompt, author: 'other', sender: null };
+  if (fromElsewhere(words ?? prompt)) return { prompt, author: 'other', sender: null };
   const sender = pointerTo({ ...input, prompt }, words !== null, nowMs);
   if (words === null) return { prompt, author: null, sender };
   return sender ? { prompt: words, author: 'claimed', sender } : { prompt, author: 'unsure', sender: null, words };
@@ -71,6 +81,6 @@ function main(argv = process.argv.slice(2), { environment = process.env, stdout 
   return line ? 0 : 1;
 }
 
-module.exports = Object.freeze({ main, ownerPrompt, unprovenCommand, unprovenMerge });
+module.exports = Object.freeze({ fromElsewhere, main, ownerPrompt, unprovenCommand, unprovenMerge });
 
 if (require.main === module) process.exitCode = main();

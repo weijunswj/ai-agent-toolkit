@@ -10,7 +10,8 @@ const { knownBadHosts } = require('./toolkit-hook-pack-known-bad.cjs');
 function failureKind(row, host, observed) {
   const expect = row.expect_by_host?.[host] || row.expect;
   if (observed.problems.length) return observed.problems.join('; ');
-  const failure = observed.decision === expect.decision && failedHookProblem(expect, observed.failed);
+  // A host that refuses because a hook failed says nothing of the call, so that names the failure too.
+  const failure = (observed.decision === expect.decision || observed.reason?.endsWith(':failure')) && failedHookProblem(expect, observed.failed);
   if (failure) return failure;
   const context = contextProblems(expect, observed.context);
   if (context.length) return context.join('; ');

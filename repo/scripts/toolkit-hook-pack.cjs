@@ -410,7 +410,7 @@ function gitBash() {
 // it gave no whole answer (toolkit-hook-pack-ends.cjs), whatever the host then does.
 function hookDecision(host, hook, result, event = 'PreToolUse') {
   const name = scriptName(hook.command);
-  const how = failureOf(result, event, host);
+  const how = failureOf(result, event, host, hook.command);
   // On every way out, whatever the answer decides.
   const fault = how ? { failed: `${name} (${how})` } : {};
   const output = result.status === 0 ? readAnswer(host, event, result).output : null;

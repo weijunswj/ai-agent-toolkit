@@ -39,8 +39,8 @@ const tapped = row => row.type === 'user' && !row.isSidechain && row.forkedFrom 
 // where neither is so; null when that cannot be told, and 'late' when the time ran out first (`until`, on
 // performance.now()'s clock). A row that names nobody decides only where it opened this turn (the oldest with its
 // number): the app puts such notes (a CI event, a side-session event) into a controller's running turn many times an
-// hour, and each brought the card up with the owner away. In the last NEAR_MS only a row that names the owner, or a
-// person, counts.
+// hour, and each brought the card up with the owner away. A row that names the owner, or a person, counts anywhere in
+// this turn, since the app may write an event's row before theirs under the same number, and in the last NEAR_MS.
 function ownerHere(file, sessionId, nowMs, until) {
   const { senderOf, turnOpening } = require('./toolkit-message-sender.cjs');
   try {
@@ -58,7 +58,7 @@ function ownerHere(file, sessionId, nowMs, until) {
       const inTurn = opens && row.turnPosition.turnIndex === current;
       const sender = tapped(row) ? 'owner' : senderOf(row);
       if (sender === 'owner' && (inTurn || ago <= NEAR_MS)) return true;
-      if (sender === 'person' && ago <= NEAR_MS) return null;
+      if (sender === 'person' && (inTurn || ago <= NEAR_MS)) return null;
       if (inTurn) opener = sender;
       else if (opens && opener !== 'other') return null;
       else if (opens && ago > NEAR_MS) return false;

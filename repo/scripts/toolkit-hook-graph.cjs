@@ -1264,8 +1264,9 @@ function hookEntriesOf(rel, text) {
       for (const hook of Array.isArray(group?.hooks) ? group.hooks : []) {
         const command = String(hook?.command ?? '');
         // One node script under the plugin root, then only plain argument words: a second command
-        // (&&, ;, |, $(...), a backtick, a redirect) would run something no row names.
-        const match = /^node\s+"\$\{[A-Z_]+\}\/([^"\s]+)"((?:\s+[A-Za-z0-9_.,:=/@+-]+)*)\s*$/.exec(command);
+        // (&&, ;, |, $(...), a backtick, a redirect) would run something no row names. The one ending allowed is
+        // `; exit 0 # <words>`, which runs nothing: with onFailure it leaves only a time-out to refuse the call (hook-design.md).
+        const match = /^node\s+"\$\{[A-Z_]+\}\/([^"\s]+)"((?:\s+[A-Za-z0-9_.,:=/@+-]+)*)(?:; exit 0 # [A-Za-z0-9 ,.:]+|\s*)$/.exec(command);
         const script = match ? path.posix.normalize(match[1]) : '';
         if (!match || !/^(?:repo|skills)\//.test(script)) { errors.push(`${rel} ${event}: "${command}" is not a node script in the repository, so it has no scope row`); continue; }
         entries.push({ event, script, file: rel });

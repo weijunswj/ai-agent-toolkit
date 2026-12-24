@@ -236,7 +236,9 @@ function waitingStarts(input, options, room) {
 // cannot load leaves the card and every refusal as the merge hold gave them, and says nothing at the prompt.
 const holdOf = options => () => options.mergeHold || mergeHold();
 const heldMerges = (name, otherwise, ...args) => { try { return require('./toolkit-claude-held-merges.cjs')[name](...args); } catch { return otherwise; } };
-const cardLater = (reason, input, options) => heldMerges('refusalNow', reason, reason, input, options, holdOf(options));
+const cardLater = (reason, input, options) => lostToo(heldMerges('refusalNow', reason, reason, input, options, holdOf(options)), input, options);
+// The refusal, saying an approval the owner gave was lost to time where it was (toolkit-claude-lost-approval.cjs, #1808 row 319).
+const lostToo = (reason, input, options) => { try { return require('./toolkit-claude-lost-approval.cjs').withLost(reason, input, options); } catch { return reason; } };
 
 // Which open owner question this message answers (toolkit-claude-owner-questions.cjs promptContext): advice only.
 // `governance` says the governance gate read the message first, `room` whether there is time left to read the list.
@@ -271,7 +273,7 @@ function mergeNote(sent, { count, note }) {
   return sent.author === 'claimed' ? `Toolkit noted a merge line in this message (${count}), after the note the app put in front of it. It counts only if the app's record shows the user sent the message, which Toolkit checks when the merge runs.` : `Toolkit recorded ${count} explicit merge approval(s).`;
 }
 
-// Room the prompt check keeps before its slower, optional reads: the host stops the hook at 10 seconds, and
+// Room the prompt check keeps before its slower, optional reads: the host stops the hook at its time limit, and
 // an answer it already took would be lost with it.
 const OPTIONAL_READ_MS = 3000;
 
@@ -832,10 +834,23 @@ function unknownEvent(input) {
 // read even with GitHub healthy, so PreToolUse gets 90 s: room for about 80 reads, a train with several
 // closing issues included. The hosts stop PreToolUse 120 s after starting its process (hooks.json), so
 // the hook answers before that. Only a call that reads GitHub uses the time; any other call returns at
-// once. The other events read no GitHub for a merge and keep 7.5 s under their 10 s host timeout.
+// once. The other events read no GitHub for a merge and answer within 7.5 s; their host timeout is longer, for a
+// computer slow to start the hook.
 const PRE_TOOL_DEADLINE_MS = 90000;
 const OTHER_EVENT_DEADLINE_MS = 7500;
 const eventDeadlineMs = event => event === 'PreToolUse' ? PRE_TOOL_DEADLINE_MS : OTHER_EVENT_DEADLINE_MS;
+
+// A step that never ends looks at no deadline, and the desktop app then refuses the call in words that say neither why nor
+// what to do (seen 8 times in two months). So a call that is held when its check fails gets the hook's own words first
+// (toolkit-claude-time-limit.cjs); the app's limit lets every other call run. Later than the deadline, whose answers say more.
+const CHECK_MS = 105000;
+function checkLimit(event, input) {
+  if (event !== 'PreToolUse' || !STATE_CHANGING_TOOLS.test(String(input.tool_name || ''))) return () => {};
+  try {
+    const { lateRefusal, timeLimit } = require('./toolkit-claude-time-limit.cjs');
+    return timeLimit({ ms: CHECK_MS, answer: lateRefusal('Toolkit\'s governance check', CHECK_MS) });
+  } catch { return () => {}; }
+}
 
 function main(argv = process.argv.slice(2), stdin = () => fs.readFileSync(0, 'utf8'), options = {}) {
   const index = argv.indexOf('--event');
@@ -847,8 +862,10 @@ function main(argv = process.argv.slice(2), stdin = () => fs.readFileSync(0, 'ut
   // process started), so a computer slow to load the scripts leaves less time for GitHub reads, never
   // an answer the host has already stopped.
   const deadline = options.processStart ? { deadline: eventDeadlineMs(event) } : {};
+  const mine = options.processStart ? checkLimit(event, input) : () => {};
   const afterAnswer = [];
   const output = EVENTS.includes(event) ? answer(event, input, { ...options, ...deadline, afterAnswer }) : unknownEvent(input);
+  mine();
   process.stdout.write(`${JSON.stringify(output)}\n`);
   settle(afterAnswer);
   return 0;
@@ -856,4 +873,4 @@ function main(argv = process.argv.slice(2), stdin = () => fs.readFileSync(0, 'ut
 
 if (require.main === module) process.exitCode = main(undefined, undefined, { processStart: true });
 
-module.exports = Object.freeze({ EVENTS, PRE_TOOL_DEADLINE_MS, OTHER_EVENT_DEADLINE_MS, eventDeadlineMs, ASKING_LINE, CLOUD_LINE, NEVER_OWNER, STATE_CHANGING_TOOLS, TREE_MOVING, exportHostSession, hostAllow, respond, main });
+module.exports = Object.freeze({ CHECK_MS, EVENTS, PRE_TOOL_DEADLINE_MS, OTHER_EVENT_DEADLINE_MS, eventDeadlineMs, ASKING_LINE, CLOUD_LINE, NEVER_OWNER, STATE_CHANGING_TOOLS, TREE_MOVING, exportHostSession, hostAllow, respond, main });

@@ -65,16 +65,20 @@ const signalOf = status => SIGNALS[status - 128] || SIGNALS[status / 256];
 // Windows ends a program it cannot go on with, for want of memory too, by a status with its two highest bits set.
 const endedByWindows = status => status >= 0xC0000000;
 
+// A command that ends `; exit 0 # <words>` hides its hook's exit code (hook-design.md), so Node's own crash text tells it.
+const hidCrash = (result, command) => /"; exit 0 # /.test(command) && !result.stdout.trim() && /^Node\.js v\d/m.test(result.stderr) && !ranOut(result);
+const HIDDEN = 'exit 0, hiding its own error';
 // How a hook failed, as the pack names it behind the hook's own name, or null when it gave an answer or had nothing to say.
-function failureOf(result, event, host) {
+function failureOf(result, event, host, command = '') {
   if (result.status === null) return result.signal ? `ended by signal ${result.signal}` : STOPPED;
+  if (result.status === 0 && hidCrash(result, command)) return HIDDEN;
   // Exit code 2 with a text, where its host takes no refusal by it, is a failure like any other exit code.
   if (result.status === 0 || (result.status === 2 && (!result.stderr.trim() || readingOf(host).refusesByCode(event, result.stderr)))) { const { fault } = readAnswer(host, event, result); return fault && `exit ${result.status}, ${fault}`; }
   const signal = signalOf(result.status);
   return `exit ${result.status}${signal ? `, as after signal ${signal}` : endedByWindows(result.status) ? ', ended by Windows' : ''}`;
 }
 // Of the failures above: a crash of the hook's own, and an answer that is none. The rest came from outside the hook.
-const crashed = how => /^exit \d+$/.test(how);
+const crashed = how => how === HIDDEN || /^exit \d+$/.test(how);
 const brokenAnswer = how => [CUT, ERROR_TEXT, UNKNOWN, OTHER_EVENT, NEW_EVENT, AS_TEXT, NO_REASON, NO_TEXT].some(fault => how.endsWith(`, ${fault}`));
 // A whole answer from a hook that ended well, which its host refuses. Only the hook's own code makes one: a computer
 // short of time or memory cuts an answer off, or loses it.

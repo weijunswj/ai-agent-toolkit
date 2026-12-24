@@ -117,9 +117,17 @@ function readApprovals(prompt) {
 // The approvals in one typed message: [{ repository|null, pr, sha|null }].
 function approvalsIn(prompt) { return readApprovals(prompt).found; }
 
+// The merge lines one prompt can approve with, whichever chat it is in: { message, found, missed }, with `message` as
+// `gate` (the governance gate module) reads the prompt, and no line where its markup bars it.
+function mergeLines(prompt, gate) {
+  const message = gate.ownerMessage(prompt);
+  const barred = message.wrapped ? !message.approvalEligible : message.markup || gate.hasFrameMarkup(message.text);
+  return { message, ...(barred ? { found: [], missed: false } : readApprovals(message.text)) };
+}
+
 // Whether a line could become an approval when the host cuts it: it starts with the shape's opening
 // and a target. A cut only ever removes a line's end, so a line that does not start this way never
 // becomes the shape, and every line the reader counts starts this way (the brief check, S2).
 function shapeStart(line) { return SHAPE_START.test(line); }
 
-module.exports = Object.freeze({ MAX_APPROVAL_LINE, PROMPT_LINES, SHAPE_TEXT, SLUG, approvalsIn, readApprovals, shapeStart });
+module.exports = Object.freeze({ MAX_APPROVAL_LINE, PROMPT_LINES, SHAPE_TEXT, SLUG, approvalsIn, mergeLines, shapeStart });

@@ -215,6 +215,14 @@ test('red-first (PR 2327 G2 round 2): a note with no sender in an event\'s turn 
     assert.match(fx.merge(), HELD, name);
     assert.match(fx.card(), HELD, name);
   }
+  // Break list (#1808 row 288, L13): a person's row counts for its own turn only, and only a person's.
+  const sent = (turn, by, fields = {}) => [...AWAY, ...ends(18), opens(turn, 10, by, fields)];
+  for (const [name, rows] of [
+    ['a person\'s message in the turn before this event\'s', [...sent(3, 'owner', { textNotTyped: true }), ...ends(9), opens(4, 8, 'event'), works(7)]],
+    ['a second event behind it', [...sent(3, 'owner', { textNotTyped: true }), ...ends(9), opens(4, 8, 'event'), ...ends(7), opens(5, 6, 'event'), works(5.5)]],
+    ['another session\'s message under the event\'s number', [...sent(3, 'event'), opens(3, 10, 'peer'), works(9)]],
+    ['a person\'s row copied from another chat', [...sent(3, 'event'), opens(3, 10, 'owner', { textNotTyped: true, forkedFrom: { sessionId: 'x' } }), works(9)]],
+  ]) assert.match(chat(t, rows).card(), HELD, name);
   const nobody = (turn, ago) => opens(turn, ago, 'nobody');
   for (const [name, rows] of [
     ['a turn the owner opened', [opens(1, 60, 'owner'), works(59), note(1)]],
@@ -227,6 +235,8 @@ test('red-first (PR 2327 G2 round 2): a note with no sender in an event\'s turn 
     ['the same with a row the app marks as an event\'s', [...AWAY, ...ends(18), nobody(3, 17), works(16), opens(3, 1, 'event')]],
     ['a message a minute ago that names a person, not typed', [...AWAY, note(1, 'x', { origin: { kind: 'human' }, textNotTyped: true })]],
     ['a turn a person opened two minutes ago, not typed', [...AWAY, ...ends(18), opens(3, 2, 'owner', { textNotTyped: true }), ...ends(1.5), opens(4, 1, 'event')]],
+    // #1808 row 288 L13: the app wrote the event's row first, under the number of the turn the owner opened with a file.
+    ['one turn: an event\'s row, then their message sent with a file, ten minutes ago', [...AWAY, ...ends(18), opens(3, 10, 'event'), opens(3, 10, 'owner', { textNotTyped: true }), works(9)]],
     ['a chat whose rows never carry a mark', [nobody(1, 60), ...ends(58), nobody(2, 20), works(19), note(1)]],
   ]) assert.equal(chat(t, rows).card(), null, name);
   // Neither a note's own prompt nor a CI event that opens a turn is told that the owner is here now.

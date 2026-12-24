@@ -12,27 +12,36 @@
 //
 // If the check itself fails (the guard module is missing or throws), commands the guard would have looked
 // at for attribution, and every push (whose credential check the guard runs), are refused with a plain
-// reason; every other command still runs, a plain git read of the repository included (plainRead). The hook is registered without `onFailure: "block"` on purpose:
-// that would stop every shell command whenever the hook process could not start.
+// reason; every other command still runs, a plain git read of the repository included (plainRead).
+//
+// Its time: Claude Code throws away what a hook printed when it stops it at its limit, and then runs the
+// command unless the hook has `onFailure: "block"`. That setting alone would also stop every shell command
+// whenever the hook process could not start, so the command line in hooks.json ends with `exit 0`: a hook
+// that cannot start or crashes passes as before, a refusal is the JSON printed here, and only running out of
+// time blocks (hook design playbook, Its time).
 //
 // A check that never finishes loading (the guard or the shell reader it loads) would hold this process
-// until the host stops it at its timeout and runs the call. So a call the quick screens below flag as a
+// until the host stops it at its timeout. So a call the quick screens below flag as a
 // commit, a push or a pull request command, read from the raw tool input with no other file loaded, is
 // checked in this script's own node process (CHILD_FLAG) with time limits (checkInOwnProcess): one that
 // has not loaded its checks within LOAD_MS, or not answered within ANSWER_MS, is stopped and the call
 // refused, a plain git read excepted. Every other call is checked in this process, as before (owner
-// pick 6A on #1005). Costs one node start per flagged call.
+// pick 6A on #1005). Costs one node start per flagged call. A call no screen flags runs when QUIET_MS is up, with a
+// note to the agent that it ran unchecked (toolkit-claude-time-limit.cjs), so a check that never loads does not stop
+// ordinary commands.
 const fs = require('node:fs');
 
 const CHECK_FAILED_REASON = 'Toolkit could not check this commit or pull request command for AI attribution lines. Retry it; if this repeats, run `setup toolkit` to repair the Toolkit plugin.';
 const PUSH_CHECK_FAILED_REASON = 'Toolkit could not check this push or pull request for credentials (the check could not load), so it refused it. Retry it; if this repeats, run `setup toolkit` to repair the Toolkit plugin.';
-const stalledReason = (cause) => `Toolkit could not check this commit, push or pull request command for AI attribution or credentials (${cause}), so it refused it. Retry it; if this repeats, run \`setup toolkit\` to repair the Toolkit plugin.`;
+const stalledReason = (cause) => `Toolkit could not check this commit, push or pull request command for AI attribution or credentials (${cause}), so it refused it. Run the same command again; if this repeats, run \`setup toolkit\` to repair the Toolkit plugin.`;
 const CHILD_FLAG = '--attribution-check-child';
-// Claude Code stops this hook at 60 seconds (hooks.json). The check loads in well under a second; the
+// Claude Code stops this hook at 120 seconds (hooks.json). The check loads in well under a second; the
 // push check it may start has 35 seconds of its own (toolkit-attribution-guard.cjs PUSH_BUDGET_MS and
 // PUSH_START_MS), so the answer comes well before the host's limit.
 const LOAD_MS = 20000;
 const ANSWER_MS = 52000;
+// Counted from the process start: how long the check of a call no screen flags may take.
+const QUIET_MS = 50000;
 const UNREADABLE_REASON = 'Toolkit could not read this tool call, so it could not check it for a push or a commit that must not go out; retry it. If this repeats, run `setup toolkit` to repair the Toolkit plugin.';
 
 // The text as the shell may spell its words, as spellingReadings in toolkit-shell-call.cjs, written out
@@ -180,8 +189,8 @@ function checkInOwnProcess(raw, { loadMs = LOAD_MS, answerMs = ANSWER_MS } = {})
     let out = '';
     let settled = false;
     const finish = (result) => { if (settled) return; settled = true; clearTimeout(load); clearTimeout(answer); try { child.kill('SIGKILL'); } catch { /* already gone */ } resolve(result); };
-    const load = setTimeout(() => finish({ stalled: `the check did not load within ${loadMs / 1000} seconds` }), loadMs);
-    const answer = setTimeout(() => finish({ stalled: `the check did not finish within ${Math.round(answerMs / 1000)} seconds` }), answerMs);
+    const load = setTimeout(() => finish({ stalled: `this computer ran out of time: the check did not load within ${loadMs / 1000} seconds` }), loadMs);
+    const answer = setTimeout(() => finish({ stalled: `this computer ran out of time: the check did not finish within ${Math.round(answerMs / 1000)} seconds` }), answerMs);
     child.stdout.setEncoding('utf8');
     child.stdout.on('data', (chunk) => { out += chunk; if (/^loaded\n/.test(out)) clearTimeout(load); });
     child.on('error', (error) => finish({ stalled: `the check could not start (${error?.code || 'error'})` }));
@@ -207,6 +216,16 @@ function childMain(raw, guard) {
   return 0;
 }
 
+// The time limit of a call no screen flags, with the note the agent gets when it is up; none where its modules cannot load.
+function quietLimit() {
+  try {
+    const { lateText, timeLimit } = require('./toolkit-claude-time-limit.cjs');
+    const note = require('./toolkit-claude-hook-route.cjs').toAgent('PreToolUse', `Toolkit commit and push check: ${lateText(QUIET_MS)}, so this command goes ahead unchecked.`,
+      'Its words name no commit, push or pull request. If it makes one all the same, check it yourself for AI attribution and for credentials.');
+    return timeLimit({ ms: QUIET_MS, answer: `${JSON.stringify(note)}\n` });
+  } catch { return () => {}; }
+}
+
 async function main(guard = () => require('./toolkit-attribution-guard.cjs'), { argv = process.argv, check = checkInOwnProcess } = {}) {
   let raw = '';
   try { raw = fs.readFileSync(0, 'utf8'); } catch { raw = null; }
@@ -215,7 +234,9 @@ async function main(guard = () => require('./toolkit-attribution-guard.cjs'), { 
   try { if (raw === null) throw new Error('unreadable'); input = JSON.parse(raw || '{}'); }
   catch { return governedHere() ? refuse(UNREADABLE_REASON) : 0; }
   if (!flagged(input)) {
+    const mine = quietLimit();
     const reason = refusalOf(input, guard);
+    mine();
     return reason ? refuse(reason) : 0;
   }
   const result = await check(raw);
@@ -225,4 +246,4 @@ async function main(guard = () => require('./toolkit-attribution-guard.cjs'), { 
 
 if (require.main === module) main().then((code) => { process.exitCode = code; }, () => { process.exitCode = 1; });
 
-module.exports = { main, flagged, inputText, checkInOwnProcess, mayCarryAttribution, mayPush, stalledReason, CHECK_FAILED_REASON, PUSH_CHECK_FAILED_REASON, UNREADABLE_REASON, LOAD_MS, ANSWER_MS };
+module.exports = { main, flagged, inputText, checkInOwnProcess, mayCarryAttribution, mayPush, stalledReason, CHECK_FAILED_REASON, PUSH_CHECK_FAILED_REASON, UNREADABLE_REASON, LOAD_MS, ANSWER_MS, QUIET_MS };

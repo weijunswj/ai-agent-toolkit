@@ -89,6 +89,18 @@ test('red-first: a real program whose own program ran out of time, or whose memo
     assert.match(timer.stderr, /Timeout/);
     assert.ok(crashed(failureOf(timer, 'PreToolUse', 'claude')) && !ranOut(timer), timer.stderr);
   }
+  // A command that hides its hook's exit code: Node's crash text tells a crash, and nothing else does.
+  const hides = 'node "${CLAUDE_PLUGIN_ROOT}/a.cjs"; exit 0 # Run it again.', bare = 'node "${CLAUDE_PLUGIN_ROOT}/a.cjs"';
+  const hidden = { ...run('null.x'), status: 0 };
+  assert.equal(failureOf(hidden, 'PreToolUse', 'claude', hides), 'exit 0, hiding its own error');
+  assert.ok(crashed(failureOf(hidden, 'PreToolUse', 'claude', hides)));
+  for (const [name, result, command] of [
+    ['a command that hides nothing', hidden, bare],
+    ['an error text with no crash', { status: 0, stdout: '', stderr: 'a note' }, hides],
+    ['a kill the shell reports', { status: 0, stdout: '', stderr: 'line 1: 1234 Killed node' }, hides],
+    ['memory that ran out', { ...full, status: 0 }, hides],
+    ['half an answer before the crash', { ...hidden, stdout: '{"decision":' }, hides],
+  ]) assert.ok(!crashed(failureOf(result, 'PreToolUse', 'claude', command)), name);
   const own = run('process.exit(3)');
   assert.ok(crashed(failureOf(own, 'PreToolUse', 'claude')) && !ranOut(own), 'a crash of its own stands');
 });

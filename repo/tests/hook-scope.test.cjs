@@ -105,7 +105,7 @@ test('a second command chained after the script, or a path that leaves its folde
   write(copy.root, rel, JSON.stringify(hooks));
   has(runReal(copy), /toolkit-owed-check-hook\.cjs" && node .* is not a node script in the repository/);
 
-  const tails = [' && node x.cjs', '; node x.cjs', ' | node x.cjs', ' $(node x.cjs)', ' `node x.cjs`', ' --flag=$(id)', ' > out.txt'];
+  const tails = [' && node x.cjs', '; node x.cjs', ' | node x.cjs', ' $(node x.cjs)', ' `node x.cjs`', ' --flag=$(id)', ' > out.txt', '; exit 0', '; exit 0 # words\nnode x.cjs', '; exit 0 & # words', '; exit 0 # words `id`', '; exit 1 # words'];
   for (const tail of tails) {
     const root = tempRoot(t, 'chain');
     write(root, CLAUDE_HOOKS, JSON.stringify({ hooks: { Stop: [{ hooks: [{ type: 'command', command: `node "\${PLUGIN_ROOT}/repo/scripts/a.cjs"${tail}` }] }] } }));
@@ -117,6 +117,8 @@ test('a second command chained after the script, or a path that leaves its folde
   const files = { 'repo/scripts/a.cjs': "'use strict';\n" };
   const run = fixture(t, { claude: { Stop: ['repo/scripts/./a.cjs'] }, files, scope: { hooks: [row('claude', 'repo/scripts/a.cjs', ['Stop'])] } });
   assert.deepEqual(run({ baseScope: null }).errors, [], 'a ./ in the path names the same script');
+  const timed = JSON.stringify({ hooks: { Stop: [{ hooks: [{ type: 'command', command: 'node "${CLAUDE_PLUGIN_ROOT}/repo/scripts/a.cjs"; exit 0 # Ran out of time: run it again.' }] }] } });
+  assert.deepEqual(fixture(t, { files: { ...files, [CLAUDE_HOOKS]: timed }, scope: { hooks: [row('claude', 'repo/scripts/a.cjs', ['Stop'])] } })({ baseScope: null }).errors, [], 'exit 0 and words run nothing more');
   has(fixture(t, { claude: { Stop: ['repo/../../outside.cjs'] }, files })(), /is not a node script in the repository/);
 });
 
