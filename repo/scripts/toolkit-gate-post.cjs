@@ -53,8 +53,8 @@ const FORM = `${SECTION}
 Verdict: <PASS|FAIL> <full head SHA> tier=<LIGHT|NORMAL|RISKY>
 Rows #<task>: <row ids the pull request settles>   (or Rows: none)
 Finding: <id> kind=<kind> family=<family> then=<mark>
-Proof: <id> <input|trace|guard|data|secret|customer> <where, or what is at risk>   (each rare-untested then=row Low)
-Accepted: <id> kind=rare-untested family=<family> file=<path> not=guard,data,secret,customer why=<reason>
+Proof: <id> <input|trace|guard|data|secret|people> <where, or what is at risk>   (each rare-untested then=row Low)
+Accepted: <id> kind=rare-untested family=<family> file=<path> not=guard,data,secret,people why=<reason>
 
 <the comment's text, up to the next heading>
 `;

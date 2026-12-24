@@ -53,15 +53,15 @@ test('High and Medium findings block; Low never blocks and is recorded', () => {
 });
 
 // #1467 row 238, INT-TK421-1807: 51 of one task's 68 rows came from reviews, at least 15 never seen to happen.
-test('a rare untested Low is a row only with proof, and a guard, data, secret or customer one always: both texts, the form and the readers say one thing', () => {
-  assert.match(GATE, /A `rare-untested` Low is a row only with a `Proof:` line \(a failing input or traced real path\), else an `Accepted:` line with its reason: no row, no hold\. One that may loosen a safety guard, lose data, show a secret or harm an app's customer \(wrong price or amount, wrong or missing document, stuck step\), or in doubt, is always a row\. One accepted before \(`toolkit-lookup\.cjs --accepted <file or family>`\) is listed again only if seen\./);
+test('a rare untested Low is a row only with proof, and a guard, data, secret or people one always: both texts, the form and the readers say one thing', () => {
+  assert.match(GATE, /A `rare-untested` Low is a row only with a `Proof:` line \(a failing input or traced real path\), else an `Accepted:` line with its reason: no row, no hold\. One that may loosen a safety guard, lose data, show a secret or harm anyone who uses or relies on what the repository makes in a way trying again would not put right, or in doubt, is always a row\. An accepted one \(`toolkit-lookup\.cjs --accepted <file or family>`\) is listed again only if seen\./);
   assert.match(DELIVERY, /with no failing input and no real path traced to where it breaks: one line of accepted risk with its reason in the review record, with no row and no task/);
-  assert.match(DELIVERY, /One that may loosen a safety guard, lose data, show a secret or give an app's customer a wrong price or amount, a wrong or missing document or a step they cannot finish always gets a row, proof or not, and is never accepted; in doubt, it is a row\. The customer kind is about apps that customers use, not a word in Toolkit's own messages to its owner\./);
+  assert.match(DELIVERY, /One that may loosen a safety guard, lose data, show a secret or harm anyone who uses or relies on what the repository makes in a way that trying again would not put right \(a wrong result somebody acts on, an action that cannot be taken back, something they cannot finish\) always gets a row, proof or not, and is never accepted; in doubt, it is a row\./);
   assert.match(DELIVERY, /The same test holds for a finding the builder or the controller names, such as a known limit in a pull request body/);
   for (const text of [GATE, DELIVERY]) assert.doesNotMatch(text, /default: a task row|rare or theoretical: one line/);
   // The lines the texts name are the ones the shared reader takes.
   const cap = require(path.join(ROOT, 'skills/github-program-reconciler/scripts/review-cap.cjs'));
-  for (const word of ['rare-untested', 'not=guard,data,secret,customer', 'safety guard, lose data, show a secret or give an app\'s customer a wrong price or amount']) assert.ok(cap.ACCEPTED_FORMAT.includes(word), word);
+  for (const word of ['rare-untested', 'not=guard,data,secret,people', 'safety guard, lose data, show a secret or harm anyone who uses or relies on what the repository makes']) assert.ok(cap.ACCEPTED_FORMAT.includes(word), word);
   assert.match(cap.PROOF_FORMAT, /failing input or the traced real path.*in doubt, use it/);
 });
 

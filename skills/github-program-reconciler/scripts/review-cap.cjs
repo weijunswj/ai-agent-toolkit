@@ -35,14 +35,14 @@
 // from reviews, at least 15 of them never seen to happen, and each cost a build and a review. Two more header
 // lines, outside the counts above:
 //
-//   Proof: <L id> <input|trace|guard|data|secret|customer> <where the proof is, or what is at risk>
+//   Proof: <L id> <input|trace|guard|data|secret|people> <where the proof is, or what is at risk>
 //   Accepted Lows: <n>
-//   Accepted: <L id> kind=rare-untested family=<family> file=<repository path[:line]> not=guard,data,secret,customer why=<the reason>
+//   Accepted: <L id> kind=rare-untested family=<family> file=<repository path[:line]> not=guard,data,secret,people why=<the reason>
 //
 // A `rare-untested` Low marked `then=row` needs a Proof line (a failing input, or a real path traced to where it
-// breaks); one that may loosen a safety guard, lose data, show a secret or harm the customer of a live app (a wrong
-// price or amount, a wrong or missing document, a step they cannot finish) names that instead and needs no proof.
-// Any other is an Accepted line: no row, no hold, its reason in the posted verdict. `not=guard,data,secret,customer` is the
+// breaks); one that may loosen a safety guard, lose data, show a secret or harm anyone who uses or relies on
+// what the repository makes in a way that trying again would not put right names that instead and needs no proof.
+// Any other is an Accepted line: no row, no hold, its reason in the posted verdict. `not=guard,data,secret,people` is the
 // reviewer's own statement that it is none of those; in doubt it is a row. A missing or unreadable Proof is refused
 // when the verdict is written and posted (proofProblems: toolkit-gate-post.cjs, toolkit-gate-route.cjs), never at
 // landing, so a verdict posted before the rule keeps its meaning. An Accepted line of any other shape, a count that
@@ -97,8 +97,8 @@ const FINDING_LIKE = /^[ \t]*finding\b/i;
 const PRINTABLE = /^[\x20-\x7e\t]*$/;
 const LINE_MAX = 400;
 const ACCEPTED_COUNT = /^Accepted Lows: (0|[1-9][0-9]{0,2})[ \t]*$/;
-const ACCEPTED = /^Accepted: (L[1-9][0-9]?) kind=rare-untested family=([a-z0-9-]{1,40}) file=([^\s/\\:~][^\s\\:]*)(:[0-9]+(?:-[0-9]+)?)? not=guard,data,secret,customer why=(.+)$/;
-const PROOF = /^Proof: (L[1-9][0-9]?) (?:input|trace|guard|data|secret|customer) (.+)$/;
+const ACCEPTED = /^Accepted: (L[1-9][0-9]?) kind=rare-untested family=([a-z0-9-]{1,40}) file=([^\s/\\:~][^\s\\:]*)(:[0-9]+(?:-[0-9]+)?)? not=guard,data,secret,people why=(.+)$/;
+const PROOF = /^Proof: (L[1-9][0-9]?) (?:input|trace|guard|data|secret|people) (.+)$/;
 // Any line whose first word starts so, behind list, quote or bold marks too, is held to the shape.
 const ACCEPTED_LIKE = /^[^A-Za-z]*accept/i;
 const PROOF_LIKE = /^[^A-Za-z]*proof/i;
@@ -169,8 +169,8 @@ function readBlock(lines) {
 
 const FINDING_FORMAT = 'one `Finding: <L|M><1-99> kind=<real|rare-tested|rare-untested> family=<a-z0-9-> [fix=<where>] [then=<row|fix|text>]` line per finding (`then=` on every Low, never on a Medium)';
 
-const ACCEPTED_FORMAT = 'one `Accepted: <L1-99> kind=rare-untested family=<a-z0-9-> file=<repository path> not=guard,data,secret,customer why=<the reason, in words>` line per accepted Low, and `Accepted Lows: <n>`; only a rare-untested Low is accepted, and never one that may loosen a safety guard, lose data, show a secret or give an app\'s customer a wrong price or amount, a wrong or missing document or a step they cannot finish';
-const PROOF_FORMAT = '`Proof: <L id> <input|trace> <where the failing input or the traced real path is>`, or `Proof: <L id> <guard|data|secret|customer> <what it may loosen, lose, show or get wrong for an app\'s customer>`, which needs no proof (in doubt, use it)';
+const ACCEPTED_FORMAT = 'one `Accepted: <L1-99> kind=rare-untested family=<a-z0-9-> file=<repository path> not=guard,data,secret,people why=<the reason, in words>` line per accepted Low, and `Accepted Lows: <n>`; only a rare-untested Low is accepted, and never one that may loosen a safety guard, lose data, show a secret or harm anyone who uses or relies on what the repository makes in a way that trying again would not put right';
+const PROOF_FORMAT = '`Proof: <L id> <input|trace> <where the failing input or the traced real path is>`, or `Proof: <L id> <guard|data|secret|people> <what it may loosen, lose, show or do to people>`, which needs no proof (in doubt, use it)';
 
 // One Accepted line as { id, family, file, why }, or null when it is not exactly that shape.
 function acceptedLow(line) {

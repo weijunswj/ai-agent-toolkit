@@ -5,7 +5,7 @@
 ### Changed
 
 - **A rare finding needs proof to become a task row:** a review's small finding that nobody saw happen becomes a row only with a failing input, or a real path traced to where it breaks, and the review says where that proof is. Without proof it is accepted: it stays in the review with its reason, is counted in the posted verdict, needs no row and holds no merge.
-- **A finding that can do harm always becomes a row:** one that may loosen a safety guard, lose data, show a secret or give an app's customer a wrong price or amount, a wrong or missing document or a step they cannot finish is never accepted, proof or not. The reviewer must state for each accepted finding that it is none of these, and in doubt it is a row. The same test holds for a known limit a builder or controller names in a pull request.
+- **A finding that can do harm always becomes a row:** one that may loosen a safety guard, lose data, show a secret or harm anyone who uses or relies on what the repository makes in a way that trying again would not put right is never accepted, proof or not. The reviewer must state for each accepted finding that it is none of these, and in doubt it is a row. The same test holds for a known limit a builder or controller names in a pull request.
 
 ### Fixed
 

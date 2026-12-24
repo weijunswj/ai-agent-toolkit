@@ -39,7 +39,7 @@ function verdictBody({ n, k = 0, result = 'PASS', counts = [0, 0], findings = []
 }
 const F = (id, kind = 'real', extra = '') => `Finding: ${id} kind=${kind} family=landing-shape${extra}`;
 // An accepted Low's line, and the count line above it (#1467, INT-TK421-1807).
-const A = (id, { kind = 'rare-untested', file = 'src/clock.cjs', not = ' not=guard,data,secret,customer', why = ' why=needs a clock that runs backwards' } = {}) => `Accepted: ${id} kind=${kind} family=landing-shape file=${file}${not}${why}`;
+const A = (id, { kind = 'rare-untested', file = 'src/clock.cjs', not = ' not=guard,data,secret,people', why = ' why=needs a clock that runs backwards' } = {}) => `Accepted: ${id} kind=${kind} family=landing-shape file=${file}${not}${why}`;
 const accepts = (...lines) => [`Accepted Lows: ${lines.length}`, ...lines];
 const row = (pr, ids, tick = ' ') => `- [${tick}] **PR ${pr} G2 ${ids} (real, no tested fix):** found in review. Fix later.`;
 const page = rows => `# TASK\n\n## WHY\n\nWhy.\n\n## DONE WHEN\n\n- [ ] A row of the task.\n${rows.join('\n')}\n\n## PLAN\n\nPlan.\n`;
@@ -117,7 +117,7 @@ const ROWS = [
   { row: 45, comments: [{ k: 1, counts: [1, 0], findings: [F('L1', 'real', ' then=fix')] }, { findings: accepts(A('L2'), A('L3')) }], find: 'ready', board: 'ready', round: 2 },
   { row: 46, comments: [{ counts: [1, 0], findings: [F('L1', 'real', ' then=fix'), ...accepts(A('L2'))] }], find: /lists 1 Low: a fix is owed before it lands \(L1\)/, board: 'fix' },
   // Never a way past work: a Medium, one that happens, one with a tested fix, one with no reason or no statement
-  // that it is no guard, data, secret or customer finding, a count that hides one, and one an earlier round said to fix.
+  // that it is no guard, data, secret or people finding, a count that hides one, and one an earlier round said to fix.
   ...[[47, accepts(A('M1'))], [48, accepts(A('L1', { kind: 'real' }))], [49, accepts(A('L1', { kind: 'rare-tested' }))], [50, accepts(A('L1', { why: '' }))],
     [51, accepts(A('L1', { why: ' why=rare' }))], [52, accepts(A('L1', { not: '' }))], [53, accepts(A('L1', { not: ' not=guard,data' }))],
     [59, accepts(A('L1', { not: ' not=guard,data,secret' }))]]
@@ -347,7 +347,7 @@ test('an accepted Low and a Proof line: exact shapes only, and proof is asked fo
   ]) { const read = readBlock([...zero, ...lines]); assert.equal(read.ok, false, lines.join('|')); assert.match(read.problem, why, lines.join('|')); }
   assert.match(readBlock(['Lows: 1', 'Mediums: 0', F('L1', 'real', ' then=row'), ...accepts(A('L1'))]).problem, /L1 is both a Finding and accepted/);
   const proof = (kind, then, ...lines) => proofProblems(readBlock(['Lows: 1', 'Mediums: 0', F('L1', kind, kind === 'rare-tested' ? ` fix=evidence/a then=${then}` : ` then=${then}`), ...lines]));
-  for (const line of ['Proof: L1 input the stored report, section L1', 'Proof: L1 trace src/clock.cjs:12', 'Proof: L1 guard may let a push through', 'Proof: L1 data may drop a saved row', 'Proof: L1 secret prints a token name', 'Proof: L1 customer the quote shows a wrong total']) assert.deepEqual(proof('rare-untested', 'row', line), [], line);
+  for (const line of ['Proof: L1 input the stored report, section L1', 'Proof: L1 trace src/clock.cjs:12', 'Proof: L1 guard may let a push through', 'Proof: L1 data may drop a saved row', 'Proof: L1 secret prints a token name', 'Proof: L1 people somebody acts on a wrong result']) assert.deepEqual(proof('rare-untested', 'row', line), [], line);
   for (const [kind, then] of [['real', 'row'], ['rare-tested', 'row'], ['rare-untested', 'fix'], ['rare-untested', 'text']]) assert.deepEqual(proof(kind, then), [], `${kind} ${then} asks for none`);
   assert.match(proof('rare-untested', 'row').join(), /^L1 is rare-untested and marked then=row with no proof: add `Proof: <L id> <input\|trace>.*else accept it with one `Accepted: /);
   for (const line of ['Proof: L1 input', 'Proof: L1 input x', 'Proof: L1 maybe the stored report says', 'Proof: M1 input the stored report says', '- Proof: L1 input the stored report says']) assert.match(proof('rare-untested', 'row', line).join(), /a Proof line does not read.*L1 is rare-untested/, line);
