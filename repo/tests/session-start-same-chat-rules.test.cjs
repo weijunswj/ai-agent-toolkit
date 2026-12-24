@@ -254,13 +254,15 @@ test('a move still running at the message keeps the record for the next one, wit
 });
 
 test('a marker a crashed update left does not keep the new rules from the message, whatever program has its number now', () => {
-  // This account's own program, and one of another account (Windows' System, Linux's first program).
+  // This account's own program, and one of another account (Windows' System, Linux's first program). The crashed
+  // update started before either: the second has run since this computer started.
+  const crashedAt = Date.now() - 400 * 24 * 60 * 60 * 1000;
   for (const pid of [process.ppid, process.platform === 'win32' ? 4 : 1]) {
     const h = harness();
     h.store.record(SESSION, K0.key);
     const marker = path.join(h.dir, '.ai-agent-toolkit', 'update.tree-moving');
     fs.mkdirSync(path.dirname(marker), { recursive: true });
-    fs.writeFileSync(marker, JSON.stringify({ pid, started_at: '2020-01-01T00:00:00.000Z', process_started: process.platform === 'linux' ? 'another-start/1' : Date.UTC(2020, 0) }));
+    fs.writeFileSync(marker, JSON.stringify({ pid, started_at: new Date(crashedAt).toISOString(), process_started: process.platform === 'linux' ? 'another-start/1' : crashedAt }));
     const hourAgo = new Date(Date.now() - 60 * 60 * 1000);
     fs.utimesSync(marker, hourAgo, hourAgo);
     const output = hook.respond('UserPromptSubmit', { cwd: h.dir, session_id: SESSION, prompt: 'x' }, optionsFor(h, {}, { state: 0, notes: 0 }));
