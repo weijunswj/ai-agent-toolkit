@@ -2,10 +2,12 @@
 
 const assert = require('node:assert/strict');
 const fs = require('node:fs');
+const os = require('node:os');
 const path = require('node:path');
 const { spawn, spawnSync } = require('node:child_process');
 const test = require('node:test');
 const { GitBash } = require('../scripts/toolkit-git-bash.cjs');
+const { removeTempFolder } = require('./support/remove-temp-folder.cjs');
 
 const repoRoot = path.resolve(__dirname, '..', '..');
 const scripts = [
@@ -31,36 +33,44 @@ function toBashPath(filePath) {
 // Windows status 0x80000004, seen when Git Bash dies on a busy runner before any output (see runDailyCheckScenario).
 const WINDOWS_BASH_CRASH = 0x80000004;
 
-// Async so the scenarios can run side by side: each one works in its own mktemp folder.
-async function runDailyCheckScenario(scriptRelPath, scenario) {
+// What a failed scenario shows. The step and the files are read from its folder, so they are there even when Bash
+// was ended from outside and could print nothing itself.
+function scenarioFailure(label, { status, signal, stdout, stderr }, folder) {
+  const read = (...parts) => { try { return fs.readFileSync(path.join(folder, ...parts), 'utf8'); } catch { return null; } };
+  const step = read('step.txt');
+  const reports = path.join('maintenance', 'reports');
+  let unfinished = [];
+  try { unfinished = fs.readdirSync(path.join(folder, reports)).filter((name) => name.startsWith('.security-check.')); } catch { /* the check made no report folder */ }
+  const report = read(reports, 'latest-security-check.md') ?? (unfinished.length ? read(reports, unfinished[0]) : null);
+  return [
+    `${label} ended with ${signal ? `signal ${signal}` : `exit code ${status}`}`,
+    step === null ? 'Stopped before its first step.' : `Stopped at this step: ${step.trim()}`,
+    'With no step, or a step that cannot fail by itself, something else ended Bash. On Windows that gives exit code 1 and no message.',
+    ...[['report', report], ['check stdout', read('stdout.txt')], ['check stderr', read('stderr.txt')], ['Bash stdout', stdout], ['Bash stderr', stderr]]
+      .map(([name, text]) => `--- ${name} ---\n${text === null ? '(none kept)' : text.trim() || '(empty)'}`)
+  ].join('\n');
+}
+
+// Async so the scenarios can run side by side: each run works in its own folder.
+async function runDailyCheckScenario(scriptPath, scenario, env = {}) {
   const bash = findBash();
   assert.ok(bash, 'bash is required to validate daily-security-check.sh');
 
   const command = String.raw`
 set -euo pipefail
+tmp="$3"
+# Each step is noted before it runs, so the last one noted is the one the scenario stopped at.
+trap 'printf "%s\n" "$BASH_COMMAND" > "$tmp/step.txt"' DEBUG
 rc=0
 script="$1"
 scenario="$2"
-tmp="$(mktemp -d)"
 report=''
-cleanup() {
-  cd /tmp >/dev/null 2>&1 || true
-  rm -rf "$tmp"
+# A plain "! grep" never stops a script under set -e. This does, for text that is there and for a file it cannot read.
+absent() {
+  local found=0
+  grep "$@" || found=$?
+  [ "$found" -eq 1 ]
 }
-trap cleanup EXIT
-dump_debug() {
-  status=$?
-  printf '%s\n' '--- daily-security-check stdout ---'
-  [ -f "$tmp/stdout.txt" ] && cat "$tmp/stdout.txt" || true
-  printf '%s\n' '--- daily-security-check stderr ---' >&2
-  [ -f "$tmp/stderr.txt" ] && cat "$tmp/stderr.txt" >&2 || true
-  if [ -n "\${report:-}" ] && [ -f "$report" ]; then
-    printf '%s\n' '--- daily-security-check report ---'
-    cat "$report"
-  fi
-  exit "$status"
-}
-trap dump_debug ERR
 cd "$tmp"
 mkdir -- -delete
 printf keep > sentinel.txt
@@ -172,8 +182,8 @@ STUB
     journal-permission)
       grep -Fq '| SSH/auth failures | WARN | Journal query failed (exit 1): permission denied: <private-path> token=<redacted> | Review journal access and diagnostics. |' "$report"
       grep -Fq '| Critical system errors | WARN | Journal query failed (exit 1): permission denied: <private-path> token=<redacted> | Review journal access and diagnostics. |' "$report"
-      ! grep -Fq '/home/private-user' "$report"
-      ! grep -Fq 'journal-secret' "$report"
+      absent -Fq '/home/private-user' "$report"
+      absent -Fq 'journal-secret' "$report"
       ;;
     journal-malformed)
       grep -Fq '| SSH/auth failures | WARN | Malformed journal record output; evidence unavailable | Review journal access and output format. |' "$report"
@@ -181,11 +191,11 @@ STUB
       ;;
     journal-hostile)
       grep -Fq '| Critical system errors | WARN | 1 recent critical journal record | Review journal details. |' "$report"
-      ! grep -Fq '/home/private-user' "$report"
-      ! grep -Fq 'journal-secret' "$report"
-      ! grep -Fq '2001:db8::1' "$report"
-      ! grep -Fq 'private@example.test' "$report"
-      ! grep -Fq $'\x60\x60\x60 |' "$report"
+      absent -Fq '/home/private-user' "$report"
+      absent -Fq 'journal-secret' "$report"
+      absent -Fq '2001:db8::1' "$report"
+      absent -Fq 'private@example.test' "$report"
+      absent -Fq $'\x60\x60\x60 |' "$report"
       test "$(wc -c < "$report")" -lt 15000
       ;;
     journal-auth-case-insensitive)
@@ -195,9 +205,14 @@ STUB
       grep -Fq 'FAILED PASSWORD uppercase' "$report"
       grep -Fq 'Invalid user canonical' "$report"
       grep -Fq 'invalid user lowercase' "$report"
-      ! grep -Fq 'Accepted publickey unrelated' "$report"
+      absent -Fq 'Accepted publickey unrelated' "$report"
+      ;;
+    *)
+      echo "unknown scenario: $scenario" >&2
+      exit 2
       ;;
   esac
+  : > "$tmp/passed.txt"
   exit 0
 fi
 
@@ -208,7 +223,7 @@ case "$scenario" in
     report="$tmp/maintenance/reports/latest-security-check.md"
     grep -q 'Backup freshness -delete' "$report"
     grep -q 'Rejected unsafe backup path' "$report"
-    ! grep -q 'No files found' "$report"
+    absent -q 'No files found' "$report"
     grep -q 'Intrusion signal:' "$report"
     grep -q 'Daily notification configured' "$report"
     test "$rc" -eq 2
@@ -216,14 +231,15 @@ case "$scenario" in
   absolute)
     mkdir -p "$tmp/backups"
     printf backup > "$tmp/backups/backup.txt"
-    MAINTENANCE_ROOT="$tmp/maintenance" BACKUP_PATHS="$tmp/backups" bash "$script" >"$tmp/stdout.txt" 2>"$tmp/stderr.txt" || rc=$?
+    # BACKUP_PATHS is a list split at spaces, so a space in this folder's own path is given as a one-character wildcard.
+    MAINTENANCE_ROOT="$tmp/maintenance" BACKUP_PATHS="${'$'}{tmp// /?}/backups" bash "$script" >"$tmp/stdout.txt" 2>"$tmp/stderr.txt" || rc=$?
     test -f sentinel.txt
     report="$tmp/maintenance/reports/latest-security-check.md"
     grep -q 'Backup freshness ' "$report"
     grep -q 'PASS' "$report"
     grep -q 'Newest file: backup.txt' "$report"
-    ! grep -q 'Rejected unsafe backup path' "$report"
-    ! grep -q 'Rejected non-absolute backup path' "$report"
+    absent -q 'Rejected unsafe backup path' "$report"
+    absent -q 'Rejected non-absolute backup path' "$report"
     test "$rc" -eq 2
     ;;
   no-notifier)
@@ -244,7 +260,7 @@ STUB
     test "$rc" -eq 3
     grep -q 'Telegram notification failed: the owner has not been told' "$tmp/stderr.txt"
     grep -q 'ACTION REQUIRED: the daily notification failed to send' "$tmp/stderr.txt"
-    ! grep -q 'check systemd journal' "$tmp/stderr.txt"
+    absent -q 'check systemd journal' "$tmp/stderr.txt"
     ;;
   telegram)
     export CURL_ARGS_FILE="$tmp/curl-args.txt"
@@ -266,7 +282,7 @@ STUB
     grep -q 'telegram configured' "$report"
     grep -q 'Telegram notification sent or not configured' "$tmp/stdout.txt"
     test "$rc" -eq 0
-    ! grep -R -q 'super-secret-token' "$report" "$tmp/stdout.txt" "$tmp/stderr.txt" "$tmp/curl-args.txt"
+    absent -R -q 'super-secret-token' "$report" "$tmp/stdout.txt" "$tmp/stderr.txt" "$tmp/curl-args.txt"
     ;;
   *)
     echo "unknown scenario: $scenario" >&2
@@ -274,33 +290,42 @@ STUB
     ;;
 esac
 
-cat "$tmp/stdout.txt"
-cat "$tmp/stderr.txt" >&2
+: > "$tmp/passed.txt"
 `;
 
-  const run = () => new Promise((resolve, reject) => {
-    const child = spawn(bash, ['-l', '-s', '--', toBashPath(path.join(repoRoot, scriptRelPath)), scenario], { cwd: repoRoot });
+  const run = (folder) => new Promise((resolve, reject) => {
+    const child = spawn(bash, ['-l', '-s', '--', toBashPath(path.resolve(repoRoot, scriptPath)), scenario, toBashPath(folder)], { cwd: repoRoot, env: { ...process.env, ...env } });
     let stdout = '';
     let stderr = '';
     child.stdout.setEncoding('utf8').on('data', (chunk) => { stdout += chunk; });
     child.stderr.setEncoding('utf8').on('data', (chunk) => { stderr += chunk; });
     child.on('error', reject);
-    child.on('close', (status) => resolve({ status, stdout, stderr }));
+    child.on('close', (status, signal) => resolve({ status, signal, stdout, stderr }));
+    child.stdin.on('error', () => {}); // Bash ended before it read the whole scenario: its exit says so
     child.stdin.end(command);
   });
+  const label = `${scriptPath} ${scenario}`;
+  // `failure` is '' only when every step ran and passed.
+  const attempt = async () => {
+    const folder = fs.mkdtempSync(path.join(os.tmpdir(), 'daily-check-'));
+    const result = await run(folder);
+    const passed = result.status === 0 && fs.existsSync(path.join(folder, 'passed.txt'));
+    const failure = passed ? '' : scenarioFailure(label, result, folder);
+    try { removeTempFolder(folder, { timeoutMs: 21_000 }); }
+    catch (error) { if (passed) throw error; } // a scenario ended from outside can leave its check running in there
+    return { status: result.status, failure };
+  };
   // On a busy Windows runner Git Bash has been seen to die with the Windows status 0x80000004
   // before any output. That meaning is inferred from CI, not documented, but no script exit can
   // produce the status (a bash exit is 0 to 255), so the check under test did not return it: run
   // the scenario once more from a fresh temp folder, and say so in the log so a retry that passes
-  // still shows. Any other status, or a second crash, still fails below.
-  let result = await run();
+  // still shows. Any other status, a plain 1 included, or a second crash, still fails below.
+  let result = await attempt();
   if (process.platform === 'win32' && result.status === WINDOWS_BASH_CRASH) {
-    console.error(`retrying ${scriptRelPath} ${scenario} after Windows status 0x80000004`);
-    result = await run();
+    console.error(`retrying ${label} after Windows status 0x80000004`);
+    result = await attempt();
   }
-
-  assert.equal(result.status, 0, `${scriptRelPath} ${scenario}\nSTDOUT:\n${result.stdout}\nSTDERR:\n${result.stderr}`);
-  return result;
+  if (result.failure) assert.fail(result.failure);
 }
 
 // The scenarios share nothing (each runs in its own temp folder with its own stubs), so they run
@@ -348,6 +373,54 @@ test.describe('daily security check scenarios', { concurrency: 4 }, () => {
       await runDailyCheckScenario(authoritativeDailyCheck, scenario);
     });
   }
+});
+
+// The runner itself, on a stand-in for the check or a login file that ends Bash. A row is what must fail the scenario
+// and what its message must hold. REPORT writes the good report of the scenario it names.
+const REFUSED = 'WARN | Journal query failed (exit 1): permission denied: <private-path> token=<redacted> | Review journal access and diagnostics. |';
+const GOOD = {
+  'journal-empty': ['| SSH/auth failures | PASS | 0 recent auth failure records | None. |', '| Critical system errors | PASS | 0 recent critical journal records | None. |'],
+  'journal-permission': [`| SSH/auth failures | ${REFUSED}`, `| Critical system errors | ${REFUSED}`]
+};
+const REPORT = (scenario, ...extra) => ['mkdir -p "$MAINTENANCE_ROOT/reports"', `cat > "$MAINTENANCE_ROOT/reports/latest-security-check.md" <<'REPORT'`, ...GOOD[scenario], ...extra, 'REPORT'];
+const TELEGRAM = (args, report = '| Daily notification configured | PASS | telegram configured |') => [
+  'mkdir -p "$MAINTENANCE_ROOT/reports"', `echo '${report}' > "$MAINTENANCE_ROOT/reports/latest-security-check.md"`,
+  'echo "Telegram notification sent or not configured."', args
+];
+const RUNNER_ROWS = [
+  // STEP: the step is named, and the report and output are shown.
+  ['a report that is wrong', 'journal-empty', { check: ['mkdir -p "$MAINTENANCE_ROOT/reports"', 'echo "a wrong report" > "$MAINTENANCE_ROOT/reports/latest-security-check.md"', 'echo check-said-this', 'echo check-warned-this >&2', 'exit 2'] },
+    [/ended with exit code 1$/m, /^Stopped at this step: grep -Fq '\| SSH\/auth failures \| PASS \| 0 recent auth failure records/m, /--- report ---\na wrong report\n/, /--- check stdout ---\ncheck-said-this\n/, /--- check stderr ---\ncheck-warned-this\n/]],
+  ['a check that ends with another code', 'journal-empty', { check: [...REPORT('journal-empty'), 'exit 7'] },
+    [/^Stopped at this step: test "\$rc" -eq 2$/m, /--- report ---\n\| SSH\/auth failures \| PASS/]],
+  ['a check that writes no report', 'journal-empty', { check: ['exit 2'] }, [/^Stopped at this step: grep -Fq/m, /--- report ---\n\(none kept\)/, /--- check stdout ---\n\(empty\)/, /No such file/]],
+  ['a check that dies half-way', 'journal-empty', { check: ['mkdir -p "$MAINTENANCE_ROOT/reports"', 'echo half a report > "$MAINTENANCE_ROOT/reports/.security-check.abc123"', 'exit 2'] }, [/^Stopped at this step: grep -Fq/m, /--- report ---\nhalf a report\n/]],
+  ['Bash ended from outside while the check runs', 'journal-empty', { check: ['echo check-said-this', 'kill -KILL "$PPID"'] },
+    [/^Stopped at this step: .*bash "\$script" > ?"\$tmp\/stdout\.txt"/m, /something else ended Bash/, /--- check stdout ---\ncheck-said-this\n/]],
+  // The CI failure: exit code 1, nothing printed, and it is not run again.
+  ['Bash ended before the scenario began', 'journal-empty', { login: 'exit 1' }, [/ended with exit code 1$/m, /^Stopped before its first step\.$/m, /something else ended Bash/, /--- report ---\n\(none kept\)/]],
+  // PASSED: exit code 0 is not enough.
+  ['Bash ended early with 0', 'journal-empty', { login: 'exit 0' }, [/ended with exit code 0$/m, /^Stopped before its first step\.$/m]],
+  ['a scenario name nothing checks', 'journal-emtpy', { check: ['exit 2'] }, [/^Stopped at this step: exit 2$/m, /unknown scenario: journal-emtpy/]],
+  // ABSENT: text that must not be there.
+  ['a secret left in the report', 'journal-permission', { check: [...REPORT('journal-permission', 'token=journal-secret'), 'exit 2'] }, [/^Stopped at this step: absent -Fq 'journal-secret' "\$report"$/m]],
+  ['a private path behind a redacted one', 'journal-permission', { check: [...REPORT('journal-permission', '<private-path> /home/private-user/config'), 'exit 2'] }, [/^Stopped at this step: absent -Fq '\/home\/private-user' "\$report"$/m]],
+  ['a token in the second of several files', 'telegram', { check: [...TELEGRAM('echo "sent with super-secret-token" > "$CURL_ARGS_FILE"'), 'exit 0'] }, [/^Stopped at this step: absent -R -q 'super-secret-token'/m]],
+  ['a file that cannot be read', 'telegram', { check: [...TELEGRAM(':'), 'exit 0'] }, [/^Stopped at this step: absent -R -q 'super-secret-token'/m, /curl-args\.txt: No such file/]]
+];
+test.describe('a failed daily security check scenario says where it stopped', { concurrency: 4 }, () => {
+  for (const [input, scenario, { check, login }, shown] of RUNNER_ROWS) test(input, async (t) => {
+    const folder = fs.mkdtempSync(path.join(os.tmpdir(), 'daily-check-runner-'));
+    t.after(() => removeTempFolder(folder, { timeoutMs: 21_000 }));
+    const script = path.join(folder, 'check.sh');
+    fs.writeFileSync(script, ['#!/usr/bin/env bash', ...(check || ['exit 2']), ''].join('\n'));
+    fs.writeFileSync(path.join(folder, '.bash_profile'), `echo started >> "$HOME/starts.txt"\n${login || ':'}\n`);
+    await assert.rejects(runDailyCheckScenario(script, scenario, { HOME: folder }), (error) => {
+      for (const pattern of shown) assert.match(error.message, pattern);
+      return true;
+    });
+    assert.equal(fs.readFileSync(path.join(folder, 'starts.txt'), 'utf8'), 'started\n', 'run once, never again until it passes');
+  });
 });
 
 test('daily security check remains operationally read-only', () => {

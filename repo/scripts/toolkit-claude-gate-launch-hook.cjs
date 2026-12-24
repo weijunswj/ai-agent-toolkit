@@ -223,7 +223,7 @@ function postToolUse(input, { environment = process.env, registry, governanceSta
     // The failure it prevents: in a later turn the app may refuse the next gate's start, and its work then waits.
     // Only where GitHub governance is on: elsewhere nothing asks for a parked gate or tells of its work.
     if (session && assignment && !decision.held && ['G0', 'G1', 'G2'].includes(gate) && governedHere(input.cwd, governanceState)) {
-      const next = { G0: 'the build', G1: 'its review (a LIGHT change has none)', G2: 'a recheck in case this one fails (none when this is a recheck)' }[gate];
+      const next = { G0: 'the build (unless a build or plan is parked already: the project keeps one, the next in lane order)', G1: 'its review (a LIGHT change has none)', G2: 'a recheck in case this one fails (none when this is a recheck)' }[gate];
       steps.push(`in this same turn, start ${next} beside it, parked: ${require('./toolkit-owed-parked-gates.cjs').PARK}. The app may refuse a start in a later turn, while a go-ahead is a message it allows in any.`);
     }
     if (!steps.length) return {};

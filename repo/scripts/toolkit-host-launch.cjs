@@ -4,7 +4,7 @@
 // refuses one whose text holds the letters merge. The hold hands in how it reads a command (HostLaunches); the text
 // is only ever read, never run. What it does not read is in the hold's Not covered list.
 
-const { CMD_RUNS, SHELLS, WRAPPERS, settledReadings, spellingReadings, valueFollows } = require('./toolkit-shell-call.cjs');
+const { CMD_RUNS, RUNNERS, SHELLS, settledReadings, spellingReadings, valueFollows } = require('./toolkit-shell-call.cjs');
 
 // A coding-agent host program: a word whose last path part is exactly claude, claude-code or codex,
 // with an optional @<version> and .exe, .cmd or .ps1 (C:/tools/codex.cmd, @openai/codex,
@@ -32,9 +32,8 @@ const PACKAGE_VALUE = ['--cwd', '--prefix', '--workspace', '-C', '-w'];
 // The package that npx, npm exec and yarn dlx fetch before they run a program (`yarn dlx -p x claude`): the value may be the
 // next word, so the program may stand after it.
 const PACKAGE_OPTION = /^(?:-p|--package)$/;
-// More of them, under any path, each with the options that take the next word as their value. The shared reader drops its
-// own wrappers (sudo, timeout) at a command's start; behind another program they are read here.
-const RUNNERS = Object.freeze({ ...WRAPPERS, setsid: [], stdbuf: ['-i', '-o', '-e', '--input', '--output', '--error'], ionice: ['-c', '-n', '--class', '--classdata'], watch: ['-n', '-q', '-s', '--interval', '--equexit', '--shotsdir'] });
+// The shared reader drops its own wrappers (sudo, timeout) at a command's start; behind another program they, and the rest of its
+// RUNNERS, are read here, under any path.
 const lastPart = word => String(word || '').split(/[\\/]/).pop().toLowerCase();
 // What find runs on each file.
 const FIND_RUNS = /^-(?:exec|ok)(?:dir)?$/;

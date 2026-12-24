@@ -8,6 +8,7 @@ const { spawnSync } = require('node:child_process');
 const test = require('node:test');
 const hold = require('../scripts/toolkit-merge-hold.cjs');
 const closure = require('../scripts/toolkit-issue-closure.cjs');
+const { attributionRefusal } = require('../scripts/toolkit-attribution-guard.cjs');
 
 const LAUNCH = 'claude -p merge'; const CLOSE = 'gh issue close 1 -R o/r';
 const M1 = {
@@ -30,6 +31,9 @@ function context(t) {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), 'toolkit-g2-2318-')); t.after(() => fs.rmSync(root, { recursive: true, force: true }));
   const repo = path.join(root, 'a'); fs.mkdirSync(repo);
   for (const args of [['init', '-q', '-b', 'feature'], ['remote', 'add', 'origin', 'https://github.com/owner/a.git']]) assert.equal(spawnSync('git', args, { cwd: repo }).status, 0);
+  // As in a clone: the remote's default branch is known.
+  const remotes = path.join(repo, '.git', 'refs', 'remotes', 'origin'); fs.mkdirSync(remotes, { recursive: true });
+  fs.writeFileSync(path.join(remotes, 'main'), `${'6'.repeat(40)}\n`); fs.writeFileSync(path.join(remotes, 'HEAD'), 'ref: refs/remotes/origin/main\n');
   require('./toolkit-governed-fixture-support.cjs').recordAbsent(repo, { home: path.join(root, 'home') });
   const registryPath = path.join(root, 'home', '.ai-agent-toolkit', 'user-state', 'repository-governance.v1.json');
   return { repo, options: { closureGuard: { checkPullRequest: () => ({ status: 'allowed' }) }, registryOptions: { registryPath, testOnly: true, home: path.join(root, 'home') }, environment: {} } };
@@ -45,11 +49,44 @@ test('M1: PowerShell opens no document, so << hides no launch there', t => {
   const ctx = context(t);
   assert.ok(hold.decide({ cwd: ctx.repo, tool_name: 'PowerShell', tool_input: { command: `Write-Output --% <<A <<B\n${LAUNCH}\nB` } }, { ...ctx.options, host: 'claude' })?.deny);
 });
-test('control: the text of a plain second document stays data', t => {
-  const ctx = context(t);
-  assert.equal(hold.decide({ cwd: ctx.repo, tool_name: 'Bash', tool_input: { command: `cat > a.md <<A <<B\nx\nA\n${LAUNCH}\nB` } }, { ...ctx.options, host: 'claude' })?.deny, undefined);
+test('control: the text of a plain first document stays data, and a second one on its line counts as commands', t => {
+  const ctx = context(t); const deny = command => hold.decide({ cwd: ctx.repo, tool_name: 'Bash', tool_input: { command } }, { ...ctx.options, host: 'claude' })?.deny;
+  assert.equal(deny(`cat > a.md <<A <<B\n${LAUNCH}\nA\nx\nB`), undefined);
+  assert.ok(deny(`cat > a.md <<A <<B\nx\nA\n${LAUNCH}\nB`));
 });
 
+// The break list of #1807 rows 135 and 136: a document or a here-string that a shell is given counts as commands, wherever its place
+// stands. As below, X is the launch, and the letters are the parent's answers.
+const GIVEN_IN_BASH = {
+  "call: a redirection and its file are no word of a program": ['prpp', ['3<<A sh <<B\nq\nA\nX\nB', '>f 3<<A sh <<B; true\nq\nA\nX\nB', 'cat <<A; 2> f 3<<B sh <<C\nq\nA\nr\nB\nX\nC', "3<<A 2> f sh <<B\nit's\nA\nX\nB"]],
+  "call: a document's place and its number are no word of a program": ['rrrp', ['sh 3<<A <<B\nq\nA\nX\nB', 'true; bash 5<<A 6<<B <<C; true\nq\nA\nr\nB\nX\nC', 'cat 3<<A <<B | sh 4<<C\nq\nA\nX\nB\nr\nC', "5<<A bash <<B -x\nit's\nA\nX\nB"]],
+  "call: a word in front of a program is none itself": ['rprr', ['! sh <<A\nX\nA', 'if true; then 3<<A sh <<B; fi\nq\nA\nX\nB', 'while ! sh <<A; do cat <<B; done\nX\nA\nq\nB', "time -p sh <<A <<B\nit's\nA\nX\nB"]],
+  "call: a program is read behind the ones that start it": ['pprr', ['cat <<A <<B | xargs env\nq\nA\nX\nB', 'cat <<A | stdbuf -o L sh; true\nX\nA', 'nohup sh <<A 3<<B\nX\nA\nq\nB', "timeout 9 env x=1 sh <<A <<B\nit's\nA\nX\nB"]],
+  "call: a first document with no shell on its line is text": ['rrrr', ['cat <<A | (true; sh)\nX\nA', 'y=1; cat <<A | tee >(sh); true\nX\nA', 'cat <<A | cat | { cat <<B; sh; }\nX\nA\nq\nB', "y='a b'; cat <<A | \"sh\"\nit''s; X\nA"]],
+  "call: a shell that has a script reads no input": ['rprp', ['{\ncat <<A\nX\nA\n} | sh -s', '{\ncat <<A\nX\nA\n} | bash -o posix; true', '{\ncat <<A\nX\nA\ncat <<B\nq\nB\n} | bash -x', "{\ncat <<A\nX # it's\nA\n} | . /dev/stdin"]],
+  "call: a second document on a line is commands, whatever is there": ['pppp', ['cat > r.sh <<A <<B\nq\nA\nX\nB\nsh r.sh', 'read -r l <<A <<B; true\nq\nA\nX\nB\n$l', 'cat <<A <<B | `echo sh`\nq\nA\nX\nB', "read -r l <<A <<B\nit's\nA\nX\nB\n$l"]],
+  "call: lines that a |, && or || carries on are one": ['rrrrpp', ['cat <<A |\nX\nA\nsh', 'cat <<A | # note\nX\nA\n\nsh; true', 'cat 3<<B <<A |\nq\nB\nX\nA\nsh', "true &&\nsh <<A # it's\nX\nA", 'cat <<A |\nX\nA\nbash -c sh', "y=\"$(cat <<A |\nX # it's\nA\nbash -c sh)\""]],
+  "call: what stands in $( ), a span or a block is read where it stands": ['pppp', ['x="$(sh <<A <<B\nq\nA\nX\nB\n)"', "x=\"`bash <<'E'\nX\nE\n`\"; true", 'echo "$(cat <<A)" "$(sh <<B)"\nq\nA\nX\nB', "x=\"it's $(sh <<A)\"\nX\nA"]],
+  "call: a $( ) too deep to look in counts as a shell": ['rrrrrr', ['$(echo $(echo $(echo $(echo $(echo $(echo $(echo $(echo $(echo $(sh <<A))))))))))\nX\nA', 'true; $(echo $(echo $(echo $(echo $(echo $(echo $(echo $(echo $(echo $(sh <<A)))))))))); true\nX\nA', 'echo $(cat <<A); $(echo $(echo $(echo $(echo $(echo $(echo $(echo $(echo $(echo $(sh <<B))))))))))\nq\nA\nX\nB', 'echo "$(echo $(echo $(echo $(echo $(echo $(echo $(echo $(echo $(echo $(sh <<A))))))))))"\nX\nA', 'cat <<A | echo "$(echo $(echo $(echo $(echo $(echo $(echo $(echo $(echo $(echo $(bash -c sh))))))))))"\nX\nA', 'true; cat <<A | (echo "$(echo $(echo $(echo $(echo $(echo $(echo $(echo $(echo $(echo $(bash -c sh))))))))))"); true\nX\nA']],
+  "call: a document whose place is not seen is commands": ['rprr', ["y=${x%% #*}; bash <<'E'\nX\nE", "echo `echo a #b`; bash <<'E'; true\nX\nE", 'y=${x%% #*}; cat <<A; sh <<B\nq\nA\nX\nB', "y=${x%%\"'\"*}; bash <<E\nX\nE"]],
+  "call: a place is named by a number the text does not name": ['rrrrpp', ['echo __heredoc_0__; sh <<A\nX\nA', 'echo __heredoc_0__ __heredoc_1__; true; sh <<A <<B\nq\nA\nX\nB', 'cat <<A; sh <<B\n__heredoc_1__\nA\nX\nB', "echo '__heredoc_0__ __heredoc_999999999999__' | sh <<A\nX\nA", 'echo __heredoc_0__\nx="$(bash -c sh <<A\nX\nA\n)"', 'echo __heredoc_0__\necho __heredoc_1__\ncat <<A\nq\nA\nx="$(bash -c sh <<B\nX\nB\n)"']],
+  "layout: a line continuation is no part of a marker": ['rrrr', ["cat <<A\\\nB\nit's\nAB\nX", "cat <<\\\nA; true\nit's\nA\nX", "cat <<A\\\nB <<C\nit's\nAB\n\"\nC\nX", "cat <<A\\\n\nit's\nA\nX"]],
+  "hold: bash's joined text is read behind a line that ends in a backtick": ['rrpp', ['cat <<A\\\nB\n`\nAB\nX', 'cat <<A\\\nB; true\n`\nAB\ntrue; X', "cat <<A\\\nB <<C\n`\nAB\n'\nC\nX", "cat <<A\\\nB\nit's`\nAB\nX"]],
+  "call: a backtick span is read without the escapes bash takes off it": ['rprp', ["x=`echo \\`sh <<A\nX\nA\n\\``", "y=\"$(x=`echo \\`sh <<A\nX\nA\n\\``\n)\"; true", "x=`cat \\`cat <<A; sh <<B\nq\nA\nX\nB\n\\` | cat`", "x=`echo \\`echo \\\\\\`sh <<A\nX # it's\nA\n\\\\\\`\\``"]],
+  "call: in double quotes a span loses the escapes of its quotes too": ['pppp', ["x=\"`cat <<A | \\\"sh\\\"\nX\nA\n`\"", "true; x=\"`cat <<A | \\\"bash\\\" -c sh\nX\nA\n`\"", "x=\"`cat <<A; cat <<B | \\\"sh\\\"\nq\nA\nX\nB\n`\"", "x=\"`{ cat <<A; echo \\\"a\\\"; } | \\\"sh\\\"\nX # it's\nA\n`\""]],
+  "call: <# opens no comment in bash": ['rppr', ["{ cat <<A; ((1 <#2)); } | sh; true '#>'\nX\nA", "x=\"$((cat <<A; ((1 <#2))) | sh; true '#>'\nX\nA\n)\"; true", "x=\"$({ cat <<A; cat <<B; ((1 <#2)); } | sh; true '#>'\nX\nA\nq\nB\n)\"", "{\ncat <<A\nX # it's\nA\n((1 <#2))\n} | sh\ntrue '#>'"]],
+  "call: a # that bash's own comments left is text": ['rppp', ['{ cat <<A; echo }#; } | sh\nX\nA', 'x="$({ cat <<A; echo ${y}#; } | sh\nX\nA\n)"; true', '{ cat <<A; cat <<B; echo $(echo a)#; } | sh\nX\nA\nq\nB', "x=\"$({ cat <<A; echo `echo a`#; } | sh\nX # it's\nA\n)\""]],
+  "call: $'...' is one quote with escapes in it": ['pppp', ["{ cat <<A; echo $'a\\'b'; } | sh\nX\nA", "true; { cat <<A; x=$(echo $'a\\')'); } | sh; true\nX\nA", "{ cat <<A; cat <<B; x=$(echo $'\\')'); } | sh\nX\nA\nq\nB", "{\ncat <<A\nX # it's\nA\necho $'a\\'b'; } | sh"]],
+  "call: a backtick escapes nothing in bash": ['rppp', ['{\ncat <<A\nX\nA\nx="$(echo `echo a`)"\n} | sh; y=")"', 'x="$({ cat <<A; x="$(echo `echo a`)"; } | sh; y=")"\nX\nA\n)"; true', "x=\"$({ cat <<B; cat <<A; echo `echo \\`a`; } | sh\nq\nB\nX\nA\n)\"", "x=\"$( { cat <<A; echo `echo \\`a`; } | sh\nX # it's\nA\n)\""]],
+  "call: >| is one redirection": ['pprp', ['>|f sh <<A\nX\nA', 'true; 2>| f bash <<A; true\nX\nA', 'cat <<A; >|f sh <<B\nq\nA\nX\nB', ">|\"f g\" env sh <<A\nX # it's\nA"]],
+  "call: of two on a line only the one whose text comes first is text": ['rrrr', ['s=sh; $s <<A && x=$(cat <<B\nq\nB\n)\nX\nA', 's=sh; $s <<A; echo "$(cat <<B\nq\nB\n)"; true\nX\nA', 's=sh; $s <<A && x=$(cat <<B\nq\nB\n) && cat <<C\nX\nA\nr\nC', "s=sh; $s <<A && x=`cat <<B\nit's\nB\n`\nX\nA"]],
+  "call: a shell that the text as written shows counts": ['rrrr', ["$(read<<'A' |& \"`\\`cat > \\\\\\\\\" f\n\\` sh\n\tX\nsh\n`\"\nX\nA\n)", "true; $(read<<'A' |& \"`\\`cat > \\\\\\\\\" f\n\\` sh\n\tX\nsh\n`\"\nX\nA\n); true", "$(cat <<B; read<<'A' |& \"`\\`cat > \\\\\\\\\" f\n\\` sh\n\tX\nsh\n`\"\nq\nB\nX\nA\n)", "$(read<<'A' |& \"`\\`cat > \\\\\\\\\" f\n\\` sh\n\tX\nsh\n`\"\nX # it's\nA\n)"]],
+};
+const GIVEN_IN_POWERSHELL = {
+  "call: a here-string with nothing on its line to run it is text": ['rrrr', ["$a = 'a'#it's\niex @'\nX\n'@", "$a = 'a'#it's\n$b = 1; iex @'\nX\n'@; $c = 2", "$b = @'\nq\n'@; iex @'\nX\n'@", '$a = 1#"\niex @"\nX\n"@']],
+  "call: what makes a script of a text counts as a shell": ['pppp', ["& ([scriptblock]::Create(@'\nX\n'@))", "$s = [scriptblock]::Create(@'\nX\n'@); & $s", "$a = @'\nq\n'@; $ExecutionContext.InvokeCommand.InvokeScript(@'\nX\n'@)", "$a = 'a'#it's\n. ([ScriptBlock]::Create(@'\nX\n'@))"]],
+  "call: a comment is read glued and apart": ['rrrr', ["$y = $x#it's\niex @'\nX\n'@", "$y = $x#it's\n$z = 1; iex @'\nX\n'@; $z", "$y = 'a'#it's\n$z = @'\nq\n'@\niex @'\nX\n'@", "$y = 1#`\niex @'\nX\n'@"]],
+};
 // The break list: each place that takes text out of the commands, or says a word runs nothing, with four commands it must not let
 // through (plain; one more behind it; a second one open; its read failed). X is the launch. The letters say what the parent
 // answered to each: r refused, p let through in at least one shell tool.
@@ -73,7 +110,7 @@ const IN_BASH = {
   "call: a body behind an odd marker is commands too": ['rrrr', ['{ sh <<A#b; }\nX\nA#b', '{ sh <<B\\x; true; }\nX\nBx', '{ cat <<A <<B+1; } | { sh; }\nx\nA\nX\nB+1', "sh <<$(x)\nX\n$(x)\n'"]],
   "call: a shell in a group is given the document": ['pprp', ['{ sh <<A; }\nX\nA', 'true && { x=1 sh <<A; }; true\nX\nA', '{ sh; } <<A <<B\nx\nA\nX\nB', "{ { sh <<A; ''; }; }\nX\nA"]],
   "call: a shell elsewhere that reads its input": ['pprp', ['{\ncat <<A\nX\nA\n} | sh', '{\nsh\n} <<A\nX\nA', '(\ncat <<A <<B\nx\nA\nX\nB\n) | bash -x', "cat <<A |\nX\nA\n'sh'"]],
-  "call: a second document is text for a known program alone": ['rrrr', ['. /dev/stdin <<A <<B\nx\nA\nX\nB', 'cat <<A <<B | while read -r l; do $l; done\nx\nA\nX\nB', 'cat <<A <<B | env sh\nx\nA\nX\nB', "cat <<A <<B | source /dev/stdin\n'\nA\nX\nB"]],
+  "call: a second document given to a program that runs it": ['rrrr', ['. /dev/stdin <<A <<B\nx\nA\nX\nB', 'cat <<A <<B | while read -r l; do $l; done\nx\nA\nX\nB', 'cat <<A <<B | env sh\nx\nA\nX\nB', "cat <<A <<B | source /dev/stdin\n'\nA\nX\nB"]],
 };
 // What the two shells read apart, for a tool that names no shell: refused, whichever of them runs it.
 const IN_EITHER = {
@@ -91,13 +128,16 @@ const IN_POWERSHELL = {
   "launch: only a loop block prints its variable": ['prpp', ["'X' | ForEach-Object { if ($_) { iex $_ } }", "'X' | foreach { $_ | iex }", "'X' | where { $_ } | % { iex $_ }", "'X' | % { $_.Trim() | iex }"]],
 };
 // Right cases beside them: nothing starts, so they pass.
-const PRINTED = ['cat > a.md <<A <<B\nx\nA\nX\nB', 'cat > a.md <<A\nX\nA\nbash run.sh', 'cat <<A > a.md; echo $((1<<2))\nX\nA', "gh pr edit 7 --body-file - <<'A' | cat\nX\nA", '{ cat <<A; cat <<B; } > a.md\nX\nA\nX\nB', "cat > a.md <<'A'\nX \\\nA\necho done"];
+const PRINTED = ['cat > a.md <<A <<B\nX\nA\nx\nB', 'cat > a.md <<A\nX\nA\nbash run.sh', 'cat <<A > a.md; echo $((1<<2))\nX\nA', "gh pr edit 7 --body-file - <<'A' | cat\nX\nA", '{ cat <<A\nX\nA\ncat <<B; } > a.md\nX\nB', "cat > a.md <<'A'\nX \\\nA\necho done"];
 const PRINTED_IN_POWERSHELL = ["'X' | % { $_ }", "'X' | % { $_.Trim() }", "'X' | % { \"$_\" }", "'X' | ForEach-Object { $_; $_ }", "$y = @'\nX\n'@", "'X' | ? { $_ }"];
+// Everyday commands that hold the same words in a document, in $(...), a block, a loop or behind a ${...}: they pass as before.
+const EVERYDAY = ["gh pr create --title T --body \"$(cat <<'EOF'\n## Why\nX, it's (a \"b\"\nEOF\n)\"", 'gh pr create --title T --body "$(cat <<EOF\nX\nEOF\n)" --base main', "git commit -m \"$(cat <<'EOF'\nSay X\n\nit's `one`\nEOF\n)\" && git status", "git add -A && git commit -F - <<'E' && git log -1\nX\nE", "y=${x%% #*}; cat > a.md <<'E'\nX\nE", "python3 - <<'E'\nprint('X')\nE", "out=\"$(python3 - <<'E'\nprint('X')\nE\n)\"; echo \"$out\"", "node - <<'E' | tee out.txt\nconsole.log(`X`)\nE", "cat > a.md <<'E'\nX\nE\ncat > b.md <<'E'\nX\nE\nbash run.sh a.md b.md", "cat <<'E' > a.md 2>&1\nX\nE", "gh issue comment 1 --body-file - <<'E'\nX\nE", "if [ -f a ]; then cat >> a.md <<'E'\nX\nE\nfi", 'for i in 1 2; do cat >> a.md <<E\nX $i\nE\ndone', "f() { cat <<'E'\nX\nE\n}\nf > a.md", "(cd x && cat > a.md <<'E'\nX\nE\n)", "BODY=$(cat <<'E'\nX\nE\n)\ngh pr edit 7 --body \"$BODY\"", "jq -n --arg b \"$(cat <<'E'\nX\nE\n)\" '{body:$b}' > a.json", "cat <<'E' | gh pr edit 7 --body-file -\nX\nE", "grep -c x <<'E' || true\nX\nE", "cat > a.md <<'E'\nX\nE\nbash -x run.sh", "cat > a.md <<'E'\nX\nE\npwsh -NoProfile -File run.ps1", "cat > a.md <<'E'\nX\nE\nbash -c 'echo hi'", 'cat > a.md <<E\n$(date) X\nE', "cat >a.md <<'E' # it's a note\nX\nE"];
+const EVERYDAY_IN_POWERSHELL = ["$b = @'\nX\n'@\ngh pr create --title T --body $b", "@'\nX\n'@ | Set-Content a.md", "gh pr edit 7 --body @\"\nX, it's\n\"@", "if ($x) { $b = @'\nX\n'@ }", "Start-Job { Set-Content a.md @'\nX\n'@ }", "Invoke-Command -ScriptBlock { @'\nX\n'@ | Set-Content a.md }", "$a = 'a'#it's\n$b = @'\nX\n'@", 'foreach ($f in $l) { Add-Content $f @"\nX\n"@ }', "git commit -m @'\nX\n'@", "$b = @'\nX\n'@ # it's a note\n& git status", "$h = @{ a = @'\nX\n'@; b = 1 }", "[IO.File]::WriteAllText('a.md', @'\nX\n'@)", "$b = (@'\nX\n'@).Trim()", "function f { @'\nX\n'@ }\nf | Set-Content a.md"];
 const BASH_TOOL = ['claude', 'Bash']; const UNNAMED = [['claude', 'mcp__terminal__run_in_terminal'], ['codex', 'Bash']]; const POWERSHELL_TOOL = ['claude', 'PowerShell'];
 const commandsOf = (table, act) => Object.values(table).flatMap(([, forms]) => forms.map(form => form.replaceAll('X', act)));
 const answered = (ctx, readers, commands, wanted) => commands.flatMap(command => readers.filter(([host, tool_name]) => Boolean(hold.decide({ cwd: ctx.repo, tool_name, tool_input: { command } }, { ...ctx.options, host })?.deny) !== wanted).map(reader => `${reader.join('/')}: ${command.slice(0, 160)}`));
 
-for (const [name, table, readers] of [['bash', IN_BASH, [BASH_TOOL, ...UNNAMED]], ['either shell', IN_EITHER, UNNAMED], ['PowerShell', IN_POWERSHELL, [POWERSHELL_TOOL, ...UNNAMED]]]) {
+for (const [name, table, readers] of [['a document given to a shell', GIVEN_IN_BASH, [BASH_TOOL, ...UNNAMED]], ['a here-string given to a shell', GIVEN_IN_POWERSHELL, [POWERSHELL_TOOL, ...UNNAMED]], ['bash', IN_BASH, [BASH_TOOL, ...UNNAMED]], ['either shell', IN_EITHER, UNNAMED], ['PowerShell', IN_POWERSHELL, [POWERSHELL_TOOL, ...UNNAMED]]]) {
   test(`break list, ${name}: no place that takes text out of the commands hides a launch`, t => {
     assert.deepEqual(answered(context(t), readers, commandsOf(table, LAUNCH), true), []);
     for (const [place, [parent, forms]] of Object.entries(table)) assert.equal(parent.length, forms.length, place);
@@ -112,6 +152,35 @@ test('break list: the closing check refuses a close in the same bash forms', () 
 test('break list: the closing check refuses a close behind a here-string and a glued comment', () => {
   const forms = IN_POWERSHELL['layout: a # behind a here-string may open a comment'][1].map(form => form.replaceAll('X', CLOSE));
   assert.deepEqual(['PowerShell', 'exec_command'].flatMap(tool_name => forms.filter(command => !closure.issueClosureDecision({ tool_name, tool_input: { command } }, { guard })?.deny)), []);
+});
+test('break list: the closing check refuses a close in a document or a here-string given to a shell', () => {
+  const passed = (tools, commands) => tools.flatMap(tool_name => commands.filter(command => !closure.issueClosureDecision({ tool_name, tool_input: { command } }, { guard })?.deny).map(command => `${tool_name}: ${command}`));
+  assert.deepEqual([...passed(['Bash', 'exec_command'], commandsOf(GIVEN_IN_BASH, CLOSE)), ...passed(['PowerShell', 'exec_command'], commandsOf(GIVEN_IN_POWERSHELL, CLOSE))], []);
+});
+for (const [name, act] of [['a push to main', 'git push origin HEAD:main'], ['a merge', 'gh pr merge 5 --merge'], ['an API merge', 'gh api -X PUT repos/o/r/pulls/5/merge']]) {
+  test(`break list: ${name} in a document or a here-string given to a shell is refused`, t => {
+    const ctx = context(t);
+    assert.deepEqual([...answered(ctx, [BASH_TOOL], commandsOf(GIVEN_IN_BASH, act), true), ...answered(ctx, [POWERSHELL_TOOL], commandsOf(GIVEN_IN_POWERSHELL, act), true)], []);
+  });
+}
+test('break list: a commit signed by an agent, in a document given to a shell, is refused', () => {
+  const signed = 'git commit -m "Fix" -m "Co-Authored-By: Claude <noreply@anthropic.com>"';
+  assert.deepEqual(commandsOf(GIVEN_IN_BASH, signed).filter(command => !attributionRefusal(command, os.tmpdir())), []);
+});
+// Bash runs no act here, but the parent refuses each, and a wider reading must not let one by unsaid. A marker split over two lines is also
+// read as one that cannot be told, so what follows it is commands.
+test('break list: what follows a marker split over two lines still counts as commands', t => {
+  const forms = ["cat <<A\\\nB\n\"\nAB\ncat <<'C'\n`X`\nC", "true; cat <<A\\\nB; true\n\"\nAB\ncat <<'C'; true\n$(X)\nC", "cat <<A\\\nB\nq\nAB\ncat <<A\\\nB\n\"\nAB\ncat <<'C'\n$(X)\nC", "cat <<\\\nA > f\n\"it's\nA\ncat > g <<\"C\"\n`X`\nC"];
+  assert.deepEqual(answered(context(t), [BASH_TOOL, ...UNNAMED], forms.map(form => form.replaceAll('X', LAUNCH)), true), []);
+  assert.deepEqual(['Bash', 'exec_command'].flatMap(tool_name => forms.map(form => form.replaceAll('X', CLOSE)).filter(command => !closure.issueClosureDecision({ tool_name, tool_input: { command } }, { guard })?.deny)), []);
+});
+test('break list: the closing check still refuses a close in a document of a shell that a line as written shows', () => {
+  const forms = ['echo a\\\nsh <<A\nX\nA', 'true; echo a\\\nbash -c sh <<A; true\nX\nA', 'cat <<B; echo b\nq\nB\necho a\\\nsh <<A\nX\nA', "echo a\\\neval 'sh' <<A\nX # it's\nA"].map(form => form.replaceAll('X', CLOSE));
+  assert.deepEqual(['Bash', 'exec_command'].flatMap(tool_name => forms.filter(command => !closure.issueClosureDecision({ tool_name, tool_input: { command } }, { guard })?.deny)), []);
+});
+test('everyday commands with the same words in a document pass', t => {
+  const ctx = context(t);
+  assert.deepEqual([...answered(ctx, [BASH_TOOL, ...UNNAMED], EVERYDAY.map(form => form.replaceAll('X', LAUNCH)), false), ...answered(ctx, [POWERSHELL_TOOL], EVERYDAY_IN_POWERSHELL.map(form => form.replaceAll('X', LAUNCH)), false)], []);
 });
 test('break list: text that only prints, or stands in a document, passes beside them', t => {
   const ctx = context(t);

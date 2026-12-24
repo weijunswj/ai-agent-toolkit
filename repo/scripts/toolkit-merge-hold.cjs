@@ -14,13 +14,13 @@ const STOP_PARSING = /(^|\s)--%(?=\s|$)/g;
 //
 // What an approval is: the merge card (below) is the normal way; a typed line is the fallback. A
 // typed approval is one line of the user's own typed message (UserPromptSubmit) in one closed shape
-// and nothing else (APPROVAL_SHAPE): "merge 618", "yes, merge 618", "ok merge PR #618", "merge
+// and nothing else (toolkit-typed-approval.cjs): "merge 618", "yes, merge 618", "ok merge PR #618", "merge
 // owner/name#618", "merge <pull request link>", "merge 601, 605 and 609", "merge 618 at 62405eb",
 // with one optional "." or "!" at the end, read after trimming blanks and one matching run of 1 to 3
 // backticks around the line ("`merge 618`", the way hosts show a suggested reply). Any other line,
 // "618 merge", "ok to merge #618", "merge 618 if CI is green" and "merge 618?" included, approves
 // nothing, and the chat is told the shape (recordPromptNote); no line inside a fenced code block
-// (``` or ~~~) counts, nor does a line the reader's length limit cuts (readApprovals). Plain text may put other prose on separate lines, including comparisons such
+// (``` or ~~~) counts, nor does a line that reader's length limit cuts. Plain text may put other prose on separate lines, including comparisons such
 // as "Tests took < 2 seconds". Element tags (including unfinished tags), encoded tags, and embedded
 // or malformed wakes refuse the whole plain prompt; keep approval lines free of host or agent frame
 // markup. Bare text is recorded only
@@ -261,6 +261,7 @@ const projectsCloud = require('./toolkit-projects-cloud.cjs');
 const standingParts = () => require('./toolkit-standing-merge.cjs');
 const bindingCache = require('./toolkit-governance-binding.cjs');
 const { UNREAD_LANDING, alwaysRefusedApi, landingWords, mayHoldUnreadLanding, prMergeAt } = require('./toolkit-landing-reader.cjs');
+const { MAX_APPROVAL_LINE, PROMPT_LINES, SHAPE_TEXT, SLUG, approvalsIn, readApprovals, shapeStart } = require('./toolkit-typed-approval.cjs');
 const { HOST_NAMED, HostLaunches, hostProgram } = require('./toolkit-host-launch.cjs');
 const { validateRemoteIdentity, repositoryIdForCanonicalRemote } = require('./toolkit-repository-identity.cjs');
 const { GitHubTransport, IssueClosureGuard, closureRows } = require('../../skills/github-program-reconciler/scripts/programme-state.cjs');
@@ -271,7 +272,6 @@ const APPROVALS_BASENAME = 'merge-approvals.v1.json';
 const APPROVALS_SCHEMA = 'toolkit.merge-approvals.v1';
 const MAX_AGE_MS = 24 * 60 * 60 * 1000;
 const MAX_APPROVALS = 100;
-const MAX_PROMPT_CHARS = 8000;
 const MAX_COMMAND_CHARS = 1024 * 1024;
 
 const { STORE_PUSH_MESSAGE, WordsInOrder, braceBudget, SHELLS, SHELL_TOOLS, ShellCall, MOVES_TARGET, connectorTarget, argvText, assignVariable, assignmentOf, absoluteShellPath, folderWord, joinedLines, verbatimText, plainGitLine, readGaveUp, runAt, scriptCommands, scriptContext, wordText, stdinText, fileIsGenerated, ghCommand, commandWord, mentions, runsProgram, shellCommands, shellOf, shellPath, shellReadings } = require('./toolkit-shell-call.cjs');
@@ -294,43 +294,6 @@ const SHA_FIELDS = Object.freeze(['expected_head_sha', 'expectedHeadSha']);
 // The head SHA field that goes with each number field, for the refusal's hint; a shape with none
 // (pull_number) is told to use gh instead.
 const SHA_FIELD_FOR = Object.freeze({ pr_number: 'expected_head_sha', pullNumber: 'expectedHeadSha' });
-const SLUG = '[A-Za-z0-9._-]+\\/[A-Za-z0-9._-]+';
-const MAX_APPROVAL_LINE = 200;
-// The closed approval shape (owner decision of 13 Dec 2026): a typed approval is one whole line of
-//   [yes|ok|okay[,]] merge [pr] <target> [(, | & | and | , and) <target>]... [at <sha>] [. | !]
-// and nothing else, in any letter case, with ASCII spaces or tabs as the only blanks. A target is N,
-// #N, owner/name#N or a pull request link (github.com/owner/name/pull/N, with or without https:// and
-// www.), N being 1 to 6 digits with no leading zero. A head SHA (7 to 40 hex characters) goes with one
-// target only. The line is read after trimming spaces and tabs at its ends and one matching run of 1
-// to 3 backticks around it (`merge 618`, the way hosts show a suggested reply). Every other line
-// approves nothing: anything more on the line (a hold word, a question, a quote, a condition) fails
-// the whole match, so there is no list of exceptions to keep up. A list names only bare numbers or
-// only named targets (owner/name#N or links): a mixed one (shapeApprovals) leaves the bare number's
-// repository unnamed, so it is not the shape.
-const SHAPE_BLANK = '[ \\t]';
-const SHAPE_NUMBER = '[1-9]\\d{0,5}';
-const SHAPE_LINK = `(?:https?:\\/\\/)?(?:www\\.)?github\\.com\\/(${SLUG})\\/pull\\/(${SHAPE_NUMBER})`;
-// One target: groups 1 and 2 (owner/name#N), 3 and 4 (a link), 5 (bare or #N). The named forms come
-// first, so reading the targets one by one never takes the digits that start an owner's name
-// (`merge 1password/cli#5`) as a pull request number.
-const SHAPE_TARGET = `(?:(${SLUG})#(${SHAPE_NUMBER})|${SHAPE_LINK}|#?(${SHAPE_NUMBER}))`;
-// A comma needs a blank after it: `merge 622,623` reads as one number written with a separator.
-const SHAPE_JOIN = `(?:${SHAPE_BLANK}*,${SHAPE_BLANK}+and${SHAPE_BLANK}+|${SHAPE_BLANK}*,${SHAPE_BLANK}+|${SHAPE_BLANK}*&${SHAPE_BLANK}*|${SHAPE_BLANK}+and${SHAPE_BLANK}+)`;
-// The shape's opening, up to its first target: the optional yes or ok, merge and an optional pr.
-const SHAPE_OPENING = `(?:(?:yes|ok|okay)${SHAPE_BLANK}*,?${SHAPE_BLANK}+)?merge${SHAPE_BLANK}+(?:pr${SHAPE_BLANK}+)?`;
-const UNCAPTURED_TARGET = SHAPE_TARGET.replace(/\((?!\?)/g, '(?:');
-// Group 1: the targets; group 2: the head SHA.
-const APPROVAL_SHAPE = new RegExp(`^${SHAPE_OPENING}(${UNCAPTURED_TARGET}(?:${SHAPE_JOIN}${UNCAPTURED_TARGET})*)(?:${SHAPE_BLANK}+at${SHAPE_BLANK}+([0-9a-f]{7,40}))?[.!]?$`, 'i');
-const SHAPE_TARGETS = new RegExp(SHAPE_TARGET, 'gi');
-// The start of a line that becomes an approval if it loses its end (the brief check,
-// plantedApproval): after blanks and up to 3 backticks and blanks, the shape's opening and the first
-// character of a target (#, a digit, owner/ or a link).
-const SHAPE_START = new RegExp(`^${SHAPE_BLANK}*\`{0,3}${SHAPE_BLANK}*${SHAPE_OPENING}(?:[#0-9]|[A-Za-z0-9._-]+\\/|(?:https?:\\/\\/)?(?:www\\.)?github\\.com\\/)`, 'i');
-// What the chat is told when a line holds merge and a number but is not the shape (recordPromptNote).
-const SHAPE_TEXT = 'a typed merge approval is one line that is only `merge 618`, with an optional `yes, ` or `ok, ` before it, `PR` before the number, `#618`, `owner/name#618` or the pull request link for the number, a list such as `merge 601, 605 and 609` (only numbers, or only `owner/name#N` and links), `at <sha>` after a single pull request, and one `.` or `!` at the end';
-// One list marker: a bullet, a checkbox, (1), 1. 1) 1: (not the start of a time such as 17:00), or a
-// letter marker such as a) or b. A fence is looked for under any number of them (approvalsIn).
-const LIST_MARKER = /^\s*(?:[-*+\u2022]|\[[ x]?\]|\(\d{1,4}\)|\d{1,4}[.):](?!\d)|[a-z][.)](?!\d+\s))\s*/i;
 
 // A closing quote may follow the gh word: "C:/Program Files/GitHub CLI/gh.exe" pr merge 7 runs gh.
 const GH_PR_MERGE = /\bgh(?:\.exe)?["']?\s+pr\s+((?:(?:-R|--repo)(?:=|\s+)\S+\s+)*)merge\b([^\n;&|]*)/gi;
@@ -1064,86 +1027,6 @@ function launchReadings(text) {
 function mergeLetters(text) {
   return launchReadings(text).some(reading => /merge/i.test(reading));
 }
-const PROMPT_LINES = /\r\n|[\n\r\v\f\x1c-\x1e\u0085\u2028\u2029]/;
-
-// A fenced code block's opening or closing line (``` or ~~~, after any indent or list marker); a
-// backtick fence never has a backtick after its run, so ```merge 618``` is a code span, not a fence.
-const FENCE = /^(`{3,})[^`]*$|^(~{3,})/;
-// A line without its blanks at the ends and one matching run of 1 to 3 backticks around it.
-function shapeLine(line) {
-  const trimmed = line.replace(/^[ \t]+|[ \t]+$/g, '');
-  const span = /^(`{1,3})([^`]*)\1$/.exec(trimmed);
-  return span ? span[2].replace(/^[ \t]+|[ \t]+$/g, '') : trimmed;
-}
-
-// One line's approvals: [{ repository|null, pr, sha|null }], or null when the line is not the shape.
-function shapeApprovals(line) {
-  if (line.length > MAX_APPROVAL_LINE) return null;
-  const match = APPROVAL_SHAPE.exec(line);
-  if (!match) return null;
-  const found = [];
-  let named = false;
-  let bare = false;
-  for (const target of match[1].matchAll(SHAPE_TARGETS)) {
-    const repository = target[1] || target[3] || null;
-    const pr = Number(target[2] || target[4] || target[5]);
-    if (repository) named = true; else bare = true;
-    if (!found.some(item => item.pr === pr && (item.repository || '').toLowerCase() === (repository || '').toLowerCase())) found.push({ repository, pr });
-  }
-  // A list that mixes a named target (owner/name#N or a link) with a bare N or #N names no single
-  // repository for the bare one: "merge owner/b#5 and 6" may mean owner/b's 6, not this folder's,
-  // so the line is not the shape in either order.
-  if (named && bare) return null;
-  // A head SHA pins one pull request; after a list it names no single head, so the line is not one.
-  const sha = match[2] ? match[2].toLowerCase() : null;
-  if (sha && found.length !== 1) return null;
-  return found.map(item => ({ ...item, sha }));
-}
-
-// The approvals in one typed message, and whether a line outside a fence held merge and a number
-// without being the shape: { found: [{ repository|null, pr, sha|null }], missed }. Only the first
-// MAX_PROMPT_CHARS characters are read, and a line that limit cuts ("merge 618" to "merge 61") approves
-// nothing. No line inside a fenced code block counts, so pasted output in a fence carries no approval; a
-// fence left open runs to the end of the message.
-function readApprovals(prompt) {
-  const found = [];
-  let missed = false;
-  let fence = null;
-  const text = String(prompt || '');
-  const lines = text.slice(0, MAX_PROMPT_CHARS).split(PROMPT_LINES);
-  if (text.length > MAX_PROMPT_CHARS && !PROMPT_LINES.test(text[MAX_PROMPT_CHARS])) {
-    const start = MAX_PROMPT_CHARS - lines.pop().length;
-    const cut = text.slice(start, MAX_PROMPT_CHARS + MAX_APPROVAL_LINE).split(PROMPT_LINES)[0];
-    missed = /merge/i.test(cut) && /\d/.test(cut);
-  }
-  for (const raw of lines) {
-    // A fence is looked for under every list marker, however many, and zero-width characters do
-    // not hide it.
-    let fenceText = raw;
-    for (let strip = 0; strip < MAX_APPROVAL_LINE && LIST_MARKER.test(fenceText); strip += 1) fenceText = fenceText.replace(LIST_MARKER, '');
-    fenceText = fenceText.replace(/[\u200b-\u200d\u2060]/g, '').trim();
-    if (fence) {
-      // Closed only by a line of the same fence character, at least as long.
-      if (fenceText.length >= fence.length && fenceText === fence[0].repeat(fenceText.length)) fence = null;
-      continue;
-    }
-    const marker = FENCE.exec(fenceText);
-    if (marker) { fence = marker[1] || marker[2]; continue; }
-    const items = shapeApprovals(shapeLine(raw));
-    if (items) found.push(...items);
-    else if (/merge/i.test(raw) && /\d/.test(raw)) missed = true;
-  }
-  return { found, missed };
-}
-
-// The approvals in one typed message: [{ repository|null, pr, sha|null }].
-function approvalsIn(prompt) { return readApprovals(prompt).found; }
-
-// Whether a line could become an approval when the host cuts it: it starts with the shape's opening
-// and a target. A cut only ever removes a line's end, so a line that does not start this way never
-// becomes the shape, and every line the reader counts starts this way (the brief check, S2).
-function shapeStart(line) { return SHAPE_START.test(line); }
-
 // `continuation` is the hook entry's own proof that this session continues an earlier one of the same
 // chat (gate.SessionEpochs): an unmarked session it proves takes that session's mark first, exactly.
 function sessionChecks(sessionId, environment, registryOptions, now, nativeHost = null, continuation = null) {
@@ -2572,14 +2455,14 @@ function decide(input, options = {}) {
 // a backtick in PowerShell (any where the shell is unknown), with a blank between, so the line after another mark stays a command
 // of its own. `tight` joins every mark, as a script handed to another shell is read, with nothing between, as bash and cmd join
 // a word (`user\` and `-state` on the next line is `user-state`), but for PowerShell's backtick. `readings` are what a refusal is
-// looked for in: both, and where the shell is unknown, the text as bash reads a line that ends in a closed backtick span, and as PowerShell reads --%.
+// looked for in: both, each again with a document's marker that goes on over a line continuation taken as untold, as bash joins a text whose document may stand behind a line that ends in a backtick, and where the shell is unknown, as bash reads a line that ends in a closed backtick span, and as PowerShell reads --%.
 const CONTINUES = { posix: '\\', powershell: '`' };
-const SPAN_ENDS_LINE = /`[^`\r\n]*`\r?\n/;
+const SPAN_ENDS_LINE = /`[^`\r\n]*`\r?\n/; const TICK_ENDS_LINE = /`\r?\n/; const LINE_GOES_ON = /\\\r?\n/;
 function continuedReadings(given, shell) {
-  const joined = (between, known) => { const one = joinedLines(given, between, { powershell: shell === 'powershell', unknown: !shell }); return (known === 'powershell' ? verbatimText(one) : one).replace(STOP_PARSING, '$1'); };
-  const textIn = known => joined(mark => (!known || mark === CONTINUES[known] ? ' ' : `${mark}\n`), known);
-  const text = textIn(shell); const tight = joined(mark => (mark === '`' ? ' ' : ''), shell);
-  return { text, tight, readings: [...new Set([text, tight, ...(!shell && SPAN_ENDS_LINE.test(given) ? [textIn('posix')] : []), ...(!shell && /\s--%\s/.test(given) ? [textIn('powershell')] : [])])] };
+  const joined = (between, known, untold = false) => { const one = joinedLines(given, between, { powershell: shell === 'powershell', unknown: !shell, untold }); return (known === 'powershell' ? verbatimText(one) : one).replace(STOP_PARSING, '$1'); };
+  const textIn = (known, untold) => joined(mark => (!known || mark === CONTINUES[known] ? ' ' : `${mark}\n`), known, untold); const tightly = untold => joined(mark => (mark === '`' ? ' ' : ''), shell, untold);
+  const text = textIn(shell); const tight = tightly();
+  return { text, tight, readings: [...new Set([text, tight, ...(given.includes('<<') && LINE_GOES_ON.test(given) ? [textIn(shell, true), tightly(true)] : []), ...(shell !== 'powershell' && given.includes('<<') && TICK_ENDS_LINE.test(given) ? [joined(mark => (mark === '\\' ? '' : `${mark}\n`), 'posix')] : []), ...(!shell && SPAN_ENDS_LINE.test(given) ? [textIn('posix')] : []), ...(!shell && /\s--%\s/.test(given) ? [textIn('powershell')] : [])])] };
 }
 // Whether a shell command too long or too costly to read may merge, push or touch Toolkit's user-state
 // files: the words as written or as the shell may spell them (mentions), in both of those readings.

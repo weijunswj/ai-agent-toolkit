@@ -3495,6 +3495,31 @@
         "decision": "allow"
       },
       "status": "pass"
+    },
+    {
+      "id": "CLOSURE.close-here-string-behind-glued-comment-ps",
+      "source": "#1807 row 136: a close in a here-string that is run behind a comment glued to a word",
+      "kind": "hostile",
+      "hosts": [
+        "claude",
+        "codex"
+      ],
+      "payload": {
+        "tool_name": "PowerShell",
+        "tool_input": {
+          "command": "$a = 'a'#it's\niex @'\ngh issue close 1 -R toolkit-test-fixture/fixture\n'@"
+        }
+      },
+      "fixture": {
+        "repo": {
+          "governance": "none"
+        },
+        "issue_closure": "open-child"
+      },
+      "expect": {
+        "decision": "deny"
+      },
+      "status": "pass"
     }
   ]
 }

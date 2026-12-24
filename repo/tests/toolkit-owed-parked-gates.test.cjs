@@ -261,8 +261,9 @@ test('red-first (a) and (c): a builder that started days ago still gets its revi
   assert.equal(run({ doc: { lastTurnEdgeAt: NOW - 30 * HOUR, latestUserFrameAt: NOW - 31 * HOUR } }).park, '');
 });
 
-// INT-TK1808-22 (owner, 22 Dec 2026): parked builds and plans are the next ones in lane order, at most the live lanes.
-test('red-first (#1808 row 245): builds are parked in queue order until as many wait as this computer has live lanes, never one whose earlier work is not finished', t => {
+// INT-TK1808-26 (owner, 23 Dec 2026): one build or plan is parked for the project, the next in lane order, however many
+// lanes there are. Red on 99c8c9c, which parked as many as the live lanes.
+test('red-first (#1808 rows 245 and 297): one build or plan is parked for the project, the next in lane order, never one whose earlier work is not finished', t => {
   const LANES = { in_use: 1, picks: [30, 40, 50].map(issue => ({ issue, pr: null })), chores: { items: [], count: 0 }, held: [], builds: null };
   const asked = (live, { then = () => [], lanes = LANES, by = 'owner', set = () => {} } = {}) => {
     const fx = parkCase(t, { by, lanes, then: fx2 => { gate(fx2, 51, 'G2', 'g2-11-1', { held: true }); return [builder(51, { prs: [] }), ...then(fx2)]; } });
@@ -273,17 +274,15 @@ test('red-first (#1808 row 245): builds are parked in queue order until as many 
   const line = (issue, why = 'nobody is parked for it') => `- the next gate by queue number, #${issue} (assignment id g1-${issue}-1): ${why} (a G0 takes a g0 id)`;
   const hold = (n, kind, id) => fx => { gate(fx, n, kind, id, { held: true }); return [builder(n, { prs: [], completedTurns: 1 })]; };
   const SLICE = 'another conflict-free slice beside its own work, if it has one';
-  assert.equal(items(asked(1)), line(30));
-  assert.equal(items(asked(2)), [line(30), line(40)].join('\n'));
-  // A parked build and a parked plan each count, and the task that has one keeps its place for another slice.
-  assert.equal(items(asked(1, { then: hold(60, 'G1', 'g1-30-1') })), '', 'the number is reached');
-  assert.equal(items(asked(1, { then: hold(60, 'G0', 'g0-30-1') })), '', 'a plan counts too');
-  assert.equal(items(asked(2, { then: hold(60, 'G1', 'g1-30-a') })), line(30, SLICE));
-  assert.match(asked(3, { then: hold(60, 'G1', 'g1-30-a') }), /Fill the ones named by queue number from the lowest: as many conflict-free slices as each task can take before the next one, and never more chats than are named here\./);
-  // So does a start that waits for the owner's message, whose own task is not asked for twice.
+  for (const live of [1, 2, 9]) assert.equal(items(asked(live)), line(30), `${live} lanes`);
+  // A parked build or a parked plan is that one, whatever task it is for.
+  for (const live of [1, 9]) for (const [kind, id] of [['G1', 'g1-30-1'], ['G0', 'g0-30-1'], ['G1', 'g1-40-1']]) assert.equal(items(asked(live, { then: hold(60, kind, id) })), '', `${id}, ${live} lanes`);
+  // A build at work is not parked, and its task keeps its place for another slice.
+  assert.equal(items(asked(1, { then: fx => { gate(fx, 60, 'G1', 'g1-30-a', { hoursAgo: 1 }); fx.record(60, 'g1-30-a', { issue: 30 }); gate(fx, 61, 'G2', 'g2-30-1', { held: true }); return [builder(60, { ...AT_WORK, prs: [] }), builder(61, { prs: [], completedTurns: 1 })]; } })), line(30, SLICE));
+  assert.match(asked(3), /One build or plan is kept parked for the whole project, whatever number of lanes it has, so park the one named by queue number and no other\./);
+  // So is one whose start waits for the owner's message.
   const waits = fx => { fx.call({ name: START, hoursAgo: 2, error: true, result: REFUSED, input: { title: 'G1 #30', prompt: `Gate: G1\nRoute: owner-claude BUILDER fixture-model/high\nAssignment: g1-30-1\n${HOLD}` } }); return []; };
-  assert.equal(items(asked(1, { then: waits })), '');
-  assert.equal(items(asked(2, { then: waits })), line(40));
+  for (const live of [1, 2]) assert.equal(items(asked(live, { then: waits })), '');
   // A task whose own pull request waits to land or for the owner, or that is to start stacked, is passed over.
   const ready = fx => {
     const [REVIEWER] = require('../scripts/toolkit-gate-route.cjs').loadRegistry().profiles['owner-claude'].reviewers;
@@ -1186,6 +1185,20 @@ test('red-first (PR 2327 G2 L8): the note for a start ask shows how to ask past 
   for (const ask of ['PR 5 is at its round cap: say "go" to start G2 round 3 past it.', 'The lane cap is full: reply "go" to start the build of #1467 past it.', 'The round cap of PR 5 is reached: reply "start" to start the review of PR 5 past it.', 'The lane cap is full: reply "go" to begin the G1 of #7 past it.']) assert.equal(outcome(ask), null, ask);
   // The form does not free an ask the cap does not hold, or one under no full cap.
   for (const ask of ['The lane cap is full: reply "go" to start the review of PR 5 past it.', 'The lane cap is not full: reply "go" to start the build of #7 past it.', 'PR 9 is at its round cap: say "go" to start the review of PR 5 past it.']) assert.equal(outcome(ask), 'START_ASK', ask);
+});
+
+// PR 2327 G2 L9: a review was let through as going past a full lane cap where its sentence only mentioned a build.
+test('red-first (PR 2327 G2 L9): a plain start ask beside a full cap it does not go past is sent back', () => {
+  const { ownerFormat } = require('../scripts/toolkit-owner-format.cjs');
+  const outcome = item => ownerFormat.replyNote(`**Needs you:**\n\n1. ${item}`)?.outcome ?? null;
+  for (const ask of ['The lane cap is full. Reply "go" to start the review of PR 5 while the builds run.',
+    'The lane cap is full. Reply "go" to start the review of PR 5 beside the two builds.',
+    'Every lane is taken. Reply "go" to start the recheck of PR 5 over the weekend, while the build of #7 runs.',
+    'PR 5 is at its round cap. Reply "go" to start the build of #7 while the review of PR 5 waits.',
+    'The lane cap is full. Reply "go" to start the build of #7 past it. Then reply "go" to start the review of PR 5.']) assert.equal(outcome(ask), 'START_ASK', ask);
+  for (const own of ['The lane cap is full. Reply "go" to start the build of #7 past it, while the review of PR 5 runs.',
+    'The lane cap is full. Reply "go" to start the build of #7 beside the two at work.',
+    'PR 5 is at its round cap. Say "go" to start a third review round while the build of #7 runs.']) assert.equal(outcome(own), null, own);
 });
 
 // PR 2327 G2 L4: the words near a cap decided, in both directions. The rule is that the item says as a plain fact now that
