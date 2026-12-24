@@ -120,6 +120,7 @@ function claudeSpawnParts(executable, args = [], options = {}) {
     command: options.comspec || process.env.ComSpec || 'cmd.exe',
     args: ['/d', '/s', '/v:off', '/c', `"${commandLine}"`],
     shell: false,
+    wrapped: true, // cmd.exe runs the file, and the program that file starts does the work
     windowsVerbatimArguments: true,
     raw_executable: command,
   };
