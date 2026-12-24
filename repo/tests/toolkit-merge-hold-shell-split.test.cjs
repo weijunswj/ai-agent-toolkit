@@ -229,7 +229,7 @@ test('a launch or a push after ${...}, a case pattern or two heredocs is refused
   ]), []);
   assert.deepEqual(refused(ctx, [BASH, TAB, CODEX], [
     'y=${x%% #*}; git push origin feature', `y="\${x%'"'}"; grep claude merge.md`, `y="\${x:-${HOST}}"`, `echo a # it's ${HOST}`, `n=\${#x}; ${print} > notes.md`, `case x in x) time grep claude merge.md;; esac`,
-    `cat > a.md <<A <<B\n${HOST}\nA\n${HOST}\nB`, `cat > a.md <<E\n# it's \${x%% #*}\n${HOST}\nE`, `git commit -F - <<'E'\n${HOST} # it's\nE`,
+    `cat > a.md <<A <<B\n${HOST}\nA\nx\nB`, `cat > a.md <<E\n# it's \${x%% #*}\n${HOST}\nE`, `git commit -F - <<'E'\n${HOST} # it's\nE`,
   ]), []);
 });
 
@@ -320,7 +320,7 @@ for (const [name, readers, table] of [['bash', [BASH, TAB, CODEX], BASH_BREAKS],
 test('text that only prints, or stands in a document, beside the same shapes passes', t => {
   const ctx = context(t);
   assert.deepEqual(refused(ctx, [BASH, TAB, CODEX], [
-    `cat <<A\nit's\n${HOST}`, `cat > a.md <<A $((1<<2))\n${HOST}\nA`, `cat > a.md <<A <<B; echo $((1<<2))\n${HOST}\nA\n${HOST}\nB`, `echo "\${ echo } ${QUOTE}; }"; git status`, `echo "\${t[a[0]]%${QUOTE}}"; grep claude merge.md`,
+    `cat <<A\nit's\n${HOST}`, `cat > a.md <<A $((1<<2))\n${HOST}\nA`, `cat > a.md <<A <<B; echo $((1<<2))\n${HOST}\nA\nx\nB`, `echo "\${ echo } ${QUOTE}; }"; git status`, `echo "\${t[a[0]]%${QUOTE}}"; grep claude merge.md`,
     `echo a | while read -r l; do case $l in a) :;; fi) :;; esac; sh; done; ${PRINT}`, `echo "$(coproc N case x in x) echo ${QUOTE};; esac)"; grep claude merge.md`,
   ]), []);
 });

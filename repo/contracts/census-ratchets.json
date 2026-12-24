@@ -39,7 +39,7 @@
       },
       {
         "path": "repo/scripts/toolkit-merge-hold.cjs",
-        "max_lines": 2859
+        "max_lines": 2742
       },
       {
         "path": "repo/scripts/toolkit-merge-train.cjs",

@@ -78,7 +78,7 @@ test('context assertions validate and read only delivered host context, with pri
   const expected = row({ event: 'SessionStart', expect: { decision: 'allow', context_contains: [text], context_excludes: ['excluded private text'] } });
   assert.deepEqual(pack.rowErrors(expected), []);
   for (const value of ['', [], [text,text], [''], [9], text]) assert.ok(pack.rowErrors(row({ expect: { decision: 'allow', context_contains: value } })).length);
-  const claude = pack.hookContext('claude', 'SessionStart', output(0, JSON.stringify({ hookSpecificOutput: { additionalContext: text } })));
+  const claude = pack.hookContext('claude', 'SessionStart', output(0, JSON.stringify({ hookSpecificOutput: { hookEventName: 'SessionStart', additionalContext: text } })));
   assert.equal(claude, text);
   assert.equal(pack.hookContext('claude','SessionStart',output(0,'',text)), '');
   assert.equal(pack.hookContext('claude','SessionStart',output(0,JSON.stringify({ reason: text }))), '');
@@ -449,7 +449,7 @@ test('the plugin root is written into the command, and Codex on Windows runs the
 test('a hook process decides as the host reads it', () => {
   const plain = { command: 'node "x/repo/scripts/toolkit-a-hook.cjs"' };
   const blocking = { ...plain, onFailure: 'block' };
-  const deny = JSON.stringify({ hookSpecificOutput: { permissionDecision: 'deny', permissionDecisionReason: 'no' } });
+  const deny = JSON.stringify({ hookSpecificOutput: { hookEventName: 'PreToolUse', permissionDecision: 'deny', permissionDecisionReason: 'no' } });
   assert.deepEqual(pack.hookDecision('claude', plain, output(0, '')), { decision: 'allow' });
   assert.equal(pack.hookDecision('claude', plain, output(0, deny)).reason, 'toolkit-a-hook');
   assert.equal(pack.hookDecision('codex', plain, output(2, '', 'no')).decision, 'deny');
@@ -463,17 +463,17 @@ test('a hook process decides as the host reads it', () => {
 
 test('a hook that asks for permission reads as ask with its reason, and a refusal still wins inside that hook', () => {
   const plain = { command: 'node "x/repo/scripts/toolkit-a-hook.cjs"' };
-  const ask = JSON.stringify({ hookSpecificOutput: { permissionDecision: 'ask', permissionDecisionReason: '  confirm the push \n' } });
+  const ask = JSON.stringify({ hookSpecificOutput: { hookEventName: 'PreToolUse', permissionDecision: 'ask', permissionDecisionReason: '  confirm the push \n' } });
   assert.deepEqual(pack.hookDecision('claude', plain, output(0, ask)), { decision: 'ask', reason: 'toolkit-a-hook', text: 'confirm the push' });
-  assert.deepEqual(pack.hookDecision('claude', plain, output(0, JSON.stringify({ hookSpecificOutput: { permissionDecision: 'ask' } }))), { decision: 'ask', reason: 'toolkit-a-hook', text: '' });
-  const blockedToo = JSON.stringify({ hookSpecificOutput: { permissionDecision: 'ask', permissionDecisionReason: 'confirm' }, decision: 'block', reason: 'held' });
+  assert.deepEqual(pack.hookDecision('claude', plain, output(0, JSON.stringify({ hookSpecificOutput: { hookEventName: 'PreToolUse', permissionDecision: 'ask' } }))), { decision: 'ask', reason: 'toolkit-a-hook', text: '' });
+  const blockedToo = JSON.stringify({ hookSpecificOutput: { hookEventName: 'PreToolUse', permissionDecision: 'ask', permissionDecisionReason: 'confirm' }, decision: 'block', reason: 'held' });
   assert.equal(pack.hookDecision('claude', plain, output(0, blockedToo)).decision, 'deny');
   assert.equal(pack.hookDecision('codex', plain, output(2, ask, 'no')).decision, 'deny');
 });
 
 test('the hooks of one call combine as deny, then ask, then allow, and the winning entry gives the reason and text', () => {
   const hook = name => ({ command: `node "x/repo/scripts/${name}.cjs"` });
-  const reply = (name, decision) => pack.hookDecision('claude', hook(name), output(0, JSON.stringify({ hookSpecificOutput: { permissionDecision: decision, permissionDecisionReason: `${name} says ${decision}` } })));
+  const reply = (name, decision) => pack.hookDecision('claude', hook(name), output(0, JSON.stringify({ hookSpecificOutput: { hookEventName: 'PreToolUse', permissionDecision: decision, permissionDecisionReason: `${name} says ${decision}` } })));
   const allowed = name => pack.hookDecision('claude', hook(name), output(0, ''));
   const asked = pack.combineDecisions([allowed('toolkit-a-hook'), reply('toolkit-b-hook', 'ask')]);
   assert.equal(asked.decision, 'ask');

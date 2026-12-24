@@ -14,15 +14,19 @@ const KEEPER = [
   "const parent = Number(process.env.FAKE_KEEPER_PARENT);",
   "const answer = process.env.FAKE_KEEPER_ANSWER || '';",
   "const gone = () => { try { process.kill(parent, 0); return false; } catch (error) { return error.code === 'ESRCH'; } };",
+  "const log = process.env.FAKE_KEEPER_LOG;",
+  "process.on('exit', () => { try { require('node:fs').appendFileSync(log, 'exit ' + process.pid + '\\n'); } catch {} });",
+  "setInterval(() => { if (require('node:fs').existsSync(log + '.stop')) process.exit(0); }, 50);",
   "const poll = setInterval(() => { if (!gone()) return; clearInterval(poll); if (answer) process.stdout.write(answer + '\\n'); }, 10);",
 ].join('\n');
 
 // Starts the keeper and returns its pid. `answer` is the line to write once this process has exited;
-// with none, the keeper only holds the pipes. The caller exits after logging the pid.
-function spawnKeeper({ answer = '', cwd } = {}) {
+// with none, the keeper only holds the pipes. The caller exits after logging the pid. The keeper ends when
+// `<log>.stop` appears (stop-fakes.cjs) and logs its exit.
+function spawnKeeper({ answer = '', cwd, log }) {
   const keeper = spawn(process.execPath, ['-e', KEEPER], {
     cwd, detached: true, stdio: ['ignore', 'inherit', 'inherit'], windowsHide: true,
-    env: { ...process.env, FAKE_KEEPER_PARENT: String(process.pid), FAKE_KEEPER_ANSWER: answer },
+    env: { ...process.env, FAKE_KEEPER_PARENT: String(process.pid), FAKE_KEEPER_ANSWER: answer, FAKE_KEEPER_LOG: log },
   });
   keeper.unref();
   return keeper.pid;

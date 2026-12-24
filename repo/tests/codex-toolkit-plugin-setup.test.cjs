@@ -1207,7 +1207,7 @@ test('native plugin setup restores config bytes and holds its journal when Codex
   const fakeCodex = writeFakeCodex(codexHome, { rejectConfigLoad: true });
   const file = path.join(codexHome, 'config.toml');
   const before = fs.existsSync(file) ? fs.readFileSync(file) : null;
-  const result = runSetupWrite(codexHome, fakeCodex, { timeout: 20000 });
+  const result = runSetupWrite(codexHome, fakeCodex);
   assert.equal(result.status, 1, result.stderr || result.stdout);
   assert.match(result.stderr, /Codex rejected config.toml/);
   assert.match(result.stderr, /previous file was restored exactly|setup-created file was removed/);

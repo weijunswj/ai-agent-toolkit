@@ -8,6 +8,7 @@
 // cannot keep a fixture busy on Windows.
 // Self-exit modes (after 15 s): hang, answer-stay, garbled, answer-orphan, hang-orphan.
 // The keeper exits after 10 s. An exit <pid> log line records a fake that ends on its own.
+// Any mode ends when <log>.stop appears (stop-fakes.cjs).
 // A test waiting longer than about 10 s in these modes sees an exit (code 0) rather than a timeout.
 const fs = require('node:fs');
 const path = require('node:path');
@@ -23,6 +24,7 @@ const log = line => fs.appendFileSync(logFile, `${line}\n`);
 process.on('exit', () => { try { log(`exit ${process.pid}`); } catch {} });
 log(`pid ${process.pid}`);
 log(`argv ${process.argv.slice(2).join(' ')}`);
+setInterval(() => { if (fs.existsSync(`${logFile}.stop`)) process.exit(0); }, 50).unref();
 const SELF_EXIT_MODES = ['hang', 'answer-stay', 'garbled', 'answer-orphan', 'hang-orphan'];
 if (SELF_EXIT_MODES.includes(spec.mode)) {
   setTimeout(() => process.exit(0), 15000).unref();
@@ -31,7 +33,7 @@ if (spec.mode === 'hang' || spec.mode === 'garbled') setInterval(() => {}, 1000)
 if (spec.mode === 'answer-stay') { process.on('SIGTERM', () => {}); setInterval(() => {}, 1000); }
 // answer-orphan's keeper writes the answer once this fake has exited (orphan-keeper.cjs).
 function orphan(answer) {
-  log(`keeper ${spawnKeeper({ answer, cwd: outside })}`);
+  log(`keeper ${spawnKeeper({ answer, cwd: outside, log: logFile })}`);
   process.exit(0);
 }
 const send = message => process.stdout.write(`${JSON.stringify(message)}\n`);

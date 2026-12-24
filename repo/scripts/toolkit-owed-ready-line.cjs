@@ -149,13 +149,27 @@ function firstClosing(turn, turns, launch) {
 // build, so parallel builders on a task keep their own lines (G2 M2). Where parked chats of the task do not say which
 // build they are for, the line says so and names none. Null for no ready turn, and for a builder whose every pull request
 // is merged or closed, whose turn is then an ordinary result;
-// else `item`, null once a matched next gate started or got its go-ahead after the return, once a programme
+// else its items, none once a matched next gate started or got its go-ahead after the return, once a programme
 // record here consumed it, or when the owner said No to the start made for it. Its `tell(prs)` words the line for the pull
 // requests still open, for a caller that read them live.
+//
+// It is judged for each of the builder's pull requests on its own, since one may be at review while the next waits
+// (#1808 row 287). One whose review has its go-ahead and gave no verdict yet (`gates.atWork`) names no other review: at
+// most `NEW_HEAD` says once that the review at work needs the new head, where that head is known to be this pull
+// request's and nobody gave it to that review. On 23 Dec 2026 a builder that merged main while its first review ran was
+// called ready again, and its recheck was named as next.
+//
+// Returns { items, settles, again }: `settles` the pull requests (or true for all) whose next gate this line says
+// enough about, so none is asked to be parked for them; `again(landing)` judges it once more with a live read of the
+// pull requests (`landing`), where that may change it.
+const NEW_HEAD = 'Send each review named the new head now, as a message (`Job: PR <n> at <full head SHA>`), which an open chat takes in any turn. Start and wake no other review of that pull request while this one is at work.';
+// The commits a text names, so a review that was given a head is not told of it again.
+const commitsIn = text => [...String(text ?? '').matchAll(/\b[0-9a-f]{7,40}\b/g)].map(match => match[0]);
 // The states of a pull request whose work is over.
 const OVER = new Set(['MERGED', 'CLOSED']);
 const NEXT_GATE = Object.freeze({ G1: { next: 'G2', asks: ['READY_FOR_G2', 'ACCEPT'] }, G0: { next: 'G1', asks: ['PLAN_READY', 'ACCEPT'] } });
-function readyLine({ entry, launch, turns, quiet, transcript, own, cover, gates }) {
+function readyLine(given) {
+  const { entry, launch, turns, quiet, transcript, own, cover, gates, landing = null } = given;
   const gate = NEXT_GATE[launch.gate];
   const task = taskOf(launch.assignment);
   const carries = item => item.text.includes('```toolkit-return');
@@ -169,7 +183,6 @@ function readyLine({ entry, launch, turns, quiet, transcript, own, cover, gates 
   const shown = entry.prs.filter(pr => pr.repo === own);
   const prs = [...new Set(shown.filter(pr => !OVER.has(pr.state)).map(pr => pr.number))];
   if (shown.length && !prs.length) return null;
-  const next = gates.nextOf(launch, prs);
   const ours = gates.ours(launch);
   // A `return --consume <id>` record naming exactly this return (never a longer id that starts with it).
   const consumes = command => {
@@ -177,26 +190,59 @@ function readyLine({ entry, launch, turns, quiet, transcript, own, cover, gates 
     return words.includes('return') && words.some((word, index) => word === `--consume=${block.return_id}` || (word === '--consume' && words[index + 1] === block.return_id));
   };
   const consumed = transcript.records.some(record => record.at > since && consumes(record.command));
+  if (consumed) return { items: [], settles: true };
+  const all = gates.nextOf(launch, prs, landing);
+  // Each pull request on its own; a plan, or a build that shows none yet, is one piece of work (null).
+  const each = launch.gate === 'G1' && prs.length ? prs : [null];
   // A start of the next gate that waits for the owner's next message covers it too (#2069 S2).
-  if (consumed || next.some(item => !item.held && (item.goAheadAt ?? item.at) > since) || cover?.next(gate.next, task, prs, since, ours)) return { item: null, started: !consumed };
-  // A launch still held waits for its go-ahead whenever it was made (a review parked beside its builder).
-  const parked = gates.turnOf(next);
-  const unsure = parked ? [] : gates.unmatched(launch);
-  // One the owner said No to is never asked for again: the work that now waits on it is said once.
-  const refused = parked || unsure.length ? null : cover?.refused(gate.next, task, prs, { since: launch.at, served: next.length > 0, sole: at => gates.soleTask(at), ours });
-  if (unsure.length) gates.spareFor(launch);
-  const name = launch.gate === 'G1' ? 'review' : 'build';
-  const state = parked ? `its ${name} ${parked.title || '(no title)'} (session_id ${parked.session}) is parked with no go-ahead`
-    : unsure.length ? `no ${launch.gate === 'G1' ? 'reviewer' : 'builder'} matched: ${unsure.length === 1 ? `1 ${name} of #${task} is parked and does not say` : `${unsure.length} ${name}s of #${task} are parked and none says`} which ${launch.gate === 'G1' ? 'build' : 'plan'} it is for. Read ${unsure.length === 1 ? 'its brief and send it the go-ahead if it is for this one' : 'their briefs and send the go-ahead to the one for this'}, else start one whose Task line says \`${launch.gate === 'G1' ? 'built' : 'planned'} by ${assignmentId(launch.assignment)}\``
-    : `its ${name} has not started`;
-  const work = numbers => (numbers.length ? `PR ${numbers.map(number => `#${number}`).join(', ')} (#${task})` : `#${task}${gates.madeBy(launch)}`);
-  const tell = numbers => {
-    const what = launch.gate === 'G1' ? `${work(numbers)} is ready for review at ${block.at_head.slice(0, 7)}` : `#${task}'s plan is ready (${block.return_id})`;
-    return { text: `${what}; ${refused ? `the owner said no to its ${name}'s start` : state}`, ...(refused ? {} : { name: parked || unsure.length ? null : `the ${name} of ${work(numbers)}`, covers: launch.gate === 'G1' ? numbers.map(number => `${number}:${block.at_head}`) : [] }) };
-  };
-  const key = `${entry.session}:${block.return_id}:${block.at_head || ''}`;
-  if (refused) return { item: { key: `${refused.kind}:${key}`, section: refused.kind, daily: false, ...tell(prs), prs, tell }, started: false };
-  return { item: { key: `ready:${key}:${parked ? parked.session : unsure.length ? 'unmatched' : ''}`, section: 'ready', parked: Boolean(parked) || unsure.length > 0, unmatched: unsure.length > 0, ...tell(prs), prs, tell, builder: entry.session, since } };
+  const begun = number => all.some(item => !item.held && (item.goAheadAt ?? item.at) > since && gates.isFor(item, number)) || cover?.next(gate.next, task, number === null ? prs : [number], since, ours);
+  const open = each.filter(number => !begun(number));
+  if (!open.length) return { items: [], settles: [] };
+  const atWork = new Map(launch.gate === 'G1' ? open.map(number => [number, gates.atWork(all, number, landing)]).filter(([, review]) => review) : []);
+  // The head GitHub shows on a pull request, or null where it was not read.
+  const headOf = number => (landing?.open || []).find(pr => pr.number === number)?.head_sha ?? null;
+  // Beside one at review, another waits only where a return handed over the head it has now, or that head is not known.
+  const handedOver = number => { const head = headOf(number); return head === null || turns.some(item => carries(item) && (found => gate.asks.includes(found?.verdict_requested) && found.at_head === head)(parseReturnBlock(item.text).entry)); };
+  const rest = open.filter(number => !atWork.has(number) && (open.length === each.length && !atWork.size || handedOver(number)));
+  const told = [...atWork].filter(([number, review]) => {
+    const head = headOf(number);
+    if (head === null ? each.length > 1 : head !== block.at_head) return false;
+    const given = commit => block.at_head.startsWith(commit);
+    const before = item => carries(item) && item.lastAt <= (review.goAheadAt ?? review.at) && parseReturnBlock(item.text).entry?.at_head === block.at_head;
+    return !review.commits.some(given) && !turns.some(before) && !transcript.messages.some(message => review.names.includes(message.target) && message.commits.some(given));
+  });
+  const news = told.map(([number, review]) => {
+    const tell = () => ({ text: `${number === null ? `#${task}` : `PR #${number} (#${task})`} was handed over at ${block.at_head.slice(0, 7)} while its review ${review.title || '(no title)'} (session_id ${review.session}) is at work, and that review was not given this head` });
+    return { key: `newhead:${number}:${block.at_head}:${review.session}`, section: 'newhead', daily: false, ...tell(), covers: number === null ? [] : [`${number}:${block.at_head}`], prs: number === null ? [] : [number], tell, builder: entry.session, since };
+  });
+  const again = !landing && (atWork.size || open.length < each.length) ? { again: read => readyLine({ ...given, landing: read }) } : {};
+  if (!rest.length) return { items: news, settles: [], ...again };
+  const line = lineFor(rest[0] === null ? prs : rest);
+  return { items: [...line.items, ...news], settles: rest.length === each.length ? true : rest, ...again };
+
+  // The line for the pull requests `prs`, whose next gate has not started.
+  function lineFor(prs) {
+    const next = gates.nextOf(launch, prs, landing);
+    // A launch still held waits for its go-ahead whenever it was made (a review parked beside its builder).
+    const parked = gates.turnOf(next);
+    const unsure = parked ? [] : gates.unmatched(launch);
+    // One the owner said No to is never asked for again: the work that now waits on it is said once.
+    const refused = parked || unsure.length ? null : cover?.refused(gate.next, task, prs, { since: launch.at, served: next.length > 0, sole: at => gates.soleTask(at), ours });
+    if (unsure.length) gates.spareFor(launch);
+    gates.wakes(parked ? [parked] : unsure);
+    const name = launch.gate === 'G1' ? 'review' : 'build';
+    const state = parked ? `its ${name} ${parked.title || '(no title)'} (session_id ${parked.session}) is parked with no go-ahead`
+      : unsure.length ? `no ${launch.gate === 'G1' ? 'reviewer' : 'builder'} matched: ${unsure.length === 1 ? `1 ${name} of #${task} is parked and does not say` : `${unsure.length} ${name}s of #${task} are parked and none says`} which ${launch.gate === 'G1' ? 'build' : 'plan'} it is for. Read ${unsure.length === 1 ? 'its brief and send it the go-ahead if it is for this one' : 'their briefs and send the go-ahead to the one for this'}, else start one whose Task line says \`${launch.gate === 'G1' ? 'built' : 'planned'} by ${assignmentId(launch.assignment)}\``
+      : `its ${name} has not started`;
+    const work = numbers => (numbers.length ? `PR ${numbers.map(number => `#${number}`).join(', ')} (#${task})` : `#${task}${gates.madeBy(launch)}`);
+    const tell = numbers => {
+      const what = launch.gate === 'G1' ? `${work(numbers)} is ready for review at ${block.at_head.slice(0, 7)}` : `#${task}'s plan is ready (${block.return_id})`;
+      return { text: `${what}; ${refused ? `the owner said no to its ${name}'s start` : state}`, ...(refused ? {} : { name: parked || unsure.length ? null : `the ${name} of ${work(numbers)}`, covers: launch.gate === 'G1' ? numbers.map(number => `${number}:${block.at_head}`) : [] }) };
+    };
+    const key = `${entry.session}:${block.return_id}:${block.at_head || ''}`;
+    if (refused) return { items: [{ key: `${refused.kind}:${key}`, section: refused.kind, daily: false, ...tell(prs), prs, tell }] };
+    return { items: [{ key: `ready:${key}:${parked ? parked.session : unsure.length ? 'unmatched' : ''}`, section: 'ready', parked: Boolean(parked) || unsure.length > 0, unmatched: unsure.length > 0, ...tell(prs), prs, tell, builder: entry.session, since }] };
+  }
 }
 
-module.exports = Object.freeze({ NEXT_GATE, assignmentId, firstClosing, launchPrs, messagePrs, noWork, plainPrs, readyLine, reports, standing, statedPrs, taskLine, taskOf, trainOf });
+module.exports = Object.freeze({ NEW_HEAD, NEXT_GATE, assignmentId, commitsIn, firstClosing, launchPrs, messagePrs, noWork, plainPrs, readyLine, reports, standing, statedPrs, taskLine, taskOf, trainOf });

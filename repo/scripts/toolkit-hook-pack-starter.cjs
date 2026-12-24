@@ -21,7 +21,8 @@ class HookStarter {
   constructor({ thread = () => new Worker(__filename), lateMs = LATE_MS } = {}) { this.#newThread = thread; this.#lateMs = lateMs; }
 
   // One process: { file, args, input, env, cwd, timeout } to { status, stdout, stderr }, where a null
-  // status means it was stopped at its timeout. Rejects when it could not be started or its answer is lost.
+  // status means it was stopped at its timeout, or ended by the `signal` beside it. Rejects when it could not be
+  // started or its answer is lost.
   start({ file, args, input, env, cwd, timeout }) {
     return new Promise((resolve, reject) => {
       const id = this.#next++;
@@ -74,7 +75,7 @@ function runProcess({ file, args, input, env, cwd, timeout }) {
     child.stdout.setEncoding('utf8'); child.stderr.setEncoding('utf8');
     child.stdout.on('data', chunk => { stdout += chunk; });
     child.stderr.on('data', chunk => { stderr += chunk; });
-    child.on('close', code => { clearTimeout(timer); resolve({ status: stopped ? null : code, stdout, stderr }); });
+    child.on('close', (code, signal) => { clearTimeout(timer); resolve({ status: stopped ? null : code, stdout, stderr, ...(signal && !stopped ? { signal } : {}) }); });
     child.stdin.on('error', () => {});
     try { child.stdin.end(input); } catch (error) { clearTimeout(timer); stopTree(child); throw error; }
   });

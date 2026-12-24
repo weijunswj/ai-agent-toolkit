@@ -61,10 +61,10 @@ class ClaudeChats {
     try {
       const record = this.#record(session);
       if (!record || record.isArchived === true) return null;
-      const hook = require('./toolkit-owed-check-hook.cjs');
+      const { SideTranscripts, sideTurns } = require('./toolkit-side-turns.cjs');
       const projects = path.join(this.#env.CLAUDE_CONFIG_DIR || path.join(this.#deps.home || os.homedir(), '.claude'), 'projects');
       const ids = [record.lastAssistantCliSessionId, record.cliSessionId].map(String).filter(id => /^[0-9a-f-]{36}$/i.test(id));
-      const found = new hook.SideTranscripts(path.join(projects, '-', '-')).find([...new Set(ids)]);
+      const found = new SideTranscripts(path.join(projects, '-', '-')).find([...new Set(ids)]);
       const tail = found && require('./toolkit-transcript-tail.cjs').readTail(found.file, TAIL_BYTES);
       const rows = (tail?.entries || []).filter(row => row.isSidechain !== true && ['user', 'assistant'].includes(row.type) && Number.isFinite(timeOf(row.timestamp)));
       const last = rows.findLast(row => row.type === 'assistant');
@@ -75,7 +75,7 @@ class ClaudeChats {
       const asks = asksNow(rows);
       // The app stamps a turn's edge as it starts too, so what the chat did is read up to now, never up to that edge.
       const between = Number(record.lastTurnEdgeAt) >= Number(record.latestUserFrameAt || 0);
-      if (between && asks !== 'question' && handedOver(hook.sideTurns(found.file, found.id, -Infinity, Infinity)?.turns || [], role)) return { stopped: { why: 'returned', at: isoOf(lastAt) } };
+      if (between && asks !== 'question' && handedOver(sideTurns(found.file, found.id, -Infinity, Infinity)?.turns || [], role)) return { stopped: { why: 'returned', at: isoOf(lastAt) } };
       if (asks) return { stopped: { why: 'owner', at: isoOf(lastAt) } };
       if (between && tail.complete && this.#parked(rows)) return { stopped: { why: 'parked', at: isoOf(lastAt) } };
       return { seen: timeOf(rows.at(-1).timestamp) };
