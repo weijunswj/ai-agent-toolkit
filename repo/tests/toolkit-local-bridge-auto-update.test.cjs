@@ -240,6 +240,10 @@ test('the update notice lists the changelog titles between the versions and the 
   assert.doesNotMatch(big, /global rules changed/);
 });
 
+// Stand-ins for the owner reader: no program runs, or only this one does.
+const noneRuns = { liveness: () => 'dead' };
+const onlyThisRuns = { liveness: ({ pid }) => (pid === process.pid ? 'alive' : 'dead') };
+
 test('the tree-moving marker makes a reader wait, and a stale, dead or missing one does not', (t) => {
   const root = tmpRoot(t);
   assert.equal(marker.waitForSteadyTree(root, { timeoutMs: 0 }), true, 'no marker');
@@ -257,9 +261,9 @@ test('the tree-moving marker makes a reader wait, and a stale, dead or missing o
   // The writer finishing mid-wait releases the reader.
   let polls = 0;
   assert.equal(marker.waitForSteadyTree(root, { timeoutMs: 1000, sleep: () => { polls += 1; if (polls === 2) fs.rmSync(marker.markerPath(root)); } }), true);
-  // A writer that has exited, or a marker older than the stale age, does not hold anyone.
+  // A writer that has exited, or an old marker that does not say when its program started, does not hold anyone.
   fs.writeFileSync(marker.markerPath(root), JSON.stringify({ pid: 999999 }));
-  assert.equal(marker.waitForSteadyTree(root, { timeoutMs: 0, alive: () => false }), true);
+  assert.equal(marker.waitForSteadyTree(root, { timeoutMs: 0, owners: noneRuns }), true);
   fs.writeFileSync(marker.markerPath(root), JSON.stringify({ pid: process.pid }));
   assert.equal(marker.waitForSteadyTree(root, { timeoutMs: 0, now: () => Date.now() + marker.STALE_MS + 1000 }), true);
 });
@@ -300,13 +304,14 @@ test('a reader holds a move off for its whole run; a dead or stale reader does n
   fs.writeFileSync(stale, JSON.stringify({ pid: process.pid }));
   const old = new Date(Date.now() - marker.STALE_MS - 1000);
   fs.utimesSync(stale, old, old);
-  assert.equal(marker.whileTreeMoves(root, () => 'moved', { timeoutMs: 300, alive: (pid) => pid === process.pid }), 'moved');
+  assert.equal(marker.whileTreeMoves(root, () => 'moved', { timeoutMs: 300, owners: onlyThisRuns }), 'moved');
   // A reader that arrives while a move is running waits for it, then reads.
-  let clock = 0;
+  const began = Date.now();
+  let clock = began;
   const steps = [];
   fs.writeFileSync(marker.markerPath(root), JSON.stringify({ pid: process.pid }));
   const read = marker.whileReading(root, () => { steps.push('read'); return 'value'; }, {
-    now: () => clock, sleep: (ms) => { clock += ms; if (clock >= 300) { steps.push('moved'); fs.rmSync(marker.markerPath(root), { force: true }); } },
+    now: () => clock, sleep: (ms) => { clock += ms; if (clock >= began + 300) { steps.push('moved'); fs.rmSync(marker.markerPath(root), { force: true }); } },
   });
   assert.deepEqual(read, { steady: true, value: 'value' });
   assert.deepEqual(steps, ['moved', 'read']);
