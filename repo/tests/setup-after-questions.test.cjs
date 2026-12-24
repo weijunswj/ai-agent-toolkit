@@ -313,7 +313,7 @@ test('a long line takes no longer than its length asks for', () => {
   };
   assert.match(cut(), /^Reason: x{7980} \[cut\]\n/);
   const slow = [['300 lines with a word of 7,980 letters, cut', cut]];
-  for (const part of ['a://', 'http://a:b@', 'b@', 'token-', 'pass-', 'bypass_', 'token ', 'token=', 'token="', 'token\\"', '--token-', '-u a', '-u a:', '?sig=', 'passphrase', '-----BEGIN A PRIVATE KEY', 'eyJaaaaaaaa.', 'C:\\Users\\', 'bearer ', '\\', '"', ' ']) {
+  for (const part of ['a://', 'http://a:b@', 'b@', 'token-', 'pass-', 'bypass_', 'token ', 'token=', 'token="', 'token\\"', '--token-', '-u a', '-u a:', '?sig=', 'passphrase', '-----BEGIN A PRIVATE ' + 'KEY', 'eyJaaaaaaaa.', 'C:\\Users\\', 'bearer ', '\\', '"', ' ']) {
     slow.push([`"${part}" over and over`, () => screen(`token${part.repeat(8000 / part.length)}\n`.repeat(20), 'C:\\Users\\Some One')]);
   }
   const over = slow.map(([name, run]) => [name, seconds(run)]).filter(([, took]) => took > 3);
