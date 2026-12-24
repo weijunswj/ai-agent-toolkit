@@ -1062,7 +1062,7 @@ for (const [label, options] of [
     const result = scenario.run();
     assertNoEffects(scenario, result, ORPHANED_STATE);
     assert.match(result.stderr, /No marketplace, plugin or cache changes were made/i);
-    assert.match(result.stderr, /codex plugin marketplace add <previous-source>/);
+    assert.match(result.stderr, new RegExp(`put the marketplace back with \`codex plugin marketplace add "${escapeForRegex(repoRoot)}" --json\``));
   });
 }
 
