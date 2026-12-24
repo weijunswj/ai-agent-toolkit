@@ -100,7 +100,7 @@ function stepsEnd({ input, repository, needsYou, held, deps }) {
       ...(found.unread.length ? [`${found.unread.join(', ')} of the owner's steps that are not done could not be read in ${steps.folder}`] : []),
       ...found.failed.map(({ step, why }) => `this step of the owner's could not be kept in ${steps.folder} (${why}): "${step.slice(0, NAME_MAX)}"`),
     ];
-    return { ...found, told: () => steps.told(found.taken), items: steps.waitedItems(found.waiting), notes: notes.map(text => ({ kind: 'steps', text })) };
+    return { ...found, told: () => steps.told([...found.taken, ...found.aged]), items: steps.waitedItems(found.waiting), notes: notes.map(text => ({ kind: 'steps', text })) };
   } catch (error) {
     return { ...NO_STEPS, notes: [{ kind: 'steps', text: `the list of the owner's steps that are not done could not be read (${faultOf(error)})` }] };
   }

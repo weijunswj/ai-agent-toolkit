@@ -20,9 +20,12 @@
 // aside and named to the controller once: until a stop has said so (`unsaid`) it is not closed, and `step ready N3` makes
 // it a step of its own (`apart`). New words are judged again.
 //
-// Toolkit 3.348.0 kept the words after the list with the last step. A step without `own_words` may hold such words: an
-// item that is the same without them is that step, and its words stand; until it is named again, each turn end asks for
-// that (`aged`). Both go once no computer holds a step kept by 3.348.0.
+// A step without `own_words` was kept by Toolkit 3.348, with the words that stood after the list and, where programme
+// state held it, no word on how. One rule for it (isOld): a stop names it once (`named`); its label alone gives it its new
+// words, whatever the old ones held; and it closes with programme state's record only after it was named. The failure it
+// prevents: old words with code in them came back as a second copy that no answer to the stop could settle, and a step
+// taken for a held one closed with nobody told (PR 2360 review, December 2026). isOld and what asks it go once `step list`
+// on every computer that ran Toolkit 3.348 holds no step kept before its next update.
 //
 // How it leaves: `step close N3`, with the owner's words, what the controller read, or why it is not needed, which
 // stay in the chat. One that comes to wait on something else is put aside with `step wait N3 --on "<what>"`: it leaves
@@ -34,7 +37,8 @@
 
 const path = require('node:path');
 const { NumberedFiles } = require('./toolkit-numbered-files.cjs');
-const { instructs, needsYouLists, partsOf, unreadHeadings } = require('./toolkit-needs-you-list.cjs');
+const { needsYouLists, partsOf, unreadHeadings } = require('./toolkit-needs-you-list.cjs');
+const { isOwnWords } = require('./toolkit-own-words.cjs');
 const { ownerFormat } = require('./toolkit-owner-format.cjs');
 const { heldAs } = require('./toolkit-owner-held-steps.cjs');
 const { questionsIn } = require('./toolkit-owner-questions.cjs');
@@ -85,21 +89,29 @@ function shapedStep(parts) {
 }
 const wholeStep = value => typeof value.step === 'string' && typeof value.title === 'string'
   && (value.waits === undefined || (typeof value.waits?.on === 'string' && Number.isFinite(Date.parse(value.waits.since))));
-// Whether `entry`, kept by 3.348.0, is `step` with closing words behind it: a sentence more that asks nothing of the owner
-// and holds no code.
-function withClosingWords(entry, step) {
-  if (entry.own_words || !entry.step.startsWith(`${step} `)) return false;
-  const more = entry.step.slice(step.length + 1);
-  return !codeOf(more) && !instructs(more) && (/[.!?:][)"'*\u201d]*$/.test(step) || /^[\p{Lu}[#"\u201c]/u.test(more));
-}
+const isOld = entry => !entry.own_words;
+// Whether no stop has named a step that must be: an old one, or one held for its words alone (`unsaid`).
+const isUnnamed = entry => Boolean(entry.unsaid) || (isOld(entry) && !entry.named);
+const isSame = (one, other) => one.normalize('NFC') === other.normalize('NFC');
+// The words an old step holds behind `step`, or null when it is not that step with more behind it.
+const closingWords = (entry, step) => (isOld(entry) && entry.step.startsWith(`${step} `) ? entry.step.slice(step.length + 1) : null);
+const isOnlyOwnWords = words => !codeOf(words) && isOwnWords(words);
 // Which of `entries` an item is, or null: the one with all its words, else the one whose label, title and code it
-// carries, else the one with closing words behind it, but for one the reply has named already (`named`) or names in full
-// (`said`).
+// carries, or an old one by its label alone, else an old one that holds only the controller's own words behind it, but
+// for one the reply has named already (`named`) or names in full (`said`).
 function keptAs(entries, item, named, said) {
   const free = entries.filter(entry => !named.has(entry.number));
-  return entries.find(entry => entry.step.normalize('NFC') === item.step.normalize('NFC'))
-    ?? free.find(entry => item.label === entry.number && entry.title === item.title && codeOf(entry.step) === codeOf(item.step))
-    ?? free.find(entry => !said.includes(entry.step) && withClosingWords(entry, item.step)) ?? null;
+  return entries.find(entry => isSame(entry.step, item.step))
+    ?? free.find(entry => item.label === entry.number && (isOld(entry) || (entry.title === item.title && codeOf(entry.step) === codeOf(item.step))))
+    ?? free.find(entry => { const more = closingWords(entry, item.step); return more !== null && !said.includes(entry.step) && isOnlyOwnWords(more); }) ?? null;
+}
+// The words an old step gives up for an item's, when the controller has not seen them named or they were another step's;
+// null for none.
+function lostWords(entry, item) {
+  if (!isOld(entry) || isSame(entry.step, item.step)) return null;
+  const more = closingWords(entry, item.step);
+  if (more === null) return isSame(entry.title, item.title) && entry.named ? null : entry.step;
+  return entry.named || isOnlyOwnWords(more) ? null : more;
 }
 const lineOf = entry => `${nameOf(entry.number)}: ${entry.step}`;
 
@@ -156,13 +168,13 @@ class OwnerSteps {
       const as = heldAs(entry, held, this.#repository);
       if (as) this.#files.save({ ...entry, held: true, ...(as === 'worded' ? { unsaid: true } : {}) });
     });
-    each(elsewhere.filter(entry => !entry.unsaid && !heldAs(entry, held, this.#repository)), entry => this.close(entry.number));
+    each(elsewhere.filter(entry => !isUnnamed(entry) && !heldAs(entry, held, this.#repository)), entry => this.close(entry.number));
     return failed;
   }
 
   // A stop has named `entries` to the controller. One that cannot be written is named again.
   told(entries) {
-    for (const { unsaid, ...entry } of entries) try { this.#files.save(entry); } catch { /* named again at the next stop */ }
+    for (const { unsaid, ...entry } of entries) try { this.#files.save(isOld(entry) ? { ...entry, named: true } : entry); } catch { /* named again at the next stop */ }
   }
 
   // The kept step an item is, or null.
@@ -178,10 +190,10 @@ class OwnerSteps {
     const same = kept?.step === step;
     const mark = Boolean(held ?? (same && kept.held));
     if (same && !kept.waits && kept.own_words && mark === Boolean(kept.held)) return kept;
-    const said = same && kept.held && !kept.unsaid;
+    const said = same && kept.held && !isUnnamed(kept);
     const marks = { own_words: true, ...(mark ? { held: true } : {}), ...(mark && !said && (held === 'worded' || (same && kept.unsaid)) ? { unsaid: true } : {}) };
     if (!kept) return this.#files.add(() => ({ title, step, ...marks }));
-    const { waits, held: marked, unsaid, ...entry } = kept;
+    const { waits, held: marked, unsaid, named, ...entry } = kept;
     return this.#files.save({ ...entry, title, step, ...marks });
   }
 
@@ -202,21 +214,27 @@ class OwnerSteps {
   // gives { open, waiting, unread, missing, dropped, added, relabelled, failed }: `missing`, those the owner does not see
   // in this reply; `dropped`, those open before it that a Needs you list in it left out; `added`, the ones it is the first
   // to name; `relabelled`, those it named under another one's label ({ entry, label }); `failed`, those that could not
-  // be kept ({ step, why }); `taken`, those held aside for their words that no stop has named yet (told); `aged`,
-  // those that may still hold closing words; and what of the reply reads as the owner's and is in no step: `aside`, lines
-  // after a list, and `headings`, those not read as its heading.
+  // be kept ({ step, why }); `taken`, those held aside that no stop has named yet, and `aged`, the old ones on the list
+  // that none has (told); `replaced`, old words that went for new ones and may still be the owner's ({ number, words });
+  // and what of the reply may be the owner's and is in no step: `aside`, lines after a list, and `headings`, those not read as its heading.
   atTurnEnd({ reply, held = [], needsYou = false }) {
     const failed = this.settle(held);
     // With what programme state holds not known, a copy of it is the owner's to see.
     const now = () => { const { elsewhere, ...list } = this.read(); return Array.isArray(held) ? list : { ...list, open: [...list.open, ...elsewhere] }; };
     const before = now();
     const known = new Set([...before.open, ...before.waiting].map(entry => entry.number));
-    const named = new Set(), added = [], relabelled = [];
+    const named = new Set(), added = [], relabelled = [], replaced = [];
     const items = itemsIn(reply, held, this.#repository);
     const said = items.map(item => item.step);
     for (const item of items) {
       try {
         const kept = this.find(item, named, said);
+        const twin = this.#twinOf(item, kept, named);
+        for (const old of [kept, twin].filter(entry => entry && !named.has(entry.number))) {
+          const words = lostWords(old, item);
+          if (words !== null) replaced.push({ number: old.number, words });
+        }
+        if (twin) this.close(twin.number);
         if (item.as && !kept?.apart) {
           // Nothing new is kept of one that is surely the held step; one that only reads so is, to be named only once.
           if (item.as === 'sure' && !kept) continue;
@@ -232,13 +250,21 @@ class OwnerSteps {
     const list = now();
     const missing = list.open.filter(entry => !named.has(entry.number));
     return {
-      ...list, missing, added, relabelled, failed,
+      ...list, missing, added, relabelled, replaced, failed,
       dropped: needsYou ? missing.filter(entry => known.has(entry.number)) : [],
-      taken: this.read().elsewhere.filter(entry => entry.unsaid),
-      aged: list.open.filter(entry => !entry.own_words),
+      taken: this.read().elsewhere.filter(isUnnamed),
+      aged: list.open.filter(entry => !entry.held && isUnnamed(entry)),
       aside: needsYouLists(reply).flatMap(found => found.aside),
       headings: unreadHeadings(reply),
     };
+  }
+
+  // Old copies that differ only in their closing words come out the same. The second one, named by its own label with the
+  // words the first (`kept`) has now, is given back here to close: the first stands for both.
+  #twinOf(item, kept, named) {
+    if (!kept || !item.label || item.label === kept.number || !isSame(kept.step, item.step)) return null;
+    const { open, waiting, elsewhere } = this.read();
+    return [...open, ...waiting, ...elsewhere].find(entry => entry.number === item.label && !named.has(entry.number) && closingWords(entry, item.step) !== null) ?? null;
   }
 
   // The steps put aside a day ago or more, as items of the owed check's list: each is owed a look at what it waits on.
@@ -294,14 +320,15 @@ function stopText({ open = [], waiting = [] }, lines = []) {
 }
 
 // The faults of a reply against the list (atTurnEnd), as toolkit-owner-questions.cjs listFault gives its own, or null.
-function listFault({ dropped = [], added = [], relabelled = [], taken = [], aged = [], aside = [], headings = [] }) {
+function listFault({ dropped = [], added = [], relabelled = [], replaced = [], taken = [], aged = [], aside = [], headings = [] }) {
   const names = entries => entries.map(entry => `${nameOf(entry.number)} ("${cut(entry.title, NAME_MAX)}")`).join(', ');
   const quoted = lines => `${lines.slice(0, NAMED_MAX).map(line => `"${cut(line, NAME_MAX)}"`).join(', ')}${lines.length > NAMED_MAX ? ` and ${lines.length - NAMED_MAX} more` : ''}`;
   const said = [
     ...(headings.length ? [`${quoted(headings)} is not read as the heading of a Needs you list, so nothing under it is kept: write it as **Needs you:**.`] : []),
-    ...(aside.length ? [`these words after the last step read as something the owner does, and no step holds them: ${quoted(aside)}. Put what belongs to a step under it, indented by three spaces, give a step of its own the next number, and leave out what is not the owner's.`] : []),
+    ...(aside.length ? [`these words after the last step may be for the owner, and no step holds them: ${quoted(aside)}. Put what belongs to a step under it, indented by three spaces, give a step of its own the next number, and leave out what is not the owner's.`] : []),
     ...(taken.length ? [`${names(taken)} ${taken.length === 1 ? 'reads as a step' : 'read as steps'} programme state holds, so the owner sees that record alone, and the copy closes with it. If one asks for anything else, run ${command('ready N<n>')} and it is a step of its own.`] : []),
-    ...(aged.length ? [`${names(aged)} ${aged.length === 1 ? 'was' : 'were'} kept by an older Toolkit, which kept words that stood after the list too. Name each by its label and title with only what the owner does: those words replace the old.`] : []),
+    ...(aged.length ? [`${names(aged)} ${aged.length === 1 ? 'was' : 'were'} kept by an older Toolkit, which kept words that stood after the list too. Name each by its label and title with only what the owner does: those words replace the old, and two that come out the same become one.`] : []),
+    ...(replaced.length ? [`${replaced.map(({ number, words }) => `${nameOf(number)} took its new words in place of "${cut(words, NAME_MAX)}"`).join(', ')}. If the owner still has any of that to do, put it on the list too.`] : []),
     ...relabelled.map(({ entry, label }) => `your step "${cut(entry.title, NAME_MAX)}" carries the label ${nameOf(label)}, which is not its own: ${nameOf(label)} is closed, or stands for other words. It is kept as ${nameOf(entry.number)}: name it by that label.`),
     ...(dropped.length ? [`your Needs you list left out ${names(dropped)}, which ${dropped.length === 1 ? 'is' : 'are'} not recorded as done.${added.length ? ` New on it: ${names(added)}; if one is a second copy, close that copy with --because.` : ''} Close one that is done or not needed with ${CLOSE_ANY}, or put one that waits on something else aside with ${command('wait N<n> --on "<what>"')}.`] : []),
   ];

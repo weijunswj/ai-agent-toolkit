@@ -15,7 +15,7 @@
 // 'worded' by any other words, which the list names to the controller once (toolkit-owner-steps.cjs). The failure this
 // prevents: an own step taken for the held one, gone with nobody told (PR 2353 review, December 2026).
 
-const { instructs } = require('./toolkit-needs-you-list.cjs');
+const { instructs } = require('./toolkit-own-words.cjs');
 
 const TITLES = Object.freeze({ uat: 'Test', decision: 'Decide', merge: 'Merge OK', close_ok: 'Close' });
 const kindOf = held => (held.merge ? 'merge' : held.kind);

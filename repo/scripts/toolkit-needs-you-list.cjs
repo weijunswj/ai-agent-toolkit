@@ -10,12 +10,15 @@
 // kept as three steps, "The build of #7" shown to the owner as theirs, and "The build is running" shown behind their last
 // step at every turn end (PR 2353 reviews, December 2026).
 //
-// What is left out and still reads as the owner's is named to the controller (`aside`, unreadHeadings), never dropped in
-// silence: it goes under a step, gets a number of its own, or goes.
+// What is left out is named to the controller (`aside`, unreadHeadings) unless it clearly is a report, a question, a
+// notice or the sum-up (toolkit-own-words.cjs): it goes under a step, gets a number of its own, or goes.
 //
 // Accepted gaps: sub-steps with no indent are items; a list under a plain sentence is the owner's still, unless the
-// sentence reads as a report; a paragraph between two items goes with the first; and a plain fact after the last item
-// ("The code is 4471.") reads as the controller's own words.
+// sentence reads as a report; and a paragraph between two items goes with the first. Said by nobody: what the ELI5 line
+// asks, the words between the heading and the first item, and a thing of the owner's told in the words of a report ("I
+// left the key under the mat.").
+
+const { headingKind, instructs, isAfterList, isOwnWords, mayAsk, unmarked } = require('./toolkit-own-words.cjs');
 
 // The number of a list item, before its bold, inside it or bold on its own ("1. **Title:** what they
 // do", "**1. Title:** ...", "**1.** ...").
@@ -35,8 +38,9 @@ const AFTER = new RegExp(String.raw`^[ \t]*(?:${EMOJI}(?:(?:right[ \t]+)?now|tod
 const REMARK = /^[ \t]*(?:[([]([^()[\]]{1,80})[)\]]|(?:,|[-\u2013\u2014][ \t])[ \t]*([^:*_.!?]{1,60}))[ \t]*(?=$|[:*_#])/;
 
 // The text after a Needs-you heading on its line, or null when the line is no such heading. A line that holds more needs
-// the colon: "Needs you to merge" and "Needs youth:" are no headings. A remark that nobody owes a step is that text.
-function needsYouRest(line) {
+// the colon: "Needs you to merge" and "Needs youth:" are no headings. A remark that nobody owes a step is that text, and
+// one that may say how or when ("not before Friday") is `remark`. Gives { text, remark }.
+function needsYouHeading(line) {
   const match = NEEDS_YOU.exec(line);
   if (!match) return null;
   const [found, heading, bold] = match;
@@ -51,7 +55,7 @@ function needsYouRest(line) {
     rest = rest.slice(said[0].length);
   };
   past();
-  const text = own => (own.trim() || !NOTHING.test(remark) ? own : remark);
+  const text = own => (own.trim() || !NOTHING.test(remark) ? { text: own, remark: NOTHING.test(remark) || COUNTS.test(remark) ? '' : remark } : { text: remark, remark: '' });
   let colon = rest.startsWith(':');
   if (colon) rest = rest.slice(1);
   if (bold) {
@@ -67,6 +71,9 @@ function needsYouRest(line) {
   if (colon) return text(rest.slice(1));
   return (heading ? /^[ \t#]*$/ : /^[ \t]*$/).test(rest) ? text('') : null;
 }
+const needsYouRest = line => needsYouHeading(line)?.text ?? null;
+// A remark that only counts the steps or says that they are known ("same two as before", "1 step, 2 minutes").
+const COUNTS = /^(?:(?:the|same|all|just|about|around|still|now|both|one|two|three|four|five|six|a|few|couple|new|old|open|short|quick|small|each|as|before|above|earlier|unchanged|total|in|order|best|first|and|or|of|more|from|last|time|message|steps?|things?|items?|asks?|answers?|questions?|min(?:ute)?s?|sec(?:ond)?s?|~?\d+)(?:[\s,;/+-]+|$))*$/i;
 // What a heading says when nobody owes a step ("**Needs you:** nothing right now."); "nothing but the sign-in" is one.
 const NOTHING = /^\W*(?:nothing|none|nobody|no (?:steps?|actions?|one))\b(?!.*\b(?:but|except|besides|other than|new|else|more)\b)/i;
 
@@ -97,10 +104,12 @@ function fenceStep(fence, line) {
 
 // Lines as { line, code, part, at }: `at` is the line's place, and `part` is what a step keeps of the line,
 // { text, code }, or null for an empty line and a bare fence. A fence's language is kept as "(powershell)", and a line of
-// code without the fence's own indent.
+// code without the fence's own indent. A block a gate session ends its return with is for the controller's tools, and
+// nothing of it is kept.
 function linesOf(lines) {
   let fence = null;
   let indent = 0;
+  let kept = true;
   return lines.map((line, at) => {
     const inside = fence !== null;
     const step = fenceStep(fence, line);
@@ -109,10 +118,11 @@ function linesOf(lines) {
     if (!inside) {
       indent = indentOf(line);
       const language = line.replace(/^[ \t]*[`~]+/, '').trim();
-      return { line, at, code: true, part: language ? { text: `(${language})`, code: false } : null };
+      kept = language !== 'toolkit-return';
+      return { line, at, code: true, part: language && kept ? { text: `(${language})`, code: false } : null };
     }
     const text = line.slice(Math.min(indent, indentOf(line))).trimEnd();
-    return { line, at, code: true, part: fence !== null && text.trim() ? { text, code: true } : null };
+    return { line, at, code: true, part: kept && fence !== null && text.trim() ? { text, code: true } : null };
   });
 }
 const partsOf = text => linesOf(replyLines(text)).map(entry => entry.part).filter(Boolean);
@@ -123,10 +133,11 @@ function linesFrom(message) {
   const lines = [];
   let under = null;
   for (const entry of linesOf(replyLines(message))) {
-    const rest = entry.code ? null : needsYouRest(entry.line);
-    if (rest !== null) under = true;
+    const heading = entry.code ? null : needsYouHeading(entry.line);
+    const rest = heading?.text ?? null;
+    if (heading) under = true;
     else if (under && !entry.code && ATX_HEADING.test(entry.line)) under = false;
-    if (under !== null) lines.push({ ...entry, rest, under });
+    if (under !== null) lines.push({ ...entry, rest, remark: heading?.remark, under });
   }
   return lines;
 }
@@ -160,9 +171,6 @@ const LED_BY_BOLD = /^(\*\*|__)(?:(?!\1).)+\1/;
 const COLON_END = /:(?:[ \t]*[([]?\d{1,4}[)\]]?)?$/;
 const FEW_WORDS = /^[\p{Lu}\p{N}\p{Extended_Pictographic}](?:(?![.!?,;]$).){0,60}$/u;
 const RULE = /^ {0,3}(?:(?:-[ \t]*){3,}|(?:\*[ \t]*){3,}|(?:_[ \t]*){3,})$/;
-// What goes after the list: the one-line notice of a pull request that landed, and the sum-up of the reply.
-const AFTER_LIST = /^\W*(?:eli5\b|(?:task )?auto-merge\b[^.]{0,40}\blanded\b|(?:(?:merge )?trains?|PRs?|pull requests?)\b[^.]{0,80}\b(?:landed|merged)\b|landed\b|merged\b)/i;
-
 // Whether the line at `at` is another heading, which ends the owner's list. `below` is the next line that is not empty,
 // `item` the next numbered one, and `next` the number the list goes on with: a heading before that number stands inside
 // the list, unless it reads as a report right over it. Unsure, it is none.
@@ -183,30 +191,7 @@ function endsList(lines, at, { gap, next, below, item }) {
   return LED_BY_BOLD.test(text) || (gap && FEW_WORDS.test(text)) || (report && numbered);
 }
 
-const SUM_UP = /^\W*eli5\b/i;
-
 // ---- what stands after the last item ----
-
-const QUESTION_END = /\?\W{0,9}$/;
-const unmarked = text => text.replace(/\*{1,3}|__/g, '');
-// What the owner does with their hands, and what may also be a word of a report ("Set the flag").
-const HANDS = 'tap|click|press|type|paste|scan|sign|log ?in|plug|unlock|pay|buy|trust|allow|restart|open(?!\\s+(?:now|questions?|pull|prs?|issues?|items?|findings?|tasks?|rows?|work|builds?|reviews?)\\b)|(?:tell|send|give|show|forward) me|(?:reply|answer) with(?!\\W*["\u201c`])';
-const VERBS = `${HANDS}|run|go to|use|pick|choose|copy|enter|select|set|turn|switch|install|update|upgrade|add|visit|do|don['\u2019]t|never|follow|enable|disable|close|create|make|bring|share|give|get|put|call|check|download|upload|delete|remove|change|confirm|approve|accept|raise|lower|lift|move|rename|connect|verify|invite|fill|register|renew|rotate|grant|revoke|reset|save|write|keep`;
-const LEAD = String.raw`^\W*(?:(?:and|or|then|next|now|also|first|second|finally|last|please|optional|you|must|need to|have to|should|can)\b[\s:,]*)*(?:(?:once|when|after|if|before|on|in|as soon as|to)\b[^,.;:]{1,80}[,:]\s*(?:then\s+)?)?(?:please\s+)?`;
-const [BY_HAND, INSTRUCTS] = [HANDS, VERBS].map(verbs => new RegExp(`${LEAD}(?:${verbs})\\b|^\\W*(?:can|could|would|will) you\\b`, 'i'));
-// Whether a sentence of a line, or what stands behind its title, tells the owner to do something. Another question does
-// not, and nor does how to answer ('Reply "1A"').
-function instructs(line, pattern = INSTRUCTS) {
-  return unmarked((numberedItem(line) ?? line).replace(BULLET, '')).split(/(?<=[.!?;:])\s+/)
-    .some(sentence => pattern.test(sentence) && (!QUESTION_END.test(sentence) || /^\W*(?:can|could|would|will) you\b/i.test(sentence)));
-}
-// One of a question's choices, and a line the question list reads.
-const CHOICE = /^\s*(?:[-*+][ \t]+)?(?:\*\*)?[(]?[A-H][.):][ \t*]/;
-const isQuestion = line => QUESTION_END.test(unmarked(line)) || /\bquestion\b/i.test(line);
-// A heading over a report, not one that says when the owner's part comes ("Once the build landed:").
-const reports = heading => REPORT.test(heading) && !/^\W*(?:after|once|when|as soon as|if)\b/i.test(heading);
-// A heading over more of a step ("**Details:**").
-const OF_STEP = /\b(?:details?|how to|where to|what (?:you|to|it (?:changes|needs|asks))|address|link|code|password|notes?)\b/i;
 
 // Words that wait for what comes next: they end in a colon, or in "this" and the like with no full stop.
 const waitsForMore = text => {
@@ -219,33 +204,37 @@ const waitsForMore = text => {
 const PLACE = /^\W*on (?:the|your) \p{L}+(?: \p{L}+)?(?<! (?:only|first|instead)):?\W*$/iu;
 const isLabel = block => block?.lines.length === 1 && !block.indented && !block.bullets && PLACE.test(block.lines[0])
   && (ALL_BOLD.test(block.lines[0].trim()) || COLON_END.test(unmarked(block.lines[0]).trim()));
-// The words of a report, more of them than end a list: they only keep a line off a step.
-const NEWS = new RegExp(`${REPORT.source}|\\b(?:pass(?:ed|es)|fail(?:ed|s)|held|holding|waits?|waiting|started|closed|moved|updated)\\b`, 'i');
 
 // An item's parts with those of `later`, the blocks after an empty line that stand under it, that are its own. Behind the
 // last item (`last`) a paragraph is the step's when the step's words wait for more, when it is indented, or when it leads
-// to a code block; one more that goes on with it is too ("Then tap Allow."). The rest is `aside`, by what tells the owner
-// to do something.
+// to a code block; one more that goes on with it is too ("Then tap Allow."). The rest is `aside`, but for what is clearly
+// the controller's own (isOwnWords).
 function withLater({ parts, took, later }, last) {
   if (!last) return { parts: [...parts, ...later.slice(0, isLabel(later.at(-1)) ? -1 : undefined).flatMap(block => block.parts)], aside: [] };
   const own = [...parts], aside = [];
+  const seen = { asked: parts.some(part => !part.code && /\?(?:\W|$)/.test(part.text)), after: false };
   let before = { mine: true };
   for (const [at, block] of later.entries()) {
     const { lines, code, indented, bullets } = block;
-    const report = lines.some(line => NEWS.test(line));
+    if (!bullets && !indented) seen.after = false;
+    const report = lines.some(line => REPORT.test(line) || isOwnWords(line, seen));
     let mine = before.mine;
     if (indented) mine ||= !bullets && !before.bullets;
     else if (!code) mine = (!own.at(-1).code && waitsForMore(own.at(-1).text)) || Boolean(later[at + 1]?.code) || (mine && (bullets ? took || !report : took && instructs(lines[0])));
     if (mine) { own.push(...block.parts); took ||= !indented; }
-    else if (!code) {
-      // What tells the owner to do something, and a line that leads to more ("The address:").
-      const told = lines.filter(line => instructs(line));
-      if (!told.length && !report && COLON_END.test(unmarked(lines[0]).trim())) told.push(lines.join(' '));
-      aside.push(...told.map(line => line.trim()));
-    }
+    else if (code) aside.push(codeWords(block.parts));
+    else aside.push(...lines.filter(line => !passes(line, seen)).map(line => line.trim()));
     before = { mine, bullets };
   }
   return { parts: own, aside };
+}
+const codeWords = parts => parts.map(part => part.text.trim()).join(' ');
+// Whether a line is clearly the controller's own, with what stood before it (isOwnWords), which it then becomes.
+function passes(line, seen) {
+  const own = isOwnWords(line, seen);
+  seen.asked ||= /\?(?:\W|$)/.test(line);
+  seen.after = own;
+  return own;
 }
 
 // A reply's **Needs you:** lists, one per heading: { items, aside }, each item its parts ({ text, code }) without the
@@ -262,7 +251,7 @@ function needsYouLists(message) {
     below[at - 1] = entry.line.trim() || entry.code ? entry : below[at];
     item[at - 1] = !entry.code && isItem(entry.line) ? entry : item[at];
   }
-  let list, open, gap, other, own, nested, last;
+  let list, open, gap, other, own, nested, last, fenced = false;
   const settle = isLast => {
     if (!open) return;
     const { parts, aside } = withLater(open, isLast);
@@ -270,20 +259,30 @@ function needsYouLists(message) {
     list.aside.push(...aside);
     open = null;
   };
-  // Another heading, and the lines under it that read as the owner's, the heading with the first of them.
-  const headed = line => ({ line: line.trim(), report: reports(line) || isQuestion(line) });
-  const outside = (line, over) => {
-    if (CHOICE.test(line) || /^\s*[|]/.test(line)) return;
-    if (!(over.report ? instructs(line, BY_HAND) : (isItem(line) && !isQuestion(line)) || instructs(line))) return;
-    list.aside.push([over.line, line.trim()].filter(Boolean).join(' '));
+  // Another heading, by its kind (headingKind), and the lines under it that may be the owner's, the heading with the first
+  // of them. A heading is named by itself when nothing under it is and it is no label of a report.
+  const PLAIN = 'plain';
+  const headed = (line, colon = COLON_END.test(unmarked(line).trim())) => ({ line: line.trim(), kind: headingKind(line), colon, quiet: 0, seen: { asked: headingKind(line) === 'question', after: false } });
+  const leave = () => {
+    if (other?.line && other.kind === PLAIN && !(other.colon && other.quiet) && !isOwnWords(other.line)) list.aside.push(other.line);
+    other = null;
+  };
+  const outside = (line, over, { apart = false } = {}) => {
+    const kind = apart && over.quiet ? PLAIN : over.kind;
+    if (apart) over.seen.after = false;
+    const own = passes(line, over.seen);
+    if (own || !mayAsk(line, kind)) { over.quiet += 1; return; }
+    list.aside.push([over.kind === kind ? over.line : '', line.trim()].filter(Boolean).join(' '));
     over.line = '';
   };
+  const loose = { line: '', kind: PLAIN, quiet: 0, seen: { asked: false, after: false } };
   for (const [at, entry] of lines.entries()) {
     const { code, part, rest, under } = entry;
     if (rest !== null) {
       settle(true);
-      lists.push(list = { items: [], aside: [] });
-      [gap, other, own, nested, last] = [false, NOTHING.test(rest) ? { line: '', report: false } : null, 0, null, 0];
+      if (other) leave();
+      lists.push(list = { items: [], aside: entry.remark ? [`Needs you (${entry.remark.trim()})`] : [] });
+      [gap, other, own, nested, last] = [false, NOTHING.test(rest) ? { ...headed(''), kind: 'nothing' } : null, 0, null, 0];
       if (other) continue;
     }
     // An item on the heading's own line counts, after any space or a break Markdown does not end a line on.
@@ -294,23 +293,31 @@ function needsYouLists(message) {
         if (!block) { open.parts.push(part); open.took ||= gap && !/^\s/.test(entry.line); }
         else if (block.code) block.parts.push(part);
         else open.later.push({ parts: [part], lines: [], code: true });
+      } else if (part && list.items.length && (!other || other.kind === PLAIN || other.kind === 'report')) {
+        // One command, under the heading it stands behind.
+        if (fenced) list.aside.push(`${list.aside.pop()} ${part.text.trim()}`);
+        else list.aside.push([other?.kind === PLAIN ? other.line : '', part.text.trim()].filter(Boolean).join(' '));
+        if (other) other.line = '';
+        fenced = true;
       }
       gap = false;
       continue;
     }
+    fenced = false;
     if (!line.trim()) { gap = true; continue; }
     const between = gap;
     gap = false;
-    if (!under && ATX_HEADING.test(line)) { settle(true); other = headed(line.replace(/^[ #]+/, '')); continue; }
+    if (!under && ATX_HEADING.test(line)) { settle(true); if (other) leave(); other = headed(line.replace(/^[ #]+/, ''), true); continue; }
     if (rest === null && under && !isItem(line) && endsList(lines, at, { gap: between, next: last + 1, below: below[at]?.under ? below[at] : undefined, item: item[at] })) {
       settle(true);
+      if (other) leave();
       other = headed(line);
-      if (!other.report && ((below[at]?.under && OF_STEP.test(line)) || instructs(line))) { list.aside.push(other.line); other.line = ''; }
       continue;
     }
-    // The notice of a landing and the sum-up are read as a report, whatever stands around them.
-    const notice = AFTER_LIST.test(line);
-    if (other) { if (!SUM_UP.test(line)) outside(line, notice ? { line: '', report: true } : other); continue; }
+    const listed = isItem(line) || BULLET.test(line) || /^\s*[>|]|^\s/.test(line);
+    if (other) { outside(line, other, { apart: between && !listed }); continue; }
+    // The notice of a landing and the sum-up stand behind the list, whatever stands around them.
+    const notice = isAfterList(line);
     if (isItem(line)) {
       const indent = indentOf(line);
       const deeper = Boolean(open) && indent > own;
@@ -324,10 +331,10 @@ function needsYouLists(message) {
       nested ??= indent;
     } else if (RULE.test(line) || /^[ \t]*\.[ \t]*$/.test(line) || notice) {
       settle(true);
-      if (notice && !SUM_UP.test(line)) outside(line, { line: '', report: true });
+      if (notice) outside(line, loose);
       continue;
     }
-    if (!open) { if (list.items.length) outside(line, { line: '', report: false }); continue; }
+    if (!open) { if (list.items.length) outside(line, loose, { apart: between && !listed }); continue; }
     const [indented, bullets] = [/^\s/.test(line), BULLET.test(line) || /^\s*[>|]/.test(line)];
     const block = open.later.at(-1);
     if (between && (!indented || block)) open.later.push({ parts: [part], lines: [line], indented, bullets });
@@ -336,7 +343,8 @@ function needsYouLists(message) {
     else open.parts.push(part);
   }
   settle(true);
+  if (other) leave();
   return lists;
 }
 
-module.exports = Object.freeze({ ATX_HEADING, fenceStep, instructs, needsYouLists, needsYouRest, needsYouSection, numberedItem, partsOf, replyLines, unreadHeadings });
+module.exports = Object.freeze({ ATX_HEADING, fenceStep, needsYouLists, needsYouRest, needsYouSection, numberedItem, partsOf, replyLines, unreadHeadings });

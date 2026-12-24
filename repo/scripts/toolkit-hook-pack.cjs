@@ -182,7 +182,7 @@ function fixtureErrors(fixture) {
   if (fixture === undefined) return [];
   if (!fixture || typeof fixture !== 'object' || Array.isArray(fixture)) return ['fixture must be an object'];
   const errors = [];
-  for (const key of Object.keys(fixture)) if (!['repo', 'transcript', 'files', 'owner_session', 'gate_role', 'evidence_merge', 'slow_proposal', 'issue_closure', 'closure_cloud', 'closure_delay_ms', 'start_delay_ms', 'closure_transport', 'bank_open', 'attention_net', 'attention_holder', 'attention_owner_steps', 'desktop_sessions', 'gate_records', 'entrypoint', 'governance_parts', 'slow_ci', 'desktop_self', 'owed_check_aged_hours', 'owed_check_memory', 'landing', 'agent_uats', 'agent_uats_read_hours_ago', 'builders', 'side_transcripts', 'parent_live', 'waits', 'lanes', 'gate_chats', 'train_bump_files', 'transcript_older_mb', 'toolkit_link', 'ready_pulls', 'misplaced_class', 'landing_read_ms', 'main_org_workflow', 'closing_reads', 'desktop_folder', 'build_checks'].includes(key)) errors.push(`fixture has unknown key ${key}`);
+  for (const key of Object.keys(fixture)) if (!['repo', 'transcript', 'files', 'owner_session', 'gate_role', 'evidence_merge', 'slow_proposal', 'issue_closure', 'closure_cloud', 'closure_delay_ms', 'start_delay_ms', 'closure_transport', 'bank_open', 'attention_net', 'attention_holder', 'attention_owner_steps', 'desktop_sessions', 'gate_records', 'entrypoint', 'governance_parts', 'slow_ci', 'desktop_self', 'owed_check_aged_hours', 'owed_check_memory', 'landing', 'agent_uats', 'agent_uats_read_hours_ago', 'builders', 'side_transcripts', 'parent_live', 'waits', 'lanes', 'gate_chats', 'train_bump_files', 'transcript_older_mb', 'toolkit_link', 'ready_pulls', 'misplaced_class', 'landing_read_ms', 'main_org_workflow', 'closing_reads', 'desktop_folder', 'build_checks', 'kept_steps'].includes(key)) errors.push(`fixture has unknown key ${key}`);
   if (fixture.gate_chats !== undefined && fixture.gate_chats !== 'unreadable' && (!Array.isArray(fixture.gate_chats) || !fixture.repo
     || fixture.gate_chats.some(entry => !entry || typeof entry !== 'object' || typeof entry.chat !== 'string' || !['G0', 'G1', 'G2'].includes(entry.gate)
       || (entry.state !== undefined && !require(path.join(ROOT, 'repo', 'scripts', 'toolkit-gate-chats.cjs')).STATES.includes(entry.state)) || [entry.head, entry.branch, entry.plan].filter(value => value !== undefined).length > 1
@@ -231,6 +231,9 @@ function fixtureErrors(fixture) {
     || fixture.attention_owner_steps.some(entry => !entry || typeof entry !== 'object' || !Number.isInteger(entry.issue) || !['decision', 'uat', 'close_ok'].includes(entry.kind)
       || (entry.merge !== undefined && !(entry.merge === true && entry.kind === 'decision'))
       || Object.keys(entry).some(key => !['issue', 'kind', 'merge', 'pr', 'needs'].includes(key))))) errors.push('fixture.attention_owner_steps needs an enabled repository and entries { issue, kind: decision|uat|close_ok, merge?: true on a decision, pr?, needs? }');
+  if (fixture.kept_steps !== undefined && (!Array.isArray(fixture.attention_net) || !Array.isArray(fixture.kept_steps) || !fixture.kept_steps.length
+    || fixture.kept_steps.some(entry => typeof entry?.step !== 'string' || !['undefined', 'boolean'].includes(typeof entry.held)
+      || Object.keys(entry).some(key => !['step', 'held'].includes(key))))) errors.push('fixture.kept_steps needs attention_net and entries { step, held? }: owner steps Toolkit 3.348 kept');
   // Who holds the parent in the attention cache, as the refresh records it (one of its known kinds).
   if (fixture.attention_holder !== undefined && (!fixture.repo || fixture.repo.governance !== 'enabled' || !['setup', 'controller', 'unheld'].includes(fixture.attention_holder))) errors.push('fixture.attention_holder needs an enabled repository and is setup, controller or unheld');
   if (fixture.gate_records !== undefined && (!fixture.repo || fixture.repo.governance !== 'enabled' || !Array.isArray(fixture.gate_records)
@@ -620,6 +623,12 @@ class Fixture {
       const lanes = { in_use: named.in_use, picks: named.picks.map(entry => ({ issue: entry.issue ?? entry, pr: null, ...(entry.owed ? { owed: true } : {}) })), chores: { items: [], count: 0 }, held: [],
         builds: named.builds.map(entry => ({ issue: entry.issue ?? entry, pr: null, since: entry.hours_ago ? this.#now(entry.hours_ago * 3600000).toISOString() : null, fix: null })), blocked: (named.blocked || []).map(issue => ({ issue, pr: null, on: [issue + 1000] })), ...(named.working ? { working: named.working.map(entry => ({ issue: entry.issue, session: cache.gateSessionHash(entry.session), queue: entry.queue ?? null, ...(entry.frees === undefined ? {} : { frees: entry.frees }) })) } : {}) };
       cache.writeCache(repository, { complete: true, net, ownerSteps, ...(agentUats ? { agentUats, waits } : {}), builders, lanes, holder: spec.attention_holder || null, heldLandings: this.#heldLandings(spec) }, { home: this.home });
+      // Owner steps as Toolkit 3.348 kept them, with no word on whose words they hold.
+      if (spec.kept_steps) {
+        const folder = require(path.join(ROOT, 'repo', 'scripts', 'toolkit-numbered-files.cjs')).NumberedFiles.folderOf(repository, 'steps', this.home);
+        fs.mkdirSync(folder, { recursive: true });
+        spec.kept_steps.forEach(({ step, held }, at) => fs.writeFileSync(path.join(folder, `N${at + 1}.json`), JSON.stringify({ schema: 'toolkit.owner-step.v1', title: step.split(': ')[0], step, asked_at: this.#now().toISOString(), ...(held ? { held } : {}) })));
+      }
       // A fresh cache whose agent-UAT list was read earlier, as an ack or dispose leaves it (they rewrite
       // the findings and keep the list as it was read).
       if (spec.agent_uats_read_hours_ago !== undefined) {
