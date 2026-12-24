@@ -115,8 +115,15 @@ function acceptedText(answer, { repository }, value) {
   const shown = [];
   let left = LIST_BYTES;
   for (const line of lines) { left -= Buffer.byteLength(line) + 1; if (left < 0) break; shown.push(line); }
-  if (!lines.length) return [`Looked; no accepted Low found for ${value} (${checkedText(answer)}).`];
-  return [`Accepted Lows for ${value}, newest first (${checkedText(answer)}). ${base(repository)}`, ...shown, ...(shown.length < lines.length ? [`${lines.length - shown.length} older ones are not shown: name a file or a family to see fewer.`] : []),
+  const unread = answer.unread.map(({ number, path }) => `PR #${number} ${path}`);
+  const missed = [
+    ...(answer.partly ? [`${answer.partly} verdict${answer.partly === 1 ? '' : 's'} may hold more accepted Lows than were read: only the start of each was read, as this computer's copy keeps no more of a long comment.`] : []),
+    ...(unread.length ? [`${unread.length} verdict${unread.length === 1 ? ' has' : 's have'} an Accepted line that does not read, so it is not shown: ${unread.slice(0, 10).join(', ')}${unread.length > 10 ? ` and ${unread.length - 10} more` : ''}.`] : []),
+  ];
+  // Only a search that read everything may say that there is none.
+  if (!lines.length) return [answer.checked && !missed.length ? `Looked; no accepted Low found for ${value} (${checkedText(answer)}).`
+    : `Not everything could be read, so there may be one: no accepted Low for ${value} in what was read (${checkedText(answer)}).`, ...missed];
+  return [`Accepted Lows for ${value}, newest first (${checkedText(answer)}). ${base(repository)}`, ...shown, ...(shown.length < lines.length ? [`${lines.length - shown.length} older ones are not shown: name a file or a family to see fewer.`] : []), ...missed,
     'Do not list one of these again as new. If you saw it happen, list it as a `kind=real` Finding and name the earlier one.'];
 }
 

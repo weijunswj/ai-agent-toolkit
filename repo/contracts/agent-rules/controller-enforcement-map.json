@@ -1056,7 +1056,7 @@
     {
       "file": "repo/contracts/agent-rules/gate-rules.md",
       "rule": "There are no handover packets.",
-      "rule_sha": "0344581d0d45",
+      "rule_sha": "29271baa329a",
       "instruction_only": {
         "basis": "judgement",
         "why": "Keeping work recoverable (pushed branches, current pull requests, posted decisions) is a habit checked by reading; the programme handover command records it but cannot judge it."
@@ -1186,7 +1186,7 @@
     {
       "file": "repo/contracts/agent-rules/gate-rules.md",
       "rule": "**One real-host round per release:**",
-      "rule_sha": "2b61e99dfe5d",
+      "rule_sha": "a1d00aee4e84",
       "instruction_only": {
         "basis": "host-gap",
         "why": "CI cannot drive a fresh chat on an installed build, so the real-host smoke and qualification matrix run by hand once per release batch.",
@@ -1209,8 +1209,8 @@
     {
       "file": "repo/contracts/agent-rules/gate-rules.md",
       "rule": "G2 starts after the working result",
-      "rule_sha": "34aeb0518e33",
-      "covers": "Lows as rows: the review hook refuses a verdict with a Low that has no then=row|fix|text mark, a Medium that has one, a rare-untested then=row Low with no Proof: line, or an Accepted: line that is not a rare-untested Low with a file, a reason and the reviewer's statement that it touches no guard, data, secret or people, and the landing reads (review-cap.cjs, read by the train finder, the landing sweep and the turn-end owed check) hold a pull request until every round's then=row Lows are task rows and its then=text rows are ticked, also after a fix round, and until round 1's then=fix Lows and Mediums are fixed. Coverage, adversarial depth, rating findings, choosing each Low's mark, whether a proof holds, whether a Low touches a guard, data, a secret or people, and searching the accepted ones first stay the reviewers' judgement.",
+      "rule_sha": "3c4c606059d9",
+      "covers": "Lows as rows: the review hook refuses a verdict with a Low that has no then=row|fix|text mark, a Medium that has one, a rare-untested then=row Low with no Proof: line, or an Accepted: line that is not a rare-untested Low with a file, a reason and the reviewer's statement that it touches no guard, work or data, secret or people, and the landing reads (review-cap.cjs, read by the train finder, the landing sweep and the turn-end owed check) hold a pull request until every round's then=row Lows are task rows and its then=text rows are ticked, also after a fix round, and until round 1's then=fix Lows and Mediums are fixed. Coverage, adversarial depth, rating findings, choosing each Low's mark, whether a proof holds, whether a Low touches a guard, work or data, a secret or people, and searching the accepted ones first stay the reviewers' judgement.",
       "enforced_by": [
         {
           "kind": "script",
@@ -1249,7 +1249,7 @@
     {
       "file": "repo/contracts/agent-rules/gate-rules.md",
       "rule": "**Early returns keep the guards:**",
-      "rule_sha": "81d86e0c7de1",
+      "rule_sha": "5617a491b885",
       "instruction_only": {
         "basis": "judgement",
         "why": "Whether an early return skips a generic guard is a code review reading."

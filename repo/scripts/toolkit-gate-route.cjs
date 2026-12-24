@@ -578,12 +578,13 @@ function lineAfterVerdict(text) {
 // shell command: its literal \n breaks lines too, and a quote ends the body.
 function blockProblem(text, shell) {
   const header = [];
+  let cut = '';
   for (const raw of String(text).split(shell ? /\r?\n|\\n/ : /\r?\n/).slice(1)) {
     const quote = shell ? raw.search(/["']/) : -1;
     const line = quote >= 0 ? raw.slice(0, quote) : raw;
     if (!line.trim()) break;
     header.push(line);
-    if (quote >= 0) break;
+    if (quote >= 0) { cut = ` The header was read only up to the quote mark after \`${line.slice(-40)}\`, which ends a body given in the command: when that mark is part of the header, post the verdict from a file with \`--body-file\`.`; break; }
   }
   const reviewCap = require(path.join(__dirname, '..', '..', 'skills', 'github-program-reconciler', 'scripts', 'review-cap.cjs'));
   const block = reviewCap.readBlock(header);
@@ -591,9 +592,8 @@ function blockProblem(text, shell) {
   const unproved = block.ok ? reviewCap.proofProblems(block) : [];
   if (block.ok && !block.blockless && !unmarked.length && !unproved.length) return null;
   const why = !block.ok ? block.problem : block.blockless ? `its counts (Lows ${block.lows}, Mediums ${block.mediums}) have no Finding lines`
-    : !unmarked.length ? unproved.join('; ')
-    : `${unmarked.join(', ')} ${unmarked.length === 1 ? 'is a Low' : 'are Lows'} with no \`then=\` (row: a row on its task; fix: a real defect in new code, fixed before merge; text: a pull request body or wording fix the controller makes)`;
-  return `a Toolkit-G2 verdict's header (the lines before the first blank one) carries \`Lows: <n>\` and \`Mediums: <n>\` lines and ${reviewCap.FINDING_FORMAT}, so the landing read can tell a fix round from rows. This one does not: ${why}.`;
+    : [...(unmarked.length ? [`${unmarked.join(', ')} ${unmarked.length === 1 ? 'is a Low' : 'are Lows'} with no \`then=\` (row: a row on its task; fix: a real defect in new code, fixed before merge; text: a pull request body or wording fix the controller makes)`] : []), ...unproved].join('; ');
+  return `a Toolkit-G2 verdict's header (the lines before the first blank one) carries \`Lows: <n>\` and \`Mediums: <n>\` lines and ${reviewCap.FINDING_FORMAT}, so the landing read can tell a fix round from rows. This one does not: ${why}.${cut}`;
 }
 
 // Why this call's published text carries the wrong stamp or review format for this session, or null.

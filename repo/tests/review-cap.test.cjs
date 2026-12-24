@@ -20,6 +20,7 @@ const checkFacts = require('./support/check-facts.cjs');
 const hostile = require('./support/hostile-inputs.cjs');
 const { FakeGitHub } = require('./toolkit-programme-fake-github.cjs');
 
+const g2 = require(path.join(ROOT, 'skills/github-program-reconciler/scripts/g2-verdict.cjs'));
 const reviewCap = () => require(path.join(ROOT, 'skills/github-program-reconciler/scripts/review-cap.cjs'));
 
 const G2_STAMP = 'Route: host-verified opus-5.6/xhigh pin=owner-claude/opus';
@@ -117,7 +118,7 @@ const ROWS = [
   { row: 45, comments: [{ k: 1, counts: [1, 0], findings: [F('L1', 'real', ' then=fix')] }, { findings: accepts(A('L2'), A('L3')) }], find: 'ready', board: 'ready', round: 2 },
   { row: 46, comments: [{ counts: [1, 0], findings: [F('L1', 'real', ' then=fix'), ...accepts(A('L2'))] }], find: /lists 1 Low: a fix is owed before it lands \(L1\)/, board: 'fix' },
   // Never a way past work: a Medium, one that happens, one with a tested fix, one with no reason or no statement
-  // that it is no guard, data, secret or people finding, a count that hides one, and one an earlier round said to fix.
+  // that it is no guard, work or data, secret or people finding, a count that hides one, and one an earlier round said to fix.
   ...[[47, accepts(A('M1'))], [48, accepts(A('L1', { kind: 'real' }))], [49, accepts(A('L1', { kind: 'rare-tested' }))], [50, accepts(A('L1', { why: '' }))],
     [51, accepts(A('L1', { why: ' why=rare' }))], [52, accepts(A('L1', { not: '' }))], [53, accepts(A('L1', { not: ' not=guard,data' }))],
     [59, accepts(A('L1', { not: ' not=guard,data,secret' }))]]
@@ -356,8 +357,55 @@ test('an accepted Low and a Proof line: exact shapes only, and proof is asked fo
   assert.equal(readBlock([...zero, 'Proof: whatever']).ok, true);
   // The later search reads each accepted Low that reads, whatever the rest of the header says, from a verdict only.
   const said = `Toolkit-G2: FAIL ${hx(1)} tier=NORMAL\n${G2_STAMP}\n${A('L1')}\n${A('L2', { not: '' })}\n\n${A('L3')}`;
-  assert.deepEqual(acceptedIn(said).map(({ id }) => id), ['L1']);
-  assert.deepEqual(acceptedIn(`Quoted:\n${said}`), []);
+  assert.deepEqual([acceptedIn(said).accepted.map(({ id }) => id), acceptedIn(said).unread], [['L1'], 1]);
+  assert.deepEqual(acceptedIn(`Quoted:\n${said}`), { accepted: [], unread: 0 });
+});
+
+// PR 2367 G2 L1: a refused line says where it stops reading and what is due there. Each row: the line, what its refusal must name.
+test('a refused Accepted, Proof or header line names the word that stopped it', () => {
+  const { readBlock, proofProblems } = reviewCap();
+  const wrong = [];
+  const zero = ['Lows: 0', 'Mediums: 0', 'Accepted Lows: 1'];
+  const good = A('L1');
+  const inAccepted = [
+    [good.replace('L1', 'M1'), /at `M1 kind=.*a Medium is never accepted/], [good.replace('L1', 'L1, L2'), /at `L1, L2 kind=.*next is the id of one Low/],
+    [good.replace('rare-untested', 'real'), /at `kind=real .*next is `kind=rare-untested`/], [good.replace('landing-shape', 'Landing'), /at `family=Landing .*small letters/],
+    [good.replace('src/clock.cjs', '/etc/x'), /at `file=\/etc\/x .*one path inside the repository/], [good.replace('src/clock.cjs', 'a/../../b'), /`a\/\.\.\/\.\.\/b` climbs out/],
+    [good.replace('src/clock.cjs', 'n/a'), /`file=n\/a` names no file/], [good.replace(',people', ''), /at `not=guard,data,secret why=.*all four in that order/],
+    [good.replace('guard,data', 'data,guard'), /at `not=data,guard.*all four in that order/], [good.replace(/ why=.*/, ''), /at `not=guard,data,secret,people`/],
+    [good.replace(/why=.*/, 'why=rare'), /`rare` says too little/], [good.replace(/why=.*/, 'why=needs a clock that runs back Finding: M12 kind=real'), /`Finding: M12` stands inside it/],
+    [`- ${good}`, /at `- Accepted: .*starts with exactly `Accepted: `/], [`${good}${String.fromCodePoint(0x2014)}so`, /U\+2014 after `/], [`${good}${' x'.repeat(200)}`, /longer than 400 characters \(it has \d+\): `Accepted: L1/],
+  ];
+  for (const [line, want] of inAccepted) { const { problem } = readBlock([...zero, line]); if (!want.test(problem || '')) wrong.push(`${line.slice(0, 120)}: ${(problem || 'taken').slice(0, 200)}`); }
+  const said = line => proofProblems(readBlock(['Lows: 1', 'Mediums: 0', F('L1', 'rare-untested', ' then=row'), line])).join('; ');
+  const inProof = [
+    ...['no check stops a push that names two remotes', 'nothing is saved when the disk is full', 'never told that the order failed', 'not one caller reads the answer', 'without a lock two writers meet', 'None of the callers look at it', '"no" guard is asked here']
+      .map(text => [`Proof: L1 guard ${text}`, new RegExp(`it opens with \`${/[A-Za-z]+/.exec(text)[0]}\`, which reads as there being no proof`)]),
+    ['Proof: L1 trace a.cjs', /`a\.cjs` says too little: use at least three words/], ['Proof: L1 trace: src/a.cjs:12 loops', /at `trace: src.*next is one of `input`/], ['Proof: L1 data,people may drop a row', /at `data,people may.*next is one of/],
+    ['Proof: M1 trace src/a.cjs:12 loops', /at `M1 trace.*a Medium takes no Proof line/], ['proof: L1 trace src/a.cjs:12 loops', /at `proof: L1.*starts with exactly `Proof: `/], ['Proof: L1 trace', /at `trace`.*then words/], ['Proof: L1 input the report Accepted: L2 kind=x', /`Accepted: L2` stands inside it/],
+  ];
+  for (const [line, want] of inProof) { const text = said(line); if (!want.test(text) || !/no proof that reads: add/.test(text)) wrong.push(`${line}: ${text.slice(0, 200)}`); }
+  // A sentence with such a word further in, or one that only starts like it, is taken.
+  for (const text of ['guard a push that names two remotes meets no check', 'data a full disk saves nothing at all', 'trace notes.cjs:12 never closes the file', 'input None.txt is read as text', 'guard nobody checks a second remote']) if (said(`Proof: L1 ${text}`)) wrong.push(`${text}: refused`);
+  assert.deepEqual(wrong, [], `${wrong.length} wrong over ${inAccepted.length + inProof.length + 5} inputs`);
+});
+
+// PR 2367 G2 L5: a Finding or count line in a verdict's header is counted or refused, never passed over, whatever marks stand before it.
+test('no Finding or count line in a header is passed over, and ordinary header lines still are', () => {
+  const { readBlock, landingReview } = reviewCap();
+  const wrong = [];
+  const zero = ['Route: x', 'Rows #5: 1, 2 (part)', 'Lows: 0', 'Mediums: 0'];
+  const low = F('L2', 'real', ' then=row');
+  const marks = ['- ', '* ', '+ ', '> ', '> > ', '1. ', '2) ', '**', '__', '`', '~~', '# ', '- [ ] ', '- [x] ', '| ', '(', '"', '\t', '1.  **'];
+  const lines = [...marks.map(mark => `${mark}${low}`), low.replace('Finding:', '**Finding:**'), low.replace('Finding: ', 'FINDING: '), `New ${low}`, `Report: evidence/x ${low}`, 'Finding L2: it can lose a row', 'A finding: M1 loses a row',
+    ...['- Lows: 1', '> Mediums: 2', '**Lows:** 1', '| Lows | 1 |']];
+  for (const line of lines) if (readBlock([...zero, line]).ok) wrong.push(`${line}: passed over`);
+  for (const line of ['Findings are in the report', 'Report: evidence/g2/REPORT.md', 'Review class: merge-resolution from=abc', 'Carry: body-only uat=NOT_REQUIRED', 'Assignment: g2-1-findings', 'The next finding is in the report', '---', 'See L2 and M1 below']) if (!readBlock([...zero, line]).ok) wrong.push(`${line}: refused`);
+  // Another verdict's marked line still counts there: what it lists cannot be accepted away, or its id used again.
+  const entry = (k, minute, ...rest) => ({ body: [`Toolkit-G2: ${k === 1 ? 'FAIL' : 'PASS'} ${hx(5, k)} tier=NORMAL`, G2_STAMP, ...rest].join('\n'), author_association: 'OWNER', created_at: iso(START + minute * 60000) });
+  const land = (...lines2) => { const comments = [entry(1, 1, 'Lows: 1', 'Mediums: 0', `- **${F('L1', 'real', ' then=row')}**`), entry(2, 2, ...lines2)]; return landingReview({ comments, verdict: g2.verdictFor(comments, hx(5, 2)), number: 5, body: 'Refs #7', issueBody: () => '' }).state; };
+  for (const [what, want, got] of [['accepted away', 'invalid', land('Lows: 0', 'Mediums: 0', ...accepts(A('L1')))], ['its row is still owed', 'rows', land('Lows: 0', 'Mediums: 0')], ['its id used again', 'invalid', land('Lows: 1', 'Mediums: 0', F('L1', 'real', ' then=row'))]]) if (want !== got) wrong.push(`${what}: ${got}, not ${want}`);
+  assert.deepEqual(wrong, [], `${wrong.length} wrong over ${lines.length + 11} inputs`);
 });
 
 test('rounds: writers\' verdicts in the order first written, the same first line once', () => {

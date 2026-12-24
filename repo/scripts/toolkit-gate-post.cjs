@@ -53,7 +53,7 @@ const FORM = `${SECTION}
 Verdict: <PASS|FAIL> <full head SHA> tier=<LIGHT|NORMAL|RISKY>
 Rows #<task>: <row ids the pull request settles>   (or Rows: none)
 Finding: <id> kind=<kind> family=<family> then=<mark>
-Proof: <id> <input|trace|guard|data|secret|people> <where, or what is at risk>   (each rare-untested then=row Low)
+Proof: <id> <input|trace|guard|data|secret|people> <where, or what is at risk>   (each rare-untested then=row Low; data is work or data)
 Accepted: <id> kind=rare-untested family=<family> file=<path> not=guard,data,secret,people why=<reason>
 
 <the comment's text, up to the next heading>
@@ -61,7 +61,7 @@ Accepted: <id> kind=rare-untested family=<family> file=<path> not=guard,data,sec
 const FORM_HELP = `Put this section in the report, save the report, then run the command. Write ${cap.FINDING_FORMAT}. A rare-untested Low is a row only with proof: ${cap.PROOF_FORMAT}. Without it, write ${cap.ACCEPTED_FORMAT}: it stays here, needs no row and holds nothing. Look first with \`toolkit-lookup.cjs --accepted <file or family>\`: leave out one already accepted, unless you saw it happen. Optional fields: \`Review class: merge-resolution from=<PASS head>\` and \`Carry: body-only uat=<state>\`. The stamp, the counts and the report link are written for you.\n\n${FORM}`;
 const FIELD = /^(Verdict|Rows|Lows|Mediums|Finding|Proof|Accepted Lows|Accepted|Review class|Carry)\b/;
 // A field written below the fields, where no reader would count it.
-const STRAY = /^(?:\s*(?:Verdict|Toolkit-G2|Rows(?: #\d+)?|Lows|Mediums|Accepted Lows|Review class|Carry)|[\s>*_`-]*Finding|[\s>*_`-]*(?:Accepted|Proof)(?=:[\s*_`]*[LM]\d)):/i;
+const STRAY = /^(?:\s*(?:Verdict|Toolkit-G2|Rows(?: #\d+)?|Lows|Mediums|Accepted Lows|Review class|Carry)|[\s>*_`-]*Finding|[^A-Za-z]*(?:Finding|Accepted|Proof)(?=:[\s*_`]*[LM]\d)):/i;
 // Characters a double-quoted path cannot hold in every shell.
 const UNSAFE_PATH = /[\p{Quotation_Mark}\p{C}`$\\]/u;
 const clip = line => `"${line.slice(0, 80)}"`;
@@ -101,7 +101,8 @@ class VerdictPost {
       // Each line alone through the landing's reader, so every slip is named.
       const medium = /^Finding: M/.test(line);
       const block = cap.readBlock([`Lows: ${medium ? 0 : 1}`, `Mediums: ${medium ? 1 : 0}`, line]);
-      if (!block.ok) { problems.push(block.problem); continue; }
+      // Its id still counts for its Proof line, so that one is not called a stranger.
+      if (!block.ok) { problems.push(block.problem); read.push({ id: /^Finding: ([LM]\d+)/.exec(line)?.[1] || '' }); continue; }
       const [{ id, then }] = block.findings;
       if (seen.has(id)) problems.push(`Finding ${id} is listed twice`);
       if (id[0] === 'L' && !then) problems.push(`${id} is a Low with no \`then=\` (row, fix or text)`);

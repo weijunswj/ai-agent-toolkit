@@ -185,9 +185,53 @@ test('a Low a review accepted is found again by its file or family, from the ver
   assert.match(text, /^- PR #9 L5, 1 Dec 2026, 00:00 UTC, family clock, src\/late\.cjs: needs a clock that runs back issues\/9#issuecomment-3$/m);
   assert.match(text, /If you saw it happen, list it as a `kind=real` Finding/);
   assert.match((await found('src/none.cjs')).text, /^Looked; no accepted Low found for src\/none\.cjs \(checked on GitHub just now\)\.$/m);
-  // A search GitHub did not answer never says alone that there is nothing.
+  // A search GitHub did not answer never says that there is nothing.
   world.down = 'unreadable';
-  assert.match((await found('src/none.cjs')).text, /NOT checked against GitHub since/);
+  assert.match((await found('src/none.cjs')).text, /^Not everything could be read, so there may be one: no accepted Low for src\/none\.cjs in what was read \(NOT checked against GitHub since/);
+});
+
+// PR 2367 G2 L2: an answer says how many verdicts it read only in part, or could not read a line of, and never that there is
+// none then. [what, asked for, the lines shown, what it must say, what it must not say].
+test('the accepted search says what it did not read: verdicts the copy cut short, and Accepted lines that do not read', async t => {
+  const at = k => `Toolkit-G2: PASS ${String(k % 10).repeat(40)} tier=RISKY\nRoute: UNVERIFIED\nLows: 0\nMediums: 0`;
+  const low = (id, file, why = 'needs a clock that runs back') => `Accepted: ${id} kind=rare-untested family=clock file=${file} not=guard,data,secret,people why=${why}`;
+  const long = (k, last = low('L5', 'src/late.cjs')) => ({ id: k, issue: k, created_at: '2026-11-01T00:00:00Z', body: [at(k), 'Accepted Lows: 5', ...[1, 2, 3, 4].map(n => low(`L${n}`, `src/other-${n}.cjs`, 'plain words '.repeat(22).trim())), last, '', 'text'].join('\n') });
+  const short = { id: 50, issue: 50, body: `${at(5)}\nAccepted Lows: 1\n${low('L1', 'src/a.cjs')}` };
+  const odd = { id: 60, issue: 60, body: `${at(6)}\nAccepted Lows: 1\nAccepted: L1 kind=rare-untested family=clock file=src/odd.cjs why=needs a clock that runs back\n\ntext` };
+  const NONE_SAID = /no accepted Low found/;
+  const wrong = [];
+  const run = async (comments, asks, before = () => {}) => {
+    const world = worldOf(t, comments);
+    await world.command('--find', 'parcels');
+    before(world);
+    for (const [what, value, ids, say, never = NONE_SAID] of asks) {
+      const { text } = await world.command('--accepted', value);
+      const got = [...text.matchAll(/^- PR #(\d+) (L\d+),/gm)].map(([, pr, id]) => `${pr} ${id}`).sort();
+      if (JSON.stringify(got) !== JSON.stringify([...ids].sort()) || !say.test(text) || never.test(text)) wrong.push(`${what}: ${text.trim().slice(0, 400)}`);
+    }
+  };
+  const down = world => { world.down = 'unreadable'; };
+  // GitHub still lists what changed, and only the read of single records fails.
+  const half = world => { const real = world.gh.bind(world); world.tick(); world.gh = async (args, options) => { if (args[1] === 'graphql') throw Object.assign(new Error('API rate limit exceeded'), { code: 'UNREADABLE' }); return real(args, options); }; };
+  const one = /^1 verdict may hold more accepted Lows than were read/m;
+  await run([long(3)], [
+    ['cut, asked by file', 'src/late.cjs', [], one],
+    ['cut, by a file whose own line was read', 'src/other-1.cjs', ['3 L1'], one],
+    ['cut, by a family others are shown for', 'clock', ['3 L1', '3 L2', '3 L3'], one, /src\/late\.cjs|does not read/],
+  ], down);
+  await run([long(3)], [['cut, and only the read of it fails', 'src/late.cjs', [], one]], half);
+  await run([long(3), long(4), short], [
+    ['two cut, one short', 'src/late.cjs', [], /^2 verdicts may hold more accepted Lows than were read/m],
+    ['a short one is read whole though its header runs to its end', 'src/a.cjs', ['50 L1'], /^2 verdicts may hold/m],
+  ], down);
+  await run([short], [['none cut, GitHub down: it still could not look for newer ones', 'src/none.cjs', [], /^Not everything could be read/, /found|may hold/]], down);
+  await run([long(3)], [['all read again', 'src/none.cjs', [], /^Looked; no accepted Low found for src\/none\.cjs \(checked/, /may hold|does not read/], ['all read again, by its file', 'src/late.cjs', ['3 L5'], /checked on GitHub just now/, /may hold/]]);
+  await run([odd, short], [
+    ['a line that does not read is named, never taken as none', 'src/odd.cjs', [], /^1 verdict has an Accepted line that does not read, so it is not shown: PR #60 issues\/60#issuecomment-60\.$/m],
+    ['and named beside those shown', 'src/a.cjs', ['50 L1'], /PR #60 issues\/60#issuecomment-60/],
+  ]);
+  await run([long(3, low('L5', 'src/late.cjs').replace(',people', ''))], [['a line that does not read past the part the copy keeps', 'src/late.cjs', [], /^1 verdict has an Accepted line that does not read/m]]);
+  assert.deepEqual(wrong, [], `${wrong.length} wrong over 12 inputs`);
 });
 
 // The break list for the search above: [what, asked for, the lines shown as "<pull request> <id>", what the answer must

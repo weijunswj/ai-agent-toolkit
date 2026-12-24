@@ -6,7 +6,7 @@
 
 const { TopicSearch } = require('./toolkit-lookup-index.cjs');
 const { VERDICT, headerLines } = require('../../skills/github-program-reconciler/scripts/g2-verdict.cjs');
-const { DECIDING, RecordSet, firstLine } = require('./toolkit-lookup-records.cjs');
+const { DECIDING, RecordSet, firstLine, mayBeCut } = require('./toolkit-lookup-records.cjs');
 const { SourceError } = require('./toolkit-lookup-sources.cjs');
 
 // Shown for a topic: the closest rows and decisions first, then the closest of anything else.
@@ -143,8 +143,9 @@ class RecordFinder {
   }
 
   // The Lows reviews accepted with no row on this file or folder, or in this family (every one for `.`), newest first: { accepted: [{ id,
-  // family, file, why, record }], also }. Read from the verdict comments themselves, so nobody keeps a list. The copy
-  // keeps only the start of a long comment, so `also` names each verdict whose header is cut there, to be read whole.
+  // family, file, why, record }], unread, cut, also }. Read from the verdict comments themselves, so nobody keeps a list. The copy
+  // keeps only the start of a long comment, so `cut` holds each verdict whose header is cut there, to be read whole, and
+  // `unread` each one with an Accepted line that does not read.
   accepted(value) {
     // Loaded only when asked for: the message hook reads this file too.
     const { acceptedIn } = require('../../skills/github-program-reconciler/scripts/review-cap.cjs');
@@ -154,10 +155,11 @@ class RecordFinder {
     const fits = ({ family, file }) => { const own = file.replace(/\/$/, '').toLowerCase(); return !wanted || family === wanted || under(own, wanted) || under(wanted, own) || own.endsWith(`/${wanted}`) || (whole && wanted.endsWith(`/${own}`)); };
     const verdicts = this.#set.all.filter(({ whole: body }) => body && VERDICT.test(body.split(/\r?\n/)[0]));
     const found = new Map();
-    for (const record of verdicts) for (const low of acceptedIn(record.whole)) if (fits(low)) found.set(`${record.number} ${JSON.stringify(low)}`, { ...low, record });
+    for (const record of verdicts) for (const low of acceptedIn(record.whole).accepted) if (fits(low)) found.set(`${record.number} ${JSON.stringify(low)}`, { ...low, record });
     const accepted = [...found.values()].sort((a, b) => (b.record.at || 0) - (a.record.at || 0));
-    const cut = verdicts.filter(({ whole: body }) => headerLines(body).length === body.split(/\r?\n/).length - 1);
-    return { hits: [], accepted, also: [...new Set([...accepted.map(({ record }) => record), ...cut])] };
+    const cut = verdicts.filter(({ whole: body }) => mayBeCut(body) && headerLines(body).length === body.split(/\r?\n/).length - 1);
+    const unread = verdicts.filter(({ whole: body }) => acceptedIn(body).unread);
+    return { hits: [], accepted, unread, cut, also: [...new Set([...accepted.map(({ record }) => record), ...unread, ...cut])] };
   }
 
   // The open rows a new or changed decision may have made wrong, and the names in it that have no record.
@@ -180,6 +182,14 @@ function mentionsOf(record) {
 }
 
 const nodesOf = ({ hits, also = [] }) => [...new Set([...also, ...hits.flatMap(hit => [hit.record, hit.before, hit.after, ...[...hit.replaced.values()].flat()])].map(record => record?.node).filter(Boolean))];
+
+// `picked` with `partly`, how many of the verdicts the copy cut short were not read whole since (`verified`). An Accepted line
+// that breaks off in one of those is not one that does not read.
+function withPartly(picked, verified) {
+  if (!picked.cut) return picked;
+  const partly = picked.cut.filter(({ node }) => !verified.has(node));
+  return { ...picked, partly: partly.length, unread: picked.unread.filter(record => !partly.includes(record)) };
+}
 
 // One search, from the copy to lines that were checked on GitHub.
 class Lookup {
@@ -225,7 +235,7 @@ class Lookup {
     const first = nodesOf(pick(finder, SPARE));
     if (late()) {
       const reason = new SourceError('TIME_LIMIT', 'the time limit was reached');
-      return { ...pick(finder, 0), value, checked: false, reason, notRead: reason };
+      return { ...withPartly(pick(finder, 0), verified), value, checked: false, reason, notRead: reason };
     }
     const [changes, checks, ...extras] = await Promise.allSettled([this.#source.changed(this.#copy.since(value), { signal }), check(first), ...this.#extras.map(source => source.records({ signal }))]);
     if (changes.status === 'fulfilled') lay(changes.value, readAt);
@@ -241,7 +251,7 @@ class Lookup {
       try { lay(await check(left)); } catch (error) { reason = error; }
       picked = pick(finder, 0);
     }
-    return { ...picked, value: current, checked: !reason, reason, notRead: extras.find(result => result.status === 'rejected')?.reason || null };
+    return { ...withPartly(picked, verified), value: current, checked: !reason, reason, notRead: extras.find(result => result.status === 'rejected')?.reason || null };
   }
 }
 

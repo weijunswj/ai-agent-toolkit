@@ -198,7 +198,7 @@ test('a rare untested Low is a row with its proof, or accepted with its reason: 
     ['an accepted one that happens', [ACCEPT('L1').replace('rare-untested', 'real')], /an Accepted line does not read/],
     ['an accepted one with a tested fix', [ACCEPT('L1').replace('rare-untested', 'rare-tested')], /an Accepted line does not read/],
     ['no reason', [ACCEPT('L1', '')], /an Accepted line does not read/],
-    ['no word that it is no guard, data, secret or people finding', [ACCEPT('L1', undefined, '')], /an Accepted line does not read[\s\S]*never one that may loosen a safety guard, lose data, show a secret or harm anyone who uses or relies on what the repository makes in a way that trying again would not put right/],
+    ['no word that it is no guard, work or data, secret or people finding', [ACCEPT('L1', undefined, '')], /an Accepted line does not read[\s\S]*never one that may loosen a safety guard, lose work or data, show a secret or harm anyone who uses or relies on what the repository makes in a way that trying again would not put right/],
     ['no word on people who rely on it', [ACCEPT('L1', undefined, ' not=guard,data,secret')], /an Accepted line does not read/],
   ];
   for (const [name, lines, want] of cases) {
@@ -280,6 +280,14 @@ const BREAKS = {
     ['a Medium the count hides', ['Lows: 0', 'Mediums: 0', 'Finding: M1 kind=real family=x', 'Accepted Lows: 1', ACCEPT('L1')], YES, YES, 'invalid'],
     ['a kind that does not exist', ['Lows: 1', 'Mediums: 0', LOW('L2').replace('rare-untested', 'minor'), 'Accepted Lows: 1', ACCEPT('L1')], YES, YES, 'invalid'],
   ],
+  // PR 2367 G2 L5: main let the marked ones through when posted by hand, and landed them as ready.
+  'review-cap FINDING_LIKE and COUNT_LIKE: a line that is not one is passed over': [
+    ...['- ', '> ', '1. ', '**', '`', '- [ ] '].map(mark => [`a Finding behind "${mark}"`, [...NONE, `${mark}${LOW('L2', 'fix')}`], YES, YES, 'invalid']),
+    ['a Medium behind a list mark, beside an accepted Low', [...took(ACCEPT('L1')), '- Finding: M1 kind=real family=x'], YES, YES, 'invalid'],
+    ['a Finding run into another line', [...NONE, `Report: evidence/x ${LOW('L2', 'fix')}`], YES, YES, 'invalid'],
+    ['a second count behind a list mark', [...NONE, '- Mediums: 1'], YES, YES, 'invalid'],
+    ['another verdict listed it behind a list mark', took(ACCEPT('L1')), NO, NO, 'invalid', [other(['Lows: 1', 'Mediums: 0', `- ${LOW('L1', 'fix')}`])]],
+  ],
 };
 test('the break list: what an accepted Low, a Proof line or their absence lets through is stopped or shown at each step', t => {
   const pc = computer(t);
@@ -311,6 +319,44 @@ test('the break list: what an accepted Low, a Proof line or their absence lets t
   // toolkit-gate-post STRAY: a line below the fields, where nobody would count it.
   for (const line of [ACCEPT('L1'), ACCEPT('L1').replace('Accepted:', '__Accepted:__'), ACCEPT('M1').replace('Accepted:', '**Accepted:**'), '- Proof: L1 trace src/clock.cjs:12', 'Accepted Lows: 1']) expect(`below the fields: ${line.slice(0, 30)}`, true, verdict(pc, report([...PASS], `Why.\n\n${line}`)).code !== 0);
   assert.deepEqual(wrong, [], `${wrong.length} wrong over ${inputs + 9} inputs`);
+});
+
+// PR 2367 G2 L1: a refusal says what stopped it and what was not read. Each input: how it is posted, the header, what the refusal
+// must say, what it must not. Red when a good verdict cut by a quote mark in the command is refused over its count alone.
+test('a refused verdict says that a quote mark cut its header, and names every slip it read', t => {
+  const pc = computer(t);
+  const file = path.join(pc.dir, 'v.md').replace(/\\/g, '/');
+  const top = [PASS[0].replace('Verdict', 'Toolkit-G2'), STAMP.G2];
+  const CUT = /read only up to the quote mark after `[^`]+`, which ends a body given in the command: when that mark is part of the header, post the verdict from a file with `--body-file`/;
+  const ask = (tool_name, tool_input) => route.preToolUse({ transcript_path: pc.log('G2'), cwd: pc.dir, tool_name, tool_input }, { environment: {}, registry }) || 'allowed';
+  const ways = {
+    double: text => ask('Bash', { command: `gh pr comment 5 --repo o/r --body "${text}"` }),
+    escaped: text => ask('Bash', { command: `gh pr comment 5 --repo o/r --body "${text.replace(/\n/g, '\\n')}"` }),
+    heredoc: text => ask('Bash', { command: `gh pr comment 5 --repo o/r --body "$(cat <<'EOF'\n${text}\nEOF\n)"` }),
+    powershell: text => ask('PowerShell', { command: `gh pr comment 5 --repo o/r --body "${text}"` }),
+    file: text => { fs.writeFileSync(file, text); return ask('Bash', { command: `gh pr comment 5 --repo o/r --body-file "${file}"` }); },
+    connector: text => ask('mcp__github__add_issue_comment', { body: text }),
+  };
+  const typed = ['double', 'escaped', 'heredoc', 'powershell'];
+  const wrong = [];
+  let inputs = 0;
+  const check = (what, how, lines, say, never = null) => { for (const way of how) { inputs += 1; const got = ways[way]([...top, ...lines, '', 'text'].join('\n')); if (!(say === null ? got === 'allowed' : say.test(got)) || never?.test(got)) wrong.push(`${what}, ${way}: ${got.slice(-330)}`); } };
+  const two = [...NONE, 'Accepted Lows: 2', ACCEPT('L1', "needs a clock that can't run forward"), ACCEPT('L2', 'needs a clock that runs back')];
+  check('an apostrophe in the first of two reasons', typed, two, CUT);
+  check('the same from a file or the connector', ['file', 'connector'], two, null);
+  check('an apostrophe in a Proof line', typed, ['Lows: 1', 'Mediums: 0', LOW('L1'), "Proof: L1 trace it can't close the file in src/clock.cjs:12"], CUT);
+  check('a quoted word in the only reason', ['powershell', 'heredoc'], took(ACCEPT('L1', 'a "slow" clock that runs back')), CUT);
+  check('a quote mark before the counts', typed, ["Carry: body-only uat=it's", ...NONE], CUT);
+  check('a slip and no quote mark in the header', ['heredoc', 'file', 'connector'], took(ACCEPT('L1', 'rare')), /`rare` says too little/, /quote mark/);
+  check('a slip in the header, a quote mark in the text below', ['heredoc'], ['Lows: 1', 'Mediums: 0', '', "it can't"], /have no Finding lines/, /quote mark/);
+  check('a slip in a file with quote marks', ['file', 'connector'], [...NONE, 'Accepted Lows: 3', ...two.slice(3)], /count \(3\) and its Accepted lines \(2\) differ/, /quote mark/);
+  check('a proof that opens with no', ['file', 'heredoc'], ['Lows: 1', 'Mediums: 0', LOW('L1'), 'Proof: L1 guard no check stops a push that names two remotes'], /it opens with `no`, which reads as there being no proof/);
+  check('an unmarked Low and an unproved one', ['file'], ['Lows: 2', 'Mediums: 0', LOW('L1').replace(' then=row', ''), LOW('L2')], /L1 is a Low with no `then=`[\s\S]*L2 is rare-untested and marked then=row with no proof:/);
+  // The writer: a Finding line that does not read keeps its id, so its good Proof line is not called a stranger's.
+  const said = verdict(pc, report([...PASS, 'Finding: L1 kind=rare family=clock then=row', 'Proof: L1 trace src/clock.cjs:12'])).out;
+  if (!/a Finding line does not read/.test(said) || /names no Low/.test(said)) wrong.push(`writer: ${said.slice(0, 300)}`);
+  if (!/it opens with `nothing`/.test(verdict(pc, report([...PASS, LOW('L1'), 'Proof: L1 data nothing is saved when the disk is full'])).out)) wrong.push('writer: the word is not named');
+  assert.deepEqual(wrong, [], `${wrong.length} wrong over ${inputs + 2} inputs`);
 });
 
 // Red when a saved, unchanged or pushed check is removed, or a git read loses its time limit.

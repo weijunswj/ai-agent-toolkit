@@ -53,16 +53,28 @@ test('High and Medium findings block; Low never blocks and is recorded', () => {
 });
 
 // #1467 row 238, INT-TK421-1807: 51 of one task's 68 rows came from reviews, at least 15 never seen to happen.
-test('a rare untested Low is a row only with proof, and a guard, data, secret or people one always: both texts, the form and the readers say one thing', () => {
-  assert.match(GATE, /A `rare-untested` Low is a row only with a `Proof:` line \(a failing input or traced real path\), else an `Accepted:` line with its reason: no row, no hold\. One that may loosen a safety guard, lose data, show a secret or harm anyone who uses or relies on what the repository makes in a way trying again would not put right, or in doubt, is always a row\. An accepted one \(`toolkit-lookup\.cjs --accepted <file or family>`\) is listed again only if seen\./);
+test('a rare untested Low is a row only with proof, and a guard, work or data, secret or people one always: both texts, the form and the readers say one thing', () => {
+  assert.match(GATE, /A `rare-untested` Low is a row only with a `Proof:` line \(a failing input or traced real path\), else an `Accepted:` line with its reason: no row, no hold\. One that may loosen a safety guard, lose work or data, show a secret or harm anyone who uses or relies on what the repository makes in a way trying again would not put right, or in doubt, is always a row\. An accepted one \(`toolkit-lookup\.cjs --accepted <file or family>`\) is listed again only if seen\./);
   assert.match(DELIVERY, /with no failing input and no real path traced to where it breaks: one line of accepted risk with its reason in the review record, with no row and no task/);
-  assert.match(DELIVERY, /One that may loosen a safety guard, lose data, show a secret or harm anyone who uses or relies on what the repository makes in a way that trying again would not put right \(a wrong result somebody acts on, an action that cannot be taken back, something they cannot finish\) always gets a row, proof or not, and is never accepted; in doubt, it is a row\./);
+  assert.match(DELIVERY, /One that may loosen a safety guard, lose work or data, show a secret or harm anyone who uses or relies on what the repository makes in a way that trying again would not put right \(a wrong result somebody acts on, an action that cannot be taken back, something they cannot finish\) always gets a row, proof or not, and is never accepted; in doubt, it is a row\./);
   assert.match(DELIVERY, /The same test holds for a finding the builder or the controller names, such as a known limit in a pull request body/);
   for (const text of [GATE, DELIVERY]) assert.doesNotMatch(text, /default: a task row|rare or theoretical: one line/);
   // The lines the texts name are the ones the shared reader takes.
   const cap = require(path.join(ROOT, 'skills/github-program-reconciler/scripts/review-cap.cjs'));
-  for (const word of ['rare-untested', 'not=guard,data,secret,people', 'safety guard, lose data, show a secret or harm anyone who uses or relies on what the repository makes']) assert.ok(cap.ACCEPTED_FORMAT.includes(word), word);
+  for (const word of ['rare-untested', 'not=guard,data,secret,people', 'safety guard, lose work or data, show a secret or harm anyone who uses or relies on what the repository makes']) assert.ok(cap.ACCEPTED_FORMAT.includes(word), word);
   assert.match(cap.PROOF_FORMAT, /failing input or the traced real path.*in doubt, use it/);
+  // The owner's kind is lost work or data (INT-TK421-1812, INT-TK421-1813): no text that names it leaves out the work.
+  const said = ['repo/contracts/agent-rules/gate-rules.md', 'repo/contracts/agent-rules/controller-enforcement-map.json', 'repo/contracts/claude-projects/web-controller-projects/SKILL.md', 'repo/controller/gates.md',
+    'repo/docs/TOOLKIT-DELIVERY.md', 'repo/docs/HOW-TO-USE.md', 'repo/scripts/toolkit-gate-post.cjs', 'skills/github-program-reconciler/scripts/review-cap.cjs', 'skills/github-program-reconciler/SKILL.md'];
+  for (const file of said) assert.doesNotMatch(fs.readFileSync(path.join(ROOT, file), 'utf8').replace(/not=guard,data,secret,people/g, ''), /\blose data\b|\bguards?, data\b/, file);
+  for (const text of [cap.PROOF_FORMAT, fs.readFileSync(path.join(ROOT, 'repo/scripts/toolkit-gate-post.cjs'), 'utf8')]) assert.match(text, /`?data`? is work or data/);
+});
+
+// PR 2367 G2 L3: making room in the gate rules must not narrow a rule said nowhere else.
+test('three gate rules keep their full reach: a fast path, the rows whose code changed, and harnesses that must be able to read', () => {
+  assert.match(GATE, /an early return or fast path in changed code still runs the generic guards first \(identity, path, secret, personal-data, approval\), or a test shows they are not needed\./);
+  assert.match(GATE, /On a delta, run the rows whose code changed and one smoke row per mode\./);
+  assert.match(GATE, /All harnesses must be able to read them\./);
 });
 
 test('correction rechecks review the fix, and post-PASS deltas are unchanged', () => {
