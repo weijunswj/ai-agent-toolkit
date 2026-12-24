@@ -468,6 +468,15 @@ function watched(owner, homeDir, seen) {
     rebuildRecord: () => owner.rebuildRecord(), remove: (...args) => owner.remove(...args), antigravityTarget: () => owner.antigravityTarget() };
 }
 
+test("setup's Antigravity writes name the real reason when the lock's program may not be a Toolkit run", (t) => {
+  const f = opted(t);
+  const unproved = 'which is running; the reason, and what to do';
+  const lock = () => new SetupRefreshLock({ homeDir: f.homeDir, waitMs: 0, lock: () => ({ acquired: false, unproved, release() {} }) });
+  const why = "setup wrote nothing: the lock on Toolkit's copies names a program which is running; the reason, and what to do";
+  assert.equal(core.installOfficialN8nSkills({ host: 'codex' }, f.n8n, null, lock()), `not copied (${why}).`);
+  assert.equal(core.applyAntigravitySkills({ setupChoices: { antigravitySkills: 'copy' } }, f.portable, f.n8n, null, { set() {} }, lock()), `not changed (${why}).`);
+});
+
 test("setup's Antigravity writes wait for a session start's refresh lock, report one that stays held, and never write alongside it", async (t) => {
   const f = opted(t);
   writeIn(path.join(f.checkout, 'skills', 'alpha', 'SKILL.md'), 'alpha v2\n');
