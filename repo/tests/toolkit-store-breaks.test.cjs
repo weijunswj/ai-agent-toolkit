@@ -64,6 +64,12 @@ test('BREAKS: a save says its files are already stored only when the store holds
     assert.equal(run.code, 1, `${label}: ${JSON.stringify(run.result)}`);
     assert.match(run.result.stopped, /nothing would change in the store/, label);
   }
+  // A commit an earlier run kept lands with a later save, but does not make that one done.
+  commitIn(w.dir, 'archives/earlier.md', 'earlier\n', 'kept');
+  const beside = save(w, 'archives/empty');
+  assert.equal(beside.code, 1, `a kept commit beside an empty folder: ${JSON.stringify(beside.result)}`);
+  assert.match(beside.result.stopped, /nothing would change in the store/);
+  assert.equal(save(w, 'archives/earlier.md').result.resumed, 1);
 });
 
 test('BREAKS: a kept commit is refused whatever moved in the store since, and clean content does not vouch for what is around it', t => {

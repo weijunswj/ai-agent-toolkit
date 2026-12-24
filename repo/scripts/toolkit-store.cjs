@@ -624,10 +624,18 @@ class EvidenceStore {
   // this run read it.
   #alreadyStored(files) {
     if (!this.#git(['diff', '--quiet', 'HEAD', '--', ...files]).ok) return false;
+    return this.#tracked(files) && files.every(file => {
+      const untracked = this.#git(['ls-files', '-z', '--others', '--', file]);
+      return untracked.ok && untracked.out === '';
+    });
+  }
+
+  // Whether each named path has files Git tracks, none of which it was told not to look at.
+  #tracked(files) {
     return files.every(file => {
-      const [tracked, untracked] = ['-v', '--others'].map(which => this.#git(['ls-files', '-z', which, '--', file]));
-      const entries = tracked.out.split('\0').filter(Boolean);
-      return tracked.ok && untracked.ok && entries.length > 0 && entries.every(entry => entry.startsWith('H ')) && untracked.out === '';
+      const listed = this.#git(['ls-files', '-z', '-v', '--', file]);
+      const entries = listed.out.split('\0').filter(Boolean);
+      return listed.ok && entries.length > 0 && entries.every(entry => entry.startsWith('H '));
     });
   }
 
@@ -676,7 +684,7 @@ class EvidenceStore {
     // that commit landed (another store command in this checkout pushes it too).
     const { ahead, behind } = entries.length ? {} : this.#position();
     if (ahead === 0 && behind === 0 && this.#alreadyStored(files)) return { store: this.#store, branch: this.#branch, commit: this.#sha('HEAD'), files: files.length, already_stored: true };
-    if (ahead > 0) return this.#finish(this.#must(['rev-parse', 'HEAD'], 'HEAD could not be read.', 'retry.').trim(), { files: files.length });
+    if (ahead > 0 && this.#tracked(files)) return this.#finish(this.#must(['rev-parse', 'HEAD'], 'HEAD could not be read.', 'retry.').trim(), { files: files.length });
     let scan;
     try { scan = this.#check(entries).stop; } catch (error) { this.#git(['reset', '--quiet']); throw error; }
     if (scan) { this.#git(['reset', '--quiet']); throw scan; }

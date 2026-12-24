@@ -45,8 +45,7 @@ test('each failure is a lost race, an unreachable store, a refusal or unsure', (
 
 // Each place that lets a failure through as something, with inputs that meet its first look and must
 // still be read as the right kind: plain, a second reason behind it, a second one beside it, a read
-// that failed. Main has no such reading: it tried every one of them four times and called each "the
-// push to the store failed 4 times", so all 24 were wrong there.
+// that failed.
 const BREAKS = {
   'taken for a lost race': [
     ['a rule that starts with the same words', rejected('non-fast-forward updates are blocked by rule 12'), 'refused'],
