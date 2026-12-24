@@ -156,6 +156,14 @@
     },
     {
       "file": "repo/tests/claude-wrapped-command.test.cjs",
+      "test": "programs of one scene that had the same number one after another are told apart",
+      "systems": [
+        "linux"
+      ],
+      "reason": "Windows-only behaviour; the test runs on the Windows leg"
+    },
+    {
+      "file": "repo/tests/claude-wrapped-command.test.cjs",
       "test": "a hung command behind a .cmd wrapper is over before setup starts the next one",
       "systems": [
         "linux"

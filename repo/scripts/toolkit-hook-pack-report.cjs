@@ -3,8 +3,8 @@
 // What a hook test pack run prints (repo/scripts/toolkit-hook-pack.cjs): how each row missed what it
 // expects, the table and verdict of a run, and the report of a run against an older commit.
 
-const { contextProblems, failedHookProblem } = require('./toolkit-hook-pack-expectations.cjs');
-const { LATE } = require('./toolkit-hook-pack-ends.cjs');
+const { contextProblems, failedHookProblem, howOf } = require('./toolkit-hook-pack-expectations.cjs');
+const { LATE, leftOpen } = require('./toolkit-hook-pack-ends.cjs');
 const { knownBadHosts } = require('./toolkit-hook-pack-known-bad.cjs');
 
 function failureKind(row, host, observed) {
@@ -77,12 +77,23 @@ function scoreboard(results, seconds, { budgetSeconds, verbose, concurrency, fam
   return bad ? 1 : 0;
 }
 
+// Why a case proves nothing by the hooks that gave no sure answer: a slow computer does the same, or the answer was whole
+// and leaves open what its host did with it, which no second run changes.
+function unsureWhy(unheard) {
+  const open = unheard.filter(entry => leftOpen(howOf(entry)));
+  const slow = unheard.filter(entry => !open.includes(entry));
+  return {
+    why: [...(slow.length ? [`there is no sure answer from ${slow.join(', ')}, which a busy computer does too`] : []), ...(open.length ? [`the answer of ${open.join(', ')} does not show what the hook decides`] : [])].join(', and '),
+    next: `${slow.length ? 'run it again, or ' : 'the same comes of a second run, so '}prove the fix with a test of its own that starts the real hook`,
+  };
+}
+
 function revertReport(results, against, seconds, out, verbose = false) {
   let bad = 0;
   for (const { row, host, observed, met, unheard = [] } of results) {
     if (met) { bad += 1; out.write(`NOT PROVED ${row.id} on ${host}: it already passes at ${against}, so it does not show the fix\n`); }
     else if (unanswered(observed)) { bad += 1; out.write(`NOT PROVED ${row.id} on ${host}: it gave no answer at ${against} (${failureKind(row, host, observed)})\n`); }
-    else if (unheard.length) { bad += 1; out.write(`NOT PROVED ${row.id} on ${host}: at ${against} there is no sure answer from ${unheard.join(', ')}, which a busy computer does too (${failureKind(row, host, observed)}); run it again, or prove the fix with a test of its own that starts the real hook\n`); }
+    else if (unheard.length) { bad += 1; const { why, next } = unsureWhy(unheard); out.write(`NOT PROVED ${row.id} on ${host}: at ${against} ${why} (${failureKind(row, host, observed)}); ${next}\n`); }
     else out.write(`proved ${row.id} on ${host}: fails at ${against} (${failureKind(row, host, observed)})\n`);
     if (verbose) out.write(`  outcome: ${JSON.stringify(observed)}\n`);
   }
