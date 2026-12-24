@@ -41,6 +41,7 @@ function installedList(options = {}) {
   };
 }
 
+// options.clock: the stand-in's steps, not a clock, say when time passes for setup (claude-command-clock.cjs).
 // options.reinstallDeadlineMs: the limit for the reinstall behind an update, when the test's own limit in
 // options.env is meant for the update alone.
 function runSetup(mode, fakeClaudePath, extraArgs = [], options = {}) {
@@ -53,9 +54,11 @@ function runSetup(mode, fakeClaudePath, extraArgs = [], options = {}) {
     HOME: path.dirname(path.resolve(fakeClaudePath)),
     USERPROFILE: path.dirname(path.resolve(fakeClaudePath)),
     CLAUDE_CONFIG_DIR: path.join(path.dirname(path.resolve(fakeClaudePath)), '.claude'),
+    TOOLKIT_TEST_FAKE_CLAUDE_DIR: path.dirname(path.resolve(fakeClaudePath)),
     ...(options.reinstallDeadlineMs ? { TOOLKIT_TEST_REINSTALL_DEADLINE_MS: String(options.reinstallDeadlineMs) } : {}),
   };
   const args = [
+    ...(options.clock ? ['--require', path.join(__dirname, 'claude-command-clock.cjs')] : []),
     ...(options.reinstallDeadlineMs ? ['--require', path.join(__dirname, 'claude-reinstall-limit.cjs')] : []),
     path.join(repoRoot, 'repo', 'scripts', 'setup-claude-toolkit-plugin.cjs'),
     mode,
@@ -68,7 +71,7 @@ function runSetup(mode, fakeClaudePath, extraArgs = [], options = {}) {
   return spawnSync(process.execPath, args, {
     cwd: options.cwd || repoRoot,
     encoding: 'utf8',
-    timeout: 30000,
+    timeout: options.timeout || 30000,
     windowsHide: true,
     env
   });
@@ -108,11 +111,15 @@ function writeFakeClaude(stateDir, options = {}) {
   // A slow install does its work only after this delay, as on a busy computer.
   const installDelayMs = options.installDelayMs || 0;
   const updateSilentNoop = Boolean(options.updateSilentNoop);
-  // A plugin list that starts while the install or update is at work reads the state from before it, and answers
-  // only once that command is done and setup's limit has passed. The command waits for that read, so the order
-  // never depends on how fast the computer is. 'once' slows that list alone, 'always' every list after it too.
+  // A plugin list that starts while the install or update is at work reads the state from before it, and answers only
+  // once that command has ended (or says it stays) and setup's limit has passed. The command waits for that read, and
+  // the list says when the limit passes (claude-command-clock.cjs, which a run with this option loads), so the order
+  // never depends on how fast the computer is. 'once' slows that list alone, 'always' every list after it too, 'seen'
+  // the first that starts after setup saw the command end. With 'landed' the command makes its change before setup
+  // goes on, so the first list, slow as with 'once', shows that change while the command has yet to end.
   const listOutlastsLimit = options.listOutlastsLimit || '';
   const updatedVersion = options.updatedVersion || expectedVersion();
+  const exitCodeAfterUpdate = options.exitCodeAfterUpdate || 0;
   fs.writeFileSync(fakeClaudeScript, `
 'use strict';
 
@@ -133,9 +140,9 @@ function writeState(state) {
 
 const beside = (name) => require('node:path').join(${JSON.stringify(stateDir)}, name);
 const pause = (ms) => Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, ms);
-function waitFor(name) {
+function waitFor(name, there = () => fs.existsSync(beside(name))) {
   const until = Date.now() + 25000;
-  while (!fs.existsSync(beside(name))) {
+  while (!there()) {
     if (Date.now() > until) throw new Error('the fake waited too long for ' + name);
     pause(10);
   }
@@ -145,8 +152,23 @@ function commandDone() {
   if (${JSON.stringify(Boolean(listOutlastsLimit))}) fs.writeFileSync(beside('command-done'), '');
 }
 
+// The command's program has ended. On Linux it stays as a defunct entry (Z) until setup, which waits for this list, sees it.
+function commandEnded() {
+  const pid = Number(readWhole(pidPath));
+  try { process.kill(pid, 0); } catch { return true; }
+  try { return /\\) Z /.test(fs.readFileSync('/proc/' + pid + '/stat', 'utf8')); } catch { return false; }
+}
+// Says the command is at work: before any state change (except with 'landed'), so a test can check the process was ended.
+function commandStarted() {
+  fs.writeFileSync(pidPath, String(process.pid));
+  if (!${JSON.stringify(Boolean(listOutlastsLimit))}) return;
+  process.on('exit', commandDone);
+  waitFor('list-read');
+}
+
 function linger() {
   commandDone();
+  if (${JSON.stringify(Boolean(listOutlastsLimit))}) fs.writeFileSync(beside('command-stays'), '');
   setInterval(() => {}, 1000);
 }
 
@@ -167,14 +189,7 @@ if (args[0] === 'plugin' && args[1] === 'marketplace' && args[2] === 'add') {
   process.exit(0);
 }
 
-if (args[0] === 'plugin' && (args[1] === 'install' || args[1] === 'update')) {
-  // Recorded before any state change, so a test can check the process was ended.
-  fs.writeFileSync(pidPath, String(process.pid));
-  if (${JSON.stringify(Boolean(listOutlastsLimit))}) {
-    process.on('exit', commandDone);
-    waitFor('list-read');
-  }
-}
+if (args[0] === 'plugin' && (args[1] === 'install' || args[1] === 'update') && !${JSON.stringify(listOutlastsLimit === 'landed')}) commandStarted();
 
 if (args[0] === 'plugin' && args[1] === 'install') {
   if (${JSON.stringify(failInstall)}) {
@@ -199,6 +214,7 @@ if (args[0] === 'plugin' && args[1] === 'install') {
   const scopeIndex = args.indexOf('--scope');
   state.scope = scopeIndex !== -1 ? args[scopeIndex + 1] : 'user';
   writeState(state);
+  if (${JSON.stringify(listOutlastsLimit === 'landed')}) commandStarted();
   if (${JSON.stringify(lingerAfterInstall)}) {
     linger();
     return;
@@ -225,6 +241,7 @@ if (args[0] === 'plugin' && args[1] === 'update') {
   const scopeIndex = args.indexOf('--scope');
   if (scopeIndex !== -1) state.scope = args[scopeIndex + 1];
   writeState(state);
+  if (${JSON.stringify(listOutlastsLimit === 'landed')}) commandStarted();
   if (${JSON.stringify(lingerAfterUpdate)}) {
     linger();
     return;
@@ -233,7 +250,7 @@ if (args[0] === 'plugin' && args[1] === 'update') {
     setTimeout(() => process.exit(0), ${JSON.stringify(exitDelayAfterUpdateMs)});
     return;
   }
-  process.exit(0);
+  process.exit(${JSON.stringify(exitCodeAfterUpdate)});
 }
 
 if (args[0] === 'plugin' && (args[1] === 'uninstall' || args[1] === 'remove')) {
@@ -251,11 +268,15 @@ if (args[0] === 'plugin' && (args[1] === 'uninstall' || args[1] === 'remove')) {
 if (args[0] === 'plugin' && args[1] === 'list') {
   const working = fs.existsSync(pidPath);
   const state = readState();
-  if (working) fs.appendFileSync(beside('lists.log'), (fs.existsSync(beside('command-done')) ? 'after' : 'before') + '\\n');
-  if (working && ${JSON.stringify(Boolean(listOutlastsLimit))} && (!fs.existsSync(beside('list-read')) || ${JSON.stringify(listOutlastsLimit === 'always')})) {
+  if (working && ${JSON.stringify(Boolean(listOutlastsLimit))}) {
+    const began = fs.existsSync(beside('command-end-seen')) ? 'seen' : fs.existsSync(beside('command-done')) ? 'after' : 'before';
+    fs.appendFileSync(beside('lists.log'), began + '\\n');
+    const slow = ${JSON.stringify(listOutlastsLimit)} === 'seen' ? began === 'seen' : ${JSON.stringify(listOutlastsLimit === 'always')} || !fs.existsSync(beside('list-read'));
     fs.writeFileSync(beside('list-read'), '');
-    waitFor('command-done');
-    pause(Number(process.env.CLAUDE_TOOLKIT_CLAUDE_PLUGIN_MUTATION_DEADLINE_MS));
+    if (slow) {
+      waitFor('the command to end', () => fs.existsSync(beside('command-stays')) || commandEnded());
+      fs.writeFileSync(beside('limit-passed'), '');
+    }
   }
   // Transient list failures arm only after a mutation was invoked, so they
   // land inside the verification polling loop rather than failing the
