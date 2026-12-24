@@ -3,17 +3,41 @@
 // Ways a hook test pack run loses an answer, for repo/tests/toolkit-hook-pack-answers.test.cjs.
 //   As a thread file it is the pack's real hook thread (toolkit-hook-pack-starter.cjs) with one fault,
 //   named by workerData { fault, at }: `at` counts the hook starts on that thread from 1.
+//   With `notes` and `release` its clock is moved instead: every open hook's limit comes the moment the first hook has
+//   ended, each stop sent is written to `notes` and not carried out, and `release` is written once the limits came.
 //   As a preload (node -r) it ends the runner itself at its first hook start, as HOOK_PACK_RUNNER_FAULT says.
 
 const childProcess = require('node:child_process');
 const { EventEmitter } = require('node:events');
+const fs = require('node:fs');
 const { Worker, isMainThread, parentPort, workerData } = require('node:worker_threads');
 
 const fillMemory = () => { for (const held of [[]]) for (;;) held.push(new Array(1e5).fill(held.length)); };
 
+// The number a stop is sent to says nothing of which program holds it, so each note says what this thread knew of the
+// hook then: that it had ended, or still ran.
+function moveClock({ notes, release }) {
+  const { spawn } = childProcess;
+  const later = global.setTimeout;
+  const hooks = new Map(), limits = [];
+  const note = number => { const hook = hooks.get(Number(number)); fs.appendFileSync(notes, `${hook.exitCode === null && hook.signalCode === null ? 'still ran' : 'had ended'}\n`); };
+  global.setTimeout = limit => { limits.push(limit); return later(() => {}, 0); };
+  process.kill = number => note(Math.abs(number));
+  childProcess.spawn = (file, args, options) => {
+    if (/taskkill/.test(file)) { note(args[args.indexOf('/pid') + 1]); return new EventEmitter(); }
+    const hook = spawn(file, args, options);
+    hooks.set(hook.pid, hook);
+    hook.once('exit', () => { for (const limit of limits.splice(0)) limit(); fs.writeFileSync(release, ''); });
+    return hook;
+  };
+}
+
 if (isMainThread) {
   const fault = process.env.HOOK_PACK_RUNNER_FAULT;
   if (fault) Worker.prototype.postMessage = () => (fault === 'memory' ? fillMemory() : process.exit(0));
+} else if (workerData?.notes) {
+  moveClock(workerData);
+  require('../../scripts/toolkit-hook-pack-starter.cjs');
 } else {
   const { fault, at } = workerData || {};
   const real = childProcess.spawn;

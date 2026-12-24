@@ -162,19 +162,21 @@ jobs:
           - name: closure-matrix
             families: closure-matrix
           - name: closure-powershell and 1 more
-            families: closure-powershell+fault-stall
-          - name: closure-shell and 1 more
-            families: closure-shell+fault-stall-screen
+            families: closure-powershell+fault-stall-screen
+          - name: closure-shell
+            families: closure-shell
           - name: env-edit and 2 more
             families: env-edit+fault+merge
+          - name: fault-stall and 1 more
+            families: fault-stall+governance-session
           - name: fault-stall-closure and 1 more
             families: fault-stall-closure+merge-folder
           - name: gate-chat and 1 more
             families: gate-chat+merge-auto
-          - name: governance-session and 1 more
-            families: governance-session+merge-launch
           - name: issue-closure and 1 more
             families: issue-closure+merge-train
+          - name: merge-launch
+            families: merge-launch
           - name: merge-sequence and 1 more
             families: merge-sequence+owner-replies
           - name: push

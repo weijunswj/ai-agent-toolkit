@@ -202,17 +202,17 @@ function packErrors(fixture, landings) {
 }
 
 // The hook pack's landing reads (toolkit-hook-pack.cjs #githubFixture), as the data packAnswer reads: with `ready_pulls` those pull requests are open and ready, the first at the working folder's
-// `head`, and the merged binding is read at the folder's first commit, which holds the required check's
+// `head`, and the merged binding is read, at `now` (the real clock, which the real hooks read), at the folder's first commit, which holds the required check's
 // workflow file, and with `landing_read_ms` each of these reads takes that long (slowRead); with
 // `main_org_workflow` main's own `validate` still runs while an organisation's required workflow at the same
 // path has passed there; with `closing_reads` the first ready pull request closes task 1, whose one sub-issue is as
 // `child` says, and each read the merge check makes itself takes `ms`; without `ready_pulls` no pull request is open
 // and only that list is answered.
-function packGh(root, { repo, ready_pulls: ready, misplaced_class: misplaced = [], landing_read_ms: slowMs = 0, main_org_workflow: orgWorkflow = false, closing_reads: closing = null }, { work, home, head }) {
+function packGh(root, { repo, ready_pulls: ready, misplaced_class: misplaced = [], landing_read_ms: slowMs = 0, main_org_workflow: orgWorkflow = false, closing_reads: closing = null }, { work, home, head, now }) {
   const repository = `toolkit-test-fixture/hook-pack-${repo?.name || 'fixture'}`;
   if (ready) {
     const first = require('node:child_process').execFileSync('git', ['-C', work, 'rev-list', '--max-parents=0', 'HEAD'], { encoding: 'utf8', windowsHide: true }).trim();
-    require('../toolkit-governed-fixture-support.cjs').recordMerged(work, { home, commit: first });
+    require('../toolkit-governed-fixture-support.cjs').recordMerged(work, { home, commit: first, now });
   }
   const live = facts({ root }, { repository, ready, main: orgWorkflow ? [...running, { id: 10, rules: 'example/rules' }] : green, heads: ready ? { [ready[0]]: head } : {},
     below: Object.fromEntries(misplaced.map(number => [number, `Review class: merge-resolution from=${sha(1)}`])) });
