@@ -16,6 +16,7 @@ const os = require('node:os');
 const path = require('node:path');
 const test = require('node:test');
 
+const { needsYouLists } = require('../scripts/toolkit-needs-you-list.cjs');
 const { ownerFormat } = require('../scripts/toolkit-owner-format.cjs');
 const { questionsIn } = require('../scripts/toolkit-owner-questions.cjs');
 const { OwnerSteps } = require('../scripts/toolkit-owner-steps.cjs');
@@ -177,7 +178,7 @@ const TABLE = {
     ['a report in a sentence', () => under('Here is what landed today.'), ONE],
     ['nothing is owed', () => each(['**Needs you:** nothing right now.\n\nWhat I did:\n1. Built it.', '**Needs you:** nothing.\n1. Built it.', '**Needs you: nothing right now.**\n\n1. Built it.', 'Needs you: none\n\n**Done:**\n1. Built it.', '**Needs you:** no steps today.\n1. Built it.'], reply => kept(reply).length), Array(5).fill(0)],
     ['the landing notice, the sum-up, and a lone dot', () => each(['**ELI5:** you sign in, then I ship it.', 'PR 2061 landed under task auto-merge: undo with a revert.', '**Landed:** PR 2061, the lane rule.', 'Merge train 2350 landed: two fixes.', '.'], text => under(text, '')), Array(5).fill(ONE)],
-    ['right: a heading of the step\'s own', () => each(['**Careful:** use the work account.', '**Then run this:**', 'Once you are in, do this:', 'What you need:'], text => under(text, '\n   - x')[0].length > ONE[0].length), Array(4).fill(true)],
+    ['right: a heading that reads as the step\'s own is named, not taken for a report', () => each(['**Careful:** use the work account.', '**Then run this:**', 'Once you are in, do this:', 'What you need:'], text => needsYouLists(`${needs(S)}\n\n${text}\n\n   - x`)[0].aside.join(' ')), ['**Careful:** use the work account. - x', '**Then run this:** - x', 'Once you are in, do this: - x', 'What you need: - x']],
     ['right: a heading inside the owner\'s list', () => [under('**Later today:**', '2. **Pay:** x.').length, under('For the store:', '2. **Pay:** x.').length, kept('**Needs you:**\n\n**Today:**\n1. **Sign in:** open it.').length], [2, 2, 1]],
     ['right: details under a heading of their own, then the next item', () => each(['**Details:**', 'Done when:', '**What it changes:** two keys.'], heading => under(heading, '- One.\n- Two.\n\n2. **Pay:** use the card.').length), [2, 2, 2]],
     ['right: "nothing but" is a list', () => kept(`**Needs you:** nothing but this:\n1. ${S}`), ONE],
