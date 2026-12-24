@@ -660,7 +660,7 @@ test('status names the governed rules file exactly where a session start gives t
     const text = await run(ctx, ['status']);
     const json = JSON.parse((await run(ctx, ['status', '--json'])).out);
     const line = text.out.split('\n').find(row => row.startsWith('Governed rules: ')) || null;
-    return { state: json.state, line, key: json.governed_rules, missing: json.governed_rules_missing };
+    return { state: json.state, line, key: json.governed_rules, unreadable: json.governed_rules_unreadable };
   };
   const enabled = await named();
   assert.equal(enabled.state, 'ENABLED');
@@ -669,7 +669,7 @@ test('status names the governed rules file exactly where a session start gives t
   assert.equal(path.resolve(file), path.resolve(ownFile), 'no managed checkout recorded: this copy\'s file');
   assert.match(fs.readFileSync(file, 'utf8'), /^# Toolkit-Governed Repository Rules/, 'the named file is the governed rules');
   assert.equal(enabled.key, file);
-  assert.equal(enabled.missing, undefined);
+  assert.equal(enabled.unreadable, undefined);
 
   // A managed checkout recorded on this computer that holds the file: status names that copy.
   const managed = fs.mkdtempSync(path.join(os.tmpdir(), 'toolkit-managed-checkout-'));
@@ -695,7 +695,7 @@ test('status names the governed rules file exactly where a session start gives t
     const result = await named();
     assert.equal(result.line, null, `${label}: ${result.line}`);
     assert.equal(result.key, undefined, label);
-    assert.equal(result.missing, undefined, label);
+    assert.equal(result.unreadable, undefined, label);
     return result.state;
   };
   assert.equal(await silent('disabled', () => ctx.merge(bindingText({ governance: 'disabled' }))), 'DISABLED');
@@ -704,19 +704,58 @@ test('status names the governed rules file exactly where a session start gives t
   assert.equal(await silent('never read', () => fs.rmSync(path.dirname(ctx.registryPath), { recursive: true, force: true })), 'UNAVAILABLE');
 });
 
-// A copy that lost its rules file says so and how to repair it, as a session start in the same install
-// does, never naming a file that is not there.
-test('status names a missing governed rules file as broken, with the repair', async t => {
-  const home = governedHome();
-  fs.rmSync(path.join(home, '.ai-agent-toolkit', 'current'), { recursive: true, force: true });
+// A copy whose rules file cannot be read says so and how to repair it, as a session start in the same install does, and
+// never names that file as the one to read. The file is the managed checkout's, but for the first row: with none there,
+// status turns to this copy's own.
+test('status says a governed rules file it cannot read is broken, with the repair, and names one it can', async t => {
+  const hub = path.join(governedHome(), '.ai-agent-toolkit', 'current');
+  fs.rmSync(hub, { recursive: true, force: true });
+  t.after(() => fs.rmSync(hub, { recursive: true, force: true }));
   const ctx = fixture(t);
   const ownFile = path.resolve(__dirname, '..', 'contracts', 'agent-rules', 'toolkit-governed-rules.md');
-  const exists = fs.existsSync;
-  t.mock.method(fs, 'existsSync', file => (path.resolve(String(file)) === ownFile ? false : exists(file)));
-  const text = await run(ctx, ['status']);
-  assert.equal(text.code, 0, text.err);
-  assert.match(text.out, /^Governed rules: this Toolkit copy has no governed rules file\. Run `setup toolkit` to repair the plugin; until then hold programme records, gate admission and finality\.$/m);
-  assert.doesNotMatch(text.out, /toolkit-governed-rules\.md/);
-  const json = JSON.parse((await run(ctx, ['status', '--json'])).out);
-  assert.deepEqual([json.governed_rules, json.governed_rules_missing], [undefined, true], 'a JSON reader sees the broken copy too');
+  const good = fs.readFileSync(ownFile, 'utf8').replace(/\r\n/g, '\n');
+  const said = async () => {
+    const text = await run(ctx, ['status']);
+    assert.equal(text.code, 0, text.err);
+    const json = JSON.parse((await run(ctx, ['status', '--json'])).out);
+    const lines = text.out.split('\n').filter(line => line.startsWith('Governed rules: '));
+    assert.equal(lines.length, 1, text.out);
+    const told = lines[0] === 'Governed rules: the governed rules file of this Toolkit copy cannot be read (it is missing, empty or damaged). Run `setup toolkit` to repair the plugin; until then hold programme records, gate admission and finality.';
+    if (told) assert.doesNotMatch(text.out, /toolkit-governed-rules\.md/);
+    else assert.ok(lines[0].endsWith('where no hook ran, read this file.'), lines[0]);
+    assert.deepEqual([json.governed_rules === undefined, json.governed_rules_unreadable], told ? [true, true] : [false, undefined], 'a JSON reader is told the same');
+    return told ? 'cannot be read' : path.resolve(json.governed_rules) === ownFile ? 'read this copy\'s own' : 'read it';
+  };
+  const answers = {};
+  const read = fs.readFileSync, exists = fs.existsSync;
+  const lost = [t.mock.method(fs, 'readFileSync', (file, ...more) => { if (path.resolve(String(file)) === ownFile) throw Object.assign(new Error('ENOENT'), { code: 'ENOENT' }); return read(file, ...more); }),
+    t.mock.method(fs, 'existsSync', file => (path.resolve(String(file)) === ownFile ? false : exists(file)))];
+  answers['no managed checkout, this copy\'s own file missing'] = await said();
+  for (const mock of lost) mock.mock.restore();
+
+  const managed = fs.mkdtempSync(path.join(os.tmpdir(), 'toolkit-managed-rules-'));
+  t.after(() => fs.rmSync(managed, { recursive: true, force: true }));
+  fs.mkdirSync(hub, { recursive: true });
+  fs.writeFileSync(path.join(hub, 'state.json'), JSON.stringify({ repo_path: managed }));
+  const file = path.join(managed, 'repo', 'contracts', 'agent-rules', 'toolkit-governed-rules.md');
+  const rows = {
+    missing: [null, 'read this copy\'s own'],
+    'empty (main: read it)': ['', 'cannot be read'],
+    'only blanks and a byte-order mark (main: read it)': ['\uFEFF \r\n\n', 'cannot be read'],
+    'zero bytes in place of all of it (main: read it)': ['\0'.repeat(good.length), 'cannot be read'],
+    'zero bytes in place of its end (main: read it)': [good.slice(0, 4096) + '\0'.repeat(700), 'cannot be read'],
+    'zero bytes at its start (main: read it)': ['\0'.repeat(512) + good.slice(512), 'cannot be read'],
+    'one zero byte behind it (main: read it)': [`${good}\0`, 'cannot be read'],
+    'a folder of its name (main: read it)': ['folder', 'cannot be read'],
+    'cut short, which reads as whole': [good.slice(0, 4096), 'read it'],
+    whole: [good, 'read it'],
+    'whole, with Windows line ends': [good.replace(/\n/g, '\r\n'), 'read it'],
+  };
+  for (const [what, [holds]] of Object.entries(rows)) {
+    fs.rmSync(file, { recursive: true, force: true });
+    fs.mkdirSync(holds === 'folder' ? file : path.dirname(file), { recursive: true });
+    if (holds !== null && holds !== 'folder') fs.writeFileSync(file, holds);
+    answers[what] = await said();
+  }
+  assert.deepEqual(answers, { 'no managed checkout, this copy\'s own file missing': 'cannot be read', ...Object.fromEntries(Object.entries(rows).map(([what, [, right]]) => [what, right])) });
 });

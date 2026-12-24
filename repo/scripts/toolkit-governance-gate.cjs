@@ -47,6 +47,7 @@ const { KeptAnswers, OwnerWords } = require('./toolkit-governance-words.cjs');
 const { AskedRuns, EPOCH, NOT_NOW_BASENAME } = require('./toolkit-governance-asked-runs.cjs');
 const { notOwner, refusal, sayOnce, unrecorded } = require('./toolkit-message-sender.cjs');
 const { managedScript, programmeCommand } = require('./toolkit-user-state.cjs');
+const { readRules } = require('./toolkit-governance-unavailable.cjs');
 
 // Earlier versions kept held messages in this file. Nothing is held now; the session-start hook
 // removes the file, which is Toolkit's own, because its text is never delivered again.
@@ -1910,7 +1911,6 @@ function decidedLine(state, refresh = null, rulesAre = RULES_BELOW) {
 
 // The governed rules as this Toolkit copy ships them (repo/contracts/agent-rules/toolkit-governed-rules.md),
 // tagged with its version. They win over any older copy a repository still carries in AGENTS.md.
-const GOVERNED_RULES_FILE = path.join(__dirname, '..', 'contracts', 'agent-rules', 'toolkit-governed-rules.md');
 const VERSION_FILE = path.join(__dirname, '..', 'contracts', 'toolkit-local-bridge', 'version.json');
 function governedRules() {
   return governedRulesCopy()?.text || 'Toolkit could not read its governed rules, so this session has none. Run `setup toolkit` to repair the plugin; until then hold programme records, gate admission and finality.';
@@ -1920,12 +1920,12 @@ function governedRules() {
 // entry point that gives them with a message instead of at the session start.
 function rulesText(state, copy) { return `${decidedLine(state)}\n\n${copy.text}`; }
 
-// This copy's governed rules as one read: { version, key, text }, or null when the file cannot be read or is
-// empty (nothing would replace a chat's rules). `key` (version and a hash of the rules) tells two copies apart,
+// This copy's governed rules as one read: { version, key, text }, or null when they cannot be read
+// (nothing would replace a chat's rules). `key` (version and a hash of the rules) tells two copies apart,
 // an edit with no version bump included; the prompt hook compares it with a chat's (toolkit-session-rules.cjs).
 function governedRulesCopy() {
   try {
-    const rules = fs.readFileSync(GOVERNED_RULES_FILE, 'utf8').replace(/\r\n/g, '\n').trim();
+    const rules = readRules();
     if (!rules) return null;
     const version = JSON.parse(fs.readFileSync(VERSION_FILE, 'utf8')).version;
     const key = `${version}:${crypto.createHash('sha256').update(rules, 'utf8').digest('hex').slice(0, 12)}`;

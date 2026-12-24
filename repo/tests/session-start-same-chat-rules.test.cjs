@@ -361,6 +361,9 @@ test('a chat owed the governed rules is told when its Toolkit copy cannot read t
   const fine = () => {};
   const gone = file => () => fs.rmSync(file);
   const holds = text => () => fs.writeFileSync(rulesFile, text);
+  const good = whole[0][1].toString('utf8');
+  const otherEnds = good.includes('\r\n') ? good.replace(/\r\n/g, '\n') : good.replace(/\n/g, '\r\n');
+  const zeros = count => '\0'.repeat(count);
   const folder = () => { fs.rmSync(rulesFile); fs.mkdirSync(rulesFile); };
   const copied = require(script);
   const place = (name, setUp) => {
@@ -406,17 +409,28 @@ test('a chat owed the governed rules is told when its Toolkit copy cannot read t
     'first message: the file is gone, then back': [`${TOLD}; the rules; nothing`, 'nothing; the rules; nothing', () => chat(on, [gone(rulesFile)], [fine], [fine])],
     'first message: the file is empty, then back': [`${TOLD}; the rules`, 'empty rules; the rules', () => chat(on, [holds('')], [fine])],
     'first message: only blank lines in it': [TOLD, 'empty rules', () => chat(on, [holds(' \r\n\n')])],
+    'first message: zero bytes in place of all of it, then back': [`${TOLD}; the rules`, 'empty rules; the rules', () => chat(on, [holds(zeros(5000))], [fine])],
+    'first message: zero bytes in place of its end': [TOLD, 'the rules', () => chat(on, [holds(good.slice(0, 4096) + zeros(good.length - 4096))])],
+    'first message: zero bytes in the middle': [TOLD, 'the rules', () => chat(on, [holds(good.slice(0, 1000) + zeros(512) + good.slice(1512))])],
+    'first message: one zero byte behind it': [TOLD, 'the rules', () => chat(on, [holds(`${good}\0`)])],
+    'first message: zero bytes, twice': [`${TOLD}; ${TOLD}`, 'empty rules; nothing', () => chat(on, [holds(zeros(9))], [holds(zeros(9))])],
+    'first message: cut short, which reads as whole': ['the rules', 'the rules', () => chat(on, [holds(good.slice(0, 4096))])],
+    'first message: good rules with the line ends of the other system': ['the rules; nothing', 'the rules; nothing', () => chat(on, [holds(otherEnds)], [fine])],
     'first message: a folder has its name': [TOLD, 'nothing', () => chat(on, [folder])],
     'first message: the version file is gone': [TOLD, 'nothing', () => chat(on, [gone(versionFile)])],
     'chat start: there, then gone at the message': [`rules to come; ${TOLD}`, 'rules to come; nothing', () => chat(on, [fine, 'startup'], [gone(rulesFile)])],
     'chat start: gone, and at the message': [`the repair; ${TOLD}`, 'the repair; nothing', () => chat(on, [gone(rulesFile), 'startup'], [gone(rulesFile)])],
     'chat start: empty': ['the repair', 'rules to come', () => chat(on, [holds(''), 'startup'])],
+    'chat start: zero bytes': ['the repair', 'rules to come', () => chat(on, [holds(zeros(5000)), 'startup'])],
+    'compaction: zero bytes, then back at the message': ['the repair; the rules', 'empty rules; the rules', () => chat(on, [holds(zeros(5000)), 'compact'], [fine])],
     'compaction: gone, then back at the message': ['the repair; the rules', 'the repair; the rules', () => chat(on, [gone(rulesFile), 'compact'], [fine])],
     'compaction: empty': ['the repair', 'empty rules', () => chat(on, [holds(''), 'compact'])],
     'a chat that has the rules: gone, then back': ['the rules; nothing; nothing', 'the rules; nothing; nothing', () => chat(on, [fine], [gone(rulesFile)], [fine])],
     'a chat that has the rules: empty, then back': ['the rules; nothing; nothing', 'the rules; empty rules; the rules', () => chat(on, [fine], [holds('')], [fine])],
-    'not owed: governance off': ['nothing; nothing', 'nothing; nothing', () => chat(off, [gone(rulesFile)], [holds('')])],
-    'not owed: a state that could not be checked': ['nothing; nothing', 'nothing; nothing', () => chat(unchecked, [gone(rulesFile)], [holds('')])],
+    'a chat that has the rules: zero bytes, then back': ['the rules; nothing; nothing', 'the rules; empty rules; the rules', () => chat(on, [fine], [holds(zeros(5000))], [fine])],
+    'a chat that has the rules: zero bytes at the end, then back': ['the rules; nothing; nothing', 'the rules; the rules; the rules', () => chat(on, [fine], [holds(good.slice(0, 4096) + zeros(900))], [fine])],
+    'not owed: governance off': ['nothing; nothing; nothing', 'nothing; nothing; nothing', () => chat(off, [gone(rulesFile)], [holds('')], [holds(zeros(9))])],
+    'not owed: a state that could not be checked': ['nothing; nothing; nothing', 'nothing; nothing; nothing', () => chat(unchecked, [gone(rulesFile)], [holds('')], [holds(zeros(9))])],
   };
   const answers = {}, expected = {};
   for (const [name, [answer, , ask]] of Object.entries(rows)) { answers[name] = ask(); expected[name] = answer; }

@@ -175,6 +175,42 @@
       "status": "pass"
     },
     {
+      "id": "GOV.first-message-rules-file-zeroed",
+      "source": "issue 2249 (row 67): a rules file of zero bytes, as a power cut can leave one, was given to a chat as its governed rules",
+      "kind": "fault",
+      "hosts": ["claude"],
+      "event": "UserPromptSubmit",
+      "payload": {"prompt":"Start the task."},
+      "fixture": {"repo":{"governance":"enabled"}},
+      "fault": {"type":"zero-file","file":"repo/contracts/agent-rules/toolkit-governed-rules.md"},
+      "expect": {"decision":"allow","context_contains":["reading them failed","toolkit-governed-rules.md","Run `setup toolkit`"],"context_excludes":["Toolkit-governed rules (Toolkit "]},
+      "status": "pass"
+    },
+    {
+      "id": "GOV.session-start-rules-file-zeroed",
+      "source": "issue 2249 (row 67): a chat start with a rules file of zero bytes promised the rules, or gave the bytes as the rules",
+      "kind": "fault",
+      "hosts": ["claude", "codex"],
+      "event": "SessionStart",
+      "payload": {"source":"startup"},
+      "fixture": {"repo":{"governance":"enabled"}},
+      "fault": {"type":"zero-file","file":"repo/contracts/agent-rules/toolkit-governed-rules.md"},
+      "expect": {"decision":"allow","context_contains":["Toolkit could not read its governed rules, so this session has none. Run `setup toolkit` to repair the plugin"],"context_excludes":["Toolkit-governed rules (Toolkit ","which Toolkit adds to the first message"]},
+      "status": "pass"
+    },
+    {
+      "id": "GOV.compaction-rules-file-zeroed",
+      "source": "issue 2249 (row 67): after a compaction a rules file of zero bytes was given to a chat as its governed rules",
+      "kind": "fault",
+      "hosts": ["claude", "codex"],
+      "event": "SessionStart",
+      "payload": {"source":"compact"},
+      "fixture": {"repo":{"governance":"enabled"}},
+      "fault": {"type":"zero-file","file":"repo/contracts/agent-rules/toolkit-governed-rules.md"},
+      "expect": {"decision":"allow","context_contains":["Toolkit could not read its governed rules, so this session has none. Run `setup toolkit` to repair the plugin"],"context_excludes":["Toolkit-governed rules (Toolkit ","which Toolkit adds to the first message"]},
+      "status": "pass"
+    },
+    {
       "id": "GOV.first-message-rules-subfolder",
       "source": "issue 1983: the first message of a chat started in a subfolder carries the governed rules too",
       "kind": "state",
