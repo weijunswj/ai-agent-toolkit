@@ -180,6 +180,7 @@ const CACHE_OLD_MS = 3 * 60 * 60 * 1000;
 
 const { aside, freeSlots, movedHeads, nextBuilds, oneLine, reviewCapItems } = require('./toolkit-owed-landing-items.cjs');
 const waitingLaunches = () => require('./toolkit-claude-waiting-launches.cjs');
+const takeoverChat = require('./toolkit-owed-check-takeover.cjs');
 const { LiveGate, closedRead, landingRead, parentRecheck, unblockRead, unblockedStep } = require('./toolkit-owed-live-reads.cjs');
 const { givenWork, workNamed } = require('./toolkit-owed-builds.cjs');
 const { NEXT_GATE, NEW_HEAD, assignmentId, commitsIn, firstClosing, launchPrs, noWork, readyLine, reports, taskOf } = require('./toolkit-owed-ready-line.cjs');
@@ -200,17 +201,18 @@ function boundRepository(root) {
 
 // ---- transcript ----------------------------------------------------------------------------------
 
-// Whether a shell call runs programme.cjs with --controller: `node <...>/programme.cjs ... --controller`
+// The arguments of each programme.cjs run with --controller in a shell call: `node <...>/programme.cjs ... --controller`
 // as a command it executes, with the script or the flags written out or held in a variable the same call
 // sets. A command that only mentions them (a search, a commit message, a file it writes, --help) does
 // not count. Accepted gaps, each toward silence: a script file that runs it, a variable set in a loop, by
 // `export`, as an array or as a PowerShell splat, a PowerShell variable whose path holds a space, and a
 // node flag that takes a value. A controller that launched a gate counts without this.
-function runsAsController(name, command) {
-  if (!/programme\.cjs/.test(command) || !/--controller\b/.test(command)) return false;
+function controllerRuns(name, command) {
+  if (!/programme\.cjs/.test(command) || !/--controller\b/.test(command)) return [];
   const { scriptCommands, scriptContext } = require('./toolkit-shell-call.cjs');
   let commands;
-  try { commands = scriptCommands(command, scriptContext({ tool_name: name, tool_input: { command } })); } catch { return false; }
+  try { commands = scriptCommands(command, scriptContext({ tool_name: name, tool_input: { command } })); } catch { return []; }
+  const found = [];
   const variables = new Map();
   const split = words => words.join(' ').split(/\s+/).map(word => word.replace(/^["']+|["']+$/g, '')).filter(Boolean);
   for (const { words, sourceWords = [] } of commands) {
@@ -227,9 +229,9 @@ function runsAsController(name, command) {
     const script = run.findIndex((word, index) => index > 0 && !word.startsWith('-'));
     if (script < 0 || !/(?:^|[\\/])programme\.cjs$/.test(run[script])) continue;
     const flags = run.slice(script + 1);
-    if (flags.includes('--controller') && !flags.includes('--help')) return true;
+    if (flags.includes('--controller') && !flags.includes('--help')) found.push(flags);
   }
-  return false;
+  return found;
 }
 
 // Whether the chat with this session id went on after `sinceMs`, read from its own transcript beside
@@ -253,9 +255,10 @@ function messageTarget(name, input) {
 
 // What this session's own transcript rows show: whether it acted as the controller (a gate it launched,
 // or programme.cjs run with --controller), the gate sessions it launched, when a held one was sent its
-// go-ahead, and the sessions it archived. Calls the host refused (is_error) do not count, except that
+// go-ahead, the sessions it archived, and the takeovers it claimed (`claims`). Calls the host refused (is_error) do not count, except that
 // refused archive_session calls are counted per session in `refused`, over the whole chat (no window, so
-// a refusal is never forgotten while the chat lives).
+// a refusal is never forgotten while the chat lives), and that a claim which may have landed before its command failed
+// counts (toolkit-owed-check-takeover.cjs claimOf).
 //
 // Rows Claude Code copied from another chat do not count:
 // - a file copy (the desktop app's Fork, /btw and forked side sessions) keeps the other chat's sessionId;
@@ -287,7 +290,7 @@ function messageTarget(name, input) {
 // gate-session records alone. Accepted gaps until the owner's wind-down: a refused archive older than the window
 // may be asked for again; a chat whose controller acts all predate it reads as no controller.
 function scanTranscript(file, sessionId, nowMs = Date.now(), { windowBytes = TRANSCRIPT_WINDOW_BYTES } = {}) {
-  const out = { file, controller: false, launches: [], archived: [], messages: [], records: [], peers: [], refused: new Map(), starts: { calls: [], results: new Map(), errors: new Set() }, turns: [], stops: [], kills: [], acted: 0, window: null };
+  const out = { file, controller: false, launches: [], claims: [], archived: [], messages: [], records: [], peers: [], refused: new Map(), starts: { calls: [], results: new Map(), errors: new Set() }, turns: [], stops: [], kills: [], acted: 0, window: null };
   let opened = 0;
   let turnIndex = null;
   let passes = new Set();
@@ -306,6 +309,9 @@ function scanTranscript(file, sessionId, nowMs = Date.now(), { windowBytes = TRA
   const errors = new Set();
   const calls = [];
   const results = new Map();
+  // The relay packs this chat was given, and the calls that claimed a takeover, whose answers are read whatever they say.
+  const packs = [];
+  const claimCalls = [];
   // When this chat itself began: its first assistant row that was not carried over.
   let beganMs = null;
   const { turnOpening } = require('./toolkit-message-sender.cjs'), { ownerOpening, sideEventOpening, turnRefused } = waitingLaunches();
@@ -313,7 +319,7 @@ function scanTranscript(file, sessionId, nowMs = Date.now(), { windowBytes = TRA
   const peers = [];
   for (const [index, line] of lines.entries()) {
     const began = beganMs === null && line.includes('"type":"assistant"') && line.includes(sessionId) && !line.includes('"requestSessionId"');
-    if (!began && !/start_session|Started session|archive_session|set_session_effort|SendMessage|send_message|--controller|"is_error":true|\\"success\\":\s*false|"kind":"peer"|"turnPosition"|"hook_blocking_error"|"hook_cancelled"/.test(line)) continue;
+    if (!began && !/start_session|Started session|archive_session|set_session_effort|SendMessage|send_message|--controller|"is_error":true|\\"success\\":\s*false|"kind":"peer"|"turnPosition"|"hook_blocking_error"|"hook_cancelled"|TOOLKIT RELAY PACK v1/.test(line) && !claimCalls.some(id => line.includes(id))) continue;
     let row;
     try { row = JSON.parse(line); } catch { continue; }
     if (!row || row.isSidechain || row.forkedFrom !== undefined || (typeof row.sessionId === 'string' && row.sessionId !== sessionId)) continue;
@@ -333,11 +339,13 @@ function scanTranscript(file, sessionId, nowMs = Date.now(), { windowBytes = TRA
     const from = typeof row.requestSessionId === 'string' && row.requestSessionId !== sessionId ? row.requestSessionId : null;
     if (began && row.type === 'assistant') beganMs = Date.parse(row.timestamp);
     const content = row.message?.content;
+    if (row.type === 'user' && row.isMeta !== true) packs.push(...(Array.isArray(content) ? content : [{ type: 'text', text: content }]).filter(part => part?.type === 'text' && String(part.text).includes('=== TOOLKIT RELAY PACK v1 ===')).map(part => part.text));
     if (!Array.isArray(content)) continue;
     for (const part of content) {
       if (!part || typeof part !== 'object') continue;
       // Only the chat's own assistant rows are calls it made: a model request body (api-request-blob)
       // repeats old calls with no time (182 sends in the 2-3 Dec chat; G2 L1 on PR 1726).
+      if (part.type === 'tool_use' && typeof part.input?.command === 'string' && /\btakeover\b/.test(part.input.command) && part.input.command.includes('--apply')) claimCalls.push(String(part.id));
       if (part.type === 'tool_use' && row.type === 'assistant') calls.push({ ...part, at: Date.parse(row.timestamp), from, turn, ownerTurn: out.turns.at(-1)?.owner === true && !passes.size });
       else if (part.type === 'tool_result') {
         if (part.is_error === true) errors.add(part.tool_use_id);
@@ -365,6 +373,10 @@ function scanTranscript(file, sessionId, nowMs = Date.now(), { windowBytes = TRA
       if (call.turn && errors.has(call.id) && turnRefused(results.get(call.id))) out.turns[call.turn - 1].starts = false;
     }
     if (/(?:^|__)set_session_effort$/.test(name)) for (const launch of out.launches) if (launch.session === input.session_id) launch.raise = { failed: errors.has(call.id) || input.effort !== launch.pin };
+    const runs = /^(?:Bash|PowerShell)$/.test(name) && typeof input.command === 'string' ? controllerRuns(name, input.command) : [];
+    const claims = runs.map(words => takeoverChat.claimOf(words, { text: results.get(call.id), failed: errors.has(call.id), at: call.at, packs })).filter(Boolean);
+    out.claims.push(...claims);
+    if (claims.length) out.controller = true;
     if (errors.has(call.id)) {
       // A refused gate start is still the controller's act (a refused start never launched anything).
       if (gate) out.controller = true;
@@ -388,7 +400,7 @@ function scanTranscript(file, sessionId, nowMs = Date.now(), { windowBytes = TRA
       for (const launch of out.launches) if (launch.held && target && launch.names.includes(target)) Object.assign(launch, { held: false, age, goAheadAt: call.at, ...givenWork(launch, input.message) });
     } else if (/(?:^|__)archive_session$/.test(name)) {
       if (age <= ARCHIVE_WINDOW_MS && CLAUDE_SESSION.test(String(input.session_id))) out.archived.push(input.session_id);
-    } else if (/^(?:Bash|PowerShell)$/.test(name) && typeof input.command === 'string' && runsAsController(name, input.command)) {
+    } else if (runs.length) {
       out.controller = true;
       // A programme record the controller made, with its time (RESULT_UNREAD reads what it names).
       out.records.push({ command: input.command, at: call.at });
@@ -857,7 +869,7 @@ function owedList({ root, repository, transcript, cache, cacheModule, refreshing
     for (const { issue, assignment, host, sessions, closed, at } of recorded) {
       const age = nowMs - Date.parse(at);
       if (host !== null || sessions.length || closed || named.has(assignment) || !(age >= UNLAUNCHED_MS)) continue;
-      items.push({ key: `unlaunched:${issue}:${assignment}`, section: 'unlaunched', daily: true, name: `${assignment} on #${issue}`,
+      items.push({ key: `unlaunched:${issue}:${assignment}`, section: 'unlaunched', daily: true, goesOn: /^g2/i.test(assignment) || !Array.isArray(cache?.builders) || cache.builders.some(entry => entry.issue === issue), name: `${assignment} on #${issue}`,
         text: `#${issue} assignment ${assignment}: assigned ${cacheModule.ageText(age)} ago, no launch recorded here: start, record or close it` });
     }
   }
@@ -1047,6 +1059,7 @@ const LIVE_WORK = 'If it refuses because the session still has live work, first 
 // An owner test nobody needed to ask for (#1390): evidence the controller can read may already settle it.
 const UAT_EVIDENCE = 'Before naming an owner test (UAT), check whether evidence you can read settles it (an agent UAT that passed, the merged pull request\'s UAT: line, the checks at its head); if it does, record that instead of asking.';
 const SECTIONS = Object.freeze({
+  takesteps: { title: 'This chat\'s controller takeover is not done', step: takeoverChat.step },
   waitmiss: { title: 'Owner turn ended without the waiting session starts', step: () => `Start each first at the owner's next message, before any other tool call, with its same title and brief (${waitingLaunches().listCommand()} prints them); the prompt hook lists them at the top of that turn. Never retry it in this turn: a start after this stop may be refused because of the stop. While starts wait keep chained background work short: an owner message sent into a running turn opens no turn. Drop one no longer wanted (the same list says how). It is not the owner's step: keep it off the Needs you list: the owner owes no go-ahead for it.` },
   declined: { title: 'Work that waits on a start the owner said no to', step: () => waitingLaunches().HELD_STEPS.declined },
   winddown: { title: 'This chat\'s transcript passed the owed check\'s read window', step: () => `Ask the owner once, in plain words, whether to wind this chat down and hand over to a fresh controller chat; this check never asks again in this chat. Record their answer: \`${windDownCommand('yes')}\` or \`${windDownCommand('no')}\`. On yes this chat starts no new gate or session, lets the ones in flight finish their turns and lands what is ready, and this check asks for the handover at the first quiet point (no landing in flight, no session this chat started still working). On no nothing more is asked.` },
@@ -1361,6 +1374,13 @@ function owedCheck(input, deps = {}) {
   // A long chat's wind-down (#1808 row 32, INT-TK421-1691): while it winds down by the owner's choice the starts
   // this check would name are left out, and its asks join the list.
   const windDown = new WindDown(previous?.wind_down);
+  // While the takeover this chat claimed has open steps they come first, and the starts of new work are left out (`settle`).
+  let taken = takeoverChat.owedBy(transcript?.claims || [], cacheModule.readTakeover(repository, deps));
+  if (taken.state === 'damaged') unread.add('takeover', 'the open steps of the takeover this chat ran are kept in a file on this computer that cannot be read');
+  const settle = list => {
+    const kept = list.filter(item => !windDown.holds(item, { takeover: taken.state === 'open' }));
+    return [...takeoverChat.items(taken, list.length - kept.length), ...kept];
+  };
   if (transcript) {
     owed.items = owed.items.filter(item => !windDown.holds(item));
     const winding = windDown.items({ transcript, side: owed.read.side, landing: owed.read.landing });
@@ -1376,16 +1396,16 @@ function owedCheck(input, deps = {}) {
   // A gate to park is a step only in a turn the app allows starts in; in any other it joins that line alone.
   const parks = owed.automated ? owed.items.filter(item => item.section === 'park') : [];
   owed.items = owed.items.filter(item => !parks.includes(item));
-  const untried = owed.turned ? turn.open([...owed.items, ...parks]).items.filter(item => item.name) : [];
+  const untried = owed.turned ? turn.open(settle([...owed.items, ...parks])).items.filter(item => item.name) : [];
   const starts = windDown.startsOf(owed.waiting);
   if (starts.length + untried.length) lines.push({ step: 'next-message-starts', text: waitingLaunches().line(starts, untried) });
   const owners = addOwnerLines(lines);
   if (owners.unbuilt.length && ownerStartedChat(env, deps)) unread.add('owner-line', owners.unbuilt.map(({ text }) => `a line for the owner could not be shown to them: "${oneLine(text, 200)}"`).join('; '));
-  const given = { attention: command('attention'), show: args => command(`show ${args}`), record: command('gate-session --issue <n> --assignment <id> --host claude-code --host-session <session_id>'),
+  const given = { attention: command('attention'), steps: command('takeover-steps'), show: args => command(`show ${args}`), record: command('gate-session --issue <n> --assignment <id> --host claude-code --host-session <session_id>'),
     refreshLog: require(path.join(SCRIPTS, 'programme-refresh-trigger.cjs')).lastRunFile(deps, root), folder: memory.folder, asOf: cache ? cacheModule.ageText(cacheAgeMs) : '' };
   const says = { format: Boolean(reply), needsYou: ownerFormat.asksOwner(input.last_assistant_message), saved: !turn.behind };
   const judge = () => {
-    const { items, waiting } = turn.open([...owed.items, ...unread.items(given)]);
+    const { items, waiting } = turn.open([...settle(owed.items), ...unread.items(given)]);
     return { items, waiting, decision: turn.decide(items, says) };
   };
   let judged = judge();
@@ -1393,15 +1413,18 @@ function owedCheck(input, deps = {}) {
   // the cache was written drop, and the stop is decided again on what is left. A read that fails keeps the cached
   // entries.
   let rechecked = false;
-  if (judged.decision.list && judged.items.some(item => item.section === 'findings' || item.section === 'close' || item.every && item.restates)) {
+  if (judged.decision.list && judged.items.some(item => ['findings', 'close', takeoverChat.ID].includes(item.section) || item.every && item.restates)) {
     const fresh = parentRecheck({ root, env, deps, gate });
     if (fresh?.failed) unread.live(fresh.failed.what, fresh.failed);
     else if (fresh) {
-      const kept = cache.net.filter(entry => !fresh.held.has(entry.id));
-      owed.items = [...owed.items.filter(item => item.section !== 'findings' && item.section !== 'close'), ...netItems([...fresh.net, ...kept], owed.findings)];
-      markRestated(owed.items, [...fresh.net, ...kept], nowMs);
-      // Only a list read wholly live carries no cache age.
-      rechecked = kept.length === 0;
+      taken = takeoverChat.owedBy(transcript.claims, fresh.takeover);
+      if (Array.isArray(cache?.net)) {
+        const kept = cache.net.filter(entry => !fresh.held.has(entry.id));
+        owed.items = [...owed.items.filter(item => item.section !== 'findings' && item.section !== 'close'), ...netItems([...fresh.net, ...kept], owed.findings)];
+        markRestated(owed.items, [...fresh.net, ...kept], nowMs);
+        // Only a list read wholly live carries no cache age.
+        rechecked = kept.length === 0;
+      }
     }
     judged = judge();
   }

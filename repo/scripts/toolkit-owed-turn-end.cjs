@@ -58,8 +58,8 @@ const OWNERS = new Set(['owner', 'ownerack', 'refused', 'winddown', 'takeover'])
 const LEAVES_ONCE_TOLD = new Set(['refused', 'winddown', 'takeover']);
 // Listed in one stop and in none after it.
 const LISTED_ONCE = new Set(['refused', 'declined', 'newhead', 'deadreview', 'spare']);
-// Answered on the parent itself (ack or dispose), never by a wait kept here.
-const ANSWERED = new Set(['findings', 'close']);
+// Answered on the parent itself (ack or dispose, or a takeover step marked done or skipped), never by a wait kept here.
+const ANSWERED = new Set(['findings', 'close', 'takesteps']);
 // The findings a live read restates: after a stop nothing is read live, so a cached one this chat was not told
 // of may be one the live read just found settled, and is left out.
 const RESTATED = new Set(['LAND_DUE', 'TRAIN_BOARD_DUE', 'PR_HEAD_MOVED', 'UNBLOCKED']);

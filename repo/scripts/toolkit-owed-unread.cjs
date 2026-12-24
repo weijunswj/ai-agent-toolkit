@@ -21,6 +21,7 @@ const BY_HAND = attention => `Check by hand: \`gh pr list\`, then ${attention}`;
 // The step for each kind of local read; `cache:<part>` kinds share one. `attention` is the runnable command.
 const STEPS = Object.freeze({
   cache: ({ attention }) => `Run ${attention} to rebuild it; if this stays, file the fault`,
+  takeover: ({ steps }) => `Run ${steps}, which writes it again and lists the steps`,
   'cache-old': ({ attention, refreshLog }) => `Run ${attention}; if this stays, read why the background refresh fails in ${refreshLog}`,
   'programme-file': () => 'Check `.github/toolkit-programme.json` in this checkout with git status and git diff, and restore it',
   settings: ({ show }) => `Count the lanes in use by hand with ${show('--queue')}`,

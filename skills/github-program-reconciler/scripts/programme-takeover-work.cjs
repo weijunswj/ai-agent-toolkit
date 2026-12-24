@@ -76,10 +76,13 @@ function lanePicks(parent, docs, board, unreadable = []) {
 const ANSWERED = new Map([['SUBMITTED', 'its return is in'], ['WAITING_OWNER', 'waits on the owner']]);
 class OpenGate {
   // `slice` is the task's named job the gate is on, or null for a task with none (programme-jobs.cjs).
-  constructor({ issue, slice = null, role, assignment, kind, state: gateState, host, session = null, place, computer, seen }) {
+  // `fresh` marks a plan or build that goes on with no open pull request of its job.
+  constructor({ issue, slice = null, role, assignment, kind, state: gateState, host, session = null, place, computer, seen, fresh = false }) {
     Object.assign(this, { issue, slice, role, assignment, kind, state: gateState, host, session, place, computer, seen });
     this.reachable = place === 'here' || place === 'account';
     this.route = ANSWERED.has(gateState) ? 'answer' : kind === 'finished' ? (this.reachable ? 'archive' : 'leave') : place === null || place === 'closed' ? 'launch' : this.reachable ? 'message' : 'ask';
+    // A new plan or build assigned and never started: it starts last, after every step of the takeover.
+    this.last = this.route === 'launch' && place === null && fresh;
     Object.freeze(this);
   }
 
@@ -132,7 +135,8 @@ class TakeoverWork {
   // fails never stops a takeover, and never reads as "none" or "free": it is said, and the controller reads it again.
   read(parent, { lanes = null } = {}) {
     // `numbers`: the live open tasks with no queue number or a shared one (numberProblems), null when there are none.
-    const work = { unread: { gates: null, slots: null, numbers: null }, unreadable: [], gates: [], slots: null, numbers: null };
+    // `merges`: the tasks whose merge is due ({ issue, pr }), which no build slot names; null when they were not read.
+    const work = { unread: { gates: null, slots: null, numbers: null }, unreadable: [], gates: [], slots: null, numbers: null, merges: null };
     try { work.numbers = new QueueNumberReader(this).read(parent).problems; }
     catch (error) { if (!error.code) throw error; work.unread.numbers = error.code; }
     const reader = new state.BoardFactsReader({ store: this.store, now: this.now });
@@ -149,6 +153,7 @@ class TakeoverWork {
       return { ...work, unread: { ...work.unread, gates: error.code, slots: error.code } };
     }
     work.gates = this.openGates(parent, docs, reader.times);
+    work.merges = state.laneChores(parent, docs, board, { limit: Infinity }).items.filter(chore => chore.kind === 'merge').map(({ issue }) => ({ issue, pr: docs.get(issue)?.pr?.number ?? null }));
     try { work.slots = this.slots(parent, docs, board, lanes, work.unreadable); }
     catch (error) { if (!error.code) throw error; work.unread.slots = error.code; }
     return work;
@@ -164,13 +169,14 @@ class TakeoverWork {
     for (const [outcome, task, name, doc] of parent.outcomes.flatMap(outcome => state.jobsOf(docs.get(outcome.issue)).views().map(job => [outcome, docs.get(outcome.issue), job.name, job.doc]))) {
       if (!doc) continue;
       const slice = state.jobsOf(task).named ? name : null;
+      const isNew = (role, assignment) => role === 'G0' || (role === 'G1' && !state.jobsOf(task).goesOnWith(assignment));
       const gate = doc.gate || {};
       const live = !state.isFinished(outcome, doc) && state.LIVE_GATE_STATES.includes(gate.state) ? gate.assignment?.id || null : null;
       // A chat with one assignment due has no live work, so its every other one is finished too, not kept.
       const due = new Set(state.closeDueOf(task).map(item => item.entry.session || item.entry));
       const open = sessions(doc).filter(entry => !entry.closed_at);
       const add = (entry, kind, journal = null) => rows.push(new OpenGate({ issue: outcome.issue, slice, role: entry.role, assignment: entry.assignment, kind, state: kind === 'live' ? gate.state : null,
-        host: entry.host || null, session: entry.session || null, ...this.place(outcome.issue, entry, names, Boolean(journal) || gate.state !== 'ASSIGNED'), seen: newest([entry.seen_at, journal, ...(entry.host ? [entry.at] : [])]) }));
+        host: entry.host || null, session: entry.session || null, ...this.place(outcome.issue, entry, names, Boolean(journal) || gate.state !== 'ASSIGNED'), seen: newest([entry.seen_at, journal, ...(entry.host ? [entry.at] : [])]), fresh: isNew(entry.role, entry.assignment) }));
       for (const entry of open) {
         if (entry.assignment === live) add(entry, 'live', times.get(`${outcome.issue}:${live}`));
         // A run that ended with its process, or an old assignment no launch was recorded for, has no chat.
@@ -233,7 +239,7 @@ function slotsLine({ slots, unread }) {
   const used = `build slots: ${slots.in_use} of ${slots.cap} in use${notes.length ? ` (${notes.join('; ')})` : ''}${require('./landing-route.cjs').waitsNote(slots)}`;
   if (!slots.free) return used;
   const short = slots.lanes_free !== null && slots.lanes_free < slots.free ? ` (${plural(slots.lanes_free, 'live lane')} free)` : '';
-  return `${used}, ${slots.free} free${short}: ${slots.start.length ? `start ${fillText(slots)} now` : 'no task with a queue number can start'}`;
+  return `${used}, ${slots.free} free${short}: ${slots.start.length ? `${fillText(slots)} can start once every step of the takeover is settled` : 'no task with a queue number can start'}`;
 }
 
 // The starts in queue order, each run of tasks with live work marked once as lanes for another conflict-free slice
@@ -255,26 +261,48 @@ function gatesLine({ gates, unread, unreadable }) {
   return `open gate chats: ${[...unreadable.map(issue => `#${issue} (not read)`), ...gates.map(gate => gate.brief())].join(', ') || 'none'}`;
 }
 
-// Whether a takeover is done: every open task has its own queue number, and the live task list was read.
-const numbersSettled = work => !work.numbers && !work.unread.numbers;
-
 // The queue numbers in one line for the report and the done line.
 function numbersLine({ numbers, unread }) {
   if (unread.numbers) return `queue numbers: not read (${unread.numbers})`;
   return `queue numbers: ${numbers ? problemText(numbers) : 'every open task has its own'}`;
 }
 
-// What the records say is owed as soon as the claim stands, one line each. A takeover's dry run lists
-// nothing once the claim stands, so what was not read names the commands that still show it.
-function owedLines(work, { controller, commands, seen }) {
-  return [...(work.unread.numbers ? [`The live task list was not read (${work.unread.numbers}), so this takeover is not done until it shows every open task with its own queue number: run ${commands.read('number --check')}`] : []),
-    ...(work.numbers ? [`This takeover is not done until every open task has its own queue number: ${dueText(work.numbers, commands.write)}`] : []),
+// The pull requests ready to merge: every task whose merge is due, then those a free slot found open and ready.
+function readyMerges({ merges, slots }) {
+  const due = (merges || []).map(entry => ({ ...entry, due: true }));
+  return [...due, ...(slots?.land || []).filter(pick => !due.some(entry => entry.issue === pick.issue)).map(pick => ({ ...pick, due: false }))];
+}
+const mergeLine = ({ issue, pr, due }) => `#${issue}: ${due ? `its merge${pr ? ` of PR #${pr}` : ''} is due: give it its landing step or its named wait.` : `its PR #${pr} is open: land it or give it its next gate before a new build.`}`;
+
+// The new plans and builds, which start only after the takeover's last step: those assigned and never started, then the
+// free slots' next tasks.
+function lastLine(gates, slots, commands) {
+  const parts = [...gates.map(gate => `#${gate.issue} ${gate.role} ${gate.assignment}, assigned and never started: start it with this same assignment, then run ${commands.write(`gate-session --issue ${gate.issue} --assignment ${gate.assignment} --host <host> --host-session <id>`)}`),
+    ...(slots?.start.length ? [`start ${fillText(slots)}: ${plural(slots.free, 'build slot')} free`] : [])];
+  return parts.length ? [`Last, once every step is settled: ${parts.join('; ')}.`] : [];
+}
+
+// The steps of a takeover (programme-takeover-steps.cjs) whose work this read shows to be none: never one it could not read.
+function emptySteps(work) {
+  const read = !work.unread.gates && !work.unreadable.length;
+  return [...(read && !work.gates.some(gate => !gate.last) ? ['gates'] : []), ...(read && !work.unread.slots && work.merges && !readyMerges(work).length ? ['land'] : [])];
+}
+
+// What the records say is owed as soon as the claim stands, one line each, in the order of the takeover's steps; `table`
+// holds the governance table's rows for the controller. A takeover's dry run lists nothing once the claim stands, so what
+// was not read names the commands that still show it.
+function owedLines(work, { controller, commands, seen, table = [] }) {
+  const last = work.gates.filter(gate => gate.last);
+  return [...(work.unread.numbers ? [`The live task list was not read (${work.unread.numbers}), so the queue numbers stay open until it shows every open task with its own: run ${commands.read('number --check')}`] : []),
+    ...(work.numbers ? [`Every open task needs its own queue number: ${dueText(work.numbers, commands.write)}`] : []),
     ...(work.unread.gates ? [`The old controller's open gates were not read (${work.unread.gates}): before any new start, run ${commands.read('status --open')}, and for each task with a gate ${commands.read('show --issue <n> --include-private')}`] : []),
     ...work.unreadable.map(issue => `#${issue}: its task document could not be read, so its gate is not listed and nothing is started on it: run ${commands.read(`show --issue ${issue} --include-private`)}`),
-    ...work.gates.map(gate => `${gate.line()}: ${gate.step(controller, commands, seen)}`),
-    ...(work.unread.slots ? [`The free build slots were not read (${work.unread.slots}): take the next tasks from ${commands.read('show --parent --queue')} (assign refuses a build past the cap)`] : []),
-    ...(work.slots ? work.slots.land.map(pick => `#${pick.issue}: its PR #${pick.pr} is open: land it or give it its next gate before a new build.`) : []),
-    ...(work.slots?.start.length ? [`Start ${fillText(work.slots)} now: ${plural(work.slots.free, 'build slot')} free, and a free slot never waits for an owner message.`] : [])];
+    ...work.gates.filter(gate => !gate.last).map(gate => `${gate.line()}: ${gate.step(controller, commands, seen)}`),
+    ...table.map(line => `Governance table, ${line}`),
+    ...(work.merges ? [] : [`The ready merges were not read: run ${commands.read('show --parent --queue')}`]),
+    ...readyMerges(work).map(mergeLine),
+    ...(work.unread.slots ? [`The free build slots were not read (${work.unread.slots}): take the next tasks from ${commands.read('show --parent --queue')} once every step is settled (assign refuses a build past the cap)`] : []),
+    ...lastLine(last, work.slots, commands)];
 }
 
 // The builder chats at work on this computer that no gate record names (toolkit-gate-chats.cjs unrecorded),
@@ -295,4 +323,4 @@ function unseenNote(context, docs, options) {
   return branches.length ? ` Not counted, because no gate record names ${branches.length === 1 ? 'it' : 'them'}: ${branches.length} builder ${branches.length === 1 ? 'chat' : 'chats'} on this computer (${branches.join(', ')}).` : '';
 }
 
-module.exports = Object.freeze({ HOSTS, OpenGate, TakeoverWork, gatesLine, hereOf, lanePicks, launchComputer, numbersLine, numbersSettled, owedLines, slotsLine, unseenNote });
+module.exports = Object.freeze({ HOSTS, OpenGate, TakeoverWork, gatesLine, hereOf, lanePicks, launchComputer, emptySteps, numbersLine, owedLines, slotsLine, unseenNote });
