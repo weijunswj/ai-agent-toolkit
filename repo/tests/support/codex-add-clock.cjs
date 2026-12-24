@@ -15,6 +15,14 @@ const { spawn } = children;
 
 Date.now = () => now() + (fs.existsSync(beside('limit-passed')) ? Number(process.env.CODEX_TOOLKIT_CODEX_PLUGIN_ADD_DEADLINE_MS) : 0);
 
+const startTimer = globalThis.setTimeout;
+// A wait of 0 ms runs out before Node can pass on an exit, so setup's own turn for that exit is what the tests see.
+globalThis.setTimeout = (run, ms, ...rest) => {
+  const timer = startTimer(run, ms, ...rest);
+  if (ms <= 0) Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 20);
+  return timer;
+};
+
 children.spawn = (program, args, options) => {
   const child = spawn(program, args, options);
   if (!args.join(' ').includes('plugin add ')) return child;

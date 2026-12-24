@@ -146,3 +146,30 @@ test('setup moves the managed checkout only under the moving marker, and never w
   assert.equal(ran, false, 'nothing moves while a reader holds on');
   assert.equal(fs.existsSync(marker.markerPath(root)), false);
 });
+
+// When git could not move the managed checkout, setup named the command and its exit code only: git's own
+// reason went to an output that setup does not show.
+test('git\'s own reason is in the failure when it cannot move or clone the managed checkout, and a good move adds nothing to the error output', (t) => {
+  const f = managedFixture(t);
+  const lock = path.join(f.managed, '.git', 'index.lock');
+  const run = (args = f.args) => core.verifyAndUpdateTrustedRepo(args, []);
+  fs.writeFileSync(lock, '');
+  assert.throws(() => run(), /^Error: git switch main failed with exit code 128: [\s\S]*index\.lock/);
+  fs.rmSync(lock);
+  const hook = path.join(path.dirname(f.managed), 'hooks', 'post-checkout');
+  fs.writeFileSync(hook, `#!/bin/sh\n: > "${lock.replace(/\\/g, '/')}"\n`, { mode: 0o755 });
+  assert.throws(() => run(), /^Error: git merge --ff-only FETCH_HEAD failed with exit code \d+: [\s\S]*index\.lock/);
+  const missing = path.join(f.control, 'no-such-origin.git');
+  assert.throws(() => run({ ...f.args, repoRoot: path.join(f.control, 'new'), repoRemote: missing }), /^Error: git clone [\s\S]* failed with exit code 128: [\s\S]*no-such-origin/);
+
+  // Three times what Node keeps of a captured program by default.
+  fs.rmSync(lock);
+  fs.rmSync(hook);
+  fs.writeFileSync(path.join(path.dirname(hook), 'post-merge'), '#!/bin/sh\nhead -c 3000000 /dev/zero | tr "\\0" x\n', { mode: 0o755 });
+  const program = 'const core = require(process.argv[1]); console.log(core.verifyAndUpdateTrustedRepo(JSON.parse(process.argv[2]), []).update_action);';
+  const { NODE_TEST_CONTEXT, ...env } = process.env; // else the check that setup runs is skipped
+  const result = spawnSync(process.execPath, ['-e', program, require.resolve('../scripts/setup-toolkit-core.cjs'), JSON.stringify(f.args)], { env, encoding: 'utf8', windowsHide: true });
+  assert.equal(result.status, 0, result.stderr.slice(0, 2000));
+  assert.match(result.stdout, /fast-forwarded\s*$/);
+  assert.equal(result.stderr, '');
+});

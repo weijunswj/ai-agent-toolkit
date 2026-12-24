@@ -186,18 +186,19 @@ function pipedScripts(commands) {
   return scripts;
 }
 // A command's text, read on the commands the hold's shell reader finds in it:
-//   - commandsOf(text, shell, unread, settled): those commands, or null; unread.cut is set when part of the text is left unread,
+//   - commandsOf(text, shell, unread, settled, waits): those commands, or null; unread.cut is set when part of the text is left unread,
 //     and `settled` is one further way to settle the text before it is read (settledReadings), or nothing;
+//     `waits` says bash runs none of the call's documents (bashWaits on the call's own text, whichever copy of it this is);
 //   - segmentOf(command): its leading assignments and program words, wrappers dropped;
 //   - spelledOut(text): the text as written and with the shell's quote and escape marks dropped.
 class HostLaunches {
   constructor({ commandsOf, segmentOf, spelledOut }) { Object.assign(this, { commandsOf, segmentOf, spelledOut }); }
 
   // The commands of the text as written, and those of each settled reading, read when first asked for.
-  read(text, shell) {
+  read(text, shell, waits = false) {
     const unread = { cut: false }; let settled;
-    const shared = this.commandsOf(text, shell, unread);
-    return { shared, get cut() { return unread.cut; }, settled: () => (settled ??= settledReadings(text, shell).map(one => this.commandsOf(text, shell, unread, one))) };
+    const shared = this.commandsOf(text, shell, unread, '', waits);
+    return { shared, get cut() { return unread.cut; }, settled: () => (settled ??= settledReadings(text, shell).map(one => this.commandsOf(text, shell, unread, one, waits))) };
   }
 
   // The reader's commands (`read`) keep a quoted NAME=value whole and a heredoc body as data, so a host name in a
@@ -206,15 +207,18 @@ class HostLaunches {
   // names claude or codex as a word, as written or spelled out (cl"aude"). A $ before a quote is bash's ('claude' and
   // $'claude' are one word), so a text with one is read without it too.
   // The readings of one text give the same inner texts again, so each is read once at its depth (`seen`).
+  // Gives 'document' for a launch in a document's text, true for any other, else false.
   starts(text, shell, read = this.read(text, shell), depth = 0, seen = new Set()) {
     const pieces = quotedPieces(text); const scripts = new Set(/\$['"]/.test(text) ? [text.replace(/\$(?=['"])/g, '')] : []);
     for (const commands of [read.shared, ...read.settled()]) {
-      if ((commands || []).some(command => startsHost(this.segmentOf(command), pieces, scripts) || startsHost(command.words, pieces, scripts))) return true;
+      const started = (commands || []).find(command => startsHost(this.segmentOf(command), pieces, scripts) || startsHost(command.words, pieces, scripts));
+      if (started) return started.document ? 'document' : true;
       if ((commands === null || read.cut) && this.spelledOut(text).some(reading => HOST_NAMED.test(reading))) return true;
       for (const script of pipedScripts(commands || [])) scripts.add(script);
     }
     if (depth > 3) return false;
-    return [...scripts].some(one => { const key = `${depth} ${one}`; if (seen.has(key)) return false; seen.add(key); return this.starts(one, shell, undefined, depth + 1, seen); });
+    for (const one of scripts) { const key = `${depth} ${one}`; if (seen.has(key)) continue; seen.add(key); const started = this.starts(one, shell, undefined, depth + 1, seen); if (started) return started; }
+    return false;
   }
 }
 
