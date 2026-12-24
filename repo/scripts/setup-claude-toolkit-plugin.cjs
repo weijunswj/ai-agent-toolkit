@@ -734,7 +734,10 @@ class ClaudePluginMutationOperation {
       // The synchronous state poll starves the event loop, so a child that
       // already exited may not have had its exit event processed yet. Wait
       // for that event, within the settle cap and the mutation deadline,
-      // before deciding whether to report the child as lingering.
+      // before deciding whether to report the child as lingering. Past the
+      // deadline that wait is 0, so first take one turn of the event loop:
+      // it reports an exit that came during the read.
+      await new Promise((resolve) => setImmediate(resolve));
       if (!this.#childExit && !this.#childError) {
         const remainingMs = this.#deadlineMs - (Date.now() - this.#startedAt);
         await processLaunch.waitForChildExit(this.#child, Math.min(processLaunch.CHILD_EXIT_SETTLE_CAP_MS, remainingMs));
@@ -792,8 +795,8 @@ class ClaudePluginMutationOperation {
       }
       // Every wait is capped to the remaining deadline so an oversized poll
       // interval can never keep this helper asleep past its advertised
-      // deadline; after the last partial wait the loop performs one final
-      // verification poll at the deadline before giving up.
+      // deadline; after the last partial wait the loop performs one
+      // verification poll at the deadline before the limit decides above.
       await sleep(Math.min(this.#pollMs, remainingMs));
     }
     terminateChild(this.#child);
