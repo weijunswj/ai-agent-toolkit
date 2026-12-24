@@ -186,18 +186,19 @@ function pipedScripts(commands) {
   return scripts;
 }
 // A command's text, read on the commands the hold's shell reader finds in it:
-//   - commandsOf(text, shell, unread, settled): those commands, or null; unread.cut is set when part of the text is left unread,
+//   - commandsOf(text, shell, unread, settled, waits): those commands, or null; unread.cut is set when part of the text is left unread,
 //     and `settled` is one further way to settle the text before it is read (settledReadings), or nothing;
+//     `waits` says bash runs none of the call's documents (bashWaits on the call's own text, whichever copy of it this is);
 //   - segmentOf(command): its leading assignments and program words, wrappers dropped;
 //   - spelledOut(text): the text as written and with the shell's quote and escape marks dropped.
 class HostLaunches {
   constructor({ commandsOf, segmentOf, spelledOut }) { Object.assign(this, { commandsOf, segmentOf, spelledOut }); }
 
   // The commands of the text as written, and those of each settled reading, read when first asked for.
-  read(text, shell) {
+  read(text, shell, waits = false) {
     const unread = { cut: false }; let settled;
-    const shared = this.commandsOf(text, shell, unread);
-    return { shared, get cut() { return unread.cut; }, settled: () => (settled ??= settledReadings(text, shell).map(one => this.commandsOf(text, shell, unread, one))) };
+    const shared = this.commandsOf(text, shell, unread, '', waits);
+    return { shared, get cut() { return unread.cut; }, settled: () => (settled ??= settledReadings(text, shell).map(one => this.commandsOf(text, shell, unread, one, waits))) };
   }
 
   // The reader's commands (`read`) keep a quoted NAME=value whole and a heredoc body as data, so a host name in a

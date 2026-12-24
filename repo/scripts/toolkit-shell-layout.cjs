@@ -323,33 +323,39 @@ function shellLayout(text, { powershell = false, prose = false, tight = false } 
   return { kept, swaps, values, cuts, comments, endless, either, unparsed, open: Boolean(quote || frames.length), unended: Math.min(lone, outer.quote && outer.quote !== 'prose' ? outer.quoted : Infinity) };
 }
 
-// Whether bash is sure to come to the quote that never closes, and to wait in it. A typed line it cannot parse, or whose ! names no earlier
-// command, is dropped with the quotes on it, and a command such as `read` takes the lines behind it. So what stands before that quote is only
-// comments and plain words, each earlier command one that no bash has (`$x = ...`, `Set-Content`), and what stands behind it, up to the end of
-// the here-string, has no $(...), ${...}, backtick or ! glued to a word.
-const NOTE = String.raw`#[^\r\n!]*(?=\r?\n)`;
-const PLAIN = String.raw`(?:[\w.,:=+/%@~*?\- \t]|\\[^\r\n]|\$(?=\w)|'[^'!]*'|"(?:[^"\\$${'`'}!]|\$(?=\w))*"|(?<=[ \t])${NOTE})*`;
-const NOT_BASH = String.raw`(?:\$[\w:]+[ \t]*[+-]?=|[A-Z][a-z]+-[A-Z]\w*(?!\w))`;
-const SURE = new RegExp(String.raw`^(?:[ \t\n]|\r\n|${NOTE}|${NOT_BASH}${PLAIN}(?:[;|](?=[ \t]*[$A-Z])|;?[ \t]*\r?\n))*(?![ \t]*(?:case|coproc|do|done|elif|else|esac|fi|for|function|if|in|select|then|time|until|while)\b)${PLAIN}(?:"[^"\\$${'`'}!]*)?$`);
-const UNSURE = /\$[({[]|`|!(?!\s|$)/;
+// Whether bash, typed or with -c, runs nothing of a whole command as its tool was given it, but for lines of $x = ... and Set-Content,
+// since it waits in a quote that never closes ($p = "C:\a\"). Only that text can show it: a copy of it with its comments or its line
+// breaks taken off has other quotes. A typed bash drops a line it cannot parse or whose ! or leading ^ names no earlier command, the quotes
+// on it too, completes a word at a tab, and gives a program such as read the lines behind it. So no line may hold one of those (DROPS), each line before
+// the quote is whole by itself (WHOLE) and its commands are none that bash has, and the quote's own line is plain words up to it (OPENS).
+const DROPS = /\$[({[]|!(?![ \n]|$)|^\^|[\x00-\x09\x0b-\x1f\x7f]/m;
+const PLAIN = String.raw`(?:[\w.,:=+/%@~*? -]|\\[^\n]|\$(?=\w)|'[^'\n]*'|"(?:[^"\\$${'`'}\n]|[\\$](?=\w))*")*`;
+const NOT_BASH = String.raw`(?:\$(?![A-Z\d_]+\b)\w+(?::\w+)? *[+-]?=|[A-Z][a-z]+-[A-Z])`;
+const WHOLE = new RegExp(String.raw`^ *(?:#[^'"\\${'`'}]*|${NOT_BASH}${PLAIN}(?:[;|] *${NOT_BASH}${PLAIN})*(?:; *)?)?$`);
+const OPENS = new RegExp(String.raw`^(?: *${NOT_BASH}${PLAIN}[;|])*(?! *(?:case|coproc|do|done|elif|else|esac|fi|for|function|if|in|select|then|time|until|while)\b)${PLAIN}(?:"[^"\\$${'`'}\n]*)?$`);
+function bashWaits(written) {
+  const text = written.replace(/\r\n/g, '\n');
+  if (!/@['"]\n/.test(text) || DROPS.test(text)) return false;
+  const { unended } = shellLayout(text, {}, MOST_NESTED_BODIES);
+  const lines = text.slice(0, unended).split('\n'); const last = lines.pop();
+  return unended < text.length && OPENS.test(last) && lines.every(line => WHOLE.test(line));
+}
 
 // The documents a text opens (`opened`, in the order their bodies come, as in shellLayout's cuts) with its `endless` and `either`, for the
 // reader that takes them out of it. Where `powershell` may run the text, one it cannot parse is read as bash's, since PowerShell
 // runs nothing of it; any other one has PowerShell's here-strings and no heredoc, so what a << stands before is commands. Where bash
 // may run it too (`unsure`), what opens a heredoc in bash and is text to PowerShell (`cat 3<<B`) is taken as bash's, and so is all
-// of a text PowerShell never sees the end of; the body is marked `runs`, since it is commands to PowerShell. A here-string behind a quote or a backtick
-// span that bash never sees the end of (`$p = "C:\a\"`) is marked `unreached`: bash runs nothing from that quote on,
-// where it is SURE to come to that quote.
+// of a text PowerShell never sees the end of; the body is marked `runs`, since it is commands to PowerShell.
 function documentsIn(text, { powershell = false, unsure = false } = {}) {
   if (!/<<|@['"]/.test(text)) return { opened: [] };
-  const documents = ({ cuts, endless, either, unended }) => ({ opened: cuts.filter(cut => !cut.comment), endless, either, unended }); const inBash = () => documents(shellLayout(text, {}, MOST_NESTED_BODIES));
+  const documents = ({ cuts, endless, either }) => ({ opened: cuts.filter(cut => !cut.comment), endless, either }); const inBash = () => documents(shellLayout(text, {}, MOST_NESTED_BODIES));
   if (!powershell) return inBash();
   const theirs = shellLayout(text, { powershell }, MOST_NESTED_BODIES);
   if (theirs.unparsed) return inBash();
   // A # glued to what stands behind a here-string (`'@.Length#it's`) may open a comment, so what follows its line is commands too.
   const { opened } = documents(theirs); const maybe = opened.map(({ to }) => [to, /^[^\n]*?[^\s#]#[^\n]*['"`(){}[\]][^\n]*\n/.exec(text.slice(to))]).find(([, line]) => line); const behind = maybe ? maybe[0] + maybe[1][0].length : null;
   if (!unsure) return { opened, either: behind };
-  const others = inBash(); const heres = theirs.open ? [] : opened.filter(({ opener, to }) => !others.opened.some(other => other.heredoc.from < to && other.to > opener)).map(cut => ({ ...cut, unreached: cut.opener > others.unended && SURE.test(text.slice(0, others.unended)) && !UNSURE.test(text.slice(others.unended + 1, cut.to)) }));
+  const others = inBash(); const heres = theirs.open ? [] : opened.filter(({ opener, to }) => !others.opened.some(other => other.heredoc.from < to && other.to > opener));
   return { ...others, either: others.either ?? behind, opened: [...others.opened.map(cut => ({ ...cut, runs: true })), ...heres].sort((one, two) => one.from - two.from) };
 }
 
@@ -422,4 +428,4 @@ function joinedLines(text, between, { powershell = false, unknown = false, untol
   return given.replace(/((?<!\\)\\+|(?<!`)`+|(?<!\^)\^+)\r?\n/g, (whole, marks, at) => (asWritten.has(at + whole.length - 1) ? whole : ends.has(at + whole.length - 1) ? '\n' : marks.length % 2 === 0 ? `${marks}\n` : marks.slice(1) + between(marks[0])));
 }
 
-module.exports = Object.freeze({ Onward, documentsIn, joinedLines, runAt, settledReadings, settledText, splitAsShell, verbatimText, withEdits });
+module.exports = Object.freeze({ Onward, bashWaits, documentsIn, joinedLines, runAt, settledReadings, settledText, splitAsShell, verbatimText, withEdits });

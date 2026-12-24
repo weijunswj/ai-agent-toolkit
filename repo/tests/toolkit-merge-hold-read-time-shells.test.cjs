@@ -5,6 +5,8 @@
 // length. Nothing here runs a command.
 
 const assert = require('node:assert/strict');
+const { spawnSync } = require('node:child_process');
+const path = require('node:path');
 const test = require('node:test');
 
 const codex = require('../scripts/toolkit-codex-helper-hook.cjs');
@@ -23,6 +25,22 @@ test('the hold reads how a shell splits long odd text in step with its length', 
   for (const [lead, piece, end] of [['echo a\\\n', '\\', ' b'], ['echo a^\n', '^', ' b'], ['echo a`\n', '`', ' b'], ['x=`', 'cat <<A\n', '`\nA\n']]) {
     const result = growth(text => decide(ctx, BASH[2], text), size => lead + piece.repeat(Math.floor(size / piece.length)) + end, { maxSize: 1 << 17 });
     assert.ok(result.ok, `${JSON.stringify(lead + piece)}: ${result.message}`);
+  }
+});
+
+// PowerShell lines that end in blanks, before a line with an odd quote that the reader does not take for one bash waits in.
+const SETTINGS = lines => `${'$x = 1  \n'.repeat(lines)}if (Test-Path "C:\\a\\") { $x = 2 }\n$b = @'\nq\n'@\nSet-Content a.md $b\n`;
+test('lines that end in blanks before an odd quote are read at once', () => {
+  // Red before (PR 2348 G2 M1): each such line doubled the time, so 27 of them took minutes. A process of its own, so a slow read fails here instead of holding the file.
+  const script = `const { bashWaits, documentsIn } = require(${JSON.stringify(path.join(__dirname, '..', 'scripts', 'toolkit-shell-layout.cjs'))}); documentsIn(process.argv[1], { powershell: true, unsure: true }); if (bashWaits) bashWaits(process.argv[1]); console.log('read');`;
+  const { stdout, error } = spawnSync(process.execPath, ['-e', script, SETTINGS(40)], { encoding: 'utf8', timeout: 90000 });
+  assert.equal(stdout.trim(), 'read', String(error));
+});
+test('the hold and the closing check read lines before an odd quote, and here-strings behind it, in step with their length', t => {
+  const ctx = context(t); const closes = closing(ctx); const odd = '$p = "C:\\a\\"\n'; const here = "$b = @'\nq\n'@\n";
+  const texts = { 'lines that end in blanks': size => SETTINGS(Math.floor(size / 9)), 'lines before and here-strings behind': size => '$x = 1 \n'.repeat(size / 32) + odd + here.repeat(size / 32), 'one long line before': size => `${'$x = 1  ; '.repeat(size / 16)}( ${odd}${here}` };
+  for (const [name, text] of Object.entries(texts)) for (const read of [one => decide(ctx, BASH[2], one), closes]) {
+    const result = growth(read, text, { maxSize: 1 << 16 }); assert.ok(result.ok, `${name}: ${result.message}`);
   }
 });
 

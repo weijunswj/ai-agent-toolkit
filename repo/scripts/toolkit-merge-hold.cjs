@@ -274,7 +274,7 @@ const MAX_AGE_MS = 24 * 60 * 60 * 1000;
 const MAX_APPROVALS = 100;
 const MAX_COMMAND_CHARS = 1024 * 1024;
 
-const { DOCUMENT_READ, STORE_PUSH_MESSAGE, WordsInOrder, braceBudget, SHELLS, SHELL_TOOLS, ShellCall, MOVES_TARGET, connectorTarget, argvText, assignVariable, assignmentOf, absoluteShellPath, folderWord, joinedLines, verbatimText, plainGitLine, readGaveUp, runAt, scriptCommands, scriptContext, wordText, stdinText, fileIsGenerated, ghCommand, commandWord, mentions, runsProgram, shellCommands, shellOf, shellPath, shellReadings } = require('./toolkit-shell-call.cjs');
+const { DOCUMENT_READ, STORE_PUSH_MESSAGE, WordsInOrder, bashWaits, braceBudget, SHELLS, SHELL_TOOLS, ShellCall, MOVES_TARGET, connectorTarget, argvText, assignVariable, assignmentOf, absoluteShellPath, folderWord, joinedLines, verbatimText, plainGitLine, readGaveUp, runAt, scriptCommands, scriptContext, wordText, stdinText, fileIsGenerated, ghCommand, commandWord, mentions, runsProgram, shellCommands, shellOf, shellPath, shellReadings } = require('./toolkit-shell-call.cjs');
 const { readPushes } = require('./toolkit-push-reader.cjs');
 const { CLIMBS, CheckoutExit, realFolder, within } = require('./toolkit-checkout-exit.cjs');
 const { PushDestinations, gitDirs } = require('./toolkit-push-destinations.cjs');
@@ -1161,8 +1161,8 @@ function segments(text) {
 // nested scripts (bash -c, pwsh -Command) unwrapped. null when it cannot read the text (too deep).
 // `braces` is the brace budget of the whole command when `text` is one of its parts (braceBudget).
 // `unread`, when given, gets `cut: true` if the reader left part of the text unread (nested too deep); `settled`: settledReadings.
-function sharedCommands(text, shell, braces, unread = null, settled = '') {
-  const context = shell === 'posix' ? { powershell: false, uncertainShell: false } : shell === 'powershell' ? { powershell: true, uncertainShell: false } : { powershell: false, uncertainShell: true };
+function sharedCommands(text, shell, braces, unread = null, settled = '', waits = false) {
+  const context = shell === 'posix' ? { powershell: false, uncertainShell: false } : shell === 'powershell' ? { powershell: true, uncertainShell: false } : { powershell: false, uncertainShell: true, waits };
   if (braces) context.braces = braces;
   if (unread) context.unread = unread;
   if (settled) Object.assign(context, { settled }, settled === 'powershell' ? { powershell: true, uncertainShell: false } : {}); // read by PowerShell's escapes too
@@ -1183,7 +1183,7 @@ function sharedSegment(command) {
   return [...lead.filter(word => /^[A-Za-z_][A-Za-z0-9_]*=/.test(word)), ...program];
 }
 
-const launches = new HostLaunches({ commandsOf: (text, shell, unread, settled) => sharedCommands(text, shell, null, unread, settled), segmentOf: sharedSegment, spelledOut: launchReadings });
+const launches = new HostLaunches({ commandsOf: (text, shell, unread, settled, waits) => sharedCommands(text, shell, null, unread, settled, waits), segmentOf: sharedSegment, spelledOut: launchReadings });
 
 // The refusal for a `gh pr merge` the shell runs that the merge reader (GH_PR_MERGE, which reads raw
 // text and judges each merge it finds) does not judge, or ''. Each segment is read the split way
@@ -1783,11 +1783,11 @@ function judge(merge, approvals, standing, evidence, others) {
 const HOOK_TESTS = 'To see what a hook decides, run its tests from the Toolkit repository instead: `node --test repo/tests/<the hook\'s test file>`, or its hook pack rows: `node repo/scripts/toolkit-hook-pack.cjs run --rows <row id>`.';
 // The launch reader's answers for one call, each text read once: an unknown shell is judged twice (shellReadings), and
 // whether a name is unset changes nothing here.
-function launchReads() {
+function launchReads(waits) {
   const found = new Map();
   return (text, shell) => {
     const key = `${shell === 'posix' || shell === 'powershell' ? shell : ''} ${text}`;
-    if (!found.has(key)) { const read = launches.read(text, shell); let starts; found.set(key, { shared: read.shared, settled: read.settled, starts: () => (starts ??= launches.starts(text, shell, read)) }); }
+    if (!found.has(key)) { const read = launches.read(text, shell, waits); let starts; found.set(key, { shared: read.shared, settled: read.settled, starts: () => (starts ??= launches.starts(text, shell, read)) }); }
     return found.get(key);
   };
 }
@@ -2498,7 +2498,7 @@ function decideCall(input, { registryOptions = {}, now, environment = process.en
     // git is asked once and its time limit covers every reading.
     const destinations = () => scopeProofs.get(PushDestinations) || scopeProofs.set(PushDestinations, new PushDestinations(governance, registryOptions)).get(PushDestinations);
     // An unknown shell is judged under each reading (shellReadings); the first refusal stands.
-    const launched = launchReads();
+    const launched = launchReads(!joined && !shellOf(input, host) && bashWaits(call.text));
     const refusal = shellReadings(shellOf(input, host)).flatMap(shell => readings.map(reading => shellRefusal(joined ? `${reading}\n${joined}` : reading, cwd, registryOptions, shell, destinations, launched))).find(Boolean);
     if (refusal) return refusal;
     if (isCheckCommand(text, cwd)) return { deny: checkText(input, cwd, { environment, registryOptions, now, host, continuation, startedBySession }) };

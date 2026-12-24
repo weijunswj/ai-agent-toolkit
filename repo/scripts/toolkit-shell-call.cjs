@@ -27,7 +27,7 @@
 
 const os = require('node:os');
 const path = require('node:path');
-const { Onward, documentsIn, joinedLines, runAt, settledReadings, settledText, splitAsShell, verbatimText, withEdits } = require('./toolkit-shell-layout.cjs');
+const { Onward, bashWaits, documentsIn, joinedLines, runAt, settledReadings, settledText, splitAsShell, verbatimText, withEdits } = require('./toolkit-shell-layout.cjs');
 
 // Every tool that runs a command line. A new one goes here and in the Claude attribution hook's
 // matcher; repo/tests/toolkit-shell-call.test.cjs fails when a known command tool is missing.
@@ -662,12 +662,11 @@ const MAKES_SCRIPT = /scriptblock\]::create$|(?:invokescript|newscriptblock)$/i;
 // What a refusal says beside its reason when what it refuses is a command of a document's text (`document` on the command).
 const DOCUMENT_READ = 'It stands in the text of a document (a here-document or a here-string), which Toolkit read as commands, since a shell may run it or Toolkit cannot tell that none does. If it is only text, give that one document a command of its own, such as one that saves it to a file.';
 // The documents of a text that its commands may run (a Set of their places): each with a shell on its line, each heredoc where a shell
-// anywhere reads its input or behind another one on its line, and each that no command is seen to be given, but for one bash never gets to
-// (`unreached`, documentsIn), which bash gives to nothing. `source` is the text with each
+// anywhere reads its input or behind another one on its line, and each that no command is seen to be given. `source` is the text with each
 // document's place in it, and `shells` how the shells that may run it split it (settledText's options), since a quote or a comment that
 // is none to them hides the shell and the place alike from a plain reading. The text and its lines are read as written too: a shell that
 // one of the readings sees counts, and of the heredocs opened on one line of it only the one whose text comes first may be text.
-function documentsRun(source, places, shells, unreached) {
+function documentsRun(source, places, shells) {
   const run = new Set(); const isHeredoc = word => /^__heredoc_/.test(word || ''); const heredocs = places.filter(isHeredoc);
   // Whether a command of the text `from` is a shell or makes a script, whether it is a shell that reads its input, and the places given to it.
   // Its redirections and a document's own number are no words of its program, but what only looks like one may be an option's value
@@ -708,22 +707,23 @@ function documentsRun(source, places, shells, unreached) {
     const text = new Set(lines.flatMap(({ runs, given }) => {
       return runs ? [] : [...given.filter(place => !isHeredoc(place)), ...(input ? [] : given.filter(isHeredoc).slice(0, 1))];
     }));
-    for (const place of places) if (!text.has(place) && (shell.powershell || !unreached.has(place))) run.add(place);
+    for (const place of places) if (!text.has(place)) run.add(place);
   }
   return run;
 }
 // Reads a text with each document in it as one word where it was opened: the layout scan says where the shell opens one and where
 // it ends (documentsIn), and all else is read as commands. `settled` ('posix', 'powershell' or 'tight', for a shell the call does
-// not say) reads the text as the layout scan settles it (settledText). `placing` (how deep, from 1) reads one for documentsRun: what
+// not say) reads the text as the layout scan settles it (settledText). `waits` says bash runs none of the documents (bashWaits), so
+// PowerShell alone decides which it runs. `placing` (how deep, from 1) reads one for documentsRun: what
 // stands in a $(...), a backtick span or a block with a document's place in it is given where it stands, as a group, and one too deep as a shell.
 // For bash, the text it is given is settled, so nothing in it is a comment, a backtick is no escape, $'...' is
 // a quote with escapes in it, and a span loses the escapes bash takes off.
-function readScript(text, { powershell = false, interpolation = false, cmd = false, uncertainShell = false, bashMayBePowershell = false, pipedOut = false, settled = '', placing = 0, braces = braceBudget(text) } = {}) {
+function readScript(text, { powershell = false, interpolation = false, cmd = false, uncertainShell = false, bashMayBePowershell = false, pipedOut = false, settled = '', waits = false, placing = 0, braces = braceBudget(text) } = {}) {
   const settle = (one, prose) => (settled && !cmd ? settledText(one, { powershell: powershell || (uncertainShell && settled !== 'posix'), tight: settled === 'tight', prose }) : one);
   if (!interpolation) text = settle(text, false);
   text = text.replace(/\r\n/g, '\n');
   // A place's number is one the text itself names nowhere.
-  const docs = new Map(); const unreached = new Set(); const nested = []; const edits = []; const first = (text.match(PLACE) || []).reduce((most, place) => Math.max(most, Number(/\d{1,12}(?=__)/.exec(place)) + 1), 0);
+  const docs = new Map(); const nested = []; const edits = []; const first = (text.match(PLACE) || []).reduce((most, place) => Math.max(most, Number(/\d{1,12}(?=__)/.exec(place)) + 1), 0);
   const { opened, endless, either } = interpolation || cmd || placing ? { opened: [] } : documentsIn(text, { powershell: powershell || uncertainShell || bashMayBePowershell, unsure: !powershell });
   if (either) nested.push(text.slice(either));
   // A marker that goes on over a line continuation is read as one that cannot be told as well: what follows its line is commands.
@@ -731,10 +731,10 @@ function readScript(text, { powershell = false, interpolation = false, cmd = fal
   if (split.length) nested.push(withEdits(text, split));
   // A document that never ends is read as commands, and what the shell fills in of it as well.
   if (endless?.fills && /[$`]/.test(text.slice(endless.from))) nested.push(...readScript(settle(text.slice(endless.from), true), { powershell, interpolation: true, braces }).nested);
-  for (const { from, to, body: end, fills, opener, heredoc, runs, unreached: apart } of opened) {
+  for (const { from, to, body: end, fills, opener, heredoc, runs } of opened) {
     const given = text.slice(from, end).replace(/\n$/, ''); const body = heredoc?.tabs ? given.replace(/^\t+/gm, '') : given;
     const key = `__${heredoc ? 'heredoc' : 'herestr'}_${first + docs.size}__`; const literal = !fills || !/[$`]/.test(body);
-    docs.set(key, { value: body, literal }); if (apart) unreached.add(key);
+    docs.set(key, { value: body, literal });
     if (!literal) nested.push(...readScript(settle(body, true), { powershell, interpolation: true, braces }).nested);
     if (runs || (heredoc && !heredoc.plain)) nested.push({ text: body, document: true });
     if (!heredoc) { edits.push({ from: opener, to, as: `'${key}'${/[#<]/.test(text[to]) ? ' ' : ''}` }); continue; }
@@ -743,7 +743,7 @@ function readScript(text, { powershell = false, interpolation = false, cmd = fal
   const source = withEdits(text, edits);
   if (docs.size) {
     const shells = [{}, { powershell: true }, { powershell: true, tight: true }];
-    for (const place of documentsRun(source, [...docs.keys()], powershell ? shells.slice(1) : uncertainShell || bashMayBePowershell ? shells : shells.slice(0, 1), unreached)) nested.push({ text: docs.get(place).value, document: true });
+    for (const place of documentsRun(source, [...docs.keys()], powershell || waits ? shells.slice(1) : uncertainShell || bashMayBePowershell ? shells : shells.slice(0, 1))) nested.push({ text: docs.get(place).value, document: true });
   }
   const inPlace = (inner, around = '') => (placing ? `${around}(${placing < MOST_PLACE_DEPTH ? readScript(inner, { powershell, braces, placing: placing + 1 }).clean : 'sh'})${around}` : '');
   const blockInPlace = inner => (inner.search(PLACE) >= 0 ? inPlace(inner) : '');
@@ -1198,7 +1198,7 @@ function executableCommands(text, depth = 0, context = {}) {
 }
 function readCommands(text, depth, context) {
   if (context.uncertainShell || context.cmd) text = text.replace(/\^\r?\n/g, ' ');
-  const { clean, docs, nested } = readScript(text, context);
+  const { clean, docs, nested } = readScript(text, { ...context, waits: depth === 0 && context.waits });
   // pipedOut belongs to this text alone, not to the scripts read inside it.
   if (context.pipedOut) context = { ...context, pipedOut: false };
   // Protect substitution sentinels from the generic tokenizer's parenthesis separators.
@@ -1357,6 +1357,7 @@ function readCommands(text, depth, context) {
 // refuse every guarded write anyway, since they run only when that decision is unavailable.
 function closureCommands(input, { bashMayBePowershell, closingReferences } = {}) {
   const text = ShellCall.from(input).text; const context = scriptContext(input, { bashMayBePowershell });
+  if (context.uncertainShell || context.bashMayBePowershell) context.waits = bashWaits(text);
   const commands = executableCommands(text, 0, context);
   if ((context.uncertainShell || context.bashMayBePowershell) && /\\"/.test(text)) {
     const alternate = executableCommands(text, 0, { ...context, powershell: true });
@@ -1455,4 +1456,4 @@ function githubSlug(url) {
   return match ? match[1].toLowerCase() : null;
 }
 
-module.exports = Object.freeze({ CMD_RUNS, DOCUMENT_READ, GUARDED_SCREEN: GUARDED, RUNNERS, WordsInOrder, braceBudget, commandWord, joinedLines, mentions, runsProgram, spellingReadings, splitAsShell, valueFollows, verbatimText, withoutSpellingMarks, STORE_PUSH_MESSAGE, githubSlug, SHELLS, SHELL_TOOL_NAMES, SHELL_TOOLS, UNREADABLE, ShellCall, MOVES_TARGET, GRAPHQL_OPERATION, connectorTarget, closureCommands, executableCommands, scriptCommands, scriptContext, wordText, stdinText, fileIsGenerated, ghCommand, closureWriteCandidate, absoluteShellPath, argvText, assignVariable, assignmentOf, folderWord, plainGitLine, quoteWords, readGaveUp, runAt, settledReadings, shellCommands, shellOf, shellPath, shellReadings });
+module.exports = Object.freeze({ CMD_RUNS, DOCUMENT_READ, GUARDED_SCREEN: GUARDED, RUNNERS, WordsInOrder, bashWaits, braceBudget, commandWord, joinedLines, mentions, runsProgram, spellingReadings, splitAsShell, valueFollows, verbatimText, withoutSpellingMarks, STORE_PUSH_MESSAGE, githubSlug, SHELLS, SHELL_TOOL_NAMES, SHELL_TOOLS, UNREADABLE, ShellCall, MOVES_TARGET, GRAPHQL_OPERATION, connectorTarget, closureCommands, executableCommands, scriptCommands, scriptContext, wordText, stdinText, fileIsGenerated, ghCommand, closureWriteCandidate, absoluteShellPath, argvText, assignVariable, assignmentOf, folderWord, plainGitLine, quoteWords, readGaveUp, runAt, settledReadings, shellCommands, shellOf, shellPath, shellReadings });
