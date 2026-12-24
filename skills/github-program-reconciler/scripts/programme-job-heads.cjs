@@ -79,12 +79,14 @@ class JobHeads {
   claimed(number, issue) { const pr = this.#page(number); return Boolean(pr && this.#claims(pr, issue)); }
 
   // The documents (Map: issue -> doc) with the pull request of each live cycle (programme-state.cjs liveCycles) as it is
-  // now: the one a build returned on that no pass has listed yet, and those merged or closed since a pass listed them.
-  cyclesNow(docs, cycles) {
+  // now: the one a build returned on that no pass has listed yet, and those merged or closed since a pass listed them. Of
+  // the task a start is for (`issue`) every return's is read, so a review or fix round on one of them is seen to be on it.
+  cyclesNow(docs, cycles, issue) {
     const found = new Map(docs);
-    for (const { issue, head } of cycles) if (head !== null) found.set(issue, withHeads(found.get(issue), this.at(found.get(issue), head)));
+    if (found.get(issue)) found.set(issue, withHeads(found.get(issue), this.seen(found.get(issue))));
+    for (const { issue: task, head } of cycles) if (head !== null) found.set(task, withHeads(found.get(task), this.at(found.get(task), head)));
     const ended = new Map(cycles.filter(({ pr }) => pr !== null).map(({ pr }) => [pr, this.#page(pr)?.state]).filter(([, state]) => ['MERGED', 'CLOSED'].includes(state)));
-    return ended.size ? new Map([...found].map(([issue, doc]) => [issue, doc && withEnded(doc, ended)])) : found;
+    return ended.size ? new Map([...found].map(([task, doc]) => [task, doc && withEnded(doc, ended)])) : found;
   }
 
   #listed(head) {

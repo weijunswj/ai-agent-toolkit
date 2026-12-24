@@ -3,14 +3,31 @@
 // A task's own pull requests and the next step on them, for the board's status rule (programme-state.cjs
 // taskBand). Each reads only the task document and the board facts it is given, and writes nothing.
 
+const { knownPr } = require('./programme-jobs.cjs');
+
+const isOpen = pr => ['OPEN', 'DRAFT'].includes(pr?.state);
+const sameNumber = (pr, number) => pr?.number === number;
+
+// The task's document with the pull request its own lane is on as the tracked one, while the open one it does track is
+// another task's lane (`facts.lanesOn`, programme-lane-cycles.cjs): the one a gate is at work on, else the newest. The
+// failure it prevents: a row counted a lane for its own pull request and named the other task's.
+function onOwnLane(child, facts) {
+  const lanes = (facts?.lanesOn?.(child?.issue) || []).filter(cycle => cycle.pr !== null);
+  if (!isOpen(child?.pr) || !lanes.length || lanes.some(cycle => cycle.pr === child.pr.number)) return child;
+  return withPr(child, (lanes.find(cycle => cycle.role !== null) ?? lanes.at(-1)).pr);
+}
+// The document with `number`, a pull request it lists, as the tracked one.
+const withPr = (child, number) => ((child.prs || []).some(pr => sameNumber(pr, number)) ? { ...child, pr: knownPr(child, number) } : child);
+
 // The task's own pull requests: the one it tracks, and each its page lists that no other unfinished task
 // tracks (`facts.tracked`, boardFacts). A page lists every PR that names the task, and a PR may name two or
-// more tasks, so a PR another task tracks is that task's, and a wait on it a prerequisite (PR 1823 G2 L4).
+// more tasks, so a PR another task tracks is that task's, and a wait on it a prerequisite (PR 1823 G2 L4). One it
+// tracks itself is not its own while another task's gates made it (onOwnLane).
 function ownPrs(child, facts) {
   const tracked = facts?.tracked instanceof Map ? facts.tracked : new Map();
   const others = number => [...(tracked.get(number) || [])].some(issue => issue !== child?.issue);
   const listed = (Array.isArray(child?.prs) ? child.prs.map(entry => entry?.number) : []).filter(number => !others(number));
-  return new Set([child?.pr?.number, ...listed].filter(Number.isSafeInteger));
+  return new Set([onOwnLane(child, facts)?.pr?.number, ...listed].filter(Number.isSafeInteger));
 }
 
 // Whether a blocker entry (blockerWaits) is a readable `pr #n` naming one of the task's own pull requests
@@ -23,7 +40,7 @@ function ownPrWait(child, facts) {
 // The task's own open or draft pull request (ownPrs), or null: its tracked one, else the lowest its page lists.
 function ownOpenPr(child, facts) {
   const own = ownPrs(child, facts);
-  const open = [child?.pr, ...(Array.isArray(child?.prs) ? child.prs : [])].filter(pr => own.has(pr?.number) && ['OPEN', 'DRAFT'].includes(pr?.state)).map(pr => pr.number);
+  const open = [child?.pr, ...(Array.isArray(child?.prs) ? child.prs : [])].filter(pr => own.has(pr?.number) && isOpen(pr)).map(pr => pr.number);
   return open.includes(child?.pr?.number) ? child.pr.number : (open.length ? Math.min(...open) : null);
 }
 
@@ -38,11 +55,14 @@ function rowsDue(held) {
     + (earlier.length ? ` (${earlier.join(', ')} from an earlier round's verdict)` : '');
 }
 
+// The newest verdict of the task's reviews at the pull request's head, or null.
+const verdictAt = (child, pr) => (child.review?.verdicts || []).findLast(entry => entry.head === pr.head)?.verdict ?? null;
+
 // The next step on the task's open tracked pull request once its G2 PASS is at its head, or null: a fix due
 // (lane work), rows due or a review held (the findings chore), or a merge due (the merge chore).
 function prStep(child, facts) {
   const pr = child.pr || {};
-  if (!['OPEN', 'DRAFT'].includes(pr.state) || child.review?.state !== 'PASSED' || !(child.review.verdicts || []).some(verdict => verdict.head === pr.head)) return null;
+  if (!isOpen(pr) || child.review?.state !== 'PASSED' || verdictAt(child, pr) !== 'PASSED') return null;
   if (facts.fixOwed?.has(`${pr.number}:${pr.head}`)) return { text: `Fix due: PR #${pr.number} (its G2 PASS lists fixes)`, chore: null };
   const held = facts.reviewHeld?.get(`${pr.number}:${pr.head}`);
   if (held?.state === 'rows') return { text: `Rows due: PR #${pr.number} (its round-${held.round} G2 findings ${rowsDue(held)}; no fix round)`, chore: 'findings' };
@@ -51,14 +71,14 @@ function prStep(child, facts) {
   return { text: `Merge due: PR #${pr.number}`, chore: 'merge' };
 }
 
-// What the open pull request `number` of a task or of one of its jobs (`child`) waits for, with no session at work on it: its
+// What the open pull request `number` of a task or of one of its jobs (`task`) waits for, with no session at work on it: its
 // step after a G2 PASS (prStep), a fix once its G2 or its checks failed at its head, its running checks, else its checks or its review.
-function openStep(child, facts, number) {
+function openStep(task, facts, number) {
+  const child = task.pr?.number === number ? task : withPr(task, number);
   const pr = child.pr?.number === number ? child.pr : {};
-  const at = entry => entry?.head === pr.head;
   const step = pr.number ? prStep(child, facts)?.text : null;
   if (step) return step;
-  if (pr.number && child.review?.state === 'NOT_PASSED' && child.review.verdicts.some(at)) return `Fix due: PR #${number} (its G2 did not pass)`;
+  if (pr.number && child.review?.state === 'NOT_PASSED' && verdictAt(child, pr) === 'NOT_PASSED') return `Fix due: PR #${number} (its G2 did not pass)`;
   if (pr.checks?.state === 'RED' && pr.checks.at_head === pr.head) return `Fix due: PR #${number} (its checks failed)`;
   if (pr.checks?.state === 'PENDING' && pr.checks.at_head === pr.head) return `Checks running: PR #${number}`;
   return `PR #${number} open: checks or review`;
@@ -70,4 +90,4 @@ function mergeNote(child, facts) {
   return step?.chore === 'merge' ? `; ${step.text}` : '';
 }
 
-module.exports = Object.freeze({ ownPrs, ownPrWait, ownOpenPr, openStep, prStep, mergeNote });
+module.exports = Object.freeze({ onOwnLane, ownPrs, ownPrWait, ownOpenPr, openStep, prStep, mergeNote });

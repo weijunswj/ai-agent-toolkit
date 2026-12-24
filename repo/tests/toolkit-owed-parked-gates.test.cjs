@@ -305,13 +305,13 @@ test('red-first (#1808 row 245): the go-ahead of a parked build goes through the
   // The assign itself: a new build of a task with a lower one ahead of it is refused, whichever free id it was parked under,
   // and takes the reason as its answer, as the go-ahead says (PR 2307 G2 L3: it said to leave the chat parked there).
   const { refuseOutOfOrder } = require('../../skills/github-program-reconciler/scripts/programme-gate-start.cjs');
-  const assign = queueFull => refuseOutOfOrder({ issue: 40, role: 'G1', newWork: true, again: 'assign', queueFull }, () => ({ own: 4, ahead: [{ issue: 30, number: 3 }] }));
+  const assign = queueFull => refuseOutOfOrder({ issue: 40, role: 'G1', newWork: true, again: 'assign', queueFull }, () => ({ own: 4, ahead: [{ issue: 30, number: 3 }], work: new Map([[30, { gates: new Set(), prs: new Set([7]) }]]), today: '2026-12-24' }));
   let refusal;
   assert.throws(() => assign(null), error => { refusal = error; return true; });
-  assert.match(refusal.message, /#30 .* run assign --queue-full "30=<why>"/);
-  assert.match(assign('30=its pull request waits to land'), /#30 its pull request waits to land/);
+  assert.match(refusal.message, /#30 .* run assign --queue-full "30=<choice>"/);
+  assert.match(assign('30=pr 7'), /#30 pr #7$/);
   for (const word of [refusal.code, '--queue-full']) assert.ok(GO_AHEAD.includes(`\`${word}\``), word);
-  assert.match(GO_AHEAD, /where each task it names can take no more lanes, run it again with the reason in `--queue-full`, as the refusal prints it, then send the go-ahead; where one can take a lane, start the next plan or build of that task instead, a parked one first\. Never leave the lane empty over it\./);
+  assert.match(GO_AHEAD, /where each task it names can take no more lanes, run it again with the reason in `--queue-full`, as the refusal prints it, then send the go-ahead; where one can take a lane, start the next plan or build of that task instead, a parked one first\. That a task has no chat open yet is no reason: open its chat first, and only where none can open before the lane would stand empty name it in `--queue-no-chat`, which owes it the next free lane\. Never leave the lane empty over it\./);
   assert.doesNotMatch(GO_AHEAD, /if it refuses, send no go-ahead/);
   // One told to go with no assign is named until it has one: nothing gets it past the check in silence.
   const fx = opens(fixture(t).controller(), 'peer', 5);

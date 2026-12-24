@@ -918,12 +918,14 @@ test('red-first (row 238): the same for a lost fix round, and for a new plan bes
   fix.ok(launched('g1-a2', 'chat-fix'));
   fix.ok(`gate-session --issue ${TASK} --assignment g1-a2 --closed`);
   refused(fix, `1 of 1: #${TASK} PR #${SECOND_PR}`);
-  // A correction started with no --for-pr, on a pull request the task knows open: its interrupt frees no lane, and its chat is not named as freeing one.
+  // A correction on a pull request the task knows open: its interrupt frees no lane, and its chat is not named as freeing one. Without
+  // --for-pr the next G1 after an accepted review is a new build, with a lane of its own (#1808 row 296).
   const known = built();
   known.ok(assign('g2-a1', 'G2'), '--supersede', '--reason', 'review');
   known.ok(`return --issue ${TASK} --record r2 --assignment g2-a1 --at-head ${SECOND_HEAD}`);
   known.ok(consume('r2'));
-  known.ok(`reopen --issue ${TASK} --assignment g1-a3 --role G1`, '--reason', 'correction');
+  assert.equal(run(known, `reopen --issue ${TASK} --assignment g1-a3 --role G1`, '--reason', 'next build').error?.code, 'LANE_CAP');
+  known.ok(`reopen --issue ${TASK} --assignment g1-a3 --role G1 --for-pr ${SECOND_PR}`, '--reason', 'correction');
   known.ok(launched('g1-a3', 'chat-again'));
   assert.deepEqual(state.workingChats(known.child()).map(({ frees }) => frees), [false]);
   known.ok(`interrupt --issue ${TASK}`, '--reason', 'governance goes first');

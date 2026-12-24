@@ -101,7 +101,7 @@
 //   continue in its own lane (#1467). The failure it prevents: a task freed between sweeps sat for up to a
 //   sweep while lanes idled.
 // - free build slots (#1467), in a controller's session, from the same live landing read and the attention
-//   cache's builds and next picks, lowest queue number first: one per free slot under the open-PR cap, leaving out a task whose own
+//   cache's builds and next picks, in the order they are taken: one per free slot under the open-PR cap, leaving out a task whose own
 //   ready pull request waits to land (toolkit-owed-landing-items.cjs freeSlots). A task a governance row waits
 //   on goes before any queue pick, and with every lane in use the plan, or build with no pull request yet, with
 //   the highest queue number gives its lane to it (toolkit-owed-check-governance.cjs governancePause, #1546 row 161).
@@ -534,7 +534,7 @@ function slotsHere({ root, repository, cache, landing, ready, deps, cover, gover
 // live landing read finds a merge that waits only for the owner and fewer pull request cycles run than live_lanes
 // allows (the attention cache's `lanes`, programme-state.cjs lanesInUse), the lowest queue number that can start
 // (freeLanePick; a task whose own pull request is the one waiting, or that the sweep already names to start
-// stacked, is left out) is named to start in a free lane, by queue number alone (a task with a chat at work for another slice), with the controller's chores as its own to-do. With every lane in use, the sweep's stacked-wait findings read "start it when a lane
+// stacked, is left out) is named to start in a free lane, after any task a start skipped with no chat to open (a task with a chat at work for another slice), with the controller's chores as its own to-do. With every lane in use, the sweep's stacked-wait findings read "start it when a lane
 // frees" (`full`). Lanes or settings that cannot be read are a note while it matters, never a guess.
 function freeLanes({ root, repository, cache, landing, deps, cover, governed = [] }) {
   const out = { items: [], notes: [], full: null };
@@ -558,7 +558,8 @@ function freeLanes({ root, repository, cache, landing, deps, cover, governed = [
   const { startPicks } = require(path.join(SCRIPTS, 'programme-queue-numbers.cjs'));
   // Work a governance row waits on goes before any queue pick (#1546 row 161).
   const first = governed.find(issue => !cover?.task(issue)) ?? null;
-  const pick = first ?? startPicks(cache.lanes.picks.filter(entry => !stacked.has(entry.issue) && !waits.includes(entry.pr) && !cover?.task(entry.issue)), { lanesFree: free, limit: 1 })[0]?.issue;
+  const next = startPicks(cache.lanes.picks.filter(entry => !stacked.has(entry.issue) && !waits.includes(entry.pr) && !cover?.task(entry.issue)), { lanesFree: free, limit: 1 })[0];
+  const pick = first ?? next?.issue;
   // A pick with a chat at work stays in its place: its lane is for another conflict-free slice (INT-TK1808-9).
   const running = !first && (cache.lanes.working || []).some(entry => entry.issue === pick);
   if (free <= 0 || !waits.length || !pick) return out;
@@ -569,7 +570,7 @@ function freeLanes({ root, repository, cache, landing, deps, cover, governed = [
   const more = chores.count > chores.items.length ? `, and ${chores.count - chores.items.length} more` : '';
   const todo = chores.items.length ? `; the controller's to-do now, never a lane's: ${chores.items.map(entry => `#${entry.issue} ${CONTROLLER_CHORES[entry.kind]}`).join(', ')}${more}` : '';
   out.items.push({ key: `freelane:${pick}:${waits.join(',')}`, section: 'freelane', daily: true, live: true, name: `the next gate of #${pick}`,
-    text: `${inUse}, so ${free} free, while PR ${prs} wait${waits.length === 1 ? 's' : ''} only for the owner's merge card: start ${running ? `another conflict-free slice of #${pick} beside its running one, if it has one, else the next task in queue order` : `#${pick}`}, ${first ? 'first, as governance waits on it (it goes before any queue pick)' : 'the lowest queue number that can start (a task that waits or is a controller chore is skipped)'}, in a free lane${todo}` });
+    text: `${inUse}, so ${free} free, while PR ${prs} wait${waits.length === 1 ? 's' : ''} only for the owner's merge card: start ${running ? `another conflict-free slice of #${pick} beside its running one, if it has one, else the next task in queue order` : `#${pick}`}, ${first ? 'first, as governance waits on it (it goes before any queue pick)' : next.owed ? 'first, as an earlier start skipped it with no chat to open' : 'the lowest queue number that can start (a task that waits or is a controller chore is skipped)'}, in a free lane${todo}` });
   return out;
 }
 
