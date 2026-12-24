@@ -1461,7 +1461,7 @@ function owedCheck(input, deps = {}) {
     unread.add('memory', 'what this check already told you could not be saved');
     judged.items.push(...unread.items(given).filter(item => item.key === 'read:memory'));
   }
-  const commit = () => prepared && memory.commit();
+  const commit = () => { if (judged.decision.stop) steps.told(); return prepared && memory.commit(); };
   const { decision, items, waiting } = judged;
   if (decision.stop) {
     const reads = items.filter(item => item.section === 'reads');

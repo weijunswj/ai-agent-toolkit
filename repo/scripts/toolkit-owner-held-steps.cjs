@@ -9,6 +9,13 @@
 // for the same thing and nothing else. Every other item is a step of its own: one that names another number or another
 // repository, asks for more, or only mentions the pull request ("Sign in so that PR 9 can deploy", "Merge conflict on
 // PR 9", "Test account for #7"). Unsure, it is its own: shown twice is closed by hand, not kept is lost.
+//
+// Plain words cannot always tell the two apart ("Test the installer (#7)" and "Test licence for #7"), so the answer says
+// how the item is that step: 'sure' by the exact title, or by words that say the kind and the number and nothing else;
+// 'worded' by any other words, which the list names to the controller once (toolkit-owner-steps.cjs). The failure this
+// prevents: an own step taken for the held one, gone with nobody told (PR 2353 review, December 2026).
+
+const { instructs } = require('./toolkit-own-words.cjs');
 
 const TITLES = Object.freeze({ uat: 'Test', decision: 'Decide', merge: 'Merge OK', close_ok: 'Close' });
 const kindOf = held => (held.merge ? 'merge' : held.kind);
@@ -59,10 +66,13 @@ function titleAsks(title, kind) {
   return (NAMES[kind].test(words) && words.split(' ').length <= 5 && !/\b(?:for|so|to|in|from|of|not|no)\b/i.test(words)) || null;
 }
 
-function isHeld({ title, step }, held, repository) {
-  if (new RegExp(`^${heldTitle(held)}(?: \\(PR #\\d+\\))?$`, 'i').test(title)) return true;
+const bodyOf = ({ title, step }) => (step.startsWith(title) ? step.slice(title.length) : '');
+
+// Whether an item's words, whatever its title, ask for the held step.
+function isWorded(item, held, repository) {
+  const { title } = item;
   const kind = kindOf(held);
-  const body = step.startsWith(title) ? step.slice(title.length) : '';
+  const body = bodyOf(item);
   const inTitle = numbersIn(title);
   const named = inTitle.length ? inTitle : numbersIn(body).slice(0, 1);
   const theirs = ({ repository: other, number, of }) => (!other || other.toLowerCase() === repository.toLowerCase())
@@ -85,8 +95,34 @@ function isHeld({ title, step }, held, repository) {
   return ASKS[kind].test(words) && (!askOf(ask).words || OF_IT.test(words));
 }
 
-// Whether an item, or a step kept before ({ title, step }), is one of `held`, the steps programme state holds for
-// `repository` ("owner/name").
-const heldAs = (item, held, repository = '') => (Array.isArray(held) ? held : []).some(entry => isHeld(item, entry, repository));
+// The words a sure title may hold beside its number, and what each thing asked behind a sure merge OK or close is about.
+const PLAIN = Object.freeze({
+  uat: /\b(?:test|testing|try|trying|uat|now|today|again)\b/gi,
+  decision: /\b(?:decide|decision|choice|call|answer|on|for|now|today)\b/gi,
+  merge: /\b(?:merge|merging|land|landing|train|stacked|owed|now|today|again|on|for|to|github)\b/gi,
+  close_ok: /\b(?:close|closing|task|issue|as|done|completed|now|today|on|for|to)\b/gi,
+});
+const ABOUT_IT = /\b(?:merg(?:e|es|ing)|land|clos(?:e|ing)|cards?|yes|ok|approv\w*|confirm|summary|page|link|message|it)\b/i;
+function isSure(item, held) {
+  const kind = kindOf(held);
+  const [ask, rest] = [bare(item.title).trim(), bare(bodyOf(item))];
+  if ([...ask.matchAll(/\(([^()]*)\)/g)].some(([, inside]) => instructs(inside))) return false;
+  // The title without its remarks: "(programme file update)", ", as Toolkit 3.340.0".
+  const { words } = askOf(ask.replace(/\([^()]*\)|, as [^,:]*$/g, ' '));
+  if (askOf(words.replace(PLAIN[kind], ' ').replace(/[^\p{L}\p{N}]+/gu, ' ')).words) return false;
+  const clauses = clausesOf(rest);
+  // Behind a title that only names the number, the words ask, and of it alone.
+  if (!words && !OF_IT.test(askOf(clauses.find(clause => askOf(clause).words) ?? '').words)) return false;
+  return kind === 'uat' || kind === 'decision' || clauses.every(clause => !instructs(clause) || ABOUT_IT.test(clause));
+}
+const isTitled = ({ title }, held) => new RegExp(`^${heldTitle(held)}(?: \\(PR #\\d+\\))?$`, 'i').test(title);
+
+// How an item, or a step kept before ({ title, step }), is one of `held`, the steps programme state holds for
+// `repository` ("owner/name"): 'sure', 'worded', or null for a step of its own.
+function heldAs(item, held, repository = '') {
+  const found = (Array.isArray(held) ? held : []).filter(entry => isTitled(item, entry) || isWorded(item, entry, repository));
+  if (!found.length) return null;
+  return found.some(entry => isTitled(item, entry) || isSure(item, entry)) ? 'sure' : 'worded';
+}
 
 module.exports = Object.freeze({ heldAs, heldTitle });

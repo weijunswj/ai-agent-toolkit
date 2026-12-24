@@ -90,8 +90,8 @@ function turnEnd({ input, repository, sessionId, needsYou, deps }) {
 
 // The owner's steps at a turn end, as OwnerSteps.atTurnEnd gives them, with `items` for the owed check's list and
 // `notes` for the controller: the steps this reply names join the list before anything is printed. `held` is the
-// owner steps programme state holds, which keep their own record.
-const NO_STEPS = Object.freeze({ open: [], waiting: [], missing: [], items: [], notes: [] });
+// owner steps programme state holds, which keep their own record, and `told` is run once a stop has said what they show.
+const NO_STEPS = Object.freeze({ open: [], waiting: [], missing: [], items: [], notes: [], told: () => {} });
 function stepsEnd({ input, repository, needsYou, held, deps }) {
   try {
     const steps = ownerSteps.OwnerSteps.of(repository, deps);
@@ -100,7 +100,7 @@ function stepsEnd({ input, repository, needsYou, held, deps }) {
       ...(found.unread.length ? [`${found.unread.join(', ')} of the owner's steps that are not done could not be read in ${steps.folder}`] : []),
       ...found.failed.map(({ step, why }) => `this step of the owner's could not be kept in ${steps.folder} (${why}): "${step.slice(0, NAME_MAX)}"`),
     ];
-    return { ...found, items: steps.waitedItems(found.waiting), notes: notes.map(text => ({ kind: 'steps', text })) };
+    return { ...found, told: () => steps.told([...found.taken, ...found.aged]), items: steps.waitedItems(found.waiting), notes: notes.map(text => ({ kind: 'steps', text })) };
   } catch (error) {
     return { ...NO_STEPS, notes: [{ kind: 'steps', text: `the list of the owner's steps that are not done could not be read (${faultOf(error)})` }] };
   }
