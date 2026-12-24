@@ -101,7 +101,7 @@ test('red-first (review 1, M3): a copy an older Toolkit marked as held is named 
 });
 
 test('red-first (review 1, M1 and L2): what is not clearly the controller\'s own is named by the stop, and a report is not', t => {
-  for (const words of ['Order a second SIM card as well.', 'Not before Friday: the old store closes then.', '**Still to be done by you:**\n1. Run the installer on the laptop.']) {
+  for (const words of ['Order a second SIM card as well.', 'Not before Friday: the old store closes then.', '**Still to be done by you:**\n1. Run the installer on the computer.']) {
     const stop = controller(t).end(`${needs(SIGN)}\n\n${words}`);
     assert.equal(stop.outcome, 'STEP_UNCLEAR', words);
     assert.ok(stop.output.reason.includes(words.split('\n').at(-1)), stop.output.reason);
@@ -149,10 +149,10 @@ test('red-first (row 315): a held copy given more to do under its own label is j
 
 test('red-first (row 316): a second group that starts again at 1 is named, and one under its own number is kept', t => {
   const fx = controller(t);
-  const stop = fx.end('**Needs you:**\n\n**On the laptop:**\n1. **Sign in:** open it.\n\n**On the phone:**\n1. **Trust it:** tap Trust.');
+  const stop = fx.end('**Needs you:**\n\n**On the computer:**\n1. **Sign in:** open it.\n\n**On the phone:**\n1. **Trust it:** tap Trust.');
   assert.equal(stop.outcome, 'STEP_UNCLEAR');
   assert.match(stop.output.reason, /"\*\*On the phone:\*\* 1\. \*\*Trust it:\*\* tap Trust\."/);
-  fx.end('**Needs you:**\n\n**On the laptop:**\n1. **Sign in:** open it.\n\n**On the phone:**\n2. **Trust it:** tap Trust.', AGAIN);
+  fx.end('**Needs you:**\n\n**On the computer:**\n1. **Sign in:** open it.\n\n**On the phone:**\n2. **Trust it:** tap Trust.', AGAIN);
   assert.deepEqual(listed(fx), ['N1: Sign in: open it.', 'N2: Trust it: tap Trust.']);
 });
 
@@ -305,12 +305,12 @@ for (const [place, inputs] of Object.entries(BREAKS)) for (const [what, run, rig
 const heard = text => { const { steps, said } = after([tail(text)]); return steps.length !== 1 || steps[0] !== ONE[0] || said ? 'told' : 'quiet'; };
 const CODE = `${T}\nclaude login\n${T}`;
 const TOLD = {
-  'an order in any verb': ['Order SIM cards too.', 'Hold the power button until the light is green.', 'Keep the laptop open while the build runs.', 'Bring your ID card to the counter.', 'Stop the old server first.', 'Leave the second box unticked.', 'Skip this if the store shows your name already.', 'Wait for the green light before you sign in.', 'Do not close the old window.', 'Don\'t touch PR 9.', '> Order a second SIM card.', '- Order a second SIM card.', 'Also: order a second SIM card.', 'Nothing else, just order the card.'],
-  'an order in a word that is also work': ['Test the installer on the laptop.', 'Merge the two accounts first.', 'Review the draft contract.', 'Check the box marked New.', 'Release the hold on the domain.'],
+  'an order in any verb': ['Order SIM cards too.', 'Hold the power button until the light is green.', 'Keep the computer open while the build runs.', 'Bring your ID card to the counter.', 'Stop the old server first.', 'Leave the second box unticked.', 'Skip this if the store shows your name already.', 'Wait for the green light before you sign in.', 'Do not close the old window.', 'Don\'t touch PR 9.', '> Order a second SIM card.', '- Order a second SIM card.', 'Also: order a second SIM card.', 'Nothing else, just order the card.'],
+  'an order in a word that is also work': ['Test the installer on the computer.', 'Merge the two accounts first.', 'Review the draft contract.', 'Check the box marked New.', 'Release the hold on the domain.'],
   'an order in or behind a report': ['The build is running. Order a second SIM card as well.', 'The build is running, so order a second SIM card.', 'PR 8 passed; order the card.', 'The build is running.\n- Order a second SIM card.', 'Wait until the build is running, then sign in.', 'PR 8 landed. Order a second SIM card.', 'PR 8 landed: order a second SIM card.', 'Update: order a second SIM card.', 'Everything is done but the SIM card: order it.', 'I merged it, sign in again.', 'PR 9 is merged (sign in again).', 'Merged PR 9, order the card.', 'The task is done once you tap Allow.', 'ELI5 is off. Order the card.'],
   'a fact, a time or a duty': ['The code is 4471.', 'The code changed to 4471 after the release.', 'Status: the code is 4471.', 'Which store? The code is 4471.', 'The store moved to shop.example.com.', 'The password was changed.', 'It must be the work account, not the personal one.', 'Only the work account has access.', 'Not before Friday: the old store closes then.', 'Friday is the last day.', 'The gate code for the building changed.', 'The release form is stored in the blue folder.', 'It closes on 3 January.', 'Careful: this signs every other device out.', 'The record:\n\n| Name | Value |\n| --- | --- |\n| shop | 203.0.113.7 |'],
   'what the controller needs of them': ['PR 9 needs your signature on the contract.', 'The merge waits on the owner.', 'Reply "yes" to the text from the bank.', 'The release waits for you to pay the bill.', 'I need the code from you.', 'The review waits for your signature.', 'I merged PR 8 but you still have to sign the form.', 'I can\'t start until you order the card.', 'A. Order the card.', 'Order the card, OK?'],
-  'another heading': ['**Still to be done by you:**\n1. Run the installer on the laptop.', '**On the phone:**\nHold the power button for ten seconds.', '**Reviews to read:**\n1. The draft contract.', '**Not done yet:**\n1. The installer on the laptop.', '**Left for you:**\n1. The build of the shelf.', '**After the build landed:**\n1. Ring the supplier.', '**Running now:**\n- The build.\n\nOrder a second SIM card.', '**My next steps:**\n1. Run the tests.\n\nOrder a second SIM card.', '**Tasks:**\n1. Order the card.', '**What I need:**\n1. The card.', '**Held:**\n1. Order the card.', '**Done, now you:**\n1. Order the card.', '**Our plan:**\n1. You order the card.', '**Order a second SIM card**', '**Order a second SIM card**\nThe build is running.'],
+  'another heading': ['**Still to be done by you:**\n1. Run the installer on the computer.', '**On the phone:**\nHold the power button for ten seconds.', '**Reviews to read:**\n1. The draft contract.', '**Not done yet:**\n1. The installer on the computer.', '**Left for you:**\n1. The build of the shelf.', '**After the build landed:**\n1. Ring the supplier.', '**Running now:**\n- The build.\n\nOrder a second SIM card.', '**My next steps:**\n1. Run the tests.\n\nOrder a second SIM card.', '**Tasks:**\n1. Order the card.', '**What I need:**\n1. The card.', '**Held:**\n1. Order the card.', '**Done, now you:**\n1. Order the card.', '**Our plan:**\n1. You order the card.', '**Order a second SIM card**', '**Order a second SIM card**\nThe build is running.'],
   'a command': [`**On the phone:**\n${CODE}`, `- The build is running.\n\n  In PowerShell:\n  ${CODE.replace(/\n/g, '\n  ')}`, `Landed: PR 8.\n${CODE}`, `**What landed:**\n${CODE}`],
   'any other shape': ['---\nOrder the card.', '~~Order the card.~~', '[Order the card](https://github.com/x)', 'https://shop.example.com/pay', 'ORDER THE CARD', 'Bestellen Sie die Karte.', 'The build is running.Order the card.', 'Your turn.', '#9: sign the form.'],
 };
