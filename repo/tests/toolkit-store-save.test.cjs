@@ -9,7 +9,7 @@ const path = require('node:path');
 const test = require('node:test');
 const zlib = require('node:zlib');
 const store = require('../scripts/toolkit-store.cjs');
-const { PLANTED, git, pushes, world } = require('./support/toolkit-store-world.cjs');
+const { PLANTED, git, plainPush, pushes, world } = require('./support/toolkit-store-world.cjs');
 
 test('save commits only the named new files, scans them, pushes the bound branch and reads it back', t => {
   const w = world(t);
@@ -22,7 +22,8 @@ test('save commits only the named new files, scans them, pushes the bound branch
   assert.ok(w.remoteHas('archives/868/report.md'));
   assert.ok(!w.remoteHas('archives/868/other.md'), 'an unnamed file is never committed');
   assert.equal(git(w.dir, 'log', '-1', '--format=%s'), 'archive 868 report');
-  assert.deepEqual(pushes(w.calls), [['push', '--quiet', 'origin', 'refs/heads/main:refs/heads/main']]);
+  assert.equal(pushes(w.calls).length, 1);
+  plainPush(pushes(w.calls)[0]);
   assert.deepEqual(fs.readdirSync(w.tmp), [], 'the empty hooks folder is removed');
 });
 

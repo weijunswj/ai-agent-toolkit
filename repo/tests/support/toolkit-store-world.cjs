@@ -2,7 +2,7 @@
 
 // A real-Git world for the store command tests: a bare "GitHub" store with one commit, a checkout
 // of it and a second clone that plays another agent. Only the GitHub read, the binding read, the
-// reported remote address and the wait between push attempts are faked; a test can race the store
+// reported remote address, the clock and the wait between tries are faked; a test can race the store
 // before a push, refuse a push, or let a push land and still report it failed.
 const assert = require('node:assert/strict');
 const fs = require('node:fs');
@@ -57,21 +57,26 @@ function world(t, { branch = 'main' } = {}) {
   // beforePush: one function run before the next push. racePushes: functions run before each next
   // push in turn. refusePushes: how many next pushes fail without reaching the store. landButFail:
   // how many next pushes reach the store but report failure (a timed-out push that landed).
-  // failFetches: how many next fetches of the bound branch fail (a dropped network).
-  const hooks = { beforePush: null, racePushes: [], refusePushes: 0, landButFail: 0, failFetches: 0 };
+  // failFetches: how many next fetches of the bound branch fail (a dropped network). onCall: run before
+  // every Git call with its words; what it returns, when anything, is the call's answer.
+  const hooks = { beforePush: null, racePushes: [], refusePushes: 0, landButFail: 0, failFetches: 0, onCall: null };
   const waits = [];
+  // The store command's clock, in milliseconds: only its waits, and a test, move it.
+  const time = { now: 0 };
   // Real Git, except the reported remote address (a GitHub URL) and the push hooks above.
   const run = (cmd, args, options) => {
     const at = args.indexOf('-C');
     const rest = args.slice(at + 2);
     calls.push(rest);
+    const answer = hooks.onCall ? hooks.onCall(rest) : undefined;
+    if (answer) return answer;
     if (rest[0] === 'remote' && rest[1] === 'get-url') return { status: 0, stdout: `${rest.includes('--push') ? reported.push : reported.origin}\n`, stderr: '' };
-    if (rest[0] === 'fetch' && hooks.failFetches > 0) { hooks.failFetches -= 1; return { status: 128, stdout: '', stderr: 'network down in the test' }; }
+    if (rest[0] === 'fetch' && hooks.failFetches > 0) { hooks.failFetches -= 1; return { status: 128, stdout: '', stderr: `fatal: unable to access '${ORIGIN}/': Could not resolve host: github.com` }; }
     if (rest[0] === 'push' && !rest.includes('--delete')) {
       if (hooks.beforePush) { const once = hooks.beforePush; hooks.beforePush = null; once(); }
       if (hooks.racePushes.length) hooks.racePushes.shift()();
       if (hooks.refusePushes > 0) { hooks.refusePushes -= 1; return { status: 1, stdout: '', stderr: 'refused by the test' }; }
-      if (hooks.landButFail > 0) { hooks.landButFail -= 1; spawnSync(cmd, args, options); return { status: 1, stdout: '', stderr: 'timed out in the test' }; }
+      if (hooks.landButFail > 0) { hooks.landButFail -= 1; spawnSync(cmd, args, options); return { status: null, stdout: '', stderr: '', error: { code: 'ETIMEDOUT' } }; }
     }
     calls.env = options && options.env;
     return spawnSync(cmd, args, options);
@@ -89,7 +94,9 @@ function world(t, { branch = 'main' } = {}) {
   };
   const deps = {
     run, tmpdir: tmp, cwd: base,
-    sleep: ms => { waits.push(ms); },
+    sleep: ms => { waits.push(ms); time.now += ms; },
+    clock: () => time.now,
+    random: () => 0.5,
     environment: { ...process.env, HOME: home, USERPROFILE: home, XDG_CONFIG_HOME: home, GIT_CONFIG_NOSYSTEM: '1' },
     readBinding: () => ({ ok: true, store: { kind: 'github', repository: 'Owner/Store', branch, path: 'state/owner/repo/' } }),
     readGitHub: apiPath => {
@@ -112,12 +119,14 @@ function world(t, { branch = 'main' } = {}) {
     commitIn(other, file, text, `raced ${file}`);
     git(other, 'push', '--quiet', 'origin', branch);
   };
-  return { base, home, tmp, remote, dir, other, calls, reported, hooks, waits, github, deps, remoteHas, remoteFile, remoteTip, act, write, raceIn, branch };
+  return { base, home, tmp, remote, dir, other, calls, reported, hooks, waits, time, github, deps, remoteHas, remoteFile, remoteTip, act, write, raceIn, branch };
 }
 
 // ---- recovery helpers ----------------------------------------------------------------------------
 
-const PLAIN_PUSH = ['push', '--quiet', 'origin', 'refs/heads/main:refs/heads/main'];
+// The one push the store command makes: plain, of the exact commit it checked, to the bound branch.
+const PLAIN_PUSH = /^push --quiet --porcelain origin [0-9a-f]{40}:refs\/heads\/main$/;
+const plainPush = args => assert.match(args.join(' '), PLAIN_PUSH);
 // No Next line or store doc line names a raw push, a reset or a hand merge.
 const RAW_ADVICE = /git push|\breset\b|push them yourself|resolve the merge|by hand/i;
 
@@ -127,12 +136,12 @@ const ahead = w => Number(git(w.dir, 'rev-list', '--count', 'origin/main..HEAD')
 // After every recovery row: only the plain push of the bound branch, no half-done merge, nothing
 // left staged.
 function settled(w) {
-  for (const args of pushes(w.calls)) assert.deepEqual(args, PLAIN_PUSH);
+  for (const args of pushes(w.calls)) plainPush(args);
   assert.ok(!merging(w), 'no half-done merge is left');
   assert.equal(git(w.dir, 'diff', '--cached', '--name-only'), '', 'nothing is left staged');
 }
 
-// A save whose push fails every time, leaving its commit kept in the checkout.
+// A save whose push fails every time for no reason Git names, leaving its commit kept in the checkout.
 function keptSave(w, file = 'archives/kept/report.md', text = 'report\n') {
   w.write(file, text);
   w.hooks.refusePushes = 4;
@@ -148,4 +157,4 @@ function backToStore(w) {
   w.calls.length = 0; w.waits.length = 0;
 }
 
-module.exports = { ORIGIN, PLANTED, RAW_ADVICE, git, commitIn, pushes, world, merging, ahead, settled, keptSave, backToStore };
+module.exports = { ORIGIN, PLANTED, RAW_ADVICE, plainPush, git, commitIn, pushes, world, merging, ahead, settled, keptSave, backToStore };
