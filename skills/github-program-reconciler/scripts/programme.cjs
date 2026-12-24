@@ -643,7 +643,7 @@ function laneCapRefusal(context, parentDoc, { issue, role, next }, deps) {
     const board = new state.BoardFactsReader({ store: context.store, now: nowText(deps) }).facts(parentDoc, docs);
     return { board, cycles: state.liveCycles(parentDoc, docs, board) };
   };
-  const full = gateStart.pastLaneCap({ docs: snapshotChildren(context, parentDoc), issue, next, live, count, liveDocs: (docs, cycles) => jobHeads(context).cyclesNow(docs, cycles) });
+  const full = gateStart.pastLaneCap({ docs: snapshotChildren(context, parentDoc), issue, next, live, count, liveDocs: (docs, cycles) => jobHeads(context).cyclesNow(docs, cycles, issue) });
   if (!full) return;
   const { docs, board, cycles, unread } = full;
   const where = cloud ? ` (no controller settings are kept where this runs, as in the cloud sweep, so it uses Toolkit's default of ${live})` : '';
@@ -909,7 +909,7 @@ function laneFacts(context, parentDoc, docs, deps) {
   try {
     const board = new state.BoardFactsReader({ store: context.store, now: nowText(deps) }).facts(parentDoc, docs);
     const { builds } = state.buildTasks(docs);
-    const [blocked, working] = [state.blockedTasks(parentDoc, docs), [...docs].flatMap(([issue, doc]) => workingChats(doc).map(chat => ({ issue, ...chat, queue: queueNumbers.numberOf(parentDoc, issue) })))];
+    const [blocked, working] = [state.blockedTasks(parentDoc, docs), [...docs].flatMap(([issue, doc]) => workingChats(doc, { parent: parentDoc, docs, board }).map(chat => ({ issue, ...chat, queue: queueNumbers.numberOf(parentDoc, issue) })))];
     return { lanes: { in_use: state.lanesInUse(parentDoc, docs, board), picks: takeoverWork.lanePicks(parentDoc, docs, board), chores: state.laneChores(parentDoc, docs, board, { limit: attentionCache.CHORES_LIMIT }),
       held: state.heldTasks(parentDoc, docs, board).slice(0, attentionCache.LANES_HELD_LIMIT), builds: builds.length > attentionCache.BUILDER_LIMIT ? null : builds, blocked: blocked.length > attentionCache.BUILDER_LIMIT ? null : blocked, working: working.length > attentionCache.BUILDER_LIMIT ? null : working } };
   } catch (error) {
@@ -951,7 +951,7 @@ function cacheOwnerStep(context, parentDoc, issue, result, deps = {}) {
 }
 
 // Its build, pick and chats at work, so a gate given this turn takes its build slot and no list asks to close a chat bound again.
-const workingChats = doc => state.workingChats(doc).map(({ session, frees }) => ({ session: attentionCache.gateSessionHash(session), frees }));
+const workingChats = (...read) => state.workingChats(...read).map(({ session, frees }) => ({ session: attentionCache.gateSessionHash(session), frees }));
 const cacheLanes = (context, issue, doc, deps, part = {}) => attentionCache.patchLanes(context.repository, issue, { builds: state.buildTasks(new Map([[issue, doc]])).builds, started: state.jobsOf(doc).live().length > 0, working: workingChats(doc), ...part }, deps);
 
 // The gate session entry an accepted gate-session, assign or reopen left, kept for the turn-end owed check as above, with its

@@ -168,18 +168,19 @@ function agentUatsOf(value) {
 }
 
 // The builders programme-state.cjs prBuilders lists, as the cache keeps them: each session as its hash only.
-const hashBuilders = list => list.map(({ issue, pr, session, at }) => ({ issue, pr, builder: gateSessionHash(session), at }));
+const hashBuilders = list => list.map(({ session, ...entry }) => ({ ...entry, builder: gateSessionHash(session) }));
 
 // The builders of the open pull requests, { issue, pr, builder, at } with `builder` a session hash
-// (gateSessionHash) and `at` when its assignment was issued, one per pull request, when the list and every
+// (gateSessionHash), `at` when its assignment was issued and `made: true` where the task's records say its builder made
+// the pull request, one per pull request, when the list and every
 // entry are well formed, else null.
 function buildersOf(value) {
   if (!Array.isArray(value) || value.length > BUILDER_LIMIT) return null;
   const out = [];
   for (const entry of value) {
-    if (!entry || typeof entry !== 'object' || Array.isArray(entry) || !positive(entry.issue) || !positive(entry.pr) || !/^[0-9a-f]{32}$/.test(String(entry.builder)) || !ISO(entry.at)) return null;
+    if (!entry || typeof entry !== 'object' || Array.isArray(entry) || !positive(entry.issue) || !positive(entry.pr) || !/^[0-9a-f]{32}$/.test(String(entry.builder)) || !ISO(entry.at) || ![undefined, true].includes(entry.made)) return null;
     if (out.some(other => other.pr === entry.pr)) return null;
-    out.push({ issue: entry.issue, pr: entry.pr, builder: entry.builder, at: entry.at });
+    out.push({ issue: entry.issue, pr: entry.pr, builder: entry.builder, at: entry.at, ...(entry.made ? { made: true } : {}) });
   }
   return out;
 }
@@ -218,7 +219,7 @@ function decidedOf(value) {
 }
 
 // The lanes in use, the next tasks for a free lane, the controller's chores, the held tasks and the builds: { in_use,
-// picks: [{ issue, pr }], chores: { items: [{ issue, kind }], count }, held: [issue] or null, builds: [{ issue, pr, since, fix }] or null,
+// picks: [{ issue, pr }], chores: { items: [{ issue, kind }], count }, held: [issue] or null, builds: [{ issue, pr, since, fix, others }] or null (`others`, the pull requests other builders made, left out for none),
 // blocked: [{ issue, pr, on: [issue] }] or null, working: [{ issue, session, queue, frees }] or null }, when well formed, else null. A cache an older Toolkit wrote has no `held`, `builds`, `blocked` or
 // `working`, or no `since` and `fix` in a build, or no `queue` or `frees` on a working chat; that and null read as null (unknown, never none).
 function lanesOf(value) {
@@ -251,9 +252,9 @@ function lanesOf(value) {
     builds = [];
     for (const entry of value.builds) {
       if (!entry || typeof entry !== 'object' || Array.isArray(entry) || !positive(entry.issue) || !(entry.pr === null || positive(entry.pr))) return null;
-      const { since = null, fix = null } = entry;
-      if (!(since === null || ISO(since)) || !(fix === null || positive(fix))) return null;
-      builds.push({ issue: entry.issue, pr: entry.pr, since, fix });
+      const { since = null, fix = null, others = [] } = entry;
+      if (!(since === null || ISO(since)) || !(fix === null || positive(fix)) || !Array.isArray(others) || !others.every(positive)) return null;
+      builds.push({ issue: entry.issue, pr: entry.pr, since, fix, ...(others.length ? { others: [...others] } : {}) });
     }
   }
   let blocked = null;
@@ -429,13 +430,14 @@ function writeCache(repository, { complete, net, ownerSteps, ownerStepsUnknown =
 }
 
 // Replaces one task's builder entries after an accepted controller write on it, as patchAgentUats does. A
-// pull request another task holds too keeps that task's entry while its builder is the newer (prBuilders' rule).
+// pull request another task holds too keeps that task's entry while its builder made it, or is the newer where neither
+// or both did (prBuilders' rule).
 function patchBuilders(repository, issue, entries, deps = {}) {
   const file = cacheFile(repository, deps);
   const before = readCache(repository, deps);
   const own = buildersOf(entries);
   if (!file || !before || !before.builders || !positive(issue) || !own || own.some(entry => entry.issue !== issue)) return false;
-  const newer = (a, b) => (Date.parse(a.at) - Date.parse(b.at) || b.issue - a.issue) > 0;
+  const newer = (a, b) => (Boolean(a.made) - Boolean(b.made) || Date.parse(a.at) - Date.parse(b.at) || b.issue - a.issue) > 0;
   const others = before.builders.filter(entry => entry.issue !== issue && !own.some(mine => mine.pr === entry.pr && newer(mine, entry)));
   const list = buildersOf([...others, ...own.filter(mine => !others.some(entry => entry.pr === mine.pr))]);
   if (!list) return false;
@@ -459,7 +461,9 @@ function patchLanes(repository, issue, { builds: own = [], blocked = undefined, 
   const before = readCache(repository, deps);
   if (!file || !before?.lanes || !positive(issue) || own.some(build => build?.issue !== issue) || (blocked && blocked.issue !== issue)) return false;
   const patched = (list, mine) => (list ? [...list.filter(entry => entry.issue !== issue), ...mine].sort((a, b) => a.issue - b.issue) : null);
-  const builds = patched(before.lanes.builds, own);
+  // What other builders made is on the other tasks' documents, so a build keeps what the last whole write said of it.
+  const said = build => before.lanes.builds?.find(entry => entry.issue === issue && entry.since === build.since && entry.others)?.others;
+  const builds = patched(before.lanes.builds, own.map(build => ({ ...build, ...(said(build) ? { others: said(build) } : {}) })));
   const waits = blocked === undefined ? before.lanes.blocked : patched(before.lanes.blocked, blocked ? [blocked] : [])
     ?.map(entry => (finished ? { ...entry, on: entry.on.filter(number => number !== issue) } : entry)).filter(entry => entry.on.length) ?? null;
   // The task keeps the queue number the last whole write gave it; the next whole write reads it afresh.

@@ -26,7 +26,7 @@ const { DEFAULT_THRESHOLD, INDEX_COMMENT_MARKER, DIRECTORY_COMMENT_MARKER, MAX_I
 const { OTHER_COMMENTS } = require('./decision-tags.cjs');
 const { ProgrammeError, resolveExecutable } = require('./resolve-executable.cjs');
 const queueNumbers = require('./programme-queue-numbers.cjs');
-const { MAIN, TaskJobs, jobsProblems, sliceText, taskPrHeads, withHeads } = require('./programme-jobs.cjs');
+const { MAIN, TaskJobs, builtByOthers, jobsProblems, sliceText, taskPrHeads, withHeads } = require('./programme-jobs.cjs');
 const quietRule = require('./programme-quiet.cjs');
 const { QUIET_HOURS } = quietRule;
 const SAFE_LIMIT = 55000;
@@ -1946,8 +1946,11 @@ function gateChatRule(name, doc) {
 const inEachJob = (name, doc) => jobsOf(doc).views().flatMap(({ doc: view }) => gateChatRule(name, view));
 const finishedGatesOf = doc => inEachJob('finishedGatesOf', doc);
 const workingGates = doc => inEachJob('workingGates', doc);
-function workingChats(doc) {
-  return require('./gate-chat-close.cjs').workingChats(jobsOf(doc).views(), { gatesOf: view => gateChatRule('workingGates', view), heldBy: returnedCycle });
+// The chats at work on a task, each with whether its interrupt frees a lane: counted over `seen` ({ parent, docs, board }, every task), or
+// where only the task's own document is held as if it were the only one, until the next pass counts them all.
+function workingChats(doc, seen = { parent: { outcomes: [{ issue: doc.issue }] }, docs: new Map([[doc.issue, doc]]), board: { unblocked: new Set([doc.issue]) } }) {
+  const freesLane = slice => laneCycles().frees(seen.parent, seen.docs, seen.board, doc.issue, interruptGate(doc, { reason: 'count', slice }));
+  return require('./gate-chat-close.cjs').workingChats(jobsOf(doc).views(), { gatesOf: view => gateChatRule('workingGates', view), freesLane });
 }
 const unseenReturns = doc => inEachJob('unseenReturns', doc);
 // Across jobs only a chat known by its session counts as the same one: a chat recorded without an ID never hides
@@ -3320,9 +3323,9 @@ function returnedCycle(view) {
 }
 
 // A live cycle as the lane count names it: `#424 G0`, `#425 PR #140`, `#430 slice b G1`, `#431 build at abc1234`
-// (returned on a pull request no pass has recorded yet), with a quiet gate said as such.
+// (returned on a pull request no pass has recorded yet, no gate at work on it), with a quiet gate said as such.
 function cycleText({ issue, slice, role, pr, head = null, quiet }) {
-  const what = pr !== null ? `PR #${pr}` : head ? `build at ${shortSha(head)}` : role;
+  const what = pr !== null ? `PR #${pr}` : role ?? `build at ${shortSha(head)}`;
   return `#${issue}${slice === null ? '' : ` ${sliceText(slice)}`} ${what}${quiet ? ` (quiet for over ${QUIET_HOURS} hours, so counted until you confirm or close it)` : ''}`;
 }
 
@@ -3743,17 +3746,19 @@ function afterLiveGate(outcome, child, facts) {
 // its live jobs with its own state and each lane it counts (nameLanes), so no job hides behind another; a return or a quiet gate on one of them is the
 // controller's chore when the lead has none. What the whole task waits on (its UAT, a blocker met, a merge due beside a
 // blocked slice) is said after its jobs, as no slice's words.
-function taskBand(outcome, child, facts) {
+function taskBand(outcome, task, facts) {
+  const child = ownPrSteps().onOwnLane(task, facts); // Its words are of the pull request it holds a lane for.
   const [lead, ...others] = boardJobs(outcome, child, facts);
   const band = wholeBand(outcome, lead.doc, facts, lead.own);
   const note = child && graphClass(outcome, child) !== '-' ? require('./programme-blockers.cjs').partsNote(splitWaits(child, facts.parent).parts, facts.unblocked.has(outcome.issue)) : '';
   const whole = note ? { ...band, reason: band.reason === '-' ? note : `${band.reason}; ${note}` } : band;
   if (graphClass(outcome, child) !== 'NOW') return whole;
   const isLive = ({ doc }) => LIVE_GATE_STATES.includes(doc?.gate?.state);
-  const beside = others.filter(isLive).map(job => ({ name: job.name, live: true, ...besideWork(outcome, job.doc, facts) }));
+  const ofJob = job => ({ name: job.name, pr: (job.own ?? job.doc)?.pr?.number, built: jobsOf(child).worked(job.name).build?.pr });
+  const beside = others.filter(isLive).map(job => ({ ...ofJob(job), live: true, ...besideWork(outcome, job.doc, facts) }));
   const chore = whole.chore ?? ['returned', 'quiet'].find(kind => beside.some(job => job.chore === kind)) ?? null;
   const stepOf = ({ slice, pr, head }) => (pr === null ? `build returned at ${shortSha(head)}` : ownPrSteps().openStep(slice === null ? child : jobsOf(child).view(slice), facts, pr));
-  const jobs = require('./programme-lane-cycles.cjs').nameLanes({ lead: { name: lead.name, reason: whole.reason, live: isLive(lead) && !whole.signOff }, beside,
+  const jobs = require('./programme-lane-cycles.cjs').nameLanes({ lead: { ...ofJob(lead), reason: whole.reason, live: isLive(lead) && !whole.signOff }, beside,
     cycles: facts.lanesOn(outcome.issue), stepOf, moving: [NOW_IN_PROGRESS, NOW_NEXT_UP].includes(whole.status) });
   const due = lead.own && whole.status === NOW_BLOCKED ? ownPrSteps().mergeNote(lead.doc, facts).replace(/^; /, '') : '';
   const reason = [jobs, whole.task, jobs.includes(due) ? null : due].filter(Boolean).join('; ');
@@ -7999,23 +8004,24 @@ function reviewDueOf(doc, now = new Date().toISOString(), { openHeads = null } =
 // The builder of every open pull request a task knows (its tracked `pr` and its PR history `prs`, so
 // stacked PRs count while the tracked one is merged): the newest G1 assignment with a recorded session
 // (`at`, when it was issued) of the job the pull request belongs to (TaskJobs forPr). A pull request more than one task holds is listed once, with the
-// newest of their builders (a tie: the lower task number). From the documents given: [{ issue, pr, session,
-// at }], lowest PR first per task, for this computer's attention cache (FIX_DUE).
+// builder of the task whose build made it (`made`, #1808 row 296), else the newest of their builders (a tie: the lower task number). From the documents given: [{ issue, pr, session,
+// at, made }], lowest PR first per task, for this computer's attention cache (FIX_DUE).
 function prBuilders(parent, docs) {
   const all = (parent?.outcomes || []).flatMap(outcome => {
     const doc = docs.get(outcome.issue);
     if (!doc) return [];
     const open = [...new Set([doc.pr, ...(Array.isArray(doc.prs) ? doc.prs : [])].filter(pr => isInt(pr?.number, 1) && pr.state === 'OPEN').map(pr => pr.number))].sort((x, y) => x - y);
     return open.flatMap(pr => {
-      const sessions = jobsOf(doc).forPr(pr).private?.gate_sessions;
+      const jobs = jobsOf(doc);
+      const sessions = jobs.forPr(pr).private?.gate_sessions;
       const builder = (Array.isArray(sessions) ? [...sessions] : []).reverse().find(entry => entry.role === 'G1' && entry.session);
-      return builder ? [{ issue: outcome.issue, pr, session: builder.session, at: builder.at }] : [];
+      return builder ? [{ issue: outcome.issue, pr, session: builder.session, at: builder.at, ...(jobs.names.some(name => jobs.worked(name).built.has(pr)) ? { made: true } : {}) }] : [];
     });
   });
   const newest = new Map();
   for (const entry of all) {
     const held = newest.get(entry.pr);
-    const later = held ? Date.parse(entry.at) - Date.parse(held.at) || held.issue - entry.issue : 1;
+    const later = held ? Boolean(entry.made) - Boolean(held.made) || Date.parse(entry.at) - Date.parse(held.at) || held.issue - entry.issue : 1;
     if (later > 0) newest.set(entry.pr, entry);
   }
   return all.filter(entry => newest.get(entry.pr) === entry);
@@ -8171,15 +8177,16 @@ function heldLandings(parent) {
     && Number.isSafeInteger(entry.issue) && entry.issue > 0 && /^[0-9a-f]{40}$/.test(String(entry.head || ''))).map(entry => ({ pr: entry.issue, head: entry.head }));
 }
 
-// The tasks the open-PR cap counts as builds: { builds: [{ issue, pr, since, fix }], skipped: [issue] }, each ascending.
+// The tasks the open-PR cap counts as builds: { builds: [{ issue, pr, since, fix, others }], skipped: [issue] }, each ascending.
 // A build is a live G1 gate of one of a task's jobs, so two slices at build are two, on a task whose lifecycle is not finished (DONE or RETIRED), whatever its
 // catalogue class, as landing-route.cjs buildOf gives it; a G1 gate left live on a finished task builds nothing and is only named, in `skipped`. `children` maps each task number to its
 // document. BuildCapReader (assign) and the attention cache's lanes part (the turn-end free-slot check)
 // both read builds here, so they count the same tasks.
 function buildTasks(children) {
-  const live = [...children].flatMap(([issue, doc]) => jobsOf(doc).live().filter(({ doc: view }) => view.gate.role === 'G1').map(({ doc: view }) => [issue, view]));
+  const others = builtByOthers(new Map([...children].map(([issue, doc]) => [issue, jobsOf(doc)])));
+  const live = [...children].flatMap(([issue, doc]) => jobsOf(doc).live().filter(({ doc: view }) => view.gate.role === 'G1').map(({ name, doc: view }) => [issue, view, name]));
   const finished = ([, doc]) => TERMINAL_LIFECYCLES.includes(doc.lifecycle);
-  const builds = live.filter(entry => !finished(entry)).map(([issue, doc]) => require('./landing-route.cjs').buildOf(issue, doc)).sort((a, b) => a.issue - b.issue);
+  const builds = live.filter(entry => !finished(entry)).map(([issue, doc, name]) => require('./landing-route.cjs').buildOf(issue, doc, others(issue, name))).sort((a, b) => a.issue - b.issue);
   return { builds, skipped: [...new Set(live.filter(finished).map(([issue]) => issue))].sort((a, b) => a - b) };
 }
 

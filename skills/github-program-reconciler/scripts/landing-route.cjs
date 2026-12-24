@@ -213,16 +213,15 @@ function openPrLoad({ open = [], builds = [], blocked = [], repository, isBot, a
   return { count: prs.length + waiting.length, prs, builds: waiting, others: numbers(tasks.filter(pr => !ours(pr))), waits, unread: account.known ? null : account.reason };
 }
 
-// The task number of each build no counted pull request (`claimed`) stands in for, ascending: within a task each
-// pull request stands in for one build at most, matched so that as many builds as can be have one.
+// The task number of each build no counted pull request (`claimed`) stands in for, ascending: each pull request
+// stands in for one build at most, whichever tasks it names, matched so that as many builds as can be have one.
 function buildsAlone(builds, claimed) {
   const taken = new Map();
   const place = (build, seen) => (build.prs || []).filter(number => claimed.has(number)).some(number => {
-    const at = `${build.issue}:${number}`;
-    if (seen.has(at)) return false;
-    seen.add(at);
-    if (taken.has(at) && !place(taken.get(at), seen)) return false;
-    taken.set(at, build);
+    if (seen.has(number)) return false;
+    seen.add(number);
+    if (taken.has(number) && !place(taken.get(number), seen)) return false;
+    taken.set(number, build);
     return true;
   });
   return builds.filter(build => !place(build, new Set())).map(build => build.issue).sort((a, b) => a - b);
@@ -235,12 +234,13 @@ function waitsNote(load) {
   return parts.length ? `; not counted while another task blocks it: ${parts.join('; ')}` : '';
 }
 
-// The build that live G1 assignment of task `issue`'s document is, for the count above: { issue, pr, since, fix }.
+// The build that live G1 assignment of task `issue`'s document is, for the count above: { issue, pr, since, fix, others }.
 // `doc` is the document as that build's job sees it (programme-jobs.cjs view).
 // `pr` is the pull request the task tracks (or null), `since` when the build was handed out (null when the
 // document does not say) and `fix` the open pull request its fix round works on (fixRound), or null. A
 // successor of a lost session goes on with that session's work, so its build dates from the first of them.
-function buildOf(issue, doc) {
+// `others` lists the open pull requests another builder made (programme-jobs.cjs builtByOthers), left out when there is none.
+function buildOf(issue, doc, others = []) {
   const { gate_sessions: sessions, gate_history: history } = doc.private || {};
   const at = assignment => (Array.isArray(sessions) ? sessions : []).find(entry => entry.assignment === assignment)?.at ?? null;
   let since = at(doc.gate.assignment?.id);
@@ -249,13 +249,15 @@ function buildOf(issue, doc) {
     since = at(entry.assignment);
   }
   const fix = doc.private?.fix_round;
-  return { issue, pr: Number.isSafeInteger(doc.pr?.number) && doc.pr.number > 0 ? doc.pr.number : null, since, fix: fix?.assignment === doc.gate.assignment?.id ? fix?.pr ?? null : null };
+  return { issue, pr: Number.isSafeInteger(doc.pr?.number) && doc.pr.number > 0 ? doc.pr.number : null, since, fix: fix?.assignment === doc.gate.assignment?.id ? fix?.pr ?? null : null, ...(others.length ? { others } : {}) };
 }
 
 // The task's document part `held` (its `private`) with the fix round a new assignment is: `fix_round`
-// { assignment, pr }, the open pull request --for-pr named, which a G1 that supersedes another keeps. No other
-// start has one. The failure it prevents: a fix round on an older pull request counted as one more build.
+// { assignment, pr }, the open pull request --for-pr named, which a G1 that supersedes another keeps. A review keeps the
+// record as it is, so what it reads is still known, and no other start has one. The failures it prevents: a fix round on
+// an older pull request counted as one more build, and so did its recheck.
 function fixRound(held, { assignment, role, forPr = null }) {
+  if (role === 'G2') return held || {};
   const { fix_round: old, ...rest } = held || {};
   const last = Array.isArray(rest.gate_history) ? rest.gate_history.at(-1) : null;
   const pr = role !== 'G1' ? null : forPr ?? (old && last?.ended === 'SUPERSEDED' && last.assignment === old.assignment ? old.pr : null);
@@ -265,11 +267,12 @@ const fixRoundValid = value => Boolean(value) && Object.keys(value).sort().join(
 
 // The numbers of `build`'s (buildOf) own pull requests among `prs`, the open ones that claim or track its
 // task: the one its fix round works on, and each opened since the build was handed out. An older one is
-// another build's, so it never stands in for this one. The failure this prevents: on 17 Dec 2026 two builds
+// another build's, as is one another builder made (`others`), so neither stands in for this one. The failure this prevents: on 17 Dec 2026 two builds
 // with no pull request yet were left out of the count because their tasks had other pull requests open, so a
 // slot that was taken read as free. Where either time is unknown the pull request stands in.
 function ownPrs(build, prs) {
-  return prs.filter(pr => pr.number === build.fix || !build.since || !pr.created_at || Date.parse(pr.created_at) >= Date.parse(build.since)).map(pr => pr.number);
+  const made = pr => (build.others || []).includes(pr.number);
+  return prs.filter(pr => pr.number === build.fix || (!made(pr) && (!build.since || !pr.created_at || Date.parse(pr.created_at) >= Date.parse(build.since)))).map(pr => pr.number);
 }
 
 // The load line's read-only part about other accounts (openPrLoad's `others` and `unread`): the other
