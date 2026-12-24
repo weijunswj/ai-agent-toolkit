@@ -43,6 +43,12 @@ const inTimer = message => `C:\\hooks\\a.js:1\nsetTimeout(() => null.x, 1)\n    
 const NULL_READ = "TypeError: Cannot read properties of null (reading 'x')";
 // The push check's real refusal for each cause it could not check a push for.
 const pushRefusal = unchecked => deniesFor(outgoingRefusal('git push origin work', ROOT, { check: () => ({ unchecked }) }));
+// Its real refusal when its own process ended so. Out of memory, Node ends by an exit code on Windows and by a signal
+// on Linux, and the refusal names another cause for each.
+const checkEnds = ended => deniesFor(outgoingRefusal('git push origin work', ROOT, { spawn: () => ({ status: null, signal: null, stdout: '', stderr: '', ...ended }) }));
+const BY_CODE = { 'exit code 134': { status: 134 }, 'exit code 2147483651': { status: 2147483651 }, 'an end by Windows': { status: 3221225477 }, 'half an answer': { status: 0, stdout: '[{"unch' } };
+const BY_SIGNAL = Object.fromEntries(['SIGABRT', 'SIGKILL', 'SIGSEGV', 'SIGTRAP'].map(signal => [signal, { signal }]));
+const MISSING = { error: Object.assign(new Error('spawn node ENOENT'), { code: 'ENOENT' }) };
 // The merge hold's real refusal of a merge run through `program`, and the merge scope check's of a hook that holds `code`.
 const FOLDER = fs.mkdtempSync(path.join(os.tmpdir(), 'hook-pack-words-'));
 process.on('exit', () => fs.rmSync(FOLDER, { recursive: true, force: true }));
@@ -119,6 +125,13 @@ const PLACES = [
     ['a check that could not load in the hook\'s own process', proof(seen([deniesFor(PUSH_CHECK_FAILED_REASON)])), 'proved', 'proved'],
     ['a mistake in the hook\'s own process', proof(seen([deniesFor(CHECK_FAILED_REASON)])), 'proved', 'proved'],
     ['another hook crashed by itself', proof(seen([pushRefusal('the check could not load'), crash(NULL_READ)])), 'proved', 'proved'],
+  ]],
+  ['a check out of memory is no proof however its system ends it, and a green run names it', [
+    ...Object.entries({ ...BY_CODE, ...BY_SIGNAL }).map(([end, ended]) => [end, proof(seen([checkEnds(ended)])), 'not proved', 'not proved']),
+    ...Object.entries(BY_CODE).map(([end, ended]) => [`${end}, on a green run`, shown(denied, seen([checkEnds(ended)])), 'silent', 'unsure']),
+    ...Object.entries(BY_SIGNAL).map(([end, ended]) => [`${end}, on a green run`, shown(denied, seen([checkEnds(ended)])), 'silent', 'named']),
+    ['its program is missing', proof(seen([checkEnds(MISSING)])), 'not proved', 'proved'],
+    ['its program is missing, on a green run', shown(denied, seen([checkEnds(MISSING)])), 'silent', 'silent'],
   ]],
   ['a pass on a check that failed without a word is named', [
     ['the only refusal', shown(denied, seen([pushRefusal('the check could not load')])), 'silent', 'unsure'],
@@ -277,11 +290,11 @@ test('red-first: a row with slow reads names a step that is not meant to run out
   assert.ok(quick.text.includes(`FAIL ${RETRY} on claude: sequence step 1 did not run out of time, though the row says it does`), quick.text);
 });
 
-test('red-first: a push check whose memory ran out is no sure answer, and its real refusal says nothing of memory', () => {
+test('red-first: a push check whose memory really ran out is no proof, and a green run names it, on either system', () => {
   const said = outgoingRefusal('git push origin work', ROOT, { spawn: (file, args, options) => spawnSync(file, ['--max-old-space-size=2', ...args], options) });
-  assert.match(said, /\(the check could not load\)/);
+  const [, byCode] = /\((?:(the check could not load)|it did not finish within \d+ seconds)\)/.exec(said) || assert.fail(said);
   assert.equal(proof(seen([deniesFor(said)]))(), 'not proved');
-  assert.equal(shown(denied, seen([deniesFor(said)]))(), 'unsure');
+  assert.equal(shown(denied, seen([deniesFor(said)]))(), byCode ? 'unsure' : 'named', said);
 });
 
 // The real hooks read the real clock, whatever clock the tests run by, so a fixture dates what they read by that one.
