@@ -215,6 +215,7 @@ function shellLayout(text, { powershell = false, prose = false, tight = false } 
       const width = next === '\r' && text[at + 2] === '\n' ? 2 : 1;
       if (quote !== 'prose' && KEPT_SEPARATOR.test(next || '')) for (let one = 1; one <= width; one += 1) kept.push(at + one);
       // A line continuation neither starts a word nor ends one.
+      if (quote === '$' && next === "'") swaps.set(at, '').set(at + 1, '_');
       glued ||= next !== '\n' && width === 1; fresh = led && !glued; at += width; continue;
     }
     if (quote === '$') { if (char === "'") close(); else if (KEPT_SEPARATOR.test(char)) kept.push(at); continue; }
@@ -250,7 +251,7 @@ function shellLayout(text, { powershell = false, prose = false, tight = false } 
       continue;
     }
     if (quote === 'prose') continue;
-    if (char === '$') { if (!powershell && next === "'") at += open('$', at, 2); else if (next === '$' || next === '#') at += 1; glued = true; continue; }
+    if (char === '$') { if (/['"]/.test(next || '')) swaps.set(at, ''); if (!powershell && next === "'") at += open('$', at, 2); else if (next === '$' || next === '#') at += 1; glued = true; continue; }
     const block = powershell && char === '<' && next === '#';
     if ((char === '#' || block) && kind !== '((' && (!glued || (powershell && /[{}]/.test(text[at - 1])) || (powershell && tight && BEFORE_TIGHT.test(text.slice(Math.max(0, at - 256), at))))) {
       const end = text.indexOf(block ? '#>' : '\n', at + 1); const to = Math.min(spanEnd, end < 0 ? text.length : block ? end + 2 : end);
@@ -406,8 +407,9 @@ function settledText(text, { powershell = false, prose = false, tight = false } 
 // The layouts a launch or a push is read by once more beside the text as written: the shared reader pairs quotes with no
 // ${...}, comment, case pattern or here-string in mind, so what one of these holds may hide the command after it from it
 // (`y=${x%% #*}; claude ...`). PowerShell has two, since a # glued to a variable or a number is a comment in an expression and
-// text in a command's words. A text with none of these reads the same settled, so it is read once.
-const SETTLES = /\$\{|#|@['"]|\bcase\b/;
+// text in a command's words. Bash's $'...' and $"..." are plain quotes in it, since the reader ends the first at a \' it holds. A text with none of
+// these reads the same settled, so it is read once.
+const SETTLES = /\$[{'"]|#|@['"]|\bcase\b/;
 function settledReadings(text, shell) {
   if (!SETTLES.test(text)) return [];
   return shell === 'posix' ? ['tight'] : shell === 'powershell' ? ['powershell', 'tight'] : ['posix', 'powershell', 'tight'];
@@ -428,4 +430,19 @@ function joinedLines(text, between, { powershell = false, unknown = false, untol
   return given.replace(/((?<!\\)\\+|(?<!`)`+|(?<!\^)\^+)\r?\n/g, (whole, marks, at) => (asWritten.has(at + whole.length - 1) ? whole : ends.has(at + whole.length - 1) ? '\n' : marks.length % 2 === 0 ? `${marks}\n` : marks.slice(1) + between(marks[0])));
 }
 
-module.exports = Object.freeze({ Onward, bashWaits, documentsIn, joinedLines, runAt, settledReadings, settledText, splitAsShell, verbatimText, withEdits });
+// A command with its line continuations joined (joinedLines). `text` joins only those its own shell does, a backslash in bash and
+// a backtick in PowerShell (any where the shell is unknown), with a blank between, so the line after another mark stays a command
+// of its own. `tight` joins every mark, as a script handed to another shell is read, with nothing between, as bash and cmd join
+// a word (`user\` and `-state` on the next line is `user-state`), but for PowerShell's backtick. `readings` are what a refusal is
+// looked for in: both, each again with a document's marker that goes on over a line continuation taken as untold, as bash joins a text whose document may stand behind a line that ends in a backtick, and where the shell is unknown, as bash reads a line that ends in a closed backtick span, and as PowerShell reads --%.
+const STOP_PARSING = /(^|\s)--%(?=\s|$)/g;
+const CONTINUES = { posix: '\\', powershell: '`' };
+const SPAN_ENDS_LINE = /`[^`\r\n]*`\r?\n/; const TICK_ENDS_LINE = /`\r?\n/; const LINE_GOES_ON = /\\\r?\n/;
+function continuedReadings(given, shell) {
+  const joined = (between, known, untold = false) => { const one = joinedLines(given, between, { powershell: shell === 'powershell', unknown: !shell, untold }); return (known === 'powershell' ? verbatimText(one) : one).replace(STOP_PARSING, '$1'); };
+  const textIn = (known, untold) => joined(mark => (!known || mark === CONTINUES[known] ? ' ' : `${mark}\n`), known, untold); const tightly = untold => joined(mark => (mark === '`' ? ' ' : ''), shell, untold);
+  const text = textIn(shell); const tight = tightly();
+  return { text, tight, readings: [...new Set([text, tight, ...(given.includes('<<') && LINE_GOES_ON.test(given) ? [textIn(shell, true), tightly(true)] : []), ...(shell !== 'powershell' && given.includes('<<') && TICK_ENDS_LINE.test(given) ? [joined(mark => (mark === '\\' ? '' : `${mark}\n`), 'posix')] : []), ...(!shell && SPAN_ENDS_LINE.test(given) ? [textIn('posix')] : []), ...(!shell && /\s--%\s/.test(given) ? [textIn('powershell')] : [])])] };
+}
+
+module.exports = Object.freeze({ Onward, bashWaits, continuedReadings, documentsIn, runAt, settledReadings, settledText, splitAsShell, withEdits });

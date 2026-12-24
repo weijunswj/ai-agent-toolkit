@@ -1,0 +1,108 @@
+'use strict';
+
+// The scripts a command prints into a shell (`echo '...' | sh`), found in the commands the shared reader gives
+// (toolkit-shell-call.cjs, which loads this and hands it on), and every reading of a call that the launch check and the closing
+// check go through (textsRun). It only reads the words it is given, and never runs them.
+
+const { settledReadings } = require('./toolkit-shell-layout.cjs');
+
+// The last part of a program's path, in lower case.
+const lastPart = word => String(word || '').split(/[\\/]/).pop().toLowerCase();
+// A command word that runs its quoted arguments as a further command line (bash -c "...",
+// pwsh -Command "...", eval "..."), which the checks read up to two levels deep.
+const SHELLS = /(?:^|[\\/])(?:bash|sh|zsh|dash|ksh|pwsh|powershell|cmd|eval|invoke-expression|iex)(?:\.exe)?$/i;
+// A shell that reads its script from what is piped to it: no script option and no file named. PowerShell's
+// `-Command -` leaves the `-` alone, and Windows PowerShell's other options stand without its name.
+// cmd and PowerShell told to read their input by its name read it too.
+const READS_STDIN = /^(?:-.*|\+[A-Za-z]+|\/dev\/(?:stdin|fd\/0)|\/proc\/self\/fd\/0)$/;
+// What names it to bash, after which every word is an argument of the script: -s, or its file.
+const SAYS_STDIN = /^(?:-[A-Za-z]*s[A-Za-z]*|\/dev\/(?:stdin|fd\/0)|\/proc\/self\/fd\/0)$/;
+const POSIX_NAME = /^(?:bash|sh|zsh|dash|ksh)$/;
+// The options of bash, and of PowerShell, whose value is the next word.
+const POSIX_VALUE = /^(?:[-+][A-Za-z]*[oO]|--rcfile|--init-file)$/;
+const POWERSHELL_VALUE = /^-(?:ep|ex(?:ec|ecutionpolicy)?|w(?:indowstyle)?|(?:in|out)putformat|version)$/i;
+const CMD_OPTION = /^(?:\/{1,2}[a-z](?::[^\s/]*)?)+$/i;
+// cmd runs a command and reads no input only with /c, /k or /r, glued behind other options or not; any other word it
+// leaves alone (`cmd foo` reads its input).
+const CMD_RUNS_SCRIPT = /^(?:\/{1,2}[a-z](?::[^\s/]*)?)*\/{1,2}[ckr]/i;
+function readsStdin(words) {
+  const [shell = ''] = words;
+  if (shell === '-' && words.length === 1) return true;
+  // A dot or source given the input's name runs it (`. /dev/stdin`).
+  if (/^(?:\.|source)$/.test(shell)) return SAYS_STDIN.test(words[1] || '') && !words[1].startsWith('-');
+  if (!SHELLS.test(shell) && !shell.startsWith('-')) return false;
+  const name = lastPart(shell).replace(/\.exe$/, '');
+  if (name === 'cmd' && !words.slice(1).some(word => CMD_RUNS_SCRIPT.test(word))) return true;
+  const posix = POSIX_NAME.test(name);
+  for (let at = shell.startsWith('-') ? 0 : 1; at < words.length; at += 1) {
+    if (posix && SAYS_STDIN.test(words[at])) return true;
+    if ((posix ? POSIX_VALUE : POWERSHELL_VALUE).test(words[at])) at += 1;
+    else if (!READS_STDIN.test(words[at]) && !(name === 'cmd' && CMD_OPTION.test(words[at]))) return false;
+  }
+  return true;
+}
+const PRINTS_WORDS = /^(?:echo|printf|write-output|write-host)$/i;
+// The scripts a command prints into a shell (`echo 'claude -p x' | bash`), past the programs between them, one a
+// program writes to (`tee >(bash)`) among them: each printed word, since printf's first is its format, and all of
+// them joined, with written line breaks as such.
+// A group behind a | reads what was printed to it wherever in the group its shell stands (`echo '...' | (true; sh)`), as the
+// program a variable names (`while read -r l; do $l; done`) or as that variable's own text (`sh -c "$l"`) too. In PowerShell a
+// variable runs only when it is called, by & or a dot (`% { & $_ }`) or as a shell's text (`iex $_`): alone it is printed.
+const RUNS_VARIABLE = /^"?\$(?:\w|\{\w)/;
+function runsVariable({ words: [first = '', second = ''], powershell, psLike, called, fed }) {
+  if (psLike && (first === '.' ? RUNS_VARIABLE.test(second) : first.startsWith('.') && RUNS_VARIABLE.test(first.slice(1)))) return true;
+  return RUNS_VARIABLE.test(first) && (called || !(powershell || fed?.loop));
+}
+function pipedScripts(commands) {
+  const scripts = []; let printed = []; let given = [];
+  // What each group is given ({ list, from }: what was printed to it, and the group whose input goes on to it), taken once; and
+  // the group whose own input the pipeline under way hands on.
+  const inputs = new Map(); let carried = null;
+  const take = input => { for (let one = input; one && !one.taken; one = one.from) { one.taken = true; for (const script of one.list) scripts.push(script); } };
+  for (const command of commands) {
+    const { words, allWords = words, pipes, fed } = command;
+    const opens = allWords.at(-1) === '>';
+    if (fed && !inputs.has(fed)) { inputs.set(fed, { list: printed, from: carried, taken: false }); printed = []; carried = null; }
+    const input = inputs.get(fed);
+    // A second program tee writes to (`tee >(cat) >(sh)`) is given what the first was.
+    if (opens && !printed.length) printed = [...given];
+    if (readsStdin(words)) { for (const script of printed) scripts.push(script); printed = []; take(carried); take(input); }
+    else if (input && runsVariable(command)) take(input);
+    if (opens) given = [...printed];
+    if (!pipes && !opens) { printed = []; carried = null; continue; }
+    if (input) carried = input;
+    // A value alone is printed, and so is each of a PowerShell list ('a', 'b').
+    const said = PRINTS_WORDS.test(words[0] || '') ? words.slice(1) : words.slice(0, -1).every(word => word.endsWith(',')) ? words.flatMap(word => [word, ...word.split(',')]) : [];
+    printed.push(...new Set([...said, said.join(' ')].filter(Boolean).map(script => script.replace(/\\[nr]/g, '\n'))));
+  }
+  return scripts;
+}
+// The text watch hands to a shell again and again (`watch -n 5 'gh pr view 7'`): the launch check adds one that stands behind other programs.
+const watched = commands => commands.filter(({ words }) => lastPart(words[0]) === 'watch').flatMap(({ words }) => words.slice(1).filter(word => /\s/.test(word)).slice(0, 1));
+
+// Every text a shell runs of `texts`, each as written and as settledReadings settles it: those texts, and each script printed into a shell in
+// them, read the same way again. The launch check and the closing check both take their readings from here, so neither passes a text
+// for a reading the other one makes. Named failure: a close piped to a shell, or behind a quote only one shell sees, passed the
+// closing check while a launch in the same place was refused.
+// `read(text, { settled, waits, moves })` gives the commands of one reading, or null; `waits` says bash runs none of the call's own documents
+// (bashWaits), which is said of no script in it, and `moves` that what runs the script changed folder first. Gives { text, commands, outer,
+// scripts }: `outer` holds the commands around a printed script (none for the call's own text), and a check may add to `scripts` a text it
+// finds one of the commands to run.
+const MOST_PRINTED_DEPTH = 4;
+function* textsRun(texts, shell, read, waits = false) {
+  const queue = [...new Set(texts)].map(text => ({ text, depth: 0, outer: [], moves: false })); const seen = new Set();
+  for (const { text, depth, outer, moves } of queue) {
+    for (const settled of ['', ...settledReadings(text, shell)]) {
+      const scripts = new Set(); const commands = read(text, { settled, waits: waits && depth === 0, moves });
+      yield { text, commands, outer, scripts };
+      if (depth === MOST_PRINTED_DEPTH) continue;
+      const moved = moves || (commands || []).some(command => command.movesTarget);
+      for (const script of [...scripts, ...pipedScripts(commands || []), ...watched(commands || [])]) {
+        const key = `${moved} ${script}`; if (seen.has(key)) continue;
+        seen.add(key); queue.push({ text: script, depth: depth + 1, outer: [...outer, ...(commands || [])], moves: moved });
+      }
+    }
+  }
+}
+
+module.exports = Object.freeze({ SHELLS, lastPart, pipedScripts, textsRun });

@@ -1,7 +1,5 @@
 'use strict';
 
-const STOP_PARSING = /(^|\s)--%(?=\s|$)/g;
-
 // The merge hold (global rules: never merge without the owner's OK). Shared by the Claude Code
 // governance hook and the Codex helper hook.
 //
@@ -274,7 +272,7 @@ const MAX_AGE_MS = 24 * 60 * 60 * 1000;
 const MAX_APPROVALS = 100;
 const MAX_COMMAND_CHARS = 1024 * 1024;
 
-const { DOCUMENT_READ, STORE_PUSH_MESSAGE, WordsInOrder, bashWaits, braceBudget, SHELLS, SHELL_TOOLS, ShellCall, MOVES_TARGET, connectorTarget, argvText, assignVariable, assignmentOf, absoluteShellPath, folderWord, joinedLines, verbatimText, plainGitLine, readGaveUp, runAt, scriptCommands, scriptContext, wordText, stdinText, fileIsGenerated, ghCommand, commandWord, mentions, runsProgram, shellCommands, shellOf, shellPath, shellReadings } = require('./toolkit-shell-call.cjs');
+const { DOCUMENT_READ, STORE_PUSH_MESSAGE, WordsInOrder, bashWaits, braceBudget, SHELLS, SHELL_TOOLS, ShellCall, MOVES_TARGET, connectorTarget, argvText, assignVariable, assignmentOf, absoluteShellPath, continuedReadings, folderWord, plainGitLine, readGaveUp, readingContext, runAt, scriptCommands, scriptContext, settledReadings, wordText, stdinText, fileIsGenerated, ghCommand, commandWord, mentions, runsProgram, shellCommands, shellOf, shellPath, shellReadings } = require('./toolkit-shell-call.cjs');
 const { readPushes } = require('./toolkit-push-reader.cjs');
 const { CLIMBS, CheckoutExit, realFolder, within } = require('./toolkit-checkout-exit.cjs');
 const { PushDestinations, gitDirs } = require('./toolkit-push-destinations.cjs');
@@ -1160,12 +1158,11 @@ function segments(text) {
 // the shell reads them (O\'Brien is one word), wrappers (env, nohup, time, then, !, ( ), $( )) and
 // nested scripts (bash -c, pwsh -Command) unwrapped. null when it cannot read the text (too deep).
 // `braces` is the brace budget of the whole command when `text` is one of its parts (braceBudget).
-// `unread`, when given, gets `cut: true` if the reader left part of the text unread (nested too deep); `settled`: settledReadings.
-function sharedCommands(text, shell, braces, unread = null, settled = '', waits = false) {
-  const context = shell === 'posix' ? { powershell: false, uncertainShell: false } : shell === 'powershell' ? { powershell: true, uncertainShell: false } : { powershell: false, uncertainShell: true, waits };
+// `unread`, when given, gets `cut: true` if the reader left part of the text unread (nested too deep); `how` is the reading (textsRun).
+function sharedCommands(text, shell, braces, unread = null, how = {}) {
+  const context = readingContext(shell, how);
   if (braces) context.braces = braces;
   if (unread) context.unread = unread;
-  if (settled) Object.assign(context, { settled }, settled === 'powershell' ? { powershell: true, uncertainShell: false } : {}); // read by PowerShell's escapes too
   try { return scriptCommands(String(text), context); } catch (error) { if (readGaveUp(error)) throw error; return null; }
 }
 
@@ -1183,7 +1180,7 @@ function sharedSegment(command) {
   return [...lead.filter(word => /^[A-Za-z_][A-Za-z0-9_]*=/.test(word)), ...program];
 }
 
-const launches = new HostLaunches({ commandsOf: (text, shell, unread, settled, waits) => sharedCommands(text, shell, null, unread, settled, waits), segmentOf: sharedSegment, spelledOut: launchReadings });
+const launches = new HostLaunches({ commandsOf: (text, shell, unread, how) => sharedCommands(text, shell, null, unread, how), segmentOf: sharedSegment, spelledOut: launchReadings });
 
 // The refusal for a `gh pr merge` the shell runs that the merge reader (GH_PR_MERGE, which reads raw
 // text and judges each merge it finds) does not judge, or ''. Each segment is read the split way
@@ -1787,7 +1784,7 @@ function launchReads(waits) {
   const found = new Map();
   return (text, shell) => {
     const key = `${shell === 'posix' || shell === 'powershell' ? shell : ''} ${text}`;
-    if (!found.has(key)) { const read = launches.read(text, shell, waits); let starts; found.set(key, { shared: read.shared, settled: read.settled, starts: () => (starts ??= launches.starts(text, shell, read)) }); }
+    if (!found.has(key)) { const read = launches.reader(shell); let starts; found.set(key, { shared: read(text, { waits }), settled: () => settledReadings(text, shell).map(settled => read(text, { settled, waits })), starts: () => (starts ??= launches.starts(text, shell, read, waits)) }); }
     return found.get(key);
   };
 }
@@ -2450,19 +2447,6 @@ function decide(input, options = {}) {
     const call = ShellCall.from(input);
     return error.code === 'SHELL_READ_STUCK' || unreadableMayGuard(call, options.registryOptions || {}, shellOf(input, options.host || null)) ? { deny: error.message } : null;
   }
-}
-// A command with its line continuations joined (joinedLines). `text` joins only those its own shell does, a backslash in bash and
-// a backtick in PowerShell (any where the shell is unknown), with a blank between, so the line after another mark stays a command
-// of its own. `tight` joins every mark, as a script handed to another shell is read, with nothing between, as bash and cmd join
-// a word (`user\` and `-state` on the next line is `user-state`), but for PowerShell's backtick. `readings` are what a refusal is
-// looked for in: both, each again with a document's marker that goes on over a line continuation taken as untold, as bash joins a text whose document may stand behind a line that ends in a backtick, and where the shell is unknown, as bash reads a line that ends in a closed backtick span, and as PowerShell reads --%.
-const CONTINUES = { posix: '\\', powershell: '`' };
-const SPAN_ENDS_LINE = /`[^`\r\n]*`\r?\n/; const TICK_ENDS_LINE = /`\r?\n/; const LINE_GOES_ON = /\\\r?\n/;
-function continuedReadings(given, shell) {
-  const joined = (between, known, untold = false) => { const one = joinedLines(given, between, { powershell: shell === 'powershell', unknown: !shell, untold }); return (known === 'powershell' ? verbatimText(one) : one).replace(STOP_PARSING, '$1'); };
-  const textIn = (known, untold) => joined(mark => (!known || mark === CONTINUES[known] ? ' ' : `${mark}\n`), known, untold); const tightly = untold => joined(mark => (mark === '`' ? ' ' : ''), shell, untold);
-  const text = textIn(shell); const tight = tightly();
-  return { text, tight, readings: [...new Set([text, tight, ...(given.includes('<<') && LINE_GOES_ON.test(given) ? [textIn(shell, true), tightly(true)] : []), ...(shell !== 'powershell' && given.includes('<<') && TICK_ENDS_LINE.test(given) ? [joined(mark => (mark === '\\' ? '' : `${mark}\n`), 'posix')] : []), ...(!shell && SPAN_ENDS_LINE.test(given) ? [textIn('posix')] : []), ...(!shell && /\s--%\s/.test(given) ? [textIn('powershell')] : [])])] };
 }
 // Whether a shell command too long or too costly to read may merge, push or touch Toolkit's user-state
 // files: the words as written or as the shell may spell them (mentions), in both of those readings.

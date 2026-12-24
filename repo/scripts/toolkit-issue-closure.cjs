@@ -6,7 +6,7 @@
 const fs = require('node:fs');
 const { spawnSync } = require('node:child_process');
 const { performance } = require('node:perf_hooks');
-const { DOCUMENT_READ, ShellCall, closureCommands, connectorTarget, GRAPHQL_OPERATION, shellPath, wordText, stdinText, fileIsGenerated, ghCommand } = require('./toolkit-shell-call.cjs');
+const { DOCUMENT_READ, ShellCall, closureReadings, connectorTarget, GRAPHQL_OPERATION, shellPath, wordText, stdinText, fileIsGenerated, ghCommand } = require('./toolkit-shell-call.cjs');
 const { IssueClosureGuard, closingReferences, patchChanges, unprovedClosing } = require('../../skills/github-program-reconciler/scripts/issue-closure.cjs');
 const { GitHubTransport } = require('../../skills/github-program-reconciler/scripts/programme-state.cjs');
 const { resolveExecutable } = require('../../skills/github-program-reconciler/scripts/resolve-executable.cjs');
@@ -274,8 +274,8 @@ function shellOperations(input, options = {}) {
   try { return readOperations(input, options, reading); } catch (error) { if (reading.command?.document) error.message += ` ${DOCUMENT_READ}`; throw error; }
 }
 function readOperations(input, options, reading) {
-  const call = ShellCall.from(input); const operations = []; const commands = closureCommands(input, { ...options, closingReferences });
-  for (const [index, command] of commands.entries()) {
+  const call = ShellCall.from(input); const operations = [];
+  for (const { commands, index, command } of closureReadings(input, { ...options, closingReferences })) {
     reading.command = command; const document = command.document ? { document: true } : {};
     if (command.unreadableReason) throw Object.assign(new Error(command.unreadableReason), { complete: true });
     if (command.unreadableGh) throw new Error('Start-Process gh arguments cannot be inspected. Use one literal argument string and supported options, or run gh as its own command.');

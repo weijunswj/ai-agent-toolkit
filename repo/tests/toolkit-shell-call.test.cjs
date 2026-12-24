@@ -697,7 +697,7 @@ test('779 closure matrix: piped data blocks, -c argument order, built iex text a
     ['L4r | Where-Object', `Write-Output {${close}} | Where-Object { $_.Invoke() }`, AMB_ONLY],
     ['L4r | Select-Object', `echo {${close}} | Select-Object { $_.Invoke() }`, AMB_ONLY],
     ['L4r | Select-Object @{e=...}', `Write-Output {${close}} | Select-Object @{e={$_.Invoke()}}`, AMB_ONLY],
-    ['L4r | Out-String | iex', `Write-Output {${close}} | Out-String | iex`, AMB_ONLY],
+    ['L4r | Out-String | iex (printed into a shell)', `Write-Output {${close}} | Out-String | iex`, { ...AMB_ONLY, CB: 'judged' }],
     ['L4r attached |%{...} (attached gh refused everywhere)', `Write-Output{${close}}|%{$_.Invoke()}`, ALL],
     ['L4r | Out-Null (accepted false refusal)', `Write-Output {${close}} | Out-Null`, AMB_ONLY],
     ['L4r control: block alone', `Write-Output {${close}}`, NONE],

@@ -27,7 +27,8 @@
 
 const os = require('node:os');
 const path = require('node:path');
-const { Onward, bashWaits, documentsIn, joinedLines, runAt, settledReadings, settledText, splitAsShell, verbatimText, withEdits } = require('./toolkit-shell-layout.cjs');
+const { Onward, bashWaits, continuedReadings, documentsIn, runAt, settledReadings, settledText, splitAsShell, withEdits } = require('./toolkit-shell-layout.cjs');
+const { SHELLS, lastPart, textsRun } = require('./toolkit-shell-piped.cjs');
 
 // Every tool that runs a command line. A new one goes here and in the Claude attribution hook's
 // matcher; repo/tests/toolkit-shell-call.test.cjs fails when a known command tool is missing.
@@ -157,10 +158,6 @@ const CMD_ALONE = /^\/{1,2}[ck]()$/i;
 const SCRIPT_OPTION = { posix: /^-[A-Za-z]*c$/, powershell: /^-(?:c|co|com|comm|comma|comman|command)$/i, cmd: /^\/[ck]$/i };
 // Backslashes are quoted too: outside quotes, one before a space or quote escapes it.
 const PLAIN_WORD = /^[A-Za-z0-9_@%+=:,./-]+$/;
-// A command word that runs its quoted arguments as a further command line (bash -c "...",
-// pwsh -Command "...", eval "..."), which the checks read up to two levels deep.
-const SHELLS = /(?:^|[\\/])(?:bash|sh|zsh|dash|ksh|pwsh|powershell|cmd|eval|invoke-expression|iex)(?:\.exe)?$/i;
-
 // Read shell words in one pass: [{ words, offsets }] per command. Quotes protect separators; shell
 // escapes and both Bash and PowerShell line continuations stay inside the same command. Backslashes
 // in Windows paths stay.
@@ -625,6 +622,12 @@ function scriptContext(input, { bashMayBePowershell = false } = {}) {
   if (POSIX_SHELL.test(name)) return { powershell: false, uncertainShell: false };
   const tool = input?.tool_name || input?.toolName;
   return { powershell: tool === 'PowerShell', uncertainShell: tool !== 'PowerShell' && tool !== 'Bash', bashMayBePowershell: Boolean(bashMayBePowershell) && tool === 'Bash' };
+}
+// How a text of a call in `shell` ('posix', 'powershell' or neither, for one the call does not say) is read in one of its readings (textsRun):
+// settled for PowerShell, by PowerShell's escapes too.
+function readingContext(shell, { settled = '', waits = false, moves = false } = {}) {
+  const powershell = shell === 'powershell' || settled === 'powershell'; const uncertainShell = !powershell && shell !== 'posix';
+  return { powershell, uncertainShell, settled, waits: waits && shell !== 'posix' && shell !== 'powershell', movesTarget: moves };
 }
 const MOVES_TARGET = /(?:^|[\s;&|({])(?:cd|pushd|chdir|set-location|sl|push-location)\s|\bGH_REPO\s*=/i;
 const NUMBER_FIELDS = Object.freeze(['pr_number', 'pull_number', 'pullNumber', 'pull_request_number', 'number']);
@@ -1369,6 +1372,36 @@ function closureCommands(input, { bashMayBePowershell, closingReferences } = {})
   }
   return commands;
 }
+// The commands of a call the closing check judges, each as { command, index, commands } with the reading it stands in: the call as
+// closureCommands reads it, then each other text and way of reading that the launch check takes (textsRun), one with its lines joined
+// as a shell joins them among them. Of the call's own text read another way only the writes the first reading lacks are judged, so an everyday command
+// is judged once; a write is the same one when its facts are (writeKey) and what its files hold is as well known. A script printed into a
+// shell is judged whole, its commands behind those around it, so a file one of its writes names counts as written by the call.
+function closureReadings(input, options = {}) {
+  const { bashMayBePowershell, closingReferences } = options; const written = ShellCall.from(input).text;
+  const commands = closureCommands(input, options); const judged = commands.map((command, index) => ({ command, index, commands }));
+  if (!mentions(/gh/i, written)) return judged;
+  const { powershell, uncertainShell, bashMayBePowershell: unsure } = scriptContext(input, { bashMayBePowershell });
+  const shell = uncertainShell || unsure ? null : powershell ? 'powershell' : 'posix';
+  // The guarded writes of a reading, by what tells two of them apart.
+  const writesOf = list => {
+    const writes = new Map();
+    for (const [index, command] of list.entries()) if (command.unreadableGh || guardedGh(ghCommand(command.words))) {
+      const { files = [], fields = [] } = command.unreadableGh ? {} : writeFacts(command, closingReferences);
+      const named = [...files, ...fields.flatMap(field => /^(?:input=|[^=]+=@)(.+)$/s.exec(field)?.[1] ?? [])];
+      const key = [writeKey(command, closingReferences), ...named.map(file => fileIsGenerated(file, command, list, index))].join(' ');
+      writes.set(key, [...(writes.get(key) || []), { command, index, commands: list }]);
+    }
+    return writes;
+  };
+  const known = writesOf(commands);
+  const read = (text, how) => (text === written && !how.settled ? commands : executableCommands(text, 0, readingContext(shell, how)));
+  for (const { commands: found, outer } of textsRun([written, ...continuedReadings(written, shell).readings], shell, read, !shell && bashWaits(written))) {
+    if (outer.length) { const all = [...outer, ...found]; judged.push(...found.map((command, at) => ({ command, index: outer.length + at, commands: all }))); }
+    else if (found !== commands) for (const [key, writes] of writesOf(found)) if (writes.length > (known.get(key)?.length ?? 0)) judged.push(...writes);
+  }
+  return judged;
+}
 
 // What decides a guarded write's closure effect: noun, verb, repository and target (the issue or
 // PR number, or the API endpoint), the API method and the fields it sends, and the closing
@@ -1435,7 +1468,7 @@ function ghCommand(words) {
 function closureWriteCandidate(input, options = {}) {
   const tool = input?.tool_name || '';
   if (!ShellCall.isShellTool(tool)) return /(?:create|update|edit)_pull_request$|close_issue$/.test(tool) || /(?:issue_write|update_issue)$/.test(tool) && String(input?.tool_input?.state).toLowerCase() === 'closed' || GRAPHQL_OPERATION.test(tool);
-  return closureCommands(input, options).some(({ words, unreadableGh }) => {
+  return closureReadings(input, options).some(({ command: { words, unreadableGh } }) => {
     if (unreadableGh) return true;
     const gh = ghCommand(words); if (!gh) return false;
     if (['--help','-h'].includes(gh.rest.at(-1)) && gh.rest.length === 1) return false;
@@ -1456,4 +1489,4 @@ function githubSlug(url) {
   return match ? match[1].toLowerCase() : null;
 }
 
-module.exports = Object.freeze({ CMD_RUNS, DOCUMENT_READ, GUARDED_SCREEN: GUARDED, RUNNERS, WordsInOrder, bashWaits, braceBudget, commandWord, joinedLines, mentions, runsProgram, spellingReadings, splitAsShell, valueFollows, verbatimText, withoutSpellingMarks, STORE_PUSH_MESSAGE, githubSlug, SHELLS, SHELL_TOOL_NAMES, SHELL_TOOLS, UNREADABLE, ShellCall, MOVES_TARGET, GRAPHQL_OPERATION, connectorTarget, closureCommands, executableCommands, scriptCommands, scriptContext, wordText, stdinText, fileIsGenerated, ghCommand, closureWriteCandidate, absoluteShellPath, argvText, assignVariable, assignmentOf, folderWord, plainGitLine, quoteWords, readGaveUp, runAt, settledReadings, shellCommands, shellOf, shellPath, shellReadings });
+module.exports = Object.freeze({ CMD_RUNS, DOCUMENT_READ, GUARDED_SCREEN: GUARDED, RUNNERS, WordsInOrder, bashWaits, braceBudget, commandWord, continuedReadings, lastPart, mentions, readingContext, runsProgram, spellingReadings, splitAsShell, textsRun, valueFollows, withoutSpellingMarks, STORE_PUSH_MESSAGE, githubSlug, SHELLS, SHELL_TOOL_NAMES, SHELL_TOOLS, UNREADABLE, ShellCall, MOVES_TARGET, GRAPHQL_OPERATION, connectorTarget, closureCommands, closureReadings, executableCommands, scriptCommands, scriptContext, wordText, stdinText, fileIsGenerated, ghCommand, closureWriteCandidate, absoluteShellPath, argvText, assignVariable, assignmentOf, folderWord, plainGitLine, quoteWords, readGaveUp, runAt, settledReadings, shellCommands, shellOf, shellPath, shellReadings });
