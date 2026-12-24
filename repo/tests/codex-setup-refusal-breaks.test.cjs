@@ -10,6 +10,7 @@ const fs = require('node:fs');
 const path = require('node:path');
 const test = require('node:test');
 const { carryOnReason } = require('../scripts/codex-setup-journal.cjs');
+const { refusalFrom } = require('../scripts/codex-setup-refusals.cjs');
 const { WorkAfterQuestions, screen } = require('../scripts/setup-after-questions.cjs');
 
 // ---- one fresh copy, never a second ---------------------------------------------------------------
@@ -93,7 +94,7 @@ test('what meets a rule as it is written and must still be stopped or shown', ()
 
 // ---- a run that only asks for the rebind leaves the record ----------------------------------------
 
-const { bindingScenario, tmpRoot, writeOldMarketplace, writeUnfinishedReplacement, PLUGIN_ADD_CALL } = require('./support/fake-codex-cli.cjs');
+const { bindingScenario, describeRun, repoRoot, runSetupWrite, tmpRoot, treeDigest, writeOldMarketplace, writeUnfinishedReplacement, PLUGIN_ADD_CALL } = require('./support/fake-codex-cli.cjs');
 const { EXPECTED_TOOLKIT_VERSION, setupJournalPath } = require('../scripts/setup-codex-toolkit-plugin.cjs');
 
 for (const [name, behaviour, wanted] of [
@@ -112,11 +113,75 @@ for (const [name, behaviour, wanted] of [
   });
 }
 
-test('a refused downgrade is refused before an approved rebind too, and then claims no change', () => {
-  const other = writeOldMarketplace(path.join(tmpRoot(), 'other toolkit'));
-  const scenario = bindingScenario({ installed: true, installedVersion: '99.0.0', marketplaceRoot: other });
-  const result = scenario.run(['--rebind-marketplace-from', other]);
-  assert.equal(result.status, 1);
-  assert.match(result.stderr, new RegExp(`Refusing downgrade: .* 99\\.0\\.0, .*${EXPECTED_TOOLKIT_VERSION.replaceAll('.', '\\.')}.*`));
+// ---- a copy the recorded add left counts as finished only when it is whole --------------------------
+
+const REPLACED_ONCE = { previous_entry: { carried_on: 'add-cut-part-way' } };
+const missScript = ({ cacheBase }) => fs.rmSync(path.join(cacheBase, 'ai-agent-toolkit', EXPECTED_TOOLKIT_VERSION, 'repo', 'scripts', 'toolkit-agent-control.cjs'));
+for (const [name, options, entry, wanted] of [
+  ['it is whole', {}, {}, null],
+  ['it is whole after a second add', {}, REPLACED_ONCE, null],
+  ['it is whole, and only Codex has touched it', { plainCache: true }, {}, null],
+  ['it misses a script, and a second copy is listed', { prepare: missScript, behaviour: { listsTwoCopies: true } }, {}, /Codex lists 2 Toolkit plugins/],
+  ['it misses a script, and the marketplace list cannot be read', { prepare: missScript, behaviour: { marketplaceListFails: true } }, {}, /cannot tell which source the marketplace is bound to/],
+  ['it misses a script, and is the second copy already', { prepare: missScript }, REPLACED_ONCE, /the one fresh copy that may follow a cut-off add was already begun/],
+  ['the same, with the folder written another way', { prepare: missScript }, { ...REPLACED_ONCE, requested: { marketplace_root: path.join(repoRoot, 'repo') + path.sep + '..' } }, /the one fresh copy that may follow a cut-off add was already begun/],
+]) {
+  test(`the copy a recorded add left, when ${name}: ${wanted ? 'refused' : 'finished'}, and Codex is asked to change nothing`, () => {
+    const scenario = bindingScenario({ installed: true, ...options });
+    writeUnfinishedReplacement(scenario.codexHome, { from: '1.0.0', to: EXPECTED_TOOLKIT_VERSION, step: 'plugin-add', ...entry });
+    const before = fs.readFileSync(setupJournalPath(scenario.codexHome), 'utf8');
+    const result = scenario.run();
+    assert.equal(result.status, wanted ? 1 : 0, describeRun(result));
+    assert.deepEqual(scenario.calls(), []);
+    if (!wanted) return assert.equal(scenario.journal().status, 'completed');
+    assert.match(result.stderr, wanted);
+    return assert.equal(fs.readFileSync(setupJournalPath(scenario.codexHome), 'utf8'), before, 'the record stays as it was');
+  });
+}
+
+// ---- a refused downgrade says truly what this run did ---------------------------------------------
+
+const NOTHING = 'No marketplace, plugin or cache changes were made.';
+const NEWER = '99.0.0';
+const other = () => writeOldMarketplace(path.join(tmpRoot(), 'other toolkit'));
+for (const [name, make] of [
+  ['nothing else is wrong', () => ({})],
+  ['another folder is bound', () => ({ marketplaceRoot: other() })],
+  ['another folder is bound and the switch is approved', () => { const root = other(); return { marketplaceRoot: root, args: ['--rebind-marketplace-from', root] }; }],
+  ['the marketplace list cannot be read', () => ({ behaviour: { marketplaceListFails: true } })],
+  ['the newer copy misses a script', () => ({ prepare: ({ cacheBase }) => fs.rmSync(path.join(cacheBase, 'ai-agent-toolkit', NEWER, 'repo', 'scripts', 'toolkit-agent-control.cjs')) })],
+  ['an open record makes setup write that copy\'s start-up files again', () => ({ plainCache: true, record: true })],
+  ['an open record finds that copy ready', () => ({ record: true })],
+]) {
+  test(`a newer Toolkit in Codex is kept, and setup says what it wrote, when ${name}`, () => {
+    const { args = [], record: open, ...options } = make();
+    const scenario = bindingScenario({ installed: true, installedVersion: NEWER, ...options });
+    if (open) writeUnfinishedReplacement(scenario.codexHome, { from: '1.0.0', to: '2.0.0', step: 'plugin-add' });
+    const cache = treeDigest(scenario.cacheBase);
+    const result = scenario.run(args);
+    assert.equal(result.status, 1, describeRun(result));
+    assert.ok(result.stderr.includes(`Refusing downgrade: Codex already has Toolkit ${NEWER}, which is newer than this Toolkit copy (${EXPECTED_TOOLKIT_VERSION}).`), describeRun(result));
+    assert.deepEqual(scenario.calls(), []);
+    const untouched = JSON.stringify(treeDigest(scenario.cacheBase)) === JSON.stringify(cache);
+    assert.equal(result.stderr.includes(NOTHING), untouched, describeRun(result));
+    assert.equal(result.stderr.includes('Setup only wrote the start-up files of the installed copy again'), !untouched, describeRun(result));
+    assert.ok(result.stderr.includes(refusalFrom(result.stdout).message), 'setup is told the same');
+  });
+}
+
+test('a newer copy behind a record that cannot be read is refused for the record, with no word of a downgrade', () => {
+  const scenario = bindingScenario({ installed: true, installedVersion: NEWER });
+  fs.writeFileSync(setupJournalPath(scenario.codexHome), '{');
+  const result = scenario.run();
+  assert.equal(result.status, 1, describeRun(result));
+  assert.match(result.stderr, /the record cannot be read as one this setup wrote/);
+  assert.doesNotMatch(`${result.stdout}${result.stderr}`, /downgrade|changes were made/);
   assert.deepEqual(scenario.calls(), []);
+});
+
+test('the line for setup is printed only when setup asks for it', () => {
+  const scenario = bindingScenario({ installed: true, installedVersion: NEWER });
+  const result = runSetupWrite(scenario.codexHome, scenario.fakeCodex, { json: false });
+  assert.match(result.stderr, /Refusing downgrade/);
+  assert.equal(result.stdout.trim(), '');
 });
