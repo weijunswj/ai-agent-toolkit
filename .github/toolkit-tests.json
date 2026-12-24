@@ -345,6 +345,7 @@
             "repo/tests/ci-pull-request-base.test.cjs",
             "repo/tests/ci-test-shards.test.cjs",
             "repo/tests/codex-delegation-config.test.cjs",
+            "repo/tests/codex-setup-cut-off-copies.test.cjs",
             "repo/tests/controller-pages.test.cjs",
             "repo/tests/external-operation-recovery-identity.test.cjs",
             "repo/tests/github-page.test.cjs",

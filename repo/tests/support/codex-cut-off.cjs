@@ -5,6 +5,7 @@
 const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const path = require('node:path');
+const { EXPECTED_TOOLKIT_VERSION } = require('../../scripts/setup-codex-toolkit-plugin.cjs');
 const { describeRun, runSetupWrite } = require('./fake-codex-cli.cjs');
 
 const CUT_EXIT = 70;
@@ -46,4 +47,13 @@ function cutOff(scenario, count, name, extraArgs) {
   return scenario.journal();
 }
 
-module.exports = { cutOff, runCutAfter, stepsOf };
+// The run that followed finished the setup, and the one after it has nothing to do.
+function assertFinished(scenario, result) {
+  assert.equal(result.status, 0, describeRun(result));
+  assert.equal(JSON.parse(result.stdout).version, EXPECTED_TOOLKIT_VERSION);
+  assert.equal(scenario.journal().status, 'completed');
+  const again = scenario.run();
+  assert.equal(again.status, 0, `and the run after it has nothing to do: ${describeRun(again)}`);
+}
+
+module.exports = { assertFinished, cutOff, runCutAfter, stepsOf };
