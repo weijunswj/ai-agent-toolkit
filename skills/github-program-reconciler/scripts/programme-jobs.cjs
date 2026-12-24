@@ -26,6 +26,8 @@ const JOB_NAME = /^[a-z0-9][a-z0-9-]{0,39}$/;
 const JOBS_LIMIT = 12;
 const ENDED = Object.freeze(['RETIRED', 'INTERRUPTED']);
 const AT_WORK = Object.freeze(['ASSIGNED', 'ACTIVE']);
+// How an assignment ends in the gate trail; its other entries say what became of a return.
+const ASSIGNMENT_ENDS = Object.freeze(['SUPERSEDED', 'INTERRUPTED', 'ACCEPTED', 'REOPENED']);
 
 const isNumber = value => Number.isSafeInteger(value) && value > 0;
 const isSha = value => typeof value === 'string' && /^[0-9a-f]{40}$/.test(value);
@@ -81,6 +83,12 @@ const newJob = name => ({ name, gate: { role: null, state: null, session_id: nul
   next_action: 'Controller: assign its first gate', history: [] });
 const noCandidate = () => ({ branch: null, head: null, tree: null, base: null });
 const noPullRequest = () => ({ number: null, state: null, head: null, checks: { state: 'UNKNOWN', required_total: 0, required_passed: 0, at_head: null } });
+
+// A pull request the task lists, as its tracked one is held: its number, state and newest head only; none for no number.
+function knownPr(doc, number) {
+  const { prs, headPr } = taskPrHeads(doc);
+  return number === undefined ? noPullRequest() : { ...noPullRequest(), number, state: prs.get(number).state, head: [...headPr].filter(([, pr]) => pr === number).at(-1)?.[0] ?? null };
+}
 
 // What is wrong with a task's named jobs, in words ([] for nothing). Each job's gate and review are checked by
 // programme-state.cjs validateChild, as the task's own are.
@@ -154,6 +162,57 @@ class TaskJobs {
   }
   // Every pull request job `name` says is its own.
   #own(name) { const { built, judged } = this.#claims().get(name); return new Set([...built, ...judged]); }
+
+  // The numbers of the task's open pull requests: listed, and no entry of the task says merged or closed.
+  get open() {
+    const listed = [this.#doc?.pr, ...listOf(this.#doc?.prs)].filter(pr => isNumber(pr?.number));
+    const over = new Set(listed.filter(pr => !['OPEN', 'DRAFT'].includes(pr.state)).map(pr => pr.number));
+    return new Set(listed.map(pr => pr.number).filter(number => !over.has(number)));
+  }
+
+  // What job `name`'s gates worked on, by the roles its records still name (programme-lane-cycles.cjs): { built, reviewed,
+  // unsure, build }. `built` holds the pull requests its builders returned on and its fix round's, `reviewed` those its
+  // reviewers returned on (never a planner's), `unsure` those of a return whose role no record says. `build` is its newest
+  // build, or null: { pr, head, seeking }, with `pr` the open pull request it works on or null, `head` the newest head it
+  // returned at while no pass has said whose that is, else null, and `seeking` true while its pull request is not known; `line`
+  // is that builder and those whose work it goes on with, newest first. A builder goes on with the pull request the ones
+  // before it in its job returned on until a review of that is accepted or a plan comes between: a failed, replaced or interrupted review,
+  // and a builder that was replaced or interrupted, end no pull request. The failure it prevents: a fix round started with no
+  // --for-pr counted as a second lane beside its own pull request, and was refused at a full cap.
+  worked(name) {
+    const { headPr } = taskPrHeads(this.#doc);
+    const gate = this.#gateOf(name);
+    const fix = this.#fixOf(name);
+    const returns = listOf(gate?.returns).map(entry => ({ assignment: entry.assignment, role: this.#roleOf(name, entry.assignment), head: entry.at_head, pr: headPr.get(entry.at_head) ?? null }));
+    const on = role => returns.filter(entry => entry.role === role && entry.pr !== null).map(entry => entry.pr);
+    const ends = this.#trail(name).filter(entry => ASSIGNMENT_ENDS.includes(entry?.ended));
+    const current = gate?.assignment?.role === 'G1';
+    const id = current ? gate.assignment.id : ends.findLast(entry => entry.role === 'G1')?.assignment
+      ?? listOf(this.#doc?.private?.gate_sessions).findLast(entry => jobName(entry) === name && entry.role === 'G1')?.assignment ?? null;
+    const line = [id];
+    for (let at = (current ? ends.length : ends.findLastIndex(entry => entry.assignment === id)) - 1; ['SUPERSEDED', 'INTERRUPTED'].includes(ends[at]?.ended) && ends[at].role !== 'G0'; at -= 1) if (ends[at].role === 'G1') line.push(ends[at].assignment);
+    const own = returns.filter(entry => line.includes(entry.assignment) && isSha(entry.head));
+    const named = fix?.assignment === id ? fix.pr : own.findLast(entry => entry.pr !== null)?.pr ?? null;
+    const pr = this.open.has(named) ? named : null;
+    const head = own.length && own.at(-1).pr === null ? own.at(-1).head : null;
+    return { built: new Set([fix?.pr, ...on('G1')].filter(isNumber)), reviewed: new Set(on('G2')), unsure: new Set(on(null)),
+      build: id === null ? null : { line, pr, head, seeking: pr === null && (named === null || head !== null || (current && AT_WORK.includes(gate.state))) } };
+  }
+
+  // The open pull request the job of assignment `id` goes on with, or null for a start that is new work.
+  goesOnWith(id) { const name = this.ofAssignment(id); return name === null ? null : this.worked(name).build?.pr ?? null; }
+
+  // What is at work on the task now, as a start may name it (programme-queue-answers.cjs): { gates, prs }, the assignments of its
+  // live plans and builds, with each build a review reads or whose pull request is open, and its open pull requests.
+  atWork() {
+    const gates = this.names.flatMap(name => {
+      const gate = this.#gateOf(name);
+      const live = this.#live.includes(gate?.state);
+      const { build } = this.worked(name);
+      return [...(live && gate.role !== 'G2' ? [gate.assignment?.id] : []), ...(build && (build.pr !== null || (live && gate.role === 'G2')) ? [build.line[0]] : [])];
+    });
+    return { gates: new Set(gates.filter(Boolean)), prs: this.open };
+  }
 
   // The jobs with a builder whose pull request is not known: its newest build names none, by its fix round or by a
   // return at a head the task knows, and the job has none still open.
@@ -284,7 +343,7 @@ class TaskJobs {
     const mine = held.has(tracked) || (isNumber(tracked) && this.#holder(tracked) === name);
     const newest = [...held].filter(number => prs.has(number)).sort((a, b) => b - a)[0];
     const unsaid = name === MAIN && (isNumber(tracked) ? !others(tracked) && !this.#searching().length : newest === undefined);
-    const pr = mine || unsaid ? doc.pr : this.#known(newest);
+    const pr = mine || unsaid ? doc.pr : knownPr(doc, newest);
     return { ...doc, ...own, pr, prs: this.#listed(number => !others(number)),
       // The candidate branch is the tracked pull request's, so it goes with it.
       candidate: pr === doc.pr ? doc.candidate : noCandidate(),
@@ -293,10 +352,6 @@ class TaskJobs {
   #listed(keep) {
     return [...taskPrHeads(this.#doc).prs.values()].filter(pr => keep(pr.number)).map(pr => (pr === this.#doc.pr ? { number: pr.number, state: pr.state === 'DRAFT' ? 'OPEN' : pr.state, merge_sha: null } : pr))
       .filter(pr => ['OPEN', 'MERGED', 'CLOSED'].includes(pr.state));
-  }
-  #known(number) {
-    const { prs, headPr } = taskPrHeads(this.#doc);
-    return number === undefined ? noPullRequest() : { ...noPullRequest(), number, state: prs.get(number).state, head: [...headPr].filter(([, pr]) => pr === number).at(-1)?.[0] ?? null };
   }
   // Job `name`'s view with only the pull requests it says are its own, the ones its return may be judged by: another
   // job's, or one nobody has named yet, never lends it a verdict.
@@ -317,8 +372,8 @@ class TaskJobs {
 
   // The job that holds an assignment, live or ended, or null; and the one that holds a return.
   ofAssignment(id) {
-    return this.views().find(({ doc }) => doc.gate?.assignment?.id === id || listOf(doc.gate?.returns).some(entry => entry.assignment === id)
-      || listOf(doc.private?.gate_sessions).some(entry => entry.assignment === id) || listOf(doc.private?.gate_history).some(entry => entry?.assignment === id))?.name ?? null;
+    return this.views().find(({ doc }) => doc?.gate?.assignment?.id === id || listOf(doc?.gate?.returns).some(entry => entry.assignment === id)
+      || listOf(doc?.private?.gate_sessions).some(entry => entry.assignment === id) || listOf(doc?.private?.gate_history).some(entry => entry?.assignment === id))?.name ?? null;
   }
   ofReturn(id) { return this.views().find(({ doc }) => listOf(doc.gate?.returns).some(entry => entry.return_id === id))?.name ?? null; }
 
@@ -363,6 +418,18 @@ class TaskJobs {
   }
 }
 
+// The open pull requests another builder made, for one job of one task: (issue, name) => [number], ascending, over every
+// task's jobs (Map: issue -> TaskJobs). The failure it prevents: a pull request that names two tasks stood in for the
+// build of the one that did not make it, so a build slot in use read as free.
+function builtByOthers(jobsByTask) {
+  const made = [...jobsByTask].flatMap(([issue, jobs]) => jobs.names.map(name => ({ issue, name, built: [...jobs.worked(name).built].filter(number => jobs.open.has(number)) })));
+  return (issue, name) => {
+    const mine = entry => entry.issue === issue && entry.name === name;
+    const own = made.find(mine)?.built ?? [];
+    return [...new Set(made.filter(entry => !mine(entry)).flatMap(entry => entry.built))].filter(number => !own.includes(number)).sort((a, b) => a - b);
+  };
+}
+
 // Two jobs' chat entries as one list, oldest first, each job's own order kept.
 function inOrder(left, right) {
   const out = [];
@@ -383,4 +450,4 @@ function boundSessions(list, live, limit) {
   return kept;
 }
 
-module.exports = Object.freeze({ MAIN, JOBS_LIMIT, TaskJobs, jobsProblems, sliceText, standing, taskPrHeads, withEnded, withHeads });
+module.exports = Object.freeze({ MAIN, JOBS_LIMIT, TaskJobs, builtByOthers, jobsProblems, knownPr, sliceText, standing, taskPrHeads, withEnded, withHeads });

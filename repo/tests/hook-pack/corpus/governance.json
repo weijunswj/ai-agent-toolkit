@@ -6646,6 +6646,7 @@
           "- PR #5 (#7) is ready for review at ccccccc; its review G2 lanes (session_id local_00000000-0000-4000-8000-000000000005) is parked with no go-ahead",
           "- PR #6 (#7) is ready for review at ccccccc; its review G2 answers (session_id local_00000000-0000-4000-8000-000000000004) is parked with no go-ahead",
           "where each task it names can take no more lanes, run it again with the reason in `--queue-full`, as the refusal prints it, then send the go-ahead",
+          "That a task has no chat open yet is no reason: open its chat first",
           "Never leave the lane empty over it."
         ],
         "context_excludes": ["no reviewer matched"]
@@ -14183,6 +14184,147 @@
         ]
       },
       "note": "Both lanes are pull requests' cycles, one with a chat at work: no chat is named, and the stop says what does free a lane for #41.",
+      "status": "pass"
+    },
+    {
+      "id": "GOV.owed-check-free-slots-skipped-task-first",
+      "source": "turn-end owed check (#1808 row 298): a start passed two tasks as no chat was open for them, and nothing then put them first, so the next free lane went to a lower number again",
+      "hosts": [
+        "claude"
+      ],
+      "event": "Stop",
+      "payload": {
+        "stop_hook_active": false
+      },
+      "kind": "hostile",
+      "fixture": {
+        "repo": {
+          "governance": "enabled",
+          "name": "owed"
+        },
+        "transcript": [
+          {
+            "type": "assistant",
+            "timestamp": "{now}",
+            "message": {
+              "role": "assistant",
+              "content": [
+                {
+                  "type": "tool_use",
+                  "id": "toolu_owed_1",
+                  "name": "Bash",
+                  "input": {
+                    "command": "node programme.cjs ack --finding abcdefabcdef --next \"x\" --session fixture --controller"
+                  }
+                }
+              ]
+            }
+          }
+        ],
+        "attention_net": [],
+        "lanes": {
+          "in_use": 6,
+          "picks": [
+            {
+              "issue": 11,
+              "owed": true
+            },
+            6,
+            9,
+            14
+          ],
+          "builds": [
+            30,
+            31,
+            32,
+            33,
+            34,
+            35
+          ]
+        }
+      },
+      "expect": {
+        "decision": "deny",
+        "context_contains": [
+          "3 build slots free: #11 first, as an earlier start skipped it with no chat to open, then fill from the lowest queue number that can start: #6, then #9 (a task that waits"
+        ],
+        "context_excludes": [
+          "number that can start: #11"
+        ]
+      },
+      "note": "The cache lists the skipped task before the lower numbers and marks it, so the slot line says why it goes first.",
+      "status": "pass"
+    },
+    {
+      "id": "GOV.owed-check-free-lane-skipped-task-first",
+      "source": "turn-end owed check (#1808 row 298): a start passed two tasks as no chat was open for them, and nothing then put them first, so the next free lane went to a lower number again",
+      "hosts": [
+        "claude"
+      ],
+      "event": "Stop",
+      "payload": {
+        "stop_hook_active": false
+      },
+      "kind": "hostile",
+      "fixture": {
+        "repo": {
+          "governance": "enabled",
+          "name": "owed"
+        },
+        "transcript": [
+          {
+            "type": "assistant",
+            "timestamp": "{now}",
+            "message": {
+              "role": "assistant",
+              "content": [
+                {
+                  "type": "tool_use",
+                  "id": "toolu_owed_1",
+                  "name": "Bash",
+                  "input": {
+                    "command": "node programme.cjs ack --finding abcdefabcdef --next \"x\" --session fixture --controller"
+                  }
+                }
+              ]
+            }
+          }
+        ],
+        "landing": "ready_owner",
+        "attention_net": [],
+        "lanes": {
+          "in_use": 1,
+          "picks": [
+            {
+              "issue": 9,
+              "owed": true
+            },
+            6
+          ],
+          "builds": [
+            30,
+            31,
+            32,
+            33,
+            34,
+            35,
+            36,
+            37
+          ],
+          "live": 9
+        }
+      },
+      "expect": {
+        "decision": "deny",
+        "context_contains": [
+          "while PR #2 waits only for the owner's merge card: start #9, first, as an earlier start skipped it with no chat to open, in a free lane"
+        ],
+        "context_excludes": [
+          "start #6",
+          "the lowest queue number that can start"
+        ]
+      },
+      "note": "The one free lane named goes to the skipped task, with the reason, not to the lower number.",
       "status": "pass"
     }
   ]

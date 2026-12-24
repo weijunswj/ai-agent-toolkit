@@ -10,4 +10,7 @@ const trimmed = stdout => stdout.trim();
 // None: it acts on every field it knows.
 const refuses = () => false;
 
-module.exports = Object.freeze({ refuses, trimmed });
+// Nor does it act on an answer that carries the name of another event.
+const actsOnName = () => false;
+
+module.exports = Object.freeze({ actsOnName, refuses, trimmed });

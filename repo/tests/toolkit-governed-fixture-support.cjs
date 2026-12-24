@@ -27,7 +27,7 @@ function governedHome() {
 }
 
 // With `enable: false` nothing is recorded and the process's home is left alone.
-function makeGoverned(repo, name, { home, enable = true } = {}) {
+function makeGoverned(repo, name, { home, enable = true, now } = {}) {
   const slug = `toolkit-test-fixture/${name}`;
   fs.mkdirSync(repo, { recursive: true });
   if (enable) require('node:child_process').execFileSync('git', ['init', '--quiet', repo], { stdio: 'ignore', windowsHide: true });
@@ -39,14 +39,14 @@ function makeGoverned(repo, name, { home, enable = true } = {}) {
     schema: 'toolkit.programme-binding.v1', repository: slug, parent_issue: 1, record_prefix: 'INT-FX', writer_prefix: 'FX',
     store: { kind: 'github', repository: 'toolkit-test-fixture/store', branch: 'main', path: 'state/' }, required_checks: ['validate'],
   }, null, 2)}\n`);
-  if (enable) recordEnabled(repo, { home });
+  if (enable) recordEnabled(repo, { home, now });
   return repo;
 }
 
 // Records an existing test repository's binding as a default-branch observation.
-function recordEnabled(repo, { home = governedHome() } = {}) {
+function recordEnabled(repo, { home = governedHome(), now } = {}) {
   const registryPath = path.join(home, '.ai-agent-toolkit', 'user-state', 'repository-governance.v1.json');
-  recordMerged(repo, { registryPath });
+  recordMerged(repo, { registryPath, now });
   return repo;
 }
 
@@ -67,13 +67,13 @@ function recordMerged(repo, { home = null, registryPath = null, text = null, now
   return repo;
 }
 
-function recordAbsent(repo, { home = governedHome(), registryPath = null } = {}) {
+function recordAbsent(repo, { home = governedHome(), registryPath = null, now = new Date() } = {}) {
   const governance = require(path.join(ROOT, 'repo', 'scripts', 'toolkit-governance-state.cjs'));
   const cache = require(path.join(ROOT, 'repo', 'scripts', 'toolkit-governance-binding.cjs'));
   const identity = governance.readIdentity(repo);
   cache.writeCache(registryPath ? path.dirname(registryPath) : path.join(home, '.ai-agent-toolkit', 'user-state'), {
     schema: cache.CACHE_SCHEMA, repository_id: identity.repository_id, remote: identity.remote.canonical,
-    default_branch: 'main', commit: '0'.repeat(40), fetched_at: new Date().toISOString(), status: 'absent', text: null, bytes_sha256: null, problem: null,
+    default_branch: 'main', commit: '0'.repeat(40), fetched_at: now.toISOString(), status: 'absent', text: null, bytes_sha256: null, problem: null,
   });
 }
 // Commits the test repository's working tree and returns that commit, for a fixture whose merged

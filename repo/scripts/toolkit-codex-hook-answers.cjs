@@ -13,4 +13,8 @@ const refuses = ({ hookSpecificOutput: own, ...output }, event) => output.decisi
     || own?.permissionDecision === 'ask' || (own?.permissionDecision === 'allow') !== (own?.updatedInput !== undefined)
     || (own?.permissionDecision === undefined && own?.permissionDecisionReason !== undefined)));
 
-module.exports = Object.freeze({ refuses, trimmed });
+// Codex acts on an answer that carries the name of another of its events, so the pack knows it by a fault of its own.
+const EVENTS = ['PreToolUse', 'PermissionRequest', 'PostToolUse', 'PreCompact', 'PostCompact', 'SessionStart', 'UserPromptSubmit', 'SubagentStart', 'SubagentStop', 'Stop'];
+const actsOnName = name => EVENTS.includes(name);
+
+module.exports = Object.freeze({ actsOnName, refuses, trimmed });

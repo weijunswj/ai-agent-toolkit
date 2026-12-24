@@ -15,7 +15,7 @@
 // that failed gives no time, since a broken row takes any time.
 //
 // A run from before a family's newest rows ran fewer cases, so its time is raised to today's number of cases, unless
-// it ran under nine tenths of them: then most of its rows were others, and it counts as it was.
+// it ran under four fifths of them: then too many of its rows were others, and it counts as it was.
 //
 // Without --write it only reports. --write records the days, the runs and each family's slowest time in
 // repo/contracts/ci/hook-pack-times.json. repo/tests/ci-test-shards.test.cjs fails a grouping that would pass 90% of
@@ -32,7 +32,7 @@ const TIMES_SCHEMA = 'toolkit-hook-pack-times/v1';
 const JOB = /^\d+_hook-pack-windows \(.+\)\.txt$/;
 const READS_AT_ONCE = 8;
 const READ_TRIES = 3;
-const SAME_ROWS = 0.9;
+const SAME_ROWS = 0.8;
 const USAGE = 'Usage: node repo/scripts/measure-hook-pack-times.cjs (--days <YYYY-MM-DD>[..<YYYY-MM-DD>] [--keep <folder>] | --from <folder>) [--write]';
 
 class UsageError extends Error {}

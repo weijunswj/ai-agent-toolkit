@@ -40,8 +40,8 @@ const { spawnSync } = require('node:child_process');
 const { GitBash } = require('./toolkit-git-bash.cjs');
 const { removeHeld } = require('./toolkit-held-remove.cjs');
 const { KNOWN_BAD_DAYS, agedKnownBad, closedIssueRows, githubIssue } = require('./toolkit-hook-pack-known-bad.cjs');
-const { failureOf, ranOut, readAnswer } = require('./toolkit-hook-pack-ends.cjs');
-const { contextProblems, expectErrors, failedHookProblem, unheardHooks, ownerMessageProblems, expectationChanges, explainedRows, fillPins, pinValue } = require('./toolkit-hook-pack-expectations.cjs');
+const { LATE, STOPPED, failureOf, readAnswer, whyUnsure } = require('./toolkit-hook-pack-ends.cjs');
+const { contextProblems, expectErrors, failedHookProblem, refusedForTime, unheardHooks, ownerMessageProblems, expectationChanges, explainedRows, fillPins, pinValue } = require('./toolkit-hook-pack-expectations.cjs');
 const { GIT_SHAPES } = require('./toolkit-hook-pack-git-shapes.cjs');
 const { failureKind, revertReport, scoreboard } = require('./toolkit-hook-pack-report.cjs');
 const { HookStarter } = require('./toolkit-hook-pack-starter.cjs');
@@ -159,9 +159,10 @@ function rowErrors(row) {
     if (!Array.isArray(row.steps) || row.steps.length < 1 || row.steps.length > 24) errors.push('steps must list 1 to 24 preceding hook events');
     else row.steps.forEach((step, index) => {
       if (!step || typeof step !== 'object' || Array.isArray(step)) { errors.push(`step ${index + 1} must be an object`); return; }
-      for (const key of Object.keys(step)) if (!['event', 'payload', 'expect', 'expect_by_host', 'note', 'host_session', 'desktop_self', 'transcript_after', 'reopens'].includes(key)) errors.push(`step ${index + 1} has unknown key ${key}`);
+      for (const key of Object.keys(step)) if (!['event', 'payload', 'expect', 'expect_by_host', 'note', 'host_session', 'desktop_self', 'transcript_after', 'reopens', 'runs_out_of_time'].includes(key)) errors.push(`step ${index + 1} has unknown key ${key}`);
       if (step.desktop_self !== undefined && (!step.desktop_self || typeof step.desktop_self !== 'object' || Array.isArray(step.desktop_self) || row.fixture?.desktop_self === undefined)) errors.push(`step ${index + 1}: desktop_self must be an object of fields, in a row whose fixture has desktop_self`);
       errors.push(...require(path.join(ROOT, 'repo', 'tests', 'support', 'hook-pack-reopened-tasks.cjs')).reopenErrors(step.reopens, row.fixture, index + 1));
+      if (step.runs_out_of_time !== undefined && (step.runs_out_of_time !== true || !row.fixture?.landing_read_ms || step.expect?.decision !== 'deny')) errors.push(`step ${index + 1}: runs_out_of_time is true, on a step refused beside landing_read_ms`);
       if (step.transcript_after !== undefined && (!Array.isArray(step.transcript_after) || !step.transcript_after.length || step.transcript_after.some(entry => !entry || typeof entry !== 'object' || Array.isArray(entry)))) errors.push(`step ${index + 1}: transcript_after lists transcript entries`);
       const candidate = { id: row.id, source: row.source, hosts: row.hosts, kind: row.kind, status: 'pass',
         event: step.event, payload: step.payload, expect: step.expect, expect_by_host: step.expect_by_host, note: step.note, host_session: step.host_session };
@@ -207,9 +208,9 @@ function fixtureErrors(fixture) {
   // `lanes.live` takes the settings writer's own range (#1467 row 109), so validate never passes a value it refuses.
   const settings = require('./toolkit-controller-settings.cjs');
   if (fixture.lanes !== undefined && (!Array.isArray(fixture.attention_net) || !fixture.lanes || typeof fixture.lanes !== 'object' || !Number.isInteger(fixture.lanes.in_use) || fixture.lanes.in_use < 0
-    || !issues(fixture.lanes.picks) || !Array.isArray(fixture.lanes.builds) || !issues(fixture.lanes.builds.map(entry => entry?.issue ?? entry)) || fixture.lanes.builds.some(entry => typeof entry === 'object' && (Object.keys(entry).sort().join() !== 'hours_ago,issue' || !(entry.hours_ago > 0))) || Object.keys(fixture.lanes).some(key => !['in_use', 'picks', 'builds', 'blocked', 'working', 'live'].includes(key)) || (fixture.lanes.blocked !== undefined && !issues(fixture.lanes.blocked))
+    || !issues(fixture.lanes.picks?.map?.(entry => entry?.issue ?? entry)) || fixture.lanes.picks.some(entry => typeof entry === 'object' && (Object.keys(entry).sort().join() !== 'issue,owed' || entry.owed !== true)) || !Array.isArray(fixture.lanes.builds) || !issues(fixture.lanes.builds.map(entry => entry?.issue ?? entry)) || fixture.lanes.builds.some(entry => typeof entry === 'object' && (Object.keys(entry).sort().join() !== 'hours_ago,issue' || !(entry.hours_ago > 0))) || Object.keys(fixture.lanes).some(key => !['in_use', 'picks', 'builds', 'blocked', 'working', 'live'].includes(key)) || (fixture.lanes.blocked !== undefined && !issues(fixture.lanes.blocked))
     || (fixture.lanes.working !== undefined && (!Array.isArray(fixture.lanes.working) || fixture.lanes.working.some(entry => !Number.isInteger(entry?.issue) || typeof entry.session !== 'string' || !(entry.queue === undefined || (Number.isInteger(entry.queue) && entry.queue >= 1)) || Object.keys(entry).some(key => !['issue', 'session', 'queue', 'frees'].includes(key)) || !(entry.frees === undefined || entry.frees === false || typeof entry.frees === 'string')))) || (fixture.lanes.live !== undefined && (fixture.repo?.governance !== 'enabled' || !(Number.isInteger(fixture.lanes.live) && fixture.lanes.live >= 1 && fixture.lanes.live <= settings.MAX_LANES))))) {
-    errors.push(`fixture.lanes needs attention_net, and is { in_use, picks: [issue], builds: [issue or { issue, hours_ago }], blocked?: [issue], working?: [{ issue, session, queue?, frees? }], live? }: the lanes part of the attention cache, its picks by queue number, the builds (handed out that many hours ago, else at a time not known), the tasks another open task blocks and the chats with live work (not given: not known); live, in an enabled repository, is this computer's live lanes, 1 to ${settings.MAX_LANES}`);
+    errors.push(`fixture.lanes needs attention_net, and is { in_use, picks: [issue or { issue, owed: true }], builds: [issue or { issue, hours_ago }], blocked?: [issue], working?: [{ issue, session, queue?, frees? }], live? }: the lanes part of the attention cache, its picks in the order they are taken (owed: an earlier start skipped the task with no chat to open), the builds (handed out that many hours ago, else at a time not known), the tasks another open task blocks and the chats with live work (not given: not known); live, in an enabled repository, is this computer's live lanes, 1 to ${settings.MAX_LANES}`);
   }
   errors.push(...require(path.join(ROOT, 'repo', 'tests', 'support', 'landing-facts.cjs')).packErrors(fixture, LANDINGS));
   if (fixture.desktop_self !== undefined && (!fixture.desktop_self || typeof fixture.desktop_self !== 'object' || Array.isArray(fixture.desktop_self))) errors.push('fixture.desktop_self must be an object of fields for this session\'s own desktop file');
@@ -459,13 +460,19 @@ function hookContext(host, event, result) {
 }
 
 // What a call's hooks said together, from each one's process: [{ hook, result }] in the order the host starts them.
-// `late` names the hooks that say time or memory ran out.
+// `late` are the hooks whose time or memory ran out, or may have, each with why (whyUnsure): [{ name, why }]. `refusals`
+// are the hooks that gave the call's refusal or question, each with the same `why`, or null: by the refusal's own text,
+// or, for a hook refused because it failed, by how it ended and what it printed.
 function readCall(host, event, ended) {
   const names = ended.map(({ hook }) => scriptName(hook.command));
+  const decisions = ended.map(({ hook, result }) => hookDecision(host, hook, result, event));
+  const call = combineDecisions(decisions);
+  const why = ({ reason, text }, result) => (!reason.endsWith(':failure') ? whyUnsure({ stdout: '', stderr: text }) : failureOf(result, event, host) === STOPPED ? LATE : whyUnsure(result));
   return {
-    ...combineDecisions(ended.map(({ hook, result }) => hookDecision(host, hook, result, event))),
+    ...call,
+    refusals: call.decision === 'allow' ? [] : decisions.flatMap((entry, index) => (entry.decision === call.decision ? [{ hook: entry.reason, why: why(entry, ended[index].result) }] : [])),
     context: ended.map(({ result }) => hookContext(host, event, result)).join('\n'),
-    late: names.filter((name, index) => ranOut(ended[index].result)),
+    late: names.map((name, index) => ({ name, why: whyUnsure(ended[index].result) })).filter(entry => entry.why),
     // A host shows nothing of a hook it stopped.
     problems: ended.flatMap(({ result }, index) => (result.status === null ? [] : ownerMessageProblems(host, names[index], readAnswer(host, event, result).output))),
   };
@@ -608,9 +615,9 @@ class Fixture {
       const ownerSteps = (spec.attention_owner_steps || []).map(entry => ({ issue: entry.issue, kind: entry.kind, ...(entry.merge ? { merge: true } : {}), pr: entry.pr ?? null, at_head: null, needs: entry.kind === 'uat' ? entry.needs ?? null : null }));
       // The tasks waiting only on a close or a merge (none unless given); an older Toolkit's cache has none.
       const waits = (spec.waits || []).map(entry => ({ issue: entry.issue, on: entry.on.map(wait => ({ kind: wait.kind, number: wait.number, ...(wait.own ? { own: true } : {}) })) }));
-      // The lanes part (none unless given): the picks by queue number and the builds, each tracking no pull request.
+      // The lanes part (none unless given): the picks in order and the builds, each tracking no pull request.
       const named = spec.lanes || { in_use: 0, picks: [], builds: [] };
-      const lanes = { in_use: named.in_use, picks: named.picks.map(issue => ({ issue, pr: null })), chores: { items: [], count: 0 }, held: [],
+      const lanes = { in_use: named.in_use, picks: named.picks.map(entry => ({ issue: entry.issue ?? entry, pr: null, ...(entry.owed ? { owed: true } : {}) })), chores: { items: [], count: 0 }, held: [],
         builds: named.builds.map(entry => ({ issue: entry.issue ?? entry, pr: null, since: entry.hours_ago ? this.#now(entry.hours_ago * 3600000).toISOString() : null, fix: null })), blocked: (named.blocked || []).map(issue => ({ issue, pr: null, on: [issue + 1000] })), ...(named.working ? { working: named.working.map(entry => ({ issue: entry.issue, session: cache.gateSessionHash(entry.session), queue: entry.queue ?? null, ...(entry.frees === undefined ? {} : { frees: entry.frees }) })) } : {}) };
       cache.writeCache(repository, { complete: true, net, ownerSteps, ...(agentUats ? { agentUats, waits } : {}), builders, lanes, holder: spec.attention_holder || null, heldLandings: this.#heldLandings(spec) }, { home: this.home });
       // A fresh cache whose agent-UAT list was read earlier, as an ack or dispose leaves it (they rewrite
@@ -754,7 +761,7 @@ class Fixture {
     const name = spec.name || 'fixture';
     if (['enabled', 'disabled'].includes(spec.governance)) {
       const support = require(path.join(ROOT, 'repo', 'tests', 'toolkit-governed-fixture-support.cjs'));
-      support.makeGoverned(this.work, `hook-pack-${name}`, { home: this.home });
+      support.makeGoverned(this.work, `hook-pack-${name}`, { home: this.home, now: this.#now() });
       if (spec.governance === 'disabled') support.recordMerged(this.work, { home: this.home, text: JSON.stringify({
         schema: 'toolkit.programme-binding.v2', repository: `toolkit-test-fixture/hook-pack-${name}`, governance: 'disabled',
       }), now: this.#now() });
@@ -764,7 +771,7 @@ class Fixture {
       this.#git(this.work, ['init', '--quiet']);
       if (spec.governance === 'undecided') {
         this.#git(this.work, ['remote', 'add', 'origin', `https://github.com/${spec.owner || 'toolkit-test-fixture'}/${name}.git`]);
-        if (spec.binding_status !== 'unavailable') require(path.join(ROOT, 'repo', 'tests', 'toolkit-governed-fixture-support.cjs')).recordAbsent(this.work, { home: this.home });
+        if (spec.binding_status !== 'unavailable') require(path.join(ROOT, 'repo', 'tests', 'toolkit-governed-fixture-support.cjs')).recordAbsent(this.work, { home: this.home, now: this.#now() });
         if (spec.can_write === false) {
           const { GovernanceProposals } = require(path.join(ROOT, 'repo', 'scripts', 'toolkit-governance-proposal.cjs'));
           new GovernanceProposals({ registryOptions: { userHome: this.home, testOnly: true }, transport: { canWrite: () => false, list: () => [] } }).refresh(this.work);
@@ -1073,7 +1080,7 @@ class Fixture {
     const slowStart = spec.start_delay_ms ? `if (/toolkit-governance-hook\\.cjs$/.test(process.argv[1] || '')) Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, ${spec.start_delay_ms});\n` : '';
     fs.writeFileSync(preload, `${slowStart}const cp = require('node:child_process');
 const original = cp.spawnSync;
-const responses = ${JSON.stringify(responses)}, landing = ${JSON.stringify(require(path.join(ROOT, 'repo', 'tests', 'support', 'landing-facts.cjs')).packGh(bin, spec, this))};
+const responses = ${JSON.stringify(responses)}, landing = ${JSON.stringify(require(path.join(ROOT, 'repo', 'tests', 'support', 'landing-facts.cjs')).packGh(bin, spec, { work: this.work, home: this.home, head: this.head, now: this.#now() }))};
 if (landing.slowMs || landing.closing) require(landing.support).holdClock();
 cp.spawnSync = function(file, args, options) {
   if (!/^gh(?:\\.exe)?$/i.test(require('node:path').basename(file))) return original(file, args, options);
@@ -1328,7 +1335,7 @@ async function runOnHost(row, host, fixture, roots, start) {
   // Every event uses the real host matcher and process, sharing only this row's isolated home.
   // A mismatch in an earlier step fails the row, even if the final merge happens to be refused.
   // A hook whose time ran out in a step may have left out what a later call reads, so it counts for the whole row.
-  const late = [];
+  const late = [], forTime = [];
   for (const [index, step] of (row.steps || []).entries()) {
     // The app's record of this chat changing before this step (its Rewind adds fields mid-chat).
     if (step.desktop_self) fixture.desktopSelf(step.desktop_self);
@@ -1337,6 +1344,8 @@ async function runOnHost(row, host, fixture, roots, start) {
     const observed = await runOnHost({ ...row, steps: undefined, expect_by_host: undefined, host_session: undefined, ...(row.fault?.type === 'next-release' ? { fault: undefined } : {}), ...step }, host, fixture, roots, start);
     late.push(...observed.late);
     if (!meets(step, host, observed)) return { ...observed, problems: [`sequence step ${index + 1} did not meet its expectation: ${failureKind(step, host, observed)}`], unheard: unheard(step, host, { ...observed, late }) };
+    forTime.push(...refusedForTime({ fault: row.fault, ...step }, host, observed).map(entry => ({ ...entry, name: `${entry.name} (step ${index + 1})` })));
+    if (step.runs_out_of_time && !observed.late.some(({ why }) => why === LATE)) return { ...observed, problems: [`sequence step ${index + 1} did not run out of time, though the row says it does`], unheard: [] };
     if (step.transcript_after) fixture.appendTranscript(step.transcript_after);
     if (step.reopens) require(path.join(ROOT, 'repo', 'tests', 'support', 'hook-pack-reopened-tasks.cjs')).reopen(fixture.dir, step.reopens);
     if (row.fixture?.owed_check_aged_hours || row.fixture?.owed_check_memory) fixture.changeOwedCheck(row.fixture);
@@ -1368,7 +1377,7 @@ async function runOnHost(row, host, fixture, roots, start) {
   const changedFiles = [...new Set([...Object.keys(before), ...Object.keys(after)])].filter(file => before[file] !== after[file] && !isMeant(file));
   if (changedFiles.length) problems.push(`a fixture file changed: ${changedFiles.join(', ')}`);
   if (!hooks.length) problems.push(`no ${host} hook matches this call`);
-  return { ...call, late: [...new Set([...late, ...call.late])] };
+  return { ...call, forTime, late: [...new Map([...late, ...call.late].map(entry => [entry.name, entry])).values()] };
 }
 
 // Whether an observed result meets a row's expectation on a host.
@@ -1457,7 +1466,7 @@ async function run(options, out = process.stdout) {
       familySeconds.set(row.family, (familySeconds.get(row.family) || 0) + (clock() - rowStarted) / 1000);
       if (options.verbose) out.write(`row outcome ${row.id}: ${JSON.stringify(outcomes)}\n`);
       running.delete(row.id);
-      return outcomes.map(({ host, observed }) => ({ row, host, observed, met: meets(row, host, observed), unheard: observed.unheard || unheard(row, host, observed) }));
+      return outcomes.map(({ host, observed }) => ({ row, host, observed, met: meets(row, host, observed), forTime: [...(observed.forTime || []), ...refusedForTime(row, host, observed)], unheard: observed.unheard || unheard(row, host, observed) }));
     });
     if (watchdog) clearTimeout(watchdog);
     const results = perRow.flat();

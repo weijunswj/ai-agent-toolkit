@@ -10,7 +10,7 @@
 
 const state = require('./programme-state.cjs');
 const queueNumbers = require('./programme-queue-numbers.cjs');
-const { queueAnswers } = require('./programme-gate-start.cjs');
+const { queueAnswers } = require('./programme-queue-answers.cjs');
 const { ProgrammeError } = state;
 
 // The numbers against the LIVE task list: the repository's open issues under the parent, read now in one
@@ -98,7 +98,7 @@ class NumberCommand {
 // request cycles (programme-state.cjs liveCycles), the lane cap `live` (1 to 9, or null for a settings file that cannot be
 // used; `cloud` where no settings are kept, so Toolkit's default), `unseen`, what the count cannot see
 // (programme-takeover-work.cjs unseenNote), and `passed`, why each open start went past the tasks ahead of it
-// (programme-gate-start.cjs queueAnswers).
+// (programme-queue-answers.cjs queueAnswers).
 function queueLanes(parentDoc, children, facts, { live, cloud = false, unseen }) {
   const lanes = { cycles: state.liveCycles(parentDoc, children, facts), blocked: state.blockedCycles(parentDoc, children, facts), live, cloud, unseen, passed: queueAnswers(children) };
   const lanesFree = Number.isSafeInteger(live) ? Math.max(0, live - lanes.cycles.length) : Infinity;
@@ -113,7 +113,7 @@ function nextText({ next, more, then }) {
 
 function formatQueue(result) {
   const { rows, cycles, problems } = result.queue;
-  const lines = [`Queue of #${result.parent_issue} (state revision ${result.revision}): every open task by its own queue number, lowest first. A free lane takes the lowest number that can start, by its number alone; a task that cannot is skipped and keeps its number, and a task already at work takes another conflict-free slice beside its running one, as many as it has. Next: ${nextText(result.queue)}.`,
+  const lines = [`Queue of #${result.parent_issue} (state revision ${result.revision}): every open task by its own queue number, lowest first, after any task a start skipped as no chat could open for it: that one is owed the next free lane. A free lane takes the first that can start; a task that cannot is passed over and keeps its number, and a task already at work takes another conflict-free slice beside its running one, as many as it has. Next: ${nextText(result.queue)}.`,
     ...(rows.length ? rows.map(row => `${row.number ?? '-'}. #${row.issue} · ${row.band} · ${row.why}`) : ['No open tasks.']),
     ...(problems ? [`Queue numbers due: ${state.queueDueText(problems)}.`] : []),
     ...cycles.map(loop => `Loop (after set aside, DEPENDENCY_CYCLE): ${loop.map(number => `#${number}`).join(', ')}`),

@@ -2,24 +2,41 @@
 
 const { MAIN, sliceText } = require('./programme-jobs.cjs');
 
-// The pull request cycles live now (owner, 21 Dec 2026, INT-TK1808-9, -10; #1808 row 180): [{ issue, slice, role,
+// How a job of a task is tied to an open pull request, the surest first: its builders returned on it or its fix round
+// works on it; its reviewers returned on it; something no record names a role for returned on it; its builder's pull request
+// is not known yet and the task tracks this one; its review is at work on it; the task merely tracks it.
+const TIES = Object.freeze([
+  (job, number) => job.built.has(number),
+  (job, number) => job.reviewed.has(number),
+  (job, number) => job.unsure.has(number),
+  (job, number) => job.tracked === number && Boolean(job.build?.seeking),
+  (job, number) => job.on === number,
+  (job, number) => job.tracked === number,
+]);
+const SEEKING = 3;
+const tie = (job, number) => (job.open.has(number) ? TIES.findIndex(test => test(job, number)) : -1);
+
+// The pull request cycles live now (owner, 21 Dec 2026, INT-TK1808-9, -10; #1808 rows 180 and 296): [{ issue, slice, role,
 // assignment, pr, head, quiet }], lowest issue first. A lane is one cycle, whichever task it is on, so the lane cap
-// counts these. Each job of a task (its own, or a named slice) holds at most two: a G0 plan from its assign until it
-// returns (ASSIGNED or ACTIVE, its session not recorded closed), and a build from its G1's assign (a G1 or G2 at work
-// with no open pull request yet) through CI, every review and fix round and the owner's merge tap until its pull
-// request merges or closes (the job's own tracked pull request open or draft). Between a return at a head and the pass
-// that records that head's pull request (programme-state.cjs returnedCycle), the build still holds its lane, as it does while a returned
-// review waits for the owner. A review, fix round or successor inside a cycle is that cycle and takes no lane of its
-// own, and a pull request two tasks track is one cycle (the lower task's). None of these takes a lane: a gate that
-// returned or waits for the owner with no pull request of its own, a task nobody is on, an agent UAT, a merge train
-// or the controller. `role` is the gate at work in the cycle or null, `pr` its pull request or null, `head` the
-// head a build returned at while no pass has recorded its pull request (else null), and `quiet` marks a gate with no pull request and no sign of work for the quiet limit (programme-quiet.cjs): nothing says
-// it stopped, so it counts until the controller closes it, and every reader that prints the count says so. A chat
-// with no gate record is counted by nobody and named where the count is shown (programme-takeover-work.cjs unseenChats).
+// counts these: a G0 plan from its assign until it returns (ASSIGNED or ACTIVE, its session not recorded closed), and a
+// build from its G1's assign through CI, every review and fix round and the owner's merge tap until its pull request
+// merges or closes. So a job (a task's own, or a named slice) holds one for each open pull request its gates worked on, and
+// one more for a build whose pull request is not known and is none of those, at work or returned at a head no pass has
+// recorded (programme-state.cjs returnedCycle). A review, fix round or successor is inside its build's cycle and takes no lane
+// of its own. A pull request two tasks track is one cycle, on the task with the surest tie to it (TIES), decided over every
+// unfinished task before a blocked one is left out; of equal ties an unblocked task goes first, then the one with a gate at
+// work on it, then the one that lists no open pull request of its own beside it, then the lower number. An open pull request a page only lists, that no gate of the task worked on, adds none.
+// None of these takes a lane: a gate that returned or waits for the owner with no pull request of its own, a task nobody is
+// on, an agent UAT, a merge train or the controller. `role` is the gate at work in the cycle or null, `pr` its pull request
+// or null, `head` the head a build with no known pull request returned at (else null), and `quiet` marks a gate with no
+// pull request and no sign of work for the quiet limit (programme-quiet.cjs): nothing says it stopped, so it counts until
+// the controller closes it, and every reader that prints the count says so. A chat with no gate record is counted by nobody
+// and named where the count is shown (programme-takeover-work.cjs unseenChats).
 // A task another open task blocks takes no lane at all, whatever runs on it (blockingTasks, the build limit's own rule, INT-TK421-1759;
-// #1808 row 257): its cycles are `blocked`, named beside the count, and count again once it is unblocked. Work already
-// running is never stopped when that takes the count past the cap. A wait for CI, a review, a landing or the owner still counts.
-// The failure it prevents: a pull request waiting on another task for days held a lane, so a start the owner's cap had room for was refused.
+// #1808 row 257): `blocked` names those cycles, nothing on it is stopped, and it counts again once unblocked, over the cap or not.
+// The failures it prevents: a pull request waiting on another task for days held a lane, so a start the owner's cap had room for was
+// refused; and a pull request two tasks track went to the lower task whoever built it, whose own build then counted nowhere, so a
+// start went past the cap.
 // `rules` are the programme's own readers of a task (programme-state.cjs): { isFinished, blockingTasks, jobsOf, gateSessionOpen,
 // jobWork, returnedCycle }. `board` holds the board's facts (boardFacts).
 class LaneCycles {
@@ -28,11 +45,8 @@ class LaneCycles {
 
   live(parent, docs, board) { return this.#cycles(parent, docs, board, { blocked: false }); }
 
-  // The cycles that take no lane. A pull request a task at work tracks too is that task's lane, so it is not named here.
-  blocked(parent, docs, board) {
-    const counted = new Set(this.live(parent, docs, board).map(cycle => cycle.pr).filter(Boolean));
-    return this.#cycles(parent, docs, board, { blocked: true }).filter(cycle => !counted.has(cycle.pr));
-  }
+  // The cycles that take no lane.
+  blocked(parent, docs, board) { return this.#cycles(parent, docs, board, { blocked: true }); }
 
   // The lanes on each task now: Map<issue, cycles>, the same cycles as the lane cap counts (#1808 row 193), so the board
   // and a refused start never disagree. A task not in it has none.
@@ -42,31 +56,66 @@ class LaneCycles {
     return lanes;
   }
 
+  // Whether a lane is free once `stopped`, task `issue`'s document with one gate interrupted, stands in for its own.
+  frees(parent, docs, board, issue, stopped) {
+    const count = map => this.#cycles(parent, map, board, { blocked: false, signs: false }).length;
+    return count(new Map(docs).set(issue, stopped)) < count(docs);
+  }
+
   // `signs`: whether a cycle says it is quiet.
   #cycles(parent, docs, board, { blocked, signs = true }) {
+    const jobs = this.#jobs(parent, docs, board);
+    const owners = new Map([...new Set(jobs.flatMap(job => [...job.open]))].map(number => [number, LaneCycles.#owner(jobs, number)]));
+    return jobs.filter(job => job.blocked === blocked).flatMap(job => this.#held(job, [...owners].filter(([, owner]) => owner === job).map(([number]) => number).sort((a, b) => a - b), { board, signs }));
+  }
+
+  // Every job of every unfinished task, lowest issue first, with what ties it to a pull request. `on` is the open pull
+  // request its gate at work is surely on: a builder's known one; for a review that of the build it reads, else the one its
+  // task tracks, else the newest its gates worked on. A review of a build returned at a head nobody has read has none yet.
+  #jobs(parent, docs, board) {
     const rules = this.#rules;
-    const prsSeen = new Set();
     return [...parent.outcomes].sort((a, b) => a.issue - b.issue).flatMap(outcome => {
       const doc = docs.get(outcome.issue);
-      if (!doc || rules.isFinished(outcome, doc) || (rules.blockingTasks(outcome, doc, board).length > 0) !== blocked) return [];
+      if (!doc || rules.isFinished(outcome, doc)) return [];
       const jobs = rules.jobsOf(doc);
-      return jobs.views().flatMap(({ name, doc: view }) => {
+      const { open } = jobs;
+      const blocked = rules.blockingTasks(outcome, doc, board).length > 0;
+      return jobs.views().map(({ name, doc: view }) => {
         const gate = view.gate || {};
-        const working = ['ASSIGNED', 'ACTIVE'].includes(gate.state) && Boolean(gate.assignment?.id) && rules.gateSessionOpen(view);
-        const pr = ['OPEN', 'DRAFT'].includes(view.pr?.state) && Number.isSafeInteger(view.pr.number) ? view.pr.number : null;
-        const cycle = (role, number, head = null) => ({ issue: outcome.issue, slice: jobs.named ? name : null, role, assignment: role ? gate.assignment.id : null, pr: number,
-          head, quiet: signs && role !== null && number === null && rules.jobWork(outcome, view, board)?.kind === 'quiet' });
-        const build = working && gate.role !== 'G0' ? gate.role : null;
-        const cycles = working && gate.role === 'G0' ? [cycle('G0', null)] : [];
-        const returned = pr === null && !build ? rules.returnedCycle(view) : null;
-        const number = pr ?? returned?.pr ?? null;
-        if (number !== null && !prsSeen.has(number)) cycles.push(cycle(build, number));
-        else if (number === null && build) cycles.push(cycle(build, null));
-        else if (number === null && returned) cycles.push(cycle(null, null, returned.head));
-        if (number !== null) prsSeen.add(number);
-        return cycles;
+        const role = ['ASSIGNED', 'ACTIVE'].includes(gate.state) && gate.assignment?.id && rules.gateSessionOpen(view) ? gate.role : null;
+        const worked = jobs.worked(name);
+        const { build, built, reviewed, unsure } = worked;
+        const tracked = open.has(view.pr?.number) ? view.pr.number : null;
+        const newest = Math.max(...[...built, ...reviewed, ...unsure].filter(number => open.has(number)));
+        const read = build?.pr ?? (build?.seeking && build.head ? null : tracked ?? (Number.isFinite(newest) ? newest : null));
+        return { ...worked, outcome, view, slice: jobs.named ? name : null, role, blocked, open, tracked, on: role === 'G1' ? build?.pr ?? null : role === 'G2' ? read : null };
       });
     });
+  }
+
+  // The job whose lane open pull request `number` is, or undefined. A gate at work on the pull request of a blocked task,
+  // from a task nothing blocks, is work running now, so it is that gate's.
+  static #owner(jobs, number) {
+    const another = job => [...job.open].some(other => other !== number && !jobs.some(({ outcome, open }) => outcome !== job.outcome && open.has(other)));
+    const tied = jobs.map(job => ({ job, rank: tie(job, number) })).filter(({ rank }) => rank >= 0)
+      .sort((a, b) => a.rank - b.rank || a.job.blocked - b.job.blocked || (b.job.on === number) - (a.job.on === number) || another(a.job) - another(b.job)).map(({ job }) => job);
+    return (tied[0]?.blocked && tied.find(job => !job.blocked && job.on === number)) || tied[0];
+  }
+
+  // The cycles of one job, which owns the pull requests `mine`.
+  #held(job, mine, { board, signs }) {
+    const { outcome, view, build, role, tracked } = job;
+    const cycle = (gate, pr, head = null) => ({ issue: outcome.issue, slice: job.slice, role: gate, assignment: gate ? view.gate.assignment.id : null, pr, head,
+      quiet: signs && gate !== null && pr === null && this.#rules.jobWork(outcome, view, board)?.kind === 'quiet' });
+    // The tracked pull request stands for a build whose own is not known, unless another gate of the job made it.
+    const stands = mine.includes(tracked) && tie(job, tracked) === SEEKING ? tracked : null;
+    const atWork = role === 'G0' ? null : role;
+    const on = atWork && (job.on ?? stands);
+    const cycles = [...(role === 'G0' ? [cycle('G0', null)] : []), ...mine.map(number => cycle(on === number ? atWork : null, number))];
+    if (atWork && on === null) cycles.push(cycle(atWork, null, build?.head ?? null));
+    const loose = stands === null && (build ? build.pr === null : tracked === null && !mine.length);
+    const returned = !atWork && loose ? this.#rules.returnedCycle(view) : null;
+    return returned && returned.pr === null ? [...cycles, cycle(null, null, returned.head)] : cycles;
   }
 }
 
@@ -89,19 +138,24 @@ function setBack(child) {
 }
 
 // A row's reason, naming every lane its status cell counts and no other (#1808 row 266). `lead` is what the row leads with and
-// `beside` the task's other live jobs, each { name, reason, live }; `cycles` are its lanes (byTask); `stepOf(cycle)` says what a
-// lane nobody is at work on waits for, such as its merge; `moving` is false on a BLOCKED or ON HOLD row, whose words say what holds
-// the task. Each job's words stand for the lane it works on, the pull request they name or, on a moving row, any lane of its own. A
-// lane none stands for is added with its step, and a live job beside others that holds no lane, such as a returned plan, says so.
+// `beside` the task's other live jobs, each { name, reason, live, pr, built } with `pr` the pull request it tracks and `built` its
+// newest build's; `cycles` are its lanes (byTask); `stepOf(cycle)` says what a lane nobody is at work on waits for, such as its
+// merge; `moving` is false on a BLOCKED or ON HOLD row, whose words say what holds the task. Each job's words stand for the lane it
+// works on, the pull request they name or, on a moving row, a lane of its own they leave out: its only one, or of several the one
+// its live gate last built, named then. A lane none stands for is added with its step, and a live job beside others that holds no
+// lane, such as a returned plan, says so. `swapped` is true where the task tracks another task's pull request, so a lane its
+// words leave out is named even as the only one.
 // The failure it prevents: a row counted three lanes and named the two with a chat at work, so the owner counted 8 on a page of 9.
-function nameLanes({ lead, beside, cycles, stepOf, moving }) {
+function nameLanes({ lead, beside, cycles, stepOf, moving, swapped = false }) {
   const left = [...cycles];
   const take = test => { const at = left.findIndex(test); return at < 0 ? null : left.splice(at, 1)[0]; };
   const own = (job, cycle) => (cycle.slice ?? job.name) === job.name;
   const says = (job, cycle) => cycle.pr !== null && new RegExp(`PR #${cycle.pr}\\b`).test(job.reason);
   const jobs = [lead, ...beside];
+  const many = job => cycles.filter(cycle => own(job, cycle) && cycle.pr !== null).length > 1;
+  const leftOut = (job, { pr }) => pr === null || (many(job) ? job.live && pr === job.built : [job.pr, job.built].includes(pr));
   const held = jobs.map(job => (job.live ? take(cycle => own(job, cycle) && cycle.role !== null) : null)
-    ?? take(cycle => says(job, cycle) && (!job.live || own(job, cycle))) ?? (moving ? take(cycle => own(job, cycle)) : null));
+    ?? take(cycle => says(job, cycle) && (!job.live || own(job, cycle))) ?? (moving ? take(cycle => own(job, cycle) && leftOut(job, cycle)) : null));
   const waiting = left.map(cycle => ({ name: cycle.slice, reason: stepOf(cycle) }));
   const several = jobs.length + waiting.length > 1;
   const label = (name, reason) => (name === null ? reason : `${sliceText(name)}: ${reason}`);
@@ -109,7 +163,8 @@ function nameLanes({ lead, beside, cycles, stepOf, moving }) {
   const said = jobs.map((job, index) => {
     // The task's own job alone needs no name, and neither does what holds the whole task.
     const name = job.live ? (slices && (several || job.name !== MAIN) ? job.name : null) : several ? held[index]?.slice ?? null : null;
-    return label(name, `${job.reason}${moving && several && job.live && !held[index] ? ' (no lane)' : ''}`);
+    const on = moving && (swapped || (job.live && many(job))) && held[index] && held[index].pr !== null && !says(job, held[index]) ? ` (PR #${held[index].pr})` : '';
+    return label(name, `${job.reason}${on}${moving && several && job.live && !held[index] ? ' (no lane)' : ''}`);
   });
   return [...said, ...waiting.map(({ name, reason }) => label(name, reason))].filter(text => text !== '-').join('; ') || '-';
 }

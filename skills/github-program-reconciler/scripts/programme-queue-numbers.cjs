@@ -37,6 +37,13 @@ function byNumber(a, b) {
   return (numbered(a) ? a.order - b.order : 0) || a.issue - b.issue;
 }
 
+// Two rows of the pick order ({ outcome, owed }, programme-state.cjs pickOrder): queue 0 first, then the tasks a start skipped
+// with no chat to open (programme-queue-answers.cjs owedFirst), then the rest, each by number.
+function byPick(a, b) {
+  const rank = ({ outcome, owed }) => (urgent(outcome) ? 0 : owed ? 1 : 2);
+  return rank(a) - rank(b) || byNumber(a.outcome, b.outcome);
+}
+
 // What is wrong with the numbers of the open tasks (catalogue entries, or { issue, order: NO_NUMBER } for one
 // the catalogue does not hold yet): { missing: [issue], shared: [{ number, issues }] }, or null when every one
 // has its own. Queue 0 is shared by design and never a problem. The sweep, the once-a-day check, the takeover and
@@ -196,4 +203,4 @@ function keepNumbers(previous, outcomes) {
   return { outcomes: outcomes.map(outcome => (outcome && typeof outcome === 'object' ? keep(outcome) : outcome)) };
 }
 
-module.exports = Object.freeze({ SHIFT_AGREED, NO_NUMBER, QUEUE_ZERO, RETIRED_FIELDS, WHY_LIMIT, byNumber, numberOf, clearAutomatic, dueText, giveNumbers, keepNumbers, needsClearing, numberProblems, numbered, openProblems, problemText, problemsValid, readPairs, recordProblems, setArgs, startPicks });
+module.exports = Object.freeze({ SHIFT_AGREED, NO_NUMBER, QUEUE_ZERO, RETIRED_FIELDS, WHY_LIMIT, byNumber, byPick, numberOf, clearAutomatic, dueText, giveNumbers, keepNumbers, needsClearing, numberProblems, numbered, openProblems, problemText, problemsValid, readPairs, recordProblems, setArgs, startPicks });

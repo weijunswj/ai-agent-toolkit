@@ -642,9 +642,9 @@ test('a holder order carries for-pr: its fix round runs over the cap, and a new 
   const plan = { command: 'assign', issue: OTHER, role: 'G0', assignment: 'g0-x' };
   assert.equal(dryRun([plan]).result.ops[0].code, 'QUEUE_ORDER');
   assert.match(dryRun([plan]).result.ops[0].detail, new RegExp(`#${TASK} \\(queue 2`), 'the cut detail still names the task ahead');
-  assert.equal(dryRun([{ ...plan, 'queue-full': `${TASK}=waits on a release` }]).result.ops[0].status, 'WOULD_RUN');
+  assert.equal(dryRun([{ ...plan, 'queue-full': `${TASK}=waits 9.9.9` }]).result.ops[0].status, 'WOULD_RUN');
   assert.equal(dryRun([{ ...plan, 'queue-skip': 'INT-TEST-8' }]).result.ops[0].status, 'WOULD_RUN');
-  for (const bad of [{ 'queue-full': `${TASK}=<why>` }, { 'queue-full': 5 }, { 'queue-skip': 'hello' }]) assert.equal(dryRun([{ ...plan, ...bad }]).error?.code, 'ORDER_INVALID', JSON.stringify(bad));
+  for (const bad of [{ 'queue-full': `${TASK}=<choice>` }, { 'queue-full': `${TASK}=waits on a release` }, { 'queue-full': 5 }, { 'queue-skip': 'hello' }]) assert.equal(dryRun([{ ...plan, ...bad }]).error?.code, 'ORDER_INVALID', JSON.stringify(bad));
   const refused = dryRun([{ command: 'assign', issue: TASK, role: 'G1', assignment: 'g1-new' }]);
   assert.equal(refused.result.ops[0].code, 'OPEN_PR_CAP', JSON.stringify(refused.result || refused.error?.message));
 });
@@ -1227,28 +1227,29 @@ test('red-first (row 244): the owner\'s story: 1 fills up, then 2, then 3, and a
   const asked = fx.assign('G1', 'g1-2a', { issue: OTHER });
   fx.refuses(asked, 'QUEUE_ORDER', 'queue 1 has a lane and open rows');
   assert.match(asked.error.message, new RegExp(`#${TASK} \\(queue 2, at work\\)`));
-  assert.match(asked.error.message, new RegExp(`run assign --issue ${OTHER} --role G1 --assignment g1-2a --queue-full "${TASK}=<why>"`));
+  assert.match(asked.error.message, new RegExp(`run assign --issue ${OTHER} --role G1 --assignment g1-2a --queue-full "${TASK}=<choice>"`));
   assert.equal(JSON.stringify(fx.child(OTHER)), before, 'nothing written');
+  assert.match(asked.error.message, new RegExp(`For example, "${TASK}=building g1-1a"\\.`), 'an example that works as it stands');
   // 1 takes its second build, never asked about itself; then it is full and says why.
   ok(fx.assign('G1', 'g1-1b', { extra: ['--slice', 'second'] }));
-  ok(fx.assign('G1', 'g1-2a', { issue: OTHER, extra: full([TASK, 'its open rows need programme.cjs, which g1-1a changes']) }));
+  ok(fx.assign('G1', 'g1-2a', { issue: OTHER, extra: full([TASK, 'building g1-1a, files g1-1b']) }));
   // 3 is asked about 1 and 2 at once, in queue order, the reason already given kept in the command.
-  const both = fx.assign('G1', 'g1-3a', { issue: third, extra: full([TASK, 'open rows need programme.cjs']) });
+  const both = fx.assign('G1', 'g1-3a', { issue: third, extra: full([TASK, 'building g1-1a']) });
   fx.refuses(both, 'QUEUE_ORDER', 'queue 2 is not answered for');
   assert.match(both.error.message, new RegExp(`#${TASK} \\(queue 2, at work\\), #${OTHER} \\(queue 3, at work\\)`));
   const command = /--queue-full "([^"]+)"/.exec(both.error.message)[1];
-  assert.equal(command, `${TASK}=open rows need programme.cjs; ${OTHER}=<why>`);
+  assert.equal(command, `${TASK}=building g1-1a; ${OTHER}=<choice>`);
   // The command as printed, its last reason filled in, is the one extra call.
-  ok(fx.assign('G1', 'g1-3a', { issue: third, extra: ['--queue-full', command.replace('<why>', 'waits on a release')] }));
+  ok(fx.assign('G1', 'g1-3a', { issue: third, extra: ['--queue-full', command.replace('<choice>', 'building g1-2a, waits 9.9.9')] }));
   assert.deepEqual(cyclesOf(fx), [`#${TASK} slice main G1`, `#${TASK} slice second G1`, `#${OTHER} G1`, `#${third} G1`]);
   // The answer is kept with the assignment, in a shape every reader takes, and shown by show --queue.
   const entry = fx.child(third).private.gate_sessions.find(item => item.assignment === 'g1-3a');
-  assert.equal(entry.reason, `queue ahead can take no more lanes: #${TASK} open rows need programme.cjs; #${OTHER} waits on a release`);
+  assert.equal(entry.reason, `queue ahead can take no more lanes: #${TASK} building g1-1a; #${OTHER} building g1-2a, waits 9.9.9`);
   assert.deepEqual(state.validateChild(fx.child(third)), []);
   const shown = fx.run(['show', '--queue'], { as: [] });
   ok(shown);
   assert.deepEqual(shown.result.lanes.passed.map(({ issue, assignment }) => [issue, assignment]), [[OTHER, 'g1-2a'], [third, 'g1-3a']]);
-  assert.match(number.formatQueue(shown.result), new RegExp(`^#${third} g1-3a: queue ahead can take no more lanes: #${TASK} open rows need programme\\.cjs; #${OTHER} waits on a release$`, 'm'));
+  assert.match(number.formatQueue(shown.result), new RegExp(`^#${third} g1-3a: queue ahead can take no more lanes: #${TASK} building g1-1a; #${OTHER} building g1-2a, waits 9\\.9\\.9$`, 'm'));
   // The pull request of 3 merges: its lane goes back to 1, and a new build on 3 is asked about 1 and 2 again.
   fx.github.addPr(160, { head: sha(160), contexts: GREEN, merged: true, state: 'MERGED', body: `Refs #${third}` });
   fx.setGate(third, { state: 'RETIRED' }, { pr: { ...fx.child(third).pr, number: 160, state: 'MERGED', head: sha(160) }, private: { ...fx.child(third).private, done_when: { ticked: 1, total: 3 } } });
@@ -1298,23 +1299,23 @@ test('row 244: a review, a fix round, a successor and urgent queue 0 work are ne
   ok(urgent.assign('G1', 'g1-urgent', { issue: OTHER }));
 });
 
-test('row 244: --queue-full takes only tasks with a few plain words each, keeps only what was asked, and survives a session replaced', () => {
+test('row 244: --queue-full takes only tasks with what holds their rows, keeps only what was asked, and survives a session replaced', () => {
   const hostile = require('./support/hostile-inputs.cjs');
   const parse = text => cli.parseArgs(['assign', '--issue', '432', '--role', 'G1', '--assignment', 'g1-x', '--queue-full', text, '--session', 's', '--controller']);
   const accepts = text => { try { parse(text); return true; } catch (error) { if (error.code !== 'USAGE') throw error; return false; } };
-  for (const good of ['424=waits on a release', '#424=rows need a.cjs, b.cjs; 425=waits on #424']) assert.equal(accepts(good), true, good);
-  for (const bad of ['424', '424=', '424=<why>', '424=ok', '=why not', '424=one; 424=two again', '424=a "quoted" word', '424=a $(word)', '424=line\nbreak', '0=why not', `424=${'long '.repeat(110)}`, `424=ghp_${'a'.repeat(36)}`]) assert.equal(accepts(bad), false, bad);
+  for (const good of ['424=waits 9.9.9', '#424=files g1-a, pr 7; 425=building #424, waits 10 pushes', '424=owner', '424=waits 2027-02-28']) assert.equal(accepts(good), true, good);
+  for (const bad of ['424', '424=', '424=<choice>', '424=ok', '=owner', '424=owner; 424=pr 7', '424=owner, owner', '424=files "g1-a"', '424=files $(word)', '424=owner\nbreak', '0=owner', '424=waits on a release', '424=waits 2027-02-30', '424=owner writes', '424=Owner', `424=${Array.from({ length: 60 }, (_, i) => `pr ${i + 1}`).join(', ')}`, `424=files ghp_${'a'.repeat(36)}`]) assert.equal(accepts(bad), false, bad);
   hostile.expectDefaultDeny(assert, accepts, hostile.shapes);
-  assert.throws(() => cli.parseArgs(['assign', '--issue', '432', '--role', 'G1', '--assignment', 'g1-x', '--queue-full', '424=waits here', '--queue-skip', 'INT-TEST-8', '--session', 's', '--controller']), { code: 'USAGE' });
-  assert.throws(() => cli.parseArgs(['interrupt', '--issue', '432', '--reason', 'x', '--queue-full', '424=waits here', '--session', 's', '--controller']), { code: 'USAGE' });
+  assert.throws(() => cli.parseArgs(['assign', '--issue', '432', '--role', 'G1', '--assignment', 'g1-x', '--queue-full', '424=owner', '--queue-skip', 'INT-TEST-8', '--session', 's', '--controller']), { code: 'USAGE' });
+  assert.throws(() => cli.parseArgs(['interrupt', '--issue', '432', '--reason', 'x', '--queue-full', '424=owner', '--session', 's', '--controller']), { code: 'USAGE' });
   const fx = fixture();
-  ok(fx.assign('G1', 'g1-1a', { extra: full([OTHER, 'nothing to say']) }));
+  ok(fx.assign('G1', 'g1-1a', { extra: full([OTHER, 'owner']) }));
   assert.equal(fx.child(TASK).private.gate_sessions[0].reason, undefined, 'nothing was ahead, so nothing is kept');
-  ok(fx.assign('G1', 'g1-2a', { issue: OTHER, extra: full([TASK, 'rows wait on g1-1a'], [BUILDS[0], 'not ahead']) }));
+  ok(fx.assign('G1', 'g1-2a', { issue: OTHER, extra: full([TASK, 'files g1-1a'], [BUILDS[0], 'owner']) }));
   const bound = (n, ...extra) => fx.run(['gate-session', '--issue', String(OTHER), '--assignment', 'g1-2a', '--host', 'claude-code', '--host-session', `local_00000000-0000-4000-8000-00000000000${n}`, ...extra]);
   ok(bound(1));
   ok(bound(2, '--replace', '--reason', 'wrong chat'));
-  assert.equal(fx.child(OTHER).private.gate_sessions.at(-1).reason, `queue ahead can take no more lanes: #${TASK} rows wait on g1-1a; session replaced: wrong chat`);
+  assert.equal(fx.child(OTHER).private.gate_sessions.at(-1).reason, `queue ahead can take no more lanes: #${TASK} files g1-1a; session replaced: wrong chat`);
 });
 
 // Slice A change 5: the LANE_CAP refusal says where the next free lane goes, by queue number alone.
@@ -1389,8 +1390,8 @@ test('row 244: every state a task ahead can be in, and whether a start asks abou
   assert.deepEqual([queued(outcome => outcome), queued(outcome => ({ ...outcome, after: [BUILDS[2]] })), queued(outcome => ({ ...outcome, order: 0 }))], ['QUEUE_ORDER', null, null]);
 });
 
-// PR 2294 G2 L2. Red before this fix: the refusal named no length, and its own words were refused as too long for seven tasks.
-test('red-first (row 244): with nine tasks ahead the refusal says how long the answers may be, and its own words fit in one more call', () => {
+// PR 2294 G2 L2: the words a refusal suggests must fit in the one more call it asks for, however many tasks are ahead.
+test('row 244: with nine tasks ahead two choices for each fit in one more call, and one too long says by how much', () => {
   const fx = fixture();
   fx.lanes(9);
   const more = [1433, 1434, 1435, 1436, 1437, 1438];
@@ -1402,14 +1403,10 @@ test('red-first (row 244): with nine tasks ahead the refusal says how long the a
   const [, command] = /--queue-full "([^"]+)"/.exec(asked.error.message);
   const ahead = command.split('; ').length;
   assert.ok(ahead >= 9, `${ahead} ahead`);
-  const [, room, each] = /at most (\d+) characters in all, about (\d+) a task/.exec(asked.error.message) || [];
-  const words = 'rows need files of a running build';
-  assert.ok(asked.error.message.includes(words) && words.length <= Number(each), `${each} a task`);
-  ok(fx.assign('G0', 'g0-last', { issue: last, extra: ['--queue-full', command.replaceAll('<why>', words)] }));
+  ok(fx.assign('G0', 'g0-last', { issue: last, extra: ['--queue-full', command.replaceAll('<choice>', 'waits 10 pushes, waits 9.9.9')] }));
   assert.deepEqual(state.validateChild(fx.child(last)), []);
-  // The length it names is the length it takes, to the character.
   const parse = text => { try { cli.parseArgs(['assign', '--issue', String(last), '--role', 'G0', '--assignment', 'g0-x', '--queue-full', text, '--session', 's', '--controller']); return null; } catch (error) { return error.message; } };
-  const fill = size => { const short = command.replaceAll('<why>', 'why'); return short + 'y'.repeat(size - short.length); };
-  assert.equal(parse(fill(Number(room))), null);
-  assert.match(parse(fill(Number(room) + 1)), new RegExp(`at most ${room} characters in all`));
+  const named = size => command.replaceAll('<choice>', `files ${'g'.repeat(size)}`);
+  const fits = Array.from({ length: 60 }, (_, i) => i + 1).filter(size => parse(named(size)) === null).length;
+  assert.match(parse(named(fits + 1)), /--queue-full is \d+ characters too long to keep/);
 });

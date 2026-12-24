@@ -15,6 +15,7 @@ const pack = require('../scripts/toolkit-hook-pack.cjs');
 const { revertReport, scoreboard } = require('../scripts/toolkit-hook-pack-report.cjs');
 const { HookStarter } = require('../scripts/toolkit-hook-pack-starter.cjs');
 const { GitBash } = require('../scripts/toolkit-git-bash.cjs');
+const { deniesFor, hookEnd, passes, proof, said, says, seen, wants } = require('./support/hook-pack-judges.cjs');
 
 const ROOT = path.resolve(__dirname, '..', '..');
 const LOST = path.join(__dirname, 'support', 'hook-pack-lost-answers.cjs');
@@ -114,22 +115,12 @@ test('the same rows pass when every hook answers', async () => {
 
 // #2249 rows 12 and 14, the break list: each place the changed code passes a case, calls a fix proved or says nothing
 // of the time, with inputs that meet it but must still be caught. `main` is the answer before the change (3.343.2).
-const hookEnd = (status, stdout = '') => ({ status, stdout, stderr: '' });
 const STOP = hookEnd(null);
 const CLOSED = { closed: ['toolkit-a-hook'] };
 const CRASH = hookEnd(1);
 const DENY = hookEnd(0, JSON.stringify({ hookSpecificOutput: { hookEventName: 'PreToolUse', permissionDecision: 'deny', permissionDecisionReason: 'no' } }));
 const ALLOW = hookEnd(0, JSON.stringify({ hookSpecificOutput: { hookEventName: 'PreToolUse', permissionDecision: 'allow' } }));
-// What the runner sees of a call whose hooks a, b, ... end these ways; `closed` hooks refuse the call when they fail.
-const seen = (ends, { host = 'claude', closed = [], event = 'PreToolUse' } = {}) => pack.readCall(host, event, ends.map((result, index) => {
-  const name = `toolkit-${'abc'[index]}-hook`;
-  return { hook: { command: `node "x/${name}.cjs"`, ...(closed.includes(name) ? { onFailure: 'block' } : {}) }, result };
-}));
-const wants = (expect, more = {}) => ({ id: 'X1', family: 'push', hosts: ['claude', 'codex'], status: 'pass', expect, ...more });
 const allowed = wants({ decision: 'allow' });
-const passes = (row, observed, host = 'claude') => () => (pack.meets(row, host, observed) ? 'passes' : 'fails');
-const said = report => () => { let text = ''; const code = report({ write(chunk) { text += chunk; } }); return { code, text }; };
-const proof = (observed, row = allowed, host = 'claude') => () => (said(out => revertReport([{ row, host, observed, met: pack.meets(row, host, observed), unheard: pack.unheard(row, host, observed) }], 'abc1234', 1, out))().code ? 'not proved' : 'proved');
 const timed = (results, seconds) => () => (/^That is over 90%/m.test(said(out => scoreboard(results, seconds, { budgetSeconds: 420, concurrency: 1, familySeconds: new Map() }, out))().text) ? 'says so' : 'silent');
 const result = (more, observed, met) => ({ row: wants({ decision: 'allow' }, more), host: 'claude', observed, met });
 const fine = seen([hookEnd(0)]);
@@ -172,8 +163,6 @@ for (const [place, input, judge, main, right] of [
 ]) test(`break list: ${place}: ${input} (main: ${main})`, () => assert.equal(judge(), right));
 
 // #2249 rows 15 and 17, the break list: each place that takes what a hook left as an answer, or a failed row as proof.
-const says = (stdout, { status = 0, stderr = '' } = {}) => ({ status, stdout, stderr });
-const deniesFor = why => says(JSON.stringify({ hookSpecificOutput: { hookEventName: 'PreToolUse', permissionDecision: 'deny', permissionDecisionReason: why } }));
 const SLOW = deniesFor('Toolkit: the check did not load within 20 seconds, so this call is held.');
 const at = (event, row = allowed) => ({ ...row, event });
 const names = (...failed_hooks) => wants({ decision: 'allow', failed_hooks });
@@ -267,7 +256,7 @@ for (const [place, input, judge, main, right] of [
   ['a broken answer keeps its fault', 'a spoken allow with a decision no host knows', passes(spoken, seen([json({ ...pre({ permissionDecision: 'allow' }), decision: 'blok' })])), 'passes', 'fails'],
   ['a broken answer keeps its fault', 'a broken ask behind a whole one', passes(asks, seen([json(pre({ permissionDecision: 'ask' })), json({ ...pre({ permissionDecision: 'ask' }), error: 'boom' })])), 'passes', 'fails'],
   ['a broken answer keeps its fault', 'a broken ask, from a hook the row names as one that breaks', passes(wants({ decision: 'ask', failed_hooks: ['toolkit-a-hook'] }), seen([json({ ...pre({ permissionDecision: 'ask' }), error: 'boom' })])), 'fails', 'fails'],
-  ['a broken answer keeps its fault', 'a broken ask there proves no fix', proof(seen([json({ ...pre({ permissionDecision: 'ask' }), error: 'boom' })])), 'proved', 'not proved'],
+  ['a broken answer keeps its fault', 'a broken ask there proves a fix, since only a bug makes one', proof(seen([json({ ...pre({ permissionDecision: 'ask' }), error: 'boom' })])), 'proved', 'proved'],
   ['a broken answer keeps its fault', 'a misspelt key beside the event name', passes(allowed, seen([json(pre({ permisionDecision: 'deny', permissionDecisionReason: 'no' }))])), 'passes', 'fails'],
   ['a broken answer keeps its fault', 'no event name', passes(denied, seen([json({ hookSpecificOutput: DENIES })])), 'passes', 'fails'],
   ['a broken answer keeps its fault', 'the name of another event', passes(denied, seen([json({ hookSpecificOutput: { ...DENIES, hookEventName: 'Stop' } })])), 'passes', 'fails'],
@@ -281,6 +270,7 @@ for (const [place, input, judge, main, right] of [
   ['an answer is read as its host reads it', 'a refusal behind a byte-order mark, an allow wanted', passes(allowed, seen([says(`${MARK}${DENY.stdout}`)])), 'passes', 'fails'],
   ['an answer is read as its host reads it', 'a refusal behind a byte-order mark, on Claude Code', passes(denied, seen([says(`${MARK}${DENY.stdout}`)])), 'fails', 'passes'],
   ['an answer is read as its host reads it', 'a refusal behind a byte-order mark, on Codex', passes(allowed, seen([says(`${MARK}${DENY.stdout}`)], { host: 'codex' }), 'codex'), 'passes', 'fails'],
+  ['an answer is read as its host reads it', 'a refusal behind a byte-order mark, on Codex, a refusal wanted', passes(denied, seen([says(`${MARK}${DENY.stdout}`)], { host: 'codex' }), 'codex'), 'fails', 'fails'],
   ['an answer is read as its host reads it', 'a wrong line for the owner behind a byte-order mark', turnEnd({ systemMessage: 'hello' }), 'passes', 'fails'],
   ['an answer is read as its host reads it', 'the text wanted behind a byte-order mark', turnEnd({ decision: 'block', reason: 'the rules' }, { decision: 'deny', context_contains: ['the rules'] }), 'fails', 'passes'],
   ['an answer is read as its host reads it', 'an ask on Codex', onCodex(asks, pre({ permissionDecision: 'ask', permissionDecisionReason: 'sure?' })), 'passes', 'fails'],
