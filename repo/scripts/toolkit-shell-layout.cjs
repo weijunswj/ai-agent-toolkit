@@ -94,6 +94,7 @@ const TAKES_PATTERN = /\$\{!?(?:\w+|[-@*#?$!])(?:\[(?:[^[\]\n]|\[[^[\]\n]{0,64}\
 const VALUES = { value: true, pattern: true };
 // What runs no command of its own: a value, an index or $[...] ('['), and an array's brackets ('=('). (( stands for (( ... ).
 const RUNS = { '(': true, '{': true, '`': true };
+const CLOSES = { '(': ')', '{': '}' };
 const HOLDS_TEXT = { ...VALUES, '[': true, '=(': true };
 // The name[ that starts an assignment, which is read to its ] whatever stands in it. Only assignments may stand before it, and
 // redirections before those: ASSIGNS and REDIRECTS are such words, and TARGET what stands before a redirection's own file.
@@ -101,7 +102,7 @@ const SUBSCRIPT = /[A-Za-z_]\w*\[/y;
 const ASSIGNS = /^[A-Za-z_]\w*(?:\+?=|\[)/; const REDIRECTS = /^(?:\d*|\{\w+\})[<>]/; const TARGET = /[<>][&|]?[ \t]*$/;
 // The words of bash after which a command, or a } that ends some, may start, as after a separator; and a name coproc gives.
 const LEADS_COMMAND = /^(?:!|then|do|else|elif|if|while|until|time|-p|coproc|fi|done|esac|\]\])$/;
-const NAMES_COPROC = /\bcoproc[ \t]+\w+[ \t]+$/;
+const NAMES_COPROC = /\bcoproc[ \t]+\w+[ \t]+$/; const NAMES_TEST = /\b(?:coproc|function)[ \t]+[^\s()]+\s+$/;
 // What a comment may stand glued to in a PowerShell expression: a variable, a number, a [type], a closed quote or bracket, an
 // operator. In a command's own words the same # is text, and nothing here says which it is, so `tight` is a reading of its own.
 const BEFORE_TIGHT = /(?:[=+*/%,-]|[\])}"'@](?:\.\w+)*|(?:^|[^\w$.:-])(?:\$[\w:]+|\d[\w.]*)(?:\.\w+)*)$/;
@@ -130,15 +131,16 @@ function shellLayout(text, { powershell = false, prose = false, tight = false } 
   let spanEnd = Infinity;
   // The heredocs opened here whose bodies are still to come, in the order they come ({ marker, tabs, fills, from, to, closed }:
   // `closed` when a $(...) that opened it has closed since); where this frame began; where the word under way starts; what may
-  // stand here as an assignment (2 for its command's first words, 1 behind an assignment, 0 for none); whether a [[ is open.
-  let waiting = []; let began = 0; let word = 0; let lead = 0; let testing = false;
+  // stand here as an assignment (2 for its command's first words, 1 behind an assignment, 0 for none); how deep in a [[ this is: 0 outside one,
+  // and one more for each bracket open in it, where a ]] is a pattern's text (`[[ $a =~ (]]<<B) ]]`).
+  let waiting = []; let began = 0; let word = 0; let lead = 0; let testing = 0;
   const enter = (opened, at) => {
     if (!quote) first = !glued;
     frames.push({ quote, quoted, mark, kind, start, depth, cases, first, value, waiting, began, word, lead, testing });
     if (VALUES[opened]) value ??= { from: at, commands: [] }; else if (opened in RUNS) { value?.commands.push({ from: at, to: at }); value = null; }
     // A line end in an array's brackets starts the bodies the line waits for, as one outside them does.
     if (opened !== '=(') waiting = [];
-    quote = ''; kind = opened; start = kept.length; depth = 1; cases = []; glued = false; fresh = !HOLDS_TEXT[opened]; began = at; testing = false;
+    quote = ''; kind = opened; start = kept.length; depth = 1; cases = []; glued = false; fresh = !HOLDS_TEXT[opened]; began = at; testing = 0;
   };
   const leave = to => {
     const left = kind; const had = value; let ours = waiting;
@@ -163,24 +165,40 @@ function shellLayout(text, { powershell = false, prose = false, tight = false } 
   // Where every line of the text stands, by what it says, so a marker's next line is found without a walk over the body; and the
   // last place each here-string's end stands, so one that never comes is looked for once.
   let markerLines = null; const lastEnds = {};
+  // The lines that start with a marker and close the bracket around it (`closing`) somewhere behind it: bash ends a body there too, and reads
+  // the rest of the line as commands. They are looked up by the marker's length, so each line is cut once for each length asked for.
+  const addTo = (known, key, place) => { const places = known.get(key); if (places) places.push(place); else known.set(key, [place]); };
+  const closers = []; const starts = new Map();
+  const startsWith = (marker, tabs, closing) => {
+    const key = `${closing}${tabs}${marker.length}`;
+    if (!starts.has(key)) {
+      const known = new Map(); starts.set(key, known);
+      for (const { line, body, joined } of closers) {
+        const from = tabs ? /^\t*/.exec(line)[0].length : 0; const to = from + marker.length;
+        if (line.lastIndexOf(closing) >= to) addTo(known, line.slice(from, to), { body, to: joined ? body : body + to, glued: true });
+      }
+    }
+    return starts.get(key).get(marker) || [];
+  };
   const bodyEnd = (from, marker, tabs, closing) => {
     if (!markerLines) {
-      markerLines = [new Map(), new Map(), new Map(), new Map()]; let at = 0; let joined = null;
-      const mark = (line, place, index = 0) => [line, line.replace(/^\t+/, '')].forEach((key, tabbed) => { const known = markerLines[index + tabbed]; const places = known.get(key); if (places) places.push(place); else known.set(key, [place]); });
+      markerLines = [new Map(), new Map()]; let at = 0; let joined = null;
+      const mark = (line, place) => [line, line.replace(/^\t+/, '')].forEach((key, tabbed) => addTo(markerLines[tabbed], key, place));
       for (const line of text.split('\n')) {
         const bare = line.replace(/\r$/, ''); const place = { body: at, to: at + line.length }; at += line.length + 1;
         // Lines a backslash joins are one line to a body the shell fills in, so its marker may be split over them.
         const goesOn = /(?<!\\)(?:\\\\)*\\$/.test(bare);
-        if (joined) { joined.line += goesOn ? bare.slice(0, -1) : bare; if (!goesOn) { mark(joined.line, { body: joined.body, to: place.to }); joined = null; } } else if (goesOn) joined = { line: bare.slice(0, -1), body: place.body };
-        mark(bare, place); const glued = bare.indexOf(')'); if (glued > 0) mark(bare.slice(0, glued), { body: place.body, to: place.body + glued, glued: true }, 2);
+        if (joined) { joined.line += goesOn ? bare.slice(0, -1) : bare; if (!goesOn) { mark(joined.line, { body: joined.body, to: place.to }); closers.push({ line: joined.line, body: joined.body, joined: true }); joined = null; } } else if (goesOn) joined = { line: bare.slice(0, -1), body: place.body };
+        mark(bare, place); if (/[)}]/.test(bare)) closers.push({ line: bare, body: place.body });
       }
+      closers.sort((one, two) => one.body - two.body);
     }
-    const next = index => {
-      const places = markerLines[index].get(marker) || []; let low = 0; let high = places.length;
+    const next = places => {
+      let low = 0; let high = places.length;
       while (low < high) { const middle = (low + high) >> 1; if (places[middle].body < from) low = middle + 1; else high = middle; }
       return places[low] || null;
     };
-    const whole = next(tabs ? 1 : 0); const glued = closing ? next(tabs ? 3 : 2) : null;
+    const whole = next(markerLines[Number(tabs)].get(marker) || []); const glued = closing ? next(startsWith(marker, tabs, closing)) : null;
     return glued && (!whole || glued.body < whole.body) ? glued : whole;
   };
   const cutBody = (from, body, to, fills, opener = null, heredoc = null) => {
@@ -208,7 +226,7 @@ function shellLayout(text, { powershell = false, prose = false, tight = false } 
       if (!quote && !glued && !powershell && !HOLDS_TEXT[kind]) {
         SUBSCRIPT.lastIndex = at;
         if (lead && part !== 'pattern' && SUBSCRIPT.test(text)) { glued = true; enter('[', at); at = SUBSCRIPT.lastIndex - 1; glued = true; continue; }
-        if (run === '[[' && led) testing = true; else if (run === ']]') testing = false;
+        if (run === '[[' && !testing && (led || NAMES_TEST.test(text.slice(Math.max(0, at - 128), at)))) testing = 1; else if (run === ']]' && testing === 1) testing = 0;
         if (part === 'word') { if (run === 'in' && text.slice(current.at, at).trim()) Object.assign(current, { part: 'pattern', begun: false }); }
         else if (run === 'esac' && current && (part === 'pattern' ? !current.begun : led)) cases.pop();
         else if (run === 'case' && part !== 'pattern' && (led || NAMES_COPROC.test(text.slice(Math.max(0, at - 64), at)))) cases.push({ part: 'word', at: at + run.length, begun: false, groups: 0 });
@@ -298,7 +316,7 @@ function shellLayout(text, { powershell = false, prose = false, tight = false } 
     if (singles.test(char) || doubles.test(char)) { open(singles.test(char) ? "'" : '"', at); continue; }
     if (char === '\n' && broken) { broken = false; either ??= at + 1; }
     if (char === '\n' && kind !== '((') for (const { marker, tabs, fills, plain, from, to } of waiting.splice(0)) {
-      const end = marker === null ? null : bodyEnd(at + 1, marker, tabs, kind === '(');
+      const end = marker === null ? null : bodyEnd(at + 1, marker, tabs, CLOSES[kind]);
       if (!end || end.to >= spanEnd) { endless ??= { from: at + 1, fills }; break; }
       cutBody(at + 1, end.body, end.to, fills, null, { from, to, tabs, plain: plain && !end.glued }); at = end.to - (end.glued ? 1 : 0);
     }
@@ -318,10 +336,11 @@ function shellLayout(text, { powershell = false, prose = false, tight = false } 
     }
     if (!powershell && char === '(') {
       const before = text[at - 1];
-      if (glued && before === '=' && !HOLDS_TEXT[kind]) { enter('=(', at); continue; }
+      if (glued && before === '=' && !HOLDS_TEXT[kind] && !testing) { enter('=(', at); continue; }
       if (/[<>]/.test(before || '') && kind !== '((') { enter('(', at); continue; }
-      if (before === '(' && !HOLDS_TEXT[kind]) { enter('((', at); continue; }
+      if (before === '(' && !HOLDS_TEXT[kind] && !testing) { enter('((', at); continue; }
     }
+    if (testing) testing = Math.max(1, testing + (char === '(' ? 1 : char === ')' ? -1 : 0));
     // Its commands end at ;; and the like, but for one in brackets of their own (`for ((;;))`).
     if (part === 'body' && char === '(') current.groups += 1;
     else if (part === 'body' && char === ')' && current.groups > 0) current.groups -= 1;
@@ -347,7 +366,8 @@ function shellLayout(text, { powershell = false, prose = false, tight = false } 
 // takes a name in any case, and the first reads the lines behind it.
 const DROPS = /\$[({[]|!(?![ \n]|$)|(?:^|[\n\u2028\u2029])\^|[\x00-\x09\x0b-\x1f\x7f]/;
 const PLAIN = String.raw`(?:[\w.,:=+/%@~*? -]|\\[^\n]|\$(?=\w)|'[^'\n]*'|"(?:[^"\\$${'`'}\n]|[\\$](?=\w))*")*`;
-const CMDLET_VERBS = 'Add|Approve|Assert|Backup|Block|Checkpoint|Clear|Close|Compare|Complete|Compress|Confirm|Connect|Convert|Copy|Debug|Deny|Deploy|Disable|Disconnect|Dismount|Edit|Enable|Enter|Exit|Expand|Export|Find|Foreach|Format|Get|Grant|Group|Hide|Import|Initialize|Install|Invoke|Join|Limit|Lock|Measure|Merge|Mount|Move|New|Open|Optimize|Out|Pop|Protect|Publish|Push|Read|Receive|Redo|Register|Remove|Rename|Request|Reset|Resize|Resolve|Restart|Restore|Resume|Revoke|Save|Search|Select|Send|Set|Show|Skip|Sort|Split|Start|Step|Stop|Submit|Suspend|Switch|Sync|Tee|Test|Trace|Unblock|Undo|Uninstall|Unlock|Unprotect|Unpublish|Unregister|Update|Use|Wait|Watch|Where|Write';
+// The verbs Get-Verb lists (PowerShell 7.7), and those that Windows' and PowerShell's own cmdlets use beside them.
+const CMDLET_VERBS = 'Add|Approve|Assert|Backup|Block|Build|Checkpoint|Clear|Close|Compare|Complete|Compress|Confirm|Connect|Convert|ConvertFrom|ConvertTo|Copy|Debug|Deny|Deploy|Disable|Disconnect|Dismount|Edit|Enable|Enter|Exit|Expand|Export|Find|Format|Get|Grant|Group|Hide|Import|Initialize|Install|Invoke|Join|Limit|Lock|Measure|Merge|Mount|Move|New|Open|Optimize|Out|Ping|Pop|Protect|Publish|Push|Read|Receive|Redo|Register|Remove|Rename|Repair|Request|Reset|Resize|Resolve|Restart|Restore|Resume|Revoke|Save|Search|Select|Send|Set|Show|Skip|Split|Start|Step|Stop|Submit|Suspend|Switch|Sync|Test|Trace|Unblock|Undo|Uninstall|Unlock|Unprotect|Unpublish|Unregister|Update|Use|Wait|Watch|Write|Apply|BackupToAAD|BackupToMSA|Delete|Flush|ForEach|Foreach|Sort|Tee|Where';
 const NOT_BASH = String.raw`(?:\$(?![A-Z\d_]+\b)\w+(?::\w+)? *[+-]?=|(?:${CMDLET_VERBS})-[A-Z][A-Za-z\d]*(?![\w.-]))`;
 const WHOLE = new RegExp(String.raw`^ *(?:#[^'"\\${'`'}]*|${NOT_BASH}${PLAIN}(?:[;|] *${NOT_BASH}${PLAIN})*(?:; *)?)?$`);
 const OPENS = new RegExp(String.raw`^(?: *${NOT_BASH}${PLAIN}[;|])*(?! *(?:case|coproc|do|done|elif|else|esac|fi|for|function|if|in|select|then|time|until|while)\b)${PLAIN}(?:"[^"\\$${'`'}\n]*)?$`);

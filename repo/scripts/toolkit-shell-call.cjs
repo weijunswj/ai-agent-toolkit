@@ -28,7 +28,7 @@
 const os = require('node:os');
 const path = require('node:path');
 const { Onward, bashWaits, continuedReadings, documentsIn, runAt, settledReadings, settledText, splitAsShell, withEdits } = require('./toolkit-shell-layout.cjs');
-const { SHELLS, lastPart, textsRun } = require('./toolkit-shell-piped.cjs');
+const { SHELLS, expressionWords, lastPart, readsStdin, textsRun } = require('./toolkit-shell-piped.cjs');
 
 // Every tool that runs a command line. A new one goes here and in the Claude attribution hook's
 // matcher; repo/tests/toolkit-shell-call.test.cjs fails when a known command tool is missing.
@@ -661,7 +661,7 @@ function connectorTarget(args, numberFields = NUMBER_FIELDS) {
 // number of a document; what makes a script of a text in PowerShell; the place of a document, and how deep in $(...) one is looked for;
 // and the words that give a shell no script, so it reads its input, an option's value (behind SHELL_VALUE) among them.
 const LEADS = /^(?:[&{(!]|then|do|else|elif|if|while|until|time|-p|--|coproc)$/; const REDIRECTION = /^(?:\d*|\{\w+\})(?:&?>|<)/; const TAKES_FILE = /^(?:\d*|\{\w+\})&?[<>]+&?$/; const NUMBERS = /^(?:\d+|\{\w+\})$/;
-const MAKES_SCRIPT = /scriptblock\]::create$|(?:invokescript|newscriptblock)$/i; const READS_INPUT = /^\/(?:dev\/(?:stdin|fd\/)|proc\/)/; const UNTOLD = '<<#'; const PLACE = /__here(?:doc|str)_\d+__/g; const MOST_PLACE_DEPTH = 8; const MOST_SCRIPT_DEPTH = 2; const GIVES_NO_SCRIPT = /^(?:[-+<>&\d}]|__heredoc_|\/dev\/|\/proc\/)/; const SHELL_VALUE = /^(?:[-+][A-Za-z]*[oO]|--rcfile|--init-file|-ep|-executionpolicy)$/i;
+const MAKES_SCRIPT = /scriptblock\]::create$|(?:invokescript|newscriptblock)$/i; const UNTOLD = '<<#'; const PLACE = /__here(?:doc|str)_\d+__/g; const MOST_PLACE_DEPTH = 8; const MOST_SCRIPT_DEPTH = 2; const GIVES_NO_SCRIPT = /^(?:[-+<>&\d}]|__heredoc_|\/dev\/|\/proc\/)/; const SHELL_VALUE = /^(?:[-+][A-Za-z]*[oO]|--rcfile|--init-file|-ep|-executionpolicy)$/i;
 // What a refusal says beside its reason when what it refuses is a command of a document's text (`document` on the command).
 const DOCUMENT_READ = 'It stands in the text of a document (a here-document or a here-string), which Toolkit read as commands, since a shell may run it or Toolkit cannot tell that none does. If it is only text, give that one document a command of its own, such as one that saves it to a file.';
 // The documents of a text that its commands may run (a Set of their places): each with a shell on its line, each heredoc where a shell
@@ -690,8 +690,10 @@ function documentsRun(source, places, shells) {
         if ((redirects || isNumber(at)) && skips(at)) at += redirects && TAKES_FILE.test(words[at]) ? 1 : 0;
         else if (!isHeredoc(words[at]) && (own.length || !LEADS.test(words[at]))) { own.push(words[at]); flags.push(expanding[at]); }
       }
-      const { script = '', words: left } = unwrap({ words: own, expanding: flags }, RUNNERS); const [program = '', ...rest] = [...script.split(/\s+/).filter(Boolean), ...left]; const shell = SHELLS.test(program) || (/^(?:\.|source)$/.test(program) && rest.some(word => READS_INPUT.test(word)));
-      found.runs ||= shell || MAKES_SCRIPT.test(program); found.reads ||= shell && (rest.every((word, at) => GIVES_NO_SCRIPT.test(word) || SHELL_VALUE.test(rest[at - 1] || '')) || (depth < MOST_SCRIPT_DEPTH && scriptReads(program, rest, depth)));
+      // What env splits (-S) is env's own words again, with those behind it.
+      let read = unwrap({ words: own, expanding: flags }, RUNNERS); for (let turns = 0; read.script !== undefined && turns < MOST_SCRIPT_DEPTH; turns += 1) read = unwrap({ words: ['env', ...shellCommands(read.script, { braces: braceBudget(read.script) }).flatMap(one => one.words), ...read.words], expanding: [] }, RUNNERS);
+      const [program = '', ...rest] = read.script === undefined ? read.words : ['sh']; const says = readsStdin([program, ...rest]); const shell = SHELLS.test(program) || says;
+      found.runs ||= shell || MAKES_SCRIPT.test(program); found.reads ||= says || shell && (rest.every((word, at) => GIVES_NO_SCRIPT.test(word) || SHELL_VALUE.test(rest[at - 1] || '')) || (depth < MOST_SCRIPT_DEPTH && scriptReads(program, rest, depth)));
     }
     return found;
   };
@@ -925,7 +927,7 @@ function readScript(text, { powershell = false, interpolation = false, cmd = fal
 
 // The programs unwrap() reads through, with the options of each whose value is the next word, as each program's own help gives
 // them (GNU's, and macOS's and FreeBSD's where they have more). One with a ? takes its value glued on alone (`xargs -iR`, `--replace=R`), so the next word is the program or its option.
-const WRAPPERS = { nohup: [], builtin: [], call: [], winpty: [], command: [], time: ['-f','-o','--format','--output'], sudo: ['-a','-u','-g','-h','-p','-C','-T','-D','-R','-U','-r','-t','-c','--user','--group','--host','--prompt','--close-from','--command-timeout','--chdir','--chroot','--other-user','--role','--type','--login-class','--auth-type'], doas: ['-u','-a'], nice: ['-n','--adjustment'], timeout: ['-k','-s','--kill-after','--signal'], env: ['-u','--unset','-C','--chdir','-a','--argv0','--env0-from','-P','-L','-U'], xargs: ['-I','-J','-R','-S','-L','-n','-P','-d','-E','-s','-a','-i?','-l?','-e?','--max-args','--max-procs','--delimiter','--process-slot-var','--max-chars','--arg-file'], exec: ['-a'] };
+const WRAPPERS = { nohup: [], builtin: [], call: [], winpty: [], command: [], time: ['-f','-o','--format','--output'], sudo: ['-a','-u','-g','-h','-p','-C','-T','-D','-R','-U','-r','-t','-c','--user','--group','--host','--prompt','--close-from','--command-timeout','--chdir','--chroot','--other-user','--role','--type','--login-class','--auth-type'], doas: ['-u','-a'], nice: ['-n','--adjustment'], timeout: ['-k','-s','--kill-after','--signal'], env: ['-u','--unset','-C','--chdir','-a','--argv0','--env0-from','-P','-L','-U'], xargs: ['-I','-J','-R','-S','-L','-n','-P','-d','-E','-s','-a','-i?','-l?','-e?','--max-args','--max-procs','--delimiter','--process-slot-var','--max-chars','--arg-file'], exec: ['-a'] }; const ENV_SPLITS = /^-(?:[iv0]*S|-s)/;
 // More of them, which only a document's reading and the launch check read through (toolkit-host-launch.cjs).
 const RUNNERS = Object.freeze({ ...WRAPPERS, setsid: [], stdbuf: ['-i', '-o', '-e', '--input', '--output', '--error'], ionice: ['-c', '-n', '--class', '--classdata'], watch: ['-n', '-q', '-s', '--interval', '--equexit', '--shotsdir'] });
 // Whether `word` is `long`, written out or shortened as GNU programs take it (`--sig` is --signal), its value glued on or not.
@@ -1236,7 +1238,8 @@ function readCommands(text, depth, context) {
       }
       if (hashValue) continue;
     }
-    if (unwrapped.script !== undefined) { result.push(...executableCommands(unwrapped.script, depth + 1, { ...nextContext, outerExpansion: context.outerExpansion || unwrapped.scriptExpanding, movesTarget })); continue; }
+    // What env splits is env's own words again, with those behind it (`env -S 'sh -c' 'gh ...'`).
+    if (unwrapped.script !== undefined) { result.push(...executableCommands(scriptWords(['env', ...words], [false, ...expanding]).replace('env', env => `${env} ${unwrapped.script}`), depth + 1, { ...nextContext, outerExpansion: context.outerExpansion || unwrapped.scriptExpanding, movesTarget })); continue; }
     if (!words.length) { result.push({ words, expanding, allWords: command.words, sourceWords: command.words, powershell: context.powershell, docs, movesTarget, offsets: command.offsets }); continue; }
     if (/^(?:for|foreach|done|fi|esac)$/i.test(words[0])) continue;
     if (/^(?:export|unset)$/i.test(words[0]) && words.slice(1).some(word => /^GH_REPO(?:=|$)/.test(word))) movesTarget = true;
@@ -1257,9 +1260,7 @@ function readCommands(text, depth, context) {
       if (kind === 'posix' && index >= 0) while (words[scriptAt]?.startsWith('-')) { const flag = words[scriptAt++]; if (['-o','-O','--rcfile','--init-file'].includes(flag)) scriptAt++; }
       const here = kind === 'posix' ? words.findIndex(word => /^0?<<</.test(word)) : -1;
       const expression = /^(?:eval|iex|invoke-expression)$/.test(program);
-      // PowerShell's own name for that text (`iex -Command '...'`) is none of it.
-      const named = program !== 'eval' && words[1]?.length > 1 && '-command'.startsWith(words[1].toLowerCase());
-      script = expression ? words.slice(named ? 2 : 1).join(' ') : index >= 0 ? (kind === 'posix' ? words[scriptAt] : [attachedScript, ...words.slice(index + 1)].filter(Boolean).join(' ')) : here >= 0 ? words[here].replace(/^0?<<</, '') || words[here + 1] : program === 'powershell' ? words.slice(1).join(' ') : null;
+      script = expression ? expressionWords(words).join(' ') : index >= 0 ? (kind === 'posix' ? words[scriptAt] : [attachedScript, ...words.slice(index + 1)].filter(Boolean).join(' ')) : here >= 0 ? words[here].replace(/^0?<<</, '') || words[here + 1] : program === 'powershell' ? words.slice(1).join(' ') : null;
       // cmd hands a quoted word on whole, or drops its line's first and last quote: `script` is its words with no quotes,
       // cmdWords the same words with theirs, and both are read (`cmd /c bash -c "npx claude"`, `cmd /c "cd x &" claude`).
       if (kind === 'cmd' && index >= 0) {
@@ -1347,7 +1348,7 @@ function readCommands(text, depth, context) {
     for (let at = 0; at < kept.length; at++) {
       const bare = attachedProgram(kept[at]); if (at === 0 && bare === kept[0]) continue;
       if (guardedGh(ghCommand([bare, ...kept.slice(at + 1, at + 7)]))) { result.push({ ...record, words: [bare, ...kept.slice(at + 1)], expanding: keptFlags.slice(at), hidden: true }); break; }
-      if (SHELLS.test(bare) && (/^(?:eval|iex|invoke-expression|powershell)$/.test(programName(bare)) || kept.slice(at + 1, at + 5).some(word => (/^(?:-[A-Za-z]*c[A-Za-z]*|--?command|<<<)/i.test(word) || CMD_OPTION.test(word)) && !(doubled && word.startsWith('//'))))) {
+      if (programName(bare) === 'env' && kept.slice(at + 1, at + 5).some(word => ENV_SPLITS.test(word)) || SHELLS.test(bare) && (/^(?:eval|iex|invoke-expression|powershell)$/.test(programName(bare)) || kept.slice(at + 1, at + 5).some(word => (/^(?:-[A-Za-z]*c[A-Za-z]*|--?command|<<<)/i.test(word) || CMD_OPTION.test(word)) && !(doubled && word.startsWith('//'))))) {
         result.push(...executableCommands(scriptWords([bare, ...kept.slice(at + 1)], keptFlags.slice(at)), depth + 1, { ...context, hidden: true, movesTarget })); break;
       }
     }

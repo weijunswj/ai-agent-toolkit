@@ -14,9 +14,10 @@ const SHELLS = /(?:^|[\\/])(?:bash|sh|zsh|dash|ksh|pwsh|powershell|cmd|eval|invo
 // A shell that reads its script from what is piped to it: no script option and no file named. PowerShell's
 // `-Command -` leaves the `-` alone, and Windows PowerShell's other options stand without its name.
 // cmd and PowerShell told to read their input by its name read it too.
-const READS_STDIN = /^(?:-.*|\+[A-Za-z]+|\/dev\/(?:stdin|fd\/0)|\/proc\/self\/fd\/0)$/;
-// What names it to bash, after which every word is an argument of the script: -s, or its file.
-const SAYS_STDIN = /^(?:-[A-Za-z]*s[A-Za-z]*|\/dev\/(?:stdin|fd\/0)|\/proc\/self\/fd\/0)$/;
+const INPUT_FILE = String.raw`\/dev\/(?:stdin|fd\/\d+)|\/proc\/[^/]+\/fd\/\d+`;
+const READS_STDIN = new RegExp(`^(?:-.*|\\+[A-Za-z]+|${INPUT_FILE})$`);
+// What names it to bash, after which every word is an argument of the script: -s, or the file of an input.
+const SAYS_STDIN = new RegExp(`^(?:-[A-Za-z]*s[A-Za-z]*|${INPUT_FILE})$`);
 const POSIX_NAME = /^(?:bash|sh|zsh|dash|ksh)$/;
 // The options of bash, and of PowerShell, whose value is the next word.
 const POSIX_VALUE = /^(?:[-+][A-Za-z]*[oO]|--rcfile|--init-file)$/;
@@ -25,6 +26,23 @@ const CMD_OPTION = /^(?:\/{1,2}[a-z](?::[^\s/]*)?)+$/i;
 // cmd runs a command and reads no input only with /c, /k or /r, glued behind other options or not; any other word it
 // leaves alone (`cmd foo` reads its input).
 const CMD_RUNS_SCRIPT = /^(?:\/{1,2}[a-z](?::[^\s/]*)?)*\/{1,2}[ckr]/i;
+// PowerShell's own command for running a text, which bash has none of (`inBash`, below), and its options: a value is glued on behind a
+// colon, or is the next word of one that takes any. Every other option is a switch, or none it has, and then it runs nothing.
+const ONLY_POWERSHELL = /^(?:iex|invoke-expression)$/;
+const OPTION = /^[-\u2013-\u2015]([A-Za-z]+)(?:(:)(.*))?$/s;
+const TAKES_VALUE = ['erroraction', 'warningaction', 'informationaction', 'progressaction', 'errorvariable', 'warningvariable', 'informationvariable', 'outvariable', 'outbuffer', 'pipelinevariable'];
+const TAKES_VALUE_SHORT = /^(?:ea|wa|infa|proga|ev|wv|iv|ov|ob|pv)$/;
+// The words of the text that eval or iex runs, without the options before it. Bash's eval has none but --.
+function expressionWords([program, ...words]) {
+  const named = ONLY_POWERSHELL.test(lastPart(program).replace(/\.exe$/, ''));
+  for (let at = 0; at < words.length; at += 1) {
+    if (words[at] === '--') return words.slice(at + 1);
+    const [, name = '', colon, glued = ''] = (named && OPTION.exec(words[at])) || []; const option = name.toLowerCase();
+    if (!option) return words.slice(at);
+    if ('command'.startsWith(option)) { if (glued) return [glued, ...words.slice(at + 1)]; } else if (colon ? !glued : TAKES_VALUE_SHORT.test(option) || TAKES_VALUE.some(one => one.startsWith(option))) at += 1;
+  }
+  return [];
+}
 function readsStdin(words) {
   const [shell = ''] = words;
   if (shell === '-' && words.length === 1) return true;
@@ -32,6 +50,7 @@ function readsStdin(words) {
   if (/^(?:\.|source)$/.test(shell)) return SAYS_STDIN.test(words[1] || '') && !words[1].startsWith('-');
   if (!SHELLS.test(shell) && !shell.startsWith('-')) return false;
   const name = lastPart(shell).replace(/\.exe$/, '');
+  if (ONLY_POWERSHELL.test(name)) return expressionWords(words).every(word => READS_STDIN.test(word));
   if (name === 'cmd' && !words.slice(1).some(word => CMD_RUNS_SCRIPT.test(word))) return true;
   const posix = POSIX_NAME.test(name);
   for (let at = shell.startsWith('-') ? 0 : 1; at < words.length; at += 1) {
@@ -41,8 +60,6 @@ function readsStdin(words) {
   }
   return true;
 }
-// PowerShell's own command for running a text, which bash has none of (`inBash`, below).
-const ONLY_POWERSHELL = /^(?:iex|invoke-expression)$/;
 const PRINTS_WORDS = /^(?:echo|printf|write-output|write-host)$/i;
 // The scripts a command prints into a shell (`echo 'claude -p x' | bash`), past the programs between them, one a
 // program writes to (`tee >(bash)`) among them: each printed word, since printf's first is its format, and all of
@@ -111,4 +128,4 @@ function* textsRun(texts, shell, read, { waits = false, inBash = false } = {}) {
   }
 }
 
-module.exports = Object.freeze({ SHELLS, lastPart, pipedScripts, textsRun });
+module.exports = Object.freeze({ SHELLS, expressionWords, lastPart, pipedScripts, readsStdin, textsRun });

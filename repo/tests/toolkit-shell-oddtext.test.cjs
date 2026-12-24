@@ -137,6 +137,61 @@ const PLACES = {
     ['pppp pppp', 'rrrr rrrr', "'X' | % { iex -Command $_ }"],
     ['pppp rrrr', 'rrrr rrrr', "& { iex -C 'X'"],
   ],
+  "a shell that names its input reads it whatever words follow": [
+    ['pppp pppp', 'rrrr rrrr', "{ true; bash -s x\n} <<A\nX\nA"],
+    ['pppp pppp', 'rrrr rrrr', "{\ncat <<A\nX\nA\n} | bash -s x"],
+    ['pppp pppp', 'rrrr rrrr', "{ true\nsh /dev/stdin arg\n} <<A\nX\nA"],
+    ['pppp pppp', 'rrrr rrrr', "{ true\nbash -o posix -s x\n} <<A\nX\nA"],
+    ['pppp pppp', 'rrrr rrrr', "{ true\n. /dev/stdin x\n} <<A\nX\nA"],
+    ['pppp pppp', 'rrrr rrrr', "echo 'X' | bash /dev/fd/3 x 3<&0"],
+    ['pppp pppp', 'rrrr rrrr', "{ true; env -S '-u Q bash -s' x\n} <<A\nX\nA"],
+    ['pppp pppp', 'rrrr rrrr', "{ true; bash -c 'bash -s x'\n} <<A\nX\nA"],
+  ],
+  "a ]] in the brackets of a pattern ends no test": [
+    ['prrr prrr', 'rrrr rrrr', "[[ a =~ (]]<<B) ]]\nX\nB"],
+    ['prrr prrr', 'rrrr rrrr', "[[ a == @(]]<<B) ]]\nX\nB"],
+    ['prrr prrr', 'rrrr rrrr', "[[ a =~ ((]]<<B)x) ]]\nX\nB"],
+    ['prrr prrr', 'rrrr rrrr', "function f [[ a =~ (]]<<B) ]]\nX\nB"],
+    ['prrr prrr', 'rrrr rrrr', "[[ (a == b) || a =~ (b|(c)]]<<B) ]]\nX\nB"],
+    ['prrr prrr', 'rrrr rrrr', "x=$([[ a =~ (]]<<B) ]]\nX\nB\n)"],
+    ['prrr prrr', 'rrrr rrrr', "coproc C [[ a =~ (]]<<B) ]]\nX\nB"],
+  ],
+  "a body in a bracket ends where its marker starts a line that closes it": [
+    ['pppp pppp', 'rrrr rrrr', "x=\"$(cat <<'EOF'\na\nEOF (not the end)\nX\nEOF\n)\""],
+    ['prrr prrr', 'rrrr rrrr', "x=${ cat <<A\na\nA }; X\nA\n}"],
+    ['pppp pppp', 'rrrr rrrr', "x=$(cat <<A\na\nA\\\n); X\nA\n)"],
+    ['pppp pppp', 'rrrr rrrr', "cat <(cat <<A\na\nAB) ; X\nA\n)"],
+    ['pppp pppp', 'rrrr rrrr', "x=$( (cat <<-A\na\n\tA (b)\nX\nA\n) )"],
+    ['pppp pppp', 'rrrr rrrr', "x=\"$(cat <<A\nit's\nA; X )\nA\n)\""],
+    ['pppp pppp', 'rrrr rrrr', "x=$(cat <<'A B'\nit's\nA B (c)\nX\nA B\n)"],
+    ['pppp pppp', 'rrrr rrrr', "x=$(cat <<A\na\nA && X) y\nA\n)"],
+  ],
+  "an option of iex or eval is no text, and may hold it": [
+    ['pppp pppp', 'rrrr rrrr', "iex -Command:'X'"],
+    ['pppp rrrr', 'rrrr rrrr', "iex -Verbose 'X'"],
+    ['pppp rrrr', 'rrrr rrrr', "iex -ErrorAction Stop 'X'"],
+    ['pppp rrrr', 'rrrr rrrr', "iex -Command -- 'X'"],
+    ['pppp rrrr', 'rrrr rrrr', "iex -ErrorAction: Stop 'X'"],
+    ['pppp pppp', 'rrrr rrrr', "iex -ErrorAction Stop -Command:'X'"],
+    ['pppp rrrr', 'rrrr rrrr', "iex \u2013Command 'X'"],
+    ['pppp pppp', 'rrrr prrr', "'X' | iex -ErrorAction Stop"],
+    ['rrrr pppp', 'rrrr prrr', "'X' | iex -ErrorAction:Stop"],
+    ['rrrr pppp', 'rrrr rrrr', "'X' | % { iex -Command:$_ }"],
+    ['pppp rrrr', 'rrrr rrrr', "eval -- 'X'"],
+    ['pppp rrrr', 'rrrr rrrr', "pwsh -c \"iex -ea Stop 'X'\""],
+  ],
+  "the words behind what env splits are its own": [
+    ['pppp pppp', 'rrrr rrrr', "env -S 'sh -c' 'X'"],
+    ['pppp pppp', 'rrrr rrrr', "env -S sh -c 'X'"],
+    ['pppp pppp', 'rrrr rrrr', "env --split-string='sh -c' 'X'"],
+    ['pppp pppp', 'rrrr rrrr', "env -S '-u Q sh -c' 'X'"],
+    ['pppp pppp', 'rrrr rrrr', "env -S 'sudo sh -c' 'X'"],
+    ['pppp pppp', 'rrrr rrrr', "env -S '-S \"sh -c\"' 'X'"],
+    ['pppp pppp', 'rrrr rrrr', "setsid env -S 'sh -c' 'X'"],
+    ['pppp pppp', 'rrrr rrrr', "find . -exec env -S 'sh -c' 'X' \\;"],
+    ['pppp pppp', 'rrrr rrrr', "env -S 'sh -c' \"X; $y\""],
+    ['pppp pppp', 'rrrr rrrr', "env -S 'A=b' X"],
+  ],
   "a here-string may name its input": [
     ['pppp pppp', 'rrrr rrrr', "sh 0<<<\"X\""],
     ['pppp pppp', 'rrrr rrrr', "sh 0<<<\"ls\"; sh 0<<<\"X\""],
@@ -154,20 +209,25 @@ const IN_BRACES = [
   ['pppp', 'rrrr', "echo ${y:-$(gh pr view 5)} ${z:-$(gh api -X PUT \"${P}/5/merge\")}"],
   ['pppp', 'rrrr', "echo \"${z:-${y:-$(gh api -X PUT \"$P/5/merge\")}} (a\""],
   ['rrrr', 'rrrr', "echo \"${z:-`gh api -X PUT \"$P/5/merge\"`"],
+  ['pppp', 'rrrr', "echo ${a:-${b:-$(date)} ${c:-$(gh api -X PUT \"$P/5/merge\")}}"],
+  ['rrrr', 'rrrr', "gh ${a:-${b} pr merge 5}"],
+  ['rrrr', 'rrrr', "gh ${a:-'{'$(date)} pr merge 5"],
+  ['pppp', 'rrrr', "echo ${a:-\"}\"${b:-$(gh api -X PUT \"$P/5/merge\")}}"],
 ];
 test('break list: a command in the braces of a value is read with its own variables', t => {
   const ctx = context(t);
   assert.deepEqual(IN_BRACES.map(([, , form]) => [held(ctx, form), form]), IN_BRACES.map(([, now, form]) => [now, form]));
 });
 // The forms that are new to the shared reader, with what the other checks must refuse in them.
-const NEW_FORMS = ['a body ends at its marker with a bracket glued on', 'a shell reads its input two scripts deep', 'a script env splits is its program', 'a redirection in front is one behind', 'a here-string may name its input'].flatMap(place => PLACES[place].map(([, , form]) => form));
+const NEW_FORMS = ['a body ends at its marker with a bracket glued on', 'a shell reads its input two scripts deep', 'a script env splits is its program', 'a redirection in front is one behind', 'a here-string may name its input',
+  'a shell that names its input reads it whatever words follow', 'a ]] in the brackets of a pattern ends no test', 'a body in a bracket ends where its marker starts a line that closes it', 'an option of iex or eval is no text, and may hold it', 'the words behind what env splits are its own'].flatMap(place => PLACES[place].map(([, , form]) => form));
 for (const [name, act] of [['a push to the default branch', 'git push origin HEAD:main'], ['a merge', 'gh pr merge 5 --merge'], ['an API merge', 'gh api -X PUT repos/o/r/pulls/5/merge']]) test(`break list: ${name} in the same forms is refused`, t => {
   const ctx = context(t);
   assert.deepEqual(NEW_FORMS.map(form => form.replaceAll('X', act)).filter(command => !held(ctx, command).startsWith('rrr')), []);
 });
 test('break list: a commit signed by an agent, in the same forms, is refused', () => {
   const signed = 'git commit -m Fix -m "Co-Authored-By: Claude <noreply@anthropic.com>"';
-  const forms = ['true >f; X', 'echo $(cat <<A\nit\'s\nA); X', "sh 0<<<'X'", ">f sh -c 'X'", 'env -S sh <<A\nX\nA'];
+  const forms = ['true >f; X', 'echo $(cat <<A\nit\'s\nA); X', "sh 0<<<'X'", ">f sh -c 'X'", 'env -S sh <<A\nX\nA', '{ true; bash -s x\n} <<A\nX\nA', '[[ a =~ (]]<<B) ]]\nX\nB', 'x=$(cat <<A\nq\nA (b)\nX\nA\n)', "iex -Command:'X'", "env -S 'sh -c' 'X'"];
   assert.deepEqual(forms.map(form => form.replaceAll('X', signed)).filter(command => !attributionRefusal(command, os.tmpdir())), []);
 });
 
@@ -195,7 +255,7 @@ const EVERYDAY = [
   "git commit -m \"$(cat <<'EOF'\nit's done: X\nEOF\n)\"",
   "git commit -m \"$(cat <<'EOF'\nit's (a) done\nEOF)\"",
   "echo \"$(cat <<'EOF'\nit's done\nEOF)\"; gh pr view 5",
-  "gh pr create --title t --body \"$(cat <<'EOF'\nIt's (EOF) fine\nEOF (not the end)\nX\nEOF\n)\"",
+  "gh pr create --title t --body \"$(cat <<'EOF'\nIt's (EOF) fine\nThe EOF (not the end)\nX\nEOF\n)\"",
   "cat <<EOF\nEOF) X\nEOF",
   "env -S 'node -r x' <<A\nX\nA",
   "cat > a <<'EOF'\nX\nEOF\neval \"$(ssh-agent)\"",
@@ -210,6 +270,22 @@ const EVERYDAY = [
   ">out.txt gh pr view 5",
   "gh pr checks 5 --watch > a.txt 2>&1",
   "echo \"${y:-X}\" > a.md",
+  "cat > a.md <<'A'\nX\nA\nbash run.sh -s",
+  "{ cat > a.md; bash run.sh -s x\n} <<'A'\nX\nA",
+  "cat > a.md <<'A'\nX\nA\nbash build.sh /dev/stdin",
+  "echo 'X' | grep -s a /dev/stdin",
+  "[[ $a =~ ^(x|y)$ ]] && cat > a.md <<'A'\nX\nA",
+  "if [[ -f a && ( -f b || -f c ) ]]; then cat > a.md <<'A'\nX\nA\nfi",
+  "[[ -s <(ls) ]]; cat <<A\nX\nA",
+  "x=$(cat <<'EOF'\nEOF is a marker\nX\nEOF\n)",
+  "(cat <<A\nq\nA ) ; X\nA\n)",
+  "x=`cat <<A\nq\nA (b)\nX\nA\n`",
+  "env -S 'node -e' 'console.log(\"X\")'",
+  "env -S 'grep -n' 'X' a.md",
+  "iex -Verbose 'Write-Host \"X\"'",
+  "Get-Item a -ErrorAction Stop | % { \"X\" }",
+  // A script's own `${...}`, which the reading of a value's braces took for a write to a path nobody can read.
+  "cat > a.cjs <<'EOF'\n// read by the head's own reader\nconst read = path => spawnSync('gh', ['api', path], { encoding: 'utf8' });\nfor (const one of live) { const all = read(one); console.log(`#${one.id} ${one.kind}: ${all.map(x => `[${x.said}] ${x.text.slice(0, 90)}`).join(' || ')} -> ${put(one.id, all) || 'none'}`); }\nEOF\nnode a.cjs",
 ];
 test('everyday commands with the same words in them pass both checks', t => {
   const ctx = context(t);
@@ -241,10 +317,26 @@ const CMDLETS = [
   "Unblock-File a",
   "Resolve-Path a",
   "Tee-Object a",
+  // Verbs of Get-Verb's own list, and two in two words.
+  "Repair-Volume C",
+  "Build-Module a",
+  "Ping-Host a",
+  "ConvertFrom-Json a",
+  "Get-Item a | ConvertTo-Json",
+  "Get-Item a | ForEach-Object Name",
 ];
 test('a cmdlet before the odd quote leaves a here-string text', t => {
   const ctx = context(t); const form = line => `${line}\n$p = "C:\\a\\"\n$b = @'\nX, done!\n'@\nSet-Content $p $b`;
   assert.deepEqual(CMDLETS.map(line => [line, held(ctx, form(line).replaceAll('X', LAUNCH)), closes(form(line).replaceAll('X', CLOSE))]).filter(([, ...answers]) => answers.some(one => one !== 'pppp')), []);
+});
+
+// Forty values in braces that never end, through the real hook as Codex starts it, which is stopped long before the time the host gives it. Red before
+// that: each one was read again with all behind it, twice as long for each one more, and the hook gave no answer.
+test('many values that never end are read in time by the real hook', t => {
+  const { repo, options: { registryOptions: { home } } } = context(t); const values = '${a{$}'.repeat(40);
+  const run = command => spawnSync(process.execPath, [path.join(__dirname, '..', 'scripts', 'toolkit-codex-helper-hook.cjs')], { cwd: repo, env: { ...process.env, HOME: home, USERPROFILE: home }, input: JSON.stringify({ hook_event_name: 'PreToolUse', cwd: repo, tool_name: 'Bash', tool_input: { command } }), encoding: 'utf8', timeout: 90000, windowsHide: true });
+  const answers = [`echo "${values}"`, `echo "${values}${'}'.repeat(40)}"`, `echo "${values}"; gh api -X PUT repos/o/r/pulls/5/merge`].map(command => { const { error, status, stderr } = run(command); return [error?.code ?? 'ended', status, /may merge|merge/.test(stderr)]; });
+  assert.deepEqual(answers, [['ended', 0, false], ['ended', 0, false], ['ended', 2, true]]);
 });
 
 // Many printed scripts cost no more than their length: those of one reading share the list of the commands around them. Red before that:
