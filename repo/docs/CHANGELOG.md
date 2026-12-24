@@ -1,5 +1,30 @@
 # Toolkit Changelog
 
+## 3.346.1
+
+### Changed
+
+- **One parked build per project:** the turn-end check asks the controller to keep one build or plan parked for the whole project, the next in lane order, however many lanes it has and also while every lane is in use. A planner's own next build counts as that one. One reviewer is still parked for each build at work or in review.
+- **Parked builds beyond that one are named once, to archive:** never the next one in lane order (a task that cannot start comes last, and none is named where the order is not known), never a reviewer, and never a chat that got its go-ahead, did any work, opened a pull request, was kept by the owner or could not be read.
+- **The reader of a typed merge approval is a module of its own**, with no change in what counts as one.
+
+### Fixed
+
+- **No second review is named while the first is at work:** when a builder hands over a new head during its review, the turn end says once that the review at work needs that head, and names no other review of that pull request. A review that gave its verdict, was stopped or was archived no longer counts as at work, and another pull request of the same builder is still named. A review with no verdict whose chat has not moved for two hours is said once to look dead, and hides no next review.
+- **A side chat's turn ends at its own last reply or tool result:** a message the app queued later no longer moves that time, which made a review that was already told to go read as not started.
+- **A plain ask to start a review is sent back though a full lane cap stands beside it:** words such as "while the builds run" no longer make it read as going past the cap, and a plain ask behind one that does go past the cap, or joined to it ("then the review", "and wake the reviewer"), is no longer let through with it.
+- **The answer to a wind-down yes names what waits at that moment:** a start made since the last turn end is left off, and one refused since is named. When the chat's transcript cannot be read, or only its newest part was, it says so even with no start to name.
+- **The hook test pack takes no broken answer as "allow":** a hook that ends well but prints half an answer, only an error text, a refusal with no reason or an answer its host would not take whole now fails its row, whatever that answer decides, and the result says which. Each answer is read as its own host reads it, a byte-order mark included. A hook ended by a signal is named by that signal, no longer as a timeout.
+- **`run --against` proves no fix by a slow hook:** a hook that says time or memory ran out, that Windows or a signal ended, or that was stopped and left a half-written file behind, no longer counts as proof that a fix works. The gate rules and the pack's README say what proves a fix for a hook that hung or ran out of time: a test that starts the real hook.
+- **Windows hook pack times are measured, never typed:** `measure-hook-pack-times.cjs` reads each family's slowest time from every full CI run of the days named and records it in `repo/contracts/ci/hook-pack-times.json`. The Windows groups are arranged anew from those times, so each stays under 90% of its budget on the slowest runner seen, with the same number of jobs and the same budget.
+- **Toolkit no longer ends an unrelated program on Windows when it stops a Codex helper process:** after asking Codex to check its settings, Toolkit could send a stop to the process number of a Codex that had already ended. Windows may have given that number to another program, which then closed with no message. The stop now goes only to a Codex that is still running.
+- **Codex plugin setup no longer calls a good install failed when the plugin list is slow:** when setup's time limit ran out while Codex was still answering its plugin list, and that answer then failed, setup reported a finished install as failed. It now reads the list once more before it decides. When that read fails, setup says so instead of showing what an older read saw. It also no longer warns that an install which had ended did not exit cleanly.
+- **Setup no longer cuts off a slow Codex plugin update half-way:** its outer time limit for this step was 3 minutes, less than the steps inside may take on a busy computer. A run cut off after the old plugin was removed left Codex without the plugin, and the next run was refused. The limit now counts every step at its own longest, about 28 minutes in all. When setup hands over to Toolkit's own folder, that hand-over's 5-minute limit now ends once the questions are shown, so it no longer cuts off the work after them.
+- **A launch or an issue close in a document that a shell is given is refused in more shapes:** in the second document on a line (`3<<A sh <<B`, one that `xargs env` or a shell named in backticks reads, one read into a variable or written to a script), in a document behind a `${x%% #*}` or a comment mark in backticks, in one inside quoted backticks, in one inside backticks nested in backticks, behind `>|f`, `<#`, a `#` that is part of a word or an escaped quote in `$'...'`, and in a PowerShell here-string behind a comment glued to a word.
+- **The second document on a line counts as commands again:** a command that writes a file from two documents on one line, the second of which names a launch or an issue close, is refused. Write it with one document per line.
+- **A document whose marker goes on over a line continuation ends where the shell ends it:** an issue close after it is refused, whatever quotes the document holds.
+- **A document that no command is seen to be given counts as commands**, as does one inside a `$(...)` nested more than eight deep.
+
 ## 3.346.0
 
 ### Added
