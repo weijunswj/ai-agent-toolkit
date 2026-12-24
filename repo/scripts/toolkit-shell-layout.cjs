@@ -154,21 +154,25 @@ function shellLayout(text, { powershell = false, prose = false, tight = false } 
   // Where every line of the text stands, by what it says, so a marker's next line is found without a walk over the body; and the
   // last place each here-string's end stands, so one that never comes is looked for once.
   let markerLines = null; const lastEnds = {};
-  const bodyEnd = (from, marker, tabs) => {
+  const bodyEnd = (from, marker, tabs, closing) => {
     if (!markerLines) {
-      markerLines = [new Map(), new Map()]; let at = 0; let joined = null;
-      const mark = (line, place) => [line, line.replace(/^\t+/, '')].forEach((key, index) => { const places = markerLines[index].get(key); if (places) places.push(place); else markerLines[index].set(key, [place]); });
+      markerLines = [new Map(), new Map(), new Map(), new Map()]; let at = 0; let joined = null;
+      const mark = (line, place, index = 0) => [line, line.replace(/^\t+/, '')].forEach((key, tabbed) => { const known = markerLines[index + tabbed]; const places = known.get(key); if (places) places.push(place); else known.set(key, [place]); });
       for (const line of text.split('\n')) {
         const bare = line.replace(/\r$/, ''); const place = { body: at, to: at + line.length }; at += line.length + 1;
         // Lines a backslash joins are one line to a body the shell fills in, so its marker may be split over them.
         const goesOn = /(?<!\\)(?:\\\\)*\\$/.test(bare);
         if (joined) { joined.line += goesOn ? bare.slice(0, -1) : bare; if (!goesOn) { mark(joined.line, { body: joined.body, to: place.to }); joined = null; } } else if (goesOn) joined = { line: bare.slice(0, -1), body: place.body };
-        mark(bare, place);
+        mark(bare, place); const glued = bare.indexOf(')'); if (glued > 0) mark(bare.slice(0, glued), { body: place.body, to: place.body + glued, glued: true }, 2);
       }
     }
-    const places = markerLines[tabs ? 1 : 0].get(marker) || []; let low = 0; let high = places.length;
-    while (low < high) { const middle = (low + high) >> 1; if (places[middle].body < from) low = middle + 1; else high = middle; }
-    return places[low] || null;
+    const next = index => {
+      const places = markerLines[index].get(marker) || []; let low = 0; let high = places.length;
+      while (low < high) { const middle = (low + high) >> 1; if (places[middle].body < from) low = middle + 1; else high = middle; }
+      return places[low] || null;
+    };
+    const whole = next(tabs ? 1 : 0); const glued = closing ? next(tabs ? 3 : 2) : null;
+    return glued && (!whole || glued.body < whole.body) ? glued : whole;
   };
   const cutBody = (from, body, to, fills, opener = null, heredoc = null) => {
     cuts.push({ from, to, body, comment: false, fills, opener, heredoc });
@@ -284,9 +288,9 @@ function shellLayout(text, { powershell = false, prose = false, tight = false } 
     if (singles.test(char) || doubles.test(char)) { open(singles.test(char) ? "'" : '"', at); continue; }
     if (char === '\n' && broken) { broken = false; either ??= at + 1; }
     if (char === '\n' && kind !== '((') for (const { marker, tabs, fills, plain, from, to } of waiting.splice(0)) {
-      const end = marker === null ? null : bodyEnd(at + 1, marker, tabs);
+      const end = marker === null ? null : bodyEnd(at + 1, marker, tabs, kind === '(');
       if (!end || end.to >= spanEnd) { endless ??= { from: at + 1, fills }; break; }
-      cutBody(at + 1, end.body, end.to, fills, null, { from, to, tabs, plain }); at = end.to;
+      cutBody(at + 1, end.body, end.to, fills, null, { from, to, tabs, plain: plain && !end.glued }); at = end.to - (end.glued ? 1 : 0);
     }
     if (/\s/.test(char) && glued) {
       const said = text.slice(word, at); const redirects = REDIRECTS.test(said) || TARGET.test(text.slice(Math.max(0, word - 64), word));

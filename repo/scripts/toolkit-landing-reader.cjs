@@ -96,7 +96,7 @@ const HIDDEN_FIELD = /\u0001\w{0,80}\s{0,20}\(|\bmutation(?![\w-])[^{]{0,300}\{\
 const API_PART = /^(?:actions|autolinks|branches|check-runs|check-suites|collaborators|comments|commits|contents|deployments|dispatches|environments|forks|git|hooks|issues|keys|labels|merge-upstream|merges|milestones|pages|properties|pulls|releases|rulesets|statuses|tags|topics|vulnerability-alerts)$/;
 
 // Characters withHoles() gives no meaning.
-const HOLE_RUN = /[^$<>`()]+/y;
+const HOLE_RUN = /[^$<>`()}]+/y;
 // The text with every hole in place of what the shell fills in, and what stood inside each one as a
 // command of its own after it. `spans` reads a backtick pair as bash's substitution; without it a
 // backtick is PowerShell's escape and stays for the spelling readings to drop.

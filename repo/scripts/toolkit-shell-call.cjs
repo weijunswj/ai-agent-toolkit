@@ -661,7 +661,7 @@ function connectorTarget(args, numberFields = NUMBER_FIELDS) {
 // number of a document; what makes a script of a text in PowerShell; the place of a document, and how deep in $(...) one is looked for;
 // and the words that give a shell no script, so it reads its input, an option's value (behind SHELL_VALUE) among them.
 const LEADS = /^(?:[&{(!]|then|do|else|elif|if|while|until|time|-p|--|coproc)$/; const REDIRECTION = /^(?:\d*|\{\w+\})(?:&?>|<)/; const TAKES_FILE = /^(?:\d*|\{\w+\})&?[<>]+&?$/; const NUMBERS = /^(?:\d+|\{\w+\})$/;
-const MAKES_SCRIPT = /scriptblock\]::create$|(?:invokescript|newscriptblock)$/i; const READS_INPUT = /^\/(?:dev\/(?:stdin|fd\/)|proc\/)/; const UNTOLD = '<<#'; const PLACE = /__here(?:doc|str)_\d+__/g; const MOST_PLACE_DEPTH = 8; const GIVES_NO_SCRIPT = /^(?:[-+<>&\d}]|__heredoc_|\/dev\/|\/proc\/)/; const SHELL_VALUE = /^(?:[-+][A-Za-z]*[oO]|--rcfile|--init-file|-ep|-executionpolicy)$/i;
+const MAKES_SCRIPT = /scriptblock\]::create$|(?:invokescript|newscriptblock)$/i; const READS_INPUT = /^\/(?:dev\/(?:stdin|fd\/)|proc\/)/; const UNTOLD = '<<#'; const PLACE = /__here(?:doc|str)_\d+__/g; const MOST_PLACE_DEPTH = 8; const MOST_SCRIPT_DEPTH = 2; const GIVES_NO_SCRIPT = /^(?:[-+<>&\d}]|__heredoc_|\/dev\/|\/proc\/)/; const SHELL_VALUE = /^(?:[-+][A-Za-z]*[oO]|--rcfile|--init-file|-ep|-executionpolicy)$/i;
 // What a refusal says beside its reason when what it refuses is a command of a document's text (`document` on the command).
 const DOCUMENT_READ = 'It stands in the text of a document (a here-document or a here-string), which Toolkit read as commands, since a shell may run it or Toolkit cannot tell that none does. If it is only text, give that one document a command of its own, such as one that saves it to a file.';
 // The documents of a text that its commands may run (a Set of their places): each with a shell on its line, each heredoc where a shell
@@ -675,7 +675,11 @@ function documentsRun(source, places, shells) {
   // Its redirections and a document's own number are no words of its program, but what only looks like one may be an option's value
   // (`timeout 5 <<A sh`, `xargs -I '<c>' sh`), and skipped it hides the shell behind it. So the program is read three ways: without
   // each of them, without those written as one (no quote, and the number glued to its <<), and with all. A shell that one shows counts.
-  const look = ({ words, expanding, offsets }, from) => {
+  const scriptReads = (program, rest, depth) => {
+    const at = rest.findIndex(word => /^-[A-Za-z]*c[A-Za-z]*$/.test(word)); const script = /^eval$/i.test(program) ? rest.join(' ') : at < 0 ? '' : rest[at + 1];
+    return Boolean(script) && shellCommands(script, { braces: braceBudget(script) }).some(command => look(command, script, depth + 1).reads);
+  };
+  const look = ({ words, expanding, offsets }, from, depth = 0) => {
     const isNumber = at => NUMBERS.test(words[at]) && isHeredoc(words[at + 1]); const asWritten = (at, start) => from.startsWith(start, offsets[at]);
     const skipped = [() => true, at => (isNumber(at) ? asWritten(at, words[at]) && offsets[at + 1] - offsets[at] === words[at].length + 1 : asWritten(at, REDIRECTION.exec(words[at])[0])), () => false];
     const found = { runs: false, reads: false, given: words.filter(word => !/\s/.test(word)).flatMap(word => word.match(PLACE) || []) };
@@ -686,8 +690,8 @@ function documentsRun(source, places, shells) {
         if ((redirects || isNumber(at)) && skips(at)) at += redirects && TAKES_FILE.test(words[at]) ? 1 : 0;
         else if (!isHeredoc(words[at]) && (own.length || !LEADS.test(words[at]))) { own.push(words[at]); flags.push(expanding[at]); }
       }
-      const [program = '', ...rest] = unwrap({ words: own, expanding: flags }, RUNNERS).words; const shell = SHELLS.test(program) || (/^(?:\.|source)$/.test(program) && rest.some(word => READS_INPUT.test(word)));
-      found.runs ||= shell || MAKES_SCRIPT.test(program); found.reads ||= shell && rest.every((word, at) => GIVES_NO_SCRIPT.test(word) || SHELL_VALUE.test(rest[at - 1] || ''));
+      const { script = '', words: left } = unwrap({ words: own, expanding: flags }, RUNNERS); const [program = '', ...rest] = [...script.split(/\s+/).filter(Boolean), ...left]; const shell = SHELLS.test(program) || (/^(?:\.|source)$/.test(program) && rest.some(word => READS_INPUT.test(word)));
+      found.runs ||= shell || MAKES_SCRIPT.test(program); found.reads ||= shell && (rest.every((word, at) => GIVES_NO_SCRIPT.test(word) || SHELL_VALUE.test(rest[at - 1] || '')) || (depth < MOST_SCRIPT_DEPTH && scriptReads(program, rest, depth)));
     }
     return found;
   };
@@ -719,8 +723,8 @@ function documentsRun(source, places, shells) {
 // not say) reads the text as the layout scan settles it (settledText). `waits` says bash runs none of the documents (bashWaits), so
 // PowerShell alone decides which it runs. `placing` (how deep, from 1) reads one for documentsRun: what
 // stands in a $(...), a backtick span or a block with a document's place in it is given where it stands, as a group, and one too deep as a shell.
-// For bash, the text it is given is settled, so nothing in it is a comment, a backtick is no escape, $'...' is
-// a quote with escapes in it, and a span loses the escapes bash takes off.
+// For bash, the text it is given is settled, so nothing in it is a comment, a backtick is no escape, and
+// a span loses the escapes bash takes off.
 function readScript(text, { powershell = false, interpolation = false, cmd = false, uncertainShell = false, bashMayBePowershell = false, pipedOut = false, settled = '', waits = false, placing = 0, braces = braceBudget(text) } = {}) {
   const settle = (one, prose) => (settled && !cmd ? settledText(one, { powershell: powershell || (uncertainShell && settled !== 'posix'), tight: settled === 'tight', prose }) : one);
   if (!interpolation) text = settle(text, false);
@@ -812,22 +816,12 @@ function readScript(text, { powershell = false, interpolation = false, cmd = fal
   const runsGh = (prefix, body, at, end) => /\bgh\b/i.test(body) && (!DATA_COMMAND.test(programName(prefix.split(/\s/)[0])) || /\(/.test(prefix) || source[at - 1] === '@' || invoked(end));
   const emit = value => { chunks.push(value); if (prefixText.length < 64) prefixText += value.slice(0, 64 - prefixText.length); };
   const boundary = () => { prefixText = ''; };
-  // Where the $'...' of bash that opens at `from` ends, or -1 where none opens. Two $ are the shell's own number, so one opens only behind an
-  // even run of them, and a $ a backslash escapes is none of the run (`\$$'a\'b'`).
-  const ansiEnd = from => {
-    if (!asBash || source[from] !== '$' || source[from + 1] !== "'") return -1;
-    let run = from; while (source[run - 1] === '$') run -= 1; let slash = run; while (source[slash - 1] === '\\') slash -= 1;
-    if ((from - run - (run < from ? (run - slash) % 2 : 0)) % 2) return -1;
-    let end = from + 2; while (end < source.length && source[end] !== "'") end += source[end] === '\\' ? 2 : 1;
-    return end < source.length ? end : -1;
-  };
   const balanced = (start, open, close) => {
     let count = 1; let q = '';
     for (let j = start + 1; j < source.length; j++) {
       const c = source[j];
       if (q !== "'" && escapes(c)) { j++; continue; }
       if (q) { if (c === q) q = ''; continue; }
-      if (ansiEnd(j) > 0) { j = ansiEnd(j); continue; }
       if (c === '"' || c === "'" && !cmd) { q = c; continue; }
       if (c === '#' && !cmd && /[\s;&|{}()]/.test(source[j - 1] || ' ')) { while (j + 1 < source.length && source[j + 1] !== '\n') j++; continue; }
       if (c === open) count++;
@@ -879,8 +873,6 @@ function readScript(text, { powershell = false, interpolation = false, cmd = fal
     // substitution spans execute; ordinary gh words in that text remain data.
     if (interpolation) { emit(c); continue; }
     if (quote) { if (c === quote) quote = ''; emit(c); continue; }
-    const ansi = ansiEnd(i);
-    if (ansi > 0) { emit(`'${source.slice(i + 2, ansi).replace(/\\[^]/g, '_')}'`); i = ansi; continue; }
     if (c === '"' || c === "'" && !cmd) { quote = c; emit(c); continue; }
     // iex(...) and Invoke-Expression(...) run the group's string: read it as an argument.
     if (c === '(' && (powershell || uncertainShell || bashMayBePowershell) && /(?:^|[\s;&|{(=])(?:iex|invoke-expression)\s*$/i.test(chunks.slice(-24).join(''))) {
@@ -1024,6 +1016,12 @@ const DATA_COMMAND = /^(?:echo|printf|write-output|write-host|write-warning|writ
 function attachedProgram(word) { return /^-[^{]*=/.test(word) ? word : word.slice(Math.max(word.lastIndexOf('{'), word.lastIndexOf('=')) + 1); }
 // POSIX gh refuses this word too. A quoted '--%' stays data.
 function dropStopParsing(command, raw) { if (!command.words.includes('--%')) return; const keep = command.words.map((word, i) => !(word === '--%' && raw.startsWith('--%', command.offsets[i]))); if (keep.every(Boolean)) return; for (const key of ['words', 'offsets', 'expanding']) command[key] = command[key].filter((_, i) => keep[i]); }
+// A redirection before a program is the same behind it (`>f sh -c "..."`), where every reader of its words looks past it.
+function redirectsLast(command, raw) {
+  const { words, offsets } = command; const from = words.findIndex(word => !/^[A-Za-z_]\w*=/.test(word)); let to = from;
+  while (to >= 0 && to < words.length && REDIRECTION.test(words[to]) && /[\d<>&{]/.test(raw[offsets[to]])) to += TAKES_FILE.test(words[to]) ? 2 : 1;
+  if (to > from && to < words.length) for (const key of ['words', 'offsets', 'expanding']) command[key] = [...command[key].slice(0, from), ...command[key].slice(to), ...command[key].slice(from, to)];
+}
 function guardedGh(gh) { return gh && (gh.variable || gh.noun === 'api' || gh.noun === 'pr' && ['create','new','edit'].includes(gh.verb) || gh.noun === 'issue' && gh.verb === 'close'); }
 function startProcess(words, expanding, raw, offsets) {
   let target; let argument; let argumentAt; let strict = true; let movesTarget = false;
@@ -1214,7 +1212,7 @@ function readCommands(text, depth, context) {
     result.push({ words: ['gh'], expanding: [false], allWords: [], docs, movesTarget, unreadableGh: true, unreadableReason: 'This command makes a script block from text ([scriptblock]::Create or InvokeCommand), so Toolkit cannot tell what it runs and it was refused. Write the gh command out in full.', hidden: true });
   }
   for (const command of shellCommands(masked, context)) {
-    dropStopParsing(command, masked);
+    dropStopParsing(command, masked); redirectsLast(command, masked);
     if (substitutions.length) command.words = command.words.map((word, i) => word.replace(/__subword_(\d+)__/g, (_, n) => { command.expanding[i] = true; return substitutions[n]; }));
     if (context.outerExpansion) command.expanding = command.expanding.map((value,i) => value || /\$/.test(command.words[i]));
     const unwrapped = unwrap(command); let { words, expanding } = unwrapped;
@@ -1257,9 +1255,9 @@ function readCommands(text, depth, context) {
       const attachedScript = kind !== 'posix' && index >= 0 ? scriptOption.exec(words[index])[1] || '' : '';
       let scriptAt = index + 1;
       if (kind === 'posix' && index >= 0) while (words[scriptAt]?.startsWith('-')) { const flag = words[scriptAt++]; if (['-o','-O','--rcfile','--init-file'].includes(flag)) scriptAt++; }
-      const here = kind === 'posix' ? words.findIndex(word => word.startsWith('<<<')) : -1;
+      const here = kind === 'posix' ? words.findIndex(word => /^0?<<</.test(word)) : -1;
       const expression = /^(?:eval|iex|invoke-expression)$/.test(program);
-      script = expression ? words.slice(1).join(' ') : index >= 0 ? (kind === 'posix' ? words[scriptAt] : [attachedScript, ...words.slice(index + 1)].filter(Boolean).join(' ')) : here >= 0 ? words[here].slice(3) || words[here + 1] : program === 'powershell' ? words.slice(1).join(' ') : null;
+      script = expression ? words.slice(1).join(' ') : index >= 0 ? (kind === 'posix' ? words[scriptAt] : [attachedScript, ...words.slice(index + 1)].filter(Boolean).join(' ')) : here >= 0 ? words[here].replace(/^0?<<</, '') || words[here + 1] : program === 'powershell' ? words.slice(1).join(' ') : null;
       // cmd hands a quoted word on whole, or drops its line's first and last quote: `script` is its words with no quotes,
       // cmdWords the same words with theirs, and both are read (`cmd /c bash -c "npx claude"`, `cmd /c "cd x &" claude`).
       if (kind === 'cmd' && index >= 0) {
