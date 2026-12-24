@@ -21,6 +21,8 @@ const MINUTE = 60 * 1000;
 const HOUR = 60 * MINUTE;
 // A process number that names a program this account may not signal: Windows' own System, Linux's first program.
 const PROTECTED_PID = process.platform === 'win32' ? 4 : 1;
+// A number above any a system gives out. One that a program had until a moment ago can be another program's by now.
+const NO_PROGRAM = 2 ** 31 - 4;
 const EVIDENCE = 'update.lock.displaced.00000000-0000-0000-0000-000000000000';
 
 function folder(t) {
@@ -93,7 +95,6 @@ test('a lock is taken only when the program that took it is gone', async (t) => 
   const crashedHub = folder(t);
   const crashed = await session(t, crashedHub);
   const left = { ...dated(read(lockIn(crashedHub)), HOUR), pid: other.pid };
-  const deadPid = crashed.pid;
   await crashed.end();
   const liveHub = folder(t);
   await session(t, liveHub);
@@ -127,10 +128,10 @@ test('a lock is taken only when the program that took it is gone', async (t) => 
   row('displaced lock', 'left by a crashed session whose number another program has', 'taken', LIVE, () => take(hubWith([[EVIDENCE, left, HOUR]])));
 
   // No program has the number.
-  row('no program', 'a crashed session', 'taken', 'taken', () => take(hubWith([['update.lock', { ...left, pid: deadPid }, 0]])));
-  row('no program', 'with a live session\'s recovery record', LIVE, LIVE, () => take(hubWith([['update.lock', { ...left, pid: deadPid }, 0], ['update.lock.recovery', live, 0]])));
-  row('no program', 'with a live session\'s displaced lock', LIVE, LIVE, () => take(hubWith([['update.lock', { ...left, pid: deadPid }, 0], [EVIDENCE, live, 0]])));
-  row('no program', 'with a displaced lock that names no number', UNKNOWN, UNKNOWN, () => take(hubWith([['update.lock', { ...left, pid: deadPid }, 0], [EVIDENCE, '{', 0]])));
+  row('no program', 'a crashed session', 'taken', 'taken', () => take(hubWith([['update.lock', { ...left, pid: NO_PROGRAM }, 0]])));
+  row('no program', 'with a live session\'s recovery record', LIVE, LIVE, () => take(hubWith([['update.lock', { ...left, pid: NO_PROGRAM }, 0], ['update.lock.recovery', live, 0]])));
+  row('no program', 'with a live session\'s displaced lock', LIVE, LIVE, () => take(hubWith([['update.lock', { ...left, pid: NO_PROGRAM }, 0], [EVIDENCE, live, 0]])));
+  row('no program', 'with a displaced lock that names no number', UNKNOWN, UNKNOWN, () => take(hubWith([['update.lock', { ...left, pid: NO_PROGRAM }, 0], [EVIDENCE, '{', 0]])));
   // Kept for an ordinary account, which may not signal it, and for one that may.
   row('no program', 'a new lock whose number may not be signalled', 'kept', 'kept', () => take(hubWith([['update.lock', dated({ ...left, pid: PROTECTED_PID }, MINUTE), MINUTE]])).slice(0, 4));
 
@@ -183,7 +184,6 @@ test('a marker holds others off only while the program that wrote it may still r
   const crashedHub = folder(t);
   const crashed = await mover(t, crashedHub);
   const left = { ...dated(read(marker.markerPath(crashedHub)), HOUR), pid: other.pid };
-  const deadPid = crashed.pid;
   await crashed.end();
   const liveHub = folder(t);
   await mover(t, liveHub);
@@ -219,8 +219,8 @@ test('a marker holds others off only while the program that wrote it may still r
     'no time to wait: a crashed update whose number a system program has': ['goes on', 'goes on', () => reads(system, HOUR, 0)],
     'no time to wait: an update that has just begun': ['waits', 'waits', () => reads(live, 0, 0)],
     'no time to wait: a new marker being written': ['waits', 'waits', () => reads('{', 0, 0)],
-    'no program: a crashed update': ['goes on', 'goes on', () => reads({ ...left, pid: deadPid }, 0)],
-    'no program: a crashed reader beside one still reading': ['waits', 'waits', () => moves([{ ...left, pid: deadPid }, 0], [live, 0])],
+    'no program: a crashed update': ['goes on', 'goes on', () => reads({ ...left, pid: NO_PROGRAM }, 0)],
+    'no program: a crashed reader beside one still reading': ['waits', 'waits', () => moves([{ ...left, pid: NO_PROGRAM }, 0], [live, 0])],
     'no program: a new marker being written': ['waits', 'waits', () => reads('{', 0)],
     'no program: a new marker being written, its file time a moment ahead of the clock': ['waits', 'waits', () => reads('{', -500)],
     'no program: a new marker naming no number': ['waits', 'waits', () => reads({}, 0)],

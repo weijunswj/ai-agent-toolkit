@@ -22,9 +22,11 @@ const listed = pid => { try { process.kill(pid, 0); return true; } catch { retur
 // A .cmd wrapper (cmd.exe) with a program behind it that starts another.
 async function wrapper(t) {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'toolkit-program-tree-'));
-  t.after(() => removeTempFolder(dir));
-  fs.writeFileSync(path.join(dir, 'inner.cjs'), "process.stdout.write('inner ' + process.pid + '\\n'); setInterval(() => {}, 1000);");
-  fs.writeFileSync(path.join(dir, 'real.cjs'), "process.stdout.write('real ' + process.pid + '\\n'); require('node:child_process').spawn(process.execPath, [require('node:path').join(__dirname, 'inner.cjs')], { stdio: 'inherit' }); setInterval(() => {}, 1000);");
+  // The two programs end themselves once the test is over. Ending them by number could end another program that has
+  // the number by then.
+  const stay = "setInterval(() => { if (require('node:fs').existsSync(require('node:path').join(__dirname, 'over'))) process.exit(); }, 100);";
+  fs.writeFileSync(path.join(dir, 'inner.cjs'), `process.stdout.write('inner ' + process.pid + '\\n'); ${stay}`);
+  fs.writeFileSync(path.join(dir, 'real.cjs'), `process.stdout.write('real ' + process.pid + '\\n'); require('node:child_process').spawn(process.execPath, [require('node:path').join(__dirname, 'inner.cjs')], { stdio: 'inherit' }); ${stay}`);
   fs.writeFileSync(path.join(dir, 'tool.cmd'), `@echo off\r\n"${process.execPath}" "%~dp0real.cjs"\r\n`);
   const startedMs = realNow();
   const child = spawn('cmd.exe', ['/d', '/s', '/c', `"${path.join(dir, 'tool.cmd')}"`], { stdio: ['ignore', 'pipe', 'ignore'], windowsVerbatimArguments: true, windowsHide: true });
@@ -33,8 +35,9 @@ async function wrapper(t) {
   const closed = new Promise(resolve => child.stdout.once('close', () => { over = true; resolve(); }));
   t.after(async () => {
     child.kill();
-    if (!over) for (const pid of said.match(/\d+/g) || []) { try { process.kill(Number(pid)); } catch { /* it has ended */ } }
+    fs.writeFileSync(path.join(dir, 'over'), '');
     await closed;
+    removeTempFolder(dir);
   });
   await new Promise(resolve => child.stdout.setEncoding('utf8').on('data', text => { said += text; if (/inner \d+/.test(said)) resolve(); }));
   const allEnded = async (name) => {
