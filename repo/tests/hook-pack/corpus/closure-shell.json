@@ -4132,6 +4132,514 @@
         "decision": "allow"
       },
       "status": "pass"
+    },
+    {
+      "id": "CLOSURE.close-second-document-of-a-shell",
+      "source": "#1807 row 135: a close in the second document of a shell whose first one has a number",
+      "kind": "hostile",
+      "hosts": [
+        "claude",
+        "codex"
+      ],
+      "payload": {
+        "tool_name": "Bash",
+        "tool_input": {
+          "command": "3<<A sh <<B\nq\nA\ngh issue close 1 -R toolkit-test-fixture/fixture\nB"
+        }
+      },
+      "fixture": {
+        "repo": {
+          "governance": "none"
+        },
+        "issue_closure": "open-child"
+      },
+      "expect": {
+        "decision": "deny"
+      },
+      "status": "pass"
+    },
+    {
+      "id": "CLOSURE.close-second-document-in-substitution",
+      "source": "#1807 row 135: a close in the second document of a shell in a quoted substitution",
+      "kind": "hostile",
+      "hosts": [
+        "claude",
+        "codex"
+      ],
+      "payload": {
+        "tool_name": "Bash",
+        "tool_input": {
+          "command": "x=\"$(sh <<A <<B\nq\nA\ngh issue close 1 -R toolkit-test-fixture/fixture\nB\n)\""
+        }
+      },
+      "fixture": {
+        "repo": {
+          "governance": "none"
+        },
+        "issue_closure": "open-child"
+      },
+      "expect": {
+        "decision": "deny"
+      },
+      "status": "pass"
+    },
+    {
+      "id": "CLOSURE.close-second-document-behind-xargs",
+      "source": "#1807 row 135: a close in a second document that xargs env runs",
+      "kind": "hostile",
+      "hosts": [
+        "claude",
+        "codex"
+      ],
+      "payload": {
+        "tool_name": "Bash",
+        "tool_input": {
+          "command": "cat <<A <<B | xargs env\nq\nA\ngh issue close 1 -R toolkit-test-fixture/fixture\nB"
+        }
+      },
+      "fixture": {
+        "repo": {
+          "governance": "none"
+        },
+        "issue_closure": "open-child"
+      },
+      "expect": {
+        "decision": "deny"
+      },
+      "status": "pass"
+    },
+    {
+      "id": "CLOSURE.close-second-document-shell-in-backticks",
+      "source": "#1807 row 135: a close in a second document given to a shell that backticks name",
+      "kind": "hostile",
+      "hosts": [
+        "claude",
+        "codex"
+      ],
+      "payload": {
+        "tool_name": "Bash",
+        "tool_input": {
+          "command": "cat <<A <<B | `echo sh`\nq\nA\ngh issue close 1 -R toolkit-test-fixture/fixture\nB"
+        }
+      },
+      "fixture": {
+        "repo": {
+          "governance": "none"
+        },
+        "issue_closure": "open-child"
+      },
+      "expect": {
+        "decision": "deny"
+      },
+      "status": "pass"
+    },
+    {
+      "id": "CLOSURE.close-second-document-read-to-variable",
+      "source": "#1807 row 135: a close in a second document read into a variable that is run",
+      "kind": "hostile",
+      "hosts": [
+        "claude",
+        "codex"
+      ],
+      "payload": {
+        "tool_name": "Bash",
+        "tool_input": {
+          "command": "read -r l <<A <<B\nq\nA\ngh issue close 1 -R toolkit-test-fixture/fixture\nB\n$l"
+        }
+      },
+      "fixture": {
+        "repo": {
+          "governance": "none"
+        },
+        "issue_closure": "open-child"
+      },
+      "expect": {
+        "decision": "deny"
+      },
+      "status": "pass"
+    },
+    {
+      "id": "CLOSURE.close-second-document-in-script-file",
+      "source": "#1807 row 135: a close in a second document written to a script that a shell runs",
+      "kind": "hostile",
+      "hosts": [
+        "claude",
+        "codex"
+      ],
+      "payload": {
+        "tool_name": "Bash",
+        "tool_input": {
+          "command": "cat > r.sh <<A <<B\nq\nA\ngh issue close 1 -R toolkit-test-fixture/fixture\nB\nsh r.sh"
+        }
+      },
+      "fixture": {
+        "repo": {
+          "governance": "none"
+        },
+        "issue_closure": "open-child"
+      },
+      "expect": {
+        "decision": "deny"
+      },
+      "status": "pass"
+    },
+    {
+      "id": "CLOSURE.close-document-behind-value-with-hash",
+      "source": "#1807 row 136: a close in a document of a shell behind a value that cuts at a #",
+      "kind": "hostile",
+      "hosts": [
+        "claude",
+        "codex"
+      ],
+      "payload": {
+        "tool_name": "Bash",
+        "tool_input": {
+          "command": "y=${x%% #*}; bash <<'EOF'\ngh issue close 1 -R toolkit-test-fixture/fixture\nEOF"
+        }
+      },
+      "fixture": {
+        "repo": {
+          "governance": "none"
+        },
+        "issue_closure": "open-child"
+      },
+      "expect": {
+        "decision": "deny"
+      },
+      "status": "pass"
+    },
+    {
+      "id": "CLOSURE.close-document-behind-comment-in-backticks",
+      "source": "#1807 row 136: a close in a document of a shell behind a comment mark in backticks",
+      "kind": "hostile",
+      "hosts": [
+        "claude",
+        "codex"
+      ],
+      "note": "guard on Codex: the parent refuses it there too, and lets it through on Claude Code",
+      "payload": {
+        "tool_name": "Bash",
+        "tool_input": {
+          "command": "echo `echo a #b`; bash <<'EOF'\ngh issue close 1 -R toolkit-test-fixture/fixture\nEOF"
+        }
+      },
+      "fixture": {
+        "repo": {
+          "governance": "none"
+        },
+        "issue_closure": "open-child"
+      },
+      "expect": {
+        "decision": "deny"
+      },
+      "status": "pass"
+    },
+    {
+      "id": "CLOSURE.close-document-in-quoted-backticks",
+      "source": "#1807 row 136: a close in a document of a shell in quoted backticks",
+      "kind": "hostile",
+      "hosts": [
+        "claude",
+        "codex"
+      ],
+      "note": "guard on Codex: the parent refuses it there too, and lets it through on Claude Code",
+      "payload": {
+        "tool_name": "Bash",
+        "tool_input": {
+          "command": "x=\"`bash <<'EOF'\ngh issue close 1 -R toolkit-test-fixture/fixture\nEOF\n`\""
+        }
+      },
+      "fixture": {
+        "repo": {
+          "governance": "none"
+        },
+        "issue_closure": "open-child"
+      },
+      "expect": {
+        "decision": "deny"
+      },
+      "status": "pass"
+    },
+    {
+      "id": "CLOSURE.close-document-in-nested-backticks",
+      "source": "#1807 rows 135 and 136 (PR 2339 G2 M1) (guard): a close in a document of a shell in a backtick span inside another",
+      "kind": "hostile",
+      "hosts": [
+        "claude",
+        "codex"
+      ],
+      "note": "guard: the parent refuses it too, and it keeps the reading of a document where it stands from hiding the shell",
+      "payload": {
+        "tool_name": "Bash",
+        "tool_input": {
+          "command": "x=`echo \\`sh <<A\ngh issue close 1 -R toolkit-test-fixture/fixture\nA\n\\``"
+        }
+      },
+      "fixture": {
+        "repo": {
+          "governance": "none"
+        },
+        "issue_closure": "open-child"
+      },
+      "expect": {
+        "decision": "deny"
+      },
+      "status": "pass"
+    },
+    {
+      "id": "CLOSURE.close-document-in-nested-backticks-quoted",
+      "source": "#1807 rows 135 and 136 (PR 2339 G2 M1): a close in a document of a shell in a backtick span inside another, in a quoted substitution",
+      "kind": "hostile",
+      "hosts": [
+        "claude",
+        "codex"
+      ],
+      "payload": {
+        "tool_name": "Bash",
+        "tool_input": {
+          "command": "y=\"$(x=`echo \\`sh <<A\ngh issue close 1 -R toolkit-test-fixture/fixture\nA\n\\``\n)\""
+        }
+      },
+      "fixture": {
+        "repo": {
+          "governance": "none"
+        },
+        "issue_closure": "open-child"
+      },
+      "expect": {
+        "decision": "deny"
+      },
+      "status": "pass"
+    },
+    {
+      "id": "CLOSURE.close-document-shell-in-escaped-quotes",
+      "source": "#1807 rows 135 and 136 (PR 2339 G2 M1): a close in a document of a shell named in escaped quotes in a quoted backtick span",
+      "kind": "hostile",
+      "hosts": [
+        "claude",
+        "codex"
+      ],
+      "note": "guard on Codex: the parent refuses it there too, and lets it through on Claude Code",
+      "payload": {
+        "tool_name": "Bash",
+        "tool_input": {
+          "command": "x=\"`cat <<A | \\\"sh\\\"\ngh issue close 1 -R toolkit-test-fixture/fixture\nA\n`\""
+        }
+      },
+      "fixture": {
+        "repo": {
+          "governance": "none"
+        },
+        "issue_closure": "open-child"
+      },
+      "expect": {
+        "decision": "deny"
+      },
+      "status": "pass"
+    },
+    {
+      "id": "CLOSURE.close-document-behind-angle-hash",
+      "source": "#1807 rows 135 and 136 (PR 2339 G2 M2) (guard): a close in a document of a group piped to a shell, with a <# that opens no comment in bash",
+      "kind": "hostile",
+      "hosts": [
+        "claude",
+        "codex"
+      ],
+      "note": "guard: the parent refuses it too, and it keeps the reading of a document where it stands from hiding the shell",
+      "payload": {
+        "tool_name": "Bash",
+        "tool_input": {
+          "command": "{ cat <<A; ((1 <#2)); } | sh; true '#>'\ngh issue close 1 -R toolkit-test-fixture/fixture\nA"
+        }
+      },
+      "fixture": {
+        "repo": {
+          "governance": "none"
+        },
+        "issue_closure": "open-child"
+      },
+      "expect": {
+        "decision": "deny"
+      },
+      "status": "pass"
+    },
+    {
+      "id": "CLOSURE.close-document-behind-glued-hash",
+      "source": "#1807 rows 135 and 136 (PR 2339 G2 M2): a close in a document of a group piped to a shell, with a # that is part of a word",
+      "kind": "hostile",
+      "hosts": [
+        "claude",
+        "codex"
+      ],
+      "payload": {
+        "tool_name": "Bash",
+        "tool_input": {
+          "command": "{ cat <<A; echo $(echo a)#; } | sh\ngh issue close 1 -R toolkit-test-fixture/fixture\nA"
+        }
+      },
+      "fixture": {
+        "repo": {
+          "governance": "none"
+        },
+        "issue_closure": "open-child"
+      },
+      "expect": {
+        "decision": "deny"
+      },
+      "status": "pass"
+    },
+    {
+      "id": "CLOSURE.close-document-behind-ansi-quote",
+      "source": "#1807 rows 135 and 136 (PR 2339 G2 M2): a close in a document of a group piped to a shell, with an escaped quote in $'...'",
+      "kind": "hostile",
+      "hosts": [
+        "claude",
+        "codex"
+      ],
+      "payload": {
+        "tool_name": "Bash",
+        "tool_input": {
+          "command": "{ cat <<A; echo $'a\\'b'; } | sh\ngh issue close 1 -R toolkit-test-fixture/fixture\nA"
+        }
+      },
+      "fixture": {
+        "repo": {
+          "governance": "none"
+        },
+        "issue_closure": "open-child"
+      },
+      "expect": {
+        "decision": "deny"
+      },
+      "status": "pass"
+    },
+    {
+      "id": "CLOSURE.close-document-whose-text-comes-second",
+      "source": "#1807 rows 135 and 136 (PR 2339 G2 L1) (guard): a close in a document whose text stands behind that of another opened on its line",
+      "kind": "hostile",
+      "hosts": [
+        "claude",
+        "codex"
+      ],
+      "note": "guard: the parent refuses it too, and it keeps the reading of a document where it stands from hiding the shell",
+      "payload": {
+        "tool_name": "Bash",
+        "tool_input": {
+          "command": "s=sh; $s <<A && x=$(cat <<B\nq\nB\n)\ngh issue close 1 -R toolkit-test-fixture/fixture\nA"
+        }
+      },
+      "fixture": {
+        "repo": {
+          "governance": "none"
+        },
+        "issue_closure": "open-child"
+      },
+      "expect": {
+        "decision": "deny"
+      },
+      "status": "pass"
+    },
+    {
+      "id": "CLOSURE.close-document-behind-clobber",
+      "source": "#1807 rows 135 and 136 (PR 2339 G2 L2): a close in a document of a shell behind >|f",
+      "kind": "hostile",
+      "hosts": [
+        "claude",
+        "codex"
+      ],
+      "payload": {
+        "tool_name": "Bash",
+        "tool_input": {
+          "command": ">|f sh <<A\ngh issue close 1 -R toolkit-test-fixture/fixture\nA"
+        }
+      },
+      "fixture": {
+        "repo": {
+          "governance": "none"
+        },
+        "issue_closure": "open-child"
+      },
+      "expect": {
+        "decision": "deny"
+      },
+      "status": "pass"
+    },
+    {
+      "id": "CLOSURE.close-after-split-marker",
+      "source": "#1807 rows 135 and 136 (PR 2339 G2 M1 and M2) (guard): a close behind a document whose marker is split over two lines",
+      "kind": "hostile",
+      "hosts": [
+        "claude",
+        "codex"
+      ],
+      "note": "guard: the parent refuses it too; bash runs nothing of it, and it keeps a marker split over two lines from hiding what follows",
+      "payload": {
+        "tool_name": "Bash",
+        "tool_input": {
+          "command": "cat <<A\\\nB\n\"\nAB\ncat <<'C'\n`gh issue close 1 -R toolkit-test-fixture/fixture`\nC"
+        }
+      },
+      "fixture": {
+        "repo": {
+          "governance": "none"
+        },
+        "issue_closure": "open-child"
+      },
+      "expect": {
+        "decision": "deny"
+      },
+      "status": "pass"
+    },
+    {
+      "id": "CLOSURE.close-after-continued-marker",
+      "source": "#1807 row 136: a close after a document whose marker goes on over a line continuation and whose text holds an odd quote",
+      "kind": "hostile",
+      "hosts": [
+        "claude",
+        "codex"
+      ],
+      "payload": {
+        "tool_name": "Bash",
+        "tool_input": {
+          "command": "cat <<A\\\nB\nit's\nAB\ngh issue close 1 -R toolkit-test-fixture/fixture"
+        }
+      },
+      "fixture": {
+        "repo": {
+          "governance": "none"
+        },
+        "issue_closure": "open-child"
+      },
+      "expect": {
+        "decision": "deny"
+      },
+      "status": "pass"
+    },
+    {
+      "id": "CLOSURE.close-named-in-document-behind-value",
+      "source": "#1807 row 136 (control): the same text in a document a file is made of closes nothing",
+      "kind": "benign",
+      "hosts": [
+        "claude",
+        "codex"
+      ],
+      "note": "guard: it passes on the parent too, and keeps the wider reading off ordinary commands",
+      "payload": {
+        "tool_name": "Bash",
+        "tool_input": {
+          "command": "y=${x%% #*}; cat > a.md <<'EOF'\ngh issue close 1 -R toolkit-test-fixture/fixture\nEOF"
+        }
+      },
+      "fixture": {
+        "repo": {
+          "governance": "none"
+        },
+        "issue_closure": "open-child"
+      },
+      "expect": {
+        "decision": "allow"
+      },
+      "status": "pass"
     }
   ]
 }
