@@ -99,7 +99,7 @@ test('#1808 row 308: new words under a step\'s own label and title replace the o
   assert.equal(listed(fx), 'N1: Sign in to the store: use the new page, store.example.com/in.\n');
   const other = fx.end(needs('**N1: Sign in to the store:** use the new page, store.example.com/in.', '**N1: Turn on the setting:** open Settings, then turn on Sync.'));
   assert.equal(other.outcome, 'STEP_UNCLEAR');
-  assert.match(other.output.reason, /your step "Turn on the setting" carries the label N1, which is not its own\. It is kept as N2: name it by that label\./);
+  assert.match(other.output.reason, /your step "Turn on the setting" carries the label N1, which is not its own: N1 is closed, or stands for other words\. It is kept as N2: name it by that label\./);
   assert.equal(listed(fx).split('\n').length, 3, 'neither took the other\'s place');
 });
 
@@ -134,7 +134,7 @@ const READ = [
   ['its indented paragraph after an empty line', needs('**Sign in:** open it.\n\n   Then tap Allow.'), ['Sign in: open it. Then tap Allow.']],
   ['a second item after an empty line', '**Needs you:**\n1. **Sign in:** open it.\n\n2. **Pay:** use the card.', ['Sign in: open it.', 'Pay: use the card.']],
   ['a landing notice after it', `${needs('**Sign in:** open it.')}\n\nPR 2061 landed under task auto-merge; undo with a revert PR.`, ['Sign in: open it.']],
-  ['an item after a notice', `${needs('**Sign in:** open it.')}\n\nTwo more things.\n\n2. **Pay:** use the card.`, ['Sign in: open it.', 'Pay: use the card.']],
+  ['a paragraph of its own, then an item', `${needs('**Sign in:** open it.')}\n\nTwo more things.\n\n2. **Pay:** use the card.`, ['Sign in: open it. Two more things.', 'Pay: use the card.']],
   ['another list under its own heading', `${needs('**Sign in:** open it.')}\n\n**Running now:**\n1. The build of #7.`, ['Sign in: open it.']],
   ['another list under a Markdown heading', `${needs('**Sign in:** open it.')}\n\n## Running now\n1. The build of #7.`, ['Sign in: open it.']],
   ['a list in fenced code', `\`\`\`\n${needs('**Sign in:** open it.')}\n\`\`\``, []],
@@ -211,8 +211,7 @@ test('#1808 row 308: with many open, steps and questions both show, the rest are
 });
 
 // The break list: every place that lets a step go unkept, takes two as one, or leaves one unshown, each with inputs that
-// meet its condition as coded and must still be kept, held apart or shown. The right answer was written before the run,
-// save for the fenced list: it goes back instead of showing.
+// meet its condition as coded and must still be kept, held apart or shown. The right answer was written before the run.
 const keeps = (...items) => fx => { fx.end(needs(...items)); return listed(fx).trim().replace(/N\d+: /g, '').split('\n').join(' | '); };
 const two = (first, second) => fx => { fx.end(needs(first)); fx.end(needs(second), { stop_hook_active: true }); return listed(fx).trim().split('\n').length; };
 const CHOICE = ownerFormat.questionText({ number: 1, text: 'Which store?', choices: [{ label: 'Old', reason: 'it is simpler.', recommended: true }, { label: 'New', reason: 'it is faster.' }] }).replace(/^1\. /, '');
@@ -233,16 +232,16 @@ const BREAKS = {
     ['a sign in the words', two('Open C.', 'Open C++.'), 2],
     ['the same words in one list', keeps('Turn on Sync.', 'Turn on Sync.'), 'Turn on Sync.'],
   ],
-  'part of a list is not read (needsYouItems, toolkit-owner-format.cjs)': [
+  'part of a list is not read (needsYouLists, toolkit-needs-you-list.cjs)': [
     ['an item on the heading\'s own line', fx => { fx.end('**Needs you:** 1. **Sign in:** open it.'); return listed(fx); }, 'N1: Sign in: open it.\n'],
     ['a second Needs you list', fx => { fx.end(`${needs('**Sign in:** open it.')}\n\n## Notes\n\n${needs('**Pay:** use the card.')}`); return listed(fx); }, 'N1: Sign in: open it.\nN2: Pay: use the card.\n'],
     ['numbers with a bracket', fx => { fx.end('**Needs you:**\n1) **Sign in:** open it.\n2) **Pay:** use the card.'); return listed(fx); }, 'N1: Sign in: open it.\nN2: Pay: use the card.\n'],
-    ['code between two items', fx => { fx.end('**Needs you:**\n1. **Sign in:** open it.\n\n```\n1. x\n```\n\n2. **Pay:** use the card.'); return listed(fx); }, 'N1: Sign in: open it.\nN2: Pay: use the card.\n'],
+    ['code between two items', fx => { fx.end('**Needs you:**\n1. **Sign in:** open it.\n\n```\n1. x\n```\n\n2. **Pay:** use the card.'); return listed(fx); }, 'N1: Sign in: open it. `1. x`\nN2: Pay: use the card.\n'],
     ['a bold line inside an item', fx => { fx.end('**Needs you:**\n1. **Sign in:** open it.\n**Careful:**\n2. **Pay:** use the card.'); return listed(fx); }, 'N1: Sign in: open it. Careful:\nN2: Pay: use the card.\n'],
   ],
   'a step is not shown at a turn end (atTurnEnd, ownerLines, wait)': [
     ['named in prose only', fx => { fx.end(needs(SIGN_IN)); return shown(fx.end('N1: Sign in to the store: open store.example.com and sign in.')).length; }, 1],
-    ['named inside fenced code', fx => { fx.end(needs(SIGN_IN)); return fx.end(`\`\`\`\n${needs(SIGN_IN)}\n\`\`\``).outcome; }, 'STEP_DROPPED'],
+    ['named inside fenced code', fx => { fx.end(needs(SIGN_IN)); return shown(fx.end(`\`\`\`\n${needs(SIGN_IN)}\n\`\`\``)).length; }, 1],
     ['one of two named', fx => { fx.end(needs(SIGN_IN, SETTING)); return shown(fx.end(needs('**N2: Turn on the setting:** open Settings, then turn on Sync.'), { stop_hook_active: true })).join(); }, SIGN_LINE],
     ['its file could not be read, beside one that could', fx => { fx.end(needs(SIGN_IN, SETTING)); fs.writeFileSync(path.join(fx.folder.replace(/\.questions$/, '.steps'), 'N1.json'), '{'); const end = fx.end(); return `${/N1 of the owner's steps that are not done could not be read/.test(end.output.reason)}`; }, 'true'],
     ['put aside, and closed under another number', fx => { fx.end(needs(SIGN_IN, SETTING)); fx.step(['wait', 'N1', '--on', 'x']); fx.step(['close', 'N2', '--answer', 'done']); return listed(fx); }, 'N1: Sign in to the store: open store.example.com and sign in. (waits on x)\n'],

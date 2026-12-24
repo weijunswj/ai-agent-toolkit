@@ -995,7 +995,7 @@ function owedList({ root, repository, transcript, cache, cacheModule, refreshing
 // to close, or a test whose needed Toolkit version is at or below the version a new chat on this computer
 // loads (installedToolkitVersion). A test that needs a newer version stays quiet until it arrives; one
 // whose needed or installed version is not known is shown, never dropped. Returns the block items (a new
-// one stops the turn once, so the controller tells the owner in its own words), the owner's lines, each with its
+// one stops the turn once, so the controller tells the owner under its exact title), the owner's lines, each with its
 // step (toolkit-claude-hook-route.cjs OWNER_STEPS), and any unfinished read. A step leaves the list only when the controller's record removes it from the cache.
 function ownerStepsDue({ cache, cacheModule, env, deps, nowMs }) {
   if (!cache || !Array.isArray(cache.net)) return { items: [], lines: [], notes: [] };
@@ -1015,6 +1015,7 @@ function ownerStepsDue({ cache, cacheModule, env, deps, nowMs }) {
   const known = /^\d+\.\d+\.\d+$/.test(String(installed || ''));
   const ageMs = cache.owner_steps_as_of ? nowMs - Date.parse(cache.owner_steps_as_of) : 0;
   const asOf = ageMs > cacheModule.STALE_MS ? ` (as of ${cacheModule.ageText(ageMs)} ago)` : '';
+  const { heldTitle } = require('./toolkit-owner-held-steps.cjs');
   const items = [];
   const lines = [];
   for (const step of cache.owner_steps) {
@@ -1028,7 +1029,7 @@ function ownerStepsDue({ cache, cacheModule, env, deps, nowMs }) {
         : known ? ` (needs Toolkit ${step.needs}; ${installed} is installed)` : ` (needs Toolkit ${step.needs}; the installed version is not known)`;
       what = `your test of #${step.issue}${pr ? ` on ${pr}` : ''}${version}`;
     }
-    items.push({ key: `owner:${step.issue}:${step.merge ? 'merge' : step.kind}:${step.at_head || ''}`, section: 'owner', daily: true, text: what });
+    items.push({ key: `owner:${step.issue}:${step.merge ? 'merge' : step.kind}:${step.at_head || ''}`, section: 'owner', daily: true, text: what, title: heldTitle(step) });
     lines.push({ step: step.kind === 'uat' ? 'test' : step.kind === 'close_ok' ? 'close-ok' : step.merge ? 'merge-ok' : 'decide', text: `Waiting on you: ${what}${asOf}.` });
   }
   if (lines.length > LIST_LIMIT) lines.splice(LIST_LIMIT, lines.length, { step: 'decide', text: `Waiting on you: ${lines.length - LIST_LIMIT} more steps; the controller lists them.` });
@@ -1072,7 +1073,7 @@ const SECTIONS = Object.freeze({
   result: { title: 'Session results not acted on', step: () => 'Read each session\'s final report now and act on it this turn: record it (gate-session, return, update), send the next step, or archive the session once its work is stored. One still at work (its own tests or CI) or parked on purpose has no result yet: mark it with `wait <ref> --because "<reason>" --check <hours>h` (the command below), and this check lists it again then, or once it reports.' },
   watch: { title: 'Sessions still at work, with nothing set to wake this chat when one returns', step: startStep },
   message: { title: 'Session messages not acted on', step: () => 'Read each message now and act on it this turn: answer it, record what it reports, or send the next step. One that only acknowledges needs nothing.' },
-  owner: { title: 'Steps waiting on the owner that can run now', step: command => `Name each one to the owner in your closing message, in one plain line in your own words with what it needs. ${UAT_EVIDENCE} From then on this check shows its own line to the owner at every turn end until the step is recorded; in a chat the owner did not start it cannot, so name each in every message to the owner. When the owner decides, record it on the task (${command('update --issue <n> --patch <file>')}, or ${command('return')} for a gate's return), file any follow-up and act on it.` },
+  owner: { title: 'Steps waiting on the owner that can run now', step: command => `Name each one to the owner in your closing message, on the **Needs you:** list, by its exact title given at the end of this message, then what it needs in one plain line. ${UAT_EVIDENCE} From then on this check shows its own line to the owner at every turn end until the step is recorded; in a chat the owner did not start it cannot, so name each in every message to the owner. When the owner decides, record it on the task (${command('update --issue <n> --patch <file>')}, or ${command('return')} for a gate's return), file any follow-up and act on it.` },
   ownerack: { title: 'Acknowledged findings whose next step is the owner\'s', step: () => `Put each in this turn's Needs you list once, as the owner's step in plain words, only if the owner can do it now; if it still waits on something else, ack it again with your own next step instead (that replaces the owner's step and keeps the due time). ${UAT_EVIDENCE}` },
   findings: { title: 'Findings due', step: command => `Answer each as the parent's holder: fix it, or run ${command('ack --finding <id> --next "<step>"')} or ${command('dispose --finding <id> --reason "<why>"')} (${command('attention')} lists them).` },
   behind: { title: 'Programme file behind this Toolkit', step: () => `For what Toolkit sets, open the update pull request now, unasked: ${require('./toolkit-governance-state.cjs').governanceCommand('programme-update')} prepares it (an update already open is named instead, or brought up to date first when an older Toolkit made it with less); with task auto-merge on, one that only raises min_toolkit lands once its checks pass (programme-update brings one behind main up to date first and says so; it is not ready until its checks pass at the new head), only after the eligibility check it names, run alone for that exact head, exits 0, with one notice to the owner after, and any other goes to the owner's merge card. For an answer never given, ask the owner once, in plain words, and pass their answer to ${require('./toolkit-governance-state.cjs').governanceCommand('setup')}.` },
@@ -1352,7 +1353,6 @@ function owedCheck(input, deps = {}) {
   const [ownerAsks, ownerDoes] = [require('./toolkit-owner-questions.cjs'), require('./toolkit-owner-steps.cjs')];
   const faults = transcript ? [ownerFormat.replyNote(input.last_assistant_message), ownerAsks.listFault(asked), ownerDoes.listFault(steps)].filter(Boolean) : [];
   const reply = faults.length ? { outcome: faults[0].outcome, note: faults.map(fault => fault.note).join('\n\n') } : null;
-  const kept = [ownerAsks.stopText(asked.open), ownerDoes.stopText(steps)].filter(Boolean);
   const refreshing = startRefresh({ root, repository, cache, cacheModule, env, deps });
   const unread = new UnreadReads();
   unread.addAll([...notes, ...asked.notes, ...steps.notes]);
@@ -1363,6 +1363,7 @@ function owedCheck(input, deps = {}) {
   // The owner steps lead the list; they need the transcript too, since only a controller's chat shows them.
   const owner = transcript ? ownerStepsDue({ cache, cacheModule, env, deps, nowMs }) : { items: [], lines: [], notes: [] };
   unread.addAll(owner.notes);
+  const kept = [ownerAsks.stopText(asked.open), ownerDoes.stopText(steps, owner.items.map(item => item.title))].filter(Boolean);
   owed.items.unshift(...owner.items);
   owed.items.push(...steps.items);
   if (transcript) owed.items.push(...slowCiItems(root, env, deps));

@@ -1,6 +1,6 @@
 ### Added
 
-- **Your own steps stay in front of you:** a step a controller names on its **Needs you** list, such as a sign-in, is now kept on this computer and shown at every turn end until it is closed. It survives automated turns, a compaction and a controller takeover. The controller closes it, puts it aside or brings it back with `step close`, `step wait` and `step ready`, and a list that leaves an undone step out goes back once.
+- **Your own steps stay in front of you:** a step a controller names on its **Needs you** list, such as a sign-in, is now kept on this computer and shown at every turn end until it is closed. It survives automated turns, a compaction and a controller takeover. The controller closes it, puts it aside or brings it back with `step close`, `step wait` and `step ready`, and a list that leaves an undone step out goes back once. A step keeps everything it says, its command included, and one the programme already holds is shown once.
 
 ### Fixed
 

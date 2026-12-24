@@ -27,7 +27,7 @@
 
 const path = require('node:path');
 const { KEEP_MS, NumberedFiles } = require('./toolkit-numbered-files.cjs');
-const { ATX_HEADING, fenceStep, needsYouRest, numberedItem, replyLines } = require('./toolkit-owner-format.cjs');
+const { ATX_HEADING, fenceStep, needsYouRest, numberedItem, replyLines } = require('./toolkit-needs-you-list.cjs');
 
 const SCHEMA = 'toolkit.owner-question.v1';
 // A question is kept and shown whole, never cut: two long ones that start alike would read as one.
@@ -747,4 +747,4 @@ function replyContext(prompt, open, { unread = [], unkept = [], governance = fal
   return say(...(reminded.length ? [`still open: ${reminded.join('; ')}.`] : []), `If the owner sent this message and it answers one, record it, act on it and run ${CLOSE_ANY}; if one is no longer needed, close it with --because "<why>" instead.`);
 }
 
-module.exports = Object.freeze({ KEEP_MS, NAME_MAX, OwnerQuestions, answerShaped, lineOf, listFault, notKept, questionsIn, replyContext, sameWords, shaped, stopText, unreadContext, unshaped });
+module.exports = Object.freeze({ KEEP_MS, NAME_MAX, OwnerQuestions, answerShaped, lineOf, listFault, notKept, questionsIn, replyContext, shaped, stopText, unreadContext, unshaped });
