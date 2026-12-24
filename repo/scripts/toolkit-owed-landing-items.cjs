@@ -148,8 +148,15 @@ function freeSlots({ repository, cache, landing, loadReport, liveLanes, cover, g
 // sweep names to start stacked. None while the open pull requests were not read, since that cannot be told then.
 function nextBuilds({ cache, landing, held = [] }) {
   if (!landing.read) return [];
-  const stacked = new Set((cache?.net || []).filter(entry => entry.code === 'MERGE_WAIT_IDLE' && ['new', 'acknowledged'].includes(entry.state)).map(entry => entry.issue));
-  return (cache?.lanes?.picks || []).filter(entry => !stacked.has(entry.issue) && !(landing.ownerWait || []).includes(entry.pr) && !held.includes(entry.issue));
+  const { waiting, stacked } = aside({ cache, landing, held });
+  return (cache?.lanes?.picks || []).filter(entry => !stacked.includes(entry.issue) && !waiting.includes(entry.issue));
+}
+// The tasks left out of those: `waiting`, whose own pull request waits to land or for the owner's merge card, and
+// `stacked`, which the sweep names to start stacked.
+function aside({ cache, landing, held = [] }) {
+  const stacked = (cache?.net || []).filter(entry => entry.code === 'MERGE_WAIT_IDLE' && ['new', 'acknowledged'].includes(entry.state)).map(entry => entry.issue);
+  const owners = (cache?.lanes?.picks || []).filter(entry => (landing.ownerWait || []).includes(entry.pr)).map(entry => entry.issue);
+  return { waiting: [...held, ...owners], stacked };
 }
 
-module.exports = Object.freeze({ assignmentPrs, freeSlots, movedHeads, nextBuilds, oneLine, reviewCapItems });
+module.exports = Object.freeze({ aside, assignmentPrs, freeSlots, movedHeads, nextBuilds, oneLine, reviewCapItems });

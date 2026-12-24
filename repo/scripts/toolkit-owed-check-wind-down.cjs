@@ -102,7 +102,7 @@ class WindDown {
   // The `wind-down yes|no [--session <id>]` command once the host has its arguments: records the owner's
   // answer in the chat's owed-check memory, keeping the rest of it. `memory(id)` is the host's { read, write }
   // of that memory for an explicit `--session` id or, given null, the chat's own; null when it knows no such
-  // session (`refusal` then says why). `leftOut(memory)` names the waiting session starts a yes leaves out, said once.
+  // session (`refusal` then says why). `leftOut(memory, id)` names the waiting session starts of that chat a yes leaves out, said once.
   // Returns the exit code: 0 recorded, 1 refused (nothing written).
   static command(args, { memory, refusal, leftOut, nowMs, stdout, stderr }) {
     const [answer, flag, value, ...rest] = args;
@@ -122,7 +122,7 @@ class WindDown {
       return 1;
     }
     stdout.write(answer === 'yes'
-      ? 'Recorded the owner\'s answer: yes. This chat now winds down: start no new gate or session, let the ones in flight finish their turns and land what is ready; the owed check asks for `controller takeover` at the first quiet point.\n' + (new WindDown(previous.wind_down).winding ? '' : leftOut(previous))
+      ? 'Recorded the owner\'s answer: yes. This chat now winds down: start no new gate or session, let the ones in flight finish their turns and land what is ready; the owed check asks for `controller takeover` at the first quiet point.\n' + (new WindDown(previous.wind_down).winding ? '' : leftOut(previous, flag ? value : null))
       : 'Recorded the owner\'s answer: no. This chat carries on as normal, and the owed check asks nothing more about winding down.\n');
     return 0;
   }

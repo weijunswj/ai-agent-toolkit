@@ -8,9 +8,6 @@
 // The failure it prevents: a builder's own background watch of its checks ended with nobody told (the app closed, the
 // watch was stopped or never started), so its green or red pull request sat for hours as "still at work".
 //
-// `turns` is the owed check's reader of a session's own transcript, { SideTranscripts, sideTurns }, passed in: that check runs
-// as the program itself, so it cannot be loaded back from here.
-//
 // Two steps: which builds wait is read from this computer's files alone, and GitHub is asked, in one request, only
 // while one does. It never reads the checks themselves as good or bad for landing: it says when they finished.
 
@@ -29,16 +26,17 @@ const STEP = 'Read each builder\'s chat now and send it on: its checks finished,
 // G1 chat's own, unless that chat worked in the last DONE_MS (CALL_MS in a call) or its newest turn that did work handed over. `returns` are
 // the times of its hand-overs. A chat whose transcript cannot be read is left out: its result is listed as unread. The chat is
 // read up to now: the app stamps a turn's edge as the turn starts too, so a read up to that edge named a builder at work.
-function waitingBuilds({ repository, transcript, side, turns, nowMs }) {
+function waitingBuilds({ repository, transcript, side, nowMs }) {
+  const { SideTranscripts, sideTurns } = require('./toolkit-side-turns.cjs');
   const { reports, standing } = require('./toolkit-owed-ready-line.cjs');
   const own = String(repository).toLowerCase();
-  const transcripts = new turns.SideTranscripts(transcript.file);
+  const transcripts = new SideTranscripts(transcript.file);
   return side.started.flatMap(entry => {
     const launch = transcript.launches.find(item => item.session === entry.session);
     const prs = entry.prs.filter(pr => pr.repo === own && pr.state === 'OPEN');
     if (launch?.gate !== 'G1' || launch.held || entry.archived || transcript.archived.includes(entry.session) || !prs.length) return [];
     const found = transcripts.find(entry.cli);
-    const read = found && turns.sideTurns(found.file, found.id, -Infinity, nowMs);
+    const read = found && sideTurns(found.file, found.id, -Infinity, nowMs);
     if (!read?.turns.length) return [];
     const newest = read.turns.at(-1);
     const works = nowMs - newest.lastAt < (newest.open.size ? CALL_MS : DONE_MS);
@@ -71,12 +69,12 @@ const CHECKS = 'state headRefOid commits(last:1) { nodes { commit { oid committe
 // hand-over since the head was written and no message to the chat since they finished; `pending` the chats whose checks
 // have not finished for that long yet, which a waiter still has to wake the controller for. Where governance reads are
 // off (a test run) it reads nothing unless a transport is given, nor while `gate` is shut (toolkit-owed-live-reads.cjs LiveGate).
-function checksDone({ repository, transcript, side, turns, env, deps, gate }) {
+function checksDone({ repository, transcript, side, env, deps, gate }) {
   const NOTHING = { items: [], pending: [] };
   const live = require('./toolkit-owed-live-reads.cjs');
   const nowMs = deps.nowMs ?? Date.now();
   if (!deps.landingTransport && env.TOOLKIT_GOVERNANCE_OFFLINE === '1') return NOTHING;
-  const builds = waitingBuilds({ repository, transcript, side, turns, nowMs });
+  const builds = waitingBuilds({ repository, transcript, side, nowMs });
   if (!builds.length) return NOTHING;
   const unread = failure => ({ ...NOTHING, failed: { what: 'whether the checks of the builds still open have finished', ...failure } });
   const open = gate || new live.LiveGate();
