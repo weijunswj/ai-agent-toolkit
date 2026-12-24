@@ -83,6 +83,12 @@ const PLACES = {
     ['pppp pppp', 'pppp rrrr', "echo ok | sh; (echo '\\gh issue close 1 -R o/r' | sh"],
     ['pppp pppp', 'pppp rrrr', "bash -c 'cat b; g\\h issue close 1 -R o/r'"],
   ],
+  "a quote beside an escaped letter is part of its word": [
+    ['pppp pppp', 'pppp rrrp', "\"g\"\\h issue close 1 -R o/r"],
+    ['pppp pppp', 'pppp rrrp', "gh pr view 5; g''\\h issue close 1 -R o/r"],
+    ['pppp pppp', 'pppp rrrp', "gh \"iss\"\\ue close 1 -R o/r"],
+    ['pppp pppp', 'pppp rrrp', "cd C:\\me; gh issue 'cl'\\o'se' 1 -R o/r"],
+  ],
   "a cmdlet runs nothing in bash": [
     ['pppp pppp', 'prrp prrp', "Ssh-Keygen -N ''\n$p = \"C:\\a\\\"\n<#\nit's\n#>\n$b = @'\nX\n'@"],
     ['pppp pppp', 'prrp prrp', "Get-Item a\nStart-Ssh-Agent -N ''\n$p = \"C:\\a\\\"\n<#\nit's\n#>\n$b = @'\nX\n'@"],
