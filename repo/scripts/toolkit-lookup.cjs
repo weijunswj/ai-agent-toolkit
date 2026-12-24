@@ -9,11 +9,13 @@
 // Usage: node repo/scripts/toolkit-lookup.cjs --find "<topic>" [--receipts]
 //        node repo/scripts/toolkit-lookup.cjs --name <decision tag, #number or GitHub link>
 //        node repo/scripts/toolkit-lookup.cjs --affected <draft file, decision tag or link> [--find "<your own words>"]
+//        node repo/scripts/toolkit-lookup.cjs --accepted <file, folder, finding family, or . for all>
 //        node repo/scripts/toolkit-lookup.cjs --refresh
 //   --find      the closest records, newest wording checked on GitHub.
 //   --receipts  also lists the records Toolkit writes about its own steps (takeovers, verdicts, page archives).
 //   --name      one record, what it names and what names it.
 //   --affected  the open rows a new or changed decision may have made wrong: a first list, never all of them.
+//   --accepted  the rare Lows reviews accepted with no row there (review-cap.cjs), so one is known when it is seen for real.
 //   --refresh   reads GitHub for the copy and prints nothing else; the message hook starts it.
 // Exit 0: looked (finding nothing included). 1: could not look. 2: bad arguments.
 
@@ -107,6 +109,24 @@ function affectedText(answer, { repository, names }) {
     ...missingLines(answer.missing), ...notesOf(names, answer), 'This is a first list; other rows may be affected.'];
 }
 
+// Every accepted Low that fits, one line each, never cut short without saying so.
+function acceptedText(answer, { repository }, value) {
+  const lines = answer.accepted.map(({ id, family, file, why, record }) => `- PR #${record.number} ${id}, ${minuteOf(record.at)}, family ${family}, ${plainLine(file, 200)}: ${plainLine(why, 400)} ${record.path}`);
+  const shown = [];
+  let left = LIST_BYTES;
+  for (const line of lines) { left -= Buffer.byteLength(line) + 1; if (left < 0) break; shown.push(line); }
+  const unread = answer.unread.map(({ number, path }) => `PR #${number} ${path}`);
+  const missed = [
+    ...(answer.partly ? [`${answer.partly} verdict${answer.partly === 1 ? '' : 's'} may hold more accepted Lows than were read: only the start of each was read, as this computer's copy keeps no more of a long comment.`] : []),
+    ...(unread.length ? [`${unread.length} verdict${unread.length === 1 ? ' has' : 's have'} an Accepted line that does not read, so it is not shown: ${unread.slice(0, 10).join(', ')}${unread.length > 10 ? ` and ${unread.length - 10} more` : ''}.`] : []),
+  ];
+  // Only a search that read everything may say that there is none.
+  if (!lines.length) return [answer.checked && !missed.length ? `Looked; no accepted Low found for ${value} (${checkedText(answer)}).`
+    : `Not everything could be read, so there may be one: no accepted Low for ${value} in what was read (${checkedText(answer)}).`, ...missed];
+  return [`Accepted Lows for ${value}, newest first (${checkedText(answer)}). ${base(repository)}`, ...shown, ...(shown.length < lines.length ? [`${lines.length - shown.length} older ones are not shown: name a file or a family to see fewer.`] : []), ...missed,
+    'Do not list one of these again as new. If you saw it happen, list it as a `kind=real` Finding and name the earlier one.'];
+}
+
 // The decision `--affected` is about: { text, tag }, from a draft file, or a record already in the copy.
 function decisionOf(value, context, records) {
   const ref = refOf(value, context.names, context.repository);
@@ -125,16 +145,16 @@ function decisionOf(value, context, records) {
 }
 
 function parseArgs(argv) {
-  const options = { find: null, name: null, affected: null, receipts: false, refresh: false };
+  const options = { find: null, name: null, affected: null, accepted: null, receipts: false, refresh: false };
   for (let k = 0; k < argv.length; k += 1) {
     const flag = argv[k];
     if (flag === '--receipts' || flag === '--refresh') { options[flag.slice(2)] = true; continue; }
-    if (!['--find', '--name', '--affected'].includes(flag) || options[flag.slice(2)] !== null) return null;
+    if (!['--find', '--name', '--affected', '--accepted'].includes(flag) || options[flag.slice(2)] !== null) return null;
     const value = argv[k += 1];
     if (typeof value !== 'string' || !value.trim()) return null;
     options[flag.slice(2)] = value;
   }
-  const asked = [options.name !== null, options.affected !== null, options.refresh, options.find !== null && options.affected === null].filter(Boolean).length;
+  const asked = [options.name !== null, options.affected !== null, options.accepted !== null, options.refresh, options.find !== null && options.affected === null].filter(Boolean).length;
   return asked === 1 ? options : null;
 }
 
@@ -160,7 +180,8 @@ async function refresh({ copy, lookup }, onPage) {
 async function main(argv, { cwd = process.cwd(), write = text => process.stdout.write(text), progress = text => process.stderr.write(text), context = contextOf(cwd), parts = lookupOf } = {}) {
   const options = parseArgs(argv);
   const say = lines => write(`${lines.join('\n')}\n`);
-  if (!options) { say(['Usage: toolkit-lookup.cjs --find "<topic>" [--receipts] | --name <tag, #number or link> | --affected <draft file, tag or link> [--find "<words>"]']); return 2; }
+  if (!options) { say(['Usage: toolkit-lookup.cjs --find "<topic>" [--receipts] | --name <tag, #number or link> | --affected <draft file, tag or link> [--find "<words>"] | --accepted <file, folder or finding family>']); return 2; }
+  if (options.accepted !== null && /[\s,*?]/.test(options.accepted.trim())) { say(['Could not look: --accepted takes one file, folder or finding family at a time, with no spaces, commas or wildcards (`.` lists them all).']); return 2; }
   if (context.problem) { say([`Could not look: ${context.problem}.`]); return 1; }
   const { copy, lookup } = parts(context, options);
   if (options.refresh) { try { await refresh({ copy, lookup }); return 0; } catch { return 1; } }
@@ -182,6 +203,12 @@ async function main(argv, { cwd = process.cwd(), write = text => process.stdout.
     const answer = await lookup.answer(value, finder => { const named = finder.named(ref); return { ...named, hits: [...named.found, ...named.names, ...named.namedBy], also: named.leftOut ? [named.leftOut] : [] }; });
     await copy.save(answer.value);
     say(nameText(answer, context, plainLine(options.name, 80), Boolean(ref.comment)));
+    return 0;
+  }
+  if (options.accepted !== null) {
+    const answer = await lookup.answer(value, finder => finder.accepted(options.accepted));
+    await copy.save(answer.value);
+    say(acceptedText(answer, context, plainLine(options.accepted, 120)));
     return 0;
   }
   if (options.affected !== null) {
