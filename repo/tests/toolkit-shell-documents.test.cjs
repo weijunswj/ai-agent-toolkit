@@ -200,10 +200,11 @@ test('break list: the closing check still refuses a close in a document of a she
   assert.deepEqual(['Bash', 'exec_command'].flatMap(tool_name => forms.filter(command => !closure.issueClosureDecision({ tool_name, tool_input: { command } }, { guard })?.deny)), []);
 });
 // A copy of the text with its comments taken off has a quote bash never ends, but bash reads the text as given, where read takes the line
-// behind it. The closing check does not see these, here as on the parent.
-test('break list: a copy without its comments hides no launch', t => {
+// behind it. The closing check sees these too.
+test('break list: a copy without its comments hides no launch and no close', t => {
   const forms = ["read x \"C:\\a\\\"\n# \"\n$b = @'\nX\n'@", "read x \"C:\\a\\\"\n$c = 1 # \"\n$b = @'\nX\n'@", "read x \"C:\\a\\\"\n<# \" #>\n$b = @'\nX\n'@", "head -n 1 \"C:\\a\\\"\n# \"\n$b = @'\nX\n'@", "Set-Content a \"C:\\a\\\"#\"\n# \"\n$b = @'\nX\n'@"];
   assert.deepEqual(answered(context(t), UNNAMED, forms.map(form => form.replaceAll('X', LAUNCH)), true), []);
+  assert.deepEqual(forms.map(form => form.replaceAll('X', CLOSE)).filter(command => !closure.issueClosureDecision({ tool_name: 'exec_command', tool_input: { command } }, { guard })?.deny), []);
 });
 test('everyday commands with the same words in a document pass', t => {
   const ctx = context(t);

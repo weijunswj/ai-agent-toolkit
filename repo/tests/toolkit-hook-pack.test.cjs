@@ -345,8 +345,12 @@ test('closure fixtures are bounded native-state cases and cover both hosts', () 
   // on every listed host, so these cannot list Claude. Claude's Bash forms of the same commands are
   // both-host rows (merge.json, ATTR.co-author-trailer, ATTR.force-push, PUSH.clean-feature-branch,
   // PUSH.committed-credential, push.json's default-branch rows, CLOSURE.unreadable-spellings-both-hosts). The two behind an odd quote pin a tool
-  // that names no shell, as Codex's Bash does and Claude's does not.
-  const CODEX_ONLY = ['CLOSURE.m3-merge-tools-shapes', 'CLOSURE.m3-trailer-tools-shapes', 'CLOSURE.m3-default-push-tools-shapes',
+  // that names no shell, as Codex's Bash does and Claude's does not. NO_SHELL_NAMED pin the same, each with a row of
+  // Claude's own such tool, the terminal tab, beside it.
+  const NO_SHELL_NAMED = ['odd-quote-read-comment', 'odd-quote-read-value-comment', 'odd-quote-read-block-comment', 'odd-quote-head-comment', 'odd-quote-glued-comment', 'history-mark-line-separator',
+    'history-mark-paragraph-separator', 'program-named-like-cmdlet'].map(name => `CLOSURE.close-behind-${name}`).concat('CLOSURE.close-named-behind-cmdlet-and-odd-quote', 'CLOSURE.close-named-behind-two-word-verb-and-odd-quote');
+  for (const id of NO_SHELL_NAMED) assert.ok(rows.some(row => row.id === `${id}-terminal` && row.hosts.includes('claude') && row.payload.tool_name === 'mcp__terminal__run_in_terminal'), id);
+  const CODEX_ONLY = [...NO_SHELL_NAMED, 'CLOSURE.m3-merge-tools-shapes', 'CLOSURE.m3-trailer-tools-shapes', 'CLOSURE.m3-default-push-tools-shapes',
     'CLOSURE.m3-force-push-tools-shapes', 'CLOSURE.m3-credential-push-tools-shapes', 'CLOSURE.m3-feature-push-tools-shapes',
     'CLOSURE.unreadable-spellings-codex-tools', 'CLOSURE.close-named-behind-odd-quote', 'CLOSURE.close-behind-caret-line'];
   // A stale name must not linger to cover a future row.
