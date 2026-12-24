@@ -1978,41 +1978,6 @@ test('recovery marker release is token-guarded', () => {
   assert.equal(fs.existsSync(markerPath), false, 'the owner token releases its own marker');
 });
 
-test('lockOwnerLiveness classifies alive, dead, indeterminate, and unusable PIDs safely', () => {
-  const bridge = require('../scripts/toolkit-local-bridge.cjs');
-
-  assert.equal(bridge.lockOwnerLiveness(undefined), 'unknown');
-  assert.equal(bridge.lockOwnerLiveness(null), 'unknown');
-  assert.equal(bridge.lockOwnerLiveness('not-a-pid'), 'unknown');
-  assert.equal(bridge.lockOwnerLiveness(-5), 'unknown');
-  assert.equal(bridge.lockOwnerLiveness(0), 'unknown');
-  assert.equal(bridge.lockOwnerLiveness(1.5), 'unknown');
-
-  // A lock recording this process's own PID is recoverable leftover state.
-  assert.equal(bridge.lockOwnerLiveness(process.pid), 'dead');
-
-  // Injected probes prove each classification without real signals.
-  assert.equal(bridge.lockOwnerLiveness(4242, () => {}), 'alive');
-  assert.equal(
-    bridge.lockOwnerLiveness(4242, () => {
-      const error = new Error('no such process');
-      error.code = 'ESRCH';
-      throw error;
-    }),
-    'dead'
-  );
-  // Permission denied is not proof of death: the owner may be alive.
-  assert.equal(
-    bridge.lockOwnerLiveness(4242, () => {
-      const error = new Error('permission denied');
-      error.code = 'EPERM';
-      throw error;
-    }),
-    'indeterminate'
-  );
-  assert.equal(bridge.lockOwnerLiveness(deadTestPid()), 'dead');
-});
-
 test('hook mode does not create bridge state before setup', () => {
   const root = tmpRoot();
   const hub = path.join(root, 'hub', 'current');

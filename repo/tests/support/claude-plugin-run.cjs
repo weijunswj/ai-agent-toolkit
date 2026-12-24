@@ -45,6 +45,23 @@ function installedList(options = {}) {
 // options.reinstallDeadlineMs: the limit for the reinstall behind an update, when the test's own limit in
 // options.env is meant for the update alone.
 function runSetup(mode, fakeClaudePath, extraArgs = [], options = {}) {
+  const { args, spawnOptions } = setupRun(mode, fakeClaudePath, extraArgs, options);
+  return spawnSync(process.execPath, args, { ...spawnOptions, encoding: 'utf8' });
+}
+
+// The same run beside others: resolves to { status, stdout, stderr }.
+function startSetup(mode, fakeClaudePath, extraArgs = [], options = {}) {
+  const { args, spawnOptions } = setupRun(mode, fakeClaudePath, extraArgs, options);
+  return new Promise((resolve, reject) => {
+    const child = spawn(process.execPath, args, spawnOptions);
+    const said = { stdout: '', stderr: '' };
+    for (const name of ['stdout', 'stderr']) child[name].setEncoding('utf8').on('data', text => { said[name] += text; });
+    child.on('error', reject);
+    child.on('close', status => resolve({ status, ...said }));
+  });
+}
+
+function setupRun(mode, fakeClaudePath, extraArgs, options) {
   // Short fixture-specific mutation deadlines and fast polling keep the
   // verification-driven install/update loops from waiting real minutes.
   const env = {
@@ -60,6 +77,7 @@ function runSetup(mode, fakeClaudePath, extraArgs = [], options = {}) {
   const args = [
     ...(options.clock ? ['--require', path.join(__dirname, 'claude-command-clock.cjs')] : []),
     ...(options.reinstallDeadlineMs ? ['--require', path.join(__dirname, 'claude-reinstall-limit.cjs')] : []),
+    ...(options.preload ? ['--require', options.preload] : []),
     path.join(repoRoot, 'repo', 'scripts', 'setup-claude-toolkit-plugin.cjs'),
     mode,
     '--json',
@@ -68,13 +86,7 @@ function runSetup(mode, fakeClaudePath, extraArgs = [], options = {}) {
   ];
   if (options.explicit !== false) args.push('--claude-cli', fakeClaudePath);
   args.push(...extraArgs);
-  return spawnSync(process.execPath, args, {
-    cwd: options.cwd || repoRoot,
-    encoding: 'utf8',
-    timeout: options.timeout || 30000,
-    windowsHide: true,
-    env
-  });
+  return { args, spawnOptions: { cwd: options.cwd || repoRoot, timeout: options.timeout || 30000, windowsHide: true, env } };
 }
 
 // A fake Claude CLI: plugin list, marketplace add, install, update and uninstall over a state file.
@@ -338,4 +350,4 @@ async function listWhileHalfWritten(fakeClaude, pluginArgs, fileName, env = proc
   return { during, after: list() };
 }
 
-module.exports = { repoRoot, setup, tmpRoot, writeJson, expectedVersion, installedList, runSetup, writeFakeClaude, readFakeClaudeState, listWhileHalfWritten };
+module.exports = { repoRoot, setup, tmpRoot, writeJson, expectedVersion, installedList, runSetup, startSetup, writeFakeClaude, readFakeClaudeState, listWhileHalfWritten };

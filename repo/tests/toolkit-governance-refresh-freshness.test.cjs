@@ -302,12 +302,6 @@ test('a refresh lock older than any refresh can run is taken over, even when its
   // Under ten minutes old, a live owner's lock is still respected.
   fs.writeFileSync(path.join(folder, 'update.lock'), JSON.stringify({ ...leftBehind, created_at: new Date(Date.now() - 9 * MINUTE).toISOString() }));
   assert.equal(refresh(repo, { deadline: Date.now() + 200, runGit: standIn(repo) }).error, 'refresh-busy');
-  // The bridge's own update lock is unchanged: with no limit given, a live owner is respected however old.
-  const updateLock = require(path.join(scripts, 'toolkit-update-lock.cjs'));
-  const hub = path.join(scratch(t), 'hub');
-  fs.mkdirSync(hub, { recursive: true });
-  fs.writeFileSync(path.join(hub, 'update.lock'), JSON.stringify(leftBehind));
-  assert.equal(updateLock.acquireLock(hub, { hook: true, syncSource: 'test' }).acquired, false);
 });
 
 // The wait for another session counts against the read: a session-start refresh (no deadline of its

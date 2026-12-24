@@ -28,7 +28,7 @@ const { updateNotice } = require('./toolkit-update-notice.cjs');
 const { CAUSE_LIMIT, InstallChecks, OpenProblems, REPO_ERRORS, lookedAt, problemsIn, reportTop, successText } = require('./toolkit-update-report-causes.cjs');
 const { afterUpdateLine } = require('./toolkit-memory-tidy-tombstones.cjs');
 const updateLock = require('./toolkit-update-lock.cjs');
-const { releaseLock, lockOwnerLiveness, releaseRecoveryMarker } = updateLock;
+const { releaseLock, releaseRecoveryMarker } = updateLock;
 const { GlobalRules, describeResult: describeGlobalRules } = require('./toolkit-global-rules.cjs');
 const { findBlocks } = require('./toolkit-managed-block.cjs');
 const { TOOLKIT_VERSION, compareVersions, isToolkitSourceCheckout } = require('./toolkit-version.cjs');
@@ -3422,7 +3422,6 @@ module.exports = {
   governanceEnabledAt,
   governanceStateAt,
   acquireLock,
-  lockOwnerLiveness,
   parseArgs,
   releaseLock,
   releaseRecoveryMarker,
