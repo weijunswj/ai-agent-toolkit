@@ -54,8 +54,37 @@ test('row 286: a page with no such comment says nothing of one', () => {
   const fx = merged({ before: 'PR #60 is on its way' });
   fx.say('Thanks, PR #60 looks good');
   fx.say(`Rows are ticked by hand for PR #60 here`);
-  fx.say(`PR #60:\n\n\`\`\`\nRows #${TASK}: 1\n\`\`\``);
+  fx.say(record(`PR #60: rows, see below. A row: one. ${TASK}: 1`));
+  // Hidden, for another task or another pull request, or an index of decisions.
+  for (const body of [`<!-- Rows #${TASK}: none -->`, `<!--\n**Rows #${TASK}:** none\n-->`, '- **Rows #31:** none', `<!-- decision-trace-index -->\n**Rows #${TASK}:** 1`]) fx.say(record(`PR #60\n\n${body}`));
+  fx.say(record(`PR #61\n\n**Rows #${TASK}:** 1`));
   assert.deepEqual(fx.finding().diagnostics, { list: [{ pr: 60, why: 'unlined' }] });
+});
+
+// Red on 3.347.0: a rows line with marks around it was passed over with no word.
+test('row 303, red-first: a rows line a person sees behind marks is named as one that does not read, and ticks nothing', () => {
+  for (const line of [`**Rows #${TASK}:** none`, `*Rows #${TASK}: none*`, `- Rows #${TASK}: none`, `1. Rows #${TASK}: none`, `- [x] Rows #${TASK}: none`, `  Rows #${TASK}: none`, `    Rows #${TASK}: none`,
+    `\`Rows #${TASK}: none\``, `> Rows #${TASK}: none`, `\`\`\`\nRows #${TASK}: none\n\`\`\``, `Rows **#${TASK}**: none`, `## Rows #${TASK}: none`, `Rows [#${TASK}](https://github.com/acme/app/issues/${TASK}): none`,
+    `<b>Rows #${TASK}</b>: none`, `Done.<br>Rows #${TASK}: none`, `| Settled | Rows #${TASK}: none |\n|---|---|`, `<details><summary>Rows</summary>\n\nRows #${TASK}: none\n\n</details>`, '**Rows:** 1', `Rows #31: none\n\n- Rows #${TASK}: none`]) {
+    const fx = merged();
+    const id = fx.say(record(`PR #60\n\n${line}`));
+    assert.deepEqual(fx.finding().diagnostics, { list: [{ pr: 60, why: 'unlined' }], notes: [{ pr: 60, why: 'unreadable', url: link(id) }] }, line);
+  }
+});
+
+test('row 303, red-first: such a line is given the reason a plain one is, and never pushes out the reason of a plain one', () => {
+  const marked = `PR #60\n\n**Rows #${TASK}:** none`;
+  for (const [why, body, extra] of [['untagged', marked, {}], ['author', record(marked), { association: 'NONE' }], ['several', record(`${marked}\n\nPR #61`), {}]]) {
+    const fx = merged(), id = fx.say(body, extra);
+    assert.deepEqual(fx.notes(), [`60 ${why} ${link(id)}`]);
+  }
+  for (const order of [['plain', 'marked'], ['marked', 'plain']]) {
+    const fx = merged(), ids = Object.fromEntries(order.map(kind => [kind, fx.say(kind === 'plain' ? `PR #60\n\nRows #${TASK}: 1` : record(marked))]));
+    assert.deepEqual(fx.notes(), [`60 untagged ${link(ids.plain)}`], order.join(', then '));
+  }
+  const fx = merged();
+  fx.say(record(marked)); fx.say(record('PR #60 built no row\n\nRows: none', 'INT-TK421-8'));
+  assert.equal(fx.finding(), null, 'a counted record after it hides it');
 });
 
 test('row 286, red-first: a counted record later on hides the note; one that is not counted after it shows again', () => {

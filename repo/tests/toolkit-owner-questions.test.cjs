@@ -10,14 +10,12 @@ const fs = require('node:fs');
 const path = require('node:path');
 const test = require('node:test');
 
-const hook = require('../scripts/toolkit-owed-check-hook.cjs');
-const gate = require('../scripts/toolkit-governance-gate.cjs');
-const promptHook = require('../scripts/toolkit-governance-hook.cjs');
 const { ownerFormat } = require('../scripts/toolkit-owner-format.cjs');
 const { ownerFault } = require('../scripts/toolkit-claude-hook-route.cjs');
 const { KEEP_MS, OwnerQuestions, questionsIn, replyContext } = require('../scripts/toolkit-owner-questions.cjs');
 const { boxQuestion } = require('../scripts/toolkit-claude-owner-questions.cjs');
 const { SESSION, NOW, HOUR, iso, fixture } = require('./support/owed-check-fixture.cjs');
+const { controller, shown } = require('./support/owner-lists-fixture.cjs');
 
 const OTHER = '00000000-0000-4000-8000-0000000000b9';
 const ask = (text, labels, number = 1) => ownerFormat.questionText({ number, text, choices: labels.map((label, index) => ({ label, reason: 'it is simpler.', recommended: index === 0 })) });
@@ -28,41 +26,6 @@ const NAME_LINE = 'Open question Q2: What is it called? A. Alpha; B. Beta. Reply
 
 // The app's end-of-turn box, as the transcript holds it.
 const box = (text, labels, at = NOW) => ({ type: 'assistant', sessionId: SESSION, timestamp: iso(at), message: { role: 'assistant', content: [{ type: 'tool_use', id: 'w', name: 'mcp__ccd_turn__wrap_up', input: { recap: 'x', ask: text, actions: labels.map(label => (typeof label === 'string' ? { label } : label)) } }] } });
-
-// A controller's chat the owner started, with nothing else owed. Rows are written in the app's order: the agent's
-// before the turn-end check, the owner's message only after the prompt hook ran (toolkit-message-sender.cjs).
-function controller(t) {
-  const fx = fixture(t).controller().writeTranscript().desktop().net([]);
-  const says = rows => { fx.rows.push(...rows); fx.writeTranscript(); };
-  return Object.assign(fx, {
-    folder: OwnerQuestions.of(fx.repository, fx.deps).folder,
-    file: name => path.join(fx.folder, name),
-    // The agent's text, with the app's box before it when the turn has one; `end` also runs the turn-end check.
-    says(reply, asked = null) { says([...(asked ? [asked] : []), { type: 'assistant', sessionId: SESSION, timestamp: iso(fx.deps.nowMs ?? NOW), message: { role: 'assistant', content: [{ type: 'text', text: reply }] } }]); },
-    end(reply = '.', input = {}, asked = null) { fx.says(reply, asked); return fx.run({ last_assistant_message: reply, ...input }); },
-    question(args, cwd = fx.work) {
-      const out = { code: 0, text: '' };
-      const write = text => { out.text += text; };
-      out.code = hook.questionMain(args, { ...fx.deps, cwd, stdout: { write }, stderr: { write } });
-      return out;
-    },
-    list: () => fx.question(['list']).text,
-    // A message to this chat. A `governance` ticket is what Toolkit's own question made of it first; `rowFirst` is
-    // the rare order, the message's row written before the hook ran.
-    prompt(text, { session = SESSION, governance = '', deadline, rowFirst = false } = {}) {
-      const index = fx.rows.length;
-      const id = `00000000-0000-4000-8000-${String(index).padStart(12, '0')}`;
-      const row = { type: 'user', sessionId: session, promptId: id, timestamp: iso(fx.deps.nowMs ?? NOW), turnPosition: { promptIndex: index, turnIndex: index }, origin: { kind: 'human' }, turnOrigin: 'human', message: { role: 'user', content: text } };
-      if (rowFirst) says([row]);
-      const stubGate = { ...gate, PromptHold: class { decide() { return { action: 'pass', ...(governance ? { context: governance } : {}) }; } }, sessionIdOf: () => session };
-      const out = promptHook.respond('UserPromptSubmit', { cwd: fx.work, prompt: text, session_id: session, transcript_path: fx.transcript, hook_event_name: 'UserPromptSubmit', prompt_id: id },
-        { gate: stubGate, mergeHold: { recordPromptNote: () => ({ count: 0, note: '' }) }, sessionRules: { given: () => null }, environment: {}, nowMs: NOW, deadline, home: fx.home, localAppData: fx.deps.localAppData, governanceState: fx.deps.governanceState });
-      if (!rowFirst) says([row]);
-      return out.hookSpecificOutput?.additionalContext || '';
-    },
-  });
-}
-const shown = result => (result.output?.systemMessage || '').split('\n').filter(Boolean);
 
 test('red-first (#1808): a question stays in front of the owner, whole, at every turn end until it is closed', t => {
   const fx = controller(t);

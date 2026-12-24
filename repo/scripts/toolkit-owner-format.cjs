@@ -129,6 +129,8 @@ const NEEDS_YOU = /^ {0,3}(#{1,6}[ \t]+)?(\*\*|__)?needs you(:?)([\s\S]*)$/i;
 // do", "**1. Title:** ...", "**1.** ...").
 const NUMBER = /^ {0,3}(?:(?:\*\*|__)\d{1,9}[.)](?:\*\*|__)|(\*\*|__)?\d{1,9}[.)])[ \t]+/;
 const ATX_HEADING = /^ {0,3}#{1,6}(?:[ \t]|$)/;
+// An all-bold line that ends in a colon, the heading of a list (needsYouItems).
+const LIST_HEADING = /^(?:\*\*|__)[^*_]+(?::(?:\*\*|__)|(?:\*\*|__):)[ \t]*$/;
 
 class OwnerFormatError extends Error {
   constructor(message) {
@@ -272,20 +274,33 @@ class OwnerFormat {
   // and an item that asks for a start beside something of the owner's own.
   asksToStart(message) {
     if (typeof message !== 'string') return false;
-    let fence = null;
-    let open = false;
     const items = [];
-    for (const line of replyLines(message)) {
-      const step = fenceStep(fence, line);
-      fence = step.fence;
-      if (step.code) continue;
-      const rest = needsYouRest(line);
-      if (rest !== null || ATX_HEADING.test(line)) open = rest !== null;
-      if (!open) continue;
+    for (const { line, rest } of needsYouSection(message)) {
       if (rest !== null || numberedItem(line)?.trim()) items.push(rest ?? line);
       else items[items.length - 1] += ` ${line.trim()}`;
     }
     return items.some(item => START_WORD.test(item) && GATE_WORD.test(item) && !OWNERS_CALL.some(pattern => pattern.test(item)) &&(SAYS_START.test(item) || (STARTS_GATE.test(item) && !APPROVAL_WORD.test(item))));
+  }
+
+  // The numbered items of the **Needs you:** list, each as its own lines without the number: up to the next item, or
+  // to text after an empty line that is neither indented nor a list item (a landing notice goes there). A numbered
+  // item after that still counts, unless an all-bold line that ends in a colon ("**Running now:**") began another list.
+  needsYouItems(message) {
+    if (typeof message !== 'string') return [];
+    const items = [];
+    let [open, gap, other] = [null, false, false];
+    for (const { line, rest } of needsYouSection(message)) {
+      if (rest !== null) [open, gap, other] = [null, false, false];
+      const text = rest === null ? line : rest.trim();
+      if (!text.trim()) { gap = true; continue; }
+      if (LIST_HEADING.test(text)) other = gap || !open;
+      const item = other ? null : numberedItem(text);
+      if (item?.trim()) items.push(open = [item.trim()]);
+      else if (open && !other && (!gap || /^(?:[ \t]|[-*+][ \t])/.test(text))) open.push(text.trim());
+      else open = null;
+      gap = false;
+    }
+    return items;
   }
 
   // The reply-format note the owed check stops a controller's turn with, or null: { outcome, note }. An empty
@@ -313,6 +328,23 @@ function fenceStep(fence, line) {
   const marker = /^ {0,3}(`{3,}|~{3,})/.exec(line);
   if (fence) return { fence: marker && marker[1][0] === fence[0] && marker[1].length >= fence.length && /^ {0,3}[`~]+[ \t]*$/.test(line) ? null : fence, code: true };
   return { fence: marker ? marker[1] : null, code: Boolean(marker) };
+}
+
+// The lines under a reply's Needs-you headings, each heading's own first, up to the next Markdown heading and with
+// fenced code left out: { line, rest }, `rest` being what needsYouRest reads of it.
+function needsYouSection(message) {
+  const lines = [];
+  let fence = null;
+  let open = false;
+  for (const line of replyLines(message)) {
+    const step = fenceStep(fence, line);
+    fence = step.fence;
+    if (step.code) continue;
+    const rest = needsYouRest(line);
+    if (rest !== null || ATX_HEADING.test(line)) open = rest !== null;
+    if (open) lines.push({ line, rest });
+  }
+  return lines;
 }
 
 // The text after a Needs-you heading on its line, or null when the line is no such heading (NEEDS_YOU): a

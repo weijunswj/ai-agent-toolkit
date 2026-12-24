@@ -69,6 +69,14 @@ function referenceDrift(candidates, { parentIssue, catalogued, registered }) {
   return findings;
 }
 
+// Whether every step was up to date at one of `moments`: each event by then has a step set at it or since, and so does
+// the event the finding was raised for (`facts`), listed now or not. Only the newest time each step was set is kept, so
+// a moment made by a step that was set once more is not seen: the answer then stands, never the other way round.
+function wasClear({ events, facts, setTimes, moments }) {
+  const settled = ({ at, job }, moment) => setTimes(job).some(set => set >= Date.parse(at) && set <= moment);
+  return moments.some(moment => (!facts || settled(facts, moment)) && events.every(entry => Date.parse(entry.at) > moment || settled(entry, moment)));
+}
+
 // What nextActionDrift judges task `number` by: when its next steps were set, and what this pass read to have happened on
 // it: the merge of any of its pull requests, its close, a gate's return on any job (`jobs`, its TaskJobs), and each of its open
 // pull requests opened or given a review verdict. One a builder at work accounts for (TaskJobs buildsNow; never a bot's or
@@ -113,19 +121,18 @@ function nextActionDrift(tasks) {
   const time = value => Date.parse(value ?? '');
   const findings = [];
   for (const { number, steps, events, open = null, kept = open, unread = false } of tasks) {
-    const setAt = job => {
-      if (!job || !steps.atWork || !steps.slices?.has(job)) return time(steps.own);
-      const slice = time(steps.slices.get(job));
-      return Number.isFinite(slice) ? Math.max(slice, time(steps.own) || 0) : NaN;
-    };
+    const own = time(steps.own), slices = steps.atWork && steps.slices || new Map();
+    // When the step a job's events are judged by was set, as far as it is kept: none for a slice with no time of its own.
+    const setTimes = job => (!slices.has(job) ? [own] : Number.isFinite(time(slices.get(job))) ? [time(slices.get(job)), own] : []).filter(Number.isFinite);
+    const setAt = job => (setTimes(job).length ? Math.max(...setTimes(job)) : NaN);
     const answered = time(kept?.changed_at), facts = kept?.diagnostics;
     const sure = !unread || [null, ...(steps.slices?.keys() || [])].every(job => !(setAt(job) < answered));
     const stale = events.filter(entry => time(entry.at) > setAt(entry.job)).sort((a, b) => time(b.at) - time(a.at));
     if (stale.length) {
-      const [latest] = stale, first = time(stale.at(-1).at);
+      const [latest] = stale;
       const diagnostics = { ...latest, at: new Date(latest.at).toISOString(), set_at: new Date(setAt(latest.job)).toISOString() };
-      const again = facts ? setAt(facts.job) > time(facts.set_at) : setAt(latest.job) > answered;
-      const clear = kept && again && first > answered && !events.some(entry => time(entry.at) < first && setAt(entry.job) >= first);
+      const clear = kept && wasClear({ events: events.filter(entry => setTimes(entry.job).length), facts, setTimes,
+        moments: [...(facts ? [answered] : []), ...[own, ...[...slices.values()].map(time)].filter(at => at > answered)] });
       if (clear && !sure) findings.push({ code: 'NEXT_ACTION_STALE', issue: number, held: true, ...(facts ? { detail: factsText(kept) } : {}) });
       else findings.push({ code: 'NEXT_ACTION_STALE', issue: number, diagnostics, detail: factsText({ code: 'NEXT_ACTION_STALE', diagnostics }), ...(clear ? { cleared: kept.changed_at } : {}) });
       continue;

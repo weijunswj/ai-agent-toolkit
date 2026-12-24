@@ -52,6 +52,20 @@ function rowsLines(text) {
   return layout.markdownLines(body).lines.filter(line => line.top).map(line => line.text.replace(/[ \t]+$/, '')).filter(line => /^Rows\b/.test(line));
 }
 
+// Whether a person sees a `Rows:` line for `task` in a text whatever its marks (bold, italic, struck, backticks, a link, a
+// list, a task box, a quote, an indent, a code block, a heading, a table cell, after a line break or a raw tag): never a
+// claim, only so that a comment with one is not passed over with no word (#1808 row 303). Hidden text is not seen.
+function drawsRowsLine(text, task) {
+  if (!/Rows/.test(text)) return false;
+  const { asDrawn, readPage } = require('./github-page.cjs');
+  const bare = words => asDrawn(words.replace(/\]\([^()]*\)/g, ']')).replace(/^\s*\[[ xX]\]\s/, '').replace(/[*_`~[\]]/g, '').trim();
+  return readPage(layout.withoutBlocks(String(text).replace(/\r\n?/g, '\n'))).lines.some(({ parts, kind }) => parts.some((part, at) => {
+    // Only the start of what follows is read, so a line of thousands of tags costs no more than a plain one.
+    const found = /^Rows\s*(?:#?(\d+)\s*)?:/.exec(bare((kind === 'table' ? part : parts.slice(at, at + 12).join('')).slice(0, 400)));
+    return Boolean(found) && [undefined, String(task)].includes(found[1]);
+  }));
+}
+
 // The issue numbers a PR body names with a closing word, Completes or Refs, in order, once each. An
 // `owner/repo#n` reference names task n only when it is `repository` (owner/name, any case).
 function namedTasks(body, { repository = null } = {}) {
@@ -450,5 +464,5 @@ function mergedSettled(claims) {
 // the same `open`.
 const closureRows = Object.freeze({ open: openPageRows, settled: settledRows });
 
-module.exports = Object.freeze({ closureRows, pageRows, DROPPED_ROW, mergedSettled, parseRowsLine, rowsLines, namedTasks, prClaims, recordClaim, newestVerdict, verdictAgrees, rowState, rowRecords, revertsOf,
+module.exports = Object.freeze({ closureRows, pageRows, DROPPED_ROW, mergedSettled, parseRowsLine, rowsLines, drawsRowsLine, namedTasks, prClaims, recordClaim, newestVerdict, verdictAgrees, rowState, rowRecords, revertsOf,
   ROWS_MAX, rowsProblems, rowsChangeProblems, doneWhenList, withoutDoneWhenList, storedStates, rowsCount, rowsLeft, rowsTableBody });

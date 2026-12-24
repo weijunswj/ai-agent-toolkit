@@ -30,9 +30,9 @@ test('red-first row 59: a reply with a Needs-you heading and no numbered item st
   assert.deepEqual(run('**Needs you:**\n.', { stop_hook_active: true }), { outcome: 'ALREADY_BLOCKED', output: null });
   for (const [why, message] of [
     ['a bare "."', '.'],
-    ['a Needs you list', '**Needs you:**\n1. **Merge PR 2061:** tap Merge on the card.'],
     ['an answer to the owner that names the heading', 'Yes: the reply is only a **Needs you:** list or a ".".'],
   ]) assert.equal(run(message).outcome, 'NOTHING_OWED', why);
+  assert.equal(fixture(t).controller().writeTranscript().net([]).desktop().run({ last_assistant_message: '**Needs you:**\n1. **Merge PR 2061:** tap Merge on the card.' }).outcome, 'NOTHING_OWED', 'a Needs you list');
   // A lone "." after other text keeps its own note.
   assert.equal(run('PR 2061 merged.\n\n.').outcome, 'DOT_ADDED');
 });
