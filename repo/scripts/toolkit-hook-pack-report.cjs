@@ -32,16 +32,17 @@ const unanswered = observed => observed.decision === 'error';
 const NEAR_BUDGET = 0.9;
 
 // The table and the exit code: 1 when a row is not as it expects, or the run is over its time budget. `annotate`
-// also puts the near-budget line on the GitHub run's page.
+// also puts the near-budget line, and each pass that shows nothing since time ran out, on the GitHub run's page.
 function scoreboard(results, seconds, { budgetSeconds, verbose, concurrency, familySeconds, annotate = false }, out) {
   const families = new Map();
   const lines = [];
   const stillBad = [];
   let bad = 0;
-  for (const { row, host, observed, met } of results) {
+  for (const { row, host, observed, met, forTime = [] } of results) {
     const entry = families.get(row.family) || { cases: 0, pass: 0, knownBad: 0, falseBlocks: 0, leaks: 0, other: 0 };
     families.set(row.family, entry);
     entry.cases += 1;
+    if (met && forTime.length) lines.push(`${annotate ? '::warning title=Hook pack case passed on a time-out::' : ''}TIME RAN OUT ${row.id} on ${host}: refused or asked only because the time or memory of ${forTime.join(', ')} ran out, so this pass shows nothing of what that hook decides`);
     const knownBad = !unanswered(observed) && knownBadHosts(row).includes(host);
     if (!knownBad && met) entry.pass += 1;
     else if (knownBad && !met) { entry.knownBad += 1; stillBad.push(`${row.id} on ${host}`); }

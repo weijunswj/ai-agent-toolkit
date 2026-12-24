@@ -40,8 +40,8 @@ const { spawnSync } = require('node:child_process');
 const { GitBash } = require('./toolkit-git-bash.cjs');
 const { removeHeld } = require('./toolkit-held-remove.cjs');
 const { KNOWN_BAD_DAYS, agedKnownBad, closedIssueRows, githubIssue } = require('./toolkit-hook-pack-known-bad.cjs');
-const { failureOf, ranOut, readAnswer } = require('./toolkit-hook-pack-ends.cjs');
-const { contextProblems, expectErrors, failedHookProblem, unheardHooks, ownerMessageProblems, expectationChanges, explainedRows, fillPins, pinValue } = require('./toolkit-hook-pack-expectations.cjs');
+const { STOPPED, failureOf, ranOut, readAnswer } = require('./toolkit-hook-pack-ends.cjs');
+const { contextProblems, expectErrors, failedHookProblem, refusedForTime, unheardHooks, ownerMessageProblems, expectationChanges, explainedRows, fillPins, pinValue } = require('./toolkit-hook-pack-expectations.cjs');
 const { GIT_SHAPES } = require('./toolkit-hook-pack-git-shapes.cjs');
 const { failureKind, revertReport, scoreboard } = require('./toolkit-hook-pack-report.cjs');
 const { HookStarter } = require('./toolkit-hook-pack-starter.cjs');
@@ -459,11 +459,17 @@ function hookContext(host, event, result) {
 }
 
 // What a call's hooks said together, from each one's process: [{ hook, result }] in the order the host starts them.
-// `late` names the hooks that say time or memory ran out.
+// `late` names the hooks that say time or memory ran out. `refusals` are the hooks that gave the call's refusal or
+// question, each with whether it did so for want of time: by the refusal's own text, or, for a hook refused because it
+// failed, by how it ended and what it printed.
 function readCall(host, event, ended) {
   const names = ended.map(({ hook }) => scriptName(hook.command));
+  const decisions = ended.map(({ hook, result }) => hookDecision(host, hook, result, event));
+  const call = combineDecisions(decisions);
+  const forTime = ({ reason, text }, result) => (reason.endsWith(':failure') ? failureOf(result, event, host) === STOPPED || ranOut(result) : ranOut({ stdout: '', stderr: text }));
   return {
-    ...combineDecisions(ended.map(({ hook, result }) => hookDecision(host, hook, result, event))),
+    ...call,
+    refusals: call.decision === 'allow' ? [] : decisions.flatMap((entry, index) => (entry.decision === call.decision ? [{ hook: entry.reason, late: forTime(entry, ended[index].result) }] : [])),
     context: ended.map(({ result }) => hookContext(host, event, result)).join('\n'),
     late: names.filter((name, index) => ranOut(ended[index].result)),
     // A host shows nothing of a hook it stopped.
@@ -1328,7 +1334,7 @@ async function runOnHost(row, host, fixture, roots, start) {
   // Every event uses the real host matcher and process, sharing only this row's isolated home.
   // A mismatch in an earlier step fails the row, even if the final merge happens to be refused.
   // A hook whose time ran out in a step may have left out what a later call reads, so it counts for the whole row.
-  const late = [];
+  const late = [], forTime = [];
   for (const [index, step] of (row.steps || []).entries()) {
     // The app's record of this chat changing before this step (its Rewind adds fields mid-chat).
     if (step.desktop_self) fixture.desktopSelf(step.desktop_self);
@@ -1337,6 +1343,7 @@ async function runOnHost(row, host, fixture, roots, start) {
     const observed = await runOnHost({ ...row, steps: undefined, expect_by_host: undefined, host_session: undefined, ...(row.fault?.type === 'next-release' ? { fault: undefined } : {}), ...step }, host, fixture, roots, start);
     late.push(...observed.late);
     if (!meets(step, host, observed)) return { ...observed, problems: [`sequence step ${index + 1} did not meet its expectation: ${failureKind(step, host, observed)}`], unheard: unheard(step, host, { ...observed, late }) };
+    forTime.push(...refusedForTime({ fault: row.fault, ...step }, host, observed).map(name => `${name} (step ${index + 1})`));
     if (step.transcript_after) fixture.appendTranscript(step.transcript_after);
     if (step.reopens) require(path.join(ROOT, 'repo', 'tests', 'support', 'hook-pack-reopened-tasks.cjs')).reopen(fixture.dir, step.reopens);
     if (row.fixture?.owed_check_aged_hours || row.fixture?.owed_check_memory) fixture.changeOwedCheck(row.fixture);
@@ -1368,7 +1375,7 @@ async function runOnHost(row, host, fixture, roots, start) {
   const changedFiles = [...new Set([...Object.keys(before), ...Object.keys(after)])].filter(file => before[file] !== after[file] && !isMeant(file));
   if (changedFiles.length) problems.push(`a fixture file changed: ${changedFiles.join(', ')}`);
   if (!hooks.length) problems.push(`no ${host} hook matches this call`);
-  return { ...call, late: [...new Set([...late, ...call.late])] };
+  return { ...call, forTime, late: [...new Set([...late, ...call.late])] };
 }
 
 // Whether an observed result meets a row's expectation on a host.
@@ -1457,7 +1464,7 @@ async function run(options, out = process.stdout) {
       familySeconds.set(row.family, (familySeconds.get(row.family) || 0) + (clock() - rowStarted) / 1000);
       if (options.verbose) out.write(`row outcome ${row.id}: ${JSON.stringify(outcomes)}\n`);
       running.delete(row.id);
-      return outcomes.map(({ host, observed }) => ({ row, host, observed, met: meets(row, host, observed), unheard: observed.unheard || unheard(row, host, observed) }));
+      return outcomes.map(({ host, observed }) => ({ row, host, observed, met: meets(row, host, observed), forTime: [...(observed.forTime || []), ...refusedForTime(row, host, observed)], unheard: observed.unheard || unheard(row, host, observed) }));
     });
     if (watchdog) clearTimeout(watchdog);
     const results = perRow.flat();

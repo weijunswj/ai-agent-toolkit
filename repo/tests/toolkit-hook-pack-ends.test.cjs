@@ -14,12 +14,27 @@ const ROOT = path.resolve(__dirname, '..', '..');
 const says = text => ranOut({ stdout: text, stderr: '' });
 
 // Any text that speaks of time running out, in looser words than the pack reads.
-const SPEAKS_OF_IT = /\b(?:ran|run|runs|running) out of\b(?! (?:the|a|room|names)\b)|\b(?:own|our) time\b|\bdeadline\b(?=[^.]*\b(?:pass|expire|exceed|gone|over|reach))|\bbusy\b|\btoo slow|\b(?:took|takes) (?:too long|(?:longer|more) than|over \d)|\bETIMEDOUT\b|\btimed? ?out\b|\bdid not (?:answer|finish|load|start|end)\b[^.]*\b(?:time|seconds|minutes)\b|\bstill [^.]*\bafter \S+ (?:seconds|minutes)\b/i;
+const SPEAKS_OF_IT = /\b(?:ran|run|runs|running) out of\b(?! (?:the|a|room|names)\b)|\b(?:own|our) time\b|\b(?:busy|deadline|budget|exhausted)\b|\btoo slow|\b(?:took|takes) (?:too long|(?:longer|more) than|over \d)|\bETIMEDOUT\b|\btimed? ?out\b|\bdid not (?:answer|finish|load|start|end)\b[^.]*\b(?:time|seconds|minutes)\b|\bstill [^.]*\bafter \S+ (?:seconds|minutes)\b/i;
 // Texts it finds that say something else, each with why.
 const SAYS_ELSE = [
   [/^\(\?|\\b|\\s|\\S/, 'a pattern that reads text, not a text a hook prints'],
   [/size limit|too big|longer than \S+ (?:characters|bytes)/, 'a size, not a time'],
 ];
+// The parts of a text that hold one of its words in another sense, each with why. Only the part is left out, so a text
+// that also speaks of time is still found.
+const OTHER_SENSE = [
+  [/--(?:budget|deadline)-(?:ms|seconds)\b/g, 'the name of an option'],
+  [/\b(?:character pull request page|-character|page|brace|-comment|comment|-request|request) budget\b/g, 'a count of characters, braces, comments or requests'],
+  [/\bover its budget \(parent \S+, task \S+, PR \S+ characters\)/g, 'a count of characters'],
+  [/\bPR discovery failed, was truncated or reached its read budget\b/g, 'a count of reads'],
+  [/\b(?:still )?over its \S+ s budget\b|: no budget set;|\bBudget or generator changes\b/g, 'a test file on CI, which no hook prints'],
+  [/\bfor a check that took too long or read too much,/g, 'advice the push check gives under every cause'],
+];
+// Whether a text speaks of time running out in words the pack does not read.
+const missedBy = text => {
+  const left = OTHER_SENSE.reduce((rest, [part]) => rest.replace(part, ''), text);
+  return SPEAKS_OF_IT.test(left) && !SAYS_ELSE.some(([shape]) => shape.test(left)) && !says(text);
+};
 
 test('every text of the Toolkit scripts that says time ran out is one the pack reads so', () => {
   const folders = ['repo/scripts', 'skills/github-program-reconciler/scripts'];
@@ -33,14 +48,24 @@ test('every text of the Toolkit scripts that says time ran out is one the pack r
       for (const [, , held] of line.matchAll(/(['"`])((?:\\.|(?!\1).){8,})\1/g)) {
         // A value put in at run time stands as a number, which is what these texts hold.
         const text = held.replace(/\$\{[^}]*\}/g, '30').replace(/\\(['"`])/g, '$1');
-        if (!/[a-z] [a-z]/i.test(text) || !SPEAKS_OF_IT.test(text) || SAYS_ELSE.some(([shape]) => shape.test(text))) continue;
+        if (!/[a-z] [a-z]/i.test(text) || !SPEAKS_OF_IT.test(text)) continue;
         read += 1;
-        if (!says(text)) missed.push(`${folder}/${name}:${index + 1}: ${text.slice(0, 160)}`);
+        if (missedBy(text)) missed.push(`${folder}/${name}:${index + 1}: ${text.slice(0, 160)}`);
       }
     }
   }
   assert.deepEqual(missed, []);
   assert.ok(read > 60, `the scan reads the texts it is for (${read})`);
+});
+
+test('break list: a new sentence about time is found, one of the two that were missed among them', () => {
+  for (const text of [
+    'the lookup used all of its deadline', 'the read budget of 30 s is gone, over the 3,000-character pull request page budget',
+    'the read took its whole --budget-ms budget', 'the 30-request budget and the time were both exhausted', 'its reads reached their budget',
+  ]) assert.ok(missedBy(text), text);
+  for (const text of ['Repository origin lookup exceeded the invocation deadline.', 'GitHub metadata could not be read within the hook budget; check access and retry']) {
+    assert.ok(SPEAKS_OF_IT.test(text) && says(text), text);
+  }
 });
 
 test('the real hooks that stop their own check say so in words the pack reads', async () => {
@@ -59,6 +84,12 @@ test('red-first: a real program whose own program ran out of time, or whose memo
   assert.notEqual(full.status, 0);
   assert.ok(ranOut(full), full.stderr.slice(0, 300));
   assert.ok(!crashed(failureOf(full, 'PreToolUse', 'claude')), failureOf(full, 'PreToolUse', 'claude'));
+  // Node prints the crash's line of code as well as its stack, so the first has the word on both.
+  for (const code of ['setTimeout(() => null.x, 1)', 'setTimeout(() => {\n  null.x;\n}, 1)', 'setTimeout(() => { throw new Error("no") }, 1)']) {
+    const timer = run(code);
+    assert.match(timer.stderr, /Timeout/);
+    assert.ok(crashed(failureOf(timer, 'PreToolUse', 'claude')) && !ranOut(timer), timer.stderr);
+  }
   const own = run('process.exit(3)');
   assert.ok(crashed(failureOf(own, 'PreToolUse', 'claude')) && !ranOut(own), 'a crash of its own stands');
 });

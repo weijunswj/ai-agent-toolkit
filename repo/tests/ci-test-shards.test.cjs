@@ -391,7 +391,7 @@ test('the hook pack groups of each system cover every corpus host case exactly o
   const bySystem = { linux: packGroups(WORKFLOW, 'linux'), windows: packGroups(WORKFLOW, 'windows') };
   assert.deepEqual(bySystem, { linux: [...shards.HOOK_PACK_LINUX_GROUPS], windows: [...shards.HOOK_PACK_WINDOWS_GROUPS] }, 'the workflow runs the groups the shard script names');
   assert.equal(bySystem.linux.length, 5, 'five Linux jobs');
-  assert.equal(bySystem.windows.length, 11, 'eleven Windows jobs');
+  assert.equal(bySystem.windows.length, 12, 'twelve Windows jobs');
   const families = [...new Set(corpus.rows.map(row => row.family))].sort();
   assert.deepEqual(packGroupProblems(bySystem, families, hookPackTexts()), []);
   const cases = rows => rows.flatMap(row => row.hosts.map(host => `${row.id}:${host}`)).sort();
@@ -417,7 +417,8 @@ test('red-first: every Windows hook pack group stays under 90% of its budget wit
   const seconds = group => group.split('+').reduce((sum, family) => sum + slowest[family].seconds, 0) / 2 * 1.02;
   const over = groups => groups.filter(group => seconds(group) >= 0.9 * budget);
   assert.deepEqual(over(shards.HOOK_PACK_WINDOWS_GROUPS), []);
-  assert.deepEqual(over(['closure-powershell+merge-auto', 'fault+issue-closure']), ['closure-powershell+merge-auto', 'fault+issue-closure'], 'the grouping that turned main red, and the one the typed times let through');
+  const tooLong = ['closure-powershell+merge-auto', 'fault+issue-closure', 'closure-shell+fault-stall-screen', 'governance-session+merge-launch'];
+  assert.deepEqual(over(tooLong), tooLong, 'the grouping that turned main red, the one the typed times let through, and the two that one train of new rows filled');
 });
 
 // Red before: GitHub cuts a check name after 100 characters, and a hook-pack job's name held all the families of its

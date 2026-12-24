@@ -82,8 +82,10 @@ function runProcess({ file, args, input, env, cwd, timeout }) {
 }
 
 // A shell's children outlive it when only the shell is stopped, so stop the whole tree. Never waited
-// for here: a blocked thread would time the other hooks wrongly.
+// for here: a blocked thread would time the other hooks wrongly. A hook that has ended is sent no stop, though a
+// program it started may still hold its output: the system may have given its number to another program.
 function stopTree(child) {
+  if (child.exitCode !== null || child.signalCode !== null) return;
   try {
     if (process.platform === 'win32') spawn('taskkill', ['/pid', String(child.pid), '/t', '/f'], { windowsHide: true, stdio: 'ignore' }).on('error', () => child.kill());
     else process.kill(-child.pid, 'SIGKILL');

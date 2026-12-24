@@ -145,6 +145,7 @@ for (const [place, input, runs, right, options] of [
   ['logs are gone', 'the read of a cancelled run failed', [run(1, [clean(100, 300)]), run(2, [refused], { conclusion: 'cancelled' })], /run 2: gh api failed: HTTP 502/],
   ['logs are gone', 'the archive came cut off', [run(1, [clean(100, 300)]), run(2, [zip(clean(200, 300)).subarray(0, 200)])], /run 2: the log archive is not a whole zip file/],
   ['a time counts as it is', 'its run had one case less', [run(1, [clean(180, 300, 9)])], 200],
+  ['a time counts as it is', 'its run had a fifth fewer cases', [run(1, [clean(180, 300, 8)])], 225],
   ['a time counts as it is', 'its run had most of its cases missing', [run(1, [clean(180, 300, 5)])], 180],
   ['a time counts as it is', 'its run had more cases', [run(1, [clean(180, 300, 12)])], 180],
   ['a time counts as it is', 'a shorter time with fewer cases beats a longer one', [run(1, [clean(180, 300, 9)]), run(2, [clean(190, 300)])], 200],
