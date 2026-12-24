@@ -222,9 +222,8 @@
 // the variable itself).
 //
 // Not covered: a fresh `codex exec` launch from a running Codex shell still keeps standing as it
-// did before, host launches through Start-Process and the like, or in a script a shell gets from a process substitution, a
-// substitution (eval "$(echo ...)"), a function that reads its input or xargs (xargs -I{} sh -c '{}'), a host started through
-// a variable, alias or function, launch text the shell reshapes before the new session reads it (variables or substitutions
+// did before, host launches through Start-Process and the like, or in a form the shared shell reader misses (the Bridge doc names each kind once,
+// under What the shell reader misses), a host started through a variable, alias or function, launch text the shell reshapes before the new session reads it (variables or substitutions
 // that spell the letters merge only after expansion; quote marks and escapes that split the letters are read as the shell
 // joins them, mergeLetters, but other rewrites are not: $'...' escapes in the letters of merge such as \x65 or
 // \145, PowerShell's `u{65}, brace expansion and PowerShell string joins such as ('mer'+'ge')),

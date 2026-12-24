@@ -156,7 +156,7 @@ test('break list: a commit signed by an agent, in the same forms, is refused', (
 // Each row's own forms, asked of both checks at once: whatever one refuses the other does.
 test('what is piped into a shell is read alike by both checks', t => {
   const ctx = context(t);
-  const forms = ["echo 'X' | sh", "printf '%s' 'X' | bash -s", "echo 'X' | tee >(sh)", "echo 'X' | (true; sh)", "echo 'X' | sudo bash", "'X' | iex", "Write-Output 'X' | Out-String | iex", "echo 'cd /tmp; X' | sh", "echo 'X' | bash /dev/stdin"];
+  const forms = ["echo 'X' | sh", "printf '%s' 'X' | bash -s", "echo 'X' | tee >(sh)", "echo 'X' | (true; sh)", "echo 'X' | sudo bash", "'X' | iex", "Write-Output 'X' | Out-String | iex", "echo 'cd /tmp; X' | sh", "echo 'X' | bash /dev/stdin", "'X' | % { iex -Command $_ }"];
   for (const form of forms) assert.deepEqual([form, closes(form.replaceAll('X', CLOSE))], [form, held(ctx, form.replaceAll('X', LAUNCH))]);
 });
 test('a close that may go ahead is asked about once, and passes in the same forms', () => {
