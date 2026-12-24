@@ -83,7 +83,7 @@ for (const [place, input, options, failure] of [
   else assert.deepEqual([run.lists[0], run.lists.at(-1), run.lists.filter((began) => began === 'seen').length], ['before', 'seen', 1], `no read after the one that decides: ${run.lists}`);
 });
 
-// The outer limit. A run ended after the plugin remove leaves no plugin and the next one is refused, so the limit must
+// The outer limit. A run ended after the plugin remove leaves no plugin until the next one installs it, so the limit must
 // hold every step at its own longest. What it counts is read from how it grows; what a run needs is counted from a run.
 const NAMES = { add: 'CODEX_TOOLKIT_CODEX_PLUGIN_ADD_DEADLINE_MS', call: 'CODEX_TOOLKIT_CODEX_CLI_TIMEOUT_MS' };
 function limitWith(values, budget, cli = 'some-codex') {
@@ -119,6 +119,12 @@ for (const [input, start, calls] of [
     const from = writeOldMarketplace(tmpRoot());
     return [bindingScenario({ ...stale, marketplaceRoot: from }), ['--rebind-marketplace-from', from]];
   }, 10],
+  ['a rebind with a stale copy to remove, after one that was cut off', () => {
+    const from = writeOldMarketplace(tmpRoot());
+    const scenario = bindingScenario({ ...stale, marketplaceRoot: from });
+    writeUnfinishedReplacement(scenario.codexHome, { from: setup.EXPECTED_TOOLKIT_VERSION, to: setup.EXPECTED_TOOLKIT_VERSION, step: 'marketplace-remove', rollback: from });
+    return [scenario, ['--rebind-marketplace-from', from]];
+  }, 11],
 ]) test(`the outer limit of a setup run counts every Codex call before the add: ${input}`, () => {
   assert.equal(callsBeforeAdd(...start()), calls);
   assert.ok(countedCalls('writeBudgetMs') >= calls + 2, 'and the list under way at the add\'s limit, and the one after it');

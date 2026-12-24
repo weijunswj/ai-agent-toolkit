@@ -158,13 +158,15 @@ test('hook report tells user to run setup toolkit when Codex native plugin cache
   assert.equal(repeatedState.last_update_report_signature, report.state.last_update_report_signature);
 });
 
-// PR 2216 G2 L3 (#1005): a Codex setup helper stopped at its limit was told as a failed refresh, with a window and
-// `setup toolkit`. The real bridge and a real helper stopped by a limit of a few milliseconds, set by a module loaded
-// before the bridge. Red before: the copy was recorded as refresh-failed.
-test('a Codex setup helper that runs out of time is told as out of time, and the next start runs it again', () => {
+// A home where Codex shows the plugin: an old copy in its folder and turned on in the config. `start` runs one session
+// start; TEST_HELPER_LIMIT gives the setup helper a limit of a few milliseconds, and TEST_HELPER_CUT stands in for a
+// helper stopped at its limit after it had done that change (a script), both through a module loaded before the bridge.
+const PLUGIN_ON = '[plugins."ai-agent-toolkit@ai-agent-toolkit-local"]\nenabled = true\n';
+function createHelperLimitFixture() {
   const fixture = createRepoAutoUpdateFixture();
   const root = fixture.root;
   const stalePluginRoot = path.join(root, 'codex-cache', 'ai-agent-toolkit');
+  const codexHome = path.join(root, '.codex');
   const hub = path.join(root, 'hub', 'current');
   const preload = path.join(root, 'short-helper-limit.cjs');
   writeFile(preload, [
@@ -173,6 +175,10 @@ test('a Codex setup helper that runs out of time is told as out of time, and the
     'const { spawnSync } = children;',
     'children.spawnSync = (program, args, options) => {',
     "  const helper = Array.isArray(args) && args.some((arg) => /setup-codex-toolkit-plugin\\.cjs$/.test(arg));",
+    '  if (helper && process.env.TEST_HELPER_CUT) {',
+    "    new Function('require', process.env.TEST_HELPER_CUT)(require);",
+    "    return { status: null, stdout: '', stderr: '', error: Object.assign(new Error('spawnSync node ETIMEDOUT'), { code: 'ETIMEDOUT' }) };",
+    '  }',
     '  return spawnSync(program, args, helper && process.env.TEST_HELPER_LIMIT ? { ...options, timeout: Number(process.env.TEST_HELPER_LIMIT) } : options);',
     '};',
     ''
@@ -180,14 +186,27 @@ test('a Codex setup helper that runs out of time is told as out of time, and the
   writeCodexPluginRefreshFixture(fixture.repo);
   commitAll(fixture.repo, 'codex plugin refresh fixture');
   git(fixture.repo, ['push', 'origin', 'main']);
-  writeFile(path.join(stalePluginRoot, 'skills', 'alpha', 'SKILL.md'), 'old alpha cache\n');
+  const showPlugin = () => {
+    writeFile(path.join(stalePluginRoot, 'skills', 'alpha', 'SKILL.md'), 'old alpha cache\n');
+    writeFile(path.join(stalePluginRoot, '.codex-plugin', 'plugin.json'), '{"name":"ai-agent-toolkit","version":"1.0.0"}\n');
+    writeFile(path.join(codexHome, 'config.toml'), PLUGIN_ON);
+  };
+  showPlugin();
   const setup = run(['--hub', hub, '--repo-path', fixture.repo, '--repo-remote', fixture.origin, '--write', '--enable-auto-sync', '--enable-codex-plugin-auto-refresh',
-    '--sync-source', 'codex-plugin'], { env: isolatedHomeEnv(root, { PATH: process.env.PATH }) });
+    '--sync-source', 'codex-plugin'], { env: isolatedHomeEnv(root, { PATH: process.env.PATH, CODEX_HOME: codexHome }) });
   assert.equal(setup.status, 0, setup.stderr);
   const start = (extra = {}) => spawnSync(process.execPath, ['--require', preload, script, '--hub', hub, '--hook', '--sync-enabled', '--write', '--sync-source', 'codex-plugin'], {
     cwd: repoRoot, encoding: 'utf8', timeout: 300000,
-    env: { ...process.env, TEST_HELPER_LIMIT: '', ...isolatedHomeEnv(root, { PATH: process.env.PATH, PLUGIN_ROOT: stalePluginRoot }), ...extra }
+    env: { ...process.env, TEST_HELPER_LIMIT: '', TEST_HELPER_CUT: '', ...isolatedHomeEnv(root, { PATH: process.env.PATH, PLUGIN_ROOT: stalePluginRoot, CODEX_HOME: codexHome }), ...extra }
   });
+  return { hub, codexHome, stalePluginRoot, showPlugin, start };
+}
+
+// PR 2216 G2 L3 (#1005): a Codex setup helper stopped at its limit was told as a failed refresh, with a window and
+// `setup toolkit`. The real bridge and a real helper stopped by a limit of a few milliseconds, set by a module loaded
+// before the bridge. Red before: the copy was recorded as refresh-failed.
+test('a Codex setup helper that runs out of time is told as out of time, and the next start runs it again', () => {
+  const { hub, start } = createHelperLimitFixture();
 
   const late = start({ TEST_HELPER_LIMIT: '5' });
   assert.equal(late.status, 0, late.stderr);
@@ -204,6 +223,42 @@ test('a Codex setup helper that runs out of time is told as out of time, and the
   assert.doesNotMatch(retry.stdout, /action needed/);
   assert.match(readLatestReport(hub).text, /Codex native plugin cache: `refreshed`/);
   assert.equal(readJson(path.join(hub, 'state.json')).open_action_report, null);
+});
+
+// A helper stopped at its limit may have taken the plugin away, and then no next start runs in Codex to try again. So
+// "nothing now" needs the folder, the config and the setup record to agree. Before: each of these said "nothing now".
+test('a Codex setup helper stopped part-way asks for setup unless every sign says the plugin is still there', () => {
+  const { hub, codexHome, stalePluginRoot, showPlugin, start } = createHelperLimitFixture();
+  const config = path.join(codexHome, 'config.toml');
+  const record = path.join(codexHome, 'ai-agent-toolkit-setup-journal.json');
+  const open = JSON.stringify({ schema: 1, status: 'in-progress', step: 'plugin-replacement' });
+  const files = "const fs = require('node:fs');";
+  const remove = (target) => `${files} fs.rmSync(${JSON.stringify(target)}, { recursive: true, force: true });`;
+  const write = (target, text) => `${files} fs.writeFileSync(${JSON.stringify(target)}, ${JSON.stringify(text)});`;
+  for (const [input, cut, doubt] of [
+    ['the plugin folder is gone', remove(stalePluginRoot), /its folder is gone or not complete/],
+    ['the folder is there and the config no longer lists the plugin', write(config, 'model = "x"\n'), /the Codex config does not show it as on/],
+    ['both are there and the plugin is turned off', write(config, PLUGIN_ON.replace('true', 'false')), /the Codex config does not show it as on/],
+    ['both are there and the removal is still open in the record', write(record, open), /a setup step of it is still open/],
+    ['the config cannot be read', remove(config), /the Codex config does not show it as on/],
+    ['the record cannot be read', write(record, '{'), /a setup step of it is still open/]
+  ]) {
+    showPlugin();
+    fs.rmSync(record, { force: true });
+    const late = start({ TEST_HELPER_CUT: cut });
+    assert.equal(late.status, 0, late.stderr);
+    assert.match(late.stdout, /^Toolkit: action needed .*could not update its copy in Codex.*Tell the owner before other work\.$/m, input);
+    assert.doesNotMatch(late.stdout, /no action needed/, input);
+    const { text } = readLatestReport(hub);
+    assert.match(text, /Codex native plugin cache: `refresh-failed`/, input);
+    assert.match(text, doubt, input);
+    assert.match(text, /setup-codex-toolkit-plugin\.cjs" --write/, 'and names the command for a Codex without Toolkit');
+    assert.doesNotMatch(text, /Nothing now/, input);
+  }
+  showPlugin();
+  fs.rmSync(record, { force: true });
+  const healed = start();
+  assert.doesNotMatch(healed.stdout, /action needed/, healed.stdout);
 });
 
 test('hook report does not ask to enable Codex auto-refresh when it is already enabled', () => {

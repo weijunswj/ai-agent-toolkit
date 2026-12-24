@@ -18,14 +18,20 @@ Claude Code and future OpenCode support, including native CLI commands that chan
    replay the recorded step. Run only that host's own safe, Toolkit-side repair of
    the installed copy, read back again and carry on from that readback, keeping the
    record; move one that cannot be read aside before writing, never write over it.
-   Refuse only when the binding is missing, changed or cannot be
-   verified, or, unless the current copy already verifies, when the host lists
-   no installed copy or one without a plain `x.y.z` version, the copy is older
-   than the step asked for, the record names another source or no plain version
-   or cannot be read, or the copy still fails after the repair; and, whatever the
-   copy says, when a record that cannot be read cannot be moved aside. A refusal makes
-   no native or record change;
-   the repair's own Toolkit-side writes may remain.
+   When the current copy does not verify, carry on as if no record were left, and close
+   the record as carried on at once, in each state the recorded step can have left and a
+   run without a record handles: the binding is right and the host lists no copy, or the
+   version the record says was there before; nothing of a first install landed; a rebind's
+   previous source is still, or again, bound; or the recorded add left a copy that fails
+   its checks, which gets one fresh replacement and never a second in a row.
+   Refuse everything else: a binding that is changed or cannot be verified; one missing
+   after a rebind took the old source away, or with leftover state; a list that cannot be
+   read or names two copies; a copy without a plain `x.y.z` version, or that the record
+   does not account for; a record that cannot be read while the copy does not verify; and,
+   whatever the copy says, one that cannot be read and cannot be moved aside. A refusal
+   makes no native or record change and names the next step, with the exact command where
+   there is one; the repair's own Toolkit-side writes may remain.
+   `repo/tests/codex-setup-cut-off.test.cjs` cuts Codex setup off after each step.
    `repo/tests/setup-interrupted-update.test.cjs` checks
    this for every host setup supports; a new host adds its stubbed world under
    `repo/tests/support/interrupted-update/`.

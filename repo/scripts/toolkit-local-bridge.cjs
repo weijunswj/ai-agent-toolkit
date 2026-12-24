@@ -8,7 +8,7 @@ const path = require('node:path');
 const { spawn, spawnSync } = require('node:child_process');
 const { stripVTControlCharacters } = require('node:util');
 const {
-  verifyInstalledCacheFreshness
+  CodexSetupJournal, defaultCodexHome, inspectCodexConfiguredPluginState, pluginId, verifyInstalledCacheFreshness
 } = require('./setup-codex-toolkit-plugin.cjs');
 const { resolvePathExecutable } = require('./claude-process-launch.cjs');
 const {
@@ -2682,16 +2682,38 @@ function sessionStartInstallCheck(args, hubPath, codexGlobalRules = null) {
   return { status: 'action-required', checks: [], actions: [`The Toolkit install check could not run (${reason}). Run \`setup toolkit\`.`] };
 }
 
+// What says that the Codex plugin may be gone or half replaced, or '' when nothing does. The next start can only try
+// again if the plugin is still there to run it: its folder, Codex's config and setup's own record must all say so. A
+// step still open counts as well, because a Codex command that setup started can outlive it and finish the removal later.
+function codexPluginDoubt(pluginRoot) {
+  const codexHome = defaultCodexHome();
+  if (!fs.existsSync(path.join(pluginRoot, '.codex-plugin', 'plugin.json'))) return 'its folder is gone or not complete';
+  if (inspectCodexConfiguredPluginState({ codexHome, identity: pluginId() }).status !== 'enabled') return 'the Codex config does not show it as on';
+  return new CodexSetupJournal(codexHome).unresolved() ? 'a setup step of it is still open' : '';
+}
+
+function codexRefreshOutOfTime(before, message, setupScript) {
+  const doubt = codexPluginDoubt(before.plugin_root);
+  if (!doubt) return { ...before, status: 'refresh-out-of-time', errors: [message] };
+  return {
+    ...before,
+    status: 'refresh-failed',
+    kind: 'cut-part-way',
+    errors: [message, `The Toolkit plugin in Codex may be missing or half replaced: ${doubt}. If Codex no longer knows "setup toolkit", run: node "${setupScript}" --write`]
+  };
+}
+
 function refreshCodexNativePluginCacheFromRepo({ args, state, repoPath, validateRepo = false }) {
   const before = codexNativePluginCacheStatus(args, state);
   if (before.status !== 'stale') return before;
   if (!state.codex_plugin_auto_refresh_enabled) return before;
   const resolvedRepoPath = path.resolve(repoPath || state.repo_path || '');
+  const setupScript = path.join(resolvedRepoPath, 'repo', 'scripts', 'setup-codex-toolkit-plugin.cjs');
   if (validateRepo) {
     try {
       runRepoValidation(resolvedRepoPath, { hookMode: true });
     } catch (error) {
-      if (error.repoUpdateStatus === 'validation-out-of-time') return { ...before, status: 'refresh-out-of-time', errors: [error.message] };
+      if (error.repoUpdateStatus === 'validation-out-of-time') return codexRefreshOutOfTime(before, error.message, setupScript);
       return {
         ...before,
         status: 'refresh-failed',
@@ -2700,7 +2722,6 @@ function refreshCodexNativePluginCacheFromRepo({ args, state, repoPath, validate
       };
     }
   }
-  const setupScript = path.join(resolvedRepoPath, 'repo', 'scripts', 'setup-codex-toolkit-plugin.cjs');
   if (!fs.existsSync(setupScript)) {
     return {
       ...before,
@@ -2720,9 +2741,9 @@ function refreshCodexNativePluginCacheFromRepo({ args, state, repoPath, validate
     cwd: resolvedRepoPath,
     timeout: PLUGIN_SETUP_HELPER_TIMEOUT_MS
   });
-  // Stopped at its limit, as on a busy computer: the copy is still stale, so the next start runs the helper again.
+  // Stopped at its limit, as on a busy computer: the next start runs the helper again, if the plugin is still there.
   if (result.outOfTime) {
-    return { ...before, status: 'refresh-out-of-time', errors: [`The plugin setup helper ran out of time after ${PLUGIN_SETUP_HELPER_TIMEOUT_MS / 1000} seconds (ETIMEDOUT)`] };
+    return codexRefreshOutOfTime(before, `The plugin setup helper ran out of time after ${PLUGIN_SETUP_HELPER_TIMEOUT_MS / 1000} seconds (ETIMEDOUT)`, setupScript);
   }
   if (!result.ok) {
     return {

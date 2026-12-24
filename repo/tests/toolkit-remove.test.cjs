@@ -652,7 +652,7 @@ const itemsOf = (plan, key) => plan.parts.find(part => part.key === key)?.items 
 
 // One row per scope and state: [journal state, --app, plan action for the journal ('none' when not listed)].
 const JOURNAL_ROWS = [
-  ['completed', 'codex', 'remove'], ['completed', 'all', 'remove'], ['completed', 'claude-code', 'none'],
+  ['completed', 'codex', 'remove'], ['completed', 'all', 'remove'], ['carried-on', 'all', 'remove'], ['completed', 'claude-code', 'none'],
   ['in-progress', 'codex', 'keep'], ['in-progress', 'all', 'keep'], ['unreadable', 'all', 'keep'], [null, 'all', 'none'],
 ];
 for (const [journal, app, expected] of JOURNAL_ROWS) {
