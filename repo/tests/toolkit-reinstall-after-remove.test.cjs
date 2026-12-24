@@ -6,6 +6,7 @@ const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
 const codexSetup = require('../scripts/setup-codex-toolkit-plugin.cjs');
+const { toolkitHookStateTables } = require('../scripts/codex-toml-sections.cjs');
 const parts = require('../scripts/toolkit-remove-parts.cjs');
 const { parseTomlDocument } = require('../scripts/codex-delegation-common.cjs');
 const { cloudSweepSkipLines } = require('../scripts/setup-toolkit-core.cjs');
@@ -26,7 +27,7 @@ function home(t) {
 }
 
 test('the Toolkit hook records are found in either quote style and nothing else is taken', () => {
-  const found = codexSetup.toolkitHookStateTables(CONFIG);
+  const found = toolkitHookStateTables(CONFIG);
   assert.deepEqual(found.keys, [`${PLUGIN}:.codex-plugin/hooks/hooks.json:session_start:0:0`, `${PLUGIN}:.codex-plugin/hooks/hooks.json:stop:0:0`]);
   assert.equal(found.text.trimEnd(), OWN.trimEnd());
 });
@@ -69,7 +70,7 @@ test('removal takes out exactly the Toolkit hook records, with a backup, once th
   assert.equal(fs.readFileSync(h.config, 'utf8').trimEnd(), OWN.trimEnd());
   assert.equal(fs.readFileSync(path.join(h.dir, '.ai-agent-toolkit', 'backups', 'remove-toolkit', '2026-11-13T05-00-00-000Z', 'codex-config.toml'), 'utf8'), CONFIG);
   assert.ok(!fs.existsSync(h.cache));
-  assert.deepEqual(codexSetup.toolkitHookStateTables(fs.readFileSync(h.config, 'utf8')).keys, []);
+  assert.deepEqual(toolkitHookStateTables(fs.readFileSync(h.config, 'utf8')).keys, []);
 });
 
 test('removal leaves config.toml alone without a TOML parser, after a change, or when the edit would change more', (t) => {

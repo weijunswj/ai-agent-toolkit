@@ -12,7 +12,7 @@ const {
   CodexSetupJournal, carryOnReason, leftByRecordedAdd, openJournalNotice, readJson, releaseVersion, setupJournalPath, unfinishedStepRefusal, writeFileAtomically
 } = require('./codex-setup-journal.cjs');
 const { CodexSetupRefusal, addCommand } = require('./codex-setup-refusals.cjs');
-const { findTomlSection, parseTomlSectionValues } = require('./codex-toml-sections.cjs');
+const { findTomlSection, parseTomlSectionValues, toolkitHookStateTables } = require('./codex-toml-sections.cjs');
 const { PreviousFolder, marketplacesWithoutFolder } = require('./codex-previous-folder.cjs');
 const { CONFIG_CHECK_LIMIT_MS, CodexConfigLoadCheck } = require('./codex-config-load-check.cjs');
 const { captureCodexConfigSnapshot } = require('./codex-delegation-backup.cjs');
@@ -1145,27 +1145,6 @@ function listToolkitCacheTree(base) {
   return entries.sort();
 }
 
-// Codex's own hook approval records for the Toolkit plugin's hooks: one
-// `[hooks.state."ai-agent-toolkit@ai-agent-toolkit-local:<hooks file>:<event>:<group>:<hook>"]` table
-// each. `codex plugin remove` leaves them behind. Returns their keys and the text without them; a
-// table runs from its header to the line before the next table header.
-const TOOLKIT_HOOK_STATE_HEADER = /^\s*\[\s*hooks\.state\.(["'])(ai-agent-toolkit@ai-agent-toolkit-local:[^"'\]]*)\1\s*\]\s*(?:#.*)?$/;
-function toolkitHookStateTables(configText) {
-  const keys = [];
-  const kept = [];
-  let skipping = false;
-  for (const line of String(configText || '').split(/(?<=\n)/)) {
-    const header = /^\s*\[/.test(line);
-    if (header) {
-      const match = line.replace(/\r?\n$/, '').match(TOOLKIT_HOOK_STATE_HEADER);
-      skipping = Boolean(match);
-      if (match) { keys.push(match[2]); continue; }
-    }
-    if (!skipping) kept.push(line);
-  }
-  return { keys, text: kept.join('') };
-}
-
 // Toolkit state proving that a Codex home already held an install: config naming the Toolkit
 // marketplace or plugin (enabled or disabled), an installed Toolkit entry in the native list, or
 // anything under the Toolkit marketplace cache. The native list hides a plugin whose marketplace is
@@ -1908,7 +1887,6 @@ module.exports = {
   defaultWindowsPowerShellPath,
   inspectConfiguredPluginState,
   inspectResidualToolkitState,
-  toolkitHookStateTables,
   localMarketplaceSection,
   pluginId,
   evaluateCodexToolkitPluginState,

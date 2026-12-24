@@ -364,7 +364,7 @@ class CodexHookStatePart {
     const items = [];
     let text = null;
     try { text = fs.readFileSync(this.#config, 'utf8'); } catch { text = null; }
-    const keys = text === null ? [] : require('./setup-codex-toolkit-plugin.cjs').toolkitHookStateTables(text).keys;
+    const keys = text === null ? [] : require('./codex-toml-sections.cjs').toolkitHookStateTables(text).keys;
     if (keys.length) items.push({ what: `Codex's approval records for ${keys.length} Toolkit ${keys.length === 1 ? 'hook' : 'hooks'} in ${display(this.#home, this.#config)}`, action: 'remove',
       detail: 'once the Codex plugin is uninstalled; the rest of the file stays', keys: [...keys].sort(), backup: true });
     if (fs.existsSync(this.#cache)) items.push({ what: display(this.#home, this.#cache), action: 'remove', label: 'Codex plugin cache', detail: 'once the Codex plugin is uninstalled and the folder is empty' });
@@ -385,7 +385,7 @@ class CodexHookStatePart {
     return { result: 'removed' };
   }
   #removeTables(planned) {
-    const { toolkitHookStateTables } = require('./setup-codex-toolkit-plugin.cjs');
+    const { toolkitHookStateTables } = require('./codex-toml-sections.cjs');
     const before = fs.readFileSync(this.#config);
     const text = before.toString('utf8');
     const found = toolkitHookStateTables(text);
