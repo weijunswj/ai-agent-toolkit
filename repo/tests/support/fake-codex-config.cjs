@@ -1,7 +1,7 @@
 'use strict';
 
 // Isolated app-server/CLI fixture. Orphan keepers hold inherited pipes open for at most 10 seconds;
-// stop-fakes.cjs stops only logged processes that have not already recorded their exit.
+// both end when the log's .stop file appears (stop-fakes.cjs).
 const fs = require('node:fs');
 const path = require('node:path');
 
@@ -24,7 +24,9 @@ if (require.main === module) {
   const home = process.env.CODEX_HOME;
   const fixtureHome = process.env.FAKE_CONFIG_HOME || home;
   const spec = JSON.parse(fs.readFileSync(path.join(fixtureHome, 'fake-config.json'), 'utf8'));
-  const log = line => fs.appendFileSync(path.join(fixtureHome, 'fake-config.log'), line + '\n');
+  const logFile = path.join(fixtureHome, 'fake-config.log');
+  const log = line => fs.appendFileSync(logFile, line + '\n');
+  setInterval(() => { if (fs.existsSync(logFile + '.stop')) process.exit(0); }, 50).unref();
   process.chdir(path.dirname(process.execPath));
   log(`pid ${process.pid}`);
   process.on('exit', () => log(`exit ${process.pid}`));
@@ -54,7 +56,7 @@ if (require.main === module) {
         // The keeper answers once this fake has exited (orphan-keeper.cjs). orphanDelayMs holds the
         // fake that long first, as a loaded runner can. Loaded here: npmShim copies this file alone,
         // and its cases never use this mode.
-        log(`keeper ${require(path.join(__dirname, 'orphan-keeper.cjs')).spawnKeeper({ answer: JSON.stringify(answer) })}`);
+        log(`keeper ${require(path.join(__dirname, 'orphan-keeper.cjs')).spawnKeeper({ answer: JSON.stringify(answer), log: logFile })}`);
         setTimeout(() => process.exit(0), spec.orphanDelayMs || 0);
         return;
       }

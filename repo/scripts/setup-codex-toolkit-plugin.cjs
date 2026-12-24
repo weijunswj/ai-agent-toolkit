@@ -8,7 +8,7 @@ const path = require('node:path');
 const { spawn, spawnSync } = require('node:child_process');
 const { CHILD_EXIT_SETTLE_CAP_MS, assertExecutableAvailable, directSpawnParts, waitForChildExit } = require('./claude-process-launch.cjs');
 const { TOOLKIT_VERSION } = require('./toolkit-version.cjs');
-const { CodexConfigLoadCheck } = require('./codex-config-load-check.cjs');
+const { CONFIG_CHECK_LIMIT_MS, CodexConfigLoadCheck } = require('./codex-config-load-check.cjs');
 const { captureCodexConfigSnapshot } = require('./codex-delegation-backup.cjs');
 const { backupRoot: codexBackupRoot } = require('./codex-delegation-common.cjs');
 
@@ -926,17 +926,23 @@ function commandTimeoutMs() {
 }
 
 function pluginAddDeadlineMs() {
-  if (process.env.CODEX_TOOLKIT_CODEX_PLUGIN_ADD_DEADLINE_MS) {
-    return positiveIntEnv('CODEX_TOOLKIT_CODEX_PLUGIN_ADD_DEADLINE_MS', 120000);
-  }
-  if (process.env.CODEX_TOOLKIT_CODEX_CLI_ADD_TIMEOUT_MS) {
-    return positiveIntEnv('CODEX_TOOLKIT_CODEX_CLI_ADD_TIMEOUT_MS', 120000);
-  }
-  return 120000;
+  const own = 'CODEX_TOOLKIT_CODEX_PLUGIN_ADD_DEADLINE_MS';
+  return positiveIntEnv(process.env[own] ? own : 'CODEX_TOOLKIT_CODEX_CLI_ADD_TIMEOUT_MS', 120000);
 }
 
 function pluginAddPollMs() {
   return positiveIntEnv('CODEX_TOOLKIT_CODEX_PLUGIN_ADD_POLL_MS', 500);
+}
+
+// The outer limits for one --verify and one --write run count every step at its own longest, so they never end a run
+// that is still at work: a write ended after the plugin remove leaves no plugin, and the next one is refused. The most
+// Codex calls before the add is a rebind with a copy to remove. After it: the list under way at its limit and one more.
+const [CLI_PROBE_LIMIT_MS, OWN_WORK_MS, CALLS_BEFORE_ADD, CALLS_AFTER_ADD] = [10000, 60000, 10, 2];
+function verifyBudgetMs(explicitCommand = '', calls = 1) {
+  return commandCandidates(explicitCommand).length * CLI_PROBE_LIMIT_MS + calls * commandTimeoutMs() + OWN_WORK_MS;
+}
+function writeBudgetMs(explicitCommand = '') {
+  return verifyBudgetMs(explicitCommand, CALLS_BEFORE_ADD + CALLS_AFTER_ADD) + pluginAddDeadlineMs() + CONFIG_CHECK_LIMIT_MS;
 }
 
 function codexSpawnParts(command, args) {
@@ -980,7 +986,7 @@ function resolveCodexCommand(explicitCommand) {
       failures.push(formatWindowsAliasFailure(command, error.message));
       continue;
     }
-    const result = spawnSync(parts.command, parts.args, { encoding: 'utf8', timeout: 10000, windowsHide: true });
+    const result = spawnSync(parts.command, parts.args, { encoding: 'utf8', timeout: CLI_PROBE_LIMIT_MS, windowsHide: true });
     if (result.status === 0 && /Manage Codex plugins/.test(`${result.stdout}${result.stderr}`)) {
       return { command, failures };
     }
@@ -1515,10 +1521,10 @@ class CodexToolkitWriteTransaction {
         throw new Error(`codex plugin remove ${pluginId()} --json did not remove the installed plugin according to readback`);
       }
     }
-    const addOutcome = await runCodexAddAndVerify(this.#command, ['plugin', 'add', pluginId(), '--json'], {
+    const addOutcome = await new CodexPluginInstallOperation(this.#command, ['plugin', 'add', pluginId(), '--json'], {
       codexHome: this.#options.codexHome,
       repoRoot: this.#options.repoRoot
-    });
+    }).run();
     this.#pluginChanged = this.#pluginChanged || addOutcome.hookChanged;
     if (addOutcome.warning) this.#warnings.push(addOutcome.warning);
     this.#complete({ installed_version: addOutcome.state.installed?.version || null });
@@ -1699,7 +1705,9 @@ function nextStepsForState(state) {
 
 // One `codex plugin add` run: start the add command detached, then poll the installed
 // plugin list until the Toolkit install verifies, the add command fails, or the deadline
-// passes. Verified installed state is the source of truth, not the child's exit.
+// passes. Verified installed state is the source of truth, not the child's exit. A list that
+// began before the add ended may show the state from before it, so one is read once more
+// before the deadline decides.
 class CodexPluginInstallOperation {
   #command; #addArgs; #options;
   #deadlineMs = pluginAddDeadlineMs(); #pollMs = pluginAddPollMs(); #startedAt = Date.now();
@@ -1725,8 +1733,8 @@ class CodexPluginInstallOperation {
   async #pollOnce() {
     const options = this.#options;
     try {
+      [this.#lastState, this.#lastListError] = [null, null]; // a failure names this read's cause, not an older one's
       const pluginList = runCodexJson(this.#command, ['plugin', 'list', '--json', '--available']);
-      this.#lastListError = null;
       try {
         const prepared = prepareInstalledSessionStartIfPresent(options);
         this.#hookChanged = this.#hookChanged || prepared.hooksChanged;
@@ -1740,8 +1748,9 @@ class CodexPluginInstallOperation {
       });
       if (!this.#lastState.ok) return null;
       // The synchronous list call starves the event loop, so an add that already
-      // exited may not have had its exit event processed yet. Wait for that event,
-      // within the settle cap and the add deadline, before calling it lingering.
+      // exited may not have had its exit event processed yet. See that event first, then
+      // wait for one, within the settle cap and the add deadline, before calling it lingering.
+      await new Promise((resolve) => setImmediate(resolve));
       if (!this.#childExit && !this.#childError) {
         const remainingMs = this.#deadlineMs - (Date.now() - this.#startedAt);
         await waitForChildExit(this.#child, Math.min(CHILD_EXIT_SETTLE_CAP_MS, remainingMs));
@@ -1772,18 +1781,21 @@ class CodexPluginInstallOperation {
 
   async run() {
     this.#start();
-    while (Date.now() - this.#startedAt <= this.#deadlineMs) {
+    let readAtLimit = false;
+    for (;;) {
+      const readAfterExit = Boolean(this.#childExit);
       const verified = await this.#pollOnce();
       if (verified) return verified;
       this.#failIfChildFailed();
-      await sleep(this.#pollMs);
+      const remainingMs = this.#deadlineMs - (Date.now() - this.#startedAt);
+      if (remainingMs > 0) { await sleep(Math.min(this.#pollMs, remainingMs)); continue; }
+      if (readAtLimit || readAfterExit) break;
+      readAtLimit = true;
+      await new Promise((resolve) => setImmediate(resolve)); // see an exit that came during that read
     }
     terminateChild(this.#child);
     throw new Error(`${this.#label} did not produce a verified install within ${this.#deadlineMs}ms; installed-state verification failed: ${this.#verificationErrors}`);
   }
-}
-async function runCodexAddAndVerify(command, addArgs, options) {
-  return new CodexPluginInstallOperation(command,addArgs,options).run();
 }
 
 function parseArgs(argv = process.argv.slice(2)) {
@@ -1946,6 +1958,7 @@ async function main(argv = process.argv.slice(2), dependencies = {}) {
 }
 
 module.exports = {
+  verifyBudgetMs, writeBudgetMs,
   TOOLKIT_PLUGIN_NAME,
   TOOLKIT_MARKETPLACE_NAME,
   EXPECTED_TOOLKIT_VERSION,

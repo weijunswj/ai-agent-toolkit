@@ -72,23 +72,28 @@ function fixture(t) {
 
 const keeperPid = f => Number(calls(f).find(line => line.startsWith('keeper '))?.split(' ')[1]);
 
+// How long a request may take when the stand-in never answers. It must cover a slow start: the stand-in hands its pipes to a
+// keeper first. And the check must be over while that keeper, which stays 10 s, still holds them. An answered request
+// ends with its answer, so it keeps the check's own limit.
+const NO_ANSWER_MS = 4500;
+
 test('AT16c: an answer already received is kept when Codex cannot be stopped; no answer still holds', async t => {
   for (const mode of ['answer-orphan', 'answer-stay', 'hang-orphan', 'write-caller']) await t.test(mode, async t => {
     const f = fixture(t);
     write(path.join(f.codexHome, 'fake-hooks-list.json'), JSON.stringify({ mode: mode === 'write-caller' ? 'answer-orphan' : mode, result: trustedReply(f) }));
-    const started = Date.now();
     if (mode === 'write-caller') {
       const { runAppServerRequest } = require('../scripts/codex-app-server.cjs');
       await assert.rejects(runAppServerRequest(FAKE, f.codexHome, { method: 'hooks/list', params: {} },
-        { cwd: f.codexHome, timeoutMs: 5000, closeTimeoutMs: 200, forceExitTimeoutMs: 200 }),
+        { cwd: f.codexHome, timeoutMs: 20000, closeTimeoutMs: 200, forceExitTimeoutMs: 200 }),
       error => error.reason === 'stuck' && /did not exit after bounded process-tree termination/.test(error.message));
     } else {
-      const r = await launchCheck({ codexHome: f.codexHome, codex: FAKE, timeoutMs: 500 });
+      const r = await launchCheck({ codexHome: f.codexHome, codex: FAKE, ...(mode === 'hang-orphan' && { timeoutMs: NO_ANSWER_MS }) });
       assert.equal(r.code, mode === 'hang-orphan' ? 1 : 0, r.line);
       assert.match(r.line, mode === 'hang-orphan' ? /\(timeout\)/ : /^All 6 Toolkit hooks are on in Codex\.$/);
     }
-    assert.ok(Date.now() - started < 10000, mode);
-    if (mode !== 'answer-stay') { assert.ok(keeperPid(f)); assert.doesNotThrow(() => process.kill(keeperPid(f), 0)); }
+    // Not waited out: the keeper still holds the pipes, and the fake that stays was stopped before it ended by itself.
+    if (mode === 'answer-stay') assert.ok(!calls(f).some(line => line.startsWith('exit ')), calls(f).join('; '));
+    else { assert.ok(keeperPid(f)); assert.doesNotThrow(() => process.kill(keeperPid(f), 0)); }
   });
 });
 
@@ -144,12 +149,12 @@ test('AT21: --check asks only the named Codex (--codex, else CODEX_TOOLKIT_CODEX
 // An async guard kills a stalled check rather than letting its inherited pipes stall the suite.
 function boundedCheck(f, args) {
   return new Promise((resolve, reject) => {
-    const started = Date.now(); let stdout = ''; let stderr = ''; let guarded = false;
+    let stdout = ''; let stderr = ''; let guarded = false;
     const child = childProcess.spawn(process.execPath, args, { env: { ...process.env, CODEX_HOME: f.codexHome, CODEX_TOOLKIT_CODEX_CLI: FAKE }, windowsHide: true, stdio: ['ignore', 'pipe', 'pipe'] });
     child.stdout.on('data', data => { stdout += data; }); child.stderr.on('data', data => { stderr += data; });
     const timer = setTimeout(() => { guarded = true; child.kill('SIGKILL'); child.stdout.destroy(); child.stderr.destroy(); }, 45000);
     child.once('error', error => { clearTimeout(timer); reject(error); });
-    child.once('close', status => { clearTimeout(timer); resolve({ status, stdout, stderr, guarded, seconds: (Date.now() - started) / 1000 }); });
+    child.once('close', status => { clearTimeout(timer); resolve({ status, stdout, stderr, guarded }); });
   });
 }
 
@@ -157,13 +162,12 @@ test('AT22: --check ends within its bound when Codex cannot be stopped, with or 
   const results = await Promise.allSettled(['answer-orphan', 'hang-orphan'].map(async mode => {
     const f = fixture(t);
     write(path.join(f.codexHome, 'fake-hooks-list.json'), JSON.stringify({ mode, result: trustedReply(f) }));
-    const harness = `require(${JSON.stringify(SCRIPT)}).launchCheck({codexHome:process.env.CODEX_HOME,codex:process.env.CODEX_TOOLKIT_CODEX_CLI,timeoutMs:500}).then(r=>{console.log(r.line);process.exitCode=r.code;});`;
+    const harness = `require(${JSON.stringify(SCRIPT)}).launchCheck({codexHome:process.env.CODEX_HOME,codex:process.env.CODEX_TOOLKIT_CODEX_CLI,timeoutMs:${NO_ANSWER_MS}}).then(r=>{console.log(r.line);process.exitCode=r.code;});`;
     const r = await boundedCheck(f, mode === 'answer-orphan' ? [SCRIPT, '--check'] : ['-e', harness]);
     assert.equal(r.guarded, false, `${mode}: 45 s guard fired`);
     assert.equal(r.status, mode === 'answer-orphan' ? 0 : 1, r.stdout + r.stderr);
-    assert.ok(r.seconds < 10, `${mode}: ${r.seconds} s`);
     assert.match(r.stdout, mode === 'answer-orphan' ? /^All 6 Toolkit hooks are on in Codex\.\r?\n$/ : /\(timeout\)/);
-    assert.ok(keeperPid(f)); assert.doesNotThrow(() => process.kill(keeperPid(f), 0));
+    assert.ok(keeperPid(f)); assert.doesNotThrow(() => process.kill(keeperPid(f), 0)); // over while its pipes were still held
   }));
   // Even a failed control must wait for the other guarded command before the ordered teardown.
   for (const result of results) if (result.status === 'rejected') throw result.reason;
@@ -214,13 +218,13 @@ test('AT25: a named file that is not a Windows program holds with a documented r
   assert.ok(holdReasonSentence().includes(reason), `undocumented hold reason: ${reason}`);
 });
 
-test('AT26: teardown leaves exited fake pids alone and stops keepers and unexited fakes through one helper', async t => {
+const isRunning = pid => { try { process.kill(pid, 0); return true; } catch { return false; } };
+
+test('AT26: teardown ends its own fakes and keepers, and never a program that has the number of one', async t => {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), 'toolkit-stop-fakes-'));
-  t.after(() => fs.rmSync(root, { recursive: true, force: true }));
-  const start = async () => {
-    const child = childProcess.spawn(process.execPath, ['-e', 'setTimeout(() => process.exit(0), 30000)'], {
-      windowsHide: true, stdio: 'ignore',
-    });
+  t.after(() => removeTempFolder(root, { timeoutMs: 21_000 }));
+  const start = async (args, options = {}) => {
+    const child = childProcess.spawn(process.execPath, args, { windowsHide: true, stdio: 'ignore', ...options });
     const closed = new Promise(resolve => child.once('close', resolve));
     t.after(async () => {
       if (child.exitCode === null && child.signalCode === null) child.kill('SIGKILL');
@@ -229,23 +233,92 @@ test('AT26: teardown leaves exited fake pids alone and stops keepers and unexite
     await new Promise((resolve, reject) => { child.once('spawn', resolve); child.once('error', reject); });
     return child;
   };
-  const bystander = await start();
-  const keeper = await start();
-  const control = await start();
-  const saved = await start();
-  const log = path.join(root, 'fake.log');
-  const lines = [`pid ${bystander.pid}`, `exit ${bystander.pid}`, `keeper ${keeper.pid}`, `pid ${control.pid}`];
+  const bystander = () => start(['-e', 'setTimeout(() => process.exit(0), 30000)']);
+  // Each of these numbers is one a fake once had: one that logged its exit, one the product stopped (so it logged
+  // none), a keeper and a saved number. Windows has since given it to a program that is not ours.
+  const [exited, stopped, keeper, saved] = await Promise.all([bystander(), bystander(), bystander(), bystander()]);
+  const log = path.join(root, 'numbers.log');
+  const lines = [`pid ${exited.pid}`, `exit ${exited.pid}`, `pid ${stopped.pid}`, `keeper ${keeper.pid}`];
   write(log, lines.join('\n') + '\n');
-  assert.deepEqual(lingeringPids(lines), [keeper.pid, control.pid]);
-  await stopFakes({ logs: [log], savedPids: [saved.pid] });
-  assert.doesNotThrow(() => process.kill(bystander.pid, 0), 'an exited fake pid must not kill a bystander');
-  for (const child of [keeper, control, saved]) assert.throws(() => process.kill(child.pid, 0), { code: 'ESRCH' });
+  assert.deepEqual(lingeringPids(lines), [stopped.pid, keeper.pid]);
+  const said = [];
+  await stopFakes({ logs: [log], savedPids: [saved.pid], waitMs: 300, say: line => said.push(line) });
+  for (const [name, child] of Object.entries({ exited, stopped, keeper, saved })) assert.ok(isRunning(child.pid), `${name}: a program that is not a fake was ended`);
+  assert.deepEqual(said, [`Left alone after 300 ms: ${saved.pid}, ${stopped.pid}, ${keeper.pid} (a slow fake Codex, or another program that now has its number)`]);
+
+  // Real ones end, each logging to its own file: a fake that hangs, and the keeper of a fake that has gone.
+  const real = ['hang', 'hang-orphan'].map(mode => path.join(root, `${mode}.log`));
+  const env = mode => {
+    const spec = path.join(root, `${mode}.json`);
+    write(spec, JSON.stringify({ mode }));
+    return { ...process.env, CODEX_HOME: root, FAKE_HOOKS_LIST_SPEC: spec, FAKE_HOOKS_LIST_LOG: path.join(root, `${mode}.log`) };
+  };
+  const stdio = ['pipe', 'ignore', 'ignore'];
+  await start([FAKE], { env: env('hang'), stdio });
+  (await start([FAKE], { env: env('hang-orphan'), stdio })).stdin.write('{"id":2,"method":"hooks/list"}\n');
+  const logged = () => calls({ logs: real });
+  const until = Date.now() + 9000; // under the keeper's own 10 s
+  while (!(logged().filter(line => line.startsWith('pid ')).length === 2 && logged().some(line => line.startsWith('exit ')))) {
+    assert.ok(Date.now() < until, logged().join('; '));
+    await new Promise(resolve => setTimeout(resolve, 25));
+  }
+  const alive = lingeringPids(logged());
+  assert.equal(alive.length, 2, logged().join('; '));
+  await stopFakes({ logs: [path.join(root, 'no-such.log'), ...real], say: line => assert.fail(line) });
+  assert.deepEqual(lingeringPids(logged()), [], 'each logged its own exit');
   for (const name of ['toolkit-codex-launch-check', 'toolkit-codex-install-state']) {
     const source = fs.readFileSync(path.join(__dirname, `${name}.test.cjs`), 'utf8');
     assert.doesNotMatch(source, /(?:async\s+)?function\s+stopFakes\s*\(/, name);
     assert.match(source, /require\('\.\/support\/stop-fakes\.cjs'\)/, name);
   }
 });
+
+// The app-server client, with each taskkill it sends noted. One for a number nobody has is not run.
+function clientWithStopsNoted() {
+  const file = require.resolve('../scripts/codex-app-server.cjs');
+  const [real, loaded, sent] = [childProcess.spawnSync, require.cache[file], []];
+  childProcess.spawnSync = (program, args, ...rest) => {
+    if (!/taskkill\.exe$/i.test(program)) return real(program, args, ...rest);
+    const pid = Number(args[args.indexOf('/PID') + 1]);
+    sent.push(pid);
+    return isRunning(pid) ? real(program, args, ...rest) : { status: 128 };
+  };
+  delete require.cache[file];
+  try { return { sent, run: require(file).runAppServerRequest }; }
+  finally { childProcess.spawnSync = real; if (loaded) require.cache[file] = loaded; else delete require.cache[file]; }
+}
+
+// Windows gives the number of an ended program to the next one that needs it, so a stop sent to an ended Codex can
+// end any program on the computer, with code 1 and no output. That was repeated on a real computer, and it fits a
+// test's Bash that ended so on CI. ENDED: no stop is sent. RUNNING: the bounded stop is still sent, and it ends that Codex.
+const STOPS = [
+  // [state, input, fakes started together, how each request ends, stops sent]
+  ['ENDED', 'it answered, and another program holds its pipes', ['answer-orphan'], ['answered'], 0],
+  ['ENDED', 'it never answered, and another program holds its pipes', ['hang-orphan'], ['timeout'], 0],
+  ['RUNNING', 'plain: it never answers', ['hang'], ['timeout'], 1],
+  ['RUNNING', 'it answered and stays', ['answer-stay'], ['answered'], 1],
+  ['RUNNING', 'a second one is open, and the first has ended', ['answer-orphan', 'hang'], ['answered', 'timeout'], 1],
+  ['RUNNING', 'its answer cannot be read', ['garbled'], ['timeout'], 1],
+];
+// Side by side: each row is mostly waiting for its own limit.
+test.describe('a stop goes only to a Codex that has not ended', { concurrency: STOPS.length }, () => { for (const [state, input, modes, ends, stops] of STOPS) test(`AT28: a Codex that has ${state === 'ENDED' ? 'ended is sent no stop' : 'not ended is still stopped'}: ${input}`,
+  { skip: process.platform !== 'win32' && 'Windows only: elsewhere the stop goes through the process handle, never the number' }, async t => {
+  const { run, sent } = clientWithStopsNoted();
+  const fakes = modes.map(mode => {
+    const f = fixture(t);
+    write(path.join(f.codexHome, 'fake-hooks-list.json'), JSON.stringify({ mode, result: { data: [] } }));
+    return f;
+  });
+  const outcomes = await Promise.all(fakes.map((f, index) => run(FAKE, f.codexHome, { method: 'hooks/list', params: {} },
+    { cwd: f.codexHome, timeoutMs: ends[index] === 'answered' ? 20000 : NO_ANSWER_MS, closeTimeoutMs: 300, forceExitTimeoutMs: 1000, settleWithoutExit: true })
+    .then(() => 'answered', error => error.reason)));
+  assert.deepEqual(outcomes, ends);
+  const started = fakes.map(f => Number(calls(f).find(line => line.startsWith('pid ')).split(' ')[1]));
+  const ended = fakes.map((f, index) => calls(f).includes(`exit ${started[index]}`));
+  assert.deepEqual(sent, started.filter((pid, index) => !ended[index]), 'only a Codex that has not ended is sent a stop');
+  assert.equal(sent.length, stops);
+  for (const pid of sent) assert.equal(isRunning(pid), false, 'the stop ended it');
+}); });
 
 test('AT27: the fake header names exactly the modes that self-exit', () => {
   const source = fs.readFileSync(FAKE, 'utf8');

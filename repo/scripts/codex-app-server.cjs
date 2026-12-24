@@ -21,7 +21,10 @@ function appServerCandidates(explicit = '', codexHome = '') {
 }
 
 function terminateChildTree(child) {
-  if (!child.pid) return;
+  // Once Codex has ended, Windows can give its number to any other program, and taskkill would end that one. The
+  // number stays Codex's until this process has seen the exit. An ended Codex's own children are out of taskkill's
+  // reach either way: it answers "not found".
+  if (!child.pid || child.exitCode !== null || child.signalCode !== null) return;
   if (process.platform === 'win32') {
     // By full path: Windows looks for a bare program name in the working folder first.
     const taskkill = path.win32.join(process.env.SystemRoot || process.env.SYSTEMROOT || 'C:\\Windows', 'System32', 'taskkill.exe');
