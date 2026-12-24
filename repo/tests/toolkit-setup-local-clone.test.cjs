@@ -8,6 +8,7 @@ const path = require('node:path');
 const { spawnSync } = require('node:child_process');
 const test = require('node:test');
 const core = require('../scripts/setup-toolkit-core.cjs');
+const { removeTempFolder } = require('./support/remove-temp-folder.cjs');
 
 function git(cwd, ...args) {
   const result = spawnSync('git', args, { cwd, encoding: 'utf8', env: { ...process.env, GIT_AUTHOR_NAME: 't', GIT_AUTHOR_EMAIL: 't@example.com', GIT_COMMITTER_NAME: 't', GIT_COMMITTER_EMAIL: 't@example.com' } });
@@ -17,8 +18,10 @@ function git(cwd, ...args) {
 
 function fixture(t) {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), 'toolkit-local-clone-'));
-  const beforeRemoval = [];
-  t.after(() => { for (const step of beforeRemoval) step(); fs.rmSync(root, { recursive: true, force: true }); });
+  t.after(() => {
+    fs.rmSync(path.join(root, 'hold'), { force: true }); // a waiting hook program (hookedClone) then ends by itself
+    removeTempFolder(root, { timeoutMs: 60000 });
+  });
   const origin = path.join(root, 'origin.git');
   git(root, 'init', '--bare', '-b', 'main', origin);
   const seed = path.join(root, 'seed');
@@ -32,7 +35,7 @@ function fixture(t) {
   git(root, 'clone', origin, clone);
   const pushNew = (name) => { fs.writeFileSync(path.join(seed, name), `${name}\n`); git(seed, 'add', '-A'); git(seed, 'commit', '-m', name); git(seed, 'push', 'origin', 'HEAD:main'); return git(seed, 'rev-parse', 'HEAD'); };
   const args = { repoRoot: path.join(root, 'managed'), repoRemote: origin, repoBranch: 'main' };
-  return { clone, pushNew, args, beforeRemoval };
+  return { clone, pushNew, args };
 }
 
 test('a clean clone on main fast-forwards; a second run is current', (t) => {
@@ -74,16 +77,10 @@ function hookedClone(t, name, wait) {
   f.pushNew('two.txt');
   git(f.clone, 'fetch', 'origin');
   const hold = path.join(path.dirname(f.clone), 'hold');
-  const [started, ended] = ['started', 'ended'].map((file) => path.join(path.dirname(f.clone), file));
+  const ended = path.join(path.dirname(f.clone), 'ended');
   const sh = (file) => file.replace(/\\/g, '/');
   fs.writeFileSync(hold, '');
-  fs.writeFileSync(path.join(f.clone, '.git', 'hooks', name), `#!/bin/sh\necho "the hook speaks"\n(touch "${sh(started)}"; while [ -e "${sh(hold)}" ]; do sleep 1; done; touch "${sh(ended)}") ${wait ? '' : '&'}\n`, { mode: 0o755 });
-  // The waiting program ends by itself once it may.
-  f.beforeRemoval.push(() => {
-    fs.rmSync(hold, { force: true });
-    const until = Date.now() + 60000;
-    while (fs.existsSync(started) && !fs.existsSync(ended) && Date.now() < until) Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 100);
-  });
+  fs.writeFileSync(path.join(f.clone, '.git', 'hooks', name), `#!/bin/sh\necho "the hook speaks"\n(while [ -e "${sh(hold)}" ]; do sleep 1; done; touch "${sh(ended)}") ${wait ? '' : '&'}\n`, { mode: 0o755 });
   const merge = (timeout) => core.runCommand('git merge --ff-only origin/main', 'git', ['merge', '--ff-only', 'origin/main'], { cwd: f.clone, capture: true, timeout, quiet: true });
   return { ...f, merge, waiting: () => !fs.existsSync(ended) };
 }
