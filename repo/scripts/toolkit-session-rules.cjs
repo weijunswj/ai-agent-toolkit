@@ -120,7 +120,7 @@ function staleNotes(state, registryOptions = {}, timeoutMs = 0) {
   try {
     scratch = fs.mkdtempSync(path.join(os.tmpdir(), 'toolkit-session-notes-'));
     const env = { ...process.env, TMPDIR: scratch, TMP: scratch, TEMP: scratch };
-    const run = spawnSync(process.execPath, [__filename, '--notes'], { input: JSON.stringify({ state, registryOptions }), encoding: 'utf8', timeout: timeoutMs, windowsHide: true, maxBuffer: 1024 * 1024, env });
+    const run = spawnSync(process.execPath, [__filename, '--notes'], { input: JSON.stringify({ state, registryOptions }), encoding: 'utf8', timeout: Math.floor(timeoutMs), windowsHide: true, maxBuffer: 1024 * 1024, env });
     if (run.error || run.status !== 0) return null;
     const lines = JSON.parse(run.stdout).lines;
     return Array.isArray(lines) && lines.every(line => typeof line === 'string') ? lines : null;
