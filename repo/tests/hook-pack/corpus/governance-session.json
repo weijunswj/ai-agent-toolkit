@@ -139,6 +139,42 @@
       "status": "pass"
     },
     {
+      "id": "GOV.first-message-rules-slow-beside-crashed-update",
+      "source": "issue 2249 row 57 (PR 2355 G2 M3): on a busy Windows or macOS computer a chat's first message beside a crashed update's marker came without the governed rules, and nothing said so",
+      "kind": "state",
+      "hosts": ["claude"],
+      "event": "UserPromptSubmit",
+      "payload": {"prompt":"Start the task."},
+      "fixture": {"repo":{"governance":"enabled"},"crashed_update":true,"start_delay_ms":1500},
+      "expect": {"decision":"allow","context_contains":["Toolkit governance: ENABLED for this repository.","Toolkit-governed rules (Toolkit "]},
+      "note": "Linux starts no program to ask when another began, so there it passed before too.",
+      "status": "pass"
+    },
+    {
+      "id": "GOV.first-message-rules-file-gone",
+      "source": "issue 2249 (PR 2359 G2 L1): the rules file of the installed Toolkit was gone at a chat's first message, and the chat was told nothing",
+      "kind": "fault",
+      "hosts": ["claude"],
+      "event": "UserPromptSubmit",
+      "payload": {"prompt":"Start the task."},
+      "fixture": {"repo":{"governance":"enabled"}},
+      "fault": {"type":"remove-file","file":"repo/contracts/agent-rules/toolkit-governed-rules.md"},
+      "expect": {"decision":"allow","context_contains":["reading them failed","toolkit-governed-rules.md","Run `setup toolkit`"]},
+      "status": "pass"
+    },
+    {
+      "id": "GOV.first-message-rules-file-empty",
+      "source": "issue 2249 (PR 2359 G2 L1): an empty rules file, as a crash can leave one, gave a chat a heading with no rules under it as its governed rules",
+      "kind": "fault",
+      "hosts": ["claude"],
+      "event": "UserPromptSubmit",
+      "payload": {"prompt":"Start the task."},
+      "fixture": {"repo":{"governance":"enabled"}},
+      "fault": {"type":"empty-module","file":"repo/contracts/agent-rules/toolkit-governed-rules.md"},
+      "expect": {"decision":"allow","context_contains":["reading them failed","toolkit-governed-rules.md","Run `setup toolkit`"],"context_excludes":["Toolkit-governed rules (Toolkit "]},
+      "status": "pass"
+    },
+    {
       "id": "GOV.first-message-rules-subfolder",
       "source": "issue 1983: the first message of a chat started in a subfolder carries the governed rules too",
       "kind": "state",

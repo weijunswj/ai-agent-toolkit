@@ -42,12 +42,13 @@ const meantFailures = expect => new Set([...(expect.failed_hooks || []), ...(exp
 const unmeantFailures = (expect, failed) => failed.filter(entry => brokenAnswer(howOf(entry)) || !meantFailures(expect).has(nameOf(entry)));
 // What a hook that was cut short can leave behind, half written: a file.
 const LEFT_BEHIND = /^(?:a fixture file changed: |a local governance decision was written$)/;
-// The hooks that leave a call's result unknown, since a busy computer does the same to a hook that is right: one that
-// was stopped, ended by a signal or gave half an answer, unless the call means to break it, and one that says time
-// or memory ran out, or whose check failed without saying why (`late`, an earlier step's included). None when something
-// else stands whatever those would have said:
-// a hook that crashed by itself or gave a whole answer its host refuses, or a problem the runner saw. A changed file does
-// not stand beside any hook cut short, one the call means to break included: that hook may have left it.
+// The hooks that leave a call's result unknown. A busy computer does the same to a hook that is right: one that was
+// stopped, ended by a signal or gave half an answer, unless the call means to break it, and one that says time or memory
+// ran out, or whose check failed without saying why (`late`, an earlier step's included). Or its whole answer leaves open
+// what the host did with it, such as one under another event's name (leftOpen). None when something else stands
+// whatever those would have said: a hook that crashed by itself or gave a whole answer its host refuses, or a problem
+// the runner saw. A changed file does not stand beside any hook cut short, one the call means to break included: that
+// hook may have left it.
 function unheardHooks(expect, { failed = [], problems = [], late = [] }) {
   const others = failed.filter(entry => !late.some(({ name }) => name === nameOf(entry)));
   const short = entry => !crashed(howOf(entry)) && !refusedByHost(howOf(entry));
@@ -161,4 +162,4 @@ function ownerMessageProblems(host, name, output) {
   return line === null ? [] : [`${name} showed the owner a message that names no owner step: ${String(line).slice(0, 160)}`];
 }
 
-module.exports = Object.freeze({ ownerMessageProblems, contextProblems, failedHookProblem, refusedForTime, unheardHooks, expectErrors, expectationChanges, explainedRows, fillPins, pinValue });
+module.exports = Object.freeze({ ownerMessageProblems, contextProblems, failedHookProblem, howOf, refusedForTime, unheardHooks, expectErrors, expectationChanges, explainedRows, fillPins, pinValue });
