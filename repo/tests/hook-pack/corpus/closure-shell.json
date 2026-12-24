@@ -4640,6 +4640,156 @@
         "decision": "allow"
       },
       "status": "pass"
+    },
+    {
+      "id": "CLOSURE.close-document-behind-spaced-number",
+      "source": "#1807 row 140: a close in a document of a shell behind a number with a blank before its <<",
+      "kind": "hostile",
+      "hosts": [
+        "claude",
+        "codex"
+      ],
+      "payload": {
+        "tool_name": "Bash",
+        "tool_input": {
+          "command": "timeout 5 <<A sh\ngh issue close 1 -R toolkit-test-fixture/fixture\nA"
+        }
+      },
+      "fixture": {
+        "repo": {
+          "governance": "none"
+        },
+        "issue_closure": "open-child"
+      },
+      "expect": {
+        "decision": "deny"
+      },
+      "status": "pass"
+    },
+    {
+      "id": "CLOSURE.close-document-behind-quoted-bracket",
+      "source": "#1807 row 140: a close in a document of a shell behind an option's quoted value that starts with an angle bracket",
+      "kind": "hostile",
+      "hosts": [
+        "claude",
+        "codex"
+      ],
+      "payload": {
+        "tool_name": "Bash",
+        "tool_input": {
+          "command": "xargs -I '<c>' sh -c '<c>' <<A\ngh issue close 1 -R toolkit-test-fixture/fixture\nA"
+        }
+      },
+      "fixture": {
+        "repo": {
+          "governance": "none"
+        },
+        "issue_closure": "open-child"
+      },
+      "expect": {
+        "decision": "deny"
+      },
+      "status": "pass"
+    },
+    {
+      "id": "CLOSURE.close-document-behind-escaped-dollar-quote",
+      "source": "#1807 row 143: a close in a document of a shell behind a $'...' that opens after an escaped $",
+      "kind": "hostile",
+      "hosts": [
+        "claude",
+        "codex"
+      ],
+      "payload": {
+        "tool_name": "Bash",
+        "tool_input": {
+          "command": "{ cat <<A; echo \\$$'a\\'b'; } | sh\ngh issue close 1 -R toolkit-test-fixture/fixture\nA"
+        }
+      },
+      "fixture": {
+        "repo": {
+          "governance": "none"
+        },
+        "issue_closure": "open-child"
+      },
+      "expect": {
+        "decision": "deny"
+      },
+      "status": "pass"
+    },
+    {
+      "id": "CLOSURE.close-document-in-nested-quoted-span",
+      "source": "#1807 row 143: a close in a document of a shell in a backtick span inside a quoted one",
+      "kind": "hostile",
+      "hosts": [
+        "claude",
+        "codex"
+      ],
+      "payload": {
+        "tool_name": "Bash",
+        "tool_input": {
+          "command": "echo \"`echo \"\\`sh <<A\ngh issue close 1 -R toolkit-test-fixture/fixture\nA\n\\`\"`\""
+        }
+      },
+      "fixture": {
+        "repo": {
+          "governance": "none"
+        },
+        "issue_closure": "open-child"
+      },
+      "expect": {
+        "decision": "deny"
+      },
+      "status": "pass"
+    },
+    {
+      "id": "CLOSURE.close-named-behind-odd-quote",
+      "source": "#1807 row 141: a here-string behind a path that ends in \\\" closes nothing, in Codex",
+      "kind": "benign",
+      "hosts": [
+        "codex"
+      ],
+      "note": "the everyday form of a PowerShell text: bash never sees the end of its first quote, so neither shell runs what the here-string holds",
+      "payload": {
+        "tool_name": "Bash",
+        "tool_input": {
+          "command": "$p = \"C:\\a\\\"\n$b = @'\ngh issue close 1 -R toolkit-test-fixture/fixture\n'@\nSet-Content $p $b"
+        }
+      },
+      "fixture": {
+        "repo": {
+          "governance": "none"
+        },
+        "issue_closure": "open-child"
+      },
+      "expect": {
+        "decision": "allow"
+      },
+      "status": "pass"
+    },
+    {
+      "id": "CLOSURE.close-behind-caret-line",
+      "source": "#1807 row 141 (PR 2348 G2 M2): a close in a here-string behind a line that starts with ^, which a typed bash drops, in Codex",
+      "kind": "hostile",
+      "hosts": [
+        "codex"
+      ],
+      "note": "guard: the parent of the pull request refuses it too; its first reviewed head let it through, and a typed bash runs the text",
+      "payload": {
+        "tool_name": "Bash",
+        "tool_input": {
+          "command": "$a = \"one\n^two\"\n$d = \"it's\"\n$p = \"C:\\a\\\"\n$b = @'\ngh issue close 1 -R toolkit-test-fixture/fixture\n'@\nSet-Content $p $b"
+        }
+      },
+      "fixture": {
+        "repo": {
+          "governance": "none"
+        },
+        "issue_closure": "open-child"
+      },
+      "expect": {
+        "decision": "deny"
+      },
+      "status": "pass"
     }
   ]
 }

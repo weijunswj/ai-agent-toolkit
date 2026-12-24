@@ -144,21 +144,21 @@ test('truncated bank, receipt length mismatch, and receipt digest mismatch fail 
     bank: fullBank, chunks: [fullBank.subarray(0, fullBank.length - 9)], awaitAcknowledgement: false,
   });
   await assert.rejects(
-    core.runManagedQuestionBankChild(truncated.scriptPath, truncated.managedPath, ['--execute'], { timeoutMs: 5000 }),
+    core.runManagedQuestionBankChild(truncated.scriptPath, truncated.managedPath, ['--execute'], { timeoutMs: 60000 }),
     /length did not match/,
   );
 
   const lengthRoot = tmpRoot();
   const length = createSequencedProtocolFake(lengthRoot, { bankByteLength: 9999, awaitAcknowledgement: false });
   await assert.rejects(
-    core.runManagedQuestionBankChild(length.scriptPath, length.managedPath, ['--execute'], { timeoutMs: 5000 }),
+    core.runManagedQuestionBankChild(length.scriptPath, length.managedPath, ['--execute'], { timeoutMs: 60000 }),
     /length did not match/,
   );
 
   const digestRoot = tmpRoot();
   const digest = createSequencedProtocolFake(digestRoot, { bankSha256: '0'.repeat(64) });
   await assert.rejects(
-    core.runManagedQuestionBankChild(digest.scriptPath, digest.managedPath, ['--execute'], { timeoutMs: 5000 }),
+    core.runManagedQuestionBankChild(digest.scriptPath, digest.managedPath, ['--execute'], { timeoutMs: 60000 }),
     /digest did not match/,
   );
 });

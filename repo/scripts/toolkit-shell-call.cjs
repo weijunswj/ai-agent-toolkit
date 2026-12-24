@@ -27,7 +27,7 @@
 
 const os = require('node:os');
 const path = require('node:path');
-const { Onward, documentsIn, joinedLines, runAt, settledReadings, settledText, splitAsShell, verbatimText, withEdits } = require('./toolkit-shell-layout.cjs');
+const { Onward, bashWaits, documentsIn, joinedLines, runAt, settledReadings, settledText, splitAsShell, verbatimText, withEdits } = require('./toolkit-shell-layout.cjs');
 
 // Every tool that runs a command line. A new one goes here and in the Claude attribution hook's
 // matcher; repo/tests/toolkit-shell-call.test.cjs fails when a known command tool is missing.
@@ -659,6 +659,8 @@ function connectorTarget(args, numberFields = NUMBER_FIELDS) {
 // and the words that give a shell no script, so it reads its input, an option's value (behind SHELL_VALUE) among them.
 const LEADS = /^(?:[&{(!]|then|do|else|elif|if|while|until|time|-p|--|coproc)$/; const REDIRECTION = /^(?:\d*|\{\w+\})(?:&?>|<)/; const TAKES_FILE = /^(?:\d*|\{\w+\})&?[<>]+&?$/; const NUMBERS = /^(?:\d+|\{\w+\})$/;
 const MAKES_SCRIPT = /scriptblock\]::create$|(?:invokescript|newscriptblock)$/i; const READS_INPUT = /^\/(?:dev\/(?:stdin|fd\/)|proc\/)/; const UNTOLD = '<<#'; const PLACE = /__here(?:doc|str)_\d+__/g; const MOST_PLACE_DEPTH = 8; const GIVES_NO_SCRIPT = /^(?:[-+<>&\d}]|__heredoc_|\/dev\/|\/proc\/)/; const SHELL_VALUE = /^(?:[-+][A-Za-z]*[oO]|--rcfile|--init-file|-ep|-executionpolicy)$/i;
+// What a refusal says beside its reason when what it refuses is a command of a document's text (`document` on the command).
+const DOCUMENT_READ = 'It stands in the text of a document (a here-document or a here-string), which Toolkit read as commands, since a shell may run it or Toolkit cannot tell that none does. If it is only text, give that one document a command of its own, such as one that saves it to a file.';
 // The documents of a text that its commands may run (a Set of their places): each with a shell on its line, each heredoc where a shell
 // anywhere reads its input or behind another one on its line, and each that no command is seen to be given. `source` is the text with each
 // document's place in it, and `shells` how the shells that may run it split it (settledText's options), since a quote or a comment that
@@ -666,18 +668,28 @@ const MAKES_SCRIPT = /scriptblock\]::create$|(?:invokescript|newscriptblock)$/i;
 // one of the readings sees counts, and of the heredocs opened on one line of it only the one whose text comes first may be text.
 function documentsRun(source, places, shells) {
   const run = new Set(); const isHeredoc = word => /^__heredoc_/.test(word || ''); const heredocs = places.filter(isHeredoc);
-  // Whether a command is a shell or makes a script, whether it is a shell that reads its input, and the places given to it.
-  const look = ({ words, expanding }) => {
-    const own = []; const flags = [];
-    for (let at = 0; at < words.length; at += 1) {
-      if (REDIRECTION.test(words[at])) at += TAKES_FILE.test(words[at]) ? 1 : 0;
-      else if (!isHeredoc(words[at]) && !(NUMBERS.test(words[at]) && isHeredoc(words[at + 1])) && (own.length || !LEADS.test(words[at]))) { own.push(words[at]); flags.push(expanding[at]); }
+  // Whether a command of the text `from` is a shell or makes a script, whether it is a shell that reads its input, and the places given to it.
+  // Its redirections and a document's own number are no words of its program, but what only looks like one may be an option's value
+  // (`timeout 5 <<A sh`, `xargs -I '<c>' sh`), and skipped it hides the shell behind it. So the program is read three ways: without
+  // each of them, without those written as one (no quote, and the number glued to its <<), and with all. A shell that one shows counts.
+  const look = ({ words, expanding, offsets }, from) => {
+    const isNumber = at => NUMBERS.test(words[at]) && isHeredoc(words[at + 1]); const asWritten = (at, start) => from.startsWith(start, offsets[at]);
+    const skipped = [() => true, at => (isNumber(at) ? asWritten(at, words[at]) && offsets[at + 1] - offsets[at] === words[at].length + 1 : asWritten(at, REDIRECTION.exec(words[at])[0])), () => false];
+    const found = { runs: false, reads: false, given: words.filter(word => !/\s/.test(word)).flatMap(word => word.match(PLACE) || []) };
+    for (const skips of words.some((word, at) => REDIRECTION.test(word) || isNumber(at)) ? skipped : skipped.slice(0, 1)) {
+      const own = []; const flags = [];
+      for (let at = 0; at < words.length; at += 1) {
+        const redirects = REDIRECTION.test(words[at]);
+        if ((redirects || isNumber(at)) && skips(at)) at += redirects && TAKES_FILE.test(words[at]) ? 1 : 0;
+        else if (!isHeredoc(words[at]) && (own.length || !LEADS.test(words[at]))) { own.push(words[at]); flags.push(expanding[at]); }
+      }
+      const [program = '', ...rest] = unwrap({ words: own, expanding: flags }, RUNNERS).words; const shell = SHELLS.test(program) || (/^(?:\.|source)$/.test(program) && rest.some(word => READS_INPUT.test(word)));
+      found.runs ||= shell || MAKES_SCRIPT.test(program); found.reads ||= shell && rest.every((word, at) => GIVES_NO_SCRIPT.test(word) || SHELL_VALUE.test(rest[at - 1] || ''));
     }
-    const [program = '', ...rest] = unwrap({ words: own, expanding: flags }, RUNNERS).words; const shell = SHELLS.test(program) || (/^(?:\.|source)$/.test(program) && rest.some(word => READS_INPUT.test(word)));
-    return { runs: shell || MAKES_SCRIPT.test(program), reads: shell && rest.every((word, at) => GIVES_NO_SCRIPT.test(word) || SHELL_VALUE.test(rest[at - 1] || '')), given: words.filter(word => !/\s/.test(word)).flatMap(word => word.match(PLACE) || []) };
+    return found;
   };
   if (heredocs.length) {
-    const order = new Map(heredocs.map((place, at) => [place, at])); const braces = braceBudget(source); const written = one => shellCommands(one, { braces }).map(look);
+    const order = new Map(heredocs.map((place, at) => [place, at])); const braces = braceBudget(source); const written = one => shellCommands(one, { braces }).map(command => look(command, one));
     if (written(source).some(({ reads }) => reads)) for (const place of heredocs) run.add(place);
     for (const line of source.split('\n')) {
       const given = (line.match(PLACE) || []).filter(place => order.has(place)); const first = heredocs[given.reduce((least, place) => Math.min(least, order.get(place)), Infinity)];
@@ -689,7 +701,7 @@ function documentsRun(source, places, shells) {
     const read = { powershell: Boolean(shell.powershell), braces: braceBudget(source) }; const lines = []; let input = false;
     const { clean } = readScript(settledText(source.replace(/'(__herestr_\d+__)'/g, ' $1 '), shell), { ...read, placing: 1 });
     for (const command of shellCommands(clean, { ...read, backtickSpans: !shell.powershell })) {
-      const { runs, reads, given } = look(command); const here = (lines[command.line] ??= { runs: false, given: [] });
+      const { runs, reads, given } = look(command, clean); const here = (lines[command.line] ??= { runs: false, given: [] });
       here.runs ||= runs; input ||= reads; here.given.push(...given);
     }
     const text = new Set(lines.flatMap(({ runs, given }) => {
@@ -701,11 +713,12 @@ function documentsRun(source, places, shells) {
 }
 // Reads a text with each document in it as one word where it was opened: the layout scan says where the shell opens one and where
 // it ends (documentsIn), and all else is read as commands. `settled` ('posix', 'powershell' or 'tight', for a shell the call does
-// not say) reads the text as the layout scan settles it (settledText). `placing` (how deep, from 1) reads one for documentsRun: what
+// not say) reads the text as the layout scan settles it (settledText). `waits` says bash runs none of the documents (bashWaits), so
+// PowerShell alone decides which it runs. `placing` (how deep, from 1) reads one for documentsRun: what
 // stands in a $(...), a backtick span or a block with a document's place in it is given where it stands, as a group, and one too deep as a shell.
 // For bash, the text it is given is settled, so nothing in it is a comment, a backtick is no escape, $'...' is
 // a quote with escapes in it, and a span loses the escapes bash takes off.
-function readScript(text, { powershell = false, interpolation = false, cmd = false, uncertainShell = false, bashMayBePowershell = false, pipedOut = false, settled = '', placing = 0, braces = braceBudget(text) } = {}) {
+function readScript(text, { powershell = false, interpolation = false, cmd = false, uncertainShell = false, bashMayBePowershell = false, pipedOut = false, settled = '', waits = false, placing = 0, braces = braceBudget(text) } = {}) {
   const settle = (one, prose) => (settled && !cmd ? settledText(one, { powershell: powershell || (uncertainShell && settled !== 'posix'), tight: settled === 'tight', prose }) : one);
   if (!interpolation) text = settle(text, false);
   text = text.replace(/\r\n/g, '\n');
@@ -723,14 +736,14 @@ function readScript(text, { powershell = false, interpolation = false, cmd = fal
     const key = `__${heredoc ? 'heredoc' : 'herestr'}_${first + docs.size}__`; const literal = !fills || !/[$`]/.test(body);
     docs.set(key, { value: body, literal });
     if (!literal) nested.push(...readScript(settle(body, true), { powershell, interpolation: true, braces }).nested);
-    if (runs || (heredoc && !heredoc.plain)) nested.push(body);
+    if (runs || (heredoc && !heredoc.plain)) nested.push({ text: body, document: true });
     if (!heredoc) { edits.push({ from: opener, to, as: `'${key}'${/[#<]/.test(text[to]) ? ' ' : ''}` }); continue; }
     edits.push({ from: heredoc.from, to: heredoc.to, as: ` ${key} ` }, { from: from - 1, to, as: '' });
   }
   const source = withEdits(text, edits);
   if (docs.size) {
     const shells = [{}, { powershell: true }, { powershell: true, tight: true }];
-    for (const place of documentsRun(source, [...docs.keys()], powershell ? shells.slice(1) : uncertainShell || bashMayBePowershell ? shells : shells.slice(0, 1))) nested.push(docs.get(place).value);
+    for (const place of documentsRun(source, [...docs.keys()], powershell || waits ? shells.slice(1) : uncertainShell || bashMayBePowershell ? shells : shells.slice(0, 1))) nested.push({ text: docs.get(place).value, document: true });
   }
   const inPlace = (inner, around = '') => (placing ? `${around}(${placing < MOST_PLACE_DEPTH ? readScript(inner, { powershell, braces, placing: placing + 1 }).clean : 'sh'})${around}` : '');
   const blockInPlace = inner => (inner.search(PLACE) >= 0 ? inPlace(inner) : '');
@@ -796,9 +809,12 @@ function readScript(text, { powershell = false, interpolation = false, cmd = fal
   const runsGh = (prefix, body, at, end) => /\bgh\b/i.test(body) && (!DATA_COMMAND.test(programName(prefix.split(/\s/)[0])) || /\(/.test(prefix) || source[at - 1] === '@' || invoked(end));
   const emit = value => { chunks.push(value); if (prefixText.length < 64) prefixText += value.slice(0, 64 - prefixText.length); };
   const boundary = () => { prefixText = ''; };
-  // Where the $'...' of bash that opens at `from` ends, or -1 where none opens.
+  // Where the $'...' of bash that opens at `from` ends, or -1 where none opens. Two $ are the shell's own number, so one opens only behind an
+  // even run of them, and a $ a backslash escapes is none of the run (`\$$'a\'b'`).
   const ansiEnd = from => {
-    if (!asBash || source[from] !== '$' || source[from + 1] !== "'" || source[from - 1] === '$') return -1;
+    if (!asBash || source[from] !== '$' || source[from + 1] !== "'") return -1;
+    let run = from; while (source[run - 1] === '$') run -= 1; let slash = run; while (source[slash - 1] === '\\') slash -= 1;
+    if ((from - run - (run < from ? (run - slash) % 2 : 0)) % 2) return -1;
     let end = from + 2; while (end < source.length && source[end] !== "'") end += source[end] === '\\' ? 2 : 1;
     return end < source.length ? end : -1;
   };
@@ -852,7 +868,7 @@ function readScript(text, { powershell = false, interpolation = false, cmd = fal
     if (quote !== "'" && c === '`' && !powershell && !cmd) {
       let end = i + 1;
       while (end < source.length && source[end] !== '`') { if (source[end] === '\\') end++; end++; }
-      if (end < source.length) { const inner = source.slice(i + 1, end); nested.push(inner); emit(inPlace(inner.replace(quote ? /\\([`\\$"])/g : /\\([`\\$])/g, '$1'), quote) || '$(__subst__)'); i = end; continue; }
+      if (end < source.length) { const inner = source.slice(i + 1, end); const taken = inner.replace(quote ? /\\([`\\$"])/g : /\\([`\\$])/g, '$1'); nested.push(...new Set([inner, taken])); emit(inPlace(taken, quote) || '$(__subst__)'); i = end; continue; }
       if (asBash) { emit('\\`'); continue; }
     }
     if (quote !== "'" && escapes(c)) { emit(c + (source[++i] || '')); escapedAt = i; continue; }
@@ -1182,7 +1198,7 @@ function executableCommands(text, depth = 0, context = {}) {
 }
 function readCommands(text, depth, context) {
   if (context.uncertainShell || context.cmd) text = text.replace(/\^\r?\n/g, ' ');
-  const { clean, docs, nested } = readScript(text, context);
+  const { clean, docs, nested } = readScript(text, { ...context, waits: depth === 0 && context.waits });
   // pipedOut belongs to this text alone, not to the scripts read inside it.
   if (context.pipedOut) context = { ...context, pipedOut: false };
   // Protect substitution sentinels from the generic tokenizer's parenthesis separators.
@@ -1333,7 +1349,7 @@ function readCommands(text, depth, context) {
       }
     }
   }
-  return [...result, ...nested.flatMap(script => executableCommands(typeof script === 'string' ? script : script.text, depth + 1, { ...context, hidden: context.hidden || script.hidden, pipedOut: Boolean(script.pipedOut), movesTarget }).map(command => ({ ...command, nested: true })))];
+  return [...result, ...nested.flatMap(script => executableCommands(typeof script === 'string' ? script : script.text, depth + 1, { ...context, hidden: context.hidden || script.hidden, pipedOut: Boolean(script.pipedOut), movesTarget }).map(command => ({ ...command, nested: true, ...(script.document ? { document: true } : {}) })))];
 }
 
 // closingReferences, when given, reads the closing references of PR text for the two-reading key
@@ -1341,6 +1357,7 @@ function readCommands(text, depth, context) {
 // refuse every guarded write anyway, since they run only when that decision is unavailable.
 function closureCommands(input, { bashMayBePowershell, closingReferences } = {}) {
   const text = ShellCall.from(input).text; const context = scriptContext(input, { bashMayBePowershell });
+  if (context.uncertainShell || context.bashMayBePowershell) context.waits = bashWaits(text);
   const commands = executableCommands(text, 0, context);
   if ((context.uncertainShell || context.bashMayBePowershell) && /\\"/.test(text)) {
     const alternate = executableCommands(text, 0, { ...context, powershell: true });
@@ -1439,4 +1456,4 @@ function githubSlug(url) {
   return match ? match[1].toLowerCase() : null;
 }
 
-module.exports = Object.freeze({ CMD_RUNS, GUARDED_SCREEN: GUARDED, RUNNERS, WordsInOrder, braceBudget, commandWord, joinedLines, mentions, runsProgram, spellingReadings, splitAsShell, valueFollows, verbatimText, withoutSpellingMarks, STORE_PUSH_MESSAGE, githubSlug, SHELLS, SHELL_TOOL_NAMES, SHELL_TOOLS, UNREADABLE, ShellCall, MOVES_TARGET, GRAPHQL_OPERATION, connectorTarget, closureCommands, executableCommands, scriptCommands, scriptContext, wordText, stdinText, fileIsGenerated, ghCommand, closureWriteCandidate, absoluteShellPath, argvText, assignVariable, assignmentOf, folderWord, plainGitLine, quoteWords, readGaveUp, runAt, settledReadings, shellCommands, shellOf, shellPath, shellReadings });
+module.exports = Object.freeze({ CMD_RUNS, DOCUMENT_READ, GUARDED_SCREEN: GUARDED, RUNNERS, WordsInOrder, bashWaits, braceBudget, commandWord, joinedLines, mentions, runsProgram, spellingReadings, splitAsShell, valueFollows, verbatimText, withoutSpellingMarks, STORE_PUSH_MESSAGE, githubSlug, SHELLS, SHELL_TOOL_NAMES, SHELL_TOOLS, UNREADABLE, ShellCall, MOVES_TARGET, GRAPHQL_OPERATION, connectorTarget, closureCommands, executableCommands, scriptCommands, scriptContext, wordText, stdinText, fileIsGenerated, ghCommand, closureWriteCandidate, absoluteShellPath, argvText, assignVariable, assignmentOf, folderWord, plainGitLine, quoteWords, readGaveUp, runAt, settledReadings, shellCommands, shellOf, shellPath, shellReadings });

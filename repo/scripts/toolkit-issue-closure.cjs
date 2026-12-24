@@ -6,7 +6,7 @@
 const fs = require('node:fs');
 const { spawnSync } = require('node:child_process');
 const { performance } = require('node:perf_hooks');
-const { ShellCall, closureCommands, connectorTarget, GRAPHQL_OPERATION, shellPath, wordText, stdinText, fileIsGenerated, ghCommand } = require('./toolkit-shell-call.cjs');
+const { DOCUMENT_READ, ShellCall, closureCommands, connectorTarget, GRAPHQL_OPERATION, shellPath, wordText, stdinText, fileIsGenerated, ghCommand } = require('./toolkit-shell-call.cjs');
 const { IssueClosureGuard, closingReferences, patchChanges, unprovedClosing } = require('../../skills/github-program-reconciler/scripts/issue-closure.cjs');
 const { GitHubTransport } = require('../../skills/github-program-reconciler/scripts/programme-state.cjs');
 const { resolveExecutable } = require('../../skills/github-program-reconciler/scripts/resolve-executable.cjs');
@@ -268,9 +268,15 @@ function pullRequestText(kind, { flags, expansions }, call, command, commands, i
   if (kind === 'edit' && title === undefined && body === undefined && [...flags.keys()].every(key => key === 'repo')) throw unread('Editor PR content cannot be inspected.');
   return { title, body };
 }
+// The guarded writes of a shell call. What it cannot read in a document's text is refused with that said (DOCUMENT_READ).
 function shellOperations(input, options = {}) {
+  const reading = { command: null };
+  try { return readOperations(input, options, reading); } catch (error) { if (reading.command?.document) error.message += ` ${DOCUMENT_READ}`; throw error; }
+}
+function readOperations(input, options, reading) {
   const call = ShellCall.from(input); const operations = []; const commands = closureCommands(input, { ...options, closingReferences });
   for (const [index, command] of commands.entries()) {
+    reading.command = command; const document = command.document ? { document: true } : {};
     if (command.unreadableReason) throw Object.assign(new Error(command.unreadableReason), { complete: true });
     if (command.unreadableGh) throw new Error('Start-Process gh arguments cannot be inspected. Use one literal argument string and supported options, or run gh as its own command.');
     const gh = ghCommand(command.words); if (!gh) continue;
@@ -308,7 +314,7 @@ function shellOperations(input, options = {}) {
     if (kind === 'api') {
       let op;
       try { op = withStep(() => apiOperation(flags, positional, call, command, commands, index, expansions)); } catch (error) { if (command.hidden) throw hidden(); throw error; }
-      if (op) { if (command.hidden) throw hidden(); operations.push(op); } continue;
+      if (op) { if (command.hidden) throw hidden(); operations.push({ ...op, ...document }); } continue;
     }
     const op = { kind };
     if (kind !== 'close') {
@@ -322,7 +328,7 @@ function shellOperations(input, options = {}) {
     if (kind !== 'create' && (!Number.isSafeInteger(number) || number < 1)) throw new Error(`Missing or invalid ${kind === 'close' ? 'issue' : 'PR'} number.`);
     if (!repository && command.movesTarget) throw new Error('The command changes folder or GH_REPO. Name the repository explicitly.');
     repository ||= process.env.GH_REPO || originRepository(call.folder, options); explicit(repository);
-    operations.push({ ...op, repository, number });
+    operations.push({ ...op, repository, number, ...document });
   }
   return { operations, cwd: call.folder };
 }
@@ -358,6 +364,7 @@ function issueClosureDecision(input, options = {}) {
     const shell = ShellCall.isShellTool(input?.tool_name);
     const { operations, cwd } = shell ? shellOperations(input, options) : { operations: connectorOperations(input, options), cwd: input?.cwd || process.cwd() };
     for (const op of operations) {
+      const said = op.document ? ` ${DOCUMENT_READ}` : '';
       if (op.kind !== 'close') {
         for (const key of ['title','body']) {
           if (op[key] == null) op[key] = undefined;
@@ -367,7 +374,7 @@ function issueClosureDecision(input, options = {}) {
           const sources = op.title !== undefined ? [['title', op.title], ['body', op.body]] : [['body', op.body]];
           const references = sources.flatMap(([source, text]) => closingReferences(text, 'x/x').map(ref => ({ ...ref, source })));
           const refused = uatClosingDecision(op.body, references);
-          if (refused) return { status: 'refused', deny: `Toolkit: ${refused}` };
+          if (refused) return { status: 'refused', deny: `Toolkit: ${refused}${said}` };
         }
       }
       if (!SLUG.test(op.repository || '')) throw new Error('Missing or invalid repository identity.');
@@ -378,7 +385,7 @@ function issueClosureDecision(input, options = {}) {
         if (op.title !== undefined && typeof op.title !== 'string' || op.body !== undefined && typeof op.body !== 'string') throw new Error('PR text must be explicit strings.');
         result = op.kind === 'edit' ? guard.checkEdit(op.number, { title: op.title, body: op.body }) : guard.checkTexts([op.title, op.body].filter(value => value !== undefined));
       }
-      if (result.status !== 'allowed') return { status: result.status, deny: `Toolkit: ${result.reason}${result.status === 'unknown' ? ' ' + RECOVERY : ''}` };
+      if (result.status !== 'allowed') return { status: result.status, deny: `Toolkit: ${result.reason}${said}${result.status === 'unknown' ? ' ' + RECOVERY : ''}` };
     }
     return null;
   } catch (error) { return { status: 'unknown', deny: `Toolkit: ${error.message}${error.complete === true ? '' : ' ' + RECOVERY}` }; }

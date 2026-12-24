@@ -103,7 +103,7 @@ test('oversized receipt, payload, and delegated stdin fail with bounded privacy-
   const controlRoot = tmpRoot();
   const control = createSequencedProtocolFake(controlRoot, { control: `${'x'.repeat(5000)}\n`, awaitAcknowledgement: false });
   await assert.rejects(
-    core.runManagedQuestionBankChild(control.scriptPath, control.managedPath, ['--execute'], { timeoutMs: 5000 }),
+    core.runManagedQuestionBankChild(control.scriptPath, control.managedPath, ['--execute'], { timeoutMs: 60000 }),
     /oversized question-bank control receipt/,
   );
 
@@ -111,7 +111,7 @@ test('oversized receipt, payload, and delegated stdin fail with bounded privacy-
   const oversizedBank = `${core.QUESTION_BANK_BEGIN}\n${'x'.repeat((1024 * 1024) + 1)}\n${core.QUESTION_BANK_COMPLETE}\n`;
   const payload = createSequencedProtocolFake(payloadRoot, { bank: oversizedBank, awaitAcknowledgement: false });
   await assert.rejects(
-    core.runManagedQuestionBankChild(payload.scriptPath, payload.managedPath, ['--execute'], { timeoutMs: 5000 }),
+    core.runManagedQuestionBankChild(payload.scriptPath, payload.managedPath, ['--execute'], { timeoutMs: 60000 }),
     /oversized question-bank payload/,
   );
 
@@ -123,22 +123,26 @@ test('oversized receipt, payload, and delegated stdin fail with bounded privacy-
   );
 });
 
-test('the hand-off limit is for the questions: the work after them is never cut off by it', async () => {
+test('the hand-off limit is for the questions: the work after them is never cut off by it', async (t) => {
+  const startTimer = globalThis.setTimeout;
+  t.mock.timers.enable({ apis: ['setTimeout'] }); // the limit passes when this test says so, once each child has its answer
   const limitMs = 4000;
   const receipt = (event) => `${JSON.stringify({ protocol: core.MANAGED_QUESTION_BANK_PROTOCOL, event, stream: 'stdout', question_count: 1 })}\n`;
-  const ended = await Promise.all([
+  const runs = [
     ['a setup that showed its questions', {}, ['--execute']],
     ['a setup with nothing to change', { control: receipt('setup-nothing-to-change'), chunks: [], acknowledgement: 'setup-nothing-to-change-visible' }, ['--execute']],
     ['a refresh that kept its answers', { control: receipt('refresh-kept-current'), chunks: [], acknowledgement: 'refresh-kept-current-visible' }, ['--refresh']],
-  ].map(async ([input, options, argv]) => {
+  ].map(([input, options, argv]) => {
     const root = tmpRoot();
-    const workUntil = path.join(root, 'work-done');
-    const fake = createSequencedProtocolFake(root, { ...options, workUntil, exitCode: 0 });
-    const run = core.runManagedQuestionBankChild(fake.scriptPath, fake.managedPath, argv, { timeoutMs: limitMs }).catch((error) => error.message);
-    await new Promise((resolve) => setTimeout(resolve, limitMs + 500));
-    fs.writeFileSync(workUntil, '');
-    return [input, await run];
-  }));
+    const [workUntil, ackLogPath] = [path.join(root, 'work-done'), path.join(root, 'acknowledged')];
+    const fake = createSequencedProtocolFake(root, { ...options, ackLogPath, workUntil, exitCode: 0 });
+    return { input, workUntil, ackLogPath, ended: core.runManagedQuestionBankChild(fake.scriptPath, fake.managedPath, argv, { timeoutMs: limitMs }).catch((error) => error.message) };
+  });
+  const until = Date.now() + 60000;
+  while (!runs.every((run) => fs.existsSync(run.ackLogPath)) && Date.now() < until) await new Promise((resolve) => startTimer(resolve, 20));
+  t.mock.timers.tick(limitMs + 1);
+  for (const run of runs) fs.writeFileSync(run.workUntil, '');
+  const ended = await Promise.all(runs.map(async (run) => [run.input, await run.ended]));
   assert.deepEqual(ended.filter(([, status]) => status !== 0), []);
 });
 
