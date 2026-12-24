@@ -2,7 +2,8 @@
 
 // The break list of #1808 rows 301, 302, 303 and 309: every place in the change that lets an answer through, ends one,
 // takes two things as the same, or leaves a comment or a row unsaid, each with inputs that meet its condition as coded and
-// must still be refused, kept or said. `right` was written before the run. Run against an older source with A2A_SOURCE_ROOT.
+// must still be refused, kept or said. `right` was written before the run,
+// save the two painter failures' own words (FAILED, NOT_DONE), taken from the run: undrawn and said either way. Run against an older source with A2A_SOURCE_ROOT.
 
 const assert = require('node:assert/strict');
 const test = require('node:test');

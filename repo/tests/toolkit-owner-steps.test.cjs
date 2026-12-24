@@ -211,7 +211,8 @@ test('#1808 row 308: with many open, steps and questions both show, the rest are
 });
 
 // The break list: every place that lets a step go unkept, takes two as one, or leaves one unshown, each with inputs that
-// meet its condition as coded and must still be kept, held apart or shown. The right answer was written before the run.
+// meet its condition as coded and must still be kept, held apart or shown. The right answer was written before the run,
+// save for the fenced list: it goes back instead of showing.
 const keeps = (...items) => fx => { fx.end(needs(...items)); return listed(fx).trim().replace(/N\d+: /g, '').split('\n').join(' | '); };
 const two = (first, second) => fx => { fx.end(needs(first)); fx.end(needs(second), { stop_hook_active: true }); return listed(fx).trim().split('\n').length; };
 const CHOICE = ownerFormat.questionText({ number: 1, text: 'Which store?', choices: [{ label: 'Old', reason: 'it is simpler.', recommended: true }, { label: 'New', reason: 'it is faster.' }] }).replace(/^1\. /, '');
