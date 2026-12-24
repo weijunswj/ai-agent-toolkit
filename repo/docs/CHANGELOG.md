@@ -1,5 +1,19 @@
 # Toolkit Changelog
 
+## 3.347.1
+
+### Fixed
+
+- **A setup step that fails after the questions says so:** when `setup toolkit` or `refresh toolkit` runs through Toolkit's own folder and a step fails once the questions are done, setup now says that it may already have made changes, names the last step it started and shows the reason the step gave. It used to say that setup failed before its questions and that nothing was written. Keys, passwords and the home folder are left out of the reason, and a command in it still runs as shown.
+- **Setup asks for answers only when it waits for one:** a helper setting that could not be applied, or a refresh that showed no questions, is no longer reported as missing answers. An answer that setup cannot take is asked for again, with what was wrong with it.
+- **Git's own reason is shown** when setup cannot switch, update or clone Toolkit's folder, such as a lock file that another program left.
+- **Setup is not stopped half-way by its own output:** much output, a long input or a mention of the question markers after the questions no longer stops a run or makes a good one look failed.
+- **Warnings of a run that ends well are shown.** Other text on setup's error output is counted, not shown, as it can hold private details.
+- **A shell behind a wrapper's option value is seen again:** a launch or an issue close in a document (`<<A`) is refused when the shell that reads it stands behind a number with a blank before the `<<` (`timeout 5 <<A sh`), or behind a quoted value that holds an angle bracket (`xargs -I '<c>' sh`). The last releases let these through.
+- **Two more shapes are refused:** a document of a shell on a line where `$'...'` opens behind an escaped `$`, and one in backticks inside quoted backticks. The Bridge doc names what is still not seen, such as a shell that only a substitution names.
+- **Everyday PowerShell with a path that ends in a backslash passes again** in Codex and Claude's Terminal tab: `$p = "C:\a\"` before a here-string that names a launch or an issue close is no longer refused, where the lines around it are plain enough that neither PowerShell nor bash runs that text. Elsewhere the refusal stays.
+- **A refusal says when it read a document's text as commands,** and what passes: give that one document a command of its own, such as one that saves it to a file.
+
 ## 3.347.0 (Lanes and the queue order count what is really there)
 
 ### Fixed

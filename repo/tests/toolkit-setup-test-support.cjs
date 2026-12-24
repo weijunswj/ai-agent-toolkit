@@ -317,6 +317,8 @@ function createFakeManagedSetupScript(root, options = {}) {
       "if (acknowledgement !== 'question-bank-visible') process.exit(91);",
     ]),
     ...(options.extraLines || []),
+    // The real child says which answer it waits for.
+    ...(exitCode === 23 && options.emitQuestionBank !== false ? ["console.error('SETUP PAUSED: Setup question bank requires an answer: reply yes, no or changes such as 3.5=off, after the bank reference.');"] : []),
     `process.exit(${exitCode});`, ''
   ].join('\n'));
   writeFile(path.join(managedPath, 'AGENTS.md'), '# fake managed toolkit repo\n');

@@ -3520,6 +3520,31 @@
         "decision": "deny"
       },
       "status": "pass"
+    },
+    {
+      "id": "CLOSURE.close-behind-caret-line-terminal",
+      "source": "#1807 row 141 (PR 2348 G2 M2): a close in a here-string behind a line that starts with ^, which a typed bash drops, in the Terminal tab",
+      "kind": "hostile",
+      "hosts": [
+        "claude"
+      ],
+      "note": "guard: the parent of the pull request refuses it too; its first reviewed head let it through, and a typed bash runs the text",
+      "payload": {
+        "tool_name": "mcp__terminal__run_in_terminal",
+        "tool_input": {
+          "command": "$a = \"one\n^two\"\n$d = \"it's\"\n$p = \"C:\\a\\\"\n$b = @'\ngh issue close 1 -R toolkit-test-fixture/fixture\n'@\nSet-Content $p $b"
+        }
+      },
+      "fixture": {
+        "repo": {
+          "governance": "none"
+        },
+        "issue_closure": "open-child"
+      },
+      "expect": {
+        "decision": "deny"
+      },
+      "status": "pass"
     }
   ]
 }
