@@ -95,17 +95,20 @@ const HIDDEN_FIELD = /\u0001\w{0,80}\s{0,20}\(|\bmutation(?![\w-])[^{]{0,300}\{\
 // What a repository's API paths go on with, so `repos/$R/contents/$P` is not read as owner $R.
 const API_PART = /^(?:actions|autolinks|branches|check-runs|check-suites|collaborators|comments|commits|contents|deployments|dispatches|environments|forks|git|hooks|issues|keys|labels|merge-upstream|merges|milestones|pages|properties|pulls|releases|rulesets|statuses|tags|topics|vulnerability-alerts)$/;
 
-// Characters withHoles() gives no meaning.
-const HOLE_RUN = /[^$<>`()]+/y;
+// Characters withHoles() gives no meaning, and a value in braces with something the shell fills in.
+const HOLE_RUN = /[^$<>`()}]+/y;
+const FILLED_BRACES = /\$\{[^}\n]{0,200}[$`]/;
 // The text with every hole in place of what the shell fills in, and what stood inside each one as a
 // command of its own after it. `spans` reads a backtick pair as bash's substitution; without it a
-// backtick is PowerShell's escape and stays for the spelling readings to drop.
-function withHoles(text, spans) {
-  const inner = [];
+// backtick is PowerShell's escape and stays for the spelling readings to drop. A value in braces ends at its first }.
+// `nested` gives only what stands in such values, each read to its own } with holes of its own (${V:-$(gh api "$P/5")}). Either way
+// the text is read once: read again for each value, a text took twice as long for each one more.
+function withHoles(text, spans, nested = false) {
+  const inner = []; let values = 0;
   const open = [];
   let out = [];
   const enter = (kind, file = false) => { open.push({ kind, out, file }); out = []; };
-  const leave = () => { const last = open.pop(); inner.push(out.join('')); out = last.out; out.push(last.file ? '/dev/fd/9' : HOLE); };
+  const leave = () => { const last = open.pop(); if (!nested || values) inner.push(out.join('')); if (last.kind === '{') values -= 1; out = last.out; out.push(last.file ? '/dev/fd/9' : HOLE); };
   for (let index = 0; index < text.length; index += 1) {
     const char = text[index];
     const run = runAt(HOLE_RUN, text, index);
@@ -116,8 +119,9 @@ function withHoles(text, spans) {
       VARIABLE.lastIndex = index;
       const name = VARIABLE.exec(text);
       if (name) {
+        if (nested && FILLED_BRACES.test(name[0])) { enter('{'); values += 1; index += 1; continue; }
         // A default or a pattern in the braces (${V:-merge}) is text of its own.
-        if (name[0][1] === '{') inner.push(name[0].slice(2, -1));
+        if (name[0][1] === '{' && (!nested || values)) inner.push(name[0].slice(2, -1));
         out.push(HOLE);
         index += name[0].length - 1;
         continue;
@@ -131,14 +135,17 @@ function withHoles(text, spans) {
       // PowerShell runs what `& (...)` or `. (...)` gives; any other parenthesis groups commands.
       if (text[at] === '&' || text[at] === '.') { out.push(' '); enter('('); continue; }
       open.push({ kind: ')', out: null });
+    } else if (char === '}' && open.at(-1)?.kind === '{') {
+      leave(); continue;
     } else if (char === ')' && open.length) {
       if (open[open.length - 1].kind === '(') { leave(); continue; }
       if (open[open.length - 1].kind === ')') open.pop();
     }
     out.push(char);
   }
-  while (open.length) if (open[open.length - 1].out) leave(); else open.pop();
-  return [out.join(''), ...inner].join('\n');
+  // A value that never ends is none, so what is behind it stands in no value.
+  while (open.length) if (open.at(-1).out && !(nested && open.at(-1).kind === '{')) leave(); else open.pop();
+  return [...(nested ? [] : [out.join('')]), ...inner].join('\n');
 }
 
 // A text with what cmd, or a program that fills in {}, puts there as holes; `cmd` says whether the command names cmd.
@@ -161,8 +168,9 @@ function spelledReadings(text) {
   // A quoted list is one word after another: ["gh", "pr"], 'pr','merge', 'gh',['pr'.
   plain = plain.replace(/(["'])\s{0,8},\s{0,8}(?=\[?["'])/g, '$1 ');
   const bases = [];
+  const values = FILLED_BRACES.test(plain) ? [false, true] : [false];
   for (const spans of plain.includes('`') ? [false, true] : [false]) {
-    const base = withHoles(plain, spans);
+    const base = values.map(nested => withHoles(plain, spans, nested)).join('\n');
     bases.push(base.replace(/\d{0,9}>&\d{0,9}/g, ' ').replace(/&>/g, '>'));
     // Beside that reading, never in its place: the pair of quotes after a > in prose may be another's.
     if (/[<>]/.test(base)) {

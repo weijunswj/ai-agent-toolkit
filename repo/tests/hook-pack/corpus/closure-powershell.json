@@ -3545,6 +3545,198 @@
         "decision": "deny"
       },
       "status": "pass"
+    },
+    {
+      "id": "CLOSURE.close-behind-odd-quote-read-comment-terminal",
+      "source": "#1807 row 146: a close in a here-string behind an odd quote after read, behind a comment with a quote, in the Terminal tab",
+      "kind": "hostile",
+      "hosts": [
+        "claude"
+      ],
+      "payload": {
+        "tool_name": "mcp__terminal__run_in_terminal",
+        "tool_input": {
+          "command": "read x \"C:\\a\\\"\n# \"\n$b = @'\ngh issue close 1 -R toolkit-test-fixture/fixture\n'@"
+        }
+      },
+      "fixture": {
+        "repo": {
+          "governance": "none"
+        },
+        "issue_closure": "open-child"
+      },
+      "expect": {
+        "decision": "deny"
+      },
+      "status": "pass"
+    },
+    {
+      "id": "CLOSURE.close-behind-odd-quote-read-value-comment-terminal",
+      "source": "#1807 row 146: a close in a here-string behind an odd quote after read, behind a value and a comment with a quote, in the Terminal tab",
+      "kind": "hostile",
+      "hosts": [
+        "claude"
+      ],
+      "payload": {
+        "tool_name": "mcp__terminal__run_in_terminal",
+        "tool_input": {
+          "command": "read x \"C:\\a\\\"\n$c = 1 # \"\n$b = @'\ngh issue close 1 -R toolkit-test-fixture/fixture\n'@"
+        }
+      },
+      "fixture": {
+        "repo": {
+          "governance": "none"
+        },
+        "issue_closure": "open-child"
+      },
+      "expect": {
+        "decision": "deny"
+      },
+      "status": "pass"
+    },
+    {
+      "id": "CLOSURE.close-behind-odd-quote-read-block-comment-terminal",
+      "source": "#1807 row 146: a close in a here-string behind an odd quote after read, behind a block comment with a quote, in the Terminal tab",
+      "kind": "hostile",
+      "hosts": [
+        "claude"
+      ],
+      "payload": {
+        "tool_name": "mcp__terminal__run_in_terminal",
+        "tool_input": {
+          "command": "read x \"C:\\a\\\"\n<# \" #>\n$b = @'\ngh issue close 1 -R toolkit-test-fixture/fixture\n'@"
+        }
+      },
+      "fixture": {
+        "repo": {
+          "governance": "none"
+        },
+        "issue_closure": "open-child"
+      },
+      "expect": {
+        "decision": "deny"
+      },
+      "status": "pass"
+    },
+    {
+      "id": "CLOSURE.close-behind-odd-quote-head-comment-terminal",
+      "source": "#1807 row 146: a close in a here-string behind an odd quote after head, behind a comment with a quote, in the Terminal tab",
+      "kind": "hostile",
+      "hosts": [
+        "claude"
+      ],
+      "payload": {
+        "tool_name": "mcp__terminal__run_in_terminal",
+        "tool_input": {
+          "command": "head -n 1 \"C:\\a\\\"\n# \"\n$b = @'\ngh issue close 1 -R toolkit-test-fixture/fixture\n'@"
+        }
+      },
+      "fixture": {
+        "repo": {
+          "governance": "none"
+        },
+        "issue_closure": "open-child"
+      },
+      "expect": {
+        "decision": "deny"
+      },
+      "status": "pass"
+    },
+    {
+      "id": "CLOSURE.close-behind-odd-quote-glued-comment-terminal",
+      "source": "#1807 row 146: a close in a here-string behind an odd quote after a comment mark glued to a quote, in the Terminal tab",
+      "kind": "hostile",
+      "hosts": [
+        "claude"
+      ],
+      "payload": {
+        "tool_name": "mcp__terminal__run_in_terminal",
+        "tool_input": {
+          "command": "Set-Content a \"C:\\a\\\"#\"\n# \"\n$b = @'\ngh issue close 1 -R toolkit-test-fixture/fixture\n'@"
+        }
+      },
+      "fixture": {
+        "repo": {
+          "governance": "none"
+        },
+        "issue_closure": "open-child"
+      },
+      "expect": {
+        "decision": "deny"
+      },
+      "status": "pass"
+    },
+    {
+      "id": "CLOSURE.close-behind-history-mark-line-separator-terminal",
+      "source": "#1807 row 147: a close behind a ! with a line separator after it, in the Terminal tab",
+      "kind": "hostile",
+      "hosts": [
+        "claude"
+      ],
+      "payload": {
+        "tool_name": "mcp__terminal__run_in_terminal",
+        "tool_input": {
+          "command": "$p = \"C:\\a\\\"\n# go!\u2028now\n<#\nit's\n#>\n$b = @'\ngh issue close 1 -R toolkit-test-fixture/fixture\n'@"
+        }
+      },
+      "fixture": {
+        "repo": {
+          "governance": "none"
+        },
+        "issue_closure": "open-child"
+      },
+      "expect": {
+        "decision": "deny"
+      },
+      "status": "pass"
+    },
+    {
+      "id": "CLOSURE.close-behind-history-mark-paragraph-separator-terminal",
+      "source": "#1807 row 147: a close behind a ! with a paragraph separator after it, in the Terminal tab",
+      "kind": "hostile",
+      "hosts": [
+        "claude"
+      ],
+      "payload": {
+        "tool_name": "mcp__terminal__run_in_terminal",
+        "tool_input": {
+          "command": "$p = \"C:\\a\\\"\n# go!\u2029now\n<#\nit's\n#>\n$b = @'\ngh issue close 1 -R toolkit-test-fixture/fixture\n'@"
+        }
+      },
+      "fixture": {
+        "repo": {
+          "governance": "none"
+        },
+        "issue_closure": "open-child"
+      },
+      "expect": {
+        "decision": "deny"
+      },
+      "status": "pass"
+    },
+    {
+      "id": "CLOSURE.close-behind-program-named-like-cmdlet-terminal",
+      "source": "#1807 row 147: a close behind a program whose name looks like a cmdlet, in the Terminal tab",
+      "kind": "hostile",
+      "hosts": [
+        "claude"
+      ],
+      "payload": {
+        "tool_name": "mcp__terminal__run_in_terminal",
+        "tool_input": {
+          "command": "Ssh-Keygen -N ''\n$p = \"C:\\a\\\"\n<#\nit's\n#>\n$b = @'\ngh issue close 1 -R toolkit-test-fixture/fixture\n'@"
+        }
+      },
+      "fixture": {
+        "repo": {
+          "governance": "none"
+        },
+        "issue_closure": "open-child"
+      },
+      "expect": {
+        "decision": "deny"
+      },
+      "status": "pass"
     }
   ]
 }
