@@ -1483,9 +1483,9 @@ function answerFinding(doc, { id, state, reason = null, next = null, due = null,
   const again = state === 'acknowledged' && row.on_blocker === 'ack' && current === 'new' && Boolean(entry.due || entry.state === 'acknowledged');
   if (again || (state === 'disposed' && row.on_blocker === 'dispose' && current !== 'disposed')) {
     const task = readChild(entry.issue);
-    const problem = require('./programme-blockers.cjs').putOffProblem(entry.issue, task ? checkBlockers(task) : []);
+    const problem = require('./programme-blockers.cjs').putOffProblem(entry, task ? checkBlockers(task) : [], { left: task ? taskLeft(task) : {}, now: Date.parse(now) });
     const kept = findingFacts().raisedFor(entry);
-    if (problem) throw new ProgrammeError('FINDING_NEEDS_WORK', `Finding ${id} (${entry.code}) is still true as last read${again ? `, after its acknowledgement ran out at ${new Date(ackDue(entry)).toISOString()}: a second ack in a row` : ': a dispose'} is taken only while #${entry.issue} lists a blocker that is not met yet: ${problem}. What clears it${kept ? ` (raised for: ${kept})` : ''}: ${findingNextAction(entry, doc.attention)}${again ? ', in new words (the same words keep their old time)' : ''}. The next refresh then ends it by itself.`);
+    if (problem) throw new ProgrammeError('FINDING_NEEDS_WORK', `Finding ${id} (${entry.code}) is still true as last read${again ? `, after its acknowledgement ran out at ${new Date(ackDue(entry)).toISOString()}: a second ack in a row` : ': a dispose'} is taken only while #${entry.issue} lists a blocker that holds this work and is not met yet: ${problem}. What clears it${kept ? ` (raised for: ${kept})` : ''}: ${findingNextAction(entry, doc.attention)}${again ? ', in new words (the same words keep their old time)' : ''}. The next refresh then ends it by itself.`);
   }
   const note = state === 'disposed' ? reason : owner ? `${OWNER_NOTE}${next}` : next;
   // A second ack before the due time replaces the next step (and the owner mark) and keeps that due time,
@@ -9045,7 +9045,7 @@ class Reconciler {
           } catch(error) { incomplete([number],error); continue; }
           history.forEach(pr=>{ linked.add(pr.number); noteTitle(pr); });
           // The members a train carried stay this task's PRs; the train (saved earlier too) leaves.
-          const own=withoutCarriers(history);
+          const own=withoutCarriers(require('./programme-own-prs.cjs').onePerNumber(history));
           histories.set(number,prHistory(own));
           const candidates=mergedSelection(own.filter(pr=>pr.state==='MERGED').map(pr=>({number:pr.number,merged_at:pr.merged_at})));
           // Each PR's head as read now, so an owed UAT can be matched to its PR later (notePrHeads).

@@ -19,6 +19,8 @@ const { claimOf } = require(path.join(ROOT, 'repo', 'scripts', 'toolkit-owed-che
 const { scanTranscript } = require(path.join(ROOT, 'repo', 'scripts', 'toolkit-owed-check-hook.cjs'));
 const { SESSION, NOW, HOUR, iso, finding, fixture, sectionOf, reads } = require('./support/owed-check-fixture.cjs');
 
+const { controller, shown } = require('./support/owner-lists-fixture.cjs');
+
 const NAME = 'desk-controller-2';
 const TITLE = 'This chat\'s controller takeover is not done';
 const CLAIM = session => `node "C:/t/programme.cjs" takeover --surface "test" --next "read the map" --session ${session} --apply --controller`;
@@ -195,6 +197,41 @@ test('an older list never replaces a newer one, and a run that cannot write says
   fs.mkdirSync(file(fx));
   const doc = parentDoc();
   assert.equal(cache.writeTakeover(fx.repository, doc, steps.takeoverOf(doc), iso(NOW), { home: fx.home }), false);
+});
+
+test('the open steps and the owner\'s own undone steps show at one turn end, each once, and neither hides or ends the other', t => {
+  const fx = controller(t);
+  fx.shell(CLAIM(NAME), { result: LANDED, hoursAgo: 1 }).writeTranscript();
+  const keeps = (given = {}) => { const doc = parentDoc(given); assert.equal(cache.writeTakeover(fx.repository, doc, steps.takeoverOf(doc), iso(NOW), { home: fx.home }), true); };
+  keeps();
+  fx.net([], [{ issue: 7, kind: 'uat', pr: 9, at_head: null, needs: null }]);
+  const OWN = 'Steps of the owner\'s that are not done', HELD = 'Steps waiting on the owner that can run now', HELD_TITLES = 'Steps programme state holds for the owner';
+  const sections = result => [TITLE, HELD, HELD_TITLES, OWN].map(title => (result.output?.reason || '').split(`${title} (1):`).length - 1);
+  const LIST = '**Needs you:**\n1. **N1: Sign in to the host:** open it and sign in.\n2. **Test #7:** run it once.';
+  const at = (hours, reply = LIST) => { fx.deps.nowMs = NOW + hours * HOUR; return fx.end(reply); };
+
+  const first = at(0, LIST.replace('N1: ', ''));
+  assert.deepEqual(sections(first), [1, 1, 1, 1], first.output?.reason);
+  assert.match(sectionOf(first, TITLE), /open, in this order: numbers, gates,/);
+  assert.match(sectionOf(first, OWN), /- N1: Sign in to the host: open it and sign in\./);
+  assert.ok(first.output.reason.indexOf(TITLE) < first.output.reason.indexOf(HELD), 'the takeover leads');
+  assert.equal(at(0.5).output?.reason, undefined, 'both told, so the same turn end again stops nothing');
+
+  // A list that drops the owner's step is sent back for that alone, and does not put off the hour of the open steps.
+  const dropped = at(0.9, '**Needs you:**\n1. **Test #7:** run it once.').output.reason;
+  assert.match(dropped, /left out N1 \("Sign in to the host"\)/);
+  assert.doesNotMatch(dropped, /takeover is not done/);
+  assert.deepEqual(sections(at(1.1)), [1, 1, 1, 1], 'an hour on, both are named again');
+
+  // Settled steps leave the owner's list as it was, and a closed step of the owner's leaves the takeover's.
+  keeps({ marked: ALL, revision: 9 });
+  const settled = at(2.3, '.');
+  assert.deepEqual(sections(settled), [0, 0, 0, 0]);
+  assert.match(shown(settled).join('\n'), /N1: Sign in to the host/, 'the owner still sees it');
+  keeps({ holder: NAME, epoch: 3, revision: 10 });
+  fx.shell(CLAIM(NAME), { result: LANDED.replace('epoch 2 (was 1)', 'epoch 3 (was 2)'), hoursAgo: 0 }).writeTranscript();
+  assert.equal(fx.step(['close', 'N1', '--answer', 'done']).code, 0);
+  assert.deepEqual(sections(at(3.5, '**Needs you:**\n1. **Test #7:** run it once.')), [1, 1, 1, 0]);
 });
 
 test('after a compaction only the chat that took over is told to settle the steps; another chat of the owner gets the fact alone', t => {

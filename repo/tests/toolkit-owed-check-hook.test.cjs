@@ -541,7 +541,7 @@ test('O-27 the stop text asks for the owed work only, and a message to the owner
   // 13 Dec 2026 (owner, #1808): the controller printed the Needs-you heading over a "." on nearly every
   // automated turn, so the text says the "." stands alone, with no heading; only a task auto-merge landing
   // notice may follow it (PR 2079 G2 L1).
-  assert.match(reason, /^Toolkit owed check: this turn leaves work owed\. Do each owed item now, or record the reason it waits\. Then reply with only a \*\*Needs you:\*\* numbered list of the owner's own steps, each item "\*\*Title:\*\* what they do", when a step is theirs \(steps below that go to the owner included\), or a single "\." when none is\. With no owner step the reply is that bare "\.": no \*\*Needs you:\*\* heading, and nothing else but the landing notice below\. List a step only once the owner can do it now: one that still waits on a deploy, a merge, a review or anything else stays off the list, with the wait recorded as a blocker on its task \(a readable one where it fits: `pr #<n>: \.\.\.`, `task #<n>: \.\.\.` or `toolkit <x\.y\.z>: \.\.\.`\), until that is done; a wait for a build slot, a free lane or the pick order goes in its next_action, never a blocker\. An owner step's needed text stays in its item as given: the merge summary before Toolkit's merge card, and any exact line a step below gives\. A pull request landed this turn under task auto-merge adds its one-line notice \(what landed, its effect, how to undo it\) after the list or the "\."\. No other status, summary or list of what you did, and never repeat your last message: only a question the owner has not answered stays on the list\.\n/);
+  assert.match(reason, /^Toolkit owed check: this turn leaves work owed\. Do each owed item now, or record the reason it waits\. Then reply with only a \*\*Needs you:\*\* numbered list of the owner's own steps, each item "\*\*Title:\*\* what they do", when a step is theirs \(steps below that go to the owner included\), or a single "\." when none is\. With no owner step the reply is that bare "\.": no \*\*Needs you:\*\* heading, and nothing else but the landing notice below\. List a step only once the owner can do it now: one that still waits on a deploy, a merge, a review or anything else stays off the list, with the wait recorded as a blocker on its task \(a readable one where it fits: `pr #<n>: \.\.\.`, `task #<n>: \.\.\.` or `toolkit <x\.y\.z>: \.\.\.`\), until that is done; a wait for a build slot, a free lane or the pick order goes in its next_action, never a blocker\. An owner step's needed text stays in its item as given: the merge summary before Toolkit's merge card, and any exact line a step below gives\. A pull request landed this turn under task auto-merge adds its one-line notice \(what landed, its effect, how to undo it\) after the list or the "\."\. No other status, summary or list of what you did, and never repeat your last message: only a question the owner has not answered and a step of theirs that is not done stay on the list\.\n/);
   assert.doesNotMatch(reason, /no message to them|end the turn with no message/);
   // No step sends the agent to write the owner a reason.
   assert.doesNotMatch(reason, /in your reply|say so|say in/i);
@@ -1525,9 +1525,9 @@ for (const [name, setup, turns] of OWNER_MATRIX) test(`owner steps ${name}`, t =
   for (const expect of turns) expect(fx.run());
 });
 
-test('owner steps H13 and H14: the host\'s repeat flag, a gate chat, a launcher, a non-controller and an ungoverned folder show nothing', t => {
+test('owner steps H13 and H14: a turn end after a stop shows the step; a gate chat, a launcher, a non-controller and an ungoverned folder show nothing', t => {
   const fx = owners(ownerFx(t), [UAT_STEP]);
-  assert.deepEqual(fx.run({ stop_hook_active: true }), { outcome: 'ALREADY_BLOCKED', output: null });
+  assert.deepEqual(fx.run({ stop_hook_active: true }), { outcome: 'ALREADY_BLOCKED', output: { systemMessage: 'Waiting on you: your test of #1456 on PR #1590 (needs Toolkit 3.213.3; 3.213.4 is installed).' } }, 'after a stop the step still shows');
   assert.equal(fx.run({ cwd: fx.dir }).outcome, 'NOT_GOVERNED');
   const launcher = owners(ownerFx(t), [UAT_STEP]);
   launcher.deps.env = { CLAUDE_CODE_HOST_SESSION_ID: SELF, [LAUNCHER_MARKERS[0]]: '1' };
@@ -2861,7 +2861,6 @@ test('row 108: a reply that adds a lone "." to other text stops the turn once; a
     ['a lone "."', '.'],
     ['a lone "." with spaces', '  .  \n'],
     ['the task auto-merge notice after the "."', '.\n\nPR 2061 landed under task auto-merge: the lane rule now counts held tasks; undo with a revert PR.'],
-    ['a Needs you list', '**Needs you:**\n1. **Merge PR 2061:** tap Merge on the card.'],
     ['an answer to the owner', 'Yes: lanes have had no cap since 7 Dec, so the sixth lane was fine.'],
     ['a "." inside fenced code', 'The pattern:\n```\n.\n```'],
     ['a sentence ending in "."', 'Nothing is owed.'],
@@ -2872,6 +2871,7 @@ test('row 108: a reply that adds a lone "." to other text stops the turn once; a
     const lines = ['crlf', 'cr', 'bom', 'tabs'].includes(id);
     assert.equal(run(text).outcome, lines ? 'DOT_ADDED' : 'NOTHING_OWED', id);
   }
+  assert.equal(fixture(t).controller().writeTranscript().net([]).desktop().run({ last_assistant_message: '**Needs you:**\n1. **Merge PR 2061:** tap Merge on the card.' }).outcome, 'NOTHING_OWED', 'a Needs you list');
   // A chat that never acted as the controller is never stopped for it.
   const plain = fixture(t).brief('Fix the typo.').writeTranscript();
   assert.equal(plain.run({ last_assistant_message: 'Fixed.\n.' }).outcome, 'NOT_CONTROLLER');

@@ -387,6 +387,100 @@ test('a takeover between the command write and its edits leaves both pages to th
   assert.deepEqual([fx.page(TASK), fx.page(PARENT)], drawn);
 });
 
+// ---- Two writes close together (#1808 row 309) ----
+
+// Runs `second` once, as the painter of the next command reads its pages: after that command's own state write.
+function between(fx, second) {
+  let fired = false;
+  fx.github.intercept(call => {
+    if (fired || call.path !== 'graphql' || !String(call.body?.query || '').includes('paintPages')) return undefined;
+    fired = true;
+    second();
+    return undefined;
+  });
+  return () => fired;
+}
+// A write to the parent record itself, as any command that changes it makes.
+const parentWrite = (fx, change = doc => ({ ...doc, outcomes: doc.outcomes.map(entry => (entry.issue === TASK ? { ...entry, order: 9 } : entry)) }), writer = controller) =>
+  fx.store.mutate('parent', PARENT, { writer, change });
+
+test('red-first (#1808 row 309): of two writes on two tasks the later one drawn first leaves neither row old', () => {
+  const fx = fixture();
+  let later = null;
+  const fired = between(fx, () => { parentWrite(fx); later = fx.run(['update', '--issue', String(LIVE), '--patch', fx.patch({ next_action: 'Executor: build slice two' })]); });
+  const before = fx.github.calls.length;
+  const first = fx.run(['update', '--issue', String(TASK), '--patch', fx.patch({ lifecycle: 'ACTIVE', next_action: 'Controller: assign G0' })]);
+  assert.ok(fired());
+  assert.equal(later.paint.parent.outcome, 'DONE', JSON.stringify(later.paint));
+  assert.equal(first.paint.parent.outcome, 'DONE', JSON.stringify(first.paint));
+  for (const issue of [LIVE, TASK]) assert.equal(shownRow(fx.page(PARENT), issue), fx.child(issue).revision, `#${issue}'s row is the one just written`);
+  assert.equal(state.shownRevisions(fx.page(PARENT)).parent.revision, fx.parent().revision, 'and the page never goes back to the older parent record');
+  assert.equal(edits(fx.github.calls.slice(before), PARENT).length, 2, 'one edit each');
+  assert.deepEqual(fx.child(TASK).pending_effects, [], 'nothing is left for a pass');
+});
+
+test('red-first (#1808 row 309): a later write drawn between the page read and the edit is not lost, nor is this row', () => {
+  const fx = fixture();
+  let armed = true;
+  fx.github.intercept(call => {
+    if (!armed || call.method !== 'PATCH' || call.path !== `repos/acme/app/issues/${PARENT}`) return undefined;
+    armed = false;
+    parentWrite(fx);
+    fx.run(['update', '--issue', String(LIVE), '--patch', fx.patch({ next_action: 'Executor: build slice two' })]);
+    return undefined;
+  });
+  const first = fx.run(['update', '--issue', String(TASK), '--patch', fx.patch({ lifecycle: 'ACTIVE', next_action: 'Controller: assign G0' })]);
+  assert.equal(first.paint.parent.outcome, 'DONE', JSON.stringify(first.paint));
+  for (const issue of [LIVE, TASK]) assert.equal(shownRow(fx.page(PARENT), issue), fx.child(issue).revision, `#${issue}`);
+});
+
+test('red-first (#1808 row 309): the attention line and the queue numbers are drawn from the newer parent record too', () => {
+  const fx = fixture();
+  const { RowPainter } = require('../../skills/github-program-reconciler/scripts/programme-row-paint.cjs');
+  const painter = () => new RowPainter({ transport: fx.github, repository: 'acme/app', store: fx.store, writer: { ...controller, epoch: fx.parent().fence.epoch }, version: VERSION, now: () => new Date(fx.github.clock).toISOString(), pause: () => {} });
+  const older = fx.parent();
+  parentWrite(fx);
+  fx.run(['update', '--issue', String(LIVE), '--patch', fx.patch({ next_action: 'Executor: build slice two' })]);
+  assert.equal(painter().paintAttention({ parentDoc: older }).current.outcome, 'DONE');
+  assert.equal(shownCurrent(fx.page(PARENT)), fx.parent().revision);
+  assert.match(painter().paintNumbers({ parentDoc: older }).graph.outcome, /^(?:DONE|UNCHANGED)$/);
+});
+
+test('#1808 row 309: a page that already shows this task as newly written is left alone, and a row not drawn is named', () => {
+  const fx = fixture();
+  // Another writer drew this very write, or a newer one, from a newer parent record.
+  for (const [ahead, action] of [[0, 'assign G0'], [3, 'assign G1']]) {
+    let drawn = null;
+    const page = fx.github.issues.get(PARENT);
+    between(fx, () => {
+      parentWrite(fx, doc => ({ ...doc, outcomes: doc.outcomes.map(entry => (entry.issue === LANE ? { ...entry, order: 20 + ahead } : entry)) }));
+      const { block } = state.findStateBlock(page.body);
+      const revision = fx.child(TASK).revision + ahead;
+      const body = block.body.replace(/parent=(\d+)@\d+/, `parent=$1@${fx.parent().revision}`).replace(new RegExp(`${TASK}:\\d+`), `${TASK}:${revision}`);
+      page.body = drawn = `${page.body.slice(0, block.start)}${state.renderBlock(body, VERSION)}${page.body.slice(block.end)}`;
+    });
+    const result = fx.run(['update', '--issue', String(TASK), '--patch', fx.patch({ lifecycle: 'ACTIVE', next_action: `Controller: ${action}` })]);
+    assert.equal(result.paint.parent.outcome, 'SKIPPED', JSON.stringify(result.paint));
+    assert.match(result.paint.parent.detail, new RegExp(`^the graph row of #${TASK} was not drawn: the page shows `));
+    assert.equal(fx.page(PARENT), drawn);
+    fx.pass();
+  }
+});
+
+test('#1808 row 309: a parent record another session took over in between is never drawn from', () => {
+  const fx = fixture();
+  between(fx, () => {
+    parentWrite(fx);
+    fx.run(['update', '--issue', String(LIVE), '--patch', fx.patch({ next_action: 'Executor: build slice two' })]);
+    const read = fx.store.read('parent', PARENT);
+    fx.store.write('parent', PARENT, { ...read.doc, fence: { ...read.doc.fence, epoch: read.doc.fence.epoch + 1, holder_session: 'controller-2' } }, { sha: read.sha, previous: read.doc });
+  });
+  const result = fx.run(['update', '--issue', String(TASK), '--patch', fx.patch({ lifecycle: 'ACTIVE', next_action: 'Controller: assign G0' })]);
+  assert.deepEqual([result.paint.task.outcome, result.paint.parent.outcome], ['NOT_DRAWN', 'NOT_DRAWN'], JSON.stringify(result.paint));
+  assert.match(result.paint.parent.detail, /^the graph row of #424 was not drawn: the parent changed holder/);
+  assert.ok(shownRow(fx.page(PARENT), TASK) < fx.child(TASK).revision);
+});
+
 for (const status of [403, 429]) {
   test(`an edit GitHub refuses with ${status} is not retried: the command sends no more edits and marks both pages`, () => {
     const fx = fixture();

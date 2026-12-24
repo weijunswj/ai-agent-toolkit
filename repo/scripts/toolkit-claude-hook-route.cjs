@@ -26,6 +26,7 @@ const OWNER_STEPS = Object.freeze({
   'close-ok': /^Waiting on you: your OK to close #\d+/,
   'set-permissions': /^Toolkit permissions: .*\bSay toolkit permissions for the one command that /,
   'refresh-app-copy': /^Toolkit: this PC's Toolkit folder .* Say `refresh toolkit` once|^The Toolkit copy from your claude\.ai account is .* only claude\.ai updates it: \S/,
+  do: /^Waiting on you: (?:N\d+: \S|\d+ more of your own steps; the controller lists them\.$)/,
   answer: /^(?:Open question Q\d+: \S.*\. Reply "Q\d+ A" or in your own words\.|\d+ more open questions; the controller lists them\.)$/,
   'next-message-starts': /^(?:Starts|\d+ sessions start) on your next message: \S/,
 });
