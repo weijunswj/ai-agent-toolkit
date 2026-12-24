@@ -44,6 +44,7 @@ const closing = forms => Object.entries(forms).filter(([, form]) => !['Bash', 'e
 
 test('M1: what the shell reads as no document, or as one that ended, hides no launch', t => assert.deepEqual(passing(context(t), M1), []));
 test('M2: a shift and a document are told apart, so neither hides a launch', t => assert.deepEqual(passing(context(t), M2), []));
+test('break list: a script read once hides no later one', t => assert.deepEqual(passing(context(t), Object.fromEntries(["echo 'q' | sh; echo 'q' | sh; echo 'X' | sh", "true; echo 'q' | sh; echo 'X' | bash; true", "echo 'q' | sh <<A; echo 'X' | sh\nq\nA", "echo 'q' | sh; echo 'X' | sh # it's"].map(form => [form, X => form.replaceAll('X', X)]))), []));
 test('M1 and M2: the same for the closing check', () => assert.deepEqual(closing({ ...M1, ...M2 }), []));
 test('M1: PowerShell opens no document, so << hides no launch there', t => {
   const ctx = context(t);
@@ -80,6 +81,14 @@ const GIVEN_IN_BASH = {
   "call: a backtick escapes nothing in bash": ['rppp', ['{\ncat <<A\nX\nA\nx="$(echo `echo a`)"\n} | sh; y=")"', 'x="$({ cat <<A; x="$(echo `echo a`)"; } | sh; y=")"\nX\nA\n)"; true', "x=\"$({ cat <<B; cat <<A; echo `echo \\`a`; } | sh\nq\nB\nX\nA\n)\"", "x=\"$( { cat <<A; echo `echo \\`a`; } | sh\nX # it's\nA\n)\""]],
   "call: >| is one redirection": ['pprp', ['>|f sh <<A\nX\nA', 'true; 2>| f bash <<A; true\nX\nA', 'cat <<A; >|f sh <<B\nq\nA\nX\nB', ">|\"f g\" env sh <<A\nX # it's\nA"]],
   "call: of two on a line only the one whose text comes first is text": ['rrrr', ['s=sh; $s <<A && x=$(cat <<B\nq\nB\n)\nX\nA', 's=sh; $s <<A; echo "$(cat <<B\nq\nB\n)"; true\nX\nA', 's=sh; $s <<A && x=$(cat <<B\nq\nB\n) && cat <<C\nX\nA\nr\nC', "s=sh; $s <<A && x=`cat <<B\nit's\nB\n`\nX\nA"]],
+  "call: a number before a << is the document's own only when it is glued to it": ['pprp', ['timeout 5 <<A sh\nX\nA', 'true; timeout -k 5 9 <<A bash; true\nX\nA', 'cat <<A; nice -n 5 <<B sh\nq\nA\nX\nB', "timeout -s 9 5 <<'A' sh\nX # it's\nA"]],
+  "call: a quoted number before a << is none of its own": ['pprr', ["timeout '5'<<A sh\nX\nA", 'true; timeout "5"<<A bash -s; true\nX\nA', "cat <<A; timeout '5'<<B sh\nq\nA\nX\nB", "timeout \\5<<A sh\nX # it's\nA"]],
+  "call: a quoted < or > is an option's value, no redirection": ['pprp', ["xargs -I '<c>' sh -c '<c>' <<A\nX\nA", "true; exec -a '<x>' bash <<A; true\nX\nA", "cat <<A; env -u '<' sh <<B\nq\nA\nX\nB", "cat <<A | xargs -d '>' sh -c 'eval \"$0\"'\nX # it's\nA"]],
+  "call: beside a value like that, a redirection is still none of the program": ['prrr', ["xargs -I '<c>' >f sh -c '<c>' <<A\nX\nA", 'true; timeout 5 2>f <<A sh; true\nX\nA', "cat <<A; 2>&1 env -u '>' >f sh <<B\nq\nA\nX\nB", "timeout 5 > f <<A bash\nX # it's\nA"]],
+  "call: a < in a name env sets leaves the shell behind it": ['rrrr', ["env '>a=1' sh <<A\nX\nA", "true; env '<a=1' bash <<A; true\nX\nA", "cat <<A; env x=1 '>=1' sh <<B\nq\nA\nX\nB", "env '>a=1' sh <<A\nX # it's\nA"]],
+  "call: $'...' opens behind an escaped $, and behind two": ['pppp', ["{ cat <<A; echo \\$$'a\\'b'; } | sh\nX\nA", "true; { cat <<A; echo $$$'a\\'b'; } | sh; true\nX\nA", "{ cat <<A; cat <<B; echo \\\\\\$$'a\\'b'; } | sh\nX\nA\nq\nB", "{\ncat <<A\nX # it's\nA\necho \\$$'a\\'b'; } | sh"]],
+  "call: $$ before a quote opens no $'...'": ['rrrr', ["{ cat <<A; echo $$'a\\'; } | sh\nX\nA", "true; { cat <<A; echo \\\\$$'a\\'; } | sh; true\nX\nA", "{ cat <<A; cat <<B; echo $$$$'a\\'; } | sh\nX\nA\nq\nB", "{\ncat <<A\nX # it's\nA\necho $$'a\\'; } | sh"]],
+  "call: a span in a quoted span is read as the shell takes it": ['pppp', ["echo \"`echo \"\\`sh <<A\nX\nA\n\\`\"`\"", "true; x=\"`echo \"\\`bash -s <<A\nX\nA\n\\`\"`\"; true", "echo \"`echo \"\\`cat <<A; sh <<B\nq\nA\nX\nB\n\\`\"`\"", "echo \"`echo \"\\`sh <<A\nX # it's\nA\n\\`\"`\""]],
   "call: a shell that the text as written shows counts": ['rrrr', ["$(read<<'A' |& \"`\\`cat > \\\\\\\\\" f\n\\` sh\n\tX\nsh\n`\"\nX\nA\n)", "true; $(read<<'A' |& \"`\\`cat > \\\\\\\\\" f\n\\` sh\n\tX\nsh\n`\"\nX\nA\n); true", "$(cat <<B; read<<'A' |& \"`\\`cat > \\\\\\\\\" f\n\\` sh\n\tX\nsh\n`\"\nq\nB\nX\nA\n)", "$(read<<'A' |& \"`\\`cat > \\\\\\\\\" f\n\\` sh\n\tX\nsh\n`\"\nX # it's\nA\n)"]],
 };
 const GIVEN_IN_POWERSHELL = {
@@ -115,6 +124,11 @@ const IN_BASH = {
 // What the two shells read apart, for a tool that names no shell: refused, whichever of them runs it.
 const IN_EITHER = {
   "layout: a << PowerShell takes as text": ['pppp', ['Write-Output 3<<B\nX\nB', 'Write-Output a<<B; true\nX\nB', 'Write-Output 3<<A 4<<B\nX\nA\nB', "Write-Output 3<<B 'it''s'\nX\nB"]],
+  "layout: behind a quote bash never ends, PowerShell still decides": ['rrrr', ["$p = \"C:\\a\\\"\niex @'\nX\n'@", "$p = \"C:\\a\\\"\n$b = @'\nq\n'@\nX", "$p = \"5`\" wide\"\n$b = @'\nq\n'@; iex @'\nX\n'@", "$p = \"C:\\a\\\"\n$y = 'a'#it's\n& ([scriptblock]::Create(@'\nX\n'@))"]],
+  "layout: only a quote bash is sure to come to, and to wait in, hides the here-string from it": ['rrrr', ["$p = \"C:\\a\\\"\n$b = @'\n$(if (x))\nX\n'@", "read x; if (1) { \"C:\\a\\\" }\n<#\nit's\n#>\n$b = @'\nX\n'@", "read x\n$p = \"C:\\a\\\"\n<#\nit's\n#>\n$b = @'\nX\n'@\n$c = @'\nq\n'@", "$p = \"C:\\a!b\\\"\n<#\nit's\n#>\n$b = @'\nX\n'@"]],
+  "layout: a here-string that itself ends that quote for bash": ['rrrr', ["$p = \"C:\\a\\\"\n$b = @\"\nX, it's\n\"@", "$p = \"C:\\a\\\"\n$b = @\"\nX, it's\n\"@\ngh pr edit 7 --body $b", "$p = \"C:\\a\\\"\n$b = @\"\nq\n\"@\nX", "$p = \"C:\\a\\\"\n$b = @\"\nX # it's\n\"@"]],
+  "layout: a quote that bash does end behind the here-string": ['rrrr', ["$p = \"C:\\a\\\"\n$b = @'\n$(X)\n'@\n$q = \"C:\\b\\\"", "$p = \"C:\\a\\\"\n$b = @'\n`X`\n'@; $q = \"C:\\b\\\"; $r = 1", "$p = \"C:\\a\\\"\n$b = @'\nq\n'@\n$c = @'\n$(X)\n'@\n$q = \"C:\\b\\\"", "$p = \"C:\\a\\\" # it's\n$b = @'\n$(X)\n'@\n$q = \"C:\\b\\\""]],
+  "layout: a block comment over lines with an odd quote is commands to bash": ['rrrr', ["<#\n  it's a note\n#>\n$b = @'\nX\n'@", "<#\n  it's a note\n#>\n$b = @'\nX\n'@; Set-Content a.md $b", "<#\n  it's a note\n#>\n$b = @'\nq\n'@\n$c = 'a'\n$d = @'\nX\n'@", "<#\n  a \"note\n#>\n$b = @\"\nX\n\"@"]],
   "layout: a text PowerShell cannot end is bash alone": ['rrrp', ["echo @'\n'\nX", "echo @'\n'; true\nX", "echo @'\n'\n'@'\nX", "cat <<A; echo @'\n'\nit\nA\nX"]],
 };
 const IN_POWERSHELL = {
@@ -133,6 +147,8 @@ const PRINTED_IN_POWERSHELL = ["'X' | % { $_ }", "'X' | % { $_.Trim() }", "'X' |
 // Everyday commands that hold the same words in a document, in $(...), a block, a loop or behind a ${...}: they pass as before.
 const EVERYDAY = ["gh pr create --title T --body \"$(cat <<'EOF'\n## Why\nX, it's (a \"b\"\nEOF\n)\"", 'gh pr create --title T --body "$(cat <<EOF\nX\nEOF\n)" --base main', "git commit -m \"$(cat <<'EOF'\nSay X\n\nit's `one`\nEOF\n)\" && git status", "git add -A && git commit -F - <<'E' && git log -1\nX\nE", "y=${x%% #*}; cat > a.md <<'E'\nX\nE", "python3 - <<'E'\nprint('X')\nE", "out=\"$(python3 - <<'E'\nprint('X')\nE\n)\"; echo \"$out\"", "node - <<'E' | tee out.txt\nconsole.log(`X`)\nE", "cat > a.md <<'E'\nX\nE\ncat > b.md <<'E'\nX\nE\nbash run.sh a.md b.md", "cat <<'E' > a.md 2>&1\nX\nE", "gh issue comment 1 --body-file - <<'E'\nX\nE", "if [ -f a ]; then cat >> a.md <<'E'\nX\nE\nfi", 'for i in 1 2; do cat >> a.md <<E\nX $i\nE\ndone', "f() { cat <<'E'\nX\nE\n}\nf > a.md", "(cd x && cat > a.md <<'E'\nX\nE\n)", "BODY=$(cat <<'E'\nX\nE\n)\ngh pr edit 7 --body \"$BODY\"", "jq -n --arg b \"$(cat <<'E'\nX\nE\n)\" '{body:$b}' > a.json", "cat <<'E' | gh pr edit 7 --body-file -\nX\nE", "grep -c x <<'E' || true\nX\nE", "cat > a.md <<'E'\nX\nE\nbash -x run.sh", "cat > a.md <<'E'\nX\nE\npwsh -NoProfile -File run.ps1", "cat > a.md <<'E'\nX\nE\nbash -c 'echo hi'", 'cat > a.md <<E\n$(date) X\nE', "cat >a.md <<'E' # it's a note\nX\nE"];
 const EVERYDAY_IN_POWERSHELL = ["$b = @'\nX\n'@\ngh pr create --title T --body $b", "@'\nX\n'@ | Set-Content a.md", "gh pr edit 7 --body @\"\nX, it's\n\"@", "if ($x) { $b = @'\nX\n'@ }", "Start-Job { Set-Content a.md @'\nX\n'@ }", "Invoke-Command -ScriptBlock { @'\nX\n'@ | Set-Content a.md }", "$a = 'a'#it's\n$b = @'\nX\n'@", 'foreach ($f in $l) { Add-Content $f @"\nX\n"@ }', "git commit -m @'\nX\n'@", "$b = @'\nX\n'@ # it's a note\n& git status", "$h = @{ a = @'\nX\n'@; b = 1 }", "[IO.File]::WriteAllText('a.md', @'\nX\n'@)", "$b = (@'\nX\n'@).Trim()", "function f { @'\nX\n'@ }\nf | Set-Content a.md"];
+// Everyday PowerShell behind an odd quote, in a tool that names no shell: bash never sees the end of that quote, so it runs none of it.
+const EVERYDAY_IN_EITHER = ["$p = \"C:\\a\\\"\n$b = @'\nX\n'@\nSet-Content $p $b", "Write-Host \"5`\" wide\"\n$b = @'\nX\n'@", "$p = \"C:\\a\\\"\n@'\nX\n'@ | Set-Content a.md", "# it's a note\nSet-Location C:\\x; $x = 'a b' # it's\n$p = \"C:\\a\\\"\n$b = @'\nX\n'@", "Copy-Item a.md \"C:\\a\\\"\n$b = @'\nX, it's\n'@\nSet-Content b.md $b", "mkdir \"C:\\a\\\"; $b = @'\nDone! X\n'@", "Write-Host 'a' \"b\"; $t = \"5`\" wide\"\n$b = @'\nX\n'@"];
 const BASH_TOOL = ['claude', 'Bash']; const UNNAMED = [['claude', 'mcp__terminal__run_in_terminal'], ['codex', 'Bash']]; const POWERSHELL_TOOL = ['claude', 'PowerShell'];
 const commandsOf = (table, act) => Object.values(table).flatMap(([, forms]) => forms.map(form => form.replaceAll('X', act)));
 const answered = (ctx, readers, commands, wanted) => commands.flatMap(command => readers.filter(([host, tool_name]) => Boolean(hold.decide({ cwd: ctx.repo, tool_name, tool_input: { command } }, { ...ctx.options, host })?.deny) !== wanted).map(reader => `${reader.join('/')}: ${command.slice(0, 160)}`));
@@ -181,6 +197,24 @@ test('break list: the closing check still refuses a close in a document of a she
 test('everyday commands with the same words in a document pass', t => {
   const ctx = context(t);
   assert.deepEqual([...answered(ctx, [BASH_TOOL, ...UNNAMED], EVERYDAY.map(form => form.replaceAll('X', LAUNCH)), false), ...answered(ctx, [POWERSHELL_TOOL], EVERYDAY_IN_POWERSHELL.map(form => form.replaceAll('X', LAUNCH)), false)], []);
+  assert.deepEqual(answered(ctx, UNNAMED, EVERYDAY_IN_EITHER.map(form => form.replaceAll('X', LAUNCH)), false), []);
+  assert.deepEqual(EVERYDAY_IN_EITHER.map(form => form.replaceAll('X', CLOSE)).filter(command => closure.issueClosureDecision({ tool_name: 'exec_command', tool_input: { command } }, { guard })?.deny), []);
+});
+// What a refusal says: that a document's text was read as commands, only when that is what was refused, and a way out that passes.
+test('a refused launch or close in a document says so, and the way out it names passes', t => {
+  const ctx = context(t); const launch = (command, tool_name = 'mcp__terminal__run_in_terminal') => hold.decide({ cwd: ctx.repo, tool_name, tool_input: { command } }, { ...ctx.options, host: 'claude' })?.deny;
+  const close = command => closure.issueClosureDecision({ tool_name: 'exec_command', tool_input: { command } }, { guard })?.deny;
+  const said = /text of a document .* read as commands.* give that one document a command of its own, such as one that saves it to a file\./;
+  for (const [ask, act] of [[launch, LAUNCH], [close, CLOSE]]) {
+    const inside = ["$p = \"C:\\a\\\"\n$b = @'\nX\n'@\nWrite-Host \"saved to $p\"", "$h = @{ d = \"C:\\a\\\" }\n$b = @'\nX\n'@", "<#\n  it's a note\n#>\n$b = @'\nX\n'@", "$p = \"C:\\a\\\"\n$b = @'\nX\n'@\n$q = \"C:\\b\\\"", 'sh <<A\nX\nA', 'cat > a.md <<A <<B\nq\nA\nX\nB', 'cat <<A | sh -c sh\nX\nA'].map(form => form.replaceAll('X', act));
+    for (const command of inside) assert.match(ask(command) || 'passed', said, command);
+    const outside = ['X', 'X <<A\nq\nA', 'cat > a.md <<A\nq\nA\nX', "bash -c 'X'"].map(form => form.replaceAll('X', act));
+    for (const command of outside) { assert.ok(ask(command), command); assert.doesNotMatch(ask(command), /text of a document/, command); }
+    for (const command of ["Set-Content a.md @'\nX\n'@", "$b = @'\nX\n'@", 'cat > a.md <<A\nX\nA'].map(form => form.replaceAll('X', act))) assert.equal(ask(command), undefined, command);
+  }
+  assert.match(launch('sh <<A\nX\nA'.replace('X', LAUNCH), 'Bash'), said);
+  // What cannot be read in a document says so too.
+  assert.match(close("sh <<'A'\ngh pr create --fill\nA"), said); assert.match(close('sh <<A\ngh $x\nA'), said);
 });
 test('break list: text that only prints, or stands in a document, passes beside them', t => {
   const ctx = context(t);

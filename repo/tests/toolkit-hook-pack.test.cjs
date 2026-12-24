@@ -331,10 +331,11 @@ test('closure fixtures are bounded native-state cases and cover both hosts', () 
   // and Codex call shapes (cmd, workdir, an argv list), which Claude Code never sends; pack steps run
   // on every listed host, so these cannot list Claude. Claude's Bash forms of the same commands are
   // both-host rows (merge.json, ATTR.co-author-trailer, ATTR.force-push, PUSH.clean-feature-branch,
-  // PUSH.committed-credential, push.json's default-branch rows, CLOSURE.unreadable-spellings-both-hosts).
+  // PUSH.committed-credential, push.json's default-branch rows, CLOSURE.unreadable-spellings-both-hosts). The one behind an odd quote pins a tool
+  // that names no shell, as Codex's Bash does and Claude's does not.
   const CODEX_ONLY = ['CLOSURE.m3-merge-tools-shapes', 'CLOSURE.m3-trailer-tools-shapes', 'CLOSURE.m3-default-push-tools-shapes',
     'CLOSURE.m3-force-push-tools-shapes', 'CLOSURE.m3-credential-push-tools-shapes', 'CLOSURE.m3-feature-push-tools-shapes',
-    'CLOSURE.unreadable-spellings-codex-tools'];
+    'CLOSURE.unreadable-spellings-codex-tools', 'CLOSURE.close-named-behind-odd-quote'];
   // A stale name must not linger to cover a future row.
   for (const id of CODEX_ONLY) assert.ok(rows.some(row => row.id === id && row.hosts.join() === 'codex'), id);
   // The slow-read rows run the Claude Code governance hook with slow GitHub reads (its own-time
