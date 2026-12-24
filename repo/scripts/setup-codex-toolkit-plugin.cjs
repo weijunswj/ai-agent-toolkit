@@ -13,7 +13,7 @@ const {
 } = require('./codex-setup-journal.cjs');
 const { CodexSetupRefusal, addCommand } = require('./codex-setup-refusals.cjs');
 const { findTomlSection, parseTomlSectionValues } = require('./codex-toml-sections.cjs');
-const { PreviousFolder } = require('./codex-previous-folder.cjs');
+const { PreviousFolder, marketplacesWithoutFolder } = require('./codex-previous-folder.cjs');
 const { CONFIG_CHECK_LIMIT_MS, CodexConfigLoadCheck } = require('./codex-config-load-check.cjs');
 const { captureCodexConfigSnapshot } = require('./codex-delegation-backup.cjs');
 const { backupRoot: codexBackupRoot } = require('./codex-delegation-common.cjs');
@@ -1220,17 +1220,32 @@ class CodexToolkitWriteTransaction {
     this.#journal = new CodexSetupJournal(options.codexHome);
   }
 
-  #listPlugins() {
-    return runCodexJson(this.#command, ['plugin', 'list', '--json', '--available']);
+  // One of Codex's lists. It prints none while the folder of any marketplace in its config is missing. As long as this run
+  // has changed nothing, setup stops there: every step after it reads the lists again.
+  #read(args) {
+    try {
+      return runCodexJson(this.#command, args);
+    } catch (error) {
+      if (this.#journal.isOpen) throw error;
+      let missing;
+      try {
+        const { text } = readConfigSnapshot(this.#options.codexHome);
+        missing = marketplacesWithoutFolder({ configText: text, codexHome: this.#options.codexHome, except: TOOLKIT_MARKETPLACE_NAME, said: error.message });
+      } catch { throw error; } // a config that cannot be read names nothing, and the list's own failure stands
+      if (!missing.local.length && !missing.fetched.length) throw error;
+      throw this.#refusal('marketplace-folder-missing', missing); // Codex's own words name the folder
+    }
   }
 
-  // The same at the start of a run. Codex lists nothing at all while the folder of a marketplace is not there, so its
-  // plugins are then read once Toolkit's marketplace is bound to this folder.
+  #listPlugins() { return this.#read(['plugin', 'list', '--json', '--available']); }
+
+  // The same at the start of a run. While Toolkit's own folder is not there, the plugins are read once its marketplace
+  // is bound to this one.
   #listPluginsAtStart() {
     try {
       return this.#listPlugins();
     } catch (error) {
-      if (!this.#bindingInConfig()) throw error;
+      if (error instanceof CodexSetupRefusal || !this.#bindingInConfig()) throw error;
       return { installed: [] };
     }
   }
@@ -1264,8 +1279,9 @@ class CodexToolkitWriteTransaction {
   #inspectBinding(pluginList) {
     let listed;
     try {
-      listed = runCodexJson(this.#command, ['plugin', 'marketplace', 'list', '--json']);
+      listed = this.#read(['plugin', 'marketplace', 'list', '--json']);
     } catch (error) {
+      if (error instanceof CodexSetupRefusal) throw error;
       return this.#bindingInConfig() || { status: 'unverifiable', reason: `codex plugin marketplace list --json failed: ${error.message}`, root: '', problem: 'list-failed', configSha256: '' };
     }
     return evaluateMarketplaceBinding(listed, readConfigSnapshot(this.#options.codexHome), this.#options.repoRoot, pluginList);

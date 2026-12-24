@@ -23,7 +23,7 @@ function shownRefusal(output) {
   const refusal = refusalFrom(output);
   if (!refusal) return null;
   const words = screen(refusal.message);
-  return new Error(words.includes('<hidden>') ? `${words}\n  Setup hides part of a folder name above. Put its real name where <hidden> stands.` : words);
+  return new Error(words.includes('<hidden>') ? `${words}\n  Setup hides part of a name above. Put its real name where <hidden> stands.` : words);
 }
 
 function defineCodexSetup({ RUNTIMES, defaultCodexPluginCachePath, expectedToolkitVersion, nodeScriptArgs, printDelegationPreview, printDelegationRemovalPreview, runNativePluginJsonPhase, setupGlobalRules }) {
@@ -113,8 +113,8 @@ function defineCodexSetup({ RUNTIMES, defaultCodexPluginCachePath, expectedToolk
   }
 
   // The approved proposal, read again just before the write. Earlier steps of this same run (the Codex
-  // plugin install) write config.toml after the owner answered; when the fresh proposal is still the
-  // same edit, the owner's answer holds for it, so the helper limit is applied in this run instead of
+  // plugin install) write config.toml after the owner answered, also with the same text again; when the
+  // fresh proposal is still the same edit, the owner's answer holds for it, so the helper limit is applied in this run instead of
   // stopping and asking the whole question bank again. A different edit keeps the approved one, which
   // then fails its own check and asks again.
   function currentApprovedProposal(choice, configPath, current, helperCount, approved) {
@@ -129,7 +129,9 @@ function defineCodexSetup({ RUNTIMES, defaultCodexPluginCachePath, expectedToolk
       console.log(`Codex helper limit: config.toml could not be read again before the write (${hideSecrets(error?.message || error).replace(/[\r\n]+/g, ' ').slice(0, 200)}), so the approved proposal is checked as it was.`);
       return approved;
     }
-    if (fresh.approval_binding?.snapshot?.sha256 === approved.approval_binding.snapshot?.sha256) return approved;
+    // The same text in a file written again is no longer the file the approval names.
+    const file = (proposal) => JSON.stringify([proposal.approval_binding?.snapshot?.sha256, proposal.approval_binding?.snapshot?.identity]);
+    if (file(fresh) === file(approved)) return approved;
     return delegation.sameApprovedProposal(approved, fresh) ? fresh : approved;
   }
 

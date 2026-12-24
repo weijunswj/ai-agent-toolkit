@@ -46,6 +46,8 @@ const countFact = (value) => (Number.isSafeInteger(value) && value >= 0 ? value 
 // The Codex command line setup was given: '' for none, a plain name or a full path. Any other is not shown.
 const commandLineFact = (value) => (value === '' || (typeof value === 'string' && /^[\w.-]{1,60}$/.test(value)) ? value : commandPath(value) || UNKNOWN);
 const yesFact = (value) => value === true;
+// The names Codex allows for a marketplace, which every command can carry.
+const namesFact = (value) => (Array.isArray(value) ? value.filter((name) => typeof name === 'string' && /^[\w-]{1,100}$/.test(name)).slice(0, 10) : []);
 
 // What is left of the folder the marketplace is bound to (codex-previous-folder.cjs), and what a last look at Codex saw.
 const PREVIOUS = ['usable', 'gone', 'unreachable', 'unusable', UNKNOWN];
@@ -63,6 +65,7 @@ const FACTS = Object.freeze({
   'binding-unclear': { problem: oneOf(Object.keys(PROBLEMS)), copy_repaired: yesFact },
   'binding-changed': { seen: oneOf(SEEN), problem: oneOf(Object.keys(PROBLEMS)) },
   'downgrade-refused': { installed_version: versionFact, source_version: versionFact, copy_repaired: yesFact },
+  'marketplace-folder-missing': { local: namesFact, fetched: namesFact, copy_repaired: yesFact },
   'codex-not-found': {},
 });
 
@@ -178,6 +181,18 @@ const WORDS = {
     `Refusing downgrade: Codex already has ${facts.installed_version === UNKNOWN ? 'a Toolkit whose version is not a plain x.y.z' : `Toolkit ${facts.installed_version}`}, which is newer than this Toolkit copy (${facts.source_version}). ${untouched(facts)}`,
     '  Next: run setup from a Toolkit copy at that version or newer, or keep the newer version as it is.',
     `  To go back to this older copy, remove the newer one with \`codex plugin remove ${PLUGIN} --json\` and run setup again.`,
+  ],
+  'marketplace-folder-missing': (facts) => [
+    `Codex cannot list its plugins, because the folder of another marketplace in its config is missing or holds no marketplace: ${[...facts.local, ...facts.fetched].map((name) => `\`${name}\``).join(', ') || 'one that is not named here'}. ${untouched(facts)}`,
+    ...(facts.local.length ? [
+      '  Next: put the folder back, or connect the disk it is on, and run setup again. If you no longer need that marketplace, take it out of Codex with:',
+      ...facts.local.map((name) => `  codex plugin marketplace remove ${name} --json`),
+    ] : []),
+    ...(facts.fetched.length ? [
+      `  ${facts.local.length ? 'Also have' : 'Next: have'} Codex fetch its own copy again with this, or put \`remove\` for \`upgrade\` if you no longer need that marketplace:`,
+      ...facts.fetched.map((name) => `  codex plugin marketplace upgrade ${name} --json`),
+    ] : []),
+    '  then run setup again. Where `codex` is not found, use the full path of the Codex command line instead.',
   ],
   'codex-not-found': () => [
     'No usable Codex CLI with plugin marketplace commands was found. Nothing was changed in Codex.',
