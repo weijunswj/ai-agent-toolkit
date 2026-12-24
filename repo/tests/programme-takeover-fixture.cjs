@@ -122,4 +122,30 @@ const ON_BRANCH = call => READS_PARENT(call) && !AT_COMMIT(call);
 // Nothing anywhere: no comment, no edit, no store commit.
 function wroteNothing(fx, run, label) { assert.deepEqual(fx.writes(run.calls).map(call => `${call.method} ${call.path}`), [], `${label}: nothing was written`); }
 
-module.exports = { state, FakeGitHub, fixture, wroteNothing, REPO, STORE_REPO, STORE_PATH, PARENT_FILE, PREFIX, MINUTE, controller, NEW, WORDS, PAGE, POSTS, READS_RECORD, CLAIMS, READS_PARENT, AT_COMMIT, ON_BRANCH };
+const catalogue = numbers => numbers.map((issue, index) => ({ issue, class: 'COMMITTED', parent: 421, order: index + 1 }));
+
+// A takeover world with tasks of its own. `tasks` maps an issue to a change of its fresh document.
+function world(tasks, options = {}) {
+  const fx = fixture({ ...options, outcomes: catalogue(Object.keys(tasks).map(Number)) });
+  fx.task = (issue, change) => {
+    const store = fx.other();
+    const outcome = { issue, class: 'COMMITTED', parent: 421, order: 1 };
+    const before = fx.aside(() => store.read('child', issue));
+    const doc = change(before.doc ? structuredClone(before.doc) : state.newChild({ repository: REPO, outcome }));
+    fx.aside(() => store.write('child', issue, doc, { sha: before.sha, previous: before.doc, writer: controller, parentDoc: fx.parentDoc() }));
+  };
+  for (const [issue, change] of Object.entries(tasks)) fx.task(Number(issue), change);
+  fx.wait(60);
+  return fx;
+}
+// One gate, assigned an hour or more ago and, with `host`, recorded as launched there.
+const gate = (assignment, role, { host = null, session = null, computer = null, active = false, done = false, closed = false } = {}) => doc => {
+  let next = state.assignGate(doc, { assignment, role, now: '2026-11-01T00:00:00.000Z' });
+  if (host) next = state.recordGateSession(next, { assignment, host, session, computer });
+  if (active) next.gate.state = 'ACTIVE';
+  if (done) { next.gate.state = 'INTERRUPTED'; }
+  if (closed) next = state.recordGateSession(next, { assignment, closed: true });
+  return next;
+};
+
+module.exports = { catalogue, gate, world, state, FakeGitHub, fixture, wroteNothing, REPO, STORE_REPO, STORE_PATH, PARENT_FILE, PREFIX, MINUTE, controller, NEW, WORDS, PAGE, POSTS, READS_RECORD, CLAIMS, READS_PARENT, AT_COMMIT, ON_BRANCH };

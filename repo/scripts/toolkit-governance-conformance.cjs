@@ -472,10 +472,19 @@ function cloudWorkflowLeftovers(state) {
   return left.length ? [finding('CLOUD_WORKFLOW_LEFT_OVER', 'info', `Governance is off, but the Toolkit's cloud workflow copies are still here: ${left.join(', ')}. Remove them in a pull request; they do nothing for governance while it is off.`)] : [];
 }
 
-// The cloud jobs guide from the contract: each job and the tokens it mints from the governance App.
+// The cloud jobs guide from the contract: each job and the tokens it mints from the governance App. `held` lists the workflow files
+// on origin's default branch as this computer last fetched it, null when they could not be read, so no job is shown that cannot run here.
 function cloudJobsGuide(state, toolkitRoot) {
   if (state?.state !== 'ENABLED' || !fs.existsSync(path.join(toolkitRoot, 'repo/contracts/cloud-jobs.json'))) return null;
-  return require('./toolkit-cloud-jobs.cjs').buildCloudJobsGuide({ root: toolkitRoot });
+  return { ...require('./toolkit-cloud-jobs.cjs').buildCloudJobsGuide({ root: toolkitRoot }), held: heldWorkflows(state) };
+}
+
+function heldWorkflows(state) {
+  const commit = String(state.merged?.commit || '');
+  if (!/^[0-9a-f]{40}$/.test(commit)) return null;
+  // Local objects only: a partial clone never fetches for this.
+  const run = spawnSync('git', ['ls-tree', '-z', '--name-only', '--full-tree', commit, '--', '.github/workflows/'], { cwd: state.root, env: { ...process.env, GIT_NO_LAZY_FETCH: '1' }, encoding: 'utf8', windowsHide: true, shell: false });
+  return run.error || run.status !== 0 ? null : run.stdout.split('\0').filter(Boolean);
 }
 
 function unverifiedExit(findings, options = {}, environment = process.env) {

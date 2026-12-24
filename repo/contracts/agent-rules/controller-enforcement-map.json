@@ -164,8 +164,13 @@
       "file": "repo/CONTROLLER.md",
       "rule": "On \"you are taking over as controller for <repo>\"",
       "rule_sha": "7526b77892f3",
-      "covers": "The reconciler's takeover claim stops the old writer before its next write. The capability check and the journey are instruction-only.",
+      "covers": "The reconciler's takeover claim stops the old writer before its next write, and refuses a new plan or build until each step after the claim is marked done or skipped. In Claude Code the turn-end owed check names the open steps in the chat that claimed. Whether a step marked done was done, the capability check and the rest of the journey are instruction-only.",
       "enforced_by": [
+        {
+          "kind": "reconciler",
+          "path": "skills/github-program-reconciler/scripts/programme-takeover-steps.cjs",
+          "test": "repo/tests/programme-takeover-steps.test.cjs"
+        },
         {
           "kind": "reconciler",
           "path": "skills/github-program-reconciler/scripts/programme.cjs",

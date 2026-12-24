@@ -428,7 +428,7 @@ test('W4 and W5 a parent takeover needs a read-back record; the replaced control
     assert.equal(error, null, `${name}: ${error?.message}`);
     assert.notEqual(result.record.comment_id, bad, name);
     assert.equal(result.record.resumed, false, name);
-    assert.deepEqual(fx.parentDoc().private.takeovers, [{ comment_id: result.record.comment_id, from_epoch: 1 }], name);
+    assert.deepEqual(fx.parentDoc().private.takeovers, [{ comment_id: result.record.comment_id, from_epoch: 1, steps: {} }], name);
     assert.match(fx.github.comments.get(result.record.comment_id).body, /^INT-TK421-\d+ TAKEOVER: controller controller-2 on .*; epoch 1 to 2; /, name);
     assert.equal(fx.github.commits, commits + 1, `${name}: one claim`);
     assert.equal(fx.parentDoc().fence.epoch, 2, name);

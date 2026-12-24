@@ -311,7 +311,7 @@ class ParkedGates {
   items({ cover, lanes, landing, picks = [], order = new LaneOrder({ lanes }) }) {
     const out = [];
     const beside = [];
-    const add = (key, name, id, why) => out.push({ key: `park:${key}`, section: 'park', daily: true, name, id, text: `${name} (assignment id ${id}): ${why}` });
+    const add = (key, name, id, why) => out.push({ key: `park:${key}`, section: 'park', daily: true, goesOn: /^g2/i.test(id), name, id, text: `${name} (assignment id ${id}): ${why}` });
     for (const launch of this.#launches) {
       const gate = NEXT_GATE[launch.gate];
       const entry = this.#side.get(launch.session);

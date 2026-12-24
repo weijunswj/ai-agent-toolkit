@@ -23,6 +23,9 @@
 // decides. What an earlier run sent is never known, so a record this run resumed is marked only when a
 // read shows that another claim left its epoch, or after a later claim of this name is confirmed.
 //
+// A claim is not the end of a takeover: its steps (programme-takeover-steps.cjs) come next, each open until it is marked,
+// and no new plan or build starts before the last mark.
+//
 // What it inherits (the open gate chats and the free build slots) comes from programme-takeover-work.cjs, and
 // what only the owner can answer is put as questions (programme-takeover-asks.cjs), so the dry run asks before
 // it waits.
@@ -37,6 +40,7 @@ const { INDEX_COMMENT_MARKER } = require('./decision-trace-audit.cjs');
 const { FACTS } = require('./closing-comments.cjs');
 const { STOP_CODES, takeoverAsks, takeoverCommands, formatAsks } = require('./programme-takeover-asks.cjs');
 const takeoverWork = require('./programme-takeover-work.cjs');
+const takeoverSteps = require('./programme-takeover-steps.cjs');
 const { readersReady } = require('./programme-readers.cjs');
 
 const { ProgrammeError } = state;
@@ -55,6 +59,8 @@ const CLAIM_TRIES = 8;
 const RENUMBER_TRIES = 5;
 const TEXT_LIMIT = 300;
 const LOG_LIMIT = 20;
+// The cloud sweep runs every hour, so a good run older than this says one is missing.
+const SWEEP_FRESH_MS = 6 * 60 * 60 * 1000;
 const WRITER_NAME = /^[A-Za-z0-9][A-Za-z0-9._-]{2,79}$/;
 const UNUSED = 'NOT USED: ';
 // Comments Toolkit writes, as it writes them: a comment that only quotes one of these is a person's.
@@ -422,9 +428,10 @@ function ownerSettings({ transport, binding, settingsHome }) {
 
 class TakeoverRun {
   // `git` reads the copy this runs from (the host's own git when not given). `attention` is called with
-  // the parent document and returns the attention line to report.
-  constructor({ store, transport, binding, repository, writer, input, now = () => new Date().toISOString(), git = undefined, attention = () => null, settingsHome = null, here = { id: null, home: null, environment: {} }, gateRecords = [], repoRoot = null, governance = null }) {
-    Object.assign(this, { store, transport, binding, repository, writer, input, now, git, attention, settingsHome, here, gateRecords, repoRoot, governance });
+  // the parent document and returns the attention line to report; `tell(doc)` tells this computer's turn-end check of the
+  // claim's steps and answers false when it could not.
+  constructor({ store, transport, binding, repository, writer, input, now = () => new Date().toISOString(), git = undefined, attention = () => null, settingsHome = null, here = { id: null, home: null, environment: {} }, gateRecords = [], repoRoot = null, governance = null, tell = () => null }) {
+    Object.assign(this, { store, transport, binding, repository, writer, input, now, git, attention, settingsHome, here, gateRecords, repoRoot, governance, tell });
     this.parent = binding.parent_issue;
     this.prefix = binding.writer_prefix;
     this.githubMs = null;
@@ -639,7 +646,7 @@ class TakeoverRun {
     const retired = Array.isArray(doc.private?.retired_holders) ? doc.private.retired_holders : [];
     if (state.isHolder(doc, this.writer)) {
       const taken = Array.isArray(doc.private?.takeovers) ? doc.private.takeovers.at(-1) : null;
-      hold('ALREADY_HOLDER', `This name already holds #${this.parent} at epoch ${doc.fence.epoch}${taken ? ` (record comment ${taken.comment_id})` : ''}. If this session itself just took over, that takeover is done: read it with show --parent, and where its answer was cut off run this command again without --apply, which writes nothing and lists what is owed now and the governance table. Another controller session never shares a name; it takes a new one, for example ${nextName(this.writer.session, [...retired, doc.fence.holder_session])}.`);
+      hold('ALREADY_HOLDER', `This name already holds #${this.parent} at epoch ${doc.fence.epoch}${taken ? ` (record comment ${taken.comment_id})` : ''}. If this session itself just took over, its claim stands and its steps may be open: list them with ${takeoverCommands(this).read('takeover-steps')}, and where the claim's answer was cut off run this command again without --apply, which writes nothing and lists them, what is owed now and the governance table. Another controller session never shares a name; it takes a new one, for example ${nextName(this.writer.session, [...retired, doc.fence.holder_session])}.`);
       return facts;
     }
     if (retired.includes(this.writer.session)) { hold('STALE_WRITER', state.parentRefusal(doc)); return facts; }
@@ -831,7 +838,7 @@ class TakeoverRun {
     // Setup's reserved holder never becomes a retired controller name.
     const retiring = facts.fence.holder_session && facts.fence.holder_session !== state.SETUP_HOLDER;
     next.private = { ...next.private, ...(retiring ? { retired_holders: [...list('retired_holders'), facts.fence.holder_session].slice(-LOG_LIMIT) } : {}),
-      takeovers: [...list('takeovers'), { comment_id: record.id, from_epoch: facts.fence.epoch }].slice(-LOG_LIMIT) };
+      takeovers: takeoverSteps.claimList(list('takeovers'), { comment_id: record.id, from_epoch: facts.fence.epoch }).slice(-LOG_LIMIT) };
     return next;
   }
 
@@ -937,7 +944,7 @@ class TakeoverRun {
     if (sent.landed) {
       const landed = `The claim of #${this.parent} landed: ${this.writer.session} took epoch ${epoch + 1} with this record (comment ${record.id}${sent.landed.commit ? `, commit ${short(sent.landed.commit)}` : ''}).`;
       if (error.code === FENCE_LOST) return new ProgrammeError(FENCE_LOST, `${landed} ${error.message}`);
-      return Object.assign(new ProgrammeError('CLAIM_LANDED', `${landed} What came after it failed: ${cause} Controller: do not claim again; read show --parent, run this command without --apply for what is owed now and the governance table, then continue.`), { cause: error });
+      return Object.assign(new ProgrammeError('CLAIM_LANDED', `${landed} What came after it failed: ${cause} Controller: do not claim again. The takeover is not done: list its open steps with ${takeoverCommands(this).read('takeover-steps')}, run this command without --apply for what is owed now and the governance table, and settle each step.`), { cause: error });
     }
     if (sent.open.length) {
       return Object.assign(new ProgrammeError('CLAIM_UNCERTAIN', `The claim of #${this.parent} may have landed: ${sent.describe()}, and no read settled it. It stopped on: ${cause} Controller: read show --parent; if ${this.writer.session} does not hold it at epoch ${epoch + 1}, run takeover --apply again, which uses this same record (comment ${record.id}) while it is fresh.`), { cause: error });
@@ -995,9 +1002,21 @@ class TakeoverRun {
   // run that claims files a CI weakness the table shows (`claimed`): any other says nothing was written.
   owe(result, doc, facts, { claimed = false } = {}) {
     result.work = this.inherited(doc, facts);
-    result.owed = takeoverWork.owedLines(result.work, { controller: this.writer.session, commands: takeoverCommands(this), seen: readersReady(this.binding) });
     result.table = this.governance ? this.governance(this.repoRoot, { fileTasks: claimed }) : null;
-    result.owed.push(...(result.table?.controller || []).map(line => `Governance table, ${line}`));
+    const commands = takeoverCommands(this);
+    result.owed = takeoverWork.owedLines(result.work, { controller: this.writer.session, commands, seen: readersReady(this.binding), table: result.table?.controller || [] });
+    result.steps = { ...takeoverSteps.takeoverOf(doc), lines: takeoverSteps.openLines(doc, commands) };
+    const empty = this.emptySteps(result, doc).filter(id => result.steps.open.includes(id));
+    result.steps.ready_made = empty.length ? commands.write(`takeover-steps --done ${empty.join(',')} --reason "the takeover read it as empty"`) : null;
+  }
+
+  // The steps this run has just read as empty, in order: never one it could not read, and never one the controller reads
+  // itself (orientation, the CI check-up, the memory tidy) or one no hand marks (the queue numbers).
+  emptySteps({ work, table, sweep }, doc) {
+    const swept = sweep?.status === 'success' && ms(this.now()) - ms(sweep.at) < SWEEP_FRESH_MS;
+    const empty = [...takeoverWork.emptySteps(work), ...(swept ? ['sweep'] : []), ...(swept && Array.isArray(doc.attention) && !state.openFindings(doc.attention).length ? ['findings'] : []),
+      ...(table?.in_order === true && !table.controller?.length ? ['table'] : [])];
+    return takeoverSteps.IDS.filter(id => empty.includes(id));
   }
 
   dryRun() {
@@ -1041,15 +1060,17 @@ class TakeoverRun {
       record = this.settleNumber(facts, record);
       this.claim(facts, record, sent);
       const back = this.confirm(facts, record, sent);
+      // First of all, so a run the host cuts off after this still has its steps named at the next turn end.
+      const told = this.tell(back);
       // Only now is it known that no earlier record of this name carried a claim from this epoch.
       for (const row of unused.stale) this.markUnused(row.id);
-      return this.done(facts, record, back, sent);
+      return this.done(facts, record, back, sent, told);
     } catch (error) {
       throw this.stopped(error, { facts, record, sent, stale: unused.stale });
     }
   }
 
-  done(facts, record, back, sent) {
+  done(facts, record, back, sent, told) {
     const result = this.report('apply', facts);
     result.parent = { ...result.parent, epoch: back.fence.epoch, next_epoch: null, taken_from: facts.fence.epoch };
     result.record = { record_id: record.record_id, line: record.line, comment_id: record.id, url: record.url, created_at: record.created_at, author: record.login, resumed: record.resumed, ...(record.renumbered_from ? { renumbered_from: record.renumbered_from } : {}) };
@@ -1058,19 +1079,20 @@ class TakeoverRun {
     result.settings = { state: facts.settings.state, text: facts.settings.text };
     // Read after the claim, so a gate the old controller assigned in its last minutes is listed too.
     this.owe(result, back, facts, { claimed: true });
-    const settled = takeoverWork.numbersSettled(result.work);
-    result.next_action = `Controller: ${settled ? '' : `this takeover is not done: settle the queue numbers owed first, until ${takeoverCommands(this).read('number --check')} says every open task has its own. Then `}run reconcile (a dry run); it settles earlier intents by readback. Then continue.`;
-    result.done_line = this.doneLine(facts, result, settled);
+    result.steps.left = takeoverSteps.leftText(facts.doc);
+    result.steps.told = told !== false;
+    result.next_action = `Controller: settle the steps in this order, then mark them: ${takeoverSteps.markCommands(takeoverCommands(this), result.steps.open)}. New plans and builds start only after the last mark says "Takeover done". Run reconcile (a dry run) too: it settles earlier intents by readback.`;
+    result.done_line = this.doneLine(facts, result);
     return result;
   }
 
-  // `Takeover done` only once every open task has its own queue number; the claim stands either way.
-  doneLine(facts, result, settled) {
+  // Never "Takeover done": only the last mark of its steps says that (programme-takeover-steps.cjs).
+  doneLine(facts, result) {
     const handover = require('./programme-handover.cjs').handoverUrl(this.binding.store, this.parent);
-    return [`Takeover ${settled ? 'done' : 'claimed, not done yet'}: ${this.writer.session} holds #${this.parent} at epoch ${result.parent.epoch} (was ${facts.fence.epoch}${facts.oldName ? `, ${facts.oldName}` : ''})`,
+    return [`Takeover claimed, not done yet: ${this.writer.session} holds #${this.parent} at epoch ${result.parent.epoch} (was ${facts.fence.epoch}${facts.oldName ? `, ${facts.oldName}` : ''})`,
       `record ${result.record.record_id} ${result.record.url}`, `Toolkit main ${short(facts.toolkit.main)}, Controller blob ${short(facts.toolkit.controller_blob)}`,
       facts.versions.line, `latest sweep run: ${facts.sweep.status}`, `controller settings: ${facts.settings.text}`,
-      takeoverWork.gatesLine(result.work), takeoverWork.slotsLine(result.work), takeoverWork.numbersLine(result.work), `handover file ${handover}`, `next: ${this.input.next}`].join('; ') + '.';
+      takeoverWork.gatesLine(result.work), takeoverWork.slotsLine(result.work), takeoverWork.numbersLine(result.work), `open steps: ${result.steps.open.join(', ')}`, `handover file ${handover}`, `next: ${this.input.next}`].join('; ') + '.';
   }
 }
 
@@ -1120,10 +1142,10 @@ function closedReport({ closed, input, transport, root }, git, governance) {
     record: line && !store ? { line, ready: false, carrier: 'evidence store' } : null, holds, done_line: null };
 }
 
-function takeover(args, context, { attention, git, here, gateRecords, governance } = {}) {
+function takeover(args, context, { attention, git, here, gateRecords, governance, tell } = {}) {
   if (context.closed) return closedReport(context, git, governance);
   const run = new TakeoverRun({ store: context.store, transport: context.transport, binding: context.binding, repository: context.repository, writer: context.writer, input: context.input, now: context.now, git, attention,
-    settingsHome: context.settingsHome || null, here, gateRecords, repoRoot: context.repoRoot || null, governance });
+    settingsHome: context.settingsHome || null, here, gateRecords, repoRoot: context.repoRoot || null, governance, tell });
   return args.apply ? run.apply() : run.dryRun();
 }
 
@@ -1158,9 +1180,16 @@ function governanceCheck(root, { fileTasks = false } = {}) {
   return { state: 'not-read', in_order: false, controller: [], text: 'Governance table: not read, because its check did not finish. Nothing here says it is in order: read it again with toolkit governance.' };
 }
 
+// The takeover's steps, as the claim and the holder's dry run print them.
+function stepText(steps) {
+  if (!steps) return '';
+  const said = steps.kept === 'older' ? [`Steps: ${takeoverSteps.OLDER}.`] : steps.kept === 'none' ? [] : steps.open.length ? ['Steps still open, in this order:', ...steps.lines] : ['Takeover done: every step is settled.'];
+  return [...(steps.left ? [`${steps.left}.`] : []), ...said, ...(steps.told === false ? ['The turn-end check on this computer could not be told of these steps, so it may not name them: this list is the one that counts.'] : [])].map(line => `${line}\n`).join('');
+}
+
 function formatTakeover(result) {
   const { parent, stop, record } = result;
-  const owed = result.owed?.length ? `Owed now, before the reconcile:\n${result.owed.map(line => `- ${line}`).join('\n')}\n` : '';
+  const owed = `${stepText(result.steps)}${result.owed?.length ? `Owed now, in the same order:\n${result.owed.map(line => `- ${line}`).join('\n')}\n` : ''}${result.steps?.ready_made ? `Read as empty just now, so mark them: ${result.steps.ready_made}\n` : ''}`;
   const table = tableLines(result.table).map(line => `${line}\n`).join('');
   if (result.done_line) return `${result.done_line}\n${owed}${result.next_action}\n${table}`;
   if (result.owed) return `${result.holds.map(entry => `${entry.code}: ${entry.detail}`).join('\n')}\nNothing was written. Parent #${parent.issue} is at epoch ${parent.epoch}; ${takeoverWork.gatesLine(result.work)}; ${takeoverWork.slotsLine(result.work)}.\n${owed}${table}`;
