@@ -102,7 +102,9 @@ function emptyHub(t) {
   t.after(() => fs.rmSync(root, { recursive: true, force: true }));
   return root;
 }
-const endedPid = () => spawnSync(process.execPath, ['-e', ''], { windowsHide: true }).pid;
+// A process id no system gives. The id of a program that has really ended can be given to a new one at any moment, and
+// the lock then rightly waits for that one.
+const ENDED_PID = 2147483646;
 const take = hub => acquireLock(hub, { hook: true, syncSource: 'test' });
 const claims = hub => fs.readdirSync(hub).filter(name => /\.(claim|retired)-[0-9a-f]{16}$/.test(name));
 
@@ -131,7 +133,7 @@ test('a reclaim Windows refuses is a plain refusal that leaves no reclaim record
   ];
   for (const [name, pattern] of cases) {
     const hub = emptyHub(t);
-    fs.writeFileSync(path.join(hub, name), JSON.stringify({ created_at: new Date().toISOString(), pid: endedPid(), token: 'ended' }));
+    fs.writeFileSync(path.join(hub, name), JSON.stringify({ created_at: new Date().toISOString(), pid: ENDED_PID, token: 'ended' }));
     const refused = refusingRemoval(t, pattern);
     const first = take(hub);
     assert.equal(refused(), 1, name);
@@ -148,7 +150,7 @@ test('a reclaim Windows refuses is a plain refusal that leaves no reclaim record
 // #1983 PR 2230 G2 round 2. L5: four branches had no test that failed without them. L4: the lock's own release threw
 // a bare EPERM, so a bridge run failed after its work was done. L3: a session Windows refused both the marker removal
 // and its reclaim record's removal for its whole life left that record, so later sessions were refused for a day.
-const markerFrom = (hub, pid = endedPid()) => {
+const markerFrom = (hub, pid = ENDED_PID) => {
   const marker = path.join(hub, 'update.lock.recovery');
   fs.writeFileSync(marker, JSON.stringify({ created_at: new Date().toISOString(), pid, token: 'ended' }));
   return marker;
@@ -185,7 +187,7 @@ test('a reclaim that cannot re-read the marker leaves no reclaim record, and the
 test('a retirement that cannot re-read the displaced lock leaves no record, and the next take retires it', t => {
   const hub = emptyHub(t);
   const displaced = path.join(hub, `update.lock.displaced.${crypto.randomUUID()}`);
-  fs.writeFileSync(displaced, JSON.stringify({ created_at: new Date().toISOString(), pid: endedPid(), token: 'ended' }));
+  fs.writeFileSync(displaced, JSON.stringify({ created_at: new Date().toISOString(), pid: ENDED_PID, token: 'ended' }));
   const first = acquireLock(hub, { hook: true, syncSource: 'test' }, {
     readDisplacedEvidence: (file, phase) => { if (phase === 'retirement-verification') throw busy(); return fs.readFileSync(file, 'utf8'); }
   });
@@ -263,16 +265,40 @@ test('a release Windows refuses for a moment is tried again, and one it keeps re
 // A session of its own: it may refuse, as Windows does, removals of names matching `always` for its whole life and of
 // names matching `once` the first time. It tries the lock again on a plain refusal, as the lock's callers do (up to
 // `tries` times), prints its take, holds what it took until its input ends, then releases. It poses as Windows only
-// while it takes the lock, and ends by itself if a test stops waiting for it.
+// while it takes the lock, and ends by itself if a test stops waiting for it. With `at` it stops in the middle of its
+// take, the first time it gets there, until the test lets it go on: once it has 'created' a file whose name matches
+// `file` and not written it yet, once it has 'written' that file whole, or once it has 'removed' it.
 const LOCK = path.join(__dirname, '..', 'scripts', 'toolkit-update-lock.cjs');
 const SESSION = `
 const fs = require('node:fs');
 const path = require('node:path');
-const [lockModule, hub, always, once, tries] = process.argv.slice(1);
+const [lockModule, hub, always, once, tries, at, file, signals] = process.argv.slice(1);
 const { acquireLock, releaseLock } = require(lockModule);
 const { stdin, stdout } = process;
 // A session never outlives a test that stopped waiting for it.
 setTimeout(() => process.exit(3), 60000).unref();
+let stopped = false;
+const stop = (step, target) => {
+  if (stopped || step !== at || !new RegExp(file).test(path.basename(String(target)))) return;
+  stopped = true;
+  fs.closeSync(fs.openSync(path.join(signals, 'stopped'), 'w'));
+  for (const until = Date.now() + 60000; !fs.existsSync(path.join(signals, 'go-on'));) {
+    if (Date.now() > until) process.exit(3);
+    Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 5);
+  }
+};
+if (at) {
+  // As fs.writeFileSync creates a file: it opens it, then writes it. Its time is this process's own, which a test run
+  // can move ahead, since a file that names no owner is judged by that.
+  fs.writeFileSync = (target, body, options) => {
+    const open = fs.openSync(target, options.flag);
+    fs.futimesSync(open, new Date(), new Date());
+    try { stop('created', target); fs.writeSync(open, body); } finally { fs.closeSync(open); }
+    stop('written', target);
+  };
+  const remove = fs.rmSync;
+  fs.rmSync = (target, ...rest) => { remove(target, ...rest); stop('removed', target); };
+}
 const realPlatform = Object.getOwnPropertyDescriptor(process, 'platform');
 if (always || once) {
   const remove = fs.rmSync;
@@ -296,17 +322,28 @@ for (let n = 1; lock.refused && n < Number(tries); n += 1) {
 stdout.write(JSON.stringify(lock) + '\\n');
 stdin.on('end', () => releaseLock(lock)).resume();
 `;
-function session(t, hub, { always = '', once = '', tries = 1 } = {}) {
-  const child = spawn(process.execPath, ['-e', SESSION, LOCK, hub, always, once, String(tries)], { stdio: ['pipe', 'pipe', 'inherit'], windowsHide: true });
+function session(t, hub, { always = '', once = '', tries = 1, at = '', file = '' } = {}) {
+  const signals = at ? fs.mkdtempSync(path.join(os.tmpdir(), 'toolkit-lock-signals-')) : '';
+  const child = spawn(process.execPath, ['-e', SESSION, LOCK, hub, always, once, String(tries), at, file, signals], { stdio: ['pipe', 'pipe', 'inherit'], windowsHide: true });
   const ended = new Promise(resolve => child.on('exit', resolve));
   const took = new Promise((resolve, reject) => {
     let out = '';
     child.stdout.on('data', chunk => { out += chunk; if (out.includes('\n')) resolve(JSON.parse(out)); });
     child.once('exit', code => reject(new Error(`the session ended before it printed its take: ${code}`)));
   });
-  const end = () => { child.stdin.end(); return ended; };
-  t.after(end);
-  return { took, end };
+  const goOn = () => { if (at) fs.writeFileSync(path.join(signals, 'go-on'), ''); };
+  const end = () => { goOn(); child.stdin.end(); return ended; };
+  t.after(async () => { await end(); if (at) fs.rmSync(signals, { recursive: true, force: true }); });
+  // Settles once the session has stopped at `at`; a session that ends or takes the lock first never got there.
+  const stopped = async () => {
+    let over = '';
+    took.then(taken => { over = JSON.stringify(taken); }, error => { over = error.message; });
+    while (!fs.existsSync(path.join(signals, 'stopped'))) {
+      assert.equal(over, '', `the session never stopped at ${at} ${file}`);
+      await new Promise(resolve => setTimeout(resolve, 5));
+    }
+  };
+  return { took, end, goOn, stopped };
 }
 
 test('a reclaim record Windows would not let go of is removed when its session ends', { timeout: 120000 }, async t => {
@@ -318,6 +355,34 @@ test('a reclaim record Windows would not let go of is removed when its session e
   assert.equal(claims(hub).length, 1, 'the record is kept while the session runs');
   await refused.end();
   assert.deepEqual(claims(hub), [], 'its exit removed it');
+});
+
+// Every refusal one of two sessions can get while the other clears what an ended session left, and takes the lock. The
+// tests below stop a session at each point of that, and get each. A file is created first and written next, so a
+// session can also read one the other has created and not written yet: it names no owner, and counts as fresh.
+const YIELDS = {
+  reclaimed: /^Toolkit bridge lock recovery marker at .*update\.lock\.recovery was already reclaimed by another process$/,
+  recreated: /^Toolkit bridge lock recovery marker at .*update\.lock\.recovery was re-created by another process$/,
+  markerUnwritten: /^fresh Toolkit bridge lock recovery marker exists at .*update\.lock\.recovery$/,
+  markerHeld: /^Toolkit bridge lock recovery at .*update\.lock\.recovery is in progress by live process \d+$/,
+  lockUnwritten: /^fresh Toolkit bridge lock exists at .*update\.lock$/,
+  lockHeld: /^Toolkit bridge lock at .*update\.lock is held by live process \d+$/
+};
+// The two takes of a pair: one has the lock, and the other yielded for a reason of `why`.
+function oneTakesOneYields(takes, why = Object.keys(YIELDS)) {
+  assert.equal(takes.filter(one => one.acquired).length, 1, JSON.stringify(takes));
+  const { skipReason } = takes.find(one => !one.acquired);
+  assert.ok(why.some(name => YIELDS[name].test(skipReason)), `${why}: ${skipReason}`);
+}
+
+// What a pair must never pass with, however its refusals read.
+for (const [input, takes] of [
+  ['both yield, so the lock is wedged', ['update.lock.recovery was already reclaimed by another process', 'update.lock.recovery was already reclaimed by another process']],
+  ['both have the lock', ['', '']],
+  ['one yields to a displaced lock that nobody here left', ['', 'Toolkit bridge acquisition blocked: fresh displaced lock evidence at /hub/update.lock.displaced.1 has no verifiable owner; failing closed']],
+  ['one could not read the marker', ['', 'Toolkit bridge lock recovery marker at /hub/update.lock.recovery could not be read while being reclaimed (EBUSY)']]
+]) test(`a pair of takes is not called good when ${input}`, () => {
+  assert.throws(() => oneTakesOneYields(takes.map(skipReason => ({ acquired: !skipReason, skipReason }))), { code: 'ERR_ASSERTION' });
 });
 
 test('a session Windows refuses every removal for its whole life leaves no wedge: of two later sessions one takes the lock, and the other yields while it holds it', { timeout: 120000 }, async t => {
@@ -332,12 +397,43 @@ test('a session Windows refuses every removal for its whole life leaves no wedge
 
   const later = [session(t, hub, { tries: 50 }), session(t, hub, { tries: 50 })];
   const takes = await Promise.all(later.map(one => one.took));
-  assert.equal(takes.filter(one => one.acquired).length, 1, JSON.stringify(takes));
-  assert.match(takes.find(one => !one.acquired).skipReason, /already reclaimed by another process|in progress by live process|held by live process|re-created by another process/);
+  oneTakesOneYields(takes);
   await Promise.all(later.map(one => one.end()));
   const next = take(hub);
   assert.equal(next.acquired, true, JSON.stringify(next));
   releaseLock(next);
+});
+
+const RECORD = '\\.claim-[0-9a-f]{16}$', MARKER = '^update\\.lock\\.recovery$', LOCK_FILE = '^update\\.lock$';
+for (const [input, firstStop, winner, why, secondStop] of [
+  ['the first has created its reclaim record and not written it', ['created', RECORD], 'first', 'reclaimed'],
+  ['the first has written its reclaim record', ['written', RECORD], 'first', 'reclaimed'],
+  ['the first has removed the marker the ended session left, and the second makes its own', ['removed', MARKER], 'second', 'recreated', ['written', MARKER]],
+  ['the first has removed the marker the ended session left, and the second takes the lock', ['removed', MARKER], 'second', 'lockHeld'],
+  ['the first has created its own marker and not written it', ['created', MARKER], 'first', 'markerUnwritten'],
+  ['the first has written its own marker', ['written', MARKER], 'first', 'markerHeld'],
+  ['the first has created the lock and not written it', ['created', LOCK_FILE], 'first', 'lockUnwritten'],
+  ['the first has written the lock', ['written', LOCK_FILE], 'first', 'lockHeld']
+]) test(`of two sessions that clear what an ended one left, one takes the lock, the other yields, and nothing is wedged: ${input}`, { timeout: 120000 }, async t => {
+  const hub = emptyHub(t);
+  recordFor(markerFrom(hub), ENDED_PID);
+  const stopAt = ([at, file] = []) => session(t, hub, { at, file });
+  const first = stopAt(firstStop);
+  await first.stopped();
+  const second = stopAt(secondStop);
+  // The second gets as far as it can, or to its own stop, before the first goes on.
+  await (secondStop ? second.stopped() : second.took);
+  first.goOn();
+  await first.took;
+  second.goOn();
+  const takes = [await first.took, await second.took];
+  oneTakesOneYields(takes, [why]);
+  assert.equal(takes[winner === 'first' ? 0 : 1].acquired, true, JSON.stringify(takes));
+  await Promise.all([first.end(), second.end()]);
+  const next = take(hub);
+  assert.equal(next.acquired, true, JSON.stringify(next));
+  releaseLock(next);
+  assert.deepEqual(fs.readdirSync(hub).filter(name => !claims(hub).includes(name)), [], 'only spent records are left');
 });
 
 test('of two takes that find a reclaim record its maker left, only the first to claim it goes ahead', t => {
@@ -397,10 +493,10 @@ test('a reclaim record whose bytes name itself is passed over, so a take always 
 test('a retirement record a run left when it ended is taken over, and the next take retires the displaced lock and takes the lock', t => {
   const hub = emptyHub(t);
   const displaced = path.join(hub, `update.lock.displaced.${crypto.randomUUID()}`);
-  fs.writeFileSync(displaced, JSON.stringify({ created_at: new Date().toISOString(), pid: endedPid(), token: 'ended' }));
+  fs.writeFileSync(displaced, JSON.stringify({ created_at: new Date().toISOString(), pid: ENDED_PID, token: 'ended' }));
   const of = identity(fs.readFileSync(displaced, 'utf8'));
   const record = `${displaced}.retired-${of}`;
-  fs.writeFileSync(record, JSON.stringify({ created_at: new Date().toISOString(), pid: endedPid(), retired_identity: of }));
+  fs.writeFileSync(record, JSON.stringify({ created_at: new Date().toISOString(), pid: ENDED_PID, retired_identity: of }));
   const taken = take(hub);
   assert.equal(taken.acquired, true, JSON.stringify(taken));
   assert.equal(fs.existsSync(displaced), false, 'the displaced lock was retired');
@@ -412,10 +508,10 @@ test('a retirement record a run left when it ended is taken over, and the next t
 test('a record that took over an ended one, left in turn by a run that ended, is taken over the same way', t => {
   const hub = emptyHub(t);
   const marker = markerFrom(hub);
-  const first = recordFor(marker, endedPid());
+  const first = recordFor(marker, ENDED_PID);
   const raw = fs.readFileSync(first, 'utf8');
   const second = `${marker}.claim-${identity(raw)}`;
-  fs.writeFileSync(second, JSON.stringify({ created_at: new Date().toISOString(), pid: endedPid(), token: 'ended-too', took_over: path.basename(first) }));
+  fs.writeFileSync(second, JSON.stringify({ created_at: new Date().toISOString(), pid: ENDED_PID, token: 'ended-too', took_over: path.basename(first) }));
   const taken = take(hub);
   assert.equal(taken.acquired, true, JSON.stringify(taken));
   assert.equal(fs.existsSync(marker), false, 'the marker the ended runs left was reclaimed');
