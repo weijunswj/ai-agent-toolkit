@@ -98,6 +98,6 @@ test('no Claude Code hook writes to the owner except through the route file', ()
 test('the guard catches a hook that tells the owner something with no step: its source and its output', () => {
   const hook = 'process.stdout.write(JSON.stringify({ systemMessage: `Toolkit could not read ${what}.` }));';
   assert.deepEqual(ownerWriters(['a.cjs', 'b.cjs'], file => (file === 'a.cjs' ? hook : '// systemMessage is the owner\'s')), ['a.cjs']);
-  assert.match(ownerMessageProblems('claude', 'a', '{"systemMessage":"Toolkit could not read GitHub."}')[0], /^a showed the owner a message that names no owner step/);
-  for (const stdout of ['', '{}', 'plain text', JSON.stringify(route.toOwner('decide', LINES.decide))]) assert.deepEqual(ownerMessageProblems('claude', 'a', stdout), [], stdout);
+  assert.match(ownerMessageProblems('claude', 'a', { systemMessage: 'Toolkit could not read GitHub.' })[0], /^a showed the owner a message that names no owner step/);
+  for (const output of [null, {}, route.toOwner('decide', LINES.decide)]) assert.deepEqual(ownerMessageProblems('claude', 'a', output), []);
 });

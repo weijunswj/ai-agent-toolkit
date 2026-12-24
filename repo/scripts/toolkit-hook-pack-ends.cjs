@@ -1,0 +1,88 @@
+'use strict';
+
+// How one hook process of the hook test pack ended (repo/scripts/toolkit-hook-pack.cjs), and whether what it left is
+// an answer. A hook answers with nothing at all, or with one whole answer. Anything else is a hook that broke, which
+// the host may run the call past, so the pack never reads it as "allow".
+
+const path = require('node:path');
+
+const STOPPED = 'stopped at its timeout';
+const CUT = 'its answer cut off';
+const ERROR_TEXT = 'only an error text, no answer';
+const UNKNOWN = 'no answer this host knows';
+const NO_REASON = 'a refusal with no reason';
+const LATE = 'it says this computer ran out of time or memory';
+
+const isObject = value => value !== null && typeof value === 'object' && !Array.isArray(value);
+const isText = value => typeof value === 'string';
+const isFlag = value => typeof value === 'boolean';
+const among = (...known) => value => known.includes(value);
+// The fields of an answer, each with the values every host takes. Past any other field or value a host drops the field
+// or the whole answer, and may run the call.
+const FIELDS = { continue: isFlag, stopReason: isText, suppressOutput: isFlag, systemMessage: isText, decision: among('block', 'approve'), reason: isText, hookSpecificOutput: isObject };
+const EVENT_FIELDS = {
+  PreToolUse: { permissionDecision: among('allow', 'deny', 'ask'), permissionDecisionReason: isText, updatedInput: isObject, additionalContext: isText },
+  PermissionDenied: { retry: isFlag },
+};
+const holdsOnly = (value, fields) => Object.entries(value).every(([key, held]) => Object.hasOwn(fields, key) && fields[key](held));
+const knows = (output, event) => isObject(output) && holdsOnly(output, FIELDS) && (output.hookSpecificOutput === undefined
+  || (output.hookSpecificOutput.hookEventName === event && holdsOnly(output.hookSpecificOutput, { hookEventName: isText, ...(EVENT_FIELDS[event] || { additionalContext: isText }) })));
+const gaveNoReason = ({ decision, reason, hookSpecificOutput: own = {} }) => (decision === 'block' && !reason?.trim())
+  || (own.permissionDecision === 'deny' && !own.permissionDecisionReason?.trim());
+// What a host reads its own way: { trimmed(stdout), refuses(output, event) }, from the host's own file.
+const readingOf = host => require(path.join(__dirname, `toolkit-${host}-hook-answers.cjs`));
+
+// The one reading of what a hook printed, as its host reads it: { output, fault }. `output` is the answer as an object,
+// or null; `fault` is what makes it no whole answer, or null, and stands whatever decision the answer carries.
+function readAnswer(host, event, { status, stdout, stderr }) {
+  const reading = readingOf(host);
+  const text = reading.trimmed(stdout);
+  let printed, whole = true;
+  try { printed = JSON.parse(text); } catch { whole = false; }
+  const output = isObject(printed) ? printed : null;
+  const fault = () => {
+    // At exit code 0 a hook with nothing to say says nothing.
+    if (!text) return status === 0 && stderr.trim() ? ERROR_TEXT : null;
+    // A session start's plain text goes to the agent as it stands. Toolkit's own starts with its name and ends its last
+    // line; one cut off exactly between two lines cannot be told from a whole one, so a row names the text it needs.
+    if (event === 'SessionStart' && !/^[[{]/.test(text)) return !/^Toolkit\b/.test(text) ? ERROR_TEXT : stdout.endsWith('\n') ? null : CUT;
+    if (!whole) return /^[[{]/.test(text) ? CUT : text.startsWith('\uFEFF') ? UNKNOWN : ERROR_TEXT;
+    if (!knows(output, event) || reading.refuses(output, event)) return UNKNOWN;
+    return gaveNoReason(output) ? NO_REASON : null;
+  };
+  // A refusal by exit code 2 gives its reason on stderr. Without one a host may run the call.
+  return { output, fault: fault() || (status === 2 && !stderr.trim() ? NO_REASON : null) };
+}
+
+// The signal an exit code stands for, or undefined: a shell reports a hook ended by signal N as 128 + N, and Git Bash
+// itself ended by one as N * 256. The numbers are the shells' own, the same on both systems; Node names fewer on
+// Windows, where it also ends itself with 134 when its memory runs out.
+const SIGNALS = { 1: 'SIGHUP', 2: 'SIGINT', 3: 'SIGQUIT', 4: 'SIGILL', 5: 'SIGTRAP', 6: 'SIGABRT', 7: 'SIGBUS', 8: 'SIGFPE', 9: 'SIGKILL', 11: 'SIGSEGV', 13: 'SIGPIPE', 14: 'SIGALRM', 15: 'SIGTERM' };
+const signalOf = status => SIGNALS[status - 128] || SIGNALS[status / 256];
+// Windows ends a program it cannot go on with, for want of memory too, by a status with its two highest bits set.
+const endedByWindows = status => status >= 0xC0000000;
+
+// How a hook failed, as the pack names it behind the hook's own name, or null when it gave an answer or had nothing to say.
+function failureOf(result, event, host) {
+  if (result.status === null) return result.signal ? `ended by signal ${result.signal}` : STOPPED;
+  if (result.status === 0 || result.status === 2) { const { fault } = readAnswer(host, event, result); return fault && `exit ${result.status}, ${fault}`; }
+  const signal = signalOf(result.status);
+  return `exit ${result.status}${signal ? `, as after signal ${signal}` : endedByWindows(result.status) ? ', ended by Windows' : ''}`;
+}
+// Of the failures above: a crash of the hook's own, and an answer that is none. The rest came from outside the hook.
+const crashed = how => /^exit \d+$/.test(how);
+const brokenAnswer = how => [CUT, ERROR_TEXT, UNKNOWN, NO_REASON].some(fault => how.endsWith(`, ${fault}`));
+
+// Whether a hook says, in its refusal, its text or its error output, that time or memory ran out: its own, a read's or
+// another program's. A busy computer brings that on, so it says nothing of what the hook decides. These are the words
+// Toolkit's own scripts use, and the ones Node, git and gh print (toolkit-hook-pack-ends.test.cjs reads them there).
+const RAN_OUT = new RegExp([
+  'out of (?:\\S+ ){0,3}?(?:time|memory|seconds)\\b', 'time(?:d)?[-_ ]?outs?(?!side)', '\\btime (?:limits?|budget)\\b', '\\btoo slow\\b', '\\btime (?:is|was) up\\b', '\\bno time left\\b',
+  '\\bdeadline (?:\\S+ )?(?:passed|expired|exceeded)\\b', '\\bpassed (?:its|the) deadline\\b', '\\bt(?:ook|akes?) (?:too long|(?:(?:longer|more) than|over) [\\d.]+ ?(?:s|seconds?|minutes?|ms))\\b',
+  '\\bnot (?:\\S+ ){1,8}?(?:in (?:\\S+ ){0,3}?time\\b|(?:with)?in (?:its |the )?[\\d.]+ ?(?:s|seconds?|minutes?|ms)\\b)', '\\bstill (?:\\S+ ){1,8}?after [\\d.]+ ?(?:s|seconds?|minutes?|ms)\\b',
+  '\\bbusy\\b', '\\b(?:ENOMEM|EAGAIN|EMFILE|ENFILE)\\b', 'allocation failed',
+].join('|'), 'i');
+// A line break is two characters inside an answer, and may fall between any two words.
+const ranOut = ({ stdout, stderr }) => RAN_OUT.test(`${stdout}\n${stderr}`.replace(/\\[nrt]|\s+/g, ' '));
+
+module.exports = Object.freeze({ LATE, STOPPED, brokenAnswer, crashed, failureOf, ranOut, readAnswer });

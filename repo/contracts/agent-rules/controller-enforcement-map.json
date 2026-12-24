@@ -1357,8 +1357,8 @@
     {
       "file": "repo/contracts/agent-rules/gate-rules.md",
       "rule": "A hook change follows",
-      "rule_sha": "ea5cc131e74f",
-      "covers": "CI runs the hook pack on Linux and Windows on the exact head, and its expectation check needs a Pack changes reason for each removed, lowered or changed row; the merge hold refuses feeding a hook script and names its tests and the pack; the revert proof is the builder's and the real-host smoke the controller's.",
+      "rule_sha": "a26abbdfe75e",
+      "covers": "CI runs the hook pack on Linux and Windows on the exact head, and its expectation check needs a Pack changes reason for each removed, lowered or changed row; the merge hold refuses feeding a hook script and names its tests and the pack; `run --against` refuses as proof any result a busy computer could have made, a hang and a time-out included; running it, or writing the test that starts the real hook, is the builder's, and the real-host smoke the controller's.",
       "enforced_by": [
         {
           "kind": "script",
