@@ -122,6 +122,14 @@ function slowCiLine(input, options) {
   } catch { return null; }
 }
 
+// The takeovers this chat claimed, from the newest part of its own transcript, so a long one never holds the session start: a
+// claim older than that part is still named at the turn end, which reads more.
+const CLAIM_WINDOW_BYTES = 16 * 1024 * 1024;
+function claimsOf({ transcript_path: file, session_id: id }) {
+  if (typeof file !== 'string' || !file || typeof id !== 'string' || !id) return [];
+  try { return require('./toolkit-owed-check-hook.cjs').scanTranscript(file, id, Date.now(), { windowBytes: CLAIM_WINDOW_BYTES }).claims; } catch { return []; }
+}
+
 // The "kept through compaction" block (toolkit-keep-this.cjs) for a session start that follows a
 // compaction (source `compact`), in at most `room` bytes, or ''. Claude Code's side: this chat's desktop
 // app session id (CLAUDE_CODE_HOST_SESSION_ID) finds its gate record, and the controller part goes only
@@ -137,7 +145,7 @@ function keptThroughCompaction(input, options, room) {
     const keep = options.keepThis || require('./toolkit-keep-this.cjs').KeepThis.local({ registryOptions, home: registryOptions.testOnly === true ? registryOptions.userHome : undefined,
       liveLanes: query => require('./toolkit-controller-settings.cjs').liveLanes(query) });
     const self = String(environment.CLAUDE_CODE_HOST_SESSION_ID || '');
-    return keep.text({ cwd: input.cwd, hostSession: DESKTOP_SESSION.test(self) ? self : null, limit: room,
+    return keep.text({ cwd: input.cwd, hostSession: DESKTOP_SESSION.test(self) ? self : null, limit: room, claims: () => claimsOf(input),
       ownerStarted: () => require('./toolkit-owed-check-hook.cjs').ownerStartedChat(environment, options.desktop || {}) });
   } catch { return ''; }
 }

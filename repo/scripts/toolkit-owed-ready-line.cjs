@@ -241,7 +241,7 @@ function readyLine(given) {
     };
     const key = `${entry.session}:${block.return_id}:${block.at_head || ''}`;
     if (refused) return { items: [{ key: `${refused.kind}:${key}`, section: refused.kind, daily: false, ...tell(prs), prs, tell }] };
-    return { items: [{ key: `ready:${key}:${parked ? parked.session : unsure.length ? 'unmatched' : ''}`, section: 'ready', parked: Boolean(parked) || unsure.length > 0, unmatched: unsure.length > 0, ...tell(prs), prs, tell, builder: entry.session, since }] };
+    return { items: [{ key: `ready:${key}:${parked ? parked.session : unsure.length ? 'unmatched' : ''}`, section: 'ready', next: gate.next, parked: Boolean(parked) || unsure.length > 0, unmatched: unsure.length > 0, ...tell(prs), prs, tell, builder: entry.session, since }] };
   }
 }
 

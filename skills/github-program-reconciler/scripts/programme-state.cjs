@@ -2793,6 +2793,9 @@ function applyPatch(kind, doc, patch, { writer = null, parentDoc = null } = {}) 
   if (kind === 'parent' && isObject(patch.private) && Object.hasOwn(patch.private, 'queue_numbers')) {
     throw new ProgrammeError('PATCH_REFUSED', 'private.queue_numbers cannot be patched: the number command records why each task has its queue number.');
   }
+  if (kind === 'parent' && isObject(patch.private) && Object.hasOwn(patch.private, 'takeovers')) {
+    throw new ProgrammeError('PATCH_REFUSED', 'private.takeovers cannot be patched: the takeover writes it, and takeover-steps marks its steps.');
+  }
   const next = clone(doc);
   for (const [key, value] of Object.entries(patch)) {
     if (kind === 'parent' && key === 'outcome') next.outcomes = applyOutcomePatch(next.outcomes, value);

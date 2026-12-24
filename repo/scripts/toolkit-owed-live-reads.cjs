@@ -219,7 +219,7 @@ function unblockRead({ root, cache, env, deps, cover, gate = new LiveGate() }) {
   const items = cache.waits.filter(entry => entry.on.every(met) && !cover?.task(entry.issue)).map(entry => {
     const what = entry.on.map(wait => (wait.kind === 'task' ? `#${wait.number} closed` : `PR #${wait.number} merged`)).join(', ');
     const own = entry.on.every(wait => wait.own === true);
-    return { key: `unblocked:${entry.issue}:${entry.on.map(wait => `${wait.kind}${wait.number}`).join(',')}`, section: 'unblocked', own, live: true, fact: `UNBLOCKED:${entry.issue}`,
+    return { key: `unblocked:${entry.issue}:${entry.on.map(wait => `${wait.kind}${wait.number}`).join(',')}`, section: 'unblocked', own, goesOn: own, live: true, fact: `UNBLOCKED:${entry.issue}`,
       text: `#${entry.issue}: ${what}${own ? ' (its own pull request: it continues in its own lane)' : ''}` };
   });
   return { ...nothing, items, info };
@@ -282,7 +282,7 @@ function closedRead({ root, env, deps, issues, starts = [], over = [], parked = 
 // answered since it was written (1-2 stops on 2-3 Dec 2026 re-raised one). Before a stop that shows
 // cached findings or closes, the parent document is read once from the state store within the gh
 // deadline it shares with the unblock read (recheckTransport): a cached entry the parent shows answered drops, and one the parent does
-// not hold at all (a read behind the cache) stays. Returns { net, held } or { failed } (as landingRead's); where governance reads are off (a test run) it
+// not hold at all (a read behind the cache) stays. Returns { net, held, takeover } (`takeover` as readTakeover gives it) or { failed } (as landingRead's); where governance reads are off (a test run) it
 // reads nothing unless a transport is given, and returns null.
 function parentRecheck({ root, env, deps, gate = new LiveGate() }) {
   if (!deps.landingTransport && env.TOOLKIT_GOVERNANCE_OFFLINE === '1') return null;
@@ -297,7 +297,8 @@ function parentRecheck({ root, env, deps, gate = new LiveGate() }) {
     const transport = readOnlyTransport(live.watch(recheckTransport(state, deps)));
     const { doc } = state.openStore({ transport, binding }).read('parent', binding.parent_issue);
     if (!doc) return unread({ cause: 'other', why: 'the programme store holds no parent document' });
-    return { net: state.openFindings(doc.attention).filter(entry => state.NET_CODES.has(entry.code))
+    return { takeover: require(path.join(SCRIPTS, 'programme-attention-cache.cjs')).takeoverRecord(doc, require(path.join(SCRIPTS, 'programme-takeover-steps.cjs')).takeoverOf(doc), new Date(deps.nowMs ?? Date.now()).toISOString()),
+      net: state.openFindings(doc.attention).filter(entry => state.NET_CODES.has(entry.code))
       .map(entry => ({ id: entry.id, code: entry.code, issue: entry.issue ?? null, kind: state.KIND_CODES.has(entry.code) ? entry.kind ?? null : null, state: entry.state, changed_at: entry.changed_at, due: entry.due ?? null })),
       // Every finding the parent holds, answered or open: a cached one it does not hold at all was raised
       // after the read's copy (a lagging read), so it stays (G2 L1 on PR 1729).

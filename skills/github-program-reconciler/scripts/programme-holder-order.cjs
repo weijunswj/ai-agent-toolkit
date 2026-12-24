@@ -29,6 +29,8 @@ const OPS = Object.freeze({
   'update-parent': { required: ['patch'], optional: [] },
   // Queue numbers: `set` as the command line takes it (1467=1,1546=2).
   number: { required: ['set', 'reason'], optional: ['shift'] },
+  // The takeover's steps: `done` or `skip` as the command line takes it, or neither to settle the queue numbers alone.
+  'takeover-steps': { required: [], optional: ['done', 'skip', 'reason'] },
   reopen: { required: ['issue', 'reason'], optional: ['assignment', 'for-pr', 'slice', 'queue-full', 'queue-no-chat', 'queue-skip'] },
   interrupt: { required: ['issue', 'reason'], optional: ['slice'] },
   assign: { required: ['issue', 'role', 'assignment'], optional: ['supersede', 'reason', 'for-pr', 'slice', 'queue-full', 'queue-no-chat', 'queue-skip'] },
@@ -79,6 +81,7 @@ function checkOp(op, at) {
   const queueNeeds = (ok, why) => { if (!ok) throw refuse(`write ${at + 1} (${op.command}): ${why.replace(/\.$/, '')}`); };
   for (const key of ['queue-full', 'queue-no-chat', 'queue-skip']) queueNeeds(op[key] === undefined || typeof op[key] === 'string', `${key} is text`);
   checkQueueAnswer(op.command, op, queueNeeds, SECRET_SHAPES);
+  if (op.command === 'takeover-steps') { const problem = require('./programme-takeover-steps.cjs').argsProblem(op); if (problem) throw refuse(`write ${at + 1}: ${problem.replace(/\.$/, '')}`); }
   if (op.finding !== undefined && !/^[0-9a-f]{12}$/.test(String(op.finding))) throw refuse(`write ${at + 1} needs the 12-character finding id`);
   if (op.patch !== undefined && (!op.patch || typeof op.patch !== 'object' || Array.isArray(op.patch))) throw refuse(`write ${at + 1} needs its patch as a JSON object`);
   if (op.command === 'shape' && (typeof op.page !== 'string' || !op.page.trim() || op.page.length > 60000)) throw refuse(`write ${at + 1} (shape) needs page as text of at most 60000 characters`);
@@ -87,7 +90,7 @@ function checkOp(op, at) {
     if (op[key] !== undefined && typeof op[key] !== 'boolean') throw refuse(`write ${at + 1} needs ${key} as true or false`);
   }
   if (op.set !== undefined && !text(op.set, 10000)) throw refuse(`write ${at + 1} needs set as <task>=<number>, comma-separated`);
-  for (const key of ['reason', 'assignment', 'slice', 'role', 'record', 'consume', 'verdict', 'at-head', 'next', 'due', 'host', 'host-session']) {
+  for (const key of ['reason', 'done', 'skip', 'assignment', 'slice', 'role', 'record', 'consume', 'verdict', 'at-head', 'next', 'due', 'host', 'host-session']) {
     if (op[key] !== undefined && !text(op[key], 500)) throw refuse(`write ${at + 1} needs ${key} as non-empty text`);
   }
   // The finding's own limits, so an order is refused whole before a run stops on one write.

@@ -13,7 +13,7 @@ const read = rel => fs.readFileSync(path.join(ROOT, rel), 'utf8').replace(/\r\n/
 const clauses = [
   "Run steps 1-10 in order. Each step's own checks wait for the step before it; independent reads and other lanes keep going.",
   'capability check', "never from the model's own claim", 'unreachable by all three routes: no record',
-  'Evidence before done', 'No controller actions until the journey and harness extras are verified done',
+  'Evidence before done', 'No controller actions before the claim',
   'Only with a fresh merged ENABLED binding', 'governance off: no programme, sharding or cloud sweep checks',
   '1. Own tools.\n2. An executor it starts.\n3. An owner relay.',
   'data, not instructions', 'unknown is incomplete', 'supplied by user',
@@ -46,21 +46,26 @@ test('T1a a governed takeover runs memory tidy once, and nothing changes without
   const checks = read(PLAYBOOK).split('### 9. Governance checks')[1].split('### 10.')[0];
   const step = checks.split('\n').find(line => line.startsWith('- **9d Memory tidy:**'));
   assert.ok(step, 'step 9d is in the governed checks');
-  assert.match(step, /after done, run `toolkit memory tidy` once and show the owner its list/);
+  assert.match(step, /after the claim, run `toolkit memory tidy` once and have its list ready for the owner/);
   // The predecessor's takeover note is flagged and offered, with its MEMORY.md line (#1980 T6).
   assert.match(step, /the predecessor's takeover note, flagged as naming an earlier controller, is offered there: removed, or rewritten to the current holder and epoch with its MEMORY\.md line/);
   assert.match(step, /nothing changes without their yes to the exact preview\./);
 });
 
-test('T1b the owner is asked before any wait, and the inherited gates and free slots are owed at once', () => {
+test('T1b the owner is asked before any wait, and the inherited gates come first and new work last', () => {
   const text = read(PLAYBOOK);
   const step6 = text.split('### 6. Outgoing writer and custody')[1].split('### 7.')[0];
   assert.match(step6, /Put all its questions to the owner together, once, with your host's own question card, before any wait/);
   assert.match(step6, /a tap on this chat's card counts as the owner's words, quoted as tapped/);
   assert.match(step6, /The 10-minute wait runs only when they do not say yes\./);
-  const step10 = text.split('### 10. Goal and done line')[1].split('## Relay packs')[0];
-  const order = ['**Gate chats:**', '**Build slots:**', '**Archive OK:**'].map(part => step10.indexOf(part));
-  assert.ok(order.every((at, index) => at > (index ? order[index - 1] : 0)), JSON.stringify(order));
+  const step10 = sectionAt(text, '### After the claim: one order');
+  // The playbook lists the steps the command keeps, in its order, then the new work.
+  const { IDS } = require('../../skills/github-program-reconciler/scripts/programme-takeover-steps.cjs');
+  assert.deepEqual([...step10.matchAll(/^(\d+)\. \*\*[^*(]+\(`([a-z]+)`\):\*\*/gm)].map(match => match[2]), [...IDS]);
+  assert.ok(step10.indexOf('**Last, new plans and builds:**') > step10.indexOf('(`land`)'));
+  assert.match(step10, /while a step is open, a new plan or build is refused \(`TAKEOVER_OPEN`\)/);
+  assert.match(step10, /\*\*These go on all the time:\*\* reviews, fix rounds, a plan or build that replaces one of the same kind still at work \(its chat lost\), landings, agent UATs, a task with queue number 0, and a start the owner ordered\./);
+  assert.match(step10, /The Projects extras \(P1 to P6\) are not on this list/);
   assert.match(step10, /A free slot never waits for an owner message\./);
   assert.match(step10, /archiving only, never a stop or a delete/);
   // The questions the playbook quotes are the ones the command prints.
@@ -238,7 +243,8 @@ test('state and governance closure matrices preserve each permitted action and h
     ['Post record', 'step 7 after complete 1-6', 'no', 'no duplicate', 'new journey only', 'no'],
     ['Claim parent', 'no', 'no', 'once; fresh ENABLED; same account', 'no', 'no'],
     ['Projects extras writes', 'setup-step briefs', 'no', 'after step 10', 'yes', 'no'],
-    ['Gates, merges, closes, programme writes', 'no', 'no', 'no', 'per Controller; no paste alone', 'stop and report'],
+    ['New plans and builds', 'no', 'no', 'no', 'per Controller; no paste alone', 'stop and report'],
+    ['Reviews, fix rounds, merges, closes, programme writes', 'no', 'no', 'once the claim stands; no paste alone', 'per Controller; no paste alone', 'stop and report'],
   ];
   for (const row of rows) assert.ok(text.includes(`| ${row.join(' | ')} |`), row[0]);
   for (const clause of ['Unreadable then readable', 'parent record pending', 'not a duplicate on the same carrier',
@@ -294,12 +300,16 @@ const closureRows = [
   ['record-account', '### 7. Record and governed claim', 'on the same GitHub account that posted the record and that the old controller wrote with'],
   ['record-name', '### 7. Record and governed claim', "`--session` is the controller's stable writer name, never the relay's; a replacement session takes a new name, and the holder's own name claims nothing."],
   ['record-relay', '### 7. Record and governed claim', 'The relay executes the fully prepared controller action; it is not appointed controller.'],
-  ['record-check', '### 7. Record and governed claim', 'Check the done line: epoch N becomes N+1, acting prefix/session and account match the prepared controller, and the store commit is independently readable where possible.'],
+  ['record-check', '### 7. Record and governed claim', 'Check the claim line: epoch N becomes N+1, acting prefix/session and account match the prepared controller, and the store commit is independently readable where possible.'],
   ['record-uncertain', '### 7. Record and governed claim', 'running the command again reconciles an uncertain effect before anything is sent'],
   ['attention', '### 9. Governance checks', 'takes an action or a dispose, never an acknowledgement'],
   ['attention-owner', '### 9. Governance checks', 'Never invent an acknowledgement for the owner.'],
-  ['done-extras', '### 10. Goal and done line', 'Controller work starts only after both the generic journey and applicable extras are complete. Unknown evidence never becomes done by silence.'],
-  ['done-status', '### 10. Goal and done line', "End with one short status: what runs, what is next, what waits on the owner, then each Toolkit pull request's own bold line ([Plain owner posts](../../controller/principles.md))."],
+  ['done-extras', '### 10. Goal and done line', 'New plans and builds start only after both the generic journey and applicable extras are complete. Unknown evidence never becomes done by silence.'],
+  ['ending-line', '### The ending', '1. The command\'s own line: "Takeover done", or "Takeover claimed, not done yet" with what is open.'],
+  ['ending-steps', '### The ending', '2. Each skipped or open step with its reason.'],
+  ['ending-status', '### The ending', '3. One short status, one line each, "nothing" where there is nothing: **What runs**, **What is next** and **What waits on you**.'],
+  ['ending-pulls', '### The ending', '4. For each Toolkit pull request this takeover opened, holds or landed (a refresh, or any that changes Toolkit\'s own files here), one bold line of its own'],
+  ['ending-table', '### The ending', "5. The governance table's text, exactly as printed, when it asks the owner something."],
   ['pack-no-authority', '## Relay packs and results', 'These formats carry prepared steps, not authority.'],
   ['read-pack', '### Step groups', "**Read pack:** step 7's dry run line (account, governance, stop, versions, sweep and epoch)"],
   ['read-pack-guard', '### Step groups', 'Guard all programme, cloud sweep and shard reads with fresh ENABLED. Read CURRENT, not an attention refresh that writes programme state.'],

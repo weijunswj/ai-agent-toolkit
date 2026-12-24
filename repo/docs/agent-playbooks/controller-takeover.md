@@ -60,7 +60,7 @@ Run steps 1-10 in order. Each step's own checks wait for the step before it; ind
 
 Show the checklist once. Each step is verified with evidence, supplied by user with its pack id, incomplete, or skipped with a specific reason; unknown is incomplete even if a harness says it succeeded. Evidence before done; continue independent work while dependent effects hold. Resume verified progress after interruption; never replay an uncertain write before reconciliation.
 
-No controller actions until the journey and harness extras are verified done: no gates, merges, closes or programme writes except step 7's record and immediately following claim. User-supplied evidence is visibly labelled and never becomes independent verification or gate/merge authority.
+No controller actions before the claim: no gates, merges, closes or programme writes except step 7's record and immediately following claim. After it, only what [the one order](#after-the-claim-one-order) lets go on, until its last step is settled. User-supplied evidence is visibly labelled and never becomes independent verification or gate/merge authority.
 
 Questions follow the global rules' question shape. A relayed tap never supplies an owner-only decision or typed merge approval.
 
@@ -106,7 +106,7 @@ node <Toolkit>/skills/github-program-reconciler/scripts/programme.cjs takeover -
 
 Record and claim back-to-back on one account; a write of the old controller in between stops the claim, a sweep's does not. The old controller's own last write must be 10 minutes old at the record and still its last one after it; less takes the owner's own words, typed in this chat or tapped on its card, quoted with `--owner-stop "<words>"`. The claim route must have the repository, node and authenticated gh on the same GitHub account that posted the record and that the old controller wrote with. `--session` is the controller's stable writer name, never the relay's; a replacement session takes a new name, and the holder's own name claims nothing. The relay executes the fully prepared controller action; it is not appointed controller.
 
-Check the done line: epoch N becomes N+1, acting prefix/session and account match the prepared controller, and the store commit is independently readable where possible. Never post the record by hand for a claim. A refusal says whether its record was marked NOT USED (superseded); running the command again reconciles an uncertain effect before anything is sent: it claims with its own unused record while that is fresh, else with a new decision ID and a new record. `TAKEOVER_UNVERIFIED` means the record did not read back as posted.
+Check the claim line: epoch N becomes N+1, acting prefix/session and account match the prepared controller, and the store commit is independently readable where possible. Never post the record by hand for a claim. A refusal says whether its record was marked NOT USED (superseded); running the command again reconciles an uncertain effect before anything is sent: it claims with its own unused record while that is fresh, else with a new decision ID and a new record. `TAKEOVER_UNVERIFIED` means the record did not read back as posted.
 
 With DISABLED or Later, record in the verified evidence store (with step 6's branch fallback when needed), no claim. With unreadable governance, do the same with "parent record pending". Undecided holds the dependent record until the owner's answer. **Unreadable then readable:** the first fresh ENABLED read posts and reads back the pending parent record and claims, before governance effects; this is not a duplicate on the same carrier. An ungoverned repo has no tool fence.
 
@@ -117,34 +117,56 @@ EXAMPLE-001 TAKEOVER: controller example-controller on example harness; Toolkit 
 TAKEOVER: controller <writer name> on <surface>; Toolkit main <commit40>; CONTROLLER.md blob <blob40>; old writer stopped: the owner said "<words>"; next: <next action>.
 ```
 
+### After the claim: one order
+
+The claim prints "Takeover claimed, not done yet" and its open steps, kept on the parent. Settle them in this order, one list for the whole takeover:
+
+1. **Queue numbers (`numbers`):** while an open task has no queue number or shares one, run the printed `programme.cjs number` command, 1 first. It is yours to settle, never the owner's, and never marked by hand: `takeover-steps` reads the live task list itself.
+2. **Gate chats (`gates`):** message each one this session can reach that it has a new controller and ask it to detach itself from the old chat ([host contract](../HOST-CONTRACT.md), section 10), then record `gate-session --seen`. Start each review or fix round that was never started, with its same assignment. A gate whose return is in, or that waits on the owner, is read and acted on: the records already answer for it, so ask nothing about it. A gate out of reach follows the owner's answer: left running, or marked lost with `assign --supersede` and started again here. A gate whose host your own app cannot message counts as out of reach: ask about it once. **Archive OK:** the dry run asks "Archive finished gate chats without asking, for this chat?" only when this computer has no setting that already allows it. Quote a yes in an `OWNER-DECISION` record on the parent. It covers this controller chat until it ends, and archiving only, never a stop or a delete. If the app refuses an archive although the setting is there, ask the same question then, once.
+3. **Orientation (`orientation`):** step 8.
+4. **Findings (`findings`):** step 9a.
+5. **Cloud sweep (`sweep`):** step 9b.
+6. **CI check-up (`shards`):** step 9c.
+7. **Memory tidy (`memory`):** step 9d.
+8. **Governance table (`table`):** step 9e.
+9. **Ready merges (`land`):** give each pull request that is ready to land its landing step or its named wait.
+
+Done means placed, not answered: a step whose rest waits on the owner is done once their question or text is ready for the ending. Mark steps with the printed `takeover-steps --done <ids>` line, or `--skip <ids> --reason "<why>"` for one you will not do. `takeover-steps` alone lists what is open and may be run by anyone. Only the last mark prints "Takeover done".
+
+**Last, new plans and builds:** while a step is open, a new plan or build is refused (`TAKEOVER_OPEN`), and the turn end names the open steps in the chat that claimed, after each mark and once an hour. After the last mark (in Projects, after its extras too), start each new gate assigned and never started, then the named tasks in the free slots, lowest queue number first. A free slot never waits for an owner message. What the command could not read, it says, with the command that shows it: run that first.
+
+**These go on all the time:** reviews, fix rounds, a plan or build that replaces one of the same kind still at work (its chat lost), landings, agent UATs, a task with queue number 0, and a start the owner ordered. A gate assigned before the claim can still be launched, and an older Toolkit copy knows no steps, so hold to this order there yourself. Everything else that starts a plan or build is new: over one that returned, was stopped or waits on the owner, or a build from a returned plan. The Projects extras (P1 to P6) are not on this list: they stay in their own skill, after it.
+
 ### 8. Orientation
 
-Read the repository map and its recorded commit, open pull requests and checks, and the latest evidence, including the store's `records/takeover` branch when present. When enabled, also read CURRENT, the parent's handover file (`handover/issue-<parent>.md` in the evidence store) and its live decisions (`programme.cjs trace <parent>`). In any governance state, these records and Projects memory, where reachable, are what a successor works from; no copy of the outgoing controller's memory is kept. If the map is absent or materially stale, queue a bounded G0 as the first work after takeover; do not start a gate before done and extras.
+Read the repository map and its recorded commit, open pull requests and checks, and the latest evidence, including the store's `records/takeover` branch when present. When enabled, also read CURRENT, the parent's handover file (`handover/issue-<parent>.md` in the evidence store) and its live decisions (`programme.cjs trace <parent>`). In any governance state, these records and Projects memory, where reachable, are what a successor works from; no copy of the outgoing controller's memory is kept. If the map is absent or materially stale, queue a bounded G0 as the first new plan after the last step.
 
 ### 9. Governance checks
 
 Only with a fresh merged ENABLED binding, on the bound repository:
 
-- **9a Programme graph:** read the parent's CURRENT before done and preserve every hold. Queue each new finding's fix, acknowledgement or dispose as the holder's first controlling action, before any gate or finality; a work-queue finding (`TASK_IDLE`, `TASK_MERGED_OPEN`, `AGENT_UAT_UNSTARTED`) takes an action or a dispose, never an acknowledgement. `programme.cjs attention --refresh` writes derived programme state and a local cache, so it runs only after done, never inside a read-only pre-completion pack. Never invent an acknowledgement for the owner.
+- **9a Programme graph:** read the parent's CURRENT before done and preserve every hold. Give each finding its planned answer: a fix, an acknowledgement or a dispose; one whose answer is to start work goes on the new-work list and stays open. A work-queue finding (`TASK_IDLE`, `TASK_MERGED_OPEN`, `AGENT_UAT_UNSTARTED`) takes an action or a dispose, never an acknowledgement. `programme.cjs attention --refresh` writes derived programme state and a local cache, so it runs only after the claim, never inside a read-only pre-completion pack. Never invent an acknowledgement for the owner.
 - **9b Cloud sweep:** the dry run shows the latest Programme Sweep run and what it runs; add the governance check's cloud sweep lines (`toolkit-governance.cjs check`). Report a failed, skipped or missing run, or drift, with its reason and fix.
-- **9c Sharding:** with a test-shard manifest, confirm its Shard Timings workflow and state ("no shards yet" is acceptable), and queue an open shard-refresh pull request.
-- **9d Memory tidy:** after done, run `toolkit memory tidy` once and show the owner its list; the predecessor's takeover note, flagged as naming an earlier controller, is offered there: removed, or rewritten to the current holder and epoch with its MEMORY.md line; nothing changes without their yes to the exact preview.
-
-- **9e Governance table:** once it has claimed, the command reads every row of the `toolkit governance` table live (a row not read is read once more) and prints the result. Everything in order is one line. Rows the controller fixes are in its owed lines: do them as your own work. Where it prints the table between two rules, a change needs the owner's yes: put that text at the very end of your takeover message, exactly as printed, and change nothing until they answer; their reply counts as a reply to `toolkit governance`. A row it names as not read is never reported as fine. The read takes a minute or more, so run the claim in the background or with a limit of 10 minutes; if it was cut off after the claim, run the same line again without `--apply` and `--controller`: it writes nothing and prints the table and what is owed. Only the run that claims files a CI weakness the table lists as a task under the parent; any other names the tasks already open and says what is not filed.
+- **9c CI check-up:** in every repository, run `skills/secure-ci-cd/scripts/ci-checkup.cjs --repo <target checkout>` from the Toolkit checkout and give each thing it names a task or the reason it needs none. Queue an open shard-refresh pull request.
+- **9d Memory tidy:** after the claim, run `toolkit memory tidy` once and have its list ready for the owner; the predecessor's takeover note, flagged as naming an earlier controller, is offered there: removed, or rewritten to the current holder and epoch with its MEMORY.md line; nothing changes without their yes to the exact preview.
+- **9e Governance table:** once it has claimed, the command reads every row of the `toolkit governance` table live (a row not read is read once more) and prints the result. Everything in order is one line. Rows the controller fixes are in its owed lines: do them as your own work. Where it prints the table between two rules, a change needs the owner's yes: it goes last in [the ending](#the-ending); change nothing until they answer; their reply counts as a reply to `toolkit governance`. A row it names as not read is never reported as fine. The read takes a minute or more, so run the claim in the background or with a limit of 10 minutes; if it was cut off after the claim, run the same line again without `--apply` and `--controller`: it writes nothing and prints the table and what is owed. Only the run that claims files a CI weakness the table lists as a task under the parent; any other names the tasks already open and says what is not filed.
 - **9f Governance off:** the dry run, or the typed `controller takeover` line's one check, says whether off is real: no programme file that says on, and none of Toolkit's cloud workflows, guards or rulesets left on GitHub. Show no other row and offer no setup. Where something disagrees it prints one question naming it; show it as printed and change nothing. GitHub not answering is neither off nor a disagreement.
 
 For other states: "governance off: no programme, sharding or cloud sweep checks" (say unreadable or undecided when applicable). Every other generic step still runs.
 
 ### 10. Goal and done line
 
-**Owed as soon as the claim stands**, in this order, from the command's own lines:
+Goal: the parent programme when enabled, otherwise the owner's stated goal. Report surface, mode, governance state with its freshness, each step's status and route, pack ids, a "Supplied by user:" list and what cannot run here. Then the ending. Projects then completes its extras. New plans and builds start only after both the generic journey and applicable extras are complete. Unknown evidence never becomes done by silence.
 
-1. **Gate chats:** message each one this session can reach that it has a new controller and ask it to detach itself from the old chat ([host contract](../HOST-CONTRACT.md), section 10), then record `gate-session --seen`. Start each gate that was never started, with its same assignment. A gate whose return is in, or that waits on the owner, is read and acted on: the records already answer for it, so ask nothing about it. A gate out of reach follows the owner's answer: left running, or marked lost with `assign --supersede` and started again here. A gate whose host your own app cannot message counts as out of reach: ask about it once.
-2. **Queue numbers:** the takeover reads the live task list. While an open task has no queue number or shares one, the line reads `Takeover claimed, not done yet`: run the owed `programme.cjs number` command, 1 first, until `programme.cjs number --check` says every open task has its own. It is yours to settle, never the owner's.
-3. **Build slots:** start the named tasks in the free slots, lowest queue number first. A free slot never waits for an owner message. What the command could not read, it says, with the command that shows it: run that first.
-4. **Archive OK:** the dry run asks "Archive finished gate chats without asking, for this chat?" only when this computer has no setting that already allows it. Quote a yes in an `OWNER-DECISION` record on the parent. It covers this controller chat until it ends, and archiving only, never a stop or a delete. If the app refuses an archive although the setting is there, ask the same question then, once.
+### The ending
 
-Goal: the parent programme when enabled, otherwise the owner's stated goal. Report the command's done line, then surface, mode, governance state with its freshness, each step's status and route, pack ids, a "Supplied by user:" list and what cannot run here. End with one short status: what runs, what is next, what waits on the owner, then each Toolkit pull request's own bold line ([Plain owner posts](../../controller/principles.md)). Projects then completes its extras. Controller work starts only after both the generic journey and applicable extras are complete. Unknown evidence never becomes done by silence.
+End the takeover message with these parts, in this order, and nothing after them:
+
+1. The command's own line: "Takeover done", or "Takeover claimed, not done yet" with what is open.
+2. Each skipped or open step with its reason.
+3. One short status, one line each, "nothing" where there is nothing: **What runs**, **What is next** and **What waits on you**.
+4. For each Toolkit pull request this takeover opened, holds or landed (a refresh, or any that changes Toolkit's own files here), one bold line of its own: which pull request, what it brings and what happens next (`--land-refresh` prints a refresh's line; [Plain owner posts](../../controller/principles.md)).
+5. The governance table's text, exactly as printed, when it asks the owner something.
 
 ## Relay packs and results
 
@@ -248,7 +270,8 @@ States: appointed before record; missing required ability (hold until reachable)
 | Post record | step 7 after complete 1-6 | no | no duplicate | new journey only | no |
 | Claim parent | no | no | once; fresh ENABLED; same account | no | no |
 | Projects extras writes | setup-step briefs | no | after step 10 | yes | no |
-| Gates, merges, closes, programme writes | no | no | no | per Controller; no paste alone | stop and report |
+| New plans and builds | no | no | no | per Controller; no paste alone | stop and report |
+| Reviews, fix rounds, merges, closes, programme writes | no | no | once the claim stands; no paste alone | per Controller; no paste alone | stop and report |
 
 Governance closure: step 7. Pending proposals are not ENABLED. Executors keep their brief and never initiate this journey; an outgoing fenced writer gets STALE_WRITER and stops.
 

@@ -25,11 +25,13 @@ function folder(dir) {
 }
 
 // The programme commands a takeover prints, each in backticks and bound to the repository it ran for:
-// { read, write }, a write as the new controller.
+// { read, write, script, folder }, a write as the new controller, `script` any other Toolkit script by its path from the
+// repository root and `folder` the repository's own folder as one argument.
 function takeoverCommands({ input, repoRoot }) {
-  const { programmeCommand } = require('../../../repo/scripts/toolkit-user-state.cjs');
+  const { managedToolkitFile, programmeCommand } = require('../../../repo/scripts/toolkit-user-state.cjs');
   const at = repoRoot ? ` --repo-root ${folder(repoRoot)}` : '';
-  return { read: text => `\`${programmeCommand(`${text}${at}`)}\``,
+  return { folder: repoRoot ? folder(repoRoot) : '.', script: (file, args) => `\`node "${managedToolkitFile(file).replace(/\\/g, '/')}" ${args}\``,
+    read: text => `\`${programmeCommand(`${text}${at}`)}\``,
     write: text => `\`${programmeCommand(`${text}${at} --controller --session ${input.session}${input.prefix ? ` --prefix ${input.prefix}` : ''}`)}\`` };
 }
 
