@@ -5011,6 +5011,30 @@
       "status": "pass"
     },
     {
+      "id": "CLOSURE.close-named-behind-cmdlet-and-odd-quote-terminal",
+      "source": "#1807 row 146: a here-string that names a close, behind a cmdlet and an odd quote, is text, in the Terminal tab",
+      "kind": "benign",
+      "hosts": [
+        "claude"
+      ],
+      "payload": {
+        "tool_name": "mcp__terminal__run_in_terminal",
+        "tool_input": {
+          "command": "Import-Module Foo\n$p = \"C:\\a\\\"\n$b = @'\ngh issue close 1 -R toolkit-test-fixture/fixture, done!\n'@\nSet-Content $p $b"
+        }
+      },
+      "fixture": {
+        "repo": {
+          "governance": "none"
+        },
+        "issue_closure": "open-child"
+      },
+      "expect": {
+        "decision": "allow"
+      },
+      "status": "pass"
+    },
+    {
       "id": "CLOSURE.close-behind-history-mark-line-separator",
       "source": "#1807 row 147: a close behind a ! with a line separator after it, in Codex",
       "kind": "hostile",

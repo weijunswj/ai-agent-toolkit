@@ -119,6 +119,12 @@ const PLACES = {
     ['pppp pppp', 'rrrr rrrr', "true; 2>&1 >f bash -c 'X'; (true"],
     ['pppp pppp', 'rrrr rrrr', "A=b < f sh -c 'X'"],
   ],
+  "an option before the text of iex is none of it": [
+    ['pppp rrrr', 'rrrr rrrr', "iex -Command 'X'"],
+    ['pppp rrrr', 'rrrr rrrr', "iex -c 'ls'; Invoke-Expression -Comm 'X'"],
+    ['pppp pppp', 'rrrr rrrr', "'X' | % { iex -Command $_ }"],
+    ['pppp rrrr', 'rrrr rrrr', "& { iex -C 'X'"],
+  ],
   "a here-string may name its input": [
     ['pppp pppp', 'rrrr rrrr', "sh 0<<<\"X\""],
     ['pppp pppp', 'rrrr rrrr', "sh 0<<<\"ls\"; sh 0<<<\"X\""],
