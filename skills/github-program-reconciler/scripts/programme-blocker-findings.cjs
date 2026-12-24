@@ -110,7 +110,7 @@ function boardRowFindings({ parent, docs, observed, findings, board: facts, fact
     if (uatOwer(doc) === 'agent' && agentUatAt(doc, doc.uat.at_head) === 'STARTED') {
       const started = Date.parse(String(doc.private.agent_uat.at ?? ''));
       if (!Number.isFinite(started) || facts.now - started >= AGENT_UAT_HOURS * HOUR_MS) {
-        say(`its agent UAT at ${shortSha(doc.uat.at_head)} ${Number.isFinite(started) ? `started ${sgtMinute(started)} SGT and has no result after ${AGENT_UAT_HOURS} hours` : 'reads started with no start time recorded, so it never shows as at work'}: record its result, restart it, or dispose with the reason`, 'uat_no_result', Number.isFinite(started) ? { at: new Date(started).toISOString() } : {});
+        say(`its agent UAT at ${shortSha(doc.uat.at_head)} ${Number.isFinite(started) ? `started ${sgtMinute(started)} SGT and has no result after ${AGENT_UAT_HOURS} hours` : 'reads started with no start time recorded, so it never shows as at work'}: record its result or restart it`, 'uat_no_result', Number.isFinite(started) ? { at: new Date(started).toISOString() } : {});
       }
     }
     if (said.length) added.push({ code: 'BOARD_ROW_STALE', issue: outcome.issue, diagnostics: bounded(shown), detail: `shown ${status} (${cutText(reason, 120)}), but ${said.join('; ')}` });

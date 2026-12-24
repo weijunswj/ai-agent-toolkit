@@ -994,11 +994,14 @@ function cacheGateEnds(context, issue, doc, deps = {}) {
 }
 
 const TERMINAL = ['DONE', 'RETIRED'];
+const installedToolkit = (context, deps) => require('../../../repo/scripts/toolkit-claude-account-copy.cjs').installedToolkitVersion(deps.environment || process.env, context.version || '');
 
-// The owner records a dispose may name (programme-blockers.cjs ownerSince), read from GitHub only when one is.
-function ownerFacts(context) {
+// What an answer is checked against, read from GitHub only when a rule asks: the owner records a dispose names and the
+// facts a task's blockers name, the Toolkit version being the installed one, as at turn end.
+function answerFacts(context, deps) {
+  const request = (...args) => context.transport.request(...args), repository = context.repository;
   const reader = new state.ProgrammeGraphReader({ transport: context.transport, repository: context.repository });
-  return new (require('./programme-blockers.cjs').BlockerFacts)({ request: (...args) => context.transport.request(...args), repository: context.repository,
+  return new (require('./programme-blockers.cjs').BlockerFacts)({ request, repository, version: () => installedToolkit(context, deps) || null, pageRows: require('./programme-moved-rows.cjs').rowReader({ request, repository }),
     prefix: context.binding.record_prefix, history: require('./decision-history.cjs'), readComments: n => reader.comments(n) });
 }
 
@@ -1010,10 +1013,11 @@ function answer(args, context, deps, answerState) {
   if (!state.isHolder(parentDoc, writer)) {
     throw new ProgrammeError('ROLE_REFUSED', `Only the session holding the parent document of #${context.binding.parent_issue} answers an attention finding; ${state.parentRefusal(parentDoc)}`);
   }
-  const facts = ownerFacts(context);
+  const facts = answerFacts(context, deps), { recheck } = require('./programme-blockers.cjs'), { compareVersions } = require('../../../repo/scripts/toolkit-version.cjs');
   const result = context.store.mutate('parent', context.binding.parent_issue, { writer,
     change: doc => state.answerFinding(doc, { id: args.finding, state: answerState, reason: args.reason || null, next: args.next || null, due: args.due || null, owner: Boolean(args.owner), now: nowText(deps),
-      readChild: issue => context.store.read('child', issue).doc, ownerSince: (...named) => facts.ownerSince(...named), facts: state.factsReady(context.binding) }) });
+      readChild: issue => context.store.read('child', issue).doc, ownerSince: (...named) => facts.ownerSince(...named),
+      checkBlockers: child => recheck(child.blockers, facts, compareVersions, { issue: child.issue, parent: context.binding.parent_issue }).entries, facts: state.factsReady(context.binding) }) });
   if (!deps.rehearsal) cacheAttention(context, result.doc, true, deps);
   const entry = (result.doc?.attention || []).find(item => item.id === args.finding);
   const drawn = result.doc ? paint(context, deps, painter => painter.paintAttention({ parentDoc: result.doc, finding: entry })) : null;
@@ -1723,8 +1727,7 @@ const commands = {
       reader: new state.ProgrammeGraphReader({ transport: context.transport, repository: context.repository }), history: require('./decision-history.cjs'),
       rows: require('./programme-child-rows.cjs'), isBot: require('./decision-trace-audit.cjs').isBot, binding: { ...context.binding, repository: context.repository }, now: () => nowText(deps) });
     if (args['turn-end']) {
-      const installed = require('../../../repo/scripts/toolkit-claude-account-copy.cjs').installedToolkitVersion(deps.environment || process.env, context.version || '');
-      return reader.turnEnd({ installedVersion: installed });
+      return reader.turnEnd({ installedVersion: installedToolkit(context, deps) });
     }
     return reader.read({ issues: args.issues || null });
   },

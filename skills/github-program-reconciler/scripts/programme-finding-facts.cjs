@@ -34,6 +34,34 @@ const ROW_REASONS = {
 const rowEntry = entry => shaped(entry, { pr: isNumber, why: why => Object.hasOwn(ROW_REASONS, why) }, { rows: rows => listOf(rows, isNumber, ROWS_LIMIT), more: isNumber })
   && (entry.why === 'unlined') === (entry.rows === undefined);
 
+// Beside them, once every copy the binding allows reads it (NOT_COUNTED_READERS_SINCE): `notes`, a comment with a rows line
+// that was found but not counted for a pull request, { pr, why, url }, its link and never its words (#1808 row 286), with the
+// record ID series that counts (`series`, the binding's prefix) where the reason is its ID; and
+// `comments`, 'unread' when the last pass could not read the task's comments.
+const NOT_COUNTED = {
+  author: () => 'its author is a bot or an account that cannot write here',
+  early: () => 'it was made before the merge',
+  untagged: ({ series }) => `it has no record ID of the series that counts here, \`${series}<number>\` (a tag on its first line, \`---\` under it, then the ID and the text)`,
+  other_series: ({ series }) => `it holds only a record ID of another series, and only \`${series}<number>\` counts here`,
+  above: () => 'its record ID stands in the tag line above the `---`, where none is read: it belongs in the text under it',
+  several: () => 'it names more than one pull request',
+  unnamed: ({ pr }) => `it does not name the pull request as \`PR #${pr}\``,
+  unreadable: ({ pr }) => `its rows line for PR #${pr} does not read as one`,
+};
+const COMMENT_URL = /^https:\/\/github\.com\/[A-Za-z0-9_-]{1,39}\/[A-Za-z0-9._-]{1,100}\/issues\/[1-9][0-9]{0,8}#issuecomment-[1-9][0-9]{0,15}$/;
+const ID_REASONS = Object.freeze(['untagged', 'other_series', 'above']);
+const isNote = note => shaped(note, { pr: isNumber, why: why => Object.hasOwn(NOT_COUNTED, why), url: url => typeof url === 'string' && COMMENT_URL.test(url) },
+  { series: series => typeof series === 'string' && /^[A-Za-z0-9._-]{1,40}$/.test(series) }) && ID_REASONS.includes(note.why) === (note.series !== undefined);
+const UNREAD_COMMENTS = "the task's comments could not be read last time, so whether one records its rows is not known";
+const noteTexts = value => [...(value.notes || []).map(note => `a comment with a rows line was found but not counted for PR #${note.pr}, since ${NOT_COUNTED[note.why](note)}: ${note.url}`),
+  ...(value.comments ? [UNREAD_COMMENTS] : [])];
+// The same facts without either, for a binding below that release: `value` itself when it holds neither.
+function withoutNotes(value) {
+  if (!value?.notes && !value?.comments) return value;
+  const { notes, comments, ...rest } = value;
+  return rest;
+}
+
 // BOARD_ROW_STALE, one entry per contradiction: { why, number?, at? }.
 const BOARD_REASONS = {
   blocked_task_closed: ({ number }) => `it is shown blocked on task #${number}, which closed`,
@@ -70,7 +98,8 @@ const GATE_REASONS = {
 const listText = (reasons, value) => [...value.list.map(entry => reasons[entry.why](entry)), ...(value.more ? [`and ${value.more} more`] : [])].join('; ');
 const slice = job => (job ? ` (slice ${job})` : '');
 const KINDS = {
-  ROWS_UNTICKED: { valid: value => shaped(value, { list: list => listOf(list, rowEntry, FACTS_LIMIT) }, { more: isNumber }), text: value => listText(ROW_REASONS, value),
+  ROWS_UNTICKED: { valid: value => shaped(value, { list: list => listOf(list, rowEntry, FACTS_LIMIT) }, { more: isNumber, notes: notes => listOf(notes, isNote, FACTS_LIMIT), comments: said => said === 'unread' }),
+    text: value => [listText(ROW_REASONS, value), ...noteTexts(value)].join('; '),
     same: (a, b) => a.list.some(x => b.list.some(y => x.pr === y.pr && (x.rows || [0]).some(row => (y.rows || [0]).includes(row)))) },
   BOARD_ROW_STALE: { valid: value => shaped(value, { list: list => listOf(list, boardEntry, FACTS_LIMIT) }, { more: isNumber }), text: value => listText(BOARD_REASONS, value),
     same: (a, b) => a.list.some(x => b.list.some(y => x.why === y.why && x.number === y.number && x.at === y.at)) },
@@ -81,6 +110,13 @@ const KINDS = {
     text: value => `PR #${value.pr}${slice(value.job)} merged and the gate's session is closed, but the gate was not retired: ${GATE_REASONS[value.why]}`, same: () => true },
 };
 const FACT_CODES = Object.freeze(Object.keys(KINDS));
+// Whether two details of one finding are about the same thing. Of the codes whose details are kept elsewhere
+// (validateParent), only a queue number names the tasks it is about; the others count or describe the one thing the
+// finding's own id names (a page's size, why it is not frozen), so any two of them are about the same.
+const queueTasks = ({ missing, shared }) => [...missing, ...shared.flatMap(({ issues }) => issues)];
+const SAME_CAUSE = { ...Object.fromEntries(Object.entries(KINDS).map(([code, { same }]) => [code, same])),
+  QUEUE_NUMBER_DUE: (a, b) => queueTasks(a).some(issue => queueTasks(b).includes(issue)) };
+const sameCause = (code, a, b) => !a || !b || !Object.hasOwn(SAME_CAUSE, code) || SAME_CAUSE[code](a, b);
 
 const factsValid = (code, value) => Object.hasOwn(KINDS, code) && KINDS[code].valid(value);
 // A finding's stored facts in words, null when it keeps none.
@@ -120,8 +156,7 @@ const noteResolved = entry => withHistory(entry, { ...entry.history, answered: a
 // answered it, it dropped out for at most RETURN_HOURS and nothing newer (`event`, or a fact dated `since`) brought it back.
 function noteReopened(entry, { now, event, since, facts, why, at, pr }) {
   const back = entry.history?.since;
-  const same = !facts || !entry.diagnostics || KINDS[entry.code].same(entry.diagnostics, facts);
-  if (back && !event && same && !(Date.parse(since) > Date.parse(back)) && Date.parse(now) - Date.parse(entry.changed_at) <= RETURN_HOURS * HOUR_MS) {
+  if (back && !event && sameCause(entry.code, entry.diagnostics, facts) && !(Date.parse(since) > Date.parse(back)) && Date.parse(now) - Date.parse(entry.changed_at) <= RETURN_HOURS * HOUR_MS) {
     withHistory(entry, { ...entry.history, since: null });
     return back;
   }
@@ -141,4 +176,4 @@ const raisedFor = entry => [factsText(entry), historyText(entry)].filter(Boolean
 // The same for a listed finding's JSON: { raised_for?, history? }.
 const listed = entry => ({ ...(raisedFor(entry) ? { raised_for: raisedFor(entry) } : {}), ...(entry.history ? { history: entry.history } : {}) });
 
-module.exports = Object.freeze({ FACT_CODES, FACTS_LIMIT, ROWS_LIMIT, RETURN_HOURS, bounded, factsText, factsValid, historyValid, listed, noteAnswer, noteReopened, noteResolved, raisedFor });
+module.exports = Object.freeze({ FACT_CODES, ID_REASONS, FACTS_LIMIT, ROWS_LIMIT, RETURN_HOURS, UNREAD_COMMENTS, bounded, factsText, factsValid, historyValid, listed, noteAnswer, noteReopened, noteResolved, raisedFor, withoutNotes });
