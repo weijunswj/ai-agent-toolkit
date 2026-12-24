@@ -848,7 +848,7 @@ function checkLimit(event, input) {
   if (event !== 'PreToolUse' || !STATE_CHANGING_TOOLS.test(String(input.tool_name || ''))) return () => {};
   try {
     const { lateRefusal, timeLimit } = require('./toolkit-claude-time-limit.cjs');
-    return timeLimit({ ms: CHECK_MS, answer: lateRefusal('Toolkit governance check', CHECK_MS) });
+    return timeLimit({ ms: CHECK_MS, answer: lateRefusal('Toolkit\'s governance check', CHECK_MS) });
   } catch { return () => {}; }
 }
 

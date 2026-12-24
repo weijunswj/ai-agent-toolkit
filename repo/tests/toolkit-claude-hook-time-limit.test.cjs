@@ -97,7 +97,7 @@ test('red-first (#1808 row 90): each of those hooks is named by words that say w
 const STUCK = {
   'toolkit-claude-env-edit-hook.cjs': [{ tool_name: 'Read', tool_input: { file_path: '/x/notes.md' } }, 'input', '88500', 90, 'Toolkit env folder check', 'call'],
   'toolkit-claude-agent-hook.cjs': [{ tool_name: 'Agent', tool_input: { prompt: 'Look.', subagent_type: 'Explore' } }, 'toolkit-governed-repo.cjs', '88500', 90, 'Toolkit agent launch check', 'launch'],
-  'toolkit-governance-hook.cjs': [{ tool_name: 'Bash', tool_input: { command: 'ls' } }, 'toolkit-governance-gate.cjs', '103500', 105, 'Toolkit governance check', 'call'],
+  'toolkit-governance-hook.cjs': [{ tool_name: 'Bash', tool_input: { command: 'ls' } }, 'toolkit-governance-gate.cjs', '103500', 105, 'Toolkit\'s governance check', 'call'],
 };
 test('red-first (#1808 row 90): a check that starts and never ends says in its own words that time ran out and to run the call again', async () => {
   await Promise.all(Object.entries(STUCK).map(async ([script, [input, step, late, seconds, name, again]]) => {
