@@ -38,6 +38,19 @@ class RowRecords {
     Object.assign(this, { issue, rows, repository, prefix, comments: [...comments].sort(oldestFirst), writers: new Set(writerComments(comments)) });
     this.records = entriesFromComments(issue, this.comments.filter(comment => this.writers.has(comment)), { repo: repository, prefix }).entries.filter(entry => entry.record);
     this.recorded = new Set(this.records.map(entry => entry.id));
+    this.read = new Map();
+  }
+
+  // The rows lines of a comment for this task, each { parsed }: the plain ones, else one that does not read (`marked`) where
+  // a person sees such a line behind marks that keep it from being read as one (#1808 row 303).
+  lines(comment) {
+    if (!this.read.has(comment)) {
+      const { text } = splitTag(comment.body);
+      const plain = this.rows.rowsLines(text).map(line => ({ parsed: this.rows.parseRowsLine(line, { record: true }), task: /^Rows(?:\s*#?(\d+))?\s*:/.exec(line) }))
+        .filter(({ parsed, task }) => (parsed ? [null, this.issue].includes(parsed.task) : task && [undefined, String(this.issue)].includes(task[1])));
+      this.read.set(comment, plain.length || !this.rows.drawsRowsLine(text, this.issue) ? plain : [{ parsed: null, marked: true }]);
+    }
+    return this.read.get(comment);
   }
 
   // The newest record that counts for a merged pull request ({ number, merged_at }): { entry, claim }, or null. A record
@@ -51,13 +64,15 @@ class RowRecords {
 
   // The newest comment with a rows line for this task and that pull request that is not counted, and the one reason:
   // { pr, why, url, series? }, or null with none, or with a counted record after it. One that names the pull request comes before one
-  // that names none, and one from an account that can write here before any other's, so neither is hidden.
+  // that names none, one from an account that can write here before any other's, and a plain line before a marked one, so
+  // none is hidden.
   passedOver(pr) {
     const counted = this.newest(pr)?.entry;
     const found = this.comments.filter(comment => !counted || oldestFirst(comment, counted) > 0)
       .map(comment => ({ comment, why: this.reason(comment, pr) })).filter(entry => entry.why);
     const own = found.filter(entry => entry.why !== 'author');
-    const last = own.filter(entry => this.about(entry.comment, pr) === 'this').at(-1) || own.at(-1) || found.at(-1);
+    const newest = list => list.filter(entry => !this.lines(entry.comment)[0].marked).at(-1) || list.at(-1);
+    const last = newest(own.filter(entry => this.about(entry.comment, pr) === 'this')) || newest(own) || newest(found);
     return last ? { pr: pr.number, why: last.why, url: `https://github.com/${this.repository}/issues/${this.issue}#issuecomment-${last.comment.id}`, ...(facts.ID_REASONS.includes(last.why) ? { series: this.prefix } : {}) } : null;
   }
 
@@ -77,9 +92,7 @@ class RowRecords {
   // at all is said only when it reads as a claim made since the merge: a row dropped or moved needs none named.
   reason(comment, pr) {
     if (isArchiveComment(comment.body) || String(comment.body ?? '').includes(INDEX_COMMENT_MARKER)) return null;
-    const { text } = splitTag(comment.body), tag = commentTagLabel(comment.body);
-    const lines = this.rows.rowsLines(text).map(line => ({ parsed: this.rows.parseRowsLine(line, { record: true }), task: /^Rows(?:\s*#?(\d+))?\s*:/.exec(line) }))
-      .filter(({ parsed, task }) => (parsed ? [null, this.issue].includes(parsed.task) : task && [undefined, String(this.issue)].includes(task[1])));
+    const { text } = splitTag(comment.body), tag = commentTagLabel(comment.body), lines = this.lines(comment);
     if (!lines.length) return null;
     const named = new Set([...text.matchAll(/\bPR #(\d+)\b/g)].map(match => Number(match[1])));
     const about = this.about(comment, pr), writer = this.writers.has(comment) && !isBot(comment), early = time(comment.created_at) < time(pr.merged_at);

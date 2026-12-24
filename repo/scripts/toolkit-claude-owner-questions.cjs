@@ -1,18 +1,20 @@
 'use strict';
 
-// Where Claude Code meets the list of questions the owner has not answered (toolkit-owner-questions.cjs): what a
-// turn asked, in its text and in the app's end-of-turn box, read from the transcript; the turn end as the owed check
-// shows it (toolkit-owed-check-hook.cjs); and the prompt hook's line (toolkit-governance-hook.cjs). The scripts that
-// call it hand over what it needs of them, so it requires neither.
+// Where Claude Code meets the two lists of what waits on the owner, the questions they have not answered
+// (toolkit-owner-questions.cjs) and the steps they have not done (toolkit-owner-steps.cjs): what a turn asked, in its
+// text and in the app's end-of-turn box, read from the transcript; the turn end as the owed check shows it
+// (toolkit-owed-check-hook.cjs); and the prompt hook's lines (toolkit-governance-hook.cjs). The scripts that call it
+// hand over what it needs of them, so it requires neither.
 
 const { NAME_MAX, OwnerQuestions, answerShaped, lineOf, notKept, questionsIn, replyContext, shaped, unreadContext, unshaped } = require('./toolkit-owner-questions.cjs');
+const ownerSteps = require('./toolkit-owner-steps.cjs');
 const { turnOpening } = require('./toolkit-message-sender.cjs');
 
 // The end-of-turn box is the turn's last call, so the transcript's end holds it.
 const TAIL_BYTES = 256 * 1024;
 const LINES_MAX = 12;
-// What the owner's question lines may take of the host's 10,000-character hook text, leaving room for the other
-// owner lines.
+// What the owner's question and step lines may take of the host's 10,000-character hook text, leaving room for the
+// other owner lines.
 const LINES_BYTES = 7000;
 
 // This chat's own rows at the end of its transcript, or null when it cannot be read.
@@ -33,6 +35,7 @@ function lastTurn(rows, { atPrompt = false } = {}) {
   return found;
 }
 
+const faultOf = error => String(error?.code || error?.name || 'error').slice(0, 40);
 const timeOf = row => Date.parse(row.timestamp) || 0;
 const stopRow = row => row.type === 'attachment' && row.attachment?.type === 'hook_blocking_error' && row.attachment.hookEvent === 'Stop';
 
@@ -81,34 +84,66 @@ function turnEnd({ input, repository, sessionId, needsYou, deps }) {
     ];
     return { ...found, unkept, notes: notes.map(text => ({ kind: 'questions', text })) };
   } catch (error) {
-    return { open: [], missing: [], notes: [{ kind: 'questions', text: `the list of questions the owner has not answered could not be read (${String(error?.code || error?.name || 'error').slice(0, 40)})` }] };
+    return { open: [], missing: [], notes: [{ kind: 'questions', text: `the list of questions the owner has not answered could not be read (${faultOf(error)})` }] };
   }
 }
 
-// The owner's lines (toolkit-claude-hook-route.cjs OWNER_STEPS `answer`), oldest first: the newest questions, 12 at
-// most and within LINES_BYTES, one line each, and the older ones counted.
-function ownerLines(entries) {
+// The owner's steps at a turn end, as OwnerSteps.atTurnEnd gives them, with `items` for the owed check's list and
+// `notes` for the controller: the steps this reply names join the list before anything is printed. `held` is the
+// owner steps programme state holds, which keep their own record.
+const NO_STEPS = Object.freeze({ open: [], waiting: [], missing: [], items: [], notes: [] });
+function stepsEnd({ input, repository, needsYou, held, deps }) {
+  try {
+    const steps = ownerSteps.OwnerSteps.of(repository, deps);
+    const found = steps.atTurnEnd({ reply: input.last_assistant_message, held, needsYou });
+    const notes = [
+      ...(found.unread.length ? [`${found.unread.join(', ')} of the owner's steps that are not done could not be read in ${steps.folder}`] : []),
+      ...found.failed.map(({ step, why }) => `this step of the owner's could not be kept in ${steps.folder} (${why}): "${step.slice(0, NAME_MAX)}"`),
+    ];
+    return { ...found, items: steps.waitedItems(found.waiting), notes: notes.map(text => ({ kind: 'steps', text })) };
+  } catch (error) {
+    return { ...NO_STEPS, notes: [{ kind: 'steps', text: `the list of the owner's steps that are not done could not be read (${faultOf(error)})` }] };
+  }
+}
+
+// The newest of `texts` that fit in `lines` lines and `bytes` bytes, oldest first, with what they took.
+function newestFit(texts, { lines, bytes }) {
   const shown = [];
-  let bytes = 0;
-  for (const entry of [...entries].reverse()) {
-    const line = lineOf(entry);
-    if (shown.length === LINES_MAX || bytes + Buffer.byteLength(line) + 1 > LINES_BYTES) break;
-    shown.unshift(line);
-    bytes += Buffer.byteLength(line) + 1;
+  let took = 0;
+  for (const text of [...texts].reverse()) {
+    const size = Buffer.byteLength(text) + 1;
+    if (shown.length === lines || took + size > bytes) break;
+    shown.unshift(text);
+    took += size;
   }
-  const more = entries.length - shown.length;
-  return [...shown, ...(more ? [`${more} more open questions; the controller lists them.`] : [])].map(text => ({ step: 'answer', text }));
+  return { shown, bytes: took };
 }
 
-// The prompt hook's line for a message that reaches a controller's chat, or ''. A chat is a controller's when the
+// The owner's lines (toolkit-claude-hook-route.cjs OWNER_STEPS `do` and `answer`), oldest first: the newest steps,
+// then the newest questions, one line each and LINES_MAX and LINES_BYTES in all, with the older of each counted. Half
+// the room is kept for the steps while there are any, so neither list crowds the other out.
+function ownerLines(questions, steps = []) {
+  const asks = questions.map(lineOf);
+  const dos = steps.map(entry => `Waiting on you: ${ownerSteps.lineOf(entry)}`);
+  const half = newestFit(dos, { lines: LINES_MAX / 2, bytes: LINES_BYTES / 2 });
+  const answer = newestFit(asks, { lines: LINES_MAX - half.shown.length, bytes: LINES_BYTES - half.bytes });
+  const own = newestFit(dos, { lines: LINES_MAX - answer.shown.length, bytes: LINES_BYTES - answer.bytes });
+  const more = { own: dos.length - own.shown.length, answer: asks.length - answer.shown.length };
+  return [
+    ...[...own.shown, ...(more.own ? [`Waiting on you: ${more.own} more of your own steps; the controller lists them.`] : [])].map(text => ({ step: 'do', text })),
+    ...[...answer.shown, ...(more.answer ? [`${more.answer} more open questions; the controller lists them.`] : [])].map(text => ({ step: 'answer', text })),
+  ];
+}
+
+// The prompt hook's lines for a message that reaches a controller's chat, or ''. A chat is a controller's when the
 // turn-end check keeps a memory of it. Who sent the message is not known yet: the app writes its record after this
 // hook (toolkit-message-sender.cjs), so each line says "if the owner sent this". Beside the list it reads this chat's
 // last turn, so a question asked there counts as open even when the list never got it. `room` false is a hook with
 // too little time left to read the list: a message that is only letters, in a controller's chat, is told so, and any
 // other passes. `owedCheck()` gives that script, loaded only in a governed repository. Cost per message in a
-// controller's chat: one small file for each question kept, and one read of the transcript's end.
+// controller's chat: one small file for each question and step kept, and one read of the transcript's end.
 function promptContext(input, { governance = false, room = true, owedCheck, ...deps }) {
-  let questions;
+  let questions, steps;
   try {
     if (!require('../../skills/github-program-reconciler/scripts/programme-refresh-trigger.cjs').governedRoot(input.cwd)) return '';
     if (!room && !answerShaped(input.prompt)) return '';
@@ -116,7 +151,11 @@ function promptContext(input, { governance = false, room = true, owedCheck, ...d
     if (!owedCheck().controllersChat(input.session_id, deps)) return '';
     if (!room) return unreadContext('this computer ran out of time before the list could be read');
     questions = owedCheck().questionsHere(input.cwd, deps);
+    steps = owedCheck().stepsHere(input.cwd, deps);
   } catch { return ''; }
+  return [answerContext(input, questions, governance), stepsContext(steps)].filter(Boolean).join('\n');
+}
+function answerContext(input, questions, governance) {
   try {
     const list = questions.read();
     const end = chatEnd(input, input.session_id);
@@ -126,7 +165,11 @@ function promptContext(input, { governance = false, room = true, owedCheck, ...d
     // Not saved, it is only told once more.
     try { questions.told(list.open.filter(entry => entry.shown && !entry.shown.told)); } catch { /* told again */ }
     return context;
-  } catch (error) { return unreadContext(`the list could not be read (${String(error?.code || error?.name || 'error').slice(0, 40)})`); }
+  } catch (error) { return unreadContext(`the list could not be read (${faultOf(error)})`); }
+}
+function stepsContext(steps) {
+  try { return ownerSteps.replyContext(steps.read()); }
+  catch (error) { return `Toolkit owner steps: the list could not be read (${faultOf(error)}), so a step of the owner's may be open that is not named here.`; }
 }
 
-module.exports = Object.freeze({ boxQuestion, ownerLines, promptContext, turnEnd });
+module.exports = Object.freeze({ NO_STEPS, boxQuestion, ownerLines, promptContext, stepsEnd, turnEnd });

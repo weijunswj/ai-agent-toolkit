@@ -90,4 +90,16 @@ function mergeNote(child, facts) {
   return step?.chore === 'merge' ? `; ${step.text}` : '';
 }
 
-module.exports = Object.freeze({ onOwnLane, ownPrs, ownPrWait, ownOpenPr, openStep, prStep, mergeNote });
+// Pull requests read more than once (by a closing link, each cross reference, the open and the closed list), one entry
+// per number: the last read, but never an open one over a merged one, which only an older read can say. What the kept
+// copy did not read (a body, a title) stays from the other.
+function onePerNumber(entries) {
+  const byNumber = new Map();
+  for (const entry of entries) {
+    const other = byNumber.get(entry.number);
+    byNumber.set(entry.number, other?.state === 'MERGED' && entry.state !== 'MERGED' ? { ...entry, ...other } : { ...other, ...entry });
+  }
+  return [...byNumber.values()];
+}
+
+module.exports = Object.freeze({ onePerNumber, onOwnLane, ownPrs, ownPrWait, ownOpenPr, openStep, prStep, mergeNote });

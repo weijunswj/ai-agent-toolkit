@@ -173,7 +173,7 @@ function checkBlocker(text, facts, compare, own = {}) {
   if (wait.kind === 'pr' && fact.merged !== true && fact.closed === true) return { text, ...wait, result: 'dead', why: `PR #${wait.target} was closed unmerged` };
   const met = wait.kind === 'task' ? fact.state === 'closed' : wait.kind === 'pr' ? fact.merged === true
     : wait.kind === 'toolkit' ? compare(fact, wait.target) >= 0 : fact === true;
-  return { text, ...wait, result: met ? 'met' : 'unmet' };
+  return { text, ...wait, ...(wait.kind === 'toolkit' && !met ? { installed: fact } : {}), result: met ? 'met' : 'unmet' };
 }
 
 // One row of a task page as a blocker names it: { state, number?, why? }, read from the rows the closing check reads
@@ -328,17 +328,56 @@ function keptOpenProblem(entry, reason, parentIssue, ownerSince) {
   return found ? null : `#${wait.target} has no owner record (OWNER-DECISION or SCOPE-CONFIRMED, with a record ID of the programme's own series) since ${wait.after}${naming === null ? '' : ` that names #${naming}`}`;
 }
 
-// Why no blocker of task `issue` holds the work a finding waits for (#1808 row 285), or null when one does: a second
-// acknowledgement in a row, or a dispose while the fact still holds, puts that work off only for a wait a check reads as
-// not met yet. `entries` is what recheck read of its blockers, null when the check is missing and none for a task with no document.
-// A blocker that could not be read is said as that, never as met or as none.
-function putOffProblem(issue, entries) {
-  if (!entries) return `the blockers of #${issue} could not be read, so nothing was written: run the command again`;
-  if (entries.some(entry => entry.result === 'unmet')) return null;
-  const said = (result, what) => entries.filter(entry => entry.result === result).map(entry => `${entry.kind ? `its blocker "${waitPhrase(entry)}"` : 'a blocker of it in free words'} ${what}`);
-  const unread = said('unknown', 'could not be read, which says neither that it is met nor that it holds');
-  if (unread.length) return `${unread.join(' and ')}, so nothing was written: run the command again`;
-  return [...said('met', 'is met'), ...said('dead', 'can never be met'), ...said('lane', "is its lane's own wait"), ...said('unreadable', 'names nothing a check can read here')].join(' and ') || `#${issue} lists no blocker`;
+// Why no blocker of its task holds the work `finding` ({ code, issue, diagnostics }) waits for (#1808 rows 285 and 301),
+// or null when one does: a second acknowledgement in a row, or a dispose while the fact still holds, puts that work off
+// only for a wait a check reads as not met yet, that is near (farOff at `now`) and holds that very work (holdsWork).
+// `entries` is what recheck read of its blockers, null when the check is missing and none for a task with no document;
+// `left` what the task has left (splitWaits). One that could not be read is said as that, never as met or as none, and
+// only when reading it could change the answer.
+function putOffProblem(finding, entries, { left = {}, now }) {
+  if (!entries) return `the blockers of #${finding.issue} could not be read, so nothing was written: run the command again`;
+  const near = entries.filter(entry => ['unmet', 'unknown'].includes(entry.result) && !farOff(entry, now));
+  if (holdsWork(finding, near.filter(entry => entry.result === 'unmet'), left)) return null;
+  const said = (result, what, from = entries) => from.filter(entry => entry.result === result).map(entry => `${entry.kind ? `its blocker "${waitPhrase(entry)}"` : 'a blocker of it in free words'} ${typeof what === 'string' ? what : what(entry)}`);
+  if (holdsWork(finding, near, left)) return `${said('unknown', 'could not be read, which says neither that it is met nor that it holds', near).join(' and ')}, so nothing was written: run the command again`;
+  const little = entry => farOff(entry, now) || `holds only ${heldPhrase(entry.holds)}, and ${askedOf(finding, left, entry.holds)}`;
+  return [...said('met', 'is met'), ...said('dead', 'can never be met'), ...said('lane', "is its lane's own wait"), ...said('unreadable', 'names nothing a check can read here'), ...said('unmet', little), ...said('unknown', little)].join(' and ') || `#${finding.issue} lists no blocker`;
+}
+
+// Why a wait is too far off to put work off for, or null: an owner's day that does not come within the day an
+// acknowledgement lasts, or a release more than RELEASES_AHEAD past the installed one, or past the next major. The next
+// release after main counts though the installed copy is a few behind.
+const RELEASES_AHEAD = 10;
+function farOff(entry, now) {
+  if (entry.kind === 'owner') return entry.after > utcDay(new Date(now + 24 * 60 * 60 * 1000).toISOString()) ? 'waits for a day more than 24 hours away' : null;
+  if (entry.kind !== 'toolkit' || !entry.installed) return null;
+  const [wanted, installed] = [entry.target, entry.installed].map(version => version.split('.').map(Number));
+  const step = wanted.findIndex((part, index) => part !== installed[index]);
+  const far = wanted.some((part, index) => index >= step && part - (index === step ? installed[index] : 0) > (index ? RELEASES_AHEAD : 1));
+  return far ? `waits for a release far past the installed ${entry.installed}` : null;
+}
+
+// The rows a finding asks for, or null when it asks for more than rows, or does not name them all.
+function askedRows({ code, diagnostics }) {
+  if (code !== 'ROWS_UNTICKED' || !diagnostics?.list?.length || diagnostics.more || diagnostics.list.some(entry => !entry.rows?.length || entry.more)) return null;
+  return [...new Set(diagnostics.list.flatMap(entry => entry.rows))];
+}
+function askedOf(finding, left, holds) {
+  const rows = askedRows(finding);
+  if (rows) return `this finding asks for ${heldPhrase({ rows })}`;
+  const unnamed = left.open === 0 || !holds.rows ? '' : !left.rows ? ' (which rows are open is not known here until the next refresh)' : left.rows.includes(0) ? ' (an open row has no number a blocker can name)' : '';
+  return `this finding asks for more than that${unnamed}`;
+}
+
+// Whether these blockers hold the work a finding asks for: one that holds the whole task, or ones that hold a part and
+// between them every row it names, or every row still open with no agent test owed, or the owner's test when that is all
+// that is left. What is not known is never held: splitWaits guesses the other way, for builds.
+function holdsWork(finding, entries, left) {
+  if (entries.some(entry => !entry.holds)) return true;
+  const held = new Set(entries.flatMap(entry => entry.holds.rows || [])), covers = rows => Boolean(rows?.length) && rows.every(row => held.has(row));
+  if (covers(askedRows(finding))) return true;
+  if (left.agent !== false) return false;
+  return left.open === 0 ? finding.code !== 'ROWS_UNTICKED' && left.tested === false && entries.some(entry => entry.holds.owner_test) : covers(left.rows);
 }
 
 // The task's blockers, each with what a check reads in it (blockerWait; null for free text) and whether it

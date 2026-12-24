@@ -46,7 +46,7 @@ const NOT_COUNTED = {
   above: () => 'its record ID stands in the tag line above the `---`, where none is read: it belongs in the text under it',
   several: () => 'it names more than one pull request',
   unnamed: ({ pr }) => `it does not name the pull request as \`PR #${pr}\``,
-  unreadable: ({ pr }) => `its rows line for PR #${pr} does not read as one`,
+  unreadable: ({ pr }) => `its rows line for PR #${pr} does not read as one: write it on a line of its own with no marks around it, as \`Rows: 1, 2\` or \`Rows: none\``,
 };
 const COMMENT_URL = /^https:\/\/github\.com\/[A-Za-z0-9_-]{1,39}\/[A-Za-z0-9._-]{1,100}\/issues\/[1-9][0-9]{0,8}#issuecomment-[1-9][0-9]{0,15}$/;
 const ID_REASONS = Object.freeze(['untagged', 'other_series', 'above']);

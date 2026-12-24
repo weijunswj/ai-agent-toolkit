@@ -44,6 +44,7 @@ const LINES = {
   'close-ok': 'Waiting on you: your OK to close #7',
   'set-permissions': 'Toolkit permissions: 3 lines are missing. Say toolkit permissions for the one command that adds them.',
   'refresh-app-copy': require('../scripts/toolkit-claude-account-copy.cjs').accountCopyBehind('1.0.0', '1.1.0'),
+  do: 'Waiting on you: N3: Sign in to the store: open it and sign in.',
   answer: require('../scripts/toolkit-owner-questions.cjs').lineOf({ number: 12, question: 'Which store?', options: [{ letter: 'A', label: 'The old one' }, { letter: 'B', label: 'A new one' }] }),
   'next-message-starts': require('../scripts/toolkit-claude-waiting-launches.cjs').line([{ title: 'G1 #7' }, { title: 'G2 #8', fallback: true }]),
 };

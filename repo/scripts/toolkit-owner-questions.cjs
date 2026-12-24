@@ -14,8 +14,7 @@
 //
 // Where it lives: this computer's Toolkit user-state, beside the repository's gate-session records
 // (programme-attention-cache.cjs), so it outlives a compaction, a restart and a controller takeover here. A
-// takeover on another computer does not see it. One small file per question, Q<n>.json: a number is taken by
-// creating its file, so two chats never share one, and it is never used again while the list is kept.
+// takeover on another computer does not see it. One small file per question, Q<n>.json (toolkit-numbered-files.cjs).
 //
 // How a question gets in: `question add` (toolkit-owed-check-hook.cjs), or the turn-end check itself, which reads
 // the house-format questions of the reply that ends the turn (questionsIn) and the app's end-of-turn box
@@ -26,23 +25,17 @@
 // The turn-end check shows each open one until then (atTurnEnd), and the prompt hook tells the controller how the
 // owner's reply reads (replyContext): a bare letter counts only while exactly one question is open.
 
-const fs = require('node:fs');
-const os = require('node:os');
 const path = require('node:path');
-const { patiently } = require('./toolkit-owed-turn-end.cjs');
-const { ATX_HEADING, fenceStep, needsYouRest, numberedItem, replyLines } = require('./toolkit-owner-format.cjs');
+const { KEEP_MS, NumberedFiles } = require('./toolkit-numbered-files.cjs');
+const { ATX_HEADING, fenceStep, needsYouRest, numberedItem, replyLines } = require('./toolkit-needs-you-list.cjs');
 
 const SCHEMA = 'toolkit.owner-question.v1';
-const DAY_MS = 24 * 60 * 60 * 1000;
-// Closed questions go after this long, all but the newest number, which holds the count.
-const KEEP_MS = 30 * DAY_MS;
 // A question is kept and shown whole, never cut: two long ones that start alike would read as one.
 const TEXT_MAX = 1000;
 const LABEL_MAX = 300;
 // What the prompt line and the notes show of it.
 const NAME_MAX = 200;
 const LETTERS = 'ABCDEFGH';
-const FILE = /^Q([1-9]\d{0,6})\.json$/;
 
 const oneLine = text => String(text ?? '').replace(/[\s\x85]+/g, ' ').trim();
 const cut = (text, max) => { const line = oneLine(text); return line.length > max ? `${line.slice(0, max - 3).trimEnd()}...` : line; };
@@ -51,10 +44,11 @@ const wordsOf = text => oneLine(text).normalize('NFKC').toLowerCase().replace(/[
 // What two texts must share to be the same: all but case, spacing, code ticks and the mark they end with, since
 // other marks can be the whole difference ("C" and "C++").
 const textKey = text => oneLine(text).normalize('NFC').toLowerCase().replace(/`/g, '').replace(/[\s.!?:;,]+$/, '');
-const sameQuestion = (a, b) => textKey(a.question) === textKey(b.question) && a.options.length === b.options.length
+const sameWords = (a, b) => textKey(a) === textKey(b);
+const sameQuestion = (a, b) => sameWords(a.question, b.question) && a.options.length === b.options.length
   && a.options.every((option, index) => textKey(unmarked(option.label)) === textKey(unmarked(b.options[index].label)));
 // A question asked under a listed one's own label and in its own words: that one, whatever its choices say.
-const ownLabel = (entry, ask) => ask.number === entry.number && textKey(entry.question) === textKey(ask.question);
+const ownLabel = (entry, ask) => ask.number === entry.number && sameWords(entry.question, ask.question);
 const nameOf = number => `Q${number}`;
 const command = args => `node "${path.join(__dirname, 'toolkit-owed-check-hook.cjs')}" question ${args}`;
 const CLOSE_ANY = command('close Q<n> --answer "<the owner\'s words>"');
@@ -402,78 +396,22 @@ function questionsIn(message) {
 
 // ---- the list ----
 
+// What a question's file holds: its words and its choices, two or more while it is open.
+const wholeQuestion = value => typeof value.question === 'string' && Array.isArray(value.options) && (Boolean(value.closed_at) || value.options.length >= 2)
+  && value.options.every((option, index) => option?.letter === LETTERS[index] && typeof option.label === 'string');
+
 class OwnerQuestions {
-  #folder;
-  #nowMs;
-  // Tries left for busy files, shared by all the files one read or write touches, so a list whose files all stay
-  // busy costs about a second and not one for each.
-  #patience = null;
-  constructor({ folder, nowMs = Date.now() }) { this.#folder = folder; this.#nowMs = nowMs; }
+  #files;
+  constructor({ folder, nowMs = Date.now() }) { this.#files = new NumberedFiles({ folder, letter: 'Q', schema: SCHEMA, whole: wholeQuestion, nowMs }); }
 
   // The list of one repository on this computer; `deps.home` as in programme-attention-cache.cjs.
-  static of(repository, deps = {}) {
-    const { cacheFile } = require('../../skills/github-program-reconciler/scripts/programme-attention-cache.cjs');
-    const file = cacheFile(repository, { home: deps.home || os.homedir() });
-    if (!file) throw new Error('no repository to keep questions for');
-    return new OwnerQuestions({ folder: file.replace(/\.json$/, '.questions'), nowMs: deps.nowMs });
-  }
+  static of(repository, deps = {}) { return new OwnerQuestions({ folder: NumberedFiles.folderOf(repository, 'questions', deps.home), nowMs: deps.nowMs }); }
 
-  get folder() { return this.#folder; }
-  #file(number) { return path.join(this.#folder, `${nameOf(number)}.json`); }
-  // The numbers taken, highest first. A folder that is not there yet holds none; any other failure throws.
-  #numbers() {
-    let names;
-    try { names = patiently(() => fs.readdirSync(this.#folder), this.#patience); } catch (error) { if (error.code === 'ENOENT') return []; throw error; }
-    return names.map(name => Number(FILE.exec(name)?.[1])).filter(Number.isInteger).sort((a, b) => b - a);
-  }
-  // One question with its number; null when its file is gone. A file that cannot be read, or holds no question
-  // (code DAMAGED), throws.
-  #load(number) {
-    let text;
-    try { text = patiently(() => fs.readFileSync(this.#file(number), 'utf8'), this.#patience); } catch (error) { if (error.code === 'ENOENT') return null; throw error; }
-    let value = null;
-    try { value = JSON.parse(text); } catch { /* damaged, below */ }
-    const whole = value?.schema === SCHEMA && typeof value.question === 'string' && Array.isArray(value.options) && Number.isFinite(Date.parse(value.asked_at))
-      && (value.closed_at ? Number.isFinite(Date.parse(value.closed_at)) : value.options.length >= 2) && value.options.every((option, index) => option?.letter === LETTERS[index] && typeof option.label === 'string');
-    if (!whole) throw Object.assign(new Error('not a question'), { code: 'DAMAGED' });
-    return { ...value, number };
-  }
-  // Writes a question over its own file; a save that fails leaves nothing beside it.
-  #save({ number, ...value }) {
-    const beside = `${this.#file(number)}.${process.pid}.tmp`;
-    try {
-      fs.writeFileSync(beside, `${JSON.stringify(value)}\n`, { mode: 0o600 });
-      patiently(() => fs.renameSync(beside, this.#file(number)), this.#patience);
-    } catch (error) { fs.rmSync(beside, { force: true }); throw error; }
-    return { ...value, number };
-  }
-  // Takes the question's number by making its file; false when another chat has it. A write that fails part way
-  // gives the number back.
-  #take({ number, ...value }) {
-    let handle;
-    try { handle = patiently(() => fs.openSync(this.#file(number), 'wx', 0o600), this.#patience); } catch (error) { if (error.code === 'EEXIST') return false; throw error; }
-    try { fs.writeFileSync(handle, `${JSON.stringify(value)}\n`); } catch (error) {
-      fs.closeSync(handle);
-      fs.rmSync(this.#file(number), { force: true });
-      throw error;
-    }
-    fs.closeSync(handle);
-    return true;
-  }
+  get folder() { return this.#files.folder; }
 
   // { open, closed, unread }: the open and the closed questions, oldest first, and the labels of those that could
   // not be read, each of which may be open.
-  read() {
-    this.#patience = { tries: 25 };
-    const list = { open: [], closed: [], unread: [] };
-    for (const number of this.#numbers().reverse()) {
-      try {
-        const value = this.#load(number);
-        if (value) list[value.closed_at ? 'closed' : 'open'].push(value);
-      } catch { list.unread.push(nameOf(number)); }
-    }
-    return list;
-  }
+  read() { return this.#files.read(); }
 
   // Keeps a question and returns it with its number. The same question still open (sameQuestion) keeps the number it
   // has. A label it was asked under that is not its own is kept in `asked_as`, since the owner may answer by it.
@@ -483,17 +421,9 @@ class OwnerQuestions {
     const under = number => (label && label !== number ? [label] : []);
     if (same) {
       const asked = [...new Set([...(same.asked_as || []), ...under(same.number)])];
-      return asked.length > (same.asked_as || []).length ? this.#save({ ...same, asked_as: asked }) : same;
+      return asked.length > (same.asked_as || []).length ? this.#files.save({ ...same, asked_as: asked }) : same;
     }
-    fs.mkdirSync(this.#folder, { recursive: true });
-    const first = (this.#numbers()[0] || 0) + 1;
-    for (let number = first; number < first + 50; number += 1) {
-      const value = { schema: SCHEMA, question, options, asked_at: new Date(this.#nowMs).toISOString(), ...(under(number).length ? { asked_as: under(number) } : {}), number };
-      if (!this.#take(value)) continue;
-      this.#prune();
-      return value;
-    }
-    throw Object.assign(new Error('no number is free'), { code: 'EEXIST' });
+    return this.#files.add(number => ({ question, options, ...(under(number).length ? { asked_as: under(number) } : {}) }));
   }
 
   // Closes an open question; false when none has that number. The owner's answer, or why it is not needed, stays in
@@ -501,43 +431,19 @@ class OwnerQuestions {
   // (a question closed since it was asked is not asked again). A damaged file is closed too, so it does not count as
   // open for good.
   close(number) {
-    this.#patience = { tries: 25 };
-    let value;
-    try { value = this.#load(number); } catch (error) {
-      if (error.code !== 'DAMAGED') throw error;
-      value = { schema: SCHEMA, question: '', options: [], asked_at: new Date(this.#nowMs).toISOString(), number };
-    }
-    if (!value || value.closed_at) return false;
-    const { schema, question, options, asked_at: askedAt } = value;
-    this.#save({ schema, question, options, asked_at: askedAt, number, closed_at: new Date(this.#nowMs).toISOString() });
-    return true;
-  }
-
-  // Old closed questions, and a save cut off by a stopped program.
-  #prune() {
-    const remove = file => { try { fs.rmSync(file, { force: true }); } catch { /* the next one tries again */ } };
-    for (const number of this.#numbers().slice(1)) {
-      try {
-        const value = this.#load(number);
-        if (value?.closed_at && this.#nowMs - Date.parse(value.closed_at) > KEEP_MS) remove(this.#file(number));
-      } catch { /* not read: it may be open */ }
-    }
-    for (const name of fs.readdirSync(this.#folder).filter(entry => entry.endsWith('.tmp'))) {
-      const file = path.join(this.#folder, name);
-      try { if (this.#nowMs - fs.statSync(file).mtimeMs > DAY_MS) remove(file); } catch { /* gone already */ }
-    }
+    return this.#files.close(number, { kept: ({ question, options }) => ({ question, options }), blank: { question: '', options: [] } });
   }
 
   // Keeps what a reply showed of a listed question's choices (shownAs).
   #noteShown(entry, ask) {
     const shown = shownAs(entry, ask);
-    if (shown !== entry.shown) this.#save({ ...entry, shown });
+    if (shown !== entry.shown) this.#files.save({ ...entry, shown });
   }
   // The controller was told that these questions were shown with other choices, so it is told once.
   told(entries) {
     for (const { number, shown } of entries) {
-      const entry = this.#load(number);
-      if (entry && !entry.closed_at) this.#save({ ...entry, shown: { ...shown, told: true } });
+      const entry = this.#files.load(number);
+      if (entry && !entry.closed_at) this.#files.save({ ...entry, shown: { ...shown, told: true } });
     }
   }
 
