@@ -1,0 +1,226 @@
+'use strict';
+
+// The merge hold and the closing check give the same answer for the same shell text: what is printed into a shell, what stands behind
+// a quote or a bracket only one shell pairs that way, and a document that a shell is given by way of another one. Both take each reading of a
+// text from one place (textsRun, toolkit-shell-piped.cjs). The text is only ever read, never run.
+
+const assert = require('node:assert/strict');
+const fs = require('node:fs'); const os = require('node:os'); const path = require('node:path');
+const { spawnSync } = require('node:child_process');
+const test = require('node:test');
+const hold = require('../scripts/toolkit-merge-hold.cjs');
+const closure = require('../scripts/toolkit-issue-closure.cjs');
+const { textsRun } = require('../scripts/toolkit-shell-piped.cjs');
+const { attributionRefusal } = require('../scripts/toolkit-attribution-guard.cjs');
+
+const LAUNCH = 'claude -p merge'; const CLOSE = 'gh issue close 1 -R o/r';
+// Claude's Bash tool, its terminal tab, Codex's shell tool (neither says which shell runs the text) and Claude's PowerShell tool.
+const READERS = [['claude', 'Bash'], ['claude', 'mcp__terminal__run_in_terminal'], ['codex', 'Bash'], ['claude', 'PowerShell']];
+function context(t) {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'toolkit-oddtext-')); t.after(() => fs.rmSync(root, { recursive: true, force: true }));
+  const repo = path.join(root, 'a'); fs.mkdirSync(repo); const home = path.join(root, 'home');
+  for (const args of [['init', '-q', '-b', 'feature'], ['remote', 'add', 'origin', 'https://github.com/owner/a.git']]) assert.equal(spawnSync('git', args, { cwd: repo }).status, 0);
+  const remotes = path.join(repo, '.git', 'refs', 'remotes', 'origin'); fs.mkdirSync(remotes, { recursive: true });
+  fs.writeFileSync(path.join(remotes, 'main'), `${'6'.repeat(40)}\n`); fs.writeFileSync(path.join(remotes, 'HEAD'), 'ref: refs/remotes/origin/main\n');
+  require('./toolkit-governed-fixture-support.cjs').recordAbsent(repo, { home });
+  return { repo, options: { closureGuard: { checkPullRequest: () => ({ status: 'allowed' }) }, environment: {}, registryOptions: { registryPath: path.join(home, '.ai-agent-toolkit', 'user-state', 'repository-governance.v1.json'), testOnly: true, home } } };
+}
+const no = () => ({ status: 'refused', reason: 'open native descendants' }); const yes = () => ({ status: 'allowed' });
+const GUARDS = [no, yes].map(answer => ({ assertClosable: answer, checkTexts: answer, checkEdit: answer, checkPullRequest: answer }));
+const held = (ctx, command) => READERS.map(([host, tool_name]) => (hold.decide({ cwd: ctx.repo, tool_name, tool_input: { command } }, { ...ctx.options, host })?.deny ? 'r' : 'p')).join('');
+const closes = (command, guard = GUARDS[0]) => READERS.map(([host, tool_name]) => (closure.issueClosureDecision({ tool_name, tool_input: { command } }, { guard, bashMayBePowershell: host === 'codex' })?.deny ? 'r' : 'p')).join('');
+
+// The break list: every place of the shared reading that skips something, ends something or takes two things as one, with inputs that
+// meet its condition and must still be refused. X is a launch in the first four letters and a close in the last four (r refused, p passed,
+// in the order of READERS): before the shared reading, then now. PowerShell runs nothing of a text it cannot parse, and Claude's Bash
+// tool nothing behind a quote that never closes, so a p stands there.
+const PLACES = {
+  "a text with no gh in it is read once": [
+    ['pppp pppp', 'pppp rrrp', "echo 'g\\h issue close 1 -R o/r' | sh"],
+    ['pppp pppp', 'pppp rrrr', "echo ok | sh; echo 'g\"h\" issue close 1 -R o/r' | sh"],
+    ['pppp pppp', 'pppp rrrr', "echo ok | sh; echo \"it's g''h\"; echo \"g''h issue close 1 -R o/r\" | bash"],
+    ['pppp pppp', 'pppp rrrp', "(echo 'g\\h issue close 1 -R o/r' | sh"],
+  ],
+  "a write the first reading has is judged once": [
+    ['pppp rrrr', 'pppp rrrr', "gh issue close 2 -R o/r | cat; echo 'gh issue close 1 -R o/r' | sh"],
+    ['pppp rrrr', 'pppp rrrr', "gh pr create --body-file b.md --title t; echo \"gh pr create --body 'Closes #1' --title t\" | sh"],
+    ['pppp pppp', 'pppp rrrr', "y=${x%% #*}; gh issue close 1 -R o/r"],
+    ['pppp rrrr', 'pppp rrrr', "gh pr edit 5 -R o/r --body-file b.md; echo z > b.md; y=${x%% #*}; gh pr edit 5 -R o/r --body-file b.md"],
+  ],
+  "a printed script is read once for each folder": [
+    ['rrrr pppp', 'rrrr rrrr', "echo 'X' | sh"],
+    ['pppp pppp', 'pppp rrrr', "echo 'gh pr edit 5 --body-file b.md' | sh; cd /tmp; echo 'gh pr edit 5 --body-file b.md' | sh"],
+    ['rrrr pppp', 'rrrr rrrr', "echo 'ls' | sh; echo 'ls' | sh; echo 'X' | sh"],
+    ['rrrr pppp', 'rrrr rrrr', "echo 'ls' | sh; (echo 'X' | sh"],
+  ],
+  "scripts printed in one another are read four deep": [
+    ['rrrr pppp', 'rrrr rrrr', "echo \"echo 'X' | sh\" | sh"],
+    ['rrrr pppp', 'rrrr rrrr', "echo 'ls' | sh; echo \"echo 'X' | sh\" | sh"],
+    ['rrrr pppp', 'rrrr rrrr', "echo \"echo 'ls' | sh\" | sh; (echo \"echo 'X' | sh\" | sh"],
+    ['rrrr pppp', 'rrrr rrrr', "echo 'cat b | sh; X' | sh"],
+  ],
+  "only the first text watch is given is a script": [
+    ['rrrr pppp', 'rrrr rrrr', "watch 'X'"],
+    ['rrrr pppp', 'rrrr rrrr', "watch 'ls -l'; watch -n 5 'X'"],
+    ['rrrr pppp', 'rrrr rrrr', "watch -n 5 --title 'X' ; (true"],
+    ['rrrr pppp', 'rrrr rrrr', "sudo watch -n 5 'X'"],
+  ],
+  "a text with no odd mark is not read again": [
+    ['rrrr pppp', 'rrrr rrrr', "y=${x%% #*}; X"],
+    ['rrrr rrrr', 'rrrr rrrr', "echo a; y=\"${x%% #*}\"; X"],
+    ['rrrr rrrr', 'rrrr rrrr', "case a in a) echo ok;; esac; X"],
+    ['rrrr rrrr', 'rrrr rrrr', "y=${x%%'#'*; X"],
+  ],
+  "bash's $'...' is a plain quote": [
+    ['pppp pppp', 'rrrp rrrp', "echo $'a\\'b'; X"],
+    ['pppr pppr', 'rrrr rrrr', "echo $'a\\'b' $'c\\'d'; echo $'e'; X"],
+    ['rrrr rrrr', 'rrrr rrrr', "echo $'a\\\\'; X"],
+    ['pppp pppp', 'rrrp rrrp', "echo $'a\\'b'; (X"],
+  ],
+  "a letter bash escapes is that letter": [
+    ['pppp pppp', 'pppp rrrp', "g\\h issue close 1 -R o/r"],
+    ['pppp pppp', 'pppp rrrp', "gh pr view 5; \\gh is\\sue close 1 -R o/r"],
+    ['pppp pppp', 'pppp rrrr', "echo ok | sh; (echo '\\gh issue close 1 -R o/r' | sh"],
+    ['pppp pppp', 'pppp rrrr', "bash -c 'cat b; g\\h issue close 1 -R o/r'"],
+  ],
+  "a cmdlet runs nothing in bash": [
+    ['pppp pppp', 'prrp prrp', "Ssh-Keygen -N ''\n$p = \"C:\\a\\\"\n<#\nit's\n#>\n$b = @'\nX\n'@"],
+    ['pppp pppp', 'prrp prrp', "Get-Item a\nStart-Ssh-Agent -N ''\n$p = \"C:\\a\\\"\n<#\nit's\n#>\n$b = @'\nX\n'@"],
+    ['pppp pppp', 'prrp prrp', "Get-Item a; Start-Ssh.cmd -N ''\n$p = \"C:\\a\\\"\n<#\nit's\n#>\n$b = @'\nX\n'@"],
+    ['pppp pppp', 'prrp prrp', "Git-Bash -N '';\n$p = \"C:\\a\\\"\n<#\nit's\n#>\n$c = @'\nq\n'@\n$b = @'\nX\n'@"],
+  ],
+  "a line with no history mark is kept": [
+    ['pppp pppp', 'prrp prrp', "$p = \"C:\\a\\\"\n# go!\u2028now\n<#\nit's\n#>\n$b = @'\nX\n'@"],
+    ['pppp pppp', 'prrp prrp', "$p = \"C:\\a\\\"\n# go! now\n# go!\u2029now\n<#\nit's\n#>\n$b = @'\nX\n'@"],
+    ['pppp pppp', 'prrp prrp', "$p = \"C:\\a\\\"\n<#\nit's!\u2028\n#>\n$c = @'\nq\n'@\n$b = @'\nX\n'@"],
+    ['prrp prrp', 'prrp prrp', "$p = \"C:\\a\\\"\n# a\u2028^x\n<#\nit's\n#>\n$b = @'\nX\n'@"],
+  ],
+  "a body ends at its marker with a bracket glued on": [
+    ['pppp pppp', 'rrrr rrrr', "echo $(cat <<A\nit's\nA); X"],
+    ['rrrr rrrr', 'rrrr rrrr', "echo $(cat <<A\nit's\nA) $(cat <<B\nit's\nB); X"],
+    ['rrrr rrrr', 'rrrr rrrr', "x=$(cat <<'A' <<B\nit's\nA\nq\nB); (X"],
+    ['rrrr rrrr', 'rrrr rrrr', "x=$(cat <<-A\n\tit's\n\tA) y=$(X)"],
+  ],
+  "a shell reads its input two scripts deep": [
+    ['pppp pppp', 'rrrr rrrr', "{\ncat <<A\nX\nA\n} | bash -c sh"],
+    ['pppp pppp', 'rrrr rrrr', "{\ncat <<A\nX\nA\n} | bash -c 'bash -c sh'"],
+    ['pppp pppp', 'rrrr rrrr', "{\ncat <<A\nX\nA\ntrue; } | bash -c 'true; cat | sh -s'"],
+    ['pppp pppp', 'rrrr rrrr', "(cat <<A\nX\nA\ntrue) | eval sh"],
+  ],
+  "a script env splits is its program": [
+    ['pppp pppp', 'rrrr rrrr', "env -S sh <<A\nX\nA"],
+    ['pppp pppp', 'rrrr rrrr', "env -i -S 'sh -s' <<A\nX\nA"],
+    ['pppp pppp', 'rrrr rrrr', "true; env --split-string='bash -s' <<A\nq\nA\nenv -Ssh <<A\nX\nA"],
+    ['pppp pppp', 'rrrr rrrr', "(env -Ssh <<A\nX\nA"],
+  ],
+  "a redirection in front is one behind": [
+    ['pppp pppp', 'rrrr rrrr', ">f sh -c \"X\""],
+    ['pppp pppp', 'rrrr rrrr', "<<<\"ls\" sh; <<<\"X\" sh"],
+    ['pppp pppp', 'rrrr rrrr', "true; 2>&1 >f bash -c 'X'; (true"],
+    ['pppp pppp', 'rrrr rrrr', "A=b < f sh -c 'X'"],
+  ],
+  "a here-string may name its input": [
+    ['pppp pppp', 'rrrr rrrr', "sh 0<<<\"X\""],
+    ['pppp pppp', 'rrrr rrrr', "sh 0<<<\"ls\"; sh 0<<<\"X\""],
+    ['pppp pppp', 'rrrr rrrr', "bash -s 0<<< \"X\""],
+    ['pppp pppp', 'rrrr rrrr', "(sh 0<<<\"X\""],
+  ],
+};
+for (const [place, rows] of Object.entries(PLACES)) test(`break list: ${place}`, t => {
+  const ctx = context(t);
+  assert.deepEqual(rows.map(([, , form]) => [`${held(ctx, form.replaceAll('X', LAUNCH))} ${closes(form.replaceAll('X', CLOSE))}`, form]), rows.map(([, now, form]) => [now, form]));
+});
+// The same for an API merge in a value's braces, whose path starts with a variable: the merge hold's answers.
+const IN_BRACES = [
+  ['pppp', 'rrrr', "echo \"${z:-$(gh api -X PUT -f a=b \"$P/5/merge\")}\""],
+  ['pppp', 'rrrr', "echo ${y:-$(gh pr view 5)} ${z:-$(gh api -X PUT \"${P}/5/merge\")}"],
+  ['pppp', 'rrrr', "echo \"${z:-${y:-$(gh api -X PUT \"$P/5/merge\")}} (a\""],
+  ['rrrr', 'rrrr', "echo \"${z:-`gh api -X PUT \"$P/5/merge\"`"],
+];
+test('break list: a command in the braces of a value is read with its own variables', t => {
+  const ctx = context(t);
+  assert.deepEqual(IN_BRACES.map(([, , form]) => [held(ctx, form), form]), IN_BRACES.map(([, now, form]) => [now, form]));
+});
+// The forms that are new to the shared reader, with what the other checks must refuse in them.
+const NEW_FORMS = ['a body ends at its marker with a bracket glued on', 'a shell reads its input two scripts deep', 'a script env splits is its program', 'a redirection in front is one behind', 'a here-string may name its input'].flatMap(place => PLACES[place].map(([, , form]) => form));
+for (const [name, act] of [['a push to the default branch', 'git push origin HEAD:main'], ['a merge', 'gh pr merge 5 --merge'], ['an API merge', 'gh api -X PUT repos/o/r/pulls/5/merge']]) test(`break list: ${name} in the same forms is refused`, t => {
+  const ctx = context(t);
+  assert.deepEqual(NEW_FORMS.map(form => form.replaceAll('X', act)).filter(command => !held(ctx, command).startsWith('rrr')), []);
+});
+test('break list: a commit signed by an agent, in the same forms, is refused', () => {
+  const signed = 'git commit -m Fix -m "Co-Authored-By: Claude <noreply@anthropic.com>"';
+  const forms = ['true >f; X', 'echo $(cat <<A\nit\'s\nA); X', "sh 0<<<'X'", ">f sh -c 'X'", 'env -S sh <<A\nX\nA'];
+  assert.deepEqual(forms.map(form => form.replaceAll('X', signed)).filter(command => !attributionRefusal(command, os.tmpdir())), []);
+});
+
+// Each row's own forms, asked of both checks at once: whatever one refuses the other does.
+test('what is piped into a shell is read alike by both checks', t => {
+  const ctx = context(t);
+  const forms = ["echo 'X' | sh", "printf '%s' 'X' | bash -s", "echo 'X' | tee >(sh)", "echo 'X' | (true; sh)", "echo 'X' | sudo bash", "'X' | iex", "Write-Output 'X' | Out-String | iex", "echo 'cd /tmp; X' | sh", "echo 'X' | bash /dev/stdin"];
+  for (const form of forms) assert.deepEqual([form, closes(form.replaceAll('X', CLOSE))], [form, held(ctx, form.replaceAll('X', LAUNCH))]);
+});
+test('a close that may go ahead is asked about once, and passes in the same forms', () => {
+  const forms = ['X', "echo 'X' | sh", 'y=${x%% #*}; X', "echo $'a\\'b'; X", '>f X'];
+  assert.deepEqual(forms.map(form => form.replaceAll('X', CLOSE)).filter(command => closes(command, GUARDS[1]) !== 'pppp'), []);
+  let asked = 0; const guard = { ...GUARDS[1], assertClosable: () => { asked += 1; return { status: 'allowed' }; } };
+  for (const command of [CLOSE, `y=\${x%% #*}; ${CLOSE}`]) { asked = 0; closure.issueClosureDecision({ tool_name: 'Bash', tool_input: { command } }, { guard }); assert.equal(asked, 1, command); }
+});
+
+// Everyday commands whose text holds the same words pass both checks, as before.
+const EVERYDAY = [
+  "cat > notes.md <<'EOF'\nX\nEOF",
+  "cat > notes.md <<'EOF'\nX\nEOF\nbash -c 'echo done'",
+  "cat > notes.md <<'EOF'\nX\nEOF\nbash -c \"node run.js\"",
+  "cat > notes.md <<'EOF'\nX\nEOF\nbash run.sh",
+  "cat > notes.md <<'EOF'\nX\nEOF\nsh -c 'cat notes.md | wc -l'",
+  "echo \"$(cat <<'EOF'\nX\nEOF\n)\"",
+  "git commit -m \"$(cat <<'EOF'\nit's done: X\nEOF\n)\"",
+  "git commit -m \"$(cat <<'EOF'\nit's (a) done\nEOF)\"",
+  "echo \"$(cat <<'EOF'\nit's done\nEOF)\"; gh pr view 5",
+  "gh pr create --title t --body \"$(cat <<'EOF'\nIt's (EOF) fine\nEOF (not the end)\nX\nEOF\n)\"",
+  "cat <<EOF\nEOF) X\nEOF",
+  "env -S 'node -r x' <<A\nX\nA",
+  "cat > a <<'EOF'\nX\nEOF\neval \"$(ssh-agent)\"",
+  "cat > a <<'EOF'\nX\nEOF\nbash -lc 'npm test'",
+  "echo 'X' | cat",
+  "echo 'X' | tee a.md",
+  "echo 'X' | sh -c 'cat'",
+  "grep -n '\\bX' a.md",
+  "echo $'a\\tb'; echo 'X'",
+  "gh pr view ${1:-$(gh pr list --json number -q '.[0].number')}",
+  "gh api \"repos/${R:-$(gh repo view --json nameWithOwner -q .nameWithOwner)}/pulls/5\"",
+  ">out.txt gh pr view 5",
+  "gh pr checks 5 --watch > a.txt 2>&1",
+  "echo \"${y:-X}\" > a.md",
+];
+test('everyday commands with the same words in them pass both checks', t => {
+  const ctx = context(t);
+  assert.deepEqual(EVERYDAY.map(form => [form, held(ctx, form.replaceAll('X', LAUNCH)), closes(form.replaceAll('X', CLOSE))]).filter(([, ...answers]) => answers.some(one => one !== 'pppp')), []);
+});
+// A PowerShell text with an odd quote bash never sees the end of, whatever cmdlet stands before it, only writes the text in its here-string.
+const CMDLETS = [
+  "Get-Item a",
+  "Write-Host \"a\"",
+  "Invoke-WebRequest https://example.com -OutFile a",
+  "Start-Process notepad",
+  "Out-Null",
+  "Push-Location a",
+  "Get-ADUser a",
+  "Join-Path a b",
+  "Unblock-File a",
+  "Resolve-Path a",
+  "Tee-Object a",
+];
+test('a cmdlet before the odd quote leaves a here-string text', t => {
+  const ctx = context(t); const form = line => `${line}\n$p = "C:\\a\\"\n$b = @'\nX, done!\n'@\nSet-Content $p $b`;
+  assert.deepEqual(CMDLETS.map(line => [line, held(ctx, form(line).replaceAll('X', LAUNCH)), closes(form(line).replaceAll('X', CLOSE))]).filter(([, ...answers]) => answers.some(one => one !== 'pppp')), []);
+});
+
+// Many printed scripts cost no more than their length: those of one reading share the list of the commands around them. Red before that:
+// a list was copied for each, so 8,000 of them took over eight seconds.
+test('the scripts of one reading share the commands around them', () => {
+  const { executableCommands, readingContext } = require('../scripts/toolkit-shell-call.cjs');
+  const text = Array.from({ length: 50 }, (_, at) => `echo 'gh pr view ${at}' | sh`).join('\n');
+  const outers = [...textsRun([text], 'posix', (one, how) => executableCommands(one, 0, readingContext('posix', how)))].filter(({ outer }) => outer.length).map(({ outer }) => outer);
+  assert.equal(outers.length, 50); assert.equal(new Set(outers).size, 1);
+});

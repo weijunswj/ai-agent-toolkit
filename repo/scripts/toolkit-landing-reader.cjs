@@ -96,7 +96,14 @@ const HIDDEN_FIELD = /\u0001\w{0,80}\s{0,20}\(|\bmutation(?![\w-])[^{]{0,300}\{\
 const API_PART = /^(?:actions|autolinks|branches|check-runs|check-suites|collaborators|comments|commits|contents|deployments|dispatches|environments|forks|git|hooks|issues|keys|labels|merge-upstream|merges|milestones|pages|properties|pulls|releases|rulesets|statuses|tags|topics|vulnerability-alerts)$/;
 
 // Characters withHoles() gives no meaning.
-const HOLE_RUN = /[^$<>`()}]+/y;
+const HOLE_RUN = /[^$<>`()]+/y;
+// What stands in the braces open at `from`, up to their own }, or as much as a value anyone writes.
+const MOST_BRACED = 400;
+function bracedAt(text, from) {
+  const near = text.slice(from, from + MOST_BRACED); let depth = 1; let end = 0;
+  for (; end < near.length && depth > 0; end += 1) depth += near[end] === '{' ? 1 : near[end] === '}' ? -1 : 0;
+  return depth ? near : near.slice(0, end - 1);
+}
 // The text with every hole in place of what the shell fills in, and what stood inside each one as a
 // command of its own after it. `spans` reads a backtick pair as bash's substitution; without it a
 // backtick is PowerShell's escape and stays for the spelling readings to drop.
@@ -116,9 +123,9 @@ function withHoles(text, spans) {
       VARIABLE.lastIndex = index;
       const name = VARIABLE.exec(text);
       if (name) {
-        // A default or a pattern in the braces (${V:-merge}) is text of its own, with holes of its own (${V:-$(gh api "$P/5")}).
-        if (/^\$\{[^]*[$`]/.test(name[0])) { enter('{'); index += 1; continue; }
-        if (name[0][1] === '{') inner.push(name[0].slice(2, -1));
+        // A default or a pattern in the braces (${V:-merge}) is text of its own, and where a command stands in it
+        // (${V:-$(gh api "$P/5")}) that text is read once more with holes of its own.
+        if (name[0][1] === '{') { inner.push(name[0].slice(2, -1)); if (/[$`]/.test(name[0].slice(2))) inner.push(withHoles(bracedAt(text, index + 2), spans)); }
         out.push(HOLE);
         index += name[0].length - 1;
         continue;
@@ -132,7 +139,7 @@ function withHoles(text, spans) {
       // PowerShell runs what `& (...)` or `. (...)` gives; any other parenthesis groups commands.
       if (text[at] === '&' || text[at] === '.') { out.push(' '); enter('('); continue; }
       open.push({ kind: ')', out: null });
-    } else if (char === '}' && open.at(-1)?.kind === '{') { leave(); continue; } else if (char === ')' && open.length) {
+    } else if (char === ')' && open.length) {
       if (open[open.length - 1].kind === '(') { leave(); continue; }
       if (open[open.length - 1].kind === ')') open.pop();
     }

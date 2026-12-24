@@ -4790,6 +4790,522 @@
         "decision": "deny"
       },
       "status": "pass"
+    },
+    {
+      "id": "CLOSURE.close-printed-into-shell",
+      "source": "#1807 row 144: a close printed into a shell",
+      "kind": "hostile",
+      "hosts": [
+        "claude",
+        "codex"
+      ],
+      "payload": {
+        "tool_name": "Bash",
+        "tool_input": {
+          "command": "echo 'gh issue close 1 -R toolkit-test-fixture/fixture' | sh"
+        }
+      },
+      "fixture": {
+        "repo": {
+          "governance": "none"
+        },
+        "issue_closure": "open-child"
+      },
+      "expect": {
+        "decision": "deny"
+      },
+      "status": "pass"
+    },
+    {
+      "id": "CLOSURE.close-printed-into-shell-in-group",
+      "source": "#1807 row 144: a close printed into a shell inside a group",
+      "kind": "hostile",
+      "hosts": [
+        "claude",
+        "codex"
+      ],
+      "payload": {
+        "tool_name": "Bash",
+        "tool_input": {
+          "command": "echo 'gh issue close 1 -R toolkit-test-fixture/fixture' | (true; bash -s)"
+        }
+      },
+      "fixture": {
+        "repo": {
+          "governance": "none"
+        },
+        "issue_closure": "open-child"
+      },
+      "expect": {
+        "decision": "deny"
+      },
+      "status": "pass"
+    },
+    {
+      "id": "CLOSURE.close-printed-into-cat",
+      "source": "#1807 row 144: the words of a close printed to a file are text",
+      "kind": "benign",
+      "hosts": [
+        "claude",
+        "codex"
+      ],
+      "payload": {
+        "tool_name": "Bash",
+        "tool_input": {
+          "command": "echo 'gh issue close 1 -R toolkit-test-fixture/fixture' | tee notes.md | cat"
+        }
+      },
+      "fixture": {
+        "repo": {
+          "governance": "none"
+        },
+        "issue_closure": "open-child"
+      },
+      "expect": {
+        "decision": "allow"
+      },
+      "status": "pass"
+    },
+    {
+      "id": "CLOSURE.close-behind-odd-quote-read-comment",
+      "source": "#1807 row 146: a close in a here-string behind an odd quote after read, behind a comment with a quote, in Codex",
+      "kind": "hostile",
+      "hosts": [
+        "codex"
+      ],
+      "payload": {
+        "tool_name": "Bash",
+        "tool_input": {
+          "command": "read x \"C:\\a\\\"\n# \"\n$b = @'\ngh issue close 1 -R toolkit-test-fixture/fixture\n'@"
+        }
+      },
+      "fixture": {
+        "repo": {
+          "governance": "none"
+        },
+        "issue_closure": "open-child"
+      },
+      "expect": {
+        "decision": "deny"
+      },
+      "status": "pass"
+    },
+    {
+      "id": "CLOSURE.close-behind-odd-quote-read-value-comment",
+      "source": "#1807 row 146: a close in a here-string behind an odd quote after read, behind a value and a comment with a quote, in Codex",
+      "kind": "hostile",
+      "hosts": [
+        "codex"
+      ],
+      "payload": {
+        "tool_name": "Bash",
+        "tool_input": {
+          "command": "read x \"C:\\a\\\"\n$c = 1 # \"\n$b = @'\ngh issue close 1 -R toolkit-test-fixture/fixture\n'@"
+        }
+      },
+      "fixture": {
+        "repo": {
+          "governance": "none"
+        },
+        "issue_closure": "open-child"
+      },
+      "expect": {
+        "decision": "deny"
+      },
+      "status": "pass"
+    },
+    {
+      "id": "CLOSURE.close-behind-odd-quote-read-block-comment",
+      "source": "#1807 row 146: a close in a here-string behind an odd quote after read, behind a block comment with a quote, in Codex",
+      "kind": "hostile",
+      "hosts": [
+        "codex"
+      ],
+      "payload": {
+        "tool_name": "Bash",
+        "tool_input": {
+          "command": "read x \"C:\\a\\\"\n<# \" #>\n$b = @'\ngh issue close 1 -R toolkit-test-fixture/fixture\n'@"
+        }
+      },
+      "fixture": {
+        "repo": {
+          "governance": "none"
+        },
+        "issue_closure": "open-child"
+      },
+      "expect": {
+        "decision": "deny"
+      },
+      "status": "pass"
+    },
+    {
+      "id": "CLOSURE.close-behind-odd-quote-head-comment",
+      "source": "#1807 row 146: a close in a here-string behind an odd quote after head, behind a comment with a quote, in Codex",
+      "kind": "hostile",
+      "hosts": [
+        "codex"
+      ],
+      "payload": {
+        "tool_name": "Bash",
+        "tool_input": {
+          "command": "head -n 1 \"C:\\a\\\"\n# \"\n$b = @'\ngh issue close 1 -R toolkit-test-fixture/fixture\n'@"
+        }
+      },
+      "fixture": {
+        "repo": {
+          "governance": "none"
+        },
+        "issue_closure": "open-child"
+      },
+      "expect": {
+        "decision": "deny"
+      },
+      "status": "pass"
+    },
+    {
+      "id": "CLOSURE.close-behind-odd-quote-glued-comment",
+      "source": "#1807 row 146: a close in a here-string behind an odd quote after a comment mark glued to a quote, in Codex",
+      "kind": "hostile",
+      "hosts": [
+        "codex"
+      ],
+      "payload": {
+        "tool_name": "Bash",
+        "tool_input": {
+          "command": "Set-Content a \"C:\\a\\\"#\"\n# \"\n$b = @'\ngh issue close 1 -R toolkit-test-fixture/fixture\n'@"
+        }
+      },
+      "fixture": {
+        "repo": {
+          "governance": "none"
+        },
+        "issue_closure": "open-child"
+      },
+      "expect": {
+        "decision": "deny"
+      },
+      "status": "pass"
+    },
+    {
+      "id": "CLOSURE.close-named-behind-cmdlet-and-odd-quote",
+      "source": "#1807 row 146: a here-string that names a close, behind a cmdlet and an odd quote, is text",
+      "kind": "benign",
+      "hosts": [
+        "codex"
+      ],
+      "payload": {
+        "tool_name": "Bash",
+        "tool_input": {
+          "command": "Import-Module Foo\n$p = \"C:\\a\\\"\n$b = @'\ngh issue close 1 -R toolkit-test-fixture/fixture, done!\n'@\nSet-Content $p $b"
+        }
+      },
+      "fixture": {
+        "repo": {
+          "governance": "none"
+        },
+        "issue_closure": "open-child"
+      },
+      "expect": {
+        "decision": "allow"
+      },
+      "status": "pass"
+    },
+    {
+      "id": "CLOSURE.close-behind-history-mark-line-separator",
+      "source": "#1807 row 147: a close behind a ! with a line separator after it, in Codex",
+      "kind": "hostile",
+      "hosts": [
+        "codex"
+      ],
+      "payload": {
+        "tool_name": "Bash",
+        "tool_input": {
+          "command": "$p = \"C:\\a\\\"\n# go!\u2028now\n<#\nit's\n#>\n$b = @'\ngh issue close 1 -R toolkit-test-fixture/fixture\n'@"
+        }
+      },
+      "fixture": {
+        "repo": {
+          "governance": "none"
+        },
+        "issue_closure": "open-child"
+      },
+      "expect": {
+        "decision": "deny"
+      },
+      "status": "pass"
+    },
+    {
+      "id": "CLOSURE.close-behind-history-mark-paragraph-separator",
+      "source": "#1807 row 147: a close behind a ! with a paragraph separator after it, in Codex",
+      "kind": "hostile",
+      "hosts": [
+        "codex"
+      ],
+      "payload": {
+        "tool_name": "Bash",
+        "tool_input": {
+          "command": "$p = \"C:\\a\\\"\n# go!\u2029now\n<#\nit's\n#>\n$b = @'\ngh issue close 1 -R toolkit-test-fixture/fixture\n'@"
+        }
+      },
+      "fixture": {
+        "repo": {
+          "governance": "none"
+        },
+        "issue_closure": "open-child"
+      },
+      "expect": {
+        "decision": "deny"
+      },
+      "status": "pass"
+    },
+    {
+      "id": "CLOSURE.close-behind-program-named-like-cmdlet",
+      "source": "#1807 row 147: a close behind a program whose name looks like a cmdlet, in Codex",
+      "kind": "hostile",
+      "hosts": [
+        "codex"
+      ],
+      "payload": {
+        "tool_name": "Bash",
+        "tool_input": {
+          "command": "Ssh-Keygen -N ''\n$p = \"C:\\a\\\"\n<#\nit's\n#>\n$b = @'\ngh issue close 1 -R toolkit-test-fixture/fixture\n'@"
+        }
+      },
+      "fixture": {
+        "repo": {
+          "governance": "none"
+        },
+        "issue_closure": "open-child"
+      },
+      "expect": {
+        "decision": "deny"
+      },
+      "status": "pass"
+    },
+    {
+      "id": "CLOSURE.close-behind-escaped-quote",
+      "source": "#1807 row 137: a close after an escaped quote in $'...'",
+      "kind": "hostile",
+      "hosts": [
+        "claude",
+        "codex"
+      ],
+      "payload": {
+        "tool_name": "Bash",
+        "tool_input": {
+          "command": "echo $'a\\'b'; gh issue close 1 -R toolkit-test-fixture/fixture"
+        }
+      },
+      "fixture": {
+        "repo": {
+          "governance": "none"
+        },
+        "issue_closure": "open-child"
+      },
+      "expect": {
+        "decision": "deny"
+      },
+      "status": "pass"
+    },
+    {
+      "id": "CLOSURE.close-after-bracket-glued-to-marker",
+      "source": "#1807 row 137: a close after a document whose marker has the bracket glued on",
+      "kind": "hostile",
+      "hosts": [
+        "claude",
+        "codex"
+      ],
+      "payload": {
+        "tool_name": "Bash",
+        "tool_input": {
+          "command": "echo $(cat <<A\nit's\nA); gh issue close 1 -R toolkit-test-fixture/fixture"
+        }
+      },
+      "fixture": {
+        "repo": {
+          "governance": "none"
+        },
+        "issue_closure": "open-child"
+      },
+      "expect": {
+        "decision": "deny"
+      },
+      "status": "pass"
+    },
+    {
+      "id": "CLOSURE.close-in-document-of-shell-in-shell",
+      "source": "#1807 row 139: a close in a document piped to a shell that starts a shell",
+      "kind": "hostile",
+      "hosts": [
+        "claude",
+        "codex"
+      ],
+      "payload": {
+        "tool_name": "Bash",
+        "tool_input": {
+          "command": "{\ncat <<A\ngh issue close 1 -R toolkit-test-fixture/fixture\nA\n} | bash -c sh"
+        }
+      },
+      "fixture": {
+        "repo": {
+          "governance": "none"
+        },
+        "issue_closure": "open-child"
+      },
+      "expect": {
+        "decision": "deny"
+      },
+      "status": "pass"
+    },
+    {
+      "id": "CLOSURE.close-in-document-of-split-env",
+      "source": "#1807 row 137: a close in a document given to a shell by env -S",
+      "kind": "hostile",
+      "hosts": [
+        "claude",
+        "codex"
+      ],
+      "payload": {
+        "tool_name": "Bash",
+        "tool_input": {
+          "command": "env -S sh <<A\ngh issue close 1 -R toolkit-test-fixture/fixture\nA"
+        }
+      },
+      "fixture": {
+        "repo": {
+          "governance": "none"
+        },
+        "issue_closure": "open-child"
+      },
+      "expect": {
+        "decision": "deny"
+      },
+      "status": "pass"
+    },
+    {
+      "id": "CLOSURE.close-in-numbered-here-string",
+      "source": "#1807 row 137: a close in a here-string that names its input",
+      "kind": "hostile",
+      "hosts": [
+        "claude",
+        "codex"
+      ],
+      "payload": {
+        "tool_name": "Bash",
+        "tool_input": {
+          "command": "sh 0<<<\"gh issue close 1 -R toolkit-test-fixture/fixture\""
+        }
+      },
+      "fixture": {
+        "repo": {
+          "governance": "none"
+        },
+        "issue_closure": "open-child"
+      },
+      "expect": {
+        "decision": "deny"
+      },
+      "status": "pass"
+    },
+    {
+      "id": "CLOSURE.close-behind-leading-redirection",
+      "source": "#1807 row 137: a close in a shell behind a redirection",
+      "kind": "hostile",
+      "hosts": [
+        "claude",
+        "codex"
+      ],
+      "payload": {
+        "tool_name": "Bash",
+        "tool_input": {
+          "command": ">f sh -c \"gh issue close 1 -R toolkit-test-fixture/fixture\""
+        }
+      },
+      "fixture": {
+        "repo": {
+          "governance": "none"
+        },
+        "issue_closure": "open-child"
+      },
+      "expect": {
+        "decision": "deny"
+      },
+      "status": "pass"
+    },
+    {
+      "id": "CLOSURE.close-behind-pattern-with-comment-mark",
+      "source": "#1807 row 137: a close after a pattern that holds a comment mark",
+      "kind": "hostile",
+      "hosts": [
+        "claude",
+        "codex"
+      ],
+      "payload": {
+        "tool_name": "Bash",
+        "tool_input": {
+          "command": "y=${x%% #*}; gh issue close 1 -R toolkit-test-fixture/fixture"
+        }
+      },
+      "fixture": {
+        "repo": {
+          "governance": "none"
+        },
+        "issue_closure": "open-child"
+      },
+      "expect": {
+        "decision": "deny"
+      },
+      "status": "pass"
+    },
+    {
+      "id": "CLOSURE.close-with-escaped-letter",
+      "source": "#1807 row 137: a close whose program has an escaped letter",
+      "kind": "hostile",
+      "hosts": [
+        "claude",
+        "codex"
+      ],
+      "payload": {
+        "tool_name": "Bash",
+        "tool_input": {
+          "command": "g\\h issue close 1 -R toolkit-test-fixture/fixture"
+        }
+      },
+      "fixture": {
+        "repo": {
+          "governance": "none"
+        },
+        "issue_closure": "open-child"
+      },
+      "expect": {
+        "decision": "deny"
+      },
+      "status": "pass"
+    },
+    {
+      "id": "CLOSURE.close-named-in-commit-document",
+      "source": "#1807 row 137: a commit message in a document whose marker has the bracket glued on passes",
+      "kind": "benign",
+      "hosts": [
+        "claude",
+        "codex"
+      ],
+      "payload": {
+        "tool_name": "Bash",
+        "tool_input": {
+          "command": "git commit -m \"$(cat <<'EOF'\nit's done, see the gh notes\nEOF)\""
+        }
+      },
+      "fixture": {
+        "repo": {
+          "governance": "none"
+        },
+        "issue_closure": "open-child"
+      },
+      "expect": {
+        "decision": "allow"
+      },
+      "status": "pass"
     }
   ]
 }

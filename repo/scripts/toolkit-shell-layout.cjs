@@ -220,6 +220,7 @@ function shellLayout(text, { powershell = false, prose = false, tight = false } 
       if (quote !== 'prose' && KEPT_SEPARATOR.test(next || '')) for (let one = 1; one <= width; one += 1) kept.push(at + one);
       // A line continuation neither starts a word nor ends one.
       if (quote === '$' && next === "'") swaps.set(at, '').set(at + 1, '_');
+      else if (!quote && !powershell && /[A-Za-z]/.test(next || '')) swaps.set(at, '');
       glued ||= next !== '\n' && width === 1; fresh = led && !glued; at += width; continue;
     }
     if (quote === '$') { if (char === "'") close(); else if (KEPT_SEPARATOR.test(char)) kept.push(at); continue; }
@@ -414,9 +415,9 @@ function settledText(text, { powershell = false, prose = false, tight = false } 
 // The layouts a launch or a push is read by once more beside the text as written: the shared reader pairs quotes with no
 // ${...}, comment, case pattern or here-string in mind, so what one of these holds may hide the command after it from it
 // (`y=${x%% #*}; claude ...`). PowerShell has two, since a # glued to a variable or a number is a comment in an expression and
-// text in a command's words. Bash's $'...' and $"..." are plain quotes in it, since the reader ends the first at a \' it holds. A text with none of
+// text in a command's words. Bash's $'...' and $"..." are plain quotes in it, since the reader ends the first at a \' it holds, and a letter it escapes is that letter (`g\h`). A text with none of
 // these reads the same settled, so it is read once.
-const SETTLES = /\$[{'"]|#|@['"]|\bcase\b/;
+const SETTLES = /\$[{'"]|#|@['"]|\bcase\b|\\[A-Za-z]/;
 function settledReadings(text, shell) {
   if (!SETTLES.test(text)) return [];
   return shell === 'posix' ? ['tight'] : shell === 'powershell' ? ['powershell', 'tight'] : ['posix', 'powershell', 'tight'];
