@@ -29,7 +29,7 @@ const { defineCodexSetup } = require('./setup-core-codex.cjs');
 const { defineClaudeSetup, claudeSettingKey, CLAUDE_SETTING_KEYS } = require('./setup-core-claude.cjs');
 const { userStateDirectory } = require('./toolkit-user-state.cjs');
 const updateMarker = require('./toolkit-update-marker.cjs');
-const { WorkAfterQuestions, reportSetupError } = require('./setup-after-questions.cjs');
+const { WorkAfterQuestions, reportSetupError, hideSecrets } = require('./setup-after-questions.cjs');
 const {
   wizardChoice, resolvedQuestion, choiceValues, selectedChoice, spreadsheetChoiceReference,
   questionBankApprovalPayload, questionBankSemanticIdentity, withPresentationMetadata, ensurePresentationMetadata,
@@ -395,6 +395,7 @@ function preferenceSummary(options) {
 function setupPlan(options = {}) {
   const repoRoot = path.resolve(options.repoRoot || defaultManagedSourcePath());
   const repoBranch = options.repoBranch || DEFAULT_REPO_BRANCH;
+  const shownRemote = hideSecrets(options.repoRemote || DEFAULT_REPO_REMOTE);
   const host = options.host || 'codex';
   if (!SUPPORTED_HOSTS.includes(host)) throw new Error(`Unsupported host: ${host}`);
   const hubArgs = options.hub ? ['--hub', quote(path.resolve(options.hub))] : [];
@@ -420,7 +421,7 @@ function setupPlan(options = {}) {
     '--repo-branch',
     repoBranch,
     '--repo-remote',
-    quote(options.repoRemote || DEFAULT_REPO_REMOTE),
+    quote(shownRemote),
     '--enable-auto-sync',
     '--write',
     ...hubArgs
@@ -442,7 +443,7 @@ function setupPlan(options = {}) {
       required: true,
       path: repoRoot,
       branch: repoBranch,
-      remote: options.repoRemote || DEFAULT_REPO_REMOTE,
+      remote: shownRemote,
       default_path: defaultManagedSourcePath(),
       custom_override: Boolean(options.repoRootExplicit),
       purpose: 'single clean main checkout used as the default update source'
@@ -460,7 +461,7 @@ function setupPlan(options = {}) {
         id: 'managed_main_checkout',
         title: 'Create or verify the managed clean main checkout',
         commands: [
-          `git clone --branch ${repoBranch} ${quote(options.repoRemote || DEFAULT_REPO_REMOTE)} ${quote(repoRoot)} # only if missing`,
+          `git clone --branch ${repoBranch} ${quote(shownRemote)} ${quote(repoRoot)} # only if missing`,
           'git status --short',
           `git switch ${repoBranch}`,
           `git fetch origin ${repoBranch}`,
@@ -1199,8 +1200,8 @@ function printDelegationPreview(preview) {
   console.log('# Codex helper-agent config preview');
   console.log(`Codex config path: ${preview.config_path}`);
   console.log(`Effective runtime: ${runtimeLabel(preview.runtime)}`);
-  console.log(`Before semantics: ${preview.before_semantics || preview.detail}`);
-  console.log(`After semantics: ${preview.detail}`);
+  console.log(`Before semantics: ${hideSecrets(preview.before_semantics || preview.detail)}`);
+  console.log(`After semantics: ${hideSecrets(preview.detail)}`);
   console.log(`Requested helper agents: ${preview.helper_count}`);
   if (preview.total_threads != null) console.log(`Total session threads including the main agent: ${preview.total_threads}`);
   console.log(`Exact affected keys: ${(preview.affected_keys || []).join(', ') || 'none; marker-only cleanup preserves compatible user-owned assignments'}`);
@@ -1236,8 +1237,8 @@ function printDelegationRemovalPreview(preview) {
   console.log('# Codex helper-limit removal preview');
   console.log(`Codex config path: ${preview.config_path}`);
   console.log(`Effective runtime: ${runtimeLabel(preview.runtime)}`);
-  console.log(`Before semantics: ${preview.before_semantics || preview.detail}`);
-  console.log(`After semantics: ${preview.detail}`);
+  console.log(`Before semantics: ${hideSecrets(preview.before_semantics || preview.detail)}`);
+  console.log(`After semantics: ${hideSecrets(preview.detail)}`);
   console.log(`Exact affected keys: ${(preview.affected_keys || []).join(', ')}`);
   console.log(`Proposed edit: ${preview.proposed_action}`);
   console.log(`Codex backup directory: ${preview.backup_root}`);
@@ -1398,7 +1399,7 @@ function claudeSubagentDepthChoice(options) {
 }
 
 // A file-system error names its code only, so no private path reaches the summary.
-const copyFailure = (error) => (error?.code ? `file error ${error.code}` : error.message);
+const copyFailure = (error) => (error?.code ? `file error ${error.code}` : hideSecrets(error.message));
 
 // Setup's two Antigravity writes hold the lock a session-start refresh takes (SetupRefreshLock), so a
 // refresh in another app never copies or records alongside them. The bridge is loaded only when locking.
@@ -2022,7 +2023,7 @@ function setupQuestionSpecs(args, current) {
           ? 'Explicitly opt out of helpers. Checked with Codex after you answer: Codex V1 (multi_agent) cannot limit helpers to zero, and then setup writes nothing.'
           : 'Explicitly opt out of helpers.')] : []),
         wizardChoice('custom', 'Choose a number', v1 ? 'Choose a whole helper count of at least 1; more than one needs RAM-risk approval.' : 'Choose a non-negative helper count; more than one needs RAM-risk approval.'),
-        wizardChoice('keep', 'Keep current', `Preserve this effective behavior: ${current.delegation?.detail || 'Helper capacity has not been verified.'}`),
+        wizardChoice('keep', 'Keep current', `Preserve this effective behavior: ${hideSecrets(current.delegation?.detail || 'Helper capacity has not been verified.')}`),
         ...(String(current.delegation?.ownership || '').startsWith('toolkit-') ? [wizardChoice('remove', 'Remove Toolkit setting', 'Remove only the owned block after approval.')] : []),
       ],
       // One helper is already configured for the known runtime, so setup would leave config.toml as
@@ -2030,7 +2031,7 @@ function setupQuestionSpecs(args, current) {
       currentChoice: current.runtime?.runtime !== RUNTIMES.UNKNOWN && current.delegation?.status === 'configured' && current.delegation?.helper_count === 1 ? 'one-helper' : '',
       recommendation: { value: recommendedChoice('codexHelperCapacity', current, args), outcome: recommendedChoice('codexHelperCapacity', current, args) === 'one-helper' ? 'Allow one helper.' : 'Keep the current configuration.', reason: recommendedChoice('codexHelperCapacity', current, args) === 'one-helper' ? 'G0 and G1 leads need helpers for independent work.' : 'This state needs an explicit helper or repair choice before helper settings can change.' },
       selected: args.setupChoices.codexHelperCapacity,
-      current: current.delegation?.detail || 'Helper capacity has not been verified.',
+      current: hideSecrets(current.delegation?.detail || 'Helper capacity has not been verified.'),
       currentShort: shortCodexHelpers(current.delegation),
       currentVerification: current.runtime?.runtime === RUNTIMES.UNKNOWN ? 'unverified' : (current.runtime?.from_config ? 'state-derived' : 'verified'),
       afterApplying: 'Setup presents any required replacement proposal before writing, backs up config.toml, and asks Codex to load it. Fully restart Codex and complete one successful turn.',
@@ -3789,7 +3790,7 @@ function profileOutcomeSummary(delegation) {
 
 function subagentDepthOutcomeSummary(result) {
   if (!result) return 'unchanged';
-  if (result.status === 'held') return `held; ${result.detail} Toolkit did not change it.`;
+  if (result.status === 'held') return `held; ${hideSecrets(result.detail)} Toolkit did not change it.`;
   const effect = `${result.record_rebuilt ? "Toolkit's damaged record of this setting was rebuilt and the damaged one kept as a backup; a value it no longer names counts as yours. " : ''}${claudeSubagentDepthOutcome(result)}`;
   return result.changed ? `changed; ${effect}` : `unchanged; ${effect}`;
 }
@@ -3828,7 +3829,7 @@ function printFinalSummary({ args, current, managed, localClone, nativeCache, de
   console.log('Managed checkout path: <managed-toolkit-checkout>');
   console.log('Managed checkout default path: %USERPROFILE%\\.ai-agent-toolkit\\source\\ai-agent-toolkit');
   console.log(`Managed checkout branch: ${args.repoBranch}`);
-  console.log(`Managed checkout remote: ${unknown(managed.remote || args.repoRemote)}`);
+  console.log(`Managed checkout remote: ${hideSecrets(unknown(managed.remote || args.repoRemote))}`);
   console.log(`Managed checkout commit before: ${unknown(managed.commit_before || current?.managed?.commit)}`);
   console.log(`Managed checkout commit after: ${unknown(managed.commit_after || managed.commit)}`);
   console.log(`Managed checkout update action: ${unknown(managed.update_action)}`);
@@ -3872,12 +3873,12 @@ function printFinalSummary({ args, current, managed, localClone, nativeCache, de
   console.log(`Technical setting: ${technicalSetting}`);
   console.log(`Helper-capacity outcome this run: ${delegationOutcomeSummary(args, delegation)}`);
   console.log(`Configuration changed this run: ${yesNo(delegation.changed === true)}`);
-  if (delegation.load_check) console.log(delegation.load_check.detail);
+  if (delegation.load_check) console.log(hideSecrets(delegation.load_check.detail));
   console.log(`Malformed historical Toolkit marker material repaired: ${yesNo(delegation.repaired_malformed_toolkit_material === true)}`);
   console.log(`Official V2 boolean enablement migrated to configured table: ${yesNo(delegation.migrated_v2_boolean_enablement === true)}`);
   console.log('Codex config path: <Codex user configuration>');
   console.log(`Configuration scope: ${unknown(delegation.client_scope || CODEX_CONFIG_CLIENT_SCOPE)}`);
-  console.log(`Helper-capacity detail: ${unknown(delegation.detail)}`);
+  console.log(`Helper-capacity detail: ${hideSecrets(unknown(delegation.detail))}`);
   console.log(`Temporary editor cleanup: ${unknown(delegation.temporary_cleanup || 'no temporary editor directory created')}`);
   if (delegation.backup_metadata_path) console.log(`Exact backup metadata: ${delegation.backup_metadata_path}`);
   if (delegation.restore_commands?.setup_script_path) console.log(`Restore command setup script: ${delegation.restore_commands.setup_script_path}`);
@@ -4033,7 +4034,7 @@ function runCodexHelperAgents(presets = RetiredHelperPresets.forApp('codex'), no
   notice?.addHelperPresets(result);
   console.log('');
   console.log('## Toolkit helpers');
-  if (result.status === 'held') console.log(`Codex: the retired Toolkit helper files could not be removed: ${String(result.detail).replace(/\\/g, '/')} Run setup toolkit again.`);
+  if (result.status === 'held') console.log(`Codex: the retired Toolkit helper files could not be removed: ${hideSecrets(result.detail).replace(/\\/g, '/')} Run setup toolkit again.`);
   else for (const line of describeHelperPresets(result)) console.log(line);
   return result;
 }

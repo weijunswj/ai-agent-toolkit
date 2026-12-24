@@ -11,7 +11,7 @@ const delegation = require('./codex-delegation-config.cjs');
 const { describeResult: describeGlobalRules } = require('./toolkit-global-rules.cjs');
 const { CodexToolkitInstall, describeHookStates } = require('./toolkit-codex-install-state.cjs');
 const { refusalFrom } = require('./codex-setup-refusals.cjs');
-const { screen } = require('./setup-after-questions.cjs');
+const { screen, hideSecrets } = require('./setup-after-questions.cjs');
 const { verifyBudgetMs, writeBudgetMs } = require('./setup-codex-toolkit-plugin.cjs');
 
 // The helper answers that change config.toml, so setup checks the runtime with Codex first.
@@ -126,7 +126,7 @@ function defineCodexSetup({ RUNTIMES, defaultCodexPluginCachePath, expectedToolk
         : delegation.previewCodexDelegation(configPath, { ...options, helperCount, allowUserOwnedReplacement: true });
     } catch (error) {
       // The approved proposal then meets its own check: it applies on an unchanged file, else asks again.
-      console.log(`Codex helper limit: config.toml could not be read again before the write (${String(error?.message || error).replace(/[\r\n]+/g, ' ').slice(0, 200)}), so the approved proposal is checked as it was.`);
+      console.log(`Codex helper limit: config.toml could not be read again before the write (${hideSecrets(error?.message || error).replace(/[\r\n]+/g, ' ').slice(0, 200)}), so the approved proposal is checked as it was.`);
       return approved;
     }
     if (fresh.approval_binding?.snapshot?.sha256 === approved.approval_binding.snapshot?.sha256) return approved;
@@ -296,7 +296,7 @@ function defineCodexSetup({ RUNTIMES, defaultCodexPluginCachePath, expectedToolk
     console.log('');
     console.log('## Global rules');
     const lines = describeGlobalRules(result);
-    for (const line of lines.length ? lines : [`held: ${result.detail}`]) console.log(line);
+    for (const line of lines.length ? lines : [`held: ${result.detail}`]) console.log(hideSecrets(line));
     return result;
   }
   return { selectedHelperCount, needsPipedCodexProposalApproval, confirmSelectedDelegationProposal, currentApprovedProposal, applyCodexDelegationControl, detectCodexRuntimeAfterApproval, codexPluginFromFiles, runCodexNativePluginSetup, runCodexGlobalRules };
