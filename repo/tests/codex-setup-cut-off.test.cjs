@@ -86,7 +86,7 @@ for (const [name, options] of [['an older version', { installedVersion: `${MAJOR
     const record = fs.readFileSync(setup.setupJournalPath(scenario.codexHome));
     const refused = scenario.run();
     assert.equal(refused.status, 1, describeRun(refused));
-    assert.match(refused.stderr, /did not finish with verified readback.*Next: a fresh copy did not verify either/s);
+    assert.match(refused.stderr, /did not finish with verified readback.*Next: the one fresh copy that may follow a cut-off add was already begun/s);
     assert.deepEqual(scenario.calls(), calls, 'no third replacement');
     assert.deepEqual(fs.readFileSync(setup.setupJournalPath(scenario.codexHome)), record);
     const [, command] = /`codex (plugin remove [^`]+)`/.exec(refused.stderr);
