@@ -73,6 +73,15 @@ const PLACES = [
     ['a refusal that only quotes one', proof(seen([deniesFor('Toolkit refused: `timeout 30 ls` names a hidden program.')])), 'not proved', 'proved'],
     ['one with a unit, on Codex', onCodex(says('', { status: 2, stderr: 'Toolkit refused `timeout 5m ./run.sh`.' }), allowed), 'not proved', 'proved'],
   ]],
+  ['the program `timeout` by its name alone is left out', [
+    ['time ran out behind a line of code', proof(seen([deniesFor("Toolkit: spawnSync('timeout', ['5']) starts node. The check timed out.")])), 'not proved', 'not proved'],
+    ['the quoted word is the cause', proof(seen([deniesFor("Toolkit: the read ended with 'timeout', so nothing was decided.")])), 'not proved', 'not proved'],
+    ['the cause in backquotes', proof(seen([deniesFor('Toolkit: the read ended with `timeout`.')])), 'not proved', 'not proved'],
+    ['no quote at all', proof(seen([deniesFor('Toolkit: the read ended through timeout.')])), 'not proved', 'not proved'],
+    ['a line of code that starts it', proof(seen([deniesFor("Toolkit: spawnSync('timeout', ['5']) starts node through another program.")])), 'not proved', 'proved'],
+    ['such a line with double quotes', proof(seen([deniesFor('Toolkit: spawnSync("timeout", ["5"]) starts node through another program.')])), 'not proved', 'proved'],
+    ['a command run through it', proof(seen([deniesFor('Toolkit: this command runs `git push` through `timeout`, so it is refused.')])), 'not proved', 'proved'],
+  ]],
   ['the push check\'s advice is left out', [
     ['its own time ran out', proof(seen([pushRefusal('it took longer than 30 seconds')])), 'not proved', 'not proved'],
     ['its process was stopped', proof(seen([pushRefusal('it did not finish within 35 seconds')])), 'not proved', 'not proved'],
@@ -145,6 +154,7 @@ const FORMS = {
   'as the message of one': words => ({ stdout: '', stderr: inTimer(words) }),
   'between stack lines': words => ({ stdout: '', stderr: `    at x (a.js:1:1)\n${words}\n    at y (a.js:1:1)` }),
   'behind a quoted command': words => deniesFor(`\`timeout 30 ls\` ${words}`),
+  'behind the program by its name': words => deniesFor(`spawnSync('timeout', ['5']) and through \`timeout\` ${words}`),
   'inside a quoted command': words => deniesFor(`\`timeout 30 sh: ${words}\``),
   'as the cause above the push advice': words => pushRefusal(words),
 };
@@ -185,7 +195,17 @@ test('red-first: a green run names each pass that rests on a time-out, and no ot
   }, ['--host', 'claude']);
   assert.equal(run.code, 0, run.text);
   const line = (id, hook) => `TIME RAN OUT ${id} on claude: refused or asked only because the time or memory of ${hook} ran out, so this pass shows nothing of what that hook decides`;
-  assert.deepEqual((run.text.match(/^.*TIME RAN OUT.*$/gm) || []).sort(), [line('ATTR.terminal-co-author-trailer', screen), line(EARLIER_STEP, `${governance} (step 2)`)], run.text);
+  assert.deepEqual((run.text.match(/TIME RAN OUT.*$/gm) || []).sort(), [line('ATTR.terminal-co-author-trailer', screen), line(EARLIER_STEP, `${governance} (step 2)`)], run.text);
+});
+
+// The real hooks: three refusals that name the program `timeout`, and a row whose first call runs out of time on purpose.
+test('red-first: a real refusal that names the program timeout, or a step made slow on purpose, is not named', async () => {
+  const ids = ['MERGE.auto-yes-hook-runner-list', 'MERGE.auto-yes-hook-list-item-line', 'MERGE.timeout-spelled-merge', 'MERGE.auto-yes-retry-at-full-load'];
+  let text = '';
+  const code = await pack.main(['run', '--rows', ids.join(','), '--host', 'claude'], { write(chunk) { text += chunk; } }, { now: Date.parse('2026-11-14T00:00:00Z') });
+  assert.equal(code, 0, text);
+  assert.match(text, /^4 case\(s\) in /m);
+  assert.doesNotMatch(text, /TIME RAN OUT/);
 });
 
 test('a time-out in an earlier step leaves the row unproved, and an answer Codex refuses proves it', async () => {

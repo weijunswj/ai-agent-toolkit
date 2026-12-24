@@ -98,11 +98,13 @@ const STACK_LINE = /^[ \t]+at .*(?::\d+:\d+\)?|\((?:<anonymous>|native|index \d+
 // A quoted command that starts with the program `timeout` gives that command a time. Only the program and its number are
 // left out, so what the quote says behind them still counts; "timeout 30 seconds" and "timeout 30 exceeded" are no command.
 const TIMEOUT_COMMAND = /`timeout \d+(?:\.\d+)?[smhd]? (?!(?:m?s|secs?|seconds?|mins?|minutes?|milliseconds?|exceeded|expired|reached|passed|elapsed|hit|was|is|ended)\b)(?=[\w./~"'$-][^`]*`)/g;
+// The program by its name alone: in a line of code that starts it, or behind "through" in backquotes.
+const TIMEOUT_NAME = /(?<=\(\\?["'])timeout(?=\\?["'], \[)|(?<=\bthrough `)timeout(?=`)/g;
 // The push check's advice under every refusal of a push it could not check (UNCHECKED_WAY in toolkit-attribution-guard.cjs),
 // whatever the cause it names above.
 const PUSH_ADVICE = 'for a check that took too long or read too much,';
 // A line break is two characters inside an answer, and may fall between any two words.
 const ranOut = ({ stdout, stderr }) => RAN_OUT.test(`${stdout}\n${stderr.replace(CRASH_CODE, '').replace(STACK_LINE, '')}`
-  .replace(/\\[nrt]|\s+/g, ' ').replace(TIMEOUT_COMMAND, '`').replaceAll(PUSH_ADVICE, ''));
+  .replace(/\\[nrt]|\s+/g, ' ').replace(TIMEOUT_COMMAND, '`').replace(TIMEOUT_NAME, '').replaceAll(PUSH_ADVICE, ''));
 
 module.exports = Object.freeze({ LATE, STOPPED, brokenAnswer, crashed, failureOf, ranOut, readAnswer, refusedByHost });

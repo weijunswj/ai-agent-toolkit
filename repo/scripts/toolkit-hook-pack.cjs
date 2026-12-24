@@ -1343,7 +1343,8 @@ async function runOnHost(row, host, fixture, roots, start) {
     const observed = await runOnHost({ ...row, steps: undefined, expect_by_host: undefined, host_session: undefined, ...(row.fault?.type === 'next-release' ? { fault: undefined } : {}), ...step }, host, fixture, roots, start);
     late.push(...observed.late);
     if (!meets(step, host, observed)) return { ...observed, problems: [`sequence step ${index + 1} did not meet its expectation: ${failureKind(step, host, observed)}`], unheard: unheard(step, host, { ...observed, late }) };
-    forTime.push(...refusedForTime({ fault: row.fault, ...step }, host, observed).map(name => `${name} (step ${index + 1})`));
+    // A row whose landing reads are made slow has an earlier step refused for time on purpose; its last call still counts.
+    if (!row.fixture?.landing_read_ms) forTime.push(...refusedForTime({ fault: row.fault, ...step }, host, observed).map(name => `${name} (step ${index + 1})`));
     if (step.transcript_after) fixture.appendTranscript(step.transcript_after);
     if (step.reopens) require(path.join(ROOT, 'repo', 'tests', 'support', 'hook-pack-reopened-tasks.cjs')).reopen(fixture.dir, step.reopens);
     if (row.fixture?.owed_check_aged_hours || row.fixture?.owed_check_memory) fixture.changeOwedCheck(row.fixture);
