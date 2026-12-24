@@ -79,14 +79,14 @@ test('#1808 row 90: each guard\'s own limits leave the app\'s limit time for its
   }
 });
 
-const gateStart = { tool_name: START, tool_input: { title: 'Build it', prompt: 'Gate: G1\nRoute: owner-claude BUILDER opus-5.6/high\nBuild.' } };
+const gateStart = { tool_name: START, tool_input: { title: 'Build it', prompt: 'Gate: G1\nBuild.' } };
 const LATE_LAUNCH = { SLOW_LOAD: 'toolkit-gate-route.cjs', SLOW_LATE_MS: '58500' };
 test('red-first (#1808 row 99): a gate start whose check never finishes is refused as out of time, and any other start goes on with a note', async () => {
   const gate = await app('PreToolUse', 'toolkit-claude-gate-launch-hook.cjs', gateStart, { slow: LATE_LAUNCH, stopAfter: 20000 });
   assert.deepEqual([gate.stopped, gate.decision, gate.reason], [false, 'deny', 'toolkit-claude-gate-launch-hook']);
   assert.match(gate.text, /^Toolkit gate launch check: this computer ran out of time: the check did not finish within 60 seconds, so this gate start is refused\. Nothing is wrong with the brief or with GitHub: run the same start again\.$/);
   // The same start on a quiet computer gets its real answer.
-  assert.match((await app('PreToolUse', 'toolkit-claude-gate-launch-hook.cjs', gateStart)).text, /has no `Assignment:` line/);
+  assert.match((await app('PreToolUse', 'toolkit-claude-gate-launch-hook.cjs', gateStart)).text, /this G1 brief has no Route line/);
   assert.equal((await app('PreToolUse', 'toolkit-claude-gate-launch-hook.cjs', GUARDS['toolkit-claude-gate-launch-hook.cjs'], { slow: LATE_LAUNCH, stopAfter: 20000 })).decision, 'allow');
 });
 

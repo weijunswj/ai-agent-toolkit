@@ -27,7 +27,7 @@
 // other tool calls: its command line in hooks.json ends with `exit 0`. One the app stops at its time limit is refused
 // (`onFailure: "block"`), since nobody then knows which folder the call names, and a plain retry works. This check
 // loads nothing and only reads its input, so what can take long is its start, on a computer at full load (cut off
-// 14 times at the earlier 10-second limit in 12 days on one laptop, each call then run unchecked, Dec 2026).
+// 14 times at the earlier 10-second limit in 12 days on one computer, each call then run unchecked, Dec 2026).
 // Claude Code only: Codex runs its own hooks.
 const fs = require('node:fs');
 
