@@ -88,6 +88,28 @@ for (const [what, steps, lanes] of OWNED) {
   });
 }
 
+// Seen live on another repository: #209 tracks #703, which #260's gate builds, and lists its own #702 beside it. The count said 4 of 5
+// and gave #260 no lane. A gate that has not returned leaves no record of which one it builds, so every form is held.
+for (const lower of [false, true]) for (const higher of [false, true]) {
+  test(`red-first (row 296): the live case, #209 ${lower ? 'returned' : 'at work'} and #260 ${higher ? 'returned' : 'at work'}: five lanes, the shared one on #260`, () => {
+    const w = new LaneWorld({ tasks: [209, 260, 445, 446, 575, 600] });
+    const build = (issue, id, number, names, returned) => { w.gate(issue, 'G1', id); w.pr(number, names); if (returned) w.back(issue, id, head(number)); };
+    build(260, 'g1-260-5', 703, [209, 260], higher);
+    build(209, 'g1-209-logout-3', 702, [209], lower);
+    w.pass(260, 703);
+    w.pass(209, 703, [702]);
+    w.built(445, 704);
+    w.gate(446, 'G1', 'g1-446');
+    w.built(575, 700);
+    assert.deepEqual(w.cycles(), [lower ? '#209 PR #702' : '#209 G1', '#260 PR #703', '#445 PR #704', '#446 G1', '#575 PR #700']);
+    assert.deepEqual([w.told(), w.row(209)[0], w.row(260)[0]], [{ board: 5, queue: 5, cached: 5 }, 1, 1]);
+    w.lanes(5);
+    assert.equal(w.start(600, 'G0', 'g0-600').error?.code, 'LANE_CAP');
+    w.lanes(6);
+    assert.equal(w.start(600, 'G0', 'g0-600').error, null);
+  });
+}
+
 test('red-first (row 296): the row of a task names the pull request its lane is on, not the other task\'s', () => {
   const w = world();
   ownBuild(w);

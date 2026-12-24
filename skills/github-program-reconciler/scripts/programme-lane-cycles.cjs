@@ -25,7 +25,7 @@ const tie = (job, number) => (job.open.has(number) ? TIES.findIndex(test => test
 // recorded (programme-state.cjs returnedCycle). A review, fix round or successor is inside its build's cycle and takes no lane
 // of its own. A pull request two tasks track is one cycle, on the task with the surest tie to it (TIES), decided over every
 // unfinished task before a blocked one is left out; of equal ties an unblocked task goes first, then the one with a gate at
-// work on it, then the lower number. An open pull request a page only lists, that no gate of the task worked on, adds none.
+// work on it, then the one that lists no open pull request of its own beside it, then the lower number. An open pull request a page only lists, that no gate of the task worked on, adds none.
 // None of these takes a lane: a gate that returned or waits for the owner with no pull request of its own, a task nobody is
 // on, an agent UAT, a merge train or the controller. `role` is the gate at work in the cycle or null, `pr` its pull request
 // or null, `head` the head a build with no known pull request returned at (else null), and `quiet` marks a gate with no
@@ -96,8 +96,9 @@ class LaneCycles {
   // The job whose lane open pull request `number` is, or undefined. A gate at work on the pull request of a blocked task,
   // from a task nothing blocks, is work running now, so it is that gate's.
   static #owner(jobs, number) {
+    const another = job => [...job.open].some(other => other !== number && !jobs.some(({ outcome, open }) => outcome !== job.outcome && open.has(other)));
     const tied = jobs.map(job => ({ job, rank: tie(job, number) })).filter(({ rank }) => rank >= 0)
-      .sort((a, b) => a.rank - b.rank || a.job.blocked - b.job.blocked || (b.job.on === number) - (a.job.on === number)).map(({ job }) => job);
+      .sort((a, b) => a.rank - b.rank || a.job.blocked - b.job.blocked || (b.job.on === number) - (a.job.on === number) || another(a.job) - another(b.job)).map(({ job }) => job);
     return (tied[0]?.blocked && tied.find(job => !job.blocked && job.on === number)) || tied[0];
   }
 
