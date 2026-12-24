@@ -15,9 +15,8 @@ const NO_CHAT = 'skipped, no chat could open: ';
 const SKIPPED = 'started ahead of the queue: ';
 const GOES_ON = 'goes on with work already started';
 const REPLACED = '; session replaced: ';
-// What a gate session entry's reason holds (every Toolkit reader takes 500 characters), and the entries a task keeps.
+// What a gate session entry's reason holds (every Toolkit reader takes 500 characters).
 const ANSWER_LIMIT = 500;
-const GATE_SESSIONS_LIMIT = 20;
 
 const noChatText = issues => NO_CHAT + issues.map(issue => `#${issue}`).join(', ');
 const fullText = answers => FULL + [...answers].map(([issue, why]) => `#${issue} ${why}`).join('; ');
@@ -161,15 +160,15 @@ function queueAnswers(docs) {
 
 // The tasks owed the next free lane (#1808 row 298), a Set: each one a start skipped with no chat to open (the start's chat
 // closed or not), until a new plan or build of it starts later. A review, a fix round or a successor of it pays nothing. A task
-// keeps its newest GATE_SESSIONS_LIMIT entries, so one whose full list is all later than the skip has had its turn, and a skip
+// keeps its newest `limit` entries, so one whose full list is all later than the skip has had its turn, and a skip
 // ends with the entry that holds it. The failure it prevents: a start passed two tasks as they had no chat open yet, and
 // nothing then named them, so the next free lane went to a lower number again.
-function owedFirst(docs) {
+function owedFirst(docs, limit) {
   const paid = (issue, at) => {
     const later = sessionsOf(docs.get(issue)).filter(entry => Date.parse(entry.at) > at);
-    return later.length >= GATE_SESSIONS_LIMIT || later.some(entry => entry.role !== 'G2' && !goesOn(entry.reason));
+    return later.length >= limit || later.some(entry => entry.role !== 'G2' && !goesOn(entry.reason));
   };
   return new Set([...docs.values()].flatMap(doc => sessionsOf(doc).flatMap(entry => skippedIn(entry.reason).filter(issue => !paid(issue, Date.parse(entry.at))))));
 }
 
-module.exports = Object.freeze({ GATE_SESSIONS_LIMIT, GOES_ON, SKIPPED, answerGap, answerRoom, answerText, checkQueueAnswer, noteQueueAnswer, owedFirst, queueAnswers, readNoChat, readQueueFull, replacedReason });
+module.exports = Object.freeze({ GOES_ON, SKIPPED, answerGap, answerRoom, answerText, checkQueueAnswer, noteQueueAnswer, owedFirst, queueAnswers, readNoChat, readQueueFull, replacedReason });

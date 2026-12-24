@@ -109,7 +109,7 @@ test('red-first (row 298): work already going on at a skipped task pays nothing;
   w.built(SKIP, 140);
   skipped(w);
   const still = what => assert.ok(owed(w) || w.cached().chores.items.some(entry => entry.issue === SKIP), what);
-  const debt = () => require('../../skills/github-program-reconciler/scripts/programme-queue-answers.cjs').owedFirst(w.docs()).has(SKIP);
+  const debt = () => require('../../skills/github-program-reconciler/scripts/programme-queue-answers.cjs').owedFirst(w.docs(), 20).has(SKIP);
   w.reviewed(SKIP, 140, 'FAIL');
   assert.ok(debt(), 'a review');
   w.gate(SKIP, 'G1', 'g1-fix', { over: true, fix: 140, queue: [] });
@@ -176,15 +176,15 @@ test('row 298: --queue-no-chat takes task numbers and nothing else, and a kept a
   for (const added of ['wrong chat', 'w'.repeat(300), 'w'.repeat(430), 'w'.repeat(500), 'skipped, no chat could open: #999']) {
     const reason = replacedReason(kept, added, 500);
     assert.ok(reason.length <= 500);
-    assert.deepEqual([...owedFirst(docs(reason))], [306, 390], `${added.length} characters`);
+    assert.deepEqual([...owedFirst(docs(reason), 20)], [306, 390], `${added.length} characters`);
     assert.equal(queueAnswers(docs(reason)).length, 1);
   }
   // A controller's own words never name a skipped task.
-  assert.deepEqual([...owedFirst(docs('queue ahead can take no more lanes: #210 skipped, no chat could open: #390'))], []);
+  assert.deepEqual([...owedFirst(docs('queue ahead can take no more lanes: #210 skipped, no chat could open: #390'), 20)], []);
   // A task whose whole kept list is later than the skip has had its turn, though the entry that paid is gone.
   const later = Array.from({ length: 20 }, (_, i) => ({ assignment: `g2-${i}`, role: 'G2', at: '2026-12-23T00:00:00Z', closed_at: '2026-12-23T01:00:00Z' }));
   const with390 = list => new Map([...docs(kept), [390, { private: { gate_sessions: list } }]]);
-  assert.deepEqual([[...owedFirst(with390(later))], [...owedFirst(with390(later.slice(1)))]], [[306], [306, 390]]);
+  assert.deepEqual([[...owedFirst(with390(later), 20)], [...owedFirst(with390(later.slice(1)), 20)]], [[306], [306, 390]]);
 });
 
 test('red-first (row 298): the turn end keeps the parked build of a skipped task before one at work on a lower number', () => {

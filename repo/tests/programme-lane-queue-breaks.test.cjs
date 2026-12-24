@@ -70,7 +70,7 @@ function asks(answers, { skips = [], w = line(), issue = START } = {}) {
 }
 const said = why => asks({ [LOW]: GOOD, [SHORT]: GOOD, [SKIP]: why });
 const next = (w, steps = () => {}) => { steps(w); return `#${w.ok('show --queue').queue.next}`; };
-const later = (w, steps) => { steps(w); return [...require('../../skills/github-program-reconciler/scripts/programme-queue-answers.cjs').owedFirst(w.docs())].sort((a, b) => a - b).map(issue => `#${issue}`).join(' ') || 'nobody'; };
+const later = (w, steps) => { steps(w); return [...require('../../skills/github-program-reconciler/scripts/programme-queue-answers.cjs').owedFirst(w.docs(), 20)].sort((a, b) => a - b).map(issue => `#${issue}`).join(' ') || 'nobody'; };
 
 // [the place, the input, what comes out, the right answer]
 const BREAKS = [

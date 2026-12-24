@@ -1890,7 +1890,7 @@ function utcTime(value) {
 // entries, closed ones dropped first. A named job's entries also hold its name as `job` (programme-jobs.cjs).
 // Like pr_heads it lives in the child's private part, so the ID is never public and older Toolkit
 // readers still load the document.
-const { GATE_SESSIONS_LIMIT } = require('./programme-queue-answers.cjs');
+const GATE_SESSIONS_LIMIT = 20;
 // The hosts a gate runs on. A `codex-exec` run ends with its process, so it has nothing to close.
 const GATE_SESSION_HOSTS = Object.freeze(['claude-code', 'claude-code-cloud', 'claude-projects', 'codex-app', 'codex-exec']);
 // Default-deny host session readers: the Claude Code desktop app's own ID (what its archive action
@@ -3257,7 +3257,7 @@ function pickOrder(parent, children, facts) {
   const open = new Set(active.map(outcome => outcome.issue));
   const cycles = dependencyCycles(queuedOutcomes(parent, children));
   const loopOf = new Map(cycles.flatMap(loop => loop.map(issue => [issue, loop])));
-  const owed = require('./programme-queue-answers.cjs').owedFirst(children);
+  const owed = require('./programme-queue-answers.cjs').owedFirst(children, GATE_SESSIONS_LIMIT);
   const rows = active.map(outcome => {
     const child = children.get(outcome.issue);
     const read = taskBand(outcome, child, facts);
