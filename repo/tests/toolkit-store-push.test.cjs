@@ -1,16 +1,18 @@
 'use strict';
 
-// What each failed fetch or push of the evidence store means (toolkit-store-push.cjs), and the time a
-// store command may take. The first tables use Git's and GitHub's own words; BREAKS holds inputs made
-// to be taken for something they are not. The last test reads real Git's words, so a Git that words a
-// lost race another way fails here.
+// What each failed fetch or push of the evidence store means (toolkit-store-push.cjs), the time a store
+// command may take, and a merge made beside the checkout. The first tables use Git's and GitHub's own
+// words; BREAKS holds inputs made to be taken for something they are not. One test reads real Git's
+// words, so a Git that words a lost race another way fails here.
 const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const path = require('node:path');
 const test = require('node:test');
 const { spawnSync } = require('node:child_process');
 const { StoreBudget, readFailure } = require('../scripts/toolkit-store-push.cjs');
-const { PLANTED, git, commitIn, world } = require('./support/toolkit-store-world.cjs');
+const { PLANTED, git, commitIn, pushes, world, settled } = require('./support/toolkit-store-world.cjs');
+
+const save = (w, file, extra) => w.act(['save', '--path', file, '--message', `save ${file}`], extra);
 
 const rejected = (why, err = '') => ({ out: `To https://github.com/owner/store.git\n!\tabc:refs/heads/main\t[remote rejected] (${why})\nDone\n`, err });
 const local = why => ({ out: `To https://github.com/owner/store.git\n!\tabc:refs/heads/main\t[rejected] (${why})\nDone\n`, err: 'error: failed to push some refs to \'https://github.com/owner/store.git\'\n' });
@@ -141,4 +143,59 @@ test('real Git\'s words: a moved branch, a branch that moves during the push, an
   git(w.dir, 'merge', '--quiet', '--no-edit', 'origin/main');
   hook('echo "error: rule 7 says no" >&2; exit 1');
   assert.deepEqual(push(), { kind: 'refused', reason: 'pre-receive hook declined; error: rule 7 says no', doubt: false });
+});
+
+test('BREAKS: a merge made beside the checkout keeps every file of both sides, or stops', t => {
+  const w = world(t);
+  for (const name of ['one', 'two', 'three']) commitIn(w.other, `archives/folder/${name}.md`, `${name}\n`.repeat(9), name);
+  git(w.other, 'push', '--quiet', 'origin', 'main');
+  assert.equal(w.act(['sync']).code, 0);
+  // The store renames the folder while this save adds a file to it under the old name.
+  w.hooks.racePushes = [() => { git(w.other, 'mv', 'archives/folder', 'archives/renamed'); git(w.other, 'commit', '--quiet', '-m', 'rename'); git(w.other, 'push', '--quiet', 'origin', 'main'); }];
+  w.write('archives/folder/mine.md', 'mine\n');
+  const renamed = save(w, 'archives/folder/mine.md');
+  assert.equal(renamed.code, 0, JSON.stringify(renamed.result));
+  const files = git(w.base, '--git-dir', w.remote, 'ls-tree', '-r', '--name-only', 'main').split('\n');
+  assert.ok(files.some(file => file.endsWith('/mine.md')), files.join(' '));
+  for (const name of ['one', 'two', 'three']) assert.ok(files.includes(`archives/renamed/${name}.md`), name);
+  settled(w);
+  // A merge Git could not make sends nothing.
+  w.hooks.racePushes = [w.raceIn('archives/later.md')];
+  w.hooks.onCall = ([step]) => (step === 'merge-tree' ? { status: 129, stdout: '', stderr: 'usage: git merge-tree' } : undefined);
+  w.write('archives/next.md', 'next\n');
+  w.calls.length = 0;
+  const failed = save(w, 'archives/next.md');
+  assert.equal(failed.code, 1);
+  assert.match(failed.result.stopped, /merging it failed; your commits are kept, nothing was pushed/);
+  assert.match(failed.result.next, /Git is 2\.38 or newer/);
+  assert.equal(pushes(w.calls).length, 1, 'only the push that lost');
+  // Nor does one whose answer names no tree.
+  w.hooks.racePushes = [w.raceIn('archives/later-still.md')];
+  w.hooks.onCall = ([step]) => (step === 'merge-tree' ? { status: 0, stdout: 'warning: something\0', stderr: '' } : undefined);
+  w.calls.length = 0;
+  assert.match(save(w, 'archives/next.md').result.stopped, /merging it failed; your commits are kept, nothing was pushed/);
+  assert.ok(!w.remoteHas('archives/next.md'));
+  // The store drops the file this save changes: our copy stays.
+  w.hooks.onCall = null;
+  w.hooks.racePushes = [() => { git(w.other, 'pull', '--quiet', '--no-rebase', 'origin', 'main'); git(w.other, 'rm', '--quiet', 'archives/old/kept.md'); git(w.other, 'commit', '--quiet', '-m', 'drop'); git(w.other, 'push', '--quiet', 'origin', 'main'); }];
+  w.write('archives/old/kept.md', 'changed here\n');
+  const dropped = save(w, 'archives/old/kept.md');
+  assert.equal(dropped.code, 0, JSON.stringify(dropped.result));
+  assert.equal(w.remoteFile('archives/old/kept.md'), 'changed here\n');
+  settled(w);
+});
+
+test('BREAKS: only "failed to update ref" is taken for a lost race by a moved store, and only once the store was read', t => {
+  const w = world(t);
+  const says = why => ({ status: 1, stdout: `!\tabc:refs/heads/main\t[remote rejected] (${why})\n`, stderr: '' });
+  let races = 0;
+  w.hooks.onCall = ([step]) => { if (step !== 'push') return undefined; races += 1; w.raceIn(`archives/r${races}.md`)(); return says('Internal Server Error'); };
+  w.write('archives/a.md', 'a\n');
+  assert.match(save(w, 'archives/a.md').result.stopped, /^4 tries in a row failed for a reason Toolkit does not know: Internal Server Error; /);
+  assert.equal(races, 4);
+  let pushed = 0;
+  w.hooks.onCall = ([step]) => { if (step === 'push') { pushed += 1; return says('failed to update ref'); } return step === 'fetch' && pushed ? { status: 128, stdout: '', stderr: 'fatal: early EOF\n' } : undefined; };
+  const unread = save(w, 'archives/a.md');
+  assert.equal(pushed, 1);
+  assert.match(unread.result.stopped, /^ran out of time .*whether the last push landed could not be read\.$/);
 });

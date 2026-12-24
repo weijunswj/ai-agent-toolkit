@@ -1,12 +1,12 @@
 'use strict';
 
 // toolkit store, content made to be let through by mistake: staged work, files called already stored,
-// kept commits and merges. Real Git against a local bare repository; the clock and the waits are faked.
+// and kept commits. Real Git against a local bare repository; the clock and the waits are faked.
 const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const path = require('node:path');
 const test = require('node:test');
-const { PLANTED, git, commitIn, pushes, world, settled } = require('./support/toolkit-store-world.cjs');
+const { PLANTED, git, commitIn, pushes, world } = require('./support/toolkit-store-world.cjs');
 
 const save = (w, file, extra) => w.act(['save', '--path', file, '--message', `save ${file}`], extra);
 
@@ -107,30 +107,4 @@ test('BREAKS: a kept commit is refused whatever moved in the store since, and cl
     w.hooks.onCall = null;
     git(w.dir, 'reset', '--quiet', '--hard', 'origin/main');
   }
-});
-
-test('BREAKS: a merge made beside the checkout keeps every file of both sides, or stops', t => {
-  const w = world(t);
-  for (const name of ['one', 'two', 'three']) commitIn(w.other, `archives/folder/${name}.md`, `${name}\n`.repeat(9), name);
-  git(w.other, 'push', '--quiet', 'origin', 'main');
-  assert.equal(w.act(['sync']).code, 0);
-  // The store renames the folder while this save adds a file to it under the old name.
-  w.hooks.racePushes = [() => { git(w.other, 'mv', 'archives/folder', 'archives/renamed'); git(w.other, 'commit', '--quiet', '-m', 'rename'); git(w.other, 'push', '--quiet', 'origin', 'main'); }];
-  w.write('archives/folder/mine.md', 'mine\n');
-  const renamed = save(w, 'archives/folder/mine.md');
-  assert.equal(renamed.code, 0, JSON.stringify(renamed.result));
-  const files = git(w.base, '--git-dir', w.remote, 'ls-tree', '-r', '--name-only', 'main').split('\n');
-  assert.ok(files.some(file => file.endsWith('/mine.md')), files.join(' '));
-  for (const name of ['one', 'two', 'three']) assert.ok(files.includes(`archives/renamed/${name}.md`), name);
-  settled(w);
-  // A merge Git could not make sends nothing.
-  w.hooks.racePushes = [w.raceIn('archives/later.md')];
-  w.hooks.onCall = ([step]) => (step === 'merge-tree' ? { status: 129, stdout: '', stderr: 'usage: git merge-tree' } : undefined);
-  w.write('archives/next.md', 'next\n');
-  w.calls.length = 0;
-  const failed = save(w, 'archives/next.md');
-  assert.equal(failed.code, 1);
-  assert.match(failed.result.stopped, /merging it failed; your commits are kept, nothing was pushed/);
-  assert.match(failed.result.next, /Git is 2\.38 or newer/);
-  assert.equal(pushes(w.calls).length, 1, 'only the push that lost');
 });
