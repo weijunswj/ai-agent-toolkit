@@ -8,6 +8,7 @@ const path = require('node:path');
 const { spawnSync } = require('node:child_process');
 const test = require('node:test');
 const core = require('../scripts/setup-toolkit-core.cjs');
+const { removeTempFolder } = require('./support/remove-temp-folder.cjs');
 
 function git(cwd, ...args) {
   const result = spawnSync('git', args, { cwd, encoding: 'utf8', env: { ...process.env, GIT_AUTHOR_NAME: 't', GIT_AUTHOR_EMAIL: 't@example.com', GIT_COMMITTER_NAME: 't', GIT_COMMITTER_EMAIL: 't@example.com' } });
@@ -17,7 +18,10 @@ function git(cwd, ...args) {
 
 function fixture(t) {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), 'toolkit-local-clone-'));
-  t.after(() => fs.rmSync(root, { recursive: true, force: true }));
+  t.after(() => {
+    fs.rmSync(path.join(root, 'hold'), { force: true }); // a waiting hook program (hookedClone) then ends by itself
+    removeTempFolder(root, { timeoutMs: 60000 });
+  });
   const origin = path.join(root, 'origin.git');
   git(root, 'init', '--bare', '-b', 'main', origin);
   const seed = path.join(root, 'seed');
@@ -65,6 +69,59 @@ test('the managed checkout itself and folders that are not Toolkit clones are le
   assert.equal(core.fastForwardLocalClone({ ...f.args, repoRoot: f.clone }, f.clone), null);
   assert.equal(core.fastForwardLocalClone({ ...f.args, repoRemote: 'https://github.com/someone/else' }, f.clone), null);
   assert.equal(core.fastForwardLocalClone(f.args, os.tmpdir()), null);
+});
+
+// A git hook that is at work, or that left a program at work which holds git's output, until the test lets it go.
+function hookedClone(t, name, wait) {
+  const f = fixture(t);
+  f.pushNew('two.txt');
+  git(f.clone, 'fetch', 'origin');
+  const hold = path.join(path.dirname(f.clone), 'hold');
+  const ended = path.join(path.dirname(f.clone), 'ended');
+  const sh = (file) => file.replace(/\\/g, '/');
+  fs.writeFileSync(hold, '');
+  fs.writeFileSync(path.join(f.clone, '.git', 'hooks', name), `#!/bin/sh\necho "the hook speaks"\n(while [ -e "${sh(hold)}" ]; do sleep 1; done; touch "${sh(ended)}") ${wait ? '' : '&'}\n`, { mode: 0o755 });
+  const merge = (timeout) => core.runCommand('git merge --ff-only origin/main', 'git', ['merge', '--ff-only', 'origin/main'], { cwd: f.clone, capture: true, timeout, quiet: true });
+  return { ...f, merge, waiting: () => !fs.existsSync(ended) };
+}
+
+test('a git step is done when git is, also when its hook left a program that holds the output', (t) => {
+  const f = hookedClone(t, 'post-merge', false);
+  const result = f.merge(45000);
+  assert.equal(result.status, 0);
+  assert.match(result.stdout, /Fast-forward/);
+  assert.match(`${result.stdout}${result.stderr}`, /the hook speaks/);
+  assert.equal(f.waiting(), true, 'the program was still at work');
+});
+
+test('a git step that runs out of time is said in plain words, and a failed one keeps the words of git', (t) => {
+  const f = hookedClone(t, 'post-merge', true);
+  assert.throws(() => f.merge(3000), (error) => {
+    assert.equal(error.message, 'git merge --ff-only origin/main ran out of time after 3 seconds, as it can on a busy computer. Run setup again.');
+    assert.equal(error.code, 'ETIMEDOUT');
+    return true;
+  });
+  assert.throws(() => core.runCommand('git show', 'git', ['show', 'no-such-commit'], { cwd: f.clone, capture: true, quiet: true }), /^Error: git show failed with exit code 128: fatal: ambiguous argument 'no-such-commit'/);
+});
+
+test('a captured git step gives all of its output, and leaves nothing in the temp folder', (t) => {
+  const f = fixture(t);
+  const temp = path.join(path.dirname(f.clone), 'temp');
+  fs.mkdirSync(temp);
+  const names = ['TEMP', 'TMP', 'TMPDIR'];
+  const own = names.map((name) => process.env[name]);
+  t.after(() => names.forEach((name, index) => { if (own[index] === undefined) delete process.env[name]; else process.env[name] = own[index]; }));
+  for (const name of names) process.env[name] = temp;
+  assert.equal(fs.realpathSync(os.tmpdir()), fs.realpathSync(temp));
+  const run = (args, options = {}) => core.runCommand('git', 'git', args, { cwd: f.clone, capture: true, quiet: true, ...options });
+  fs.writeFileSync(path.join(f.clone, 'big.txt'), 'caf\u00e9 '.repeat(400000));
+  const oid = git(f.clone, 'hash-object', '-w', 'big.txt');
+  assert.equal(run(['cat-file', 'blob', oid]).stdout, 'caf\u00e9 '.repeat(400000));
+  const failed = run(['rev-parse', '--verify', 'no-such-branch'], { allowFailure: true });
+  assert.deepEqual([failed.status, failed.stdout], [128, '']);
+  assert.match(failed.stderr, /^fatal: Needed a single revision/);
+  assert.throws(() => run(['status'], { cwd: path.join(f.clone, 'gone') }), { code: 'ENOENT' });
+  assert.deepEqual(fs.readdirSync(temp), []);
 });
 
 // A managed checkout on another branch, one commit behind its local origin's main, with git hooks that log
