@@ -13,6 +13,8 @@
 // lines, which do not render as a list. The formatter only lays text out: what each choice means and
 // how a reply is read stay with the script that asks.
 
+const { fenceStep, needsYouLists, needsYouSection, numberedItem, replyLines } = require('./toolkit-needs-you-list.cjs');
+
 const LETTERS = 'ABCDEFGH';
 // A reason is a short plain line: one or two sentences. The formatter never refuses a long one at run
 // time, since reasons carry names read from GitHub: longLines() finds them, and the tests run every
@@ -121,15 +123,6 @@ const THEIR_STEP = /\*\*(?:Update|Install|Sign in|Log in|Trust)\b/i;
 // asks). A start is never one, whoever refused it: one the app refused waits for the owner's next message, and one the
 // owner said No to is held (#1808 rows 214 and 223, PR 2268 G2 M2 and M3).
 const OWNERS_CALL = [CHOICE_OR_MONEY, THEIR_CHAT, THEIR_LIMIT, { test: pastLimit }, STANDING_OK, { test: asksNoMore }, THEIR_STEP];
-// A Needs-you heading line (emptyNeedsYou): "Needs you" at the start of a line, bold or not, as a Markdown
-// heading or not, then a colon inside or after the bold; a Markdown heading may leave the colon out. The
-// groups are the heading mark, the bold mark, the colon inside the bold, and the rest of the line.
-const NEEDS_YOU = /^ {0,3}(#{1,6}[ \t]+)?(\*\*|__)?needs you(:?)([\s\S]*)$/i;
-// The number of a list item, before its bold, inside it or bold on its own ("1. **Title:** what they
-// do", "**1. Title:** ...", "**1.** ...").
-const NUMBER = /^ {0,3}(?:(?:\*\*|__)\d{1,9}[.)](?:\*\*|__)|(\*\*|__)?\d{1,9}[.)])[ \t]+/;
-const ATX_HEADING = /^ {0,3}#{1,6}(?:[ \t]|$)/;
-
 class OwnerFormatError extends Error {
   constructor(message) {
     super(message);
@@ -240,30 +233,16 @@ class OwnerFormat {
   // Whether a controller's turn-end reply prints a **Needs you:** heading with no numbered item under it
   // (#1808 row 59, owner, 13 Dec 2026): with no owner step the reply is a bare "." with no heading, yet on
   // 13 Dec the heading came over a "." on nearly every automated turn. A heading's items are the numbered
-  // list items after it (its own line included) up to the next Markdown heading; lines end as Markdown ends
-  // them and fenced code is skipped, as in dotAfterText.
+  // ones of its list (toolkit-needs-you-list.cjs).
   emptyNeedsYou(message) {
-    if (typeof message !== 'string') return false;
-    let fence = null;
-    let open = false;
-    for (const line of replyLines(message)) {
-      const step = fenceStep(fence, line);
-      fence = step.fence;
-      if (step.code) continue;
-      const rest = needsYouRest(line);
-      if (rest !== null || ATX_HEADING.test(line)) {
-        if (open) return true;
-        // An item on the heading's own line counts, after any space or a break Markdown does not end a line on.
-        open = rest !== null && !numberedItem(rest.replace(/^[\s\u0085]+/, ''))?.trim();
-      } else if (open && numberedItem(line)?.trim()) open = false;
-    }
-    return open;
+    return needsYouLists(message).some(list => !list.items.length);
   }
 
   // Whether a turn-end reply asks the owner for something in a **Needs you:** list: the heading, with a numbered
   // item under it.
   asksOwner(message) {
-    return typeof message === 'string' && replyLines(message).some(line => needsYouRest(line) !== null) && !this.emptyNeedsYou(message);
+    const lists = needsYouLists(message);
+    return lists.length > 0 && lists.every(list => list.items.length > 0);
   }
 
   // Whether an item of the **Needs you:** list asks the owner to say "start" or "go" for a gate (INT-TK421-1581,
@@ -272,16 +251,9 @@ class OwnerFormat {
   // and an item that asks for a start beside something of the owner's own.
   asksToStart(message) {
     if (typeof message !== 'string') return false;
-    let fence = null;
-    let open = false;
     const items = [];
-    for (const line of replyLines(message)) {
-      const step = fenceStep(fence, line);
-      fence = step.fence;
-      if (step.code) continue;
-      const rest = needsYouRest(line);
-      if (rest !== null || ATX_HEADING.test(line)) open = rest !== null;
-      if (!open) continue;
+    for (const { line, code, rest } of needsYouSection(message)) {
+      if (code) continue;
       if (rest !== null || numberedItem(line)?.trim()) items.push(rest ?? line);
       else items[items.length - 1] += ` ${line.trim()}`;
     }
@@ -296,42 +268,6 @@ class OwnerFormat {
   }
 }
 
-// A reply's lines as Markdown ends them (LF, CR, CRLF), after any byte order mark.
-const replyLines = message => message.replace(/^\uFEFF/, '').split(/\r\n|\r|\n/);
-
-// The text of a numbered list item without its number, its bold kept whole ("**1. Which?**" gives "**Which?**"); ""
-// for one with no text, and null when the line is none. Every reader of a reply's numbered items takes them from here,
-// so a list numbered inside the bold is not questions to one of them and an empty list to the other.
-function numberedItem(line) {
-  const number = NUMBER.exec(line);
-  return number && (number[1] || '') + line.slice(number[0].length);
-}
-
-// One line's effect on fenced code: given the fence open before it (null for none), the fence open after it,
-// and whether the line is a fence line or inside one.
-function fenceStep(fence, line) {
-  const marker = /^ {0,3}(`{3,}|~{3,})/.exec(line);
-  if (fence) return { fence: marker && marker[1][0] === fence[0] && marker[1].length >= fence.length && /^ {0,3}[`~]+[ \t]*$/.test(line) ? null : fence, code: true };
-  return { fence: marker ? marker[1] : null, code: Boolean(marker) };
-}
-
-// The text after a Needs-you heading on its line, or null when the line is no such heading (NEEDS_YOU): a
-// bold heading closes its bold, and the colon is needed except after a Markdown heading mark. "Needs you to
-// merge" and "Needs youth:" are no headings.
-function needsYouRest(line) {
-  const match = NEEDS_YOU.exec(line);
-  if (!match) return null;
-  const [, heading, bold, inside] = match;
-  let rest = match[4];
-  if (bold) {
-    if (!rest.startsWith(bold)) return null;
-    rest = rest.slice(bold.length);
-  }
-  if (inside) return rest;
-  if (rest.startsWith(':')) return rest.slice(1);
-  return heading && /^[ \t#]*$/.test(rest) ? '' : null;
-}
-
 const ownerFormat = Object.freeze(new OwnerFormat());
 
-module.exports = Object.freeze({ ATX_HEADING, HELD_START, LETTERS, MAX_SENTENCES, REPLY_NOTES, OwnerFormat, OwnerFormatError, fenceStep, needsYouRest, numberedItem, ownerFormat, replyLines });
+module.exports = Object.freeze({ HELD_START, LETTERS, MAX_SENTENCES, REPLY_NOTES, OwnerFormat, OwnerFormatError, ownerFormat });
