@@ -40,7 +40,7 @@ test('L5: the sweep row names the gate that holds its hourly cron', () => {
   const own = [...fs.readFileSync(path.join(ROOT, row.workflow), 'utf8').matchAll(/- cron: '([^']+)'/g)].map(match => match[1]);
   assert.deepEqual(own, [row.schedule.also.cron], 'the sweep itself holds only the nightly audit cron the contract lists');
   assert.deepEqual(row.schedule.also, { cadence: 'daily', cron: '23 19 * * *', runs: 'the full drift audit' });
-  const lines = jobs().guideLines(jobs().buildCloudJobsGuide({ root: ROOT }));
+  const lines = jobs().guideLines({ ...jobs().buildCloudJobsGuide({ root: ROOT }), held: [row.workflow, row.schedule.workflow] }, []);
   assert.ok(lines.includes('- programme-sweep: hourly (.github/workflows/toolkit-programme-sweep.yml, started by .github/workflows/toolkit-programme-sweep-gate.yml) and daily on its own schedule (the full drift audit), replaces the computer\'s toolkit-programme-sweep'), lines.join('\n'));
   // A row whose own workflow holds the cron needs no schedule workflow.
   const shard = contract().jobs.find(job => job.id === 'shard-timings');
@@ -49,7 +49,7 @@ test('L5: the sweep row names the gate that holds its hourly cron', () => {
 
 test('guide: the lines the check prints use the App\'s own names, levels and variable', () => {
   const guide = jobs().buildCloudJobsGuide({ root: ROOT });
-  const lines = jobs().guideLines(guide);
+  const lines = jobs().guideLines({ ...guide, held: guide.jobs.flatMap(job => [job.workflow, job.schedule.workflow].filter(Boolean)) }, []);
   assert.equal(lines[0], 'Cloud jobs: one governance GitHub App, variable TOOLKIT_GOVERNANCE_APP_CLIENT_ID and secret TOOLKIT_GOVERNANCE_APP_PRIVATE_KEY');
   assert.ok(lines.includes('  Governed repository token: Contents read-only, Issues read and write, Pull requests read and write, Checks read-only, Commit statuses read-only, Actions read-only'), lines.join('\n'));
   assert.ok(lines.includes('  Evidence store token: Contents read and write, Issues read and write, Pull requests read and write'), lines.join('\n'));
@@ -59,6 +59,45 @@ test('guide: the lines the check prints use the App\'s own names, levels and var
   assert.equal(app.permissionLabel('statuses', 'read'), 'Commit statuses read-only');
   assert.equal(app.permissionLabel('actions', 'read'), 'Actions read-only');
   assert.equal(app.permissionText(), 'Contents read and write, Issues read and write, Pull requests read and write, Checks read-only, Commit statuses read-only, Actions read-only');
+});
+
+const SWEEP = '.github/workflows/toolkit-programme-sweep.yml';
+const GATE = '.github/workflows/toolkit-programme-sweep-gate.yml';
+const SHARDS = '.github/workflows/toolkit-shard-timings.yml';
+test('red-first: a job is listed only where the repository holds its workflow files, and one a finding names says so', () => {
+  const guide = jobs().buildCloudJobsGuide({ root: ROOT });
+  const listed = (held, findings = []) => jobs().guideLines({ ...guide, held }, findings).filter(line => line.startsWith('- '));
+  assert.deepEqual(listed([SWEEP, GATE]).map(line => line.split(':')[0]), ['- programme-sweep'], 'a repository with no shard copy is not told that one runs');
+  assert.match(listed([SHARDS, GATE])[1], new RegExp('^- programme-sweep: does not run here, because .*sweep[.]yml is not on the default branch$'), 'a sweep that lacks its own file does not run');
+  assert.deepEqual(listed([SWEEP]), [`- programme-sweep: does not run here, because ${GATE} is not on the default branch`], 'nor does one whose gate is missing: nothing starts it hourly');
+  assert.match(listed([SWEEP, GATE], [{ message: `${GATE} is not a Toolkit copy, so nothing starts the sweep.` }])[0], /; first see what is said above of \.github\/workflows\/toolkit-programme-sweep-gate\.yml$/);
+  assert.doesNotMatch(listed([SWEEP, GATE], [{ message: `${SHARDS} is a retired Toolkit file` }])[0], /first see/);
+  for (const [held, said] of [[[], /None of Toolkit's scheduled jobs has its workflow files on the default branch, so none runs here\./], [null, /could not be read, so no job is listed as running here/]]) {
+    const lines = jobs().guideLines({ ...guide, held }, []);
+    assert.match(lines.at(-1), said);
+    assert.doesNotMatch(lines.join('\n'), /token:|Never grant/);
+  }
+});
+
+test('red-first: the governance check reads the held files from the fetched default branch, never the working tree', t => {
+  const { execFileSync } = require('node:child_process');
+  const support = require('./toolkit-governed-fixture-support.cjs');
+  const { checkConformance } = require(path.join(ROOT, 'repo/scripts/toolkit-governance-conformance.cjs'));
+  const base = fs.mkdtempSync(path.join(require('node:os').tmpdir(), 'cloud-held-'));
+  t.after(() => fs.rmSync(base, { recursive: true, force: true }));
+  const home = path.join(base, 'home');
+  fs.mkdirSync(home);
+  const repo = support.makeGoverned(path.join(base, 'work'), 'held', { home });
+  const git = (...args) => execFileSync('git', ['-C', repo, '-c', 'user.name=Fixture', '-c', 'user.email=fixture@example.com', '-c', 'commit.gpgsign=false', ...args], { encoding: 'utf8', windowsHide: true }).trim();
+  const held = () => checkConformance(repo, { registryPath: path.join(home, '.ai-agent-toolkit/user-state/repository-governance.v1.json'), testOnly: true, offline: true }).cloud_jobs.held;
+  assert.equal(held(), null, 'a head this checkout does not hold is not read as none');
+  fs.mkdirSync(path.join(repo, '.github/workflows'), { recursive: true });
+  fs.writeFileSync(path.join(repo, SWEEP), 'name: x\n');
+  git('add', SWEEP);
+  git('commit', '--quiet', '-m', 'one');
+  support.recordMerged(repo, { home, commit: git('rev-parse', 'HEAD') });
+  fs.writeFileSync(path.join(repo, GATE), 'name: y\n');
+  assert.deepEqual(held(), [SWEEP], 'the working tree\'s own file is not on the default branch');
 });
 
 test('one permission list: names, display names and levels live only in the App module', () => {

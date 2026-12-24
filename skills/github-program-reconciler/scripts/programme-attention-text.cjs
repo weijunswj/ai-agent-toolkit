@@ -41,6 +41,7 @@ function formatOpenPrs(result) {
 
 function formatAttention(result) {
   const lines = [result.text];
+  if (result.takeover?.kept === 'older') lines.push(`Takeover: ${require('./programme-takeover-steps.cjs').OLDER}.`);
   if (result.refreshed?.outcome === 'QUEUED') lines.push(`Refresh queued: ${result.refreshed.reason}.`);
   if (result.refreshed?.inventory_complete === false) lines.push('The inventory could not read every open issue this time (INVENTORY_INCOMPLETE).');
   if (result.refreshed?.holds?.length) lines.push('', 'The refresh pass held', ...result.refreshed.holds.map(hold => `- ${hold.code} ${hold.target}: ${hold.detail}`), '');

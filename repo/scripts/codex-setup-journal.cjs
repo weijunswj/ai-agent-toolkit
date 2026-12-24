@@ -5,6 +5,7 @@
 const crypto = require('node:crypto');
 const fs = require('node:fs');
 const path = require('node:path');
+const { CodexSetupRefusal } = require('./codex-setup-refusals.cjs');
 
 // A plain x.y.z version, or '' for anything else. A version read from Codex or a journal names a
 // plugin cache folder, so only this shape is used to build a path.
@@ -132,7 +133,7 @@ class CodexSetupJournal {
   #moveAside() {
     const aside = this.asidePath('unreadable');
     try { this.#rename(this.#path, aside); } catch (error) {
-      throw new Error(`The setup journal at ${this.#path} cannot be read and could not be moved aside (${error.message}). It stays as it was and setup made no native marketplace or plugin change; close whatever holds the file and rerun.`);
+      throw new CodexSetupRefusal('record-held', { journal: this.#path }, error.message);
     }
     return aside;
   }
@@ -166,14 +167,18 @@ function carryOnReason(pending, { binding, entries, leftovers, samePath }) {
   const version = releaseVersion(entries[0].version);
   if (!version) return '';
   const asBefore = version === pending.preimage?.installed_version;
-  // The recorded add left this copy, and it does not verify: one fresh replacement may follow, never a second. Once
-  // the add had begun, a copy of the same version as before is the add's too. (Records of older releases have no
-  // 'plugin-add' step; those are upgraded here until no computer holds an open one.)
-  const asked = version === pending.requested?.version && same(pending.requested.marketplace_root, binding.root);
-  if (asked && (pending.step === 'plugin-add' || (pending.step === 'plugin-replacement' && !asBefore))) {
-    return freshCopyFailed(pending) ? '' : ADD_CUT_PART_WAY;
-  }
+  // The recorded add left this copy, and it does not verify: one fresh replacement may follow, never a second.
+  if (leftByRecordedAdd(pending, version, binding.root, samePath)) return freshCopyFailed(pending) ? '' : ADD_CUT_PART_WAY;
   return asBefore ? 'copy-as-before' : '';
+}
+
+// Whether a listed copy is the one the recorded add put there. Once the add had begun, a copy of the same version as
+// before is the add's too. (Records of older releases have no 'plugin-add' step; those are upgraded here until no
+// computer holds an open one.)
+function leftByRecordedAdd(pending, version, boundRoot, samePath) {
+  const { version: asked, marketplace_root: root } = pending.requested || {};
+  if (version !== asked || typeof root !== 'string' || !root || !samePath(root, boundRoot)) return false;
+  return pending.step === 'plugin-add' || (pending.step === 'plugin-replacement' && version !== pending.preimage?.installed_version);
 }
 
 // A record this setup wrote and left open.
@@ -181,48 +186,25 @@ const isSetupStep = (pending) => pending.schema === 1 && SETUP_JOURNAL_OPEN.has(
 const rebindUnbound = (pending) => Boolean(pending.rollback) && !AFTER_REBIND.has(pending.step);
 const freshCopyFailed = (pending) => pending.step === 'plugin-add' && pending.previous_entry?.carried_on === ADD_CUT_PART_WAY;
 
-const folderOf = (part) => (typeof part?.marketplace_root === 'string' ? part.marketplace_root : '');
-
-function restoreMarketplaceCommand(root) {
-  return `codex plugin marketplace add "${root}" --json`;
-}
-
-// The next step for a refused record, from what this run read (`reading`, as for carryOnReason): only what the record
-// or the reading shows, and a command wherever one leads on. `mv "a" "b"` works in PowerShell and in Bash.
-function nextStepFor(pending, journal, pluginName, { binding, entries }) {
-  const moveAside = (kind) => `keep the record under another name with \`mv "${journal.path}" "${journal.asidePath(kind)}"\` and run setup again`;
-  if (!isSetupStep(pending)) {
-    return `the record cannot be read as one this setup wrote, so it cannot say what was there before. Check the two lists below, ${moveAside('unreadable')}; it then decides from what Codex reports.`;
-  }
-  if (!entries) return 'the Codex plugin list could not be read. Once `codex plugin list --json` prints it, run setup again.';
+// The refusal for a record this run may not go on from, out of what this run read (`reading`, as for carryOnReason):
+// only what the record or the reading shows. codex-setup-refusals.cjs has the words and the command for each.
+function unfinishedStepRefusal(pending, journal, { binding, entries }, toolkitRoot) {
+  const facts = { step: pending.step, status: pending.status, journal: journal.path, this_folder: toolkitRoot };
+  const refuse = (next, more = {}, detail = '') => new CodexSetupRefusal('unfinished-step', { ...facts, next, ...more }, detail);
+  const aside = (kind) => ({ aside: journal.asidePath(kind) });
+  if (!isSetupStep(pending)) return refuse('record-not-ours', aside('unreadable'));
+  if (!entries) return refuse('list-unreadable');
   if (binding.status === 'absent') {
-    const previousSource = folderOf(pending.rollback);
-    if (rebindUnbound(pending)) {
-      const found = 'the marketplace is missing, and the record is at a rebind that had not bound the new source yet';
-      if (!previousSource) return `${found}, but it does not name the previous one. Check the two lists below and ${moveAside('set-aside')}; it then decides from what Codex reports.`;
-      return `${found}. Restore the previous source with \`${restoreMarketplaceCommand(previousSource)}\` and run setup again; it then says how to approve the rebind. If that folder is gone and no Toolkit plugin config or cache is left, ${moveAside('set-aside')} instead.`;
-    }
-    const asked = folderOf(pending.requested);
-    return `the marketplace is missing, but leftover Toolkit state is still in the Codex home. Put the marketplace back with ${asked ? `\`${restoreMarketplaceCommand(asked)}\`` : '`codex plugin marketplace add` and the folder it came from'} and run setup again.`;
+    if (!rebindUnbound(pending)) return refuse('put-back', { named_folder: pending.requested?.marketplace_root });
+    const previousSource = pending.rollback.marketplace_root;
+    if (typeof previousSource !== 'string' || !previousSource) return refuse('rebind-unnamed', aside('set-aside'));
+    return refuse('restore-previous', { named_folder: previousSource });
   }
-  if (binding.status !== 'bound' && binding.status !== 'mismatch') {
-    return `setup cannot tell which source the marketplace is bound to (${binding.reason}). Put that right, check it with \`codex plugin marketplace list --json\` and run setup again.`;
-  }
-  if (binding.status === 'bound' && freshCopyFailed(pending)) {
-    return `the one fresh copy that may follow a cut-off add was already begun, and the copy listed now does not verify. Remove it with \`codex plugin remove ${pluginName} --json\` and run setup again; it then installs from the start.`;
-  }
-  const found = binding.status === 'mismatch' ? `the marketplace is bound to ${binding.root}`
-    : entries.length > 1 ? `Codex lists ${entries.length} Toolkit plugins` : `Codex lists a Toolkit plugin of version ${entries[0].version || 'unknown'}`;
-  return `${found}, which the record does not account for. Check the two lists below, ${moveAside('set-aside')}; it then decides from what Codex reports.`;
-}
-
-function pendingJournalMessage(pending, journal, pluginName, reading) {
-  return [
-    `A previous Toolkit Codex setup step (${pending.step || 'unknown'}, status ${pending.status || 'unknown'}) did not finish with verified readback. Not retrying any native marketplace or plugin operation.`,
-    `  Next: ${nextStepFor(pending, journal, pluginName, reading)}`,
-    `  Review \`codex plugin marketplace list --json\`, \`codex plugin list --json\` and the Toolkit plugin cache. The journal at ${journal.path} records what was attempted; keep it as recovery evidence.`,
-    '  Deleting or moving the journal does not authorise replaying the step: a later --write rechecks everything and still refuses a missing marketplace with leftover Toolkit state.'
-  ].join('\n');
+  if (binding.status !== 'bound' && binding.status !== 'mismatch') return refuse('binding-unclear', { problem: binding.problem }, binding.reason);
+  if (binding.status === 'bound' && freshCopyFailed(pending)) return refuse('second-copy');
+  if (binding.status === 'mismatch') return refuse('other-source', { named_folder: binding.root, ...aside('set-aside') });
+  if (entries.length > 1) return refuse('many-plugins', { count: entries.length, ...aside('set-aside') });
+  return refuse('other-version', { version: entries[0].version, ...aside('set-aside') });
 }
 
 // What --verify says about an open record: it reads only, so it cannot tell yet what the next --write will do.
@@ -231,5 +213,5 @@ function openJournalNotice(pending, journal) {
 }
 
 module.exports = {
-  CodexSetupJournal, carryOnReason, openJournalNotice, pendingJournalMessage, readJson, releaseVersion, restoreMarketplaceCommand, setupJournalPath, writeFileAtomically
+  CodexSetupJournal, carryOnReason, leftByRecordedAdd, openJournalNotice, readJson, releaseVersion, setupJournalPath, unfinishedStepRefusal, writeFileAtomically
 };

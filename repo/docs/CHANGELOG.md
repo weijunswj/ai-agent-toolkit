@@ -1,5 +1,35 @@
 # Toolkit Changelog
 
+## 3.349.1
+
+### Fixed
+
+- **Codex setup says why it stopped:** when the Codex step of `setup toolkit` refuses, the run now shows the reason and the exact next command. This covers a step that was cut off, a switch to another Toolkit folder, a refused downgrade, a setup record that cannot be read, Toolkit files left without their marketplace, and a missing Codex command line. Everything else the helper or Codex prints stays hidden.
+- **A way on when the old folder is gone:** when the Toolkit folder that Codex uses is not there any more, setup says so and prints one command that switches Codex to the folder setup runs from. A folder whose drive or share is missing, or one that cannot be read, is not taken for deleted. Setup cannot tell this for a Linux disk that is mounted outside `/mnt`, `/media`, `/run/media` and `/Volumes`, or when another drive now has the old drive letter, so it asks you to connect such a disk before you approve the switch. A step that was cut off also gives the command for this folder.
+- **A Toolkit copy that misses a setup file is noticed:** the Claude Code and Codex steps now compare every file that the Codex plugin step loads, so a copy that lacks one, or holds an old one, no longer counts as current.
+- **One fresh copy, not more:** a Codex plugin copy that misses a file gets one replacement and then a clear stop, and a setup run from another folder no longer resets that limit.
+- **Setup finds its reason behind other text:** a failure is shown when an unfinished line, colour codes or a byte order mark stand before it, and a warning quoted inside it no longer cuts it short.
+- **A refused answer is called that:** a helper or day count that is no number, a count of zero and an answer that is too long no longer read as a setup that may have made changes.
+- **Git steps end when git ends:** a program that a git hook leaves running no longer holds setup until its time limit, and a git step that runs out of time says so in plain words.
+- **More private values are hidden:** setup also hides values after names such as `API key:`, `passcode=`, `encryptionKey=` and `AccountKey=`, and the whole password in `--user=name:password`, also in quotes, with spaces or behind a long name. What the system says about a program such as `git-askpass` shows whole.
+
+## 3.349.0
+
+### Added
+
+- **A controller takeover has one list of steps.** The claim now says "Takeover claimed, not done yet" and lists nine steps in one order: queue numbers, open gate chats, orientation, findings, cloud sweep, CI check-up, memory tidy, governance table, ready merges. `programme.cjs takeover-steps` shows them and marks each done, or skipped with a reason; only the last mark says "Takeover done".
+- **New plans and builds start last.** While a step is open, a new plan or build is refused (`TAKEOVER_OPEN`) with the steps left and the command. Reviews, fix rounds, a plan or build that replaces one of the same kind still at work, a task with queue number 0 and a start you ordered go on. A gate assigned before the claim can still be launched, and a Toolkit copy older than this release does not know the steps.
+- **The chat that took over is told what is left (Claude Code).** Its turn end names the open steps, again after each mark and once an hour, until none is left, and so does the note after a compaction. A claim the app cut off at its time limit counts too. The chat it replaced, a chat that ran the claim for another controller and other chats are not stopped.
+
+### Changed
+
+- **One ending for a takeover.** The takeover playbook's "The ending" is the only place that says how a takeover message ends; the typed command and the how-to guide point there.
+- **Permissions:** `programme.cjs takeover-steps` has its own permission line, so each computer shows one missing line until its Toolkit permissions are next added.
+
+### Fixed
+
+- **The governance check lists only cloud jobs that are here.** A scheduled job is listed only when its workflow files are on the default branch, and one whose copy has a finding says so. A job with only part of its files there is named as not running.
+
 ## 3.348.1
 
 ### Fixed

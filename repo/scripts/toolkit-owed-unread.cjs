@@ -13,7 +13,8 @@
 // live GitHub reads that ran out of time are one item, and so are those GitHub answered with an error.
 // Pure: no file, git or network access.
 
-const DAY_MS = 24 * 60 * 60 * 1000;
+const HOUR_MS = 60 * 60 * 1000;
+const DAY_MS = 24 * HOUR_MS;
 // A live read that failed, and nothing else, stops a turn at most this often.
 const LIVE_QUIET_MS = 4 * 60 * 60 * 1000;
 
@@ -21,6 +22,7 @@ const BY_HAND = attention => `Check by hand: \`gh pr list\`, then ${attention}`;
 // The step for each kind of local read; `cache:<part>` kinds share one. `attention` is the runnable command.
 const STEPS = Object.freeze({
   cache: ({ attention }) => `Run ${attention} to rebuild it; if this stays, file the fault`,
+  takeover: ({ steps }) => `Run ${steps}, which writes it again and lists the steps`,
   'cache-old': ({ attention, refreshLog }) => `Run ${attention}; if this stays, read why the background refresh fails in ${refreshLog}`,
   'programme-file': () => 'Check `.github/toolkit-programme.json` in this checkout with git status and git diff, and restore it',
   settings: ({ show }) => `Count the lanes in use by hand with ${show('--queue')}`,
@@ -100,7 +102,7 @@ class UnreadReads {
       items.push({ key: `live:${cause}`, section: 'reads', quiet: LIVE_QUIET_MS, text });
     }
     for (const [kind, texts] of this.#local) {
-      items.push({ key: `read:${kind}`, section: 'reads', quiet: DAY_MS, text: `${texts.join('; ')}. ${STEPS[kind.split(':')[0]](given)}` });
+      items.push({ key: `read:${kind}`, section: 'reads', quiet: kind === 'takeover' ? HOUR_MS : DAY_MS, text: `${texts.join('; ')}. ${STEPS[kind.split(':')[0]](given)}` });
     }
     return items;
   }

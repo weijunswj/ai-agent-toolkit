@@ -54,6 +54,8 @@
 //                                                      without --apply, a dry run anyone may make: the facts, the stop
 //                                                      proof and the record it would post; with it, the record, then the
 //                                                      claim, both read back. Only this moves a parent's epoch
+//   takeover-steps [--done <ids> | --skip <ids>] [--reason <text>]
+//                                                      the claim's steps, before any new plan or build: anyone may list them, the holder marks
 //   claim --issue <n> --lane [--takeover]
 //   assign --issue <n> --role G0|G1|G2 --assignment <id> [--slice <name>] [--supersede --reason <text>] [--for-pr <n>] [--queue-full <choices>] [--queue-no-chat <tasks>] | [--queue-skip <record ID>]
 //                                         --slice names a separate piece of the task that runs beside its own job
@@ -132,21 +134,21 @@ const holderOrder = require('./programme-holder-order.cjs');
 const { OrderQueue } = require('./programme-order-queue.cjs');
 const takeoverRun = require('./programme-takeover.cjs');
 const takeoverWork = require('./programme-takeover-work.cjs');
+const takeoverSteps = require('./programme-takeover-steps.cjs');
 const programmeNumber = require('./programme-number.cjs');
 const queueNumbers = require('./programme-queue-numbers.cjs');
 const { takeLock, lockState, lockMinutes, LOCK_STALE_MS, LOCK_ABANDONED_MS } = require('./programme-lock.cjs');
 
 const { ProgrammeError } = state;
 const VERSION_FILE = path.resolve(__dirname, '..', '..', '..', 'repo', 'contracts', 'toolkit-local-bridge', 'version.json');
-const COMMANDS = ['reconcile', 'refresh', 'show', 'init-parent', 'update-parent', 'number', 'takeover', 'claim', 'assign', 'reopen', 'interrupt', 'update', 'return', 'bind', 'checkpoint',
+const COMMANDS = ['reconcile', 'refresh', 'show', 'init-parent', 'update-parent', 'number', 'takeover', 'takeover-steps', 'claim', 'assign', 'reopen', 'interrupt', 'update', 'return', 'bind', 'checkpoint',
   'inventory', 'attention', 'ack', 'dispose', 'migrate-state', 'closing-comment', 'run-order', 'mark-archive', 'gate-session', 'done-when-rows', 'status', 'file', 'rows', 'shape', 'row-write'];
 const FLAGS = new Set(['--owner', '--apply', '--parent', '--include-private', '--takeover', '--route-read-back', '--json', '--controller', '--supersede', '--lane', '--refresh', '--dry-run', '--force-another', '--scheduled', '--closed', '--seen', '--replace', '--queue', '--open', '--turn-end', '--setup', '--rebuild', '--full', '--shift', '--check', '--add', '--number']);
-const VALUES = new Set(['--budget-ms', '--issue', '--parent-file', '--catalogue', '--patch', '--role', '--model', '--effort', '--record', '--consume', '--verdict', '--session',
+const VALUES = new Set(['--done', '--skip', '--budget-ms', '--issue', '--parent-file', '--catalogue', '--patch', '--role', '--model', '--effort', '--record', '--consume', '--verdict', '--session',
   '--prefix', '--repo-root', '--assignment', '--title', '--file', '--out', '--under', '--reason', '--at-head', '--surface', '--owner-stop', '--session-copy', '--message-file', '--finding', '--deadline-ms', '--plan-digest', '--pr', '--body-file', '--order', '--next', '--due', '--before', '--remove', '--host', '--host-session', '--for-pr', '--queue-skip', '--queue-full', '--queue-no-chat', '--slice', '--set', '--tick', '--untick', '--reword', '--move', '--to']);
 const EXECUTOR_COMMANDS = ['bind', 'checkpoint'];
 const LANE_COMMANDS = ['assign', 'interrupt'];
 const DRY_RUN_COMMANDS = ['run-order', 'closing-comment', 'migrate-state', 'file', 'shape', 'rows', 'row-write'];
-
 
 const usage = message => new ProgrammeError('USAGE', message);
 
@@ -227,10 +229,6 @@ function parseArgs(argv) {
     needs(args.role === undefined, 'Gates are not claimed: the controller runs assign --issue <n> --role <gate> --assignment <id>.');
     needs(!args.parent && args.issue !== undefined && args.lane, 'claim needs --issue <n> --lane: it takes one task for a lane controller. Controller: take the parent with takeover, and assign gates with assign.');
   } else needs(!args.takeover && !args.lane, '--takeover and --lane go with claim --issue <n> --lane.');
-  if (command === 'takeover') {
-    const extra = Object.keys(args).filter(key => !['command', 'session', 'prefix', 'controller', 'surface', 'next', 'owner-stop', 'session-copy', 'apply', 'json', 'repo-root'].includes(key));
-    needs(!extra.length, `takeover takes only --session, --prefix, --controller, --surface, --next, --owner-stop, --session-copy, --apply, --json and --repo-root (got --${extra[0]}).`);
-  } else needs(args.surface === undefined && args['owner-stop'] === undefined && args['session-copy'] === undefined, '--surface, --owner-stop and --session-copy go with takeover.');
   if (command === 'assign') {
     needs(args.issue !== undefined && args.role && args.assignment, 'assign needs --issue <n>, --role G0|G1|G2 and --assignment <id>.');
     needs(!args.reason || args.supersede, '--reason goes with --supersede on assign.');
@@ -290,8 +288,7 @@ function parseArgs(argv) {
     needs(!extra.length, `status takes only --issue, --open, --turn-end, --json and --repo-root (got --${extra[0]}); it reads and writes nothing.`);
     needs([args.issues, args.open, args['turn-end']].filter(Boolean).length === 1, 'status needs one of --issue <n>[,<n>...], --open or --turn-end.');
   } else needs(!args.open && !args['turn-end'], '--open and --turn-end go with status.');
-  const numberProblem = programmeNumber.argsProblem(args);
-  needs(!numberProblem, numberProblem);
+  for (const problem of [programmeNumber.argsProblem(args), takeoverSteps.argsProblem(args)]) needs(!problem, problem);
   if (command === 'done-when-rows') {
     const extra = Object.keys(args).filter(key => !['command', 'issue', 'apply', 'json', 'repo-root', 'session', 'controller', 'prefix'].includes(key));
     needs(!extra.length, `done-when-rows takes only --issue, --apply, --json, --repo-root and, with --apply, --session and --controller (got --${extra[0]}).`);
@@ -307,6 +304,7 @@ function isWrite(args) {
   if (['reconcile', 'init-parent', 'migrate-state', 'takeover', 'done-when-rows'].includes(args.command)) return Boolean(args.apply);
   if (['rows', 'shape', 'row-write'].includes(args.command)) return !args['dry-run'];
   if (args.command === 'number') return !args.check;
+  if (args.command === 'takeover-steps') return takeoverSteps.writes(args);
   return ['update-parent', 'claim', 'assign', 'reopen', 'interrupt', 'update', 'return', 'ack', 'dispose', 'mark-archive', 'gate-session'].includes(args.command);
 }
 
@@ -601,26 +599,18 @@ function requireGateWriter(context, parentDoc, child, outcome) {
   return requireParentHolder(context, parentDoc);
 }
 
-// Agent UAT starts as each PR lands, in parallel with the gate lane: a new G0 or G1 assignment
-// (assign, or reopening an accepted gate) is refused while a landed task's agent UAT has not started
-// (state.unstartedAgentUats, which reads each flagged task again). Nothing is written. G2 never waits,
-// and a started UAT, however long, never blocks.
-function refuseUnstartedAgentUat(context, parentDoc, role) {
-  if (!['G0', 'G1'].includes(role)) return;
-  const waiting = state.unstartedAgentUats(parentDoc, issue => context.store.read('child', issue).doc);
-  if (!waiting.length) return;
-  const named = waiting.map(entry => `#${entry.issue} at ${entry.head.slice(0, 7)}`).join(', ');
-  throw new ProgrammeError('AGENT_UAT_UNSTARTED', `${role} not assigned: the agent UAT of ${named} has not started. Controller: start it now in its own lane, in parallel with the gate lane, and record its start (update --issue <n> --patch with private.agent_uat state STARTED, at_head <the full head> and where it runs), then assign again; or dispose --finding ${waiting.map(entry => entry.id).join(' / ')} --reason <why>. A started agent UAT never blocks.`);
-}
-
-// The one start check for a gate: the lane cap (laneCapRefusal), the queue order and the PR cap, in that order, as
-// programme-gate-start.cjs says. One refusal names the layer that stopped the start; nothing is written here. `next`
-// turns the task's document into the one the start would write. `slice` is the job it starts; `replaces` marks a
-// same-role successor of its gate still at work (ASSIGNED or ACTIVE; a returned gate's next step is new work). It returns
-// the start's answer to the queue (refuseOutOfOrder), or null.
-function refuseStart(context, parentDoc, { issue, role, assignment, forPr = null, successor = false, replaces = false, queueSkip = null, queueFull = null, queueNoChat = null, again, next }, deps) {
+// The one start check for a gate: a takeover's open steps with the agent UATs not started (said together where both hold it),
+// the lane cap (laneCapRefusal), the queue order and the PR cap, in that order (programme-gate-start.cjs). Nothing is written here. `next` turns the
+// task's document into the one the start would write; `replaces` marks a same-role successor of its gate still at work (ASSIGNED or ACTIVE);
+// `goesFirst` says whether the start may go before a takeover's steps. It returns the start's answer to the queue (refuseOutOfOrder), or null.
+function refuseStart(context, parentDoc, { issue, role, assignment, forPr = null, successor = false, replaces = false, queueSkip = null, queueFull = null, queueNoChat = null, again, next, goesFirst = () => false }, deps) {
   const jobs = state.jobsOf(gateStart.startedDoc(next, context.store.read('child', issue).doc));
-  const newWork = role === 'G0' || (role === 'G1' && forPr === null && !successor && !jobs.goesOnWith(assignment));
+  // `fresh` starts no gate of a pull request already open; one that replaces a build still at work is no new work to the queue.
+  const fresh = role === 'G0' || (role === 'G1' && forPr === null && !jobs.goesOnWith(assignment));
+  const newWork = fresh && !(role === 'G1' && successor);
+  const uat = gateStart.unstartedUatRefusal(role, ['G0', 'G1'].includes(role) ? state.unstartedAgentUats(parentDoc, number => context.store.read('child', number).doc) : []);
+  takeoverSteps.refuseNewWork(parentDoc, { issue, role, newWork: fresh, commands: takeoverSteps.commandsOf(context), also: uat?.message, passes: () => Boolean(queueSkip) || queueNumbers.numberOf(parentDoc, issue) === queueNumbers.QUEUE_ZERO || goesFirst() });
+  if (uat) throw uat;
   const fixRoundOf = task => gateStart.fixRoundText({ role, forPr, assignment, again, jobs: task });
   laneCapRefusal(context, parentDoc, { issue, role, next, fixRoundOf }, deps);
   const skipped = gateStart.refuseOutOfOrder({ issue, role, newWork: newWork && !replaces, queueSkip, queueFull, queueNoChat, again, fixRound: fixRoundOf(jobs) }, () => queueAheadRead(context, parentDoc, issue, deps));
@@ -867,8 +857,9 @@ const nowText = deps => (deps.now || (() => new Date().toISOString()))();
 function storedAttention(parentDoc, deps = {}) {
   const written = parentDoc.volatile?.written_at || null;
   const age = written ? Date.parse(nowText(deps)) - Date.parse(written) : NaN;
-  return { line: state.attentionLine(parentDoc.attention, nowText(deps)), counts: state.attentionCounts(parentDoc.attention), as_of: written,
-    text: `${state.attentionLine(parentDoc.attention, nowText(deps))} (stored on #${parentDoc.parent_issue}${Number.isFinite(age) ? `, written ${attentionCache.ageText(age)} ago` : ''})` };
+  const line = takeoverSteps.attentionLine(parentDoc, state.attentionLine(parentDoc.attention, nowText(deps)));
+  return { line, counts: state.attentionCounts(parentDoc.attention), as_of: written, takeover: takeoverSteps.takeoverOf(parentDoc),
+    text: `${line} (stored on #${parentDoc.parent_issue}${Number.isFinite(age) ? `, written ${attentionCache.ageText(age)} ago` : ''})` };
 }
 
 // Gate and finality commands show the stored line before they act, from the parent they already
@@ -887,6 +878,7 @@ function showAttention(parentDoc, args, deps) {
 // (an origin URL) write it only to a folder they name.
 function cacheAttention(context, parentDoc, complete, deps = {}, docs = null) {
   if (!parentDoc || (deps.originUrl && !deps.attentionDir)) return;
+  cacheTakeover(context, parentDoc, deps);
   const net = state.cacheNet(parentDoc.attention, nowText(deps), attentionCache.NET_LIMIT)
     .map(entry => ({ id: entry.id, code: entry.code, issue: entry.issue ?? null, kind: state.KIND_CODES.has(entry.code) ? entry.kind ?? null : null, state: entry.state, changed_at: entry.changed_at, due: entry.due ?? null,
       ...(entry.state === 'acknowledged' && state.ownerNext(parentDoc.private?.attention_notes?.[entry.id]) ? { owner_next: state.ownerNext(parentDoc.private.attention_notes[entry.id]) } : {}) }));
@@ -903,6 +895,9 @@ function cacheAttention(context, parentDoc, complete, deps = {}, docs = null) {
   const heldLandings = state.heldLandings(parentDoc).slice(-attentionCache.HELD_LIMIT);
   attentionCache.writeCache(context.repository, { complete, net, ...owner, holder, heldLandings }, deps);
 }
+
+// The live takeover's open steps for this computer's turn-end check and compaction note: false when not kept, null where this run keeps none.
+const cacheTakeover = (context, parentDoc, deps) => (deps.rehearsal || (deps.originUrl && !deps.attentionDir) ? null : attentionCache.writeTakeover(context.repository, parentDoc, takeoverSteps.takeoverOf(parentDoc), nowText(deps), deps));
 
 // The lanes in use (live pull request cycles), the next tasks a free lane takes, the controller's chores, the held tasks and the builds, for the
 // turn-end check's free-lane, free build slot and working-chat halves (INT-TK421-1526): { lanes } or { lanes: null, lanesUnknown }. The board facts read the
@@ -1778,9 +1773,15 @@ const commands = {
       written: (result, writer) => writeResult('parent', context.binding.parent_issue, result, writer) }).run(args, readParent(context));
   },
 
+  // The takeover's steps after its claim (programme-takeover-steps.cjs): listed by anyone, marked by the parent's holder.
+  'takeover-steps'(args, context, deps = {}) {
+    return new takeoverSteps.TakeoverStepsCommand({ context, now: nowText(deps), holder: doc => requireParentHolder(context, doc), commands: takeoverSteps.commandsOf(context), tell: doc => cacheTakeover(context, doc, deps),
+      written: (result, writer) => writeResult('parent', context.binding.parent_issue, result, writer) }).run(args, readParent(context));
+  },
+
   // One controller takeover of the parent (programme-takeover.cjs); its context is opened there too.
   takeover(args, context, deps = {}) {
-    return takeoverRun.takeover(args, context, { attention: doc => showAttention(doc, args, deps), git: deps.toolkitGit,
+    return takeoverRun.takeover(args, context, { attention: doc => showAttention(doc, args, deps), git: deps.toolkitGit, tell: doc => cacheTakeover(context, doc, deps),
       governance: deps.governanceCheck || (deps.transport ? null : takeoverRun.governanceCheck), here: takeoverWork.hereOf(context, deps),
       gateRecords: deps.originUrl && !deps.attentionDir ? [] : attentionCache.readGateSessions(context.repository, deps) });
   },
@@ -1811,11 +1812,11 @@ const commands = {
     // An assignment already issued (a repeated order) is not a new gate start.
     let skipped = null;
     if (gate?.assignment?.id !== args.assignment) {
-      refuseUnstartedAgentUat(context, parentDoc, args.role);
       const successor = start.supersede && gate?.role === 'G1' && gateStart.SUCCESSOR_STATES.includes(gate.state) && !state.isFinished(outcome, current);
       const replaces = start.supersede && gate?.role === args.role && gateStart.SUCCESSOR_STATES.includes(gate.state);
       skipped = refuseStart(context, parentDoc, { issue: args.issue, role: args.role, assignment: args.assignment, forPr: start.forPr, successor, replaces, queueSkip: args['queue-skip'] ?? null, queueFull: args['queue-full'] ?? null, queueNoChat: args['queue-no-chat'] ?? null, again: gateStart.assignCommand({ issue: args.issue, role: args.role, assignment: args.assignment, supersede: start.supersede, slice: start.slice }),
-        next: doc => state.assignGate(doc || state.newChild({ repository: context.repository, outcome }), start) }, deps);
+        next: doc => state.assignGate(doc || state.newChild({ repository: context.repository, outcome }), start),
+        goesFirst: () => isLane(context, writer) || takeoverSteps.underWay({ doc: current, gate, role: args.role, supersede: start.supersede, finished: state.isFinished(outcome, current), journals: () => context.store.listJournals(args.issue) }) }, deps);
     }
     const files = context.store.listJournals(args.issue);
     let sessionsDropped = [];
@@ -1844,7 +1845,6 @@ const commands = {
     const gate = child ? state.jobsOf(child).view(job).gate : null;
     let skipped = null;
     if (gate?.state === 'RETIRED') {
-      refuseUnstartedAgentUat(context, parentDoc, args.role || gate.role);
       skipped = refuseStart(context, parentDoc, { issue: args.issue, role: args.role || gate.role, assignment: args.assignment, forPr: again.forPr, queueSkip: args['queue-skip'] ?? null, queueFull: args['queue-full'] ?? null, queueNoChat: args['queue-no-chat'] ?? null,
         again: gateStart.reopenCommand({ issue: args.issue, role: args.role || gate.role, assignment: args.assignment, slice: again.slice }),
         next: doc => doc && state.reopenGate(doc, again) }, deps);
@@ -2531,7 +2531,7 @@ function finish(args, deps, out, opened = null) {
   else if (args.command === 'attention' && !args.json) out.write(formatAttention(result));
   else if (args.command === 'inventory' && !args.json) out.write(formatInventory(result));
   else if (args.command === 'show' && args.queue && !args.json) out.write(programmeNumber.formatQueue(result));
-  else if (args.command === 'number' && args.check && !args.json) out.write(`${result.text}\n`);
+  else if ((args.command === 'takeover-steps' || (args.command === 'number' && args.check)) && !args.json) out.write(`${result.text}\n`);
   else if (args.command === 'status' && !args.json) out.write(require('./programme-status.cjs')[args['turn-end'] ? 'formatTurnEnd' : 'formatStatus'](result));
   else if (args.command === 'takeover' && !args.json) out.write(takeoverRun.formatTakeover(result));
   else out.write(`${JSON.stringify(result, null, 2)}\n`);

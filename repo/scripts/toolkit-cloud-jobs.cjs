@@ -99,18 +99,28 @@ function buildCloudJobsGuide({ root = TOOLKIT_ROOT, contract = null } = {}) {
 }
 
 // The guide as lines for the governance check (`toolkit-governance.cjs check`); the App's own setup steps print beside it.
-function guideLines(guide) {
+// Only a job whose workflow files are all in the repository (`held`) gets a line. `findings` are the check's own: they name a
+// missing, retired or unexpected copy above these lines, and a job whose file one of them names says so.
+function guideLines(guide, findings) {
   const roles = { governed_repository: 'Governed repository', evidence_store: 'Evidence store' };
   const lines = [`Cloud jobs: one governance GitHub App, variable ${governanceApp.APP.variable} and secret ${governanceApp.APP.secret}`];
-  for (const job of guide.jobs) {
+  if (guide.held === null) return [...lines, 'Which of its workflow files this repository holds could not be read, so no job is listed as running here; run toolkit-governance.cjs status online, then check again.'];
+  const files = job => [job.workflow, ...(job.schedule.workflow ? [job.schedule.workflow] : [])];
+  const here = guide.jobs.filter(job => files(job).every(file => guide.held.includes(file)));
+  // A job with only part of its files here does not run, and is named: a broken copy never reads as none.
+  const partly = guide.jobs.filter(job => !here.includes(job) && files(job).some(file => guide.held.includes(file)))
+    .map(job => `- ${job.id}: does not run here, because ${files(job).filter(file => !guide.held.includes(file)).join(' and ')} is not on the default branch`);
+  if (!here.length) return partly.length ? [...lines, ...partly] : [...lines, "None of Toolkit's scheduled jobs has its workflow files on the default branch, so none runs here."];
+  for (const job of here) {
+    const named = files(job).filter(file => findings.some(entry => entry.message.startsWith(`${file} `)));
     const runs = job.schedule.workflow ? `${job.workflow}, started by ${job.schedule.workflow}` : job.workflow;
     const also = job.schedule.also ? ` and ${job.schedule.also.cadence} on its own schedule (${job.schedule.also.runs})` : '';
-    lines.push(`- ${job.id}: ${job.schedule.cadence} (${runs})${also}, replaces the computer's ${job.replaces_computer_job}`);
+    lines.push(`- ${job.id}: ${job.schedule.cadence} (${runs})${also}, replaces the computer's ${job.replaces_computer_job}${named.length ? `; first see what is said above of ${named.join(' and ')}` : ''}`);
     for (const token of job.tokens) {
       lines.push(`  ${roles[token.repository]} token: ${Object.entries(tokenPermissions(token)).map(([name, level]) => governanceApp.permissionLabel(name, level)).join(', ')}`);
     }
   }
-  lines.push('Each job narrows its tokens to these; the App itself has the permissions its setup steps list.', `Never grant: ${guide.never_granted.join(', ')}.`);
+  lines.push(...partly, 'Each job narrows its tokens to these; the App itself has the permissions its setup steps list.', `Never grant: ${guide.never_granted.join(', ')}.`);
   return lines;
 }
 
