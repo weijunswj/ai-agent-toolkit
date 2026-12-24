@@ -148,7 +148,7 @@ const projectsEntryContracts = [
     "a thread that finds `main`'s blob different says so to the coordinator in its first reply, then continues on its brief"]],
   ['setup action exception', 'setup', ["Before the claim, no controller actions (records, gates or GitHub writes) except a setup step's own brief", 'new plans and builds wait for the last step, extras included',
     "generic step 7's record and claim", 'These exceptions never allow general controller work or transfer identity to a thread']],
-  ['guided action exception', 'guided', ["Before the claim, no controller actions (records, gates or GitHub writes) except a setup step's own brief", 'new plans and builds wait for the last step, extras included']],
+  ['guided action exception', 'guided', ["No controller actions before the claim except a setup step's own brief, then `takeover.md`'s one order;"]],
 ];
 function assertProjectsEntry(surfaces, ids = projectsEntryContracts.map(([id]) => id)) {
   if (ids.includes('setup action exception')) {
