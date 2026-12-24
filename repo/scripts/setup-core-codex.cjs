@@ -10,10 +10,21 @@ const ownerTerminal = require('./owner-terminal.cjs');
 const delegation = require('./codex-delegation-config.cjs');
 const { describeResult: describeGlobalRules } = require('./toolkit-global-rules.cjs');
 const { CodexToolkitInstall, describeHookStates } = require('./toolkit-codex-install-state.cjs');
+const { refusalFrom } = require('./codex-setup-refusals.cjs');
+const { screen } = require('./setup-after-questions.cjs');
 const { verifyBudgetMs, writeBudgetMs } = require('./setup-codex-toolkit-plugin.cjs');
 
 // The helper answers that change config.toml, so setup checks the runtime with Codex first.
 const HELPER_CHANGES = Object.freeze(['one-helper', 'root-only', 'custom', 'remove']);
+
+// The plugin helper's refusal in its own words, with keys and the home folder hidden, or null for any other failure,
+// which stays withheld. A hidden part of a folder would break the command, so the person is told to fill it in.
+function shownRefusal(output) {
+  const refusal = refusalFrom(output);
+  if (!refusal) return null;
+  const words = screen(refusal.message);
+  return new Error(words.includes('<hidden>') ? `${words}\n  Setup hides part of a folder name above. Put its real name where <hidden> stands.` : words);
+}
 
 function defineCodexSetup({ RUNTIMES, defaultCodexPluginCachePath, expectedToolkitVersion, nodeScriptArgs, printDelegationPreview, printDelegationRemovalPreview, runNativePluginJsonPhase, setupGlobalRules }) {
   function selectedHelperCount(args) {
@@ -250,7 +261,8 @@ function defineCodexSetup({ RUNTIMES, defaultCodexPluginCachePath, expectedToolk
       label: 'node repo/scripts/setup-codex-toolkit-plugin.cjs --write --json',
       args: setupCodexArgs(args, '--write'),
       cwd: args.repoRoot,
-      timeout: writeBudgetMs(args.codexCli)
+      timeout: writeBudgetMs(args.codexCli),
+      refusedBy: shownRefusal
     });
     const summary = runNativePluginJsonPhase({
       platform: 'Codex post-mutation',
@@ -290,4 +302,4 @@ function defineCodexSetup({ RUNTIMES, defaultCodexPluginCachePath, expectedToolk
   return { selectedHelperCount, needsPipedCodexProposalApproval, confirmSelectedDelegationProposal, currentApprovedProposal, applyCodexDelegationControl, detectCodexRuntimeAfterApproval, codexPluginFromFiles, runCodexNativePluginSetup, runCodexGlobalRules };
 }
 
-module.exports = { defineCodexSetup };
+module.exports = { defineCodexSetup, shownRefusal };

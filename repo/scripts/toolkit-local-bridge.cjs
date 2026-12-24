@@ -412,8 +412,8 @@ function commandOutput(result) {
   return `${result.stdout || ''}${result.stderr || ''}${result.error || ''}`.trim();
 }
 
-// What git itself said about a failed step: its messages go to the error output, progress to the other one.
-function gitReason(result) {
+// What a program itself said about its failed step: its messages go to the error output, the rest to the other one.
+function saidReason(result) {
   return (result.stderr || result.stdout || result.error || '').trim();
 }
 
@@ -694,7 +694,7 @@ function validateAndUpdateRepo(state, args = {}) {
     if (!switchResult.ok) {
       throw repoUpdateError('skipped', `git switch ${branch} failed: ${commandOutput(switchResult)}`, {
         error: REPO_ERRORS.SWITCH_FAILED,
-        reason: gitReason(switchResult)
+        reason: saidReason(switchResult)
       });
     }
     branchSwitchedFrom = currentBranch;
@@ -713,7 +713,7 @@ function validateAndUpdateRepo(state, args = {}) {
         fromCommit,
         branchSwitchedFrom,
         error: REPO_ERRORS.FETCH_FAILED,
-        reason: gitReason(fetchResult),
+        reason: saidReason(fetchResult),
         hint
       });
     }
@@ -736,7 +736,7 @@ function validateAndUpdateRepo(state, args = {}) {
           toCommit: fetchedCommit,
           branchSwitchedFrom,
           error: REPO_ERRORS.MERGE_FAILED,
-          reason: gitReason(merge)
+          reason: saidReason(merge)
         });
       }
     }
@@ -2729,7 +2729,7 @@ function refreshCodexNativePluginCacheFromRepo({ args, state, repoPath, validate
       ...before,
       status: 'refresh-failed',
       kind: 'helper-failed',
-      errors: [`Codex plugin cache auto-refresh failed: ${commandOutput(result)}`]
+      errors: [`Codex plugin cache auto-refresh failed: ${saidReason(result)}`]
     };
   }
 

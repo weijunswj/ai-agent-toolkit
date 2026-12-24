@@ -11,6 +11,7 @@ const test = require('node:test');
 const { repoRoot, setup, tmpRoot, writeJson, expectedVersion, installedList, runSetup, writeFakeClaude, readFakeClaudeState, listWhileHalfWritten } = require('./support/claude-plugin-run.cjs');
 const { readWhole, writeWhole } = require('./support/whole-file.cjs');
 const { controllerFiles } = require('./support/controller-text.cjs');
+const { filesLoadedBy } = require('./support/loaded-files.cjs');
 
 test('Claude Toolkit plugin source validates manifest and marketplace wrapper', () => {
   assert.deepEqual(setup.validateRepoPluginSource(repoRoot), []);
@@ -961,6 +962,19 @@ test('installed enforcement byte verification covers every controller page the c
     fs.copyFileSync(path.join(repoRoot, ...rel.split('/')), file);
   }
   assert.equal(evaluate().ok, true);
+});
+
+test('every file the Codex plugin helper loads is one the installed copy is compared by', () => {
+  const cache = enforcementCache();
+  const loaded = filesLoadedBy('repo/scripts/setup-codex-toolkit-plugin.cjs');
+  const unnoticed = (word) => {
+    const { errors } = setup.evaluateClaudeToolkitPluginState(installedList({ installPath: cache }), { repoRoot });
+    return loaded.filter((file) => !errors.includes(`installed plugin cache is ${word} ${file}`));
+  };
+  for (const file of loaded) fs.appendFileSync(path.join(cache, ...file.split('/')), ' ');
+  assert.deepEqual(unnoticed('stale for'), []);
+  for (const file of loaded) fs.rmSync(path.join(cache, ...file.split('/')));
+  assert.deepEqual(unnoticed('missing'), []);
 });
 
 test('installed enforcement byte verification rejects missing and stale cache files', () => {

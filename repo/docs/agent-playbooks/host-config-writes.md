@@ -25,7 +25,9 @@ Claude Code and future OpenCode support, including native CLI commands that chan
    is in the home, unless the record is at a rebind that had not bound its new source yet;
    a rebind's previous source, or another Toolkit folder that left the step, is still
    bound (moving it still needs the approved rebind); or the recorded add left a copy that
-   fails its checks, which gets one fresh replacement and never a second in a row.
+   fails its checks, or that misses a file this Toolkit folder has at the same version,
+   which gets one fresh replacement and never a second in a row. A run that only asks for
+   the approved rebind leaves the record as it was.
    Refuse everything else: a binding to a source the record does not name, or one that
    cannot be verified; one missing after a rebind took the old source away, or with
    leftover state; a list that cannot be read or names two copies; a copy without a
@@ -34,7 +36,8 @@ Claude Code and future OpenCode support, including native CLI commands that chan
    be read and cannot be moved aside. A refusal makes no native or record change and
    names the next step, with the exact command where there is one, and says only what
    the record or this run's reading shows; the repair's own Toolkit-side writes may
-   remain.
+   remain. A full setup run shows the refusal and its command too, written again from a
+   listed reason and checked facts, and withholds the rest of the helper's output.
    `repo/tests/codex-setup-cut-off.test.cjs` cuts Codex setup off after each step.
    `repo/tests/setup-interrupted-update.test.cjs` checks
    this for every host setup supports; a new host adds its stubbed world under
