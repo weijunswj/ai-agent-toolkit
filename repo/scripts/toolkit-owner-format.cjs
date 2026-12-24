@@ -123,6 +123,18 @@ const THEIR_STEP = /\*\*(?:Update|Install|Sign in|Log in|Trust)\b/i;
 // asks). A start is never one, whoever refused it: one the app refused waits for the owner's next message, and one the
 // owner said No to is held (#1808 rows 214 and 223, PR 2268 G2 M2 and M3).
 const OWNERS_CALL = [CHOICE_OR_MONEY, THEIR_CHAT, THEIR_LIMIT, { test: pastLimit }, STANDING_OK, { test: asksNoMore }, THEIR_STEP];
+const isStartAsk = item => START_WORD.test(item) && GATE_WORD.test(item) && !OWNERS_CALL.some(pattern => pattern.test(item)) && (SAYS_START.test(item) || (STARTS_GATE.test(item) && !APPROVAL_WORD.test(item)));
+// Lines, or an item's parts, as items ({ text, at }): each numbered one with those up to the next, `starts` marking what
+// stands on a heading's own line.
+function joinedItems(lines) {
+  const items = [];
+  for (const { text, at, starts } of lines) {
+    const own = numberedItem(text)?.trim();
+    if (starts || own || !items.length) items.push({ text: own || text.trim(), at });
+    else items.at(-1).text += ` ${text.trim()}`;
+  }
+  return items;
+}
 class OwnerFormatError extends Error {
   constructor(message) {
     super(message);
@@ -247,24 +259,28 @@ class OwnerFormat {
 
   // Whether an item of the **Needs you:** list asks the owner to say "start" or "go" for a gate (INT-TK421-1581,
   // -1790). The failure it prevents: in December 2026 ready reviews sat until the owner typed a word nobody needed.
-  // An item is its numbered line with the lines under it. Accepted gaps: an ask in other words ("shall I run it?"),
-  // and an item that asks for a start beside something of the owner's own.
-  asksToStart(message) {
-    if (typeof message !== 'string') return false;
-    const items = [];
-    for (const { line, code, rest } of needsYouSection(message)) {
-      if (code) continue;
-      if (rest !== null || numberedItem(line)?.trim()) items.push(rest ?? line);
-      else items[items.length - 1] += ` ${line.trim()}`;
-    }
-    return items.some(item => START_WORD.test(item) && GATE_WORD.test(item) && !OWNERS_CALL.some(pattern => pattern.test(item)) &&(SAYS_START.test(item) || (STARTS_GATE.test(item) && !APPROVAL_WORD.test(item))));
+  // Accepted gaps: an ask in other words ("shall I run it?"), and an item that asks for a start beside something of the
+  // owner's own.
+  asksToStart(message) { return this.startAsks(message).any; }
+
+  // The start asks of a reply: { any, has }, `has(parts)` whether an item of its list (needsYouLists) is one. An item is
+  // read by its own words and with all the lines up to the next number, closing words included, and is an ask by either.
+  // The owner's steps leave out just the items this finds (toolkit-owner-steps.cjs), so an ask they leave out always
+  // sends the reply back (#1808 row 316: 9 real asks had closing words that hid them here and not there).
+  startAsks(message) {
+    const lines = typeof message === 'string' ? needsYouSection(message).filter(entry => !entry.code) : [];
+    const found = new Set(joinedItems(lines.map(({ line, rest, at }) => ({ text: rest ?? line, at, starts: rest !== null }))).filter(item => isStartAsk(item.text)).map(item => item.at));
+    const has = parts => found.has(parts[0].at) || joinedItems(parts.filter(part => !part.code)).some(item => isStartAsk(item.text));
+    return { any: found.size > 0 || needsYouLists(message).some(list => list.items.some(has)), has };
   }
 
   // The reply-format note the owed check stops a controller's turn with, or null: { outcome, note }. An empty
-  // Needs-you heading comes first, since a heading over a lone "." breaks both rules.
+  // Needs-you heading comes first, since a heading over a lone "." breaks both rules. An ask to start a gate is said
+  // beside either: it is on no list, so nothing else would name it.
   replyNote(message) {
-    const outcome = this.emptyNeedsYou(message) ? 'EMPTY_NEEDS_YOU' : this.dotAfterText(message) ? 'DOT_ADDED' : this.asksToStart(message) ? 'START_ASK' : null;
-    return outcome ? { outcome, note: REPLY_NOTES[outcome] } : null;
+    const shape = this.emptyNeedsYou(message) ? 'EMPTY_NEEDS_YOU' : this.dotAfterText(message) ? 'DOT_ADDED' : null;
+    const outcomes = [shape, this.asksToStart(message) ? 'START_ASK' : null].filter(Boolean);
+    return outcomes.length ? { outcome: outcomes[0], note: outcomes.map(outcome => REPLY_NOTES[outcome]).join('\n\n') } : null;
   }
 }
 

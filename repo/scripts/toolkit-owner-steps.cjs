@@ -16,7 +16,13 @@
 // each line of code in backticks; an item is a step already kept only when all of that is the same, letter case
 // included, or when it carries that step's own label, title and code: then the newest words stand. And a step programme
 // state holds lives there alone: a copy kept before that is not shown meanwhile, and ends once programme state holds
-// it no more.
+// it no more. Where only its words say that it is that step ('worded', toolkit-owner-held-steps.cjs), a copy is kept
+// aside and named to the controller once: until a stop has said so (`unsaid`) it is not closed, and `step ready N3` makes
+// it a step of its own (`apart`). New words are judged again.
+//
+// Toolkit 3.348.0 kept the words after the list with the last step. A step without `own_words` may hold such words: an
+// item that is the same without them is that step, and its words stand; until it is named again, each turn end asks for
+// that (`aged`). Both go once no computer holds a step kept by 3.348.0.
 //
 // How it leaves: `step close N3`, with the owner's words, what the controller read, or why it is not needed, which
 // stay in the chat. One that comes to wait on something else is put aside with `step wait N3 --on "<what>"`: it leaves
@@ -28,7 +34,7 @@
 
 const path = require('node:path');
 const { NumberedFiles } = require('./toolkit-numbered-files.cjs');
-const { needsYouLists, partsOf } = require('./toolkit-needs-you-list.cjs');
+const { instructs, needsYouLists, partsOf, unreadHeadings } = require('./toolkit-needs-you-list.cjs');
 const { ownerFormat } = require('./toolkit-owner-format.cjs');
 const { heldAs } = require('./toolkit-owner-held-steps.cjs');
 const { questionsIn } = require('./toolkit-owner-questions.cjs');
@@ -79,28 +85,43 @@ function shapedStep(parts) {
 }
 const wholeStep = value => typeof value.step === 'string' && typeof value.title === 'string'
   && (value.waits === undefined || (typeof value.waits?.on === 'string' && Number.isFinite(Date.parse(value.waits.since))));
-// Which of `entries` an item is: the one with all its words, else the one whose label, title and code it carries, unless
-// the reply has named that one already (`named`).
-const keptAs = (entries, item, named) => entries.find(entry => entry.step.normalize('NFC') === item.step.normalize('NFC'))
-  || entries.find(entry => item.label === entry.number && !named.has(entry.number) && entry.title === item.title && codeOf(entry.step) === codeOf(item.step));
+// Whether `entry`, kept by 3.348.0, is `step` with closing words behind it: a sentence more that asks nothing of the owner
+// and holds no code.
+function withClosingWords(entry, step) {
+  if (entry.own_words || !entry.step.startsWith(`${step} `)) return false;
+  const more = entry.step.slice(step.length + 1);
+  return !codeOf(more) && !instructs(more) && (/[.!?:][)"'*\u201d]*$/.test(step) || /^[\p{Lu}[#"\u201c]/u.test(more));
+}
+// Which of `entries` an item is, or null: the one with all its words, else the one whose label, title and code it
+// carries, else the one with closing words behind it, but for one the reply has named already (`named`) or names in full
+// (`said`).
+function keptAs(entries, item, named, said) {
+  const free = entries.filter(entry => !named.has(entry.number));
+  return entries.find(entry => entry.step.normalize('NFC') === item.step.normalize('NFC'))
+    ?? free.find(entry => item.label === entry.number && entry.title === item.title && codeOf(entry.step) === codeOf(item.step))
+    ?? free.find(entry => !said.includes(entry.step) && withClosingWords(entry, item.step)) ?? null;
+}
 const lineOf = entry => `${nameOf(entry.number)}: ${entry.step}`;
 
 // ---- items that are no step of this list ----
 
 // An item that only points at the app's question box ("tap a button below"): the box holds the question.
 const POINTS_AT_BOX = /^(?:please )?(?:tap|click|press|pick|choose|select|use|answer|reply)\b[^.;:,`]{0,60}\b(?:buttons?|box|choices?|options?|question|card)\b[^.;:,`]{0,20}\b(?:below|underneath|at the (?:end|bottom)(?: of this (?:turn|message|reply))?)[.!]?$/i;
-// Whether another check keeps an item (its parts) or sends it back: a question, or an ask to start a gate.
-function keptElsewhere(parts, { title, step }) {
+// Whether another check keeps an item or sends it back: a question, or one of the reply's asks to start a gate
+// (`starts`, ownerFormat.startAsks).
+function keptElsewhere({ parts, title, step }, starts) {
   const list = `**Needs you:**\n1. ${parts.filter(part => !part.code).map(part => part.text).join('\n')}`;
-  return POINTS_AT_BOX.test(step.slice(title.length).replace(/^[\s:.]+/, '')) || questionsIn(list).some(ask => ask.whole || ask.choose) || ownerFormat.asksToStart(list);
+  return POINTS_AT_BOX.test(step.slice(title.length).replace(/^[\s:.]+/, '')) || questionsIn(list).some(ask => ask.whole || ask.choose) || starts.has(parts);
 }
 
-// The steps a reply's Needs you list asks for, `held` being the owner steps programme state holds
-// for `repository`.
-function stepsIn(reply, held = [], repository = '') {
+// The items of a reply's Needs you list that no other check keeps, each with `as`, how it is one of `held`, the owner
+// steps programme state holds for `repository` (heldAs); and the steps among them.
+function itemsIn(reply, held, repository) {
+  const starts = ownerFormat.startAsks(reply);
   return needsYouLists(reply).flatMap(list => list.items).map(parts => ({ parts, ...shapedStep(parts) }))
-    .filter(item => item.step && !keptElsewhere(item.parts, item) && !heldAs(item, held, repository));
+    .filter(item => item.step && !keptElsewhere(item, starts)).map(item => ({ ...item, as: heldAs(item, held, repository) }));
 }
+const stepsIn = (reply, held = [], repository = '') => itemsIn(reply, held, repository).filter(item => !item.as);
 
 class OwnerSteps {
   #files;
@@ -123,47 +144,67 @@ class OwnerSteps {
     return { open: own.filter(entry => !entry.waits), waiting: own.filter(entry => entry.waits), elsewhere: open.filter(entry => entry.held), unread };
   }
 
-  // Marks each kept step that programme state holds now, and closes one it held and holds no more. With what it holds
-  // not known (no list), nothing changes. Returns those that could not be written ({ step, why }), which stay as they
-  // were until the next turn end.
+  // Marks each kept step that programme state holds now, but for one made a step of its own, and closes one it held and
+  // holds no more, once the controller knows of it. With what it holds not known (no list), nothing changes. Returns those
+  // that could not be written ({ step, why }), which stay as they were until the next turn end.
   settle(held) {
-    if (!Array.isArray(held)) return [];
-    const { open, waiting, elsewhere } = this.read();
     const failed = [];
+    if (!Array.isArray(held)) return failed;
+    const { open, waiting, elsewhere } = this.read();
     const each = (entries, change) => { for (const entry of entries) try { change(entry); } catch (error) { failed.push({ step: entry.step, why: error.code || 'error' }); } };
-    each([...open, ...waiting].filter(entry => heldAs(entry, held, this.#repository)), entry => this.#files.save({ ...entry, held: true }));
-    each(elsewhere.filter(entry => !heldAs(entry, held, this.#repository)), entry => this.close(entry.number));
+    each([...open, ...waiting].filter(entry => !entry.apart), entry => {
+      const as = heldAs(entry, held, this.#repository);
+      if (as) this.#files.save({ ...entry, held: true, ...(as === 'worded' ? { unsaid: true } : {}) });
+    });
+    each(elsewhere.filter(entry => !entry.unsaid && !heldAs(entry, held, this.#repository)), entry => this.close(entry.number));
     return failed;
   }
 
-  // Keeps a step and returns it with its number; one already kept is back on the list, with its newest words.
-  add({ label = null, title, step }, named = new Set()) {
-    if (step.length > TEXT_MAX) throw Object.assign(new Error('too long'), { code: 'TOO_LONG' });
+  // A stop has named `entries` to the controller. One that cannot be written is named again.
+  told(entries) {
+    for (const { unsaid, ...entry } of entries) try { this.#files.save(entry); } catch { /* named again at the next stop */ }
+  }
+
+  // The kept step an item is, or null.
+  find(item, named = new Set(), said = []) {
     const { open, waiting, elsewhere } = this.read();
-    const kept = keptAs([...open, ...waiting, ...elsewhere], { label, title, step }, named);
-    if (!kept) return this.#files.add(() => ({ title, step }));
-    if (kept.step === step && !kept.waits) return kept;
-    const { waits, ...entry } = kept;
-    return this.#files.save({ ...entry, step });
+    return keptAs([...open, ...waiting, ...elsewhere], item, named, said);
+  }
+
+  // Keeps a step and returns it with its number; one already kept (`kept`) is back on the list, with its newest words.
+  // `held` is how programme state holds it (heldAs), or null when that is not known: then the mark goes with new words alone.
+  add({ label = null, title, step }, { kept = this.find({ label, title, step }), held = null } = {}) {
+    if (step.length > TEXT_MAX) throw Object.assign(new Error('too long'), { code: 'TOO_LONG' });
+    const same = kept?.step === step;
+    const mark = Boolean(held ?? (same && kept.held));
+    if (same && !kept.waits && kept.own_words && mark === Boolean(kept.held)) return kept;
+    const said = same && kept.held && !kept.unsaid;
+    const marks = { own_words: true, ...(mark ? { held: true } : {}), ...(mark && !said && (held === 'worded' || (same && kept.unsaid)) ? { unsaid: true } : {}) };
+    if (!kept) return this.#files.add(() => ({ title, step, ...marks }));
+    const { waits, held: marked, unsaid, ...entry } = kept;
+    return this.#files.save({ ...entry, title, step, ...marks });
   }
 
   // Closes a step; false when none has that number. The words that closed it stay in the chat.
   close(number) { return this.#files.close(number, { kept: ({ title, step }) => ({ title, step }), blank: { title: '', step: '' } }); }
 
-  // Puts a step aside until `on` is there, or back on the list with none; false when none has that number.
+  // Puts a step aside until `on` is there, or back on the list with none; false when none has that number. A copy of a
+  // step programme state holds is a step of its own from then on.
   wait(number, on = null) {
     const entry = this.#files.load(number);
     if (!entry || entry.closed_at) return false;
-    const { waits, ...rest } = entry;
-    this.#files.save({ ...rest, ...(on ? { waits: { on, since: this.#files.now } } : {}) });
+    const { waits, held, unsaid, ...rest } = entry;
+    this.#files.save({ ...rest, ...(held ? { apart: true } : {}), ...(on ? { waits: { on, since: this.#files.now } } : {}) });
     return true;
   }
 
   // What a turn end does with the list: settles it with what programme state holds, keeps the steps its reply names, then
   // gives { open, waiting, unread, missing, dropped, added, relabelled, failed }: `missing`, those the owner does not see
   // in this reply; `dropped`, those open before it that a Needs you list in it left out; `added`, the ones it is the first
-  // to name; `relabelled`, those it named under another one's label ({ entry, label }); and `failed`, those that could not
-  // be kept ({ step, why }).
+  // to name; `relabelled`, those it named under another one's label ({ entry, label }); `failed`, those that could not
+  // be kept ({ step, why }); `taken`, those held aside for their words that no stop has named yet (told); `aged`,
+  // those that may still hold closing words; and what of the reply reads as the owner's and is in no step: `aside`, lines
+  // after a list, and `headings`, those not read as its heading.
   atTurnEnd({ reply, held = [], needsYou = false }) {
     const failed = this.settle(held);
     // With what programme state holds not known, a copy of it is the owner's to see.
@@ -171,9 +212,18 @@ class OwnerSteps {
     const before = now();
     const known = new Set([...before.open, ...before.waiting].map(entry => entry.number));
     const named = new Set(), added = [], relabelled = [];
-    for (const item of stepsIn(reply, held, this.#repository)) {
+    const items = itemsIn(reply, held, this.#repository);
+    const said = items.map(item => item.step);
+    for (const item of items) {
       try {
-        const entry = this.add(item, named);
+        const kept = this.find(item, named, said);
+        if (item.as && !kept?.apart) {
+          // Nothing new is kept of one that is surely the held step; one that only reads so is, to be named only once.
+          if (item.as === 'sure' && !kept) continue;
+          named.add(this.add(item, { kept, held: item.as }).number);
+          continue;
+        }
+        const entry = this.add(item, { kept, held: Array.isArray(held) ? false : null });
         if (!known.has(entry.number) && !named.has(entry.number)) added.push(entry);
         if (item.label && item.label !== entry.number) relabelled.push({ entry, label: item.label });
         named.add(entry.number);
@@ -181,7 +231,14 @@ class OwnerSteps {
     }
     const list = now();
     const missing = list.open.filter(entry => !named.has(entry.number));
-    return { ...list, missing, added, relabelled, failed, dropped: needsYou ? missing.filter(entry => known.has(entry.number)) : [] };
+    return {
+      ...list, missing, added, relabelled, failed,
+      dropped: needsYou ? missing.filter(entry => known.has(entry.number)) : [],
+      taken: this.read().elsewhere.filter(entry => entry.unsaid),
+      aged: list.open.filter(entry => !entry.own_words),
+      aside: needsYouLists(reply).flatMap(found => found.aside),
+      headings: unreadHeadings(reply),
+    };
   }
 
   // The steps put aside a day ago or more, as items of the owed check's list: each is owed a look at what it waits on.
@@ -237,9 +294,14 @@ function stopText({ open = [], waiting = [] }, lines = []) {
 }
 
 // The faults of a reply against the list (atTurnEnd), as toolkit-owner-questions.cjs listFault gives its own, or null.
-function listFault({ dropped = [], added = [], relabelled = [] }) {
+function listFault({ dropped = [], added = [], relabelled = [], taken = [], aged = [], aside = [], headings = [] }) {
   const names = entries => entries.map(entry => `${nameOf(entry.number)} ("${cut(entry.title, NAME_MAX)}")`).join(', ');
+  const quoted = lines => `${lines.slice(0, NAMED_MAX).map(line => `"${cut(line, NAME_MAX)}"`).join(', ')}${lines.length > NAMED_MAX ? ` and ${lines.length - NAMED_MAX} more` : ''}`;
   const said = [
+    ...(headings.length ? [`${quoted(headings)} is not read as the heading of a Needs you list, so nothing under it is kept: write it as **Needs you:**.`] : []),
+    ...(aside.length ? [`these words after the last step read as something the owner does, and no step holds them: ${quoted(aside)}. Put what belongs to a step under it, indented by three spaces, give a step of its own the next number, and leave out what is not the owner's.`] : []),
+    ...(taken.length ? [`${names(taken)} ${taken.length === 1 ? 'reads as a step' : 'read as steps'} programme state holds, so the owner sees that record alone, and the copy closes with it. If one asks for anything else, run ${command('ready N<n>')} and it is a step of its own.`] : []),
+    ...(aged.length ? [`${names(aged)} ${aged.length === 1 ? 'was' : 'were'} kept by an older Toolkit, which kept words that stood after the list too. Name each by its label and title with only what the owner does: those words replace the old.`] : []),
     ...relabelled.map(({ entry, label }) => `your step "${cut(entry.title, NAME_MAX)}" carries the label ${nameOf(label)}, which is not its own: ${nameOf(label)} is closed, or stands for other words. It is kept as ${nameOf(entry.number)}: name it by that label.`),
     ...(dropped.length ? [`your Needs you list left out ${names(dropped)}, which ${dropped.length === 1 ? 'is' : 'are'} not recorded as done.${added.length ? ` New on it: ${names(added)}; if one is a second copy, close that copy with --because.` : ''} Close one that is done or not needed with ${CLOSE_ANY}, or put one that waits on something else aside with ${command('wait N<n> --on "<what>"')}.`] : []),
   ];
