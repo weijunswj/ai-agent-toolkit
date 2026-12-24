@@ -8,7 +8,7 @@ const path = require('node:path');
 const { spawn, spawnSync } = require('node:child_process');
 const { stripVTControlCharacters } = require('node:util');
 const {
-  verifyInstalledCacheFreshness
+  refreshOutOfTime, verifyInstalledCacheFreshness
 } = require('./setup-codex-toolkit-plugin.cjs');
 const { resolvePathExecutable } = require('./claude-process-launch.cjs');
 const {
@@ -2687,11 +2687,12 @@ function refreshCodexNativePluginCacheFromRepo({ args, state, repoPath, validate
   if (before.status !== 'stale') return before;
   if (!state.codex_plugin_auto_refresh_enabled) return before;
   const resolvedRepoPath = path.resolve(repoPath || state.repo_path || '');
+  const setupScript = path.join(resolvedRepoPath, 'repo', 'scripts', 'setup-codex-toolkit-plugin.cjs');
   if (validateRepo) {
     try {
       runRepoValidation(resolvedRepoPath, { hookMode: true });
     } catch (error) {
-      if (error.repoUpdateStatus === 'validation-out-of-time') return { ...before, status: 'refresh-out-of-time', errors: [error.message] };
+      if (error.repoUpdateStatus === 'validation-out-of-time') return refreshOutOfTime(before, error.message, setupScript);
       return {
         ...before,
         status: 'refresh-failed',
@@ -2700,7 +2701,6 @@ function refreshCodexNativePluginCacheFromRepo({ args, state, repoPath, validate
       };
     }
   }
-  const setupScript = path.join(resolvedRepoPath, 'repo', 'scripts', 'setup-codex-toolkit-plugin.cjs');
   if (!fs.existsSync(setupScript)) {
     return {
       ...before,
@@ -2720,9 +2720,9 @@ function refreshCodexNativePluginCacheFromRepo({ args, state, repoPath, validate
     cwd: resolvedRepoPath,
     timeout: PLUGIN_SETUP_HELPER_TIMEOUT_MS
   });
-  // Stopped at its limit, as on a busy computer: the copy is still stale, so the next start runs the helper again.
+  // Stopped at its limit, as on a busy computer: the next start runs the helper again, if the plugin is still there.
   if (result.outOfTime) {
-    return { ...before, status: 'refresh-out-of-time', errors: [`The plugin setup helper ran out of time after ${PLUGIN_SETUP_HELPER_TIMEOUT_MS / 1000} seconds (ETIMEDOUT)`] };
+    return refreshOutOfTime(before, `The plugin setup helper ran out of time after ${PLUGIN_SETUP_HELPER_TIMEOUT_MS / 1000} seconds (ETIMEDOUT)`, setupScript);
   }
   if (!result.ok) {
     return {

@@ -652,7 +652,7 @@ const itemsOf = (plan, key) => plan.parts.find(part => part.key === key)?.items 
 
 // One row per scope and state: [journal state, --app, plan action for the journal ('none' when not listed)].
 const JOURNAL_ROWS = [
-  ['completed', 'codex', 'remove'], ['completed', 'all', 'remove'], ['completed', 'claude-code', 'none'],
+  ['completed', 'codex', 'remove'], ['completed', 'all', 'remove'], ['carried-on', 'all', 'remove'], ['completed', 'claude-code', 'none'],
   ['in-progress', 'codex', 'keep'], ['in-progress', 'all', 'keep'], ['unreadable', 'all', 'keep'], [null, 'all', 'none'],
 ];
 for (const [journal, app, expected] of JOURNAL_ROWS) {
@@ -682,18 +682,21 @@ test('Codex setup record: a step that starts after the plan keeps the journal', 
   assert.ok(fs.existsSync(h.journalFile));
 });
 
-test('Codex setup record: an unreadable record setup moved aside is listed and stays, whatever the journal says', t => {
+test('Codex setup record: a record moved aside is listed and stays, whatever the journal says', t => {
   for (const journal of ['completed', 'in-progress', null]) {
     const h = recordsHome(t, { journal: 'unreadable' });
     const moved = new CodexSetupJournal(h.environment.CODEX_HOME);
     const aside = moved.resolveByReadback(moved.unresolved());
     fs.rmSync(h.journalFile);
     if (journal) fs.writeFileSync(h.journalFile, JSON.stringify({ status: journal }));
+    const byHand = moved.asidePath('set-aside'); // the name a refusal prints for a record that can be read
+    fs.writeFileSync(byHand, '{}');
     const plan = h.make().plan();
-    assert.match(removal.describePlan(plan).join('\n'), /~\/\.codex\/ai-agent-toolkit-setup-journal\.unreadable-[^\n]+\.json: an earlier setup record that could not be read, so it stays/);
+    for (const kind of ['unreadable', 'set-aside']) assert.match(removal.describePlan(plan).join('\n'), new RegExp(`~/\\.codex/ai-agent-toolkit-setup-journal\\.${kind}-[^\\n]+\\.json: an earlier setup record that was moved aside, so it stays`));
     assert.equal(h.make().apply(plan.code).ok, true);
     assert.equal(fs.existsSync(h.journalFile), journal === 'in-progress');
     assert.equal(fs.readFileSync(aside, 'utf8'), '{not json');
+    assert.equal(fs.existsSync(byHand), true);
   }
 });
 

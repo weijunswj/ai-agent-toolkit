@@ -11,7 +11,7 @@
       },
       {
         "path": "repo/scripts/setup-codex-toolkit-plugin.cjs",
-        "max_lines": 2028
+        "max_lines": 1942
       },
       {
         "path": "repo/scripts/setup-toolkit-core.cjs",
