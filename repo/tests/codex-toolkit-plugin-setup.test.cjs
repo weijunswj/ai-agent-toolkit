@@ -833,10 +833,10 @@ test('rebind authority naming a different current source fails before any effect
   assertNoEffects(scenario, scenario.run(['--rebind-marketplace-from', wrongRoot]), /does not match the current marketplace source/i);
 });
 
-test('rebind refuses when the current source cannot serve as a rollback target', () => {
-  const missingOldRoot = path.join(tmpRoot(), 'deleted-checkout');
-  const scenario = bindingScenario({ installed: true, installedVersion: '2.10.12', marketplaceRoot: missingOldRoot });
-  assertNoEffects(scenario, scenario.run(['--rebind-marketplace-from', missingOldRoot]), /rollback target/i);
+test('rebind refuses when the current source is there but cannot take the marketplace back', () => {
+  const emptyOldRoot = tmpRoot();
+  const scenario = bindingScenario({ installed: true, installedVersion: '2.10.12', marketplaceRoot: emptyOldRoot });
+  assertNoEffects(scenario, scenario.run(['--rebind-marketplace-from', emptyOldRoot]), /holds no Toolkit copy that setup could go back to/i);
 });
 
 test('rebind authority is rejected when the marketplace is already bound or absent', () => {

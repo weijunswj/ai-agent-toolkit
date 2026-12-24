@@ -30,6 +30,9 @@ const HIDDEN = '<hidden>';
 const GLUED = String.raw`(?:[^\s,;&)\]}]\S*)?`;
 const VALUE = String.raw`(?:"(?:\\.|[^"\\\r\n])*(?:"${GLUED})?|\\{1,3}"[^"\r\n]*(?:"${GLUED})?|'[^'\r\n]*(?:'${GLUED})?|[^\s"']\S*)`;
 const NAMES = String.raw`(?:api|access|private|encryption|decryption|signing|account|storage|shared|master|license|client|session|service|auth|security)[ _-]?key|[_-]key|token|secret|passw(?:or)?d|passcode|pwd|credentials?|signature`;
+const SIGN_IN = '(?:-u|--(?:proxy-)?user)';
+// To the quote that group 2 opened, or to the end of the line without one, and on when more is glued to that quote.
+const TO_QUOTE = String.raw`(?:\\\2|(?!\2)[^\r\n])*(\2)?(?:(?<=["'])[^\s,;&)\]}"']\S*)?`;
 // The sign between a name and its value, with the quote that ends the name.
 // Not after a program's name (git-askpass): what follows is then what the system says of that program, to the end of
 // the line, and is the reason itself.
@@ -50,7 +53,10 @@ const SECRETS = Object.freeze([
   // A passphrase is words, so its whole line goes.
   [new RegExp(String.raw`(passphrase${SIGN})[^\r\n]+`, 'gi'), `$1${HIDDEN}`],
   [new RegExp(String.raw`(?<![\w-])(--?(?:[\w-]{0,60}[_-])?(?:password|passwd|passphrase|pass|token|api-?key|access-?key|secret)\s+)${VALUE}`, 'gi'), `$1${HIDDEN}`],
-  [new RegExp(String.raw`(?<![\w-])((?:-u\s+|--(?:proxy-)?user(?:\s+|=))["']?[^\s:"']+:)${VALUE}`, 'g'), `$1${HIDDEN}`],
+  // A sign-in as name:password. In quotes, round the option as well or not, it runs to the end quote and may hold spaces.
+  [new RegExp(String.raw`(?<![\w-])(${SIGN_IN}["']?[\s=,]{0,20}(\\{0,3}["'])[^:"'\r\n]{1,200}:)${TO_QUOTE}`, 'g'), `$1${HIDDEN}$3`],
+  [new RegExp(String.raw`((\\{0,3}["'])${SIGN_IN}(?:=|\s+)[^:"'\r\n]{1,200}:)${TO_QUOTE}`, 'g'), `$1${HIDDEN}$3`],
+  [new RegExp(String.raw`(?<![\w-])(${SIGN_IN}(?:\s+|=)[^\s:"']+:)${VALUE}`, 'g'), `$1${HIDDEN}`],
   // The parts of a web address that let someone in.
   [/([?&#](?:sig|sas|key|code|auth)=)[^&#\s"'<>]+/gi, `$1${HIDDEN}`],
   [/\b((?:bearer|basic)\s+)[A-Za-z0-9._~+/=-]{8,}/gi, `$1${HIDDEN}`],

@@ -12,6 +12,7 @@ const {
   windowsCheckpointHookCommand,
   verifyInstalledCacheFreshness
 } = require('../scripts/setup-codex-toolkit-plugin.cjs');
+const { CodexSetupRefusal } = require('../scripts/codex-setup-refusals.cjs');
 const {
   repoRoot,
   expectedBridgeVersion,
@@ -228,7 +229,7 @@ test('a Codex setup helper that runs out of time is told as out of time, and the
 // The line that the helper prints for setup alone is not for the person who reads the report.
 test('a Codex setup helper that refuses is reported in its own words, without the line it prints for setup', () => {
   const { hub, start } = createHelperLimitFixture();
-  const line = '{"ok":false,"reason_code":"binding-changed"}\n';
+  const line = `${new CodexSetupRefusal('binding-changed', { seen: 'config-saved' }).line}\n`;
   for (const [input, ended, wanted] of [
     ['words and the line', { status: 1, stdout: line, stderr: 'FAIL: the marketplace is bound elsewhere\n' }, /auto-refresh failed: FAIL: the marketplace is bound elsewhere`$/m],
     ['words of two lines', { status: 1, stdout: line, stderr: 'FAIL: first\n  Next: second\n' }, /auto-refresh failed: FAIL: first\s+Next: second/],

@@ -47,6 +47,9 @@ const countFact = (value) => (Number.isSafeInteger(value) && value >= 0 ? value 
 const commandLineFact = (value) => (value === '' || (typeof value === 'string' && /^[\w.-]{1,60}$/.test(value)) ? value : commandPath(value) || UNKNOWN);
 const yesFact = (value) => value === true;
 
+// What is left of the folder the marketplace is bound to (codex-previous-folder.cjs), and what a last look at Codex saw.
+const PREVIOUS = ['usable', 'gone', 'unreachable', 'unusable', UNKNOWN];
+const SEEN = ['config-saved', 'other-folder', 'unclear', UNKNOWN];
 const NEXT = ['record-not-ours', 'list-unreadable', 'rebind-unnamed', 'restore-previous', 'put-back', 'binding-unclear', 'second-copy',
   'other-source', 'many-plugins', 'other-version', UNKNOWN];
 
@@ -56,9 +59,9 @@ const FACTS = Object.freeze({
   'unfinished-step': { step: oneOf(STEPS), status: oneOf(STATUSES), next: oneOf(NEXT), problem: oneOf(Object.keys(PROBLEMS)), version: versionFact, count: countFact, journal: commandPath, aside: commandPath, named_folder: commandPath, this_folder: commandPath },
   'record-held': { journal: commandPath },
   'leftover-state': { this_folder: commandPath, copy_repaired: yesFact },
-  'rebind-required': { current_source: commandPath, this_folder: commandPath, codex_cli: commandLineFact, copy_repaired: yesFact },
+  'rebind-required': { current_source: commandPath, previous: oneOf(PREVIOUS), this_folder: commandPath, codex_cli: commandLineFact, copy_repaired: yesFact },
   'binding-unclear': { problem: oneOf(Object.keys(PROBLEMS)), copy_repaired: yesFact },
-  'binding-changed': {},
+  'binding-changed': { seen: oneOf(SEEN), problem: oneOf(Object.keys(PROBLEMS)) },
   'downgrade-refused': { installed_version: versionFact, source_version: versionFact, copy_repaired: yesFact },
   'codex-not-found': {},
 });
@@ -99,7 +102,7 @@ const NEXT_WORDS = {
   'second-copy': () => `the one fresh copy that may follow a cut-off add was already begun, and the copy listed now does not verify. Remove it with \`codex plugin remove ${PLUGIN} --json\` and run setup again; it then installs from the start.`,
   'other-source': (facts) => `the marketplace is bound to ${facts.named_folder || 'another folder'}, ${UNACCOUNTED(facts)}`,
   'many-plugins': (facts) => `Codex lists ${facts.count} Toolkit plugins, ${UNACCOUNTED(facts)}`,
-  'other-version': (facts) => `Codex lists a Toolkit plugin of version ${facts.version}, ${UNACCOUNTED(facts)}`,
+  'other-version': (facts) => `Codex lists a Toolkit plugin of ${facts.version === UNKNOWN ? 'a version setup cannot read' : `version ${facts.version}`}, ${UNACCOUNTED(facts)}`,
   [UNKNOWN]: () => 'check the two lists below and run setup again.',
 };
 
@@ -107,7 +110,19 @@ const NEXT_WORDS = {
 const untouched = (facts) => (facts.copy_repaired
   ? 'Setup only wrote the start-up files of the installed copy again; it added, removed and replaced no marketplace and no plugin.'
   : 'No marketplace, plugin or cache changes were made.');
+const SEEN_WORDS = {
+  'config-saved': () => 'Codex or another program saved a setting in the Codex config while setup ran. Run setup again.',
+  'other-folder': () => "Toolkit's marketplace is no longer bound to this folder. Check it with `codex plugin marketplace list --json` and run setup again.",
+  unclear: (facts) => `${PROBLEMS[facts.problem]}. Put that right, check it with \`codex plugin marketplace list --json\` and run setup again.`,
+  [UNKNOWN]: () => 'check it with `codex plugin marketplace list --json` and run setup again.',
+};
 const LISTS = '`codex plugin marketplace list --json`, `codex plugin list --json`';
+
+// The switch in Codex's own commands, for when setup cannot make it. Codex keeps the plugin and its settings.
+const switchByHand = (facts) => `run these two commands in this order:
+  codex plugin marketplace remove ${MARKETPLACE} --json
+  ${addCommand(facts.this_folder)}`;
+const SWITCHED = '  then run setup again. It then installs this Toolkit copy. Where `codex` is not found, use the full path of the Codex command line instead.';
 
 // The first line holds no folder: setup reads its own first line to tell a question from a failure.
 const WORDS = {
@@ -135,10 +150,17 @@ const WORDS = {
       `  Bound now: ${facts.current_source || 'a folder that is not shown'}`,
       `  This copy: ${facts.this_folder || 'a folder that is not shown'}`,
     ];
-    if (!facts.current_source || !facts.this_folder) return [...start, `  Next: one of the two folders ${NO_COMMAND}, so setup gives none. Run setup from the Toolkit copy that is bound now, or move this one to a folder with a plain name and run setup from there.`];
+    if (!facts.this_folder) return [...start, `  Next: this Toolkit folder ${NO_COMMAND}. Move Toolkit to a folder with a plain name and run setup from there.`];
+    if (!facts.current_source) return [...start, `  Next: the folder bound now ${NO_COMMAND}. To use this copy instead, ${switchByHand(facts)}`, SWITCHED];
+    if (facts.previous === 'unreachable') return [...start,
+      '  The folder bound now cannot be reached: its drive is not connected, or this account may not read it.',
+      `  Next: connect the drive or make the folder readable and run setup again. If you no longer need that copy, ${switchByHand(facts)}`, SWITCHED];
+    if (facts.previous === 'unusable') return [...start,
+      '  The folder bound now is there, but it holds no Toolkit copy that setup could go back to.',
+      `  Next: to use this copy instead, ${switchByHand(facts)}`, SWITCHED];
     const cli = facts.codex_cli === UNKNOWN ? '' : facts.codex_cli && ` --codex-cli "${facts.codex_cli}"`;
     const script = facts.this_folder.includes('\\') ? path.win32 : path.posix;
-    return [...start,
+    return [...start, ...(facts.previous === 'gone' ? ['  The folder bound now is gone, so there is nothing to go back to after the switch.'] : []),
       '  Next: to use this copy instead, approve the switch by running:',
       `  node "${script.join(facts.this_folder, 'repo', 'scripts', 'setup-codex-toolkit-plugin.cjs')}" --write --repo-root "${facts.this_folder}"${cli} --rebind-marketplace-from "${facts.current_source}"`,
       `  then run setup again.${facts.codex_cli === UNKNOWN ? ' Add --codex-cli with the Codex command line you gave setup.' : ''}`,
@@ -148,12 +170,12 @@ const WORDS = {
     `The marketplace-source binding cannot be verified. ${untouched(facts)}`,
     `  Next: ${PROBLEMS[facts.problem]}. Put that right, check it with \`codex plugin marketplace list --json\` and run setup again.`,
   ],
-  'binding-changed': () => [
-    'Marketplace binding changed after verification. Not replacing the plugin; no plugin or cache removal was made.',
-    '  Next: Codex\'s marketplaces changed while setup ran. Check them with `codex plugin marketplace list --json` and run setup again.',
+  'binding-changed': (facts) => [
+    'Setup looked at Codex again right before it replaced the plugin, and something was not as before. The plugin was not removed or replaced.',
+    `  Next: ${SEEN_WORDS[facts.seen](facts)}`,
   ],
   'downgrade-refused': (facts) => [
-    `Refusing downgrade: Codex already has Toolkit ${facts.installed_version}, which is newer than this Toolkit copy (${facts.source_version}). ${untouched(facts)}`,
+    `Refusing downgrade: Codex already has ${facts.installed_version === UNKNOWN ? 'a Toolkit whose version is not a plain x.y.z' : `Toolkit ${facts.installed_version}`}, which is newer than this Toolkit copy (${facts.source_version}). ${untouched(facts)}`,
     '  Next: run setup from a Toolkit copy at that version or newer, or keep the newer version as it is.',
     `  To go back to this older copy, remove the newer one with \`codex plugin remove ${PLUGIN} --json\` and run setup again.`,
   ],

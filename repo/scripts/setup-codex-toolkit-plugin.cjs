@@ -12,6 +12,8 @@ const {
   CodexSetupJournal, carryOnReason, leftByRecordedAdd, openJournalNotice, readJson, releaseVersion, setupJournalPath, unfinishedStepRefusal, writeFileAtomically
 } = require('./codex-setup-journal.cjs');
 const { CodexSetupRefusal, addCommand } = require('./codex-setup-refusals.cjs');
+const { findTomlSection, parseTomlSectionValues } = require('./codex-toml-sections.cjs');
+const { PreviousFolder } = require('./codex-previous-folder.cjs');
 const { CONFIG_CHECK_LIMIT_MS, CodexConfigLoadCheck } = require('./codex-config-load-check.cjs');
 const { captureCodexConfigSnapshot } = require('./codex-delegation-backup.cjs');
 const { backupRoot: codexBackupRoot } = require('./codex-delegation-common.cjs');
@@ -553,42 +555,6 @@ function codexConfigPath(codexHome) {
 
 function escapeRegex(value) {
   return String(value).replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
-}
-
-function findTomlSection(text, sectionPattern) {
-  const lines = String(text || '').split(/\r?\n/);
-  let matched = false;
-  const body = [];
-  for (const line of lines) {
-    const section = line.match(/^\s*\[([^\]]+)\]\s*(?:#.*)?$/);
-    if (section) {
-      if (matched) break;
-      matched = sectionPattern.test(section[1].trim());
-      continue;
-    }
-    if (matched) body.push(line);
-  }
-  return matched ? body.join('\n') : null;
-}
-
-function parseTomlStringValue(rawValue) {
-  const raw = String(rawValue || '').trim();
-  if (!raw) return '';
-  const jsonString = raw.match(/^"((?:\\.|[^"\\])*)"\s*(?:#.*)?$/);
-  if (jsonString) return JSON.parse(`"${jsonString[1]}"`);
-  const literalString = raw.match(/^'([^']*)'\s*(?:#.*)?$/);
-  if (literalString) return literalString[1];
-  return raw.replace(/\s+#.*$/, '').trim();
-}
-
-function parseTomlSectionValues(sectionText) {
-  const values = {};
-  for (const line of String(sectionText || '').split(/\r?\n/)) {
-    const match = line.match(/^\s*([A-Za-z0-9_-]+)\s*=\s*(.+?)\s*$/);
-    if (!match) continue;
-    values[match[1]] = parseTomlStringValue(match[2]);
-  }
-  return values;
 }
 
 function configHasEnabledPlugin(configText) {
@@ -1147,15 +1113,9 @@ function marketplaceRemoveOutputError(output) {
   return '';
 }
 
-function rollbackTargetError(root) {
-  const wrapper = marketplacePath(root);
-  if (!fs.existsSync(wrapper)) return `${MARKETPLACE_REL_PATH} is missing`;
-  try {
-    const name = readJson(wrapper)?.name;
-    return name === TOOLKIT_MARKETPLACE_NAME ? '' : `${MARKETPLACE_REL_PATH} names marketplace ${name || '<missing>'}`;
-  } catch (error) {
-    return `${MARKETPLACE_REL_PATH} is unreadable: ${error.message}`;
-  }
+// usable, gone, unreachable or unusable (codex-previous-folder.cjs).
+function previousFolderState(root) {
+  return new PreviousFolder(root, { marketplaceFile: MARKETPLACE_REL_PATH, marketplace: TOOLKIT_MARKETPLACE_NAME }).state;
 }
 
 function toolkitCacheBase(codexHome) {
@@ -1262,6 +1222,17 @@ class CodexToolkitWriteTransaction {
     return runCodexJson(this.#command, ['plugin', 'list', '--json', '--available']);
   }
 
+  // The same at the start of a run. Codex lists nothing at all while the folder of a marketplace is not there, so its
+  // plugins are then read once Toolkit's marketplace is bound to this folder.
+  #listPluginsAtStart() {
+    try {
+      return this.#listPlugins();
+    } catch (error) {
+      if (!this.#bindingInConfig()) throw error;
+      return { installed: [] };
+    }
+  }
+
   // Setup's own repair of the installed copy. What it wrote counts, also when it stops part-way.
   #repairCopy(expectedVersion) {
     try {
@@ -1293,9 +1264,22 @@ class CodexToolkitWriteTransaction {
     try {
       listed = runCodexJson(this.#command, ['plugin', 'marketplace', 'list', '--json']);
     } catch (error) {
-      return { status: 'unverifiable', reason: `codex plugin marketplace list --json failed: ${error.message}`, root: '', problem: 'list-failed', configSha256: '' };
+      return this.#bindingInConfig() || { status: 'unverifiable', reason: `codex plugin marketplace list --json failed: ${error.message}`, root: '', problem: 'list-failed', configSha256: '' };
     }
     return evaluateMarketplaceBinding(listed, readConfigSnapshot(this.#options.codexHome), this.#options.repoRoot, pluginList);
+  }
+
+  // The binding to another folder that holds no Toolkit marketplace now, read from Codex's config alone, or null. Codex
+  // prints no list then, and a bound folder that is in order is no reason for that.
+  #bindingInConfig() {
+    let config; let source;
+    try {
+      config = readConfigSnapshot(this.#options.codexHome);
+      ({ source } = parseTomlSectionValues(localMarketplaceSection(config.text)));
+    } catch { return null; } // a config that cannot be read says nothing, and the list's own failure stands
+    if (!source) return null;
+    const binding = evaluateMarketplaceBinding({ marketplaces: [{ name: TOOLKIT_MARKETPLACE_NAME, root: source }] }, config, this.#options.repoRoot);
+    return binding.status === 'mismatch' && previousFolderState(binding.root) !== 'usable' ? binding : null;
   }
 
   // The host CLI renders marketplace paths and plugins.<plugin>.enabled booleans.
@@ -1364,7 +1348,7 @@ class CodexToolkitWriteTransaction {
 
   async #run() {
     const pending = this.#journal.unresolved();
-    let pluginList = this.#listPlugins();
+    let pluginList = this.#listPluginsAtStart();
     let state = this.#evaluate(pluginList);
     if (pending) {
       let finished;
@@ -1386,7 +1370,9 @@ class CodexToolkitWriteTransaction {
 
     const current = this.#inspectBinding(pluginList);
     if (current.status !== 'bound' || current.configSha256 !== binding.configSha256 || comparablePath(current.root) !== comparablePath(binding.root)) {
-      throw this.#refusal('binding-changed', {}, current.reason);
+      const moved = current.status === 'absent' || (current.root && comparablePath(current.root) !== comparablePath(binding.root));
+      const seen = moved ? 'other-folder' : current.status === 'bound' ? 'config-saved' : 'unclear';
+      throw this.#refusal('binding-changed', { seen, problem: current.problem }, current.reason);
     }
     this.#record('plugin-replacement', current, state);
     this.#pluginChanged = true;
@@ -1473,11 +1459,15 @@ class CodexToolkitWriteTransaction {
     }
     if (binding.status === 'mismatch') {
       if (!this.#options.rebindFrom) {
-        throw this.#refusal('rebind-required', { current_source: binding.root, codex_cli: this.#options.codexCommand });
+        throw this.#rebindRefusal(binding.root);
       }
       return this.#rebindMarketplace(binding, state);
     }
     throw this.#refusal('binding-unclear', { problem: binding.problem }, binding.reason);
+  }
+
+  #rebindRefusal(root, previous = previousFolderState(root)) {
+    return this.#refusal('rebind-required', { current_source: root, previous, codex_cli: this.#options.codexCommand });
   }
 
   // Runs one native marketplace add and returns the read-back binding, or null when it did not bind.
@@ -1515,11 +1505,13 @@ class CodexToolkitWriteTransaction {
     if (comparablePath(this.#options.rebindFrom) !== comparablePath(previousRoot)) {
       throw new Error(`--rebind-marketplace-from ${this.#options.rebindFrom} does not match the current marketplace source ${previousRoot}. No marketplace, plugin or cache changes were made.`);
     }
-    const rollbackError = rollbackTargetError(previousRoot);
-    if (rollbackError) {
-      throw new Error(`Current marketplace source ${previousRoot} cannot serve as a rollback target: ${rollbackError}. No marketplace, plugin or cache changes were made.`);
-    }
-    const restoreCommand = addCommand(previousRoot);
+    // A folder that is gone cannot take the marketplace back, so this one is then the only way on.
+    const previous = previousFolderState(previousRoot);
+    if (previous !== 'usable' && previous !== 'gone') throw this.#rebindRefusal(previousRoot, previous);
+    const gone = previous === 'gone';
+    const wayOn = gone
+      ? `The previous source is gone, so there is nothing to go back to. Bind this Toolkit folder with \`${addCommand(repoRoot)}\` and run setup again.`
+      : `After reviewing the Codex home, restore the previous source with \`${addCommand(previousRoot)}\`.`;
     // The plugin config and cache must survive the remove unchanged: that exact intermediate state,
     // not any absent marketplace, is what this transaction may continue from.
     const residue = inspectResidualToolkitState(this.#options.codexHome);
@@ -1538,13 +1530,13 @@ class CodexToolkitWriteTransaction {
       this.#journal.finish(unchanged ? 'failed-no-effect' : 'failed-unverified', { readback: { marketplace_status: removed.status, marketplace_root: removed.root || null } });
       const outcome = unchanged
         ? 'Readback shows the previous source is still bound; no change was made.'
-        : `Readback is ${removed.status}; not retrying or rolling back automatically. After reviewing the Codex home, restore the previous source with \`${restoreCommand}\`.`;
+        : `Readback is ${removed.status}; not retrying or rolling back automatically. ${wayOn}`;
       throw new Error(`codex plugin marketplace remove ${TOOLKIT_MARKETPLACE_NAME} --json did not produce a verified removal: ${removeError ? removeError.message : removed.reason}. ${outcome} No plugin or cache changes were made.`);
     }
     const intermediate = inspectResidualToolkitState(this.#options.codexHome);
     if (intermediate.sha256 !== residue.sha256) {
       this.#journal.finish('failed-unverified', { readback: { marketplace_status: removed.status, marketplace_root: null, residue_sha256: intermediate.sha256 } });
-      throw new Error(`codex plugin marketplace remove ${TOOLKIT_MARKETPLACE_NAME} --json changed the Toolkit plugin config or cache as well as the marketplace, so this is not the intermediate state the rebind continues from. Not adding, retrying or rolling back automatically. After reviewing the Codex home, restore the previous source with \`${restoreCommand}\`. Setup made no plugin add or removal.`);
+      throw new Error(`codex plugin marketplace remove ${TOOLKIT_MARKETPLACE_NAME} --json changed the Toolkit plugin config or cache as well as the marketplace, so this is not the intermediate state the rebind continues from. Not adding, retrying or rolling back automatically. ${wayOn} Setup made no plugin add or removal.`);
     }
     this.#journal.step('marketplace-add');
 
@@ -1557,7 +1549,12 @@ class CodexToolkitWriteTransaction {
     const addFailure = addError ? addError.message : added.reason;
     if (added.status !== 'absent') {
       this.#journal.finish('failed-unverified', { readback: { marketplace_status: added.status, marketplace_root: added.root || null } });
-      throw new Error(`codex plugin marketplace add ${repoRoot} --json did not produce a verified binding: ${addFailure}. Readback is ${added.status}; not retrying or rolling back automatically. After reviewing the Codex home, restore the previous source with \`${restoreCommand}\`. No plugin or cache changes were made.`);
+      throw new Error(`codex plugin marketplace add ${repoRoot} --json did not produce a verified binding: ${addFailure}. Readback is ${added.status}; not retrying or rolling back automatically. ${wayOn} No plugin or cache changes were made.`);
+    }
+
+    if (gone) {
+      this.#journal.finish('failed-unverified', { readback: { marketplace_status: added.status, marketplace_root: null } });
+      throw new Error(`Marketplace rebind failed: ${addFailure}. ${wayOn} No plugin or cache changes were made.`);
     }
 
     this.#journal.step('rollback-add');
@@ -1569,7 +1566,7 @@ class CodexToolkitWriteTransaction {
     if (exact) {
       throw new Error(`Marketplace rebind failed: ${addFailure}. Rolled back: restored the previous marketplace source ${previousRoot} with byte-identical Codex config. No plugin or cache changes were made.`);
     }
-    throw new Error(`Marketplace rebind failed: ${addFailure}. Rollback to ${previousRoot} did not verify (${rollbackAddError ? rollbackAddError.message : restored.reason}); not retrying. After reviewing the Codex home, restore the previous source with \`${restoreCommand}\`. No plugin or cache changes were made.`);
+    throw new Error(`Marketplace rebind failed: ${addFailure}. Rollback to ${previousRoot} did not verify (${rollbackAddError ? rollbackAddError.message : restored.reason}); not retrying. ${wayOn} No plugin or cache changes were made.`);
   }
 }
 
@@ -1730,7 +1727,8 @@ function usage() {
     'If the marketplace is missing but Toolkit plugin config or cache remains, --write stops with no changes.',
     'If it is bound to a different source, --write stops with no changes. With separate owner approval,',
     '  --write --rebind-marketplace-from <current-source> runs the native marketplace remove + add once,',
-    '  journaled, read back and rolled back on failure. An unfinished journal step is never replayed:',
+    '  journaled, read back and rolled back on failure, unless the current source was deleted: then there is',
+    '  nothing to go back to. An unfinished journal step is never replayed:',
     '  a later --write repairs the installed copy, reads back and goes on from there. It refuses, with the',
     '  next step to take, when the record cannot be read or readback shows a state it does not know.',
     '',
@@ -1890,12 +1888,10 @@ module.exports = {
   comparablePath,
   defaultCodexHome,
   defaultWindowsPowerShellPath,
-  findTomlSection,
   inspectConfiguredPluginState,
   inspectResidualToolkitState,
   toolkitHookStateTables,
   localMarketplaceSection,
-  parseTomlSectionValues,
   pluginId,
   evaluateCodexToolkitPluginState,
   evaluateMarketplaceBinding,
@@ -1928,7 +1924,7 @@ module.exports = {
   main
 };
 
-// After the exports: the hook-state reader requires this file back for its TOML helpers.
+// After the exports: the hook-state reader requires this file back.
 if (require.main === module) {
   main().then((code) => {
     process.exitCode = code;

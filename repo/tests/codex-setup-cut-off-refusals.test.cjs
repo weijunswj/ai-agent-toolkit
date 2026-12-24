@@ -30,7 +30,7 @@ const NEXT = {
   binding: /Next: setup cannot tell which source the marketplace is bound to/,
   source: /Next: the marketplace is bound to .*, which the record does not account for/,
   list: /Next: the Codex plugin list could not be read\. Once /,
-  copy: /Next: Codex lists a Toolkit plugin of version \S+, which the record does not account for/,
+  copy: /Next: Codex lists a Toolkit plugin of (?:version \d+\.\d+\.\d+|a version setup cannot read), which the record does not account for/,
   copies: /Next: Codex lists 2 Toolkit plugins, which the record does not account for/,
   record: /Next: the record cannot be read as one this setup wrote/,
   second: /Next: the one fresh copy that may follow a cut-off add was already begun, and the copy listed now does not verify\. Remove it with/

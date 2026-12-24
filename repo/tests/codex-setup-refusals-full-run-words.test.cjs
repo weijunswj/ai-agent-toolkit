@@ -56,6 +56,13 @@ test('an add that Codex itself refuses stays withheld, with every word Codex sai
   full.assertRefused(failed, ['Codex native plugin mutation failed (exit code 1). Captured helper diagnostics were withheld from routine output.'], [SECRET, 'refused by fixture', 'plugin add ai-agent']);
 });
 
+test('a computer without a Codex that knows plugins is told so, with what to do', () => {
+  const codex = full.codex({ plugins: false });
+  const stopped = codex.setup();
+  full.assertRefused(stopped, ['No usable Codex CLI with plugin marketplace commands was found. Nothing was changed in Codex.', 'Next: install or update Codex and run setup again, or run setup with --codex-cli and the full path of the Codex command line.'], ['unknown command plugin']);
+  assert.deepEqual(codex.changes(), []);
+});
+
 test('a list that Codex cannot print is said in setup\'s own words, not in those of Codex', () => {
   const codex = full.codex({ behaviour: { marketplaceListFails: true, failSays: `token=${SECRET} in ${full.home}` } });
   full.assertRefused(codex.setup(), ['The marketplace-source binding cannot be verified. No marketplace, plugin or cache changes were made.', "Codex could not print its marketplace list. Put that right, check it with `codex plugin marketplace list --json`"], [SECRET, 'unavailable']);

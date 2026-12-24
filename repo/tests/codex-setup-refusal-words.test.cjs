@@ -12,7 +12,7 @@ const test = require('node:test');
 const { CodexSetupRefusal, refusalFrom } = require('../scripts/codex-setup-refusals.cjs');
 const { shownRefusal } = require('../scripts/setup-core-codex.cjs');
 
-const REBIND = { current_source: 'C:/old toolkit', this_folder: 'C:/new toolkit', codex_cli: '', copy_repaired: false };
+const REBIND = { current_source: 'C:/old toolkit', previous: 'usable', this_folder: 'C:/new toolkit', codex_cli: '', copy_repaired: false };
 const line = (reason, facts = {}) => new CodexSetupRefusal(reason, facts).line;
 const withFacts = (reason, facts, changes) => JSON.stringify({ ...JSON.parse(line(reason, facts)), ...changes });
 const rebind = (changes) => withFacts('rebind-required', REBIND, changes);
@@ -43,6 +43,8 @@ const HIDDEN = [
   ['a status setup never writes', step({ status: 'private' }), 'withheld'],
   ['a next step setup does not know', step({ next: 'private' }), 'withheld'],
   ['a problem in the words of Codex', withFacts('binding-unclear', {}, { problem: 'token=private' }), 'withheld'],
+  ['a state of the old folder in other words', rebind({ previous: 'private' }), 'withheld'],
+  ['a last look in other words', withFacts('binding-changed', { seen: 'config-saved' }, { seen: 'private' }), 'withheld'],
   ['a count that is text', step({ count: '2 private' }), 'withheld'],
   // A folder that would end or change the printed command.
   ...['C:/a" ; private "', 'C:/a$(private)', 'C:/a`private`', 'C:/a\nprivate', 'private/folder', 'C:\\private\\', 'C:/a\u201d; private', 'C:/a\u200bprivate', 'C:/a\u202eprivate', `C:/${'private'.repeat(200)}`, 'C:/a!private', 'C:/<hidden>', 7, null]
@@ -61,8 +63,8 @@ test('every refusal comes back from its line with the same words', () => {
     ...nexts.map((next) => ['unfinished-step', { ...folders, next, step: 'plugin-add', status: 'in-progress', count: 2, version: '1.2.3', problem: 'ambiguous' }]),
     ...nexts.map((next) => ['unfinished-step', { next }]),
     ['record-held', folders], ['record-held', {}], ['leftover-state', folders], ['leftover-state', {}], ['rebind-required', REBIND], ['rebind-required', { ...REBIND, copy_repaired: true }],
-    ['rebind-required', {}], ['rebind-required', { ...REBIND, codex_cli: 'C:/apps/codex.exe' }], ['rebind-required', { ...REBIND, codex_cli: './codex' }],
-    ['binding-unclear', { problem: 'list-failed' }], ['binding-unclear', {}], ['binding-changed', {}], ['downgrade-refused', { installed_version: '9.9.1', source_version: '9.9.0' }],
+    ...['gone', 'unreachable', 'unusable'].map((previous) => ['rebind-required', { ...REBIND, previous }]), ['rebind-required', {}], ['rebind-required', { ...REBIND, codex_cli: 'C:/apps/codex.exe' }], ['rebind-required', { ...REBIND, codex_cli: './codex' }],
+    ['binding-unclear', { problem: 'list-failed' }], ['binding-unclear', {}], ['binding-changed', {}], ...['config-saved', 'other-folder', 'unclear'].map((seen) => ['binding-changed', { seen, problem: 'list-failed' }]), ['downgrade-refused', { installed_version: '9.9.1', source_version: '9.9.0' }],
     ['downgrade-refused', { installed_version: 'nightly', source_version: '9.9.0' }], ['codex-not-found', {}],
   ];
   for (const [reason, facts] of refusals) {
@@ -79,7 +81,10 @@ test('a folder that a command cannot carry safely is not put in one, and setup s
   const words = (reason, facts) => new CodexSetupRefusal(reason, facts).message;
   const odd = 'C:/a$(b)';
   assert.match(words('leftover-state', { this_folder: odd }), /This Toolkit folder has a sign|this Toolkit folder has a sign in its name that a command cannot carry safely\. Move Toolkit to a folder with a plain name/);
-  assert.match(words('rebind-required', { ...REBIND, current_source: odd }), /Bound now: a folder that is not shown[^]*one of the two folders has a sign in its name that a command cannot carry safely/);
+  const boundOdd = words('rebind-required', { ...REBIND, current_source: odd });
+  assert.match(boundOdd, /Bound now: a folder that is not shown[^]*the folder bound now has a sign in its name that a command cannot carry safely/);
+  assert.match(boundOdd, /in this order:\n {2}codex plugin marketplace remove ai-agent-toolkit-local --json\n {2}codex plugin marketplace add "C:\/new toolkit" --json\n {2}then run setup again/);
+  assert.match(words('rebind-required', { ...REBIND, this_folder: odd }), /this Toolkit folder has a sign in its name [^]*Move Toolkit to a folder with a plain name and run setup from there/);
   assert.match(words('unfinished-step', { next: 'restore-previous', named_folder: odd, this_folder: 'C:/new' }), /The record names no folder that a command can carry safely, so add this Toolkit folder with `codex plugin marketplace add "C:\/new" --json`/);
   for (const reason of ['leftover-state', 'rebind-required', 'unfinished-step']) assert.ok(!words(reason, { next: 'put-back', named_folder: odd, this_folder: odd, current_source: odd, journal: odd, aside: odd }).includes('$('), reason);
 });

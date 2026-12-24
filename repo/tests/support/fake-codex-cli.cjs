@@ -230,8 +230,23 @@ if (args[0] === 'plugin' && args[1] === '--help') {
   process.exit(0);
 }
 
+// As Codex does: while the folder of a marketplace holds no marketplace file, it prints no list.
+function needsFolder(state) {
+  if (!behaviour.listsNeedFolder || !state.marketplaceRoot || fs.existsSync(path.join(state.marketplaceRoot, '.agents', 'plugins', 'marketplace.json'))) return;
+  fail('failed to load configured marketplace snapshot(s):\\n- \x60ai-agent-toolkit-local\x60 at ' + state.marketplaceRoot + ': marketplace root does not contain a supported manifest');
+}
+
 if (args[0] === 'plugin' && args[1] === 'marketplace' && args[2] === 'list') {
   const state = readState();
+  needsFolder(state);
+  if (behaviour.atSecondList) { // what something else does between two looks of one setup run
+    fs.appendFileSync(beside('marketplace-lists.log'), 'x');
+    if (fs.statSync(beside('marketplace-lists.log')).size === 2) {
+      if (behaviour.atSecondList === 'fails') fail('marketplace list unavailable');
+      if (behaviour.atSecondList === 'saves') fs.appendFileSync(path.join(codexHome, 'config.toml'), '\\n[tui]\\ntheme = "other"\\n');
+      else { state.marketplaceRoot = behaviour.atSecondList === 'removes' ? '' : behaviour.atSecondList; writeState(state); }
+    }
+  }
   if (behaviour.marketplaceListFails) fail('marketplace list unavailable');
   const marketplaces = [{ name: 'unrelated-local', root: 'C:/unrelated' }];
   if (state.marketplaceRoot) {
@@ -292,6 +307,7 @@ if (args[0] === 'plugin' && args[1] === 'marketplace' && args[2] === 'remove') {
 
 if (args[0] === 'plugin' && args[1] === 'list') {
   const state = readState();
+  needsFolder(state);
   if (fs.existsSync(beside('add-started'))) {
     const began = fs.existsSync(beside('add-end-seen')) ? 'seen' : fs.existsSync(beside('add-done')) ? 'after' : 'before';
     fs.appendFileSync(beside('lists.log'), began + '\\n');
@@ -410,6 +426,15 @@ process.exit(9);
   return fakeCodexScript;
 }
 
+// No folder of PATH that holds a Codex, so a test whose stand-in is refused or too slow never finds the real one.
+function pathWithoutCodex() {
+  const holdsCodex = (folder) => {
+    try { return fs.readdirSync(folder).some((name) => /^codex(?:\.\w+)?$/i.test(name)); } catch { return false; }
+  };
+  return (process.env.PATH || '').split(path.delimiter).filter((folder) => folder && !holdsCodex(folder)).join(path.delimiter);
+}
+const NO_REAL_CODEX = { PATH: pathWithoutCodex(), CODEX_CLI_PATH: '' };
+
 function readFakeState(codexHome) {
   return JSON.parse(fs.readFileSync(path.join(codexHome, 'state.json'), 'utf8'));
 }
@@ -434,6 +459,7 @@ function runSetupWrite(codexHome, fakeCodexPath, options = {}) {
     cwd: repoRoot,
     env: {
       ...process.env,
+      ...NO_REAL_CODEX,
       CODEX_HOME: codexHome,
       // The stale-cache reinstall's add phase took up to 1.5 s idle, 3.8 s with
       // every core busy and 10.9 s with twice as many busy processes as cores on
@@ -511,6 +537,7 @@ function runSetupVerify(codexHome, fakeCodexPath, extraEnv = {}) {
     cwd: repoRoot,
     env: {
       ...process.env,
+      ...NO_REAL_CODEX,
       CODEX_HOME: codexHome,
       ...extraEnv
     },
@@ -588,6 +615,7 @@ function writeUnfinishedReplacement(codexHome, { from, to, requested = {}, step 
 module.exports = {
   UNFINISHED_STARTED_AT,
   FAKE_CONFIG_PREFIX,
+  NO_REAL_CODEX,
   PLUGIN_ADD_CALL,
   PLUGIN_REMOVE_CALL,
   bindingScenario,

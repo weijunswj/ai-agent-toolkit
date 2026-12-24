@@ -301,7 +301,7 @@ test('keys, passwords and the home folder leave the text, and the rest stays', (
     ['passphrase=correct horse\nnext', 'passphrase=<hidden>\nnext'],
     ['SSH_PASSPHRASE: "correct horse"', 'SSH_PASSPHRASE: <hidden>'],
     ['gh --github-token ab,cd --passphrase "a b" next', 'gh --github-token <hidden> --passphrase <hidden> next'],
-    ['curl -u me:ab,cd -x and --user "me:ab,cd" -x', 'curl -u me:<hidden> -x and --user "me:<hidden> -x'],
+    ['curl -u me:ab,cd -x and --user "me:ab,cd" -x', 'curl -u me:<hidden> -x and --user "me:<hidden>" -x'],
     ['https://example.com/x?sv=1&sig=a%2Fb&code=c;d#key=e next', 'https://example.com/x?sv=1&sig=<hidden>&code=<hidden>#key=<hidden> next'],
     ['file:///C:/Users/Some%20One/x and /cygdrive/c/Users/Some One/x', 'file:///$HOME/x and $HOME/x'],
     ['C:\\Users\\SOMEON~1\\x and c:/users/someon~2', 'C:\\Users\\<hidden>\\x and c:/users/<hidden>'],
@@ -355,7 +355,7 @@ test('a long line takes no longer than its length asks for', () => {
   };
   assert.match(cut(), /^Reason: x{7980} \[cut\]\n/);
   const slow = [['300 lines with a word of 7,980 letters, cut', cut]];
-  for (const part of ['a://', 'http://a:b@', 'b@', 'token-', 'pass-', 'bypass_', 'token ', 'token=', 'token="', 'token\\"', '--token-', '-u a', '-u a:', '?sig=', 'passphrase', '-----BEGIN A PRIVATE ' + 'KEY', 'eyJaaaaaaaa.', 'aKey', 'api key', '--user=a', 'pass: line 1: ', 'pass: not found', ': ', 'C:\\Users\\', 'bearer ', '\\', '"', ' ']) {
+  for (const part of ['a://', 'http://a:b@', 'b@', 'token-', 'pass-', 'bypass_', 'token ', 'token=', 'token="', 'token\\"', '--token-', '-u a', '-u a:', '-u "a:', '"-u a:', '-u "a:\\"', '?sig=', 'passphrase', '-----BEGIN A PRIVATE ' + 'KEY', 'eyJaaaaaaaa.', 'aKey', 'api key', '--user=a', 'pass: line 1: ', 'pass: not found', ': ', 'C:\\Users\\', 'bearer ', '\\', '"', ' ']) {
     slow.push([`"${part}" over and over`, () => screen(`token${part.repeat(8000 / part.length)}\n`.repeat(20), 'C:\\Users\\Some One')]);
   }
   const over = slow.map(([name, run]) => [name, seconds(run)]).filter(([, took]) => took > 3);

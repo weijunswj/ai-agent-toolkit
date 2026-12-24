@@ -10,7 +10,7 @@ const fs = require('node:fs');
 const path = require('node:path');
 const test = require('node:test');
 const { carryOnReason } = require('../scripts/codex-setup-journal.cjs');
-const { refusalFrom } = require('../scripts/codex-setup-refusals.cjs');
+const { CodexSetupRefusal, refusalFrom } = require('../scripts/codex-setup-refusals.cjs');
 const { WorkAfterQuestions, screen } = require('../scripts/setup-after-questions.cjs');
 
 // ---- one fresh copy, never a second ---------------------------------------------------------------
@@ -49,6 +49,29 @@ const WORDS = [
   hides('names of keys', 'a name in capitals', 'ENCRYPTION KEY : hunter2', 'shown'),
   hides('names of keys', 'a longer name around it', 'prodAccountKey=hunter2', 'shown'),
   hides('names of keys', 'a sign-in behind a long option', 'curl --proxy-user="me:hunter2" https://example.com', 'shown'),
+  // A sign-in in quotes runs to its end quote, whatever stands in it and wherever the quotes are.
+  ...[
+    ['behind the sign =', 'curl --user="me:one hunter2" https://example.com', 'shown'],
+    ['behind -u', 'curl -u "me:one hunter2" https://example.com', 'shown'],
+    ['behind --user and a space', 'curl --user "me:one hunter2"', 'shown'],
+    ['behind --proxy-user', "curl --proxy-user 'me:one two hunter2'", 'shown'],
+    ['a name of two words', 'curl -u "my name:hunter2"', 'shown'],
+    ['a name and a password of two words', 'curl --user="my name:one hunter2"', 'shown'],
+    ['the quotes round the option too', 'run "--user=me:one hunter2" now', 'shown'],
+    ['the quotes round the option and a space', "run '-u me:one hunter2' now", 'shown'],
+    ['quotes that are escaped', '{"cmd":"curl --user=\\"me:one hunter2\\" x"}', 'shown'],
+    ['an escaped quote in the password', 'curl -u "me:one \\" hunter2" x', 'shown'],
+    ['a list of words as node prints it', "spawnargs: [ '-u', 'me:one hunter2' ]", 'shown'],
+    ['a list of words as JSON', '["--user","me:one hunter2"]', 'shown'],
+    ['no space behind -u', 'curl -u"me:one hunter2"', 'shown'],
+    ['no end quote', 'curl -u "me:one hunter2', 'shown'],
+    ['more glued to the end quote', 'curl -u "me:one two"hunter2 x', 'shown'],
+    ['quotes round the password alone', 'curl -u me:"one hunter2" x', 'right'],
+    ['no quotes', 'curl -u me:hunter2 x', 'right'],
+  ].map(([name, text, main]) => hides('a sign-in in quotes', name, text, main)),
+  shows('a sign-in in quotes', 'a user without a password', 'curl --user="me" -o "a: b" https://example.com', 'right'),
+  shows('a sign-in in quotes', 'an option that only starts the same', 'curl --user-agent "tool: one" https://example.com', 'right'),
+  { ...shows('a sign-in in quotes', 'what stands behind the end quote', 'curl -u "me:<hidden>" https://example.com', 'end quote gone'), got: () => screen('curl -u "me:one two" https://example.com', 'C:\\Users\\person') },
   shows('names of keys', 'a word that only ends the same way', 'The monkey: brown. No key: press Enter. turkey=1', 'right'),
   shows('names of keys', 'a user without a password', 'curl --user=me https://example.com', 'right'),
 ];
@@ -87,8 +110,18 @@ const RUNS = [
   says('signs before the first word', 'colours alone, then a reason', () => ends('\u001b[0m\nFAIL: broke\n'), { has: ['Reason: broke'], not: ['Not shown'] }, 'counted'),
 ];
 
+// ---- a fact that setup cannot show is not read out as a value -------------------------------------
+
+const words = (reason, facts) => new CodexSetupRefusal(reason, facts).message;
+const REFUSALS = [
+  ...['99.0.0-beta.1', 'v99.0.0', '99.0', '99.0.0+build', 'nightly', undefined].map((version) => says('a version that is no plain x.y.z', `a newer Toolkit ${version}`,
+    () => words('downgrade-refused', { installed_version: version, source_version: '3.0.0' }), { has: ['Codex already has a Toolkit whose version is not a plain x.y.z, which is newer than this Toolkit copy (3.0.0).'], not: ['unknown', 'beta', 'nightly'] }, 'Toolkit unknown')),
+  says('a version that is no plain x.y.z', 'the copy an open record finds', () => words('unfinished-step', { step: 'plugin-add', status: 'in-progress', next: 'other-version', version: '2.0.0-beta.1' }), { has: ['a Toolkit plugin of a version setup cannot read,'], not: ['unknown', 'beta'] }, 'version unknown'),
+  says('a version that is no plain x.y.z', 'a plain one', () => words('downgrade-refused', { installed_version: '99.0.0', source_version: '3.0.0' }), { has: ['Codex already has Toolkit 99.0.0, which is newer'] }, 'right'),
+];
+
 test('what meets a rule as it is written and must still be stopped or shown', () => {
-  const rows = [...RECORDS, ...WORDS, ...RUNS];
+  const rows = [...RECORDS, ...WORDS, ...RUNS, ...REFUSALS];
   assert.deepEqual(rows.map((row) => [row.place, row.name, row.got()]), rows.map((row) => [row.place, row.name, row.want]));
 });
 
@@ -152,6 +185,7 @@ for (const [name, make] of [
   ['the newer copy misses a script', () => ({ prepare: ({ cacheBase }) => fs.rmSync(path.join(cacheBase, 'ai-agent-toolkit', NEWER, 'repo', 'scripts', 'toolkit-agent-control.cjs')) })],
   ['an open record makes setup write that copy\'s start-up files again', () => ({ plainCache: true, record: true })],
   ['an open record finds that copy ready', () => ({ record: true })],
+  ['its version is not a plain one', () => ({ installedVersion: '99.0.0-beta.1' })],
 ]) {
   test(`a newer Toolkit in Codex is kept, and setup says what it wrote, when ${name}`, () => {
     const { args = [], record: open, ...options } = make();
@@ -160,7 +194,7 @@ for (const [name, make] of [
     const cache = treeDigest(scenario.cacheBase);
     const result = scenario.run(args);
     assert.equal(result.status, 1, describeRun(result));
-    assert.ok(result.stderr.includes(`Refusing downgrade: Codex already has Toolkit ${NEWER}, which is newer than this Toolkit copy (${EXPECTED_TOOLKIT_VERSION}).`), describeRun(result));
+    assert.ok(result.stderr.includes(`Refusing downgrade: Codex already has ${options.installedVersion ? 'a Toolkit whose version is not a plain x.y.z' : `Toolkit ${NEWER}`}, which is newer than this Toolkit copy (${EXPECTED_TOOLKIT_VERSION}).`), describeRun(result));
     assert.deepEqual(scenario.calls(), []);
     const untouched = JSON.stringify(treeDigest(scenario.cacheBase)) === JSON.stringify(cache);
     assert.equal(result.stderr.includes(NOTHING), untouched, describeRun(result));
