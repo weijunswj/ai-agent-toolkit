@@ -67,8 +67,9 @@ function asks(answers, { skips = [], w = line(), issue = START, role = 'G0', opt
   const numbers = text => text.match(/#\d+/g).join(' ');
   if (error.code === 'USAGE') return `unread ${numbers(/says of (.*?) is not one/.exec(error.message)[1])}`;
   assert.equal(error.code, 'QUEUE_ORDER', error.message);
-  const over = /waiting on the owner\. ((?:#\d+: .*?\. )+)Lanes fill/.exec(error.message)?.[1];
-  return over ? `over ${[...over.matchAll(/(?:^|\. )(#\d+): /g)].map(([, issue]) => issue).join(' ')}` : `first ${numbers(/: (#\d+ \(.*?\)) comes? first/.exec(error.message)[1])}`;
+  const held = error.message.split('waiting on the owner. ')[1].split('Lanes fill')[0];
+  const over = held.split('. ').map(part => /^#\d+(?=: )/.exec(part)?.[0]).filter(Boolean);
+  return over.length ? `over ${over.join(' ')}` : `first ${numbers(/: (#\d+ \(.*?\)) comes? first/.exec(error.message)[1])}`;
 }
 const said = (why, steps = () => {}) => { const w = line(); steps(w); return asks({ [LOW]: GOOD, [SHORT]: GOOD, [SKIP]: why }, { w }); };
 // The start of #250's next builder, with #210 ahead of it: started where it is asked nothing.
