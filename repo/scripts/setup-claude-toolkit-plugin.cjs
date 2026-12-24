@@ -8,6 +8,7 @@ const { HostJsonConfigWrite } = require('./host-json-config-write.cjs');
 const { spawn, spawnSync } = require('node:child_process');
 const crypto = require('node:crypto');
 const processLaunch = require('./claude-process-launch.cjs');
+const { END_LIMIT_MS, endWrappedProgram } = require('./toolkit-windows-program-tree.cjs');
 const { samePath } = require('./toolkit-canonical-path.cjs');
 const {
   ClaudePluginRegistry, TOOLKIT_PLUGIN_NAME, TOOLKIT_MARKETPLACE_NAME, TOOLKIT_PLUGIN_ID, REGISTRATION_STALE_EXIT,
@@ -491,22 +492,38 @@ function hookActivation(installed, options = {}) {
 }
 
 function commandOutput(result) {
-  return `${result?.stdout || ''}${result?.stderr || ''}${result?.error ? result.error.message : ''}`.trim();
+  return `${result?.stdout || ''}${result?.stderr || ''}${result?.error ? result.error.message : ''}`.trim() + leftRunningNote(result?.leftRunning);
+}
+
+// `leftRunning`: why setup could not make sure that a cut-off command and the programs traced to it have ended, ''
+// when they have (toolkit-windows-program-tree.cjs says what cannot be traced).
+function leftRunningNote(leftRunning) {
+  return leftRunning ? `; the program behind the Windows command wrapper may still be running (${leftRunning})` : '';
 }
 
 function claudeSpawnParts(command, args, options = {}) {
   return processLaunch.claudeSpawnParts(command, args, options);
 }
 
-function spawnClaude(command, args, options = {}) {
+// The most setup spends ending what a hung read left behind; it changes nothing, so the run goes on either way.
+const READ_END_LIMIT_MS = 10000;
+
+// `changes`: the command changes the plugin, so it must have ended before the next one.
+function spawnClaude(command, args, { changes = false, ...options } = {}) {
   const parts = claudeSpawnParts(command, args, options);
+  const startedMs = Date.now();
   // The executable is validated and argv remains separate; shell interpretation is never enabled.
   // codeql[js/shell-command-injection-from-environment]
-  return spawnSync(parts.command, parts.args, {
+  const result = spawnSync(parts.command, parts.args, {
     ...options,
     windowsVerbatimArguments: parts.windowsVerbatimArguments,
     windowsHide: true
   });
+  // At its time limit Node.js ends the program it started: for a .cmd file that is only the wrapper (cmd.exe).
+  if (parts.wrapped && result.pid && (result.error || (changes && result.status !== 0))) {
+    result.leftRunning = endWrappedProgram({ pid: result.pid, startedMs, endedMs: Date.now() }, changes ? {} : { limitMs: READ_END_LIMIT_MS });
+  }
+  return result;
 }
 
 function positiveIntEnv(name, fallback) {
@@ -589,6 +606,7 @@ function writeBudgetMs(explicitCommand = '') {
     + commandTimeoutMs() // plugin uninstall fallback
     + commandTimeoutMs() // plugin marketplace add
     + mutationPhase // plugin install + state polling
+    + 4 * (END_LIMIT_MS + READ_END_LIMIT_MS) // ending what those four commands, and four list reads, left behind a Windows wrapper
     + 15000; // spawn/cleanup/JSON-report grace
 }
 
@@ -630,7 +648,7 @@ function runClaudeJson(command, args, options = {}) {
 }
 
 function runClaudeCommand(command, args, options = {}) {
-  return spawnClaude(command, args, { encoding: 'utf8', timeout: commandTimeoutMs(), ...options });
+  return spawnClaude(command, args, { encoding: 'utf8', timeout: commandTimeoutMs(), changes: true, ...options });
 }
 
 function spawnClaudeProcess(command, args) {
@@ -641,24 +659,16 @@ function spawnClaudeProcess(command, args) {
   // on a child that has already finished its real work.
   // The executable is validated and argv remains separate; shell interpretation is never enabled.
   // codeql[js/shell-command-injection-from-environment]
-  return spawn(parts.command, parts.args, {
+  const child = spawn(parts.command, parts.args, {
     windowsVerbatimArguments: parts.windowsVerbatimArguments,
     stdio: 'ignore',
     windowsHide: true
   });
+  return { child, wrapped: parts.wrapped };
 }
 
 function sleep(ms) {
   return new Promise((resolve) => setTimeout(resolve, ms));
-}
-
-function terminateChild(child) {
-  if (!child || child.exitCode !== null || child.signalCode !== null || child.killed) return;
-  try {
-    child.kill();
-  } catch {
-    // The child may already be gone; verification state is the source of truth here.
-  }
 }
 
 // The latest read decides: a list read that failed after a good one is reported, never the older state.
@@ -669,8 +679,8 @@ function formatStateErrors(state, listError) {
   return 'no installed-state verification was available';
 }
 
-function mutationLingerWarning(args) {
-  return `claude ${args.join(' ')} did not exit cleanly, but installed-state verification passed`;
+function mutationLingerWarning(args, leftRunning) {
+  return `claude ${args.join(' ')} did not exit cleanly, but installed-state verification passed${leftRunningNote(leftRunning)}`;
 }
 
 // Launch a mutating `claude plugin ...` command asynchronously and treat the
@@ -683,7 +693,7 @@ function mutationLingerWarning(args) {
 // final supported state verification passes.
 class ClaudePluginMutationOperation {
   #command; #mutationArgs; #options; #expectedSourceCommit = '';
-  #deadlineMs; #pollMs; #startedAt; #child; #childExit = null; #childError = null; #lastState = null; #lastListError = null;
+  #deadlineMs; #pollMs; #startedAt; #child; #wrapped = false; #leftRunning = ''; #childExit = null; #childError = null; #lastState = null; #lastListError = null;
   // The last state from a list read that started after the command exited: only it shows what the
   // command left. An earlier read may predate the command's effect, and a command still running at the
   // deadline leaves none (its state is unknown).
@@ -700,14 +710,23 @@ class ClaudePluginMutationOperation {
   get #verificationErrors() { return formatStateErrors(this.#lastState, this.#lastListError); }
 
   #failed(failure, childFailed, state = this.#lastState) {
-    return { ok: false, state, stateAfterExit: this.#stateAfterExit, warning: '', childFailed, failure };
+    return { ok: false, state, stateAfterExit: this.#stateAfterExit, warning: '', childFailed, leftRunning: this.#leftRunning, failure: `${failure}${leftRunningNote(this.#leftRunning)}` };
+  }
+
+  // Ends a command that did not end well by itself. Behind a Windows wrapper another program does the work, which
+  // ending the wrapper leaves running; it can also outlive a wrapper that has ended.
+  #end() {
+    const child = this.#child;
+    if (this.#wrapped && child.pid) this.#leftRunning = endWrappedProgram({ pid: child.pid, startedMs: this.#startedAt, endedMs: this.#childExit?.at });
+    if (child.exitCode !== null || child.signalCode !== null) return;
+    try { child.kill(); } catch { /* already gone; the plugin list decides */ }
   }
 
   // Returns a failure result when the command cannot start, otherwise null.
   #start() {
     try {
-      this.#child = spawnClaudeProcess(this.#command, this.#mutationArgs);
-      this.#child.on('exit', (code, signal) => { this.#childExit = { code, signal }; });
+      ({ child: this.#child, wrapped: this.#wrapped } = spawnClaudeProcess(this.#command, this.#mutationArgs));
+      this.#child.on('exit', (code, signal) => { this.#childExit = { code, signal, at: Date.now() }; });
       this.#child.on('error', (error) => { this.#childError = error; });
       this.#child.unref();
       return null;
@@ -743,11 +762,11 @@ class ClaudePluginMutationOperation {
         await processLaunch.waitForChildExit(this.#child, Math.min(processLaunch.CHILD_EXIT_SETTLE_CAP_MS, remainingMs));
       }
       const lingered = !this.#childExit || this.#childExit.code !== 0;
-      terminateChild(this.#child);
+      if (lingered) this.#end();
       return {
         ok: true,
         state: this.#lastState,
-        warning: lingered ? mutationLingerWarning(this.#mutationArgs) : '',
+        warning: lingered ? mutationLingerWarning(this.#mutationArgs, this.#leftRunning) : '',
         childFailed: false,
         failure: ''
       };
@@ -761,11 +780,11 @@ class ClaudePluginMutationOperation {
 
   #childFailure() {
     if (this.#childError) {
-      terminateChild(this.#child);
+      this.#end();
       return this.#failed(`${this.#label} failed: ${this.#childError.message}; installed-state verification failed: ${this.#verificationErrors}`, true);
     }
     if (this.#childExit && this.#childExit.code !== 0) {
-      terminateChild(this.#child);
+      this.#end();
       return this.#failed(`${this.#label} exited with ${this.#childExit.code}${this.#childExit.signal ? ` signal ${this.#childExit.signal}` : ''}; installed-state verification failed: ${this.#verificationErrors}`, true);
     }
     return null;
@@ -799,7 +818,7 @@ class ClaudePluginMutationOperation {
       // verification poll at the deadline before the limit decides above.
       await sleep(Math.min(this.#pollMs, remainingMs));
     }
-    terminateChild(this.#child);
+    this.#end();
     return this.#failed(`${this.#label} did not produce a verified install within ${this.#deadlineMs}ms; installed-state verification failed: ${this.#verificationErrors}`, false);
   }
 }
@@ -1065,6 +1084,12 @@ async function main(argv = process.argv.slice(2)) {
     if (options.scope !== 'user') guardedFiles.push({ file: path.join(process.cwd(), '.claude', options.scope === 'local' ? 'settings.local.json' : 'settings.json') });
     guardedFiles.push({ file: path.join(new ClaudePluginRegistry().pluginsDir, 'installed_plugins.json'), label: 'Claude Code plugin registry' });
     const backupDir = path.join(os.homedir(), '.ai-agent-toolkit', 'backups', 'claude-settings');
+    // A plugin command that may still be running could act on the plugin during the next one.
+    const stopBehind = (verb) => {
+      for (const warning of warnings) console.error(`WARN: ${warning}`);
+      console.error(`FAIL: Setup could not make sure that \`claude plugin ${verb}\` has ended, so it did not start the next plugin command beside it. Wait for that command to end, or restart the computer, then run \`refresh toolkit\` again.`);
+      return 1;
+    };
     const mutation = async () => {
 
       if (state.canUpdateInPlace) {
@@ -1095,6 +1120,9 @@ async function main(argv = process.argv.slice(2)) {
           }
           state = after;
           updateLeftItStale = state.ok && state.registrationStale;
+        } else if (updateOutcome.leftRunning) {
+          warnings.push(updateOutcome.failure);
+          return stopBehind('update');
         } else if (updateOutcome.childFailed) {
           warnings.push(`claude plugin update did not exit cleanly, falling back to uninstall + reinstall: ${updateOutcome.failure}`);
         } else {
@@ -1113,11 +1141,13 @@ async function main(argv = process.argv.slice(2)) {
           if (uninstall.status !== 0) {
             warnings.push(`claude plugin uninstall did not exit cleanly: ${commandOutput(uninstall)}`);
           }
+          if (uninstall.leftRunning) return stopBehind('uninstall');
         }
         const marketplaceAdd = runClaudeCommand(resolved.command, ['plugin', 'marketplace', 'add', options.repoRoot]);
         if (marketplaceAdd.status !== 0) {
           warnings.push(`claude plugin marketplace add did not exit cleanly: ${commandOutput(marketplaceAdd)}`);
         }
+        if (marketplaceAdd.leftRunning) return stopBehind('marketplace add');
         const installOutcome = await runClaudeMutationAndVerify(
           resolved.command,
           ['plugin', 'install', pluginId(), '--scope', options.scope],
