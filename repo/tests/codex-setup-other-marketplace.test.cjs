@@ -55,6 +55,15 @@ for (const [name, options, names, steps] of [
   });
 }
 
+test('the folder put back, as setup says first, ends in a finished setup', () => {
+  const folder = empty('tools');
+  const scenario = bindingScenario({ installed: true, staleCache: true, fake: { others: [{ name: 'my-tools', source: folder }] } });
+  assert.match(refused(scenario), /Next: put the folder back, or connect the disk it is on, and run setup again\./);
+  writeJson(path.join(folder, '.claude-plugin', 'marketplace.json'), { name: 'my-tools', plugins: [] });
+  const done = scenario.run();
+  assert.equal(done.status, 0, describeRun(done));
+});
+
 test("with Toolkit's own folder deleted too, the other one is named first, and the switch does not start", () => {
   const gone = at('toolkit');
   const scenario = bindingScenario({ installed: true, staleCache: true, marketplaceRoot: gone, behaviour: { listsNeedFolder: true }, fake: { others: [{ name: 'my-tools', source: at('tools') }] } });

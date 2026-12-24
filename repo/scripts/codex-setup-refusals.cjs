@@ -47,7 +47,7 @@ const countFact = (value) => (Number.isSafeInteger(value) && value >= 0 ? value 
 const commandLineFact = (value) => (value === '' || (typeof value === 'string' && /^[\w.-]{1,60}$/.test(value)) ? value : commandPath(value) || UNKNOWN);
 const yesFact = (value) => value === true;
 // The names Codex allows for a marketplace, which every command can carry.
-const namesFact = (value) => (Array.isArray(value) ? value.filter((name) => typeof name === 'string' && /^[\w-]{1,100}$/.test(name)).slice(0, 10) : []);
+const namesFact = (value) => (Array.isArray(value) ? value.filter((name) => typeof name === 'string' && /^[\w-]{1,100}$/.test(name)) : []);
 
 // What is left of the folder the marketplace is bound to (codex-previous-folder.cjs), and what a last look at Codex saw.
 const PREVIOUS = ['usable', 'gone', 'unreachable', 'unusable', UNKNOWN];

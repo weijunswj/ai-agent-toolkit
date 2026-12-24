@@ -114,9 +114,9 @@ function defineCodexSetup({ RUNTIMES, defaultCodexPluginCachePath, expectedToolk
 
   // The approved proposal, read again just before the write. Earlier steps of this same run (the Codex
   // plugin install) write config.toml after the owner answered, also with the same text again; when the
-  // fresh proposal is still the same edit, the owner's answer holds for it, so the helper limit is applied in this run instead of
-  // stopping and asking the whole question bank again. A different edit keeps the approved one, which
-  // then fails its own check and asks again.
+  // fresh proposal is still the same edit, the owner's answer holds for it, so the helper limit
+  // is applied in this run instead of stopping and asking the whole question bank again. A different
+  // edit keeps the approved one, which then fails its own check and asks again.
   function currentApprovedProposal(choice, configPath, current, helperCount, approved) {
     const options = { runtime: current.runtime.runtime, setupScriptPath: path.resolve(__dirname, 'setup-toolkit.cjs') };
     let fresh;
