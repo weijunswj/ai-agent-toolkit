@@ -34,7 +34,7 @@ const NAMES = String.raw`(?:api|access|private|encryption|decryption|signing|acc
 // Not after a program's name (git-askpass): what follows is then what the system says of that program, to the end of
 // the line, and is the reason itself.
 const SYSTEM_SAYS = String.raw`No such file or directory|Permission denied|Is a directory|Exec format error|Text file busy|(?:command )?not found|cannot execute(?: binary file|: required file not found)?|The system cannot find the (?:file|path) specified|Access is denied`;
-const SIGN = String.raw`(?!["']?: (?:(?:${SYSTEM_SAYS})[.)]?[ \t]*(?:[\r\n]|$)|line \d{1,9}: ))\\{0,3}["']?\s*[:=]\s*`;
+const SIGN = String.raw`(?!["']?: (?:${SYSTEM_SAYS})[.)]?[ \t]*(?:[\r\n]|$))\\{0,3}["']?\s*[:=]\s*`;
 const SECRETS = Object.freeze([
   [/-----BEGIN [A-Z ]{0,40}PRIVATE KEY(?: BLOCK)?-----[\s\S]*?(?:-----END [A-Z ]{0,40}-----|$)/g, HIDDEN],
   // The sign-in part of a web address, also when the password holds "@" or "/".
@@ -183,21 +183,7 @@ class WorkAfterQuestions {
     else if (WARNING.test(line)) this.#warning(line);
     else if (/^Question bank pause is intentional\./.test(line)) this.#open = null;
     else if (this.#open && this.#open.more.length < SHOWN_MAX) this.#open.more.push(line);
-    else if ((this.#open || !this.#behindOther(line)) && line.trim()) this.#unshown += 1;
-  }
-
-  // Setup's own report behind text that another program left without a line end. Only what follows the label is kept,
-  // and only a run that ends with it shows it. A label right after a quote sign is quoted.
-  #behindOther(line) {
-    const [, label, text] = /[^"'`](FAIL|SETUP PAUSED): (.*)/.exec(line) || [];
-    if (!label) return false;
-    if (this.#reports.at(-1)?.behind) {
-      this.#reports.pop();
-      this.#unshown += 1;
-    }
-    this.#report({ label, text, more: [], behind: true });
-    this.#open = null; // the lines after it can be that program's again
-    return true;
+    else if (line.trim()) this.#unshown += 1;
   }
 
   #report(report) {
@@ -231,9 +217,7 @@ class WorkAfterQuestions {
 
   // Every failure line, and the lines under the last one when they are setup's own.
   #said(own) {
-    const shown = this.#reports.filter((report, index) => !report.behind || (own && index === this.#reports.length - 1));
-    this.#unshown += this.#reports.length - shown.length;
-    const lines = shown.map((report) => report.text);
+    const lines = this.#reports.map((report) => report.text);
     if (this.#reportsLeftOut) lines.splice(SHOWN_MAX / 2, 0, `[${this.#reportsLeftOut} more failure lines not shown]`);
     return [...lines, ...(own && this.#reports.at(-1)?.more || [])].join('\n').trimEnd();
   }
@@ -282,8 +266,7 @@ class WorkAfterQuestions {
     } else if (!finished) {
       failure = stopped(`A setup step failed ${AFTER[this.#kind]}.`);
     }
-    const reported = finished && this.#said(false);
-    if (reported) notes.push(screen(`Setup went on to its end after a step reported:\n${reported}`, this.#home));
+    if (finished && this.#reports.length) notes.push(screen(`Setup went on to its end after a step reported:\n${this.#said(false)}`, this.#home));
     if (this.#unshown) notes.push(`Not shown: ${this.#unshown} other line${this.#unshown === 1 ? '' : 's'} of setup's error output, which can hold private details.`);
     return { failure, notes: notes.map((note) => `${note}\n`).join('') };
   }
@@ -308,7 +291,7 @@ function answerIn(message) {
 // Prints why setup stopped and returns its exit code, for both files setup can be started from.
 function reportSetupError(error, write = console.error) {
   const { message } = error;
-  // Under a parent setup this may stand behind an unfinished line of another program: the parent reads whole lines.
+  // Another program can have left a line without its end. The parent setup takes a report only from the start of a line.
   if (Number(process.env.AI_AGENT_TOOLKIT_MANAGED_DELEGATION_DEPTH || 0) > 0) write('');
   const answer = error.code === STEP_FAILED ? '' : answerIn(message);
   if (answer !== 'missing' && answer !== 'unapplied') {

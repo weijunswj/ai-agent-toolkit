@@ -107,6 +107,21 @@ test('a git step that runs out of time is said in plain words, and a failed one 
   assert.throws(() => core.runCommand('git show', 'git', ['show', 'no-such-commit'], { cwd: f.clone, capture: true, quiet: true }), /^Error: git show failed with exit code 128: fatal: ambiguous argument 'no-such-commit'/);
 });
 
+test('a captured git step gives all of its output, and leaves nothing in the temp folder', (t) => {
+  const f = fixture(t);
+  const left = () => fs.readdirSync(os.tmpdir()).filter((name) => name.startsWith('toolkit-setup-git-') && fs.statSync(path.join(os.tmpdir(), name)).birthtimeMs >= started);
+  const started = Date.now();
+  const run = (args, options = {}) => core.runCommand('git', 'git', args, { cwd: f.clone, capture: true, quiet: true, ...options });
+  fs.writeFileSync(path.join(f.clone, 'big.txt'), 'caf\u00e9 '.repeat(400000));
+  const oid = git(f.clone, 'hash-object', '-w', 'big.txt');
+  assert.equal(run(['cat-file', 'blob', oid]).stdout, 'caf\u00e9 '.repeat(400000));
+  const failed = run(['rev-parse', '--verify', 'no-such-branch'], { allowFailure: true });
+  assert.deepEqual([failed.status, failed.stdout], [128, '']);
+  assert.match(failed.stderr, /^fatal: Needed a single revision/);
+  assert.throws(() => run(['status'], { cwd: path.join(f.clone, 'gone') }), { code: 'ENOENT' });
+  assert.deepEqual(left(), []);
+});
+
 // A managed checkout on another branch, one commit behind its local origin's main, with git hooks that log
 // whether the bridge's moving marker is held while git switches (post-checkout) and fast-forwards
 // (post-merge) its files. The files are the ones setup checks before it moves anything.

@@ -160,7 +160,7 @@ test('hook report tells user to run setup toolkit when Codex native plugin cache
 
 // A home where Codex shows the plugin: an old copy in its folder and turned on in the config. `start` runs one session
 // start; TEST_HELPER_LIMIT gives the setup helper a limit of a few milliseconds, and TEST_HELPER_CUT stands in for a
-// helper stopped at its limit after it had done that change (a script), both through a module loaded before the bridge.
+// helper stopped at its limit after it had done that change (a script), or for one that ended as the script returns, both through a module loaded before the bridge.
 const PLUGIN_ON = '[plugins."ai-agent-toolkit@ai-agent-toolkit-local"]\nenabled = true\n';
 function createHelperLimitFixture() {
   const fixture = createRepoAutoUpdateFixture();
@@ -176,8 +176,8 @@ function createHelperLimitFixture() {
     'children.spawnSync = (program, args, options) => {',
     "  const helper = Array.isArray(args) && args.some((arg) => /setup-codex-toolkit-plugin\\.cjs$/.test(arg));",
     '  if (helper && process.env.TEST_HELPER_CUT) {',
-    "    new Function('require', process.env.TEST_HELPER_CUT)(require);",
-    "    return { status: null, stdout: '', stderr: '', error: Object.assign(new Error('spawnSync node ETIMEDOUT'), { code: 'ETIMEDOUT' }) };",
+    "    const ended = new Function('require', process.env.TEST_HELPER_CUT)(require);",
+    "    return ended || { status: null, stdout: '', stderr: '', error: Object.assign(new Error('spawnSync node ETIMEDOUT'), { code: 'ETIMEDOUT' }) };",
     '  }',
     '  return spawnSync(program, args, helper && process.env.TEST_HELPER_LIMIT ? { ...options, timeout: Number(process.env.TEST_HELPER_LIMIT) } : options);',
     '};',
@@ -223,6 +223,23 @@ test('a Codex setup helper that runs out of time is told as out of time, and the
   assert.doesNotMatch(retry.stdout, /action needed/);
   assert.match(readLatestReport(hub).text, /Codex native plugin cache: `refreshed`/);
   assert.equal(readJson(path.join(hub, 'state.json')).open_action_report, null);
+});
+
+// The line that the helper prints for setup alone is not for the person who reads the report.
+test('a Codex setup helper that refuses is reported in its own words, without the line it prints for setup', () => {
+  const { hub, start } = createHelperLimitFixture();
+  const line = '{"ok":false,"reason_code":"binding-changed"}\n';
+  for (const [input, ended, wanted] of [
+    ['words and the line', { status: 1, stdout: line, stderr: 'FAIL: the marketplace is bound elsewhere\n' }, /auto-refresh failed: FAIL: the marketplace is bound elsewhere`$/m],
+    ['no words on the error output', { status: 1, stdout: 'only here\n', stderr: '' }, /auto-refresh failed: only here`$/m],
+    ['a helper that did not start', { status: null, stdout: '', stderr: '', error: { message: 'spawn failed', code: 'EACCES' } }, /auto-refresh failed: \S/],
+  ]) {
+    assert.equal(start({ TEST_HELPER_CUT: `return ${JSON.stringify(ended)};` }).status, 0, input);
+    const { text } = readLatestReport(hub);
+    assert.match(text, /Codex native plugin cache: `refresh-failed`/, input);
+    assert.match(text, wanted, input);
+    assert.doesNotMatch(text, /reason_code/, input);
+  }
 });
 
 // A helper stopped at its limit may have taken the plugin away, and then no next start runs in Codex to try again. So
