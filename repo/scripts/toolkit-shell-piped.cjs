@@ -94,7 +94,7 @@ function pipedScripts(commands, inBash = false) {
     const opens = allWords.at(-1) === '>';
     if (fed && !inputs.has(fed)) { inputs.set(fed, { list: printed, from: carried, taken: false }); printed = []; carried = null; }
     const input = inputs.get(fed);
-    // Another reading of the command behind it (`aside`) is given what that one is, and takes none of what the pipeline hands on.
+    // Another reading of the command behind it (`aside`) is given what that one is, and leaves it what was printed.
     if (aside) { if (readsStdin(words) && !(aside === 'options' && inBash && command.psLike === false)) { scripts.push(...printed); take(carried); take(input); } continue; }
     // A second program tee writes to (`tee >(cat) >(sh)`) is given what the first was.
     if (opens && !printed.length) printed = [...given];
