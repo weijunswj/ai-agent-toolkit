@@ -6,7 +6,7 @@
 
 const fs = require('node:fs');
 const path = require('node:path');
-const { LATE, brokenAnswer, crashed, ranOut, refusedByHost } = require('./toolkit-hook-pack-ends.cjs');
+const { UNSAID, brokenAnswer, crashed, ranOut, refusedByHost } = require('./toolkit-hook-pack-ends.cjs');
 const { knownBadHosts } = require('./toolkit-hook-pack-known-bad.cjs');
 
 // What is wrong with one `expect` (a row's, or one host's in `expect_by_host`), as validate reports it.
@@ -44,27 +44,29 @@ const unmeantFailures = (expect, failed) => failed.filter(entry => brokenAnswer(
 const LEFT_BEHIND = /^(?:a fixture file changed: |a local governance decision was written$)/;
 // The hooks that leave a call's result unknown, since a busy computer does the same to a hook that is right: one that
 // was stopped, ended by a signal or gave half an answer, unless the call means to break it, and one that says time
-// or memory ran out (`late`, an earlier step's included). None when something else stands whatever those would have said:
+// or memory ran out, or whose check failed without saying why (`late`, an earlier step's included). None when something
+// else stands whatever those would have said:
 // a hook that crashed by itself or gave a whole answer its host refuses, or a problem the runner saw. A changed file does
 // not stand beside any hook cut short, one the call means to break included: that hook may have left it.
 function unheardHooks(expect, { failed = [], problems = [], late = [] }) {
-  const others = failed.filter(entry => !late.includes(nameOf(entry)));
+  const others = failed.filter(entry => !late.some(({ name }) => name === nameOf(entry)));
   const short = entry => !crashed(howOf(entry)) && !refusedByHost(howOf(entry));
-  const slow = late.map(name => `${name} (${LATE})`);
+  const slow = late.map(({ name, why }) => `${name} (${why})`);
   const unmeant = unmeantFailures(expect, others);
-  if (!unmeant.every(short) || problems.some(problem => !LEFT_BEHIND.test(problem) && !late.some(name => problem.startsWith(`${name} `)))) return [];
+  if (!unmeant.every(short) || problems.some(problem => !LEFT_BEHIND.test(problem) && !late.some(({ name }) => problem.startsWith(`${name} `)))) return [];
   return [...(problems.length ? others.filter(short) : unmeant), ...slow];
 }
 
-// The hooks a call's refusal or question rests on when they gave it only because time or memory ran out, so a row that
-// passes on it shows nothing of what they decide. `refusals` is readCall's. A row that names the hook rests on that one;
-// any other rests on every hook that gave the same answer, so one with a reason of its own is enough. None for a row
-// whose subject is a time-out: it stalls a hook, or expects the words a hook says then.
+// The hooks a call's refusal or question rests on when they gave it only because time or memory ran out, or may have, so
+// a row that passes on it shows nothing of what they decide: [{ name, why }]. `refusals` is readCall's. A row that names
+// the hook rests on that one; any other rests on every hook that gave the same answer, so one with a reason of its own
+// is enough. None for a row whose subject is a time-out: it stalls a hook, expects the words a hook says then, or is a
+// step marked to run out of time. A row that breaks a hook is itself why that hook's check failed without a word.
 function refusedForTime(row, host, { refusals = [] }) {
   const expect = row.expect_by_host?.[host] || row.expect;
-  if (row.fault?.type === 'stall-module' || ranOut({ stdout: (expect.context_contains || []).join('\n'), stderr: '' })) return [];
+  if (row.fault?.type === 'stall-module' || row.runs_out_of_time || ranOut({ stdout: (expect.context_contains || []).join('\n'), stderr: '' })) return [];
   const rests = refusals.filter(({ hook }) => expect.reason === undefined || hook === expect.reason);
-  return rests.every(({ late }) => late) ? rests.map(({ hook }) => hook.replace(/:failure$/, '')) : [];
+  return rests.every(({ why }) => why && !(row.fault && why === UNSAID)) ? rests.map(({ hook, why }) => ({ name: hook.replace(/:failure$/, ''), why })) : [];
 }
 
 // What is wrong with the hooks that failed on a call, or null. A hook that crashed, was stopped at its timeout or

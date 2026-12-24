@@ -7,15 +7,19 @@
 const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const os = require('node:os');
+const { spawnSync } = require('node:child_process');
 const path = require('node:path');
 const test = require('node:test');
 const { Worker } = require('node:worker_threads');
 const pack = require('../scripts/toolkit-hook-pack.cjs');
 const { ranOut } = require('../scripts/toolkit-hook-pack-ends.cjs');
+const { TreeReader, edgesOf } = require('../scripts/toolkit-hook-graph.cjs');
+const hold = require('../scripts/toolkit-merge-hold.cjs');
 const { refusedForTime } = require('../scripts/toolkit-hook-pack-expectations.cjs');
 const { scoreboard } = require('../scripts/toolkit-hook-pack-report.cjs');
 const { HookStarter } = require('../scripts/toolkit-hook-pack-starter.cjs');
 const { outgoingRefusal } = require('../scripts/toolkit-attribution-guard.cjs');
+const { CHECK_FAILED_REASON, PUSH_CHECK_FAILED_REASON, stalledReason } = require('../scripts/toolkit-claude-attribution-hook.cjs');
 const { deniesFor, hookEnd, passes, proof, said, says, seen, wants } = require('./support/hook-pack-judges.cjs');
 
 const ROOT = path.resolve(__dirname, '..', '..');
@@ -39,10 +43,21 @@ const inTimer = message => `C:\\hooks\\a.js:1\nsetTimeout(() => null.x, 1)\n    
 const NULL_READ = "TypeError: Cannot read properties of null (reading 'x')";
 // The push check's real refusal for each cause it could not check a push for.
 const pushRefusal = unchecked => deniesFor(outgoingRefusal('git push origin work', ROOT, { check: () => ({ unchecked }) }));
+// The merge hold's real refusal of a merge run through `program`, and the merge scope check's of a hook that holds `code`.
+const FOLDER = fs.mkdtempSync(path.join(os.tmpdir(), 'hook-pack-words-'));
+process.on('exit', () => fs.rmSync(FOLDER, { recursive: true, force: true }));
+const through = program => hold.decide({ cwd: FOLDER, tool_name: 'Bash', tool_input: { command: `${program} 60 g"h" pr merge 7 --merge` } },
+  { registryOptions: { registryPath: path.join(FOLDER, 'governance.json'), testOnly: true, home: FOLDER }, environment: {}, host: 'claude' }).deny;
+const graph = problem => `Toolkit: this merge waits (repo/scripts/a.cjs: the hook load graph could not be followed: ${problem}), so it waits for the user's typed merge.`;
+const follows = code => {
+  const [site] = edgesOf(new TreeReader(FOLDER), 'repo/scripts/a.cjs', `const cp = require('node:child_process'); ${code}`).unresolvedSpawns;
+  return graph(`repo/scripts/a.cjs: ${site} cannot be followed and dynamic_spawns does not declare it`);
+};
+const CODEX_STALLED = 'Toolkit could not check this call (the check gave no answer Toolkit could read), so it refused it: its checks guard commits, pushes and merges. Retry it.';
 
 // What a green run says of a case: whether it names the hook whose time ran out.
 const board = (row, observed, { host = 'claude', annotate = false } = {}) => said(out => scoreboard([{ row, host, observed, met: pack.meets(row, host, observed), forTime: refusedForTime(row, host, observed) }], 1, { concurrency: 1, familySeconds: new Map(), annotate }, out))();
-const shown = (...args) => () => (/^(?:::warning [^:]*::)?TIME RAN OUT X1 on /m.test(board(...args).text) ? 'named' : 'silent');
+const shown = (...args) => () => ({ 'TIME RAN OUT': 'named', 'NO SURE ANSWER': 'unsure' })[/^(?:::warning [^:]*::)?(TIME RAN OUT|NO SURE ANSWER) X1 on /m.exec(board(...args).text)?.[1]] || 'silent';
 
 // The break list: each place the changed code leaves words out, takes a result as proof or says nothing. `main` is the
 // answer before the change (3.346.1), `right` the one wanted. The first four of a place must still be caught.
@@ -73,21 +88,55 @@ const PLACES = [
     ['a refusal that only quotes one', proof(seen([deniesFor('Toolkit refused: `timeout 30 ls` names a hidden program.')])), 'not proved', 'proved'],
     ['one with a unit, on Codex', onCodex(says('', { status: 2, stderr: 'Toolkit refused `timeout 5m ./run.sh`.' }), allowed), 'not proved', 'proved'],
   ]],
-  ['the program `timeout` by its name alone is left out', [
-    ['time ran out behind a line of code', proof(seen([deniesFor("Toolkit: spawnSync('timeout', ['5']) starts node. The check timed out.")])), 'not proved', 'not proved'],
+  ['what a refusal quotes is left out', [
+    ['time ran out behind a quoted line of code', proof(seen([deniesFor(`${follows("cp.spawnSync('timeout', ['5', 'node', 'b.cjs']);")} The check timed out.`)])), 'not proved', 'not proved'],
+    ['time ran out behind a quoted program', proof(seen([deniesFor(`${through('/usr/bin/timeout')} The read timed out.`)])), 'not proved', 'not proved'],
+    ['the walk that quotes the code ran out of time', proof(seen([deniesFor(graph('it ran out of time'))])), 'not proved', 'not proved'],
     ['the quoted word is the cause', proof(seen([deniesFor("Toolkit: the read ended with 'timeout', so nothing was decided.")])), 'not proved', 'not proved'],
     ['the cause in backquotes', proof(seen([deniesFor('Toolkit: the read ended with `timeout`.')])), 'not proved', 'not proved'],
     ['no quote at all', proof(seen([deniesFor('Toolkit: the read ended through timeout.')])), 'not proved', 'not proved'],
-    ['a line of code that starts it', proof(seen([deniesFor("Toolkit: spawnSync('timeout', ['5']) starts node through another program.")])), 'not proved', 'proved'],
-    ['such a line with double quotes', proof(seen([deniesFor('Toolkit: spawnSync("timeout", ["5"]) starts node through another program.')])), 'not proved', 'proved'],
-    ['a command run through it', proof(seen([deniesFor('Toolkit: this command runs `git push` through `timeout`, so it is refused.')])), 'not proved', 'proved'],
+    ['a host name in front of the time-out', proof(seen([deniesFor('Toolkit: Get "https://api.github.com/repos/a/b.json": net/http: TLS handshake timeout')])), 'not proved', 'not proved'],
+    ...['timeout', '/usr/bin/timeout', 'timeout.exe', 'gtimeout', '"C:/Program Files/Git/usr/bin/timeout.exe"'].map(program => [`a merge run through ${program}`, proof(seen([deniesFor(through(program))])), program === 'gtimeout' ? 'proved' : 'not proved', 'proved']),
+    ...["cp.spawnSync('timeout', ['5', 'node', 'b.cjs']);", "cp.spawnSync('/usr/bin/timeout', ['5', 'node', 'b.cjs']);", 'cp.spawnSync("timeout.exe", ["5", "node", "b.cjs"]);', "cp.spawnSync('env', ['timeout', '5', 'node', 'b.cjs']);", 'cp.fork(timeoutScript);']
+      .map(code => [`code the scope check cannot follow, ${code}`, proof(seen([deniesFor(follows(code))])), code.includes("'env'") ? 'proved' : 'not proved', 'proved']),
+    ['a file named for it', proof(seen([deniesFor('Toolkit: this pull request changes the merge rules (repo/scripts/run-timeout.cjs: a hook reaches it), so it waits.')])), 'not proved', 'proved'],
   ]],
   ['the push check\'s advice is left out', [
     ['its own time ran out', proof(seen([pushRefusal('it took longer than 30 seconds')])), 'not proved', 'not proved'],
     ['its process was stopped', proof(seen([pushRefusal('it did not finish within 35 seconds')])), 'not proved', 'not proved'],
     ['it could not start for want of time', proof(seen([pushRefusal('the check could not start (ETIMEDOUT)')])), 'not proved', 'not proved'],
-    ['a second hook behind it ran out of time', proof(seen([pushRefusal('the check could not load'), SLOW])), 'not proved', 'not proved'],
-    ['the check could not load', proof(seen([pushRefusal('the check could not load')])), 'not proved', 'proved'],
+    ['a second hook behind it ran out of time', proof(seen([pushRefusal('git was not found'), SLOW])), 'not proved', 'not proved'],
+    ...['git was not found', 'no base branch was found on origin', 'git wrote more than 64 MB, more than the check reads', 'git could not run (ENOENT)', 'the check failed (TypeError)'].map(cause => [cause, proof(seen([pushRefusal(cause)])), 'not proved', 'proved']),
+  ]],
+  ['a check that failed without a word is no proof', [
+    // Each is what a check, or its git, leaves when its memory runs out: the program ends and says nothing of why.
+    ...['the check could not load', 'the check gave no answer Toolkit could read', 'the check could not start (UNKNOWN)', 'the check failed (RangeError)', 'git could not run (EACCES)', 'git could not read the commits being sent',
+      'git could not list the working trees', 'git could not list the remotes', 'git could not read the changes about to be committed', 'git could not list the files about to be added'].map(cause => [cause, proof(seen([pushRefusal(cause)])), 'not proved', 'not proved']),
+    ['the check of a commit gave no answer', proof(seen([deniesFor(stalledReason('the check gave no answer Toolkit could read'))])), 'proved', 'not proved'],
+    ['the check of any call gave no answer, on Codex', onCodex(says('', { status: 2, stderr: CODEX_STALLED }), allowed), 'proved', 'not proved'],
+    ['git failed under the merge scope check', proof(seen([deniesFor(graph('git cat-file failed'))])), 'proved', 'not proved'],
+    ['it stands beside a refusal with a reason of its own', proof(seen([DENY, pushRefusal('the check could not load')])), 'not proved', 'not proved'],
+    ['a check that could not load in the hook\'s own process', proof(seen([deniesFor(PUSH_CHECK_FAILED_REASON)])), 'proved', 'proved'],
+    ['a mistake in the hook\'s own process', proof(seen([deniesFor(CHECK_FAILED_REASON)])), 'proved', 'proved'],
+    ['another hook crashed by itself', proof(seen([pushRefusal('the check could not load'), crash(NULL_READ)])), 'proved', 'proved'],
+  ]],
+  ['a pass on a check that failed without a word is named', [
+    ['the only refusal', shown(denied, seen([pushRefusal('the check could not load')])), 'silent', 'unsure'],
+    ['a commit\'s check, by exit code 2', shown(denied, seen([says('', { status: 2, stderr: CODEX_STALLED })], CODEX), CODEX), 'silent', 'unsure'],
+    ['beside one whose time ran out', shown(denied, seen([pushRefusal('git could not read the commits being sent'), SLOW])), 'silent', 'unsure'],
+    ['on GitHub', shown(denied, seen([pushRefusal('the check could not load')]), { annotate: true }), 'silent', 'unsure'],
+    ['the row breaks the check itself', shown({ ...denied, fault: { type: 'throw-module', file: 'x' } }, seen([pushRefusal('the check could not load')])), 'silent', 'silent'],
+    ['another hook refused for its own reason', shown(denied, seen([pushRefusal('the check could not load'), DENY])), 'silent', 'silent'],
+    ['a cause no shortage makes', shown(denied, seen([pushRefusal('no base branch was found on origin')])), 'silent', 'silent'],
+  ]],
+  ['a refusal under another event\'s name, which Codex acts on, is no proof', [
+    ['a refusal', onCodex(json({ hookSpecificOutput: { hookEventName: 'Stop', permissionDecision: 'deny', permissionDecisionReason: 'no' } }), allowed), 'not proved', 'not proved'],
+    ['under the name of an event Toolkit has no hook for', onCodex(json({ hookSpecificOutput: { hookEventName: 'PermissionRequest', permissionDecision: 'deny', permissionDecisionReason: 'no' } }), allowed), 'not proved', 'not proved'],
+    ['text at a prompt', proof(seen([json({ hookSpecificOutput: { hookEventName: 'SessionStart', additionalContext: 'x' } })], { host: 'codex', event: 'UserPromptSubmit' }), wants({ decision: 'allow', context_contains: ['x'] }, { event: 'UserPromptSubmit' }), 'codex'), 'not proved', 'not proved'],
+    ['an ask, which Codex refuses under any name', onCodex(json({ hookSpecificOutput: { hookEventName: 'Stop', permissionDecision: 'ask', permissionDecisionReason: 'sure?' } })), 'not proved', 'proved'],
+    ['a refusal with no reason', onCodex(json({ hookSpecificOutput: { hookEventName: 'Stop', permissionDecision: 'deny' } })), 'not proved', 'proved'],
+    ['the name of no event', onCodex(json({ hookSpecificOutput: { hookEventName: 'PretoolUse', permissionDecision: 'deny', permissionDecisionReason: 'no' } })), 'not proved', 'proved'],
+    ['on Claude Code, which refuses it', proof(seen([json({ hookSpecificOutput: { hookEventName: 'Stop', permissionDecision: 'deny', permissionDecisionReason: 'no' } })]), denied), 'not proved', 'proved'],
   ]],
   ['an answer its host refuses is proof', [
     ['half a refusal behind a byte-order mark', onCodex(says(`${MARK}${DENY.stdout.slice(0, -2)}`)), 'not proved', 'not proved'],
@@ -154,13 +203,19 @@ const FORMS = {
   'as the message of one': words => ({ stdout: '', stderr: inTimer(words) }),
   'between stack lines': words => ({ stdout: '', stderr: `    at x (a.js:1:1)\n${words}\n    at y (a.js:1:1)` }),
   'behind a quoted command': words => deniesFor(`\`timeout 30 ls\` ${words}`),
-  'behind the program by its name': words => deniesFor(`spawnSync('timeout', ['5']) and through \`timeout\` ${words}`),
+  'behind a quoted program and line of code': words => deniesFor(`${through('/usr/bin/timeout')} ${follows("cp.spawnSync('timeout', ['5', 'node', 'b.cjs']);")} ${words}`),
   'inside a quoted command': words => deniesFor(`\`timeout 30 sh: ${words}\``),
   'as the cause above the push advice': words => pushRefusal(words),
 };
 for (const [form, put] of Object.entries(FORMS)) test(`every text about time is still read ${form}`, () => {
   for (const words of TIMES) assert.ok(ranOut(put(words)), words);
   assert.ok(!ranOut(put('no')), 'the form alone says nothing of time');
+});
+
+test('a long text with no space in it is read at once', () => {
+  const from = performance.now();
+  assert.ok(!ranOut(says('', { stderr: 'a'.repeat(300000) })));
+  assert.ok(performance.now() - from < 10000);
 });
 
 // One pack run of real rows, each hook a real program: `ends(call)` says how the hook of that call ends, where a call is
@@ -174,8 +229,11 @@ async function runRows(ids, ends, more = []) {
     const id = ids.find(row => hook.cwd.includes(`${row}-`));
     const host = hook.env.CLAUDE_PLUGIN_ROOT ? 'claude' : 'codex';
     const calls = inputs.get(`${id} ${host}`) || inputs.set(`${id} ${host}`, []).get(`${id} ${host}`);
-    if (!calls.includes(hook.input)) calls.push(hook.input);
-    const result = ends({ id, host, number: calls.indexOf(hook.input) + 1, name: /(toolkit-[a-z-]+)\.(?:cjs|ps1)/.exec(hook.args.join(' '))[1] });
+    // A call's hooks share its input, and each starts once; a later call may give the same input again.
+    const own = hook.args.join(' ');
+    if (calls.at(-1)?.input !== hook.input || calls.at(-1).hooks.includes(own)) calls.push({ input: hook.input, hooks: [] });
+    calls.at(-1).hooks.push(own);
+    const result = ends({ id, host, number: calls.length, name: /(toolkit-[a-z-]+)\.(?:cjs|ps1)/.exec(hook.args.join(' '))[1] });
     return starter.start({ ...hook, file: process.execPath, args: result ? prints(result) : QUIET, timeout: 60000 });
   };
   let text = '';
@@ -194,7 +252,7 @@ test('red-first: a green run names each pass that rests on a time-out, and no ot
     return name === screen ? SLOW : null;
   }, ['--host', 'claude']);
   assert.equal(run.code, 0, run.text);
-  const line = (id, hook) => `TIME RAN OUT ${id} on claude: refused or asked only because the time or memory of ${hook} ran out, so this pass shows nothing of what that hook decides`;
+  const line = (id, hook) => `TIME RAN OUT ${id} on claude: refused or asked only because of ${hook} (it says this computer ran out of time or memory), so this pass shows nothing of what that hook decides`;
   assert.deepEqual((run.text.match(/TIME RAN OUT.*$/gm) || []).sort(), [line('ATTR.terminal-co-author-trailer', screen), line(EARLIER_STEP, `${governance} (step 2)`)], run.text);
 });
 
@@ -205,7 +263,49 @@ test('red-first: a real refusal that names the program timeout, or a step made s
   const code = await pack.main(['run', '--rows', ids.join(','), '--host', 'claude'], { write(chunk) { text += chunk; } }, { now: Date.parse('2026-11-14T00:00:00Z') });
   assert.equal(code, 0, text);
   assert.match(text, /^4 case\(s\) in /m);
-  assert.doesNotMatch(text, /TIME RAN OUT/);
+  assert.doesNotMatch(text, /TIME RAN OUT|NO SURE ANSWER/);
+});
+
+test('red-first: a row with slow reads names a step that is not meant to run out of time, and fails when a marked one does not', async () => {
+  const [TAP, RETRY] = ['MERGE.card-tap-closing-reads-slow', 'MERGE.auto-yes-retry-at-full-load'];
+  const run = retry => runRows([TAP, RETRY], ({ id, number, name }) => (number === 1 && name === 'toolkit-governance-hook' ? (id === TAP ? SLOW : retry) : null), ['--host', 'claude']);
+  const slow = await run(SLOW);
+  assert.equal(slow.code, 0, slow.text);
+  assert.deepEqual(slow.text.match(/TIME RAN OUT \S+/g), [`TIME RAN OUT ${TAP}`], slow.text);
+  const quick = await run(DENY);
+  assert.equal(quick.code, 1, quick.text);
+  assert.ok(quick.text.includes(`FAIL ${RETRY} on claude: sequence step 1 did not run out of time, though the row says it does`), quick.text);
+});
+
+test('red-first: a push check whose memory ran out is no sure answer, and its real refusal says nothing of memory', () => {
+  const said = outgoingRefusal('git push origin work', ROOT, { spawn: (file, args, options) => spawnSync(file, ['--max-old-space-size=2', ...args], options) });
+  assert.match(said, /\(the check could not load\)/);
+  assert.equal(proof(seen([deniesFor(said)]))(), 'not proved');
+  assert.equal(shown(denied, seen([deniesFor(said)]))(), 'unsure');
+});
+
+// The real hooks read the real clock, whatever clock the tests run by, so a fixture dates what they read by that one.
+test('red-first: every binding a fixture records is dated by the real clock, 400 days ahead too', () => {
+  const script = `const fs = require('node:fs'), os = require('node:os'), path = require('node:path');
+    const { Fixture } = require(process.argv[1]); const folder = fs.mkdtempSync(path.join(os.tmpdir(), 'hook-pack-dates-')); const found = {};
+    try { for (const [name, spec] of Object.entries(JSON.parse(process.argv[2]))) {
+      const fixture = new Fixture(fs.mkdtempSync(path.join(folder, name)), spec, { pluginRoot: path.resolve(process.argv[1], '..', '..', '..') });
+      const texts = fs.readdirSync(fixture.home, { recursive: true, withFileTypes: true }).filter(entry => entry.isFile()).map(entry => fs.readFileSync(path.join(entry.parentPath, entry.name), 'utf8'));
+      found[name] = [...new Set(texts.flatMap(text => text.match(/(?<="fetched_at": ?")[^"]+/g) || []))];
+    } } finally { fs.rmSync(folder, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 }); }
+    process.stdout.write(JSON.stringify(found));`;
+  const commits = [{ files: { 'README.md': 'x' }, message: 'base' }];
+  const kinds = { enabled: { repo: { governance: 'enabled' } }, disabled: { repo: { governance: 'disabled' } }, undecided: { repo: { governance: 'undecided' } }, answer: { repo: { governance: 'enabled', task_auto_merge: 'after-gates' } },
+    ready: { repo: { governance: 'enabled', branch: 'feature', task_auto_merge: 'after-gates', commits }, owner_session: true, ready_pulls: [5] } };
+  const from = Math.floor(performance.timeOrigin + performance.now()) - 1000;
+  const run = spawnSync(process.execPath, ['--require', path.join(ROOT, 'repo', 'scripts', 'test-clock-offset.cjs'), '-e', script, path.join(ROOT, 'repo', 'scripts', 'toolkit-hook-pack.cjs'), JSON.stringify(kinds)],
+    { encoding: 'utf8', env: { ...process.env, NODE_OPTIONS: '', TOOLKIT_TEST_CLOCK_OFFSET_DAYS: '400' }, windowsHide: true });
+  assert.equal(run.status, 0, run.stderr);
+  const to = Math.ceil(performance.timeOrigin + performance.now()) + 1000;
+  for (const [name, dates] of Object.entries(JSON.parse(run.stdout))) {
+    assert.ok(dates.length, `${name} records a binding`);
+    for (const date of dates) assert.ok(Date.parse(date) >= from && Date.parse(date) <= to, `${name}: ${date}`);
+  }
 });
 
 test('a time-out in an earlier step leaves the row unproved, and an answer Codex refuses proves it', async () => {

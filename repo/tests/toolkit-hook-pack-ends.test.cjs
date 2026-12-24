@@ -28,7 +28,6 @@ const OTHER_SENSE = [
   [/\bover its budget \(parent \S+, task \S+, PR \S+ characters\)/g, 'a count of characters'],
   [/\bPR discovery failed, was truncated or reached its read budget\b/g, 'a count of reads'],
   [/\b(?:still )?over its \S+ s budget\b|: no budget set;|\bBudget or generator changes\b/g, 'a test file on CI, which no hook prints'],
-  [/\bfor a check that took too long or read too much,/g, 'advice the push check gives under every cause'],
 ];
 // Whether a text speaks of time running out in words the pack does not read.
 const missedBy = text => {

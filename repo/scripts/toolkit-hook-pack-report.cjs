@@ -4,6 +4,7 @@
 // expects, the table and verdict of a run, and the report of a run against an older commit.
 
 const { contextProblems, failedHookProblem } = require('./toolkit-hook-pack-expectations.cjs');
+const { LATE } = require('./toolkit-hook-pack-ends.cjs');
 const { knownBadHosts } = require('./toolkit-hook-pack-known-bad.cjs');
 
 function failureKind(row, host, observed) {
@@ -42,7 +43,7 @@ function scoreboard(results, seconds, { budgetSeconds, verbose, concurrency, fam
     const entry = families.get(row.family) || { cases: 0, pass: 0, knownBad: 0, falseBlocks: 0, leaks: 0, other: 0 };
     families.set(row.family, entry);
     entry.cases += 1;
-    if (met && forTime.length) lines.push(`${annotate ? '::warning title=Hook pack case passed on a time-out::' : ''}TIME RAN OUT ${row.id} on ${host}: refused or asked only because the time or memory of ${forTime.join(', ')} ran out, so this pass shows nothing of what that hook decides`);
+    if (met && forTime.length) lines.push(`${annotate ? '::warning title=Hook pack case passed on no sure answer::' : ''}${forTime.every(({ why }) => why === LATE) ? 'TIME RAN OUT' : 'NO SURE ANSWER'} ${row.id} on ${host}: refused or asked only because of ${forTime.map(({ name, why }) => `${name} (${why})`).join(', ')}, so this pass shows nothing of what that hook decides`);
     const knownBad = !unanswered(observed) && knownBadHosts(row).includes(host);
     if (!knownBad && met) entry.pass += 1;
     else if (knownBad && !met) { entry.knownBad += 1; stillBad.push(`${row.id} on ${host}`); }
