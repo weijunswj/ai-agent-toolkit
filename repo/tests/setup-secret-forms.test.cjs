@@ -7,6 +7,7 @@
 
 const test = require('node:test');
 const assert = require('node:assert/strict');
+const fs = require('node:fs');
 const path = require('node:path');
 const core = require('../scripts/setup-toolkit-core.cjs');
 const { hideSecrets, screen, reportSetupError, SetupStepError } = require('../scripts/setup-after-questions.cjs');
@@ -148,4 +149,79 @@ test("each place where setup prints another program's words, or the address of i
   const rules = printed(() => codex.runCodexGlobalRules({}));
   assert.ok(rules.includes('curl -u :<hidden> https://<hidden>@example.com/x.git'), rules);
   assert.doesNotMatch(rules, /hunter2|swordfish/);
+});
+
+// Addresses that carry a password or token: [the address, as setup shows it]. Main showed each of them whole.
+const ADDRESSES = [
+  ['https://hunter2:swordfish@127.0.0.1:9/x.git', 'https://<hidden>@127.0.0.1:9/x.git'],
+  ['https://swordfish@127.0.0.1:9/x.git', 'https://<hidden>@127.0.0.1:9/x.git'],
+  ['https://:swordfish@127.0.0.1:9/x.git', 'https://<hidden>@127.0.0.1:9/x.git'],
+  ['https://127.0.0.1:9/x.git?token=swordfish', 'https://127.0.0.1:9/x.git?token=<hidden>'],
+];
+const SAID_HIDDEN = '\nSetup hides a sign-in or token above. Put the real one where <hidden> stands.';
+
+async function printedBy(work) {
+  const lines = [];
+  const { log, error } = console;
+  console.log = console.error = (line = '') => lines.push(String(line));
+  try { await work(); } finally { Object.assign(console, { log, error }); }
+  return lines.join('\n');
+}
+
+test('with no copy of Toolkit yet, the clone line and its failure hide the password in the address', async () => {
+  // A closed port of this computer: git fails at once and nothing leaves it.
+  const kept = { ...process.env };
+  const home = tmpRoot();
+  Object.assign(process.env, { USERPROFILE: home, HOME: home, GIT_CONFIG_GLOBAL: path.join(home, 'none'), GIT_CONFIG_NOSYSTEM: '1', GIT_TERMINAL_PROMPT: '0' });
+  try {
+    for (const [address, shown] of ADDRESSES) {
+      const args = core.parseArgs(['--execute', '--host', 'codex', '--repo-root', path.join(home, 'managed'), '--repo-remote', address]);
+      let failure = null;
+      const text = await printedBy(() => {
+        try { core.verifyAndUpdateTrustedRepo(args, []); } catch (error) { failure = error; reportSetupError(error); }
+      });
+      assert.ok(failure, 'the clone worked');
+      assert.ok(text.includes(`==> git clone --branch main ${shown} `), text);
+      assert.match(text, /FAIL: git clone/);
+      assert.doesNotMatch(text, /hunter2|swordfish/);
+    }
+  } finally {
+    for (const name of Object.keys(process.env)) if (!(name in kept)) delete process.env[name];
+    Object.assign(process.env, kept);
+    fs.rmSync(home, { recursive: true, force: true });
+  }
+});
+
+test('the two commands setup prints to run it again hide the password in the address, and say so', async () => {
+  const gitBash = { blocker: ({ rerun }) => `On a yes, run this: ${rerun}` };
+  const start = (argv, environment) => printedBy(() => core.main([...argv, '--host', 'codex'], { gitBash, environment, platform: 'win32' }));
+  for (const [address, shown] of ADDRESSES) {
+    for (const given of [['--repo-remote', address], [`--repo-remote=${address}`]]) {
+      for (const environment of [{ CLAUDECODE: '1' }, {}]) {
+        const text = await start(['--execute', ...given], environment);
+        assert.ok(text.includes(shown), text);
+        assert.doesNotMatch(text, /hunter2|swordfish/);
+        assert.ok(text.endsWith(SAID_HIDDEN), text);
+      }
+    }
+  }
+  // Without a password the command stays as it is, to run as printed.
+  const plain = await start(['--execute', '--repo-remote', 'https://example.com:8443/x.git', '--repo-root', 'C:/my toolkit', '--codex-cli', 'C:/a b/codex.cmd'], {});
+  assert.ok(plain.includes('--execute --repo-remote https://example.com:8443/x.git --repo-root "C:/my toolkit" --codex-cli "C:/a b/codex.cmd" --host codex'), plain);
+  assert.doesNotMatch(plain, /hidden/);
+});
+
+test('the line above each command setup runs hides what is secret, and every such line of its own stays as it is', async () => {
+  const shownFor = (label, options = {}) => printedBy(() => core.runCommand(label, process.execPath, ['-e', ''], { capture: true, ...options }));
+  for (const [label, shown] of [
+    ['git switch token=swordfish', 'git switch token=<hidden>'],
+    ['git clone https://a:hunter2@example.com/a https://b:swordfish@example.com/b', 'git clone https://<hidden>@example.com/a https://<hidden>@example.com/b'],
+  ]) assert.equal((await shownFor(label)).split('\n')[1], `==> ${shown}`);
+  assert.equal(await shownFor('git clone https://a:hunter2@example.com/a', { quiet: true }), '');
+  // The lines as the source has them, with plain values in them.
+  const source = fs.readFileSync(path.join(__dirname, '..', 'scripts', 'setup-toolkit-core.cjs'), 'utf8');
+  const labels = [...source.matchAll(/['`]((?:git|node) [^'`\r\n]*)['`]/g)].map(([, label]) => label.replace(/\$\{[^}]*\}/g, 'main'));
+  assert.ok(labels.includes('git fetch origin main'), labels.join('\n'));
+  assert.ok(labels.includes('git clone --branch main main main'), labels.join('\n'));
+  for (const label of labels) assert.equal(hideSecrets(label), label);
 });

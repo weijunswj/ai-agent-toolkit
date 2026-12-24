@@ -341,6 +341,12 @@ function setupCommand(argv) {
   return ['node', `"${path.join(__dirname, 'setup-toolkit.cjs')}"`, ...argv.map((part) => (/^[\w./:=-]+$/.test(part) ? part : `"${part}"`))].join(' ');
 }
 
+// A text with that line in it, as setup prints it: a sign-in or token is hidden, so the person puts it back.
+function shownWithCommand(text) {
+  const shown = hideSecrets(text);
+  return shown === text ? text : `${shown}\nSetup hides a sign-in or token above. Put the real one where <hidden> stands.`;
+}
+
 // The bank shown must match the app that started setup: a Codex chat never gets the Claude Code
 // questions (and their Claude settings writes), and the reverse. Only a clear marker from one app
 // decides; no markers, or both apps' markers, keep --host as given.
@@ -671,7 +677,7 @@ function runGitToFiles(args, options) {
 
 function runCommand(label, command, args, options = {}) {
   if (!options.quiet) {
-    console.log(`\n==> ${label}`);
+    console.log(`\n==> ${hideSecrets(label)}`);
     console.log('Command arguments: withheld from routine output; see the named checklist step.');
   }
   const timeout = options.timeout || 120000;
@@ -4198,13 +4204,13 @@ async function main(argv = process.argv.slice(2), options = {}) {
   }
   const mismatch = hostMismatch(args, options.environment || process.env);
   if (mismatch) {
-    console.error(mismatch);
+    console.error(shownWithCommand(mismatch));
     return SETUP_HOST_MISMATCH;
   }
   if (args.execute) {
     const blocked = (options.gitBash || new GitBashSetup({ named: namedBash() })).blocker({ install: args.installGitBash, rerun: setupCommand([...args.argv, INSTALL_FLAG]) });
     if (blocked) {
-      console.log(blocked);
+      console.log(shownWithCommand(blocked));
       return SETUP_ACTION_REQUIRED;
     }
     // Answered here. A managed copy from before this flag would refuse it.
