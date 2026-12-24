@@ -79,7 +79,8 @@ function look(file, { now, owners, reading }, deadline) {
   try { body = JSON.parse(text); } catch { return { holds: !old }; }
   if (old && !body?.process_started) return { holds: false };
   const at = now();
-  const owner = owners.liveness(body, { ask: old, limitMs: Math.min(reading.leftMs, deadline - at) });
+  // Whole milliseconds: Node.js refuses to start a program with any other limit.
+  const owner = owners.liveness(body, { ask: old, limitMs: Math.floor(Math.min(reading.leftMs, deadline - at)) });
   reading.leftMs -= now() - at;
   if (owner === 'dead') return { holds: false, left: text };
   return { holds: old ? owner === 'alive' : true };

@@ -61,6 +61,19 @@ test('a remotes group member that names no remote in the row is refused', () => 
   ]) assert.ok(pack.rowErrors(remotes(entries)).includes(message), `${JSON.stringify(entries)}: ${JSON.stringify(pack.rowErrors(remotes(entries)))}`);
 });
 
+test('a crashed update is laid only for an enabled repository, as an old marker of a number in use', (t) => {
+  const repo = { governance: 'enabled' };
+  assert.deepEqual(pack.rowErrors(row({ fixture: { repo, crashed_update: true } })), []);
+  for (const fixture of [{ crashed_update: true }, { repo: { governance: 'undecided' }, crashed_update: true }, { repo, crashed_update: false }, { repo, crashed_update: 'yes' }])
+    assert.ok(pack.rowErrors(row({ fixture })).length, JSON.stringify(fixture));
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'hook-pack-crashed-'));
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+  const marker = require('../scripts/toolkit-update-marker.cjs');
+  const file = marker.markerPath(path.join(new pack.Fixture(dir, { repo, crashed_update: true }).home, '.ai-agent-toolkit'));
+  assert.equal(JSON.parse(fs.readFileSync(file, 'utf8')).pid, process.pid);
+  assert.ok(Date.now() - fs.statSync(file).mtimeMs > marker.STALE_MS);
+});
+
 // A row reaches Toolkit's folder by a path that never names it through a link beside the fixture home;
 // the link name is a plain name that cannot replace one of the fixture's own folders.
 test('a toolkit link is a plain name beside the fixture home, linked to its Toolkit folder', (t) => {

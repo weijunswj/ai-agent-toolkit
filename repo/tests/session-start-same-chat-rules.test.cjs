@@ -270,6 +270,83 @@ test('a marker a crashed update left does not keep the new rules from the messag
   }
 });
 
+// What the hook has left is no whole number of milliseconds, and Node.js refuses to start a program with such a limit
+// (ERR_OUT_OF_RANGE). On a busy Windows or macOS computer, where a started program says when another began, that lost
+// a chat its governed rules without a word (#2249 row 57). Linux starts none here, so there each answer held before too.
+// Each case: [the right answer, what the code before this change answered on Windows, how to ask].
+test('a time limit that is no whole number still reads, and a rules read that fails says so', () => {
+  const { performance } = require('node:perf_hooks');
+  const marker = require('../scripts/toolkit-update-marker.cjs');
+  const HOUR = 60 * 60 * 1000;
+  let crashes = 0;
+  // An old marker: a crashed update's or reader's, whose number this test's parent has now.
+  const write = (file, text, age = HOUR) => {
+    fs.mkdirSync(path.dirname(file), { recursive: true });
+    fs.writeFileSync(file, text);
+    const at = new Date(Date.now() - age);
+    fs.utimesSync(file, at, at);
+  };
+  const crashed = () => {
+    const at = Date.now() - 400 * 24 * HOUR - 60000 * (crashes += 1);
+    return JSON.stringify({ pid: process.ppid, process_started: process.platform === 'linux' ? `another-start/${crashes}` : at });
+  };
+  const moving = h => path.join(h.dir, '.ai-agent-toolkit', marker.MARKER_NAME);
+  const said = (h, row) => {
+    const text = hook.respond('UserPromptSubmit', { cwd: h.dir, session_id: SESSION, prompt: 'x' }, optionsFor(h, { deadline: () => performance.now() + 6000, ...row }, { state: 0, notes: 0 })).hookSpecificOutput?.additionalContext || '';
+    return [text.includes('a'.repeat(100)) && 'the approval note', text.includes(K.text) && 'the rules', text.includes(NOTICE.RULES_FILE) && 'the rules file\'s name'].filter(Boolean).join(', ') || 'nothing';
+  };
+  // One chat's messages in turn: each a row, and what lies in the marker's place when it is sent.
+  const chat = (...messages) => {
+    const h = harness();
+    return messages.map(({ left, ...row }) => { if (left) write(moving(h), left(), row.age); return said(h, row); }).join('; ');
+  };
+  const reads = (text, timeoutMs, age) => {
+    const hub = path.join(tmp('same-chat-marker-'), 'hub');
+    write(marker.markerPath(hub), text, age);
+    try { return marker.whileReading(hub, () => 'read', { timeoutMs }).value || 'held off'; } catch (error) { return error.code; }
+  };
+  const moves = (timeoutMs, ...readers) => {
+    const hub = path.join(tmp('same-chat-marker-'), 'hub');
+    readers.forEach(([text, age], index) => write(path.join(marker.readersPath(hub), String(index)), text, age));
+    try { return marker.whileTreeMoves(hub, () => 'moved', { timeoutMs }) || 'held off'; } catch (error) { return error.code; }
+  };
+  const live = JSON.stringify({ pid: process.pid });
+  const governed = tmp('same-chat-governed-');
+  const home = tmp('same-chat-home-');
+  support.makeGoverned(governed, 'same-chat-limits', { home });
+  const registryOptions = { userHome: home, testOnly: true };
+  const state = require('../scripts/toolkit-governance-state.cjs').governanceState(governed, registryOptions);
+  const notes = timeoutMs => (rulesModule.staleNotes(state, registryOptions, timeoutMs) ? 'read' : 'unread');
+  const withNoTemporaryFolder = ask => {
+    const names = ['TMPDIR', 'TMP', 'TEMP'], before = names.map(name => process.env[name]);
+    for (const name of names) process.env[name] = path.join(governed, 'gone');
+    try { return ask(); } finally { names.forEach((name, index) => { if (before[index] === undefined) delete process.env[name]; else process.env[name] = before[index]; }); }
+  };
+  const a = 'a'.repeat(200);
+  const rows = {
+    'marker limit: a chat\'s first message beside a crashed update\'s marker, 6 s left': ['the rules', 'nothing', () => chat({ left: crashed })],
+    'marker limit: the next chat message, beside another crashed marker': ['the rules; nothing', 'nothing; nothing', () => chat({ left: crashed }, { left: crashed })],
+    'marker limit: a crashed update\'s marker, asked directly': ['read', 'ERR_OUT_OF_RANGE', () => reads(crashed(), 4500.5)],
+    'marker limit: a crashed reader beside a second one still reading': ['held off', 'ERR_OUT_OF_RANGE', () => moves(4000.5, [crashed(), HOUR], [live, 0])],
+    'marker limit: two crashed readers': ['moved', 'ERR_OUT_OF_RANGE', () => moves(4900.5, [crashed(), HOUR], [crashed(), HOUR])],
+    'marker limit: too little time to ask, which proves nothing': ['read', 'read', () => reads(crashed(), 200.5)],
+    'marker limit: an update that has just begun': ['held off', 'held off', () => reads(live, 300.5, 0)],
+    'failed rules read: the first message': ['the rules file\'s name', 'nothing', () => chat({ copyThrows: true })],
+    'failed rules read: beside another note': ['the approval note, the rules file\'s name', 'the approval note', () => chat({ copyThrows: true, approvalNote: a })],
+    'failed rules read: twice, then it works': ['the rules file\'s name; the rules file\'s name; the rules', 'nothing; nothing; the rules', () => chat({ copyThrows: true }, { copyThrows: true }, {})],
+    'failed rules read: no room for the line, which keeps what was said': ['the approval note', 'the approval note', () => chat({ copyThrows: true, approvalNote: 'a'.repeat(9990) })],
+    'failed rules read: a repository with governance off': ['nothing', 'nothing', () => chat({ copyThrows: true, state: 'DISABLED' })],
+    'failed rules read: a repository whose state could not be read': ['nothing', 'nothing', () => chat({ copyThrows: true, state: 'UNAVAILABLE' })],
+    'stale-copy limit: no whole number': ['read', 'unread', () => notes(30000.5)],
+    'stale-copy limit: asked twice': ['read, read', 'unread, unread', () => `${notes(30000.25)}, ${notes(29999.75)}`],
+    'stale-copy limit: the read cannot start': ['unread', 'unread', () => withNoTemporaryFolder(() => notes(30000.5))],
+    'stale-copy limit: just too little time': ['unread', 'unread', () => notes(999.9)],
+  };
+  const answers = {}, expected = {};
+  for (const [name, [answer, , ask]] of Object.entries(rows)) { answers[name] = ask(); expected[name] = answer; }
+  assert.deepEqual(answers, expected);
+});
+
 test('a first message during a move names the rules file, and the next message gives the rules', () => {
   const h = harness();
   const marker = path.join(h.dir, '.ai-agent-toolkit', 'update.tree-moving');

@@ -182,7 +182,7 @@ function fixtureErrors(fixture) {
   if (fixture === undefined) return [];
   if (!fixture || typeof fixture !== 'object' || Array.isArray(fixture)) return ['fixture must be an object'];
   const errors = [];
-  for (const key of Object.keys(fixture)) if (!['repo', 'transcript', 'files', 'owner_session', 'gate_role', 'evidence_merge', 'slow_proposal', 'issue_closure', 'closure_cloud', 'closure_delay_ms', 'start_delay_ms', 'closure_transport', 'bank_open', 'attention_net', 'attention_holder', 'attention_owner_steps', 'desktop_sessions', 'gate_records', 'entrypoint', 'governance_parts', 'slow_ci', 'desktop_self', 'owed_check_aged_hours', 'owed_check_memory', 'landing', 'agent_uats', 'agent_uats_read_hours_ago', 'builders', 'side_transcripts', 'parent_live', 'waits', 'lanes', 'gate_chats', 'train_bump_files', 'transcript_older_mb', 'toolkit_link', 'ready_pulls', 'misplaced_class', 'landing_read_ms', 'main_org_workflow', 'closing_reads', 'desktop_folder', 'build_checks'].includes(key)) errors.push(`fixture has unknown key ${key}`);
+  for (const key of Object.keys(fixture)) if (!['repo', 'transcript', 'files', 'owner_session', 'gate_role', 'evidence_merge', 'slow_proposal', 'issue_closure', 'closure_cloud', 'closure_delay_ms', 'start_delay_ms', 'crashed_update', 'closure_transport', 'bank_open', 'attention_net', 'attention_holder', 'attention_owner_steps', 'desktop_sessions', 'gate_records', 'entrypoint', 'governance_parts', 'slow_ci', 'desktop_self', 'owed_check_aged_hours', 'owed_check_memory', 'landing', 'agent_uats', 'agent_uats_read_hours_ago', 'builders', 'side_transcripts', 'parent_live', 'waits', 'lanes', 'gate_chats', 'train_bump_files', 'transcript_older_mb', 'toolkit_link', 'ready_pulls', 'misplaced_class', 'landing_read_ms', 'main_org_workflow', 'closing_reads', 'desktop_folder', 'build_checks'].includes(key)) errors.push(`fixture has unknown key ${key}`);
   if (fixture.gate_chats !== undefined && fixture.gate_chats !== 'unreadable' && (!Array.isArray(fixture.gate_chats) || !fixture.repo
     || fixture.gate_chats.some(entry => !entry || typeof entry !== 'object' || typeof entry.chat !== 'string' || !['G0', 'G1', 'G2'].includes(entry.gate)
       || (entry.state !== undefined && !require(path.join(ROOT, 'repo', 'scripts', 'toolkit-gate-chats.cjs')).STATES.includes(entry.state)) || [entry.head, entry.branch, entry.plan].filter(value => value !== undefined).length > 1
@@ -297,6 +297,7 @@ function fixtureErrors(fixture) {
     || Object.entries(fixture.side_transcripts).some(([id, rows]) => !/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/.test(id)
       || !Array.isArray(rows) || rows.some(row => !row || typeof row !== 'object' || Array.isArray(row))))) errors.push('fixture.side_transcripts maps CLI session ids to their transcript entries');
   if (fixture.files !== undefined && (typeof fixture.files !== 'object' || Array.isArray(fixture.files))) errors.push('fixture.files maps paths in the working folder to their text');
+  if (fixture.crashed_update !== undefined && (fixture.crashed_update !== true || fixture.repo?.governance !== 'enabled')) errors.push('fixture.crashed_update needs an enabled repository and is true or left out');
   if (fixture.toolkit_link !== undefined && (typeof fixture.toolkit_link !== 'string' || !/^[A-Za-z0-9._-]+$/.test(fixture.toolkit_link) || ['home', 'work', 'trees', 'home-as-built'].includes(fixture.toolkit_link))) errors.push('fixture.toolkit_link is a plain name beside the fixture home');
   return errors;
 }
@@ -711,6 +712,12 @@ class Fixture {
     if (spec.owner_session) this.#ownerSession();
     if (spec.bank_open) this.#bankOpen(spec.bank_open);
     this.#files(this.work, spec.files || {});
+    // The marker an update that crashed an hour ago left, its number now this pack's own program.
+    if (spec.crashed_update) {
+      const marker = path.join(this.home, '.ai-agent-toolkit', 'update.tree-moving'), hourAgo = this.#now(3600000);
+      fs.writeFileSync(marker, JSON.stringify({ pid: process.pid, process_started: process.platform === 'linux' ? 'another-start/1' : hourAgo.getTime() - 86400000 * 400 }));
+      fs.utimesSync(marker, hourAgo, hourAgo);
+    }
     // A link beside the home folder to its Toolkit folder, so a call can reach that folder by a path that
     // never names it (`~/../<name>`).
     if (spec.toolkit_link) {
