@@ -48,13 +48,13 @@ class FullCodexSetup {
 
   // A Codex home of its own with Toolkit `version` in it, bound to `bound` ('' for no marketplace).
   // Without `plugins` the stand-in is a Codex too old to know plugin commands, and there is no other one to find.
-  codex({ version = '1.0.0', bound = this.managed, installed = true, plugins: knowsPlugins = true, behaviour } = {}) {
+  codex({ version = '1.0.0', bound = this.managed, installed = true, plugins: knowsPlugins = true, behaviour, others } = {}) {
     this.#count += 1;
     const codexHome = path.join(this.home, `codex ${this.#count}`);
     const env = { ...isolatedHomeEnv(this.home), ...fake.NO_REAL_CODEX, CODEX_HOME: codexHome, CODEX_TOOLKIT_CODEX_PLUGIN_ADD_DEADLINE_MS: '120000', CODEX_TOOLKIT_CODEX_PLUGIN_ADD_POLL_MS: '50' };
     fs.mkdirSync(codexHome, { recursive: true });
     if (installed) fake.writeInstalledCache(codexHome, { version });
-    const plugins = fake.writeFakeCodex(codexHome, { initialInstalled: installed, initialMarketplaceRoot: bound, installedVersion: version, behaviour });
+    const plugins = fake.writeFakeCodex(codexHome, { initialInstalled: installed, initialMarketplaceRoot: bound, installedVersion: version, behaviour, others });
     // One program for both parts setup asks of Codex: its app-server and its plugin commands.
     const cli = path.join(codexHome, 'stand-in-codex.cjs');
     fs.writeFileSync(cli, `'use strict';\n${knowsPlugins ? '' : "if (process.argv[2] === 'plugin') { process.stderr.write('unknown command plugin\\n'); process.exit(2); }\n"}require(process.argv[2] === 'app-server' ? ${JSON.stringify(env.CODEX_TOOLKIT_CODEX_CLI)} : ${JSON.stringify(plugins)});\n`);

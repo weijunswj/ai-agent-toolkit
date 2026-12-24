@@ -39,4 +39,25 @@ function parseTomlSectionValues(sectionText) {
   return values;
 }
 
-module.exports = { findTomlSection, parseTomlSectionValues };
+// Codex's own hook approval records for the Toolkit plugin's hooks: one
+// `[hooks.state."ai-agent-toolkit@ai-agent-toolkit-local:<hooks file>:<event>:<group>:<hook>"]` table
+// each. `codex plugin remove` leaves them behind. Returns their keys and the text without them; a
+// table runs from its header to the line before the next table header.
+const TOOLKIT_HOOK_STATE_HEADER = /^\s*\[\s*hooks\.state\.(["'])(ai-agent-toolkit@ai-agent-toolkit-local:[^"'\]]*)\1\s*\]\s*(?:#.*)?$/;
+function toolkitHookStateTables(configText) {
+  const keys = [];
+  const kept = [];
+  let skipping = false;
+  for (const line of String(configText || '').split(/(?<=\n)/)) {
+    const header = /^\s*\[/.test(line);
+    if (header) {
+      const match = line.replace(/\r?\n$/, '').match(TOOLKIT_HOOK_STATE_HEADER);
+      skipping = Boolean(match);
+      if (match) { keys.push(match[2]); continue; }
+    }
+    if (!skipping) kept.push(line);
+  }
+  return { keys, text: kept.join('') };
+}
+
+module.exports = { findTomlSection, parseTomlSectionValues, toolkitHookStateTables };

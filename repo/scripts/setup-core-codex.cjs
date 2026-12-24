@@ -11,7 +11,7 @@ const delegation = require('./codex-delegation-config.cjs');
 const { describeResult: describeGlobalRules } = require('./toolkit-global-rules.cjs');
 const { CodexToolkitInstall, describeHookStates } = require('./toolkit-codex-install-state.cjs');
 const { refusalFrom } = require('./codex-setup-refusals.cjs');
-const { screen } = require('./setup-after-questions.cjs');
+const { screen, hideSecrets } = require('./setup-after-questions.cjs');
 const { verifyBudgetMs, writeBudgetMs } = require('./setup-codex-toolkit-plugin.cjs');
 
 // The helper answers that change config.toml, so setup checks the runtime with Codex first.
@@ -23,7 +23,7 @@ function shownRefusal(output) {
   const refusal = refusalFrom(output);
   if (!refusal) return null;
   const words = screen(refusal.message);
-  return new Error(words.includes('<hidden>') ? `${words}\n  Setup hides part of a folder name above. Put its real name where <hidden> stands.` : words);
+  return new Error(words.includes('<hidden>') ? `${words}\n  Setup hides part of a name above. Put its real name where <hidden> stands.` : words);
 }
 
 function defineCodexSetup({ RUNTIMES, defaultCodexPluginCachePath, expectedToolkitVersion, nodeScriptArgs, printDelegationPreview, printDelegationRemovalPreview, runNativePluginJsonPhase, setupGlobalRules }) {
@@ -113,10 +113,10 @@ function defineCodexSetup({ RUNTIMES, defaultCodexPluginCachePath, expectedToolk
   }
 
   // The approved proposal, read again just before the write. Earlier steps of this same run (the Codex
-  // plugin install) write config.toml after the owner answered; when the fresh proposal is still the
-  // same edit, the owner's answer holds for it, so the helper limit is applied in this run instead of
-  // stopping and asking the whole question bank again. A different edit keeps the approved one, which
-  // then fails its own check and asks again.
+  // plugin install) write config.toml after the owner answered, also with the same text again; when the
+  // fresh proposal is still the same edit, the owner's answer holds for it, so the helper limit
+  // is applied in this run instead of stopping and asking the whole question bank again. A different
+  // edit keeps the approved one, which then fails its own check and asks again.
   function currentApprovedProposal(choice, configPath, current, helperCount, approved) {
     const options = { runtime: current.runtime.runtime, setupScriptPath: path.resolve(__dirname, 'setup-toolkit.cjs') };
     let fresh;
@@ -126,10 +126,12 @@ function defineCodexSetup({ RUNTIMES, defaultCodexPluginCachePath, expectedToolk
         : delegation.previewCodexDelegation(configPath, { ...options, helperCount, allowUserOwnedReplacement: true });
     } catch (error) {
       // The approved proposal then meets its own check: it applies on an unchanged file, else asks again.
-      console.log(`Codex helper limit: config.toml could not be read again before the write (${String(error?.message || error).replace(/[\r\n]+/g, ' ').slice(0, 200)}), so the approved proposal is checked as it was.`);
+      console.log(`Codex helper limit: config.toml could not be read again before the write (${hideSecrets(error?.message || error).replace(/[\r\n]+/g, ' ').slice(0, 200)}), so the approved proposal is checked as it was.`);
       return approved;
     }
-    if (fresh.approval_binding?.snapshot?.sha256 === approved.approval_binding.snapshot?.sha256) return approved;
+    // The same text in a file written again is no longer the file the approval names.
+    const file = (proposal) => JSON.stringify([proposal.approval_binding?.snapshot?.sha256, proposal.approval_binding?.snapshot?.identity]);
+    if (file(fresh) === file(approved)) return approved;
     return delegation.sameApprovedProposal(approved, fresh) ? fresh : approved;
   }
 
@@ -296,7 +298,7 @@ function defineCodexSetup({ RUNTIMES, defaultCodexPluginCachePath, expectedToolk
     console.log('');
     console.log('## Global rules');
     const lines = describeGlobalRules(result);
-    for (const line of lines.length ? lines : [`held: ${result.detail}`]) console.log(line);
+    for (const line of lines.length ? lines : [`held: ${result.detail}`]) console.log(hideSecrets(line));
     return result;
   }
   return { selectedHelperCount, needsPipedCodexProposalApproval, confirmSelectedDelegationProposal, currentApprovedProposal, applyCodexDelegationControl, detectCodexRuntimeAfterApproval, codexPluginFromFiles, runCodexNativePluginSetup, runCodexGlobalRules };

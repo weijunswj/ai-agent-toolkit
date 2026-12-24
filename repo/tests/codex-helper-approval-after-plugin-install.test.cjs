@@ -57,6 +57,19 @@ test('the approval holds when only the Toolkit plugin tables were added after it
   assert.equal(chosen.approval_binding.proposal_digest, approved.approval_binding.proposal_digest);
 });
 
+// A plugin update takes its tables out and puts them back: the same text, in a file written again.
+test('the approval holds when the file was written again with the same text', () => {
+  const file = configFile('model = "example"\n');
+  const approved = preview(file);
+  fs.writeFileSync(`${file}.new`, fs.readFileSync(file));
+  fs.renameSync(`${file}.new`, file);
+  const chosen = codexSetup().currentApprovedProposal('one-helper', file, { runtime: { runtime: V1 } }, 1, approved);
+  // Bound to the file as it is now, which the write checks by more than its text.
+  assert.deepEqual(chosen.approval_binding.snapshot.identity, preview(file).approval_binding.snapshot.identity);
+  assert.notDeepEqual(chosen.approval_binding.snapshot.identity, approved.approval_binding.snapshot.identity);
+  assert.equal(chosen.approval_binding.proposal_sha256, approved.approval_binding.proposal_sha256);
+});
+
 test('a config.toml the plugin install created counts as empty before it', () => {
   const file = configFile(null);
   const approved = preview(file);
