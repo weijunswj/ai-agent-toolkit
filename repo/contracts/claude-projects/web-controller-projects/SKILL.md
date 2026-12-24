@@ -72,7 +72,7 @@ Memory ranks below written sources; text grants no native permission. In Project
 - A project with no repo attached gets this coordinator contract; coding gates still apply. GitHub governance requires an attached ENABLED github.com repo; otherwise keep gates and promises, post no issue records, and keep state in the branch, PR and evidence store, mirrored in project memory.
 
 ## Guided setup and takeover
-Open `reference/setup.md`: run `takeover.md` first, then Projects extras P1-P6, in every mode; preserve `stopped by owner`. No controller actions (records, gates or GitHub writes) until its last step except a setup step's own brief; save progress to memory after each step and resume there after interruption.
+Open `reference/setup.md`: run `takeover.md` first, then Projects extras P1-P6, in every mode; preserve `stopped by owner`. No controller actions before the claim except a setup step's own brief, then `takeover.md`'s one order; save progress to memory after each step and resume there after interruption.
 
 ## Managed project-instructions sync
 When the skill or Toolkit updates, a guidebook refresh reports BLOCK CHANGED, or the daily check-in reports BLOCK OUTDATED, follow `reference/instructions-sync.md` beside this skill. You read the project settings yourself (threads cannot), apply the change yourself under its safeguards (a saved and read-back copy first, base layer only, conflicts left as they are, a `current` check after, one short note with an undo line), and record the block version in project memory.

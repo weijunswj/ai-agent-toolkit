@@ -16,12 +16,19 @@
 // network access.
 
 const ANSWERS = Object.freeze(['yes', 'no']);
-// The starts the check names while a chat runs as normal, left out while it winds down by the owner's choice:
+// The starts the check names while a chat runs as normal, and when each is left out: while the chat winds down by the owner's
+// choice (`wind`), while the takeover it made has open steps (`takeover`, toolkit-owed-check-takeover.cjs), or both.
+// While it winds down:
 // free build slots, free lanes and freed tasks (a new gate each), landed tasks' agent UAT sessions, gate
 // assignments with no launch, gates to park, moved heads' delta reviews (a new session each) and the starts the app refused
 // that wait for the owner's next message. A ready line stays only
 // while its next gate is parked, since its go-ahead starts nothing new (PR 2079 G2 M1).
-const START_SECTIONS = Object.freeze(new Set(['slots', 'freelane', 'unblocked', 'agentuat', 'unlaunched', 'moved', 'park', 'waitmiss']));
+// While a takeover has open steps, new plans and builds come last, and governance work and the findings that ask for a new start
+// (START_CODES) wait with them; reviews, fix rounds, landings, moved heads and agent UATs go on, so a ready line stays unless its next gate is a build,
+// and so does an entry its section marks `goesOn`: a review, a fix round, or a task that continues in its own lane.
+const START_SECTIONS = Object.freeze({ slots: ['wind', 'takeover'], freelane: ['wind', 'takeover'], unblocked: ['wind', 'takeover'], unlaunched: ['wind', 'takeover'], park: ['wind', 'takeover'], waitmiss: ['wind', 'takeover'],
+  agentuat: ['wind'], moved: ['wind'], controllerfix: ['takeover'], govpause: ['takeover'] });
+const START_CODES = Object.freeze(new Set(['TASK_IDLE', 'MERGE_WAIT_IDLE']));
 const MIB = 1024 * 1024;
 const USAGE = 'Usage: toolkit-owed-check-hook.cjs wind-down yes|no [--session <session id>]\n';
 
@@ -51,8 +58,12 @@ class WindDown {
     return new WindDown({ ...this.#state, answer, answered_at: nowMs });
   }
 
-  // Whether an owed item is left out: a new start, while the chat winds down.
-  holds(item) { return this.winding && (START_SECTIONS.has(item.section) || (item.section === 'ready' && !item.parked)); }
+  // Whether an owed item is left out: a new start, while the chat winds down or, with `takeover`, while its takeover has open steps.
+  holds(item, { takeover = false } = {}) {
+    const when = Object.hasOwn(START_SECTIONS, item.section) ? START_SECTIONS[item.section] : [];
+    return (this.winding && (when.includes('wind') || (item.section === 'ready' && !item.parked)))
+      || (takeover && !item.goesOn && (when.includes('takeover') || (item.section === 'ready' && item.next === 'G1') || (item.section === 'findings' && START_CODES.has(item.code))));
+  }
 
   // Those of the `waiting` session starts to name: none while the chat winds down. Each stays in the check's memory
   // (`refused`), so a `wind-down no` names it again (#1808 row 280).

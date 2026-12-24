@@ -39,7 +39,7 @@ const COMMANDS = Object.freeze([
   Object.freeze({ group: 'Keys', type: ['toolkit env', 'toolkit show env'], does: 'Open your keys in your editor. Values stay on this computer and never pass through chat.' }),
   Object.freeze({ group: 'Governance', type: ['toolkit governance', 'governance setup'], does: "Set up governance for this repository with three short questions, or, where it is on, show one table of every part and the steps left. Each change is one pull request for you to merge." }),
   Object.freeze({ group: 'Governance', type: ['turn off governance', 'toolkit governance off'], does: "Turn governance off for this repository: one card, then one pull request for you to merge that deletes Toolkit's files you have not changed, then whether to keep the Governance App." }),
-  Object.freeze({ group: 'Controller', type: ['controller takeover'], does: "Make this new chat the controller of the repository it is open in, where Toolkit's GitHub governance is on. It ends in one short status." }),
+  Object.freeze({ group: 'Controller', type: ['controller takeover'], does: "Make this new chat the controller of the repository it is open in, where Toolkit's GitHub governance is on. It ends as the takeover playbook's \"The ending\" says." }),
   Object.freeze({ group: 'Merge', type: ['merge N'], does: 'Approve the merge of pull request N.' }),
 ]);
 
@@ -193,8 +193,7 @@ function takeoverContext({ folder = process.cwd(), environment = process.env, ho
       + `If ${name} is not the repository of the folder this chat is open in, nothing is started: run this again in that folder. First say in one line: Taking over as controller for ${name}. `
       + `Then read ${TAKEOVER_PLAYBOOK} in full and follow it from its start for ${name}, its state rules and this harness's extras included. Its takeover command's dry run comes first, and its claim (\`--apply --controller\`) only as its step 7 says; show a hold or a refusal as printed. `
       + 'This line holds no facts: take each one from GitHub, the evidence store and that command, never from memory, this line or another chat. '
-      + 'End with one short status: **What runs**, **What is next** and **What waits on you**, one line each, "nothing" where there is nothing. '
-      + "Then, for each Toolkit pull request this takeover opened, holds or landed (a refresh, or any that changes Toolkit's own files here), one bold line of its own at the very end: which pull request, what it brings and what happens next (`--land-refresh` prints a refresh's line).";
+      + 'After the claim, settle its open steps in the playbook\'s one order before any new plan or build, and end as its "The ending" says.';
   }
   if (governance.state === 'UNAVAILABLE') {
     return `Nothing is started. Run exactly \`node "${managedScript('toolkit-governance.cjs')}" status --json\` in this folder once, then this command once more. `
