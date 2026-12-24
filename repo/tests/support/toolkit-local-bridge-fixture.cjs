@@ -233,6 +233,7 @@ function writeRepoToolkitFixture(repoPath, label) {
     'codex-delegation-backup.cjs',
     'codex-config-load-check.cjs',
     'codex-setup-journal.cjs',
+    'codex-setup-refusals.cjs',
     'codex-app-server.cjs',
     'host-json-config-write.cjs',
     'codex-delegation-common.cjs',

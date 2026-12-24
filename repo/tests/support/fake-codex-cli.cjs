@@ -201,7 +201,7 @@ function copyPackageFingerprint(repoRoot, cacheRoot) {
   for (const relPath of dirs) copyPath(path.join(repoRoot, ...relPath.split('/')), path.join(cacheRoot, ...relPath.split('/')));
 }
 
-function installCache(repoRoot, withoutHooks) {
+function installCache(repoRoot, withoutHooks, withoutScript) {
   const root = path.join(codexHome, 'plugins', 'cache', 'ai-agent-toolkit-local', 'ai-agent-toolkit', ${JSON.stringify(expectedToolkitVersion)});
   // Publish the finished cache in one rename so a concurrent setup poll never sees a partial cache.
   const staging = root + '.staging';
@@ -210,12 +210,13 @@ function installCache(repoRoot, withoutHooks) {
   if (withoutHooks) {
     fs.writeFileSync(path.join(staging, '.codex-plugin', 'hooks', 'hooks.json'), JSON.stringify({ hooks: {} }, null, 2) + '\\n');
   }
+  if (withoutScript) fs.rmSync(path.join(staging, 'repo', 'scripts', 'toolkit-agent-control.cjs'));
   fs.rmSync(root, { recursive: true, force: true });
   fs.renameSync(staging, root);
 }
 
 function fail(message) {
-  process.stderr.write('Error: ' + message + '\\n');
+  process.stderr.write('Error: ' + message + '\\n' + (behaviour.failSays ? behaviour.failSays + '\\n' : ''));
   process.exit(1);
 }
 
@@ -337,9 +338,11 @@ if (args[0] === 'plugin' && args[1] === 'add') {
   const startState = readState();
   recordCall(startState);
   // The first addsLandNothing adds end well and install nothing; the first brokenAdds leave a copy without its
-  // hooks and end with an error, as an add that was stopped part-way does.
+  // hooks and end with an error, as an add that was stopped part-way does. The first addsMissScript adds end
+  // the same way and leave a copy with good hooks that misses one script.
   const adds = startState.calls.filter((call) => call.startsWith('plugin add ')).length;
   const broken = adds <= (behaviour.brokenAdds || 0);
+  const missesScript = adds <= (behaviour.addsMissScript || 0);
   const landsNothing = addLandsNothing || adds <= (behaviour.addsLandNothing || 0);
   fs.writeFileSync(statePath, JSON.stringify(startState, null, 2) + '\\n');
   fs.writeFileSync(beside('add-started'), String(process.pid));
@@ -352,14 +355,14 @@ if (args[0] === 'plugin' && args[1] === 'add') {
     if (landsNothing && !hangAfterInstall) return process.exit(0);
     if (landsNothing) { addDone(); return setInterval(() => {}, 1000); }
     const state = readState();
-    installCache(state.marketplaceRoot, omitSessionStart || broken);
+    installCache(state.marketplaceRoot, omitSessionStart || broken, missesScript);
     state.installed = true;
     state.installedVersion = addedVersion || ${JSON.stringify(expectedToolkitVersion)};
     writeState(state);
     addDone();
     process.stdout.write(JSON.stringify({ pluginId: args[2], authPolicy: 'ON_USE' }) + '\\n');
     if (hangAfterInstall) setInterval(() => {}, 1000);
-    else setTimeout(() => process.exit(broken ? 1 : exitCodeAfterInstall), exitAfterInstallMs);
+    else setTimeout(() => process.exit(broken || missesScript ? 1 : exitCodeAfterInstall), exitAfterInstallMs);
   };
   if (installDelayMs > 0) setTimeout(finishInstall, installDelayMs);
   else finishInstall();
@@ -369,6 +372,15 @@ if (args[0] === 'plugin' && args[1] === 'add') {
 if (args[0] === 'plugin' && args[1] === 'remove') {
   const state = readState();
   recordCall(state);
+  // Codex deletes the files of a copy first and its config entry last. One stopped between them leaves a listed copy
+  // with a part of its files.
+  if (behaviour.firstRemoveStopsPartWay && !state.removeCount) {
+    state.removeCount = 1;
+    writeState(state);
+    const versions = path.join(codexHome, 'plugins', 'cache', 'ai-agent-toolkit-local', 'ai-agent-toolkit');
+    for (const version of fs.readdirSync(versions)) fs.rmSync(path.join(versions, version, 'repo', 'scripts'), { recursive: true, force: true });
+    fail('plugin remove stopped by fixture');
+  }
   state.installed = false;
   state.removeCount = (state.removeCount || 0) + 1;
   writeState(state);

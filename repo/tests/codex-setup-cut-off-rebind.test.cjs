@@ -5,10 +5,11 @@ require('./toolkit-test-temp-guard.cjs'); // private temp; fails if real update 
 // changed anything, the next plain run asks for the approval again and an approved one runs. Between the marketplace
 // remove and add, setup refuses and prints the command that puts the old folder back. After that, a plain run finishes.
 const assert = require('node:assert/strict');
+const fs = require('node:fs');
 const test = require('node:test');
 
 const setup = require('../scripts/setup-codex-toolkit-plugin.cjs');
-const { bindingScenario, describeRun, tmpRoot, writeOldMarketplace, writeUnfinishedReplacement } = require('./support/fake-codex-cli.cjs');
+const { bindingScenario, describeRun, repoRoot, tmpRoot, writeOldMarketplace, writeUnfinishedReplacement } = require('./support/fake-codex-cli.cjs');
 const { cutOff, runCutAfter, stepsOf } = require('./support/codex-cut-off.cjs');
 
 const STEPS = [
@@ -41,7 +42,7 @@ function assertAsksForApproval(scenario, result, from) {
   assert.equal(result.status, 1, describeRun(result));
   assert.match(result.stderr, /already bound to a different source/);
   assert.ok(result.stderr.includes(`--rebind-marketplace-from "${from}"`), 'and says how to approve it');
-  assert.equal(scenario.journal().status, 'carried-on', 'no step is left open');
+  assert.ok(['in-progress', 'failed-unverified'].includes(scenario.journal().status), 'a run that only asks leaves the record to the folder it is from');
 }
 
 test('the steps of a whole rebind are the ones cut off below', () => {
@@ -65,6 +66,7 @@ for (const [index, [step, then]] of STEPS.slice(0, -1).entries()) {
       assert.equal(folder, from);
       assert.deepEqual(scenario.calls(), calls, 'setup itself starts nothing');
       assert.equal(scenario.journal().status, 'in-progress');
+      assert.ok(next.stderr.includes(`If that folder is gone, add this Toolkit folder instead with \`codex plugin marketplace add "${repoRoot}" --json\``), next.stderr);
       // The printed command works, and the run after it says what is next.
       assert.equal(scenario.codex(['plugin', 'marketplace', 'add', folder, '--json']).status, 0);
       assertAsksForApproval(scenario, scenario.run(), from);
@@ -75,6 +77,24 @@ for (const [index, [step, then]] of STEPS.slice(0, -1).entries()) {
     assertFinished(scenario, scenario.run(approval));
   });
 }
+
+test('a rebind cut off with its old folder gone is finished from this folder, with the second command setup prints', () => {
+  const { from, scenario, approval } = rebind();
+  cutOff(scenario, 2, STEPS[1][0], approval);
+  fs.rmSync(from, { recursive: true });
+  const [, folder] = /If that folder is gone, add this Toolkit folder instead with `codex plugin marketplace add "([^"]+)" --json`/.exec(scenario.run().stderr);
+  assert.equal(scenario.codex(['plugin', 'marketplace', 'add', folder, '--json']).status, 0);
+  assertFinished(scenario, scenario.run());
+});
+
+// The record holds the limit of one fresh replacement for the folder that began it.
+test('a plain run from another folder leaves the record of the folder that is bound as it was, byte for byte', () => {
+  const { from, scenario } = rebind();
+  writeUnfinishedReplacement(scenario.codexHome, { from: '2.10.11', to: '2.10.12', step: 'plugin-add', status: 'failed-unverified', requested: { marketplace_root: from }, previous_entry: { carried_on: 'add-cut-part-way' } });
+  const record = fs.readFileSync(setup.setupJournalPath(scenario.codexHome));
+  for (let run = 0; run < 2; run += 1) assertAsksForApproval(scenario, scenario.run(), from);
+  assert.deepEqual(fs.readFileSync(setup.setupJournalPath(scenario.codexHome)), record);
+});
 
 test('a rebind cut off before it changed anything can be approved again at once', () => {
   const { scenario, approval } = rebind();

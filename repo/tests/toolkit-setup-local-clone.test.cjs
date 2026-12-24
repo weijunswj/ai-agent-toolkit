@@ -17,7 +17,8 @@ function git(cwd, ...args) {
 
 function fixture(t) {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), 'toolkit-local-clone-'));
-  t.after(() => fs.rmSync(root, { recursive: true, force: true }));
+  const beforeRemoval = [];
+  t.after(() => { for (const step of beforeRemoval) step(); fs.rmSync(root, { recursive: true, force: true }); });
   const origin = path.join(root, 'origin.git');
   git(root, 'init', '--bare', '-b', 'main', origin);
   const seed = path.join(root, 'seed');
@@ -31,7 +32,7 @@ function fixture(t) {
   git(root, 'clone', origin, clone);
   const pushNew = (name) => { fs.writeFileSync(path.join(seed, name), `${name}\n`); git(seed, 'add', '-A'); git(seed, 'commit', '-m', name); git(seed, 'push', 'origin', 'HEAD:main'); return git(seed, 'rev-parse', 'HEAD'); };
   const args = { repoRoot: path.join(root, 'managed'), repoRemote: origin, repoBranch: 'main' };
-  return { clone, pushNew, args };
+  return { clone, pushNew, args, beforeRemoval };
 }
 
 test('a clean clone on main fast-forwards; a second run is current', (t) => {
@@ -65,6 +66,45 @@ test('the managed checkout itself and folders that are not Toolkit clones are le
   assert.equal(core.fastForwardLocalClone({ ...f.args, repoRoot: f.clone }, f.clone), null);
   assert.equal(core.fastForwardLocalClone({ ...f.args, repoRemote: 'https://github.com/someone/else' }, f.clone), null);
   assert.equal(core.fastForwardLocalClone(f.args, os.tmpdir()), null);
+});
+
+// A git hook that is at work, or that left a program at work which holds git's output, until the test lets it go.
+function hookedClone(t, name, wait) {
+  const f = fixture(t);
+  f.pushNew('two.txt');
+  git(f.clone, 'fetch', 'origin');
+  const hold = path.join(path.dirname(f.clone), 'hold');
+  const [started, ended] = ['started', 'ended'].map((file) => path.join(path.dirname(f.clone), file));
+  const sh = (file) => file.replace(/\\/g, '/');
+  fs.writeFileSync(hold, '');
+  fs.writeFileSync(path.join(f.clone, '.git', 'hooks', name), `#!/bin/sh\necho "the hook speaks"\n(touch "${sh(started)}"; while [ -e "${sh(hold)}" ]; do sleep 1; done; touch "${sh(ended)}") ${wait ? '' : '&'}\n`, { mode: 0o755 });
+  // The waiting program ends by itself once it may.
+  f.beforeRemoval.push(() => {
+    fs.rmSync(hold, { force: true });
+    const until = Date.now() + 60000;
+    while (fs.existsSync(started) && !fs.existsSync(ended) && Date.now() < until) Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 100);
+  });
+  const merge = (timeout) => core.runCommand('git merge --ff-only origin/main', 'git', ['merge', '--ff-only', 'origin/main'], { cwd: f.clone, capture: true, timeout, quiet: true });
+  return { ...f, merge, waiting: () => !fs.existsSync(ended) };
+}
+
+test('a git step is done when git is, also when its hook left a program that holds the output', (t) => {
+  const f = hookedClone(t, 'post-merge', false);
+  const result = f.merge(45000);
+  assert.equal(result.status, 0);
+  assert.match(result.stdout, /Fast-forward/);
+  assert.match(`${result.stdout}${result.stderr}`, /the hook speaks/);
+  assert.equal(f.waiting(), true, 'the program was still at work');
+});
+
+test('a git step that runs out of time is said in plain words, and a failed one keeps the words of git', (t) => {
+  const f = hookedClone(t, 'post-merge', true);
+  assert.throws(() => f.merge(3000), (error) => {
+    assert.equal(error.message, 'git merge --ff-only origin/main ran out of time after 3 seconds, as it can on a busy computer. Run setup again.');
+    assert.equal(error.code, 'ETIMEDOUT');
+    return true;
+  });
+  assert.throws(() => core.runCommand('git show', 'git', ['show', 'no-such-commit'], { cwd: f.clone, capture: true, quiet: true }), /^Error: git show failed with exit code 128: fatal: ambiguous argument 'no-such-commit'/);
 });
 
 // A managed checkout on another branch, one commit behind its local origin's main, with git hooks that log

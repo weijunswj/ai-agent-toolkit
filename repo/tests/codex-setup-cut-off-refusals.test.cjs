@@ -10,6 +10,8 @@ const fs = require('node:fs');
 const path = require('node:path');
 const test = require('node:test');
 
+const { screen } = require('../scripts/setup-after-questions.cjs');
+const { shownRefusal } = require('../scripts/setup-core-codex.cjs');
 const setup = require('../scripts/setup-codex-toolkit-plugin.cjs');
 const { bindingScenario, describeRun, repoRoot, tmpRoot, writeOldMarketplace, writeUnfinishedReplacement } = require('./support/fake-codex-cli.cjs');
 
@@ -53,12 +55,12 @@ const ROWS = [
   ['nothing installed', 'the marketplace list fails', { marketplaceRoot: '', behaviour: { marketplaceListFails: true } }, { step: 'marketplace-add' }, NEXT.binding, '', 'stop'],
 
   ['the old source is still bound', 'a third folder is bound', bound, { step: 'marketplace-remove', rollback: 'old' }, NEXT.source, 'asks', 'stop'],
-  ['the old source is still bound', 'a plain run comes after the approved one', bound, { step: 'marketplace-remove', rollback: 'bound' }, ASK, '', 'stop', 'carried-on'],
+  ['the old source is still bound', 'a plain run comes after the approved one', bound, { step: 'marketplace-remove', rollback: 'bound' }, ASK, '', 'stop', 'in-progress'],
   ['the old source is still bound', 'a second marketplace of the same name is listed', { ...bound, behaviour: { duplicateMarketplaceEntry: true } }, { step: 'marketplace-remove', rollback: 'bound' }, NEXT.binding, '', 'stop'],
   ['the old source is still bound', 'the marketplace list fails', { ...bound, behaviour: { marketplaceListFails: true } }, { step: 'marketplace-remove', rollback: 'bound' }, NEXT.binding, '', 'stop'],
   ['the old source is still bound', 'the step was a plugin replacement of this folder, not a rebind', bound, {}, NEXT.source, 'asks', 'stop'],
 
-  ['the folder that left the step is still bound', 'a plain run comes from this folder', bound, own, ASK, '', 'stop', 'carried-on'],
+  ['the folder that left the step is still bound', 'a plain run comes from this folder', bound, own, ASK, '', 'stop', 'in-progress'],
   ['the folder that left the step is still bound', 'an approved run names another folder', bound, own, /does not match the current marketplace source/, '', 'stop', 'carried-on', ['--rebind-marketplace-from', 'C:/old toolkit']],
   ['the folder that left the step is still bound', 'an approved run comes while a third folder is bound', bound, { requested: { marketplace_root: 'C:/old toolkit' } }, NEXT.source, 'asks', 'stop', '', ['--rebind-marketplace-from', 'bound']],
   ['the folder that left the step is still bound', 'the record does not say from which folder', bound, { requested: { marketplace_root: null } }, NEXT.source, 'asks', 'stop'],
@@ -113,6 +115,13 @@ for (const [reason, input, options, record, answer, then, , closes = '', extraAr
     const result = scenario.run(args);
     assert.equal(result.status, 1, describeRun(result));
     assert.match(result.stderr, answer);
+    // What a full setup run shows is what the helper itself says, but for the text of other programs.
+    if (!/does not match the current/.test(result.stderr)) {
+      const shown = shownRefusal(result.stdout)?.message;
+      assert.ok(shown, `a full setup run would hide it:\n${describeRun(result)}`);
+      if (answer !== NEXT.binding) assert.ok(screen(result.stderr).startsWith(`FAIL: ${shown}\n`), `${shown}\n--\n${result.stderr}`);
+      assert.doesNotMatch(shown, /marketplace list unavailable/);
+    }
     assert.deepEqual(scenario.calls(), [], 'no Codex change');
     assert.equal(fs.readFileSync(scenario.configPath, 'utf8'), scenario.configBefore);
     if (closes) assert.equal(scenario.journal().status, closes);

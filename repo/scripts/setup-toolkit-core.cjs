@@ -651,21 +651,41 @@ function assertRepoRoot(repoRoot) {
   }
 }
 
+// Runs git with its output in two files of its own. A git hook can leave a program running that holds git's output;
+// through pipes setup would wait for that program until its limit, although git is done.
+function runGitToFiles(args, options) {
+  const folder = fs.mkdtempSync(path.join(os.tmpdir(), 'toolkit-setup-git-'));
+  const files = ['stdout', 'stderr'].map((name) => path.join(folder, name));
+  const open = files.map((file) => fs.openSync(file, 'w+', 0o600));
+  try {
+    const result = spawnSync(processLaunch.resolvePathExecutable('git'), args, { ...options, stdio: ['ignore', ...open] });
+    const [stdout, stderr] = files.map((file) => fs.readFileSync(file, 'utf8'));
+    return { ...result, stdout, stderr };
+  } finally {
+    for (const file of open) { fs.ftruncateSync(file); fs.closeSync(file); }
+    // A program that is left can hold the empty files a while longer.
+    try { fs.rmSync(folder, { recursive: true, force: true }); } catch { /* two empty files stay in the temp folder */ }
+  }
+}
+
 function runCommand(label, command, args, options = {}) {
   if (!options.quiet) {
     console.log(`\n==> ${label}`);
     console.log('Command arguments: withheld from routine output; see the named checklist step.');
   }
+  const timeout = options.timeout || 120000;
+  const running = { cwd: options.cwd, env: options.env || process.env, timeout, windowsHide: true };
   // git comes from PATH by full path: Windows would otherwise run a git.exe in the working folder.
-  const result = spawnSync(command === 'git' ? processLaunch.resolvePathExecutable('git') : command, args, {
-    cwd: options.cwd,
-    env: options.env || process.env,
-    stdio: options.capture ? ['ignore', 'pipe', 'pipe'] : 'inherit',
-    encoding: options.capture ? 'utf8' : undefined,
-    maxBuffer: 64 * 1024 * 1024, // Node stops a captured program at 1 MB, also in the middle of a merge
-    timeout: options.timeout || 120000,
-    windowsHide: true
-  });
+  const result = command === 'git' && options.capture ? runGitToFiles(args, running)
+    : spawnSync(command === 'git' ? processLaunch.resolvePathExecutable('git') : command, args, {
+      ...running,
+      stdio: options.capture ? ['ignore', 'pipe', 'pipe'] : 'inherit',
+      encoding: options.capture ? 'utf8' : undefined,
+      maxBuffer: 64 * 1024 * 1024 // Node stops a captured program at 1 MB
+    });
+  if (result.error?.code === 'ETIMEDOUT') {
+    throw Object.assign(new Error(`${label} ran out of time after ${timeout / 1000} seconds, as it can on a busy computer. Run setup again.`), { code: 'ETIMEDOUT' });
+  }
   if (result.error) throw result.error;
   if (result.status !== 0 && !options.allowFailure) {
     const stderr = options.capture ? result.stderr || '' : '';
@@ -3490,31 +3510,10 @@ function nativePluginPhaseFailure(platform, phase, result = {}, error = null) {
   return new Error(`${platform} native plugin ${action} failed${status}. Captured helper diagnostics were withheld from routine output.`);
 }
 
-// Codex refuses to repoint its Toolkit marketplace without the owner's separate approval. Say so,
-// and give the one command that approves it, instead of withholding the helper's diagnostics.
-function nativePluginRebindFailure(platform, phase, result, helperArgs) {
-  if (platform !== 'Codex' || phase !== 'mutation') return null;
-  const status = parseFirstJsonObject(result?.stdout || '');
-  const version = /^\d+\.\d+\.\d+$/;
-  if (status?.reason_code === 'downgrade-refused' && version.test(status.installed_version || '') && version.test(status.source_version || '')) {
-    return new Error([
-      `Codex already has Toolkit ${status.installed_version}, which is newer than this Toolkit copy (${status.source_version}), so setup refused to downgrade it. Codex's Toolkit plugin was not changed.`,
-      'Run setup from a Toolkit copy at that version or newer, or keep the newer version as it is.',
-    ].join('\n'));
-  }
-  if (status?.reason_code !== 'marketplace-rebind-required' || typeof status.current_source !== 'string' || !status.current_source) return null;
-  const repoRoot = helperArgs[helperArgs.indexOf('--repo-root') + 1];
-  return new Error([
-    `Codex's Toolkit plugin is registered to a different Toolkit copy (${status.current_source}). Codex's Toolkit plugin was not changed.`,
-    'To use this copy instead, approve the switch by running:',
-    `  node "${path.join(repoRoot, 'repo', 'scripts', 'setup-codex-toolkit-plugin.cjs')}" --write --repo-root "${repoRoot}" --rebind-marketplace-from "${status.current_source}"`,
-    'then run setup again.',
-  ].join('\n'));
-}
-
 // summaryExitCodes: non-zero exits whose helper still prints its JSON summary (the Claude helper's
 // stale-registration exit); with allowRefreshRequired such a verification asks for the refresh instead.
-function runNativePluginJsonPhase({ platform, phase, label, args, cwd, timeout, allowRefreshRequired = false, summaryExitCodes = [] }) {
+// refusedBy: reads the helper's own refusal, with what to do next, out of its output, or gives null.
+function runNativePluginJsonPhase({ platform, phase, label, args, cwd, timeout, allowRefreshRequired = false, summaryExitCodes = [], refusedBy = () => null }) {
   let result;
   try {
     result = runCommand(label, process.execPath, args, {
@@ -3536,7 +3535,7 @@ function runNativePluginJsonPhase({ platform, phase, label, args, cwd, timeout, 
       console.log(`${platform} native plugin verification: current source identity was not established; approved refresh is required.`);
       return null;
     }
-    throw nativePluginRebindFailure(platform, phase, result, args) || nativePluginPhaseFailure(platform, phase, result);
+    throw refusedBy(result.stdout) || nativePluginPhaseFailure(platform, phase, result);
   }
   const summary = parseFirstJsonObject(result.stdout);
   if (!summary || summary.ok !== true) {
@@ -4264,7 +4263,6 @@ module.exports = {
   permissionsSummaryLines,
   cloudSweepSkipLines,
   gitFailureHint,
-  nativePluginRebindFailure,
   installOfficialN8nSkills,
   applyAntigravitySkills,
   antigravityState,
@@ -4319,6 +4317,7 @@ module.exports = {
   emitCompleteQuestionBank,
   runManagedQuestionBankChild,
   reportSetupError,
+  runCommand,
   plannedQuestionBank,
   applySetupChoices,
   claudePluginInstallState,
