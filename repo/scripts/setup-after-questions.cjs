@@ -25,8 +25,13 @@ const MAY_HAVE_CHANGED = 'Setup may already have made changes.';
 // ---- what may be shown ---------------------------------------------------------------------------
 
 const HIDDEN = '<hidden>';
-const VALUE = String.raw`(?:"[^"\r\n]*"?|'[^'\r\n]*'?|[^\s"',;&)]+)`;
-const NAMES = String.raw`api-?_?key|access-?_?key|private-?_?key|_key|token|secret|passw(?:or)?d|pwd|credentials?|signature`;
+// A value runs to the next space, whatever signs it holds. A quoted one, also with its quotes escaped, runs
+// to its end quote, and on when more is glued to that quote.
+const GLUED = String.raw`(?:[^\s,;&)\]}]\S*)?`;
+const VALUE = String.raw`(?:"(?:\\.|[^"\\\r\n])*(?:"${GLUED})?|\\{1,3}"[^"\r\n]*(?:"${GLUED})?|'[^'\r\n]*(?:'${GLUED})?|[^\s"']\S*)`;
+const NAMES = String.raw`api-?_?key|access-?_?key|private-?_?key|[_-]key|token|secret|passw(?:or)?d|pwd|credentials?|signature`;
+// The sign between a name and its value, with the quote that ends the name.
+const SIGN = String.raw`\\{0,3}["']?\s*[:=]\s*`;
 const SECRETS = Object.freeze([
   [/-----BEGIN [A-Z ]{0,40}PRIVATE KEY(?: BLOCK)?-----[\s\S]*?(?:-----END [A-Z ]{0,40}-----|$)/g, HIDDEN],
   // The sign-in part of a web address, also when the password holds "@" or "/".
@@ -34,8 +39,15 @@ const SECRETS = Object.freeze([
   // A header that carries a key, to the end of its line.
   [/\b((?:proxy-)?authorization|(?:set-)?cookie)(["']?\s*[:=]\s*)[^\r\n]+/gi, `$1$2${HIDDEN}`],
   // name=value, "name": "value" and --name value, where the name says it is a key, token or password.
-  [new RegExp(String.raw`(?<![\w-])([\w-]{0,60}(?:${NAMES})[\w-]{0,60}["']?\s*[:=]\s*)(?:(?:bearer|basic|token)\s+)?${VALUE}`, 'gi'), `$1${HIDDEN}`],
-  [new RegExp(String.raw`(?<![\w-])(--?(?:password|passwd|pass|token|api-?key|secret|client-secret|auth-token)\s+)${VALUE}`, 'gi'), `$1${HIDDEN}`],
+  [new RegExp(String.raw`(?<![\w-])([\w-]{0,60}(?:${NAMES})[\w-]{0,60}${SIGN})(?:(?:bearer|basic|token)\s+)?${VALUE}`, 'gi'), `$1${HIDDEN}`],
+  // "pass" and "auth" end many a name too, but "bypass" and "compass" are other words.
+  [new RegExp(String.raw`(?<![\w-])(?![\w-]{0,60}(?:by|com)pass)([\w-]{0,60}(?:pass(?:[_-]?\d+)?|auth)${SIGN})${VALUE}`, 'gi'), `$1${HIDDEN}`],
+  // A passphrase is words, so its whole line goes.
+  [new RegExp(String.raw`(passphrase${SIGN})[^\r\n]+`, 'gi'), `$1${HIDDEN}`],
+  [new RegExp(String.raw`(?<![\w-])(--?(?:[\w-]{0,60}[_-])?(?:password|passwd|passphrase|pass|token|api-?key|access-?key|secret)\s+)${VALUE}`, 'gi'), `$1${HIDDEN}`],
+  [new RegExp(String.raw`(?<![\w-])((?:-u|--user)\s+["']?[^\s:"']+:)${VALUE}`, 'g'), `$1${HIDDEN}`],
+  // The parts of a web address that let someone in.
+  [/([?&#](?:sig|sas|key|code|auth)=)[^&#\s"'<>]+/gi, `$1${HIDDEN}`],
   [/\b((?:bearer|basic)\s+)[A-Za-z0-9._~+/=-]{8,}/gi, `$1${HIDDEN}`],
   ...PATTERNS.filter((pattern) => !pattern.next).map((pattern) => [pattern.regex, HIDDEN]),
   // The same providers' keys at a length the shared list does not name.
@@ -44,13 +56,22 @@ const SECRETS = Object.freeze([
 
 const literal = (text) => text.replace(/[.*+?^$|()[\]{}\\]/g, '\\$&');
 
-// The home folder in each way a program writes it: either slash, doubled backslashes, Git Bash's /c/.
+// The home folder in each way a program writes it: either slash, doubled backslashes, the /c/ of Git Bash,
+// WSL and Cygwin, and a file address (%20 for a space).
 function homePattern(home) {
   const parts = String(home || '').split(/[\\/]+/).filter(Boolean);
   if (parts.length < 2) return null; // a drive or "/" alone would match every path
   const drive = /^([a-z]):$/i.exec(parts[0])?.[1];
-  const start = drive ? String.raw`(?<!\w)(?:${drive}:|/(?:mnt/)?${drive})` : String.raw`(?<![\w.-])[\\/]${literal(parts[0])}`;
-  return String.raw`${start}[\\/]+${parts.slice(1).map(literal).join(String.raw`[\\/]+`)}(?![\w-]|\.\w)`;
+  const start = drive ? String.raw`(?<!\w)(?:${drive}:|/(?:mnt/|cygdrive/)?${drive})` : String.raw`(?<![\w.-])[\\/]${literal(parts[0])}`;
+  const either = (part) => `(?:${literal(part)}|${literal(encodeURIComponent(part))})`;
+  return String.raw`${start}[\\/]+${parts.slice(1).map(either).join(String.raw`[\\/]+`)}(?![\w-]|\.\w)`;
+}
+
+// Windows' short name for the home folder (Users\SOMEON~1). It may be another person's, so it is hidden and
+// never becomes $HOME.
+function shortHomePattern(home) {
+  const [name, above] = String(home || '').split(/[\\/]+/).filter(Boolean).reverse();
+  return above && new RegExp(String.raw`(${literal(above)}[\\/]+)${literal(name.replace(/[ .]/g, '').slice(0, 6))}~\d(?!\w)`, 'gi');
 }
 
 // Keys, passwords and the home folder leave the text. Line breaks, commit ids and commands stay, and a
@@ -60,7 +81,8 @@ function screen(text, home = os.homedir()) {
   for (const [pattern, to] of SECRETS) shown = shown.replace(pattern, to);
   const at = homePattern(home);
   if (!at) return shown;
-  return shown.replace(new RegExp(String.raw`'${at}([^'"$\r\n\x60]*)'`, 'gi'), (all, rest) => `"$HOME${rest}"`)
+  return shown.replace(shortHomePattern(home), `$1${HIDDEN}`)
+    .replace(new RegExp(String.raw`'${at}([^'"$\r\n\x60]*)'`, 'gi'), (all, rest) => `"$HOME${rest}"`)
     .replace(new RegExp(at, 'gi'), () => '$HOME');
 }
 
@@ -82,7 +104,7 @@ class Lines {
   end() { if (this.#line) this.#give(); }
 
   #give() {
-    this.#read(this.#long ? `${this.#line.replace(/\S*$/, '')}[cut]` : this.#line.replace(/\r$/, ''));
+    this.#read(this.#long ? `${/^.*\s/s.exec(this.#line)?.[0] || ''}[cut]` : this.#line.replace(/\r$/, ''));
     this.#line = '';
     this.#long = false;
   }
@@ -188,10 +210,14 @@ class WorkAfterQuestions {
     ].filter(Boolean).join('\n'), this.#home);
   }
 
-  #waitsForAnswer(status) {
+  // What was wrong with the answer (answerIn), when only that ended the run. Setup reads the answer before
+  // its first step, so once a step has started the same words are about something else.
+  #answer(status) {
     const [report, ...others] = this.#reports;
-    return this.#kind === 'questions' && status === PAUSED && !others.length && report?.label === 'SETUP PAUSED'
-      && report.text.startsWith('Setup question bank requires ');
+    if (this.#kind !== 'questions' || others.length || !report || this.#step) return '';
+    const answer = answerIn(report.text);
+    const ended = { missing: [PAUSED, 'SETUP PAUSED'], refused: [1, 'FAIL'] }[answer] || [];
+    return ended[0] === status && ended[1] === report.label ? answer : '';
   }
 
   // How the run ended. failure: what to throw, or null. notes: what to print first.
@@ -201,13 +227,16 @@ class WorkAfterQuestions {
     const notes = this.#warnings.map((line) => screen(line, this.#home));
     const finished = !signal && (status === 0 || status === ACTION_REQUIRED);
     const stopped = (message, details = this.#details(signal ? null : status)) => new SetupStepError(`${message} ${MAY_HAVE_CHANGED}`, details);
+    const answer = signal ? '' : this.#answer(status);
     let failure = null;
     if (this.#finders.some((finder) => finder.found)) {
       failure = stopped('Managed setup printed setup questions after its control receipt said there were none.', finished ? '' : undefined);
     } else if (signal) {
       failure = stopped(`Setup was stopped ${AFTER[this.#kind]}, before it finished.`);
-    } else if (this.#waitsForAnswer(status)) {
-      notes.push('SETUP PAUSED: Managed setup displayed the complete question bank and requires additional approved answers.');
+    } else if (answer === 'missing') {
+      notes.push(`SETUP PAUSED: Managed setup displayed the complete question bank and requires additional approved answers.\n${this.#details(status)}`);
+    } else if (answer === 'refused') {
+      failure = new SetupStepError('Setup did not accept the answer, and had not started any step. Ask the user for a new answer.', this.#details(status));
     } else if (this.#kind === 'questions' && status === PAUSED) {
       notes.push(`SETUP PAUSED: Setup stopped ${AFTER.questions}, before it finished. ${MAY_HAVE_CHANGED}\n${this.#details(status)}`);
     } else if (!finished) {
@@ -221,20 +250,30 @@ class WorkAfterQuestions {
 
 // ---- the end of a setup run ----------------------------------------------------------------------
 
-const PAUSES = /Setup question bank requires|must be one of|requires a path answer|requires a helper-count answer|require the exact approval answer|Selected helper setting remains unapplied/;
+const UNAPPLIED = /Selected helper setting remains unapplied/;
+const MISSING = /Setup question bank requires|must be one of|requires a path answer|requires a helper-count answer|require the exact approval answer/;
+const REFUSED = /question bank (?:reference|(?:changed-only )?answer|row \S+ is already set)|question bank received unexpected|etup answers require the displayed|Setup did not read that change|That choice needs a value|need your Enter at the RAM prompt|requires a positive day-count answer|update source cannot be preserved/;
 
-// Prints why setup stopped and returns its exit code, for both files setup can be started from. A failed
-// command that quotes a pause is a failure. An unapplied helper setting names its own next step, so no
-// answer is said to be missing.
+// What setup's own words say of the answers: 'missing' (setup waits for one), 'refused' (it cannot take the one
+// it got), 'unapplied' (a helper setting, which names its own next step) or ''. Words that setup quotes from a
+// failed command are that command's.
+function answerIn(message) {
+  const [own] = String(message).split('\n')[0].split(' failed with exit code ');
+  if (UNAPPLIED.test(own)) return 'unapplied';
+  if (MISSING.test(own)) return 'missing';
+  return REFUSED.test(own) ? 'refused' : '';
+}
+
+// Prints why setup stopped and returns its exit code, for both files setup can be started from.
 function reportSetupError(error, write = console.error) {
   const { message } = error;
-  const pause = error.code === STEP_FAILED ? null : PAUSES.exec(message);
-  if (!pause || message.slice(0, pause.index).includes(' failed with exit code ')) {
+  const answer = error.code === STEP_FAILED ? '' : answerIn(message);
+  if (answer !== 'missing' && answer !== 'unapplied') {
     write([`FAIL: ${message}`, error.code === STEP_FAILED && error.details].filter(Boolean).join('\n'));
     return 1;
   }
   write(`SETUP PAUSED: ${message}`);
-  if (!pause[0].startsWith('Selected helper')) {
+  if (answer === 'missing') {
     write('Question bank pause is intentional. Ask the user for the missing setup answers; do not rerun with --yes-recommended unless the user explicitly requested recommended defaults.');
   }
   return PAUSED;

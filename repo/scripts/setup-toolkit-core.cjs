@@ -662,6 +662,7 @@ function runCommand(label, command, args, options = {}) {
     env: options.env || process.env,
     stdio: options.capture ? ['ignore', 'pipe', 'pipe'] : 'inherit',
     encoding: options.capture ? 'utf8' : undefined,
+    maxBuffer: 64 * 1024 * 1024, // Node stops a captured program at 1 MB, also in the middle of a merge
     timeout: options.timeout || 120000,
     windowsHide: true
   });
@@ -3404,7 +3405,7 @@ function cloneManagedCheckoutIfMissing(args) {
     `git clone --branch ${args.repoBranch} ${args.repoRemote} ${args.repoRoot}`,
     'git',
     ['clone', '--branch', args.repoBranch, args.repoRemote, args.repoRoot],
-    { timeout: 180000 }
+    { capture: true, timeout: 180000 }
   );
   return true;
 }
@@ -3432,7 +3433,7 @@ function verifyAndUpdateTrustedRepo(args, validationResults) {
     throw new Error(`Unexpected origin remote for managed Toolkit source checkout: ${remote}`);
   }
 
-  whileManagedTreeMoves(args, () => runCommand(`git switch ${args.repoBranch}`, 'git', ['switch', args.repoBranch], { cwd: args.repoRoot, timeout: 60000 }));
+  whileManagedTreeMoves(args, () => runCommand(`git switch ${args.repoBranch}`, 'git', ['switch', args.repoBranch], { cwd: args.repoRoot, capture: true, timeout: 60000 }));
   const branch = runGitCapture(args.repoRoot, ['branch', '--show-current'], 'git branch --show-current');
   if (branch !== args.repoBranch) throw new Error(`Expected managed source branch ${args.repoBranch}, found ${branch || '<detached>'}`);
 
@@ -3457,7 +3458,7 @@ function verifyAndUpdateTrustedRepo(args, validationResults) {
     allowFailure: true
   });
   if (ancestor.status !== 0) throw new Error(`Managed source checkout cannot fast-forward from ${headBefore} to ${fetchedCommit}`);
-  whileManagedTreeMoves(args, () => runCommand('git merge --ff-only FETCH_HEAD', 'git', ['merge', '--ff-only', 'FETCH_HEAD'], { cwd: args.repoRoot, timeout: 120000 }));
+  whileManagedTreeMoves(args, () => runCommand('git merge --ff-only FETCH_HEAD', 'git', ['merge', '--ff-only', 'FETCH_HEAD'], { cwd: args.repoRoot, capture: true, timeout: 120000 }));
   runManagedHookLightValidation(args, validationResults);
   const headAfter = runGitCapture(args.repoRoot, ['rev-parse', 'HEAD'], 'git rev-parse HEAD');
   return {

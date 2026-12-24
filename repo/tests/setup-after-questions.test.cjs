@@ -107,6 +107,11 @@ async function handOff(row) {
 }
 
 const READS_ANSWER = "let size = 0; for await (const chunk of process.stdin) size += chunk.length; if (size > 65536) { err('FAIL: the answer is too long\\n'); process.exit(1); } done();";
+// What setup says of an answer it cannot take: exit 23 asks for it, exit 1 refuses it.
+const asks = (words, end = '\\n') => `err("SETUP PAUSED: ${words}${end}Question bank pause is intentional. Ask the user for the missing setup answers.\\n");`;
+const refuses = (words) => `err("FAIL: ${words}\\n");`;
+const REFUSAL = 'Setup did not accept the answer, and had not started any step. Ask the user for a new answer.';
+const NOT_READ = 'Setup did not read that change: reply with the bank reference and a change such as 3.5=off.';
 const REBIND = "err('FAIL: The plugin is registered to a different Toolkit copy (' + home + '\\\\old copy).\\nTo use this copy instead, approve the switch by running:\\n  node \"' + home + '\\\\new\\\\setup.cjs\" --write\\nthen run setup again.\\n');";
 
 const ROWS = [
@@ -154,13 +159,41 @@ const ROWS = [
   { place: 'ended well', name: 'the error output closed', work: 'fs.closeSync(2);', exit: 24, status: 24, silent: true, main: 'right' },
 
   // Only a run that waits for an answer says so.
-  { place: 'waits for an answer', name: 'it does', work: `err('${PAUSE}');`, exit: 23, status: 23, err: [PAUSE_LINE], not: [CHANGED], main: 'right' },
+  { place: 'waits for an answer', name: 'it does', work: `err('${PAUSE}');`, exit: 23, status: 23, err: [PAUSE_LINE, 'Reason: Setup question bank requires an answer: reply yes or no.'], not: [CHANGED], main: 'no reason' },
   { place: 'waits for an answer', name: 'the helper setting was not applied', work: "err('SETUP PAUSED: Selected helper setting remains unapplied. The file changed.\\nQuestion bank pause is intentional. Ask the user for the missing setup answers.\\n');", exit: 23, status: 23, err: [CHANGED, 'Reason: Selected helper setting remains unapplied. The file changed.'], not: [PAUSE_LINE, 'missing setup answers'], main: 'asked for answers' },
   { place: 'waits for an answer', name: 'a refresh, which showed no questions', kind: 'refresh', work: `err('${PAUSE}');`, exit: 23, status: 1, err: ['after the refresh kept your current answers', CHANGED, 'Reason: '], not: [PAUSE_LINE, 'missing setup answers'], main: 'no reason' },
   { place: 'waits for an answer', name: 'a failed step before it', work: `err('FAIL: the bridge step broke\\n${PAUSE}');`, exit: 23, status: 23, err: [CHANGED, 'the bridge step broke'], not: [PAUSE_LINE], main: 'asked for answers' },
   { place: 'waits for an answer', name: 'exit 23 with no words', work: '', exit: 23, status: 23, err: [CHANGED, 'Setup gave no reason (exit code 23).'], not: [PAUSE_LINE], main: 'asked for answers' },
   { place: 'waits for an answer', name: 'two waits', work: `err('${PAUSE}SETUP PAUSED: Selected helper setting remains unapplied. The file changed.\\n');`, exit: 23, status: 23, err: ['The file changed.'], not: [PAUSE_LINE], main: 'asked for answers' },
   { place: 'waits for an answer', name: 'nothing to change, helper setting not applied', kind: 'nothing', work: "err('SETUP PAUSED: Selected helper setting remains unapplied. The file changed.\\n');", exit: 23, status: 1, err: ['after setup found no setting to change', 'The file changed.'], not: [PAUSE_LINE], main: 'no reason' },
+
+  // An answer setup cannot take is asked for again, with what was wrong with it. Nothing else reads as that.
+  ...[
+    ['a choice it does not know', '1.2 Update source must be one of: main, custom'],
+    ['no path', 'Managed checkout custom path requires a path answer'],
+    ['no helper count', 'Custom Codex helper capacity requires a helper-count answer'],
+    ['no exact approval', 'Custom helper counts above one require the exact approval answer `approve`'],
+  ].map(([name, words]) => ({ place: 'answer it cannot take', name: `${name}, exit 23`, work: asks(words), exit: 23, status: 23, err: [PAUSE_LINE, `Reason: ${words}`], not: [CHANGED], main: 'no reason' })),
+  ...[
+    ['a change it cannot read', NOT_READ],
+    ['an old bank reference', 'Setup question bank reference is stale or belongs to a different rendered bank; review the current bank and answer with its displayed reference.'],
+    ['no bank reference', 'Setup answers require the displayed bank reference. Reply with 0123-4567: followed by yes, no or the changes.'],
+    ['a word it cannot read', 'Setup question bank answer has a part it cannot read: maybe. Reply yes, no, or changes such as 3.5=B.'],
+    ['a row a flag has set', 'Setup question bank row 3.5 is already set by a setup flag; leave it out of the reply.'],
+    ['two lines', 'Setup question bank received unexpected extra non-empty input.'],
+    ['a choice that needs a value', 'That choice needs a value: run setup again with --repo-root.'],
+    ['a helper count with no Enter', 'Custom helper counts above one need your Enter at the RAM prompt, or --approve-high-helper-capacity after your OK in chat'],
+    ['no number of days', 'Choose another report-retention duration requires a positive day-count answer'],
+    ['an update source it cannot keep', 'The current Toolkit update source cannot be preserved safely. Choose the dedicated clean update copy or another location.'],
+  ].map(([name, words]) => ({ place: 'answer it cannot take', name: `${name}, exit 1`, work: refuses(words), exit: 1, status: 1, err: [`FAIL: ${REFUSAL}\nReason: ${words}`], not: [CHANGED], main: 'no reason' })),
+  { place: 'answer it cannot take', name: 'the same words after a step, exit 23', work: `out('==> sync the skills\\n'); ${asks('--scope must be one of user, project')}`, exit: 23, status: 23, err: [CHANGED, 'Last step started: sync the skills', 'Reason: --scope must be'], not: [PAUSE_LINE], main: 'asked for answers' },
+  { place: 'answer it cannot take', name: 'the same words after a step, exit 1', work: `out('==> sync the skills\\n'); ${refuses(NOT_READ)}`, exit: 1, status: 1, err: [CHANGED, 'Last step started: sync the skills', 'Reason: Setup did not read'], not: [REFUSAL], main: 'no reason' },
+  { place: 'answer it cannot take', name: 'quoted from a failed command', work: refuses(`bridge check failed with exit code 1: ${NOT_READ}`), exit: 1, status: 1, err: [CHANGED, 'Reason: bridge check failed'], not: [REFUSAL], main: 'no reason' },
+  { place: 'answer it cannot take', name: 'a wait quoted from a failed command', work: asks('bridge check failed with exit code 1: --scope must be one of user, project'), exit: 23, status: 23, err: [CHANGED, 'Reason: bridge check failed'], not: [PAUSE_LINE], main: 'asked for answers' },
+  { place: 'answer it cannot take', name: 'a failed step before it', work: `err('FAIL: the bridge step broke\\n'); ${refuses(NOT_READ)}`, exit: 1, status: 1, err: [CHANGED, 'the bridge step broke'], not: [REFUSAL], main: 'no reason' },
+  { place: 'answer it cannot take', name: 'in a refresh, which took none', kind: 'refresh', work: refuses(NOT_READ), exit: 1, status: 1, err: [CHANGED, 'Reason: Setup did not read'], not: [REFUSAL], main: 'no reason' },
+  { place: 'answer it cannot take', name: 'then a crash', work: refuses(NOT_READ), exit: 134, status: 1, err: [CHANGED, 'Setup gave no reason (exit code 134).'], not: [REFUSAL], main: 'no reason' },
+  { place: 'answer it cannot take', name: 'one with a key in it', work: refuses('Setup question bank answer has a part it cannot read: token=abc,def. Reply yes, no, or changes such as 3.5=B.'), exit: 1, status: 1, err: [REFUSAL, 'token=<hidden> Reply yes'], not: ['abc', 'def'], main: 'no reason' },
 
   // A reason is only what setup said itself, and its absence is said.
   { place: 'no reason', name: 'raw text only', work: "err('PRIVATE RAW LOG\\n');", exit: 9, status: 1, err: ['Setup gave no reason (exit code 9).', 'Not shown: 1 other line '], not: ['PRIVATE RAW LOG', NO_WRITE], main: 'said nothing was written' },
@@ -225,7 +258,25 @@ test('a run that a signal ended says so, and shows no raw text as its reason', (
 test('keys, passwords and the home folder leave the text, and the rest stays', () => {
   const windows = 'C:\\Users\\Some One';
   const commit = '0b949cc364f1a2b3c4d5e6f708192a3b4c5d6e7f';
-  for (const [text, want, home = windows] of [
+  const escaped = (value) => value.replaceAll('"', '\\"');
+  const cases = [
+    // A value that its name calls secret leaves whole, whatever signs, quotes or spaces it holds.
+    ...['ab,cd', 'ab;cd', 'ab&cd', 'ab)cd', 'ab"cd', "ab'cd", 'ab}cd', '"ab"cd', "'ab'cd", '"ab cd', '"ab cd"', "'ab cd'", '"a\\"b cd"', 'ab,cd;ef&gh)ij'].map((value) => [`password=${value} next`, value === '"ab cd' ? 'password=<hidden>' : 'password=<hidden> next']),
+    ['curl --password ab,cd;ef next', 'curl --password <hidden> next'],
+    ['{"token":"a\\"b","name":"x"} ("token": "a, b")', '{"token":<hidden>,"name":"x"} ("token": <hidden>)'],
+    [escaped('{"token":"a b","name":"x"} next'), escaped('{"token":') + '<hidden>' + escaped(',"name":"x"} next')],
+    // More names, and more places, that say so.
+    ...['pass', 'PASS', 'DB_PASS', 'db-pass', 'dbPass', 'dbpass', 'pass1', 'ssh-key', '//registry.example.com/:_auth', 'AUTH'].map((name) => [`${name}=ab,cd next`, `${name}=<hidden> next`]),
+    ['pass: ab,cd next', 'pass: <hidden> next'],
+    ['passphrase=correct horse\nnext', 'passphrase=<hidden>\nnext'],
+    ['SSH_PASSPHRASE: "correct horse"', 'SSH_PASSPHRASE: <hidden>'],
+    ['gh --github-token ab,cd --passphrase "a b" next', 'gh --github-token <hidden> --passphrase <hidden> next'],
+    ['curl -u me:ab,cd -x and --user "me:ab,cd" -x', 'curl -u me:<hidden> -x and --user "me:<hidden> -x'],
+    ['https://example.com/x?sv=1&sig=a%2Fb&code=c;d#key=e next', 'https://example.com/x?sv=1&sig=<hidden>&code=<hidden>#key=<hidden> next'],
+    ['file:///C:/Users/Some%20One/x and /cygdrive/c/Users/Some One/x', 'file:///$HOME/x and $HOME/x'],
+    ['C:\\Users\\SOMEON~1\\x and c:/users/someon~2', 'C:\\Users\\<hidden>\\x and c:/users/<hidden>'],
+    // What only looks like one stays.
+    ...['bypass=true and compass: north', 'author: someone, authenticated: yes', 'the first pass took 5 s', 'git reset HEAD~1, C:\\work\\SOMEON~1\\x', 'Enter passphrase for key /srv/id:', 'npm:left@1.2.3 and image:tag@sha256', 'https://example.com/x?page=2&state=1', 'sort -u names.txt', 'Password for https://example.com asked', "fatal: could not read Username for 'https://example.com': terminal prompts disabled"].map((text) => [text, text]),
     ['fetch https://user:secret@example.com/x.git failed', 'fetch https://<hidden>@example.com/x.git failed'],
     ['https://a:b@example.com and ssh://me:p@ss/w0rd@example.com/x', 'https://<hidden>@example.com and ssh://<hidden>@example.com/x'],
     ['https://token@example.com/x', 'https://<hidden>@example.com/x'],
@@ -246,7 +297,27 @@ test('keys, passwords and the home folder leave the text, and the rest stays', (
     ['/home/me/x /mnt/home/me/x /home/me2/x', '$HOME/x /mnt/home/me/x /home/me2/x', '/home/me'],
     ['C:\\work and /srv/x', 'C:\\work and /srv/x', '/'],
     ['C:\\work', 'C:\\work', ''],
-  ]) assert.equal(screen(text, home), want);
+  ];
+  assert.deepEqual(cases.map(([text, , home = windows]) => [text, screen(text, home)]), cases.map(([text, want]) => [text, want]));
+});
+
+// Measured in processor time, which a busy computer does not add to.
+test('a long line takes no longer than its length asks for', () => {
+  const seconds = (run) => { const from = process.cpuUsage(); run(); const { user, system } = process.cpuUsage(from); return (user + system) / 1e6; };
+  const cut = () => {
+    const work = new WorkAfterQuestions({ kind: 'questions', before: { stdout: Buffer.alloc(0), stderr: Buffer.alloc(0) }, refused: [BEGIN], home: '/home/person' });
+    // The last space stands just before the cut, so nearly all of the line is one word before it.
+    work.stdout(Buffer.from(`${'x'.repeat(7980)} ${'y'.repeat(1500)}\n`.repeat(200)));
+    work.stderr(Buffer.from(`FAIL: ${'x'.repeat(7980)} ${'y'.repeat(1500)}\n`.repeat(100)));
+    return work.end(1, null).failure.details;
+  };
+  assert.match(cut(), /^Reason: x{7980} \[cut\]\n/);
+  const slow = [['300 lines with a word of 7,980 letters, cut', cut]];
+  for (const part of ['a://', 'http://a:b@', 'b@', 'token-', 'pass-', 'bypass_', 'token ', 'token=', 'token="', 'token\\"', '--token-', '-u a', '-u a:', '?sig=', 'passphrase', '-----BEGIN A PRIVATE KEY', 'eyJaaaaaaaa.', 'C:\\Users\\', 'bearer ', '\\', '"', ' ']) {
+    slow.push([`"${part}" over and over`, () => screen(`token${part.repeat(8000 / part.length)}\n`.repeat(20), 'C:\\Users\\Some One')]);
+  }
+  const over = slow.map(([name, run]) => [name, seconds(run)]).filter(([, took]) => took > 3);
+  assert.deepEqual(over, []);
 });
 
 test('the words a step used never choose how setup ends', () => {
@@ -259,6 +330,8 @@ test('the words a step used never choose how setup ends', () => {
     [new Error('bridge check failed with exit code 1: --scope must be one of user, project'), 1, 'FAIL: bridge check', asks],
     [new SetupStepError('A setup step failed.', 'Reason: Setup question bank requires an answer'), 1, 'FAIL: A setup step failed.\nReason: Setup question bank requires', asks],
     [new Error('the file is locked'), 1, 'FAIL: the file is locked', asks],
+    [new Error('bridge check failed\n--scope must be one of user, project'), 1, 'FAIL: bridge check', asks],
+    [new Error(NOT_READ), 1, `FAIL: ${NOT_READ}`, asks],
   ]) {
     const [code, text] = end(error);
     assert.equal(code, status, text);
