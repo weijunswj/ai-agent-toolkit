@@ -349,8 +349,8 @@ test('a time limit that is no whole number still reads, and a rules read that fa
 
 // The same through the real read: the hook as a command, from a Toolkit copy whose rules file is broken in turn. That
 // read gives nothing for a file it cannot read and never throws, so the stand-in above, which throws, did not show it.
-// Each case: [the right answer, what the code before this change answered, how to ask].
-test('a chat owed the governed rules is told when its Toolkit copy cannot read them, and no other chat is', () => {
+// Each case: [the right answer, what Toolkit 3.349.2 answered, how to ask].
+test('a chat owed the governed rules is told when its Toolkit copy cannot read them, and no other chat is', t => {
   const base = tmp('same-chat-unread-');
   const copy = path.join(base, 'toolkit');
   for (const rel of ['repo/scripts', 'repo/contracts', 'skills', 'package.json']) fs.cpSync(path.join(ROOT, rel), path.join(copy, rel), { recursive: true, filter: source => path.basename(source) !== 'node_modules' });
@@ -365,6 +365,21 @@ test('a chat owed the governed rules is told when its Toolkit copy cannot read t
   const otherEnds = good.includes('\r\n') ? good.replace(/\r\n/g, '\n') : good.replace(/\n/g, '\r\n');
   const zeros = count => '\0'.repeat(count);
   const folder = () => { fs.rmSync(rulesFile); fs.mkdirSync(rulesFile); };
+  const both = (...broken) => () => broken.forEach(breaks => breaks());
+  const zeroed = file => () => fs.writeFileSync(file, Buffer.alloc(fs.statSync(file).size));
+  // The file that reads the rules, and the one that speaks when the check cannot load.
+  const [reader, notice] = ['toolkit-governed-rules-file.cjs', 'toolkit-governance-unavailable.cjs'].map(name => path.join(copy, 'repo', 'scripts', name));
+  whole.push(...[reader, notice].map(file => [file, fs.readFileSync(file)]));
+  // A rules file that is there and cannot be opened, as Windows refuses one another program holds: every read of it, in
+  // this process and in a started one, fails with `code`.
+  const holder = path.join(base, 'holder.cjs');
+  fs.writeFileSync(holder, "const fs = require('node:fs'); const read = fs.readFileSync; fs.readFileSync = (file, ...more) => { if (process.env.HELD_CODE && String(file).endsWith('toolkit-governed-rules.md')) throw Object.assign(new Error('held'), { code: process.env.HELD_CODE }); return read(file, ...more); };");
+  const read = fs.readFileSync;
+  require(holder);
+  t.after(() => { fs.readFileSync = read; delete process.env.HELD_CODE; });
+  const held = (code = 'EBUSY') => () => { process.env.HELD_CODE = code; };
+  // An update of Toolkit that is still running.
+  const updating = home => () => { const file = path.join(home, '.ai-agent-toolkit', 'update.tree-moving'); fs.writeFileSync(file, JSON.stringify({ pid: process.pid, started_at: new Date().toISOString() })); };
   const copied = require(script);
   const place = (name, setUp) => {
     const home = path.join(base, `home-${name}`);
@@ -377,17 +392,19 @@ test('a chat owed the governed rules is told when its Toolkit copy cannot read t
   };
   let chats = 0;
   // One new chat. Each of its messages (or starts) finds the copy whole but for what `broken` does. A start runs as a
-  // command and a message in this process, each with the copy's own modules.
+  // command, and a message in this process or, for a broken module, as a command too: each with the copy's own modules.
   const chat = ({ repo, home, env }, ...messages) => {
     const id = `unread-${chats += 1}`;
     return messages.map(([broken, source]) => {
+      delete process.env.HELD_CODE;
+      fs.rmSync(path.join(home, '.ai-agent-toolkit', 'update.tree-moving'), { force: true });
       for (const [file, bytes] of whole) { fs.rmSync(file, { recursive: true, force: true }); fs.writeFileSync(file, bytes); }
       broken();
-      const event = source ? 'SessionStart' : 'UserPromptSubmit';
-      const input = { cwd: repo, session_id: id, hook_event_name: event, ...(source ? { source } : { prompt: 'x' }) };
+      const event = source && source !== 'command' ? 'SessionStart' : 'UserPromptSubmit';
+      const input = { cwd: repo, session_id: id, hook_event_name: event, ...(event === 'SessionStart' ? { source } : { prompt: 'x' }) };
       let text;
       if (source) {
-        const result = spawnSync(process.execPath, [script, '--event', event], { input: JSON.stringify(input), env, encoding: 'utf8', windowsHide: true, timeout: 60000 });
+        const result = spawnSync(process.execPath, ['--require', holder, script, '--event', event], { input: JSON.stringify(input), env: { ...env, ...(process.env.HELD_CODE ? { HELD_CODE: process.env.HELD_CODE } : {}) }, encoding: 'utf8', windowsHide: true, timeout: 60000 });
         assert.equal(result.status, 0, result.stderr);
         text = pack.hookContext('claude', event, result);
       } else text = copied.respond(event, input, { environment: env, userHome: home, registryOptions: { userHome: home, stateDirectory: path.join(home, '.ai-agent-toolkit', 'user-state'), testOnly: true } }).hookSpecificOutput?.additionalContext || '';
@@ -395,8 +412,11 @@ test('a chat owed the governed rules is told when its Toolkit copy cannot read t
       return [
         rules && 'the rules',
         !rules && text.includes('these replace any TOOLKIT-GOVERNED-RULES block') && 'empty rules',
-        text.includes(rulesFile) && text.includes('reading them failed') && 'the file\'s name',
+        text.includes(rulesFile) && 'the file\'s name',
+        text.includes('could not be opened just now') && 'not opened',
         text.includes('Run `setup toolkit`') && 'the repair',
+        !rules && text.includes('hold programme records') && 'the hold',
+        text.includes('the prompt check failed') && 'the check failed',
         text.includes('adds to the first message') && 'rules to come',
       ].filter(Boolean).join(', ') || 'nothing';
     }).join('; ');
@@ -404,11 +424,13 @@ test('a chat owed the governed rules is told when its Toolkit copy cannot read t
   const on = place('on', () => {});
   const off = place('off', (repo, home) => support.recordMerged(repo, { home, text: JSON.stringify({ ...JSON.parse(fs.readFileSync(path.join(repo, '.github', 'toolkit-programme.json'), 'utf8')), governance: 'disabled' }) }));
   const unchecked = place('unchecked', (repo, home) => fs.rmSync(path.join(home, '.ai-agent-toolkit'), { recursive: true, force: true }));
-  const TOLD = 'the file\'s name, the repair';
+  const TOLD = 'the repair, the hold';
+  const NAMED = 'the file\'s name, the repair, the hold';
+  const HELD = 'not opened, the hold';
   const rows = {
-    'first message: the file is gone, then back': [`${TOLD}; the rules; nothing`, 'nothing; the rules; nothing', () => chat(on, [gone(rulesFile)], [fine], [fine])],
-    'first message: the file is empty, then back': [`${TOLD}; the rules`, 'empty rules; the rules', () => chat(on, [holds('')], [fine])],
-    'first message: only blank lines in it': [TOLD, 'empty rules', () => chat(on, [holds(' \r\n\n')])],
+    'first message: the file is gone, then back': [`${TOLD}; the rules; nothing`, 'the file\'s name, the repair, the hold; the rules; nothing', () => chat(on, [gone(rulesFile)], [fine], [fine])],
+    'first message: the file is empty, then back': [`${TOLD}; the rules`, 'the file\'s name, the repair, the hold; the rules', () => chat(on, [holds('')], [fine])],
+    'first message: only blank lines in it': [TOLD, 'the file\'s name, the repair, the hold', () => chat(on, [holds(' \r\n\n')])],
     'first message: zero bytes in place of all of it, then back': [`${TOLD}; the rules`, 'empty rules; the rules', () => chat(on, [holds(zeros(5000))], [fine])],
     'first message: zero bytes in place of its end': [TOLD, 'the rules', () => chat(on, [holds(good.slice(0, 4096) + zeros(good.length - 4096))])],
     'first message: zero bytes in the middle': [TOLD, 'the rules', () => chat(on, [holds(good.slice(0, 1000) + zeros(512) + good.slice(1512))])],
@@ -416,19 +438,46 @@ test('a chat owed the governed rules is told when its Toolkit copy cannot read t
     'first message: zero bytes, twice': [`${TOLD}; ${TOLD}`, 'empty rules; nothing', () => chat(on, [holds(zeros(9))], [holds(zeros(9))])],
     'first message: cut short, which reads as whole': ['the rules', 'the rules', () => chat(on, [holds(good.slice(0, 4096))])],
     'first message: good rules with the line ends of the other system': ['the rules; nothing', 'the rules; nothing', () => chat(on, [holds(otherEnds)], [fine])],
-    'first message: a folder has its name': [TOLD, 'nothing', () => chat(on, [folder])],
-    'first message: the version file is gone': [TOLD, 'nothing', () => chat(on, [gone(versionFile)])],
-    'chat start: there, then gone at the message': [`rules to come; ${TOLD}`, 'rules to come; nothing', () => chat(on, [fine, 'startup'], [gone(rulesFile)])],
-    'chat start: gone, and at the message': [`the repair; ${TOLD}`, 'the repair; nothing', () => chat(on, [gone(rulesFile), 'startup'], [gone(rulesFile)])],
-    'chat start: empty': ['the repair', 'rules to come', () => chat(on, [holds(''), 'startup'])],
-    'chat start: zero bytes': ['the repair', 'rules to come', () => chat(on, [holds(zeros(5000)), 'startup'])],
-    'compaction: zero bytes, then back at the message': ['the repair; the rules', 'empty rules; the rules', () => chat(on, [holds(zeros(5000)), 'compact'], [fine])],
-    'compaction: gone, then back at the message': ['the repair; the rules', 'the repair; the rules', () => chat(on, [gone(rulesFile), 'compact'], [fine])],
-    'compaction: empty': ['the repair', 'empty rules', () => chat(on, [holds(''), 'compact'])],
+    'first message: a folder has its name': [TOLD, 'the file\'s name, the repair, the hold', () => chat(on, [folder])],
+    'first message: the version file is gone': [NAMED, 'the file\'s name, the repair, the hold', () => chat(on, [gone(versionFile)])],
+    'chat start: there, then gone at the message': [`rules to come; ${TOLD}`, 'rules to come; the file\'s name, the repair, the hold', () => chat(on, [fine, 'startup'], [gone(rulesFile)])],
+    'chat start: gone, and at the message': [`${TOLD}; ${TOLD}`, 'the repair, the hold; the file\'s name, the repair, the hold', () => chat(on, [gone(rulesFile), 'startup'], [gone(rulesFile)])],
+    'chat start: empty': [TOLD, 'the repair, the hold', () => chat(on, [holds(''), 'startup'])],
+    'chat start: zero bytes': [TOLD, 'rules to come', () => chat(on, [holds(zeros(5000)), 'startup'])],
+    'compaction: zero bytes, then back at the message': [`${TOLD}; the rules`, 'empty rules; the rules', () => chat(on, [holds(zeros(5000)), 'compact'], [fine])],
+    'compaction: gone, then back at the message': [`${TOLD}; the rules`, 'the repair, the hold; the rules', () => chat(on, [gone(rulesFile), 'compact'], [fine])],
+    'compaction: empty': [TOLD, 'the repair, the hold', () => chat(on, [holds(''), 'compact'])],
     'a chat that has the rules: gone, then back': ['the rules; nothing; nothing', 'the rules; nothing; nothing', () => chat(on, [fine], [gone(rulesFile)], [fine])],
-    'a chat that has the rules: empty, then back': ['the rules; nothing; nothing', 'the rules; empty rules; the rules', () => chat(on, [fine], [holds('')], [fine])],
+    'a chat that has the rules: empty, then back': ['the rules; nothing; nothing', 'the rules; nothing; nothing', () => chat(on, [fine], [holds('')], [fine])],
     'a chat that has the rules: zero bytes, then back': ['the rules; nothing; nothing', 'the rules; empty rules; the rules', () => chat(on, [fine], [holds(zeros(5000))], [fine])],
     'a chat that has the rules: zero bytes at the end, then back': ['the rules; nothing; nothing', 'the rules; the rules; the rules', () => chat(on, [fine], [holds(good.slice(0, 4096) + zeros(900))], [fine])],
+    'first message: held, then let go': [`${HELD}; the rules`, 'the file\'s name, the repair, the hold; the rules', () => chat(on, [held()], [fine])],
+    'first message: held twice': [`${HELD}; ${HELD}`, 'the file\'s name, the repair, the hold; the file\'s name, the repair, the hold', () => chat(on, [held()], [held()])],
+    'first message: held, then damaged': [`${HELD}; ${TOLD}`, 'the file\'s name, the repair, the hold; empty rules', () => chat(on, [held()], [holds(zeros(9))])],
+    'first message: no right to open it': [HELD, 'the file\'s name, the repair, the hold', () => chat(on, [held('EACCES')])],
+    'first message: too many files open': [HELD, 'the file\'s name, the repair, the hold', () => chat(on, [held('EMFILE')])],
+    'first message: held, the version file gone': [HELD, 'the file\'s name, the repair, the hold', () => chat(on, [both(held(), gone(versionFile))])],
+    'first message: the version file of zero bytes, the rules whole': [NAMED, 'the file\'s name, the repair, the hold', () => chat(on, [zeroed(versionFile)])],
+    'first message: damaged, the version file too': [TOLD, 'the file\'s name, the repair, the hold', () => chat(on, [both(holds(zeros(9)), zeroed(versionFile))])],
+    'first message: a good start, zero bytes behind it, then back': [`${TOLD}; the rules`, 'the rules; the rules', () => chat(on, [holds(good.slice(0, 4096) + zeros(9))], [fine])],
+    'chat start: held, and let go at the message': [`${HELD}; the rules`, 'the repair, the hold; the rules', () => chat(on, [held(), 'startup'], [fine])],
+    'chat start: held after a resume': [HELD, 'the repair, the hold', () => chat(on, [held('EPERM'), 'resume'])],
+    'compaction: held, then let go': [`${HELD}; the rules`, 'the repair, the hold; the rules', () => chat(on, [held(), 'compact'], [fine])],
+    'a chat that has the rules: held, then let go': ['the rules; nothing; nothing', 'the rules; nothing; nothing', () => chat(on, [fine], [held()], [fine])],
+    'not owed: held, governance off': ['nothing', 'nothing', () => chat(off, [held()])],
+    'an update still running: the file is whole': ['the file\'s name; the rules', 'the file\'s name; the rules', () => chat(on, [updating(on.home)], [fine])],
+    'an update still running: the file is gone': ['the hold; the rules', 'the file\'s name; the rules', () => chat(on, [both(updating(on.home), gone(rulesFile))], [fine])],
+    'an update still running: zero bytes at its end': ['the hold', 'the file\'s name', () => chat(on, [both(updating(on.home), holds(good.slice(0, 4096) + zeros(9)))])],
+    'an update still running: held': [HELD, 'the file\'s name', () => chat(on, [both(updating(on.home), held())])],
+    'the reader is gone: start, message, then back': [`${TOLD}; ${TOLD}; the rules`, 'has no such file', () => chat(on, [gone(reader), 'startup'], [gone(reader), 'command'], [fine])],
+    'the reader is empty: message': [TOLD, 'has no such file', () => chat(on, [() => fs.writeFileSync(reader, ''), 'command'])],
+    'the reader is cut in half: start and message': [`${TOLD}; ${TOLD}`, 'has no such file', () => { const cut = () => fs.writeFileSync(reader, fs.readFileSync(reader).subarray(0, 2000)); return chat(on, [cut, 'startup'], [cut, 'command']); }],
+    'the reader and the rules file damaged: message': [TOLD, 'has no such file', () => chat(on, [both(zeroed(reader), holds(zeros(9))), 'command'])],
+    'the reader damaged, in a chat that has the rules': ['the rules; nothing', 'has no such file', () => chat(on, [fine], [zeroed(reader), 'command'])],
+    'the reader damaged, governance off': ['nothing', 'has no such file', () => chat(off, [zeroed(reader), 'command'])],
+    'the notice damaged, the rules file too: message': [TOLD, 'empty rules', () => chat(on, [both(zeroed(notice), holds(zeros(9))), 'command'])],
+    'the notice and the reader damaged: start': [TOLD, 'has no such file', () => chat(on, [both(zeroed(notice), zeroed(reader)), 'startup'])],
+    'the notice gone: message': ['the rules', 'the rules', () => chat(on, [gone(notice), 'command'])],
     'not owed: governance off': ['nothing; nothing; nothing', 'nothing; nothing; nothing', () => chat(off, [gone(rulesFile)], [holds('')], [holds(zeros(9))])],
     'not owed: a state that could not be checked': ['nothing; nothing; nothing', 'nothing; nothing; nothing', () => chat(unchecked, [gone(rulesFile)], [holds('')], [holds(zeros(9))])],
   };

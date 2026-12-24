@@ -720,11 +720,15 @@ test('status says a governed rules file it cannot read is broken, with the repai
     const json = JSON.parse((await run(ctx, ['status', '--json'])).out);
     const lines = text.out.split('\n').filter(line => line.startsWith('Governed rules: '));
     assert.equal(lines.length, 1, text.out);
-    const told = lines[0] === 'Governed rules: the governed rules file of this Toolkit copy cannot be read (it is missing, empty or damaged). Run `setup toolkit` to repair the plugin; until then hold programme records, gate admission and finality.';
+    const told = {
+      'Governed rules: the governed rules file of this Toolkit copy cannot be read (it is missing, empty or damaged). Run `setup toolkit` to repair the plugin; until then hold programme records, gate admission and finality.': ['cannot be read', 'damaged'],
+      'Governed rules: the governed rules file of this Toolkit copy could not be opened just now, as when another program is using it. Try again in a moment, and hold programme records, gate admission and finality until it can be read. If it stays so, run `setup toolkit`.': ['not opened', 'not opened'],
+      'Governed rules: this Toolkit copy could not check its governed rules file. Run `setup toolkit` to repair the plugin; until then hold programme records, gate admission and finality.': ['not checked', 'not checked'],
+    }[lines[0]];
     if (told) assert.doesNotMatch(text.out, /toolkit-governed-rules\.md/);
     else assert.ok(lines[0].endsWith('where no hook ran, read this file.'), lines[0]);
-    assert.deepEqual([json.governed_rules === undefined, json.governed_rules_unreadable], told ? [true, true] : [false, undefined], 'a JSON reader is told the same');
-    return told ? 'cannot be read' : path.resolve(json.governed_rules) === ownFile ? 'read this copy\'s own' : 'read it';
+    assert.deepEqual([json.governed_rules === undefined, json.governed_rules_unreadable], told ? [true, told[1]] : [false, undefined], 'a JSON reader is told the same');
+    return told ? told[0] : path.resolve(json.governed_rules) === ownFile ? 'read this copy\'s own' : 'read it';
   };
   const answers = {};
   const read = fs.readFileSync, exists = fs.existsSync;
@@ -757,5 +761,21 @@ test('status says a governed rules file it cannot read is broken, with the repai
     if (holds !== null && holds !== 'folder') fs.writeFileSync(file, holds);
     answers[what] = await said();
   }
-  assert.deepEqual(answers, { 'no managed checkout, this copy\'s own file missing': 'cannot be read', ...Object.fromEntries(Object.entries(rows).map(([what, [, right]]) => [what, right])) });
+  // A good file that cannot be opened, as while another program holds it; then the same file let go.
+  for (const code of ['EBUSY', 'EPERM', 'EACCES', 'EMFILE']) {
+    const held = t.mock.method(fs, 'readFileSync', (name, ...more) => { if (path.resolve(String(name)) === path.resolve(file)) throw Object.assign(new Error('held'), { code }); return read(name, ...more); });
+    answers[`good, and it cannot be opened (${code}) (main: read it)`] = await said();
+    held.mock.restore();
+  }
+  answers['good, and let go again'] = await said();
+  // The file that reads the rules is damaged: the rest of the status still comes.
+  const reader = require.resolve('../scripts/toolkit-governed-rules-file.cjs');
+  require(reader);
+  const loaded = require.cache[reader];
+  t.after(() => { require.cache[reader] = loaded; });
+  require.cache[reader] = { ...loaded, exports: {} };
+  answers['good, and the file that reads it is empty'] = await said();
+  require.cache[reader] = loaded;
+  assert.deepEqual(answers, { 'no managed checkout, this copy\'s own file missing': 'cannot be read', ...Object.fromEntries(Object.entries(rows).map(([what, [, right]]) => [what, right])),
+    ...Object.fromEntries(['EBUSY', 'EPERM', 'EACCES', 'EMFILE'].map(code => [`good, and it cannot be opened (${code}) (main: read it)`, 'not opened'])), 'good, and let go again': 'read it', 'good, and the file that reads it is empty': 'not checked' });
 });

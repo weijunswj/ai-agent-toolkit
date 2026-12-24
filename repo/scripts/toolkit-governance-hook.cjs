@@ -512,8 +512,8 @@ function messageRules(input, gate, options, room, states) {
 }
 
 // The rules for a chat that has none on record, in an ENABLED repository. When they cannot come with this
-// message (Toolkit's files are being updated, reading them failed, or no room is left), one line names their
-// file instead, and the next message tries again. The record is saved once the answer is printed
+// message (Toolkit's files are being updated, reading them failed, or no room is left), one line says what to
+// do instead (stepWithoutRules), and the next message tries again. The record is saved once the answer is printed
 // (options.afterAnswer): an answer the host cut off was never given.
 function firstRules(input, gate, options, room, states) {
   const state = states.last || states.read(input.cwd);
@@ -529,7 +529,7 @@ function firstRules(input, gate, options, room, states) {
     return text;
   }
   const why = read.failed ? 'reading them failed' : read.steady ? 'there was no room for them in this message' : "an update was still writing Toolkit's files";
-  const line = `Toolkit governance: ENABLED for this repository, but the Toolkit-governed rules could not be added here (${why}). Read ${require('./toolkit-governance-unavailable.cjs').RULES_FILE} now and follow it.${read.failed ? ' If you cannot read it either, hold programme records, gate admission and finality. Run `setup toolkit` to repair the plugin.' : ''}`;
+  const line = `Toolkit governance: ENABLED for this repository, but the Toolkit-governed rules could not be added here (${why}). ${gate.stepWithoutRules(Boolean(read.failed))}`;
   return Buffer.byteLength(line, 'utf8') <= room ? line : null;
 }
 
