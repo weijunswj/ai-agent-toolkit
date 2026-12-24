@@ -89,6 +89,12 @@ const PLACES = {
     ['pppp pppp', 'pppp rrrp', "gh \"iss\"\\ue close 1 -R o/r"],
     ['pppp pppp', 'pppp rrrp', "cd C:\\me; gh issue 'cl'\\o'se' 1 -R o/r"],
   ],
+  "what bash pipes to iex runs nowhere": [
+    ['rrrr pppp', 'rrrr rrrr', "echo \"'X' | iex\" | pwsh -"],
+    ['rrrr pppp', 'rrrr rrrr', "echo 'X' | iex; echo 'X' | sh"],
+    ['rrrr pppp', 'rrrr rrrr', "pwsh <<'A'\n'X' | iex\nA"],
+    ['pppp rrrr', 'pppp rrrr', "pwsh -c \"Write-Output {X} | Out-String | iex\""],
+  ],
   "a cmdlet runs nothing in bash": [
     ['pppp pppp', 'prrp prrp', "Ssh-Keygen -N ''\n$p = \"C:\\a\\\"\n<#\nit's\n#>\n$b = @'\nX\n'@"],
     ['pppp pppp', 'prrp prrp', "Get-Item a\nStart-Ssh-Agent -N ''\n$p = \"C:\\a\\\"\n<#\nit's\n#>\n$b = @'\nX\n'@"],
@@ -168,7 +174,7 @@ test('break list: a commit signed by an agent, in the same forms, is refused', (
 // Each row's own forms, asked of both checks at once: whatever one refuses the other does.
 test('what is piped into a shell is read alike by both checks', t => {
   const ctx = context(t);
-  const forms = ["echo 'X' | sh", "printf '%s' 'X' | bash -s", "echo 'X' | tee >(sh)", "echo 'X' | (true; sh)", "echo 'X' | sudo bash", "'X' | iex", "Write-Output 'X' | Out-String | iex", "echo 'cd /tmp; X' | sh", "echo 'X' | bash /dev/stdin", "'X' | % { iex -Command $_ }"];
+  const forms = ["echo 'X' | sh", "printf '%s' 'X' | bash -s", "echo 'X' | tee >(sh)", "echo 'X' | (true; sh)", "echo 'X' | sudo bash", "echo 'cd /tmp; X' | sh", "echo 'X' | bash /dev/stdin", "'X' | % { iex -Command $_ }"];
   for (const form of forms) assert.deepEqual([form, closes(form.replaceAll('X', CLOSE))], [form, held(ctx, form.replaceAll('X', LAUNCH))]);
 });
 test('a close that may go ahead is asked about once, and passes in the same forms', () => {
@@ -215,6 +221,12 @@ test('a Windows path keeps its backslashes', t => {
   const { repo } = context(t); const body = path.join(repo, 'body.md'); fs.writeFileSync(body, 'Plain text.\n');
   const commands = [`gh pr edit 5 --body-file ${body}`, `gh pr create --title x --body-file ${body}`, `cd ${repo}; gh pr edit 5 --body-file ${body}`, 'cd C:\\repos\\api; gh pr view 5', 'gh pr view 5 > src\\pr'];
   assert.deepEqual(commands.map(command => [command, closes(command, GUARDS[1])]).filter(([, answer]) => answer !== 'pppp'), []);
+});
+// Bash has no iex, so the closing check passes what Claude's Bash tool pipes to one, as two older rows say; the launch check refuses it all the same.
+test('a close piped to iex passes in bash alone', t => {
+  const ctx = context(t);
+  for (const form of ["'X' | iex", "Write-Output 'X' | Out-String | iex", "echo 'X' | Invoke-Expression"]) assert.deepEqual([form, closes(form.replaceAll('X', CLOSE)), held(ctx, form.replaceAll('X', LAUNCH))], [form, 'prrr', 'rrrr']);
+  assert.equal(closes('Write-Output {X} | Out-String | iex'.replace('X', CLOSE)), 'prrr');
 });
 // A PowerShell text with an odd quote bash never sees the end of, whatever cmdlet stands before it, only writes the text in its here-string.
 const CMDLETS = [

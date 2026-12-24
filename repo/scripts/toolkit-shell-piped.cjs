@@ -41,6 +41,8 @@ function readsStdin(words) {
   }
   return true;
 }
+// PowerShell's own command for running a text, which bash has none of (`inBash`, below).
+const ONLY_POWERSHELL = /^(?:iex|invoke-expression)$/;
 const PRINTS_WORDS = /^(?:echo|printf|write-output|write-host)$/i;
 // The scripts a command prints into a shell (`echo 'claude -p x' | bash`), past the programs between them, one a
 // program writes to (`tee >(bash)`) among them: each printed word, since printf's first is its format, and all of
@@ -53,7 +55,7 @@ function runsVariable({ words: [first = '', second = ''], powershell, psLike, ca
   if (psLike && (first === '.' ? RUNS_VARIABLE.test(second) : first.startsWith('.') && RUNS_VARIABLE.test(first.slice(1)))) return true;
   return RUNS_VARIABLE.test(first) && (called || !(powershell || fed?.loop));
 }
-function pipedScripts(commands) {
+function pipedScripts(commands, inBash = false) {
   const scripts = []; let printed = []; let given = [];
   // What each group is given ({ list, from }: what was printed to it, and the group whose input goes on to it), taken once; and
   // the group whose own input the pipeline under way hands on.
@@ -66,7 +68,7 @@ function pipedScripts(commands) {
     const input = inputs.get(fed);
     // A second program tee writes to (`tee >(cat) >(sh)`) is given what the first was.
     if (opens && !printed.length) printed = [...given];
-    if (readsStdin(words)) { for (const script of printed) scripts.push(script); printed = []; take(carried); take(input); }
+    if (readsStdin(words) && !(inBash && command.psLike === false && ONLY_POWERSHELL.test(lastPart(words[0])))) { for (const script of printed) scripts.push(script); printed = []; take(carried); take(input); }
     else if (input && runsVariable(command)) take(input);
     if (opens) given = [...printed];
     if (!pipes && !opens) { printed = []; carried = null; continue; }
@@ -87,9 +89,10 @@ const watched = commands => commands.filter(({ words }) => lastPart(words[0]) ==
 // `read(text, { settled, waits, moves })` gives the commands of one reading, or null; `waits` says bash runs none of the call's own documents
 // (bashWaits), which is said of no script in it, and `moves` that what runs the script changed folder first. Gives { text, commands, outer,
 // scripts }: `outer` holds the commands around a printed script (none for the call's own text), and a check may add to `scripts` a text it
-// finds one of the commands to run.
+// finds one of the commands to run. `inBash` says bash runs the call's own text, so what that text pipes to iex runs nowhere: the closing check
+// lets it pass, while the launch check refuses it all the same. What runs a printed script or a document is not told, so there iex counts for both.
 const MOST_PRINTED_DEPTH = 4;
-function* textsRun(texts, shell, read, waits = false) {
+function* textsRun(texts, shell, read, { waits = false, inBash = false } = {}) {
   const queue = [...new Set(texts)].map(text => ({ text, depth: 0, outer: [], moves: false })); const seen = new Set();
   for (const { text, depth, outer, moves } of queue) {
     for (const settled of ['', ...settledReadings(text, shell)]) {
@@ -99,7 +102,7 @@ function* textsRun(texts, shell, read, waits = false) {
       // Built once for all the scripts of a reading, and for none where there is none, so many scripts cost no more than their length.
       let around = null;
       const moved = moves || (commands || []).some(command => command.movesTarget);
-      for (const script of [...scripts, ...pipedScripts(commands || []), ...watched(commands || [])]) {
+      for (const script of [...scripts, ...pipedScripts(commands || [], inBash && depth === 0), ...watched(commands || [])]) {
         const key = `${moved} ${script}`; if (seen.has(key)) continue;
         around ??= [...outer, ...(commands || [])];
         seen.add(key); queue.push({ text: script, depth: depth + 1, outer: around, moves: moved });

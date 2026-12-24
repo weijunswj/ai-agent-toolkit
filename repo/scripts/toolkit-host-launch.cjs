@@ -144,7 +144,7 @@ class HostLaunches {
   // Gives 'document' for a launch in a document's text, true for any other, else false.
   starts(text, shell, read = this.reader(shell), waits = false) {
     const pieces = new Map();
-    for (const { text: one, commands, scripts } of textsRun([text], shell, read, waits)) {
+    for (const { text: one, commands, scripts } of textsRun([text], shell, read, { waits })) {
       if (!pieces.has(one)) pieces.set(one, quotedPieces(one));
       const quoted = pieces.get(one);
       const started = (commands || []).find(command => startsHost(this.segmentOf(command), quoted, scripts) || startsHost(command.words, quoted, scripts));
