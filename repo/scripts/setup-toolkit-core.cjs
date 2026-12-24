@@ -29,6 +29,7 @@ const { defineCodexSetup } = require('./setup-core-codex.cjs');
 const { defineClaudeSetup, claudeSettingKey, CLAUDE_SETTING_KEYS } = require('./setup-core-claude.cjs');
 const { userStateDirectory } = require('./toolkit-user-state.cjs');
 const updateMarker = require('./toolkit-update-marker.cjs');
+const { WorkAfterQuestions, reportSetupError } = require('./setup-after-questions.cjs');
 const {
   wizardChoice, resolvedQuestion, choiceValues, selectedChoice, spreadsheetChoiceReference,
   questionBankApprovalPayload, questionBankSemanticIdentity, withPresentationMetadata, ensurePresentationMetadata,
@@ -886,12 +887,10 @@ async function runManagedQuestionBankChild(managedScript, managedRoot, argv, opt
     let stdout = Buffer.alloc(0);
     let stderr = Buffer.alloc(0);
     let control = Buffer.alloc(0);
-    let forwarded = false;
-    let forwardOffset = 0;
+    let after = null; // the work after the questions, once this parent has shown them
     let timedOut = false;
     let earlyClassification = '';
     let settled = false;
-    let refreshKept = false;
     const refreshRun = argv.includes('--refresh');
     let stdinBytes = 0;
     let stdinPausedForBackpressure = false;
@@ -910,14 +909,21 @@ async function runManagedQuestionBankChild(managedScript, managedRoot, argv, opt
     const onStdinData = (chunk) => {
       const bytes = Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk);
       stdinBytes += bytes.length;
-      if (stdinBytes > MANAGED_STDIN_MAX_BYTES) return failEarly('stdin-input-too-large');
+      // After the questions the child may be writing: it refuses too long an answer itself.
+      if (!after && stdinBytes > MANAGED_STDIN_MAX_BYTES) return failEarly('stdin-input-too-large');
       if (!child.stdin.write(bytes) && typeof stdinSource.pause === 'function') {
         stdinPausedForBackpressure = true;
         stdinSource.pause();
       }
     };
     const onStdinEnd = () => child.stdin.end();
-    const onStdinError = () => failEarly('stdin-transport-failure');
+    const onStdinError = () => {
+      if (!after) return failEarly('stdin-transport-failure');
+      // Never stop a child that may be writing, and never let half an answer pass as a whole one: a child
+      // still reading its answer refuses more input than its limit.
+      after.inputBroke();
+      child.stdin.end(Buffer.alloc(MANAGED_STDIN_MAX_BYTES + 1, '\n'));
+    };
     if (hasStdinInput) {
       const bytes = Buffer.isBuffer(options.stdinInput) ? options.stdinInput : Buffer.from(String(options.stdinInput || ''), 'utf8');
       if (bytes.length > MANAGED_STDIN_MAX_BYTES) failEarly('stdin-input-too-large');
@@ -936,7 +942,7 @@ async function runManagedQuestionBankChild(managedScript, managedRoot, argv, opt
     }
     if (pipeStdin) {
       child.stdin.on('error', () => {
-        if (!settled && !forwarded) failEarly('stdin-transport-failure');
+        if (!settled && !after) failEarly('stdin-transport-failure');
       });
     }
     child.stdio[4].on('error', () => {
@@ -944,9 +950,17 @@ async function runManagedQuestionBankChild(managedScript, managedRoot, argv, opt
       // child may consume the acknowledgement and close fd 4 before Node
       // reports the local pipe close. That post-forward close is not evidence
       // that acknowledgement delivery failed. Pre-forward pipe failure is.
-      if (!forwarded) failEarly('child-failure');
+      if (!after) failEarly('child-failure');
     });
 
+    // From here the child may write: no limit of the question stage stops it any more.
+    const goOn = (kind, shown, acknowledgement) => {
+      clearTimeout(timer);
+      after = new WorkAfterQuestions({ kind, before: { stdout, stderr }, refused: [QUESTION_BANK_BEGIN, QUESTION_BANK_COMPLETE] });
+      if (stdout.length > shown) process.stdout.write(stdout.subarray(shown));
+      stdout = stderr = null;
+      child.stdio[4].end(`${acknowledgement}\n`);
+    };
     // A silent refresh, or a setup with nothing to change, shows no bank: the child reports the kept answers
     // instead, and waits for this acknowledgement before any write, as it waits after a bank.
     const acknowledgeRefreshIfKept = () => {
@@ -961,15 +975,13 @@ async function runManagedQuestionBankChild(managedScript, managedRoot, argv, opt
         return true;
       }
       if (stdout.length) fs.writeSync(1, stdout);
-      forwarded = true;
-      clearTimeout(timer);
-      refreshKept = true;
-      forwardOffset = stdout.length;
-      child.stdio[4].end(`${refreshRun ? REFRESH_KEPT_ACKNOWLEDGEMENT : NOTHING_TO_CHANGE_ACKNOWLEDGEMENT}\n`);
+      if (refreshRun) goOn('refresh', stdout.length, REFRESH_KEPT_ACKNOWLEDGEMENT);
+      else goOn('nothing-to-change', stdout.length, NOTHING_TO_CHANGE_ACKNOWLEDGEMENT);
       return true;
     };
     const acknowledgeIfComplete = () => {
-      if (forwarded || !control.includes(0x0a)) return;
+      // A child being stopped gets no go-ahead, so what is said of it stays true: it wrote nothing.
+      if (after || timedOut || earlyClassification || !control.includes(0x0a)) return;
       if (acknowledgeRefreshIfKept()) return;
       const inspected = inspectManagedBankOutput(stdout, stderr, control);
       if (!inspected.ok) {
@@ -977,25 +989,26 @@ async function runManagedQuestionBankChild(managedScript, managedRoot, argv, opt
         return;
       }
       fs.writeSync(1, inspected.bank);
-      forwarded = true;
-      clearTimeout(timer);
-      forwardOffset = inspected.end;
-      child.stdio[4].end('question-bank-visible\n');
+      goOn('questions', inspected.end, 'question-bank-visible');
     };
     child.stdout.on('data', (chunk) => {
+      if (after) {
+        after.stdout(chunk);
+        process.stdout.write(chunk);
+        return;
+      }
       stdout = Buffer.concat([stdout, Buffer.from(chunk)]);
       if (stdout.length > MANAGED_STDOUT_MAX_BYTES) return failEarly('bank-payload-too-large');
-      if (forwarded) {
-        process.stdout.write(stdout.subarray(forwardOffset));
-        forwardOffset = stdout.length;
-      } else acknowledgeIfComplete();
+      acknowledgeIfComplete();
     });
     child.stderr.on('data', (chunk) => {
+      if (after) return after.stderr(chunk);
       stderr = Buffer.concat([stderr, Buffer.from(chunk)]);
       if (stderr.length > MANAGED_STDERR_MAX_BYTES) return failEarly('child-output-too-large');
       acknowledgeIfComplete();
     });
     child.stdio[3].on('data', (chunk) => {
+      if (after) return;
       control = Buffer.concat([control, Buffer.from(chunk)]);
       if (control.length > MANAGED_CONTROL_MAX_BYTES) return failEarly('control-receipt-too-large');
       if (!control.includes(0x0a)) return;
@@ -1009,6 +1022,7 @@ async function runManagedQuestionBankChild(managedScript, managedRoot, argv, opt
       try { child.kill(); } catch { /* child may already be gone */ }
     }, options.terminateAfterMs) : null;
     child.on('error', () => {
+      if (after) return; // it runs on, and its close says how it ended
       clearTimeout(timer);
       if (signalTimer) clearTimeout(signalTimer);
       stopStdinTransport();
@@ -1020,18 +1034,13 @@ async function runManagedQuestionBankChild(managedScript, managedRoot, argv, opt
       stopStdinTransport();
       if (settled) return;
       settled = true;
-      if (refreshKept) {
-        if (earlyClassification) return reject(new Error(managedFailureMessage(earlyClassification)));
-        if (signal) return reject(new Error(managedFailureMessage('signal')));
-        if (stdout.includes(QUESTION_BANK_BEGIN) || stdout.includes(QUESTION_BANK_COMPLETE)) return reject(new Error(managedFailureMessage('invalid-control-receipt')));
-        if (status !== 0 && status !== SETUP_ACTION_REQUIRED) return reject(new Error(managedFailureMessage('child-failure')));
-        return resolve(status);
+      if (after) {
+        const { failure, notes } = after.end(status, signal);
+        if (notes) process.stderr.write(notes);
+        return failure ? reject(failure) : resolve(status);
       }
       const inspected = inspectManagedBankOutput(stdout, stderr, control);
-      if (!forwarded && inspected.ok) {
-        fs.writeSync(1, inspected.bank);
-        forwarded = true;
-      }
+      if (inspected.ok) fs.writeSync(1, inspected.bank);
       if (timedOut) return reject(new Error(managedFailureMessage('timeout')));
       if (earlyClassification) return reject(new Error(managedFailureMessage(earlyClassification)));
       if (signal) return reject(new Error(managedFailureMessage('signal')));
@@ -4225,16 +4234,7 @@ if (require.main === module) {
     .then((code) => {
       process.exitCode = code;
     })
-    .catch((error) => {
-      if (/Setup question bank requires|must be one of|requires a path answer|requires a helper-count answer|require the exact approval answer|Selected helper setting remains unapplied/.test(error.message)) {
-        process.exitCode = SETUP_PAUSED_FOR_QUESTION_BANK;
-        console.error(`SETUP PAUSED: ${error.message}`);
-        console.error('Question bank pause is intentional. Ask the user for the missing setup answers; do not rerun with --yes-recommended unless the user explicitly requested recommended defaults.');
-      } else {
-        process.exitCode = 1;
-        console.error(`FAIL: ${error.message}`);
-      }
-    });
+    .catch((error) => { process.exitCode = reportSetupError(error); });
 }
 
 // Host lanes (setup-core-codex.cjs, setup-core-claude.cjs) receive the core helpers they use.
@@ -4317,6 +4317,7 @@ module.exports = {
   setupQuestionClaudeDocumentationSpecs,
   emitCompleteQuestionBank,
   runManagedQuestionBankChild,
+  reportSetupError,
   plannedQuestionBank,
   applySetupChoices,
   claudePluginInstallState,
