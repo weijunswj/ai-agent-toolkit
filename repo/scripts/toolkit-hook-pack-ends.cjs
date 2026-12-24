@@ -12,58 +12,49 @@ const CUT = 'its answer cut off';
 const ERROR_TEXT = 'only an error text, no answer';
 const UNKNOWN = 'no answer this host knows';
 const NO_REASON = 'a refusal with no reason';
-const OTHER_EVENT = 'an answer under another event\'s name';
+const OTHER_EVENT = 'an answer under another event\'s name, which this host acts on';
+const NEW_EVENT = 'an answer under an event name the pack does not know, which a newer version of this host may act on';
+const AS_TEXT = 'an answer this host hands the agent as plain text';
 const NO_TEXT = 'a refusal with nothing on its error output';
 const LATE = 'it says this computer ran out of time or memory';
 const UNSAID = 'its check failed without saying why, as one short of memory does';
 
 const isObject = value => value !== null && typeof value === 'object' && !Array.isArray(value);
-const isText = value => typeof value === 'string';
-const isFlag = value => typeof value === 'boolean';
-const among = (...known) => value => known.includes(value);
-// The fields of an answer, each with the values every host takes. Past any other field or value a host drops the field
-// or the whole answer, and may run the call.
-const FIELDS = { continue: isFlag, stopReason: isText, suppressOutput: isFlag, systemMessage: isText, decision: among('block', 'approve'), reason: isText, hookSpecificOutput: isObject };
-const EVENT_FIELDS = {
-  PreToolUse: { permissionDecision: among('allow', 'deny', 'ask'), permissionDecisionReason: isText, updatedInput: isObject, additionalContext: isText },
-  PermissionDenied: { retry: isFlag },
-};
-const holdsOnly = (value, fields) => Object.entries(value).every(([key, held]) => Object.hasOwn(fields, key) && fields[key](held));
-const knows = (output, event) => isObject(output) && holdsOnly(output, FIELDS) && (output.hookSpecificOutput === undefined
-  || (output.hookSpecificOutput.hookEventName === event && holdsOnly(output.hookSpecificOutput, { hookEventName: isText, ...(EVENT_FIELDS[event] || { additionalContext: isText }) })));
-const gaveNoReason = ({ decision, reason, hookSpecificOutput: own = {} }) => (decision === 'block' && !reason?.trim())
-  || (own.permissionDecision === 'deny' && !own.permissionDecisionReason?.trim());
 const parses = text => { try { JSON.parse(text); return true; } catch { return false; } };
-// What a host reads its own way: { trimmed(stdout), refuses(output, event), actsOnName(event name) }, from the host's own file.
+// How a host reads what a hook printed, from the host's own file: `trimmed(stdout)` and `parse(text)` give the value it
+// reads, `read(value, event)` what it does with it, { output, fault }, with a fault named as in FAULTS.
+// `takesText(event)` says whether it hands the agent text that is no answer, `refusesByCode(event, stderr)` whether exit
+// code 2 refuses the call, and `readsBesideCode` whether it then reads the answer too.
 const readingOf = host => require(path.join(__dirname, `toolkit-${host}-hook-answers.cjs`));
+const FAULTS = { unknown: UNKNOWN, 'no reason': NO_REASON, 'other event': OTHER_EVENT, 'new event': NEW_EVENT };
 
-// The one reading of what a hook printed, as its host reads it: { output, fault }. `output` is the answer as an object,
-// or null; `fault` is what makes it no whole answer, or null, and stands whatever decision the answer carries.
+// The one reading of what a hook printed, as its host reads it: { output, text, fault }. `output` is what the host acts
+// on, or null; `text` the plain text it hands the agent, or null; `fault` is what makes it no whole answer, or null, and
+// stands whatever decision the answer carries.
 function readAnswer(host, event, { status, stdout, stderr }) {
   const reading = readingOf(host);
+  const noText = status === 2 && !stderr.trim() ? NO_TEXT : null;
+  if (status === 2 && !reading.readsBesideCode) return { output: null, text: null, fault: noText };
   const text = reading.trimmed(stdout);
   let printed, whole = true;
-  try { printed = JSON.parse(text); } catch { whole = false; }
-  const output = isObject(printed) ? printed : null;
+  try { printed = reading.parse(text); } catch { whole = false; }
+  const answer = whole && isObject(printed) ? reading.read(printed, event) : { output: null, fault: 'unknown' };
+  const asText = reading.takesText(event) && text !== '' && !/^[[{]/.test(text);
   const fault = () => {
     // At exit code 0 a hook with nothing to say says nothing.
     if (!text) return status === 0 && stderr.trim() ? ERROR_TEXT : null;
-    // A session start's plain text goes to the agent as it stands. Toolkit's own starts with its name and ends its last
-    // line; one cut off exactly between two lines cannot be told from a whole one, so a row names the text it needs.
-    // Codex reads nothing behind a byte-order mark, so a whole answer there is one it does not know, and half of one is
-    // cut off like any other.
+    // A session start's plain text goes to the agent as it stands, and on some hosts a prompt's too. Toolkit's own
+    // starts with its name and ends its last line; one cut off exactly between two lines cannot be told from a whole
+    // one, so a row names the text it needs. A whole answer its host cannot read, behind a byte-order mark or with half
+    // of a character pair in it, is one it does not know, or plain text to it. Half of one is cut off like any other.
     const bare = text.replace(/^\uFEFF/, '');
-    if (event === 'SessionStart' && !/^[[{]/.test(bare)) return !/^Toolkit\b/.test(text) ? ERROR_TEXT : stdout.endsWith('\n') ? null : CUT;
+    if ((event === 'SessionStart' || asText) && !/^[[{]/.test(bare)) return !/^Toolkit\b/.test(text) ? ERROR_TEXT : stdout.endsWith('\n') ? null : CUT;
     if (!/^[[{]/.test(bare)) return ERROR_TEXT;
-    if (!whole) return bare !== text && parses(bare) ? UNKNOWN : CUT;
-    const taken = answer => knows(answer, event) && !reading.refuses(answer, event);
-    if (taken(output)) return gaveNoReason(output) ? NO_REASON : null;
-    const own = output?.hookSpecificOutput;
-    const renamed = isObject(own) && reading.actsOnName(own.hookEventName) ? { ...output, hookSpecificOutput: { ...own, hookEventName: event } } : null;
-    return renamed && taken(renamed) && !gaveNoReason(renamed) ? OTHER_EVENT : UNKNOWN;
+    if (!whole) return !parses(bare) ? CUT : asText ? AS_TEXT : UNKNOWN;
+    return answer.fault && FAULTS[answer.fault];
   };
   // A refusal by exit code 2 gives its reason on stderr. Without one a host may run the call.
-  return { output, fault: fault() || (status === 2 && !stderr.trim() ? NO_TEXT : null) };
+  return { output: answer.output, text: asText ? text : null, fault: fault() || noText };
 }
 
 // The signal an exit code stands for, or undefined: a shell reports a hook ended by signal N as 128 + N, and Git Bash
@@ -77,16 +68,20 @@ const endedByWindows = status => status >= 0xC0000000;
 // How a hook failed, as the pack names it behind the hook's own name, or null when it gave an answer or had nothing to say.
 function failureOf(result, event, host) {
   if (result.status === null) return result.signal ? `ended by signal ${result.signal}` : STOPPED;
-  if (result.status === 0 || result.status === 2) { const { fault } = readAnswer(host, event, result); return fault && `exit ${result.status}, ${fault}`; }
+  // Exit code 2 with a text, where its host takes no refusal by it, is a failure like any other exit code.
+  if (result.status === 0 || (result.status === 2 && (!result.stderr.trim() || readingOf(host).refusesByCode(event, result.stderr)))) { const { fault } = readAnswer(host, event, result); return fault && `exit ${result.status}, ${fault}`; }
   const signal = signalOf(result.status);
   return `exit ${result.status}${signal ? `, as after signal ${signal}` : endedByWindows(result.status) ? ', ended by Windows' : ''}`;
 }
 // Of the failures above: a crash of the hook's own, and an answer that is none. The rest came from outside the hook.
 const crashed = how => /^exit \d+$/.test(how);
-const brokenAnswer = how => [CUT, ERROR_TEXT, UNKNOWN, OTHER_EVENT, NO_REASON, NO_TEXT].some(fault => how.endsWith(`, ${fault}`));
+const brokenAnswer = how => [CUT, ERROR_TEXT, UNKNOWN, OTHER_EVENT, NEW_EVENT, AS_TEXT, NO_REASON, NO_TEXT].some(fault => how.endsWith(`, ${fault}`));
 // A whole answer from a hook that ended well, which its host refuses. Only the hook's own code makes one: a computer
 // short of time or memory cuts an answer off, or loses it.
 const refusedByHost = how => [UNKNOWN, NO_REASON].some(fault => how === `exit 0, ${fault}`);
+// A whole answer that leaves open what its host did with it. Only the hook's own code makes one of these too, so to run
+// it again tells no more.
+const leftOpen = how => [UNKNOWN, OTHER_EVENT, NEW_EVENT, AS_TEXT, NO_REASON].some(fault => how.endsWith(`, ${fault}`)) && !refusedByHost(how);
 
 // Whether a hook says, in its refusal, its text or its error output, that time or memory ran out: its own, a read's or
 // another program's. A busy computer brings that on, so it says nothing of what the hook decides. These are the words
@@ -130,4 +125,4 @@ const ranOut = result => RAN_OUT.test([...QUOTED, PUSH_ADVICE].reduce((text, par
 // Why a hook's words are no sure sign of what it decides: time or memory ran out, or may have. Null when they are one.
 const whyUnsure = result => (ranOut(result) ? LATE : UNSAID_CAUSE.test(wordsOf(result)) ? UNSAID : null);
 
-module.exports = Object.freeze({ LATE, STOPPED, UNSAID, brokenAnswer, crashed, failureOf, ranOut, readAnswer, refusedByHost, whyUnsure });
+module.exports = Object.freeze({ LATE, STOPPED, UNSAID, brokenAnswer, crashed, failureOf, leftOpen, ranOut, readAnswer, readingOf, refusedByHost, whyUnsure });

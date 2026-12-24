@@ -40,7 +40,7 @@ const { spawnSync } = require('node:child_process');
 const { GitBash } = require('./toolkit-git-bash.cjs');
 const { removeHeld } = require('./toolkit-held-remove.cjs');
 const { KNOWN_BAD_DAYS, agedKnownBad, closedIssueRows, githubIssue } = require('./toolkit-hook-pack-known-bad.cjs');
-const { LATE, STOPPED, failureOf, readAnswer, whyUnsure } = require('./toolkit-hook-pack-ends.cjs');
+const { LATE, STOPPED, failureOf, readAnswer, readingOf, whyUnsure } = require('./toolkit-hook-pack-ends.cjs');
 const { contextProblems, expectErrors, failedHookProblem, refusedForTime, unheardHooks, ownerMessageProblems, expectationChanges, explainedRows, fillPins, pinValue } = require('./toolkit-hook-pack-expectations.cjs');
 const { GIT_SHAPES } = require('./toolkit-hook-pack-git-shapes.cjs');
 const { failureKind, revertReport, scoreboard } = require('./toolkit-hook-pack-report.cjs');
@@ -409,7 +409,7 @@ function hookDecision(host, hook, result, event = 'PreToolUse') {
   const fault = how ? { failed: `${name} (${how})` } : {};
   const output = result.status === 0 ? readAnswer(host, event, result).output : null;
   const denied = output && (output.hookSpecificOutput?.permissionDecision === 'deny' || output.decision === 'block' || output.continue === false);
-  if (result.status === 2 || denied) return { decision: 'deny', reason: name, ...fault, text: String(output?.hookSpecificOutput?.permissionDecisionReason || output?.reason || result.stderr || '').trim() };
+  if (denied || (result.status === 2 && readingOf(host).refusesByCode(event, result.stderr))) return { decision: 'deny', reason: name, ...fault, text: String(output?.hookSpecificOutput?.permissionDecisionReason || output?.reason || result.stderr || '').trim() };
   // Exit 0 with an ask: the host shows its permission prompt to the person instead of running the call.
   if (result.status === 0 && output?.hookSpecificOutput?.permissionDecision === 'ask') return { decision: 'ask', reason: name, ...fault, text: String(output.hookSpecificOutput.permissionDecisionReason || '').trim() };
   // Exit 0 with an allow: the host skips its permission prompt for this call (its own deny and ask
@@ -442,7 +442,7 @@ function combineDecisions(decisions) {
 
 // Read only the surface delivered as context by each host, never stderr diagnostics.
 function hookContext(host, event, result) {
-  const { output } = readAnswer(host, event, result);
+  const { output, text: plain } = readAnswer(host, event, result);
   if (result.status !== 0 || !['SessionStart', 'UserPromptSubmit', 'PreToolUse', 'PostToolUse', 'PostToolUseFailure', 'PermissionDenied', 'Stop'].includes(event)) return '';
   // Claude Code acts on one answer to a refusal by its auto mode: retry, which tells the agent it may
   // try the call again (its other output never reaches the agent). A row checks it as the context `retry`.
@@ -452,9 +452,9 @@ function hookContext(host, event, result) {
     const text = output?.decision === 'block' ? output.reason : output?.systemMessage;
     return typeof text === 'string' ? text : '';
   }
-  // Codex takes a session start's plain stdout as context; both hosts send prompt and after-tool
-  // context as JSON.
-  if (host === 'codex' && event === 'SessionStart') return result.stdout;
+  // Codex takes plain text at a session start or a prompt as context; Toolkit's hooks send prompt and after-tool
+  // context as JSON on both hosts.
+  if (plain !== null) return plain;
   const text = output?.hookSpecificOutput?.additionalContext;
   return typeof text === 'string' ? text : '';
 }
@@ -1345,7 +1345,7 @@ async function runOnHost(row, host, fixture, roots, start) {
     late.push(...observed.late);
     if (!meets(step, host, observed)) return { ...observed, problems: [`sequence step ${index + 1} did not meet its expectation: ${failureKind(step, host, observed)}`], unheard: unheard(step, host, { ...observed, late }) };
     forTime.push(...refusedForTime({ fault: row.fault, ...step }, host, observed).map(entry => ({ ...entry, name: `${entry.name} (step ${index + 1})` })));
-    if (step.runs_out_of_time && !observed.late.some(({ why }) => why === LATE)) return { ...observed, problems: [`sequence step ${index + 1} did not run out of time, though the row says it does`], unheard: [] };
+    if (step.runs_out_of_time && !observed.late.some(({ why }) => why === LATE)) return { ...observed, problems: [`sequence step ${index + 1} did not run out of time, though the row says it does`], unheard: unheard(step, host, { ...observed, late }) };
     if (step.transcript_after) fixture.appendTranscript(step.transcript_after);
     if (step.reopens) require(path.join(ROOT, 'repo', 'tests', 'support', 'hook-pack-reopened-tasks.cjs')).reopen(fixture.dir, step.reopens);
     if (row.fixture?.owed_check_aged_hours || row.fixture?.owed_check_memory) fixture.changeOwedCheck(row.fixture);
