@@ -32,6 +32,8 @@ const SETUP_JOURNAL_FILE = 'ai-agent-toolkit-setup-journal.json';
 const SETUP_JOURNAL_RESOLVED = new Set(['completed', 'failed-no-effect', 'rolled-back', 'carried-on']);
 // The two ways a step stays open: the run was cut off, or it ended without a verified readback.
 const SETUP_JOURNAL_OPEN = new Set(['in-progress', 'failed-unverified']);
+// Steps after a rebind's new source was read back as bound.
+const AFTER_REBIND = new Set(['marketplace-rebound', 'plugin-replacement', 'plugin-add']);
 const ADD_CUT_PART_WAY = 'add-cut-part-way';
 const UNREADABLE_ENTRY = Object.freeze({ status: 'unreadable', step: 'unknown' });
 
@@ -65,7 +67,7 @@ class CodexSetupJournal {
     return SETUP_JOURNAL_RESOLVED.has(entry.status) ? null : entry;
   }
 
-  // Unreadable records moved aside by earlier runs, oldest first.
+  // Records moved aside: unreadable ones by a run, others with the command a refusal prints. Oldest first.
   setAside() {
     const { dir, name, ext } = path.parse(this.#path);
     let files;
@@ -73,7 +75,8 @@ class CodexSetupJournal {
       if (error.code === 'ENOENT') return [];
       throw error;
     }
-    return files.filter((file) => file.startsWith(`${name}.unreadable-`) && file.endsWith(ext)).sort().map((file) => path.join(dir, file));
+    const aside = (file) => ['unreadable', 'set-aside'].some((kind) => file.startsWith(`${name}.${kind}-`)) && file.endsWith(ext);
+    return files.filter(aside).sort().map((file) => path.join(dir, file));
   }
 
   // A step begun after this run resolved an earlier entry keeps that entry inside the new one, so
@@ -118,16 +121,16 @@ class CodexSetupJournal {
     this.#flush();
   }
 
-  // A free name beside the record for one that cannot be read. The random part keeps two records moved in the
-  // same moment apart, so none replaces another.
-  asidePath() {
+  // A free name beside the record. The random part keeps two records moved in the same moment apart, so none
+  // replaces another.
+  asidePath(kind) {
     const { dir, name, ext } = path.parse(this.#path);
     const stamp = new Date().toISOString().replace(/[:.]/g, '-');
-    return path.join(dir, `${name}.unreadable-${stamp}-${crypto.randomBytes(4).toString('hex')}${ext}`);
+    return path.join(dir, `${name}.${kind}-${stamp}-${crypto.randomBytes(4).toString('hex')}${ext}`);
   }
 
   #moveAside() {
-    const aside = this.asidePath();
+    const aside = this.asidePath('unreadable');
     try { this.#rename(this.#path, aside); } catch (error) {
       throw new Error(`The setup journal at ${this.#path} cannot be read and could not be moved aside (${error.message}). It stays as it was and setup made no native marketplace or plugin change; close whatever holds the file and rerun.`);
     }
@@ -146,13 +149,18 @@ class CodexSetupJournal {
 //   leftovers  whether any Toolkit plugin config or cache is in the home (asked only while the marketplace is absent)
 //   samePath   compares two folders
 function carryOnReason(pending, { binding, entries, leftovers, samePath }) {
-  if (pending.schema !== 1 || !SETUP_JOURNAL_OPEN.has(pending.status) || !Array.isArray(entries)) return '';
+  if (!isSetupStep(pending) || !Array.isArray(entries)) return '';
   const same = (left, right) => typeof left === 'string' && left !== '' && samePath(left, right);
   const previousSource = pending.rollback?.marketplace_root;
-  // A first install cut off before its marketplace landed. A rebind cut off here still has its old source to restore.
-  if (binding.status === 'absent') return !pending.rollback && !entries.length && !leftovers() ? 'nothing-installed' : '';
-  // A rebind cut off before it changed anything, or whose old source is back.
-  if (binding.status === 'mismatch') return same(previousSource, binding.root) ? 'previous-source-bound' : '';
+  // A first install cut off before its marketplace landed, or a home Toolkit was removed from since. A rebind that had
+  // not bound its new source yet still has its old one to restore.
+  if (binding.status === 'absent') return !rebindUnbound(pending) && !entries.length && !leftovers() ? 'nothing-installed' : '';
+  // A rebind cut off before it changed anything, or whose old source is back; or a step of the Toolkit folder that is
+  // still bound. Setup then asks for the rebind, so nothing moves without its approval.
+  if (binding.status === 'mismatch') {
+    if (same(previousSource, binding.root)) return 'previous-source-bound';
+    return same(pending.requested?.marketplace_root, binding.root) ? 'other-folder-bound' : '';
+  }
   if (binding.status !== 'bound' || entries.length > 1) return '';
   if (!entries.length) return 'no-copy';
   const version = releaseVersion(entries[0].version);
@@ -168,32 +176,50 @@ function carryOnReason(pending, { binding, entries, leftovers, samePath }) {
   return asBefore ? 'copy-as-before' : '';
 }
 
+// A record this setup wrote and left open.
+const isSetupStep = (pending) => pending.schema === 1 && SETUP_JOURNAL_OPEN.has(pending.status);
+const rebindUnbound = (pending) => Boolean(pending.rollback) && !AFTER_REBIND.has(pending.step);
 const freshCopyFailed = (pending) => pending.step === 'plugin-add' && pending.previous_entry?.carried_on === ADD_CUT_PART_WAY;
+
+const folderOf = (part) => (typeof part?.marketplace_root === 'string' ? part.marketplace_root : '');
 
 function restoreMarketplaceCommand(root) {
   return `codex plugin marketplace add "${root}" --json`;
 }
 
-// The exact next step for a refused record. `mv "a" "b"` works in PowerShell and in Bash.
-function nextStepFor(pending, journal, pluginName, binding) {
-  const previousSource = pending.rollback?.marketplace_root;
-  const moveAside = `\`mv "${journal.path}" "${journal.asidePath()}"\``;
-  if (pending.schema !== 1 || !SETUP_JOURNAL_OPEN.has(pending.status)) {
-    return `the record cannot be read, so it cannot say what was there before. Check the two lists below, keep the record under another name with ${moveAside} and run setup again; it then decides from what Codex reports.`;
+// The next step for a refused record, from what this run read (`reading`, as for carryOnReason): only what the record
+// or the reading shows, and a command wherever one leads on. `mv "a" "b"` works in PowerShell and in Bash.
+function nextStepFor(pending, journal, pluginName, { binding, entries }) {
+  const moveAside = (kind) => `keep the record under another name with \`mv "${journal.path}" "${journal.asidePath(kind)}"\` and run setup again`;
+  if (!isSetupStep(pending)) {
+    return `the record cannot be read as one this setup wrote, so it cannot say what was there before. Check the two lists below, ${moveAside('unreadable')}; it then decides from what Codex reports.`;
   }
-  if (previousSource && binding.status === 'absent') {
-    return `the rebind stopped after it took the previous marketplace source away. Restore it with \`${restoreMarketplaceCommand(previousSource)}\` and run setup again; it then says how to approve the rebind. If that folder is gone and no Toolkit plugin config or cache is left, keep the record under another name with ${moveAside} instead and run setup again.`;
+  if (!entries) return 'the Codex plugin list could not be read. Once `codex plugin list --json` prints it, run setup again.';
+  if (binding.status === 'absent') {
+    const previousSource = folderOf(pending.rollback);
+    if (rebindUnbound(pending)) {
+      const found = 'the marketplace is missing, and the record is at a rebind that had not bound the new source yet';
+      if (!previousSource) return `${found}, but it does not name the previous one. Check the two lists below and ${moveAside('set-aside')}; it then decides from what Codex reports.`;
+      return `${found}. Restore the previous source with \`${restoreMarketplaceCommand(previousSource)}\` and run setup again; it then says how to approve the rebind. If that folder is gone and no Toolkit plugin config or cache is left, ${moveAside('set-aside')} instead.`;
+    }
+    const asked = folderOf(pending.requested);
+    return `the marketplace is missing, but leftover Toolkit state is still in the Codex home. Put the marketplace back with ${asked ? `\`${restoreMarketplaceCommand(asked)}\`` : '`codex plugin marketplace add` and the folder it came from'} and run setup again.`;
+  }
+  if (binding.status !== 'bound' && binding.status !== 'mismatch') {
+    return `setup cannot tell which source the marketplace is bound to (${binding.reason}). Put that right, check it with \`codex plugin marketplace list --json\` and run setup again.`;
   }
   if (binding.status === 'bound' && freshCopyFailed(pending)) {
-    return `a fresh copy did not verify either. Remove it with \`codex plugin remove ${pluginName} --json\` and run setup again; it then installs from the start.`;
+    return `the one fresh copy that may follow a cut-off add was already begun, and the copy listed now does not verify. Remove it with \`codex plugin remove ${pluginName} --json\` and run setup again; it then installs from the start.`;
   }
-  return 'review the home as below; setup goes on by itself once the marketplace is bound to this Toolkit copy and Codex lists no Toolkit plugin, or the version that was there before the step.';
+  const found = binding.status === 'mismatch' ? `the marketplace is bound to ${binding.root}`
+    : entries.length > 1 ? `Codex lists ${entries.length} Toolkit plugins` : `Codex lists a Toolkit plugin of version ${entries[0].version || 'unknown'}`;
+  return `${found}, which the record does not account for. Check the two lists below, ${moveAside('set-aside')}; it then decides from what Codex reports.`;
 }
 
-function pendingJournalMessage(pending, journal, pluginName, binding) {
+function pendingJournalMessage(pending, journal, pluginName, reading) {
   return [
     `A previous Toolkit Codex setup step (${pending.step || 'unknown'}, status ${pending.status || 'unknown'}) did not finish with verified readback. Not retrying any native marketplace or plugin operation.`,
-    `  Next: ${nextStepFor(pending, journal, pluginName, binding)}`,
+    `  Next: ${nextStepFor(pending, journal, pluginName, reading)}`,
     `  Review \`codex plugin marketplace list --json\`, \`codex plugin list --json\` and the Toolkit plugin cache. The journal at ${journal.path} records what was attempted; keep it as recovery evidence.`,
     '  Deleting or moving the journal does not authorise replaying the step: a later --write rechecks everything and still refuses a missing marketplace with leftover Toolkit state.'
   ].join('\n');

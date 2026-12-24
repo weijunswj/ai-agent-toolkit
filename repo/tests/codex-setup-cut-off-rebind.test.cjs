@@ -8,7 +8,7 @@ const assert = require('node:assert/strict');
 const test = require('node:test');
 
 const setup = require('../scripts/setup-codex-toolkit-plugin.cjs');
-const { bindingScenario, describeRun, tmpRoot, writeOldMarketplace } = require('./support/fake-codex-cli.cjs');
+const { bindingScenario, describeRun, tmpRoot, writeOldMarketplace, writeUnfinishedReplacement } = require('./support/fake-codex-cli.cjs');
 const { cutOff, runCutAfter, stepsOf } = require('./support/codex-cut-off.cjs');
 
 const STEPS = [
@@ -60,8 +60,8 @@ for (const [index, [step, then]] of STEPS.slice(0, -1).entries()) {
     if (then === 'finishes') return assertFinished(scenario, next);
     if (then === 'refuses') {
       assert.equal(next.status, 1, describeRun(next));
-      assert.match(next.stderr, /Next: the rebind stopped after it took the previous marketplace source away/);
-      const [, folder] = /Restore it with `codex plugin marketplace add "([^"]+)" --json`/.exec(next.stderr);
+      assert.match(next.stderr, /Next: the marketplace is missing, and the record is at a rebind that had not bound the new source yet/);
+      const [, folder] = /Restore the previous source with `codex plugin marketplace add "([^"]+)" --json`/.exec(next.stderr);
       assert.equal(folder, from);
       assert.deepEqual(scenario.calls(), calls, 'setup itself starts nothing');
       assert.equal(scenario.journal().status, 'in-progress');
@@ -82,3 +82,38 @@ test('a rebind cut off before it changed anything can be approved again at once'
   assertFinished(scenario, scenario.run(approval));
   assert.equal(scenario.journal().previous_entry.carried_on, 'previous-source-bound');
 });
+
+// Toolkit was removed from the home after the rebind had landed: nothing is left to restore, so setup installs anew.
+// Before: setup refused, and the first version of this rule blamed the rebind and asked for the old folder back.
+for (const [step, status] of [['marketplace-rebound', 'in-progress'], ['plugin-replacement', 'in-progress'], ['plugin-add', 'in-progress'], ['plugin-add', 'failed-unverified']]) {
+  test(`a rebind left open at "${step}" (${status}) in a home without Toolkit: the next plain run finishes`, () => {
+    const scenario = bindingScenario({ marketplaceRoot: '' });
+    writeUnfinishedReplacement(scenario.codexHome, { from: '2.10.12', to: setup.EXPECTED_TOOLKIT_VERSION, step, status, rollback: writeOldMarketplace(tmpRoot()) });
+    assertFinished(scenario, scenario.run());
+    assert.equal(scenario.journal().previous_entry.carried_on, 'nothing-installed');
+  });
+}
+
+// Another Toolkit folder is bound and left its own step open. That record holds no approval back: a plain run asks for
+// the rebind and an approved one runs. Before: both refused.
+for (const [step, status, fields] of [
+  ['plugin-replacement', 'in-progress', {}],
+  ['plugin-add', 'failed-unverified', {}],
+  ['marketplace-added', 'in-progress', {}],
+  ['marketplace-rebound', 'in-progress', { rollback: 'C:/older toolkit' }],
+  ['plugin-add', 'in-progress', { previous_entry: { carried_on: 'add-cut-part-way' } }]
+]) {
+  test(`a step another folder left open at "${step}" (${status}${Object.keys(fields).map((name) => `, ${name}`).join('')}): a plain run asks, an approved one finishes`, () => {
+    for (const plainFirst of [true, false]) {
+      const { from, scenario, approval } = rebind();
+      writeUnfinishedReplacement(scenario.codexHome, { from: '2.10.11', to: '2.10.12', step, status, requested: { marketplace_root: from }, ...fields });
+      if (plainFirst) {
+        assertAsksForApproval(scenario, scenario.run(), from);
+        assert.deepEqual(scenario.calls(), [], 'a plain run moves nothing');
+      }
+      const approved = scenario.run(approval);
+      assertFinished(scenario, approved);
+      if (!plainFirst) assert.equal(scenario.journal().previous_entry.carried_on, 'other-folder-bound');
+    }
+  });
+}

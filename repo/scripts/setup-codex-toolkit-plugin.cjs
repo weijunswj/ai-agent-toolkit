@@ -1444,13 +1444,14 @@ class CodexToolkitWriteTransaction {
     }
     const current = reached || state.ok ? this.#inspectBinding(pluginList) : binding;
     if (!(state.ok || ownCopyVerifies) || current.status !== 'bound') {
-      const reason = carryOnReason(pending, {
+      const reading = {
         binding: current,
         entries: Array.isArray(pluginList?.installed) ? findToolkitEntries(pluginList) : null,
         leftovers: () => inspectResidualToolkitState(this.#options.codexHome, pluginList).evidence.length > 0,
         samePath: (left, right) => comparablePath(left) === comparablePath(right)
-      });
-      if (!reason) throw new Error(pendingJournalMessage(pending, this.#journal, pluginId(), current));
+      };
+      const reason = carryOnReason(pending, reading);
+      if (!reason) throw new Error(pendingJournalMessage(pending, this.#journal, pluginId(), reading));
       this.#journal.carryOn(pending, reason);
       return { pluginList, state, finished: false };
     }
@@ -1847,6 +1848,28 @@ async function main(argv = process.argv.slice(2), dependencies = {}) {
   return 0;
 }
 
+// What says that the Codex plugin may be gone or half replaced, or '' when nothing does. The next start can only try
+// again if the plugin is still there to run it: its folder, Codex's config and setup's own record must all say so. A
+// step still open counts as well, because a Codex command that setup started can outlive it and finish the removal later.
+function codexPluginDoubt(pluginRoot) {
+  const codexHome = defaultCodexHome();
+  if (!fs.existsSync(path.join(pluginRoot, '.codex-plugin', 'plugin.json'))) return 'its folder is gone or not complete';
+  if (inspectCodexConfiguredPluginState({ codexHome, identity: pluginId() }).status !== 'enabled') return 'the Codex config does not show it as on';
+  return new CodexSetupJournal(codexHome).unresolved() ? 'a setup step of it is still open' : '';
+}
+
+// The result of a session-start refresh that ran out of time (toolkit-local-bridge.cjs).
+function refreshOutOfTime(before, message, setupScript) {
+  const doubt = codexPluginDoubt(before.plugin_root);
+  if (!doubt) return { ...before, status: 'refresh-out-of-time', errors: [message] };
+  return {
+    ...before,
+    status: 'refresh-failed',
+    kind: 'cut-part-way',
+    errors: [message, `The Toolkit plugin in Codex may be missing or half replaced: ${doubt}. If Codex no longer knows "setup toolkit", run: node "${setupScript}" --write`]
+  };
+}
+
 module.exports = {
   verifyBudgetMs, writeBudgetMs,
   TOOLKIT_PLUGIN_NAME,
@@ -1878,6 +1901,7 @@ module.exports = {
   inspectCodexConfiguredPluginState,
   inspectCodexPluginList,
   prepareInstalledSessionStart,
+  refreshOutOfTime,
   runCodexJson,
   setupJournalPath,
   shouldRemoveBeforeInstall,
