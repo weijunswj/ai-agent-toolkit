@@ -1160,7 +1160,7 @@
     {
       "file": "repo/contracts/agent-rules/gate-rules.md",
       "rule": "owed agent UAT starts at once",
-      "rule_sha": "92efeddecd14",
+      "rule_sha": "a4432c281980",
       "covers": "The pull request body pre-flight refuses an OWNER_TEST_NEEDED body without one `Agent UAT: PASSED (<evidence>)` line; starting agent UAT at once, in parallel with the lane, stays the controller's.",
       "enforced_by": [
         {
@@ -1186,7 +1186,7 @@
     {
       "file": "repo/contracts/agent-rules/gate-rules.md",
       "rule": "**One real-host round per release:**",
-      "rule_sha": "8d3dd73ab7d4",
+      "rule_sha": "2b61e99dfe5d",
       "instruction_only": {
         "basis": "host-gap",
         "why": "CI cannot drive a fresh chat on an installed build, so the real-host smoke and qualification matrix run by hand once per release batch.",
@@ -1209,8 +1209,8 @@
     {
       "file": "repo/contracts/agent-rules/gate-rules.md",
       "rule": "G2 starts after the working result",
-      "rule_sha": "b99ee1bed440",
-      "covers": "Lows as rows: the review hook refuses a verdict with a Low that has no then=row|fix|text mark, a Medium that has one, a rare-untested then=row Low with no Proof: line, or an Accepted: line that is not a rare-untested Low with a file, a reason and the reviewer's statement that it touches no guard, data or secret, and the landing reads (review-cap.cjs, read by the train finder, the landing sweep and the turn-end owed check) hold a pull request until every round's then=row Lows are task rows and its then=text rows are ticked, also after a fix round, and until round 1's then=fix Lows and Mediums are fixed. Coverage, adversarial depth, rating findings, choosing each Low's mark, whether a proof holds, whether a Low touches a guard, data or a secret, and searching the accepted ones first stay the reviewers' judgement.",
+      "rule_sha": "a9a2efb8ecd5",
+      "covers": "Lows as rows: the review hook refuses a verdict with a Low that has no then=row|fix|text mark, a Medium that has one, a rare-untested then=row Low with no Proof: line, or an Accepted: line that is not a rare-untested Low with a file, a reason and the reviewer's statement that it touches no guard, data, secret or app's customer, and the landing reads (review-cap.cjs, read by the train finder, the landing sweep and the turn-end owed check) hold a pull request until every round's then=row Lows are task rows and its then=text rows are ticked, also after a fix round, and until round 1's then=fix Lows and Mediums are fixed. Coverage, adversarial depth, rating findings, choosing each Low's mark, whether a proof holds, whether a Low touches a guard, data, a secret or an app's customer, and searching the accepted ones first stay the reviewers' judgement.",
       "enforced_by": [
         {
           "kind": "script",
@@ -1227,7 +1227,7 @@
     {
       "file": "repo/contracts/agent-rules/gate-rules.md",
       "rule": "**No-weakening proof:**",
-      "rule_sha": "4e59ddeac88b",
+      "rule_sha": "d9604219427b",
       "covers": "For hooks, the pack's expectation check fails a pull request that removes, lowers or changes a row without a Pack changes reason; for other guard code the base-on-head run is the reviewer's.",
       "enforced_by": [
         {
@@ -1280,7 +1280,7 @@
     {
       "file": "repo/contracts/agent-rules/gate-rules.md",
       "rule": "**Main merges:**",
-      "rule_sha": "2b1ded1d42d0",
+      "rule_sha": "965362a71643",
       "covers": "The carry reader carries a PASS over main merges whose conflict fixes match the in-place merge of both sides, and the train finder accepts a short review only with its exact class line, from a PASS head whose commits since are main merges with listed lines (toolkit-merge-resolution.cjs lists them). Whether the listed lines keep the PR's intent and all of main's change stays the reviewer's.",
       "enforced_by": [
         {
@@ -1362,7 +1362,7 @@
     {
       "file": "repo/contracts/agent-rules/gate-rules.md",
       "rule": "A hook change follows",
-      "rule_sha": "a26abbdfe75e",
+      "rule_sha": "acef98f90730",
       "covers": "CI runs the hook pack on Linux and Windows on the exact head, and its expectation check needs a Pack changes reason for each removed, lowered or changed row; the merge hold refuses feeding a hook script and names its tests and the pack; `run --against` refuses as proof any result a busy computer could have made, a hang and a time-out included; running it, or writing the test that starts the real hook, is the builder's, and the real-host smoke the controller's.",
       "enforced_by": [
         {
@@ -1375,7 +1375,7 @@
     {
       "file": "repo/contracts/agent-rules/gate-rules.md",
       "rule": "Gate models and effort come only from an explicitly selected stack registry",
-      "rule_sha": "4a20bcb30899",
+      "rule_sha": "fcb43341a98d",
       "covers": "The gate route check reads each gate's pin from the selected stack registry and refuses a gate session off it; adopting a newer registry stays the controller's.",
       "enforced_by": [
         {

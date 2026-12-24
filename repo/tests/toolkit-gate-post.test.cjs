@@ -175,7 +175,7 @@ test('each input that does not hold is refused with its cause, and leaves no fil
 // A rare Low nobody saw happen is a row only with proof (#1467, INT-TK421-1807), from the report through the hook to
 // the landing read. Red when the writer or the hook lets one through unproved, or an accepted one owes a row.
 const LOW = (id, then = 'row') => `Finding: ${id} kind=rare-untested family=clock then=${then}`;
-const ACCEPT = (id, why = "needs a clock that runs back, which this system's timer cannot do", not = ' not=guard,data,secret') => `Accepted: ${id} kind=rare-untested family=clock file=src/clock.cjs:12${not} why=${why}`;
+const ACCEPT = (id, why = "needs a clock that runs back, which this system's timer cannot do", not = ' not=guard,data,secret,customer') => `Accepted: ${id} kind=rare-untested family=clock file=src/clock.cjs:12${not} why=${why}`;
 const PASS = [`Verdict: PASS ${HEAD} tier=RISKY`, 'Rows #1467: 135'];
 test('a rare untested Low is a row with its proof, or accepted with its reason: the writer, the hook and the landing agree', t => {
   const pc = computer(t);
@@ -198,7 +198,8 @@ test('a rare untested Low is a row with its proof, or accepted with its reason: 
     ['an accepted one that happens', [ACCEPT('L1').replace('rare-untested', 'real')], /an Accepted line does not read/],
     ['an accepted one with a tested fix', [ACCEPT('L1').replace('rare-untested', 'rare-tested')], /an Accepted line does not read/],
     ['no reason', [ACCEPT('L1', '')], /an Accepted line does not read/],
-    ['no word that it is no guard, data or secret finding', [ACCEPT('L1', undefined, '')], /an Accepted line does not read[\s\S]*never one that may loosen a safety guard, lose data or show a secret/],
+    ['no word that it is no guard, data, secret or customer finding', [ACCEPT('L1', undefined, '')], /an Accepted line does not read[\s\S]*never one that may loosen a safety guard, lose data, show a secret or give an app's customer a wrong price or amount, a wrong or missing document or a step they cannot finish/],
+    ['no word on an app\'s customer', [ACCEPT('L1', undefined, ' not=guard,data,secret')], /an Accepted line does not read/],
   ];
   for (const [name, lines, want] of cases) {
     const got = verdict(pc, report([...PASS, ...lines]));
@@ -237,6 +238,8 @@ const BREAKS = {
     ['another Low beside it owes a row', ['Lows: 1', 'Mediums: 0', LOW('L1'), 'Proof: L1 trace src/clock.cjs:12', 'Accepted Lows: 1', ACCEPT('L2')], NO, NO, 'rows'],
     ['a reason in letters no reader takes', took(ACCEPT('L1', `needs a clock${String.fromCodePoint(0x2014)}one that runs back`)), YES, YES, 'invalid'],
     ['the reviewer leaves data out', took(ACCEPT('L1').replace('guard,data,secret', 'guard,secret')), YES, YES, 'invalid'],
+    ['the reviewer leaves the customer out', took(ACCEPT('L1').replace(',customer', '')), YES, YES, 'invalid'],
+    ['a second one leaves the customer out', ['Lows: 0', 'Mediums: 0', 'Accepted Lows: 2', ACCEPT('L1'), ACCEPT('L2').replace(',customer', '')], YES, YES, 'invalid'],
   ],
   'review-cap ACCEPTED_LIKE: a line that is not one is passed over': [
     ['another word for it', [...NONE, ACCEPT('L1').replace('Accepted:', 'Accept:')], YES, YES, 'invalid'],
@@ -253,6 +256,8 @@ const BREAKS = {
   'review-cap proofProblems and PROOF_LIKE: a Proof line stands, and is passed over at landing': [
     ['it says there is none', [...ONE, 'Proof: L1 input no failing input was found'], YES, YES, 'rows'],
     ['a second one behind it that says nothing', [...ONE, 'Proof: L1 trace src/clock.cjs:12', 'Proof: L1 guard none that I know'], YES, YES, 'rows'],
+    ['a customer finding still owes its row', [...ONE, 'Proof: L1 customer the quote shows a wrong total'], NO, NO, 'rows'],
+    ['a customer finding that names no harm', [...ONE, 'Proof: L1 customer none at all here'], YES, YES, 'rows'],
     ['a second Low has none', ['Lows: 2', 'Mediums: 0', LOW('L1'), LOW('L2'), 'Proof: L1 trace src/clock.cjs:12'], YES, YES, 'rows'],
     ['a Medium run into it', [...ONE, 'Proof: L1 trace src/clock.cjs:12 Finding: M1 kind=real family=x'], YES, YES, 'rows'],
     ['its first word is misspelt', [...ONE, 'Prof: L1 trace src/clock.cjs:12'], YES, YES, 'rows'],

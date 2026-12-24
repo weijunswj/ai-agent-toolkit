@@ -166,7 +166,7 @@ test('Toolkit\'s own receipts stay out of a search unless asked for, and a name 
 // The "accepted, reopen if seen" list (#1467, INT-TK421-1807): read from the verdicts themselves, found by file or family.
 test('a Low a review accepted is found again by its file or family, from the verdicts alone, however long the verdict', async t => {
   const at = k => `Toolkit-G2: PASS ${String(k).repeat(40)} tier=RISKY\nRoute: UNVERIFIED\nLows: 0\nMediums: 0`;
-  const low = (id, family, file, why = 'needs a clock that runs back') => `Accepted: ${id} kind=rare-untested family=${family} file=${file} not=guard,data,secret why=${why}`;
+  const low = (id, family, file, why = 'needs a clock that runs back') => `Accepted: ${id} kind=rare-untested family=${family} file=${file} not=guard,data,secret,customer why=${why}`;
   // The copy keeps the first 1,200 characters of a comment: the last line of this header stands past them.
   const long = [at(3), 'Accepted Lows: 5', ...[1, 2, 3, 4].map(k => low(`L${k}`, 'filler', `src/other-${k}.cjs`, 'plain words '.repeat(22).trim())), low('L5', 'clock', 'src/late.cjs'), '', 'text'].join('\n');
   const world = worldOf(t, [
@@ -194,7 +194,7 @@ test('a Low a review accepted is found again by its file or family, from the ver
 // also say]. A wrong "none" here has a review list the same Low once more, or hides that nobody could look.
 test('the accepted search: it takes no two Lows as one, and never says none when it was asked otherwise or could not look', async t => {
   const at = k => `Toolkit-G2: PASS ${String(k % 10).repeat(40)} tier=RISKY\nRoute: UNVERIFIED\nLows: 0\nMediums: 0`;
-  const low = (id, file, why = 'needs a clock that runs back', family = 'clock') => `Accepted: ${id} kind=rare-untested family=${family} file=${file} not=guard,data,secret why=${why}`;
+  const low = (id, file, why = 'needs a clock that runs back', family = 'clock') => `Accepted: ${id} kind=rare-untested family=${family} file=${file} not=guard,data,secret,customer why=${why}`;
   const said = (id, issue, lines, extra = {}) => ({ id, issue, body: [at(id), `Accepted Lows: ${lines.length}`, ...lines, '', 'text'].join('\n'), ...extra });
   const world = worldOf(t, [
     said(1, 7, [low('L1', 'src/a/clock.cjs'), low('L2', 'src/a/clock.cjs')]), said(2, 7, [low('L1', 'src/a/clock.cjs')]), said(3, 7, [low('L1', 'src/a/clock.cjs', 'needs two of them at once')]),
