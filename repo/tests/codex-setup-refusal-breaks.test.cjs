@@ -1,4 +1,5 @@
 'use strict';
+require('./toolkit-test-temp-guard.cjs'); // private temp; fails if real update reports appear
 
 // Inputs that meet a rule of the Codex refusals, or of what setup shows and hides, as the rule is written, and must
 // still be stopped, asked or shown in full. place: the rule. main: what the code before the rule did with the same
