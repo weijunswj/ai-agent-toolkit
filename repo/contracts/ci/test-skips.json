@@ -155,6 +155,38 @@
       "reason": "POSIX-only behaviour (symlinks, executable bits or a Linux-only step); the test runs on the Linux leg"
     },
     {
+      "file": "repo/tests/claude-wrapped-command.test.cjs",
+      "test": "a hung command behind a .cmd wrapper is over before setup starts the next one",
+      "systems": [
+        "linux"
+      ],
+      "reason": "Windows-only behaviour; the test runs on the Windows leg"
+    },
+    {
+      "file": "repo/tests/claude-wrapped-command.test.cjs",
+      "test": "two hung commands in one setup, a hung install and a hung plugin list are each ended",
+      "systems": [
+        "linux"
+      ],
+      "reason": "Windows-only behaviour; the test runs on the Windows leg"
+    },
+    {
+      "file": "repo/tests/claude-wrapped-command.test.cjs",
+      "test": "setup stops before the next command when it cannot make sure the hung one is over",
+      "systems": [
+        "linux"
+      ],
+      "reason": "Windows-only behaviour; the test runs on the Windows leg"
+    },
+    {
+      "file": "repo/tests/claude-wrapped-command.test.cjs",
+      "test": "a hung uninstall, install or finished update that cannot be ended is said too",
+      "systems": [
+        "linux"
+      ],
+      "reason": "Windows-only behaviour; the test runs on the Windows leg"
+    },
+    {
       "file": "repo/tests/codex-delegation-v2.test.cjs",
       "test": "generated PowerShell restore command executes outside the Toolkit checkout",
       "systems": [
@@ -1502,6 +1534,30 @@
     {
       "file": "repo/tests/toolkit-update-lock-held.test.cjs",
       "test": "one held past the waits is refused in plain words: a hook run skips, a manual run fails, and nothing is left behind",
+      "systems": [
+        "linux"
+      ],
+      "reason": "Windows-only behaviour; the test runs on the Windows leg"
+    },
+    {
+      "file": "repo/tests/toolkit-windows-program-tree.test.cjs",
+      "test": "a wrapper, the program behind it and what that started are ended, running or not, and nothing else is",
+      "systems": [
+        "linux"
+      ],
+      "reason": "Windows-only behaviour; the test runs on the Windows leg"
+    },
+    {
+      "file": "repo/tests/toolkit-windows-program-tree.test.cjs",
+      "test": "a program that only shares the wrapper's old process number is left alone, with everything it started",
+      "systems": [
+        "linux"
+      ],
+      "reason": "Windows-only behaviour; the test runs on the Windows leg"
+    },
+    {
+      "file": "repo/tests/toolkit-windows-program-tree.test.cjs",
+      "test": "a time limit that passes, or no Windows PowerShell, is not proof",
       "systems": [
         "linux"
       ],

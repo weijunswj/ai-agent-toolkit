@@ -59,7 +59,7 @@ The hub contains:
 - Target paths.
 - Target detected, enabled, disabled, stale, and synced state.
 
-The lock file lives beside the hub at `%USERPROFILE%\.ai-agent-toolkit\update.lock`.
+The lock file lives beside the hub at `%USERPROFILE%\.ai-agent-toolkit\update.lock`. It keeps its owner's process number and when that program started. A lock whose owner has ended is taken over at once. One left by a crashed session whose number now belongs to another program is taken over once it is ten minutes old, when Toolkit reads when that program started; a lock whose owner still runs is never taken over, however old it is. When that start cannot be read, or not in time on a busy computer, the lock is kept and the message says so. The markers that keep Toolkit's files still while a session reads them are checked the same way once they are two minutes old. On Linux, a lock an older Toolkit left is kept while any program has its number.
 
 Writes are rename-first and atomic in the normal case. On Windows, when the final staging-to-`current` directory rename is blocked by a transient `EPERM`, `EBUSY`, or `ENOTEMPTY` after the previous target has already been moved to a backup path, the bridge may fall back to copying the validated staging directory into the empty target path and then cleaning up staging plus backup. If the fallback copy fails, it removes the partial target and restores the backup.
 
@@ -100,12 +100,13 @@ Post-merge native Windows UAT for the repo-local backup work must:
 3. Rename staging into `current`.
 4. Antigravity has no sync target. Portable skills reach a workspace only through the explicit `--copy-antigravity-skills` project write; Toolkit's copies in Antigravity's global skills folder are refreshed at session start from the managed checkout, never from the hub (see Antigravity Skill Copies).
 
-Locks are owner-aware. Each lock records the PID of the process that created it, and acquisition classifies that owner with a signal-0 existence probe before deciding anything:
+Locks are owner-aware. Each lock records the PID of the process that created it and when that process started. Acquisition classifies that owner with a signal-0 existence probe, and for a lock ten minutes old or more (or dated that far ahead) also reads when the process with that PID started, before deciding anything:
 
-- A lock whose recorded owner is a live process is always respected and never deleted, regardless of age. Hook runs skip safely; manual runs fail with the owner PID in the message.
+- A lock whose recorded owner is still running is always respected and never deleted, regardless of age. So is one whose PID is in use when the start of that process cannot be read. Hook runs skip safely; manual runs fail with the owner PID in the message.
+- A lock whose PID now belongs to a process that started later is recovered once it is ten minutes old.
 - A lock whose recorded owner is provably dead (no such process) is recovered immediately, even when the lock file is younger than the stale-age threshold, so a killed bridge run cannot wedge later setup or hook runs.
 - A lock with a missing, malformed, or non-positive PID keeps the pre-existing age rule: fresh locks cause a safe skip, stale locks are removed before retry.
-- An indeterminate liveness probe (for example permission denied) is not proof of death and also falls back to the age rule.
+- An indeterminate liveness probe (for example permission denied) is not proof of death: such a lock is respected while it is under ten minutes old, then its process start is read as above.
 - A lock file with unreadable JSON or an unparsable `created_at` uses the file mtime for the age rule, so a mid-write lock from another process is not treated as instantly stale.
 - The bridge never signals the recorded owner for real.
 
@@ -285,7 +286,8 @@ Every Claude invocation path uses `repo/scripts/claude-process-launch.cjs`: plug
 
 Claude plugin mutations (`plugin update` and `plugin install`) are verification-driven, mirroring the Codex `plugin add` behavior. The helper launches the mutating CLI command asynchronously with ignored stdio, then polls `claude plugin list --json` through the state evaluator until the installed, enabled, current, source-correct state verifies. Success means the supported plugin state verified, not that the mutation process exited:
 
-- Once the state verifies, setup waits for the mutation process to report its exit, up to 5 seconds and never past the mutation deadline, and moves on the moment it does. A process that exits 0 in that time gives no warning. If it is still running at the end of that wait or did not exit cleanly, setup succeeds and emits a precise `did not exit cleanly, but installed-state verification passed` warning, then terminates or detaches only that direct child.
+- Once the state verifies, setup waits for the mutation process to report its exit, up to 5 seconds and never past the mutation deadline, and moves on the moment it does. A process that exits 0 in that time gives no warning. If it is still running at the end of that wait or did not exit cleanly, setup succeeds and emits a precise `did not exit cleanly, but installed-state verification passed` warning, then ends that command.
+- Where the Claude command is a Windows `.cmd` file, ending it means ending the wrapper and the programs it started, never a program that only shares a process number with one of them. Before the next command that changes the plugin, setup makes sure nothing of a failed or cut-off one still runs. When it cannot (Windows would not end it, or time ran out), it stops there and says so, and `refresh toolkit` tries again.
 - A verified in-place update never falls back to an unnecessary uninstall plus reinstall.
 - If the update mutation fails or its deadline expires without a verified state, setup keeps the reviewed fallback: uninstall, marketplace add, then a verification-driven install. When only the registration is stale (the copy Claude Code runs is current and enforced), setup never takes that fallback, so a reinstall that cannot complete never leaves a working plugin uninstalled: it reports the registration as still stale (action required, naming a reinstall by hand, since running the same update again cannot fix it), fails loudly when the update broke the copy Claude Code runs (its warning says what the update did, and the next refresh reinstalls it), and fails with the state unknown when no plugin list read succeeds after the update finished (a read taken while it ran may predate its effect, so it never counts).
 - Transient `plugin list` failures during polling are tolerated until the deadline; the final failure carries the latest read's errors: the list error when that read failed, else its state errors.

@@ -1,22 +1,24 @@
 'use strict';
 
 // One process at a time: an exclusive lock file in a folder of its own, with an identity-safe recovery
-// of a lock its owner left behind (a dead owner's lock is taken over at once; an owner that cannot be
-// checked is respected until the lock is ten minutes old). The bridge's update lock, the Antigravity
-// refresh lock and the governance read's refresh lock all use it. Moved here from the bridge so a
+// of a lock its owner left behind (a dead owner's lock is taken over at once, and so is one ten minutes old
+// whose process number now belongs to another program; an owner that cannot be checked is respected until the
+// lock is ten minutes old). The bridge's update lock, the Antigravity refresh lock and the governance read's
+// refresh lock all use it. Moved here from the bridge so a
 // session-start hook can take a lock without loading the bridge. A caller whose work has a known
 // most it can take passes `overdueAfterMs`: a lock (or recovery record) older than that is taken
-// over as if its owner had ended, since an abnormal exit can leave one whose process id the system
-// has since given to another live process.
+// over as if its owner had ended, without asking which program has its process number.
 
 const crypto = require('node:crypto');
 const fs = require('node:fs');
 const path = require('node:path');
+const { ProcessOwner, UNPROVED } = require('./toolkit-process-owner.cjs');
 
 const LOCK_STALE_MS = 10 * 60 * 1000;
 
-function timestamp() {
-  return new Date().toISOString();
+// What every lock, marker and record keeps about the run that wrote it.
+function ownRecord() {
+  return { created_at: new Date().toISOString(), pid: process.pid, process_started: owners.mark() };
 }
 
 function readJsonIfExists(filePath) {
@@ -87,24 +89,22 @@ function dropOwnRecord(recordPath) {
   }
 }
 
-// Classify the recorded lock owner without ever signalling it for real.
-// `alive` is proof a process with that PID exists and must be respected.
-// `dead` is proof no such process exists, so the lock is recoverable even
-// while fresh. `indeterminate` (for example EPERM) is not proof of death and
-// falls back to the age rule. `unknown` covers missing or malformed PIDs.
-function lockOwnerLiveness(pid, killFn = process.kill) {
-  const parsed = Number(pid);
-  if (!Number.isInteger(parsed) || parsed <= 0) return 'unknown';
+// The owner of a lock, marker or record (toolkit-process-owner.cjs; a time ahead of the clock is as old as it is
+// ahead), never signalled for real: `dead` is proof
+// that its program is gone, so it is recoverable even while fresh, and a held owner (heldBy) is respected however
+// old. `indeterminate` and `unknown` prove nothing and fall back to the age rule.
+const owners = new ProcessOwner();
+function recordedOwner(record, age) {
   // A lock recording this process's own PID cannot belong to a concurrent
   // run of this single-threaded process; treat it as recoverable leftover.
-  if (parsed === process.pid) return 'dead';
-  try {
-    killFn(parsed, 0);
-    return 'alive';
-  } catch (error) {
-    if (error && error.code === 'ESRCH') return 'dead';
-    return 'indeterminate';
-  }
+  if (Number(record.pid) === process.pid) return 'dead';
+  return owners.liveness(record, { ask: !(Math.abs(age) < LOCK_STALE_MS) });
+}
+
+// The words for an owner that must be respected, '' for any other.
+function heldBy(owner, pid) {
+  if (owner === 'alive') return `live process ${pid}`;
+  return UNPROVED[owner] ? `process ${pid} (${UNPROVED[owner]}; run this again in a moment)` : '';
 }
 
 // Age of the lock for the stale-age fallback. A malformed or partially
@@ -123,11 +123,11 @@ function lockAgeMs(lockPath, lock) {
 
 const LOCK_RECOVERY_MARKER_SUFFIX = '.recovery';
 
-// Decide whether an existing lock must be respected. A live recorded owner
+// Decide whether an existing lock must be respected. A held owner
 // is always respected regardless of age; a provably dead owner is
 // recoverable immediately; unknown or indeterminate owners fall back to the
 // age rule (created_at, or file mtime when the lock is unreadable).
-function inspectLockForRecovery(lockPath, liveness = lockOwnerLiveness, overdue = () => false) {
+function inspectLockForRecovery(lockPath, ownerOf) {
   let lock = {};
   try {
     lock = readJsonIfExists(lockPath) || {};
@@ -135,10 +135,9 @@ function inspectLockForRecovery(lockPath, liveness = lockOwnerLiveness, overdue 
     // Malformed lock JSON: no owner can be determined; the mtime-based age
     // fallback decides freshness.
   }
-  const owner = overdue(lockPath, lock) ? 'dead' : liveness(lock.pid);
-  if (owner === 'alive') {
-    return { respected: true, message: `Toolkit bridge lock at ${lockPath} is held by live process ${lock.pid}` };
-  }
+  const owner = ownerOf(lockPath, lock);
+  const holder = heldBy(owner, lock.pid);
+  if (holder) return { respected: true, message: `Toolkit bridge lock at ${lockPath} is held by ${holder}` };
   if (owner !== 'dead') {
     const age = lockAgeMs(lockPath, lock);
     if (Number.isFinite(age) && age < LOCK_STALE_MS) {
@@ -193,7 +192,7 @@ function cleanupSpentLockArtifacts(hubRoot) {
 // - indeterminate owner (for example EPERM): fail closed, blocked;
 // - unusable owner data: age fallback (fresh blocks, stale is retirable);
 // - provably dead owner: retirable through the identity-safe protocol.
-function inspectDisplacedEvidenceFile(fullPath, liveness, testHooks = {}, phase = 'inspection', overdue = () => false) {
+function inspectDisplacedEvidenceFile(fullPath, ownerOf, testHooks, phase) {
   let raw = null;
   try {
     raw = testHooks.readDisplacedEvidence
@@ -213,14 +212,15 @@ function inspectDisplacedEvidenceFile(fullPath, liveness, testHooks = {}, phase 
   } catch {
     // Malformed evidence: owner is unusable; the age fallback decides.
   }
-  const owner = overdue(fullPath, displaced) ? 'dead' : liveness(displaced.pid);
-  if (owner === 'alive') {
+  const owner = ownerOf(fullPath, displaced);
+  const holder = heldBy(owner, displaced.pid);
+  if (holder) {
     return {
       blocked: true,
       owner,
       pid: displaced.pid,
       raw,
-      message: `Toolkit bridge acquisition blocked: displaced lock evidence at ${fullPath} belongs to live process ${displaced.pid}; a previous recovery could not restore it, and no new lock may be created while the displaced owner is alive`
+      message: `Toolkit bridge acquisition blocked: displaced lock evidence at ${fullPath} belongs to ${holder}; a previous recovery could not restore it, and no new lock may be created while the displaced owner is alive`
     };
   }
   if (owner === 'indeterminate') {
@@ -262,7 +262,7 @@ function inspectDisplacedEvidenceFile(fullPath, liveness, testHooks = {}, phase 
   return { blocked: false, owner, pid: displaced.pid, raw };
 }
 
-function inspectDisplacedEvidence(hubRoot, liveness = lockOwnerLiveness, testHooks = {}, phase = 'inspection', overdue = () => false) {
+function inspectDisplacedEvidence(hubRoot, ownerOf, testHooks, phase) {
   let entries = [];
   try {
     entries = testHooks.listDisplacedEvidence
@@ -280,7 +280,7 @@ function inspectDisplacedEvidence(hubRoot, liveness = lockOwnerLiveness, testHoo
   for (const entry of entries) {
     if (!/^update\.lock\.displaced\.[0-9a-f-]+$/i.test(entry)) continue;
     const fullPath = path.join(hubRoot, entry);
-    const inspection = inspectDisplacedEvidenceFile(fullPath, liveness, testHooks, phase, overdue);
+    const inspection = inspectDisplacedEvidenceFile(fullPath, ownerOf, testHooks, phase);
     if (inspection.gone) continue;
     if (inspection.blocked) return { blocked: true, retirable, message: inspection.message };
     retirable.push({ fullPath, raw: inspection.raw });
@@ -297,7 +297,7 @@ function retireDisplacedEvidence(retirable, testHooks, hold) {
   for (const { fullPath, raw } of retirable) {
     if (testHooks.afterEvidenceInspect) testHooks.afterEvidenceInspect();
     const identity = lockGenerationIdentity(raw);
-    const tombstonePath = hold(`${fullPath}.retired`, identity, { created_at: timestamp(), pid: process.pid, retired_identity: identity });
+    const tombstonePath = hold(`${fullPath}.retired`, identity, { ...ownRecord(), retired_identity: identity });
     if (!tombstonePath) {
       return { retired: false, message: `Toolkit bridge displaced lock evidence at ${fullPath} is being retired by another process` };
     }
@@ -342,7 +342,7 @@ function lockGenerationIdentity(rawBytes) {
 // way. The winner goes ahead only while every ended record it walked is still the bytes it read: any of them can reach
 // the cleanup age during the walk, and a live run can then make it again and go ahead under it. A walk that comes back
 // to a record it has read (one whose bytes name itself) yields, so it always ends.
-function holdRecord(base, identity, body, { create, liveness, overdue, testHooks }) {
+function holdRecord(base, identity, body, { create, ownerOf, testHooks }) {
   let recordPath = `${base}-${identity}`;
   const walked = [];
   const unchanged = ({ path: walkedPath, raw }) => {
@@ -356,7 +356,7 @@ function holdRecord(base, identity, body, { create, liveness, overdue, testHooks
       return null;
     }
     if (walked.some(one => one.path === recordPath)) return null;
-    const left = inspectOwnedFile(recordPath, liveness, overdue);
+    const left = inspectOwnedFile(recordPath, ownerOf);
     if (!left.present || left.active) return null;
     if (testHooks.afterRecordInspect) testHooks.afterRecordInspect();
     walked.push({ path: recordPath, raw: left.raw });
@@ -366,7 +366,7 @@ function holdRecord(base, identity, body, { create, liveness, overdue, testHooks
 
 // Inspect the recovery marker, or a reclaim record, without mutating anything: `active` while its maker lives
 // (or, when that cannot be checked, while it is under ten minutes old).
-function inspectOwnedFile(markerPath, liveness = lockOwnerLiveness, overdue = () => false) {
+function inspectOwnedFile(markerPath, ownerOf) {
   let raw = null;
   try {
     raw = fs.readFileSync(markerPath, 'utf8');
@@ -380,10 +380,9 @@ function inspectOwnedFile(markerPath, liveness = lockOwnerLiveness, overdue = ()
     // Malformed marker content: liveness is unknown and the age fallback
     // (file mtime) decides below.
   }
-  const owner = overdue(markerPath, marker) ? 'dead' : liveness(marker.pid);
-  if (owner === 'alive') {
-    return { present: true, active: true, raw, marker, message: `Toolkit bridge lock recovery at ${markerPath} is in progress by live process ${marker.pid}` };
-  }
+  const owner = ownerOf(markerPath, marker);
+  const holder = heldBy(owner, marker.pid);
+  if (holder) return { present: true, active: true, raw, marker, message: `Toolkit bridge lock recovery at ${markerPath} is in progress by ${holder}` };
   if (owner !== 'dead') {
     const age = lockAgeMs(markerPath, marker);
     if (Number.isFinite(age) && age < LOCK_STALE_MS) {
@@ -412,13 +411,13 @@ function inspectOwnedFile(markerPath, liveness = lockOwnerLiveness, overdue = ()
 // another program has open) removes its own tombstone (dropOwnRecord): the
 // generation is still there, unchanged, so a later reclaim of it is as safe
 // as the first, and a kept tombstone would hold it for a day.
-function claimRecoveryMarker(markerPath, token, liveness, testHooks, overdue, create, hold) {
-  const markerRecord = { created_at: timestamp(), pid: process.pid, token };
+function claimRecoveryMarker(markerPath, token, ownerOf, testHooks, create, hold) {
+  const markerRecord = { ...ownRecord(), token };
   const tryCreateMarker = () => create(markerPath, markerRecord);
 
   if (tryCreateMarker()) return { claimed: true };
 
-  const inspection = inspectOwnedFile(markerPath, liveness, overdue);
+  const inspection = inspectOwnedFile(markerPath, ownerOf);
   if (!inspection.present) {
     // The marker vanished between the exclusive create and the read; one
     // bounded retry decides ownership without any deletion.
@@ -429,7 +428,7 @@ function claimRecoveryMarker(markerPath, token, liveness, testHooks, overdue, cr
   if (testHooks.afterMarkerInspect) testHooks.afterMarkerInspect();
 
   const identity = lockGenerationIdentity(inspection.raw);
-  const tombstonePath = hold(`${markerPath}.claim`, identity, { created_at: timestamp(), pid: process.pid, token, reclaimed_marker_identity: identity });
+  const tombstonePath = hold(`${markerPath}.claim`, identity, { ...ownRecord(), token, reclaimed_marker_identity: identity });
   if (!tombstonePath) {
     return { claimed: false, message: `Toolkit bridge lock recovery marker at ${markerPath} was already reclaimed by another process` };
   }
@@ -522,8 +521,11 @@ function takeLock(hubRoot, args, testHooks) {
   cleanupSpentLockArtifacts(hubRoot);
   const lockPath = path.join(hubRoot, 'update.lock');
   const markerPath = `${lockPath}${LOCK_RECOVERY_MARKER_SUFFIX}`;
-  const liveness = testHooks.liveness || lockOwnerLiveness;
-  const overdue = (filePath, record) => Number.isFinite(args.overdueAfterMs) && lockAgeMs(filePath, record) >= args.overdueAfterMs;
+  const ownerOf = (filePath, record) => {
+    const age = lockAgeMs(filePath, record);
+    if (Number.isFinite(args.overdueAfterMs) && age >= args.overdueAfterMs) return 'dead';
+    return testHooks.liveness ? testHooks.liveness(record.pid) : recordedOwner(record, age);
+  };
   const token = crypto.randomUUID();
 
   const skipOrThrow = (message) => {
@@ -532,10 +534,9 @@ function takeLock(hubRoot, args, testHooks) {
   };
 
   const create = (filePath, record) => createExclusive(filePath, record, args.createWaits);
-  const hold = (base, identity, body) => holdRecord(base, identity, body, { create, liveness, overdue, testHooks });
+  const hold = (base, identity, body) => holdRecord(base, identity, body, { create, ownerOf, testHooks });
   const tryExclusiveCreate = () => create(lockPath, {
-    created_at: timestamp(),
-    pid: process.pid,
+    ...ownRecord(),
     token,
     bridge_version: args.version || null,
     sync_source: args.syncSource
@@ -544,17 +545,17 @@ function takeLock(hubRoot, args, testHooks) {
   // The initial scan is fail-fast only. A contender may pause after this
   // scan while another recovery creates evidence, so no retirement or lock
   // creation is permitted until the same checks repeat under marker ownership.
-  const initialEvidence = inspectDisplacedEvidence(hubRoot, liveness, testHooks, 'initial', overdue);
+  const initialEvidence = inspectDisplacedEvidence(hubRoot, ownerOf, testHooks, 'initial');
   if (initialEvidence.blocked) return skipOrThrow(initialEvidence.message);
   if (testHooks.afterInitialEvidenceInspect) testHooks.afterInitialEvidenceInspect();
 
   if (fs.existsSync(lockPath)) {
-    const inspection = inspectLockForRecovery(lockPath, liveness, overdue);
+    const inspection = inspectLockForRecovery(lockPath, ownerOf);
     if (inspection.respected) return skipOrThrow(inspection.message);
     if (testHooks.afterInspect) testHooks.afterInspect();
   }
 
-  const marker = claimRecoveryMarker(markerPath, token, liveness, testHooks, overdue, create, hold);
+  const marker = claimRecoveryMarker(markerPath, token, ownerOf, testHooks, create, hold);
   if (!marker.claimed) return skipOrThrow(marker.message);
 
   try {
@@ -562,7 +563,7 @@ function takeLock(hubRoot, args, testHooks) {
     // This is the authoritative barrier check. The marker remains owned
     // through retirement, main-lock recovery, and exclusive creation, so no
     // compliant recoverer can create evidence in a check-to-create gap.
-    const evidence = inspectDisplacedEvidence(hubRoot, liveness, testHooks, 'under-marker', overdue);
+    const evidence = inspectDisplacedEvidence(hubRoot, ownerOf, testHooks, 'under-marker');
     if (evidence.blocked) return skipOrThrow(evidence.message);
     if (evidence.retirable.length) {
       const retirement = retireDisplacedEvidence(evidence.retirable, testHooks, hold);
@@ -570,7 +571,7 @@ function takeLock(hubRoot, args, testHooks) {
     }
 
     if (fs.existsSync(lockPath)) {
-      const recheck = inspectLockForRecovery(lockPath, liveness, overdue);
+      const recheck = inspectLockForRecovery(lockPath, ownerOf);
       if (recheck.respected) return skipOrThrow(recheck.message);
       if (testHooks.beforeDisplace) testHooks.beforeDisplace();
       // Displace by rename instead of deleting in place, then verify the
@@ -587,13 +588,7 @@ function takeLock(hubRoot, args, testHooks) {
       }
       if (testHooks.afterDisplace) testHooks.afterDisplace();
       if (displaced) {
-        const displacedInspection = inspectDisplacedEvidenceFile(
-          displacedPath,
-          liveness,
-          testHooks,
-          'post-displacement',
-          overdue
-        );
+        const displacedInspection = inspectDisplacedEvidenceFile(displacedPath, ownerOf, testHooks, 'post-displacement');
         if (!displacedInspection.gone && displacedInspection.blocked) {
           if (testHooks.beforeRestorationCommit) testHooks.beforeRestorationCommit();
           if (displacedInspection.owner === 'alive') {
@@ -638,4 +633,4 @@ function releaseLock(lock) {
   }
 }
 
-module.exports = Object.freeze({ LOCK_STALE_MS, acquireLock, releaseLock, lockOwnerLiveness, releaseRecoveryMarker });
+module.exports = Object.freeze({ LOCK_STALE_MS, acquireLock, releaseLock, releaseRecoveryMarker });

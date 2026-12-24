@@ -8,7 +8,7 @@ const childProcess = require('node:child_process');
 
 const { spawnSync } = childProcess;
 childProcess.spawnSync = (command, args, options) => {
-  if (Array.isArray(args) && args.includes('uninstall')) {
+  if (Array.isArray(args) && args.some(arg => String(arg).includes('uninstall'))) { // inside one argument behind a .cmd file
     process.env.CLAUDE_TOOLKIT_CLAUDE_PLUGIN_MUTATION_DEADLINE_MS = process.env.TOOLKIT_TEST_REINSTALL_DEADLINE_MS;
   }
   return spawnSync(command, args, options);

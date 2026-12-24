@@ -3576,7 +3576,7 @@ const CLAUDE_HOOK_TRUST_ACTION = 'none: Claude Code has no separate trust step f
 // Static fallbacks match the helper's one precedence-selected CLI probe and
 // are used only when the sibling helper cannot be loaded for derived budgets.
 const CLAUDE_SETUP_VERIFY_TIMEOUT_FALLBACK_MS = 145000;
-const CLAUDE_SETUP_WRITE_TIMEOUT_FALLBACK_MS = 1105000;
+const CLAUDE_SETUP_WRITE_TIMEOUT_FALLBACK_MS = 1385000;
 
 // Derive the outer spawnSync timeouts for the Claude native plugin helper
 // from the helper's own exported budgets so this orchestrator can never kill
