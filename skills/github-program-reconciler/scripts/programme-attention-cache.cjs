@@ -219,7 +219,7 @@ function decidedOf(value) {
 }
 
 // The lanes in use, the next tasks for a free lane, the controller's chores, the held tasks and the builds: { in_use,
-// picks: [{ issue, pr }], chores: { items: [{ issue, kind }], count }, held: [issue] or null, builds: [{ issue, pr, since, fix, others }] or null (`others`, the pull requests other builders made, left out for none),
+// picks: [{ issue, pr, owed }] (`owed` only where true), chores: { items: [{ issue, kind }], count }, held: [issue] or null, builds: [{ issue, pr, since, fix, others }] or null (`others`, the pull requests other builders made, left out for none),
 // blocked: [{ issue, pr, on: [issue] }] or null, working: [{ issue, session, queue, frees }] or null }, when well formed, else null. A cache an older Toolkit wrote has no `held`, `builds`, `blocked` or
 // `working`, or no `since` and `fix` in a build, or no `queue` or `frees` on a working chat; that and null read as null (unknown, never none).
 function lanesOf(value) {
@@ -228,7 +228,7 @@ function lanesOf(value) {
   const picks = [];
   for (const entry of value.picks) {
     if (!entry || typeof entry !== 'object' || Array.isArray(entry) || !positive(entry.issue) || !(entry.pr === null || positive(entry.pr)) || picks.some(other => other.issue === entry.issue)) return null;
-    picks.push({ issue: entry.issue, pr: entry.pr });
+    picks.push({ issue: entry.issue, pr: entry.pr, ...(entry.owed === true ? { owed: true } : {}) });
   }
   const chores = value.chores;
   if (!chores || typeof chores !== 'object' || Array.isArray(chores) || !Array.isArray(chores.items) || chores.items.length > CHORES_LIMIT

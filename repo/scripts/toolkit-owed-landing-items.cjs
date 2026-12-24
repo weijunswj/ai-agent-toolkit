@@ -83,7 +83,8 @@ function reviewCapItems(landing) {
 // end's live landing read, plus the builds with no PR yet from the attention cache's lanes part (its
 // `builds`, programme-state.cjs buildTasks), less the work of a task another open task blocks (its `blocked`,
 // INT-TK421-1759; a cache without it leaves none out); G0 and fix rounds on an open PR take no slot. Each free slot
-// gets one pick: the lowest queue numbers that can start, as the cache holds them (leaving out a task the sweep
+// gets one pick: the lowest queue numbers that can start, after any task a start skipped with no chat to open (`owed`), as
+// the cache holds them (leaving out a task the sweep
 // names to start stacked or whose own pull request waits for the owner's merge card), filled in that order with no
 // lane going back to a home (INT-TK1808-9, -10). A task with a chat at work (the cache's `working`) stays in its
 // place, named for another conflict-free slice beside its running one, as many as it has. Where a lane cap is set,
@@ -135,15 +136,17 @@ function freeSlots({ repository, cache, landing, loadReport, liveLanes, cover, g
   const first = picks.filter(issue => ahead.includes(issue));
   const queued = picks.filter(issue => !ahead.includes(issue));
   const governs = first.length ? `${first.map(issue => `#${issue}`).join(', ')} first, as governance waits on ${first.length === 1 ? 'it' : 'them'} (it goes before any queue pick)${queued.length ? ', then ' : ''}` : '';
-  const fill = queued.map(issue => `#${issue}${running.has(issue) ? ' (another conflict-free slice beside its running one, as many as it has)' : ''}`).join(', then ');
-  const lowest = queued.length ? `fill from the lowest queue number that can start: ${fill}` : '';
+  const list = issues => issues.map(issue => `#${issue}${running.has(issue) ? ' (another conflict-free slice beside its running one, as many as it has)' : ''}`).join(', then ');
+  const owed = queued.filter(issue => startable.some(entry => entry.issue === issue && entry.owed));
+  const rest = queued.filter(issue => !owed.includes(issue));
+  const lowest = [owed.length ? `${list(owed)} first, as an earlier start skipped ${owed.length === 1 ? 'it' : 'them'} with no chat to open` : '', rest.length ? `fill from the lowest queue number that can start: ${list(rest)}` : ''].filter(Boolean).join(', then ');
   out.items.push({ key: `slots:${picks.join(',')}:${report.count}`, section: 'slots', daily: true, live: true, name: `the next gate of ${picks.map(issue => `#${issue}`).join(', ')}`,
     text: `${report.line}. ${plural(free, 'build slot')} free: ${governs}${lowest} (a task that waits or is a controller chore is skipped${held.size ? `, and so is one whose own ready PR waits to land` : ''})${already}${short}` });
   out.picked = true;
   return out;
 }
 
-// The cache's picks a build or plan may be named for, lowest queue number first: never a task whose earlier work is not
+// The cache's picks a build or plan may be named for, in the order they are taken: never a task whose earlier work is not
 // finished (its own ready pull request waits to land, `held`, or its own waits for the owner's merge card), nor one the
 // sweep names to start stacked. None while the open pull requests were not read, since that cannot be told then.
 function nextBuilds({ cache, landing, held = [] }) {

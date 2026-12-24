@@ -1890,7 +1890,7 @@ function utcTime(value) {
 // entries, closed ones dropped first. A named job's entries also hold its name as `job` (programme-jobs.cjs).
 // Like pr_heads it lives in the child's private part, so the ID is never public and older Toolkit
 // readers still load the document.
-const GATE_SESSIONS_LIMIT = 20;
+const { GATE_SESSIONS_LIMIT } = require('./programme-queue-answers.cjs');
 // The hosts a gate runs on. A `codex-exec` run ends with its process, so it has nothing to close.
 const GATE_SESSION_HOSTS = Object.freeze(['claude-code', 'claude-code-cloud', 'claude-projects', 'codex-app', 'codex-exec']);
 // Default-deny host session readers: the Claude Code desktop app's own ID (what its archive action
@@ -2018,7 +2018,7 @@ function recordGateSession(doc, { assignment, host = null, session = null, close
   Object.assign(entry, { host, session: wanted });
   delete entry.stopped;
   if (computer) entry.computer = computer; else delete entry.computer;
-  if (replace) entry.reason = require('./programme-gate-start.cjs').replacedReason(entry.reason, String(reason).trim(), JOURNAL_TEXT_LIMIT);
+  if (replace) entry.reason = require('./programme-queue-answers.cjs').replacedReason(entry.reason, String(reason).trim(), JOURNAL_TEXT_LIMIT);
   return next;
 }
 
@@ -3241,8 +3241,8 @@ function controllerChore(outcome, child, facts) {
   return kind ? { kind, step: CONTROLLER_CHORES[kind] } : null;
 }
 
-// The order work is taken in (INT-TK421-1744): every open task by its queue number, lowest first, and nothing
-// ahead of it: no status, size or priority. Each row says why it cannot start now, if it cannot, and keeps its
+// The order work is taken in (INT-TK421-1744): every open task by its queue number, lowest first, and nothing ahead of it
+// but a task that takes a lane and a start skipped with no chat to open (`owed`, #1808 row 298): no status, size or priority. Each row says why it cannot start now, if it cannot, and keeps its
 // number: `working` (wholeBand atWork: a gate at work or starting, a return waiting on the owner, a running agent UAT),
 // `waits` (blocked, its sign-off due, on hold, waiting on its own pull request, or queued with a blocker or an unfinished
 // `after`) or `chore` (its next step is the controller's, controllerChore). A working task stays in its place as a pick for
@@ -3250,13 +3250,14 @@ function controllerChore(outcome, child, facts) {
 // waiting on the controller). `takes` (INT-TK1808-21) is what a start past it is asked about (tasksAhead): open rows, and not
 // blocked, on hold or waiting on the owner, whatever its next step is. A quiet gate (`live`: assigned or active with no sign of work for a day,
 // with a controller chore to confirm it) is never picked. `after` loops (`cycles`) are set aside. Returns { rows: [{ outcome, number,
-// band, waits, takes, chore, working, live, more }], cycles }; a task with no number has `number` null, sorts last and is never
+// band, waits, takes, owed, chore, working, live, more }], cycles }; a task with no number has `number` null, sorts last and is never
 // picked (lanePick).
 function pickOrder(parent, children, facts) {
   const active = parent.outcomes.filter(outcome => !isFinished(outcome, children.get(outcome.issue))).sort(queueNumbers.byNumber);
   const open = new Set(active.map(outcome => outcome.issue));
   const cycles = dependencyCycles(queuedOutcomes(parent, children));
   const loopOf = new Map(cycles.flatMap(loop => loop.map(issue => [issue, loop])));
+  const owed = require('./programme-queue-answers.cjs').owedFirst(children);
   const rows = active.map(outcome => {
     const child = children.get(outcome.issue);
     const read = taskBand(outcome, child, facts);
@@ -3280,9 +3281,9 @@ function pickOrder(parent, children, facts) {
     const rowsLeft = !child || (!rowsDone(child) && !(child.private?.rows && !rowsReader().rowsLeft(child.private.rows, { except: ['You'] }).length));
     const takes = queueNumbers.numbered(outcome) && !blocked && !parked && !owner && rowsLeft;
     const chore = controllerChore(outcome, child, facts);
-    return { outcome, number: queueNumbers.numbered(outcome) ? outcome.order : null, band, waits, takes, more: working && takes && !held && !chore, chore: working || waits ? null : chore, working, live: working || workLive(outcome, child, facts) };
+    return { outcome, number: queueNumbers.numbered(outcome) ? outcome.order : null, band, waits, takes, owed: takes && owed.has(outcome.issue), more: working && takes && !held && !chore, chore: working || waits ? null : chore, working, live: working || workLive(outcome, child, facts) };
   });
-  return { rows, cycles };
+  return { rows: rows.sort(queueNumbers.byPick), cycles };
 }
 
 // A row of the pick order that can start now: it neither waits, is a controller chore nor is at work. A pick also
@@ -3333,7 +3334,7 @@ function cycleText({ issue, slice, role, pr, head = null, quiet }) {
 function lanesInUse(parent, docs, board) { return liveCycles(parent, docs, board).length; }
 
 // The row (lanePickRow) or task (freeLanePick) a free lane goes to next, or null (INT-TK421-1526, INT-TK1808-9, -10): the
-// lowest queue number that can start (pickOrder, lanePick), ties to the lower issue. A finished task, one
+// first in the pick order that can start (pickOrder, lanePick), ties to the lower issue. A finished task, one
 // in `skip` or one with an open native blocked-by (`blockedBy`) is skipped. Free lanes are startPicks' (programme-queue-numbers.cjs).
 const freeLanePick = (...args) => lanePickRow(...args)?.outcome.issue ?? null;
 function lanePickRow(parent, docs, board, { skip = new Set(), blockedBy = null } = {}) {
@@ -3342,12 +3343,13 @@ function lanePickRow(parent, docs, board, { skip = new Set(), blockedBy = null }
   return pickOrder(parent, docs, board).rows.find(entry => lanePick(entry) && !skip.has(entry.outcome.issue) && open(entry.outcome) && !natively(entry.outcome)) || null;
 }
 
-// The tasks a new plan or build on `issue` would pass (#1808 rows 198 and 244), in queue order: each with a lower queue
-// number (or the same and a lower issue, byNumber) that takes another lane (pickOrder `takes`): [{ issue, number, working }].
+// The tasks a new plan or build on `issue` would pass (#1808 rows 198 and 244), in pick order (byPick, so an owed task passes
+// lower numbers and is passed by none but queue 0): each that takes another lane (pickOrder `takes`): [{ issue, number, working, owed }].
 function tasksAhead(parent, docs, board, issue) {
   const target = parent.outcomes.find(outcome => outcome.issue === issue);
-  return target ? pickOrder(parent, docs, board).rows.filter(row => row.takes && row.outcome.issue !== issue && queueNumbers.byNumber(row.outcome, target) < 0)
-    .map(row => ({ issue: row.outcome.issue, number: row.number, working: row.working })) : [];
+  const { rows } = pickOrder(parent, docs, board);
+  const own = rows.find(row => row.outcome === target) ?? { outcome: target };
+  return target ? rows.filter(row => row.takes && row !== own && queueNumbers.byPick(row, own) < 0).map(row => ({ issue: row.outcome.issue, number: row.number, working: row.working, ...(row.owed ? { owed: true } : {}) })) : [];
 }
 
 // The started tasks with rows left that no prerequisite blocks (laneHeld), lowest issue first: lane work, IN PROGRESS
@@ -3395,7 +3397,7 @@ function queuedOutcomes(parent, children) {
 }
 
 // The queue for `show --queue` (pickOrder): each open task with its number, status and why it can or cannot start
-// now. `next` is where a free lane goes, or null: the lowest number that can start with the `lanesFree` (startPicks;
+// now. `next` is where a free lane goes, or null: the first in the pick order that can start with the `lanesFree` (startPicks;
 // Infinity where the lanes are not known). When `next` is at work (`more`), the
 // lane is for another slice of it, if it has one; `then` is the first task with no live work after it. `chores` lists the
 // controller's to-do now, in number order, `problems` the tasks with no number or a shared one, and `cycles` any
@@ -3416,7 +3418,7 @@ function explainQueue(parent, children, facts, { lanesFree = Infinity } = {}) {
       const reasons = [
         can ? `can start${after ? ` (${after} ${outcome.after.length === 1 ? 'does' : 'do'} not hold it)` : ''}` : null,
         number === null ? 'no queue number yet, never picked' : null,
-        working ? 'at work now' : null,
+        working ? 'at work now' : null, row.owed ? 'owed the next free lane, as a start skipped it with no chat to open' : null,
         more && number !== null ? 'another conflict-free slice can start beside its running one, if it has one' : null,
         waits ? `waits (${taskBand(outcome, children.get(outcome.issue), facts).reason})` : null,
         chore ? `controller's to-do now (${chore.step})` : null,
@@ -3759,7 +3761,7 @@ function taskBand(outcome, task, facts) {
   const chore = whole.chore ?? ['returned', 'quiet'].find(kind => beside.some(job => job.chore === kind)) ?? null;
   const stepOf = ({ slice, pr, head }) => (pr === null ? `build returned at ${shortSha(head)}` : ownPrSteps().openStep(slice === null ? child : jobsOf(child).view(slice), facts, pr));
   const jobs = require('./programme-lane-cycles.cjs').nameLanes({ lead: { ...ofJob(lead), reason: whole.reason, live: isLive(lead) && !whole.signOff }, beside,
-    cycles: facts.lanesOn(outcome.issue), stepOf, moving: [NOW_IN_PROGRESS, NOW_NEXT_UP].includes(whole.status) });
+    cycles: facts.lanesOn(outcome.issue), stepOf, moving: [NOW_IN_PROGRESS, NOW_NEXT_UP].includes(whole.status), swapped: child !== task });
   const due = lead.own && whole.status === NOW_BLOCKED ? ownPrSteps().mergeNote(lead.doc, facts).replace(/^; /, '') : '';
   const reason = [jobs, whole.task, jobs.includes(due) ? null : due].filter(Boolean).join('; ');
   return withQuiet(outcome, child, facts, { ...whole, reason, chore });
@@ -4343,7 +4345,7 @@ function renderParentBlockBody(parent, children, issues, facts) {
     revisionLine(parent, children),
     '# PROGRAMME GRAPH',
     '',
-    `State revision ${parent.revision}. Order: every open task by Queue #, lowest first, whatever its status, then the latest ${GRAPH_COMPLETED_SHOWN} COMPLETED (most recent last). Queue # is each open task's own number: it keeps it until it closes, only the controller gives or changes one, and a free slot takes the lowest number that can start (a task that cannot is skipped and keeps its number; \`-\` is a task not placed yet, or finished). Last Updated is when the task was last worked on: a gate started, returned or was reviewed, a pull request opened, got a push, merged or closed, or a UAT result came in. Comments, records, row ticks, blockers, releases and next actions never move it. A finished task shows when it finished. PRs, review and UAT are on each task page.`,
+    `State revision ${parent.revision}. Order: every open task by Queue #, lowest first, whatever its status, then the latest ${GRAPH_COMPLETED_SHOWN} COMPLETED (most recent last). Queue # is each open task's own number: it keeps it until it closes, only the controller gives or changes one, and a free slot takes the lowest number that can start, after any task an earlier start skipped because no chat could open for it (a task that cannot start keeps its number; \`-\` is a task not placed yet, or finished). Last Updated is when the task was last worked on: a gate started, returned or was reviewed, a pull request opened, got a push, merged or closed, or a UAT result came in. Comments, records, row ticks, blockers, releases and next actions never move it. A finished task shows when it finished. PRs, review and UAT are on each task page.`,
     '',
     ...GRAPH_HEADER,
     ...rows,
@@ -8186,7 +8188,7 @@ function buildTasks(children) {
   const others = builtByOthers(new Map([...children].map(([issue, doc]) => [issue, jobsOf(doc)])));
   const live = [...children].flatMap(([issue, doc]) => jobsOf(doc).live().filter(({ doc: view }) => view.gate.role === 'G1').map(({ name, doc: view }) => [issue, view, name]));
   const finished = ([, doc]) => TERMINAL_LIFECYCLES.includes(doc.lifecycle);
-  const builds = live.filter(entry => !finished(entry)).map(([issue, doc, name]) => require('./landing-route.cjs').buildOf(issue, doc, others(issue, name))).sort((a, b) => a.issue - b.issue);
+  const builds = live.filter(entry => !finished(entry)).map(([issue, doc, name]) => require('./landing-route.cjs').buildOf(issue, doc, others(issue, name), jobsOf(children.get(issue)).worked(name).build?.pr)).sort((a, b) => a.issue - b.issue);
   return { builds, skipped: [...new Set(live.filter(finished).map(([issue]) => issue))].sort((a, b) => a - b) };
 }
 
@@ -8201,7 +8203,7 @@ function buildLoad({ open, builds, blocked, repository, account }) {
   const mine = account?.known ? open.filter(pr => account.actsOn(pr)) : open;
   const claims = referencedIssues(mine, { repository });
   const tasksOf = number => [...new Set([...[...claims].filter(([, prs]) => prs.includes(number)).map(([issue]) => issue), ...[...builds, ...blocked].filter(entry => entry.pr === number).map(entry => entry.issue)])].sort((a, b) => a - b);
-  return openPrLoad({ open: open.map(pr => ({ ...pr, tasks: tasksOf(pr.number) })), blocked, builds: builds.map(build => ({ issue: build.issue, prs: ownPrs(build, mine.filter(pr => pr.number === build.pr || claims.get(build.issue)?.includes(pr.number))) })),
+  return openPrLoad({ open: open.map(pr => ({ ...pr, tasks: tasksOf(pr.number) })), blocked, builds: builds.map(build => ({ issue: build.issue, on: build.fix, prs: ownPrs(build, mine.filter(pr => pr.number === build.pr || claims.get(build.issue)?.includes(pr.number))) })),
     repository, isBot: author => reviewNotices().isBot({ author }), account });
 }
 

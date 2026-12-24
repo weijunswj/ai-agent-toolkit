@@ -26,7 +26,7 @@ const ACTIVE_MS = 24 * 60 * 60 * 1000;
 
 // How to park a gate, and how to set a parked one going; one home for every text that says either.
 const PARK = `its brief holds the line \`${FIRST_TURN_LINE}\`, its Assignment line the free id named (an id used once is refused later), and a review's Job line \`review next\` and its Task line \`built by <the builder's assignment id>\`, since a task may have several builds. Assign that id only with the go-ahead, so a parked chat takes no lane`;
-const GO_AHEAD = 'A message to an open chat needs no owner turn, so do this now, in any turn, for each parked session: raise it to its brief\'s Route effort (set_session_effort, then confirm it with get_session), assign its id to the task, then send its go-ahead with `Job: PR <n> at <full head SHA>` for a review, or the plan for a build. The assign of a build or plan checks the queue order again, as for any start. A first refusal with `QUEUE_ORDER` asks a question: where each task it names can take no more lanes, run it again with the reason in `--queue-full`, as the refusal prints it, then send the go-ahead; where one can take a lane, start the next plan or build of that task instead, a parked one first. Never leave the lane empty over it. On any other refusal send no go-ahead, leave the chat parked and do what the refusal says. If the raise fails, try it once more; if it fails again send no go-ahead, start a fresh parked one in the next turn that allows starts, and record the failed raise on the task';
+const GO_AHEAD = 'A message to an open chat needs no owner turn, so do this now, in any turn, for each parked session: raise it to its brief\'s Route effort (set_session_effort, then confirm it with get_session), assign its id to the task, then send its go-ahead with `Job: PR <n> at <full head SHA>` for a review, or the plan for a build. The assign of a build or plan checks the queue order again, as for any start. A first refusal with `QUEUE_ORDER` asks a question: where each task it names can take no more lanes, run it again with the reason in `--queue-full`, as the refusal prints it, then send the go-ahead; where one can take a lane, start the next plan or build of that task instead, a parked one first. That a task has no chat open yet is no reason: open its chat first, and only where none can open before the lane would stand empty name it in `--queue-no-chat`, which owes it the next free lane. Never leave the lane empty over it. On any other refusal send no go-ahead, leave the chat parked and do what the refusal says. If the raise fails, try it once more; if it fails again send no go-ahead, start a fresh parked one in the next turn that allows starts, and record the failed raise on the task';
 
 // What to do about a review that looks dead (ParkedGates.dead).
 const DEAD_REVIEW = 'Read each chat now, its last rows first. If it still works, leave it and start no other review of that pull request. If it does not, stop its turn, then give its pull request to the next reviewer, a parked one first.';
@@ -305,7 +305,7 @@ class ParkedGates {
 
   // The gates to start parked: the next gate of every builder and planner at work, the next round of a review at
   // its first round or failed at any, and the one build or plan kept parked for the project: a planner's next build or the
-  // first of `picks` (the tasks that can start, lowest queue number first, nextBuilds). Each has nobody parked or waiting
+  // first of `picks` (the tasks that can start, in the order they are taken, nextBuilds). Each has nobody parked or waiting
   // to start for it and no start the owner said No to (`cover.refused`). `landing` is the live read of the open pull
   // requests.
   items({ cover, lanes, landing, picks = [], order = new LaneOrder({ lanes }) }) {
@@ -364,7 +364,7 @@ class ParkedGates {
       const { issue } = pick;
       const chats = this.#launches.filter(item => this.#building(item) && taskOf(item.assignment) === issue).length;
       const more = chats > 0 || (lanes?.working || []).some(entry => entry.issue === issue);
-      add(`next:${issue}${chats ? `:${chats}` : ''}`, `the next gate by queue number, #${issue}`, this.#freeId(`g1-${issue}`),
+      add(`next:${issue}${chats ? `:${chats}` : ''}`, `the next gate ${pick.owed ? 'to start, as an earlier start skipped it with no chat to open' : 'by queue number'}, #${issue}`, this.#freeId(`g1-${issue}`),
         `${more ? 'another conflict-free slice beside its own work, if it has one' : 'nobody is parked for it'} (a G0 takes a g0 id)`);
       out.at(-1).queued = true;
     }

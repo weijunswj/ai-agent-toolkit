@@ -46,9 +46,10 @@ function launchComputer(context, host, deps = {}) {
   return { id, ...(name ? { name } : {}) };
 }
 
-// Where the free lanes go, lowest queue number first (state.freeLanePick, INT-TK1808-9, -10): [{ issue, pr, more }], pr
+// Where the free lanes go, in pick order (state.freeLanePick, INT-TK1808-9, -10): [{ issue, pr, more, owed }], pr
 // the task's own open pull request or null, `more` true for a task with live work, whose lane is for another
-// conflict-free slice beside its running one. The queue number alone orders them: no lane goes back to a home. One
+// conflict-free slice beside its running one. `owed` marks a task a start skipped with no chat to open, which goes
+// first; the queue number orders the rest, and no lane goes back to a home. One
 // per build slot (landing-route.cjs OPEN_PR_CAP), within the size the turn-end check's cache keeps
 // (programme-attention-cache.cjs LANE_PICKS; programme.cjs laneFacts). `unreadable` tasks are never picked: nothing
 // says whether one is at work.
@@ -60,7 +61,7 @@ function lanePicks(parent, docs, board, unreadable = []) {
     const next = row.outcome.issue;
     skip.add(next);
     const pr = docs.get(next)?.pr;
-    picks.push({ issue: next, pr: pr?.state === 'OPEN' && Number.isSafeInteger(pr.number) ? pr.number : null, more: row.more });
+    picks.push({ issue: next, pr: pr?.state === 'OPEN' && Number.isSafeInteger(pr.number) ? pr.number : null, more: row.more, ...(row.owed ? { owed: true } : {}) });
   }
   return picks;
 }

@@ -3,17 +3,17 @@
 const { MAIN, sliceText } = require('./programme-jobs.cjs');
 
 // How a job of a task is tied to an open pull request, the surest first: its builders returned on it or its fix round
-// works on it; its reviewers returned on it; its builder's pull request is not known yet and the task tracks this one; its
-// review is at work on it; something no record names a role for returned on it; the task merely tracks it.
+// works on it; its reviewers returned on it; something no record names a role for returned on it; its builder's pull request
+// is not known yet and the task tracks this one; its review is at work on it; the task merely tracks it.
 const TIES = Object.freeze([
   (job, number) => job.built.has(number),
   (job, number) => job.reviewed.has(number),
+  (job, number) => job.unsure.has(number),
   (job, number) => job.tracked === number && Boolean(job.build?.seeking),
   (job, number) => job.on === number,
-  (job, number) => job.unsure.has(number),
   (job, number) => job.tracked === number,
 ]);
-const SEEKING = 2;
+const SEEKING = 3;
 const tie = (job, number) => (job.open.has(number) ? TIES.findIndex(test => test(job, number)) : -1);
 
 // The pull request cycles live now (owner, 21 Dec 2026, INT-TK1808-9, -10; #1808 rows 180 and 296): [{ issue, slice, role,
@@ -142,9 +142,10 @@ function setBack(child) {
 // merge; `moving` is false on a BLOCKED or ON HOLD row, whose words say what holds the task. Each job's words stand for the lane it
 // works on, the pull request they name or, on a moving row, a lane of its own they leave out: its only one, or of several the one
 // its live gate last built, named then. A lane none stands for is added with its step, and a live job beside others that holds no
-// lane, such as a returned plan, says so.
+// lane, such as a returned plan, says so. `swapped` is true where the task tracks another task's pull request, so a lane its
+// words leave out is named even as the only one.
 // The failure it prevents: a row counted three lanes and named the two with a chat at work, so the owner counted 8 on a page of 9.
-function nameLanes({ lead, beside, cycles, stepOf, moving }) {
+function nameLanes({ lead, beside, cycles, stepOf, moving, swapped = false }) {
   const left = [...cycles];
   const take = test => { const at = left.findIndex(test); return at < 0 ? null : left.splice(at, 1)[0]; };
   const own = (job, cycle) => (cycle.slice ?? job.name) === job.name;
@@ -161,7 +162,7 @@ function nameLanes({ lead, beside, cycles, stepOf, moving }) {
   const said = jobs.map((job, index) => {
     // The task's own job alone needs no name, and neither does what holds the whole task.
     const name = job.live ? (slices && (several || job.name !== MAIN) ? job.name : null) : several ? held[index]?.slice ?? null : null;
-    const on = moving && job.live && many(job) && held[index] && held[index].pr !== null && !says(job, held[index]) ? ` (PR #${held[index].pr})` : '';
+    const on = moving && (swapped || (job.live && many(job))) && held[index] && held[index].pr !== null && !says(job, held[index]) ? ` (PR #${held[index].pr})` : '';
     return label(name, `${job.reason}${on}${moving && several && job.live && !held[index] ? ' (no lane)' : ''}`);
   });
   return [...said, ...waiting.map(({ name, reason }) => label(name, reason))].filter(text => text !== '-').join('; ') || '-';

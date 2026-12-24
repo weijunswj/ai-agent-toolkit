@@ -696,7 +696,7 @@ test('show --queue lists every open task by its number with whether it can start
   assert.deepEqual(result.queue.problems, { missing: [11], shared: [] });
   out = '';
   assert.equal(cli.main(['show', '--queue'], deps), 0);
-  assert.match(out, /^Queue of #1 \(state revision \d+\): every open task by its own queue number, lowest first\. A free lane takes the lowest number that can start, by its number alone; a task that cannot is skipped and keeps its number, and a task already at work takes another conflict-free slice beside its running one, as many as it has\. Next: #6\.$/m);
+  assert.match(out, /^Queue of #1 \(state revision \d+\): every open task by its own queue number, lowest first, after any task a start skipped as no chat could open for it: that one is owed the next free lane\. A free lane takes the first that can start; a task that cannot is passed over and keeps its number, and a task already at work takes another conflict-free slice beside its running one, as many as it has\. Next: #6\.$/m);
   assert.match(out, /^3\. #6 · QUEUED · can start$/m);
   assert.match(out, /^-\. #11 · QUEUED · no queue number yet, never picked$/m);
   assert.match(out, /^Queue numbers due: no queue number: #11\. Controller: /m);

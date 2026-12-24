@@ -184,7 +184,8 @@ function waitsForOwner({ autoMerge, autoMergeReason = null, scopeReasons = [], r
 //   open        the open pull requests: { number, state, branch, author, head_repo, train, tasks }, `tasks` the
 //               tasks each belongs to (none given: no task is known)
 //   blocked     the blocked tasks: [{ issue, on }], `on` the open tasks each waits for (programme-state.cjs blockedTasks)
-//   builds      the live G1 gates: { issue, prs } with `prs` the build's own open pull requests (ownPrs). Two
+//   builds      the live G1 gates: { issue, on, prs } with `on` the pull request it surely works on (buildOf `fix`) or null
+//               and `prs` the build's own open pull requests (ownPrs). Two
 //               slices at build on one task are two builds, and one pull request stands in for only one of them
 //   repository  this repository, owner/name
 //   isBot       whether a pull request author is a bot
@@ -214,17 +215,20 @@ function openPrLoad({ open = [], builds = [], blocked = [], repository, isBot, a
 }
 
 // The task number of each build no counted pull request (`claimed`) stands in for, ascending: each pull request
-// stands in for one build at most, whichever tasks it names, matched so that as many builds as can be have one.
+// stands in for one build at most, whichever tasks it names, matched so that as many builds as can be have one. Those a
+// build surely works on stand in for every such build and no other: a fix round and the builder it helps are on one.
 function buildsAlone(builds, claimed) {
   const taken = new Map();
-  const place = (build, seen) => (build.prs || []).filter(number => claimed.has(number)).some(number => {
+  const sure = build => claimed.has(build.on);
+  const theirs = new Set(builds.filter(sure).map(build => build.on));
+  const place = (build, seen) => (build.prs || []).filter(number => claimed.has(number) && !theirs.has(number)).some(number => {
     if (seen.has(number)) return false;
     seen.add(number);
     if (taken.has(number) && !place(taken.get(number), seen)) return false;
     taken.set(number, build);
     return true;
   });
-  return builds.filter(build => !place(build, new Set())).map(build => build.issue).sort((a, b) => a - b);
+  return builds.filter(build => !sure(build) && !place(build, new Set())).map(build => build.issue).sort((a, b) => a - b);
 }
 
 // The work openPrLoad left out (its `waits`), in words: '' for none.
@@ -237,10 +241,10 @@ function waitsNote(load) {
 // The build that live G1 assignment of task `issue`'s document is, for the count above: { issue, pr, since, fix, others }.
 // `doc` is the document as that build's job sees it (programme-jobs.cjs view).
 // `pr` is the pull request the task tracks (or null), `since` when the build was handed out (null when the
-// document does not say) and `fix` the open pull request its fix round works on (fixRound), or null. A
+// document does not say) and `fix` the open pull request it surely works on, or null: its fix round's (fixRound), else the one it returned on (`made`). A
 // successor of a lost session goes on with that session's work, so its build dates from the first of them.
 // `others` lists the open pull requests another builder made (programme-jobs.cjs builtByOthers), left out when there is none.
-function buildOf(issue, doc, others = []) {
+function buildOf(issue, doc, others = [], made = null) {
   const { gate_sessions: sessions, gate_history: history } = doc.private || {};
   const at = assignment => (Array.isArray(sessions) ? sessions : []).find(entry => entry.assignment === assignment)?.at ?? null;
   let since = at(doc.gate.assignment?.id);
@@ -249,7 +253,7 @@ function buildOf(issue, doc, others = []) {
     since = at(entry.assignment);
   }
   const fix = doc.private?.fix_round;
-  return { issue, pr: Number.isSafeInteger(doc.pr?.number) && doc.pr.number > 0 ? doc.pr.number : null, since, fix: fix?.assignment === doc.gate.assignment?.id ? fix?.pr ?? null : null, ...(others.length ? { others } : {}) };
+  return { issue, pr: Number.isSafeInteger(doc.pr?.number) && doc.pr.number > 0 ? doc.pr.number : null, since, fix: fix?.assignment === doc.gate.assignment?.id ? fix?.pr ?? made : made, ...(others.length ? { others } : {}) };
 }
 
 // The task's document part `held` (its `private`) with the fix round a new assignment is: `fix_round`
@@ -266,7 +270,7 @@ function fixRound(held, { assignment, role, forPr = null }) {
 const fixRoundValid = value => Boolean(value) && Object.keys(value).sort().join() === 'assignment,pr' && typeof value.assignment === 'string' && Number.isSafeInteger(value.pr) && value.pr > 0;
 
 // The numbers of `build`'s (buildOf) own pull requests among `prs`, the open ones that claim or track its
-// task: the one its fix round works on, and each opened since the build was handed out. An older one is
+// task: the one it surely works on (`fix`), and each opened since the build was handed out. An older one is
 // another build's, as is one another builder made (`others`), so neither stands in for this one. The failure this prevents: on 17 Dec 2026 two builds
 // with no pull request yet were left out of the count because their tasks had other pull requests open, so a
 // slot that was taken read as free. Where either time is unknown the pull request stands in.

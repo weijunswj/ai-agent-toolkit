@@ -17,6 +17,7 @@
 
 const { ProgrammeError } = require('./resolve-executable.cjs');
 const { setArgs } = require('./programme-queue-numbers.cjs');
+const { GOES_ON, SKIPPED, answerGap, answerRoom, answerText, readNoChat, readQueueFull } = require('./programme-queue-answers.cjs');
 
 // The two commands that start a gate, as the refusals print them.
 const sliceArg = slice => (slice === null ? '' : ` --slice ${slice}`);
@@ -81,84 +82,48 @@ function refuseNewBuild({ role, forPr = null, successor = false, again }, { fixR
   if (refusal) throw new ProgrammeError(refusal.code, refusal.message);
 }
 
-// The owner's decision record a start ahead of the queue names (--queue-skip): INT-<tag>-<number>,
-// nothing else. Default-deny: any other text, spacing or character is refused. parseArgs checks it with `needs`.
-const QUEUE_SKIP = /^INT-[A-Z][A-Z0-9]{0,19}-[1-9][0-9]{0,6}$/;
-function checkQueueSkip(command, args, needs) {
-  needs(command === 'assign' || (command === 'reopen' && args.assignment), '--queue-skip goes with assign, or reopen with --assignment: it names the owner\'s decision record that let a new plan or build start ahead of the queue.');
-  needs(typeof args['queue-skip'] === 'string' && QUEUE_SKIP.test(args['queue-skip']), '--queue-skip takes the owner\'s decision record ID that ordered the start out of queue order, as INT-<tag>-<number>, and nothing else.');
-}
-
-// Why each task ahead can take no more lanes (--queue-full "<task>=<why>; <task>=<why>"): a Map of task number to its few
-// words, or null for text that does not read. Default-deny: each task once, 3 or more plain characters of letters, digits,
-// spaces and . , : # ( ) / _ ' + - (so the "<why>" a refusal prints is no answer, and the text is safe in any shell's
-// quotes), and all of them within what a gate session entry's reason holds (every Toolkit reader takes 500 characters),
-// so nine tasks ahead still fit one answer each of the lengths the refusal suggests (PR 2294 G2 L2).
-const FULL = 'queue ahead can take no more lanes: ';
-const SKIPPED = 'started ahead of the queue: ';
-const ANSWER_LIMIT = 500;
-const fullText = answers => FULL + [...answers].map(([issue, why]) => `#${issue} ${why}`).join('; ');
-// The most characters --queue-full may hold for `count` tasks: fullText adds FULL, and one more for each task.
-const answerRoom = count => ANSWER_LIMIT - FULL.length - count;
-function readQueueFull(text) {
-  const parts = String(text).split(';').map(part => /^\s*#?([1-9][0-9]{0,8})=([\p{L}\p{N}][\p{L}\p{N} .,:#()/_'+-]{2,})$/u.exec(part));
-  if (parts.includes(null)) return null;
-  const answers = new Map(parts.map(([, issue, why]) => [Number(issue), why.trim()]));
-  return answers.size === parts.length && fullText(answers).length <= ANSWER_LIMIT ? answers : null;
-}
-function checkQueueFull(command, args, needs, secretShapes) {
-  needs(command === 'assign' || (command === 'reopen' && args.assignment), '--queue-full goes with assign, or reopen with --assignment: it says why each task ahead in the queue can take no more lanes.');
-  needs(args['queue-skip'] === undefined, '--queue-full and --queue-skip are not given together: an owner\'s decision record passes the whole queue by itself.');
-  needs(readQueueFull(args['queue-full']) !== null && !secretShapes.some(([, pattern]) => pattern.test(args['queue-full'])),
-    `--queue-full takes "<task>=<why>; <task>=<why>": each task once, a few plain words each (letters, digits, spaces and . , : # ( ) / _ ' + -), at most ${answerRoom(String(args['queue-full']).split(';').length)} characters in all for that many tasks.`);
-}
-
-// The queue order check (owner, INT-TK1808-9, -10, -21; #1808 rows 198 and 244): lanes fill the lowest queue number first,
-// as many as it can take, then the next. So a new plan or build (`newWork`: a G0, or a G1 with no --for-pr that succeeds
+// The queue order check (owner, INT-TK1808-9, -10, -21; #1808 rows 198, 244 and 298): lanes fill the lowest queue number
+// first, as many as it can take, then the next. So a new plan or build (`newWork`: a G0, or a G1 with no --for-pr that succeeds
 // or replaces no gate of its own role still ASSIGNED or ACTIVE) is refused (QUEUE_ORDER) while a task ahead of it can take
 // a lane, unless `queueFull` (--queue-full) says of each such task why it can take no more: only the controller knows which
-// builds a task still has, so it is asked, and nothing lists them. `aheadOf()` reads { ahead: [{ issue, number, working }],
-// own } (programme.cjs, from state.tasksAhead), only for new work. One refusal names every task at once with the command to
-// run again. A review, a fix round, a successor, a repeated order and urgent work (queue 0) are never asked, and
-// `queueSkip` (an owner's decision record ID that ordered this start ahead) passes. Returns the answer the start keeps in
-// its gate session entry, or null when nothing was ahead. A task with no queue number is also told how to get one (number
-// --set), as every numbered task comes before it. The failures it prevents: on 21 Dec 2026 the controller started work out
-// of queue order by hand, and on 22 Dec it gave queue 2 one lane and moved on, though that task had two more builds.
-function refuseOutOfOrder({ issue, role, newWork, queueSkip, queueFull = null, again }, aheadOf) {
-  if (!newWork) return null;
+// builds a task still has, so it is asked, and nothing lists them. A reason that says only that no chat is open for the task,
+// or that covers only some of its open rows, is asked for again (programme-queue-answers.cjs answerGap): the first is
+// something to do, not a reason. Where no chat can open before the lane would stand empty, `queueNoChat` (--queue-no-chat)
+// names those tasks, and each is then owed the next free lane, ahead of every number but 0. `aheadOf()` reads { ahead:
+// [{ issue, number, working, owed }], own } (programme.cjs, from state.tasksAhead), only for new work. One refusal names
+// every task still to answer for, with the command to run again. A review, a fix round, a successor, a repeated order and
+// urgent work (queue 0) are never asked, and `queueSkip` (an owner's decision record ID that ordered this start ahead)
+// passes. Returns the answer the start keeps in its gate session entry, or null for none: a plan or build that is no new
+// work says so there, since only new work pays what a skipped task is owed. A task with no queue number is also told how to
+// get one (number --set), as every numbered task comes before it. The failures it prevents: on 21 Dec 2026 the controller
+// started work out of queue order by hand, on 22 Dec it gave queue 2 one lane and moved on, though that task had two more
+// builds, and later it passed two tasks as they had no builder chat open yet, which nothing then put first.
+const refs = tasks => tasks.map(task => `#${task.issue}`).join(', ');
+const said = task => `#${task.issue} (queue ${task.number}${task.owed ? ', skipped before with no chat to open' : ''}${task.working ? ', at work' : ''})`;
+function refuseOutOfOrder({ issue, role, newWork, queueSkip, queueFull = null, queueNoChat = null, again }, aheadOf) {
+  if (!newWork) return role === 'G2' ? null : GOES_ON;
   const { ahead, own } = aheadOf();
   if (!ahead.length || own === 0) return null;
   if (queueSkip) return `${SKIPPED}${queueSkip}`;
   const answers = queueFull === null ? new Map() : readQueueFull(queueFull);
-  if (ahead.every(task => answers.has(task.issue))) return fullText(ahead.map(task => [task.issue, answers.get(task.issue)]));
-  const room = answerRoom(ahead.length);
-  const each = Math.floor((room - ahead.map(task => `${task.issue}=; `).join('').length) / ahead.length);
-  const tasks = ahead.map(task => `#${task.issue} (queue ${task.number}${task.working ? ', at work' : ''})`).join(', ');
-  throw new ProgrammeError('QUEUE_ORDER', `${role} not assigned on #${issue} (${own === null ? 'no queue number' : `queue ${own}`}): ${tasks} ${ahead.length === 1 ? 'comes' : 'come'} first with open rows, not blocked, on hold or waiting on the owner. Lanes fill the lowest queue number first, as many as it can take, then the next. Start the next plan or build of the first one that can take a lane instead${own === null ? `, or give #${issue} its place in the queue first (${setArgs({ missing: [issue], shared: [] })})` : ''}. Where ${ahead.length === 1 ? 'it' : 'each'} can take no more lanes now, say why in a few words (rows need files of a running build; rows wait on something; its pull request waits to land), at most ${room} characters in all, about ${each} a task, and run ${again} --queue-full "${ahead.map(task => `${task.issue}=${answers.get(task.issue) ?? '<why>'}`).join('; ')}". Where the owner ordered this start ahead, run ${again} --queue-skip <the owner's decision record ID, INT-...>. Nothing was written.`);
-}
-
-// The gate session entry of a start keeps its answer to the queue (refuseOutOfOrder) as its reason (an optional field
-// every Toolkit reader takes), so the gate log and `show --queue` say why it went past the tasks ahead.
-function noteQueueAnswer(doc, assignment, answer) {
-  if (!answer || !doc) return doc;
-  const sessions = doc.private?.gate_sessions;
-  if (!Array.isArray(sessions) || !sessions.some(entry => entry.assignment === assignment)) return doc;
-  return { ...doc, private: { ...doc.private, gate_sessions: sessions.map(entry => (entry.assignment === assignment ? { ...entry, reason: answer } : entry)) } };
-}
-const queueAnswer = reason => (typeof reason === 'string' && [FULL, SKIPPED].some(start => reason.startsWith(start)) ? reason : null);
-// The reason of an entry whose chat is replaced (gate-session --replace): the new reason whole, after its queue answer, which
-// is cut with "..." where both pass `limit` (and dropped where too little of it would fit to say anything).
-const REPLACED = '; session replaced: ';
-function replacedReason(kept, reason, limit) {
-  const answer = queueAnswer(kept)?.split(REPLACED)[0];
-  const room = limit - REPLACED.length - reason.length;
-  if (!answer || room < 2 * FULL.length) return reason;
-  return `${answer.length <= room ? answer : `${answer.slice(0, room - 3)}...`}${REPLACED}${reason}`;
-}
-// The starts still open that went past tasks ahead, by issue: [{ issue, assignment, answer }].
-function queueAnswers(docs) {
-  return [...docs].flatMap(([issue, doc]) => (doc?.private?.gate_sessions || []).filter(entry => !entry.closed_at && queueAnswer(entry.reason))
-    .map(entry => ({ issue, assignment: entry.assignment, answer: entry.reason }))).sort((a, b) => a.issue - b.issue);
+  const named = queueNoChat === null ? [] : readNoChat(queueNoChat);
+  const noChat = ahead.filter(task => named.includes(task.issue));
+  const asked = ahead.filter(task => !noChat.includes(task));
+  const gap = task => (answers.has(task.issue) ? answerGap(answers.get(task.issue)) : 'missing');
+  const [missing, chat, part, none] = ['missing', 'chat', 'part', null].map(kind => asked.filter(task => gap(task) === kind));
+  if (none.length === asked.length) return answerText({ full: asked.map(task => [task.issue, answers.get(task.issue)]), noChat: noChat.map(task => task.issue) });
+  // The command to run again: each good reason kept, and each task with no chat in the option for it.
+  const skips = ahead.filter(task => noChat.includes(task) || chat.includes(task));
+  const full = asked.filter(task => !chat.includes(task));
+  const command = [again, full.length ? `--queue-full "${full.map(task => `${task.issue}=${none.includes(task) ? answers.get(task.issue) : '<why>'}`).join('; ')}"` : '', skips.length ? `--queue-no-chat "${skips.map(task => task.issue).join(',')}"` : ''].filter(Boolean).join(' ');
+  const room = answerRoom(full.length, skips.map(task => task.issue));
+  const each = full.length ? Math.floor((room - full.map(task => `${task.issue}=; `).join('').length) / full.length) : 0;
+  const one = ahead.length === 1;
+  const open = chat.length ? `${refs(chat)}: a chat that is not open yet is no reason to pass a task. Open its chat first, at the next turn the app allows it, and give it this lane. Only where none can open before the lane would stand empty, start this one with --queue-no-chat, and ${chat.length === 1 ? 'it is' : 'each is'} owed the next free lane. ` : '';
+  const rest = part.length ? `${refs(part)}: the reason does not cover all its open rows. Say what each one left waits on, or start those. ` : '';
+  const first = missing.length ? `${ahead.map(said).join(', ')} ${one ? 'comes' : 'come'} first with open rows, not blocked, on hold or waiting on the owner. Lanes fill the lowest queue number first, as many as it can take, then the next${ahead.some(task => task.owed) ? '; a task skipped before goes ahead of them' : ''}. Start the next plan or build of the first one that can take a lane instead${own === null ? `, or give #${issue} its place in the queue first (${setArgs({ missing: [issue], shared: [] })})` : ''}. ` : '';
+  const how = full.length > none.length ? `Where ${one ? 'it' : 'each'} can take no more lanes now, say why in a few words (rows need files of a running build; rows wait on something; its pull request waits to land), at most ${room} characters in all, about ${each} a task, and run ${command}. ` : `Then run ${command}. `;
+  throw new ProgrammeError('QUEUE_ORDER', `${role} not assigned on #${issue} (${own === null ? 'no queue number' : `queue ${own}`}): ${first}${open}${rest}${how}Where the owner ordered this start ahead, run ${again} --queue-skip <the owner's decision record ID, INT-...>. Nothing was written.`);
 }
 
 // The lane count of a start that would run past the cap `live`, or null when it may start: { docs, board, cycles, unread }.
@@ -185,10 +150,10 @@ function pastLaneCap({ docs, issue, next, live, count, liveDocs }) {
 }
 
 // Where the next free lane goes, as the LANE_CAP refusal says it: `row` is state.lanePickRow, the lowest queue
-// number that can start, by its number alone (INT-TK1808-10), or null.
+// number that can start, after any task a start skipped with no chat to open (state.pickOrder; INT-TK1808-10), or null.
 function nextLaneText(row) {
   if (!row) return '';
-  return ` When a lane frees, it goes to ${row.more ? `another conflict-free slice of #${row.outcome.issue} beside its running one, if it has one` : `#${row.outcome.issue}`} (queue ${row.number}).`;
+  return ` When a lane frees, it goes to ${row.more ? `another conflict-free slice of #${row.outcome.issue} beside its running one, if it has one` : `#${row.outcome.issue}`} (queue ${row.number}${row.owed ? ', skipped before with no chat to open' : ''}).`;
 }
 
-module.exports = Object.freeze({ SUCCESSOR_STATES, assignCommand, reopenCommand, refuseAssign, refuseNewBuild, checkQueueSkip, checkQueueFull, refuseOutOfOrder, noteQueueAnswer, replacedReason, queueAnswers, pastLaneCap, nextLaneText });
+module.exports = Object.freeze({ SUCCESSOR_STATES, assignCommand, reopenCommand, refuseAssign, refuseNewBuild, refuseOutOfOrder, pastLaneCap, nextLaneText });

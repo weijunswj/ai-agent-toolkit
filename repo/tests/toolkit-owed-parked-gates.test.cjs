@@ -311,7 +311,7 @@ test('red-first (#1808 row 245): the go-ahead of a parked build goes through the
   assert.match(refusal.message, /#30 .* run assign --queue-full "30=<why>"/);
   assert.match(assign('30=its pull request waits to land'), /#30 its pull request waits to land/);
   for (const word of [refusal.code, '--queue-full']) assert.ok(GO_AHEAD.includes(`\`${word}\``), word);
-  assert.match(GO_AHEAD, /where each task it names can take no more lanes, run it again with the reason in `--queue-full`, as the refusal prints it, then send the go-ahead; where one can take a lane, start the next plan or build of that task instead, a parked one first\. Never leave the lane empty over it\./);
+  assert.match(GO_AHEAD, /where each task it names can take no more lanes, run it again with the reason in `--queue-full`, as the refusal prints it, then send the go-ahead; where one can take a lane, start the next plan or build of that task instead, a parked one first\. That a task has no chat open yet is no reason: open its chat first, and only where none can open before the lane would stand empty name it in `--queue-no-chat`, which owes it the next free lane\. Never leave the lane empty over it\./);
   assert.doesNotMatch(GO_AHEAD, /if it refuses, send no go-ahead/);
   // One told to go with no assign is named until it has one: nothing gets it past the check in silence.
   const fx = opens(fixture(t).controller(), 'peer', 5);
