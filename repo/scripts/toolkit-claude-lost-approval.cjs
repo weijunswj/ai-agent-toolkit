@@ -10,7 +10,9 @@
 //
 // It only adds a sentence to a refusal. What it reads is never an approval: the owner taps the card or types the line
 // again. The newest message or tap of theirs about the pull request decides, so one after a lost one says nothing more,
-// and an approval the check recorded before it was stopped is not called lost. Accepted gap: the app's row names only
+// and an approval the check recorded before it was stopped is not called lost. Time is named only where it is the cause:
+// nothing is said in a chat that records no approval, or of a message that would have approved nothing with all the time
+// in the world. Accepted gap: the app's row names only
 // the limit, not the hook, so another plugin's prompt hook with the same limit reads as this one.
 
 const path = require('node:path');
@@ -24,6 +26,7 @@ const DAY_MS = 24 * 60 * 60 * 1000;
 const LOOK_BYTES = 64 * 1024 * 1024;
 const LOOK_MS = 5000;
 // A merge refused for want of the owner's approval, and the pull request it names (toolkit-merge-hold.cjs).
+const CANNOT = /this chat cannot record one/;
 const WANTING = /no unused approval|waits for the user's typed merge|needs the user's typed approval|approved .* but this merge names|the user's approval lands it/;
 const NAMED = /([\w.-]+\/[\w.-]+)#([1-9]\d{0,5})(?!\d)/;
 const CARD = /^Merge ([\w.-]+\/[\w.-]+)#(\d{1,6}) at [0-9a-f]{7}\?$/;
@@ -41,25 +44,29 @@ function repositoryOf(cwd) {
   } catch { return null; }
 }
 
-// What an owner's row says of the pull request: { how, stops } where it approves it (`stops` tells the row of a stopped
-// check of it), { how: null } where a tap on its card leaves it open, else null.
+// What an owner's row says of the pull request: { how, stops } where it approves it (`stops` picks the rows of a stopped
+// check of it from `later`, the rows of its batch written after it, and all of them), { how: null } where a tap on its
+// card leaves it open, else null. The message is read as the message check reads it, so a line that check would not have
+// recorded is no approval here either.
 function saidIn(row, wanted) {
-  const { afterReminders, senderOf } = require('./toolkit-message-sender.cjs');
+  const { senderOf } = require('./toolkit-message-sender.cjs');
   const answers = row.type === 'user' ? row.toolUseResult?.answers : null;
   if (answers && typeof answers === 'object') {
     for (const [question, answer] of Object.entries(answers)) {
       const card = CARD.exec(question);
       if (!card || Number(card[2]) !== wanted.pr || !same(card[1], wanted.repository)) continue;
       const call = Array.isArray(row.message?.content) ? row.message.content.find(part => part?.type === 'tool_result')?.tool_use_id : undefined;
-      return answer === 'Merge' ? { how: 'tapped Merge on the card for', stops: other => call !== undefined && cutOff(other, 'PostToolUse') && other.attachment.toolUseID === call } : { how: null };
+      return answer === 'Merge' ? { how: 'tapped Merge on the card for', stops: (later, all) => all.filter(other => call !== undefined && cutOff(other, 'PostToolUse') && other.attachment.toolUseID === call) } : { how: null };
     }
     return null;
   }
   if (!['owner', 'person'].includes(senderOf(row))) return null;
-  const text = textOf(row.type === 'attachment' ? row.attachment.prompt : row.message?.content);
-  const line = require('./toolkit-typed-approval.cjs').approvalsIn(afterReminders(text) ?? text).find(item => item.pr === wanted.pr);
-  const repository = line && (line.repository ?? repositoryOf(row.cwd));
-  return line && (!repository || same(repository, wanted.repository)) ? { how: 'typed a merge approval for', stops: other => cutOff(other, 'UserPromptSubmit') } : null;
+  const sent = require('./toolkit-claude-owner-prompt.cjs').ownerPrompt({ prompt: textOf(row.type === 'attachment' ? row.attachment.prompt : row.message?.content) });
+  if (sent.author === 'other') return null;
+  const line = require('./toolkit-merge-hold.cjs').mergeLines(sent.words ?? sent.prompt).found.find(item => item.pr === wanted.pr && same(item.repository ?? repositoryOf(row.cwd), wanted.repository));
+  // The app writes a stopped check's row behind its own message's, before the next message's (15 of 15 seen, Dec 2026).
+  const own = later => { const next = later.findIndex(other => senderOf(other) !== null); return next < 0 ? later : later.slice(0, next); };
+  return line ? { how: 'typed a merge approval for', stops: later => own(later).filter(other => cutOff(other, 'UserPromptSubmit')) } : null;
 }
 
 // The owner's newest word on the pull request in the transcript, { how, at, since, lost }, null for none, or 'late'
@@ -70,10 +77,11 @@ function newestWord(file, sessionId, wanted, nowMs, until) {
   const rows = require('./toolkit-transcript-tail.cjs').entriesBack(file, { wanted: /"hook_cancelled"|"turnPosition"|"queued_command"|"answers"|"type":"assistant"/, limit: LOOK_BYTES, until });
   let batch = [];
   const inBatch = () => {
-    for (const row of batch) {
+    for (const [index, row] of batch.entries()) {
       const said = saidIn(row, wanted);
       if (!said) continue;
-      const stopped = said.how ? batch.filter(said.stops) : [];
+      // The batch is read back from the end, so what was written after the row stands before it.
+      const stopped = said.how ? said.stops(batch.slice(0, index).reverse(), batch) : [];
       return { how: said.how, at: row.timestamp, lost: stopped.length > 0, since: Math.min(...[row, ...stopped].map(item => Date.parse(item.timestamp))) - 2 * LIMIT_MS };
     }
     return null;
@@ -101,7 +109,7 @@ function recorded(wanted, sessionId, since, registryOptions) {
 // The merge refusal, with what was lost after it; unchanged where nothing was, or where the chat has no transcript.
 function withLost(reason, input, options = {}) {
   try {
-    const named = typeof reason === 'string' && WANTING.test(reason) ? NAMED.exec(reason) : null;
+    const named = typeof reason === 'string' && WANTING.test(reason) && !CANNOT.test(reason) ? NAMED.exec(reason) : null;
     if (!named || options.cloud === true || typeof input?.transcript_path !== 'string' || typeof input.session_id !== 'string') return reason;
     const wanted = { repository: named[1], pr: Number(named[2]) };
     const nowMs = options.nowMs ?? (options.now ? options.now().getTime() : Date.now());

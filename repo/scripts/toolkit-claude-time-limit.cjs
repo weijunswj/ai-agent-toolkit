@@ -12,9 +12,10 @@
 //   ... the check ...
 //   mine();      // before printing; from here on the limit stays quiet
 //
-// Only one side ever answers: whoever takes the answer first prints it, and the other prints nothing. An empty
-// `answer` ends the hook with nothing said, which lets the call run: for a call no check here needs to hold. A
-// computer that cannot start the thread leaves the app's own limit, which hooks.json sets to refuse.
+// Only one side ever answers: whoever takes the answer first prints it, and the other prints nothing. The answer is
+// lateRefusal's words, or a note where no check here needs to hold the call. A computer that cannot start the thread, or
+// a hook that is itself too slow to start, leaves the app's own limit, which hooks.json sets to refuse. The desktop app
+// then names the hook by its number, or most likely by its `statusMessage`, which is why those say to run the step again.
 
 const fs = require('node:fs');
 const path = require('node:path');
@@ -24,11 +25,17 @@ const { Worker, isMainThread, workerData } = require('node:worker_threads');
 function keepTime({ taken, left, answer }) {
   setTimeout(() => {
     if (Atomics.compareExchange(taken, 0, 0, 1) !== 0) return;
-    try { if (answer) fs.writeSync(1, answer); } finally { process.kill(process.pid, 'SIGKILL'); }
+    try { fs.writeSync(1, answer); } finally { process.kill(process.pid, 'SIGKILL'); }
   }, left);
 }
 
-function timeLimit({ ms, answer = '' }) {
+const lateText = ms => `this computer ran out of time: the check did not finish within ${ms / 1000} seconds`;
+// The refusal of a call whose check ran out of time, as `answer`: `check` names the check, `call` what it refuses.
+function lateRefusal(check, ms, { call = 'call', fine = 'the call', again = 'call' } = {}) {
+  return `${JSON.stringify({ hookSpecificOutput: { hookEventName: 'PreToolUse', permissionDecision: 'deny', permissionDecisionReason: `${check}: ${lateText(ms)}, so this ${call} is refused. Nothing is wrong with ${fine} or with GitHub: run the same ${again} again.` } })}\n`;
+}
+
+function timeLimit({ ms, answer }) {
   const taken = new Int32Array(new SharedArrayBuffer(4));
   try {
     const keeper = new Worker(path.join(__dirname, 'toolkit-claude-time-limit.cjs'), { workerData: { keepTime: true, taken, left: Math.max(0, ms - performance.now()), answer } });
@@ -43,4 +50,4 @@ function timeLimit({ ms, answer = '' }) {
 
 if (!isMainThread && workerData?.keepTime === true) keepTime(workerData);
 
-module.exports = Object.freeze({ timeLimit });
+module.exports = Object.freeze({ lateRefusal, lateText, timeLimit });

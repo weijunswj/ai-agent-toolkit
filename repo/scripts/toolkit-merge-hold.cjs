@@ -1093,6 +1093,14 @@ function unrecordedNote(entries, reason) {
 // approval shape: nothing was approved, the shape, and that the merge card is the normal way.
 const SHAPE_NOTE = `Toolkit recorded no merge approval from this message: ${SHAPE_TEXT}, and nothing else on the line, whole within the message's first 8,000 characters. The merge card is the normal way to approve (the hold shows it when the merge runs); a typed line is the fallback. Do not ask the user to type it again unless they want to approve.`;
 
+// The merge lines a message can approve with, whichever chat it is in: { message, found, missed }, none of them where its
+// markup bars it. For recordPromptNote, and for a reader that says why one was not recorded (toolkit-claude-lost-approval.cjs).
+function mergeLines(prompt) {
+  const message = gate.ownerMessage(prompt);
+  const barred = message.wrapped ? !message.approvalEligible : message.markup || gate.hasFrameMarkup(message.text);
+  return { message, ...(barred ? { found: [], missed: false } : readApprovals(message.text)) };
+}
+
 // Keeps the approvals a typed message carries: { count, note }. count is how many were kept; note
 // is '' or one line naming approvals read in a plain message that this session could not record,
 // or, when no line is in the approval shape but one holds merge and a number, the shape note.
@@ -1108,13 +1116,11 @@ function recordPromptNote(input, { environment = process.env, registryOptions = 
     if (!new gate.SessionEpochs({ registryOptions, now }).get(sessionId)) return { count: 0, note: '' };
     return { count: new MergeApprovals({ registryOptions, now }).add([{ repository: tap.repository, pr: tap.pr, sha: tap.sha, session: sessionId }], { id: tap.id, sentAt: tap.sentAt }), note: '' };
   }
-  const message = gate.ownerMessage(input && input.prompt);
-  if (message.wrapped ? !message.approvalEligible : message.markup || gate.hasFrameMarkup(message.text)) return { count: 0, note: '' };
+  const { message, found, missed } = mergeLines(input && input.prompt);
   // The reopened-chat rule is for Claude Code on this computer: a cloud session reads typed lines
   // with no host, as before, so a resumed cloud session records none, and gets no note either
   // (its routes are the Projects card and the typed line in the thread that merges).
   const cloud = (environment || {}).CLAUDE_CODE_REMOTE === 'true';
-  const { found, missed } = readApprovals(message.text);
   if (found.length === 0) return { count: 0, note: missed && !message.wrapped && !cloud ? SHAPE_NOTE : '' };
   const sessionId = input && typeof input.session_id === 'string' ? input.session_id : null;
   const here = repositoryOf(input && input.cwd);
@@ -2736,7 +2742,7 @@ function main(argv = process.argv.slice(2)) {
 // Exports first: the refresh landing check loads this module for its merge card, inside a require cycle.
 module.exports = Object.freeze({
   APPROVALS_BASENAME, APPROVALS_SCHEMA, CHECK_FAILED, CONNECTOR_MERGE, MAX_AGE_MS, MAX_COMMAND_CHARS, MergeApprovals, MergeHoldError, PROMPT_TOOLS: Object.freeze([...PROMPT_TOOLS]),
-  approvalsIn, cardAnswered, cardAsked, cardOf, cardRedirect, check, connectorMergeArgs, decide, main, mergeCard, mayMerge, recordPrompt, recordPromptNote, refusedMergeAnswer, shellMerges, standingAnswer,
+  approvalsIn, cardAnswered, cardAsked, cardOf, cardRedirect, check, connectorMergeArgs, decide, main, mergeCard, mergeLines, mayMerge, recordPrompt, recordPromptNote, refusedMergeAnswer, shellMerges, standingAnswer,
 });
 
 if (require.main === module) process.exitCode = main();

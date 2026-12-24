@@ -839,6 +839,18 @@ const PRE_TOOL_DEADLINE_MS = 90000;
 const OTHER_EVENT_DEADLINE_MS = 7500;
 const eventDeadlineMs = event => event === 'PreToolUse' ? PRE_TOOL_DEADLINE_MS : OTHER_EVENT_DEADLINE_MS;
 
+// A step that never ends looks at no deadline, and the desktop app then refuses the call in words that say neither why nor
+// what to do (seen 8 times in two months). So a call that is held when its check fails gets the hook's own words first
+// (toolkit-claude-time-limit.cjs); the app's limit lets every other call run. Later than the deadline, whose answers say more.
+const CHECK_MS = 105000;
+function checkLimit(event, input) {
+  if (event !== 'PreToolUse' || !STATE_CHANGING_TOOLS.test(String(input.tool_name || ''))) return () => {};
+  try {
+    const { lateRefusal, timeLimit } = require('./toolkit-claude-time-limit.cjs');
+    return timeLimit({ ms: CHECK_MS, answer: lateRefusal('Toolkit governance check', CHECK_MS) });
+  } catch { return () => {}; }
+}
+
 function main(argv = process.argv.slice(2), stdin = () => fs.readFileSync(0, 'utf8'), options = {}) {
   const index = argv.indexOf('--event');
   const event = index >= 0 ? argv[index + 1] : null;
@@ -849,8 +861,10 @@ function main(argv = process.argv.slice(2), stdin = () => fs.readFileSync(0, 'ut
   // process started), so a computer slow to load the scripts leaves less time for GitHub reads, never
   // an answer the host has already stopped.
   const deadline = options.processStart ? { deadline: eventDeadlineMs(event) } : {};
+  const mine = options.processStart ? checkLimit(event, input) : () => {};
   const afterAnswer = [];
   const output = EVENTS.includes(event) ? answer(event, input, { ...options, ...deadline, afterAnswer }) : unknownEvent(input);
+  mine();
   process.stdout.write(`${JSON.stringify(output)}\n`);
   settle(afterAnswer);
   return 0;
@@ -858,4 +872,4 @@ function main(argv = process.argv.slice(2), stdin = () => fs.readFileSync(0, 'ut
 
 if (require.main === module) process.exitCode = main(undefined, undefined, { processStart: true });
 
-module.exports = Object.freeze({ EVENTS, PRE_TOOL_DEADLINE_MS, OTHER_EVENT_DEADLINE_MS, eventDeadlineMs, ASKING_LINE, CLOUD_LINE, NEVER_OWNER, STATE_CHANGING_TOOLS, TREE_MOVING, exportHostSession, hostAllow, respond, main });
+module.exports = Object.freeze({ CHECK_MS, EVENTS, PRE_TOOL_DEADLINE_MS, OTHER_EVENT_DEADLINE_MS, eventDeadlineMs, ASKING_LINE, CLOUD_LINE, NEVER_OWNER, STATE_CHANGING_TOOLS, TREE_MOVING, exportHostSession, hostAllow, respond, main });

@@ -4,7 +4,8 @@
 // (#1808 rows 90, 99 and 319), and which messages are not the owner's (row 288, L14).
 //   - The three guards that ran with no `onFailure` refuse the call, and only a time-out does that: a hook that cannot
 //     start or fails still lets it through (hooks.json; what the app does with each was seen on Claude Code 2.1.355).
-//   - The gate launch check answers for itself before the app stops it (toolkit-claude-time-limit.cjs).
+//   - Each check that can hold a call answers for itself before the app stops it (toolkit-claude-time-limit.cjs), since
+//     the desktop app's own refusal names the hook by a number and does not say to run the call again.
 //   - A merge approval lost with a stopped message check is named by the merge's refusal (toolkit-claude-lost-approval.cjs).
 // Each hook runs as its own program through its hooks.json command, slowed by support/slow-computer.cjs, and its end is
 // read as the host reads it (the hook pack's reader). BREAK holds the inputs that must still be stopped, asked or shown.
@@ -44,13 +45,15 @@ const folder = t => {
   t.after(() => fs.rmSync(at, { recursive: true, force: true, maxRetries: 5 }));
   return at;
 };
+// What a hook said to the agent. The app takes a whole answer from a hook that ended itself too (Claude Code 2.1.355).
+const saidBy = ({ stdout }) => { try { const own = JSON.parse(stdout).hookSpecificOutput; return own.permissionDecisionReason || own.additionalContext || ''; } catch { return ''; } };
 // One hook as the app runs it, stopped after `stopAfter` ms instead of its own limit, and what the app then does.
 async function app(event, script, input, { slow = {}, stopAfter = 60000, root = ROOT, cwd = os.tmpdir(), env = {} } = {}) {
   const hook = hookOf(event, script);
   const command = pack.hostCommand('claude', hook, root);
   const result = await starter.start({ file: SHELL, args: ['-c', command], input: JSON.stringify({ hook_event_name: event, session_id: 'user', cwd, ...input }), cwd, timeout: stopAfter,
     env: { ...CLEAN, NODE_OPTIONS: `--require "${SLOW}"`, ...slow, ...env } });
-  return { ...pack.hookDecision('claude', hook, result, event), stopped: result.status === null, command };
+  return { ...pack.hookDecision('claude', hook, result, event), stopped: result.status === null, said: saidBy(result), command };
 }
 
 const GUARDS = {
@@ -63,7 +66,7 @@ test('red-first (#1808 row 90): a guard the app stops at its limit refuses the c
   await Promise.all(Object.entries(GUARDS).map(async ([script, input]) => {
     const stopped = await app('PreToolUse', script, input, { slow: { SLOW_LOAD: 'start' }, stopAfter: 3000 });
     assert.deepEqual([stopped.stopped, stopped.decision], [true, 'deny'], script);
-    // The app shows the agent the command it stopped, which is where these words reach it from.
+    // A plain `claude -p` run shows the agent this command in the refusal; the desktop app does not.
     assert.match(stopped.command, /; exit 0 # If this timed out, the computer was too busy: run the same call again\.$/, script);
     assert.equal((await app('PreToolUse', script, input, { slow: { SLOW_LOAD: 'crash' } })).decision, 'allow', `${script} fails`);
     assert.equal((await app('PreToolUse', script, input, { root: path.join(ROOT, 'no-such-folder') })).decision, 'allow', `${script} is gone`);
@@ -71,12 +74,42 @@ test('red-first (#1808 row 90): a guard the app stops at its limit refuses the c
   }));
 });
 
-test('#1808 row 90: each guard\'s own limits leave the app\'s limit time for its answer', () => {
-  const attribution = require('../scripts/toolkit-claude-attribution-hook.cjs');
-  const launch = require('../scripts/toolkit-claude-gate-launch-hook.cjs');
-  for (const [script, own] of [['toolkit-claude-attribution-hook.cjs', attribution.ANSWER_MS], ['toolkit-claude-attribution-hook.cjs', attribution.QUIET_MS], ['toolkit-claude-gate-launch-hook.cjs', launch.CHECK_MS]]) {
-    assert.ok(own + 30000 <= hookOf('PreToolUse', script).timeout * 1000, `${script} ${own}`);
+const scriptOf = hook => /([\w-]+\.cjs)"/.exec(hook.command)[1];
+const BLOCKING = HOOKS.PreToolUse.flatMap(group => group.hooks).filter(hook => hook.onFailure === 'block');
+test('#1808 row 90: every hook the app refuses a call for has limits of its own that leave time for its answer', () => {
+  for (const hook of BLOCKING) {
+    const own = require(`../scripts/${scriptOf(hook)}`);
+    const limits = [own.CHECK_MS, own.ANSWER_MS, own.QUIET_MS].filter(Number.isFinite);
+    assert.ok(limits.length, hook.command);
+    for (const limit of limits) assert.ok(limit + 15000 <= hook.timeout * 1000, `${hook.command} ${limit}`);
   }
+  // Its reads of GitHub end first, with an answer that says more.
+  assert.ok(claudeHook.PRE_TOOL_DEADLINE_MS + 15000 <= claudeHook.CHECK_MS);
+});
+
+// The desktop app names a hook by its status message where it has one, so a refusal most likely shows these words.
+test('red-first (#1808 row 90): each of those hooks is named by words that say what to do when it times out', () => {
+  for (const hook of BLOCKING) assert.match(hook.statusMessage || '', /^Toolkit: checking this step\. If this times out, .*run the step again$/, hook.command);
+});
+
+// The step of each that never ends, with the process this much older than it is.
+const STUCK = {
+  'toolkit-claude-env-edit-hook.cjs': [{ tool_name: 'Read', tool_input: { file_path: '/x/notes.md' } }, 'input', '88500', 90, 'Toolkit env folder check', 'call'],
+  'toolkit-claude-agent-hook.cjs': [{ tool_name: 'Agent', tool_input: { prompt: 'Look.', subagent_type: 'Explore' } }, 'toolkit-governed-repo.cjs', '88500', 90, 'Toolkit agent launch check', 'launch'],
+  'toolkit-governance-hook.cjs': [{ tool_name: 'Bash', tool_input: { command: 'ls' } }, 'toolkit-governance-gate.cjs', '103500', 105, 'Toolkit governance check', 'call'],
+};
+test('red-first (#1808 row 90): a check that starts and never ends says in its own words that time ran out and to run the call again', async () => {
+  await Promise.all(Object.entries(STUCK).map(async ([script, [input, step, late, seconds, name, again]]) => {
+    const got = await app('PreToolUse', script, input, { slow: { SLOW_LOAD: step, SLOW_LATE_MS: late }, stopAfter: 20000 });
+    assert.deepEqual([got.stopped, got.decision], [false, 'deny'], script);
+    assert.ok(got.said.startsWith(`${name}: this computer ran out of time: the check did not finish within ${seconds} seconds, so this `), got.said);
+    assert.ok(got.said.endsWith(`or with GitHub: run the same ${again} again.`), got.said);
+    // As late, but not stuck: its real answer, which here is none against the call.
+    assert.notEqual((await app('PreToolUse', script, input, { slow: { SLOW_LATE_MS: '20000' } })).decision, 'deny', script);
+  }));
+  // A tool the app lets run without this check is not held by its limit either.
+  const read = await app('PreToolUse', 'toolkit-governance-hook.cjs', { tool_name: 'Read', tool_input: { file_path: '/x/notes.md' } }, { slow: { SLOW_LOAD: 'toolkit-governance-gate.cjs', SLOW_LATE_MS: '103500' }, stopAfter: 5000 });
+  assert.equal(read.stopped, true);
 });
 
 const gateStart = { tool_name: START, tool_input: { title: 'Build it', prompt: 'Gate: G1\nBuild.' } };
@@ -90,10 +123,13 @@ test('red-first (#1808 row 99): a gate start whose check never finishes is refus
   assert.equal((await app('PreToolUse', 'toolkit-claude-gate-launch-hook.cjs', GUARDS['toolkit-claude-gate-launch-hook.cjs'], { slow: LATE_LAUNCH, stopAfter: 20000 })).decision, 'allow');
 });
 
-test('#1808 row 90: a plain command whose attribution check never loads goes on, as before', async () => {
+test('red-first (#1808 row 90): a plain command whose attribution check never loads goes on, with a note that it ran unchecked', async () => {
   const slow = { SLOW_LOAD: 'toolkit-attribution-guard.cjs', SLOW_LATE_MS: '48500' };
   const plain = await app('PreToolUse', 'toolkit-claude-attribution-hook.cjs', GUARDS['toolkit-claude-attribution-hook.cjs'], { slow, stopAfter: 20000 });
   assert.deepEqual([plain.stopped, plain.decision], [false, 'allow']);
+  assert.match(plain.said, /^Toolkit commit and push check: this computer ran out of time: the check did not finish within 50 seconds, so this command goes ahead unchecked\. Its words name no commit, push or pull request\./);
+  // In time, it has nothing to say.
+  assert.equal((await app('PreToolUse', 'toolkit-claude-attribution-hook.cjs', GUARDS['toolkit-claude-attribution-hook.cjs'])).said, '');
 });
 
 // ---- the owner's lost merge approval ----
@@ -108,7 +144,7 @@ const reply = ago => at(ago, { type: 'assistant', message: { role: 'assistant', 
 const tap = (ago, label = 'Merge', pr = 618) => at(ago, { type: 'user', message: { role: 'user', content: [{ type: 'tool_result', tool_use_id: 'toolu_card', content: 'x' }] }, toolUseResult: { answers: { [`Merge owner/a#${pr} at 62405eb?`]: label } } });
 const cardStop = ago => stop(ago, 'PostToolUse', { toolUseID: 'toolu_card' });
 
-function chat(t, rows, { environment = {} } = {}) {
+function chat(t, rows, { environment = {}, start = 'startup' } = {}) {
   const root = folder(t);
   const home = path.join(root, 'home'), cwd = path.join(root, 'plain'), file = path.join(root, 'chat.jsonl');
   fs.mkdirSync(cwd, { recursive: true });
@@ -116,7 +152,7 @@ function chat(t, rows, { environment = {} } = {}) {
   write(rows);
   const options = { registryOptions: { registryPath: path.join(home, '.ai-agent-toolkit', 'user-state', 'repository-governance.v1.json'), testOnly: true, home }, environment, closureGuard: allowedFor(), transport: signedIn() };
   const send = (event, fields) => claudeHook.respond(event, { cwd, session_id: 'user', transcript_path: file, hook_event_name: event, ...fields }, options);
-  send('SessionStart', { source: 'startup' });
+  if (start) send('SessionStart', { source: start });
   return {
     root, home, cwd, file, write,
     damageStore: () => fs.writeFileSync(path.join(path.dirname(options.registryOptions.registryPath), hold.APPROVALS_BASENAME), '{broken'),
@@ -134,6 +170,8 @@ test('red-first (#1808 row 319): a merge whose typed or tapped approval was lost
     ['sent with a file', [message(3, TYPED, { textNotTyped: true }), stop(2), reply(1)]],
     ['a tap on the card', [message(9, 'go on'), reply(8), cardStop(3), tap(3), reply(1)]],
     ['with a later message about something else', [message(30), stop(29), reply(28), message(3, 'how long will it take?'), reply(1)]],
+    ['with another message in the same batch', [message(3), stop(3), joined(2, 'and then?'), reply(1)]],
+    ['the second message of a batch', [message(3, 'go on'), joined(2), stop(2), reply(1)]],
   ]) {
     const refusal = chat(t, rows).merge();
     assert.match(refusal, LOST, name);
@@ -175,6 +213,14 @@ test('#1808 row 319: a look for a lost approval that fails or runs out of time s
   fx.damageStore();
   assert.match(fx.merge(), / Toolkit: whether an approval the user already gave for it was lost could not be checked\.$/);
   assert.equal(look(path.join(at, 'none.jsonl')), refusal, 'a chat with no transcript');
+});
+
+test('red-first (#1808 row 319): a chat that records no approval says so and never blames time', t => {
+  for (const options of [{ start: null }, { start: 'resume' }, { start: 'startup', environment: { TOOLKIT_GATE_ROLE: 'G1' } }]) {
+    const refusal = chat(t, [message(3), stop(2), reply(1)], options).merge();
+    assert.match(refusal, /this chat cannot record one/, JSON.stringify(options));
+    assert.doesNotMatch(refusal, /ran out of time|was not recorded/, JSON.stringify(options));
+  }
 });
 
 // ---- whose message it is ----
@@ -221,6 +267,12 @@ const BREAK = {
     'more than a day ago': [[message(25 * 60), stop(25 * 60), reply(25 * 60 - 1), reply(1)]],
     'copied from another chat': [[message(3, TYPED, { forkedFrom: { sessionId: 'x' } }), stop(2), reply(1)]],
     'its read failed: a transcript with no whole row': [[]],
+    'a tag in the message, which bars recording it': [[message(3, `<b>note</b>\n${TYPED}`), stop(2), reply(1)]],
+    'they paste an event with the line in it': [[message(3, `<task-notification>\n${TYPED}\n</task-notification>`), stop(2), reply(1)]],
+    'a bare number typed outside a repository, which names none': [[message(3, 'merge 618'), stop(2), reply(1)]],
+    'the check stopped was the next message\'s of the same batch': [[message(3), joined(2, 'go on'), stop(2), reply(1)]],
+    'the check stopped was the message\'s before it': [[message(3, 'go on'), stop(3), joined(2), reply(1)]],
+    'a chat that records no approval': [[message(3), stop(2), reply(1)], undefined, { start: null }],
   } },
   'toolkit-claude-owner-prompt.cjs fromElsewhere: leaves the message out as not the owner\'s': { right: true, run: theirs, inputs: {
     'plain: they name a wrapper in their own words': [`why did <teammate-message> show here?\n${TYPED}`],
@@ -237,11 +289,32 @@ const BREAK = {
   } },
   'toolkit-claude-gate-launch-hook.cjs mayBeGate: lets a start go unchecked when time ran out': { right: 'deny', run: (t, input) => launched(input), inputs: {
     'plain: the title alone names the gate': [{ title: 'G2 PR 5', prompt: 'Review it.' }],
-    'the line in bold': [{ title: 'Build', prompt: '- **Gate**: G1\nBuild.' }],
+    'the line in bold': [{ title: 'Build', prompt: '- **Gate:** G1\nBuild.' }],
+    'behind a line that names no gate': [{ title: 'Build', prompt: 'Gate: please check\nGATE: `delta review`' }],
+    'in a relay the brief quotes': [{ title: 'Build', prompt: 'Gate: none\n<relay reason="spawn"><note>Gate: G1\nBuild.</note></relay>' }],
     'the line in the background': [{ title: 'Build', prompt: 'Build.', background: 'gate: g2' }],
     'behind an ordinary task': [{ title: 'Tidy', prompt: 'Tidy the notes.\n\nGate: G1\nBuild.' }],
   } },
+  'toolkit-claude-gate-launch-hook.cjs mayBeGate: refuses a start as a gate\'s when time ran out': { right: 'allow', run: (t, input) => launched(input), inputs: {
+    'plain: a word that holds the letters': [{ title: 'Look', prompt: 'Investigate the slow page.' }],
+    'the word gate itself': [{ title: 'Look', prompt: 'Explain what the CI gate does.' }],
+    'the line in the middle of another': [{ title: 'Look', prompt: 'It failed on "Gate: G1" today.' }],
+    'a Gate line that names none': [{ title: 'Look', prompt: 'Gate: none\nLook at G1.' }],
+    'a Gate line that names nothing': [{ title: 'Look', prompt: 'Gate: please check the door' }],
+    'the title says G2 and the brief says none': [{ title: 'G2 notes', prompt: 'Gate: none\nTidy them.' }],
+    'a fork\'s background, which is not sent': [{ title: 'Look', prompt: 'Look.', background: 'Gate: G1', context: 'fork' }],
+  } },
 };
+// The answer without time names a gate exactly where the finished check finds one, so neither is stricter.
+test('#1808 row 99: the check that ran out of time and the finished one agree on which starts are a gate\'s', () => {
+  const { launchCheck, mayBeGate } = require('../scripts/toolkit-claude-gate-launch-hook.cjs');
+  const starts = Object.entries(BREAK).filter(([place]) => place.includes('mayBeGate')).flatMap(([, { right, inputs }]) => Object.entries(inputs).map(([name, [call]]) => [name, call, right === 'deny']));
+  for (const [name, call, gate] of [...starts, ['no brief at all', { title: 'G1 build', proposal_id: 'x' }, false], ['spaces before the colon', { title: 'x', prompt: 'GATE :  G2' }, false]]) {
+    const finished = launchCheck(call);
+    assert.deepEqual([mayBeGate({ tool_name: START, tool_input: call }), Boolean(finished.deny || finished.gate)], [gate, gate], name);
+  }
+});
+
 test('break list (#1808 rows 90, 99, 288, 319): each place gives its right answer to inputs that meet its condition', async t => {
   for (const [place, { right, run, inputs }] of Object.entries(BREAK)) {
     const got = await Promise.all(Object.entries(inputs).map(async ([name, input]) => [name, await run(t, ...input)]));

@@ -26,8 +26,9 @@
 // checked in this script's own node process (CHILD_FLAG) with time limits (checkInOwnProcess): one that
 // has not loaded its checks within LOAD_MS, or not answered within ANSWER_MS, is stopped and the call
 // refused, a plain git read excepted. Every other call is checked in this process, as before (owner
-// pick 6A on #1005). Costs one node start per flagged call. A call no screen flags runs when QUIET_MS is up
-// (toolkit-claude-time-limit.cjs), so a check that never loads does not stop ordinary commands.
+// pick 6A on #1005). Costs one node start per flagged call. A call no screen flags runs when QUIET_MS is up, with a
+// note to the agent that it ran unchecked (toolkit-claude-time-limit.cjs), so a check that never loads does not stop
+// ordinary commands.
 const fs = require('node:fs');
 
 const CHECK_FAILED_REASON = 'Toolkit could not check this commit or pull request command for AI attribution lines. Retry it; if this repeats, run `setup toolkit` to repair the Toolkit plugin.';
@@ -215,9 +216,14 @@ function childMain(raw, guard) {
   return 0;
 }
 
-// The time limit of a call no screen flags; none where its module cannot load.
+// The time limit of a call no screen flags, with the note the agent gets when it is up; none where its modules cannot load.
 function quietLimit() {
-  try { return require('./toolkit-claude-time-limit.cjs').timeLimit({ ms: QUIET_MS }); } catch { return () => {}; }
+  try {
+    const { lateText, timeLimit } = require('./toolkit-claude-time-limit.cjs');
+    const note = require('./toolkit-claude-hook-route.cjs').toAgent('PreToolUse', `Toolkit commit and push check: ${lateText(QUIET_MS)}, so this command goes ahead unchecked.`,
+      'Its words name no commit, push or pull request. If it makes one all the same, check it yourself for AI attribution and for credentials.');
+    return timeLimit({ ms: QUIET_MS, answer: `${JSON.stringify(note)}\n` });
+  } catch { return () => {}; }
 }
 
 async function main(guard = () => require('./toolkit-attribution-guard.cjs'), { argv = process.argv, check = checkInOwnProcess } = {}) {
