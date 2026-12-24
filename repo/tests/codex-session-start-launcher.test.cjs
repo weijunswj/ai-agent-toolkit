@@ -84,6 +84,7 @@ function createRealBridgePluginFixture(root) {
     'repo/scripts/codex-delegation-common.cjs',
     'repo/scripts/codex-delegation-backup.cjs',
     'repo/scripts/codex-config-load-check.cjs',
+    'repo/scripts/codex-setup-journal.cjs',
     'repo/scripts/codex-app-server.cjs',
     'repo/contracts/agent-rules/global-rules.md',
     'repo/contracts/agent-rules/n8n-safety-router-adapter.md',

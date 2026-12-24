@@ -147,7 +147,7 @@ for (const [name, requested] of MISMATCHED_RECORDS) {
 }
 
 const UNHEALED_JOURNALS = [
-  { name: 'Codex reports a copy below the requested version', scenario: { installed: true, installedVersion: OLD_VERSION, plainCache: true } },
+  { name: 'Codex reports a copy below the requested version that was not there before', scenario: { installed: true, installedVersion: '2.4.0', plainCache: true } },
   { name: 'the marketplace is bound to another source', scenario: { installed: true, installedVersion: CODEX_REFRESHED_VERSION, plainCache: true, marketplaceRoot: 'old' } },
   { name: 'the marketplace is missing', scenario: { installed: true, installedVersion: CODEX_REFRESHED_VERSION, plainCache: true, marketplaceRoot: '' } },
   { name: 'the journal asked for another source', scenario: { installed: true, installedVersion: CODEX_REFRESHED_VERSION, plainCache: true }, requested: { marketplace_root: 'other' } },

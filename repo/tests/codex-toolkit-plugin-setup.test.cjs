@@ -882,18 +882,17 @@ test('a marketplace add that binds an unexpected source stops before plugin inst
   assert.equal(scenario.journal().status, 'failed-unverified');
 });
 
-test('an ambiguous marketplace add result blocks every later retry and plugin effect', () => {
+test('a marketplace add that landed with an error stops that run, and the next one goes on without a second add', () => {
   const scenario = bindingScenario({ marketplaceRoot: '', behaviour: { marketplaceAddExitsAfterEffect: true } });
   const first = scenario.run();
   assert.equal(first.status, 1, `${first.stdout}\n${first.stderr}`);
   assert.deepEqual(scenario.calls(), [`plugin marketplace add ${repoRoot}`]);
   assert.equal(scenario.journal().status, 'failed-unverified');
-  const second = scenario.run();
-  assert.equal(second.status, 1, `${second.stdout}\n${second.stderr}`);
-  assert.match(second.stderr, /did not finish with verified readback/i);
-  assert.match(second.stderr, /Not retrying/i);
-  assert.deepEqual(scenario.calls(), [`plugin marketplace add ${repoRoot}`], 'no retry after an ambiguous native result');
   assert.equal(treeDigest(scenario.cacheBase), scenario.cacheBefore);
+  const second = scenario.run();
+  assert.equal(second.status, 0, `${second.stdout}\n${second.stderr}`);
+  assert.deepEqual(scenario.calls(), [`plugin marketplace add ${repoRoot}`, PLUGIN_ADD_CALL], 'the marketplace reads back as bound, so it is not added again');
+  assert.equal(scenario.journal().previous_entry.carried_on, 'no-copy');
 });
 
 test('a failed marketplace remove during rebind stops before add and plugin replacement', () => {
@@ -917,7 +916,7 @@ test('an ambiguous marketplace remove during rebind is never followed by add, ro
   const journal = scenario.journal();
   assert.equal(journal.status, 'failed-unverified');
   assert.equal(journal.rollback.marketplace_root, oldRoot);
-  assert.match(result.stderr, new RegExp(`codex plugin marketplace add ${escapeForRegex(oldRoot)}`));
+  assert.match(result.stderr, new RegExp(`codex plugin marketplace add "${escapeForRegex(oldRoot)}" --json`));
   const retry = scenario.run(['--rebind-marketplace-from', oldRoot]);
   assert.equal(retry.status, 1);
   assert.deepEqual(scenario.calls(), ['plugin marketplace remove ai-agent-toolkit-local']);
@@ -1007,8 +1006,9 @@ test('a failed plugin add after verified removal preserves rollback state and un
   assert.equal(fs.readFileSync(scenario.sentinel, 'utf8'), 'unchanged\n');
   const retry = scenario.run();
   assert.equal(retry.status, 1);
-  assert.match(retry.stderr, /did not finish with verified readback/i);
-  assert.deepEqual(scenario.calls(), [PLUGIN_REMOVE_CALL, PLUGIN_ADD_CALL], 'no automatic retry after a failed replacement');
+  assert.match(retry.stderr, /plugin add .* exited with 1/, 'the next run tries once more and says why it failed');
+  assert.deepEqual(scenario.calls(), [PLUGIN_REMOVE_CALL, PLUGIN_ADD_CALL, PLUGIN_ADD_CALL]);
+  assert.equal(scenario.journal().status, 'failed-unverified');
 });
 
 test('plugin removal is never selected without a positively bound marketplace source', () => {
@@ -1087,7 +1087,7 @@ test('a rebind whose marketplace remove also changes the plugin or cache stops b
   assert.equal(result.status, 1, `${result.stdout}\n${result.stderr}`);
   assert.deepEqual(scenario.calls(), ['plugin marketplace remove ai-agent-toolkit-local']);
   assert.match(result.stderr, /changed the Toolkit plugin config or cache/i);
-  assert.match(result.stderr, new RegExp(`codex plugin marketplace add ${escapeForRegex(oldRoot)}`));
+  assert.match(result.stderr, new RegExp(`codex plugin marketplace add "${escapeForRegex(oldRoot)}" --json`));
   const journal = scenario.journal();
   assert.equal(journal.status, 'failed-unverified');
   assert.equal(journal.rollback.marketplace_root, oldRoot);
@@ -1099,7 +1099,7 @@ test('the gated rebind accepts its own verified intermediate absence exactly onc
   const result = scenario.run(['--rebind-marketplace-from', oldRoot]);
   assert.equal(result.status, 0, `${result.stdout}\n${result.stderr}`);
   const journal = scenario.journal();
-  assert.deepEqual(journal.steps, ['marketplace-remove', 'marketplace-add', 'marketplace-rebound', 'plugin-replacement']);
+  assert.deepEqual(journal.steps, ['marketplace-remove', 'marketplace-add', 'marketplace-rebound', 'plugin-replacement', 'plugin-add']);
   assert.match(journal.rollback.residue_sha256, /^[0-9a-f]{64}$/);
   assert.equal(journal.status, 'completed');
 });
@@ -1123,7 +1123,7 @@ test('deleting an unresolved rebind journal never permits a replay over the left
   const blocked = scenario.run();
   assert.equal(blocked.status, 1, `${blocked.stdout}\n${blocked.stderr}`);
   assert.match(blocked.stderr, /did not finish with verified readback/i);
-  assert.match(blocked.stderr, new RegExp(`codex plugin marketplace add ${escapeForRegex(oldRoot)}`));
+  assert.match(blocked.stderr, new RegExp(`codex plugin marketplace add "${escapeForRegex(oldRoot)}" --json`));
   assert.match(blocked.stderr, /Deleting or moving the journal does not authori[sz]e/i);
   assert.match(blocked.stderr, /keep it as recovery evidence/i);
   assert.doesNotMatch(blocked.stderr, /then remove .*journal/i);

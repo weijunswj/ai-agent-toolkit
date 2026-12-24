@@ -201,13 +201,13 @@ function copyPackageFingerprint(repoRoot, cacheRoot) {
   for (const relPath of dirs) copyPath(path.join(repoRoot, ...relPath.split('/')), path.join(cacheRoot, ...relPath.split('/')));
 }
 
-function installCache(repoRoot) {
+function installCache(repoRoot, withoutHooks) {
   const root = path.join(codexHome, 'plugins', 'cache', 'ai-agent-toolkit-local', 'ai-agent-toolkit', ${JSON.stringify(expectedToolkitVersion)});
   // Publish the finished cache in one rename so a concurrent setup poll never sees a partial cache.
   const staging = root + '.staging';
   fs.rmSync(staging, { recursive: true, force: true });
   copyPackageFingerprint(repoRoot, staging);
-  if (omitSessionStart) {
+  if (withoutHooks) {
     fs.writeFileSync(path.join(staging, '.codex-plugin', 'hooks', 'hooks.json'), JSON.stringify({ hooks: {} }, null, 2) + '\\n');
   }
   fs.rmSync(root, { recursive: true, force: true });
@@ -304,9 +304,12 @@ if (args[0] === 'plugin' && args[1] === 'list') {
     }
     if (listsFail === 'all' || (listsFail === 'slow' && slow) || (listsFail === 'later' && !first)) fail('plugin list refused by fixture');
   }
+  if (behaviour.listPrintsNothing) process.exit(0);
   const visible = state.installed && state.marketplaceRoot;
+  const second = { pluginId: 'ai-agent-toolkit@ai-agent-toolkit-local', name: 'ai-agent-toolkit', marketplaceName: 'ai-agent-toolkit-local', version: '1.0.0', installed: true, enabled: true };
   writeJson({
     installed: visible ? [
+      ...(behaviour.listsTwoCopies ? [second] : []),
       {
         pluginId: 'ai-agent-toolkit@ai-agent-toolkit-local',
         name: 'ai-agent-toolkit',
@@ -333,6 +336,11 @@ if (args[0] === 'plugin' && args[1] === 'list') {
 if (args[0] === 'plugin' && args[1] === 'add') {
   const startState = readState();
   recordCall(startState);
+  // The first addsLandNothing adds end well and install nothing; the first brokenAdds leave a copy without its
+  // hooks and end with an error, as an add that was stopped part-way does.
+  const adds = startState.calls.filter((call) => call.startsWith('plugin add ')).length;
+  const broken = adds <= (behaviour.brokenAdds || 0);
+  const landsNothing = addLandsNothing || adds <= (behaviour.addsLandNothing || 0);
   fs.writeFileSync(statePath, JSON.stringify(startState, null, 2) + '\\n');
   fs.writeFileSync(beside('add-started'), String(process.pid));
   const addDone = () => fs.writeFileSync(beside('add-done'), '');
@@ -341,17 +349,17 @@ if (args[0] === 'plugin' && args[1] === 'add') {
   if (!startState.marketplaceRoot) fail('plugin marketplace ai-agent-toolkit-local is not configured');
   if (behaviour.pluginAddFails) fail('plugin add refused by fixture');
   const finishInstall = () => {
-    if (addLandsNothing && !hangAfterInstall) return process.exit(0);
-    if (addLandsNothing) { addDone(); return setInterval(() => {}, 1000); }
+    if (landsNothing && !hangAfterInstall) return process.exit(0);
+    if (landsNothing) { addDone(); return setInterval(() => {}, 1000); }
     const state = readState();
-    installCache(state.marketplaceRoot);
+    installCache(state.marketplaceRoot, omitSessionStart || broken);
     state.installed = true;
     state.installedVersion = addedVersion || ${JSON.stringify(expectedToolkitVersion)};
     writeState(state);
     addDone();
     process.stdout.write(JSON.stringify({ pluginId: args[2], authPolicy: 'ON_USE' }) + '\\n');
     if (hangAfterInstall) setInterval(() => {}, 1000);
-    else setTimeout(() => process.exit(exitCodeAfterInstall), exitAfterInstallMs);
+    else setTimeout(() => process.exit(broken ? 1 : exitCodeAfterInstall), exitAfterInstallMs);
   };
   if (installDelayMs > 0) setTimeout(finishInstall, installDelayMs);
   else finishInstall();
@@ -518,7 +526,8 @@ function bindingScenario(options = {}) {
     initialInstalled: Boolean(options.installed),
     initialMarketplaceRoot: options.marketplaceRoot,
     installedVersion: options.installedVersion,
-    behaviour: options.behaviour
+    behaviour: options.behaviour,
+    ...options.fake
   });
   const configPath = path.join(codexHome, 'config.toml');
   if (options.prepare) options.prepare({ codexHome, cacheBase, configPath });
@@ -530,6 +539,9 @@ function bindingScenario(options = {}) {
     sentinel,
     cacheBefore: treeDigest(cacheBase),
     configBefore: fs.readFileSync(configPath, 'utf8'),
+    codex(args) {
+      return spawnSync(process.execPath, [fakeCodex, ...args], { env: { ...process.env, CODEX_HOME: codexHome }, encoding: 'utf8', timeout: 60000, windowsHide: true });
+    },
     run(extraArgs = []) {
       return runSetupWrite(codexHome, fakeCodex, { extraArgs });
     },
@@ -547,15 +559,17 @@ function bindingScenario(options = {}) {
 // never finished; `requested` overrides fields of what it asked for.
 const UNFINISHED_STARTED_AT = '2026-12-07T16:05:27.445Z';
 
-function writeUnfinishedReplacement(codexHome, { from, to, requested = {} }) {
+function writeUnfinishedReplacement(codexHome, { from, to, requested = {}, step = 'plugin-replacement', rollback = '', ...fields }) {
   writeJson(setup.setupJournalPath(codexHome), {
     schema: 1,
     status: 'in-progress',
-    step: 'plugin-replacement',
-    steps: ['plugin-replacement'],
+    step,
+    steps: [step],
     started_at: UNFINISHED_STARTED_AT,
     requested: { marketplace_root: repoRoot, version: to, ...requested },
-    preimage: { marketplace_status: 'bound', marketplace_root: repoRoot, config_sha256: 'a'.repeat(64), installed_version: from }
+    preimage: { marketplace_status: 'bound', marketplace_root: repoRoot, config_sha256: 'a'.repeat(64), installed_version: from },
+    ...(rollback ? { rollback: { marketplace_root: rollback } } : {}),
+    ...fields
   });
 }
 
