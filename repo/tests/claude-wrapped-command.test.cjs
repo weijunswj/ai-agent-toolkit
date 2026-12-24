@@ -143,18 +143,21 @@ test('setup stops before the next command when it cannot make sure the hung one 
   assert.equal(helper.left, 'helper');
 });
 
-test('a hung uninstall, install or finished update that cannot be ended is said too', windowsOnly, async (t) => {
+test('a hung uninstall, marketplace add, install or finished update that cannot be ended is said too', windowsOnly, async (t) => {
   const preload = noPowerShell();
-  const [uninstall, install, lingers] = await Promise.all([
+  const [uninstall, marketplace, install, lingers] = await Promise.all([
     // Installed from another folder, so setup goes straight to the reinstall.
     setUp(t, { plan: { uninstall: 'hang' }, fake: { initialRepoRoot: path.join(tmpRoot(), 'elsewhere') } }, { preload, readLimitMs: 8000 }),
+    setUp(t, { plan: { marketplace: 'hang' }, fake: { initialInstalled: false } }, { preload, readLimitMs: 8000 }),
     setUp(t, { plan: { install: 'hang' }, fake: { initialInstalled: false } }, { preload }),
     setUp(t, { fake: { lingerAfterUpdate: true } }, { preload, limitMs: 60000 }),
   ]);
   assert.deepEqual([uninstall.status, uninstall.steps, uninstall.left], [1, 'uninstall', 'uninstall'], uninstall.stderr);
   assert.match(uninstall.stderr, /FAIL: Setup could not make sure that `claude plugin uninstall` has ended/);
+  assert.deepEqual([marketplace.status, marketplace.steps, marketplace.left], [1, 'marketplace', 'marketplace'], marketplace.stderr);
+  assert.match(marketplace.stderr, /FAIL: Setup could not make sure that `claude plugin marketplace add` has ended/);
   assert.deepEqual([install.status, install.steps, install.left], [1, 'marketplace, install', 'install'], install.stderr);
   // The update made its change, and nothing follows it: setup is done, and says what may still run.
   assert.deepEqual([lingers.status, lingers.steps, lingers.left], [0, 'update', 'update'], lingers.stderr);
-  for (const run of [uninstall, install, lingers]) assert.match(run.stdout + run.stderr, /may still be running \(Windows PowerShell could not list the programs it started\)/);
+  for (const run of [uninstall, marketplace, install, lingers]) assert.match(run.stdout + run.stderr, /may still be running \(Windows PowerShell could not list the programs it started\)/);
 });

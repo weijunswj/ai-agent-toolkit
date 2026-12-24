@@ -495,7 +495,8 @@ function commandOutput(result) {
   return `${result?.stdout || ''}${result?.stderr || ''}${result?.error ? result.error.message : ''}`.trim() + leftRunningNote(result?.leftRunning);
 }
 
-// `leftRunning`: why setup could not make sure that everything a cut-off command started has ended, '' when it has.
+// `leftRunning`: why setup could not make sure that a cut-off command and the programs traced to it have ended, ''
+// when they have (toolkit-windows-program-tree.cjs says what cannot be traced).
 function leftRunningNote(leftRunning) {
   return leftRunning ? `; the program behind the Windows command wrapper may still be running (${leftRunning})` : '';
 }
@@ -507,7 +508,7 @@ function claudeSpawnParts(command, args, options = {}) {
 // The most setup spends ending what a hung read left behind; it changes nothing, so the run goes on either way.
 const READ_END_LIMIT_MS = 10000;
 
-// `changes`: the command changes the plugin, so nothing of it may run on beside the next one.
+// `changes`: the command changes the plugin, so it must have ended before the next one.
 function spawnClaude(command, args, { changes = false, ...options } = {}) {
   const parts = claudeSpawnParts(command, args, options);
   const startedMs = Date.now();

@@ -10,6 +10,7 @@ const os = require('node:os');
 const path = require('node:path');
 const test = require('node:test');
 const { removeTempFolder } = require('./support/remove-temp-folder.cjs');
+const { runWindowsPowerShell } = require('../scripts/toolkit-process-owner.cjs');
 const { endWrappedProgram } = require('../scripts/toolkit-windows-program-tree.cjs');
 
 // The system's own time, which a run with a moved clock leaves alone.
@@ -77,6 +78,13 @@ test('a program that only shares the wrapper\'s old process number is left alone
   assert.equal(endWrappedProgram({ pid: process.pid, startedMs: realNow() }), `process ${process.pid} could not be ended`);
   await new Promise(resolve => setTimeout(resolve, 200));
   assert.equal(mine.over(), false);
+});
+
+test('a system program whose own parent once had the wrapper\'s number does not stop setup', windowsOnly, () => {
+  // csrss belongs to Windows, cannot be opened, and names a parent that ended when the computer started.
+  const { text } = runWindowsPowerShell("(Get-CimInstance Win32_Process -Filter 'Name=''csrss.exe''' | Select-Object -First 1).ParentProcessId", 30000);
+  assert.match(text, /^\d+$/);
+  assert.equal(endWrappedProgram({ pid: Number(text), startedMs: realNow() - 1000, endedMs: realNow() }), '');
 });
 
 test('anything short of proof says why', () => {

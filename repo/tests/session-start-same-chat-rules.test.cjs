@@ -253,6 +253,21 @@ test('a move still running at the message keeps the record for the next one, wit
   assert.ok(after.hookSpecificOutput.additionalContext.includes(K.text), 'the next message gets it');
 });
 
+test('a marker a crashed update left does not keep the new rules from the message, whatever program has its number now', () => {
+  // This account's own program, and one of another account (Windows' System, Linux's first program).
+  for (const pid of [process.ppid, process.platform === 'win32' ? 4 : 1]) {
+    const h = harness();
+    h.store.record(SESSION, K0.key);
+    const marker = path.join(h.dir, '.ai-agent-toolkit', 'update.tree-moving');
+    fs.mkdirSync(path.dirname(marker), { recursive: true });
+    fs.writeFileSync(marker, JSON.stringify({ pid, started_at: '2020-01-01T00:00:00.000Z', process_started: process.platform === 'linux' ? 'another-start/1' : Date.UTC(2020, 0) }));
+    const hourAgo = new Date(Date.now() - 60 * 60 * 1000);
+    fs.utimesSync(marker, hourAgo, hourAgo);
+    const output = hook.respond('UserPromptSubmit', { cwd: h.dir, session_id: SESSION, prompt: 'x' }, optionsFor(h, {}, { state: 0, notes: 0 }));
+    assert.ok(output.hookSpecificOutput?.additionalContext.includes(K.text), String(pid));
+  }
+});
+
 test('a first message during a move names the rules file, and the next message gives the rules', () => {
   const h = harness();
   const marker = path.join(h.dir, '.ai-agent-toolkit', 'update.tree-moving');

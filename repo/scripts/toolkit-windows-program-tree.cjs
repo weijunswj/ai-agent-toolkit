@@ -1,12 +1,13 @@
 'use strict';
 
-// Ends a Windows command wrapper (cmd.exe running a .cmd file) and every program it started, and nothing else.
+// Ends a Windows command wrapper (cmd.exe running a .cmd file) and the programs it started, and nothing else.
 // Ending the wrapper alone leaves the real program behind it running. Windows keeps only the process number of a
 // program's parent, and gives a number to another program once its owner has ended, so a number alone could name a
 // program that has nothing to do with the wrapper. Here a program is the wrapper's only when it also started while
 // its parent ran: the wrapper between `startedMs` and `endedMs`, each program behind it after its parent started
-// and before that parent ended. This also finds the program behind a wrapper that has already ended. A program
-// whose parent between it and the wrapper ended before setup looked cannot be traced, and is left alone.
+// and before that parent ended. This also finds the program behind a wrapper that has already ended. What it
+// cannot find: a program left at work by one between it and the wrapper that has itself ended. Windows no longer says
+// whose that was, so it is left alone, and not reported.
 
 const { runWindowsPowerShell } = require('./toolkit-process-owner.cjs');
 
@@ -20,6 +21,8 @@ const fileTime = ms => String((BigInt(Math.floor(ms)) + 11644473600000n) * 10000
 // $ran: each program known to be the wrapper's, as number, start and end. A program is opened before its start is
 // checked and it is ended through that same handle, so its number cannot change hands in between. A wrapper the
 // caller believes is running may have ended a moment ago; the caller's own handle still keeps its number then.
+// The list's own start (cut to a millionth of a second) comes first: Windows gives it for every program, and a program
+// of another account that only shares a number cannot be opened.
 const SCRIPT = `$ErrorActionPreference = 'Stop'
 $ran = New-Object Collections.ArrayList; $left = New-Object Collections.ArrayList; $script:ended = 0
 function Stop-IfOurs([int]$id, [long]$from, [long]$to) {
@@ -39,16 +42,20 @@ if (ROOT_ENDED) { [void]$ran.Add(@(ROOT, FROM, TO)) } else {
 }
 do {
   $before = $script:ended; $left.Clear(); $seen = [DateTime]::UtcNow.ToFileTimeUtc()
-  $all = @(Get-CimInstance Win32_Process -Property ProcessId, ParentProcessId)
+  $all = @(Get-CimInstance Win32_Process -Property ProcessId, ParentProcessId, CreationDate)
   for ($i = 0; $i -lt $ran.Count; $i++) {
     $one = $ran[$i]
-    foreach ($p in $all) { if ($p.ParentProcessId -eq $one[0] -and $p.ProcessId -ne $one[0]) { Stop-IfOurs $p.ProcessId $one[1] ([Math]::Min($one[2], $seen)) } }
+    foreach ($p in $all) {
+      if ($p.ParentProcessId -ne $one[0] -or $p.ProcessId -eq $one[0]) { continue }
+      if ($p.CreationDate) { $made = $p.CreationDate.ToFileTimeUtc(); if ($made + 10 -lt $one[1] -or $made -gt $one[2]) { continue } }
+      Stop-IfOurs $p.ProcessId $one[1] ([Math]::Min($one[2], $seen))
+    }
   }
 } while ($script:ended -gt $before)
 [Console]::Out.Write('left:' + ($left -join ','))`;
 
-// `endedMs`: when the wrapper was seen to have ended, or undefined while it still runs. Returns '' once nothing of
-// it is left running, else the reason that is not proven.
+// `endedMs`: when the wrapper was seen to have ended, or undefined while it still runs. Returns '' once the
+// wrapper and every program that can be traced to it have ended, else the reason that is not proven.
 function endWrappedProgram({ pid, startedMs, endedMs }, { limitMs = END_LIMIT_MS, run = runWindowsPowerShell } = {}) {
   const ended = endedMs !== undefined;
   const script = SCRIPT.replace('ROOT_ENDED', ended ? '$true' : '$false').replaceAll('ROOT', String(pid))

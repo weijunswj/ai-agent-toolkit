@@ -76,10 +76,19 @@ test('the system\'s own words for a start time are read as that time, and anythi
   const at = Date.UTC(2026, 11, 24, 10, 20, 30);
   const ticks = String((BigInt(at) + 11644473600000n) * 10000n);
   assert.equal(windowsStartOf(PID, 1000, () => ({ ok: true, text: ticks })).startedMs, at);
-  for (const answer of [{ ok: true, text: '' }, { ok: false, text: ticks }, { ok: true, text: 'Thursday' }]) assert.ok(Number.isNaN(windowsStartOf(PID, 1000, () => answer).startedMs));
+  // The words WMI has for a program of another account: a local date, and its offset in minutes.
+  assert.equal(windowsStartOf(PID, 1000, () => ({ ok: true, text: '20261224182030.123456+480' })).startedMs, at + 123);
+  assert.equal(windowsStartOf(PID, 1000, () => ({ ok: true, text: '20261224045030.000000-330' })).startedMs, at);
+  for (const answer of [{ ok: true, text: '20261224182030' }, { ok: true, text: '' }, { ok: false, text: ticks }, { ok: true, text: 'Thursday' }]) assert.ok(Number.isNaN(windowsStartOf(PID, 1000, () => answer).startedMs));
   assert.equal(macStartOf(PID, 1000, () => ({ status: 0, stdout: 'Thu Dec 24 10:20:30 2026\n' })).startedMs, at);
   assert.ok(Number.isNaN(macStartOf(PID, 1000, () => ({ status: 1, stdout: '' })).startedMs));
   assert.equal(macStartOf(PID, 1000, () => ({ status: null, stdout: '', error: { code: 'ETIMEDOUT' } })).late, true);
+});
+
+test('the start of a program of another account is read too, for an administrator or not', { skip: process.platform !== 'win32' }, () => {
+  // Number 4 is Windows' own System, there since this computer started.
+  const { startedMs } = windowsStartOf(4, 30000);
+  assert.ok(startedMs > Date.UTC(2020, 0) && startedMs < performance.timeOrigin, String(startedMs));
 });
 
 test('Windows PowerShell is run from the system folder, without a newer PowerShell\'s module folders', () => {

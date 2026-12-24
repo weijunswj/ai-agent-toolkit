@@ -131,7 +131,8 @@ test('a lock is taken only when the program that took it is gone', async (t) => 
   row('no program', 'with a live session\'s recovery record', LIVE, LIVE, () => take(hubWith([['update.lock', { ...left, pid: deadPid }, 0], ['update.lock.recovery', live, 0]])));
   row('no program', 'with a live session\'s displaced lock', LIVE, LIVE, () => take(hubWith([['update.lock', { ...left, pid: deadPid }, 0], [EVIDENCE, live, 0]])));
   row('no program', 'with a displaced lock that names no number', UNKNOWN, UNKNOWN, () => take(hubWith([['update.lock', { ...left, pid: deadPid }, 0], [EVIDENCE, '{', 0]])));
-  row('no program', 'a lock whose number may not be signalled', UNKNOWN, UNKNOWN, () => take(hubWith([['update.lock', dated({ ...left, pid: PROTECTED_PID }, MINUTE), MINUTE]])));
+  // Kept for an ordinary account, which may not signal it, and for one that may.
+  row('no program', 'a new lock whose number may not be signalled', 'kept', 'kept', () => take(hubWith([['update.lock', dated({ ...left, pid: PROTECTED_PID }, MINUTE), MINUTE]])).slice(0, 4));
 
   // Not asked about under ten minutes: the number being in use is enough to keep it.
   row('young', 'a live session\'s lock', LIVE, LIVE, () => take(hubWith([['update.lock', live, 0]])));
@@ -152,6 +153,14 @@ test('a lock is taken only when the program that took it is gone', async (t) => 
   row('no usable number', 'a new half-written lock', UNKNOWN, UNKNOWN, () => take(hubWith([['update.lock', '{', 0]])));
   // An administrator may read when even Windows' own System started, so this row takes that away for every account.
   row('may not be signalled', 'an old lock whose program cannot be asked about', UNPROVEN, UNKNOWN, () => withoutStartTimes(() => take(hubWith([['update.lock', unreadable({ ...left, pid: PROTECTED_PID }), HOUR]]))));
+
+  // The number of a program of another account, which only an administrator may signal or open. The record is from
+  // before that program started, as every such leftover is.
+  const system = { ...dated(left, 400 * 24 * HOUR), pid: PROTECTED_PID };
+  row('a system program', 'an old lock', 'taken', UNKNOWN, () => take(hubWith([['update.lock', system, HOUR]])));
+  row('a system program', 'an old recovery record', 'taken', 'taken', () => take(hubWith([['update.lock.recovery', system, HOUR]])));
+  row('a system program', 'an old displaced lock', 'taken', UNKNOWN, () => take(hubWith([[EVIDENCE, system, HOUR]])));
+  row('a system program', 'an old lock, with a live session\'s recovery record', LIVE, LIVE, () => take(hubWith([['update.lock', system, HOUR], ['update.lock.recovery', live, 0]])));
 
   // A caller whose work cannot outlast ten minutes (the governance read) still takes any older lock.
   row('overdue', 'a crashed session\'s', 'taken', 'taken', () => take(hubWith([['update.lock', left, HOUR]]), { overdueAfterMs: 10 * MINUTE }));
@@ -181,11 +190,12 @@ test('a marker holds others off only while the program that wrote it may still r
   const live = read(marker.markerPath(liveHub));
   // Whether a session may read Toolkit's files beside this marker, and whether an update may move them beside such readers.
   // The clock is the test's own, so a wait costs no time and one read of a start time gets its whole limit.
-  const clock = () => { let at = Date.now(); return { timeoutMs: 15000, now: () => at, sleep: ms => { at += ms * 20; } }; };
-  const reads = (record, age) => {
+  const clock = (timeoutMs = 15000) => { let at = Date.now(); return { timeoutMs, now: () => at, sleep: ms => { at += ms * 20; } }; };
+  const system = { ...dated(left, 400 * 24 * HOUR), pid: PROTECTED_PID };
+  const reads = (record, age, timeoutMs) => {
     const hub = folder(t);
     write(marker.markerPath(hub), record, age);
-    return marker.waitForSteadyTree(hub, clock()) ? 'goes on' : 'waits';
+    return marker.whileReading(hub, () => 'goes on', clock(timeoutMs)).value || 'waits';
   };
   const moves = (...readers) => {
     const hub = folder(t);
@@ -198,7 +208,17 @@ test('a marker holds others off only while the program that wrote it may still r
     'another program: an update still moving files after three minutes': ['waits', 'goes on', () => reads(live, 3 * MINUTE)],
     'another program: that one, asked twice': ['waits, waits', 'goes on, goes on', () => `${reads(live, 3 * MINUTE)}, ${reads(live, 4 * MINUTE)}`],
     'another program: a crashed reader beside one still reading': ['waits', 'goes on', () => moves([left, HOUR], [live, 3 * MINUTE])],
-    'another program: the start of the program cannot be read': ['waits', 'goes on', () => withoutStartTimes(() => reads({ ...dated(left, 2 * HOUR), ...(process.platform === 'win32' ? {} : { process_started: 1 }) }, 2 * HOUR))],
+    // Not proved to run: it holds no one, as before this change. A lock is kept then; a session waiting on a marker is not.
+    'another program: the start of the program cannot be read': ['goes on', 'goes on', () => withoutStartTimes(() => reads({ ...dated(left, 2 * HOUR), ...(process.platform === 'win32' ? {} : { process_started: 1 }) }, 2 * HOUR))],
+    'another program: the start cannot be read, a reader\'s': ['goes on', 'goes on', () => withoutStartTimes(() => moves([{ ...dated(left, 3 * HOUR), ...(process.platform === 'win32' ? {} : { process_started: 1 }) }, 3 * HOUR]))],
+    'another program: that reader\'s, beside one still reading': ['waits', 'waits', () => withoutStartTimes(() => moves([{ ...dated(left, 3 * HOUR), ...(process.platform === 'win32' ? {} : { process_started: 1 }) }, 3 * HOUR], [live, 0]))],
+    'a system program: a crashed update': ['goes on', 'goes on', () => reads(system, HOUR)],
+    'a system program: a crashed reader': ['goes on', 'goes on', () => moves([system, HOUR])],
+    'a system program: a crashed reader beside one still reading': ['waits', 'goes on', () => moves([system, HOUR], [live, 3 * MINUTE])],
+    'no time to wait: a crashed update whose number another program has': ['goes on', 'goes on', () => reads(left, HOUR, 0)],
+    'no time to wait: a crashed update whose number a system program has': ['goes on', 'goes on', () => reads(system, HOUR, 0)],
+    'no time to wait: an update that has just begun': ['waits', 'waits', () => reads(live, 0, 0)],
+    'no time to wait: a new marker being written': ['waits', 'waits', () => reads('{', 0, 0)],
     'no program: a crashed update': ['goes on', 'goes on', () => reads({ ...left, pid: deadPid }, 0)],
     'no program: a crashed reader beside one still reading': ['waits', 'waits', () => moves([{ ...left, pid: deadPid }, 0], [live, 0])],
     'no program: a new marker being written': ['waits', 'waits', () => reads('{', 0)],
@@ -215,12 +235,56 @@ test('a marker holds others off only while the program that wrote it may still r
   assert.deepEqual(answers, expected);
 });
 
-test('a session told a lock may still be held is told why, and to run again', (t) => {
+test('a session told a lock may still be held is told the real reason and what helps', (t) => {
   const hub = folder(t);
   write(lockIn(hub), withoutStart({ pid: process.ppid, created_at: 'x' }), HOUR);
   assert.throws(() => locks.acquireLock(hub, { syncSource: 'test' }),
-    /is held by process \d+ \(which is running; this computer did not say when it started, so it may still be the program that took this; run this again in a moment\)/);
+    /is held by process \d+ \(which is running; this computer did not say when it started, so it may still be the program that took this\. If no Toolkit setup or update is running, restart the computer, then run this again\)$/);
   assert.ok(fs.existsSync(lockIn(hub)));
+});
+
+test('a reader removes a crashed update\'s marker, and only that one', async (t) => {
+  const other = await program(t);
+  const crashedHub = folder(t);
+  const crashed = await mover(t, crashedHub);
+  const left = { ...dated(read(marker.markerPath(crashedHub)), HOUR), pid: other.pid };
+  await crashed.end();
+  const kept = (record, age, options) => {
+    const hub = folder(t);
+    write(marker.markerPath(hub), record, age);
+    assert.equal(marker.whileReading(hub, () => 'read', options).value, 'read');
+    return fs.existsSync(marker.markerPath(hub));
+  };
+  assert.equal(kept(left, HOUR), false);
+  assert.equal(kept('{', HOUR), true, 'nothing says whose it was');
+  assert.equal(kept(left, HOUR, { owners: { liveness: () => 'late' } }), true, 'not proved');
+  // A new update puts its marker there while the reader is still asking about the old one.
+  const hub = folder(t);
+  write(marker.markerPath(hub), left, HOUR);
+  const fresh = JSON.stringify({ pid: process.pid, started_at: 'now' });
+  marker.whileReading(hub, () => {}, { owners: { liveness: () => { fs.writeFileSync(marker.markerPath(hub), fresh); return 'dead'; } } });
+  assert.equal(fs.readFileSync(marker.markerPath(hub), 'utf8'), fresh);
+});
+
+test('an update whose marker a reader took away puts it back before it moves anything', (t) => {
+  const hub = folder(t);
+  const reader = path.join(marker.readersPath(hub), 'one');
+  write(reader, { pid: process.pid }, 0);
+  const there = marker.whileTreeMoves(hub, () => fs.existsSync(marker.markerPath(hub)), {
+    sleep: () => { fs.rmSync(marker.markerPath(hub)); fs.rmSync(reader); },
+  });
+  assert.equal(there, true);
+  assert.equal(fs.existsSync(marker.markerPath(hub)), false);
+});
+
+test('one wait spends at most five seconds asking about old markers, however many there are', (t) => {
+  const hub = folder(t);
+  for (const name of ['a', 'b', 'c']) write(path.join(marker.readersPath(hub), name), { pid: process.ppid, process_started: 1 }, HOUR);
+  let at = Date.now();
+  const began = at, limits = [];
+  const owners = { liveness: (_, { limitMs }) => { limits.push(limitMs); if (limitMs < 250) return 'late'; at += Math.min(limitMs, 3000); return 'late'; } };
+  assert.equal(marker.whileTreeMoves(hub, () => 'moved', { owners, now: () => at, sleep: ms => { at += ms; } }), 'moved');
+  assert.deepEqual([limits, at - began], [[5000, 2000, 0], 5000]);
 });
 
 // The whole path a person sees: the bridge's own command, and the lock setup and session starts share for the

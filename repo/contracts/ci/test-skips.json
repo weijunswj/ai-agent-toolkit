@@ -180,7 +180,7 @@
     },
     {
       "file": "repo/tests/claude-wrapped-command.test.cjs",
-      "test": "a hung uninstall, install or finished update that cannot be ended is said too",
+      "test": "a hung uninstall, marketplace add, install or finished update that cannot be ended is said too",
       "systems": [
         "linux"
       ],
@@ -1476,6 +1476,14 @@
       "reason": "Linux-only behaviour (file modes are POSIX only); the test runs on the Linux leg"
     },
     {
+      "file": "repo/tests/toolkit-process-owner.test.cjs",
+      "test": "the start of a program of another account is read too, for an administrator or not",
+      "systems": [
+        "linux"
+      ],
+      "reason": "Windows-only behaviour; the test runs on the Windows leg"
+    },
+    {
       "file": "repo/tests/toolkit-push-matrix.test.cjs",
       "test": "Git Bash drive paths in cd, git -C and file options reach every check in the right folder",
       "systems": [
@@ -1550,6 +1558,14 @@
     {
       "file": "repo/tests/toolkit-windows-program-tree.test.cjs",
       "test": "a program that only shares the wrapper's old process number is left alone, with everything it started",
+      "systems": [
+        "linux"
+      ],
+      "reason": "Windows-only behaviour; the test runs on the Windows leg"
+    },
+    {
+      "file": "repo/tests/toolkit-windows-program-tree.test.cjs",
+      "test": "a system program whose own parent once had the wrapper's number does not stop setup",
       "systems": [
         "linux"
       ],

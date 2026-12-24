@@ -258,7 +258,7 @@ function refreshLock(loadBridge) {
   return (folder) => {
     const bridge = loadBridge();
     const lock = bridge.acquireLock(folder, { hook: true, syncSource: 'antigravity-refresh' });
-    return { acquired: lock.acquired, release: () => bridge.releaseLock(lock) };
+    return { acquired: lock.acquired, unproved: lock.unproved, release: () => bridge.releaseLock(lock) };
   };
 }
 
@@ -272,7 +272,7 @@ const refreshFolder = (homeDir) => path.join(homeDir, '.ai-agent-toolkit', 'anti
 // is reported by the caller and nothing is written. The lock is taken and released around each write,
 // never nested, because the bridge treats a lock held by this same process as stale.
 class SetupRefreshLock {
-  #folder; #lock; #waitMs; #pollMs; #sleep; #now;
+  #folder; #lock; #waitMs; #pollMs; #sleep; #now; #unproved;
   constructor({ homeDir = os.homedir(), lock, waitMs = 10000, pollMs = 100,
     sleep = (ms) => Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, ms), now = Date.now } = {}) {
     if (typeof lock !== 'function') throw new TypeError('SetupRefreshLock needs the refresh lock (refreshLock)');
@@ -282,6 +282,9 @@ class SetupRefreshLock {
 
   get waitSeconds() { return Math.ceil(this.#waitMs / 1000); }
 
+  // Why the lock still held after the wait may not be a Toolkit run's at all, and what to do then.
+  get unproved() { return this.#unproved; }
+
   // { held: true } when the lock stayed held for the whole wait (write never ran), else { held: false, value }.
   run(write) {
     const deadline = this.#now() + this.#waitMs;
@@ -290,6 +293,7 @@ class SetupRefreshLock {
       this.#sleep(this.#pollMs);
       lock = this.#lock(this.#folder);
     }
+    this.#unproved = lock.unproved;
     if (!lock.acquired) return { held: true };
     try { return { held: false, value: write() }; } finally { lock.release(); }
   }

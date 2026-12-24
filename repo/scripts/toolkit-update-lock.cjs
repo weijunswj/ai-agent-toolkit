@@ -104,7 +104,7 @@ function recordedOwner(record, age) {
 // The words for an owner that must be respected, '' for any other.
 function heldBy(owner, pid) {
   if (owner === 'alive') return `live process ${pid}`;
-  return UNPROVED[owner] ? `process ${pid} (${UNPROVED[owner]}; run this again in a moment)` : '';
+  return UNPROVED[owner] ? `process ${pid} (${UNPROVED[owner]})` : '';
 }
 
 // Age of the lock for the stale-age fallback. A malformed or partially
@@ -529,7 +529,8 @@ function takeLock(hubRoot, args, testHooks) {
   const token = crypto.randomUUID();
 
   const skipOrThrow = (message) => {
-    if (args.hook) return { acquired: false, lockPath, skipReason: message };
+    // `unproved`: the words for an owner respected without proof that it still runs, for callers with words of their own.
+    if (args.hook) return { acquired: false, lockPath, skipReason: message, unproved: Object.values(UNPROVED).find(words => message.includes(words)) };
     throw new Error(message);
   };
 

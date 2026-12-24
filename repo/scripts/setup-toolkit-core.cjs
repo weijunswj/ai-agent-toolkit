@@ -1393,7 +1393,7 @@ function recordsRebuilt(rebuilds) {
   const counted = matched ? `, counting ${matched} folder${matched === 1 ? '' : 's'} as Toolkit's because ${matched === 1 ? 'it matches' : 'they match'} this Toolkit version exactly` : '';
   return `rebuilt the damaged record of these copies (the damaged one is kept in ~/.ai-agent-toolkit/backups/damaged-records)${counted}; `;
 }
-const refreshHeld = (lock) => `another Toolkit run was updating Toolkit's copies for over ${lock.waitSeconds} s, so setup wrote nothing; run setup again`;
+const refreshHeld = (lock) => (lock.unproved ? `setup wrote nothing: the lock on Toolkit's copies names a program ${lock.unproved}` : `another Toolkit run was updating Toolkit's copies for over ${lock.waitSeconds} s, so setup wrote nothing; run setup again`);
 
 // This run's answer for the skill copies in Antigravity. The n8n copies there follow it too: copies alone would not
 // do, because a rebuilt record can hold none, when every folder there counts as the user's own.

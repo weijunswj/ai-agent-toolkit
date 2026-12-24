@@ -11,7 +11,7 @@
 //   indeterminate  a young record whose number is in use by a program this account may not ask
 //   unknown        the record names no usable number
 //   late, unread   the number is in use, and when its program started could not be read, in time or at all. That
-//                  proves nothing, so a caller treats the owner as alive (UNPROVED has the words).
+//                  proves nothing: a lock is kept (UNPROVED has the words), a marker is not (toolkit-update-marker.cjs).
 // Loads nothing but Node's own modules: session-start hooks use it while the Toolkit checkout may be moving.
 
 const fs = require('node:fs');
@@ -24,9 +24,10 @@ const READ_MIN_MS = 250;
 // How much later than the time a record keeps a program must have started to be another one. The two times come
 // from the same clock moments apart; this covers a small clock correction between them.
 const CLOCK_SLACK_MS = 2000;
+// What a person is told of an owner that must be respected without proof, and what to do about it.
 const UNPROVED = Object.freeze({
-  late: 'which is running; time ran out before Toolkit could tell whether it is still the program that took this',
-  unread: 'which is running; this computer did not say when it started, so it may still be the program that took this',
+  late: 'which is running; time ran out before Toolkit could tell whether it is still the program that took this; run this again in a moment',
+  unread: 'which is running; this computer did not say when it started, so it may still be the program that took this. If no Toolkit setup or update is running, restart the computer, then run this again',
 });
 
 // Runs one Windows PowerShell script (no double quotes in it: they would need shell quoting): { ok, text, late }.
@@ -84,10 +85,18 @@ class ClockStarts {
   }
 }
 
-// Windows gives the start as a count of 100 ns since 1601.
+// Windows gives a program of this account as a count of 100 ns since 1601. It keeps that to itself for a program of
+// another account (a third of all that run, unless this one is an administrator's), and answers for those through
+// WMI, as a local date and its offset in minutes. Both name the same moment.
 function windowsStartOf(pid, limitMs, run = runWindowsPowerShell) {
-  const { ok, text, late } = run(`$ErrorActionPreference = 'Stop'; (Get-Process -Id ${pid}).StartTime.ToFileTimeUtc()`, limitMs);
-  return { startedMs: ok && /^\d+$/.test(text) ? Number(text) / 10000 - 11644473600000 : NaN, late };
+  const { ok, text, late } = run(`$ErrorActionPreference = 'Stop'; $start = (Get-Process -Id ${pid}).StartTime; if ($start) { $start.ToFileTimeUtc() } else { ([wmi]'Win32_Process.Handle=${pid}').CreationDate }`, limitMs);
+  return { startedMs: ok ? windowsTime(text) : NaN, late };
+}
+
+function windowsTime(text) {
+  if (/^\d{18}$/.test(text)) return Number(text) / 10000 - 11644473600000;
+  const [, year, month, day, hour, minute, second, ms, offset] = /^(\d{4})(\d\d)(\d\d)(\d\d)(\d\d)(\d\d)\.(\d{3})\d{3}([+-]\d{3})$/.exec(text) || [];
+  return Date.UTC(year, month - 1, day, hour, minute - offset, second, ms);
 }
 
 function macStartOf(pid, limitMs, spawn = require('node:child_process').spawnSync) {

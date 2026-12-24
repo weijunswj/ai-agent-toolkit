@@ -13,9 +13,9 @@
 // that start together sees the other. The mover then waits for the readers to finish, and a reader
 // that finds a move steps back and waits for it to end. Neither waits more than WAIT_MS: a move
 // still held off then does not run (the update runs at the next session start), and a reader still
-// held off reads nothing. A marker from an exited process holds no one, and neither does one older than STALE_MS
-// whose process number now belongs to another program (toolkit-process-owner.cjs); one still being used holds
-// however old it is.
+// held off reads nothing. A marker from an exited process holds no one. One older than STALE_MS holds only while
+// the program that wrote it is proved to run still (toolkit-process-owner.cjs), however old it is by then: when
+// that cannot be read, or not within READ_MS, it is taken as left over, so no session waits on a guess.
 // Accepted gap: the Claude Code session start's catch-up of the user's own checkout
 // (toolkit-repo-catchup.cjs) runs inside its read, so a long move of a large repository can hold the
 // bridge's update off past WAIT_MS; that update then runs at the next session start.
@@ -34,6 +34,8 @@ const READERS_NAME = 'update.readers';
 // killed run: only then is its process asked about.
 const STALE_MS = 2 * 60 * 1000;
 const WAIT_MS = 15 * 1000;
+// The most one wait spends reading whether old markers' programs still run, all of them together.
+const READ_MS = 5 * 1000;
 const POLL_MS = 100;
 const processes = new ProcessOwner();
 
@@ -50,8 +52,8 @@ function readersPath(controlRoot) {
   return path.join(controlRoot, READERS_NAME);
 }
 
-function timing({ now = () => Date.now(), sleep = sleepSync, owners = processes } = {}) {
-  return { now, sleep, owners };
+function timing({ now = () => Date.now(), sleep = sleepSync, owners = processes, reading = { leftMs: READ_MS } } = {}) {
+  return { now, sleep, owners, reading };
 }
 
 // Writes this process's marker; best effort, so a write failure leaves things as before markers existed.
@@ -67,19 +69,24 @@ function removeMarker(file) {
   try { fs.rmSync(file, { force: true }); } catch { /* a leftover marker goes stale */ }
 }
 
-// Whether a marker holds anyone. One from an exited process does not. An old one does only while the program that
-// wrote it runs; when that cannot be read in the time left (`deadline`) it holds, so a slow computer never moves
-// files under a reader. An old one with no usable process number or start (half-written, or from an older Toolkit)
-// is left over.
-function holds(file, { now, owners }, deadline) {
-  let stat, body;
-  try { stat = fs.statSync(file); } catch { return false; }
-  const old = Math.abs(now() - stat.mtimeMs) > STALE_MS; // a file just written can be a moment ahead of this clock
-  try { body = JSON.parse(fs.readFileSync(file, 'utf8')); } catch { return !old; } // being written
-  if (old && !body?.process_started) return false;
-  const owner = owners.liveness(body, { ask: old, limitMs: deadline - now() });
-  return owner === 'unknown' ? !old : owner !== 'dead';
+// What a marker means now: { holds, left }. `left` is its text when its program is proved gone, so it can be removed.
+// A young one holds while its number is in use, or while it is still being written. An old one holds only when its
+// program is proved to run; one with no usable number or start (half-written, or from an older Toolkit) does not.
+function look(file, { now, owners, reading }, deadline) {
+  let stat, text, body;
+  try { stat = fs.statSync(file); text = fs.readFileSync(file, 'utf8'); } catch (error) { return { holds: Boolean(stat) && error.code !== 'ENOENT' && !isOld(stat, now) }; }
+  const old = isOld(stat, now);
+  try { body = JSON.parse(text); } catch { return { holds: !old }; }
+  if (old && !body?.process_started) return { holds: false };
+  const at = now();
+  const owner = owners.liveness(body, { ask: old, limitMs: Math.min(reading.leftMs, deadline - at) });
+  reading.leftMs -= now() - at;
+  if (owner === 'dead') return { holds: false, left: text };
+  return { holds: old ? owner === 'alive' : true };
 }
+
+// A file just written can be a moment ahead of this clock.
+const isOld = (stat, now) => Math.abs(now() - stat.mtimeMs) > STALE_MS;
 
 // Runs fn while holding the moving marker, once no reader is reading; returns fn's result, or null
 // when readers still held the move off after `timeoutMs` (fn then did not run).
@@ -87,14 +94,18 @@ function whileTreeMoves(controlRoot, fn, options = {}) {
   const clock = timing(options);
   const file = markerPath(controlRoot);
   const written = writeMarker(file);
+  const deadline = clock.now() + (options.timeoutMs ?? WAIT_MS);
   try {
-    if (written && !readersDone(controlRoot, options.timeoutMs ?? WAIT_MS, clock)) return null;
+    // A reader removing a crashed update's marker can take this one that replaced it. It does so only while its own
+    // marker is there, so once the readers are done, a marker put back stays.
+    do {
+      if (written && !readersDone(controlRoot, deadline, clock)) return null;
+    } while (written && !fs.existsSync(file) && writeMarker(file));
     return fn();
   } finally { if (written) removeMarker(file); }
 }
 
-function readersDone(controlRoot, timeoutMs, clock) {
-  const deadline = clock.now() + timeoutMs;
+function readersDone(controlRoot, deadline, clock) {
   const folder = readersPath(controlRoot);
   for (;;) {
     let busy = false;
@@ -102,7 +113,7 @@ function readersDone(controlRoot, timeoutMs, clock) {
     try { names = fs.readdirSync(folder); } catch { return true; }
     for (const name of names) {
       const file = path.join(folder, name);
-      if (holds(file, clock, deadline)) busy = true;
+      if (look(file, clock, deadline).holds) busy = true;
       else removeMarker(file);
     }
     if (!busy) return true;
@@ -119,13 +130,21 @@ function whileReading(controlRoot, fn, options = {}) {
   const file = path.join(readersPath(controlRoot), `${process.pid}-${crypto.randomBytes(6).toString('hex')}`);
   for (;;) {
     const written = writeMarker(file);
-    if (!holds(markerPath(controlRoot), clock, deadline)) {
+    const moving = look(markerPath(controlRoot), clock, deadline);
+    if (!moving.holds) {
+      if (written && moving.left) removeLeft(markerPath(controlRoot), moving.left);
       try { return { steady: true, value: fn() }; } finally { if (written) removeMarker(file); }
     }
     // A move is running: step back so it can finish, wait for it, then try again.
     if (written) removeMarker(file);
     if (!waitForSteadyTree(controlRoot, { ...clock, timeoutMs: Math.max(0, deadline - clock.now()) })) return { steady: false };
   }
+}
+
+// Removes the marker a crashed update left, so no later session start has to ask about it again. A new update may
+// have replaced it since it was read; whileTreeMoves puts its own back.
+function removeLeft(file, text) {
+  try { if (fs.readFileSync(file, 'utf8') === text) removeMarker(file); } catch { /* it is gone */ }
 }
 
 function sleepSync(ms) {
@@ -138,7 +157,7 @@ function waitForSteadyTree(controlRoot = defaultControlRoot(), options = {}) {
   const clock = timing(options);
   const deadline = clock.now() + (options.timeoutMs ?? WAIT_MS);
   for (;;) {
-    if (!holds(markerPath(controlRoot), clock, deadline)) return true;
+    if (!look(markerPath(controlRoot), clock, deadline).holds) return true;
     if (clock.now() >= deadline) return false;
     clock.sleep(POLL_MS);
   }
