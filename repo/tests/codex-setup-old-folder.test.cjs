@@ -14,7 +14,7 @@ const { EXPECTED_TOOLKIT_VERSION, setupJournalPath } = require('../scripts/setup
 const { bindingScenario, describeRun, repoRoot, tmpRoot, writeOldMarketplace, writeUnfinishedReplacement } = require('./support/fake-codex-cli.cjs');
 
 const WINDOWS = process.platform === 'win32';
-const GONE = 'The folder bound now is gone, so there is nothing to go back to after the switch.';
+const GONE = 'The folder bound now is not there any more, so there is nothing to go back to after the switch.\n  Is it on a disk that is not connected now? Then connect that disk and run setup again.';
 const FAR = 'The folder bound now cannot be reached: its drive is not connected, or this account may not read it.';
 const EMPTY = 'The folder bound now is there, but it holds no Toolkit copy that setup could go back to.';
 const UNCHANGED = 'No marketplace, plugin or cache changes were made.';
@@ -46,7 +46,7 @@ const STATES = [
   ['a marketplace file that is cut short', () => { const folder = writeOldMarketplace(deleted()); fs.writeFileSync(path.join(folder, '.agents', 'plugins', 'marketplace.json'), '{"na'); return folder; }, 'unusable'],
 ];
 
-test('only a folder that is surely not there any more counts as gone', () => {
+test('a folder counts as gone when the folder above it can be read and it is not in there', () => {
   const state = (folder, calls = {}) => new PreviousFolder(folder, { marketplaceFile: '.agents/plugins/marketplace.json', marketplace: 'ai-agent-toolkit-local' }, { files: failing(calls) }).state;
   assert.deepEqual(STATES.map(([name, make, , calls]) => [name, state(make(), calls)]), STATES.map(([name, , want]) => [name, want]));
 });

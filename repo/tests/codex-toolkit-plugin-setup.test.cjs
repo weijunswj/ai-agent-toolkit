@@ -10,6 +10,7 @@ const test = require('node:test');
 const repoRoot = path.resolve(__dirname, '..', '..');
 const setup = require('../scripts/setup-codex-toolkit-plugin.cjs');
 const { controllerFiles } = require('./support/controller-text.cjs');
+const { filesLoadedBy } = require('./support/loaded-files.cjs');
 const {
   FAKE_CONFIG_PREFIX, PLUGIN_ADD_CALL, PLUGIN_REMOVE_CALL, bindingScenario, copyPackageFingerprint, describeRun, runSetupVerify, runSetupWrite, tmpRoot,
   treeDigest, writeFakeCodex, writeInstalledCache, writeJson, writeOldMarketplace
@@ -655,13 +656,9 @@ test('Codex cache fingerprints include every new installed setup dependency and 
 
 // A copy that misses one of these files, or holds an old one, would otherwise count as current and then not load.
 test('every file the Codex plugin helper loads is one the installed copy is compared by', () => {
-  const loaded = new Set(['repo/scripts/setup-codex-toolkit-plugin.cjs']);
-  for (const file of loaded) {
-    const source = fs.readFileSync(path.join(repoRoot, ...file.split('/')), 'utf8');
-    for (const [, name] of source.matchAll(/require\('(\.{1,2}\/[^']+)'\)/g)) loaded.add(path.posix.join(path.posix.dirname(file), name));
-  }
-  assert.ok(loaded.has('repo/scripts/codex-config-load-check.cjs') && loaded.has('repo/scripts/codex-app-server.cjs'), 'a file that a loaded file loads counts too');
-  assert.deepEqual([...loaded].filter((file) => !setup.CACHE_FINGERPRINT_PATHS.includes(file)), []);
+  const loaded = filesLoadedBy('repo/scripts/setup-codex-toolkit-plugin.cjs');
+  assert.ok(loaded.includes('repo/scripts/codex-app-server.cjs'), 'a file that a loaded file loads counts too');
+  assert.deepEqual(loaded.filter((file) => !setup.CACHE_FINGERPRINT_PATHS.includes(file)), []);
 });
 
 test('Codex Toolkit --write human output reports the changed hook with JSON-aligned pending review state', () => {

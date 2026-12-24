@@ -19,7 +19,8 @@ for (const [name, listsNeedFolder] of [['Codex still lists its plugins', false],
     full.assertRefused(asks, [
       'is already bound to a different source. No marketplace, plugin or cache changes were made.',
       `Bound now: ${path.join('$HOME', 'deleted toolkit copy')}`,
-      'The folder bound now is gone, so there is nothing to go back to after the switch.',
+      'The folder bound now is not there any more, so there is nothing to go back to after the switch.',
+      'Is it on a disk that is not connected now? Then connect that disk and run setup again.',
     ], ['supported manifest']);
     assert.deepEqual(codex.changes(), []);
     codex.runPrinted(/^ {2}(node ".*--rebind-marketplace-from ".*")$/m.exec(asks.stderr)[1]);

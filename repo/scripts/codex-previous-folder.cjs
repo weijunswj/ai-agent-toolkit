@@ -2,16 +2,17 @@
 
 // Whether the Toolkit folder that Codex's marketplace is bound to could take the marketplace back:
 //   usable       it holds the marketplace file, so a switch that fails can go back to it
-//   gone         it was deleted or moved: the folder above it can be read, and it is not in there
+//   gone         it is not there: the folder above it can be read, and it is not in there
 //   unreachable  its drive is not connected, or this account may not read it. It can come back
 //   unusable     it is there, but holds no Toolkit marketplace
-// Only a folder that is surely gone counts as gone, because setup then switches with no way back to it.
+// From a folder that is gone setup switches with no way back, so what it cannot read is not gone. One case still reads as
+// gone: a disk that is not connected, when it belongs outside MOUNTS or another disk has its drive letter now. So setup asks about it.
 const fs = require('node:fs');
 const path = require('node:path');
 
 const MISSING = new Set(['ENOENT', 'ENOTDIR']);
 const plain = (folder) => String(folder || '').replace(/^\\\\\?\\(?=[a-z]:)/i, '').replace(/^\\\\\?\\UNC\\/i, '\\\\');
-// Where a system puts drives and shares. One that is not connected leaves an empty folder there, or none.
+// Where a system puts drives and shares by itself; a disk can be set up elsewhere. One that is not connected leaves an empty folder there, or none.
 const MOUNTS = /^\/(?:mnt|media|run\/media|Volumes)(?=\/)/;
 
 class PreviousFolder {
@@ -28,7 +29,7 @@ class PreviousFolder {
   get state() {
     if (!this.#isFullPath()) return 'unreachable';
     try { this.#fs.lstatSync(this.#folder); } catch (error) {
-      return MISSING.has(error.code) && this.#surelyGone() ? 'gone' : 'unreachable';
+      return MISSING.has(error.code) && this.#notInFolderAbove() ? 'gone' : 'unreachable';
     }
     return this.#holdsMarketplace();
   }
@@ -38,7 +39,7 @@ class PreviousFolder {
   // A folder of another system (WSL and Windows can share one Codex home) says nothing about this one.
   #isFullPath() { return this.#windows ? /^(?:[a-z]:[\\/]|\\\\[^\\?.])/i.test(this.#folder) : this.#folder.startsWith('/'); }
 
-  #surelyGone() {
+  #notInFolderAbove() {
     let missing = this.#path.resolve(this.#folder);
     for (;;) {
       const above = this.#path.dirname(missing);

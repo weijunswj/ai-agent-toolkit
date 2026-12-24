@@ -160,7 +160,7 @@ const WORDS = {
       `  Next: to use this copy instead, ${switchByHand(facts)}`, SWITCHED];
     const cli = facts.codex_cli === UNKNOWN ? '' : facts.codex_cli && ` --codex-cli "${facts.codex_cli}"`;
     const script = facts.this_folder.includes('\\') ? path.win32 : path.posix;
-    return [...start, ...(facts.previous === 'gone' ? ['  The folder bound now is gone, so there is nothing to go back to after the switch.'] : []),
+    return [...start, ...(facts.previous === 'gone' ? ['  The folder bound now is not there any more, so there is nothing to go back to after the switch.', '  Is it on a disk that is not connected now? Then connect that disk and run setup again.'] : []),
       '  Next: to use this copy instead, approve the switch by running:',
       `  node "${script.join(facts.this_folder, 'repo', 'scripts', 'setup-codex-toolkit-plugin.cjs')}" --write --repo-root "${facts.this_folder}"${cli} --rebind-marketplace-from "${facts.current_source}"`,
       `  then run setup again.${facts.codex_cli === UNKNOWN ? ' Add --codex-cli with the Codex command line you gave setup.' : ''}`,
