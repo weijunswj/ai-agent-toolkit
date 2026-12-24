@@ -1920,11 +1920,9 @@ function governedRules() {
 // entry point that gives them with a message instead of at the session start.
 function rulesText(state, copy) { return `${decidedLine(state)}\n\n${copy.text}`; }
 
-// This copy's governed rules as one read: { version, key, text }, or null when they cannot be read. An
-// empty file, as a crash can leave one, holds no rules: giving it would replace a chat's rules with nothing.
-// `key` (version and a hash of the rules file) tells one copy's rules from another's, a rules edit
-// with no version bump included; the Claude Code prompt hook compares it with the key it gave a chat
-// at session start (toolkit-session-rules.cjs).
+// This copy's governed rules as one read: { version, key, text }, or null when the file cannot be read or is
+// empty (nothing would replace a chat's rules). `key` (version and a hash of the rules) tells two copies apart,
+// an edit with no version bump included; the prompt hook compares it with a chat's (toolkit-session-rules.cjs).
 function governedRulesCopy() {
   try {
     const rules = fs.readFileSync(GOVERNED_RULES_FILE, 'utf8').replace(/\r\n/g, '\n').trim();
