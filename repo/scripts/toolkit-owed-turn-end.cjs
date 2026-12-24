@@ -23,6 +23,7 @@
 // An item: { key, section, text } and any of
 //   daily   stops again a day after the last stop while it is owed;
 //   every   stops at every turn end (unanswered for a day or more);
+//   again   stops again this long after the last stop that listed anything, which listed it too;
 //   quiet   a read that did not finish: told again only this long after the last stop that listed it;
 //   live    read live from GitHub, so a failed or skipped read does not mean it is gone;
 //   fact    the same thing under two names: `<code>:<number>`, shared by a live item and the cached finding
@@ -317,7 +318,8 @@ class TurnEnd {
       const held = items.filter(item => this.#left.has(hashOf(item.key)));
       const due = held.length > 0 && this.#mayReturn;
       const daily = !added && items.some(item => item.daily) && this.#nowMs - this.#stoppedAt >= DAY_MS;
-      const list = added || daily || due || items.some(item => item.every);
+      const again = items.some(item => item.again && this.#nowMs - this.#stoppedAt >= item.again);
+      const list = added || daily || due || again || items.some(item => item.every);
       const opening = this.#transcript?.turns?.at(-1);
       if (!list || (!saved && !(opening?.owner && !this.#stops))) return { ...none, stop: format };
       return { ...none, stop: true, list, passed: due ? held.map(item => hashOf(item.key)) : [] };

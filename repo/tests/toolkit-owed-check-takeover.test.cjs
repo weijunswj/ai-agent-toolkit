@@ -53,6 +53,9 @@ test('red-first: the chat that took over is stopped with one entry for all open 
   const first = fx.told();
   assert.match(first, /^This chat's controller takeover is not done \(1\):\n- takeover claimed at epoch 2, not done yet: open, in this order: numbers, gates, orientation, findings, sweep, shards, memory, table, land\./);
   assert.deepEqual(fx.run(), { outcome: 'SHOWN', output: null }, 'the same list again is silent');
+  fx.deps.nowMs = NOW + HOUR;
+  assert.match(fx.told(), /open, in this order: numbers, gates,/, 'an hour on it is named again');
+  fx.deps.nowMs = NOW;
   fx.keeps({ marked: ['gates', 'land'], revision: 6 });
   assert.match(fx.told(), /open, in this order: numbers, orientation, findings, sweep, shards, memory, table\./);
   fx.keeps({ marked: ALL, revision: 7 });
@@ -81,7 +84,7 @@ test('red-first: a claim the host cut off at its time limit still names the step
 });
 
 test('every way a claim ends without its answer counts as one that may stand; a refusal, a denied call and a mention do not', t => {
-  const claim = (text, failed) => claimOf(['takeover', '--apply', '--session', NAME, '--controller'], { text, failed, at: NOW, packs: [] });
+  const claim = (text, failed) => claimOf(['takeover', '--apply', '--session', NAME, '--controller'], { text, failed, at: NOW });
   assert.deepEqual(claim(LANDED, false), { session: NAME, epoch: 2, at: NOW, landed: true });
   for (const [text, failed] of [[TIMED_OUT, true], ['Error: Exit code 143\nCommand timed out after 10m 0s', true], ['Exit code 137\n', true], [MOVED, false], ['Command running in background with ID: b2. Output is being written to: x', false], [undefined, false],
     ['CLAIM_UNCERTAIN: The claim of #1 may have landed: GitHub accepted it as commit abc, and no read settled it.', true]]) assert.equal(claim(text, failed).landed, null, String(text));

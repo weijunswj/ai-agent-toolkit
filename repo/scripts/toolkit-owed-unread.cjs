@@ -13,7 +13,8 @@
 // live GitHub reads that ran out of time are one item, and so are those GitHub answered with an error.
 // Pure: no file, git or network access.
 
-const DAY_MS = 24 * 60 * 60 * 1000;
+const HOUR_MS = 60 * 60 * 1000;
+const DAY_MS = 24 * HOUR_MS;
 // A live read that failed, and nothing else, stops a turn at most this often.
 const LIVE_QUIET_MS = 4 * 60 * 60 * 1000;
 
@@ -100,7 +101,7 @@ class UnreadReads {
       items.push({ key: `live:${cause}`, section: 'reads', quiet: LIVE_QUIET_MS, text });
     }
     for (const [kind, texts] of this.#local) {
-      items.push({ key: `read:${kind}`, section: 'reads', quiet: DAY_MS, text: `${texts.join('; ')}. ${STEPS[kind.split(':')[0]](given)}` });
+      items.push({ key: `read:${kind}`, section: 'reads', quiet: kind === 'takeover' ? HOUR_MS : DAY_MS, text: `${texts.join('; ')}. ${STEPS[kind.split(':')[0]](given)}` });
     }
     return items;
   }

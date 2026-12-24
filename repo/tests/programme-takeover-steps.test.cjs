@@ -56,6 +56,7 @@ test('red-first: a claim keeps an open list, says it is not done, and names each
 
 // Each start on #501 while all nine steps are open.
 const lane = 'INT-TK501-';
+const returned = (fx, id = 'g1-old') => { const back = fx.run(['return', '--issue', '501', '--record', `${id}-r1`, '--assignment', id, '--at-head', HEAD, ...AS(controller.session)]); assert.equal(back.error, null, back.error?.message); };
 const REFUSED = [
   ['a new plan', {}, fx => fx.assign('G0', 'g0-new')],
   ['a new build', {}, fx => fx.assign('G1', 'g1-new')],
@@ -64,19 +65,21 @@ const REFUSED = [
   ['a build that replaces one assigned and never launched', { 501: gate('g1-old', 'G1') }, fx => fx.assign('G1', 'g1-new', REPLACE)],
   ['a plan that replaces one assigned and never launched', { 501: gate('g0-old', 'G0') }, fx => fx.assign('G0', 'g0-new', REPLACE)],
   ['a build after one stopped before it was launched', { 501: doc => interrupted(gate('g1-old', 'G1')(doc)) }, fx => fx.assign('G1', 'g1-new')],
+  ['the successor of a build that was stopped at work', { 501: doc => interrupted(gate('g1-old', 'G1', launched(1))(doc)) }, fx => fx.assign('G1', 'g1-new')],
+  ['the successor of a plan that was stopped at work', { 501: doc => interrupted(gate('g0-old', 'G0', launched(1))(doc)) }, fx => fx.assign('G0', 'g0-new')],
+  ['a plan over a running build', { 501: gate('g1-old', 'G1', launched(1)) }, fx => fx.assign('G0', 'g0-new', REPLACE)],
+  ['a build over a returned build', { 501: gate('g1-old', 'G1', launched(1)) }, fx => fx.assign('G1', 'g1-new', REPLACE), fx => returned(fx)],
   ['a build started over a running plan', { 501: gate('g0-old', 'G0', launched(1)) }, fx => fx.assign('G1', 'g1-new', REPLACE)],
   ['a second build on a slice of its own beside a running one', { 501: gate('g1-old', 'G1', launched(1)) }, fx => fx.assign('G1', 'g1-new', ['--slice', 'second']), fx => { fx.binding.min_toolkit = readers.PARALLEL_JOBS_READERS_SINCE; }],
 ];
 const PASSES = [
-  ['a review of a returned build', { 501: gate('g1-old', 'G1', launched(1)) }, fx => fx.assign('G2', 'g2-new', ['--supersede', '--reason', 'its review']), fx => {
-    const back = fx.run(['return', '--issue', '501', '--record', 'g1-old-r1', '--assignment', 'g1-old', '--at-head', HEAD, ...AS(controller.session)]);
-    assert.equal(back.error, null, back.error?.message);
-  }],
+  ['a review of a returned build', { 501: gate('g1-old', 'G1', launched(1)) }, fx => fx.assign('G2', 'g2-new', ['--supersede', '--reason', 'its review']), fx => returned(fx)],
   ['a fix round on the task\'s open pull request', {}, fx => fx.assign('G1', 'g1-fix', ['--for-pr', '900']), fx => fx.github.addPr(900, { head: HEAD, body: 'Refs #501' })],
   ['a build that replaces one that was launched', { 501: gate('g1-old', 'G1', launched(1)) }, fx => fx.assign('G1', 'g1-new', REPLACE)],
   ['a plan that replaces one that was launched', { 501: gate('g0-old', 'G0', launched(1)) }, fx => fx.assign('G0', 'g0-new', REPLACE)],
-  ['the successor of a build that was stopped at work', { 501: doc => interrupted(gate('g1-old', 'G1', launched(1))(doc)) }, fx => fx.assign('G1', 'g1-new')],
-  ['the successor of a plan that was stopped at work', { 501: doc => interrupted(gate('g0-old', 'G0', launched(1))(doc)) }, fx => fx.assign('G0', 'g0-new')],
+  ['a build whose chat was recorded closed before the claim, as the claim says', { 501: gate('g1-old', 'G1', { ...launched(1), closed: true }) }, fx => fx.assign('G1', 'g1-new', REPLACE)],
+  ['a fix round over a returned build, on its open pull request', { 501: gate('g1-old', 'G1', launched(1)) }, fx => fx.assign('G1', 'g1-fix', ['--for-pr', '900', ...REPLACE]), fx => { fx.github.addPr(900, { head: HEAD, body: 'Refs #501' }); returned(fx); }],
+  ['a fix round over a stopped build, on its open pull request', { 501: doc => interrupted(gate('g1-old', 'G1', launched(1))(doc)) }, fx => fx.assign('G1', 'g1-fix', ['--for-pr', '900']), fx => fx.github.addPr(900, { head: HEAD, body: 'Refs #501' })],
   ['a build whose chat bound itself, with no launch recorded', { 501: gate('g1-old', 'G1') }, fx => fx.assign('G1', 'g1-new', REPLACE), fx => {
     const bound = fx.run(['bind', '--issue', '501', '--assignment', 'g1-old', '--session', 'builder-1']);
     assert.equal(bound.error, null, bound.error?.message);
@@ -143,7 +146,7 @@ test('steps are marked in any order; the last mark reports each one, and the num
   // A step marked done may be marked skipped, and the other way, while the list is open.
   assert.equal(fx.marks(['--skip', 'land', '--reason', 'nothing is ready']).error, null);
   const last = fx.marks(['--done', 'orientation,findings,sweep,shards,table']);
-  assert.match(last.result, /^Takeover done: the steps of #421 at epoch 2 are settled \(7 done, 2 skipped\)\. New plans and builds may start\.\n1\. Queue numbers: done \(every open task has its own \(\d+\)\)\n/);
+  assert.match(last.result, /^Takeover done: the steps of #421 at epoch 2 are settled \(7 done, 2 skipped\)\. New plans and builds may start \(in a Projects chat, once its extras are done too\)\.\n1\. Queue numbers: done \(every open task has its own \(\d+\)\)\n/);
   assert.match(last.result, /\n7\. Memory tidy: skipped \(the owner tidied it today\)\n.*\n9\. Ready merges: skipped \(nothing is ready\)\n$/s);
   // Over: a further mark says so and writes nothing.
   const over = fx.marks(['--skip', 'land', '--reason', 'again']);

@@ -64,7 +64,7 @@ test('T1b the owner is asked before any wait, and the inherited gates come first
   assert.deepEqual([...step10.matchAll(/^(\d+)\. \*\*[^*(]+\(`([a-z]+)`\):\*\*/gm)].map(match => match[2]), [...IDS]);
   assert.ok(step10.indexOf('**Last, new plans and builds:**') > step10.indexOf('(`land`)'));
   assert.match(step10, /while a step is open, a new plan or build is refused \(`TAKEOVER_OPEN`\)/);
-  assert.match(step10, /\*\*These go on all the time:\*\* reviews, fix rounds, a gate that replaces one already started or stopped, landings, agent UATs, a task with queue number 0, and a start the owner ordered\./);
+  assert.match(step10, /\*\*These go on all the time:\*\* reviews, fix rounds, a plan or build that replaces one of the same kind still at work \(its chat lost\), landings, agent UATs, a task with queue number 0, and a start the owner ordered\./);
   assert.match(step10, /The Projects extras \(P1 to P6\) are not on this list/);
   assert.match(step10, /A free slot never waits for an owner message\./);
   assert.match(step10, /archiving only, never a stop or a delete/);

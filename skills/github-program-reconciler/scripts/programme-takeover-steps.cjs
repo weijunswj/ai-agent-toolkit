@@ -20,6 +20,7 @@
 const state = require('./programme-state.cjs');
 const { QueueNumberReader } = require('./programme-number.cjs');
 const { sessionHash } = require('./programme-checkpoint.cjs');
+const { SUCCESSOR_STATES } = require('./programme-gate-start.cjs');
 
 const { ProgrammeError } = state;
 const NOTE_LIMIT = 200;
@@ -150,24 +151,24 @@ function markCommands(commands, ids) {
   return hand.length ? `${commands.write(`takeover-steps --done ${hand.join(',')}`)}, naming only the steps that are done (a step you will not do: ${commands.write('takeover-steps --skip <ids> --reason "<why>"')})` : commands.write('takeover-steps');
 }
 
-// Whether the chat of a job's current assignment was ever started. A record that names no launch, on a gate still
-// ASSIGNED or stopped there, with no checkpoint in `journals` (the store's listJournals) says it was not. An assignment with
+// Whether the chat of a job's current assignment was ever started. A record that names no launch and no closed chat, on a
+// gate still ASSIGNED, with no checkpoint in `journals` (the store's listJournals) says it was not. An assignment with
 // no record at all came from an older Toolkit, so nothing says it was not started.
 function everStarted(doc, gate, journals) {
   const id = gate?.assignment?.id;
   if (!id) return false;
-  if (!['ASSIGNED', 'INTERRUPTED'].includes(gate.state)) return true;
+  if (gate.state !== 'ASSIGNED') return true;
   if (journals.some(file => file.assignment === id)) return true;
   const entry = (Array.isArray(doc?.private?.gate_sessions) ? doc.private.gate_sessions : []).findLast(item => item?.assignment === id);
-  return !entry || Boolean(entry.host || entry.seen_at);
+  return !entry || Boolean(entry.host || entry.seen_at || entry.closed_at);
 }
 
-// Whether a start goes on with work already under way on its job: it replaces (--supersede) or follows (after an
-// interrupt) a gate whose chat was started, in the same role or after a build. A build started over a running plan is new work.
+// Whether a start goes on with work already under way on its job: it replaces (--supersede) a started gate of the same role
+// that is still at work, by the one rule of the start check (programme-gate-start.cjs SUCCESSOR_STATES: ASSIGNED or ACTIVE).
+// Over anything else it is new work: a gate that returned, waits on the owner, was stopped or is finished, and a gate of
+// another role. A returned or stopped build goes on by its review or, with its pull request open, as a fix round.
 function underWay({ doc, gate, role, supersede, finished, journals }) {
-  if (!gate || finished || !(gate.role === role || gate.role === 'G1')) return false;
-  if (!(supersede ? state.LIVE_GATE_STATES.includes(gate.state) : gate.state === 'INTERRUPTED')) return false;
-  return everStarted(doc, gate, journals());
+  return Boolean(supersede && gate && !finished && gate.role === role && SUCCESSOR_STATES.includes(gate.state)) && everStarted(doc, gate, journals());
 }
 
 // Refuses a new plan or build while the takeover's steps are open. `newWork` says whether the start is one, and `passes()`
@@ -179,7 +180,7 @@ function refuseNewWork(parentDoc, { issue, role, newWork, passes, commands, also
   const { open } = takeoverOf(parentDoc);
   if (!open.length || passes()) return;
   throw new ProgrammeError('TAKEOVER_OPEN', `${role} not assigned on #${issue}: new plans and builds start last in a takeover, and ${open.length} of its ${IDS.length} steps ${open.length === 1 ? 'is' : 'are'} open: ${open.join(', ')}. Controller: read them with ${commands.read('takeover-steps')}, settle each, then run ${markCommands(commands, open)}. `
-    + 'These start now all the same: a review (G2), a fix round (--for-pr <n>), a gate that replaces one already started or stopped (--supersede --reason), a task with queue number 0, and a start the owner ordered (--queue-skip <record ID>). Nothing was written.'
+    + 'These start now all the same: a review (G2), a fix round (--for-pr <n>), a plan or build that replaces one of the same kind whose chat was started and is still at work (--supersede --reason), a task with queue number 0, and a start the owner ordered (--queue-skip <record ID>). Nothing was written.'
     + (also ? ` This start is held for a second reason too: ${also}` : ''));
 }
 
@@ -245,7 +246,7 @@ class TakeoverStepsCommand {
     const note = step => (step.note ? ` (${step.note})` : '');
     if (settled) {
       const count = kind => steps.filter(step => step.state === kind).length;
-      return [`Takeover done: the steps of #${parent} at epoch ${epoch} are settled (${count('done')} done, ${count('skipped')} skipped). New plans and builds may start.`,
+      return [`Takeover done: the steps of #${parent} at epoch ${epoch} are settled (${count('done')} done, ${count('skipped')} skipped). New plans and builds may start (in a Projects chat, once its extras are done too).`,
         ...steps.map((step, index) => `${index + 1}. ${step.title}: ${step.state}${note(step)}`), ...nothing, ...this.toldLine(told)].join('\n');
     }
     return [`Takeover of #${parent} at epoch ${epoch}: claimed, not done yet, ${open.length} of ${steps.length} steps open.`,

@@ -3,8 +3,8 @@
 // What a takeover inherits, read live from the evidence store: the gate chats the old controller left open
 // (with the ones it assigned and never started), the build slots that are free, and the open tasks with no queue
 // number or a shared one, read from the live task list so a sweep that did not run hides none. programme-takeover.cjs
-// reports all three in its dry run and, read again after the claim, in its done line; the takeover is done only
-// once every open task has its own number. Failures this prevents
+// reports all three in its dry run and, read again after the claim, beside its claim line. They feed three of the nine
+// steps (programme-takeover-steps.cjs); the takeover is done once every step is settled. Failures this prevents
 // (seen 10 and 13 December 2026): gate chats left reporting to a chat nobody reads, launches nobody made,
 // and free slots nobody filled.
 //

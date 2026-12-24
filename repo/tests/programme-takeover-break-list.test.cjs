@@ -58,6 +58,10 @@ function start(fx, run, issue = 501) {
 }
 const withMethod = (owner, name, stub, effect) => { const kept = owner[name]; owner[name] = stub; try { return effect(); } finally { owner[name] = kept; } };
 const unread = () => { throw new state.ProgrammeError('GH_FAILED', 'refused'); };
+const OLD = ['--session', controller.session, '--controller'];
+const done = run => assert.equal(run.error, null, run.error?.message);
+const backIn = fx => done(fx.run(['return', '--issue', '501', '--record', 'old-r1', '--assignment', 'old', '--at-head', HEAD, ...OLD]));
+const stop = fx => done(fx.run(['interrupt', '--issue', '501', '--reason', 'gone', ...OLD]));
 const lane = 'INT-TK501-';
 const laneOf = (issue, session) => fx => {
   fx.aside(() => fx.other().mutate('parent', 421, { writer: controller, change: doc => ({ ...doc, outcomes: doc.outcomes.map(outcome => (outcome.issue === issue ? { ...outcome, owner_prefix: lane } : outcome)) }) }));
@@ -89,6 +93,13 @@ const STARTS = [
     const fx = taken({ 501: gate('g1-old', 'G1') });
     return start(fx, () => withMethod(state.StateStore.prototype, 'listJournals', unread, () => fx.assign('G1', 'g1-new', REPLACE)));
   }],
+  ...[['a plan over a returned build', 'G1', 'G0', backIn], ['a plan over a returned plan', 'G0', 'G0', backIn], ['a build from a returned plan', 'G0', 'G1', backIn], ['a build over one that waits on the owner', 'G1', 'G1', fx => { backIn(fx); done(fx.run(['return', '--issue', '501', '--consume', 'old-r1', '--verdict', 'WAITING_OWNER', ...OLD])); }],
+    ['a build over a returned one whose pull request merged', 'G1', 'G1', fx => { fx.github.addPr(900, { head: HEAD, body: 'Refs #501', state: 'MERGED' }); backIn(fx); }], ['a build over one just stopped by hand', 'G1', 'G1', stop], ['a plan over a build just stopped by hand', 'G1', 'G0', stop], ['a plan over a running build', 'G1', 'G0', () => {}]]
+    .map(([label, was, role, prepare]) => ['only a gate still at work is replaced', label, () => {
+      const fx = taken({ 501: gate('old', was, launched(1)) }, prepare);
+      return start(fx, () => fx.assign(role, 'new', prepare === stop ? [] : REPLACE));
+    }]),
+  ['only a gate still at work is replaced', 'a stopped build started again in one order with the stop', () => { const fx = taken({ 501: gate('old', 'G1', launched(1)) }); return start(fx, () => fx.order([{ command: 'interrupt', issue: 501, reason: 'gone' }, { command: 'assign', issue: 501, role: 'G1', assignment: 'new' }])); }],
   ['the owner\'s record goes first', 'a word in place of the record', () => { const fx = taken(); return start(fx, () => fx.assign('G1', 'g1-new', ['--queue-skip', 'yes'])); }],
   ['the owner\'s record goes first', 'a record with more text behind it', () => { const fx = taken(); return start(fx, () => fx.assign('G1', 'g1-new', ['--queue-skip', `${PREFIX}900 and the rest`])); }],
   ['the owner\'s record goes first', 'a second start in the same order, with no record', () => {
@@ -225,6 +236,45 @@ for (const [input, given, spoil, right] of [
   ['a kept list that cannot be read', { epoch: 1, revision: 1, open: ['land'] }, file => fs.writeFileSync(file, '{'), 'land'],
   ['a folder where the file goes', { epoch: 3, revision: 9, open: ['land'] }, file => { fs.rmSync(file); fs.mkdirSync(file); fs.writeFileSync(path.join(file, 'x'), ''); }, 'told false'],
 ]) test(`an older list is not kept over a newer one: ${input}`, t => assert.equal(rewritten(chat(t), given, spoil), right));
+
+// ---- the same steps, later: [input, what the first turn end follows, hours to the later turn ends, asked at each] -------
+
+const later = (fx, hours) => { fx.deps.nowMs = NOW + hours * HOUR; return fx.run().output?.reason?.includes(NAMED) ? 'asked' : 'silent'; };
+const NAMED = 'takeover';
+for (const [input, prepare, hours, right] of [
+  ['one hour on, with no mark', fx => fx.claim(), [0, 0.98, 1, 1.5, 2.1], ['asked', 'silent', 'asked', 'silent', 'asked']],
+  ['the next day and three days on', fx => fx.claim(), [0, 26, 72], ['asked', 'asked', 'asked']],
+  ['a claim whose steps are not known here', fx => { fs.rmSync(kept(fx)); return fx.claim(TIMED_OUT, CUT); }, [0, 0.5, 1.1], ['asked', 'silent', 'asked']],
+  ['a kept list that cannot be read', fx => fx.keep('{').claim(), [0, 0.5, 1.1], ['asked', 'silent', 'asked']],
+  ['one step left, then none', fx => fx.keep({ open: ['land'] }).claim(), [0, 1.2, () => 2.4], ['asked', 'asked', 'silent']],
+]) test(`the open steps are named again: ${input}`, t => {
+  const fx = prepare(chat(t)).writeTranscript().net([]);
+  assert.deepEqual(hours.map(at => { if (typeof at === 'function') { fx.keep({ revision: 9, open: [] }); return later(fx, at()); } return later(fx, at); }), right);
+});
+const kept = fx => cache.cacheFile(fx.repository, { home: fx.home }).replace(/\.json$/, '.takeover');
+
+// ---- whose claim it is: rows of the chat before its claim --------------------------------------------------
+
+const row = (text, more) => fx => { const index = fx.rows.length; fx.rows.push({ type: 'user', sessionId: SESSION, timestamp: iso(NOW - 3 * HOUR), turnPosition: { promptIndex: index, turnIndex: index + 1 }, message: { role: 'user', content: text }, ...more }); return fx; };
+const PEER = { isMeta: true, turnOrigin: 'peer', origin: { kind: 'peer', from: LOCAL(1), name: 'Controller', hostInjected: true } };
+const FIRST = { turnOrigin: 'host_synthetic', hostSaysNotTyped: true, turnPosition: { promptIndex: 0, turnIndex: 1 } };
+const HUMAN = { origin: { kind: 'human' }, turnOrigin: 'human' };
+const RELAY = `=== TOOLKIT RELAY PACK v1 ===\nCommand: ${CLAIM()}`;
+for (const [input, rows, right] of [
+  ['a relay pack another chat sent', [row(RELAY, PEER)], 'silent'],
+  ['a plain brief another chat sent', [row(`You are an executor. Run this and report: ${CLAIM()}`, PEER)], 'silent'],
+  ['the brief that started this chat', [row(`You are an executor. Run: ${CLAIM()}`, FIRST)], 'silent'],
+  ['a brief in words, the name ending a sentence', [row(`Run the prepared takeover with --apply and --controller, as ${NAME}. Then report.`, PEER)], 'silent'],
+  ['a brief with the name joined to its option', [row(`node programme.cjs takeover --apply --controller --session=${NAME}`, PEER)], 'silent'],
+  ['a brief beside a reminder of the app', [row([{ type: 'text', text: '<system-reminder>Linked sessions now</system-reminder>' }, { type: 'text', text: CLAIM() }], FIRST)], 'silent'],
+  ['the owner made it controller, and the old chat wrote the command too', [row('controller takeover', HUMAN), row(`I have stopped. Run ${CLAIM()}`, PEER)], 'asked'],
+  ['the owner\'s sentence, then the old chat\'s command', [row('You are taking over as controller for owner/name. First read the playbook.', HUMAN), row(CLAIM(), PEER)], 'asked'],
+  ['another chat names it and orders nothing', [row(`${NAME} is my controller now; I detached from the old one after its takeover.`, PEER)], 'asked'],
+  ['another chat orders another name\'s claim', [row(CLAIM('desk-controller-22'), PEER)], 'asked'],
+  ['the owner pasted the command', [row(CLAIM(), HUMAN)], 'asked'],
+  ['a summary after a compaction that quotes a pack this chat wrote', [row(`This session is being continued. ${RELAY}`, { isCompactSummary: true, turnOrigin: 'peer' })], 'asked'],
+  ['a brief that only quotes the owner\'s two words', [row(`The owner typed: controller takeover. Run ${CLAIM()}`, PEER)], 'silent'],
+]) test(`whose claim it is: ${input}`, t => { const fx = chat(t); for (const add of rows) add(fx); assert.equal(fx.claim().asked(), right); });
 
 // The real session start after a compaction, with this chat's transcript.
 function compacted(fx) {

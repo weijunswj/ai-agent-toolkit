@@ -309,8 +309,10 @@ function scanTranscript(file, sessionId, nowMs = Date.now(), { windowBytes = TRA
   const errors = new Set();
   const calls = [];
   const results = new Map();
-  // The relay packs this chat was given, and the calls that claimed a takeover, whose answers are read whatever they say.
-  const packs = [];
+  // The orders this chat was given to run a claim, whether the owner made it the controller, and the calls that claimed a
+  // takeover, whose answers are read whatever they say.
+  const orders = [];
+  let appointed = false;
   const claimCalls = [];
   // When this chat itself began: its first assistant row that was not carried over.
   let beganMs = null;
@@ -339,7 +341,9 @@ function scanTranscript(file, sessionId, nowMs = Date.now(), { windowBytes = TRA
     const from = typeof row.requestSessionId === 'string' && row.requestSessionId !== sessionId ? row.requestSessionId : null;
     if (began && row.type === 'assistant') beganMs = Date.parse(row.timestamp);
     const content = row.message?.content;
-    if (row.type === 'user' && row.isMeta !== true) packs.push(...(Array.isArray(content) ? content : [{ type: 'text', text: content }]).filter(part => part?.type === 'text' && String(part.text).includes('=== TOOLKIT RELAY PACK v1 ===')).map(part => part.text));
+    const said = takeoverChat.saidIn(row);
+    if (said.order) orders.push(said.order);
+    appointed ||= said.appoints;
     if (!Array.isArray(content)) continue;
     for (const part of content) {
       if (!part || typeof part !== 'object') continue;
@@ -374,7 +378,7 @@ function scanTranscript(file, sessionId, nowMs = Date.now(), { windowBytes = TRA
     }
     if (/(?:^|__)set_session_effort$/.test(name)) for (const launch of out.launches) if (launch.session === input.session_id) launch.raise = { failed: errors.has(call.id) || input.effort !== launch.pin };
     const runs = /^(?:Bash|PowerShell)$/.test(name) && typeof input.command === 'string' ? controllerRuns(name, input.command) : [];
-    const claims = runs.map(words => takeoverChat.claimOf(words, { text: results.get(call.id), failed: errors.has(call.id), at: call.at, packs })).filter(Boolean);
+    const claims = runs.map(words => takeoverChat.claimOf(words, { text: results.get(call.id), failed: errors.has(call.id), at: call.at, orders: orders.filter(order => order.pack || !appointed) })).filter(Boolean);
     out.claims.push(...claims);
     if (claims.length) out.controller = true;
     if (errors.has(call.id)) {
@@ -1148,7 +1152,7 @@ function reasonText(items, command, { cacheAge = null, waiting = [], landing = n
   if (notes.length) lines.push('', ...notes.map(note => `${note}.`));
   if (items.some(waitable)) lines.push('', `A wait is recorded with this command, never written in the reply: ${hookCommand('wait <ref>|all --because "<reason>"')} (for 24 hours, or until the entry changes; findings and closes take ack or dispose instead, and an owner step goes on the Needs you list).`);
   const refused = items.some(item => item.section === 'refused') ? ' An archive the app refused is listed in this stop only and never again.' : '';
-  lines.push('', `This check runs again when you end the turn, and sends the reply back when entries listed here for the first time were left with nothing done and no wait recorded. Later turns stop again when an entry is added to this list, at every turn end while an entry unanswered for 24 hours or more stays on it, and once a day while another entry not yet answered (acknowledged, disposed or done) stays on it.${refused}`);
+  lines.push('', `This check runs again when you end the turn, and sends the reply back when entries listed here for the first time were left with nothing done and no wait recorded. Later turns stop again when an entry is added to this list, at every turn end while an entry unanswered for 24 hours or more stays on it, and once a day while another entry not yet answered (acknowledged, disposed or done) stays on it.${items.some(item => item.again) ? ' The open steps of the takeover are named again once an hour has passed since they last were, until each is settled.' : ''}${refused}`);
   return lines.join('\n');
 }
 

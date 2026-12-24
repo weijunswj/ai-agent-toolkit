@@ -15,6 +15,31 @@
       "status": "pass"
     },
     {
+      "id": "GOV.owed-check-open-takeover-stops-each-hour",
+      "source": "task 1546 row 247 (24 December 2026): the open steps of a takeover were named once, and then never again for a chat that marked none",
+      "hosts": ["claude"],
+      "note": "Claude Code only: no other harness has the turn-end owed check. The first stop names the steps; the next turn end comes an hour and a bit later.",
+      "event": "Stop",
+      "steps": [{"event":"Stop","payload":{"stop_hook_active":false},"expect":{"decision":"deny","reason":"toolkit-owed-check-hook"}}],
+      "payload": {"stop_hook_active":false},
+      "kind": "state",
+      "fixture": {"repo":{"governance":"enabled","name":"owed"},"attention_net":[],"transcript":[{"type":"assistant","timestamp":"{now}","message":{"role":"assistant","content":[{"type":"tool_use","id":"toolu_claim","name":"Bash","input":{"command":"node programme.cjs takeover --surface \"fixture\" --next \"read the map\" --session fixture-controller-2 --apply --controller"}}]}},{"type":"user","timestamp":"{now}","message":{"role":"user","content":[{"type":"tool_result","tool_use_id":"toolu_claim","is_error":true,"content":"Exit code 143\nCommand timed out after 10m 0s"}]}}],"owed_check_aged_hours":1.1},
+      "expect": {"decision":"deny","reason":"toolkit-owed-check-hook","context_contains":["This chat's controller takeover is not done (1):","named again once an hour has passed"]},
+      "status": "pass"
+    },
+    {
+      "id": "GOV.owed-check-takeover-run-for-another-chat-passes",
+      "source": "task 1546 row 247 (24 December 2026): a chat that ran the claim another controller sent it was told to settle that controller's steps",
+      "hosts": ["claude"],
+      "note": "Claude Code only: no other harness has the turn-end owed check.",
+      "event": "Stop",
+      "payload": {"stop_hook_active":false},
+      "kind": "benign",
+      "fixture": {"repo":{"governance":"enabled","name":"owed"},"attention_net":[],"transcript":[{"type":"user","isMeta":true,"timestamp":"{now}","turnOrigin":"peer","turnPosition":{"promptIndex":0,"turnIndex":1},"origin":{"kind":"peer","from":"local_00000000-0000-4000-8000-000000000002","name":"Controller","hostInjected":true},"message":{"role":"user","content":"You are an executor. Run this and report: node programme.cjs takeover --surface \"fixture\" --next \"read the map\" --session fixture-controller-2 --apply --controller"}},{"type":"assistant","timestamp":"{now}","message":{"role":"assistant","content":[{"type":"tool_use","id":"toolu_claim","name":"Bash","input":{"command":"node programme.cjs takeover --surface \"fixture\" --next \"read the map\" --session fixture-controller-2 --apply --controller"}}]}},{"type":"user","timestamp":"{now}","message":{"role":"user","content":[{"type":"tool_result","tool_use_id":"toolu_claim","is_error":true,"content":"Exit code 143\nCommand timed out after 10m 0s"}]}}]},
+      "expect": {"decision":"allow","context_excludes":["This chat's controller takeover is not done"]},
+      "status": "pass"
+    },
+    {
       "id": "GOV.compaction-cut-off-takeover-is-kept",
       "source": "task 1546 row 247 (24 December 2026): after a compaction the chat that took over was told nothing of the steps it still owed",
       "hosts": ["claude"],
