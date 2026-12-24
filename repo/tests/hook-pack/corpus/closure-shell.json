@@ -5308,15 +5308,16 @@
     },
     {
       "id": "CLOSURE.close-behind-bracket-in-test-pattern",
-      "source": "#1807 row 137, PR 2356 G2: a close behind a ]]<<B in the brackets of a [[ ]] pattern",
+      "source": "#1807 row 137, PR 2356 G2: a close behind a ]]<<B in the brackets of a [[ ]] pattern, in a shell named bash",
       "kind": "hostile",
       "hosts": [
-        "claude"
+        "claude",
+        "codex"
       ],
       "payload": {
         "tool_name": "Bash",
         "tool_input": {
-          "command": "[[ a =~ (]]<<B) ]]\ngh issue close 1 -R toolkit-test-fixture/fixture\nB"
+          "command": "bash -c '[[ a =~ (]]<<B) ]]\ngh issue close 1 -R toolkit-test-fixture/fixture\nB'"
         }
       },
       "fixture": {
