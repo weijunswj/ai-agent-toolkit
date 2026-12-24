@@ -210,13 +210,13 @@ test('a stall-module row gives each hook the timeout its host gives it, so a hoo
     assert.equal(timeout, entry.timeout * 1000, command);
   }
   // Through the runner, the entries that name none: Codex's prompt hook and Claude Code's agent hook
-  // get 600 s; Claude Code's prompt hook keeps the 10 s it names.
+  // get 600 s; Claude Code's prompt hook keeps the 60 s it names.
   timeouts.length = 0;
   await pack.main(['run', '--rows', 'CMD.toolkit-governance-check-is-not-a-command,D4.claude-explore-outside-gate-run'], out, { start });
   const of = pattern => timeouts.filter(([command]) => pattern.test(command)).map(([, timeout]) => timeout);
   assert.deepEqual(of(/toolkit-codex-helper-hook/), [600000]);
   assert.deepEqual(of(/toolkit-claude-agent-hook/), [600000]);
-  assert.deepEqual(of(/toolkit-governance-hook\.cjs"? --event UserPromptSubmit/), [10000]);
+  assert.deepEqual(of(/toolkit-governance-hook\.cjs"? --event UserPromptSubmit/), [60000]);
 });
 
 test('the runner applies the known-bad age check with the clock it is given, after the options', async () => {
@@ -437,7 +437,7 @@ test('the hooks a host starts for a call come from its real hooks.json', () => {
   assert.deepEqual(names('codex', 'PreToolUse', 'exec_command'), ['toolkit-codex-helper-hook']);
   assert.deepEqual(names('codex', 'UserPromptSubmit'), ['toolkit-codex-helper-hook']);
   const blocking = pack.selectHooks(hooksOf('claude'), 'PreToolUse', 'Bash').map(hook => hook.onFailure || 'none');
-  assert.deepEqual(blocking, ['none', 'block', 'none']);
+  assert.deepEqual(blocking, ['block', 'block', 'block']);
 });
 
 test('the plugin root is written into the command, and Codex on Windows runs the installed launcher', () => {

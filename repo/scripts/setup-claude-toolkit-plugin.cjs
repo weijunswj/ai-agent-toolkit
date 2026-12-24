@@ -272,6 +272,7 @@ function validateInstalledEnforcement(installed, repoRoot, expectedVersion) {
     ['repo/scripts/toolkit-local-bridge.cjs', false],
     ['repo/scripts/toolkit-claude-attribution-hook.cjs', false],
     ['repo/scripts/toolkit-claude-env-edit-hook.cjs', false],
+    ['repo/scripts/toolkit-claude-time-limit.cjs', false],
     ['repo/scripts/toolkit-attribution-guard.cjs', false],
     ['repo/scripts/toolkit-push-reader.cjs', false],
     ['repo/scripts/toolkit-push-destinations.cjs', false],

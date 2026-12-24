@@ -597,13 +597,14 @@ function refusalContext(input, { environment = process.env, nowMs = Date.now(), 
 // itself marks in the text can be told apart, so the advice says what to do if someone else sent the message. The
 // failure it prevents: in the 14 days to 19 Dec 2026 no owner turn on those versions was told of its waiting starts (none
 // of 89).
-const NOT_OWNERS = /^\s*<(?:system-reminder|task-notification|cross-session-message|agent-message|ci-monitor-event|scheduled-task)\b/;
+// A reminder left in front was not read whole (afterReminders).
+const REMINDER = /^\s*<system-reminder\b/;
 function openedBy(opening, input) {
   if (opening) return ownerOpening(opening) ? 'owner' : sideEventOpening(opening) ? 'event' : ['person', 'unnamed'].includes(senderOf(opening)) ? 'unmarked' : null;
   if (typeof input.prompt_id !== 'string' || !input.prompt_id || typeof input.prompt !== 'string') return null;
   if (sideEventText(input.prompt)) return 'event';
   const { author } = require('./toolkit-claude-owner-prompt.cjs').ownerPrompt(input);
-  return author === 'other' || NOT_OWNERS.test(afterReminders(input.prompt) ?? input.prompt) ? null : 'unsure';
+  return author === 'other' || REMINDER.test(afterReminders(input.prompt) ?? input.prompt) ? null : 'unsure';
 }
 
 // What the app refused earlier, for the top of a turn `by` opened.

@@ -236,7 +236,9 @@ function waitingStarts(input, options, room) {
 // cannot load leaves the card and every refusal as the merge hold gave them, and says nothing at the prompt.
 const holdOf = options => () => options.mergeHold || mergeHold();
 const heldMerges = (name, otherwise, ...args) => { try { return require('./toolkit-claude-held-merges.cjs')[name](...args); } catch { return otherwise; } };
-const cardLater = (reason, input, options) => heldMerges('refusalNow', reason, reason, input, options, holdOf(options));
+const cardLater = (reason, input, options) => lostToo(heldMerges('refusalNow', reason, reason, input, options, holdOf(options)), input, options);
+// The refusal, saying an approval the owner gave was lost to time where it was (toolkit-claude-lost-approval.cjs, #1808 row 319).
+const lostToo = (reason, input, options) => { try { return require('./toolkit-claude-lost-approval.cjs').withLost(reason, input, options); } catch { return reason; } };
 
 // Which open owner question this message answers (toolkit-claude-owner-questions.cjs promptContext): advice only.
 // `governance` says the governance gate read the message first, `room` whether there is time left to read the list.
@@ -271,7 +273,7 @@ function mergeNote(sent, { count, note }) {
   return sent.author === 'claimed' ? `Toolkit noted a merge line in this message (${count}), after the note the app put in front of it. It counts only if the app's record shows the user sent the message, which Toolkit checks when the merge runs.` : `Toolkit recorded ${count} explicit merge approval(s).`;
 }
 
-// Room the prompt check keeps before its slower, optional reads: the host stops the hook at 10 seconds, and
+// Room the prompt check keeps before its slower, optional reads: the host stops the hook at its time limit, and
 // an answer it already took would be lost with it.
 const OPTIONAL_READ_MS = 3000;
 
@@ -831,7 +833,8 @@ function unknownEvent(input) {
 // read even with GitHub healthy, so PreToolUse gets 90 s: room for about 80 reads, a train with several
 // closing issues included. The hosts stop PreToolUse 120 s after starting its process (hooks.json), so
 // the hook answers before that. Only a call that reads GitHub uses the time; any other call returns at
-// once. The other events read no GitHub for a merge and keep 7.5 s under their 10 s host timeout.
+// once. The other events read no GitHub for a merge and answer within 7.5 s; their host timeout is longer, for a
+// computer slow to start the hook.
 const PRE_TOOL_DEADLINE_MS = 90000;
 const OTHER_EVENT_DEADLINE_MS = 7500;
 const eventDeadlineMs = event => event === 'PreToolUse' ? PRE_TOOL_DEADLINE_MS : OTHER_EVENT_DEADLINE_MS;

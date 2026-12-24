@@ -65,6 +65,18 @@
       "status": "pass"
     },
     {
+      "id": "LOOKUP.question-in-the-apps-notice",
+      "source": "#1808 row 288: the message lookup's own list of what is not the owner's message missed the app's plain notice about another session, so it was answered as the owner's question",
+      "kind": "state",
+      "hosts": ["claude"],
+      "note": "Claude Code only: no other harness has the message lookup hook.",
+      "event": "UserPromptSubmit",
+      "fixture": { "repo":{"governance":"enabled","branch":"feature"} },
+      "payload": { "prompt":"[Cross-session notice] When do the parcels leave the warehouse each week?" },
+      "expect": { "decision":"allow","context_excludes":["Toolkit lookup:"] },
+      "status": "pass"
+    },
+    {
       "id": "GOV.rules-enabled-no-block",
       "source": "plug-and-play S1: an enabled repository with no governed block gets the governed rules from the installed Toolkit",
       "kind": "benign",

@@ -11,7 +11,7 @@ test('hook wiring: both Claude copies send prompts and tools to the hook, with o
     assert.equal(prompt.command, 'node "${CLAUDE_PLUGIN_ROOT}/repo/scripts/toolkit-governance-hook.cjs" --event UserPromptSubmit', file);
     // A prompt check that fails or times out lets the owner's message through (INT-TK421-1625).
     assert.equal(Object.hasOwn(prompt, 'onFailure'), false, file);
-    assert.equal(prompt.timeout, 10, file);
+    assert.equal(prompt.timeout, 60, file);
     const [tool, rest, ...others] = hooks.PreToolUse.filter(entry => entry.hooks[0].command.includes('toolkit-governance-hook.cjs'));
     assert.deepEqual(others, [], file);
     for (const entry of [tool, rest]) assert.equal(entry.hooks[0].command, 'node "${CLAUDE_PLUGIN_ROOT}/repo/scripts/toolkit-governance-hook.cjs" --event PreToolUse', file);

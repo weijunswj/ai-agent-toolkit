@@ -23,8 +23,12 @@
 // tool or a message file instead.
 //
 // Its own failure: a call it cannot read passes with a note to the agent, except one whose raw input names the env folder or an edit file,
-// which is refused, because the effect leaks values. Registered without `onFailure: "block"`, so a hook process that
-// cannot start never stops other tool calls. Claude Code only: Codex runs its own hooks.
+// which is refused, because the effect leaks values. A hook process that cannot start never stops
+// other tool calls: its command line in hooks.json ends with `exit 0`. One the app stops at its time limit is refused
+// (`onFailure: "block"`), since nobody then knows which folder the call names, and a plain retry works. This check
+// loads nothing and only reads its input, so what can take long is its start, on a computer at full load (cut off
+// 14 times at the earlier 10-second limit in 12 days on one laptop, each call then run unchecked, Dec 2026).
+// Claude Code only: Codex runs its own hooks.
 const fs = require('node:fs');
 
 const REASON = 'Toolkit: the env edit folder (~/.ai-agent-toolkit/env/edit/) holds the user\'s real key values, so agents never read, write, search or list it. Run `toolkit env edit`, `status` or `apply` instead; the user types in the edit file themselves.';

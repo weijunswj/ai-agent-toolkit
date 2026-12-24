@@ -139,16 +139,18 @@ test('6A: the quick screens flag commit, push and pull request calls from the ra
   // Every string in the input counts, in order, nested ones included.
   assert.equal(flagged({ tool_name: 'Bash', tool_input: { command: ['git', 'push'] } }), true);
   assert.equal(flagged({ tool_name: 'Bash', tool_input: { command: 'git', args: { list: ['-C', '.', 'push'] } } }), true);
-  // The time limits fit under Claude Code's 60-second hook timeout with the push check's own 35 seconds.
+  // The time limits fit under Claude Code's hook timeout with the push check's own 35 seconds.
   const { PUSH_BUDGET_MS } = require('../scripts/toolkit-attribution-guard.cjs');
   const claude = JSON.parse(fs.readFileSync(path.join(ROOT, '.claude-plugin', 'hooks', 'hooks.json'), 'utf8'));
   const timeout = claude.hooks.PreToolUse.find(group => group.matcher === 'Bash|PowerShell|Monitor|mcp__terminal__run_in_terminal').hooks[0].timeout * 1000;
   assert.ok(LOAD_MS < ANSWER_MS && ANSWER_MS > PUSH_BUDGET_MS + 5000 && ANSWER_MS < timeout, `${LOAD_MS} ${ANSWER_MS} ${timeout}`);
 });
 
-test('A23: the hook stays registered without onFailure block, so a hook that cannot start never stops other shell commands', () => {
+test('A23 and red-first (#1808 row 90): the app refuses a call whose check it stops at the time limit, and a hook that cannot start or fails still never stops other shell commands', () => {
   const claude = JSON.parse(fs.readFileSync(path.join(ROOT, '.claude-plugin', 'hooks', 'hooks.json'), 'utf8'));
   const shell = claude.hooks.PreToolUse.find(group => group.matcher === 'Bash|PowerShell|Monitor|mcp__terminal__run_in_terminal');
   assert.equal(shell.hooks.length, 1);
-  assert.equal(Object.hasOwn(shell.hooks[0], 'onFailure') ? shell.hooks[0].onFailure : 'continue', 'continue');
+  // `exit 0` leaves only a time-out for onFailure to block (toolkit-claude-hook-time-limit.test.cjs runs it).
+  assert.equal(shell.hooks[0].onFailure, 'block');
+  assert.match(shell.hooks[0].command, /\.cjs"; exit 0 # /);
 });

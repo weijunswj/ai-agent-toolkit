@@ -104,12 +104,12 @@ test('when its own check throws, a call naming the folder is refused and any oth
   }
 });
 
-test('Claude Code runs it for file and shell tools, after the existing PreToolUse hooks, without onFailure block', () => {
+test('Claude Code runs it for file and shell tools, after the existing PreToolUse hooks, and refuses only when it ran out of time', () => {
   for (const file of ['.claude-plugin/hooks/hooks.json', 'repo/contracts/toolkit-local-bridge/claude-plugin/hooks/hooks.json']) {
     const pre = JSON.parse(fs.readFileSync(path.join(ROOT, file), 'utf8')).hooks.PreToolUse;
     const entry = pre.at(-1);
-    assert.equal(entry.hooks[0].command, 'node "${CLAUDE_PLUGIN_ROOT}/repo/scripts/toolkit-claude-env-edit-hook.cjs"', file);
-    assert.equal(entry.hooks[0].onFailure, undefined, file);
+    assert.equal(entry.hooks[0].command, 'node "${CLAUDE_PLUGIN_ROOT}/repo/scripts/toolkit-claude-env-edit-hook.cjs"; exit 0 # If this timed out, the computer was too busy: run the same call again.', file);
+    assert.equal(entry.hooks[0].onFailure, 'block', file);
     const matcher = new RegExp(entry.matcher);
     for (const tool of ['Read', 'Write', 'Edit', 'MultiEdit', 'NotebookEdit', 'NotebookRead', 'Grep', 'Glob', 'LS', 'Bash', 'PowerShell', 'Monitor']) assert.ok(matcher.test(tool), `${file}: ${tool}`);
     for (const tool of ['WebFetch', 'Agent', 'ReadMcpResource', 'mcp__x__Read']) assert.ok(!matcher.test(tool), `${file}: ${tool}`);
