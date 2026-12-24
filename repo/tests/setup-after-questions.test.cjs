@@ -22,6 +22,9 @@ const PAUSE_LINE = 'displayed the complete question bank and requires additional
 const CHANGED = 'Setup may already have made changes.';
 const NO_WRITE = 'No approval shortcut or setup write is allowed';
 
+// Setup's own end, by its real code: the words go out as setup prints them.
+const saysSetup = (message) => `process.exitCode = require(${JSON.stringify(require.resolve('../scripts/setup-after-questions.cjs'))}).reportSetupError(new Error('${message}')); return;`;
+
 const KINDS = {
   questions: { argv: ['--execute'], acknowledgement: 'question-bank-visible' },
   refresh: { argv: ['--execute', '--refresh'], event: 'refresh-kept-current', acknowledgement: 'refresh-kept-current-visible' },
@@ -184,6 +187,10 @@ const ROWS = [
     ['a choice that needs a value', 'That choice needs a value: run setup again with --repo-root.'],
     ['a helper count with no Enter', 'Custom helper counts above one need your Enter at the RAM prompt, or --approve-high-helper-capacity after your OK in chat'],
     ['no number of days', 'Choose another report-retention duration requires a positive day-count answer'],
+    ['a helper count that is no number', 'Custom Codex helper count requires a non-negative integer'],
+    ['a day count that is no number', 'Report retention day count requires a positive integer'],
+    ['a count of zero', 'Codex cannot limit helpers to zero; choose one helper or a custom number of at least 1. Setup wrote nothing.'],
+    ['a too long answer', 'Managed setup input exceeded the bounded transport limit.'],
     ['an update source it cannot keep', 'The current Toolkit update source cannot be preserved safely. Choose the dedicated clean update copy or another location.'],
   ].map(([name, words]) => ({ place: 'answer it cannot take', name: `${name}, exit 1`, work: refuses(words), exit: 1, status: 1, err: [`FAIL: ${REFUSAL}\nReason: ${words}`], not: [CHANGED], main: 'no reason' })),
   { place: 'answer it cannot take', name: 'the same words after a step, exit 23', work: `out('==> sync the skills\\n'); ${asks('--scope must be one of user, project')}`, exit: 23, status: 23, err: [CHANGED, 'Last step started: sync the skills', 'Reason: --scope must be'], not: [PAUSE_LINE], main: 'asked for answers' },
@@ -206,6 +213,29 @@ const ROWS = [
   { place: 'the step and its reason', name: 'four lines with a command', work: REBIND, exit: 1, status: 1, err: ['different Toolkit copy ($HOME\\old copy).\nTo use', '  node "$HOME\\new\\setup.cjs" --write\nthen run setup again.'], main: 'no reason' },
   { place: 'the step and its reason', name: 'Windows line ends in a refresh', kind: 'refresh', work: "err('FAIL: first\\r\\nsecond\\r\\n');", exit: 1, status: 1, err: ['Reason: first\nsecond\n'], main: 'no reason' },
   { place: 'the step and its reason', name: 'cut in chunks inside the label and a letter, no line end', work: "err('noise\\nFA'); await later(); err('IL: caf'); fs.writeSync(2, Buffer.from([0xc3])); await later(); fs.writeSync(2, Buffer.from([0xa9]));", exit: 1, status: 1, err: ['Reason: caf\u00e9', 'Not shown: 1 other line '], main: 'no reason' },
+
+  // Setup's own report is found behind what another program wrote before it on the line, since setup starts a line of its
+  // own for it. A label that stands inside another program's line is that program's.
+  ...[
+    ['colour codes', '\\u001b[31m', ''],
+    ['a byte order mark', '\\ufeff', ''],
+    ['an unfinished line', 'PRIVATE 50%', 'Not shown: 1 other line '],
+    ['an unfinished line that quotes a failure', 'the log says FAIL: PRIVATE', 'Not shown: 1 other line '],
+  ].flatMap(([name, before, unshown]) => [
+    { place: 'text before the label', name, work: `err('${before}'); ${saysSetup('one\\ntwo\\n  three\\nfour')}`, status: 1, err: ['Reason: one\ntwo\n  three\nfour\n', unshown], not: ['PRIVATE'], main: 'no reason' },
+    { place: 'text before the label', name: `${name}, before a wait for an answer`, work: `err('${before}'); ${saysSetup('Setup question bank requires an answer')}`, status: 23, err: [PAUSE_LINE, 'Setup question bank requires an answer', unshown], not: ['PRIVATE'], main: 'no reason' },
+  ]),
+  { place: 'text before the label', name: 'colour codes around the label itself', work: "err('\\u001b[31mFAIL:\\u001b[0m the bridge step broke\\n');", exit: 1, status: 1, err: ['Reason: the bridge step broke\n'], main: 'no reason' },
+  { place: 'text before the label', name: 'a byte order mark on the line itself', work: "err('\\ufeffFAIL: the bridge step broke\\n');", exit: 1, status: 1, err: ['Reason: the bridge step broke\n'], main: 'no reason' },
+  ...[1, 134].map((exit) => (
+    { place: 'text before the label', name: `the label inside another program's line, exit ${exit}`, work: "err('npm FAIL: PRIVATE\\nthe log says \"FAIL: PRIVATE\"\\n');", exit, status: 1, err: [`Setup gave no reason (exit code ${exit}).`, 'Not shown: 2 other lines '], not: ['PRIVATE'], main: 'right' })),
+  { place: 'text before the label', name: 'the label inside another program\'s line, in a run that ends well', work: "err('npm FAIL: PRIVATE\\n'); done();", status: 0, err: ['Not shown: 1 other line '], not: ['PRIVATE', 'went on to its end'], main: 'right' },
+
+  // A warning that setup's reason quotes stays in the reason. One of an earlier step is still a warning.
+  { place: 'a quoted warning', name: 'inside the reason', work: "err('FAIL: bridge check failed with exit code 1: first\\nWARNING: old copy\\nlast\\n');", exit: 1, status: 1, err: ['Reason: bridge check failed with exit code 1: first\nWARNING: old copy\nlast\n'], main: 'cut' },
+  { place: 'a quoted warning', name: 'between two failures', work: "err('FAIL: a helper broke\\nWARNING: old copy\\nPRIVATE LOG\\nFAIL: the bridge step broke\\n');", exit: 1, status: 1, err: ['WARNING: old copy\n', 'Reason: a helper broke\nthe bridge step broke\n', 'Not shown: 1 other line '], not: ['PRIVATE'], main: 'right' },
+  { place: 'a quoted warning', name: 'after a failure setup went on from', work: "err('FAIL: a helper broke\\nWARNING: old copy\\nPRIVATE LOG\\n'); done();", status: 0, err: ['WARNING: old copy\n', 'after a step reported:\na helper broke\n', 'Not shown: 1 other line '], not: ['PRIVATE'], main: 'right' },
+  { place: 'a quoted warning', name: 'before a crash', work: "err('FAIL: a helper broke\\nWARNING: old copy\\nPRIVATE LOG\\n');", exit: 134, status: 1, err: ['WARNING: old copy\n', 'Failures printed before it ended:\na helper broke\n', 'Not shown: 1 other line '], not: ['PRIVATE'], main: 'right' },
 
   // What is left out is counted.
   { place: 'too many', name: '60 failures of a helper before the step\'s own', work: "for (let n = 0; n < 60; n += 1) err('FAIL: helper ' + n + '\\n'); err('FAIL: the bridge step broke\\n');", exit: 1, status: 1, err: ['helper 0\n', '[21 more failure lines not shown]', 'helper 59\nthe bridge step broke'], main: 'no reason' },
@@ -271,12 +301,24 @@ test('keys, passwords and the home folder leave the text, and the rest stays', (
     ['passphrase=correct horse\nnext', 'passphrase=<hidden>\nnext'],
     ['SSH_PASSPHRASE: "correct horse"', 'SSH_PASSPHRASE: <hidden>'],
     ['gh --github-token ab,cd --passphrase "a b" next', 'gh --github-token <hidden> --passphrase <hidden> next'],
-    ['curl -u me:ab,cd -x and --user "me:ab,cd" -x', 'curl -u me:<hidden> -x and --user "me:<hidden> -x'],
+    ['curl -u me:ab,cd -x and --user "me:ab,cd" -x', 'curl -u me:<hidden> -x and --user "me:<hidden>" -x'],
     ['https://example.com/x?sv=1&sig=a%2Fb&code=c;d#key=e next', 'https://example.com/x?sv=1&sig=<hidden>&code=<hidden>#key=<hidden> next'],
     ['file:///C:/Users/Some%20One/x and /cygdrive/c/Users/Some One/x', 'file:///$HOME/x and $HOME/x'],
     ['C:\\Users\\SOMEON~1\\x and c:/users/someon~2', 'C:\\Users\\<hidden>\\x and c:/users/<hidden>'],
+    // Names of two words, of one more word, and names that end in a word with a capital.
+    ...['API key', 'api key', 'Access key', 'Encryption key', 'account key', 'passcode', 'encryptionKey', 'AccountKey', 'signingKey', 'fooKey'].flatMap((name) => [[`${name}: ab,cd next`, `${name}: <hidden> next`], [`${name}=ab,cd next`, `${name}=<hidden> next`]]),
+    ['curl --user=me:ab,cd next and --proxy-user=me:ab,cd next', 'curl --user=me:<hidden> next and --proxy-user=me:<hidden> next'],
+    // What the system says of a program stays, and only that: a value after such a name still leaves.
+    ...['error: cannot spawn C:/gone/git-askpass: No such file or directory', 'sh: ssh-askpass: not found', 'sh: get-token: Permission denied\nnext', "cannot start 'my-auth': Access is denied."].map((text) => [text, text]),
+    ['git-askpass=ab,cd next', 'git-askpass=<hidden> next'],
+    ['git-askpass: abcd next', 'git-askpass: <hidden> next'],
+    ['pass: Permission denied hunter2', 'pass: <hidden> denied hunter2'],
+    ['pass=not found', 'pass=<hidden> found'],
+    ['pass:not found', 'pass:<hidden> found'],
+    ['pass: line 3: hunter2', 'pass: <hidden> 3: hunter2'],
+    ['git-askpass: line 3: token=abcd: command not found', 'git-askpass: <hidden> 3: token=<hidden> command not found'],
     // What only looks like one stays.
-    ...['bypass=true and compass: north', 'author: someone, authenticated: yes', 'the first pass took 5 s', 'git reset HEAD~1, C:\\work\\SOMEON~1\\x', 'Enter passphrase for key /srv/id:', 'npm:left@1.2.3 and image:tag@sha256', 'https://example.com/x?page=2&state=1', 'sort -u names.txt', 'Password for https://example.com asked', "fatal: could not read Username for 'https://example.com': terminal prompts disabled"].map((text) => [text, text]),
+    ...['bypass=true and compass: north', 'author: someone, authenticated: yes', 'the first pass took 5 s', 'monkey: brown, turkey=1', 'the keyboard: a key is missing', 'git reset HEAD~1, C:\\work\\SOMEON~1\\x', 'Enter passphrase for key /srv/id:', 'npm:left@1.2.3 and image:tag@sha256', 'https://example.com/x?page=2&state=1', 'sort -u names.txt', 'Password for https://example.com asked', "fatal: could not read Username for 'https://example.com': terminal prompts disabled"].map((text) => [text, text]),
     ['fetch https://user:secret@example.com/x.git failed', 'fetch https://<hidden>@example.com/x.git failed'],
     ['https://a:b@example.com and ssh://me:p@ss/w0rd@example.com/x', 'https://<hidden>@example.com and ssh://<hidden>@example.com/x'],
     ['https://token@example.com/x', 'https://<hidden>@example.com/x'],
@@ -313,7 +355,7 @@ test('a long line takes no longer than its length asks for', () => {
   };
   assert.match(cut(), /^Reason: x{7980} \[cut\]\n/);
   const slow = [['300 lines with a word of 7,980 letters, cut', cut]];
-  for (const part of ['a://', 'http://a:b@', 'b@', 'token-', 'pass-', 'bypass_', 'token ', 'token=', 'token="', 'token\\"', '--token-', '-u a', '-u a:', '?sig=', 'passphrase', '-----BEGIN A PRIVATE ' + 'KEY', 'eyJaaaaaaaa.', 'C:\\Users\\', 'bearer ', '\\', '"', ' ']) {
+  for (const part of ['a://', 'http://a:b@', 'b@', 'token-', 'pass-', 'bypass_', 'token ', 'token=', 'token="', 'token\\"', '--token-', '-u a', '-u=', '-u="', '"-u  ', '-u a:', '-u "a:', '"-u a:', '-u "a:\\"', '?sig=', 'passphrase', '-----BEGIN A PRIVATE ' + 'KEY', 'eyJaaaaaaaa.', 'aKey', 'api key', '--user=a', 'pass: line 1: ', 'pass: not found', ': ', 'C:\\Users\\', 'bearer ', '\\', '"', ' ']) {
     slow.push([`"${part}" over and over`, () => screen(`token${part.repeat(8000 / part.length)}\n`.repeat(20), 'C:\\Users\\Some One')]);
   }
   const over = slow.map(([name, run]) => [name, seconds(run)]).filter(([, took]) => took > 3);
