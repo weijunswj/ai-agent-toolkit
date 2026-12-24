@@ -317,6 +317,7 @@ function turnEnd({ transcript, side, recorded, nowMs, ended = [], dropped = [] }
   found.entries = found.entries.filter(entry => !dropped.includes(entry.id));
   const current = (transcript.turns || []).at(-1);
   const items = !current?.starts ? [] : found.entries.filter(entry => entry.turn < transcript.turns.length && (current.owner || !ownerTurnOnly(entry))).map(entry => ({ key: `waitmiss:${current.at}:${entry.id}`, section: 'waitmiss', daily: false,
+    goesOn: !['G0', 'G1'].includes(entry.gate) || require('./toolkit-owed-ready-line.cjs').launchPrs(entry.brief).length > 0,
     text: `${entry.title ? `"${entry.title}"` : toldAs(entry)}, ${refusedHow(entry)} at ${minute(entry.at)}${entry.gate ? ` (${entry.gate}${entry.assignment ? `, assignment ${entry.assignment}` : ''})` : ''}` }));
   const notes = found.unknown ? [{ kind: 'starts', text: `${found.unknown} session start${found.unknown === 1 ? '' : 's'} in this chat failed with an error this check does not know, so ${found.unknown === 1 ? 'it is' : 'they are'} not listed as waiting for the owner` }] : [];
   return without({ denied: found.denied, notes, all: { entries: found.entries, items } }, ended);

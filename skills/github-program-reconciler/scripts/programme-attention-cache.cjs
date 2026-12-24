@@ -46,6 +46,10 @@
 // - the gate sessions `programme.cjs gate-session` recorded from this computer, one file per
 //   assignment: the host sessions by hash and whether the close is recorded. Only an accepted result
 //   is written, so a refused command leaves nothing.
+// - the live takeover's open steps (programme-takeover-steps.cjs takeoverOf), in a file of its own beside the cache
+//   (writeTakeover): the epoch, the time, the holder as a hash only, whether a list is kept and the open step ids. The claim
+//   and each mark write it, and every whole write of the cache too. In the cache it would have to renew or invent
+//   `as_of`, which holds back the refresh that reads the other lists.
 
 const crypto = require('node:crypto');
 const fs = require('node:fs');
@@ -638,4 +642,41 @@ function readGateSessions(repository, deps = {}) {
   return records;
 }
 
-module.exports = Object.freeze({ CACHE_SCHEMA, hashBuilders, HOLDERS, HELD_LIMIT, LANE_PICKS, CHORES_LIMIT, LANES_HELD_LIMIT, CHORE_KINDS, lanesOf, NET_LIMIT, OWNER_STEP_LIMIT, AGENT_UAT_LIMIT, BUILDER_LIMIT, OWNER_KINDS, agentUatsOf, agentUatDecidedAt, patchAgentUats, STALE_MS, START_GAP_MS, GATE_KEEP_MS, netOf, heldLandingsOf, ownerStepsOf, cacheDir, cacheFile, readCache, writeCache, patchOwnerSteps, claimBackgroundStart, ageText, gateSessionHash, readGateSessions, writeGateSession, buildersOf, patchBuilders, patchLanes, WAIT_LIMIT, WAIT_ON_LIMIT, waitsOf, patchWaits });
+// ---- the takeover's steps ----
+
+const TAKEOVER_SCHEMA = 'toolkit.programme-takeover-steps.v1';
+const STEP = /^[a-z]{1,20}$/;
+const takeoverFile = (repository, deps) => { const file = cacheFile(repository, deps); return file ? file.replace(/\.json$/, '.takeover') : null; };
+
+// { epoch, revision, holder (sessionHash), kept, open, at } as kept, { damaged: true } for a file that cannot be read or is not whole, or null
+// for none.
+function readTakeover(repository, deps = {}) {
+  const file = takeoverFile(repository, deps);
+  if (!file) return null;
+  let text;
+  try { text = fs.readFileSync(file, 'utf8'); } catch (error) { return error.code === 'ENOENT' ? null : { damaged: true }; }
+  let value;
+  try { value = JSON.parse(text); } catch { return { damaged: true }; }
+  const whole = value && value.schema === TAKEOVER_SCHEMA && Number.isSafeInteger(value.epoch) && Number.isSafeInteger(value.revision) && (value.holder === null || /^[0-9a-f]{16}$/.test(String(value.holder))) && Number.isFinite(Date.parse(value.at))
+    && ['kept', 'older', 'none'].includes(value.kept) && Array.isArray(value.open) && value.open.length <= 40 && value.open.every(id => STEP.test(String(id))) && (value.kept === 'kept' || !value.open.length);
+  return whole ? { epoch: value.epoch, revision: value.revision, holder: value.holder, kept: value.kept, open: value.open, at: value.at } : { damaged: true };
+}
+
+// What parent document `doc` says of its takeover (`takeover`, takeoverOf's answer) at `at`, as readTakeover gives it.
+const takeoverRecord = (doc, { kept, epoch, holder, open }, at) => ({ epoch, revision: doc.revision, holder, kept, open, at });
+
+// Keeps what parent document `doc` says of its takeover (`takeover`, takeoverOf's answer) at `at`. A slow refresh never
+// puts back an older epoch, or an older revision of the same one. Never throws: false means this computer's turn-end check was not told.
+function writeTakeover(repository, doc, takeover, at, deps = {}) {
+  const file = takeoverFile(repository, deps);
+  if (!file) return false;
+  const before = readTakeover(repository, deps);
+  const now = takeoverRecord(doc, takeover, at);
+  if (before && !before.damaged && (before.epoch > now.epoch || (before.epoch === now.epoch && before.revision > now.revision))) return true;
+  try {
+    writeAtomically(file, { schema: TAKEOVER_SCHEMA, ...now });
+    return true;
+  } catch { return false; }
+}
+
+module.exports = Object.freeze({ readTakeover, takeoverRecord, writeTakeover, CACHE_SCHEMA, hashBuilders, HOLDERS, HELD_LIMIT, LANE_PICKS, CHORES_LIMIT, LANES_HELD_LIMIT, CHORE_KINDS, lanesOf, NET_LIMIT, OWNER_STEP_LIMIT, AGENT_UAT_LIMIT, BUILDER_LIMIT, OWNER_KINDS, agentUatsOf, agentUatDecidedAt, patchAgentUats, STALE_MS, START_GAP_MS, GATE_KEEP_MS, netOf, heldLandingsOf, ownerStepsOf, cacheDir, cacheFile, readCache, writeCache, patchOwnerSteps, claimBackgroundStart, ageText, gateSessionHash, readGateSessions, writeGateSession, buildersOf, patchBuilders, patchLanes, WAIT_LIMIT, WAIT_ON_LIMIT, waitsOf, patchWaits });

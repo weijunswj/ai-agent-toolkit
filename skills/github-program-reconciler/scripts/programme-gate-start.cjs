@@ -159,4 +159,14 @@ function nextLaneText(row) {
   return ` When a lane frees, it goes to ${row.more ? `another conflict-free slice of #${row.outcome.issue} beside its running one, if it has one` : `#${row.outcome.issue}`} (queue ${row.number}${row.owed ? ', skipped before with no chat to open' : ''}).`;
 }
 
-module.exports = Object.freeze({ SUCCESSOR_STATES, assignCommand, reopenCommand, refuseAssign, refuseNewBuild, refuseOutOfOrder, pastLaneCap, nextLaneText, startedDoc, fixRoundText });
+// Agent UAT starts as each PR lands, in parallel with the gate lane: a new G0 or G1 assignment (assign, or reopening an
+// accepted gate) is refused while a landed task's agent UAT has not started (`waiting`, programme-state.cjs
+// unstartedAgentUats, which reads each flagged task again). G2 never waits, and a started UAT, however long, never
+// blocks. Returns the refusal, or null.
+function unstartedUatRefusal(role, waiting) {
+  if (!['G0', 'G1'].includes(role) || !waiting.length) return null;
+  const named = waiting.map(entry => `#${entry.issue} at ${entry.head.slice(0, 7)}`).join(', ');
+  return new ProgrammeError('AGENT_UAT_UNSTARTED', `${role} not assigned: the agent UAT of ${named} has not started. Controller: start it now in its own lane, in parallel with the gate lane, and record its start (update --issue <n> --patch with private.agent_uat state STARTED, at_head <the full head> and where it runs), then assign again; or dispose --finding ${waiting.map(entry => entry.id).join(' / ')} --reason <why>. A started agent UAT never blocks.`);
+}
+
+module.exports = Object.freeze({ SUCCESSOR_STATES, unstartedUatRefusal, assignCommand, reopenCommand, refuseAssign, refuseNewBuild, refuseOutOfOrder, pastLaneCap, nextLaneText, startedDoc, fixRoundText });

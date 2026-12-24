@@ -61,13 +61,13 @@ test('it is on the toolkit cmd list in its own group, between Governance and Mer
   assert.deepEqual(commands.GROUPS, ['Setup', 'Keys', 'Governance', 'Controller', 'Merge']);
   const listed = commands.COMMANDS.filter(command => command.group === 'Controller');
   assert.deepEqual(listed.map(command => command.type), [[PHRASE]]);
-  assert.match(listed[0].does, /^Make this new chat the controller of the repository it is open in, where Toolkit's GitHub governance is on\. It ends in one short status\.$/);
+  assert.match(listed[0].does, /^Make this new chat the controller of the repository it is open in, where Toolkit's GitHub governance is on\. It ends as the takeover playbook's "The ending" says\.$/);
   assert.ok(commands.listText().includes(`**Controller**\n\n| Type this | What it does |\n| --- | --- |\n| \`${PHRASE}\` | ${listed[0].does} |\n`));
   const guide = read('repo/docs/HOW-TO-USE.md');
   assert.match(guide, /- `controller takeover`: [^\n]*the repository of the folder the chat is open in/);
 });
 
-test('a governed folder: the line names its repository, the appointment, the playbook, the dry run before the claim and one short status', () => {
+test('a governed folder: the line names its repository, the appointment, the playbook, the dry run before the claim, the one order after it and the one ending', () => {
   for (const merged of ['enabled', 'stale']) {
     const { repo, slug } = repository(merged);
     fs.mkdirSync(path.join(repo, 'src', 'deep'), { recursive: true });
@@ -78,9 +78,7 @@ test('a governed folder: the line names its repository, the appointment, the pla
         `Then read ${PLAYBOOK} in full and follow it from its start for ${slug}`,
         "Its takeover command's dry run comes first, and its claim (`--apply --controller`) only as its step 7 says; show a hold or a refusal as printed",
         'This line holds no facts: take each one from GitHub, the evidence store and that command, never from memory, this line or another chat',
-        'End with one short status: **What runs**, **What is next** and **What waits on you**, one line each',
-        // A Toolkit pull request the takeover opened, holds or landed gets its own bold last line, never a bullet in the status.
-        "Then, for each Toolkit pull request this takeover opened, holds or landed (a refresh, or any that changes Toolkit's own files here), one bold line of its own at the very end: which pull request, what it brings and what happens next (`--land-refresh` prints a refresh's line).",
+        'After the claim, settle its open steps in the playbook\'s one order before any new plan or build, and end as its "The ending" says.',
         `If ${slug} is not the repository of the folder this chat is open in, nothing is started: run this again in that folder`]) assert.ok(text.includes(part), part);
     }
     // It carries no facts of its own: no epoch, holder, record number, commit or task.

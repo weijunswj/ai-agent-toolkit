@@ -12,7 +12,9 @@
 //   session is this chat's, by hash; its pull request from the attention cache's builders list; and its
 //   handover link from the merged binding's evidence store;
 // - for a chat the owner started that is not a gate chat: the attention cache's lanes (in use, started tasks
-//   with rows left, next picks), the live-lanes setting, owner steps, held landings, owed agent UATs and controller chores.
+//   with rows left, next picks), the live-lanes setting, owner steps, held landings, owed agent UATs and controller chores;
+// - the open steps of a controller takeover, as something to settle only in the chat that claimed it
+//   (toolkit-owed-check-takeover.cjs), and as one fact in another chat the owner started.
 // Every fact is a number, a fixed kind word, a short commit or a link built from the binding: no free text
 // from a record (an acknowledged finding's owner step is left out), so nothing a record holds can steer
 // the model. The block says how old its oldest list is ("stale" past the cache's own refresh age), names
@@ -62,7 +64,7 @@ class KeepThis {
   #governance; #cache; #settings; #store; #commands; #exists; #nowMs;
 
   // governance: { root(cwd), repository(root), state(root) }; cache: the attention-cache module's readers
-  // (cacheFile, readCache, readGateSessions, gateSessionHash, STALE_MS, ageText); settings: { liveLanes };
+  // (cacheFile, readCache, readGateSessions, readTakeover, gateSessionHash, STALE_MS, ageText); settings: { liveLanes };
   // store: { handoverUrl(root, issue) }; commands: { controller(), handover(issue) }; exists(file);
   // nowMs(). Every one only reads.
   constructor({ governance, cache, settings, store, commands, exists, nowMs = () => Date.now() }) {
@@ -99,6 +101,7 @@ class KeepThis {
         cacheFile: repository => attention.cacheFile(repository, cacheDeps),
         readCache: repository => attention.readCache(repository, cacheDeps),
         readGateSessions: repository => attention.readGateSessions(repository, cacheDeps),
+        readTakeover: repository => attention.readTakeover(repository, cacheDeps),
         gateSessionHash: attention.gateSessionHash,
         STALE_MS: attention.STALE_MS,
         ageText: attention.ageText,
@@ -113,6 +116,7 @@ class KeepThis {
       commands: {
         controller: () => `node "${userState.managedScript('toolkit-controller-check.cjs', commandOptions)}"`,
         attention: () => userState.programmeCommand('attention', commandOptions),
+        steps: () => userState.programmeCommand('takeover-steps', commandOptions),
         handover: issue => userState.programmeCommand(`handover --issue ${issue}`, commandOptions),
       },
       // Anything at the path (a folder included) is a record that is there but cannot be read.
@@ -122,8 +126,9 @@ class KeepThis {
 
   // The block for the chat at `cwd` (any folder, or none), at most `limit` bytes; '' only when not even
   // one line fits. `hostSession` is this chat's host session id (or null), `ownerStarted` a boolean or a
-  // function asked only when the controller part could show. Never throws.
-  text({ cwd, hostSession = null, ownerStarted = false, limit = BLOCK_LIMIT } = {}) {
+  // function asked only when the controller part could show; `claims` gives the takeovers this chat ran
+  // (scanTranscript's), and a host that cannot say passes none. Never throws.
+  text({ cwd, hostSession = null, ownerStarted = false, claims = () => [], limit = BLOCK_LIMIT } = {}) {
     const room = Math.min(BLOCK_LIMIT, Number.isFinite(limit) ? limit : 0);
     if (room <= 0) return '';
     const one = line => (bytes(line) <= room ? line : '');
@@ -134,13 +139,13 @@ class KeepThis {
       if (!REPO.test(repository)) return one(NOTHING);
       const state = this.#governance.state(root);
       if (!state || state.state !== 'ENABLED' || state.programme_records_bind !== true) return one(NOTHING);
-      return this.#block({ root, repository, state, hostSession, ownerStarted, room });
+      return this.#block({ root, repository, state, hostSession, ownerStarted, claims, room });
     } catch {
       return one(UNREADABLE);
     }
   }
 
-  #block({ root, repository, state, hostSession, ownerStarted, room }) {
+  #block({ root, repository, state, hostSession, ownerStarted, claims, room }) {
     const cacheFile = this.#cache.cacheFile(repository);
     const cache = this.#cache.readCache(repository);
     const cacheUnreadable = Boolean(cacheFile && !cache && this.#exists(cacheFile));
@@ -159,6 +164,8 @@ class KeepThis {
       items.push(...this.#controller({ repository, state, cache }));
       if (items.length) items.push({ rank: 9, order: 90, text: `- Read live: ${this.#commands.controller()} (lanes, owner steps and landings) and ${this.#commands.attention()} (findings).` });
     }
+    const steps = job ? null : require('./toolkit-owed-check-takeover.cjs').keptLine(claims(), this.#cache.readTakeover(repository), ownerChat, this.#commands.steps());
+    if (steps) items.push({ rank: 0, order: 5, text: steps });
     // A record this chat would have read that exists but cannot be read: one line, never a guess.
     const unreadable = records === null || (cacheUnreadable && (job !== null || ownerChat()));
     if (unreadable && !items.length) return bytes(UNREADABLE) <= room ? UNREADABLE : '';

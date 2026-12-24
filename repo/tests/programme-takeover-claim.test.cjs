@@ -156,7 +156,7 @@ test('F1 every route from the claim on says what is true, on both backends', () 
       if (!options.put && code === 'CLAIM_UNCERTAIN') assert.match(run.error.message, /GitHub accepted it as commit \S+, and no read settled it\./, name);
       if (code) continue;
       assert.deepEqual([run.result.parent.epoch, run.result.claim.acting.session], [2, NEW], name);
-      assert.match(run.result.done_line, /^Takeover done: /, name);
+      assert.match(run.result.done_line, /^Takeover claimed, not done yet: /, name);
     }
   }
 });
