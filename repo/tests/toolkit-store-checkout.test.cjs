@@ -17,9 +17,12 @@ const PROCESS = path.join(__dirname, 'support', 'toolkit-store-process.cjs');
 const save = (w, file, extra) => w.act(['save', '--path', file, '--message', `save ${file}`], extra);
 const lockFile = w => path.join(w.dir, '.git', 'toolkit-store.lock');
 // A lock as another run left it: `change` rewrites its record.
-function leaveLock(w, change) {
+// `days` moves the file's time, as a clock that is wrong or has jumped does.
+function leaveLock(w, change, days = 0) {
   takeLock(lockFile(w));
   fs.writeFileSync(lockFile(w), JSON.stringify({ ...JSON.parse(fs.readFileSync(lockFile(w), 'utf8')), token: 'another-run', ...change }));
+  const at = new Date(Date.now() + days * 86400000);
+  fs.utimesSync(lockFile(w), at, at);
 }
 
 test('a store command waits for another one in its checkout, then goes on; out of time, it changes nothing', t => {
@@ -31,7 +34,7 @@ test('a store command waits for another one in its checkout, then goes on; out o
     const start = w.time.now;
     const run = w.act(argv);
     assert.equal(run.code, 1, argv[0]);
-    assert.match(run.result.stopped, /^ran out of time waiting for another store command in this checkout \(it started \d+ min ago\); nothing was changed\.$/, argv[0]);
+    assert.match(run.result.stopped, /^ran out of time waiting for another store command in this checkout; nothing was changed\.$/, argv[0]);
     assert.ok(w.time.now - start <= MINUTES_5 && w.time.now - start > MINUTES_5 - 2000, argv[0]);
     assert.ok(!w.calls.some(([step]) => ['add', 'commit', 'merge', 'mv', 'fetch', 'push'].includes(step)), argv[0]);
   }
@@ -48,20 +51,53 @@ test('a store command waits for another one in its checkout, then goes on; out o
 test('BREAKS: a lock is taken over only from a command that has ended', t => {
   const w = world(t);
   w.write('archives/a.md', 'a\n');
+  const live = { pid: process.pid };
+  const elsewhere = { pid: 2 ** 30, host: 'another-computer' };
   const held = [
-    ['a live process', { pid: process.pid }],
-    ['a live process that started long ago by a clock since changed', { pid: process.pid, at: '2020-01-01T00:00:00.000Z' }],
-    ['a run on another computer that shares the folder', { pid: 2 ** 30, host: 'another-computer' }],
+    ['a live process', live],
+    ['a live process, its lock 400 days old by the clock', live, -400],
+    ['a live process, its lock 400 days ahead of the clock', live, 400],
+    ['a run on another computer that shares the folder', elsewhere],
+    ['a run on another computer, its lock 400 days old by the clock', elsewhere, -400],
+    ['a run on another computer, its lock 400 days ahead of the clock', elsewhere, 400],
   ];
-  for (const [label, change] of held) {
-    leaveLock(w, change);
-    assert.match(save(w, 'archives/a.md').result.stopped, /^ran out of time waiting for another store command/, label);
+  for (const [label, change, days] of held) {
+    leaveLock(w, change, days);
+    const { stopped, next } = save(w, 'archives/a.md').result;
+    assert.match(stopped, change.host ? /^ran out of time waiting for .* started on another computer; nothing was changed\.$/ : /^ran out of time waiting for another store command in this checkout; nothing/, label);
+    assert.equal(/remove \.git\/toolkit-store\.lock/.test(next), Boolean(change.host), `${label}: what to remove is said only for another computer`);
     assert.equal(JSON.parse(fs.readFileSync(lockFile(w), 'utf8')).token, 'another-run', `${label}: its lock is left alone`);
     fs.rmSync(lockFile(w));
   }
   assert.deepEqual(pushes(w.calls), []);
   leaveLock(w, { pid: 2 ** 30 });
   assert.equal(save(w, 'archives/a.md').code, 0, 'a command that has ended');
+});
+
+test('BREAKS: a save whose lock was taken over stops before its next write, and leaves the new lock alone', t => {
+  const w = world(t);
+  const tip = w.remoteTip();
+  for (const step of ['add', 'commit', 'push']) {
+    w.write(`archives/${step}.md`, `${step}\n`);
+    w.calls.length = 0;
+    // Taken over during the last read before that step; one failed read of the lock is not enough.
+    const before = { add: 'rev-list', commit: 'cat-file', push: 'diff-tree' }[step];
+    w.hooks.onCall = args => { if (args[0] === before) leaveLock(w, { pid: process.pid }); };
+    const run = save(w, `archives/${step}.md`);
+    w.hooks.onCall = null;
+    assert.match(run.result?.stopped || '', /^another store command took over this checkout while this one was held up; this one changed nothing more\.$/, step);
+    assert.ok(!w.calls.some(([word]) => word === step), `no ${step}`);
+    assert.equal(JSON.parse(fs.readFileSync(lockFile(w), 'utf8')).token, 'another-run', step);
+    fs.rmSync(lockFile(w));
+    git(w.dir, 'reset', '--quiet');
+  }
+  assert.equal(w.remoteTip(), tip);
+  // A lock that cannot be read for a moment is read again.
+  const away = `${lockFile(w)}.away`;
+  w.hooks.onCall = ([word]) => { if (word === 'rev-list' && !w.waits.length) fs.renameSync(lockFile(w), away); };
+  const run = save(w, 'archives/push.md', { sleep: ms => { w.time.now += ms; w.waits.push(ms); if (fs.existsSync(away)) fs.renameSync(away, lockFile(w)); } });
+  assert.equal(run.code, 0, JSON.stringify(run.result));
+  assert.ok(w.remoteHas('archives/push.md'));
 });
 
 test('a save stopped half way loses nothing: the same save run again takes its lock over and lands', t => {

@@ -78,7 +78,7 @@ const bindingCache = require('./toolkit-governance-binding.cjs');
 const { remoteGroupRefusal } = require('./toolkit-push-destinations.cjs');
 const { scanText } = require('../../skills/secure-ci-cd/scripts/secret-patterns.cjs');
 const { resolveGit } = require('../../skills/secure-ci-cd/scripts/local-security-scan.cjs');
-const { takeLock, lockMinutes } = require('../../skills/github-program-reconciler/scripts/programme-lock.cjs');
+const { takeLock, lockState } = require('../../skills/github-program-reconciler/scripts/programme-lock.cjs');
 const { StoreBudget, readFailure } = require('./toolkit-store-push.cjs');
 
 class StoreError extends Error {
@@ -165,7 +165,7 @@ function defaultReadGitHub(apiPath, { environment = process.env, cwd = process.c
 }
 
 class EvidenceStore {
-  #fs; #run; #environment; #cwd; #readBinding; #readGitHub; #tmpdir; #platform; #findGit; #budget; #say;
+  #fs; #run; #environment; #cwd; #readBinding; #readGitHub; #tmpdir; #platform; #findGit; #budget; #say; #sleep;
   #dir = null; #hooks = null; #gitPath = null; #repository = null; #store = null; #branch = null; #allowed = [];
   #resumed = 0; #kept = []; #lock = null; #sign = [];
   // Commits and blobs this run has checked and found clean. A name is the hash of its content.
@@ -173,7 +173,7 @@ class EvidenceStore {
 
   constructor({ fs = nodeFs, run = spawnSync, environment = process.env, cwd = process.cwd(), readBinding = mergedStoreBinding, readGitHub = defaultReadGitHub, tmpdir = os.tmpdir(), platform = process.platform, findGit = resolveGit, sleep = waitSync, clock = () => performance.now(), random = Math.random, say = () => {} } = {}) {
     this.#fs = fs; this.#run = run; this.#environment = environment; this.#cwd = cwd;
-    this.#readBinding = readBinding; this.#readGitHub = readGitHub; this.#tmpdir = tmpdir; this.#platform = platform; this.#findGit = findGit; this.#say = say;
+    this.#readBinding = readBinding; this.#readGitHub = readGitHub; this.#tmpdir = tmpdir; this.#platform = platform; this.#findGit = findGit; this.#say = say; this.#sleep = sleep;
     this.#budget = new StoreBudget({ limitMs: BUDGET_MS, clock, sleep, random });
   }
 
@@ -188,6 +188,7 @@ class EvidenceStore {
   // Every Git call: git by its full path, pathspec magic off, hooks pointed at this run's empty
   // folder, the settings in PINNED_CONFIG. `buffer` returns the raw bytes; `input` is written to stdin.
   #git(args, { timeout = CHECKOUT_WRITES.has(args[0]) ? 300000 : 60000, buffer = false, input } = {}) {
+    if (this.#lock && (CHECKOUT_WRITES.has(args[0]) || args[0] === 'push')) this.#stillOurs();
     const pinned = ['--literal-pathspecs', '-c', `core.hooksPath=${this.#hooks}`, ...PINNED_CONFIG.flatMap(setting => ['-c', setting]), '-C', this.#dir];
     const result = this.#run(this.#gitPath, [...pinned, ...args], { encoding: buffer ? 'buffer' : 'utf8', input, env: this.#gitEnvironment(), timeout, windowsHide: true, maxBuffer: 64 * 1024 * 1024 });
     const ok = Boolean(result) && !result.error && result.status === 0;
@@ -272,19 +273,32 @@ class EvidenceStore {
   }
 
   // One store command at a time in this checkout: two at once would commit each other's files, or
-  // cancel each other's merge.
+  // cancel each other's merge. Only a command that has ended loses its lock. A file's age proves nothing
+  // about one on another computer that shares the folder, since either clock can be wrong or can jump:
+  // that lock is never taken over (staleMs), and the message says what to remove when it was left behind.
   hold() {
     const file = path.join(this.#must(['rev-parse', '--absolute-git-dir'], 'the store checkout could not be read.', 'check the store checkout with git status.').trim(), 'toolkit-store.lock');
     for (let tries = 1; ; tries += 1) {
       let refused = null;
       // Windows refuses the file for a moment while another command removes it.
-      try { this.#lock = takeLock(file); } catch (error) { refused = error?.code || 'unknown'; }
+      try { this.#lock = takeLock(file, { staleMs: Infinity }); } catch (error) { refused = error?.code || 'unknown'; }
       if (this.#lock) return;
       if (tries === 1) this.#say('Toolkit store: another store command is working in this checkout; waiting for it.\n');
       if (this.#budget.wait(tries, 1000)) continue;
       if (refused) throw new StoreError(`the store checkout's lock could not be taken (${refused}); nothing was changed.`, 'check that this account can write in the store checkout, then run the same store command again.');
-      const minutes = lockMinutes(file);
-      throw new StoreError(`ran out of time waiting for another store command in this checkout${minutes === null ? '' : ` (it started ${minutes} min ago)`}; nothing was changed.`, 'run the same store command again when that one has ended, or save from another clone of the store.');
+      const host = lockState(file, Date.now()).seen?.lock?.host;
+      const elsewhere = typeof host === 'string' && host !== os.hostname();
+      throw new StoreError(`ran out of time waiting for another store command in this checkout${elsewhere ? ', started on another computer' : ''}; nothing was changed.`,
+        `run the same store command again when that one has ended, or save from another clone of the store.${elsewhere ? ' If no store command runs in this folder on any computer, remove .git/toolkit-store.lock there first.' : ''}`);
+    }
+  }
+
+  // Asked before each step that writes: a command held up for hours (a sleeping computer) can find that
+  // another one took its lock over. One failed read is no answer, so it is read again.
+  #stillOurs() {
+    for (let reads = 1; !this.#lock.owns(); reads += 1) {
+      if (reads === 3) throw new StoreError('another store command took over this checkout while this one was held up; this one changed nothing more.', 'run the same store command again; it checks what is kept here and in the store, and carries on.');
+      this.#sleep(100);
     }
   }
 
