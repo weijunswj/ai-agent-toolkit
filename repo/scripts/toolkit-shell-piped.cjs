@@ -14,10 +14,11 @@ const SHELLS = /(?:^|[\\/])(?:bash|sh|zsh|dash|ksh|pwsh|powershell|cmd|eval|invo
 // A shell that reads its script from what is piped to it: no script option and no file named. PowerShell's
 // `-Command -` leaves the `-` alone, and Windows PowerShell's other options stand without its name.
 // cmd and PowerShell told to read their input by its name read it too.
-const INPUT_FILE = String.raw`\/dev\/(?:stdin|fd\/\d+)|\/proc\/[^/]+\/fd\/\d+`;
-const READS_STDIN = new RegExp(`^(?:-.*|\\+[A-Za-z]+|${INPUT_FILE})$`);
+// The file of an input may be spelled in many ways (`/dev/fd//0`, `/proc/self/root/dev/stdin`), so what it starts with tells it.
+const INPUT_FILE = /^\/(?:dev\/(?:stdin|fd\/)|proc\/)/;
+const READS_STDIN = new RegExp(`^(?:-.*|\\+[A-Za-z]+)$|${INPUT_FILE.source}`);
 // What names it to bash, after which every word is an argument of the script: -s, or the file of an input.
-const SAYS_STDIN = new RegExp(`^(?:-[A-Za-z]*s[A-Za-z]*|${INPUT_FILE})$`);
+const SAYS_STDIN = new RegExp(`^-[A-Za-z]*s[A-Za-z]*$|${INPUT_FILE.source}`);
 const POSIX_NAME = /^(?:bash|sh|zsh|dash|ksh)$/;
 // The options of bash, and of PowerShell, whose value is the next word.
 const POSIX_VALUE = /^(?:[-+][A-Za-z]*[oO]|--rcfile|--init-file)$/;
@@ -26,6 +27,16 @@ const CMD_OPTION = /^(?:\/{1,2}[a-z](?::[^\s/]*)?)+$/i;
 // cmd runs a command and reads no input only with /c, /k or /r, glued behind other options or not; any other word it
 // leaves alone (`cmd foo` reads its input).
 const CMD_RUNS_SCRIPT = /^(?:\/{1,2}[a-z](?::[^\s/]*)?)*\/{1,2}[ckr]/i;
+// What opens a redirection, and one whose file is the next word.
+const REDIRECTION = /^(?:\d*|\{\w+\})(?:&?>|<)/; const TAKES_FILE = /^(?:\d*|\{\w+\})&?[<>]+&?$/;
+// A redirection before a program is the same behind it (`>f sh -c "..."`), where every reader of its words looks past it. Says whether it moved one:
+// a document's marker, a here-string of one plain word, which is no script, and a < PowerShell reads as no redirection stay.
+function redirectsLast(command, raw, powershell) {
+  const { words, offsets } = command; const from = words.findIndex(word => !/^[A-Za-z_]\w*=/.test(word)); let to = from;
+  while (to >= 0 && to < words.length && REDIRECTION.test(words[to]) && !/^\d*<<(?!<)/.test(words[to]) && !(words[to] === '<<<' && /^\w+$/.test(words[to + 1])) && !(powershell && /^<+[^<'"\s]/.test(raw.slice(offsets[to], offsets[to] + 8))) && /[\d<>&{]/.test(raw[offsets[to]])) to += TAKES_FILE.test(words[to]) ? 2 : 1;
+  const moved = to > from && to < words.length; if (moved) for (const key of ['words', 'offsets', 'expanding']) command[key] = [...command[key].slice(0, from), ...command[key].slice(to), ...command[key].slice(from, to)];
+  return moved;
+}
 // PowerShell's own command for running a text, which bash has none of (`inBash`, below), and its options: a value is glued on behind a
 // colon, or is the next word of one that takes any. Every other option is a switch, or none it has, and then it runs nothing.
 const ONLY_POWERSHELL = /^(?:iex|invoke-expression)$/;
@@ -46,11 +57,11 @@ function expressionWords([program, ...words]) {
 function readsStdin(words) {
   const [shell = ''] = words;
   if (shell === '-' && words.length === 1) return true;
-  // A dot or source given the input's name runs it (`. /dev/stdin`).
-  if (/^(?:\.|source)$/.test(shell)) return SAYS_STDIN.test(words[1] || '') && !words[1].startsWith('-');
+  // A dot or source given the input's name runs it, whatever stands before it (`. /dev/stdin`, `source -- /dev/stdin`).
+  if (/^(?:\.|source)$/.test(shell)) return words.some(word => INPUT_FILE.test(word));
   if (!SHELLS.test(shell) && !shell.startsWith('-')) return false;
   const name = lastPart(shell).replace(/\.exe$/, '');
-  if (ONLY_POWERSHELL.test(name)) return expressionWords(words).every(word => READS_STDIN.test(word));
+  if (ONLY_POWERSHELL.test(name)) return [words.slice(1), expressionWords(words)].some(said => said.every(word => READS_STDIN.test(word)));
   if (name === 'cmd' && !words.slice(1).some(word => CMD_RUNS_SCRIPT.test(word))) return true;
   const posix = POSIX_NAME.test(name);
   for (let at = shell.startsWith('-') ? 0 : 1; at < words.length; at += 1) {
@@ -79,10 +90,12 @@ function pipedScripts(commands, inBash = false) {
   const inputs = new Map(); let carried = null;
   const take = input => { for (let one = input; one && !one.taken; one = one.from) { one.taken = true; for (const script of one.list) scripts.push(script); } };
   for (const command of commands) {
-    const { words, allWords = words, pipes, fed } = command;
+    const { words, allWords = words, pipes, fed, aside } = command;
     const opens = allWords.at(-1) === '>';
     if (fed && !inputs.has(fed)) { inputs.set(fed, { list: printed, from: carried, taken: false }); printed = []; carried = null; }
     const input = inputs.get(fed);
+    // Another reading of the command behind it (`aside`) is given what that one is, and takes none of what the pipeline hands on.
+    if (aside) { if (readsStdin(words) && !(aside === 'options' && inBash && command.psLike === false)) { scripts.push(...printed); take(carried); take(input); } continue; }
     // A second program tee writes to (`tee >(cat) >(sh)`) is given what the first was.
     if (opens && !printed.length) printed = [...given];
     if (readsStdin(words) && !(inBash && command.psLike === false && ONLY_POWERSHELL.test(lastPart(words[0])))) { for (const script of printed) scripts.push(script); printed = []; take(carried); take(input); }
@@ -128,4 +141,4 @@ function* textsRun(texts, shell, read, { waits = false, inBash = false } = {}) {
   }
 }
 
-module.exports = Object.freeze({ SHELLS, expressionWords, lastPart, pipedScripts, readsStdin, textsRun });
+module.exports = Object.freeze({ REDIRECTION, SHELLS, TAKES_FILE, expressionWords, lastPart, pipedScripts, readsStdin, redirectsLast, textsRun });

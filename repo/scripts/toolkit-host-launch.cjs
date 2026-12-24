@@ -147,6 +147,8 @@ class HostLaunches {
     for (const { text: one, commands, scripts } of textsRun([text], shell, read, { waits })) {
       if (!pieces.has(one)) pieces.set(one, quotedPieces(one));
       const quoted = pieces.get(one);
+      // A $ before a quote is bash's alone, so a text with one is read without it too.
+      if (/\$['"]/.test(one)) scripts.add(one.replace(/\$(?=['"])/g, ''));
       const started = (commands || []).find(command => startsHost(this.segmentOf(command), quoted, scripts) || startsHost(command.words, quoted, scripts));
       if (started) return started.document ? 'document' : true;
       if ((commands === null || read.cut.has(one)) && this.spelledOut(one).some(reading => HOST_NAMED.test(reading))) return true;
