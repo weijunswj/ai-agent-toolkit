@@ -81,7 +81,8 @@ test('#1808 row 90: every hook the app refuses a call for has limits of its own 
     const own = require(`../scripts/${scriptOf(hook)}`);
     const limits = [own.CHECK_MS, own.ANSWER_MS, own.QUIET_MS].filter(Number.isFinite);
     assert.ok(limits.length, hook.command);
-    for (const limit of limits) assert.ok(limit + 15000 <= hook.timeout * 1000, `${hook.command} ${limit}`);
+    // With none in hooks.json the app's default is 600 seconds.
+    for (const limit of limits) assert.ok(limit + 15000 <= (hook.timeout ?? 600) * 1000, `${hook.command} ${limit}`);
   }
   // Its reads of GitHub end first, with an answer that says more.
   assert.ok(claudeHook.PRE_TOOL_DEADLINE_MS + 15000 <= claudeHook.CHECK_MS);
@@ -269,7 +270,7 @@ const BREAK = {
     'its read failed: a transcript with no whole row': [[]],
     'a tag in the message, which bars recording it': [[message(3, `<b>note</b>\n${TYPED}`), stop(2), reply(1)]],
     'they paste an event with the line in it': [[message(3, `<task-notification>\n${TYPED}\n</task-notification>`), stop(2), reply(1)]],
-    'a bare number typed outside a repository, which names none': [[message(3, 'merge 618'), stop(2), reply(1)]],
+    'a bare number typed outside a repository, which names none': [[message(3, 'merge 618', { cwd: os.tmpdir() }), stop(2), reply(1)]],
     'the check stopped was the next message\'s of the same batch': [[message(3), joined(2, 'go on'), stop(2), reply(1)]],
     'the check stopped was the message\'s before it': [[message(3, 'go on'), stop(3), joined(2), reply(1)]],
     'a chat that records no approval': [[message(3), stop(2), reply(1)], undefined, { start: null }],

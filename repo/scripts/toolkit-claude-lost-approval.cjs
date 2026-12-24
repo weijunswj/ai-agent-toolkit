@@ -63,7 +63,8 @@ function saidIn(row, wanted) {
   if (!['owner', 'person'].includes(senderOf(row))) return null;
   const sent = require('./toolkit-claude-owner-prompt.cjs').ownerPrompt({ prompt: textOf(row.type === 'attachment' ? row.attachment.prompt : row.message?.content) });
   if (sent.author === 'other') return null;
-  const line = require('./toolkit-merge-hold.cjs').mergeLines(sent.words ?? sent.prompt).found.find(item => item.pr === wanted.pr && same(item.repository ?? repositoryOf(row.cwd), wanted.repository));
+  const { found } = require('./toolkit-typed-approval.cjs').mergeLines(sent.words ?? sent.prompt, require('./toolkit-governance-gate.cjs'));
+  const line = found.find(item => item.pr === wanted.pr && same(item.repository ?? repositoryOf(row.cwd), wanted.repository));
   // The app writes a stopped check's row behind its own message's, before the next message's (15 of 15 seen, Dec 2026).
   const own = later => { const next = later.findIndex(other => senderOf(other) !== null); return next < 0 ? later : later.slice(0, next); };
   return line ? { how: 'typed a merge approval for', stops: later => own(later).filter(other => cutOff(other, 'UserPromptSubmit')) } : null;

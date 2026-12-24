@@ -41,8 +41,7 @@
             "type": "command",
             "command": "node \"${CLAUDE_PLUGIN_ROOT}/repo/scripts/toolkit-claude-agent-hook.cjs\"",
             "onFailure": "block",
-            "statusMessage": "Toolkit: checking this step. If this times out, the computer is too busy: run the step again",
-            "timeout": 120
+            "statusMessage": "Toolkit: checking this step. If this times out, the computer is too busy: run the step again"
           }
         ]
       },

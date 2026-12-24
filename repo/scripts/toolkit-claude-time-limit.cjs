@@ -42,9 +42,11 @@ function timeLimit({ ms, answer }) {
     keeper.on('error', () => { /* no limit of its own: the app's stands */ });
     keeper.unref();
   } catch { /* the same */ }
+  let ours = false;
   return () => {
     // The thread has the answer: wait for it to print that and end this process, never print a second one.
-    if (Atomics.compareExchange(taken, 0, 0, 1) !== 0) Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0);
+    if (!ours && Atomics.compareExchange(taken, 0, 0, 1) !== 0) Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0);
+    ours = true;
   };
 }
 

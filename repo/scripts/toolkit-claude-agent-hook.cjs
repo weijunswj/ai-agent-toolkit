@@ -16,8 +16,8 @@ const UNREADABLE_DENIAL = Object.freeze({ hookSpecificOutput: Object.freeze({ ho
   permissionDecisionReason: 'Toolkit could not read this agent launch, so it cannot check it; do the work in this session.' }) });
 const LAUNCHER_MARKERS = Object.freeze(['TOOLKIT_GATE_ROLE', 'TOOLKIT_NATIVE_HELPER_BINDING', 'TOOLKIT_CLAUDE_TASK_PROFILE_SHA256']);
 
-// Counted from the process start: how long the check may take. The app stops this hook at 120 seconds and refuses the
-// launch without saying why, so after this the check says it itself (toolkit-claude-time-limit.cjs).
+// Counted from the process start: how long the check may take. The app stops this hook at its own default limit, 10
+// minutes, and refuses the launch without saying what to do, so the check does that itself (toolkit-claude-time-limit.cjs).
 const CHECK_MS = 90000;
 function checkLimit() {
   try {
