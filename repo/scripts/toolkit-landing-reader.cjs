@@ -116,7 +116,8 @@ function withHoles(text, spans) {
       VARIABLE.lastIndex = index;
       const name = VARIABLE.exec(text);
       if (name) {
-        // A default or a pattern in the braces (${V:-merge}) is text of its own.
+        // A default or a pattern in the braces (${V:-merge}) is text of its own, with holes of its own (${V:-$(gh api "$P/5")}).
+        if (/^\$\{[^]*[$`]/.test(name[0])) { enter('{'); index += 1; continue; }
         if (name[0][1] === '{') inner.push(name[0].slice(2, -1));
         out.push(HOLE);
         index += name[0].length - 1;
@@ -131,7 +132,7 @@ function withHoles(text, spans) {
       // PowerShell runs what `& (...)` or `. (...)` gives; any other parenthesis groups commands.
       if (text[at] === '&' || text[at] === '.') { out.push(' '); enter('('); continue; }
       open.push({ kind: ')', out: null });
-    } else if (char === ')' && open.length) {
+    } else if (char === '}' && open.at(-1)?.kind === '{') { leave(); continue; } else if (char === ')' && open.length) {
       if (open[open.length - 1].kind === '(') { leave(); continue; }
       if (open[open.length - 1].kind === ')') open.pop();
     }

@@ -328,10 +328,13 @@ function shellLayout(text, { powershell = false, prose = false, tight = false } 
 // since it waits in a quote that never closes ($p = "C:\a\"). Only that text can show it: a copy of it with its comments or its line
 // breaks taken off has other quotes. A typed bash drops a line it cannot parse or whose ! or leading ^ names no earlier command, the quotes
 // on it too, completes a word at a tab, and gives a program such as read the lines behind it. So no line may hold one of those (DROPS), each line before
-// the quote is whole by itself (WHOLE) and its commands are none that bash has, and the quote's own line is plain words up to it (OPENS).
-const DROPS = /\$[({[]|!(?![ \n]|$)|^\^|[\x00-\x09\x0b-\x1f\x7f]/m;
+// the quote is whole by itself (WHOLE) and its commands are none that bash has, and the quote's own line is plain words up to it (OPENS). A cmdlet
+// is told from a program by its verb, one PowerShell uses, and its one dash: `Ssh-Keygen` and `Start-Ssh-Agent` run in a folder that
+// takes a name in any case, and the first reads the lines behind it.
+const DROPS = /\$[({[]|!(?![ \n]|$)|(?:^|[\n\u2028\u2029])\^|[\x00-\x09\x0b-\x1f\x7f]/;
 const PLAIN = String.raw`(?:[\w.,:=+/%@~*? -]|\\[^\n]|\$(?=\w)|'[^'\n]*'|"(?:[^"\\$${'`'}\n]|[\\$](?=\w))*")*`;
-const NOT_BASH = String.raw`(?:\$(?![A-Z\d_]+\b)\w+(?::\w+)? *[+-]?=|[A-Z][a-z]+-[A-Z])`;
+const CMDLET_VERBS = 'Add|Approve|Assert|Backup|Block|Checkpoint|Clear|Close|Compare|Complete|Compress|Confirm|Connect|Convert|Copy|Debug|Deny|Deploy|Disable|Disconnect|Dismount|Edit|Enable|Enter|Exit|Expand|Export|Find|Foreach|Format|Get|Grant|Group|Hide|Import|Initialize|Install|Invoke|Join|Limit|Lock|Measure|Merge|Mount|Move|New|Open|Optimize|Out|Pop|Protect|Publish|Push|Read|Receive|Redo|Register|Remove|Rename|Request|Reset|Resize|Resolve|Restart|Restore|Resume|Revoke|Save|Search|Select|Send|Set|Show|Skip|Sort|Split|Start|Step|Stop|Submit|Suspend|Switch|Sync|Tee|Test|Trace|Unblock|Undo|Uninstall|Unlock|Unprotect|Unpublish|Unregister|Update|Use|Wait|Watch|Where|Write';
+const NOT_BASH = String.raw`(?:\$(?![A-Z\d_]+\b)\w+(?::\w+)? *[+-]?=|(?:${CMDLET_VERBS})-[A-Z][A-Za-z\d]*(?![\w.-]))`;
 const WHOLE = new RegExp(String.raw`^ *(?:#[^'"\\${'`'}]*|${NOT_BASH}${PLAIN}(?:[;|] *${NOT_BASH}${PLAIN})*(?:; *)?)?$`);
 const OPENS = new RegExp(String.raw`^(?: *${NOT_BASH}${PLAIN}[;|])*(?! *(?:case|coproc|do|done|elif|else|esac|fi|for|function|if|in|select|then|time|until|while)\b)${PLAIN}(?:"[^"\\$${'`'}\n]*)?$`);
 function bashWaits(written) {
