@@ -7,15 +7,20 @@
 
 require('./toolkit-test-temp-guard.cjs');
 const assert = require('node:assert/strict');
-const { spawn } = require('node:child_process');
+const { spawn, spawnSync } = require('node:child_process');
 const fs = require('node:fs');
 const path = require('node:path');
 const test = require('node:test');
 const { startSetup, tmpRoot, writeFakeClaude, readFakeClaudeState } = require('./support/claude-plugin-run.cjs');
 
-// Each program holds a named pipe of its own for as long as it runs; a process number can pass to another program.
+// Each program holds a named pipe of its own for as long as it runs. No later program can have its name: a process
+// number can pass to another program, so none is in it.
 const PIPES = '\\\\.\\pipe\\';
 const runs = pipe => fs.readdirSync(PIPES).includes(pipe);
+const atWork = commands => commands.filter(one => runs(one.pipe));
+const names = commands => commands.map(one => one.name).join(', ');
+// Ends the programs still at work: only while its own pipe is open is a number still that program's.
+const endAll = (commands, kill = process.kill) => { for (const one of commands) if (runs(one.pipe)) kill(one.pid); };
 
 // The program behind the wrapper. `plan` says what each plugin command does: 'hang' (runs on and does nothing),
 // 'fail' (exits 1), 'helper' (leaves a program of its own behind, then works), anything else is the stand-in Claude's own work. It notes its number and pipe, and which earlier
@@ -31,7 +36,7 @@ const name = args[0] === 'plugin' ? args[1] : args[0];
 const earlier = fs.existsSync(log) ? fs.readFileSync(log, 'utf8').trim().split('\\n').map(JSON.parse) : [];
 const open = fs.readdirSync(PIPES);
 const running = earlier.filter(one => open.includes(one.pipe) && !['--version', 'list'].includes(one.name)).map(one => one.name);
-const pipe = path.basename(__dirname) + '-' + process.pid;
+const pipe = path.basename(__dirname) + '-' + require('node:crypto').randomUUID();
 require('node:net').createServer().listen(PIPES + pipe, () => {
   fs.appendFileSync(log, JSON.stringify({ name, pid: process.pid, pipe, running }) + '\\n');
   const step = plan[name];
@@ -66,15 +71,33 @@ function wrappedClaude({ plan = {}, left = {}, fake = {} }) {
 // the commands still running once setup has ended.
 async function setUp(t, scene, { limitMs = 4000, readLimitMs, ...options } = {}) {
   const { dir, wrapper, commands } = wrappedClaude(scene);
-  t.after(() => { for (const one of commands()) if (runs(one.pipe)) process.kill(one.pid); });
+  t.after(() => endAll(commands()));
   const env = { ...process.env, CLAUDE_TOOLKIT_CLAUDE_PLUGIN_MUTATION_DEADLINE_MS: String(limitMs), ...(readLimitMs ? { CLAUDE_TOOLKIT_CLAUDE_CLI_TIMEOUT_MS: String(readLimitMs) } : {}) };
   const result = await startSetup('--write', wrapper, [], { env, reinstallDeadlineMs: 60000, timeout: 110000, ...options });
   const all = commands();
   const steps = all.filter(one => !['--version', 'list'].includes(one.name)).map(one => (one.running.length ? `${one.name} beside ${one.running.join(' and ')}` : one.name));
-  return { ...result, dir, steps: steps.join(', '), left: all.filter(one => runs(one.pipe)).map(one => one.name).join(', ') };
+  return { ...result, dir, steps: steps.join(', '), left: names(atWork(all)), all };
 }
 
 const windowsOnly = { skip: process.platform !== 'win32' };
+
+// Windows soon gives an ended program's number to a later one.
+test('programs of one scene that had the same number one after another are told apart', windowsOnly, async (t) => {
+  const { dir, commands } = wrappedClaude({ plan: { list: 'fail', update: 'fail', helper: 'hang', install: 'fail' } });
+  fs.writeFileSync(path.join(dir, 'same-number.cjs'), "if (process.argv[3] !== 'install') Object.defineProperty(process, 'pid', { value: 4242 });");
+  const args = command => ['--require', path.join(dir, 'same-number.cjs'), path.join(dir, 'program.cjs'), 'plugin', command];
+  const run = command => spawnSync(process.execPath, args(command), { windowsHide: true });
+  run('list');
+  run('update');
+  const helper = spawn(process.execPath, args('helper'), { stdio: 'ignore', windowsHide: true });
+  const gone = new Promise(resolve => helper.once('exit', resolve));
+  t.after(() => { helper.kill(); return gone; });
+  while (commands().length < 3) await new Promise(resolve => setTimeout(resolve, 50));
+  run('install');
+  const ended = [];
+  endAll(commands(), pid => ended.push(pid));
+  assert.deepEqual([names(commands()), names(atWork(commands())), commands()[3].running, ended], ['list, update, helper, install', 'helper', ['helper'], [4242]]);
+});
 
 // In each scene the code before this change left the hung program running: the steps read "uninstall beside update"
 // and so on, and the program was still there when setup ended.
@@ -84,7 +107,7 @@ test('a hung command behind a .cmd wrapper is over before setup starts the next 
   const child = spawn('cmd.exe', ['/d', '/s', '/c', `"${bystander.wrapper}" plugin update`], { stdio: 'ignore', windowsVerbatimArguments: true, windowsHide: true });
   t.after(() => child.kill());
   while (!fs.existsSync(path.join(bystander.dir, 'commands.log'))) await new Promise(resolve => setTimeout(resolve, 50));
-  t.after(() => process.kill(bystander.commands()[0].pid));
+  t.after(() => endAll(bystander.commands()));
 
   const [hung, ended, lingers] = await Promise.all([
     setUp(t, { plan: { update: 'hang' } }),
@@ -140,7 +163,7 @@ test('setup stops before the next command when it cannot make sure the hung one 
   assert.equal(readFakeClaudeState(unproven.dir).uninstallCount, 0);
   assert.equal(helper.status, 0, helper.stderr);
   assert.equal(readFakeClaudeState(helper.dir).installCount, 1);
-  assert.equal(helper.left, 'helper');
+  assert.equal(helper.left, 'helper', JSON.stringify(helper.all));
 });
 
 test('a hung uninstall, marketplace add, install or finished update that cannot be ended is said too', windowsOnly, async (t) => {

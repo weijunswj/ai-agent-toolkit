@@ -280,7 +280,7 @@ for (const [place, input, judge, main, right] of [
   ['a right case is stopped', 'a whole ask', passes(asks, seen([json(pre({ permissionDecision: 'ask', permissionDecisionReason: 'sure?' }))])), 'passes', 'passes'],
   ['a right case is stopped', 'a whole spoken allow', passes(spoken, seen([ALLOW])), 'passes', 'passes'],
   ['a right case is stopped', 'a note with no decision, on Codex', onCodex(allowed, pre({ additionalContext: 'a note' })), 'passes', 'passes'],
-  ['a right case is stopped', 'an allow with a changed call, on Codex', onCodex(spoken, pre({ permissionDecision: 'allow', updatedInput: { command: 'ls' } })), 'passes', 'passes'],
+  ['a right case is stopped', 'an allow with a changed call, on Codex', onCodex(allowed, pre({ permissionDecision: 'allow', updatedInput: { command: 'ls' } })), 'passes', 'passes'],
   ['a right case is stopped', 'the one answer to a refusal by auto mode', passes({ ...wants({ decision: 'allow', context_contains: ['retry'] }), event: 'PermissionDenied' }, seen([json({ hookSpecificOutput: { hookEventName: 'PermissionDenied', retry: true } })], { event: 'PermissionDenied' })), 'passes', 'passes'],
   ['a right case is stopped', 'a turn end held with its reason', passes({ ...denied, event: 'Stop' }, seen([json({ decision: 'block', reason: 'go on' })], { event: 'Stop' })), 'passes', 'passes'],
   ['a right case is stopped', 'exit code 2 with its reason, on Codex', passes(denied, seen([says('', { status: 2, stderr: 'no' })], { host: 'codex' }), 'codex'), 'passes', 'passes'],

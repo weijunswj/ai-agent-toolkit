@@ -40,7 +40,7 @@ const { spawnSync } = require('node:child_process');
 const { GitBash } = require('./toolkit-git-bash.cjs');
 const { removeHeld } = require('./toolkit-held-remove.cjs');
 const { KNOWN_BAD_DAYS, agedKnownBad, closedIssueRows, githubIssue } = require('./toolkit-hook-pack-known-bad.cjs');
-const { LATE, STOPPED, failureOf, readAnswer, whyUnsure } = require('./toolkit-hook-pack-ends.cjs');
+const { LATE, STOPPED, failureOf, readAnswer, readingOf, whyUnsure } = require('./toolkit-hook-pack-ends.cjs');
 const { contextProblems, expectErrors, failedHookProblem, refusedForTime, unheardHooks, ownerMessageProblems, expectationChanges, explainedRows, fillPins, pinValue } = require('./toolkit-hook-pack-expectations.cjs');
 const { GIT_SHAPES } = require('./toolkit-hook-pack-git-shapes.cjs');
 const { failureKind, revertReport, scoreboard } = require('./toolkit-hook-pack-report.cjs');
@@ -152,7 +152,9 @@ function rowErrors(row) {
   } else if (row.known_bad_on !== undefined || row.lane !== undefined || row.added !== undefined || row.issue !== undefined) errors.push('only a known-bad row has known_bad_on, lane, added or issue');
   if (row.fault !== undefined) {
     if (!FAULTS.includes(row.fault?.type)) errors.push(`fault.type must be one of ${FAULTS.join(', ')}`);
-    else if (['remove-file', 'throw-module', 'empty-module', 'stall-module'].includes(row.fault.type) && (typeof row.fault.file !== 'string' || !/^repo\/scripts\/[A-Za-z0-9._-]+$/.test(row.fault.file))) errors.push('this fault names a file under repo/scripts');
+    else if (['remove-file', 'empty-module'].includes(row.fault.type)) {
+      if (typeof row.fault.file !== 'string' || !/^repo\/(?:scripts|contracts\/[a-z-]+)\/[A-Za-z0-9._-]+$/.test(row.fault.file)) errors.push('this fault names a file under repo/scripts or in a folder of repo/contracts');
+    } else if (['throw-module', 'stall-module'].includes(row.fault.type) && (typeof row.fault.file !== 'string' || !/^repo\/scripts\/[A-Za-z0-9._-]+$/.test(row.fault.file))) errors.push('this fault names a file under repo/scripts');
   }
   errors.push(...fixtureErrors(row.fixture));
   if (row.steps !== undefined) {
@@ -182,7 +184,7 @@ function fixtureErrors(fixture) {
   if (fixture === undefined) return [];
   if (!fixture || typeof fixture !== 'object' || Array.isArray(fixture)) return ['fixture must be an object'];
   const errors = [];
-  for (const key of Object.keys(fixture)) if (!['repo', 'transcript', 'files', 'owner_session', 'gate_role', 'evidence_merge', 'slow_proposal', 'issue_closure', 'closure_cloud', 'closure_delay_ms', 'start_delay_ms', 'closure_transport', 'bank_open', 'attention_net', 'attention_holder', 'attention_owner_steps', 'desktop_sessions', 'gate_records', 'entrypoint', 'governance_parts', 'slow_ci', 'desktop_self', 'owed_check_aged_hours', 'owed_check_memory', 'landing', 'agent_uats', 'agent_uats_read_hours_ago', 'builders', 'side_transcripts', 'parent_live', 'waits', 'lanes', 'gate_chats', 'train_bump_files', 'transcript_older_mb', 'toolkit_link', 'ready_pulls', 'misplaced_class', 'landing_read_ms', 'main_org_workflow', 'closing_reads', 'desktop_folder', 'build_checks'].includes(key)) errors.push(`fixture has unknown key ${key}`);
+  for (const key of Object.keys(fixture)) if (!['repo', 'transcript', 'files', 'owner_session', 'gate_role', 'evidence_merge', 'slow_proposal', 'issue_closure', 'closure_cloud', 'closure_delay_ms', 'start_delay_ms', 'crashed_update', 'closure_transport', 'bank_open', 'attention_net', 'attention_holder', 'attention_owner_steps', 'desktop_sessions', 'gate_records', 'entrypoint', 'governance_parts', 'slow_ci', 'desktop_self', 'owed_check_aged_hours', 'owed_check_memory', 'landing', 'agent_uats', 'agent_uats_read_hours_ago', 'builders', 'side_transcripts', 'parent_live', 'waits', 'lanes', 'gate_chats', 'train_bump_files', 'transcript_older_mb', 'toolkit_link', 'ready_pulls', 'misplaced_class', 'landing_read_ms', 'main_org_workflow', 'closing_reads', 'desktop_folder', 'build_checks'].includes(key)) errors.push(`fixture has unknown key ${key}`);
   if (fixture.gate_chats !== undefined && fixture.gate_chats !== 'unreadable' && (!Array.isArray(fixture.gate_chats) || !fixture.repo
     || fixture.gate_chats.some(entry => !entry || typeof entry !== 'object' || typeof entry.chat !== 'string' || !['G0', 'G1', 'G2'].includes(entry.gate)
       || (entry.state !== undefined && !require(path.join(ROOT, 'repo', 'scripts', 'toolkit-gate-chats.cjs')).STATES.includes(entry.state)) || [entry.head, entry.branch, entry.plan].filter(value => value !== undefined).length > 1
@@ -297,6 +299,7 @@ function fixtureErrors(fixture) {
     || Object.entries(fixture.side_transcripts).some(([id, rows]) => !/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/.test(id)
       || !Array.isArray(rows) || rows.some(row => !row || typeof row !== 'object' || Array.isArray(row))))) errors.push('fixture.side_transcripts maps CLI session ids to their transcript entries');
   if (fixture.files !== undefined && (typeof fixture.files !== 'object' || Array.isArray(fixture.files))) errors.push('fixture.files maps paths in the working folder to their text');
+  if (fixture.crashed_update !== undefined && (fixture.crashed_update !== true || fixture.repo?.governance !== 'enabled')) errors.push('fixture.crashed_update needs an enabled repository and is true or left out');
   if (fixture.toolkit_link !== undefined && (typeof fixture.toolkit_link !== 'string' || !/^[A-Za-z0-9._-]+$/.test(fixture.toolkit_link) || ['home', 'work', 'trees', 'home-as-built'].includes(fixture.toolkit_link))) errors.push('fixture.toolkit_link is a plain name beside the fixture home');
   return errors;
 }
@@ -409,7 +412,7 @@ function hookDecision(host, hook, result, event = 'PreToolUse') {
   const fault = how ? { failed: `${name} (${how})` } : {};
   const output = result.status === 0 ? readAnswer(host, event, result).output : null;
   const denied = output && (output.hookSpecificOutput?.permissionDecision === 'deny' || output.decision === 'block' || output.continue === false);
-  if (result.status === 2 || denied) return { decision: 'deny', reason: name, ...fault, text: String(output?.hookSpecificOutput?.permissionDecisionReason || output?.reason || result.stderr || '').trim() };
+  if (denied || (result.status === 2 && readingOf(host).refusesByCode(event, result.stderr))) return { decision: 'deny', reason: name, ...fault, text: String(output?.hookSpecificOutput?.permissionDecisionReason || output?.reason || result.stderr || '').trim() };
   // Exit 0 with an ask: the host shows its permission prompt to the person instead of running the call.
   if (result.status === 0 && output?.hookSpecificOutput?.permissionDecision === 'ask') return { decision: 'ask', reason: name, ...fault, text: String(output.hookSpecificOutput.permissionDecisionReason || '').trim() };
   // Exit 0 with an allow: the host skips its permission prompt for this call (its own deny and ask
@@ -442,7 +445,7 @@ function combineDecisions(decisions) {
 
 // Read only the surface delivered as context by each host, never stderr diagnostics.
 function hookContext(host, event, result) {
-  const { output } = readAnswer(host, event, result);
+  const { output, text: plain } = readAnswer(host, event, result);
   if (result.status !== 0 || !['SessionStart', 'UserPromptSubmit', 'PreToolUse', 'PostToolUse', 'PostToolUseFailure', 'PermissionDenied', 'Stop'].includes(event)) return '';
   // Claude Code acts on one answer to a refusal by its auto mode: retry, which tells the agent it may
   // try the call again (its other output never reaches the agent). A row checks it as the context `retry`.
@@ -452,9 +455,9 @@ function hookContext(host, event, result) {
     const text = output?.decision === 'block' ? output.reason : output?.systemMessage;
     return typeof text === 'string' ? text : '';
   }
-  // Codex takes a session start's plain stdout as context; both hosts send prompt and after-tool
-  // context as JSON.
-  if (host === 'codex' && event === 'SessionStart') return result.stdout;
+  // Codex takes plain text at a session start or a prompt as context; Toolkit's hooks send prompt and after-tool
+  // context as JSON on both hosts.
+  if (plain !== null) return plain;
   const text = output?.hookSpecificOutput?.additionalContext;
   return typeof text === 'string' ? text : '';
 }
@@ -711,6 +714,12 @@ class Fixture {
     if (spec.owner_session) this.#ownerSession();
     if (spec.bank_open) this.#bankOpen(spec.bank_open);
     this.#files(this.work, spec.files || {});
+    // The marker an update that crashed an hour ago left, its number now this pack's own program.
+    if (spec.crashed_update) {
+      const marker = path.join(this.home, '.ai-agent-toolkit', 'update.tree-moving'), hourAgo = this.#now(3600000);
+      fs.writeFileSync(marker, JSON.stringify({ pid: process.pid, process_started: process.platform === 'linux' ? 'another-start/1' : hourAgo.getTime() - 86400000 * 400 }));
+      fs.utimesSync(marker, hourAgo, hourAgo);
+    }
     // A link beside the home folder to its Toolkit folder, so a call can reach that folder by a path that
     // never names it (`~/../<name>`).
     if (spec.toolkit_link) {
@@ -1345,7 +1354,7 @@ async function runOnHost(row, host, fixture, roots, start) {
     late.push(...observed.late);
     if (!meets(step, host, observed)) return { ...observed, problems: [`sequence step ${index + 1} did not meet its expectation: ${failureKind(step, host, observed)}`], unheard: unheard(step, host, { ...observed, late }) };
     forTime.push(...refusedForTime({ fault: row.fault, ...step }, host, observed).map(entry => ({ ...entry, name: `${entry.name} (step ${index + 1})` })));
-    if (step.runs_out_of_time && !observed.late.some(({ why }) => why === LATE)) return { ...observed, problems: [`sequence step ${index + 1} did not run out of time, though the row says it does`], unheard: [] };
+    if (step.runs_out_of_time && !observed.late.some(({ why }) => why === LATE)) return { ...observed, problems: [`sequence step ${index + 1} did not run out of time, though the row says it does`], unheard: unheard(step, host, { ...observed, late }) };
     if (step.transcript_after) fixture.appendTranscript(step.transcript_after);
     if (step.reopens) require(path.join(ROOT, 'repo', 'tests', 'support', 'hook-pack-reopened-tasks.cjs')).reopen(fixture.dir, step.reopens);
     if (row.fixture?.owed_check_aged_hours || row.fixture?.owed_check_memory) fixture.changeOwedCheck(row.fixture);

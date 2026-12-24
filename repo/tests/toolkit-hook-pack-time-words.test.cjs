@@ -148,7 +148,7 @@ const PLACES = [
     ['text at a prompt', proof(seen([json({ hookSpecificOutput: { hookEventName: 'SessionStart', additionalContext: 'x' } })], { host: 'codex', event: 'UserPromptSubmit' }), wants({ decision: 'allow', context_contains: ['x'] }, { event: 'UserPromptSubmit' }), 'codex'), 'not proved', 'not proved'],
     ['an ask, which Codex refuses under any name', onCodex(json({ hookSpecificOutput: { hookEventName: 'Stop', permissionDecision: 'ask', permissionDecisionReason: 'sure?' } })), 'not proved', 'proved'],
     ['a refusal with no reason', onCodex(json({ hookSpecificOutput: { hookEventName: 'Stop', permissionDecision: 'deny' } })), 'not proved', 'proved'],
-    ['the name of no event', onCodex(json({ hookSpecificOutput: { hookEventName: 'PretoolUse', permissionDecision: 'deny', permissionDecisionReason: 'no' } })), 'not proved', 'proved'],
+    ['the name of no event Codex has yet, though a newer one may', onCodex(json({ hookSpecificOutput: { hookEventName: 'PretoolUse', permissionDecision: 'deny', permissionDecisionReason: 'no' } })), 'proved', 'not proved'],
     ['on Claude Code, which refuses it', proof(seen([json({ hookSpecificOutput: { hookEventName: 'Stop', permissionDecision: 'deny', permissionDecisionReason: 'no' } })]), denied), 'not proved', 'proved'],
   ]],
   ['an answer its host refuses is proof', [
@@ -223,6 +223,24 @@ const FORMS = {
 for (const [form, put] of Object.entries(FORMS)) test(`every text about time is still read ${form}`, () => {
   for (const words of TIMES) assert.ok(ranOut(put(words)), words);
   assert.ok(!ranOut(put('no')), 'the form alone says nothing of time');
+});
+
+// The same texts in each form the pack reads as a whole answer on Codex, where the row wants something else.
+const CODEX_FORMS = {
+  'a refusal with a field given as null': words => ['PreToolUse', json({ systemMessage: null, ...pre({ permissionDecision: 'deny', permissionDecisionReason: words }) })],
+  'a refusal beside an old approve': words => ['PreToolUse', json({ decision: 'approve', ...pre({ permissionDecision: 'deny', permissionDecisionReason: words }) })],
+  'a refusal by exit code 2 beside half an answer': words => ['PreToolUse', says('{"hookSp', { status: 2, stderr: words })],
+  'a stop beside suppressOutput after a tool': words => ['PostToolUse', json({ continue: false, suppressOutput: true, stopReason: words })],
+  'a failed session start by exit code 2': words => ['SessionStart', says('', { status: 2, stderr: words })],
+  'plain text at a prompt': words => ['UserPromptSubmit', says(`Toolkit: ${words}\n`)],
+};
+for (const [form, put] of Object.entries(CODEX_FORMS)) test(`no text about time is proof on Codex as ${form}`, () => {
+  const judged = words => {
+    const [event, result] = put(words);
+    return proof(seen([result], { ...CODEX, event }), wants({ decision: 'allow', context_contains: ['never said'] }, { event }), 'codex')();
+  };
+  for (const words of TIMES) assert.equal(judged(words), 'not proved', words);
+  assert.equal(judged('no'), 'proved', 'the form alone is proof');
 });
 
 test('a long text with no space in it is read at once', () => {
