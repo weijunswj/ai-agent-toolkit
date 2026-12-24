@@ -10,7 +10,9 @@
 //
 // The rule every page writer follows (programme-state.cjs pageWriteDecision): only the parent's holder
 // draws; a frozen or closed task page is never drawn here; a page that shows a newer store revision
-// than the writer's snapshot is skipped; a broken block is left to the pass, which reports it. Every other
+// than the writer's snapshot is skipped, but where only the programme page's parent revision is newer (another
+// task's write drew it first) the painter reads the parent record again and draws from that (parentFor); a broken
+// block is left to the pass, which reports it. Every other
 // open row keeps its text but its Queue #, which is drawn from the same parent document, and the rows are
 // put back in order, so the numbers and the places on the page always come from one read. The number
 // command draws the whole column the same way (paintNumbers). A page whose text would not change gets no
@@ -190,6 +192,9 @@ class ContentWrites {
   }
 }
 
+// The plan for a page once another session holds the parent.
+const holderChanged = () => ({ decision: 'refuse', detail: 'the parent changed holder after the write; the next pass draws the pages' });
+
 class RowPainter {
   // `transport` and `repository` reach the governed repository; `store` holds the documents (and the
   // checkpoint journals); `writer` is the session that made the write; `version` the Toolkit version
@@ -227,10 +232,10 @@ class RowPainter {
     const taskPage = pages.get(issue) || null;
     const plans = [
       { number: issue, mark: { kind: 'child', number: issue }, plan: page => this.taskPlan(page, issue, child, outcome) },
-      { number: parentNumber, mark: { kind: 'child', number: issue }, plan: page => this.rowPlan(page, issue, child, outcome, parentDoc, taskPage, journals) },
+      { number: parentNumber, mark: { kind: 'child', number: issue }, plan: page => this.rowPlan(page, issue, child, parentDoc, taskPage, journals) },
     ];
     const [task, parent] = this.draw(plans, pages, parentDoc);
-    return { task, parent };
+    return { task, parent: ['DONE', 'UNCHANGED'].includes(parent.outcome) ? parent : { ...parent, detail: `the graph row of #${issue} was not drawn: ${parent.detail}` } };
   }
 
   // After ack or dispose: the attention line of the programme page's CURRENT block, from `parentDoc`
@@ -271,6 +276,18 @@ class RowPainter {
     return null;
   }
 
+  // The parent document to draw `page` from: `parentDoc`, or, where the page shows a newer parent revision and an older
+  // one of task `issue` (any page, with none), the stored one, read again. The failure it prevents: with two writes
+  // close together the later one drew first, so this task's row stayed old until a pass. Null when this session no
+  // longer holds the parent.
+  parentFor(page, parentDoc, issue = null, revision = null) {
+    const { parent, current } = state.shownRevisions(page.body);
+    if (Math.max(parent?.revision ?? 0, current ?? 0) <= parentDoc.revision || (issue !== null && parent?.children.get(issue) >= revision)) return parentDoc;
+    const { doc } = this.store.read('parent', parentDoc.parent_issue);
+    if (!doc || !state.isHolder(doc, this.writer)) return null;
+    return doc.revision > parentDoc.revision ? doc : parentDoc;
+  }
+
   // The task page: its STATE block from the document. A closed page is the freeze's or the pass's.
   taskPlan(page, issue, child, outcome) {
     if (!page) return { decision: 'skip', detail: 'the page could not be read' };
@@ -288,8 +305,10 @@ class RowPainter {
   }
 
   // The programme page: the Queue # column and the order of the rows, every other cell as drawn.
-  numbersPlan(page, parentDoc) {
+  numbersPlan(page, given) {
     if (!page) return { decision: 'skip', detail: 'the page could not be read', mark: true };
+    const parentDoc = this.parentFor(page, given);
+    if (!parentDoc) return holderChanged();
     const found = state.findStateBlock(page.body);
     const block = found.block;
     const ahead = state.pageAhead(state.shownRevisions(page.body), { parent: parentDoc.revision, children: new Map() });
@@ -303,8 +322,12 @@ class RowPainter {
 
   // The programme page: the task's PROGRAMME GRAPH row and its revision, every other row as drawn but for its
   // Queue # and place (redrawRows).
-  rowPlan(page, issue, child, outcome, parentDoc, taskPage, journals) {
+  rowPlan(page, issue, child, given, taskPage, journals) {
     if (!page || !taskPage) return { decision: 'skip', detail: 'a page could not be read', mark: true };
+    const parentDoc = this.parentFor(page, given, issue, child.revision);
+    if (!parentDoc) return holderChanged();
+    const outcome = (parentDoc.outcomes || []).find(entry => entry.issue === issue);
+    if (!outcome) return { decision: 'skip', detail: 'the task has left the catalogue', mark: true };
     const found = state.findStateBlock(page.body);
     const block = found.block;
     const ahead = state.pageAhead(state.shownRevisions(page.body), { parent: parentDoc.revision, children: new Map([[issue, child.revision]]) });
@@ -340,8 +363,10 @@ class RowPainter {
   }
 
   // The programme page's CURRENT block: its attention line and revision.
-  currentPlan(page, parentDoc) {
+  currentPlan(page, given) {
     if (!page) return { decision: 'skip', detail: 'the page could not be read', mark: true };
+    const parentDoc = this.parentFor(page, given);
+    if (!parentDoc) return holderChanged();
     const found = state.findStateBlock(page.body, state.CURRENT_BLOCK_NAME);
     const block = found.block;
     const ahead = state.pageAhead(state.shownRevisions(page.body), { parent: parentDoc.revision, children: new Map() });
@@ -389,10 +414,10 @@ class RowPainter {
       const { plan, page } = result;
       // GitHub refused the page read under a rate limit (readPages): nothing is drawn, and both pages are marked.
       if (this.stopped && !page) { result.outcome = { outcome: 'NOT_DONE', detail: this.stopped }; result.plan = { ...plan, mark: true }; continue; }
-      if (plan.decision !== 'write') { result.outcome = { outcome: 'SKIPPED', detail: plan.detail }; continue; }
+      if (plan.decision !== 'write') { result.outcome = { outcome: plan.decision === 'refuse' ? 'NOT_DRAWN' : 'SKIPPED', detail: plan.detail }; continue; }
       if (sameText(plan.next, page.body)) { result.outcome = { outcome: 'UNCHANGED' }; continue; }
       if (fenced === null) fenced = state.isHolder(this.store.read('parent', parentDoc.parent_issue).doc, this.writer);
-      if (!fenced) { result.outcome = { outcome: 'NOT_DRAWN', detail: 'the parent changed holder after the write; the next pass draws the pages' }; continue; }
+      if (!fenced) { result.outcome = { outcome: 'NOT_DRAWN', detail: holderChanged().detail }; continue; }
       if (this.stopped || !send(result.entry.number, plan.next)) { result.outcome = { outcome: 'NOT_DONE', detail: this.stopped }; plan.mark = true; continue; }
       written.push(result);
     }
@@ -432,6 +457,7 @@ class RowPainter {
         let retry;
         try { retry = base ? result.entry.plan(base) : { decision: 'skip', detail: this.stopped || 'the page could not be read back', mark: true }; }
         catch (error) { if (error.code === 'STALE_WRITER') throw error; retry = { decision: 'skip', detail: error.code || 'error', mark: true }; }
+        if (retry.decision === 'refuse') { result.plan = retry; result.outcome = { outcome: 'NOT_DRAWN', detail: retry.detail }; continue; }
         if (retry.decision === 'write' && sameText(retry.next, page.body)) { result.outcome = { outcome: 'DONE', detail: 'drawn by another writer' }; continue; }
         if (retry.decision === 'write' && (this.stopped || !send(result.entry.number, retry.next))) retry = { ...retry, decision: 'skip', detail: this.stopped };
         if (retry.decision === 'write') {

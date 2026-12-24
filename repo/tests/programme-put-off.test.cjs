@@ -169,7 +169,8 @@ test('row 285: every kind of blocker is read as the sweep reads it, and only one
   const facts = { issue: n => ({ 1: { state: 'open' }, 2: { state: 'closed' }, 3: null })[n], pr: n => ({ 1: { merged: false, closed: false }, 2: { merged: true }, 3: { merged: false, closed: true } })[n],
     version: () => '3.0.0', ownerSince: n => ({ 1: false, 2: true })[n], row: n => ({ 1: { state: 'open' }, 2: { state: 'ticked' }, 3: { state: 'gone' }, 4: { state: 'unsure' } })[n] };
   const compare = (a, b) => Math.sign(Number(a[0]) - Number(b[0]));
-  const problem = (...blockers) => putOffProblem(TASK, recheck(blockers, facts, compare, { issue: TASK, parent: 421 }).entries);
+  const answer = entries => putOffProblem({ code: 'BOARD_ROW_STALE', issue: TASK }, entries, { now: Date.parse('2026-12-20T00:00:00Z') });
+  const problem = (...blockers) => answer(recheck(blockers, facts, compare, { issue: TASK, parent: 421 }).entries);
   for (const text of ['task #1: x', 'task #1 row 5: x', 'pr #1: x', 'toolkit 4.0.0: x', 'owner #1 after 2026-12-20: x']) assert.equal(problem('pr #2: x', text), null, text);
   for (const text of ['task #2: x', 'task #2 row 5: x', 'pr #2: x', 'toolkit 2.0.0: x', 'owner #2 after 2026-12-20: x']) assert.match(problem(text), /is met$/, text);
   for (const text of ['task #3: x', 'task #3 row 5: x', 'pr #3: x']) assert.match(problem(text), /can never be met$/, text);
@@ -177,7 +178,7 @@ test('row 285: every kind of blocker is read as the sweep reads it, and only one
   for (const text of ['task #9: x', 'pr #9: x', 'owner #9 after 2026-12-20: x']) assert.match(problem('pr #2: x', text), /could not be read.*run the command again$/, text);
   assert.match(problem('task #4 row 5: x'), /names nothing a check can read here$/);
   assert.equal(problem(), `#${TASK} lists no blocker`);
-  assert.match(putOffProblem(TASK, null), /could not be read, so nothing was written/);
+  assert.match(answer(null), /could not be read, so nothing was written/);
 });
 
 test('row 285: a refused answer changes nothing, and a task with no stored state lists no blocker, which no new read changes', () => {

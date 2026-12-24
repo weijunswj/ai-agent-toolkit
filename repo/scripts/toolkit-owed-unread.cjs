@@ -34,6 +34,7 @@ const STEPS = Object.freeze({
   quietpoint: () => 'Ask the owner to type `controller takeover` in a new chat once no landing is in flight and no session this chat started is working',
   'owner-line': () => 'Tell the owner yourself, on the Needs you list if it is their step, and file the fault',
   questions: () => 'Keep every question the owner has not answered on the Needs you list by hand, and check that folder can be read and written. A damaged one leaves the list with `question close Q<n> --because "damaged"`, once its question is asked again',
+  steps: () => 'Keep every step of the owner\'s that is not done on the Needs you list by hand, and check that folder can be read and written. A damaged one leaves the list with `step close N<n> --because "damaged"`, once its step is named again; one that is too long is named again in fewer words',
   memory: ({ folder }) => `Do the list now, then check that ${folder} can be written: until it can, the same list comes back at each turn the owner opens`,
   crash: ({ attention }) => `Run ${attention} for the findings and check this chat's sessions yourself; if it stays, file the fault`,
 });
