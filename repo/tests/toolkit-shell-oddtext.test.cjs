@@ -203,6 +203,13 @@ test('everyday commands with the same words in them pass both checks', t => {
   const ctx = context(t);
   assert.deepEqual(EVERYDAY.map(form => [form, held(ctx, form.replaceAll('X', LAUNCH)), closes(form.replaceAll('X', CLOSE))]).filter(([, ...answers]) => answers.some(one => one !== 'pppp')), []);
 });
+// A backslash before a letter is dropped only in a word that reads as one of gh's own. Anywhere else it stands in a Windows path, which names another
+// file without it: a pull request whose text is in C:\... was refused for a file nobody can read. (Only Windows writes such a path here.)
+test('a Windows path keeps its backslashes', t => {
+  const { repo } = context(t); const body = path.join(repo, 'body.md'); fs.writeFileSync(body, 'Plain text.\n');
+  const commands = [`gh pr edit 5 --body-file ${body}`, `gh pr create --title x --body-file ${body}`, `cd ${repo}; gh pr edit 5 --body-file ${body}`, 'cd C:\\repos\\api; gh pr view 5', 'gh pr view 5 > src\\pr'];
+  assert.deepEqual(commands.map(command => [command, closes(command, GUARDS[1])]).filter(([, answer]) => answer !== 'pppp'), []);
+});
 // A PowerShell text with an odd quote bash never sees the end of, whatever cmdlet stands before it, only writes the text in its here-string.
 const CMDLETS = [
   "Get-Item a",

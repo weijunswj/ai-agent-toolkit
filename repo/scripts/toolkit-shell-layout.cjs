@@ -105,6 +105,15 @@ const NAMES_COPROC = /\bcoproc[ \t]+\w+[ \t]+$/;
 // What a comment may stand glued to in a PowerShell expression: a variable, a number, a [type], a closed quote or bracket, an
 // operator. In a command's own words the same # is text, and nothing here says which it is, so `tight` is a reading of its own.
 const BEFORE_TIGHT = /(?:[=+*/%,-]|[\])}"'@](?:\.\w+)*|(?:^|[^\w$.:-])(?:\$[\w:]+|\d[\w.]*)(?:\.\w+)*)$/;
+// Whether the letter escaped at `at` stands in a word that reads as one of gh's own without its escapes (`g\h`, `cl\ose`). In any other word
+// the backslash is kept, since most are a Windows path (`C:\Users\me`), and a path without them is another folder or file.
+const GH_WORDS = /^(?:gh|pr|issues?|api|graphql|repos|pulls|close|create|new|edit|merge|patch|post|put|state|closed|title|body|method|input|field)$/i;
+const MOST_ESCAPED = 16;
+function spellsGhWord(text, at) {
+  const before = /[A-Za-z\\]*$/.exec(text.slice(Math.max(0, at - MOST_ESCAPED), at))[0]; const after = /^[A-Za-z\\]*/.exec(text.slice(at, at + MOST_ESCAPED))[0];
+  return before.length < MOST_ESCAPED && after.length < MOST_ESCAPED && !/[\w.:~$%]/.test(text[at - before.length - 1] || '') && !/[\w.:]/.test(text[at + after.length] || '') && GH_WORDS.test((before + after).replaceAll('\\', ''));
+}
+
 function shellLayout(text, { powershell = false, prose = false, tight = false } = {}, nested = 0) {
   const kept = []; const swaps = new Map(); const values = []; const cuts = []; const comments = []; const frames = []; let unparsed = false; let endless = null; let either = null; let lone = Infinity; let verbatim = -1; let broken = false;
   const singles = powershell ? /['\u2018-\u201b]/ : /'/; const doubles = powershell ? /["\u201c-\u201e]/ : /"/;
@@ -220,7 +229,7 @@ function shellLayout(text, { powershell = false, prose = false, tight = false } 
       if (quote !== 'prose' && KEPT_SEPARATOR.test(next || '')) for (let one = 1; one <= width; one += 1) kept.push(at + one);
       // A line continuation neither starts a word nor ends one.
       if (quote === '$' && next === "'") swaps.set(at, '').set(at + 1, '_');
-      else if (!quote && !powershell && /[A-Za-z]/.test(next || '')) swaps.set(at, '');
+      else if (!quote && !powershell && spellsGhWord(text, at)) swaps.set(at, '');
       glued ||= next !== '\n' && width === 1; fresh = led && !glued; at += width; continue;
     }
     if (quote === '$') { if (char === "'") close(); else if (KEPT_SEPARATOR.test(char)) kept.push(at); continue; }
@@ -415,7 +424,7 @@ function settledText(text, { powershell = false, prose = false, tight = false } 
 // The layouts a launch or a push is read by once more beside the text as written: the shared reader pairs quotes with no
 // ${...}, comment, case pattern or here-string in mind, so what one of these holds may hide the command after it from it
 // (`y=${x%% #*}; claude ...`). PowerShell has two, since a # glued to a variable or a number is a comment in an expression and
-// text in a command's words. Bash's $'...' and $"..." are plain quotes in it, since the reader ends the first at a \' it holds, and a letter it escapes is that letter (`g\h`). A text with none of
+// text in a command's words. Bash's $'...' and $"..." are plain quotes in it, since the reader ends the first at a \' it holds, and a letter it escapes in one of gh's words is that letter (spellsGhWord). A text with none of
 // these reads the same settled, so it is read once.
 const SETTLES = /\$[{'"]|#|@['"]|\bcase\b|\\[A-Za-z]/;
 function settledReadings(text, shell) {
