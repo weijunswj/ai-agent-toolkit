@@ -96,10 +96,13 @@ function* textsRun(texts, shell, read, waits = false) {
       const scripts = new Set(); const commands = read(text, { settled, waits: waits && depth === 0, moves });
       yield { text, commands, outer, scripts };
       if (depth === MOST_PRINTED_DEPTH) continue;
+      // Built once for all the scripts of a reading, and for none where there is none, so many scripts cost no more than their length.
+      let around = null;
       const moved = moves || (commands || []).some(command => command.movesTarget);
       for (const script of [...scripts, ...pipedScripts(commands || []), ...watched(commands || [])]) {
         const key = `${moved} ${script}`; if (seen.has(key)) continue;
-        seen.add(key); queue.push({ text: script, depth: depth + 1, outer: [...outer, ...(commands || [])], moves: moved });
+        around ??= [...outer, ...(commands || [])];
+        seen.add(key); queue.push({ text: script, depth: depth + 1, outer: around, moves: moved });
       }
     }
   }
