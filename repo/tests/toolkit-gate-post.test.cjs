@@ -172,6 +172,142 @@ test('each input that does not hold is refused with its cause, and leaves no fil
   assert.equal(call(pc, 'G2', ['verdict', '--pr', '5', '--typo', 'x']).code, 2);
 });
 
+// A rare Low nobody saw happen is a row only with proof (#1467, INT-TK421-1807), from the report through the hook to
+// the landing read. Red when the writer or the hook lets one through unproved, or an accepted one owes a row.
+const LOW = (id, then = 'row') => `Finding: ${id} kind=rare-untested family=clock then=${then}`;
+const ACCEPT = (id, why = "needs a clock that runs back, which this system's timer cannot do", not = ' not=guard,data,secret') => `Accepted: ${id} kind=rare-untested family=clock file=src/clock.cjs:12${not} why=${why}`;
+const PASS = [`Verdict: PASS ${HEAD} tier=RISKY`, 'Rows #1467: 135'];
+test('a rare untested Low is a row with its proof, or accepted with its reason: the writer, the hook and the landing agree', t => {
+  const pc = computer(t);
+  const land = (body, page = '') => cap.landingReview({ comments: [comment(body)], verdict: g2.verdictFor([comment(body)], HEAD), number: 5, body: 'Refs #1467', issueBody: () => page });
+  const good = verdict(pc, report([...PASS, LOW('L1'), "Proof: L1 input the stored report's section L1", LOW('L2'), 'Proof: L2 guard may let a push through', ACCEPT('L3'), ACCEPT('L4')]));
+  assert.equal(good.code, 0, good.out);
+  assert.deepEqual(good.body.split('\n').slice(3, 12), ['Lows: 2', 'Mediums: 0', LOW('L1'), LOW('L2'), "Proof: L1 input the stored report's section L1", 'Proof: L2 guard may let a push through', 'Accepted Lows: 2', ACCEPT('L3'), ACCEPT('L4')], 'the count and each reason are in the posted verdict');
+  assert.equal(hook(pc, 'G2', good.out.trim().split('\n').at(-1)), null, 'the hook lets the written verdict through, quote marks included');
+  assert.deepEqual([land(good.body).state, land(good.body).unrowed], ['rows', ['L1', 'L2']], 'only the proved ones need a row');
+  assert.equal(land(good.body, '## DONE WHEN\n\n- [ ] **PR 5 G2 L1 and L2 (rare):** x\n').state, 'ready');
+  const only = verdict(pc, report([...PASS, ACCEPT('L1')]));
+  assert.deepEqual([only.code, land(only.body).state], [0, 'ready'], 'an accepted Low holds nothing');
+  assert.deepEqual(rows.newestVerdict([comment(only.body)], { task: 1467, alone: true }).rows.items, [{ id: 135, kind: 'done' }], 'the row ticking reads the comment as before');
+  // Refused by the writer, and by the hook when the same lines are typed by hand; every slip is named in one run.
+  const cases = [
+    ['no proof', [LOW('L1')], /L1 is rare-untested and marked then=row with no proof/],
+    ['a proof that says nothing', [LOW('L1'), 'Proof: L1 input yes'], /a Proof line does not read/],
+    ['a proof for another Low', [LOW('L1'), 'Proof: L2 trace src/clock.cjs:12'], /names no Low[\s\S]*L1 is rare-untested/],
+    ['an accepted Medium', [ACCEPT('M1')], /an Accepted line does not read/],
+    ['an accepted one that happens', [ACCEPT('L1').replace('rare-untested', 'real')], /an Accepted line does not read/],
+    ['an accepted one with a tested fix', [ACCEPT('L1').replace('rare-untested', 'rare-tested')], /an Accepted line does not read/],
+    ['no reason', [ACCEPT('L1', '')], /an Accepted line does not read/],
+    ['no word that it is no guard, data or secret finding', [ACCEPT('L1', undefined, '')], /an Accepted line does not read[\s\S]*never one that may loosen a safety guard, lose data or show a secret/],
+  ];
+  for (const [name, lines, want] of cases) {
+    const got = verdict(pc, report([...PASS, ...lines]));
+    assert.deepEqual([got.code, got.body], [1, null], name);
+    assert.match(got.out, want, name);
+    const file = path.join(pc.dir, 'typed.md');
+    const lows = lines.filter(line => line.startsWith('Finding: L')).length;
+    const accepted = lines.filter(line => line.startsWith('Accepted: ')).length;
+    fs.writeFileSync(file, [PASS[0].replace('Verdict', 'Toolkit-G2'), STAMP.G2, `Lows: ${lows}`, 'Mediums: 0', ...lines, ...(accepted ? [`Accepted Lows: ${accepted}`] : []), '', 'text'].join('\n'));
+    assert.match(hook(pc, 'G2', `gh pr comment 5 --repo o/r --body-file "${file.replace(/\\/g, '/')}"`) || '', want, `${name}, typed by hand`);
+  }
+  for (const [name, lines, want] of [
+    ['one Low both ways', [LOW('L1'), 'Proof: L1 trace src/clock.cjs:12', ACCEPT('L1')], /L1 is listed twice/],
+    ['a wrong count', [ACCEPT('L1'), 'Accepted Lows: 2'], /the report says "Accepted Lows: 2" but lists 1/],
+    ['a commit named as a start', [ACCEPT('L1', 'the review starts from=abcdef0 here')], /makes the verdict unusable at landing/],
+  ]) assert.match(verdict(pc, report([...PASS, ...lines])).out, want, name);
+  assert.match(verdict(pc, report([...PASS, 'Rows: none'], `Why.\n\n${ACCEPT('L1')}`)).out, /"Accepted: L1 [^"]*" stands below the fields/);
+  assert.equal(verdict(pc, report(PASS, 'Accepted: the plan as it stands.\n\nProof: see the report.')).code, 0, 'ordinary words below the fields pass');
+  const slips = verdict(pc, report([...PASS, LOW('L1'), ACCEPT('L2', 'no')])).out;
+  assert.ok(/L1 is rare-untested/.test(slips) && /an Accepted line does not read/.test(slips), slips);
+  for (const part of [/^Proof: <id> /m, /^Accepted: <id> kind=rare-untested /m, /--accepted <file or family>/]) assert.match(call(pc, 'G2', []).out, part, 'the form shows both lines and the search');
+});
+
+// The break list for the lines above: for each place that lets a Low through, passes a line over or takes two things as
+// one, inputs that meet its condition and must still be stopped or shown. [what, header lines, refused when written,
+// refused when posted, the landing's answer, other verdicts on the pull request]. All wrong ones are named in one run.
+const other = (lines, { result = 'FAIL', head = 'b'.repeat(40), who = 'OWNER' } = {}) => ({ ...comment([`Toolkit-G2: ${result} ${head} tier=RISKY`, STAMP.G2, ...lines, '', 'text'].join('\n')), created_at: '2026-12-16T00:00:00Z', author_association: who });
+const NONE = ['Lows: 0', 'Mediums: 0'];
+const ONE = ['Lows: 1', 'Mediums: 0', LOW('L1')];
+const took = (line, count = 1) => [...NONE, `Accepted Lows: ${count}`, line];
+const YES = true; const NO = false;
+const BREAKS = {
+  'review-cap acceptedLow: a Low is let through with no row': [
+    ['no file named', took(ACCEPT('L1').replace('src/clock.cjs:12', 'n/a')), YES, YES, 'invalid'],
+    ['a Medium run into its reason', took(ACCEPT('L1', 'needs a clock that runs back Finding: M1 kind=real family=x')), YES, YES, 'invalid'],
+    ['another Low beside it owes a row', ['Lows: 1', 'Mediums: 0', LOW('L1'), 'Proof: L1 trace src/clock.cjs:12', 'Accepted Lows: 1', ACCEPT('L2')], NO, NO, 'rows'],
+    ['a reason in letters no reader takes', took(ACCEPT('L1', `needs a clock${String.fromCodePoint(0x2014)}one that runs back`)), YES, YES, 'invalid'],
+    ['the reviewer leaves data out', took(ACCEPT('L1').replace('guard,data,secret', 'guard,secret')), YES, YES, 'invalid'],
+  ],
+  'review-cap ACCEPTED_LIKE: a line that is not one is passed over': [
+    ['another word for it', [...NONE, ACCEPT('L1').replace('Accepted:', 'Accept:')], YES, YES, 'invalid'],
+    ['a second one behind a list number', [...took(ACCEPT('L1')), '2. ' + ACCEPT('L2')], YES, YES, 'invalid'],
+    ['bold marks', [...NONE, ACCEPT('L1').replace('Accepted:', '**Accepted:**')], YES, YES, 'invalid'],
+    ['two ids on one line', took(ACCEPT('L1').replace('L1', 'L1, L2')), YES, YES, 'invalid'],
+  ],
+  'review-cap acceptedCount: no count reads as none': [
+    ['no count line', [...NONE, ACCEPT('L1')], NO, YES, 'invalid'],
+    ['a second one the count leaves out', [...took(ACCEPT('L1')), ACCEPT('L2')], YES, YES, 'invalid'],
+    ['two count lines', [...took(ACCEPT('L1')), 'Accepted Lows: 1'], YES, YES, 'invalid'],
+    ['a count that is no number', took(ACCEPT('L1'), 'one'), YES, YES, 'invalid'],
+  ],
+  'review-cap proofProblems and PROOF_LIKE: a Proof line stands, and is passed over at landing': [
+    ['it says there is none', [...ONE, 'Proof: L1 input no failing input was found'], YES, YES, 'rows'],
+    ['a second one behind it that says nothing', [...ONE, 'Proof: L1 trace src/clock.cjs:12', 'Proof: L1 guard none that I know'], YES, YES, 'rows'],
+    ['a second Low has none', ['Lows: 2', 'Mediums: 0', LOW('L1'), LOW('L2'), 'Proof: L1 trace src/clock.cjs:12'], YES, YES, 'rows'],
+    ['a Medium run into it', [...ONE, 'Proof: L1 trace src/clock.cjs:12 Finding: M1 kind=real family=x'], YES, YES, 'rows'],
+    ['its first word is misspelt', [...ONE, 'Prof: L1 trace src/clock.cjs:12'], YES, YES, 'rows'],
+    ['a Medium beside it is still a fix owed', ['Lows: 1', 'Mediums: 1', 'Finding: M1 kind=real family=x', LOW('L1'), 'Proof: L1 trace src/clock.cjs:12'], NO, NO, 'fix'],
+  ],
+  'review-cap landingReview: an accepted Low holds nothing': [
+    ['it was a fix owed', took(ACCEPT('L1')), NO, NO, 'invalid', [other(['Lows: 1', 'Mediums: 0', LOW('L1', 'fix')])]],
+    ['it was a row two rounds back', took(ACCEPT('L1')), NO, NO, 'invalid', [other(ONE), other(NONE, { head: 'c'.repeat(40) })]],
+    ['the same verdict was posted twice, first as a row', took(ACCEPT('L1')), NO, NO, 'invalid', [other(ONE, { result: 'PASS', head: HEAD })]],
+    ['the other verdict has a wrong count', took(ACCEPT('L1')), NO, NO, 'invalid', [other(['Lows: 0', 'Mediums: 0', LOW('L1')])]],
+    ['an earlier row is still open', took(ACCEPT('L2')), NO, NO, 'rows', [other(ONE)]],
+    ['only an outsider listed it', took(ACCEPT('L1')), NO, NO, 'ready', [other(ONE, { who: 'NONE' })]],
+    ['it was accepted, and is seen to happen now', ['Lows: 1', 'Mediums: 0', LOW('L1').replace('rare-untested', 'real')], NO, NO, 'rows', [other(took(ACCEPT('L1')))]],
+  ],
+  // What the shared reader refused before, with the new lines beside it.
+  'review-cap readBlock: every older check still holds beside an accepted Low': [
+    ['no count lines', ['Accepted Lows: 1', ACCEPT('L1')], NO, YES, 'invalid'],
+    ['a Low with no mark', ['Lows: 1', 'Mediums: 0', LOW('L2').replace(' then=row', ''), 'Accepted Lows: 1', ACCEPT('L1')], YES, YES, 'fix'],
+    ['counts with no Finding lines', ['Lows: 1', 'Mediums: 0', 'Accepted Lows: 1', ACCEPT('L1')], YES, YES, 'fix'],
+    ['a Medium the count hides', ['Lows: 0', 'Mediums: 0', 'Finding: M1 kind=real family=x', 'Accepted Lows: 1', ACCEPT('L1')], YES, YES, 'invalid'],
+    ['a kind that does not exist', ['Lows: 1', 'Mediums: 0', LOW('L2').replace('rare-untested', 'minor'), 'Accepted Lows: 1', ACCEPT('L1')], YES, YES, 'invalid'],
+  ],
+};
+test('the break list: what an accepted Low, a Proof line or their absence lets through is stopped or shown at each step', t => {
+  const pc = computer(t);
+  const wrong = [];
+  const file = path.join(pc.dir, 'typed.md');
+  const posted = (lines, command = `gh pr comment 5 --repo o/r --body-file "${file.replace(/\\/g, '/')}"`) => {
+    fs.writeFileSync(file, lines.join('\n'));
+    return route.preToolUse({ transcript_path: pc.log('G2'), cwd: pc.dir, tool_name: 'Bash', tool_input: { command } }, { environment: {}, registry });
+  };
+  const expect = (name, want, got) => { if (want !== got) wrong.push(`${name}: ${got}, not ${want}`); };
+  const top = [PASS[0].replace('Verdict', 'Toolkit-G2'), STAMP.G2];
+  let inputs = 0;
+  for (const [place, cases] of Object.entries(BREAKS)) for (const [what, lines, write, post, land, others = []] of cases) {
+    inputs += 1;
+    const name = `${place}: ${what}`;
+    const body = [...top, ...lines, '', 'text'].join('\n');
+    expect(`${name}, written`, write, verdict(pc, report([...PASS, ...lines])).code !== 0);
+    expect(`${name}, posted`, post, posted([body]) !== null);
+    const comments = [...others, comment(body)];
+    expect(`${name}, landing`, land, cap.landingReview({ comments, verdict: g2.verdictFor(comments, HEAD), number: 5, body: 'Refs #1467', issueBody: () => '## DONE WHEN\n\n- [ ] A row.\n' }).state);
+  }
+  // toolkit-gate-route: a quote mark no longer ends a header read from a file; one typed in the command still does.
+  const quoted = [...took(ACCEPT('L1', 'needs a "backwards" clock')), LOW('L2')];
+  expect('a quote in a file hides the finding after it', true, posted([...top, ...quoted, '', 'text']) !== null);
+  const json = `gh api repos/o/r/issues/5/comments --input "${file.replace(/\\/g, '/')}"`;
+  expect('a quote in a JSON body hides the finding after it', true, posted([JSON.stringify({ body: [...top, ...quoted, '', 'text'].join('\n') })], json) !== null);
+  expect('a quoted reason typed in the command is cut, not taken', true, posted([], `gh pr comment 5 --repo o/r --body "${[...top, ...took(ACCEPT('L1', 'needs a \\"backwards\\" clock'))].join('\\n')}"`) !== null);
+  expect('the command\'s own words behind a typed body are taken as its lines', true, posted([], `gh pr comment 5 --repo o/r --body "${top.join('\\n')}" && echo "${took(ACCEPT('L1')).join('\\n')}"`) !== null);
+  // toolkit-gate-post STRAY: a line below the fields, where nobody would count it.
+  for (const line of [ACCEPT('L1'), ACCEPT('L1').replace('Accepted:', '__Accepted:__'), ACCEPT('M1').replace('Accepted:', '**Accepted:**'), '- Proof: L1 trace src/clock.cjs:12', 'Accepted Lows: 1']) expect(`below the fields: ${line.slice(0, 30)}`, true, verdict(pc, report([...PASS], `Why.\n\n${line}`)).code !== 0);
+  assert.deepEqual(wrong, [], `${wrong.length} wrong over ${inputs + 9} inputs`);
+});
+
 // Red when a saved, unchanged or pushed check is removed, or a git read loses its time limit.
 test('only a report saved, unchanged and on the store\'s remote branch is used', t => {
   const pc = computer(t);

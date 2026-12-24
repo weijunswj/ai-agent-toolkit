@@ -307,7 +307,7 @@
     {
       "file": "repo/CONTROLLER.md",
       "rule": "- [Gates](controller/gates.md)",
-      "rule_sha": "c28e9b3789cf",
+      "rule_sha": "383eb8bffc08",
       "covers": "The pages check fails when this page is missing or its hash is stale.",
       "enforced_by": [
         {
@@ -742,8 +742,8 @@
     {
       "file": "repo/controller/gates.md",
       "rule": "G2 tests scope, execution, security and evidence",
-      "rule_sha": "4f8c1a02ea60",
-      "covers": "The verdict comment's format: the gate post writer builds it from the saved report and names every slip, and the review hook refuses a verdict whose header lacks valid Lows:, Mediums: and Finding: lines, or has a Low with no then=row|fix|text mark. Its rounds are counted per pull request (review-cap.cjs); a round-1 PASS with a Medium or a then=fix Low is a fix owed (FIX_DUE), and one whose Lows are all then=row or then=text lands, like any later one, only once each finding is a tagged task row (a then=text row ticked), in the train finder, the landing sweep and the turn-end owed check. Rating findings and fixing then=text wording stay the reviewer's and controller's judgement.",
+      "rule_sha": "e93f2441b952",
+      "covers": "The verdict comment's format: the gate post writer builds it from the saved report and names every slip, and the review hook refuses a verdict whose header lacks valid Lows:, Mediums: and Finding: lines, or has a Low with no then=row|fix|text mark, a rare-untested then=row Low with no Proof: line, or an Accepted: line of any other shape. Its rounds are counted per pull request (review-cap.cjs); a round-1 PASS with a Medium or a then=fix Low is a fix owed (FIX_DUE), and one whose Lows are all then=row or then=text lands, like any later one, only once each finding is a tagged task row (a then=text row ticked), in the train finder, the landing sweep and the turn-end owed check. Rating findings and fixing then=text wording stay the reviewer's and controller's judgement.",
       "enforced_by": [
         {
           "kind": "script",
@@ -1010,7 +1010,7 @@
     {
       "file": "repo/contracts/agent-rules/gate-rules.md",
       "rule": "**G1 Builder** starts in a fresh session",
-      "rule_sha": "5b262c9ed457",
+      "rule_sha": "729dbe966b9d",
       "instruction_only": {
         "basis": "judgement",
         "why": "Whether a fix is in scope and the builder's own diff self-check happen inside the builder's session; the test runner's default set is the touched tests, but which command a session types is its own; the one-chat-per-pull-request part is mapped on the fresh-contexts rule."
@@ -1056,7 +1056,7 @@
     {
       "file": "repo/contracts/agent-rules/gate-rules.md",
       "rule": "There are no handover packets.",
-      "rule_sha": "29271baa329a",
+      "rule_sha": "0344581d0d45",
       "instruction_only": {
         "basis": "judgement",
         "why": "Keeping work recoverable (pushed branches, current pull requests, posted decisions) is a habit checked by reading; the programme handover command records it but cannot judge it."
@@ -1083,7 +1083,7 @@
     {
       "file": "repo/contracts/agent-rules/gate-rules.md",
       "rule": "**Invariant models:**",
-      "rule_sha": "4a01cf26a8b1",
+      "rule_sha": "a2e44297b43a",
       "instruction_only": {
         "basis": "judgement",
         "why": "Whether a feature needs a written model and closure matrix is a G0 judgement that G2 checks by reading."
@@ -1142,7 +1142,7 @@
     {
       "file": "repo/contracts/agent-rules/gate-rules.md",
       "rule": "**Shipping floor:**",
-      "rule_sha": "8e3fe5ee58a9",
+      "rule_sha": "4a960b76f7ec",
       "instruction_only": {
         "basis": "judgement",
         "why": "Which work is a ship blocker and which is post-ship is a judgement per change."
@@ -1160,7 +1160,7 @@
     {
       "file": "repo/contracts/agent-rules/gate-rules.md",
       "rule": "owed agent UAT starts at once",
-      "rule_sha": "9b479145c630",
+      "rule_sha": "92efeddecd14",
       "covers": "The pull request body pre-flight refuses an OWNER_TEST_NEEDED body without one `Agent UAT: PASSED (<evidence>)` line; starting agent UAT at once, in parallel with the lane, stays the controller's.",
       "enforced_by": [
         {
@@ -1196,7 +1196,7 @@
     {
       "file": "repo/contracts/agent-rules/gate-rules.md",
       "rule": "A new SHA alone does not invalidate UAT",
-      "rule_sha": "b7436f1ad01c",
+      "rule_sha": "5b3f4cd0bb9e",
       "covers": "The programme state records UAT_RETAINED, UAT_PARTIAL_REQUIRED and UAT_FULL_REQUIRED, bound to a head; the impact evidence is the controller's.",
       "enforced_by": [
         {
@@ -1209,8 +1209,8 @@
     {
       "file": "repo/contracts/agent-rules/gate-rules.md",
       "rule": "G2 starts after the working result",
-      "rule_sha": "8938626caec1",
-      "covers": "Lows as rows: the review hook refuses a verdict with a Low that has no then=row|fix|text mark or a Medium that has one, and the landing reads (review-cap.cjs, read by the train finder, the landing sweep and the turn-end owed check) hold a pull request until every round's then=row Lows are task rows and its then=text rows are ticked, also after a fix round, and until round 1's then=fix Lows and Mediums are fixed. Coverage, adversarial depth, rating findings and choosing each Low's mark stay the reviewers' judgement.",
+      "rule_sha": "b99ee1bed440",
+      "covers": "Lows as rows: the review hook refuses a verdict with a Low that has no then=row|fix|text mark, a Medium that has one, a rare-untested then=row Low with no Proof: line, or an Accepted: line that is not a rare-untested Low with a file, a reason and the reviewer's statement that it touches no guard, data or secret, and the landing reads (review-cap.cjs, read by the train finder, the landing sweep and the turn-end owed check) hold a pull request until every round's then=row Lows are task rows and its then=text rows are ticked, also after a fix round, and until round 1's then=fix Lows and Mediums are fixed. Coverage, adversarial depth, rating findings, choosing each Low's mark, whether a proof holds, whether a Low touches a guard, data or a secret, and searching the accepted ones first stay the reviewers' judgement.",
       "enforced_by": [
         {
           "kind": "script",
@@ -1249,7 +1249,7 @@
     {
       "file": "repo/contracts/agent-rules/gate-rules.md",
       "rule": "**Early returns keep the guards:**",
-      "rule_sha": "5617a491b885",
+      "rule_sha": "81d86e0c7de1",
       "instruction_only": {
         "basis": "judgement",
         "why": "Whether an early return skips a generic guard is a code review reading."
@@ -1267,7 +1267,7 @@
     {
       "file": "repo/contracts/agent-rules/gate-rules.md",
       "rule": "After a G2 PASS, a delta G2 runs",
-      "rule_sha": "6e51b01a2bed",
+      "rule_sha": "8878e57c4920",
       "covers": "The train finder boards a pull request only with a PASS for its current head or a scripted carry, so an edit after a PASS needs a new verdict; whether an edit is RISKY or changes reviewed behaviour stays the reviewer's.",
       "enforced_by": [
         {
@@ -1306,7 +1306,7 @@
     {
       "file": "repo/contracts/agent-rules/gate-rules.md",
       "rule": "Correction rechecks use fresh contexts",
-      "rule_sha": "513dba5c4ff9",
+      "rule_sha": "1a056edde3d5",
       "instruction_only": {
         "basis": "judgement",
         "why": "Which reviewers recheck, what a fix reaches and when a family closure record holds are reviewer judgements."
@@ -1324,8 +1324,8 @@
     {
       "file": "repo/contracts/agent-rules/gate-rules.md",
       "rule": "**Round cap:**",
-      "rule_sha": "f50ae7208d4a",
-      "covers": "Counting Toolkit-G2 verdicts per pull request, no fix round from round 2, landing once each finding in the block is a `PR <n> G2 <id>` row on a task the PR names, or an entry the owner parked in its ACCEPTED KNOWN LIMITS section (review-cap.cjs, read by the train finder, the landing sweep and the turn-end owed check), a parked entry closing its task only with the owner's record and a doc line, else held as an open row (programme-child-rows.cjs, read by the sweep's close findings), and the review hook refusing a verdict without its count lines and findings block. Whether a finding is a proved High stays the reviewer's judgement.",
+      "rule_sha": "c27fb512ab7d",
+      "covers": "Counting Toolkit-G2 verdicts per pull request, no fix round from round 2, landing once each Finding: line in the block is a `PR <n> G2 <id>` row on a task the PR names, or an entry the owner parked in its ACCEPTED KNOWN LIMITS section (review-cap.cjs, read by the train finder, the landing sweep and the turn-end owed check), a parked entry closing its task only with the owner's record and a doc line, else held as an open row (programme-child-rows.cjs, read by the sweep's close findings), and the review hook refusing a verdict without its count lines and findings block. Whether a finding is a proved High stays the reviewer's judgement.",
       "enforced_by": [
         {
           "kind": "script",

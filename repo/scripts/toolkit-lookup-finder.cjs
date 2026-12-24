@@ -5,6 +5,7 @@
 // (Lookup). The parts it puts together are passed in.
 
 const { TopicSearch } = require('./toolkit-lookup-index.cjs');
+const { VERDICT, headerLines } = require('../../skills/github-program-reconciler/scripts/g2-verdict.cjs');
 const { DECIDING, RecordSet, firstLine } = require('./toolkit-lookup-records.cjs');
 const { SourceError } = require('./toolkit-lookup-sources.cjs');
 
@@ -139,6 +140,24 @@ class RecordFinder {
       missing: [...(ref.tag && !found.length ? [ref.tag] : []), ...said.filter(tag => !tagged.has(tag))],
       namedBy: [...rows, ...newestFirst(linking)].slice(0, LINKED_SHOWN).map(record => this.#hit(record)),
     };
+  }
+
+  // The Lows reviews accepted with no row on this file or folder, or in this family (every one for `.`), newest first: { accepted: [{ id,
+  // family, file, why, record }], also }. Read from the verdict comments themselves, so nobody keeps a list. The copy
+  // keeps only the start of a long comment, so `also` names each verdict whose header is cut there, to be read whole.
+  accepted(value) {
+    // Loaded only when asked for: the message hook reads this file too.
+    const { acceptedIn } = require('../../skills/github-program-reconciler/scripts/review-cap.cjs');
+    const wanted = value.trim().replaceAll('\\', '/').replace(/^\.(?:\/|$)/, '').replace(/(?:#L[-L\d]+|(?::\d+(?:-\d+)?)+)$/i, '').replace(/\/$/, '').toLowerCase();
+    const whole = /^(?:[a-z]+:)?\//.test(wanted);
+    const under = (inner, outer) => inner === outer || inner.startsWith(`${outer}/`);
+    const fits = ({ family, file }) => { const own = file.replace(/\/$/, '').toLowerCase(); return !wanted || family === wanted || under(own, wanted) || under(wanted, own) || own.endsWith(`/${wanted}`) || (whole && wanted.endsWith(`/${own}`)); };
+    const verdicts = this.#set.all.filter(({ whole: body }) => body && VERDICT.test(body.split(/\r?\n/)[0]));
+    const found = new Map();
+    for (const record of verdicts) for (const low of acceptedIn(record.whole)) if (fits(low)) found.set(`${record.number} ${JSON.stringify(low)}`, { ...low, record });
+    const accepted = [...found.values()].sort((a, b) => (b.record.at || 0) - (a.record.at || 0));
+    const cut = verdicts.filter(({ whole: body }) => headerLines(body).length === body.split(/\r?\n/).length - 1);
+    return { hits: [], accepted, also: [...new Set([...accepted.map(({ record }) => record), ...cut])] };
   }
 
   // The open rows a new or changed decision may have made wrong, and the names in it that have no record.

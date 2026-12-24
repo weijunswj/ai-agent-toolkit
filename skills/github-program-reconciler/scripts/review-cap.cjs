@@ -31,6 +31,25 @@
 // anything but printable ASCII, a count or Finding line of any other shape, a second count line or a block
 // that does not match the counts makes the block invalid. A FAIL carries the same lines.
 //
+// A rare Low nobody saw happen is a row only with proof (#1467, INT-TK421-1807): 51 of one task's 68 rows came
+// from reviews, at least 15 of them never seen to happen, and each cost a build and a review. Two more header
+// lines, outside the counts above:
+//
+//   Proof: <L id> <input|trace|guard|data|secret> <where the proof is, or what is at risk>
+//   Accepted Lows: <n>
+//   Accepted: <L id> kind=rare-untested family=<family> file=<repository path[:line]> not=guard,data,secret why=<the reason>
+//
+// A `rare-untested` Low marked `then=row` needs a Proof line (a failing input, or a real path traced to where it
+// breaks); one that may loosen a safety guard, lose data or show a secret names that instead and needs no proof.
+// Any other is an Accepted line: no row, no hold, its reason in the posted verdict. `not=guard,data,secret` is the
+// reviewer's own statement that it is none of those; in doubt it is a row. A missing or unreadable Proof is refused
+// when the verdict is written and posted (proofProblems: toolkit-gate-post.cjs, toolkit-gate-route.cjs), never at
+// landing, so a verdict posted before the rule keeps its meaning. An Accepted line of any other shape, a count that
+// differs, or an id another verdict listed as a Finding makes the verdict invalid. Copies older than the rule
+// read both lines as nothing, which is what they hold: a mark on the Finding line itself would have made those
+// copies refuse the whole verdict. acceptedIn gives a verdict's accepted Lows to the search a later review runs
+// (toolkit-lookup.cjs --accepted).
+//
 // The round is the verdict's place among the pull request's verdict comments from accounts that can write
 // here, in the order they were first written, with comments of the same first line counted once (a verdict
 // posted twice, or edited, is one round). Then, for the verdict that stands (at the head, or carried over
@@ -76,25 +95,52 @@ const FINDING = /^Finding: ([LM][1-9][0-9]?) kind=(real|rare-tested|rare-unteste
 const FINDING_LIKE = /^[ \t]*finding\b/i;
 const PRINTABLE = /^[\x20-\x7e\t]*$/;
 const LINE_MAX = 400;
+const ACCEPTED_COUNT = /^Accepted Lows: (0|[1-9][0-9]{0,2})[ \t]*$/;
+const ACCEPTED = /^Accepted: (L[1-9][0-9]?) kind=rare-untested family=([a-z0-9-]{1,40}) file=([^\s/\\:~][^\s\\:]*)(:[0-9]+(?:-[0-9]+)?)? not=guard,data,secret why=(.+)$/;
+const PROOF = /^Proof: (L[1-9][0-9]?) (?:input|trace|guard|data|secret) (.+)$/;
+// Any line whose first word starts so, behind list, quote or bold marks too, is held to the shape.
+const ACCEPTED_LIKE = /^[^A-Za-z]*accept/i;
+const PROOF_LIKE = /^[^A-Za-z]*proof/i;
+// A reason or a place in words, not `x`, `n/a` or `not tested`, and with no other line run into it, which nobody would count.
+const says = text => (text.match(/[A-Za-z0-9]{2,}/g) || []).length >= 3 && !/\b(?:Finding|Accepted|Proof): ?[LM][0-9]/i.test(text);
+// A Proof line that says there is none, and a file that is a stand-in for one.
+const NO_PROOF = /^\W*(?:no|none|not|never|nothing|unknown|without)(?=[\s,;:]|$)/i;
+const NO_FILE = /^(?:n\/a|none|unknown|tbd|various|[^A-Za-z0-9]+)$/i;
 const ROW_TAG = new RegExp(`^\\*\\*PR ([1-9][0-9]{0,8}) G2d? (${ID}(?:(?:, | and )${ID})*)(?: \\(|:\\*\\*)`);
 
 // What a verdict's header lines (g2-verdict.cjs headerLines) carry: { ok, lows, mediums, findings:
 // [{ id, kind, family, fix, then }], blockless, problem } (`then` row, fix, text or null). `blockless` is true when the counts read and are not
-// both 0 but no Finding line is there (the shape before the block existed). `ok` is false with `problem`
+// both 0 but no Finding line is there (the shape before the block existed). `accepted` holds the accepted Lows
+// ([{ id, family, file, why }]) and `proofs` the Proof lines as written. `ok` is false with `problem`
 // naming why for anything else that does not read.
 function readBlock(lines) {
-  const out = { ok: false, lows: null, mediums: null, findings: [], blockless: false, problem: null };
+  const out = { ok: false, lows: null, mediums: null, findings: [], accepted: [], proofs: [], blockless: false, problem: null };
+  let acceptedCount = null;
   const fail = problem => ({ ...out, ok: false, problem });
   for (const raw of Array.isArray(lines) ? lines : []) {
     const line = String(raw ?? '');
     if (line.length > LINE_MAX) return fail(`a header line is longer than ${LINE_MAX} characters`);
-    if (!PRINTABLE.test(line)) return fail('a header line holds a character that is not printable ASCII');
+    if (!PRINTABLE.test(line)) return fail(`a header line holds a character that is not printable ASCII: \`${line.slice(0, 80).replace(/[^\x20-\x7e]/g, '?')}\``);
     if (COUNT_LIKE.test(line)) {
       const count = COUNT.exec(line);
       if (!count) return fail(`a count line does not read: \`${line.slice(0, 80)}\` (write \`Lows: <n>\` and \`Mediums: <n>\`)`);
       const key = count[1] === 'Lows' ? 'lows' : 'mediums';
       if (out[key] !== null) return fail(`it has two \`${count[1]}:\` lines`);
       out[key] = Number(count[2]);
+      continue;
+    }
+    if (PROOF_LIKE.test(line)) { out.proofs.push(line); continue; }
+    if (ACCEPTED_LIKE.test(line)) {
+      const count = ACCEPTED_COUNT.exec(line);
+      if (count) {
+        if (acceptedCount !== null) return fail('it has two `Accepted Lows:` lines');
+        acceptedCount = Number(count[1]);
+        continue;
+      }
+      const entry = acceptedLow(line);
+      if (!entry) return fail(`an Accepted line does not read: \`${line.slice(0, 80)}\` (${ACCEPTED_FORMAT})`);
+      if (out.accepted.some(({ id }) => id === entry.id)) return fail(`${entry.id} is accepted twice`);
+      out.accepted.push(entry);
       continue;
     }
     if (FINDING_LIKE.test(line)) {
@@ -109,6 +155,9 @@ function readBlock(lines) {
       out.findings.push({ id, kind, family, fix, then });
     }
   }
+  const both = out.accepted.find(({ id }) => out.findings.some(entry => entry.id === id));
+  if (both) return fail(`${both.id} is both a Finding and accepted: a Low is one or the other`);
+  if ((acceptedCount ?? 0) !== out.accepted.length) return fail(`its \`Accepted Lows:\` count (${acceptedCount ?? 'none'}) and its Accepted lines (${out.accepted.length}) differ`);
   if (out.lows === null || out.mediums === null) return fail(`it has no ${out.lows === null && out.mediums === null ? '`Lows:` and `Mediums:` lines' : out.lows === null ? '`Lows:` line' : '`Mediums:` line'}`);
   const lows = out.findings.filter(entry => entry.id[0] === 'L').length;
   const mediums = out.findings.length - lows;
@@ -118,6 +167,33 @@ function readBlock(lines) {
 }
 
 const FINDING_FORMAT = 'one `Finding: <L|M><1-99> kind=<real|rare-tested|rare-untested> family=<a-z0-9-> [fix=<where>] [then=<row|fix|text>]` line per finding (`then=` on every Low, never on a Medium)';
+
+const ACCEPTED_FORMAT = 'one `Accepted: <L1-99> kind=rare-untested family=<a-z0-9-> file=<repository path> not=guard,data,secret why=<the reason, in words>` line per accepted Low, and `Accepted Lows: <n>`; only a rare-untested Low is accepted, and never one that may loosen a safety guard, lose data or show a secret';
+const PROOF_FORMAT = '`Proof: <L id> <input|trace> <where the failing input or the traced real path is>`, or `Proof: <L id> <guard|data|secret> <what it may loosen, lose or show>`, which needs no proof (in doubt, use it)';
+
+// One Accepted line as { id, family, file, why }, or null when it is not exactly that shape.
+function acceptedLow(line) {
+  const [, id, family, file, , why] = ACCEPTED.exec(line) || [];
+  return id && !file.split('/').includes('..') && !NO_FILE.test(file) && says(why) ? { id, family, file, why: why.trim() } : null;
+}
+
+// Every accepted Low a verdict comment lists ([{ id, family, file, why }]), read line by line whatever the rest of its
+// header says, so one posted by hand with a wrong count is still found again. None for any other comment.
+function acceptedIn(body) {
+  return g2.VERDICT.test(String(body ?? '').split(/\r?\n/)[0]) ? g2.headerLines(body).map(line => acceptedLow(line)).filter(Boolean) : [];
+}
+
+// What a verdict about to be written or posted lacks in proof, in words: each `rare-untested` Low marked `then=row`
+// with no Proof line, and each Proof line that does not read or names no Low of `findings`.
+function proofProblems({ findings, proofs }) {
+  const read = proofs.map(line => { const [, id, text] = PROOF.exec(line) || []; return { line, id: id && says(text) && !NO_PROOF.test(text) ? id : null }; });
+  const lows = findings.filter(({ id }) => id[0] === 'L');
+  const bad = read.filter(({ id }) => !id).map(({ line }) => `a Proof line does not read: \`${line.slice(0, 80)}\` (${PROOF_FORMAT})`);
+  const stray = read.filter(({ id }) => id && !lows.some(low => low.id === id)).map(({ id }) => `the Proof line for ${id} names no Low this verdict lists as a Finding`);
+  const unproved = lows.filter(({ id, kind, then }) => kind === 'rare-untested' && then === 'row' && !read.some(proof => proof.id === id))
+    .map(({ id }) => `${id} is rare-untested and marked then=row with no proof: add ${PROOF_FORMAT}; else accept it with ${ACCEPTED_FORMAT}`);
+  return [...bad, ...stray, ...unproved];
+}
 
 // The findings of a read block that owe the builder's fix in round 1: every Medium, and every Low marked
 // `then=fix` or not marked at all.
@@ -222,10 +298,14 @@ function landingReview({ comments, verdict, number, body, repository = null, iss
   const base = { round, lows: block.lows, mediums: block.mediums, findings: block.findings.map(entry => entry.id), carried, owed: [], unrowed: [], unticked: [], wording: [], tasks: [] };
   const invalid = reason => ({ ...base, state: 'invalid', reason });
   if (!block.ok) return invalid(block.problem);
+  const reused = new Set(earlierFindings(comments, verdict.line).map(found => found[1]));
+  // Any other verdict here counts, one of the same round too: accepting is never a way to drop a listed finding.
+  const listed = new Set(verdictComments(comments).flatMap(entry => entry.header.map(text => FINDING.exec(String(text))?.[1])));
+  const taken = block.accepted.map(({ id }) => id).filter(id => listed.has(id));
+  if (taken.length) return invalid(`${taken.join(', ')} ${taken.length === 1 ? 'was' : 'were'} listed as a Finding by another verdict on this pull request, so what it owes stands: only a new Low, with a new id, is accepted`);
   if (block.lows + block.mediums === 0 && !carried.length) return { ...base, state: 'ready', reason: null };
   if (round < 2 && !rowsDecide(block, round)) return { ...base, owed: fixOwed(block), state: 'fix', reason: null };
   if (block.blockless) return invalid(`a round-${round} verdict with findings needs ${FINDING_FORMAT}`);
-  const reused = new Set(earlierFindings(comments, verdict.line).map(found => found[1]));
   const again = base.findings.filter(id => reused.has(id));
   if (again.length) return invalid(`${again.join(', ')} ${again.length === 1 ? 'was' : 'were'} already used by an earlier verdict on this pull request: a new finding takes a new id (an open one from an earlier round keeps its row and is not listed again)`);
   const tasks = namedTasks(body, { repository });
@@ -272,4 +352,4 @@ function skipText(review, { number, head, verdict = 'PASS' }) {
   return `its ${verdict} for ${at} cannot land: ${review.reason}; the reviewer posts the verdict again with valid count lines and ${FINDING_FORMAT}`;
 }
 
-module.exports = Object.freeze({ FINDING, FINDING_FORMAT, ROW_TAG, readBlock, roundOf, rowTags, taskPageText, tasksToRead, landingReview, skipText });
+module.exports = Object.freeze({ ACCEPTED_FORMAT, FINDING, FINDING_FORMAT, PROOF_FORMAT, ROW_TAG, acceptedIn, proofProblems, readBlock, roundOf, rowTags, taskPageText, tasksToRead, landingReview, skipText });

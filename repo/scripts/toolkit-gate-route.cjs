@@ -71,8 +71,10 @@
 // verdict with no count lines, or findings only in prose, read as clean and boarded a train (PR 1817's
 // PASS, 5 Dec 2026). Every Low's Finding line also says `then=row|fix|text` (#1030 S3, owner pick 2A,
 // INT-TK421-1644): the landing reads an unmarked Low as a fix owed, so a forgotten mark would send a Low
-// back to the builder that the reviewer meant as a row. The same reader the landing uses (readBlock)
-// decides; in a shell command a quote ends the body, so the header is read up to the first quote.
+// back to the builder that the reviewer meant as a row. A rare-untested Low marked then=row also carries
+// its proof, or it is an Accepted line with its reason (#1467, INT-TK421-1807): each unproved row cost a
+// build and a review. The same reader the landing uses (readBlock) decides; a quote ends a body typed in a
+// shell command, so that header is read up to the first quote.
 // Accepted gap, as for the stamp: a body the hook cannot read can carry any header, and the landing read
 // refuses it there.
 
@@ -500,9 +502,9 @@ function inlineBody(rest, cwd) {
   return text;
 }
 
-// One gh command's published body texts: { comment, body, files }, where comment is true for a
+// One gh command's published body texts: { comment, body, texts, read }, where comment is true for a
 // comment post (gh pr|issue comment, or gh api with a body field), body for a pull request body
-// write. Reads (gh api with GET or no body field, gh pr view) publish nothing.
+// write, and `read` holds the texts that came from a file. Reads (gh api with GET or no body field, gh pr view) publish nothing.
 function ghBodies(segment, cwd) {
   // `new` is gh's own alias of `create`, for pull requests and issues.
   const kind = /^gh\s+(?:(pr|issue)\s+(comment|create|new|edit)|(api))\b/.exec(segment);
@@ -522,6 +524,7 @@ function ghBodies(segment, cwd) {
     const file = FILE_VALUE.exec(segment.slice(match.index + match[0].length));
     if (file) files.push(file[1] || file[2] || file[3]);
   }
+  const typed = texts.length;
   for (const file of files) {
     if (file === '-') continue;
     let text = readText(file, cwd);
@@ -530,14 +533,15 @@ function ghBodies(segment, cwd) {
     texts.push(text);
   }
   if (!texts.length) return null;
-  return { comment: api || kind[2] === 'comment', body: kind[1] === 'pr' && kind[2] !== 'comment', texts, segment };
+  return { comment: api || kind[2] === 'comment', body: kind[1] === 'pr' && kind[2] !== 'comment', texts, read: texts.slice(typed), segment };
 }
 
-// The texts a call would publish: { verdict: [comment bodies], body: [pull request body texts] }.
+// The texts a call would publish: { verdict: [comment bodies], read: the ones a shell command takes from a file,
+// body: [pull request body texts] }.
 function publishedTexts(input, cwd) {
   const name = String(input && input.tool_name || '');
   const tool = (input && input.tool_input) || {};
-  const out = { verdict: [], body: [] };
+  const out = { verdict: [], read: new Set(), body: [] };
   if (/github/i.test(name) && typeof tool.body === 'string') {
     if (/(?:add_issue_comment|update_issue_comment|add_reply_to_pull_request_comment)$/.test(name)) out.verdict.push(tool.body);
     if (/(?:create_pull_request|update_pull_request)$/.test(name)) out.body.push(tool.body);
@@ -549,7 +553,7 @@ function publishedTexts(input, cwd) {
   starts.forEach((start, index) => {
     const found = ghBodies(tool.command.slice(start, starts[index + 1] ?? tool.command.length), cwd);
     if (!found) return;
-    if (found.comment) out.verdict.push(...found.texts);
+    if (found.comment) { out.verdict.push(...found.texts); for (const text of found.read) out.read.add(text); }
     // The command and the body file it names are one write: their stamp lines count together.
     if (found.body) out.body.push(found.segment, ...found.texts.filter(text => !found.segment.includes(text)));
   });
@@ -570,8 +574,8 @@ function lineAfterVerdict(text) {
   return next ? next[1].replace(/["'\s]+$/, '') : '';
 }
 
-// Why a verdict's header does not carry the review format, or null. `shell` is true for a shell
-// command's text: its literal \n breaks lines too, and a quote ends the body.
+// Why a verdict's header does not carry the review format, or null. `shell` is true for a body typed in a
+// shell command: its literal \n breaks lines too, and a quote ends the body.
 function blockProblem(text, shell) {
   const header = [];
   for (const raw of String(text).split(shell ? /\r?\n|\\n/ : /\r?\n/).slice(1)) {
@@ -584,8 +588,10 @@ function blockProblem(text, shell) {
   const reviewCap = require(path.join(__dirname, '..', '..', 'skills', 'github-program-reconciler', 'scripts', 'review-cap.cjs'));
   const block = reviewCap.readBlock(header);
   const unmarked = block.ok ? block.findings.filter(entry => entry.id[0] === 'L' && !entry.then).map(entry => entry.id) : [];
-  if (block.ok && !block.blockless && !unmarked.length) return null;
+  const unproved = block.ok ? reviewCap.proofProblems(block) : [];
+  if (block.ok && !block.blockless && !unmarked.length && !unproved.length) return null;
   const why = !block.ok ? block.problem : block.blockless ? `its counts (Lows ${block.lows}, Mediums ${block.mediums}) have no Finding lines`
+    : !unmarked.length ? unproved.join('; ')
     : `${unmarked.join(', ')} ${unmarked.length === 1 ? 'is a Low' : 'are Lows'} with no \`then=\` (row: a row on its task; fix: a real defect in new code, fixed before merge; text: a pull request body or wording fix the controller makes)`;
   return `a Toolkit-G2 verdict's header (the lines before the first blank one) carries \`Lows: <n>\` and \`Mediums: <n>\` lines and ${reviewCap.FINDING_FORMAT}, so the landing read can tell a fix round from rows. This one does not: ${why}.`;
 }
@@ -602,7 +608,7 @@ function stampProblem(input, decision) {
     if (decision.gate && decision.gate !== 'G2') return `a ${decision.gate} session does not post a Toolkit-G2 verdict. A G2 session on the reviewer route does.`;
     if (decision.gate === 'G2' && after !== expected) return `the line after the Toolkit-G2 verdict line must be this session's route stamp, exactly:\n${expected}`;
     if (!decision.gate && !/^Route: UNVERIFIED\b/.test(after)) return `this session is not a declared G2 (no \`Gate: G2\` brief line or launcher mark), so its verdict's next line must be \`Route: UNVERIFIED\`. Only a hooked gate session on its pin can stamp a verified route.`;
-    const block = blockProblem(text, shell);
+    const block = blockProblem(text, shell && !texts.read.has(text));
     if (block) return block;
   }
   if (decision.gate === 'G1' && texts.body.length) {

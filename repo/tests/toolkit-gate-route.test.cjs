@@ -613,6 +613,14 @@ test('M2: a published verdict carries valid count lines and a findings block, or
     ['6a rare-tested with no fix=', verdict(), ['Lows: 1', 'Mediums: 0', F('L1', 'kind=rare-tested family=x')], /rare-tested with no `fix=`/],
     ['6b real with a fix=', verdict(), ['Lows: 1', 'Mediums: 0', F('L1', 'kind=real family=x fix=evidence/g1/fix.md')], /takes no `fix=`/],
     ['7 Finding M1 while Mediums 0', verdict(), ['Lows: 0', 'Mediums: 0', F('M1', 'kind=real family=board-text')], /differ/],
+    // #1467 row 238: a rare-untested Low marked then=row says where its proof is, or is an Accepted line.
+    ['9a rare-untested then=row with no proof', verdict(), ['Lows: 1', 'Mediums: 0', F('L1', 'kind=rare-untested family=x then=row')], /L1 is rare-untested and marked then=row with no proof/],
+    ['9b with its proof', verdict(), ['Lows: 1', 'Mediums: 0', F('L1', 'kind=rare-untested family=x then=row'), 'Proof: L1 trace src/a.cjs:12'], null],
+    ['9c a guard finding needs none', verdict('FAIL'), ['Lows: 1', 'Mediums: 0', F('L1', 'kind=rare-untested family=x then=row'), 'Proof: L1 guard may let a push through'], null],
+    ['9d accepted', verdict(), ['Lows: 0', 'Mediums: 0', 'Accepted Lows: 1', 'Accepted: L1 kind=rare-untested family=x file=src/a.cjs not=guard,data,secret why=needs a clock that runs back'], null],
+    ['9e accepted though it happens', verdict(), ['Lows: 0', 'Mediums: 0', 'Accepted Lows: 1', 'Accepted: L1 kind=real family=x file=src/a.cjs not=guard,data,secret why=needs a clock that runs back'], /an Accepted line does not read/],
+    ['9f accepted with no word on guards, data and secrets', verdict(), ['Lows: 0', 'Mediums: 0', 'Accepted Lows: 1', 'Accepted: L1 kind=rare-untested family=x file=src/a.cjs why=needs a clock that runs back'], /an Accepted line does not read/],
+    ['9g accepted and not counted', verdict(), ['Lows: 0', 'Mediums: 0', 'Accepted: L1 kind=rare-untested family=x file=src/a.cjs not=guard,data,secret why=needs a clock that runs back'], /differ/],
     ['8 FAIL with valid counts and block', verdict('FAIL'), ['Lows: 0', 'Mediums: 1', F('M1', 'kind=real family=board-text')], null],
   ];
   for (const [name, head, lines, want] of rows) {

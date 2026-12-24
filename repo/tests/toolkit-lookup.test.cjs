@@ -163,8 +163,79 @@ test('Toolkit\'s own receipts stay out of a search unless asked for, and a name 
   assert.match((await world.command('--name', 'INT-FX1-2')).text, /^- INT-FX1-2, /m);
 });
 
+// The "accepted, reopen if seen" list (#1467, INT-TK421-1807): read from the verdicts themselves, found by file or family.
+test('a Low a review accepted is found again by its file or family, from the verdicts alone, however long the verdict', async t => {
+  const at = k => `Toolkit-G2: PASS ${String(k).repeat(40)} tier=RISKY\nRoute: UNVERIFIED\nLows: 0\nMediums: 0`;
+  const low = (id, family, file, why = 'needs a clock that runs back') => `Accepted: ${id} kind=rare-untested family=${family} file=${file} not=guard,data,secret why=${why}`;
+  // The copy keeps the first 1,200 characters of a comment: the last line of this header stands past them.
+  const long = [at(3), 'Accepted Lows: 5', ...[1, 2, 3, 4].map(k => low(`L${k}`, 'filler', `src/other-${k}.cjs`, 'plain words '.repeat(22).trim())), low('L5', 'clock', 'src/late.cjs'), '', 'text'].join('\n');
+  const world = worldOf(t, [
+    { id: 1, issue: 7, body: [at(1), 'Accepted Lows: 1', low('L1', 'clock', 'src/deep/clock.cjs:12'), '', 'text'].join('\n') },
+    { id: 2, issue: 8, association: 'NONE', body: [at(2), 'Accepted Lows: 1', low('L9', 'clock', 'src/deep/clock.cjs'), '', 'text'].join('\n') },
+    { id: 3, issue: 9, body: long, created_at: '2026-12-01T00:00:01Z' },
+    { id: 4, issue: 9, body: `A quoted verdict:\n${at(4)}\n${low('L8', 'clock', 'src/deep/clock.cjs')}` },
+  ]);
+  const found = async value => { const { code, text } = await world.command('--accepted', value); assert.equal(code, 0); return { text, ids: [...text.matchAll(/^- PR #(\d+) (L\d+),/gm)].map(([, pr, id]) => `${pr} ${id}`) }; };
+  await found('clock');
+  for (const value of ['src/deep/clock.cjs', 'src\\deep\\clock.cjs', './src/deep/clock.cjs:40', 'src/deep', 'clock.cjs', 'src/deep/clock.cjs/']) assert.deepEqual((await found(value)).ids, ['7 L1'], value);
+  assert.deepEqual((await found('clock')).ids, ['9 L5', '7 L1'], 'newest first, also from past the part the copy keeps');
+  assert.equal((await found('.')).ids.length, 6);
+  const { text } = await found('src/late.cjs');
+  assert.match(text, /^Accepted Lows for src\/late\.cjs, newest first \(checked on GitHub just now\)\./);
+  assert.match(text, /^- PR #9 L5, 1 Dec 2026, 00:00 UTC, family clock, src\/late\.cjs: needs a clock that runs back issues\/9#issuecomment-3$/m);
+  assert.match(text, /If you saw it happen, list it as a `kind=real` Finding/);
+  assert.match((await found('src/none.cjs')).text, /^Looked; no accepted Low found for src\/none\.cjs \(checked on GitHub just now\)\.$/m);
+  // A search GitHub did not answer never says alone that there is nothing.
+  world.down = 'unreadable';
+  assert.match((await found('src/none.cjs')).text, /NOT checked against GitHub since/);
+});
+
+// The break list for the search above: [what, asked for, the lines shown as "<pull request> <id>", what the answer must
+// also say]. A wrong "none" here has a review list the same Low once more, or hides that nobody could look.
+test('the accepted search: it takes no two Lows as one, and never says none when it was asked otherwise or could not look', async t => {
+  const at = k => `Toolkit-G2: PASS ${String(k % 10).repeat(40)} tier=RISKY\nRoute: UNVERIFIED\nLows: 0\nMediums: 0`;
+  const low = (id, file, why = 'needs a clock that runs back', family = 'clock') => `Accepted: ${id} kind=rare-untested family=${family} file=${file} not=guard,data,secret why=${why}`;
+  const said = (id, issue, lines, extra = {}) => ({ id, issue, body: [at(id), `Accepted Lows: ${lines.length}`, ...lines, '', 'text'].join('\n'), ...extra });
+  const world = worldOf(t, [
+    said(1, 7, [low('L1', 'src/a/clock.cjs'), low('L2', 'src/a/clock.cjs')]), said(2, 7, [low('L1', 'src/a/clock.cjs')]), said(3, 7, [low('L1', 'src/a/clock.cjs', 'needs two of them at once')]),
+    said(4, 8, [low('L1', 'src/a/clock.cjs')]), said(5, 9, [low('L1', 'src/b/clock.cjs')]), said(6, 9, [low('L3', 'src/a/clock.cjs.map')]), said(7, 10, [low('L1', 'app', 'needs a very old browser', 'layout')]),
+    { ...said(8, 11, [low('L1', 'src/c.cjs')]), body: `Toolkit-G2: FAIL ${'8'.repeat(40)} tier=LIGHT\n${low('L1', 'src/c.cjs')}` },
+  ]);
+  const wrong = [];
+  const look = async (what, value, ids, says = /checked on GitHub just now/) => {
+    const { text } = await world.command('--accepted', value);
+    const got = [...text.matchAll(/^- PR #(\d+) (L\d+),/gm)].map(([, pr, id]) => `${pr} ${id}`).sort();
+    if (JSON.stringify(got) !== JSON.stringify([...ids].sort()) || !says.test(text)) wrong.push(`${what}: ${got.join(', ') || text.trim()}`);
+  };
+  const A = ['7 L1', '7 L1', '7 L2', '8 L1'];
+  await look('one said again in a later round stands once, with another reason or on another pull request it stands beside it', 'src/a/clock.cjs', A);
+  await look('a line and a column', 'src/a/clock.cjs:12:5', A);
+  await look('a line of a GitHub page', 'src/a/clock.cjs#L12-L20', A);
+  await look('a whole GitHub address', 'https://github.com/o/r/blob/main/src/a/clock.cjs', A);
+  await look('a full path on this computer', 'C:\\work\\repo\\src\\a\\clock.cjs', A);
+  await look('a name two folders share shows both', 'clock.cjs', [...A, '9 L1']);
+  await look('half a name is no file', 'src/a/clock', []);
+  await look('a file in a folder accepted as a whole', 'app/page/deep.tsx', ['10 L1']);
+  await look('one posted by hand with no count is still shown', 'src/c.cjs', ['11 L1']);
+  for (const [what, value] of [['two files', 'src/a/clock.cjs src/b/clock.cjs'], ['two files and a comma', 'src/a/clock.cjs,src/b/clock.cjs'], ['a wildcard', 'src/*'], ['a sentence', 'clock that runs back']]) await look(what, value, [], /^Could not look: --accepted takes one file/);
+  // A verdict edited or deleted since the copy was made, then GitHub silent: never none said alone.
+  world.tick();
+  world.edit('C7', said(7, 10, [low('L1', 'src/new.cjs')]).body);
+  world.remove('C5');
+  await look('one edited since the copy', 'src/new.cjs', ['10 L1']);
+  await look('one deleted since the copy', 'src/b/clock.cjs', []);
+  world.down = 'unreadable';
+  await look('GitHub cannot be read', 'src/b/other.cjs', [], /NOT checked against GitHub since/);
+  // More than one answer holds: the rest are counted, never dropped without a word.
+  const many = worldOf(t, Array.from({ length: 60 }, (_, k) => said(1000 + k, 100 + k, [low('L1', 'src/a.cjs', 'plain words '.repeat(20).trim())])));
+  const { text } = await many.command('--accepted', 'src/a.cjs');
+  const shown = (text.match(/^- PR #/gm) || []).length;
+  if (!(shown > 0 && shown < 60 && text.includes(`${60 - shown} older ones are not shown`))) wrong.push(`many: ${shown} shown`);
+  assert.deepEqual(wrong, [], `${wrong.length} wrong over 17 inputs`);
+});
+
 test('arguments: one question at a time, and a name is a tag in use, a number or a link of this repository', async t => {
-  for (const argv of [[], ['--find'], ['--find', ' '], ['--find', 'a', '--name', '#1'], ['--find', 'a', '--find', 'b'], ['topic'], ['--refresh', '--name', '1']]) assert.equal(parseArgs(argv), null, argv.join(' '));
+  for (const argv of [[], ['--find'], ['--find', ' '], ['--find', 'a', '--name', '#1'], ['--find', 'a', '--find', 'b'], ['topic'], ['--refresh', '--name', '1'], ['--accepted'], ['--accepted', 'a', '--find', 'b']]) assert.equal(parseArgs(argv), null, argv.join(' '));
   assert.ok(parseArgs(['--affected', 'x', '--find', 'y']));
   const world = worldOf(t);
   const ref = text => refOf(text, world.names, 'Example-Owner/example-repo');
