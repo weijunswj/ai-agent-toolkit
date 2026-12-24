@@ -231,6 +231,7 @@ test('a Codex setup helper that refuses is reported in its own words, without th
   const line = '{"ok":false,"reason_code":"binding-changed"}\n';
   for (const [input, ended, wanted] of [
     ['words and the line', { status: 1, stdout: line, stderr: 'FAIL: the marketplace is bound elsewhere\n' }, /auto-refresh failed: FAIL: the marketplace is bound elsewhere`$/m],
+    ['words of two lines', { status: 1, stdout: line, stderr: 'FAIL: first\n  Next: second\n' }, /auto-refresh failed: FAIL: first\s+Next: second/],
     ['no words on the error output', { status: 1, stdout: 'only here\n', stderr: '' }, /auto-refresh failed: only here`$/m],
     ['a helper that did not start', { status: null, stdout: '', stderr: '', error: { message: 'spawn failed', code: 'EACCES' } }, /auto-refresh failed: \S/],
   ]) {

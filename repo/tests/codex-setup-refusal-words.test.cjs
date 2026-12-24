@@ -88,6 +88,11 @@ test('one command is enough when the record names this very folder', () => {
   const words = new CodexSetupRefusal('unfinished-step', { next: 'put-back', named_folder: 'C:\\Toolkit', this_folder: 'c:/toolkit/' }).message;
   assert.equal(words.match(/marketplace add/g).length, 1);
   assert.doesNotMatch(words, /If that folder is gone/);
+  // Folders that only look alike get both commands.
+  for (const named of ['C:\\Toolkit2', 'D:\\Toolkit', 'C:\\Toolkit\\repo', 'C:\\Tool kit', '\\\\server\\Toolkit']) {
+    const both = new CodexSetupRefusal('unfinished-step', { next: 'put-back', named_folder: named, this_folder: 'c:/toolkit/' }).message;
+    assert.ok(both.includes(`add "${named}" --json`) && both.includes('If that folder is gone, add this Toolkit folder instead with `codex plugin marketplace add "c:/toolkit/" --json`'), both);
+  }
 });
 
 test('only a repair setup did itself changes the claim that nothing was changed', () => {

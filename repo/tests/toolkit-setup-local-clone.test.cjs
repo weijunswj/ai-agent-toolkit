@@ -109,8 +109,13 @@ test('a git step that runs out of time is said in plain words, and a failed one 
 
 test('a captured git step gives all of its output, and leaves nothing in the temp folder', (t) => {
   const f = fixture(t);
-  const left = () => fs.readdirSync(os.tmpdir()).filter((name) => name.startsWith('toolkit-setup-git-') && fs.statSync(path.join(os.tmpdir(), name)).birthtimeMs >= started);
-  const started = Date.now();
+  const temp = path.join(path.dirname(f.clone), 'temp');
+  fs.mkdirSync(temp);
+  const names = ['TEMP', 'TMP', 'TMPDIR'];
+  const own = names.map((name) => process.env[name]);
+  t.after(() => names.forEach((name, index) => { if (own[index] === undefined) delete process.env[name]; else process.env[name] = own[index]; }));
+  for (const name of names) process.env[name] = temp;
+  assert.equal(fs.realpathSync(os.tmpdir()), fs.realpathSync(temp));
   const run = (args, options = {}) => core.runCommand('git', 'git', args, { cwd: f.clone, capture: true, quiet: true, ...options });
   fs.writeFileSync(path.join(f.clone, 'big.txt'), 'caf\u00e9 '.repeat(400000));
   const oid = git(f.clone, 'hash-object', '-w', 'big.txt');
@@ -119,7 +124,7 @@ test('a captured git step gives all of its output, and leaves nothing in the tem
   assert.deepEqual([failed.status, failed.stdout], [128, '']);
   assert.match(failed.stderr, /^fatal: Needed a single revision/);
   assert.throws(() => run(['status'], { cwd: path.join(f.clone, 'gone') }), { code: 'ENOENT' });
-  assert.deepEqual(left(), []);
+  assert.deepEqual(fs.readdirSync(temp), []);
 });
 
 // A managed checkout on another branch, one commit behind its local origin's main, with git hooks that log
