@@ -158,7 +158,7 @@ const ROWS = [
   { id: '6 prompt with no record while governed effects hold says so with the rules', event: 'UserPromptSubmit', given: null, bound: false, expect: { record: K.key, context: ['was last read over 24 hours ago', K.text] } },
   { id: '6 prompt with no record, not ENABLED, adds nothing', event: 'UserPromptSubmit', given: null, state: 'DISABLED', expect: { record: null, empty: true } },
   { id: '6 prompt with no record, state could not be checked, adds nothing', event: 'UserPromptSubmit', given: null, state: 'UNAVAILABLE', expect: { record: null, empty: true } },
-  { id: '6 prompt with no record, rules unreadable, adds nothing', event: 'UserPromptSubmit', given: null, copy: null, expect: { record: null, empty: true } },
+  { id: '6 prompt with no record, rules unreadable, names their file and stays owed', event: 'UserPromptSubmit', given: null, copy: null, expect: { record: null, context: ['reading them failed', NOTICE.RULES_FILE] } },
   { id: '6 prompt with no record and no room names the rules file and stays owed', event: 'UserPromptSubmit', given: null, copy: K_LONG, approvalNote: 'a'.repeat(5000), expect: { record: null, context: ['a'.repeat(5000), 'there was no room for them in this message', NOTICE.RULES_FILE], without: [K_LONG.text], within: 10000 } },
   { id: '6 prompt with no record and no room for that line either keeps what was said', event: 'UserPromptSubmit', given: null, copy: K_LONG, approvalNote: 'a'.repeat(9990), expect: { record: null, context: ['a'.repeat(9990)], without: ['Toolkit-governed rules'], within: 10000 } },
   { id: '6 cloud prompt with no record adds nothing', event: 'UserPromptSubmit', given: null, environment: { CLAUDE_CODE_REMOTE: 'true' }, expect: { record: null, empty: true, state: 0 } },
@@ -341,6 +341,82 @@ test('a time limit that is no whole number still reads, and a rules read that fa
     'stale-copy limit: asked twice': ['read, read', 'unread, unread', () => `${notes(30000.25)}, ${notes(29999.75)}`],
     'stale-copy limit: the read cannot start': ['unread', 'unread', () => withNoTemporaryFolder(() => notes(30000.5))],
     'stale-copy limit: just too little time': ['unread', 'unread', () => notes(999.9)],
+  };
+  const answers = {}, expected = {};
+  for (const [name, [answer, , ask]] of Object.entries(rows)) { answers[name] = ask(); expected[name] = answer; }
+  assert.deepEqual(answers, expected);
+});
+
+// The same through the real read: the hook as a command, from a Toolkit copy whose rules file is broken in turn. That
+// read gives nothing for a file it cannot read and never throws, so the stand-in above, which throws, did not show it.
+// Each case: [the right answer, what the code before this change answered, how to ask].
+test('a chat owed the governed rules is told when its Toolkit copy cannot read them, and no other chat is', () => {
+  const base = tmp('same-chat-unread-');
+  const copy = path.join(base, 'toolkit');
+  for (const rel of ['repo/scripts', 'repo/contracts', 'skills', 'package.json']) fs.cpSync(path.join(ROOT, rel), path.join(copy, rel), { recursive: true, filter: source => path.basename(source) !== 'node_modules' });
+  const script = path.join(copy, 'repo', 'scripts', 'toolkit-governance-hook.cjs');
+  const rulesFile = path.join(copy, 'repo', 'contracts', 'agent-rules', 'toolkit-governed-rules.md');
+  const versionFile = path.join(copy, 'repo', 'contracts', 'toolkit-local-bridge', 'version.json');
+  const whole = [rulesFile, versionFile].map(file => [file, fs.readFileSync(file)]);
+  const fine = () => {};
+  const gone = file => () => fs.rmSync(file);
+  const holds = text => () => fs.writeFileSync(rulesFile, text);
+  const folder = () => { fs.rmSync(rulesFile); fs.mkdirSync(rulesFile); };
+  const copied = require(script);
+  const place = (name, setUp) => {
+    const home = path.join(base, `home-${name}`);
+    fs.mkdirSync(home);
+    const repo = support.makeGoverned(path.join(base, `work-${name}`), `unread-${name}`, { home });
+    setUp(repo, home);
+    const env = { ...process.env, HOME: home, USERPROFILE: home, TOOLKIT_GOVERNANCE_OFFLINE: '1' };
+    for (const name of ['CLAUDE_CODE_REMOTE', 'CLAUDE_CODE_ENTRYPOINT', 'CLAUDE_ENV_FILE', 'TOOLKIT_HOST_SESSION', 'TOOLKIT_GATE_ROLE']) delete env[name];
+    return { repo, home, env };
+  };
+  let chats = 0;
+  // One new chat. Each of its messages (or starts) finds the copy whole but for what `broken` does. A start runs as a
+  // command and a message in this process, each with the copy's own modules.
+  const chat = ({ repo, home, env }, ...messages) => {
+    const id = `unread-${chats += 1}`;
+    return messages.map(([broken, source]) => {
+      for (const [file, bytes] of whole) { fs.rmSync(file, { recursive: true, force: true }); fs.writeFileSync(file, bytes); }
+      broken();
+      const event = source ? 'SessionStart' : 'UserPromptSubmit';
+      const input = { cwd: repo, session_id: id, hook_event_name: event, ...(source ? { source } : { prompt: 'x' }) };
+      let text;
+      if (source) {
+        const result = spawnSync(process.execPath, [script, '--event', event], { input: JSON.stringify(input), env, encoding: 'utf8', windowsHide: true, timeout: 60000 });
+        assert.equal(result.status, 0, result.stderr);
+        text = pack.hookContext('claude', event, result);
+      } else text = copied.respond(event, input, { environment: env, userHome: home, registryOptions: { userHome: home, stateDirectory: path.join(home, '.ai-agent-toolkit', 'user-state'), testOnly: true } }).hookSpecificOutput?.additionalContext || '';
+      const rules = text.includes('# Toolkit-Governed Repository Rules');
+      return [
+        rules && 'the rules',
+        !rules && text.includes('these replace any TOOLKIT-GOVERNED-RULES block') && 'empty rules',
+        text.includes(rulesFile) && text.includes('reading them failed') && 'the file\'s name',
+        text.includes('Run `setup toolkit`') && 'the repair',
+        text.includes('adds to the first message') && 'rules to come',
+      ].filter(Boolean).join(', ') || 'nothing';
+    }).join('; ');
+  };
+  const on = place('on', () => {});
+  const off = place('off', (repo, home) => support.recordMerged(repo, { home, text: JSON.stringify({ ...JSON.parse(fs.readFileSync(path.join(repo, '.github', 'toolkit-programme.json'), 'utf8')), governance: 'disabled' }) }));
+  const unchecked = place('unchecked', (repo, home) => fs.rmSync(path.join(home, '.ai-agent-toolkit'), { recursive: true, force: true }));
+  const TOLD = 'the file\'s name, the repair';
+  const rows = {
+    'first message: the file is gone, then back': [`${TOLD}; the rules; nothing`, 'nothing; the rules; nothing', () => chat(on, [gone(rulesFile)], [fine], [fine])],
+    'first message: the file is empty, then back': [`${TOLD}; the rules`, 'empty rules; the rules', () => chat(on, [holds('')], [fine])],
+    'first message: only blank lines in it': [TOLD, 'empty rules', () => chat(on, [holds(' \r\n\n')])],
+    'first message: a folder has its name': [TOLD, 'nothing', () => chat(on, [folder])],
+    'first message: the version file is gone': [TOLD, 'nothing', () => chat(on, [gone(versionFile)])],
+    'chat start: there, then gone at the message': [`rules to come; ${TOLD}`, 'rules to come; nothing', () => chat(on, [fine, 'startup'], [gone(rulesFile)])],
+    'chat start: gone, and at the message': [`the repair; ${TOLD}`, 'the repair; nothing', () => chat(on, [gone(rulesFile), 'startup'], [gone(rulesFile)])],
+    'chat start: empty': ['the repair', 'rules to come', () => chat(on, [holds(''), 'startup'])],
+    'compaction: gone, then back at the message': ['the repair; the rules', 'the repair; the rules', () => chat(on, [gone(rulesFile), 'compact'], [fine])],
+    'compaction: empty': ['the repair', 'empty rules', () => chat(on, [holds(''), 'compact'])],
+    'a chat that has the rules: gone, then back': ['the rules; nothing; nothing', 'the rules; nothing; nothing', () => chat(on, [fine], [gone(rulesFile)], [fine])],
+    'a chat that has the rules: empty, then back': ['the rules; nothing; nothing', 'the rules; empty rules; the rules', () => chat(on, [fine], [holds('')], [fine])],
+    'not owed: governance off': ['nothing; nothing', 'nothing; nothing', () => chat(off, [gone(rulesFile)], [holds('')])],
+    'not owed: a state that could not be checked': ['nothing; nothing', 'nothing; nothing', () => chat(unchecked, [gone(rulesFile)], [holds('')])],
   };
   const answers = {}, expected = {};
   for (const [name, [answer, , ask]] of Object.entries(rows)) { answers[name] = ask(); expected[name] = answer; }

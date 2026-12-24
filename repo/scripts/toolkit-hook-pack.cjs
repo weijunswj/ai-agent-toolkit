@@ -152,7 +152,9 @@ function rowErrors(row) {
   } else if (row.known_bad_on !== undefined || row.lane !== undefined || row.added !== undefined || row.issue !== undefined) errors.push('only a known-bad row has known_bad_on, lane, added or issue');
   if (row.fault !== undefined) {
     if (!FAULTS.includes(row.fault?.type)) errors.push(`fault.type must be one of ${FAULTS.join(', ')}`);
-    else if (['remove-file', 'throw-module', 'empty-module', 'stall-module'].includes(row.fault.type) && (typeof row.fault.file !== 'string' || !/^repo\/scripts\/[A-Za-z0-9._-]+$/.test(row.fault.file))) errors.push('this fault names a file under repo/scripts');
+    else if (['remove-file', 'empty-module'].includes(row.fault.type)) {
+      if (typeof row.fault.file !== 'string' || !/^repo\/(?:scripts|contracts\/[a-z-]+)\/[A-Za-z0-9._-]+$/.test(row.fault.file)) errors.push('this fault names a file under repo/scripts or in a folder of repo/contracts');
+    } else if (['throw-module', 'stall-module'].includes(row.fault.type) && (typeof row.fault.file !== 'string' || !/^repo\/scripts\/[A-Za-z0-9._-]+$/.test(row.fault.file))) errors.push('this fault names a file under repo/scripts');
   }
   errors.push(...fixtureErrors(row.fixture));
   if (row.steps !== undefined) {

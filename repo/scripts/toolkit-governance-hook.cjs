@@ -521,15 +521,15 @@ function firstRules(input, gate, options, room, states) {
   const { performance } = require('node:perf_hooks');
   let read;
   try { read = whileReading(options.environment || process.env, () => gate.governedRulesCopy(), { timeoutMs: Math.max(0, options.deadline - performance.now() - ANSWER_MS) }); } catch { read = { failed: true }; }
-  // Rules this copy cannot read: the session start says so, with the repair.
-  if (read.steady && !read.value) return null;
+  // The read gives null, and throws nothing, for rules this copy cannot read.
+  if (read.steady && !read.value) read = { failed: true };
   const text = read.steady ? gate.rulesText(state, read.value) : '';
   if (read.steady && Buffer.byteLength(text, 'utf8') <= room) {
     options.afterAnswer.push(() => sessionRules(options).record(gate.sessionIdOf(input), read.value.key));
     return text;
   }
   const why = read.failed ? 'reading them failed' : read.steady ? 'there was no room for them in this message' : "an update was still writing Toolkit's files";
-  const line = `Toolkit governance: ENABLED for this repository, but the Toolkit-governed rules could not be added here (${why}). Read ${require('./toolkit-governance-unavailable.cjs').RULES_FILE} now and follow it.`;
+  const line = `Toolkit governance: ENABLED for this repository, but the Toolkit-governed rules could not be added here (${why}). Read ${require('./toolkit-governance-unavailable.cjs').RULES_FILE} now and follow it.${read.failed ? ' If you cannot read it either, hold programme records, gate admission and finality. Run `setup toolkit` to repair the plugin.' : ''}`;
   return Buffer.byteLength(line, 'utf8') <= room ? line : null;
 }
 
