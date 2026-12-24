@@ -68,8 +68,8 @@ test('red-first: a job is listed only where the repository holds its workflow fi
   const guide = jobs().buildCloudJobsGuide({ root: ROOT });
   const listed = (held, findings = []) => jobs().guideLines({ ...guide, held }, findings).filter(line => line.startsWith('- '));
   assert.deepEqual(listed([SWEEP, GATE]).map(line => line.split(':')[0]), ['- programme-sweep'], 'a repository with no shard copy is not told that one runs');
-  assert.deepEqual(listed([SHARDS, GATE]).map(line => line.split(':')[0]), ['- shard-timings'], 'a sweep that lacks its own file does not run');
-  assert.deepEqual(listed([SWEEP]), [], 'nor does one whose gate is missing: nothing starts it hourly');
+  assert.match(listed([SHARDS, GATE])[1], new RegExp('^- programme-sweep: does not run here, because .*sweep[.]yml is not on the default branch$'), 'a sweep that lacks its own file does not run');
+  assert.deepEqual(listed([SWEEP]), [`- programme-sweep: does not run here, because ${GATE} is not on the default branch`], 'nor does one whose gate is missing: nothing starts it hourly');
   assert.match(listed([SWEEP, GATE], [{ message: `${GATE} is not a Toolkit copy, so nothing starts the sweep.` }])[0], /; first see what is said above of \.github\/workflows\/toolkit-programme-sweep-gate\.yml$/);
   assert.doesNotMatch(listed([SWEEP, GATE], [{ message: `${SHARDS} is a retired Toolkit file` }])[0], /first see/);
   for (const [held, said] of [[[], /None of Toolkit's scheduled jobs has its workflow files on the default branch, so none runs here\./], [null, /could not be read, so no job is listed as running here/]]) {

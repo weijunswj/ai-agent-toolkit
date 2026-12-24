@@ -123,6 +123,10 @@ const STARTS = [
       fx.takeovers(list => { list.at(-1).steps = { ...Object.fromEntries(['numbers', ...HAND.split(',')].map(id => [id, good])), sweep: mark }; });
       return start(fx, () => fx.assign('G1', 'g1-new'));
     }]),
+  ...[['a skip whose reason is the next flag', ['--skip', 'land', '--reason']], ['a skip of the hand-kept numbers beside a real one', ['--skip', 'land,numbers', '--reason', 'none left']], ['a skip of nothing', ['--skip', '', '--reason', 'none left']], ['a skip in capitals', ['--skip', 'LAND', '--reason', 'none left']]]
+    .map(([label, argv]) => ['a skip settles its step', label, () => { const fx = taken(); fx.steps('--done', HAND.replace(',land', '')); fx.steps(...argv); return start(fx, () => fx.assign('G1', 'g1-new')); }]),
+  ...[['the private part patched to a word', { private: 'done' }], ['the private part patched to a list', { private: [] }], ['the epoch patched past the claim', { fence: { epoch: 9 } }], ['the list patched beside a plain change', { next_action: 'x', private: { takeovers: null } }]]
+    .map(([label, patch]) => ['only a mark changes the list', label, () => { const fx = taken(); const file = path.join(temporary(), 'patch.json'); fs.writeFileSync(file, JSON.stringify(patch)); const run = fx.run(['update-parent', '--patch', file, '--controller', '--session', NEW]); assert.notEqual(run.error?.code, 'USAGE', run.error?.message); return start(fx, () => fx.assign('G1', 'g1-new')); }]),
   ['the last mark says done', 'a task with no number filed beside the marks', () => { const fx = taken(); fx.github.addIssue(599, { parent: 421 }); fx.steps('--done', HAND); return start(fx, () => fx.assign('G1', 'g1-new')); }],
   ['the last mark says done', 'every step but one, twice', () => { const fx = taken(); fx.steps('--done', HAND.replace(',land', '')); fx.steps('--done', HAND.replace(',land', '')); return start(fx, () => fx.assign('G1', 'g1-new')); }],
   ['the last mark says done', 'a known step beside an unknown one', () => { const fx = taken(); fx.steps('--done', `${HAND},nothing`); return start(fx, () => fx.assign('G1', 'g1-new')); }],
@@ -151,6 +155,18 @@ const TEXTS = [
   ['attention reads clear', 'a claim whose epoch is damaged', () => { const fx = taken(); fx.takeovers(list => { list.at(-1).from_epoch = null; }); return /^Attention: takeover claimed, not done yet \(/.test(fx.run(['attention']).result); }, true],
 ];
 for (const [place, input, run, right] of TEXTS) test(`${place}: ${input}`, () => assert.equal(run(), right));
+
+// ---- the cloud jobs of the governance check: with these files on the default branch, is what is said right? ------------
+
+const JOBS = require(path.join(ROOT, 'repo', 'scripts', 'toolkit-cloud-jobs.cjs'));
+const WORKFLOW = name => `.github/workflows/toolkit-${name}.yml`;
+const jobLines = (held, findings = []) => JOBS.guideLines({ ...JOBS.buildCloudJobsGuide({ root: ROOT }), held }, findings).join('\n');
+for (const [input, held, findings, right] of [
+  ['the sweep without its gate', [WORKFLOW('programme-sweep')], [], /^- programme-sweep: does not run here, because .*sweep-gate\.yml is not/m],
+  ['the gate without the sweep, behind a whole job', [WORKFLOW('shard-timings'), WORKFLOW('programme-sweep-gate')], [], /^- programme-sweep: does not run here, because .*sweep\.yml is not/m],
+  ['a second file whose finding is not the first one listed', [WORKFLOW('programme-sweep'), WORKFLOW('programme-sweep-gate')], [{ message: 'other' }, { message: `${WORKFLOW('programme-sweep')} was changed by hand` }], /^- programme-sweep: .*first see what is said above of .*sweep\.yml$/m],
+  ['the files were not read', null, [], /could not be read, so no job is listed/],
+]) test(`a job that is not here is left out: ${input} is shown`, () => assert.match(jobLines(held, findings), right));
 
 // ---- the turn end and the note after a compaction ------------------------------------------------------
 
@@ -197,6 +213,19 @@ const TURNS = [
   ['nothing is owed after a compaction', 'a list that cannot be read', fx => compacted(fx.keep('[]').claim()), {}],
   ['nothing is owed after a compaction', 'one step left', fx => compacted(fx.claim()), { open: ['land'] }],
 ];
+// The list this computer keeps, written over what it kept before: the open steps read back, or what the write answered.
+function rewritten(fx, { epoch, revision, open }, spoil = () => {}) {
+  spoil(cache.cacheFile(fx.repository, { home: fx.home }).replace(/\.json$/, '.takeover'));
+  const told = cache.writeTakeover?.(fx.repository, { fence: { epoch }, revision }, { epoch, kept: 'kept', open, holder: sessionHash('desk-controller-8') }, iso(NOW), { home: fx.home });
+  return told === true ? cache.readTakeover(fx.repository, { home: fx.home }).open?.join(',') : `told ${told}`;
+}
+for (const [input, given, spoil, right] of [
+  ['a new claim at a lower revision', { epoch: 3, revision: 1, open: ['land'] }, undefined, 'land'],
+  ['a mark after a mark, by another name', { epoch: 2, revision: 6, open: ['table'] }, undefined, 'table'],
+  ['a kept list that cannot be read', { epoch: 1, revision: 1, open: ['land'] }, file => fs.writeFileSync(file, '{'), 'land'],
+  ['a folder where the file goes', { epoch: 3, revision: 9, open: ['land'] }, file => { fs.rmSync(file); fs.mkdirSync(file); fs.writeFileSync(path.join(file, 'x'), ''); }, 'told false'],
+]) test(`an older list is not kept over a newer one: ${input}`, t => assert.equal(rewritten(chat(t), given, spoil), right));
+
 // The real session start after a compaction, with this chat's transcript.
 function compacted(fx) {
   fx.writeTranscript().net([]);

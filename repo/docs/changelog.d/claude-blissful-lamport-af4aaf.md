@@ -11,4 +11,4 @@
 
 ### Fixed
 
-- **The governance check lists only cloud jobs that are here.** A scheduled job is listed only when its workflow files are on the default branch, and one whose copy has a finding says so.
+- **The governance check lists only cloud jobs that are here.** A scheduled job is listed only when its workflow files are on the default branch, and one whose copy has a finding says so. A job with only part of its files there is named as not running.

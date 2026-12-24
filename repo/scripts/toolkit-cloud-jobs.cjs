@@ -107,7 +107,10 @@ function guideLines(guide, findings) {
   if (guide.held === null) return [...lines, 'Which of its workflow files this repository holds could not be read, so no job is listed as running here; run toolkit-governance.cjs status online, then check again.'];
   const files = job => [job.workflow, ...(job.schedule.workflow ? [job.schedule.workflow] : [])];
   const here = guide.jobs.filter(job => files(job).every(file => guide.held.includes(file)));
-  if (!here.length) return [...lines, "None of Toolkit's scheduled jobs has its workflow files on the default branch, so none runs here."];
+  // A job with only part of its files here does not run, and is named: a broken copy never reads as none.
+  const partly = guide.jobs.filter(job => !here.includes(job) && files(job).some(file => guide.held.includes(file)))
+    .map(job => `- ${job.id}: does not run here, because ${files(job).filter(file => !guide.held.includes(file)).join(' and ')} is not on the default branch`);
+  if (!here.length) return partly.length ? [...lines, ...partly] : [...lines, "None of Toolkit's scheduled jobs has its workflow files on the default branch, so none runs here."];
   for (const job of here) {
     const named = files(job).filter(file => findings.some(entry => entry.message.startsWith(`${file} `)));
     const runs = job.schedule.workflow ? `${job.workflow}, started by ${job.schedule.workflow}` : job.workflow;
@@ -117,7 +120,7 @@ function guideLines(guide, findings) {
       lines.push(`  ${roles[token.repository]} token: ${Object.entries(tokenPermissions(token)).map(([name, level]) => governanceApp.permissionLabel(name, level)).join(', ')}`);
     }
   }
-  lines.push('Each job narrows its tokens to these; the App itself has the permissions its setup steps list.', `Never grant: ${guide.never_granted.join(', ')}.`);
+  lines.push(...partly, 'Each job narrows its tokens to these; the App itself has the permissions its setup steps list.', `Never grant: ${guide.never_granted.join(', ')}.`);
   return lines;
 }
 
