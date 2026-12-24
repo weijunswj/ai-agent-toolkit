@@ -150,7 +150,8 @@ test('a lock is taken only when the program that took it is gone', async (t) => 
   row('no usable number', 'an old half-written lock beside a live session\'s displaced one', LIVE, LIVE, () => take(hubWith([['update.lock', '{', HOUR], [EVIDENCE, live, 0]])));
   row('no usable number', 'an old lock naming none, with a live session\'s recovery record', LIVE, LIVE, () => take(hubWith([['update.lock', { ...left, pid: -1 }, HOUR], ['update.lock.recovery', live, 0]])));
   row('no usable number', 'a new half-written lock', UNKNOWN, UNKNOWN, () => take(hubWith([['update.lock', '{', 0]])));
-  row('may not be signalled', 'an old lock whose program cannot be asked about', UNPROVEN, UNKNOWN, () => take(hubWith([['update.lock', unreadable({ ...left, pid: PROTECTED_PID }), HOUR]])));
+  // An administrator may read when even Windows' own System started, so this row takes that away for every account.
+  row('may not be signalled', 'an old lock whose program cannot be asked about', UNPROVEN, UNKNOWN, () => withoutStartTimes(() => take(hubWith([['update.lock', unreadable({ ...left, pid: PROTECTED_PID }), HOUR]]))));
 
   // A caller whose work cannot outlast ten minutes (the governance read) still takes any older lock.
   row('overdue', 'a crashed session\'s', 'taken', 'taken', () => take(hubWith([['update.lock', left, HOUR]]), { overdueAfterMs: 10 * MINUTE }));
