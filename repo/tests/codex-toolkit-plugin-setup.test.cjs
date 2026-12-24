@@ -10,6 +10,7 @@ const test = require('node:test');
 const repoRoot = path.resolve(__dirname, '..', '..');
 const setup = require('../scripts/setup-codex-toolkit-plugin.cjs');
 const { controllerFiles } = require('./support/controller-text.cjs');
+const { filesLoadedBy } = require('./support/loaded-files.cjs');
 const {
   FAKE_CONFIG_PREFIX, PLUGIN_ADD_CALL, PLUGIN_REMOVE_CALL, bindingScenario, copyPackageFingerprint, describeRun, runSetupVerify, runSetupWrite, tmpRoot,
   treeDigest, writeFakeCodex, writeInstalledCache, writeJson, writeOldMarketplace
@@ -653,6 +654,13 @@ test('Codex cache fingerprints include every new installed setup dependency and 
   }
 });
 
+// A copy that misses one of these files, or holds an old one, would otherwise count as current and then not load.
+test('every file the Codex plugin helper loads is one the installed copy is compared by', () => {
+  const loaded = filesLoadedBy('repo/scripts/setup-codex-toolkit-plugin.cjs');
+  assert.ok(loaded.includes('repo/scripts/codex-app-server.cjs'), 'a file that a loaded file loads counts too');
+  assert.deepEqual(loaded.filter((file) => !setup.CACHE_FINGERPRINT_PATHS.includes(file)), []);
+});
+
 test('Codex Toolkit --write human output reports the changed hook with JSON-aligned pending review state', () => {
   const jsonHome = tmpRoot();
   const jsonResult = runSetupWrite(jsonHome, writeFakeCodex(jsonHome));
@@ -833,10 +841,10 @@ test('rebind authority naming a different current source fails before any effect
   assertNoEffects(scenario, scenario.run(['--rebind-marketplace-from', wrongRoot]), /does not match the current marketplace source/i);
 });
 
-test('rebind refuses when the current source cannot serve as a rollback target', () => {
-  const missingOldRoot = path.join(tmpRoot(), 'deleted-checkout');
-  const scenario = bindingScenario({ installed: true, installedVersion: '2.10.12', marketplaceRoot: missingOldRoot });
-  assertNoEffects(scenario, scenario.run(['--rebind-marketplace-from', missingOldRoot]), /rollback target/i);
+test('rebind refuses when the current source is there but cannot take the marketplace back', () => {
+  const emptyOldRoot = tmpRoot();
+  const scenario = bindingScenario({ installed: true, installedVersion: '2.10.12', marketplaceRoot: emptyOldRoot });
+  assertNoEffects(scenario, scenario.run(['--rebind-marketplace-from', emptyOldRoot]), /holds no Toolkit copy that setup could go back to/i);
 });
 
 test('rebind authority is rejected when the marketplace is already bound or absent', () => {
@@ -1062,7 +1070,7 @@ for (const [label, options] of [
     const result = scenario.run();
     assertNoEffects(scenario, result, ORPHANED_STATE);
     assert.match(result.stderr, /No marketplace, plugin or cache changes were made/i);
-    assert.match(result.stderr, /codex plugin marketplace add <previous-source>/);
+    assert.match(result.stderr, new RegExp(`put the marketplace back with \`codex plugin marketplace add "${escapeForRegex(repoRoot)}" --json\``));
   });
 }
 

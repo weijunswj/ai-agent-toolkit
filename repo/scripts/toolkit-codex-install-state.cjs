@@ -22,6 +22,7 @@ const fs = require('node:fs');
 const path = require('node:path');
 const crypto = require('node:crypto');
 const plugin = require('./setup-codex-toolkit-plugin.cjs');
+const toml = require('./codex-toml-sections.cjs');
 
 const SEMVER = /^\d+\.\d+\.\d+$/;
 const HASH = /^sha256:[a-f0-9]{64}$/;
@@ -129,8 +130,8 @@ function readToolkitHookStates(configText, cacheRoot) {
   try { fingerprint = pluginBundleFingerprint(cacheRoot); } catch { /* Unknown must not become on. */ }
   const entries = expected.map((hook) => {
     const key = escapeRegex(hook.key);
-    const section = plugin.findTomlSection(configText, new RegExp(`^hooks\\.state\\.(?:"${key}"|'${key}')$`));
-    const values = section === null ? {} : plugin.parseTomlSectionValues(section);
+    const section = toml.findTomlSection(configText, new RegExp(`^hooks\\.state\\.(?:"${key}"|'${key}')$`));
+    const values = section === null ? {} : toml.parseTomlSectionValues(section);
     const state = String(values.enabled || '').toLowerCase() === 'false' ? 'off'
       : !values.trusted_hash ? 'not-reviewed'
         : !fingerprint || !HASH.test(values.trusted_hash) || !HASH.test(values.trusted_content_hash || '') ? 'unverified'
@@ -237,7 +238,7 @@ class CodexToolkitInstall {
     const pluginState = config === 'unreadable' ? 'unknown'
       : { enabled: 'on', disabled: 'off' }[plugin.inspectConfiguredPluginState(configText, plugin.pluginId()).status] || 'unknown';
     const marketplace = config === 'read' ? plugin.localMarketplaceSection(configText) : null;
-    const marketplaceValues = marketplace === null ? {} : plugin.parseTomlSectionValues(marketplace);
+    const marketplaceValues = marketplace === null ? {} : toml.parseTomlSectionValues(marketplace);
     let journalPending = false;
     try { journalPending = Boolean(new plugin.CodexSetupJournal(this.#codexHome).unresolved()); } catch { journalPending = true; }
     let cacheFresh = null;
