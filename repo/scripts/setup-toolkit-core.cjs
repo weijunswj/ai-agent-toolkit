@@ -3719,7 +3719,7 @@ function printSetupChecklist(plan) {
   console.log('');
   console.log(`Host: ${plan.host}`);
   console.log('Managed checkout path: <managed-toolkit-checkout>');
-  console.log(`Managed checkout branch: ${plan.managed_source.branch}`);
+  say.log(`Managed checkout branch: ${plan.managed_source.branch}`);
   console.log(`Managed checkout remote: ${plan.managed_source.remote}`);
   console.log('');
   console.log('Preferences selected up front:');
@@ -3730,7 +3730,7 @@ function printSetupChecklist(plan) {
 
 function printPlan(plan, asJson) {
   if (asJson) {
-    console.log(JSON.stringify(plan, null, 2));
+    say.json(plan);
     return;
   }
   if (plan.question_bank.length) {
@@ -3740,7 +3740,7 @@ function printPlan(plan, asJson) {
   for (const step of plan.steps) {
     console.log('');
     console.log(`${step.id}: ${step.title}`);
-    for (const command of step.commands || []) console.log(`  ${command}`);
+    for (const command of step.commands || []) say.log(`  ${command}`);
   }
 }
 
@@ -3835,7 +3835,7 @@ function printFinalSummary({ args, current, managed, localClone, nativeCache, de
   console.log('## Managed main checkout');
   console.log('Managed checkout path: <managed-toolkit-checkout>');
   console.log('Managed checkout default path: %USERPROFILE%\\.ai-agent-toolkit\\source\\ai-agent-toolkit');
-  console.log(`Managed checkout branch: ${args.repoBranch}`);
+  say.log(`Managed checkout branch: ${args.repoBranch}`);
   console.log(`Managed checkout remote: ${hideSecrets(unknown(managed.remote || args.repoRemote))}`);
   console.log(`Managed checkout commit before: ${unknown(managed.commit_before || current?.managed?.commit)}`);
   console.log(`Managed checkout commit after: ${unknown(managed.commit_after || managed.commit)}`);
@@ -3910,7 +3910,7 @@ function printFinalSummary({ args, current, managed, localClone, nativeCache, de
   for (const line of permissionsSummaryLines(args.host)) console.log(line);
   if (n8nSkills) console.log(`Official n8n skills: ${n8nSkills}\n`);
   if (antigravitySkills) console.log(`Toolkit skills in Antigravity: ${antigravitySkills}\n`);
-  if (localClone) console.log(`Your local Toolkit clone: ${localCloneSummary(localClone)}\n`);
+  if (localClone) say.log(`Your local Toolkit clone: ${localCloneSummary(localClone)}\n`);
   // Each host's summary reports only its own native plugin.
   if (args.host === 'codex') {
     console.log('## Codex native plugin');
@@ -4077,7 +4077,7 @@ class ToolkitSetupExecution {
   #announcePlan() {
     printSetupChecklist(setupPlan(this.#args));
     const warning = activeToolkitWarning(this.#args);
-    if (warning) console.warn(`WARNING: ${warning}`);
+    if (warning) say.warn(`WARNING: ${warning}`);
   }
 
   async execute() {

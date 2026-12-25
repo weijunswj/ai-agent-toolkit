@@ -3,7 +3,8 @@
 // No password or token shows in setup's own text, however it is written. Each value here is made up.
 // The rows are a break list: per place where the hiding code stops, skips or lets something through, inputs that meet
 // its condition and must still be hidden. place: that rule. main: what the code before it did with the same text,
-// 'shown' (a part of the value stayed), 'too much' (it also hid what is no secret), or 'right'.
+// 'shown' (a part of the value stayed), 'too much' (it also hid what is no secret), 'less' (the value alone, without the
+// address round it), or 'right'.
 
 const test = require('node:test');
 const assert = require('node:assert/strict');
@@ -210,6 +211,107 @@ const FORMS = {
     ["it's token=hunter2' next", "it's token=<hidden> next", 'right'],
     ['echo "token=ze"hunter2"" next', 'echo "token=<hidden>" next', 'too much'],
   ],
+  // A path reader keeps one slash of "https://", on Windows a backslash, and JSON doubles that. Main knew two "/" only.
+  'an address with more or fewer slashes after its scheme, of either kind': [
+    ['/a/https:/me:hunter2@example.test/x.git', '/a/https:/<hidden>@example.test/x.git', 'shown'],
+    [raw`C:\a\https:\me:hunter2@example.test\x.git`, raw`C:\a\https:\<hidden>@example.test\x.git`, 'shown'],
+    [raw`"C:\\a\\https:\\me:hunter2@example.test\\x.git" --hub "C:\\b"`, raw`"C:\\a\\https:\\<hidden>@example.test\\x.git" --hub "C:\\b"`, 'shown'],
+    [raw`"C:\\\\a\\\\https:\\\\hunter2@example.test\\\\x"`, raw`"C:\\\\a\\\\https:\\\\<hidden>@example.test\\\\x"`, 'shown'],
+    ['https:///me:hunter2@example.test/x https:////swordfish@example.test/y', 'https:///<hidden>@example.test/x https:////<hidden>@example.test/y', 'shown'],
+    [raw`https:/\me:hunter2@example.test/x https:\/\/\/me:swordfish@example.test\/y`, raw`https:/<hidden>@example.test/x https:\/\/\/<hidden>@example.test\/y`, 'shown'],
+    [raw`https:\:hunter2@example.test\x git+https:/me:swordfish@example.test/x`, raw`https:\<hidden>@example.test\x git+https:/<hidden>@example.test/x`, 'shown'],
+    [raw`HTTPS:\nick:hunter2@example.test`, raw`HTTPS:\<hidden>@example.test`, 'shown'],
+  ],
+  'a drive letter in front of the address': [
+    ['C:/me:x@y.test https:/me:hunter2@example.test/x', 'C:/me:x@y.test https:/<hidden>@example.test/x', 'shown'],
+    [raw`C:\me\x@y\https:\hunter2@example.test\x`, raw`C:\me\x@y\https:\<hidden>@example.test\x`, 'shown'],
+    ['a://me:hunter2@example.test/x', 'a://<hidden>@example.test/x', 'right'],
+    ['C:/a:b@c/postgres:/me:hunter2@db.test/x D:/ftp:/me:swordfish@example.test', 'C:/a:b@c/postgres:/<hidden>@db.test/x D:/ftp:/<hidden>@example.test', 'shown'],
+  ],
+  'a file address with a drive': [
+    ['file:///C:/a/https:/me:hunter2@example.test/x', 'file:///C:/a/https:/<hidden>@example.test/x', 'shown'],
+    ['file:/me:hunter2@example.test/x', 'file:/<hidden>@example.test/x', 'shown'],
+    ['file:///C:/a@b.test file:///me:hunter2@example.test/x', 'file:///C:/a@b.test file:///<hidden>@example.test/x', 'shown'],
+    ['file://me:hunter2@example.test/x', 'file://<hidden>@example.test/x', 'right'],
+  ],
+  'a backslash in the name or the password': [
+    [raw`https:\first.last:hunter2\a@example.test\x`, raw`https:\<hidden>@example.test\x`, 'shown'],
+    [raw`https:\example.test\x@1 https:\me:hunter2@example.test\x`, raw`https:\example.test\x@1 https:\<hidden>@example.test\x`, 'shown'],
+    [raw`https:\corp\me:hunter2@example.test\x https:\corp.test\me:swordfish@example.test\x`, raw`https:\<hidden>@example.test\x https:\<hidden>@example.test\x`, 'shown'],
+    [raw`https:\me:a\b\hunter2@[::1]:80\x`, raw`https:\<hidden>@[::1]:80\x`, 'shown'],
+  ],
+  'a port in front of a path, with one slash': [
+    [raw`https:\me:80\hunter2@example.test\x`, raw`https:\<hidden>@example.test\x`, 'shown'],
+    [raw`https:\example.test:80\x https:\me:80\hunter2@example.test\x`, raw`https:\example.test:80\x https:\<hidden>@example.test\x`, 'shown'],
+    [raw`https:\\:80\\hunter2@example.test\\x`, raw`https:\\<hidden>@example.test\\x`, 'shown'],
+    ['https://a?#:80/hunter2@example.test/x', 'https://<hidden>@example.test/x', 'right'],
+    ['https:/me:80hunter2@example.test/x https:/me:80/a@b.test/swordfish@example.test/x', 'https:/<hidden>@example.test/x https:/<hidden>@example.test/x', 'shown'],
+  ],
+  'digits and closing signs that could be a port at the end': [
+    ['https:/me:80.hunter2@example.test/x', 'https:/<hidden>@example.test/x', 'shown'],
+    [raw`https:\me:8080"hunter2@example.test\x`, raw`https:\<hidden>@example.test\x`, 'shown'],
+    ['https:/example.test:80, https:/me:80,hunter2@example.test/x', 'https:/example.test:80, https:/<hidden>@example.test/x', 'shown'],
+    ['https:/me:80;:hunter2@example.test/x', 'https:/<hidden>@example.test/x', 'shown'],
+  ],
+  'a plain user name of ssh, with one slash': [
+    [raw`ssh:\git:hunter2@example.test\x`, raw`ssh:\<hidden>@example.test\x`, 'shown'],
+    ['ssh:/git@example.test/x https:/hunter2@example.test/x', 'ssh:/git@example.test/x https:/<hidden>@example.test/x', 'shown'],
+    [raw`ssh://\hunter2@example.test/x`, 'ssh://<hidden>@example.test/x', 'right'],
+    ['ssh:/git%3Ahunter2@example.test/x', 'ssh:/<hidden>@example.test/x', 'shown'],
+    [raw`sftp:\git@example.test\x ssh:/git@example.test:hunter2@example.test/x`, raw`sftp:\git@example.test\x ssh:/<hidden>@example.test/x`, 'shown'],
+  ],
+  // Each place ahead is looked for once, so what was found for one address must be right for the next one too.
+  'an address behind others on its line': [
+    ['https:/a.test/x https:/me:hunter2@example.test/x https:/me:swordfish@example.test/y', 'https:/a.test/x https:/<hidden>@example.test/x https:/<hidden>@example.test/y', 'shown'],
+    ['https:/a:1/?x@b.test https:/me:80/hunter2@example.test/x?y', 'https:/a:1/?x@b.test https:/<hidden>@example.test/x?y', 'shown'],
+    ['"https:/a.test/x","https:/me:hunter2@example.test/x","https:/b.test/","https:/swordfish@example.test/x"', '"https:/a.test/x","https:/<hidden>@example.test/x","https:/b.test/","https:/<hidden>@example.test/x"', 'shown'],
+    ['https:/a.test:1/x,https:/me:hunter2@b.test/c@d\nhttps:/me:swordfish@example.test/x', 'https:/a.test:1/x,https:/<hidden>@d\nhttps:/<hidden>@example.test/x', 'shown'],
+    ['https:/a.test/"x https:/b.test/">y https:/me:hunter2@example.test/x', 'https:/a.test/"x https:/b.test/">y https:/<hidden>@example.test/x', 'shown'],
+  ],
+  'a row of quotes and brackets in the password, of which none closes': [
+    ['https:/me:a"""hunter2@example.test/x', 'https:/<hidden>@example.test/x', 'shown'],
+    ['https:/me:a">"hunter2@example.test/x"" next', 'https:/<hidden>@example.test/x"" next', 'shown'],
+    ['"https:/example.test/x">y https:/me:b">)hunter2@example.test/z', '"https:/example.test/x">y https:/<hidden>@example.test/z', 'shown'],
+    ['https://b.test"""@example.test"""hunter2@example.test/x', 'https://<hidden>@example.test/x', 'right'],
+  ],
+  'a space in the password, with one slash': [
+    ['https:/me:a hunter2@example.test/x', 'https:/<hidden>@example.test/x', 'shown'],
+    [raw`"C:\a\https:\me:a hunter2 b@example.test\x" next`, raw`"C:\a\https:\<hidden>@example.test\x" next`, 'shown'],
+    ['https:/example.test:80 https:/me:hunter2 swordfish@example.test/x', 'https:/example.test:80 https:/<hidden>@example.test/x', 'shown'],
+    [raw`https:\example.test\x and https:\\me:a hunter2@example.test\\x`, raw`https:\example.test\x and https:\\<hidden>@example.test\\x`, 'shown'],
+  ],
+  // The address is read first and hides up to its last "@". That may not take away the name by which the rest is hidden.
+  'a value that holds an "@", its name in the part that an address hides': [
+    ['https://example.test?access_token=hunter2@swordfish', 'https://<hidden>', 'shown'],
+    [raw`C:\a\https:\example.test?access_token=hunter2@swordfish --audit`, raw`C:\a\https:\<hidden> --audit`, 'less'],
+    ['https:/me:hunter2@example.test/x?access_token=hunter2@swordfish', 'https:/<hidden>', 'shown'],
+    [raw`{"stderr":"Error:\nboom","password":"hunter2@swordfish"}`, raw`{"stderr":"Error:\<hidden>}`, 'less'],
+    [raw`{"log":"failed:\r\n","token":"hunter2@swordfish","a":1}`, raw`{"log":"failed:\<hidden>,"a":1}`, 'less'],
+    [raw`failed:\npassword=hunter2@swordfish next`, raw`failed:\<hidden> next`, 'less'],
+    [raw`Env:\DB:password=hunter2@swordfish`, raw`Env:\<hidden>`, 'less'],
+    ['app.env:/db:password=hunter2@swordfish', 'app.env:/<hidden>', 'less'],
+    [raw`x:\Cookie:a=hunter2@b swordfish`, raw`x:\Cookie:<hidden>`, 'right'],
+    [raw`run:\Cookie:a=hunter2@b swordfish`, raw`run:\<hidden>`, 'less'],
+    [raw`run:\passphrase:hunter2@b swordfish`, raw`run:\<hidden>`, 'less'],
+    // The name of the sign-in itself is no such name: a key's address keeps its host.
+    ['https://x-access-token:hunter2@example.test/x.git', 'https://<hidden>@example.test/x.git', 'right'],
+    ['run:/a?sig=hunter2@swordfish&b=1', 'run:/<hidden>&b=1', 'less'],
+    ['run:/a:"--token","hunter2@swordfish"', 'run:/<hidden>', 'less'],
+    [raw`run:\-u me:hunter2@b"swordfish`, raw`run:\-u me:<hidden>`, 'right'],
+  ],
+  'a quote that an address hides, so that the ones after it pair otherwise': [
+    [raw`failed:\npassword='hunter2",\nC:\a\https:\\a@b:swordfish@localhost/x" and me:hunter2/x`, raw`failed:\<hidden>`, 'less'],
+    ['run:/password="a@b hunter2" and "x@c"', 'run:/<hidden> and "x@c"', 'less'],
+    [raw`run:\token='a"@b hunter2' "x"`, raw`run:\<hidden> "x"`, 'less'],
+    ['"run:/me:a"password="x@b hunter2"', '"run:/<hidden>', 'less'],
+  ],
+  'digits that start a password with a "/" in it': [
+    ['https://me:80hunter2/x@example.test/y', 'https://<hidden>@example.test/y', 'right'],
+    ['https:/me:80hunter2/x@example.test/y', 'https:/<hidden>@example.test/y', 'shown'],
+    [raw`https:\me:80hunter2\x@example.test\y`, raw`https:\<hidden>@example.test\y`, 'shown'],
+    ['https:/me:80;hunter2/x@example.test/y', 'https:/<hidden>@example.test/y', 'shown'],
+    ['https://me:80"hunter2/x@example.test/y', 'https://<hidden>@example.test/y', 'right'],
+  ],
 };
 
 for (const [place, rows] of Object.entries(FORMS)) {
@@ -228,6 +330,9 @@ test('ports, times, paths and the words of git stay as they were', () => {
     "fatal: unable to access 'https://example.test:': bad port, ask me@x.test", 'https://example.test:/x and me@x.test', 'http://[::1]:8080/x me@x.test',
     'error: first\n  a second line', 'user: me\n  more', 'https://example.test/x?page=1&y="a"', 'unknown option "--token" here', "'--token', then a word", '["--name","x","--tokens","y"]',
     'http://registry:8080/pkg@1.2.3', 'http://localhost:8080/~me@x.test/', 'https://example.test:80/me@x.test', 'http://build:8080/job?by=me@x.test', 'http://[::1]:80/me@x.test', 'http://build:8080/x, ask me@x.test',
+    'C:/me:x@y.test', raw`C:\Users\me\node_modules\@scope\x@1.2.3\i.js:12:5`, 'file:///C:/a/node_modules/@scope/x@1/i.js:1:2', raw`ssh:\git@example.test\x`,
+    raw`https:\example.test\x@1.2.3`, raw`https:\example.test:8080\x@1`, 'https:/example.test:8080/x@1.2.3', raw`https:\registry:8080\x@latest`, raw`https:\example.test\x.git and me@x.test`,
+    raw`https:\example.test\x@1.2.3\i.js:1:2`, 'https://@example.test/x', raw`https:\@example.test\x`, raw`HKLM:\Software\x@y`, 'see:/home/me/x@y.test', 'git@example.test:/me/x.git', 'node:/x, ask me@x.test', raw`{"error":"failed:\n- me@x.test"}`,
     'listening on :8080 since 10:30:05', 'bind 0.0.0.0:8080: address already in use', 'curl -u me http://localhost:8080/x', 'ssh -p :22 -u',
     'sort -u\n:8080 is in use', "sh: 'sort -u': not found", 'sort -u: 10:30', 'sort -u : 8080', 'error: unknown switch -u: try --help',
     'fatal: Authentication failed for https://example.com:8080/x.git', 'error: pathspec main did not match any file(s) known to git',
@@ -422,8 +527,18 @@ test('each shape of a key that programme records refuse is hidden, also at anoth
 test('a long text is read in time', () => {
   // A reader that looks along the whole line for every value takes from seconds to minutes for each of these.
   const started = process.cpuUsage();
-  for (const text of ['token=a"b '.repeat(8000), "token='a\\'b ".repeat(8000), 'https://a:b","'.repeat(8000), `${'https://a.b/'.repeat(8000)}@`, 'password: a\n  b\n'.repeat(8000),
+  for (const text of ['token=a"b '.repeat(8000), "token='a\\'b ".repeat(8000), 'https://a:b","'.repeat(8000), `${'https://a:80/'.repeat(20000)}@x`, `${'ab:\\a:80\\'.repeat(20000)}@x`, `https:/a.b${'"'.repeat(60000)}x@y`, `${'https://a.b/'.repeat(8000)}@`, 'password: a\n  b\n'.repeat(8000),
     JSON.stringify(Array.from({ length: 4000 }, (_, index) => ({ a: `https://example.test/${index}`, b: 'me@x.test', token: `x'y${index}` })))]) hideSecrets(text);
   const { user } = process.cpuUsage(started);
   assert.ok(user < 20e6, `${user / 1e6} s of processor time`);
+});
+
+test('the time for a line full of addresses grows in step with its length', () => {
+  // Each address looks at the same "@" and host behind them all. The best of three, as others use the computer too.
+  const taken = (text) => Math.min(...[1, 2, 3].map(() => { const started = process.cpuUsage(); hideSecrets(text); return process.cpuUsage(started).user / 1e6; }));
+  for (const [address, before] of [['ab:/u:1/', ''], ['https://u:1/', ''], ['ab:\\u:1\\', ''], ['ab:/u:1/ ', ''], ['ab:/u:1/', '?token=']]) {
+    const line = (length) => `${address.repeat(length / address.length)}${before}@${'a.'.repeat(length / 2)}_`;
+    const [short, long] = [taken(line(25000)), taken(line(100000))];
+    assert.ok(long < 8 * short + 0.3, `${address}: ${short} s, and ${long} s for four times the text`);
+  }
 });
