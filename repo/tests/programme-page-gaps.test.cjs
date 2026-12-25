@@ -46,7 +46,11 @@ function pageSays(steps) {
     // What the commands that draw the cell from the documents alone say of the task.
     asked: command => { const text = fx.prints(command); seen.push(/Controller: close it(?!, unless the programme page names an owner test)/.test(text) ? 'close' : /names an owner test/.test(text) ? 'see the page' : 'none'); },
     // A controller command that changes nothing about the task's pull requests.
-    touch: () => { const file = path.join(fs.mkdtempSync(path.join(os.tmpdir(), 'touch-')), 'patch.json'); fs.writeFileSync(file, JSON.stringify({ next_action: `Wait ${fx.now()}` })); fx.ok(`update --issue ${TASK} --patch`, file); seen.push(cell()); },
+    touch: () => {
+      const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'touch-')), file = path.join(dir, 'patch.json');
+      try { fs.writeFileSync(file, JSON.stringify({ next_action: `Wait ${fx.now()}` })); fx.ok(`update --issue ${TASK} --patch`, file); } finally { fs.rmSync(dir, { recursive: true, force: true }); }
+      seen.push(cell());
+    },
     body: (number, body) => { fx.later(MINUTE); fx.github.prs.get(number).body = body; },
   });
   return seen.join(' ');

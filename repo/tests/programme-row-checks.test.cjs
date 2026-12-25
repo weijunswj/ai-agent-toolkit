@@ -327,7 +327,7 @@ const FAR = 30 * DAY;
 const ticked = act => { const fx = world({ rows: [row(1, 'One', 'x'), row(2, 'Two', 'x')] }); assert.equal(fx.look(), null); fx.later(FAR); act(fx); return fx; };
 
 test('red-first: a row added to a task whose other rows are all ticked has its own 7 days', () => {
-  for (const [how, act, id] of [['by hand', fx => fx.body(row(1, 'One', 'x'), row(2, 'Two', 'x'), row(3)), 3], ['with row-write --add', fx => { const file = path.join(fs.mkdtempSync(path.join(os.tmpdir(), 'row-add-')), 'rows.md'); fs.writeFileSync(file, 'A third thing\n'); fx.ok(`row-write --issue ${TASK} --add --file`, file); }, 3],
+  for (const [how, act, id] of [['by hand', fx => fx.body(row(1, 'One', 'x'), row(2, 'Two', 'x'), row(3)), 3], ['with row-write --add', fx => { const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'row-add-')), file = path.join(dir, 'rows.md'); try { fs.writeFileSync(file, 'A third thing\n'); fx.ok(`row-write --issue ${TASK} --add --file`, file); } finally { fs.rmSync(dir, { recursive: true, force: true }); } }, 3],
     ['by unticking one', fx => fx.body(row(1, 'One', 'x'), row(2, 'Two')), 2]]) {
     const fx = ticked(act);
     assert.equal(fx.look(), null, `${how}: a minute old`);
