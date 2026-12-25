@@ -273,6 +273,7 @@ const MAX_COMMAND_CHARS = 1024 * 1024;
 
 const { DOCUMENT_READ, STORE_PUSH_MESSAGE, WordsInOrder, bashWaits, braceBudget, SHELLS, SHELL_TOOLS, ShellCall, MOVES_TARGET, connectorTarget, argvText, assignVariable, assignmentOf, absoluteShellPath, continuedReadings, folderWord, plainGitLine, readGaveUp, readingContext, runAt, scriptCommands, scriptContext, settledReadings, wordText, stdinText, fileIsGenerated, ghCommand, commandWord, mentions, runsProgram, shellCommands, shellOf, shellPath, shellReadings } = require('./toolkit-shell-call.cjs');
 const { readPushes } = require('./toolkit-push-reader.cjs');
+const { PlainReads } = require('./toolkit-plain-reads.cjs');
 const { CLIMBS, CheckoutExit, realFolder, within } = require('./toolkit-checkout-exit.cjs');
 const { PushDestinations, gitDirs } = require('./toolkit-push-destinations.cjs');
 // A connector's merge or auto-merge tool, whatever its server is called (a claude.ai connector's
@@ -310,7 +311,7 @@ function stateWords(text) { return namesState(text) || (String(text).includes('^
 function namesState(text) { return STATE_WORDS.test(text) || (/\.ai-agent-toolkit\b/i.test(text) && /\buser-state\b/i.test(text)); }
 const withoutCarets = text => String(text).replace(/\^/g, '');
 
-const STATE_FOLDER_MESSAGE = 'this command runs in Toolkit\'s own folder or its user-state folder (or may end up there) and could reach Toolkit\'s user-state files (merge approvals, GitHub observations and pending proposals), which only Toolkit itself reads and changes. Every folder the command may be in is judged, its starting folder included, and a folder it does not spell out (`cd -`, `~-`, a variable or a wildcard) counts as Toolkit\'s own, and so does a move it does not follow (a move word behind a prefix such as `X=1`, `!` or `if`, a CDPATH, HOME or OLDPWD setting, an alias set in the command, a shell such as `bash -ce` or `| bash` whose script it cannot find) where the command starts in or names Toolkit\'s folder. In Toolkit\'s own folder only listing, reading, changing folder, read-only git (no `git diff` with paths) and running a script file with node are allowed, with no wildcards, variables, substitutions, quotes, escapes, redirections or `..`; deeper in it, no wildcards, variables or substitutions, no path back up to it and no code the shell runs in itself from a file (`source`, `.`, a PowerShell script); from a start in it, a folder the command reaches outside it is judged the same way, every path word read, and one that holds Toolkit\'s folder as Toolkit\'s own; nothing runs in the user-state folder. Never act as the user.';
+const STATE_FOLDER_MESSAGE = 'this command runs in Toolkit\'s own folder or its user-state folder (or may end up there) and could reach Toolkit\'s user-state files (merge approvals, GitHub observations and pending proposals), which only Toolkit itself reads and changes. Every folder the command may be in is judged, its starting folder included, and a folder it does not spell out (`cd -`, `~-`, a variable or a wildcard) counts as Toolkit\'s own, and so does a move it does not follow (a move word behind a prefix such as `X=1`, `!` or `if`, a CDPATH, HOME or OLDPWD setting, an alias set in the command, a shell such as `bash -ce` or `| bash` whose script it cannot find) where the command starts in or names Toolkit\'s folder. In Toolkit\'s own folder only listing, reading, changing folder, read-only git (no `git diff` with paths) and running a script file with node are allowed, with no wildcards, variables, substitutions, quotes, escapes, redirections or `..`; in its managed checkout, a Bash line of only plain readers (ls, cat, head, grep, `sed -n 1,9p`, `git log`) may use a wildcard in a file name; deeper in it, no wildcards, variables or substitutions, no path back up to it and no code the shell runs in itself from a file (`source`, `.`, a PowerShell script); from a start in it, a folder the command reaches outside it is judged the same way, every path word read, and one that holds Toolkit\'s folder as Toolkit\'s own; nothing runs in the user-state folder. Never act as the user.';
 // What may run with Toolkit's own folder (the one that holds user-state) as its working folder.
 const HOME_PROGRAMS = /^(?:ls|dir|gci|get-childitem|pwd|get-location|gl|echo|write-output|write-host|cat|type|get-content|gc|head|tail|test-path|stat|wc|cd|chdir|pushd|popd|set-location|sl|push-location|pop-location)$/i;
 const HOME_GIT = /^(?:status|log|diff|show|rev-parse|remote|branch|describe|ls-files)$/;
@@ -342,6 +343,7 @@ class ToolkitFolders {
   #home;
   #state;
   #exit;
+  #plain;
   // Real paths already read for this command, by path.
   #real = new Map();
 
@@ -350,6 +352,7 @@ class ToolkitFolders {
     this.#state = realFolder(state);
     this.#home = realFolder(path.dirname(state));
     this.#exit = new CheckoutExit({ home: this.#home, realOf: folder => this.#realOf(folder) });
+    this.#plain = new PlainReads({ home: this.#home, realOf: folder => this.#realOf(folder) });
   }
 
   // Whether `folder` is Toolkit's own folder or inside it.
@@ -369,21 +372,36 @@ class ToolkitFolders {
   // can follow each other; every part of each reading is judged in all of them.
   reaches(text, cwd, shell = null) {
     const left = shell === 'posix' ? this.#exit.leaving(text, cwd) : null;
-    return !(left && !this.#reached(left.rest, left.folder, shell, true)) && this.#reached(text, cwd, shell);
+    return !(left && !this.#reached(left.rest, left.folder, shell, true)) && this.#reached(text, cwd, shell) && !this.#spelledOut(text, cwd, shell) && !this.#onlyReads(text, cwd, shell);
+  }
+
+  // Whether a bash command that starts outside Toolkit's folder spells out every folder it moves to (PlainReads), no
+  // word leads to Toolkit's folder from any of them, and it is judged as strictly as after an exit from the checkout.
+  #spelledOut(text, cwd, shell) {
+    const start = this.#realOf(cwd || process.cwd());
+    const targets = within(start, this.#home) ? null : PlainReads.moves(text, cwd, shell);
+    return Boolean(targets?.length) && !this.#reached(text, cwd, shell, true, targets) && this.#plain.keepsAway(text, cwd, shell, this.#folders(targets, start, false, false, true));
+  }
+
+  // Whether the command only reads Toolkit's managed checkout (PlainReads): judged in every folder it may be in.
+  #onlyReads(text, cwd, shell) {
+    return this.#plain.onlyCheckout(text, cwd, shell, targets => this.#folders(targets, this.#realOf(cwd || process.cwd()), false, false, true));
   }
 
   // `left`: the command moved out of Toolkit's checkout first (CheckoutExit). It is judged as strictly as from a
   // start inside, but for an unreadable word that cannot lead back; a move it does not spell
-  // out, or Toolkit's folder named, counts as reaching.
-  #reached(text, cwd, shell, left = false) {
+  // out, or Toolkit's folder named, counts as reaching. `spelled`: every folder it moves to, read elsewhere.
+  #reached(text, cwd, shell, left = false, spelled = null) {
     // A line break other than LF (a lone CR, NEL, LS or PS) may end a command in one shell and not in
     // another, so the parts read here may not be the ones that run.
     const oddBreaks = /\r(?!\n)|[\u0085\u2028\u2029]/.test(text);
     const kinds = shell === 'powershell' ? ['powershell'] : shell === 'posix' ? ['posix'] : ['posix', 'powershell'];
     const readings = kinds.map(kind => { const parts = commandParts(text, kind); return { parts, ...this.#moves(parts, kind, left) }; });
+    const start = this.#realOf(cwd || process.cwd());
+    // A script the line hands to a shell holds moves of its own, which `spelled` does not.
+    if (spelled) for (const reading of readings) { reading.unknown = reading.parts.some(part => part.nests !== undefined); reading.targets.push(...spelled.map((target, at) => ({ at, target }))); }
     // A move both readings read the same way counts once.
     const targets = [...new Map(readings.flatMap(reading => reading.targets).sort((a, b) => a.at - b.at).map(item => [`${item.at}\0${item.target}`, item.target])).values()];
-    const start = this.#realOf(cwd || process.cwd());
     if (left && (oddBreaks || readings.some(reading => reading.unknown || reading.hidden) || this.#names(text, readings))) return true;
     const inside = left || within(start, this.#home);
     const folders = this.#folders(targets, start, LOOPS.test(text), readings.some(reading => reading.unknown), inside);
@@ -1796,7 +1814,7 @@ function shellRefusal(text, cwd, registryOptions, shell, destinations, launched)
   // and Node's harmless warning flag; Codex's start script writes a mark without any event flag.
   const sessionStartFeed = hookStartFeed(text);
   if (HOOK_FEED.test(text) && clearedEnvironment(text)) return refuse('merge authority must come from the user, so a command that names Toolkit\'s hook scripts and starts with an empty environment is refused. ' + HOOK_TESTS);
-  if (HOOK_FEED.test(text) && ((PROMPT_HOOK_FEED.test(text) && (FEED_WORDS.test(text) || (TOOL_FEED_WORDS.test(text) && runsScript(text)))) || sessionStartFeed)) return refuse('merge authority must come from the user, so commands that load Toolkit\'s hook scripts or feed them a prompt, tool or session-start event are refused. ' + HOOK_TESTS);
+  if (HOOK_FEED.test(text) && ((PROMPT_HOOK_FEED.test(text) && (FEED_WORDS.test(text) || (TOOL_FEED_WORDS.test(text) && runsScript(text)))) || sessionStartFeed) && !PlainReads.only(text, cwd, shell)) return refuse('merge authority must come from the user, so commands that load Toolkit\'s hook scripts or feed them a prompt, tool or session-start event are refused. ' + HOOK_TESTS);
   // Pushes are judged on each reading, and a refusal under any stands: the split reading
   // (segments) and the shared shell reader's (sharedCommands), which reads quotes and escapes as the
   // shell does (O\'Brien, "g"it, "HEAD:ma"in) and unwraps wrappers and nested scripts, of the text as written and settled.
