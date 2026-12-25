@@ -123,7 +123,8 @@ test('BREAKS: a file Git would leave out of a save stops it by name, and every o
   for (const [label, arrange, named, left] of rows) {
     arrange();
     const run = w.act(['save', ...named.flatMap(name => ['--path', name]), '--message', 'm']);
-    stopped(run, new RegExp(`^Git ignores 1 file\\(s\\) under the named paths, so they would not be saved: ${left.replace(/\./g, '\\.')}\\. Nothing was saved\\.$`), label);
+    assert.equal(run.code, 1, `${label}: ${JSON.stringify(run.result)}`);
+    assert.equal(run.result.stopped, `Git ignores 1 file(s) under the named paths, so they would not be saved: ${left}. Nothing was saved.`, label);
     assert.equal(git(w.dir, 'diff', '--cached', '--name-only'), '', `${label}: nothing is left staged`);
     assert.deepEqual(pushes(w.calls), [], label);
     fs.writeFileSync(exclude, '');
