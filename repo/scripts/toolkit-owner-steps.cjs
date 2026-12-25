@@ -37,6 +37,7 @@
 // named by programme state's own title, goes with that one; and a step outside the numbered items is no step.
 
 const path = require('node:path');
+const { isDeepStrictEqual } = require('node:util');
 const { NumberedFiles } = require('./toolkit-numbered-files.cjs');
 const { needsYouLists, partsOf, unreadHeadings } = require('./toolkit-needs-you-list.cjs');
 const merges = require('./toolkit-needs-you-merge.cjs');
@@ -114,14 +115,16 @@ function keptAs(entries, item, named, said) {
     ?? free.find(entry => item.label === entry.number && (isOld(entry) || (entry.title === item.title && codeOf(entry.step) === codeOf(item.step))))
     ?? free.find(entry => { const more = closingWords(entry, item.step); return more !== null && !said.includes(entry.step) && isOnlyOwnWords(more); }) ?? null;
 }
-// Whether an item says a step again with words left out and none put in, or a merge's set layout without one of its
-// sections (toolkit-needs-you-merge.cjs). Other words for the same step are the controller's to choose.
+// Whether an item says a step again in fewer words, whichever they are, or a merge's set layout without one of its
+// sections; what is no word of a merge's own is not counted (toolkit-needs-you-merge.cjs written). As many or more
+// words for the same step are the controller's to choose.
 const inWords = text => text.normalize('NFC').toLowerCase().match(/[\p{L}\p{N}]+/gu) ?? [];
-function isThinner(entry, item) {
-  if (merges.isShorter(entry, item)) return true;
-  const [kept, now] = [inWords(entry.step), inWords(item.step)];
+const isThinner = (entry, item) => merges.isShorter(entry, item) || inWords(merges.written(item.step)).length < inWords(merges.written(entry.step)).length;
+// Whether `step` says all of `words` again, in their order.
+function saysAgain(step, words) {
+  const now = inWords(step);
   let at = 0;
-  return now.length < kept.length && now.every(word => { at = kept.indexOf(word, at) + 1; return at > 0; });
+  return inWords(words).every(word => { at = now.indexOf(word, at) + 1; return at > 0; });
 }
 // The words a step gives up for an item's: all it said where the item is thinner, and an old one's when the controller
 // has not seen them named or they were another step's; null for none.
@@ -187,13 +190,18 @@ class OwnerSteps {
       const as = heldAs(entry, held, this.#repository);
       if (as) this.#files.save({ ...entry, held: true, ...(as === 'worded' || (saysMore(entry) && !merges.isMerge(entry)) ? { unsaid: true } : {}) });
     });
-    each(elsewhere.filter(entry => !isUnnamed(entry) && !heldAs(entry, held, this.#repository)), entry => this.close(entry.number));
+    each(elsewhere.filter(entry => !isUnnamed(entry) && !entry.lost && !heldAs(entry, held, this.#repository)), entry => this.close(entry.number));
     return failed;
   }
 
-  // A stop has named `entries` to the controller. One that cannot be written is named again.
+  // A stop has named `entries` to the controller, as they were read. Each is read again and marked only when it is still
+  // the same: another chat may have closed it or given it new words since. Any other is named again.
   told(entries) {
-    for (const { unsaid, ...entry } of entries) try { this.#files.save(isOld(entry) ? { ...entry, named: true } : entry); } catch { /* named again at the next stop */ }
+    for (const read of entries) try {
+      if (!isDeepStrictEqual(this.#files.load(read.number), read)) continue;
+      const { unsaid, lost, ...entry } = read;
+      this.#files.save(isOld(entry) ? { ...entry, named: true } : entry);
+    } catch { /* named again at the next stop */ }
   }
 
   // The kept step an item is, or null.
@@ -216,6 +224,16 @@ class OwnerSteps {
     return this.#files.save({ ...entry, title, step, ...marks });
   }
 
+  // Notes on a step the words it gave up ([{ number, words }], with the number they stood under), until a stop has named
+  // them (told) or it says them again. The failure this prevents: a turn end that could not stop lost them unsaid.
+  #losing(entry, gone) {
+    const was = entry.lost ?? [];
+    const lost = [...was, ...gone].filter(({ words }) => !saysAgain(entry.step, words));
+    if (!gone.length && lost.length === was.length) return entry;
+    const { lost: before, ...rest } = entry;
+    return this.#files.save({ ...rest, ...(lost.length ? { lost } : {}) });
+  }
+
   // Closes a step; false when none has that number. The words that closed it stay in the chat.
   close(number) { return this.#files.close(number, { kept: ({ title, step }) => ({ title, step }), blank: { title: '', step: '' } }); }
 
@@ -234,8 +252,8 @@ class OwnerSteps {
   // in this reply; `dropped`, those open before it that a Needs you list in it left out; `added`, the ones it is the first
   // to name; `relabelled`, those it named under another one's label ({ entry, label }); `failed`, those that could not
   // be kept ({ step, why }); `taken`, those held aside that no stop has named yet, `summed`, those that are a merge
-  // with its summary, and `aged`, the old ones on the list that none has (told); `replaced`, old words that went for new
-  // ones and may still be the owner's ({ number, words }); `thinner`, merges it shows with less than was kept; `blanks`, a merge's item that still has some ({ title, blanks });
+  // with its summary, and `aged`, the old ones on the list that none has; `replaced`, words that went for new or fewer
+  // ones and that no stop has named yet ({ number, words }); `untold`, the steps all these are of (told); `thinner`, merges it shows with less than was kept; `blanks`, a merge's item that still has some ({ title, blanks });
   // and what of the reply may be the owner's and is in no step: `aside`, lines after a list, and `headings`, those not read as its heading.
   atTurnEnd({ reply, held = [], needsYou = false }) {
     const failed = this.settle(held);
@@ -243,7 +261,7 @@ class OwnerSteps {
     const now = () => { const { elsewhere, ...list } = this.read(); return Array.isArray(held) ? list : { ...list, open: [...list.open, ...elsewhere] }; };
     const before = now();
     const known = new Set([...before.open, ...before.waiting].map(entry => entry.number));
-    const named = new Set(), added = [], relabelled = [], replaced = [], thinner = [];
+    const named = new Set(), added = [], relabelled = [], thinner = [];
     const items = itemsIn(reply, held, this.#repository);
     const said = items.map(item => item.step);
     for (const item of items) {
@@ -257,32 +275,35 @@ class OwnerSteps {
         }
         const kept = this.find(item, named, said) ?? summed;
         const twin = this.#twinOf(item, kept, named);
+        const gone = [];
         for (const old of [kept, twin].filter(entry => entry && !named.has(entry.number))) {
           const words = lostWords(old, item);
-          if (words !== null) replaced.push({ number: old.number, words });
+          if (words !== null) gone.push({ number: old.number, words });
         }
         if (twin) this.close(twin.number);
         if (item.as && !kept?.apart) {
           // Nothing new is kept of one that is surely the held step; one that only reads so is, to be named only once.
           // But for a merge in its set layout: programme state holds its number alone, not what the owner reads there.
           if (item.as === 'sure' && !kept && !merges.isMerge(item)) continue;
-          named.add(this.add(item, { kept, held: item.as }).number);
+          named.add(this.#losing(this.add(item, { kept, held: item.as }), gone).number);
           continue;
         }
-        const entry = this.add(item, { kept, held: Array.isArray(held) ? false : null });
+        const entry = this.#losing(this.add(item, { kept, held: Array.isArray(held) ? false : null }), gone);
         if (!known.has(entry.number) && !named.has(entry.number)) added.push(entry);
         if (item.label && item.label !== entry.number) relabelled.push({ entry, label: item.label });
         named.add(entry.number);
       } catch (error) { failed.push({ step: item.step, why: error.code === 'TOO_LONG' ? `over ${TEXT_MAX} characters` : error.code || 'error' }); }
     }
-    const list = now();
+    const list = now(), all = this.read();
+    const taken = all.elsewhere.filter(isUnnamed), aged = list.open.filter(entry => !entry.held && isUnnamed(entry));
+    const reworded = [...all.open, ...all.waiting, ...all.elsewhere].filter(entry => entry.lost);
     const missing = list.open.filter(entry => !named.has(entry.number));
     return {
-      ...list, missing, added, relabelled, replaced, thinner, failed,
+      ...list, missing, added, relabelled, taken, aged, thinner, failed,
+      replaced: reworded.flatMap(entry => entry.lost), untold: [...new Map([...taken, ...aged, ...reworded].map(entry => [entry.number, entry])).values()],
       blanks: items.map(({ title, step }) => ({ title, blanks: merges.blanksIn(step) })).filter(item => item.blanks.length),
       dropped: needsYou ? missing.filter(entry => known.has(entry.number)) : [],
-      ...(({ elsewhere }) => ({ taken: elsewhere.filter(isUnnamed), summed: elsewhere.filter(merges.isMerge) }))(this.read()),
-      aged: list.open.filter(entry => !entry.held && isUnnamed(entry)),
+      summed: all.elsewhere.filter(merges.isMerge),
       aside: needsYouLists(reply).flatMap(found => found.aside),
       headings: unreadHeadings(reply),
     };

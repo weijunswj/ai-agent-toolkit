@@ -11,13 +11,14 @@
 // step at every turn end (PR 2353 reviews, December 2026).
 //
 // What is left out is named to the controller (`aside`, unreadHeadings) unless it clearly is a report, a question, a
-// notice or the sum-up (toolkit-own-words.cjs): it goes under a step, gets a number of its own, or goes.
+// notice or the sum-up (toolkit-own-words.cjs, toolkit-landing-notice.cjs): it goes under a step, gets a number of its own, or goes.
 //
 // Accepted gaps: sub-steps with no indent are items; a list under a plain sentence is the owner's still, unless the
 // sentence reads as a report; and a paragraph between two items goes with the first. Said by nobody: what the ELI5 line
 // asks, the words between the heading and the first item, and a thing of the owner's told as what became of the work
 // ("The review moved to the second floor.") or as what a landing changed ("PR 9 merged. The new door opens inwards.").
 
+const { noticeAsks, startsAsLanded, startsAsWayBack } = require('./toolkit-landing-notice.cjs');
 const { headingKind, instructs, isAfterList, isOwnWords, mayAsk, unmarked } = require('./toolkit-own-words.cjs');
 
 // The number of a list item, before its bold, inside it or bold on its own ("1. **Title:** what they
@@ -281,8 +282,21 @@ function needsYouLists(message) {
     over.line = '';
   };
   const loose = { line: '', kind: PLAIN, quiet: 0, seen: { asked: false, after: false } };
+  // The landing notice at a line, with the lines right under it and a way back in the next paragraph: the line it ends
+  // before, and its lines that ask (noticeAsks).
+  let past = 0;
+  const isText = ({ line, code, rest }) => line.trim() && !code && rest === null && !isItem(line) && !ATX_HEADING.test(line);
+  const endOfBlock = from => { let end = from; while (end < lines.length && isText(lines[end])) end += 1; return end; };
+  const noticeAt = at => {
+    if (!startsAsLanded(lines[at].line)) return null;
+    const read = end => { const asks = noticeAsks(lines.slice(at, end).map(entry => entry.line)); return asks && { end, asks }; };
+    const end = endOfBlock(at + 1);
+    const next = lines.findIndex((entry, index) => index >= end && entry.line.trim());
+    return read(end) ?? (next > end && isText(lines[next]) && startsAsWayBack(lines[next].line) ? read(endOfBlock(next)) : null);
+  };
   for (const [at, entry] of lines.entries()) {
     const { code, part, rest, under } = entry;
+    if (at < past) continue;
     if (rest !== null) {
       settle(true);
       if (other) leave();
@@ -312,6 +326,17 @@ function needsYouLists(message) {
     if (!line.trim()) { gap = true; continue; }
     const between = gap;
     gap = false;
+    // The notice of a landing with its way back stands behind the list, whatever stands around it.
+    const landed = rest === null && !isItem(line) ? noticeAt(at) : null;
+    if (landed) {
+      if (!other) settle(true);
+      const over = other ?? loose;
+      list.aside.push(...landed.asks.map(text => text.trim()));
+      over.quiet += landed.asks.length ? 0 : 1;
+      over.seen.after = !landed.asks.length;
+      past = landed.end;
+      continue;
+    }
     if (!under && ATX_HEADING.test(line)) { settle(true); if (other) leave(); other = headed(line.replace(/^[ #]+/, ''), true); continue; }
     if (rest === null && under && !isItem(line) && endsList(lines, at, { gap: between, next: last + 1, below: below[at]?.under ? below[at] : undefined, item: item[at] })) {
       settle(true);
@@ -321,7 +346,7 @@ function needsYouLists(message) {
     }
     const listed = isItem(line) || BULLET.test(line) || /^\s*[>|]|^\s/.test(line);
     if (other) { outside(line, other, { apart: between && !listed }); continue; }
-    // The notice of a landing and the sum-up stand behind the list, whatever stands around them.
+    // So does one with no way back, and the sum-up.
     const notice = isAfterList(line);
     if (isItem(line)) {
       const indent = indentOf(line);
