@@ -11,6 +11,7 @@ const test = require('node:test');
 const state = require('../../skills/github-program-reconciler/scripts/programme-state.cjs');
 const g2 = require('../../skills/github-program-reconciler/scripts/g2-verdict.cjs');
 const { FakeGitHub } = require('./toolkit-programme-fake-github.cjs');
+const { asked } = require('./support/writer-permissions.cjs');
 
 const START = Date.parse('2026-11-30T09:00:00Z');
 const iso = ms => new Date(ms).toISOString();
@@ -440,7 +441,7 @@ test('#1703 T4: a writer\'s verdict on an older head of the open PR counts; anyo
     { body: `Toolkit-G2: PASS ${sha('7')} tier=RISKY`, author_association: 'OWNER' },
     { body: `Note.\nToolkit-G2: PASS ${sha('b')} tier=RISKY`, author_association: 'OWNER' },
   ];
-  assert.deepEqual(g2.verdictHeads(comments), [sha('7'), HEAD]);
+  assert.deepEqual(g2.verdictHeads(asked(comments)), [sha('7'), HEAD]);
   assert.deepEqual(g2.verdictHeads(null), []);
 });
 

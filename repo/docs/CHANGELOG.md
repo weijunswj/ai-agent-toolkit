@@ -1,5 +1,15 @@
 # Toolkit Changelog
 
+## 3.350.1
+
+### Fixed
+
+- **A private member's records count in the cloud sweep too:** GitHub shows the sweep's App a private organisation member as a contributor, so the sweep refused rows records, review verdicts, decisions and owner test results that the repository's own admins wrote. One shared reader now answers whether an account can write to the repository, by its repository permission where GitHub's label does not settle it, asked once per account in a pass. The App needs no new right.
+- **A permission that could not be read is said as unread:** it is never given as "cannot write here", and nothing is ticked, cleared, closed or written over from that record until it is read. An owner test whose result could not be read stays owed on the parent page.
+- **A sweep asks who can write here only from what it has to spare:** records by many accounts no longer use up the requests a pass needs to finish. An account it did not ask is said as unread. Every reader checks that a record is the one it looks for before it asks who wrote it, so a comment that could not change the answer holds nothing up.
+- **Only decisions by accounts that can write here are shown as decisions:** the handover file and a task page's newest decision link took anyone's tagged comment. One whose author could not be read is said as not known.
+- **Bots and deleted accounts never count as writers:** also where GitHub labels one a member or a collaborator.
+
 ## 3.350.0
 
 ### Added

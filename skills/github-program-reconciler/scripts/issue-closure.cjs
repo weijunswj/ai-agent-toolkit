@@ -4,7 +4,7 @@
 // shipped with the copyable skill; transport and policy are explicit constructor inputs.
 const REPOSITORY = /^[a-z0-9_.-]+\/[a-z0-9_.-]+$/i;
 const { performance } = require('node:perf_hooks');
-const { WRITERS } = require('./g2-verdict.cjs');
+const { WriterStanding, lastCounted } = require('./writer-standing.cjs');
 const KEYWORD = '\\b(?:close[sd]?|fix(?:e[sd])?|resolve[sd]?)\\b';
 const TARGET = '(?:https://github\\.com/[a-z0-9_.-]+/[a-z0-9_.-]+/(?:issues|pull)/[1-9][0-9]*(?:#[a-z0-9_-]+)?|GH-0*[1-9][0-9]*|(?:[a-z0-9_.-]+/[a-z0-9_.-]+)?#0*[1-9][0-9]*)(?![a-z0-9_/#-])';
 const MARKDOWN = `\\[[^\\]\\r\\n]*\\]\\([ \\t]*(${TARGET})[ \\t]*\\)`;
@@ -139,7 +139,7 @@ function trainOwing(body) {
 // The owner's test result for a merged pull request, recorded on the task that PR holds: a comment
 // whose first line is exactly `OWNER-UAT-RESULT: PR #<n> PASSED` (or FAILED; OWNER-UAT-RERUN is the
 // same record; a record ID may go first and ` at <40-hex head>` may follow) and whose second line is
-// exactly `---`, written by an account that can write to the repository and is not a bot. A trailing
+// exactly `---`. Who wrote it is the reader's to ask (ownerTestResult). A trailing
 // CR and trailing spaces or tabs are ignored; anything else (another case, a second PR, extra words,
 // a quote, the record below line 1) is not a record. Returns { pr, verdict, at } or null. Only a
 // record as first posted counts: `at` is its posting time, and a record edited after posting (its
@@ -148,14 +148,23 @@ function trainOwing(body) {
 const OWNER_TEST_RECORD = /^(?:[A-Z][A-Z0-9]*(?:-[A-Z0-9]+)*-[1-9][0-9]* )?OWNER-UAT-(?:RESULT|RERUN): PR #([1-9][0-9]*) (PASSED|FAILED)(?: at [0-9a-f]{40})?$/;
 function ownerTestRecord(comment) {
   const login = comment?.user?.login;
-  if (!WRITERS.includes(comment?.author_association) || typeof login !== 'string' || /\[bot\]$/i.test(login) || comment.user.type === 'Bot'
-    || typeof comment.body !== 'string') return null;
+  if (typeof login !== 'string' || typeof comment.body !== 'string') return null;
   const [first, second] = comment.body.split('\n', 2).map(line => line.replace(/\r$/, '').replace(/[ \t]+$/, ''));
   const match = OWNER_TEST_RECORD.exec(first);
   const pr = Number(match?.[1]);
   const at = Date.parse(comment.created_at);
   if (!match || second !== '---' || !Number.isSafeInteger(pr) || !Number.isFinite(at)) return null;
   return { pr, verdict: Date.parse(comment.updated_at) === at ? match[2] : 'FAILED', at };
+}
+
+// What the newest record for pull request #`pr`, dated at or after `since` and written by an account that can write
+// here, says: PASSED or FAILED (a tie goes to FAILED), or null with none. Its author is asked last (writer-standing.cjs),
+// once it is a record for that very pull request; one that could not be read throws WriterUnread.
+function ownerTestResult(comments, pr, since = -Infinity) {
+  const found = (Array.isArray(comments) ? comments : []).map(comment => ({ comment, record: ownerTestRecord(comment) }))
+    .filter(({ record }) => record?.pr === pr && record.at >= since)
+    .sort((a, b) => a.record.at - b.record.at || (a.record.verdict === 'FAILED') - (b.record.verdict === 'FAILED'));
+  return lastCounted(found)?.record.verdict ?? null;
 }
 
 // The train's own commits (trainShape). GitHub lists at most 250 commits for a pull request and 300
@@ -261,14 +270,9 @@ class IssueClosureGuard {
     const earliest = Math.min(...[...merges.values()].filter(Number.isFinite));
     // Whole seconds, rounded down, so the read never starts after the merge.
     const since = Number.isFinite(earliest) ? `since=${new Date(earliest).toISOString().replace(/\.\d{3}Z$/, 'Z')}&` : '';
-    const newest = new Map();
-    for (const comment of this.pages(`repos/${repository}/issues/${number}/comments`, budget, since)) {
-      const record = ownerTestRecord(comment);
-      if (!record || !merges.has(record.pr) || !(record.at >= merges.get(record.pr))) continue;
-      const last = newest.get(record.pr);
-      if (!last || record.at > last.at || record.at === last.at && record.verdict === 'FAILED') newest.set(record.pr, record);
-    }
-    return new Set([...newest].filter(([, record]) => record.verdict === 'PASSED').map(([pr]) => pr));
+    const writers = new WriterStanding({ ask: login => ({ status: 200, json: this.get(`repos/${repository}/collaborators/${login}/permission`, budget) }), stops: () => true });
+    const comments = writers.bind(this.pages(`repos/${repository}/issues/${number}/comments`, budget, since));
+    return new Set([...merges].filter(([pr, merged]) => ownerTestResult(comments, pr, merged) === 'PASSED').map(([pr]) => pr));
   }
 
   // A table and merge times can still be pasted. Each member must have merged at the head its row
@@ -541,4 +545,4 @@ class IssueClosureGuard {
     } catch (error) { return unknown(error?.ownTime ? `${error.message} Retry the same command.` : `PR metadata or commits could not be read completely. ${error.message} Retry with a current explicit PR and head.`); }
   }
 }
-module.exports = { closingReferences, unprovedClosing, owedUat, ownerTestRecord, mergeTrainRows, mergeTrainMembers, mainCheckMayStart, patchChanges, trainCarried, TRAIN_MERGE_WINDOW_MS, IssueClosureGuard };
+module.exports = { closingReferences, unprovedClosing, owedUat, ownerTestResult, mergeTrainRows, mergeTrainMembers, mainCheckMayStart, patchChanges, trainCarried, TRAIN_MERGE_WINDOW_MS, IssueClosureGuard };

@@ -14,6 +14,7 @@
 
 const { ProgrammeError } = require('./resolve-executable.cjs');
 const { MAIN } = require('./programme-jobs.cjs');
+const { standing } = require('./writer-standing.cjs');
 
 const USAGE = 'Usage: programme.cjs handover --issue <n> [--gate G0|G1|G2|controller] [--plan <https url>] [--evidence <https url>]... [--note <text>] [--apply] [--json] [--repo-root <dir>]';
 const GATES = ['G0', 'G1', 'G2', 'controller'];
@@ -83,6 +84,10 @@ function comments(transport, repository, issue) {
   }
   return all;
 }
+// The same, bound to the command's reader of who can write here (writer-standing.cjs).
+function boundComments({ transport, repository, writers }, state, issue) {
+  return (writers || state.writersThrough(transport, repository)).bind(comments(transport, repository, issue));
+}
 
 // The lines of one section of an earlier file, so links an earlier gate recorded are kept. PLAN and
 // EVIDENCE are the file's last two sections, so the last such heading is theirs: text drawn into an
@@ -150,7 +155,7 @@ function renderHandover(facts) {
     '## HOLDS AND FINDINGS', '',
     ...[...(child.blockers || []).map(text => `- Blocker: ${text}`), ...findings.map(text => `- ${text}`)].concat(child.blockers?.length || findings.length ? [] : ['- None.']), '',
     '## RECENT DECISIONS', '',
-    ...(decisions.length ? decisions.map(entry => `- ${entry.tag} · ${entry.date} · [${entry.summary}](${entry.url})`) : ['- None recorded yet.']),
+    ...decisions,
     `- Full list: \`programme.cjs trace ${issue}\``, '',
     '## PLAN', '',
     plan ? `- ${plan}` : '- Not recorded yet.', '',
@@ -191,12 +196,26 @@ function writeFile(transport, store, file, text, previous, { checked = false } =
   return commit;
 }
 
-// The recent tagged decisions on an issue, newest first. A summary that would hold a path on a
-// computer or a secret shape is withheld behind its link, so one comment cannot block the whole file.
+// The recent tagged decisions on an issue, newest first, as the lines of RECENT DECISIONS: those by accounts that
+// can write here (decision-history.cjs decisions), the newest under each tag. One whose author could not be read is neither
+// shown as a decision nor left out in silence: its link is, beside the older one it may replace. A summary that would hold
+// a path on a computer or a secret shape is withheld behind its link, so one comment cannot block the whole file.
+// `list` holds comments bound to the reader of who can write here.
 function recentDecisions(state, history, binding, issue, list) {
-  const { entries } = history.entriesFromComments(issue, list, { repo: binding.repository, prefix: binding.record_prefix });
-  return history.analyseTrace(entries).live.sort((a, b) => String(b.created_at).localeCompare(String(a.created_at))).slice(0, DECISIONS)
-    .map(entry => (unsafe(state, entry.summary) ? { ...entry, summary: 'Summary withheld: open the record' } : entry));
+  const said = history.decisions(issue, list, { repo: binding.repository, prefix: binding.record_prefix })
+    .sort((a, b) => b.entry.created_at.localeCompare(a.entry.created_at) || Number(b.entry.id) - Number(a.entry.id));
+  const settled = new Set(), decided = [], unread = [];
+  for (const { comment, entry } of said) {
+    if (settled.has(entry.tag) || decided.length === DECISIONS) continue;
+    const who = standing(comment);
+    if (who === 'writer') { settled.add(entry.tag); decided.push(entry); } else if (who === 'unread') unread.push(entry);
+  }
+  const more = unread.length - DECISIONS;
+  return [
+    ...decided.map(entry => `- ${entry.tag} · ${entry.date} · [${unsafe(state, entry.summary) ? 'Summary withheld: open the record' : entry.summary}](${entry.url})`),
+    ...(unread.length ? [`- Not known when this was written, and it may change the list above: whether the author of ${unread.slice(0, DECISIONS).map(entry => `[this record](${entry.url})`).join(', ')}${more > 0 ? ` and ${more} more` : ''} can write here.`] : []),
+    ...(decided.length || unread.length ? [] : ['- None recorded yet.']),
+  ];
 }
 
 // Why the finished text may not be written, or null: the last screen over the whole file.
@@ -284,7 +303,7 @@ class ParentHandover {
       ...unreadable.map(entry => `- Task document not read this time: #${entry.issue} (${entry.code}); its gate and plan lines are missing.`),
       ...(findings.length || unreadable.length ? findings.map(line => `- ${line}`) : ['- None.']), '',
       '## RECENT DECISIONS', '',
-      ...(decisions.length ? decisions.map(entry => `- ${entry.tag} · ${entry.date} · [${entry.summary}](${entry.url})`) : ['- None recorded yet.']),
+      ...decisions,
       `- Full list: \`programme.cjs trace ${issue}\``, '',
       '## PLAN', '',
       keptPlan ? `- ${keptPlan}` : '- Not recorded yet.', '',
@@ -329,7 +348,7 @@ function parentFile(context, args, state, parentDoc, now) {
   const facts = state.readOpenPrFacts({ reader, binding, parent: parentDoc, docs, open: prs, now });
   const rows = state.openPrRows({ open: prs, storeOpen: facts.store || [], parent: parentDoc, docs, checks: facts.checks, now, account: reader.ownAccount() });
   const earlier = readFile(transport, binding.store, handoverPath(binding.store, args.issue));
-  const result = new ParentHandover({ binding, state }).render({ parent: parentDoc, docs, unreadable, rows, storeUnread: facts.store_unread, comments: comments(transport, repository, args.issue),
+  const result = new ParentHandover({ binding, state }).render({ parent: parentDoc, docs, unreadable, rows, storeUnread: facts.store_unread, comments: boundComments(context, state, args.issue),
     earlier: earlier.text, title: issue.title, open: issue.state === 'open', writer: /^(?:by|after|at) /.test(args.gate || '') ? args.gate : `at the end of ${args.gate || 'a gate'}`, now,
     // A note says which gate left it and when, so a later reader can tell an old checkpoint.
     note: args.note ? `${args.note} (${args.gate || 'a gate'}, ${now.slice(0, 10)})` : null, plan: args.plan || null, evidence: args.evidence });
@@ -347,7 +366,7 @@ function taskFile(context, args, state, history, parentDoc, now, known = {}) {
   const reader = new state.ProgrammeGraphReader({ transport, repository });
   const issue = known.issue || reader.issue(args.issue);
   if (!issue) throw new ProgrammeError('ISSUE_MISSING', `#${args.issue} could not be read.`);
-  const decisions = recentDecisions(state, history, binding, args.issue, known.comments || comments(transport, repository, args.issue));
+  const decisions = recentDecisions(state, history, binding, args.issue, known.comments || boundComments(context, state, args.issue));
   const findings = state.openFindings(parentDoc?.attention).filter(entry => entry.issue === args.issue).slice(0, FINDINGS).map(entry => state.findingText(entry));
   const earlier = known.earlier || readFile(transport, binding.store, handoverPath(binding.store, args.issue));
   const carried = sectionLines(earlier.text, 'EVIDENCE').map(line => line.slice(2)).filter(value => URL.test(value));

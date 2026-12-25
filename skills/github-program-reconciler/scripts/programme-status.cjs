@@ -10,6 +10,7 @@
 const { isOwnerRecord, recheck, BlockerFacts } = require('./programme-blockers.cjs');
 
 const { MOVED } = require('./programme-child-rows.cjs');
+const { lastCounted, userOf } = require('./writer-standing.cjs');
 // The open findings the controller's turn-end read lists until each is answered.
 const TURN_END_CODES = Object.freeze(['UNBLOCKED', 'BLOCKED_RECHECK', 'ROWS_UNTICKED', 'BOARD_ROW_STALE', 'NEXT_ACTION_STALE']);
 const GENERATED = ['programme-trace intent=', 'programme-page-archive key=', '<!-- AI-AGENT-TOOLKIT:'];
@@ -38,10 +39,10 @@ function progressLine(progress) {
   return `Rows: ${progress.ticked}/${progress.total} ticked${progress.moved ? ` (${progress.moved} moved)` : ''}`;
 }
 
-// The newest owner record in a list of trace entries (decision-history entriesFromComments), or null.
-function latestOwnerRecord(entries) {
-  return entries.filter(isOwnerRecord)
-    .reduce((latest, entry) => (!latest || String(entry.created_at) >= String(latest.created_at) ? entry : latest), null);
+// The newest owner record by an account that can write here among `said` (decision-history records), or null.
+function latestOwnerRecord(said) {
+  const owner = said.filter(({ entry }) => isOwnerRecord(entry)).sort((a, b) => String(a.entry.created_at).localeCompare(String(b.entry.created_at)));
+  return lastCounted(owner)?.entry ?? null;
 }
 
 // A comment's first visible line, as written but with no comment or angle bracket, cut to limit.
@@ -149,8 +150,8 @@ class TaskStatusReader {
       if (!node) return [issue, null];
       if (node.comments.pageInfo.hasPreviousPage) return [issue, { title: node.title, body: node.body || '', comments: this.reader.comments(issue) }];
       const comments = node.comments.nodes.map(comment => ({ id: comment.databaseId, body: comment.body, created_at: comment.createdAt, html_url: comment.url, author_association: comment.authorAssociation,
-        user: { login: comment.author?.login || null, type: comment.author?.__typename === 'Bot' ? 'Bot' : 'User' } }));
-      return [issue, { title: node.title, body: node.body || '', comments }];
+        user: userOf(comment.author) }));
+      return [issue, { title: node.title, body: node.body || '', comments: this.reader.writers.bind(comments) }];
     }));
   }
 
@@ -159,10 +160,10 @@ class TaskStatusReader {
     return facts ? { title: facts.title, body: facts.body, comments: this.reader.comments(issue) } : null;
   }
 
-  // The parent's trace entries, read once per run and only when a task has no owner record of its own.
+  // The parent's records, read once per run and only when a task has no owner record of its own.
   parentTrace() {
     const { binding } = this;
-    if (!this.parentEntries) this.parentEntries = this.history.entriesFromComments(binding.parent_issue, this.history.writerComments(this.reader.comments(binding.parent_issue)), { repo: binding.repository, prefix: binding.record_prefix }).entries;
+    if (!this.parentEntries) this.parentEntries = this.history.records(binding.parent_issue, this.reader.comments(binding.parent_issue), { repo: binding.repository, prefix: binding.record_prefix });
     return this.parentEntries;
   }
 
@@ -170,8 +171,11 @@ class TaskStatusReader {
     const { state, binding } = this;
     const outcome = parentDoc.outcomes.find(entry => entry.issue === issue) || null;
     const comments = page?.comments || [];
-    const own = this.history.entriesFromComments(issue, this.history.writerComments(comments), { repo: binding.repository, prefix: binding.record_prefix }).entries;
-    const record = latestOwnerRecord(own) || (issue === binding.parent_issue ? null : latestOwnerRecord(this.parentTrace().filter(entry => entry.mentions.includes(issue))));
+    let record = null, unread = null;
+    try {
+      const own = this.history.records(issue, comments, { repo: binding.repository, prefix: binding.record_prefix });
+      record = latestOwnerRecord(own) || (issue === binding.parent_issue ? null : latestOwnerRecord(this.parentTrace().filter(({ entry }) => entry.mentions.includes(issue))));
+    } catch (error) { if (error.code !== 'WRITER_UNREAD') throw error; unread = error.message; }
     const latest = latestComment(comments, this.isBot);
     return {
       issue,
@@ -187,6 +191,7 @@ class TaskStatusReader {
       limits: page ? this.rows.openLimits(page.body, { issue, repository: binding.repository, comments }).map(({ line, problem }) => ({ line, problem })) : [],
       next: doc?.next_action || null,
       owner_record: record ? { record: record.record, date: record.date, summary: record.summary, url: record.url, on: record.issue } : null,
+      ...(unread ? { owner_record_unread: unread } : {}),
       latest: latest ? { date: String(latest.created_at || '').slice(0, 10), line: firstLine(latest.body), url: latest.html_url || `https://github.com/${binding.repository}/issues/${issue}#issuecomment-${latest.id}` } : null,
     };
   }
@@ -239,7 +244,7 @@ function formatStatus(result) {
     lines.push(`- ${progressLine(task.progress)}${limits.length ? `; ${limits.length} accepted known limit${limits.length === 1 ? '' : 's'} not holding (${limits.map(entry => `line ${entry.line}: ${entry.problem}`).join('; ')})` : ''}`);
     lines.push(`- Next: ${task.next || 'none recorded'}`);
     const record = task.owner_record;
-    lines.push(`- Owner record: ${record ? `${record.record} ${record.date}${record.on === task.issue ? '' : ` on #${record.on}`}: ${record.summary} ${record.url}` : 'none'}`);
+    lines.push(`- Owner record: ${record ? `${record.record} ${record.date}${record.on === task.issue ? '' : ` on #${record.on}`}: ${record.summary} ${record.url}` : task.owner_record_unread ? `not read. ${task.owner_record_unread}` : 'none'}`);
     lines.push(`- Latest: ${task.latest ? `${task.latest.date}: ${task.latest.line} ${task.latest.url}` : 'no comment yet'}`);
   }
   return `${lines.join('\n')}\n`;

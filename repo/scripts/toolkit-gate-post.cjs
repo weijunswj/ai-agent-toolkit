@@ -37,6 +37,7 @@ const { githubSlug } = require('./toolkit-permissions.cjs');
 const { cloudSession } = require('./toolkit-governance-binding.cjs');
 const RECONCILER = path.join(__dirname, '..', '..', 'skills', 'github-program-reconciler', 'scripts');
 const g2 = require(path.join(RECONCILER, 'g2-verdict.cjs'));
+const { WRITERS } = require(path.join(RECONCILER, 'writer-standing.cjs'));
 const cap = require(path.join(RECONCILER, 'review-cap.cjs'));
 const rows = require(path.join(RECONCILER, 'programme-rows.cjs'));
 const { markdownLines } = require(path.join(RECONCILER, 'programme-page-layout.cjs'));
@@ -150,7 +151,7 @@ class VerdictPost {
   // The finished comment, read as the landing and the row ticking read it: each Rows line by its own task,
   // and a bare one as the only task the pull request names.
   #readBack(body, { head, findings, proofs, accepted, claims, from, carry }) {
-    const comments = [{ body, author_association: g2.WRITERS[0], created_at: new Date(0).toISOString() }];
+    const comments = [{ body, author_association: WRITERS[0], created_at: new Date(0).toISOString() }];
     const read = g2.verdictFor(comments, head, g2);
     const block = cap.readBlock(read ? read.header : []);
     const ticked = claims.map(claim => this.#readRows(comments, { carryFloor: g2.carryFloor, task: claim.task, alone: true }));
