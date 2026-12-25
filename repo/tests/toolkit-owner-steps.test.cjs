@@ -49,7 +49,7 @@ test('red-first (#1808 row 308): an undone step outlives an automated turn, a st
   fx.net(FINDING);
   const stop = fx.end();
   assert.equal(stop.outcome, 'BLOCK');
-  assert.match(stop.output.reason, /only a question the owner has not answered and a step of theirs that is not done stay on the list\./);
+  assert.match(stop.output.reason, /only a question the owner has not answered and a step of theirs that is not done stay on the list, each whole and in the words they saw before\./);
   assert.match(stop.output.reason, /\n\nSteps of the owner's that are not done \(1\):\n- N1: Sign in to the store: open store\.example\.com and sign in\.\nEach stays on the Needs you list, as "\*\*N<n>: <title>:\*\* <what they do>", until it is closed\./);
   assert.deepEqual(shown(fx.end('.', { stop_hook_active: true })), [SIGN_LINE], 'the reply after the stop left it out');
   fx.net([]);

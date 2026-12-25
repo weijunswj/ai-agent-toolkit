@@ -15,6 +15,7 @@
 // 'worded' by any other words, which the list names to the controller once (toolkit-owner-steps.cjs). The failure this
 // prevents: an own step taken for the held one, gone with nobody told (PR 2353 review, December 2026).
 
+const merges = require('./toolkit-needs-you-merge.cjs');
 const { instructs, orders } = require('./toolkit-own-words.cjs');
 
 const TITLES = Object.freeze({ uat: 'Test', decision: 'Decide', merge: 'Merge OK', close_ok: 'Close' });
@@ -103,10 +104,7 @@ const PLAIN = Object.freeze({
   close_ok: /\b(?:close|closing|task|issue|as|done|completed|now|today|on|for|to)\b/gi,
 });
 const ABOUT_IT = /\b(?:merg(?:e|es|ing)|land|clos(?:e|ing)|cards?|yes|ok|approv\w*|confirm|summary|page|link|message|it)\b/i;
-// What the sections of a merge's set layout say of it (toolkit-needs-you-merge.cjs) asks nothing of the owner; how to
-// approve it, its gaps and the owner's testing may.
-const TOLD = /\b(?:What it does|What lands|Checks|Undo): .*?(?=\s(?:What it does|What lands|Checks|Known gaps|Undo|Your testing): |$)/g;
-const askedIn = (item, kind) => (kind === 'merge' ? bodyOf(item).replace(TOLD, ' ') : bodyOf(item));
+const askedIn = (item, kind) => (kind === 'merge' ? merges.asksIn(bodyOf(item)) : bodyOf(item));
 // Whether what stands behind the title of a merge OK or a close asks for anything but that.
 const asksMore = (item, kind) => clausesOf(bare(askedIn(item, kind))).some(clause => (instructs(clause) || orders(clause)) && !ABOUT_IT.test(clause));
 function isSure(item, held) {

@@ -4,9 +4,13 @@
 // INT-TK421-1747). The failure it prevents: a question asked once scrolled away, the next turn's reply left it out
 // (the owed check itself said never to ask again), and with two open a bare "A" was taken for the wrong one.
 //
-// Two rules hold it together. A question is the same as another only when its words, its choices and their order
-// are the same (sameQuestion); anything else is a question of its own. And what was asked but could not be read or
-// kept counts as open: it is said, and a bare letter then answers nothing (replyContext).
+// Three rules hold it together. A question is the same as another only when its words, its choices and their order
+// are the same (sameQuestion); anything else is a question of its own. What was asked but could not be read or
+// kept counts as open: it is said, and a bare letter then answers nothing (replyContext). And a question is kept and
+// shown whole, as the owner first saw it: `said` holds each choice with its reason and the pick, and any other line of
+// its own item. A shorter copy never replaces it, a fuller one does, and one in other words is named to the controller,
+// which puts a changed fact in with `question reword`. The failure this prevents: only the start of each choice was kept
+// and handed back, so the owner saw one question three times, each time with less to choose by (#1808 row 327).
 //
 // What a reply asks is read once, in one place (questionsIn), and every check uses that reading: which question joins
 // the list, which one the controller is told was not kept, and which ones hold a bare letter. A shape it reads wrong
@@ -20,6 +24,7 @@
 // the house-format questions of the reply that ends the turn (questionsIn) and the app's end-of-turn box
 // (toolkit-claude-owner-questions.cjs). How it leaves: `question close`, with the owner's words or why it is not needed,
 // which stay in the chat.
+// A question kept by a Toolkit before this one has no `said`: it is shown by its choices until a reply shows it with more.
 // Toolkit's own cards (the merge card, the governance questions) keep their own records and never get in.
 //
 // The turn-end check shows each open one until then (atTurnEnd), and the prompt hook tells the controller how the
@@ -33,6 +38,10 @@ const SCHEMA = 'toolkit.owner-question.v1';
 // A question is kept and shown whole, never cut: two long ones that start alike would read as one.
 const TEXT_MAX = 1000;
 const LABEL_MAX = 300;
+// Its choices with their reasons and the other lines of its item. Longer, they are named as not kept, never cut.
+const SAID_MAX = 3000;
+// What a stop shows of the open questions in full; past it one is shown by its words and choices.
+const STOP_BYTES = 6000;
 // What the prompt line and the notes show of it.
 const NAME_MAX = 200;
 const LETTERS = 'ABCDEFGH';
@@ -198,7 +207,7 @@ function labelsIn(text) {
 // A reply split into its blocks, fenced code left out: a heading, a paragraph, a list item, or a line that starts
 // with a choice's letter, each with the lines that go on with it; one that asks something new right below a nested
 // choice, or holds a bold question right below any, stands on its own. `first` is its first line, `said` its whole text, `text` that without what the owner
-// already chose, and `recap` whether it says any; `owner` says it is on the Needs you list, `gap` that an empty line
+// already chose, and `recap` whether it says any; `at` is the place of its first line; `owner` says it is on the Needs you list, `gap` that an empty line
 // came before it, `indented` that its first line is, `outdented` that any of its lines is not, and `choice` that it
 // starts with a letter.
 function blocksOf(message) {
@@ -207,7 +216,7 @@ function blocksOf(message) {
   let open = null;
   let gap = true;
   let owner = false;
-  for (const line of replyLines(message)) {
+  for (const [at, line] of replyLines(message).entries()) {
     const step = fenceStep(fence, line);
     fence = step.fence;
     if (step.code || !line.trim()) { gap ||= !step.code; open = null; continue; }
@@ -220,7 +229,7 @@ function blocksOf(message) {
       open.lines.push(line.trim());
       open.outdented ||= !indented;
     } else {
-      open = { first: line, lines: [rest ?? line], heading, owner, gap, indented, outdented: !indented, choice };
+      open = { at, first: line, lines: [rest ?? line], heading, owner, gap, indented, outdented: !indented, choice };
       blocks.push(open);
       // A heading's own line, and a question in the house format, end there.
       if ((heading && !rest?.trim()) || questionLine(line)) open = null;
@@ -274,8 +283,27 @@ function repeats(text, { choices, tail }, right) {
     && !/[.;:!?][\s*_]+[\p{L}\p{N}]/u.test(labels.at(-1)) && !/[\p{L}\p{N}]/u.test(text.split(AFTER_WORDS).slice(1).at(-1) ?? '');
 }
 
+// The lines of an item under its first one (`at`), as they stand but for the item's own indent: those that are indented,
+// after an empty line too, and one that goes on with the line right above it.
+function itemLines(lines, at) {
+  const own = [];
+  let fence = null, gap = false;
+  for (const line of lines.slice(at + 1)) {
+    const step = fenceStep(fence, line);
+    if (!step.code && !line.trim()) { gap = true; own.push(''); continue; }
+    const indented = /^[ \t]/.test(line);
+    if (!fence && (indented ? questionLine(line) : gap || step.code || isItem(line) || ATX_HEADING.test(line) || needsYouRest(line) !== null)) break;
+    fence = step.fence;
+    gap = false;
+    own.push(line.trimEnd());
+  }
+  const indent = Math.min(...own.filter(line => /^[ \t]/.test(line)).map(line => /^[ \t]*/.exec(line)[0].length));
+  return own.map(line => (/^[ \t]/.test(line) ? line.slice(indent) : line)).join('\n').trimEnd();
+}
+
 // The questions a reply asks the owner: the one reading every check here uses. Each is as shaped, with `owner`, on
-// the Needs you list or not, and `labels`, the choices it shows. Whole ones are in the house format
+// the Needs you list or not, and `labels`, the choices it shows, and a whole one with `said`, the lines of its item
+// (itemLines). Whole ones are in the house format
 // (toolkit-owner-format.cjs): a numbered, fully bold question with its lettered choices nested under it, the letters
 // in order from A. Any other text with lettered choices is given too, not whole: `lettered` says it shows choices, so
 // a bare letter may be meant for it, and `choose` that it also asks for one, so the controller is told it was not
@@ -285,6 +313,7 @@ function repeats(text, { choices, tail }, right) {
 function questionsIn(message) {
   if (typeof message !== 'string') return [];
   const found = [];
+  const lines = replyLines(message);
   const blocks = blocksOf(message);
   const add = (block, given) => { found.push({ last: '', owner: block.owner, recap: block.recap, choices: [], tail: '', later: '', unsure: false, ending: false, marked: false, after: null, before: given.text, ...given }); return found.at(-1); };
   let open = null;
@@ -307,7 +336,7 @@ function questionsIn(message) {
     beside = '';
     const asked = questionLine(first);
     if (asked) {
-      open = add(block, { text: asked[1] });
+      open = add(block, { text: asked[1], at: block.at });
       above = null;
       if (before) before.after = open;
       lead = '';
@@ -385,7 +414,7 @@ function questionsIn(message) {
     const later = (ending && !marked) || Boolean(after && !(found.includes(after) && shows(after, true)));
     const asks = first || later;
     const ask = { ...shaped(asks || owner ? text : earlier || text, labelsOf(choices), tail), owner };
-    if (ask.whole) return { ...ask, labels: ask.options.map(({ label }) => label) };
+    if (ask.whole) return { ...ask, said: itemLines(lines, entry.at), labels: ask.options.map(({ label }) => label) };
     if (unsure) return { ...ask, before, recap, labels: labelsIn(tail), question: ask.question || NO_WORDS, lettered: true, choose: false };
     const shown = shows(entry, asks);
     const lettered = shown || (asks && SHOWS.any(all));
@@ -397,8 +426,19 @@ function questionsIn(message) {
 // ---- the list ----
 
 // What a question's file holds: its words and its choices, two or more while it is open.
-const wholeQuestion = value => typeof value.question === 'string' && Array.isArray(value.options) && (Boolean(value.closed_at) || value.options.length >= 2)
+const wholeQuestion = value => typeof value.question === 'string' && (value.said === undefined || typeof value.said === 'string') && Array.isArray(value.options) && (Boolean(value.closed_at) || value.options.length >= 2)
   && value.options.every((option, index) => option?.letter === LETTERS[index] && typeof option.label === 'string');
+
+const tooLong = ({ question, options }) => question.length > TEXT_MAX || options.some(option => option.label.length > LABEL_MAX);
+// What is kept of a question's item: its lines, or the mark that they are too long to keep.
+const keptWords = (said, over = true) => (!said ? {} : said.length > SAID_MAX ? { over } : { said });
+// A text's words with its reasons, without the pick mark's own two words, which may stand anywhere in a choice; and the
+// letter of the choice that carries that mark, or ''.
+const PICKED = /(?<=\(\W{0,4})(?:my pick|recommended)\b/i;
+const allWords = text => wordsOf(text.replace(new RegExp(PICKED.source, 'gi'), ' '));
+const pickOf = text => { const at = text.search(PICKED); return at < 0 ? '' : [...text.slice(0, at).matchAll(/(?<![\p{L}\p{N}.])([A-H])[.)]/gu)].at(-1)?.[1] ?? ''; };
+// Whether `many` holds all the words of `few`, in their order.
+const inOrderWords = (many, few) => { let at = 0; const words = many.split(' '); return few.split(' ').filter(Boolean).every(word => { at = words.indexOf(word, at) + 1; return at > 0; }); };
 
 class OwnerQuestions {
   #files;
@@ -415,15 +455,15 @@ class OwnerQuestions {
 
   // Keeps a question and returns it with its number. The same question still open (sameQuestion) keeps the number it
   // has. A label it was asked under that is not its own is kept in `asked_as`, since the owner may answer by it.
-  add({ question, options, number: label = null }) {
-    if (question.length > TEXT_MAX || options.some(option => option.label.length > LABEL_MAX)) throw Object.assign(new Error('too long'), { code: 'TOO_LONG' });
+  add({ question, options, number: label = null, said = '' }) {
+    if (tooLong({ question, options })) throw Object.assign(new Error('too long'), { code: 'TOO_LONG' });
     const same = this.read().open.find(entry => sameQuestion(entry, { question, options }));
     const under = number => (label && label !== number ? [label] : []);
     if (same) {
       const asked = [...new Set([...(same.asked_as || []), ...under(same.number)])];
       return asked.length > (same.asked_as || []).length ? this.#files.save({ ...same, asked_as: asked }) : same;
     }
-    return this.#files.add(number => ({ question, options, ...(under(number).length ? { asked_as: under(number) } : {}) }));
+    return this.#files.add(number => ({ question, options, ...keptWords(said), ...(under(number).length ? { asked_as: under(number) } : {}) }));
   }
 
   // Closes an open question; false when none has that number. The owner's answer, or why it is not needed, stays in
@@ -437,7 +477,39 @@ class OwnerQuestions {
   // Keeps what a reply showed of a listed question's choices (shownAs).
   #noteShown(entry, ask) {
     const shown = shownAs(entry, ask);
-    if (shown !== entry.shown) this.#files.save({ ...entry, shown });
+    return shown === entry.shown ? entry : this.#files.save({ ...entry, shown });
+  }
+  // Keeps what a reply said of a listed question when it says all that is kept and more; what is kept never gets shorter.
+  // Gives the entry when it was said in other words, which the controller is told of once (toldWords), or null.
+  #keepSaid(entry, { whole, said, options }) {
+    if (!whole || !options.every(({ label }, index) => sameChoice(entry.options, index, label))) return null;
+    const [kept, now] = [entry.said ?? '', said].map(allWords);
+    const picks = [entry.said ?? '', said].map(pickOf);
+    const otherPick = picks.every(Boolean) && picks[0] !== picks[1];
+    if (!otherPick && (kept === now ? !picks[1] || picks[0] : inOrderWords(kept, now))) return null;
+    if (!otherPick && inOrderWords(now, kept) && (picks[1] || !picks[0])) { const { over, ...rest } = entry; this.#files.save({ ...rest, ...keptWords(said, over) }); return null; }
+    const other = `${picks[1]} ${now}`;
+    return entry.other === other ? null : { ...entry, other };
+  }
+  // Puts other words in an open question on purpose, a fact that changed: `choices` in full, each still the choice its
+  // letter stood for (code OTHER_CHOICES), and `notes`, the other lines of its item. Gives the entry, or null for none.
+  reword(number, { question, choices, notes = [] }) {
+    const entry = this.#files.load(number);
+    if (!entry || entry.closed_at) return null;
+    const own = choices.map((choice, index) => choice.replace(new RegExp(`^${LETTERS[index]}[.)]\\s+`), ''));
+    const ask = shaped(question, labelsOf(own));
+    if (!ask.whole || own.length !== entry.options.length || !ask.options.every(({ label }, index) => sameChoice(entry.options, index, label))) throw Object.assign(new Error('other choices'), { code: 'OTHER_CHOICES' });
+    const said = [...own.map((choice, index) => `- **${LETTERS[index]}.** ${choice}`), ...notes].join('\n');
+    if (tooLong(ask) || said.length > SAID_MAX) throw Object.assign(new Error('too long'), { code: 'TOO_LONG' });
+    const { shown, over, other, ...rest } = entry;
+    return this.#files.save({ ...rest, question: ask.question, options: ask.options, said });
+  }
+  // A stop told the controller of these: questions said in other words (`other`), and those too long to keep whole.
+  toldWords(entries) {
+    for (const { number, other, over } of entries) try {
+      const entry = this.#files.load(number);
+      if (entry && !entry.closed_at) this.#files.save({ ...entry, ...(other ? { other } : {}), ...(over ? { over: 'told' } : {}) });
+    } catch { /* told again at the next stop */ }
   }
   // The controller was told that these questions were shown with other choices, so it is told once.
   told(entries) {
@@ -451,7 +523,8 @@ class OwnerQuestions {
   // `at`, when it was asked), then gives { open, missing, dropped, relabelled, twins, unread, failed }: the open ones;
   // those of them the owner does not see whole in this reply; those a Needs-you list in it left out, though they were
   // open before it; those this reply asked under a label that is not their own ({ entry, label }); those it asked
-  // in the words of another open one with other choices ([older, newer]); the ones that cannot be read; and the
+  // in the words of another open one with other choices ([older, newer]); `reworded`, those it said in other words than
+  // are kept, and `cutShort`, those whose reasons are too long to keep, that no stop has named yet; the ones that cannot be read; and the
   // questions that could not be kept ({ question, why }).
   atTurnEnd({ reply, box = null, needsYou = false }) {
     const before = this.read();
@@ -459,18 +532,18 @@ class OwnerQuestions {
     // The same box is read again at every stop of its turn: one closed since it was shown stays closed.
     const settled = box && before.closed.some(entry => sameQuestion(entry, box) && Date.parse(entry.closed_at) >= box.at);
     const asked = [...inReply, ...(box && !settled ? [box] : [])];
-    const failed = [], relabelled = [], twins = [];
+    const failed = [], relabelled = [], twins = [], reworded = [];
     for (const ask of asked.filter(entry => !toolkitsOwn(entry.question))) {
       try {
         const earlier = this.read().open;
         // An open question shown under its own label in its own words is that question, whatever its choices say:
         // the owner answers it by that label.
         const own = earlier.find(entry => ownLabel(entry, ask));
-        if (own) this.#noteShown(own, ask);
+        if (own) reworded.push(this.#keepSaid(this.#noteShown(own, ask), ask));
         if (own || !ask.whole) continue;
         const entry = this.add(ask);
         const known = earlier.find(({ number }) => number === entry.number);
-        if (known) this.#noteShown(entry, ask);
+        if (known) reworded.push(ask === box ? null : this.#keepSaid(this.#noteShown(entry, ask), ask));
         if ((entry.asked_as || []).length > (known?.asked_as || []).length) relabelled.push({ entry, label: ask.number });
         const twin = known ? null : earlier.find(({ question }) => textKey(question) === textKey(entry.question));
         if (twin) twins.push([twin, entry]);
@@ -479,26 +552,28 @@ class OwnerQuestions {
     const { open, closed, unread } = this.read();
     // The only open question needs no label to be answered, so one just asked alone and without a label is seen whole.
     const alone = open.length === 1 && !unread.length && asked.length === 1 && asked[0].number === null && sameQuestion(asked[0], open[0]);
-    const missing = alone ? [] : open.filter(entry => !showsWhole(reply, entry));
+    const missing = alone && (open[0].said ? asked[0].said && allWords(asked[0].said) === allWords(open[0].said) && pickOf(asked[0].said) === pickOf(open[0].said) : true) ? [] : open.filter(entry => !showsWhole(reply, entry));
     const was = new Set(before.open.map(entry => entry.number));
     // A Needs you list that names one by its label and its own words, or asks the only one again as the app's box
     // may, left nothing out, though the owner's line still shows its choices as kept. Only the list itself counts:
     // a status line above it names nothing on it.
     const listed = needsYouText(reply);
     const again = alone && (asked[0] === box || asked[0].owner);
-    return { open, closed, unread, failed, missing, relabelled, twins, dropped: needsYou && !again ? open.filter(entry => was.has(entry.number) && !afterHead(listed, entry).length) : [] };
+    return { open, closed, unread, failed, missing, relabelled, twins, reworded: reworded.filter(Boolean), cutShort: open.filter(entry => entry.over === true), dropped: needsYou && !again ? open.filter(entry => was.has(entry.number) && !afterHead(listed, entry).length) : [] };
   }
 
   // `question add --text "<question>" --option "<label>" --option "<label>"... | close Q<n> --answer "<the owner's
-  // words>" | close Q<n> --because "<why it is not needed>" | list`. Returns the exit code.
+  // words>" | close Q<n> --because "<why it is not needed>" | reword Q<n> --text "<question>" --option "<choice: reason>"... --note
+  // "<another line of it>"... | list`. Returns the exit code.
   static command(args, { questions, stdout, stderr }) {
-    const usage = 'Usage: toolkit-owed-check-hook.cjs question add --text "<question>?" --option "<choice>" --option "<choice>"... | question close Q<n> --answer "<the owner\'s words>" | question close Q<n> --because "<why it is not needed>" | question list';
+    const usage = 'Usage: toolkit-owed-check-hook.cjs question add --text "<question>?" --option "<choice>" --option "<choice>"... | question close Q<n> --answer "<the owner\'s words>" | question close Q<n> --because "<why it is not needed>" | question reword Q<n> --text "<question>?" --option "<choice>: <reason>"... --note "<another line of it>"... | question list';
     const fail = text => { stderr.write(`${text}\n`); return 1; };
     const [verb, ...rest] = args;
-    const label = verb === 'close' ? rest.shift() : null;
-    const given = { text: [], option: [], answer: [], because: [] };
+    const label = ['close', 'reword'].includes(verb) ? rest.shift() : null;
+    const number = Number(/^Q([1-9]\d{0,6})$/i.exec(String(label))?.[1]);
+    const given = { text: [], option: [], note: [], answer: [], because: [] };
     while (rest.length) {
-      const name = /^--(text|option|answer|because)$/.exec(rest.shift())?.[1];
+      const name = /^--(text|option|note|answer|because)$/.exec(rest.shift())?.[1];
       const value = oneLine(rest.shift());
       if (!name || !value) return fail(usage);
       given[name].push(value);
@@ -521,14 +596,20 @@ class OwnerQuestions {
         return 0;
       }
       if (verb === 'close' && only('answer', 'because') && given.answer.length + given.because.length === 1) {
-        const number = Number(/^Q([1-9]\d{0,6})$/i.exec(String(label))?.[1]);
         if (!number) return fail(usage);
         if (!questions.close(number)) return fail(`Not saved: no open question ${nameOf(number)}.`);
         stdout.write(`Closed ${nameOf(number)}.\n`);
         return 0;
       }
+      if (verb === 'reword' && only('text', 'option', 'note') && given.text.length === 1 && number) {
+        const kept = questions.reword(number, { question: given.text[0], choices: given.option, notes: given.note });
+        if (!kept) return fail(`Not saved: no open question ${nameOf(number)}.`);
+        stdout.write(`Saved. This is all of it now, so show it so:\n${inFull(kept)}\n`);
+        return 0;
+      }
     } catch (error) {
-      if (error.code === 'TOO_LONG') return fail(`Not saved: a question is at most ${TEXT_MAX} characters, and a choice ${LABEL_MAX}.`);
+      if (error.code === 'OTHER_CHOICES') return fail(`Not saved: these are not the choices of ${label}, so its letters would mean something else. Close it, then ask a new question.`);
+      if (error.code === 'TOO_LONG') return fail(`Not saved: a question is at most ${TEXT_MAX} characters, a choice ${LABEL_MAX}, and its choices with their reasons ${SAID_MAX}.`);
       return fail(`Not saved: the question list in ${questions.folder} could not be read or written (${error.code || 'error'}). Check that folder, then run the command again.`);
     }
     return fail(usage);
@@ -587,8 +668,14 @@ function shownAs(entry, ask, before = entry.shown) {
 }
 
 const choicesOf = entry => entry.options.map(option => `${option.letter}. ${option.label}`).join('; ');
+// All that is kept of a question, on one line: each line of its item without its list mark and bold, or its choices.
+const BOLD = /(?<![\p{L}\p{N}_])(\*\*|__)(?=\S)(.+?)(?<=\S)\1(?![\p{L}\p{N}_])/gu;
+const wordsLine = entry => (entry.said ? entry.said.split('\n').map(line => oneLine(line.replace(ITEM, '').replace(BOLD, '$2').replace(/\*\*/g, ''))).filter(Boolean)
+  .map(line => (/[.!?:;,]$/.test(line) ? line : `${line}.`)).join(' ').replace(/[.;,\s]+$/, '') : `${choicesOf(entry)}${entry.over ? '. Its reasons were too long to keep: ask for them' : ''}`);
+// The same as it stood in the reply, to be put on the list again.
+const inFull = entry => (entry.said ? `**Question ${nameOf(entry.number)}: ${entry.question}**\n${entry.said.split('\n').map(line => (line ? `   ${line}` : '')).join('\n')}` : `${nameOf(entry.number)}: ${entry.question} ${choicesOf(entry)}`);
 // One open question, on one line, as the owner reads it at a turn end and the controller in a stop.
-const lineOf = entry => `Open question ${nameOf(entry.number)}: ${entry.question} ${choicesOf(entry)}. Reply "${nameOf(entry.number)} A" or in your own words.`;
+const lineOf = entry => `Open question ${nameOf(entry.number)}: ${entry.question} ${wordsLine(entry)}. Reply "${nameOf(entry.number)} A" or in your own words.`;
 
 // Whether a text holds every choice of a question with its letter, in order.
 function showsChoices(text, entry) {
@@ -615,19 +702,32 @@ function afterHead(reply, entry) {
     return at < 0 ? [] : [said.slice(at + head.length - 1).trim()];
   });
 }
-// Whether a reply shows an open question whole: its label with its own words right after it, then, before the label
-// that starts the next question, every choice with its letter, in order.
-const showsWhole = (reply, entry) => afterHead(reply, entry).some(rest => showsChoices(rest, entry));
+// Whether a reply shows an open question whole: its label with its own words right after it, then all that is kept of its
+// item; or, of one with its choices alone, every choice with its letter, in order, before the label that starts the
+// next question.
+const showsWhole = (reply, entry) => (entry.said ? showsSaid(reply, entry) : showsHead(reply, entry));
+function showsSaid(reply, entry) {
+  if (typeof reply !== 'string') return false;
+  const [all, own] = [allWords(reply), allWords(`${nameOf(entry.number)} ${entry.question} ${entry.said}`)];
+  const pick = pickOf(entry.said);
+  return ` ${all} `.includes(` ${own} `) && (!pick || reply.split(LABEL_START).some(piece => allWords(piece).startsWith(allWords(`${nameOf(entry.number)} ${entry.question}`)) && pickOf(piece) === pick));
+}
+const showsHead = (reply, entry) => afterHead(reply, entry).some(rest => showsChoices(rest, entry));
 
+// The places in `open` of the questions a stop shows in full, the newest first.
+function shownInStop(open) {
+  let room = STOP_BYTES;
+  return new Set([...open.keys()].reverse().filter(at => { const size = Buffer.byteLength(open[at].said ?? ''); if (size > room) return false; room -= size; return true; }));
+}
 // What a stop tells the controller while questions are open, or ''.
-const stopText = open => (open.length ? [`Questions the owner has not answered (${open.length}):`, ...open.map(entry => `- ${nameOf(entry.number)}: ${entry.question} ${choicesOf(entry)}`),
-  `Each is the owner's step until it is closed: put every one on the Needs you list with its label, its words and all its lettered choices. Once the owner answers one, record the answer and run ${CLOSE_ANY}; close one no longer needed with --because "<why>".`].join('\n') : '');
+const stopText = open => (open.length ? [`Questions the owner has not answered (${open.length}):`, ...open.map((entry, at) => `- ${shownInStop(open).has(at) ? inFull(entry) : `${nameOf(entry.number)}: ${entry.question} ${choicesOf(entry)} (its reasons are too long to show here: ${command('list')} shows them)`}`),
+  `Each is the owner's step until it is closed: put every one on the Needs you list with its label, its words and all its lettered choices, each with its reason and the pick, unchanged and never shorter, however often it was shown. A fact that changed goes in with ${command('reword Q<n> --text "<question>?" --option "<choice>: <reason>" --option "<choice>: <reason>"')}. Once the owner answers one, record the answer and run ${CLOSE_ANY}; close one no longer needed with --because "<why>".`].join('\n') : '');
 
 // The faults of a reply against the list (atTurnEnd), as ownerFormat.replyNote gives its own: a question in a shape
 // that cannot be kept (unshaped), and one of them shown under an open question's label in other words; one asked
 // under a label that is not its own; one asked again with other choices; and a Needs-you list that leaves one out;
 // or null.
-function listFault({ open = [], dropped = [], relabelled = [], twins = [], unkept = [] }) {
+function listFault({ open = [], dropped = [], relabelled = [], twins = [], unkept = [], reworded = [], cutShort = [] }) {
   const listedUnder = ask => open.find(entry => (ask.asked_as || []).includes(entry.number));
   const fresh = unkept.filter(ask => !listedUnder(ask));
   const said = [
@@ -635,9 +735,11 @@ function listFault({ open = [], dropped = [], relabelled = [], twins = [], unkep
     ...fresh.map(({ question }) => `your question "${cut(question, NAME_MAX)}" was not kept on the list of open questions: that reads only a numbered, fully bold question that ends in "?", each lettered choice nested under it, or the app's box with two reply buttons or more. Keep it with ${command('add --text "<question>?" --option "<choice>" --option "<choice>"')}.`),
     ...relabelled.map(({ entry, label }) => `your question "${cut(entry.question, NAME_MAX)}" carries the label ${nameOf(label)}, which is not its own. It is kept as ${nameOf(entry.number)}: ask it under that label, so the owner's answer reaches it.`),
     ...twins.map(([older, newer]) => `${nameOf(older.number)} and ${nameOf(newer.number)} ask the same words with other choices, or in another order, and both are open: close the one no longer needed.`),
+    ...reworded.map(entry => `you show ${nameOf(entry.number)} in other words than the owner first saw. If a fact in it changed, run ${command(`reword ${nameOf(entry.number)} --text "<question>?" --option "<choice>: <reason>" --option "<choice>: <reason>"`)}; if not, show it as it is kept.`),
+    ...cutShort.map(entry => `the choices of ${nameOf(entry.number)} with their reasons are over ${SAID_MAX} characters, so only its words and choices are kept: put it in fewer words with ${command(`reword ${nameOf(entry.number)} --text "<question>?" --option "<choice>: <reason>" --option "<choice>: <reason>"`)}.`),
     ...(dropped.length ? [`your Needs you list left out ${dropped.map(entry => nameOf(entry.number)).join(', ')}, which the owner has not answered.`] : []),
   ];
-  return said.length ? { outcome: dropped.length ? 'QUESTION_DROPPED' : fresh.length ? 'QUESTION_NOT_KEPT' : 'QUESTION_UNCLEAR', note: `Toolkit owed check: ${said.join(' Also, ')} Now reply with only the whole **Needs you:** list, with every open question on it as "Q<n>: <question> A. <choice>; B. <choice>".` } : null;
+  return said.length ? { outcome: dropped.length ? 'QUESTION_DROPPED' : fresh.length ? 'QUESTION_NOT_KEPT' : 'QUESTION_UNCLEAR', note: `Toolkit owed check: ${said.join(' Also, ')} Now reply with only the whole **Needs you:** list, with every open question on it whole: "Q<n>: <question>", then each lettered choice with its reason and the pick, as the list of them gives it.` } : null;
 }
 
 // ---- reading the owner's reply ----

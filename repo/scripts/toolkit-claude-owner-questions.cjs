@@ -67,7 +67,7 @@ function asksOf(turn) {
 
 // The list at a turn end, as OwnerQuestions.atTurnEnd gives it, with `notes` for the controller: the questions this
 // reply and the app's box ask join it before anything is printed, and a list that cannot be read or written is a
-// read to repair.
+// read to repair. `told` is run once a stop has said what it shows of them.
 function turnEnd({ input, repository, sessionId, needsYou, deps }) {
   try {
     const questions = OwnerQuestions.of(repository, deps);
@@ -82,7 +82,7 @@ function turnEnd({ input, repository, sessionId, needsYou, deps }) {
       ...found.failed.map(({ question, why }) => `this question to the owner could not be kept in ${questions.folder} (${why}): "${question.slice(0, NAME_MAX)}"`),
       ...(end ? [] : ['the end of this chat could not be read, so a question in the app\'s end-of-turn box may not be on the list']),
     ];
-    return { ...found, unkept, notes: notes.map(text => ({ kind: 'questions', text })) };
+    return { ...found, unkept, told: () => questions.toldWords([...found.reworded, ...found.cutShort]), notes: notes.map(text => ({ kind: 'questions', text })) };
   } catch (error) {
     return { open: [], missing: [], notes: [{ kind: 'questions', text: `the list of questions the owner has not answered could not be read (${faultOf(error)})` }] };
   }

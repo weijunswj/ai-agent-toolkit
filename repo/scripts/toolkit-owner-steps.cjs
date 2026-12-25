@@ -39,6 +39,7 @@
 const path = require('node:path');
 const { NumberedFiles } = require('./toolkit-numbered-files.cjs');
 const { needsYouLists, partsOf, unreadHeadings } = require('./toolkit-needs-you-list.cjs');
+const merges = require('./toolkit-needs-you-merge.cjs');
 const { isOwnWords } = require('./toolkit-own-words.cjs');
 const { ownerFormat } = require('./toolkit-owner-format.cjs');
 const { heldAs, saysMore } = require('./toolkit-owner-held-steps.cjs');
@@ -113,10 +114,20 @@ function keptAs(entries, item, named, said) {
     ?? free.find(entry => item.label === entry.number && (isOld(entry) || (entry.title === item.title && codeOf(entry.step) === codeOf(item.step))))
     ?? free.find(entry => { const more = closingWords(entry, item.step); return more !== null && !said.includes(entry.step) && isOnlyOwnWords(more); }) ?? null;
 }
-// The words an old step gives up for an item's, when the controller has not seen them named or they were another step's;
-// null for none.
+// Whether an item says a step again with words left out and none put in, or a merge's set layout without one of its
+// sections (toolkit-needs-you-merge.cjs). Other words for the same step are the controller's to choose.
+const inWords = text => text.normalize('NFC').toLowerCase().match(/[\p{L}\p{N}]+/gu) ?? [];
+function isThinner(entry, item) {
+  if (merges.isShorter(entry, item)) return true;
+  const [kept, now] = [inWords(entry.step), inWords(item.step)];
+  let at = 0;
+  return now.length < kept.length && now.every(word => { at = kept.indexOf(word, at) + 1; return at > 0; });
+}
+// The words a step gives up for an item's: all it said where the item is thinner, and an old one's when the controller
+// has not seen them named or they were another step's; null for none.
 function lostWords(entry, item) {
-  if (!isOld(entry) || isSame(entry.step, item.step)) return null;
+  if (isSame(entry.step, item.step)) return null;
+  if (!isOld(entry)) return isThinner(entry, item) ? entry.step : null;
   const more = closingWords(entry, item.step);
   if (more === null) return isSame(entry.title, item.title) && entry.named ? null : entry.step;
   return entry.named || isOnlyOwnWords(more) ? null : more;
@@ -224,6 +235,7 @@ class OwnerSteps {
   // to name; `relabelled`, those it named under another one's label ({ entry, label }); `failed`, those that could not
   // be kept ({ step, why }); `taken`, those held aside that no stop has named yet, and `aged`, the old ones on the list
   // that none has (told); `replaced`, old words that went for new ones and may still be the owner's ({ number, words });
+  // `blanks`, a merge's item that still has some ({ title, blanks });
   // and what of the reply may be the owner's and is in no step: `aside`, lines after a list, and `headings`, those not read as its heading.
   atTurnEnd({ reply, held = [], needsYou = false }) {
     const failed = this.settle(held);
@@ -259,6 +271,7 @@ class OwnerSteps {
     const missing = list.open.filter(entry => !named.has(entry.number));
     return {
       ...list, missing, added, relabelled, replaced, failed,
+      blanks: items.map(({ title, step }) => ({ title, blanks: merges.blanksIn(step) })).filter(item => item.blanks.length),
       dropped: needsYou ? missing.filter(entry => known.has(entry.number)) : [],
       taken: this.read().elsewhere.filter(isUnnamed),
       aged: list.open.filter(entry => !entry.held && isUnnamed(entry)),
@@ -333,7 +346,7 @@ function stopText({ open = [], waiting = [] }, lines = []) {
 }
 
 // The faults of a reply against the list (atTurnEnd), as toolkit-owner-questions.cjs listFault gives its own, or null.
-function listFault({ dropped = [], added = [], relabelled = [], replaced = [], taken = [], aged = [], aside = [], headings = [] }) {
+function listFault({ dropped = [], added = [], relabelled = [], replaced = [], taken = [], aged = [], aside = [], headings = [], blanks = [] }) {
   const names = entries => entries.map(entry => `${nameOf(entry.number)} ("${cut(entry.title, NAME_MAX)}")`).join(', ');
   const quoted = lines => `${lines.slice(0, NAMED_MAX).map(line => `"${cut(line, NAME_MAX)}"`).join(', ')}${lines.length > NAMED_MAX ? ` and ${lines.length - NAMED_MAX} more` : ''}`;
   const said = [
@@ -341,7 +354,8 @@ function listFault({ dropped = [], added = [], relabelled = [], replaced = [], t
     ...(aside.length ? [`these words after the last step may be for the owner, and no step holds them: ${quoted(aside)}. Put what belongs to a step under it, indented by three spaces, give a step of its own the next number, and leave out what is not the owner's.`] : []),
     ...(taken.length ? [`${names(taken)} ${taken.length === 1 ? 'reads as a step' : 'read as steps'} programme state holds, so the owner sees that record alone, and the copy closes with it. If one asks for anything else, run ${command('ready N<n>')} and it is a step of its own. In full: ${taken.map(entry => `"${lineOf(entry)}"`).join(', ')}.`] : []),
     ...(aged.length ? [`${names(aged)} ${aged.length === 1 ? 'was' : 'were'} kept by an older Toolkit, which kept words that stood after the list too. Name each by its label and title with only what the owner does: those words replace the old, and two that come out the same become one.`] : []),
-    ...(replaced.length ? [`${replaced.map(({ number, words }) => `${nameOf(number)} took its new words in place of "${cut(words, NAME_MAX)}"`).join(', ')}. If the owner still has any of that to do, put it on the list too.`] : []),
+    ...(replaced.length ? [`${replaced.map(({ number, words }) => `${nameOf(number)} took its new words in place of "${words}"`).join(', ')}. If the owner still needs any of that, put it back in the step.`] : []),
+    ...(blanks.length ? [`${blanks.map(item => `"${cut(item.title, NAME_MAX)}" still has blanks to fill in: ${item.blanks.join('; ')}`).join('. ')}. Read each and write it in, or say it is not known: the owner cannot fill it in.`] : []),
     ...relabelled.map(({ entry, label }) => `your step "${cut(entry.title, NAME_MAX)}" carries the label ${nameOf(label)}, which is not its own: ${nameOf(label)} is closed, or stands for other words. It is kept as ${nameOf(entry.number)}: name it by that label.`),
     ...(dropped.length ? [`your Needs you list left out ${names(dropped)}, which ${dropped.length === 1 ? 'is' : 'are'} not recorded as done.${added.length ? ` New on it: ${names(added)}; if one is a second copy, close that copy with --because.` : ''} Close one that is done or not needed with ${CLOSE_ANY}, or put one that waits on something else aside with ${command('wait N<n> --on "<what>"')}.`] : []),
   ];
