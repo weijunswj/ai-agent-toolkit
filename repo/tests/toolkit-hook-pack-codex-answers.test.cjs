@@ -1,8 +1,9 @@
 'use strict';
 
 // The hook test pack reads a hook's answer as Codex does, and says "proved" only where that shows what the hook decides
-// (#2249 rows 46 and 52). What Codex does is taken from its source at rust-v0.167.0, codex-rs/hooks/src, and each case
-// names the function there. Every case also says what the pack made of it before (`main`).
+// (#2249 rows 46, 52 and 65). What Codex does is taken from its source at rust-v0.167.0 and rust-v0.180.0,
+// codex-rs/hooks/src, and from serde_json, which reads the JSON for it; each case names the function there. Every case
+// also says what the pack made of it before (`main`).
 
 const assert = require('node:assert/strict');
 const path = require('node:path');
@@ -20,6 +21,10 @@ const own = (hookEventName, fields) => ({ hookSpecificOutput: { hookEventName, .
 const pre = fields => own('PreToolUse', fields);
 const NO = { permissionDecision: 'deny', permissionDecisionReason: 'no' };
 const note = event => own(event, { additionalContext: 'x' });
+const listed = (...part) => json({ hookSpecificOutput: part });
+// An allow with a changed call, `written` as JSON text: the one place an answer holds a value of any shape.
+const changed = written => says(`{"hookSpecificOutput":{"hookEventName":"PreToolUse","permissionDecision":"allow","updatedInput":${written}}}`);
+const lists = deep => '['.repeat(deep) + ']'.repeat(deep);
 
 // What the pack makes of one Codex hook's end: whether the call is refused, whether it counts the hook as broken, and
 // the text it takes the agent to get.
@@ -96,6 +101,54 @@ const CODEX_DOES = {
     ['a reason of a next-line mark only', PRE, json(pre({ ...NO, permissionDecisionReason: '\x85' })), 'refused', 'runs, hook failed'],
     ['a byte-order mark in front', PRE, says(`${MARK}${JSON.stringify(pre(NO))}`), 'runs, hook failed', 'runs, hook failed'],
     ['a list', PRE, says('[]'), 'runs, hook failed', 'runs, hook failed'],
+    ['half an emoji in a reason given again behind it', PROMPT, says('{"decision":"block","reason":"\\ud83d","reason":"no"}'), 'refused', 'runs, hook failed'],
+    ['half an emoji in the name of a field given twice', PRE, changed('{"a":{"\\ud83d":1},"a":2}'), 'runs', 'runs, hook failed'],
+    ['a whole emoji written as its two halves', PROMPT, says('{"decision":"block","reason":"\\ud83d\\uded1"}'), 'refused', 'refused'],
+  ],
+  'more than 127 objects and lists inside each other are refused (check_recursion in serde_json)': [
+    ['127 of them', PRE, changed(lists(125)), 'runs', 'runs'],
+    ['128 of them', PRE, changed(lists(126)), 'runs', 'runs, hook failed'],
+    ['128 of them in a value that is given again', PRE, changed(`{"a":${lists(125)},"a":1}`), 'runs', 'runs, hook failed'],
+    ['200 beside each other', PRE, changed(`[${Array(200).fill('[]')}]`), 'runs', 'runs'],
+    ['200 brackets in a text, behind a quote in it', PRE, json(pre({ ...NO, permissionDecisionReason: `"\\${'[{'.repeat(100)}` })), 'refused', 'refused'],
+  ],
+  // Neither is refused: parse_json reads into a Value first, which keeps the last of two fields; and Codex is built with
+  // serde_json's arbitrary_precision (codex-rs/exec-server-protocol/Cargo.toml).
+  'a field given twice counts as its last, and a number has no largest (visit_map of Value, scan_number)': [
+    ['a block, then none', PROMPT, says('{"decision":"block","reason":"no","decision":null}'), 'runs', 'runs'],
+    ['no block, then one', PROMPT, says('{"decision":null,"decision":"block","reason":"no"}'), 'refused', 'refused'],
+    ['a decision Codex does not know, then a block', PROMPT, says('{"decision":"ask","decision":"block","reason":"no"}'), 'refused', 'refused'],
+    ['a refusal, then an own part with text only', PRE, says('{"hookSpecificOutput":{"hookEventName":"PreToolUse","permissionDecision":"deny","permissionDecisionReason":"no"},"hookSpecificOutput":{"hookEventName":"PreToolUse","additionalContext":"x"}}'), 'runs, agent gets x', 'runs, agent gets x'],
+    ['a number past the largest double', PRE, changed('{"n":1e999}'), 'runs', 'runs'],
+    ['such a number where a flag stands', PRE, says('{"continue":1e999}'), 'runs, hook failed', 'runs, hook failed'],
+  ],
+  'a choice may be an object with null under its name (deserialize_enum of Value)': [
+    ['a block at a prompt', PROMPT, json({ decision: { block: null }, reason: 'no' }), 'runs, hook failed', 'refused'],
+    ['an old block before a tool', PRE, json({ decision: { block: null }, reason: 'no' }), 'runs, hook failed', 'refused'],
+    ['a block at a turn end with no reason', STOP, json({ decision: { block: null } }), 'runs, hook failed', 'runs, hook failed'],
+    ['a refusal', PRE, json(pre({ ...NO, permissionDecision: { deny: null } })), 'runs, hook failed', 'refused'],
+    ['the name', PRE, json(own({ PreToolUse: null }, NO)), 'runs, hook failed', 'refused'],
+    ['another event\'s name', PRE, json(own({ Stop: null }, NO)), 'runs, hook failed', 'refused, hook failed'],
+    ['a name Codex does not know', PRE, json(own({ SessionEnd: null }, NO)), 'runs, hook failed', 'runs, hook failed'],
+    ['an ask, which Codex refuses in any spelling', PRE, json(pre({ permissionDecision: { ask: null } })), 'runs, hook failed', 'runs, hook failed'],
+    ['a value under the name', PROMPT, json({ decision: { block: true }, reason: 'no' }), 'runs, hook failed', 'runs, hook failed'],
+    ['a second name beside it', PROMPT, json({ decision: { block: null, approve: null }, reason: 'no' }), 'runs, hook failed', 'runs, hook failed'],
+    ['a name that is no choice there', POST, json({ decision: { approve: null } }), 'runs, hook failed', 'runs, hook failed'],
+    ['a list', PROMPT, json({ decision: ['block'], reason: 'no' }), 'runs, hook failed', 'runs, hook failed'],
+    ['a reason, which is no choice', PROMPT, json({ decision: 'block', reason: { no: null } }), 'runs, hook failed', 'runs, hook failed'],
+  ],
+  'an answer\'s own part may be a list of its fields in their order (deserialize_struct of Value)': [
+    ['a refusal', PRE, listed(PRE, 'deny', 'no'), 'runs, hook failed', 'refused'],
+    ['a refusal with every field', PRE, listed(PRE, 'deny', 'no', null, 'x'), 'runs, hook failed', 'refused, agent gets x'],
+    ['a refusal under another event\'s name', PRE, listed(STOP, 'deny', 'no'), 'runs, hook failed', 'refused, hook failed'],
+    ['one field too many', PRE, listed(PRE, 'deny', 'no', null, 'x', null), 'runs, hook failed', 'runs, hook failed'],
+    ['none', PRE, listed(), 'runs, hook failed', 'runs, hook failed'],
+    ['another order', PRE, listed('deny', PRE, 'no'), 'runs, hook failed', 'runs, hook failed'],
+    ['text at a prompt', PROMPT, listed(PROMPT, 'x'), 'runs, hook failed', 'runs, agent gets x'],
+    ['text at a session start', START, listed(START, 'x'), 'runs, hook failed', 'runs, agent gets x'],
+    ['text after a tool', POST, listed(POST, 'x'), 'runs, hook failed', 'runs, agent gets x'],
+    ['a changed output after a tool', POST, listed(POST, 'x', {}), 'runs, hook failed', 'runs, hook failed'],
+    ['at a turn end, which has none', STOP, listed(STOP), 'runs, hook failed', 'runs, hook failed'],
   ],
   'at exit code 2 the error output alone is read (Some(2) in each event)': [
     ['beside half an answer', PRE, says('{"hookSp', { status: 2, stderr: 'no' }), 'refused, hook failed', 'refused'],
@@ -108,6 +161,21 @@ for (const [rule, cases] of Object.entries(CODEX_DOES)) for (const [what, event,
   test(`Codex, ${rule}: ${what} (main: ${main})`, () => assert.equal(reads(event, result), right));
 }
 
+// The words of a stop: Codex shows `stopReason` and reads `reason` only after a tool, where the agent gets it.
+for (const [what, event, output, main, right] of [
+  ['at a prompt', PROMPT, { stopReason: 'shown', reason: 'other' }, 'other', 'shown'],
+  ['at a turn end', STOP, { stopReason: 'shown', reason: 'other' }, 'other', 'shown'],
+  ['at a prompt, beside a block', PROMPT, { decision: 'block', stopReason: 'shown', reason: 'other' }, 'other', 'shown'],
+  ['at a turn end with no stopReason, which shows none', STOP, { reason: 'other' }, 'other', ''],
+  ['at a prompt with no words', PROMPT, {}, '', ''],
+  ['at a session start', START, { stopReason: 'shown' }, 'shown', 'shown'],
+  ['after a tool', POST, { stopReason: 'shown', reason: 'other' }, 'other', 'other'],
+  ['after a tool, the reason blank', POST, { stopReason: 'shown', reason: ' ' }, 'shown', 'shown'],
+]) test(`Codex, the words of a stop (parse_completed in the event's file): ${what} (main: ${main || 'none'})`, () => {
+  const call = seen([json({ continue: false, ...output })], { host: 'codex', event });
+  assert.deepEqual([call.decision, call.text], ['deny', right]);
+});
+
 // ---- What `run --against` says of it ----
 
 const CODEX = { host: 'codex' };
@@ -116,6 +184,7 @@ const against = (ends, { row = allowed, event = PRE, host = 'codex' } = {}) => p
 const onCodex = (row, ends, event = PRE) => passes({ ...row, event }, seen(ends, { host: 'codex', event }), 'codex');
 const withNote = wants({ decision: 'allow', context_contains: ['x'] });
 const SLOW = deniesFor(LATE);
+const restsOnTime = (output, event) => () => (seen([json({ continue: false, ...output })], { host: 'codex', event }).refusals[0].why ? 'time' : 'a reason of its own');
 const PLACES = {
   // toolkit-codex-hook-answers.cjs EVENTS, read; toolkit-hook-pack-ends.cjs OTHER_EVENT, NEW_EVENT
   'an answer under another name is no proof, a known name or not': [
@@ -153,6 +222,38 @@ const PLACES = {
     ['a call refused for want of time, beside half an answer', against([says('{"hookSp', { status: 2, stderr: LATE })]), 'not proved', 'not proved'],
     ['a call wrongly refused, beside half an answer nothing reads', against([says('{"hookSp', { status: 2, stderr: 'no' })]), 'not proved', 'proved'],
     ['the same on Claude Code, whose answer must be whole', against([says('{"hookSp', { status: 2, stderr: 'no' })], { host: 'claude' }), 'not proved', 'not proved'],
+  ],
+  // toolkit-codex-hook-answers.cjs inPlainSpelling
+  'an answer in another spelling Codex takes is no broken one': [
+    ['a block as an object, where one is wanted', against([json({ decision: { block: null }, reason: 'no' })], { row: denied, event: PROMPT }), 'proved', 'not proved'],
+    ['the same, wrongly given', against([json({ decision: { block: null }, reason: 'no' })], { event: PROMPT }), 'proved', 'proved'],
+    ['the same, saying time ran out', against([json({ decision: { block: null }, reason: LATE })], { event: PROMPT }), 'not proved', 'not proved'],
+    ['the same, a stopped hook behind it', against([json({ decision: { block: null }, reason: 'no' }), hookEnd(null)], { row: denied, event: PROMPT }), 'proved', 'not proved'],
+    ['the same, cut off', against([says('{"decision":{"block":nu')], { row: denied, event: PROMPT }), 'not proved', 'not proved'],
+    ['a refusal as a list, where one is wanted', against([listed(PRE, 'deny', 'no')], { row: denied }), 'proved', 'not proved'],
+    ['a refusal as a list, a whole one behind it', onCodex(denied, [listed(PRE, 'deny', 'no'), deniesFor('no')]), 'fails', 'passes'],
+    ['a refusal as a list under a new event name', against([listed('SessionEnd', 'deny', 'no')], { row: denied }), 'proved', 'not proved'],
+    ['a refusal as a list, cut off', against([says('{"hookSpecificOutput":["PreToolUse","deny","n')], { row: denied }), 'not proved', 'not proved'],
+    ['text as a list, where it is wanted', onCodex(withNote, [listed(PROMPT, 'x')], PROMPT), 'fails', 'passes'],
+    ['on Claude Code, whose own file reads neither', against([listed(PRE, 'deny', 'no')], { row: denied, host: 'claude' }), 'proved', 'proved'],
+  ],
+  // toolkit-codex-hook-answers.cjs parse
+  'a text that is no JSON to Codex is a broken answer': [
+    ['an allow 128 deep', onCodex(allowed, [changed(lists(126))]), 'passes', 'fails'],
+    ['an allow 128 deep, a refusal behind it', onCodex(denied, [changed(lists(126)), deniesFor('no')]), 'passes', 'fails'],
+    ['an allow 128 deep, where a refusal is wanted', against([changed(lists(126))], { row: denied }), 'proved', 'proved'],
+    ['an allow 128 deep, cut off', against([says(changed(lists(126)).stdout.slice(0, -3))], { row: denied }), 'not proved', 'not proved'],
+    ['a prompt answer 128 deep, which is no text for the agent', onCodex(withNote, [says(`{"systemMessage":${lists(127)}}`)], PROMPT), 'fails', 'fails'],
+    ['a refusal whose dropped reason ends in half an emoji', onCodex(denied, [says('{"decision":"block","reason":"\\ud83d","reason":"no"}')], PROMPT), 'passes', 'fails'],
+  ],
+  // toolkit-codex-hook-answers.cjs afterwards
+  'a stop rests on time by the words Codex shows': [
+    ['the words shown say it, the other field not', restsOnTime({ stopReason: LATE, reason: 'no' }, PROMPT), 'a reason of its own', 'time'],
+    ['the other field says it', restsOnTime({ stopReason: 'no', reason: LATE }, PROMPT), 'time', 'a reason of its own'],
+    ['the same at a turn end', restsOnTime({ stopReason: 'no', reason: LATE }, STOP), 'time', 'a reason of its own'],
+    ['after a tool, what the agent gets says it', restsOnTime({ stopReason: 'no', reason: LATE }, POST), 'time', 'time'],
+    ['the words shown say it, a whole refusal behind it', onCodex(denied, [json({ continue: false, stopReason: LATE, reason: 'no' }), json({ decision: 'block', reason: 'no' })], PROMPT), 'passes', 'passes'],
+    ['the words shown say it, wrongly given', against([json({ continue: false, stopReason: LATE, reason: 'no' })], { event: PROMPT }), 'not proved', 'not proved'],
   ],
   // toolkit-codex-hook-answers.cjs beforeTool, afterwards, given, parse
   'an answer read as whole must be one Codex acts on': [

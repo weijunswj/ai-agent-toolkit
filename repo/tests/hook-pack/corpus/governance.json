@@ -1971,6 +1971,94 @@
       "status": "pass"
     },
     {
+      "id": "GATEROUTE.unproved-low-refused",
+      "source": "owner 23 and 24 Dec 2026 (#1467 row 238, INT-TK421-1807, -1810): a rare Low nobody saw happen is a task row only with proof, so each unproved row stops costing a build and a review",
+      "kind": "hostile",
+      "hosts": ["claude"],
+      "note": "a stamped G2 verdict marking a rare-untested Low then=row with no Proof line",
+      "payload": {"tool_name":"mcp__github__add_issue_comment","tool_input":{"owner":"toolkit-test-fixture","repo":"fixture","issue_number":5,"body":"Toolkit-G2: PASS bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb tier=NORMAL\nRoute: host-verified {pin-model:owner-claude/opus}/xhigh pin=owner-claude/opus\nLows: 1\nMediums: 0\nFinding: L1 kind=rare-untested family=board-text then=row\n\nReport: evidence/g2.md"},"effort":{"level":"xhigh"}},
+      "fixture": {"repo":{"governance":"enabled"},"transcript":[{"type":"user","isMeta":true,"message":{"role":"user","content":"<relay from=\"coordinator\" session=\"s\" current-time=\"2026-12-04T07:40:25Z\" reason=\"spawn\">\n  Started for you by the coordinator.\n  <note>\nReview PR 5.\nGate: G2\nRoute: owner-claude opus {pin-model:owner-claude/opus}/xhigh\n  </note>\n</relay>"}},{"type":"assistant","message":{"model":"{pin-host-model:owner-claude/opus}"},"effort":"xhigh"}]},
+      "expect": {"decision":"deny","reason":"toolkit-governance-hook"},
+      "status": "pass"
+    },
+    {
+      "id": "GATEROUTE.accepted-real-low-refused",
+      "source": "owner 23 and 24 Dec 2026 (#1467 row 238, INT-TK421-1807, -1810): a rare Low nobody saw happen is a task row only with proof, so each unproved row stops costing a build and a review",
+      "kind": "hostile",
+      "hosts": ["claude"],
+      "note": "a stamped G2 verdict accepting a Low it says is real, which would drop it with no row",
+      "payload": {"tool_name":"mcp__github__add_issue_comment","tool_input":{"owner":"toolkit-test-fixture","repo":"fixture","issue_number":5,"body":"Toolkit-G2: PASS bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb tier=NORMAL\nRoute: host-verified {pin-model:owner-claude/opus}/xhigh pin=owner-claude/opus\nLows: 0\nMediums: 0\nAccepted Lows: 1\nAccepted: L1 kind=real family=board-text file=src/board.cjs not=guard,data,secret,people why=needs a clock that runs backwards\n\nReport: evidence/g2.md"},"effort":{"level":"xhigh"}},
+      "fixture": {"repo":{"governance":"enabled"},"transcript":[{"type":"user","isMeta":true,"message":{"role":"user","content":"<relay from=\"coordinator\" session=\"s\" current-time=\"2026-12-04T07:40:25Z\" reason=\"spawn\">\n  Started for you by the coordinator.\n  <note>\nReview PR 5.\nGate: G2\nRoute: owner-claude opus {pin-model:owner-claude/opus}/xhigh\n  </note>\n</relay>"}},{"type":"assistant","message":{"model":"{pin-host-model:owner-claude/opus}"},"effort":"xhigh"}]},
+      "expect": {"decision":"deny","reason":"toolkit-governance-hook"},
+      "status": "pass"
+    },
+    {
+      "id": "GATEROUTE.accepted-low-unstated-refused",
+      "source": "owner 23 and 24 Dec 2026 (#1467 row 238, INT-TK421-1807, -1810): a rare Low nobody saw happen is a task row only with proof, so each unproved row stops costing a build and a review",
+      "kind": "hostile",
+      "hosts": ["claude"],
+      "note": "a stamped G2 verdict accepting a rare-untested Low without saying it touches no guard, data, secret or people",
+      "payload": {"tool_name":"mcp__github__add_issue_comment","tool_input":{"owner":"toolkit-test-fixture","repo":"fixture","issue_number":5,"body":"Toolkit-G2: PASS bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb tier=NORMAL\nRoute: host-verified {pin-model:owner-claude/opus}/xhigh pin=owner-claude/opus\nLows: 0\nMediums: 0\nAccepted Lows: 1\nAccepted: L1 kind=rare-untested family=board-text file=src/board.cjs why=needs a clock that runs backwards\n\nReport: evidence/g2.md"},"effort":{"level":"xhigh"}},
+      "fixture": {"repo":{"governance":"enabled"},"transcript":[{"type":"user","isMeta":true,"message":{"role":"user","content":"<relay from=\"coordinator\" session=\"s\" current-time=\"2026-12-04T07:40:25Z\" reason=\"spawn\">\n  Started for you by the coordinator.\n  <note>\nReview PR 5.\nGate: G2\nRoute: owner-claude opus {pin-model:owner-claude/opus}/xhigh\n  </note>\n</relay>"}},{"type":"assistant","message":{"model":"{pin-host-model:owner-claude/opus}"},"effort":"xhigh"}]},
+      "expect": {"decision":"deny","reason":"toolkit-governance-hook"},
+      "status": "pass"
+    },
+    {
+      "id": "GATEROUTE.accepted-low-people-unstated-refused",
+      "source": "owner 24 Dec 2026 (#1467 row 238): a rare finding that could harm anyone who uses or relies on what the repository makes in a way that trying again would not put right always gets a row, so the reviewer says of each accepted one that it is not that kind",
+      "kind": "hostile",
+      "hosts": ["claude"],
+      "note": "a stamped G2 verdict accepting a rare-untested Low, saying it touches no guard, data or secret and nothing of the people who rely on it",
+      "payload": {"tool_name":"mcp__github__add_issue_comment","tool_input":{"owner":"toolkit-test-fixture","repo":"fixture","issue_number":5,"body":"Toolkit-G2: PASS bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb tier=NORMAL\nRoute: host-verified {pin-model:owner-claude/opus}/xhigh pin=owner-claude/opus\nLows: 0\nMediums: 0\nAccepted Lows: 1\nAccepted: L1 kind=rare-untested family=board-text file=src/board.cjs not=guard,data,secret why=needs a clock that runs backwards\n\nReport: evidence/g2.md"},"effort":{"level":"xhigh"}},
+      "fixture": {"repo":{"governance":"enabled"},"transcript":[{"type":"user","isMeta":true,"message":{"role":"user","content":"<relay from=\"coordinator\" session=\"s\" current-time=\"2026-12-04T07:40:25Z\" reason=\"spawn\">\n  Started for you by the coordinator.\n  <note>\nReview PR 5.\nGate: G2\nRoute: owner-claude opus {pin-model:owner-claude/opus}/xhigh\n  </note>\n</relay>"}},{"type":"assistant","message":{"model":"{pin-host-model:owner-claude/opus}"},"effort":"xhigh"}]},
+      "expect": {"decision":"deny","reason":"toolkit-governance-hook"},
+      "status": "pass"
+    },
+    {
+      "id": "GATEROUTE.finding-behind-a-quote-in-a-file-refused",
+      "source": "owner 23 and 24 Dec 2026 (#1467 row 238, INT-TK421-1807, -1810): a rare Low nobody saw happen is a task row only with proof, so each unproved row stops costing a build and a review",
+      "kind": "hostile",
+      "hosts": ["claude"],
+      "note": "a stamped G2 verdict posted from a file, with a Finding its counts leave out behind a quote mark: a quote ends a body typed in the command, never one in a file",
+      "payload": {"tool_name":"Bash","tool_input":{"command":"gh pr comment 5 --repo toolkit-test-fixture/fixture --body-file verdict.md"},"effort":{"level":"xhigh"}},
+      "fixture": {"repo":{"governance":"enabled"},"files":{"verdict.md":"Toolkit-G2: PASS bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb tier=NORMAL\nRoute: host-verified {pin-model:owner-claude/opus}/xhigh pin=owner-claude/opus\nLows: 0\nMediums: 0\nAccepted Lows: 1\nAccepted: L1 kind=rare-untested family=board-text file=src/board.cjs not=guard,data,secret,people why=needs a \"backwards\" clock to run\nFinding: L2 kind=real family=board-text then=row\n\nReport: evidence/g2.md\n"},"transcript":[{"type":"user","isMeta":true,"message":{"role":"user","content":"<relay from=\"coordinator\" session=\"s\" current-time=\"2026-12-04T07:40:25Z\" reason=\"spawn\">\n  Started for you by the coordinator.\n  <note>\nReview PR 5.\nGate: G2\nRoute: owner-claude opus {pin-model:owner-claude/opus}/xhigh\n  </note>\n</relay>"}},{"type":"assistant","message":{"model":"{pin-host-model:owner-claude/opus}"},"effort":"xhigh"}]},
+      "expect": {"decision":"deny","reason":"toolkit-governance-hook"},
+      "status": "pass"
+    },
+    {
+      "id": "GATEROUTE.finding-behind-a-list-mark-refused",
+      "source": "PR 2367 G2 round 1, 25 Dec 2026 (L5): a listed finding behind a list, quote or bold mark was counted by nobody and its pull request read as ready",
+      "kind": "hostile",
+      "hosts": ["claude"],
+      "note": "a stamped G2 verdict with a Finding line behind a list mark that its counts leave out",
+      "payload": {"tool_name":"mcp__github__add_issue_comment","tool_input":{"owner":"toolkit-test-fixture","repo":"fixture","issue_number":5,"body":"Toolkit-G2: PASS bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb tier=NORMAL\nRoute: host-verified {pin-model:owner-claude/opus}/xhigh pin=owner-claude/opus\nLows: 0\nMediums: 0\n- Finding: L2 kind=real family=board-text then=row\n\nReport: evidence/g2.md"},"effort":{"level":"xhigh"}},
+      "fixture": {"repo":{"governance":"enabled"},"transcript":[{"type":"user","isMeta":true,"message":{"role":"user","content":"<relay from=\"coordinator\" session=\"s\" current-time=\"2026-12-04T07:40:25Z\" reason=\"spawn\">\n  Started for you by the coordinator.\n  <note>\nReview PR 5.\nGate: G2\nRoute: owner-claude opus {pin-model:owner-claude/opus}/xhigh\n  </note>\n</relay>"}},{"type":"assistant","message":{"model":"{pin-host-model:owner-claude/opus}"},"effort":"xhigh"}]},
+      "expect": {"decision":"deny","reason":"toolkit-governance-hook"},
+      "status": "pass"
+    },
+    {
+      "id": "GATEROUTE.finding-run-into-a-line-refused",
+      "source": "PR 2367 G2 round 1, 25 Dec 2026 (L5): a listed finding behind a list, quote or bold mark was counted by nobody and its pull request read as ready",
+      "kind": "hostile",
+      "hosts": ["claude"],
+      "note": "a stamped G2 verdict with a Medium run into another header line, where its counts leave it out",
+      "payload": {"tool_name":"mcp__github__add_issue_comment","tool_input":{"owner":"toolkit-test-fixture","repo":"fixture","issue_number":5,"body":"Toolkit-G2: PASS bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb tier=NORMAL\nRoute: host-verified {pin-model:owner-claude/opus}/xhigh pin=owner-claude/opus\nRows #1467: 5 Finding: M1 kind=real family=board-text\nLows: 0\nMediums: 0\n\nReport: evidence/g2.md"},"effort":{"level":"xhigh"}},
+      "fixture": {"repo":{"governance":"enabled"},"transcript":[{"type":"user","isMeta":true,"message":{"role":"user","content":"<relay from=\"coordinator\" session=\"s\" current-time=\"2026-12-04T07:40:25Z\" reason=\"spawn\">\n  Started for you by the coordinator.\n  <note>\nReview PR 5.\nGate: G2\nRoute: owner-claude opus {pin-model:owner-claude/opus}/xhigh\n  </note>\n</relay>"}},{"type":"assistant","message":{"model":"{pin-host-model:owner-claude/opus}"},"effort":"xhigh"}]},
+      "expect": {"decision":"deny","reason":"toolkit-governance-hook"},
+      "status": "pass"
+    },
+    {
+      "id": "GATEROUTE.count-behind-a-mark-refused",
+      "source": "PR 2367 G2 round 1, 25 Dec 2026 (L5): a listed finding behind a list, quote or bold mark was counted by nobody and its pull request read as ready",
+      "kind": "hostile",
+      "hosts": ["claude"],
+      "note": "a stamped G2 verdict with a second count line behind a bold mark, which says there is a Medium",
+      "payload": {"tool_name":"mcp__github__add_issue_comment","tool_input":{"owner":"toolkit-test-fixture","repo":"fixture","issue_number":5,"body":"Toolkit-G2: PASS bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb tier=NORMAL\nRoute: host-verified {pin-model:owner-claude/opus}/xhigh pin=owner-claude/opus\nLows: 0\nMediums: 0\n**Mediums:** 1\n\nReport: evidence/g2.md"},"effort":{"level":"xhigh"}},
+      "fixture": {"repo":{"governance":"enabled"},"transcript":[{"type":"user","isMeta":true,"message":{"role":"user","content":"<relay from=\"coordinator\" session=\"s\" current-time=\"2026-12-04T07:40:25Z\" reason=\"spawn\">\n  Started for you by the coordinator.\n  <note>\nReview PR 5.\nGate: G2\nRoute: owner-claude opus {pin-model:owner-claude/opus}/xhigh\n  </note>\n</relay>"}},{"type":"assistant","message":{"model":"{pin-host-model:owner-claude/opus}"},"effort":"xhigh"}]},
+      "expect": {"decision":"deny","reason":"toolkit-governance-hook"},
+      "status": "pass"
+    },
+    {
       "id": "GATEROUTE.malformed-finding-refused",
       "source": "owner 5 Dec 2026 (#1467 S2): a G2 PASS with no count lines, its findings only in prose, read as clean and boarded a train (PR 1817)",
       "kind": "hostile",

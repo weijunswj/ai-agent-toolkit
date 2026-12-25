@@ -97,6 +97,7 @@ Any agent on any app can look by itself, with governance on or off:
 - `node repo/scripts/toolkit-lookup.cjs --find "<topic>"`: the closest records on a topic.
 - `--name <decision tag, #number or GitHub link>`: one record, what it names and what names it.
 - `--affected <draft file, decision tag or link>`: the open rows a new or changed decision may have made wrong. It is a first list, never all of them.
+- `--accepted <file, folder or finding family>`: the rare findings reviews accepted there without a task row, each with its reason, so one is recognised if it is ever seen to happen. `.` lists them all.
 
 What it finds is checked on GitHub before it is shown. When GitHub cannot be read, or time runs out, the answer says since when its records were last checked; it never says "nothing found" for a search it could not make. A decision that a newer one replaced says so wherever it is shown. A pull request by somebody who cannot write to the repository is left out until it is merged, and so is such a person's task where decision tags are in use; asking for one by its number says so. To be quick it keeps a copy of the repository's records on this computer, in `~/.ai-agent-toolkit/user-state/tmp/lookup`. The copy holds nothing that is not on GitHub and is made again when it is deleted; the first one can take a few minutes in a large repository. `toolkit cleanup` clears an unused copy and `remove toolkit` removes the folder.
 
