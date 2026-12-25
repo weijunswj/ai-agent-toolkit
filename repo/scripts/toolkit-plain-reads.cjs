@@ -106,9 +106,9 @@ const GIT_RUNS_FROM = /hook|husky|\.git(?!hub|ignore|keep)|git\/?config/i;
 const GIT_RUNS_IN = /^(?:\.git|\.?(?:git)?hooks|\.husky)$/i;
 // The savers whose words name a file to write or a folder to move to, and the names git gives its hooks.
 const NAMES_PLACE = /^(?:cd|set-location|tee|set-content|add-content|out-file)$/i;
+const HOOK_NAME = /^(?:pre|post)-[a-z-]+$|-msg$|^reference-transaction$/i;
 // Programs that git and gh start on their own, besides hooks.
 const GIT_STARTS = /^(?:git(?:-[\w-]+)?|gh|ssh|gpg|sh|bash|vim?|less|more)$/i;
-const HOOK_NAME = /^(?:pre|post)-[a-z-]+$|-msg$|^reference-transaction$/i;
 
 // Whether a name may match a wildcard. True for every name where it takes a set (`[ab]`) or more stars than can be
 // matched fast against a long name, and for a name with a character beyond plain ASCII, a line break included,
@@ -184,8 +184,8 @@ function placesOf(command) {
 }
 
 // Whether the line names a place, and it is no file that something runs: a git hook by its own name, a program git
-// starts, or a listed one. Not named: a value or a wildcard, another user's home, the folder before this one (`cd -`) and a Windows
-// short name (`GIT~1`).
+// starts, or a listed one. Not named: a value or a wildcard, another user's home, the folder before this one
+// (`cd -`) and a Windows short name (`GIT~1`).
 function named({ known, text }) {
   const name = text.split(/[\\/]/).pop().replace(/\.(?:exe|com|cmd|bat|ps1)$/i, '');
   return known && !/^(?:-$|~[^\\/])|~\d/.test(text) && !(HOOK_NAME.test(name) || SAVERS.test(name) || TOOLS.has(name) || GIT_STARTS.test(name));
