@@ -29,7 +29,8 @@ const { defineCodexSetup } = require('./setup-core-codex.cjs');
 const { defineClaudeSetup, claudeSettingKey, CLAUDE_SETTING_KEYS } = require('./setup-core-claude.cjs');
 const { userStateDirectory } = require('./toolkit-user-state.cjs');
 const updateMarker = require('./toolkit-update-marker.cjs');
-const { WorkAfterQuestions, reportSetupError, hideSecrets } = require('./setup-after-questions.cjs');
+const { WorkAfterQuestions, reportSetupError } = require('./setup-after-questions.cjs');
+const { hideSecrets, holdsSecret, say } = require('./toolkit-secret-words.cjs');
 const {
   wizardChoice, resolvedQuestion, choiceValues, selectedChoice, spreadsheetChoiceReference,
   questionBankApprovalPayload, questionBankSemanticIdentity, withPresentationMetadata, ensurePresentationMetadata,
@@ -344,7 +345,7 @@ function setupCommand(argv) {
 // A text with that line in it, as setup prints it: a sign-in or token is hidden, so the person puts it back.
 function shownWithCommand(text) {
   const shown = hideSecrets(text);
-  return shown === text ? text : `${shown}\nSetup hides a sign-in or token above. Put the real one where <hidden> stands.`;
+  return !holdsSecret(text) ? shown : `${shown}\nSetup hides a sign-in or token above. Put the real one where <hidden> stands.`;
 }
 
 // The bank shown must match the app that started setup: a Codex chat never gets the Claude Code
@@ -4014,10 +4015,10 @@ function printInstallCheck(result) {
   console.log('');
   console.log('## Install check');
   console.log(`Install check: ${INSTALL_CHECK_WORDS[result.status]}`);
-  for (const check of result.checks) console.log(`${check.label}: ${check.summary}`);
+  for (const check of result.checks) say.log(`${check.label}: ${check.summary}`);
   if (result.actions.length) {
     console.log(result.status === INSTALL_CHECK_STATUS.ACTION ? 'What to do:' : 'Next step:');
-    result.actions.forEach((action, index) => console.log(`${index + 1}. ${action}`));
+    result.actions.forEach((action, index) => say.log(`${index + 1}. ${action}`));
   }
 }
 

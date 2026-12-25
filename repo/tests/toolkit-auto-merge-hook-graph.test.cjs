@@ -309,8 +309,8 @@ test('on the real hooks, a hook-only module change and a spawned-script change e
   const rows = [
     // Loaded by the hooks (the governance hook and the gate launch hook); on no fixed list.
     ['repo/scripts/toolkit-gate-route.cjs', /^a module a host hook loads or starts \([a-z-]+\.cjs -> (?:[a-z-]+\.cjs -> )*toolkit-gate-route\.cjs\)$/],
-    // Started as a node child process by the programme refresh trigger the checkpoint hook loads.
-    ['skills/github-program-reconciler/scripts/programme.cjs', /^a module a host hook loads or starts \(.*-hook\.cjs -> .*programme-refresh-trigger\.cjs -> programme\.cjs\)$/],
+    // Started as a node child process by the gate start recorder the gate launch hook loads, and by the refresh trigger.
+    ['skills/github-program-reconciler/scripts/programme.cjs', /^a module a host hook loads or starts \(.*-hook\.cjs -> .*programme-(?:gate-starts|refresh-trigger)\.cjs -> programme\.cjs\)$/],
     // Started by the updater's own launch helper at session start, and a module only it loads.
     ['repo/scripts/toolkit-install-health.cjs', /^a module a host hook loads or starts \(.*toolkit-local-bridge\.cjs -> toolkit-install-health\.cjs\)$/],
     ['repo/scripts/toolkit-env-store.cjs', /^a module a host hook loads or starts \(.*toolkit-install-health\.cjs -> .*toolkit-env-store\.cjs\)$/],

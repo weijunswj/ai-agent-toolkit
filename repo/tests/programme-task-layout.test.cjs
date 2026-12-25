@@ -329,7 +329,7 @@ test('a task with no PR yet shows None yet, and its status stays out of sight', 
 });
 
 test('a task page ends with one AGENT CONTEXT line; the programme page has no DECISIONS block', () => {
-  const comments = [{ id: 11, body: 'Scope\n---\nA decision', created_at: '2026-11-01T00:00:00Z', user: { login: 'owner' } }];
+  const comments = [{ id: 11, body: 'Scope\n---\nA decision', created_at: '2026-11-01T00:00:00Z', user: { login: 'owner' }, author_association: 'OWNER' }];
   const task = state.renderTraceBlockBody(806, comments, 'acme/app');
   assert.equal(task, ['# AGENT CONTEXT', '<!-- programme-trace issue=806 -->',
     'Decisions: `programme.cjs trace 806` · Newest: [11](https://github.com/acme/app/issues/806#issuecomment-11)'].join('\n'));

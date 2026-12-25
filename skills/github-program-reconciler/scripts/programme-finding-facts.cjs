@@ -37,7 +37,7 @@ const rowEntry = entry => shaped(entry, { pr: isNumber, why: why => Object.hasOw
 // Beside them, once every copy the binding allows reads it (NOT_COUNTED_READERS_SINCE): `notes`, a comment with a rows line
 // that was found but not counted for a pull request, { pr, why, url }, its link and never its words (#1808 row 286), with the
 // record ID series that counts (`series`, the binding's prefix) where the reason is its ID; and
-// `comments`, 'unread' when the last pass could not read the task's comments.
+// `comments`, 'unread' when the last pass could not read the task's comments, or whether a record's author can write here.
 const NOT_COUNTED = {
   author: () => 'its author is a bot or an account that cannot write here',
   early: () => 'it was made before the merge',
@@ -52,7 +52,7 @@ const COMMENT_URL = /^https:\/\/github\.com\/[A-Za-z0-9_-]{1,39}\/[A-Za-z0-9._-]
 const ID_REASONS = Object.freeze(['untagged', 'other_series', 'above']);
 const isNote = note => shaped(note, { pr: isNumber, why: why => Object.hasOwn(NOT_COUNTED, why), url: url => typeof url === 'string' && COMMENT_URL.test(url) },
   { series: series => typeof series === 'string' && /^[A-Za-z0-9._-]{1,40}$/.test(series) }) && ID_REASONS.includes(note.why) === (note.series !== undefined);
-const UNREAD_COMMENTS = "the task's comments could not be read last time, so whether one records its rows is not known";
+const UNREAD_COMMENTS = "the task's comments, or whether the author of one can write here, could not be read last time, so whether one records its rows is not known: the next pass reads them again, and if this stays, check that the login used can push here, or that the GitHub App used may read the repository's metadata";
 const noteTexts = value => [...(value.notes || []).map(note => `a comment with a rows line was found but not counted for PR #${note.pr}, since ${NOT_COUNTED[note.why](note)}: ${note.url}`),
   ...(value.comments ? [UNREAD_COMMENTS] : [])];
 // The same facts without either, for a binding below that release: `value` itself when it holds neither.

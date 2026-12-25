@@ -105,7 +105,7 @@ test('no script, skill or plugin hook runs a pull request merge', () => {
         // The train check it loads only reads: it starts only git, with read-only subcommands, and its GitHub
         // requests are a GraphQL query, never a mutation, and, where GitHub refuses that, four REST GETs.
         const train = fs.readFileSync(path.join(root, 'repo', 'scripts', 'toolkit-train-owner.cjs'), 'utf8');
-        assert.deepEqual([...train.matchAll(/\brequire\s*\(([^)]*)\)/g)].map((match) => match[1].trim()), ["'node:child_process'", "'./toolkit-risk-tier.cjs'", "'../../skills/github-program-reconciler/scripts/issue-closure.cjs'", "'../../skills/github-program-reconciler/scripts/g2-verdict.cjs'"]);
+        assert.deepEqual([...train.matchAll(/\brequire\s*\(([^)]*)\)/g)].map((match) => match[1].trim()), ["'node:child_process'", "'./toolkit-risk-tier.cjs'", "'../../skills/github-program-reconciler/scripts/issue-closure.cjs'", "'../../skills/github-program-reconciler/scripts/g2-verdict.cjs'", "'../../skills/github-program-reconciler/scripts/writer-standing.cjs'"]);
         assert.deepEqual([...train.matchAll(/this\.#run\(([^,]*)/g)].map((match) => match[1].trim()), ["'git'"]);
         assert.deepEqual([...new Set([...train.matchAll(/this\.#git\(\['([\w-]+)'/g)].map((match) => match[1]))].sort(), ['cat-file', 'diff-tree', 'log', 'ls-tree', 'merge-base', 'rev-list']);
         // git's own merge of two merge bases is read from its output: it moves no branch and touches no file.
@@ -117,7 +117,9 @@ test('no script, skill or plugin hook runs a pull request merge', () => {
         assert.deepEqual([...train.matchAll(/\.request\('GET', (\w+), undefined, /g)].map((match) => match[1]), ['endpoint']);
         assert.deepEqual([...train.matchAll(/this\.#get\((`[^`]*`)[,)]/g)].map((match) => match[1]), ['`repos/${this.#repository}/commits?per_page=1`', '`repos/${this.#repository}/pulls?state=open&sort=created&direction=asc&per_page=100&page=${page}`', '`repos/${this.#repository}/pulls/${number}`', '`repos/${this.#repository}/issues/${number}/comments?per_page=100&page=${at}`']);
         assert.equal([...train.matchAll(/this\.#get\(/g)].length, 4);
-        assert.equal([...train.matchAll(/\.request\(/g)].length, 2);
+        // Its third request asks whether the writer of a verdict can write here, a REST GET too.
+        assert.deepEqual([...train.matchAll(/\.request\('GET', (`[^`]*`), undefined, /g)].map((match) => match[1]), ['`repos/${this.#repository}/collaborators/${login}/permission`']);
+        assert.equal([...train.matchAll(/\.request\(/g)].length, 3);
         assert.doesNotMatch(train, /\bmutation\b|\bimport\s*\(|\bfetch\s*\(|node:https?\b|node:net\b|\bfs\b/);
         // The merge-scope check it loads starts only git, with read-only subcommands, and loads only
         // Node's own modules, plus the readiness hold its full check reads (checked above). For a Toolkit

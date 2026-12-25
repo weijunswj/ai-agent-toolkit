@@ -10,7 +10,7 @@ const { execFile } = require('node:child_process');
 const fs = require('node:fs/promises');
 const path = require('node:path');
 const { resolveExecutable } = require('../../skills/github-program-reconciler/scripts/resolve-executable.cjs');
-const { WRITERS } = require('../../skills/github-program-reconciler/scripts/g2-verdict.cjs');
+const { WRITERS } = require('../../skills/github-program-reconciler/scripts/writer-standing.cjs');
 const { holdsRows } = require('./toolkit-lookup-records.cjs');
 
 const PAGE = 100;

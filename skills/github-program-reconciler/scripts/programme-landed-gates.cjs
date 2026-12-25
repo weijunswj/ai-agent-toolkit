@@ -20,7 +20,7 @@
 // Pure apart from `readComments`, which is asked only for a merged pull request that passed every other check.
 
 const { MAIN, standing, taskPrHeads } = require('./programme-jobs.cjs');
-const { newestVerdict, postedVerdicts, verdictFor } = require('./g2-verdict.cjs');
+const { lastPosted, newestVerdict, verdictFor } = require('./g2-verdict.cjs');
 
 // The reviewer recorded for a PASS the records tie to nobody.
 const NOT_NAMED = 'a reviewer the record does not name';
@@ -97,7 +97,7 @@ class LandedGates {
     const newest = newestVerdict(comments);
     if (!newest) return { why: 'no_verdict' };
     // The newest by its writing and by its last edit: an old PASS edited after a newer FAIL never decides alone.
-    const last = [newest, postedVerdicts(comments).at(-1)];
+    const last = [newest, lastPosted(comments)];
     if (last.some(entry => entry.head !== pr.head)) return { why: 'other_head' };
     const passed = verdictFor(comments, pr.head);
     return last.every(entry => entry.verdict === 'PASS') && passed.resolution !== 'invalid' ? { at: passed.created } : { why: 'failed' };

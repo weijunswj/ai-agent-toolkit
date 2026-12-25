@@ -26,7 +26,7 @@ const find = (f, live, ...named) => {
   return { result, members: result.written ? JSON.parse(fs.readFileSync(out, 'utf8')).members.map(member => member.pr) : [] };
 };
 const amend = (file, change) => { const value = JSON.parse(fs.readFileSync(file, 'utf8')); change(value); fs.writeFileSync(file, JSON.stringify(value)); return file; };
-const posted = (file, body, association = 'OWNER') => amend(file, value => { value.comments[50] = [{ body, user: { login: 'example-builder' }, author_association: association, created_at: '2026-12-17T00:02:00Z' }]; });
+const posted = (file, body, association = 'OWNER') => amend(file, value => { value.comments[50] = [{ body, user: { login: 'example-builder' }, author_association: association, created_at: '2026-12-17T00:02:00Z' }]; value.permissions = { 'example-builder': 'read' }; });
 const skippedAt = (head, reason) => `#2: train #50 ejected it at its head ${head.slice(0, 12)} (${reason}): it boards no train until it has a new commit, or that train lands or closes`;
 
 test('find skips a pull request an open train ejected at its head, here and on another computer, until it has a new commit or that train is gone', t => {

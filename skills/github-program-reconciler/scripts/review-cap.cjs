@@ -85,6 +85,7 @@
 // Pure: it loads its sibling readers and reads nothing but its arguments.
 
 const g2 = require('./g2-verdict.cjs');
+const { counted } = require('./writer-standing.cjs');
 const { namedTasks } = require('./programme-rows.cjs');
 const layout = require('./programme-page-layout.cjs');
 const { doneWhenChecks, knownLimits } = require('./programme-child-rows.cjs');
@@ -260,13 +261,11 @@ const rowsDecide = (block, round) => block.ok && !block.blockless && block.findi
 
 // The verdict comments of writers, oldest first by when each was first written: [{ line, header, at }].
 function verdictComments(comments) {
-  return (Array.isArray(comments) ? comments : [])
-    .filter(comment => comment && g2.WRITERS.includes(comment.author_association))
+  return counted(comments, comment => g2.VERDICT.test(String(comment.body || '').split(/\r?\n/)[0]))
     .map((comment, index) => {
       const lines = String(comment.body || '').split(/\r?\n/);
       return { line: lines[0].replace(/[ \t]+$/, ''), header: g2.headerLines(comment.body), at: Date.parse(comment.created_at || '') || 0, index };
     })
-    .filter(entry => g2.VERDICT.test(entry.line))
     .sort((a, b) => a.at - b.at || a.index - b.index);
 }
 

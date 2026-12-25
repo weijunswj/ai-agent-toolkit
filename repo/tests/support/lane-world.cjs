@@ -56,12 +56,17 @@ class LaneWorld {
   docs() { return new Map(this.tasks.map(issue => [issue, this.child(issue)])); }
   board(docs) { return new state.BoardFactsReader({ store: this.store, now: this.now() }).facts(this.parent(), docs); }
 
+  // What a command runs with, its output to `write`. `environment` is the chat's own: none unless a test sets it.
+  deps(write = () => {}) {
+    return { transport: this.github, binding: this.binding, originUrl: 'https://github.com/acme/app.git', settingsHome: this.lanesHome, repoRoot: tmp(), toolkitVersion: '9.9.9', lockFile: path.join(tmp(), 'pass.lock'),
+      attentionDir: this.attentionDir, sessionsDir: tmp(), environment: this.environment || {}, localAppData: this.localAppData || tmp(), now: () => this.now(), orderClock: () => this.github.clock, stdout: { write }, stderr: { write: () => {} } };
+  }
+
   // One command, a minute after the last: { result, error }.
   run(command, ...extra) {
     this.github.clock += 60000;
     let output = '';
-    const deps = { transport: this.github, binding: this.binding, originUrl: 'https://github.com/acme/app.git', settingsHome: this.lanesHome, repoRoot: tmp(), toolkitVersion: '9.9.9', lockFile: path.join(tmp(), 'pass.lock'),
-      attentionDir: this.attentionDir, sessionsDir: tmp(), environment: {}, localAppData: tmp(), now: () => this.now(), orderClock: () => this.github.clock, stdout: { write: text => { output += text; } }, stderr: { write: () => {} } };
+    const deps = this.deps(text => { output += text; });
     const as = /^(show|attention)\b/.test(command) ? [] : ['--session', controller.session, '--controller'];
     try {
       cli.main([...command.split(' '), ...extra, ...as, '--json'], deps);

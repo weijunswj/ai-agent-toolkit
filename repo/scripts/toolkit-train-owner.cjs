@@ -40,7 +40,8 @@ const { spawnSync } = require('node:child_process');
 
 const riskTier = require('./toolkit-risk-tier.cjs');
 const { mergeTrainRows } = require('../../skills/github-program-reconciler/scripts/issue-closure.cjs');
-const { VERDICT, WRITERS } = require('../../skills/github-program-reconciler/scripts/g2-verdict.cjs');
+const { VERDICT } = require('../../skills/github-program-reconciler/scripts/g2-verdict.cjs');
+const { WriterStanding, WriterUnread, lastCounted, userOf, writes } = require('../../skills/github-program-reconciler/scripts/writer-standing.cjs');
 
 const ORDER = Object.freeze(['LIGHT', 'NORMAL', 'RISKY']);
 const TIERS_FILE = '.github/toolkit-risk-tiers.json';
@@ -73,13 +74,15 @@ const riskyRows = body => new Set([...String(body || '').matchAll(RISKY_ROW)].ma
 // The tiers writers' verdict comments give a pull request at `head`, else at the head its newest verdict
 // names (a review carried over a main merge or a version bump). Empty when no verdict names a tier.
 function verdictTiers(comments, head) {
-  const verdicts = (comments || []).filter(comment => comment && WRITERS.includes(comment.author_association))
-    .map(comment => ({ at: Date.parse(comment.updated_at || comment.created_at), match: VERDICT.exec(String(comment.body || '').split(/\r?\n/)[0]) }))
-    .filter(entry => entry.match).map(({ at, match }) => ({ at, head: match[2], tier: match[3] }));
-  const here = verdicts.filter(entry => entry.head === head);
-  if (here.length) return here.map(entry => entry.tier);
-  const newest = verdicts.sort((a, b) => a.at - b.at).at(-1);
-  return newest ? verdicts.filter(entry => entry.head === newest.head).map(entry => entry.tier) : [];
+  const verdicts = (Array.isArray(comments) ? comments : []).filter(Boolean)
+    .map(comment => ({ comment, at: Date.parse(comment.updated_at || comment.created_at), match: VERDICT.exec(String(comment.body || '').split(/\r?\n/)[0]) }))
+    .filter(entry => entry.match).sort((a, b) => a.at - b.at);
+  // Whose verdicts they are is asked for the head they name alone.
+  const tiersAt = at => verdicts.filter(({ comment, match }) => match[2] === at && writes(comment)).map(({ match }) => match[3]);
+  const here = tiersAt(head);
+  if (here.length) return here;
+  const newest = lastCounted(verdicts);
+  return newest ? tiersAt(newest.match[2]) : [];
 }
 
 // A train member's tier, or null when no verdict names one and its files are not RISKY (a generated change
@@ -105,6 +108,11 @@ class GitHubTrainFacts {
   #repository; #transport; #left; #rest = false;
   // The numbers REST has shown to be pull requests.
   #pulls = new Set();
+  // Who can write here (writer-standing.cjs): a read this call has no time left for ends it, as every other one does.
+  #writers = new WriterStanding({ stops: error => error instanceof Unread, ask: login => {
+    const timeoutMs = this.#left();
+    return this.#transport().request('GET', `repos/${this.#repository}/collaborators/${login}/permission`, undefined, { timeoutMs });
+  } });
 
   constructor({ repository, transport, left }) {
     this.#repository = repository;
@@ -149,13 +157,13 @@ class GitHubTrainFacts {
     return { main, open, comments: this.#commentsIn(first, numbers) };
   }
 
-  #selection(numbers) { return numbers.map(number => `p${number}: pullRequest(number:${number}) { number comments(last:100) { pageInfo { hasPreviousPage } nodes { body authorAssociation createdAt updatedAt } } }`).join('\n'); }
+  #selection(numbers) { return numbers.map(number => `p${number}: pullRequest(number:${number}) { number comments(last:100) { pageInfo { hasPreviousPage } nodes { body url author { login __typename } authorAssociation createdAt updatedAt } } }`).join('\n'); }
 
   #commentsIn(repo, numbers) {
     return new Map(numbers.map(number => {
       const found = repo[`p${number}`];
       if (found?.number !== number || !Array.isArray(found.comments?.nodes) || found.comments.pageInfo?.hasPreviousPage !== false) throw new Unread(`the review comments of #${number} could not be read in full`);
-      return [number, found.comments.nodes.map(node => ({ body: node?.body, author_association: node?.authorAssociation, created_at: node?.createdAt, updated_at: node?.updatedAt }))];
+      return [number, this.#writers.bind(found.comments.nodes.map(node => ({ body: node?.body, html_url: node?.url, user: userOf(node?.author), author_association: node?.authorAssociation, created_at: node?.createdAt, updated_at: node?.updatedAt })))];
     }));
   }
 
@@ -203,7 +211,7 @@ class GitHubTrainFacts {
       const page = at => this.#get(`repos/${this.#repository}/issues/${number}/comments?per_page=100&page=${at}`);
       const comments = page(1);
       if (comments.length >= 100 && page(2).length) throw new Unread(`the review comments of #${number} could not be read in full`);
-      return [number, comments.map(comment => ({ body: comment?.body, author_association: comment?.author_association, created_at: comment?.created_at, updated_at: comment?.updated_at }))];
+      return [number, this.#writers.bind(comments.map(comment => ({ body: comment?.body, html_url: comment?.html_url, user: comment?.user, author_association: comment?.author_association, created_at: comment?.created_at, updated_at: comment?.updated_at })))];
     }));
   }
 
@@ -239,7 +247,7 @@ class TrainOwner {
   waits(pull, head) {
     const found = { what: TRAIN, risky: [], outside: [], unread: null, behind: false };
     const attempt = read => {
-      try { return read(); } catch (error) { found.unread ??= error instanceof Unread ? error.message : 'its members could not be read'; return undefined; }
+      try { return read(); } catch (error) { found.unread ??= error instanceof Unread || error instanceof WriterUnread ? error.message : 'its members could not be read'; return undefined; }
     };
     let train = attempt(() => this.#train(pull, head, this.#base));
     if (train === null) return null;

@@ -4,15 +4,17 @@
 // (repo/scripts/toolkit-merge-train-finder.cjs) and the programme sweep's boarding read
 // (programme-state.cjs boardingOf). A verdict is a pull request comment whose first line is exactly
 // `Toolkit-G2: PASS <40-hex head> tier=LIGHT|NORMAL|RISKY` (or FAIL), written by an account that can
-// write to the repository (author association OWNER, MEMBER or COLLABORATOR); every other comment is
-// ignored. After the route stamp (the second line) a verdict may carry `Lows: <n>`, the number of Low
+// write to the repository (writer-standing.cjs); every other comment is ignored, and one whose author's right
+// could not be read stops the reader (WriterUnread). After the route stamp (the second line) a verdict may carry `Lows: <n>`, the number of Low
 // findings it lists (0 to 999), so ready work with Lows left is visible, and `Mediums: <n>`, the open Medium
 // findings a PASS leaves (0 to 999); with no such line the count is unknown (null). The verdict's header is its
 // lines after the first up to the first blank line (headerLines): the route stamp, then the count lines and the
-// findings block that review-cap.cjs reads. It loads nothing and reads nothing but its arguments.
+// findings block that review-cap.cjs reads. It reads nothing but its arguments: each comment's own reader is asked for
+// its author, last, once the comment holds a verdict.
+
+const { counted, lastCounted } = require('./writer-standing.cjs');
 
 const VERDICT = /^Toolkit-G2: (PASS|FAIL) ([0-9a-f]{40}) tier=(LIGHT|NORMAL|RISKY)[ \t]*$/;
-const WRITERS = Object.freeze(['OWNER', 'MEMBER', 'COLLABORATOR']);
 const LOWS = /^Lows: (\d{1,3})[ \t]*$/;
 const MEDIUMS = /^Mediums: (\d{1,3})[ \t]*$/;
 // A verdict that failed only its pull request body carries the reviewer's UAT state to the fixed body.
@@ -57,25 +59,24 @@ function carryFloor(lines) {
 // `resolution` is what resolutionFrom makes of every line after the first.
 function verdictFor(comments, head, { carryFloor = () => null } = {}) {
   const found = (Array.isArray(comments) ? comments : [])
-    .filter(comment => comment && WRITERS.includes(comment.author_association))
+    .filter(Boolean)
     .map(comment => ({ comment, lines: String(comment.body || '').split(/\r?\n/) }))
     .map(({ comment, lines }) => ({ comment, lines, route: lines[1] ?? null, carry: carryFloor(lines.slice(2)), lows: lowsOf(lines.slice(2)), mediums: lowsOf(lines.slice(2), MEDIUMS), match: VERDICT.exec(lines[0]) }))
     .filter(entry => entry.match && entry.match[2] === head)
     // An edited verdict counts from its edit.
     .sort((a, b) => Date.parse(a.comment.updated_at || a.comment.created_at) - Date.parse(b.comment.updated_at || b.comment.created_at));
-  const last = found[found.length - 1];
+  const last = lastCounted(found);
   return last ? { verdict: last.match[1], tier: last.match[3], route: last.route, carry: last.carry, lows: last.lows, mediums: last.mediums,
     at: last.comment.updated_at || last.comment.created_at || null, link: last.comment.html_url || `verdict for ${head}`,
     line: last.lines[0].replace(/[ \t]+$/, ''), header: headerOf(last.lines), created: last.comment.created_at || null, resolution: resolutionFrom(last.lines.slice(1)) } : null;
 }
 
+const verdictOf = comment => VERDICT.exec(String(comment.body || '').split(/\r?\n/)[0]);
+
 // Every head a verdict comment from an account that can write here names, PASS or FAIL, once each in
 // comment order: a review was written for each, whatever the pull request's head is now.
 function verdictHeads(comments) {
-  const heads = (Array.isArray(comments) ? comments : [])
-    .filter(comment => comment && WRITERS.includes(comment.author_association))
-    .map(comment => VERDICT.exec(String(comment.body || '').split(/\r?\n/)[0]))
-    .filter(Boolean).map(match => match[2]);
+  const heads = counted(comments, verdictOf).map(comment => verdictOf(comment)[2]);
   return [...new Set(heads)];
 }
 
@@ -83,19 +84,32 @@ function verdictHeads(comments) {
 // were written. A verdict keeps its place when it is edited later (PR 2219 G2 L13: an older FAIL edited after a newer
 // round's PASS decided that round).
 function postedVerdicts(comments) {
-  return (Array.isArray(comments) ? comments : []).filter(comment => comment && WRITERS.includes(comment.author_association))
-    .map(comment => ({ at: comment.created_at || null, match: VERDICT.exec(String(comment.body || '').split(/\r?\n/)[0]) })).filter(entry => entry.match)
+  return counted(comments, verdictOf).map(comment => ({ at: comment.created_at || null, match: verdictOf(comment) }))
     .map(({ at, match }) => ({ verdict: match[1], head: match[2], at })).sort((a, b) => Date.parse(a.at) - Date.parse(b.at));
+}
+
+// The last of postedVerdicts, or null, asking only the authors it takes to find it.
+function lastPosted(comments) {
+  const found = (Array.isArray(comments) ? comments : []).filter(Boolean).map(comment => ({ comment, match: verdictOf(comment) })).filter(entry => entry.match)
+    .sort((a, b) => Date.parse(a.comment.created_at) - Date.parse(b.comment.created_at));
+  const last = lastCounted(found);
+  return last ? { verdict: last.match[1], head: last.match[2], at: last.comment.created_at || null } : null;
 }
 
 // The newest verdict comment from an account that can write here, for any head: { verdict, head, at }, or
 // null. An edited verdict counts from its edit.
 function newestVerdict(comments) {
-  const found = (Array.isArray(comments) ? comments : []).filter(comment => comment && WRITERS.includes(comment.author_association))
-    .map(comment => ({ comment, match: VERDICT.exec(String(comment.body || '').split(/\r?\n/)[0]) })).filter(entry => entry.match)
+  const found = (Array.isArray(comments) ? comments : []).filter(Boolean).map(comment => ({ comment, match: verdictOf(comment) })).filter(entry => entry.match)
     .sort((a, b) => Date.parse(a.comment.updated_at || a.comment.created_at) - Date.parse(b.comment.updated_at || b.comment.created_at));
-  const last = found.at(-1);
+  const last = lastCounted(found);
   return last ? { verdict: last.match[1], head: last.match[2], at: last.comment.updated_at || last.comment.created_at || null } : null;
+}
+
+// The first line of the newest verdict comment from an account that can write here, as a closed page keeps it, or null.
+function newestVerdictLine(comments) {
+  const found = (comments || []).filter(comment => /^Toolkit-G2: /.test(comment.body))
+    .sort((a, b) => Date.parse(a.updated_at || a.created_at) - Date.parse(b.updated_at || b.created_at)).map(comment => ({ comment }));
+  return lastCounted(found)?.comment.body.split(/\r?\n/, 1)[0] || null;
 }
 
 // Whether a pull request's head moved past its last passing review (#1430 row 11, #1808 INT-TK421-1703): no
@@ -131,4 +145,4 @@ function lowsOf(lines, pattern = LOWS) {
   return null;
 }
 
-module.exports = Object.freeze({ LOWS, MEDIUMS, VERDICT, WRITERS, CARRY, carryFloor, headerLines, lowsOf, movedPast, newestVerdict, postedVerdicts, resolutionFrom, verdictFor, verdictHeads });
+module.exports = Object.freeze({ LOWS, MEDIUMS, VERDICT, CARRY, carryFloor, headerLines, lastPosted, lowsOf, movedPast, newestVerdict, newestVerdictLine, postedVerdicts, resolutionFrom, verdictFor, verdictHeads });

@@ -1,5 +1,29 @@
 # Toolkit Changelog
 
+## 3.350.2
+
+### Fixed
+
+- **A gate start records its own session:** in the Claude desktop app the controller no longer runs `programme.cjs gate-session` after each start. When the start came first, `assign` (or `reopen`) puts the session into the write it makes anyway; when the assignment came first, the start writes it once in the background and never waits for it. Only a start and an assignment made by the same controller chat count: a helper's start, another chat's, two starts of one assignment id or a session already recorded for another assignment is never written; the turn-end check goes on naming the start or its assignment until it is recorded.
+- **A start counts for the repository its chat opens in:** one opened in another repository's folder is recorded for that repository's assignment, never for one of the same id here. One on another computer, in a saved environment or in a folder with no governed repository is named with the command to record it by hand.
+- **An assignment says only what is true of its session:** it names a start another chat on this computer already made for it, says to start it from this chat or name the chat with `--host`, and promises nothing once its record is closed.
+- **An assignment given by message records its chat in the same command:** `assign` and `reopen --assignment` take `--host claude-code --host-session <id>`, for a builder that gets its next fix round in its own chat.
+- **The turn-end check names the exact command for each start with no record,** and lists a start as soon as its own assignment names no session, however old it is, held or not. It leaves out a start whose background write is still running. An archived chat no longer hides that its assignment has no chat, and after a takeover the line names the session an earlier chat here started.
+- **No password or token in any setup or update message:** the Codex and Claude Code plugin helpers, the background updater (its update report, `--audit`, dry run, messages and saved error text), the install check, the global rules, skills copy and removal scripts now hide them the way setup already did, with one shared reader.
+- **More forms are hidden:** `curl -sSu` and `curl -U` sign-ins, a value with a quote inside its quotes, a value that goes on in the lines below its name, an option and its value each in quotes, and a password in an address that holds a quote, an angle bracket or a space.
+- **Hidden before it is cut:** an error cut to a length can no longer show half a password.
+- **The rest of the line stays true:** a plain `ssh://` user name and a closing quote stay, so the "run it again" command still runs, and setup says it hid something only when it did.
+
+## 3.350.1
+
+### Fixed
+
+- **A private member's records count in the cloud sweep too:** GitHub shows the sweep's App a private organisation member as a contributor, so the sweep refused rows records, review verdicts, decisions and owner test results that the repository's own admins wrote. One shared reader now answers whether an account can write to the repository, by its repository permission where GitHub's label does not settle it, asked once per account in a pass. The App needs no new right.
+- **A permission that could not be read is said as unread:** it is never given as "cannot write here", and nothing is ticked, cleared, closed or written over from that record until it is read. An owner test whose result could not be read stays owed on the parent page.
+- **A sweep asks who can write here only from what it has to spare:** records by many accounts no longer use up the requests a pass needs to finish. An account it did not ask is said as unread. Every reader checks that a record is the one it looks for before it asks who wrote it, so a comment that could not change the answer holds nothing up.
+- **Only decisions by accounts that can write here are shown as decisions:** the handover file and a task page's newest decision link took anyone's tagged comment. One whose author could not be read is said as not known.
+- **Bots and deleted accounts never count as writers:** also where GitHub labels one a member or a collaborator.
+
 ## 3.350.0
 
 ### Added

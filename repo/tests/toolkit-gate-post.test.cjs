@@ -16,6 +16,7 @@ const g2 = require('../../skills/github-program-reconciler/scripts/g2-verdict.cj
 const cap = require('../../skills/github-program-reconciler/scripts/review-cap.cjs');
 const rows = require('../../skills/github-program-reconciler/scripts/programme-rows.cjs');
 const hostile = require('./support/hostile-inputs.cjs');
+const { asked } = require('./support/writer-permissions.cjs');
 
 const SCRIPTS = path.join(__dirname, '..', 'scripts');
 const HEAD = 'a'.repeat(40);
@@ -306,7 +307,7 @@ test('the break list: what an accepted Low, a Proof line or their absence lets t
     const body = [...top, ...lines, '', 'text'].join('\n');
     expect(`${name}, written`, write, verdict(pc, report([...PASS, ...lines])).code !== 0);
     expect(`${name}, posted`, post, posted([body]) !== null);
-    const comments = [...others, comment(body)];
+    const comments = asked([...others, comment(body)]);
     expect(`${name}, landing`, land, cap.landingReview({ comments, verdict: g2.verdictFor(comments, HEAD), number: 5, body: 'Refs #1467', issueBody: () => '## DONE WHEN\n\n- [ ] A row.\n' }).state);
   }
   // toolkit-gate-route: a quote mark no longer ends a header read from a file; one typed in the command still does.

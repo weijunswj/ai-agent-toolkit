@@ -5,6 +5,7 @@ const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
 const { spawnSync } = require('node:child_process');
+const { hideSecrets } = require('./toolkit-secret-words.cjs');
 
 const CODEX_AGENT_MAX_THREADS = 1;
 // agents.max_depth is not in OpenAI's Codex config reference or subagents page (read 2026-10-23);
@@ -119,7 +120,7 @@ function totalThreadsToHelpers(totalThreads) {
 }
 
 function cleanError(error) {
-  return String(error && error.message ? error.message : error || 'unknown error').replace(/[\r\n]+/g, ' ').slice(0, 300);
+  return hideSecrets(error && error.message ? error.message : error || 'unknown error').replace(/[\r\n]+/g, ' ').slice(0, 300);
 }
 
 function sha256(bytes) {

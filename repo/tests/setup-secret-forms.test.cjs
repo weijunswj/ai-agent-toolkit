@@ -3,16 +3,18 @@
 // No password or token shows in setup's own text, however it is written. Each value here is made up.
 // The rows are a break list: per place where the hiding code stops, skips or lets something through, inputs that meet
 // its condition and must still be hidden. place: that rule. main: what the code before it did with the same text,
-// 'shown' (a part of the value stayed), or 'right'.
+// 'shown' (a part of the value stayed), 'too much' (it also hid what is no secret), or 'right'.
 
 const test = require('node:test');
 const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const path = require('node:path');
 const core = require('../scripts/setup-toolkit-core.cjs');
-const { hideSecrets, screen, reportSetupError, SetupStepError } = require('../scripts/setup-after-questions.cjs');
+const { screen, reportSetupError, SetupStepError } = require('../scripts/setup-after-questions.cjs');
+const { hideSecrets, holdsSecret, hideInData, say } = require('../scripts/toolkit-secret-words.cjs');
 const { defineCodexSetup } = require('../scripts/setup-core-codex.cjs');
 const { tmpRoot } = require('./toolkit-setup-test-support.cjs');
+const { SECRET_SHAPES } = require('../../skills/github-program-reconciler/scripts/programme-state.cjs');
 
 const raw = String.raw;
 const BREAK = '\\\n';
@@ -89,11 +91,124 @@ const FORMS = {
     ['password="a token="hunter2 swordfish" next', 'password=<hidden> next', 'shown'],
     ['token="a b" --password "hunter2 c" -u ":swordfish"', 'token=<hidden> --password <hidden> -u ":<hidden>"', 'shown'],
   ],
+  'an option and its value, each in quotes': [
+    ['{"args":["--token","hunter2","--name","x"]}', '{"args":["--token",<hidden>,"--name","x"]}', 'shown'],
+    ["spawnargs: [ '--password', 'hunter2 swordfish', '-x' ]", "spawnargs: [ '--password', <hidden>, '-x' ]", 'shown'],
+    [raw`{\"args\":[\"--api-key\",\"a \\\"hunter2\",\"-x\"]}`, raw`{\"args\":[\"--api-key\",<hidden>,\"-x\"]}`, 'shown'],
+    ['"gh" "--token" "hunter2" next', '"gh" "--token" <hidden> next', 'shown'],
+    ["'--secret'  'a'\\''b hunter2' next", "'--secret'  <hidden> next", 'shown'],
+    ['[\n  "--token",\n  "hunter2",\n  "-x"\n]', '[\n  "--token",\n  <hidden>,\n  "-x"\n]', 'shown'],
+    ['["--token","--hunter2"] ["--pass","swordfish"]', '["--token",<hidden>] ["--pass",<hidden>]', 'shown'],
+    [`"--token" ${BREAK}  "hunter2" next`, `"--token" ${BREAK}  <hidden> next`, 'shown'],
+  ],
   "git's own first words, when they name a value": [
     ['{"secret": {"error": "hunter2"}}', '{"secret": <hidden>}', 'shown'],
     ['secret:\n  error: hunter2\nnext', 'secret:\n  <hidden>\nnext', 'shown'],
     ['secret: "warning": hunter2 next', 'secret: <hidden> next', 'shown'],
     ['password: hint=hunter2 next', 'password: <hidden> next', 'right'],
+  ],
+  'curl with its sign-in option behind other letters, and the proxy form': [
+    ['curl -sSu me:hunter2 https://example.test', 'curl -sSu me:<hidden> https://example.test', 'shown'],
+    ['curl -U me:hunter2 https://example.test', 'curl -U me:<hidden> https://example.test', 'shown'],
+    ['curl -sSume:hunter2 -x', 'curl -sSume:<hidden> -x', 'shown'],
+    ['curl -fsSLu "me:hunter2 swordfish" -x', 'curl -fsSLu "me:<hidden>" -x', 'shown'],
+    ['curl "-sSu me:hunter2" -x', 'curl "-sSu me:<hidden>" -x', 'shown'],
+    ['curl -sSu :hunter2 -x', 'curl -sSu :<hidden> -x', 'shown'],
+    ['curl -sSu hunter2: https://example.test', 'curl -sSu <hidden>: https://example.test', 'shown'],
+    ['curl -Uhunter2: https://example.test', 'curl -U<hidden>: https://example.test', 'shown'],
+    ["curl -kU 'me:hunter2' -sSu 'me:swordfish'", "curl -kU 'me:<hidden>' -sSu 'me:<hidden>'", 'shown'],
+    ['curl --proxy-user me:hunter2 -#u me:swordfish', 'curl --proxy-user me:<hidden> -#u me:<hidden>', 'shown'],
+    ['["curl","-sSu","me:hunter2"]', '["curl","-sSu","me:<hidden>"]', 'shown'],
+    ['curl -sSu \\\n  me:hunter2 -x', 'curl -sSu \\\n  me:<hidden> -x', 'shown'],
+  ],
+  "PowerShell's -Uri: is no sign-in, and what is secret there goes": [
+    ['curl -Uri:hunter2 -x', 'curl -Uri:<hidden> -x', 'shown'],
+    ['iwr -Uri:https://me:hunter2@example.test/x', 'iwr -Uri:https://<hidden>@example.test/x', 'right'],
+    ['iwr -Uri:https://example.test/x?key=hunter2', 'iwr -Uri:https://example.test/x?key=<hidden>', 'right'],
+    ['iwr -Uri:https://example.test/x; curl -Ume:hunter2', 'iwr -Uri:https://example.test/x; curl -Ume:<hidden>', 'shown'],
+  ],
+  'a quote inside a text in quotes': [
+    ["token='a'\\''b hunter2' next", 'token=<hidden> next', 'shown'],
+    ["token='a'\\'' b hunter2' next", 'token=<hidden> next', 'shown'],
+    [`token='a'"'"' b hunter2' next`, 'token=<hidden> next', 'shown'],
+    ["token='it'' s hunter2' next", 'token=<hidden> next', 'shown'],
+    ['token="a`"b hunter2" next', 'token=<hidden> next', 'shown'],
+    ['token="a^" b hunter2" next', 'token=<hidden> next', 'shown'],
+    ["token='a\\' b hunter2' and 'c' next", "token=<hidden> and 'c' next", 'shown'],
+    ["token='a'\\''b hunter2", 'token=<hidden>', 'shown'],
+    ["--password 'a'\\''b hunter2' next", '--password <hidden> next', 'shown'],
+    ["curl -u 'me:a'\\''b hunter2' -x", "curl -u 'me:<hidden>' -x", 'shown'],
+    ['curl -u me:a\\ hunter2 -x', 'curl -u me:<hidden> -x', 'shown'],
+    ['token="ab`" token="a`"b hunter2"', 'token=<hidden>', 'shown'],
+    ["token='a'\\''b hunter2' password='c'\\''d swordfish' next", 'token=<hidden> password=<hidden> next', 'shown'],
+  ],
+  'a value that goes on in the lines below its name': [
+    ['password: first\n  hunter2\nnext: x', 'password: <hidden>\nnext: x', 'shown'],
+    ['password: first\n\n  hunter2\n  swordfish\nnext', 'password: <hidden>\nnext', 'shown'],
+    ['- password: first\n    hunter2\n  user: me', '- password: <hidden>\n  user: me', 'shown'],
+    ['FAIL: password: first\n  hunter2\nnext', 'FAIL: password: <hidden>\nnext', 'shown'],
+    ['[main] token: first\n\thunter2\nnext', '[main] token: <hidden>\nnext', 'shown'],
+    ['2026-12-25T10:00:00Z token: first\n  hunter2', '2026-12-25T10:00:00Z token: <hidden>', 'shown'],
+    ['password=first\n  hunter2\nnext', 'password=<hidden>\nnext', 'shown'],
+    ['Authorization: Basic a\n  hunter2\nnext', 'Authorization: <hidden>\nnext', 'shown'],
+    ['token: a\n  hunter2\npassword: b\n  swordfish\nnext', 'token: <hidden>\npassword: <hidden>\nnext', 'shown'],
+  ],
+  'a raw quote or angle bracket in the password of an address': [
+    ['https://me:zeta1"hunter2@example.test/x.git', 'https://<hidden>@example.test/x.git', 'shown'],
+    ['https://me:zeta1<hunter2@example.test/x.git', 'https://<hidden>@example.test/x.git', 'shown'],
+    ['https://me:zeta1>hunter2@example.test/x.git', 'https://<hidden>@example.test/x.git', 'shown'],
+    ['"https://me:ze"hunter2@example.test/x.git" next', '"https://<hidden>@example.test/x.git" next', 'shown'],
+    ['https://me:ze","hunter2@example.test/x', 'https://<hidden>@example.test/x', 'shown'],
+    ['https://me:"hunter2"@example.test/x', 'https://<hidden>@example.test/x', 'shown'],
+    ['https://ze"hunter2@example.test/x', 'https://<hidden>@example.test/x', 'shown'],
+    ['https://a.b">hunter2@example.test/x', 'https://<hidden>@example.test/x', 'shown'],
+    ['<https://example.test/x>;<https://me:ze"hunter2@example.test/y>', '<https://example.test/x>;<https://<hidden>@example.test/y>', 'shown'],
+    ['{"a":"https://example.test/x","b":"https://me:ze>hunter2@example.test"}', '{"a":"https://example.test/x","b":"https://<hidden>@example.test"}', 'shown'],
+    ["fatal: unable to access 'https://me:a hunter2@example.test/x/': denied", "fatal: unable to access 'https://<hidden>@example.test/x/': denied", 'shown'],
+    ['https:\\/\\/me:hunter2@example.test\\/x', 'https:\\/\\/<hidden>@example.test\\/x', 'shown'],
+    ['https://example.test/x?key=ze"hunter2&y=1', 'https://example.test/x?key=<hidden>&y=1', 'shown'],
+    ['https://example.test/x?key=ze">hunter2 next', 'https://example.test/x?key=<hidden> next', 'shown'],
+    ['https://example.test/x?key=<hunter2>&sig=swordfish', 'https://example.test/x?key=<hidden>&sig=<hidden>', 'shown'],
+    ['https://example.test/x?sig="hunter2"&key=swordfish', 'https://example.test/x?sig=<hidden>&key=<hidden>', 'shown'],
+  ],
+  'a port in front of the password, a space in it, and a host in brackets': [
+    ['https://me:8080hunter2@example.test/x', 'https://<hidden>@example.test/x', 'right'],
+    ['https://me:80/hunter2@example.test/x', 'https://<hidden>@example.test/x', 'shown'],
+    ['https://:80/hunter2@example.test/x', 'https://<hidden>@example.test/x', 'shown'],
+    ['"https://me:80/a/hunter2@example.test:8443/x" https://me:1/swordfish@localhost/x', '"https://<hidden>@example.test:8443/x" https://<hidden>@localhost/x', 'shown'],
+    ['http://localhost:80/x https://me:80/hunter2@example.test', 'http://localhost:80/x https://<hidden>@example.test', 'shown'],
+    ['https://me:80/a@b.test/hunter2@example.test/x', 'https://<hidden>@example.test/x', 'shown'],
+    ['https://me:8080"hunter2@example.test/x', 'https://<hidden>@example.test/x', 'shown'],
+    ['https://example.test:80/x https://me:80hunter2@example.test/x', 'https://example.test:80/x https://<hidden>@example.test/x', 'right'],
+    ['https://me:8080@example.test/x https://me:hunter2@example.test/x', 'https://<hidden>@example.test/x https://<hidden>@example.test/x', 'right'],
+    ['https://me:hunter2 swordfish@example.test https://a:b hunter2@example.test', 'https://<hidden>@example.test https://<hidden>@example.test', 'shown'],
+    ['see https://example.test/x and https://me:a hunter2@example.test/y', 'see https://example.test/x and https://<hidden>@example.test/y', 'shown'],
+    ["'https://me:hunter2 @example.test/x' next", "'https://<hidden>@example.test/x' next", 'shown'],
+    ['https://me:a hunter2 b@example.test/x', 'https://<hidden>@example.test/x', 'shown'],
+    ['http://[::1]:hunter2@example.test/x', 'http://<hidden>@example.test/x', 'right'],
+    ['http://[::1]:8080/x http://me:hunter2@[::1]:8080/x', 'http://[::1]:8080/x http://<hidden>@[::1]:8080/x', 'right'],
+    ['https://[ab:hunter2@example.test/x', 'https://<hidden>@example.test/x', 'right'],
+    ['https://[ab:c]hunter2@example.test/x', 'https://<hidden>@example.test/x', 'right'],
+  ],
+  'an ssh address keeps a plain user name, and nothing else': [
+    ['ssh://git:hunter2@example.test/x', 'ssh://<hidden>@example.test/x', 'right'],
+    ['ssh://git@example.test/x https://hunter2@example.test/x', 'ssh://git@example.test/x https://<hidden>@example.test/x', 'too much'],
+    ['ssh://git@example.test/x?token=hunter2', 'ssh://git@example.test/x?token=<hidden>', 'too much'],
+    ['ssh://git%3Ahunter2@example.test/x', 'ssh://<hidden>@example.test/x', 'right'],
+    ['ssh://git@example.test:hunter2@example.test/x', 'ssh://<hidden>@example.test/x', 'right'],
+    ['git+ssh://git@example.test/x ssh://git:hunter2@example.test/x', 'git+ssh://git@example.test/x ssh://<hidden>@example.test/x', 'too much'],
+    ['ssh://sk-abcdehunter2@example.test/x', 'ssh://<hidden>@example.test/x', 'right'],
+  ],
+  'a quote or bracket that was open before the value stays': [
+    ['git clone "https://example.test/x.git?access_token=hunter2" there', 'git clone "https://example.test/x.git?access_token=<hidden>" there', 'too much'],
+    ['x "https://example.test/x?token=hunter2", "https://example.test/y?token=swordfish"', 'x "https://example.test/x?token=<hidden>", "https://example.test/y?token=<hidden>"', 'too much'],
+    ['{"url":"https://example.test/x?token=hunter2"}', '{"url":"https://example.test/x?token=<hidden>"}', 'too much'],
+    ['bash -c "curl -u me:hunter2"', 'bash -c "curl -u me:<hidden>"', 'too much'],
+    ['curl -H "Authorization: Bearer hunter2"', 'curl -H "Authorization: <hidden>"', 'too much'],
+    ['<https://example.test?token=hunter2>', '<https://example.test?token=<hidden>>', 'too much'],
+    ['echo "a" --token=hunter2" next', 'echo "a" --token=<hidden> next', 'right'],
+    ["it's token=hunter2' next", "it's token=<hidden> next", 'right'],
+    ['echo "token=ze"hunter2"" next', 'echo "token=<hidden>" next', 'too much'],
   ],
 };
 
@@ -106,6 +221,13 @@ for (const [place, rows] of Object.entries(FORMS)) {
 
 test('ports, times, paths and the words of git stay as they were', () => {
   for (const text of [
+    'ssh://git@example.test/me/x.git', 'ssh://git@example.test:22/me/x.git', 'git+ssh://me.too@example.test/x', "'ssh://git@example.test/x': denied",
+    'iwr -Uri:https://example.test/a -Out b', 'iwr -Uri https://example.test:80/a', 'tar -czvfu a:b; date -u; git fetch -u origin a:b', 'curl -sSu me https://example.test',
+    '{"a":"https://example.test","b":"me@x.test"}', '{"a":"https://example.test:8080/x","b":"me@x.test"}', raw`{\"a\":\"https://example.test/\",\"b\":\"me@x.test\"}`,
+    '<https://example.test/x> me@x.test', '"https://example.test:8080" and me@x.test', '<b>https://example.test/x</b> or me@x.test',
+    "fatal: unable to access 'https://example.test:': bad port, ask me@x.test", 'https://example.test:/x and me@x.test', 'http://[::1]:8080/x me@x.test',
+    'error: first\n  a second line', 'user: me\n  more', 'https://example.test/x?page=1&y="a"', 'unknown option "--token" here', "'--token', then a word", '["--name","x","--tokens","y"]',
+    'http://registry:8080/pkg@1.2.3', 'http://localhost:8080/~me@x.test/', 'https://example.test:80/me@x.test', 'http://build:8080/job?by=me@x.test', 'http://[::1]:80/me@x.test', 'http://build:8080/x, ask me@x.test',
     'listening on :8080 since 10:30:05', 'bind 0.0.0.0:8080: address already in use', 'curl -u me http://localhost:8080/x', 'ssh -p :22 -u',
     'sort -u\n:8080 is in use', "sh: 'sort -u': not found", 'sort -u: 10:30', 'sort -u : 8080', 'error: unknown switch -u: try --help',
     'fatal: Authentication failed for https://example.com:8080/x.git', 'error: pathspec main did not match any file(s) known to git',
@@ -113,6 +235,9 @@ test('ports, times, paths and the words of git stay as they were', () => {
     'warning: could not open C:\\work\\\nfatal: C:\\new\\', 'run `toolkit env`\nthen again', 'a ^\nb `\nc',
     "error: cannot spawn askpass-token: No such file or directory\nfatal: could not read Username", 'hint: use --force-with-lease\nhint: or not',
   ]) assert.equal(hideSecrets(text), text);
+  // The lines below a value that stand no further in than its name are not a part of it.
+  assert.equal(hideSecrets('  token: abc\n  user: me\nnext'), '  token: <hidden>\n  user: me\nnext');
+  assert.equal(hideSecrets('- token: abc\n  user: me'), '- token: <hidden>\n  user: me');
   // One word after such a name is hidden, as before, and what git says after it stays.
   assert.equal(hideSecrets('git-askpass: fatal: could not read'), 'git-askpass: <hidden> could not read');
   assert.equal(hideSecrets('unknown option --token\nusage: git clone'), 'unknown option --token\n<hidden> git clone');
@@ -205,6 +330,14 @@ test('the two commands setup prints to run it again hide the password in the add
       }
     }
   }
+  // A closing quote stays, so the command still runs.
+  const quoted = await start(['--execute', '--repo-remote', 'https://example.test/x.git?access_token=swordfish'], {});
+  assert.ok(quoted.includes('--repo-remote "https://example.test/x.git?access_token=<hidden>" --host codex'), quoted);
+  assert.ok(quoted.endsWith(SAID_HIDDEN), quoted);
+  // A plain user name of ssh is no secret, and setup does not say that it hid one.
+  const ssh = await start(['--execute', '--repo-remote', 'ssh://git@example.test/me/x.git'], {});
+  assert.ok(ssh.includes('ssh://git@example.test/me/x.git'), ssh);
+  assert.doesNotMatch(ssh, /hidden|hides/);
   // Without a password the command stays as it is, to run as printed.
   const plain = await start(['--execute', '--repo-remote', 'https://example.com:8443/x.git', '--repo-root', 'C:/my toolkit', '--codex-cli', 'C:/a b/codex.cmd'], {});
   assert.ok(plain.includes('--execute --repo-remote https://example.com:8443/x.git --repo-root "C:/my toolkit" --codex-cli "C:/a b/codex.cmd" --host codex'), plain);
@@ -224,4 +357,73 @@ test('the line above each command setup runs hides what is secret, and every suc
   assert.ok(labels.includes('git fetch origin main'), labels.join('\n'));
   assert.ok(labels.includes('git clone --branch main main main'), labels.join('\n'));
   for (const label of labels) assert.equal(hideSecrets(label), label);
+});
+
+test('a colour code that leaves a text is not said to be a secret', () => {
+  const red = (text) => `${String.fromCharCode(27)}[31m${text}${String.fromCharCode(27)}[0m`;
+  assert.equal(holdsSecret(red('text')), false);
+  assert.equal(holdsSecret('token=<hidden>'), false);
+  for (const text of [red('token=hunter2'), 'https://me:hunter2@example.test', 'a\n--token hunter2', 'token=<hidden> --password hunter2']) assert.equal(holdsSecret(text), true, text);
+});
+
+// [data, what is shown]. A text on its own does not say that it is a password: its name, or the option before it, does.
+const DATA = [
+  [{ a: ['x https://me:hunter2@example.test/y', 5, null, true] }, { a: ['x https://<hidden>@example.test/y', 5, null, true] }],
+  [{ env: { API_TOKEN: 'hunter2', PORT: '8080' } }, { env: { API_TOKEN: '<hidden>', PORT: '8080' } }],
+  [{ password: 8412, credentials: { user: 'swordfish', list: ['hunter2'] } }, { password: '<hidden>', credentials: { user: '<hidden>', list: ['<hidden>'] } }],
+  [{ args: ['--token', 'hunter2', '-u', 'me:swordfish', '-x', '--name', 'me'] }, { args: ['--token', '<hidden>', '-u', '<hidden>', '-x', '--name', 'me'] }],
+  [{ args: ['--token', '-hunter2', '-x', 'a', '--password', '--swordfish'] }, { args: ['--token', '<hidden>', '-x', 'a', '--password', '<hidden>'] }],
+  [[{ name: 'API_TOKEN', value: 'hunter2' }, { key: 'password', value: 'swordfish' }, { name: 'PORT', value: '8080' }], [{ name: 'API_TOKEN', value: '<hidden>' }, { key: 'password', value: '<hidden>' }, { name: 'PORT', value: '8080' }]],
+  [{ args: ['--password', 'hunter2', '--password', 'swordfish'] }, { args: ['--password', '<hidden>', '--password', '<hidden>'] }],
+  [{ args: ['--token', 8412, '--port', 8080] }, { args: ['--token', '<hidden>', '--port', 8080] }],
+  [{ name: 'Authorization', value: ['hunter2'], at: new Date(0) }, { name: 'Authorization', value: ['<hidden>'], at: '1970-01-01T00:00:00.000Z' }],
+  [{ token: { a: { b: 'hunter2' } }, list: [['--secret', 'swordfish']] }, { token: { a: { b: '<hidden>' } }, list: [['--secret', '<hidden>']] }],
+  [{ args: ['-H', 'Authorization: Bearer hunter2', 'last'] }, { args: ['-H', 'Authorization: <hidden>', 'last'] }],
+  [{ 'https://me:hunter2@example.test': { token: '', secret: false, key: 'k', monkey: 'm' } }, { 'https://<hidden>@example.test': { token: '', secret: false, key: 'k', monkey: 'm' } }],
+  ['token=hunter2', 'token=<hidden>'],
+  [undefined, undefined],
+];
+
+test('in data, a value goes by its name and by the option before it', () => {
+  for (const [data, shown] of DATA) assert.deepEqual(hideInData(data), shown);
+  const lines = [];
+  const { log, warn, error } = console;
+  console.log = console.warn = console.error = (line) => lines.push(line);
+  try { say.json({ token: 'hunter2' }, 0); say.log('--token hunter2'); say.warn('--token hunter2'); say.error('--token hunter2'); say.log(); }
+  finally { Object.assign(console, { log, warn, error }); }
+  assert.deepEqual(lines, ['{"token":"<hidden>"}', ...Array(3).fill('--token <hidden>'), '']);
+});
+
+// The removal's own screen refused these shapes before it used the one reader. Each is put together here, so that no
+// scanner takes this file for a leak.
+test('each shape of a key that programme records refuse is hidden, also at another length', () => {
+  const body = (length) => 'aB3xY9'.repeat(20).slice(0, length);
+  const key = (kind) => `-----BEGIN ${kind}PRIVATE ${'KEY-----'}`;
+  const jwt = (length) => `eyJ${body(length)}.eyJ${body(length)}.${body(length)}`;
+  const made = {
+    'GitHub token': [`ghp_${body(20)}`, `ghs_${body(36)} ghp_${body(20)}`, `github_pat_${body(22)}`, `x=(ghu_${body(20)}`],
+    'API key': [`sk-${body(20)}`, `rk-live-${body(20)} sk-${body(20)}`, `sk-ant-${body(20)}-_`, `a/rk-${body(24)}`],
+    'AWS access key': ['AKIA', 'ASIA', 'a AKIA', '(AKIA'].map((start, index) => `${start}${'ABCD123'.repeat(3).slice(0, 15)}${index}`),
+    'Slack token': [`xoxb-${body(10)}`, `xoxs-1-2-${body(10)} xoxb-${body(10)}`, `xoxa-${body(12)}`, `"xoxr-${body(11)}`],
+    'Google API key': [`AIza${body(35)}`, `AIza${body(40)}`, `k AIza${body(34)}- AIza${body(35)}`, `?q=AIza${body(35)}&x`],
+    'private key': [`${key('')}\n${body(30)}`, `${key('RSA ')}${body(30)}`, `x ${key(' ')}${body(9)}`, `${key('')} ${key('EC ')}${body(9)}`],
+    'JSON web token': [jwt(10), `x.${jwt(12)} ${jwt(10)}`, `t:${jwt(40)}`, `${jwt(10)}.${body(5)}`],
+    'bearer token': [`Bearer ${body(20)}`, `bearer\n${body(20)}`, `Bearer  ${body(18)}~+/-`, `Bearer ${body(20)} BEARER\t${body(19)}-x`],
+  };
+  assert.deepEqual(Object.keys(made).sort(), SECRET_SHAPES.map(([name]) => name).sort());
+  for (const [name, shape] of SECRET_SHAPES) {
+    for (const text of made[name]) {
+      assert.match(text, shape);
+      assert.doesNotMatch(hideSecrets(text), new RegExp(`${shape.source}|aB3xY|ABCD123`, shape.flags), `${name}: ${hideSecrets(text)}`);
+    }
+  }
+});
+
+test('a long text is read in time', () => {
+  // A reader that looks along the whole line for every value takes from seconds to minutes for each of these.
+  const started = process.cpuUsage();
+  for (const text of ['token=a"b '.repeat(8000), "token='a\\'b ".repeat(8000), 'https://a:b","'.repeat(8000), `${'https://a.b/'.repeat(8000)}@`, 'password: a\n  b\n'.repeat(8000),
+    JSON.stringify(Array.from({ length: 4000 }, (_, index) => ({ a: `https://example.test/${index}`, b: 'me@x.test', token: `x'y${index}` })))]) hideSecrets(text);
+  const { user } = process.cpuUsage(started);
+  assert.ok(user < 20e6, `${user / 1e6} s of processor time`);
 });

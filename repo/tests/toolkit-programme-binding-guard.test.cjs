@@ -99,6 +99,7 @@ test('programme-state.cjs keeps exactly these top-level requires, each light eno
     [28, "const queueNumbers = require('./programme-queue-numbers.cjs');"],
     [29, "const { MAIN, TaskJobs, builtByOthers, jobsProblems, sliceText, taskPrHeads, withHeads } = require('./programme-jobs.cjs');"],
     [30, "const quietRule = require('./programme-quiet.cjs');"],
+    [31, "const { WriterStanding, lastCounted, unlessUnread, userOf, writes } = require('./writer-standing.cjs');"],
   ]);
   // The queue numbers load with it because the record shapes name their retired fields; they load nothing in turn.
   const loaded = require('node:child_process').spawnSync(process.execPath, ['-e', `const before = Object.keys(require.cache).length; require(${JSON.stringify(path.join(path.dirname(STATE_FILE), 'programme-queue-numbers.cjs'))}); console.log(Object.keys(require.cache).length - before)`], { encoding: 'utf8' });
@@ -108,6 +109,9 @@ test('programme-state.cjs keeps exactly these top-level requires, each light eno
   assert.deepEqual(jobs, ["const { ProgrammeError } = require('./resolve-executable.cjs');"]);
   // The quiet rule loads with it because the record shapes check why a chat stopped with it; it loads nothing.
   assert.doesNotMatch(fs.readFileSync(path.join(path.dirname(STATE_FILE), 'programme-quiet.cjs'), 'utf8'), /\brequire\(/);
+  // Who can write here loads with it because every reader of a task's comments asks it; its one require is above.
+  const writers = fs.readFileSync(path.join(path.dirname(STATE_FILE), 'writer-standing.cjs'), 'utf8').split(/\r?\n/).filter(line => /\brequire\(/.test(line));
+  assert.deepEqual(writers, ["const { ProgrammeError } = require('./resolve-executable.cjs');"]);
   // Any other require sits inside a function body (indented), loaded on first use.
   const others = lines.filter(line => /\brequire\(/.test(line) && !/^(?:const|let|var)\b/.test(line));
   assert.ok(others.every(line => /^\s+/.test(line)), 'every other require is inside a function');
