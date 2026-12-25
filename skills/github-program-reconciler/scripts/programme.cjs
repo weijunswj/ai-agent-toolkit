@@ -82,12 +82,12 @@
 //                                                      uses, after saving a copy of the page; the next
 //                                                      complete sweep moves the marked notes
 //   row-write --issue <n> (--add --file <rows> | --tick <words> ... | --untick <words> ... | --reword <words> --file <row>
-//                          | --move <words> --to <m> | --number) [--dry-run]
+//                          | --move <words> --to <m> | --number | --confirm <rows> --waits <kind> --reason <why>) [--dry-run]
 //                                                      the DONE WHEN rows of an open task page, changed only here so
 //                                                      no other edit is lost; <words>: a row's number, or words only
 //                                                      it holds; --number gives each row that has none its number. On a page
-//                                                      near its size limit the finished rows move to a comment on the task
-//                                                      and one line links them; --untick <number> brings one back
+//                                                      near its size limit the finished rows move to a comment one line links;
+//                                                      --untick <number> brings one back; --confirm writes no page, only when a row was checked
 //   done-when-rows [--issue <n>] --apply                turn the plain or numbered DONE WHEN rows of the
 //                                                      open task pages (or the one named) into unticked
 //                                                      checkboxes; without --apply, a dry run anyone may
@@ -116,7 +116,7 @@ const path = require('node:path');
 const crypto = require('node:crypto');
 const { spawnSync } = require('node:child_process');
 const state = require('./programme-state.cjs');
-const rowWrite = require('./programme-row-write.cjs');
+const rowWrite = require('./programme-row-write.cjs'), rowChecks = require('./programme-row-checks.cjs');
 const gateStart = require('./programme-gate-start.cjs');
 const queueAnswers = require('./programme-queue-answers.cjs');
 const { MAIN, withHeads } = require('./programme-jobs.cjs');
@@ -148,7 +148,7 @@ const COMMANDS = ['reconcile', 'refresh', 'show', 'init-parent', 'update-parent'
   'inventory', 'attention', 'ack', 'dispose', 'migrate-state', 'closing-comment', 'run-order', 'mark-archive', 'gate-session', 'done-when-rows', 'status', 'file', 'rows', 'shape', 'row-write'];
 const FLAGS = new Set(['--owner', '--apply', '--parent', '--include-private', '--takeover', '--route-read-back', '--json', '--controller', '--supersede', '--lane', '--refresh', '--dry-run', '--force-another', '--scheduled', '--closed', '--seen', '--replace', '--queue', '--open', '--turn-end', '--setup', '--rebuild', '--full', '--shift', '--check', '--add', '--number']);
 const VALUES = new Set(['--done', '--skip', '--budget-ms', '--issue', '--parent-file', '--catalogue', '--patch', '--role', '--model', '--effort', '--record', '--consume', '--verdict', '--session',
-  '--prefix', '--repo-root', '--assignment', '--title', '--file', '--out', '--under', '--reason', '--at-head', '--surface', '--owner-stop', '--session-copy', '--message-file', '--finding', '--deadline-ms', '--plan-digest', '--pr', '--body-file', '--order', '--next', '--due', '--before', '--remove', '--host', '--host-session', '--for-pr', '--queue-skip', '--queue-full', '--queue-no-chat', '--slice', '--set', '--tick', '--untick', '--reword', '--move', '--to']);
+  '--prefix', '--repo-root', '--assignment', '--title', '--file', '--out', '--under', '--reason', '--at-head', '--surface', '--owner-stop', '--session-copy', '--message-file', '--finding', '--deadline-ms', '--plan-digest', '--pr', '--body-file', '--order', '--next', '--due', '--before', '--remove', '--host', '--host-session', '--for-pr', '--queue-skip', '--queue-full', '--queue-no-chat', '--slice', '--set', '--tick', '--untick', '--reword', '--move', '--to', '--confirm', '--waits']);
 const EXECUTOR_COMMANDS = ['bind', 'checkpoint'];
 const LANE_COMMANDS = ['assign', 'interrupt'];
 const DRY_RUN_COMMANDS = ['run-order', 'closing-comment', 'migrate-state', 'file', 'shape', 'rows', 'row-write'];
@@ -1498,7 +1498,7 @@ const commands = {
       ...(entry.code === 'READY_TO_CLOSE' ? { fix_items: require('./programme-fix-items.cjs').pageFixItems((...call) => context.transport.request(...call), context.repository, entry.issue, require('./programme-page-layout.cjs')) } : {}),
       ...(entry.due ? { due: entry.due, overdue: state.ackOverdue(entry, Date.parse(nowText(deps))) } : {}),
       ...(entry.due && parentDoc.private?.attention_notes?.[entry.id] ? { promised: parentDoc.private.attention_notes[entry.id] } : {}),
-      ...require('./programme-finding-facts.cjs').listed(entry), ...(entry.diagnostics ? { diagnostics: entry.diagnostics } : {}) }));
+      ...require('./programme-finding-facts.cjs').listed(entry), ...rowChecks.confirmedBefore(parentDoc, entry), ...(entry.diagnostics ? { diagnostics: entry.diagnostics } : {}) }));
     // The stale-work net's callout: net findings unanswered past their callout time (new for 4 hours, 24 for a
     // catch-all code, at once for some; or acknowledged past their due time).
     const callout = state.netCallout(parentDoc.attention, nowText(deps));
@@ -1680,7 +1680,8 @@ const commands = {
   // The one way a DONE WHEN row of a task page changes (programme-row-write.cjs).
   'row-write'(args, context, deps = {}) {
     const parentDoc = readParent(context);
-    if (!args['dry-run']) requireParentHolder(context, parentDoc);
+    const writer = args['dry-run'] ? null : requireParentHolder(context, parentDoc);
+    if (args.confirm !== undefined) return rowChecks.confirmRows({ args, parentDoc, context, writer, now: nowText(deps), rehearsal: Boolean(deps.rehearsal), screen: rowWrite.screenText, written: result => writeResult('parent', parentDoc.parent_issue, result, writer) });
     return rowWrite.runRowWrite({ args, tasks: (parentDoc.outcomes || []).map(outcome => outcome.issue), writer: rowWrite.pageWriter(context, deps), rehearsal: Boolean(deps.rehearsal), binding: context.binding });
   },
 

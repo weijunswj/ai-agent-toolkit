@@ -1152,14 +1152,14 @@ function takeover(args, context, { attention, git, here, gateRecords, governance
   return args.apply ? run.apply() : run.dryRun();
 }
 
-// The open gate chats, build slots and queue numbers of a dry run.
+// The open gate chats, build slots, queue numbers and unchecked rows of a dry run.
 function workLines(work) {
   if (!work) return [];
   const { unread, unreadable, gates } = work;
   return [...(unread.gates ? [`Open gate chats: not read (${unread.gates}): run this dry run again before you ask the owner or apply`]
     : [`Open gate chats the old controller leaves: ${gates.length || (unreadable.length ? 'none in the documents read' : 'none')}`, ...gates.map(gate => `- ${gate.line()}`),
       ...(unreadable.length ? [`Task documents that could not be read, so their gates are not listed: ${unreadable.map(issue => `#${issue}`).join(', ')}`] : [])]),
-    takeoverWork.slotsLine(work).replace(/^b/, 'B'), takeoverWork.numbersLine(work).replace(/^q/, 'Q')];
+    takeoverWork.slotsLine(work).replace(/^b/, 'B'), takeoverWork.numbersLine(work).replace(/^q/, 'Q'), ...work.rows];
 }
 
 // What a takeover says about governance, from its own read (repo/scripts/toolkit-governance-takeover.cjs): one
@@ -1192,7 +1192,7 @@ function stepText(steps) {
 
 function formatTakeover(result) {
   const { parent, stop, record } = result;
-  const owed = `${stepText(result.steps)}${result.owed?.length ? `Owed now, in the same order:\n${result.owed.map(line => `- ${line}`).join('\n')}\n` : ''}${result.steps?.ready_made ? `Read as empty just now, so mark them: ${result.steps.ready_made}\n` : ''}`;
+  const owed = `${stepText(result.steps)}${result.owed?.length ? `Owed now, in the same order:\n${result.owed.map(line => `- ${line}`).join('\n')}\n` : ''}${result.work ? `${result.work.rows.join('\n')}\n` : ''}${result.steps?.ready_made ? `Read as empty just now, so mark them: ${result.steps.ready_made}\n` : ''}`;
   const table = tableLines(result.table).map(line => `${line}\n`).join('');
   if (result.done_line) return `${result.done_line}\n${owed}${result.next_action}\n${table}`;
   if (result.owed) return `${result.holds.map(entry => `${entry.code}: ${entry.detail}`).join('\n')}\nNothing was written. Parent #${parent.issue} is at epoch ${parent.epoch}; ${takeoverWork.gatesLine(result.work)}; ${takeoverWork.slotsLine(result.work)}.\n${owed}${table}`;
