@@ -62,7 +62,7 @@ function mustBeDone(clause) {
 }
 const DEADLINE = /\b(?:not before|expires?|tomorrow|tonight|noon|midnight|(?:mon|tues|wednes|thurs|fri|satur|sun)day|\d{1,2}(?::\d\d)? ?[ap]m)\b/i;
 // What is needed, but for what now is, or no longer is (that is the change), and "a job it waits for did not pass".
-const CHANGED_NEED = /\b(?:now|no longer|not|never|also|only|n['\u2019]t)\s+(?:needs?|requires?|wants?|expects?|wait(?:s|ing)?)\b|\bwaits? (?:for|on)\s+(?:is|was|did|does|has|had|can|will)\b/i;
+const CHANGED_NEED = /\b(?:now|no longer|not|never|also|only|n['\u2019]t)\s+(?:needs?|requires?|wants?|expects?|wait(?:s|ing)?)\b|\bwaits? (?:for|on)\s+(?:is|was|did|does|has|had|can|will)(?:n['\u2019]t)?\b/i;
 // A code, a room, an address. A commit is none, and what moved "from 3 to 5" is the change.
 const FROM_TO = /\b(?:from\b[^,;:]*\bto|\d to)\s+\S+\W*$/i;
 const CODE = /\b(?:password|passcode|pin|code)\s+(?:(?:is|was)\s+(?:now\s+)?(?!(?:asked|needed|checked|shown|hidden|kept|not|no|only|the|an?)\b)|changed to\s+)["'`]?\w|\b(?:is|are|was|to)\s+(?:now\s+)?\+?\d(?: ?\d){3,}\W*$/i;

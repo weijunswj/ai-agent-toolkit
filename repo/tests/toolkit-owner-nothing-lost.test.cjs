@@ -66,7 +66,7 @@ const CHANGED = [
   'The app now asks before you delete a quote.', 'If the login fails, the page now says why.', 'The nightly sweep job now runs at 3 am.', 'The limit went from 3 to 5.', 'The page should load faster.',
   'Confirm now waits until every line is decided.', 'Rewording a row no longer needs a new draft.', 'Drafts no longer carry old prices, and a typed price survives.', 'A box no longer covers the button; the menu stays open instead.',
   'Only admins can now delete a quote.', 'The button now says "Sign in again" instead of "Retry".', 'Type `merge 9` now works with a space behind it.', 'Your test of it waits for the batched release.',
-  'It lands with no change to the app, instead of the old way.', 'Before, a long step was cut. After, it is not.', 'Effect: floor lines read more cleanly.', 'The budget fails when a job it waits for did not pass.',
+  'It lands with no change to the app, instead of the old way.', 'Before, a long step was cut. After, it is not.', 'Effect: floor lines read more cleanly.', "The budget fails when a job it waits for didn't pass.",
   'It is on main only, not on live yet.', 'Two settings are gone: the old limit and the old name.', 'Uploads over 96 pages are refused.', 'The app asks for the password once instead of twice.', 'Nothing changes for you.',
 ];
 const ASKED = [
