@@ -77,15 +77,18 @@ function inTicks(code) {
 }
 const codeOf = step => (step.match(SPAN) || []).join('\n');
 const LABEL = /^N([1-9]\d{0,6})[ \t]*:[ \t]*/i;
-// The parts of an item ({ text, code }) as { label, title, step }: `step` is all of it on one line, without its label and
-// bold, and `title` its bold lead, or its words up to the first colon, or all of them.
+// The parts of an item ({ text, code }) as { label, title, step, bare }: `step` is all of it on one line, without its label
+// and bold, the place it stood under in brackets behind it and `bare` without that, and `title` its bold lead, or its
+// words up to the first colon, or all of them.
 function shapedStep(parts) {
   const words = parts.map(({ text, code }) => (code ? inTicks(text) : text));
   const all = plain(words.join(' '));
   const lead = /^\s*(\*\*|__)(.+?)\1/.exec(words[0] ?? '');
-  const step = all.replace(LABEL, '');
+  const bare = all.replace(LABEL, '');
+  const place = parts[0]?.place;
+  const step = place && !bare.endsWith(`(${place})`) ? `${bare} (${place})` : bare;
   const bold = lead ? plain(lead[2]).replace(LABEL, '').replace(/[\s:.]+$/, '') : '';
-  return { label: Number(LABEL.exec(all)?.[1]) || null, title: bold || step.split(/:(?:\s|$)/)[0], step };
+  return { label: Number(LABEL.exec(all)?.[1]) || null, title: bold || bare.split(/:(?:\s|$)/)[0], step, bare };
 }
 const wholeStep = value => typeof value.step === 'string' && typeof value.title === 'string'
   && (value.waits === undefined || (typeof value.waits?.on === 'string' && Number.isFinite(Date.parse(value.waits.since))));
@@ -96,12 +99,12 @@ const isSame = (one, other) => one.normalize('NFC') === other.normalize('NFC');
 // The words an old step holds behind `step`, or null when it is not that step with more behind it.
 const closingWords = (entry, step) => (isOld(entry) && entry.step.startsWith(`${step} `) ? entry.step.slice(step.length + 1) : null);
 const isOnlyOwnWords = words => !codeOf(words) && isOwnWords(words);
-// Which of `entries` an item is, or null: the one with all its words, else the one whose label, title and code it
+// Which of `entries` an item is, or null: the one with all its words, or with all but its place, else the one whose label, title and code it
 // carries, or an old one by its label alone, else an old one that holds only the controller's own words behind it, but
 // for one the reply has named already (`named`) or names in full (`said`).
 function keptAs(entries, item, named, said) {
   const free = entries.filter(entry => !named.has(entry.number));
-  return entries.find(entry => isSame(entry.step, item.step))
+  return entries.find(entry => isSame(entry.step, item.step)) ?? free.find(entry => item.bare && isSame(entry.step, item.bare))
     ?? free.find(entry => item.label === entry.number && (isOld(entry) || (entry.title === item.title && codeOf(entry.step) === codeOf(item.step))))
     ?? free.find(entry => { const more = closingWords(entry, item.step); return more !== null && !said.includes(entry.step) && isOnlyOwnWords(more); }) ?? null;
 }
@@ -121,9 +124,9 @@ const lineOf = entry => `${nameOf(entry.number)}: ${entry.step}`;
 const POINTS_AT_BOX = /^(?:please )?(?:tap|click|press|pick|choose|select|use|answer|reply)\b[^.;:,`]{0,60}\b(?:buttons?|box|choices?|options?|question|card)\b[^.;:,`]{0,20}\b(?:below|underneath|at the (?:end|bottom)(?: of this (?:turn|message|reply))?)[.!]?$/i;
 // Whether another check keeps an item or sends it back: a question, or one of the reply's asks to start a gate
 // (`starts`, ownerFormat.startAsks).
-function keptElsewhere({ parts, title, step }, starts) {
+function keptElsewhere({ parts, title, bare }, starts) {
   const list = `**Needs you:**\n1. ${parts.filter(part => !part.code).map(part => part.text).join('\n')}`;
-  return POINTS_AT_BOX.test(step.slice(title.length).replace(/^[\s:.]+/, '')) || questionsIn(list).some(ask => ask.whole || ask.choose) || starts.has(parts);
+  return POINTS_AT_BOX.test(bare.slice(title.length).replace(/^[\s:.]+/, '')) || questionsIn(list).some(ask => ask.whole || ask.choose) || starts.has(parts);
 }
 
 // The items of a reply's Needs you list that no other check keeps, each with `as`, how it is one of `held`, the owner

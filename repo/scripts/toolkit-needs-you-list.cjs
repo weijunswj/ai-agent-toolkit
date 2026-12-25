@@ -15,8 +15,8 @@
 //
 // Accepted gaps: sub-steps with no indent are items; a list under a plain sentence is the owner's still, unless the
 // sentence reads as a report; and a paragraph between two items goes with the first. Said by nobody: what the ELI5 line
-// asks, the words between the heading and the first item, and a thing of the owner's told in the words of a report ("I
-// left the key under the mat.").
+// asks, the words between the heading and the first item, and a thing of the owner's told as what became of the work
+// ("The review moved to the second floor.") or as what a landing changed ("PR 9 merged. The new door opens inwards.").
 
 const { headingKind, instructs, isAfterList, isOwnWords, mayAsk, unmarked } = require('./toolkit-own-words.cjs');
 
@@ -199,11 +199,14 @@ const waitsForMore = text => {
   return COLON_END.test(words) || /\b(?:this|these|following|here|below)[^\p{L}\p{N}.!?]*$/iu.test(words);
 };
 
-// A heading that says where the next items of the list are done ("**On the phone:**"): part of no step. Any other line
-// between two items stays with the first, since it may be all that says it ("**Restart the PC**").
+// A heading that says where the next items of the list are done ("**On the phone:**"): it goes with each item under it
+// (`place`), up to the next such heading. The failure this prevents: "Turn the box off" kept without the "On the spare
+// phone" that said which one (#1808 row 330). Any other line between two items stays with the first, since it may be all
+// that says it ("**Restart the PC**").
 const PLACE = /^\W*on (?:the|your) \p{L}+(?: \p{L}+)?(?<! (?:only|first|instead)):?\W*$/iu;
 const isLabel = block => block?.lines.length === 1 && !block.indented && !block.bullets && PLACE.test(block.lines[0])
   && (ALL_BOLD.test(block.lines[0].trim()) || COLON_END.test(unmarked(block.lines[0]).trim()));
+const placeOf = line => unmarked(line).replace(/[\s:]+$/, '').trim();
 
 // An item's parts with those of `later`, the blocks after an empty line that stand under it, that are its own. Behind the
 // last item (`last`) a paragraph is the step's when the step's words wait for more, when it is indented, or when it leads
@@ -238,7 +241,8 @@ function passes(line, seen) {
 }
 
 // A reply's **Needs you:** lists, one per heading: { items, aside }, each item its parts ({ text, code }) without the
-// number, the first with `at`, the place of its line in the reply, and `aside` the lines after the list that read as the
+// number, the first with `at`, the place of its line in the reply, and `place`, the words of a heading that says where it
+// is done, and `aside` the lines after the list that read as the
 // owner's and are in no item.
 function needsYouLists(message) {
   if (typeof message !== 'string') return [];
@@ -251,10 +255,11 @@ function needsYouLists(message) {
     below[at - 1] = entry.line.trim() || entry.code ? entry : below[at];
     item[at - 1] = !entry.code && isItem(entry.line) ? entry : item[at];
   }
-  let list, open, gap, other, own, nested, last, fenced = false;
+  let list, open, gap, other, own, nested, last, place, fenced = false;
   const settle = isLast => {
     if (!open) return;
     const { parts, aside } = withLater(open, isLast);
+    if (!isLast && isLabel(open.later.at(-1))) place = placeOf(open.later.at(-1).lines[0]);
     list.items.push(parts);
     list.aside.push(...aside);
     open = null;
@@ -282,7 +287,7 @@ function needsYouLists(message) {
       settle(true);
       if (other) leave();
       lists.push(list = { items: [], aside: entry.remark ? [`Needs you (${entry.remark.trim()})`] : [] });
-      [gap, other, own, nested, last] = [false, NOTHING.test(rest) ? { ...headed(''), kind: 'nothing' } : null, 0, null, 0];
+      [gap, other, own, nested, last, place] = [false, NOTHING.test(rest) ? { ...headed(''), kind: 'nothing' } : null, 0, null, 0, ''];
       if (other) continue;
     }
     // An item on the heading's own line counts, after any space or a break Markdown does not end a line on.
@@ -324,7 +329,7 @@ function needsYouLists(message) {
       // A sub-step: under the item's own text, or a number of its own order a little further in.
       if (!(deeper && (indent >= (nested ?? own + 3) || numberOf(line) !== last + 1))) {
         settle(false);
-        open = { parts: [{ text: numberedItem(line).trim(), code: false, at: entry.at }], took: false, later: [] };
+        open = { parts: [{ text: numberedItem(line).trim(), code: false, at: entry.at, ...(place ? { place } : {}) }], took: false, later: [] };
         [own, nested, last] = [indent, null, numberOf(line)];
         continue;
       }
@@ -334,7 +339,11 @@ function needsYouLists(message) {
       if (notice) outside(line, loose);
       continue;
     }
-    if (!open) { if (list.items.length) outside(line, loose, { apart: between && !listed }); continue; }
+    if (!open) {
+      if (list.items.length) outside(line, loose, { apart: between && !listed });
+      else if (isLabel({ lines: [line] })) place = placeOf(line);
+      continue;
+    }
     const [indented, bullets] = [/^\s/.test(line), BULLET.test(line) || /^\s*[>|]/.test(line)];
     const block = open.later.at(-1);
     if (between && (!indented || block)) open.later.push({ parts: [part], lines: [line], indented, bullets });

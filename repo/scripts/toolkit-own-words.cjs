@@ -11,7 +11,10 @@
 // report reads does.
 //
 // A report is judged by the sentence: it opens with what the controller works on or with the controller, says what became
-// of it, and holds no order, no condition for the owner and no value they may need. Unsure, it is no report.
+// of it, and holds no order, no condition for the owner and no value they may need. Unsure, it is no report. Each sentence
+// stands for itself: one behind a report is left off only when it is about the work too, or goes on with it and names
+// nothing new. The failure this prevents: "The build is running. The code is 471." and "I need a photo of the meter." had
+// the form of a report, and what the owner needed went with it (#1808 row 330).
 
 const unmarked = text => text.replace(/\*{1,3}|__/g, '');
 const QUESTION_END = /\?\W{0,9}$/;
@@ -54,31 +57,81 @@ const DUTY = /\b(?:must|needs? to|has to|have to|should|never|not before|careful
 const VALUE = /\b(?:password|passcode|pin|usernames?|user name|accounts?|licen[cs]es?|address|phone|computer|(?<!merge[ -])card|e-?mail)\b|[\w.+-]{1,64}@[\w-]{1,63}\.\w|(?<![#\w./-]|PRs? |train |task |and |, )\d{4,}(?![\w/-])|\b\d{1,3}(?:\.\d{1,3}){3}\b|(?<![\w./@-])(?!github\.com|(?:[\w-]{1,63}\.){0,6}(?:cjs|js|md|json|yml|py))(?:[\w-]{1,63}\.){1,6}(?:com|net|org|io|dev|app|test|sg|co|me)\b/i;
 const WARNS = /^\W*(?:note|careful|important|warning|tip|heads[ -]up|reminder|remember|optional|caution|attention)\b/i;
 // How a statement opens, and never an order: with a subject, or with what became of one.
-const OPENS = new RegExp(String.raw`^\W*(?:(?:meanwhile|so far|for now|right now|now|still|also|and|but|so|then|since then|after that|either|again)\b[\s,:]*)*(?:(?:in|on|at|after|since|for|with|under|during|from) [^,]{1,60},\s+)?(?:(?:the|a|an|this|that|these|those|its?|it['\u2019]s|they|their|there|my|our|your\s+(?:#\d+\s+)?(?:answers?|decisions?|yes|picks?|tap|messages?)|all|both|each|every|everything|some|one|two|three|four|five|six|seven|eight|nine|ten|no|none|nothing|other|another|any|old(?:er)?|newer|(?:new|free|further|more)\s+(?!the\b|a\b|your\b|it\b)\p{L}+|staff|I|we|PR['\u2019]?s?|CI|[A-Z]\d{1,2}[a-z]?|gate work|merge trains?|build slots?|toolkit|main|reviews|builds|tests|checks|slots|lanes?|rows|runs|trains?|chats?|sessions?|tasks?|findings|builders?|reviewers?)(?!\p{L})|(?:I|we|they|it|you)['\u2019]|\p{L}+(?:ed|ing)\b(?!\s+(?:the\b|your\b))|(?!always|perhaps|besides|unless|press|discuss|cross|pass|address|process|access|express)\p{L}+s\b|wait (?:for|on) (?:#|PR|your (?:next|answers))|(?:held|built|done|green|ready|ran|unfinished|on hold|under review|in review|${REF})(?!\p{L}))`, 'iu');
+const OPENS = new RegExp(String.raw`^\W*(?:(?:meanwhile|so far|for now|right now|now|still|also|and|but|so|then|since then|after that|either|again)\b[\s,:]*)*(?:(?:in|on|at|after|since|for|with|under|during|from) [^,]{1,60},\s+)?(?:(?:the|a|an|this|that|these|those|its?|it['\u2019]s|they|their|there|my|our|your\s+(?:#\d+\s+)?(?:answers?|decisions?|yes|picks?|tap|messages?)|all|both|each|every|everything|some|one|two|three|four|five|six|seven|eight|nine|ten|no|none|nothing|other|another|any|old(?:er)?|newer|(?:new|free|further|more)\s+(?!the\b|a\b|your\b|it\b)\p{L}+|staff|I|we|PR['\u2019]?s?|CI|[A-Z]\d{1,2}[a-z]?|gate work|merge trains?|build slots?|toolkit|main|reviews|builds|tests|checks|slots|lanes?|rows|runs|trains?|chats?|sessions?|tasks?|findings|builders?|reviewers?)(?!\p{L})|(?:I|we|they|it|you)['\u2019]|\p{L}+(?:ed|ing)\b(?!\s+(?:the\b|your\b))|(?!always|perhaps|besides|unless|press|discuss|cross|pass|address|process|access|express)\p{L}+s\b|(?:held|built|done|green|ready|ran|unfinished|on hold|under review|in review|${REF})(?!\p{L}))`, 'iu');
 // A noun, though it may start as an order does ("Run 3 of the tests is green.", "Review of PR 9", "Open pull requests").
 const NOUN = /^\W*(?:run|check|test|build|review|close|update|change|release|merge|plan)s?\s+#?\d+(?:\s+(?:of|on|for)\s+[^,.;:]{1,40}?)?\s+(?:is|are|was|were|has|have|passed|failed|landed|finished|started)\b|^\W*(?!dispose|think|beware|remind|hear)\p{L}+ of\b|^\W*open (?:questions|pull requests|PRs|issues|items|findings|tasks|rows|work|builds|reviews)\b|^\W*test runs?\b/iu;
 // A label in front of a report ("Update: PR 9 passed", "Change since yesterday: two rows closed").
 const LABEL = /^\W*(?:updates?|changes?|status|news|progress|results?|report|fyi|background|next|meanwhile|so far)(?:\s+(?:since|from|for|of|in)\b[^:]{0,40})?\W*$/i;
 const UNDO = /^\W*(?:to undo\b|undo\b|revert(?:ing)?\b)/i;
+// Every word that how to undo a landing needs. With any other word in it the line is about something else ("Undo the
+// setting on the phone first.").
+const UNDO_WORDS = /\b(?:to|undo(?:es)?|undone|revert(?:s|ing)?|the|that|this|it|its|them|both|each|all|by|with|an?|new|one|merges?|commits?|landing|trains?|PRs?|pull requests?|on|in|through|via|main|or|of)\b|https?:\/\/\S+|#?\b\d+\b|\b[0-9a-f]{7,40}\b/gi;
+const undoes = words => UNDO.test(words) && !/[\p{L}\p{N}]/u.test(words.replace(UNDO_WORDS, ' '));
 const WHEN = /(?:^\W*|\s+)(?:once|when|until|till|before|after|if|unless|as soon as|so that)\b[^,;:]*?(?=$|[,;:]|\s(?:I|we)(?!\p{L}))/giu;
 const main = clause => clause.replace(WHEN, ' ').trim();
 
 const CAN_ASK = new RegExp(CAN_YOU, 'i');
 const isQuestion = sentence => QUESTION_END.test(sentence) && !CAN_ASK.test(sentence) && !/,\s*(?:ok|okay|right|yes|please)\W*$/i.test(sentence);
-// How to answer a question ('Reply "1A".').
-const TO_ANSWER = /^(?!.*["\u201d]\s+(?:to|when|at|on|in)\s+(?!question))\W*(?:reply|answer|say)\b[^.;:]{0,40}(?:["\u201c\`']|\b\d{0,2}[A-H]\b)/i;
+// How to answer the controller's question ('Reply "1A".'): the letters of choices, or, with a question asked, words in
+// quotes, and behind them nothing but another answer or the question it is for. What else stands there tells the owner
+// when or whom to answer ('Answer "No" if Windows wants to reset the app.').
+const TO_ANSWER = /^\W*(?:reply|answer|say)\b(?:\s+(?:with|like|just|only|either))*\s+/i;
+const ANSWER = /^(?:["\u201c`']([^"\u201d`']{1,60})["\u201d`']|(\d{0,2}[A-H]{1,8})(?![\p{L}\p{N}]))[\s.,!]*/u;
+const LETTERS = /^(?:\d{0,2}[A-H]{1,8}|\d{1,2} ?(?:ok|yes|no))(?:[\s,]+(?:\d{0,2}[A-H]{1,8}|\d{1,2} ?(?:ok|yes|no)))*$/;
+const FOR_QUESTION = /^(?:to|for|plus|and|with|or)\b[^;:]*\b(?:questions?|answers?|each one)\b[^;:]*$/i;
+function answersUs(sentence, asked) {
+  const lead = TO_ANSWER.exec(sentence);
+  if (!lead || CAN_ASK.test(sentence)) return false;
+  let rest = sentence.slice(lead[0].length), sure = asked;
+  for (let found = ANSWER.exec(rest); found; found = ANSWER.exec(rest)) {
+    sure ||= LETTERS.test((found[1] ?? found[2]).trim());
+    rest = rest.slice(found[0].length);
+    if (!/[\p{L}\p{N}]/u.test(rest)) return sure;
+    if (FOR_QUESTION.test(rest) && !/\b(?:if|when|until|once|unless)\b/i.test(rest)) return true;
+    rest = rest.replace(/^or\s+/i, '');
+  }
+  return false;
+}
 const CHOICE = /^\s*(?:[-*+][ \t]+)?(?:\*\*)?[(]?[A-H][.):][ \t*]/;
 const SUM_UP = /^\W*eli5\W{0,4}[:\u2013\u2014-]/i;
 // The one-line notice of a pull request that landed.
 const NOTICE = /^\W*(?:(?:task )?auto-merge\b[^.]{0,40}\blanded\b|(?:(?:merge )?trains?|PRs?|pull requests?)\b[^.]{0,80}\b(?:landed|merged)\b|landed\b|merged\b)/i;
 const isAfterList = line => SUM_UP.test(line) || NOTICE.test(line);
 
+// What a clause says is needed or waited for, up to the next small word: "a photo of the meter". It is the controller's own
+// matter only when it is work ("I need the review of #8"), when nothing is needed, or when it is the owner's answer or next
+// message, which NEEDS_THEM judges.
+const LACKS = /\b(?:needs?|(?:is|are) (?:still )?(?:needed|missing)|requires?|wants?|lacks?|misses|expects?|wait(?:s|ing)? (?:for|on)|can only [^,.;:]{1,40}? (?:with|after|once))\b(?!-)\s*/gi;
+const LACKED = /^(?:(?!\b(?:before|so|and|or|but|because|which|that|then|until|once|if|for|from|to|by|on|in|at|with|as|while)\b)[^,.;:]){0,80}/i;
+const NO_NEED = /^\W*(?:no|nothing|none|no one|your|you)\b/i;
+const WORK_DONE = new RegExp(String.raw`\b(?:${NOUNS})\s+(?:\p{L}+ed|rewritten|done)\b`, 'iu');
+function lacks(clause) {
+  return [...clause.matchAll(LACKS)].some(({ 0: verb, index }) => {
+    const rest = clause.slice(index + verb.length);
+    const thing = LACKED.exec(rest)[0];
+    if (!/[\p{L}\p{N}]/u.test(thing)) return !WORK.test(clause);
+    return !NO_NEED.test(rest) && !WORK_ITSELF.test(thing) && !WORK_DONE.test(thing) && !/^\W*(?:about |only |just )?(?:\d+|an?|a few|some|more)\s+(?:more\s+)?(?:seconds?|minutes?|hours?|time|moment|while)\b/i.test(thing);
+  });
+}
+// A value at the end of what something is: a code, a room, a port. A version and a commit are the controller's.
+const GIVES = /\b(?:is|are|was|now|to|at|code|number)\s+(?:now\s+|at\s+)?["\u201c`']?(?!\d+\.\d+\.\d|[0-9a-f]{7,40}\b|#|PR\b|CI\b)(?=[\w-]*(?:\d|[A-Z]{2}))[\w-]+(?:\s\d+)*["\u201d`']?\W*$/;
+// The same, as the number of a thing that is no work ("counter 3").
+const NUMBERED_THING = new RegExp(String.raw`\b(?:is|to|at|in|on|by) (?:the )?(?!(?:${NOUNS}|about|only|just|all|step|version|phase|stage|page|the|and|or)\b)\p{L}{3,} \d{1,4}\W*$`, 'iu');
+const gives = text => GIVES.test(text) || NUMBERED_THING.test(text);
+const LIMITS = /(?<!-)\b(?:only|tonight|noon|midnight|no longer|instead|not the)\b/i;
+const REFERS = /^\W*(?:(?:and|but|so|also|then|still|now)\b[\s,]*)*(?:it|its|they|their|these|those|this|that|both|each|all|none|nothing|neither|no|(?:one|two)(?=\s+(?:of|is|are|was|were|has|have)\b))(?:['\u2019]s)?\b/i;
+// Whether a clause names a thing, and not only what stood before it ("I'm on it").
+const NAMES_THING = /\b(?:the|an?|your|my|our|his|her|this|that|these|those|two|three|\d+)\s+(?!(?:is|are|was|will|to|and|or)\b)[\p{L}\p{N}]/iu;
+// Whether a statement that is no clear report by itself goes on with one: it is about the work, or points back and gives
+// no value and no limit.
+const goesOn = clause => { const said = main(clause); return !gives(said) && (WORK.test(said) || ((REFERS.test(said) || (OWN.test(said) && !NAMES_THING.test(said))) && !LIMITS.test(said))); };
+
 // Whether a clause is a statement that holds nothing for the owner to do, mind or know.
 function states(clause) {
   const said = main(clause);
   if (/^\W*(?:do not|don['\u2019]t)\b/i.test(said)) return false;
   if (!/[\p{L}\p{N}]/u.test(said)) return !/[\p{L}\p{N}]/u.test(clause);
-  if (WARNS.test(said) || VALUE.test(clause) || NEEDS_THEM.test(clause)) return false;
+  if (WARNS.test(said) || VALUE.test(clause) || NEEDS_THEM.test(clause) || lacks(clause)) return false;
   if (OWN.test(said) || THEY_DID.test(said)) return true;
   if (NOUN.test(said)) return !DUTY.test(said);
   return OPENS.test(said) && !instructs(said) && (!DUTY.test(said) || WORK.test(said.split(DUTY)[0]));
@@ -87,34 +140,43 @@ function states(clause) {
 const clausesOf = sentence => sentence.split(/:\s+|;\s+|,\s+(?:(?:and|but)\s+)?(?:so|then|now)\s+|\s+and\s+(?:then|now)\s+|\s+[-\u2013\u2014]\s+/);
 // What the notice says of what landed, which may be a name alone; "order the card" is none.
 const ORDERS = /^\W*(?:(?:and|but|so|then|now|please|also|just)\s+)*(?!(?:its?|an?|all|both|and|but|so|or|then|now|please|also|just|because|since|while|which|that|this|who|where|when|if|with|without|for|from|to|in|into|on|at|by|of|as|than|only|once|until|till|after|before|under|over|about|like|per|plus|not|no|I|we|they|you|one|two|is|are|was|were|has|have|had|will|can|may|would|could|made|took|gave|put|kept|held|built|sent|left|read|than|though|although|unless|whether|how|what|why|did|does|do|let|lets|give|gives|get)\b)\p{L}+(?<!s|ed|ing) (?:the|an?|your|all|both|this|that|these|those|any|it|them|one|two|\d+)\b/iu;
-const names = clause => !ORDERS.test(clause) && !instructs(clause) && !WARNS.test(clause) && !VALUE.test(clause) && !NEEDS_THEM.test(clause) && !DUTY.test(clause);
+const names = clause => !gives(clause) && !ORDERS.test(clause) && !instructs(clause) && !WARNS.test(clause) && !VALUE.test(clause) && !NEEDS_THEM.test(clause) && !DUTY.test(clause);
 // Whether a clause that stands behind a comma or in brackets is an order ("I merged it, sign in again").
 const ordersToo = sentence => sentence.split(/,\s+(?:(?:and|but|or)\s+)?|\s*[()]\s*/).slice(1).some(clause => (instructs(clause) && !NOUN.test(clause)) || ORDERS.test(clause) || (/^\W*you\b/i.test(clause) && !THEY_DID.test(clause)));
 const isLabel = lead => LABEL.test(lead) || ((NOUN.test(lead) || !instructs(lead)) && !WARNS.test(lead) && !VALUE.test(lead) && (NOUN.test(lead) || OPENS.test(lead) || NOTICE.test(lead) || BECAME.test(lead)));
-function isStatement(sentence) {
+function isStatement(sentence, landed = false) {
   if (ordersToo(sentence)) return false;
   const clauses = clausesOf(sentence);
   const labelled = /^[^:]*:\s/.test(sentence);
-  if (NOTICE.test(clauses[0])) return clauses.slice(1).every(clause => UNDO.test(clause) || states(clause) || names(clause));
-  return clauses.every((clause, at) => (at === 0 && labelled ? isLabel(clause) || states(clause) : UNDO.test(clause) || states(clause)));
+  if (NOTICE.test(clauses[0])) return clauses.slice(1).every(clause => undoes(clause) || states(clause) || names(clause));
+  return clauses.every((clause, at) => (at === 0 && labelled ? isLabel(clause) || states(clause)
+    : undoes(clause) || (labelled && WORK.test(clauses[0]) && WAITS_FOR.test(clause)) || (states(clause) && (at === 0 || landed || isClear(clause) || goesOn(clause) || (labelled && WORK.test(clauses[0]) && OUTCOME.test(clause))))));
 }
+// What became of a piece of work, behind its number or name ("PR 8: passed.", "Open pull requests: 3").
+const OUTCOME = new RegExp(String.raw`^\W*(?:(?:all|both|still|now|already|not yet)\s+)*(?:${BECAME.source}|\d+\W*$)`, 'i');
+// What a piece of work waits for, behind its number ("#198: Wait for PR 504").
+const WAITS_FOR = new RegExp(String.raw`^\W*wait (?:for|on) ${REF}(?:(?:,| and| or) ${REF})*\W*$`, 'i');
 // All of the work at once ("Nothing else is running.").
 const THE_REST = /^\W*(?:nothing|everything|both|all|they|the (?:rest|others?))\b.*\b(?:running|landed|merged|queued|green|in review|parked)\b/i;
-const isClear = sentence => { const said = main(sentence); return OWN.test(said) || THEY_DID.test(said) || THE_REST.test(said) || (WORK_ITSELF.test(said) && BECAME.test(said)); };
+const isClear = sentence => { const said = main(sentence); return !gives(said) && (((OWN.test(said) || THEY_DID.test(said)) && WORK.test(said)) || THE_REST.test(said) || (WORK_ITSELF.test(said) && BECAME.test(said))); };
 
 // Whether a line may be left off with nobody told: every sentence of it is a question, how to answer one, a notice or a
 // plain statement, and one of them clearly is a report. `asked`: a question stands before it, so lettered lines are its
 // choices; `after`: a line that may be left off stands right over it, so a plain statement goes on with that.
 function isOwnWords(line, { asked = false, after = false } = {}) {
   if (!/[\p{L}\p{N}]/u.test(line) || /^\W*(?:done|thanks|thank you)\W*$/i.test(line) || SUM_UP.test(line) || (asked && CHOICE.test(line))) return true;
-  const said = unmarked(line.replace(/^\s*>\s?/, '').replace(BULLET, '')).replace(/\]\([^()\s]*\)/g, ']').trim();
-  let clear = after;
+  const said = unmarked(line.replace(/^\s*>\s?/, '').replace(BULLET, '')).replace(BULLET, '').replace(/\]\([^()\s]*\)/g, ']').trim();
+  let clear = after, landed = false, question = asked;
   for (const sentence of said.split(/(?<=[.!?]["'\u201d)\]]{0,2})\s+/)) {
     const words = sentence.replace(/[.!]\W*$/, '');
-    if (isQuestion(sentence) || (!CAN_ASK.test(sentence) && TO_ANSWER.test(sentence))) clear = true;
-    else if (UNDO.test(words)) continue;
-    else if (!isStatement(words)) return false;
-    else clear ||= isClear(words) || NOTICE.test(words);
+    if (isQuestion(sentence)) clear = question = true;
+    else if (answersUs(sentence, question)) clear = true;
+    else if (undoes(words)) clear ||= /^\W*to undo\b/i.test(words);
+    else if (!isStatement(words, landed)) return false;
+    else if (NOTICE.test(words)) clear = landed = true;
+    else if (isClear(words)) clear = true;
+    // What a landing changes may be told of anything; behind any other report a line goes on with it.
+    else if (!clear || !(goesOn(words) || (landed && !gives(words) && !LIMITS.test(words)))) return false;
   }
   return clear;
 }
@@ -133,12 +195,15 @@ function headingKind(line) {
   if (/\b(?:I|my|we|our|(?:next|new|other) controller)\b/i.test(words)) return 'mine';
   return HEADS.test(words) || OVER_WORK.test(words) ? 'report' : 'plain';
 }
-// Whether a line that is not clearly the controller's own may be for the owner under a heading of that kind.
+// Whether a line that is not clearly the controller's own may be for the owner under a heading of that kind. A heading of
+// the controller's own covers a line about its work; one that gives a value, needs something or is about anything else may
+// still be the owner's ("**On hold:** the signature on the contract").
 function mayAsk(line, kind) {
-  if (kind === 'mine') return NEEDS_THEM.test(line) || /^\W*you\b/i.test(line.replace(BULLET, '')) || (/\byou(?:r|rs)?\b/i.test(line) && instructs(line, BY_HAND));
-  if (kind === 'report') return NEEDS_THEM.test(line) || WARNS.test(line.replace(BULLET, '')) || /^\W*you\b/i.test(line.replace(BULLET, '')) || ORDERS.test(line.replace(BULLET, '')) || instructs(line, BY_HAND);
+  const said = unmarked(line.replace(BULLET, ''));
   if (kind === 'nothing') return instructs(line);
-  return true;
+  if (kind !== 'mine' && kind !== 'report') return true;
+  if (!WORK.test(said) || gives(said) || VALUE.test(said) || NEEDS_THEM.test(said) || lacks(said) || WARNS.test(said) || /^\W*you\b/i.test(said)) return true;
+  return kind === 'mine' ? /\byou(?:r|rs)?\b/i.test(said) && instructs(said, BY_HAND) : ORDERS.test(said) || instructs(said, BY_HAND);
 }
 
 module.exports = Object.freeze({ headingKind, instructs, isAfterList, isOwnWords, mayAsk, unmarked });

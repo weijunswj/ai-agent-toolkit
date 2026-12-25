@@ -153,7 +153,7 @@ test('red-first (row 316): a second group that starts again at 1 is named, and o
   assert.equal(stop.outcome, 'STEP_UNCLEAR');
   assert.match(stop.output.reason, /"\*\*On the phone:\*\* 1\. \*\*Trust it:\*\* tap Trust\."/);
   fx.end('**Needs you:**\n\n**On the computer:**\n1. **Sign in:** open it.\n\n**On the phone:**\n2. **Trust it:** tap Trust.', AGAIN);
-  assert.deepEqual(listed(fx), ['N1: Sign in: open it.', 'N2: Trust it: tap Trust.']);
+  assert.deepEqual(listed(fx), ['N1: Sign in: open it. (On the computer)', 'N2: Trust it: tap Trust. (On the phone)']);
 });
 
 test('red-first (row 316): a start ask with other words behind it is sent back, as it is without them', t => {
