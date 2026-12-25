@@ -53,7 +53,7 @@
 //     board     the ready pull requests the route takes now; later: the ones left for the next train
 //     wait_for  the lone landing waited for (WAIT_FOR only), else null
 
-const { WRITERS } = require('./g2-verdict.cjs');
+const { counted } = require('./writer-standing.cjs');
 const { OwnAccount } = require('./own-account.cjs');
 
 const ROUTES = Object.freeze(['NONE', 'LAND_ALONE', 'TRAIN_NEW', 'JOIN', 'STACK_ONTO', 'WAIT_FOR']);
@@ -96,8 +96,7 @@ function failedBoardings(body, comments = [], account = null) {
     const named = /^Ejected: #(\d+) (?:at `?([0-9a-f]{12,40})\b)?/.exec(line);
     return named ? [{ pr: Number(named[1]), head: named[2] || null, reason: /\((.+)\)(?=;|\.?$)/.exec(line)?.[1] || 'no reason recorded' }] : [];
   };
-  const writer = comment => WRITERS.includes(comment && (comment.author_association || comment.authorAssociation)) && account.wrote(comment);
-  const found = (Array.isArray(comments) ? comments : []).filter(writer).flatMap(comment => linesOf(comment.body).flatMap(ejected));
+  const found = counted(comments, comment => account.wrote(comment) && linesOf(comment.body).some(line => ejected(line).length)).flatMap(comment => linesOf(comment.body).flatMap(ejected));
   const lines = linesOf(body);
   found.push(...lines.flatMap(ejected));
   const start = lines.findIndex(line => /^#{2,3} Ejected$/.test(line));

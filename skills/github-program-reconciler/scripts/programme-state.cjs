@@ -5103,6 +5103,14 @@ function upsertStateBlock(text, rendered, placement = {}) {
 // A takeover (STALE_WRITER) or the loss of the pass lock (PASS_LOCK_LOST) stops the whole pass at
 // once; an intent it leaves IN_FLIGHT is recovered by the next pass.
 const STOPS_PASS = new Set(['STALE_WRITER', 'PASS_LOCK_LOST', 'PASS_STOPPED', 'SWEEP_STOP']);
+// The one reader of who can write here, through `transport`; what stops the pass stops its read too. `more`: further codes that do.
+const writerStanding = () => require('./writer-standing.cjs');
+const writersThrough = (transport, repository, more = []) => writerStanding().WriterStanding.through(transport, repository,
+  error => !error.code || error.code === 'GH_AUTH' || STOPS_PASS.has(error.code) || more.includes(error.code));
+// What `read` gives, or null when a record's author could not be read, so the caller decides nothing from it.
+function unlessUnread(read) {
+  try { return read(); } catch (error) { if (error.code !== 'WRITER_UNREAD') throw error; return null; }
+}
 // Requests per pass for the changed-issues list; a longer list carries on next pass from its cursor.
 const CHANGED_PAGES = 10;
 // A runaway guard on one PR list (100 PRs a page), far above any real repository; the pass's own
@@ -6721,7 +6729,7 @@ class ProgrammeGraphReader {
     for (let start = 0; start < unique.length; start += 20) batches.push(unique.slice(start, start + 20));
     if (!batches.length) batches.push([]);
     for (const batch of batches) {
-      const selection = batch.map(number => `p${number}: pullRequest(number:${number}) { number isDraft headRefOid headRefName baseRefName body files(first:100) { pageInfo { hasNextPage } nodes { path } } comments(last:100) { nodes { body author { login } authorAssociation createdAt updatedAt } } commits(last:1) { nodes { commit { oid ${rollup(`isRequired(pullRequestNumber:${number})`)} } } } }`).join('\n');
+      const selection = batch.map(number => `p${number}: pullRequest(number:${number}) { number isDraft headRefOid headRefName baseRefName body files(first:100) { pageInfo { hasNextPage } nodes { path } } comments(last:100) { nodes { body author { login __typename } authorAssociation createdAt updatedAt } } commits(last:1) { nodes { commit { oid ${rollup(`isRequired(pullRequestNumber:${number})`)} } } } }`).join('\n');
       const response = this.transport.request('POST', 'graphql', { query: `query($owner:String!,$name:String!){${this.account || this.cloudOwner !== null ? '' : 'viewer{login} '}repository(owner:$owner,name:$name){defaultBranchRef{name target{... on Commit{oid committedDate ${rollup()}}}} toolkitMarker: object(expression:"HEAD:repo/contracts/agent-rules/global-rules.md") { oid } riskTiers: object(expression:"HEAD:.github/toolkit-risk-tiers.json") { ... on Blob { text } } ${this.#workflowsField()} ${selection}}}`, variables: { owner, name } });
       if (response.status === 401) throw new ProgrammeError('GH_AUTH', 'GitHub rejected the sign-in.');
       const repo = response.json?.data?.repository;
@@ -6746,7 +6754,7 @@ class ProgrammeGraphReader {
         out.pulls.set(number, { head: pr.headRefOid, branch: typeof pr.headRefName === 'string' ? pr.headRefName : null, base: pr.baseRefName, draft: pr.isDraft === true, rollupOid: commit?.oid || null,
           body: typeof pr.body === 'string' ? pr.body : '', files: (pr.files?.nodes || []).map(node => node?.path).filter(isText),
           ...shortList(commit), workflows,
-          comments: (pr.comments?.nodes || []).map(node => ({ body: node.body, user: { login: node.author?.login ?? null }, author_association: node.authorAssociation, created_at: node.createdAt, updated_at: node.updatedAt })) });
+          comments: this.writers.bind((pr.comments?.nodes || []).map(node => ({ body: node.body, user: writerStanding().userOf(node.author), author_association: node.authorAssociation, created_at: node.createdAt, updated_at: node.updatedAt }))) });
       }
     }
     if (whole) this.wholeChecks(out, required);
@@ -6769,7 +6777,14 @@ class ProgrammeGraphReader {
   boardingTasks(pulls) {
     const reviewCap = require('./review-cap.cjs');
     const { verdictFor } = require('./g2-verdict.cjs');
-    const wanted = [...new Set([...pulls.values()].flatMap(pr => reviewCap.tasksToRead({ comments: pr.comments, verdict: verdictFor(pr.comments, pr.head), body: pr.body, repository: this.repository })))].sort((a, b) => a - b);
+    // Only what to read is worked out here: a pull request with a verdict whose author could not be read names no task,
+    // so its own judge, which counts only its own account's comments, says so.
+    const named = pr => {
+      const comments = this.account?.known ? this.account.ownComments(pr.comments) : pr.comments;
+      try { return reviewCap.tasksToRead({ comments, verdict: verdictFor(comments, pr.head), body: pr.body, repository: this.repository }); }
+      catch (error) { if (error.code !== 'WRITER_UNREAD') throw error; return []; }
+    };
+    const wanted = [...new Set([...pulls.values()].flatMap(named))].sort((a, b) => a - b);
     const issues = new Map();
     const [owner, name] = this.repository.split('/');
     for (let start = 0; start < wanted.length; start += 50) {
@@ -6794,7 +6809,7 @@ class ProgrammeGraphReader {
     const unique = [...new Set(numbers)].filter(number => isInt(number, 1));
     for (let start = 0; start < unique.length; start += 20) {
       const batch = unique.slice(start, start + 20);
-      const selection = batch.map(number => `p${number}: pullRequest(number:${number}) { number comments(last:100) { nodes { body authorAssociation createdAt updatedAt } } }`).join('\n');
+      const selection = batch.map(number => `p${number}: pullRequest(number:${number}) { number comments(last:100) { nodes { body author { login __typename } authorAssociation createdAt updatedAt } } }`).join('\n');
       const [owner, name] = this.repository.split('/');
       const response = this.transport.request('POST', 'graphql', { query: `query($owner:String!,$name:String!){repository(owner:$owner,name:$name){${selection}}}`, variables: { owner, name } });
       if (response.status === 401) throw new ProgrammeError('GH_AUTH', 'GitHub rejected the sign-in.');
@@ -6803,7 +6818,7 @@ class ProgrammeGraphReader {
       for (const number of batch) {
         const pr = repo[`p${number}`];
         if (!pr || pr.number !== number || !Array.isArray(pr.comments?.nodes)) throw new ProgrammeError('PR_DISCOVERY_INCOMPLETE', `The comments of pull request ${number} were not returned.`);
-        out.set(number, pr.comments.nodes.map(node => ({ body: String(node.body || ''), author_association: node.authorAssociation, created_at: node.createdAt, updated_at: node.updatedAt })));
+        out.set(number, this.writers.bind(pr.comments.nodes.map(node => ({ body: String(node.body || ''), user: writerStanding().userOf(node.author), author_association: node.authorAssociation, created_at: node.createdAt, updated_at: node.updatedAt }))));
       }
     }
     return out;
@@ -6888,13 +6903,15 @@ class ProgrammeGraphReader {
   }
 
   // `cloudOwner`: the repository owner the cloud sweep's workflow names (null outside the cloud sweep).
-  constructor({ transport, repository, login = null, cloudOwner = null }) {
+  constructor({ transport, repository, login = null, cloudOwner = null, writers = null }) {
     this.transport = transport;
     this.repository = repository;
     this.login = login;
     // The account ownAccount reads, once.
     this.account = null;
     this.cloudOwner = cloudOwner;
+    // Who can write here (writer-standing.cjs), asked once per account for everything this reader reads.
+    this.writers = writers || writersThrough(transport, repository);
   }
 
   // The repository's visibility (public, private or internal), or null when GitHub's answer does not
@@ -6969,7 +6986,7 @@ class ProgrammeGraphReader {
         if (Number.isFinite(Date.parse(changed)) && (!newest || Date.parse(changed) > Date.parse(newest))) newest = changed;
         all.push({ id: comment.id, user: comment.user, body: comment.body || '', created_at: comment.created_at, ...(comment.updated_at ? { updated_at: comment.updated_at } : {}), ...(comment.author_association ? { author_association: comment.author_association } : {}) });
       }
-      if (response.json.length < 100) return { comments: all, newest };
+      if (response.json.length < 100) return { comments: this.writers.bind(all), newest };
     }
     throw new ProgrammeError('GH_FAILED', `Issue ${number} has more comments than this reader pages through.`);
   }
@@ -7020,8 +7037,7 @@ class ProgrammeGraphReader {
       const id = Number(node?.fullDatabaseId);
       if (!Number.isSafeInteger(id) || id < 1 || typeof node.body !== 'string' || !Number.isFinite(Date.parse(node.createdAt)) || !Number.isFinite(Date.parse(node.updatedAt))) return null;
       // GitHub's REST list names an app by its login with [bot], and a deleted account as ghost.
-      const author = node.author;
-      const user = !author ? { login: 'ghost', type: 'User' } : author.__typename === 'Bot' ? { login: `${author.login}[bot]`, type: 'Bot' } : { login: author.login, type: author.__typename === 'Organization' ? 'Organization' : 'User' };
+      const user = writerStanding().userOf(node.author);
       if (typeof user.login !== 'string' || !user.login) return null;
       return { id, user, body: node.body, created_at: node.createdAt, updated_at: node.updatedAt, ...(node.authorAssociation ? { author_association: node.authorAssociation } : {}) };
     };
@@ -7063,7 +7079,7 @@ class ProgrammeGraphReader {
       if (!page || page.pageInfo?.hasPreviousPage !== false) continue;
       const comments = nodes.map(comment);
       if (comments.some(row => !row) || comments.length !== issue.comments.totalCount) continue;
-      out.set(number, { issue: facts, comments, blockedBy: issue.blockedBy.nodes.map(node => node.number).sort((a, b) => a - b) });
+      out.set(number, { issue: facts, comments: this.writers.bind(comments), blockedBy: issue.blockedBy.nodes.map(node => node.number).sort((a, b) => a - b) });
     }
     return out;
   }
@@ -7325,8 +7341,6 @@ const INVENTORY_QUERY = `query($owner: String!, $name: String!, $after: String) 
 }`;
 const OUTSIDE_LABEL = 'programme:outside';
 const OUTSIDE_MARKER = 'OUTSIDE-PROGRAMME';
-// Authors whose OUTSIDE-PROGRAMME comment counts: people with a say in the repository.
-const OUTSIDE_AUTHORS = new Set(['OWNER', 'MEMBER', 'COLLABORATOR']);
 // GitHub allows sub-issues eight levels deep.
 const PARENT_CHAIN_LIMIT = 8;
 const INVENTORY_DEADLINE_MS = 120000;
@@ -7337,7 +7351,8 @@ const INVENTORY_CLASSES = ['PARENT', 'CHILD', 'OUTSIDE', 'NEEDS_PLACEMENT'];
 // failed read or an unwalkable parent chain makes the run incomplete: it then reports only
 // INVENTORY_INCOMPLETE, so nothing is resolved from a partial view.
 class ProgrammeInventory {
-  constructor({ transport, repository, parents, catalogue = [], deadlineMs = INVENTORY_DEADLINE_MS, nowMs = () => Date.now() }) {
+  constructor({ transport, repository, parents, catalogue = [], deadlineMs = INVENTORY_DEADLINE_MS, nowMs = () => Date.now(), writers = null }) {
+    this.writers = writers || writersThrough({ request: (method, apiPath) => this.request(method, apiPath) }, repository, ['INVENTORY_DEADLINE']);
     this.transport = transport;
     this.repository = repository;
     this.parents = new Set(parents);
@@ -7404,19 +7419,22 @@ class ProgrammeInventory {
     throw new ProgrammeError('INVENTORY_CHAIN', `the parent chain of #${number} is deeper than ${PARENT_CHAIN_LIMIT}`);
   }
 
-  // The OUTSIDE-PROGRAMME comment that counts, as its reason, or null.
+  // The OUTSIDE-PROGRAMME comment that counts (one by an account that can write here), as its reason, or null. With none
+  // that counts and one whose author could not be read, it throws, so the issue is never said to need a place.
   outsideComment(number) {
+    let unread = null;
     for (let page = 1; page < 100; page += 1) {
       const response = this.request('GET', `repos/${this.repository}/issues/${number}/comments?per_page=100&page=${page}`);
       if (response.status !== 200 || !Array.isArray(response.json)) throw ghFailure(response, `Reading comments of ${number}`);
-      for (const comment of response.json) {
+      for (const comment of this.writers.bind(response.json)) {
         const [first, ...rest] = String(comment?.body || '').split(/\r?\n/);
-        if (first.trim() === OUTSIDE_MARKER && OUTSIDE_AUTHORS.has(String(comment.author_association || '').toUpperCase())) {
-          return rest.join(' ').trim().slice(0, TEXT_LIMIT) || 'marked OUTSIDE-PROGRAMME';
-        }
+        if (first.trim() !== OUTSIDE_MARKER) continue;
+        try { if (writerStanding().writes(comment)) return rest.join(' ').trim().slice(0, TEXT_LIMIT) || 'marked OUTSIDE-PROGRAMME'; }
+        catch (error) { if (error.code !== 'WRITER_UNREAD') throw error; unread ||= error; }
       }
-      if (response.json.length < 100) return null;
+      if (response.json.length < 100) break;
     }
+    if (unread) throw unread;
     return null;
   }
 
@@ -8045,11 +8063,11 @@ function uatLineReader() {
 // it: no UAT recorded on the task at that PR's head, and no owner pass record for it among the task's
 // comments this pass read (issue-closure.cjs ownerTestRecord, the closure guard's own rule). Returns the PR
 // number, or null (also when the pass read no merged PR body for the task).
-function owedMergedUat(doc, result, comments, uatState) {
+function owedMergedUat(doc, result, comments, uatState, settled = owedTestSettled) {
   const merged = [...(result?.merged || [])].filter(pr => typeof pr.body === 'string').sort((a, b) => Date.parse(b.merged_at) - Date.parse(a.merged_at) || b.number - a.number)[0];
   if (!merged || uatState(merged.body) !== 'OWNER_TEST_NEEDED') return null;
   const head = (result.prs || []).find(pr => pr.number === merged.number)?.head || null;
-  return owedTestSettled(doc, merged.number, head, comments) ? null : merged.number;
+  return settled(doc, merged.number, head, comments) ? null : merged.number;
 }
 
 // Whether the owner test PR #number owes is settled: a UAT recorded on the task at its head, or an owner
@@ -8133,7 +8151,7 @@ function ownerMergeWaits(read, trainPrs, ready, required, { autoMerge = null } =
     const stated = trainOwner.riskyRows(train.body);
     return train.train.filter(({ pr, head }) => {
       const member = read.pulls.get(pr);
-      const tier = tiers && member ? trainOwner.memberTier({ files: member.files, comments: member.comments, head, lists: [tiers], stated: stated.has(pr) ? 'RISKY' : null }) : null;
+      const tier = tiers && member ? unlessUnread(() => trainOwner.memberTier({ files: member.files, comments: member.comments, head, lists: [tiers], stated: stated.has(pr) ? 'RISKY' : null })) : null;
       return tier === null || tier === 'RISKY';
     }).map(row => row.pr);
   };
@@ -8943,7 +8961,7 @@ class Reconciler {
         const bookmark = changed.newest && Date.parse(changed.newest) > Date.parse(cache.discussion.bookmark) ? changed.newest : cache.discussion.bookmark;
         cache.setDiscussion(merged, bookmark);
         cache.counts.bookmark = 'used';
-        return merged;
+        return this.reader.writers.bind(merged);
       }
     }
     const full = this.reader.commentsChanged(number);
@@ -9501,7 +9519,7 @@ class Reconciler {
   // Map<issue, { <id>: { state, to? } }>. Facts: the task's PRs (discovery) with their bodies' `Rows:`
   // claims and `Reverts` lines, the newest trusted G2 verdict of each merged PR that claims the task
   // (prComments, one request per 20 PRs), and record lines on the task from accounts that can write
-  // here. A task whose discovery, a PR body, its comments or a verdict read is incomplete is left out,
+  // here. A task whose discovery, a PR body, its comments, a verdict or a record's author was not read is left out,
   // so it keeps the states it has (unknown never ticks or unticks a row).
   rowFacts(parent, children, outcomes, prGraph, comments) {
     const facts = new Map();
@@ -9527,10 +9545,10 @@ class Reconciler {
     if (merged.length) {
       try { verdicts = this.reader.prComments(merged); } catch (error) { if (error.code === 'GH_AUTH' || STOPS_PASS.has(error.code)) throw error; return facts; }
     }
-    const { entriesFromComments, writerComments } = require('./decision-history.cjs');
-    for (const [issue, task] of ready) {
-      if (task.prs.some(pr => pr.state === 'MERGED' && pr.claim && !pr.claim.none && !verdicts.has(pr.number))) continue;
-      const records = rowRecords(entriesFromComments(issue, writerComments(task.comments), { repo: this.binding.repository, prefix: this.binding.record_prefix }).entries, issue);
+    const { entriesFromComments, recordComments } = require('./decision-history.cjs');
+    for (const [issue, task] of ready) unlessUnread(() => {
+      if (task.prs.some(pr => pr.state === 'MERGED' && pr.claim && !pr.claim.none && !verdicts.has(pr.number))) return;
+      const records = rowRecords(entriesFromComments(issue, recordComments(task.comments, this.binding.record_prefix), { repo: this.binding.repository, prefix: this.binding.record_prefix }).entries, issue);
       const states = {};
       const verdictOf = pr => newestVerdict(verdicts.get(pr.number), { carryFloor, task: issue, alone: pr.alone });
       for (const item of task.rows.items) {
@@ -9562,7 +9580,7 @@ class Reconciler {
         if (unagreed.length) problems.push(`PR #${pr.number} merged claiming row${unagreed.length === 1 ? '' : 's'} ${unagreed.join(', ')}, which ${verdict ? 'its newest G2 verdict does not list' : 'no G2 verdict agrees to'}`);
       }
       facts.set(issue, { states, problems });
-    }
+    });
     return facts;
   }
 
@@ -9580,7 +9598,8 @@ class Reconciler {
     const held = (issue, detail, reasons, prs = []) => findings.push({ code: 'FREEZE_HELD', issue, detail,
       ...(reasonsReady ? { diagnostics: { reasons, ...(reasons.includes('open_prs') ? { prs: prs.slice(0, f.HELD_PRS_LIMIT) } : {}) } } : {}) });
     const { STORY } = require('./closing-comments.cjs');
-    const { entriesFromComments, writerComments } = require('./decision-history.cjs');
+    const { entriesFromComments, recordComments } = require('./decision-history.cjs');
+    const { counted, lastCounted } = writerStanding();
     let planned = 0;
     for (const outcome of parent.outcomes) {
       if (this.scope && !this.scope.has(outcome.issue)) continue;
@@ -9589,9 +9608,11 @@ class Reconciler {
       const comments = observed.comments.get(outcome.issue);
       if (!issue || issue.is_pull_request || issue.state !== 'closed' || !doc || frozenTask(issue, doc) || !Array.isArray(comments)) continue;
       const closedAt = Date.parse(issue.closed_at || '');
-      // Only comments from accounts that can write here: the closing story, the decisions and the verdicts.
-      const written = writerComments(comments);
-      const story = written.filter(comment => Date.parse(comment.created_at) >= closedAt && String(comment.body || '').includes(STORY)).at(-1)?.body ?? null;
+      // Only comments from accounts that can write here: the closing story, the decisions and the verdicts. One whose
+      // author could not be read leaves the page as it is.
+      const written = unlessUnread(() => ({ story: counted(comments, comment => Date.parse(comment.created_at) >= closedAt && String(comment.body || '').includes(STORY)).at(-1)?.body ?? null, records: recordComments(comments, this.binding.record_prefix) }));
+      if (!written) continue;
+      const { story } = written;
       const tracked = doc.pr?.number && ['OPEN', 'DRAFT'].includes(observed.prs.get(outcome.issue)?.state) ? [doc.pr.number] : [];
       const openPrs = [...new Set([...(observed.references.get(outcome.issue) || []), ...tracked])].sort((a, b) => a - b);
       const reasons = f.freezeReasons({ readersReady, closed: true, completed: String(issue.state_reason || '').toLowerCase() === 'completed', closedAt: issue.closed_at, now: this.now(),
@@ -9617,13 +9638,15 @@ class Reconciler {
       let verdicts;
       try { verdicts = (doc.prs || []).length && typeof this.reader.prComments === 'function' ? this.reader.prComments(doc.prs.map(pr => pr.number)) : new Map(); }
       catch (error) { if (error.code === 'GH_AUTH' || STOPS_PASS.has(error.code)) throw error; continue; }
-      const verdictLine = number => writerComments(verdicts.get(number)).filter(comment => /^Toolkit-G2: /.test(comment.body))
-        .sort((a, b) => Date.parse(a.updated_at || a.created_at) - Date.parse(b.updated_at || b.created_at)).at(-1)?.body.split(/\r?\n/, 1)[0] || null;
-      const decisions = entriesFromComments(outcome.issue, written, { repo: this.binding.repository, prefix: this.binding.record_prefix }).entries
+      const verdictLine = number => lastCounted((verdicts.get(number) || []).filter(comment => /^Toolkit-G2: /.test(comment.body))
+        .sort((a, b) => Date.parse(a.updated_at || a.created_at) - Date.parse(b.updated_at || b.created_at)).map(comment => ({ comment })))?.comment.body.split(/\r?\n/, 1)[0] || null;
+      const prs = unlessUnread(() => (doc.prs || []).map(pr => ({ ...pr, verdict: verdictLine(pr.number) })));
+      if (!prs) continue;
+      const decisions = entriesFromComments(outcome.issue, written.records, { repo: this.binding.repository, prefix: this.binding.record_prefix }).entries
         .filter(entry => entry.record && entry.tag).map(entry => ({ date: entry.date, record: entry.record, summary: entry.summary, url: entry.url }));
       const storyText = String(story).split(/\r?\n/).filter(line => !line.includes(STORY)).join('\n').trim();
       const rendered = f.renderFrozen({ task: outcome.issue, chain: this.chainFor(parent, outcome.issue), page: issue.body, secret: secretShaped,
-        record: { prs: (doc.prs || []).map(pr => ({ ...pr, verdict: verdictLine(pr.number) })), planInShort: f.PLAN_IN_SHORT.exec(storyText)?.[1] || null, decisions,
+        record: { prs, planInShort: f.PLAN_IN_SHORT.exec(storyText)?.[1] || null, decisions,
           uat: doc.uat?.state ? `UAT: ${doc.uat.state}${isSha(doc.uat.at_head) ? ` at ${shortSha(doc.uat.at_head)}` : ''}` : null, story: storyText } });
       if (rendered.refused) {
         if (day) held(outcome.issue, rendered.refused, [rendered.reason]);
@@ -9661,7 +9684,7 @@ class Reconciler {
   // The task's comments are read whenever a merged PR names the task, since a newer record can renumber or
   // cut a claim its body makes (PR 1935 G2 L7); a task with no merged PR costs no read. It runs only for a
   // task closed as completed with a row unticked. [{ id, text }], or null when the page's rows, the task's
-  // merged PRs, a body or the comments could not be read this pass: the reopen then decides nothing.
+  // merged PRs, a body, the comments or a record's author could not be read this pass: the reopen then decides nothing.
   closedRowsLeft(parent, outcome, issue, observed) {
     const { closureRows, mergedSettled, prClaims } = rowsReader();
     const page = closureRows.open(issue.body);
@@ -9682,7 +9705,7 @@ class Reconciler {
       try { comments = this.reader.comments(outcome.issue); } catch (error) { if (STOPS_PASS.has(error.code)) throw error; return null; }
     }
     const records = new (require('./programme-row-records.cjs').RowRecords)(outcome.issue, comments, { rows: rowsReader(), repository: this.binding.repository, prefix: this.binding.record_prefix });
-    return left(pr => records.claim(pr));
+    return unlessUnread(() => left(pr => records.claim(pr)));
   }
 
   // Work queue and net: what each task's blockers read as now (programme-blocker-findings.cjs), on every pass.
@@ -10036,6 +10059,8 @@ class Reconciler {
         const { comments } = this.reader.boardingFacts([number], { whole: false }).pulls.get(number);
         const account = this.reader.ownAccount();
         const own = account.known ? account.ownComments(comments) : null;
+        // Each verdict's author is asked for here, so one that could not be read is an unread verdict.
+        require('./g2-verdict.cjs').postedVerdicts(own);
         // The newest hundred are read: with no verdict in a full read, an older one may stand past it.
         return own && comments.length >= 100 && !require('./g2-verdict.cjs').newestVerdict(own) ? null : own;
       } catch (error) { if (!error.code || error.code === 'GH_AUTH' || STOPS_PASS.has(error.code)) throw error; return null; }
@@ -10067,15 +10092,17 @@ class Reconciler {
       const comments = observed.comments.get(outcome.issue);
       const result = observed.prGraph?.discovery?.get(outcome.issue);
       const merged = result?.complete && Array.isArray(result.merged) ? result.merged.map(pr => ({ ...pr, body: this.prBody(pr) })) : null;
+      drawn = drawn || pageOwedTests(observed.issues.get(parent.parent_issue)?.body);
+      const kept = drawn.get(outcome.issue);
+      // A test result whose author could not be read changes nothing: what the page says stays.
+      const settled = (...given) => unlessUnread(() => ({ is: owedTestSettled(...given) }))?.is ?? !kept;
       if (merged && merged.every(pr => pr.body !== null)) {
-        const pr = owedMergedUat(doc, { ...result, merged }, comments, uatState);
+        const pr = owedMergedUat(doc, { ...result, merged }, comments, uatState, settled);
         if (pr) owed.set(outcome.issue, pr);
         continue;
       }
-      drawn = drawn || pageOwedTests(observed.issues.get(parent.parent_issue)?.body);
-      const kept = drawn.get(outcome.issue);
       if (!kept || ![doc.pr, ...(doc.prs || [])].some(pr => pr?.number === kept && pr.state === 'MERGED')) continue;
-      if (!owedTestSettled(doc, kept, doc.pr?.number === kept ? doc.pr.head : null, comments)) owed.set(outcome.issue, kept);
+      if (!settled(doc, kept, doc.pr?.number === kept ? doc.pr.head : null, comments)) owed.set(outcome.issue, kept);
     }
     return owed;
   }
@@ -12695,6 +12722,8 @@ class Reconciler {
         : apply ? `${report.results.filter(entry => entry.outcome === 'DONE').length} of ${report.results.length} effect(s) done, ${report.holds.length} hold(s)`
           : `${report.effects.length} planned effect(s), ${report.holds.length} hold(s)`;
     if (keptDropped) report.summary += `; ${keptDropped} kept answer(s) dropped at the ${ATTENTION_KEPT_LIMIT}-record bound`;
+    const writersUnread = this.reader?.writers?.unreadText();
+    if (writersUnread) { report.writers_unread = writersUnread; report.summary += `; ${writersUnread}`; }
     const planned = plan.effects.find(effect => effect.kind === 'update_attention');
     report.attention = report.attention ?? (planned ? planned.line : plan.parent ? attentionLine(plan.parent.attention) : null);
     const attention = report.findings.filter(finding => ATTENTION.has(finding.code));
@@ -12771,6 +12800,6 @@ module.exports = Object.freeze({
   STATE_BRANCH, STATE_PATH, STATE_SCHEMA, SIDECAR_KEEP, BranchStateStore, STATE_BACKENDS, openStore, publicView, validatePublic, documentName,
   refreshWriter, isDecisionHolder, sha256, sessionsOf,
   SAFE_LIMIT, PAGE_BUDGETS, pageBudgetFinding, CHILD_REOPEN_PER_PASS, childReopenNotice, renderContextBlockBody, renderNavBlockBody, renderPrNavBlockBody, upsertPrLinks, oldPrStatus, upsertNavBlock, assertBlocksReadBack, NAV_BLOCK_NAME, latestPr, MAX_RELAYS_PER_PASS, TASK_IDLE_HOURS, TASK_MERGED_OPEN_HOURS, REVIEW_BIND_HOURS, KEPT_OPEN_IDLE_HOURS, stampChild, PR_STALE_HOURS, BLOCKED_SKIP_DAYS, WORK_QUEUE_CODES, workQueue, findingNextAction, NET_CODES, WAIT_AGED_HOURS, NET_CALLOUT_HOURS, CATCH_ALL_HOURS, NEAREST_WINDOW_DAYS, netCallout, GATE_SESSION_HOSTS, GATE_SESSIONS_LIMIT, recordGateSession, closeDueOf, workingGates, unseenReturns, closeDueSessions, KIND_CODES, refText, OPEN_PR_CODES, openPrRows, DEPENDENCY_BOTS, dependencyUpdate, readOpenPrFacts, readBoardVerdicts, notePrHeads, boardingOf, landingDue, heldLandings, buildTasks, buildLoad, BuildCapReader, reviewDueOf, reviewsDueOf, fixDueOf, prBuilders,
-  contextCommentIds, excludedGraphPr, StateBatch, validateSweepRecord, validateSweepHistory, SWEEP_HISTORY_SCHEMA, ROTATION_PASSES, PASS_PHASES, STOPS_PASS,
+  contextCommentIds, excludedGraphPr, StateBatch, validateSweepRecord, validateSweepHistory, SWEEP_HISTORY_SCHEMA, ROTATION_PASSES, PASS_PHASES, STOPS_PASS, writersThrough,
   DISCOVERY_BASE, discoveryBudget, CHANGED_PAGES, LIST_PAGE_GUARD, LIVE_GATE_STATES, TERMINAL_LIFECYCLES, cutText, publicText, graphClass, agentUatAt, shortSha, splitWaits, holdingWaits, canStart, ownerAsk,
 });

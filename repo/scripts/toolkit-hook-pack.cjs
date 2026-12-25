@@ -67,7 +67,7 @@ const TASK_AUTO_MERGE = Object.freeze(['after-gates', 'after-gates-stale', 'off'
 // The gate role a Toolkit launcher marks a gate run with (TOOLKIT_GATE_ROLE).
 const GATE_ROLES = Object.freeze(['G0', 'G1', 'G2']);
 // What the controller's turn-end live landing read finds on GitHub (#landingFixture).
-const LANDINGS = Object.freeze(['ready', 'ready_held', 'ready_owner', 'fail', 'pass_mediums', 'moved', 'moved_bumped', 'ready_main_red', 'unreadable', 'ready_login_unread', 'ready_their_stacked_train', 'ready_ejected', 'ready_failed_by_hand', 'ready_checks_late', 'moved_guard_fix', 'moved_guard_swap', 'moved_guard_removed', 'moved_large_patch', 'moved_long_file', 'moved_note_wording', 'moved_note_heading']);
+const LANDINGS = Object.freeze(['ready', 'ready_held', 'ready_owner', 'fail', 'pass_mediums', 'moved', 'moved_bumped', 'ready_main_red', 'unreadable', 'ready_login_unread', 'ready_their_stacked_train', 'ready_ejected', 'ready_failed_by_hand', 'ready_checks_late', 'ready_private_member', 'ready_writer_unread', 'moved_guard_fix', 'moved_guard_swap', 'moved_guard_removed', 'moved_large_patch', 'moved_long_file', 'moved_note_wording', 'moved_note_heading']);
 const POSTCONDITIONS = Object.freeze(['no-local-decision-write']);
 // The session id every row's hook calls carry (unless the payload sets one).
 const HOOK_SESSION_ID = 'hook-pack';
@@ -1048,14 +1048,14 @@ class Fixture {
   // main's validate run failed at its head (main red); `unreadable` answers nothing.
   // The signed-in account (`user`) is the one that opened #2 and wrote its verdict: only our own account's
   // pull requests and verdicts are judged (own-account.cjs). `ready_login_unread` is `ready` with that
-  // login read unanswered; in `ready_failed_by_hand` validate also failed in a run started by hand, which only the whole list (`whole`) holds, and `ready_checks_late` has that list unanswered. `ready_their_stacked_train` adds #3, another account's stacked train, and `ready_ejected` our own that ejected #2 (tests/support/hook-pack-open-train.cjs), and the `moved_guard_`, `moved_large_` and `moved_long_` ones move #2 by a main merge alone, and the `moved_note_` ones by one commit on its own changelog note (tests/support/hook-pack-main-merge.cjs).
+  // login read unanswered; in `ready_failed_by_hand` validate also failed in a run started by hand, which only the whole list (`whole`) holds, and `ready_checks_late` has that list unanswered. In `ready_private_member` GitHub calls the verdict's author a contributor and its permission says admin, and in `ready_writer_unread` that permission is unanswered. `ready_their_stacked_train` adds #3, another account's stacked train, and `ready_ejected` our own that ejected #2 (tests/support/hook-pack-open-train.cjs), and the `moved_guard_`, `moved_large_` and `moved_long_` ones move #2 by a main merge alone, and the `moved_note_` ones by one commit on its own changelog note (tests/support/hook-pack-main-merge.cjs).
   #landingFixture(spec) {
     if (!LANDINGS.includes(spec.landing) || spec.landing === 'unreadable') return {};
     // Every verdict carries its count lines and findings block (review-cap.cjs reads a count-less one as invalid).
     const extra = spec.landing === 'pass_mediums' ? '\nLows: 0\nMediums: 1\nFinding: M1 kind=real family=fixture' : '\nLows: 0\nMediums: 0';
     const repository = `toolkit-test-fixture/hook-pack-${spec.repo.name || 'fixture'}`;
     const head = 'a'.repeat(40);
-    const moved = /^moved/.test(spec.landing);
+    const moved = /^moved/.test(spec.landing), privately = ['ready_private_member', 'ready_writer_unread'].includes(spec.landing);
     const reviewed = moved ? 'b'.repeat(40) : head;
     const since = [spec.landing === 'moved_bumped' ? { filename: 'repo/contracts/toolkit-local-bridge/version.json', status: 'modified', patch: '@@ -1,3 +1,3 @@\n {\n-  "version": "3.1.0",\n+  "version": "3.1.1",\n   "name": "x"' }
       : { filename: 'src/change.js', status: 'modified', patch: '@@ -1,1 +1,1 @@\n-const a = 1;\n+const a = 2;' }];
@@ -1070,6 +1070,7 @@ class Fixture {
       object: { byteSize: Buffer.byteLength(validate), isBinary: false, isTruncated: false, text: validate } }] };
     return require(path.join(ROOT, 'repo', 'tests', 'support', 'hook-pack-main-merge.cjs')).withMainMerge(spec.landing, repository, { reviewed, head }, require(path.join(ROOT, 'repo', 'tests', 'support', 'hook-pack-open-train.cjs')).withOpenTrain(spec.landing, repository, green, {
       ...(spec.landing === 'ready_login_unread' ? {} : { user: { login: 'fixture-owner' } }),
+      ...(spec.landing === 'ready_private_member' ? { [`repos/${repository}/collaborators/fixture-owner/permission`]: { permission: 'admin', user: { login: 'fixture-owner', type: 'User' } } } : {}),
       [`repos/${repository}/pulls?state=open&per_page=100&sort=updated&direction=desc&page=1`]: [{ number: 2, title: 'Fixture change', body: 'Refs #1', draft: false, state: 'open',
         created_at: this.#now(7200000).toISOString(), updated_at: this.#now(3600000).toISOString(), head: { ref: 'fixture-change', sha: head, repo: { full_name: repository } },
         base: { ref: 'main', repo: { full_name: repository } }, user: { login: 'fixture-owner' }, merged_at: null, merge_commit_sha: null }],
@@ -1077,7 +1078,7 @@ class Fixture {
       graphql: { data: { repository: { defaultWorkflows,
         defaultBranchRef: { name: 'main', target: { oid: 'f'.repeat(40), committedDate: this.#now(24 * 3600000).toISOString(), statusCheckRollup: { contexts: { pageInfo: { hasNextPage: false }, nodes: spec.landing === 'ready_main_red' ? [{ ...green[0], conclusion: 'FAILURE' }] : green } } } },
         p2: { number: 2, isDraft: false, headRefOid: head, headRefName: 'fixture-change', baseRefName: 'main', files: { pageInfo: { hasNextPage: false }, nodes: [{ path: spec.landing === 'ready_owner' ? 'repo/scripts/change.cjs' : 'src/change.js' }] },
-          comments: { nodes: [{ body: `Toolkit-G2: ${spec.landing === 'fail' ? 'FAIL' : 'PASS'} ${reviewed} tier=${spec.landing === 'ready_owner' ? 'RISKY' : 'NORMAL'}\nRoute: host-verified opus-5.6/xhigh pin=owner-claude/opus${extra}`, author: { login: 'fixture-owner' }, authorAssociation: 'OWNER', createdAt: this.#now(1800000).toISOString(), updatedAt: this.#now(1800000).toISOString() }] },
+          comments: { nodes: [{ body: `Toolkit-G2: ${spec.landing === 'fail' ? 'FAIL' : 'PASS'} ${reviewed} tier=${spec.landing === 'ready_owner' ? 'RISKY' : 'NORMAL'}\nRoute: host-verified opus-5.6/xhigh pin=owner-claude/opus${extra}`, author: { login: 'fixture-owner' }, authorAssociation: privately ? 'CONTRIBUTOR' : 'OWNER', createdAt: this.#now(1800000).toISOString(), updatedAt: this.#now(1800000).toISOString() }] },
           commits: { nodes: [{ commit: { oid: head, statusCheckRollup: { contexts: { pageInfo: { hasNextPage: false }, nodes: green } } } }] } },
       } } },
       // The finder's carry read (programme-owner-steps.cjs carryReader): one commit since the reviewed head.

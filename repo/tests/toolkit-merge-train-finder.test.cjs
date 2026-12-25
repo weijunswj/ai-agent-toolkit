@@ -10,6 +10,7 @@ const train = require('../scripts/toolkit-merge-train.cjs');
 const finder = require('../scripts/toolkit-merge-train-finder.cjs');
 const { fixture } = require('./support/merge-train-fixture.cjs');
 const checkFacts = require('./support/check-facts.cjs');
+const { asked } = require('./support/writer-permissions.cjs');
 
 const sha = n => String(n).repeat(40).slice(0, 40);
 const at = minutes => new Date(Date.UTC(2026, 10, 15, 0, minutes)).toISOString();
@@ -36,7 +37,7 @@ function ready(number, extra = {}) {
 function facts(f, entries, more = {}) {
   const file = path.join(f.root, 'facts.json');
   fs.writeFileSync(file, JSON.stringify({
-    default_branch: 'main', viewer: ME,
+    default_branch: 'main', viewer: ME, permissions: { [ME]: 'read' },
     pulls: [...entries.map(entry => entry.pull), ...(more.pulls || [])],
     comments: Object.fromEntries(entries.map(entry => [entry.pull.number, entry.comments])),
     ...checkFacts.liveAll(entries.map(entry => [entry.pull.head.sha, entry.checks])),
@@ -50,8 +51,8 @@ const find = (f, live, out = path.join(f.root, 'found.json')) => ({ result: trai
 test('verdicts: only an exact first line from a writer counts, and the newest for the head wins', () => {
   const head = sha(7);
   assert.equal(finder.verdictFor([verdict(head)], head).verdict, 'PASS');
-  assert.equal(finder.verdictFor([verdict(head, { who: 'CONTRIBUTOR' })], head), null, 'a non-writer is ignored');
-  assert.equal(finder.verdictFor([verdict(head, { who: 'NONE' })], head), null);
+  assert.equal(finder.verdictFor(asked([verdict(head, { who: 'CONTRIBUTOR' })]), head), null, 'a non-writer is ignored');
+  assert.equal(finder.verdictFor(asked([verdict(head, { who: 'NONE' })]), head), null);
   assert.equal(finder.verdictFor([{ ...verdict(head), body: `Looks good.\nToolkit-G2: PASS ${head} tier=NORMAL` }], head), null, 'not the first line');
   assert.equal(finder.verdictFor([verdict(sha(8))], head), null, 'another head');
   assert.equal(finder.verdictFor([verdict(head, { when: 1 }), verdict(head, { result: 'FAIL', when: 2 })], head).verdict, 'FAIL');

@@ -9,7 +9,8 @@
 // `state`. `path` is its link after https://github.com/<owner>/<name>/. `node` is GitHub's id of the page
 // or comment it stands on, for checking it again before it is shown.
 
-const { VERDICT, WRITERS } = require('../../skills/github-program-reconciler/scripts/g2-verdict.cjs');
+const { VERDICT } = require('../../skills/github-program-reconciler/scripts/g2-verdict.cjs');
+const { WRITERS } = require('../../skills/github-program-reconciler/scripts/writer-standing.cjs');
 const { doneWhenChecks } = require('../../skills/github-program-reconciler/scripts/programme-child-rows.cjs');
 const { isArchiveComment, underTopic } = require('../../skills/github-program-reconciler/scripts/decision-tags.cjs');
 const { INDEX_COMMENT_MARKER, DIRECTORY_COMMENT_MARKER } = require('../../skills/github-program-reconciler/scripts/decision-trace-audit.cjs');

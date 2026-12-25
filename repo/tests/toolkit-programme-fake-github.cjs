@@ -28,6 +28,8 @@ const topLevelEntries = (entries, sha) => {
   return [...seen.values()];
 };
 const ok = (status, json) => ({ status, json });
+// A comment's author as GitHub's GraphQL names it: an app without its [bot], a deleted account as null.
+const authorOf = ({ user }) => ({ author: user.login === 'ghost' ? null : { login: user.login.replace(/\[bot\]$/, ''), __typename: user.type === 'Bot' ? 'Bot' : 'User' } });
 
 class FakeGitHub {
   constructor({ repository = 'acme/app', store = 'acme/state-store', storePrivate = true, storeWritable = true, branch = 'main' } = {}) {
@@ -63,6 +65,9 @@ class FakeGitHub {
     this.comments = new Map();
     this.commentSequence = 0;
     this.login = 'owner';
+    // What GitHub answers for an account's permission here, by login: admin, write, read or none ('read' for one not
+    // listed), null for a login GitHub does not know, a number, the status of a refused read, or a whole answer { status, json }.
+    this.permissions = new Map();
     this.sweepHead = crypto.createHash('sha1').update('initial fake state').digest('hex');
     this.sweepTrees = new Map(); this.sweepCommits = new Map(); this.sweepSequence = 0;
     this.snapshots.set(this.sweepHead, new Map());
@@ -172,6 +177,12 @@ class FakeGitHub {
     if ((match = /^repos\/([^/]+\/[^/]+)$/.exec(path)) && method === 'GET') {
       const repo = this.repos.get(match[1].toLowerCase());
       return repo ? ok(200, repo) : ok(404, { message: 'Not Found' });
+    }
+    if ((match = /^repos\/[^/]+\/[^/]+\/collaborators\/([^/]+)\/permission$/.exec(path)) && method === 'GET') {
+      const login = match[1], permission = this.permissions.has(login) ? this.permissions.get(login) : 'read';
+      if (typeof permission === 'number') return ok(permission, { message: 'Refused' });
+      if (permission?.status) return permission;
+      return permission === null ? ok(404, { message: `${login} is not a user` }) : ok(200, { permission, role_name: permission, user: { login, type: 'User' } });
     }
     if ((match = /^repos\/([^/]+\/[^/]+)\/branches\/(.+)$/.exec(path))) {
       // In this fake a commit's tree has the commit's own id.
@@ -676,7 +687,7 @@ class FakeGitHub {
       const repository = {};
       for (const match of body.query.matchAll(/p(\d+): pullRequest/g)) {
         const pr = this.prs.get(Number(match[1]));
-        repository[`p${match[1]}`] = pr ? { number: pr.number, comments: { nodes: this.commentsOf(pr.number).slice(-100).map(comment => ({ body: comment.body, authorAssociation: comment.author_association, createdAt: comment.created_at, updatedAt: comment.updated_at })) } } : null;
+        repository[`p${match[1]}`] = pr ? { number: pr.number, comments: { nodes: this.commentsOf(pr.number).slice(-100).map(comment => ({ body: comment.body, ...authorOf(comment), authorAssociation: comment.author_association, createdAt: comment.created_at, updatedAt: comment.updated_at })) } } : null;
       }
       return ok(200, { data: { repository } });
     }
@@ -690,7 +701,7 @@ class FakeGitHub {
         const pr = this.prs.get(Number(match[1]));
         repository[`p${match[1]}`] = pr ? { number: pr.number, isDraft: pr.isDraft, headRefOid: pr.head, headRefName: pr.branch || '', baseRefName: pr.base || 'main', body: pr.body || '',
           files: { pageInfo: { hasNextPage: false }, nodes: (pr.files || []).map(file => ({ path: file })) },
-          comments: { nodes: this.commentsOf(pr.number).slice(-100).map(comment => ({ body: comment.body, author: comment.user.login === 'ghost' ? null : { login: comment.user.login.replace(/\[bot\]$/, '') }, authorAssociation: comment.author_association, createdAt: comment.created_at, updatedAt: comment.updated_at })) },
+          comments: { nodes: this.commentsOf(pr.number).slice(-100).map(comment => ({ body: comment.body, ...authorOf(comment), authorAssociation: comment.author_association, createdAt: comment.created_at, updatedAt: comment.updated_at })) },
           commits: { nodes: [{ commit: { oid: pr.rollupOid, statusCheckRollup: { contexts: { pageInfo: { hasNextPage: pr.hasNextPage }, nodes: checkFacts.rolled(pr.contexts) } } } }] } } : null;
       }
       return ok(200, { data: { ...viewer, repository } });

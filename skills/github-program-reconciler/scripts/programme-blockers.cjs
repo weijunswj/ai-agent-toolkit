@@ -31,7 +31,7 @@ const CLAUSES = Object.freeze([
 ]);
 // A record whose first line names one of these kinds is an owner record. Records are posted from the
 // owner's login whoever decided, so which writer posted one proves nothing; a comment from an account
-// that cannot write here is no record at all (decision-history writerComments).
+// that cannot write here is no record at all (decision-history recordComments).
 const OWNER_KINDS = /\b(?:OWNER-DECISION|SCOPE-CONFIRMED)\b/;
 
 function realDate(text) {
@@ -301,7 +301,7 @@ class BlockerFacts {
     return this.once(`owner ${n} ${day} ${naming}`, () => {
       let read = this.seenComments.get(n);
       try { read ||= this.readComments(n); } catch (error) { if (this.stops.has(error.code) || this.get(`issues/${n}`) !== null) throw error; return null; }
-      const comments = this.history.writerComments(read);
+      const comments = this.history.recordComments(read, this.prefix);
       const { entries } = this.history.entriesFromComments(n, comments, { repo: this.repository, prefix: this.prefix });
       return entries.some(entry => isOwnerRecord(entry) && utcDay(entry.created_at) >= day && (naming === null || names.test(`${entry.tag || ''}\n${entry.text}`)));
     });

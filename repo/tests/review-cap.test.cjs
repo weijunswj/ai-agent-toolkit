@@ -17,6 +17,7 @@ const finder = require(path.join(ROOT, 'repo/scripts/toolkit-merge-train-finder.
 const state = require(path.join(ROOT, 'skills/github-program-reconciler/scripts/programme-state.cjs'));
 const { fixture: trainFixture } = require('./support/merge-train-fixture.cjs');
 const checkFacts = require('./support/check-facts.cjs');
+const { asked } = require('./support/writer-permissions.cjs');
 const hostile = require('./support/hostile-inputs.cjs');
 const { FakeGitHub } = require('./toolkit-programme-fake-github.cjs');
 
@@ -142,7 +143,7 @@ function runFind(t) {
     for (const [task, text] of pagesOf(spec)) if (typeof text === 'string') issues[task] = { number: task, body: text, ...(isPull(spec, task) ? { pull_request: { url: `https://example.test/pulls/${task}` } } : {}) };
   }
   const live = path.join(f.root, 'facts.json');
-  fs.writeFileSync(live, JSON.stringify({ default_branch: 'main', viewer: 'example-builder', pulls, comments, ...checkFacts.liveAll(heads), files: Object.fromEntries(pulls.map(pull => [pull.number, ['b.txt']])), issues }));
+  fs.writeFileSync(live, JSON.stringify({ default_branch: 'main', viewer: 'example-builder', permissions: { 'example-builder': 'read' }, pulls, comments, ...checkFacts.liveAll(heads), files: Object.fromEntries(pulls.map(pull => [pull.number, ['b.txt']])), issues }));
   const result = train.run(['find', '--out', path.join(f.root, 'found.json'), '--live', live, '--pr', pulls.map(pull => pull.number).join(',')], f.repo, f.opts);
   const skips = new Map(result.skipped.map(line => [Number(/^#(\d+): /.exec(line)[1]), line.replace(/^#\d+: /, '')]));
   return { result, skips };
@@ -310,7 +311,7 @@ test('the findings block reader refuses hostile Finding and count lines (hostile
 test('rounds: writers\' verdicts in the order first written, the same first line once', () => {
   const { roundOf } = reviewCap();
   const c = (k, minute, who = 'OWNER', result = 'PASS') => ({ body: `Toolkit-G2: ${result} ${hx(1, k)} tier=NORMAL\n${G2_STAMP}`, author_association: who, created_at: iso(START + minute * 60000) });
-  const comments = [c(1, 1), c(1, 2), c(2, 3, 'NONE'), c(0, 4)];
+  const comments = asked([c(1, 1), c(1, 2), c(2, 3, 'NONE'), c(0, 4)]);
   assert.equal(roundOf(comments, `Toolkit-G2: PASS ${hx(1, 1)} tier=NORMAL`), 1);
   assert.equal(roundOf(comments, `Toolkit-G2: PASS ${hx(1, 0)} tier=NORMAL`), 2, 'a duplicate counts once and a non-writer not at all');
   assert.equal(roundOf([c(0, 5), c(1, 1)], `Toolkit-G2: PASS ${hx(1, 0)} tier=NORMAL`), 2, 'by when it was written, not list order');

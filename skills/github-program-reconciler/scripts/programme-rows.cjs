@@ -116,12 +116,12 @@ function recordClaim(text, { task, pr }) {
 // the bare form when the pull request names that task alone (`alone`), since row 5 of one task is not row 5 of another; `carry` its
 // `Carry: body-only` UAT floor (toolkit-review-carry.cjs), or null. An edited verdict counts from its edit.
 function newestVerdict(comments, { carryFloor = () => null, task = null, alone = true } = {}) {
-  const { VERDICT, WRITERS } = require('./g2-verdict.cjs');
-  const found = (Array.isArray(comments) ? comments : []).filter(comment => comment && WRITERS.includes(comment.author_association))
+  const { VERDICT } = require('./g2-verdict.cjs');
+  const found = (Array.isArray(comments) ? comments : []).filter(Boolean)
     .map(comment => ({ comment, lines: String(comment.body || '').replace(/\r\n?/g, '\n').split('\n') }))
     .map(entry => ({ ...entry, match: VERDICT.exec(entry.lines[0]) })).filter(entry => entry.match)
     .sort((a, b) => Date.parse(a.comment.updated_at || a.comment.created_at) - Date.parse(b.comment.updated_at || b.comment.created_at));
-  const last = found[found.length - 1];
+  const last = require('./writer-standing.cjs').lastCounted(found);
   if (!last) return null;
   const rest = last.lines.slice(2, last.lines.indexOf('---') > 1 ? last.lines.indexOf('---') : undefined);
   const lines = rest.filter(text => /^Rows\b/.test(text)).map(text => parseRowsLine(text)).filter(line => line && (line.task === null ? alone : line.task === task));

@@ -42,6 +42,7 @@ const { STOP_CODES, takeoverAsks, takeoverCommands, formatAsks } = require('./pr
 const takeoverWork = require('./programme-takeover-work.cjs');
 const takeoverSteps = require('./programme-takeover-steps.cjs');
 const { readersReady } = require('./programme-readers.cjs');
+const { WriterStanding, counted, writes } = require('./writer-standing.cjs');
 
 const { ProgrammeError } = state;
 const escapeRegExp = text => String(text).replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
@@ -101,8 +102,6 @@ const iso = value => new Date(value).toISOString().replace(/\.\d{3}Z$/, 'Z');
 const short = sha => String(sha || '').slice(0, 7);
 const isGenerated = body => isArchiveComment(body) || GENERATED_COMMENTS.some(pattern => pattern.test(String(body || '')));
 const isBot = user => user?.type === 'Bot' || /\[bot\]$/.test(user?.login || '');
-// An account that can write here: only its comments hold record numbers.
-const trusted = row => ['OWNER', 'MEMBER', 'COLLABORATOR'].includes(row.author_association);
 const firstLine = text => String(text || '').split(/\r?\n/)[0];
 
 // ---- the caller's words ---------------------------------------------------------------------
@@ -436,6 +435,8 @@ class TakeoverRun {
     this.prefix = binding.writer_prefix;
     this.githubMs = null;
     this.comments = [];
+    // Only comments of accounts that can write here hold record numbers.
+    this.writers = WriterStanding.through(transport, repository, error => !error.code || error.code === 'GH_AUTH');
   }
 
   get(path) {
@@ -510,7 +511,8 @@ class TakeoverRun {
 
   // The repository's comments, newest first. The same read shows the numbers in use.
   newestComments({ pages, enough }) {
-    const listed = this.list(`repos/${this.repository}/issues/comments?sort=created&direction=desc`, { pages, at: row => row?.created_at, enough });
+    const listed = this.list(`repos/${this.repository}/issues/comments?sort=created&direction=desc`, { pages, at: row => row?.created_at, enough: found => enough(this.writers.bind(found)) });
+    this.writers.bind(listed.rows);
     this.comments = listed.rows;
     return listed;
   }
@@ -685,7 +687,7 @@ class TakeoverRun {
   // The next free record number: one more than the highest the newest comments mention. Only accounts
   // that can write here count, so a stranger's comment never picks it.
   nextNumber(rows, exceptId = null) {
-    const used = rows.filter(row => trusted(row) && row.id !== exceptId).flatMap(row => this.numbersIn(row));
+    const used = counted(rows, row => row.id !== exceptId && this.numbersIn(row).length).flatMap(row => this.numbersIn(row));
     return used.length ? Math.max(...used) + 1 : null;
   }
 
@@ -700,7 +702,7 @@ class TakeoverRun {
   // Whether a comment is the answer a refusal below asks for: on the parent, by an account that can write here, on
   // its first line.
   settlesNumber(row) {
-    return trusted(row) && this.onParent(row) && new RegExp(`^(?:Newest record|No record yet): ${escapeRegExp(this.prefix)}\\d{1,9}\\.?\\s*$`).test(firstLine(row.body));
+    return this.onParent(row) && new RegExp(`^(?:Newest record|No record yet): ${escapeRegExp(this.prefix)}\\d{1,9}\\.?\\s*$`).test(firstLine(row.body)) && writes(row);
   }
 
   // Read straight before posting: one more than the highest number the newest comments name, all ten pages of them,
@@ -808,7 +810,7 @@ class TakeoverRun {
       }
       const taken = new RegExp(`(?<![A-Za-z0-9])${escapeRegExp(current.record_id)}(?!\\d)`);
       // A generated comment index lists a record; it never takes its number.
-      if (!this.comments.some(row => row.id < current.id && trusted(row) && !isGenerated(row.body) && taken.test(String(row.body || '')))) return current;
+      if (!this.comments.some(row => row.id < current.id && !isGenerated(row.body) && taken.test(String(row.body || '')) && writes(row))) return current;
       const line = current.line.replace(current.record_id, this.recordId(this.nextNumber(this.comments, current.id)));
       const status = this.edit(current.id, line);
       if (status !== 200) throw new ProgrammeError('TAKEOVER_UNVERIFIED', `The takeover record's number ${current.record_id} is already in use and could not be changed (HTTP ${status}).`);

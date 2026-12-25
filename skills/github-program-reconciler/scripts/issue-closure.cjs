@@ -4,7 +4,7 @@
 // shipped with the copyable skill; transport and policy are explicit constructor inputs.
 const REPOSITORY = /^[a-z0-9_.-]+\/[a-z0-9_.-]+$/i;
 const { performance } = require('node:perf_hooks');
-const { WRITERS } = require('./g2-verdict.cjs');
+const { WriterStanding, writes } = require('./writer-standing.cjs');
 const KEYWORD = '\\b(?:close[sd]?|fix(?:e[sd])?|resolve[sd]?)\\b';
 const TARGET = '(?:https://github\\.com/[a-z0-9_.-]+/[a-z0-9_.-]+/(?:issues|pull)/[1-9][0-9]*(?:#[a-z0-9_-]+)?|GH-0*[1-9][0-9]*|(?:[a-z0-9_.-]+/[a-z0-9_.-]+)?#0*[1-9][0-9]*)(?![a-z0-9_/#-])';
 const MARKDOWN = `\\[[^\\]\\r\\n]*\\]\\([ \\t]*(${TARGET})[ \\t]*\\)`;
@@ -139,7 +139,8 @@ function trainOwing(body) {
 // The owner's test result for a merged pull request, recorded on the task that PR holds: a comment
 // whose first line is exactly `OWNER-UAT-RESULT: PR #<n> PASSED` (or FAILED; OWNER-UAT-RERUN is the
 // same record; a record ID may go first and ` at <40-hex head>` may follow) and whose second line is
-// exactly `---`, written by an account that can write to the repository and is not a bot. A trailing
+// exactly `---`, written by an account that can write to the repository and is not a bot (writer-standing.cjs, asked
+// last; WriterUnread when that could not be read). A trailing
 // CR and trailing spaces or tabs are ignored; anything else (another case, a second PR, extra words,
 // a quote, the record below line 1) is not a record. Returns { pr, verdict, at } or null. Only a
 // record as first posted counts: `at` is its posting time, and a record edited after posting (its
@@ -148,13 +149,12 @@ function trainOwing(body) {
 const OWNER_TEST_RECORD = /^(?:[A-Z][A-Z0-9]*(?:-[A-Z0-9]+)*-[1-9][0-9]* )?OWNER-UAT-(?:RESULT|RERUN): PR #([1-9][0-9]*) (PASSED|FAILED)(?: at [0-9a-f]{40})?$/;
 function ownerTestRecord(comment) {
   const login = comment?.user?.login;
-  if (!WRITERS.includes(comment?.author_association) || typeof login !== 'string' || /\[bot\]$/i.test(login) || comment.user.type === 'Bot'
-    || typeof comment.body !== 'string') return null;
+  if (typeof login !== 'string' || typeof comment.body !== 'string') return null;
   const [first, second] = comment.body.split('\n', 2).map(line => line.replace(/\r$/, '').replace(/[ \t]+$/, ''));
   const match = OWNER_TEST_RECORD.exec(first);
   const pr = Number(match?.[1]);
   const at = Date.parse(comment.created_at);
-  if (!match || second !== '---' || !Number.isSafeInteger(pr) || !Number.isFinite(at)) return null;
+  if (!match || second !== '---' || !Number.isSafeInteger(pr) || !Number.isFinite(at) || !writes(comment)) return null;
   return { pr, verdict: Date.parse(comment.updated_at) === at ? match[2] : 'FAILED', at };
 }
 
@@ -262,7 +262,8 @@ class IssueClosureGuard {
     // Whole seconds, rounded down, so the read never starts after the merge.
     const since = Number.isFinite(earliest) ? `since=${new Date(earliest).toISOString().replace(/\.\d{3}Z$/, 'Z')}&` : '';
     const newest = new Map();
-    for (const comment of this.pages(`repos/${repository}/issues/${number}/comments`, budget, since)) {
+    const writers = new WriterStanding({ ask: login => ({ status: 200, json: this.get(`repos/${repository}/collaborators/${login}/permission`, budget) }), stops: () => true });
+    for (const comment of writers.bind(this.pages(`repos/${repository}/issues/${number}/comments`, budget, since))) {
       const record = ownerTestRecord(comment);
       if (!record || !merges.has(record.pr) || !(record.at >= merges.get(record.pr))) continue;
       const last = newest.get(record.pr);
