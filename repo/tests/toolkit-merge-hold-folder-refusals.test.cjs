@@ -38,11 +38,11 @@ test('matrix: an audit the app moved into the managed checkout runs once it has 
   const c = computer(t);
   const out = slashed(c.scratch);
   const work = slashed(c.work);
+  // What only reads the checkout by its own listed programs runs there too (toolkit-plain-reads.test.cjs).
+  const reads = ['ls *.json', 'grep -rn "row" --include=*.cjs . | head -5', 'N=5; echo "rows: $N"'];
   const bodies = [
+    ...reads,
     'for f in *.md; do echo "$f"; done',
-    'ls *.json',
-    'grep -rn "row" --include=*.cjs . | head -5',
-    'N=5; echo "rows: $N"',
     `git -C "${work}" log --oneline -5 > log-$(date +%F).txt 2>&1`,
     `node "${work}/audit.cjs" "$N" && cat out/*.txt`,
   ];
@@ -55,7 +55,8 @@ test('matrix: an audit the app moved into the managed checkout runs once it has 
       assert.match(c.codex(c.checkout, command), FOLDER_REFUSAL, `codex: ${command}`);
     }
     // No move, no change: the checkout's own rules hold.
-    assert.match(c.bash(c.checkout, body), FOLDER_REFUSAL, `without the move: ${body}`);
+    if (reads.includes(body)) assert.equal(c.bash(c.checkout, body), '', `without the move: ${body}`);
+    else assert.match(c.bash(c.checkout, body), FOLDER_REFUSAL, `without the move: ${body}`);
   }
   assert.match(c.powershell(c.checkout, `cd "${out}"; Get-ChildItem *.md`), FOLDER_REFUSAL, 'PowerShell');
   // Toolkit's own folder and the folders beside the checkouts are no working folder an app picks.
@@ -76,7 +77,7 @@ test('matrix: a move out of the managed checkout that may fail, or a word that m
     'cd "$OUT" && ls *',
     'cd ../../../../work && ls *',
     `cd "${out}/../work" && ls *`,
-    'cd repo && ls *',
+    'cd repo && rm *',
     `cd "${toolkit}" && ls *`,
     `cd "${toolkit}/source" && ls *`,
     `cd "${home}" && ls *`,
@@ -151,19 +152,19 @@ test('matrix: after the move out, every way back that a skipped or failed move l
 test('the folder refusal ends with what to run instead, and that runs from the folder the call started in', (t) => {
   const c = computer(t);
   const filled = (refusal, command) => /`(cd "<[^>]+>" && <command>)`/.exec(refusal)?.[1].replace(/<absolute[^>]+>/, slashed(c.scratch)).replace('<command>', command);
-  for (const command of ['ls *.md', 'cd ../../.. && ls *.md', `cd "${slashed(c.scratch)}"; cd missing; cd -; ls *.md`]) {
+  for (const command of ['rm *.md', 'cd ../../.. && ls *.md', `cd "${slashed(c.scratch)}"; cd missing; cd -; ls *.md`]) {
     const refusal = c.bash(c.checkout, command);
     assert.match(refusal, /Run this instead, in one Bash call: `cd "<absolute path of your repository or scratch folder>" && <command>`, with nothing in the background and every later folder written out too \(no `cd -`, no variable\)\. Where a call has a `workdir`, set that to the folder instead\.$/, command);
     assert.equal(c.bash(c.checkout, filled(refusal, 'ls *.md')), '', command);
   }
-  assert.match(c.codex(c.checkout, 'ls *.md'), /Where a call has a `workdir`, set that to the folder instead\.$/);
-  assert.equal(c.codex(c.scratch, 'ls *.md'), '');
+  assert.match(c.codex(c.checkout, 'rm *.md'), /Where a call has a `workdir`, set that to the folder instead\.$/);
+  assert.equal(c.codex(c.scratch, 'rm *.md'), '');
   // Toolkit's own folder and user-state have no way out by a move.
   for (const cwd of [c.toolkit, c.env, c.state]) {
     assert.match(c.bash(cwd, `cd "${slashed(c.scratch)}" && ls *.md`), /Run this instead: the command in a call that starts in your repository: set its `workdir` where it has one, or use a chat opened there\.$/, cwd);
   }
 
-  const outside = c.bash(c.work, `cd "${slashed(c.checkout)}" && git status && ls *.md`);
+  const outside = c.bash(c.work, `cd "${slashed(c.checkout)}" && git status && rm *.md`);
   assert.match(outside, /Run this instead: the same command without the move, naming the folder by its absolute path, such as `git -C "<absolute path of the folder>" status` or `node "<absolute path of the script>"`\.$/);
   assert.equal(c.bash(c.work, `git -C "${slashed(c.checkout)}" status`), '');
   assert.equal(c.codex(c.work, `node "${slashed(c.checkout)}/repo/scripts/toolkit-env.cjs" status`), '');

@@ -227,13 +227,16 @@ function openText(text, place, { shell, braces }, depth = 0) {
 // `confirmed` is false while the folder rests on a starting folder the host did not confirm. The words
 // of a push are exact; a word of another git command that is not known is given as far as it is.
 class PushReader {
-  constructor(text, { powershell = false, shell = null, folder = process.cwd(), confirmed = true } = {}) {
+  constructor(text, { powershell = false, shell = null, folder = process.cwd(), confirmed = true, whole = false } = {}) {
     this.text = powershell ? text.replace(/\r\n/g, '\n') : text;
     this.at = 0;
     this.powershell = powershell;
     this.shell = shell;
     this.braces = braceBudgets(text);
     this.entries = [];
+    // With `whole` the line is read to its end whatever it names, and each command is kept (readCommands).
+    this.whole = whole;
+    this.commands = [];
     // Where the line is now: its folder, or not `known` after a move Toolkit cannot follow.
     this.place = { folder, confirmed, known: true };
     // The variables whose latest value is certain. One that is not here is not known.
@@ -346,7 +349,7 @@ class PushReader {
 
   // Whether nothing from here on can push: no push text was stored, and the rest names none.
   finished() {
-    if (this.said || this.documents.length || this.at <= this.last) return false;
+    if (this.whole || this.said || this.documents.length || this.at <= this.last) return false;
     if (!namesOutgoing(`git ${this.text.slice(this.at)}`)) return true;
     this.last = Infinity;
     return false;
@@ -412,6 +415,7 @@ class PushReader {
     for (const command of stages) {
       document ||= command.documents > 0;
       this.run(command, { piped: stages.length > 1, document });
+      if (this.whole) this.commands.push({ ...command, piped: stages.length > 1, to: this.folder(command.words[command.settings + 1]) });
       // A value set in front of a command is that command's own, but stays for some (`B=x export B`).
       if (command.words.length > command.settings) for (const name of command.names) this.setValue(name, null);
     }
@@ -947,4 +951,19 @@ function readPushes(command, { folder, confirmed = true, shell = null } = {}) {
   }
 }
 
-module.exports = Object.freeze({ readPushes });
+// Every command of a line, for a check that asks what the line only reads or where it moves
+// (toolkit-plain-reads.cjs): one list for each shell that may run it, or null when the line is not wholly
+// inside the stated set in every one of them. A command is as simple() and word() give it, with `piped`
+// for one of several in a pipeline and `to`, its first argument as a folder, null when that is not certain.
+function readCommands(command, { folder, shell = null } = {}) {
+  const shells = shell === 'posix' ? [false] : shell === 'powershell' ? [true] : [false, true];
+  try {
+    return shells.map((powershell) => {
+      const reader = new PushReader(String(command || ''), { powershell, shell, folder: folder || process.cwd(), whole: true });
+      reader.read();
+      return reader.commands;
+    });
+  } catch { return null; }
+}
+
+module.exports = Object.freeze({ readCommands, readPushes });
