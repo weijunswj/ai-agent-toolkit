@@ -42,7 +42,7 @@ const { STOP_CODES, takeoverAsks, takeoverCommands, formatAsks } = require('./pr
 const takeoverWork = require('./programme-takeover-work.cjs');
 const takeoverSteps = require('./programme-takeover-steps.cjs');
 const { readersReady } = require('./programme-readers.cjs');
-const { WriterStanding, counted, writes } = require('./writer-standing.cjs');
+const { WriterStanding, firstCounted, lastCounted, writes } = require('./writer-standing.cjs');
 
 const { ProgrammeError } = state;
 const escapeRegExp = text => String(text).replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
@@ -685,10 +685,11 @@ class TakeoverRun {
   }
 
   // The next free record number: one more than the highest the newest comments mention. Only accounts
-  // that can write here count, so a stranger's comment never picks it.
+  // that can write here count, so a stranger's comment never picks it; a lower number than theirs is not asked about.
   nextNumber(rows, exceptId = null) {
-    const used = counted(rows, row => row.id !== exceptId && this.numbersIn(row).length).flatMap(row => this.numbersIn(row));
-    return used.length ? Math.max(...used) + 1 : null;
+    const used = rows.filter(row => row.id !== exceptId && this.numbersIn(row).length).map(row => ({ comment: row, top: Math.max(...this.numbersIn(row)) }));
+    const last = lastCounted(used.sort((a, b) => a.top - b.top));
+    return last ? last.top + 1 : null;
   }
 
   recordId(number) { return `${this.prefix}${String(number).padStart(3, '0')}`; }
@@ -810,7 +811,7 @@ class TakeoverRun {
       }
       const taken = new RegExp(`(?<![A-Za-z0-9])${escapeRegExp(current.record_id)}(?!\\d)`);
       // A generated comment index lists a record; it never takes its number.
-      if (!this.comments.some(row => row.id < current.id && !isGenerated(row.body) && taken.test(String(row.body || '')) && writes(row))) return current;
+      if (!firstCounted(this.comments.filter(row => row.id < current.id && !isGenerated(row.body) && taken.test(String(row.body || ''))))) return current;
       const line = current.line.replace(current.record_id, this.recordId(this.nextNumber(this.comments, current.id)));
       const status = this.edit(current.id, line);
       if (status !== 200) throw new ProgrammeError('TAKEOVER_UNVERIFIED', `The takeover record's number ${current.record_id} is already in use and could not be changed (HTTP ${status}).`);

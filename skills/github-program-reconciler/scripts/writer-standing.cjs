@@ -24,6 +24,8 @@ const NEVER = Object.freeze(['Bot', 'Mannequin', 'Organization']);
 const LOGIN = /^[A-Za-z0-9][A-Za-z0-9_-]{0,99}$/;
 const PERMISSIONS = Object.freeze({ admin: 'writer', write: 'writer', read: 'other', none: 'other' });
 
+// Why a sweep did not ask: its own reads and page writes come first (programme-sweep.cjs takeExtra).
+const OVER_PLAN = 'this pass had no requests or time to spare for it';
 // What to do about a permission that could not be read.
 const TRY = 'run it again, and if it stays, check that the login used can push here, or that the GitHub App used may read the repository\'s metadata';
 
@@ -63,9 +65,10 @@ class WriterStanding {
   }
 
   // The reader through a GitHub transport's `request(method, path)`. An error with a code in `ends`, or with none, ends
-  // the pass.
+  // the pass. A transport with a budget (`takeExtra`) is asked first: past it the account is unread, and the pass goes on.
   static through(transport, repository, ends) {
-    return new WriterStanding({ ask: login => transport.request('GET', `repos/${repository}/collaborators/${login}/permission`), stops: error => !error.code || ends.includes(error.code) });
+    const ask = login => (transport.takeExtra?.() === false ? { why: OVER_PLAN } : transport.request('GET', `repos/${repository}/collaborators/${login}/permission`));
+    return new WriterStanding({ ask, stops: error => !error.code || ends.includes(error.code) });
   }
 
   // The same comments, their authors asked for through this reader from here on.

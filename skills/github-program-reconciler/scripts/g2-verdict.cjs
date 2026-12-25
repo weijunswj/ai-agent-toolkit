@@ -88,6 +88,14 @@ function postedVerdicts(comments) {
     .map(({ at, match }) => ({ verdict: match[1], head: match[2], at })).sort((a, b) => Date.parse(a.at) - Date.parse(b.at));
 }
 
+// The last of postedVerdicts, or null, asking only the authors it takes to find it.
+function lastPosted(comments) {
+  const found = (Array.isArray(comments) ? comments : []).filter(Boolean).map(comment => ({ comment, match: verdictOf(comment) })).filter(entry => entry.match)
+    .sort((a, b) => Date.parse(a.comment.created_at) - Date.parse(b.comment.created_at));
+  const last = lastCounted(found);
+  return last ? { verdict: last.match[1], head: last.match[2], at: last.comment.created_at || null } : null;
+}
+
 // The newest verdict comment from an account that can write here, for any head: { verdict, head, at }, or
 // null. An edited verdict counts from its edit.
 function newestVerdict(comments) {
@@ -137,4 +145,4 @@ function lowsOf(lines, pattern = LOWS) {
   return null;
 }
 
-module.exports = Object.freeze({ LOWS, MEDIUMS, VERDICT, CARRY, carryFloor, headerLines, lowsOf, movedPast, newestVerdict, newestVerdictLine, postedVerdicts, resolutionFrom, verdictFor, verdictHeads });
+module.exports = Object.freeze({ LOWS, MEDIUMS, VERDICT, CARRY, carryFloor, headerLines, lastPosted, lowsOf, movedPast, newestVerdict, newestVerdictLine, postedVerdicts, resolutionFrom, verdictFor, verdictHeads });

@@ -1,6 +1,6 @@
 'use strict';
 
-// The break list of #1808 row 325: every place in the change that lets a record count, passes one over, takes two
+// The break list of #1808 rows 325 and 336 to 339: every place in the change that lets a record count, passes one over, takes two
 // accounts or two answers as one, or skips something, each with inputs that meet its condition as coded and must still be
 // refused, asked or said. `expected` was written before the run. Run against an older source with A2A_SOURCE_ROOT.
 
@@ -59,6 +59,15 @@ function merged(numbers = [60], body = `Refs #${TASK}`) {
 }
 const finding = fx => { const entry = fx.raised('ROWS_UNTICKED'); return entry ? `${entry.diagnostics.list.map(fact => fact.pr).sort().join(',')}${entry.diagnostics.notes ? ` ${entry.diagnostics.notes.map(note => note.why).join(',')}` : ''}${entry.diagnostics.comments ? ' unread' : ''}` : 'clear'; };
 const records = (says, numbers) => { const fx = merged(numbers); for (const [name, text] of says) fx.say(name, text); return finding(fx); };
+
+// The state of row 1 where the task's rows are set in its state, from the records on the task.
+function setRow(says) {
+  const fx = merged();
+  fx.patch(doc => { doc.private = { ...doc.private, rows: { record: '1', set_at: fx.now(), taken: null, plan: null, items: [{ id: 1, slice: 'S1', text: 'One' }, { id: 2, slice: 'S2', text: 'Two' }] } }; });
+  for (const [name, text] of says) fx.say(name, text);
+  fx.later(MINUTE); fx.pass();
+  return fx.child().private.rows.facts?.states?.[1]?.state ?? 'not read';
+}
 
 // Task #30 closed as completed with every row open on its page, its pull request merged; what a record then does.
 function closed(says) {
@@ -138,12 +147,103 @@ function outside(says, { after = 0 } = {}) {
 // ---- moved rows ----
 
 const BLOCK = { number: 1, text: '- [x] **1.** Row 1 is done' };
+const MARK = /key=(rows-[0-9a-f]+)/.exec(load('programme-moved-rows.cjs').copyText([BLOCK]))?.[1];
 function copies(says) {
   const { RowCopies, copyText } = load('programme-moved-rows.cjs');
   const github = permit(new FakeGitHub({ repository: REPOSITORY }));
   github.addIssue(TASK);
   for (const [who, edit = text => text] of says) github.addComment(TASK, { body: edit(copyText([BLOCK])), ...(typeof who === 'string' ? by(who) : who) });
-  return said(() => { const held = new RowCopies({ transport: github, repository: REPOSITORY, issue: TASK }); return `${held.list().length} held, ${held.altered.size} changed, ${asked(github)} asked`; });
+  return said(() => { const held = new RowCopies({ transport: github, repository: REPOSITORY, issue: TASK }); return `${held.list().length} held, ${held.changed(MARK) ? 1 : 0} changed, ${asked(github)} asked`; });
+}
+// Whether the page's row 1, moved off to the first of these comments, is found again.
+function moved(says) {
+  const { RowCopies, copyText } = load('programme-moved-rows.cjs');
+  const github = permit(new FakeGitHub({ repository: REPOSITORY }));
+  github.addIssue(TASK);
+  const ids = says.map(([who, number = 1]) => github.addComment(TASK, { body: copyText([{ number, text: `- [x] **${number}.** Row ${number} is done` }]), ...by(who) }));
+  const held = new RowCopies({ transport: github, repository: REPOSITORY, issue: TASK });
+  return said(() => held.find([{ number: 1, url: held.link(ids[0]) }], '1').text);
+}
+
+// ---- the sign-off cell of the parent page ----
+
+const DONE_PAGE = '# TASK\n\n## WHY\n\n### PROBLEM\n\nP.\n\n### FIX\n\nF.\n\n### IF WE SKIP\n\nS.\n\n## DONE WHEN\n\n- [x] 1. One\n\nNearest child: none, a new area.\n';
+const OWES = `Refs #${TASK}\n\nRows #${TASK}: 1\n\nUAT: OWNER_TEST_NEEDED (open the page and press Save)\nAgent UAT: PASSED (by hand)`;
+// What the parent page asks of finished task #30, whose merged pull request #60 owes the owner's test: 'close', or the
+// pull request whose test it names. `steps` run in order after the merge: a result ([name, word, pull request]), 'pass',
+// 'next' (a second pull request, #61, that owes a test too, merged) or { name: permission }.
+function signOff(steps) {
+  const fx = fixture({ page: DONE_PAGE });
+  permit(fx.github);
+  fx.openPr(60, OWES); fx.pass(); fx.merge(60);
+  const act = step => {
+    fx.later(10 * MINUTE);
+    if (step === 'pass') fx.pass();
+    else if (step === 'next') { fx.openPr(61, OWES); fx.pass(); fx.later(MINUTE); fx.merge(61); }
+    else if (Array.isArray(step)) fx.github.addComment(TASK, { body: RESULT(step[1], step[2]), createdAt: fx.now(), ...by(step[0]) });
+    else for (const [login, permission] of Object.entries(step)) fx.github.permissions.set(login, permission);
+  };
+  [...steps, 'pass', 'pass'].forEach(act);
+  const cell = /Sign-off due: ([^|]*)/.exec(fx.github.issues.get(421).body.split('\n').find(row => /\|#30\|/.test(row)) || '')?.[1] ?? 'none';
+  return cell === 'Controller: close it' ? 'close' : /^Owner: UAT on PR #(\d+) /.exec(cell)?.[1] ?? cell;
+}
+
+// ---- decisions as they are shown ----
+
+const NOTE = (id, tag = 'OWNER-DECISION') => `${tag}\n---\nINT-TK421-${id} ${tag}: number ${id}`;
+const sayAll = (fx, says) => { for (const [name, body, issue = TASK] of says) { fx.later(MINUTE); fx.github.addComment(issue, { body, createdAt: fx.now(), ...by(name) }); } };
+// The handover file's decisions: their record numbers ('no number' without one), then 'unread' for each one it says it could not judge.
+function handed(says, { issue = TASK } = {}) {
+  const fx = fixture();
+  permit(fx.github);
+  sayAll(fx, says);
+  fx.later(MINUTE); fx.pass();
+  const text = /## RECENT DECISIONS\n([\s\S]*?)\n- Full list/.exec(fx.prints(`handover --issue ${issue}`))[1];
+  return [...[...text.matchAll(/\[INT-TK421-(\d+) /g)].map(match => match[1]), ...[...text.matchAll(/^- \S+ · \S+ · \[(?!INT-)/gm)].map(() => 'no number'), ...[...text.matchAll(/\[this record\]/g)].map(() => 'unread'), ...(/None recorded yet/.test(text) ? ['none'] : [])].join(' ');
+}
+// The decision the task's page links as its newest, by its place in `says`; `later` ones come after the page is drawn.
+function linked(says, later = []) {
+  const fx = fixture();
+  permit(fx.github);
+  sayAll(fx, says); fx.later(MINUTE); fx.pass();
+  if (later.length) { sayAll(fx, later); fx.later(MINUTE); fx.pass(); }
+  const shown = / · (Newest: .*|None yet\.)$/m.exec(fx.github.issues.get(TASK).body)[1], id = /issuecomment-(\d+)/.exec(shown)?.[1];
+  const said = id && /INT-TK421-(\d+)/.exec(fx.github.comments.get(Number(id)).body)?.[1];
+  return said ?? (/not read/.test(shown) ? 'unread' : 'none');
+}
+
+// ---- a sweep's own requests ----
+
+// Whether a sweep that spent `spent` of `cap` requests still asks for one account: 'asked' or 'unread'.
+function spare({ cap = 300, spent = 0, pages = 0, time = true, headers = null, extra = 0 }) {
+  const { SweepRequests } = load('programme-sweep.cjs');
+  const github = permit(new FakeGitHub({ repository: REPOSITORY }));
+  const requests = new SweepRequests({ cap, nowMs: () => 0, wait() {}, transport: { request: (method, endpoint) => {
+    const answer = github.request(method, endpoint);
+    return headers && !/collaborators/.test(endpoint) ? { ...answer, headers } : answer;
+  } } });
+  if (headers) requests.request('GET', `repos/${REPOSITORY}`);
+  Object.assign(requests, { count: spent, pages, extra, timeLeft: () => time });
+  // As a pass wraps it for its heartbeat.
+  const wrapped = Object.create(requests);
+  wrapped.request = (...args) => requests.request(...args);
+  const comment = { id: 1, user: { login: 'quiet', type: 'User' }, author_association: 'CONTRIBUTOR' };
+  load('writer-standing.cjs').WriterStanding.through(wrapped, REPOSITORY, state.STOPS_PASS_CODES || []).bind([comment]);
+  const answer = said(() => (load('writer-standing.cjs').writes(comment) ? 'writes' : 'no'));
+  return `${answer}, ${asked(github)} asked`;
+}
+// A sweep over a small programme, one of its tasks with `count` strangers' records: how it ended, and whether it says who it did not ask.
+function crowded(count, cap) {
+  const fx = merged();
+  fx.pass();
+  for (let n = 0; n < count; n += 1) { fx.later(1000); fx.github.addComment(TASK, { body: rowsRecord('1', 20 + n), createdAt: fx.now(), login: `stranger${n}`, association: 'NONE' }); }
+  fx.later(MINUTE);
+  const before = asked(fx.github);
+  fx.output = '';
+  load('programme.cjs').main(['refresh', '--json'], { ...fx.deps(), requestCap: cap });
+  const report = JSON.parse(fx.output.slice(fx.output.lastIndexOf('\n{') + 1));
+  const unread = /whether (\d+) account/.exec(report.writers_unread || '')?.[1] ?? '0';
+  return `${(report.holds || []).map(hold => hold.code).join(' ') || 'finished'}, ${asked(fx.github) - before} asked, ${unread} unread`;
 }
 
 // ---- the merge train ----
@@ -169,7 +269,7 @@ function train(t, comments, permission, ready = [1]) {
 function tier(comments) {
   const { reader } = reviewed([]);
   const { reader: own, github } = { reader, github: reader.transport };
-  comments.forEach(([word, level, name], index) => github.addComment(60, { body: line(word, level), createdAt: at(index), ...by(name) }));
+  comments.forEach(([word, level, name, head = HEAD], index) => github.addComment(60, { body: line(word, level).replace(HEAD, head), createdAt: at(index), ...by(name) }));
   return said(() => tool('toolkit-train-owner.cjs').memberTier({ files: [], comments: own.prComments([60]).get(60), head: HEAD, lists: [tool('toolkit-risk-tier.cjs').DEFAULT_CONFIG] }) ?? 'none');
 }
 
@@ -261,7 +361,10 @@ const PLACES = {
   'a decision is found, or none is': [
     ['a passer-by\'s', () => decided([['passer', DECISION()]]), 'no'],
     ['a passer-by\'s and a private member\'s', () => decided([['passer', DECISION()], ['second', DECISION(10)]]), 'yes'],
-    ['one unread beside a member\'s', () => decided([['quiet', DECISION()], ['down', DECISION(10)]]), 'unread'],
+    // One that counts is enough, so the other author cannot change the answer.
+    ['one unread beside a member\'s', () => decided([['quiet', DECISION()], ['down', DECISION(10)]]), 'yes'],
+    ['one unread beside a passer-by\'s', () => decided([['passer', DECISION()], ['down', DECISION(10)]]), 'unread'],
+    ['a record of another kind, by one that could not be read', () => decided([['failed', NOTE(10, 'PLAN')]]), 'no'],
     ['words with no record number, by one that could not be read', () => decided([['failed', 'OWNER-DECISION: keep it open']]), 'no'],
   ],
   'status names the owner record, or none': [
@@ -269,6 +372,74 @@ const PLACES = {
     ['a passer-by\'s newer one', () => status([['quiet', DECISION()], ['passer', DECISION(10)]]), 'INT-TK421-9'],
     ['one that could not be read', () => status([['failed', DECISION()]]), 'unread'],
     ['one on the parent that could not be read', () => status([['failed', `${DECISION()} for #${TASK}`, 421]]), 'unread'],
+  ],
+  'status asks only for a record that could be the one': [
+    ['a newer record of another kind, unread', () => status([['quiet', DECISION()], ['failed', NOTE(10, 'PLAN')]]), 'INT-TK421-9'],
+    ['an older owner record, unread', () => status([['failed', DECISION()], ['quiet', DECISION(10)]]), 'INT-TK421-10'],
+    ['one on the parent that names no task, unread', () => status([['quiet', `${DECISION()} for #${TASK}`, 421], ['failed', DECISION(10), 421]]), 'INT-TK421-9'],
+    ['a newer owner record, unread', () => status([['quiet', DECISION()], ['failed', DECISION(10)]]), 'unread'],
+  ],
+  'an owed owner test is settled': [
+    ['a FAILED not read, before the page named the test', () => signOff([['failed', 'FAILED']]), '60'],
+    ['a stranger\'s PASSED not read, before the page named the test', () => signOff([['down', 'PASSED']]), '60'],
+    ['a FAILED not read, after the page named the test', () => signOff(['pass', ['failed', 'FAILED']]), '60'],
+    ['a stranger\'s FAILED not read, after the page said close', () => signOff([['owner', 'PASSED'], 'pass', ['down', 'FAILED']]), 'close'],
+    ['a private member\'s PASSED', () => signOff([['quiet', 'PASSED']]), 'close'],
+    ['a private member\'s FAILED', () => signOff([['quiet', 'FAILED']]), '60'],
+    ['no result', () => signOff([]), '60'],
+    ['a passer-by\'s PASSED', () => signOff([['passer', 'PASSED']]), '60'],
+    ['the page said close for #60, then #61 merged and its FAILED is not read', () => signOff([['owner', 'PASSED'], 'pass', 'next', ['down', 'FAILED', 61]]), '61'],
+    ['the page said close for #60, then #61 merged and its PASSED is not read', () => signOff([['owner', 'PASSED'], 'pass', 'next', ['failed', 'PASSED', 61]]), '61'],
+    ['a member\'s PASSED read, then their permission cannot be', () => signOff([['quiet', 'PASSED'], 'pass', { quiet: 502 }]), 'close'],
+    ['a PASSED not read, then read', () => signOff([['failed', 'PASSED'], 'pass', { failed: 'write' }]), 'close'],
+    ['a PASSED not read, then its author turns out a passer-by', () => signOff([['failed', 'PASSED'], 'pass', { failed: 'read' }]), '60'],
+    ['a result not read, for another pull request', () => signOff([['owner', 'PASSED'], ['failed', 'FAILED', 62]]), 'close'],
+  ],
+  'a sweep asks who can write here, or leaves it': [
+    ['with everything to spare', () => spare({}), 'writes, 1 asked'],
+    ['at its reserve', () => spare({ spent: 240 }), 'unread, 0 asked'],
+    ['with room only for the pages it read', () => spare({ spent: 100, pages: 16 }), 'unread, 0 asked'],
+    ['a small cap, whose reserve is smaller than settling costs', () => spare({ cap: 100, spent: 35 }), 'unread, 0 asked'],
+    ['with no time left', () => spare({ time: false }), 'unread, 0 asked'],
+    ['when GitHub\'s own allowance is nearly gone', () => spare({ headers: { 'x-ratelimit-remaining': '520', 'x-ratelimit-limit': '5000' } }), 'unread, 0 asked'],
+    ['after GitHub asked it to wait', () => spare({ headers: { 'retry-after': '60' } }), 'unread, 0 asked'],
+    ['after a crowd took its share', () => spare({ extra: 60 }), 'unread, 0 asked'],
+    ['a crowd of strangers on one task, with room', () => crowded(5, 300), 'finished, 5 asked, 0 unread'],
+    ['a crowd of strangers on one task, with none', () => crowded(40, 100), 'finished, 0 asked, 1 unread'],
+  ],
+  'a decision is shown in the handover file': [
+    ['a passer-by\'s newer one', () => handed([['owner', NOTE(9)], ['passer', NOTE(10)]]), '9'],
+    ['a passer-by\'s that says it replaces the owner\'s', () => handed([['owner', NOTE(9)], ['passer', `${NOTE(10)}. SUPERSEDES=INT-TK421-9`]]), '9'],
+    ['a newer one that could not be read', () => handed([['owner', NOTE(9)], ['failed', NOTE(10)]]), '9 unread'],
+    ['only one that could not be read', () => handed([['failed', NOTE(9)]]), 'unread'],
+    ['only a passer-by\'s', () => handed([['passer', NOTE(9)]]), 'none'],
+    ['a private member\'s newer one', () => handed([['owner', NOTE(9)], ['quiet', NOTE(10)]]), '10'],
+    ['an older one that could not be read', () => handed([['failed', NOTE(9)], ['owner', NOTE(10)]]), '10'],
+    ['the owner\'s with a tag and no record number', () => handed([['owner', 'SCOPE\n---\nThe page stays as it is.']]), 'no number'],
+    ['a passer-by\'s with a tag and no record number', () => handed([['owner', NOTE(9)], ['passer', 'SCOPE\n---\nThe page goes.']]), '9'],
+    ['one unread under another tag', () => handed([['owner', NOTE(9)], ['failed', NOTE(10, 'PLAN')]]), '9 unread'],
+    ['a passer-by\'s in the parent\'s file', () => handed([['owner', NOTE(9), 421], ['passer', NOTE(10), 421]], { issue: 421 }), '9'],
+    ['one unread in the parent\'s file', () => handed([['owner', NOTE(9), 421], ['failed', NOTE(10), 421]], { issue: 421 }), '9 unread'],
+  ],
+  'a page links its newest decision': [
+    ['a passer-by\'s newer one', () => linked([['owner', NOTE(9)], ['passer', NOTE(10)]]), '9'],
+    ['a newer one that could not be read, on a page with a link', () => linked([['owner', NOTE(9)]], [['failed', NOTE(10)]]), '9'],
+    ['only one that could not be read', () => linked([['failed', NOTE(9)]]), 'unread'],
+    ['a page that said none, then one that could not be read', () => linked([], [['failed', NOTE(9)]]), 'unread'],
+    ['a private member\'s newer one', () => linked([['owner', NOTE(9)]], [['quiet', NOTE(10)]]), '10'],
+  ],
+  'an author is asked for last': [
+    ['a result for a pull request nobody asks about', () => release([['quiet', RESULT('PASSED')], ['failed', RESULT('PASSED', 62)]]), '60'],
+    ['an older result under one that counts', () => release([['failed', RESULT('FAILED')], ['quiet', RESULT('PASSED')]]), '60'],
+    ['a tier at another head', () => tier([['PASS', 'NORMAL', 'quiet'], ['PASS', 'RISKY', 'failed', sha(59)]]), 'NORMAL'],
+    ['a lower record number', () => next([['failed', 'INT-TK421-9: x'], ['quiet', 'INT-TK421-12: x']]), '13'],
+    ['a copy of other rows', () => moved([['quiet'], ['failed', 2]]), BLOCK.text],
+    ['the copy the page names', () => moved([['failed'], ['quiet', 2]]), 'unread'],
+    ['a rows record that names no row the task has', () => setRow([['quiet', rowsRecord('1 (dropped)')], ['failed', rowsRecord('77 (dropped)', 8)]]), 'dropped'],
+    ['a rows record that names a row the task has', () => setRow([['quiet', rowsRecord('1 (dropped)')], ['failed', rowsRecord('2 (dropped)', 8)]]), 'not read'],
+    ['a rows record by a passer-by', () => setRow([['quiet', rowsRecord('1 (dropped)')], ['passer', rowsRecord('1 (undo)', 8)]]), 'dropped'],
+    ['an older story under the one that counts', () => frozen([['failed', STORY], ['owner', STORY]]), 'frozen'],
+    ['a comment with no record in it, beside a story', () => frozen([['owner', STORY], ['failed', 'Thanks\n---\nAll good.']]), 'frozen'],
   ],
   'an issue is outside the programme': [
     ['a passer-by says so', () => outside([['passer', 'OUTSIDE-PROGRAMME\nMine']]), 'none'],

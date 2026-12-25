@@ -41,7 +41,7 @@ const { spawnSync } = require('node:child_process');
 const riskTier = require('./toolkit-risk-tier.cjs');
 const { mergeTrainRows } = require('../../skills/github-program-reconciler/scripts/issue-closure.cjs');
 const { VERDICT } = require('../../skills/github-program-reconciler/scripts/g2-verdict.cjs');
-const { WriterStanding, WriterUnread, counted, userOf } = require('../../skills/github-program-reconciler/scripts/writer-standing.cjs');
+const { WriterStanding, WriterUnread, lastCounted, userOf, writes } = require('../../skills/github-program-reconciler/scripts/writer-standing.cjs');
 
 const ORDER = Object.freeze(['LIGHT', 'NORMAL', 'RISKY']);
 const TIERS_FILE = '.github/toolkit-risk-tiers.json';
@@ -74,13 +74,15 @@ const riskyRows = body => new Set([...String(body || '').matchAll(RISKY_ROW)].ma
 // The tiers writers' verdict comments give a pull request at `head`, else at the head its newest verdict
 // names (a review carried over a main merge or a version bump). Empty when no verdict names a tier.
 function verdictTiers(comments, head) {
-  const matched = comment => VERDICT.exec(String(comment.body || '').split(/\r?\n/)[0]);
-  const verdicts = counted(comments, matched)
-    .map(comment => ({ at: Date.parse(comment.updated_at || comment.created_at), match: matched(comment) })).map(({ at, match }) => ({ at, head: match[2], tier: match[3] }));
-  const here = verdicts.filter(entry => entry.head === head);
-  if (here.length) return here.map(entry => entry.tier);
-  const newest = verdicts.sort((a, b) => a.at - b.at).at(-1);
-  return newest ? verdicts.filter(entry => entry.head === newest.head).map(entry => entry.tier) : [];
+  const verdicts = (Array.isArray(comments) ? comments : []).filter(Boolean)
+    .map(comment => ({ comment, at: Date.parse(comment.updated_at || comment.created_at), match: VERDICT.exec(String(comment.body || '').split(/\r?\n/)[0]) }))
+    .filter(entry => entry.match).sort((a, b) => a.at - b.at);
+  // Whose verdicts they are is asked for the head they name alone.
+  const tiersAt = at => verdicts.filter(({ comment, match }) => match[2] === at && writes(comment)).map(({ match }) => match[3]);
+  const here = tiersAt(head);
+  if (here.length) return here;
+  const newest = lastCounted(verdicts);
+  return newest ? tiersAt(newest.match[2]) : [];
 }
 
 // A train member's tier, or null when no verdict names one and its files are not RISKY (a generated change

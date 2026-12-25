@@ -10,7 +10,7 @@
 const { isOwnerRecord, recheck, BlockerFacts } = require('./programme-blockers.cjs');
 
 const { MOVED } = require('./programme-child-rows.cjs');
-const { userOf } = require('./writer-standing.cjs');
+const { lastCounted, userOf } = require('./writer-standing.cjs');
 // The open findings the controller's turn-end read lists until each is answered.
 const TURN_END_CODES = Object.freeze(['UNBLOCKED', 'BLOCKED_RECHECK', 'ROWS_UNTICKED', 'BOARD_ROW_STALE', 'NEXT_ACTION_STALE']);
 const GENERATED = ['programme-trace intent=', 'programme-page-archive key=', '<!-- AI-AGENT-TOOLKIT:'];
@@ -39,10 +39,10 @@ function progressLine(progress) {
   return `Rows: ${progress.ticked}/${progress.total} ticked${progress.moved ? ` (${progress.moved} moved)` : ''}`;
 }
 
-// The newest owner record in a list of trace entries (decision-history entriesFromComments), or null.
-function latestOwnerRecord(entries) {
-  return entries.filter(isOwnerRecord)
-    .reduce((latest, entry) => (!latest || String(entry.created_at) >= String(latest.created_at) ? entry : latest), null);
+// The newest owner record by an account that can write here among `said` (decision-history records), or null.
+function latestOwnerRecord(said) {
+  const owner = said.filter(({ entry }) => isOwnerRecord(entry)).sort((a, b) => String(a.entry.created_at).localeCompare(String(b.entry.created_at)));
+  return lastCounted(owner)?.entry ?? null;
 }
 
 // A comment's first visible line, as written but with no comment or angle bracket, cut to limit.
@@ -160,10 +160,10 @@ class TaskStatusReader {
     return facts ? { title: facts.title, body: facts.body, comments: this.reader.comments(issue) } : null;
   }
 
-  // The parent's trace entries, read once per run and only when a task has no owner record of its own.
+  // The parent's records, read once per run and only when a task has no owner record of its own.
   parentTrace() {
     const { binding } = this;
-    if (!this.parentEntries) this.parentEntries = this.history.entriesFromComments(binding.parent_issue, this.history.recordComments(this.reader.comments(binding.parent_issue), binding.record_prefix), { repo: binding.repository, prefix: binding.record_prefix }).entries;
+    if (!this.parentEntries) this.parentEntries = this.history.records(binding.parent_issue, this.reader.comments(binding.parent_issue), { repo: binding.repository, prefix: binding.record_prefix });
     return this.parentEntries;
   }
 
@@ -173,8 +173,8 @@ class TaskStatusReader {
     const comments = page?.comments || [];
     let record = null, unread = null;
     try {
-      const own = this.history.entriesFromComments(issue, this.history.recordComments(comments, binding.record_prefix), { repo: binding.repository, prefix: binding.record_prefix }).entries;
-      record = latestOwnerRecord(own) || (issue === binding.parent_issue ? null : latestOwnerRecord(this.parentTrace().filter(entry => entry.mentions.includes(issue))));
+      const own = this.history.records(issue, comments, { repo: binding.repository, prefix: binding.record_prefix });
+      record = latestOwnerRecord(own) || (issue === binding.parent_issue ? null : latestOwnerRecord(this.parentTrace().filter(({ entry }) => entry.mentions.includes(issue))));
     } catch (error) { if (error.code !== 'WRITER_UNREAD') throw error; unread = error.message; }
     const latest = latestComment(comments, this.isBot);
     return {
