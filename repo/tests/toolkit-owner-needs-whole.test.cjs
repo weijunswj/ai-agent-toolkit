@@ -143,7 +143,8 @@ const github = (change = {}) => {
   return { asked, query, request: (method, endpoint, body) => (endpoint === 'graphql' ? { status: 200, json: { data: query(body.query, body.variables) } } : { status: 200, json: { head: { sha: HEAD } } }) };
 };
 const MERGE = { repository: 'owner/a', pr: 43, sha: HEAD };
-const itemWith = (change, options = {}) => layoutFile().layout(MERGE, { facts: layoutFile().factsOf(MERGE, github(change).query), ...options });
+const wordedIn = environment => given => require(path.join(ROOT, 'repo/scripts/toolkit-claude-code-merge-wording.cjs')).approve(given, environment);
+const itemWith = (change, options = {}) => layoutFile().layout(MERGE, { approve: wordedIn({}), facts: layoutFile().factsOf(MERGE, github(change).query), ...options });
 const ALONE = { title: 'Keep steps whole', body: 'Text.\n\n**Tier:** RISKY.\n\nUAT: OWNER_TEST_NEEDED (one test)\n' };
 
 test('red-first (row 326): the layout holds what GitHub says, and names each thing that is left to write', () => {
@@ -181,19 +182,19 @@ test('row 326: a fact that was not read, or is not so, is never written as one',
 });
 
 test('row 326: how to approve it fits the app', () => {
-  const how = app => itemWith({ pull: ALONE }, { app, here: true }).split('\n')[0].replace(/^.*?:\*\* /, '');
-  assert.equal(how('claude-code'), "Type `merge 43` as your whole message, or send anything and I'll put the card up.");
-  assert.equal(how('codex'), 'Type `merge 43` as your whole message.');
-  assert.equal(how('unknown'), 'Type `merge 43` as your whole message.');
-  assert.equal(how('projects'), `Tap Merge on the project's own card, "Merge owner/a#43 at ${HEAD}?".`);
-  for (const [environment, wanted] of [[{ CODEX_THREAD_ID: 'x' }, /Type `merge owner\/a#43` as your whole message\.\n/], [{ CLAUDE_CODE_REMOTE: 'true', CLAUDECODE: '1' }, /own card/], [{ CLAUDECODE: '1' }, /put the card up/]]) {
+  const print = require(path.join(ROOT, 'repo/scripts/toolkit-needs-you-merge-print.cjs'));
+  const how = environment => itemWith({ pull: ALONE }, { approve: environment ? wordedIn(environment) : undefined, here: true }).split('\n')[0].replace(/^.*?:\*\* /, '');
+  assert.equal(how({}), "Type `merge 43` as your whole message, or send anything and I'll put the card up.");
+  assert.equal(how(null), 'Type `merge 43` as your whole message.', 'an app with no wording of its own');
+  assert.equal(how({ CLAUDE_CODE_REMOTE: 'true' }), `Tap Merge on the project's own card, "Merge owner/a#43 at ${HEAD}?".`);
+  for (const [environment, wanted] of [[{}, /as your whole message\.\n/], [{ CODEX_THREAD_ID: 'x' }, /Type `merge owner\/a#43` as your whole message\.\n/], [{ CLAUDE_CODE_REMOTE: 'true', CLAUDECODE: '1' }, /own card/], [{ CLAUDECODE: '1' }, /put the card up/]]) {
     let out = '';
-    assert.equal(layoutFile().main(['43', '--repo', 'owner/a'], { cwd: path.parse(ROOT).root, environment, transport: () => github({ pull: ALONE }), stdout: { write: text => { out += text; } } }), 0);
+    assert.equal(print.main(['43', '--repo', 'owner/a'], { cwd: path.parse(ROOT).root, environment, transport: () => github({ pull: ALONE }), stdout: { write: text => { out += text; } } }), 0);
     assert.match(out, wanted);
   }
   const wrong = { stdout: { write: () => assert.fail('nothing is printed') }, stderr: { write: () => {} }, environment: {} };
-  assert.equal(layoutFile().main(['43'], wrong), 1);
-  assert.equal(layoutFile().main(['43', '--repo', 'owner/a'], { ...wrong, transport: () => { throw new Error('away'); } }), 1, 'a head that cannot be read');
+  assert.equal(print.main(['43'], wrong), 1);
+  assert.equal(print.main(['43', '--repo', 'owner/a'], { ...wrong, transport: () => { throw new Error('away'); } }), 1, 'a head that cannot be read');
 });
 
 // The layout filled in, as the controller lists it.
@@ -379,7 +380,19 @@ const OURS = 'toolkit-test-fixture/owed';
 const laid = (pr = 43) => filled(pr).replace('owner/a', OURS);
 const heldMerge = (t, ...items) => { const fx = withSteps(t); fx.net([], [MERGE_HELD]); fx.end(); return fx.end(needs(...items)); };
 const allOf = (text, ...parts) => parts.every(part => text.includes(part));
+const printed = (environment, transport = () => github({ pull: ALONE })) => {
+  let out = '';
+  require(path.join(ROOT, 'repo/scripts/toolkit-needs-you-merge-print.cjs')).main(['43', '--repo', 'owner/a', '--head', HEAD], { cwd: path.parse(ROOT).root, environment, transport, stdout: { write: text => { out += text; } } });
+  return out.split('\n')[0].replace(/^.*?:\*\* /, '');
+};
+const TYPED = 'Type `merge owner/a#43` as your whole message.';
 const TABLE = {
+  'an app with no wording of its own gets the line to type (wordingHere)': {
+    'plain: no sign of the app promises no card': [() => printed({ CLAUDE_CONFIG_DIR: 'x' }), TYPED],
+    'a second app beside it': [() => printed({ CLAUDECODE: '1', CODEX_THREAD_ID: 'x' }), TYPED],
+    'a cloud mark alone': [() => printed({ CLAUDE_CODE_REMOTE: 'true' }), TYPED],
+    'its read failed: the owner can still approve it': [() => printed({ CLAUDECODE: '1' }, () => { throw new Error('away'); }).includes('Type `merge owner/a#43`'), true],
+  },
   'a sentence behind a report goes on with it (goesOn)': {
     'plain': [() => word('The tests of PR 9 passed. It opens with the grey key.'), 'named'],
     'a second ask behind it': [() => word('PR 9 merged. The tests passed. Bring the grey key on Friday.'), 'named'],

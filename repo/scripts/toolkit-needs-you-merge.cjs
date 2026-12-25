@@ -1,9 +1,8 @@
 'use strict';
 
 // How a merge that waits for the owner stands on a controller's Needs you list: the one home of that layout, for every
-// repository and app. The merge hold's "put this merge on the list" answer prints it (toolkit-claude-held-merges.cjs), and
-// `node toolkit-needs-you-merge.cjs <pr> --repo <owner/name>` does where no hook knows that the owner is away (Codex,
-// Claude Projects). The failure this prevents: Toolkit asked for "its merge summary" and no text said what that holds,
+// repository and app. toolkit-needs-you-merge-print.cjs reads GitHub and prints it, by hand or for the merge hold's "put this
+// merge on the list" answer. This file loads nothing, so the merge hold and the steps list can both read it. The failure this prevents: Toolkit asked for "its merge summary" and no text said what that holds,
 // so each chat worded it its own way and the owner had to look for what it changes and how to approve it.
 //
 // What GitHub says is filled in: the name, the version where this head changes it, the full SHA, a train's members with
@@ -13,9 +12,6 @@
 //
 // It approves nothing. Only a tap on the app's merge card or a merge line the owner types does (toolkit-merge-hold.cjs).
 
-// How long the reads may take: with the merge hold's own 90 seconds and the 10 for who opened the turn before them, still
-// inside the host's 120.
-const READ_MS = 8000;
 // Where a repository keeps its version; the first one there counts.
 const VERSION_FILES = Object.freeze(['repo/contracts/toolkit-local-bridge/version.json', 'package.json']);
 const TIERS = 'RISKY|NORMAL|LIGHT';
@@ -99,17 +95,15 @@ function factsOf({ repository, pr, sha }, query) {
 
 // ---- the layout ----
 
-// How the owner approves it, by app. A bare number counts in that repository's own folder only (`here`).
-function howTo(app, { repository, pr, sha }, here) {
-  if (app === 'projects') return `Tap Merge on the project's own card, "${require('./toolkit-projects-cloud.cjs').mergeCardQuestion(repository, pr, sha)}".`;
-  const typed = `Type \`merge ${here ? pr : `${repository}#${pr}`}\` as your whole message`;
-  return app === 'claude-code' ? `${typed}, or send anything and I'll put the card up.` : `${typed}.`;
-}
+// The merge line the owner types: a bare number counts in that repository's own folder only (`here`).
+const typedLine = ({ repository, pr }, here) => `merge ${here ? pr : `${repository}#${pr}`}`;
+const typeIt = line => `Type \`${line}\` as your whole message`;
 const listOf = items => (items.length < 2 ? items.join('') : `${items.slice(0, -1).join(', ')} and ${items.at(-1)}`);
 
 // One merge as one item of the list, without its number. The title names no other pull request, so the item is known as
 // this one's (toolkit-owner-held-steps.cjs).
-function layout(merge, { facts = {}, app = 'claude-code', here = false } = {}) {
+// `approve({ typed, merge })` words how the owner approves it in the app at hand; without one, the line they type does.
+function layout(merge, { facts = {}, approve = ({ typed }) => `${typed}.`, here = false } = {}) {
   const { pr, sha } = merge;
   const { version, checks, members = [], moved } = facts;
   const release = version ? (version.changed ? `, ${version.now}` : '') : `, ${blank('its version, or that it changes none')}`;
@@ -127,7 +121,7 @@ function layout(merge, { facts = {}, app = 'claude-code', here = false } = {}) {
     Undo: `Revert the merge commit of PR ${pr}.`,
     'Your testing': facts.untested ? 'None.' : blank('what you test and when, or none'),
   };
-  return [`**PR ${pr}: ${facts.title || blank('its plain name')}${release}:** ${howTo(app, merge, here)}`, ...SECTIONS.map(name => `   - **${name}:** ${says[name]}`)].join('\n');
+  return [`**PR ${pr}: ${facts.title || blank('its plain name')}${release}:** ${approve({ typed: typeIt(typedLine(merge, here)), merge })}`, ...SECTIONS.map(name => `   - **${name}:** ${says[name]}`)].join('\n');
 }
 
 // ---- reading it back ----
@@ -137,7 +131,7 @@ const HEADS = new RegExp(String.raw`(?<![\p{L}\p{N}])(${SECTIONS.join('|')}):`, 
 const sectionsIn = text => new Set([...String(text).matchAll(HEADS)].map(([, name]) => name));
 // Whether a step is a merge in this layout, one of its sections or two left out included.
 const isMerge = ({ step }) => sectionsIn(step).size >= 4;
-// What a step in this layout says before its first section, and whether words start with how to approve it (howTo).
+// What a step in this layout says before its first section, and whether words start with how to approve it.
 const headIn = step => (sectionsIn(step).size ? step.slice(0, step.search(HEADS)) : step);
 const approves = words => /^[\s:.]*(?:type [`'"]?merge (?:[\w.-]+\/[\w.-]+#)?\d|tap merge on the project's own card\b)/i.test(words);
 // The blanks still in a text, by what goes in them.
@@ -149,49 +143,7 @@ const isShorter = (kept, now) => isMerge(kept) && [...sectionsIn(kept.step)].som
 const TOLD = new RegExp(String.raw`(?<![\p{L}\p{N}])(?:What it does|What lands|Checks|Undo): .*?(?=\s(?:-\s)?(?:${SECTIONS.join('|')}): |$)`, 'gu');
 const asksIn = step => step.replace(TOLD, ' ');
 
-// ---- the merge hold's answer, and the command ----
-
-// The query for a transport ({ request }) that ends at `until`, on performance.now()'s clock.
-const queryOf = (transport, until) => (query, variables) => {
-  const left = until - performance.now();
-  if (left < 1) throw new Error('out of time');
-  const { status, json } = transport().request('POST', 'graphql', { query, variables }, { timeoutMs: left });
-  if (status !== 200 || !json?.data) throw new Error('not read');
-  return json.data;
-};
-const transportIn = (cwd, environment) => () => {
-  const { GitHubTransport } = require('../../skills/github-program-reconciler/scripts/programme-state.cjs');
-  const { resolveExecutable } = require('../../skills/github-program-reconciler/scripts/resolve-executable.cjs');
-  return new GitHubTransport({ ghPath: resolveExecutable('gh', { cwd, environment }), timeoutMs: READ_MS });
-};
-function isHere(repository, cwd) {
-  try {
-    const governance = require('./toolkit-governance-state.cjs');
-    const identity = governance.readIdentity(cwd);
-    return identity.valid && identity.remote.host === 'github.com' && governance.remoteSlug(identity.remote).toLowerCase() === repository.toLowerCase();
-  } catch { return false; }
-}
-// A merge's item with what GitHub says filled in. What cannot be read in time is a blank.
-function itemFor(merge, { cwd = process.cwd(), environment = process.env, app = 'claude-code', transport = transportIn(cwd, environment), until = Infinity } = {}) {
-  const facts = factsOf(merge, queryOf(transport, Math.min(until, performance.now() + READ_MS)));
-  return layout(merge, { facts, app, here: isHere(merge.repository, cwd) });
-}
 // What the merge hold adds where it asks for a typed line, for an app that gives it no sign that the owner is away.
-const HOW_IT_WAITS = `Where the user is away and it waits on a **Needs you:** list, it goes there as one item, as node "${__filename.replace(/\\/g, '/')}" <pr> --repo <owner/name> prints it.`;
+const HOW_IT_WAITS = `Where the user is away and it waits on a **Needs you:** list, it goes there as one item, as node "${__dirname.replace(/\\/g, '/')}/toolkit-needs-you-merge-print.cjs" <pr> --repo <owner/name> prints it.`;
 
-const USAGE = 'Usage: toolkit-needs-you-merge.cjs <pr> --repo <owner/name> [--head <full SHA>]';
-function main(args, { cwd = process.cwd(), environment = process.env, transport = transportIn(cwd, environment), stdout = process.stdout, stderr = process.stderr } = {}) {
-  const given = /^#?([1-9]\d{0,6}) --repo ([\w.-]+\/[\w.-]+)(?: --head ([0-9a-f]{40}))?$/i.exec(args.join(' '));
-  if (!given) { stderr.write(`${USAGE}\n`); return 1; }
-  const [pr, repository] = [Number(given[1]), given[2]];
-  let sha = given[3]?.toLowerCase();
-  try { sha ??= transport().request('GET', `repos/${repository}/pulls/${pr}`, undefined, { timeoutMs: READ_MS }).json?.head?.sha; } catch { /* said below */ }
-  if (!/^[0-9a-f]{40}$/.test(sha ?? '')) { stderr.write(`The head of ${repository}#${pr} could not be read from GitHub. Name it with --head <full SHA>.\n`); return 1; }
-  const app = environment.CLAUDE_CODE_REMOTE === 'true' ? 'projects' : require('./agent-host-markers.cjs').detectAgentHost(environment);
-  stdout.write(`${itemFor({ repository, pr, sha }, { cwd, environment, app, transport })}\n`);
-  return 0;
-}
-
-module.exports = Object.freeze({ HOW_IT_WAITS, READ_MS, SECTIONS, approves, asksIn, blanksIn, factsOf, headIn, isMerge, isShorter, itemFor, layout, main });
-
-if (require.main === module) process.exitCode = main(process.argv.slice(2));
+module.exports = Object.freeze({ HOW_IT_WAITS, SECTIONS, approves, asksIn, blanksIn, factsOf, headIn, isMerge, isShorter, layout });

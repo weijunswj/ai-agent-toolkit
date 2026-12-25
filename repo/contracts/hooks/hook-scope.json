@@ -168,6 +168,7 @@
     { "path": "repo/scripts/toolkit-local-bridge.cjs", "reason": "The updater: it keeps this computer's Toolkit, plugins and rules current for every harness, so its setup modules are harness-specific setup code, not hook decisions. Its own hook output is the two-harnesses item below until #1474 S5 gives Claude its own session-start entry over it." }
   ],
   "dynamic_requires": [
+    { "file": "repo/scripts/toolkit-needs-you-merge-print.cjs", "count": 1, "sites": ["require(file)"], "loads": ["repo/scripts/toolkit-claude-code-merge-wording.cjs"], "reason": "How the running app words the owner's OK for a merge, from that app's own file, found by its app id." },
     { "file": "repo/scripts/toolkit-cloud-workflows.cjs", "count": 1, "sites": ["require(file)"], "loads": ["repo/scripts/toolkit-cloud-workflows.cjs"], "reason": "Renders with the same file from the source checkout the copies are pinned to." },
     { "file": "repo/scripts/toolkit-governance-conformance.cjs", "count": 1, "sites": ["require(path.join(toolkitRoot,'skills','secure-ci-cd','scripts','install-plain-text-check.cjs'))"], "loads": ["skills/secure-ci-cd/scripts/install-plain-text-check.cjs"], "reason": "The plain-text check installer from the given Toolkit root." },
     { "file": "repo/scripts/toolkit-governance-refresh.cjs", "count": 1, "sites": ["require(workerData.module)"], "loads": ["repo/scripts/toolkit-governance-state.cjs"], "reason": "Each worker thread runs refreshMergedBinding from the module it is given: the governance state module (tests pass a stand-in)." },

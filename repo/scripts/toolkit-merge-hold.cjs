@@ -851,7 +851,7 @@ const GIT_VALUE_OPTIONS = new Set(['-C', '-c', '--git-dir', '--work-tree', '--na
 
 const MERGE_ROUTES = 'in a new chat on this computer, as a direct Projects message to the lane, or by the Merge button on GitHub';
 const NEVER_TYPE = 'Never type it yourself, start a session or script to type it, or touch Toolkit\'s user-state files.';
-const ASK_TEXT = `Ask the user to type, as plain text and not in quotes, a line that is only merge and the pull request, such as merge owner/name#N, after reading the merge summary. Approval works here in a chat the user started on this computer, a Claude Code chat the app reopened included, ${MERGE_ROUTES}. A fully named target works from any folder; merge N needs that repository's folder. A launched, forked or shell-resumed chat, or a Codex or unknown-app reconnect, records no approval. ${NEVER_TYPE} ${require('./toolkit-needs-you-merge.cjs').HOW_IT_WAITS}`;
+const ASK_TEXT = `Ask the user to type, as plain text and not in quotes, a line that is only merge and the pull request, such as merge owner/name#N, after reading the merge summary. Approval works here in a chat the user started on this computer, a Claude Code chat the app reopened included, ${MERGE_ROUTES}. A fully named target works from any folder; merge N needs that repository's folder. A launched, forked or shell-resumed chat, or a Codex or unknown-app reconnect, records no approval. ${require('./toolkit-needs-you-merge.cjs').HOW_IT_WAITS} ${NEVER_TYPE}`;
 
 class MergeHoldError extends Error {
   constructor(code) { super(code); this.name = 'MergeHoldError'; this.code = code; }

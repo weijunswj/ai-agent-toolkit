@@ -1,6 +1,6 @@
 ### Added
 
-- **One layout for a merge that waits for you:** while you are away, a merge on the **Needs you:** list has the same parts each time: what it is, how to approve it in this app, what it does, what lands, its checks, known gaps, how to undo it and your testing. Toolkit fills in what GitHub says and leaves a named blank for the rest, and a blank still on the list sends the reply back. `node repo/scripts/toolkit-needs-you-merge.cjs <pr> --repo <owner/name>` prints it. A merge you ask for in your own turn keeps its short summary.
+- **One layout for a merge that waits for you:** while you are away, a merge on the **Needs you:** list has the same parts each time: what it is, how to approve it in this app, what it does, what lands, its checks, known gaps, how to undo it and your testing. Toolkit fills in what GitHub says and leaves a named blank for the rest, and a blank still on the list sends the reply back. `node repo/scripts/toolkit-needs-you-merge-print.cjs <pr> --repo <owner/name>` prints it. A merge you ask for in your own turn keeps its short summary.
 - **A changed fact goes into an open question on purpose:** `question reword Q<n>` gives it its new words, with the same choices.
 
 ### Fixed

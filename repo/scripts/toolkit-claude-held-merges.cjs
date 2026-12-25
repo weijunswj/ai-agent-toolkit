@@ -4,7 +4,7 @@
 // (toolkit-governance-hook.cjs). Toolkit's merge card is a question, and an open question holds the whole turn. So in
 // a controller's chat the card goes up only in a turn the owner's own message opened, or within NEAR_MS of a message
 // or a card tap of theirs. In any other turn the merge is kept here and goes on the Needs you list in its set layout
-// (toolkit-needs-you-merge.cjs), the turn ends, and the owner's next turn starts with it (promptContext), at whatever
+// (toolkit-needs-you-merge-print.cjs), the turn ends, and the owner's next turn starts with it (promptContext), at whatever
 // head is newest and green then.
 //
 // The failure it prevents: a card put up in a turn a side-session event opened stayed open for hours while the owner
@@ -82,10 +82,10 @@ const LATE = 'Toolkit: this computer ran out of time checking whether the user i
 
 // The merge's item for the list, its facts read from GitHub in the time that is left, or all of it to fill in.
 function itemOf(card, input, options) {
-  const { itemFor, layout } = require('./toolkit-needs-you-merge.cjs');
+  const { approve } = require('./toolkit-claude-code-merge-wording.cjs');
   try {
-    return itemFor(card, { cwd: input.cwd, environment: options.environment || process.env, until: options.deadline, ...(options.transport ? { transport: () => options.transport } : {}) });
-  } catch { return layout(card); }
+    return require('./toolkit-needs-you-merge-print.cjs').itemFor(card, { cwd: input.cwd, environment: options.environment || process.env, approve, until: options.deadline, ...(options.transport ? { transport: () => options.transport } : {}) });
+  } catch { return require('./toolkit-needs-you-merge.cjs').layout(card, { approve }); }
 }
 
 // What to do with a merge whose card waits; `saved` false means nothing brings it back by itself. The item comes last:
