@@ -840,11 +840,11 @@ test('the setup skill routes remove toolkit to the full plan, never the app unin
 // A secret-shaped value, built at run time so none sits in this file.
 const secret = () => ['gh', 'p_', 'A1b2C3d4E5'.repeat(4)].join('');
 
-test('a plan part that fails shows its reason on one plain line, and a secret-shaped one only as the replacement', t => {
+test('a plan part that fails shows its reason on one plain line, without the secret in it', t => {
   const failing = message => ({ key: 'broken', title: 'Broken part', plan() { throw new Error(message); }, apply() { throw new Error('must not run'); } });
   const shownFor = message => removal.describePlan(new removal.ToolkitRemoval({ parts: [failing(message)] }).plan()).join('\n');
   const shown = shownFor(`token ${secret()}\nrejected`);
-  assert.match(shown, /Broken part: left alone, could not be read \(\[removed: looked like a secret\]\)/);
+  assert.match(shown, /Broken part: left alone, could not be read \(token <hidden> rejected\)/);
   assert.equal(shown.includes(secret()), false);
   assert.match(shownFor('plain\n\treason'), /Broken part: left alone, could not be read \(plain reason\)/);
 });

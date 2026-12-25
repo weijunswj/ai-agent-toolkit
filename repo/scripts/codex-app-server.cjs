@@ -20,6 +20,24 @@ function appServerCandidates(explicit = '', codexHome = '') {
   ].filter(Boolean))];
 }
 
+// The last part of what Codex wrote, in whole lines: a line cut in two could show half a password that is no longer
+// known as one.
+class LastWords {
+  static KEPT = 16384;
+  #kept = ''; #cut = false;
+  add(chunk) {
+    this.#kept += chunk;
+    if (this.#kept.length <= LastWords.KEPT) return;
+    this.#kept = this.#kept.slice(-LastWords.KEPT);
+    this.#cut = true;
+  }
+  toString() {
+    if (!this.#cut) return this.#kept.trim();
+    const line = this.#kept.indexOf('\n');
+    return line < 0 ? 'its last line is too long to show' : this.#kept.slice(line + 1).trim();
+  }
+}
+
 function terminateChildTree(child) {
   // Once Codex has ended, Windows can give its number to any other program, and taskkill would end that one. The
   // number stays Codex's until this process has seen the exit. An ended Codex's own children are out of taskkill's
@@ -48,7 +66,7 @@ function terminateChildTree(child) {
 //   Write callers leave it off: they must see Codex exit before trusting or deleting its folder.
 class AppServerRequest {
   #command; #codexHome; #request; #options;
-  #child; #reader; #stderr=''; #response; #settled=false; #answered=false; #started=false;
+  #child; #reader; #stderr=new LastWords(); #response; #settled=false; #answered=false; #started=false;
   #requestTimer=null; #shutdownTimer=null; #forceTimer=null; #pendingError=null;
   #resolve; #reject;
   constructor(command,codexHome,request,options={}) {
@@ -66,7 +84,7 @@ class AppServerRequest {
         stdio:['pipe','pipe','pipe'],windowsHide:true});
       this.#reader=readline.createInterface({input:this.#child.stdout});
       this.#requestTimer=setTimeout(()=>this.#shutdown(failure(`${this.#command} app-server ${this.#request.method} timed out`,{reason:'timeout'})),this.#options.timeoutMs||15000);
-      this.#child.stderr.on('data',chunk=>{this.#stderr=(this.#stderr+chunk).slice(-16384);});
+      this.#child.stderr.on('data',chunk=>{this.#stderr.add(chunk);});
       this.#child.stdin.on('error',error=>this.#shutdown(error));
       // A native error before the spawn event means the program never started (reason start); after it, reason process.
       this.#child.on('spawn',()=>{this.#started=true;});
@@ -74,7 +92,7 @@ class AppServerRequest {
       this.#child.on('close',code=>{
         if(this.#pendingError)this.#settle(this.#pendingError);
         else if(this.#response!==undefined)this.#settle();
-        else this.#settle(failure(`${this.#command} app-server exited ${code}: ${this.#stderr.trim()}`,this.#answered?{reason:'no-result'}:{reason:'exit',exitCode:code,hostText:this.#stderr.trim()}));
+        else this.#settle(failure(`${this.#command} app-server exited ${code}: ${this.#stderr}`,this.#answered?{reason:'no-result'}:{reason:'exit',exitCode:code,hostText:String(this.#stderr)}));
       });
       this.#reader.on('line',line=>this.#receive(line));
       this.#child.stdin.write(JSON.stringify({method:'initialize',id:1,params:{

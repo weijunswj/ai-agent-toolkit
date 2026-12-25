@@ -50,7 +50,7 @@ const path = require('node:path');
 const util = require('node:util');
 const parts = require('./toolkit-remove-parts.cjs');
 const { HOST_LABELS } = require('./agent-host-markers.cjs');
-const { SECRET_SHAPES } = require('../../skills/github-program-reconciler/scripts/programme-state.cjs');
+const { hideSecrets } = require('./toolkit-secret-words.cjs');
 
 const SCHEMA = 'toolkit.remove-plan.v1';
 const USAGE = 'Usage: node repo/scripts/toolkit-remove.cjs plan --app codex|claude-code|all [--full] [--json]\n'
@@ -78,11 +78,9 @@ function ordered(value) {
 }
 const sha = value => crypto.createHash('sha256').update(JSON.stringify(ordered(value))).digest('hex');
 
-// One plain line for the owner's screen, cut to the limit, with anything shaped like a secret (the
-// reconciler's own screen) replaced, so a part's error never repeats a token.
+// One plain line for the owner's screen, cut to the limit, so a part's error never repeats a password or token.
 function safeText(value, limit = 300) {
-  const line = String(value ?? '').replace(/[\r\n\t]+/g, ' ').trim().slice(0, limit);
-  return SECRET_SHAPES.some(([, pattern]) => pattern.test(line)) ? '[removed: looked like a secret]' : line;
+  return hideSecrets(value ?? '').replace(/[\r\n\t]+/g, ' ').trim().slice(0, limit);
 }
 
 // Owns the read of what Toolkit left on this computer and the removal of exactly that. Every

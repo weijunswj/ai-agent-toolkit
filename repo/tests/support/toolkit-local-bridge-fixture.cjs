@@ -247,7 +247,8 @@ function writeRepoToolkitFixture(repoPath, label) {
     'repo-local-backup.cjs',
     'toolkit-agent-control.cjs',
     'claude-process-launch.cjs',
-    'toolkit-staging-generations.cjs'
+    'toolkit-staging-generations.cjs',
+    'toolkit-secret-words.cjs'
   ]) {
     writeFile(path.join(repoPath, 'repo', 'scripts', name), "'use strict';\n");
   }
