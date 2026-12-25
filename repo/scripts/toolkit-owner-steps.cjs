@@ -212,26 +212,19 @@ class OwnerSteps {
 
   // Keeps a step and returns it with its number; one already kept (`kept`) is back on the list, with its newest words.
   // `held` is how programme state holds it (heldAs), or null when that is not known: then the mark goes with new words alone.
-  add({ label = null, title, step }, { kept = this.find({ label, title, step }), held = null } = {}) {
+  // `gone` are the words it gives up ([{ number, words }], with the number they stood under): it holds them as `lost` until a
+  // stop has named them (told) or it says them again. The failure this prevents: a turn end that could not stop lost them unsaid.
+  add({ label = null, title, step }, { kept = this.find({ label, title, step }), held = null, gone = [] } = {}) {
     if (step.length > TEXT_MAX) throw Object.assign(new Error('too long'), { code: 'TOO_LONG' });
     const same = kept?.step === step;
     const mark = Boolean(held ?? (same && kept.held));
-    if (same && !kept.waits && kept.own_words && mark === Boolean(kept.held)) return kept;
+    if (same && !gone.length && !kept.waits && kept.own_words && mark === Boolean(kept.held)) return kept;
     const said = same && kept.held && !isUnnamed(kept);
     const marks = { own_words: true, ...(mark ? { held: true } : {}), ...(mark && !said && (held === 'worded' || (same && kept.unsaid)) ? { unsaid: true } : {}) };
     if (!kept) return this.#files.add(() => ({ title, step, ...marks }));
-    const { waits, held: marked, unsaid, named, ...entry } = kept;
-    return this.#files.save({ ...entry, title, step, ...marks });
-  }
-
-  // Notes on a step the words it gave up ([{ number, words }], with the number they stood under), until a stop has named
-  // them (told) or it says them again. The failure this prevents: a turn end that could not stop lost them unsaid.
-  #losing(entry, gone) {
-    const was = entry.lost ?? [];
-    const lost = [...was, ...gone].filter(({ words }) => !saysAgain(entry.step, words));
-    if (!gone.length && lost.length === was.length) return entry;
-    const { lost: before, ...rest } = entry;
-    return this.#files.save({ ...rest, ...(lost.length ? { lost } : {}) });
+    const { waits, held: marked, unsaid, named, lost: before = [], ...entry } = kept;
+    const lost = [...before, ...gone].filter(({ words }) => !saysAgain(step, words));
+    return this.#files.save({ ...entry, title, step, ...marks, ...(lost.length ? { lost } : {}) });
   }
 
   // Closes a step; false when none has that number. The words that closed it stay in the chat.
@@ -280,15 +273,15 @@ class OwnerSteps {
           const words = lostWords(old, item);
           if (words !== null) gone.push({ number: old.number, words });
         }
-        if (twin) this.close(twin.number);
+        const keep = as => { const entry = this.add(item, { kept, held: as, gone }); if (twin) this.close(twin.number); return entry; };
         if (item.as && !kept?.apart) {
           // Nothing new is kept of one that is surely the held step; one that only reads so is, to be named only once.
           // But for a merge in its set layout: programme state holds its number alone, not what the owner reads there.
           if (item.as === 'sure' && !kept && !merges.isMerge(item)) continue;
-          named.add(this.#losing(this.add(item, { kept, held: item.as }), gone).number);
+          named.add(keep(item.as).number);
           continue;
         }
-        const entry = this.#losing(this.add(item, { kept, held: Array.isArray(held) ? false : null }), gone);
+        const entry = keep(Array.isArray(held) ? false : null);
         if (!known.has(entry.number) && !named.has(entry.number)) added.push(entry);
         if (item.label && item.label !== entry.number) relabelled.push({ entry, label: item.label });
         named.add(entry.number);

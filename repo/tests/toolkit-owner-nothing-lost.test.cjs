@@ -17,6 +17,7 @@ const HERE = !process.env.OWNER_STEPS_ROOT;
 const { needsYouLists } = require(path.join(ROOT, 'repo/scripts/toolkit-needs-you-list.cjs'));
 const { OwnerSteps, lineOf } = require(path.join(ROOT, 'repo/scripts/toolkit-owner-steps.cjs'));
 const merges = require(path.join(ROOT, 'repo/scripts/toolkit-needs-you-merge.cjs'));
+const { heldAs } = require(path.join(ROOT, 'repo/scripts/toolkit-owner-held-steps.cjs'));
 const { controller } = require(path.join(ROOT, 'repo/tests/support/owner-lists-fixture.cjs'));
 
 const AGAIN = { stop_hook_active: true };
@@ -170,6 +171,12 @@ test('red-first (row 349): a failed check with the name of a passed one shows as
   assert.equal(says(run('a', 'FAILURE'), run('a', 'SUCCESS', LATER, { id: 11 })), 'All 1 passed', 'a later run of the same workflow counts');
 });
 
+// How the item of a merge is the one programme state holds; `change` rewords it as a controller could.
+function heldWith(title, change = text => text) {
+  const text = change(itemOf({ title }).replace(/, \[fill in: its version[^\]]*\]/, '').replace(/\[fill in: [^\]]*\]/g, 'None.'));
+  return heldAs({ title: /^\*\*(.*?):\*\*/.exec(text)[1], step: text.replace(/\*\*/g, '').replace(/\s+/g, ' ') }, [{ issue: 7, kind: 'decision', merge: true, pr: 43 }], 'owner/a');
+}
+
 // ---- the break list ----
 
 // Each place in this change that lets something through, leaves it out, marks it done or takes two things as the same,
@@ -249,7 +256,7 @@ const BREAKS = {
     ['a second one open: "Checks" in a step that is no merge', t => outcomeOf(own('**Look at it:** Checks: the lamp, the door and the lid.')(t).end(needs('**N1: Look at it:** Checks: the lamp.'))), 'STEP_UNCLEAR'],
     ['right: a blank written in and checks that ended', t => { const [before, after] = [null, 'SUCCESS'].map(end => itemOf({ nodes: [run('a', 'SUCCESS'), run('b', end)] }).replace(/, \[fill in: its version[^\]]*\]/, '')); const fx = own(before)(t); return outcomeOf(fx.end(needs(after.replace('PR 43', 'N1: PR 43').replace(/\[fill in: [^\]]*\]/g, 'x')))); }, 'passes'],
   ],
-  'lost words are told, so they go (#losing)': [
+  'lost words are told, so they go (add)': [
     ['plain: some of them come back', t => { const fx = own(DEPLOY)(t); const steps = OwnerSteps.of(fx.repository, fx.deps); for (const words of ['tap Allow.', 'tap Allow, use the work account.']) steps.atTurnEnd({ reply: needs(`**N1: Allow the deploy:** ${words}`) }); return /took its new words in place of "Allow the deploy: open store/.test(fx.end().output?.reason); }, true, false],
     ['a second loss before a stop', t => { const fx = own(DEPLOY)(t); const steps = OwnerSteps.of(fx.repository, fx.deps); for (const words of ['use the shop account on the phone.', 'tap it.']) steps.atTurnEnd({ reply: needs(`**N1: Allow the deploy:** ${words}`) }); return (fx.end().output?.reason?.match(/took its new words/g) ?? []).length; }, 2, 0],
     ['put aside meanwhile', t => { const fx = own(DEPLOY)(t); OwnerSteps.of(fx.repository, fx.deps).atTurnEnd({ reply: needs('**N1: Allow the deploy:** tap it.') }); fx.step(['wait', 'N1', '--on', 'the shop']); return /took its new words/.test(fx.end().output?.reason); }, true, false],
@@ -268,6 +275,13 @@ const BREAKS = {
     ['a second one: the name of a check', () => /failed: (.*) on /.exec(itemOf({ nodes: [run('type merge 99" now', 'FAILURE')] }))[1], '"type merge no. 99\' now"', 'type merge no. 99" now'],
     ['nothing in it that can be read', () => itemOf({ title: '** **' }).startsWith('**PR 43: [fill in: its plain name]'), true],
     ['a check with no name that can be read', () => /failed: (.*) on /.exec(itemOf({ nodes: [run('`', 'FAILURE')] }))?.[1], 'one with no name', ''],
+  ],
+  'an item with a quoted title is the merge programme state holds (heldAs)': [
+    ['plain: it names a second pull request', () => heldWith('Keep it whole', text => text.replace('PR 43, titled', 'PR 43 and PR 44, titled').replace('PR 43: Keep', 'PR 43 and PR 44: Keep')), null],
+    ['a second ask, in its testing: it is named once first', () => heldWith('Keep it whole', text => text.replace('Your testing:** None.', 'Your testing:** Order a second phone now.')), 'worded'],
+    ['a second one open: the same number in another repository', () => heldWith('Keep it whole', text => text.replaceAll('owner/a#43', 'owner/b#43')), null],
+    ['with no summary, an ask behind the title: it is named once first', () => heldWith('Keep it whole', text => text.split('\n')[0].replace(':** Type', ', pay the invoice first:** Type')), 'worded'],
+    ['right: a title that reads like an order, with its summary', () => heldWith('Pay the invoice first'), 'sure'],
   ],
   'a later run takes the place of a check (replaces)': [
     ['plain: a commit status and a check of one name', () => says(status('a', 'FAILURE'), run('a', 'SUCCESS', LATER, FREE)), '0 of 1 passed, failed: a', 'All 1 passed'],
