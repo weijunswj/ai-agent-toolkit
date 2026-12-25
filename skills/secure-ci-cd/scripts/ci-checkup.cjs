@@ -24,7 +24,9 @@
 //     "budgets": { "job_seconds": 600, "unsharded_test_job_seconds": 600 },
 //     "concurrent_jobs": 20,
 //     "ignore": [ { "check": "scripts.untested", "path": "tools/once.sh", "reason": "..." } ] }
-// Every ignore entry needs a reason; a path ending in "/" covers the whole folder.
+// Every ignore entry needs a reason; a path ending in "/" covers the whole folder. For speed.shards an
+// entry may name one "job" ("<workflow> / <job>", as the report prints it) and "up_to_seconds", the longest
+// measured time its reason holds for: a slower job shows again.
 
 const childProcess = require('node:child_process');
 const fs = require('node:fs');
@@ -217,6 +219,9 @@ function loadSettings(root) {
     if (!CHECKS[entry.check]) errors.push(`ignore[${index}].check must be one of ${Object.keys(CHECKS).join(', ')}`);
     if (typeof entry.path !== 'string' || !entry.path.trim()) errors.push(`ignore[${index}].path must be a repository path`);
     if (typeof entry.reason !== 'string' || entry.reason.trim().length < MIN_REASON) errors.push(`ignore[${index}] needs a reason of at least ${MIN_REASON} characters`);
+    if ((entry.job !== undefined || entry.up_to_seconds !== undefined) && entry.check !== 'speed.shards') errors.push(`ignore[${index}].job and up_to_seconds go with speed.shards only`);
+    if (entry.job !== undefined && (typeof entry.job !== 'string' || !entry.job.trim())) errors.push(`ignore[${index}].job must be a job name as the report prints it`);
+    if (entry.up_to_seconds !== undefined && (!Number.isFinite(entry.up_to_seconds) || entry.up_to_seconds <= 0)) errors.push(`ignore[${index}].up_to_seconds must be a positive number of seconds`);
   });
   if (errors.length) throw new UsageError(`${SETTINGS_REL} refused: ${errors.join('; ')}`);
   return { present: true, status_doc: data.status_doc ? norm(data.status_doc) : null, budgets: budgets || {}, concurrent_jobs: data.concurrent_jobs || DEFAULT_CONCURRENT_JOBS, ignore };
@@ -1316,7 +1321,8 @@ function relevant(entry, changed) {
 
 function ignoredBy(entry, ignore) {
   const rel = entry.path.replace(/:\d+$/, '');
-  return ignore.find((rule) => rule.check === entry.check && (rule.path.endsWith('/') ? `${rel}/`.startsWith(rule.path) : rule.path === rel));
+  return ignore.find((rule) => rule.check === entry.check && (rule.path.endsWith('/') ? `${rel}/`.startsWith(rule.path) : rule.path === rel)
+    && (rule.job === undefined || rule.job === entry.facts.job) && (rule.up_to_seconds === undefined || entry.facts.seconds <= rule.up_to_seconds));
 }
 
 function checkup(root, options = {}) {
@@ -1351,7 +1357,10 @@ function checkup(root, options = {}) {
   ];
   const ignored = items.filter((entry) => ignoredBy(entry, settings.ignore));
   items = items.filter((entry) => !ignoredBy(entry, settings.ignore));
-  const unusedIgnores = settings.ignore.filter((rule) => !ignored.some((entry) => ignoredBy(entry, [rule])));
+  // An entry for one job is still needed while that job runs unsharded, in a week it was quick or its times were not read.
+  const jobStays = (rule) => rule.job !== undefined && workflows.some((workflow) => (rule.path.endsWith('/') ? workflow.rel.startsWith(rule.path) : workflow.rel === rule.path)
+    && workflow.jobs.some((job) => !job.matrix && [job.id, job.name].some((name) => name && `${rule.job} / `.startsWith(`${workflow.name || path.posix.basename(workflow.rel)} / ${name} / `))));
+  const unusedIgnores = settings.ignore.filter((rule) => !jobStays(rule) && !ignored.some((entry) => ignoredBy(entry, [rule])));
   let changed = null;
   if (opts.base) {
     changed = changedPaths(root, opts.base, tools);

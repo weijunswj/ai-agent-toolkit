@@ -19,8 +19,10 @@
 // the run and, when the shards are out of balance, files moved between the named shards (the rest
 // shard keeps every file no named shard lists). --open-pr does the same on a new branch from
 // origin/main in a temporary worktree, pushes it and opens a pull request; with no trigger crossed
-// it opens nothing. While an earlier refresh pull request is open it opens no second one, and one
-// open for over 7 days fails the run naming it: merge or close it.
+// it opens nothing. While an earlier refresh pull request is open it opens no second one, with one
+// exception: its own that GitHub says conflicts with main is closed with a comment and replaced by a
+// fresh one from current main (shard-timing-pulls.cjs says which it may close). Any other is left alone
+// and named with its reason, and one open for over 7 days fails the run naming it: merge or close it.
 // --warn-if-due is the report for a run without the governance App, where the App is optional: when
 // a refresh trigger crossed it stays green and writes a GitHub warning annotation with the owner's step.
 
@@ -30,6 +32,7 @@ const path = require('node:path');
 const { randomBytes } = require('node:crypto');
 const { spawnSync } = require('node:child_process');
 const shards = require('./ci-test-shards.cjs');
+const { REFRESH_BRANCH_PREFIX, ShardTimingPulls, TITLE } = require('./shard-timing-pulls.cjs');
 const { SETTING_NAMES, remoteGroupRefusal } = require('./toolkit-push-destinations.cjs');
 
 const WORKFLOW_FILE = 'toolkit-tests.yml';
@@ -218,10 +221,11 @@ function downloadSummaries(root, runId) {
   }
 }
 
-function prBody(run, plan) {
+function prBody(run, plan, replaced = []) {
   return [
     `Refreshes the measured test times in \`${shards.MANIFEST_REL}\` from the test summaries of ${WORKFLOW_NAME} run ${run.databaseId} on ${BRANCH} (${run.headSha.slice(0, 7)}).`,
     '',
+    ...(replaced.length ? [`Replaces ${numbers(replaced)}, which could no longer merge.`, ''] : []),
     'Triggers crossed:',
     ...plan.findings.map((finding) => `- ${finding}`),
     '',
@@ -236,13 +240,7 @@ function prBody(run, plan) {
   ].join('\n');
 }
 
-// The open pull requests a previous refresh made (branch toolkit/shard-timings-<sha>): while one is
-// open, a scheduled run opens no second one.
-const REFRESH_BRANCH_PREFIX = 'toolkit/shard-timings-';
-function openRefreshPrs(root) {
-  const open = JSON.parse(command('gh', ['pr', 'list', '--state', 'open', '--base', BRANCH, '--limit', '100', '--json', 'number,headRefName,createdAt'], { cwd: root }));
-  return open.filter(pr => typeof pr.headRefName === 'string' && pr.headRefName.startsWith(REFRESH_BRANCH_PREFIX));
-}
+const numbers = pulls => pulls.map(pull => `#${pull.number}`).join(', ');
 
 // On GitHub the workflow reads runs with its built-in token and publishes with the governance App's
 // token, given as TOOLKIT_SHARD_PUBLISH_TOKEN. The push and the pull request then use that token, the
@@ -259,15 +257,54 @@ function publishEnv(env = process.env) {
   return out;
 }
 
-function openPr(root, run, out) {
-  const branch = `toolkit/shard-timings-${run.headSha.slice(0, 7)}`;
-  if (command('git', ['ls-remote', '--heads', 'origin', branch], { cwd: root }).trim()) {
-    out.write(`Branch ${branch} already exists on origin; no new pull request.\n`);
+// The refresh pull requests on GitHub, read with the plain sign-in and closed with the publishing one.
+// An App's token cannot ask who it is, so the workflow passes the App's name (APP_SLUG).
+function timingPulls(root, { env = process.env, wait = seconds => Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, seconds * 1000) } = {}) {
+  const publishing = publishEnv(env);
+  const gh = (args, { write = false } = {}) => command('gh', args, { cwd: root, maxBuffer: 256 * 1024 * 1024, ...(write && publishing ? { env: publishing } : {}) });
+  const account = () => {
+    if (publishing) return env.APP_SLUG ? `${env.APP_SLUG}[bot]` : null;
+    return gh(['api', 'user', '--jq', '.login']).trim();
+  };
+  return new ShardTimingPulls({ gh, account, wait, base: BRANCH, file: shards.MANIFEST_REL });
+}
+
+// The branch for a new refresh; `branch` is null when this run's measurements already had their pull
+// request (on `newest`). Old branches stay, so the same run takes the next free number: when it replaces
+// a pull request, or when its newest branch never got one (a run that failed after publishing it).
+function freshBranch(root, run, pulls, replaced) {
+  const name = `${REFRESH_BRANCH_PREFIX}${run.headSha.slice(0, 7)}`;
+  const taken = command('git', ['ls-remote', '--heads', 'origin', `refs/heads/${name}*`], { cwd: root }).split(/\r?\n/)
+    .map(line => line.split('\trefs/heads/')[1]).filter(Boolean)
+    .map(branch => (branch === name ? 1 : Number(/^-([1-9][0-9]*)$/.exec(branch.slice(name.length))?.[1] || 0)));
+  const last = Math.max(0, ...taken);
+  if (!last) return { branch: name };
+  const newest = last === 1 ? name : `${name}-${last}`;
+  if (!replaced.length && pulls.hadPull(newest)) return { branch: null, newest };
+  return { branch: `${name}-${last + 1}` };
+}
+
+// Opens one refresh pull request from current main. `replaced` are the run's own open ones that conflict:
+// they are closed only once the fresh branch is on GitHub, right before the fresh one opens.
+function openPr(root, run, out, { pulls = timingPulls(root), replaced = [] } = {}) {
+  const { branch, newest } = freshBranch(root, run, pulls, replaced);
+  if (!branch) {
+    out.write(`Branch ${newest} already had its pull request; no new pull request.\n`);
     return 0;
   }
   const fetchRef = `refs/toolkit/fetch/${process.pid}-${randomBytes(12).toString('hex')}`;
   let parent;
   let tree;
+  const drop = () => {
+    command('git', ['worktree', 'remove', '--force', tree], { cwd: root });
+    command('git', ['branch', '-D', branch], { cwd: root });
+  };
+  const moved = () => {
+    if (pulls.still(replaced)) return false;
+    out.write('The open shard timing pull requests changed while this run worked, so it changed nothing; the next run looks again.\n');
+    drop();
+    return true;
+  };
   try {
     command('git', ['fetch', '--quiet', '--no-tags', 'origin', `${BRANCH}:${fetchRef}`], { cwd: root });
     const fetchedCommit = command('git', ['rev-parse', `${fetchRef}^{commit}`], { cwd: root }).trim();
@@ -278,9 +315,13 @@ function openPr(root, run, out) {
     const plan = planRefresh(shards.loadManifest(tree), discovered, timingsFromSummaries(downloadSummaries(root, run.databaseId), discovered));
     for (const finding of plan.findings) out.write(`- ${finding}\n`);
     if (!plan.refresh) {
+      if (replaced.length && moved()) return 0;
+      drop();
+      for (const { number } of replaced) {
+        pulls.close(number, `No fresh one opens, because the shards on current ${BRANCH} need no refresh now.`);
+        out.write(`Closed #${number}: it conflicted with ${BRANCH}.\n`);
+      }
       out.write(`No refresh trigger crossed on origin/${BRANCH}; no pull request.\n`);
-      command('git', ['worktree', 'remove', '--force', tree], { cwd: root });
-      command('git', ['branch', '-D', branch], { cwd: root });
       return 0;
     }
     fs.writeFileSync(path.join(tree, ...shards.MANIFEST_REL.split('/')), manifestText(plan.manifest));
@@ -290,9 +331,20 @@ function openPr(root, run, out) {
     const publish = { cwd: tree, ...(env ? { env } : {}) };
     const group = remoteGroupRefusal(command('git', SETTING_NAMES, publish).split(/\r?\n/));
     if (group) throw new Error(`${group.stopped} Next: ${group.next}`);
+    if (moved()) return 0;
     command('git', ['push', '--quiet', '-u', 'origin', branch], publish);
-    const url = command('gh', ['pr', 'create', '--base', BRANCH, '--head', branch, '--title', 'Refresh test shard timings', '--body', prBody(run, plan)], publish).trim();
-    out.write(`Opened ${url}\n`);
+    const closed = [];
+    try {
+      for (const pull of replaced) {
+        pulls.close(pull.number, `A fresh one from current ${BRANCH} opens next, from branch \`${branch}\`.`);
+        closed.push(pull);
+        out.write(`Closed #${pull.number}: it conflicted with ${BRANCH}.\n`);
+      }
+      const url = command('gh', ['pr', 'create', '--base', BRANCH, '--head', branch, '--title', TITLE, '--body', prBody(run, plan, replaced)], publish).trim();
+      out.write(`Opened ${url}\n`);
+    } catch (error) {
+      throw new Error(`${closed.length ? `${numbers(closed)} closed, but the` : 'the'} fresh pull request from branch ${branch} is not known to be open (${error.message}). The next run checks, and opens one if it is missing.`);
+    }
     command('git', ['worktree', 'remove', '--force', tree], { cwd: root });
     return 0;
   } finally {
@@ -306,7 +358,7 @@ function openPr(root, run, out) {
   }
 }
 
-function main(argv = process.argv.slice(2), { root = shards.ROOT, out = process.stdout, err = process.stderr, readRun = latestGreenRun, readSummaries = downloadSummaries, publish = openPr, findOpen = openRefreshPrs, now = Date.now() } = {}) {
+function main(argv = process.argv.slice(2), { root = shards.ROOT, out = process.stdout, err = process.stderr, readRun = latestGreenRun, readSummaries = downloadSummaries, publish = openPr, wait, pullsFor = timingPulls, now = Date.now() } = {}) {
   let options;
   try {
     options = parseArgs(argv);
@@ -322,17 +374,19 @@ function main(argv = process.argv.slice(2), { root = shards.ROOT, out = process.
     out.write(`${WORKFLOW_NAME} run ${run.databaseId} on ${run.headBranch} (${run.headSha.slice(0, 7)})\n`);
     if (options.openPr) {
       if (run.headBranch !== BRANCH) throw new Error(`--open-pr reads ${BRANCH} runs only`);
-      const open = findOpen(root);
-      if (open.length) {
-        out.write(`A shard timing pull request is already open (#${open.map(pr => pr.number).join(', #')}); no new pull request.\n`);
-        const stale = open.filter(pr => now - Date.parse(pr.createdAt || '') > STALE_PR_DAYS * 86400000);
+      const pulls = pullsFor(root, { wait });
+      const open = pulls.open().map(pull => pulls.look(pull));
+      if (open.some(pull => pull.verdict !== 'conflict')) {
+        out.write(`A shard timing pull request is already open (${numbers(open)}); no new pull request.\n`);
+        for (const pull of open) out.write(`- #${pull.number} ${pull.verdict === 'left' ? 'left alone' : 'unchanged'}: ${pull.why}.\n`);
+        const stale = open.filter(pull => now - Date.parse(pull.createdAt || '') > STALE_PR_DAYS * 86400000);
         if (stale.length) {
-          err.write(`Shard timing pull request${stale.length > 1 ? 's' : ''} open over ${STALE_PR_DAYS} days: ${stale.map(pr => `#${pr.number} (open since ${String(pr.createdAt).slice(0, 10)})`).join(', ')}. Owner or controller: merge or close ${stale.length > 1 ? 'them' : 'it'}; the next run then opens a fresh refresh.\n`);
+          err.write(`Shard timing pull request${stale.length > 1 ? 's' : ''} open over ${STALE_PR_DAYS} days: ${stale.map(pull => `#${pull.number} (open since ${String(pull.createdAt).slice(0, 10)})`).join(', ')}. Owner or controller: merge or close ${stale.length > 1 ? 'them' : 'it'}; the next run then opens a fresh refresh.\n`);
           return 1;
         }
         return 0;
       }
-      return publish(root, run, out);
+      return publish(root, run, out, { pulls, replaced: open });
     }
     const discovered = shards.discoverTestFiles(root);
     const plan = planRefresh(shards.loadManifest(root), discovered, timingsFromSummaries(readSummaries(root, run.databaseId), discovered));

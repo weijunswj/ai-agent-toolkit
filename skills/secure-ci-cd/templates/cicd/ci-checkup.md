@@ -49,7 +49,7 @@ An optional `.github/ci-checkup.json` in the repository:
 - `status_doc` names the status document when it is not at the default path.
 - `budgets` are seconds. Without `job_seconds` the report notes that no budget is declared. The 600-second (10-minute) unsharded test job value is a starting point, not a measurement: it is both the limit for `speed.shards` and the time each suggested shard aims for; set the repository's own once job times are measured.
 - `concurrent_jobs` is the account's cap on jobs running at once on GitHub-hosted runners (Free 20, the default; Pro 40; Team 60). With a `gh` login, a recent green run that started more than half of it is raised.
-- Every `ignore` needs a known `check` and a reason of at least 12 characters; a `path` ending in `/` covers a folder. An ignore that matches nothing is reported so it can be removed. Add one only when the owner agrees the item is not a gap.
+- Every `ignore` needs a known `check` and a reason of at least 12 characters; a `path` ending in `/` covers a folder. A `speed.shards` ignore covers every job of that workflow file unless it names one `job` (as the report prints it, such as `CI / Test`); `up_to_seconds` is the longest measured time its reason holds for, so a slower job shows again. An ignore that matches nothing is reported so it can be removed. Add one only when the owner agrees the item is not a gap.
 
 ## Judge, Then Fix
 
