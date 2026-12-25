@@ -582,6 +582,8 @@ const TIES = [
   ['posix', saved('docs/ssh.md', 'git status'), '', ''],
   ['posix', saved('a.txt', 'cd sub; git status'), '', ''],
   // A place spelled in pieces is read by what it spells.
+  ['posix', `cat > a.txt <<'EOF'\n${PUSH}\nEOF\ncat > .hu$'s'ky/x <<'EOF'\n${PUSH}\nEOF\ngit commit -m x`, 'b', 'b'],
+  ['posix', `cat > conf/.GIT$'C'ONFIG <<'EOF'\n${PUSH}\nEOF\ngit status`, 'b', 'b'],
   ['posix', `cat > .g$'i't/config <<'EOF'\n${PUSH}\nEOF\ngit status`, 'b', 'b'],
   ['posix', `cat > .g\\\nit/config <<'EOF'\n${PUSH}\nEOF\ngit status`, 'b', 'b'],
   ['posix', `A=.git; cat > "$A"/hooks/pre-commit <<'EOF'\n${PUSH}\nEOF\ngit commit -m x`, 'b', 'b'],

@@ -56,6 +56,10 @@ test('from the managed checkout, a wildcard in quotes that may open a saved user
   ['.x', "Get-Content '../../us*' | Select-Object -First 5"], ['.x', "Set-Location '../../us*'; Get-Content x"],
   ['.x', "git log -1; Get-Content '../../us*/*'"], ['.x', 'Get-Content "../../us*/*"'],
   ['.x', "node x.cjs --from='../../us*/*'"], ['..', "node x.cjs --from='../us*/*'"],
+  // A folder on the way that cannot be read, a second wildcard behind a harmless one, and a set in every name.
+  ['.x', "Get-Content '{home}/missing/../.ai*/us*/*'"], ['.x', "Get-Content '../../missing/../us*/*'"], ['.x', "Get-Content 'x*','repo/*','../../us*/*'"],
+  ['.x', "Get-Content 'C:../../us*/*'"], ['.x', "Get-Content '../../[tu]se[r]*[!x]state/*'"],
+  ['.x', "Get-Content '\\\\?\\C:\\Users\\*\\.ai*\\us*\\*'"], ['.x', "Get-Content '\\\\.\\C:\\Users\\*\\.ai*\\us*\\*'"], ['.x', "Get-Content 'FileSystem::\\\\?\\C:\\Users\\*\\*\\*'"],
   ['.x', "Get-ChildItem -Recurse '../../../.ai*'"], ['..', "Get-ChildItem -Recurse 'repo*'"],
   ['.x', "Get-Content '\\\\localhost\\c$\\Users\\*\\.ai*\\us*\\*'"], ['.x', "Get-Content '//?/C:/Users/*/.ai*/us*/*'"],
 ]));
