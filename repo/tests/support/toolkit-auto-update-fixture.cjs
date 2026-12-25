@@ -77,7 +77,7 @@ function staleManagedCheckout(root) {
   git(seed, ['init', '-b', 'main']);
   git(seed, ['config', 'user.email', 'test@example.invalid']);
   git(seed, ['config', 'user.name', 'Test']);
-  for (const dir of ['repo/scripts', 'repo/contracts', '.claude-plugin']) {
+  for (const dir of ['repo/scripts', 'repo/contracts', '.claude-plugin', 'skills/secure-ci-cd/scripts']) {
     fs.cpSync(path.join(repoRoot, dir), path.join(seed, dir), { recursive: true });
   }
   fs.mkdirSync(path.join(seed, 'skills', 'fixture-skill'), { recursive: true });

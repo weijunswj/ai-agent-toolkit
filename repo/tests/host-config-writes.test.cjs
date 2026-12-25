@@ -431,10 +431,11 @@ test('a probe module-load crash is not verified and keeps the written config byt
   const replacementBytes = Buffer.from('# replacement kept after probe crash\n');
   const backup = createCodexConfigBackup(f.configPath, { snapshot, replacementBytes });
   writeRegularFileAtomically(f.configPath, replacementBytes, snapshot.mode);
-  const scripts = path.join(f.root, 'scripts');
-  fs.mkdirSync(scripts);
-  for (const file of ['codex-config-load-check.cjs', 'codex-delegation-backup.cjs', 'codex-delegation-common.cjs']) {
-    fs.copyFileSync(path.join(__dirname, '../scripts', file), path.join(scripts, file));
+  const scripts = path.join(f.root, 'repo', 'scripts');
+  for (const file of ['repo/scripts/codex-config-load-check.cjs', 'repo/scripts/codex-delegation-backup.cjs', 'repo/scripts/codex-delegation-common.cjs',
+    'repo/scripts/toolkit-secret-words.cjs', 'skills/secure-ci-cd/scripts/secret-patterns.cjs']) {
+    fs.mkdirSync(path.dirname(path.join(f.root, file)), { recursive: true });
+    fs.copyFileSync(path.join(__dirname, '../..', file), path.join(f.root, file));
   }
   fs.writeFileSync(path.join(scripts, 'codex-app-server.cjs'), 'throw new Error("TOML module-load failure");\n');
   const Check = require(path.join(scripts, 'codex-config-load-check.cjs')).CodexConfigLoadCheck;
