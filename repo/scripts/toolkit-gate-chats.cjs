@@ -42,7 +42,11 @@
 // be read is refused (a verdict is the effect that boards trains), and so is a G2 verdict when the check
 // cannot run at all, or one whose body it cannot read (toolkit-gate-route.cjs).
 //
-// Accepted gaps, written down as the hook design playbook asks: the tie is written before the call
+// A push that a line only spells out in text it saves or prints is no push, unless something in the line may
+// run that text (toolkit-plain-reads.cjs runsNoText).
+//
+// Accepted gaps, written down as the hook design playbook asks: a file saved with a push in it and run by a
+// later call is not seen, as any script's push is not; the tie is written before the call
 // runs, so a push another check refuses still ties the chat to that branch; a shell can write the
 // user-state folder, so this stops slips, not an attacker; a chat started before its record existed
 // ties at its first effect; a chat idle for 30 days loses its record, so it or another chat may then

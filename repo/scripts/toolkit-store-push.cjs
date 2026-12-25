@@ -1,0 +1,112 @@
+'use strict';
+
+// What a failed fetch or push of the evidence store means, and how long one store command keeps
+// trying. toolkit-store.cjs asks both; nothing here runs Git or changes anything.
+
+const { scanText } = require('../../skills/secure-ci-cd/scripts/secret-patterns.cjs');
+
+// The branch moved after it was read: read it again and try again. The whole reason must match, since a
+// rule's own words can start the same way.
+const MOVED = /^(?:fetch first|non-fast-forward|incorrect old value provided|cannot lock ref '[^']+': is at [0-9a-f]+ but expected [0-9a-f]+)$/i;
+// A rejection that names a fault of the store's own and no rule. Some of these are also its words for a
+// lost race. A branch lock is one, except where a branch of a clashing name is in the way for good.
+const FAULT = /^(?:(?:(?:an? )?(?:unknown|unexpected|internal|server|internal server) )?(?:error|failure)|fatal error in commit_refs|failed to (?:update ref|lock|write)|transaction failed to start|missing necessary objects|unpacker error|(?:object )?unpack(?:ing)? failed|index-pack (?:failed|abnormal exit)|unable to (?:migrate|create|write) .*|cannot lock ref(?: '[^']+')?(?::(?!.*exists; cannot create).*)?|.*\b(?:timed? ?out|deadline exceeded|temporar(?:y|ily)|try again|unavailable|(?:server|service) is (?:too )?busy)\b.*)$/i;
+// Trying again never helps these. The words are ours, since Git's own line names the address, which
+// can hold a sign-in.
+const REFUSALS = Object.freeze([
+  [/\barchived\b.*\bread-only\b/i, 'the store is archived, so it is read-only'],
+  [/Permission to \S+ denied|returned error: 403|key you are authenticating with has been marked as read.only/i, 'this account has no permission there'],
+  [/Authentication failed|returned error: 401|Permission denied \(publickey/i, 'Git could not sign in'],
+  [/Repository not found|returned error: 404/i, 'the store was not found with this sign-in'],
+  [/Host key verification failed/i, 'the ssh host key check failed'],
+  [/returned error: 413/i, 'the push is larger than the store takes'],
+  // Any other answer that the request itself is wrong; 408 and 429 ask for a later try.
+  [/returned error: 4(?!08|29)\d\d/i, 'the store turned the request down'],
+]);
+const RATE_LIMIT = /rate limit|too many requests|abuse detection/i;
+// The line to the store broke or never opened. A certificate Git does not trust is not one of these.
+const UNREACHABLE = new RegExp([
+  'could not resolve|temporary failure in name resolution|resolving timed out|network is (?:unreachable|down)|no route to host',
+  '(?:connection|operation|request) (?:was |has )?(?:timed out|reset|refused|aborted|closed|died)|connection time(?:d )?out|timeout was reached|operation too slow',
+  'failed to connect|couldn\'t connect|(?:recv|send) failure|caused connection abort|empty reply from server|transfer closed with',
+  'SSL_ERROR_SYSCALL|unexpected eof while reading|SSL/TLS connection failed|failed to receive handshake|server closed abruptly|connection was non-properly terminated|unexpected length was received|error in the (?:pull|push) function|CRYPT_E_REVOCATION_OFFLINE',
+  'HTTP/?2 (?:stream|framing)|RPC failed|early EOF|hung up (?:unexpectedly|upon initial contact)|unexpected disconnect|returned error: (?:408|429|5\\d\\d)',
+].join('|'), 'i');
+// This computer had no room to run the step, which passes when its other work does.
+const STRAINED = /out of memory|cannot allocate memory|malloc failed|cannot (?:fork|spawn)\b.*(?:temporarily unavailable|not enough|memory)|not enough (?:memory|storage|quota)|insufficient system resources|paging file is too small|could not be run \((?:EAGAIN|ENOMEM)\)/i;
+
+// Git's words, safe to print: one line, no address, and nothing the secret scan flags.
+function plain(text) {
+  const line = String(text).replace(/[\0-\x1f\x7f]+/g, ' ').replace(/[a-z][a-z0-9+.-]*:\/\/\S+|\S+:\S+@\S+/gi, '<address>').replace(/\s+/g, ' ').trim();
+  return scanText(line).length ? 'its words are left out: they may hold a secret' : line.slice(0, 200);
+}
+
+// Why Git says a step failed, safe to print, or '' when it gave no reason. `folder`, the checkout's own
+// path, is left out.
+function gitSaid(err, folder = null) {
+  const lines = String(err).split(/\r?\n/);
+  const line = lines.filter(text => /^(?:fatal|error):/.test(text)).pop() || lines.filter(text => text.trim()).pop() || '';
+  const near = folder ? [folder, folder.replace(/\\/g, '/')].reduce((text, name) => text.split(name).join('<checkout>'), line) : line;
+  return plain(near).replace(/\.$/, '');
+}
+
+// Reads one failed fetch or push ({ out, err, timedOut }) as { kind, reason, doubt }:
+//   moved        another writer got in first;
+//   unreachable  the network, a time-out or a busy server: trying again can fix it;
+//   strained     this computer was out of memory or processes: trying again can fix it;
+//   faulty       the store named a fault of its own: trying again can fix it;
+//   refused      trying again cannot fix it;
+//   unsure       anything else, tried again only a few times.
+// `doubt` says a push may have landed all the same, so only a read of the store can tell.
+function readFailure({ out = '', err = '', timedOut = false }) {
+  if (timedOut) return { kind: 'unreachable', reason: 'it took too long', doubt: true };
+  const text = `${out}\n${err}`;
+  // The line `git push --porcelain` prints for the branch: `!<tab>from:to<tab>[rejected] (why)`.
+  const reasons = [...out.matchAll(/^!\t[^\t\n]*\t\[(?:rejected|remote rejected)\] \((.*)\)\s*$/gm)].map(match => match[1].trim());
+  if (reasons.length) {
+    if (reasons.every(why => MOVED.test(why))) return { kind: 'moved', reason: 'the store moved', doubt: false };
+    const why = reasons.find(reason => !MOVED.test(reason) && !FAULT.test(reason));
+    if (!why) return { kind: 'faulty', reason: plain(reasons.find(reason => !MOVED.test(reason))), doubt: true };
+    // The store's own lines say which rule refused it.
+    const said = err.split(/\r?\n/).map(line => /^remote:\s+((?:error:|-) .+)$/.exec(line)).filter(Boolean).slice(0, 3).map(match => plain(match[1]));
+    return { kind: 'refused', reason: [plain(why), ...said].join('; '), doubt: false };
+  }
+  if (RATE_LIMIT.test(text)) return { kind: 'unreachable', reason: 'too many requests', doubt: true };
+  const refusal = REFUSALS.find(([shape]) => shape.test(text));
+  if (refusal) return { kind: 'refused', reason: refusal[1], doubt: false };
+  // Not the lines the store's own computer wrote.
+  if (STRAINED.test(text.replace(/^remote:.*$/gm, ''))) return { kind: 'strained', reason: 'this computer was out of memory or processes', doubt: true };
+  if (UNREACHABLE.test(text)) return { kind: 'unreachable', reason: 'the network failed', doubt: true };
+  // The line ended before the store said what became of the push.
+  if (/^!\t[^\t\n]*\t\[remote failure\]/m.test(out)) return { kind: 'unreachable', reason: 'the store did not say how the push ended', doubt: true };
+  return { kind: 'unsure', reason: gitSaid(err) || 'Git gave no reason', doubt: true };
+}
+
+// One store command's time. It counts from the command's start on a clock no clock change moves, so
+// the wait for another store command in the same checkout and every try share it.
+class StoreBudget {
+  #clock; #sleep; #random; #start; #limitMs;
+
+  constructor({ limitMs, clock, sleep, random }) {
+    this.#clock = clock; this.#sleep = sleep; this.#random = random; this.#limitMs = limitMs; this.#start = clock();
+  }
+
+  get minutes() { return Math.max(1, Math.round((this.#clock() - this.#start) / 60000)); }
+
+  get left() { return this.#limitMs - (this.#clock() - this.#start); }
+
+  // The time one network call may take: never past the budget by more than a minute, and never less
+  // than a minute, so a call that starts late can still finish on a busy computer.
+  network(mostMs) { return Math.round(Math.max(60000, Math.min(mostMs, this.left))); }
+
+  // A random wait that grows with each try, so writers that lost together do not meet again. False,
+  // without waiting, when the time would run out first.
+  wait(tries, mostMs = 8000) {
+    const ms = Math.round(200 + this.#random() * Math.min(mostMs, 1000 * 2 ** Math.min(tries - 1, 10)));
+    if (ms >= this.left) return false;
+    this.#sleep(ms);
+    return true;
+  }
+}
+
+module.exports = Object.freeze({ StoreBudget, gitSaid, readFailure });

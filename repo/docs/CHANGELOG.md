@@ -1,5 +1,28 @@
 # Toolkit Changelog
 
+## 3.350.4
+
+### Fixed
+
+- **Plain reads of Toolkit's managed checkout run:** a Bash command made only of listed reading programs (`ls`, `cat`, `head`, `grep`, `sed -n 1,9p`, `git log` and the like) may use a wildcard in a file name, a search filter and values it sets itself. Every file it names or a wildcard matches has to be inside the checkout and be no link, key, token or `.env`; a search of a whole folder still reads every file in it, as before. A write, any program not on the list, and any PowerShell or Codex line is refused as before.
+- **A move to a folder the same line spells out is followed:** in Bash, `S=/work; cd "$S/sub" && ls *.md` runs from a folder outside Toolkit's own. A folder the line does not spell out, or a folder or word that leads to Toolkit's folder, through a link too, is refused as before.
+- **A search for a word in a hook script runs:** in Bash, `grep -n "require(" <hook script>` was taken for feeding the hook. It runs when every command in the line only prints or searches; text handed to node, a shell or a file is refused as before.
+- **A push written in a sample file no longer ties a builder chat to that branch:** the gate chat check read a here-document saved with `cat > sample.txt` as a real push, and then refused the chat's own push. Text a line only saves or prints is no push now. A line that may also run the text (a shell, `node`, a git hook) still counts.
+
+## 3.350.3
+
+### Fixed
+
+- **Saves to the evidence store land while many chats write to it:** a save gave up after four tries in about 14 seconds. It now keeps trying, with random waits, for up to 5 minutes. Each try is also much shorter: the merge no longer goes through the checkout, and files already scanned are not scanned again.
+- **A save that runs out of time says so:** it gives the number of tries and why they failed, and says that the commit is kept and that the same command run again carries on. A refusal that trying again cannot fix, such as no permission or a rule on the store's branch, stops at once with its own reason.
+- **Only what was checked is sent:** a commit made in the store checkout while a save ran could be pushed without the secret scan, and so could commits Git failed to list. A push now names the exact commit that was checked, and a list that cannot be read stops the save.
+- **Two saves from one store checkout take turns:** at the same moment, one of them used to stop with a wrong reason. A save that was cut off half way goes on when it is run again, and one whose files are already in the store says so instead of failing. A wrong clock never makes one save take the turn of another that still runs.
+- **A move or a branch merge carries on too:** run again after it could not be sent, `merge-branch` said there was nothing to merge although the store did not have the branch, and `move` said its source did not exist. Both now send what they kept, or say that the store already has it. A move cut off before its commit goes on as well.
+- **A change the store took is not called failed:** when only the check afterwards could not finish, the line says that the commit was sent and which check is missing. The same holds for a deleted branch.
+- **Faults that pass are tried again:** a fault GitHub names on its own side, a Windows connection that was cut off, an empty answer, and a computer out of memory no longer end a save at once or within seconds.
+- **A merge that fails names why:** out of time or Git's own reason, instead of always blaming the Git version, and for a folder that was split in halves, the way out.
+- **A file Git ignores is named:** a save of a folder used to leave such a file out and say done. It now names the file and saves nothing until that is settled.
+
 ## 3.350.2
 
 ### Fixed
