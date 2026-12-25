@@ -458,8 +458,9 @@ test('#1467 row 180: a comment of moved rows is a quotation, never a record of t
   const fake = github(pageOf({ open: [8], extra }));
   mover(quiet(fake)).move(30);
   const history = require(path.join(SCRIPTS, 'decision-history.cjs'));
-  const { entries } = history.entriesFromComments(30, history.recordComments(fake.commentsOf(30), 'INT-TK421-'), { repo: repository, prefix: 'INT-TK421-' });
+  const { entries } = history.entriesFromComments(30, fake.commentsOf(30), { repo: repository, prefix: 'INT-TK421-' });
   assert.deepEqual(entries.map(entry => [entry.tag, entry.record]), [[null, null]]);
+  assert.deepEqual(history.recordComments(fake.commentsOf(30), 'INT-TK421-'), []);
   assert.ok(fake.commentsOf(30)[0].body.includes('Rows #30: 8'));
 });
 
