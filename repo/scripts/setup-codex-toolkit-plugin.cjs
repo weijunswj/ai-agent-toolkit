@@ -91,7 +91,6 @@ const CACHE_FINGERPRINT_PATHS = [
   'repo/contracts/agent-rules/n8n-safety-router-adapter.md',
   'repo/scripts/toolkit-staging-generations.cjs',
   'repo/scripts/toolkit-secret-words.cjs',
-  'skills/secure-ci-cd/scripts/secret-patterns.cjs',
   'repo/tests/toolkit-local-bridge-hook-light.test.cjs',
   'repo/scripts/toolkit-programme-checkpoint-hook.cjs',
   'repo/scripts/toolkit-programme-checkpoint-hook.ps1',
