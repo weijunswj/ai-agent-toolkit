@@ -4,12 +4,17 @@
 // program from being seen as finished:
 //
 // 1. Node.js itself. At its end it waits for its own background threads, and one that is compiling can be waiting
-//    for a memory clean-up that only the ending program could do (nodejs/node issue 64274). Every line is printed,
-//    and the program never ends. process.exit(), an uncaught error and a natural end all wait like that. So
-//    Toolkit's own programs run with no background work (NO_BACKGROUND_WORK). Remove the flag once every
-//    supported Node.js release has the fix (nodejs/node pull 66171).
+//    for a memory clean-up that only the ending program could do (nodejs/node issues 64274 and 67596). Every line is
+//    printed, and the program never ends. process.exit(), an uncaught error and a natural end all wait like that. So
+//    Toolkit's own programs run with NO_BACKGROUND_WORK: by V8's source it stops V8's background jobs. That is the
+//    whole case for it. The tests prove that the flag reaches the program, not that it cures a hang seen by chance.
+//    Remove the flag once every supported Node.js release has the fix (nodejs/node pull 66171).
 // 2. A program it left running, which holds its output open: a start that reads through pipes waits for that one
 //    too. So the output goes to two files, which nobody has to close.
+//
+// What a program says can hold a password, such as one in an address git repeats. So the files have no name while the
+// program runs: nobody else can open them, and the system takes them away with the last program that holds them, also
+// when this one is stopped halfway.
 //
 // Loads nothing but Node's own modules: session-start hooks use it while the Toolkit checkout may be moving.
 
@@ -25,26 +30,42 @@ const PIPE_LIMIT = 1 << 28;
 // The arguments to start a program with. NODE_OPTIONS refuses the flag, so each start has to name it.
 const argumentsFor = (command, args) => (command === process.execPath ? [NO_BACKGROUND_WORK, ...args] : args);
 
-// Two files of its own for what a program writes to its output and its error output.
+// Two files of its own for what a program writes to its output and its error output, open and without a name.
 class OutputFiles {
-  #folder; #files;
+  #folder; #open = [];
   constructor() {
     this.#folder = fs.mkdtempSync(path.join(os.tmpdir(), 'toolkit-output-'));
-    this.#files = ['stdout', 'stderr'].map((name) => {
-      const file = path.join(this.#folder, name);
-      return { file, open: fs.openSync(file, 'w+', 0o600) };
-    });
+    try {
+      for (const name of ['stdout', 'stderr']) {
+        const file = path.join(this.#folder, name);
+        this.#open.push(fs.openSync(file, 'w+', 0o600));
+        fs.unlinkSync(file);
+      }
+    } catch (error) { this.close(); throw error; }
+    this.#removeFolder();
   }
 
-  get stdio() { return this.#files.map(({ open }) => open); }
+  get stdio() { return [...this.#open]; }
 
-  read() { return this.#files.map(({ file }) => fs.readFileSync(file, 'utf8')); }
+  read() { return this.#open.map(wholeText); }
 
-  remove() {
-    for (const { open } of this.#files) { fs.ftruncateSync(open); fs.closeSync(open); }
-    // A program that is left can hold the empty files a while longer.
-    try { fs.rmSync(this.#folder, { recursive: true, force: true }); } catch { /* two empty files stay in the temp folder */ }
+  close() {
+    for (const open of this.#open.splice(0)) fs.closeSync(open);
+    this.#removeFolder();
   }
+
+  // On a disk where a name goes only once its file is closed, the first try finds the folder in use.
+  #removeFolder() {
+    try { fs.rmSync(this.#folder, { recursive: true, force: true }); } catch { /* an empty folder stays */ }
+  }
+}
+
+// From its start, wherever the program that wrote it left off.
+function wholeText(open) {
+  const bytes = Buffer.alloc(fs.fstatSync(open).size);
+  let at = 0;
+  for (let read = -1; read && at < bytes.length; at += read) read = fs.readSync(open, bytes, at, bytes.length - at, at);
+  return bytes.toString('utf8', 0, at);
 }
 
 function outputFiles() {
@@ -66,7 +87,7 @@ function runToEnd(command, args, { inherit = false, readOnly = false, input, ...
     const result = start([stdin, ...files.stdio], text);
     const [stdout, stderr] = files.read();
     return { ...result, stdout, stderr };
-  } finally { files.remove(); }
+  } finally { files.close(); }
 }
 
 // How long the output of a program that has ended must stay still before it is taken as whole.

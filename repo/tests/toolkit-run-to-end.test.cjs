@@ -4,14 +4,14 @@ require('./toolkit-test-temp-guard.cjs'); // private temp; fails if real update 
 // A Toolkit program that has finished its work ends, with its right exit code, and whoever started it sees that at
 // once. Setup's own runCommand and the real sync, in a home folder of their own.
 const assert = require('node:assert/strict');
-const { spawn } = require('node:child_process');
+const { spawn, spawnSync } = require('node:child_process');
 const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
 const test = require('node:test');
 const core = require('../scripts/setup-toolkit-core.cjs');
 const { argumentsFor, endOnceQuiet, runToEnd } = require('../scripts/toolkit-run-to-end.cjs');
-const { isolatedHomeEnv, noHostMarkers } = require('./toolkit-setup-test-support.cjs');
+const { createGitBackedRealSetupRepo, isolatedHomeEnv, noHostMarkers } = require('./toolkit-setup-test-support.cjs');
 const { removeTempFolder } = require('./support/remove-temp-folder.cjs');
 
 const REPO = path.resolve(__dirname, '..', '..');
@@ -19,8 +19,10 @@ const SYNC = path.join(REPO, 'repo', 'scripts', 'toolkit-local-bridge.cjs');
 const RUN_TO_END = require.resolve('../scripts/toolkit-run-to-end.cjs');
 const LIMIT_MS = 45000;
 
-// Node.js waits for its thread pool as it ends. Meanwhile its stress flag's background work asks for a memory
-// clean-up that only the ending program could do, and waits for ever (nodejs/node issue 64274).
+// A stage for a program that never ends (nodejs/node issues 64274 and 67596): Node.js waits for its thread pool as it
+// ends, and meanwhile the background work of a stress flag asks for a memory clean-up that only the ending program
+// could do. The flag of a start switches the stress work off too. So an end here proves that the flag reached the
+// program, and not that it cures a hang which comes without the stage.
 const WAITS_AT_ITS_END = `process.once('exit', () => {
   const { pbkdf2, pbkdf2Sync } = require('node:crypto');
   const from = process.hrtime.bigint();
@@ -29,10 +31,10 @@ const WAITS_AT_ITS_END = `process.once('exit', () => {
 });`;
 const STRESS = '--stress-concurrent-allocation';
 
-// A program that holds the output it was given until the file `hold` is gone, or for 60 seconds. `says` is what it
-// writes every 20 ms.
+// A program that holds the output it was given until the file `hold` is gone, or for 60 seconds: then it says so with
+// the file `hold`-ended. `says` is what it writes every 20 ms.
 const keeper = (hold, says = '') => `const until = Date.now() + 60000;
-setInterval(() => { if (!require('node:fs').existsSync(${JSON.stringify(hold)}) || Date.now() > until) process.exit(0); ${says ? `process.stdout.write(${JSON.stringify(says)});` : ''} }, 20);`;
+setInterval(() => { if (Date.now() > until) require('node:fs').writeFileSync(${JSON.stringify(`${hold}-ended`)}, ''); if (!require('node:fs').existsSync(${JSON.stringify(hold)}) || Date.now() > until) process.exit(0); ${says ? `process.stdout.write(${JSON.stringify(says)});` : ''} }, 20);`;
 const leaves = (hold, says) => `require('node:child_process').spawn(process.execPath, ['-e', ${JSON.stringify(keeper(hold, says))}], { detached: true, stdio: ['ignore', 'inherit', 'inherit'], windowsHide: true }).unref();`;
 
 function world(t) {
@@ -57,7 +59,7 @@ function tempIs(t, folder) {
 
 const state = (hub) => JSON.parse(fs.readFileSync(path.join(hub, 'state.json'), 'utf8'));
 
-test('the sync ends with its right exit code, also where Node.js would wait for itself for ever', async (t) => {
+test('the sync is started with the flag that stops background work, and ends with its right exit code', async (t) => {
   const f = world(t);
   const wait = f.file('wait.cjs', WAITS_AT_ITS_END);
   const sync = (args, options) => f.setupStarts([STRESS, '--require', wait, SYNC, ...args], options);
@@ -126,12 +128,46 @@ test('only this very Node.js gets the flag, and before all it was given', () => 
   for (const other of ['git', 'node', 'codex.cmd', `${process.execPath}.old`]) assert.deepEqual(argumentsFor(other, ['a']), ['a']);
 });
 
-test('what a program wrote does not stay in the temp folder while one it left holds the files', (t) => {
+test('what a program writes has no name in the temp folder, while it runs or after it', (t) => {
   const f = world(t);
   const temp = tempIs(t, fs.mkdtempSync(path.join(f.root, 'temp-')));
-  assert.equal(runToEnd(process.execPath, ['-e', `${leaves(f.hold)} console.log('hunter2');`], { cwd: f.root }).stdout, 'hunter2\n');
-  const left = fs.readdirSync(temp, { recursive: true, withFileTypes: true }).filter((entry) => entry.isFile());
-  for (const entry of left) assert.equal(fs.statSync(path.join(entry.parentPath, entry.name)).size, 0);
+  const look = `console.log('hunter2'); console.log(JSON.stringify(require('node:fs').readdirSync(${JSON.stringify(temp)}, { recursive: true })));`;
+  assert.equal(runToEnd(process.execPath, ['-e', `${leaves(f.hold)} ${look}`], { cwd: f.root }).stdout, 'hunter2\n[]\n');
+  assert.deepEqual(fs.readdirSync(temp), [], 'the program it left still holds the files');
+});
+
+test('where a file cannot lose its name while it is open, the output still comes and nothing stays', (t) => {
+  const f = world(t);
+  const temp = tempIs(t, fs.mkdtempSync(path.join(f.root, 'temp-')));
+  const { unlinkSync } = fs;
+  let refused = 0;
+  t.mock.method(fs, 'unlinkSync', (file) => { if (refused) return unlinkSync(file); refused += 1; throw Object.assign(new Error('in use'), { code: 'EBUSY' }); });
+  assert.equal(runToEnd(process.execPath, ['-e', "console.log('whole')"]).stdout, 'whole\n');
+  assert.equal(refused, 1);
+  assert.deepEqual(fs.readdirSync(temp), []);
+});
+
+test('an updater stopped during its fetch leaves none of what git said in the temp folder', async (t) => {
+  const f = world(t);
+  const { setupRepo } = createGitBackedRealSetupRepo(f.root);
+  // A server that answers slowly: git's own ssh program repeats an address with its token, then waits.
+  const said = path.join(f.root, 'said');
+  const slow = f.file('slow.cjs', `require('node:fs').writeSync(2, 'remote: using https://me:hunter2@example.test/x\\n'); require('node:fs').writeFileSync(${JSON.stringify(said)}, ''); ${keeper(f.hold)}`);
+  const url = 'ssh://example.test/toolkit.git';
+  const env = { ...f.env, GIT_SSH_COMMAND: [process.execPath, slow].map((part) => `"${part.replaceAll('\\', '/')}"`).join(' '), GIT_SSH_VARIANT: 'simple' };
+  assert.equal(spawnSync('git', ['remote', 'set-url', 'origin', url], { cwd: setupRepo, windowsHide: true }).status, 0);
+  fs.mkdirSync(f.hub, { recursive: true });
+  fs.writeFileSync(path.join(f.hub, 'state.json'), JSON.stringify({ schema_version: 1, architecture_version: 2, hub_version: '3.0.0', auto_sync_enabled: true, repo_auto_update_enabled: true, repo_path: setupRepo, repo_branch: 'main', repo_remote: url, trusted_repo_remote: url }));
+  const inTemp = () => fs.readdirSync(env.TEMP, { recursive: true, withFileTypes: true }).filter((entry) => entry.isFile() || entry.name.startsWith('toolkit-output-')).map((entry) => entry.name);
+  const updater = spawn(process.execPath, [SYNC, '--hook', '--sync-enabled', '--write', '--sync-source', 'repo', '--hub', f.hub], { cwd: REPO, env, stdio: 'ignore', windowsHide: true });
+  const ended = new Promise((resolve) => { updater.on('exit', (status, signal) => resolve(signal || status)); });
+  const until = Date.now() + 4 * LIMIT_MS; // it ends as soon as git speaks
+  while (!fs.existsSync(said) && updater.exitCode === null && Date.now() < until) await new Promise((resolve) => { setTimeout(resolve, 50); });
+  assert.equal(fs.existsSync(said), true, 'git was at its fetch');
+  assert.deepEqual(inTemp(), [], 'while it runs');
+  updater.kill('SIGKILL');
+  assert.equal(await ended, 'SIGKILL');
+  assert.deepEqual(inTemp(), [], 'after it was stopped');
 });
 
 const LINES = "for (const out of [process.stdout, process.stderr]) out.write('0123456789'.repeat(300000) + 'THE END');";
@@ -170,7 +206,7 @@ test('a program whose reader is gone, or never reads, still ends', async (t) => 
   });
   // On Windows a write to a pipe waits for its reader inside the system: there is nothing to end there.
   if (process.platform !== 'win32') assert.deepEqual(await end((child) => { child.stdout.pause(); child.stderr.pause(); }), [7, null]);
-  assert.equal((await end((child) => { child.stdout.destroy(); child.stderr.destroy(); }))[1], null);
+  assert.deepEqual(await end((child) => { child.stdout.destroy(); child.stderr.destroy(); }), [7, null]);
 });
 
 test('a start keeps what the program was given, and leaves nothing in the temp folder', (t) => {
@@ -211,5 +247,19 @@ test('a program setup waits for with its output open is done once it has ended a
   assert.deepEqual([still.status, still.stdout === WHOLE, still.stderr === WHOLE], [7, true, true]);
   const more = await started([chatty], (child) => endOnceQuiet(child, { quietMs: 200 }));
   assert.deepEqual([more.status, more.stdout.replaceAll('more', '') === WHOLE, more.stderr === WHOLE], [7, true, true]);
-  assert.equal(fs.existsSync(f.hold), true, 'both programs were still at work');
+  assert.equal(fs.existsSync(`${f.hold}-ended`), false, 'both programs it left were still at work');
+  // A program it left writes once more after the end, while setup is busy for longer than its wait: that is read as well.
+  const [ended, wrote] = ['ended', 'wrote'].map((name) => path.join(f.root, name));
+  const writer = f.file('writer.cjs', `const fs = require('node:fs'); let done = false;
+    setInterval(() => { if (!done && fs.existsSync(${JSON.stringify(ended)})) { done = true; fs.writeSync(1, 'late'); fs.writeFileSync(${JSON.stringify(wrote)}, ''); } }, 20);
+    ${keeper(f.hold)}`);
+  const leaver = f.file('leaver.cjs', `require('node:child_process').spawn(process.execPath, [${JSON.stringify(writer)}], { detached: true, stdio: ['ignore', 'inherit', 'inherit'], windowsHide: true }).unref(); process.exit(7);`);
+  const late = await started([leaver], (child) => {
+    endOnceQuiet(child, { quietMs: 200 });
+    child.on('exit', () => {
+      fs.writeFileSync(ended, '');
+      for (const from = Date.now(); Date.now() - from < (fs.existsSync(wrote) ? 1000 : 60000);) Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 20);
+    });
+  });
+  assert.deepEqual([late.status, late.stdout], [7, 'late']);
 });

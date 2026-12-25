@@ -728,17 +728,12 @@ function fetchWithCredentialFallback(repoRoot, branch) {
   throw new Error(`${fetchLabel} failed with exit code ${fetchResult.status}: ${String(lastError || '').trim()}`);
 }
 
+// A git command that only looks, so it writes nothing, before the answers and after them: git keeps no newer index and
+// starts no program that watches the files, and its output goes through no file.
 function runGitCapture(repoRoot, args, label, allowFailure = false, quiet = false) {
-  const result = runCommand(label, 'git', args, { cwd: repoRoot, capture: true, timeout: 60000, allowFailure: true, quiet });
+  const result = runCommand(label, 'git', ['--no-optional-locks', '-c', 'core.fsmonitor=false', ...args],
+    { cwd: repoRoot, capture: true, readOnly: true, timeout: 60000, allowFailure: true, quiet });
   if (result.status !== 0 && !allowFailure) throw new Error(`${label} failed with exit code ${result.status}: ${(result.stderr || result.stdout || '').trim()}`);
-  return (result.stdout || '').trim();
-}
-
-// For a look before anything is approved, which writes nothing: git keeps no newer index either, and starts no program
-// that watches the files.
-function runGitLook(repoRoot, args) {
-  const result = runCommand(`git ${args.join(' ')}`, 'git', ['--no-optional-locks', '-c', 'core.fsmonitor=false', ...args],
-    { cwd: repoRoot, capture: true, readOnly: true, timeout: 60000, allowFailure: true, quiet: true });
   return (result.stdout || '').trim();
 }
 
@@ -1163,11 +1158,11 @@ function inspectManagedCheckout(args, audit) {
   const selectedPath = args.repoRootExplicit ? args.repoRoot : (configuredPath || args.repoRoot || defaultPath);
   const inspectionPath = currentPath || selectedPath;
   const exists = fs.existsSync(inspectionPath);
-  const gitDir = exists ? runGitLook(inspectionPath, ['rev-parse', '--git-dir']) : '';
-  const branch = gitDir ? runGitLook(inspectionPath, ['branch', '--show-current']) : '';
-  const remote = gitDir ? runGitLook(inspectionPath, ['remote', 'get-url', 'origin']) : '';
-  const status = gitDir ? runGitLook(inspectionPath, ['status', '--short']) : '';
-  const commit = gitDir ? runGitLook(inspectionPath, ['rev-parse', 'HEAD']) : '';
+  const gitDir = exists ? runGitCapture(inspectionPath, ['rev-parse', '--git-dir'], 'git rev-parse --git-dir', true, true) : '';
+  const branch = gitDir ? runGitCapture(inspectionPath, ['branch', '--show-current'], 'git branch --show-current', true, true) : '';
+  const remote = gitDir ? runGitCapture(inspectionPath, ['remote', 'get-url', 'origin'], 'git remote get-url origin', true, true) : '';
+  const status = gitDir ? runGitCapture(inspectionPath, ['status', '--short'], 'git status --short', true, true) : '';
+  const commit = gitDir ? runGitCapture(inspectionPath, ['rev-parse', 'HEAD'], 'git rev-parse HEAD', true, true) : '';
   return {
     currentPath,
     selectedPath,
