@@ -63,7 +63,7 @@ class ShardTimingPulls {
       if (!pull || pull.number !== number) throw new Error(`GitHub gave no readable answer for pull request #${number}`);
       const found = { number, createdAt, head: pull.headRefOid };
       const why = aboard || this.notOwn(pull);
-      if (why) return { ...found, verdict: 'left', why: `${why}${pull.mergeable === 'CONFLICTING' ? `; it conflicts with ${this.base}, so merge or close it by hand` : ''}` };
+      if (why) return { ...found, verdict: 'left', why: `${why}${pull.state === 'OPEN' && pull.mergeable === 'CONFLICTING' ? `; it conflicts with ${this.base}, so merge or close it by hand` : ''}` };
       if (pull.mergeable === 'CONFLICTING') return { ...found, verdict: 'conflict', why: `it conflicts with ${this.base}` };
       if (pull.mergeable === 'MERGEABLE') return { ...found, verdict: 'merges', why: 'it can still merge' };
       if (this.waitsLeft <= 0) return { ...found, verdict: 'unknown', why: 'GitHub has not said yet whether it can merge, so nothing was changed; the next run asks again' };

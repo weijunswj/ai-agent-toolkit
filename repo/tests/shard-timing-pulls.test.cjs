@@ -40,7 +40,7 @@ const LEFT = [
   ['GitHub gives a word this run does not know', { pulls: [own({ mergeable: 'RECALCULATING' })] }, /GitHub has not said yet/],
   ['GitHub gives no word at all', { pulls: [own({ mergeable: null })] }, /GitHub has not said yet/],
   ['a person changes it while the run waits', { pulls: [own({ mergeable: 'UNKNOWN' })], change: pull => { pull.isDraft = true; } }, /somebody made it a draft/],
-  ['it merges while the run waits', { pulls: [own({ mergeable: 'UNKNOWN' })], change: pull => { pull.state = 'MERGED'; } }, /it is no longer open/],
+  ['it merges while the run waits', { pulls: [own({ mergeable: 'UNKNOWN' })], change: pull => { pull.state = 'MERGED'; pull.mergeable = 'CONFLICTING'; } }, /#41 left alone: it is no longer open\.$/m],
   // A second one open.
   ['a second one that can still merge', { pulls: [own(), own({ number: 42, headRefName: `${PREFIX}7654321`, mergeable: 'MERGEABLE' })] }, /already open \(#41, #42\)[\s\S]*#41 unchanged: it conflicts with main[\s\S]*#42 unchanged: it can still merge/],
   ['a second one a person changed', { pulls: [own(), own({ number: 42, headRefName: `${PREFIX}7654321`, isDraft: true })] }, /#42 left alone: somebody made it a draft/],
