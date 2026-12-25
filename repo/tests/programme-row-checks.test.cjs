@@ -278,6 +278,15 @@ test('a takeover names every task with rows to check once, and the ones waiting 
   assert.deepEqual(lines(), ['Open rows with no check on record for 7 days, as of the last refresh: none', 'Rows confirmed as waiting to be built, not listed: 5 (#30: 2, #31: 3)']);
 });
 
+test('the claim of a takeover prints the same list as its dry run', () => {
+  const { fixture } = require('./programme-takeover-fixture.cjs');
+  const fx = fixture(), args = ['takeover', '--session', 'desk-controller-2', '--prefix', 'INT-TK421-', '--surface', 'test harness', '--next', 'read the repository map'];
+  for (const run of [fx.run(args), fx.run([...args, '--apply', '--controller'])]) {
+    assert.equal(run.error, null);
+    assert.equal(String(run.result).match(/^Open rows with no check on record: .*$/gm)?.length, 1, String(run.result));
+  }
+});
+
 test('the finding is answered by the work: never disposed, and an ack is a promise that runs out', () => {
   const fx = world();
   fx.look();
