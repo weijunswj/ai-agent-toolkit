@@ -885,9 +885,10 @@ function owedList({ root, repository, transcript, cache, cacheModule, refreshing
     }
     // An assignment kept on this computer with no host UNLAUNCHED_MS after it was given, and no session for it
     // here: none this chat launched, unless it is archived, or is waiting to start names it (#1467 row 15). A launch this chat
-    // made owes its record above instead; a record an older Toolkit wrote (no host) is never listed. A brief's
+    // made in this repository owes its record above instead; one whose folder this computer cannot place may be a parked start
+    // that nothing above lists, so its assignment is (#2366 row 21). A record an older Toolkit wrote (no host) is never listed. A brief's
     // Assignment line often adds a note after the id, and the record holds the id alone (PR 2121 G2 L1).
-    const named = new Set([...transcript.launches.filter(launch => !archived.has(launch.session) && (!places.get(launch) || isHere(places.get(launch)))), ...refusedStarts].map(entry => assignmentId(entry.assignment)).filter(Boolean));
+    const named = new Set([...transcript.launches.filter(launch => !archived.has(launch.session) && isHere(places.get(launch))), ...refusedStarts].map(entry => assignmentId(entry.assignment)).filter(Boolean));
     for (const { issue, assignment, host, sessions, closed, at } of recorded) {
       const age = nowMs - Date.parse(at);
       if (host !== null || sessions.length || closed || named.has(assignment) || !(age >= UNLAUNCHED_MS)) continue;
