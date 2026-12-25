@@ -155,7 +155,9 @@ test('#1808: what counts as a question in a reply', () => {
 
 test('#1808: the command refuses what it cannot keep, and a list that cannot be read is said, never silent', t => {
   const fx = controller(t);
-  assert.deepEqual(fx.question(['add', '--text', 'Which store do we use?', '--option', 'The old one', '--option', 'A new one']), { code: 0, text: 'Saved as Q1. Ask it with that label: **Question Q1: Which store do we use?**\n' });
+  const added = fx.question(['add', '--text', 'Which store do we use?', '--option', 'The old one', '--option', 'A new one']);
+  assert.equal(added.code, 0);
+  assert.match(added.text, /^Saved as Q1\. .*ask it with that label:\nQ1: Which store do we use\? A\. The old one; B\. A new one\nIt holds no reason for A, B and no pick\. /);
   assert.match(fx.question(['add', '--text', 'which store do we use?', '--option', 'the old one', '--option', 'a new one']).text, /^Saved as Q1\./, 'asked again');
   for (const args of [[], ['add', '--text', 'No mark', '--option', 'a', '--option', 'b'], ['add', '--text', 'One?', '--option', 'a'], ['close', 'Q1'], ['close', 'Q1', '--answer', 'a', '--because', 'b'], ['close', '1', '--answer', 'a'], ['close', 'Q9', '--answer', 'a'], ['list', '--text', 'x'], ['drop', 'Q1']]) assert.equal(fx.question(args).code, 1, args.join(' '));
   assert.equal(fx.question(['list'], fx.dir).code, 1, 'outside a governed checkout');
@@ -211,7 +213,7 @@ test('red-first (PR 2160 G2 M1): the same words with other choices, or in anothe
   fx.end(STORE);
   fx.end(STORE.replace('it is simpler', 'another reason').replace('Which store', 'which  store'));
   assert.equal(fx.list(), `${STORE_LINE}\n`, 'control: the same words, choices and order');
-  assert.match(fx.question(['add', '--text', 'Which store do we use?', '--option', 'A new one', '--option', 'The old one']).text, /^Saved as Q2\. .*\nQ1 asks the same words with other choices, or in another order, and is still open/);
+  assert.match(fx.question(['add', '--text', 'Which store do we use?', '--option', 'A new one', '--option', 'The old one']).text, /^Saved as Q2\. [^]*\nQ1 asks the same words with other choices, or in another order, and is still open/);
 });
 
 test('red-first (PR 2160 G2 M2): a question or a list that cannot be read counts as open, and is said', t => {

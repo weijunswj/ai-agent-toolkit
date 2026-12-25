@@ -1559,7 +1559,7 @@ function questionsHere(cwd, deps = {}) {
 }
 // Whether this check keeps a memory of the chat, which it does for a controller's chat only.
 const controllersChat = (sessionId, deps = {}) => Boolean(sessionId) && chatMemory(String(sessionId), deps).kept;
-// `question add|close|list` (OwnerQuestions.command), in a checkout of the repository.
+// `question add|close|reword|list` (OwnerQuestions.command), in a checkout of the repository.
 function questionMain(args, deps = {}) {
   const stderr = deps.stderr || process.stderr;
   const questions = questionsHere(deps.cwd || process.cwd(), deps);

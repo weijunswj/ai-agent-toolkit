@@ -72,9 +72,9 @@ function turnEnd({ input, repository, sessionId, needsYou, deps }) {
   try {
     const questions = OwnerQuestions.of(repository, deps);
     const end = chatEnd(input, sessionId);
-    const found = questions.atTurnEnd({ reply: input.last_assistant_message, box: boxQuestion(end), needsYou });
     // After a stop, a question asked before it was told then.
     const before = input.stop_hook_active ? asksOf(lastTurn(end?.slice(0, Math.max(0, end.findLastIndex(stopRow))))) : [];
+    const found = questions.atTurnEnd({ reply: input.last_assistant_message, box: boxQuestion(end), needsYou, before: asksOf(lastTurn(end)) });
     const box = boxOf(lastTurn(end));
     const unkept = unshaped([...questionsIn(input.last_assistant_message), ...(box ? [box] : [])], found).filter(({ question }) => !before.some(ask => ask.question === question));
     const notes = [

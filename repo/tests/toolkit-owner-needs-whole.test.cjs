@@ -1,7 +1,7 @@
 'use strict';
 
 // What the owner needs from a turn reaches them whole, in the same words each time, or is named as missing (#1808 rows
-// 324, 326, 327, 330 and 333, December 2026). Through the real turn-end check of a controller's chat, with replies made
+// 324, 326, 327, 330, 333 and 343 to 345, December 2026). Through the real turn-end check of a controller's chat, with replies made
 // up in the shape of real ones.
 //
 // `right` is the answer, written before the run. To run the file on another checkout: OWNER_STEPS_ROOT=<its folder>. On
@@ -14,7 +14,7 @@ const test = require('node:test');
 
 const ROOT = process.env.OWNER_STEPS_ROOT || path.join(__dirname, '..', '..');
 const { needsYouLists } = require(path.join(ROOT, 'repo/scripts/toolkit-needs-you-list.cjs'));
-const { NOW } = require(path.join(ROOT, 'repo/tests/support/owed-check-fixture.cjs'));
+const { NOW, SESSION } = require(path.join(ROOT, 'repo/tests/support/owed-check-fixture.cjs'));
 const { controller, shown } = require(path.join(ROOT, 'repo/tests/support/owner-lists-fixture.cjs'));
 
 const AGAIN = { stop_hook_active: true };
@@ -172,7 +172,7 @@ test('row 326: a fact that was not read, or is not so, is never written as one',
   assert.match(checks(null), /^\[fill in: /, 'no check at all');
   assert.match(checks({ contexts: { ...green(['a']).contexts, totalCount: 120 } }), /^\[fill in: /, 'not all of them read');
   assert.equal(checks(runs(['a', 'SUCCESS'], ['b', 'FAILURE'], ['c', null])), `1 of 3 passed, 1 still running, failed: b on ${HEAD}.`);
-  assert.equal(checks(runs(['a', 'CANCELLED'], ['b', 'TIMED_OUT'])), `0 of 2 passed, failed: a, b on ${HEAD}.`);
+  assert.equal(checks(runs(['a', 'CANCELLED'], ['b', 'TIMED_OUT'])), `0 of 2 passed, failed: a (cancelled), b (timed out) on ${HEAD}.`);
   assert.equal(checks(runs(['a', 'SUCCESS', '2026-12-24T02:00:00Z'], ['a', 'FAILURE'])), `All 1 passed on ${HEAD}.`, 'the newest run counts');
   assert.match(itemWith({ pull: { ...ALONE, headRefOid: SHA } }), new RegExp(`\\[fill in: the head on GitHub is ${SHA} now`), 'another head');
   assert.match(itemWith({ pull: { body: 'Nothing here.' } }), /\*\*What lands:\*\* \[fill in: each member with its tier\]/, 'a train whose members cannot be read');
@@ -497,7 +497,125 @@ const TABLE = {
     'its read failed: the names of the members': [() => /PR #41 \(RISKY\) and PR #42 \(NORMAL\)/.test(layoutFile().layout(MERGE, { facts: layoutFile().factsOf(MERGE, (text, variables) => { if (/m41:/.test(text)) throw new Error('away'); return github().query(text, variables); }) })), true],
   },
 };
-for (const [place, inputs] of Object.entries(TABLE)) {
+// ---- the siblings of what the first review found (#1808 rows 343, 344 and 345) ----
+
+// Row 343: every way a question gets on the list, and every command Toolkit prints for it, keeps or asks for all the owner
+// was shown. Row 344: a check is counted under what it ended as. Row 345: what others wrote is one plain line in the item.
+// Each entry is another way to break its rule, or a right case the rule must not stop.
+const SESSION_ROW = fx => { fx.rows.push({ type: 'attachment', sessionId: SESSION, timestamp: new Date(NOW).toISOString(), attachment: { type: 'hook_blocking_error', hookEvent: 'Stop', toolUseID: `stop-${fx.rows.length}` } }); };
+const WHICH = ['--text', 'Which store do we use?'];
+const OLD_ONE = ['--option', 'The old one (my pick): no work at all, but it closes at six.'];
+const NEW_ONE = ['--option', 'A new one: open all night; it costs S$20 a month, from the first day.'];
+const NOTE = ['--note', 'Both keep what is in it now.'];
+const FULL = [...WHICH, ...OLD_ONE, ...NEW_ONE, ...NOTE];
+const BARE = [...WHICH, '--option', 'The old one', '--option', 'A new one'];
+const add = (fx, ...args) => fx.question(['add', ...args]);
+const kept = (...calls) => t => { const fx = controller(t); for (const args of calls) add(fx, ...args); return fx.list(); };
+// The same question in a shape the turn end does not keep; the stop, the command as an agent of any age gives it, a quiet turn.
+const LOOSE = '**Which store do we use?**\n\n- **A. The old one (my pick):** no work at all, but it closes at six.\n- **B. A new one:** open all night; it costs S$20 a month, from the first day.';
+const LOOSE_LINE = LINE.replace(' Both keep what is in it now.', '');
+const saved = (loose, args = BARE) => t => { const fx = controller(t); const stop = fx.end(loose); SESSION_ROW(fx); add(fx, ...args); fx.end('.', AGAIN); return [stop.outcome, fx.list()]; };
+const oldFile = (fx, labels) => { fs.mkdirSync(fx.folder, { recursive: true }); fs.writeFileSync(fx.file('Q1.json'), `${JSON.stringify({ schema: 'toolkit.owner-question.v1', question: 'Which store do we use?', options: labels.map((label, index) => ({ letter: 'AB'[index], label })), asked_at: new Date(NOW).toISOString() })}\n`); };
+const REASONED = [OLD_ONE[1], NEW_ONE[1]];
+// Whether each command that puts a question's words in asks for the choices with their reasons, the pick and the other lines.
+const asksForAll = text => { const found = [...String(text).matchAll(/question (?:add|reword Q(?:\d+|<n>)) [^|]*?(?=\. |, with| \||; if|$)/g)].map(([line]) => line); return found.length > 0 && found.every(line => /--option "<choice> \(my pick\): <reason>" --option "<choice>: <reason>" --note "/.test(line)); };
+const DAY = ['--text', 'Which day?', '--option', 'Today: it is quiet.', '--option', 'Monday (my pick): it is busy.'];
+const told = args => t => { const fx = controller(t); fx.end(asks(STORE)); return /It holds (.*?)\. If the owner/.exec(fx.question(['reword', 'Q1', ...args]).text)?.[1] ?? 'nothing left out'; };
+
+const run = (name, end, startedAt = '2026-12-24T01:00:00Z', { event = 'pull_request', workflow = 'ci' } = {}) => ({ __typename: 'CheckRun', name, status: end === null ? 'QUEUED' : 'COMPLETED', conclusion: end, startedAt, checkSuite: { workflowRun: { event, workflow: { name: workflow } } } });
+const says = (...nodes) => () => /\*\*Checks:\*\* (.*) on [0-9a-f]{40}/.exec(itemWith({ pull: ALONE, head: { statusCheckRollup: { contexts: { totalCount: nodes.length, nodes } } } }))[1];
+const LATER = '2026-12-24T02:00:00Z';
+
+// An item's first line without what is the same in each, once the item has its own lines, sections and one line to type only.
+const titled = (title, change = {}) => () => {
+  const text = itemWith({ pull: { ...ALONE, title }, head: at('3.350.2'), ...change });
+  const plainOnes = text.split('\n').length === 7 && [...text.matchAll(/(?:What it does|What lands|Checks|Known gaps|Undo|Your testing):/g)].length === 6 && text.match(/merge (?:[\w.-]+\/[\w.-]+)?#?\d+/g).length === 1 && text.split('\n')[0].split('**').length === 3;
+  return plainOnes ? /^\*\*PR 43: (.*):\*\* /.exec(text)[1] : text;
+};
+
+const SIBLINGS = {
+  'row 343: a question saved by hand holds all the owner was shown (question add)': {
+    'its reasons, its pick and its other line': [kept(FULL), `${LINE}\n`],
+    'each choice with its letter before it': [kept([...WHICH, '--option', `A. ${OLD_ONE[1]}`, '--option', `B) ${NEW_ONE[1]}`, ...NOTE]), `${LINE}\n`],
+    'a line that stood before the choices': [kept([...WHICH, '--note', 'It is for the whole team.', ...OLD_ONE, ...NEW_ONE]), LOOSE_LINE.replace('use? A.', 'use? It is for the whole team. A.') + '\n'],
+    'a second one open keeps its own': [kept(FULL, DAY), `${LINE}\nOpen question Q2: Which day? A. Today: it is quiet. B. Monday (my pick): it is busy. Reply "Q2 A" or in your own words.\n`],
+    'one that is there cannot be read': [t => { const fx = controller(t); add(fx, ...DAY); fs.writeFileSync(fx.file('Q1.json'), '{'); add(fx, ...FULL); return fx.list().includes(LINE.replaceAll('Q1', 'Q2')); }, true],
+    'over what the list can hold: refused, not cut': [t => { const fx = controller(t); return [add(fx, ...WHICH, '--option', `Yes: ${'it is so. '.repeat(400)}`, '--option', 'No: it is not.').code, fx.list()]; }, [1, 'No open questions.\n']],
+    'the command as it is printed, its blanks not filled in: refused': [t => { const fx = controller(t); return add(fx, '--text', 'Which store?', '--option', 'The old one: <reason>', '--option', 'A new one: it is new').code + add(fx, ...FULL.slice(0, -1), '<any other line of it>').code; }, 2],
+    'right: the command an older Toolkit gave still saves, and says what is missing': [t => { const fx = controller(t); const { code, text } = add(fx, ...BARE); return [code, /^Saved as Q1\./.test(text), /It holds no reason for A, B and no pick\. .*run the command again/.test(text), fx.list()]; }, [0, true, true, `${LINE.replace(/A\. The old.*now\./, 'A. The old one; B. A new one.')}\n`]],
+    'right: one said whole is told of nothing missing': [t => /It holds|other words/.test(add(controller(t), ...FULL).text), false],
+  },
+  'row 343: one on the list is never cut by saving it again (question add)': {
+    'by its choices alone': [kept(FULL, BARE), `${LINE}\n`],
+    'whole, after its choices alone': [kept(BARE, FULL), `${LINE}\n`],
+    'with another pick: it stays, and that is said': [t => { const fx = controller(t); add(fx, ...FULL); const { text } = add(fx, ...WHICH, '--option', 'The old one: no work at all, but it closes at six.', '--option', 'A new one (my pick): open all night.'); return [/kept before in other words/.test(text), fx.list()]; }, [true, `${LINE}\n`]],
+    'one 3.350.4 kept with its reasons as its choices': [t => { const fx = controller(t); oldFile(fx, REASONED); add(fx, ...FULL); return fx.list(); }, `${LINE}\n`],
+    'that one, asked again in a reply with no label': [t => { const fx = controller(t); oldFile(fx, REASONED); fx.end(asks(STORE)); return fx.list(); }, `${LINE}\n`],
+    'right: other choices are another question': [t => { const fx = controller(t); add(fx, ...FULL); return /^Saved as Q2\./.test(add(fx, ...WHICH, '--option', 'None: we stop.', '--option', 'Both: we keep two.').text); }, true],
+  },
+  'row 343: a question shown in a shape that is not kept is still saved with all of it (keepSaid)': {
+    'no number, saved by its choices alone': [saved(LOOSE), ['QUESTION_NOT_KEPT', `${LOOSE_LINE}\n`]],
+    'a line behind it': [saved(`${LOOSE}\n  Both keep what is in it now.`), ['QUESTION_NOT_KEPT', `${LINE}\n`]],
+    'the stop left no row of its own': [t => { const fx = controller(t); fx.end(LOOSE); add(fx, ...BARE); fx.end('.', AGAIN); return fx.list(); }, `${LOOSE_LINE}\n`],
+    'asked earlier in the turn in the right form, then saved by its choices alone': [t => { const fx = controller(t); fx.says(asks(STORE)); add(fx, ...BARE); fx.end(); return fx.list(); }, `${LINE}\n`],
+    'right: put in fewer words on purpose after it was shown, it stays so': [t => { const fx = controller(t); add(fx, ...FULL); fx.says(asks(Q1)); fx.question(['reword', 'Q1', ...WHICH, '--option', 'The old one', '--option', 'A new one']); fx.end(); return [fx.list().includes('no work'), /in other words/.test(fx.prompt('Go on.'))]; }, [false, false]],
+    'saved whole: nothing is added twice': [saved(LOOSE, FULL), ['QUESTION_NOT_KEPT', `${LINE}\n`]],
+    'a second one open': [t => { const fx = controller(t); add(fx, ...DAY); fx.end(LOOSE); SESSION_ROW(fx); add(fx, ...BARE); fx.end('.', AGAIN); return fx.list().split('\n')[1]; }, LOOSE_LINE.replaceAll('Q1', 'Q2')],
+    'its file cannot be read by then': [t => { const fx = controller(t); fx.end(LOOSE); SESSION_ROW(fx); add(fx, ...BARE); fs.writeFileSync(fx.file('Q1.json'), '{'); fx.end('.', AGAIN); return /Q1/.test(JSON.stringify(fx.end().output)); }, true],
+    'a listed one shown again so, with more': [t => { const fx = controller(t); add(fx, ...BARE); fx.end(LOOSE.replace('**Which', '**Question Q1: Which')); return fx.list(); }, `${LOOSE_LINE}\n`],
+    'two on one line, each with more': [t => { const fx = controller(t); add(fx, ...BARE); add(fx, '--text', 'Which day?', '--option', 'Today', '--option', 'Monday'); fx.end('Q1: Which store do we use? A. The old one: it is near. B. A new one: it is big. Q2: Which day? A. Today: it is quiet. B. Monday: it is busy.'); return fx.list().split('\n').slice(0, 2).map(line => line.split(' Reply')[0]); }, ['Open question Q1: Which store do we use? A. The old one: it is near. B. A new one: it is big.', 'Open question Q2: Which day? A. Today: it is quiet. B. Monday: it is busy.']],
+    'choices of its own that cannot be read: the controller is told': [t => { const fx = controller(t); add(fx, ...FULL); fx.end('**Question Q1: Which store do we use?**\n\n- **A.** The old one, or not\n- **B.** A new one\n- **C.** None at all'); return /Q1 \("Which store do we use\?"\) was last shown (?:in other words|with other choices)/.test(fx.prompt('Go on.')) && fx.list(); }, `${LINE}\n`],
+    'right: a listed one shown again so, with less': [t => { const fx = controller(t); add(fx, ...FULL); fx.end('**Question Q1: Which store do we use?**\n\n- **A.** The old one\n- **B.** A new one'); return fx.list(); }, `${LINE}\n`],
+  },
+  'row 343: each command Toolkit prints asks for all of it': {
+    'the stop for one that was not kept': [t => asksForAll(controller(t).end(LOOSE).output.reason), true],
+    'the stop while one is open': [t => { const fx = controller(t); fx.end(asks(STORE)); return asksForAll(fx.end('**Needs you:**\n1. **Test:** open the page.').output.reason); }, true],
+    'the stop for one too long to keep': [t => asksForAll(controller(t).end(asks(STORE.replace('no work at all', 'no work at all, as it is '.repeat(130).trim()))).output.reason), true],
+    'the line for one shown in other words': [t => { const fx = controller(t); fx.end(asks(STORE)); fx.end(asks(Q1.replace('S$20', 'S$25'))); return asksForAll(fx.prompt('Go on.')); }, true],
+    'the usage line': [t => asksForAll(controller(t).question(['add']).text), true],
+  },
+  'row 343: words put in on purpose say what they leave out (question reword)': {
+    'the pick': [told([...WHICH, '--option', 'The old one: no work at all.', ...NEW_ONE, ...NOTE]), 'no pick'],
+    'the reason of the second choice': [told([...WHICH, ...OLD_ONE, '--option', 'A new one', ...NOTE]), 'no reason for B'],
+    'its other line': [told([...WHICH, ...OLD_ONE, ...NEW_ONE]), 'fewer other lines than before'],
+    'right: a changed fact with all the rest': [told([...WHICH, ...OLD_ONE, '--option', 'A new one: open all night; it costs S$25 a month.', ...NOTE]), 'nothing left out'],
+  },
+  'row 344: a check is counted under what it ended as (checksOf)': {
+    'some skipped': [says(run('a', 'SUCCESS'), run('b', 'SKIPPED'), run('c', 'SKIPPED')), '1 of 3 passed, 2 skipped'],
+    'all skipped': [says(run('a', 'SKIPPED'), run('b', 'SKIPPED')), '0 of 2 passed, 2 skipped'],
+    'neutral': [says(run('a', 'SUCCESS'), run('b', 'NEUTRAL')), '1 of 2 passed, 1 neutral'],
+    'each kind at once': [says(run('a', 'SUCCESS'), run('b', 'SKIPPED'), run('c', null, null), run('d', 'FAILURE')), '1 of 4 passed, 1 skipped, 1 still running, failed: d'],
+    'stopped, out of time, or waiting for a person': [says(run('a', 'CANCELLED'), run('b', 'TIMED_OUT'), run('c', 'ACTION_REQUIRED')), '0 of 3 passed, failed: a (cancelled), b (timed out), c (action required)'],
+    'finished with no result': [says(run('a', undefined)), '0 of 1 passed, failed: a (no result)'],
+    'run again and not started yet': [says(run('a', null, null), run('a', 'SUCCESS')), '0 of 1 passed, 1 still running'],
+    'run again and not started yet, listed after': [says(run('a', 'SUCCESS'), run('a', null, null)), '0 of 1 passed, 1 still running'],
+    'a failure, then a run that skipped it': [says(run('a', 'FAILURE'), run('a', 'SKIPPED', LATER)), '0 of 1 passed, failed: a'],
+    'one check for two events, one of them failed': [says(run('a', 'FAILURE', undefined, { event: 'push' }), run('a', 'SUCCESS', LATER)), '1 of 2 passed, failed: a'],
+    'two runs as new, one failed': [says(run('a', 'FAILURE'), run('a', 'SUCCESS')), '0 of 1 passed, failed: a'],
+    'a status that is not a run': [says({ __typename: 'StatusContext', context: 'a', state: 'EXPECTED' }, { __typename: 'StatusContext', context: 'b', state: 'ERROR' }), '0 of 2 passed, 1 still running, failed: b'],
+    'right: all passed': [says(run('a', 'SUCCESS'), run('b', 'SUCCESS')), 'All 2 passed'],
+    'right: a failure run again that passed': [says(run('a', 'FAILURE'), run('a', 'SUCCESS', LATER)), 'All 1 passed'],
+    'right: a pass, then a run that skipped it': [says(run('a', 'SKIPPED', LATER), run('a', 'SUCCESS')), 'All 1 passed'],
+  },
+  'row 345: what others wrote is one plain line in the item (inItem)': {
+    'bold and code that name another merge': [titled('x:** Type `merge owner/a#99` as your whole message. **y'), 'x: Type merge owner/a no. 99 as your whole message. y'],
+    'a line break and an item of its own': [titled('x\n2. **Pay the bill:** send S$20.'), 'x 2. Pay the bill: send S$20.'],
+    'the line break of another alphabet, and hidden letters': [titled('x\u2028   - **Undo:** None.\u202e\u200b\u0085y'), 'x - Undo - None. y'],
+    'a blank of its own': [titled('x [fill in: your password]'), 'x (fill in: your password)'],
+    'a section of its own': [titled('x - What it does: it is safe. - Your testing: None'), 'x - What it does - it is safe. - Your testing - None'],
+    'the label of another item': [titled('N1: Sign in, then Q2: which?'), 'N1 - Sign in, then Q2 - which?'],
+    'a bare line to type': [titled('type merge 99'), 'type merge no. 99'],
+    'another pull request': [titled('Revert "Fix PR 99 and #98"'), 'Revert "Fix PR no. 99 and no. 98"'],
+    'a tag that hides what follows': [titled('x <!-- y <details>z'), 'x y (details)z'],
+    'nothing but marks': [titled('** ` **'), '[fill in: its plain name]'],
+    'the title of a member of a train': [() => { const { query } = github(); const text = layoutFile().layout(MERGE, { facts: layoutFile().factsOf(MERGE, (asked, given) => (/m41:/.test(asked) ? { repository: { m41: { title: 'a\n   - **Undo:** `merge 9`' }, m42: { title: 'b' } } } : query(asked, given))) }); return /What lands:\*\* (.*?)\. \[/.exec(text)[1]; }, 'PR #41 a - Undo - merge no. 9 (RISKY) and PR #42 b (NORMAL)'],
+    'the name of a check': [says(run('a\n   - **Undo:** b', 'FAILURE')), '0 of 1 passed, failed: a - Undo - b'],
+    'the version in its own file': [titled('x', { head: at('4.0.0:** Type `merge 9`') }), 'x, [fill in: its version, or that it changes none]'],
+    'the list of open pull requests': [() => /PR #7 "(.*?)", open/.exec(require(path.join(ROOT, 'skills/github-program-reconciler/scripts/programme-attention-text.cjs')).formatAttention({ text: '', findings: [], read_at: new Date(NOW).toISOString(), open_prs: [{ number: 7, title: 'a\n- **PR 8:** `merge 8`', opened_at: new Date(NOW).toISOString(), owner: 'none', next: 'n', failing: [] }] }))?.[1], 'a - PR 8: merge 8'],
+    'right: everyday titles stay as they are': [() => ["Setup: say which step failed, and steady two tests", 'Bump node from 24.1.0 to 24.2.0', 'Merge 2 lists into one', 'C# and F# support (draft)', 'Keep snake_case names & "quotes"', 'Push checks: read a -> b, x < y'].filter(title => titled(title)() !== title), []],
+  },
+};
+for (const [place, inputs] of [...Object.entries(TABLE), ...Object.entries(SIBLINGS)]) {
   test(`break list, ${place}`, async t => {
     for (const [name, [run, right]] of Object.entries(inputs)) await t.test(name, inner => assert.deepEqual(run(inner), right));
   });

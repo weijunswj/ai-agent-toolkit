@@ -15,6 +15,7 @@
 const { ProgrammeError } = require('./resolve-executable.cjs');
 const { MAIN } = require('./programme-jobs.cjs');
 const { standing } = require('./writer-standing.cjs');
+const { plainLine: titleLine } = require('../../../repo/scripts/toolkit-needs-you-merge.cjs');
 
 const USAGE = 'Usage: programme.cjs handover --issue <n> [--gate G0|G1|G2|controller] [--plan <https url>] [--evidence <https url>]... [--note <text>] [--apply] [--json] [--repo-root <dir>]';
 const GATES = ['G0', 'G1', 'G2', 'controller'];
@@ -270,7 +271,7 @@ class ParentHandover {
       if (pr?.number === row.number && pr.checks && pr.checks.at_head === pr.head) return pr.checks.state;
       return row.red ? 'RED' : '-';
     };
-    const prLine = row => `- #${row.number}${row.draft ? ' (draft)' : ''}${row.where === 'store' ? ' in the evidence store' : `: ${this.safe(this.line(row.title || '-', TITLE_LIMIT), 'title withheld')}`}; `
+    const prLine = row => `- #${row.number}${row.draft ? ' (draft)' : ''}${row.where === 'store' ? ' in the evidence store' : `: ${this.safe(this.line(titleLine(row.title) || '-', TITLE_LIMIT), 'title withheld')}`}; `
       + `${row.task ? `task #${row.task}` : 'no task'}; CI ${row.where === 'store' ? '-' : ci(row)}; next: ${this.safe(this.line(row.next || '-', NOTE_LIMIT), 'withheld; open the task')}`;
     // A finished task's leftover gate is not in flight (it never counts as live work or a lane).
     const gates = tasks.filter(({ outcome, doc }) => !state.isFinished(outcome, doc)).flatMap(({ outcome, doc }) => state.jobsOf(doc).live()
