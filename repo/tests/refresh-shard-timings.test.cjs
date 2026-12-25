@@ -35,6 +35,8 @@ function summary(system, times) {
 }
 
 const even = Object.fromEntries(FILES.map((file) => [file, 10]));
+// The open refresh pull requests, each one that can still merge (shard-timing-pulls.test.cjs has the rest).
+const openPulls = (...pulls) => () => ({ open: () => pulls, look: (pull) => ({ ...pull, verdict: 'merges', why: 'it can still merge' }) });
 
 test('arguments: report by default, one of --write, --open-pr or --warn-if-due, numeric --run', () => {
   assert.deepEqual(refresh.parseArgs([]), { run: null, write: false, openPr: false, warnIfDue: false });
@@ -175,7 +177,7 @@ test('--open-pr forwards the selected root and keeps the main-only guard; defaul
     readRun: () => run,
     readSummaries() { assert.fail('publish owns summary reads'); },
     publish(root, actualRun) { published.push([root, actualRun]); return 0; },
-    findOpen: () => [],
+    pullsFor: openPulls(),
   };
   assert.equal(refresh.main(['--repo-root', selected, '--open-pr'], deps), 0);
   assert.equal(refresh.main(['--open-pr'], deps), 0);
@@ -211,7 +213,7 @@ test('--open-pr: a refresh pull request open over 7 days fails the run naming it
   const errors = [];
   const at = days => new Date(now - days * 86400000).toISOString();
   const deps = open => ({ now, out: { write() {} }, err: { write(text) { errors.push(text); } }, readRun: () => run,
-    publish() { assert.fail('an open refresh pull request blocks a second one'); }, findOpen: () => open });
+    publish() { assert.fail('an open refresh pull request blocks a second one'); }, pullsFor: openPulls(...open) });
   assert.equal(refresh.main(['--open-pr'], deps([{ number: 41, headRefName: `${refresh.REFRESH_BRANCH_PREFIX}1`, createdAt: at(7) }])), 0, 'seven days is still within its time');
   assert.deepEqual(errors, []);
   assert.equal(refresh.main(['--open-pr'], deps([{ number: 41, headRefName: `${refresh.REFRESH_BRANCH_PREFIX}1`, createdAt: at(8) }])), 1);
@@ -226,13 +228,13 @@ test('--open-pr opens nothing while an earlier shard timing pull request is open
     out: { write(text) { out.push(text); } }, err: { write(text) { assert.fail(text); } },
     readRun: () => run,
     publish() { assert.fail('an open refresh pull request blocks a second one'); },
-    findOpen(root) { asked.push(root); return [{ number: 41, headRefName: `${refresh.REFRESH_BRANCH_PREFIX}1234567` }]; },
+    pullsFor(root) { asked.push(root); return openPulls({ number: 41 })(); },
   };
   assert.equal(refresh.main(['--open-pr'], deps), 0);
   assert.equal(asked.length, 1);
   assert.match(out.join(''), /already open \(#41\); no new pull request/);
   // Only --open-pr asks: a report run never lists pull requests.
-  assert.equal(refresh.main([], { ...deps, readSummaries: () => [], findOpen() { assert.fail('report runs do not list pull requests'); } }), 0);
+  assert.equal(refresh.main([], { ...deps, readSummaries: () => [], pullsFor() { assert.fail('report runs do not list pull requests'); } }), 0);
 });
 
 test('publish token: the push and pull request use the App token through environment-only git config', () => {
@@ -384,6 +386,7 @@ test('--open-pr: a remote group in the computer\'s git settings stops the refres
   let pushes = 0;
   const invoke = (program, args, options) => {
     if (program === 'gh') {
+      if (args[0] === 'pr') return { status: 0, stdout: '[]', stderr: '' };
       assert.deepEqual(args.slice(0, 2), ['run', 'download']);
       const folder = path.join(args.at(-1), 'linux-1');
       fs.mkdirSync(folder);

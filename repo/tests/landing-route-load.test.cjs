@@ -51,13 +51,13 @@ test('M2: each PR or task shape counts or not', () => {
     [6, 'a member carried inside another member\'s head, both open', [pr(8), pr(9)], [], [8, 9], []],
     [7, 'dependency update', [pr(10, { author: 'dependabot[bot]', branch: 'dependabot/npm/x' }), pr(11, { author: 'app/dependabot' }), pr(12, { author: 'renovate[bot]' })], [], [], []],
     [8, 'programme file update', [pr(13, { branch: `toolkit/programme-update-${'a'.repeat(32)}` })], [], [], []],
-    [9, 'shard timings refresh', [pr(14, { branch: 'toolkit/shard-timings-a84380d', author: 'app/acme-governance' })], [], [], []],
+    [9, 'shard timings refresh', [pr(14, { branch: 'toolkit/shard-timings-a84380d', author: 'app/acme-governance' }), pr(27, { branch: 'toolkit/shard-timings-a84380d-2' })], [], [], []],
     [10, 'source watch (a bot\'s)', [pr(15, { branch: 'source-watch/review-active-third-party-updates', author: 'app/github-actions' })], [], [], []],
     [11, 'fork head, or a head repository that is gone', [pr(16, { head_repo: 'someone/app' }), pr(17, { head_repo: null })], [], [], []],
     [12, 'stacked task PR on another PR\'s branch', [pr(18, { base: 'task/1' })], [], [18], []],
     [13, 'live G1 with no open PR', [], [{ issue: 50, prs: [] }], [], [50]],
     [14, 'live G1 whose open PR claims it', [pr(19)], [{ issue: 51, prs: [19] }], [19], []],
-    [16, 'branches that only look like automation still count', [pr(20, { branch: 'toolkit/programme-update-x' }), pr(21, { branch: 'toolkit/shard-timings-a84380d1' }), pr(22, { branch: 'source-watch/x' })], [], [20, 21, 22], []],
+    [16, 'branches that only look like automation still count', [pr(20, { branch: 'toolkit/programme-update-x' }), pr(21, { branch: 'toolkit/shard-timings-a84380d1' }), pr(22, { branch: 'source-watch/x' }), pr(28, { branch: 'toolkit/shard-timings-a84380d-fix' })], [], [20, 21, 22, 28], []],
     [17, 'a closed or merged PR on the list never counts', [pr(23, { state: 'MERGED' }), pr(24, { state: 'CLOSED' })], [], [], []],
     [18, 'a build whose only PR is not counted (a bot\'s) still counts', [pr(25, { author: 'app/x' })], [{ issue: 52, prs: [25] }], [], [52]],
     [19, 'a fork that carries a member table is no train of ours, and no task PR either', [pr(26, { head_repo: 'someone/app', train: [{ pr: 1 }] })], [], [], []],
@@ -141,10 +141,9 @@ test('the automation branches match the branches their writers open, whole', () 
   const update = /const UPDATE_BRANCH = (\/.+\/);/.exec(proposal);
   assert.ok(update, 'toolkit-governance-proposal.cjs names its UPDATE_BRANCH');
   assert.equal(route.AUTOMATION_BRANCHES[0].toString(), update[1], 'the programme file update branch');
-  const { REFRESH_BRANCH_PREFIX } = require(path.join(ROOT, 'repo/scripts/refresh-shard-timings.cjs'));
-  const shards = fs.readFileSync(path.join(ROOT, 'repo/scripts/refresh-shard-timings.cjs'), 'utf8');
-  assert.match(shards, /const branch = `toolkit\/shard-timings-\$\{run\.headSha\.slice\(0, 7\)\}`;/, 'the refresh names its branch by a 7-character head');
-  assert.equal(route.AUTOMATION_BRANCHES[1].test(`${REFRESH_BRANCH_PREFIX}${'f'.repeat(7)}`), true);
+  // shard-timing-pulls.test.cjs opens real branches and proves the refresh knows its own by this pattern.
+  const { REFRESH_BRANCH } = require(path.join(ROOT, 'repo/scripts/shard-timing-pulls.cjs'));
+  assert.equal(route.AUTOMATION_BRANCHES[1].toString(), REFRESH_BRANCH.toString(), 'the shard timings refresh branch');
 });
 
 // loadReport (G0 plan slice S2): the load line the merge train's `load` and `find` print and the
