@@ -496,6 +496,18 @@ const TIES = [
   [null, `echo ${PUSH} > sample.txt; node sample.txt`, 'b', 'b'],
 ];
 
+// The other rows stand on one disk, where a path that lost its disk still leads to the right folder.
+test('a folder on another disk is followed inside a longer word, and a network path is refused', { skip: process.platform !== 'win32' && 'disk letters are a Windows thing' }, () => {
+  const { PlainReads } = require('../scripts/toolkit-plain-reads.cjs');
+  const plain = new PlainReads({ home: 'Q:\\a\\home\\.ai-agent-toolkit', realOf: folder => path.resolve(folder) });
+  const away = command => plain.keepsAway(command, 'C:\\work', 'posix', ['C:\\work']);
+  const leads = ['tool Q:/a/home', 'tool --folder=Q:/a/home', 'tool -v Q:/a/home:/x', 'D=Q:/a/home node x.cjs', 'tar -CQ:/a/home', 'tar -xCQ:/a/home', "node -e \"rm('Q:/a/home')\"", 'tool x,Q:/a/home', 'tool -v x:Q:/a/home',
+    "tool 'Q:\\a\\home'", 'tool /q/a/home', 'tool --folder=/q/a/home', 'rm -rf Q:/a/home/*', 'tool //localhost/Q$/a/home', "tool --folder='\\\\localhost\\Q$\\a\\home'", 'tool //?/Q:/a/home'];
+  assert.deepEqual(leads.filter(away), []);
+  const elsewhere = ['tool Q:/a/other', 'tool --folder=Q:/a/other', 'tool -v Q:/a/other:/x', 'tar -xCQ:/a/other', 'curl https://example.com/a', 'tool a:b'];
+  assert.deepEqual(elsewhere.filter(command => !away(command)), []);
+});
+
 test('a wildcard with many stars counts as matching every name, so a long file name cannot hold the check up', t => {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), 'plain-reads-stars-'));
   t.after(() => fs.rmSync(root, { recursive: true, force: true }));

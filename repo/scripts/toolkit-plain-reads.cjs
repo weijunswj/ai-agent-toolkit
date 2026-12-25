@@ -79,8 +79,8 @@ const secret = word => word.split(/[\\/=:]/).some(secretName);
 const WILDCARD = /^((?:[\w.@+-]+\/)*)([\w@+-][\w.@+*?-]*|[*?][\w.@+*?-]*)$/;
 const MOST_FILES = 200;
 const MOST_WORDS = 2000;
-// What stands between a path and the rest of a longer word.
-const PIECES = /[\s"'`()[\]{}<>|;,=@+]|:(?!\/\/)/;
+// What stands between a path and the rest of a longer word: with every `:`, and with the one of a disk (`C:/`) kept.
+const PIECES = [/[\s"'`()[\]{}<>|;,=@+]|:(?!\/\/)/, /[\s"'`()[\]{}<>|;,=@+]|(?<!(?:^|[^A-Za-z])[A-Za-z](?=:[\\/])):(?!\/\/)/];
 // What may follow the first wildcard of a word: the rest of that one name, with nothing else to work out.
 const LAST_NAME = /^[*?[][\w.@+*?[\]-]*$/;
 const MOST_STARS = 3;
@@ -285,8 +285,9 @@ class PlainReads {
       if (!/^[*?[]/.test(text.slice(word.sure)) || !LAST_NAME.test(tail)) return false;
       text = text.slice(0, word.sure);
     }
-    return [text, ...text.split(PIECES), ...(/^-\w./.test(text) ? [text.slice(2), text.slice(text.search(/[.~\\/]|$/))] : [])].every(piece => {
-      if (/^~[^\\/]/.test(piece)) return false;
+    return [text, ...PIECES.flatMap(pieces => text.split(pieces)), ...(/^-\w./.test(text) ? [text.slice(2), text.slice(text.search(/[A-Za-z]:[\\/]|[.~\\/]|$/))] : [])].every(piece => {
+      // Another user's home, or a network path, which can name this computer's own disk.
+      if (/^(?:~[^\\/]|[\\/]{2})/.test(piece)) return false;
       const spelled = word.known ? piece : piece.replace(/[^\\/]*$/, '');
       const base = shellPath(folder, spelled);
       if (this.#leads(base) || this.#leads(this.#climbed(folder, spelled))) return false;
