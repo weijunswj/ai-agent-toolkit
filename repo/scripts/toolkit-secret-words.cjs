@@ -373,7 +373,7 @@ const SECRETS = Object.freeze([
   swap(new RegExp(String.raw`\b((?:bearer|basic)\s+)(?=\S)[A-Za-z0-9._~+/=${BREAK_MARKS}-]{8,}`, 'gi'), `$1${HIDDEN}`),
   ...PATTERNS.filter((pattern) => !pattern.next).map((pattern) => swap(pattern.regex, HIDDEN)),
   // The same providers' keys at a length the shared list does not name.
-  swap(/\b(?:[rs]k-[A-Za-z0-9_-]{8,}|gh[pousr]_[A-Za-z0-9]{8,}|github_pat_\w{8,}|glpat-[\w-]{8,}|xox[a-z]-[A-Za-z0-9-]{8,}|(?:AKIA|ASIA)[0-9A-Z]{12,}|npm_[A-Za-z0-9]{16,}|eyJ[\w-]{8,}(?:\.[\w-]+){1,2})/g, HIDDEN),
+  swap(/\b(?:[rs]k-[A-Za-z0-9_-]{8,}|gh[pousr]_[A-Za-z0-9]{8,}|github_pat_\w{8,}|glpat-[\w-]{8,}|xox[a-z]-[A-Za-z0-9-]{8,}|(?:AKIA|ASIA)[0-9A-Z]{12,}|npm_[A-Za-z0-9]{16,}|AIza[\w-]{35,}|eyJ[\w-]{8,}(?:\.[\w-]+)+)/g, HIDDEN),
   addressSignIns(true),
 ]);
 
@@ -397,6 +397,7 @@ function hideInData(value, secret = false) {
   if (typeof value === 'number') return secret ? HIDDEN : value;
   if (Array.isArray(value)) return value.map((item, index) => hideInData(item, secret || followsOption(value[index - 1], item)));
   if (!value || typeof value !== 'object') return value;
+  if (typeof value.toJSON === 'function') return hideInData(value.toJSON(), secret); // a date
   const pair = [value.name, value.key].some((name) => typeof name === 'string' && namesSecret(name));
   return Object.fromEntries(Object.entries(value).map(([name, held]) => [hideSecrets(name),
     hideInData(held, secret || namesSecret(name) || (pair && name === 'value'))]));
@@ -404,7 +405,7 @@ function hideInData(value, secret = false) {
 
 const namesSecret = (name) => hideSecrets(`${name}: x`) !== `${hideSecrets(name)}: x`;
 function followsOption(option, item) {
-  return typeof option === 'string' && typeof item === 'string' && /^--?[a-z]/i.test(option)
+  return typeof option === 'string' && /^(?:string|number)$/.test(typeof item) && /^--?[a-z]/i.test(option)
     && hideSecrets(`${option} ${item}`) !== `${withoutControls(option)} ${hideSecrets(item)}`;
 }
 

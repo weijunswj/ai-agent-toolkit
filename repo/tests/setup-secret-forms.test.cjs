@@ -14,6 +14,7 @@ const { screen, reportSetupError, SetupStepError } = require('../scripts/setup-a
 const { hideSecrets, holdsSecret, hideInData, say } = require('../scripts/toolkit-secret-words.cjs');
 const { defineCodexSetup } = require('../scripts/setup-core-codex.cjs');
 const { tmpRoot } = require('./toolkit-setup-test-support.cjs');
+const { SECRET_SHAPES } = require('../../skills/github-program-reconciler/scripts/programme-state.cjs');
 
 const raw = String.raw;
 const BREAK = '\\\n';
@@ -157,7 +158,22 @@ const FORMS = {
     ['https:\\/\\/me:hunter2@example.test\\/x', 'https:\\/\\/<hidden>@example.test\\/x', 'shown'],
     ['https://example.test/x?key=ze"hunter2&y=1', 'https://example.test/x?key=<hidden>&y=1', 'shown'],
     ['https://example.test/x?key=ze">hunter2 next', 'https://example.test/x?key=<hidden> next', 'shown'],
+    ['https://example.test/x?key=<hunter2>&sig=swordfish', 'https://example.test/x?key=<hidden>&sig=<hidden>', 'shown'],
     ['https://example.test/x?sig="hunter2"&key=swordfish', 'https://example.test/x?sig=<hidden>&key=<hidden>', 'shown'],
+  ],
+  'a port in front of the password, a space in it, and a host in brackets': [
+    ['https://me:8080hunter2@example.test/x', 'https://<hidden>@example.test/x', 'right'],
+    ['https://me:8080"hunter2@example.test/x', 'https://<hidden>@example.test/x', 'shown'],
+    ['https://example.test:80/x https://me:80hunter2@example.test/x', 'https://example.test:80/x https://<hidden>@example.test/x', 'right'],
+    ['https://me:8080@example.test/x https://me:hunter2@example.test/x', 'https://<hidden>@example.test/x https://<hidden>@example.test/x', 'right'],
+    ['https://me:hunter2 swordfish@example.test https://a:b hunter2@example.test', 'https://<hidden>@example.test https://<hidden>@example.test', 'shown'],
+    ['see https://example.test/x and https://me:a hunter2@example.test/y', 'see https://example.test/x and https://<hidden>@example.test/y', 'shown'],
+    ["'https://me:hunter2 @example.test/x' next", "'https://<hidden>@example.test/x' next", 'shown'],
+    ['https://me:a hunter2 b@example.test/x', 'https://<hidden>@example.test/x', 'shown'],
+    ['http://[::1]:hunter2@example.test/x', 'http://<hidden>@example.test/x', 'right'],
+    ['http://[::1]:8080/x http://me:hunter2@[::1]:8080/x', 'http://[::1]:8080/x http://<hidden>@[::1]:8080/x', 'right'],
+    ['https://[ab:hunter2@example.test/x', 'https://<hidden>@example.test/x', 'right'],
+    ['https://[ab:c]hunter2@example.test/x', 'https://<hidden>@example.test/x', 'right'],
   ],
   'an ssh address keeps a plain user name, and nothing else': [
     ['ssh://git:hunter2@example.test/x', 'ssh://<hidden>@example.test/x', 'right'],
@@ -331,7 +347,7 @@ test('a colour code that leaves a text is not said to be a secret', () => {
   const red = (text) => `${String.fromCharCode(27)}[31m${text}${String.fromCharCode(27)}[0m`;
   assert.equal(holdsSecret(red('text')), false);
   assert.equal(holdsSecret('token=<hidden>'), false);
-  for (const text of [red('token=hunter2'), 'https://me:hunter2@example.test', 'a\n--token hunter2']) assert.equal(holdsSecret(text), true, text);
+  for (const text of [red('token=hunter2'), 'https://me:hunter2@example.test', 'a\n--token hunter2', 'token=<hidden> --password hunter2']) assert.equal(holdsSecret(text), true, text);
 });
 
 // [data, what is shown]. A text on its own does not say that it is a password: its name, or the option before it, does.
@@ -343,6 +359,9 @@ const DATA = [
   [{ args: ['--token', '-hunter2', '-x', 'a', '--password', '--swordfish'] }, { args: ['--token', '<hidden>', '-x', 'a', '--password', '<hidden>'] }],
   [[{ name: 'API_TOKEN', value: 'hunter2' }, { key: 'password', value: 'swordfish' }, { name: 'PORT', value: '8080' }], [{ name: 'API_TOKEN', value: '<hidden>' }, { key: 'password', value: '<hidden>' }, { name: 'PORT', value: '8080' }]],
   [{ args: ['--password', 'hunter2', '--password', 'swordfish'] }, { args: ['--password', '<hidden>', '--password', '<hidden>'] }],
+  [{ args: ['--token', 8412, '--port', 8080] }, { args: ['--token', '<hidden>', '--port', 8080] }],
+  [{ name: 'Authorization', value: ['hunter2'], at: new Date(0) }, { name: 'Authorization', value: ['<hidden>'], at: '1970-01-01T00:00:00.000Z' }],
+  [{ token: { a: { b: 'hunter2' } }, list: [['--secret', 'swordfish']] }, { token: { a: { b: '<hidden>' } }, list: [['--secret', '<hidden>']] }],
   [{ args: ['-H', 'Authorization: Bearer hunter2', 'last'] }, { args: ['-H', 'Authorization: <hidden>', 'last'] }],
   [{ 'https://me:hunter2@example.test': { token: '', secret: false, key: 'k', monkey: 'm' } }, { 'https://<hidden>@example.test': { token: '', secret: false, key: 'k', monkey: 'm' } }],
   ['token=hunter2', 'token=<hidden>'],
@@ -357,6 +376,31 @@ test('in data, a value goes by its name and by the option before it', () => {
   try { say.json({ token: 'hunter2' }, 0); say.log('--token hunter2'); say.warn('--token hunter2'); say.error('--token hunter2'); say.log(); }
   finally { Object.assign(console, { log, warn, error }); }
   assert.deepEqual(lines, ['{"token":"<hidden>"}', ...Array(3).fill('--token <hidden>'), '']);
+});
+
+// The removal's own screen refused these shapes before it used the one reader. Each is put together here, so that no
+// scanner takes this file for a leak.
+test('each shape of a key that programme records refuse is hidden, also at another length', () => {
+  const body = (length) => 'aB3xY9'.repeat(20).slice(0, length);
+  const key = (kind) => `-----BEGIN ${kind}PRIVATE ${'KEY-----'}`;
+  const jwt = (length) => `eyJ${body(length)}.eyJ${body(length)}.${body(length)}`;
+  const made = {
+    'GitHub token': [`ghp_${body(20)}`, `ghs_${body(36)} ghp_${body(20)}`, `github_pat_${body(22)}`, `x=(ghu_${body(20)}`],
+    'API key': [`sk-${body(20)}`, `rk-live-${body(20)} sk-${body(20)}`, `sk-ant-${body(20)}-_`, `a/rk-${body(24)}`],
+    'AWS access key': ['AKIA', 'ASIA', 'a AKIA', '(AKIA'].map((start, index) => `${start}${'ABCD123'.repeat(3).slice(0, 15)}${index}`),
+    'Slack token': [`xoxb-${body(10)}`, `xoxs-1-2-${body(10)} xoxb-${body(10)}`, `xoxa-${body(12)}`, `"xoxr-${body(11)}`],
+    'Google API key': [`AIza${body(35)}`, `AIza${body(40)}`, `k AIza${body(34)}- AIza${body(35)}`, `?q=AIza${body(35)}&x`],
+    'private key': [`${key('')}\n${body(30)}`, `${key('RSA ')}${body(30)}`, `x ${key(' ')}${body(9)}`, `${key('')} ${key('EC ')}${body(9)}`],
+    'JSON web token': [jwt(10), `x.${jwt(12)} ${jwt(10)}`, `t:${jwt(40)}`, `${jwt(10)}.${body(5)}`],
+    'bearer token': [`Bearer ${body(20)}`, `bearer\n${body(20)}`, `Bearer  ${body(18)}~+/-`, `Bearer ${body(20)} BEARER\t${body(19)}-x`],
+  };
+  assert.deepEqual(Object.keys(made).sort(), SECRET_SHAPES.map(([name]) => name).sort());
+  for (const [name, shape] of SECRET_SHAPES) {
+    for (const text of made[name]) {
+      assert.match(text, shape);
+      assert.doesNotMatch(hideSecrets(text), new RegExp(`${shape.source}|aB3xY|ABCD123`, shape.flags), `${name}: ${hideSecrets(text)}`);
+    }
+  }
 });
 
 test('a long text is read in time', () => {
