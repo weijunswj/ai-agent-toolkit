@@ -15,6 +15,7 @@
       "repo/scripts/toolkit-claude-desktop-chat.cjs",
       "repo/scripts/toolkit-claude-env-edit-hook.cjs",
       "repo/scripts/toolkit-claude-gate-launch-hook.cjs",
+      "repo/scripts/toolkit-claude-gate-starts.cjs",
       "repo/scripts/toolkit-claude-held-merge-store.cjs",
       "repo/scripts/toolkit-claude-held-merges.cjs",
       "repo/scripts/toolkit-claude-helper-policy.cjs",

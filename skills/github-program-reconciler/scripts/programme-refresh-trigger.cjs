@@ -240,4 +240,4 @@ function startRefresh(root, deps = {}) {
   }
 }
 
-module.exports = Object.freeze({ WRITE_TOOLS, githubWrite, markWrite, onStop, startRefresh, governedRoot, refreshDir, markFile, lastRunFile, pruneMarks, MARK_MAX_AGE_MS });
+module.exports = Object.freeze({ WRITE_TOOLS, boundRepository, githubWrite, markWrite, onStop, startRefresh, governedRoot, refreshDir, markFile, lastRunFile, pruneMarks, MARK_MAX_AGE_MS });

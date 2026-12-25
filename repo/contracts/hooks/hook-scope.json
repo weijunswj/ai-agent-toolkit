@@ -89,7 +89,7 @@
       "rules": ["gate-routes"],
       "events": {
         "PreToolUse": "Before a start_session call runs: a gate brief missing its Gate, Route or Assignment line, or a launch off the route's model and effort, is refused before the session starts.",
-        "PostToolUse": "Right after a gate start returns: the next steps (effort raise, assignment record, wake) need that call's own session id.",
+        "PostToolUse": "Right after a gate start returns: the next steps (effort raise, assignment record, wake) and the start's own session record need that call's own session id.",
         "PostToolUseFailure": "Right after the app refuses a session start: the controller must keep chained background work short before it chains any, and only this event reaches it in that turn (advice, not a hard rule)."
       }
     },
@@ -174,7 +174,8 @@
     { "file": "repo/scripts/validate-toolkit.cjs", "count": 1, "sites": ["require(path.join(root,'repo','scripts','toolkit-antigravity-project-skills.cjs'))"], "loads": ["repo/scripts/toolkit-antigravity-project-skills.cjs"], "reason": "The internal skill list from the checkout it validates (root)." },
     { "file": "repo/scripts/check-script-references.cjs", "count": 1, "sites": ["require(path.join(root,'repo/scripts/toolkit-permissions.cjs'))"], "loads": ["repo/scripts/toolkit-permissions.cjs"], "reason": "The permission rows from the Toolkit checkout it is given (--root)." },
     { "file": "skills/github-program-reconciler/scripts/programme-takeover.cjs", "count": 1, "sites": ["require(file)"], "loads": ["repo/scripts/toolkit-claude-code-archive-allow.cjs"], "reason": "The takeover asks the running app's own archive-allow adapter, found by its app id, whether archiving is already allowed there." },
-    { "file": "skills/github-program-reconciler/scripts/programme-chat-signs.cjs", "count": 1, "sites": ["require(path.join(REPO_SCRIPTS,name))"], "loads": ["repo/scripts/toolkit-claude-chat-signs.cjs"], "reason": "Each host's adapter that reads its own app's chats, found by its file name (toolkit-<host>-chat-signs.cjs)." }
+    { "file": "skills/github-program-reconciler/scripts/programme-chat-signs.cjs", "count": 1, "sites": ["require(path.join(REPO_SCRIPTS,name))"], "loads": ["repo/scripts/toolkit-claude-chat-signs.cjs"], "reason": "Each host's adapter that reads its own app's chats, found by its file name (toolkit-<host>-chat-signs.cjs)." },
+    { "file": "skills/github-program-reconciler/scripts/programme-gate-starts.cjs", "count": 1, "sites": ["require(path.join(REPO_SCRIPTS,name))"], "loads": ["repo/scripts/toolkit-claude-gate-starts.cjs"], "reason": "Each host's adapter that knows its own app's chats and starts, found by its file name (toolkit-<host>-gate-starts.cjs)." }
   ],
   "dynamic_spawns": [
     { "file": "repo/scripts/claude-process-launch.cjs", "count": 3, "sites": ["process.execPath held as a value ({command:process.execPath) starts node with a script the check cannot follow", "process.execPath held as a value (?bundledNode:process.execPath) starts node with a script the check cannot follow", "process.execPath held as a value ({command:process.execPath) starts node with a script the check cannot follow"], "loads": [], "reason": "Launch specs for the Claude command line: node runs the npm shim's own script, never a repository script." },
