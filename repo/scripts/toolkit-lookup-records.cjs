@@ -40,6 +40,8 @@ function searched(body) {
   const replaces = isArchiveComment(body) ? [] : body.slice(kept.length).match(/SUPERSEDES=[^\s,;]+/g) || [];
   return [kept, ...replaces].join('\n');
 }
+// True for a text that may be only the start `searched` kept.
+const mayBeCut = body => body.length >= SEARCHED_TEXT - LONGEST_WORD - 1;
 // An item as the copy keeps it.
 const keptItem = item => ((item.number !== undefined && !item.pull) || holdsRows(item.body) ? item : { ...item, body: searched(item.body) });
 
@@ -154,4 +156,4 @@ class RecordSet {
   leftOut(number) { return [...this.#leftOut.values()].find(page => page.number === number) || null; }
 }
 
-module.exports = Object.freeze({ DECIDING, RecordSet, firstLine, holdsRows, keptItem, ownName, rowsOf });
+module.exports = Object.freeze({ DECIDING, RecordSet, firstLine, holdsRows, keptItem, mayBeCut, ownName, rowsOf });

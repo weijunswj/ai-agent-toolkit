@@ -41,7 +41,7 @@ test('High and Medium findings block; Low never blocks and is recorded', () => {
   assert.match(GATE, /Low is the rest and never blocks\. Each finding is fixed now, a row on its task, an accepted risk or a new task \(delivery contract, Follow-ups\)\./);
   // Lows as rows (#1030 S3, INT-TK421-1643): each Low is marked row, fix or text; round 1 fixes then=fix Lows,
   // Mediums and Highs (from round 2 the round cap rows them), and row and text Lows of any round are rowed.
-  assert.match(GATE, /Each Low's `Finding:` line ends `then=row` \(default: a task row for its next slice\), `then=fix` \(a real defect in new code\) or `then=text` \(PR body or wording: the controller fixes it, ticks its row\)\. Round 1 fixes `then=fix` Lows, Mediums and Highs; every round's row and text Lows get rows before merge\./);
+  assert.match(GATE, /Each Low's `Finding:` line ends `then=row`, `then=fix` \(a real defect in new code\) or `then=text` \(PR body or wording: the controller fixes it, ticks its row\)\. A `rare-untested` Low.* Round 1 fixes `then=fix` Lows, Mediums and Highs; every round's row and text Lows get rows before merge\./);
   // Lows no longer each open a follow-up record or a Lows-only child.
   assert.doesNotMatch(GATE, /joins one follow-up record per PR|Lows to one in Later/);
   assert.doesNotMatch(GATE, /Medium[^.;]*never blocks/);
@@ -50,6 +50,31 @@ test('High and Medium findings block; Low never blocks and is recorded', () => {
   assert.match(DELIVERY, /\| Follow-up \(Low\) \|[^\n]*fixed now in the PR, a row on the same task, an accepted risk or a new task \(section 3, Follow-ups stay on their task\)/);
   assert.match(DELIVERY, /\| Optional \(Low\) \|/);
   assert.match(DELIVERY, /review, custody, integration, publication, installation, Core release and parent completion separately/);
+});
+
+// #1467 row 238, INT-TK421-1807: 51 of one task's 68 rows came from reviews, at least 15 never seen to happen.
+test('a rare untested Low is a row only with proof, and a guard, work or data, secret or people one always: both texts, the form and the readers say one thing', () => {
+  assert.match(GATE, /A `rare-untested` Low is a row only with a `Proof:` line \(a failing input or traced real path\), else an `Accepted:` line with its reason: no row, no hold\. One that may loosen a safety guard, lose work or data, show a secret or harm anyone who uses or relies on what the repository makes in a way trying again would not put right, or in doubt, is always a row\. An accepted one \(`toolkit-lookup\.cjs --accepted <file or family>`\) is listed again only if seen\./);
+  assert.match(DELIVERY, /with no failing input and no real path traced to where it breaks: one line of accepted risk with its reason in the review record, with no row and no task/);
+  assert.match(DELIVERY, /One that may loosen a safety guard, lose work or data, show a secret or harm anyone who uses or relies on what the repository makes in a way that trying again would not put right \(a wrong result somebody acts on, an action that cannot be taken back, something they cannot finish\) always gets a row, proof or not, and is never accepted; in doubt, it is a row\./);
+  assert.match(DELIVERY, /The same test holds for a finding the builder or the controller names, such as a known limit in a pull request body/);
+  for (const text of [GATE, DELIVERY]) assert.doesNotMatch(text, /default: a task row|rare or theoretical: one line/);
+  // The lines the texts name are the ones the shared reader takes.
+  const cap = require(path.join(ROOT, 'skills/github-program-reconciler/scripts/review-cap.cjs'));
+  for (const word of ['rare-untested', 'not=guard,data,secret,people', 'safety guard, lose work or data, show a secret or harm anyone who uses or relies on what the repository makes']) assert.ok(cap.ACCEPTED_FORMAT.includes(word), word);
+  assert.match(cap.PROOF_FORMAT, /failing input or the traced real path.*in doubt, use it/);
+  // The owner's kind is lost work or data (INT-TK421-1812, INT-TK421-1813): no text that names it leaves out the work.
+  const said = ['repo/contracts/agent-rules/gate-rules.md', 'repo/contracts/agent-rules/controller-enforcement-map.json', 'repo/contracts/claude-projects/web-controller-projects/SKILL.md', 'repo/controller/gates.md',
+    'repo/docs/TOOLKIT-DELIVERY.md', 'repo/docs/HOW-TO-USE.md', 'repo/scripts/toolkit-gate-post.cjs', 'skills/github-program-reconciler/scripts/review-cap.cjs', 'skills/github-program-reconciler/SKILL.md'];
+  for (const file of said) assert.doesNotMatch(fs.readFileSync(path.join(ROOT, file), 'utf8').replace(/not=guard,data,secret,people/g, ''), /\blose data\b|\bguards?, data\b/, file);
+  for (const text of [cap.PROOF_FORMAT, fs.readFileSync(path.join(ROOT, 'repo/scripts/toolkit-gate-post.cjs'), 'utf8')]) assert.match(text, /`?data`? is work or data/);
+});
+
+// PR 2367 G2 L3: making room in the gate rules must not narrow a rule said nowhere else.
+test('three gate rules keep their full reach: a fast path, the rows whose code changed, and harnesses that must be able to read', () => {
+  assert.match(GATE, /an early return or fast path in changed code still runs the generic guards first \(identity, path, secret, personal-data, approval\), or a test shows they are not needed\./);
+  assert.match(GATE, /On a delta, run the rows whose code changed and one smoke row per mode\./);
+  assert.match(GATE, /All harnesses must be able to read them\./);
 });
 
 test('correction rechecks review the fix, and post-PASS deltas are unchanged', () => {
@@ -70,7 +95,7 @@ test('a fix round carries the sibling check: the rule each finding broke, checke
 });
 
 test('CONTROLLER maps severities, scopes rechecks and batches small fixes', () => {
-  assert.match(CONTROLLER, /Round 1 Mediums and `then=fix` Lows owe a fix; other Lows are rows\./);
+  assert.match(CONTROLLER, /Round 1 Mediums and `then=fix` Lows owe a fix; other Lows are rows, or accepted with no row\./);
   assert.match(CONTROLLER, /ship blocker \(High or Medium, gate rules\), follow-up \(Low or `POST_SHIP`: fixed in the PR, a row on its task, an accepted risk or a new task; delivery contract, Follow-ups\)/);
   assert.doesNotMatch(CONTROLLER, /one record per PR|in Later when it holds only Lows/);
   // A follow-up row on its own task starts within 3 days; the polish child waits until it is full.
@@ -84,7 +109,7 @@ test('CONTROLLER maps severities, scopes rechecks and batches small fixes', () =
 
 test('Projects briefs keep review rounds short', () => {
   assert.match(SKILL, /\*\*Briefs keep review rounds short\.\*\*/);
-  assert.match(SKILL, /Relay `then=row` Lows as one follow-up line, never as a blocker; `then=fix` Lows and Mediums go to the builder; fix `then=text` Lows yourself and tick their rows\./);
+  assert.match(SKILL, /Relay `then=row` Lows in one line, never as a blocker; `then=fix` Lows and Mediums: the builder; fix `then=text` Lows yourself, tick their rows; `Accepted:` owe none\./);
   assert.match(SKILL, /unless `CONTROLLER\.md` batching lets it go alone \(a default-branch repair, a safety-floor gap or a fix that unblocks work\)/);
 });
 
@@ -103,7 +128,7 @@ test('rechecks after a FAIL are scope-locked; proved High on untouched code stil
 });
 
 test('round cap: two G2 rounds, then only a proved High or a shipping-floor defect blocks', () => {
-  assert.match(GATE, /\*\*Round cap:\*\* a PR gets two G2 rounds \(`Toolkit-G2:` verdicts, deltas included\)\. From round 2 only a proved High or a known material shipping-floor defect blocks; else the verdict passes and each finding gets a `PR <n> G2 <id>` row\. Any further round rechecks only an open blocker's fix or a later RISKY delta\./);
+  assert.match(GATE, /\*\*Round cap:\*\* a PR gets two G2 rounds \(`Toolkit-G2:` verdicts, deltas included\)\. From round 2 only a proved High or a known material shipping-floor defect blocks; else the verdict passes and each `Finding:` gets a `PR <n> G2 <id>` row\. Any further round rechecks only an open blocker's fix or a later RISKY delta\./);
   assert.match(GATE, /after two NOT PASSED rechecks of one family a consolidated root-cause reassessment comes first/);
   assert.match(CONTROLLER, /Count each PR's G2 rounds; from round 2 sort open non-floor Mediums the same way, and with no blocker open send the PR to the train \(gate rules' round cap\)/);
   assert.match(SKILL, /the scope lock and the PR's round count \(gate rules' round cap\)/);
@@ -129,7 +154,7 @@ test('round cap: two G2 rounds, then only a proved High or a shipping-floor defe
 test('follow-ups stay on their task: four ways to sort, a concrete trigger for likely, at most 3 added rows', () => {
   for (const line of [/\*\*Fix now:\*\* real, likely and small: fixed in the PR before merge, with a short recheck\./,
     /\*\*Row:\*\* real, likely and bigger, with the same goal: a new row on the same task, taken by its next slice\. At most 3 rows are added after the plan is confirmed; a 4th goes to the owner to decide, else it is accepted\./,
-    /\*\*Accept:\*\* rare or theoretical: one line of accepted risk in the review record, with no row and no task\. An accepted risk never reopens the task\./,
+    /\*\*Accept:\*\* rare and never seen to happen, with no failing input and no real path traced to where it breaks: one line of accepted risk with its reason in the review record, with no row and no task\..* An accepted risk never reopens the task on its own; seen to happen later, it is a new real finding that names the earlier one\./,
     /\*\*New task:\*\* a different area or files, its own design, a blocker outside the task, or a task already closed\./,
     /A finding is likely only with a concrete trigger: seen in practice, or on a normal everyday path\./,
     /The one rolling polish child \(title starts `Polish`, at most 8 rows\) takes only leftovers from closed tasks/]) assert.match(DELIVERY, line);
