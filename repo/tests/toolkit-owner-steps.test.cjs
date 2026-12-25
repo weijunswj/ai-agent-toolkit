@@ -161,13 +161,13 @@ test('#1808 row 308: the command refuses what it cannot keep, and a list that ca
     assert.match(said.text, /^Usage: /, args.join(' '));
   }
   assert.deepEqual(fx.step(['close', 'N4', '--answer', 'done']), { code: 1, text: 'Not saved: no open step N4.\n' });
-  assert.match(fx.step(['add', '--text', 'x'.repeat(1001)]).text, /a step is at most 1000 characters/);
+  assert.match(fx.step(['add', '--text', 'x'.repeat(3001)]).text, /a step is at most 3000 characters/);
   assert.match(fx.step(['wait', 'N1', '--on', 'x'.repeat(201)]).text, /in 200 characters/);
   assert.match(fx.step(['list'], fx.dir).text, /^Not saved: run this in a checkout/);
 
   // One too long to keep is a read to repair, never dropped in silence.
-  const long = fx.end(needs('**N1: Sign in:** open it.', `**Read this:** ${'word '.repeat(220)}`));
-  assert.match(long.output.reason, /this step of the owner's could not be kept in .* \(over 1000 characters\): "Read this: /);
+  const long = fx.end(needs('**N1: Sign in:** open it.', `**Read this:** ${'word '.repeat(620)}`));
+  assert.match(long.output.reason, /this step of the owner's could not be kept in .* \(over 3000 characters\): "Read this: /);
   assert.match(long.output.reason, /one that is too long is named again in fewer words/);
 
   const folder = fx.folder.replace(/\.questions$/, '.steps');

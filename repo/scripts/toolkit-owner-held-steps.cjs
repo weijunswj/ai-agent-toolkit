@@ -15,7 +15,7 @@
 // 'worded' by any other words, which the list names to the controller once (toolkit-owner-steps.cjs). The failure this
 // prevents: an own step taken for the held one, gone with nobody told (PR 2353 review, December 2026).
 
-const { instructs } = require('./toolkit-own-words.cjs');
+const { instructs, orders } = require('./toolkit-own-words.cjs');
 
 const TITLES = Object.freeze({ uat: 'Test', decision: 'Decide', merge: 'Merge OK', close_ok: 'Close' });
 const kindOf = held => (held.merge ? 'merge' : held.kind);
@@ -103,6 +103,12 @@ const PLAIN = Object.freeze({
   close_ok: /\b(?:close|closing|task|issue|as|done|completed|now|today|on|for|to)\b/gi,
 });
 const ABOUT_IT = /\b(?:merg(?:e|es|ing)|land|clos(?:e|ing)|cards?|yes|ok|approv\w*|confirm|summary|page|link|message|it)\b/i;
+// What the sections of a merge's set layout say of it (toolkit-needs-you-merge.cjs) asks nothing of the owner; how to
+// approve it, its gaps and the owner's testing may.
+const TOLD = /\b(?:What it does|What lands|Checks|Undo): .*?(?=\s(?:What it does|What lands|Checks|Known gaps|Undo|Your testing): |$)/g;
+const askedIn = (item, kind) => (kind === 'merge' ? bodyOf(item).replace(TOLD, ' ') : bodyOf(item));
+// Whether what stands behind the title of a merge OK or a close asks for anything but that.
+const asksMore = (item, kind) => clausesOf(bare(askedIn(item, kind))).some(clause => (instructs(clause) || orders(clause)) && !ABOUT_IT.test(clause));
 function isSure(item, held) {
   const kind = kindOf(held);
   const [ask, rest] = [bare(item.title).trim(), bare(bodyOf(item))];
@@ -113,7 +119,7 @@ function isSure(item, held) {
   const clauses = clausesOf(rest);
   // Behind a title that only names the number, the words ask, and of it alone.
   if (!words && !OF_IT.test(askOf(clauses.find(clause => askOf(clause).words) ?? '').words)) return false;
-  return kind === 'uat' || kind === 'decision' || clauses.every(clause => !instructs(clause) || ABOUT_IT.test(clause));
+  return kind === 'uat' || kind === 'decision' || !asksMore(item, kind);
 }
 const isTitled = ({ title }, held) => new RegExp(`^${heldTitle(held)}(?: \\(PR #\\d+\\))?$`, 'i').test(title);
 
@@ -122,7 +128,11 @@ const isTitled = ({ title }, held) => new RegExp(`^${heldTitle(held)}(?: \\(PR #
 function heldAs(item, held, repository = '') {
   const found = (Array.isArray(held) ? held : []).filter(entry => isTitled(item, entry) || isWorded(item, entry, repository));
   if (!found.length) return null;
-  return found.some(entry => isTitled(item, entry) || isSure(item, entry)) ? 'sure' : 'worded';
+  return found.some(entry => (isTitled(item, entry) && (['uat', 'decision'].includes(kindOf(entry)) || !asksMore(item, kindOf(entry)))) || isSure(item, entry)) ? 'sure' : 'worded';
 }
+// Whether a step kept before programme state held it as a test or a decision says more than one thing behind its title. A
+// test may hold any number of steps, so whether each is of the test is not known. The failure this prevents: "Order a
+// second SIM card." behind a test closed with the test, and nobody was told (#1808 row 333).
+const saysMore = item => clausesOf(bodyOf(item)).filter(clause => /[\p{L}\p{N}]/u.test(clause)).length > 1;
 
-module.exports = Object.freeze({ heldAs, heldTitle });
+module.exports = Object.freeze({ heldAs, heldTitle, saysMore });

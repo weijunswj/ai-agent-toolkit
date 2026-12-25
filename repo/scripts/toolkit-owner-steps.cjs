@@ -17,8 +17,9 @@
 // included, or when it carries that step's own label, title and code: then the newest words stand. And a step programme
 // state holds lives there alone: a copy kept before that is not shown meanwhile, and ends once programme state holds
 // it no more. Where only its words say that it is that step ('worded', toolkit-owner-held-steps.cjs), a copy is kept
-// aside and named to the controller once: until a stop has said so (`unsaid`) it is not closed, and `step ready N3` makes
-// it a step of its own (`apart`). New words are judged again.
+// aside and named to the controller once, with all its words: until a stop has said so (`unsaid`) it is not closed, and
+// `step ready N3` makes it a step of its own (`apart`). So is one kept before programme state held it that says more than
+// its title (saysMore), since what it says more goes with it. New words are judged again.
 //
 // A step without `own_words` was kept by Toolkit 3.348, with the words that stood after the list and, where programme
 // state held it, no word on how. One rule for it (isOld): a stop names it once (`named`); its label alone gives it its new
@@ -40,13 +41,17 @@ const { NumberedFiles } = require('./toolkit-numbered-files.cjs');
 const { needsYouLists, partsOf, unreadHeadings } = require('./toolkit-needs-you-list.cjs');
 const { isOwnWords } = require('./toolkit-own-words.cjs');
 const { ownerFormat } = require('./toolkit-owner-format.cjs');
-const { heldAs } = require('./toolkit-owner-held-steps.cjs');
+const { heldAs, saysMore } = require('./toolkit-owner-held-steps.cjs');
 const { questionsIn } = require('./toolkit-owner-questions.cjs');
 
 const SCHEMA = 'toolkit.owner-step.v1';
 const DAY_MS = 24 * 60 * 60 * 1000;
-// A step is kept and shown whole, never cut.
-const TEXT_MAX = 1000;
+// A step is kept and shown whole, never cut. The room is that of a merge waiting for the owner with its whole summary
+// (toolkit-needs-you-merge.cjs): two members, the full SHA and its gaps. The failure this prevents: such a step was over
+// 1,000 characters, so the turn went back and the summary was cut to fit (#1808 row 324).
+const TEXT_MAX = 3000;
+// What a stop shows of the open steps in full; past it a step is named by its label and title, and `step list` shows it.
+const STOP_BYTES = 6000;
 const ON_MAX = 200;
 // What the prompt line shows of one, and how many it names.
 const NAME_MAX = 200;
@@ -65,7 +70,7 @@ const SPAN = /(?<!`)(`+)(?!`)(.*?[^`])\1(?!`)/g;
 const BOLD = /(^|[\s(])(\*\*|__)(?=\S)(.+?)(?<=\S)\2(?=$|[\s).,:;!?])/g;
 // Text on one line without its bold, what stands in backticks as it is. One far too long to keep is only put on one line.
 function plain(text) {
-  if (text.length > 4 * TEXT_MAX) return oneLine(text);
+  if (text.length > 2 * TEXT_MAX) return oneLine(text);
   const spans = [];
   const held = text.replace(/[\0\t\v\f\r\n\x85\u2028\u2029]/g, ' ').replace(SPAN, span => { spans.push(span); return `\0${spans.length - 1}\0`; });
   return oneLine(held).replace(BOLD, '$1$3').replace(/\0(\d+)\0/g, (mark, at) => spans[at]);
@@ -169,7 +174,7 @@ class OwnerSteps {
     const each = (entries, change) => { for (const entry of entries) try { change(entry); } catch (error) { failed.push({ step: entry.step, why: error.code || 'error' }); } };
     each([...open, ...waiting].filter(entry => !entry.apart), entry => {
       const as = heldAs(entry, held, this.#repository);
-      if (as) this.#files.save({ ...entry, held: true, ...(as === 'worded' ? { unsaid: true } : {}) });
+      if (as) this.#files.save({ ...entry, held: true, ...(as === 'worded' || saysMore(entry) ? { unsaid: true } : {}) });
     });
     each(elsewhere.filter(entry => !isUnnamed(entry) && !heldAs(entry, held, this.#repository)), entry => this.close(entry.number));
     return failed;
@@ -313,11 +318,16 @@ class OwnerSteps {
 
 // What a stop tells the controller of the steps, or ''. `lines` are the exact titles of the steps programme state holds that the owner can do now (toolkit-owner-held-steps.cjs heldTitle).
 function stopText({ open = [], waiting = [] }, lines = []) {
+  const all = [...open, ...waiting];
+  let room = STOP_BYTES;
+  // The newest first: the older ones are what the controller has seen most.
+  const whole = new Set([...all].reverse().filter(entry => { const size = Buffer.byteLength(entry.step); if (size > room) return false; room -= size; return true; }));
+  const shown = entry => (whole.has(entry) ? lineOf(entry) : `${nameOf(entry.number)}: ${cut(entry.title, NAME_MAX)} (too long to show here: ${command('list')} shows all of it)`);
   return [
     ...(lines.length ? [`Steps programme state holds for the owner (${lines.length}): put each on the Needs you list by exactly this title, then what it needs, and it is not kept twice:`, ...lines.map(title => `- **${title}:** <what they do>`)] : []),
-    ...(open.length ? [`Steps of the owner's that are not done (${open.length}):`, ...open.map(entry => `- ${lineOf(entry)}`),
-      `Each stays on the Needs you list, as "**N<n>: <title>:** <what they do>", until it is closed. Once one is done, by the owner's words or by what you read yourself, run ${CLOSE_ANY}. One that now waits on something else leaves the list with ${command('wait N<n> --on "<what it waits on>"')}.`] : []),
-    ...(waiting.length ? [`Owner steps put aside, not for the Needs you list (${waiting.length}):`, ...waiting.map(entry => `- ${lineOf(entry)} (waits on ${entry.waits.on})`),
+    ...(open.length ? [`Steps of the owner's that are not done (${open.length}):`, ...open.map(entry => `- ${shown(entry)}`),
+      `Each stays on the Needs you list, as "**N<n>: <title>:** <what they do>", until it is closed. Keep all its words. Once one is done, by the owner's words or by what you read yourself, run ${CLOSE_ANY}. One that now waits on something else leaves the list with ${command('wait N<n> --on "<what it waits on>"')}.`] : []),
+    ...(waiting.length ? [`Owner steps put aside, not for the Needs you list (${waiting.length}):`, ...waiting.map(entry => `- ${shown(entry)} (waits on ${entry.waits.on})`),
       `Once one can be done, run ${command('ready N<n>')} and put it on the Needs you list.`] : []),
   ].join('\n');
 }
@@ -329,7 +339,7 @@ function listFault({ dropped = [], added = [], relabelled = [], replaced = [], t
   const said = [
     ...(headings.length ? [`${quoted(headings)} is not read as the heading of a Needs you list, so nothing under it is kept: write it as **Needs you:**.`] : []),
     ...(aside.length ? [`these words after the last step may be for the owner, and no step holds them: ${quoted(aside)}. Put what belongs to a step under it, indented by three spaces, give a step of its own the next number, and leave out what is not the owner's.`] : []),
-    ...(taken.length ? [`${names(taken)} ${taken.length === 1 ? 'reads as a step' : 'read as steps'} programme state holds, so the owner sees that record alone, and the copy closes with it. If one asks for anything else, run ${command('ready N<n>')} and it is a step of its own.`] : []),
+    ...(taken.length ? [`${names(taken)} ${taken.length === 1 ? 'reads as a step' : 'read as steps'} programme state holds, so the owner sees that record alone, and the copy closes with it. If one asks for anything else, run ${command('ready N<n>')} and it is a step of its own. In full: ${taken.map(entry => `"${lineOf(entry)}"`).join(', ')}.`] : []),
     ...(aged.length ? [`${names(aged)} ${aged.length === 1 ? 'was' : 'were'} kept by an older Toolkit, which kept words that stood after the list too. Name each by its label and title with only what the owner does: those words replace the old, and two that come out the same become one.`] : []),
     ...(replaced.length ? [`${replaced.map(({ number, words }) => `${nameOf(number)} took its new words in place of "${cut(words, NAME_MAX)}"`).join(', ')}. If the owner still has any of that to do, put it on the list too.`] : []),
     ...relabelled.map(({ entry, label }) => `your step "${cut(entry.title, NAME_MAX)}" carries the label ${nameOf(label)}, which is not its own: ${nameOf(label)} is closed, or stands for other words. It is kept as ${nameOf(entry.number)}: name it by that label.`),

@@ -85,3 +85,64 @@ test('red-first (row 330): every form is named, and a report stays silent', () =
   for (const [form, lines] of Object.entries(NAMED)) for (const line of lines) assert.notDeepEqual(asideOf(line), [], `${form}: ${line}`);
   for (const line of QUIET) assert.deepEqual(asideOf(line), [], line);
 });
+
+// ---- row 324: a merge with its whole summary ----
+
+const SHA = '0123456789abcdef0123456789abcdef01234567';
+const MERGE_ITEM = [
+  '**Merge train 12 (PR #41, PR #42), Toolkit 3.351.0:** Type `merge 43` as your whole message, or send anything and I\'ll put the card up.',
+  '   - **What it does:** Before, a step longer than a screen was cut when it was kept, and a question came back without its reasons. After, both stay in the words you first saw, on every turn, until you answer or do them.',
+  '   - **What lands:** PR #41 (steps kept whole, risky tier, reviewed twice) and PR #42 (questions kept whole, risky tier, reviewed once). On your computers the plugin updates itself on the next start; nothing else changes, and nothing needs a restart of a chat that is open.',
+  `   - **Checks:** all 38 passed on ${SHA}, the tests on Windows, Linux and Mac among them, and the review of that commit says pass with no open finding.`,
+  '   - **Known gaps:** a step over 3,000 characters is named, not kept (tracked on #30, row 12). A question asked in a language without question marks is still not read (tracked on #30, row 15).',
+  '   - **Undo:** revert the merge commit of the train; both parts go together, and what was kept meanwhile is still read by the older version, without its reasons.',
+  '   - **Your testing:** after the merge, ask any controller chat for a choice with reasons, answer something else twice, and see that the question comes back in the same words. I will put that on your list when it can be done.',
+].join('\n');
+test('red-first (row 324): a merge step with a real-sized summary is kept whole, and shown whole', t => {
+  const fx = controller(t);
+  assert.ok(MERGE_ITEM.length > 1300, `${MERGE_ITEM.length} characters`);
+  assert.equal(fx.end(needs(MERGE_ITEM)).output?.decision, undefined);
+  const whole = MERGE_ITEM.replace(/\*\*/g, '').replace(/\s+/g, ' ');
+  assert.deepEqual(listed(fx), [`N1: ${whole}`]);
+  assert.deepEqual(shown(fx.end()), [`Waiting on you: N1: ${whole}`]);
+});
+
+test('red-first (row 324): a long step hides no short one, and what is not shown is counted', t => {
+  const fx = controller(t);
+  const long = number => MERGE_ITEM.replace('12', number).replace('nothing else changes', 'nothing else changes at all '.repeat(50).trim());
+  fx.end(needs('**Sign in:** open it.', long('12'), long('13'), long('14')));
+  const lines = shown(fx.end());
+  assert.ok(lines.includes('Waiting on you: N1: Sign in: open it.'), lines.join('\n'));
+  assert.match(lines.at(-1), /^Waiting on you: \d more of your own steps; the controller lists them\.$/);
+  assert.equal(lines.length - 1 + Number(/\d/.exec(lines.at(-1).slice(16))[0]), 4, 'every one is shown or counted');
+});
+
+test('row 324: a step too long to keep is named, never cut', t => {
+  const stop = controller(t).end(needs(`${MERGE_ITEM} ${'More of it. '.repeat(150)}`));
+  assert.match(stop.output.reason, /could not be kept in .* \(over 3000 characters\): "Merge train 12 /);
+});
+
+// ---- row 333: a copy of a step programme state holds ----
+
+const HELD = { uat: { issue: 7, kind: 'uat', pr: 9, at_head: null, needs: null }, merge: { issue: 7, kind: 'decision', merge: true, pr: 9, at_head: null, needs: null } };
+test('red-first (row 333): a kept copy that says more is shown whole before it can close', t => {
+  for (const [kind, title] of [['uat', 'Test PR 9'], ['merge', 'Merge OK #7']]) {
+    const fx = controller(t);
+    fx.end(needs(`**${title}:** tap the card. Order a second SIM card.`));
+    fx.net([], [HELD[kind]]);
+    const stop = fx.end();
+    assert.ok(stop.output.reason.includes(`In full: "N1: ${title}: tap the card. Order a second SIM card.".`), stop.output.reason);
+    assert.doesNotMatch(fx.end().output?.reason ?? '', /In full/, 'once');
+    fx.net([], []);
+    assert.equal(fx.step(['list']).text, `N1: ${title}: tap the card. Order a second SIM card. (programme state holds it)\n`);
+    fx.end();
+    assert.equal(fx.step(['list']).text, 'No open steps.\n', 'then it closes with the record');
+  }
+});
+
+test('row 333: a kept copy that says no more closes with nobody asked', t => {
+  const fx = controller(t);
+  fx.end(needs('**Test PR 9:** open the page.'));
+  fx.net([], [HELD.uat]);
+  assert.doesNotMatch(fx.end().output?.reason ?? '', /In full/);
+});

@@ -171,7 +171,7 @@ function isOwnWords(line, { asked = false, after = false } = {}) {
     const words = sentence.replace(/[.!]\W*$/, '');
     if (isQuestion(sentence)) clear = question = true;
     else if (answersUs(sentence, question)) clear = true;
-    else if (undoes(words)) clear ||= /^\W*to undo\b/i.test(words);
+    else if (undoes(words)) clear ||= /^\W*(?:to undo|undo by revert)/i.test(words);
     else if (!isStatement(words, landed)) return false;
     else if (NOTICE.test(words)) clear = landed = true;
     else if (isClear(words)) clear = true;
@@ -206,4 +206,6 @@ function mayAsk(line, kind) {
   return kind === 'mine' ? /\byou(?:r|rs)?\b/i.test(said) && instructs(said, BY_HAND) : ORDERS.test(said) || instructs(said, BY_HAND);
 }
 
-module.exports = Object.freeze({ headingKind, instructs, isAfterList, isOwnWords, mayAsk, unmarked });
+const orders = text => ORDERS.test(text);
+
+module.exports = Object.freeze({ headingKind, instructs, isAfterList, isOwnWords, mayAsk, orders, unmarked });

@@ -106,13 +106,15 @@ function stepsEnd({ input, repository, needsYou, held, deps }) {
   }
 }
 
-// The newest of `texts` that fit in `lines` lines and `bytes` bytes, oldest first, with what they took.
+// The newest of `texts` that fit in `lines` lines and `bytes` bytes, oldest first, with what they took. One too long for
+// what is left leaves room for the shorter ones behind it, so a merge with its summary hides no small step.
 function newestFit(texts, { lines, bytes }) {
   const shown = [];
   let took = 0;
   for (const text of [...texts].reverse()) {
     const size = Buffer.byteLength(text) + 1;
-    if (shown.length === lines || took + size > bytes) break;
+    if (shown.length === lines) break;
+    if (took + size > bytes) continue;
     shown.unshift(text);
     took += size;
   }
