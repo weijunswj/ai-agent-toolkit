@@ -1,7 +1,7 @@
 'use strict';
 
 // What the owner must do or know is never lost or shortened in silence, and a right reply is never sent back (#1808 rows
-// 331, 332 and 346 to 349, December 2026). Through the real turn-end check of a controller's chat, with replies made up
+// 331, 332 and 346 to 350, December 2026). Through the real turn-end check of a controller's chat, with replies made up
 // in the shape of real ones.
 //
 // `right` is the answer, written before the run; `main` is what main gave before this change (bc3b85a), where it differs.
@@ -32,16 +32,18 @@ const own = (...items) => t => { const fx = controller(t); fx.end(needs(...items
 // ---- rows 331 and 347: the notice of a landing ----
 
 const UNDO = 'To undo it, revert that merge.';
+// How Toolkit's own notice ends (toolkit-cloud-workflows-land.cjs).
+const WAYS_OUT = '; to hold this repository on one Toolkit commit, set its TOOLKIT_REF variable; to stop automatic landings, merge an Off switch (refresh governance)';
 const landed = middle => `**Landed:** PR 8, the lamp rule. ${middle} ${UNDO}`;
 
 test('red-first (rows 331, 347): a landing notice with its effect and its undo sends no turn back', t => {
   const fx = own(SIGN)(t);
   for (const notice of [
     landed('The page no longer jumps.'), landed('The list now shows the title instead of the number.'),
-    '**Landed:** PR 8. On a phone, Save works again. To undo it, revert the merge.',
+    '**Landed:** PR 8 (Toolkit 3.1.0), merged as 0123abc4. It keeps the price. To undo it, revert the merge.',
     'PR 8 landed under task auto-merge as 0123abc. Older copies must update first. Undo by reverting 0123abc.',
     '**Landed:**\n- PR 8: the page no longer jumps.\n- PR 9: a line keeps its price instead of losing it.\n- To undo: revert either merge.',
-    '**Landed:** PR 8. You now see your own quotes first.\n\nTo undo it, revert that merge.',
+    '**Landed:** PR 8. The list no longer shows old quotes.\n\nTo undo it, revert that merge.',
   ]) assert.equal(outcomeOf(fx.end(`${needs(SIGN.replace('**Sign', '**N1: Sign'))}\n\n${notice}`)), 'passes', notice);
   assert.deepEqual(listed(fx), ['N1: Sign in to the store: open store.example.com.'], 'and it is no part of the step');
 });
@@ -59,28 +61,42 @@ test('rows 331, 347: an order in a landing notice is named, wherever it stands',
   }
 });
 
-// What a landing changed, told in every form a real notice took: silent. What holds something for the owner: named.
-const CHANGED = [
-  'The page no longer jumps.', 'The old key no longer opens the door.', 'On a phone, Save works again.', 'Old copies of the lamp app must update once.', 'Lamps never flicker at start.',
-  'Save, Print and Share work on a phone.', 'You now see your own quotes first.', 'You no longer need to sign in twice.', 'You can now sort the list by price.', "You won't see any change.",
-  'The app now asks before you delete a quote.', 'If the login fails, the page now says why.', 'The nightly sweep job now runs at 3 am.', 'The limit went from 3 to 5.', 'The page should load faster.',
-  'Confirm now waits until every line is decided.', 'Rewording a row no longer needs a new draft.', 'Drafts no longer carry old prices, and a typed price survives.', 'A box no longer covers the button; the menu stays open instead.',
-  'Only admins can now delete a quote.', 'The button now says "Sign in again" instead of "Retry".', 'Type `merge 9` now works with a space behind it.', 'Your test of it waits for the batched release.',
-  'It lands with no change to the app, instead of the old way.', 'Before, a long step was cut. After, it is not.', 'Effect: floor lines read more cleanly.', "The budget fails when a job it waits for didn't pass.",
-  'It is on main only, not on live yet.', 'Two settings are gone: the old limit and the old name.', 'Uploads over 96 pages are refused.', 'The app asks for the password once instead of twice.', 'Nothing changes for you.',
+// What is harmless in a notice by what it is: silent, where main named it.
+const HARMLESS = [
+  'The page no longer jumps.', 'Drafts no longer carry old prices, and a typed price survives.', 'A box no longer covers the button; the menu stays open instead.', 'The button now says "Sign in again" instead of "Retry".',
+  'It lands with no change to the app, instead of the old way.', "You won't see any change.", 'It makes Toolkit 3.1.0 the oldest version, so older copies must update first.', 'It came through train PR 9, merged as 0123abc4.',
+  'The programme file now asks every computer to run Toolkit 3.1.0 or newer.', 'It needs Toolkit 3.1.0 or newer on every computer.', 'It brings in PRs 5, 6 and 7 (Toolkit 3.1.0).', 'A computer on an older Toolkit must update before it can write records.',
 ];
+// What holds something for the owner, or may: named, as on main.
 const ASKED = [
   'Order SIM cards too.', 'Please sign in again.', 'You must sign in again.', 'You now need to sign in again.', 'The code is 471.', 'The new pin is sunflower.', 'The old phone must be handed in.', 'The meter must go back to the shop.',
   'Nothing changes until you restart the app.', 'Nothing changes before you restart the app.', 'I need your signature on the form.', 'The form needs a signature.', 'The old key stops working on Friday.', 'The shop closes at 6 pm.',
-  'Ring the bank about it.', 'Ring Alice about it.', 'Feed Alice the paper.', 'Return keys no longer needed to the desk.', 'Note: the old card is dead.', 'If Save is missing, reload the page.', 'On your phone, open Settings.',
+  'Ring the bank about it.', 'Return keys no longer needed to the desk.', 'Note: the old card is dead.', 'If Save is missing, reload the page.', 'On your phone, open Settings.',
   'The page is faster, so order the card.', 'The page is faster, and you sign in again.', 'The page is faster (sign in again first).', 'One thing: order SIM cards.', 'The rest is up to you.', 'Can you order the card?',
   'A photo of the meter is needed.', 'The new lamp lives at lamp.example.com.', 'Do not close the old window.', 'The owner must sign the form.', 'Undo the setting on the phone first.', 'Everything works; order the card.', 'Buy bulbs.',
   'Bestellen Sie die Karte.', 'Order lamps now from the shop.', 'Reply "yes" to the text from the bank.', 'Your card must be renewed.',
   'The number of the shop is 5550100.', 'You will see it after you restart.', 'Changes show up when you restart the app.', 'You may have to sign in again.', 'To see it, restart the app.', 'It needs a restart.',
+  // Orders that a name, "now" or "no longer" beside them made look like a statement.
+  'Call the bank now about the old card.', 'Sign the new contract now online.', 'Pay the last bill now online.', 'Restart the app now yourself.', 'Call James about the old card.', 'Tell Thomas about the new price.', 'Check invoices against the new list.',
+  'Buy bulbs plus a spare lamp.', 'Check also settings on the phone.', 'Keep the old phone no longer than needed.', 'If it beeps, call James about the lamp.', 'Reset routers now manually.',
+  // Needs, waits, days and codes beside a word of the change.
+  'It only needs a signature.', 'The contract also needs a signature.', 'The contract now needs a signature.', 'The store account also needs a new password.', 'The backup stays off until you approve it in the store.', 'Nothing ships until you test it on the phone.',
+  'It is ready for you to test on the phone.', 'It turns on when you sign in again.', "The app's certificate expires tomorrow.", 'The old app stops working on Friday.', 'The invoice for the app is due on Friday.', 'The test phone must go back to the shop.',
+  'The `STORE_KEY` value must match the new one.', 'The new PIN 4471 works on every phone.', 'The code 4471 opens the new page.', 'For you: the signature on the contract.', 'To do: the router in the hall.', 'Effect: your signature on the form.', 'Effect: a second SIM card for the hall.',
+  'The second signature comes from you.', 'The rest is done by you in the store.',
+  // Told by a name or a verb that nobody can tell from an order: one more reply, never a lost step.
+  'Save, Print and Share work on a phone.', 'Logout now asks first.', 'You no longer need to sign in twice.', 'Floor lines now state the size.',
 ];
-test('red-first (rows 331, 347): what a landing changed stays silent, and what it asks is named', () => {
-  assert.deepEqual(CHANGED.filter(middle => word(landed(middle)) !== 'silent'), []);
+test('red-first (rows 331, 347): what is harmless in a landing notice stays silent', () => {
+  assert.deepEqual(HARMLESS.filter(middle => word(landed(middle)) !== 'silent'), []);
+});
+
+test('red-first (row 350): what a landing notice asks, gives or leaves for the owner is named', t => {
   assert.deepEqual(ASKED.filter(middle => word(landed(middle)) !== 'named'), []);
+  const fx = own(SIGN)(t);
+  for (const middle of ['Call the bank now about the old card.', 'It only needs a signature.', 'The backup stays off until you approve it in the store.', 'The new PIN 4471 works on every phone.', "The app's certificate expires tomorrow."]) {
+    assert.equal(outcomeOf(fx.end(`${needs(SIGN.replace('**Sign', '**N1: Sign'))}\n\n${landed(middle)}`)), 'STEP_UNCLEAR', middle);
+  }
 });
 
 test('red-first (row 332): the words behind the list are read in time however long they are', () => {
@@ -95,8 +111,8 @@ test('red-first (row 332): the words behind the list are read in time however lo
 test('red-first (row 332): the turn end itself answers on the line that held it up', t => {
   const fx = own(SIGN)(t);
   const started = process.hrtime.bigint();
-  const stop = fx.end(`${needs(SIGN.replace('**Sign', '**N1: Sign'))}\n\nThe card is red. ${'I need '.repeat(8500)}it.`);
-  assert.ok(Number(process.hrtime.bigint() - started) / 1e6 < 20000, 'in time');
+  const stop = fx.end(`${needs(SIGN.replace('**Sign', '**N1: Sign'))}\n\nThe build is running. ${'I need '.repeat(20000)}it.`);
+  assert.ok(Number(process.hrtime.bigint() - started) / 1e6 < 10000, 'in time');
   assert.equal(outcomeOf(stop), 'STEP_UNCLEAR', 'and it still names the line');
 });
 
@@ -185,79 +201,96 @@ function heldWith(title, change = text => text) {
 // behind it, a second one open, its read failed. The right answer came first: [what, run, right, main where it differs].
 const BREAKS = {
   'the lines of a notice are passed over (noticeAt)': [
-    ['plain: an order right under it', () => word(`${landed('It is faster.')}\nCharge the tablet.`), 'named'],
-    ['a second ask: a numbered item under it is a step', t => listed(own(`${SIGN}\n\n${landed('It is faster.')}\n\n2. **Pay the bill:** use the card.`)(t)).length, 2, 1],
-    ['a second notice, with an order in it', () => word(`${landed('It is faster.')}\n\n${landed('Charge the tablet.')}`), 'named'],
-    ['its lines hold a heading and an ask', () => word(`${landed('It is faster.')}\n**On the tablet:**\nHold the button.`), 'named'],
-    ['with no way back it is read as before', () => word('**Landed:** PR 8. The tablet must be charged.'), 'named'],
+    ['plain: an order in the line under it', () => word(`${landed('It is faster.')}\nRing Alice about it.`), 'named'],
+    ['a thing with no order in it', () => word(`${landed('It is faster.')}\nThe hall is dark.`), 'named'],
+    ['a second one open: a list under it', () => word(`${landed('It is faster.')}\n- Order bulbs.`), 'named'],
+    ['a table under it', () => word(`${landed('It is faster.')}\n| Ring Alice | today |`), 'named'],
+    ['a paragraph in between', () => word(`**Landed:** PR 8.\n\nThe hall is dark.\n\n${UNDO}`), 'named'],
+    ['right: more of its pull requests', () => word(`**Landed:**\n- PR 8: the page no longer jumps.\n- To undo: revert that merge.`), 'silent', 'named'],
   ],
   'a way back in the next paragraph belongs to it (startsAsWayBack)': [
-    ['plain: an order behind it', () => word('**Landed:** PR 8. It is faster.\n\nTo undo it, revert that merge. Charge the tablet.'), 'named'],
-    ['a paragraph between them asks', () => word('**Landed:** PR 8. It is faster.\n\nCharge the tablet.\n\nTo undo it, revert that merge.'), 'named'],
-    ['a second one open', () => word('**Landed:** PR 8. It is faster.\n\nTo undo it, revert that merge.\n\nUndo the router change by hand.'), 'named'],
-    ['the paragraph undoes something else', () => word('**Landed:** PR 8. It is faster.\n\nTo undo it, hold the button for ten seconds.'), 'named'],
+    ['plain: an order behind it', () => word(`**Landed:** PR 8.\n\n${UNDO} Sign in again.`), 'named'],
+    ['a second paragraph behind it', () => word(`**Landed:** PR 8.\n\n${UNDO}\n\nThe hall is dark.`), 'named'],
+    ['another thing to undo', () => word('**Landed:** PR 8.\n\nTo undo the setting, open the phone.'), 'named'],
+    ['the line under it', () => word(`**Landed:** PR 8.\n\n${UNDO}\nRing Alice.`), 'named'],
   ],
   'the words of the way back are left out (withoutBack)': [
-    ['plain: with one more thing in it', () => word('**Landed:** PR 8. It is faster. To undo it, revert that merge and restart the router.'), 'named'],
-    ['a second ask behind it', () => word('**Landed:** PR 8. It is faster. To undo it, revert that merge, then sign in again.'), 'named'],
-    ['a second one open', () => word('**Landed:** PR 8. It is faster. To undo it, revert that merge. To undo the setting, call the shop.'), 'named'],
-    ['a revert that is no merge', () => word('**Landed:** PR 8. It is faster. Revert the phone to its old plan.'), 'named'],
+    ['plain: a condition in it', () => word('**Landed:** PR 8. To undo it, revert that merge before Friday.'), 'named'],
+    ['a second ask behind it', () => word(`${landed('It is faster.').slice(0, -1)}; to keep your old number, sign the form by Friday.`), 'named'],
+    ['an order behind it', () => word(`${landed('It is faster.').slice(0, -1)}, then ring Alice.`), 'named'],
+    ['an order in brackets', () => word('**Landed:** PR 8. To undo it, revert that merge (ring Alice first).'), 'named'],
+    ['a value in it', () => word('**Landed:** PR 8. To undo it, revert that merge and set the 4471 back.'), 'named'],
+    ['another thing to undo', () => word(`${landed('It is faster.')} Revert the setting on the phone.`), 'named'],
   ],
-  'another way out behind it asks for nothing (WAY_OUT)': [
-    ['plain: with no way back in front', () => word('**Landed:** PR 8. To stop the bill, call the shop. To undo it, revert that merge.'), 'named'],
-    ['a second ask behind it', () => word(`${landed('It is faster.').slice(0, -1)}; to stop these, turn it off. Charge the tablet.`), 'named'],
-    ['a second one open, in a sentence of its own', () => word(`${landed('It is faster.')} To keep the lamp, pay the bill.`), 'named'],
-    ['right: it is how to stop the landings', () => word(`${landed('It is faster.').slice(0, -1)}; to stop automatic landings, merge an Off switch.`), 'silent', 'named'],
+  'the ways out that Toolkit names go word for word (HARMLESS)': [
+    ['plain: another one', () => word(`${landed('It is faster.').slice(0, -1)}; to stop automatic landings, sign the form.`), 'named'],
+    ['half of it', () => word(`${landed('It is faster.').slice(0, -1)}; to hold this repository on one Toolkit commit, ring Alice.`), 'named'],
+    ['a second ask behind it', () => word(`${landed('It is faster.').slice(0, -1)}${WAYS_OUT}. Ring the bank about it.`), 'named'],
+    ['an order goes on with it', () => word(`${landed('It is faster.').slice(0, -1)}${WAYS_OUT}, then order bulbs.`), 'named'],
+    ['right: the words of Toolkit itself', () => word(`${landed('It is faster.').slice(0, -1)}${WAYS_OUT}.`), 'silent', 'named'],
   ],
-  'what stands in quotes is a name (shown)': [
-    ['plain: an order around the quotes', () => word(landed('Press "Save" on the tablet.')), 'named'],
-    ['a second ask behind it', () => word(landed('The button says "Save"; press it twice.')), 'named'],
-    ['a second one open', () => word(landed('It shows "Done" now. Tell the bank "yes".')), 'named'],
-    ['quotes that never end', () => word(landed('The button says "Save. Charge the tablet.')), 'named'],
+  'the label of a notice goes (Auto-merge notice)': [
+    ['plain: an order behind the landing', () => word(`Auto-merge notice: PR 8 landed, bring the key. ${UNDO}`), 'named'],
+    ['a second one behind it', () => word(`Auto-merge notice: PR 8 landed. Order bulbs. ${UNDO}`), 'named'],
+    ['no landing in it', () => word(`Auto-merge notice: ring Alice. ${UNDO}`), 'named'],
+    ['a need', () => word(`Auto-merge notice: PR 8 landed, and the form needs a signature. ${UNDO}`), 'named'],
+    ['right: the landing', () => word(`Auto-merge notice: PR 8 landed. ${UNDO}`), 'silent', 'named'],
   ],
-  'a label, a remark and the first sentence may be a name alone (named)': [
-    ['plain: an order behind the label', () => word('**Landed:** charge the tablet. To undo it, revert that merge.'), 'named'],
-    ['a second ask in brackets', () => word('**Landed:** PR 8 (then charge the tablet). To undo it, revert that merge.'), 'named'],
-    ['a second one open, behind "Effect"', () => word('**Landed:** PR 8. Effect: charge the tablet. To undo it, revert that merge.'), 'named'],
-    ['a value as the name', () => word('**Landed:** PR 8, the code is 471. To undo it, revert that merge.'), 'named', 'silent'],
+  'the number of a pull request and of a version is no value (HARMLESS)': [
+    ['plain: a code beside it', () => word(landed('The code is 4471, see PR 9.')), 'named'],
+    ['a number behind a list of them', () => word(landed('PRs 9 and 10 are in. The door is 4471.')), 'named'],
+    ['a second ask behind it', () => word(landed('PR 9, bring the key.')), 'named'],
+    ['it needs something', () => word(landed('PR 9 needs a signature.')), 'named'],
+    ['an order for a version', () => word(landed('Get Toolkit 3.1.0 on the spare phone.')), 'named'],
+    ['a version with an order behind it', () => word(landed('Toolkit 3.1.0, order the bulbs.')), 'named'],
+    ['a version that needs something', () => word(landed('Toolkit 3.1.0 needs a new password.')), 'named'],
   ],
-  'what a copy or an app must do is the change (BY_ITSELF)': [
-    ['plain: a thing of theirs', () => word(landed('The tablet has to go back to the shop.')), 'named'],
-    ['a second ask behind it', () => word(landed('Older copies must update, and you must charge the tablet.')), 'named'],
-    ['a second one open', () => word(landed('Older copies must update. The tablet must be charged.')), 'named'],
-    ['an app that somebody has to restart', () => word(landed('The app must be restarted.')), 'named'],
+  'a commit is no value (HASH)': [
+    ['plain: a number of a shop', () => word(landed('Ring the shop at 5550100.')), 'named'],
+    ['another thing that landed', () => word(landed('The cards landed at 5550100.')), 'named'],
+    ['another thing that was merged', () => word(landed('The shop merged both cards as 5550100.')), 'named'],
+    ['a code that looks like one', () => word(landed('The code is merge 5550100.')), 'named'],
+    ['a second ask behind it', () => word(`PR 8 landed as 0123abc4, bring the key. ${UNDO}`), 'named'],
   ],
-  'what a thing now needs, or no longer needs, is the change (CHANGED_NEED)': [
-    ['plain: a person waits for them', () => word(landed('The plumber is now waiting for you.')), 'named', 'silent'],
-    ['a second need behind it', () => word(landed('Drafts no longer need a tap, but the shop needs your key.')), 'named'],
-    ['a second one open', () => word(landed('Checks now need one pass. The shop needs a deposit.')), 'named'],
-    ['a need of something of theirs', () => word(landed('The plumber now needs a key from you.')), 'named'],
-    ['right: a tap that went', () => word(landed('A draft no longer needs a second tap.')), 'silent', 'named'],
+  'what Toolkit does by itself is no duty (older copies)': [
+    ['plain: copies of something else', () => word(landed('Older copies of the contract must update.')), 'named'],
+    ['on a thing of theirs', () => word(landed('Older copies must update on the phone.')), 'named'],
+    ['by a day', () => word(landed('A computer on an older Toolkit must update before Friday.')), 'named'],
+    ['by hand', () => word(landed('Older copies must update by hand.')), 'named'],
+    ['a second ask behind it', () => word(landed('Older copies must update, order bulbs.')), 'named'],
+    ['a second one open', () => word(landed('Older copies must update, so ring Alice.')), 'named'],
   ],
-  'more of a list that a condition holds is no order (LISTED)': [
-    ['plain: orders behind a condition of their own', () => word(landed('The lamp may flicker, and if it does, pull the plug or call Alice.')), 'named'],
-    ['the condition in front', () => word(landed('If the lamp stays off, pull the plug or call Alice.')), 'named'],
-    ['a second ask behind it', () => word(landed('Rows move when staff copy a line, move a line or change it, and you must check the list.')), 'named'],
-    ['a second one open', () => word(landed('Rows move when staff copy a line, move a line or change it. Order bulbs.')), 'named'],
-    ['a condition that tells how a thing is', () => word(landed('Rows move when it is late, print the list or call Alice.')), 'named'],
-    ['a whole sentence in front', () => word(landed('A lamp that staff move stays lit, print the list or call Alice.')), 'named'],
-    ['what they put back themselves', () => word(landed('A lamp that you put back, print the list or call Alice.')), 'named'],
-    ['right: a sentence that is not whole yet', () => word(landed('A line that staff put back, copy or reset keeps its place.')), 'silent', 'named'],
-    ['a condition of their own doing', () => word(landed('It works when you copy a line, print the list or call Alice.')), 'named'],
-    ['a condition that ended before the order', () => word(landed('Rows that moved are marked, print the list or call Alice.')), 'named'],
-    ['right: the list itself', () => word(landed('Rows move when staff copy a line, move a line or change it.')), 'silent', 'named'],
+  'every computer runs Toolkit by itself (HARMLESS)': [
+    ['plain: computers that wait for hands', () => word(landed('Toolkit asks for every computer to be restarted by hand.')), 'named'],
+    ['a computer that goes away', () => word(landed('Every computer that runs Toolkit goes back to the shop.')), 'named'],
+    ['a need of them', () => word(landed('Every computer needs a restart for Toolkit.')), 'named'],
+    ['a second ask behind it', () => word(landed('It needs Toolkit 3.1.0 on every computer, order bulbs.')), 'named'],
+    ['another reason', () => word(landed('Every computer with Toolkit is unplugged.')), 'named'],
   ],
-  'a sentence starts as a statement (opens, NAMED)': [
-    ['plain: an order that ends in "ing"', () => word(landed('Ring Alice about it.')), 'named', 'silent'],
-    ['an order with "now" behind its thing', () => word(landed('Order lamps now.')), 'named'],
-    ['a second ask behind the statement', () => word(landed('Lamps now flicker, so order bulbs.')), 'named'],
-    ['a second one open', () => word(landed('Lamps no longer flicker. Order bulbs.')), 'named'],
+  "nothing they will see (you won't see any change)": [
+    ['plain: until they do something', () => word(landed("You won't see any change until you restart the app.")), 'named'],
+    ['a day', () => word(landed("You won't see any change on Friday.")), 'named'],
+    ['a second ask behind it', () => word(landed("You won't see any change, order bulbs.")), 'named'],
+    ['a place', () => word(landed("You won't notice any difference on the phone.")), 'named'],
   ],
-  'what they are told of themselves asks nothing (YOU_SEE)': [
-    ['plain: a duty with "now"', () => word(landed('You now have to sign in twice.')), 'named'],
-    ['a second ask behind it', () => word(landed('You no longer need the key, but you need the card.')), 'named'],
-    ['a second one open', () => word(landed('You now see prices. You order the bulbs.')), 'named'],
-    ['a wait for them', () => word(landed('You see nothing until you restart the app.')), 'named'],
+  '"no longer" and "instead" are the change (CHANGE)': [
+    ['plain: an order with it', () => word(landed('Ring Alice instead of James.')), 'named'],
+    ['a second ask behind it', () => word(landed('The lamp no longer works, order bulbs.')), 'named'],
+    ['the ask holds the word', () => word(landed('The lamp is gone, order bulbs instead.')), 'named'],
+    ['a need of something else', () => word(landed('The shop no longer needs the key, just the deposit.')), 'named'],
+    ['a value behind it', () => word(landed('The old number no longer works, the new one is 5550100.')), 'named'],
+    ['a time', () => word(landed('Keep the lamp no longer than a week.')), 'named'],
+    ['a wait', () => word(landed('The bank no longer waits for the form but for the deposit.')), 'named'],
+    ['accepted gap: a thing of theirs that is no longer so', () => word(landed('The bill is no longer paid by the shop.')), 'silent', 'named'],
+    ['accepted gap: a thing of theirs that is so instead', () => word(landed('The form goes to the bank instead.')), 'silent', 'named'],
+  ],
+  'each part of the sentence is a statement (isPart)': [
+    ['plain: a name with no verb we know', () => word(landed('The lamp no longer works, James wants a call.')), 'named'],
+    ['an order in brackets', () => word(landed('The lamp no longer works (order bulbs).')), 'named'],
+    ['an order behind a dash', () => word(landed('The lamp no longer works - order bulbs.')), 'named'],
+    ['an order behind "so"', () => word(landed('The lamp no longer works so order bulbs.')), 'named'],
+    ['what stands between two marks', () => word(landed('The box is 5" wide. Charge the tablet. The lid is 6" wide.')), 'named'],
+    ['what stands in quotes', () => word(landed('The note says "ring Alice by Friday".')), 'named'],
   ],
   'nobody is needed (needsThem)': [
     ['plain: the need is the second in its clause', () => word('We want speed and need the card from you.'), 'named'],

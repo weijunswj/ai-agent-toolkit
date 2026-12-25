@@ -57,12 +57,10 @@ const WE_NEED = /\b(?:I|we)\b[^.;:]{0,20}?\b(?:need|want|ask|expect|can['\u2019]
 const weNeedThem = text => text.split(/[.;:]/).some(part => { const found = WE_NEED.exec(part); return found !== null && /\byou(?:r|rs)?\b/i.test(part.slice(found.index + found[0].length)); });
 const NEEDS_YOURS = /\bneeds? you(?:r|rs)?\b(?!\s+(?:next|answers?|test))|\bwait(?:s|ing)? (?:for|on) your\b(?!\s+(?:typed\s+)?(?:next|answers?|reply|replies|messages?|decisions?|pick|tap|ok|yes|tests?|batched|release|merge)\b)/i;
 const WAITS_ON_THEM = /\bfor you to\b|\bfrom you\b|\bby you\b|\byou['\u2019]?(?:ll)? (?:must|need|have to|should|still)\b|\bup to you\b|\b(?:once|until|till|when|unless|before) you\b(?!\s+(?:next|reply|answer|send|say|come|open)\b)|\b(?:on|by|from|for|needs?|until|once) the owner\b/i;
-const needsYours = text => weNeedThem(text) || NEEDS_YOURS.test(text);
-const needsThem = text => needsYours(text) || WAITS_ON_THEM.test(text);
+const needsThem = text => weNeedThem(text) || NEEDS_YOURS.test(text) || WAITS_ON_THEM.test(text);
 // What the owner must know or mind: a duty, a time, a warning, or a value.
 const DUTY = /\b(?:must|needs? to|has to|have to|should|never|not before|careful|be sure|make sure|remember|mind|by hand|yourself|personally|expires?|tomorrow|always|(?:mon|tues|wednes|thurs|fri|satur|sun)day|\d{1,2}(?::\d\d)? ?[ap]m)\b/i;
-const ADDRESS = /[\w.+-]{1,64}@[\w-]{1,63}\.\w|\b\d{1,3}(?:\.\d{1,3}){3}\b|(?<![\w./@-])(?!github\.com|(?:[\w-]{1,63}\.){0,6}(?:cjs|js|md|json|yml|py))(?:[\w-]{1,63}\.){1,6}(?:com|net|org|io|dev|app|test|sg|co|me)\b/i;
-const VALUE = new RegExp(String.raw`\b(?:password|passcode|pin|usernames?|user name|accounts?|licen[cs]es?|address|phone|computer|(?<!merge[ -])card|e-?mail)\b|(?<![#\w./-]|PRs? |train |task |and |, )\d{4,}(?![\w/-])|${ADDRESS.source}`, 'i');
+const VALUE = /\b(?:password|passcode|pin|usernames?|user name|accounts?|licen[cs]es?|address|phone|computer|(?<!merge[ -])card|e-?mail)\b|[\w.+-]{1,64}@[\w-]{1,63}\.\w|(?<![#\w./-]|PRs? |train |task |and |, )\d{4,}(?![\w/-])|\b\d{1,3}(?:\.\d{1,3}){3}\b|(?<![\w./@-])(?!github\.com|(?:[\w-]{1,63}\.){0,6}(?:cjs|js|md|json|yml|py))(?:[\w-]{1,63}\.){1,6}(?:com|net|org|io|dev|app|test|sg|co|me)\b/i;
 const WARNS = /^\W*(?:note|careful|important|warning|tip|heads[ -]up|reminder|remember|optional|caution|attention)\b/i;
 // How a statement opens, and never an order: with a subject, or with what became of one.
 const OPENS = new RegExp(String.raw`^\W*(?:(?:meanwhile|so far|for now|right now|now|still|also|and|but|so|then|since then|after that|either|again)\b[\s,:]*)*(?:(?:in|on|at|after|since|for|with|under|during|from) [^,]{1,60},\s+)?(?:(?:the|a|an|this|that|these|those|its?|it['\u2019]s|they|their|there|my|our|your\s+(?:#\d+\s+)?(?:answers?|decisions?|yes|picks?|tap|messages?)|all|both|each|every|everything|some|one|two|three|four|five|six|seven|eight|nine|ten|no|none|nothing|other|another|any|old(?:er)?|newer|(?:new|free|further|more)\s+(?!the\b|a\b|your\b|it\b)\p{L}+|staff|I|we|PR['\u2019]?s?|CI|[A-Z]\d{1,2}[a-z]?|gate work|merge trains?|build slots?|toolkit|main|reviews|builds|tests|checks|slots|lanes?|rows|runs|trains?|chats?|sessions?|tasks?|findings|builders?|reviewers?)(?!\p{L})|(?:I|we|they|it|you)['\u2019]|(?!(?:[bfhnsw]|bl|br|sp)eed\b|(?:emb|sh|shr)ed\b)\p{L}*[aeiouy]\p{L}*(?:(?<=\p{L})ed|ing)\b(?!\s+(?:the\b|your\b))|(?!always|perhaps|besides|unless|press|discuss|cross|pass|address|process|access|express)\p{L}+s\b|(?:held|built|done|green|ready|ran|unfinished|on hold|under review|in review|${REF})(?!\p{L}))`, 'iu');
@@ -174,11 +172,12 @@ const isClear = sentence => { const said = main(sentence); return !gives(said) &
 
 // Whether a line may be left off with nobody told: every sentence of it is a question, how to answer one, a notice or a
 // plain statement, and one of them clearly is a report. `asked`: a question stands before it, so lettered lines are its
-// choices; `after`: a line that may be left off stands right over it, so a plain statement goes on with that.
-function isOwnWords(line, { asked = false, after = false } = {}) {
+// choices; `after`: a line that may be left off stands right over it, so a plain statement goes on with that; `landed`: it
+// stands in the notice of a landing.
+function isOwnWords(line, { asked = false, after = false, landed = false } = {}) {
   if (!/[\p{L}\p{N}]/u.test(line) || /^\W*(?:done|thanks|thank you)\W*$/i.test(line) || SUM_UP.test(line) || (asked && CHOICE.test(line))) return true;
   const said = unmarked(line.replace(/^\s*>\s?/, '').replace(BULLET, '')).replace(BULLET, '').replace(/\]\([^()\s]*\)/g, ']').trim();
-  let clear = after, landed = false, question = asked;
+  let clear = after, question = asked;
   for (const sentence of said.split(/(?<=[.!?]["'\u201d)\]]{0,2})\s+/)) {
     const words = sentence.replace(/[.!]\W*$/, '');
     if (isQuestion(sentence)) clear = question = true;
@@ -219,8 +218,6 @@ function mayAsk(line, kind) {
 }
 
 const orders = text => ORDERS.test(text);
+const opens = text => OPENS.test(text);
 
-// The parts of it that the reader of a landing notice shares (toolkit-landing-notice.cjs).
-const parts = Object.freeze({ gives: text => gives(text) || ADDRESS.test(text), lacks, needsYours, opens: text => OPENS.test(text), warns: text => WARNS.test(text) });
-
-module.exports = Object.freeze({ headingKind, instructs, isAfterList, isOwnWords, mayAsk, orders, parts, unmarked });
+module.exports = Object.freeze({ headingKind, instructs, isAfterList, isOwnWords, mayAsk, opens, orders, unmarked });

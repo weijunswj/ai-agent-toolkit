@@ -18,7 +18,7 @@
 // asks, the words between the heading and the first item, and a thing of the owner's told as what became of the work
 // ("The review moved to the second floor.") or as what a landing changed ("PR 9 merged. The new door opens inwards.").
 
-const { noticeAsks, startsAsLanded, startsAsWayBack } = require('./toolkit-landing-notice.cjs');
+const { quietLines, startsAsLanded, startsAsWayBack } = require('./toolkit-landing-notice.cjs');
 const { headingKind, instructs, isAfterList, isOwnWords, mayAsk, unmarked } = require('./toolkit-own-words.cjs');
 
 // The number of a list item, before its bold, inside it or bold on its own ("1. **Title:** what they
@@ -283,13 +283,13 @@ function needsYouLists(message) {
   };
   const loose = { line: '', kind: PLAIN, quiet: 0, seen: { asked: false, after: false } };
   // The landing notice at a line, with the lines right under it and a way back in the next paragraph: the line it ends
-  // before, and its lines that ask (noticeAsks).
+  // before, and its lines that somebody must be told of (quietLines).
   let past = 0;
   const isText = ({ line, code, rest }) => line.trim() && !code && rest === null && !isItem(line) && !ATX_HEADING.test(line);
   const endOfBlock = from => { let end = from; while (end < lines.length && isText(lines[end])) end += 1; return end; };
   const noticeAt = at => {
     if (!startsAsLanded(lines[at].line)) return null;
-    const read = end => { const asks = noticeAsks(lines.slice(at, end).map(entry => entry.line)); return asks && { end, asks }; };
+    const read = end => { const within = lines.slice(at, end).map(entry => entry.line), quiet = quietLines(within); return quiet && { end, asks: within.filter((line, index) => !quiet[index]) }; };
     const end = endOfBlock(at + 1);
     const next = lines.findIndex((entry, index) => index >= end && entry.line.trim());
     return read(end) ?? (next > end && isText(lines[next]) && startsAsWayBack(lines[next].line) ? read(endOfBlock(next)) : null);
