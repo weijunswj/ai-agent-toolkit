@@ -63,6 +63,11 @@ function mustBeDone(clause) {
 const DEADLINE = /\b(?:not before|expires?|tomorrow|tonight|noon|midnight|(?:mon|tues|wednes|thurs|fri|satur|sun)day|\d{1,2}(?::\d\d)? ?[ap]m)\b/i;
 // What is needed, but for what now is, or no longer is (that is the change), and "a job it waits for did not pass".
 const CHANGED_NEED = /\b(?:now|no longer|not|never|also|only|n['\u2019]t)\s+(?:needs?|requires?|wants?|expects?|wait(?:s|ing)?)\b|\bwaits? (?:for|on)\s+(?:is|was|did|does|has|had|can|will)(?:n['\u2019]t)?\b/i;
+// What is needed of them from now on ("The plumber now needs a key from you").
+function needsYouNow(clause) {
+  const now = /\b(?:now|also|only)\s+(?:needs?|requires?|wants?|expects?|wait(?:s|ing)?)\b/i.exec(clause);
+  return now !== null && /\byou(?:rs?)?\b/i.test(clause.slice(now.index));
+}
 // A code, a room, an address. A commit is none, and what moved "from 3 to 5" is the change.
 const FROM_TO = /\b(?:from\b[^,;:]*\bto|\d to)\s+\S+\W*$/i;
 const CODE = /\b(?:password|passcode|pin|code)\s+(?:(?:is|was)\s+(?:now\s+)?(?!(?:asked|needed|checked|shown|hidden|kept|not|no|only|the|an?)\b)|changed to\s+)["'`]?\w|\b(?:is|are|was|to)\s+(?:now\s+)?\+?\d(?: ?\d){3,}\W*$/i;
@@ -101,8 +106,11 @@ function readStart(clause) {
 const opens = rest => parts.opens(rest) || /^\W*(?:your|which|who|where|X1)\b/i.test(rest);
 // The notice's own label for what changes ("Effect: floor lines read better").
 const EFFECT = /^\W*(?:effects?|what changes|what it does|changes?|result)\W*$/i;
-// More of a list that a condition in front of it holds ("when staff copy a line, move a line or change it").
-const CONDITION = /\b(?:when(?:ever)?|if|that|who|which)\b/i;
+// What others do, told behind what it changes ("Rows move when staff copy a line"), and more of that list ("move a line or
+// change it"). A condition that opens its piece ("if it stays off") or tells how a thing is waits for what to do.
+// "A line that staff put back" is no whole sentence yet, so what follows it is none either.
+const NO_ACT = String.raw`(?:are|were|have|had|can|will|must|do)\b|\p{L}*(?:s|ed)\b`;
+const OTHERS_DO = new RegExp(String.raw`(?<!^\W*(?:(?:and|but|or|so|then|even)\s+)?)\b(?:when(?:ever)?|if)\s+(?!you\b)\p{L}+\s+(?!${NO_ACT})\p{L}+\s+\p{L}|^\W*(?:an?|any|each|every)\s+\p{L}+\s+that\s+(?!you\b)\p{L}+(?:\s+(?!${NO_ACT})\p{L}+){1,2}\W*$`, 'iu');
 const LISTED = /^\W*(?:\p{L}+\s+){1,4}or\s+\p{Ll}/u;
 
 // Whether a clause asks the owner for something, or gives them what they may need. `named`: it stands where the landing or
@@ -112,16 +120,16 @@ function asks(clause, named) {
   const start = readStart(clause);
   const [first, ...more] = start.rest.split(/,\s+(?:(?:and|but|or)\s+)?/);
   const pieces = start.named ? [] : [first];
-  let held = CONDITION.test(first);
+  let listing = OTHERS_DO.test(first);
   for (const piece of more) {
-    if (!held || !LISTED.test(piece)) pieces.push(piece);
-    held ||= CONDITION.test(piece);
+    if (!listing || !LISTED.test(piece)) pieces.push(piece);
+    listing ||= OTHERS_DO.test(piece);
   }
   if (pieces.some(piece => !/^\W*(?:the|these|those|your|through)\b/i.test(piece) && !readStart(piece).named && (instructs(piece) || orders(piece)))) return true;
   if (clause.split(/,\s+/).some(piece => YOU_START.test(piece) && !YOU_SEE.test(piece))) return true;
   if (parts.warns(clause) || givesValue(clause) || parts.needsYours(clause) || YOU_MUST.test(clause) || WAITS_ON.test(clause) || mustBeDone(clause)) return true;
   if (DEADLINE.test(clause) && !BY_ITSELF.test(clause)) return true;
-  if (parts.lacks(clause) && !CHANGED_NEED.test(clause)) return true;
+  if (needsYouNow(clause) || (parts.lacks(clause) && !CHANGED_NEED.test(clause))) return true;
   return !(named || start.named || opens(start.rest));
 }
 
