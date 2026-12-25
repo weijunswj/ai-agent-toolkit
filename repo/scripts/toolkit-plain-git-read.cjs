@@ -48,4 +48,4 @@ function plainGitRead(command, { folders = [] } = {}) {
   return words.slice(2).every(word => word === '--' || SHORT_OPTION.test(word) || LONG_OPTIONS.has(word) || MAX_COUNT.test(word) || pathWord(word));
 }
 
-module.exports = Object.freeze({ plainGitRead });
+module.exports = Object.freeze({ LONG_OPTIONS: Object.freeze([...LONG_OPTIONS]), plainGitRead });
