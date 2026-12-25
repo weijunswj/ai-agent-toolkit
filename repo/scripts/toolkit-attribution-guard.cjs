@@ -550,8 +550,13 @@ function outgoingChanges(command, cwd, { folderConfirmed = true, shell = null, d
 }
 
 // The same with each target's destinations: the gate chat check ties a builder to its branch with it
-// (toolkit-gate-route.cjs).
-const outgoingTargets = (command, cwd, shell = null) => outgoingChanges(command, cwd, { shell, detail: true });
+// (toolkit-gate-route.cjs). A push that text only spells out (`stored`) counts too, unless nothing in the
+// line can run that text (toolkit-plain-reads.cjs).
+function outgoingTargets(command, cwd, shell = null) {
+  let { readings } = readPushes(command, { folder: cwd, shell });
+  if (readings.flat().some(({ stored }) => stored) && require('./toolkit-plain-reads.cjs').PlainReads.runsNoText(command, cwd, shell)) readings = readings.map((entries) => entries.filter(({ stored }) => !stored));
+  return outgoingChanges(command, cwd, { detail: true, read: { readings } });
+}
 
 // The push check's time budget for one command line: toolkit-push-check.cjs BUDGET_MS, written out
 // because reading it here would load that module in the hook's own process (a test keeps them equal).

@@ -235,3 +235,83 @@ test('the plain-reads module starts, asks for and writes nothing', () => {
 });
 
 module.exports = { ROWS, computer };
+
+// The gate chat check ties a builder to the branch it pushes. A push spelled out in text that the line only
+// saves or prints ties nothing; one that anything in the line may run still counts. Per row: the shell, the
+// line, and what it pushes on main and here (the branches, or 'refused' where the push reader refuses it).
+const PUSH = 'git push origin a:b';
+const saved = (file, tail = '') => `cat > ${file} <<'EOF'\n${PUSH}\nEOF\n${tail}`;
+const TIES = [
+  // Only text now.
+  ['posix', saved('sample.txt'), 'b', ''],
+  ['posix', saved('sample.txt', 'git status'), 'b', ''],
+  ['posix', saved('sample.txt', 'git add sample.txt && git commit -q -m "Add a sample"'), 'b', ''],
+  ['posix', `tee sample.txt <<'EOF'\n${PUSH}\nEOF`, 'b', ''],
+  ['posix', `git commit -F - <<'EOF'\n${PUSH}\nEOF`, 'b', ''],
+  ['posix', `echo ${PUSH} > sample.txt`, 'b', ''],
+  ['posix', saved('sample.txt', 'git push origin c'), 'b c', 'c'],
+  ['posix', saved('body.md', 'gh pr create --head c --title x --body-file body.md'), 'b pr:c', 'pr:c'],
+  ['powershell', `Write-Output ${PUSH} > sample.txt`, 'b', ''],
+  ['powershell', `Write-Output ${PUSH} | Set-Content sample.txt; git status`, 'b', ''],
+  // A shell is given the text, or the line runs the file.
+  ['posix', `bash <<'EOF'\n${PUSH}\nEOF`, 'refused', 'refused'],
+  ['posix', saved('p.sh', 'bash p.sh'), 'refused', 'refused'],
+  ['posix', saved('p.sh', '. ./p.sh'), 'refused', 'refused'],
+  ['posix', saved('p.sh', 'cat p.sh | sh'), 'refused', 'refused'],
+  ['posix', saved('sample.txt', `bash <<'B'\n${PUSH}\nB`), 'refused', 'refused'],
+  ['posix', `cat > sample.txt <<'EOF'\n${PUSH}\n`, 'refused', 'refused'],
+  ['posix', saved('p.cjs', 'node p.cjs'), 'b', 'b'],
+  ['posix', saved('p.sh', 'npm test'), 'b', 'b'],
+  ['posix', saved('p.sh', 'sort --compress-program=./p.sh x'), 'b', 'b'],
+  ['posix', saved('p.sh', 'rg --pre ./p.sh x .'), 'b', 'b'],
+  ['posix', saved('p.sh', "sed -n '1e sh p.sh' x"), 'b', 'b'],
+  ['posix', saved('p.sh', 'awk -f p.sh x'), 'b', 'b'],
+  // git may run the file.
+  ['posix', saved('.git/hooks/pre-commit', 'git commit -m x'), 'b', 'b'],
+  ['posix', saved('.g"i"t/ho"o"ks/pre-commit', 'git commit -m x'), 'b', 'b'],
+  ['posix', saved('.husky/pre-push', 'git push origin c'), 'b c', 'b c'],
+  ['posix', saved('.gitconfig', 'git status'), 'b', 'b'],
+  ['posix', saved('pre-commit', 'git commit -m x'), 'b', 'b', '.git/hooks'],
+  ['posix', saved('p.sh', 'git push --receive-pack=./p.sh ../x c'), 'b c', 'b c'],
+  ['posix', saved('p.sh', 'GIT_PAGER=./p.sh git log'), 'b', 'b'],
+  ['posix', saved('p.sh', 'git rebase -x ./p.sh main'), 'refused', 'refused'],
+  ['posix', saved('p.sh', 'gh issue list'), 'b', 'b'],
+  // A real push of the same branch, behind the text or in front of it.
+  ['posix', saved('sample.txt', 'git push origin x:b'), 'b', 'b'],
+  ['posix', `git push origin x:b\n${saved('sample.txt')}`, 'b', 'b'],
+  ['posix', saved('sample.txt', 'gh pr create --head b --title x --body y'), 'b pr:b', 'pr:b'],
+  ['powershell', `Write-Output ${PUSH} > p.ps1; .\\p.ps1`, 'refused', 'refused'],
+  ['powershell', `Write-Output ${PUSH} | pwsh -`, 'refused', 'refused'],
+  ['powershell', `Write-Output ${PUSH} > p.cjs; node p.cjs`, 'b', 'b'],
+  ['powershell', `Write-Output ${PUSH} > .git\\hooks\\pre-commit; git commit -m x`, 'b', 'b'],
+  ['powershell', `Write-Output ${PUSH} > sample.txt; git push origin x:b`, 'b', 'b'],
+  // Not known which shell runs it: both have to find only text.
+  [null, `echo ${PUSH} > sample.txt; node sample.txt`, 'b', 'b'],
+];
+
+test('a wildcard with many stars is not matched, so a long file name cannot hold the check up', t => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'plain-reads-stars-'));
+  t.after(() => fs.rmSync(root, { recursive: true, force: true }));
+  const checkout = path.join(fs.realpathSync(root), 'source', 'ai-agent-toolkit');
+  fs.mkdirSync(checkout, { recursive: true });
+  fs.writeFileSync(path.join(checkout, 'a'.repeat(100)), '');
+  const { PlainReads } = require('../scripts/toolkit-plain-reads.cjs');
+  const reads = new PlainReads({ home: fs.realpathSync(root), realOf: file => file });
+  const only = command => reads.onlyCheckout(command, checkout, 'posix', () => [checkout]);
+  assert.equal(only('ls a*a*a*b'), true);
+  assert.equal(only(`ls ${'a*'.repeat(30)}b`), false);
+});
+
+test('a push spelled out in text that a line only saves counts as no push, and one it may run still does', () => {
+  const { outgoingTargets } = require('../scripts/toolkit-attribution-guard.cjs');
+  const { readPushes } = require('../scripts/toolkit-push-reader.cjs');
+  const wrong = [];
+  for (const row of TIES) {
+    const [shell, command, , , folder = 'work'] = row;
+    const cwd = path.resolve(os.tmpdir(), folder);
+    const pushed = outgoingTargets(command, cwd, shell).flatMap(target => (target.pullRequest ? target.sources.map(name => `pr:${name}`) : target.destinations));
+    const found = readPushes(command, { folder: cwd, shell }).refusal ? 'refused' : [...new Set(pushed)].sort().join(' ');
+    if (found !== row[3]) wrong.push(`${shell}: ${JSON.stringify(command)}: ${found || 'none'}, expected ${row[3] || 'none'}`);
+  }
+  assert.deepEqual(wrong, []);
+});

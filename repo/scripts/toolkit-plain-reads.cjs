@@ -1,15 +1,17 @@
 'use strict';
 
 // Which commands only read or only hold text, for the merge hold's folder guard and its hook-feed check
-// (toolkit-merge-hold.cjs). The failure it prevents: both refused ordinary searches (a wildcard in Toolkit's
+// (toolkit-merge-hold.cjs), and for the gate chat check, which took a push written in a sample file for a real
+// one (runsNoText). The failure it prevents: the first two refused ordinary searches (a wildcard in Toolkit's
 // managed checkout, a `grep` for `require` in a hook script) and a move to a folder the same line spells
 // out (`S=/work; cd "$S/sub"`), so chats lost turns rewording commands that touch nothing.
 //
 // It has no shell reader of its own. The closed push reader reads the line (readCommands in
 // toolkit-push-reader.cjs); a line that reader does not read whole, in every shell that may run it, is not
 // let through here. Then default-deny: each program and option has to be in the lists below, which hold
-// only programs that print or search and never run, write or follow what their words say. It is asked only
-// about a command already refused, so it can let one go and never refuses one. It runs nothing and reads
+// only programs that print or search (or, for the gate chat check, save) and never run what their words say.
+// It is asked only about a command already refused or a push already found, so it can let one go and never
+// refuses one. It runs nothing and reads
 // only folder listings and real paths.
 //
 // Not let through, on purpose: a write to a file, a here-document, a word whose value is not certain, and
@@ -83,12 +85,27 @@ const secret = word => word.split(/[\\/=:]/).some(secretName);
 // An unquoted wildcard in a file name: the folder before it is written out, and nothing else is worked out.
 const WILDCARD = /^((?:[\w.@+-]+\/)*)([\w@+-][\w.@+*?-]*|[*?][\w.@+*?-]*)$/;
 const MOST_FILES = 200;
+const MOST_STARS = 3;
 const MOST_MOVES = 32;
 // A folder a move spells out in full: no `~name`, and no `:` but a disk's own (`X:` alone, a PowerShell
 // drive and a provider's path lead somewhere the words do not say).
 const speltFolder = to => Boolean(to) && !/^(?:[-+]|~[^\\/])/.test(to) && !to.replace(/^[A-Za-z]:(?=[\\/])/, '').includes(':');
 // A long option that filters file names, with a wildcard: only a plain ending (`*.cjs`), never a secret's.
 const NAME_FILTER = /^--(?:include|exclude|exclude-dir|glob)=[\w.@+*?-]*\.\w+$/;
+
+// The programs that only print, save or remove, so they run no file, whatever their words say.
+const SAVERS = /^(?:cat|tee|echo|printf|mkdir|rm|pwd|true|cd)$/;
+const POWERSHELL_SAVERS = /^(?:set-content|add-content|out-file|write-output|write-host|set-location|cd)$/i;
+// The options of git's own steps that name no program to run (`git push --receive-pack` is not here).
+const GIT_STEPS = new Map([
+  ['add', /^(?:-[Auf]|--all|--update|--force)$/],
+  ['commit', /^(?:-[aqsmF]|-[aq]+m|--all|--quiet|--amend|--no-edit|--allow-empty|--signoff|--(?:message|file)(?:=.*)?)$/s],
+  ['push', /^(?:-[uqn]|--set-upstream|--quiet|--dry-run|--porcelain)$/],
+]);
+// The places git runs or reads settings from: a hooks folder, Git's own folder, a settings file. Asked of the
+// line without its quote marks and backslashes, so a name in pieces is still seen.
+const GIT_RUNS_FROM = /hook|husky|\.git(?!hub|ignore|keep)|git\/?config/i;
+const GIT_RUNS_IN = /^(?:\.git|\.?(?:git)?hooks|\.husky)$/i;
 
 // The words of a command, without the `NAME=value` settings in front of them.
 const wordsOf = command => command.words.slice(command.settings);
@@ -166,6 +183,14 @@ function cmdletFiles(words, { alone, valued, text }) {
   return files;
 }
 
+// Whether a git or gh command is a listed step (add, commit, push, a new pull request) with listed options.
+function gitStep(name, words) {
+  if (name === 'gh') return words[0]?.text === 'pr' && words[1]?.text === 'create';
+  const at = words[0]?.text === '-C' ? 2 : 0;
+  const options = words[at]?.known && GIT_STEPS.get(words[at].text);
+  return Boolean(options) && words.slice(at + 1).every(word => !word.text.startsWith('-') || word.text === '-' || word.text === '--' || options.test(word.text));
+}
+
 class PlainReads {
   #home;
   #checkout;
@@ -207,6 +232,23 @@ class PlainReads {
   // Whether each command of the line is a listed reader, whatever it reads, or a move or a value.
   // A wildcard needs a folder in front of it, since `*` can match a file named like an option.
   static only(text, cwd, shell) { return PlainReads.#every(text, cwd, shell, word => word.known || word.source.includes('/')); }
+
+  // Whether nothing in the line can run text that the line prints or saves, so a push spelled out in it is
+  // only text (the gate chat check, toolkit-gate-route.cjs). A file that a later line runs is not covered.
+  static runsNoText(text, cwd, shell) {
+    const readings = readCommands(text, { folder: cwd, shell });
+    if (!readings) return false;
+    const gitRuns = GIT_RUNS_FROM.test(text.replace(/["'\\`]/g, '')) || String(cwd).split(/[\\/]/).some(part => GIT_RUNS_IN.test(part));
+    return readings.every((commands, index) => {
+      const powershell = shell === 'powershell' || (shell !== 'posix' && index === 1);
+      return commands.every(command => {
+        const [head, ...rest] = wordsOf(command);
+        if (command.settings || command.assigns || !head?.known) return false;
+        if (/^(?:git|gh)$/.test(head.text)) return !gitRuns && (gitStep(head.text, rest) || filesRead(command, powershell) !== null);
+        return (powershell ? POWERSHELL_SAVERS : SAVERS).test(head.text) || filesRead({ ...command, mayFail: false }, powershell) !== null;
+      });
+    });
+  }
 
   // Whether the line only reads Toolkit's managed checkout: every command is a listed reader, and in every
   // folder the line may be in (`folders(targets)`, the caller's, from the moves the line spells out) every
@@ -267,7 +309,9 @@ class PlainReads {
   // Whether every file a wildcard matches is one a listed reader may read: no link, key, token or setting.
   // Bash's wildcard leaves out a name that starts with a dot unless the word writes the dot; PowerShell's does not.
   #listed(folder, name, powershell) {
-    const pattern = new RegExp(`^${name.replace(/[.+]/g, '\\$&').replace(/\*/g, '.*').replace(/\?/g, '.')}$`, 'i');
+    // More stars than this can take long to match against a long name.
+    if (name.split('*').length > MOST_STARS + 1) return false;
+    const pattern = new RegExp(`^${name.replace(/[^\w*?]/g, '\\$&').replace(/\*/g, '.*').replace(/\?/g, '.')}$`, 'i');
     try { return fs.readdirSync(folder, { withFileTypes: true }).every(entry => !pattern.test(entry.name) || (!powershell && entry.name.startsWith('.') && !name.startsWith('.')) || !(entry.isSymbolicLink() || secretName(entry.name) || entry.name.startsWith('-'))); } catch { return false; }
   }
 }
