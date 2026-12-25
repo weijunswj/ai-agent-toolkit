@@ -3,8 +3,9 @@
 // Merges that wait for the owner to be here (Claude Code, #1808 row 267, INT-TK421-1445), for the governance hook
 // (toolkit-governance-hook.cjs). Toolkit's merge card is a question, and an open question holds the whole turn. So in
 // a controller's chat the card goes up only in a turn the owner's own message opened, or within NEAR_MS of a message
-// or a card tap of theirs. In any other turn the merge is kept here and goes on the Needs you list with its summary, the turn ends,
-// and the owner's next turn starts with it (promptContext), at whatever head is newest and green then.
+// or a card tap of theirs. In any other turn the merge is kept here and goes on the Needs you list in its set layout
+// (toolkit-needs-you-merge-print.cjs), the turn ends, and the owner's next turn starts with it (promptContext), at whatever
+// head is newest and green then.
 //
 // The failure it prevents: a card put up in a turn a side-session event opened stayed open for hours while the owner
 // was away, and every lane, review and landing behind it waited.
@@ -79,12 +80,23 @@ function ownerAway(input, options) {
 }
 const LATE = 'Toolkit: this computer ran out of time checking whether the user is here, so the merge card goes up as it does when they are.';
 
-// What to do with a merge whose card waits; `saved` false means nothing brings it back by itself.
-function waitText({ repository, pr, sha }, saved) {
-  return [`The user is not here to answer a merge card (no message of theirs opened this turn, and none and no card tap came in the last ${NEAR_MS / 60000} minutes), and an open card would hold all other work, so show none now and ask no merge question of your own.`,
-    `Put this merge on the **Needs you:** list with its merge summary: pull request ${pr} of ${repository} at ${sha.slice(0, 7)}. Nothing else waits for it: go on with other work and let this turn end.`,
+// The merge's item for the list, its facts read from GitHub in the time that is left, or all of it to fill in.
+function itemOf(card, input, options) {
+  const { approve } = require('./toolkit-claude-code-merge-wording.cjs');
+  try {
+    return require('./toolkit-needs-you-merge-print.cjs').itemFor(card, { cwd: input.cwd, environment: options.environment || process.env, approve, until: options.deadline, ...(options.transport ? { transport: () => options.transport } : {}) });
+  } catch { return require('./toolkit-needs-you-merge.cjs').layout(card, { approve }); }
+}
+
+// What to do with a merge whose card waits; `saved` false means nothing brings it back by itself. The item comes last:
+// what the refusal goes on to say after it starts a line of its own.
+function waitText(card, saved, input, options) {
+  const { repository, pr, sha } = card;
+  const steps = [`The user is not here to answer a merge card (no message of theirs opened this turn, and none and no card tap came in the last ${NEAR_MS / 60000} minutes), and an open card would hold all other work, so show none now and ask no merge question of your own.`,
+    `Put this merge, pull request ${pr} of ${repository} at ${sha.slice(0, 7)}, on the **Needs you:** list as the item below: fill in every blank, keep it whole each time the list is shown, and give each waiting merge an item of its own. Nothing else waits for it: go on with other work and let this turn end.`,
     saved ? 'Toolkit names it at the top of the user\'s next turn, and the card goes up then, for the newest green head.' : 'Toolkit could not save it, so run this merge again yourself at the top of the user\'s next turn.',
-    'A merge line the user types still counts.'].join(' ');
+    'A merge line the user types still counts.'];
+  return `${steps.join(' ')}\n\n${itemOf(card, input, options)}`;
 }
 
 // PreToolUse, the merge card itself: { deny } with why it waits, { note } where it goes up for want of time, or null.
@@ -93,7 +105,7 @@ function cardWaits(input, options, hold) {
     const card = input.tool_name === CARD_TOOL ? hold().cardOf(input.tool_input) : null;
     const away = card && ownerAway(input, options);
     if (away === 'late') return { note: LATE };
-    return away ? { deny: `Toolkit: ${waitText(card, keptFor(input.session_id, options).hold(card))}` } : null;
+    return away ? { deny: `Toolkit: ${waitText(card, keptFor(input.session_id, options).hold(card), input, options)}` } : null;
   } catch { return null; }
 }
 
@@ -109,7 +121,7 @@ function refusalNow(reason, input, options, hold) {
     const start = reason.lastIndexOf(OFFER, end);
     const away = end < 0 || start < 0 ? null : ownerAway(input, options);
     if (away !== 'away') return away ? `${reason} ${LATE}` : reason;
-    return `${reason.slice(0, start)}${waitText(card, keptFor(input.session_id, options).hold(card))}${reason.slice(end + shown.length)}`;
+    return `${reason.slice(0, start)}${waitText(card, keptFor(input.session_id, options).hold(card), input, options)}\n\n${reason.slice(end + shown.length).replace(/^[.\s]+/, '')}`;
   } catch { return reason; }
 }
 

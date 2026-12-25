@@ -21,8 +21,8 @@ const OTHER = '00000000-0000-4000-8000-0000000000b9';
 const ask = (text, labels, number = 1) => ownerFormat.questionText({ number, text, choices: labels.map((label, index) => ({ label, reason: 'it is simpler.', recommended: index === 0 })) });
 const STORE = ask('Which store do we use?', ['The old one', 'A new one']);
 const NAME = ask('What is it called?', ['Alpha', 'Beta']);
-const STORE_LINE = 'Open question Q1: Which store do we use? A. The old one; B. A new one. Reply "Q1 A" or in your own words.';
-const NAME_LINE = 'Open question Q2: What is it called? A. Alpha; B. Beta. Reply "Q2 A" or in your own words.';
+const STORE_LINE = 'Open question Q1: Which store do we use? A. The old one (recommended): it is simpler. B. A new one: it is simpler. Reply "Q1 A" or in your own words.';
+const NAME_LINE = 'Open question Q2: What is it called? A. Alpha (recommended): it is simpler. B. Beta: it is simpler. Reply "Q2 A" or in your own words.';
 
 // The app's end-of-turn box, as the transcript holds it.
 const box = (text, labels, at = NOW) => ({ type: 'assistant', sessionId: SESSION, timestamp: iso(at), message: { role: 'assistant', content: [{ type: 'tool_use', id: 'w', name: 'mcp__ccd_turn__wrap_up', input: { recap: 'x', ask: text, actions: labels.map(label => (typeof label === 'string' ? { label } : label)) } }] } });
@@ -36,7 +36,7 @@ test('red-first (#1808): a question stays in front of the owner, whole, at every
     assert.deepEqual(shown(result), [STORE_LINE], reply);
     assert.equal(ownerFault(result.output), null, 'a step the owner may be shown');
   }
-  assert.deepEqual(shown(fx.end('**Needs you:**\n1. **Question Q1: Which store do we use?** A. The old one, or B. A new one.')), [], 'listed whole');
+  assert.deepEqual(shown(fx.end('**Needs you:**\n1. **Question Q1: Which store do we use?** A. The old one (recommended): it is simpler; B. A new one: it is simpler.')), [], 'listed whole');
   assert.deepEqual(fx.question(['close', 'Q1', '--answer', 'the old one']), { code: 0, text: 'Closed Q1.\n' });
   assert.deepEqual(fx.end(), { outcome: 'NOTHING_OWED', output: null });
 });
@@ -47,7 +47,7 @@ test('red-first (#1808): a Needs you list that leaves an open question out goes 
   const dropped = fx.end('**Needs you:**\n1. **Test:** open the page.');
   assert.equal(dropped.outcome, 'QUESTION_DROPPED');
   assert.match(dropped.output.reason, /^Toolkit owed check: your Needs you list left out Q1, which the owner has not answered\. /);
-  assert.match(dropped.output.reason, /\n\nQuestions the owner has not answered \(1\):\n- Q1: Which store do we use\? A\. The old one; B\. A new one\nEach is the owner's step until it is closed: put every one on the Needs you list/);
+  assert.match(dropped.output.reason, /\n\nQuestions the owner has not answered \(1\):\n- \*\*Question Q1: Which store do we use\?\*\*\n   - \*\*A\. The old one \(recommended\):\*\* it is simpler\.\n   - \*\*B\. A new one:\*\* it is simpler\.\nEach is the owner's step until it is closed: put every one on the Needs you list/);
   // A list that asks a new question is not at fault for that one's label, which it could not know.
   assert.equal(controller(t).end(`**Needs you:**\n${STORE}`).output, null);
 
@@ -56,7 +56,7 @@ test('red-first (#1808): a Needs you list that leaves an open question out goes 
   owing.net([{ code: 'TASK_IDLE', state: 'new', changed_at: iso(NOW - 5 * HOUR) }]);
   const stop = owing.end();
   assert.equal(stop.outcome, 'BLOCK');
-  assert.match(stop.output.reason, /- Q1: Which store do we use\? A\. The old one; B\. A new one\n/);
+  assert.match(stop.output.reason, /- \*\*Question Q1: Which store do we use\?\*\*\n   - \*\*A\. The old one \(recommended\):\*\* it is simpler\.\n/);
   assert.doesNotMatch(stop.output.reason, /ask its question again/);
 });
 
@@ -134,7 +134,7 @@ test('#1808: the app\'s end-of-turn box is a question too, once', t => {
   const fx = controller(t);
   assert.deepEqual(shown(fx.end('It is built.', {}, box('Which store do we use?', labels))), [], 'the box shows it');
   fx.end('It is built.');
-  assert.equal(fx.list(), `${STORE_LINE}\n`);
+  assert.equal(fx.list(), 'Open question Q1: Which store do we use? A. The old one; B. A new one. Reply "Q1 A" or in your own words.\n');
 });
 
 test('#1808: what counts as a question in a reply', () => {
@@ -155,7 +155,9 @@ test('#1808: what counts as a question in a reply', () => {
 
 test('#1808: the command refuses what it cannot keep, and a list that cannot be read is said, never silent', t => {
   const fx = controller(t);
-  assert.deepEqual(fx.question(['add', '--text', 'Which store do we use?', '--option', 'The old one', '--option', 'A new one']), { code: 0, text: 'Saved as Q1. Ask it with that label: **Question Q1: Which store do we use?**\n' });
+  const added = fx.question(['add', '--text', 'Which store do we use?', '--option', 'The old one', '--option', 'A new one']);
+  assert.equal(added.code, 0);
+  assert.match(added.text, /^Saved as Q1\. .*ask it with that label:\nQ1: Which store do we use\? A\. The old one; B\. A new one\nIt holds no reason for A, B and no pick\. /);
   assert.match(fx.question(['add', '--text', 'which store do we use?', '--option', 'the old one', '--option', 'a new one']).text, /^Saved as Q1\./, 'asked again');
   for (const args of [[], ['add', '--text', 'No mark', '--option', 'a', '--option', 'b'], ['add', '--text', 'One?', '--option', 'a'], ['close', 'Q1'], ['close', 'Q1', '--answer', 'a', '--because', 'b'], ['close', '1', '--answer', 'a'], ['close', 'Q9', '--answer', 'a'], ['list', '--text', 'x'], ['drop', 'Q1']]) assert.equal(fx.question(args).code, 1, args.join(' '));
   assert.equal(fx.question(['list'], fx.dir).code, 1, 'outside a governed checkout');
@@ -211,7 +213,7 @@ test('red-first (PR 2160 G2 M1): the same words with other choices, or in anothe
   fx.end(STORE);
   fx.end(STORE.replace('it is simpler', 'another reason').replace('Which store', 'which  store'));
   assert.equal(fx.list(), `${STORE_LINE}\n`, 'control: the same words, choices and order');
-  assert.match(fx.question(['add', '--text', 'Which store do we use?', '--option', 'A new one', '--option', 'The old one']).text, /^Saved as Q2\. .*\nQ1 asks the same words with other choices, or in another order, and is still open/);
+  assert.match(fx.question(['add', '--text', 'Which store do we use?', '--option', 'A new one', '--option', 'The old one']).text, /^Saved as Q2\. [^]*\nQ1 asks the same words with other choices, or in another order, and is still open/);
 });
 
 test('red-first (PR 2160 G2 M2): a question or a list that cannot be read counts as open, and is said', t => {
@@ -314,7 +316,7 @@ test('red-first (PR 2160 G2 M4): a question under a label that is not its own is
   const region = '1. **Question Q1: Which region?**\n   - **A. Singapore:** near.\n   - **B. Tokyo:** far.';
   const result = fx.end(region);
   assert.match(result.output.reason, /your question "Which region\?" carries the label Q1, which is not its own\. It is kept as Q2: ask it under that label/);
-  assert.match(fx.list(), /Open question Q2: Which region\? A\. Singapore; B\. Tokyo\./);
+  assert.match(fx.list(), /Open question Q2: Which region\? A\. Singapore: near\. B\. Tokyo: far\./);
   assert.match(fx.prompt('Q1 A'), /Q1 was shown for 2 open questions: Q1 \("Which store do we use\?"\); Q2 \("Which region\?"\)\. Apply it to none of them/);
   assert.equal(fx.end(region, { stop_hook_active: true }).output?.reason?.includes('which is not its own') ?? false, false, 'told once');
   fx.question(['close', 'Q1', '--answer', 'the old one']);
@@ -382,9 +384,9 @@ test('red-first (PR 2160 G2 L3): a question is shown whole only with its label, 
   fx.end(ask('Delete the old store?', ['Yes', 'No']));
   fx.end(NAME);
   const line = /^Open question Q1: Delete the old store\?/;
-  const about = 'Q1: Delete the old store? A. Yes, B. No. Q2: What is it called? A. Alpha, B. Beta.';
+  const about = 'Q1: Delete the old store? A. Yes, B. No. Q2: What is it called? A. Alpha, B. Beta.'.replace(/(Yes|Alpha), /g, '$1 (recommended): it is simpler. ').replace(/(No|Beta)\./g, '$1: it is simpler.');
   assert.deepEqual(shown(fx.end(about)), [], 'control');
-  for (const reply of ['Q1 waits on you. Yes, the tests pass, and no job failed.', 'Q1: Delete the old store? Yes or no.', about.replace('Q1', 'Q3'), 'Q1: Delete the old store? Q2: What is it called? A. Yes, B. No.', about.replace('A. Yes, B. No', 'A. No, B. Yes')]) {
+  for (const reply of ['Q1 waits on you. Yes, the tests pass, and no job failed.', 'Q1: Delete the old store? Yes or no.', about.replace('Q1', 'Q3'), 'Q1: Delete the old store? Q2: What is it called? A. Yes, B. No.', about.replace('A. Yes', 'A. No').replace('B. No', 'B. Yes')]) {
     assert.match(shown(fx.end(reply))[0] || '', line, reply);
   }
   assert.equal(fx.end('**Needs you:**\n1. **Q1:** still open, no rush.\n2. **Test:** open the page, yes the new one.').outcome, 'QUESTION_DROPPED');
@@ -431,11 +433,11 @@ test('red-first (#1808 row 110, PR 2160 G2 L10): a label inside a choice or its 
   const inChoice = controller(t);
   inChoice.end(ask('When do we ship it?', ['In Q4', 'Next year']));
   inChoice.end(NAME.replace('Question:', 'Question Q2:'));
-  const whole = inChoice.end('**Needs you:**\n1. **Q1: When do we ship it?** A. In Q4; B. Next year.\n2. **Q2: What is it called?** A. Alpha; B. Beta.');
+  const whole = inChoice.end('**Needs you:**\n1. **Q1: When do we ship it?** A. In Q4 (recommended): it is simpler; B. Next year: it is simpler.\n2. **Q2: What is it called?** A. Alpha (recommended): it is simpler; B. Beta: it is simpler.');
   assert.equal(whole.output, null, whole.output?.reason);
   const inReason = controller(t);
-  inReason.end(STORE);
-  inReason.end(NAME.replace('Question:', 'Question Q2:'));
+  inReason.end('1. **Question: Which store do we use?**\n   - **A. The old one:** it goes with Q2 as Alpha.\n   - **B. A new one:** more work.');
+  inReason.end('1. **Question Q2: What is it called?**\n   - **A. Alpha:** short.\n   - **B. Beta:** plain.');
   const listed = inReason.end(['**Needs you:**', '1. **Question Q1: Which store do we use?**', '   - **A. The old one:** it goes with Q2 as Alpha.', '   - **B. A new one:** more work.', '2. **Question Q2: What is it called?**', '   - **A. Alpha:** short.', '   - **B. Beta:** plain.'].join('\n'));
   assert.equal(listed.output, null, listed.output?.reason);
   // Control: a label that starts another question still ends the first one's choices.
@@ -821,7 +823,7 @@ test('red-first (#1808 rows 233, 234, 235, 240, 249, 252, 262 and 263; row 219 g
       assert.equal(reason.split('was not kept').length, 2, 'told once');
       assert.match(reason, /numbered, fully bold.* question add --text/);
     }
-    if (told === KEPT) assert.match(fx.list(), /\nOpen question Q2: Which port do we use\? A\. The old one; B\. A new one\. /);
+    if (told === KEPT) assert.match(fx.list(), /\nOpen question Q2: Which port do we use\? A\. The old one.* B\. A new one/);
     assert.match(fx.prompt('A'), letter === OTHERS ? /was last shown with other choices \(A\. Take the east store; B\. take the west store\).*Apply A to neither/ : letter === HELD ? listed === STORE ? NONE : /names no question/ : listed === STORE ? /one question is open, so this letter answers it\. Q1 \("Which store do we use\?"\): A, The old one\./ : /one question is open, so this letter answers it\. Q1 /);
   });
 });

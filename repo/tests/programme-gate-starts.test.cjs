@@ -239,7 +239,7 @@ function turnEnd(t, { launches = [], given = [], record = null, write = null, ar
   const fx = owed.fixture(t).controller();
   for (const [n, options] of launches) {
     const place = typeof options.place === 'string' ? { cwd: path.join(fx.work, options.place) } : options.place;
-    if (place?.cwd) fs.mkdirSync(place.cwd, { recursive: true });
+    if (place?.cwd && options.make !== false) fs.mkdirSync(place.cwd, { recursive: true });
     fx.launch(n, { ...options, place });
   }
   const at = { home: fx.home, now: () => owed.iso(owed.NOW - 2 * owed.HOUR) };
@@ -393,12 +393,23 @@ const dead = () => spawnSync(process.execPath, ['-e', '0'], { windowsHide: true 
 function awayEnd(t, { place, there = null, given = ['g1-9-a'] }) {
   return turnEnd(t, { launches: [[1, { ...A, place }]], given, other: there });
 }
+const STILL_LISTED = /\(1\):\n- #9 assignment g1-9-a: assigned 2 h ago, no launch recorded here: start, record or close it\n/;
+const parkedAt = (t, place, { make = true } = {}) => turnEnd(t, { launches: [[1, { ...HELD, place, make }]], given: ['g1-9-a'] }).unlaunched;
 const TURN_ENDS = {
   'a start that opened elsewhere, against this repository\'s record of the same id (placeOf)': {
     'plain: the other repository\'s assignment is the one named': t => { const root = checkout(OTHER); return [awayEnd(t, { place: { cwd: root }, there: { issue: 3, assignment: 'g1-9-a', host: null } }).record, new RegExp(`session_id ${owed.CHILD(1)}: run node "[^"]+" ${BY_HAND(3, 'g1-9-a', owed.CHILD(1))} --repo-root "${root.split(path.sep).join('/')}"`)]; },
     'recorded there: nothing is owed for it, and this one\'s assignment stays listed': t => { const { record, unlaunched } = awayEnd(t, { place: { cwd: checkout(OTHER) }, there: { issue: 3, assignment: 'g1-9-a', host: 'claude-code', session: owed.CHILD(1) } }); assert.equal(record, ''); return [unlaunched, /#9 assignment g1-9-a: assigned 2 h ago, no launch recorded here/]; },
     'a folder this computer cannot read: no command for this repository': t => { const { record } = awayEnd(t, { place: { target: 'ssh', host: 'devbox' } }); assert.doesNotMatch(record, /--issue 9/); return [record, /: it opened in a folder whose programme this computer cannot read, so take the task and assignment from its brief/]; },
     'correct: a subfolder of this repository is this repository': t => [awayEnd(t, { place: 'src' }).record, owesHand(1)],
+  },
+  // Red on 5db5080 but for the last two (#2366 row 21): the turn end said nothing at all of such a start.
+  'a parked start in a place this computer cannot read, against the assignment it names (isHere)': {
+    'plain: another computer': t => [parkedAt(t, { target: 'ssh', host: 'devbox' }), STILL_LISTED],
+    'a saved environment': t => [parkedAt(t, { preset: 'staging' }), STILL_LISTED],
+    'its read failed: the folder is not here': t => [parkedAt(t, { cwd: path.join(tmp(), 'gone') }, { make: false }), STILL_LISTED],
+    'a second one open: another gate parked here': t => [turnEnd(t, { launches: [[1, { ...HELD, place: { target: 'ssh', host: 'devbox' } }], [2, { ...HELD, brief: HELD.brief.replace('g1-9-a', 'g1-9-b') }]], given: ['g1-9-a', 'g1-9-b'] }).unlaunched, STILL_LISTED],
+    'a second start behind it, in this repository: that one is named with its command': t => { const { record, unlaunched } = turnEnd(t, { launches: [[1, { ...HELD, place: { target: 'ssh', host: 'devbox' } }], [2, HELD]], given: ['g1-9-a'] }); assert.equal(unlaunched, ''); return [record, owesHand(2)]; },
+    'correct: parked in this repository, it is named once': t => { const { record, unlaunched } = turnEnd(t, { launches: [[1, HELD]], given: ['g1-9-a'] }); assert.equal(unlaunched, ''); return [record, owesHand(1)]; },
   },
   'a start whose assignment is over (owedStart)': {
     'plain: closed with no session: no command that would be refused': t => [turnEnd(t, { launches: [[1, A]], record: { issue: 9, assignment: 'g1-9-a', closed: true } }).record, new RegExp(`session_id ${owed.CHILD(1)}: its assignment g1-9-a is closed or over, so nothing records it`)],

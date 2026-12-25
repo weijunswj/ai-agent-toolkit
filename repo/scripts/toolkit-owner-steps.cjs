@@ -17,8 +17,9 @@
 // included, or when it carries that step's own label, title and code: then the newest words stand. And a step programme
 // state holds lives there alone: a copy kept before that is not shown meanwhile, and ends once programme state holds
 // it no more. Where only its words say that it is that step ('worded', toolkit-owner-held-steps.cjs), a copy is kept
-// aside and named to the controller once: until a stop has said so (`unsaid`) it is not closed, and `step ready N3` makes
-// it a step of its own (`apart`). New words are judged again.
+// aside and named to the controller once, with all its words: until a stop has said so (`unsaid`) it is not closed, and
+// `step ready N3` makes it a step of its own (`apart`). So is one kept before programme state held it that says more than
+// its title (saysMore), since what it says more goes with it. New words are judged again.
 //
 // A step without `own_words` was kept by Toolkit 3.348, with the words that stood after the list and, where programme
 // state held it, no word on how. One rule for it (isOld): a stop names it once (`named`); its label alone gives it its new
@@ -38,15 +39,20 @@
 const path = require('node:path');
 const { NumberedFiles } = require('./toolkit-numbered-files.cjs');
 const { needsYouLists, partsOf, unreadHeadings } = require('./toolkit-needs-you-list.cjs');
+const merges = require('./toolkit-needs-you-merge.cjs');
 const { isOwnWords } = require('./toolkit-own-words.cjs');
 const { ownerFormat } = require('./toolkit-owner-format.cjs');
-const { heldAs } = require('./toolkit-owner-held-steps.cjs');
+const { heldAs, saysMore } = require('./toolkit-owner-held-steps.cjs');
 const { questionsIn } = require('./toolkit-owner-questions.cjs');
 
 const SCHEMA = 'toolkit.owner-step.v1';
 const DAY_MS = 24 * 60 * 60 * 1000;
-// A step is kept and shown whole, never cut.
-const TEXT_MAX = 1000;
+// A step is kept and shown whole, never cut. The room is that of a merge waiting for the owner with its whole summary
+// (toolkit-needs-you-merge.cjs): two members, the full SHA and its gaps. The failure this prevents: such a step was over
+// 1,000 characters, so the turn went back and the summary was cut to fit (#1808 row 324).
+const TEXT_MAX = 3000;
+// What a stop shows of the open steps in full; past it a step is named by its label and title, and `step list` shows it.
+const STOP_BYTES = 6000;
 const ON_MAX = 200;
 // What the prompt line shows of one, and how many it names.
 const NAME_MAX = 200;
@@ -65,7 +71,7 @@ const SPAN = /(?<!`)(`+)(?!`)(.*?[^`])\1(?!`)/g;
 const BOLD = /(^|[\s(])(\*\*|__)(?=\S)(.+?)(?<=\S)\2(?=$|[\s).,:;!?])/g;
 // Text on one line without its bold, what stands in backticks as it is. One far too long to keep is only put on one line.
 function plain(text) {
-  if (text.length > 4 * TEXT_MAX) return oneLine(text);
+  if (text.length > 2 * TEXT_MAX) return oneLine(text);
   const spans = [];
   const held = text.replace(/[\0\t\v\f\r\n\x85\u2028\u2029]/g, ' ').replace(SPAN, span => { spans.push(span); return `\0${spans.length - 1}\0`; });
   return oneLine(held).replace(BOLD, '$1$3').replace(/\0(\d+)\0/g, (mark, at) => spans[at]);
@@ -77,15 +83,18 @@ function inTicks(code) {
 }
 const codeOf = step => (step.match(SPAN) || []).join('\n');
 const LABEL = /^N([1-9]\d{0,6})[ \t]*:[ \t]*/i;
-// The parts of an item ({ text, code }) as { label, title, step }: `step` is all of it on one line, without its label and
-// bold, and `title` its bold lead, or its words up to the first colon, or all of them.
+// The parts of an item ({ text, code }) as { label, title, step, bare }: `step` is all of it on one line, without its label
+// and bold, the place it stood under in brackets behind it and `bare` without that, and `title` its bold lead, or its
+// words up to the first colon, or all of them.
 function shapedStep(parts) {
   const words = parts.map(({ text, code }) => (code ? inTicks(text) : text));
   const all = plain(words.join(' '));
   const lead = /^\s*(\*\*|__)(.+?)\1/.exec(words[0] ?? '');
-  const step = all.replace(LABEL, '');
+  const bare = all.replace(LABEL, '');
+  const place = parts[0]?.place;
+  const step = place && !bare.endsWith(`(${place})`) ? `${bare} (${place})` : bare;
   const bold = lead ? plain(lead[2]).replace(LABEL, '').replace(/[\s:.]+$/, '') : '';
-  return { label: Number(LABEL.exec(all)?.[1]) || null, title: bold || step.split(/:(?:\s|$)/)[0], step };
+  return { label: Number(LABEL.exec(all)?.[1]) || null, title: bold || bare.split(/:(?:\s|$)/)[0], step, bare };
 }
 const wholeStep = value => typeof value.step === 'string' && typeof value.title === 'string'
   && (value.waits === undefined || (typeof value.waits?.on === 'string' && Number.isFinite(Date.parse(value.waits.since))));
@@ -96,19 +105,29 @@ const isSame = (one, other) => one.normalize('NFC') === other.normalize('NFC');
 // The words an old step holds behind `step`, or null when it is not that step with more behind it.
 const closingWords = (entry, step) => (isOld(entry) && entry.step.startsWith(`${step} `) ? entry.step.slice(step.length + 1) : null);
 const isOnlyOwnWords = words => !codeOf(words) && isOwnWords(words);
-// Which of `entries` an item is, or null: the one with all its words, else the one whose label, title and code it
+// Which of `entries` an item is, or null: the one with all its words, or with all but its place, else the one whose label, title and code it
 // carries, or an old one by its label alone, else an old one that holds only the controller's own words behind it, but
 // for one the reply has named already (`named`) or names in full (`said`).
 function keptAs(entries, item, named, said) {
   const free = entries.filter(entry => !named.has(entry.number));
-  return entries.find(entry => isSame(entry.step, item.step))
+  return entries.find(entry => isSame(entry.step, item.step)) ?? free.find(entry => item.bare && isSame(entry.step, item.bare))
     ?? free.find(entry => item.label === entry.number && (isOld(entry) || (entry.title === item.title && codeOf(entry.step) === codeOf(item.step))))
     ?? free.find(entry => { const more = closingWords(entry, item.step); return more !== null && !said.includes(entry.step) && isOnlyOwnWords(more); }) ?? null;
 }
-// The words an old step gives up for an item's, when the controller has not seen them named or they were another step's;
-// null for none.
+// Whether an item says a step again with words left out and none put in, or a merge's set layout without one of its
+// sections (toolkit-needs-you-merge.cjs). Other words for the same step are the controller's to choose.
+const inWords = text => text.normalize('NFC').toLowerCase().match(/[\p{L}\p{N}]+/gu) ?? [];
+function isThinner(entry, item) {
+  if (merges.isShorter(entry, item)) return true;
+  const [kept, now] = [inWords(entry.step), inWords(item.step)];
+  let at = 0;
+  return now.length < kept.length && now.every(word => { at = kept.indexOf(word, at) + 1; return at > 0; });
+}
+// The words a step gives up for an item's: all it said where the item is thinner, and an old one's when the controller
+// has not seen them named or they were another step's; null for none.
 function lostWords(entry, item) {
-  if (!isOld(entry) || isSame(entry.step, item.step)) return null;
+  if (isSame(entry.step, item.step)) return null;
+  if (!isOld(entry)) return isThinner(entry, item) ? entry.step : null;
   const more = closingWords(entry, item.step);
   if (more === null) return isSame(entry.title, item.title) && entry.named ? null : entry.step;
   return entry.named || isOnlyOwnWords(more) ? null : more;
@@ -121,9 +140,9 @@ const lineOf = entry => `${nameOf(entry.number)}: ${entry.step}`;
 const POINTS_AT_BOX = /^(?:please )?(?:tap|click|press|pick|choose|select|use|answer|reply)\b[^.;:,`]{0,60}\b(?:buttons?|box|choices?|options?|question|card)\b[^.;:,`]{0,20}\b(?:below|underneath|at the (?:end|bottom)(?: of this (?:turn|message|reply))?)[.!]?$/i;
 // Whether another check keeps an item or sends it back: a question, or one of the reply's asks to start a gate
 // (`starts`, ownerFormat.startAsks).
-function keptElsewhere({ parts, title, step }, starts) {
+function keptElsewhere({ parts, title, bare }, starts) {
   const list = `**Needs you:**\n1. ${parts.filter(part => !part.code).map(part => part.text).join('\n')}`;
-  return POINTS_AT_BOX.test(step.slice(title.length).replace(/^[\s:.]+/, '')) || questionsIn(list).some(ask => ask.whole || ask.choose) || starts.has(parts);
+  return POINTS_AT_BOX.test(bare.slice(title.length).replace(/^[\s:.]+/, '')) || questionsIn(list).some(ask => ask.whole || ask.choose) || starts.has(parts);
 }
 
 // The items of a reply's Needs you list that no other check keeps, each with `as`, how it is one of `held`, the owner
@@ -166,7 +185,7 @@ class OwnerSteps {
     const each = (entries, change) => { for (const entry of entries) try { change(entry); } catch (error) { failed.push({ step: entry.step, why: error.code || 'error' }); } };
     each([...open, ...waiting].filter(entry => !entry.apart), entry => {
       const as = heldAs(entry, held, this.#repository);
-      if (as) this.#files.save({ ...entry, held: true, ...(as === 'worded' ? { unsaid: true } : {}) });
+      if (as) this.#files.save({ ...entry, held: true, ...(as === 'worded' || (saysMore(entry) && !merges.isMerge(entry)) ? { unsaid: true } : {}) });
     });
     each(elsewhere.filter(entry => !isUnnamed(entry) && !heldAs(entry, held, this.#repository)), entry => this.close(entry.number));
     return failed;
@@ -214,8 +233,9 @@ class OwnerSteps {
   // gives { open, waiting, unread, missing, dropped, added, relabelled, failed }: `missing`, those the owner does not see
   // in this reply; `dropped`, those open before it that a Needs you list in it left out; `added`, the ones it is the first
   // to name; `relabelled`, those it named under another one's label ({ entry, label }); `failed`, those that could not
-  // be kept ({ step, why }); `taken`, those held aside that no stop has named yet, and `aged`, the old ones on the list
-  // that none has (told); `replaced`, old words that went for new ones and may still be the owner's ({ number, words });
+  // be kept ({ step, why }); `taken`, those held aside that no stop has named yet, `summed`, those that are a merge
+  // with its summary, and `aged`, the old ones on the list that none has (told); `replaced`, old words that went for new
+  // ones and may still be the owner's ({ number, words }); `thinner`, merges it shows with less than was kept; `blanks`, a merge's item that still has some ({ title, blanks });
   // and what of the reply may be the owner's and is in no step: `aside`, lines after a list, and `headings`, those not read as its heading.
   atTurnEnd({ reply, held = [], needsYou = false }) {
     const failed = this.settle(held);
@@ -223,12 +243,19 @@ class OwnerSteps {
     const now = () => { const { elsewhere, ...list } = this.read(); return Array.isArray(held) ? list : { ...list, open: [...list.open, ...elsewhere] }; };
     const before = now();
     const known = new Set([...before.open, ...before.waiting].map(entry => entry.number));
-    const named = new Set(), added = [], relabelled = [], replaced = [];
+    const named = new Set(), added = [], relabelled = [], replaced = [], thinner = [];
     const items = itemsIn(reply, held, this.#repository);
     const said = items.map(item => item.step);
     for (const item of items) {
       try {
-        const kept = this.find(item, named, said);
+        const summed = this.#summedOf(item, held, named);
+        // A copy with less of a merge's summary never takes its place, and each such wording is named once.
+        if (item.as === 'sure' && summed && merges.isShorter(summed, item)) {
+          named.add(summed.number);
+          if (summed.thin !== item.step) thinner.push(this.#files.save({ ...summed, thin: item.step }));
+          continue;
+        }
+        const kept = this.find(item, named, said) ?? summed;
         const twin = this.#twinOf(item, kept, named);
         for (const old of [kept, twin].filter(entry => entry && !named.has(entry.number))) {
           const words = lostWords(old, item);
@@ -237,7 +264,8 @@ class OwnerSteps {
         if (twin) this.close(twin.number);
         if (item.as && !kept?.apart) {
           // Nothing new is kept of one that is surely the held step; one that only reads so is, to be named only once.
-          if (item.as === 'sure' && !kept) continue;
+          // But for a merge in its set layout: programme state holds its number alone, not what the owner reads there.
+          if (item.as === 'sure' && !kept && !merges.isMerge(item)) continue;
           named.add(this.add(item, { kept, held: item.as }).number);
           continue;
         }
@@ -250,13 +278,22 @@ class OwnerSteps {
     const list = now();
     const missing = list.open.filter(entry => !named.has(entry.number));
     return {
-      ...list, missing, added, relabelled, replaced, failed,
+      ...list, missing, added, relabelled, replaced, thinner, failed,
+      blanks: items.map(({ title, step }) => ({ title, blanks: merges.blanksIn(step) })).filter(item => item.blanks.length),
       dropped: needsYou ? missing.filter(entry => known.has(entry.number)) : [],
-      taken: this.read().elsewhere.filter(isUnnamed),
+      ...(({ elsewhere }) => ({ taken: elsewhere.filter(isUnnamed), summed: elsewhere.filter(merges.isMerge) }))(this.read()),
       aged: list.open.filter(entry => !entry.held && isUnnamed(entry)),
       aside: needsYouLists(reply).flatMap(found => found.aside),
       headings: unreadHeadings(reply),
     };
+  }
+
+  // The merge with its summary that programme state holds as the step an item is too, by whatever title, or null: an item
+  // that says less of it is named as thinner, never taken for all there was.
+  #summedOf(item, held, named) {
+    if (!item.as) return null;
+    const same = entry => held.some(step => [item, entry].every(one => heldAs(one, [step], this.#repository)));
+    return this.read().elsewhere.find(entry => merges.isMerge(entry) && !named.has(entry.number) && same(entry)) ?? null;
   }
 
   // Old copies that differ only in their closing words come out the same. The second one, named by its own label with the
@@ -309,26 +346,34 @@ class OwnerSteps {
 }
 
 // What a stop tells the controller of the steps, or ''. `lines` are the exact titles of the steps programme state holds that the owner can do now (toolkit-owner-held-steps.cjs heldTitle).
-function stopText({ open = [], waiting = [] }, lines = []) {
+function stopText({ open = [], waiting = [], summed = [] }, lines = []) {
+  const all = [...summed, ...open, ...waiting];
+  let room = STOP_BYTES;
+  // The newest first: the older ones are what the controller has seen most.
+  const whole = new Set([...all].reverse().filter(entry => { const size = Buffer.byteLength(entry.step); if (size > room) return false; room -= size; return true; }));
+  const shown = entry => (whole.has(entry) ? lineOf(entry) : `${nameOf(entry.number)}: ${cut(entry.title, NAME_MAX)} (too long to show here: ${command('list')} shows all of it)`);
   return [
     ...(lines.length ? [`Steps programme state holds for the owner (${lines.length}): put each on the Needs you list by exactly this title, then what it needs, and it is not kept twice:`, ...lines.map(title => `- **${title}:** <what they do>`)] : []),
-    ...(open.length ? [`Steps of the owner's that are not done (${open.length}):`, ...open.map(entry => `- ${lineOf(entry)}`),
-      `Each stays on the Needs you list, as "**N<n>: <title>:** <what they do>", until it is closed. Once one is done, by the owner's words or by what you read yourself, run ${CLOSE_ANY}. One that now waits on something else leaves the list with ${command('wait N<n> --on "<what it waits on>"')}.`] : []),
-    ...(waiting.length ? [`Owner steps put aside, not for the Needs you list (${waiting.length}):`, ...waiting.map(entry => `- ${lineOf(entry)} (waits on ${entry.waits.on})`),
+    ...(summed.length ? [`Merges among them, as the owner saw each (${summed.length}): keep all the words of each under its title.`, ...summed.map(entry => `- ${shown(entry)}`)] : []),
+    ...(open.length ? [`Steps of the owner's that are not done (${open.length}):`, ...open.map(entry => `- ${shown(entry)}`),
+      `Each stays on the Needs you list, as "**N<n>: <title>:** <what they do>", until it is closed. Keep all its words. Once one is done, by the owner's words or by what you read yourself, run ${CLOSE_ANY}. One that now waits on something else leaves the list with ${command('wait N<n> --on "<what it waits on>"')}.`] : []),
+    ...(waiting.length ? [`Owner steps put aside, not for the Needs you list (${waiting.length}):`, ...waiting.map(entry => `- ${shown(entry)} (waits on ${entry.waits.on})`),
       `Once one can be done, run ${command('ready N<n>')} and put it on the Needs you list.`] : []),
   ].join('\n');
 }
 
 // The faults of a reply against the list (atTurnEnd), as toolkit-owner-questions.cjs listFault gives its own, or null.
-function listFault({ dropped = [], added = [], relabelled = [], replaced = [], taken = [], aged = [], aside = [], headings = [] }) {
+function listFault({ dropped = [], added = [], relabelled = [], replaced = [], taken = [], aged = [], aside = [], headings = [], blanks = [], thinner = [] }) {
   const names = entries => entries.map(entry => `${nameOf(entry.number)} ("${cut(entry.title, NAME_MAX)}")`).join(', ');
   const quoted = lines => `${lines.slice(0, NAMED_MAX).map(line => `"${cut(line, NAME_MAX)}"`).join(', ')}${lines.length > NAMED_MAX ? ` and ${lines.length - NAMED_MAX} more` : ''}`;
   const said = [
     ...(headings.length ? [`${quoted(headings)} is not read as the heading of a Needs you list, so nothing under it is kept: write it as **Needs you:**.`] : []),
     ...(aside.length ? [`these words after the last step may be for the owner, and no step holds them: ${quoted(aside)}. Put what belongs to a step under it, indented by three spaces, give a step of its own the next number, and leave out what is not the owner's.`] : []),
-    ...(taken.length ? [`${names(taken)} ${taken.length === 1 ? 'reads as a step' : 'read as steps'} programme state holds, so the owner sees that record alone, and the copy closes with it. If one asks for anything else, run ${command('ready N<n>')} and it is a step of its own.`] : []),
+    ...(taken.length ? [`${taken.map(entry => `"${lineOf(entry)}"`).join(', ')} ${taken.length === 1 ? 'reads as a step' : 'read as steps'} programme state holds, so the owner sees that record alone, and the copy closes with it. If one asks for anything else, run ${command('ready N<n>')} and it is a step of its own.`] : []),
     ...(aged.length ? [`${names(aged)} ${aged.length === 1 ? 'was' : 'were'} kept by an older Toolkit, which kept words that stood after the list too. Name each by its label and title with only what the owner does: those words replace the old, and two that come out the same become one.`] : []),
-    ...(replaced.length ? [`${replaced.map(({ number, words }) => `${nameOf(number)} took its new words in place of "${cut(words, NAME_MAX)}"`).join(', ')}. If the owner still has any of that to do, put it on the list too.`] : []),
+    ...(replaced.length ? [`${replaced.map(({ number, words }) => `${nameOf(number)} took its new words in place of "${words}"`).join(', ')}. If the owner still needs any of that, put it back in the step.`] : []),
+    ...(thinner.length ? [`your list shows less of a merge than the owner saw. Put all of it back: ${thinner.map(entry => `"${entry.step}"`).join(', ')}.`] : []),
+    ...(blanks.length ? [`${blanks.map(item => `"${cut(item.title, NAME_MAX)}" still has blanks to fill in: ${item.blanks.join('; ')}`).join('. ')}. Read each and write it in, or say it is not known: the owner cannot fill it in.`] : []),
     ...relabelled.map(({ entry, label }) => `your step "${cut(entry.title, NAME_MAX)}" carries the label ${nameOf(label)}, which is not its own: ${nameOf(label)} is closed, or stands for other words. It is kept as ${nameOf(entry.number)}: name it by that label.`),
     ...(dropped.length ? [`your Needs you list left out ${names(dropped)}, which ${dropped.length === 1 ? 'is' : 'are'} not recorded as done.${added.length ? ` New on it: ${names(added)}; if one is a second copy, close that copy with --because.` : ''} Close one that is done or not needed with ${CLOSE_ANY}, or put one that waits on something else aside with ${command('wait N<n> --on "<what>"')}.`] : []),
   ];

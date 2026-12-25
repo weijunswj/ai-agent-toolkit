@@ -47,7 +47,10 @@ for (const [input, options, lists] of [
   ['the slow list fails in the end, and the add never ends', { listsFail: 'slow', hangAfterInstall: true }, ['before', 'after']],
   // An add that landed its install and did not end well is still said, however it is found out.
   ['the add ends with an error after its install', { exitCodeAfterInstall: 1 }, ['before']],
-  ['the slow list fails in the end, and the add ends with an error after its install', { listsFail: 'slow', exitCodeAfterInstall: 1 }, ['before', 'seen']]
+  ['the slow list fails in the end, and the add ends with an error after its install', { listsFail: 'slow', exitCodeAfterInstall: 1 }, ['before', 'seen']],
+  // The add ended before setup looked at the files behind its first list. With the add after that look it is a failure (NO
+  // MORE, below).
+  ['the lists after the first fail, and none is needed', { listsFail: 'later' }, ['before']]
 ]) test(`an install that landed is not called failed when the list outlasts the limit: ${input}`, (t) => {
   const run = write(t, options);
   assert.equal(run.result.status, 0, describeRun(run.result));
@@ -61,7 +64,8 @@ for (const [input, options, lists] of [
 
 // NOT LANDED: what must still fail at the limit, and did before the one more read. READ MORE: the last read began before
 // the add ended, so one more read, and only one, may call it installed. NO MORE: the read that outlasts the limit began
-// after setup saw the add end, so that read decides and none follows it.
+// after setup saw the add end, so that read decides and none follows it. The add changes nothing before setup has looked at
+// the installed files once, which the start of its second list shows.
 const LIMIT = /did not produce a verified install within 60000ms; installed-state verification failed: /;
 for (const [place, input, options, failure] of [
   ['READ MORE', 'plain: the add ended and installed nothing', { addLandsNothing: true }, LIMIT],
@@ -80,7 +84,10 @@ for (const [place, input, options, failure] of [
   assert.equal(run.result.status, 1, describeRun(run.result));
   assert.match(run.result.stderr, failure);
   if (place === 'READ MORE') assert.deepEqual(run.lists, ['before', options.hangAfterInstall ? 'after' : 'seen'], 'one read more, and only one');
-  else assert.deepEqual([run.lists[0], run.lists.at(-1), run.lists.filter((began) => began === 'seen').length], ['before', 'seen', 1], `no read after the one that decides: ${run.lists}`);
+  else {
+    assert.deepEqual(run.lists.slice(0, 2), ['before', 'before'], `the add waits for the second read: ${run.lists}`);
+    assert.deepEqual([run.lists.at(-1), run.lists.filter((began) => began === 'seen').length], ['seen', 1], `no read after the one that decides: ${run.lists}`);
+  }
 });
 
 // The outer limit. A run ended after the plugin remove leaves no plugin until the next one installs it, so the limit must

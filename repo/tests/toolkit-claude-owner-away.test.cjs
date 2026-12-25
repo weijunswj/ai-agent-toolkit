@@ -86,7 +86,7 @@ function chat(t, rows, { memory = true, environment = {} } = {}) {
 }
 // The owner's next turn, opened by the prompt `id`.
 const back = (rows = AWAY, id = 'p1') => [...rows, ...ends(1), opens(9, 0, 'owner', { promptId: id })];
-const HELD = /The user is not here to answer a merge card .* so show none now and ask no merge question of your own\. Put this merge on the \*\*Needs you:\*\* list with its merge summary: pull request 618 of owner\/a at 62405eb\. Nothing else waits for it: go on with other work and let this turn end\. Toolkit names it at the top of the user's next turn, and the card goes up then, for the newest green head\. A merge line the user types still counts\./;
+const HELD = /The user is not here to answer a merge card .* so show none now and ask no merge question of your own\. Put this merge, pull request 618 of owner\/a at 62405eb, on the \*\*Needs you:\*\* list as the item below: fill in every blank, keep it whole each time the list is shown, and give each waiting merge an item of its own\. Nothing else waits for it: go on with other work and let this turn end\. Toolkit names it at the top of the user's next turn, and the card goes up then, for the newest green head\. A merge line the user types still counts\./;
 const WAITS = /^Toolkit merges waiting for the user: the merge card for owner\/a#618 \(then at 62405eb\) was held back until the user was here, as they are now\./;
 
 test('red-first (#1808 row 267): with the owner away a merge offers no card and goes on the Needs you list, and the card itself is held', t => {

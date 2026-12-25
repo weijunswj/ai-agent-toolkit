@@ -95,7 +95,7 @@ test('red-first (review 1, M3): a copy an older Toolkit marked as held is named 
   const fx = controller(t);
   keptBefore(fx, { step: 'Test licence for #7: buy one in the store.', held: true });
   fx.net([], []);
-  assert.match(fx.end().output.reason, /N1 \("Test licence for #7"\) reads as a step programme state holds/);
+  assert.match(fx.end().output.reason, /"N1: Test licence for #7: [^"]*" reads as a step programme state holds/);
   assert.deepEqual(fx.end(), { outcome: 'NOTHING_OWED', output: null });
   assert.deepEqual(listed(fx), ['No open steps.']);
 });
@@ -118,7 +118,7 @@ test('red-first (row 315): an own step that reads as the held one is named once,
   const licence = needs('**Test licence for #7:** buy one in the store.');
   const stop = fx.end(licence);
   assert.equal(stop.outcome, 'STEP_UNCLEAR');
-  assert.match(stop.output.reason, /N1 \("Test licence for #7"\) reads as a step programme state holds, so the owner sees that record alone, and the copy closes with it\. If one asks for anything else, run node "[^"]+" step ready N<n>/);
+  assert.match(stop.output.reason, /"N1: Test licence for #7: [^"]*" reads as a step programme state holds, so the owner sees that record alone, and the copy closes with it\. If one asks for anything else, run node "[^"]+" step ready N<n>/);
   assert.doesNotMatch(fx.end(licence).output?.reason ?? '', /reads as a step programme state holds/, 'once');
   assert.deepEqual(fx.step(['ready', 'N1']), { code: 0, text: 'N1 is on the owner\'s list again.\n' });
   assert.ok(shown(fx.end()).includes('Waiting on you: N1: Test licence for #7: buy one in the store.'));
@@ -134,7 +134,7 @@ test('red-first (row 315): a held copy is closed unsaid by nobody: it waits unti
   // A turn end that cannot stop: the app says one ran already, and this check made none.
   fx.end('.', AGAIN);
   fx.net([], []);
-  assert.match(fx.end().output.reason, /N1 \("Test licence for #7"\) reads as a step programme state holds/);
+  assert.match(fx.end().output.reason, /"N1: Test licence for #7: [^"]*" reads as a step programme state holds/);
   assert.deepEqual(fx.end(), { outcome: 'NOTHING_OWED', output: null });
   assert.deepEqual(listed(fx), ['No open steps.']);
 });
@@ -153,7 +153,7 @@ test('red-first (row 316): a second group that starts again at 1 is named, and o
   assert.equal(stop.outcome, 'STEP_UNCLEAR');
   assert.match(stop.output.reason, /"\*\*On the phone:\*\* 1\. \*\*Trust it:\*\* tap Trust\."/);
   fx.end('**Needs you:**\n\n**On the computer:**\n1. **Sign in:** open it.\n\n**On the phone:**\n2. **Trust it:** tap Trust.', AGAIN);
-  assert.deepEqual(listed(fx), ['N1: Sign in: open it.', 'N2: Trust it: tap Trust.']);
+  assert.deepEqual(listed(fx), ['N1: Sign in: open it. (On the computer)', 'N2: Trust it: tap Trust. (On the phone)']);
 });
 
 test('red-first (row 316): a start ask with other words behind it is sent back, as it is without them', t => {
