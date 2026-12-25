@@ -242,7 +242,7 @@ function turnEnd(t, { launches = [], given = [], record = null, write = null, ar
   for (const assignment of given) assert.equal(cache.writeGateSession(fx.repository, { issue: 9, assignment, host: null }, at), true);
   if (record) assert.equal(cache.writeGateSession(fx.repository, record, at), true);
   if (write) {
-    new (gateStarts().StartNotes)(fx.repository, { home: fx.home, now: () => owed.iso(owed.NOW - write.ago) }).writing({ assignment: write.assignment, session: write.session, pid: write.pid });
+    new (gateStarts().StartNotes)(fx.repository, { home: fx.home, now: () => owed.iso(owed.NOW - write.ago) }).writing({ assignment: write.assignment, host: 'claude-code', session: write.session, pid: write.pid });
     const folder = notesFolder(fx.repository, { home: fx.home });
     if (spoil) for (const name of fs.readdirSync(folder)) fs.writeFileSync(path.join(folder, name), '{');
   }
@@ -266,7 +266,7 @@ test('the turn end names a start that is not recorded, with the one command, and
 function takenOver(t, starts, { archived = [], spoil = false } = {}) {
   const fx = owed.fixture(t).controller();
   const at = { home: fx.home, now: () => owed.iso(owed.NOW - owed.HOUR) };
-  for (const [by, n] of starts) new (gateStarts().StartNotes)(fx.repository, at).started({ assignment: 'g1-9-a', session: owed.CHILD(n), by });
+  for (const [by, n] of starts) new (gateStarts().StartNotes)(fx.repository, at).started({ assignment: 'g1-9-a', host: 'claude-code', session: owed.CHILD(n), by });
   if (spoil) { const folder = notesFolder(fx.repository, at); for (const name of fs.readdirSync(folder)) fs.writeFileSync(path.join(folder, name), '{'); }
   cache.writeGateSession(fx.repository, { issue: 9, assignment: 'g1-9-a', host: null }, at);
   fx.writeTranscript().net([]).desktop({}, archived.map(n => ({ sessionId: owed.CHILD(n), isArchived: true })));

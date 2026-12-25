@@ -864,7 +864,7 @@ function owedList({ root, repository, transcript, cache, cacheModule, refreshing
       if (!gateStarts().unrecorded(recorded, assignmentId(launch.assignment)) && ((launch.held && !movedOn.has(launch.session)) || launch.age > LAUNCH_WINDOW_MS
         || recorded.some(record => record.sessions.includes(cacheModule.gateSessionHash(launch.session))))) continue;
       // A start whose own background write still runs is not owed yet; any other is, with the command that records it (#2366).
-      const start = gateStarts().owedStart({ repository, assignment: assignmentId(launch.assignment), session: launch.session, recorded, nowMs, deps });
+      const start = gateStarts().owedStart({ repository, assignment: assignmentId(launch.assignment), host: 'claude-code', session: launch.session, recorded, nowMs, deps });
       if (start?.writing) continue;
       items.push({ key: `record:${launch.session}`, section: 'record', daily: true, text: `${launch.gate} "${launch.title || '(no title)'}": session_id ${launch.session}${start ? `: run ${command(start.args)}` : ''}` });
     }
