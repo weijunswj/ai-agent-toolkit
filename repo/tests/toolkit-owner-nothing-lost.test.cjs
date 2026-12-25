@@ -76,6 +76,7 @@ const ASKED = [
   'The page is faster, so order the card.', 'The page is faster, and you sign in again.', 'The page is faster (sign in again first).', 'One thing: order SIM cards.', 'The rest is up to you.', 'Can you order the card?',
   'A photo of the meter is needed.', 'The new lamp lives at lamp.example.com.', 'Do not close the old window.', 'The owner must sign the form.', 'Undo the setting on the phone first.', 'Everything works; order the card.', 'Buy bulbs.',
   'Bestellen Sie die Karte.', 'Order lamps now from the shop.', 'Reply "yes" to the text from the bank.', 'Your card must be renewed.',
+  'The number of the shop is 5550100.', 'You will see it after you restart.', 'Changes show up when you restart the app.', 'You may have to sign in again.', 'To see it, restart the app.', 'It needs a restart.',
 ];
 test('red-first (rows 331, 347): what a landing changed stays silent, and what it asks is named', () => {
   assert.deepEqual(CHANGED.filter(middle => word(landed(middle)) !== 'silent'), []);
@@ -84,7 +85,7 @@ test('red-first (rows 331, 347): what a landing changed stays silent, and what i
 
 test('red-first (row 332): the words behind the list are read in time however long they are', () => {
   const size = 60000;
-  for (const [name, words] of Object.entries({ needs: 'I need '.repeat(size / 7), wants: 'we want it, '.repeat(size / 12), notice: landed('the page no longer jumps, '.repeat(size / 26)), names: landed('PR 8, '.repeat(size / 6)), remarks: landed('(so '.repeat(size / 4)), landed: `Landed ${'a '.repeat(size / 2)}`, notices: '**Landed:** PR 8.\n\n'.repeat(size / 20) })) {
+  for (const [name, words] of Object.entries({ needs: 'I need '.repeat(size / 7), wants: 'we want it, '.repeat(size / 12), notice: landed('the page no longer jumps, '.repeat(size / 26)), names: landed('PR 8, '.repeat(size / 6)), remarks: landed('(so '.repeat(size / 4)), blanks: landed(' '.repeat(size)), links: landed('[a'.repeat(size / 2)), lists: landed('Save, '.repeat(size / 6)), landed: `Landed ${'a '.repeat(size / 2)}`, notices: '**Landed:** PR 8.\n\n'.repeat(size / 20) })) {
     const started = process.hrtime.bigint();
     asideOf(words);
     assert.ok(Number(process.hrtime.bigint() - started) / 1e6 < 5000, name);
