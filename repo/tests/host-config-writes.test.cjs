@@ -433,7 +433,7 @@ test('a probe module-load crash is not verified and keeps the written config byt
   writeRegularFileAtomically(f.configPath, replacementBytes, snapshot.mode);
   const scripts = path.join(f.root, 'repo', 'scripts');
   for (const file of ['repo/scripts/codex-config-load-check.cjs', 'repo/scripts/codex-delegation-backup.cjs', 'repo/scripts/codex-delegation-common.cjs',
-    'repo/scripts/toolkit-secret-words.cjs', 'skills/secure-ci-cd/scripts/secret-patterns.cjs']) {
+    'repo/scripts/toolkit-secret-words.cjs', 'repo/scripts/toolkit-run-to-end.cjs', 'skills/secure-ci-cd/scripts/secret-patterns.cjs']) {
     fs.mkdirSync(path.dirname(path.join(f.root, file)), { recursive: true });
     fs.copyFileSync(path.join(__dirname, '../..', file), path.join(f.root, file));
   }

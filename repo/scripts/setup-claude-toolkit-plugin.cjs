@@ -6,6 +6,7 @@ const path = require('node:path');
 const os = require('node:os');
 const { HostJsonConfigWrite } = require('./host-json-config-write.cjs');
 const { spawn, spawnSync } = require('node:child_process');
+const { runToEnd } = require('./toolkit-run-to-end.cjs');
 const crypto = require('node:crypto');
 const processLaunch = require('./claude-process-launch.cjs');
 const { END_LIMIT_MS, endWrappedProgram } = require('./toolkit-windows-program-tree.cjs');
@@ -287,6 +288,7 @@ function validateInstalledEnforcement(installed, repoRoot, expectedVersion) {
     ["repo/scripts/toolkit-antigravity-project-skills.cjs",false],
     ["repo/scripts/toolkit-staging-generations.cjs",false],
     ["repo/scripts/toolkit-secret-words.cjs",false],
+    ["repo/scripts/toolkit-run-to-end.cjs",false],
     ["repo/scripts/setup-codex-toolkit-plugin.cjs",false],
     ["repo/scripts/setup-toolkit-core.cjs",false],
     ["repo/scripts/agent-host-markers.cjs",false],
@@ -476,8 +478,7 @@ function agentHookSelfTest(runFolder, { env = process.env } = {}) {
     // is no longer a probe that must be refused.)
     childEnv.TOOLKIT_GATE_ROLE = 'G1';
     const input = { hook_event_name: 'PreToolUse', cwd: scratch, tool_input: { description: 'activation check', prompt: 'activation check' } };
-    const result = spawnSync(process.execPath, [hook], { cwd: scratch, input: JSON.stringify(input), encoding: 'utf8',
-      env: childEnv, timeout: probeTimeoutMs(), windowsHide: true });
+    const result = runToEnd(process.execPath, [hook], { cwd: scratch, input: JSON.stringify(input), env: childEnv, timeout: probeTimeoutMs() });
     let decision = '';
     try { decision = JSON.parse(result.stdout || '{}')?.hookSpecificOutput?.permissionDecision || ''; } catch { /* reported below */ }
     return result.status === 0 && decision === 'deny'

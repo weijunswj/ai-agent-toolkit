@@ -2,7 +2,7 @@
 
 const fs = require('node:fs');
 const path = require('node:path');
-const { spawnSync } = require('node:child_process');
+const { runToEnd } = require('./toolkit-run-to-end.cjs');
 
 // Never print config/read's result or arbitrary stderr: both can contain private values.
 function screenedHostError(error) {
@@ -29,10 +29,9 @@ class CodexConfigLoadCheck {
 
   probe(configPath) {
     if (this.#options.probe) return this.#options.probe(configPath);
-    const result = spawnSync(process.execPath, [__filename, '--probe', path.dirname(configPath), this.#options.codexCommand || ''], {
+    const result = runToEnd(process.execPath, [__filename, '--probe', path.dirname(configPath), this.#options.codexCommand || ''], {
       env: this.#options.environment || process.env,
-      cwd: path.dirname(configPath), encoding: 'utf8', windowsHide: true, timeout: CONFIG_CHECK_LIMIT_MS,
-      maxBuffer: 16384,
+      cwd: path.dirname(configPath), timeout: CONFIG_CHECK_LIMIT_MS,
     });
     // A check that did not finish proves nothing either way: say so and keep the write.
     if (result.error || result.status !== 0) return { status: 'unverified', detail: UNVERIFIED };

@@ -18,7 +18,6 @@ const crypto = require('node:crypto');
 const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
-const { spawnSync } = require('node:child_process');
 const { removeHeld } = require('./toolkit-held-remove.cjs');
 
 const SCHEMA = 'toolkit-session-rules/v1';
@@ -120,7 +119,7 @@ function staleNotes(state, registryOptions = {}, timeoutMs = 0) {
   try {
     scratch = fs.mkdtempSync(path.join(os.tmpdir(), 'toolkit-session-notes-'));
     const env = { ...process.env, TMPDIR: scratch, TMP: scratch, TEMP: scratch };
-    const run = spawnSync(process.execPath, [__filename, '--notes'], { input: JSON.stringify({ state, registryOptions }), encoding: 'utf8', timeout: Math.floor(timeoutMs), windowsHide: true, maxBuffer: 1024 * 1024, env });
+    const run = require('./toolkit-run-to-end.cjs').runToEnd(process.execPath, [__filename, '--notes'], { input: JSON.stringify({ state, registryOptions }), timeout: Math.floor(timeoutMs), env });
     if (run.error || run.status !== 0) return null;
     const lines = JSON.parse(run.stdout).lines;
     return Array.isArray(lines) && lines.every(line => typeof line === 'string') ? lines : null;

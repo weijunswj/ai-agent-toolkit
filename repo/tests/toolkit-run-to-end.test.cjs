@@ -1,0 +1,189 @@
+'use strict';
+require('./toolkit-test-temp-guard.cjs'); // private temp; fails if real update reports appear
+
+// A Toolkit program that has finished its work ends, with its right exit code, and whoever started it sees that at
+// once. Setup's own runCommand and the real sync, in a home folder of their own.
+const assert = require('node:assert/strict');
+const { spawn } = require('node:child_process');
+const fs = require('node:fs');
+const os = require('node:os');
+const path = require('node:path');
+const test = require('node:test');
+const core = require('../scripts/setup-toolkit-core.cjs');
+const { argumentsFor, endOnceQuiet, runToEnd } = require('../scripts/toolkit-run-to-end.cjs');
+const { isolatedHomeEnv, noHostMarkers } = require('./toolkit-setup-test-support.cjs');
+const { removeTempFolder } = require('./support/remove-temp-folder.cjs');
+
+const REPO = path.resolve(__dirname, '..', '..');
+const SYNC = path.join(REPO, 'repo', 'scripts', 'toolkit-local-bridge.cjs');
+const RUN_TO_END = require.resolve('../scripts/toolkit-run-to-end.cjs');
+const LIMIT_MS = 45000;
+
+// Node.js waits for its thread pool as it ends. Meanwhile its stress flag's background work asks for a memory
+// clean-up that only the ending program could do, and waits for ever (nodejs/node issue 64274).
+const WAITS_AT_ITS_END = `process.once('exit', () => {
+  const { pbkdf2, pbkdf2Sync } = require('node:crypto');
+  const from = process.hrtime.bigint();
+  pbkdf2Sync('a', 'b', 2e5, 64, 'sha512');
+  pbkdf2('a', 'b', Math.ceil(2e5 * 1e9 / Number(process.hrtime.bigint() - from)), 64, 'sha512', () => {});
+});`;
+const STRESS = '--stress-concurrent-allocation';
+
+// A program that holds the output it was given until the file `hold` is gone, or for 60 seconds. `says` is what it
+// writes every 20 ms.
+const keeper = (hold, says = '') => `const until = Date.now() + 60000;
+setInterval(() => { if (!require('node:fs').existsSync(${JSON.stringify(hold)}) || Date.now() > until) process.exit(0); ${says ? `process.stdout.write(${JSON.stringify(says)});` : ''} }, 20);`;
+const leaves = (hold, says) => `require('node:child_process').spawn(process.execPath, ['-e', ${JSON.stringify(keeper(hold, says))}], { detached: true, stdio: ['ignore', 'inherit', 'inherit'], windowsHide: true }).unref();`;
+
+function world(t) {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'toolkit-run-to-end-'));
+  const hold = path.join(root, 'hold');
+  fs.writeFileSync(hold, '');
+  t.after(() => { fs.rmSync(hold, { force: true }); removeTempFolder(root, { timeoutMs: 60000 }); });
+  const env = { ...process.env, ...noHostMarkers(), ...isolatedHomeEnv(root) };
+  const file = (name, text) => { const at = path.join(root, name); fs.writeFileSync(at, text); return at; };
+  const hub = path.join(root, '.ai-agent-toolkit', 'current');
+  const setupStarts = (args, options = {}) => core.runCommand('the step', process.execPath, args, { cwd: REPO, env, capture: true, quiet: true, allowFailure: true, timeout: LIMIT_MS, ...options });
+  return { root, hold, env, file, hub, setupStarts };
+}
+
+// Another temp folder, until the test ends.
+const TEMP = ['TEMP', 'TMP', 'TMPDIR'].map((name) => [name, process.env[name]]);
+function tempIs(t, folder) {
+  for (const [name] of TEMP) process.env[name] = folder;
+  t.after(() => { for (const [name, own] of TEMP) if (own === undefined) delete process.env[name]; else process.env[name] = own; });
+  return folder;
+}
+
+const state = (hub) => JSON.parse(fs.readFileSync(path.join(hub, 'state.json'), 'utf8'));
+
+test('the sync ends with its right exit code, also where Node.js would wait for itself for ever', async (t) => {
+  const f = world(t);
+  const wait = f.file('wait.cjs', WAITS_AT_ITS_END);
+  const sync = (args, options) => f.setupStarts([STRESS, '--require', wait, SYNC, ...args], options);
+  const write = ['--setup-rows-seen', 'codex', '--write', '--hub', f.hub];
+  await t.test('a write', () => {
+    const run = sync(write);
+    assert.deepEqual([run.status, run.stdout.trim(), run.stderr], [0, 'Toolkit local bridge sync complete.', '']);
+    assert.ok(state(f.hub).hub_version);
+  });
+  await t.test('a write that hands on the output of setup, as the full run starts it', () => {
+    assert.equal(sync(write, { capture: false }).status, 0);
+  });
+  await t.test('a refusal', () => {
+    const run = sync(['--no-such-option']);
+    assert.equal(run.status, 1);
+    assert.match(run.stderr, /^FAIL: .*--no-such-option/);
+  });
+  await t.test('a session start', () => { assert.equal(sync(['--hook', '--hub', path.join(f.root, 'none')]).status, 0); });
+  await t.test('its help', () => {
+    const run = sync(['--help']);
+    assert.equal(run.status, 0);
+    assert.match(run.stdout, /--audit/);
+  });
+});
+
+test('the sync is done when it ends, also when a program it left running holds its output', (t) => {
+  const f = world(t);
+  const leave = f.file('leave.cjs', leaves(f.hold));
+  const run = f.setupStarts(['--require', leave, SYNC, '--audit', '--hub', f.hub], { allowFailure: false, timeout: 20000 });
+  assert.equal(run.status, 0);
+  assert.equal(JSON.parse(run.stdout).dry_run, true);
+});
+
+test('a sync that did not finish is said to have run out of time', (t) => {
+  const f = world(t);
+  const stuck = f.file('stuck.cjs', "const fs = require('node:fs'); const write = fs.mkdirSync; fs.mkdirSync = (...given) => { if (String(given[0]).includes('.ai-agent-toolkit')) Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0); return write(...given); };");
+  assert.throws(() => f.setupStarts(['--require', stuck, SYNC, '--setup-rows-seen', 'codex', '--write', '--hub', f.hub], { timeout: 6000 }),
+    { code: 'ETIMEDOUT', message: 'the step ran out of time after 6 seconds, as it can on a busy computer. Run setup again.' });
+  assert.equal(fs.existsSync(path.join(f.hub, 'state.json')), false);
+});
+
+// Break list: seen as done at its end must not mean seen as done well. Each leaves a program behind that holds the
+// output and says "complete"; none of them did its work. With files and with pipes, on main and here.
+const NOT_DONE = [
+  ['it never ends', 'setInterval(() => {}, 1000);', { code: 'ETIMEDOUT' }],
+  ['it says complete and never ends', "console.log('sync complete'); setInterval(() => {}, 1000);", { code: 'ETIMEDOUT' }],
+  ['it fails without a word', 'process.exit(3);', /failed/],
+  ['it is stopped from outside', "process.kill(process.pid, 'SIGKILL'); setInterval(() => {}, 1000);", /failed/],
+  ['it breaks after its last line', "console.log('sync complete'); throw new Error('broke');", /failed/],
+];
+for (const way of ['files', 'pipes']) {
+  test(`a program that did not do its work is never taken as done (${way})`, async (t) => {
+    const f = world(t);
+    if (way === 'pipes') tempIs(t, path.join(f.root, 'gone'));
+    for (const [name, work, told] of NOT_DONE) {
+      const file = f.file('work.cjs', `${leaves(f.hold, 'complete')} ${work}`);
+      // Through pipes the program left behind is waited for: then it ran out of time.
+      await t.test(name, () => assert.throws(() => f.setupStarts([file], { allowFailure: false, timeout: 3000 }), way === 'pipes' ? /failed|ran out of time/ : told));
+    }
+    await t.test('it is not there', () => assert.throws(() => core.runCommand('the step', path.join(f.root, 'gone'), [], { capture: true, quiet: true }), /failed|ENOENT/));
+  });
+}
+
+test('only this very Node.js gets the flag, and before all it was given', () => {
+  assert.deepEqual(argumentsFor(process.execPath, ['--require', 'a', 'b']), ['--single-threaded', '--require', 'a', 'b']);
+  for (const other of ['git', 'node', 'codex.cmd', `${process.execPath}.old`]) assert.deepEqual(argumentsFor(other, ['a']), ['a']);
+});
+
+test('what a program wrote does not stay in the temp folder while one it left holds the files', (t) => {
+  const f = world(t);
+  const temp = tempIs(t, fs.mkdtempSync(path.join(f.root, 'temp-')));
+  assert.equal(runToEnd(process.execPath, ['-e', `${leaves(f.hold)} console.log('hunter2');`], { cwd: f.root }).stdout, 'hunter2\n');
+  const left = fs.readdirSync(temp, { recursive: true, withFileTypes: true }).filter((entry) => entry.isFile());
+  for (const entry of left) assert.equal(fs.statSync(path.join(entry.parentPath, entry.name)).size, 0);
+});
+
+const LINES = "for (const out of [process.stdout, process.stderr]) out.write('0123456789'.repeat(300000) + 'THE END');";
+const WHOLE = `${'0123456789'.repeat(300000)}THE END`;
+
+test('all of a large output comes, through each way it is read, with the exit code behind it', async (t) => {
+  const f = world(t);
+  const big = f.file('big.cjs', `${LINES} process.exit(7);`);
+  const given = (run) => [run.status, run.stdout === WHOLE, run.stderr === WHOLE];
+  assert.deepEqual(given(runToEnd(process.execPath, [big])), [7, true, true], 'files');
+  assert.deepEqual(given(runToEnd(process.execPath, [big], {}, { files: null })), [7, true, true], 'pipes');
+  const starter = f.file('starter.cjs', `process.exit(require(${JSON.stringify(RUN_TO_END)}).runToEnd(process.execPath, [${JSON.stringify(big)}], { inherit: true }).status);`);
+  assert.deepEqual(given(await started([starter])), [7, true, true], 'handed on to a pipe');
+});
+
+test('a start keeps what the program was given, and leaves nothing in the temp folder', (t) => {
+  const f = world(t);
+  const echo = f.file('echo.cjs', "process.stdout.write(JSON.stringify([process.argv.slice(2), process.env.GIVEN || '', require('node:fs').readFileSync(0, 'utf8'), process.cwd()]));");
+  const temp = path.join(f.root, 'temp');
+  fs.mkdirSync(temp);
+  tempIs(t, temp);
+  const given = (options, more) => JSON.parse(runToEnd(process.execPath, [echo, 'a b', '--c'], { cwd: f.root, env: { ...f.env, GIVEN: 'caf\u00e9' }, ...options }, more).stdout);
+  const cwd = fs.realpathSync.native(f.root);
+  for (const more of [undefined, { files: null }]) {
+    assert.deepEqual(given({ input: 'caf\u00e9\n' }, more), [['a b', '--c'], 'caf\u00e9', 'caf\u00e9\n', cwd]);
+    assert.deepEqual(given({}, more), [['a b', '--c'], 'caf\u00e9', '', cwd], 'without input it is empty');
+  }
+  assert.equal(runToEnd(path.join(f.root, 'gone'), []).error.code, 'ENOENT');
+  assert.deepEqual(fs.readdirSync(temp), []);
+  // No folder for the files: the output still comes.
+  tempIs(t, path.join(temp, 'gone'));
+  assert.deepEqual(given({ input: 'x' })[2], 'x');
+});
+
+function started(args, watch = () => {}) {
+  return new Promise((resolve, reject) => {
+    const child = spawn(process.execPath, args, { stdio: ['ignore', 'pipe', 'pipe'], windowsHide: true });
+    const text = { stdout: '', stderr: '' };
+    for (const name of ['stdout', 'stderr']) child[name].setEncoding('utf8').on('data', (chunk) => { text[name] += chunk; });
+    watch(child);
+    child.on('error', reject);
+    child.on('close', (status) => resolve({ status, ...text }));
+  });
+}
+
+test('a program setup waits for with its output open is done once it has ended and all it wrote is read', async (t) => {
+  const f = world(t);
+  const quiet = f.file('quiet.cjs', `${leaves(f.hold)} ${LINES} process.exit(7);`);
+  const chatty = f.file('chatty.cjs', `${leaves(f.hold, 'more')} ${LINES} process.exit(7);`);
+  const still = await started([quiet], (child) => endOnceQuiet(child, { quietMs: 200 }));
+  assert.deepEqual([still.status, still.stdout === WHOLE, still.stderr === WHOLE], [7, true, true]);
+  const more = await started([chatty], (child) => endOnceQuiet(child, { quietMs: 200 }));
+  assert.deepEqual([more.status, more.stdout.replaceAll('more', '') === WHOLE, more.stderr === WHOLE], [7, true, true]);
+  assert.equal(fs.existsSync(f.hold), true, 'both programs were still at work');
+});

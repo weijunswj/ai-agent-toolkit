@@ -22,6 +22,7 @@ const { addSessionRefreshChecks, AntigravitySessionRefresh, copyPortableSkills, 
 const { ClaudePluginRegistry, namedBash } = require('./toolkit-claude-plugin-registry.cjs');
 const { GitBash, MISSING_LINE } = require('./toolkit-git-bash.cjs');
 const { samePath } = require('./toolkit-canonical-path.cjs');
+const { runToEnd } = require('./toolkit-run-to-end.cjs');
 const { accountCopyBehind, claudeAccountPluginFolders, refreshReminder } = require('./toolkit-claude-account-copy.cjs');
 const { whileTreeMoves } = require('./toolkit-update-marker.cjs');
 const { updateNotice } = require('./toolkit-update-notice.cjs');
@@ -381,18 +382,11 @@ function commandProbe(command, commandArgs) {
   }
 }
 
-// Above spawnSync's 1 MiB output default, which `git show` of the CHANGELOG passes (the update
-// notice then left out what changed).
-const COMMAND_OUTPUT_LIMIT = 1 << 28;
-
 function runCommand(command, commandArgs, options = {}) {
   try {
-    const result = spawnSync(command, commandArgs, {
+    const result = runToEnd(command, commandArgs, {
       cwd: options.cwd,
-      encoding: 'utf8',
-      maxBuffer: COMMAND_OUTPUT_LIMIT,
       timeout: options.timeout || 30000,
-      windowsHide: true,
       env: { ...process.env, ...(options.env || {}) }
     });
     return {

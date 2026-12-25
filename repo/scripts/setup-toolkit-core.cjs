@@ -5,13 +5,14 @@ const fs = require('node:fs');
 const crypto = require('node:crypto');
 const os = require('node:os');
 const path = require('node:path');
-const { spawnSync, spawn } = require('node:child_process');
+const { spawn } = require('node:child_process');
 const readline = require('node:readline/promises');
 const ownerTerminal = require('./owner-terminal.cjs');
 const delegation = require('./codex-delegation-config.cjs');
 const { runtimeLabel } = require('./codex-delegation-state.cjs');
 const agentControl = require('./toolkit-agent-control.cjs');
 const processLaunch = require('./claude-process-launch.cjs');
+const { argumentsFor, endOnceQuiet, runToEnd } = require('./toolkit-run-to-end.cjs');
 const { GitBashSetup, INSTALL_FLAG } = require('./toolkit-git-bash.cjs');
 const { ClaudeSubagentDepthSetting, STATES: SUBAGENT_DEPTH_STATES } = require('./toolkit-claude-subagent-depth.cjs');
 const { ClaudeUserSettings, SETTINGS: CLAUDE_SETTINGS, STATES: CLAUDE_SETTINGS_STATES } = require('./toolkit-claude-user-settings.cjs');
@@ -659,38 +660,15 @@ function assertRepoRoot(repoRoot) {
   }
 }
 
-// Runs git with its output in two files of its own. A git hook can leave a program running that holds git's output;
-// through pipes setup would wait for that program until its limit, although git is done.
-function runGitToFiles(args, options) {
-  const folder = fs.mkdtempSync(path.join(os.tmpdir(), 'toolkit-setup-git-'));
-  const files = ['stdout', 'stderr'].map((name) => path.join(folder, name));
-  const open = files.map((file) => fs.openSync(file, 'w+', 0o600));
-  try {
-    const result = spawnSync(processLaunch.resolvePathExecutable('git'), args, { ...options, stdio: ['ignore', ...open] });
-    const [stdout, stderr] = files.map((file) => fs.readFileSync(file, 'utf8'));
-    return { ...result, stdout, stderr };
-  } finally {
-    for (const file of open) { fs.ftruncateSync(file); fs.closeSync(file); }
-    // A program that is left can hold the empty files a while longer.
-    try { fs.rmSync(folder, { recursive: true, force: true }); } catch { /* two empty files stay in the temp folder */ }
-  }
-}
-
 function runCommand(label, command, args, options = {}) {
   if (!options.quiet) {
     console.log(`\n==> ${hideSecrets(label)}`);
     console.log('Command arguments: withheld from routine output; see the named checklist step.');
   }
   const timeout = options.timeout || 120000;
-  const running = { cwd: options.cwd, env: options.env || process.env, timeout, windowsHide: true };
   // git comes from PATH by full path: Windows would otherwise run a git.exe in the working folder.
-  const result = command === 'git' && options.capture ? runGitToFiles(args, running)
-    : spawnSync(command === 'git' ? processLaunch.resolvePathExecutable('git') : command, args, {
-      ...running,
-      stdio: options.capture ? ['ignore', 'pipe', 'pipe'] : 'inherit',
-      encoding: options.capture ? 'utf8' : undefined,
-      maxBuffer: 64 * 1024 * 1024 // Node stops a captured program at 1 MB
-    });
+  const result = runToEnd(command === 'git' ? processLaunch.resolvePathExecutable('git') : command, args,
+    { cwd: options.cwd, env: options.env || process.env, timeout, inherit: !options.capture });
   if (result.error?.code === 'ETIMEDOUT') {
     throw Object.assign(new Error(`${label} ran out of time after ${timeout / 1000} seconds, as it can on a busy computer. Run setup again.`), { code: 'ETIMEDOUT' });
   }
@@ -875,13 +853,7 @@ function managedFailureMessage(classification) {
 }
 
 function verifyManagedProtocolIdentity(managedScript, managedRoot) {
-  const result = spawnSync(process.execPath, [managedScript, MANAGED_PROTOCOL_PROBE_FLAG], {
-    cwd: managedRoot,
-    encoding: 'utf8',
-    stdio: ['ignore', 'pipe', 'pipe'],
-    timeout: 10000,
-    windowsHide: true,
-  });
+  const result = runToEnd(process.execPath, [managedScript, MANAGED_PROTOCOL_PROBE_FLAG], { cwd: managedRoot, timeout: 10000 });
   if (result.error || result.status !== 0 || result.stderr) return false;
   try {
     const probe = JSON.parse(String(result.stdout || '').trim());
@@ -901,7 +873,7 @@ async function runManagedQuestionBankChild(managedScript, managedRoot, argv, opt
     const hasStdinInput = Object.prototype.hasOwnProperty.call(options, 'stdinInput');
     const stdinSource = options.stdinSource || null;
     const pipeStdin = hasStdinInput || Boolean(stdinSource);
-    const child = spawn(process.execPath, [managedScript, ...argv], {
+    const child = spawn(process.execPath, argumentsFor(process.execPath, [managedScript, ...argv]), {
       cwd: managedRoot,
       env: {
         ...process.env,
@@ -1057,6 +1029,7 @@ async function runManagedQuestionBankChild(managedScript, managedRoot, argv, opt
       stopStdinTransport();
       if (!settled) { settled = true; reject(new Error(managedFailureMessage('child-failure'))); }
     });
+    endOnceQuiet(child);
     child.on('close', (status, signal) => {
       clearTimeout(timer);
       if (signalTimer) clearTimeout(signalTimer);
@@ -1130,11 +1103,10 @@ function delegatePlanToManagedSetupIfAvailable(args) {
   const handOff = managedSetupHandOff(args);
   if (!handOff) return null;
   const { managedScript, managedRoot } = handOff;
-  const result = spawnSync(process.execPath, [managedScript, ...args.argv], {
+  const result = runToEnd(process.execPath, [managedScript, ...args.argv], {
     cwd: managedRoot,
     env: { ...process.env, [MANAGED_DELEGATION_DEPTH_ENV]: '1', [SETUP_START_FOLDER_ENV]: process.env[SETUP_START_FOLDER_ENV] || process.cwd() },
-    stdio: 'inherit',
-    windowsHide: true,
+    inherit: true,
   });
   if (result.error) throw new Error(`Managed setup preview could not start: ${result.error.message}`);
   return result.status === null ? 1 : result.status;

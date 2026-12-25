@@ -178,6 +178,7 @@ function createHelperLimitFixture() {
     "  const helper = Array.isArray(args) && args.some((arg) => /setup-codex-toolkit-plugin\\.cjs$/.test(arg));",
     '  if (helper && process.env.TEST_HELPER_CUT) {',
     "    const ended = new Function('require', process.env.TEST_HELPER_CUT)(require);",
+    "    if (ended) [ended.stdout, ended.stderr].forEach((text, at) => { if (text) require('node:fs').writeSync(options.stdio[at + 1], text); });",
     "    return ended || { status: null, stdout: '', stderr: '', error: Object.assign(new Error('spawnSync node ETIMEDOUT'), { code: 'ETIMEDOUT' }) };",
     '  }',
     '  return spawnSync(program, args, helper && process.env.TEST_HELPER_LIMIT ? { ...options, timeout: Number(process.env.TEST_HELPER_LIMIT) } : options);',

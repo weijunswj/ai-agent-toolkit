@@ -87,12 +87,17 @@ for (const host of ['codex', 'claude-code']) {
             if (${state === 'unreadable'} && denied.has(String(file))) throw Object.assign(new Error('synthetic unreadable state'), { code: 'EACCES' });
             return read.call(this, file, ...args);
           };
+          const { rmSync } = fs;
           for (const name of ['writeFileSync', 'appendFileSync', 'mkdirSync', 'renameSync', 'unlinkSync', 'rmSync', 'copyFileSync', 'chmodSync']) {
             fs[name] = () => { throw new Error('planning attempted a filesystem mutation: ' + name); };
           }
+          // The audit's output goes through a temp folder of its own; that nothing of it stays is checked at the end.
+          const refuse = fs.rmSync;
+          const ownOutput = path.join(require('node:os').tmpdir(), 'toolkit-output-');
+          fs.rmSync = (file, ...args) => (path.dirname(String(file)) === path.dirname(ownOutput) && String(file).startsWith(ownOutput) ? rmSync(file, ...args) : refuse());
           const spawnSync = cp.spawnSync;
           cp.spawnSync = function(command, args, ...rest) {
-            const audit = command === process.execPath && path.basename(args[0] || '') === 'toolkit-local-bridge.cjs' && args.includes('--audit');
+            const audit = command === process.execPath && path.basename(args.find((arg) => arg !== '--single-threaded') || '') === 'toolkit-local-bridge.cjs' && args.includes('--audit');
             const localGit = /^(git|git.exe)$/i.test(path.basename(command)) && ['rev-parse', 'branch', 'remote', 'status', 'log'].includes(args[0]) && !args.includes('fetch');
             const toml = ['py', 'python3', 'python', process.env.AI_AGENT_TOOLKIT_PYTHON].includes(command)
               && JSON.stringify(args.slice(0, -1)) === JSON.stringify(command === 'py' ? ['-3', '-I', '-c'] : ['-I', '-c'])

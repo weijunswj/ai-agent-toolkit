@@ -228,7 +228,8 @@ function closingSigns(text, at, end) {
   return kept ? tail.slice(kept.index) : '';
 }
 
-// Each reader below takes a text and returns the parts to hide in it: [from, to, what stays behind it].
+// Each reader below takes a text and returns the parts to hide in it: [from, to, what stays behind it, how many of its
+// last signs are shown all the same, though the readers after it do not see them].
 
 // What follows each opening. endOf(text, at, part): where that ends, or `at` when nothing is secret.
 // part: where the name starts, the quote that opened (group 1), and what endOf adds: the end quote, which stays (keep).
@@ -268,11 +269,11 @@ function partsHidden(text, readers) {
     let [shown, from] = ['', 0];
     const now = [];
     const show = (to) => { shown += left.slice(from, to); for (let at = from; at < to; at += 1) now.push(places[at]); };
-    for (const [at, to, stays] of found) {
+    for (const [at, to, stays, closers = 0] of found) {
       show(at);
       let end = to;
       for (let sign = stays.length - 1; sign >= 0 && end > at && left[end - 1] === stays[sign]; sign -= 1) end -= 1;
-      parts.push([places[at], places[end]]); // an empty password is a part too
+      parts.push([places[at], places[end - closers]]); // an empty password is a part too
       shown += HIDDEN + stays;
       for (let sign = 0; sign < HIDDEN.length; sign += 1) now.push(places[at]);
       for (let sign = stays.length; sign > 0; sign -= 1) now.push(places[Math.max(end, to - sign)]);
@@ -378,9 +379,15 @@ const addressSignIns = (scheme, spaces) => (text) => {
     if (spaces) last = password && last < 0 ? text.lastIndexOf('@', addressWord(text, ahead.at(end)) - 1) : -1;
     else if (!password || last < name) last = next < Math.min(end, slash) ? text.lastIndexOf('@', Math.min(end, slash) - 1) : -1;
     if (last <= at || (SSH.test(found[1]) && PLAIN_USER.test(text.slice(at, last)))) continue;
-    // A value that starts in the part, behind the name of the sign-in, goes whole: ?token=a@b.
-    if (scheme === ANY_SLASHES) last = pastOpenings(text, text[name] === ':' ? Math.min(name + 1, last) : at, last);
-    parts.push([at, last, '']);
+    // A value that starts in the part, behind the name of the sign-in, goes whole: ?token=a@b. The quote that closes
+    // the address behind that value is shown, but only at the end: seen by the readers after this one, it would make
+    // quotes pair otherwise and could show a value.
+    let shown = 0;
+    if (scheme === ANY_SLASHES) {
+      last = pastOpenings(text, text[name] === ':' ? Math.min(name + 1, last) : at, last);
+      shown = closingSigns(text, at, last).length;
+    }
+    parts.push([at, last, '', shown]);
     scheme.lastIndex = last;
   }
   return parts;
