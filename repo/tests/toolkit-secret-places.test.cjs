@@ -10,6 +10,7 @@ const fs = require('node:fs');
 const path = require('node:path');
 const { spawnSync } = require('node:child_process');
 const { run, isolatedHomeEnv, readJson, writeJson, git, createRepoAutoUpdateFixture, readLatestReport, repoRoot, tmpRoot } = require('./support/toolkit-local-bridge-fixture.cjs');
+const setup = require('./toolkit-setup-test-support.cjs');
 const bridge = require('../scripts/toolkit-local-bridge.cjs');
 const { REPO_ERRORS } = require('../scripts/toolkit-update-report-causes.cjs');
 const { hideSecrets } = require('../scripts/toolkit-secret-words.cjs');
@@ -135,17 +136,21 @@ const NO_APP = Object.fromEntries(AGENT_HOST_MARKER_NAMES.map((name) => [name, '
 
 for (const [host, cli] of [['codex', '--codex-cli'], ['claude-code', '--claude-cli']]) {
   for (const form of ['plain', '--json']) {
-    test(`setup's plan for ${host}, ${form}, hides the password of an address given as --repo-root`, () => {
+    test(`setup's plan for ${host}, ${form}, hides the password of an address given as --repo-root or --repo-branch`, () => {
       const root = tmpRoot();
       const env = isolatedHomeEnv(root, { ...NO_APP, CODEX_HOME: path.join(root, '.codex'), CLAUDE_CONFIG_DIR: path.join(root, '.claude') });
-      const plan = (folder) => {
-        const { status, said } = node(script('setup-toolkit.cjs'), ['--plan', ...(form === 'plain' ? [] : [form]), '--host', host, cli, path.join(root, 'none'), '--repo-root', folder], env);
+      const plan = (folder, ...more) => {
+        const { status, said } = node(script('setup-toolkit.cjs'), ['--plan', ...(form === 'plain' ? [] : [form]), '--host', host, cli, path.join(root, 'none'), '--repo-root', folder, ...more], env);
         assert.equal(status, 0, said);
         return said;
       };
       const said = plan(ADDRESS);
       assert.match(said, AS_FOLDER);
       assert.ok(!SECRET.test(said), said.split('\n').filter((line) => SECRET.test(line)).join('\n'));
+      // The branch stands on lines of its own, and in the commands.
+      const branch = plan(path.join(root, 'source'), '--repo-branch', ADDRESS);
+      assert.ok(branch.split(SHOWN).length > 3, branch);
+      assert.doesNotMatch(branch, SECRET);
       // A folder that is one is shown whole.
       assert.doesNotMatch(plan(path.join(root, 'source')), /<hidden>/);
     });
@@ -164,6 +169,36 @@ for (const folder of FOLDERS) test(`a setup run hides the password of --repo-roo
   assert.match(failed.stderr, /^WARNING: .* on work, not main\..*<hidden>@example\.test/m);
   assert.match(failed.stderr, /^FAIL: .*<hidden>@example\.test/m);
   assert.doesNotMatch(failed.said, SECRET);
+});
+
+test('a setup run hides a token in the name of its branch, in the summary too', () => {
+  const root = tmpRoot();
+  const branch = 'token=hunter2'; // no address can name a branch in Git
+  const { origin, setupRepo } = setup.createGitBackedSetupRepo(root);
+  const own = path.join(root, 'own'); // the clone setup is started from, which the summary has a line for
+  git(root, ['clone', '--branch', 'main', origin, own]);
+  fs.writeFileSync(path.join(own, 'repo', 'scripts', 'setup-toolkit.cjs'), ''); // by which setup knows a clone of Toolkit
+  git(setupRepo, ['checkout', '-b', branch]);
+  git(setupRepo, ['push', '-u', 'origin', branch]);
+  const done = setup.run(['--execute', '--repo-root', setupRepo, '--repo-remote', origin, '--repo-branch', branch, '--yes-recommended', '--skip-codex-plugin-auto-refresh'], { env: { ...setup.isolatedHomeEnv(root), AI_AGENT_TOOLKIT_SETUP_START_FOLDER: own }, timeout: 300000 });
+  assert.equal(done.status, 0, `${done.stdout}${done.stderr}`);
+  const summary = done.stdout.split('# setup toolkit final summary')[1];
+  assert.match(summary, /^Managed checkout branch: token=<hidden>$/m);
+  assert.match(summary, /^Your local Toolkit clone: not updated: your local clone is on main, not token=<hidden>$/m);
+  assert.doesNotMatch(done.stdout + done.stderr, SECRET);
+});
+
+for (const folder of ['https://example.test?access_token=hunter2@swordfish', 'https://me:hunter2@example.test/x.git?access_token=hunter2@swordfish', 'https:///example.test/x.git#token=hunter2@swordfish', 'ssh://example.test/x?password=hunter2@swordfish@x']) test(`the updater and setup hide a token with an "@" in it: ${folder}`, () => {
+  const root = tmpRoot();
+  const start = (args) => run(args, { env: isolatedHomeEnv(root), cwd: root });
+  const refused = start(['--hub', path.join(root, 'hub'), '--repo-path', folder, '--audit']);
+  assert.match(refused.stderr, /^FAIL: configured Toolkit repo_path does not contain skills\/: .*<hidden>/);
+  const audit = start(['--hub', folder, '--audit']);
+  assert.match(JSON.parse(audit.stdout).hub_path, /<hidden>/);
+  const plan = node(script('setup-toolkit.cjs'), ['--plan', '--host', 'codex', '--codex-cli', path.join(root, 'none'), '--repo-root', folder], isolatedHomeEnv(root, NO_APP));
+  assert.equal(plan.status, 0, plan.said);
+  assert.match(plan.said, /<hidden>/);
+  assert.doesNotMatch(refused.stdout + refused.stderr + audit.stdout + audit.stderr + plan.said, SECRET);
 });
 
 for (const folder of FOLDERS) test(`the updater hides the password of ${folder} given as --repo-path or --hub`, () => {

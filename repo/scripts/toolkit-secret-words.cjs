@@ -228,13 +228,14 @@ function closingSigns(text, at, end) {
   return kept ? tail.slice(kept.index) : '';
 }
 
-// Hides what follows each opening. endOf(text, at, part): where that ends, or `at` when nothing is secret.
+// Each reader below takes a text and returns the parts to hide in it: [from, to, what stays behind it].
+
+// What follows each opening. endOf(text, at, part): where that ends, or `at` when nothing is secret.
 // part: where the name starts, the quote that opened (group 1), and what endOf adds: the end quote, which stays (keep).
 function hide(opening, endOf) {
   OPENINGS.push({ opening, endOf });
   return (text) => {
-    let shown = '';
-    let from = 0;
+    const parts = [];
     opening.lastIndex = 0;
     for (let found = opening.exec(text); found; found = opening.exec(text)) {
       const at = opening.lastIndex;
@@ -245,12 +246,43 @@ function hide(opening, endOf) {
       const end = pastOpenings(text, at, own);
       // The break after the last word stays.
       const last = end > at + 1 && BREAK_MARKS.includes(text[end - 1]) ? end - 1 : end;
-      shown += text.slice(from, at) + HIDDEN + (end === own && part.keep || closingSigns(text, at, last));
-      from = last;
+      parts.push([at, last, end === own && part.keep || closingSigns(text, at, last)]);
       opening.lastIndex = last;
     }
-    return shown + text.slice(from);
+    return parts;
   };
+}
+
+// Each match, whole or behind its group 1.
+const swap = (pattern, behind) => (text) => Array.from(text.matchAll(pattern), (found) => [found.index + (behind ? found[1].length : 0), found.index + found[0].length, '']);
+
+// What the readers hide one after the other, each in what the ones before it left. Returns the parts as places in
+// `text` itself.
+function partsHidden(text, readers) {
+  const parts = [];
+  let left = text;
+  let places = Array.from({ length: text.length + 1 }, (_, at) => at); // of each sign of `left`
+  for (const read of readers) {
+    const found = read(left);
+    if (!found.length) continue;
+    let [shown, from] = ['', 0];
+    const now = [];
+    const show = (to) => { shown += left.slice(from, to); for (let at = from; at < to; at += 1) now.push(places[at]); };
+    for (const [at, to, stays] of found) {
+      show(at);
+      let end = to;
+      for (let sign = stays.length - 1; sign >= 0 && end > at && left[end - 1] === stays[sign]; sign -= 1) end -= 1;
+      parts.push([places[at], places[end]]); // an empty password is a part too
+      shown += HIDDEN + stays;
+      for (let sign = 0; sign < HIDDEN.length; sign += 1) now.push(places[at]);
+      for (let sign = stays.length; sign > 0; sign -= 1) now.push(places[Math.max(end, to - sign)]);
+      from = to;
+    }
+    show(left.length);
+    now.push(text.length);
+    [left, places] = [shown, now];
+  }
+  return parts;
 }
 
 // A quote or angle bracket that closes something: what follows it ends a text as well. One inside a password has more
@@ -259,7 +291,8 @@ const CLOSES = /<\/|["'<>][)\]}>"'`\\]*(?:[ \t\n\u00a0]|$|[,;:.!?]+(?:$|[ \t\n\u
 const CLOSING_RUN = /[)\]}>"'`\\]*/y; // the signs of one run close alike
 // A scheme and all the slashes after it, of either kind: a path reader makes https:/ or https:\ of the start of an
 // address. A drive (C:/), also behind file:///, is no address, so for these two it takes the two slashes of one.
-const SCHEME = /\b(?:(?!file:[\\/]+[a-z]:)([a-z][a-z0-9+.-]{1,20}):(?:[\\/]*\/|\\+)|(?:[a-z]|file):(?:\\{0,3}\/){2})/gi;
+const ANY_SLASHES = /\b(?:(?!file:[\\/]+[a-z]:)([a-z][a-z0-9+.-]{1,20}):(?:[\\/]*\/|\\+)|(?:[a-z]|file):(?:\\{0,3}\/){2})/gi;
+const TWO_SLASHES = /\b([a-z][a-z0-9+.-]{0,20}):(?:\\{0,3}\/){2}/gi;
 // What follows the ":" when that is a port: group 1 is the port in front of a path.
 const PORT = /(\d+\/)|\d*["'<>)\]},:;.\\]*/y;
 const PORT_BACK = /(\d+[\\/])|\d*["'<>)\]},:;.\\]*/y;
@@ -301,7 +334,14 @@ function placesAhead(text) {
     // A quote or bracket that closes, and one that does so behind an "@" and a whole host. at: that of an "@".
     close: (at) => first('close', at, () => closing(at, false)),
     closeBehindHost: (at) => first('closeBehindHost', at, () => closing(at, true)),
-    lastAt: (end) => { if (kept.end !== end) Object.assign(kept, { end, last: text.lastIndexOf('@', end - 1) }); return kept.last; },
+    // The last "@" before `end`, and whether a whole host stands behind it.
+    lastAt: (end) => {
+      if (kept.end !== end) {
+        const last = text.lastIndexOf('@', end - 1);
+        Object.assign(kept, { end, last, host: WHOLE_HOST.test(text.slice(last + 1, end)) });
+      }
+      return kept;
+    },
   };
 }
 
@@ -310,42 +350,42 @@ function placesAhead(text) {
 // An address ends at a quote or bracket that closes, behind a whole host. With only "\" after its scheme, a "\" is a "/"
 // there too (https:\example.test\x@1), but not in a name with a ":" after it, which can hold a domain (a.test\me:...).
 // spaces: also a password with a space in it, up to the next "@" on the line.
-const addressSignIns = (spaces) => (text) => {
+const addressSignIns = (scheme, spaces) => (text) => {
   const ahead = placesAhead(text);
-  let shown = '';
-  let from = 0;
-  SCHEME.lastIndex = 0;
-  for (let found = SCHEME.exec(text); found; found = SCHEME.exec(text)) {
-    const at = SCHEME.lastIndex;
+  const parts = [];
+  scheme.lastIndex = 0;
+  for (let found = scheme.exec(text); found; found = scheme.exec(text)) {
+    const at = scheme.lastIndex;
     const next = ahead.at(at);
     if (next === text.length) break;
     const word = ahead.word(at);
     if (next > (spaces ? ahead.line(at) : word)) continue;
-    const back = Boolean(found[1]) && !found[0].includes('/');
+    const back = !found[0].includes('/');
     const host = readAt(HOST, text, at);
     const name = at + readAt(/\[[\da-f:.]+\]|[^/:]*/iy, text, at)[0].length;
     const slash = at + readAt(back ? /[^\\/]*/y : /[^/]*/y, text, at)[0].length;
     let end = text[name] === ':' ? word : Math.min(word, slash);
     end = Math.min(end, host && ahead.close(at) < next ? ahead.close(at) : ahead.closeBehindHost(next));
-    let last = next < end ? ahead.lastAt(end) : -1;
+    const behind = next < end ? ahead.lastAt(end) : { last: -1 };
+    let { last } = behind;
     let password = text[name] === ':' && end > name + 1 && !(spaces && (back ? '\\/' : '/').includes(text[name + 1]));
     if (password) {
       // A name that is no host has a password after it, also digits and a "/".
       const [port, beforePath] = readAt(back ? PORT_BACK : PORT, text, name + 1);
-      if (beforePath) password = last >= 0 && ahead.query(name) > next && NO_HOST_NAME.test(text.slice(at, name)) && WHOLE_HOST.test(text.slice(last + 1, end));
+      if (beforePath) password = last >= 0 && ahead.query(name) > next && behind.host && NO_HOST_NAME.test(text.slice(at, name));
       else password = name + 1 + port.length < end;
     }
     if (spaces) last = password && last < 0 ? text.lastIndexOf('@', addressWord(text, ahead.at(end)) - 1) : -1;
     else if (!password || last < name) last = next < Math.min(end, slash) ? text.lastIndexOf('@', Math.min(end, slash) - 1) : -1;
     if (last <= at || (SSH.test(found[1]) && PLAIN_USER.test(text.slice(at, last)))) continue;
-    shown += text.slice(from, at) + HIDDEN;
-    from = last;
-    SCHEME.lastIndex = from;
+    // A value that starts in the part, behind the name of the sign-in, goes whole: ?token=a@b.
+    if (scheme === ANY_SLASHES) last = pastOpenings(text, text[name] === ':' ? Math.min(name + 1, last) : at, last);
+    parts.push([at, last, '']);
+    scheme.lastIndex = last;
   }
-  return shown + text.slice(from);
+  return parts;
 };
 const addressWord = (text, at) => at + readAt(/[^ \t\n\u00a0]*/y, text, at)[0].length;
-const swap = (pattern, to) => (text) => text.replace(pattern, to);
 const afterName = (text, at, { name }) => valueEnd(text, at, name);
 const restOfLine = (text, at, { name }) => Math.max(lineEnd(text, at), valueEnd(text, at, name));
 
@@ -382,19 +422,18 @@ function toQuote(text, at, part) {
 
 const SIGN_INS = [
   // Without a password the name is the secret: an access token is passed as "token:".
-  swap(new RegExp(String.raw`(${QUOTE_AFTER})${QUOTED_NAME}(?=:\1)`.replaceAll('\\1', '\\2'), 'g'), `$1${HIDDEN}`),
-  swap(new RegExp(String.raw`(${QUOTE_BEFORE})${QUOTED_NAME}(?=:\1)`.replaceAll('\\1', '\\2'), 'g'), `$1${HIDDEN}`),
-  swap(new RegExp(String.raw`((?<![\w-])${SIGN_IN}(?:${SAME_LINE}+|=))${PLAIN_NAME}(?=:${SAME_LINE}*(?:-|https?:|\n|$))`, 'g'), `$1${HIDDEN}`),
-  swap(new RegExp(String.raw`((?<![\w-])${SHORT}${NOT_URI})[^\s:"'=-][^\s:"'=]*(?=:${SAME_LINE}+(?:-|https?:))`, 'g'), `$1${HIDDEN}`),
+  swap(new RegExp(String.raw`(${QUOTE_AFTER})${QUOTED_NAME}(?=:\1)`.replaceAll('\\1', '\\2'), 'g'), true),
+  swap(new RegExp(String.raw`(${QUOTE_BEFORE})${QUOTED_NAME}(?=:\1)`.replaceAll('\\1', '\\2'), 'g'), true),
+  swap(new RegExp(String.raw`((?<![\w-])${SIGN_IN}(?:${SAME_LINE}+|=))${PLAIN_NAME}(?=:${SAME_LINE}*(?:-|https?:|\n|$))`, 'g'), true),
+  swap(new RegExp(String.raw`((?<![\w-])${SHORT}${NOT_URI})[^\s:"'=-][^\s:"'=]*(?=:${SAME_LINE}+(?:-|https?:))`, 'g'), true),
   hide(new RegExp(String.raw`${QUOTE_AFTER}(?:${QUOTED_NAME}:|(?<=[\s=,]${QUOTE}):${PASSWORD_NEXT}|:(?=[^\s"']+\1))`, 'g'), toQuote),
   hide(new RegExp(String.raw`${QUOTE_BEFORE}(?:${QUOTED_NAME})?:`, 'g'), toQuote),
   hide(new RegExp(String.raw`(${QUOTE})${SHORT}${NOT_URI}[^\s:"'=]*:(?=\S)`, 'g'), toQuote),
   hide(new RegExp(String.raw`(?<![\w-])(?:${SIGN_IN}(?:\s+|=)${PLAIN_NAME}|${SIGN_IN}(?:${SAME_LINE}+|=)|${SHORT}${NOT_URI}(?:[^\s:"'=-][^\s:"'=]*)?):${PASSWORD_NEXT}`, 'g'), oneEnd),
 ];
 
-const SECRETS = Object.freeze([
-  swap(/-----BEGIN [A-Z ]{0,40}PRIVATE KEY(?: BLOCK)?-----[\s\S]*?(?:-----END [A-Z ]{0,40}-----|$)/g, HIDDEN),
-  addressSignIns(false),
+const PRIVATE_KEY = swap(/-----BEGIN [A-Z ]{0,40}PRIVATE KEY(?: BLOCK)?-----[\s\S]*?(?:-----END [A-Z ]{0,40}-----|$)/g);
+const VALUES = [
   // A header that carries a key, to the end of its line.
   hide(/\b(?:(?:proxy-)?authorization|(?:set-)?cookie)\\{0,3}["']?\s*[:=]\s*/gi, restOfLine),
   // name=value, "name": "value" and --name value, where the name says it is a key, token or password.
@@ -410,21 +449,29 @@ const SECRETS = Object.freeze([
   ...SIGN_INS,
   // The parts of a web address that let someone in.
   hide(/[?&#](?:sig|sas|key|code|auth)=/gi, parameterEnd),
-  swap(new RegExp(String.raw`\b((?:bearer|basic)\s+)(?=\S)[A-Za-z0-9._~+/=${BREAK_MARKS}-]{8,}`, 'gi'), `$1${HIDDEN}`),
-  ...PATTERNS.filter((pattern) => !pattern.next).map((pattern) => swap(pattern.regex, HIDDEN)),
+  swap(new RegExp(String.raw`\b((?:bearer|basic)\s+)(?=\S)[A-Za-z0-9._~+/=${BREAK_MARKS}-]{8,}`, 'gi'), true),
+  ...PATTERNS.filter((pattern) => !pattern.next).map((pattern) => swap(pattern.regex)),
   // The same providers' keys at a length the shared list does not name.
-  swap(/\b(?:[rs]k-[A-Za-z0-9_-]{8,}|gh[pousr]_[A-Za-z0-9]{8,}|github_pat_\w{8,}|glpat-[\w-]{8,}|xox[a-z]-[A-Za-z0-9-]{8,}|(?:AKIA|ASIA)[0-9A-Z]{12,}|npm_[A-Za-z0-9]{16,}|AIza[\w-]{35,}|eyJ[\w-]{8,}(?:\.[\w-]+)+)/g, HIDDEN),
-  addressSignIns(true),
-]);
+  swap(/\b(?:[rs]k-[A-Za-z0-9_-]{8,}|gh[pousr]_[A-Za-z0-9]{8,}|github_pat_\w{8,}|glpat-[\w-]{8,}|xox[a-z]-[A-Za-z0-9-]{8,}|(?:AKIA|ASIA)[0-9A-Z]{12,}|npm_[A-Za-z0-9]{16,}|AIza[\w-]{35,}|eyJ[\w-]{8,}(?:\.[\w-]+)+)/g),
+];
+// An address is read first, so that its password goes whole, but that can take away the name by which a value is known.
+// So the text is read twice, with the addresses of two slashes alone and with all, and what either hides is hidden.
+const READINGS = [TWO_SLASHES, ANY_SLASHES].map((scheme) => [PRIVATE_KEY, addressSignIns(scheme, false), ...VALUES, addressSignIns(scheme, true)]);
 
 // Colour codes and control signs leave the text first, so that none stands inside a value.
 const withoutControls = (text) => String(text).replace(/\u001b\[[0-9;?]*[A-Za-z]/g, '').replace(/[\u0000-\u0008\u000b-\u001f\u007f]/g, '')
   .replace(new RegExp(`[${BREAK_MARKS}]`, 'g'), ' ');
 
 function hideSecrets(text) {
-  let shown = withoutControls(text).replace(/[\\^]\n|(?<=[ \t])`\n/g, ([sign]) => BREAK_MARKS[BREAK_SIGNS.indexOf(sign)]);
-  for (const without of SECRETS) shown = without(shown);
-  return shown.replace(new RegExp(`[${BREAK_MARKS}]`, 'g'), (mark) => `${BREAK_SIGNS[BREAK_MARKS.indexOf(mark)]}\n`);
+  const read = withoutControls(text).replace(/[\\^]\n|(?<=[ \t])`\n/g, ([sign]) => BREAK_MARKS[BREAK_SIGNS.indexOf(sign)]);
+  const parts = READINGS.flatMap((readers) => partsHidden(read, readers)).sort(([a, aEnd], [b, bEnd]) => a - b || bEnd - aEnd);
+  let [shown, from] = ['', 0];
+  for (const [index, [at, to]] of parts.entries()) {
+    if (at === parts[index - 1]?.[0]) continue; // the longest of those that start here came before it
+    if (at >= from) shown += read.slice(from, at) + HIDDEN;
+    from = Math.max(from, to);
+  }
+  return (shown + read.slice(from)).replace(new RegExp(`[${BREAK_MARKS}]`, 'g'), (mark) => `${BREAK_SIGNS[BREAK_MARKS.indexOf(mark)]}\n`);
 }
 
 // Does hideSecrets hide anything in this text? A colour code that leaves is no secret.

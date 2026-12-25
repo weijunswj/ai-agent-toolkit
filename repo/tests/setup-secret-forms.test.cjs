@@ -3,7 +3,8 @@
 // No password or token shows in setup's own text, however it is written. Each value here is made up.
 // The rows are a break list: per place where the hiding code stops, skips or lets something through, inputs that meet
 // its condition and must still be hidden. place: that rule. main: what the code before it did with the same text,
-// 'shown' (a part of the value stayed), 'too much' (it also hid what is no secret), or 'right'.
+// 'shown' (a part of the value stayed), 'too much' (it also hid what is no secret), 'less' (the value alone, without the
+// address round it), or 'right'.
 
 const test = require('node:test');
 const assert = require('node:assert/strict');
@@ -279,6 +280,38 @@ const FORMS = {
     ['https:/example.test:80 https:/me:hunter2 swordfish@example.test/x', 'https:/example.test:80 https:/<hidden>@example.test/x', 'shown'],
     [raw`https:\example.test\x and https:\\me:a hunter2@example.test\\x`, raw`https:\example.test\x and https:\\<hidden>@example.test\\x`, 'shown'],
   ],
+  // The address is read first and hides up to its last "@". That may not take away the name by which the rest is hidden.
+  'a value that holds an "@", its name in the part that an address hides': [
+    ['https://example.test?access_token=hunter2@swordfish', 'https://<hidden>', 'shown'],
+    [raw`C:\a\https:\example.test?access_token=hunter2@swordfish --audit`, raw`C:\a\https:\<hidden> --audit`, 'less'],
+    ['https:/me:hunter2@example.test/x?access_token=hunter2@swordfish', 'https:/<hidden>', 'shown'],
+    [raw`{"stderr":"Error:\nboom","password":"hunter2@swordfish"}`, raw`{"stderr":"Error:\<hidden>}`, 'less'],
+    [raw`{"log":"failed:\r\n","token":"hunter2@swordfish","a":1}`, raw`{"log":"failed:\<hidden>,"a":1}`, 'less'],
+    [raw`failed:\npassword=hunter2@swordfish next`, raw`failed:\<hidden> next`, 'less'],
+    [raw`Env:\DB:password=hunter2@swordfish`, raw`Env:\<hidden>`, 'less'],
+    ['app.env:/db:password=hunter2@swordfish', 'app.env:/<hidden>', 'less'],
+    [raw`x:\Cookie:a=hunter2@b swordfish`, raw`x:\Cookie:<hidden>`, 'right'],
+    [raw`run:\Cookie:a=hunter2@b swordfish`, raw`run:\<hidden>`, 'less'],
+    [raw`run:\passphrase:hunter2@b swordfish`, raw`run:\<hidden>`, 'less'],
+    // The name of the sign-in itself is no such name: a key's address keeps its host.
+    ['https://x-access-token:hunter2@example.test/x.git', 'https://<hidden>@example.test/x.git', 'right'],
+    ['run:/a?sig=hunter2@swordfish&b=1', 'run:/<hidden>&b=1', 'less'],
+    ['run:/a:"--token","hunter2@swordfish"', 'run:/<hidden>', 'less'],
+    [raw`run:\-u me:hunter2@b"swordfish`, raw`run:\-u me:<hidden>`, 'right'],
+  ],
+  'a quote that an address hides, so that the ones after it pair otherwise': [
+    [raw`failed:\npassword='hunter2",\nC:\a\https:\\a@b:swordfish@localhost/x" and me:hunter2/x`, raw`failed:\<hidden>`, 'less'],
+    ['run:/password="a@b hunter2" and "x@c"', 'run:/<hidden> and "x@c"', 'less'],
+    [raw`run:\token='a"@b hunter2' "x"`, raw`run:\<hidden> "x"`, 'less'],
+    ['"run:/me:a"password="x@b hunter2"', '"run:/<hidden>', 'less'],
+  ],
+  'digits that start a password with a "/" in it': [
+    ['https://me:80hunter2/x@example.test/y', 'https://<hidden>@example.test/y', 'right'],
+    ['https:/me:80hunter2/x@example.test/y', 'https:/<hidden>@example.test/y', 'shown'],
+    [raw`https:\me:80hunter2\x@example.test\y`, raw`https:\<hidden>@example.test\y`, 'shown'],
+    ['https:/me:80;hunter2/x@example.test/y', 'https:/<hidden>@example.test/y', 'shown'],
+    ['https://me:80"hunter2/x@example.test/y', 'https://<hidden>@example.test/y', 'right'],
+  ],
 };
 
 for (const [place, rows] of Object.entries(FORMS)) {
@@ -299,7 +332,7 @@ test('ports, times, paths and the words of git stay as they were', () => {
     'http://registry:8080/pkg@1.2.3', 'http://localhost:8080/~me@x.test/', 'https://example.test:80/me@x.test', 'http://build:8080/job?by=me@x.test', 'http://[::1]:80/me@x.test', 'http://build:8080/x, ask me@x.test',
     'C:/me:x@y.test', raw`C:\Users\me\node_modules\@scope\x@1.2.3\i.js:12:5`, 'file:///C:/a/node_modules/@scope/x@1/i.js:1:2', raw`ssh:\git@example.test\x`,
     raw`https:\example.test\x@1.2.3`, raw`https:\example.test:8080\x@1`, 'https:/example.test:8080/x@1.2.3', raw`https:\registry:8080\x@latest`, raw`https:\example.test\x.git and me@x.test`,
-    raw`HKLM:\Software\x@y`, 'see:/home/me/x@y.test', 'git@example.test:/me/x.git', 'node:/x, ask me@x.test', raw`{"error":"failed:\n- me@x.test"}`,
+    raw`https:\example.test\x@1.2.3\i.js:1:2`, 'https://@example.test/x', raw`https:\@example.test\x`, raw`HKLM:\Software\x@y`, 'see:/home/me/x@y.test', 'git@example.test:/me/x.git', 'node:/x, ask me@x.test', raw`{"error":"failed:\n- me@x.test"}`,
     'listening on :8080 since 10:30:05', 'bind 0.0.0.0:8080: address already in use', 'curl -u me http://localhost:8080/x', 'ssh -p :22 -u',
     'sort -u\n:8080 is in use', "sh: 'sort -u': not found", 'sort -u: 10:30', 'sort -u : 8080', 'error: unknown switch -u: try --help',
     'fatal: Authentication failed for https://example.com:8080/x.git', 'error: pathspec main did not match any file(s) known to git',
@@ -498,4 +531,14 @@ test('a long text is read in time', () => {
     JSON.stringify(Array.from({ length: 4000 }, (_, index) => ({ a: `https://example.test/${index}`, b: 'me@x.test', token: `x'y${index}` })))]) hideSecrets(text);
   const { user } = process.cpuUsage(started);
   assert.ok(user < 20e6, `${user / 1e6} s of processor time`);
+});
+
+test('the time for a line full of addresses grows in step with its length', () => {
+  // Each address looks at the same "@" and host behind them all. The best of three, as others use the computer too.
+  const taken = (text) => Math.min(...[1, 2, 3].map(() => { const started = process.cpuUsage(); hideSecrets(text); return process.cpuUsage(started).user / 1e6; }));
+  for (const [address, before] of [['ab:/u:1/', ''], ['https://u:1/', ''], ['ab:\\u:1\\', ''], ['ab:/u:1/ ', ''], ['ab:/u:1/', '?token=']]) {
+    const line = (length) => `${address.repeat(length / address.length)}${before}@${'a.'.repeat(length / 2)}_`;
+    const [short, long] = [taken(line(25000)), taken(line(100000))];
+    assert.ok(long < 8 * short + 0.3, `${address}: ${short} s, and ${long} s for four times the text`);
+  }
 });
