@@ -10,6 +10,7 @@ const test = require('node:test');
 const train = require('../scripts/toolkit-merge-train.cjs');
 const { fixture, built } = require('./support/merge-train-fixture.cjs');
 const checkFacts = require('./support/check-facts.cjs');
+const { asked } = require('./support/writer-permissions.cjs');
 const { failedBoardings } = require('../../skills/github-program-reconciler/scripts/landing-route.cjs');
 const { OwnAccount } = require('../../skills/github-program-reconciler/scripts/own-account.cjs');
 const { userStateDirectory } = require('../scripts/toolkit-user-state.cjs');
@@ -120,7 +121,7 @@ test('R2-L1: on another computer, the posted Ejected comment closes the train; a
   // The same line read by the rule itself, in GraphQL's shape (the sweep's boarding read).
   const account = OwnAccount.of(ME);
   assert.equal(failedBoardings('', [{ body: out.comment, author: { login: ME }, authorAssociation: 'MEMBER' }], account).length > 0, true);
-  assert.equal(failedBoardings('', [{ body: `Notes\n${out.comment}`, author: { login: ME }, authorAssociation: 'CONTRIBUTOR' }], account).length > 0, false);
+  assert.equal(failedBoardings('', asked([{ body: `Notes\n${out.comment}`, author: { login: ME }, authorAssociation: 'CONTRIBUTOR' }]), account).length > 0, false);
 });
 
 // #1030 row 146 (INT-TK1030-4, the owner, 21 Dec 2026): a reviewed pull request that joined an open train
