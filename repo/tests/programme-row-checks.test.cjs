@@ -203,7 +203,7 @@ test('a page that could not be read is said as unread, never as no open rows, an
 
 test('the pass judges what was not read as unread: the pull requests, and an account that is not known', () => {
   const { RowCheckPass } = load('programme-row-checks.cjs');
-  const judge = (graph, account = { known: true }) => RowCheckPass.judge({ parent: { parent_issue: 421, outcomes: [{ issue: TASK }], attention: [] }, docs: new Map(), now: '2026-12-20T00:00:00Z', binding: { min_toolkit: '9.9.9', repository: 'acme/app' }, account,
+  const judge = (graph, account = { known: true }) => RowCheckPass.judge({ parent: { parent_issue: 421, outcomes: [{ issue: TASK }], attention: [] }, docs: new Map(), now: '2026-12-20T00:00:00Z', binding: { min_toolkit: '9.9.9', repository: 'acme/app' }, account, pageRows: load('programme-rows.cjs'),
     observed: { issues: new Map([[TASK, { state: 'open', body: THREE, created_at: '2026-11-01T00:00:00Z' }]]), prGraph: graph } }).findings.map(finding => finding.detail);
   const read = { openListed: [], openComplete: true, openReferences: new Map() };
   assert.deepEqual(judge(read), ['3 open rows with no check on record for 7 days: 1-3']);
@@ -215,7 +215,7 @@ test('a confirm that lands while a pass runs is not undone by it', () => {
   fx.look();
   const { RowCheckPass } = load('programme-row-checks.cjs');
   const before = fx.parent();
-  const pass = RowCheckPass.judge({ parent: before, docs: new Map(), now: fx.now(), binding: fx.binding, account: { known: true },
+  const pass = RowCheckPass.judge({ parent: before, docs: new Map(), now: fx.now(), binding: fx.binding, account: { known: true }, pageRows: load('programme-rows.cjs'),
     observed: { issues: new Map([[TASK, { state: 'open', body: page(row(1), row(2), row(3), row(4)), created_at: '2026-11-01T00:00:00Z' }], [31, { state: 'closed' }]]), prGraph: { openListed: [], openComplete: true, openReferences: new Map() } } });
   assert.ok(pass.changed);
   fx.confirm('1-3', 'build');

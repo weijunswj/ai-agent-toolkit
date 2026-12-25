@@ -11158,7 +11158,7 @@ class Reconciler {
     this.diffBoard(parent, desiredDocs, observed, only, findings);
     this.diffStaleNet(parent, desiredDocs, observed, only, findings, effects);
     // Open rows nobody has checked, on every open task, whichever ones this pass reads in full.
-    this.rowChecks = only || parentOverride ? null : require('./programme-row-checks.cjs').RowCheckPass.judge({ parent, docs: desiredDocs, observed, now: this.now(), binding: this.binding, account: this.reader.ownAccount?.() });
+    this.rowChecks = only || parentOverride ? null : require('./programme-row-checks.cjs').RowCheckPass.judge({ parent, docs: desiredDocs, observed, now: this.now(), binding: this.binding, account: this.reader.ownAccount?.(), pageRows: rowsReader() });
     findings.push(...(this.rowChecks?.findings || []));
     this.diffOpenPrs(parent, desiredDocs, observed, findings);
     this.diffMergeWait(parent, desiredDocs, observed, findings);

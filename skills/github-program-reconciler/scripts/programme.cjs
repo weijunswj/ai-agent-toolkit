@@ -1681,7 +1681,7 @@ const commands = {
   'row-write'(args, context, deps = {}) {
     const parentDoc = readParent(context);
     const writer = args['dry-run'] ? null : requireParentHolder(context, parentDoc);
-    if (args.confirm !== undefined) return rowChecks.confirmRows({ args, parentDoc, context, writer, now: nowText(deps), rehearsal: Boolean(deps.rehearsal), screen: rowWrite.screenText, written: result => writeResult('parent', parentDoc.parent_issue, result, writer) });
+    if (args.confirm !== undefined) return rowChecks.confirmRows({ args, parentDoc, context, writer, now: nowText(deps), rehearsal: Boolean(deps.rehearsal), screen: rowWrite.screenText, state, pageRows: require('./programme-rows.cjs'), written: result => writeResult('parent', parentDoc.parent_issue, result, writer) });
     return rowWrite.runRowWrite({ args, tasks: (parentDoc.outcomes || []).map(outcome => outcome.issue), writer: rowWrite.pageWriter(context, deps), rehearsal: Boolean(deps.rehearsal), binding: context.binding });
   },
 

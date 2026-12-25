@@ -12,10 +12,11 @@
 // until it is reworded; any other comes back every CHECK_DAYS. What does not read as written there counts as never checked.
 // Older Toolkit copies keep the key as it is; it and the finding are written only once the binding's min_toolkit is at
 // programme-readers.cjs ROW_CHECKS_READERS_SINCE.
+//
+// `pageRows` is programme-rows.cjs and `state` programme-state.cjs, both passed in: the state reads this module.
 
 const crypto = require('node:crypto');
 const childRows = require('./programme-child-rows.cjs');
-const pageRows = require('./programme-rows.cjs');
 const { ROW_CHECKS_READERS_SINCE, readersReady } = require('./programme-readers.cjs');
 
 const CODE = 'ROWS_UNCHECKED';
@@ -47,7 +48,7 @@ const readsWaiting = text => WAITING.test(String(text).replace(/\*\*/g, '').repl
 // The open rows of a task as they stand: { rows: [{ id, text, placed? }] }, `id` null where no number names it and `placed` when
 // it is only the row's place, or { unread } with why they are not known. A task with rows set keeps them in its document
 // (`doc`); a box added by hand under them has no number, and `partly` says when the page could not be read for one.
-function openRows({ body, doc }) {
+function openRows({ body, doc, pageRows }) {
   const text = typeof body === 'string' ? body.replace(/\r\n/g, '\n') : null;
   const doubt = text === null ? null : childRows.unreadable(text);
   if (doc?.private?.rows) {
@@ -121,19 +122,19 @@ class TaskChecks {
 
 // The row numbers a gate's own next step names, in a rows line of its own or a sentence that is one (`Rows: 5, 6.`), or
 // null when it names none. No other wording counts, so a row is never taken as covered by a guess.
-function gateRows(next, issue) {
+function gateRows(next, issue, pageRows) {
   const lines = String(next ?? '').split(/\r?\n|(?<=[.;])\s+/).map(line => pageRows.parseRowsLine(line.trim().replace(/[.;]$/, ''))).filter(line => line && !line.none && [null, issue].includes(line.task));
   return lines.length ? lines.flatMap(line => line.items.filter(item => item.kind !== 'undo').map(item => item.id)) : null;
 }
 
 // What is at work on one task: { covered, gate }, the rows an open pull request or a gate at work names and whether a plan
 // or a build at work names none.
-function atWork(issue, doc, claims) {
+function atWork(issue, doc, claims, pageRows) {
   const covered = new Set(claims.flatMap(claim => (claim.none ? [] : claim.items.filter(item => ['done', 'part'].includes(item.kind)).map(item => item.id))));
   let gate = false;
   for (const job of doc ? [{ gate: doc.gate, next_action: doc.next_action }, ...(doc.private?.jobs || [])] : []) {
     if (!AT_WORK.includes(job.gate?.state) || !job.gate.assignment) continue;
-    const named = gateRows(job.next_action, issue);
+    const named = gateRows(job.next_action, issue, pageRows);
     for (const id of named || []) covered.add(id);
     if (!named && job.gate.assignment.role !== 'G2') gate = true;
   }
@@ -143,11 +144,11 @@ function atWork(issue, doc, claims) {
 // The checks of one refresh pass over every open task, whichever ones it reads in full: the task list a pass starts with
 // holds every page. Null below the readers gate.
 class RowCheckPass {
-  static judge({ parent, docs, observed, now, binding, account }) {
-    return readersReady(binding, ROW_CHECKS_READERS_SINCE) ? new RowCheckPass({ parent, docs, observed, now, binding, account }) : null;
+  static judge({ parent, docs, observed, now, binding, account, pageRows }) {
+    return readersReady(binding, ROW_CHECKS_READERS_SINCE) ? new RowCheckPass({ parent, docs, observed, now, binding, account, pageRows }) : null;
   }
 
-  constructor({ parent, docs, observed, now, binding, account }) {
+  constructor({ parent, docs, observed, now, binding, account, pageRows }) {
     this.before = isObject(parent.private?.row_checks) ? parent.private.row_checks : {};
     this.next = {};
     this.findings = [];
@@ -159,7 +160,7 @@ class RowCheckPass {
     for (const { issue, class: kind } of parent.outcomes) {
       const page = observed.issues.get(issue), doc = docs.get(issue) || null;
       if (page === null || page?.state === 'closed' || (page === undefined && (['COMPLETED', 'RETIRED'].includes(kind) || ['DONE', 'RETIRED'].includes(doc?.lifecycle)))) continue;
-      const read = openRows({ body: page?.body, doc: page === undefined ? null : doc });
+      const read = openRows({ body: page?.body, doc: page === undefined ? null : doc, pageRows });
       const unread = [...(read.unread || read.partly ? ['page'] : []), ...(prsRead ? [] : ['prs'])];
       if (read.unread) {
         // What was known of its rows stands, said as not read this time.
@@ -169,7 +170,7 @@ class RowCheckPass {
       }
       const checks = new TaskChecks({ rows: read.rows, stored: this.before[issue], created: page.created_at, now });
       if (checks.rows.length) this.next[issue] = checks.stored();
-      const { covered, gate } = atWork(issue, doc, claimsOf(issue)), facts = checks.facts(covered);
+      const { covered, gate } = atWork(issue, doc, claimsOf(issue), pageRows), facts = checks.facts(covered);
       if (Object.keys(facts).length || read.partly) this.raise(issue, { ...facts, ...(gate ? { gate: true } : {}), ...(unread.length ? { unread } : {}) });
     }
   }
@@ -232,8 +233,8 @@ function pick(rows, words, refuse) {
 // Confirms rows of a task as still open, for the parent holder: the page is read live, and the checks and the task's open
 // ROWS_UNCHECKED change in one write. `writer` is null for a dry run; `written` words a parent write and `screen` refuses
 // text that may not be stored (programme-row-write.cjs screenText).
-function confirmRows({ args, parentDoc, context, writer, now, rehearsal = false, written, screen }) {
-  const { ProgrammeError, factsReady, settleFinding } = require('./programme-state.cjs');
+function confirmRows({ args, parentDoc, context, writer, now, rehearsal = false, written, screen, pageRows, state }) {
+  const { ProgrammeError, factsReady, settleFinding } = state;
   const refuse = why => new ProgrammeError('ROW_REFUSED', `${why}. Nothing was written.`);
   const { issue, waits } = args, note = args.reason.trim();
   if (!readersReady(context.binding, ROW_CHECKS_READERS_SINCE)) throw new ProgrammeError('READERS_NOT_READY', `A row is confirmed only once every Toolkit copy here can read it: the binding's min_toolkit must be ${ROW_CHECKS_READERS_SINCE} or later (now ${context.binding?.min_toolkit || 'not set'}). Nothing was written.`);
@@ -243,7 +244,7 @@ function confirmRows({ args, parentDoc, context, writer, now, rehearsal = false,
   const { status, json: page } = context.transport.request('GET', `repos/${context.repository}/issues/${issue}`);
   if (status !== 200 || typeof page?.state !== 'string') throw refuse(`#${issue} could not be read (${status})`);
   if (page.state !== 'open') throw refuse(`#${issue} is closed, so it has no open row to confirm`);
-  const read = openRows({ body: page.body ?? '', doc: context.store.read('child', issue)?.doc });
+  const read = openRows({ body: page.body ?? '', doc: context.store.read('child', issue)?.doc, pageRows });
   if (read.unread) throw refuse(`The rows of #${issue} are not known: ${read.unread}`);
   const picked = pick(read.rows, args.confirm, refuse);
   const shown = picked.map(row => ({ row: row.id, text: row.text.slice(0, 120) }));
