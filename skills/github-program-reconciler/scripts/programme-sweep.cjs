@@ -57,6 +57,13 @@ class SweepRequests {
     this.active = false;
     // How much of the reserve the reads after the task loop may spend (endTaskReads).
     this.grace = 0;
+    // The extra reads this pass made (takeExtra), and whether it has the time for one.
+    this.extra = 0;
+    // The pages the tasks read so far may need (canStartTask).
+    this.pages = 0;
+    this.timeLeft = () => true;
+    // Asked through the transports that wrap this one too, and counted here.
+    this.takeExtra = this.takeExtra.bind(this);
     // GitHub's last reported x-ratelimit-remaining for the REST (core) limit, or null before any REST
     // response carried one. GraphQL has its own limit, named by x-ratelimit-resource, and never
     // stands in for it: pages are written over REST, and their edit lists read over GraphQL.
@@ -80,14 +87,27 @@ class SweepRequests {
   // margin, so a pass never draws pages into the share the margin keeps for other jobs. `extra`: the
   // requests a batched read ahead adds to the task's own reads.
   canStartTask(pages = 0, needsPage = true, extra = 0) {
-    const need = this.reserve + TASK_COST + extra + PAGE_COST * (pages + (needsPage ? 1 : 0));
-    return !this.reason && this.left() >= need;
+    const drawn = pages + (needsPage ? 1 : 0);
+    const starts = !this.reason && this.left() >= this.reserve + TASK_COST + extra + PAGE_COST * drawn;
+    this.pages = starts ? drawn : pages;
+    return starts;
   }
 
   // The task loop is over: the reads planning still makes may spend half the reserve (30 of the usual
   // 60; measured on the live programme: 10 after a whole read, 19 after a read cut at the cap), and the
   // rest stays for the state commit, the parent page and the lease. No task starts after this.
   endTaskReads() { this.grace = Math.floor(this.reserve / 2); }
+
+  // Whether one more read the pass can finish without (who can write here, writer-standing.cjs) may be made now, and
+  // counts it: only while the full RESERVE (a small cap keeps less, but settling costs the same), the pages of the tasks
+  // read and the requests settling stops short at are still there, with time left, and at most the reserve's own size a
+  // pass. So many strangers' comments never take what the plan or the last writes need (#1808 row 337).
+  takeExtra() {
+    const kept = RESERVE + PAGE_COST * this.pages + SETTLE_FLOOR;
+    if (this.reason || this.retryAt > this.nowMs() || this.extra >= this.reserve || this.left() <= kept || !this.timeLeft()) return false;
+    this.extra += 1;
+    return true;
+  }
 
   request(method, endpoint, body, options) {
     if (this.active) throw new state.ProgrammeError('SERIAL_REQUEST_REQUIRED', 'A sweep request is already running.');

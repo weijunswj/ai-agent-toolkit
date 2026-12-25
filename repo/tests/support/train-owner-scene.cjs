@@ -82,7 +82,7 @@ function make({ paths, tiers, carried = false }) {
   const made = built(f, boards.map(member), carried ? { carried: [{ ...member(1), by: 3 }] } : {});
   assert.equal(made.result.ok, true, JSON.stringify(made.result.problems));
   const s = { f, heads, built: made.result.head, written: train.body(train.checkManifest(read(made.out))) };
-  s.verdict = (pr, tier, at = heads[pr]) => ({ body: `Toolkit-G2: PASS ${at} tier=${tier}\nRoute: x`, authorAssociation: 'OWNER', createdAt: '2026-12-16T00:00:00Z', updatedAt: '2026-12-16T00:00:00Z' });
+  s.verdict = (pr, tier, at = heads[pr]) => ({ body: `Toolkit-G2: PASS ${at} tier=${tier}\nRoute: x`, author: { login: 'example-builder', __typename: 'User' }, authorAssociation: 'OWNER', createdAt: '2026-12-16T00:00:00Z', updatedAt: '2026-12-16T00:00:00Z' });
   // GitHub as the hold reads it: the train pull request (its body as `s.body` says now), the signed-in
   // account, the open pull requests and each member's comments, through GraphQL, and through REST too with
   // `s.rest`. A number in `s.issues` is an issue, not a pull request.
@@ -97,8 +97,10 @@ function make({ paths, tiers, carried = false }) {
     if (pull) return heads[pull[1]] && !s.issues.includes(Number(pull[1])) ? { status: 200, json: { number: Number(pull[1]), state: 'closed' } } : { status: 404, json: { message: 'Not Found' } };
     const issue = s.rest && /\/issues\/(\d+)\/comments\?per_page=100&page=(\d+)$/.exec(endpoint);
     if (issue) {
-      return { status: 200, json: comments(Number(issue[1])).slice((issue[2] - 1) * 100, issue[2] * 100).map(node => ({ body: node.body, author_association: node.authorAssociation, created_at: node.createdAt, updated_at: node.updatedAt })) };
+      return { status: 200, json: comments(Number(issue[1])).slice((issue[2] - 1) * 100, issue[2] * 100).map(node => ({ body: node.body, user: { login: node.author.login, type: 'User' }, author_association: node.authorAssociation, created_at: node.createdAt, updated_at: node.updatedAt })) };
     }
+    // Who can write here: `s.permission`, else nobody asked about can.
+    if (/\/collaborators\//.test(endpoint)) return s.permission || { status: 200, json: { permission: 'read', user: { login: endpoint.split('/')[4] } } };
     if (endpoint !== 'graphql') return { status: 404 };
     s.reads += 1;
     if (s.github !== 200) return { status: s.github, json: null };

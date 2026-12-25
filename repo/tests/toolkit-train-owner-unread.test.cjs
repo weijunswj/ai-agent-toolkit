@@ -20,7 +20,7 @@ test('members or tiers that cannot be read ask, naming what was not read', () =>
   const s = scene('normal');
   const whole = s.body;
   const asks = (change, expected) => {
-    const before = { body: s.body, github: s.github, comments: s.comments, cut: s.cut, open: s.open, more: s.more };
+    const before = { permission: s.permission, body: s.body, github: s.github, comments: s.comments, cut: s.cut, open: s.open, more: s.more };
     Object.assign(s, change);
     waits(s, new RegExp(`example/repo#50 is a merge train, but Toolkit could not tell whether it lands a RISKY pull request \\(${expected}\\)`));
     Object.assign(s, before);
@@ -29,6 +29,8 @@ test('members or tiers that cannot be read ask, naming what was not read', () =>
   asks({ github: 502 }, 'GitHub did not answer the read of its members');
   asks({ comments: { 2: [] } }, 'no review verdict names the tier of #2');
   asks({ comments: { 2: [{ ...s.verdict(2, 'NORMAL'), authorAssociation: 'NONE' }] } }, 'no review verdict names the tier of #2');
+  // #1808 row 325: a review by an account whose right to write here could not be read is said as that, never as no review.
+  asks({ permission: { status: 502, json: null }, comments: { 2: [{ ...s.verdict(2, 'RISKY'), authorAssociation: 'NONE' }] } }, 'Whether the author of a comment that holds a record can write to this repository could not be read \\(GitHub answered 502\\).*');
   asks({ cut: 2 }, 'the review comments of #2 could not be read in full');
   asks({ more: true }, 'this repository has more open pull requests than Toolkit reads');
   asks({ open: [{ number: 'x' }] }, 'the open pull requests could not be read');

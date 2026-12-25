@@ -15,7 +15,8 @@ const OLD = 'b'.repeat(40);
 const ROUTE = 'Route: host-verified opus-5.5/high pin=owner-claude/REVIEW';
 const verdict = (word, rowsLine, { head = SHA, at = '2026-12-02T00:00:00Z', who = 'OWNER', extra = '' } = {}) => ({ author_association: who, created_at: at,
   body: `Toolkit-G2: ${word} ${head} tier=RISKY\n${ROUTE}\n${rowsLine ? `${rowsLine}\n` : ''}${extra}---\nevidence/g2/REPORT.md` });
-const read = comments => rows.newestVerdict(comments, { carryFloor: carry.carryFloor });
+const { asked } = require('./support/writer-permissions.cjs');
+const read = comments => rows.newestVerdict(asked(comments), { carryFloor: carry.carryFloor });
 const PASS5 = read([verdict('PASS', 'Rows: 5')]);
 const pr = (fields = {}) => ({ number: 22, state: 'MERGED', merged_at: '2026-12-02T01:00:00Z', kind: 'done', verdict: PASS5, reverts: [], ...fields });
 

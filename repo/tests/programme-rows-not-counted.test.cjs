@@ -117,7 +117,7 @@ test('row 286, red-first: comments that could not be read are said as unread on 
   fx.prints('refresh --json');
   const entry = fx.open('ROWS_UNTICKED');
   assert.deepEqual(entry.diagnostics, { comments: 'unread', list: [{ pr: 60, why: 'unlined' }] });
-  assert.match(fx.prints('attention'), /the task's comments could not be read last time, so whether one records its rows is not known/);
+  assert.match(fx.prints('attention'), /the task's comments, or whether the author of one can write here, could not be read last time, so whether one records its rows is not known/);
   fx.fails = () => false;
   fx.later(3 * HOUR);
   fx.prints('refresh --json');

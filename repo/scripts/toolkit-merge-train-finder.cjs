@@ -97,6 +97,7 @@
 //   { "default_branch": "main", "viewer": "<login>",
 //     "pulls": [ { "number": 12, "draft": false, "user": { "login": "<login>" }, "base": { "ref": "main" }, "head": { "sha": "<sha>" }, "body": "..." } ],
 //     "comments": { "12": [ { "body": "...", "user": { "login": "<login>" }, "author_association": "OWNER", "created_at": "<ISO>", "html_url": "..." } ] },
+//     "permissions": { "<login>": "write" }, an account's repository permission, for a comment whose author association settles nothing
 //     "checks": { "<sha>": [ <check run, as commits/<sha>/check-runs lists it> ] },
 //     "workflow_runs": { "<sha>": [ <workflow run, as actions/runs?head_sha=<sha> lists it> ] },
 //     "statuses": { "<sha>": [ <status, as commits/<sha>/status lists it> ] },
@@ -136,6 +137,8 @@ const { carryReader } = require('../../skills/github-program-reconciler/scripts/
 const resolutionCheck = require('./toolkit-merge-resolution.cjs');
 const { KeptQuestions, KeptReads, OpenPullsRead } = require('./toolkit-landing-reads.cjs');
 const { OwnAccount, aboardProblems, readSignedIn } = require('../../skills/github-program-reconciler/scripts/own-account.cjs');
+
+const { WriterStanding } = require('../../skills/github-program-reconciler/scripts/writer-standing.cjs');
 
 const { VERDICT } = g2;
 // The commands its next steps name, by the managed checkout's absolute path (toolkit-landing-commands.cjs).
@@ -180,7 +183,7 @@ class GitHubFacts {
     if (this.#opened === undefined) {
       this.#opened = this.#batch?.open() ?? null;
       if (this.#opened && this.#questions) {
-        const asks = pull => this.#batch.files(pull.number)?.includes(VERSION_FILE) || g2.newestVerdict(this.#batch.comments(pull.number) || [])?.verdict === 'PASS';
+        const asks = pull => this.#batch.files(pull.number)?.includes(VERSION_FILE) || g2.newestVerdict(this.#mine(pull.number))?.verdict === 'PASS';
         this.goesOn = this.#questions.ask({ heads: this.#opened.pulls.filter(asks).map(pull => pull.head.sha), tasks: [...new Set(this.#tasksNamed())] });
       }
     }
@@ -201,7 +204,19 @@ class GitHubFacts {
     return result.stdout.trim();
   }
   pulls() { return this.#once('pulls', () => this.#open()?.pulls ?? this.#api(`repos/${this.repository}/pulls?state=open&per_page=100`)); }
-  comments(number) { return this.#once(`comments:${number}`, () => this.#batch?.comments(number) ?? this.#api(`repos/${this.repository}/issues/${number}/comments?per_page=100`)); }
+  comments(number) { return this.#once(`comments:${number}`, () => this.#batched(number) ?? this.#writers.bind(this.#api(`repos/${this.repository}/issues/${number}/comments?per_page=100`))); }
+  // The comments a batched read holds, or null.
+  #batched(number) { return this.#writers.bind(this.#batch?.comments(number) ?? null); }
+  // Those of our own account, the only ones a pull request is judged by.
+  #mine(number) { return OwnAccount.of(this.#opened?.viewer).ownComments(this.#batched(number)); }
+  // Who can write here (writer-standing.cjs), asked once per account a run.
+  #writers = new WriterStanding({ ask: login => {
+    const result = this.#spawn('gh', ['api', `repos/${this.repository}/collaborators/${login}/permission`], { encoding: 'utf8', windowsHide: true });
+    if (result.error) return { why: result.error.code === 'ETIMEDOUT' ? 'Toolkit ran out of time before GitHub answered' : 'gh did not run' };
+    let json = null;
+    try { json = JSON.parse(result.stdout); } catch { /* no JSON: the status says what GitHub answered */ }
+    return { status: result.status === 0 ? 200 : Number(/HTTP (\d{3})/.exec(result.stderr || '')?.[1]) || null, json };
+  } });
   // The branches here whose names start with `prefix`.
   branches(prefix) { return this.#api(`repos/${this.repository}/git/matching-refs/heads/${prefix.split('/').map(encodeURIComponent).join('/')}?per_page=100`).map(entry => entry.ref.slice('refs/heads/'.length)); }
   // The signed-in account (own-account.cjs), read once; unknown when `gh api user` does not answer.
@@ -279,7 +294,7 @@ class GitHubFacts {
   // The tasks each open pull request's newest verdict needs read (review-cap.cjs tasksToRead).
   #tasksNamed() {
     return this.pulls().flatMap(pull => {
-      const comments = this.#batch.comments(pull.number) || [];
+      const comments = this.#mine(pull.number);
       const newest = g2.newestVerdict(comments);
       return newest ? reviewCap.tasksToRead({ comments, verdict: verdictFor(comments, newest.head), body: pull.body, repository: this.repository }) : [];
     });
@@ -294,6 +309,12 @@ class GitHubFacts {
     }
     return result.stdout;
   }
+}
+
+// What `read` gives, or `skipped(why)` when a verdict's author could not be read (writer-standing.cjs): that pull request
+// is not judged, and the others still are.
+function unreadAsSkip(read, skipped) {
+  try { return read(); } catch (error) { if (error.code !== 'WRITER_UNREAD') throw error; return skipped(error.message); }
 }
 
 // Why one `gh api` read went unanswered, so a retry may answer it, or null: gh did not run or ran out of
@@ -317,7 +338,11 @@ class LiveFacts {
     return this.facts.default_branch;
   }
   pulls() { return this.facts.pulls || []; }
-  comments(number) { return (this.facts.comments || {})[String(number)] || []; }
+  comments(number) { return this.#writers.bind((this.facts.comments || {})[String(number)] || []); }
+  #writers = new WriterStanding({ ask: login => {
+    const permission = (this.facts.permissions || {})[login];
+    return permission ? { status: 200, json: { permission, user: { login } } } : { why: 'the --live file names no permission for that account' };
+  } });
   branches(prefix) { return (this.facts.branches || []).filter(name => name.startsWith(prefix)); }
   viewer() { return typeof this.facts.viewer === 'string' ? OwnAccount.of(this.facts.viewer, 'the --live file\'s viewer') : OwnAccount.unread('the --live file names no viewer'); }
   checks(sha) { return liveChecks(this.facts, sha); }
@@ -913,7 +938,7 @@ class LandingSurvey {
   judged(pull) {
     if (!this.#judged.has(pull.number)) {
       const before = this.facts.failedRead;
-      const judged = judge(pull, this.facts, this);
+      const judged = unreadAsSkip(() => judge(pull, this.facts, this), why => ({ unread: true, skip: why }));
       if (!before && this.facts.failedRead) this.#failedAt = pull.number;
       this.#judged.set(pull.number, judged.member ? withAgentUat(judged.member, String(pull.body || '')) : judged);
     }
@@ -921,7 +946,8 @@ class LandingSurvey {
   }
 
   // Why no review stands at the head of `pull`, or null: the review part of judge, whichever train holds it.
-  reviewProblem(pull) {
+  reviewProblem(pull) { return unreadAsSkip(() => this.#reviewProblem(pull), why => why); }
+  #reviewProblem(pull) {
     const { facts, tiers } = this;
     const { number, head: { sha: head } } = pull;
     const comments = this.account.ownComments(facts.comments(number));

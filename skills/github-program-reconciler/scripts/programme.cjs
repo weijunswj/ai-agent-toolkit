@@ -498,7 +498,7 @@ function openContext(args, deps = {}) {
   // GitHub says that owner is a user account; elsewhere the signed-in user. The reader reads either when it
   // needs it.
   const cloudOwner = cloud ? String(environment.GITHUB_REPOSITORY_OWNER || '') : null;
-  return { binding, transport, repository, store, writer, version, repoRoot, now: deps.now, cloud, contentWrites, login: cloud ? environment.SWEEP_LOGIN : null, cloudOwner, settingsHome: settingsHomeOf(repoRoot, cloud, deps), chatSigns: require('./programme-chat-signs.cjs').chatSignsOf(binding, cloud, deps) };
+  return { binding, transport, repository, writers: state.writersThrough(transport, repository), store, writer, version, repoRoot, now: deps.now, cloud, contentWrites, login: cloud ? environment.SWEEP_LOGIN : null, cloudOwner, settingsHome: settingsHomeOf(repoRoot, cloud, deps), chatSigns: require('./programme-chat-signs.cjs').chatSignsOf(binding, cloud, deps) };
 }
 
 // Where this computer keeps the controller settings for the repository (toolkit-controller-settings.cjs
@@ -844,7 +844,7 @@ function readParent(context) {
 // parent's catalogue. Read-only; zero model calls.
 function runInventory(context, parentDoc, deps = {}, deadlineMs = undefined) {
   return new state.ProgrammeInventory({
-    transport: context.transport, repository: context.repository,
+    transport: context.transport, repository: context.repository, writers: context.writers,
     parents: state.registeredParents(context.binding), catalogue: (parentDoc?.outcomes || []).map(outcome => outcome.issue),
     ...(deadlineMs ? { deadlineMs } : {}), ...(deps.inventoryClock ? { nowMs: deps.inventoryClock } : {}),
     ...(context.pass ? { nowMs: deps.inventoryClock || context.pass.nowMs, deadlineMs: Math.max(1, Math.min(deadlineMs || state.INVENTORY_DEADLINE_MS, context.pass.left())) } : {}),
@@ -1369,13 +1369,13 @@ function prComments(context, number) {
     if (response.json.length < 100) break;
     if (page >= 50) throw new ProgrammeError('GH_FAILED', `PR #${number} has more comments than this reader pages through; nothing was written.`);
   }
-  return comments;
+  return context.writers.bind(comments);
 }
 
 function makeReconciler(context) {
   return new state.Reconciler({
     store: context.store,
-    reader: new state.ProgrammeGraphReader({ transport: context.transport, repository: context.repository, login: context.login || null, cloudOwner: context.cloudOwner ?? null }),
+    reader: new state.ProgrammeGraphReader({ transport: context.transport, repository: context.repository, login: context.login || null, cloudOwner: context.cloudOwner ?? null, writers: context.writers }),
     mutator: new state.GitHubMutator({ transport: context.transport, repository: context.repository }),
     binding: context.binding, writer: context.writer, toolkitVersion: context.version,
     refreshFacts: context.writer?.by_hash === true, now: context.now,
@@ -1383,7 +1383,7 @@ function makeReconciler(context) {
     // Only the cloud sweep writes a bot-archived programme page's archive comments (archiveReadOnly).
     cloud: context.cloud === true,
     chatSigns: context.chatSigns || null,
-    rowMoves: rowWrite.sweepMoves({ transport: context.transport, repository: context.repository, binding: context.binding, pause: context.pause }),
+    rowMoves: rowWrite.sweepMoves({ transport: context.transport, repository: context.repository, binding: context.binding, pause: context.pause, writers: context.writers }),
   });
 }
 
@@ -1927,10 +1927,10 @@ const commands = {
       if (response.json.length < 100) break;
       if (page >= 50) throw new ProgrammeError('GH_FAILED', `#${args.issue} has more comments than this reader pages through; nothing was written.`);
     }
-    // Only comments from accounts that can write here count.
-    const history = require('./decision-history.cjs');
-    const { entries } = history.entriesFromComments(args.issue, history.writerComments(comments), { repo: context.repository, prefix: context.binding.record_prefix });
-    if (!entries.some(entry => entry.tag === 'SCOPE-CONFIRMED' && entry.record)) {
+    // Only comments from accounts that can write here count, asked for the two records that decide.
+    const { firstCounted, writes } = require('./writer-standing.cjs');
+    const said = require('./decision-history.cjs').records(args.issue, context.writers.bind(comments), { repo: context.repository, prefix: context.binding.record_prefix });
+    if (!firstCounted(said.filter(({ entry }) => entry.tag === 'SCOPE-CONFIRMED').map(({ comment }) => comment))) {
       throw new ProgrammeError('SCOPE_UNCONFIRMED', `#${args.issue} has no SCOPE-CONFIRMED record: rows are set only after the owner confirms the task's scope (decision-trace playbook). Nothing was written.`);
     }
     const page = new state.ProgrammeGraphReader({ transport: context.transport, repository: context.repository }).issue(args.issue);
@@ -1938,8 +1938,8 @@ const commands = {
     const shown = rebuild ? require('./programme-freeze.cjs').rowsFromPage(page.body, args.issue) : null;
     if (shown?.refused) throw new ProgrammeError('ROWS_REFUSED', `#${args.issue}'s rows cannot be rebuilt from its page: ${shown.refused}. Nothing was written.`);
     const recordId = rebuild ? shown.record : String(args.record);
-    const record = entries.find(entry => entry.id === recordId);
-    if (!record?.record) throw new ProgrammeError('ROWS_REFUSED', `Comment ${recordId} is not a record comment on #${args.issue} (a record ID with the prefix ${context.binding.record_prefix}, from an account that can write here). Nothing was written.`);
+    const record = said.find(({ comment, entry }) => entry.id === recordId && writes(comment))?.entry;
+    if (!record) throw new ProgrammeError('ROWS_REFUSED', `Comment ${recordId} is not a record comment on #${args.issue} (a record ID with the prefix ${context.binding.record_prefix}, from an account that can write here). Nothing was written.`);
     const previous = doc.private?.rows || null;
     // A frozen page is never written while its issue is closed; reopen the task first.
     if (page.state === 'closed' && (require('./programme-freeze.cjs').markOf(page.body) || doc.private?.frozen)) {
@@ -2255,7 +2255,7 @@ function runPasses(args, deps, out) {
   const requests = args.command === 'refresh' ? new SweepRequests({ transport: deps.transport || (cloudRun ? cloudTransport(cloudEnvironment) : new state.GitHubTransport({ ghPath: state.resolveExecutable('gh') })), nowMs: pass.nowMs,
     cap: deps.requestCap || sweepRequestCap(args, cloudEnvironment) }) : null;
   if (requests) {
-    requests.reading = false;
+    requests.reading = false; requests.timeLeft = () => pass.left() > state.PAGE_RESERVE_MS + state.END_RESERVE_MS;
     // The limit that binds names the stop: the pass's own cap, or GitHub's hourly allowance.
     requests.onLimit = (reason = 'request cap') => { if (!pass.stopped) { pass.stopped = pass.snapshot('time_limit'); pass.stopReason = reason; } };
     // The last requests settle intents and release the lease: no more page work this process.
@@ -2444,8 +2444,8 @@ function takeLease(context, host, pass, progress) {
   // The first pass keeps the requests that opened the repository and the store, so the whole run stays
   // under the cap; a later pass in the same run starts a fresh budget.
   if (context.leaseTaken) requests.count = 0;
-  context.leaseTaken = true;
-  requests.reading = false; requests.reason = null; requests.limited = false; requests.exhausted = false; requests.serverStart = null; requests.grace = 0;
+  context.leaseTaken = true; context.writers = state.writersThrough(context.transport, context.repository);
+  requests.reading = false; requests.reason = null; requests.limited = false; requests.exhausted = false; requests.serverStart = null; requests.grace = 0; requests.extra = 0; requests.pages = 0;
   context.store.graphqlRefused = false;
   const store = typeof context.store.private === 'object' ? context.store.private : context.store;
   const lease = new SweepLease({ store, repository: context.binding.repository, host, nowMs: pass.nowMs, endsBy: pass.endsBy, ...(context.leasePause ? { pause: context.leasePause } : {}) });

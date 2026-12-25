@@ -23,7 +23,6 @@ const { spawnSync } = require('node:child_process');
 const { resolveExecutable } = require('./resolve-executable.cjs');
 const { OTHER_COMMENTS, splitTag, groupByTag, isArchiveComment } = require('./decision-tags.cjs');
 const { INDEX_COMMENT_MARKER, recordId } = require('./decision-trace-audit.cjs');
-const { WRITERS } = require('./g2-verdict.cjs');
 
 const CONFIRMATION_TAG = 'SCOPE-CONFIRMED';
 const SUPERSEDES = /SUPERSEDES=([A-Za-z0-9._-]+)/g;
@@ -58,13 +57,6 @@ function mentions(text) {
   return [...new Set([...String(text || '').matchAll(/(?:^|[^\w&/])#(\d+)\b/g)].map(match => Number(match[1])))];
 }
 
-// The comments of accounts that can write here (author association OWNER, MEMBER or COLLABORATOR, as
-// for G2 verdicts): the only ones that can carry a decision. The repository can be public, so a comment
-// from any other account that looks like a record decides nothing. Every reader that acts on records
-// takes its comments through this; the trace listing still shows every comment.
-function writerComments(comments) {
-  return (Array.isArray(comments) ? comments : []).filter(comment => WRITERS.includes(comment?.author_association));
-}
 
 // One trace entry per person comment. Both topic indexes and directory pages carry the shared
 // index marker, so G0 counts them without treating directory labels as decisions. All original
@@ -87,6 +79,15 @@ function entriesFromComments(issue, comments, { repo = '', prefix = null } = {})
   }
   return { entries, counts };
 }
+
+// The comments that hold a record of `prefix`'s series, as [{ comment, entry }] in the order given: the only ones a
+// reader acts on. `decisions`: those with a tag, a record or not, which is what is shown as a decision (never the word
+// that confirms the others). Every such reader starts here, keeps those whose whole text is what it looks for, and only then asks whether their author can write here (writer-standing.cjs, as for G2
+// verdicts): the repository can be public, so any other account's record decides nothing, and one that could not be read
+// is neither. The trace listing alone shows every comment.
+const entriesOf = (issue, comments, options) => comments.map(comment => ({ comment, entry: entriesFromComments(issue, [comment], options).entries[0] })).filter(({ entry }) => entry);
+const records = (issue, comments, options) => entriesOf(issue, comments, options).filter(({ entry }) => entry.record);
+const decisions = (issue, comments, options) => entriesOf(issue, comments, options).filter(({ entry }) => entry.tag && entry.tag !== CONFIRMATION_TAG);
 
 // One issue's trace analysed on its own. `explicit` is every record some read entry names in
 // SUPERSEDES= (records are global, so a child record can replace a parent record and back).
@@ -356,5 +357,5 @@ if (require.main === module) {
 }
 
 module.exports = Object.freeze({
-  CONFIRMATION_TAG, writerComments, entriesFromComments, analyseTrace, childHistory, renderSummary, renderProgramme, summaryOf, parseArgs, main, bindingParent
+  CONFIRMATION_TAG, decisions, records, entriesFromComments, analyseTrace, childHistory, renderSummary, renderProgramme, summaryOf, parseArgs, main, bindingParent
 });

@@ -17,7 +17,7 @@ const { readPage } = require('./github-page.cjs');
 const { ROW_WORDS, plain, headingEnd, rowEnd, misread } = require('./programme-row-numbers.cjs');
 const { COMMENT_LIMIT, digest, marker } = require('./programme-page-archive.cjs');
 const { ProgrammeError } = require('./resolve-executable.cjs');
-const { WRITERS } = require('./g2-verdict.cjs');
+const { WriterStanding, writes } = require('./writer-standing.cjs');
 const { prClaims, pageRows, DROPPED_ROW } = require('./programme-rows.cjs');
 
 const MOVE_AT = 55000; // the size from which the sweep calls a page near its limit (programme-state.cjs SAFE_LIMIT)
@@ -146,23 +146,32 @@ function parts(blocks) {
   return out;
 }
 
-// The comments of one task that hold its moved rows. Only one that an account that can write here, or an app installed here, posted counts.
+// The comments of one task that hold its moved rows. Only one that an account that can write here, or an app installed here, posted counts:
+// asked last, of the copies a caller looks for, so any other comment that calls itself a copy never stands in the way.
 class RowCopies {
-  constructor({ transport, repository, issue }) { Object.assign(this, { transport, repository, issue, held: null, altered: new Map() }); }
+  // `writers`: the pass's reader of who can write here (writer-standing.cjs), one of its own without it.
+  constructor({ transport, repository, issue, writers = null }) { Object.assign(this, { transport, repository, issue, held: null, writers: writers || WriterStanding.through(transport, repository, error => error.code !== undefined) }); }
 
   link(id) { return `https://github.com/${this.repository}/issues/${this.issue}#issuecomment-${id}`; }
 
-  // Every copy on the task, oldest first: [{ url, rows }].
-  list() {
+  // The copies on the task that `wanted` picks, oldest first: [{ url, rows }].
+  list(wanted = () => true) { return this.#read().filter(copy => copy.rows && wanted(copy) && this.#counts(copy)); }
+
+  // The link to a comment posted as copy `name` (key) that does not hold it as sent, or null.
+  changed(name) { return this.#read().findLast(copy => !copy.rows && copy.name === name && this.#counts(copy))?.url ?? null; }
+
+  #counts({ comment }) { return !comment || comment.user?.type === 'Bot' || writes(comment); }
+
+  // Every comment marked as a copy, whoever wrote it: { url, name, rows (null when it was changed), comment }.
+  #read() {
     if (this.held) return this.held;
     const held = [];
     for (let page = 1, more = true; more; page += 1) {
       const response = this.transport.request('GET', `repos/${this.repository}/issues/${this.issue}/comments?per_page=100&page=${page}`);
       if (response.status !== 200 || !Array.isArray(response.json) || page > 50) throw new ProgrammeError('GH_FAILED', `The comments of #${this.issue} that hold its finished rows could not be read (GitHub answered ${response.status}). Nothing was written.`);
-      for (const comment of response.json) if (WRITERS.includes(comment?.author_association) || comment?.user?.type === 'Bot') {
-        const copy = readCopy(comment.body);
-        if (copy) held.push({ url: this.link(comment.id), rows: copy });
-        else if (MARKED.test(comment.body || '')) this.altered.set(MARKED.exec(comment.body)[1], this.link(comment.id));
+      for (const comment of this.writers.bind(response.json)) {
+        const rows = readCopy(comment?.body), name = MARKED.exec(comment?.body || '')?.[1] ?? null;
+        if (rows || name) held.push({ url: this.link(comment.id), name, rows, comment });
       }
       more = response.json.length === 100;
     }
@@ -177,8 +186,8 @@ class RowCopies {
     const named = byNumber ? off.filter(row => row.number === Number(wanted)) : off;
     if (!named.length) return null;
     // A move that ran since this list was read posted a comment it does not have.
-    if (!named.every(({ url }) => this.list().some(copy => copy.url === url))) this.held = null;
-    const copies = new Map(this.list().map(copy => [copy.url, copy.rows]));
+    if (!named.every(({ url }) => this.#read().some(copy => copy.url === url))) this.held = null;
+    const copies = new Map(this.list(({ url }) => named.some(row => row.url === url)).map(copy => [copy.url, copy.rows]));
     const found = named.map(({ number, url }) => {
       const text = copies.get(url)?.get(number);
       return text === undefined ? null : { number, url, text, words: rows.doneWhenNumbers(`## DONE WHEN\n\n${text}`).rows[0].text };
@@ -196,12 +205,12 @@ class RowCopies {
   keep(blocks) {
     const kept = new Map();
     for (const { number, text } of blocks) {
-      const copy = this.list().find(({ rows: held }) => held.get(number) === text);
+      const copy = this.list(({ rows: held }) => held.get(number) === text)[0];
       if (copy) kept.set(number, { text, url: copy.url });
     }
     for (const part of parts(blocks.filter(({ number }) => !kept.has(number)))) {
       // Posted before and not as sent: the same text again would leave one more such comment at every pass.
-      const altered = this.altered.get(key(part.map(({ text }) => text).join('\n')));
+      const altered = this.changed(key(part.map(({ text }) => text).join('\n')));
       if (altered) throw new ProgrammeError('COMMENT_READBACK_MISMATCH', `${altered} was posted for these finished rows and does not hold them as sent. No row left the page: delete that comment, and they move again.`);
       const body = copyText(part), path = `repos/${this.repository}/issues`;
       const posted = this.transport.request('POST', `${path}/${this.issue}/comments`, { body });
@@ -209,7 +218,7 @@ class RowCopies {
       const back = this.transport.request('GET', `${path}/comments/${posted.json.id}`);
       if (back.status !== 200 || asRead(back.json?.body) !== body.trimEnd()) throw new ProgrammeError('COMMENT_READBACK_MISMATCH', `${this.link(posted.json.id)} does not read back as the finished rows sent. No row of it left the page.`);
       const copy = { url: this.link(posted.json.id), rows: new Map(part.map(({ number, text }) => [number, text])) };
-      this.held.push(copy);
+      this.#read().push(copy);
       for (const { number, text } of part) kept.set(number, { text, url: copy.url });
     }
     return kept;
@@ -218,10 +227,11 @@ class RowCopies {
 
 // programme-rows.cjs `pageRows` for a caller that asks for rows by their labels: with the page's task named, a finished row that moved off it is
 // read from its copy, and one whose copy is gone stays as the page gives it, with `copy`.
-const rowReader = ({ request, repository }) => (body, issue = null) => {
+const rowReader = ({ request, repository, writers }) => (body, issue = null) => {
   const read = pageRows(body);
   if (issue === null || !read.rows?.some(row => row.copy)) return read;
-  const copies = new Map(new RowCopies({ transport: { request }, repository, issue }).list().map(copy => [copy.url, copy.rows]));
+  const named = new Set(read.rows.map(row => row.copy).filter(Boolean));
+  const copies = new Map(new RowCopies({ transport: { request }, repository, issue, writers }).list(({ url }) => named.has(url)).map(copy => [copy.url, copy.rows]));
   return { ...read, rows: read.rows.map(row => {
     const text = row.copy && copies.get(row.copy)?.get(row.id);
     return text ? { ...pageRows(`## DONE WHEN\n\n${text}`).rows[0], id: row.id } : row;
@@ -233,7 +243,7 @@ const rowReader = ({ request, repository }) => (body, issue = null) => {
 // Moves the finished rows off one full page. `writer` is the page writer (programme-row-write.cjs), `ready` whether every Toolkit copy that
 // may read the page knows its line of moved rows, `number` gives a page its first row numbers and `screen` says what keeps a text off a comment.
 class RowMover {
-  constructor({ writer, ready, parent, number, screen }) { Object.assign(this, { writer, ready, parent, number, screen }); }
+  constructor({ writer, ready, parent, number, screen, writers }) { Object.assign(this, { writer, ready, parent, number, screen, writers }); }
 
   // The numbers of the rows that would move off `body` now, with `open` the open pull requests.
   due(issue, body, open) { return this.ready ? this.#rows(issue, body, open).map(row => row.number) : []; }
@@ -262,7 +272,7 @@ class RowMover {
     if (!blocks.length) return null;
     const same = page => page;
     if (!rows.doneWhenNumbers(body).numbered) this.writer.write(issue, same, check, Object.assign(page => this.number(page), { plain: same }));
-    const kept = new RowCopies({ transport: this.writer.transport, repository: this.writer.repository, issue }).keep(blocks);
+    const kept = new RowCopies({ transport: this.writer.transport, repository: this.writer.repository, issue, writers: this.writers }).keep(blocks);
     const { page } = this.writer.write(issue, takeOff(kept), check);
     const off = rows.doneWhenNumbers(page.body).off.filter(row => kept.get(row.number)?.url === row.url);
     return !off.length ? null : { rows: off.map(row => row.number), comments: [...new Set(off.map(row => row.url))] };
@@ -277,7 +287,7 @@ const MOVES_PER_PASS = 3;
 // The moves of one pass. `mover(transport)` gives its RowMover. A move reads the page and the open pull requests again and is safe to run
 // twice, so it keeps no intent: one a crash cut short is planned again from the page. `pageRows` is the pass's reader of rows (rowReader).
 class SweepMoves {
-  constructor({ transport, mover, repository }) { Object.assign(this, { transport, mover, pageRows: rowReader({ request: (...args) => transport.request(...args), repository }) }); }
+  constructor({ transport, mover, repository, writers }) { Object.assign(this, { transport, mover, pageRows: rowReader({ request: (...args) => transport.request(...args), repository, writers }) }); }
 
   // The effects for the open tasks that `takes` lets this pass act on. A pass that did not read every open pull request moves nothing. A page
   // that refuses to be read for a move (`refused`: why) is named and left as it is, and takes no other page's place in the pass.
