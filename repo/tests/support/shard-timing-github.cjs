@@ -21,10 +21,13 @@ const NOW = Date.parse('2026-12-25T12:00:00Z');
 const person = login => ({ __typename: 'User', login });
 const commits = (author = ME, committer = author, totalCount = 1) => ({ totalCount, nodes: [{ commit: { author: { user: { login: author } }, committer: { user: { login: committer } } } }] });
 const files = (first = FILE, totalCount = 1) => ({ totalCount, nodes: [{ path: first }] });
+// What nobody has put on a pull request yet, as GitHub answers it.
+const none = { totalCount: 0 };
+const bare = { labels: none, reviews: none, reviewRequests: none, assignees: none, milestone: null, autoMergeRequest: null };
 // The run's own open pull request in conflict with main; `over` is what a case changes.
 const own = (over = {}) => ({
   number: 41, state: 'OPEN', title: TITLE, body: '', isDraft: false, isCrossRepository: false, mergeable: 'CONFLICTING', baseRefName: 'main',
-  headRefName: `${PREFIX}1234567`, headRefOid: 'b'.repeat(40), createdAt: '2026-12-24T09:00:00Z', lastEditedAt: null, author: person(ME), editor: null, commits: commits(), files: files(), ...over,
+  headRefName: `${PREFIX}1234567`, headRefOid: 'b'.repeat(40), createdAt: '2026-12-24T09:00:00Z', lastEditedAt: null, author: person(ME), editor: null, commits: commits(), files: files(), ...bare, ...over,
 });
 const other = (number, over = {}) => own({ number, title: 'Other work', headRefName: `feature/${number}`, mergeable: 'MERGEABLE', ...over });
 const train = (number, members, over = {}) => other(number, {
@@ -65,7 +68,9 @@ class FakeGitHub {
       const pull = this.pulls.find(entry => entry.number === number) || null;
       const left = this.answers[number];
       if (left && left.length) pull.mergeable = left.length > 1 ? left.shift() : left[0];
-      return say({ data: { repository: { pullRequest: pull } } });
+      // Only what the question names comes back, as on GitHub.
+      const asked = new Set(args.find(arg => arg.startsWith('query=')).match(/\w+/g));
+      return say({ data: { repository: { pullRequest: pull && Object.fromEntries(Object.entries(pull).filter(([field]) => asked.has(field))) } } });
     }
     if (verb === 'pr close') {
       this.writers.push(options.env && options.env.GH_TOKEN);
@@ -120,4 +125,34 @@ const removeRepository = () => { if (shared) fs.rmSync(shared.root, { recursive:
 const onOrigin = (fixture, sha) => git(fixture.repo, ['ls-remote', '--heads', 'origin', `refs/heads/${PREFIX}${sha.slice(0, 7)}*`]).split(/\r?\n/).filter(Boolean).map(line => line.split('refs/heads/')[1]).sort();
 
 
-module.exports = Object.freeze({ FILE, FakeGitHub, ME, PREFIX, TITLE, commits, files, onOrigin, other, own, person, removeRepository, repository, run, train });
+// One break-list case: `runs` runs of the same measured run, on GitHub as `options` describes it (a function
+// gets the branch name). It answers with the exit codes, what was closed and opened, what is open after, this
+// case's branches on GitHub (RUN is its first name), whether this computer kept a worktree, and all that the
+// runs and their closing comments said.
+let cases = 0;
+const acts = (options, { before = () => {}, runs = 1 } = {}) => () => {
+  const headSha = (0xabc0000 + (cases += 1)).toString(16).padEnd(40, '0');
+  const name = `${PREFIX}${headSha.slice(0, 7)}`;
+  before(name);
+  const fixture = repository();
+  const github = new FakeGitHub({ ...(typeof options === 'function' ? options(name) : options), headSha });
+  const all = Array.from({ length: runs }, () => run(github, { fixture }));
+  const kept = git(fixture.repo, ['worktree', 'list']).includes(name) ? 'yes' : 'no';
+  const comments = github.log.filter(([what]) => what === 'close').map(entry => entry[2]).join('\n');
+  return `${all.map(one => one.code).join(',')} did: ${github.did().filter(step => !step.startsWith('push')).join(', ') || 'nothing'}; open: ${github.openTimings().map(pull => pull.headRefName.replace(name, 'RUN')).join(', ') || 'none'}; on GitHub: ${onOrigin(fixture, headSha).map(branch => branch.replace(name, 'RUN')).join(', ') || 'none'}; kept here: ${kept}; ${all.map(one => one.said + one.errors).join('')}${comments}`;
+};
+// main's test config with every test timed, so no refresh is due, for one case.
+const timed = answer => () => {
+  const { upstream } = repository();
+  writeTestConfig(upstream, { durations_seconds: Object.fromEntries(shards.SYSTEMS.map(system => [system, Object.fromEntries(shards.discoverTestFiles(upstream).map(file => [file, 5]))])) });
+  git(upstream, ['commit', '--quiet', '-am', 'timed']);
+  git(upstream, ['push', 'origin', 'HEAD:main']);
+  try { return answer(); } finally {
+    git(upstream, ['revert', '--no-edit', 'HEAD']);
+    git(upstream, ['push', 'origin', 'HEAD:main']);
+  }
+};
+// `change` happens on GitHub at the `nth` time the run gives this command.
+const at = (verb, change, nth = 1) => { let seen = 0; return (called, github) => { if (called === verb && ++seen === nth) change(github); }; };
+
+module.exports = Object.freeze({ FILE, FakeGitHub, ME, PREFIX, TITLE, acts, at, commits, files, onOrigin, other, own, person, removeRepository, repository, run, timed, train });

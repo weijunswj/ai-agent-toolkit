@@ -202,6 +202,21 @@ test('settings: ignores need a reason and a known check; a reasoned ignore hides
   assert.deepEqual(hits(ok, 'scripts.untested'), []);
 });
 
+test('settings: an entry with an unknown key is not used and is named, and every other check still runs', (t) => {
+  const ignore = [{ check: 'scripts.untested', path: 'tools/', reason: 'one-off maintenance helpers, run by hand', upto: 5 }];
+  const dir = fixture({ 'tools/once.sh': '', '.github/workflows/ci.yml': WORKFLOW('echo ok'), '.github/ci-checkup.json': JSON.stringify({ schema: 'ci-checkup/v1', ignore }) });
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+  const result = spawnSync(process.execPath, [SCRIPT, '--repo', dir, '--no-github'], { encoding: 'utf8' });
+  assert.equal(result.status, 0, result.stderr);
+  assert.match(result.stdout, /^GAP {3}settings\.ignore {2}\.github\/ci-checkup\.json: ignore\[0\] has the unknown key "upto", so this entry is not used and hides nothing\. Fix: use only check, path, reason, job, up_to_seconds\.$/m);
+  assert.match(result.stdout, /^\S+ +scripts\.untested {2}tools\/once\.sh/m, 'what it hid shows again');
+  assert.doesNotMatch(result.stdout, /matched nothing/, 'and nobody is told to remove it as unused');
+  // A report on one change names it too, though the change touches no settings.
+  for (const args of [['init', '--quiet'], ['add', '--all'], ['-c', 'user.name=t', '-c', 'user.email=t@example.com', 'commit', '--quiet', '-m', 'x']]) assert.equal(spawnSync('git', args, { cwd: dir }).status, 0);
+  fs.writeFileSync(path.join(dir, 'notes.md'), 'x');
+  assert.deepEqual(checkup.checkup(dir, { github: false, base: 'HEAD' }).items.map((entry) => entry.check), ['settings.ignore']);
+});
+
 test('speed: without GitHub access job times say "not checked"; no budget is a CHECK', () => {
   const dir = fixture({ '.github/workflows/ci.yml': WORKFLOW('pytest'), 'docs/ci-cd/CURRENT_CICD_STATUS.md': STATUS('ci.yml') });
   try {

@@ -26,7 +26,8 @@
 //     "ignore": [ { "check": "scripts.untested", "path": "tools/once.sh", "reason": "..." } ] }
 // Every ignore entry needs a reason; a path ending in "/" covers the whole folder. For speed.shards an
 // entry may name one "job" ("<workflow> / <job>", as the report prints it) and "up_to_seconds", the longest
-// measured time its reason holds for: a slower job shows again.
+// measured time its reason holds for: a slower job shows again. An entry with any other key is not used, and
+// the report names the key.
 
 const childProcess = require('node:child_process');
 const fs = require('node:fs');
@@ -64,6 +65,7 @@ const TEST_PATTERNS = Object.freeze([
 // Enterprise 500); `concurrent_jobs` in the settings file sets the account's own cap.
 const DEFAULT_CONCURRENT_JOBS = 20;
 const MIN_REASON = 12;
+const IGNORE_KEYS = ['check', 'path', 'reason', 'job', 'up_to_seconds'];
 
 const SKIP_DIRS = new Set(['.git', 'node_modules', '.tmp', 'dist', 'build', 'vendor', '.venv', 'venv', '__pycache__', 'target', 'coverage', '.next', '.cache']);
 const SCRIPT_EXT = /\.(cjs|js|mjs|ts|py|sh|ps1)$/;
@@ -111,6 +113,7 @@ const CHECKS = Object.freeze({
   'hygiene.paths': 'a pull request trigger with path filters',
   'hygiene.dependabot': 'no Dependabot entry to keep action pins current',
   'status.doc': 'a CI status document that is missing or does not match the workflows',
+  'settings.ignore': 'an ignore entry with a key this check-up does not know, so it is not used',
 });
 
 class UsageError extends Error {}
@@ -197,7 +200,7 @@ function listFiles(root, tools) {
 
 function loadSettings(root) {
   const text = readText(root, SETTINGS_REL);
-  if (text === null) return { present: false, status_doc: null, budgets: {}, concurrent_jobs: DEFAULT_CONCURRENT_JOBS, ignore: [] };
+  if (text === null) return { present: false, status_doc: null, budgets: {}, concurrent_jobs: DEFAULT_CONCURRENT_JOBS, ignore: [], refused: [] };
   let data;
   try { data = JSON.parse(text); } catch (error) { throw new UsageError(`${SETTINGS_REL} is not valid JSON: ${error.message}`); }
   const errors = [];
@@ -213,9 +216,14 @@ function loadSettings(root) {
   }
   if (data.concurrent_jobs !== undefined && (!Number.isInteger(data.concurrent_jobs) || data.concurrent_jobs <= 0)) errors.push('concurrent_jobs must be a positive whole number');
   const ignore = data.ignore === undefined ? [] : data.ignore;
+  // A key misspelt would widen what an entry hides. Such an entry is set aside and named in the report, and
+  // the rest still runs: refusing the whole file would end every check over one word.
+  const refused = [];
   if (!Array.isArray(ignore)) errors.push('ignore must be a list');
   else ignore.forEach((entry, index) => {
     if (!entry || typeof entry !== 'object') { errors.push(`ignore[${index}] must be an object`); return; }
+    const unknown = Object.keys(entry).filter((key) => !IGNORE_KEYS.includes(key));
+    if (unknown.length) { refused.push({ entry, index, unknown }); return; }
     if (!CHECKS[entry.check]) errors.push(`ignore[${index}].check must be one of ${Object.keys(CHECKS).join(', ')}`);
     if (typeof entry.path !== 'string' || !entry.path.trim()) errors.push(`ignore[${index}].path must be a repository path`);
     if (typeof entry.reason !== 'string' || entry.reason.trim().length < MIN_REASON) errors.push(`ignore[${index}] needs a reason of at least ${MIN_REASON} characters`);
@@ -224,7 +232,7 @@ function loadSettings(root) {
     if (entry.up_to_seconds !== undefined && (!Number.isFinite(entry.up_to_seconds) || entry.up_to_seconds <= 0)) errors.push(`ignore[${index}].up_to_seconds must be a positive number of seconds`);
   });
   if (errors.length) throw new UsageError(`${SETTINGS_REL} refused: ${errors.join('; ')}`);
-  return { present: true, status_doc: data.status_doc ? norm(data.status_doc) : null, budgets: budgets || {}, concurrent_jobs: data.concurrent_jobs || DEFAULT_CONCURRENT_JOBS, ignore };
+  return { present: true, status_doc: data.status_doc ? norm(data.status_doc) : null, budgets: budgets || {}, concurrent_jobs: data.concurrent_jobs || DEFAULT_CONCURRENT_JOBS, ignore: ignore.filter((entry) => !refused.some((one) => one.entry === entry)), refused };
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -1316,6 +1324,8 @@ function changedPaths(root, base, tools) {
 function relevant(entry, changed) {
   const rel = norm(entry.path.replace(/:\d+$/, ''));
   if (!rel) return false;
+  // A refused entry changes what every report shows, whatever the diff touches.
+  if (entry.check === 'settings.ignore') return true;
   return changed.some((file) => under(file, rel) || under(rel, file) || (entry.check === 'status.doc' && file.startsWith('.github/workflows/')));
 }
 
@@ -1360,6 +1370,8 @@ function checkup(root, options = {}) {
   // An entry for one job is still needed while that job runs unsharded, in a week it was quick or its times were not read.
   const jobStays = (rule) => rule.job !== undefined && workflows.some((workflow) => (rule.path.endsWith('/') ? workflow.rel.startsWith(rule.path) : workflow.rel === rule.path)
     && workflow.jobs.some((job) => !job.matrix && [job.id, job.name].some((name) => name && `${rule.job} / `.startsWith(`${workflow.name || path.posix.basename(workflow.rel)} / ${name} / `))));
+  // Added after the ignores, so no entry can hide it.
+  for (const { index, unknown } of settings.refused) items.push(item('GAP', 'settings.ignore', SETTINGS_REL, `ignore[${index}] has the unknown key${unknown.length > 1 ? 's' : ''} ${unknown.map((key) => JSON.stringify(key)).join(', ')}, so this entry is not used and hides nothing`, `use only ${IGNORE_KEYS.join(', ')}`));
   const unusedIgnores = settings.ignore.filter((rule) => !jobStays(rule) && !ignored.some((entry) => ignoredBy(entry, [rule])));
   let changed = null;
   if (opts.base) {
@@ -1376,7 +1388,7 @@ function checkup(root, options = {}) {
 function formatReport(report) {
   const lines = [`CI check-up of ${report.repo}${report.base ? ` (changes since ${report.base}: ${report.changed} paths)` : ''}`];
   for (const note of report.notes) lines.push(`NOTE  ${note}`);
-  for (const area of ['parts', 'tests', 'scripts', 'speed', 'hygiene', 'status']) {
+  for (const area of ['parts', 'tests', 'scripts', 'speed', 'hygiene', 'status', 'settings']) {
     const hits = report.items.filter((entry) => entry.check.startsWith(`${area}.`));
     if (!hits.length) { lines.push(`OK    ${area}`); continue; }
     for (const entry of hits) lines.push(`${entry.level.padEnd(5)} ${entry.check}  ${entry.path ? `${entry.path}: ` : ''}${entry.message}.${entry.fix ? ` Fix: ${entry.fix}.` : ''}`);

@@ -22,7 +22,7 @@ test('a timing pull request that conflicts with main is closed with a plain comm
   assert.deepEqual(github.log.map(entry => entry[0]), ['push', 'close', 'open'], 'the fresh branch is on GitHub before the old one closes, and the old one is closed before the fresh one opens');
   const comment = github.log[1][2];
   assert.match(comment, /^Closed without merging: `\.github\/toolkit-tests\.json` changed on main after this was made, so it can no longer merge\./);
-  assert.match(comment, /A fresh one from current main opens next, from branch `toolkit\/shard-timings-1111111`\. .*Its branch is left in place\.$/);
+  assert.match(comment, /The fresh one from current main is on branch `toolkit\/shard-timings-1111111`\. .*Its branch is left in place\.$/);
   assert.match(said, /Closed #41: it conflicted with main\.\nOpened https:/);
   const [fresh] = github.openTimings();
   assert.match(fresh.body, /^Replaces #41, which could no longer merge\.$/m);

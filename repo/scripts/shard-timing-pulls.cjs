@@ -5,10 +5,11 @@
 //
 // The run replaces only its own pull request, and only once GitHub says it conflicts with main. Own means
 // this run's account opened it from this repository, on the run's branch name, and it still holds the one
-// commit and the one file the run put there, with the title and text the run gave it. Anything else, and
-// one aboard an open merge train, is left alone with its reason. GitHub works out whether a pull request
-// can merge after the first question, so no answer yet is asked again for a while, and still none after
-// that is never read as a conflict.
+// commit and the one file the run put there, with the title and text the run gave it, and nobody put a
+// label, a review or the like on it. Anything else, and one aboard an open merge train, is left alone
+// with its reason. An ordinary comment changes nothing: agents leave one on most of these.
+// GitHub works out whether a pull request can merge after the first question, so no answer yet is asked
+// again for a while, and still none after that is never read as a conflict.
 
 const { mergeTrainMembers } = require('../../skills/github-program-reconciler/scripts/issue-closure.cjs');
 
@@ -18,12 +19,27 @@ const REFRESH_BRANCH_PREFIX = 'toolkit/shard-timings-';
 const REFRESH_BRANCH = /^toolkit\/shard-timings-[0-9a-f]{7}(?:-[1-9][0-9]*)?$/;
 const TITLE = 'Refresh test shard timings';
 const LIST_LIMIT = 1000;
-// The heading of a merge train's body; mergeTrainMembers reads its table, and gives null when it cannot.
-const TRAIN_HEADING = /^## Merge train[ \t]*$/m;
+// A merge train's body has this heading or this table; either one, in any letter case, makes it a train here.
+const TRAIN_BODY = /^ {0,3}#{1,6}[ \t]*merge train[ \t]*$|^[ \t|]*member[ \t]*\|[ \t]*reviewed head[ \t]*\|/im;
+const TRAIN_TABLE = /^\| Member \| Reviewed head \|/;
+const TRAIN_ROW = /^\| #[1-9][0-9]* \| `[0-9a-f]{40}` \|/;
+const TABLE_RULE = /^[\s|:-]+$/;
+// What somebody can put on a pull request: the field, what to say when it is there, and its name.
+const MARKS = [
+  ['labels', 'somebody put a label on it', 'labels'],
+  ['reviews', 'somebody reviewed it', 'reviews'],
+  ['reviewRequests', 'somebody asked for a review of it', 'review requests'],
+  ['assignees', 'somebody is assigned to it', 'assignees'],
+];
+const SETTINGS = [
+  ['milestone', 'somebody put it in a milestone', 'a milestone'],
+  ['autoMergeRequest', 'somebody set it to merge by itself', 'auto-merge on'],
+];
 const MERGE_WAITS = 7;
 const MERGE_WAIT_SECONDS = 15;
 const PULL_QUERY = 'query($owner:String!,$name:String!,$number:Int!){repository(owner:$owner,name:$name){pullRequest(number:$number){'
   + 'number state title isDraft isCrossRepository mergeable baseRefName headRefName headRefOid lastEditedAt author{__typename login} editor{__typename login} '
+  + 'labels(first:1){totalCount} reviews(first:1){totalCount} reviewRequests(first:1){totalCount} assignees(first:1){totalCount} milestone{number} autoMergeRequest{enabledAt} '
   + 'commits(first:1){totalCount nodes{commit{author{user{login}} committer{user{login}}}}} files(first:1){totalCount nodes{path}}}}}';
 
 // GitHub names one App `x` as a bot who opens a pull request and `x[bot]` as a commit's user.
@@ -31,6 +47,19 @@ function loginOf(actor) {
   if (!actor || typeof actor.login !== 'string') return null;
   const login = actor.login.toLowerCase();
   return actor.__typename === 'Bot' && !login.endsWith('[bot]') ? `${login}[bot]` : login;
+}
+
+// The pull requests aboard a merge train, or null when its member table is not read whole: a line the
+// reader leaves out (a short commit, a linked number, cells with no spaces) may be any pull request.
+function trainMembers(body) {
+  const members = mergeTrainMembers(body);
+  let table = false;
+  for (const line of members ? body.split(/\r?\n/) : []) {
+    if (TRAIN_TABLE.test(line)) table = true;
+    else if (!line.trim() || /^ {0,3}#{1,6}\s/.test(line)) table = false;
+    else if (table && !TRAIN_ROW.test(line) && !TABLE_RULE.test(line)) return null;
+  }
+  return members;
 }
 
 class ShardTimingPulls {
@@ -47,7 +76,7 @@ class ShardTimingPulls {
   open() {
     const all = JSON.parse(this.gh(['pr', 'list', '--state', 'open', '--limit', String(LIST_LIMIT), '--json', 'number,headRefName,createdAt,isCrossRepository,body']));
     if (all.length >= LIST_LIMIT) throw new Error(`${LIST_LIMIT} or more pull requests are open, so an open shard timing one could be missed`);
-    const trains = all.filter(pull => !pull.isCrossRepository && TRAIN_HEADING.test(pull.body)).map(pull => ({ number: pull.number, members: mergeTrainMembers(pull.body) }));
+    const trains = all.filter(pull => !pull.isCrossRepository && TRAIN_BODY.test(pull.body)).map(pull => ({ number: pull.number, members: trainMembers(pull.body) }));
     const aboard = (number) => {
       const train = trains.find(entry => entry.members?.includes(number)) || trains.find(entry => !entry.members);
       return train ? (train.members ? `it is aboard merge train #${train.number}` : `the member list of merge train #${train.number} cannot be read, so it may be aboard`) : null;
@@ -86,19 +115,25 @@ class ShardTimingPulls {
     const commit = pull.commits?.nodes?.[0]?.commit;
     if (pull.commits?.totalCount !== 1 || [commit?.author, commit?.committer].some(person => loginOf(person?.user) !== me)) return 'somebody else changed its commits';
     if (pull.files?.totalCount !== 1 || pull.files.nodes?.[0]?.path !== this.file) return `it changes more than ${this.file}`;
+    for (const [field, why, name] of MARKS) if (pull[field]?.totalCount !== 0) return pull[field]?.totalCount > 0 ? why : `GitHub did not say whether it has ${name}`;
+    for (const [field, why, name] of SETTINGS) if (pull[field] !== null) return pull[field] ? why : `GitHub did not say whether it has ${name}`;
     return null;
   }
 
-  // Whether the open refresh pull requests are still exactly `before` (all conflicts, or none at all),
-  // asked again right before anything is published.
-  still(before) {
-    const now = this.open();
-    return now.length === before.length && now.every(pull => {
-      const old = before.find(entry => entry.number === pull.number);
-      if (!old) return false;
-      const { verdict, head } = this.look(pull);
-      return verdict === 'conflict' && head === old.head;
-    });
+  // What is no longer so about the open refresh pull requests, in plain words, or null while they are
+  // still exactly `before` (all conflicts, or none at all). Asked right before every step that publishes,
+  // closes or opens. `closed` are the ones this run closed itself, which a list may still show for a moment.
+  changed(before, closed = []) {
+    const now = this.open().filter(pull => !closed.some(entry => entry.number === pull.number));
+    for (const old of before) {
+      const pull = now.find(entry => entry.number === old.number);
+      if (!pull) return `#${old.number} is no longer open`;
+      const { verdict, head, why } = this.look(pull);
+      if (verdict !== 'conflict') return `#${old.number}: ${why}`;
+      if (head !== old.head) return `#${old.number}: its commit changed`;
+    }
+    const added = now.find(pull => !before.some(entry => entry.number === pull.number));
+    return added ? `#${added.number} opened` : null;
   }
 
   // Whether a branch of this repository ever had a pull request.

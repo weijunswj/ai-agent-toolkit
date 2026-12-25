@@ -285,7 +285,10 @@ function freshBranch(root, run, pulls, replaced) {
 }
 
 // Opens one refresh pull request from current main. `replaced` are the run's own open ones that conflict:
-// they are closed only once the fresh branch is on GitHub, right before the fresh one opens.
+// they are closed only once the fresh branch is on GitHub, right before the fresh one opens. Each is
+// looked at again right before its own close, and once more before the opening: when anything changed, the
+// run stops there. The published branch then stays with no pull request, and the next run that needs one
+// takes the next free name (freshBranch).
 function openPr(root, run, out, { pulls = timingPulls(root), replaced = [] } = {}) {
   const { branch, newest } = freshBranch(root, run, pulls, replaced);
   if (!branch) {
@@ -299,10 +302,24 @@ function openPr(root, run, out, { pulls = timingPulls(root), replaced = [] } = {
     command('git', ['worktree', 'remove', '--force', tree], { cwd: root });
     command('git', ['branch', '-D', branch], { cwd: root });
   };
-  const moved = () => {
-    if (pulls.still(replaced)) return false;
-    out.write('The open shard timing pull requests changed while this run worked, so it changed nothing; the next run looks again.\n');
-    drop();
+  const closed = [];
+  // Whether the open ones changed since this run read them; it says what changed.
+  const moved = ({ published = false } = {}) => {
+    const what = pulls.changed(replaced.filter(pull => !closed.includes(pull)), closed);
+    if (!what) return false;
+    const stopped = closed.length ? 'closed and opened no more' : published ? 'closed and opened nothing' : 'changed nothing';
+    out.write(`The open shard timing pull requests changed while this run worked, so it ${stopped}; the next run looks again. What changed: ${what}.\n`);
+    if (published) out.write(`Branch ${branch} is on GitHub without a pull request. It stays, and a later run uses the next free name.\n`);
+    return true;
+  };
+  // Closes each one, looked at again right before; false when one of them changed.
+  const closeEach = (next, state) => {
+    for (const pull of replaced) {
+      if (moved(state)) return false;
+      pulls.close(pull.number, next);
+      closed.push(pull);
+      out.write(`Closed #${pull.number}: it conflicted with ${BRANCH}.\n`);
+    }
     return true;
   };
   try {
@@ -315,12 +332,8 @@ function openPr(root, run, out, { pulls = timingPulls(root), replaced = [] } = {
     const plan = planRefresh(shards.loadManifest(tree), discovered, timingsFromSummaries(downloadSummaries(root, run.databaseId), discovered));
     for (const finding of plan.findings) out.write(`- ${finding}\n`);
     if (!plan.refresh) {
-      if (replaced.length && moved()) return 0;
       drop();
-      for (const { number } of replaced) {
-        pulls.close(number, `No fresh one opens, because the shards on current ${BRANCH} need no refresh now.`);
-        out.write(`Closed #${number}: it conflicted with ${BRANCH}.\n`);
-      }
+      if (!closeEach(`No fresh one opens, because the shards on current ${BRANCH} need no refresh now.`)) return 0;
       out.write(`No refresh trigger crossed on origin/${BRANCH}; no pull request.\n`);
       return 0;
     }
@@ -331,14 +344,16 @@ function openPr(root, run, out, { pulls = timingPulls(root), replaced = [] } = {
     const publish = { cwd: tree, ...(env ? { env } : {}) };
     const group = remoteGroupRefusal(command('git', SETTING_NAMES, publish).split(/\r?\n/));
     if (group) throw new Error(`${group.stopped} Next: ${group.next}`);
-    if (moved()) return 0;
+    if (moved()) {
+      drop();
+      return 0;
+    }
     command('git', ['push', '--quiet', '-u', 'origin', branch], publish);
-    const closed = [];
     try {
-      for (const pull of replaced) {
-        pulls.close(pull.number, `A fresh one from current ${BRANCH} opens next, from branch \`${branch}\`.`);
-        closed.push(pull);
-        out.write(`Closed #${pull.number}: it conflicted with ${BRANCH}.\n`);
+      const published = { published: true };
+      if (!closeEach(`The fresh one from current ${BRANCH} is on branch \`${branch}\`.`, published) || moved(published)) {
+        drop();
+        return 0;
       }
       const url = command('gh', ['pr', 'create', '--base', BRANCH, '--head', branch, '--title', TITLE, '--body', prBody(run, plan, replaced)], publish).trim();
       out.write(`Opened ${url}\n`);
