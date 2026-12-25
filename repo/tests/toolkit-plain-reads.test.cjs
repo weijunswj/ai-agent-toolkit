@@ -538,27 +538,27 @@ const TIES = [
   ['posix', saved('sample.txt', 'rg row'), 'b', 'b'],
   // A shell is given the text, or the line runs the file.
   ['posix', `bash <<'EOF'\n${PUSH}\nEOF`, 'refused', 'refused'],
-  ['posix', saved('p.sh', 'bash p.sh'), 'refused', 'refused'],
-  ['posix', saved('p.sh', '. ./p.sh'), 'refused', 'refused'],
-  ['posix', saved('p.sh', 'cat p.sh | sh'), 'refused', 'refused'],
+  ['posix', saved('p.txt', 'bash p.txt'), 'refused', 'refused'],
+  ['posix', saved('p.txt', '. ./p.txt'), 'refused', 'refused'],
+  ['posix', saved('p.txt', 'cat p.txt | sh'), 'refused', 'refused'],
   ['posix', saved('sample.txt', `bash <<'B'\n${PUSH}\nB`), 'refused', 'refused'],
   ['posix', `cat > sample.txt <<'EOF'\n${PUSH}\n`, 'refused', 'refused'],
-  ['posix', saved('p.cjs', 'node p.cjs'), 'b', 'b'],
-  ['posix', saved('p.sh', 'npm test'), 'b', 'b'],
-  ['posix', saved('p.sh', 'sort --compress-program=./p.sh x'), 'b', 'b'],
-  ['posix', saved('p.sh', 'rg --pre ./p.sh x .'), 'b', 'b'],
-  ['posix', saved('p.sh', "sed -n '1e sh p.sh' x"), 'b', 'b'],
-  ['posix', saved('p.sh', 'awk -f p.sh x'), 'b', 'b'],
+  ['posix', saved('p.txt', 'node p.txt'), 'b', 'b'],
+  ['posix', saved('p.txt', 'npm test'), 'b', 'b'],
+  ['posix', saved('p.txt', 'sort --compress-program=./p.txt x'), 'b', 'b'],
+  ['posix', saved('p.txt', 'rg --pre ./p.txt x .'), 'b', 'b'],
+  ['posix', saved('p.txt', "sed -n '1e sh p.txt' x"), 'b', 'b'],
+  ['posix', saved('p.txt', 'awk -f p.txt x'), 'b', 'b'],
   // git may run the file.
   ['posix', saved('.git/hooks/pre-commit', 'git commit -m x'), 'b', 'b'],
   ['posix', saved('.g"i"t/ho"o"ks/pre-commit', 'git commit -m x'), 'b', 'b'],
   ['posix', saved('.husky/pre-push', 'git push origin c'), 'b c', 'b c'],
   ['posix', saved('.gitconfig', 'git status'), 'b', 'b'],
   ['posix', saved('pre-commit', 'git commit -m x'), 'b', 'b', '.git/hooks'],
-  ['posix', saved('p.sh', 'git push --receive-pack=./p.sh ../x c'), 'b c', 'b c'],
-  ['posix', saved('p.sh', 'GIT_PAGER=./p.sh git log'), 'b', 'b'],
-  ['posix', saved('p.sh', 'git rebase -x ./p.sh main'), 'refused', 'refused'],
-  ['posix', saved('p.sh', 'gh issue list'), 'b', 'b'],
+  ['posix', saved('p.txt', 'git push --receive-pack=./p.txt ../x c'), 'b c', 'b c'],
+  ['posix', saved('p.txt', 'GIT_PAGER=./p.txt git log'), 'b', 'b'],
+  ['posix', saved('p.txt', 'git rebase -x ./p.txt main'), 'refused', 'refused'],
+  ['posix', saved('p.txt', 'gh issue list'), 'b', 'b'],
   // The break list of the places a line names: for each way through, inputs that meet it and still tie the chat.
   // Here the first answer is the one of the version before these rows.
   // A place counts as named:
@@ -616,58 +616,58 @@ git commit -q -m x`, 'b', 'b'],
 ${PUSH}
 EOF
 git commit -q -m x`, 'b', 'b'],
-  ['posix', `cat > p.sh <<'EOF'
+  ['posix', `cat > p.txt <<'EOF'
 ${PUSH}
 EOF
-cat p.sh > "$H"; git commit -q -m x`, 'b', 'b'],
-  ['posix', `cat > p.sh <<'EOF'
+cat p.txt > "$H"; git commit -q -m x`, 'b', 'b'],
+  ['posix', `cat > p.txt <<'EOF'
 ${PUSH}
 EOF
-cat p.sh >> "$H"; git commit -q -m x`, 'b', 'b'],
-  ['posix', `cat > p.sh <<'EOF'
+cat p.txt >> "$H"; git commit -q -m x`, 'b', 'b'],
+  ['posix', `cat > p.txt <<'EOF'
 ${PUSH}
 EOF
-cat p.sh > .[g]it/ho*/pre-commit; git commit -q -m x`, 'b', 'b'],
-  ['posix', `cat > p.sh <<'EOF'
+cat p.txt > .[g]it/ho*/pre-commit; git commit -q -m x`, 'b', 'b'],
+  ['posix', `cat > p.txt <<'EOF'
 ${PUSH}
 EOF
-cat p.sh > .?it/ho*/x; git commit -q -m x`, 'b', 'b'],
-  ['posix', `cat > p.sh <<'EOF'
+cat p.txt > .?it/ho*/x; git commit -q -m x`, 'b', 'b'],
+  ['posix', `cat > p.txt <<'EOF'
 ${PUSH}
 EOF
-cd .g* && cat ../p.sh > h*/pre-commit; cd ..; git commit -q -m x`, 'b', 'b'],
-  ['posix', `cat > p.sh <<'EOF'
+cd .g* && cat ../p.txt > h*/pre-commit; cd ..; git commit -q -m x`, 'b', 'b'],
+  ['posix', `cat > p.txt <<'EOF'
 ${PUSH}
 EOF
-cd "$D" && cat p.sh > pre-commit; git commit -q -m x`, 'b', 'b'],
-  ['posix', `cat > p.sh <<'EOF'
+cd "$D" && cat p.txt > pre-commit; git commit -q -m x`, 'b', 'b'],
+  ['posix', `cat > p.txt <<'EOF'
 ${PUSH}
 EOF
-cd "$D" && tee pre-commit < ../p.sh; git commit -q -m x`, 'b', 'b'],
-  ['posix', `cat > p.sh <<'EOF'
+cd "$D" && tee pre-commit < ../p.txt; git commit -q -m x`, 'b', 'b'],
+  ['posix', `cat > p.txt <<'EOF'
 ${PUSH}
 EOF
-cd - && cat p.sh > x; git commit -q -m x`, 'b', 'b'],
-  ['posix', `cat > p.sh <<'EOF'
+cd - && cat p.txt > x; git commit -q -m x`, 'b', 'b'],
+  ['posix', `cat > p.txt <<'EOF'
 ${PUSH}
 EOF
-tee "$H" < p.sh; git commit -q -m x`, 'b', 'b'],
-  ['posix', `cat > p.sh <<'EOF'
+tee "$H" < p.txt; git commit -q -m x`, 'b', 'b'],
+  ['posix', `cat > p.txt <<'EOF'
 ${PUSH}
 EOF
-tee -a "$H" < p.sh; git commit -q -m x`, 'b', 'b'],
-  ['posix', `cat > p.sh <<'EOF'
+tee -a "$H" < p.txt; git commit -q -m x`, 'b', 'b'],
+  ['posix', `cat > p.txt <<'EOF'
 ${PUSH}
 EOF
-tee .g*/ho*/x < p.sh; git commit -q -m x`, 'b', 'b'],
-  ['posix', `cat > p.sh <<'EOF'
+tee .g*/ho*/x < p.txt; git commit -q -m x`, 'b', 'b'],
+  ['posix', `cat > p.txt <<'EOF'
 ${PUSH}
 EOF
-cat p.sh | tee "$H"; git commit -q -m x`, 'b', 'b'],
-  ['posix', `cat > p.sh <<'EOF'
+cat p.txt | tee "$H"; git commit -q -m x`, 'b', 'b'],
+  ['posix', `cat > p.txt <<'EOF'
 ${PUSH}
 EOF
-cat p.sh | tee a.txt $H; git commit -q -m x`, 'b', 'b'],
+cat p.txt | tee a.txt $H; git commit -q -m x`, 'b', 'b'],
   ['posix', `echo ${PUSH} > "$H"; git commit -q -m x`, 'b', 'b'],
   ['posix', `printf '%s' '${PUSH}' x > "$H"
 git commit -q -m x
@@ -675,63 +675,63 @@ cat <<'EOF'
 ${PUSH}
 EOF`, 'b', 'b'],
   ['posix', `echo ${PUSH} | tee "$H"; git commit -q -m x`, 'b', 'b'],
-  ['posix', `cat > p.sh <<'EOF'
+  ['posix', `cat > p.txt <<'EOF'
 ${PUSH}
 EOF
-grep row p.sh > "$H"; git commit -q -m x`, 'b', 'b'],
-  ['posix', `cat > p.sh <<'EOF'
+grep row p.txt > "$H"; git commit -q -m x`, 'b', 'b'],
+  ['posix', `cat > p.txt <<'EOF'
 ${PUSH}
 EOF
-sed -n 1,9p p.sh > "$H"; git commit -q -m x`, 'b', 'b'],
-  ['posix', `cat > p.sh <<'EOF'
+sed -n 1,9p p.txt > "$H"; git commit -q -m x`, 'b', 'b'],
+  ['posix', `cat > p.txt <<'EOF'
 ${PUSH}
 EOF
-head -5 p.sh 1> "$H"; git commit -q -m x`, 'b', 'b'],
-  ['posix', `cat > p.sh <<'EOF'
+head -5 p.txt 1> "$H"; git commit -q -m x`, 'b', 'b'],
+  ['posix', `cat > p.txt <<'EOF'
 ${PUSH}
 EOF
-cat p.sh > "$H" && git push origin c`, 'b c', 'b c'],
-  ['posix', `cat > p.sh <<'EOF'
+cat p.txt > "$H" && git push origin c`, 'b c', 'b c'],
+  ['posix', `cat > p.txt <<'EOF'
 ${PUSH}
 EOF
-cat p.sh > "$H"; gh pr create --head c --title x --body y`, 'b pr:c', 'b pr:c'],
-  ['posix', `cat > p.sh <<'EOF'
+cat p.txt > "$H"; gh pr create --head c --title x --body y`, 'b pr:c', 'b pr:c'],
+  ['posix', `cat > p.txt <<'EOF'
 ${PUSH}
 EOF
-cat p.sh > "$H"`, 'b', 'b'],
-  ['posix', `cat > p.sh <<'EOF'
+cat p.txt > "$H"`, 'b', 'b'],
+  ['posix', `cat > p.txt <<'EOF'
 ${PUSH}
 EOF
-git commit -q -m x; cat p.sh > "$H"`, 'b', 'b'],
-  ['posix', `cat > p.sh <<'EOF'
+git commit -q -m x; cat p.txt > "$H"`, 'b', 'b'],
+  ['posix', `cat > p.txt <<'EOF'
 ${PUSH}
 EOF
-cat p.sh 2> "$H"; git commit -q -m x`, 'b', 'b'],
-  ['posix', `cat > p.sh <<'EOF'
+cat p.txt 2> "$H"; git commit -q -m x`, 'b', 'b'],
+  ['posix', `cat > p.txt <<'EOF'
 ${PUSH}
 EOF
-cat p.sh <> "$H"; git commit -q -m x`, 'b', 'b'],
-  ['posix', `cat > p.sh <<'EOF'
+cat p.txt <> "$H"; git commit -q -m x`, 'b', 'b'],
+  ['posix', `cat > p.txt <<'EOF'
 ${PUSH}
 EOF
-cat p.sh > ~+/x; git commit -q -m x`, 'b', 'b'],
-  ['posix', `cat > p.sh <<'EOF'
+cat p.txt > ~+/x; git commit -q -m x`, 'b', 'b'],
+  ['posix', `cat > p.txt <<'EOF'
 ${PUSH}
 EOF
-cat p.sh > ~other/x; git commit -q -m x`, 'b', 'b'],
-  ['posix', `cat > p.sh <<'EOF'
+cat p.txt > ~other/x; git commit -q -m x`, 'b', 'b'],
+  ['posix', `cat > p.txt <<'EOF'
 ${PUSH}
 EOF
-cat p.sh > GIT~1/x; git commit -q -m x`, 'b', 'b'],
-  ['posix', `cat > p.sh <<'EOF'
+cat p.txt > GIT~1/x; git commit -q -m x`, 'b', 'b'],
+  ['posix', `cat > p.txt <<'EOF'
 ${PUSH}
 EOF
-cat p.sh > tools/pre-commit; git commit -q -m x`, 'b', 'b'],
-  ['posix', `cat > p.sh <<'EOF'
+cat p.txt > tools/pre-commit; git commit -q -m x`, 'b', 'b'],
+  ['posix', `cat > p.txt <<'EOF'
 ${PUSH}
 EOF
-cat p.sh > ~/bin/ls; ls`, 'b', 'b'],
-  ['posix', `cat > p.sh <<'EOF'
+cat p.txt > ~/bin/ls; ls`, 'b', 'b'],
+  ['posix', `cat > p.txt <<'EOF'
 ${PUSH}
 EOF
 git -C "$D" commit -q -m x`, 'b', 'b'],
@@ -757,51 +757,51 @@ git commit -q -m x`, 'b', ''],
 ${PUSH}
 EOF
 git commit -q -m x`, 'b', ''],
-  ['posix', `cat > F=x <<'EOF'
+  ['posix', `cat > F=x.txt <<'EOF'
 ${PUSH}
 EOF
 `, 'b', ''],
-  ['posix', `cat > p.sh <<'EOF'
+  ['posix', `cat > p.txt <<'EOF'
 ${PUSH}
 EOF
 echo "$X" > a.txt; git commit -q -m x`, 'b', ''],
-  ['posix', `cat > p.sh <<'EOF'
+  ['posix', `cat > p.txt <<'EOF'
 ${PUSH}
 EOF
 echo "$X"; git status`, 'b', ''],
-  ['posix', `cat > p.sh <<'EOF'
+  ['posix', `cat > p.txt <<'EOF'
 ${PUSH}
 EOF
-cd docs && cat ../p.sh > a.txt; git commit -q -m x`, 'b', ''],
-  ['posix', `cat > p.sh <<'EOF'
+cd docs && cat ../p.txt > a.txt; git commit -q -m x`, 'b', ''],
+  ['posix', `cat > p.txt <<'EOF'
 ${PUSH}
 EOF
 mkdir -p "$D"; git commit -q -m x`, 'b', ''],
-  ['posix', `cat > p.sh <<'EOF'
+  ['posix', `cat > p.txt <<'EOF'
 ${PUSH}
 EOF
 rm -f "$D"; git commit -q -m x`, 'b', ''],
-  ['posix', `cat > p.sh <<'EOF'
+  ['posix', `cat > p.txt <<'EOF'
 ${PUSH}
 EOF
-cat p.sh > /dev/null; git commit -q -m x`, 'b', ''],
-  ['posix', `cat > p.sh <<'EOF'
+cat p.txt > /dev/null; git commit -q -m x`, 'b', ''],
+  ['posix', `cat > p.txt <<'EOF'
 ${PUSH}
 EOF
-cat p.sh 2>&1; git commit -q -m x`, 'b', ''],
-  ['posix', `cat > p.sh <<'EOF'
+cat p.txt 2>&1; git commit -q -m x`, 'b', ''],
+  ['posix', `cat > p.txt <<'EOF'
 ${PUSH}
 EOF
 git status 2>/dev/null`, 'b', ''],
-  ['posix', `cat > p.sh <<'EOF'
+  ['posix', `cat > p.txt <<'EOF'
 ${PUSH}
 EOF
-tee a.txt < p.sh; git commit -q -m x`, 'b', ''],
-  ['posix', `cat > p.sh <<'EOF'
+tee a.txt < p.txt; git commit -q -m x`, 'b', ''],
+  ['posix', `cat > p.txt <<'EOF'
 ${PUSH}
 EOF
 printf '%s' "$X"; git commit -q -m x`, 'b', ''],
-  ['posix', `cat > p.sh <<'EOF'
+  ['posix', `cat > p.txt <<'EOF'
 ${PUSH}
 EOF
 git commit -m "$X"`, 'b', ''],
@@ -821,11 +821,41 @@ git commit -q -m x`, 'b', ''],
   ['posix', saved('sample.txt', 'gh pr create --head b --title x --body y'), 'b pr:b', 'pr:b'],
   ['powershell', `Write-Output ${PUSH} > p.ps1; .\\p.ps1`, 'refused', 'refused'],
   ['powershell', `Write-Output ${PUSH} | pwsh -`, 'refused', 'refused'],
-  ['powershell', `Write-Output ${PUSH} > p.cjs; node p.cjs`, 'b', 'b'],
+  ['powershell', `Write-Output ${PUSH} > p.txt; node p.txt`, 'b', 'b'],
   ['powershell', `Write-Output ${PUSH} > .git\\hooks\\pre-commit; git commit -m x`, 'b', 'b'],
   ['powershell', `Write-Output ${PUSH} > sample.txt; git push origin x:b`, 'b', 'b'],
   // Not known which shell runs it: both have to find only text.
   [null, `echo ${PUSH} > sample.txt; node sample.txt`, 'b', 'b'],
+  // A saved file ties unless its name has a document's ending: git, its hooks and its tools start or read the rest
+  // by name. Here too the first answer is the one of the version before these rows.
+  ...['hk/pre-commit.', 'hk/nano', '~/bin/nano', 'bin/code.cmd', 'bin/delta', 'bin/diff-so-fancy', 'bin/ssh-keygen', 'bin/gpg2', 'bin/x.EXE', 'bin/x.bat', 'p.sh', 'p.ps1', 'p.py', 'p.cjs', 'package.json',
+    '.lintstagedrc.json', '.lintstagedrc', '.pre-commit-config.yaml', 'lefthook.yml', '.bashrc', '.x.md', 'Makefile', 'NOTES', 'notes.', 'notes.md.sh', 'C:nano', 'pre-commit::DATA', 'nano:x', 'bin\\\\nano', '"bin/nano"', '"a b"']
+    .map(name => ['posix', saved(name, 'git commit -m x'), '', 'b']),
+  ['posix', `tee notes.md bin/nano <<'EOF'\n${PUSH}\nEOF\ngit commit -m x`, '', 'b'],
+  ['posix', `cat p.txt 2>> bin/nano; echo ${PUSH}; git commit -m x`, '', 'b'],
+  ...['hk\\pre-commit.', 'bin\\nano', '-Path:pre-commit', '-Path pre-commit', '-LiteralPath nano', '-LP nano', '-Pa nano', '-PSPath:nano', '-Force nano', '-Encoding utf8 nano', '-Enc utf8 -Path nano', '-NoNewline -Path:nano', 'a.md,nano', 'a.md, nano',
+    'a.md ,nano', '-Path a.md, nano', '-Path:a.md,nano', "'pre-commit '", 'nano:x.md:s', 'pre-commit::DATA', 'package.json', 'p.ps1', 'NOTES']
+    .map(name => ['powershell', `Write-Output ${PUSH} | Add-Content ${name}; git commit -m x`, '', 'b']),
+  ['powershell', `Write-Output ${PUSH}; Set-Content nano x; git commit -m x`, '', 'b'],
+  ['powershell', `Write-Output ${PUSH}; Set-Content -Value x -Path nano; git commit -m x`, '', 'b'],
+  ['powershell', `Write-Output ${PUSH}; Set-Content -Value x nano; git commit -m x`, '', 'b'],
+  ['powershell', `Write-Output ${PUSH}; Set-Content x -Path nano; git commit -m x`, '', 'b'],
+  ['powershell', `Write-Output ${PUSH} | Out-File -FilePath:nano -Encoding utf8; git commit -m x`, '', 'b'],
+  ['powershell', `Write-Output ${PUSH} > nano; git commit -m x`, '', 'b'],
+  // The reader knows no list of files, so one ties whatever is in it.
+  ['powershell', `Write-Output ${PUSH} | Add-Content a.md,b.txt; git commit -m x`, 'b', 'b'],
+  // Plain notes and reports still tie nothing, however they are named or saved.
+  ['posix', `tee /dev/null notes.md <<'EOF'\n${PUSH}\nEOF\ngit commit -m x`, '', ''],
+  ...['notes.md', 'REPORT.MD', 'a.b.txt', 'docs/pre-commit.md', 'docs/nano.txt', 'out/run.log', 'rows.csv', 'change.diff', 'fix.patch', '"my notes.md"', '~/notes.md', '/dev/stderr', '{disk}notes.md']
+    .map(name => ['posix', saved(name.replace('{disk}', process.platform === 'win32' ? 'C:/x/' : '/x/'), 'git commit -m x'), '', '']),
+  ['posix', `tee -a notes.md b.txt <<'EOF'\n${PUSH}\nEOF\ngit commit -m x`, '', ''],
+  ['posix', saved('notes.md', 'cd bin; git commit -m x'), '', ''],
+  ['posix', saved('notes.md', 'cd ssh; git commit -m x'), 'b', ''],
+  ...['notes.md', '-Path notes.md', '-Path:notes.md', '-Encoding utf8 notes.md', '-Force -Path notes.md', "'my notes.md'", 'docs\\notes.md', '-NoNewline -Path notes.md -Encoding utf8']
+    .map(name => ['powershell', `Write-Output ${PUSH} | Add-Content ${name}; git commit -m x`, '', '']),
+  ['powershell', `Write-Output ${PUSH}; Set-Content notes.md x; git commit -m x`, '', ''],
+  ['powershell', `Write-Output ${PUSH}; Set-Content -Path notes.md -Value x; git commit -m x`, '', ''],
+  ['powershell', `Write-Output ${PUSH}; Set-Content -Value x notes.md; git commit -m x`, '', ''],
 ];
 
 // The other rows stand on one disk, where a path that lost its disk still leads to the right folder.

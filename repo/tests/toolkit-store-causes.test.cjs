@@ -15,7 +15,7 @@ const move = (w, from, to) => w.act(['move', '--from', from, '--to', to, '--mess
 const merge = (w, branch) => w.act(['merge-branch', '--branch', branch, '--message', 'm']);
 const AGAIN = 'fix what Git names, then run the same store command again.';
 // Git's own answer for one step, as the store command reads it.
-const answers = (step, stderr, extra = {}) => ([name, ...rest]) => (name === step && !rest.includes('--abort') ? { status: 128, stdout: '', stderr, ...extra } : undefined);
+const answers = (step, stderr, extra = {}) => ([name]) => (name === step ? { status: 128, stdout: '', stderr, ...extra } : undefined);
 
 function branchWith(w, name) {
   git(w.other, 'fetch', '--quiet', 'origin');
@@ -34,7 +34,7 @@ test('a commit that cannot be signed says so, leaves no half-done merge, and the
   for (const [label, act, file] of steps) {
     fs.writeFileSync(config, '[commit]\n\tgpgsign = true\n[gpg]\n\tprogram = no-such-program-here\n');
     const run = act();
-    stopped(run, /^the commit failed, so nothing was pushed: Git said: error: .*no-such-program-here.*; error: gpg failed to sign the data; fatal: failed to write commit object\.$/, label);
+    stopped(run, /^the commit failed, so nothing was pushed: Git said: error: .*no-such-program-here.*; error: gpg failed to sign the data(?:; fatal: failed to write commit object)?\.$/, label);
     assert.equal(run.result.next, AGAIN, label);
     assert.ok(!merging(w), `${label}: no half-done merge is left`);
     assert.ok(!w.remoteHas(file), label);
@@ -45,16 +45,17 @@ test('a commit that cannot be signed says so, leaves no half-done merge, and the
   settled(w);
 });
 
-test('BREAKS: a merge that is stopped before its commit is undone, or the line says that it is still there', t => {
+test('BREAKS: a branch merge that stops before its commit leaves the checkout as it was', t => {
   const w = world(t);
   branchWith(w, 'side');
-  const signing = 'error: gpg failed to sign the data:\nfatal: failed to write commit object\n';
   const head = git(w.dir, 'rev-parse', 'HEAD');
+  const late = { status: null, error: { code: 'ETIMEDOUT' } };
   const rows = [
-    ['a commit that ran out of time', answers('commit', '', { status: null, error: { code: 'ETIMEDOUT' } }), /^git commit ran out of time \(a busy computer\), so this step was not finished\.$/, /^run the same store command again\.$/],
-    ['another Git program at work', answers('commit', 'fatal: Unable to create \'/x/.git/index.lock\': File exists.\n'), /^another Git program is working in the store checkout/, /index\.lock there first\.$/],
-    ['a commit Git gives no reason for', answers('commit', ''), /^the commit failed, so nothing was pushed: Git gave no reason\.$/, /^fix what Git names/],
-    ['a staged change that cannot be read', args => (args[0] === 'diff' && args.includes('--cached') && args.includes('--raw') ? { status: 128, stdout: '', stderr: 'broken' } : undefined), /^the staged change could not be read\.$/, /^retry\.$/],
+    ['a commit that ran out of time', answers('commit-tree', '', late), /^the commit failed, so nothing was pushed: Git ran out of time on this computer\.$/, /^run the same store command again/],
+    ['a commit Git gives no reason for', answers('commit-tree', ''), /^the commit failed, so nothing was pushed: Git gave no reason\.$/, /^fix what Git names/],
+    ['a merged change that cannot be read', answers('diff-tree', 'broken'), /^the merged change could not be read\.$/, /^retry\.$/],
+    ['another Git program at work', args => (args.includes('--ff-only') ? { status: 128, stdout: '', stderr: 'fatal: Unable to create \'/x/.git/index.lock\': File exists.\n' } : undefined), /^another Git program is working in the store checkout/, /index\.lock there first\.$/],
+    ['a Git that is too old', answers('merge-tree', 'usage: git merge-tree\n', { status: 129 }), /^merging side failed, and nothing was merged: this Git is too old for it\.$/, /^install Git 2\.38 or newer, then run the same store command again\.$/],
   ];
   for (const [label, answer, said, next] of rows) {
     w.hooks.onCall = answer;
@@ -66,20 +67,7 @@ test('BREAKS: a merge that is stopped before its commit is undone, or the line s
     assert.equal(git(w.dir, 'rev-parse', 'HEAD'), head, label);
     assert.equal(git(w.dir, 'status', '--porcelain'), '', label);
   }
-  // The merge cannot be cancelled either.
-  w.hooks.onCall = args => (args.includes('--abort') ? { status: 128, stdout: '', stderr: 'fatal: no\n' } : answers('commit', signing)(args));
-  const kept = merge(w, 'side');
-  w.hooks.onCall = null;
-  stopped(kept, /^the commit failed, so nothing was pushed: Git said: .* The half-done merge could not be cancelled\.$/, 'not cancelled');
-  assert.equal(kept.result.next, `run sync, which cancels it, and then: ${AGAIN}`);
-  assert.ok(merging(w));
-  done(w.act(['sync']), 'sync');
-  // The commit was made, and only the word of it came late: nothing is undone, and the next run sends it.
-  let late = true;
-  w.hooks.onCall = args => { if (args[0] !== 'commit' || !late) return undefined; late = false; git(w.dir, 'commit', '--quiet', '--no-edit', '-m', 'm'); return { status: null, stdout: '', stderr: '', error: { code: 'ETIMEDOUT' } }; };
-  stopped(merge(w, 'side'), /ran out of time/, 'a late commit');
-  w.hooks.onCall = null;
-  done(merge(w, 'side'), 'the late commit is sent');
+  done(merge(w, 'side'), 'with nothing in the way');
   assert.ok(w.remoteHas('archives/side.md'));
   settled(w);
 });
@@ -143,10 +131,29 @@ test('BREAKS: Git\'s words are shown without a secret, an address or the checkou
     ['a mail address with no full host', 'fatal: unable to auto-detect email address (got \'someone@desk.(none)\')\n', 'someone@'],
     ['the signer\'s mail address', 'error: gpg failed to sign the data:\ngpg: skipped "A Person <someone@desk.example>": No secret key\nfatal: failed to write commit object\n', 'someone@'],
     ['the checkout\'s own path', 'fatal: C:/work/store/a is broken\n', 'C:/work'],
+    // Any address, whatever its letters and digits are and wherever Git puts it.
+    ...['someone@24mail.example', 'someone@192.0.2.7', 'someone@[192.0.2.7]', 'someone@p\u00f6st.example', 'someone@\u4f8b\u3048.example', 's\u00f6meone@desk.example', 'some.one+tag@24mail.example', 'someone@laptop', 'someone%40desk.example',
+      'some_one@xn--pst-sna.example', '"some one"@desk.example', 'someone@2x.example', 'someone@18.2.example', 'mailto:someone@24mail.example', 'SOMEONE@24MAIL.EXAMPLE', 'someone@24mail.example:22']
+      .flatMap(address => [`fatal: no name was given (got '${address}')\n`, `error: gpg failed:\ngpg: skipped "A Person <${address}>": No secret key\nfatal: failed\n`, `fatal: ${address}: Permission denied (publickey).\n`]
+        .map(err => ['an address', err, /some|s\u00f6me/i])),
   ];
-  for (const [label, err, hidden] of rows) assert.ok(!said(err, 'C:\\work\\store').includes(hidden), `${label}: ${said(err, 'C:\\work\\store')}`);
+  for (const [label, err, hidden] of rows) assert.equal(said(err, 'C:\\work\\store').search(hidden), -1, `${label}: ${said(err, 'C:\\work\\store')}`);
   // What is no secret stays: the reason itself, a file name with an @ in it, and each reason once.
   assert.equal(said('fatal: renaming \'archives/@scope/logo@2x.md\' failed: Permission denied\n'), 'fatal: renaming \'archives/@scope/logo@2x.md\' failed: Permission denied');
+  for (const kept of ['a/logo@2x.png', 'a/@scope/x.md', '@scope/x.md', 'a/react@18.2.0.md', 'a/node@18/out.md', 'a/tool@v1.2.test', 'HEAD@{1}', 'main@{upstream}', '@{u}', 'a @ b']) assert.equal(said(`fatal: '${kept}' is broken\n`), `fatal: '${kept}' is broken`);
+  // A long path loses its middle, never the cause, which Git gives in front of it or behind it.
+  const long = `archives/${'a-long-name/'.repeat(30)}x.md`;
+  const causes = [
+    [`error: open("${long}"): Filename too long\n`, /^error: open\("archives.* \.\.\. .*x\.md"\): Filename too long$/],
+    [`fatal: renaming '${long}' failed: Permission denied\n`, /: Permission denied$|failed: Permission denied$/],
+    [`fatal: could not rename '${long}' to '${long}': Filename too long\n`, /^fatal: could not rename .*: Filename too long$/],
+    [`fatal: destination exists, source=${long}, destination=${long}\n`, /^fatal: destination exists, source=/],
+    [`error: The following untracked working tree files would be overwritten by merge:\n\t${long}\n\t${long}\nAborting\n`, /^error: The following untracked working tree files would be overwritten by merge: archives/],
+    [`error: open("${long}"): Filename too long\nerror: unable to index file '${long}'\nfatal: adding files failed\n`, /: Filename too long; error: unable to index file .*; fatal: adding files failed$/],
+  ];
+  for (const [err, cause] of causes) { assert.match(said(err), cause); for (const reason of said(err).split('; ')) assert.ok(reason.length <= 205, reason); }
+  assert.equal(said(`fatal: ${'x'.repeat(193)}\n`), `fatal: ${'x'.repeat(193)}`, 'a reason that just fits is whole');
+  assert.ok(!said(`fatal: ${long} ${PLANTED} ${long}\n`).includes(PLANTED.slice(0, 8)), 'the scan reads the whole line');
   assert.equal(said('error: a:\nerror: a:\nhint: words\nfatal: b.\n'), 'error: a; fatal: b');
   assert.equal(said('error: 1\nerror: 2\nerror: 3\nfatal: 4\n'), 'error: 2; error: 3; fatal: 4');
   assert.equal(gitSaid('error: 1\nfatal: 2\n'), 'fatal: 2');

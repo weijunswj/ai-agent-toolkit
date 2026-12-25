@@ -36,11 +36,20 @@ const UNREACHABLE = new RegExp([
 // This computer had no room to run the step, which passes when its other work does.
 const STRAINED = /out of memory|cannot allocate memory|malloc failed|cannot (?:fork|spawn)\b.*(?:temporarily unavailable|not enough|memory)|not enough (?:memory|storage|quota)|insufficient system resources|paging file is too small|could not be run \((?:EAGAIN|ENOMEM)\)/i;
 
+// A web address, a sign-in, and anything with an @ between two parts, whatever letters or digits they hold.
+// `HEAD@{1}` is none, nor is a file in a folder named for a picture size or a version (`a/logo@2x.png`).
+const ADDRESS = /[a-z][a-z0-9+.-]*:\/\/\S+|[^\s:]+:\S+@\S+|(?:"[^"]*"|[^\s<>"'(),;:@/\\]+)(?:@|%40)(?!\{)[^\s'"<>]+/gi;
+const SIZE_OR_VERSION = /^[^@]+@(?:[1-4]x|v?\d+(?:\.\d+){0,2})(?:\/|\.[a-z]\w*[,:.]*$)/i;
+// The most letters of one reason. A longer one loses its middle, a long path: Git gives the cause first or last.
+const LONGEST = 200;
+
 // Git's words, safe to print: one line, no web or mail address, nothing the secret scan flags, and
 // any other secret the shared reader knows hidden.
 function plain(text) {
-  const line = String(text).replace(/[\0-\x1f\x7f]+/g, ' ').replace(/[a-z][a-z0-9+.-]*:\/\/\S+|\S+:\S+@\S+|[\w.+-]+@[a-z][\w-]*\.[^\s'">]*/gi, '<address>').replace(/\s+/g, ' ').trim();
-  return scanText(line).length ? 'its words are left out: they may hold a secret' : hideSecrets(line).slice(0, 200);
+  const line = String(text).replace(/[\0-\x1f\x7f]+/g, ' ').replace(ADDRESS, (found, at, all) => (all[at - 1] === '/' && SIZE_OR_VERSION.test(found) ? found : '<address>')).replace(/\s+/g, ' ').trim();
+  if (scanText(line).length) return 'its words are left out: they may hold a secret';
+  const shown = hideSecrets(line);
+  return shown.length > LONGEST ? `${shown.slice(0, LONGEST / 2)} ... ${shown.slice(-LONGEST / 2)}` : shown;
 }
 
 // Why Git says a step failed, safe to print, or '' when it gave no reason. `folder`, the checkout's own
@@ -50,7 +59,7 @@ function gitSaid(err, folder = null, most = 1) {
   const lines = String(err).replace(/:((?:\r?\n\t[^\r\n]+)+)/g, (_, files) => `: ${files.trim().split(/\r?\n\t/).join(', ')}`).split(/\r?\n/);
   const reasons = [...new Set(lines.filter(text => /^(?:fatal|error|gpg):/.test(text)))].slice(-most);
   const near = line => (folder ? [folder, folder.replace(/\\/g, '/')].reduce((text, name) => text.split(name).join('<checkout>'), line) : line);
-  return (reasons.length ? reasons : [lines.filter(text => text.trim()).pop() || '']).map((line, at, all) => plain(near(line)).replace(at < all.length - 1 ? /[.:]$/ : /\.$/, '')).join('; ');
+  return (reasons.length ? reasons : [lines.filter(text => text.trim()).pop() || '']).map(line => plain(near(line)).replace(/[.:]$/, '')).join('; ');
 }
 
 // Reads one failed fetch or push ({ out, err, timedOut }) as { kind, reason, doubt }:

@@ -67,7 +67,7 @@ test('BREAKS: merge-branch names the real cause when Git could not merge', t => 
   const w = world(t);
   branchWith(w, 'side');
   const rows = [
-    ['out of time', () => { w.hooks.onCall = args => (args[0] === 'merge' && args.includes('--no-ff') ? { status: null, stdout: '', stderr: '', error: { code: 'ETIMEDOUT' } } : undefined); }, /^merging side failed, and nothing was merged: Git ran out of time on this computer\.$/],
+    ['out of time', () => { w.hooks.onCall = args => (args[0] === 'merge-tree' ? { status: null, stdout: '', stderr: '', error: { code: 'ETIMEDOUT' } } : undefined); }, /^merging side failed, and nothing was merged: Git ran out of time on this computer\.$/],
     ['an unsaved file in the way', () => w.write('archives/side.md', 'my draft\n'), /^merging side failed, and nothing was merged: Git said: error: The following untracked working tree files would be overwritten by merge: archives\/side\.md\.$/],
   ];
   for (const [label, arrange, said] of rows) {

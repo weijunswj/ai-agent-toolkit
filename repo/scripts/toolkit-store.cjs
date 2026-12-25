@@ -58,8 +58,8 @@
 // tried again after a random wait until BUDGET_MS, counted from the command's start, has passed; a
 // refusal trying again cannot fix stops at once with its own reason (toolkit-store-push.cjs). The
 // store is read before every try, so a push that landed is never sent again. When a merge conflicts,
-// the store's copy stays in place and ours is kept under evidence/store-conflicts/. No step leaves a
-// half-done merge; sync cancels one an older run left.
+// the store's copy stays in place and ours is kept under evidence/store-conflicts/. No step merges in the
+// checkout, so none leaves a half-done merge or has one to undo; sync cancels one somebody left there.
 //
 // One store command at a time works in a checkout: sync, save, move and merge-branch take a lock in
 // its Git folder and wait for it inside the same budget. The lock of a command that was stopped is
@@ -131,6 +131,11 @@ const LOCKED = new Set(['sync', 'save', 'move', 'merge-branch']);
 const CHECKOUT_WRITES = new Set(['add', 'checkout', 'commit', 'merge', 'mv', 'reset']);
 // Where a conflicting race merge keeps our version, beside the store's.
 const CONFLICTS = 'evidence/store-conflicts';
+// Git before 2.38 cannot merge beside the checkout, and answers with how to use the older form.
+const OLD_GIT = /^usage: git merge-tree/m;
+const NEWER_GIT = 'install Git 2.38 or newer';
+// The step that loses nothing when a half-done merge holds other work too.
+const OWN_CANCEL = 'copy the files you still need out of the store checkout, cancel the merge there with git merge --abort, then run sync again.';
 // The Next line for a kept commit the same command sends when it is run again.
 const KEPT_AGAIN = 'run the same store command again; it checks the kept commit again and carries on.';
 // The Next line for a step that Git refused in its own words.
@@ -179,7 +184,7 @@ function defaultReadGitHub(apiPath, { environment = process.env, cwd = process.c
 class EvidenceStore {
   #fs; #run; #environment; #cwd; #readBinding; #readGitHub; #tmpdir; #platform; #findGit; #budget; #say; #sleep;
   #dir = null; #hooks = null; #gitPath = null; #repository = null; #store = null; #branch = null; #allowed = [];
-  #resumed = 0; #kept = []; #lock = null; #sign = [];
+  #resumed = 0; #kept = []; #lock = null; #sign = null;
   // Commits and blobs this run has checked and found clean. A name is the hash of its content.
   #clean = new Set();
 
@@ -199,10 +204,11 @@ class EvidenceStore {
 
   // Every Git call: git by its full path, pathspec magic off, hooks pointed at this run's empty
   // folder, the settings in PINNED_CONFIG. `buffer` returns the raw bytes; `input` is written to stdin.
-  #git(args, { timeout = CHECKOUT_WRITES.has(args[0]) ? 300000 : 60000, buffer = false, input } = {}) {
+  // `index` names a file to use as Git's index in place of the checkout's own.
+  #git(args, { timeout = CHECKOUT_WRITES.has(args[0]) ? 300000 : 60000, buffer = false, input, index } = {}) {
     if (this.#lock && (CHECKOUT_WRITES.has(args[0]) || args[0] === 'push')) this.#stillOurs();
     const pinned = ['--literal-pathspecs', '-c', `core.hooksPath=${this.#hooks}`, ...PINNED_CONFIG.flatMap(setting => ['-c', setting]), '-C', this.#dir];
-    const result = this.#run(this.#gitPath, [...pinned, ...args], { encoding: buffer ? 'buffer' : 'utf8', input, env: this.#gitEnvironment(), timeout, windowsHide: true, maxBuffer: 64 * 1024 * 1024 });
+    const result = this.#run(this.#gitPath, [...pinned, ...args], { encoding: buffer ? 'buffer' : 'utf8', input, env: { ...this.#gitEnvironment(), ...(index ? { GIT_INDEX_FILE: index } : {}) }, timeout, windowsHide: true, maxBuffer: 64 * 1024 * 1024 });
     const ok = Boolean(result) && !result.error && result.status === 0;
     return { ok, status: result?.status ?? null, timedOut: result?.error?.code === 'ETIMEDOUT', out: buffer ? result?.stdout || Buffer.alloc(0) : String(result?.stdout || ''), err: String(result?.stderr || '') || (result?.error ? `error: Git could not be run (${result.error.code || 'no code'})` : '') };
   }
@@ -354,7 +360,7 @@ class EvidenceStore {
   // made by hand) are checked now and pushed with this step's own commit. `mine` names the paths this
   // step stages itself: a run of it that was stopped before its commit left only those staged.
   #ready({ cleanTree = false, mine = [] } = {}) {
-    if (this.#merging()) throw new StoreError('the store checkout has a half-done merge an earlier run left.', 'run sync; it cancels the half-done merge and keeps every commit. Then retry.');
+    if (this.#merging()) throw new StoreError('the store checkout has a half-done merge.', 'run sync; it cancels the half-done merge, keeps every commit and stops when the merge holds work of somebody else. Then retry.');
     if (!this.#git(['diff', '--cached', '--quiet']).ok) {
       const staged = this.#must(['diff', '--cached', '--name-only', '--no-renames', '-z'], 'the staged change could not be read.', 'retry.').split('\0').filter(Boolean);
       if (!staged.length || !staged.every(file => mine.some(named => file === named || file.startsWith(`${named}/`)))) throw new StoreError('the store checkout already has staged changes.', 'unstage them (git restore --staged) so only the named paths are committed.');
@@ -377,29 +383,41 @@ class EvidenceStore {
     return status === 0;
   }
 
-  // Our commit `ours` with the store's `tip` in it: ours when it holds the tip already, else one merge
-  // commit made without the checkout. A merge that conflicts is made in the checkout, keeping both, and
-  // becomes our new commit.
-  #onTopOf(tip, ours) {
-    if (this.#contains(ours, tip)) return { ours, commit: ours };
-    const merged = this.#git(['merge-tree', '--write-tree', '--name-only', '--no-messages', '-z', ours, tip]);
+  // `theirs` merged into `ours` without the checkout: Git's answer (`merged`), the `tree` it made, or null, and
+  // the files that conflict in it.
+  #mergeTree(ours, theirs) {
+    const merged = this.#git(['merge-tree', '--write-tree', '--name-only', '--no-messages', '-z', ours, theirs]);
     const [tree, ...conflicted] = merged.out.split('\0').filter(Boolean);
-    if (merged.status === 1 && conflicted.length) {
-      this.#keepBoth(tip);
-      const head = this.#sha('HEAD');
-      return { ours: head, commit: head };
-    }
-    if (!merged.ok || !/^[0-9a-f]{40,64}$/.test(tree || '')) throw this.#mergeFailed(merged, ours, tip);
-    const made = this.#git(['commit-tree', ...this.#sign, '-p', ours, '-p', tip, '-m', `Merge the store's ${this.#branch}`, tree]);
-    if (!made.ok) throw new StoreError(`the merge with the store could not be committed; your commits are kept, nothing was pushed: ${this.#why(made)}.`, made.timedOut ? KEPT_AGAIN : `fix what Git names (often user.name, user.email or signing), then ${KEPT_AGAIN}`);
-    return { ours, commit: made.out.trim() };
+    const made = /^[0-9a-f]{40,64}$/.test(tree || '') && (merged.ok || (merged.status === 1 && conflicted.length > 0));
+    return { merged, tree: made ? tree : null, conflicted };
+  }
+
+  // One merge commit of `tree`, made without the checkout. It is signed when the user's own config says so, as
+  // Git does for a commit in the checkout. `stopped` makes the line for when it cannot be made.
+  #commitTree(tree, parents, message, stopped) {
+    this.#sign ??= this.#git(['config', '--type=bool', '--get', 'commit.gpgsign']).out.trim() === 'true' ? ['-S'] : [];
+    const made = this.#git(['commit-tree', ...this.#sign, ...parents.flatMap(parent => ['-p', parent]), '-m', message, tree]);
+    if (!made.ok) throw new StoreError(stopped(this.#why(made, 3)), made.timedOut ? 'run the same store command again.' : FIX_NAMED);
+    return made.out.trim();
+  }
+
+  // Our commit `ours` with the store's `tip` in it: ours when it holds the tip already, else one merge
+  // commit made without the checkout, which keeps both versions of what conflicts.
+  #onTopOf(tip, ours) {
+    this.#kept = [];
+    if (this.#contains(ours, tip)) return ours;
+    const { merged, tree, conflicted } = this.#mergeTree(ours, tip);
+    if (!tree) throw this.#mergeFailed(merged, ours, tip);
+    const whole = conflicted.length ? this.#keepBoth(ours, tip, tree, conflicted) : tree;
+    return this.#commitTree(whole, [ours, tip], `Merge the store's ${this.#branch}${conflicted.length ? `, keeping both versions of ${conflicted.length} file(s)` : ''}`,
+      why => `the merge with the store could not be committed; your commits are kept, nothing was pushed: ${why}.`);
   }
 
   // Why the merge beside the checkout failed, and the step that helps in that case.
   #mergeFailed(merged, ours, tip) {
     const stop = (why, next) => new StoreError(`the store moved and merging it failed; your commits are kept, nothing was pushed: ${why}.`, next);
     if (merged.timedOut) return stop(this.#why(merged), KEPT_AGAIN);
-    if (/^usage: git merge-tree/m.test(merged.err)) return stop('this Git is too old for it', `install Git 2.38 or newer, then ${KEPT_AGAIN}`);
+    if (OLD_GIT.test(merged.err)) return stop('this Git is too old for it', `${NEWER_GIT}, then ${KEPT_AGAIN}`);
     if (merged.status !== 1) return stop(this.#why(merged), `${KEPT_AGAIN} If it stops here again, do the same step in a fresh clone of the store.`);
     // Git found a conflict and names no file for it, as when one side split a folder into equal halves
     // and the other added a file to it. The same two sides give the same answer every time.
@@ -415,43 +433,30 @@ class EvidenceStore {
     return head ? { mode: head[1], sha: head[2] } : null;
   }
 
-  // The race merge for conflicting paths: the store's copy stays where it is, and ours is written
-  // beside it under evidence/store-conflicts/<time>-<our commit>/<path>. A path the store lacks
-  // keeps ours in place. Any failure cancels the merge and removes only what this run wrote.
-  #keepBoth(tip) {
-    const ours = this.#sha('HEAD');
+  // `tree`, a merge of `ours` and `tip` with conflicts, with both versions kept: the store's copy stays where it
+  // is, and ours goes beside it under evidence/store-conflicts/<time>-<our commit>/<path>. A path the store lacks
+  // keeps what the merge left there. The checkout and its index are not touched.
+  #keepBoth(ours, tip, tree, conflicted) {
     const folder = `${CONFLICTS}/${new Date().toISOString().replace(/[-:]/g, '').replace(/\.\d+Z$/, 'Z')}-${ours.slice(0, 7)}`;
-    const written = [];
-    const kept = [];
-    try {
-      const merge = this.#git(['merge', '--no-ff', '--no-commit', '--quiet', tip]);
-      if (merge.timedOut || !this.#merging()) {
-        const inTheWay = !merge.timedOut && /would be overwritten by merge/.test(merge.err);
-        throw new StoreError(`the store moved and merging it failed; your commits are kept, nothing was pushed: ${inTheWay ? 'a local file is in the way' : this.#why(merge)}.`, inTheWay ? `move the local files that are not saved aside, then ${KEPT_AGAIN}` : KEPT_AGAIN);
-      }
-      const files = this.#must(['diff', '--name-only', '-z', '--diff-filter=U'], 'the conflicting files could not be listed.', 'run the same store command again.').split('\0').filter(Boolean);
-      for (const file of files) {
-        if (!this.#entry(tip, file)) { this.#must(['add', '--', file], `${file} could not be kept.`, 'run the same store command again.'); continue; }
-        this.#must(['checkout', tip, '--', file], `the store's copy of ${file} could not be kept.`, 'run the same store command again.');
-        const mine = this.#entry(ours, file);
-        if (!mine) continue;
-        const target = `${folder}/${file}`;
-        if (!storePath(target) || this.#exists(target)) throw new StoreError(`${file} conflicts with the store, and our copy cannot be kept beside it.`, 'tell the owner; your commits are kept, nothing was pushed.');
-        this.#makeParent(target);
-        const blob = this.#git(['cat-file', 'blob', mine.sha], { buffer: true });
-        if (!blob.ok) throw new StoreError(`our copy of ${file} could not be read.`, 'run the same store command again.');
-        this.#fs.writeFileSync(path.join(this.#dir, ...target.split('/')), blob.out, { flag: 'wx', mode: mine.mode === '100755' ? 0o755 : 0o644 });
-        written.push(target);
-        this.#must(['add', '--', target], `our copy of ${file} could not be kept.`, 'run the same store command again.');
-        kept.push({ file, ours: target });
-      }
-      this.#must(['commit', '--quiet', '-m', `Merge the store's ${this.#branch}, keeping both versions of ${files.length} file(s)`], why => `the merge that keeps both versions could not be committed; your commits are kept, nothing was pushed: ${why}.`, FIX_NAMED);
-    } catch (error) {
-      if (this.#merging()) this.#git(['merge', '--abort']);
-      for (const file of written) { try { this.#fs.rmSync(path.join(this.#dir, ...file.split('/')), { force: true }); } catch { /* written by this run */ } }
-      throw error;
+    const entries = [];
+    for (const file of conflicted) {
+      const theirs = this.#entry(tip, file);
+      if (!theirs) continue;
+      entries.push({ ...theirs, file });
+      const mine = this.#entry(ours, file);
+      if (!mine) continue;
+      const target = `${folder}/${file}`;
+      if (!storePath(target) || this.#entry(tree, target)) throw new StoreError(`${file} conflicts with the store, and our copy cannot be kept beside it.`, 'tell the owner; your commits are kept, nothing was pushed.');
+      entries.push({ ...mine, file: target });
+      this.#kept.push({ file, ours: target });
     }
-    this.#kept.push(...kept);
+    const index = `${this.#hooks}-index`;
+    const step = (args, options) => this.#must(args, why => `the merge that keeps both versions could not be made; your commits are kept, nothing was pushed: ${why}.`, KEPT_AGAIN, { index, timeout: 300000, ...options });
+    try {
+      step(['read-tree', tree]);
+      step(['update-index', '-z', '--index-info'], { input: entries.map(({ mode, sha, file }) => `${mode} ${sha}\t${file}\0`).join('') });
+      return step(['write-tree']).trim();
+    } finally { for (const left of [index, `${index}.lock`]) this.#fs.rmSync(left, { force: true }); }
   }
 
   // Creates a target's folders inside the checkout; a link on the way is refused.
@@ -598,9 +603,7 @@ class EvidenceStore {
   // is the time from the read to the push, so everything that can be checked before the read is.
   // Returns the commit that landed and the store's tip before it.
   #push() {
-    let ours = this.#sha('HEAD');
-    // A merge in the checkout signs when the user's own config says so; one made beside it does the same.
-    this.#sign = this.#git(['config', '--type=bool', '--get', 'commit.gpgsign']).out.trim() === 'true' ? ['-S'] : [];
+    const ours = this.#sha('HEAD');
     this.#checkKept(ours);
     let sent = null;
     let doubt = false;
@@ -620,11 +623,10 @@ class EvidenceStore {
         const done = landed(tip);
         if (done) return done;
         doubt = false;
-        const next = this.#onTopOf(tip, ours);
-        ours = next.ours;
-        this.#checkPending(tip, next.commit);
-        sent = { commit: next.commit, before: tip };
-        failure = this.#send(next.commit);
+        const commit = this.#onTopOf(tip, ours);
+        this.#checkPending(tip, commit);
+        sent = { commit, before: tip };
+        failure = this.#send(commit);
         if (!failure) return sent;
         doubt = failure.doubt;
       }
@@ -737,13 +739,34 @@ class EvidenceStore {
     return { store: this.#store, branch: this.#branch, folder: this.#dir, ahead: Number.isInteger(ahead) ? ahead : null, behind: Number.isInteger(behind) ? behind : null, changes, ...(this.#merging() ? { half_done_merge: true } : {}), checked: true };
   }
 
+  // Cancels a half-done merge somebody left in the checkout. Git's own cancel also drops what anybody staged
+  // since and any conflict solved by hand, so it runs only when all that is there came from the merge itself.
+  #cancelMerge() {
+    const { merged, tree } = this.#mergeTree('HEAD', 'MERGE_HEAD');
+    if (!tree) throw new StoreError(`the half-done merge could not be told from other work, so it was left as it is: ${OLD_GIT.test(merged.err) ? 'this Git is too old for it' : this.#why(merged)}.`, OLD_GIT.test(merged.err) ? `${NEWER_GIT}, then run sync again.` : `run sync again; if it stops here again, ${OWN_CANCEL}`);
+    const own = this.#rawEntries(this.#must(['diff', '--cached', ...RAW_DIFF, '--no-renames', tree], 'the half-done merge could not be read.', 'run sync again.'))
+      .filter(({ status, file }) => status !== 'U' || this.#solved(tree, file)).map(({ file }) => file);
+    if (own.length) throw new StoreError(`the half-done merge also holds work that is not the merge's own, so it was left as it is: ${own.slice(0, 10).join(', ')}${own.length > 10 ? ` and ${own.length - 10} more` : ''}.`, OWN_CANCEL);
+    this.#must(['merge', '--abort'], 'the half-done merge could not be cancelled.', 'move the local files that are not saved aside, then run sync again.');
+  }
+
+  // Whether a file that conflicts was changed since the merge wrote it: its text is not the one the merge makes,
+  // apart from the names on its marker lines.
+  #solved(tree, file) {
+    let here;
+    try { here = this.#fs.readFileSync(path.join(this.#dir, ...file.split('/'))); } catch { return this.#exists(file); }
+    const made = this.#entry(tree, file);
+    const text = bytes => bytes.toString('latin1').replace(/\r\n/g, '\n').replace(/^([<|>])\1{6} .*$/gm, '$1');
+    return !made || text(here) !== text(this.#git(['cat-file', 'blob', made.sha], { buffer: true }).out);
+  }
+
   // Fetches and fast-forwards only. It never pushes and never merges; it cancels a half-done merge
-  // an older run left (every commit stays), and reports commits the remote lacks as pending: the
+  // somebody left (every commit stays), and reports commits the remote lacks as pending: the
   // next save, move or merge-branch that sends anything checks them again and pushes them.
   sync() {
     this.#fetch();
     const cancelled = this.#merging();
-    if (cancelled) this.#must(['merge', '--abort'], 'the half-done merge could not be cancelled.', 'move the local files that are not saved aside, then run sync again.');
+    if (cancelled) this.#cancelMerge();
     if (!this.#git(['diff', '--cached', '--quiet']).ok) throw new StoreError('the store checkout already has staged changes.', 'unstage them (git restore --staged) so only the named paths are committed.');
     const { ahead, behind } = this.#position();
     if (!Number.isInteger(ahead)) throw new StoreError('the store branch has no fetched remote copy to compare with.', 'check the network, then run sync again.');
@@ -771,8 +794,9 @@ class EvidenceStore {
     if (ahead === 0 && behind === 0 && this.#alreadyStored(files)) return { store: this.#store, branch: this.#branch, commit: this.#sha('HEAD'), files: files.length, already_stored: true };
     if (ahead > 0 && this.#tracked(files)) return this.#finish(this.#must(['rev-parse', 'HEAD'], 'HEAD could not be read.', 'retry.').trim(), { files: files.length });
     let scan;
-    try { scan = this.#check(entries).stop; } catch (error) { this.#git(['reset', '--quiet']); throw error; }
-    if (scan) { this.#git(['reset', '--quiet']); throw scan; }
+    try { scan = this.#check(entries).stop; } catch (error) { scan = error; }
+    // Only what this save staged is taken back.
+    if (scan) { this.#git(['reset', '--quiet', '--', ...files]); throw scan; }
     const commit = this.#commit(message);
     return this.#finish(commit, { files: files.length });
   }
@@ -833,7 +857,7 @@ class EvidenceStore {
       try { this.#check(entries); } catch (error) { refused = error; }
       if (!refused) { this.#commit(message); return; }
     }
-    if (clean.ok) this.#git(['reset', '--quiet']);
+    if (clean.ok) this.#git(['reset', '--quiet', '--', source, target]);
     if (refused) throw refused;
   }
 
@@ -870,28 +894,19 @@ class EvidenceStore {
     if (here) return this.#finish(this.#sha('HEAD'), { merged: branch });
     const history = this.#scanBlobs(this.#unchecked(`HEAD..${other}`));
     if (history) throw history;
-    const merge = this.#git(['merge', '--no-ff', '--no-commit', '--quiet', other]);
-    if (!merge.ok) {
-      const conflict = !merge.timedOut && this.#merging();
-      this.#git(['merge', '--abort']);
-      if (conflict) throw new StoreError(`${branch} does not merge cleanly into ${this.#branch}.`, 'update that branch from the store branch first.');
-      throw new StoreError(`merging ${branch} failed, and nothing was merged: ${this.#why(merge)}.`, 'fix what the reason names, if anything, then run the same store command again.');
-    }
-    let commit;
-    try {
-      const { stop } = this.#check(this.#staged());
-      if (stop) throw stop;
-      commit = this.#commit(message);
-    } catch (error) { throw this.#undoMerge(error); }
+    // Made beside the checkout, which then moves to it: a step that stops on the way has nothing to undo, and no
+    // other writer's files are in the commit or taken off the disk.
+    const ours = this.#sha('HEAD');
+    const { merged, tree } = this.#mergeTree(ours, other);
+    if (merged.status === 1) throw new StoreError(`${branch} does not merge cleanly into ${this.#branch}.`, 'update that branch from the store branch first.');
+    const failed = why => `merging ${branch} failed, and nothing was merged: ${why}.`;
+    if (OLD_GIT.test(merged.err)) throw new StoreError(failed('this Git is too old for it'), `${NEWER_GIT}, then run the same store command again.`);
+    if (!tree) throw new StoreError(failed(this.#why(merged)), 'fix what the reason names, if anything, then run the same store command again.');
+    const { stop } = this.#check(this.#rawEntries(this.#must(['diff-tree', '-r', ...RAW_DIFF, ours, tree], 'the merged change could not be read.', 'retry.')));
+    if (stop) throw stop;
+    const commit = this.#commitTree(tree, [ours, other], message, why => `the commit failed, so nothing was pushed: ${why}.`);
+    this.#must(['merge', '--ff-only', '--quiet', commit], failed, CLEAR_WAY);
     return this.#finish(commit, { merged: branch });
-  }
-
-  // Cancels the merge `error` stopped before its commit, and gives that error back. When the merge is still
-  // there after that, the error says so and names the step that cancels it.
-  #undoMerge(error) {
-    this.#git(['merge', '--abort']);
-    if (!(error instanceof StoreError) || !this.#merging()) return error;
-    return new StoreError(`${error.stopped} The half-done merge could not be cancelled.`, `run sync, which cancels it, and then: ${error.next}`);
   }
 
   deleteMergedBranch({ branch }) {
