@@ -77,6 +77,7 @@ test('shard timings workflow: the App token is minted for this repository with t
 test('shard timings workflow: without the App it reports and warns when a refresh is due; with it it opens at most one pull request', () => {
   const refresh = step('Refresh the shard timings');
   assert.match(refresh, /GH_TOKEN: \$\{\{ github\.token \}\}/, 'reads use the built-in token');
+  assert.match(refresh, /APP_SLUG: \$\{\{ steps\.app\.outputs\.app-slug \}\}/, 'the run knows its own pull requests by the App\'s name');
   assert.match(refresh, /if \[ -z "\$TOOLKIT_SHARD_PUBLISH_TOKEN" \]; then[\s\S]*node repo\/scripts\/refresh-shard-timings\.cjs --warn-if-due\r?\n[\s\S]*exit \$\?/, 'without the App a due refresh is a warning, so the optional App never turns the run red');
   assert.match(refresh, /node repo\/scripts\/refresh-shard-timings\.cjs --open-pr\s*$/);
   assert.doesNotMatch(refresh, /echo "\$TOOLKIT_SHARD_PUBLISH_TOKEN"|set -x/, 'the token is never printed');
