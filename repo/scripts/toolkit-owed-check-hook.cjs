@@ -885,9 +885,10 @@ function owedList({ root, repository, transcript, cache, cacheModule, refreshing
     }
     // An assignment kept on this computer with no host UNLAUNCHED_MS after it was given, and no session for it
     // here: none this chat launched, unless it is archived, or is waiting to start names it (#1467 row 15). A launch this chat
-    // made owes its record above instead; a record an older Toolkit wrote (no host) is never listed. A brief's
+    // made in this repository owes its record above instead; one whose folder this computer cannot place may be a parked start
+    // that nothing above lists, so its assignment is (#2366 row 21). A record an older Toolkit wrote (no host) is never listed. A brief's
     // Assignment line often adds a note after the id, and the record holds the id alone (PR 2121 G2 L1).
-    const named = new Set([...transcript.launches.filter(launch => !archived.has(launch.session) && (!places.get(launch) || isHere(places.get(launch)))), ...refusedStarts].map(entry => assignmentId(entry.assignment)).filter(Boolean));
+    const named = new Set([...transcript.launches.filter(launch => !archived.has(launch.session) && isHere(places.get(launch))), ...refusedStarts].map(entry => assignmentId(entry.assignment)).filter(Boolean));
     for (const { issue, assignment, host, sessions, closed, at } of recorded) {
       const age = nowMs - Date.parse(at);
       if (host !== null || sessions.length || closed || named.has(assignment) || !(age >= UNLAUNCHED_MS)) continue;
@@ -1145,7 +1146,7 @@ function reasonText(items, command, { cacheAge = null, waiting = [], landing = n
   // the safety floor relies on, an exact line a step gives) stays in its item, and a task auto-merge landing
   // keeps its one-line notice (INT-TK421-1528). Only this stop's text says so; every other turn end is as the
   // host does it.
-  const lines = ['Toolkit owed check: this turn leaves work owed. Do each owed item now, or record the reason it waits. Then reply with only a **Needs you:** numbered list of the owner\'s own steps, each item "**Title:** what they do", when a step is theirs (steps below that go to the owner included), or a single "." when none is. With no owner step the reply is that bare ".": no **Needs you:** heading, and nothing else but the landing notice below. List a step only once the owner can do it now: one that still waits on a deploy, a merge, a review or anything else stays off the list, with the wait recorded as a blocker on its task (a readable one where it fits: `pr #<n>: ...`, `task #<n>: ...` or `toolkit <x.y.z>: ...`), until that is done; a wait for a build slot, a free lane or the pick order goes in its next_action, never a blocker. An owner step\'s needed text stays in its item as given: the merge summary before Toolkit\'s merge card, and any exact line a step below gives. A pull request landed this turn under task auto-merge adds its one-line notice (what landed, its effect, how to undo it) after the list or the ".". No other status, summary or list of what you did, and never repeat your last message: only a question the owner has not answered and a step of theirs that is not done stay on the list.'];
+  const lines = ['Toolkit owed check: this turn leaves work owed. Do each owed item now, or record the reason it waits. Then reply with only a **Needs you:** numbered list of the owner\'s own steps, each item "**Title:** what they do", when a step is theirs (steps below that go to the owner included), or a single "." when none is. With no owner step the reply is that bare ".": no **Needs you:** heading, and nothing else but the landing notice below. List a step only once the owner can do it now: one that still waits on a deploy, a merge, a review or anything else stays off the list, with the wait recorded as a blocker on its task (a readable one where it fits: `pr #<n>: ...`, `task #<n>: ...` or `toolkit <x.y.z>: ...`), until that is done; a wait for a build slot, a free lane or the pick order goes in its next_action, never a blocker. An owner step\'s needed text stays in its item as given: the merge summary before Toolkit\'s merge card, and any exact line a step below gives. A pull request landed this turn under task auto-merge adds its one-line notice (what landed, its effect, how to undo it) after the list or the ".". No other status, summary or list of what you did, and never repeat your last message: only a question the owner has not answered and a step of theirs that is not done stay on the list, each whole and in the words they saw before.'];
   if (cutOff) lines.push('', 'The last check was cut off by the host\'s time limit, so this list covers both turns.');
   if (passed) lines.push('', `${passed} ${passed === 1 ? 'entry' : 'entries'} of the last stop ${passed === 1 ? 'was' : 'were'} passed over: still owed, with nothing done since and no wait recorded. Do each now, or record why it waits.${refs.length ? ` Not read again here, so still as that stop listed ${refs.length === 1 ? 'it' : 'them'}: ref ${refs.join(', ')}.` : ''}`);
   for (const [section, spec] of Object.entries(SECTIONS)) {
@@ -1477,7 +1478,7 @@ function owedCheck(input, deps = {}) {
     unread.add('memory', 'what this check already told you could not be saved');
     judged.items.push(...unread.items(given).filter(item => item.key === 'read:memory'));
   }
-  const commit = () => { if (judged.decision.stop) steps.told(); return prepared && memory.commit(); };
+  const commit = () => { if (judged.decision.stop) { steps.told(); asked.told?.(); } return prepared && memory.commit(); };
   const { decision, items, waiting } = judged;
   if (decision.stop) {
     const reads = items.filter(item => item.section === 'reads');
@@ -1558,7 +1559,7 @@ function questionsHere(cwd, deps = {}) {
 }
 // Whether this check keeps a memory of the chat, which it does for a controller's chat only.
 const controllersChat = (sessionId, deps = {}) => Boolean(sessionId) && chatMemory(String(sessionId), deps).kept;
-// `question add|close|list` (OwnerQuestions.command), in a checkout of the repository.
+// `question add|close|reword|list` (OwnerQuestions.command), in a checkout of the repository.
 function questionMain(args, deps = {}) {
   const stderr = deps.stderr || process.stderr;
   const questions = questionsHere(deps.cwd || process.cwd(), deps);

@@ -13605,7 +13605,7 @@
       "expect": {
         "decision": "allow",
         "context_contains": [
-          "Open question Q1: Which store do we use? A. The old one; B. A new one. Reply \"Q1 A\" or in your own words."
+          "Open question Q1: Which store do we use? A. The old one (recommended): it is simpler. B. A new one: it is faster. Reply \"Q1 A\" or in your own words."
         ]
       },
       "status": "pass"
@@ -13665,7 +13665,7 @@
         "reason": "toolkit-owed-check-hook",
         "context_contains": [
           "your Needs you list left out Q1",
-          "- Q1: Which store do we use? A. The old one; B. A new one"
+          "- **Question Q1: Which store do we use?**\n   - **A. The old one (recommended):** it is simpler.\n   - **B. A new one:** it is faster."
         ]
       },
       "status": "pass"

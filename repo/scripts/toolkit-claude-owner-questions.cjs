@@ -6,7 +6,7 @@
 // (toolkit-owed-check-hook.cjs); and the prompt hook's lines (toolkit-governance-hook.cjs). The scripts that call it
 // hand over what it needs of them, so it requires neither.
 
-const { NAME_MAX, OwnerQuestions, answerShaped, lineOf, notKept, questionsIn, replyContext, shaped, unreadContext, unshaped } = require('./toolkit-owner-questions.cjs');
+const { NAME_MAX, OwnerQuestions, answerShaped, isUntold, lineOf, notKept, questionsIn, replyContext, shaped, unreadContext, unshaped } = require('./toolkit-owner-questions.cjs');
 const ownerSteps = require('./toolkit-owner-steps.cjs');
 const { turnOpening } = require('./toolkit-message-sender.cjs');
 
@@ -67,14 +67,14 @@ function asksOf(turn) {
 
 // The list at a turn end, as OwnerQuestions.atTurnEnd gives it, with `notes` for the controller: the questions this
 // reply and the app's box ask join it before anything is printed, and a list that cannot be read or written is a
-// read to repair.
+// read to repair. `told` is run once a stop has said what it shows of them.
 function turnEnd({ input, repository, sessionId, needsYou, deps }) {
   try {
     const questions = OwnerQuestions.of(repository, deps);
     const end = chatEnd(input, sessionId);
-    const found = questions.atTurnEnd({ reply: input.last_assistant_message, box: boxQuestion(end), needsYou });
     // After a stop, a question asked before it was told then.
     const before = input.stop_hook_active ? asksOf(lastTurn(end?.slice(0, Math.max(0, end.findLastIndex(stopRow))))) : [];
+    const found = questions.atTurnEnd({ reply: input.last_assistant_message, box: boxQuestion(end), needsYou, before: asksOf(lastTurn(end)) });
     const box = boxOf(lastTurn(end));
     const unkept = unshaped([...questionsIn(input.last_assistant_message), ...(box ? [box] : [])], found).filter(({ question }) => !before.some(ask => ask.question === question));
     const notes = [
@@ -82,7 +82,7 @@ function turnEnd({ input, repository, sessionId, needsYou, deps }) {
       ...found.failed.map(({ question, why }) => `this question to the owner could not be kept in ${questions.folder} (${why}): "${question.slice(0, NAME_MAX)}"`),
       ...(end ? [] : ['the end of this chat could not be read, so a question in the app\'s end-of-turn box may not be on the list']),
     ];
-    return { ...found, unkept, notes: notes.map(text => ({ kind: 'questions', text })) };
+    return { ...found, unkept, told: () => questions.toldLong(found.cutShort), notes: notes.map(text => ({ kind: 'questions', text })) };
   } catch (error) {
     return { open: [], missing: [], notes: [{ kind: 'questions', text: `the list of questions the owner has not answered could not be read (${faultOf(error)})` }] };
   }
@@ -106,13 +106,15 @@ function stepsEnd({ input, repository, needsYou, held, deps }) {
   }
 }
 
-// The newest of `texts` that fit in `lines` lines and `bytes` bytes, oldest first, with what they took.
+// The newest of `texts` that fit in `lines` lines and `bytes` bytes, oldest first, with what they took. One too long for
+// what is left leaves room for the shorter ones behind it, so a merge with its summary hides no small step.
 function newestFit(texts, { lines, bytes }) {
   const shown = [];
   let took = 0;
   for (const text of [...texts].reverse()) {
     const size = Buffer.byteLength(text) + 1;
-    if (shown.length === lines || took + size > bytes) break;
+    if (shown.length === lines) break;
+    if (took + size > bytes) continue;
     shown.unshift(text);
     took += size;
   }
@@ -163,7 +165,7 @@ function answerContext(input, questions, governance) {
     const unkept = notKept(asksOf(turn), list);
     const context = replyContext(input.prompt, list.open, { unread: list.unread, unkept, governance, blind: !turn.length });
     // Not saved, it is only told once more.
-    try { questions.told(list.open.filter(entry => entry.shown && !entry.shown.told)); } catch { /* told again */ }
+    try { questions.told(list.open.filter(isUntold)); } catch { /* told again */ }
     return context;
   } catch (error) { return unreadContext(`the list could not be read (${faultOf(error)})`); }
 }

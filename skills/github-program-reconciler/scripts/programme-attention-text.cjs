@@ -3,6 +3,7 @@
 // How `programme.cjs attention` reads on screen: the findings with their next actions, the owner waits and the open
 // pull requests. Text only: it reads no state and writes nothing.
 const state = require('./programme-state.cjs');
+const { plainLine: titleLine } = require('../../../repo/scripts/toolkit-needs-you-merge.cjs');
 const raised = entry => (entry.raised_for ? [`  Raised for: ${entry.raised_for}.`] : []);
 
 function formatBodyDiagnostics(d) {
@@ -30,7 +31,7 @@ function formatOpenPrs(result) {
   const lines = result.open_prs.map(row => {
     const hours = Math.floor((now - Date.parse(row.opened_at)) / (60 * 60 * 1000));
     const age = !Number.isFinite(hours) ? 'open time unread' : `open ${hours < 48 ? `${Math.max(0, hours)} h` : `${Math.floor(hours / 24)} d`}`;
-    return `- ${[`${row.where === 'store' ? `store PR ${row.number}` : `PR #${row.number}`} "${plainLine(row.title, 60)}"`, row.draft ? 'draft' : null, age,
+    return `- ${[`${row.where === 'store' ? `store PR ${row.number}` : `PR #${row.number}`} "${plainLine(titleLine(row.title), 60)}"`, row.draft ? 'draft' : null, age,
       `owner ${row.owner}${row.due ? ` until ${row.due}` : ''}`, row.owner === 'none' ? row.next : `next: ${plainLine(row.next || 'not recorded', 120)}`,
       row.failing.length ? `failing: ${row.failing.map(name => plainLine(name, 60)).join(', ')}` : null].filter(Boolean).join(', ')}`;
   });
