@@ -116,7 +116,7 @@ test('a run that only looks writes nothing, in the temp folder neither', async (
   const { setupRepo } = createGitBackedRealSetupRepo(home);
   const managed = path.join(home, '.ai-agent-toolkit', 'source', 'ai-agent-toolkit');
   const other = path.join(home, 'other');
-  for (const copy of [managed, other]) git(home, 'clone', '-q', path.join(home, 'origin.git'), copy);
+  for (const copy of [managed, other]) git(home, 'clone', '-q', '-b', 'main', path.join(home, 'origin.git'), copy);
   // Git would keep a newer index for a file that only looks changed: a new time for each row.
   let day = 0;
   const looksChanged = () => { day += 1; for (const copy of [setupRepo, managed, other]) fs.utimesSync(path.join(copy, 'repo', 'scripts', 'toolkit-version.cjs'), new Date(), new Date(Date.now() - day * 86400000)); };
