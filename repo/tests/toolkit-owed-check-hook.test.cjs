@@ -2518,7 +2518,7 @@ test('red-first (#1467 R2, row 15): an assignment with no host 30 minutes on and
   assert.deepEqual(assigned(fixture(t).controller().writeTranscript().desktop().net([]), 'g1-9-a1', 29).run(), { outcome: 'NOTHING_OWED', output: null });
   // Launched from this chat (its brief names the assignment): its launch record is owed instead.
   const here = assigned(fixture(t).controller().launch(1, { brief: 'Assignment: g1-9-a1' }).writeTranscript().desktop().net([]), 'g1-9-a1', 31).run();
-  assert.match(here.output.reason, new RegExp(`Gate launches with no gate-session record \\(1\\):\\n- G1 "Gate 1": session_id ${CHILD(1)}\\n`));
+  assert.match(here.output.reason, new RegExp(`Gate launches with no gate-session record \\(1\\):\\n- G1 "Gate 1": session_id ${CHILD(1)}: run node "[^"]*programme\\.cjs" gate-session --issue 9 --assignment g1-9-a1 --host claude-code --host-session ${CHILD(1)}\\n`));
   assert.doesNotMatch(here.output.reason, /no launch recorded/);
   // Waiting for the owner's next message: it starts then, so it is not owed as having no launch.
   const waits = refuseStart(fixture(t).controller(), 'G1 a1', { prompt: 'Gate: G1\nRoute: owner-claude BUILDER opus-5.5/high\nAssignment: g1-9-a1\nBuild it.' });

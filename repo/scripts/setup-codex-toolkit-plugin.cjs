@@ -17,6 +17,7 @@ const { PreviousFolder, marketplacesWithoutFolder } = require('./codex-previous-
 const { CONFIG_CHECK_LIMIT_MS, CodexConfigLoadCheck } = require('./codex-config-load-check.cjs');
 const { captureCodexConfigSnapshot } = require('./codex-delegation-backup.cjs');
 const { backupRoot: codexBackupRoot } = require('./codex-delegation-common.cjs');
+const { say } = require('./toolkit-secret-words.cjs');
 
 const TOOLKIT_PLUGIN_NAME = 'ai-agent-toolkit';
 const TOOLKIT_MARKETPLACE_NAME = 'ai-agent-toolkit-local';
@@ -89,6 +90,8 @@ const CACHE_FINGERPRINT_PATHS = [
   'repo/contracts/agent-rules/global-rules.md',
   'repo/contracts/agent-rules/n8n-safety-router-adapter.md',
   'repo/scripts/toolkit-staging-generations.cjs',
+  'repo/scripts/toolkit-secret-words.cjs',
+  'skills/secure-ci-cd/scripts/secret-patterns.cjs',
   'repo/tests/toolkit-local-bridge-hook-light.test.cjs',
   'repo/scripts/toolkit-programme-checkpoint-hook.cjs',
   'repo/scripts/toolkit-programme-checkpoint-hook.ps1',
@@ -1742,28 +1745,28 @@ async function main(argv = process.argv.slice(2), dependencies = {}) {
   try {
     options = parseArgs(argv);
   } catch (error) {
-    console.error(error.message);
-    console.error(usage());
+    say.error(error.message);
+    say.error(usage());
     return 2;
   }
   if (options.help) {
-    console.log(usage());
+    say.log(usage());
     return 0;
   }
 
   const repoErrors = validateRepoPluginSource(options.repoRoot);
   if (repoErrors.length > 0) {
-    for (const error of repoErrors) console.error(`FAIL: ${error}`);
+    for (const error of repoErrors) say.error(`FAIL: ${error}`);
     return 1;
   }
 
   // Setup hides the rest of this output and shows a refusal by this one line.
-  const tellSetup = (refusal) => { if (options.json) console.log(refusal.line); };
+  const tellSetup = (refusal) => { if (options.json) say.log(refusal.line); };
   const resolved = (dependencies.resolveCodexCommand || resolveCodexCommand)(options.codexCommand);
   if (!resolved.command) {
-    console.error('FAIL: local Codex plugin install is unsupported in this environment.');
-    console.error('No usable Codex CLI with plugin marketplace commands was found; setup toolkit cannot complete native plugin activation.');
-    for (const failure of resolved.failures) console.error(`  ${failure}`);
+    say.error('FAIL: local Codex plugin install is unsupported in this environment.');
+    say.error('No usable Codex CLI with plugin marketplace commands was found; setup toolkit cannot complete native plugin activation.');
+    for (const failure of resolved.failures) say.error(`  ${failure}`);
     tellSetup(new CodexSetupRefusal('codex-not-found'));
     return 2;
   }
@@ -1790,21 +1793,21 @@ async function main(argv = process.argv.slice(2), dependencies = {}) {
       if (pending) warnings.push(openJournalNotice(pending, journal));
     }
   } catch (error) {
-    console.error(`FAIL: ${error.message}`);
+    say.error(`FAIL: ${error.message}`);
     if (error instanceof CodexSetupRefusal) tellSetup(error);
     return 1;
   }
 
   if (state.refusesDowngrade && transition === 'none') {
     const refusal = new CodexSetupRefusal('downgrade-refused', { installed_version: state.installed?.version, source_version: EXPECTED_TOOLKIT_VERSION, copy_repaired: copyRepaired });
-    console.error(`FAIL: ${refusal.message}`);
+    say.error(`FAIL: ${refusal.message}`);
     tellSetup(refusal);
     return 1;
   }
   if (!state.ok) {
-    for (const error of state.errors) console.error(`FAIL: ${error}`);
-    console.error('Run with --write to install or update through the supported Codex local marketplace path.');
-    console.error(`Expected commands: ${codexToolkitInstallCommands(options.repoRoot).map((args) => `codex ${args.join(' ')}`).join(' ; ')}`);
+    for (const error of state.errors) say.error(`FAIL: ${error}`);
+    say.error('Run with --write to install or update through the supported Codex local marketplace path.');
+    say.error(`Expected commands: ${codexToolkitInstallCommands(options.repoRoot).map((args) => `codex ${args.join(' ')}`).join(' ; ')}`);
     return 1;
   }
 
@@ -1830,17 +1833,17 @@ async function main(argv = process.argv.slice(2), dependencies = {}) {
     next_steps: nextStepsForState(reportedState, options),
     warnings
   };
-  for (const warning of warnings) console.error(`WARN: ${warning}`);
-  if (options.json) console.log(JSON.stringify(summary, null, 2));
+  for (const warning of warnings) say.error(`WARN: ${warning}`);
+  if (options.json) say.json(summary);
   else {
     const method = state.verificationMethod === 'config-cache-fallback'
       ? 'verified by config/cache fallback because Codex CLI list did not report the plugin'
       : 'verified by Codex CLI plugin list and cache';
-    console.log(`OK: ${pluginId()} is installed, enabled, version ${EXPECTED_TOOLKIT_VERSION}, and has a SessionStart hook in ${state.cacheRoot} (${method}).`);
-    console.log(`Hook trust status: ${summary.hook_trust_status}`);
-    console.log(`Hook execution status: ${summary.hook_execution_status}`);
-    console.log('');
-    console.log(nextStepsForState(reportedState, options).join('\n'));
+    say.log(`OK: ${pluginId()} is installed, enabled, version ${EXPECTED_TOOLKIT_VERSION}, and has a SessionStart hook in ${state.cacheRoot} (${method}).`);
+    say.log(`Hook trust status: ${summary.hook_trust_status}`);
+    say.log(`Hook execution status: ${summary.hook_execution_status}`);
+    say.log('');
+    say.log(nextStepsForState(reportedState, options).join('\n'));
   }
   return 0;
 }
@@ -1925,7 +1928,7 @@ if (require.main === module) {
   main().then((code) => {
     process.exitCode = code;
   }, (error) => {
-    console.error(`FAIL: ${error.message}`);
+    say.error(`FAIL: ${error.message}`);
     process.exitCode = 1;
   });
 }

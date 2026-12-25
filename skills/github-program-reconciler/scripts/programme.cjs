@@ -57,7 +57,9 @@
 //   takeover-steps [--done <ids> | --skip <ids>] [--reason <text>]
 //                                                      the claim's steps, before any new plan or build: anyone may list them, the holder marks
 //   claim --issue <n> --lane [--takeover]
-//   assign --issue <n> --role G0|G1|G2 --assignment <id> [--slice <name>] [--supersede --reason <text>] [--for-pr <n>] [--queue-full <choices>] [--queue-no-chat <tasks>] | [--queue-skip <record ID>]
+//                                         a start by this chat is recorded with its assignment (programme-gate-starts.cjs);
+//                                         --host <host> --host-session <id> names a chat given it by message
+//   assign --issue <n> --role G0|G1|G2 --assignment <id> [--slice <name>] [--supersede --reason <text>] [--for-pr <n>] [--host <host> [--host-session <id>]] [--queue-full <choices>] [--queue-no-chat <tasks>] | [--queue-skip <record ID>]
 //                                         --slice names a separate piece of the task that runs beside its own job
 //                                         (programme-jobs.cjs); on reopen and interrupt it names which job is meant
 //   reopen --issue <n> --reason <text> [--slice <name>] [--assignment <new id> [--role G0|G1|G2] [--for-pr <n>] [--queue-full <choices>] [--queue-no-chat <tasks>] | [--queue-skip <record ID>]]
@@ -119,6 +121,7 @@ const gateStart = require('./programme-gate-start.cjs');
 const queueAnswers = require('./programme-queue-answers.cjs');
 const { MAIN, withHeads } = require('./programme-jobs.cjs');
 const { GateChatClose } = require('./gate-chat-close.cjs');
+const { AssignedStart, controllerSessions } = require('./programme-gate-starts.cjs');
 const { ContentWrites, RowPainter } = require('./programme-row-paint.cjs');
 const { formatAttention, formatBodyDiagnostics } = require('./programme-attention-text.cjs');
 const checkpoint = require('./programme-checkpoint.cjs');
@@ -235,7 +238,7 @@ function parseArgs(argv) {
   }
   if (command === 'gate-session') {
     needs(args.issue !== undefined && args.assignment && [Boolean(args.host), Boolean(args.closed), Boolean(args.seen)].filter(Boolean).length === 1, 'gate-session needs --issue <n>, --assignment <id> and one of --host <host> [--host-session <id>] (after the launch), --seen (after seeing it still working) or --closed (after the close).');
-  } else needs(!args.closed && !args.seen && !args.replace && args.host === undefined && args['host-session'] === undefined, '--host, --host-session, --seen, --closed and --replace go with gate-session.');
+  } else needs(!args.closed && !args.seen && !args.replace && (args.host !== undefined ? command === 'assign' || (command === 'reopen' && args.assignment) : args['host-session'] === undefined), '--host, --host-session, --seen, --closed and --replace go with gate-session (--host, with --host-session, also with assign, and reopen with --assignment: the chat that got the assignment by message).');
   if (command === 'reopen' || command === 'interrupt') needs(args.issue !== undefined && args.reason, `${command} needs --issue <n> and --reason <text>.`);
   needs(args.slice === undefined || ['assign', 'reopen', 'interrupt'].includes(command), '--slice goes with assign, reopen and interrupt: it names one of a task\'s parallel jobs. The other gate commands find it by their assignment or return ID.');
   if (args['for-pr'] !== undefined) {
@@ -1820,18 +1823,18 @@ const commands = {
     }
     const files = context.store.listJournals(args.issue);
     let sessionsDropped = [];
-    const heads = jobHeads(context);
+    const [heads, launch] = [jobHeads(context), new AssignedStart(context, { args, parentDoc, writer, deps, record: state.recordGateSession })];
     const result = context.store.mutate('child', args.issue, {
       writer, parentDoc, create: () => state.newChild({ repository: context.repository, outcome }),
       change: doc => {
-        const next = queueAnswers.noteQueueAnswer(state.assignGate(doc, { ...start, seen: forPrHeads(heads, doc, start) }), args.assignment, skipped);
+        const next = launch.onto(doc, queueAnswers.noteQueueAnswer(state.assignGate(doc, { ...start, seen: forPrHeads(heads, doc, start) }), args.assignment, skipped));
         sessionsDropped = gateSessionDrops(doc, next);
         return next && markJournalsSeen(next, files);
       },
     });
     cacheGateSession(context, args, result.doc, deps);
     cacheOwnerStep(context, parentDoc, args.issue, result, deps);
-    return { ...writeResult('child', args.issue, result, writer), ...gateDropsResult(sessionsDropped), attention, ...painted(paintTask(context, deps, args.issue, result, parentDoc)) };
+    return { ...writeResult('child', args.issue, result, writer), ...gateDropsResult(sessionsDropped), ...launch.after(result.doc, gateChats(context, args, deps)), attention, ...painted(paintTask(context, deps, args.issue, result, parentDoc)) };
   },
 
   reopen(args, context, deps = {}) {
@@ -1851,15 +1854,15 @@ const commands = {
     }
     const files = context.store.listJournals(args.issue);
     let sessionsDropped = [];
-    const heads = jobHeads(context);
+    const [heads, launch] = [jobHeads(context), new AssignedStart(context, { args, parentDoc, writer, deps, record: state.recordGateSession })];
     const result = context.store.mutate('child', args.issue, { writer, parentDoc, change: doc => {
-      const next = queueAnswers.noteQueueAnswer(state.reopenGate(doc, { ...again, seen: forPrHeads(heads, doc, again) }), args.assignment, skipped);
+      const next = launch.onto(doc, queueAnswers.noteQueueAnswer(state.reopenGate(doc, { ...again, seen: forPrHeads(heads, doc, again) }), args.assignment, skipped));
       sessionsDropped = gateSessionDrops(doc, next);
       return markJournalsSeen(next, files);
     } });
     if (args.assignment) cacheGateSession(context, args, result.doc, deps);
     cacheOwnerStep(context, parentDoc, args.issue, result, deps);
-    return { ...writeResult('child', args.issue, result, writer), ...gateDropsResult(sessionsDropped), ...painted(paintTask(context, deps, args.issue, result, parentDoc)) };
+    return { ...writeResult('child', args.issue, result, writer), ...gateDropsResult(sessionsDropped), ...launch.after(result.doc, gateChats(context, args, deps)), ...painted(paintTask(context, deps, args.issue, result, parentDoc)) };
   },
 
   // The controller records a gate's host session after the launch, or its close after archiving it.
@@ -1868,15 +1871,11 @@ const commands = {
     const parentDoc = readParent(context);
     const outcome = outcomeFor(parentDoc, args.issue);
     const writer = requireGateWriter(context, parentDoc, context.store.read('child', args.issue).doc, outcome);
-    // The calling session's own desktop ID is never in state, so it is added here: the controller
-    // runs this command, and a gate is never the session that records it.
-    const ownHostSession = (deps.environment || process.env).CLAUDE_CODE_HOST_SESSION_ID;
-    const controllerSessions = [parentDoc.fence?.holder_session, writer.session, ownHostSession, ...(Array.isArray(parentDoc.private?.retired_holders) ? parentDoc.private.retired_holders : [])];
     let result;
     try {
       result = context.store.mutate('child', args.issue, { writer, parentDoc, change: doc => state.recordGateSession(doc, {
         assignment: args.assignment, host: args.host || null, session: args['host-session'] || null, closed: Boolean(args.closed), seen: Boolean(args.seen),
-        readersReady: require('./programme-readers.cjs').readersReady(context.binding), replace: Boolean(args.replace), reason: args.reason || null, now: nowText(deps), controllerSessions,
+        readersReady: require('./programme-readers.cjs').readersReady(context.binding), replace: Boolean(args.replace), reason: args.reason || null, now: nowText(deps), controllerSessions: controllerSessions(parentDoc, writer, deps),
         computer: takeoverWork.launchComputer(context, args.host, deps) }) });
     } catch (error) {
       // A close the task's state can no longer take (#1467 row 73): this computer's own open record of it

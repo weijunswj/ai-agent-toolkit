@@ -22,6 +22,7 @@ const os = require('node:os');
 const path = require('node:path');
 const { blockState, findBlocks, removeBlock, upsertBlock } = require('./toolkit-managed-block.cjs');
 const { parseTomlDocument, pythonUnavailableReason } = require('./codex-delegation-common.cjs');
+const { say } = require('./toolkit-secret-words.cjs');
 
 const SOURCE = 'repo/contracts/agent-rules/global-rules.md';
 const N8N_SOURCE = 'repo/contracts/agent-rules/n8n-safety-router-adapter.md';
@@ -616,13 +617,13 @@ function main(argv = process.argv.slice(2)) {
   // An explicit --write is the owner's own request, so it also raises Codex's limit.
   const rules = new GlobalRules({ harnesses: args.harnesses || GlobalRules.setupHarnesses(), codexDocLimit: args.mode === 'write' ? 'raise' : 'report' });
   const result = args.mode === 'check' ? rules.check() : args.mode === 'write' ? rules.refresh() : rules.remove();
-  for (const line of describeResult(result)) console.log(line);
+  for (const line of describeResult(result)) say.log(line);
   return result.status === 'held' || (args.mode === 'check' && result.status === 'stale') ? 1 : 0;
 }
 
 if (require.main === module) {
   try { process.exitCode = main(); }
-  catch (error) { console.error(`FAIL: ${error.message}`); process.exitCode = 1; }
+  catch (error) { say.error(`FAIL: ${error.message}`); process.exitCode = 1; }
 }
 
 module.exports = Object.freeze({ BLOCK_NAME, SOURCE, HARNESSES, DOC_LIMIT_TARGET, GlobalRules, CodexDocLimit, GlobalRulesFile, globalRulesBlock, harnessFile, describeResult, main });

@@ -7,6 +7,7 @@ const os = require('node:os');
 const path = require('node:path');
 const { CopiesRecordUnread, ManagedSkillCopies, copySummary } = require('./toolkit-skill-copies.cjs');
 const { OfficialN8nSkills } = require('./toolkit-n8n-official-skills.cjs');
+const { say } = require('./toolkit-secret-words.cjs');
 
 const SKILL_NAME_PATTERN = /^[a-z0-9]+(?:-[a-z0-9]+)*$/;
 const PORTABLE_SKILLS_RELATIVE_PATH = path.join('.agents', 'skills');
@@ -436,7 +437,7 @@ function run(argv = process.argv.slice(2)) {
   }
   const sourceSkillsRoot = path.resolve(__dirname, '..', '..', 'skills');
   const result = copyPortableSkills({ ...args, sourceSkillsRoot });
-  console.log(JSON.stringify(result, null, 2));
+  say.json(result);
   return { status: 0, result };
 }
 
@@ -444,7 +445,7 @@ if (require.main === module) {
   try {
     process.exit(run().status || 0);
   } catch (error) {
-    console.error(`FAIL: ${error.message}`);
+    say.error(`FAIL: ${error.message}`);
     process.exit(1);
   }
 }

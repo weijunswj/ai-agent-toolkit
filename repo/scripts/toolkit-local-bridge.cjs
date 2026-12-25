@@ -31,6 +31,7 @@ const updateLock = require('./toolkit-update-lock.cjs');
 const { releaseLock, releaseRecoveryMarker } = updateLock;
 const { GlobalRules, describeResult: describeGlobalRules } = require('./toolkit-global-rules.cjs');
 const { findBlocks } = require('./toolkit-managed-block.cjs');
+const { hideInData, hideSecrets, say } = require('./toolkit-secret-words.cjs');
 const { TOOLKIT_VERSION, compareVersions, isToolkitSourceCheckout } = require('./toolkit-version.cjs');
 
 const ARCHITECTURE_VERSION = 2;
@@ -511,7 +512,7 @@ function applyRepoUpdateStatus(state, status, details = {}) {
   next.last_repo_update_status = status;
   next.last_repo_update_from_commit = details.fromCommit || '';
   next.last_repo_update_to_commit = details.toCommit || '';
-  next.last_repo_update_error = details.error || '';
+  next.last_repo_update_error = hideSecrets(details.error || '');
   return next;
 }
 
@@ -887,7 +888,7 @@ function normalizedState(raw) {
   state.last_repo_update_status = state.last_repo_update_status || '';
   state.last_repo_update_from_commit = state.last_repo_update_from_commit || '';
   state.last_repo_update_to_commit = state.last_repo_update_to_commit || '';
-  state.last_repo_update_error = state.last_repo_update_error || '';
+  state.last_repo_update_error = hideSecrets(state.last_repo_update_error || '');
   state.last_update_report_path = state.last_update_report_path || '';
   state.last_update_report_signature = state.last_update_report_signature || '';
   state.open_action_report = new OpenProblems(state.open_action_report).value();
@@ -1561,7 +1562,7 @@ function maybePrintAgentRulesPreflight(args, state = null, hubPath = '') {
   const message = formatAgentRulesPreflight(result);
   if (message) {
     const seen = new AgentRulesNoticeLedger(hubPath).record(agentRulesNoticeKey(result, message));
-    console.log(seen.count > 1 ? `${message} (Seen at ${seen.count} session starts since ${String(seen.since).slice(0, 10)}.)` : message);
+    say.log(seen.count > 1 ? `${message} (Seen at ${seen.count} session starts since ${String(seen.since).slice(0, 10)}.)` : message);
   }
   return result;
 }
@@ -1574,7 +1575,7 @@ function maybePrintAgentRulesPreflight(args, state = null, hubPath = '') {
 const GLOBAL_RULES_LINE_LIMIT = 180;
 const GLOBAL_RULES_REST = ' More in `setup toolkit`.';
 function printGlobalRulesLine(result) {
-  const lines = describeGlobalRules(result), held = lines.filter((line) => line.includes(': held, '));
+  const lines = describeGlobalRules(result).map(hideSecrets), held = lines.filter((line) => line.includes(': held, '));
   const restored = result.files.some((file) => file.action === 'restored');
   const text = result.status !== 'held' || !held.length ? lines.join(' ')
     : restored ? `replaced your edit in the Toolkit block; copy in ${result.backup_display}. config.toml is held: see \`setup toolkit\`.`
@@ -1997,22 +1998,24 @@ function trySave(save) {
 
 // The report file and the changed record of one run. The path is picked first, because the report names its own
 // file in the line to paste.
-function prepareUpdateReport({ args, hubPath, state, checksum, context, nextReportPath = nextUpdateReportPath, writeReport = writeUpdateReportFile }) {
+function prepareUpdateReport({ args, hubPath, state, checksum, context: found, nextReportPath = nextUpdateReportPath, writeReport = writeUpdateReportFile }) {
   if (!shouldConsiderUpdateReport(args)) return { state, reportPath: '' };
+  // What the report shows, signs and records: Git's words and the source address without a password or token.
+  const context = hideInData(found);
   const reportContext = {
-    cleanup: state.last_update_report_cleanup || {},
+    cleanup: hideInData(state.last_update_report_cleanup || {}),
     ...context,
     timestamp: context.timestamp || timestamp()
   };
   const classification = classifyUpdateReport(context);
   const open = openProblems(state, args);
-  const found = runProblems(args, state, reportContext, open, reportContext.timestamp);
-  const changed = open.settle(found, lookedAt(context, args.syncSource)) ? { stateChanged: true } : {};
+  const met = runProblems(args, state, reportContext, open, reportContext.timestamp);
+  const changed = open.settle(met, lookedAt(context, args.syncSource)) ? { stateChanged: true } : {};
   state.open_action_report = open.value();
   // With reports turned off a start still closes what it solved, so nothing stays open for good.
   if (!classification.meaningful || state.update_report_enabled === false) return { state, reportPath: '', ...changed };
 
-  const problems = open.ranked(found, reportContext.timestamp);
+  const problems = open.ranked(met, reportContext.timestamp);
   const unwritten = args.openUpdateReport ? problems : open.unwritten(problems, fs.existsSync);
   const opens = args.openUpdateReport || open.opensFor(problems);
   const signature = updateReportSignature({ args, checksum, context: reportContext });
@@ -2143,7 +2146,7 @@ function unquotedOutputPathEnd(message, start, kind) {
 }
 
 function sanitizeOutputMessage(message) {
-  const input = String(message || '');
+  const input = hideSecrets(message || '');
   let output = '';
   let copyFrom = 0;
   let index = 0;
@@ -2195,7 +2198,7 @@ function printUpdateReportLine(args, report) {
     const count = open.sessions > 1 ? `${open.sessions} session starts in a row${since}` : 'this session start';
     const [need, tell] = open.waits ? ['no action needed yet', ''] : ['action needed', ' Tell the owner before other work.'];
     const where = open.path ? `Update report: ${path.basename(open.path)} in the Toolkit update-report folder.` : 'Its update report could not be written.';
-    console.log(`Toolkit: ${need} (${count}): ${open.cause}. ${where}${tell}`);
+    say.log(`Toolkit: ${need} (${count}): ${open.cause}. ${where}${tell}`);
     return;
   }
   if (!value.reportPath) return;
@@ -2414,7 +2417,7 @@ function runStagingReconciliation({ args, hubPath, testHooks = {} }) {
       throw new Error(`staging reconciliation refused: ${reconciliation.reason}`);
     }
     const output = stagingReconciliationOutput({ args, hubPath, reconciliation });
-    console.log(JSON.stringify(output, null, 2));
+    say.json(output);
     return { status: 0, audit: reconciliation.audit, reconciliation };
   }
 
@@ -2432,7 +2435,7 @@ function runStagingReconciliation({ args, hubPath, testHooks = {} }) {
       throw new Error(`staging reconciliation refused: ${reconciliation.reason}`);
     }
     const output = stagingReconciliationOutput({ args, hubPath, reconciliation });
-    console.log(JSON.stringify(output, null, 2));
+    say.json(output);
     return { status: 0, audit: reconciliation.audit, reconciliation };
   } finally {
     releaseLock(reconciliationLock);
@@ -2441,7 +2444,7 @@ function runStagingReconciliation({ args, hubPath, testHooks = {} }) {
 
 function buildAudit({ args, hubPath, state, checksum }) {
   const dryRun = !args.write;
-  return {
+  return hideInData({
     architecture_version: ARCHITECTURE_VERSION,
     bridge_version: BRIDGE_VERSION,
     running_bridge_source: args.syncSource,
@@ -2485,7 +2488,7 @@ function buildAudit({ args, hubPath, state, checksum }) {
     },
     checksum,
     staging_generations: auditOwnedStaging(stagingParents(hubPath))
-  };
+  });
 }
 
 function isHookNoop(args, existingState) {
@@ -2809,8 +2812,8 @@ function runDelegatedRepoSync({ args, hubPath, repoPath }) {
     cwd: repoPath,
     timeout: DELEGATED_SYNC_TIMEOUT_MS
   });
-  if (result.stdout.trim() && !args.hook) console.log(result.stdout.trim());
-  if (result.stderr.trim()) console.error(result.stderr.trim());
+  if (result.stdout.trim() && !args.hook) say.log(result.stdout.trim());
+  if (result.stderr.trim()) say.error(result.stderr.trim());
   if (result.outOfTime) {
     throw repoUpdateError('sync-out-of-time', `delegated repo sync ran out of time after ${DELEGATED_SYNC_TIMEOUT_MS / 1000} seconds (ETIMEDOUT)`);
   }
@@ -3168,7 +3171,7 @@ class LocalBridgeRun {
     assertIsolatedProjectCommandArgs(args, '--copy-antigravity-skills', '--antigravity-project-root');
     const result = copyPortableSkills({ projectRoot: args.antigravityProjectRoot,
       sourceSkillsRoot: path.resolve(__dirname, '..', '..', 'skills'), write: args.write });
-    console.log(JSON.stringify(result, null, 2));
+    say.json(result);
     return { status: 0, result };
   }
 
@@ -3293,10 +3296,10 @@ class LocalBridgeRun {
     // Only this app's own copy is reported here: a Claude session never reports Codex's Toolkit state.
     const steps = [handOff.owner, appCopy.reminder].filter(Boolean);
     if (!steps.length) {
-      for (const line of lines) console.log(line);
+      for (const line of lines) say.log(line);
       return true;
     }
-    console.log(JSON.stringify(refreshReminder(lines, steps)));
+    say.json(refreshReminder(lines, steps), 0);
     return true;
   }
 

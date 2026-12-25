@@ -117,6 +117,7 @@ const CORE_CACHE_FIXTURE_PATHS = Object.freeze([
   'repo/contracts/agent-rules/global-rules.md',
   'repo/contracts/agent-rules/n8n-safety-router-adapter.md',
   'repo/CONTROLLER.md',
+  'skills/secure-ci-cd/scripts/secret-patterns.cjs', // toolkit-secret-words.cjs loads it
 ]);
 // The whole controller folder, so every page the core lists is in the fixture, now and later.
 const CORE_CACHE_FIXTURE_DIRS = Object.freeze([
@@ -247,7 +248,8 @@ function writeRepoToolkitFixture(repoPath, label) {
     'repo-local-backup.cjs',
     'toolkit-agent-control.cjs',
     'claude-process-launch.cjs',
-    'toolkit-staging-generations.cjs'
+    'toolkit-staging-generations.cjs',
+    'toolkit-secret-words.cjs'
   ]) {
     writeFile(path.join(repoPath, 'repo', 'scripts', name), "'use strict';\n");
   }

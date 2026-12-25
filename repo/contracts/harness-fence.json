@@ -116,7 +116,7 @@
     { "path": "repo/scripts/workspace-residue-report.cjs", "count": 6, "reason": "Finds Claude Code and Codex worktree folders left in a workspace.", "owner": "#1678 host interface (worktree folders from the host adapters)" },
     { "path": "skills/github-program-reconciler/scripts/programme-state.cjs", "count": 12, "reason": "Programme state lists each harness's session kinds and the Claude Code session id rule.", "owner": "#1678 programme (host session kinds from the adapters)" },
     { "path": "skills/github-program-reconciler/scripts/programme-takeover.cjs", "count": 2, "reason": "Takeover reads each harness's plugin manifest version.", "owner": "#1678 programme (manifest paths from the host adapters)" },
-    { "path": "skills/github-program-reconciler/scripts/programme.cjs", "count": 6, "reason": "The programme command reads Claude Code session and cloud environment names and loads two Claude-named helpers.", "owner": "#1678 programme (session facts from the host adapters)" },
+    { "path": "skills/github-program-reconciler/scripts/programme.cjs", "count": 5, "reason": "The programme command reads Claude Code session and cloud environment names and loads two Claude-named helpers.", "owner": "#1678 programme (session facts from the host adapters)" },
     { "path": "skills/secure-ci-cd/scripts/plain-text-check.cjs", "count": 1, "reason": "Source of the vendored copy in .github/scripts: skips the .claude folder (where Claude Code keeps worktrees) when it scans text; its Codex mode-name rule is listed under not_harness.", "owner": "#1678 checks (folders to skip come from the host adapters)" }
   ]
 }

@@ -26,7 +26,7 @@
 //                that the gate got the pin's model; when the start runs below the pin (a G0 or G2
 //                from a controller at high, for their xhigh pins), a READY-only first turn, then
 //                set_session_effort to the pin, then the go-ahead; and the record step
-//                (`programme.cjs assign`) for the brief's assignment. start_session caps an effort
+//                (`programme.cjs assign`) for the brief's assignment, whose session records itself (recordStart). start_session caps an effort
 //                above the caller's own without an error, so a start that asks for more runs at the
 //                caller's; with the caller's effort unknown, the steps say to read it first. For a gate
 //                that starts at once, the last step parks its next gate in the same turn. The note
@@ -219,8 +219,22 @@ function governedHere(cwd, governanceState) {
   try { return typeof cwd === 'string' && require('./toolkit-claude-waiting-launches.cjs').governed(cwd, governanceState); } catch { return false; }
 }
 
-// The next steps after a gate start or proposal card, or {}.
-function postToolUse(input, { environment = process.env, registry, governanceState } = {}) {
+// Records a started gate's own session, or says why it does not (programme-gate-starts.cjs noteStart, #2366 row 4), in a
+// repository whose governance is on; null where nothing here can be recorded. A cloud start names no session of this app.
+// The start belongs to the programme of the folder its chat opens in: `root` is that one's checkout where it is not this
+// chat's own, for the commands.
+function recordStart(input, { assignment, cloud }, { environment, governanceState, starts }) {
+  if (!assignment || cloud) return null;
+  const { programmeOf } = require('./toolkit-claude-gate-starts.cjs');
+  const [own, at] = [programmeOf(null, input.cwd, governanceState), programmeOf(input.tool_input, input.cwd, governanceState)];
+  if (!own && !at) return null;
+  const root = at && at.repository.toLowerCase() !== own?.repository.toLowerCase() ? at.root : null;
+  return { ...require('../../skills/github-program-reconciler/scripts/programme-gate-starts.cjs').noteStart(input, { assignment, repository: at?.repository ?? null, root, environment, deps: starts }), root };
+}
+
+// The next steps after a gate start or proposal card, or {}. `starts` is where the start notes are kept and how the
+// background write is started, for the tests.
+function postToolUse(input, { environment = process.env, registry, governanceState, starts = {} } = {}) {
   if (!TOOL.test(String(input && input.tool_name || ''))) return {};
   try {
     const decision = launchCheck(input.tool_input, { registry, callerEffort: callerEffortOf(input, environment) });
@@ -231,6 +245,7 @@ function postToolUse(input, { environment = process.env, registry, governanceSta
     if (!session && !card) return {};
     const id = session ? session[1] : '<its session id>';
     const { gate, pin, assignment } = decision;
+    const record = session ? recordStart(input, decision, { environment, governanceState, starts }) : null;
     const steps = [];
     // The brief line that keeps a below-pin first turn quiet: with it the route check tells the session to
     // reply READY and wait; without it, to ask for a fresh launch.
@@ -248,7 +263,12 @@ function postToolUse(input, { environment = process.env, registry, governanceSta
       steps.push(`this session's effort is unknown here, so read its effort with get_session; if it is below its ${pin.model}/${pin.effort} pin, let its first turn end (${firstTurn}), call mcp__ccd_session_mgmt__set_session_effort with session_id ${id} and effort ${pin.effort}, and only then send it the go-ahead.`);
     }
     if (assignment && ['G0', 'G1', 'G2'].includes(gate)) {
-      steps.push(`it binds to assignment ${assignment}, and bind refuses until that assignment is recorded: if \`${programmeCommand(`assign --issue <n> --role ${gate} --assignment ${assignment}`)}\` has not run yet, run it now.`);
+      if (record?.said === 'writing') steps.push(`its session is being recorded in the background for assignment ${assignment}, so no gate-session is needed. Should that write not land, the turn-end check lists it with the command.`);
+      else if (record?.said === 'over') steps.push(`assignment ${assignment} is closed or over on this computer's record, so nothing records this session for it: give the work a new assignment, and name that chat on it (${record.args}).`);
+      else {
+        steps.push(`it binds to assignment ${assignment}, and bind refuses until that assignment is recorded: if \`${programmeCommand(`assign --issue <n> --role ${gate} --assignment ${assignment}${record?.root ? ` --repo-root "${record.root}"` : ''}`)}\` has not run yet, run it now${record?.said === 'noted' ? ` from this chat; that assign records this session too, so no gate-session is needed. If it ran where this computer does not see it, run \`${programmeCommand(record.args)}\`` : ''}.`);
+        if (record?.said === 'by-hand') steps.push(`its session does NOT record itself (${record.why}): with the assignment recorded, and if this is the session that has it, run \`${programmeCommand(record.args)}\`.`);
+      }
     }
     // The failure it prevents: in a later turn the app may refuse the next gate's start, and its work then waits.
     // Only where GitHub governance is on: elsewhere nothing asks for a parked gate or tells of its work.
