@@ -497,14 +497,19 @@ const TIES = [
 ];
 
 // The other rows stand on one disk, where a path that lost its disk still leads to the right folder.
-test('a folder on another disk is followed inside a longer word, and a network path is refused', { skip: process.platform !== 'win32' && 'disk letters are a Windows thing' }, () => {
+test('a folder on another disk is followed inside a longer word, and a network path is refused', () => {
   const { PlainReads } = require('../scripts/toolkit-plain-reads.cjs');
-  const plain = new PlainReads({ home: 'Q:\\a\\home\\.ai-agent-toolkit', realOf: folder => path.resolve(folder) });
-  const away = command => plain.keepsAway(command, 'C:\\work', 'posix', ['C:\\work']);
-  const leads = ['tool Q:/a/home', 'tool --folder=Q:/a/home', 'tool -v Q:/a/home:/x', 'D=Q:/a/home node x.cjs', 'tar -CQ:/a/home', 'tar -xCQ:/a/home', "node -e \"rm('Q:/a/home')\"", 'tool x,Q:/a/home', 'tool -v x:Q:/a/home',
-    "tool 'Q:\\a\\home'", 'tool /q/a/home', 'tool --folder=/q/a/home', 'rm -rf Q:/a/home/*', 'tool //localhost/Q$/a/home', "tool --folder='\\\\localhost\\Q$\\a\\home'", 'tool //?/Q:/a/home'];
+  const windows = process.platform === 'win32';
+  const disk = windows ? 'Q:' : '/q';
+  const start = windows ? 'C:\\work' : '/work';
+  const plain = new PlainReads({ home: path.resolve(`${disk}/a/home/.ai-agent-toolkit`), realOf: folder => path.resolve(folder) });
+  const away = command => plain.keepsAway(command, start, 'posix', [start]);
+  const leads = [`tool ${disk}/a/home`, `tool --folder=${disk}/a/home`, `tool -v ${disk}/a/home:/x`, `D=${disk}/a/home node x.cjs`, `tar -C${disk}/a/home`, `tar -xC${disk}/a/home`, `node -e "rm('${disk}/a/home')"`, `tool x,${disk}/a/home`, `tool -v x:${disk}/a/home`,
+    'tool /q/a/home', 'tool --folder=/q/a/home', `rm -rf ${disk}/a/home/*`, 'tool //localhost/Q$/a/home', 'tool //?/Q:/a/home',
+    // A backslash parts folders on Windows only.
+    ...(windows ? ["tool 'Q:\\a\\home'", "tool --folder='\\\\localhost\\Q$\\a\\home'"] : [])];
   assert.deepEqual(leads.filter(away), []);
-  const elsewhere = ['tool Q:/a/other', 'tool --folder=Q:/a/other', 'tool -v Q:/a/other:/x', 'tar -xCQ:/a/other', 'curl https://example.com/a', 'tool a:b'];
+  const elsewhere = [`tool ${disk}/a/other`, `tool --folder=${disk}/a/other`, `tool -v ${disk}/a/other:/x`, `tar -xC${disk}/a/other`, 'curl https://example.com/a', 'tool a:b'];
   assert.deepEqual(elsewhere.filter(command => !away(command)), []);
 });
 
