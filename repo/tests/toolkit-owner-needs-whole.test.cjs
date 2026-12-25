@@ -240,8 +240,8 @@ test('red-first (row 333): a kept copy that says more is shown whole before it c
     fx.end(needs(`**${title}:** tap the card. Order a second SIM card.`));
     fx.net([], [HELD[kind]]);
     const stop = fx.end();
-    assert.ok(stop.output.reason.includes(`In full: "N1: ${title}: tap the card. Order a second SIM card.".`), stop.output.reason);
-    assert.doesNotMatch(fx.end().output?.reason ?? '', /In full/, 'once');
+    assert.ok(stop.output.reason.includes(`"N1: ${title}: tap the card. Order a second SIM card." reads as a step programme state holds`), stop.output.reason);
+    assert.doesNotMatch(fx.end().output?.reason ?? '', /reads as a step/, 'once');
     fx.net([], []);
     assert.equal(fx.step(['list']).text, `N1: ${title}: tap the card. Order a second SIM card. (programme state holds it)\n`);
     fx.end();
@@ -253,7 +253,32 @@ test('row 333: a kept copy that says no more closes with nobody asked', t => {
   const fx = controller(t);
   fx.end(needs('**Test PR 9:** open the page.'));
   fx.net([], [HELD.uat]);
-  assert.doesNotMatch(fx.end().output?.reason ?? '', /In full/);
+  assert.doesNotMatch(fx.end().output?.reason ?? '', /reads as a step/);
+});
+
+const MERGE_HELD = { issue: 7, kind: 'decision', merge: true, pr: 43, at_head: null, needs: null };
+test('red-first (rows 324, 333): a merge programme state holds keeps its summary, and a thinner copy is named', t => {
+  const fx = controller(t);
+  const here = () => filled().replace('owner/a', 'toolkit-test-fixture/owed');
+  fx.net([], [MERGE_HELD]);
+  fx.end();
+  const right = fx.end(needs(here()));
+  assert.equal(right.output?.decision, undefined, right.output?.reason);
+  const whole = `N1: ${here().replace(/\*\*/g, '').replace(/\s+/g, ' ')}`;
+  assert.deepEqual(listed(fx), [`${whole} (programme state holds it)`]);
+  assert.equal(fx.end(needs(here())).output?.decision, undefined, 'the same again');
+  for (const thin of ['**Merge OK #7:** type merge 43.', here().split('\n').slice(0, 4).join('\n')]) {
+    const stop = fx.end(needs(thin));
+    assert.ok(stop.output.reason.includes(`your list shows less of a merge than the owner saw. Put all of it back: "${whole.slice(4)}".`), stop.output.reason);
+    assert.equal(fx.end(needs(thin)).output?.decision, undefined, 'once');
+    assert.equal(fx.end(needs(here()), AGAIN).output?.decision, undefined, 'put back');
+    assert.deepEqual(listed(fx), [`${whole} (programme state holds it)`]);
+  }
+  fx.net([{ code: 'TASK_IDLE', state: 'new', changed_at: new Date(NOW - 5 * 3600000).toISOString() }], [MERGE_HELD]);
+  assert.ok(fx.end().output.reason.includes(`keep all the words of each under its title.\n- ${whole}\n`), 'a stop gives it whole');
+  fx.net([], []);
+  fx.end();
+  assert.deepEqual(listed(fx), ['No open steps.']);
 });
 
 // ---- row 327: an open question, whole, each time ----
@@ -299,10 +324,13 @@ test('red-first (row 327): other words are named once, and a changed fact goes i
   const fx = controller(t);
   fx.end(asks(STORE));
   const dearer = Q1.replace('S$20 a month', 'S$25 a month');
-  const stop = fx.end(asks(dearer));
-  assert.equal(stop.outcome, 'QUESTION_UNCLEAR');
-  assert.match(stop.output.reason, /you show Q1 in other words than the owner first saw\. If a fact in it changed, run node "[^"]+" question reword Q1 --text /);
-  assert.notEqual(fx.end(asks(dearer)).outcome, 'QUESTION_UNCLEAR', 'once');
+  const end = fx.end(asks(dearer));
+  assert.deepEqual([end.output?.decision, shown(end)], [undefined, [LINE]], 'no turn goes back for it, and the owner has the first words too');
+  const OTHER = /Q1 \("Which store do we use\?"\) was last shown in other words than the owner first saw\. If a fact in it changed, run node "[^"]+" question reword Q1 --text /;
+  assert.match(fx.prompt('Go on with the tests.'), OTHER);
+  assert.doesNotMatch(fx.prompt('Go on with the tests.'), OTHER, 'once');
+  fx.end(asks(dearer));
+  assert.doesNotMatch(fx.prompt('Go on with the tests.'), OTHER, 'and not again for the same words');
   assert.equal(fx.list(), `${LINE}\n`, 'and nothing changed yet');
   const args = ['reword', 'Q1', '--text', 'Which store do we use?', '--option', 'A. The old one (my pick): no work at all, but it closes at six.', '--option', 'A new one: open all night; it costs S$25 a month, from the first day.', '--note', 'Both keep what is in it now.'];
   assert.equal(fx.question(args).code, 0);
@@ -335,3 +363,129 @@ test('row 327: a question an older Toolkit kept is still read, answered and clos
   assert.deepEqual(shown(fx.end()), [LINE]);
   assert.equal(fx.question(['close', 'Q1', '--answer', 'the old one']).code, 0);
 });
+
+// ---- the break list ----
+
+// Each place in this change that lets something through, leaves it out, or takes two things as the same, with new inputs
+// that meet its condition as written and must still be named, shown or kept apart: plain, a second ask behind it, a
+// second one open, its read failed. The right answer came first. `row` says it in one word: 'named' or 'silent' for words
+// behind the list, else what the input itself gives.
+const word = text => (asideOf(text).length ? 'named' : 'silent');
+const outcomeOf = result => (/^(?:STEP|QUESTION)_/.test(result.outcome) ? result.outcome : 'passes');
+const damaged = (fx, name) => { const file = fx.stepFile(name); fs.writeFileSync(file, '{'); };
+const withSteps = t => { const fx = controller(t); fx.stepFile = name => path.join(path.dirname(fx.folder), path.basename(fx.folder).replace(/questions$/, 'steps'), name); return fx; };
+const own = (...items) => t => { const fx = withSteps(t); fx.end(needs(...items)); return fx; };
+const OURS = 'toolkit-test-fixture/owed';
+const laid = (pr = 43) => filled(pr).replace('owner/a', OURS);
+const heldMerge = (t, ...items) => { const fx = withSteps(t); fx.net([], [MERGE_HELD]); fx.end(); return fx.end(needs(...items)); };
+const allOf = (text, ...parts) => parts.every(part => text.includes(part));
+const TABLE = {
+  'a sentence behind a report goes on with it (goesOn)': {
+    'plain': [() => word('The tests of PR 9 passed. It opens with the grey key.'), 'named'],
+    'a second ask behind it': [() => word('PR 9 merged. The tests passed. Bring the grey key on Friday.'), 'named'],
+    'a second one open': [() => word('The build is running.\nThe locker is now B7.'), 'named'],
+    'with nothing it can be judged by': [() => word('The review passed. Room 12, noon.'), 'named'],
+  },
+  'how to answer the controller (answersUs)': {
+    'plain': [() => word('Reply "ready" once the router is back.'), 'named'],
+    'a second ask behind it': [() => word('Reply "1A", then restart the router.'), 'named'],
+    'a second one open': [() => word('Reply "1A".\nAnswer "yes" to the driver.'), 'named'],
+    'to somebody else': [() => word('Say "B" to the operator.'), 'named'],
+  },
+  'how to undo a landing (undoes)': {
+    'plain': [() => word('To undo it, take the card out again.'), 'named'],
+    'a second ask behind it': [() => word('To undo it, revert that merge and restart the router.'), 'named'],
+    'a second one open': [() => word('To undo it, revert that merge.\nUndo the router change by hand.'), 'named'],
+    'a revert that is no merge': [() => word('Revert the phone to its old plan.'), 'named'],
+  },
+  'what is needed is work, or nothing (lacks)': {
+    'plain': [() => word('The review needs a login for the store.'), 'named'],
+    'a second ask behind it': [() => word('I need the review of #8, and a photo of the label.'), 'named'],
+    'a second one open': [() => word('Nothing is needed for PR 9. PR 8 needs the blue cable.'), 'named'],
+    'with a word of work in it': [() => word('I need the test phone.'), 'named'],
+  },
+  "a line under a heading of the controller's own (mayAsk)": {
+    'plain': [() => word('**Status:**\n- The bank wants a signed form.'), 'named'],
+    'a second ask behind it': [() => word('**Running now:**\n- The build of PR 9. Keep the lid open.'), 'named'],
+    'a second one open': [() => word('**In progress:**\n- The build of PR 9.\n- The tests: the phone must stay on.'), 'named'],
+    'a value': [() => word('**My notes:**\n- The port of the build is 8443.'), 'named'],
+  },
+  'a heading that says where the next items are done (placeOf)': {
+    'plain: an order in bold is no place': [t => listed(own('**Sign in:** open it.\n\n**Restart the router:**\n2. **Look:** is it green?')(t)).join(' ').includes('Restart the router'), true],
+    'a second heading behind it': [t => listed(own('**Sign in:** open it.\n\n**On the phone:**\n\n**On the tablet:**\n2. **Turn it off:** hold it.')(t)).at(-1), 'N2: Turn it off: hold it. (On the tablet)'],
+    'a second list after it takes no place with it': [t => { const fx = controller(t); fx.end('**Needs you:**\n\n**On the phone:**\n1. **Turn it off:** hold it.\n\n**Needs you:**\n1. **Sign in:** open it.'); return listed(fx).at(-1); }, 'N2: Sign in: open it.'],
+    'one behind the last step': [() => word('**On the phone:**\nHold the button.'), 'named'],
+  },
+  'a step kept without its place is the one with it (keptAs)': {
+    'plain: the same words at two places are two steps': [t => listed(own('**Turn it off:** hold it.\n\n**On the tablet:**\n2. **Turn it off:** hold it.')(t)).length, 2],
+    'with more to do': [t => { const fx = own('**Turn it off:** hold it.')(t); fx.end('**Needs you:**\n\n**On the tablet:**\n1. **Turn it off:** hold it. Take the card out.'); return listed(fx).at(-1).endsWith('hold it. Take the card out. (On the tablet)'); }, true],
+    'a second one open': [t => { const fx = own('**Turn it off:** hold it.', '**Sign in:** open it.')(t); return outcomeOf(fx.end('**Needs you:**\n\n**On the tablet:**\n1. **Turn it off:** hold it.')); }, 'STEP_DROPPED'],
+    'its read failed': [t => { const fx = own('**Turn it off:** hold it.')(t); damaged(fx, 'N1.json'); fx.end('**Needs you:**\n\n**On the tablet:**\n1. **Turn it off:** hold it.'); return fx.step(['list']).text.includes('N1'); }, true],
+  },
+  'a step too long for what is left is passed over (newestFit, stopText)': {
+    'plain: it is counted': [t => { const fx = own(...Array.from({ length: 5 }, (_, n) => `**Step ${n}:** ${`word${n} `.repeat(400).trim()}.`))(t); return shown(fx.end()).join('\n').includes('more of your own steps'); }, true],
+    'a stop names it with the command that shows it': [t => { const fx = own(...Array.from({ length: 5 }, (_, n) => `**Step ${n}:** ${`word${n} `.repeat(400).trim()}.`))(t); return /N1: Step 0 \(too long to show here: node "[^"]+" step list shows all of it\)/.test(fx.end('**Needs you:**\n1. **Other:** open it.').output.reason); }, true],
+    'a question behind it is still shown': [t => { const fx = own(...Array.from({ length: 5 }, (_, n) => `**Step ${n}:** ${`word${n} `.repeat(400).trim()}.`))(t); fx.end(asks(STORE)); return shown(fx.end()).includes(LINE); }, true],
+    'its read failed: it is named': [t => { const fx = own('**Sign in:** open it.', '**Test:** open the page.')(t); damaged(fx, 'N1.json'); return /N1/.test(JSON.stringify(fx.end().output)); }, true],
+  },
+  'a merge programme state holds is not kept twice (isLaidOut, asksIn)': {
+    'plain: with something else to do in its testing': [t => heldMerge(t, laid().replace('Your testing:** None.', 'Your testing:** Order a second phone now.')).output.reason.includes('Order a second phone now.'), true],
+    'a second ask behind how to approve it': [t => heldMerge(t, laid().replace("put the card up.", "put the card up. Pay the invoice first.")).output.reason.includes('Pay the invoice first.'), true],
+    'a second merge open that it does not hold': [t => { const fx = withSteps(t); fx.net([], [MERGE_HELD]); fx.end(); fx.end(needs(laid(43), laid(44))); return listed(fx).filter(line => !line.endsWith('(programme state holds it)')).map(line => line.slice(0, 9)).join(); }, 'N2: PR 44'],
+    'the same number in another repository': [t => { const fx = withSteps(t); fx.net([], [MERGE_HELD]); fx.end(); fx.end(needs(filled())); return listed(fx)[0].endsWith('(programme state holds it)'); }, false],
+    'an ask in its title, with no summary': [t => heldMerge(t, `**PR 43, pay the invoice first:** Type \`merge ${OURS}#43\` as your whole message.`).output.reason.includes('pay the invoice first'), true],
+  },
+  'a step kept before programme state held it goes with it (saysMore)': {
+    'plain': [t => { const fx = own('**Test PR 9:** open the page; the code is 471.')(t); fx.net([], [HELD.uat]); return fx.end().output.reason.includes('the code is 471'); }, true],
+    'a second ask behind it, with "and"': [t => { const fx = own('**Test PR 9:** open the page and pay the invoice.')(t); fx.net([], [HELD.uat]); return fx.end().output.reason.includes('pay the invoice'); }, true],
+    'a second one open': [t => { const fx = own('**Test PR 9:** open the page.', '**Test PR 9 on the tablet:** open the page. Charge it first.')(t); fx.net([], [HELD.uat]); return fx.end().output.reason.includes('Charge it first'); }, true],
+    'what programme state holds cannot be read': [t => { const fx = own('**Test PR 9:** open the page. Pay the invoice.')(t); fs.rmSync(path.join(fx.home, '.ai-agent-toolkit'), { recursive: false, force: true, maxRetries: 0 }, () => {}); return listed(fx)[0]; }, 'N1: Test PR 9: open the page. Pay the invoice.'],
+  },
+  'a step said in other words takes them (isThinner)': {
+    'plain: a sentence less': [t => { const fx = own('**Sign in:** open it. Save the key.')(t); return outcomeOf(fx.end(needs('**N1: Sign in:** open it.'))); }, 'STEP_UNCLEAR'],
+    'the first of two asks left out': [t => { const fx = own('**Sign in:** open it. Save the key.')(t); return outcomeOf(fx.end(needs('**N1: Sign in:** save the key.'))); }, 'STEP_UNCLEAR'],
+    'a second one open': [t => { const fx = own('**Sign in:** open it. Save the key.', '**Test:** open the page.')(t); return outcomeOf(fx.end(needs('**N1: Sign in:** open it.', '**N2: Test:** open the page.'))); }, 'STEP_UNCLEAR'],
+    'its place left out': [t => { const fx = controller(t); fx.end('**Needs you:**\n\n**On the tablet:**\n1. **Turn it off:** hold it.'); return outcomeOf(fx.end(needs('**N1: Turn it off:** hold it.'))); }, 'STEP_UNCLEAR'],
+  },
+  "a merge's item with no blank left is right (blanksIn)": {
+    'plain: a blank in its title': [t => outcomeOf(controller(t).end(needs(filled().replace('Steps and questions stay whole', '[fill in: its plain name]')))), 'STEP_UNCLEAR'],
+    'a blank behind words that were written': [t => outcomeOf(controller(t).end(needs(filled().replace('After, it is not.', 'After, it is not. [fill in: the rest]')))), 'STEP_UNCLEAR'],
+    'a blank in the second of two': [t => outcomeOf(controller(t).end(needs(filled(43), filled(44).replace('Known gaps:** None.', 'Known gaps:** [fill in: each gap]')))), 'STEP_UNCLEAR'],
+    'a blank in one programme state holds': [t => outcomeOf(heldMerge(t, laid().replace('Known gaps:** None.', 'Known gaps:** [fill in: each gap]'))), 'STEP_UNCLEAR'],
+  },
+  'a shorter or the same question changes nothing, a fuller one takes its place (keepSaid)': {
+    'plain: another pick is not the same': [t => { const fx = controller(t); fx.end(asks(STORE)); const end = fx.end(asks(Q1.replace(' (my pick)', '').replace('A new one:', 'A new one (my pick):'))); return allOf(shown(end).join(), 'A. The old one (my pick)') && /in other words/.test(fx.prompt('Go on.')); }, true],
+    'a new sentence with a word less': [t => { const fx = controller(t); fx.end(asks(STORE)); fx.end(asks(Q1.replace('Both keep what is in it now.', 'Both keep what is there now, for a year.'))); return fx.list() === `${LINE}\n` && /in other words/.test(fx.prompt('Go on.')); }, true],
+    'a second one open': [t => { const fx = controller(t); fx.end(asks(STORE)); fx.end(asks('1. **Question: Which day?**\n   - **A. Today:** it is quiet.\n   - **B. Monday:** it is busy.')); fx.end(asks(Q1, '2. **Question Q2: Which day?**\n   - **A. Today**\n   - **B. Monday**')); return fx.list().includes('Q2: Which day? A. Today: it is quiet. B. Monday: it is busy.'); }, true],
+    'its read failed': [t => { const fx = controller(t); fx.end(asks(STORE)); fs.writeFileSync(fx.file('Q1.json'), '{'); return /Q1/.test(JSON.stringify(fx.end(asks(Q1)).output)); }, true],
+  },
+  'a question shown whole needs no line (showsSaid)': {
+    'plain: two reasons swapped': [t => { const fx = controller(t); fx.end(asks(STORE)); return shown(fx.end(asks(Q1.replace('no work at all, but it closes at six.', 'X').replace('open all night; it costs S$20 a month, from the first day.', 'no work at all, but it closes at six.').replace('X', 'open all night; it costs S$20 a month, from the first day.')))).includes(LINE); }, true],
+    'its last line left out': [t => { const fx = controller(t); fx.end(asks(STORE)); return shown(fx.end(asks(Q1.split('\n').slice(0, 3).join('\n')))).includes(LINE); }, true],
+    'a second one open, its reasons under the first': [t => { const fx = controller(t); fx.end(asks(STORE)); fx.end(asks('1. **Question: Which day?**\n   - **A. Today:** it is quiet.\n   - **B. Monday:** it is busy.')); return shown(fx.end(asks(Q1, '2. **Question Q2: Which day?** A. Today; B. Monday'))).join().includes('Q2: Which day? A. Today: it is quiet.'); }, true],
+    'the reply cannot be read': [t => { const fx = controller(t); fx.end(asks(STORE)); return shown(fx.run({ last_assistant_message: undefined })).includes(LINE); }, true],
+  },
+  'the choices of a reworded question are the same (reword)': {
+    'plain: swapped': [t => { const fx = controller(t); fx.end(asks(STORE)); return fx.question(['reword', 'Q1', '--text', 'Which store do we use?', '--option', 'A new one: x', '--option', 'The old one: y']).code; }, 1],
+    'a third choice behind them': [t => { const fx = controller(t); fx.end(asks(STORE)); return fx.question(['reword', 'Q1', '--text', 'Which store do we use?', '--option', 'The old one: x', '--option', 'A new one: y', '--option', 'None: z']).code; }, 1],
+    'a second one open: its number is the one changed': [t => { const fx = controller(t); fx.end(asks(STORE)); fx.end(asks('1. **Question: Which day?**\n   - **A. Today:** it is quiet.\n   - **B. Monday:** it is busy.')); fx.question(['reword', 'Q2', '--text', 'Which day?', '--option', 'Today: it is late.', '--option', 'Monday: it is busy.']); return fx.list().includes(LINE) && fx.list().includes('it is late'); }, true],
+    'its read failed': [t => { const fx = controller(t); fx.end(asks(STORE)); fs.writeFileSync(fx.file('Q1.json'), '{'); return fx.question(['reword', 'Q1', '--text', 'Which store do we use?', '--option', 'The old one: x', '--option', 'A new one: y']).code; }, 1],
+  },
+  "where a question's item ends (itemLines)": {
+    'plain: a line after an empty one': [t => { const fx = controller(t); fx.end(asks(STORE.replace('   Both', '\n   Both'))); return fx.list(); }, `${LINE}\n`],
+    'an ask under the choices, not indented': [t => { const fx = controller(t); fx.end(asks(`${STORE.split('\n').slice(0, 3).join('\n')}\nBoth close on Sunday.`)); return fx.list().includes('Both close on Sunday'); }, true],
+    'a second question right under it': [t => { const fx = controller(t); fx.end(asks(STORE, '2. **Question: Which day?**\n   - **A. Today:** it is quiet.\n   - **B. Monday:** it is busy.')); return fx.list().split('\n')[0]; }, LINE],
+    'a code block in it': [t => { const fx = controller(t); fx.end(asks(`${STORE}\n   \`\`\`\n   use new\n   \`\`\``)); return fx.list().includes('use new'); }, true],
+  },
+  'what GitHub says is written as it is (factsOf)': {
+    'plain: a check that needs a person has not passed': [() => /All \d/.test(itemWith({ head: { statusCheckRollup: { contexts: { totalCount: 1, nodes: [{ name: 'a', status: 'COMPLETED', conclusion: 'ACTION_REQUIRED' }] } } } })), false],
+    'a second line on testing behind the first': [() => /Your testing:\*\* None/.test(itemWith({ pull: { ...ALONE, body: 'UAT: OWNER_TEST_NEEDED (one)\nUAT: NOT_REQUIRED (x)' } })), false],
+    'a second member it cannot read': [() => /\[fill in: each member/.test(itemWith({ pull: { body: TRAIN_BODY.replace('| NORMAL |', '| unknown |') } })), true],
+    'its read failed: the names of the members': [() => /PR #41 \(RISKY\) and PR #42 \(NORMAL\)/.test(layoutFile().layout(MERGE, { facts: layoutFile().factsOf(MERGE, (text, variables) => { if (/m41:/.test(text)) throw new Error('away'); return github().query(text, variables); }) })), true],
+  },
+};
+for (const [place, inputs] of Object.entries(TABLE)) {
+  test(`break list, ${place}`, async t => {
+    for (const [name, [run, right]] of Object.entries(inputs)) await t.test(name, inner => assert.deepEqual(run(inner), right));
+  });
+}

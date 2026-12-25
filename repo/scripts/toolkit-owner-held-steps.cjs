@@ -5,7 +5,7 @@
 // kept as a step of the list's own (toolkit-owner-steps.cjs). The failure this prevents: a merge shown to the owner twice,
 // and its copy still there after the merge landed (PR 2353 review, December 2026).
 //
-// An item is that step by its exact title (heldTitle), or in plain words that name the same pull request or task and ask
+// An item is that step by its exact title (heldTitle), as a merge in its set layout (toolkit-needs-you-merge.cjs), or in plain words that name the same pull request or task and ask
 // for the same thing and nothing else. Every other item is a step of its own: one that names another number or another
 // repository, asks for more, or only mentions the pull request ("Sign in so that PR 9 can deploy", "Merge conflict on
 // PR 9", "Test account for #7"). Unsure, it is its own: shown twice is closed by hand, not kept is lost.
@@ -119,14 +119,24 @@ function isSure(item, held) {
   if (!words && !OF_IT.test(askOf(clauses.find(clause => askOf(clause).words) ?? '').words)) return false;
   return kind === 'uat' || kind === 'decision' || !asksMore(item, kind);
 }
+// Whether an item is the held merge in its set layout, some of its sections left out or not: its title starts with that
+// pull request, how to approve it comes next, and nothing before the first section names another repository or number.
+function isLaidOut(item, held, repository) {
+  if (kindOf(held) !== 'merge' || !/^PR #?\d/i.test(item.title) || !merges.approves(bodyOf(item))) return false;
+  const names = numbersIn(merges.headIn(item.step));
+  return names.length > 0 && names.every(({ repository: other, number, of }) => of !== 'issue' && number === held.pr && (!other || other.toLowerCase() === repository.toLowerCase()));
+}
+// Where the summary is not there, a title may hold an ask of its own beside the pull request's name.
+const asksInTitle = item => !merges.isMerge(item) && clausesOf(bare(item.title)).some(clause => instructs(clause) || orders(clause));
 const isTitled = ({ title }, held) => new RegExp(`^${heldTitle(held)}(?: \\(PR #\\d+\\))?$`, 'i').test(title);
 
 // How an item, or a step kept before ({ title, step }), is one of `held`, the steps programme state holds for
 // `repository` ("owner/name"): 'sure', 'worded', or null for a step of its own.
 function heldAs(item, held, repository = '') {
-  const found = (Array.isArray(held) ? held : []).filter(entry => isTitled(item, entry) || isWorded(item, entry, repository));
+  const isIt = entry => isTitled(item, entry) || (isLaidOut(item, entry, repository) && !asksInTitle(item));
+  const found = (Array.isArray(held) ? held : []).filter(entry => isIt(entry) || isLaidOut(item, entry, repository) || isWorded(item, entry, repository));
   if (!found.length) return null;
-  return found.some(entry => (isTitled(item, entry) && (['uat', 'decision'].includes(kindOf(entry)) || !asksMore(item, kindOf(entry)))) || isSure(item, entry)) ? 'sure' : 'worded';
+  return found.some(entry => (isIt(entry) && (['uat', 'decision'].includes(kindOf(entry)) || !asksMore(item, kindOf(entry)))) || isSure(item, entry)) ? 'sure' : 'worded';
 }
 // Whether a step kept before programme state held it as a test or a decision says more than one thing behind its title. A
 // test may hold any number of steps, so whether each is of the test is not known. The failure this prevents: "Order a

@@ -185,7 +185,7 @@ class OwnerSteps {
     const each = (entries, change) => { for (const entry of entries) try { change(entry); } catch (error) { failed.push({ step: entry.step, why: error.code || 'error' }); } };
     each([...open, ...waiting].filter(entry => !entry.apart), entry => {
       const as = heldAs(entry, held, this.#repository);
-      if (as) this.#files.save({ ...entry, held: true, ...(as === 'worded' || saysMore(entry) ? { unsaid: true } : {}) });
+      if (as) this.#files.save({ ...entry, held: true, ...(as === 'worded' || (saysMore(entry) && !merges.isMerge(entry)) ? { unsaid: true } : {}) });
     });
     each(elsewhere.filter(entry => !isUnnamed(entry) && !heldAs(entry, held, this.#repository)), entry => this.close(entry.number));
     return failed;
@@ -233,9 +233,9 @@ class OwnerSteps {
   // gives { open, waiting, unread, missing, dropped, added, relabelled, failed }: `missing`, those the owner does not see
   // in this reply; `dropped`, those open before it that a Needs you list in it left out; `added`, the ones it is the first
   // to name; `relabelled`, those it named under another one's label ({ entry, label }); `failed`, those that could not
-  // be kept ({ step, why }); `taken`, those held aside that no stop has named yet, and `aged`, the old ones on the list
-  // that none has (told); `replaced`, old words that went for new ones and may still be the owner's ({ number, words });
-  // `blanks`, a merge's item that still has some ({ title, blanks });
+  // be kept ({ step, why }); `taken`, those held aside that no stop has named yet, `summed`, those that are a merge
+  // with its summary, and `aged`, the old ones on the list that none has (told); `replaced`, old words that went for new
+  // ones and may still be the owner's ({ number, words }); `thinner`, merges it shows with less than was kept; `blanks`, a merge's item that still has some ({ title, blanks });
   // and what of the reply may be the owner's and is in no step: `aside`, lines after a list, and `headings`, those not read as its heading.
   atTurnEnd({ reply, held = [], needsYou = false }) {
     const failed = this.settle(held);
@@ -243,12 +243,19 @@ class OwnerSteps {
     const now = () => { const { elsewhere, ...list } = this.read(); return Array.isArray(held) ? list : { ...list, open: [...list.open, ...elsewhere] }; };
     const before = now();
     const known = new Set([...before.open, ...before.waiting].map(entry => entry.number));
-    const named = new Set(), added = [], relabelled = [], replaced = [];
+    const named = new Set(), added = [], relabelled = [], replaced = [], thinner = [];
     const items = itemsIn(reply, held, this.#repository);
     const said = items.map(item => item.step);
     for (const item of items) {
       try {
-        const kept = this.find(item, named, said);
+        const summed = this.#summedOf(item, held, named);
+        // A copy with less of a merge's summary never takes its place, and each such wording is named once.
+        if (item.as === 'sure' && summed && merges.isShorter(summed, item)) {
+          named.add(summed.number);
+          if (summed.thin !== item.step) thinner.push(this.#files.save({ ...summed, thin: item.step }));
+          continue;
+        }
+        const kept = this.find(item, named, said) ?? summed;
         const twin = this.#twinOf(item, kept, named);
         for (const old of [kept, twin].filter(entry => entry && !named.has(entry.number))) {
           const words = lostWords(old, item);
@@ -257,7 +264,8 @@ class OwnerSteps {
         if (twin) this.close(twin.number);
         if (item.as && !kept?.apart) {
           // Nothing new is kept of one that is surely the held step; one that only reads so is, to be named only once.
-          if (item.as === 'sure' && !kept) continue;
+          // But for a merge in its set layout: programme state holds its number alone, not what the owner reads there.
+          if (item.as === 'sure' && !kept && !merges.isMerge(item)) continue;
           named.add(this.add(item, { kept, held: item.as }).number);
           continue;
         }
@@ -270,14 +278,22 @@ class OwnerSteps {
     const list = now();
     const missing = list.open.filter(entry => !named.has(entry.number));
     return {
-      ...list, missing, added, relabelled, replaced, failed,
+      ...list, missing, added, relabelled, replaced, thinner, failed,
       blanks: items.map(({ title, step }) => ({ title, blanks: merges.blanksIn(step) })).filter(item => item.blanks.length),
       dropped: needsYou ? missing.filter(entry => known.has(entry.number)) : [],
-      taken: this.read().elsewhere.filter(isUnnamed),
+      ...(({ elsewhere }) => ({ taken: elsewhere.filter(isUnnamed), summed: elsewhere.filter(merges.isMerge) }))(this.read()),
       aged: list.open.filter(entry => !entry.held && isUnnamed(entry)),
       aside: needsYouLists(reply).flatMap(found => found.aside),
       headings: unreadHeadings(reply),
     };
+  }
+
+  // The merge with its summary that programme state holds as the step an item is too, by whatever title, or null: an item
+  // that says less of it is named as thinner, never taken for all there was.
+  #summedOf(item, held, named) {
+    if (!item.as) return null;
+    const same = entry => held.some(step => [item, entry].every(one => heldAs(one, [step], this.#repository)));
+    return this.read().elsewhere.find(entry => merges.isMerge(entry) && !named.has(entry.number) && same(entry)) ?? null;
   }
 
   // Old copies that differ only in their closing words come out the same. The second one, named by its own label with the
@@ -330,14 +346,15 @@ class OwnerSteps {
 }
 
 // What a stop tells the controller of the steps, or ''. `lines` are the exact titles of the steps programme state holds that the owner can do now (toolkit-owner-held-steps.cjs heldTitle).
-function stopText({ open = [], waiting = [] }, lines = []) {
-  const all = [...open, ...waiting];
+function stopText({ open = [], waiting = [], summed = [] }, lines = []) {
+  const all = [...summed, ...open, ...waiting];
   let room = STOP_BYTES;
   // The newest first: the older ones are what the controller has seen most.
   const whole = new Set([...all].reverse().filter(entry => { const size = Buffer.byteLength(entry.step); if (size > room) return false; room -= size; return true; }));
   const shown = entry => (whole.has(entry) ? lineOf(entry) : `${nameOf(entry.number)}: ${cut(entry.title, NAME_MAX)} (too long to show here: ${command('list')} shows all of it)`);
   return [
     ...(lines.length ? [`Steps programme state holds for the owner (${lines.length}): put each on the Needs you list by exactly this title, then what it needs, and it is not kept twice:`, ...lines.map(title => `- **${title}:** <what they do>`)] : []),
+    ...(summed.length ? [`Merges among them, as the owner saw each (${summed.length}): keep all the words of each under its title.`, ...summed.map(entry => `- ${shown(entry)}`)] : []),
     ...(open.length ? [`Steps of the owner's that are not done (${open.length}):`, ...open.map(entry => `- ${shown(entry)}`),
       `Each stays on the Needs you list, as "**N<n>: <title>:** <what they do>", until it is closed. Keep all its words. Once one is done, by the owner's words or by what you read yourself, run ${CLOSE_ANY}. One that now waits on something else leaves the list with ${command('wait N<n> --on "<what it waits on>"')}.`] : []),
     ...(waiting.length ? [`Owner steps put aside, not for the Needs you list (${waiting.length}):`, ...waiting.map(entry => `- ${shown(entry)} (waits on ${entry.waits.on})`),
@@ -346,15 +363,16 @@ function stopText({ open = [], waiting = [] }, lines = []) {
 }
 
 // The faults of a reply against the list (atTurnEnd), as toolkit-owner-questions.cjs listFault gives its own, or null.
-function listFault({ dropped = [], added = [], relabelled = [], replaced = [], taken = [], aged = [], aside = [], headings = [], blanks = [] }) {
+function listFault({ dropped = [], added = [], relabelled = [], replaced = [], taken = [], aged = [], aside = [], headings = [], blanks = [], thinner = [] }) {
   const names = entries => entries.map(entry => `${nameOf(entry.number)} ("${cut(entry.title, NAME_MAX)}")`).join(', ');
   const quoted = lines => `${lines.slice(0, NAMED_MAX).map(line => `"${cut(line, NAME_MAX)}"`).join(', ')}${lines.length > NAMED_MAX ? ` and ${lines.length - NAMED_MAX} more` : ''}`;
   const said = [
     ...(headings.length ? [`${quoted(headings)} is not read as the heading of a Needs you list, so nothing under it is kept: write it as **Needs you:**.`] : []),
     ...(aside.length ? [`these words after the last step may be for the owner, and no step holds them: ${quoted(aside)}. Put what belongs to a step under it, indented by three spaces, give a step of its own the next number, and leave out what is not the owner's.`] : []),
-    ...(taken.length ? [`${names(taken)} ${taken.length === 1 ? 'reads as a step' : 'read as steps'} programme state holds, so the owner sees that record alone, and the copy closes with it. If one asks for anything else, run ${command('ready N<n>')} and it is a step of its own. In full: ${taken.map(entry => `"${lineOf(entry)}"`).join(', ')}.`] : []),
+    ...(taken.length ? [`${taken.map(entry => `"${lineOf(entry)}"`).join(', ')} ${taken.length === 1 ? 'reads as a step' : 'read as steps'} programme state holds, so the owner sees that record alone, and the copy closes with it. If one asks for anything else, run ${command('ready N<n>')} and it is a step of its own.`] : []),
     ...(aged.length ? [`${names(aged)} ${aged.length === 1 ? 'was' : 'were'} kept by an older Toolkit, which kept words that stood after the list too. Name each by its label and title with only what the owner does: those words replace the old, and two that come out the same become one.`] : []),
     ...(replaced.length ? [`${replaced.map(({ number, words }) => `${nameOf(number)} took its new words in place of "${words}"`).join(', ')}. If the owner still needs any of that, put it back in the step.`] : []),
+    ...(thinner.length ? [`your list shows less of a merge than the owner saw. Put all of it back: ${thinner.map(entry => `"${entry.step}"`).join(', ')}.`] : []),
     ...(blanks.length ? [`${blanks.map(item => `"${cut(item.title, NAME_MAX)}" still has blanks to fill in: ${item.blanks.join('; ')}`).join('. ')}. Read each and write it in, or say it is not known: the owner cannot fill it in.`] : []),
     ...relabelled.map(({ entry, label }) => `your step "${cut(entry.title, NAME_MAX)}" carries the label ${nameOf(label)}, which is not its own: ${nameOf(label)} is closed, or stands for other words. It is kept as ${nameOf(entry.number)}: name it by that label.`),
     ...(dropped.length ? [`your Needs you list left out ${names(dropped)}, which ${dropped.length === 1 ? 'is' : 'are'} not recorded as done.${added.length ? ` New on it: ${names(added)}; if one is a second copy, close that copy with --because.` : ''} Close one that is done or not needed with ${CLOSE_ANY}, or put one that waits on something else aside with ${command('wait N<n> --on "<what>"')}.`] : []),

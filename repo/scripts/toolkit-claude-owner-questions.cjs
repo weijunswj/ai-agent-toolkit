@@ -6,7 +6,7 @@
 // (toolkit-owed-check-hook.cjs); and the prompt hook's lines (toolkit-governance-hook.cjs). The scripts that call it
 // hand over what it needs of them, so it requires neither.
 
-const { NAME_MAX, OwnerQuestions, answerShaped, lineOf, notKept, questionsIn, replyContext, shaped, unreadContext, unshaped } = require('./toolkit-owner-questions.cjs');
+const { NAME_MAX, OwnerQuestions, answerShaped, isUntold, lineOf, notKept, questionsIn, replyContext, shaped, unreadContext, unshaped } = require('./toolkit-owner-questions.cjs');
 const ownerSteps = require('./toolkit-owner-steps.cjs');
 const { turnOpening } = require('./toolkit-message-sender.cjs');
 
@@ -82,7 +82,7 @@ function turnEnd({ input, repository, sessionId, needsYou, deps }) {
       ...found.failed.map(({ question, why }) => `this question to the owner could not be kept in ${questions.folder} (${why}): "${question.slice(0, NAME_MAX)}"`),
       ...(end ? [] : ['the end of this chat could not be read, so a question in the app\'s end-of-turn box may not be on the list']),
     ];
-    return { ...found, unkept, told: () => questions.toldWords([...found.reworded, ...found.cutShort]), notes: notes.map(text => ({ kind: 'questions', text })) };
+    return { ...found, unkept, told: () => questions.toldLong(found.cutShort), notes: notes.map(text => ({ kind: 'questions', text })) };
   } catch (error) {
     return { open: [], missing: [], notes: [{ kind: 'questions', text: `the list of questions the owner has not answered could not be read (${faultOf(error)})` }] };
   }
@@ -165,7 +165,7 @@ function answerContext(input, questions, governance) {
     const unkept = notKept(asksOf(turn), list);
     const context = replyContext(input.prompt, list.open, { unread: list.unread, unkept, governance, blind: !turn.length });
     // Not saved, it is only told once more.
-    try { questions.told(list.open.filter(entry => entry.shown && !entry.shown.told)); } catch { /* told again */ }
+    try { questions.told(list.open.filter(isUntold)); } catch { /* told again */ }
     return context;
   } catch (error) { return unreadContext(`the list could not be read (${faultOf(error)})`); }
 }

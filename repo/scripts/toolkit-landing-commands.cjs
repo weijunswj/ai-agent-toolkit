@@ -62,7 +62,7 @@ class LandingCommands {
   refused(pr, head) { return require('./toolkit-user-state.cjs').refusedMergeStep(pr, head, this.#options()); }
 
   // When the owner's merge card goes up (toolkit-claude-held-merges.cjs): an open card holds the whole turn.
-  static card = 'The card goes up only in a turn the owner\'s own message opened, or within 5 minutes of a message of theirs; in any other turn put the merge with its summary on the Needs you list, go on with other work and let the turn end, and put the card up first in the owner\'s next turn, for the newest green head';
+  static card = 'The card goes up only in a turn the owner\'s own message opened, or within 5 minutes of a message of theirs; in any other turn put the merge on the Needs you list as the refusal prints it, go on with other work and let the turn end, and put the card up first in the owner\'s next turn, for the newest green head';
 
   // One ready pull request landing alone: with task auto-merge on, the eligibility check for that
   // exact head comes before the merge (the owner's auto mode rule lets the merge through only after

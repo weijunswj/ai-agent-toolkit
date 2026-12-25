@@ -130,15 +130,15 @@ function layout(merge, { facts = {}, app = 'claude-code', here = false } = {}) {
 const HEADS = new RegExp(String.raw`(?<![\p{L}\p{N}])(${SECTIONS.join('|')}):`, 'gu');
 // The sections a step's text has, in any order.
 const sectionsIn = text => new Set([...String(text).matchAll(HEADS)].map(([, name]) => name));
-// The pull request a step in this layout is for, or null for any other step.
-function prOf({ title, step }) {
-  const found = /^PR #?(\d{1,7})\b/i.exec(title);
-  return found && sectionsIn(step).size >= 4 ? Number(found[1]) : null;
-}
+// Whether a step is a merge in this layout, one of its sections or two left out included.
+const isMerge = ({ step }) => sectionsIn(step).size >= 4;
+// What a step in this layout says before its first section, and whether words start with how to approve it (howTo).
+const headIn = step => (sectionsIn(step).size ? step.slice(0, step.search(HEADS)) : step);
+const approves = words => /^[\s:.]*(?:type [`'"]?merge (?:[\w.-]+\/[\w.-]+#)?\d|tap merge on the project's own card\b)/i.test(words);
 // The blanks still in a text, by what goes in them.
 const blanksIn = text => [...String(text).matchAll(BLANK)].map(([, what]) => what);
 // Whether `now`, the newer words of a merge kept as `kept`, lost a section of it.
-const isShorter = (kept, now) => prOf(kept) !== null && [...sectionsIn(kept.step)].some(name => !sectionsIn(now.step).has(name));
+const isShorter = (kept, now) => isMerge(kept) && [...sectionsIn(kept.step)].some(name => !sectionsIn(now.step).has(name));
 // What of a step in this layout may ask the owner for more than the merge: how to approve it, its gaps and their testing.
 // The rest tells of the merge.
 const TOLD = new RegExp(String.raw`(?<![\p{L}\p{N}])(?:What it does|What lands|Checks|Undo): .*?(?=\s(?:-\s)?(?:${SECTIONS.join('|')}): |$)`, 'gu');
@@ -187,6 +187,6 @@ function main(args, { cwd = process.cwd(), environment = process.env, transport 
   return 0;
 }
 
-module.exports = Object.freeze({ HOW_IT_WAITS, READ_MS, SECTIONS, asksIn, blanksIn, factsOf, isShorter, itemFor, layout, main, prOf });
+module.exports = Object.freeze({ HOW_IT_WAITS, READ_MS, SECTIONS, approves, asksIn, blanksIn, factsOf, headIn, isMerge, isShorter, itemFor, layout, main });
 
 if (require.main === module) process.exitCode = main(process.argv.slice(2));
