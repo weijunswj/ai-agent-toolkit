@@ -34,11 +34,15 @@
 //          file the text scan cannot read (over 5 MB, binary, not UTF-8) is refused. Before each push
 //          the tip GitHub served at that try's read must be in the pushed commit, and after it GitHub
 //          must show that old tip inside the new one. Run again with nothing new, it pushes the
-//          commits an earlier run kept, or says the files are already stored.
+//          commits an earlier run kept, or says the files are already stored. A file under a named path
+//          that Git would leave out (an ignored one) stops the save, which names it.
 // move     reorganises with `git mv` only, so content is kept; the target is inside the same folders.
+//          Run again, it finishes and pushes the move an earlier run began, or says already_moved.
 // merge-branch          merges a store branch into the bound branch with a merge commit, refusing a
 //                       merge that deletes or changes away any file or writes outside the same
-//                       folders, and scanning every blob in every commit it brings in.
+//                       folders, and scanning every blob in every commit it brings in. Run again, it
+//                       pushes the merge an earlier run kept; nothing_to_merge is said only when the
+//                       store itself holds the branch.
 // delete-merged-branch  deletes a remote store branch only when GitHub shows its tip already in the
 //                       bound branch, never the bound branch (in any letter case); the delete holds
 //                       only while the tip is unchanged, and GitHub is asked again afterwards.
@@ -59,7 +63,7 @@
 //
 // One store command at a time works in a checkout: sync, save, move and merge-branch take a lock in
 // its Git folder and wait for it inside the same budget. The lock of a command that was stopped is
-// taken over at once, and a save stopped before its commit goes on when it is run again.
+// taken over at once, and a save or move stopped before its commit goes on when it is run again.
 //
 // It never force-pushes, mirrors, rebases or resets anything on the remote, never pushes a branch but
 // the bound one (except the checked branch delete), never touches another repository and never runs a
@@ -79,7 +83,7 @@ const { remoteGroupRefusal } = require('./toolkit-push-destinations.cjs');
 const { scanText } = require('../../skills/secure-ci-cd/scripts/secret-patterns.cjs');
 const { resolveGit } = require('../../skills/secure-ci-cd/scripts/local-security-scan.cjs');
 const { takeLock, lockState } = require('../../skills/github-program-reconciler/scripts/programme-lock.cjs');
-const { StoreBudget, readFailure } = require('./toolkit-store-push.cjs');
+const { StoreBudget, gitSaid, readFailure } = require('./toolkit-store-push.cjs');
 
 class StoreError extends Error {
   constructor(stopped, next, exitCode = 1) { super(`Stopped: ${stopped} Next: ${next}`); this.exitCode = exitCode; this.stopped = stopped; this.next = next; }
@@ -127,6 +131,8 @@ const LOCKED = new Set(['sync', 'save', 'move', 'merge-branch']);
 const CHECKOUT_WRITES = new Set(['add', 'checkout', 'commit', 'merge', 'mv', 'reset']);
 // Where a conflicting race merge keeps our version, beside the store's.
 const CONFLICTS = 'evidence/store-conflicts';
+// The Next line for a kept commit the same command sends when it is run again.
+const KEPT_AGAIN = 'run the same store command again; it checks the kept commit again and carries on.';
 // The one Next line for a kept commit the checks refuse: no store step will ever push it.
 const KEPT_REFUSED = 'the store command never pushes that commit; copy your new files out of the store checkout, then save them from a fresh clone of the store.';
 const RAW_DIFF = ['--raw', '-z', '--no-abbrev', '-M100%'];
@@ -192,7 +198,7 @@ class EvidenceStore {
     const pinned = ['--literal-pathspecs', '-c', `core.hooksPath=${this.#hooks}`, ...PINNED_CONFIG.flatMap(setting => ['-c', setting]), '-C', this.#dir];
     const result = this.#run(this.#gitPath, [...pinned, ...args], { encoding: buffer ? 'buffer' : 'utf8', input, env: this.#gitEnvironment(), timeout, windowsHide: true, maxBuffer: 64 * 1024 * 1024 });
     const ok = Boolean(result) && !result.error && result.status === 0;
-    return { ok, status: result?.status ?? null, timedOut: result?.error?.code === 'ETIMEDOUT', out: buffer ? result?.stdout || Buffer.alloc(0) : String(result?.stdout || ''), err: String(result?.stderr || '') };
+    return { ok, status: result?.status ?? null, timedOut: result?.error?.code === 'ETIMEDOUT', out: buffer ? result?.stdout || Buffer.alloc(0) : String(result?.stdout || ''), err: String(result?.stderr || '') || (result?.error ? `error: Git could not be run (${result.error.code || 'no code'})` : '') };
   }
 
   // GitHub's own answer to "how does `to` relate to `from`": identical, ahead, behind or diverged.
@@ -214,8 +220,16 @@ class EvidenceStore {
   #must(args, stopped, next, options) {
     const result = this.#git(args, options);
     if (/index\.lock/.test(result.err) && !result.ok) throw new StoreError('another Git program is working in the store checkout, or one was stopped and left its index.lock file there.', 'wait until no Git program runs in the store checkout, then run the same store command again; if it still stops here, remove .git/index.lock there first.');
+    if (result.timedOut) throw new StoreError(`git ${args[0]} ran out of time (${['fetch', 'ls-remote', 'push'].includes(args[0]) ? 'a slow network or a busy computer' : 'a busy computer'}), so this step was not finished.`, 'run the same store command again.');
     if (!result.ok) throw new StoreError(stopped, next);
     return result.out;
+  }
+
+  // Why a Git step failed, in Git's own words or the clock's, never a guess.
+  #why(result) {
+    if (result.timedOut) return 'Git ran out of time on this computer';
+    const said = gitSaid(result.err, this.#dir);
+    return said ? `Git said: ${said}` : 'Git gave no reason';
   }
 
   #same(a, b) { return this.#platform === 'win32' ? a.toLowerCase() === b.toLowerCase() : a === b; }
@@ -367,9 +381,23 @@ class EvidenceStore {
       const head = this.#sha('HEAD');
       return { ours: head, commit: head };
     }
-    if (!merged.ok || !/^[0-9a-f]{40,64}$/.test(tree || '')) throw new StoreError('the store moved and merging it failed; your commits are kept, nothing was pushed.', 'check that Git is 2.38 or newer, then run the same store command again.');
-    const commit = this.#must(['commit-tree', ...this.#sign, '-p', ours, '-p', tip, '-m', `Merge the store's ${this.#branch}`, tree], 'the merge with the store could not be committed; your commits are kept, nothing was pushed.', 'check git config user.name and user.email, then run the same store command again.').trim();
-    return { ours, commit };
+    if (!merged.ok || !/^[0-9a-f]{40,64}$/.test(tree || '')) throw this.#mergeFailed(merged, ours, tip);
+    const made = this.#git(['commit-tree', ...this.#sign, '-p', ours, '-p', tip, '-m', `Merge the store's ${this.#branch}`, tree]);
+    if (!made.ok) throw new StoreError(`the merge with the store could not be committed; your commits are kept, nothing was pushed: ${this.#why(made)}.`, made.timedOut ? KEPT_AGAIN : `fix what Git names (often user.name, user.email or signing), then ${KEPT_AGAIN}`);
+    return { ours, commit: made.out.trim() };
+  }
+
+  // Why the merge beside the checkout failed, and the step that helps in that case.
+  #mergeFailed(merged, ours, tip) {
+    const stop = (why, next) => new StoreError(`the store moved and merging it failed; your commits are kept, nothing was pushed: ${why}.`, next);
+    if (merged.timedOut) return stop(this.#why(merged), KEPT_AGAIN);
+    if (/^usage: git merge-tree/m.test(merged.err)) return stop('this Git is too old for it', `install Git 2.38 or newer, then ${KEPT_AGAIN}`);
+    if (merged.status !== 1) return stop(this.#why(merged), `${KEPT_AGAIN} If it stops here again, do the same step in a fresh clone of the store.`);
+    // Git found a conflict and names no file for it, as when one side split a folder into equal halves
+    // and the other added a file to it. The same two sides give the same answer every time.
+    const told = this.#git(['merge-tree', '--write-tree', '--name-only', '--messages', ours, tip]).out.split(/\r?\n/).find(line => line.startsWith('CONFLICT'));
+    return stop(told ? `a conflict that has no file to keep both versions of. Git said: ${gitSaid(told, this.#dir)}` : 'a conflict Git named no file for',
+      'trying again here stops the same way while the store stays like this: copy your new files out of the store checkout, then do the same step in a fresh clone of the store.');
   }
 
   // One tree entry ({ mode, sha }) of a commit, or null when the commit lacks that path.
@@ -388,8 +416,11 @@ class EvidenceStore {
     const written = [];
     const kept = [];
     try {
-      this.#git(['merge', '--no-ff', '--no-commit', '--quiet', tip]);
-      if (!this.#merging()) throw new StoreError('the store moved and merging it failed (a local file is in the way); your commits are kept, nothing was pushed.', 'move the local files that are not saved aside, then run the same store command again.');
+      const merge = this.#git(['merge', '--no-ff', '--no-commit', '--quiet', tip]);
+      if (merge.timedOut || !this.#merging()) {
+        const inTheWay = !merge.timedOut && /would be overwritten by merge/.test(merge.err);
+        throw new StoreError(`the store moved and merging it failed; your commits are kept, nothing was pushed: ${inTheWay ? 'a local file is in the way' : this.#why(merge)}.`, inTheWay ? `move the local files that are not saved aside, then ${KEPT_AGAIN}` : KEPT_AGAIN);
+      }
       const files = this.#must(['diff', '--name-only', '-z', '--diff-filter=U'], 'the conflicting files could not be listed.', 'run the same store command again.').split('\0').filter(Boolean);
       for (const file of files) {
         if (!this.#entry(tip, file)) { this.#must(['add', '--', file], `${file} could not be kept.`, 'run the same store command again.'); continue; }
@@ -565,9 +596,9 @@ class EvidenceStore {
     this.#checkKept(ours);
     let sent = null;
     let doubt = false;
-    let raced = false;
     let unsure = 0;
-    const lost = { moved: 0, unreachable: 0, unsure: 0 };
+    const lost = { moved: 0, unreachable: 0, strained: 0, faulty: 0, unsure: 0 };
+    let fault = '';
     // The commit of ours the store holds, or null: a push that timed out but landed is found here.
     const landed = tip => {
       if (!this.#contains(tip, ours)) return null;
@@ -581,7 +612,6 @@ class EvidenceStore {
         const done = landed(tip);
         if (done) return done;
         doubt = false;
-        if (raced && tip !== sent.before) unsure = 0;
         const next = this.#onTopOf(tip, ours);
         ours = next.ours;
         this.#checkPending(tip, next.commit);
@@ -589,10 +619,10 @@ class EvidenceStore {
         failure = this.#send(next.commit);
         if (!failure) return sent;
         doubt = failure.doubt;
-        raced = failure.raced === true;
       }
-      if (failure.kind === 'refused') throw new StoreError(`the store refused it, and trying again cannot fix that: ${failure.reason}; ${kept()}.`, 'fix what the reason names, then run the same store command again; it checks the kept commit again and carries on.');
+      if (failure.kind === 'refused') throw new StoreError(`the store refused it, and trying again cannot fix that: ${failure.reason}; ${kept()}.`, `fix what the reason names, then ${KEPT_AGAIN}`);
       lost[failure.kind] += 1;
+      if (failure.kind === 'faulty') fault = failure.reason;
       unsure = failure.kind === 'unsure' ? unsure + 1 : 0;
       if (unsure < UNSURE_TRIES) {
         if (tries === 1) this.#say(`Toolkit store: the first try did not land (${failure.reason}); trying again for up to ${BUDGET_MS / 60000} minutes.\n`);
@@ -603,18 +633,27 @@ class EvidenceStore {
         if (done) return done;
         doubt = false;
       }
-      const again = 'run the same store command again; it checks the kept commit again and carries on.';
-      if (unsure >= UNSURE_TRIES) throw new StoreError(`${unsure} tries in a row failed for a reason Toolkit does not know: ${failure.reason}; ${kept()}.`, again);
-      const why = [[lost.moved, 'another writer got in first'], [lost.unreachable, 'the store could not be reached or took too long'], [lost.unsure, 'the reason is not known']].filter(([count]) => count).map(([count, words]) => `${words}: ${count}`).join(', ');
-      throw new StoreError(`ran out of time after ${this.#budget.minutes} min and ${tries} tries (${why}); ${kept()}.`, again);
+      if (unsure >= UNSURE_TRIES) throw new StoreError(`${unsure} tries in a row failed for a reason Toolkit does not know: ${failure.reason}; ${kept()}.`, KEPT_AGAIN);
+      const why = [[lost.moved, 'another writer got in first'], [lost.unreachable, 'the store could not be reached or took too long'], [lost.strained, 'this computer was out of memory or processes'], [lost.faulty, `the store named a fault of its own, "${fault}"`], [lost.unsure, 'the reason is not known']].filter(([count]) => count).map(([count, words]) => `${words}: ${count}`).join(', ');
+      throw new StoreError(`ran out of time after ${this.#budget.minutes} min and ${tries} tries (${why}); ${kept()}.`, KEPT_AGAIN);
+    }
+  }
+
+  // One read made after the store took a change: when it fails, the change stands and only the check of
+  // it is missing, so the line says that and never that nothing was changed.
+  #checkAfter(done, what, next, read) {
+    try { return read(); } catch (error) {
+      if (!(error instanceof StoreError)) throw error;
+      throw new StoreError(`${done}; only the check afterwards did not finish: ${what}.`, next);
     }
   }
 
   #readBack(commit, before = null) {
-    this.#fetch();
-    const tip = this.#remoteTip(this.#branch);
-    if (tip !== commit && !this.#contains(this.#tracking, commit)) throw new StoreError(`the read-back did not find commit ${commit.slice(0, 7)} on the store branch.`, 'run status and check the store on GitHub before relying on it.');
-    if (before && !['ahead', 'identical'].includes(this.#compare(before, tip))) throw new StoreError(`GitHub no longer shows the old store tip ${before.slice(0, 7)} inside ${this.#branch}: history was replaced.`, 'tell the owner now; the old commits may still be recoverable on GitHub.');
+    const after = (what, read) => this.#checkAfter(`commit ${commit.slice(0, 7)} was sent and the store took it`, what, 'run the same store command again; it asks the store and says when nothing is left to send.', read);
+    after('the store could not be fetched', () => this.#fetch());
+    const tip = after('the store branches could not be listed', () => this.#remoteTip(this.#branch));
+    if (!tip || (tip !== commit && !after('the store checkout could not say which commits the store holds', () => this.#contains(this.#tracking, commit)))) throw new StoreError(`the read-back did not find commit ${commit.slice(0, 7)} on the store branch.`, 'run status and check the store on GitHub before relying on it.');
+    if (before && !['ahead', 'identical'].includes(after('GitHub could not compare the store commits', () => this.#compare(before, tip)))) throw new StoreError(`GitHub no longer shows the old store tip ${before.slice(0, 7)} inside ${this.#branch}: history was replaced.`, 'tell the owner now; the old commits may still be recoverable on GitHub.');
   }
 
   #commit(message) {
@@ -627,7 +666,8 @@ class EvidenceStore {
     this.#readBack(landed.commit, landed.before);
     // The checkout follows after the race is won. A local file in the way leaves it behind, and the next
     // step says so; what was saved is in the store either way.
-    const current = this.#sha('HEAD') === landed.commit || this.#git(['merge', '--ff-only', '--quiet', landed.commit]).ok;
+    let current = false;
+    try { current = this.#sha('HEAD') === landed.commit || this.#git(['merge', '--ff-only', '--quiet', landed.commit]).ok; } catch (error) { if (!(error instanceof StoreError)) throw error; }
     const kept = this.#kept.length ? { conflicts: this.#kept.map(entry => entry.file), kept_ours: this.#kept.map(entry => entry.ours) } : {};
     return { store: this.#store, branch: this.#branch, commit: landed.commit, ...(landed.commit !== commit ? { merged_remote: true } : {}), read_back: true, ...(current ? {} : { checkout_behind: true }), ...(this.#resumed ? { resumed: this.#resumed } : {}), ...kept, ...extra };
   }
@@ -653,6 +693,16 @@ class EvidenceStore {
     });
   }
 
+  // Stops a save that would leave a file of the named paths out without a word: one Git ignores, or one it
+  // was told not to look at. An ignored file the store already tracks is saved like any other.
+  #nothingLeftOut(files) {
+    const ignored = this.#must(['ls-files', '-z', '--others', '--ignored', '--exclude-standard', '--', ...files], 'the files Git ignores could not be listed.', 'run the same store command again.').split('\0').filter(Boolean);
+    const names = list => `${list.slice(0, 10).join(', ')}${list.length > 10 ? ` and ${list.length - 10} more` : ''}`;
+    if (ignored.length) throw new StoreError(`Git ignores ${ignored.length} file(s) under the named paths, so they would not be saved: ${names(ignored)}. Nothing was saved.`, 'rename them or change the ignore rule that covers them, or move the ones you do not want out of the named path, then run the same store command again.');
+    const unseen = this.#must(['ls-files', '-z', '-v', '--', ...files], 'the tracked files could not be listed.', 'run the same store command again.').split('\0').filter(entry => /^(?:[a-z]|S) /.test(entry)).map(entry => entry.slice(2));
+    if (unseen.length) throw new StoreError(`Git was told not to look at ${unseen.length} file(s) under the named paths, so a change in them would not be saved: ${names(unseen)}. Nothing was saved.`, 'undo that in the store checkout with git update-index --no-assume-unchanged --no-skip-worktree -- <file>, then run the same store command again.');
+  }
+
   // The --message text is scanned before anything is committed, so a commit never carries a secret.
   #checkMessage(message) {
     const hits = scanText(message);
@@ -669,7 +719,7 @@ class EvidenceStore {
 
   // Fetches and fast-forwards only. It never pushes and never merges; it cancels a half-done merge
   // an older run left (every commit stays), and reports commits the remote lacks as pending: the
-  // next save, move or merge-branch checks them again and pushes them.
+  // next save, move or merge-branch that sends anything checks them again and pushes them.
   sync() {
     this.#fetch();
     const cancelled = this.#merging();
@@ -692,7 +742,8 @@ class EvidenceStore {
     this.#checkMessage(message);
     this.#fetch();
     this.#ready({ mine: files });
-    this.#must(['add', '--ignore-removal', '--', ...files], 'git add refused the paths (an ignored or missing file?).', 'check the paths, then retry.');
+    this.#nothingLeftOut(files);
+    this.#must(['add', '--ignore-removal', '--', ...files], 'git add refused the paths (a missing file?).', 'check the paths, then retry.');
     const entries = this.#staged();
     // The same save run again: the files are already in the kept commit, or already in the store because
     // that commit landed (another store command in this checkout pushes it too).
@@ -711,11 +762,16 @@ class EvidenceStore {
     const target = storePath(to);
     if (!source || !target) throw new StoreError('--from and --to must be plain paths inside the store.', 'name them relative to the store top, with no .. or .git part.', 2);
     if (!this.#inside(`${target}/`)) throw new StoreError(`${target} is outside the store folders this command writes (${this.#allowed.join(', ')}).`, 'move it under one of those folders.');
-    if (!this.#realInside(source)) throw new StoreError(`${source} does not exist in the store checkout or leads out of it through a link.`, 'name a tracked file or folder.');
-    if (this.#exists(target)) throw new StoreError(`${target} already exists.`, 'pick a new target path.');
     this.#checkMessage(message);
     this.#fetch();
+    this.#finishStoppedMove(source, target, message);
     this.#ready({ cleanTree: true });
+    if (!this.#realInside(source) || this.#exists(target)) {
+      const again = this.#movedBefore(source, target);
+      if (again) return again;
+      if (!this.#realInside(source)) throw new StoreError(`${source} does not exist in the store checkout or leads out of it through a link.`, 'name a tracked file or folder.');
+      throw new StoreError(`${target} already exists.`, 'pick a new target path.');
+    }
     // git mv needs the target's folder; create it inside the checkout (a link on the way is refused).
     this.#makeParent(target);
     this.#must(['mv', '--', source, target], `git mv refused to move ${source} (untracked or not clean?).`, 'commit it with save first, then move it.');
@@ -728,19 +784,78 @@ class EvidenceStore {
     return this.#finish(commit, { from: source, to: target });
   }
 
+  // What a commit or tree holds at one path: "<mode> <type> <sha>", or null when it holds nothing there.
+  #at(commit, file) {
+    const line = this.#must(['ls-tree', '-z', commit, '--', file], `${file} could not be read in the store checkout.`, 'run the same store command again.').split('\0').find(entry => entry.endsWith(`\t${file}`));
+    return line ? line.slice(0, line.indexOf('\t')) : null;
+  }
+
+  // Whether going from `before` to `after` is this very move: the whole of `source` is now at `target`,
+  // which was free, and `source` is gone.
+  #isMove(before, after, source, target) {
+    const was = this.#at(before, source);
+    return was !== null && was === this.#at(after, target) && this.#at(after, source) === null && this.#at(before, target) === null;
+  }
+
+  // A run of this move that was stopped before its commit left the move staged, or, stopped inside
+  // `git mv`, made on disk and not staged. When what is there is exactly this move, it is committed now;
+  // anything else is left as it is, and #ready says what is in the way.
+  #finishStoppedMove(source, target, message) {
+    if (this.#merging()) return;
+    const clean = this.#git(['diff', '--cached', '--quiet']);
+    if (clean.ok && (this.#exists(source) || !this.#exists(target) || this.#at('HEAD', source) === null || this.#at('HEAD', target) !== null)) return;
+    if (clean.ok) this.#must(['add', '--all', '--', source, target], 'the move an earlier run began could not be read.', 'run the same store command again.');
+    const tree = this.#git(['write-tree']);
+    const entries = this.#staged();
+    const whole = tree.ok && entries.length > 0 && entries.every(({ status, score, from, file }) => status === 'R' && score === 100 && (from === source || from.startsWith(`${source}/`)) && (file === target || file.startsWith(`${target}/`)));
+    let refused = null;
+    if (whole && this.#isMove('HEAD', tree.out.trim(), source, target)) {
+      try { this.#check(entries); } catch (error) { refused = error; }
+      if (!refused) { this.#commit(message); return; }
+    }
+    if (clean.ok) this.#git(['reset', '--quiet']);
+    if (refused) throw refused;
+  }
+
+  // The answer for a move whose source is gone or whose target is taken, when an earlier commit made this
+  // very move: sent now if the store lacks it, already_moved if the store has it. Null when none did.
+  #movedBefore(source, target) {
+    if (this.#at('HEAD', target) === null) return null;
+    // The store never deletes a file, so the commits that took one away from `source` are moves, and few.
+    const made = this.#must(['log', '--format=%H', '--no-merges', '--no-renames', '--no-follow', '--no-show-signature', '--diff-filter=D', 'HEAD', '--', source], 'the earlier moves could not be read.', 'run the same store command again.', { timeout: 300000 }).split(/\r?\n/).filter(Boolean)
+      .find(commit => this.#isMove(`${commit}^`, commit, source, target));
+    if (!made) return null;
+    if (!this.#contains(this.#tracking, made)) return this.#finish(this.#sha('HEAD'), { from: source, to: target });
+    if (this.#at(this.#tracking, target) === null || this.#at(this.#tracking, source) !== null) throw new StoreError(`the store already has this move (commit ${made.slice(0, 7)}), and ${source} or ${target} changed there since.`, 'run sync, look at both paths, then name what is still to move and a new target path.');
+    return { store: this.#store, branch: this.#branch, commit: made, from: source, to: target, already_moved: true, ...this.#pending() };
+  }
+
+  // Commits kept here that the store lacks, for an answer that sends nothing.
+  #pending() { return this.#resumed ? { pending: this.#resumed } : {}; }
+
   mergeBranch({ branch, message }) {
     this.#checkBranch(branch);
     this.#checkMessage(message);
     this.#fetch();
-    this.#fetch(branch);
-    this.#ready({ cleanTree: true });
+    // A branch deleted since an earlier run merged it is still known here as it was last fetched.
     const other = `${OTHER_REFS}/${branch}`;
-    if (this.#git(['merge-base', '--is-ancestor', other, 'HEAD']).ok) return { store: this.#store, branch: this.#branch, merged: branch, nothing_to_merge: true };
+    const gone = this.#remoteTip(branch) === null;
+    if (!gone) this.#fetch(branch);
+    this.#ready({ cleanTree: true });
+    const known = !gone || this.#must(['for-each-ref', '--format=%(refname)', other], 'the branches fetched before could not be listed.', 'run the same store command again.').split(/\r?\n/).includes(other);
+    const here = known && this.#contains('HEAD', other);
+    if (gone && !here) throw new StoreError(`the store has no branch ${branch}.`, 'check the name; a branch that was merged and deleted needs no merge.');
+    // Merged here is not merged in the store: an earlier run may have kept the merge unsent.
+    if (here && this.#contains(this.#tracking, other)) return { store: this.#store, branch: this.#branch, merged: branch, nothing_to_merge: true, ...(gone ? { branch_gone: true } : {}), ...this.#pending() };
+    if (here) return this.#finish(this.#sha('HEAD'), { merged: branch });
     const history = this.#scanBlobs(this.#unchecked(`HEAD..${other}`));
     if (history) throw history;
-    if (!this.#git(['merge', '--no-ff', '--no-commit', '--quiet', other]).ok) {
+    const merge = this.#git(['merge', '--no-ff', '--no-commit', '--quiet', other]);
+    if (!merge.ok) {
+      const conflict = !merge.timedOut && this.#merging();
       this.#git(['merge', '--abort']);
-      throw new StoreError(`${branch} does not merge cleanly into ${this.#branch}.`, 'update that branch from the store branch first.');
+      if (conflict) throw new StoreError(`${branch} does not merge cleanly into ${this.#branch}.`, 'update that branch from the store branch first.');
+      throw new StoreError(`merging ${branch} failed, and nothing was merged: ${this.#why(merge)}.`, 'fix what the reason names, if anything, then run the same store command again.');
     }
     let scan;
     try { scan = this.#check(this.#staged()).stop; } catch (error) { this.#git(['merge', '--abort']); throw error; }
@@ -753,15 +868,19 @@ class EvidenceStore {
     this.#checkBranch(branch);
     const bound = this.#remoteTip(this.#branch);
     const tip = this.#remoteTip(branch);
-    if (!tip) throw new StoreError(`the store has no branch ${branch}.`, 'nothing to delete.');
+    if (!tip) throw new StoreError(`the store has no branch ${branch}.`, 'nothing to delete: an earlier run deleted it, or the name is wrong.');
     // GitHub decides "already merged": the branch tip must be the bound tip or behind it.
     if (!bound || !['identical', 'behind'].includes(this.#compare(bound, tip))) throw new StoreError(`${branch} has commits that are not in ${this.#branch}, so deleting it could lose the only copy.`, `merge it first with merge-branch --branch ${branch}.`);
     // The lease makes the delete hold only while the branch tip is still the one checked above; it
     // never forces an update.
-    this.#must(['push', '--quiet', `--force-with-lease=refs/heads/${branch}:${tip}`, 'origin', '--delete', `refs/heads/${branch}`], `the store refused to delete ${branch} (it may have moved).`, 'run delete-merged-branch again.', { timeout: 120000 });
-    if (this.#remoteTip(branch)) throw new StoreError(`the read-back still lists ${branch} on the store.`, 'check the store on GitHub.');
-    const after = this.#remoteTip(this.#branch);
-    if (!after || !['identical', 'behind'].includes(this.#compare(after, tip))) throw new StoreError(`the read-back on GitHub does not show ${tip.slice(0, 7)} inside ${this.#branch}.`, 'tell the owner now; GitHub may still hold the commit.');
+    const asked = this.#git(['push', '--quiet', '--porcelain', `--force-with-lease=refs/heads/${branch}:${tip}`, 'origin', '--delete', `refs/heads/${branch}`], { timeout: 120000 });
+    // The store says what became of it, whatever the push said.
+    const left = this.#checkAfter(`the delete of ${branch} was sent`, 'the store branches could not be listed, so whether it is gone is not known', 'run the same store command again; it says when the store has no such branch.', () => this.#remoteTip(branch));
+    if (left && asked.ok) throw new StoreError(`the read-back still lists ${branch} on the store.`, 'check the store on GitHub.');
+    if (left) throw new StoreError(`the store did not delete ${branch}: ${left === tip ? readFailure(asked).reason : 'it moved meanwhile'}.`, 'fix what the reason names, if anything, then run the same store command again.');
+    const deleted = (what, read) => this.#checkAfter(`${branch} is deleted from the store`, what, `check on GitHub that ${this.#branch} holds commit ${tip.slice(0, 7)}, the deleted branch's last one.`, read);
+    const after = deleted('the store branches could not be listed', () => this.#remoteTip(this.#branch));
+    if (!after || !['identical', 'behind'].includes(deleted('GitHub could not compare the store commits', () => this.#compare(after, tip)))) throw new StoreError(`the read-back on GitHub does not show ${tip.slice(0, 7)} inside ${this.#branch}.`, 'tell the owner now; GitHub may still hold the commit.');
     return { store: this.#store, branch: this.#branch, deleted: branch, tip, read_back: true };
   }
 

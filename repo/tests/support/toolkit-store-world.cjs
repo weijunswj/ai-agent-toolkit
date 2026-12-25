@@ -157,4 +157,21 @@ function backToStore(w) {
   w.calls.length = 0; w.waits.length = 0;
 }
 
-module.exports = { ORIGIN, PLANTED, RAW_ADVICE, plainPush, git, commitIn, pushes, world, merging, ahead, settled, keptSave, backToStore };
+// Runs a step whose push the store refuses, so its commit stays in the checkout.
+function heldBack(w, argv) {
+  w.hooks.onCall = ([step]) => (step === 'push' ? { status: 128, stdout: '', stderr: 'fatal: unable to access \'https://github.com/owner/store.git/\': The requested URL returned error: 403\n' } : undefined);
+  const run = w.act(argv);
+  w.hooks.onCall = null;
+  w.calls.length = 0;
+  assert.equal(run.code, 1);
+  assert.match(run.result.next, /run the same store command again; it checks the kept commit again and carries on/);
+}
+
+// A run that must end well, giving its result, and one that must stop with these words.
+const done = (run, label) => { assert.equal(run.code, 0, `${label}: ${JSON.stringify(run.result)}`); return run.result; };
+const stopped = (run, said, label) => { assert.equal(run.code, 1, `${label}: ${JSON.stringify(run.result)}`); assert.match(run.result.stopped, said, label); };
+
+// Back to the store as it is now, with nothing of the last row left.
+const fresh = w => { git(w.dir, 'fetch', '--quiet', 'origin'); git(w.dir, 'reset', '--quiet', '--hard', 'origin/main'); git(w.dir, 'clean', '-fdq'); w.calls.length = 0; };
+
+module.exports = { ORIGIN, PLANTED, RAW_ADVICE, plainPush, git, commitIn, pushes, world, merging, ahead, settled, keptSave, backToStore, heldBack, done, stopped, fresh };

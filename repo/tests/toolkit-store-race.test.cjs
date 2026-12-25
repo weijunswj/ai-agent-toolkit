@@ -56,7 +56,7 @@ test('a store that always moves first ends at the time limit, keeps the commit a
   assert.equal(lost.code, 1);
   assert.ok(w.time.now > MINUTES_5 - 10000 && w.time.now < MINUTES_5 + 90000, `${w.time.now} ms`);
   assert.equal(pushes(w.calls).length, races);
-  assert.equal(lost.result.stopped, `ran out of time after 5 min and ${races} tries (another writer got in first: ${races}); your commit is kept in the store checkout, not pushed.`);
+  assert.equal(lost.result.stopped, `ran out of time after ${Math.round(w.time.now / 60000)} min and ${races} tries (another writer got in first: ${races}); your commit is kept in the store checkout, not pushed.`);
   assert.equal(lost.result.next, 'run the same store command again; it checks the kept commit again and carries on.');
   assert.doesNotMatch(`${lost.result.stopped} ${lost.result.next}`, /github/i);
   assert.ok(!w.remoteHas('archives/mine.md'));

@@ -59,17 +59,23 @@ test('a dropped network is tried again for the whole time and named; a push of u
   settled(w);
 });
 
-test('BREAKS: "failed to update ref" is a lost race only when the store moved, and stops after four when it did not', t => {
+test('BREAKS: a fault the store names is tried again for the whole time, and words nobody knows only four times', t => {
   const w = world(t);
-  const refused = { status: 1, stdout: '!\tabc:refs/heads/main\t[remote rejected] (failed to update ref)\n', stderr: '' };
+  const says = why => ({ status: 1, stdout: `!\tabc:refs/heads/main\t[remote rejected] (${why})\n`, stderr: '' });
+  // Five lost races in those words, the store moving each time.
   let left = 5;
-  w.hooks.onCall = ([step]) => { if (step !== 'push' || left === 0) return undefined; left -= 1; w.raceIn(`archives/f${left}.md`)(); return refused; };
+  w.hooks.onCall = ([step]) => { if (step !== 'push' || left === 0) return undefined; left -= 1; w.raceIn(`archives/f${left}.md`)(); return says('failed to update ref'); };
   w.write('archives/raced.md', 'raced\n');
   assert.equal(save(w, 'archives/raced.md').code, 0, 'five lost races, more than four, still land');
+  // A fault that does not pass: each push takes a minute, so a few fill the time.
   w.calls.length = 0;
-  w.hooks.onCall = ([step]) => (step === 'push' ? refused : undefined);
+  w.hooks.onCall = ([step]) => { if (step !== 'push') return undefined; w.time.now += 60000; return says('failed to update ref'); };
   w.write('archives/still.md', 'still\n');
-  assert.match(save(w, 'archives/still.md').result.stopped, /^4 tries in a row failed for a reason Toolkit does not know: failed to update ref; your commit is kept in the store checkout, not pushed\.$/);
+  assert.match(save(w, 'archives/still.md').result.stopped, /^ran out of time after 5 min and 5 tries \(the store named a fault of its own, "failed to update ref": 5\); your commit is kept in the store checkout, not pushed\.$/);
+  // Words nobody knows, outside a rejection.
+  w.calls.length = 0;
+  w.hooks.onCall = ([step]) => (step === 'push' ? { status: 128, stdout: '', stderr: 'fatal: something new\n' } : undefined);
+  assert.match(save(w, 'archives/still.md').result.stopped, /^4 tries in a row failed for a reason Toolkit does not know: fatal: something new; your commit is kept in the store checkout, not pushed\.$/);
   assert.equal(pushes(w.calls).length, 4);
 });
 
@@ -83,8 +89,8 @@ test('BREAKS: a save is not called done when the push only said so', t => {
       w.hooks.onCall = ([step]) => { if (pushed && step === 'fetch') { pushed = false; git(w.other, 'push', '--quiet', '--force', 'origin', 'HEAD~1:main'); } if (step === 'push') pushed = true; };
       w.raceIn('archives/extra.md')();
     }, /the read-back did not find commit [0-9a-f]{7}/],
-    ['the read-back could not be read', () => { let pushed = false; w.hooks.onCall = ([step]) => { if (step === 'push') pushed = true; return pushed && step === 'fetch' ? { status: 128, stdout: '', stderr: 'offline' } : undefined; }; }, /could not be fetched/],
-    ['the checkout could not say what the store holds', () => { w.hooks.onCall = ([step]) => (step === 'merge-base' ? { status: null, stdout: '', stderr: '', error: { code: 'ETIMEDOUT' } } : undefined); }, /do not continue the store's history|could not say which commits/],
+    ['the read-back could not be read', () => { let pushed = false; w.hooks.onCall = ([step]) => { if (step === 'push') pushed = true; return pushed && step === 'fetch' ? { status: 128, stdout: '', stderr: 'offline' } : undefined; }; }, /the store took it; only the check afterwards did not finish: the store could not be fetched\.$/],
+    ['the checkout could not say what the store holds', () => { w.hooks.onCall = ([step]) => (step === 'merge-base' ? { status: null, stdout: '', stderr: '', error: { code: 'ETIMEDOUT' } } : undefined); }, /^git merge-base ran out of time \(a busy computer\), so this step was not finished\.$/],
   ];
   rows.forEach(([label, arrange, said], index) => {
     w.hooks.onCall = null;
