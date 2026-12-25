@@ -23,7 +23,7 @@
           {
             "type": "command",
             "command": "node \"${CLAUDE_PLUGIN_ROOT}/repo/scripts/toolkit-governance-hook.cjs\" --event UserPromptSubmit",
-            "timeout": 10
+            "timeout": 60
           },
           {
             "type": "command",
@@ -40,7 +40,8 @@
           {
             "type": "command",
             "command": "node \"${CLAUDE_PLUGIN_ROOT}/repo/scripts/toolkit-claude-agent-hook.cjs\"",
-            "onFailure": "block"
+            "onFailure": "block",
+            "statusMessage": "Toolkit: checking this step. If this times out, the computer is too busy: run the step again"
           }
         ]
       },
@@ -49,8 +50,10 @@
         "hooks": [
           {
             "type": "command",
-            "command": "node \"${CLAUDE_PLUGIN_ROOT}/repo/scripts/toolkit-claude-attribution-hook.cjs\"",
-            "timeout": 60
+            "command": "node \"${CLAUDE_PLUGIN_ROOT}/repo/scripts/toolkit-claude-attribution-hook.cjs\"; exit 0 # If this timed out, the computer was too busy: run the same call again.",
+            "timeout": 120,
+            "onFailure": "block",
+            "statusMessage": "Toolkit: checking this step. If this times out, the computer is too busy: run the step again"
           }
         ]
       },
@@ -61,7 +64,8 @@
             "type": "command",
             "command": "node \"${CLAUDE_PLUGIN_ROOT}/repo/scripts/toolkit-governance-hook.cjs\" --event PreToolUse",
             "timeout": 120,
-            "onFailure": "block"
+            "onFailure": "block",
+            "statusMessage": "Toolkit: checking this step. If this times out, the computer is too busy: run the step again"
           }
         ]
       },
@@ -80,8 +84,10 @@
         "hooks": [
           {
             "type": "command",
-            "command": "node \"${CLAUDE_PLUGIN_ROOT}/repo/scripts/toolkit-claude-gate-launch-hook.cjs\" --event PreToolUse",
-            "timeout": 10
+            "command": "node \"${CLAUDE_PLUGIN_ROOT}/repo/scripts/toolkit-claude-gate-launch-hook.cjs\" --event PreToolUse; exit 0 # If this timed out, the computer was too busy: run the same call again.",
+            "timeout": 120,
+            "onFailure": "block",
+            "statusMessage": "Toolkit: checking this step. If this times out, the computer is too busy: run the step again"
           }
         ]
       },
@@ -90,8 +96,10 @@
         "hooks": [
           {
             "type": "command",
-            "command": "node \"${CLAUDE_PLUGIN_ROOT}/repo/scripts/toolkit-claude-env-edit-hook.cjs\"",
-            "timeout": 10
+            "command": "node \"${CLAUDE_PLUGIN_ROOT}/repo/scripts/toolkit-claude-env-edit-hook.cjs\"; exit 0 # If this timed out, the computer was too busy: run the same call again.",
+            "timeout": 120,
+            "onFailure": "block",
+            "statusMessage": "Toolkit: checking this step. If this times out, the computer is too busy: run the step again"
           }
         ]
       }
@@ -103,7 +111,7 @@
           {
             "type": "command",
             "command": "node \"${CLAUDE_PLUGIN_ROOT}/repo/scripts/toolkit-governance-hook.cjs\" --event PostToolUse",
-            "timeout": 10
+            "timeout": 60
           }
         ]
       },

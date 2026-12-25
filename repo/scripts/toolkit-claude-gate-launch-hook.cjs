@@ -40,6 +40,10 @@
 // and the brief's first Gate, Route, Route override, Review class and Assignment lines, never the
 // rest of the brief's wording. A failure of the check itself lets the start through with a note
 // to the agent that made the call, with what to do by hand (fail open): the started gate's own route check still refuses an off-pin session.
+// Running out of time is not let through: after CHECK_MS a start whose title or brief declares a gate is refused, with
+// that said (toolkit-claude-time-limit.cjs), and any other start goes ahead with the note. Where even this process was
+// too slow to start, the app refuses the start at its own limit (`onFailure: "block"` in hooks.json, whose command line
+// ends with `exit 0`, so that only time blocks). A plain retry works both ways.
 //
 // Accepted gaps: a start by proposal id alone carries no brief, so it is checked when the card is
 // proposed, and an offer card's brief sent with its proposal id has only its lines checked (that call
@@ -53,6 +57,8 @@ const TOOL = /^mcp__ccd_session__start_session$/;
 const TITLE_GATE = /^[ \t]*(?:\*\*)?G([012])\b/i;
 const CLAUDE_MODEL = /^(?:opus|sonnet|haiku|fable)-\d/;
 const PREFIX = 'Toolkit gate launch check: ';
+// Counted from the process start: how long the launch check may take. The app stops this hook at 120 seconds.
+const CHECK_MS = 60000;
 
 // The failure it prevents: the app continues a controller's chat only once none of the sessions it
 // started is working, so with two gates running the first result waits for the second (25 November 2026:
@@ -83,6 +89,30 @@ function routeLines(registry, gate, { claudeOnly = false } = {}) {
     }
   }
   return lines.join(' or ');
+}
+
+// Whether a start declares a gate, as launchCheck finds it, for the answer when that runs out of time. It reads the lines
+// with the brief reader itself (toolkit-gate-brief.cjs, which loads nothing), since any other test also refuses ordinary
+// starts: "Investigate the slow page" holds the letters of a gate. Accepted gap: a brief that quotes a Projects relay
+// counts with any line in it that names a gate, where launchCheck first works out which part is the brief.
+function mayBeGate(input) {
+  const { briefFields } = require('./toolkit-gate-brief.cjs');
+  const call = input?.tool_input && typeof input.tool_input === 'object' ? input.tool_input : {};
+  if (typeof call.prompt !== 'string' || !call.prompt.trim()) return false;
+  const brief = `${call.context !== 'fork' && typeof call.background === 'string' ? call.background : ''}\n\n${call.prompt}`;
+  const names = gate => typeof gate === 'string' && gate !== 'none';
+  if (brief.includes('<relay') && brief.split(/\r?\n|<note>/).some(line => names(briefFields([line]).gate))) return true;
+  const { gate } = briefFields(brief.split(/\r?\n/));
+  return gate !== 'none' && (names(gate) || (typeof call.title === 'string' && TITLE_GATE.test(call.title)));
+}
+
+// The launch check's own time limit, with what is printed when it runs out; none where its module cannot load.
+function checkLimit(input) {
+  try {
+    const { lateRefusal, lateText, timeLimit } = require('./toolkit-claude-time-limit.cjs');
+    return timeLimit({ ms: CHECK_MS, answer: mayBeGate(input) ? lateRefusal('Toolkit gate launch check', CHECK_MS, { call: 'gate start', fine: 'the brief', again: 'start' })
+      : `${JSON.stringify(failed('PreToolUse', lateText(CHECK_MS)))}\n` });
+  } catch { return () => {}; }
 }
 
 const rank = effort => gateRoute().EFFORTS.indexOf(effort);
@@ -248,11 +278,13 @@ function main(argv = process.argv.slice(2), stdin = () => fs.readFileSync(0, 'ut
   const event = at >= 0 ? argv[at + 1] : null;
   let input = null;
   try { const parsed = JSON.parse(stdin()); if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) input = parsed; } catch { /* said below */ }
+  const mine = event === 'PreToolUse' && input && TOOL.test(String(input.tool_name || '')) ? checkLimit(input) : () => {};
   const output = !input ? failed(event, 'the call could not be read') : event === 'PreToolUse' ? preToolUse(input) : event === 'PostToolUse' ? postToolUse(input) : event === 'PostToolUseFailure' ? postToolUseFailure(input) : {};
+  mine();
   write(`${JSON.stringify(output)}\n`);
   return 0;
 }
 
 if (require.main === module) process.exitCode = main();
 
-module.exports = Object.freeze({ launchCheck, main, postToolUse, postToolUseFailure, preToolUse });
+module.exports = Object.freeze({ CHECK_MS, launchCheck, main, mayBeGate, postToolUse, postToolUseFailure, preToolUse });

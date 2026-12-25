@@ -23,10 +23,17 @@
 // tool or a message file instead.
 //
 // Its own failure: a call it cannot read passes with a note to the agent, except one whose raw input names the env folder or an edit file,
-// which is refused, because the effect leaks values. Registered without `onFailure: "block"`, so a hook process that
-// cannot start never stops other tool calls. Claude Code only: Codex runs its own hooks.
+// which is refused, because the effect leaks values. A hook process that cannot start never stops
+// other tool calls: its command line in hooks.json ends with `exit 0`. A check that runs out of time refuses the call,
+// since nobody then knows which folder it names, and a plain retry works: after CHECK_MS in its own words
+// (toolkit-claude-time-limit.cjs), and where even its start took too long the app refuses it at the limit in hooks.json
+// (`onFailure: "block"`). It was cut off 14 times at the earlier 10-second limit in 12 days on one computer, each call
+// then run unchecked (Dec 2026).
+// Claude Code only: Codex runs its own hooks.
 const fs = require('node:fs');
 
+// Counted from the process start: how long the check may take. The app stops this hook at 120 seconds.
+const CHECK_MS = 90000;
 const REASON = 'Toolkit: the env edit folder (~/.ai-agent-toolkit/env/edit/) holds the user\'s real key values, so agents never read, write, search or list it. Run `toolkit env edit`, `status` or `apply` instead; the user types in the edit file themselves.';
 
 // The edit folder, with up to six separator characters between its pieces (slashes, quotes, commas, spaces).
@@ -78,15 +85,32 @@ function unread(why) {
   return 0;
 }
 
-function main(read = () => fs.readFileSync(0, 'utf8'), check = decide) {
+// The check's own time limit; none where its module cannot load.
+function checkLimit() {
+  try {
+    const { lateRefusal, timeLimit } = require('./toolkit-claude-time-limit.cjs');
+    return timeLimit({ ms: CHECK_MS, answer: lateRefusal('Toolkit env folder check', CHECK_MS) });
+  } catch { return () => {}; }
+}
+
+// `limit` starts before the input is read, since that read is what may never end; it counts from the process start, so
+// only the hook's own process has one.
+function main(read = () => fs.readFileSync(0, 'utf8'), check = decide, limit = () => () => {}) {
+  const mine = limit();
   let raw = '';
-  try { raw = read() || ''; } catch { return unread('the host sent nothing readable'); }
+  let unreadable = false;
+  try { raw = read() || ''; } catch { unreadable = true; }
+  mine();
+  return unreadable ? unread('the host sent nothing readable') : answer(raw, check);
+}
+
+function answer(raw, check) {
   let refused;
   try { refused = check(JSON.parse(raw || '{}')); }
   catch { return RAW.test(raw) ? refuse() : unread('its input is not in a shape this check knows'); }
   return refused ? refuse() : 0;
 }
 
-if (require.main === module) process.exitCode = main();
+if (require.main === module) process.exitCode = main(undefined, undefined, checkLimit);
 
-module.exports = { main, decide, namesEditFolder, REASON };
+module.exports = { CHECK_MS, main, decide, namesEditFolder, REASON };

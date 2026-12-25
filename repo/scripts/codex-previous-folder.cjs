@@ -9,6 +9,7 @@
 // gone: a disk that is not connected, when it belongs outside MOUNTS or another disk has its drive letter now. So setup asks about it.
 const fs = require('node:fs');
 const path = require('node:path');
+const { findTomlSection, parseTomlSectionValues } = require('./codex-toml-sections.cjs');
 
 const MISSING = new Set(['ENOENT', 'ENOTDIR']);
 const plain = (folder) => String(folder || '').replace(/^\\\\\?\\(?=[a-z]:)/i, '').replace(/^\\\\\?\\UNC\\/i, '\\\\');
@@ -74,4 +75,29 @@ class PreviousFolder {
   }
 }
 
-module.exports = { PreviousFolder };
+// ---- the other marketplaces ----------------------------------------------------------------------
+
+// Codex prints no list at all while one marketplace in its config has none of these files. It leaves its own out.
+const MARKETPLACE_FILES = ['.agents/plugins/marketplace.json', '.agents/plugins/api_marketplace.json', '.claude-plugin/marketplace.json', '.cursor-plugin/marketplace.json'];
+const CODEX_OWN = ['openai-bundled', 'openai-bundled-alpha', 'openai-primary-runtime'];
+const MARKETPLACE_SECTION = /^\s*\[\s*marketplaces\s*\.\s*(["']?)([\w-]+)\1\s*\]\s*(?:#.*)?$/gm;
+
+// The marketplaces that keep Codex from printing a list, by name: those whose folder has no such file and that Codex
+// named in what it said (`said`), so another failure is never put down to them. local: a folder of the user's.
+// fetched: Codex's own copy of a repository, which it can get again.
+function marketplacesWithoutFolder({ configText, codexHome, except, said }, files = fs) {
+  const missing = { local: [], fetched: [] };
+  for (const [, , name] of String(configText).matchAll(MARKETPLACE_SECTION)) {
+    if ([except, ...CODEX_OWN].includes(name) || !new RegExp(`[\`'"]${name}[\`'"]`).test(said)) continue;
+    let values;
+    try { values = parseTomlSectionValues(findTomlSection(configText, new RegExp(`^marketplaces\\s*\\.\\s*["']?${name}["']?$`))); } catch { continue; }
+    const local = values.source_type === 'local';
+    const folder = local ? values.source : path.join(codexHome, '.tmp', 'marketplaces', name);
+    if (!folder) continue;
+    const holdsOne = MARKETPLACE_FILES.some((file) => { try { return files.statSync(path.join(folder, file)).isFile(); } catch { return false; } });
+    if (!holdsOne) missing[local ? 'local' : 'fetched'].push(name);
+  }
+  return missing;
+}
+
+module.exports = { PreviousFolder, marketplacesWithoutFolder };

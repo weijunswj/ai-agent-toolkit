@@ -1,5 +1,21 @@
 # Toolkit Changelog
 
+## 3.349.5
+
+### Fixed
+
+- **A check that runs out of time no longer lets its call through (Claude Code):** on a computer at full load the app stopped three of Toolkit's checks at their time limit and ran the call unchecked: the commit and push check, the env edit file guard and the gate launch check. Such a call is now refused, except a plain command the commit and push check has no reason to hold (below). A check that cannot start or that fails still lets other calls go on, as before.
+- **A check that runs out of time says so itself (Claude Code):** the desktop app names a stopped hook only by a number, so the env edit file guard, the agent launch check and the governance check now refuse the call themselves before the app would, saying the computer ran out of time and to run the same call again.
+- **A command that names no commit, push or pull request still runs when the commit and push check is too slow:** after 50 seconds it goes ahead with a note to the agent that it ran unchecked.
+- **A slow gate launch check says so:** a session start whose brief or title declares a gate is refused with that reason when its check is not done after 60 seconds, and any other start goes on with a note.
+- **A typed merge is not lost in silence on a slow computer (Claude Code):** Toolkit's check of the user's message and of a tap on a merge card has 60 seconds instead of 10. If the app still stops it, the refusal of that merge says the approval was not recorded, and why. In a chat that records no approval it names that reason only.
+- **The merge card shows when the user is there:** in a controller's chat the card was held back when the user's message came with a file and sat behind an event's entry in the same turn.
+- **One list of what is not the user's message:** both of Toolkit's checks of a new message now know the same messages from the app and other sessions, so a teammate's message or a session's brief is never read as the user's.
+- **Setup hides a whole password or token:** also one that a sign-in shows without a name before it, that runs over more lines, holds a quote or a bracket, or stands behind a second name after the key name. A port, a time and git's own error words stay readable. The plan, the summary, the line above each command setup runs, the command to run setup again and each line that passes on another program's words now go through the same rule. Where setup hides something in a command to run again, it says so.
+- **A missing marketplace folder is named:** while the folder of another Codex marketplace is missing, Codex lists no plugins, and setup only said that it could not check them. It now names that marketplace, never its folder, and prints the command that gets setup going again.
+- **An update no longer asks the setup questions twice:** when the Codex plugin update wrote Codex's settings file again with the same text, the approved helper limit counted as out of date and setup stopped.
+- **The check on which files the Codex plugin helper loads** finds every spelling of a load, a JSON file and a script it starts, and fails where it cannot tell the file. It knew one spelling and left the others out.
+
 ## 3.349.4
 
 ### Fixed

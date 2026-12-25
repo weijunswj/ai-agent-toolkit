@@ -99,7 +99,7 @@ test('the person\'s own words are searched, without what the app added, quotes o
   assert.equal(ownWords('<system-reminder>a</system-reminder>\nwhy <b>bold</b>?\n> quoted\n```js\ncode()\n```\nand then?').replace(/\s+/g, ' '), 'why <b>bold</b>? and then?');
   assert.equal(ownWords('<!-- reply 1 -->\n<pasted_content id="1">x y z</pasted_content>\nis this right?'), 'is this right?');
   assert.equal(ownWords('is `a > b` right?\n```\nnever closed'), 'is `a > b` right?');
-  assert.equal(ownWords('<scheduled-task name="x">do it</scheduled-task>'), '');
+  assert.equal(ownWords('<scheduled-task name="x">do it</scheduled-task>'), null, 'nobody typed it');
   // Unclosed openings by the thousand: read once, not once for each (41 seconds before, milliseconds now).
   const long = ['<a-b ', '<a-b>', '<!-- ', '```\n', '<system-reminder>'].map(piece => piece.repeat(60000));
   hostile.quick(assert, () => long.forEach(text => ownWords(text)), long.join(''), 5000);

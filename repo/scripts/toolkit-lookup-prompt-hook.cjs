@@ -31,14 +31,11 @@ const OUTPUT_BYTES = 1500;
 // GitHub for little.
 const REFRESH_MS = 10 * 60 * 1000;
 
-// Messages the app or another session wrote, by the wrapper or opening each carries in its text.
-const FROM_ELSEWHERE = /<(?:cross-session-message|task-notification|side-sessions-event|ci-monitor-event|wake|channel|teammate-message)\b|^\s*(?:Another Claude session sent a message|Background \(from the session that started this one\)|This session is being continued from a previous conversation)/;
-
 // The person's own words in a message: what the app added, pasted text, quotes and code are left out.
 // Null when somebody else wrote it.
 function ownWords(prompt) {
   const typed = String(prompt ?? '').replace(/<system-reminder>[\s\S]*?(?:<\/system-reminder>|$)/g, '\n');
-  if (FROM_ELSEWHERE.test(typed)) return null;
+  if (require('./toolkit-claude-owner-prompt.cjs').fromElsewhere(typed, { anywhere: true })) return null;
   return typed.replace(/<!--[\s\S]*?(?:-->|$)/g, ' ').replace(/<([a-z]+(?:[-_][a-z]+)+)\b[^<>]*>[\s\S]*?(?:<\/\1>|$)/g, '\n')
     .replace(/^ {0,3}(`{3,}|~{3,})[\s\S]*?(?:^ {0,3}\1[`~]*[ \t]*$|(?![\s\S]))/gm, '\n').replace(/^[ \t]*>.*$/gm, '').trim();
 }

@@ -85,6 +85,8 @@ function writeFakeCodex(codexHome, options = {}) {
   writeJson(path.join(codexHome, 'state.json'), {
     marketplaceRoot: initialMarketplaceRoot,
     installed: Boolean(options.initialInstalled),
+    // Marketplaces of the user: [{ name, source }], and without a source Codex's own copy of a repository.
+    others: options.others || [],
     calls: []
   });
   fs.writeFileSync(fakeCodexScript, `
@@ -152,6 +154,7 @@ function renderConfig(state) {
     text += '\\n[marketplaces.ai-agent-toolkit-local]\\nsource_type = ' + JSON.stringify(behaviour.configSourceType || 'local') + '\\nsource = ' + JSON.stringify(behaviour.configSourceOverride || state.marketplaceRoot) + '\\n';
     if (behaviour.duplicateConfigSection) text += '\\n[marketplaces."ai-agent-toolkit-local"]\\nsource_type = "local"\\nsource = ' + JSON.stringify(state.marketplaceRoot) + '\\n';
   }
+  for (const other of state.others) text += '\\n[marketplaces.' + other.name + ']\\n' + (other.source ? 'source_type = "local"\\nsource = ' + JSON.stringify(other.source) : 'source_type = "git"\\nsource = "https://example.com/' + other.name + '.git"') + '\\n';
   if (state.installed) text += '\\n[plugins."ai-agent-toolkit@ai-agent-toolkit-local"]\\nenabled = true\\n';
   fs.writeFileSync(configPath, text);
 }
@@ -231,14 +234,16 @@ if (args[0] === 'plugin' && args[1] === '--help') {
 }
 
 // As Codex does: while the folder of a marketplace holds no marketplace file, it prints no list.
-function needsFolder(state) {
-  if (!behaviour.listsNeedFolder || !state.marketplaceRoot || fs.existsSync(path.join(state.marketplaceRoot, '.agents', 'plugins', 'marketplace.json'))) return;
-  fail('failed to load configured marketplace snapshot(s):\\n- \x60ai-agent-toolkit-local\x60 at ' + state.marketplaceRoot + ': marketplace root does not contain a supported manifest');
+const folderOf = (other) => other.source || path.join(codexHome, '.tmp', 'marketplaces', other.name);
+function needsFolder(state, what) {
+  const all = [...(behaviour.listsNeedFolder && state.marketplaceRoot ? [['ai-agent-toolkit-local', state.marketplaceRoot]] : []), ...state.others.map((other) => [other.name, folderOf(other)])];
+  const bad = all.filter(([, root]) => !['.agents', '.claude-plugin'].some((folder) => fs.existsSync(path.join(root, folder, folder === '.agents' ? 'plugins' : '', 'marketplace.json'))));
+  if (bad.length) fail(what + ':' + bad.map(([name, root]) => '\\n- \x60' + name + '\x60 at ' + root + ': marketplace root does not contain a supported manifest').join(''));
 }
 
 if (args[0] === 'plugin' && args[1] === 'marketplace' && args[2] === 'list') {
   const state = readState();
-  needsFolder(state);
+  needsFolder(state, 'failed to load marketplace(s)');
   if (behaviour.atSecondList) { // what something else does between two looks of one setup run
     fs.appendFileSync(beside('marketplace-lists.log'), 'x');
     if (fs.statSync(beside('marketplace-lists.log')).size === 2) {
@@ -291,6 +296,14 @@ if (args[0] === 'plugin' && args[1] === 'marketplace' && args[2] === 'add') {
 if (args[0] === 'plugin' && args[1] === 'marketplace' && args[2] === 'remove') {
   const state = readState();
   recordCall(state);
+  if (args[3] !== 'ai-agent-toolkit-local') {
+    const kept = state.others.filter((other) => other.name !== args[3]);
+    if (kept.length === state.others.length) fail('marketplace \x60' + args[3] + '\x60 is not configured or installed');
+    state.others = kept;
+    writeState(state);
+    writeJson({ marketplaceName: args[3], installedRoot: null });
+    process.exit(0);
+  }
   fs.writeFileSync(statePath, JSON.stringify(state, null, 2) + '\\n');
   if (!state.marketplaceRoot) fail('marketplace \\x60ai-agent-toolkit-local\\x60 is not configured or installed');
   if (behaviour.marketplaceRemoveFails) fail('marketplace remove refused by fixture');
@@ -305,9 +318,21 @@ if (args[0] === 'plugin' && args[1] === 'marketplace' && args[2] === 'remove') {
   process.exit(0);
 }
 
+if (args[0] === 'plugin' && args[1] === 'marketplace' && args[2] === 'upgrade') {
+  const state = readState();
+  recordCall(state);
+  fs.writeFileSync(statePath, JSON.stringify(state, null, 2) + '\\n');
+  const other = state.others.find(({ name, source }) => name === args[3] && !source);
+  if (!other) fail('marketplace \x60' + args[3] + '\x60 is not configured as a Git marketplace');
+  fs.mkdirSync(path.join(folderOf(other), '.claude-plugin'), { recursive: true });
+  fs.writeFileSync(path.join(folderOf(other), '.claude-plugin', 'marketplace.json'), JSON.stringify({ name: other.name, plugins: [] }));
+  writeJson({ selectedMarketplaces: [other.name], upgradedRoots: [folderOf(other)], errors: [] });
+  process.exit(0);
+}
+
 if (args[0] === 'plugin' && args[1] === 'list') {
   const state = readState();
-  needsFolder(state);
+  needsFolder(state, 'failed to load configured marketplace snapshot(s)');
   if (fs.existsSync(beside('add-started'))) {
     const began = fs.existsSync(beside('add-end-seen')) ? 'seen' : fs.existsSync(beside('add-done')) ? 'after' : 'before';
     fs.appendFileSync(beside('lists.log'), began + '\\n');
