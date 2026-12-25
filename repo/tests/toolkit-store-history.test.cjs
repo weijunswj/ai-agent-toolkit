@@ -8,7 +8,7 @@ const fs = require('node:fs');
 const path = require('node:path');
 const test = require('node:test');
 const { spawnSync } = require('node:child_process');
-const { git, commitIn, pushes, world } = require('./support/toolkit-store-world.cjs');
+const { git, commitIn, plainPush, pushes, world } = require('./support/toolkit-store-world.cjs');
 
 const ROOT = path.resolve(__dirname, '..', '..');
 
@@ -24,13 +24,14 @@ test('no step ever force-pushes, mirrors, rewrites or pushes a branch but the bo
   for (const args of all) {
     const deleting = args.includes('--delete');
     assert.ok(!args.some(word => /^(?:--force|-f|--mirror|--all|--prune|--tags)$/.test(word) || /^\+/.test(word) || /^:/.test(word)), args.join(' '));
-    if (deleting) assert.deepEqual(args, ['push', '--quiet', `--force-with-lease=refs/heads/done:${git(w.other, 'rev-parse', 'done')}`, 'origin', '--delete', 'refs/heads/done']);
-    else assert.deepEqual(args, ['push', '--quiet', 'origin', 'refs/heads/main:refs/heads/main']);
+    if (deleting) assert.deepEqual(args, ['push', '--quiet', '--porcelain', `--force-with-lease=refs/heads/done:${git(w.other, 'rev-parse', 'done')}`, 'origin', '--delete', 'refs/heads/done']);
+    else plainPush(args);
   }
   assert.ok(!w.calls.some(args => /^(?:rebase|filter-branch|update-ref)$/.test(args[0]) || (args[0] === 'commit' && args.includes('--amend'))));
-  // The only reset is the one that unstages a refused save: index only, no ref, no mode flag.
+  // The only reset is the one that unstages what this run staged (a refused save, or files that are not the
+  // move an earlier run began): index only, no ref, no mode flag.
   const source = fs.readFileSync(path.join(ROOT, 'repo', 'scripts', 'toolkit-store.cjs'), 'utf8');
-  assert.deepEqual([...source.matchAll(/\[\s*'reset'[^\]]*\]/g)].map(match => match[0]), ["['reset', '--quiet']", "['reset', '--quiet']"]);
+  assert.deepEqual([...source.matchAll(/\[\s*'reset'[^\]]*\]/g)].map(match => match[0]), Array(3).fill("['reset', '--quiet']"));
   assert.ok(w.calls.filter(args => args[0] === 'reset').every(args => args.length === 2 && args[1] === '--quiet'));
 });
 
