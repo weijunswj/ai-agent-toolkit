@@ -3730,7 +3730,7 @@ function printSetupChecklist(plan) {
 
 function printPlan(plan, asJson) {
   if (asJson) {
-    console.log(JSON.stringify(plan, null, 2));
+    say.json(plan);
     return;
   }
   if (plan.question_bank.length) {
@@ -3740,7 +3740,7 @@ function printPlan(plan, asJson) {
   for (const step of plan.steps) {
     console.log('');
     console.log(`${step.id}: ${step.title}`);
-    for (const command of step.commands || []) console.log(`  ${command}`);
+    for (const command of step.commands || []) say.log(`  ${command}`);
   }
 }
 
@@ -4077,7 +4077,7 @@ class ToolkitSetupExecution {
   #announcePlan() {
     printSetupChecklist(setupPlan(this.#args));
     const warning = activeToolkitWarning(this.#args);
-    if (warning) console.warn(`WARNING: ${warning}`);
+    if (warning) say.warn(`WARNING: ${warning}`);
   }
 
   async execute() {

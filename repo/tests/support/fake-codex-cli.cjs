@@ -118,12 +118,14 @@ const exitAfterInstallMs = ${JSON.stringify(options.exitAfterInstallMs || 0)};
 // add has ended and setup's limit has passed. The add waits for that read, and this list says when the limit passes
 // (codex-add-clock.cjs, which a run with this option loads), so the order never depends on how fast the computer is.
 // 'once' slows that list alone, 'always' every list after it too, 'seen' the first that starts after setup saw the add end.
+// With 'seen' the first list answers at once and setup then looks at the installed files, so the add changes nothing until
+// the second list starts: that look is over by then.
 const listOutlastsLimit = ${JSON.stringify(options.listOutlastsLimit || '')};
 const addedVersion = ${JSON.stringify(options.addedVersion || '')};
 const exitCodeAfterInstall = ${JSON.stringify(options.exitCodeAfterInstall || 0)};
 const addLandsNothing = ${JSON.stringify(Boolean(options.addLandsNothing))};
 // Which lists fail once an add is at work: '', 'slow' (only the one that outlasts the limit), 'later' (each after the
-// first, which the add waits for) or 'all'.
+// first) or 'all'.
 const listsFail = ${JSON.stringify(options.listsFail || '')};
 const beside = (name) => path.join(codexHome, name);
 const pause = (ms) => Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, ms);
@@ -338,7 +340,7 @@ if (args[0] === 'plugin' && args[1] === 'list') {
     fs.appendFileSync(beside('lists.log'), began + '\\n');
     const first = !fs.existsSync(beside('list-read'));
     const slow = listOutlastsLimit === 'seen' ? began === 'seen' : Boolean(listOutlastsLimit) && (first || listOutlastsLimit === 'always');
-    fs.writeFileSync(beside('list-read'), '');
+    fs.writeFileSync(beside(first ? 'list-read' : 'list-read-again'), '');
     if (slow) {
       if (hangAfterInstall) waitFor('add-done');
       else waitFor('the add to end', addEnded);
@@ -389,7 +391,7 @@ if (args[0] === 'plugin' && args[1] === 'add') {
   fs.writeFileSync(beside('add-started'), String(process.pid));
   const addDone = () => fs.writeFileSync(beside('add-done'), '');
   process.on('exit', addDone);
-  if (listOutlastsLimit || listsFail === 'later') waitFor('list-read');
+  if (listOutlastsLimit) waitFor(listOutlastsLimit === 'seen' ? 'list-read-again' : 'list-read');
   if (!startState.marketplaceRoot) fail('plugin marketplace ai-agent-toolkit-local is not configured');
   if (behaviour.pluginAddFails) fail('plugin add refused by fixture');
   const finishInstall = () => {

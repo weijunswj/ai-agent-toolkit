@@ -256,56 +256,90 @@ function hide(opening, endOf) {
 // A quote or angle bracket that closes something: what follows it ends a text as well. One inside a password has more
 // of the password after it.
 const CLOSES = /<\/|["'<>][)\]}>"'`\\]*(?:[ \t\n\u00a0]|$|[,;:.!?]+(?:$|[ \t\n\u00a0"'[{\\]))/y;
-const SCHEME = /\b([a-z][a-z0-9+.-]{0,20}):(?:\\{0,3}\/){2}/gi;
-const PORT = /\d+\/|\d*["'<>)\]},:;.\\]*$/y;
+const CLOSING_RUN = /[)\]}>"'`\\]*/y; // the signs of one run close alike
+// A scheme and all the slashes after it, of either kind: a path reader makes https:/ or https:\ of the start of an
+// address. A drive (C:/), also behind file:///, is no address, so for these two it takes the two slashes of one.
+const SCHEME = /\b(?:(?!file:[\\/]+[a-z]:)([a-z][a-z0-9+.-]{1,20}):(?:[\\/]*\/|\\+)|(?:[a-z]|file):(?:\\{0,3}\/){2})/gi;
+// What follows the ":" when that is a port: group 1 is the port in front of a path.
+const PORT = /(\d+\/)|\d*["'<>)\]},:;.\\]*/y;
+const PORT_BACK = /(\d+[\\/])|\d*["'<>)\]},:;.\\]*/y;
 // A host that an address can end after, with a port or not.
 const HOST = /(?:\[[\da-f:.]+\]|localhost|[\w-]+(?:\.[\w-]+)+|(?=\/))(?::\d+)?(?=["'<>/?#\\])/iy;
 // A name that is no whole host has a password after it, also digits and a "/", when a whole host stands after the last
 // "@": me:80/x@example.test. With a dot in the name (example.test:80/x@y.test) it can be a port as well, and stays.
 const WHOLE_HOST = /^(?:localhost|(?:[\w-]+\.)+[a-z]{2,})(?![\w.-])/i;
-const afterPort = (address, name) => /^[^.[]*$/.test(address.slice(0, name)) && !/^localhost$/i.test(address.slice(0, name))
-  && /^:\d+\/[^?#]*@/.test(address.slice(name)) && WHOLE_HOST.test(address.slice(address.lastIndexOf('@') + 1));
+const NO_HOST_NAME = /^(?!localhost$)[^.[]*$/i;
 // In ssh a name alone is no secret: the key is, and that never stands in the address.
 const SSH = /^(?:[a-z]+\+)?ssh(?:\+[a-z]+)?$|^sftp$/i;
 const PLAIN_USER = /^[\w.-]{1,32}$/;
 
-// Where the address at `at` ends, at `to` or before it: at a quote or bracket that closes, behind a whole host.
-function addressEnd(text, at, to) {
-  let whole = readAt(HOST, text, at);
-  for (let sign = at; sign < to; sign += 1) {
-    if (text[sign] === '@') whole = readAt(HOST, text, sign + 1);
-    else if (whole && '"<>'.includes(text[sign]) && readAt(CLOSES, text, sign)) return sign;
-  }
-  return to;
+// The first place of each kind from `at` on. Each is looked for from where the last one was, so a line full of addresses
+// is read once.
+function placesAhead(text) {
+  const kept = {};
+  const first = (kind, at, look) => {
+    if (!(kept[kind] >= at)) kept[kind] = look();
+    return kept[kind];
+  };
+  const find = (pattern, at) => readAt(pattern, text, at)?.index ?? text.length;
+  const closing = (at, behindHost) => {
+    let host = !behindHost;
+    for (let sign = at; sign < text.length; sign += 1) {
+      if (behindHost && text[sign] === '@') host = readAt(HOST, text, sign + 1);
+      else if (host && '"<>'.includes(text[sign])) {
+        if (readAt(CLOSES, text, sign)) return sign;
+        sign += readAt(CLOSING_RUN, text, sign + 1)[0].length;
+      }
+    }
+    return text.length;
+  };
+  return {
+    at: (at) => first('at', at, () => find(/@/g, at)),
+    query: (at) => first('query', at, () => find(/[?#]/g, at)),
+    line: (at) => first('line', at, () => lineEnd(text, at)),
+    word: (at) => first('word', at, () => addressWord(text, at)),
+    // A quote or bracket that closes, and one that does so behind an "@" and a whole host. at: that of an "@".
+    close: (at) => first('close', at, () => closing(at, false)),
+    closeBehindHost: (at) => first('closeBehindHost', at, () => closing(at, true)),
+    lastAt: (end) => { if (kept.end !== end) Object.assign(kept, { end, last: text.lastIndexOf('@', end - 1) }); return kept.last; },
+  };
 }
 
 // The sign-in part of a web address, also when the password holds "@", "/" or a quote, or goes on over a break mark: to
 // the last "@" when a name and ":" come first, unless that is a port, else to the last "@" that no "/" comes before.
+// An address ends at a quote or bracket that closes, behind a whole host. With only "\" after its scheme, a "\" is a "/"
+// there too (https:\example.test\x@1), but not in a name with a ":" after it, which can hold a domain (a.test\me:...).
 // spaces: also a password with a space in it, up to the next "@" on the line.
 const addressSignIns = (spaces) => (text) => {
+  const ahead = placesAhead(text);
   let shown = '';
   let from = 0;
-  let [next, line, word] = [-1, -1, -1]; // the first "@", the end of the line and of the word, from here on
   SCHEME.lastIndex = 0;
   for (let found = SCHEME.exec(text); found; found = SCHEME.exec(text)) {
     const at = SCHEME.lastIndex;
-    if (next < at) next = text.indexOf('@', at);
-    if (next < 0) break;
-    if (line < at) line = lineEnd(text, at);
-    if (word < at) word = addressWord(text, at);
-    if (next > (spaces ? line : word)) continue;
-    const name = readAt(/\[[\da-f:.]+\]|[^/:]*/iy, text, at)[0].length;
-    const slash = text.indexOf('/', at);
-    const end = addressEnd(text, at, text[at + name] === ':' || slash < 0 ? word : Math.min(word, slash));
-    const address = text.slice(at, end);
-    const password = address[name] === ':' && address.length > name + 1 && (!readAt(PORT, address, name + 1) || afterPort(address, name))
-      && !(spaces && address[name + 1] === '/');
-    let last = address.lastIndexOf('@');
-    if (spaces) last = password && last < 0 ? text.slice(at, addressWord(text, text.indexOf('@', end))).lastIndexOf('@') : -1;
-    else if (!password || last < name) last = address.split('/', 1)[0].lastIndexOf('@');
-    if (last <= 0 || (SSH.test(found[1]) && PLAIN_USER.test(text.slice(at, at + last)))) continue;
+    const next = ahead.at(at);
+    if (next === text.length) break;
+    const word = ahead.word(at);
+    if (next > (spaces ? ahead.line(at) : word)) continue;
+    const back = Boolean(found[1]) && !found[0].includes('/');
+    const host = readAt(HOST, text, at);
+    const name = at + readAt(/\[[\da-f:.]+\]|[^/:]*/iy, text, at)[0].length;
+    const slash = at + readAt(back ? /[^\\/]*/y : /[^/]*/y, text, at)[0].length;
+    let end = text[name] === ':' ? word : Math.min(word, slash);
+    end = Math.min(end, host && ahead.close(at) < next ? ahead.close(at) : ahead.closeBehindHost(next));
+    let last = next < end ? ahead.lastAt(end) : -1;
+    let password = text[name] === ':' && end > name + 1 && !(spaces && (back ? '\\/' : '/').includes(text[name + 1]));
+    if (password) {
+      // A name that is no host has a password after it, also digits and a "/".
+      const [port, beforePath] = readAt(back ? PORT_BACK : PORT, text, name + 1);
+      if (beforePath) password = last >= 0 && ahead.query(name) > next && NO_HOST_NAME.test(text.slice(at, name)) && WHOLE_HOST.test(text.slice(last + 1, end));
+      else password = name + 1 + port.length < end;
+    }
+    if (spaces) last = password && last < 0 ? text.lastIndexOf('@', addressWord(text, ahead.at(end)) - 1) : -1;
+    else if (!password || last < name) last = next < Math.min(end, slash) ? text.lastIndexOf('@', Math.min(end, slash) - 1) : -1;
+    if (last <= at || (SSH.test(found[1]) && PLAIN_USER.test(text.slice(at, last)))) continue;
     shown += text.slice(from, at) + HIDDEN;
-    from = at + last;
+    from = last;
     SCHEME.lastIndex = from;
   }
   return shown + text.slice(from);
