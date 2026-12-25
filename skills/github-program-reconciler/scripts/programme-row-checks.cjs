@@ -40,7 +40,7 @@ const openEntry = (parent, issue) => (parent.attention || []).find(entry => entr
 // date or a live step. A guess, used only for the order of the list and a word of warning, never to leave a row out.
 const WAITING = new RegExp([String.raw`^\W*owner(?:'s)?(?: own)? (?:UAT|test|check|step|answer|decision|OK)\b`, String.raw`\bowner UAT\b`,
   String.raw`\bwait(?:s|ing)? (?:for|on|until) (?:(?:the|an?|their|his|her) )?(?:owner|reply|answer|person|member|client|customer|vendor|provider|decision|approval|date|live|deploy|release|\d)`,
-  String.raw`\bthe owner (?:confirms|picks|decides|answers|approves|chooses|agrees|tests|tries|runs|checks|reads)\b`, String.raw`\bon the owner's (?:\w+ )?(?:laptop|computer|phone|PC|desktop|account)\b`,
+  String.raw`\bthe owner (?:confirms|picks|decides|answers|approves|chooses|agrees|tests|tries|runs|checks|reads)\b`, String.raw`\bon the owner's (?:\w+ )?(?:computer|phone|PC|desktop|account)\b`,
   String.raw`\b(?:by|sent an?|an?|the) e-?mail\b|\be-?mailed\b|\b(?:has|have|had) (?:not )?replied\b|\bno reply yet\b|\basked (?:them|the (?:member|client|customer|vendor|provider)|by e-?mail)\b`,
   String.raw`\b(?:not before|on or after|after|until|by) \d{1,2} (?:Jan|Feb|Mar|Apr|May|Jun|Jul|Aug|Sep|Oct|Nov|Dec)`, String.raw`\bon live\b|\blive (?:step|check|run|test|proof|site)\b|\bgoes live\b|\bonce deployed\b|\bafter (?:the )?(?:deploy|go-live)`].join('|'), 'i');
 const readsWaiting = text => WAITING.test(String(text).replace(/\*\*/g, '').replace(/\([^()]*\)/g, ' '));
