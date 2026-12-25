@@ -371,7 +371,8 @@ const SECRETS = Object.freeze([
   hide(new RegExp(String.raw`(?<![\w-])(?![\w-]{0,60}(?:by|com)pass)[\w-]{0,60}(?:pass(?:[_-]?\d+)?|auth)${SIGN}`, 'gi'), afterName),
   // A passphrase is words, so its whole line goes.
   hide(new RegExp(String.raw`passphrase${SIGN}`, 'gi'), restOfLine),
-  hide(/(?<![\w-])--?(?:[\w-]{0,60}[_-])?(?:password|passwd|passphrase|pass|token|api-?key|access-?key|secret)\s+/gi, (text, at) => valueEnd(text, at, at)),
+  // Also with each in quotes, as in a list: "--token", "abc".
+  hide(new RegExp(String.raw`(?<![\w-])--?(?:[\w-]{0,60}[_-])?(?:password|passwd|passphrase|pass|token|api-?key|access-?key|secret)(?:\s+|${QUOTE}(?:\s*,\s*|\s+)(?=${QUOTE}))`, 'gi'), (text, at) => valueEnd(text, at, at)),
   ...SIGN_INS,
   // The parts of a web address that let someone in.
   hide(/[?&#](?:sig|sas|key|code|auth)=/gi, parameterEnd),
