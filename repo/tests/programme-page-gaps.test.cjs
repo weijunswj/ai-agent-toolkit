@@ -4,6 +4,8 @@
 // saying so (#1808 rows 340, 341 and 342). Real refresh passes and commands over a fake GitHub; A2A_SOURCE_ROOT runs an older source.
 
 const assert = require('node:assert/strict');
+const fs = require('node:fs');
+const os = require('node:os');
 const path = require('node:path');
 const test = require('node:test');
 const { MINUTE, SCRIPTS, TASK, controller, fixture, state } = require('./support/stale-findings-fixture.cjs');
@@ -30,7 +32,8 @@ function pageSays(steps) {
   const seen = [];
   const cell = () => {
     const due = /Sign-off due: ([^|]*)/.exec(fx.github.issues.get(421).body.split('\n').find(row => /\|#30\|/.test(row)) || '')?.[1];
-    return !due ? 'none' : due === 'Controller: close it' ? 'close' : /^Owner: UAT on PR #(\d+) /.exec(due)?.[1] ?? due;
+    const words = due?.replace(/; quiet since .*$/, '');
+    return !words ? 'none' : words === 'Controller: close it' ? 'close' : words.startsWith('its merged pull requests are not read yet') ? 'unread' : /^Owner: UAT on PR #(\d+) /.exec(words)?.[1] ?? words;
   };
   const command = issue => { fx.later(MINUTE); fx.prints(`reconcile ${issue ? `--issue ${issue} ` : ''}--apply`, '--session', controller.session, '--controller', '--json'); seen.push(cell()); };
   steps({
@@ -38,6 +41,12 @@ function pageSays(steps) {
     // The task knows its pull request by its branch alone, so one opened and merged between two sweeps is new to the page.
     branch: number => fx.patch(doc => { doc.candidate = { ...(doc.candidate || {}), branch: `task/${number}` }; }),
     pass: () => { fx.later(10 * MINUTE); fx.pass(); seen.push(cell()); }, task: () => command(TASK), other: () => command(31), whole: () => command(null),
+    // GitHub answers 502 to the reads \`test\` picks, until it is called with none.
+    down: test => { fx.fails = (method, endpoint, body) => Boolean(test?.(endpoint, JSON.stringify(body ?? null))); },
+    // What the commands that draw the cell from the documents alone say of the task.
+    asked: command => { const text = fx.prints(command); seen.push(/Controller: close it(?!, unless the programme page names an owner test)/.test(text) ? 'close' : /names an owner test/.test(text) ? 'see the page' : 'none'); },
+    // A controller command that changes nothing about the task's pull requests.
+    touch: () => { const file = path.join(fs.mkdtempSync(path.join(os.tmpdir(), 'touch-')), 'patch.json'); fs.writeFileSync(file, JSON.stringify({ next_action: `Wait ${fx.now()}` })); fx.ok(`update --issue ${TASK} --patch`, file); seen.push(cell()); },
     body: (number, body) => { fx.later(MINUTE); fx.github.prs.get(number).body = body; },
   });
   return seen.join(' ');
@@ -59,6 +68,24 @@ test('row 340: a pull request that owes no test, or whose test passed, still say
   assert.equal(pageSays(act => { act.branch(60); act.open(60, FREE); act.merge(60); act.task(); act.pass(); }), 'close close');
   assert.equal(pageSays(act => { fresh(act); act.result('owner', 'PASSED'); act.task(); act.pass(); }), 'close close');
   assert.equal(pageSays(act => { fresh(act); act.result('owner', 'PASSED'); act.pass(); act.other(); act.fx.patch(doc => { doc.next_action = 'Wait'; }); act.other(); }), 'close close close', 'another task\'s reconcile, before and after a step was written');
+});
+
+// A list of closed pull requests that GitHub could not give, and a task's own links that it could not.
+const CLOSED = endpoint => /\/pulls\?state=closed/.test(endpoint);
+
+test('row 340, red-first: a finished task whose merged pull requests could not be read never says close', () => {
+  assert.equal(pageSays(act => { act.open(60); act.merge(60); act.down(CLOSED); act.pass(); act.pass(); act.down(); act.pass(); }), 'unread unread 60', 'its first drawing');
+  assert.equal(pageSays(act => { act.open(59, FREE); act.merge(59); act.pass(); act.open(60); act.merge(60); act.down(CLOSED); act.pass(); act.down(); act.pass(); }), 'close unread 60', 'a second one merged between two sweeps');
+  assert.equal(pageSays(act => { act.open(59, FREE); act.merge(59); act.pass(); act.down(CLOSED); act.pass(); act.down(); act.pass(); }), 'close unread close', 'nothing merged, and nobody could know');
+});
+
+test('row 340, red-first: of two merged pull requests the newest is judged, whichever is the task\'s own', () => {
+  const both = act => { act.branch(60); act.open(60, FREE); act.merge(60); act.pass(); act.open(61); act.merge(61); act.pass(); };
+  assert.equal(pageSays(act => { both(act); act.fx.patch(doc => { doc.lifecycle = 'HOLD'; }); act.pass(); act.fx.patch(doc => { doc.lifecycle = 'ACTIVE'; }); act.other(); }), 'close 61 none 61');
+});
+
+test('row 340, red-first: a controller command on the task never turns an owed test into a close', () => {
+  assert.equal(pageSays(act => { act.open(60); act.merge(60); act.pass(); act.touch(); act.other(); act.pass(); }), '60 60 60 60');
 });
 
 // ---- row 341: an account a full sweep had no request for ----
@@ -213,6 +240,12 @@ const queue = (logins, room, tasks = [30]) => {
   accounts.put(parent);
   return `${parent.private.accounts_unread?.logins.join(',') ?? 'nothing'} | ${accounts.words(true) ?? 'nothing'}`;
 };
+// The pull request OwedTests names for a task: from what a pass read of it (`seen`), or from its document (`doc`).
+const owedOf = (seen, doc = { prs: [] }) => {
+  const { OwedTests } = load('programme-owed-tests.cjs');
+  const tests = new OwedTests({ uatState: body => (/OWNER_TEST_NEEDED/.test(body) ? 'OWNER_TEST_NEEDED' : 'NOT_REQUIRED'), prBody: pr => pr.body ?? null, comments: () => [], extra: read => read(), stored: () => null, page: { findStateBlock: () => ({}) } });
+  return tests.of([[TASK, doc]], { comments: new Map([[TASK, []]]), prGraph: { discovery: new Map(seen ? [[TASK, seen]] : []) } }, '').get(TASK) ?? 'nothing';
+};
 const BREAKS = {
   'the page says close': [
     ['a passer-by says it passed', () => pageSays(act => { fresh(act); act.result('passer', 'PASSED'); act.task(); act.pass(); }), '60 60'],
@@ -227,6 +260,32 @@ const BREAKS = {
     ['a newer FAILED no pass has read, its document changed, and another task is drawn', () => pageSays(act => { settledPage(act); act.result('owner', 'FAILED'); act.fx.patch(doc => { doc.next_action = 'Wait'; }); act.other(); }), 'close 60'],
     ['the same with its document as it was, then a full pass', () => pageSays(act => { settledPage(act); act.result('owner', 'FAILED'); act.other(); act.pass(); }), 'close 60 60'],
     ['it owes a test, and another task is drawn', () => pageSays(act => { fresh(act); act.pass(); act.other(); act.other(); }), '60 60 60'],
+  ],
+  'the page says close, its list of merged pull requests not read': [
+    ['the task\'s own links could not be read', () => pageSays(act => { settledPage(act); act.open(61); act.merge(61); act.down((endpoint, body) => /graphql/.test(endpoint) && /closedByPullRequestsReferences/.test(body)); act.pass(); act.down(); act.pass(); }), 'close unread 61'],
+    ['the list of open ones could not', () => pageSays(act => { settledPage(act); act.down(endpoint => /\/pulls\?state=open/.test(endpoint)); act.pass(); act.down(); act.pass(); }), 'close unread close'],
+    ['it owes a test already', () => pageSays(act => { fresh(act); act.pass(); act.down(CLOSED); act.pass(); }), '60 60'],
+    ['the test it owed has passed since', () => pageSays(act => { fresh(act); act.pass(); act.result('owner', 'PASSED'); act.down(CLOSED); act.pass(); act.down(); act.pass(); }), '60 unread close'],
+    ['another task is drawn after it', () => pageSays(act => { settledPage(act); act.down(CLOSED); act.pass(); act.down(); act.other(); act.other(); act.pass(); }), 'close unread unread unread close'],
+    ['the task itself is drawn after it', () => pageSays(act => { settledPage(act); act.down(CLOSED); act.pass(); act.down(); act.task(); act.whole(); act.pass(); }), 'close unread unread unread close'],
+    ['a command on the task follows it', () => pageSays(act => { settledPage(act); act.down(CLOSED); act.pass(); act.down(); act.touch(); act.other(); act.pass(); }), 'close unread unread unread close'],
+    ['nobody worked on it for hours, and another task is drawn', () => pageSays(act => { settledPage(act); act.down(CLOSED); act.pass(); act.down(); act.fx.later(9 * 60 * MINUTE); act.other(); act.other(); act.pass(); }), 'close unread unread unread close'],
+    ['no pull request is known, and a reconcile draws it before any refresh', () => pageSays(act => { act.open(60); act.merge(60); act.task(); act.other(); act.pass(); }), 'unread unread 60'],
+  ],
+  'a task that owes nothing still says close': [
+    ['it never had a pull request', () => pageSays(act => { act.pass(); act.other(); act.touch(); act.other(); }), 'close close close close'],
+    ['a command on the task', () => pageSays(act => { settledPage(act); act.touch(); act.other(); act.task(); act.pass(); }), 'close close close close close'],
+    ['nobody worked on it for hours', () => pageSays(act => { settledPage(act); act.fx.later(9 * 60 * MINUTE); act.other(); act.pass(); }), 'close close close'],
+  ],
+  'a command says close from the documents alone': [
+    ['status, with a test owed', () => pageSays(act => { fresh(act); act.pass(); act.asked('status --issue 30'); }), '60 see the page'],
+    ['show --queue, with a test owed', () => pageSays(act => { fresh(act); act.pass(); act.asked('show --queue'); }), '60 see the page'],
+  ],
+  'the newest merged pull request is taken from what was read': [
+    ['its words could not be read, and an older one owes nothing', () => owedOf({ complete: true, merged: [{ number: 59, merged_at: '2026-12-01T00:00:00Z', body: FREE }, { number: 60, merged_at: '2026-12-02T00:00:00Z', body: null }] }), 60],
+    ['a lower number merged later', () => owedOf({ complete: true, merged: [{ number: 60, merged_at: '2026-12-01T00:00:00Z', body: FREE }, { number: 59, merged_at: '2026-12-02T00:00:00Z', body: OWES }] }), 59],
+    ['the task\'s own merged after the list was kept', () => owedOf(undefined, { pr: { number: 58, state: 'MERGED' }, prs: [{ number: 60, state: 'MERGED' }, { number: 58, state: 'OPEN' }] }), 58],
+    ['the task\'s own is on the list, behind a newer one', () => owedOf(undefined, { pr: { number: 60, state: 'MERGED' }, prs: [{ number: 59, state: 'MERGED' }, { number: 60, state: 'MERGED' }] }), 59],
   ],
   'an account is left for the next pass': [
     ['its read failed, with a request to spare', () => queue(['failed'], 9), 'nothing | nothing'],

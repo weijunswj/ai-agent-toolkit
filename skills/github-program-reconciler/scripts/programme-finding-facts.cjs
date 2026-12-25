@@ -125,7 +125,7 @@ function uncheckedText({ first, rest, more, loose, gate, unread = [] }) {
   const count = countOf(first) + countOf(rest) + (more || 0) + (loose || 0);
   const parts = [...(first ? [`look first at ${runsText(first)}, which ${countOf(first) === 1 ? 'seems' : 'seem'} to wait on a person, a reply, a date or a live step`] : []), ...(rest ? [`${first ? 'then ' : ''}${runsText(rest)}`] : []),
     ...(loose ? [`${loose} with no number of ${loose === 1 ? 'its' : 'their'} own`] : []), ...(more ? [`${more} more on the page`] : [])];
-  return [...(count ? [`${count} open ${count === 1 ? 'row' : 'rows'} with no check on record for 7 days: ${parts.join('; ')}`] : []), ...(gate ? ['a gate at work here names no rows, so one it builds may be among these'] : []), ...unread.map(what => UNREAD[what])].join('; ');
+  return [...(count ? [`${count} open ${count === 1 ? 'row' : 'rows'} with no check on record in the last 7 days: ${parts.join('; ')}`] : []), ...(gate ? ['a gate at work here names no rows, so one it builds may be among these'] : []), ...unread.map(what => UNREAD[what])].join('; ');
 }
 
 const listText = (reasons, value) => [...value.list.map(entry => reasons[entry.why](entry)), ...(value.more ? [`and ${value.more} more`] : [])].join('; ');

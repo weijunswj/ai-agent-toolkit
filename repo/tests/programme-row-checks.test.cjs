@@ -15,7 +15,7 @@ test('red-first: open rows nothing covers and nobody checked are one entry for t
   const fx = world();
   assert.equal(fx.look(), '|1-3');
   assert.equal(fx.parent().attention.filter(entry => entry.code === CODE && entry.issue === TASK).length, 1);
-  assert.match(fx.said(), /^3 open rows with no check on record for 7 days: 1-3$/);
+  assert.match(fx.said(), /^3 open rows with no check on record in the last 7 days: 1-3$/);
   assert.match(fx.prints('attention'), /ROWS_UNCHECKED #30.*tick it, reword it, or confirm it/);
   assert.equal(fx.look(), '|1-3', 'and a pass that changes nothing leaves it as it is');
 });
@@ -206,8 +206,9 @@ test('the pass judges what was not read as unread: the pull requests, and an acc
   const judge = (graph, account = { known: true }) => RowCheckPass.judge({ parent: { parent_issue: 421, outcomes: [{ issue: TASK }], attention: [] }, docs: new Map(), now: '2026-12-20T00:00:00Z', binding: { min_toolkit: '9.9.9', repository: 'acme/app' }, account, pageRows: load('programme-rows.cjs'),
     observed: { issues: new Map([[TASK, { state: 'open', body: THREE, created_at: '2026-11-01T00:00:00Z' }]]), prGraph: graph } }).findings.map(finding => finding.detail);
   const read = { openListed: [], openComplete: true, openReferences: new Map() };
-  assert.deepEqual(judge(read), ['3 open rows with no check on record for 7 days: 1-3']);
-  for (const args of [[{ ...read, openComplete: false }], [undefined], [read, { known: false }]]) assert.match(judge(...args)[0], /1-3; the open pull requests could not all be read this time, so a row one of them covers may be among these$/);
+  assert.deepEqual(judge(read), ['3 open rows with no check on record in the last 7 days: 1-3']);
+  for (const args of [[{ ...read, openComplete: false }], [read, { known: false }]]) assert.match(judge(...args)[0], /1-3; the open pull requests could not all be read this time, so a row one of them covers may be among these$/);
+  assert.deepEqual(judge(undefined), [], 'a pass that reads no pull requests lists nothing of its own');
 });
 
 test('a confirm that lands while a pass runs is not undone by it', () => {
@@ -242,15 +243,21 @@ test('stored checks that do not read as written count as never checked, and olde
   assert.equal(fx.look(), '1-3|', 'a check dated years ahead holds nothing back');
 });
 
-test('a closed task drops out, and its rows are due again once it is open', () => {
+test('a closed task drops out, and its rows are due again, as old as they were, once it is open', () => {
   const fx = world();
   fx.look();
   fx.confirm('1-3', 'build');
   fx.github.issues.get(TASK).state = 'closed';
   fx.github.issues.get(TASK).state_reason = 'not_planned';
   fx.look();
-  assert.equal(fx.parent().private.row_checks[TASK], undefined);
+  assert.deepEqual(fx.parent().private.row_checks[TASK].map(group => [group.waits, group.note, group.rows.length]), [['seen', undefined, 3]], 'no answer outlives the task');
   assert.equal(fx.open(CODE), null);
+  assert.doesNotMatch(load('programme-row-checks.cjs').takeoverLines(fx.parent(), fx.binding, 'x').join('\n'), /#30/);
+  fx.github.issues.get(TASK).state = 'open';
+  fx.body(row(1), row(2), row(3), row(4));
+  assert.equal(fx.look(6 * DAY), null, 'not one of them is 7 days old');
+  assert.equal(fx.look(2 * DAY), '|1-3', 'the new one has its own days');
+  assert.equal(fx.look(6 * DAY), '|1-4');
 });
 
 test('below the readers gate nothing is stored or listed, the command refuses and a takeover says so', () => {
@@ -271,11 +278,11 @@ test('a takeover names every task with rows to check once, and the ones waiting 
   assert.match(lines().join('\n'), /^Open rows with no check on record: not looked for yet: the next complete refresh does$/);
   fx.look();
   fx.confirm('1-2', 'build');
-  assert.deepEqual(lines().map(line => line.replace(/\(`?.*row-write.*$/, '(...)')), ['Open rows with no check on record for 7 days, as of the last refresh: on 2 tasks; tick, reword or confirm each (...)',
-    '- #30: 1 open row with no check on record for 7 days: 3', '- #31: 3 open rows with no check on record for 7 days: 1-3', 'Rows confirmed as waiting to be built, not listed: 2 (#30: 2)']);
+  assert.deepEqual(lines().map(line => line.replace(/\(`?.*row-write.*$/, '(...)')), ['Open rows with no check on record in the last 7 days, as of the last refresh: on 2 tasks; tick, reword or confirm each (...)',
+    '- #30: 1 open row with no check on record in the last 7 days: 3', '- #31: 3 open rows with no check on record in the last 7 days: 1-3', 'Rows confirmed as waiting to be built, not listed: 2 (#30: 2)']);
   fx.confirm('3', 'person');
   fx.confirm('1-3', 'build', 'later', 31);
-  assert.deepEqual(lines(), ['Open rows with no check on record for 7 days, as of the last refresh: none', 'Rows confirmed as waiting to be built, not listed: 5 (#30: 2, #31: 3)']);
+  assert.deepEqual(lines(), ['Open rows with no check on record in the last 7 days, as of the last refresh: none', 'Rows confirmed as waiting to be built, not listed: 5 (#30: 2, #31: 3)']);
 });
 
 test('the claim of a takeover prints the same list as its dry run', () => {
@@ -311,4 +318,58 @@ test('a holder order confirms rows, and one that is not whole is refused before 
   for (const op of [{ confirm: '1' }, { confirm: '1', waits: 'build' }, { confirm: '1', waits: 'later', reason: 'x' }, { confirm: 1, waits: 'build', reason: 'x' }, { confirm: '1', waits: 'build', reason: 'x', number: true }, { number: true, waits: 'build' }, { tick: ['1'], reason: 'x' }]) {
     assert.throws(() => order.validateOrder(make(op), { nowMs: () => Date.parse(fx.now()) }), error => error.code === 'ORDER_INVALID', JSON.stringify(op));
   }
+});
+
+// ---- round 2: a list or page not read never reads as none, and an age is the row's own ----
+
+const FAR = 30 * DAY;
+// Task #30 with every row ticked and looked at, a month before `act` adds to it.
+const ticked = act => { const fx = world({ rows: [row(1, 'One', 'x'), row(2, 'Two', 'x')] }); assert.equal(fx.look(), null); fx.later(FAR); act(fx); return fx; };
+
+test('red-first: a row added to a task whose other rows are all ticked has its own 7 days', () => {
+  for (const [how, act, id] of [['by hand', fx => fx.body(row(1, 'One', 'x'), row(2, 'Two', 'x'), row(3)), 3], ['with row-write --add', fx => { const file = path.join(fs.mkdtempSync(path.join(os.tmpdir(), 'row-add-')), 'rows.md'); fs.writeFileSync(file, 'A third thing\n'); fx.ok(`row-write --issue ${TASK} --add --file`, file); }, 3],
+    ['by unticking one', fx => fx.body(row(1, 'One', 'x'), row(2, 'Two')), 2]]) {
+    const fx = ticked(act);
+    assert.equal(fx.look(), null, `${how}: a minute old`);
+    assert.equal(fx.look(6 * DAY), null, `${how}: 6 days old`);
+    assert.equal(fx.look(DAY), `|${id}`, `${how}: 7 days old`);
+  }
+});
+
+test('red-first: a programme where nothing happens settles, with rows listed and with none', () => {
+  for (const act of [() => {}, fx => fx.openPr(60, `Refs #${TASK}\n\nRows #${TASK}: 1`), fx => { fx.confirm('1-3', 'build'); fx.confirm('1-3', 'person', 'the owner knows', 31); }]) {
+    const fx = world();
+    fx.look(); act(fx); fx.look(); fx.look();
+    fx.later(HOUR);
+    const text = fx.prints('reconcile', '--json'), preview = JSON.parse(text.slice(text.indexOf('{')));
+    assert.deepEqual([preview.summary, (preview.effects || []).map(effect => effect.kind)], ['No changes', []]);
+    fx.later(HOUR);
+    assert.equal(fx.pass().summary, 'No changes');
+  }
+});
+
+test('red-first: a takeover says none only of tasks a complete refresh looked at', () => {
+  const lines = fx => load('programme-row-checks.cjs').takeoverLines(fx.parent(), fx.binding, 'x');
+  const early = world();
+  early.confirm('1', 'build');
+  assert.deepEqual(lines(early), ['Open rows with no check on record: not looked for yet: the next complete refresh does'], 'a confirm looks at no other row');
+  early.confirm('2-3', 'build');
+  assert.deepEqual(lines(early).slice(0, 2), ['Open rows with no check on record in the last 7 days, as of the last refresh: none on the tasks it looked at', 'Not looked at yet: 1 task (#31); the next complete refresh does'], 'every row of #30 is answered');
+  const clean = world({ rows: [row(1, 'One', 'x')] });
+  clean.github.issues.get(31).body = clean.github.issues.get(31).body.replace(/\[ \]/g, '[x]');
+  clean.look();
+  assert.deepEqual(lines(clean), ['Open rows with no check on record in the last 7 days, as of the last refresh: none']);
+});
+
+test('red-first: a reconcile, which reads no pull requests, leaves what the last refresh listed as it is', () => {
+  const fx = world();
+  fx.openPr(60, `Refs #${TASK}\n\nRows #${TASK}: 1`);
+  assert.equal(fx.look(), '|2-3');
+  const before = [fx.open(CODE), fx.parent().private.row_checks];
+  fx.ok('reconcile --apply');
+  assert.deepEqual([fx.open(CODE), fx.parent().private.row_checks], before);
+  fx.body(row(1), row(2, 'Thing 2', 'x'), row(3));
+  fx.ok('reconcile --apply');
+  assert.deepEqual(fx.open(CODE), before[0], 'the next refresh clears it');
+  assert.equal(fx.look(), '|3');
 });

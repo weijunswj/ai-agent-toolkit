@@ -3490,8 +3490,8 @@ function boardFacts(parent, docs, { now, journals = new Map(), verdicts = null, 
     // never a merge due and never the builder's fix.
     reviewHeld: Array.isArray(verdicts) ? new Map(verdicts.filter(entry => entry.verdict === 'PASS' && ['rows', 'invalid', 'unread'].includes(entry.state)).map(entry => [`${entry.number}:${entry.head}`, entry])) : new Map(),
     // The tasks whose newest merged PR, as a pass read it, still says `UAT: OWNER_TEST_NEEDED` with nothing
-    // settling it (issue -> PR number; owedMergedOf): the sign-off cell names that owner test.
-    owedMerged: owedMerged instanceof Map ? owedMerged : new Map(),
+    // settling it (issue -> PR number, null when its merged PRs are not read; owedMergedOf): the sign-off cell names it. Null: none looked for.
+    owedMerged: owedMerged instanceof Map ? owedMerged : null,
     // The pull request heads whose verdict nobody can be judged the writer of (OpenVerdicts byAuthor, a bot's pull request).
     unjudged: new Set((Array.isArray(verdicts) ? verdicts : []).filter(entry => entry.state === 'unjudged').map(entry => `${entry.number}:${entry.head}`)),
     // The code of a G2 verdict read the pass tried and failed, or null: a PASS cannot be told from one that
@@ -3741,9 +3741,9 @@ function afterLiveGate(outcome, child, facts) {
 //   the owner owes a decision: BLOCKED `Owner: <the task's next action>`, or `Blocked: <blockers>`
 //   while a blocker holds it (waitsOnBlocker); every row done, no open
 //   task PR, no session at work, and only the owner's UAT, readable toolkit or owner
-//   blockers or nothing left: WORKING · IN PROGRESS, `signOff`, with `Sign-off due` naming them, else `Owner: OK to close`
-//   (closesHanded), else `Kept open: <reason>` (keptOpen),
-//   else `Controller: close it`; a
+//   blockers or nothing left: WORKING · IN PROGRESS, `signOff`, with `Sign-off due` naming them, else `Kept open: <reason>`
+//   (keptOpen, its close not handed to the owner), else the owner test a merged PR owes or that its merged PRs are not read (owedMerged), else `Owner: OK to
+//   close` (closesHanded), else `Controller: close it`; a
 //   readable blocker with no open or disposed UNBLOCKED for its current blockers: BLOCKED; a quiet
 //   gate with no blocker, not on hold, and no fact it waits on first (wholeBand `fact`): WORKING · IN PROGRESS
 //   `<gate> quiet since <time>, controller to confirm`; anything else started: idleBand (ON HOLD, IN PROGRESS
@@ -3846,14 +3846,14 @@ function wholeBand(outcome, child, facts, own = null) {
     const due = (reason, { chore = null, owner = false } = {}) => ({ status: NOW_IN_PROGRESS, reason: `Sign-off due: ${reason}`, chore, signOff: true, owner });
     if (left.length) return due(left.join('; '), { owner: (ower === 'owner' && !held) || (!met && holding.some(entry => entry.wait.kind === 'owner')) });
     if (parts.some(entry => entry.wait.holds.owner_test)) return { ...due('-'), reason: '-' };
-    // Nothing owed on the state: the cell says the close is the owner's, else the reason it is kept open on
-    // purpose, else an owner test its newest merged PR's `UAT:` line still owes with no record settling it,
-    // else the controller's close.
-    if (facts.closesHanded.has(outcome.issue)) return due(OWNER_CLOSE, { owner: true });
-    if (keptOpen(child)) return { ...due(''), reason: `Kept open: ${publicText(child.private.keep_open.reason)}` };
-    const owedPr = facts.owedMerged?.get(outcome.issue);
-    if (owedPr) return due(`Owner: UAT on PR #${owedPr} (its UAT line)`, { owner: true });
-    return due('Controller: close it', { chore: 'close' });
+    // Nothing owed on the state: the cell says the reason the task is kept open on purpose (unless its close was handed to
+    // the owner), else an owner test its newest merged PR's `UAT:` line still owes with no record settling it, else that its
+    // merged PRs are not read (a null), else whose the close is, the owner's or the controller's.
+    const handed = facts.closesHanded.has(outcome.issue);
+    if (!handed && keptOpen(child)) return { ...due(''), reason: `Kept open: ${publicText(child.private.keep_open.reason)}` };
+    const owedPr = facts.owedMerged?.get(outcome.issue), { UNJUDGED, dueText } = require('./programme-owed-tests.cjs');
+    if (owedPr !== undefined) return due(dueText(owedPr), { owner: owedPr !== null });
+    return handed ? due(OWNER_CLOSE, { owner: true }) : due(facts.owedMerged ? dueText() : UNJUDGED, { chore: 'close' });
   }
   // A `pr #n` blocker naming the task's own pull request (its CI, review or merge) is its lane's own work
   // (INT-TK421-1603), never a prerequisite: it does not block, and with only such waits the lane holds it.

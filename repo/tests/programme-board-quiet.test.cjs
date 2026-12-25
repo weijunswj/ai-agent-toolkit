@@ -105,7 +105,7 @@ test('red-first (#1808 rows 193, 194): each IN PROGRESS row counts its lanes as 
   const parent = { ...state.newParent({ repository: REPO, parentIssue: 1, outcomes: tasks.map(task => task.outcome) }), revision: 1 };
   const docs = new Map(tasks.map(task => [task.outcome.issue, task.doc]));
   const journals = new Map([170, 171].map(issue => [issue, new Map([[docs.get(issue).gate.assignment.id, iso(T0 - MIN)]])]));
-  const facts = state.boardFacts(parent, docs, { now: T0, journals });
+  const facts = state.boardFacts(parent, docs, { now: T0, journals, owedMerged: new Map() });
   const body = state.renderParentBlockBody(parent, docs, new Map(), facts);
   const rows = body.split('\n').filter(line => /^\|[^|]*\|#\d+\|/.test(line)).map(line => line.split('|').slice(2, 5).map(cell => cell.trim()).join(' | '));
   assert.deepEqual(rows, [

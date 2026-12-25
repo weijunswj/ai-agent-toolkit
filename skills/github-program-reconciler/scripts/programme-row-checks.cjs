@@ -8,14 +8,18 @@
 // When each row was last checked is kept in the parent document's private part, never on a page:
 //   row_checks: { "<task>": [{ at, waits, note?, rows: [[id, digest], ...] }, ...] }
 // `id` is the row's number (0: it has none), `digest` tells its words without holding them, and `waits` is what the
-// controller said it waits on, or `seen` for a row nobody answered yet. A row that waits to be built (`build`) is left out
-// until it is reworded; any other comes back every CHECK_DAYS. What does not read as written there counts as never checked.
+// controller said it waits on, or for a row nobody answered yet `seen` once a refresh looked at it and `unseen` before that. A
+// row that waits to be built (`build`) is left out until it is reworded; any other comes back every CHECK_DAYS. A task a
+// refresh looked at and found no open row on keeps an empty list, so the next one is as new as the look that finds it, and
+// a task with no entry is one nothing has looked at. What does not read as written there counts as never checked.
 // Older Toolkit copies keep the key as it is; it and the finding are written only once the binding's min_toolkit is at
 // programme-readers.cjs ROW_CHECKS_READERS_SINCE.
 //
 // `pageRows` is programme-rows.cjs and `state` programme-state.cjs, both passed in: the state reads this module.
 
 const crypto = require('node:crypto');
+// Whether two values say the same, in whatever order their keys stand: the store sorts them.
+const { isDeepStrictEqual: same } = require('node:util');
 const childRows = require('./programme-child-rows.cjs');
 const { ROW_CHECKS_READERS_SINCE, readersReady } = require('./programme-readers.cjs');
 
@@ -23,7 +27,11 @@ const CODE = 'ROWS_UNCHECKED';
 const CHECK_DAYS = 7;
 const DAY = 24 * 60 * 60 * 1000;
 const NOTE_LIMIT = 200;
+// At most this many task numbers in a takeover's line of the ones not looked at yet.
+const NAMED = 10;
 const SEEN = 'seen';
+const UNSEEN = 'unseen';
+const UNANSWERED = Object.freeze([SEEN, UNSEEN]);
 // What a confirmed row waits on, as --waits takes it.
 const WAITS = Object.freeze({ build: 'to be built', person: 'on a person', reply: 'on a reply', date: 'on a date', live: 'on a live step' });
 const AT_WORK = Object.freeze(['ASSIGNED', 'ACTIVE']);
@@ -32,7 +40,6 @@ const NEVER = new Date(0).toISOString();
 const isObject = value => Boolean(value) && typeof value === 'object' && !Array.isArray(value);
 const isTime = value => typeof value === 'string' && /^\d{4}-\d\d-\d\dT[\d:.]+Z$/.test(value) && Number.isFinite(Date.parse(value));
 const digestOf = text => crypto.createHash('sha256').update(String(text).replace(/\s+/g, ' ').trim()).digest('hex').slice(0, 12);
-const same = (a, b) => JSON.stringify(a) === JSON.stringify(b);
 const plural = (n, word) => `${n} ${word}${n === 1 ? '' : 's'}`;
 const openEntry = (parent, issue) => (parent.attention || []).find(entry => entry.code === CODE && entry.issue === issue && ['new', 'acknowledged'].includes(entry.state)) || null;
 
@@ -64,7 +71,7 @@ function openRows({ body, doc, pageRows }) {
 
 // One task's stored groups, or null when nothing is kept for it or any of it does not read as written.
 function readGroups(stored) {
-  const group = value => isObject(value) && isTime(value.at) && (value.waits === SEEN || Object.hasOwn(WAITS, value.waits))
+  const group = value => isObject(value) && isTime(value.at) && (UNANSWERED.includes(value.waits) || Object.hasOwn(WAITS, value.waits))
     && (value.note === undefined || typeof value.note === 'string') && Array.isArray(value.rows)
     && value.rows.every(row => Array.isArray(row) && row.length === 2 && Number.isSafeInteger(row[0]) && row[0] >= 0 && /^[0-9a-f]{12}$/.test(row[1]));
   return Array.isArray(stored) && stored.every(group) ? stored : null;
@@ -79,7 +86,7 @@ class TaskChecks {
     const left = (kept || []).flatMap(({ at, waits, note, rows: list }) => list.map(([id, digest]) => ({ id, digest, at, waits, note })));
     const take = test => { const at = left.findIndex(test); return at < 0 ? null : left.splice(at, 1)[0]; };
     const check = found => ({ at: found.at, waits: found.waits, note: found.note });
-    const fresh = { at: kept ? new Date(this.now).toISOString() : isTime(created) ? created : NEVER, waits: SEEN };
+    const fresh = { at: kept ? new Date(this.now).toISOString() : isTime(created) ? created : NEVER, waits: kept ? SEEN : UNSEEN };
     this.rows = rows.map(({ id, text, placed = false }) => ({ id: id ?? 0, placed, text, digest: digestOf(text), check: null }));
     const match = (test, use = check) => { for (const row of this.rows.filter(entry => !entry.check)) { const found = take(old => test(old, row)); if (found) row.check = use(found); } };
     match((old, row) => old.id === row.id && old.digest === row.digest);
@@ -97,6 +104,9 @@ class TaskChecks {
     return check.waits !== 'build' && !(age < CHECK_DAYS * DAY && age > -DAY);
   }
 
+  // A refresh looked at these rows.
+  looked() { for (const row of this.rows) if (row.check.waits === UNSEEN) row.check = { ...row.check, waits: SEEN }; return this; }
+
   confirm(rows, { waits, note }) { for (const row of rows) row.check = { at: new Date(this.now).toISOString(), waits, note }; }
 
   // The rows as stored: one group for each check, both in page order.
@@ -113,7 +123,7 @@ class TaskChecks {
   // The finding's facts for the due rows no number in `covered` names (programme-finding-facts.cjs), {} with none.
   facts(covered = new Set()) {
     const due = this.rows.filter(row => this.due(row) && !(row.id && covered.has(row.id)));
-    const first = due.filter(row => row.check.waits !== SEEN || readsWaiting(row.text));
+    const first = due.filter(row => !UNANSWERED.includes(row.check.waits) || readsWaiting(row.text));
     const numbers = list => list.map(row => row.id).filter(Boolean).sort((a, b) => a - b);
     const loose = due.filter(row => !row.id).length;
     return require('./programme-finding-facts.cjs').rowRuns({ first: numbers(first), rest: numbers(due.filter(row => !first.includes(row))), loose });
@@ -142,7 +152,8 @@ function atWork(issue, doc, claims, pageRows) {
 }
 
 // The checks of one refresh pass over every open task, whichever ones it reads in full: the task list a pass starts with
-// holds every page. Null below the readers gate.
+// holds every page. A pass that reads no pull requests (reconcile) judges nothing: what the last refresh listed stands. Null
+// below the readers gate.
 class RowCheckPass {
   static judge({ parent, docs, observed, now, binding, account, pageRows }) {
     return readersReady(binding, ROW_CHECKS_READERS_SINCE) ? new RowCheckPass({ parent, docs, observed, now, binding, account, pageRows }) : null;
@@ -153,13 +164,20 @@ class RowCheckPass {
     this.next = {};
     this.findings = [];
     const graph = observed.prGraph, listed = graph?.openListed || [];
+    if (!graph) {
+      this.next = this.before;
+      for (const { issue } of parent.outcomes) { const entry = openEntry(parent, issue); if (entry && observed.issues.get(issue)?.state !== 'closed') this.raise(issue, entry.diagnostics); }
+      return;
+    }
     // Whose pull requests count is the graph's to say (openReferences): with the account unread, a person's may be missing.
-    const prsRead = graph?.openComplete === true && account?.known !== false;
+    const prsRead = graph.openComplete === true && account?.known !== false;
     const claimsOf = issue => listed.filter(pr => [...(graph.openReferences?.get(issue) || [])].includes(pr.number))
       .map(pr => pageRows.prClaims(pr.body, { parent: parent.parent_issue, repository: binding.repository }).claims.get(issue)).filter(Boolean);
     for (const { issue, class: kind } of parent.outcomes) {
       const page = observed.issues.get(issue), doc = docs.get(issue) || null;
-      if (page === null || page?.state === 'closed' || (page === undefined && (['COMPLETED', 'RETIRED'].includes(kind) || ['DONE', 'RETIRED'].includes(doc?.lifecycle)))) continue;
+      // A closed task has no row to check. Its answers end with it, and the days its rows had are there if it is opened again.
+      if (page?.state === 'closed' || (page === undefined && (['COMPLETED', 'RETIRED'].includes(kind) || ['DONE', 'RETIRED'].includes(doc?.lifecycle)))) { this.next[issue] = (readGroups(this.before[issue]) || []).map(({ at, rows }) => ({ at, waits: SEEN, rows })); continue; }
+      if (page === null) { if (this.before[issue] !== undefined) this.next[issue] = this.before[issue]; continue; }
       const read = openRows({ body: page?.body, doc: page === undefined ? null : doc, pageRows });
       const unread = [...(read.unread || read.partly ? ['page'] : []), ...(prsRead ? [] : ['prs'])];
       if (read.unread) {
@@ -168,15 +186,15 @@ class RowCheckPass {
         this.raise(issue, { ...(openEntry(parent, issue)?.diagnostics || {}), unread });
         continue;
       }
-      const checks = new TaskChecks({ rows: read.rows, stored: this.before[issue], created: page.created_at, now });
-      if (checks.rows.length) this.next[issue] = checks.stored();
+      const checks = new TaskChecks({ rows: read.rows, stored: this.before[issue], created: page.created_at, now }).looked();
+      this.next[issue] = checks.stored();
       const { covered, gate } = atWork(issue, doc, claimsOf(issue), pageRows), facts = checks.facts(covered);
       if (Object.keys(facts).length || read.partly) this.raise(issue, { ...facts, ...(gate ? { gate: true } : {}), ...(unread.length ? { unread } : {}) });
     }
   }
 
   raise(issue, diagnostics) {
-    this.findings.push({ code: CODE, issue, diagnostics, detail: require('./programme-finding-facts.cjs').factsText({ code: CODE, diagnostics }) });
+    this.findings.push({ code: CODE, issue, ...(diagnostics ? { diagnostics } : {}), detail: require('./programme-finding-facts.cjs').factsText({ code: CODE, diagnostics }) });
   }
 
   get changed() { return !same(this.next, this.before); }
@@ -270,23 +288,26 @@ function confirmRows({ args, parentDoc, context, writer, now, rehearsal = false,
 // The earlier answers on the rows of a listed finding, for the attention list: { confirmed_before } or {}.
 function confirmedBefore(parent, entry) {
   if (entry.code !== CODE) return {};
-  const groups = (readGroups(parent.private?.row_checks?.[entry.issue]) || []).filter(group => !['build', SEEN].includes(group.waits));
+  const groups = (readGroups(parent.private?.row_checks?.[entry.issue]) || []).filter(group => !['build', ...UNANSWERED].includes(group.waits));
   return groups.length ? { confirmed_before: groups.map(({ at, waits, note, rows }) => ({ at, waits: WAITS[waits], rows: rows.map(([id]) => id || 'no number'), ...(note ? { reason: note } : {}) })) } : {};
 }
 
 // Every task with rows to check, once, for a controller that takes over: the lines, from the parent document alone. Rows
-// confirmed as waiting to be built are a count. What nothing has judged is said, never shown as none.
+// confirmed as waiting to be built are a count. A task no refresh has looked at is said, never counted as having none.
 function takeoverLines(parent, binding, command) {
   if (!readersReady(binding, ROW_CHECKS_READERS_SINCE)) return [`Open rows with no check on record: not looked for, since that needs the binding's min_toolkit at ${ROW_CHECKS_READERS_SINCE} or later (refresh governance raises it)`];
-  if (!isObject(parent.private?.row_checks)) return ['Open rows with no check on record: not looked for yet: the next complete refresh does'];
-  const built = Object.entries(parent.private.row_checks).map(([issue, stored]) => [Number(issue), readGroups(stored)]);
+  const kept = isObject(parent.private?.row_checks) ? parent.private.row_checks : {};
+  const built = Object.entries(kept).map(([issue, stored]) => [Number(issue), readGroups(stored)]);
   const count = new Map(built.map(([issue, groups]) => [issue, groups ? groups.filter(group => group.waits === 'build').reduce((sum, group) => sum + group.rows.length, 0) : 0]));
   const due = parent.outcomes.map(({ issue }) => openEntry(parent, issue)).filter(Boolean);
+  const unseen = parent.outcomes.map(({ issue }) => issue).filter(issue => !openEntry(parent, issue) && (kept[issue] === undefined || readGroups(kept[issue])?.some(group => group.waits === UNSEEN)));
+  if (unseen.length && unseen.length === parent.outcomes.length) return ['Open rows with no check on record: not looked for yet: the next complete refresh does'];
   const waiting = [...count].filter(([, n]) => n);
   const broken = built.filter(([, groups]) => !groups).map(([issue]) => `#${issue}`);
   const total = waiting.reduce((sum, [, n]) => sum + n, 0);
-  return [`Open rows with no check on record for ${CHECK_DAYS} days, as of the last refresh: ${due.length ? `on ${plural(due.length, 'task')}; tick, reword or confirm each (${command} --issue <n> --confirm <rows> --waits <build|person|reply|date|live> --reason <why>)` : 'none'}`,
+  return [`Open rows with no check on record in the last ${CHECK_DAYS} days, as of the last refresh: ${due.length ? `on ${plural(due.length, 'task')}; tick, reword or confirm each (${command} --issue <n> --confirm <rows> --waits <build|person|reply|date|live> --reason <why>)` : unseen.length ? 'none on the tasks it looked at' : 'none'}`,
     ...due.map(entry => `- #${entry.issue}: ${require('./programme-finding-facts.cjs').factsText(entry) || 'the rows were not kept: the next refresh names them'}`),
+    ...(unseen.length ? [`Not looked at yet: ${plural(unseen.length, 'task')} (${unseen.slice(0, NAMED).map(issue => `#${issue}`).join(', ')}${unseen.length > NAMED ? ` and ${unseen.length - NAMED} more` : ''}); the next complete refresh does`] : []),
     ...(total ? [`Rows confirmed as waiting to be built, not listed: ${total} (${waiting.map(([issue, n]) => `#${issue}: ${n}`).join(', ')})`] : []),
     ...(broken.length ? [`The checks on record of ${broken.join(', ')} do not read, so the next refresh lists those rows again`] : [])];
 }
