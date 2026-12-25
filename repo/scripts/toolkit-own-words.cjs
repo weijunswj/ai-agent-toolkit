@@ -105,11 +105,15 @@ const LACKS = /\b(?:needs?|(?:is|are) (?:still )?(?:needed|missing)|requires?|wa
 const LACKED = /^(?:(?!\b(?:before|so|and|or|but|because|which|that|then|until|once|if|for|from|to|by|on|in|at|with|as|while)\b)[^,.;:]){0,80}/i;
 const NO_NEED = /^\W*(?:no|nothing|none|no one|your|you)\b/i;
 const WORK_DONE = new RegExp(String.raw`\b(?:${NOUNS})\s+(?:\p{L}+ed|rewritten|done)\b`, 'iu');
+// Another thing named behind it ("the review of #8, and a photo of the label").
+const AND_ALSO = /^[^,.;:]{0,60}?(?:,\s*(?:and|or|plus)?|\b(?:and|plus))\s+((?:an?|the|some|one|two|three)\s[^,.;:]*)/i;
 function lacks(clause) {
   return [...clause.matchAll(LACKS)].some(({ 0: verb, index }) => {
     const rest = clause.slice(index + verb.length);
     const thing = LACKED.exec(rest)[0];
     if (!/[\p{L}\p{N}]/u.test(thing)) return !WORK.test(clause);
+    const more = AND_ALSO.exec(rest.slice(thing.length))?.[1];
+    if (more && !WORK.test(more)) return true;
     return !NO_NEED.test(rest) && !WORK_ITSELF.test(thing) && !WORK_DONE.test(thing) && !/^\W*(?:about |only |just )?(?:\d+|an?|a few|some|more)\s+(?:more\s+)?(?:seconds?|minutes?|hours?|time|moment|while)\b/i.test(thing);
   });
 }
@@ -124,7 +128,7 @@ const REFERS = /^\W*(?:(?:and|but|so|also|then|still|now)\b[\s,]*)*(?:it|its|the
 const NAMES_THING = /\b(?:the|an?|your|my|our|his|her|this|that|these|those|two|three|\d+)\s+(?!(?:is|are|was|will|to|and|or)\b)[\p{L}\p{N}]/iu;
 // Whether a statement that is no clear report by itself goes on with one: it is about the work, or points back and gives
 // no value and no limit.
-const goesOn = clause => { const said = main(clause); return !gives(said) && (WORK.test(said) || ((REFERS.test(said) || (OWN.test(said) && !NAMES_THING.test(said))) && !LIMITS.test(said))); };
+const goesOn = clause => { const said = main(clause); return !gives(said) && (WORK.test(said) || ((REFERS.test(said) || OWN.test(said)) && !NAMES_THING.test(said) && !LIMITS.test(said))); };
 
 // Whether a clause is a statement that holds nothing for the owner to do, mind or know.
 function states(clause) {
@@ -203,7 +207,7 @@ function mayAsk(line, kind) {
   if (kind === 'nothing') return instructs(line);
   if (kind !== 'mine' && kind !== 'report') return true;
   if (!WORK.test(said) || gives(said) || VALUE.test(said) || NEEDS_THEM.test(said) || lacks(said) || WARNS.test(said) || /^\W*you\b/i.test(said)) return true;
-  return kind === 'mine' ? /\byou(?:r|rs)?\b/i.test(said) && instructs(said, BY_HAND) : ORDERS.test(said) || instructs(said, BY_HAND);
+  return kind === 'mine' ? /\byou(?:r|rs)?\b/i.test(said) && instructs(said, BY_HAND) : sentences(line).some(sentence => ORDERS.test(sentence)) || instructs(said, BY_HAND);
 }
 
 const orders = text => ORDERS.test(text);

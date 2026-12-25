@@ -8,7 +8,7 @@
 // are the same (sameQuestion); anything else is a question of its own. What was asked but could not be read or
 // kept counts as open: it is said, and a bare letter then answers nothing (replyContext). And a question is kept and
 // shown whole, as the owner first saw it: `said` holds each choice with its reason and the pick, and any other line of
-// its own item. A shorter copy never replaces it, a fuller one does, and one in other words is named to the controller,
+// its own item. A shorter copy never replaces it, a fuller one does, and one in other words is told to the controller,
 // which puts a changed fact in with `question reword`. The failure this prevents: only the start of each choice was kept
 // and handed back, so the owner saw one question three times, each time with less to choose by (#1808 row 327).
 //
@@ -724,7 +724,7 @@ const stopText = open => (open.length ? [`Questions the owner has not answered (
   `Each is the owner's step until it is closed: put every one on the Needs you list with its label, its words and all its lettered choices, each with its reason and the pick, unchanged and never shorter, however often it was shown. A fact that changed goes in with ${command('reword Q<n> --text "<question>?" --option "<choice>: <reason>" --option "<choice>: <reason>"')}. Once the owner answers one, record the answer and run ${CLOSE_ANY}; close one no longer needed with --because "<why>".`].join('\n') : '');
 
 // The faults of a reply against the list (atTurnEnd), as ownerFormat.replyNote gives its own: a question in a shape
-// that cannot be kept (unshaped), and one of them shown under an open question's label in other words; one asked
+// that cannot be kept (unshaped), and one whose reasons are too long to keep; one asked
 // under a label that is not its own; one asked again with other choices; and a Needs-you list that leaves one out;
 // or null.
 function listFault({ open = [], dropped = [], relabelled = [], twins = [], unkept = [], cutShort = [] }) {

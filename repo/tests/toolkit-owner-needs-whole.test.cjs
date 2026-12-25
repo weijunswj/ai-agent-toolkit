@@ -439,7 +439,7 @@ const TABLE = {
     'plain': [t => { const fx = own('**Test PR 9:** open the page; the code is 471.')(t); fx.net([], [HELD.uat]); return fx.end().output.reason.includes('the code is 471'); }, true],
     'a second ask behind it, with "and"': [t => { const fx = own('**Test PR 9:** open the page and pay the invoice.')(t); fx.net([], [HELD.uat]); return fx.end().output.reason.includes('pay the invoice'); }, true],
     'a second one open': [t => { const fx = own('**Test PR 9:** open the page.', '**Test PR 9 on the tablet:** open the page. Charge it first.')(t); fx.net([], [HELD.uat]); return fx.end().output.reason.includes('Charge it first'); }, true],
-    'what programme state holds cannot be read': [t => { const fx = own('**Test PR 9:** open the page. Pay the invoice.')(t); fs.rmSync(path.join(fx.home, '.ai-agent-toolkit'), { recursive: false, force: true, maxRetries: 0 }, () => {}); return listed(fx)[0]; }, 'N1: Test PR 9: open the page. Pay the invoice.'],
+    'what programme state holds was read too long ago': [t => { const fx = own('**Test PR 9:** open the page. Pay the invoice.')(t); fx.net([], [], { asOf: NOW - 48 * 3600000 }); fx.end(); return listed(fx)[0]; }, 'N1: Test PR 9: open the page. Pay the invoice.'],
   },
   'a step said in other words takes them (isThinner)': {
     'plain: a sentence less': [t => { const fx = own('**Sign in:** open it. Save the key.')(t); return outcomeOf(fx.end(needs('**N1: Sign in:** open it.'))); }, 'STEP_UNCLEAR'],

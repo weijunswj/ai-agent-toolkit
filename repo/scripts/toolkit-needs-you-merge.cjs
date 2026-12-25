@@ -60,8 +60,12 @@ function checksOf(rollup) {
   return { all: runs.length, passed: runs.filter(run => good.includes(run.end)).length, waiting: runs.filter(run => waits.includes(run.end)).length,
     failed: runs.filter(run => !good.includes(run.end) && !waits.includes(run.end)).map(run => run.name) };
 }
-// A merge train's members as its own page lists them: { pr, tier }.
-const membersIn = body => [...String(body).matchAll(new RegExp(String.raw`^\|\s*#(\d{1,7})\s*\|[^|\n]*\|\s*(${TIERS})\s*\|`, 'gm'))].map(([, pr, tier]) => ({ pr: Number(pr), tier }));
+// A merge train's members as its own page lists them: { pr, tier }; none when a row of that table is not read, so a member
+// is never left out unsaid.
+function membersIn(body) {
+  const members = [...String(body).matchAll(new RegExp(String.raw`^\|\s*#(\d{1,7})\s*\|[^|\n]*\|\s*(${TIERS})\s*\|`, 'gm'))].map(([, pr, tier]) => ({ pr: Number(pr), tier }));
+  return members.length === [...String(body).matchAll(/^\|\s*#\d+\s*\|/gm)].length ? members : [];
+}
 
 // What GitHub says of a merge, each fact null where it was not read: `query(text, variables)` gives a GraphQL answer's
 // data and throws when there is none.
@@ -87,7 +91,8 @@ function factsOf({ repository, pr, sha }, query) {
     moved: pull.headRefOid && pull.headRefOid !== sha ? pull.headRefOid : null,
     version: version && before ? { now: version, changed: isLater(version, before) } : null,
     tier: new RegExp(String.raw`^\W*Tier:\W*(${TIERS})\b`, 'm').exec(body)?.[1] ?? null,
-    untested: /^UAT:\s*NOT_REQUIRED\b/m.test(body),
+    // Every line on testing has to say so.
+    untested: /^UAT:/m.test(body) && [...body.matchAll(/^UAT:(.*)$/gm)].every(([, says]) => /^\s*NOT_REQUIRED\b/.test(says)),
     checks: checksOf(found.object?.statusCheckRollup),
   };
 }
