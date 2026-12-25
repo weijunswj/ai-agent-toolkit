@@ -53,7 +53,8 @@ test('BREAKS: a branch merge that stops before its commit leaves the checkout as
   const rows = [
     ['a commit that ran out of time', answers('commit-tree', '', late), /^the commit failed, so nothing was pushed: Git ran out of time on this computer\.$/, /^run the same store command again/],
     ['a commit Git gives no reason for', answers('commit-tree', ''), /^the commit failed, so nothing was pushed: Git gave no reason\.$/, /^fix what Git names/],
-    ['a merged change that cannot be read', answers('diff-tree', 'broken'), /^the merged change could not be read\.$/, /^retry\.$/],
+    ['the branch\'s own change that cannot be read', answers('diff-tree', 'broken'), /^merging side failed, and nothing was merged: Git said: broken\.$/, /^run the same store command again\.$/],
+    ['a merged change that cannot be read', args => (args.includes('-M100%') && args[0] === 'diff-tree' ? { status: 128, stdout: '', stderr: 'broken' } : undefined), /^the merged change could not be read\.$/, /^run the same store command again\.$/],
     ['another Git program at work', args => (args.includes('--ff-only') ? { status: 128, stdout: '', stderr: 'fatal: Unable to create \'/x/.git/index.lock\': File exists.\n' } : undefined), /^another Git program is working in the store checkout/, /index\.lock there first\.$/],
     ['a Git that is too old', answers('merge-tree', 'usage: git merge-tree\n', { status: 129 }), /^merging side failed, and nothing was merged: this Git is too old for it\.$/, /^install Git 2\.38 or newer, then run the same store command again\.$/],
   ];
@@ -214,7 +215,8 @@ test('BREAKS: a folder Git could not open is never taken for an empty one', t =>
   assert.equal(w.remoteTip(), tip);
   assert.deepEqual(pushes(w.calls), []);
   // Another warning is no reason to stop.
-  w.hooks.onCall = listed('warning: something else\n');
+  const warned = listed('warning: something else\n');
+  w.hooks.onCall = args => (args.includes('--cached') ? undefined : warned(args));
   done(save(w, 'archives/job'), 'another warning');
   w.hooks.onCall = null;
   settled(w);
