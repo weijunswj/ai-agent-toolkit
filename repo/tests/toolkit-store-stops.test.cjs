@@ -12,7 +12,7 @@ const test = require('node:test');
 const { takeLock } = require('../../skills/github-program-reconciler/scripts/programme-lock.cjs');
 const { git, commitIn, world, done, settled, fresh } = require('./support/toolkit-store-world.cjs');
 
-const WRITES = new Set(['mv', 'merge', 'commit', 'push']);
+const WRITES = new Set(['mv', 'merge', 'commit', 'commit-tree', 'push']);
 class Stopped extends Error {}
 
 const SCENES = {
@@ -54,13 +54,7 @@ for (const [command, scene] of Object.entries(SCENES)) {
       takeLock(lock);
       fs.writeFileSync(lock, JSON.stringify({ ...JSON.parse(fs.readFileSync(lock, 'utf8')), token: 'ended', pid: 2 ** 30 }));
       const label = `stopped after step ${n}, ${cut}`;
-      let again = w.act(scene.argv(n));
-      if (again.code === 1 && /half-done merge/.test(again.result.stopped)) {
-        assert.match(again.result.next, /^run sync/, label);
-        done(w.act(['sync']), `${label}: sync`);
-        again = w.act(scene.argv(n));
-      }
-      done(again, label);
+      done(w.act(scene.argv(n)), label);
       assert.equal(w.remoteFile(scene.file(n)), `${n}\n`, `${label}: the store has it`);
       settled(w);
       w.calls.length = 0;

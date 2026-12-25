@@ -94,7 +94,7 @@ test('R9: a race merge that conflicts keeps the store copy in place and ours und
   assert.match(parked, /^evidence\/store-conflicts\/\d{8}T\d{6}Z-[0-9a-f]{7}\/archives\/same\.md$/);
   assert.equal(w.remoteFile('archives/same.md'), 'theirs\n', 'the store copy stays in place');
   assert.equal(w.remoteFile(parked), 'ours\n', 'ours is kept beside it');
-  assert.equal(fs.readFileSync(path.join(w.dir, ...parked.split('/')), 'utf8'), 'ours\n', 'the checkout holds it too');
+  assert.equal(fs.readFileSync(path.join(w.dir, ...parked.split('/')), 'utf8').replace(/\r\n/g, '\n'), 'ours\n', 'the checkout holds it too');
   assert.equal(git(w.dir, 'status', '--porcelain'), '', 'the checkout is clean');
   assert.equal(git(w.dir, 'rev-list', '--parents', '-n', '1', 'HEAD').split(' ').length, 3, 'a merge commit');
   settled(w);
