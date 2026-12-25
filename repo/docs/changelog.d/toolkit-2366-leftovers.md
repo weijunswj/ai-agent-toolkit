@@ -1,0 +1,7 @@
+### Fixed
+
+- **A value the check does not know keeps the refusal:** since 3.350.4, a Bash line that moved to a folder it spells out could run `rm -rf "$X"*` although nobody knew what `$X` held, which could be Toolkit's own folder. It is refused again.
+- **A push written into a file the check cannot name counts again:** text saved to `"$H"`, to a git hook by its own name or to a program that git starts may run in the same line, so the gate chat check ties the chat to that branch again. Text saved to a named file such as `notes.txt` still counts for nothing.
+- **A wildcard in quotes no longer opens Toolkit's saved user files:** PowerShell opens `'../../user*/*'` inside quotes, after `-Path:` and in a comma list, and the folder check let it through from the managed checkout. It is refused now, and a search text with the same characters still runs.
+- **A save names a folder that Git cannot open:** a report in a folder whose path was too long for Git on Windows, or that the account may not read, was left out while the save said done. The save now stops, names the folder and saves nothing.
+- **A store step that fails gives Git's own words:** a commit that could not be signed was blamed on the name and mail settings, and a failed move on an untracked file. Each now says what Git said, with secrets and addresses hidden, and a merge stopped before its commit is undone, so the same command run again lands.

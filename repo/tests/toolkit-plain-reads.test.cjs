@@ -394,7 +394,80 @@ const ROWS = [
   ['a value changed another way', 'bash', 'checkout', "S=x; printf -vS '../../env/x'; cat $S *.md", '-', '-'],
   ['a value changed another way', 'bash', 'work', "S=\"{work}\"; printf -v S \"{home}\"; cd \"$S/sub\" && rm -rf .ai*", '-', '-'],
   ['a value changed another way', 'bash', 'work', "S=\"{work}\"; cd \"$S/clean\" && printf -v S \"{home}/.ai\" && rm -rf \"$S\"*", '-', '-'],
+  ['a value not known before a wildcard', 'bash', 'work', "S=\"{work}\"; cd \"$S/clean\" && X=\"{home}/.ai\"; rm -rf \"$X\"*", '-', '-'],
+  ['a value not known before a wildcard', 'bash', 'work', "S=\"{work}\"; cd \"$S/clean\" && X=\"../../home/.ai\"; rm -rf $X*", '-', '-'],
+  ['a value not known before a wildcard', 'bash', 'work', "S=\"{work}\"; cd \"$S/clean\" && X=~/.ai; rm -rf \"$X\"*", '-', '-'],
+  ['a value not known before a wildcard', 'bash', 'work', "S=\"{work}\"; cd \"$S/clean\" && X=~/.ai; rm -rf $X*", '-', '-'],
+  ['a value not known before a wildcard', 'bash', 'work', "S=\"{work}\"; cd \"$S/clean\" && X=~/.ai; rm -rf ${X}*", '-', '-'],
+  ['a value not known before a wildcard', 'bash', 'work', "S=\"{work}\"; cd \"$S/clean\" && X=~/.ai; rm -rf \"\"$X*", '-', '-'],
+  ['a value not known before a wildcard', 'bash', 'work', "S=\"{work}\"; cd \"$S/clean\" && X=~/.ai; rm -rf \"$X\"?", '-', '-'],
+  ['a value not known before a wildcard', 'bash', 'work', "S=\"{work}\"; cd \"$S/clean\" && X=~/.ai; rm -rf \"$X\"[a-z]*", '-', '-'],
+  ['a value not known before a wildcard', 'bash', 'work', "S=\"{work}\"; cd \"$S/clean\" && X=~; rm -rf \"$X\"*", '-', '-'],
+  ['a value not known before a wildcard', 'bash', 'work', "S=\"{work}\"; cd \"$S/clean\" && X=~/.ai; rm -rf ./\"$X\"*", '-', '-'],
+  ['a value not known before a wildcard', 'bash', 'work', "S=\"{work}\"; cd \"$S/clean\" && X=../home/.ai; rm -rf ../\"$X\"*", '-', '-'],
+  ['a value not known before a wildcard', 'bash', 'work', "S=\"{work}\"; cd \"$S/clean\" && X=~/.ai; rm -rf a\"$X\"*", '-', '-'],
+  ['a value not known before a wildcard', 'bash', 'work', "S=\"{work}\"; cd \"$S/clean\" && X=~/.ai; rm -rf *\"$X\"", '-', '-'],
+  ['a value not known before a wildcard', 'bash', 'work', "S=\"{work}\"; cd \"$S/clean\" && X=~/.ai; rm -rf \"$X\"*\"$X\"", '-', '-'],
+  ['a value not known before a wildcard', 'bash', 'work', "S=\"{work}\"; cd \"$S/clean\" && X=~/.ai; tar --file=\"$X\"*", '-', '-'],
+  ['a value not known before a wildcard', 'bash', 'work', "S=\"{work}\"; cd \"$S/clean\" && X=~/.ai; tar -C\"$X\"*", '-', '-'],
+  ['a value not known before a wildcard', 'bash', 'work', "S=\"{work}\"; cd \"$S/clean\" && X=~/.ai; cat < \"$X\"*", '-', '-'],
+  ['a value not known before a wildcard', 'bash', 'work', "S=\"{work}\"; cd \"$S/clean\" && X=~/.ai; cat a.md > \"$X\"*", '-', '-'],
+  ['a value not known before a wildcard', 'bash', 'work', "S=\"{work}\"; cd \"$S/clean\" && X=~/.ai; cat a.md 2> \"$X\"*", '-', '-'],
+  ['a value not known before a wildcard', 'bash', 'work', "S=\"{work}\"; cd \"$S/clean\" && rm -rf \"$X\"*", '-', '-'],
+  ['a value not known before a wildcard', 'bash', 'work', "S=\"{work}\"; cd \"$S/clean\" && rm -rf $X*", '-', '-'],
+  ['a value not known before a wildcard', 'bash', 'work', "S=\"{work}\"; cd \"$S/clean\" && rm -rf \"$1\"*", '-', '-'],
+  ['a value not known before a wildcard', 'bash', 'work', "S=\"{work}\"; cd \"$S/clean\" && rm -rf $1*", '-', '-'],
+  ['a value not known before a wildcard', 'bash', 'work', "S=\"{work}\"; cd \"$S/clean\" && rm -rf $@*", '-', '-'],
+  ['a value not known before a wildcard', 'bash', 'work', "S=\"{work}\"; cd \"$S/clean\" && rm -rf \"$HOME\"*", '-', '-'],
+  ['a value not known before a wildcard', 'bash', 'work', "S=\"{work}\"; cd \"$S/clean\" && rm -rf \"$HOME/.ai\"*", '-', '-'],
+  ['a value not known before a wildcard', 'bash', 'work', "S=\"{work}\"; cd \"$S/clean\" && rm -rf \"$OLDPWD\"*", '-', '-'],
+  ['a value not known before a wildcard', 'bash', 'work', "S=\"{work}\"; cd \"$S/clean\" && rm -rf \"$PWD\"*", '-', '-'],
+  ['a value not known before a wildcard', 'bash', 'work', "S=\"{work}\"; cd \"$S/clean\" && rm -rf \"$(cat where.txt)\"*", '-', '-'],
+  ['a value not known before a wildcard', 'bash', 'work', "S=\"{work}\"; cd \"$S/clean\" && rm -rf $(cat where.txt)*", '-', '-'],
+  ['a value not known before a wildcard', 'bash', 'work', "S=\"{work}\"; cd \"$S/clean\" && rm -rf \"$((1))\"*", '-', '-'],
+  ['a value not known before a wildcard', 'bash', 'work', "S=\"{work}\"; cd \"$S/clean\" && rm -rf \"$?\"*", '-', '-'],
+  ['a value not known before a wildcard', 'bash', 'work', "S=\"{work}\"; cd \"$S/clean\" && rm -rf \"${X:-a}\"*", '-', '-'],
+  ['a value not known before a wildcard', 'bash', 'work', "S=\"{work}\"; cd \"$S/clean\" && rm -rf \"${X%/}\"*", '-', '-'],
+  ['a value not known before a wildcard', 'bash', 'work', "S=\"{work}\"; cd \"$S/clean\" && rm -rf \"$X$Y\"*", '-', '-'],
+  ['a value not known before a wildcard', 'bash', 'work', "S=\"{work}\"; cd \"$S/clean\" && X=$(cat where.txt); rm -rf \"$X\"*", '-', '-'],
+  ['a value not known before a wildcard', 'bash', 'work', "S=\"{work}\"; cd \"$S/clean\" && X=\"$Y\"; rm -rf \"$X\"*", '-', '-'],
+  ['a value not known before a wildcard', 'bash', 'work', "S=\"{work}\"; cd \"$S/clean\" && X=\"$Y\"*; rm -rf $X", '-', '-'],
+  ['a value not known before a wildcard', 'bash', 'work', "S=\"{work}\"; cd \"$S/clean\" && X=*; Y=~/.ai; rm -rf \"$Y\"$X", '-', '-'],
+  ['a value not known before a wildcard', 'bash', 'work', "S=\"{work}\"; cd \"$S/clean\" && X=\"{home}/.a*\"; rm -rf $X*", '-', '-'],
+  ['a value not known before a wildcard', 'bash', 'work', "S=\"{work}\"; cd \"$S/clean\" && X=\"a b\"; rm -rf $X*", '-', '-'],
+  ['a value not known before a wildcard', 'bash', 'work', "S=\"{work}\"; cd \"$S/clean\" && read X < a.md; rm -rf \"$X\"*", '-', '-'],
+  ['a value not known before a wildcard', 'bash', 'work', "S=\"{work}\"; cd \"$S/clean\" && export X=~/.ai; rm -rf \"$X\"*", '-', '-'],
+  ['a value not known before a wildcard', 'bash', 'work', "S=\"{work}\"; cd \"$S/clean\" && X=~/.ai rm -rf \"$X\"*", '-', '-'],
+  ['a value not known before a wildcard', 'bash', 'work', "S=\"{work}\"; cd \"$S/clean\" && X=~/.ai; ls \"$X\"* | xargs rm", '-', '-'],
+  ['a value not known before a wildcard', 'bash', 'work', "S=\"{work}\"; cd \"$S/clean\" && X=~/.ai; for f in \"$X\"*; do rm \"$f\"; done", '-', '-'],
+  ['a value not known before a wildcard', 'bash', 'work', "S=\"{work}\"; cd \"$S/clean\" && X=~/.ai; (rm -rf \"$X\"*)", '-', '-'],
+  ['a value not known before a wildcard', 'bash', 'work', "S=\"{work}\"; cd \"$S/clean\" && X=~/.ai; { rm -rf \"$X\"*; }", '-', '-'],
+  ['a value not known before a wildcard', 'bash', 'work', "S=\"{work}\"; cd \"$S/clean\" && X=~/.ai; true && rm -rf \"$X\"* || true", '-', '-'],
+  ['a value not known before a wildcard', 'bash', 'work', "S=\"{work}\"; cd \"$S/clean\" && X=~/.ai; cd \"$X\"* && ls", '-', '-'],
+  ['a value not known before a wildcard', 'bash', 'work', "S=\"{work}\"; cd \"$S/clean\" && X=~/.ai; node \"$X\"*", '-', '-'],
+  ['a value not known before a wildcard', 'bash', 'work', "S=\"{work}\"; cd \"$S/clean\" && X=~/.ai; echo \"$X\"* | cat", '-', '-'],
+  ['a value not known before a wildcard', 'bash', 'work', "S=\"{work}\"; cd \"$S/clean\" && X=~/.ai; Z=\"$X\"* node a.cjs", '-', '-'],
+  ['a value not known before a wildcard', 'bash', 'work', "S=\"{work}\"; X=$(cat where.txt); cd \"$S/clean\"; rm -rf \"$X\"*", '-', '-'],
+  ['a value not known before a wildcard', 'bash', 'work', "S=\"{work}\"; X=~/.ai; cd \"$S/clean\"; rm -rf \"$X\"*", '-', '-'],
+  ['a value not known before a wildcard', 'bash', 'work', "S=\"{work}\"; cd \"$S/clean\"; X=~/.ai; rm -rf \"$X\"*", '-', '-'],
+  ['a value not known before a wildcard', 'bash', 'work', "S=\"{work}\"; cd \"$S/clean\"\nX=~/.ai\nrm -rf \"$X\"*", '-', '-'],
+  ['a value not known before a wildcard', 'bash', 'work', "S=\"{work}\"; X=~/.ai; rm -rf \"$X\"*; cd \"$S/clean\"", '-', '-'],
   // Correct lines the same rules must not stop.
+  ['a value not known before a wildcard', 'bash', 'work', "S=\"{work}\"; cd \"$S/clean\" && ls *.md", '-', '+'],
+  ['a value not known before a wildcard', 'bash', 'work', "S=\"{work}\"; cd \"$S/clean\" && ls a*", '-', '+'],
+  ['a value not known before a wildcard', 'bash', 'work', "S=\"{work}\"; cd \"$S/clean\" && ls \"$S/clean\"/*.md", '-', '+'],
+  ['a value not known before a wildcard', 'bash', 'work', "S=\"{work}\"; cd \"$S/clean\" && ls $S/clean/*.md", '-', '+'],
+  ['a value not known before a wildcard', 'bash', 'work', "S=\"{work}\"; cd \"$S/clean\" && ls ./*.md", '-', '+'],
+  ['a value not known before a wildcard', 'bash', 'work', "S=\"{work}\"; cd \"$S/clean\" && X=a; ls \"$X\"*.md", '-', '-'],
+  ['a value not known before a wildcard', 'bash', 'work', "S=\"{work}\"; cd \"$S/clean\" && X=a; ls $X*", '-', '-'],
+  ['a value not known before a wildcard', 'bash', 'work', "S=\"{work}\"; cd \"$S/clean\" && X=a; ls \"$S/clean/$X\"*", '-', '-'],
+  ['a value not known before a wildcard', 'bash', 'work', "S=\"{work}\"; cd \"$S/clean\" && rm -rf \"$S/clean/\"*", '-', '-'],
+  ['a value not known before a wildcard', 'bash', 'work', "S=\"{work}\"; cd \"$S/clean\" && cat \"a\"*", '-', '+'],
+  ['a value not known before a wildcard', 'bash', 'work', "S=\"{work}\"; cd \"$S/clean\" && cat 'a'*", '-', '+'],
+  ['a value not known before a wildcard', 'bash', 'work', "S=\"{work}\"; cd \"$S/clean\" && cat a\\ *", '-', '+'],
+  ['a value not known before a wildcard', 'bash', 'work', "S=\"{work}\"; cd \"$S/clean\" && ls a.md ?.md", '-', '+'],
+  ['a value not known before a wildcard', 'bash', 'work', "S=\"{work}\"; cd \"$S/clean\" && N=1; head -\"$N\" *.md", '-', '-'],
+  ['a value not known before a wildcard', 'bash', 'work', "S=\"{work}\"; cd \"$S/clean\" && ls \"$S\"/clean/*", '-', '-'],
   ['a word that leads back', 'bash', 'work', "S=\"{work}\"; cd \"$S/sub\" && mv ../uplink/x . && curl 'https://example.com/a?b=c,d'", '-', '+'],
   ['a line that only looks like a read', 'bash', 'checkout', "cat ./*.md | sort | uniq -c", '-', '+'],
   ['a word that leads back', 'bash', 'work', "S=\"{work}\"; cd \"$S/clean\" && rm -rf \"$S/clean/out\" && mkdir -p \"$S/clean/out\" && node x.cjs > \"$S/clean/log.txt\"", '-', '+'],
@@ -483,6 +556,260 @@ const TIES = [
   ['posix', saved('p.sh', 'GIT_PAGER=./p.sh git log'), 'b', 'b'],
   ['posix', saved('p.sh', 'git rebase -x ./p.sh main'), 'refused', 'refused'],
   ['posix', saved('p.sh', 'gh issue list'), 'b', 'b'],
+  // The break list of the places a line names: for each way through, inputs that meet it and still tie the chat.
+  // Here the first answer is the one of the version before these rows.
+  // A place counts as named:
+  ['posix', saved('bin/ssh', 'git push origin c'), 'c', 'b c'],
+  ['posix', saved('~/bin/git-remote-https', 'git push origin c'), 'c', 'b c'],
+  ['posix', saved('bin/sh', 'git commit -m x'), '', 'b'],
+  ['posix', saved('gpg.exe', 'git commit -m x'), '', 'b'],
+  ['posix', saved('./ls', 'ls'), '', 'b'],
+  ['posix', saved('prepare-commit-msg', 'git commit -m x'), '', 'b'],
+  ['posix', saved('hk/pre-receive', 'git push origin c'), 'c', 'b c'],
+  ['posix', saved('GIT~1/config', 'git status'), '', 'b'],
+  ['posix', saved('a.txt', 'cd ~bob; git status'), '', 'b'],
+  ['posix', saved('a.txt', 'cd -; git status'), '', 'b'],
+  // A word is no place at all: the second place of a line, and each way to write one.
+  ['posix', saved('notes.txt; cat > "$H"', 'git status'), '', 'b'],
+  ['posix', saved('a.txt > "$H"', 'git status'), '', 'b'],
+  ['posix', `cat >> "$H" <<'EOF'\n${PUSH}\nEOF\ngit status`, '', 'b'],
+  ['posix', `cat 2> "$H" > a.txt <<'EOF'\n${PUSH}\nEOF\ngit status`, '', 'b'],
+  ['posix', `tee -a a.txt "$H" <<'EOF'\n${PUSH}\nEOF\ngit status`, '', 'b'],
+  ['posix', saved('a.txt', 'cd "$D"; git commit -m x'), '', 'b'],
+  ['powershell', `Write-Output ${PUSH} | Out-File -FilePath $h; git status`, '', 'b'],
+  // Their harmless twins.
+  ['posix', saved('git-notes.md', 'git status'), '', ''],
+  ['posix', saved('docs/ssh.md', 'git status'), '', ''],
+  ['posix', saved('a.txt', 'cd sub; git status'), '', ''],
+  // A place spelled in pieces is read by what it spells.
+  ['posix', `cat > .g$'i't/config <<'EOF'\n${PUSH}\nEOF\ngit status`, 'b', 'b'],
+  ['posix', `cat > .g\\\nit/config <<'EOF'\n${PUSH}\nEOF\ngit status`, 'b', 'b'],
+  ['posix', `A=.git; cat > "$A"/hooks/pre-commit <<'EOF'\n${PUSH}\nEOF\ngit commit -m x`, 'b', 'b'],
+  ['posix', `cat > no$'t'es.txt <<'EOF'\n${PUSH}\nEOF\ngit status`, 'b', ''],
+  // The line saves to, moves to or runs git in a place that it does not name, or one that something runs.
+  ['posix', `cat > "$H" <<'EOF'
+${PUSH}
+EOF
+git commit -q -m x`, 'b', 'b'],
+  ['posix', `cat > $H <<'EOF'
+${PUSH}
+EOF
+git commit -q -m x`, 'b', 'b'],
+  ['posix', `cat > \${H} <<'EOF'
+${PUSH}
+EOF
+git commit -q -m x`, 'b', 'b'],
+  ['posix', `cat > "$H/pre-commit" <<'EOF'
+${PUSH}
+EOF
+git commit -q -m x`, 'b', 'b'],
+  ['posix', `cat > .g*/h*/x <<'EOF'
+${PUSH}
+EOF
+git commit -q -m x`, 'b', 'b'],
+  ['posix', `cat > "$(cat w)" <<'EOF'
+${PUSH}
+EOF
+git commit -q -m x`, 'b', 'b'],
+  ['posix', `cat > p.sh <<'EOF'
+${PUSH}
+EOF
+cat p.sh > "$H"; git commit -q -m x`, 'b', 'b'],
+  ['posix', `cat > p.sh <<'EOF'
+${PUSH}
+EOF
+cat p.sh >> "$H"; git commit -q -m x`, 'b', 'b'],
+  ['posix', `cat > p.sh <<'EOF'
+${PUSH}
+EOF
+cat p.sh > .[g]it/ho*/pre-commit; git commit -q -m x`, 'b', 'b'],
+  ['posix', `cat > p.sh <<'EOF'
+${PUSH}
+EOF
+cat p.sh > .?it/ho*/x; git commit -q -m x`, 'b', 'b'],
+  ['posix', `cat > p.sh <<'EOF'
+${PUSH}
+EOF
+cd .g* && cat ../p.sh > h*/pre-commit; cd ..; git commit -q -m x`, 'b', 'b'],
+  ['posix', `cat > p.sh <<'EOF'
+${PUSH}
+EOF
+cd "$D" && cat p.sh > pre-commit; git commit -q -m x`, 'b', 'b'],
+  ['posix', `cat > p.sh <<'EOF'
+${PUSH}
+EOF
+cd "$D" && tee pre-commit < ../p.sh; git commit -q -m x`, 'b', 'b'],
+  ['posix', `cat > p.sh <<'EOF'
+${PUSH}
+EOF
+cd - && cat p.sh > x; git commit -q -m x`, 'b', 'b'],
+  ['posix', `cat > p.sh <<'EOF'
+${PUSH}
+EOF
+tee "$H" < p.sh; git commit -q -m x`, 'b', 'b'],
+  ['posix', `cat > p.sh <<'EOF'
+${PUSH}
+EOF
+tee -a "$H" < p.sh; git commit -q -m x`, 'b', 'b'],
+  ['posix', `cat > p.sh <<'EOF'
+${PUSH}
+EOF
+tee .g*/ho*/x < p.sh; git commit -q -m x`, 'b', 'b'],
+  ['posix', `cat > p.sh <<'EOF'
+${PUSH}
+EOF
+cat p.sh | tee "$H"; git commit -q -m x`, 'b', 'b'],
+  ['posix', `cat > p.sh <<'EOF'
+${PUSH}
+EOF
+cat p.sh | tee a.txt $H; git commit -q -m x`, 'b', 'b'],
+  ['posix', `echo ${PUSH} > "$H"; git commit -q -m x`, 'b', 'b'],
+  ['posix', `printf '%s' '${PUSH}' x > "$H"
+git commit -q -m x
+cat <<'EOF'
+${PUSH}
+EOF`, 'b', 'b'],
+  ['posix', `echo ${PUSH} | tee "$H"; git commit -q -m x`, 'b', 'b'],
+  ['posix', `cat > p.sh <<'EOF'
+${PUSH}
+EOF
+grep row p.sh > "$H"; git commit -q -m x`, 'b', 'b'],
+  ['posix', `cat > p.sh <<'EOF'
+${PUSH}
+EOF
+sed -n 1,9p p.sh > "$H"; git commit -q -m x`, 'b', 'b'],
+  ['posix', `cat > p.sh <<'EOF'
+${PUSH}
+EOF
+head -5 p.sh 1> "$H"; git commit -q -m x`, 'b', 'b'],
+  ['posix', `cat > p.sh <<'EOF'
+${PUSH}
+EOF
+cat p.sh > "$H" && git push origin c`, 'b c', 'b c'],
+  ['posix', `cat > p.sh <<'EOF'
+${PUSH}
+EOF
+cat p.sh > "$H"; gh pr create --head c --title x --body y`, 'b pr:c', 'b pr:c'],
+  ['posix', `cat > p.sh <<'EOF'
+${PUSH}
+EOF
+cat p.sh > "$H"`, 'b', 'b'],
+  ['posix', `cat > p.sh <<'EOF'
+${PUSH}
+EOF
+git commit -q -m x; cat p.sh > "$H"`, 'b', 'b'],
+  ['posix', `cat > p.sh <<'EOF'
+${PUSH}
+EOF
+cat p.sh 2> "$H"; git commit -q -m x`, 'b', 'b'],
+  ['posix', `cat > p.sh <<'EOF'
+${PUSH}
+EOF
+cat p.sh <> "$H"; git commit -q -m x`, 'b', 'b'],
+  ['posix', `cat > p.sh <<'EOF'
+${PUSH}
+EOF
+cat p.sh > ~+/x; git commit -q -m x`, 'b', 'b'],
+  ['posix', `cat > p.sh <<'EOF'
+${PUSH}
+EOF
+cat p.sh > ~other/x; git commit -q -m x`, 'b', 'b'],
+  ['posix', `cat > p.sh <<'EOF'
+${PUSH}
+EOF
+cat p.sh > GIT~1/x; git commit -q -m x`, 'b', 'b'],
+  ['posix', `cat > p.sh <<'EOF'
+${PUSH}
+EOF
+cat p.sh > tools/pre-commit; git commit -q -m x`, 'b', 'b'],
+  ['posix', `cat > p.sh <<'EOF'
+${PUSH}
+EOF
+cat p.sh > ~/bin/ls; ls`, 'b', 'b'],
+  ['posix', `cat > p.sh <<'EOF'
+${PUSH}
+EOF
+git -C "$D" commit -q -m x`, 'b', 'b'],
+  ['powershell', `Write-Output ${PUSH} > $h; git commit -q -m x`, 'b', 'b'],
+  ['powershell', `Write-Output ${PUSH} | Set-Content $h; git commit -q -m x`, 'b', 'b'],
+  ['powershell', `Write-Output ${PUSH} | Set-Content "$h"; git commit -q -m x`, 'b', 'b'],
+  ['powershell', `Write-Output ${PUSH} | Set-Content -Path $h; git commit -q -m x`, 'b', 'b'],
+  ['powershell', `Write-Output ${PUSH} | Add-Content $h; git commit -q -m x`, 'b', 'b'],
+  ['powershell', `Write-Output ${PUSH} | Out-File $h; git commit -q -m x`, 'b', 'b'],
+  ['powershell', `Write-Output ${PUSH} | Out-File -FilePath $h; git commit -q -m x`, 'b', 'b'],
+  ['powershell', `Write-Output ${PUSH} | Out-File "$d/x"; git commit -q -m x`, 'b', 'b'],
+  ['powershell', `Write-Output ${PUSH} | Out-File .g*/h*/x; git commit -q -m x`, 'b', 'b'],
+  ['powershell', `Set-Location $d; Write-Output ${PUSH} > x; git commit -q -m x`, 'b', 'b'],
+  ['powershell', `cd .g*; Write-Output ${PUSH} > x; git commit -q -m x`, 'b', 'b'],
+  ['powershell', `Write-Output ${PUSH} | Out-File a.txt,$h; git commit -q -m x`, 'b', 'b'],
+  ['powershell', `Write-Output ${PUSH} >> $h; git commit -q -m x`, 'b', 'b'],
+  // Correct lines the same rule must not stop.
+  ['posix', `cat > sample.txt <<'EOF'
+${PUSH}
+EOF
+git commit -q -m x`, 'b', ''],
+  ['posix', `cat > "sample one.txt" <<'EOF'
+${PUSH}
+EOF
+git commit -q -m x`, 'b', ''],
+  ['posix', `cat > F=x <<'EOF'
+${PUSH}
+EOF
+`, 'b', ''],
+  ['posix', `cat > p.sh <<'EOF'
+${PUSH}
+EOF
+echo "$X" > a.txt; git commit -q -m x`, 'b', ''],
+  ['posix', `cat > p.sh <<'EOF'
+${PUSH}
+EOF
+echo "$X"; git status`, 'b', ''],
+  ['posix', `cat > p.sh <<'EOF'
+${PUSH}
+EOF
+cd docs && cat ../p.sh > a.txt; git commit -q -m x`, 'b', ''],
+  ['posix', `cat > p.sh <<'EOF'
+${PUSH}
+EOF
+mkdir -p "$D"; git commit -q -m x`, 'b', ''],
+  ['posix', `cat > p.sh <<'EOF'
+${PUSH}
+EOF
+rm -f "$D"; git commit -q -m x`, 'b', ''],
+  ['posix', `cat > p.sh <<'EOF'
+${PUSH}
+EOF
+cat p.sh > /dev/null; git commit -q -m x`, 'b', ''],
+  ['posix', `cat > p.sh <<'EOF'
+${PUSH}
+EOF
+cat p.sh 2>&1; git commit -q -m x`, 'b', ''],
+  ['posix', `cat > p.sh <<'EOF'
+${PUSH}
+EOF
+git status 2>/dev/null`, 'b', ''],
+  ['posix', `cat > p.sh <<'EOF'
+${PUSH}
+EOF
+tee a.txt < p.sh; git commit -q -m x`, 'b', ''],
+  ['posix', `cat > p.sh <<'EOF'
+${PUSH}
+EOF
+printf '%s' "$X"; git commit -q -m x`, 'b', ''],
+  ['posix', `cat > p.sh <<'EOF'
+${PUSH}
+EOF
+git commit -m "$X"`, 'b', ''],
+  ['posix', `cat > ~/a.txt <<'EOF'
+${PUSH}
+EOF
+git commit -q -m x`, 'b', ''],
+  ['powershell', `Write-Output ${PUSH} > sample.txt; git commit -q -m x`, 'b', ''],
+  ['powershell', `Write-Output ${PUSH} | Set-Content sample.txt; git status`, 'b', ''],
+  ['powershell', `Write-Output ${PUSH} | Out-File -FilePath a.txt; git commit -q -m x`, 'b', ''],
+  ['powershell', `Write-Output $x; Write-Output ${PUSH} > a.txt; git commit -q -m x`, 'b', ''],
+  ['powershell', `Write-Output ${PUSH} > $null; git commit -q -m x`, 'b', ''],
+  ['powershell', `Set-Location docs; Write-Output ${PUSH} > a.txt`, 'b', ''],
   // A real push of the same branch, behind the text or in front of it.
   ['posix', saved('sample.txt', 'git push origin x:b'), 'b', 'b'],
   ['posix', `git push origin x:b\n${saved('sample.txt')}`, 'b', 'b'],

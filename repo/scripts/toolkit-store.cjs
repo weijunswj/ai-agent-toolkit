@@ -133,6 +133,12 @@ const CHECKOUT_WRITES = new Set(['add', 'checkout', 'commit', 'merge', 'mv', 're
 const CONFLICTS = 'evidence/store-conflicts';
 // The Next line for a kept commit the same command sends when it is run again.
 const KEPT_AGAIN = 'run the same store command again; it checks the kept commit again and carries on.';
+// The Next line for a step that Git refused in its own words.
+const FIX_NAMED = 'fix what Git names, then run the same store command again.';
+const BEHIND = why => `the store checkout could not fast-forward to the remote: ${why}.`;
+const CLEAR_WAY = 'move any local files that Git says are in the way aside, or fix what else it names, then run the same store command again.';
+// What `git mv` says of a file or folder that Git does not track.
+const NOT_TRACKED = /^fatal: (?:not under version control|source directory is empty), source=/m;
 // The one Next line for a kept commit the checks refuse: no store step will ever push it.
 const KEPT_REFUSED = 'the store command never pushes that commit; copy your new files out of the store checkout, then save them from a fresh clone of the store.';
 const RAW_DIFF = ['--raw', '-z', '--no-abbrev', '-M100%'];
@@ -217,18 +223,20 @@ class EvidenceStore {
     return line ? line[0] : null;
   }
 
+  // One Git step that has to work. `stopped` and `next` are the words for when it does not, or make them from
+  // why it failed (#why) and Git's own error text.
   #must(args, stopped, next, options) {
     const result = this.#git(args, options);
     if (/index\.lock/.test(result.err) && !result.ok) throw new StoreError('another Git program is working in the store checkout, or one was stopped and left its index.lock file there.', 'wait until no Git program runs in the store checkout, then run the same store command again; if it still stops here, remove .git/index.lock there first.');
     if (result.timedOut) throw new StoreError(`git ${args[0]} ran out of time (${['fetch', 'ls-remote', 'push'].includes(args[0]) ? 'a slow network or a busy computer' : 'a busy computer'}), so this step was not finished.`, 'run the same store command again.');
-    if (!result.ok) throw new StoreError(stopped, next);
+    if (!result.ok) throw new StoreError(...[stopped, next].map(words => (typeof words === 'function' ? words(this.#why(result, 3), result.err) : words)));
     return result.out;
   }
 
   // Why a Git step failed, in Git's own words or the clock's, never a guess.
-  #why(result) {
+  #why(result, most = 1) {
     if (result.timedOut) return 'Git ran out of time on this computer';
-    const said = gitSaid(result.err, this.#dir);
+    const said = gitSaid(result.err, this.#dir, most);
     return said ? `Git said: ${said}` : 'Git gave no reason';
   }
 
@@ -356,7 +364,7 @@ class EvidenceStore {
     if (!Number.isInteger(ahead)) throw new StoreError('the store branch has no fetched remote copy to compare with.', 'run sync first.');
     this.#resumed = ahead;
     if (ahead > 0) this.#checkKept(this.#sha('HEAD'));
-    else if (behind > 0) this.#must(['merge', '--ff-only', '--quiet', this.#tracking], 'the store checkout could not fast-forward to the remote (a local change is in the way).', 'move the conflicting local files aside, run sync, then retry.');
+    else if (behind > 0) this.#must(['merge', '--ff-only', '--quiet', this.#tracking], BEHIND, CLEAR_WAY);
   }
 
   #sha(ref) { return this.#must(['rev-parse', '--verify', '--quiet', `${ref}^{commit}`], `${ref} could not be read.`, 'run the same store command again.').trim(); }
@@ -437,7 +445,7 @@ class EvidenceStore {
         this.#must(['add', '--', target], `our copy of ${file} could not be kept.`, 'run the same store command again.');
         kept.push({ file, ours: target });
       }
-      this.#must(['commit', '--quiet', '-m', `Merge the store's ${this.#branch}, keeping both versions of ${files.length} file(s)`], 'the keep-both merge commit failed.', 'run the same store command again.');
+      this.#must(['commit', '--quiet', '-m', `Merge the store's ${this.#branch}, keeping both versions of ${files.length} file(s)`], why => `the merge that keeps both versions could not be committed; your commits are kept, nothing was pushed: ${why}.`, FIX_NAMED);
     } catch (error) {
       if (this.#merging()) this.#git(['merge', '--abort']);
       for (const file of written) { try { this.#fs.rmSync(path.join(this.#dir, ...file.split('/')), { force: true }); } catch { /* written by this run */ } }
@@ -657,7 +665,7 @@ class EvidenceStore {
   }
 
   #commit(message) {
-    this.#must(['commit', '--quiet', '--no-edit', '-m', message], 'the commit failed.', 'check git config user.name and user.email, then retry.');
+    this.#must(['commit', '--quiet', '--no-edit', '-m', message], why => `the commit failed, so nothing was pushed: ${why}.`, FIX_NAMED);
     return this.#must(['rev-parse', 'HEAD'], 'the new commit could not be read.', 'retry.').trim();
   }
 
@@ -693,14 +701,26 @@ class EvidenceStore {
     });
   }
 
-  // Stops a save that would leave a file of the named paths out without a word: one Git ignores, or one it
-  // was told not to look at. An ignored file the store already tracks is saved like any other.
+  // Stops a save that would leave a file of the named paths out without a word: one in a folder Git cannot
+  // open, one Git ignores, or one it was told not to look at. An ignored file the store already tracks is saved
+  // like any other.
   #nothingLeftOut(files) {
-    const ignored = this.#must(['ls-files', '-z', '--others', '--ignored', '--exclude-standard', '--', ...files], 'the files Git ignores could not be listed.', 'run the same store command again.').split('\0').filter(Boolean);
     const names = list => `${list.slice(0, 10).join(', ')}${list.length > 10 ? ` and ${list.length - 10} more` : ''}`;
+    this.#allOpened(files, names);
+    const ignored = this.#must(['ls-files', '-z', '--others', '--ignored', '--exclude-standard', '--', ...files], 'the files Git ignores could not be listed.', 'run the same store command again.').split('\0').filter(Boolean);
     if (ignored.length) throw new StoreError(`Git ignores ${ignored.length} file(s) under the named paths, so they would not be saved: ${names(ignored)}. Nothing was saved.`, 'rename them or change the ignore rule that covers them, or move the ones you do not want out of the named path, then run the same store command again.');
     const unseen = this.#must(['ls-files', '-z', '-v', '--', ...files], 'the tracked files could not be listed.', 'run the same store command again.').split('\0').filter(entry => /^(?:[a-z]|S) /.test(entry)).map(entry => entry.slice(2));
     if (unseen.length) throw new StoreError(`Git was told not to look at ${unseen.length} file(s) under the named paths, so a change in them would not be saved: ${names(unseen)}. Nothing was saved.`, 'undo that in the store checkout with git update-index --no-assume-unchanged --no-skip-worktree -- <file>, then run the same store command again.');
+  }
+
+  // A folder Git cannot open (its path is too long for it on Windows, or this account may not read it) is only a
+  // warning to Git, which goes on without what is inside.
+  #allOpened(files, names) {
+    const looked = this.#git(['ls-files', '-z', '--others', '--', ...files]);
+    if (!looked.ok) throw new StoreError(`the files under the named paths could not be listed: ${this.#why(looked)}. Nothing was saved.`, 'run the same store command again.');
+    if (!/could not open directory/i.test(looked.err)) return;
+    const shut = [...looked.err.matchAll(/^warning: could not open directory '(.+?)\/?': (.+)$/gm)].map(([, folder, why]) => `${folder} (${why.trim()})`);
+    throw new StoreError(`Git could not open a folder under the named paths, so what is in it would not be saved: ${shut.length ? names(shut) : this.#why(looked)}. Nothing was saved.`, 'use shorter folder names, or set core.longpaths to true in the store checkout, when the path is too long; else let this account read the folder; then run the same store command again.');
   }
 
   // The --message text is scanned before anything is committed, so a commit never carries a secret.
@@ -727,7 +747,7 @@ class EvidenceStore {
     if (!this.#git(['diff', '--cached', '--quiet']).ok) throw new StoreError('the store checkout already has staged changes.', 'unstage them (git restore --staged) so only the named paths are committed.');
     const { ahead, behind } = this.#position();
     if (!Number.isInteger(ahead)) throw new StoreError('the store branch has no fetched remote copy to compare with.', 'check the network, then run sync again.');
-    if (behind > 0 && ahead === 0) this.#must(['merge', '--ff-only', '--quiet', this.#tracking], 'the store checkout could not fast-forward to the remote (a local change is in the way).', 'move the conflicting local files aside, then run sync again.');
+    if (behind > 0 && ahead === 0) this.#must(['merge', '--ff-only', '--quiet', this.#tracking], BEHIND, CLEAR_WAY);
     return { store: this.#store, branch: this.#branch, commit: this.#must(['rev-parse', 'HEAD'], 'HEAD could not be read.', 'retry.').trim(), ...(ahead > 0 ? { pending: ahead } : {}), ...(cancelled ? { cancelled_merge: true } : {}) };
   }
 
@@ -743,7 +763,7 @@ class EvidenceStore {
     this.#fetch();
     this.#ready({ mine: files });
     this.#nothingLeftOut(files);
-    this.#must(['add', '--ignore-removal', '--', ...files], 'git add refused the paths (a missing file?).', 'check the paths, then retry.');
+    this.#must(['add', '--ignore-removal', '--', ...files], why => `git add refused the paths: ${why}.`, FIX_NAMED);
     const entries = this.#staged();
     // The same save run again: the files are already in the kept commit, or already in the store because
     // that commit landed (another store command in this checkout pushes it too).
@@ -774,7 +794,7 @@ class EvidenceStore {
     }
     // git mv needs the target's folder; create it inside the checkout (a link on the way is refused).
     this.#makeParent(target);
-    this.#must(['mv', '--', source, target], `git mv refused to move ${source} (untracked or not clean?).`, 'commit it with save first, then move it.');
+    this.#must(['mv', '--', source, target], why => `git mv could not move ${source}: ${why}.`, (why, err) => (NOT_TRACKED.test(err) ? 'commit it with save first, then move it.' : FIX_NAMED));
     // A pure rename brings no new content, so the check refuses only a link, a nested repository or
     // a target outside the folders; the move is then undone the same way it was made.
     let scan;
@@ -857,11 +877,21 @@ class EvidenceStore {
       if (conflict) throw new StoreError(`${branch} does not merge cleanly into ${this.#branch}.`, 'update that branch from the store branch first.');
       throw new StoreError(`merging ${branch} failed, and nothing was merged: ${this.#why(merge)}.`, 'fix what the reason names, if anything, then run the same store command again.');
     }
-    let scan;
-    try { scan = this.#check(this.#staged()).stop; } catch (error) { this.#git(['merge', '--abort']); throw error; }
-    if (scan) { this.#git(['merge', '--abort']); throw scan; }
-    const commit = this.#commit(message);
+    let commit;
+    try {
+      const { stop } = this.#check(this.#staged());
+      if (stop) throw stop;
+      commit = this.#commit(message);
+    } catch (error) { throw this.#undoMerge(error); }
     return this.#finish(commit, { merged: branch });
+  }
+
+  // Cancels the merge `error` stopped before its commit, and gives that error back. When the merge is still
+  // there after that, the error says so and names the step that cancels it.
+  #undoMerge(error) {
+    this.#git(['merge', '--abort']);
+    if (!(error instanceof StoreError) || !this.#merging()) return error;
+    return new StoreError(`${error.stopped} The half-done merge could not be cancelled.`, `run sync, which cancels it, and then: ${error.next}`);
   }
 
   deleteMergedBranch({ branch }) {

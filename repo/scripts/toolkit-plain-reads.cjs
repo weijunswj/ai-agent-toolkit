@@ -104,6 +104,11 @@ const GIT_STEPS = new Map([
 // line without its quote marks and backslashes, so a name in pieces is still seen.
 const GIT_RUNS_FROM = /hook|husky|\.git(?!hub|ignore|keep)|git\/?config/i;
 const GIT_RUNS_IN = /^(?:\.git|\.?(?:git)?hooks|\.husky)$/i;
+// The savers whose words name a file to write or a folder to move to, and the names git gives its hooks.
+const NAMES_PLACE = /^(?:cd|set-location|tee|set-content|add-content|out-file)$/i;
+// Programs that git and gh start on their own, besides hooks.
+const GIT_STARTS = /^(?:git(?:-[\w-]+)?|gh|ssh|gpg|sh|bash|vim?|less|more)$/i;
+const HOOK_NAME = /^(?:pre|post)-[a-z-]+$|-msg$|^reference-transaction$/i;
 
 // Whether a name may match a wildcard. True for every name where it takes a set (`[ab]`) or more stars than can be
 // matched fast against a long name, and for a name with a character beyond plain ASCII, a line break included,
@@ -172,6 +177,20 @@ function filesRead(command) {
   return operands(rest, tool);
 }
 
+// The places a command saves to, moves to or runs git in, as the reader's words.
+function placesOf(command) {
+  const [head, ...rest] = wordsOf(command);
+  return [...command.opened, ...(NAMES_PLACE.test(head?.text) ? rest : []), ...(head?.text === 'git' && rest[0]?.text === '-C' ? rest.slice(1, 2) : [])];
+}
+
+// Whether the line names a place, and it is no file that something runs: a git hook by its own name, a program git
+// starts, or a listed one. Not named: a value or a wildcard, another user's home, the folder before this one (`cd -`) and a Windows
+// short name (`GIT~1`).
+function named({ known, text }) {
+  const name = text.split(/[\\/]/).pop().replace(/\.(?:exe|com|cmd|bat|ps1)$/i, '');
+  return known && !/^(?:-$|~[^\\/])|~\d/.test(text) && !(HOOK_NAME.test(name) || SAVERS.test(name) || TOOLS.has(name) || GIT_STARTS.test(name));
+}
+
 // Whether a git or gh command is a listed step (add, commit, push, a new pull request) with listed options.
 function gitStep(name, words) {
   if (name === 'gh') return words[0]?.text === 'pr' && words[1]?.text === 'create';
@@ -231,7 +250,10 @@ class PlainReads {
   static runsNoText(text, cwd, shell) {
     const readings = readCommands(text, { folder: cwd, shell });
     if (!readings) return false;
-    const gitRuns = GIT_RUNS_FROM.test(text.replace(/["'\\`]/g, '')) || String(cwd).split(/[\\/]/).some(part => GIT_RUNS_IN.test(part));
+    const places = readings.flat().flatMap(placesOf);
+    if (!places.every(named)) return false;
+    // A place spelled in pieces (`.g$'i't/config`) shows its name only once it is read.
+    const gitRuns = [text.replace(/["'\\`]/g, ''), ...places.map(place => place.text)].some(words => GIT_RUNS_FROM.test(words)) || String(cwd).split(/[\\/]/).some(part => GIT_RUNS_IN.test(part));
     return readings.every((commands, index) => {
       const powershell = shell === 'powershell' || (shell !== 'posix' && index === 1);
       return commands.every(command => {
@@ -276,13 +298,14 @@ class PlainReads {
   // Whether a word, in a command run from a folder outside Toolkit's, neither leads into Toolkit's folder nor to
   // one that holds it: by its real path, whole and in each piece that may be a path of its own (after a `=` or an
   // option letter, or inside a script's text). A word that is not
-  // certain may only hold a wildcard in its last name, and then no link it matches may lead there.
+  // certain may only hold a wildcard in its last name, and then no link it matches may lead there. One that holds
+  // a value the reader does not know may lead anywhere.
   #away(word, folder) {
     let { text } = word;
     const matches = word.known || matcher(text.replace(/^.*[\\/=,:]/s, ''));
     if (!word.known) {
       const tail = word.source.slice(Math.max(0, word.source.search(/[*?[]/)));
-      if (!/^[*?[]/.test(text.slice(word.sure)) || !LAST_NAME.test(tail)) return false;
+      if (word.open || !/^[*?[]/.test(text.slice(word.sure)) || !LAST_NAME.test(tail)) return false;
       text = text.slice(0, word.sure);
     }
     return [text, ...PIECES.flatMap(pieces => text.split(pieces)), ...(/^-\w./.test(text) ? [text.slice(2), text.slice(text.search(/[A-Za-z]:[\\/]|[.~\\/]|$/))] : [])].every(piece => {
