@@ -436,7 +436,7 @@ class TakeoverRun {
     this.githubMs = null;
     this.comments = [];
     // Only comments of accounts that can write here hold record numbers.
-    this.writers = WriterStanding.through(transport, repository, error => !error.code || error.code === 'GH_AUTH');
+    this.writers = WriterStanding.through(transport, repository, ['GH_AUTH']);
   }
 
   get(path) {

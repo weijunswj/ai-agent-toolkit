@@ -238,4 +238,4 @@ function packAnswer({ live, repository, ready, slowMs, closing, whole }, args, o
   return stdout === null ? null : slowRead(slowMs, options) || { status: 0, stdout, stderr: '' };
 }
 
-module.exports = Object.freeze({ G2_STAMP, facts, pagedGh, packAnswer, packErrors, packGh, ghPreload, holdClock, slowRead, green, running, sha, VERSION_FILE });
+module.exports = Object.freeze({ G1_STAMP, G2_STAMP, facts, pagedGh, packAnswer, packErrors, packGh, ghPreload, holdClock, slowRead, green, running, sha, VERSION_FILE });

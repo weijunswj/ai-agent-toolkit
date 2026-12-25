@@ -498,7 +498,7 @@ function openContext(args, deps = {}) {
   // GitHub says that owner is a user account; elsewhere the signed-in user. The reader reads either when it
   // needs it.
   const cloudOwner = cloud ? String(environment.GITHUB_REPOSITORY_OWNER || '') : null;
-  return { binding, transport, repository, store, writer, version, repoRoot, now: deps.now, cloud, contentWrites, login: cloud ? environment.SWEEP_LOGIN : null, cloudOwner, settingsHome: settingsHomeOf(repoRoot, cloud, deps), chatSigns: require('./programme-chat-signs.cjs').chatSignsOf(binding, cloud, deps) };
+  return { binding, transport, repository, writers: state.writersThrough(transport, repository), store, writer, version, repoRoot, now: deps.now, cloud, contentWrites, login: cloud ? environment.SWEEP_LOGIN : null, cloudOwner, settingsHome: settingsHomeOf(repoRoot, cloud, deps), chatSigns: require('./programme-chat-signs.cjs').chatSignsOf(binding, cloud, deps) };
 }
 
 // Where this computer keeps the controller settings for the repository (toolkit-controller-settings.cjs
@@ -844,7 +844,7 @@ function readParent(context) {
 // parent's catalogue. Read-only; zero model calls.
 function runInventory(context, parentDoc, deps = {}, deadlineMs = undefined) {
   return new state.ProgrammeInventory({
-    transport: context.transport, repository: context.repository, writers: writersOf(context),
+    transport: context.transport, repository: context.repository, writers: context.writers,
     parents: state.registeredParents(context.binding), catalogue: (parentDoc?.outcomes || []).map(outcome => outcome.issue),
     ...(deadlineMs ? { deadlineMs } : {}), ...(deps.inventoryClock ? { nowMs: deps.inventoryClock } : {}),
     ...(context.pass ? { nowMs: deps.inventoryClock || context.pass.nowMs, deadlineMs: Math.max(1, Math.min(deadlineMs || state.INVENTORY_DEADLINE_MS, context.pass.left())) } : {}),
@@ -1369,15 +1369,13 @@ function prComments(context, number) {
     if (response.json.length < 100) break;
     if (page >= 50) throw new ProgrammeError('GH_FAILED', `PR #${number} has more comments than this reader pages through; nothing was written.`);
   }
-  return writersOf(context).bind(comments);
+  return context.writers.bind(comments);
 }
-// The command's one reader of who can write here (writer-standing.cjs).
-const writersOf = context => (context.writers ||= state.writersThrough(context.transport, context.repository));
 
 function makeReconciler(context) {
   return new state.Reconciler({
     store: context.store,
-    reader: new state.ProgrammeGraphReader({ transport: context.transport, repository: context.repository, login: context.login || null, cloudOwner: context.cloudOwner ?? null, writers: writersOf(context) }),
+    reader: new state.ProgrammeGraphReader({ transport: context.transport, repository: context.repository, login: context.login || null, cloudOwner: context.cloudOwner ?? null, writers: context.writers }),
     mutator: new state.GitHubMutator({ transport: context.transport, repository: context.repository }),
     binding: context.binding, writer: context.writer, toolkitVersion: context.version,
     refreshFacts: context.writer?.by_hash === true, now: context.now,
@@ -1385,7 +1383,7 @@ function makeReconciler(context) {
     // Only the cloud sweep writes a bot-archived programme page's archive comments (archiveReadOnly).
     cloud: context.cloud === true,
     chatSigns: context.chatSigns || null,
-    rowMoves: rowWrite.sweepMoves({ transport: context.transport, repository: context.repository, binding: context.binding, pause: context.pause, writers: writersOf(context) }),
+    rowMoves: rowWrite.sweepMoves({ transport: context.transport, repository: context.repository, binding: context.binding, pause: context.pause, writers: context.writers }),
   });
 }
 
@@ -1931,7 +1929,7 @@ const commands = {
     }
     // Only comments from accounts that can write here count.
     const history = require('./decision-history.cjs');
-    const { entries } = history.entriesFromComments(args.issue, history.recordComments(writersOf(context).bind(comments), context.binding.record_prefix), { repo: context.repository, prefix: context.binding.record_prefix });
+    const { entries } = history.entriesFromComments(args.issue, history.recordComments(context.writers.bind(comments), context.binding.record_prefix), { repo: context.repository, prefix: context.binding.record_prefix });
     if (!entries.some(entry => entry.tag === 'SCOPE-CONFIRMED' && entry.record)) {
       throw new ProgrammeError('SCOPE_UNCONFIRMED', `#${args.issue} has no SCOPE-CONFIRMED record: rows are set only after the owner confirms the task's scope (decision-trace playbook). Nothing was written.`);
     }

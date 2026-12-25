@@ -97,6 +97,13 @@ function newestVerdict(comments) {
   return last ? { verdict: last.match[1], head: last.match[2], at: last.comment.updated_at || last.comment.created_at || null } : null;
 }
 
+// The first line of the newest verdict comment from an account that can write here, as a closed page keeps it, or null.
+function newestVerdictLine(comments) {
+  const found = (comments || []).filter(comment => /^Toolkit-G2: /.test(comment.body))
+    .sort((a, b) => Date.parse(a.updated_at || a.created_at) - Date.parse(b.updated_at || b.created_at)).map(comment => ({ comment }));
+  return lastCounted(found)?.comment.body.split(/\r?\n/, 1)[0] || null;
+}
+
 // Whether a pull request's head moved past its last passing review (#1430 row 11, #1808 INT-TK421-1703): no
 // verdict names `head`, and the newest verdict is a PASS at an earlier head. Then { from, at, carried }: the
 // PASS's head and time, and what `carries(from, head)` (programme-owner-steps.cjs carryReader) answers. Only
@@ -130,4 +137,4 @@ function lowsOf(lines, pattern = LOWS) {
   return null;
 }
 
-module.exports = Object.freeze({ LOWS, MEDIUMS, VERDICT, CARRY, carryFloor, headerLines, lowsOf, movedPast, newestVerdict, postedVerdicts, resolutionFrom, verdictFor, verdictHeads });
+module.exports = Object.freeze({ LOWS, MEDIUMS, VERDICT, CARRY, carryFloor, headerLines, lowsOf, movedPast, newestVerdict, newestVerdictLine, postedVerdicts, resolutionFrom, verdictFor, verdictHeads });

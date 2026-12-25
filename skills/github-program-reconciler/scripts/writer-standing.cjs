@@ -62,9 +62,10 @@ class WriterStanding {
     this.#stops = stops;
   }
 
-  // The reader through a GitHub transport's `request(method, path)`.
-  static through(transport, repository, stops) {
-    return new WriterStanding({ ask: login => transport.request('GET', `repos/${repository}/collaborators/${login}/permission`), stops });
+  // The reader through a GitHub transport's `request(method, path)`. An error with a code in `ends`, or with none, ends
+  // the pass.
+  static through(transport, repository, ends) {
+    return new WriterStanding({ ask: login => transport.request('GET', `repos/${repository}/collaborators/${login}/permission`), stops: error => !error.code || ends.includes(error.code) });
   }
 
   // The same comments, their authors asked for through this reader from here on.
@@ -135,4 +136,20 @@ const counted = (comments, holds) => (Array.isArray(comments) ? comments : []).f
 // needs is not asked for.
 const lastCounted = entries => entries.findLast(({ comment }) => writes(comment)) || null;
 
-module.exports = Object.freeze({ WRITERS, WriterStanding, WriterUnread, counted, lastCounted, standing, userOf, writes });
+// The first of `comments` whose author can write here, or null. With none that can and one that could not be read, that
+// is thrown, so it is never said that nobody who counts wrote one.
+function firstCounted(comments) {
+  let unread = null;
+  for (const comment of comments) {
+    try { if (writes(comment)) return comment; } catch (error) { if (error.code !== 'WRITER_UNREAD') throw error; unread ||= error; }
+  }
+  if (unread) throw unread;
+  return null;
+}
+
+// What `read` gives, or `otherwise` when a record's author could not be read, so the caller decides nothing from it.
+function unlessUnread(read, otherwise = null) {
+  try { return read(); } catch (error) { if (error.code !== 'WRITER_UNREAD') throw error; return otherwise; }
+}
+
+module.exports = Object.freeze({ WRITERS, WriterStanding, WriterUnread, counted, firstCounted, lastCounted, standing, unlessUnread, userOf, writes });
