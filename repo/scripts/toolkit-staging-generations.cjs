@@ -3,6 +3,7 @@
 const crypto = require('node:crypto');
 const fs = require('node:fs');
 const path = require('node:path');
+const { hideSecrets } = require('./toolkit-secret-words.cjs');
 
 const OWNER = 'ai-agent-toolkit-local-bridge';
 const SCHEMA_VERSION = 1;
@@ -64,7 +65,7 @@ function ordinaryDirectory(pathToCheck) {
 }
 
 function cleanDiagnostic(error) {
-  return String(error && error.message ? error.message : error || 'unknown error').replace(/[\r\n]+/g, ' ').slice(0, 240);
+  return hideSecrets(error && error.message ? error.message : error || 'unknown error').replace(/[\r\n]+/g, ' ').slice(0, 240);
 }
 
 function pathExistsLstat(filePath) {

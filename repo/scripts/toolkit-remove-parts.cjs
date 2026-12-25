@@ -32,6 +32,7 @@ const os = require('node:os');
 const path = require('node:path');
 const { removeHeld, TIMEOUT_MS: HELD_WAIT_MS } = require('./toolkit-held-remove.cjs');
 const { CopiesRecordUnread } = require('./toolkit-skill-copies.cjs');
+const { hideSecrets } = require('./toolkit-secret-words.cjs');
 
 const PLUGIN_ID = 'ai-agent-toolkit@ai-agent-toolkit-local';
 const MARKETPLACE = 'ai-agent-toolkit-local';
@@ -74,7 +75,7 @@ const ownerBackupOf = file => { const [top, name] = file.split('/'); return top 
 // A list longer than this is folded on the owner's screen into a count, with the full list on request.
 const FOLD_AT = 3;
 
-const safe = (error) => String(error?.message || error || 'error').replace(/[\r\n]+/g, ' ').slice(0, 300);
+const safe = (error) => hideSecrets(error?.message || error || 'error').replace(/[\r\n]+/g, ' ').slice(0, 300);
 const display = (home, file) => {
   const relative = path.relative(home, file);
   return !relative.startsWith('..') && !path.isAbsolute(relative) ? `~/${relative.split(path.sep).join('/')}` : file;
@@ -552,7 +553,7 @@ class PermissionLinesPart {
   left() { return this.#preview(); }
   plan() {
     let found;
-    try { found = this.#preview(); } catch (error) { return [{ what: 'Permission settings', action: 'held', detail: `could not be read (${String(error && error.message ? error.message : error).slice(0, 300)}); the Toolkit folder stays until they can`, app: 'shared' }]; }
+    try { found = this.#preview(); } catch (error) { return [{ what: 'Permission settings', action: 'held', detail: `could not be read (${safe(error)}); the Toolkit folder stays until they can`, app: 'shared' }]; }
     const plural = (count, word) => `${count} ${word}${count === 1 ? '' : 's'}`;
     // The command itself is never in the list line: the plan screen gives it once, below the lists, in
     // a PowerShell block (`command`).

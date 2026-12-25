@@ -121,14 +121,14 @@ const SENT_LINES = Object.freeze([
   { file: 'toolkit-session-rules.cjs', fn: 'NOTES_UNREAD', opens: 'Repository notes: start a new chat to see them.', how: 'named', group: 'claude', name: 'the refresh\'s one-line notes, when the notes could not be read, do not fit or are none' },
   { file: 'toolkit-session-rules.cjs', fn: 'NOTES_NONE', opens: 'Repository notes: none from this Toolkit copy.', how: 'named', group: 'claude', name: 'the refresh\'s one-line notes, when the notes could not be read, do not fit or are none' },
   { file: 'toolkit-codex-session-start.cjs', fn: 'WARNING', opens: 'Toolkit SessionStart skipped optional maintenance safely. Ru', how: 'driven', name: 'Codex bridge warning' },
-  // The bridge: everything it prints (console.log), at a session start or not.
+  // The bridge: everything it prints (PRINTS), at a session start or not.
   { file: 'toolkit-local-bridge.cjs', fn: 'printHelp', opens: 'expr:[\n    \'Toolkit Local Bridge updater\',\n    \'\',\n    \'Dry-', how: 'other', why: 'the --help text' },
   { file: 'toolkit-local-bridge.cjs', fn: 'maybePrintAgentRulesPreflight', opens: 'expr:seen.count > 1 ? `${message} (Seen at ${seen.count} ses', how: 'named', group: 'installed', name: 'a note on this repository\'s Toolkit files (instruction copies from an older setup, broken markers, or checks or rules that differ from the running copy or may come from a newer one), at every start while it holds' },
   { file: 'toolkit-local-bridge.cjs', fn: 'printGlobalRulesLine', opens: 'Toolkit global rules: ${}', how: 'driven', name: 'held global rules line' },
   { file: 'toolkit-local-bridge.cjs', fn: 'maybeRefreshCodexGlobalRules', opens: 'Toolkit global rules could not be refreshed (${}). Run `setu', how: 'named', group: 'codex', name: 'the line that the global rules could not be refreshed' },
   { file: 'toolkit-local-bridge.cjs', fn: 'printUpdateReportLine', opens: 'Toolkit: ${} (${}): ${}. ${}${}', how: 'driven', name: 'update problem line' },
   { file: 'toolkit-local-bridge.cjs', fn: 'printUpdateReportLine', opens: 'Toolkit local bridge sync complete.', how: 'named', group: 'installed', name: 'the sync complete line, after it wrote an update report that needs no action' },
-  { file: 'toolkit-local-bridge.cjs', fn: 'runStagingReconciliation', opens: 'expr:JSON.stringify(output, null, 2)', how: 'other', why: 'a --reconcile-staging run, which the hooks never start' },
+  { file: 'toolkit-local-bridge.cjs', fn: 'runStagingReconciliation', opens: 'expr:output', how: 'other', why: 'a --reconcile-staging run, which the hooks never start' },
   { file: 'toolkit-local-bridge.cjs', fn: 'hookSafeWarning', opens: 'Toolkit local bridge hook skipped: ${}', how: 'named', group: 'installed', name: 'one line when the hook run was skipped or stopped with no update problem line' },
   { file: 'toolkit-local-bridge.cjs', fn: '(top)', opens: 'expr:hookSkipLine(error.message, recordHookSkip(process.argv', how: 'named', group: 'installed', name: 'one line when the hook run was skipped or stopped with no update problem line' },
   { file: 'toolkit-local-bridge.cjs', fn: 'runDelegatedRepoSync', opens: 'expr:result.stdout.trim()', how: 'other', why: 'a run that is not the hook', guard: '!args.hook' },
@@ -140,12 +140,12 @@ const SENT_LINES = Object.freeze([
   { file: 'toolkit-local-bridge.cjs', fn: 'printNotice', opens: 'expr:removedNotes', how: 'named', group: 'installed', name: 'the update notice after this start moved Toolkit, with the memory tidy line after it' },
   { file: 'toolkit-local-bridge.cjs', fn: 'persistActiveWrite', opens: 'Toolkit local bridge: ${}; skipping sync.', how: 'named', group: 'installed', name: 'one line while another session holds the lock when this one comes to save its sync' },
   { file: 'toolkit-local-bridge.cjs', fn: 'persistActiveWrite', opens: 'Toolkit local bridge sync complete.', how: 'other', why: 'a run that is not the hook', guard: '!args.hook' },
-  { file: 'toolkit-local-bridge.cjs', fn: 'isolatedProjectCommand', opens: 'expr:JSON.stringify(result, null, 2)', how: 'other', why: 'a --copy-antigravity-skills run, which the hooks never start' },
+  { file: 'toolkit-local-bridge.cjs', fn: 'isolatedProjectCommand', opens: 'expr:result', how: 'other', why: 'a --copy-antigravity-skills run, which the hooks never start' },
   { file: 'toolkit-local-bridge.cjs', fn: 'lockedSync', opens: 'Toolkit local bridge: ${}; skipping sync.', how: 'named', group: 'installed', name: 'one line while another session holds the lock when this one comes to save its sync' },
   { file: 'toolkit-local-bridge.cjs', fn: 'lockedSync', opens: 'expr:JSON.stringify(finalAudit, null, 2)', how: 'other', why: 'an --audit run', guard: 'args.audit' },
   { file: 'toolkit-local-bridge.cjs', fn: 'lockedSync', opens: 'Toolkit local bridge sync complete.', how: 'other', why: 'a run that is not the hook', guard: '!args.hook' },
   { file: 'toolkit-local-bridge.cjs', fn: 'uninstalledClaudeCopy', opens: 'expr:line', how: 'named', group: 'copy', name: 'its own lines' },
-  { file: 'toolkit-local-bridge.cjs', fn: 'uninstalledClaudeCopy', opens: 'expr:JSON.stringify(refreshReminder(lines, steps))', how: 'named', group: 'copy', name: 'its own lines' },
+  { file: 'toolkit-local-bridge.cjs', fn: 'uninstalledClaudeCopy', opens: 'expr:refreshReminder(lines, steps)', how: 'named', group: 'copy', name: 'its own lines' },
   { file: 'toolkit-local-bridge.cjs', fn: 'execute', opens: 'Toolkit local bridge: auto-sync disabled; run node repo/scri', how: 'named', group: 'installed', name: 'one line while automatic updates are turned off' },
   { file: 'toolkit-local-bridge.cjs', fn: 'execute', opens: 'expr:MISSING_LINE', how: 'named', group: 'installed', name: 'one line while Bash is missing' },
   { file: 'toolkit-local-bridge.cjs', fn: 'execute', opens: 'expr:JSON.stringify(audit, null, 2)', how: 'other', why: 'an --audit or dry run', guard: 'args.audit || !args.write' },
@@ -170,11 +170,12 @@ const SCANNED = Object.freeze([
 
 // Each line the SCANNED code can word: [{ file, fn, text, guard }]. In the named functions and
 // constants, every string that starts a sentence (a capital letter, the warning sign or a bracket, with
-// a space in it); in a file read for its prints, the first argument of each console.log, with the
+// a space in it); in a file read for its prints, the first argument of each call in PRINTS, with the
 // condition of the nearest if around it as `guard`. `text` is the string (a template's texts joined by
 // `${}`), or `expr:` and the code of an argument that is not text. The repository's
 // scripts are read with the acorn dev dependency, as the readers-first check reads them, never run. A
 // string that starts with a value (a template that opens with ${}) is not found.
+const PRINTS = Object.freeze(['console.log', 'say.log', 'say.json']);
 function sentLines() {
   const acorn = require('acorn');
   const found = [];
@@ -191,7 +192,7 @@ function sentLines() {
     const textOf = node => (node.type === 'TemplateLiteral' ? node.quasis.map(quasi => quasi.value.cooked).join('${}') : node.type === 'Literal' && typeof node.value === 'string' ? node.value : null);
     const walk = (node, parents) => {
       if (!node || typeof node.type !== 'string') return;
-      if (prints && node.type === 'CallExpression' && code(node.callee) === 'console.log') {
+      if (prints && node.type === 'CallExpression' && PRINTS.includes(code(node.callee))) {
         const argument = node.arguments[0];
         const text = textOf(argument);
         const condition = [...parents].reverse().find(each => each.type === 'IfStatement');

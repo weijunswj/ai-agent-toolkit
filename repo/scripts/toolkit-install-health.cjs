@@ -35,6 +35,7 @@ const { accountCopyBehind, claudeAccountPluginFolders, claudeAccountToolkitVersi
 const { skillCard, defaultSyncedDir } = require('./toolkit-projects-skill-card.cjs');
 const { addSessionRefreshChecks, AntigravitySessionRefresh, refreshLock } = require('./toolkit-antigravity-project-skills.cjs');
 const { InstallChecks } = require('./toolkit-update-report-causes.cjs');
+const { hideInData, hideSecrets } = require('./toolkit-secret-words.cjs');
 
 const STATUS = Object.freeze({ PASSED: 'passed', RESTART: 'restart-required', ACTION: 'action-required' });
 const RECORDED_SOURCES = Object.freeze(['claude-plugin', 'repo']);
@@ -334,8 +335,8 @@ function main(argv = process.argv.slice(2)) {
 }
 
 if (require.main === module) {
-  try { process.stdout.write(`${JSON.stringify(main())}\n`); }
-  catch (error) { process.stderr.write(`${error.message}\n`); process.exitCode = 1; }
+  try { process.stdout.write(`${JSON.stringify(hideInData(main()))}\n`); }
+  catch (error) { process.stderr.write(`${hideSecrets(error.message)}\n`); process.exitCode = 1; }
 }
 
 module.exports = Object.freeze({ ToolkitInstallHealthCheck, STATUS, storedClaudeTopology, main });

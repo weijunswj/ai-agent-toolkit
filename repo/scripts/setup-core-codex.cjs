@@ -11,7 +11,8 @@ const delegation = require('./codex-delegation-config.cjs');
 const { describeResult: describeGlobalRules } = require('./toolkit-global-rules.cjs');
 const { CodexToolkitInstall, describeHookStates } = require('./toolkit-codex-install-state.cjs');
 const { refusalFrom } = require('./codex-setup-refusals.cjs');
-const { screen, hideSecrets } = require('./setup-after-questions.cjs');
+const { screen } = require('./setup-after-questions.cjs');
+const { hideSecrets } = require('./toolkit-secret-words.cjs');
 const { verifyBudgetMs, writeBudgetMs } = require('./setup-codex-toolkit-plugin.cjs');
 
 // The helper answers that change config.toml, so setup checks the runtime with Codex first.

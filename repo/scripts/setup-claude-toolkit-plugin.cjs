@@ -14,6 +14,7 @@ const {
   ClaudePluginRegistry, TOOLKIT_PLUGIN_NAME, TOOLKIT_MARKETPLACE_NAME, TOOLKIT_PLUGIN_ID, REGISTRATION_STALE_EXIT,
 } = require('./toolkit-claude-plugin-registry.cjs');
 const { managedSettingsDirectory } = require('./toolkit-claude-helper-policy.cjs');
+const { say } = require('./toolkit-secret-words.cjs');
 
 const PLUGIN_MANIFEST_REL_PATH = '.claude-plugin/plugin.json';
 const MARKETPLACE_REL_PATH = '.claude-plugin/marketplace.json';
@@ -285,6 +286,7 @@ function validateInstalledEnforcement(installed, repoRoot, expectedVersion) {
     ['repo/scripts/repo-local-backup.cjs', false],
     ["repo/scripts/toolkit-antigravity-project-skills.cjs",false],
     ["repo/scripts/toolkit-staging-generations.cjs",false],
+    ["repo/scripts/toolkit-secret-words.cjs",false],
     ["repo/scripts/setup-codex-toolkit-plugin.cjs",false],
     ["repo/scripts/setup-toolkit-core.cjs",false],
     ["repo/scripts/agent-host-markers.cjs",false],
@@ -1030,33 +1032,33 @@ async function main(argv = process.argv.slice(2)) {
   try {
     options = parseArgs(argv);
   } catch (error) {
-    console.error(error.message);
-    console.error(usage());
+    say.error(error.message);
+    say.error(usage());
     return 2;
   }
   if (options.help) {
-    console.log(usage());
+    say.log(usage());
     return 0;
   }
 
   const repoErrors = validateRepoPluginSource(options.repoRoot);
   if (repoErrors.length > 0) {
-    for (const error of repoErrors) console.error(`FAIL: ${error}`);
+    for (const error of repoErrors) say.error(`FAIL: ${error}`);
     return 1;
   }
   let expectedVersion;
   try {
     expectedVersion = readExpectedToolkitVersion(options.repoRoot);
   } catch (error) {
-    console.error(`FAIL: ${error.message}`);
+    say.error(`FAIL: ${error.message}`);
     return 1;
   }
 
   const resolved = resolveClaudeCommand(options.claudeCommand);
   if (!resolved.command) {
-    console.error('FAIL: local Claude Code plugin install is unsupported in this environment.');
-    console.error('No usable Claude Code CLI was found; setup toolkit cannot complete native plugin activation.');
-    for (const failure of resolved.failures) console.error(`  ${failure}`);
+    say.error('FAIL: local Claude Code plugin install is unsupported in this environment.');
+    say.error('No usable Claude Code CLI was found; setup toolkit cannot complete native plugin activation.');
+    for (const failure of resolved.failures) say.error(`  ${failure}`);
     return 2;
   }
 
@@ -1067,7 +1069,7 @@ async function main(argv = process.argv.slice(2)) {
     const pluginList = runClaudeJson(resolved.command, ['plugin', 'list', '--json']);
     state = evaluateClaudeToolkitPluginState(pluginList, { repoRoot: options.repoRoot, expectedVersion });
   } catch (error) {
-    console.error(`FAIL: ${error.message}`);
+    say.error(`FAIL: ${error.message}`);
     return 1;
   }
 
@@ -1092,8 +1094,8 @@ async function main(argv = process.argv.slice(2)) {
     const backupDir = path.join(os.homedir(), '.ai-agent-toolkit', 'backups', 'claude-settings');
     // A plugin command that may still be running could act on the plugin during the next one.
     const stopBehind = (verb) => {
-      for (const warning of warnings) console.error(`WARN: ${warning}`);
-      console.error(`FAIL: Setup could not make sure that \`claude plugin ${verb}\` has ended, so it did not start the next plugin command beside it. Wait for that command to end, or restart the computer, then run \`refresh toolkit\` again.`);
+      for (const warning of warnings) say.error(`WARN: ${warning}`);
+      say.error(`FAIL: Setup could not make sure that \`claude plugin ${verb}\` has ended, so it did not start the next plugin command beside it. Wait for that command to end, or restart the computer, then run \`refresh toolkit\` again.`);
       return 1;
     };
     const mutation = async () => {
@@ -1120,8 +1122,8 @@ async function main(argv = process.argv.slice(2)) {
           const after = updateOutcome.stateAfterExit;
           warnings.push(unverifiedUpdateWarning(after, updateOutcome.failure));
           if (!after) {
-            for (const warning of warnings) console.error(`WARN: ${warning}`);
-            console.error(`FAIL: No Claude Code plugin list read succeeded after \`claude plugin update\` finished, so whether ${pluginId()} is installed, turned on and current is unknown. Run \`refresh toolkit\` again to recheck.`);
+            for (const warning of warnings) say.error(`WARN: ${warning}`);
+            say.error(`FAIL: No Claude Code plugin list read succeeded after \`claude plugin update\` finished, so whether ${pluginId()} is installed, turned on and current is unknown. Run \`refresh toolkit\` again to recheck.`);
             return 1;
           }
           state = after;
@@ -1167,9 +1169,9 @@ async function main(argv = process.argv.slice(2)) {
           state = installOutcome.state;
           warnings.push(installOutcome.failure);
         } else {
-          for (const warning of warnings) console.error(`WARN: ${warning}`);
-          console.error(`FAIL: ${installOutcome.failure}`);
-          console.error(`Expected commands: claude plugin marketplace add <managed-toolkit-checkout> ; claude plugin install ${pluginId()} --scope ${options.scope}`);
+          for (const warning of warnings) say.error(`WARN: ${warning}`);
+          say.error(`FAIL: ${installOutcome.failure}`);
+          say.error(`Expected commands: claude plugin marketplace add <managed-toolkit-checkout> ; claude plugin install ${pluginId()} --scope ${options.scope}`);
           return 1;
         }
       }
@@ -1180,10 +1182,10 @@ async function main(argv = process.argv.slice(2)) {
   }
 
   if (!state.ok) {
-    for (const error of state.errors) console.error(`FAIL: ${error}`);
-    for (const warning of warnings) console.error(`WARN: ${warning}`);
-    console.error('Run with --write to install or update through the supported Claude Code local marketplace path.');
-    console.error(`Expected commands: claude plugin marketplace add <managed-toolkit-checkout> ; claude plugin install ${pluginId()} --scope ${options.scope}`);
+    for (const error of state.errors) say.error(`FAIL: ${error}`);
+    for (const warning of warnings) say.error(`WARN: ${warning}`);
+    say.error('Run with --write to install or update through the supported Claude Code local marketplace path.');
+    say.error(`Expected commands: claude plugin marketplace add <managed-toolkit-checkout> ; claude plugin install ${pluginId()} --scope ${options.scope}`);
     return 1;
   }
 
@@ -1230,16 +1232,16 @@ async function main(argv = process.argv.slice(2)) {
     summary.previous_registration = { ...previousRegistration,
       orphaned: Boolean(previousRegistration.install_path) && fs.existsSync(path.join(previousRegistration.install_path, '.orphaned_at')) };
   }
-  for (const warning of warnings) console.error(`WARN: ${warning}`);
+  for (const warning of warnings) say.error(`WARN: ${warning}`);
   if (state.registrationStale) {
-    console.error(`STALE: ${state.registrationError}`);
-    console.error(summary.registration_action);
+    say.error(`STALE: ${state.registrationError}`);
+    say.error(summary.registration_action);
   }
-  if (options.json) console.log(JSON.stringify(summary, null, 2));
+  if (options.json) say.json(summary);
   else {
-    console.log(`OK: ${pluginId()} is installed and enabled, version ${expectedVersion}, scope ${options.scope}; its registration is ${state.registeredVersion || 'unknown'}${state.registrationStale ? ' (stale)' : ''}.`);
-    console.log('');
-    console.log(nextSteps(options.scope).join('\n'));
+    say.log(`OK: ${pluginId()} is installed and enabled, version ${expectedVersion}, scope ${options.scope}; its registration is ${state.registeredVersion || 'unknown'}${state.registrationStale ? ' (stale)' : ''}.`);
+    say.log('');
+    say.log(nextSteps(options.scope).join('\n'));
   }
   return state.registrationStale ? REGISTRATION_STALE_EXIT : 0;
 }
@@ -1248,7 +1250,7 @@ if (require.main === module) {
   main().then((code) => {
     process.exitCode = code;
   }, (error) => {
-    console.error(`FAIL: ${error.message}`);
+    say.error(`FAIL: ${error.message}`);
     process.exitCode = 1;
   });
 }
