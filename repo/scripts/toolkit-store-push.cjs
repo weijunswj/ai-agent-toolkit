@@ -36,16 +36,18 @@ const UNREACHABLE = new RegExp([
 // This computer had no room to run the step, which passes when its other work does.
 const STRAINED = /out of memory|cannot allocate memory|malloc failed|cannot (?:fork|spawn)\b.*(?:temporarily unavailable|not enough|memory)|not enough (?:memory|storage|quota)|insufficient system resources|paging file is too small|could not be run \((?:EAGAIN|ENOMEM)\)/i;
 
-// Git's words, safe to print: one line, no web or mail address, no secret, and nothing the secret scan still flags.
+// Git's words, safe to print: one line, no web or mail address, nothing the secret scan flags, and
+// any other secret the shared reader knows hidden.
 function plain(text) {
-  const line = hideSecrets(String(text).replace(/[\0-\x1f\x7f]+/g, ' ').replace(/[a-z][a-z0-9+.-]*:\/\/\S+|\S+:\S+@\S+|[\w.+-]+@[a-z][\w-]*\.[^\s'">]*/gi, '<address>')).replace(/\s+/g, ' ').trim();
-  return scanText(line).length ? 'its words are left out: they may hold a secret' : line.slice(0, 200);
+  const line = String(text).replace(/[\0-\x1f\x7f]+/g, ' ').replace(/[a-z][a-z0-9+.-]*:\/\/\S+|\S+:\S+@\S+|[\w.+-]+@[a-z][\w-]*\.[^\s'">]*/gi, '<address>').replace(/\s+/g, ' ').trim();
+  return scanText(line).length ? 'its words are left out: they may hold a secret' : hideSecrets(line).slice(0, 200);
 }
 
 // Why Git says a step failed, safe to print, or '' when it gave no reason. `folder`, the checkout's own
-// path, is left out. `most`: how many of its last reasons to give, each told once.
+// path, is left out. `most`: how many of its last reasons to give, each told once. The files Git lists under a
+// reason, each on a line of its own behind a tab, belong to it.
 function gitSaid(err, folder = null, most = 1) {
-  const lines = String(err).split(/\r?\n/);
+  const lines = String(err).replace(/:((?:\r?\n\t[^\r\n]+)+)/g, (_, files) => `: ${files.trim().split(/\r?\n\t/).join(', ')}`).split(/\r?\n/);
   const reasons = [...new Set(lines.filter(text => /^(?:fatal|error|gpg):/.test(text)))].slice(-most);
   const near = line => (folder ? [folder, folder.replace(/\\/g, '/')].reduce((text, name) => text.split(name).join('<checkout>'), line) : line);
   return (reasons.length ? reasons : [lines.filter(text => text.trim()).pop() || '']).map((line, at, all) => plain(near(line)).replace(at < all.length - 1 ? /[.:]$/ : /\.$/, '')).join('; ');

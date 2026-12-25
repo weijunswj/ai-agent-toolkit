@@ -105,6 +105,28 @@ test('BREAKS: a move Git refused gives Git\'s own reason, and is sent to save fi
     assert.ok(fs.existsSync(path.join(w.dir, from)), label);
   }
   done(move(w, 'archives/old', 'archives/target'), 'the same move lands');
+  // The step the line names works: saved first, the file moves.
+  done(save(w, 'archives/new.md'), 'saved first');
+  done(move(w, 'archives/new.md', 'archives/moved.md'), 'then moved');
+  assert.ok(w.remoteHas('archives/moved.md'));
+  settled(w);
+});
+
+test('a local file in the way of the store\'s newer copy is named, and the command lands once it is moved aside', t => {
+  const w = world(t);
+  git(w.other, 'fetch', '--quiet', 'origin');
+  git(w.other, 'merge', '--quiet', '--ff-only', 'origin/main');
+  commitIn(w.other, 'archives/taken.md', 'theirs\n', 'taken');
+  git(w.other, 'push', '--quiet', 'origin', 'main');
+  w.write('archives/taken.md', 'mine\n');
+  for (const [label, act] of [['sync', () => w.act(['sync'])], ['move', () => move(w, 'archives/old', 'archives/older')]]) {
+    const run = act();
+    stopped(run, /^the store checkout could not fast-forward to the remote: Git said: error: .*would be overwritten by merge: archives\/taken\.md.*\.$/, label);
+    assert.match(run.result.next, /^move any local files that Git says are in the way aside/, label);
+    assert.equal(fs.readFileSync(path.join(w.dir, 'archives', 'taken.md'), 'utf8'), 'mine\n', label);
+  }
+  fs.renameSync(path.join(w.dir, 'archives', 'taken.md'), path.join(w.base, 'aside.md'));
+  done(move(w, 'archives/old', 'archives/older'), 'once it is out of the way');
   settled(w);
 });
 
@@ -128,6 +150,8 @@ test('BREAKS: Git\'s words are shown without a secret, an address or the checkou
   assert.equal(said('error: a:\nerror: a:\nhint: words\nfatal: b.\n'), 'error: a; fatal: b');
   assert.equal(said('error: 1\nerror: 2\nerror: 3\nfatal: 4\n'), 'error: 2; error: 3; fatal: 4');
   assert.equal(gitSaid('error: 1\nfatal: 2\n'), 'fatal: 2');
+  assert.equal(said('error: in the way:\n\ta.md\n\tb c.md\nPlease move them.\nAborting\n'), 'error: in the way: a.md, b c.md');
+  assert.ok(!said(`error: in the way:\n\ta.md\n\t${PLANTED}.md\nAborting\n`).includes(PLANTED));
 });
 
 // A folder Git cannot open: on Windows its path is too long for Git, elsewhere this account may not read it.
