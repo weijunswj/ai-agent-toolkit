@@ -1,5 +1,19 @@
 # Toolkit Changelog
 
+## 3.350.2
+
+### Fixed
+
+- **A gate start records its own session:** in the Claude desktop app the controller no longer runs `programme.cjs gate-session` after each start. When the start came first, `assign` (or `reopen`) puts the session into the write it makes anyway; when the assignment came first, the start writes it once in the background and never waits for it. Only a start and an assignment made by the same controller chat count: a helper's start, another chat's, two starts of one assignment id or a session already recorded for another assignment is never written; the turn-end check goes on naming the start or its assignment until it is recorded.
+- **A start counts for the repository its chat opens in:** one opened in another repository's folder is recorded for that repository's assignment, never for one of the same id here. One on another computer, in a saved environment or in a folder with no governed repository is named with the command to record it by hand.
+- **An assignment says only what is true of its session:** it names a start another chat on this computer already made for it, says to start it from this chat or name the chat with `--host`, and promises nothing once its record is closed.
+- **An assignment given by message records its chat in the same command:** `assign` and `reopen --assignment` take `--host claude-code --host-session <id>`, for a builder that gets its next fix round in its own chat.
+- **The turn-end check names the exact command for each start with no record,** and lists a start as soon as its own assignment names no session, however old it is, held or not. It leaves out a start whose background write is still running. An archived chat no longer hides that its assignment has no chat, and after a takeover the line names the session an earlier chat here started.
+- **No password or token in any setup or update message:** the Codex and Claude Code plugin helpers, the background updater (its update report, `--audit`, dry run, messages and saved error text), the install check, the global rules, skills copy and removal scripts now hide them the way setup already did, with one shared reader.
+- **More forms are hidden:** `curl -sSu` and `curl -U` sign-ins, a value with a quote inside its quotes, a value that goes on in the lines below its name, an option and its value each in quotes, and a password in an address that holds a quote, an angle bracket or a space.
+- **Hidden before it is cut:** an error cut to a length can no longer show half a password.
+- **The rest of the line stays true:** a plain `ssh://` user name and a closing quote stay, so the "run it again" command still runs, and setup says it hid something only when it did.
+
 ## 3.350.1
 
 ### Fixed
