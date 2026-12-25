@@ -1,9 +1,11 @@
 'use strict';
 
 // The Claude adapter of programme-gate-starts.cjs (skills/github-program-reconciler): how the Claude desktop app names a
-// chat, which session a start returned, and whether the app shows one as archived. It changes nothing.
+// chat, which session a start returned, whether the app shows one as archived, and which programme a start opens in. It
+// changes nothing.
 
 const fs = require('node:fs');
+const os = require('node:os');
 const path = require('node:path');
 
 const HOST = 'claude-code';
@@ -27,4 +29,28 @@ function archivedIn(environment, deps) {
   return session => files.filter(file => path.basename(file) === `${session}.json`).some(file => { try { return JSON.parse(fs.readFileSync(file, 'utf8')).isArchived === true; } catch { return false; } });
 }
 
-module.exports = Object.freeze({ HOST, SESSION, archivedIn, selfOf, startedSession });
+// Whether a start_session call names a place of its own; without one its chat opens in the caller's project.
+const namesPlace = call => Boolean(call && (call.cwd || call.host || call.preset || call.target === 'ssh'));
+
+// The folder such a call opens its chat in, or null where this computer cannot read it: another computer's, a saved
+// environment's, or one that is not here. A path is never looked up on this computer for a start on another one.
+function folderOf(call) {
+  if (call.host || call.preset || call.target === 'ssh' || typeof call.cwd !== 'string') return null;
+  const folder = call.cwd.trim().replace(/^~(?=$|[\\/])/, () => os.homedir());
+  try { return path.isAbsolute(folder) && fs.statSync(folder).isDirectory() ? folder : null; } catch { return null; }
+}
+
+// The programme a start belongs to, { repository, root }: that of the folder its chat opens in, the caller's own `cwd` where
+// the call names no place. null where that folder holds none with governance on, or cannot be read.
+function programmeOf(call, cwd, governanceState) {
+  const { boundRepository, governedRoot } = require('../../skills/github-program-reconciler/scripts/programme-refresh-trigger.cjs');
+  try {
+    const root = governedRoot(namesPlace(call) ? folderOf(call) : cwd);
+    const { githubGovernanceOn } = require('../../skills/github-program-reconciler/scripts/programme-checkpoint.cjs');
+    if (!root || !githubGovernanceOn(root, governanceState ? { governanceState } : {})) return null;
+    const repository = boundRepository(root);
+    return repository ? { repository, root: root.split(path.sep).join('/') } : null;
+  } catch { return null; }
+}
+
+module.exports = Object.freeze({ HOST, SESSION, archivedIn, namesPlace, programmeOf, selfOf, startedSession });

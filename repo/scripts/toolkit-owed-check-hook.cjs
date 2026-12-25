@@ -399,7 +399,7 @@ function scanTranscript(file, sessionId, nowMs = Date.now(), { windowBytes = TRA
       const started = /\(session_id: (local_[0-9a-f-]{36})(?:, name: ([^)\n]+))?/.exec(results.get(call.id) || '');
       if (!gate || !started) continue;
       out.controller = true;
-      if (CLAUDE_SESSION.test(started[1])) out.launches.push({ session: started[1], gate, title: oneLine(input.title), names: [started[1], started[2], input.title].filter(Boolean), held: heldBrief(brief), age, at: call.at, assignment: parseBrief(brief, { opening: false }).assignment, prs: launchPrs(brief), work: workNamed(brief), commits: commitsIn(brief), pin: parseBrief(brief, { opening: false }).route?.effort || null, effort: input.effort || null });
+      if (CLAUDE_SESSION.test(started[1])) out.launches.push({ session: started[1], call: input, gate, title: oneLine(input.title), names: [started[1], started[2], input.title].filter(Boolean), held: heldBrief(brief), age, at: call.at, assignment: parseBrief(brief, { opening: false }).assignment, prs: launchPrs(brief), work: workNamed(brief), commits: commitsIn(brief), pin: parseBrief(brief, { opening: false }).route?.effort || null, effort: input.effort || null });
     } else if (/(?:^|__)(?:SendMessage|send_message)$/.test(name)) {
       if (/^\s*\{"success":\s*false/.test(results.get(call.id) || '')) continue;
       const target = messageTarget(name, input);
@@ -857,16 +857,25 @@ function owedList({ root, repository, transcript, cache, cacheModule, refreshing
   // Read at every controller turn end: an assignment kept here with no launch is owed too (#1467).
   if (recorded === null) unread.add('gate-sessions', 'the gate sessions recorded on this computer could not be read, so gate launches, closes and assignments with no launch recorded were not checked');
   else if (transcript) {
+    // A launch belongs to the programme of the folder its chat opens in, which may be another repository's (#2366 row 12): its
+    // records are read there. `null`: a folder this computer cannot read, so its assignment is not looked up here.
+    const adapter = require('./toolkit-claude-gate-starts.cjs');
+    const placeOf = launch => (adapter.namesPlace(launch.call) ? adapter.programmeOf(launch.call, root, deps.governanceState) : { repository, root });
+    const places = new Map(transcript.launches.map(launch => [launch, placeOf(launch)]));
+    const isHere = place => place?.repository.toLowerCase() === repository.toLowerCase();
     for (const launch of transcript.launches) {
+      const place = places.get(launch);
+      const there = Boolean(place) && !isHere(place);
+      const known = there ? cacheModule.readGateSessions(place.repository, deps) || [] : recorded;
       // A session still held at its first turn owes no record yet, and one already archived none any more. One whose own
       // assignment is given and names no session is owed at once and at any age, whatever else that session is recorded for (#2366).
       if (archived.has(launch.session)) continue;
-      if (!gateStarts().unrecorded(recorded, assignmentId(launch.assignment)) && ((launch.held && !movedOn.has(launch.session)) || launch.age > LAUNCH_WINDOW_MS
-        || recorded.some(record => record.sessions.includes(cacheModule.gateSessionHash(launch.session))))) continue;
+      if (!(place && gateStarts().unrecorded(known, assignmentId(launch.assignment))) && ((launch.held && !movedOn.has(launch.session)) || launch.age > LAUNCH_WINDOW_MS
+        || known.some(record => record.sessions.includes(cacheModule.gateSessionHash(launch.session))))) continue;
       // A start whose own background write still runs is not owed yet; any other is, with the command that records it (#2366).
-      const start = gateStarts().owedStart({ repository, assignment: assignmentId(launch.assignment), host: 'claude-code', session: launch.session, recorded, nowMs, deps });
+      const start = place && gateStarts().owedStart({ repository: place.repository, root: there ? place.root : null, assignment: assignmentId(launch.assignment), host: 'claude-code', session: launch.session, recorded: known, nowMs, deps });
       if (start?.writing) continue;
-      items.push({ key: `record:${launch.session}`, section: 'record', daily: true, text: `${launch.gate} "${launch.title || '(no title)'}": session_id ${launch.session}${start ? `: run ${command(start.args)}` : ''}` });
+      items.push({ key: `record:${launch.session}`, section: 'record', daily: true, text: `${launch.gate} "${launch.title || '(no title)'}": session_id ${launch.session}${start?.over ? `: its assignment ${assignmentId(launch.assignment)} is closed or over, so nothing records it. Archive the chat, or give its work a new assignment that names it` : start ? `: run ${command(start.args)}` : place ? '' : ': it opened in a folder whose programme this computer cannot read, so take the task and assignment from its brief'}` });
     }
     // Only an assignment whose current session was archived owes a close, not one that went on in another.
     const gone = new Set(transcript.archived.map(session => cacheModule.gateSessionHash(session)));
@@ -878,12 +887,12 @@ function owedList({ root, repository, transcript, cache, cacheModule, refreshing
     // here: none this chat launched, unless it is archived, or is waiting to start names it (#1467 row 15). A launch this chat
     // made owes its record above instead; a record an older Toolkit wrote (no host) is never listed. A brief's
     // Assignment line often adds a note after the id, and the record holds the id alone (PR 2121 G2 L1).
-    const named = new Set([...transcript.launches.filter(launch => !archived.has(launch.session)), ...refusedStarts].map(entry => assignmentId(entry.assignment)).filter(Boolean));
+    const named = new Set([...transcript.launches.filter(launch => !archived.has(launch.session) && (!places.get(launch) || isHere(places.get(launch)))), ...refusedStarts].map(entry => assignmentId(entry.assignment)).filter(Boolean));
     for (const { issue, assignment, host, sessions, closed, at } of recorded) {
       const age = nowMs - Date.parse(at);
       if (host !== null || sessions.length || closed || named.has(assignment) || !(age >= UNLAUNCHED_MS)) continue;
       items.push({ key: `unlaunched:${issue}:${assignment}`, section: 'unlaunched', daily: true, goesOn: /^g2/i.test(assignment) || !Array.isArray(cache?.builders) || cache.builders.some(entry => entry.issue === issue), name: `${assignment} on #${issue}`,
-        text: `#${issue} assignment ${assignment}: assigned ${cacheModule.ageText(age)} ago, no launch recorded here: start, record or close it${gateStarts().startsElsewhere({ repository, issue, assignment, self, deps }).map(args => `; another chat here started it, and if that chat has it: ${command(args)}`).join('')}` });
+        text: `#${issue} assignment ${assignment}: assigned ${cacheModule.ageText(age)} ago, no launch recorded here: start, record or close it${gateStarts().knownStarts({ repository, issue, assignment, self, recorded, deps }).map(start => start.say(command)).join('')}` });
     }
   }
 

@@ -19,8 +19,9 @@
 //
 // Each host's adapter knows its own app's chats: `repo/scripts/toolkit-<host>-gate-starts.cjs`, found by that name, gives
 // `HOST` (the gate session's host), `SESSION` (the form of its session ids), `selfOf(environment)` (this chat's own id),
-// `startedSession(input)` (the one session a start's result names) and `archivedIn(environment, deps)`. On a host with no
-// adapter nothing is looked up, and `gate-session` records the start by hand.
+// `startedSession(input)` (the one session a start's result names) and `archivedIn(environment, deps)`. A start is kept under the
+// repository its chat opens in, which its hook names. On a
+// host with no adapter nothing is looked up, and `gate-session` records the start by hand.
 //
 // The notes hold the started session's id, since it is what the record needs, and the chat that started it as a hash only.
 
@@ -44,7 +45,8 @@ function hereOf(environment) {
   for (const [host, adapter] of hosts()) if (adapter.SESSION.test(String(adapter.selfOf(environment) || ''))) return { host, chat: adapter.selfOf(environment), adapter };
   return null;
 }
-const recordArgs = ({ issue, assignment, host, session, replace = false }) => `gate-session --issue ${issue} --assignment ${assignment} --host ${host} --host-session ${session}${replace ? ' --replace --reason <why>' : ''}`;
+// `root`: the checkout to run it for, where that is not the reader's own.
+const recordArgs = ({ issue, assignment, host, session, root = null, replace = false }) => `gate-session --issue ${issue} --assignment ${assignment} --host ${host} --host-session ${session}${replace ? ' --replace --reason <why>' : ''}${root ? ` --repo-root "${root}"` : ''}`;
 
 function writeWhole(file, value) {
   fs.mkdirSync(path.dirname(file), { recursive: true });
@@ -123,9 +125,9 @@ class AssignedStart {
     this.#here = hereOf(deps.environment || process.env);
     if (args.host) this.#found = { host: args.host, session: args['host-session'] || null };
     // A rehearsal, or a test that names no folder, touches nothing of this computer's.
-    else if (args.assignment && this.#here && !deps.rehearsal && (!deps.originUrl || deps.attentionDir)) {
+    else if (args.assignment && !deps.rehearsal && (!deps.originUrl || deps.attentionDir)) {
       this.#notes = new StartNotes(context.repository, deps);
-      this.#look();
+      if (this.#here) this.#look();
     }
   }
 
@@ -153,7 +155,8 @@ class AssignedStart {
     }
   }
 
-  // Once the write is in: leaves this side's half where no session is recorded yet, and says what the entry holds. A
+  // Once the write is in: leaves this side's half where no session is recorded yet, and says what the entry holds, and no more:
+  // a record is promised only where it is being written, since a start may come from another chat or folder, or never. A
   // chat the command names may be a builder whose earlier record was closed: `chats` (gate-chat-close.cjs) opens it again.
   after(doc, chats) {
     const { context, args, writer, deps } = this.#at;
@@ -161,10 +164,18 @@ class AssignedStart {
     if (!entry || (!this.#notes && !args.host)) return {};
     if (entry.host) {
       const opened = args.host ? chats.reopen(doc) : null;
-      const missed = this.#why && this.#found ? `; NOT recorded: ${this.#found.session}, which this chat started for it too. If that is the chat that has it: ${recordArgs({ issue: args.issue, assignment: args.assignment, ...this.#found, replace: true })}` : '';
-      return { gate_session: `recorded: ${entry.session || entry.host}${missed}`, ...(opened ? { gate_chats: opened.said } : {}) };
+      const second = this.#why && this.#found && this.#found.session !== entry.session ? `; NOT recorded: ${this.#found.session}, which this chat started for it too. ` : '';
+      const missed = !second ? (this.#why && !this.#found ? `; ${this.#why}` : '')
+        : entry.closed_at ? `${second}The record is closed, so give that chat's work a new assignment` : `${second}If that is the chat that has it: ${recordArgs({ issue: args.issue, assignment: args.assignment, ...this.#found, replace: true })}`;
+      return { gate_session: `recorded: ${entry.session || entry.host}${entry.closed_at ? ', and closed' : ''}${missed}`, ...(opened ? { gate_chats: opened.said } : {}) };
     }
-    if (!this.#why && !entry.closed_at) {
+    if (entry.closed_at) return { gate_session: `closed: no session is recorded for ${args.assignment} any more. Give the work a new assignment` };
+    const others = knownStarts({ repository: context.repository, issue: args.issue, assignment: args.assignment, self: this.#here?.chat, recorded: cache.readGateSessions(context.repository, deps), deps: { ...deps, env: deps.environment } })
+      .filter(start => !start.own && !(start.unread && this.#why)).map(start => start.say(text => text)).join('');
+    // A session refused above is not named again: its command would be refused too.
+    if (this.#why) this.#found = null;
+    if (!this.#here) return others ? { gate_session: `none yet${others}` } : {};
+    if (!this.#why) {
       try {
         this.#notes.given({ assignment: args.assignment, issue: args.issue, by: this.#here.chat, writer: { session: writer.session, prefix: writer.prefix }, root: context.repoRoot });
         // A start in the same moment may have looked for that note just before it was there.
@@ -173,8 +184,8 @@ class AssignedStart {
         if (this.#found) return { gate_session: `being recorded in the background: ${this.#found.session}` };
       } catch { this.#why = this.#found ? 'the background write could not be started' : 'this assignment could not be noted on this computer, so its start will not record itself'; }
     }
-    return { gate_session: this.#why ? `NOT recorded: ${this.#why}. Record it: ${recordArgs({ issue: args.issue, assignment: args.assignment, host: this.#here.host, session: '<session_id>' })}`
-      : 'none yet: a start of it from this chat records itself' };
+    const name = recordArgs({ issue: args.issue, assignment: args.assignment, host: this.#here.host, session: this.#found?.session || '<session_id>' });
+    return { gate_session: this.#why ? `NOT recorded: ${this.#why}${others}. Record it: ${name}` : `none yet${others}. ${others ? 'Else start' : 'Start'} it from this chat, or name the chat that has it with --host: ${name}` };
   }
 }
 
@@ -193,12 +204,15 @@ function spawnQuiet(args, cwd) {
 }
 
 // The launch hook's half, right after a start: { said: 'noted' } where the assign still comes, 'writing' where the background
-// write runs, or 'by-hand' with the command and why. Null where nothing here can be recorded: a helper's start, a chat no
-// adapter knows, a result that names no one session.
-function noteStart(input, { assignment, repository, environment, deps = {} }) {
+// write runs, 'over' where the assignment is closed or over here, or 'by-hand' with the command and why. Null where nothing here
+// can be recorded: a helper's start, a chat no adapter knows, a result that names no one session. `repository` is the one the
+// started chat opens in, null where that cannot be read, and `root` its checkout where it is not the starting chat's own.
+function noteStart(input, { assignment, repository, root = null, environment, deps = {} }) {
   const { host, chat: by, adapter } = hereOf(environment) || {};
   const session = by ? adapter.startedSession(input) : null;
-  if (!session || input.agent_id || !repository) return null;
+  if (!session || input.agent_id) return null;
+  const command = fields => recordArgs({ issue: '<n>', assignment, host, session, root, ...fields });
+  if (!repository) return { said: 'by-hand', why: 'it opened in a folder whose programme this computer cannot read', args: command() };
   let given = null;
   try {
     const notes = new StartNotes(repository, deps);
@@ -207,16 +221,17 @@ function noteStart(input, { assignment, repository, environment, deps = {} }) {
     const recorded = cache.readGateSessions(repository, deps);
     const own = (Array.isArray(recorded) ? recorded : []).find(record => record.assignment === assignment && (!given || record.issue === given.issue)) || null;
     const issue = given?.issue ?? own?.issue ?? null;
-    // Recorded for this very session already, or its assignment over: nothing to write.
-    if (own && (own.closed || own.sessions.at(-1) === cache.gateSessionHash(session))) return null;
+    // Recorded for this very session already: nothing to write or say.
+    if (own && own.sessions.at(-1) === cache.gateSessionHash(session)) return null;
+    if (own?.closed) return { said: 'over', args: `--host ${host} --host-session ${session}` };
     const start = ownStart(notes, { assignment, issue, by, recorded, archived: adapter.archivedIn(environment, deps) });
-    if (!own && !given && start.session) return { said: 'noted' };
+    if (!own && !given && start.session) return { said: 'noted', args: command() };
     const why = start.why || (own?.host ? 'another session is recorded for that assignment' : given ? null : 'no assign of it by this chat is noted on this computer');
-    if (why) return { said: 'by-hand', why, args: recordArgs({ issue: issue ?? '<n>', assignment, host, session, replace: Boolean(own?.host) }) };
+    if (why) return { said: 'by-hand', why, args: command({ issue: issue ?? '<n>', replace: Boolean(own?.host) }) };
     writeRecord(notes, { assignment, host, session, given }, deps);
-    return { said: 'writing', args: recordArgs({ issue: given.issue, assignment, host, session }) };
+    return { said: 'writing', args: command({ issue: given.issue }) };
   } catch (error) {
-    return { said: 'by-hand', why: String(error?.message || error).split('\n')[0].slice(0, 160), args: recordArgs({ issue: given?.issue ?? '<n>', assignment, host, session }) };
+    return { said: 'by-hand', why: String(error?.message || error).split('\n')[0].slice(0, 160), args: command({ issue: given?.issue ?? '<n>' }) };
   }
 }
 
@@ -227,26 +242,32 @@ const alive = pid => { try { process.kill(pid, 0); return true; } catch (error) 
 const unrecorded = (recorded, assignment) => recorded.find(record => record.assignment === assignment && !record.closed && record.host === null && !record.sessions.length);
 
 // The turn-end check's view of a launch it has no record of: { writing: true } while its background write still runs, else
-// { args } with the command that records it, or null where no assignment of it is known here. `recorded` as above.
-function owedStart({ repository, assignment, host, session, recorded, nowMs, deps = {} }) {
+// { args } with the command that records it, { over: true } where its assignment is closed or over, or null where no assignment
+// of it is known here. `recorded` as above, `root` as for noteStart.
+function owedStart({ repository, root = null, assignment, host, session, recorded, nowMs, deps = {} }) {
   if (!assignment || !session) return null;
   try {
     const [write] = new StartNotes(repository, deps).of('write', assignment).filter(note => note.session === session);
     const age = write ? nowMs - Date.parse(write.at) : NaN;
     if (age >= 0 && age < WRITE_MS && alive(write.pid)) return { writing: true };
   } catch { /* listed, with its command */ }
-  const rows = recorded.filter(record => record.assignment === assignment && !record.closed);
-  return rows.length === 1 ? { args: recordArgs({ issue: rows[0].issue, assignment, host, session, replace: rows[0].sessions.length > 0 }) } : null;
+  const known = recorded.filter(record => record.assignment === assignment);
+  const rows = known.filter(record => !record.closed);
+  if (known.length && !rows.length) return { over: true };
+  return rows.length === 1 ? { args: recordArgs({ issue: rows[0].issue, assignment, host, session, root, replace: rows[0].sessions.length > 0 }) } : null;
 }
 
-// The sessions other chats here started for an assignment with no launch recorded (an earlier controller's parked gate, after
-// a takeover) and nobody archived: each one's command, for the turn-end check to name. Never written by itself. `self` is
-// the chat that reads: its own archived start is not another chat's.
-function startsElsewhere({ repository, issue, assignment, self, deps = {} }) {
+// The sessions chats here started for an assignment that names none (an earlier controller's parked gate, after a takeover) and
+// nobody archived: { own, say(command) } each, its words with its command, for the order and the turn-end check to name. Never
+// written by itself. `self` is the chat that reads, null where no adapter knows it; `own` is its own start.
+function knownStarts({ repository, issue, assignment, self, recorded, deps = {} }) {
   try {
-    const others = new StartNotes(repository, deps).of('start', assignment).filter(note => note.by !== cache.gateSessionHash(self));
-    return others.filter(note => !hosts().get(note.host).archivedIn(deps.env || process.env, deps)(note.session)).map(({ host, session }) => recordArgs({ issue, assignment, host, session }));
-  } catch { return []; }
+    return new StartNotes(repository, deps).of('start', assignment).filter(note => !hosts().get(note.host).archivedIn(deps.env || process.env, deps)(note.session)).map(({ by, host, session }) => {
+      const own = Boolean(self) && by === cache.gateSessionHash(self);
+      const other = (recorded || []).find(record => (record.issue !== issue || record.assignment !== assignment) && record.sessions.includes(cache.gateSessionHash(session)));
+      return { own, say: command => `; ${own ? 'this chat' : 'another chat here'} started ${session} for it${other ? ` (recorded for ${other.assignment} on #${other.issue} since)` : ''}, and if that session has it: ${command(recordArgs({ issue, assignment, host, session }))}` };
+    });
+  } catch { return [{ own: false, unread: true, say: () => '; the notes of its starts on this computer could not be read, so a chat may have it already' }]; }
 }
 
-module.exports = Object.freeze({ AssignedStart, StartNotes, WRITE_MS, controllerSessions, noteStart, owedStart, startsElsewhere, unrecorded });
+module.exports = Object.freeze({ AssignedStart, StartNotes, WRITE_MS, controllerSessions, knownStarts, noteStart, owedStart, unrecorded });

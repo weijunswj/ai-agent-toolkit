@@ -76,11 +76,11 @@ class Starts {
   // The launch hook's own files and clock. `pid` is the background write's process: this test's own unless one is named.
   hookDeps(pid = process.pid) { return { attentionDir: this.world.attentionDir, localAppData: this.appData, now: () => this.world.now(), spawn: args => { this.spawned.push(args); return pid; } }; }
   // A start the app took (or, with `refused`, did not), as the hook gets it: the agent's note.
-  start(assignment, session, { by = CONTROLLER, title = `G1 ${assignment}`, prompt = 'Build it.', response = said(title, session), refused = false, input = {}, pid } = {}) {
+  start(assignment, session, { by = CONTROLLER, title = `G1 ${assignment}`, prompt = 'Build it.', response = said(title, session), refused = false, input = {}, call = {}, pid, governance = GOVERNED } = {}) {
     const event = { tool_name: TOOL, cwd: this.root, session_id: '00000000-0000-4000-8000-0000000000aa', effort: { level: 'high' },
       tool_input: { initiation: 'user_asked', title, model: `claude-${BUILDER.model.replace(/\./g, '-')}`, effort: BUILDER.reasoning, background: 'b'.repeat(90),
-        prompt: `Gate: G1\nRoute: owner-claude BUILDER ${BUILDER.model}/${BUILDER.reasoning}\nAssignment: ${assignment}\n\n${prompt}` }, ...input };
-    const options = { environment: this.environment(by), registry, governanceState: GOVERNED, starts: this.hookDeps(pid) };
+        prompt: `Gate: G1\nRoute: owner-claude BUILDER ${BUILDER.model}/${BUILDER.reasoning}\nAssignment: ${assignment}\n\n${prompt}`, ...call }, ...input };
+    const options = { environment: this.environment(by), registry, governanceState: governance, starts: this.hookDeps(pid) };
     if (refused) return contextOf(hook.postToolUseFailure({ ...event, error: 'Start sessions only on the user\'s own words to you here; this turn runs an automated event.' }, options));
     return contextOf(hook.postToolUse({ ...event, tool_response: [{ type: 'text', text: response }] }, options));
   }
@@ -91,9 +91,9 @@ class Starts {
     return run.length;
   }
   // One assign, by the chat `by`: what it says of the session.
-  assign(issue, assignment, { by = CONTROLLER } = {}) {
+  assign(issue, assignment, { by = CONTROLLER, command = null } = {}) {
     this.world.environment = this.environment(by);
-    const { result, error } = this.world.start(issue, 'G1', assignment);
+    const { result, error } = command ? this.world.run(command, '--reason', 'again') : this.world.start(issue, 'G1', assignment);
     this.world.environment = this.environment(CONTROLLER);
     assert.equal(error, null, error?.message);
     return result.gate_session;
@@ -235,11 +235,16 @@ const RECORD = 'Gate launches with no gate-session record';
 const UNLAUNCHED = 'Gate assignments with no launch recorded';
 // A controller chat's turn end: `launches` are [n, options] of the fixture's launch, `given` the assignments of #9 this
 // computer keeps with no launch recorded, `record` what else it keeps, `write` a background write's note.
-function turnEnd(t, { launches = [], given = [], record = null, write = null, archived = [], spoil = false }) {
+function turnEnd(t, { launches = [], given = [], record = null, write = null, archived = [], spoil = false, other = null }) {
   const fx = owed.fixture(t).controller();
-  for (const [n, options] of launches) fx.launch(n, options);
+  for (const [n, options] of launches) {
+    const place = typeof options.place === 'string' ? { cwd: path.join(fx.work, options.place) } : options.place;
+    if (place?.cwd) fs.mkdirSync(place.cwd, { recursive: true });
+    fx.launch(n, { ...options, place });
+  }
   const at = { home: fx.home, now: () => owed.iso(owed.NOW - 2 * owed.HOUR) };
   for (const assignment of given) assert.equal(cache.writeGateSession(fx.repository, { issue: 9, assignment, host: null }, at), true);
+  if (other) assert.equal(cache.writeGateSession(OTHER, other, at), true);
   if (record) assert.equal(cache.writeGateSession(fx.repository, record, at), true);
   if (write) {
     new (gateStarts().StartNotes)(fx.repository, { home: fx.home, now: () => owed.iso(owed.NOW - write.ago) }).writing({ assignment: write.assignment, host: 'claude-code', session: write.session, pid: write.pid });
@@ -273,7 +278,7 @@ function takenOver(t, starts, { archived = [], spoil = false } = {}) {
   return fx.run().output.reason;
 }
 const OWED_START = '- #9 assignment g1-9-a: assigned 1 h ago, no launch recorded here: start, record or close it';
-const elsewhere = n => `; another chat here started it, and if that chat has it: node "[^"]+" ${BY_HAND(9, 'g1-9-a', owed.CHILD(n))}`;
+const elsewhere = n => `; another chat here started ${owed.CHILD(n)} for it, and if that session has it: node "[^"]+" ${BY_HAND(9, 'g1-9-a', owed.CHILD(n))}`;
 
 test('after a takeover, an assignment another chat here started is named with that chat', t => {
   assert.match(takenOver(t, [[OTHER_CHAT, 4]]), new RegExp(`${OWED_START}${elsewhere(4)}\\n`));
@@ -284,10 +289,59 @@ test('after a takeover, an assignment another chat here started is named with th
 // Each place in this change that lets something through, passes over it or says it is done, with inputs that meet its
 // condition as written and must still be stopped or named. Each input gives [what was said, what the record holds, the
 // words wanted].
-const NONE = 'none yet: a start of it from this chat records itself';
+const NONE = `none yet. Start it from this chat, or name the chat that has it with --host: gate-session --issue 5 --assignment g1-5-a --host claude-code --host-session <session_id>`;
+// What an order says where another chat here started the assignment: that session's own command, before any new start.
+const ELSEWHERE = n => new RegExp(`^none yet; another chat here started ${chat(n)} for it, and if that session has it: ${BY_HAND(5, 'g1-5-a', chat(n))}\\. Else start it from this chat, or name the chat that has it with --host: `);
+const CLOSED = 'closed: no session is recorded for g1-5-a any more. Give the work a new assignment';
+const OVER = /Assignment g1-5-a is closed or over on this computer's record, so nothing records this session for it: give the work a new assignment, and name that chat on it \(--host claude-code --host-session local_/;
 const NOT = /^NOT recorded: .*Record it: gate-session --issue 5 --assignment g1-5-a --host claude-code --host-session <session_id>$/;
 const ID = 'g1-5-a';
+// A start whose chat opens in a place of its own: what the hook says must not promise it to an order given here, and an
+// order given here must not take its session.
+const OTHER = 'acme/other';
+const UNREAD = /does NOT record itself \(it opened in a folder whose programme this computer cannot read\).*gate-session --issue <n> --assignment g1-5-a --host claude-code --host-session local_/;
+const heldFor = (fx, repository) => new (gateStarts().StartNotes)(repository, { attentionDir: fx.world.attentionDir }).of('start', ID).length;
+function elsewhereStart(fx, call, options = {}) {
+  const note = fx.start(ID, chat(1), { call, ...options });
+  assert.equal(heldFor(fx, REPOSITORY), 0, 'kept under this chat\'s repository');
+  assert.equal(fx.assign(5, ID), NONE);
+  return note;
+}
+const inOther = (fx, root, cwd = root) => {
+  const note = elsewhereStart(fx, { cwd });
+  assert.equal(heldFor(fx, OTHER), 1, 'not kept under the repository it opened in');
+  const at = root.split(path.sep).join('/');
+  assert.ok(note.includes(`--assignment ${ID} --repo-root "${at}"`), note);
+  return [note, null, /that assign records this session too/];
+};
 const BREAKS = {
+  'a line that says how an order gets its session (after, knownStarts)': {
+    'plain: given by message, so no start will come': fx => [fx.assign(5, ID), null, NONE],
+    'two chats elsewhere started it: both are named': fx => { for (const n of [1, 2]) fx.start(ID, chat(n), { by: OTHER_CHAT }); const word = fx.assign(5, ID); return [[1, 2].filter(n => word.includes(BY_HAND(5, ID, chat(n)))).join(), null, '1,2']; },
+    'the other chat\'s start was archived': fx => { fx.start(ID, chat(1), { by: OTHER_CHAT }); fx.archive(chat(1)); return [fx.assign(5, ID), null, NONE]; },
+    'the other chat\'s start has been recorded for another task since': fx => { fx.start(ID, chat(1), { by: OTHER_CHAT }); fx.world.gate(6, 'G1', 'g1-6-a'); fx.world.ok(BY_HAND(6, 'g1-6-a', chat(1))); return [fx.assign(5, ID), null, /started local_\S+ for it \(recorded for g1-6-a on #6 since\), and if that session has it/]; },
+    'the order given again after the other chat\'s start': fx => { fx.assign(5, ID); fx.start(ID, chat(1), { by: OTHER_CHAT }); return [fx.assign(5, ID), null, ELSEWHERE(1)]; },
+    'reopen says it too': fx => { fx.world.gate(5, 'G0', 'g0-5'); fx.world.ok(`return --issue 5 --consume ${fx.world.back(5, 'g0-5', 'a'.repeat(40))} --verdict ACCEPT`); fx.start(ID, chat(1), { by: OTHER_CHAT }); return [fx.assign(5, ID, { command: `reopen --issue 5 --role G1 --assignment ${ID} --queue-skip INT-TEST-1` }), null, ELSEWHERE(1)]; },
+    'outside the app, another chat\'s start is still named': fx => { fx.start(ID, chat(1)); return [fx.assign(5, ID, { by: '' }), null, new RegExp(`^none yet; another chat here started ${chat(1)} for it, and if that session has it: ${BY_HAND(5, ID, chat(1))}$`)]; },
+    'outside the app, the notes cannot be read': fx => { fx.start(ID, chat(1)); fx.spoil('start'); return [fx.assign(5, ID, { by: '' }), null, 'none yet; the notes of its starts on this computer could not be read, so a chat may have it already']; },
+    'the same order again on a closed record': fx => { fx.assign(5, ID); fx.world.ok(`gate-session --issue 5 --assignment ${ID} --closed`); return [fx.assign(5, ID), null, CLOSED]; },
+    'the same order again on a closed record that holds a session': fx => { fx.start(ID, chat(1)); fx.assign(5, ID); fx.world.ok(`gate-session --issue 5 --assignment ${ID} --closed`); return [fx.assign(5, ID), chat(1), `recorded: ${chat(1)}, and closed`]; },
+    'a second start behind a closed record: no command that would be refused': fx => { fx.start(ID, chat(1)); fx.assign(5, ID); fx.world.ok(`gate-session --issue 5 --assignment ${ID} --closed`); fx.archive(chat(1)); fx.start(ID, chat(2)); return [fx.assign(5, ID), chat(1), new RegExp(`^recorded: ${chat(1)}, and closed; NOT recorded: ${chat(2)}, which this chat started for it too\\. The record is closed, so give that chat's work a new assignment$`)]; },
+  },
+  'a start whose chat opens in a place of its own (recordStart, programmeOf)': {
+    'plain: another repository': fx => inOther(fx, checkout(OTHER)),
+    'a subfolder of another repository': fx => { const root = checkout(OTHER); const cwd = path.join(root, 'src', 'app'); fs.mkdirSync(cwd, { recursive: true }); return inOther(fx, root, cwd); },
+    'a worktree of another repository': fx => { const root = checkout(OTHER); fs.rmdirSync(path.join(root, '.git')); fs.writeFileSync(path.join(root, '.git'), 'gitdir: /elsewhere/.git/worktrees/x\n'); return inOther(fx, root); },
+    'a folder with no repository': fx => [elsewhereStart(fx, { cwd: tmp() }), null, UNREAD],
+    'a folder that is not here': fx => [elsewhereStart(fx, { cwd: path.join(tmp(), 'gone') }), null, UNREAD],
+    'on another computer, at a path this one has too': fx => [elsewhereStart(fx, { target: 'ssh', host: 'devbox', cwd: fx.root }), null, UNREAD],
+    'on another computer, with no folder named': fx => [elsewhereStart(fx, { target: 'ssh', host: 'devbox' }), null, UNREAD],
+    'in a saved environment': fx => [elsewhereStart(fx, { preset: 'staging' }), null, UNREAD],
+    'governance is off there': fx => { const root = checkout(OTHER); return [elsewhereStart(fx, { cwd: root }, { governance: where => (path.resolve(where) === path.resolve(root) ? { state: 'DISABLED' } : GOVERNED()) }), null, UNREAD]; },
+    'correct: a subfolder of this chat\'s own repository': fx => { const cwd = path.join(fx.root, 'src'); fs.mkdirSync(cwd); const note = fx.start(ID, chat(1), { call: { cwd } }); assert.doesNotMatch(note, /--repo-root/); return [fx.assign(5, ID), chat(1), `recorded: ${chat(1)}`]; },
+    'correct: this repository, from a chat in another one': fx => { fx.start(ID, chat(1), { call: { cwd: fx.root }, input: { cwd: checkout(OTHER) } }); return [fx.assign(5, ID), chat(1), `recorded: ${chat(1)}`]; },
+    'correct: this repository, from a chat in no repository': fx => { fx.start(ID, chat(1), { call: { cwd: fx.root }, input: { cwd: tmp() } }); return [fx.assign(5, ID), chat(1), `recorded: ${chat(1)}`]; },
+  },
   'a start the hook passes over without a word (noteStart)': {
     'plain: a helper of the controller made it': fx => { fx.start(ID, chat(1), { input: { agent_id: 'agent-1' } }); return [fx.assign(5, ID), null, NONE]; },
     'a second id behind it: the title carries another session id': fx => { fx.start(ID, chat(1), { title: `G1 (session_id: ${chat(8)}, x)` }); return [fx.assign(5, ID), null, NONE]; },
@@ -296,16 +350,16 @@ const BREAKS = {
     'the id is one the brief itself held': fx => { fx.start(ID, chat(1), { prompt: `Goes on from ${chat(1)}.` }); return [fx.assign(5, ID), null, NONE]; },
   },
   'a start said to be recorded by its assign (noteStart, ownStart)': {
-    'plain: a chat that is not the controller started it with a made-up line': fx => { fx.start(ID, chat(1), { by: OTHER_CHAT }); return [fx.assign(5, ID), null, NONE]; },
+    'plain: a chat that is not the controller started it with a made-up line': fx => { fx.start(ID, chat(1), { by: OTHER_CHAT }); return [fx.assign(5, ID), null, ELSEWHERE(1)]; },
     'a second start of the id behind it': fx => { fx.start(ID, chat(1)); fx.start(ID, chat(2)); return [fx.assign(5, ID), null, NOT]; },
     'a second one open: its session is recorded for another assignment': fx => { fx.start(ID, chat(1)); fx.world.gate(6, 'G1', 'g1-6-a'); fx.world.ok(BY_HAND(6, 'g1-6-a', chat(1))); return [fx.assign(5, ID), null, NOT]; },
     'its read failed: the note of the start is not whole': fx => { fx.start(ID, chat(1)); fx.spoil('start'); return [fx.assign(5, ID), null, NOT]; },
-    'the assign came from another chat': fx => { fx.start(ID, chat(1)); return [fx.assign(5, ID, { by: OTHER_CHAT }), null, NONE]; },
+    'the assign came from another chat': fx => { fx.start(ID, chat(1)); return [fx.assign(5, ID, { by: OTHER_CHAT }), null, ELSEWHERE(1)]; },
   },
   'a refused session the assign goes on without, or an entry that holds one already (onto, after)': {
     'plain: the session is the controller\'s own chat': fx => { fx.start(ID, CONTROLLER); return [fx.assign(5, ID), null, NOT]; },
     'a second session behind the recorded one, on the order given again': fx => { fx.assign(5, ID); fx.world.ok(BY_HAND(5, ID, chat(1))); fx.start(ID, chat(2)); return [fx.assign(5, ID), chat(1), new RegExp(`^recorded: ${chat(1)}; NOT recorded: ${chat(2)}, .*--host-session ${chat(2)} --replace --reason <why>$`)]; },
-    'a second one open: the record was closed': fx => { fx.assign(5, ID); fx.world.ok(`gate-session --issue 5 --assignment ${ID} --closed`); fx.start(ID, chat(1)); return [fx.assign(5, ID), null, NOT]; },
+    'a second one open: the record was closed': fx => { fx.assign(5, ID); fx.world.ok(`gate-session --issue 5 --assignment ${ID} --closed`); fx.start(ID, chat(1)); return [fx.assign(5, ID), null, CLOSED]; },
     'its read failed: this computer\'s records cannot be read': fx => { fx.start(ID, chat(1)); fs.writeFileSync(path.join(fx.world.attentionDir, 'acme--app.gates'), 'x'); return [fx.assign(5, ID), null, NOT]; },
   },
   'an archived chat counts as no start (ownStart)': {
@@ -315,7 +369,7 @@ const BREAKS = {
     'its read failed: one of two files is not whole': fx => { fx.start(ID, chat(1)); fx.start(ID, chat(2)); fx.appFile(chat(1), '{"isArchived": tr'); return [fx.assign(5, ID), null, NOT]; },
   },
   'a start of an assignment closed or recorded already (noteStart, no background write)': {
-    'plain: the assignment was interrupted': fx => { fx.assign(5, ID); fx.world.ok('interrupt --issue 5', '--reason', 'stop'); const note = fx.start(ID, chat(1)); assert.equal(fx.settle(), 0); return [note, null, /has not run yet, run it now/]; },
+    'plain: the assignment was interrupted': fx => { fx.assign(5, ID); fx.world.ok('interrupt --issue 5', '--reason', 'stop'); const note = fx.start(ID, chat(1)); assert.equal(fx.settle(), 0); return [note, null, OVER]; },
     'a second start behind the recorded one': fx => { fx.assign(5, ID); fx.start(ID, chat(1)); fx.settle(); return [fx.start(ID, chat(2)), chat(1), /does NOT record itself \(this chat started 2 sessions for g1-5-a/]; },
     'a second one open: another chat gave the assignment': fx => { fx.assign(5, ID, { by: OTHER_CHAT }); return [fx.start(ID, chat(1)), null, /does NOT record itself \(no assign of it by this chat is noted on this computer\)/]; },
     'its read failed: the assign\'s note is not whole': fx => { fx.assign(5, ID); fx.spoil('given'); return [fx.start(ID, chat(1)), null, /does NOT record itself \(a note of its start or assign on this computer could not be read\).*gate-session --issue <n> --assignment g1-5-a --host claude-code --host-session local_/]; },
@@ -335,12 +389,25 @@ for (const [place, inputs] of Object.entries(BREAKS)) {
 const WRITE = { assignment: 'g1-9-a', session: owed.CHILD(1), pid: process.pid, ago: 60000 };
 // A process that is over.
 const dead = () => spawnSync(process.execPath, ['-e', '0'], { windowsHide: true }).pid;
+// Launches that open in another repository, with this one's record of the same id: `there` is what is kept for that one.
+function awayEnd(t, { place, there = null, given = ['g1-9-a'] }) {
+  return turnEnd(t, { launches: [[1, { ...A, place }]], given, other: there });
+}
 const TURN_ENDS = {
-  'a start by another chat left out of the line that names its assignment (startsElsewhere)': {
+  'a start that opened elsewhere, against this repository\'s record of the same id (placeOf)': {
+    'plain: the other repository\'s assignment is the one named': t => { const root = checkout(OTHER); return [awayEnd(t, { place: { cwd: root }, there: { issue: 3, assignment: 'g1-9-a', host: null } }).record, new RegExp(`session_id ${owed.CHILD(1)}: run node "[^"]+" ${BY_HAND(3, 'g1-9-a', owed.CHILD(1))} --repo-root "${root.split(path.sep).join('/')}"`)]; },
+    'recorded there: nothing is owed for it, and this one\'s assignment stays listed': t => { const { record, unlaunched } = awayEnd(t, { place: { cwd: checkout(OTHER) }, there: { issue: 3, assignment: 'g1-9-a', host: 'claude-code', session: owed.CHILD(1) } }); assert.equal(record, ''); return [unlaunched, /#9 assignment g1-9-a: assigned 2 h ago, no launch recorded here/]; },
+    'a folder this computer cannot read: no command for this repository': t => { const { record } = awayEnd(t, { place: { target: 'ssh', host: 'devbox' } }); assert.doesNotMatch(record, /--issue 9/); return [record, /: it opened in a folder whose programme this computer cannot read, so take the task and assignment from its brief/]; },
+    'correct: a subfolder of this repository is this repository': t => [awayEnd(t, { place: 'src' }).record, owesHand(1)],
+  },
+  'a start whose assignment is over (owedStart)': {
+    'plain: closed with no session: no command that would be refused': t => [turnEnd(t, { launches: [[1, A]], record: { issue: 9, assignment: 'g1-9-a', closed: true } }).record, new RegExp(`session_id ${owed.CHILD(1)}: its assignment g1-9-a is closed or over, so nothing records it`)],
+  },
+  'a start by another chat left out of the line that names its assignment (knownStarts)': {
     'plain: this chat\'s own start, archived since, is no other chat\'s': t => [takenOver(t, [[owed.SELF, 4]], { archived: [4] }), new RegExp(`${OWED_START}\\n`)],
     'a live one behind an archived one': t => [takenOver(t, [[OTHER_CHAT, 4], [OTHER_CHAT, 5]], { archived: [4] }), new RegExp(`${OWED_START}${elsewhere(5)}\\n`)],
-    'two live ones are both named': t => [[...takenOver(t, [[OTHER_CHAT, 4], [OTHER_CHAT, 5]]).matchAll(/another chat here started it/g)].join(' '), /^another chat here started it another chat here started it$/],
-    'its read failed: the assignment itself stays listed': t => [takenOver(t, [[OTHER_CHAT, 4]], { spoil: true }), new RegExp(`${OWED_START}\\n`)],
+    'two live ones are both named': t => [[...takenOver(t, [[OTHER_CHAT, 4], [OTHER_CHAT, 5]]).matchAll(/another chat here started/g)].join(' '), /^another chat here started another chat here started$/],
+    'its read failed: the assignment itself stays listed': t => [takenOver(t, [[OTHER_CHAT, 4]], { spoil: true }), new RegExp(`${OWED_START}; the notes of its starts on this computer could not be read, so a chat may have it already\\n`)],
   },
   'a start whose background write is at work is not listed (owedStart)': {
     'plain: the write\'s process is over and nothing was recorded': t => [turnEnd(t, { launches: [[1, A]], given: ['g1-9-a'], write: { ...WRITE, pid: dead() } }).record, owesHand(1)],

@@ -221,10 +221,15 @@ function governedHere(cwd, governanceState) {
 
 // Records a started gate's own session, or says why it does not (programme-gate-starts.cjs noteStart, #2366 row 4), in a
 // repository whose governance is on; null where nothing here can be recorded. A cloud start names no session of this app.
+// The start belongs to the programme of the folder its chat opens in: `root` is that one's checkout where it is not this
+// chat's own, for the commands.
 function recordStart(input, { assignment, cloud }, { environment, governanceState, starts }) {
-  if (!assignment || cloud || !governedHere(input.cwd, governanceState)) return null;
-  const { boundRepository, governedRoot } = require('../../skills/github-program-reconciler/scripts/programme-refresh-trigger.cjs');
-  return require('../../skills/github-program-reconciler/scripts/programme-gate-starts.cjs').noteStart(input, { assignment, repository: boundRepository(governedRoot(input.cwd)), environment, deps: starts });
+  if (!assignment || cloud) return null;
+  const { programmeOf } = require('./toolkit-claude-gate-starts.cjs');
+  const [own, at] = [programmeOf(null, input.cwd, governanceState), programmeOf(input.tool_input, input.cwd, governanceState)];
+  if (!own && !at) return null;
+  const root = at && at.repository.toLowerCase() !== own?.repository.toLowerCase() ? at.root : null;
+  return { ...require('../../skills/github-program-reconciler/scripts/programme-gate-starts.cjs').noteStart(input, { assignment, repository: at?.repository ?? null, root, environment, deps: starts }), root };
 }
 
 // The next steps after a gate start or proposal card, or {}. `starts` is where the start notes are kept and how the
@@ -259,8 +264,9 @@ function postToolUse(input, { environment = process.env, registry, governanceSta
     }
     if (assignment && ['G0', 'G1', 'G2'].includes(gate)) {
       if (record?.said === 'writing') steps.push(`its session is being recorded in the background for assignment ${assignment}, so no gate-session is needed. Should that write not land, the turn-end check lists it with the command.`);
+      else if (record?.said === 'over') steps.push(`assignment ${assignment} is closed or over on this computer's record, so nothing records this session for it: give the work a new assignment, and name that chat on it (${record.args}).`);
       else {
-        steps.push(`it binds to assignment ${assignment}, and bind refuses until that assignment is recorded: if \`${programmeCommand(`assign --issue <n> --role ${gate} --assignment ${assignment}`)}\` has not run yet, run it now${record?.said === 'noted' ? '; that assign records this session too, so no gate-session is needed' : ''}.`);
+        steps.push(`it binds to assignment ${assignment}, and bind refuses until that assignment is recorded: if \`${programmeCommand(`assign --issue <n> --role ${gate} --assignment ${assignment}${record?.root ? ` --repo-root "${record.root}"` : ''}`)}\` has not run yet, run it now${record?.said === 'noted' ? ` from this chat; that assign records this session too, so no gate-session is needed. If it ran where this computer does not see it, run \`${programmeCommand(record.args)}\`` : ''}.`);
         if (record?.said === 'by-hand') steps.push(`its session does NOT record itself (${record.why}): with the assignment recorded, and if this is the session that has it, run \`${programmeCommand(record.args)}\`.`);
       }
     }
