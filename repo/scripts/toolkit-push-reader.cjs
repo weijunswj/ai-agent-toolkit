@@ -430,7 +430,7 @@ class PushReader {
   // One simple command: { words, documents, assigns }, its redirections read and dropped.
   simple() {
     // `mayFail`: it opens a file, and a command whose redirection fails does not run.
-    const command = { words: [], documents: 0, assigns: null, settings: 0, names: new Set(), mayFail: false };
+    const command = { words: [], opened: [], documents: 0, assigns: null, settings: 0, names: new Set(), mayFail: false };
     let redirected = false;
     const assigned = this.powershell && this.match(/\$(env:)?([A-Za-z_]\w*)[ \t]*=(?!=)[ \t]*/iy);
     if (assigned) {
@@ -489,6 +489,7 @@ class PushReader {
     const file = this.word(command);
     if (file.known ? file.text === '/dev/null' : this.powershell && /^\$null$/i.test(file.source)) return;
     command.mayFail = true;
+    command.opened.push(file);
     // PowerShell can write a variable as if it were a file.
     if (this.powershell && POWERSHELL_SETS.test(file.text)) refuse('a PowerShell command that writes a variable');
     if (this.powershell && !file.known) this.forget();
@@ -954,7 +955,8 @@ function readPushes(command, { folder, confirmed = true, shell = null } = {}) {
 // Every command of a line, for a check that asks what the line only reads or where it moves
 // (toolkit-plain-reads.cjs): one list for each shell that may run it, or null when the line is not wholly
 // inside the stated set in every one of them. A command is as simple() and word() give it, with `piped`
-// for one of several in a pipeline and `to`, its first argument as a folder, null when that is not certain.
+// for one of several in a pipeline, `opened`, the files its redirections name, and `to`, its first argument as
+// a folder, null when that is not certain.
 function readCommands(command, { folder, shell = null } = {}) {
   const shells = shell === 'posix' ? [false] : shell === 'powershell' ? [true] : [false, true];
   try {

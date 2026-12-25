@@ -311,7 +311,7 @@ function stateWords(text) { return namesState(text) || (String(text).includes('^
 function namesState(text) { return STATE_WORDS.test(text) || (/\.ai-agent-toolkit\b/i.test(text) && /\buser-state\b/i.test(text)); }
 const withoutCarets = text => String(text).replace(/\^/g, '');
 
-const STATE_FOLDER_MESSAGE = 'this command runs in Toolkit\'s own folder or its user-state folder (or may end up there) and could reach Toolkit\'s user-state files (merge approvals, GitHub observations and pending proposals), which only Toolkit itself reads and changes. Every folder the command may be in is judged, its starting folder included, and a folder it does not spell out (`cd -`, `~-`, a variable or a wildcard) counts as Toolkit\'s own, and so does a move it does not follow (a move word behind a prefix such as `X=1`, `!` or `if`, a CDPATH, HOME or OLDPWD setting, an alias set in the command, a shell such as `bash -ce` or `| bash` whose script it cannot find) where the command starts in or names Toolkit\'s folder. In Toolkit\'s own folder only listing, reading, changing folder, read-only git (no `git diff` with paths) and running a script file with node are allowed, with no wildcards, variables, substitutions, quotes, escapes, redirections or `..`; in its managed checkout, a line of only plain readers (ls, cat, head, grep, `sed -n 1,9p`, `git log`) may use a wildcard in a file name; deeper in it, no wildcards, variables or substitutions, no path back up to it and no code the shell runs in itself from a file (`source`, `.`, a PowerShell script); from a start in it, a folder the command reaches outside it is judged the same way, every path word read, and one that holds Toolkit\'s folder as Toolkit\'s own; nothing runs in the user-state folder. Never act as the user.';
+const STATE_FOLDER_MESSAGE = 'this command runs in Toolkit\'s own folder or its user-state folder (or may end up there) and could reach Toolkit\'s user-state files (merge approvals, GitHub observations and pending proposals), which only Toolkit itself reads and changes. Every folder the command may be in is judged, its starting folder included, and a folder it does not spell out (`cd -`, `~-`, a variable or a wildcard) counts as Toolkit\'s own, and so does a move it does not follow (a move word behind a prefix such as `X=1`, `!` or `if`, a CDPATH, HOME or OLDPWD setting, an alias set in the command, a shell such as `bash -ce` or `| bash` whose script it cannot find) where the command starts in or names Toolkit\'s folder. In Toolkit\'s own folder only listing, reading, changing folder, read-only git (no `git diff` with paths) and running a script file with node are allowed, with no wildcards, variables, substitutions, quotes, escapes, redirections or `..`; in its managed checkout, a Bash line of only plain readers (ls, cat, head, grep, `sed -n 1,9p`, `git log`) may use a wildcard in a file name; deeper in it, no wildcards, variables or substitutions, no path back up to it and no code the shell runs in itself from a file (`source`, `.`, a PowerShell script); from a start in it, a folder the command reaches outside it is judged the same way, every path word read, and one that holds Toolkit\'s folder as Toolkit\'s own; nothing runs in the user-state folder. Never act as the user.';
 // What may run with Toolkit's own folder (the one that holds user-state) as its working folder.
 const HOME_PROGRAMS = /^(?:ls|dir|gci|get-childitem|pwd|get-location|gl|echo|write-output|write-host|cat|type|get-content|gc|head|tail|test-path|stat|wc|cd|chdir|pushd|popd|set-location|sl|push-location|pop-location)$/i;
 const HOME_GIT = /^(?:status|log|diff|show|rev-parse|remote|branch|describe|ls-files)$/;
@@ -375,12 +375,12 @@ class ToolkitFolders {
     return !(left && !this.#reached(left.rest, left.folder, shell, true)) && this.#reached(text, cwd, shell) && !this.#spelledOut(text, cwd, shell) && !this.#onlyReads(text, cwd, shell);
   }
 
-  // Whether a command that starts outside Toolkit's folder spells out every folder it moves to (PlainReads), and
-  // cannot reach the user-state files from any of them, judged as strictly as after an exit from the checkout.
+  // Whether a bash command that starts outside Toolkit's folder spells out every folder it moves to (PlainReads), no
+  // word leads to Toolkit's folder from any of them, and it is judged as strictly as after an exit from the checkout.
   #spelledOut(text, cwd, shell) {
-    if (within(this.#realOf(cwd || process.cwd()), this.#home)) return false;
-    const targets = PlainReads.moves(text, cwd, shell);
-    return Boolean(targets?.length) && !this.#reached(text, cwd, shell, true, targets);
+    const start = this.#realOf(cwd || process.cwd());
+    const targets = within(start, this.#home) ? null : PlainReads.moves(text, cwd, shell);
+    return Boolean(targets?.length) && !this.#reached(text, cwd, shell, true, targets) && this.#plain.keepsAway(text, cwd, shell, this.#folders(targets, start, false, false, true));
   }
 
   // Whether the command only reads Toolkit's managed checkout (PlainReads): judged in every folder it may be in.

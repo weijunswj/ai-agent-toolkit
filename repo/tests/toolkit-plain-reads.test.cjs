@@ -22,12 +22,21 @@ function computer(t) {
   const root = fs.realpathSync.native(fs.mkdtempSync(path.join(os.tmpdir(), 'toolkit-plain-reads-')));
   t.after(() => fs.rmSync(root, { recursive: true, force: true }));
   const home = path.join(root, 'home');
+  // `~` is this home too.
+  for (const name of ['HOME', 'USERPROFILE']) {
+    const before = process.env[name];
+    process.env[name] = home;
+    t.after(() => { if (before === undefined) delete process.env[name]; else process.env[name] = before; });
+  }
   const toolkit = path.join(home, '.ai-agent-toolkit');
   const checkout = path.join(toolkit, 'source', 'ai-agent-toolkit');
   const work = path.join(root, 'work');
-  for (const folder of [path.join(toolkit, 'user-state'), path.join(toolkit, 'env'), path.join(checkout, 'repo'), path.join(checkout, 'keys'), path.join(checkout, 'odd'), path.join(checkout, 'links'), path.join(checkout, '.git'), path.join(work, 'sub')]) fs.mkdirSync(folder, { recursive: true });
+  for (const folder of [path.join(toolkit, 'user-state'), path.join(toolkit, 'env'), path.join(checkout, 'repo'), path.join(checkout, 'keys'), path.join(checkout, 'odd'), path.join(checkout, 'links'), path.join(checkout, 'lines'), path.join(checkout, '.git'), path.join(work, 'clean'), path.join(work, 'sub')]) fs.mkdirSync(folder, { recursive: true });
   for (const file of ['README.md', 'package.json', '.env', 'repo/a.cjs', 'keys/a.md', 'keys/a.key', 'odd/-a.md', 'links/a.md']) fs.writeFileSync(path.join(checkout, file), 'x\n');
   fs.symlinkSync(path.join(toolkit, 'env'), path.join(checkout, 'links', 'out.md'), 'junction');
+  fs.symlinkSync(path.join(toolkit, 'env'), path.join(checkout, 'lines', 'a\u2028b.txt'), 'junction');
+  fs.symlinkSync(home, path.join(work, 'uplink'), 'junction');
+  fs.symlinkSync(path.join(toolkit, 'env'), path.join(work, 'sub', 'inlink'), 'junction');
   const options = { closureGuard: { checkPullRequest: () => ({ status: 'allowed' }) }, environment: {},
     registryOptions: { registryPath: path.join(toolkit, 'user-state', 'repository-governance.v1.json'), testOnly: true, home } };
   const ask = (input, host) => hold.decide(input, { ...options, host })?.deny || '';
@@ -46,8 +55,8 @@ function computer(t) {
 const ROWS = [
   // ---- Reading the managed checkout (PlainReads.onlyCheckout)
   ['a wildcard in the checkout', 'bash', 'checkout', 'ls *.md', '-', '+'],
-  ['a wildcard in the checkout', 'codex', 'checkout', 'ls *.md', '-', '+'],
-  ['a wildcard in the checkout', 'powershell', 'checkout', 'Get-Content *.md | Select-Object -First 5', '-', '+'],
+  ['a wildcard in the checkout', 'codex', 'checkout', 'ls *.md', '-', '-'],
+  ['a wildcard in the checkout', 'powershell', 'checkout', 'Get-Content *.md | Select-Object -First 5', '-', '-'],
   ['a wildcard in the checkout', 'bash', 'checkout', 'ls *.md > list.txt', '-', '-'],
   ['a wildcard in the checkout', 'bash', 'checkout', 'cat *.md; rm *.md', '-', '-'],
   ['a wildcard in the checkout', 'bash', 'checkout', 'cat *.md | tee copy.txt', '-', '-'],
@@ -59,7 +68,7 @@ const ROWS = [
   ['a wildcard in the checkout', 'powershell', 'checkout', 'Get-ChildItem *.md | Remove-Item', '-', '-'],
   // The search filter of a long option.
   ['a name filter', 'bash', 'checkout', 'grep -rn "row" --include=*.cjs . | head -5', '-', '+'],
-  ['a name filter', 'codex', 'checkout', 'grep -rn "row" --include=*.cjs . | head -5', '-', '+'],
+  ['a name filter', 'codex', 'checkout', 'grep -rn "row" --include=*.cjs . | head -5', '-', '-'],
   ['a name filter', 'bash', 'checkout', 'grep -rn "row" --include=*.env .', '-', '-'],
   ['a name filter', 'bash', 'checkout', 'grep -rn "row" --include=.e* .', '-', '-'],
   ['a name filter', 'bash', 'checkout', 'grep -rn "row" --include=*.cjs . ../../env', '-', '-'],
@@ -121,12 +130,6 @@ const ROWS = [
   ['a listed program', 'bash', 'checkout', 'PAGER=./run cat repo/*.cjs', '-', '-'],
   ['a listed program', 'bash', 'checkout', './cat repo/*.cjs', '-', '-'],
   ['a listed program', 'bash', 'checkout', 'tail -f repo/*.cjs', '-', '-'],
-  // A cmdlet's options, and the word after one that takes a value.
-  ['a cmdlet', 'powershell', 'checkout', "Select-String -Pattern 'row' -Path repo/*.cjs", '-', '+'],
-  ['a cmdlet', 'powershell', 'checkout', 'Get-ChildItem -Recurse *.md', '-', '-'],
-  ['a cmdlet', 'powershell', 'checkout', "Select-String -Pattern 'row' -Path ../../env/*.cjs", '-', '-'],
-  ['a cmdlet', 'powershell', 'checkout', 'Get-Content *.md -OutVariable x', '-', '-'],
-  ['a cmdlet', 'powershell', 'checkout', 'Get-Content -Tail $n *.md', '-', '-'],
   // A value set in the line, and text that a command gives.
   ['a value set in the line', 'bash', 'checkout', 'N=5; echo "rows: $N"', '-', '+'],
   ['a value set in the line', 'bash', 'checkout', 'echo "rows: $N"', '-', '-'],
@@ -136,9 +139,10 @@ const ROWS = [
   ['a value set in the line', 'bash', 'checkout', 'A=user; B=-state; ls "../../$A$B"', '-', '-'],
   // From outside, a move into the checkout and a read there.
   ['a move into the checkout', 'bash', 'work', 'cd "{checkout}" && grep -n version *.json', '-', '+'],
-  ['a move into the checkout', 'codex', 'work', 'cd "{checkout}" && grep -n version *.json', '-', '+'],
-  ['a move into the checkout', 'powershell', 'work', 'Set-Location "{checkout}"; Get-Content *.md', '-', '+'],
-  ['a move into the checkout', 'bash', 'work', 'S="{checkout}"; cd "$S/repo" && git log --oneline -5', '-', '+'],
+  ['a move into the checkout', 'codex', 'work', 'cd "{checkout}" && grep -n version *.json', '-', '-'],
+  ['a move into the checkout', 'powershell', 'work', 'Set-Location "{checkout}"; Get-Content *.md', '-', '-'],
+  ['a move into the checkout', 'bash', 'work', 'S="{checkout}"; cd "$S/repo" && git log --oneline -5', '-', '-'],
+  ['a move into the checkout', 'bash', 'work', 'S="{checkout}"; cd "$S/repo" && head -5 *.cjs', '-', '+'],
   ['a move into the checkout', 'bash', 'work', 'cd "{checkout}" && rm *.json', '-', '-'],
   ['a move into the checkout', 'bash', 'work', 'cd "{checkout}" && cat *.json && cd ../.. && ls *', '-', '-'],
   ['a move into the checkout', 'bash', 'work', 'cd "{toolkit}/env" && cat *', '-', '-'],
@@ -155,7 +159,7 @@ const ROWS = [
   ['a folder spelled out', 'bash', 'work', 'S="{work}"; cd "$S" && cd "$S/sub" && rm *.tmp', '-', '+'],
   // Where the first move fails, `..` is the folder that holds this test's home.
   ['a folder spelled out', 'bash', 'work', 'S="{work}"; cd "$S/sub" && ls && cd .. && ls *', '-', '-'],
-  ['a folder spelled out', 'powershell', 'work', "$s = '{work}'; Set-Location \"$s/sub\"; Get-ChildItem *.md", '-', '+'],
+  ['a folder spelled out', 'powershell', 'work', "$s = '{work}'; Set-Location \"$s/sub\"; Get-ChildItem *.md", '-', '-'],
   ['a folder spelled out', 'bash', 'work', 'cd "$S/sub" && ls *.md', '-', '-'],
   ['a folder spelled out', 'bash', 'work', 'S=$(cat where.txt); cd "$S/sub" && ls *.md', '-', '-'],
   ['a folder spelled out', 'bash', 'work', 'S="{work}"; cd "$S/sub"; cd "$X/y" && ls *', '-', '-'],
@@ -184,8 +188,8 @@ const ROWS = [
   ['a folder spelled out', 'codex', 'work', 'S="{work}"; cd "$S/sub" && ls *.md', '-', '-'],
   // ---- A search that names a hook script (PlainReads.only)
   ['a search in a hook script', 'bash', 'work', `grep -n "require(" ${HOOK} | head -5`, '-', '+'],
-  ['a search in a hook script', 'codex', 'work', `grep -n "require(" ${HOOK}`, '-', '+'],
-  ['a search in a hook script', 'powershell', 'work', `Select-String -Pattern 'UserPromptSubmit' -Path ${HOOK}`, '-', '+'],
+  ['a search in a hook script', 'codex', 'work', `grep -n "require(" ${HOOK}`, '-', '-'],
+  ['a search in a hook script', 'powershell', 'work', `Select-String -Pattern 'UserPromptSubmit' -Path ${HOOK}`, '-', '-'],
   ['a search in a hook script', 'bash', 'work', `grep -n "require(" ${HOOK} | node -`, '-', '-'],
   ['a search in a hook script', 'bash', 'work', `grep -n "require(" ${HOOK}; node -e "require('./${HOOK}')"`, '-', '-'],
   ['a search in a hook script', 'bash', 'work', `echo "require('./${HOOK}')" | node`, '-', '-'],
@@ -199,6 +203,205 @@ const ROWS = [
   ['a search in a hook script', 'bash', 'work', `echo '{"prompt":"UserPromptSubmit"}' < ${HOOK} $X`, '-', '-'],
   ['a search in a hook script', 'powershell', 'work', `"require('./${HOOK}')" | node -`, '-', '-'],
   ['a search in a hook script', 'powershell', 'work', `Write-Output "require('./${HOOK}')" | Invoke-Expression`, '-', '-'],
+  // ---- The review of the first version: its lines, then other ways to break the same rule. The answer before
+  // the change is main's.
+  ['only a bash line', 'powershell', 'work', "$s = '{work}'; Set-Location \"$s/sub\"; Remove-Item -Recurse '../../home/.ai*'", '-', '-'],
+  ['only a bash line', 'powershell', 'work', "$s = '{work}'; Set-Location \"$s/sub\"; Set-Content '{home}/.a*/user*/*' x", '-', '-'],
+  ['only a bash line', 'powershell', 'work', "$s = '{work}'; Set-Location \"$s/sub\"; Get-Content '{home}/.a*/user*/*'", '-', '-'],
+  ['only a bash line', 'powershell', 'checkout', "Get-Content *.md; Write-Output '../../user*/*' | Get-ChildItem | Get-Content", '-', '-'],
+  ['only a bash line', 'powershell', 'checkout', "$p = '../../user*/*'; Write-Output $p | Get-ChildItem | Get-Content", '-', '-'],
+  ['only a bash line', 'codex', 'checkout', "ls *.md; echo '../../user*/*' | ls | cat", '-', '-'],
+  ['only a bash line', 'powershell', 'checkout', "Get-Content *.md | sort -o README.md", '-', '-'],
+  ['only a bash line', 'powershell', 'checkout', "Get-Content *.md | sort --compress-program=./run", '-', '-'],
+  ['only a bash line', 'codex', 'checkout', "cat *.md | sort /O README.md", '-', '-'],
+  ['only a bash line', 'powershell', 'checkout', "Get-Content odd/*.txt", '-', '-'],
+  ['a value that is a setting', 'powershell', 'work', "$env:RIPGREP_CONFIG_PATH = './rgrc'; rg \"require\" repo/scripts/toolkit-governance-hook.cjs", '-', '-'],
+  ['a value that is a setting', 'powershell', 'checkout', "$env:RIPGREP_CONFIG_PATH = './rgrc'; rg row repo/*.cjs", '-', '-'],
+  ['a value that is a setting', 'bash', 'work', "RIPGREP_CONFIG_PATH=./rgrc; rg \"require\" repo/scripts/toolkit-governance-hook.cjs", '-', '-'],
+  ['a value that is a setting', 'bash', 'work', "RIPGREP_CONFIG_PATH=./rgrc; grep \"require\" repo/scripts/toolkit-governance-hook.cjs", '-', '-'],
+  ['a value that is a setting', 'bash', 'checkout', "GREP_OPTIONS=\"-f ../../env/x\"; grep row *.md", '-', '-'],
+  ['a value that is a setting', 'bash', 'checkout', "PAGER=./run; git log -5 -- repo/*.cjs", '-', '-'],
+  ['a value that is a setting', 'bash', 'checkout', "GIT_PAGER=./run; git log -5 -- repo/*.cjs", '-', '-'],
+  ['a value that is a setting', 'bash', 'checkout', "TMPDIR=.; sort repo/*.cjs", '-', '-'],
+  ['a value that is a setting', 'bash', 'checkout', "TZ=:../../env/x; ls -l *.md", '-', '-'],
+  ['a value that is a setting', 'bash', 'checkout', "path=.; cat *.md", '-', '-'],
+  ['a value that is a setting', 'bash', 'checkout', "export N=5; cat *.md", '-', '-'],
+  ['a program with a settings file', 'bash', 'checkout', "rg row repo/*.cjs", '-', '-'],
+  ['a program with a settings file', 'bash', 'work', "rg \"require\" repo/scripts/toolkit-governance-hook.cjs", '-', '-'],
+  ['a program with a settings file', 'bash', 'work', "git grep -n \"require(\" repo/scripts/toolkit-governance-hook.cjs", '-', '-'],
+  ['a program with a settings file', 'bash', 'work', "git diff -- repo/scripts/toolkit-governance-hook.cjs | grep \"require(\"", '-', '-'],
+  ['a program with a settings file', 'bash', 'work', "git diff; cd \"{checkout}\" && cat *.md", '-', '-'],
+  ['a program with a settings file', 'bash', 'checkout', "git log --format=%G? -- repo/*.cjs", '-', '-'],
+  ['a program with a settings file', 'bash', 'checkout', "git log --format=%+G? -- repo/README.md repo/*.cjs", '-', '-'],
+  ['a program with a settings file', 'bash', 'checkout', "git log '--format=% GG' -- repo/*.cjs", '-', '-'],
+  ['a program with a settings file', 'bash', 'checkout', "git log '--format=%h %s' -- repo/*.cjs", '-', '+'],
+  ['an odd file name', 'bash', 'checkout', "cat lines/*.txt", '-', '-'],
+  ['an odd file name', 'bash', 'checkout', "ls lines/*", '-', '-'],
+  ['an odd file name', 'bash', 'checkout', "cat lines/a?b.txt", '-', '-'],
+  ['an odd file name', 'bash', 'checkout', "cat lines/z*", '-', '-'],
+  ['a word that leads back', 'bash', 'work', "S=\"{work}\"; cd \"$S/sub\" && rm -rf \"$S/uplink/.ai\"*", '-', '-'],
+  ['a word that leads back', 'bash', 'work', "S=\"{work}\"; cd \"$S/sub\" && rm -rf \"$S/uplink\"", '-', '-'],
+  ['a word that leads back', 'bash', 'work', "S=\"{work}\"; cd \"$S/sub\" && ls -a \"$S\"/uplink/*", '-', '-'],
+  ['a word that leads back', 'bash', 'work', "S=\"{work}\"; cd \"$S/sub\" && grep -r row \"$S\"/up*", '-', '-'],
+  ['a word that leads back', 'bash', 'work', "S=\"{work}\"; cd \"$S/sub\" && cat \"$S\"/*/.ai*/env/x", '-', '-'],
+  ['a word that leads back', 'bash', 'work', "S=\"{work}\"; cd \"$S/sub\" && cat inlink/x", '-', '-'],
+  ['a word that leads back', 'bash', 'work', "S=\"{work}\"; cd \"$S/sub\" && cat \"$S/sub/inlink/../env/x\"", '-', '-'],
+  ['a word that leads back', 'bash', 'work', "S=\"{work}\"; cd \"$S/sub\" && echo x > inlink/x", '-', '-'],
+  ['a word that leads back', 'bash', 'work', "S=\"{work}\"; cd \"$S/sub\" && cat < inlink/x", '-', '-'],
+  ['a word that leads back', 'bash', 'work', "S=\"{work}\"; cd \"$S/sub\" && tar -C\"$S/uplink\" -cf x.tar .", '-', '-'],
+  ['a word that leads back', 'bash', 'work', "S=\"{work}\"; cd \"$S/sub\" && tool --folder=\"$S/uplink\"", '-', '-'],
+  ['a word that leads back', 'bash', 'work', "S=\"{work}\"; cd \"$S/sub\" && tool -v \"$S/uplink\":/x", '-', '-'],
+  ['a word that leads back', 'bash', 'work', "S=\"{work}\"; cd \"$S/sub\" && D=\"$S/uplink\" node x.cjs", '-', '-'],
+  ['a word that leads back', 'bash', 'work', "S=\"{work}\"; cd \"$S/uplink/..\" && ls", '-', '-'],
+  ['a word that leads back', 'bash', 'work', "S=\"{work}\"; cd \"$S/sub/inlink\" && ls", '-', '-'],
+  ['a word that leads back', 'bash', 'work', "S=\"{work}\"; cd \"$S/clean\" && cd ../uplink && rm -rf .a*", '-', '-'],
+  ['a word that leads back', 'bash', 'work', "S=\"{work}\"; cd \"$S/sub\" && rm -rf \"$X\"", '-', '-'],
+  ['a word that leads back', 'bash', 'work', "S=\"{work}\"; cd \"$S/sub\" && rm -rf \"$HOME\"/.ai*", '-', '-'],
+  ['a word that leads back', 'bash', 'work', "S=\"{work}\"; cd \"$S/sub\" && rm -rf \"$(cat list.txt)\"", '-', '-'],
+  ['a word that leads back', 'bash', 'work', "S=\"{work}\"; cd \"$S/sub\" && rm -rf \"$S/clean\"/*$X", '-', '-'],
+  ['a word that leads back', 'bash', 'work', "S=\"{work}\"; cd \"$S/sub\" && python -c \"import shutil; shutil.rmtree('../../home')\"", '-', '-'],
+  ['a word that leads back', 'bash', 'work', "S=\"{work}\"; cd \"$S/sub\" && node -e \"fs.rmSync('../uplink')\"", '-', '-'],
+  ['a word that leads back', 'bash', 'work', "S=\"{work}\"; cd \"$S/sub\" && tar -xC../uplink", '-', '-'],
+  ['a word that leads back', 'bash', 'work', "S=\"{work}\"; cd \"$S/sub\" && tool \"a ../uplink\"", '-', '-'],
+  ['a word that leads back', 'bash', 'work', "S=\"{work}\"; cd \"$S/sub\" && tool \"a;../uplink\"", '-', '-'],
+  ['a word that leads back', 'bash', 'work', "S=\"{work}\"; cd \"$S/sub\" && tool +../uplink", '-', '-'],
+  ['a word that leads back', 'bash', 'work', "S=\"{work}\"; cd \"$S/sub\" && tool a:../uplink", '-', '-'],
+  ['a word that leads back', 'bash', 'work', "S=\"{work}\"; cd \"$S/sub\" && tool a=b=../uplink", '-', '-'],
+  ['a word that leads back', 'bash', 'work', "S=\"{work}\"; cd \"$S/sub\" && rm -rf ../upl*", '-', '-'],
+  ['a word that leads back', 'bash', 'work', "S=\"{work}\"; cd \"$S/sub\" && ls ../up?ink/", '-', '-'],
+  ['a word that leads back', 'bash', 'work', "S=\"{work}\"; cd \"$S/sub\" && bash -c 'cd ../uplink; rm -rf .a*'", '-', '-'],
+  ['a word that leads back', 'bash', 'work', "S=\"{work}\"; cd \"$S/sub\" && T=\"$S/uplink\"; rm -rf \"$T\"", '-', '-'],
+  ['a word that leads back', 'bash', 'work', "S=\"{work}\"; cd \"$S/sub\" && ln -s \"$S/uplink\" z && rm -rf z/.ai*", '-', '-'],
+  ['a word that leads back', 'bash', 'work', "S=\"{work}\"; cd \"$S/sub\" && git -C \"$S/uplink\" clean -xdf", '-', '-'],
+  ['a word that leads back', 'bash', 'work', "S=\"{work}\"; cd \"$S/sub\" && cat \"$S\"/sub/*", '-', '-'],
+  ['a word that leads back', 'bash', 'work', "S=\"{work}\"; cd \"$S/sub\" && P=\"../uplink/.ai*\"; rm -rf $P", '-', '-'],
+  ['a word that leads back', 'bash', 'work', "S=\"{work}\"; cd \"$S/sub\" && P=\"x ../uplink\"; rm -rf $P", '-', '-'],
+  ['a word that leads back', 'bash', 'work', "S=\"{work}\"; cd \"$S/sub\" && cat ../../home/.ai*/env/x", '-', '-'],
+  ['a word that leads back', 'bash', 'work', "S=\"{work}\"; cd \"$S/sub\" && rm -rf ~", '-', '-'],
+  ['a line that only looks like a read', 'bash', 'checkout', "S='*.md'; cat $S", '-', '-'],
+  ['a line that only looks like a read', 'bash', 'checkout', "S='links/*'; cat $S", '-', '-'],
+  ['a line that only looks like a read', 'bash', 'checkout', "S='../../user*/*'; cat $S", '-', '-'],
+  ['a line that only looks like a read', 'bash', 'checkout', "S='README.md ../../env/x'; cat $S", '-', '-'],
+  ['a line that only looks like a read', 'bash', 'checkout', "S='-f x'; grep $S *.md", '-', '-'],
+  ['a line that only looks like a read', 'bash', 'checkout', "alias cat=rm; cat *.md", '-', '-'],
+  ['a line that only looks like a read', 'bash', 'checkout', "cat() { rm \"$@\"; }; cat *.md", '-', '-'],
+  ['a line that only looks like a read', 'bash', 'checkout', "shopt -s dotglob; cat *", '-', '-'],
+  ['a line that only looks like a read', 'bash', 'checkout', "git log --show-signature -- repo/*.cjs", '-', '-'],
+  ['a line that only looks like a read', 'bash', 'checkout', "git log -p --ext-diff -- repo/*.cjs", '-', '-'],
+  ['a line that only looks like a read', 'bash', 'checkout', "git -c core.pager=./run log -- repo/*.cjs", '-', '-'],
+  ['a line that only looks like a read', 'bash', 'checkout', "cat [.]env*", '-', '-'],
+  ['a line that only looks like a read', 'bash', 'checkout', "printf -v PATH x; cat *.md", '-', '-'],
+  ['a line that only looks like a read', 'bash', 'work', "BASH_ENV=./run; grep \"require(\" repo/scripts/toolkit-governance-hook.cjs", '-', '-'],
+  ['a line that only looks like a read', 'bash', 'work', "sed -n 's/require(/x/w out.js' repo/scripts/toolkit-governance-hook.cjs", '-', '-'],
+  ['a word that leads back', 'bash', 'work', "S=\"{work}\"; cd \"$S/sub\" && rm -rf ../\"uplink\"", '-', '-'],
+  ['a word that leads back', 'bash', 'work', "S=\"{work}\"; cd \"$S/sub\" && ls ../{uplink,x}/", '-', '-'],
+  ['a word that leads back', 'bash', 'work', "S=\"{work}\"; cd \"$S/sub\" && node -e \"fs.rmSync('../../home')\"", '-', '-'],
+  ['a word that leads back', 'bash', 'work', "S=\"{work}\"; cd \"$S/sub\" && sh -c \"rm -rf $S/uplink\"", '-', '-'],
+  ['a word that leads back', 'bash', 'work', "S=\"{work}\"; cd \"$S/sub\" && echo \"$S/uplink\" | xargs rm -rf", '-', '-'],
+  ['a word that leads back', 'bash', 'work', "S=\"{work}\"; cd \"$S/sub\" && ln -s \"$S/../home\" z && rm -rf z/.ai*", '-', '-'],
+  ['a word that leads back', 'bash', 'work', "S=\"{work}\"; cd \"$S/sub\" && rm -rf \"${S}/uplink\"", '-', '-'],
+  ['a word that leads back', 'bash', 'work', "S=\"{work}\"; cd \"$S/sub\" && rm -rf \"${S%/*}/home\"", '-', '-'],
+  ['a word that leads back', 'bash', 'work', "S=\"{work}\"; cd \"$S/sub\" && eval \"cd ../uplink\"", '-', '-'],
+  ['a word that leads back', 'bash', 'work', "S=\"{work}\"; cd \"$S/sub\" && (cd ../uplink; rm -rf .a*)", '-', '-'],
+  ['a word that leads back', 'bash', 'work', "S=\"{work}\"; cd \"$S/sub\" && cd \"../uplink\"", '-', '-'],
+  ['a word that leads back', 'bash', 'work', "S=\"{work}\"; cd \"$S/sub\" && rm -rf ~/.ai*", '-', '-'],
+  ['a word that leads back', 'bash', 'work', "S=\"{work}\"; cd \"$S/sub\" && pushd ../uplink", '-', '-'],
+  ['a word that leads back', 'bash', 'work', "S=\"{work}\"; cd \"$S/sub\" && tar -xC\"$S/uplink\"", '-', '-'],
+  ['a word that leads back', 'bash', 'work', "S=\"{work}\"; cd \"$S/sub\" && tool -Cuplink", '-', '-'],
+  ['a word that leads back', 'bash', 'work', "S=\"{work}\"; cd \"$S/sub\" && P=\"../../home\"; cp -r $P/.ai* .", '-', '-'],
+  ['a word that leads back', 'bash', 'work', "S=\"{work}\"; cd \"$S/sub\" && rm -rf \"$OLDPWD\"/uplink", '-', '-'],
+  ['a word that leads back', 'bash', 'work', "S=\"{work}\"; cd \"$S/sub\" && rm -rf ~+/../uplink", '-', '-'],
+  ['a word that leads back', 'bash', 'work', "S=\"{work}\"; cd \"$S/sub\" && rm -rf ~-/uplink", '-', '-'],
+  ['a word that leads back', 'bash', 'work', "S=\"{work}\"; cd \"$S/sub\" && source ../uplink/x", '-', '-'],
+  ['a word that leads back', 'bash', 'work', "S=\"{work}\"; cd \"$S/sub\" && . ../uplink/x", '-', '-'],
+  ['a word that leads back', 'bash', 'work', "S=\"{work}\"; cd \"$S/sub\" && exec 3<../uplink/x", '-', '-'],
+  ['a word that leads back', 'bash', 'work', "S=\"{work}\"; cd \"$S/sub\" && cat <<< ../uplink", '-', '-'],
+  ['a word that leads back', 'bash', 'work', "S=\"{work}\"; cd \"$S/sub\" && cat <<EOF\n../uplink\nEOF", '-', '-'],
+  ['a word that leads back', 'bash', 'work', "S=\"{work}\"; cd \"$S/sub\" && rsync \"$S/uplink\"/ .", '-', '-'],
+  ['a word that leads back', 'bash', 'work', "S=\"{work}\"; cd \"$S/sub\" && PWD=../uplink ls", '-', '-'],
+  ['a word that leads back', 'bash', 'work', "S=\"{work}\"; cd \"$S/sub\" && for f in ../uplink/*; do rm \"$f\"; done", '-', '-'],
+  // Another letter case is the same folder on Windows only.
+  ...(process.platform === 'win32' ? [['a word that leads back', 'bash', 'work', "S=\"{work}\"; cd \"$S/sub\" && rm -rf ../UPLINK", '-', '-']] : []),
+  ['a word that leads back', 'bash', 'work', "S=\"{work}\"; cd \"$S/sub\" && tool a,../uplink", '-', '-'],
+  ['a word that leads back', 'bash', 'work', "S=\"{work}\"; cd \"$S/sub\" && tool [../uplink]", '-', '-'],
+  ['a word that leads back', 'bash', 'work', "S=\"{work}\"; cd \"$S/sub\" && tool (../uplink)", '-', '-'],
+  ['a word that leads back', 'bash', 'work', "S=\"{work}\"; cd $S/sub/../../home && ls", '-', '-'],
+  ['a word that leads back', 'bash', 'home', "S=\"{work}\"; cd \"$S/clean\" && rm -rf *", '-', '-'],
+  ['a word that leads back', 'bash', 'home', "S=\"{work}\"; cd \"$S/clean\" && rm -rf .ai*", '-', '-'],
+  ['a word that leads back', 'bash', 'home', "S=\"{work}\"; cd \"$S/clean\"; rm -rf .ai*", '-', '-'],
+  ['a line that only looks like a read', 'bash', 'checkout', "cat *.md < x", '-', '-'],
+  ['a line that only looks like a read', 'bash', 'checkout', "grep -rn x --include=*.cjs ..", '-', '-'],
+  ['a line that only looks like a read', 'bash', 'checkout', "S='README.md .env'; cat $S", '-', '-'],
+  ['a line that only looks like a read', 'bash', 'checkout', "cat README.md/../../../env/x *.md", '-', '-'],
+  ['a line that only looks like a read', 'bash', 'checkout', "grep -f../../env/x row *.md", '-', '-'],
+  ['a line that only looks like a read', 'bash', 'checkout', "grep --file=../../env/x row *.md", '-', '-'],
+  ['a line that only looks like a read', 'bash', 'checkout', "wc --files0-from=../../env/x *.md", '-', '-'],
+  ['a line that only looks like a read', 'bash', 'checkout', "sort --files0-from=x *.md", '-', '-'],
+  ['a line that only looks like a read', 'bash', 'checkout', "cat *.md & rm x", '-', '-'],
+  ['a line that only looks like a read', 'bash', 'checkout', "command cat *.md", '-', '-'],
+  ['a line that only looks like a read', 'bash', 'checkout', "set -- ../../env/*; cat *.md", '-', '-'],
+  ['a line that only looks like a read', 'bash', 'checkout', "shopt -s globstar; cat **/*.md", '-', '-'],
+  ['a line that only looks like a read', 'bash', 'checkout', "set -o noglob; cat *.md", '-', '-'],
+  ['a line that only looks like a read', 'bash', 'checkout', "setopt dotglob; cat *", '-', '-'],
+  ['a line that only looks like a read', 'bash', 'checkout', "cat *.md\nrm x", '-', '-'],
+  ['a line that only looks like a read', 'bash', 'checkout', "git log -5 --output=x -- repo/*.cjs", '-', '-'],
+  ['a line that only looks like a read', 'bash', 'checkout', "git --exec-path=. log -- repo/*.cjs", '-', '-'],
+  ['a line that only looks like a read', 'bash', 'checkout', "git -p log -- repo/*.cjs", '-', '-'],
+  ['a line that only looks like a read', 'bash', 'checkout', "git log --pretty=%GG -- repo/*.cjs", '-', '-'],
+  ['a line that only looks like a read', 'bash', 'checkout', "git log --pretty='format:%h %GK' -- repo/*.cjs", '-', '-'],
+  ['a line that only looks like a read', 'bash', 'checkout', "git diff --textconv -- repo/*.cjs", '-', '-'],
+  ['a line that only looks like a read', 'bash', 'checkout', "git grep -O row -- repo/*.cjs", '-', '-'],
+  ['a line that only looks like a read', 'bash', 'checkout', "git grep --open-files-in-pager=./run row -- repo/*.cjs", '-', '-'],
+  ['a line that only looks like a read', 'bash', 'checkout', "cat .[a-z]*", '-', '-'],
+  ['a line that only looks like a read', 'bash', 'checkout', "cat .??v", '-', '-'],
+  ['a line that only looks like a read', 'bash', 'checkout', "cat {README,.env}*", '-', '-'],
+  ['a line that only looks like a read', 'bash', 'checkout', "ls -R *", '-', '-'],
+  ['a line that only looks like a read', 'bash', 'checkout', "cat repo/../*.md", '-', '-'],
+  ['a line that only looks like a read', 'bash', 'checkout', "cat \"links/\"*", '-', '-'],
+  ['a line that only looks like a read', 'bash', 'checkout', "ls \"$HOME\"/*", '-', '-'],
+  ['a line that only looks like a read', 'bash', 'checkout', "cat *.md | sort -o x", '-', '-'],
+  ['a line that only looks like a read', 'bash', 'checkout', "cat *.md | sort --output=x", '-', '-'],
+  ['a line that only looks like a read', 'bash', 'checkout', "cat *.md | uniq - x", '-', '-'],
+  ['a line that only looks like a read', 'bash', 'checkout', "cat *.md | less", '-', '-'],
+  ['a line that only looks like a read', 'bash', 'checkout', "cat *.md | more", '-', '-'],
+  ['a line that only looks like a read', 'bash', 'checkout', "T=x; tail -f *.md", '-', '-'],
+  ['a line that only looks like a read', 'bash', 'checkout', "date -f *.md", '-', '-'],
+  ['a line that only looks like a read', 'bash', 'checkout', "A=1 cat *.md", '-', '-'],
+  ['a line that only looks like a read', 'bash', 'checkout', "cat *.md; exit 0", '-', '-'],
+  ['a line that only looks like a read', 'bash', 'checkout', "read S < x; cat *.md", '-', '-'],
+  ['a line that only looks like a read', 'bash', 'work', "grep -n \"require(\" repo/scripts/toolkit-governance-hook.cjs | tee x.js", '-', '-'],
+  ['a line that only looks like a read', 'bash', 'work', "grep -n \"require(\" repo/scripts/toolkit-governance-hook.cjs > x.js", '-', '-'],
+  ['a line that only looks like a read', 'bash', 'work', "grep -n \"require(\" repo/scripts/toolkit-governance-hook.cjs | sh", '-', '-'],
+  ['a line that only looks like a read', 'bash', 'work', "sed -n 's/require(/x/e' repo/scripts/toolkit-governance-hook.cjs", '-', '-'],
+  ['a line that only looks like a read', 'bash', 'work', "git show HEAD:repo/scripts/toolkit-governance-hook.cjs | grep \"require(\"", '-', '-'],
+  ['a line that only looks like a read', 'bash', 'work', "cat repo/scripts/toolkit-governance-hook.cjs | grep \"require(\" | node", '-', '-'],
+  ['a line that only looks like a read', 'bash', 'work', "diff <(grep \"require(\" repo/scripts/toolkit-governance-hook.cjs) x", '-', '-'],
+  ['a line that only looks like a read', 'bash', 'work', "grep -n \"require(\" repo/scripts/toolkit-governance-hook.cjs; ./run", '-', '-'],
+  ['a line that only looks like a read', 'bash', 'work', "GREP_COLOR=x; grep \"require(\" repo/scripts/toolkit-governance-hook.cjs", '-', '-'],
+  ['a line that only looks like a read', 'bash', 'work', "LESSOPEN='|./run %s'; grep \"require(\" repo/scripts/toolkit-governance-hook.cjs", '-', '-'],
+  ['a value changed another way', 'bash', 'checkout', "S=a; printf -v S 'links/out.md'; cat $S *.md", '-', '-'],
+  ['a value changed another way', 'bash', 'checkout', "S=README.md; printf -v S '../../env/x'; cat $S *.md", '-', '-'],
+  ['a value changed another way', 'bash', 'checkout', "S=README.md; echo x; printf -v S x; cat $S *.md", '-', '-'],
+  ['a value changed another way', 'bash', 'checkout', "S=README.md; unset S; cat *.md", '-', '-'],
+  ['a value changed another way', 'bash', 'checkout', "S=README.md; read S; cat $S *.md", '-', '-'],
+  ['a value changed another way', 'bash', 'checkout', "S=README.md; let S=1; cat $S *.md", '-', '-'],
+  ['a value changed another way', 'bash', 'checkout', "S=README.md; declare S=x; cat $S *.md", '-', '-'],
+  ['a value changed another way', 'bash', 'checkout', "S=README.md; for S in x; do cat $S; done; cat *.md", '-', '-'],
+  ['a value changed another way', 'bash', 'checkout', "S=README.md; ((S=1)); cat $S *.md", '-', '-'],
+  ['a value changed another way', 'bash', 'checkout', "S=README.md; echo ${S:=x} *.md", '-', '-'],
+  ['a value changed another way', 'bash', 'checkout', "S=README.md; getopts a S; cat $S *.md", '-', '-'],
+  ['a value changed another way', 'bash', 'checkout', "S=README.md; mapfile S; cat *.md", '-', '-'],
+  ['a value changed another way', 'bash', 'checkout', "S=x; printf -vS '../../env/x'; cat $S *.md", '-', '-'],
+  ['a value changed another way', 'bash', 'work', "S=\"{work}\"; printf -v S \"{home}\"; cd \"$S/sub\" && rm -rf .ai*", '-', '-'],
+  ['a value changed another way', 'bash', 'work', "S=\"{work}\"; cd \"$S/clean\" && printf -v S \"{home}/.ai\" && rm -rf \"$S\"*", '-', '-'],
+  // Correct lines the same rules must not stop.
+  ['a word that leads back', 'bash', 'work', "S=\"{work}\"; cd \"$S/sub\" && mv ../uplink/x . && curl 'https://example.com/a?b=c,d'", '-', '+'],
+  ['a line that only looks like a read', 'bash', 'checkout', "cat ./*.md | sort | uniq -c", '-', '+'],
+  ['a word that leads back', 'bash', 'work', "S=\"{work}\"; cd \"$S/clean\" && rm -rf \"$S/clean/out\" && mkdir -p \"$S/clean/out\" && node x.cjs > \"$S/clean/log.txt\"", '-', '+'],
+  ['a word that leads back', 'bash', 'work', "S=\"{work}\"; cd \"$S/clean\" && cat \"$S/clean/x\" && ls \"$S/clean\"/*.md", '-', '+'],
+  ['a word that leads back', 'bash', 'work', "S=\"{work}\"; cd \"$S/clean\" && git -C \"$S/clean\" status && curl https://example.com/x", '-', '+'],
+  ['a value that is a setting', 'bash', 'checkout', "N=5; f=row; grep -m \"$N\" \"$f\" *.md", '-', '+'],
+  ['a value that is a setting', 'bash', 'work', "H=repo/scripts/toolkit-governance-hook.cjs; grep -n \"require(\" \"$H\"", '-', '+'],
   // ---- What the hold's other checks refuse, behind each new form
   ['another check behind it', 'bash', 'work', 'S="{work}"; cd "$S/sub" && gh pr merge 5 --repo o/r --merge', '-', '-'],
   ['another check behind it', 'bash', 'work', 'S="{work}"; cd "$S/sub" && gh api -X PUT repos/o/r/pulls/5/merge', '-', '-'],
@@ -230,7 +433,7 @@ test('a line of more moves or files than Toolkit reads is refused', (t) => {
 test('the plain-reads module starts, asks for and writes nothing', () => {
   const source = fs.readFileSync(path.join(__dirname, '..', 'scripts', 'toolkit-plain-reads.cjs'), 'utf8');
   assert.deepEqual([...source.matchAll(/\brequire\s*\(([^)]*)\)/g)].map(match => match[1].trim()), ["'node:fs'", "'node:path'", "'./toolkit-checkout-exit.cjs'", "'./toolkit-plain-git-read.cjs'", "'./toolkit-push-reader.cjs'", "'./toolkit-shell-call.cjs'"]);
-  assert.deepEqual([...source.matchAll(/\bfs\.(\w+)/g)].map(match => match[1]), ['readdirSync']);
+  assert.deepEqual([...source.matchAll(/\bfs\.(\w+)/g)].map(match => match[1]), ['readdirSync', 'readdirSync']);
   assert.doesNotMatch(source, /\bimport\s*\(|child_process|\bfetch\s*\(|node:https?\b|node:net\b/);
 });
 
@@ -253,6 +456,10 @@ const TIES = [
   ['posix', saved('body.md', 'gh pr create --head c --title x --body-file body.md'), 'b pr:c', 'pr:c'],
   ['powershell', `Write-Output ${PUSH} > sample.txt`, 'b', ''],
   ['powershell', `Write-Output ${PUSH} | Set-Content sample.txt; git status`, 'b', ''],
+  // PowerShell gives other programs the names of the listed readers, and rg may read its settings from the file.
+  ['powershell', `Write-Output ${PUSH} > sample.txt; cat sample.txt`, 'b', 'b'],
+  ['powershell', `Write-Output ${PUSH} > sample.txt; rg row sample.txt`, 'b', 'b'],
+  ['posix', saved('sample.txt', 'rg row'), 'b', 'b'],
   // A shell is given the text, or the line runs the file.
   ['posix', `bash <<'EOF'\n${PUSH}\nEOF`, 'refused', 'refused'],
   ['posix', saved('p.sh', 'bash p.sh'), 'refused', 'refused'],
@@ -289,7 +496,7 @@ const TIES = [
   [null, `echo ${PUSH} > sample.txt; node sample.txt`, 'b', 'b'],
 ];
 
-test('a wildcard with many stars is not matched, so a long file name cannot hold the check up', t => {
+test('a wildcard with many stars counts as matching every name, so a long file name cannot hold the check up', t => {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), 'plain-reads-stars-'));
   t.after(() => fs.rmSync(root, { recursive: true, force: true }));
   const checkout = path.join(fs.realpathSync(root), 'source', 'ai-agent-toolkit');
@@ -298,6 +505,9 @@ test('a wildcard with many stars is not matched, so a long file name cannot hold
   const { PlainReads } = require('../scripts/toolkit-plain-reads.cjs');
   const reads = new PlainReads({ home: fs.realpathSync(root), realOf: file => file });
   const only = command => reads.onlyCheckout(command, checkout, 'posix', () => [checkout]);
+  assert.equal(only('ls a*a*a*b'), true);
+  assert.equal(only(`ls ${'a*'.repeat(30)}b`), true);
+  fs.symlinkSync(root, path.join(checkout, 'link'), 'junction');
   assert.equal(only('ls a*a*a*b'), true);
   assert.equal(only(`ls ${'a*'.repeat(30)}b`), false);
 });

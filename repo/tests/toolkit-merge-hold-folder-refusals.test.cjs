@@ -157,8 +157,8 @@ test('the folder refusal ends with what to run instead, and that runs from the f
     assert.match(refusal, /Run this instead, in one Bash call: `cd "<absolute path of your repository or scratch folder>" && <command>`, with nothing in the background and every later folder written out too \(no `cd -`, no variable\)\. Where a call has a `workdir`, set that to the folder instead\.$/, command);
     assert.equal(c.bash(c.checkout, filled(refusal, 'ls *.md')), '', command);
   }
-  assert.match(c.codex(c.checkout, 'rm *.md'), /Where a call has a `workdir`, set that to the folder instead\.$/);
-  assert.equal(c.codex(c.scratch, 'rm *.md'), '');
+  assert.match(c.codex(c.checkout, 'ls *.md'), /Where a call has a `workdir`, set that to the folder instead\.$/);
+  assert.equal(c.codex(c.scratch, 'ls *.md'), '');
   // Toolkit's own folder and user-state have no way out by a move.
   for (const cwd of [c.toolkit, c.env, c.state]) {
     assert.match(c.bash(cwd, `cd "${slashed(c.scratch)}" && ls *.md`), /Run this instead: the command in a call that starts in your repository: set its `workdir` where it has one, or use a chat opened there\.$/, cwd);

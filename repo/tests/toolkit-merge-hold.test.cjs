@@ -2291,10 +2291,8 @@ test('matrix: a shell call in Toolkit\'s own folder or its user-state folder can
     [f.outside, `cd ${f.home}; rm -rf *`],
     [f.outside, `cd ${f.home} && find . -delete`],
     [f.outside, `pushd ${f.home}; find . -delete`],
-    // A wildcard or a variable is read in Toolkit's folder only where the whole command just reads the checkout
-    // (toolkit-plain-reads.test.cjs).
-    [f.checkout, 'rm *.md'],
-    [f.env, 'ls *.md'],
+    // A wildcard or a variable is never read in Toolkit's folder, even one that looks harmless.
+    [f.checkout, 'ls *.md'],
     [f.checkout, 'echo $HOME'],
   ];
   const allowed = [
@@ -2312,7 +2310,6 @@ test('matrix: a shell call in Toolkit\'s own folder or its user-state folder can
     [f.home, 'node --version'],
     [f.env, 'ls'],
     [f.env, 'cat ../current/state.json'],
-    [f.checkout, 'ls *.md'],
     [f.checkout, 'git -C .. status'],
     [f.checkout, 'git status && git log -1'],
   ];

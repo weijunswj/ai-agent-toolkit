@@ -6,17 +6,20 @@
 // managed checkout, a `grep` for `require` in a hook script) and a move to a folder the same line spells
 // out (`S=/work; cd "$S/sub"`), so chats lost turns rewording commands that touch nothing.
 //
+// Only for a line that bash (or another POSIX shell) runs. PowerShell opens a wildcard inside quotes and a path
+// handed down a pipe, and gives other programs the names used here, so its lines, and those of a host that does
+// not say which shell runs them, get the caller's own answer.
+//
 // It has no shell reader of its own. The closed push reader reads the line (readCommands in
-// toolkit-push-reader.cjs); a line that reader does not read whole, in every shell that may run it, is not
-// let through here. Then default-deny: each program and option has to be in the lists below, which hold
-// only programs that print or search (or, for the gate chat check, save) and never run what their words say.
+// toolkit-push-reader.cjs); a line that reader does not read whole is not let through here. Then default-deny:
+// each program and option has to be in the lists below, which hold only programs that print or search (or, for
+// the gate chat check, save), never run what their words say and read no settings file that names a program.
 // It is asked only about a command already refused or a push already found, so it can let one go and never
-// refuses one. It runs nothing and reads
-// only folder listings and real paths.
+// refuses one. It runs nothing and reads only folder listings and real paths.
 //
 // Not let through, on purpose: a write to a file, a here-document, a word whose value is not certain, and
-// any program not listed (node, find, xargs, a shell). Not covered: a listed name that the user's own shell
-// set-up turned into something else.
+// any program not listed (node, find, xargs, rg, a shell). Not covered: a listed name that the user's own shell
+// set-up turned into something else, and git's settings in the managed checkout itself.
 
 const fs = require('node:fs');
 const path = require('node:path');
@@ -34,7 +37,8 @@ const SEARCH_LONG = ['--include', '--exclude', '--exclude-dir', '--glob', '--col
   '--line-number', '--ignore-case', '--fixed-strings', '--extended-regexp', '--files-with-matches', '--count', '--only-matching', '--invert-match', '--word-regexp', '--no-filename', '--with-filename'];
 const grep = program({ flags: 'EFGPHILchilnoqrsvwxyabUzZ', values: 'eABCm', text: 1, count: true, long: SEARCH_LONG });
 // No option that writes, runs or follows a link is here: `sort -o`, `--compress-program`, `ls -L` and `-R`,
-// `grep -R` and `-f`, `rg --pre`, `-L` and `-z`, `uniq`'s second operand (its output file).
+// `grep -R` and `-f`, `uniq`'s second operand (its output file). `rg` is not here: a settings file that
+// RIPGREP_CONFIG_PATH names can hold `--pre=<program>`.
 const TOOLS = new Map(Object.entries({
   cat: program({ flags: 'AbeEnstTuv' }),
   head: program({ flags: 'qv', values: 'nc', count: true, long: ['--lines', '--bytes'] }),
@@ -46,7 +50,6 @@ const TOOLS = new Map(Object.entries({
   sort: program({ flags: 'bdfghinrRsuV', values: 'kt', long: ['--unique', '--reverse'] }),
   uniq: program({ flags: 'cdiu', values: 'fsw', one: true }),
   grep, egrep: grep, fgrep: grep,
-  rg: program({ flags: 'cFHilnNosSUvwx', values: 'eABCgmtT', text: 1, long: SEARCH_LONG }),
   sed: program({ flags: 'nEr', text: 1 }),
   echo: program({ text: Infinity, flags: 'neE' }),
   printf: program({ text: Infinity }),
@@ -61,23 +64,13 @@ const GIT = { flags: 'EFPHLIabcdhiklmnopqrstuvwxMz', values: 'SG', count: true,
   long: new Set([...LONG_OPTIONS, '--format', '--pretty', '--since', '--until', '--after', '--before', '--grep', '--author', '--date', '--max-count', '--abbrev', '--diff-filter',
     '--no-merges', '--merges', '--follow', '--no-patch', '--name-only', '--count', '--line-number', '--color', '--untracked', '--exclude-standard', '--others', '--quiet']) };
 const GIT_GREP = { ...GIT, values: 'eABCm', text: 1 };
-// PowerShell's own readers, by every name they have there: the options that stand alone, those whose next
-// word is text or a number, and how many leading operands are text. `-Path` and `-LiteralPath` name a file.
-// `-Recurse` is not here, since Windows PowerShell follows links with it. A name not here is read as the
-// program of that name (grep, sed, head, git).
-const cmdlet = (names, alone, valued, text = 0) => names.map(name => [name, { alone: new RegExp(`^-(?:${alone})$`, 'i'), valued: new RegExp(`^-(?:${valued})$`, 'i'), text }]);
-const CMDLETS = new Map([
-  ...cmdlet(['get-content', 'gc', 'cat', 'type'], 'raw', 'totalcount|tail|first|encoding'),
-  ...cmdlet(['get-childitem', 'gci', 'ls', 'dir'], 'name|file|directory|force', ''),
-  ...cmdlet(['select-string', 'sls'], 'simplematch|casesensitive|list|quiet|allmatches|notmatch', 'pattern|context', 1),
-  ...cmdlet(['select-object', 'select', 'measure-object', 'measure', 'sort-object', 'sort', 'write-output', 'write-host', 'echo', 'write'], '', '', Infinity),
-  ...cmdlet(['get-location', 'pwd', 'gl'], '', ''),
-]);
+// A value the line sets is only a value under a name of one or two letters. A longer one may be a setting that a
+// listed program or the shell reads (GREP_OPTIONS, PAGER, TMPDIR, zsh's `path`), and in bash a name that is
+// already in the environment passes its new value on. TZ is the one short name that is such a setting.
+const VALUE_NAME = /^(?!TZ$)[A-Za-z][A-Za-z0-9]?$/;
 
-// The programs that move the line to another folder, as the closed reader takes them.
-const MOVES = /^(?:cd|chdir|sl|set-location|push-location|pushd)$/i;
-// Every other word that may move PowerShell: a drive, `cd..`, or a step back.
-const OTHER_MOVES = /^(?:pop-location|popd|[a-z]:|cd(?:\.\.|\\|~))$/i;
+// Bash's other moves, whose folder the line does not spell out.
+const OTHER_MOVES = /^(?:pushd|popd)$/;
 // Files that hold keys, tokens or settings, by the names this repository keeps out of Git, and Git's own folder.
 const SECRET = /^\.env(?!\.example$)|\.env$|\.(?:pem|key|pfx|p12|ppk)$|credential[^\\/]*\.json$|^id_(?:rsa|dsa|ecdsa|ed25519)|^\.git$/i;
 const secretName = name => SECRET.test(name.replace(/[. ]+$/, ''));
@@ -85,11 +78,16 @@ const secret = word => word.split(/[\\/=:]/).some(secretName);
 // An unquoted wildcard in a file name: the folder before it is written out, and nothing else is worked out.
 const WILDCARD = /^((?:[\w.@+-]+\/)*)([\w@+-][\w.@+*?-]*|[*?][\w.@+*?-]*)$/;
 const MOST_FILES = 200;
+const MOST_WORDS = 2000;
+// What stands between a path and the rest of a longer word.
+const PIECES = /[\s"'`()[\]{}<>|;,=@+]|:(?!\/\/)/;
+// What may follow the first wildcard of a word: the rest of that one name, with nothing else to work out.
+const LAST_NAME = /^[*?[][\w.@+*?[\]-]*$/;
 const MOST_STARS = 3;
 const MOST_MOVES = 32;
-// A folder a move spells out in full: no `~name`, and no `:` but a disk's own (`X:` alone, a PowerShell
-// drive and a provider's path lead somewhere the words do not say).
-const speltFolder = to => Boolean(to) && !/^(?:[-+]|~[^\\/])/.test(to) && !to.replace(/^[A-Za-z]:(?=[\\/])/, '').includes(':');
+// A folder a move spells out in full: no `~name`, and no `..`, which bash takes from the folder's name and a
+// later program from where a link led.
+const speltFolder = to => Boolean(to) && !/^(?:[-+]|~[^\\/])/.test(to) && !CLIMBS.test(to);
 // A long option that filters file names, with a wildcard: only a plain ending (`*.cjs`), never a secret's.
 const NAME_FILTER = /^--(?:include|exclude|exclude-dir|glob)=[\w.@+*?-]*\.\w+$/;
 
@@ -106,6 +104,15 @@ const GIT_STEPS = new Map([
 // line without its quote marks and backslashes, so a name in pieces is still seen.
 const GIT_RUNS_FROM = /hook|husky|\.git(?!hub|ignore|keep)|git\/?config/i;
 const GIT_RUNS_IN = /^(?:\.git|\.?(?:git)?hooks|\.husky)$/i;
+
+// Whether a name may match a wildcard. True for every name where it takes a set (`[ab]`) or more stars than can be
+// matched fast against a long name, and for a name with a character beyond plain ASCII, a line break included,
+// which bash may count or compare in another way.
+function matcher(wildcard) {
+  if (/[[\]]/.test(wildcard) || wildcard.split('*').length > MOST_STARS + 1) return () => true;
+  const pattern = new RegExp(`^${wildcard.replace(/[^\w*?]/g, '\\$&').replace(/\*/g, '.*').replace(/\?/g, '.')}$`, 'i');
+  return name => /[^ -~]/.test(name) || pattern.test(name);
+}
 
 // The words of a command, without the `NAME=value` settings in front of them.
 const wordsOf = command => command.words.slice(command.settings);
@@ -146,15 +153,14 @@ function operands(words, { flags, values, text = 0, count = false, long, one = f
 }
 
 // The file operands of one listed reader, or null when the command is not one.
-function filesRead(command, powershell) {
+function filesRead(command) {
   const [head, ...rest] = wordsOf(command);
   // A setting in front of a command is that command's own, and can change what it runs.
   if (command.settings || command.mayFail || command.documents || command.assigns || !head?.known) return null;
-  const own = powershell ? CMDLETS.get(head.text.toLowerCase()) : null;
-  if (own) return cmdletFiles(rest, own);
   if (head.text === 'git') {
     const sub = rest[0]?.known && rest[0].text === '--no-pager' ? 1 : 0;
-    if (!rest[sub]?.known || !GIT_READS.has(rest[sub].text)) return null;
+    // A `%G` in a format (or `%+G`, `%-G`) asks git to run its signature program.
+    if (!rest[sub]?.known || !GIT_READS.has(rest[sub].text) || rest.some(word => /%[-+ ]?G/.test(word.text))) return null;
     return operands(rest.slice(sub + 1), rest[sub].text === 'grep' ? GIT_GREP : GIT);
   }
   const tool = TOOLS.get(head.text);
@@ -166,23 +172,6 @@ function filesRead(command, powershell) {
   return operands(rest, tool);
 }
 
-function cmdletFiles(words, { alone, valued, text }) {
-  if (text === Infinity) return words.every(word => word.known) ? [] : null;
-  const files = [];
-  let left = words.some(word => /^-pattern$/i.test(word.text)) ? 0 : text;
-  for (let at = 0; at < words.length; at += 1) {
-    let word = words[at];
-    const option = /^-/.test(word.text);
-    if (option && !word.known) return null;
-    if (option && alone.test(word.text)) continue;
-    if (option && valued.test(word.text)) { at += 1; if (!words[at]?.known) return null; continue; }
-    if (option) { if (!/^-(?:literal)?path$/i.test(word.text) || !words[at + 1]) return null; at += 1; word = words[at]; } else if (left > 0) { if (!word.known) return null; left -= 1; continue; }
-    if (!(word.known || WILDCARD.test(word.source))) return null;
-    files.push(word);
-  }
-  return files;
-}
-
 // Whether a git or gh command is a listed step (add, commit, push, a new pull request) with listed options.
 function gitStep(name, words) {
   if (name === 'gh') return words[0]?.text === 'pr' && words[1]?.text === 'create';
@@ -190,6 +179,9 @@ function gitStep(name, words) {
   const options = words[at]?.known && GIT_STEPS.get(words[at].text);
   return Boolean(options) && words.slice(at + 1).every(word => !word.text.startsWith('-') || word.text === '-' || word.text === '--' || options.test(word.text));
 }
+
+// The commands of a line that bash runs, or null for another shell or a line that is not read whole.
+const bashCommands = (text, cwd, shell) => (shell === 'posix' ? readCommands(text, { folder: cwd, shell })?.[0] ?? null : null);
 
 class PlainReads {
   #home;
@@ -206,32 +198,33 @@ class PlainReads {
   // The folders a line's moves name, in order, when the line spells every one of them out, or null. A
   // relative one counts from the folder the line is in by then, as the caller works out for any move.
   static moves(text, cwd, shell) {
-    const readings = readCommands(text, { folder: cwd, shell });
-    if (!readings) return null;
+    const commands = bashCommands(text, cwd, shell);
+    if (!commands) return null;
     const targets = [];
-    for (const [index, commands] of readings.entries()) {
-      const powershell = shell === 'powershell' || (shell !== 'posix' && index === 1);
-      for (const command of commands) {
-        const [head, to, more] = wordsOf(command);
-        // A here-document may be a script that a later command runs.
-        if (command.documents) return null;
-        if (!head) continue;
-        if (!(powershell ? MOVES.test(head.text) : head.text === 'cd')) {
-          // A step back, or a move by its module's name (`Microsoft.PowerShell.Management\Set-Location`).
-          const name = head.text.replace(/^.*[\\/](?=.)/s, '');
-          if (MOVES.test(name) || OTHER_MOVES.test(name) || OTHER_MOVES.test(head.text)) return null;
-          continue;
-        }
-        if (command.settings || !to || more || !speltFolder(command.to) || (powershell && /[*?[\]]/.test(command.to)) || targets.length >= MOST_MOVES) return null;
-        targets.push(command.to);
-      }
+    for (const command of commands) {
+      const [head, to, more] = wordsOf(command);
+      // A here-document may be a script that a later command runs.
+      if (command.documents || OTHER_MOVES.test(head?.text)) return null;
+      if (head?.text !== 'cd') continue;
+      if (command.settings || !to || more || !speltFolder(command.to) || targets.length >= MOST_MOVES) return null;
+      targets.push(command.to);
     }
     return targets;
   }
 
+  // Whether no word and no redirection of the line leads into Toolkit's folder, or to one that holds it, from
+  // any of `folders`: after a move the line spells out, by where the word really leads.
+  keepsAway(text, cwd, shell, folders) {
+    const commands = bashCommands(text, cwd, shell);
+    let budget = MOST_WORDS;
+    // A value on its own is judged where a later word uses it.
+    return Boolean(commands) && commands.every(({ words, settings, opened }) => [...(words.length > settings ? words : []), ...opened].every(word => folders.every(folder => { budget -= 1; return budget >= 0 && this.#away(word, folder); })));
+  }
+
   // Whether each command of the line is a listed reader, whatever it reads, or a move or a value.
-  // A wildcard needs a folder in front of it, since `*` can match a file named like an option.
-  static only(text, cwd, shell) { return PlainReads.#every(text, cwd, shell, word => word.known || word.source.includes('/')); }
+  // A wildcard needs a folder in front of it, since `*` can match a file named like an option. No git: the
+  // settings of the repository it runs in can name a program to run.
+  static only(text, cwd, shell) { return PlainReads.#every(text, cwd, shell, false, word => word.known || word.source.includes('/')); }
 
   // Whether nothing in the line can run text that the line prints or saves, so a push spelled out in it is
   // only text (the gate chat check, toolkit-gate-route.cjs). A file that a later line runs is not covered.
@@ -244,8 +237,8 @@ class PlainReads {
       return commands.every(command => {
         const [head, ...rest] = wordsOf(command);
         if (command.settings || command.assigns || !head?.known) return false;
-        if (/^(?:git|gh)$/.test(head.text)) return !gitRuns && (gitStep(head.text, rest) || filesRead(command, powershell) !== null);
-        return (powershell ? POWERSHELL_SAVERS : SAVERS).test(head.text) || filesRead({ ...command, mayFail: false }, powershell) !== null;
+        if (/^(?:git|gh)$/.test(head.text)) return !gitRuns && (gitStep(head.text, rest) || filesRead(command) !== null);
+        return powershell ? POWERSHELL_SAVERS.test(head.text) : SAVERS.test(head.text) || filesRead({ ...command, mayFail: false }) !== null;
       });
     });
   }
@@ -253,7 +246,8 @@ class PlainReads {
   // Whether the line only reads Toolkit's managed checkout: every command is a listed reader, and in every
   // folder the line may be in (`folders(targets)`, the caller's, from the moves the line spells out) every
   // file it names is inside the checkout by its real path. Such a folder is in the checkout too, or outside
-  // Toolkit's folder and not holding it; read from there, a file only has to stay away from Toolkit's folder.
+  // Toolkit's folder and not holding it; read from there, a file only has to stay away from Toolkit's folder,
+  // and git does not run there, since that repository's settings can name a program to run.
   onlyCheckout(text, cwd, shell, folders) {
     if (/user-state/i.test(text)) return false;
     const targets = PlainReads.moves(text, cwd, shell);
@@ -262,57 +256,75 @@ class PlainReads {
     // The first is where the line starts: from the checkout itself, a move out is no read of it.
     if (!near.length || (near[0] === all[0] && near.length < all.length) || !near.every(folder => within(folder, this.#checkout)) || all.some(folder => within(this.#home, folder))) return false;
     let budget = MOST_FILES;
-    return PlainReads.#every(text, cwd, shell, (word, git, powershell) => all.every(folder => { budget -= 1; return budget >= 0 && (this.#inside(word, folder, git, powershell) || (!near.includes(folder) && this.#away(word, folder))); }));
+    return PlainReads.#every(text, cwd, shell, near.length === all.length, word => all.every(folder => { budget -= 1; return budget >= 0 && (this.#inside(word, folder) || (!near.includes(folder) && this.#away(word, folder))); }));
   }
 
-  // Whether each command of the line is a move, a value or a listed reader whose files all pass `allowed`.
-  static #every(text, cwd, shell, allowed) {
-    const readings = readCommands(text, { folder: cwd, shell });
-    if (!readings) return false;
-    const passes = (command, powershell) => {
+  // Whether each command of the line is a move, a value or a listed reader (git only where `git` says so) whose
+  // files all pass `allowed`.
+  static #every(text, cwd, shell, git, allowed) {
+    const commands = bashCommands(text, cwd, shell);
+    return Boolean(commands?.length) && commands.every(command => {
       const words = wordsOf(command);
       if (command.mayFail || command.documents) return false;
-      if (!words.length) return true;
-      if (command.assigns) return words.length === 1 && words[0].known && words[0].string;
-      if (!command.settings && (powershell ? MOVES.test(words[0].text) : words[0].text === 'cd')) return words.length === 2 && command.to !== null;
-      const files = filesRead(command, powershell);
-      return files !== null && files.every(word => allowed(word, words[0].text === 'git', powershell));
-    };
-    return readings.every((commands, index) => commands.length > 0 && commands.every(command => passes(command, shell === 'powershell' || (shell !== 'posix' && index === 1))));
+      if (!words.length) return [...command.names].every(name => VALUE_NAME.test(name));
+      if (!command.settings && words[0].text === 'cd') return words.length === 2 && command.to !== null;
+      const files = words[0].text === 'git' && !git ? null : filesRead(command);
+      return files !== null && files.every(allowed);
+    });
   }
 
-  // Whether a file word, read from a folder outside Toolkit's, neither leads into Toolkit's folder nor to one that holds it.
+  // Whether a word, in a command run from a folder outside Toolkit's, neither leads into Toolkit's folder nor to
+  // one that holds it: by its real path, whole and in each piece that may be a path of its own (after a `=` or an
+  // option letter, or inside a script's text). A word that is not
+  // certain may only hold a wildcard in its last name, and then no link it matches may lead there.
   #away(word, folder) {
-    const text = word.known ? word.text : WILDCARD.exec(word.source)[1] || '.';
-    if (CLIMBS.test(text) || /^~[^\\/]/.test(text)) return false;
-    const real = this.#realOf(shellPath(folder, text));
-    return !within(real, this.#home) && !within(this.#home, real);
+    let { text } = word;
+    const matches = word.known || matcher(text.replace(/^.*[\\/=,:]/s, ''));
+    if (!word.known) {
+      const tail = word.source.slice(Math.max(0, word.source.search(/[*?[]/)));
+      if (!/^[*?[]/.test(text.slice(word.sure)) || !LAST_NAME.test(tail)) return false;
+      text = text.slice(0, word.sure);
+    }
+    return [text, ...text.split(PIECES), ...(/^-\w./.test(text) ? [text.slice(2), text.slice(text.search(/[.~\\/]|$/))] : [])].every(piece => {
+      if (/^~[^\\/]/.test(piece)) return false;
+      const spelled = word.known ? piece : piece.replace(/[^\\/]*$/, '');
+      const base = shellPath(folder, spelled);
+      if (this.#leads(base) || this.#leads(this.#climbed(folder, spelled))) return false;
+      if (word.known) return true;
+      try { return fs.readdirSync(base, { withFileTypes: true }).every(entry => !entry.isSymbolicLink() || !matches(entry.name) || !this.#leads(path.join(base, entry.name))); } catch (error) { return error.code === 'ENOENT'; }
+    });
+  }
+
+  // Whether a path is in Toolkit's folder, or holds it, by its real path.
+  #leads(target) { const real = this.#realOf(target); return within(real, this.#home) || within(this.#home, real); }
+
+  // Where a path leads when each `..` goes up from the real folder before it, as the system opens it.
+  #climbed(folder, text) {
+    return text.split(/(?:^|(?<=[\\/]))\.\.(?:[\\/]+|$)/).reduce((at, piece, index) => {
+      const from = index ? path.dirname(this.#realOf(at)) : at;
+      return piece ? shellPath(from, index ? `./${piece}` : piece) : from;
+    }, folder);
   }
 
   // Whether a file word, read from `folder`, stays in the checkout and names no key, token or setting.
-  #inside(word, folder, git, powershell) {
+  #inside(word, folder) {
     const text = word.known ? word.text : word.source;
     if (secret(text) || /^~[^\\/]/.test(text)) return false;
-    // PowerShell reads `X:` as a drive of its own and `A::B` as a provider's path; only a disk's folder is read here.
-    if (powershell && !git && text.replace(/^[A-Za-z]:(?=[\\/])/, '').includes(':')) return false;
     // Only leading `..` parts: a later one goes up from where a link leads, not from where it stands.
     if (CLIMBS.test(text.replace(/^(?:\.\.(?:[\\/]|$))+/, ''))) return false;
     // The real path is looked at too, for a link or a short name that leads to a secret.
     const inside = value => { const real = this.#realOf(shellPath(folder, value)); return within(real, this.#checkout) && !secret(path.relative(this.#checkout, real)); };
-    // PowerShell's own commands take a wildcard inside quotes too.
-    if (word.known && !(powershell && !git && /[*?[\]]/.test(text))) return inside(text);
+    if (word.known) return inside(text);
     const [, before, name] = WILDCARD.exec(text) ?? [];
     if (!name) return false;
-    return inside(before || '.') && this.#listed(shellPath(folder, before || '.'), name, powershell);
+    return inside(before || '.') && this.#listed(shellPath(folder, before || '.'), name);
   }
 
   // Whether every file a wildcard matches is one a listed reader may read: no link, key, token or setting.
-  // Bash's wildcard leaves out a name that starts with a dot unless the word writes the dot; PowerShell's does not.
-  #listed(folder, name, powershell) {
-    // More stars than this can take long to match against a long name.
-    if (name.split('*').length > MOST_STARS + 1) return false;
-    const pattern = new RegExp(`^${name.replace(/[^\w*?]/g, '\\$&').replace(/\*/g, '.*').replace(/\?/g, '.')}$`, 'i');
-    try { return fs.readdirSync(folder, { withFileTypes: true }).every(entry => !pattern.test(entry.name) || (!powershell && entry.name.startsWith('.') && !name.startsWith('.')) || !(entry.isSymbolicLink() || secretName(entry.name) || entry.name.startsWith('-'))); } catch { return false; }
+  // Bash's wildcard leaves out a name that starts with a dot unless the word writes the dot.
+  #listed(folder, name) {
+    const matches = matcher(name);
+    try { return fs.readdirSync(folder, { withFileTypes: true }).every(entry => !matches(entry.name) || (entry.name.startsWith('.') && !name.startsWith('.')) || !(entry.isSymbolicLink() || secretName(entry.name) || entry.name.startsWith('-'))); } catch { return false; }
   }
 }
 
