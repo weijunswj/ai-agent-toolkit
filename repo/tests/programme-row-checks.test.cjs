@@ -259,7 +259,8 @@ test('below the readers gate nothing is stored or listed, the command refuses an
   const fx = world({ minToolkit: `${major}.${minor - 1}.99` });
   assert.equal(fx.look(), null);
   assert.equal(fx.parent().private.row_checks, undefined);
-  fx.refuses('READERS_NOT_READY', new RegExp(`min_toolkit must be ${ROW_CHECKS_READERS_SINCE.replace(/\./g, '\\.')}`), `row-write --issue ${TASK} --confirm 1 --waits build`, '--reason', 'x');
+  fx.refuses('READERS_NOT_READY', /min_toolkit must be \d+\.\d+\.\d+ or later/, `row-write --issue ${TASK} --confirm 1 --waits build`, '--reason', 'x');
+  assert.throws(() => fx.confirm('1', 'build'), error => error.message.includes(`must be ${ROW_CHECKS_READERS_SINCE} or later`));
   assert.match(load('programme-row-checks.cjs').takeoverLines(fx.parent(), fx.binding, 'row-write').join('\n'), /not looked for/);
   assert.equal(world({ minToolkit: ROW_CHECKS_READERS_SINCE }).look(), '|1-3');
 });
@@ -295,7 +296,7 @@ test('a holder order confirms rows, and one that is not whole is refused before 
   const file = path.join(fs.mkdtempSync(path.join(os.tmpdir(), 'row-checks-')), 'order.json');
   try {
     fs.writeFileSync(file, JSON.stringify(make({ confirm: '1-2', waits: 'reply', reason: 'asked the vendor' })));
-    fx.prints(`run-order --order ${file.replace(/\\/g, '/')} --session runner-1 --json`);
+    fx.prints('run-order --session runner-1 --json', '--order', file);
     assert.deepEqual(fx.open(CODE).diagnostics, { rest: [[3, 3]] });
   } finally { fs.rmSync(path.dirname(file), { recursive: true, force: true }); }
   for (const op of [{ confirm: '1' }, { confirm: '1', waits: 'build' }, { confirm: '1', waits: 'later', reason: 'x' }, { confirm: 1, waits: 'build', reason: 'x' }, { confirm: '1', waits: 'build', reason: 'x', number: true }, { number: true, waits: 'build' }, { tick: ['1'], reason: 'x' }]) {
