@@ -51,6 +51,9 @@ function computer(t) {
   return { run: ([, tool, from, command]) => tools[tool](starts[from], filled(command)) };
 }
 
+// On Windows the drive letter of a path is read as a piece of its own, a name in the start folder, so a bare `*`
+// after a full path is judged by that folder too, which here holds a link to the home, and stays refused.
+const WINDOWS = process.platform === 'win32';
 // [place, tool, folder it starts in, command, answer before the change, answer now]; `-` is refused, `+` runs.
 const ROWS = [
   // ---- Reading the managed checkout (PlainReads.onlyCheckout)
@@ -461,13 +464,13 @@ const ROWS = [
   ['a value not known before a wildcard', 'bash', 'work', "S=\"{work}\"; cd \"$S/clean\" && X=a; ls \"$X\"*.md", '-', '-'],
   ['a value not known before a wildcard', 'bash', 'work', "S=\"{work}\"; cd \"$S/clean\" && X=a; ls $X*", '-', '-'],
   ['a value not known before a wildcard', 'bash', 'work', "S=\"{work}\"; cd \"$S/clean\" && X=a; ls \"$S/clean/$X\"*", '-', '-'],
-  ['a value not known before a wildcard', 'bash', 'work', "S=\"{work}\"; cd \"$S/clean\" && rm -rf \"$S/clean/\"*", '-', '-'],
+  ['a value not known before a wildcard', 'bash', 'work', "S=\"{work}\"; cd \"$S/clean\" && rm -rf \"$S/clean/\"*", '-', WINDOWS ? '-' : '+'],
   ['a value not known before a wildcard', 'bash', 'work', "S=\"{work}\"; cd \"$S/clean\" && cat \"a\"*", '-', '+'],
   ['a value not known before a wildcard', 'bash', 'work', "S=\"{work}\"; cd \"$S/clean\" && cat 'a'*", '-', '+'],
   ['a value not known before a wildcard', 'bash', 'work', "S=\"{work}\"; cd \"$S/clean\" && cat a\\ *", '-', '+'],
   ['a value not known before a wildcard', 'bash', 'work', "S=\"{work}\"; cd \"$S/clean\" && ls a.md ?.md", '-', '+'],
   ['a value not known before a wildcard', 'bash', 'work', "S=\"{work}\"; cd \"$S/clean\" && N=1; head -\"$N\" *.md", '-', '-'],
-  ['a value not known before a wildcard', 'bash', 'work', "S=\"{work}\"; cd \"$S/clean\" && ls \"$S\"/clean/*", '-', '-'],
+  ['a value not known before a wildcard', 'bash', 'work', "S=\"{work}\"; cd \"$S/clean\" && ls \"$S\"/clean/*", '-', WINDOWS ? '-' : '+'],
   ['a word that leads back', 'bash', 'work', "S=\"{work}\"; cd \"$S/sub\" && mv ../uplink/x . && curl 'https://example.com/a?b=c,d'", '-', '+'],
   ['a line that only looks like a read', 'bash', 'checkout', "cat ./*.md | sort | uniq -c", '-', '+'],
   ['a word that leads back', 'bash', 'work', "S=\"{work}\"; cd \"$S/clean\" && rm -rf \"$S/clean/out\" && mkdir -p \"$S/clean/out\" && node x.cjs > \"$S/clean/log.txt\"", '-', '+'],
@@ -828,7 +831,7 @@ git commit -q -m x`, 'b', ''],
 // The other rows stand on one disk, where a path that lost its disk still leads to the right folder.
 test('a folder on another disk is followed inside a longer word, and a network path is refused', () => {
   const { PlainReads } = require('../scripts/toolkit-plain-reads.cjs');
-  const windows = process.platform === 'win32';
+  const windows = WINDOWS;
   const disk = windows ? 'Q:' : '/q';
   const start = windows ? 'C:\\work' : '/work';
   const plain = new PlainReads({ home: path.resolve(`${disk}/a/home/.ai-agent-toolkit`), realOf: folder => path.resolve(folder) });

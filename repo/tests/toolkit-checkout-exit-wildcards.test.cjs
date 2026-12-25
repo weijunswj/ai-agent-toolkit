@@ -24,7 +24,8 @@ function computer(t) {
   for (const folder of [state, path.join(folders.checkout, 'repo'), folders.env, folders.work]) fs.mkdirSync(folder, { recursive: true });
   const options = { closureGuard: { checkPullRequest: () => ({ status: 'allowed' }) }, environment: {},
     registryOptions: { registryPath: path.join(state, 'repository-governance.v1.json'), testOnly: true, home } };
-  const filled = command => command.replaceAll('{home}', home.replaceAll('\\', '/')).replaceAll('{work}', folders.work.replaceAll('\\', '/'));
+  // `{disk}` is the checkout's own, such as `C:`; the computer that runs this may keep its temporary files on another.
+  const filled = command => command.replaceAll('{disk}', home.slice(0, 2)).replaceAll('{home}', home.replaceAll('\\', '/')).replaceAll('{work}', folders.work.replaceAll('\\', '/'));
   return (tool, from, command) => {
     const deny = hold.decide({ cwd: folders[from], tool_name: tool, tool_input: { command: filled(command) } }, { ...options, host: 'claude' })?.deny || '';
     if (deny) assert.match(deny, FOLDER_REFUSAL, command);
@@ -58,7 +59,7 @@ test('from the managed checkout, a wildcard in quotes that may open a saved user
   ['.x', "node x.cjs --from='../../us*/*'"], ['..', "node x.cjs --from='../us*/*'"],
   // A folder on the way that cannot be read, a second wildcard behind a harmless one, and a set in every name.
   ['.x', "Get-Content '{home}/missing/../.ai*/us*/*'"], ['.x', "Get-Content '../../missing/../us*/*'"], ['.x', "Get-Content 'x*','repo/*','../../us*/*'"],
-  ['.x', "Get-Content 'C:../../us*/*'"], ['.x', "Get-Content '../../[tu]se[r]*[!x]state/*'"],
+  ...(process.platform === 'win32' ? [['.x', "Get-Content '{disk}../../us*/*'"]] : []), ['.x', "Get-Content '../../[tu]se[r]*[!x]state/*'"],
   ['.x', "Get-Content '\\\\?\\C:\\Users\\*\\.ai*\\us*\\*'"], ['.x', "Get-Content '\\\\.\\C:\\Users\\*\\.ai*\\us*\\*'"], ['.x', "Get-Content 'FileSystem::\\\\?\\C:\\Users\\*\\*\\*'"],
   ['.x', "Get-ChildItem -Recurse '../../../.ai*'"], ['..', "Get-ChildItem -Recurse 'repo*'"],
   ['.x', "Get-Content '\\\\localhost\\c$\\Users\\*\\.ai*\\us*\\*'"], ['.x', "Get-Content '//?/C:/Users/*/.ai*/us*/*'"],
