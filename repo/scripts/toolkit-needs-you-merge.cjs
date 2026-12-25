@@ -21,9 +21,11 @@ const blank = what => `[fill in: ${what}]`;
 const BLANK = /\[fill in: ([^\]]+)\]/gi;
 // A text somebody else wrote (a title, a check's name) as one plain line: no line break, hidden letter, bold, code, tag or
 // bracket. The failure this prevents: a title with a line break and bold in it put a second merge line in the owner's item.
-// Single marks go first, so that taking one out never makes another, and a tag's bracket is turned round, not taken out.
-const plainLine = text => String(text ?? '').replace(/\p{Cf}/gu, '').replace(/[\p{Cc}\p{Z}]+/gu, ' ').replace(/[*`]/g, '').replace(/~{2,}|(?<![\p{L}\p{N}])_{2,}|_{2,}(?![\p{L}\p{N}])/gu, '')
-  .replace(/[<](?=[a-z!/?])/gi, '(').replace(/\(([^()<>]*)>/g, '($1)').replace(/\[/g, '(').replace(/\]/g, ')').replace(/ {2,}/g, ' ').trim();
+// Taking one mark out can make another of what stood around it, so single signs go first, pairs go until none is left, and
+// a tag's bracket is turned round, not taken out.
+const withoutPairs = text => { const left = text.replace(/~{2,}|(?<![\p{L}\p{N}])_{2,}|_{2,}(?![\p{L}\p{N}])/gu, ''); return left === text ? text : withoutPairs(left); };
+const plainLine = text => withoutPairs(String(text ?? '').replace(/\p{Cf}/gu, '').replace(/[\p{Cc}\p{Z}]+/gu, ' ').replace(/[*`]/g, ''))
+  .replace(/\[/g, '(').replace(/\]/g, ')').replace(/[<](?=[a-z!/?])/gi, '(').replace(/\(([^()<>]*)>/g, '($1)').replace(/ {2,}/g, ' ').trim();
 // The same inside an item of the owner's list, where it is no part of the item: a section's name or another item's label
 // in it heads nothing, and a number in it is no pull request the item is about and no line to type ("merge #9").
 const inItem = text => plainLine(text).replace(new RegExp(String.raw`(?<![\p{L}\p{N}])(${SECTIONS.join('|')}|[NQnq]\d+)\s*:`, 'gu'), '$1 -')

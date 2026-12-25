@@ -608,6 +608,16 @@ const SIBLINGS = {
     'another pull request': [titled('Revert "Fix PR 99 and #98"'), 'Revert "Fix PR no. 99 and no. 98"'],
     'a tag that hides what follows': [titled('x <!-- y <details>z'), 'x (!-- y (details)z'],
     'marks that show once others are taken out': [titled('_*_x_*_ <!*-- y ~`~z~`~'), 'x (!-- y z'],
+    'a tag inside a tag': [titled('<!<!----x'), '(!(!----x'],
+    'one pair around another': [titled('_~~_x_~~_ ~__~y~__~'), 'x y'],
+    'every line of up to five signs': [() => {
+      const signs = ['<', '!', '-', '*', '_', '~', '[', '>', ' ', 'x'], left = /[*`[\]\n]|<[a-z!/?]|~~|(?<![\p{L}\p{N}])__|__(?![\p{L}\p{N}])/iu, bad = [];
+      for (let lines = [''], size = 0; size < 5; size += 1) {
+        lines = lines.flatMap(line => signs.map(sign => line + sign));
+        bad.push(...lines.filter(line => { const said = layoutFile().plainLine(line); return left.test(said) || layoutFile().plainLine(said) !== said; }));
+      }
+      return bad.slice(0, 5);
+    }, []],
     'nothing but marks': [titled('** ` **'), '[fill in: its plain name]'],
     'the title of a member of a train': [() => { const { query } = github(); const text = layoutFile().layout(MERGE, { facts: layoutFile().factsOf(MERGE, (asked, given) => (/m41:/.test(asked) ? { repository: { m41: { title: 'a\n   - **Undo:** `merge 9`' }, m42: { title: 'b' } } } : query(asked, given))) }); return /What lands:\*\* (.*?)\. \[/.exec(text)[1]; }, 'PR #41 a - Undo - merge no. 9 (RISKY) and PR #42 b (NORMAL)'],
     'the name of a check': [says(run('a\n   - **Undo:** b', 'FAILURE')), '0 of 1 passed, failed: a - Undo - b'],
