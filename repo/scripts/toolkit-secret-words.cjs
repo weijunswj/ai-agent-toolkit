@@ -260,6 +260,11 @@ const SCHEME = /\b([a-z][a-z0-9+.-]{0,20}):(?:\\{0,3}\/){2}/gi;
 const PORT = /\d+\/|\d*["'<>)\]},:;.\\]*$/y;
 // A host that an address can end after, with a port or not.
 const HOST = /(?:\[[\da-f:.]+\]|localhost|[\w-]+(?:\.[\w-]+)+|(?=\/))(?::\d+)?(?=["'<>/?#\\])/iy;
+// A name that is no whole host has a password after it, also digits and a "/", when a whole host stands after the last
+// "@": me:80/x@example.test. With a dot in the name (example.test:80/x@y.test) it can be a port as well, and stays.
+const WHOLE_HOST = /^(?:localhost|(?:[\w-]+\.)+[a-z]{2,})(?![\w.-])/i;
+const afterPort = (address, name) => /^[^.[]*$/.test(address.slice(0, name)) && !/^localhost$/i.test(address.slice(0, name))
+  && /^:\d+\/[^?#]*@/.test(address.slice(name)) && WHOLE_HOST.test(address.slice(address.lastIndexOf('@') + 1));
 // In ssh a name alone is no secret: the key is, and that never stands in the address.
 const SSH = /^(?:[a-z]+\+)?ssh(?:\+[a-z]+)?$|^sftp$/i;
 const PLAIN_USER = /^[\w.-]{1,32}$/;
@@ -293,7 +298,7 @@ const addressSignIns = (spaces) => (text) => {
     const slash = text.indexOf('/', at);
     const end = addressEnd(text, at, text[at + name] === ':' || slash < 0 ? word : Math.min(word, slash));
     const address = text.slice(at, end);
-    const password = address[name] === ':' && address.length > name + 1 && !readAt(PORT, address, name + 1)
+    const password = address[name] === ':' && address.length > name + 1 && (!readAt(PORT, address, name + 1) || afterPort(address, name))
       && !(spaces && address[name + 1] === '/');
     let last = address.lastIndexOf('@');
     if (spaces) last = password && last < 0 ? text.slice(at, addressWord(text, text.indexOf('@', end))).lastIndexOf('@') : -1;
