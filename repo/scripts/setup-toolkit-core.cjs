@@ -668,7 +668,7 @@ function runCommand(label, command, args, options = {}) {
   const timeout = options.timeout || 120000;
   // git comes from PATH by full path: Windows would otherwise run a git.exe in the working folder.
   const result = runToEnd(command === 'git' ? processLaunch.resolvePathExecutable('git') : command, args,
-    { cwd: options.cwd, env: options.env || process.env, timeout, inherit: !options.capture });
+    { cwd: options.cwd, env: options.env || process.env, timeout, inherit: !options.capture, readOnly: options.readOnly });
   if (result.error?.code === 'ETIMEDOUT') {
     throw Object.assign(new Error(`${label} ran out of time after ${timeout / 1000} seconds, as it can on a busy computer. Run setup again.`), { code: 'ETIMEDOUT' });
   }
@@ -731,6 +731,14 @@ function fetchWithCredentialFallback(repoRoot, branch) {
 function runGitCapture(repoRoot, args, label, allowFailure = false, quiet = false) {
   const result = runCommand(label, 'git', args, { cwd: repoRoot, capture: true, timeout: 60000, allowFailure: true, quiet });
   if (result.status !== 0 && !allowFailure) throw new Error(`${label} failed with exit code ${result.status}: ${(result.stderr || result.stdout || '').trim()}`);
+  return (result.stdout || '').trim();
+}
+
+// For a look before anything is approved, which writes nothing: git keeps no newer index either, and starts no program
+// that watches the files.
+function runGitLook(repoRoot, args) {
+  const result = runCommand(`git ${args.join(' ')}`, 'git', ['--no-optional-locks', '-c', 'core.fsmonitor=false', ...args],
+    { cwd: repoRoot, capture: true, readOnly: true, timeout: 60000, allowFailure: true, quiet: true });
   return (result.stdout || '').trim();
 }
 
@@ -853,7 +861,7 @@ function managedFailureMessage(classification) {
 }
 
 function verifyManagedProtocolIdentity(managedScript, managedRoot) {
-  const result = runToEnd(process.execPath, [managedScript, MANAGED_PROTOCOL_PROBE_FLAG], { cwd: managedRoot, timeout: 10000 });
+  const result = runToEnd(process.execPath, [managedScript, MANAGED_PROTOCOL_PROBE_FLAG], { cwd: managedRoot, timeout: 10000, readOnly: true });
   if (result.error || result.status !== 0 || result.stderr) return false;
   try {
     const probe = JSON.parse(String(result.stdout || '').trim());
@@ -1134,7 +1142,7 @@ function runBridgeAuditReadOnly(args) {
     'node repo/scripts/toolkit-local-bridge.cjs --audit',
     process.execPath,
     bridgeArgs(args, ['--audit']),
-    { cwd: probeRoot, capture: true, timeout: 120000, allowFailure: true, quiet: true }
+    { cwd: probeRoot, capture: true, readOnly: true, timeout: 120000, allowFailure: true, quiet: true }
   );
   if (result.status !== 0) {
     return {
@@ -1155,11 +1163,11 @@ function inspectManagedCheckout(args, audit) {
   const selectedPath = args.repoRootExplicit ? args.repoRoot : (configuredPath || args.repoRoot || defaultPath);
   const inspectionPath = currentPath || selectedPath;
   const exists = fs.existsSync(inspectionPath);
-  const gitDir = exists ? runGitCapture(inspectionPath, ['rev-parse', '--git-dir'], 'git rev-parse --git-dir', true, true) : '';
-  const branch = gitDir ? runGitCapture(inspectionPath, ['branch', '--show-current'], 'git branch --show-current', true, true) : '';
-  const remote = gitDir ? runGitCapture(inspectionPath, ['remote', 'get-url', 'origin'], 'git remote get-url origin', true, true) : '';
-  const status = gitDir ? runGitCapture(inspectionPath, ['status', '--short'], 'git status --short', true, true) : '';
-  const commit = gitDir ? runGitCapture(inspectionPath, ['rev-parse', 'HEAD'], 'git rev-parse HEAD', true, true) : '';
+  const gitDir = exists ? runGitLook(inspectionPath, ['rev-parse', '--git-dir']) : '';
+  const branch = gitDir ? runGitLook(inspectionPath, ['branch', '--show-current']) : '';
+  const remote = gitDir ? runGitLook(inspectionPath, ['remote', 'get-url', 'origin']) : '';
+  const status = gitDir ? runGitLook(inspectionPath, ['status', '--short']) : '';
+  const commit = gitDir ? runGitLook(inspectionPath, ['rev-parse', 'HEAD']) : '';
   return {
     currentPath,
     selectedPath,
@@ -3583,7 +3591,7 @@ function runClaudeNativePluginVerify(args) {
     'node repo/scripts/setup-claude-toolkit-plugin.cjs --verify --json',
     process.execPath,
     setupClaudeArgs(args, '--verify'),
-    { cwd: args.repoRoot, capture: true, timeout: claudeSetupBudgets(args.claudeCli).verify }
+    { cwd: args.repoRoot, capture: true, readOnly: true, timeout: claudeSetupBudgets(args.claudeCli).verify }
   );
   return parseJsonFromOutput(result.stdout);
 }

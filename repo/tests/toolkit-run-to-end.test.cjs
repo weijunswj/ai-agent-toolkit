@@ -135,16 +135,42 @@ test('what a program wrote does not stay in the temp folder while one it left ho
 });
 
 const LINES = "for (const out of [process.stdout, process.stderr]) out.write('0123456789'.repeat(300000) + 'THE END');";
+// As the updater ends.
+const ENDS = `require(${JSON.stringify(RUN_TO_END)}).exitWhenWritten(7);`;
 const WHOLE = `${'0123456789'.repeat(300000)}THE END`;
 
 test('all of a large output comes, through each way it is read, with the exit code behind it', async (t) => {
   const f = world(t);
-  const big = f.file('big.cjs', `${LINES} process.exit(7);`);
+  const big = f.file('big.cjs', `${LINES} ${ENDS}`);
   const given = (run) => [run.status, run.stdout === WHOLE, run.stderr === WHOLE];
   assert.deepEqual(given(runToEnd(process.execPath, [big])), [7, true, true], 'files');
   assert.deepEqual(given(runToEnd(process.execPath, [big], {}, { files: null })), [7, true, true], 'pipes');
   const starter = f.file('starter.cjs', `process.exit(require(${JSON.stringify(RUN_TO_END)}).runToEnd(process.execPath, [${JSON.stringify(big)}], { inherit: true }).status);`);
   assert.deepEqual(given(await started([starter])), [7, true, true], 'handed on to a pipe');
+});
+
+test('all of a large audit comes through a pipe, as setup reads it for its plan', (t) => {
+  const f = world(t);
+  fs.mkdirSync(f.hub, { recursive: true });
+  const errors = Array.from({ length: 20000 }, (_, at) => `report ${at} could not be removed`);
+  fs.writeFileSync(path.join(f.hub, 'state.json'), JSON.stringify({ schema_version: 1, architecture_version: 2, last_update_report_cleanup: { errors } }));
+  const run = f.setupStarts([SYNC, '--audit', '--hub', f.hub], { readOnly: true });
+  assert.equal(run.status, 0, run.stderr);
+  assert.ok(run.stdout.length > 700000, `only ${run.stdout.length} characters came`);
+  assert.deepEqual(JSON.parse(run.stdout).update_report_cleanup.errors, errors);
+});
+
+test('a program whose reader is gone, or never reads, still ends', async (t) => {
+  const f = world(t);
+  const big = f.file('big.cjs', `${LINES} ${ENDS}`);
+  const end = (stop) => new Promise((resolve) => {
+    const child = spawn(process.execPath, [big], { stdio: ['ignore', 'pipe', 'pipe'], windowsHide: true });
+    child.on('exit', (status, signal) => { resolve([status, signal]); for (const stream of child.stdio) stream?.destroy(); });
+    stop(child);
+  });
+  // On Windows a write to a pipe waits for its reader inside the system: there is nothing to end there.
+  if (process.platform !== 'win32') assert.deepEqual(await end((child) => { child.stdout.pause(); child.stderr.pause(); }), [7, null]);
+  assert.equal((await end((child) => { child.stdout.destroy(); child.stderr.destroy(); }))[1], null);
 });
 
 test('a start keeps what the program was given, and leaves nothing in the temp folder', (t) => {
@@ -179,8 +205,8 @@ function started(args, watch = () => {}) {
 
 test('a program setup waits for with its output open is done once it has ended and all it wrote is read', async (t) => {
   const f = world(t);
-  const quiet = f.file('quiet.cjs', `${leaves(f.hold)} ${LINES} process.exit(7);`);
-  const chatty = f.file('chatty.cjs', `${leaves(f.hold, 'more')} ${LINES} process.exit(7);`);
+  const quiet = f.file('quiet.cjs', `${leaves(f.hold)} ${LINES} ${ENDS}`);
+  const chatty = f.file('chatty.cjs', `${leaves(f.hold, 'more')} ${LINES} ${ENDS}`);
   const still = await started([quiet], (child) => endOnceQuiet(child, { quietMs: 200 }));
   assert.deepEqual([still.status, still.stdout === WHOLE, still.stderr === WHOLE], [7, true, true]);
   const more = await started([chatty], (child) => endOnceQuiet(child, { quietMs: 200 }));

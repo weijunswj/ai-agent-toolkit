@@ -53,8 +53,10 @@ function outputFiles() {
 
 // As spawnSync with text output: { status, signal, error, stdout, stderr }. `input` is the text for its input, which
 // is empty without one. `inherit: true` hands on this program's own input and output, and gives no text back.
-// With no folder for the files the output comes through pipes: right as well, but a program left running delays it.
-function runToEnd(command, args, { inherit = false, input, ...options } = {}, { files = inherit ? null : outputFiles() } = {}) {
+// `readOnly: true` is for a run that must write nothing, a file in the temp folder included, and that starts nothing
+// which stays: its output comes through pipes. So it does where no folder for the files can be made. Pipes give all of
+// the output as well, but a program left running delays them.
+function runToEnd(command, args, { inherit = false, readOnly = false, input, ...options } = {}, { files = inherit || readOnly ? null : outputFiles() } = {}) {
   const start = (stdio, more) => spawnSync(command, argumentsFor(command, args), { windowsHide: true, ...options, ...more, stdio });
   if (inherit) return start('inherit');
   const stdin = input === undefined ? 'ignore' : 'pipe';
@@ -91,4 +93,21 @@ function endOnceQuiet(child, { quietMs = QUIET_MS } = {}) {
   child.on('exit', wait);
 }
 
-module.exports = Object.freeze({ argumentsFor, endOnceQuiet, runToEnd });
+// How long a program that is done waits for its reader to take the last of its output.
+const LAST_WORDS_MS = 10000;
+
+// process.exit(), once what was written is sent: on Linux a pipe takes only so much at a time, and process.exit()
+// drops the rest.
+function exitWhenWritten(code) {
+  const left = [process.stdout, process.stderr].filter((stream) => stream.writableLength > 0);
+  const end = () => process.exit(code);
+  if (!left.length) end();
+  let open = left.length;
+  for (const stream of left) {
+    stream.on('error', end); // nobody reads it any more
+    stream.write('', () => { open -= 1; if (!open) end(); });
+  }
+  setTimeout(end, LAST_WORDS_MS);
+}
+
+module.exports = Object.freeze({ argumentsFor, endOnceQuiet, exitWhenWritten, runToEnd });
