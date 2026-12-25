@@ -21,6 +21,7 @@ const { asked } = require('./support/writer-permissions.cjs');
 const hostile = require('./support/hostile-inputs.cjs');
 const { FakeGitHub } = require('./toolkit-programme-fake-github.cjs');
 
+const g2 = require(path.join(ROOT, 'skills/github-program-reconciler/scripts/g2-verdict.cjs'));
 const reviewCap = () => require(path.join(ROOT, 'skills/github-program-reconciler/scripts/review-cap.cjs'));
 
 const G2_STAMP = 'Route: host-verified opus-5.6/xhigh pin=owner-claude/opus';
@@ -39,6 +40,9 @@ function verdictBody({ n, k = 0, result = 'PASS', counts = [0, 0], findings = []
   return `${lines.join('\n')}\n\nReview report.\n---\nReport: evidence/g2.md`;
 }
 const F = (id, kind = 'real', extra = '') => `Finding: ${id} kind=${kind} family=landing-shape${extra}`;
+// An accepted Low's line, and the count line above it (#1467, INT-TK421-1807).
+const A = (id, { kind = 'rare-untested', file = 'src/clock.cjs', not = ' not=guard,data,secret,people', why = ' why=needs a clock that runs backwards' } = {}) => `Accepted: ${id} kind=${kind} family=landing-shape file=${file}${not}${why}`;
+const accepts = (...lines) => [`Accepted Lows: ${lines.length}`, ...lines];
 const row = (pr, ids, tick = ' ') => `- [${tick}] **PR ${pr} G2 ${ids} (real, no tested fix):** found in review. Fix later.`;
 const page = rows => `# TASK\n\n## WHY\n\nWhy.\n\n## DONE WHEN\n\n- [ ] A row of the task.\n${rows.join('\n')}\n\n## PLAN\n\nPlan.\n`;
 const HOSTILE_PAGE = pr => [
@@ -109,6 +113,24 @@ const ROWS = [
   // for neither reader. Red on 3d869fd: find read that pull request's body as a task page through the REST
   // issues endpoint and landed the PR, while the sweep read it as an empty page.
   { row: 42, pullTask: 2, comments: [{ k: 1 }, { counts: [1, 0], findings: [F('L1')] }], tasks: n => ({ 1: page([]), 2: page([row(n, 'L1')]) }), find: /round-2 PASS lists L1 with no row on #542 or #642/, board: 'rows', unrowed: ['L1'] },
+  // An accepted Low (#1467, INT-TK421-1807) needs no row and holds nothing, in any round, beside findings that do.
+  { row: 43, comments: [{ findings: accepts(A('L1')) }], find: 'ready', board: 'ready' },
+  { row: 44, comments: [{ counts: [1, 0], findings: [F('L1', 'rare-untested', ' then=row'), 'Proof: L1 input the stored report, section L1', ...accepts(A('L2'))] }], tasks: () => ({ 1: page([]) }), find: /round-1 PASS lists L1 with no row on #\d+:/, board: 'rows', unrowed: ['L1'] },
+  { row: 45, comments: [{ k: 1, counts: [1, 0], findings: [F('L1', 'real', ' then=fix')] }, { findings: accepts(A('L2'), A('L3')) }], find: 'ready', board: 'ready', round: 2 },
+  { row: 46, comments: [{ counts: [1, 0], findings: [F('L1', 'real', ' then=fix'), ...accepts(A('L2'))] }], find: /lists 1 Low: a fix is owed before it lands \(L1\)/, board: 'fix' },
+  // Never a way past work: a Medium, one that happens, one with a tested fix, one with no reason or no statement
+  // that it is no guard, work or data, secret or people finding, a count that hides one, and one an earlier round said to fix.
+  ...[[47, accepts(A('M1'))], [48, accepts(A('L1', { kind: 'real' }))], [49, accepts(A('L1', { kind: 'rare-tested' }))], [50, accepts(A('L1', { why: '' }))],
+    [51, accepts(A('L1', { why: ' why=rare' }))], [52, accepts(A('L1', { not: '' }))], [53, accepts(A('L1', { not: ' not=guard,data' }))],
+    [59, accepts(A('L1', { not: ' not=guard,data,secret' }))]]
+    .map(([n, findings]) => ({ row: n, comments: [{ findings }], find: /cannot land: an Accepted line does not read/, board: 'invalid' })),
+  { row: 54, comments: [{ findings: [A('L1')] }], find: /cannot land: its `Accepted Lows:` count \(none\) and its Accepted lines \(1\) differ/, board: 'invalid' },
+  { row: 55, comments: [{ k: 1, counts: [1, 0], findings: [F('L1', 'rare-untested', ' then=fix')] }, { findings: accepts(A('L1')) }], find: /cannot land: L1 was listed as a Finding by another verdict on this pull request, so what it owes stands/, board: 'invalid', round: 2 },
+  { row: 56, comments: [{ k: 1, counts: [1, 0], findings: [F('L1', 'rare-untested', ' then=row')] }, { findings: accepts(A('L2')) }], tasks: () => ({ 1: page([]) }), find: /round-2 PASS lists L1 with no row on #\d+ \(L1 from an earlier round's verdict\)/, board: 'rows', unrowed: ['L1'] },
+  // A verdict posted before the rule keeps its meaning: a rare-untested Low with no proof still needs its row, and an
+  // unmarked one is still a fix owed.
+  { row: 57, comments: [{ counts: [1, 0], findings: [F('L1', 'rare-untested', ' then=row')] }], tasks: () => ({ 1: page([]) }), find: /round-1 PASS lists L1 with no row on #\d+:/, board: 'rows', unrowed: ['L1'] },
+  { row: 58, comments: [{ counts: [1, 0], findings: [F('L1', 'rare-untested')] }], find: /a fix is owed before it lands \(L1\)/, board: 'fix' },
 ];
 
 const prOf = spec => 100 + spec.row;
@@ -205,7 +227,7 @@ test('M1 landing table through the sweep\'s boarding read: the same answer as fi
 
 test('M1 row 17: a task-page read that fails leaves a round-2 PASS with findings unread, never ready, and the rest decided', () => {
   const { verdict, ready } = runBoard({ refuseTasks: true });
-  for (const row of [5, 6, 7, 12, 17, 23, 24, 25, 27, 28, 31, 32, 33, 35, 37, 38, 39, 40]) {
+  for (const row of [5, 6, 7, 12, 17, 23, 24, 25, 27, 28, 31, 32, 33, 35, 37, 38, 39, 40, 44, 56, 57]) {
     assert.equal(verdict(100 + row).state, 'unread', `row ${row}`);
     assert.equal(ready.has(100 + row), false, `row ${row}`);
   }
@@ -306,6 +328,85 @@ test('the findings block reader refuses hostile Finding and count lines (hostile
   hostile.expectDefaultDeny(assert, accepts, shapes, { allow: ['crlf'] });
   const large = hostile.timing(text => readBlock(text.split('\n')), size => ['Route: x', 'Lows: 1', 'Mediums: 0', F('L1'), ...Array.from({ length: Math.ceil(size / 20) }, () => 'Rows: 1, 2, 3')].join('\n'));
   assert.ok(large.ok, large.message);
+});
+
+test('an accepted Low and a Proof line: exact shapes only, and proof is asked for only of a rare-untested then=row Low', () => {
+  const { readBlock, proofProblems, acceptedIn } = reviewCap();
+  const zero = ['Route: x', 'Lows: 0', 'Mediums: 0'];
+  assert.deepEqual(readBlock([...zero, ...accepts(A('L1', { file: 'app/[id]/page.tsx:12-30' }), A('L2'))]).accepted,
+    [{ id: 'L1', family: 'landing-shape', file: 'app/[id]/page.tsx', why: 'needs a clock that runs backwards' }, { id: 'L2', family: 'landing-shape', file: 'src/clock.cjs', why: 'needs a clock that runs backwards' }]);
+  for (const [lines, why] of [
+    [[...accepts(A('L1')), A('L1')], /L1 is accepted twice/],
+    [['Accepted Lows: 2', A('L1')], /count \(2\) and its Accepted lines \(1\) differ/],
+    [['Accepted Lows: 1'], /count \(1\) and its Accepted lines \(0\) differ/],
+    [['Accepted Lows: 1', 'Accepted Lows: 1', A('L1')], /two `Accepted Lows:` lines/],
+    [[...accepts(A('L1')).map(line => `- ${line}`)], /an Accepted line does not read/],
+    [['Accepted L1: rare'], /an Accepted line does not read/],
+    ...['../secret.txt', 'a/../../b', '/etc/passwd', 'C:/Users/x', '~/notes', 'a\\b', 'two words', 'https://example.test/x'].map(file => [accepts(A('L1', { file })), /an Accepted line does not read/]),
+    ...['x', 'n/a', 'not tested', '- - -'].map(text => [accepts(A('L1', { why: ` why=${text}` })), /an Accepted line does not read/]),
+    [accepts(A('L1', { why: ` why=${'long '.repeat(80)}` })), /longer than 400/],
+    [accepts(A('L1', { why: ` why=it cannot${String.fromCodePoint(0x2019)}t happen here` })), /not printable ASCII: `Accepted: L1 /],
+  ]) { const read = readBlock([...zero, ...lines]); assert.equal(read.ok, false, lines.join('|')); assert.match(read.problem, why, lines.join('|')); }
+  assert.match(readBlock(['Lows: 1', 'Mediums: 0', F('L1', 'real', ' then=row'), ...accepts(A('L1'))]).problem, /L1 is both a Finding and accepted/);
+  const proof = (kind, then, ...lines) => proofProblems(readBlock(['Lows: 1', 'Mediums: 0', F('L1', kind, kind === 'rare-tested' ? ` fix=evidence/a then=${then}` : ` then=${then}`), ...lines]));
+  for (const line of ['Proof: L1 input the stored report, section L1', 'Proof: L1 trace src/clock.cjs:12', 'Proof: L1 guard may let a push through', 'Proof: L1 data may drop a saved row', 'Proof: L1 secret prints a token name', 'Proof: L1 people somebody acts on a wrong result']) assert.deepEqual(proof('rare-untested', 'row', line), [], line);
+  for (const [kind, then] of [['real', 'row'], ['rare-tested', 'row'], ['rare-untested', 'fix'], ['rare-untested', 'text']]) assert.deepEqual(proof(kind, then), [], `${kind} ${then} asks for none`);
+  assert.match(proof('rare-untested', 'row').join(), /^L1 is rare-untested and marked then=row with no proof: add `Proof: <L id> <input\|trace>.*else accept it with one `Accepted: /);
+  for (const line of ['Proof: L1 input', 'Proof: L1 input x', 'Proof: L1 maybe the stored report says', 'Proof: M1 input the stored report says', '- Proof: L1 input the stored report says']) assert.match(proof('rare-untested', 'row', line).join(), /a Proof line does not read.*L1 is rare-untested/, line);
+  assert.match(proof('real', 'row', 'Proof: L2 input the stored report says').join(), /the Proof line for L2 names no Low/);
+  // The landing never judges a Proof line: a verdict is not held for one.
+  assert.equal(readBlock([...zero, 'Proof: whatever']).ok, true);
+  // The later search reads each accepted Low that reads, whatever the rest of the header says, from a verdict only.
+  const said = `Toolkit-G2: FAIL ${hx(1)} tier=NORMAL\n${G2_STAMP}\n${A('L1')}\n${A('L2', { not: '' })}\n\n${A('L3')}`;
+  assert.deepEqual([acceptedIn(said).accepted.map(({ id }) => id), acceptedIn(said).unread], [['L1'], 1]);
+  assert.deepEqual(acceptedIn(`Quoted:\n${said}`), { accepted: [], unread: 0 });
+});
+
+// PR 2367 G2 L1: a refused line says where it stops reading and what is due there. Each row: the line, what its refusal must name.
+test('a refused Accepted, Proof or header line names the word that stopped it', () => {
+  const { readBlock, proofProblems } = reviewCap();
+  const wrong = [];
+  const zero = ['Lows: 0', 'Mediums: 0', 'Accepted Lows: 1'];
+  const good = A('L1');
+  const inAccepted = [
+    [good.replace('L1', 'M1'), /at `M1 kind=.*a Medium is never accepted/], [good.replace('L1', 'L1, L2'), /at `L1, L2 kind=.*next is the id of one Low/],
+    [good.replace('rare-untested', 'real'), /at `kind=real .*next is `kind=rare-untested`/], [good.replace('landing-shape', 'Landing'), /at `family=Landing .*small letters/],
+    [good.replace('src/clock.cjs', '/etc/x'), /at `file=\/etc\/x .*one path inside the repository/], [good.replace('src/clock.cjs', 'a/../../b'), /`a\/\.\.\/\.\.\/b` climbs out/],
+    [good.replace('src/clock.cjs', 'n/a'), /`file=n\/a` names no file/], [good.replace(',people', ''), /at `not=guard,data,secret why=.*all four in that order/],
+    [good.replace('guard,data', 'data,guard'), /at `not=data,guard.*all four in that order/], [good.replace(/ why=.*/, ''), /at `not=guard,data,secret,people`/],
+    [good.replace(/why=.*/, 'why=rare'), /`rare` says too little/], [good.replace(/why=.*/, 'why=needs a clock that runs back Finding: M12 kind=real'), /`Finding: M12` stands inside it/],
+    [`- ${good}`, /at `- Accepted: .*starts with exactly `Accepted: `/], [`${good}${String.fromCodePoint(0x2014)}so`, /U\+2014 after `/], [`${good}${' x'.repeat(200)}`, /longer than 400 characters \(it has \d+\): `Accepted: L1/],
+  ];
+  for (const [line, want] of inAccepted) { const { problem } = readBlock([...zero, line]); if (!want.test(problem || '')) wrong.push(`${line.slice(0, 120)}: ${(problem || 'taken').slice(0, 200)}`); }
+  const said = line => proofProblems(readBlock(['Lows: 1', 'Mediums: 0', F('L1', 'rare-untested', ' then=row'), line])).join('; ');
+  const inProof = [
+    ...['no check stops a push that names two remotes', 'nothing is saved when the disk is full', 'never told that the order failed', 'not one caller reads the answer', 'without a lock two writers meet', 'None of the callers look at it', '"no" guard is asked here']
+      .map(text => [`Proof: L1 guard ${text}`, new RegExp(`it opens with \`${/[A-Za-z]+/.exec(text)[0]}\`, which reads as there being no proof`)]),
+    ['Proof: L1 trace a.cjs', /`a\.cjs` says too little: use at least three words/], ['Proof: L1 trace: src/a.cjs:12 loops', /at `trace: src.*next is one of `input`/], ['Proof: L1 data,people may drop a row', /at `data,people may.*next is one of/],
+    ['Proof: M1 trace src/a.cjs:12 loops', /at `M1 trace.*a Medium takes no Proof line/], ['proof: L1 trace src/a.cjs:12 loops', /at `proof: L1.*starts with exactly `Proof: `/], ['Proof: L1 trace', /at `trace`.*then words/], ['Proof: L1 input the report Accepted: L2 kind=x', /`Accepted: L2` stands inside it/],
+  ];
+  for (const [line, want] of inProof) { const text = said(line); if (!want.test(text) || !/no proof that reads: add/.test(text)) wrong.push(`${line}: ${text.slice(0, 200)}`); }
+  // A sentence with such a word further in, or one that only starts like it, is taken.
+  for (const text of ['guard a push that names two remotes meets no check', 'data a full disk saves nothing at all', 'trace notes.cjs:12 never closes the file', 'input None.txt is read as text', 'guard nobody checks a second remote']) if (said(`Proof: L1 ${text}`)) wrong.push(`${text}: refused`);
+  assert.deepEqual(wrong, [], `${wrong.length} wrong over ${inAccepted.length + inProof.length + 5} inputs`);
+});
+
+// PR 2367 G2 L5: a Finding or count line in a verdict's header is counted or refused, never passed over, whatever marks stand before it.
+test('no Finding or count line in a header is passed over, and ordinary header lines still are', () => {
+  const { readBlock, landingReview } = reviewCap();
+  const wrong = [];
+  const zero = ['Route: x', 'Rows #5: 1, 2 (part)', 'Lows: 0', 'Mediums: 0'];
+  const low = F('L2', 'real', ' then=row');
+  const marks = ['- ', '* ', '+ ', '> ', '> > ', '1. ', '2) ', '**', '__', '`', '~~', '# ', '- [ ] ', '- [x] ', '| ', '(', '"', '\t', '1.  **'];
+  const lines = [...marks.map(mark => `${mark}${low}`), low.replace('Finding:', '**Finding:**'), low.replace('Finding: ', 'FINDING: '), `New ${low}`, `Report: evidence/x ${low}`, 'Finding L2: it can lose a row', 'A finding: M1 loses a row',
+    ...['- Lows: 1', '> Mediums: 2', '**Lows:** 1', '| Lows | 1 |']];
+  for (const line of lines) if (readBlock([...zero, line]).ok) wrong.push(`${line}: passed over`);
+  for (const line of ['Findings are in the report', 'Report: evidence/g2/REPORT.md', 'Review class: merge-resolution from=abc', 'Carry: body-only uat=NOT_REQUIRED', 'Assignment: g2-1-findings', 'The next finding is in the report', '---', 'See L2 and M1 below']) if (!readBlock([...zero, line]).ok) wrong.push(`${line}: refused`);
+  // Another verdict's marked line still counts there: what it lists cannot be accepted away, or its id used again.
+  const entry = (k, minute, ...rest) => ({ body: [`Toolkit-G2: ${k === 1 ? 'FAIL' : 'PASS'} ${hx(5, k)} tier=NORMAL`, G2_STAMP, ...rest].join('\n'), author_association: 'OWNER', created_at: iso(START + minute * 60000) });
+  const land = (...lines2) => { const comments = [entry(1, 1, 'Lows: 1', 'Mediums: 0', `- **${F('L1', 'real', ' then=row')}**`), entry(2, 2, ...lines2)]; return landingReview({ comments, verdict: g2.verdictFor(comments, hx(5, 2)), number: 5, body: 'Refs #7', issueBody: () => '' }).state; };
+  for (const [what, want, got] of [['accepted away', 'invalid', land('Lows: 0', 'Mediums: 0', ...accepts(A('L1')))], ['its row is still owed', 'rows', land('Lows: 0', 'Mediums: 0')], ['its id used again', 'invalid', land('Lows: 1', 'Mediums: 0', F('L1', 'real', ' then=row'))]]) if (want !== got) wrong.push(`${what}: ${got}, not ${want}`);
+  assert.deepEqual(wrong, [], `${wrong.length} wrong over ${lines.length + 11} inputs`);
 });
 
 test('rounds: writers\' verdicts in the order first written, the same first line once', () => {

@@ -304,12 +304,11 @@ class ToolkitGovernanceCli {
     const task = state.state === 'ENABLED' && state.root ? this.#taskSwitch(state.root) : null;
     if (task) lines.push(...task.lines);
     // A chat Toolkit's hooks did not reach (hooks off or untrusted, a host without hooks) gets
-    // the line that names the file's path here. A copy missing its rules file is named as broken, as a
-    // session start in the same install says, never as a path that is not there.
+    // the line that names the file's path here. A file that cannot be opened just now, or is missing, empty
+    // or damaged, is said to be so, as a chat in the same install is told, and never named as the one to read.
     const governedPath = state.state === 'ENABLED' ? managedToolkitFile('repo/contracts/agent-rules/toolkit-governed-rules.md') : null;
-    const governedRules = governedPath && fs.existsSync(governedPath) ? governedPath : null;
-    if (governedRules) lines.push(`Governed rules: ${governedRules}. Toolkit's hooks give them to each new chat, at its start or with its first message; where no hook ran, read this file.`);
-    else if (governedPath) lines.push('Governed rules: this Toolkit copy has no governed rules file. Run `setup toolkit` to repair the plugin; until then hold programme records, gate admission and finality.');
+    const governedRules = governedPath ? gate.rulesStatus(governedPath) : null;
+    if (governedRules) lines.push(governedRules.line);
     let hooks = null;
     try { hooks = this.#hookReader(); } catch { hooks = null; }
     if (hooks) lines.push(...hookCapability.describeHooks(hooks));
@@ -317,7 +316,7 @@ class ToolkitGovernanceCli {
     let queue = null;
     try { queue = state.root ? this.#queueReader(state.root) : null; } catch { queue = null; }
     if (queue && queue.count > 0) lines.push(`Queue: ${queue.count} turn${queue.count === 1 ? '' : 's'} waiting (oldest ${String(queue.oldest).slice(0, 10)}); they are written at the next turn end that can reach GitHub, and dropped unwritten after seven days.`);
-    const extra = { ...(governedRules ? { governed_rules: governedRules } : governedPath ? { governed_rules_missing: true } : {}), ...(task ? { task_auto_merge: task.value } : {}), ...(pending ? { pending } : {}), ...(reason ? { refresh: { refreshed: false, reason: refresh.error, ...(refresh.error === 'shell-setting-refused' && refresh.refused_key ? { refused_key: refresh.refused_key, refused_more: refresh.refused_more } : {}) } } : {}), ...(hooks ? { hooks: hooks.hosts } : {}), ...(queue ? { queue } : {}) };
+    const extra = { ...(governedRules?.wrong ? { governed_rules_unreadable: governedRules.wrong } : governedRules ? { governed_rules: governedPath } : {}), ...(task ? { task_auto_merge: task.value } : {}), ...(pending ? { pending } : {}), ...(reason ? { refresh: { refreshed: false, reason: refresh.error, ...(refresh.error === 'shell-setting-refused' && refresh.refused_key ? { refused_key: refresh.refused_key, refused_more: refresh.refused_more } : {}) } } : {}), ...(hooks ? { hooks: hooks.hosts } : {}), ...(queue ? { queue } : {}) };
     this.#print(json, { ...state, ...extra }, lines);
     return state.rule === 'ERROR' || state.state === 'ERROR' ? 2 : 0;
   }

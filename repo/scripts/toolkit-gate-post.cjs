@@ -54,13 +54,15 @@ const FORM = `${SECTION}
 Verdict: <PASS|FAIL> <full head SHA> tier=<LIGHT|NORMAL|RISKY>
 Rows #<task>: <row ids the pull request settles>   (or Rows: none)
 Finding: <id> kind=<kind> family=<family> then=<mark>
+Proof: <id> <input|trace|guard|data|secret|people> <where, or what is at risk>   (each rare-untested then=row Low; data is work or data)
+Accepted: <id> kind=rare-untested family=<family> file=<path> not=guard,data,secret,people why=<reason>
 
 <the comment's text, up to the next heading>
 `;
-const FORM_HELP = `Put this section in the report, save the report, then run the command. Write ${cap.FINDING_FORMAT}. Optional fields: \`Review class: merge-resolution from=<PASS head>\` and \`Carry: body-only uat=<state>\`. The stamp, the counts and the report link are written for you.\n\n${FORM}`;
-const FIELD = /^(Verdict|Rows|Lows|Mediums|Finding|Review class|Carry)\b/;
+const FORM_HELP = `Put this section in the report, save the report, then run the command. Write ${cap.FINDING_FORMAT}. A rare-untested Low is a row only with proof: ${cap.PROOF_FORMAT}. Without it, write ${cap.ACCEPTED_FORMAT}: it stays here, needs no row and holds nothing. Look first with \`toolkit-lookup.cjs --accepted <file or family>\`: leave out one already accepted, unless you saw it happen. Optional fields: \`Review class: merge-resolution from=<PASS head>\` and \`Carry: body-only uat=<state>\`. The stamp, the counts and the report link are written for you.\n\n${FORM}`;
+const FIELD = /^(Verdict|Rows|Lows|Mediums|Finding|Proof|Accepted Lows|Accepted|Review class|Carry)\b/;
 // A field written below the fields, where no reader would count it.
-const STRAY = /^(?:\s*(?:Verdict|Toolkit-G2|Rows(?: #\d+)?|Lows|Mediums|Review class|Carry)|[\s>*_`-]*Finding):/i;
+const STRAY = /^(?:\s*(?:Verdict|Toolkit-G2|Rows(?: #\d+)?|Lows|Mediums|Accepted Lows|Review class|Carry)|[\s>*_`-]*Finding|[^A-Za-z]*(?:Finding|Accepted|Proof)(?=:[\s*_`]*[LM]\d)):/i;
 // Characters a double-quoted path cannot hold in every shell.
 const UNSAFE_PATH = /[\p{Quotation_Mark}\p{C}`$\\]/u;
 const clip = line => `"${line.slice(0, 80)}"`;
@@ -95,22 +97,38 @@ class VerdictPost {
     if (!head) problems.push('it needs one line `Verdict: <PASS|FAIL> <full head SHA> tier=<LIGHT|NORMAL|RISKY>`');
     const findings = by('Finding');
     const seen = new Set();
+    const read = [];
     for (const line of findings) {
       // Each line alone through the landing's reader, so every slip is named.
       const medium = /^Finding: M/.test(line);
       const block = cap.readBlock([`Lows: ${medium ? 0 : 1}`, `Mediums: ${medium ? 1 : 0}`, line]);
-      if (!block.ok) { problems.push(block.problem); continue; }
+      // Its id still counts for its Proof line, so that one is not called a stranger.
+      if (!block.ok) { problems.push(block.problem); read.push({ id: /^Finding: ([LM]\d+)/.exec(line)?.[1] || '' }); continue; }
       const [{ id, then }] = block.findings;
       if (seen.has(id)) problems.push(`Finding ${id} is listed twice`);
       if (id[0] === 'L' && !then) problems.push(`${id} is a Low with no \`then=\` (row, fix or text)`);
       seen.add(id);
+      read.push(block.findings[0]);
     }
+    const proofs = by('Proof');
+    problems.push(...cap.proofProblems({ findings: read, proofs }));
+    const accepted = by('Accepted');
+    for (const line of accepted) {
+      const block = cap.readBlock(['Lows: 0', 'Mediums: 0', 'Accepted Lows: 1', line]);
+      if (!block.ok) { problems.push(block.problem); continue; }
+      const [{ id }] = block.accepted;
+      if (seen.has(id)) problems.push(`${id} is listed twice (a Low is a Finding or accepted, once)`);
+      seen.add(id);
+    }
+    for (const line of [...proofs, ...accepted]) if (g2.resolutionFrom([line]) !== null) problems.push(`${clip(line)} names a merge-resolution review or a \`from=<commit>\`, which makes the verdict unusable at landing: reword it`);
     const counts = [['Lows', 'L'], ['Mediums', 'M']].map(([name, letter]) => {
       const count = findings.filter(line => line.startsWith(`Finding: ${letter}`)).length;
       const line = one(name);
       if (line !== null && line !== `${name}: ${count}`) problems.push(`the report says ${clip(line)} but lists ${count}`);
       return `${name}: ${count}`;
     });
+    const acceptedCount = one('Accepted Lows');
+    if (acceptedCount !== null && acceptedCount !== `Accepted Lows: ${accepted.length}`) problems.push(`the report says ${clip(acceptedCount)} but lists ${accepted.length}`);
     const claims = by('Rows').map(line => { const read = rows.parseRowsLine(line); if (!read) problems.push(`${clip(line)} does not read as a rows line (\`Rows: 5, 6 (part)\`, \`Rows #<task>: 5\` or \`Rows: none\`)`); return read; });
     if (!claims.length) problems.push('it needs a Rows line (`Rows: none` when the pull request settles none)');
     if (claims.length > 1 && claims.every(Boolean) && (claims.some(claim => claim.task === null) || new Set(claims.map(claim => claim.task)).size < claims.length)) problems.push('with several Rows lines, each names its own task (`Rows #<task>: ...`)');
@@ -125,21 +143,21 @@ class VerdictPost {
     }
     if (problems.length) throw new Refused(`the report's \`${SECTION}\` section does not hold:\n${problems.map(problem => `- ${problem}`).join('\n')}`);
     const text = below.map(line => line.text).join('\n').trim();
-    const body = [first, this.#stamp, ...by('Rows'), ...[review, carry].filter(Boolean), ...counts, ...findings, '', '---', '', ...(text ? [text, ''] : []), `Report: ${this.#link}`, ''].join('\n');
-    this.#readBack(body, { head, findings, claims, from, carry: carry && g2.CARRY.exec(carry)[1] });
+    const body = [first, this.#stamp, ...by('Rows'), ...[review, carry].filter(Boolean), ...counts, ...findings, ...proofs, ...(accepted.length ? [`Accepted Lows: ${accepted.length}`, ...accepted] : []), '', '---', '', ...(text ? [text, ''] : []), `Report: ${this.#link}`, ''].join('\n');
+    this.#readBack(body, { head, findings, proofs, accepted, claims, from, carry: carry && g2.CARRY.exec(carry)[1] });
     return { body, head };
   }
 
   // The finished comment, read as the landing and the row ticking read it: each Rows line by its own task,
   // and a bare one as the only task the pull request names.
-  #readBack(body, { head, findings, claims, from, carry }) {
+  #readBack(body, { head, findings, proofs, accepted, claims, from, carry }) {
     const comments = [{ body, author_association: WRITERS[0], created_at: new Date(0).toISOString() }];
     const read = g2.verdictFor(comments, head, g2);
     const block = cap.readBlock(read ? read.header : []);
     const ticked = claims.map(claim => this.#readRows(comments, { carryFloor: g2.carryFloor, task: claim.task, alone: true }));
-    const same = read && block.ok && block.findings.length === findings.length
+    const same = read && block.ok && block.findings.length === findings.length && block.accepted.length === accepted.length && block.proofs.length === proofs.length
       && isDeepStrictEqual([read.route, read.resolution, read.carry, ...ticked.flatMap(one => [one.carry, one.rows])], [this.#stamp, from, carry, ...claims.flatMap(claim => [carry, claim])]);
-    if (!same) throw new Refused(`the finished comment would not be read back as written: ${block.problem || 'its Rows, Carry or Review class line would not be read as it stands'}.`);
+    if (!same) throw new Refused(`the finished comment would not be read back as written: ${block.problem || 'its Rows, Carry, Review class, Proof or Accepted line would not be read as it stands'}.`);
   }
 }
 

@@ -108,6 +108,7 @@ test('R2-L1: on another computer, the posted Ejected comment closes the train; a
     const file = liveWithTrain(f, out.head, [4]);
     const value = JSON.parse(fs.readFileSync(file, 'utf8'));
     value.comments[50] = [{ body: out.comment, user: { login: ME }, author_association: association, created_at: '2026-11-30T00:02:00Z' }];
+    value.permissions = { [ME]: 'read' };
     fs.writeFileSync(file, JSON.stringify(value));
     return file;
   };

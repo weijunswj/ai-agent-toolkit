@@ -173,7 +173,7 @@ test('row 11: a newest verdict that is a FAIL, or a PASS from a non-writer, carr
   const pulls = [1, 2].map(number => ({ number, draft: false, user: { login: 'example-builder' }, base: { ref: 'main' }, head: { sha: heads.clean },
     body: `Change ${number}.\n\n${G1_STAMP}\nBump: patch\nUAT: NOT_REQUIRED (internal)\n\nRefs #${number + 100}` }));
   const live = path.join(f.root, 'facts.json');
-  fs.writeFileSync(live, JSON.stringify({ default_branch: 'main', viewer: 'example-builder', pulls,
+  fs.writeFileSync(live, JSON.stringify({ default_branch: 'main', viewer: 'example-builder', permissions: { 'example-builder': 'read' }, pulls,
     comments: { 1: [pass(1), fail], 2: [{ ...pass(1), author_association: 'CONTRIBUTOR' }] },
     ...checkFacts.live(heads.clean, green), files: { 1: ['rules.js'], 2: ['rules.js'] }, api }));
   const result = train.run(['find', '--out', path.join(f.root, 'found.json'), '--live', live, '--pr', '1,2'], f.repo, f.opts);
