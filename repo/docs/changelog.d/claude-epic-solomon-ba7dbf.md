@@ -11,4 +11,4 @@
 
 ### Older copies must update
 
-- **Governed repositories raise min_toolkit to this release before open rows are listed:** it adds the finding code `ROWS_UNCHECKED` and the readers gate `ROW_CHECKS_READERS_SINCE`, and the schema fields `uncheckedFacts`, `rowRuns`, `first`, `rest`, `loose`, `gate`, `unread`, `page` and `prs` that go with it.
+- **Governed repositories raise min_toolkit to this release before open rows are listed:** it adds the finding code `ROWS_UNCHECKED` and the readers gate `ROW_CHECKS_READERS_SINCE`, and the schema fields `uncheckedFacts`, `rowRuns`, `diagnostics`, `first`, `rest`, `more`, `loose`, `gate` (always `true`), `unread`, `page` and `prs` that go with it.
