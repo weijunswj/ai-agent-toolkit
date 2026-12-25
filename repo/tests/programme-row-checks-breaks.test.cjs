@@ -38,6 +38,7 @@ const BREAKS = {
   ],
   'a row checked in the last 7 days is left out': [
     ['the check is dated days ahead', () => { const { TaskChecks } = load('programme-row-checks.cjs'); const checks = at => new TaskChecks({ rows: [{ id: 1, text: 'a' }], stored: [{ at, waits: 'date', rows: [[1, 'ca978112ca1b']] }], now: '2026-12-20T00:00:00Z' }).facts(); return JSON.stringify([checks('2026-12-23T00:00:00Z'), checks('2026-12-19T00:00:00Z')]); }, '[{"first":[[1,1]]},{}]'],
+    ['the check has no date that reads', () => after(fx => { fx.look(); fx.confirm('1-3', 'reply'); fx.store.mutate('parent', 421, { writer: controller, change: doc => { doc.private.row_checks[TASK][0].at = 'yesterday'; return doc; } }); }), '|1-3'],
     ['only one of them was', () => after(fx => { fx.look(); fx.confirm('1', 'reply'); fx.look(4 * DAY); fx.confirm('2', 'reply'); }, { ms: 4 * DAY }), '1|3'],
     ['it is reworded over and over', () => after(fx => { fx.look(); for (const text of ['a', 'b', 'c']) { fx.body(row(1), row(2), row(3, text)); fx.look(2 * DAY); } }, { ms: 8 * DAY }), '|1-3'],
   ],
@@ -49,6 +50,7 @@ const BREAKS = {
   ],
   'a confirm ends the finding': [
     ['a second row with no number is still due', () => { const fx = world({ rows: ['- [ ] **1.** One', '  - [ ] First inside', '  - [ ] Second inside'] }); fx.look(); fx.confirm('1', 'build'); fx.ok(`row-write --issue ${TASK} --waits build`, '--confirm', 'first inside', '--reason', 'x'); fx.ok(`row-write --issue ${TASK} --waits build`, '--confirm', 'first inside', '--reason', 'again'); return fx.said(); }, '1 open row with no check on record for 7 days: 1 with no number of its own'],
+    ['the page read failed', () => { const fx = world(); fx.look(); fx.github.intercept(call => (call.method === 'GET' && /\/issues\/30$/.test(call.path) ? { status: 502, json: {} } : undefined)); const got = said(() => fx.confirm('1-3', 'build')); fx.github.intercept(() => undefined); return `${got} ${Boolean(fx.open(CODE))}`; }, 'ROW_REFUSED true'],
     ['the other task', () => { const fx = world(); fx.look(); fx.confirm('1-3', 'build'); return Boolean(fx.open(CODE, 31)); }, true],
     ['the page changed since the pass', () => { const fx = world(); fx.look(); fx.body(row(1), row(2), row(3), row(4)); fx.confirm('1-3', 'build'); return fx.look(8 * DAY); }, '|4'],
   ],
@@ -61,6 +63,7 @@ const BREAKS = {
   ],
   'a takeover says none, or a count': [
     ['a finding put off by an ack', () => takeover(fx => fx.ok(`ack --finding ${fx.open(CODE).id}`, '--next', 'later')), /on 2 tasks; .* - #30: 3 open rows/],
+    ['one task answered, another not', () => takeover(fx => fx.confirm('1-3', 'build', 'x', 31)), /on 1 task; .* - #30: 3 open rows .*Rows confirmed as waiting to be built, not listed: 3 \(#31: 3\)/],
     ['the page was unread at the last pass', () => takeover(fx => { fx.confirm('1-3', 'build'); fx.github.issues.get(TASK).body = THREE.replace('F.\n', 'F.\rG.\n'); fx.later(MINUTE); fx.pass(); }), /- #30: its page could not be read/],
     ['stored checks that do not read', () => takeover(fx => { fx.confirm('1-3', 'build'); fx.store.mutate('parent', 421, { writer: controller, change: doc => { doc.private.row_checks[TASK] = 'x'; return doc; } }); }), /checks on record of #30 do not read/],
   ],

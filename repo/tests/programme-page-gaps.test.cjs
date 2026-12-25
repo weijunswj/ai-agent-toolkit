@@ -224,10 +224,13 @@ const BREAKS = {
   ],
   'the page keeps what it says of a task not read': [
     ['its pull request was merged since, and another task is drawn', () => pageSays(act => { fresh(act); act.other(); act.task(); }), 'none 60'],
+    ['a newer FAILED no pass has read, its document changed, and another task is drawn', () => pageSays(act => { settledPage(act); act.result('owner', 'FAILED'); act.fx.patch(doc => { doc.next_action = 'Wait'; }); act.other(); }), 'close 60'],
+    ['the same with its document as it was, then a full pass', () => pageSays(act => { settledPage(act); act.result('owner', 'FAILED'); act.other(); act.pass(); }), 'close 60 60'],
     ['it owes a test, and another task is drawn', () => pageSays(act => { fresh(act); act.pass(); act.other(); act.other(); }), '60 60 60'],
   ],
   'an account is left for the next pass': [
     ['its read failed, with a request to spare', () => queue(['failed'], 9), 'nothing | nothing'],
+    ['one request for two accounts', () => queue(['a', 'b'], 1), /^b \| the next refresh asks/],
     ['no request at all', () => queue(['a', 'b'], 0), /^a,b \| the next refresh asks/],
     ['more accounts than the list keeps', () => queue(Array.from({ length: 201 }, (_, n) => `u${n}`), 0), /u199 \| not all of them could be kept/],
   ],
