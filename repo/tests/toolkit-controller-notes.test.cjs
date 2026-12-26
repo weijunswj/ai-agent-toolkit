@@ -19,7 +19,7 @@ const { NEW, REPO, STORE_PATH, controller, fixture: programme } = require('./pro
 const { PLANTED, git, world } = require('./support/toolkit-store-world.cjs');
 const { pii, prText } = require('./support/personal-data-fixtures.cjs');
 const answers = require('./support/controller-notes-answers.cjs');
-const { CHILD, HOUR, NOW, fixture: chat, sectionOf, reads } = require('./support/owed-check-fixture.cjs');
+const { CHILD, HOUR, NOW, SESSION, iso, fixture: chat, sectionOf, reads } = require('./support/owed-check-fixture.cjs');
 const { builderFolder } = require('./support/unsaved-build.cjs');
 
 const FILE = `${STORE_PATH}handover/controller-notes.md`;
@@ -124,7 +124,8 @@ test('a draft keeps what the controller wrote, fills in what no page holds, and 
   assert.match(drafted, /- Open question Q1: Which colour\?/);
   assert.match(drafted, /- N1: .*Check the page/);
   assert.match(drafted, /- g1-3-a1 on #3: branch feat\/build-9, 1 commit only on this computer \(read 0 min ago\)\n- g1-4-a1 on #4: branch feat\/build-9, all of it on GitHub \(read 0 min ago\)\n- g1-5-a1 on #5: not read since [^\n]+: its folder is gone\n- g1-6-a1 on #6: not read: its chat has no folder on record on this computer\n/);
-  assert.match(drafted, /### Session starts that wait\n\n- Not read: no transcript for this chat was found/);
+  assert.match(drafted, /### Session starts that wait\n\n- Not read: Toolkit cannot read the refused session starts of the app this ran in\n/);
+  assert.match(drafted, /- Decisions: `node <Toolkit>\/skills\/github-program-reconciler\/scripts\/programme\.cjs trace 421`/);
   assert.match(drafted, /A merge OK the owner gave in the old controller's chat does not carry over/);
   assert.equal(fx.save(drafted), 0, fx.err);
   assert.match(fx.out, /\nNot on GitHub yet, so a chat on another computer cannot take these up:\n- g1-3-a1 on #3: [^\n]+\n- g1-5-a1 on #5: not read [^\n]+\n- g1-6-a1 on #6: not read[^\n]+\n$/);
@@ -133,6 +134,26 @@ test('a draft keeps what the controller wrote, fills in what no page holds, and 
   fx.publish();
   fx.run('draft');
   assert.equal(fx.out, drafted);
+});
+
+test('a draft names the starts the app refused in this chat, says when only part of the chat was read, and says so where Toolkit cannot read that app', t => {
+  const old = chat(t).controller();
+  old.rows.push({ type: 'user', isMeta: true, turnOrigin: 'system', sessionId: SESSION, timestamp: iso(NOW - 3 * HOUR), turnPosition: { promptIndex: 1, turnIndex: 1 }, message: { role: 'user', content: '<side-sessions-event>done</side-sessions-event>' } });
+  old.call({ name: 'mcp__ccd_session__start_session', hoursAgo: 2, error: true, input: { initiation: 'user_asked', title: 'G1 #6', prompt: 'Gate: G1\nAssignment: g1-6-a1' },
+    result: 'Start sessions only on the user\'s own words to you here; this turn runs an automated event, another session\'s message, or the task another session gave you.' }).writeTranscript().desktop();
+  const fx = desk(t);
+  const starts = (env, more = {}) => {
+    const deps = { ...fx.deps(), home: old.home, cwd: old.work, localAppData: old.deps.localAppData, env, ...more };
+    fx.out = '';
+    assert.equal(main(['draft'], deps), 0, fx.err);
+    return /### Session starts that wait\n\n([\s\S]+?)\n\n### /.exec(fx.out)[1];
+  };
+  const here = { CLAUDECODE: '1', CLAUDE_CODE_SESSION_ID: SESSION, CLAUDE_CONFIG_DIR: old.dir };
+  assert.equal(starts(here), '- G1 #6');
+  assert.equal(starts({ ...here, CLAUDE_CODE_SESSION_ID: CHILD(9) }), '- Not read: no transcript for this chat was found (CLAUDE_CODE_SESSION_ID), so refused session starts were not checked');
+  assert.equal(starts({ CODEX_THREAD_ID: 'x' }), '- Not read: Toolkit cannot read the refused session starts of the app this ran in');
+  old.shell('x', { hoursAgo: 0.1, result: 'x'.repeat(4000) }).writeTranscript();
+  assert.equal(starts(here, { windowBytes: 3000 }), '- Not read: only the newest part of this long chat was read, so an older one may be missing');
 });
 
 test('saved notes that cannot be read give no draft, since saving one without them would lose them', t => {

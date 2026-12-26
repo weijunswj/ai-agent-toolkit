@@ -283,7 +283,7 @@ function closedRead({ root, env, deps, issues, starts = [], over = [], parked = 
 // reads are off or this pass starts none. Of the 50 pull requests changed last, since more in a day still leaves the day's own limit.
 function notesRead({ root, env, deps, gate = new LiveGate() }) {
   if (!deps.landingTransport && env.TOOLKIT_GOVERNANCE_OFFLINE === '1') return null;
-  const unread = failure => ({ failed: { what: 'how old the controller\'s saved notes are (`toolkit-controller-notes.cjs status` shows it)', ...failure } });
+  const unread = failure => ({ failed: { what: `how old the controller's saved notes are (${require('./toolkit-user-state.cjs').scriptCommand('toolkit-controller-notes.cjs', 'status', deps.home ? { userHome: deps.home } : {})} shows it)`, ...failure } });
   if (gate.shut) return gate.shut.after ? null : unread(gate.shut);
   const state = require(path.join(SCRIPTS, 'programme-state.cjs'));
   const { ControllerNotes } = require('./toolkit-controller-notes-file.cjs');

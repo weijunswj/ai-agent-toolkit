@@ -835,11 +835,11 @@ function unsavedBuilds({ repository, recorded, cache, deps, gate, unread }) {
 // last read, in this chat's memory.
 function notesOwed({ root, env, deps, gate, unread, kept, nowMs, repository }) {
   const { ControllerNotes } = require('./toolkit-controller-notes-file.cjs');
-  if (!(kept?.repository === repository && kept.read_at <= nowMs && nowMs - kept.read_at < 60 * 60 * 1000 && !ControllerNotes.overdue(kept, nowMs))) {
+  if (!(kept?.repository === hashOf(repository) && kept.read_at <= nowMs && nowMs - kept.read_at < 60 * 60 * 1000 && !ControllerNotes.overdue(kept, nowMs))) {
     const found = unread.liveFailed ? null : notesRead({ root, env, deps, gate });
     if (found?.failed) unread.live(found.failed.what, found.failed);
     if (!found?.notes) return { items: [], notes: kept };
-    kept = { ...found.notes, read_at: nowMs, repository };
+    kept = { ...found.notes, read_at: nowMs, repository: hashOf(repository) };
   }
   const why = ControllerNotes.overdue(kept, nowMs);
   return { notes: kept, items: why ? [{ key: `notes:${kept.saved_at}`, section: 'notes', daily: true, live: true, text: `The notes a new chat takes over from: ${why}` }] : [] };

@@ -17,6 +17,7 @@
 
 const fs = require('node:fs');
 const path = require('node:path');
+const { detectAgentHost } = require('./agent-host-markers.cjs');
 const { ControllerNotes, DRAFTED, MAX_BYTES } = require('./toolkit-controller-notes-file.cjs');
 
 const SKILLS = path.join(__dirname, '..', '..', 'skills');
@@ -43,6 +44,12 @@ function builds(repository, deps) {
   return new UnsavedBuilds({ repository, records, working: null, elsewhere: hook().keptElsewhere, deps }).each(() => FOLDERS_MS).sort((one, other) => one.text.localeCompare(other.text, 'en', { numeric: true }));
 }
 
+// The session starts of this chat that the app refused and that wait, from that app's own file (toolkit-<app id>-waiting-starts.cjs).
+function waitingStarts(environment, deps) {
+  const file = path.join(__dirname, `toolkit-${detectAgentHost(environment)}-waiting-starts.cjs`);
+  return fs.existsSync(file) ? require(file).read(environment, deps) : { entries: [], note: 'Toolkit cannot read the refused session starts of the app this ran in' };
+}
+
 function draft({ binding, transport }, deps) {
   const now = new Date(deps.nowMs ?? Date.now()).toISOString();
   const saved = new ControllerNotes(binding.store).text(transport);
@@ -57,11 +64,12 @@ function draft({ binding, transport }, deps) {
     ...part('Steps waiting on the owner', listed(() => { const kept = steps.OwnerSteps.of(repository, deps).read(); return [...own(steps)([...kept.open, ...kept.waiting]), ...unreadOf(kept)]; }, 'None beyond those the programme page shows')),
     ...part('Builds on this computer', listed(() => builds(repository, deps).map(({ text }) => text), 'None')),
     ...part('Session starts that wait', listed(() => {
-      const { entries, note } = require('./toolkit-claude-waiting-launches.cjs').read(deps.env || process.env, deps);
+      const { entries, note } = waitingStarts(deps.env || process.env, deps);
       return [...entries.map(entry => String(entry.title || '(no title)').replace(/\s+/g, ' ')), ...(note ? [`Not read: ${note}`] : [])];
     }, 'None')),
     ...part('Where the rest is', [`Queue, lanes and status: https://github.com/${repository}/issues/${parent}`, `Release and review of each task: ${handover().handoverUrl(binding.store, parent)} and the file of each task beside it`,
-      `Decisions: \`programme.cjs trace ${parent}\``, `${takeoverWork().MERGE_OKS}`]), ''].join('\n');
+      // Read on other computers, so named from the Toolkit root, as the handover file does.
+      `Decisions: \`node <Toolkit>/${require('./toolkit-user-state.cjs').PROGRAMME_SCRIPT} trace ${parent}\``, `${takeoverWork().MERGE_OKS}`]), ''].join('\n');
 }
 
 function save({ binding, store, writer, repoRoot }, { file, store: folder, session }, deps) {
