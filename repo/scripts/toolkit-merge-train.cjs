@@ -198,7 +198,9 @@
 // pull request (toolkit-standing-merge.cjs) finds nothing that waits; else `owner` (a merge
 // card), with the reasons. --live reads those pull request facts from a JSON file
 // ({"<number>": {"state": "OPEN", "head": "<sha>", "body": "<live body>", "base": "<branch>", "title": "<title, optional>"}}, with "default_branch", "pulls" and "merge_states" in find's format) instead of `gh api`
-// (REST); a member entry with no body is refused, never read as NOT_REQUIRED. A ready land says the
+// (REST); a member entry with no body is refused, never read as NOT_REQUIRED. With an always-ask list, build and join
+// refuse a train of both kinds (toolkit-landing-kinds.cjs), land waits while another train has its landing turn, and once
+// the owner's OK finds main moved `next` gives the comment that starts this train's own turn. A ready land says the
 // merge step plainly (merge_step). Route owner, where the merge guard asks: the agent runs the named
 // merge after giving its external effects, and the guard refuses it and shows its card (with task
 // auto-merge on too for RISKY work, toolkit-train-owner.cjs); with no guard known to run, the agent asks
@@ -218,6 +220,7 @@ const { spawnSync } = require('node:child_process');
 const governance = require('./toolkit-governance-state.cjs');
 const autoMerge = require('./toolkit-auto-merge-eligible.cjs');
 const { LandingOwner } = require('./toolkit-landing-owner.cjs');
+const { LandingKinds } = require('./toolkit-landing-kinds.cjs');
 const finder = require('./toolkit-merge-train-finder.cjs');
 const requiredChecks = require('../../skills/github-program-reconciler/scripts/required-checks.cjs');
 const protection = require('./toolkit-governance-protection.cjs');
@@ -639,8 +642,12 @@ function build(cwd, manifest, options) {
   const theirs = replaced && finder.replaceProblem(open, replaced, listedOn(open.pulls.find(pull => pull.number === replaced.pr).body), landing(manifest).map(entry => entry.pr));
   if (theirs) return refuse([theirs]);
   if (replaced && stacked && [replaced, ...finder.stackedOn(trains, replaced.branch)].some(entry => entry.head === onto)) return refuse([standsOnReplaced(replaced.pr)]);
+  // Under an always-ask list work that asks the owner and work that asks nobody never share a train (toolkit-landing-kinds.cjs).
+  const kinds = LandingKinds.over(cwd, open, main, options, finder);
+  const apart = kinds.boardingProblem(landing(manifest), stacked ? trains.find(entry => entry.head === onto) : null, { onto: true });
+  if (apart) return refuse([apart]);
   if (!stacked && !separate) {
-    const beside = finder.trainsBeside(open, branch, replaced);
+    const beside = finder.trainsBeside(open, branch, replaced, kinds.seen(landing(manifest), trains));
     if (beside.length) return refuse(beside);
   }
   let taken;
@@ -799,6 +806,9 @@ function join(cwd, manifest, options) {
   // An open pull request a joiner holds but neither manifest lists would land unseen with the train.
   const { open, problem } = openPulls(cwd, manifest, options, 'join', [[[add.join.pr], 'train'], [joiners.map(member => member.pr), '']]);
   if (problem) return { ok: false, branch, head: start, main, problems: [problem] };
+  const kinds = LandingKinds.over(cwd, open, main, options, finder);
+  const apart = kinds.joinProblem(joiners, { ...add.join, head: start });
+  if (apart) return { ok: false, branch, head: start, main, problems: ['nothing joined', apart] };
   const below = base === main ? null : stack.belowProblem(cwd, manifest, open, main, add.join);
   if (below) return { ok: false, branch, head: start, main, problems: ['nothing joined', below] };
   // Listed, as at land: the train's rows, the joiners and members ejected after boarding. A row the train
@@ -1443,6 +1453,7 @@ function land(cwd, manifest, options) {
     : `main's checks at ${main.slice(0, 12)} could not be read: ${mainCi.why}, then land`);
   const moved = !judged.stacked && !isAncestor(cwd, main, checked.head);
   if (moved) problems.push(`main moved since the train was built: ${CATCH_UP(options)}; land once its CI passes at the new head`);
+  const sinceMoved = problems.length;
   const train = livePr(manifest.repository, options.pr, options.live);
   if (train.state !== 'OPEN') problems.push(`the train pull request #${options.pr} is ${train.state}`);
   if (train.head !== options.head) problems.push(`the train pull request head is ${String(train.head).slice(0, 12)}, not ${options.head.slice(0, 12)}`);
@@ -1456,7 +1467,7 @@ function land(cwd, manifest, options) {
   // A carried pull request is checked as a member is: GitHub marks it
   // merged with the train.
   const words = new ClosingWords(manifest.repository, landing(manifest));
-  const owner = new LandingOwner({ cwd, members: landing(manifest), body: () => body(manifest), main: checked.main, options });
+  const owner = new LandingOwner({ cwd, members: landing(manifest), replaced: manifest.replaces?.pr, body: () => body(manifest), main: checked.main, options });
   for (const member of landing(manifest)) {
     const facts = livePr(manifest.repository, member.pr, options.live);
     if (facts.state !== 'OPEN') problems.push(`#${member.pr} is ${facts.state}`);
@@ -1496,6 +1507,9 @@ function land(cwd, manifest, options) {
   const asking = !owner.listed ? landing(manifest).filter(member => member.tier === 'RISKY').map(member => member.pr) : problem ? [] : owner.asking({ open, train });
   const noOk = landing(manifest).filter(member => asking.includes(member.pr) && !member.owner_ok).map(member => member.pr);
   if (owner.listed) for (const number of noOk) problems.push(`#${number} asks for the owner and has no owner merge OK recorded: ${owner.why(number).join('; ')}`);
+  const turn = owner.listed && !problem ? owner.turn(open, asking, moved && problems.length === sinceMoved && mainCi.state !== 'unread'
+    && verify(cwd, judged, { ...options, main: git(cwd, ['merge-base', main, checked.head]).stdout }).ok) : {};
+  if (turn.problem) problems.push(turn.problem);
   const route = problems.length ? {} : owner.route({ open, train });
   const merge = problems.length ? null : { repository: manifest.repository || '', pr: options.pr, head: options.head, method: 'merge commit', ...route };
   const card = noOk.length && manifest.repository ? require('./toolkit-merge-hold.cjs').mergeCard(manifest.repository, options.pr, options.head) : null;
@@ -1508,6 +1522,7 @@ function land(cwd, manifest, options) {
     problems,
     merge,
     ...(merge ? { merge_step: mergeStep(merge) } : {}),
+    ...(turn.next ? { next: [turn.next] } : {}),
     ...(noOk.length ? { next: [ownerOkStep({ card, pr: options.pr, head: options.head, manifest: options.manifest, members: noOk, risky: !owner.listed, blocked: problems.length > noOk.length })] } : {}),
     steps: problems.length ? [] : afterLanding(cwd, manifest, options),
   };

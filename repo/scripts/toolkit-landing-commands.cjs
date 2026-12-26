@@ -74,10 +74,11 @@ class LandingCommands {
 
   // The landing rule the owed check names for ready pull requests left waiting: the installed find, the
   // eligibility check before a lone merge under task auto-merge, and land by its allowed form. With main
-  // red at its head (`red`, its short SHA), nothing lands on it until it is green: that comes first.
-  landingRule(red = null) {
+  // red at its head (`red`, its short SHA), nothing lands on it until it is green: that comes first. `apart`: some of them
+  // ask the owner and some ask nobody (the always-ask list), so the two land apart.
+  landingRule(red = null, apart = false) {
     const head = '<its full head>';
-    return `${red ? `Main is red at ${red} (MAIN_RED): fix main first (gh run list --commit <main's head>, then gh run view <run> --log-failed; fix it or revert the change that broke it) and land nothing on it until it is green. Then land each` : 'Land each this turn'} by the landing rule: run ${this.train('find', '--pr <n> --out <file>')}, alone, and follow its next step. With main free one ready pull request merges alone: with task auto-merge on, first save its body to a file and run ${this.eligibility({ base: 'origin/<default branch>', head })}, and merge only on exit 0, with ${LandingCommands.merge('<n>', head)} alone; ${LandingCommands.unread}; otherwise run that merge and the merge hold shows the owner's card; ${this.refused('<n>', head)}. Two or more go as one train, landed with ${this.land(`--manifest <file> --pr <train PR> --head ${head}`)}, alone and unpiped; while a landing is in flight it joins or starts a train. ${LandingCommands.card}.`;
+    return `${red ? `Main is red at ${red} (MAIN_RED): fix main first (gh run list --commit <main's head>, then gh run view <run> --log-failed; fix it or revert the change that broke it) and land nothing on it until it is green. Then land each` : 'Land each this turn'} by the landing rule: run ${this.train('find', '--pr <n> --out <file>')}, alone, and follow its next step.${apart ? ' Here some ask the owner and some ask nobody, so they land apart and find gives a step for each kind: land the ones that ask nobody without waiting for a card.' : ''} With main free one ready pull request merges alone: with task auto-merge on, first save its body to a file and run ${this.eligibility({ base: 'origin/<default branch>', head })}, and merge only on exit 0, with ${LandingCommands.merge('<n>', head)} alone; ${LandingCommands.unread}; otherwise run that merge and the merge hold shows the owner's card; ${this.refused('<n>', head)}. Two or more${apart ? ' of one kind' : ''} go as one train, landed with ${this.land(`--manifest <file> --pr <train PR> --head ${head}`)}, alone and unpiped; while a landing is in flight it joins or starts a train. ${LandingCommands.card}.`;
   }
 }
 
