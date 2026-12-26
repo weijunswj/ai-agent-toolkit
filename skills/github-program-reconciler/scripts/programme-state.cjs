@@ -5733,8 +5733,9 @@ class StateStore {
   // }]), for the board's status rule: Map(`<issue>:<assignment>` -> ISO time, or null when it has no
   // journal). One GraphQL request reads up to JOURNAL_FOLDERS_PER_READ journal folders with their
   // files' text; a refused request, or a file too large for it, is read over REST (listJournals,
-  // readJournal). A journal that does not validate proves nothing, so it is left out.
-  journalTimes(wanted) {
+  // readJournal). A journal that does not validate proves nothing, so it is left out. `saved`, a map, is given each
+  // newest journal's checkpoint under the same key.
+  journalTimes(wanted, saved = new Map()) {
     const times = new Map();
     const assignments = new Map();
     for (const { issue, assignment } of wanted) {
@@ -5759,7 +5760,7 @@ class StateStore {
           }
           const written = Date.parse(String(doc?.volatile?.written_at ?? ''));
           const key = `${issue}:${match[1]}`;
-          if (Number.isFinite(written) && !(Date.parse(times.get(key) ?? '') >= written)) times.set(key, new Date(written).toISOString());
+          if (Number.isFinite(written) && !(Date.parse(times.get(key) ?? '') >= written)) { times.set(key, new Date(written).toISOString()); saved.set(key, doc.checkpoint ?? null); }
         }
       }
     }
@@ -6289,7 +6290,7 @@ class BranchStateStore extends StateStore {
   listJournals(issue) { return this.private.listJournals(issue); }
   journalListings(issues) { return this.private.journalListings(issues); }
   readJournal(issue, name) { return this.private.readJournal(issue, name); }
-  journalTimes(wanted) { return this.private.journalTimes(wanted); }
+  journalTimes(wanted, saved) { return this.private.journalTimes(wanted, saved); }
   writeJournal(issue, name, next, options) { return this.private.writeJournal(issue, name, next, options); }
 
   sidecarDir(name) { return `${this.binding.store.path}private/${name}`; }
@@ -8439,6 +8440,8 @@ class BoardFactsReader {
     this.verdictsUnread = verdictsUnread;
     this.owedMerged = owedMerged;
     this.times = new Map();
+    // The checkpoint each of those journals holds (journalTimes `saved`), for a takeover's report.
+    this.saved = new Map();
   }
 
   // Journals a pass read (issue -> { files }): only the live assignment's files are read in full there,
@@ -8464,7 +8467,7 @@ class BoardFactsReader {
   facts(parent, docs) {
     const needed = parent.outcomes.map(outcome => ({ issue: outcome.issue, assignments: journalsNeeded(outcome, docs.get(outcome.issue)) })).filter(entry => entry.assignments.length);
     const missing = needed.flatMap(({ issue, assignments }) => assignments.map(assignment => ({ issue, assignment }))).filter(entry => !this.times.has(`${entry.issue}:${entry.assignment}`));
-    if (missing.length) for (const [key, at] of this.store.journalTimes(missing)) this.times.set(key, at);
+    if (missing.length) for (const [key, at] of this.store.journalTimes(missing, this.saved)) this.times.set(key, at);
     const journals = new Map(needed.map(({ issue, assignments }) => [issue, new Map(assignments.map(id => [id, this.times.get(`${issue}:${id}`) ?? null]))]));
     return boardFacts(parent, docs, { now: this.now, journals, verdicts: this.verdicts, verdictsUnread: this.verdictsUnread, owedMerged: this.owedMerged });
   }

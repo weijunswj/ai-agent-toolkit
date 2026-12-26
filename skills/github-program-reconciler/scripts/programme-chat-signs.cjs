@@ -10,7 +10,7 @@
 //
 // Each host's adapter reads its own app's chats: `repo/scripts/toolkit-<host>-chat-signs.cjs`, found by that name, gives
 // `HOST` (the gate session's host) and `Chats`, whose `of({ session, role })` is { seen } (milliseconds), { stopped } or
-// null. A host with no adapter gets no sign, so the recorded checkpoints decide.
+// null, and whose `reach(session)` says whether this session's app can open that chat, for a takeover. A host with no adapter gets no sign, so the recorded checkpoints decide.
 
 const fs = require('node:fs');
 const path = require('node:path');
@@ -59,6 +59,10 @@ class ChatSigns {
     const seen = due ? { ...rest, seen_at: isoOf(sign.seen) } : rest;
     return stopped || seen !== rest ? seen : entry;
   }
+
+  // Whether this session's app can open the chat of one gate session entry: { open, folder }, `folder` where it worked or
+  // null; null where its host's adapter cannot say, which is never "gone".
+  reach({ host, session }) { return this.#hosts.get(host)?.reach?.(session) ?? null; }
 
   // What the chat of one gate session entry shows, read once.
   of(entry) {

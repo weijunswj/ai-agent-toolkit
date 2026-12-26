@@ -82,6 +82,33 @@ class ClaudeChats {
     } catch { return null; }
   }
 
+  // Whether this session's app can open chat `session`, by the app's own files, which it keeps in one folder for each account
+  // and organisation: { open: true }; { open: false, folder } for one kept under another account, or nowhere here, with the
+  // folder it worked in where that is still there; null when it cannot tell: no folder shows which account this session
+  // is, some folder could not be read, or the chat is under another organisation of the same account.
+  reach(session) {
+    try {
+      const failed = [];
+      const files = require('./toolkit-claude-desktop-chat.cjs').sessionFiles(this.#env, { ...this.#deps, failed });
+      const owner = file => { const at = path.dirname(file); return { account: path.basename(path.dirname(at)), organisation: path.basename(at) }; };
+      const of = id => files.filter(file => path.basename(file) === `${id}.json`);
+      const own = of(this.#env.CLAUDE_CODE_HOST_SESSION_ID).map(owner);
+      const kept = of(session);
+      if (!own.length) return null;
+      if (kept.some(file => own.some(mine => mine.account === owner(file).account && mine.organisation === owner(file).organisation))) return { open: true, folder: null };
+      if (failed.length || kept.some(file => own.some(mine => mine.account === owner(file).account))) return null;
+      return { open: false, folder: ClaudeChats.#folder(kept[0]) };
+    } catch { return null; }
+  }
+
+  // The folder a chat's record says it worked in, or null where it names none that is still there.
+  static #folder(file) {
+    try {
+      const { cwd } = JSON.parse(fs.readFileSync(file, 'utf8'));
+      return typeof cwd === 'string' && path.isAbsolute(cwd) && fs.statSync(cwd).isDirectory() ? cwd : null;
+    } catch { return null; }
+  }
+
   // Whether the chat is still at its first turn, which its brief holds to READY. Another chat's message, its go-ahead, opens
   // a turn too, though Claude Code marks that row as its own.
   #parked(rows) {
