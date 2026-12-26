@@ -384,6 +384,35 @@ test('only a report saved, unchanged and on the store\'s remote branch is used',
   assert.doesNotMatch(read(file, { run: hangs }).out, /GitHub/);
 });
 
+// Red when a PASS says nothing on what its description claims (#2068 row 54), so a reason only its writer read counts.
+test('a PASS confirms what the description builds on and why it is over the size limit, and a FAIL need not', t => {
+  const pc = computer(t);
+  const [built, over] = ['Built on: confirmed', 'Over the size limit: confirmed'];
+  const says = (...bullets) => ({ note: null, asked: [], claims: cap.bodyClaims(`## WHAT\n\n${bullets.map(bullet => `- ${bullet}\n`).join('')}`) });
+  const both = says('**Built on:** the page reader', '**Over the size limit:** the finder and its index only work together');
+  const pass = (...lines) => report([`Verdict: PASS ${HEAD} tier=RISKY`, 'Rows: 54', ...lines], '**Why PASS:** it holds.');
+  const write = (text, claims) => verdict(pc, text, { deps: { head: { read: () => claims } } });
+  for (const [name, text, claims, want] of [
+    ['neither', pass(), both, /add `Built on: confirmed`[\s\S]*add `Over the size limit: confirmed`/],
+    ['one of two', pass(built), both, /^(?![\s\S]*add `Built on)[\s\S]*add `Over the size limit: confirmed`/],
+    ['words that are not the line', pass('Built on: looks fine to me'), says('**Built on:** the page reader'), /"Built on: looks fine to me" does not read/],
+    ['a line that denies', pass('Built on: not confirmed'), says('**Built on:** the page reader'), /does not read/],
+    ['twice', pass(built, built), says('**Built on:** the page reader'), /has 2 "Built on" lines/],
+    ['below the fields', report([`Verdict: PASS ${HEAD} tier=RISKY`, 'Rows: 54'], over), says(), /stands below the fields' first blank line/],
+  ]) {
+    const got = write(text, claims);
+    assert.deepEqual([got.code, got.body], [1, null], name);
+    assert.match(got.out, want, name);
+  }
+  const good = write(pass(built, over), both);
+  assert.equal(good.code, 0, good.out);
+  const read = g2.verdictFor([comment(good.body)], HEAD);
+  assert.deepEqual(cap.unconfirmed(read.header, both.claims), [], 'the landing reads both');
+  assert.equal(write(pass(), says()).code, 0, 'a description with neither bullet is asked nothing');
+  assert.equal(write(report(GOOD), both).code, 0, 'a FAIL confirms nothing');
+  assert.equal(write(pass(), { note: 'Note: not read', asked: [] }).code, 0, 'an unread description is the note\'s to tell');
+});
+
 // Red when the head read loses its time limit or its note.
 test('a moved or unread head is a note, never a refusal', t => {
   const pc = computer(t);
@@ -392,7 +421,7 @@ test('a moved or unread head is a note, never a refusal', t => {
   const cases = [
     ['same head', { status: 0, stdout: answer(HEAD) }, /^(?![\s\S]*Note:)/],
     ['moved', { status: 0, stdout: answer('b'.repeat(40)) }, new RegExp(`Note: the pull request's head is now ${'b'.repeat(40)}`)],
-    ['refused', { status: 1, stdout: 'HTTP/2.0 404 Not Found\r\n\r\n{}' }, /Note: the pull request's head was not read \(GitHub answered 404\).* give any "Always ask:" line of its description with --always-ask/],
+    ['refused', { status: 1, stdout: 'HTTP/2.0 404 Not Found\r\n\r\n{}' }, /Note: the pull request's head was not read \(GitHub answered 404\).* give any "Always ask:" line of its description with --always-ask, and confirm its "Built on" and "Over the size limit" bullets/],
     ['slow', { error: Object.assign(new Error('late'), { code: 'ETIMEDOUT' }) }, /Note: the pull request's head was not read \(the read ran out of time\)/],
   ];
   for (const [name, result, want] of cases) {

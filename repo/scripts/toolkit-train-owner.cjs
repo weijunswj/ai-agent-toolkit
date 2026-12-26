@@ -50,13 +50,12 @@ const { spawnSync } = require('node:child_process');
 const riskTier = require('./toolkit-risk-tier.cjs');
 const { GitFacts, PullAsk, Unread, timeLeft } = require('./toolkit-owner-ask.cjs');
 const { OwnerAsk, shown } = require('../../skills/github-program-reconciler/scripts/owner-ask.cjs');
-const { mergeTrainRows } = require('../../skills/github-program-reconciler/scripts/issue-closure.cjs');
+const { BOARDED, mergeTrainRows } = require('../../skills/github-program-reconciler/scripts/issue-closure.cjs');
 const { VERDICT } = require('../../skills/github-program-reconciler/scripts/g2-verdict.cjs');
 const { WriterStanding, WriterUnread, lastCounted, userOf, writes } = require('../../skills/github-program-reconciler/scripts/writer-standing.cjs');
 
 const ORDER = Object.freeze(['LIGHT', 'NORMAL', 'RISKY']);
 const BOARDING = /^Merge train: board #/;
-const BOARDED = /^Merge train: board #([1-9]\d{0,8}) at ([0-9a-f]{12})$/;
 const RISKY_ROW = /^\| #([1-9]\d{0,8}) \| `[0-9a-f]{40}` \| RISKY \|/gm;
 const SHA = /^[0-9a-f]{40}$/;
 // Open pull requests are read a hundred at a time; a repository with more than this is not read in full.

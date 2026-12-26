@@ -8,7 +8,8 @@
 //   verdict --pr <n> [--repo <owner/name>] --report <saved report> --out <file> [--always-ask "<entry's words>"]...
 //       writes a G2 verdict comment from the report's one `## Verdict comment` section. --always-ask marks the pull
 //       request as touching an entry of the repository's always-ask list its files do not show (owner-ask.cjs); the
-//       ones its own description names are copied in, so a later edit of the description takes none back;
+//       ones its own description names are copied in, so a later edit of the description takes none back. A PASS needs a
+//       line confirming each `Built on` and `Over the size limit` bullet its description holds (review-cap.cjs);
 //   body --body-file <draft> --title <title> --out <file> [--pr <n>] [--repo <owner/name>]
 //       puts this G1 chat's own route stamp into a pull request body, then runs toolkit-pr-body.cjs on it;
 //       a chat that is no declared gate leaves the body's stamp lines as they are.
@@ -62,10 +63,10 @@ Accepted: <id> kind=rare-untested family=<family> file=<path> not=guard,data,sec
 
 <the comment's text, up to the next heading>
 `;
-const FORM_HELP = `Put this section in the report, save the report, then run the command. Write ${cap.FINDING_FORMAT}. A rare-untested Low is a row only with proof: ${cap.PROOF_FORMAT}. Without it, write ${cap.ACCEPTED_FORMAT}: it stays here, needs no row and holds nothing. Look first with \`toolkit-lookup.cjs --accepted <file or family>\`: leave out one already accepted, unless you saw it happen. Optional fields: \`Review class: merge-resolution from=<PASS head>\` and \`Carry: body-only uat=<state>\`. The stamp, the counts and the report link are written for you.\n\n${FORM}`;
-const FIELD = /^(Verdict|Rows|Lows|Mediums|Finding|Proof|Accepted Lows|Accepted|Review class|Carry)\b/;
+const FORM_HELP = `Put this section in the report, save the report, then run the command. Write ${cap.FINDING_FORMAT}. A rare-untested Low is a row only with proof: ${cap.PROOF_FORMAT}. Without it, write ${cap.ACCEPTED_FORMAT}: it stays here, needs no row and holds nothing. Look first with \`toolkit-lookup.cjs --accepted <file or family>\`: leave out one already accepted, unless you saw it happen. A PASS confirms each of the description's two bullets once you checked it: \`Built on: confirmed\`, \`Over the size limit: confirmed\`. Optional fields: \`Review class: merge-resolution from=<PASS head>\` and \`Carry: body-only uat=<state>\`. The stamp, the counts and the report link are written for you.\n\n${FORM}`;
+const FIELD = /^(Verdict|Rows|Lows|Mediums|Finding|Proof|Accepted Lows|Accepted|Review class|Carry|Built on|Over the size limit)\b/;
 // A field written below the fields, where no reader would count it.
-const STRAY = /^(?:\s*(?:Verdict|Toolkit-G2|Rows(?: #\d+)?|Lows|Mediums|Accepted Lows|Review class|Carry)|[\s>*_`-]*Finding|[^A-Za-z]*(?:Finding|Accepted|Proof)(?=:[\s*_`]*[LM]\d)):/i;
+const STRAY = /^(?:\s*(?:Verdict|Toolkit-G2|Rows(?: #\d+)?|Lows|Mediums|Accepted Lows|Review class|Carry|Built on|Over the size limit)|[\s>*_`-]*Finding|[^A-Za-z]*(?:Finding|Accepted|Proof)(?=:[\s*_`]*[LM]\d)):/i;
 // Characters a double-quoted path cannot hold in every shell.
 const UNSAFE_PATH = /[\p{Quotation_Mark}\p{C}`$\\]/u;
 const clip = line => `"${line.slice(0, 80)}"`;
@@ -91,8 +92,8 @@ class VerdictPost {
   }
 
   // `asked` are the always-ask words the reviewer and the pull request's description give. Words a header cannot hold
-  // are written as a line that names no entry, which asks too.
-  build(report, { asked = [] } = {}) {
+  // are written as a line that names no entry, which asks too. `said` is what its two bullets say (review-cap.cjs bodyClaims).
+  build(report, { asked = [], said = { built: null, over: null } } = {}) {
     const marks = [...new Set(asked.map(words => askLine(wordsProblem(words) ? 'an entry the description names' : words)))];
     const { fields, below } = VerdictPost.section(report);
     const problems = fields.filter(line => !FIELD.test(line)).map(line => `${clip(line)} is not a field`);
@@ -143,13 +144,16 @@ class VerdictPost {
     if (review && !/^[0-9a-f]{40}$/.test(from)) problems.push(`${clip(review)} does not read as \`Review class: merge-resolution from=<full PASS head>\``);
     const carry = one('Carry');
     if (carry && !g2.CARRY.test(carry)) problems.push(`${clip(carry)} does not read as \`Carry: body-only uat=<state>\``);
+    const confirms = Object.values(cap.CONFIRMS).map(one).filter(Boolean);
+    for (const line of confirms) if (!Object.values(cap.CONFIRMS).map(cap.confirmLine).includes(line.trimEnd())) problems.push(`${clip(line)} does not read: a bullet that holds is confirmed as \`${cap.confirmLine('<Built on or Over the size limit>')}\`, and one that does not is a finding`);
+    if (first.startsWith('Toolkit-G2: PASS')) for (const line of cap.unconfirmed(confirms, said)) problems.push(`the pull request's description holds a bullet a PASS confirms: check that it is true, then add \`${line}\` (one that is not is a finding, and no PASS)`);
     for (const { text, top } of below) {
       if (top && STRAY.test(text)) problems.push(`${clip(text)} stands below the fields' first blank line, where it would not count: move it up, or reword it`);
       else if (g2.resolutionFrom([text]) !== null) problems.push(`${clip(text)} names a merge-resolution review or a \`from=<commit>\` in the text, which makes the verdict unusable at landing: reword it`);
     }
     if (problems.length) throw new Refused(`the report's \`${SECTION}\` section does not hold:\n${problems.map(problem => `- ${problem}`).join('\n')}`);
     const text = below.map(line => line.text).join('\n').trim();
-    const body = [first, this.#stamp, ...by('Rows'), ...[review, carry].filter(Boolean), ...marks, ...counts, ...findings, ...proofs, ...(accepted.length ? [`Accepted Lows: ${accepted.length}`, ...accepted] : []), '', '---', '', ...(text ? [text, ''] : []), `Report: ${this.#link}`, ''].join('\n');
+    const body = [first, this.#stamp, ...by('Rows'), ...[review, carry].filter(Boolean), ...confirms, ...marks, ...counts, ...findings, ...proofs, ...(accepted.length ? [`Accepted Lows: ${accepted.length}`, ...accepted] : []), '', '---', '', ...(text ? [text, ''] : []), `Report: ${this.#link}`, ''].join('\n');
     this.#readBack(body, { head, findings, proofs, accepted, claims, from, carry: carry && g2.CARRY.exec(carry)[1] });
     return { body, head };
   }
@@ -227,26 +231,26 @@ class StoredReport {
   }
 }
 
-// The pull request's current head and its description's always-ask words, read once. The head is for a note only: a
+// The pull request's current head and its description's always-ask words and claims, read once. The head is for a note only: a
 // verdict on the reviewed head counts as a round whatever came after.
 class PullRequestHead {
   #run; #environment; #cwd;
 
   constructor({ run = spawnSync, environment = process.env, cwd = process.cwd() } = {}) { this.#run = run; this.#environment = environment; this.#cwd = cwd; }
 
-  // { note, asked }.
+  // { note, asked, claims }.
   read(repository, number, head) {
-    let now = null, why, asked = [];
+    let now = null, why, asked = [], claims;
     try {
       const { GitHubTransport } = require(path.join(RECONCILER, 'programme-state.cjs'));
       const gh = new GitHubTransport({ ghPath: resolveExecutable('gh', { environment: this.#environment, cwd: this.#cwd }), timeoutMs: HEAD_LIMIT_MS, run: this.#run, env: this.#environment });
       const answer = gh.request('GET', `repos/${repository}/pulls/${number}`);
       now = answer.status === 200 ? answer.json?.head?.sha : null;
-      if (now) asked = askedWords(answer.json.body);
+      if (now) [asked, claims] = [askedWords(answer.json.body), cap.bodyClaims(answer.json.body)];
       why = `GitHub answered ${answer.status}`;
     } catch (error) { why = error.details?.timed_out ? 'the read ran out of time' : error.message; }
-    if (!now) return { asked, note: `Note: the pull request's head was not read (${why}), so check yourself that it is still ${head}, and give any "Always ask:" line of its description with --always-ask.` };
-    return { asked, note: now === head ? null : `Note: the pull request's head is now ${now}, not the reviewed ${head}. This verdict still counts as a round; the commits after it are not reviewed.` };
+    if (!now) return { asked, note: `Note: the pull request's head was not read (${why}), so check yourself that it is still ${head}, give any "Always ask:" line of its description with --always-ask, and confirm its "${Object.values(cap.CONFIRMS).join('" and "')}" bullets.` };
+    return { asked, claims, note: now === head ? null : `Note: the pull request's head is now ${now}, not the reviewed ${head}. This verdict still counts as a round; the commits after it are not reviewed.` };
   }
 }
 
@@ -335,7 +339,7 @@ function main(argv = process.argv.slice(2), { cwd = process.cwd(), environment =
       // The report's own slips are told before GitHub is read.
       const verdict = new VerdictPost({ stamp: decision.stamp, link });
       const pull = head.read(slug, options['--pr'], verdict.build(text).head);
-      const built = verdict.build(text, { asked: [...pull.asked, ...named] });
+      const built = verdict.build(text, { asked: [...pull.asked, ...named], said: pull.claims });
       fill(built.body);
       checked(post);
       lines.push(`Verdict written: ${shown}`, pull.note, 'Run this line alone, as its own call:', post);

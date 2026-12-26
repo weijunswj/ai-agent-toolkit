@@ -55,6 +55,10 @@ const HOSTILE_PAGE = pr => [
   `- [ ] PR ${pr} G2 L5: not the tag`, `- [ ] **PR ${pr} G2 L5x (real):** not an id`, '',
 ].join('\n');
 
+const OVER = '- **Over the size limit:** the finder and its index only work together';
+const CONFIRMED = 'Over the size limit: confirmed';
+const UNCONFIRMED = /cannot land: the description gives a reason for more code than one pull request may add, and no reviewer confirmed it: once it holds, the verdict's header says `Over the size limit: confirmed`/;
+
 // M1: the landing table (G0 plan, closure matrix M1), one pull request per row (number 100 + row).
 // comments: verdicts oldest first, each { k (older head 1-9, 0 the head), result, counts, findings, who,
 // carry }; tasks: the named tasks' pages; find / board: 'ready' or what the skip or verdict state says.
@@ -131,6 +135,16 @@ const ROWS = [
   // unmarked one is still a fix owed.
   { row: 57, comments: [{ counts: [1, 0], findings: [F('L1', 'rare-untested', ' then=row')] }], tasks: () => ({ 1: page([]) }), find: /round-1 PASS lists L1 with no row on #\d+:/, board: 'rows', unrowed: ['L1'] },
   { row: 58, comments: [{ counts: [1, 0], findings: [F('L1', 'rare-untested')] }], find: /a fix is owed before it lands \(L1\)/, board: 'fix' },
+  // More code than one pull request may add lands on a reason its reviewer confirmed (#2068 row 54). Rows 60, 63, 64 and
+  // 65 read ready on main (7f8ce5d849). One that only names what it builds on lands as it did, so a review from before counts.
+  { row: 60, says: [OVER], comments: [{}], find: UNCONFIRMED, board: 'invalid' },
+  { row: 61, says: [OVER], comments: [{ findings: [CONFIRMED] }], find: 'ready', board: 'ready' },
+  { row: 62, says: ['- **Built on:** the shared page reader'], comments: [{}], find: 'ready', board: 'ready' },
+  { row: 63, says: [OVER], comments: [{ k: 1, findings: [CONFIRMED] }, {}], find: UNCONFIRMED, board: 'invalid', round: 2 },
+  { row: 64, says: [OVER], comments: [{ k: 1 }, { counts: [1, 0], findings: [F('L1')] }], tasks: n => ({ 1: page([row(n, 'L1')]) }), find: UNCONFIRMED, board: 'invalid' },
+  { row: 65, says: [OVER], comments: [{ findings: ['', CONFIRMED] }], find: UNCONFIRMED, board: 'invalid' },
+  { row: 66, says: [OVER], comments: [{ counts: [1, 0], findings: [F('L1')] }], find: /lists 1 Low: a fix is owed before it lands/, board: 'fix' },
+  { row: 67, says: ['<!--', OVER, '-->'], comments: [{}], find: 'ready', board: 'ready' },
 ];
 
 const prOf = spec => 100 + spec.row;
@@ -140,7 +154,7 @@ function bodyOf(spec) {
   const n = prOf(spec);
   const tasks = spec.noTask ? [] : Object.keys(spec.tasks ? spec.tasks(n) : { 1: '' }).map(index => taskOf(spec, Number(index)));
   const uat = spec.ownerTest ? 'UAT: OWNER_TEST_NEEDED (try it)' : 'UAT: NOT_REQUIRED (internal)';
-  return [`Change ${n}.`, '', G1_STAMP, 'Bump: patch', uat, '', ...tasks.map(task => `Refs #${task}`)].join('\n');
+  return [`Change ${n}.`, '', ...(spec.says ? [...spec.says, ''] : []), G1_STAMP, 'Bump: patch', uat, '', ...tasks.map(task => `Refs #${task}`)].join('\n');
 }
 // Whether a named number is a pull request on GitHub (`pullTask`: its index), not a task.
 const isPull = (spec, task) => Boolean(spec.pullTask) && task === taskOf(spec, spec.pullTask);
