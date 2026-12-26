@@ -38,7 +38,7 @@ const STEPS = Object.freeze({
   questions: () => 'Keep every question the owner has not answered on the Needs you list by hand, and check that folder can be read and written. A damaged one leaves the list with `question close Q<n> --because "damaged"`, once its question is asked again',
   steps: () => 'Keep every step of the owner\'s that is not done on the Needs you list by hand, and check that folder can be read and written. A damaged one leaves the list with `step close N<n> --because "damaged"`, once its step is named again; one that is too long is named again in fewer words',
   memory: ({ folder }) => `Do the list now, then check that ${folder} can be written: until it can, the same list comes back at each turn the owner opens`,
-  unsaved: () => 'Ask that build\'s chat whether all its work is pushed, and to run `programme.cjs bind` again in its own folder if it never bound there; where the chat is gone, look in its folder with `git status` and `git log HEAD --not --remotes`',
+  unsaved: ({ bind }) => `Ask that build's chat whether all its work is pushed, and to run ${bind} again in its own folder if it never bound there; where the chat is gone, look in its folder with \`git status\` and \`git log HEAD --not --remotes\``,
   crash: ({ attention }) => `Run ${attention} for the findings and check this chat's sessions yourself; if it stays, file the fault`,
 });
 

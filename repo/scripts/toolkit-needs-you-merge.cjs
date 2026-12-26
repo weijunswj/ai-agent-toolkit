@@ -99,8 +99,8 @@ function membersIn(body) {
 }
 
 // What GitHub says of a merge, each fact null where it was not read: `query(text, variables)` gives a GraphQL answer's
-// data and throws when there is none.
-function factsOf({ repository, pr, sha }, query) {
+// data and throws when there is none; `skipsChecks(message)` says whether a commit asked for no checks.
+function factsOf({ repository, pr, sha }, skipsChecks, query) {
   const [owner, name] = repository.split('/');
   let found;
   try { found = query(FACTS, { owner, name, pr, head: sha })?.repository; } catch { return {}; }
@@ -126,7 +126,7 @@ function factsOf({ repository, pr, sha }, query) {
     untested: /^UAT:/m.test(body) && [...body.matchAll(/^UAT:(.*)$/gm)].every(([, says]) => /^\s*NOT_REQUIRED\b/.test(says)),
     checks: checksOf(found.object?.statusCheckRollup),
     // A builder's save: what other apps checked there is not what the checks say.
-    unasked: require('../../skills/github-program-reconciler/scripts/required-checks.cjs').skipsChecks(found.object?.message),
+    unasked: skipsChecks(found.object?.message),
   };
 }
 

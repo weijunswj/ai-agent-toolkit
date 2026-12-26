@@ -912,7 +912,7 @@ function main(argv, { cwd = process.cwd(), stdout = process.stdout, stderr = pro
 // Whether the head is only a builder's save, which asks GitHub for no checks (toolkit-unsaved-work.cjs). One whose message
 // git cannot give, or a copy without that reader, waits too.
 function onlySaved(cwd, head) {
-  const message = git(cwd, ['log', '-1', '--no-show-signature', '--format=%B', head]);
+  const message = git(cwd, ['show', '-s', '--no-show-signature', '--format=%B', head]);
   try { return message === null || require('../../skills/github-program-reconciler/scripts/required-checks.cjs').skipsChecks(message); } catch { return true; }
 }
 

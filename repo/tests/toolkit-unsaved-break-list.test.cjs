@@ -201,7 +201,7 @@ check('handed over and ready for review', [
 const run = (name, conclusion) => ({ __typename: 'CheckRun', name, status: conclusion ? 'COMPLETED' : 'IN_PROGRESS', conclusion, startedAt: '2026-12-26T00:00:00Z' });
 function checksLine(message, nodes) {
   const merge = { repository: 'example/app', pr: 5, sha: HEAD };
-  const facts = factsOf(merge, () => ({ repository: { pullRequest: { title: 'Work', body: '', headRefOid: HEAD, baseRefName: 'main' }, object: { message, statusCheckRollup: nodes && { contexts: { totalCount: nodes.length, nodes } } } } }));
+  const facts = factsOf(merge, skipsChecks, () => ({ repository: { pullRequest: { title: 'Work', body: '', headRefOid: HEAD, baseRefName: 'main' }, object: { message, statusCheckRollup: nodes && { contexts: { totalCount: nodes.length, nodes } } } } }));
   return /\*\*Checks:\*\* (.*)/.exec(layout(merge, { facts }))[1];
 }
 const NOT_ASKED = 'None were asked for at this commit, which is only a save, so it is not ready to land';

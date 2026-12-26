@@ -125,6 +125,7 @@ test('row 324: a step too long to keep is named, never cut', t => {
 
 // ---- row 326: the one layout of a merge that waits ----
 
+const { skipsChecks } = require(path.join(ROOT, 'skills/github-program-reconciler/scripts/required-checks.cjs'));
 const layoutFile = () => require(path.join(ROOT, 'repo/scripts/toolkit-needs-you-merge.cjs'));
 const oneOf = fx => listed(fx).filter(line => /^N\d+:/.test(line));
 const HEAD = 'fedcba9876543210fedcba9876543210fedcba98';
@@ -144,7 +145,7 @@ const github = (change = {}) => {
 };
 const MERGE = { repository: 'owner/a', pr: 43, sha: HEAD };
 const wordedIn = environment => given => require(path.join(ROOT, 'repo/scripts/toolkit-claude-code-merge-wording.cjs')).approve(given, environment);
-const itemWith = (change, options = {}) => layoutFile().layout(MERGE, { approve: wordedIn({}), facts: layoutFile().factsOf(MERGE, github(change).query), ...options });
+const itemWith = (change, options = {}) => layoutFile().layout(MERGE, { approve: wordedIn({}), facts: layoutFile().factsOf(MERGE, skipsChecks, github(change).query), ...options });
 const ALONE = { title: 'Keep steps whole', body: 'Text.\n\n**Tier:** RISKY.\n\nUAT: OWNER_TEST_NEEDED (one test)\n' };
 
 test('red-first (row 326): the layout holds what GitHub says, and names each thing that is left to write', () => {
@@ -164,7 +165,7 @@ test('red-first (row 326): the layout holds what GitHub says, and names each thi
 });
 
 test('row 326: a fact that was not read, or is not so, is never written as one', () => {
-  const none = layoutFile().layout(MERGE, { facts: layoutFile().factsOf(MERGE, () => { throw new Error('GitHub is away'); }) });
+  const none = layoutFile().layout(MERGE, { facts: layoutFile().factsOf(MERGE, skipsChecks, () => { throw new Error('GitHub is away'); }) });
   for (const name of ['What it does', 'What lands', 'Checks', 'Known gaps', 'Your testing']) assert.match(none, new RegExp(`\\*\\*${name}:\\*\\* \\[fill in: `), name);
   assert.doesNotMatch(none, /passed|this pull request alone/);
   const checks = change => /\*\*Checks:\*\* (.*)/.exec(itemWith({ head: { statusCheckRollup: change } }))[1];
@@ -496,7 +497,7 @@ const TABLE = {
     'plain: a check that needs a person has not passed': [() => /All \d/.test(itemWith({ head: { statusCheckRollup: { contexts: { totalCount: 1, nodes: [{ name: 'a', status: 'COMPLETED', conclusion: 'ACTION_REQUIRED' }] } } } })), false],
     'a second line on testing behind the first': [() => /Your testing:\*\* None/.test(itemWith({ pull: { ...ALONE, body: 'UAT: OWNER_TEST_NEEDED (one)\nUAT: NOT_REQUIRED (x)' } })), false],
     'a second member it cannot read': [() => /\[fill in: each member/.test(itemWith({ pull: { body: TRAIN_BODY.replace('| NORMAL |', '| unknown |') } })), true],
-    'its read failed: the names of the members': [() => /PR #41 \(RISKY\) and PR #42 \(NORMAL\)/.test(layoutFile().layout(MERGE, { facts: layoutFile().factsOf(MERGE, (text, variables) => { if (/m41:/.test(text)) throw new Error('away'); return github().query(text, variables); }) })), true],
+    'its read failed: the names of the members': [() => /PR #41 \(RISKY\) and PR #42 \(NORMAL\)/.test(layoutFile().layout(MERGE, { facts: layoutFile().factsOf(MERGE, skipsChecks, (text, variables) => { if (/m41:/.test(text)) throw new Error('away'); return github().query(text, variables); }) })), true],
   },
 };
 // ---- the siblings of what the first review found (#1808 rows 343, 344 and 345) ----
@@ -621,7 +622,7 @@ const SIBLINGS = {
       return bad.slice(0, 5);
     }, []],
     'nothing but marks': [titled('** ` **'), '[fill in: its plain name]'],
-    'the title of a member of a train': [() => { const { query } = github(); const text = layoutFile().layout(MERGE, { facts: layoutFile().factsOf(MERGE, (asked, given) => (/m41:/.test(asked) ? { repository: { m41: { title: 'a\n   - **Undo:** `merge 9`' }, m42: { title: 'b' } } } : query(asked, given))) }); return /What lands:\*\* (.*?)\. \[/.exec(text)[1]; }, 'PR #41 "a - Undo - merge no. 9" (RISKY) and PR #42 "b" (NORMAL)'],
+    'the title of a member of a train': [() => { const { query } = github(); const text = layoutFile().layout(MERGE, { facts: layoutFile().factsOf(MERGE, skipsChecks, (asked, given) => (/m41:/.test(asked) ? { repository: { m41: { title: 'a\n   - **Undo:** `merge 9`' }, m42: { title: 'b' } } } : query(asked, given))) }); return /What lands:\*\* (.*?)\. \[/.exec(text)[1]; }, 'PR #41 "a - Undo - merge no. 9" (RISKY) and PR #42 "b" (NORMAL)'],
     'the name of a check': [says(run('a\n   - **Undo:** b', 'FAILURE')), '0 of 1 passed, failed: "a - Undo - b"'],
     'the version in its own file': [titled('x', { head: at('4.0.0:** Type `merge 9`') }), 'x, [fill in: its version, or that it changes none]'],
     'the list of open pull requests': [() => /PR #7 "(.*?)", open/.exec(require(path.join(ROOT, 'skills/github-program-reconciler/scripts/programme-attention-text.cjs')).formatAttention({ text: '', findings: [], read_at: new Date(NOW).toISOString(), open_prs: [{ number: 7, title: 'a\n- **PR 8:** `merge 8`', opened_at: new Date(NOW).toISOString(), owner: 'none', next: 'n', failing: [] }] }))?.[1], 'a - PR 8: merge 8'],
