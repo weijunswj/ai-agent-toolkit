@@ -1037,8 +1037,10 @@ class LandingSurvey {
 
   // Whether `head` is known not to hold the default branch's head (a read that fails says nothing).
   #behind(head) {
-    const main = this.#main?.head;
-    try { return Boolean(main) && this.facts.mergeBase(main, head) !== main; } catch { return false; }
+    try {
+      const main = (this.#main ??= this.facts.mainChecks(this.branch)).head;
+      return Boolean(main) && this.facts.mergeBase(main, head) !== main;
+    } catch { return false; }
   }
 
   // The owner's landing rule (landing-route.cjs) for these ready pull requests: merge alone, start or join a
