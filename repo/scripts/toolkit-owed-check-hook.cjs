@@ -183,7 +183,7 @@ const CACHE_OLD_MS = 3 * 60 * 60 * 1000;
 // The folders of the open builds are read last, and not once the check has run this long.
 const FOLDERS_BY_MS = 40 * 1000;
 
-const { aside, freeSlots, movedHeads, nextBuilds, oneLine, reviewCapItems } = require('./toolkit-owed-landing-items.cjs');
+const { aside, freeSlots, movedHeads, nextBuilds, oneLine, reviewCapItems, sayOnlySaved } = require('./toolkit-owed-landing-items.cjs');
 const waitingLaunches = () => require('./toolkit-claude-waiting-launches.cjs');
 const gateStarts = () => require('../../skills/github-program-reconciler/scripts/programme-gate-starts.cjs');
 const takeoverChat = require('./toolkit-owed-check-takeover.cjs');
@@ -823,7 +823,7 @@ function unrecordedTurns(root, nowMs, deps) {
 function unsavedBuilds({ repository, recorded, cache, deps, gate, unread }) {
   if (recorded === null) { unread.add('unsaved', 'the open builds on this computer could not be listed, so whether their work is on GitHub was not read'); return []; }
   const { LIST_AFTER_MS, UnsavedBuilds } = require('./toolkit-unsaved-work.cjs');
-  const builds = new UnsavedBuilds({ repository, records: recorded, working: cache?.lanes?.working ?? null, elsewhere: host => ['claude-code-cloud', 'claude-projects'].includes(host), deps });
+  const builds = new UnsavedBuilds({ repository, records: recorded, working: cache?.lanes?.working ? { sessions: cache.lanes.working.map(chat => chat.session), at: cache.lanes_as_of } : null, elsewhere: host => ['claude-code-cloud', 'claude-projects'].includes(host), deps });
   const found = builds.list(() => (gate.shut?.after ? 0 : FOLDERS_BY_MS - gate.runningMs));
   for (const { key, text } of found.unread) unread.add(`unsaved:${key}`, text);
   return found.items.map(({ key, text }) => ({ key: `unsaved:${key}`, section: 'unsaved', again: LIST_AFTER_MS, text }));
@@ -980,6 +980,7 @@ function owedList({ root, repository, transcript, cache, cacheModule, refreshing
     items.push(...heads.items);
     for (const head of heads.unfinished) unread.live(head.what, head);
   }
+  sayOnlySaved(items, landing.saves);
   for (const item of items) for (const key of ['covers', 'builder', 'since', 'prs', 'tell', 'unmatched']) delete item[key];
 
   // The codes the live landing read restates, left to it once it worked; and what a failed one leaves to the

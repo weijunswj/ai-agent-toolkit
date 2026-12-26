@@ -20,7 +20,7 @@
 // list names it with why. Nothing here commits, pushes or stops a call; it only says what to do.
 //
 // Accepted gaps: one shell call that runs for hours, or a turn with no shell call, tells nothing until it ends. Stashes,
-// other local branches and worktrees other than the bound folder are not read. Git's own record of the remote is taken
+// other local branches, worktrees other than the bound folder and files git was told to skip are not read. Git's own record of the remote is taken
 // as it stands: a push to a typed address reads as unsaved until a fetch, and a branch deleted on the remote reads as
 // saved until one. A repository that merges by squash could carry `[skip ci]` to its default branch; governed
 // repositories use merge commits only, which governance checks.
@@ -252,8 +252,9 @@ function workIn(folder, memory, deps) {
   return new UnsavedWork({ folder, memory, runGit: deps.runGit || require('./toolkit-governance-binding.cjs').defaultRunGit, clock: deps.runningClock || (() => performance.now()), nowMs: deps.nowMs ?? Date.now() });
 }
 
-// An assignment id that names another gate (`g0-…`, `g2d-…`, `1265-g2-pr1480`).
-const OTHER_GATE = /(?:^|-)g[02]d?(?:-|$)/i;
+// Whether a record is a build's: by its binding's role, else by the first gate its id names (`g0-…`, `g2d-…` and
+// `1265-g2-pr1480` are other gates, `g1-1808-g2-lows` is a build). One that names none counts.
+const isBuild = (assignment, role) => (role ? role === 'G1' : ['1', undefined].includes(/(?:^|-)g([012])d?(?=-|$)/i.exec(assignment)?.[1]));
 
 class UnsavedBuilds {
   #builds;
@@ -261,23 +262,27 @@ class UnsavedBuilds {
   #deps;
   #nowMs;
   // `records`: this computer's gate session records (readGateSessions); `working`: the sessions the programme says are at
-  // work, or null where it does not say; `elsewhere(host)`: whether a host keeps its chats off this computer.
+  // work and when it said so ({ sessions, at }), or null where it does not say; `elsewhere(host)`: whether a host keeps its
+  // chats off this computer. A second chat on one assignment has a folder of its own, so each binding is a build here.
   constructor({ repository, records, working, elsewhere, deps }) {
     this.#deps = deps;
     this.#nowMs = deps.nowMs ?? Date.now();
     this.#pass = memoryOf(`builds-${checkpoint().sessionHash(repository.toLowerCase())}`, deps);
     const bindings = checkpoint().localBindings(deps).filter(binding => String(binding.repository).toLowerCase() === repository.toLowerCase());
-    const latest = ({ issue, assignment }) => bindings.filter(binding => binding.issue === issue && binding.assignment === assignment)
-      .reduce((newest, binding) => (newest && String(newest.bound_at) > String(binding.bound_at) ? newest : binding), null);
-    // A chat that went on under a newer assignment builds that one.
-    const goneOn = record => records.some(other => other !== record && !other.closed && other.sessions.at(-1) === record.sessions.at(-1) && Date.parse(other.at) > Date.parse(record.at));
-    this.#builds = records.filter(record => !record.closed && record.sessions.length && !goneOn(record)).map(record => ({ ...record, binding: latest(record) }))
-      .filter(({ assignment, binding }) => (binding?.role ? binding.role === 'G1' : !OTHER_GATE.test(assignment)))
-      .map(({ issue, assignment, host, sessions, at, binding }) => ({ name: `${assignment} on #${issue}`, key: `${issue}:${assignment}`, at: Date.parse(at),
-        // Over by the programme's own word.
-        over: Array.isArray(working) && !working.some(chat => sessions.includes(chat.session)),
-        work: binding?.repo_root ? workIn(binding.repo_root, memoryOf(binding.session_hash, deps), deps) : null, away: !binding && elsewhere(host) }))
-      .filter(build => !build.away);
+    const boundTo = ({ issue, assignment }) => bindings.filter(binding => binding.repo_root && binding.issue === issue && binding.assignment === assignment);
+    // A chat that went on under a newer build is bound to that one.
+    const goneOn = record => records.some(other => other !== record && !other.closed && isBuild(other.assignment) && other.sessions.at(-1) === record.sessions.at(-1) && Date.parse(other.at) > Date.parse(record.at));
+    this.#builds = records.filter(record => !record.closed && record.sessions.length).flatMap(record => {
+      const { issue, assignment, host, sessions } = record;
+      const found = boundTo(record);
+      const at = Date.parse(record.at);
+      const build = { name: `${assignment} on #${issue}`, key: `${issue}:${assignment}`, at,
+        // Over by the programme's own word, said after this build was handed out.
+        over: working !== null && Date.parse(working.at) >= at && !working.sessions.some(session => sessions.includes(session)) };
+      if (!found.length) return isBuild(assignment) && !goneOn(record) && !elsewhere(host) ? [{ ...build, work: null }] : [];
+      return found.filter(({ role }) => isBuild(assignment, role)).map(({ repo_root: folder, session_hash: hash }) => ({ ...build, work: workIn(folder, memoryOf(hash, deps), deps),
+        ...(found.length > 1 ? { name: `${build.name} (folder ${path.basename(folder)})`, key: `${build.key}:${hash}` } : {}) }));
+    });
   }
 
   // { items: [{ key, text }], unread: [{ key, text }] }. The folders are read when a read is due and `timeLeft()` allows it;
@@ -295,9 +300,11 @@ class UnsavedBuilds {
         items.push({ key, text: `${name}: ${amount(last)} only on this computer, the oldest for about ${ageText(this.#nowMs - last.since)} (read ${ageText(this.#nowMs - last.at)} ago)` });
       }
       if (over) continue;
-      if (missed) unread.push({ key, text: `${name}: whether its work is on GitHub was not read (${missed.why})${last ? `; last read ${ageText(this.#nowMs - last.at)} ago` : ''}` });
-      // A builder binds in its first minutes; nothing of a younger one can be over the limit.
-      else if (!work && this.#nowMs - at >= LIST_AFTER_MS) unread.push({ key, text: `${name}: whether its work is on GitHub was not read (its chat never bound its folder on this computer)` });
+      // A builder binds in its first minutes, and nothing of a younger one can be over the limit. A look as old as the limit
+      // says nothing any more: turn ends with no time left take none.
+      const stale = this.#nowMs - (last ? last.at : at) >= LIST_AFTER_MS;
+      const why = missed ? missed.why : !stale ? null : work ? 'no turn end had the time' : 'its chat has no folder on record on this computer';
+      if (why) unread.push({ key, text: `${name}: whether its work is on GitHub was not read (${why})${last ? `; last read ${ageText(this.#nowMs - last.at)} ago` : ''}` });
     }
     return { items, unread };
   }

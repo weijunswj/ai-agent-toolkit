@@ -291,10 +291,10 @@ test('Windows hook commands never run a planted node or powershell from the open
   ].join('\n'));
   writeFile(path.join(pluginRoot, 'repo', 'scripts', 'toolkit-codex-helper-hook.cjs'),
     "'use strict';\nlet input = '';\nprocess.stdin.on('data', (chunk) => { input += chunk; }).on('end', () => { process.stdout.write(JSON.stringify({ real_helper_hook: true, input: JSON.parse(input) })); });\n");
-  // The turn-end checkpoint stand-in records its input in a file: the real launcher prints nothing.
+  // The turn-end checkpoint stand-in records its input in a file and answers, as the hook does for a builder whose work is only here.
   const checkpointMarker = path.join(root, 'checkpoint-input.txt');
   writeFile(path.join(pluginRoot, 'repo', 'scripts', 'toolkit-programme-checkpoint-hook.cjs'),
-    `'use strict';\nconst fs = require('node:fs');\nfs.appendFileSync(${JSON.stringify(checkpointMarker)}, fs.readFileSync(0, 'utf8') + '\\n');\nprocess.stdout.write('ignored');\nprocess.exitCode = 2;\n`);
+    `'use strict';\nconst fs = require('node:fs');\nfs.appendFileSync(${JSON.stringify(checkpointMarker)}, fs.readFileSync(0, 'utf8') + '\\n');\nprocess.stdout.write(JSON.stringify({ decision: 'block', reason: 'caf\\u00e9' }) + '\\n');\nprocess.exitCode = 2;\n`);
   const opened = path.join(root, 'opened folder');
   for (const name of ['node.bat', 'node.cmd', 'powershell.bat', 'powershell.cmd']) writeFile(path.join(opened, name), '@echo planted>"%~dp0planted-marker.txt"\r\n');
   const powershellPath = setup.defaultWindowsPowerShellPath();
@@ -311,8 +311,8 @@ test('Windows hook commands never run a planted node or powershell from the open
     assert.equal(helper.status, 0, `${shell}: ${helper.stderr}`);
     assert.deepEqual(JSON.parse(helper.stdout), { real_helper_hook: true, input: JSON.parse(hookInput) }, shell);
     const stop = runWindowsCommand(exe, args(installedWindowsCommand(pluginRoot, 'Stop')), { cwd: opened, env, input: '{"hook_event_name":"Stop"}', windowsVerbatimArguments: shell === 'cmd' });
-    assert.equal(stop.status, 0, `${shell}: the turn-end launcher never blocks a turn`);
-    assert.equal(stop.stdout, '', `${shell}: the turn-end launcher prints nothing`);
+    assert.equal(stop.status, 0, `${shell}: the turn-end launcher never fails a turn`);
+    assert.deepEqual(JSON.parse(stop.stdout), { decision: 'block', reason: 'caf\u00e9' }, `${shell}: the hook's answer reaches Codex whole, with nothing of the launcher's own`);
   }
   assert.equal(fs.readFileSync(checkpointMarker, 'utf8'), '{"hook_event_name":"Stop"}\n{"hook_event_name":"Stop"}\n', 'the checkpoint hook got its input under both shells');
   assert.equal(fs.existsSync(path.join(opened, 'planted-marker.txt')), false, 'no planted file ran');

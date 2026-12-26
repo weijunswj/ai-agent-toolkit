@@ -43,7 +43,8 @@ function movedHeads({ repository, landing, transcript, recorded, cache, covered,
     const forThis = ({ assignment, issue }) => { const named = [assignmentPrs(assignment), launchedFor(assignment)].find(prs => prs.length) || []; return named.length ? named.includes(entry.number) : task !== null && issue === task; };
     const assigned = (recorded || []).some(record => !record.closed && /^g2/i.test(record.assignment) && forThis(record) && after(Date.parse(record.at)));
     if (launched || assigned || cover?.review(entry.number, since)) continue;
-    if (entry.save !== undefined && nowMs - Date.parse(entry.save) < SAVE_MS) continue;
+    // Either way, so a wrong clock never hides one for good.
+    if (entry.save !== undefined && Math.abs(nowMs - Date.parse(entry.save)) < SAVE_MS) continue;
     if (entry.unread) { unread.push(entry); continue; }
     const why = entry.carried === false ? 'more than a clean main merge or a version-only bump' : 'the commits since could not be read in full';
     items.push({ key: `moved:${entry.number}:${entry.head}`, section: 'moved', live: true, name: `the recheck of PR #${entry.number}`, ...(task ? { fact: `PR_HEAD_MOVED:${task}` } : {}),
@@ -51,6 +52,14 @@ function movedHeads({ repository, landing, transcript, recorded, cache, covered,
   }
   const unfinished = unread.map(entry => ({ ...entry.unread, what: `whether PR #${entry.number}'s G2 PASS still stands (compare by hand: gh api repos/${repository}/compare/${entry.from}...${entry.head}; assign a delta review unless only merges of main or a version bump came since)` }));
   return { items, unfinished };
+}
+
+// A pull request handed over at a head that is only a save (`saves`: the `<pr>:<head>` pairs the live read found) had no
+// checks asked for, so its ready line says what is missing.
+function sayOnlySaved(items, saves = []) {
+  for (const item of items) {
+    if (item.section === 'ready' && item.covers?.some(pair => saves.includes(pair))) item.text += '. That head is only a save with no checks asked for: have its builder push an ordinary commit first, and review that head';
+  }
 }
 
 // The round cap's holds (#1467 S2, #1030 S3, review-cap.cjs), from the live landing read: an open pull
@@ -166,4 +175,4 @@ function aside({ cache, landing, held = [] }) {
   return { waiting: [...held, ...owners], stacked };
 }
 
-module.exports = Object.freeze({ aside, assignmentPrs, freeSlots, movedHeads, nextBuilds, oneLine, reviewCapItems });
+module.exports = Object.freeze({ aside, assignmentPrs, freeSlots, movedHeads, nextBuilds, oneLine, reviewCapItems, sayOnlySaved });

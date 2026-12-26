@@ -7917,6 +7917,8 @@ function boardingOf(read, open, required, now, options = {}) {
       .map(([number, pr]) => ({ number, head: pr.head, ...(pr.save === undefined ? {} : { save: pr.save }), ...movedPast(pr.comments, pr.head, (from, to) => options.carries(from, to, { rounds: reviewCap.roundOf(pr.comments, '') - 1, branch })) }))
       .filter(entry => entry.from && entry.carried !== true).sort((a, b) => a.number - b.number)
     : null;
+  // The open pull requests whose head is only a builder's save, as `<pr>:<head>`: no checks were asked for there.
+  const saves = [...pulls].filter(([, pr]) => pr.save !== undefined).map(([number, pr]) => `${number}:${pr.head}`);
   const ready = [], ejected = [];
   const lone = [...theirs];
   for (const [number, landing] of read.pulls) {
@@ -7944,7 +7946,7 @@ function boardingOf(read, open, required, now, options = {}) {
     const waiting = lone.length ? Math.min(...lone) : null;
     return { inflight: waiting ? `#${waiting} landing alone` : null, main: waiting ? 'lone' : running ? 'running' : 'free', route: waiting ? 'WAIT_FOR' : ready.length ? 'LAND_ALONE' : 'NONE',
       ready: waiting ? [] : ready.map(({ tier, ...entry }) => ({ ...entry, code: 'LAND_DUE', detail: `ready at ${shortSha(entry.head)} ${basis} with merge trains off here: it merges alone` })),
-      owner_wait: ownerMergeWaits(read, [], ready, required, options), verdicts, reviewed, posted, moved, main_red: requiredChecks().mainRedOf(read.main, required), ...accounts };
+      owner_wait: ownerMergeWaits(read, [], ready, required, options), verdicts, reviewed, posted, moved, saves, main_red: requiredChecks().mainRedOf(read.main, required), ...accounts };
   }
   const trains = trainPrs.map(pr => ({ pr: pr.number, branch: read.pulls.get(pr.number)?.branch || pr.branch || null, base: read.pulls.get(pr.number)?.base || branch,
     head: pr.head, aboard: pr.train.length, closed: failed.get(pr.number).length > 0 }));
@@ -7959,7 +7961,7 @@ function boardingOf(read, open, required, now, options = {}) {
     return { ...entry, code: 'TRAIN_BOARD_DUE', detail: `${at} while ${inflight} ${inflight.startsWith('train') ? 'is open' : 'run'}, and no train holds it` };
   });
   return { inflight, main: plan.main, route: plan.route, ready: due.map(({ tier, ...entry }) => entry), ejected, owner_wait: ownerMergeWaits(read, trainPrs, ready, required, options), verdicts, reviewed, posted,
-    moved, main_red: requiredChecks().mainRedOf(read.main, required), ...accounts };
+    moved, saves, main_red: requiredChecks().mainRedOf(read.main, required), ...accounts };
 }
 
 // Whether a pull request body owes its Agent UAT line before it lands: `UAT: OWNER_TEST_NEEDED` with no

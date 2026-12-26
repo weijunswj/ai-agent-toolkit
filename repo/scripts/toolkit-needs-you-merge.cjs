@@ -147,7 +147,7 @@ function layout(merge, { facts = {}, approve = ({ typed }) => `${typed}.`, here 
   const lands = !facts.read ? blank('that it lands alone with its tier, or each member with its tier') : facts.train
     ? members.length ? `${listOf(members.map(member => `PR #${member.pr}${member.title ? ` ${member.title}` : ''} (${member.tier})`))}.` : blank('each member with its tier')
     : `this pull request alone (${facts.tier ?? blank('its tier')}).`;
-  const ran = facts.unasked ? 'None were asked for at this commit, which is only a save, so it is not ready to land' : !checks ? blank('what its checks say')
+  const ran = facts.unasked ? 'None were asked for at this commit, which is only a save, so it is not ready to land' + (checks?.failed.length ? `; failed all the same: ${checks.failed.join(', ')}` : '') : !checks ? blank('what its checks say')
     : checks.passed === checks.all ? `All ${checks.all} passed`
       : `${checks.passed} of ${checks.all} passed${[['neutral', 'neutral'], ['skipped', 'skipped'], ['waiting', 'still running']].map(([key, said]) => (checks[key] ? `, ${checks[key]} ${said}` : '')).join('')}${checks.failed.length ? `, failed: ${checks.failed.join(', ')}` : ''}`;
   const says = {

@@ -148,8 +148,9 @@ test('nothing in the repository still uses the old label, its workflow or its st
   // release and read limit a min_toolkit raise is checked against (the managed checkout's release
   // found through the user-state module), and the hook load graph. A copy without those modules still
   // runs; it holds nothing for readiness, a raise keeps the card, without the user-state module the
-  // ceiling is this copy's own release, and without the graph reader a Toolkit pull request waits.
-  assert.deepEqual([...source.matchAll(/\brequire\s*\(([^)]*)\)/g)].map(match => match[1].trim()), ["'node:fs'", "'node:path'", "'node:child_process'", "'../../skills/github-program-reconciler/scripts/github-page.cjs'", "'./toolkit-version.cjs'", "'./toolkit-governance-binding.cjs'", "'./toolkit-user-state.cjs'", "'./toolkit-hook-graph.cjs'", "'./toolkit-governance-ready.cjs'"], 'it needs nothing but Node\'s own modules, the page reader and the optional reads');
+  // ceiling is this copy's own release, and without the graph reader a Toolkit pull request waits, as any does
+  // without the reader of a head that is only a save.
+  assert.deepEqual([...source.matchAll(/\brequire\s*\(([^)]*)\)/g)].map(match => match[1].trim()), ["'node:fs'", "'node:path'", "'node:child_process'", "'../../skills/github-program-reconciler/scripts/github-page.cjs'", "'./toolkit-version.cjs'", "'./toolkit-governance-binding.cjs'", "'./toolkit-user-state.cjs'", "'./toolkit-hook-graph.cjs'", "'../../skills/github-program-reconciler/scripts/required-checks.cjs'", "'./toolkit-governance-ready.cjs'"], 'it needs nothing but Node\'s own modules, the page reader and the optional reads');
   assert.match(source, /try \{ graphs = require\('\.\/toolkit-hook-graph\.cjs'\); \} catch \{ return \{ eligible: false, reasons: \[\{ path: HOOK_GRAPH, why: 'the hook load graph reader could not load' \}\] \}; \}/, 'a missing graph reader makes the pull request wait');
   assert.match(source, /try \{ managed = version\.readToolkitVersion\(require\('\.\/toolkit-user-state\.cjs'\)\.managedToolkitFile\(.*\); \} catch \{ managed = null; \}/, 'the managed checkout read is optional');
   assert.match(source, /try \{ ready = require\('\.\/toolkit-governance-ready\.cjs'\); \} catch \{ return null; \}/, 'the readiness read is optional');
@@ -470,6 +471,10 @@ test('the CLI with a pull request body: every waiting reason is named together, 
   out.length = 0;
   assert.equal(eligible.main(['--base', workflow, '--head', saved, '--body-file', '-', '--json'], { ...io, stdin: 'UAT: NOT_REQUIRED (a)\n' }), 1);
   assert.deepEqual([JSON.parse(said()).no_checks_asked, JSON.parse(said()).ready], [true, false]);
+  for (const message of ['Save\n\nNot done [no ci] yet', 'Save\n\nRefs: 1\nskip-checks: true', 'SAVE [CI SKIP]', 'Finish it, then save [actions skip]']) {
+    const head = commit('docs/b.md', message, message);
+    assert.equal(eligible.main(['--base', workflow, '--head', head, '--body-file', '-'], { ...io, stdin: 'UAT: NOT_REQUIRED (a)\n' }), 1, message);
+  }
   assert.equal(eligible.main(['--base', workflow, '--head', commit('docs/c.md', 'c\n'), '--body-file', '-'], { ...io, stdin: 'UAT: NOT_REQUIRED (a)\n' }), 0, 'the commit after it');
   // Unreadable inputs make no readiness claim.
   out.length = 0;

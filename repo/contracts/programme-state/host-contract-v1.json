@@ -8,8 +8,8 @@
     "internal_deadline_seconds": 20,
     "per_call_timeout_seconds": 8,
     "exit_code": 0,
-    "stdout": "empty",
-    "input_fields": ["session_id", "last_assistant_message"],
+    "stdout": "empty, except a block decision that asks a builder (a session bound to a G1) once to save work that no remote has had for 30 minutes or more; the pass after a stop never blocks",
+    "input_fields": ["session_id", "last_assistant_message", "stop_hook_active"],
     "return_block": "toolkit-return",
     "unbound_session": "returns before any git, gh or network call",
     "refresh": "a session the after-tool hook marked starts programme.cjs refresh in the background once for each governed repository it wrote for, then clears the mark"
@@ -32,9 +32,9 @@
     "script": "repo/scripts/toolkit-programme-checkpoint-hook.cjs",
     "timeout_seconds": 10,
     "exit_code": 0,
-    "stdout": "empty",
+    "stdout": "empty, except additionalContext that tells a builder its work is only on this computer, at 90 minutes and every 30 after; the call always stands",
     "input_fields": ["session_id", "cwd", "tool_name", "tool_input"],
-    "effect": "marks the session after a GitHub write (connector write tools, gh issue or pr writes, gh api writes, git push); no git, gh or network call"
+    "effect": "marks the session after a GitHub write (connector write tools, gh issue or pr writes, gh api writes, git push); no gh or network call, and git is read in a builder's session only, at most once in 10 minutes"
   },
   "hosts": {
     "claude-code": {

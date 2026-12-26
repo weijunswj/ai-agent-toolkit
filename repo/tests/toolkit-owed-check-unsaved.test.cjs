@@ -113,7 +113,7 @@ test('only open builds of this computer count: plans, reviews, closed, replaced 
   build(9, { hours: 3, role: null });
   const { list, unread } = end();
   assert.deepEqual([...list.matchAll(/g\w+-\d-a\d on #\d/g)].map(([name]) => name).sort(), ['g1-8-a2 on #8', 'g1-9-a1 on #9']);
-  assert.match(unread, /g1-7-a1 on #7: whether its work is on GitHub was not read \(its chat never bound its folder on this computer\)/);
+  assert.match(unread, /g1-7-a1 on #7: whether its work is on GitHub was not read \(its chat has no folder on record on this computer\)/);
   assert.doesNotMatch(unread, /#4|#5|#6|#8/);
 });
 
