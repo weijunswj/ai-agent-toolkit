@@ -313,7 +313,10 @@ test('a takeover shows this computer\'s controller settings, makes them when the
     assert.ok(plain.result.includes(`\nController settings: ${said}\n`), plain.result);
     const done = fx.run(['takeover', '--session', NEW, ...surface, ...lanes, '--apply', '--controller', '--json'], { settingsHome: home });
     assert.equal(done.error, null, `${label}: ${done.error?.message}`);
-    assert.ok(done.result.done_line.includes(`; controller settings: ${after}; `), `${label}: ${done.result.done_line}`);
+    assert.equal(done.result.settings.text, after, label);
+    // The done line may be posted: it gives the values only where there are none, because the read failed.
+    const posted = ['unread', 'unreadable'].includes(done.result.settings.state) ? after : 'kept on this computer only';
+    assert.ok(done.result.done_line.includes(`; controller settings: ${posted}; `), `${label}: ${done.result.done_line}`);
     assert.doesNotMatch(done.result.done_line, /desk-1|work\\app/, `${label}: no device or folder`);
     const kept = fs.existsSync(file) ? fs.readFileSync(file, 'utf8') : null;
     if (label === 'moved') {
@@ -377,7 +380,8 @@ test('a settings read or change before the first takeover writes nothing, and th
   const surface = ['--surface', 'Claude Code desktop (host evidence read)', '--next', 'read the repository map'];
   const done = fx.run(['takeover', '--session', NEW, ...surface, '--live-lanes', '4', '--lanes-said', 'four here', '--apply', '--controller', '--json'], { settingsHome: { repositoryId: id, registryOptions, app: 'claude-code' } });
   assert.equal(done.error, null, done.error?.message);
-  assert.ok(done.result.done_line.includes('; controller settings: 4 live lanes (the owner), stack profile owner-claude (from Claude Code) (this computer, moved from the evidence store, whose copy was removed); '), done.result.done_line);
+  assert.equal(done.result.settings.text, '4 live lanes (the owner), stack profile owner-claude (from Claude Code) (this computer, moved from the evidence store, whose copy was removed)');
+  assert.ok(done.result.done_line.includes('; controller settings: kept on this computer only; '), done.result.done_line);
   const value = JSON.parse(fs.readFileSync(file, 'utf8'));
   assert.deepEqual([value.live_lanes, value.changes.map(change => change.owner_said)], [4, ['set up', 'four here']]);
   assert.equal(fx.github.files.has(SETTINGS_FILE), false);

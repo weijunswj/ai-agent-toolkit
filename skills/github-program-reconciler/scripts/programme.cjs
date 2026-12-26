@@ -50,11 +50,9 @@
 //                                                      its first number yourself; change one an open task already has,
 //                                                      --shift included, only after the owner agreed, and name that
 //                                                      agreement in --reason
-//   takeover --session <new name> --surface <text> --next <text> [--owner-stop <the owner's words>] [--live-lanes <1-9> --lanes-said <their words>]
-//            [--session-copy <folder>] [--apply]
-//                                                      without --apply, a dry run anyone may make: the facts, the stop
-//                                                      proof and the record it would post; with it, the record, then the
-//                                                      claim, both read back. Only this moves a parent's epoch
+//   takeover --session <new name> --surface <text> --next <text> [--owner-stop <the owner's words>] [--live-lanes <1-9> --lanes-said <their words>] [--session-copy <folder>] [--apply]
+//                                                      without --apply, a dry run anyone may make: the facts and the
+//                                                      record it would post; with it, that and the claim, both read back. Only this moves a parent's epoch
 //   takeover-steps [--done <ids> | --skip <ids>] [--reason <text>]
 //                                                      the claim's steps, before any new plan or build: anyone may list them, the holder marks
 //   claim --issue <n> --lane [--takeover]

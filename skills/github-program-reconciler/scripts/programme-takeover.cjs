@@ -1137,7 +1137,7 @@ class TakeoverRun {
     const handover = require('./programme-handover.cjs').handoverUrl(this.binding.store, this.parent);
     return [`Takeover claimed, not done yet: ${this.writer.session} holds #${this.parent} at epoch ${result.parent.epoch} (was ${facts.fence.epoch}${facts.oldName ? `, ${facts.oldName}` : ''})`,
       `record ${result.record.record_id} ${result.record.url}`, `Toolkit main ${short(facts.toolkit.main)}, Controller blob ${short(facts.toolkit.controller_blob)}`,
-      facts.versions.line, `latest sweep run: ${facts.sweep.status}`, `controller settings: ${['unread', 'unreadable'].includes(facts.settings.state) ? facts.settings.text : 'read, kept on this computer only'}`,
+      facts.versions.line, `latest sweep run: ${facts.sweep.status}`, `controller settings: ${['unread', 'unreadable'].includes(facts.settings.state) ? facts.settings.text : 'kept on this computer only'}`,
       takeoverWork.gatesLine(result.work), takeoverWork.slotsLine(result.work, { lanes: false }), takeoverWork.numbersLine(result.work), `open steps: ${result.steps.open.join(', ')}`, `handover file ${handover}`, `next: ${this.input.next}`].join('; ') + '.';
   }
 }

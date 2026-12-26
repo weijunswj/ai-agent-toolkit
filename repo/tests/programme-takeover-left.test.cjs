@@ -236,8 +236,8 @@ const review = (more = {}) => doc => {
   next.gate.state = 'ACTIVE';
   return Object.assign(next, more);
 };
-function reviewed() {
-  const fx = world({ 501: gate('g1-501', 'G1', { ...away(), closed: true }) });
+function reviewed(more = {}) {
+  const fx = world({ 501: gate('g1-501', 'G1', { ...away(), closed: true }), ...more });
   fx.task(501, review());
   fx.github.addPr(900, { head: sha('c'), branch: 'toolkit/501', body: 'Refs #501' });
   fx.wait(60);
@@ -456,7 +456,7 @@ const BREAKS = [
   ['review: whose pull request', 'the task has tracked another since it merged', /it reviews PR #900, which is no longer open/, RECORD, () => { const fx = reviewed(); Object.assign(fx.github.prs.get(900), { state: 'CLOSED', merged: true }); fx.github.addPr(902, { head: sha('9'), branch: 'x', body: 'Refs #501' }); fx.github.addComment(902, { body: `Toolkit-G2: PASS ${sha('9')} tier=RISKY\nroute`, createdAt: '2026-11-02T00:00:00.000Z' }); fx.task(501, doc => ({ ...doc, prs: [{ number: 900, state: 'MERGED', merge_sha: sha('7') }], pr: { ...doc.pr, number: 902, head: sha('9') }, private: { ...doc.private, pr_heads: [{ pr: 900, head: sha('c') }] } })); fx.wait(60); return says(fx); }],
   ['review: whose pull request', 'nothing on record, and one names the task', /no pull request is on record as the one it reviews; PR #902 names this task, and nothing shows it is the one/, RECORD, () => { const fx = world({ 501: gate('g2-501', 'G2', away()) }); fx.github.addPr(902, { head: sha('9'), branch: 'x', body: 'Refs #501' }); fx.github.addComment(902, { body: `Toolkit-G2: PASS ${sha('9')} tier=RISKY\nroute`, createdAt: '2026-11-02T00:00:00.000Z' }); return says(fx); }],
   ['review: whose pull request', 'its task tracks one another task\'s build is on', /no pull request is on record as the one it reviews; PR #902 names this task too and is not offered: #502 is at work with it/, RECORD, () => { const fx = world({ 501: gate('g2-501', 'G2', away()), 502: gate('g1-502', 'G1', away(2)) }); saved(fx, 502, 'g1-502', { branch: 'toolkit/502', head: sha('9') }); fx.github.addPr(902, { head: sha('9'), branch: 'toolkit/502', body: 'Refs #502\nRefs #501' }); fx.github.addComment(902, { body: `Toolkit-G2: PASS ${sha('9')} tier=RISKY\nroute`, createdAt: '2026-11-02T00:00:00.000Z' }); return says(tracks(fx, 501, 902)); }],
-  ['review: whose pull request', 'its build returned on it, and another task\'s build works on it now', /no pull request is on record as the one it reviews; PR #900 names this task too and is not offered: #502 is at work with it/, RECORD, () => { const fx = reviewed(); verdict(fx, sha('c')); fx.task(502, gate('g1-502', 'G1', away(2))); return says(fixRound(fx, 502, 900)); }],
+  ['review: whose pull request', 'its build returned on it, and another task\'s build works on it now', /no pull request is on record as the one it reviews; PR #900 names this task too and is not offered: #502 is at work with it/, RECORD, () => { const fx = reviewed({ 502: gate('g1-502', 'G1', away(2)) }); verdict(fx, sha('c')); return says(fixRound(fx, 502, 900)); }],
   ['branch: what became of its pull request', 'it was merged', /whose PR #900 was merged; [^\n]*on a new branch from the default branch, which holds PR #900 already/, /no pull request of its own|going on from branch/, () => over('MERGED')],
   ['branch: what became of its pull request', 'it was merged and commits came after', /whose PR #900 was merged, with commits after it; [^\n]*going on from branch toolkit\/501/, /no pull request of its own/, () => over('MERGED', sha('8'))],
   ['branch: what became of its pull request', 'it was closed without merging', /whose PR #900 was closed without merging; [^\n]*going on from branch toolkit\/501/, /no pull request of its own/, () => over('CLOSED')],
@@ -466,8 +466,8 @@ const BREAKS = [
   ['lost chat: why', 'kept under another account', /its chat belongs to another account of this app, which this session cannot open, so it is lost/, /no such chat/, () => inApp({ mine: { org: { [LOCAL(9)]: {} } }, old: { org: { [LOCAL(1)]: {} } } })],
   ['question: what a yes gives up', 'whether files had changed was not read', /from GitHub\? A yes gives up [^\n]*#501 any changed files\./, null, () => says(built({ dirty: null }, { heldCommits: [sha('c')] }))],
   ['question: what a yes gives up', 'the commit read failed', /from GitHub\? A yes gives up [^\n]*#501 what it had not pushed: whether GitHub holds ccccccc was not read\./, null, () => says(built({}, { branchesRefused: true }))],
-  ['done line: the owner\'s lane number', 'a number they gave before', /controller settings: read, kept on this computer only/, /\b7\b(?! free)|\d live lanes?\b/, () => doneLine({ live_lanes: 7 })],
-  ['done line: the owner\'s lane number', 'a number given with this takeover', /controller settings: read, kept on this computer only/, /\b7\b(?! free)|seven/, () => doneLine(null, ['--live-lanes', '7', '--lanes-said', 'seven'])],
+  ['done line: the owner\'s lane number', 'a number they gave before', /controller settings: kept on this computer only/, /\b7\b(?! free)|\d live lanes?\b/, () => doneLine({ live_lanes: 7 })],
+  ['done line: the owner\'s lane number', 'a number given with this takeover', /controller settings: kept on this computer only/, /\b7\b(?! free)|seven/, () => doneLine(null, ['--live-lanes', '7', '--lanes-said', 'seven'])],
   ['verdict: which is this review\'s', 'one for the head before the last push', /its verdict \(PASS\) is for ccccccc/, RECORD, () => { const fx = judged(reviewed(), [sha('c')]); fx.github.prs.get(900).head = sha('d'); return says(fx); }],
   ['verdict: which is this review\'s', 'an earlier review\'s, at the same head', COMMAND, RECORD, () => says(judged(reviewed(), [sha('c'), { createdAt: '2026-10-31T00:00:00.000Z' }]))],
   ['verdict: which is this review\'s', 'another account\'s', COMMAND, RECORD, () => says(judged(reviewed(), [sha('c'), { login: 'a-stranger' }]))],
