@@ -143,13 +143,14 @@ test('a section runs from its heading to the next heading of the same or a highe
 
 test('nothing in the repository still uses the old label, its workflow or its status', () => {
   const source = fs.readFileSync(path.join(__dirname, '..', 'scripts', 'toolkit-auto-merge-eligible.cjs'), 'utf8');
-  // Node's own modules and the one reader of what GitHub draws of a page, which every reader of rows and UAT lines
-  // shares, plus reads inside a try: the readiness hold read by the full check only, the
+  // Node's own modules, the one reader of what GitHub draws of a page, which every reader of rows and UAT lines
+  // shares, and the one rule for when auto-merge asks the owner, plus reads inside a try: the readiness hold read by the full check only, the
   // release and read limit a min_toolkit raise is checked against (the managed checkout's release
   // found through the user-state module), and the hook load graph. A copy without those modules still
   // runs; it holds nothing for readiness, a raise keeps the card, without the user-state module the
-  // ceiling is this copy's own release, and without the graph reader a Toolkit pull request waits.
-  assert.deepEqual([...source.matchAll(/\brequire\s*\(([^)]*)\)/g)].map(match => match[1].trim()), ["'node:fs'", "'node:path'", "'node:child_process'", "'../../skills/github-program-reconciler/scripts/github-page.cjs'", "'./toolkit-version.cjs'", "'./toolkit-governance-binding.cjs'", "'./toolkit-user-state.cjs'", "'./toolkit-hook-graph.cjs'", "'./toolkit-governance-ready.cjs'"], 'it needs nothing but Node\'s own modules, the page reader and the optional reads');
+  // ceiling is this copy's own release, and without the graph reader a Toolkit pull request waits, as does one whose
+  // listed files listedAt cannot read, and any without the reader of a head that is only a save.
+  assert.deepEqual([...source.matchAll(/\brequire\s*\(([^)]*)\)/g)].map(match => match[1].trim()), ["'node:fs'", "'node:path'", "'node:child_process'", "'../../skills/github-program-reconciler/scripts/github-page.cjs'", "'../../skills/github-program-reconciler/scripts/owner-ask.cjs'", "'./toolkit-version.cjs'", "'./toolkit-governance-binding.cjs'", "'./toolkit-user-state.cjs'", "'./toolkit-hook-graph.cjs'", "'./toolkit-hook-graph.cjs'", "'../../skills/github-program-reconciler/scripts/required-checks.cjs'", "'./toolkit-governance-ready.cjs'"], 'it needs nothing but Node\'s own modules, the page reader and the optional reads');
   assert.match(source, /try \{ graphs = require\('\.\/toolkit-hook-graph\.cjs'\); \} catch \{ return \{ eligible: false, reasons: \[\{ path: HOOK_GRAPH, why: 'the hook load graph reader could not load' \}\] \}; \}/, 'a missing graph reader makes the pull request wait');
   assert.match(source, /try \{ managed = version\.readToolkitVersion\(require\('\.\/toolkit-user-state\.cjs'\)\.managedToolkitFile\(.*\); \} catch \{ managed = null; \}/, 'the managed checkout read is optional');
   assert.match(source, /try \{ ready = require\('\.\/toolkit-governance-ready\.cjs'\); \} catch \{ return null; \}/, 'the readiness read is optional');
@@ -397,11 +398,11 @@ test('the CLI with a pull request body: every waiting reason is named together, 
   const root = fs.mkdtempSync(path.join(os.tmpdir(), 'toolkit-eligible-uat-'));
   t.after(() => fs.rmSync(root, { recursive: true, force: true }));
   const run = args => spawnSync('git', args, { cwd: root, encoding: 'utf8' });
-  const commit = (file, text) => {
+  const commit = (file, text, message = file) => {
     fs.mkdirSync(path.dirname(path.join(root, file)), { recursive: true });
     fs.writeFileSync(path.join(root, file), text);
     assert.equal(run(['add', '-A']).status, 0);
-    assert.equal(run(['-c', 'user.name=t', '-c', 'user.email=t@example.com', 'commit', '-q', '-m', file]).status, 0);
+    assert.equal(run(['-c', 'user.name=t', '-c', 'user.email=t@example.com', 'commit', '-q', '-m', message]).status, 0);
     return run(['rev-parse', 'HEAD']).stdout.trim();
   };
   // A consumer repository: no Toolkit layout, only the general list applies.
@@ -462,6 +463,19 @@ test('the CLI with a pull request body: every waiting reason is named together, 
   assert.equal(eligible.main(['--base', base, '--head', docs, '--body-file', '-'], { ...io, stdin: 'UAT: NOT_REQUIRED (a)\n' }), 0);
   out.length = 0;
   assert.equal(eligible.main(['--base', base, '--head', docs, '--body-file', '-'], { ...io, stdin: '' }), 1, 'an empty body has no verdict');
+  // A head that is only a builder's save asks GitHub for no checks, so it is never ready; an ordinary commit on it is.
+  const saved = commit('docs/b.md', 'b\n', 'Save the work so far [skip ci]');
+  out.length = 0;
+  assert.equal(eligible.main(['--base', workflow, '--head', saved, '--body-file', '-'], { ...io, stdin: 'UAT: NOT_REQUIRED (a)\n' }), 1, 'a save');
+  assert.match(said(), /^Waits: the last commit is a save that asks GitHub for no checks/);
+  out.length = 0;
+  assert.equal(eligible.main(['--base', workflow, '--head', saved, '--body-file', '-', '--json'], { ...io, stdin: 'UAT: NOT_REQUIRED (a)\n' }), 1);
+  assert.deepEqual([JSON.parse(said()).no_checks_asked, JSON.parse(said()).ready], [true, false]);
+  for (const message of ['Save\n\nNot done [no ci] yet', 'Save\n\nRefs: 1\nskip-checks: true', 'SAVE [CI SKIP]', 'Finish it, then save [actions skip]']) {
+    const head = commit('docs/b.md', message, message);
+    assert.equal(eligible.main(['--base', workflow, '--head', head, '--body-file', '-'], { ...io, stdin: 'UAT: NOT_REQUIRED (a)\n' }), 1, message);
+  }
+  assert.equal(eligible.main(['--base', workflow, '--head', commit('docs/c.md', 'c\n'), '--body-file', '-'], { ...io, stdin: 'UAT: NOT_REQUIRED (a)\n' }), 0, 'the commit after it');
   // Unreadable inputs make no readiness claim.
   out.length = 0;
   assert.equal(eligible.main(['--base', base, '--head', docs, '--body-file', path.join(bodies, 'missing.md')], io), 2);
@@ -552,9 +566,9 @@ test('the rules say an eligible pull request lands with no card, with one notice
   const gate = page('repo/contracts/agent-rules/gate-rules.md');
   const on = gate.split('\n').find(line => line.startsWith('- With On, the controller')) || '';
   assert.match(on, /G2 PASS \(or required delta G2, or scripted carry\) is recorded, every required check is green, no other merge is running \(`find`\), no FAIL, disputed verdict or overdue promise is open/);
-  assert.match(on, /It runs `gh pr merge N --merge --match-head-commit <full SHA>` with no card or question at any tier outside a train \(the merge hold checks scope first\), then posts one short notice: what landed, its effect, how to undo it\./);
+  assert.match(on, /It runs `gh pr merge N --merge --match-head-commit <full SHA>` with no card or question unless it asks, then posts one short notice: what landed, its effect, how to undo it\./);
   assert.match(gate, /Those wait for the owner's merge OK \(a proved refresh lands by `--land-refresh`\); no label grants anything\./, 'what the check refuses still waits for the owner');
-  assert.match(gate, /RISKY ones keep the card in a train, else follow Task auto-merge\./);
+  assert.match(gate, /Also asks: with an always-ask list \(`task_prs\.ask_owner`\), an entry hit by path or `Always ask: <words>` line \(body, verdict\), or no standing review; with none, a train's RISKY member; anything unread\./);
   assert.match(page('repo/docs/agent-playbooks/pr-review-and-ci.md'), /- \*\*Task auto-merge:\*\* with the switch On and an eligible pull request, the merge needs no approval, card or question; one short notice follows it \(gate rules, task auto-merge\)\. Run the check before telling the owner a card will open\./);
   assert.match(page('repo/contracts/claude-projects/web-controller-projects/SKILL.md'), /exit 0 merges with no card, the notice after; scope exit 1 asks by merge card/);
   assert.match(page('repo/contracts/agent-rules/global-rules.md'), /Never merge without the owner's OK on a summary of the merge's external effects; a task auto-merge yes counts/);

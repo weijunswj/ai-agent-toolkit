@@ -161,6 +161,7 @@ test('red-first (#1808 rows 205 and 206): set writes live lanes only as 1 to 9, 
   const settings = () => new settingsModule.ControllerSettings({ file, environment: {}, now: () => new Date('2026-12-22T08:00:00.000Z') });
   const text = fs.readFileSync(file, 'utf8');
   for (const lanes of [12, 10, 0, -1, 1.5, '4', 'uncapped', null, NaN]) {
+    assert.throws(() => settings().set({ live_lanes: 3 }, { ownerSaid: '<the owner\'s words>' }), error => error.code === 'SETTINGS_ARGUMENTS' && /printed as a blank/.test(error.message));
     assert.throws(() => settings().set({ live_lanes: lanes }, { ownerSaid: 'lanes' }), error => error.code === 'SETTINGS_ARGUMENTS' && /whole number from 1 to 9/.test(error.message), String(lanes));
   }
   assert.equal(fs.readFileSync(file, 'utf8'), text, 'nothing was written');

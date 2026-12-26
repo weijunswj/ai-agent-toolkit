@@ -121,3 +121,16 @@ test('outside a governed repository, or from a clone of another repository, the 
   assert.deepEqual(other.routes, []);
   assert.equal(call(ARGS, { binding: { repository: 'Owner/Name', required: ['validate'], producers: PRODUCERS } }).code, 0, 'GitHub names are case-insensitive');
 });
+
+test('under an always-ask list the card says why it is asked, by path and by word; with none its text is as before', () => {
+  const { AskList } = require(path.join(ROOT, 'skills', 'github-program-reconciler', 'scripts', 'owner-ask.cjs'));
+  const ask = (rule, hits = []) => ({ scope: { eligible: true, reasons: [], ask: { list: rule, hits } } });
+  const list = AskList.of([{ words: 'Who can sign in', paths: ['auth/**'] }]);
+  const hits = list.covering('auth/login.ts').map(entry => ({ entry, path: 'auth/login.ts' }));
+  assert.equal(hits.length, 1);
+  assert.match(call(ARGS, ask(list, hits)).out, /^Why you are asked: it touches "Who can sign in" on the always-ask list \(auth\/login\.ts\)\.$/m);
+  assert.match(call(ARGS, { ...ask(list), pr: { body: `${GOOD_BODY}Always ask: Who can sign in\n` } }).out, /^Why you are asked: .*marks it "Always ask: Who can sign in"/m);
+  assert.match(call(ARGS, ask(AskList.unread('it is not JSON'))).out, /^Why you are asked: .*could not be read: it is not JSON/m);
+  for (const quiet of [ask(list), {}]) assert.doesNotMatch(call(ARGS, quiet).out, /Why you are asked/);
+  assert.equal(Object.hasOwn(JSON.parse(call([...ARGS, '--json']).out), 'asked'), false);
+});

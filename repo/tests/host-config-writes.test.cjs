@@ -13,12 +13,14 @@ const { GlobalRules } = require('../scripts/toolkit-global-rules.cjs');
 const { ClaudeUserSettings } = require('../scripts/toolkit-claude-user-settings.cjs');
 const { ClaudeSubagentDepthSetting } = require('../scripts/toolkit-claude-subagent-depth.cjs');
 const { removeTempFolder } = require('./support/remove-temp-folder.cjs');
+const { appServerCandidates } = require('../scripts/codex-app-server.cjs');
+const { directSpawnParts } = require('../scripts/claude-process-launch.cjs');
 const { canonicalPath } = require('../scripts/toolkit-canonical-path.cjs');
 const { CodexFeeder } = require('../scripts/toolkit-env-feeders.cjs');
 
 function fixture(t, initial = Buffer.from('# exact bytes\r\nmodel = "example"\r\n')) {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), 'host-config-write-'));
-  t.after(() => fs.rmSync(root, { recursive: true, force: true }));
+  t.after(() => removeTempFolder(root, { timeoutMs: 21_000 })); // a stand-in Codex can still be ending
   const codexHome = path.join(root, '.codex');
   const configPath = path.join(codexHome, 'config.toml');
   fs.mkdirSync(codexHome);
@@ -198,6 +200,14 @@ test('the Claude user settings writer removes a newly-created file on JSON read-
 test('broken V1 zero can be discovered through an isolated runtime probe without changing the active file', async t => {
   const broken = Buffer.from(`[agents]\n${delegation.expectedLegacyBlock(1).replace('max_threads = 1', 'max_threads = 0')}\n`);
   const f = fixture(t, broken);
+  // Once the stand-in refuses, the next ones tried are those this computer names and the codex on the PATH: never its
+  // own, in this folder. The reader of the settings is found on the PATH too, once, so it is asked first.
+  delegation.inspectCodexDelegationConfig(f.configPath, delegation.RUNTIMES.V1);
+  const own = { PATH: process.env.PATH, CODEX_CLI_PATH: process.env.CODEX_CLI_PATH, CODEX_TOOLKIT_CODEX_CLI: process.env.CODEX_TOOLKIT_CODEX_CLI };
+  t.after(() => { for (const [name, value] of Object.entries(own)) if (value === undefined) delete process.env[name]; else process.env[name] = value; });
+  process.env.PATH = f.root;
+  delete process.env.CODEX_CLI_PATH;
+  delete process.env.CODEX_TOOLKIT_CODEX_CLI;
   const command = path.join(f.root, 'runtime.cjs');
   fs.writeFileSync(command, `
 const fs = require('node:fs');
@@ -212,6 +222,8 @@ readline.createInterface({ input: process.stdin }).on('line', line => {
   if (request.method === 'experimentalFeature/list') process.stdout.write(JSON.stringify({ id: request.id, result: { data: [{ name: 'multi_agent', enabled: true }, { name: 'multi_agent_v2', enabled: false }] } }) + '\\n');
 });
 `);
+  const reached = appServerCandidates('', f.codexHome).filter(one => { try { return fs.existsSync(directSpawnParts(one, [], { searchPastRefused: true }).command); } catch { return false; } });
+  assert.deepEqual(reached, [], 'no Codex of this computer can be started from here');
   const result = await delegation.inspectCodexMultiAgentRuntime({ codexHome: f.codexHome, codexCommand: command });
   assert.equal(result.runtime, 'MultiAgentV1', result.detail);
   assert.match(result.detector, /isolated repair probe/);

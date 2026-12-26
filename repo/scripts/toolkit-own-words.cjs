@@ -2,7 +2,8 @@
 
 // Whether a controller's words around a **Needs you:** list are clearly its own, so that they may be left off the
 // owner's steps with nobody told. Read by the list (toolkit-needs-you-list.cjs) and the steps kept from it
-// (toolkit-owner-steps.cjs).
+// (toolkit-owner-steps.cjs). It also tells Toolkit's own printed blank from words the owner gave (isBlank), for every
+// command that takes those.
 //
 // The rule: words go silent only when they clearly are a report, a question, the notice of a landing or the sum-up.
 // Everything else is the owner's until the controller says otherwise, so it is kept or named. The failure this
@@ -217,7 +218,23 @@ function mayAsk(line, kind) {
   return kind === 'mine' ? /\byou(?:r|rs)?\b/i.test(said) && instructs(said, BY_HAND) : sentences(line).some(sentence => ORDERS.test(sentence)) || instructs(said, BY_HAND);
 }
 
+// ---- what is Toolkit's own blank ----
+
+// Whether words given as the owner's (or as why something of theirs is closed) are a blank Toolkit printed for them, such as
+// "<the owner's words>": all of the text is blanks, one that asks for words or an answer is still in it, or it is that
+// blank's text without its brackets. The failure this prevents: a printed command run as it stood saved Toolkit's own
+// number as the owner's, with the blank as what they said (PR 2402 review, December 2026).
+const BLANKS = /<[^<>]*>/g;
+const ASKS_FOR_WORDS = /\b(?:words?|answers?|reply|said)\b/i;
+const BLANK_TEXT = /^(?:(?:the owner's|their|your)(?: own)? (?:words|answer|reply)(?:,? in their words)?(?: about \w+)?|(?:the )?(?:words|answer)|what (?:they|the owner) said)$/i;
+function isBlank(words) {
+  const text = String(words ?? '').normalize('NFKC').replace(/[\u2018\u2019\u0060]/g, '\'').replace(/\s+/g, ' ').trim();
+  const blanks = text.match(BLANKS) || [];
+  if (blanks.length && !/[\p{L}\p{N}]/u.test(text.replace(BLANKS, ' '))) return true;
+  return blanks.some(blank => ASKS_FOR_WORDS.test(blank)) || BLANK_TEXT.test(text.replace(/^[^\p{L}\p{N}]+|[^\p{L}\p{N}]+$/gu, ''));
+}
+
 const orders = text => ORDERS.test(text);
 const opens = text => OPENS.test(text);
 
-module.exports = Object.freeze({ headingKind, instructs, isAfterList, isOwnWords, mayAsk, opens, orders, unmarked });
+module.exports = Object.freeze({ headingKind, instructs, isAfterList, isBlank, isOwnWords, mayAsk, opens, orders, unmarked });

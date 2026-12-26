@@ -76,6 +76,8 @@ const CASES = [
   ['C22', 'only another repository\'s required workflow, at the same path, passes', [{ id: 1, rules: 'example/rules' }], [], 'PENDING', 'missing', false],
   ['C22b', 'its own file passes; another repository\'s required workflow at the same path fails', [{ id: 1, minute: 5 }, { id: 2, rules: 'example/rules', conclusion: 'failure', minute: 2 }], [], 'RED', 'failed', false],
   ['C22c', 'its own file fails; a newer pass is another repository\'s required workflow at the same path', [{ id: 1, conclusion: 'failure' }, { id: 2, rules: 'example/rules' }], [], 'RED', 'failed', false],
+  // A builder's save: its message asks GitHub for no run, so only what other apps report is at the head, all of it passed.
+  ['C23', 'a head saved with no checks asked for; other apps\' checks and statuses passed', [{ id: 1, app: 99 }, { id: 2, name: 'scan', app: 99 }], [facts.status('success')], 'PENDING', 'missing', false],
 ];
 
 // C16: a read that is not at the exact head, or is cut short, is never GREEN.
@@ -182,6 +184,12 @@ function programmeRead(runs, statuses, { rollupOid = HEAD, complete = true, tree
 }
 
 const programmeChecks = pr => evaluateChecks({ head: pr.head, rollupOid: pr.rollupOid, contexts: pr.contexts, complete: pr.complete, workflows: pr.workflows, configured: ['validate'] });
+
+test('a commit message that asks GitHub for no checks is known in each of its forms, and only then', () => {
+  const { skipsChecks } = require('../../skills/github-program-reconciler/scripts/required-checks.cjs');
+  for (const message of ['Save my work [skip ci]', '[ci skip] save', 'Save\n\nMore words [no ci]', 'x [SKIP ACTIONS]', '[actions skip]', 'Save\n\nskip-checks: true', 'Save\n\nskip-checks:true\n']) assert.equal(skipsChecks(message), true, message);
+  for (const message of ['Skip ci runs for docs', 'Fix skip ci', 'Save [skip-ci]', 'Save\n\nskip-checks: false', 'It says skip-checks: true here', '', null, undefined, 7]) assert.equal(skipsChecks(message), false, String(message));
+});
 
 test('the programme reads C1 to C21 the strict way, from its GraphQL read and its REST fallback', () => {
   for (const [id, what, runs, statuses, state] of CASES) {

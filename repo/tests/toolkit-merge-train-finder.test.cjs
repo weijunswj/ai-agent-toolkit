@@ -439,3 +439,57 @@ test('route stamps: an off-pin stamp never boards, and a RISKY pull request need
   assert.match(reasons['#13'], /G1 route stamp is off the stack-registry pin: .*override=cmsg_FAKE123/);
   assert.equal(finder.verdictFor([verdict(sha(1))], sha(1)).route, G2_STAMP);
 });
+
+test('under an always-ask list find says which ready members ask and why, and which entry covers no file any more', t => {
+  const f = fixture(t);
+  f.governed({ auto_merge: 'after-gates' });
+  const LIST = [{ words: 'Who can sign in', paths: ['auth/**'] }, { words: 'Prices', paths: ['prices.json'] }];
+  const member = (number, name, files, extra = {}) => {
+    const head = f.branch(name, files);
+    return ready(number, { ...extra, pull: { ...extra.pull, head: { sha: head } }, comments: [verdict(head, extra.verdict)], files: Object.keys(files) });
+  };
+  const entries = [member(1, 'pr-1', { 'b.txt': 'b\n' }, { verdict: { tier: 'RISKY' } }), member(2, 'pr-2', { 'auth/login.ts': 'x\n' }),
+    member(3, 'pr-3', { 'c.txt': 'c\n' }, { pull: { body: `Three.\n\n${G1_STAMP}\nUAT: NOT_REQUIRED (internal)\nAlways ask: Prices\n\nRefs #103` } })];
+  const main = f.git('rev-parse', 'main');
+  // The default branch as GitHub has it: a commit whose programme file holds this list, or no such file.
+  const tip = ask_owner => {
+    if (ask_owner === null) return [main, {}];
+    const text = JSON.stringify({ task_prs: { ask_owner } });
+    f.git('switch', '--quiet', '--detach', main);
+    f.write('.github/toolkit-programme.json', text);
+    f.git('add', '--all');
+    f.git('commit', '--quiet', '-m', 'list');
+    const head = f.git('rev-parse', 'HEAD');
+    f.git('switch', '--quiet', 'main');
+    return [head, { [`${head}:.github/toolkit-programme.json`]: text }];
+  };
+  const found = ask_owner => {
+    const [main_head, contents] = tip(ask_owner);
+    const file = facts(f, entries);
+    const live = JSON.parse(fs.readFileSync(file, 'utf8'));
+    fs.writeFileSync(file, JSON.stringify({ ...live, main_head, contents }));
+    return find(f, file).result;
+  };
+  const listed = found(LIST);
+  assert.deepEqual(listed.asks, ['#2 asks the owner: it touches "Who can sign in" on the always-ask list (auth/login.ts)', '#3 asks the owner: its description or a review marks it "Always ask: Prices"'], JSON.stringify(listed));
+  assert.equal(listed.list_notes.length, 2, 'no file of either is on the default branch yet');
+  assert.match(listed.list_notes[1], /^"Prices" on the always-ask list covers no file on the default branch any more/);
+  const unread = found([]);
+  assert.equal(unread.asks.length, 3, 'a list nobody can read asks for each');
+  assert.match(unread.asks[0], /could not be read: task_prs\.ask_owner is empty/);
+  const none = found(null);
+  assert.deepEqual([none.asks, none.list_notes], [undefined, undefined], 'no list, nothing said');
+  // GitHub not answering the read of the list says nothing new where this folder's copy of the default branch has none, and
+  // every one asks where it has one.
+  const unanswered = ask_owner => {
+    const { text } = finder.LiveFacts.prototype;
+    f.git('update-ref', 'refs/remotes/origin/main', tip(ask_owner)[0]);
+    finder.LiveFacts.prototype.text = () => { throw new Error('GitHub did not answer'); };
+    try { return found(ask_owner); } finally { finder.LiveFacts.prototype.text = text; f.git('update-ref', 'refs/remotes/origin/main', main); }
+  };
+  assert.deepEqual([unanswered(null).asks, unanswered(null).list_notes], [undefined, undefined], 'no list, and GitHub did not answer');
+  assert.equal(unanswered(LIST).asks.length, 3);
+  assert.match(unanswered(LIST).asks[0], /could not be read: GitHub did not answer the read of it/);
+  f.governed({ auto_merge: 'off' });
+  assert.equal(found(LIST).asks, undefined, 'task auto-merge off: every merge waits as before');
+});

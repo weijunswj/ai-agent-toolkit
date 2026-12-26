@@ -41,7 +41,7 @@ const { isDeepStrictEqual } = require('node:util');
 const { NumberedFiles } = require('./toolkit-numbered-files.cjs');
 const { needsYouLists, partsOf, unreadHeadings } = require('./toolkit-needs-you-list.cjs');
 const merges = require('./toolkit-needs-you-merge.cjs');
-const { isOwnWords } = require('./toolkit-own-words.cjs');
+const { isBlank, isOwnWords } = require('./toolkit-own-words.cjs');
 const { ownerFormat } = require('./toolkit-owner-format.cjs');
 const { heldAs, saysMore } = require('./toolkit-owner-held-steps.cjs');
 const { questionsIn } = require('./toolkit-owner-questions.cjs');
@@ -348,6 +348,7 @@ class OwnerSteps {
         const kept = steps.add({ ...shapedStep(partsOf(rest[1])), label: null });
         return say(`Saved as ${nameOf(kept.number)}. Name it with that label: **${nameOf(kept.number)}: ${kept.title}:**`);
       }
+      if (verb === 'close' && isBlank(words)) return fail(`Not closed: those are the words this command prints as a blank. Put the owner's answer, what you read, or why it is not needed, in their place.\n${usage}`);
       if (verb === 'close') return steps.close(number) ? say(`Closed ${nameOf(number)}.`) : fail(none);
       if (words.length > ON_MAX) return fail(`Not saved: say what it waits on in ${ON_MAX} characters.`);
       if (!steps.wait(number, words || null)) return fail(none);

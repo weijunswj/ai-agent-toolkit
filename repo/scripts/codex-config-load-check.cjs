@@ -34,12 +34,13 @@ class CodexConfigLoadCheck {
       cwd: path.dirname(configPath), timeout: CONFIG_CHECK_LIMIT_MS,
     });
     // A check that did not finish proves nothing either way: say so and keep the write.
-    if (result.error || result.status !== 0) return { status: 'unverified', detail: UNVERIFIED };
+    const unverified = { status: 'unverified', detail: result.wordsMissing ? `Codex config check: not verified. ${result.wordsMissing}` : UNVERIFIED };
+    if (result.error || result.status !== 0) return unverified;
     try {
       const verdict = JSON.parse(result.stdout);
       if (!['verified', 'unverified', 'rejected'].includes(verdict.status)) throw new Error();
       return verdict;
-    } catch { return { status: 'unverified', detail: UNVERIFIED }; }
+    } catch { return unverified; }
   }
 
   verify({ configPath, snapshot, backupPath, replacementBytes }) {

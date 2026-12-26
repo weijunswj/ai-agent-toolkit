@@ -46,6 +46,7 @@ const { spawnSync } = require('node:child_process');
 const { detectPrText } = require('../../skills/secure-ci-cd/scripts/personal-data-guard.cjs');
 const { agentUatVerdict, uatVerdict } = require('./toolkit-auto-merge-eligible.cjs');
 const { validateBinding, bindingEnabled, renderBlock, renderPrNavBlockBody, oldPrStatus, NAV_BLOCK_NAME } = require('../../skills/github-program-reconciler/scripts/programme-state.cjs');
+const { askedWords, wordsProblem } = require('../../skills/github-program-reconciler/scripts/owner-ask.cjs');
 const { prClaims, namedTasks } = require('../../skills/github-program-reconciler/scripts/programme-rows.cjs');
 const { fragmentFiles } = require('./toolkit-version-at-merge.cjs');
 const { withoutBlocks } = require('../../skills/github-program-reconciler/scripts/programme-page-layout.cjs');
@@ -117,6 +118,7 @@ function lineProblems(body, { governed = false, parent = null, repository = null
   if (governed && drawn >= PR_PAGE_BUDGET) problems.push(drawn === own.length
     ? `the body is ${own.length} characters, at or over the ${PR_PAGE_BUDGET}-character pull request page budget the programme board checks: trim it to the CHANGE shape`
     : `the body is ${own.length} characters without the board's block, and with the PATH block the programme board adds for the tasks it names the page is at least ${drawn}, at or over the ${PR_PAGE_BUDGET}-character pull request page budget: trim it to the CHANGE shape`);
+  for (const problem of new Set(askedWords(body).map(wordsProblem).filter(Boolean))) problems.push(`an "Always ask:" line names an entry of the repository's always-ask list by its words: ${problem}`);
   const uat = uatVerdict(body);
   if (!uat.mergeable) {
     problems.push(uat.state === 'absent'
