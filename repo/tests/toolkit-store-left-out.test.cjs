@@ -43,7 +43,7 @@ test('a read that ran out of time is said as that, never as a fault of the files
   };
   late('the size of a file', args => args[0] === 'cat-file' && args[1] === '-s', save('archives/a.md'));
   late('the text of a file', args => args[0] === 'cat-file' && args[1] === 'blob', save('archives/a.md'));
-  late('the staged change', args => args[0] === 'diff' && args.includes('--quiet'), save('archives/a.md'));
+  late('the staged change', args => args[0] === 'diff' && args.includes('--name-only'), save('archives/a.md'));
   late('the changes, in status', args => args[0] === 'status', ['status']);
   done(w.act(save('archives/a.md')), 'again');
   // A commit an earlier run kept, with nothing new to save.
@@ -101,7 +101,7 @@ test('BREAKS: a move says done only when every file of the folder is in the stor
   done(w.act(save('archives/c')), 'saved');
   fs.appendFileSync(path.join(w.dir, '.git', 'info', 'exclude'), '*.tmp\n');
   w.write('archives/c/x.tmp', 'junk\n');
-  assert.deepEqual(done(w.act(move('archives/c', 'archives/d')), 'junk beside it').left_out, ['archives/c/x.tmp']);
+  assert.deepEqual(done(w.act(move('archives/c', 'archives/d')), 'junk beside it').left_out, ['archives/d/x.tmp']);
 });
 
 test('BREAKS: a save says done only when each path it was given was saved as it is written', t => {

@@ -38,11 +38,11 @@ const STRAINED = /out of memory|cannot allocate memory|malloc failed|cannot (?:f
 
 // A web address, a sign-in, and anything with an @ between two parts, whatever letters or digits they hold.
 // `HEAD@{1}` is none, nor is a file or folder named for a picture size or a version (`a/logo@2x.png`): behind the
-// size or version comes a slash, or the ending of a file. A mail host can start the same way, so any other ending
-// hides it, and so does one that mail hosts have too behind a plain number.
+// size or version comes a slash, or the ending of a file. A mail host can start the same way, so an ending that mail
+// hosts have too (`.md`, `.zip`) hides the name, and so does any other that is not in this list.
 const ADDRESS = /[a-z][a-z0-9+.-]*:\/\/\S+|[^\s:]+:\S+@\S+|(?:"[^"]*"|[^\s<>"'(),;:@/\\]+)(?:@|%40)(?!\{)[^\s'"<>]+/gi;
 const ENDINGS = 'avif|bmp|c?js|css|csv|diff|gif|gz|html?|ico|jpe?g|jsonl?|jsx|log|mjs|patch|pdf|png|svg|tar|tgz|toml|tsv|tsx?|txt|webp|xml|ya?ml';
-const SIZE_OR_VERSION = new RegExp(`^[^@]+@(?:(?:[1-4]x|v?\\d+(?:\\.\\d+){0,2})(?:/|\\.(?:${ENDINGS})[,:.]*$)|(?:[1-4]x|v\\d+(?:\\.\\d+){0,2}|\\d+(?:\\.\\d+){1,2})\\.(?:md|zip)[,:.]*$)`, 'i');
+const SIZE_OR_VERSION = new RegExp(`^[^@]+@(?:[1-4]x|v?\\d+(?:\\.\\d+){0,2})(?:/|\\.(?:${ENDINGS})[,:.]*$)`, 'i');
 // The most letters of one reason. A longer one loses its middle, a long path: Git gives the cause first or last.
 const LONGEST = 200;
 
