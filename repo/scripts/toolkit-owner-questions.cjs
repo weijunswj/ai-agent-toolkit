@@ -33,6 +33,7 @@
 
 const path = require('node:path');
 const { KEEP_MS, NumberedFiles } = require('./toolkit-numbered-files.cjs');
+const { isBlank } = require('./toolkit-own-words.cjs');
 const { ATX_HEADING, fenceStep, needsYouRest, numberedItem, replyLines } = require('./toolkit-needs-you-list.cjs');
 
 const SCHEMA = 'toolkit.owner-question.v1';
@@ -667,6 +668,7 @@ class OwnerQuestions {
       }
       if (verb === 'close' && only('answer', 'because') && given.answer.length + given.because.length === 1) {
         if (!number) return fail(usage);
+        if (isBlank([...given.answer, ...given.because][0])) return fail(`Not closed: those are the words this command prints as a blank. Put the owner's answer, or why it is not needed, in their place.\n${usage}`);
         if (!questions.close(number)) return fail(`Not saved: no open question ${nameOf(number)}.`);
         stdout.write(`Closed ${nameOf(number)}.\n`);
         return 0;

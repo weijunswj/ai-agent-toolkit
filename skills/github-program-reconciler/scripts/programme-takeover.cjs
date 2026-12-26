@@ -128,6 +128,12 @@ function recordText(flag, value) {
   return text;
 }
 
+// The owner's words on a flag, never the blank Toolkit printed for them.
+function ownerWords(flag, text) {
+  if (require('../../../repo/scripts/toolkit-own-words.cjs').isBlank(text)) throw usage(`${flag} holds the words Toolkit printed as a blank, not the owner's: put what they said in their place. Nothing was read or written.`);
+  return text;
+}
+
 // The command's own words, checked before anything is read.
 function takeoverInput(args) {
   for (const flag of ['session', 'surface', 'next']) {
@@ -138,7 +144,7 @@ function takeoverInput(args) {
   }
   const surface = recordText('--surface', args.surface);
   if (surface.includes(';')) throw usage('--surface may not hold a semicolon: the record separates its parts with them.');
-  const ownerStop = args['owner-stop'] === undefined ? null : recordText('--owner-stop', args['owner-stop']).replace(/"/g, '\'');
+  const ownerStop = args['owner-stop'] === undefined ? null : ownerWords('--owner-stop', recordText('--owner-stop', args['owner-stop'])).replace(/"/g, '\'');
   return { session: args.session, surface, next: recordText('--next', args.next).replace(/[.;]+$/, ''), ownerStop, lanes: lanesGiven(args), chat: chatCopy(args['session-copy']), copy: args['session-copy'] ?? null, prefix: args.prefix ?? null };
 }
 
@@ -148,7 +154,7 @@ function lanesGiven(args) {
   const [count, said] = [args['live-lanes'], args['lanes-said']];
   if (count === undefined && said === undefined) return null;
   if (!/^[1-9]$/.test(String(count)) || typeof said !== 'string' || !said.trim()) throw usage('--live-lanes takes the owner\'s number, 1 to 9, and goes with --lanes-said "<their words>".');
-  return { count: Number(count), said: said.trim() };
+  return { count: Number(count), said: ownerWords('--lanes-said', said.trim()) };
 }
 
 // The version of the Toolkit copy this chat loaded, read from its folder; null when the chat does not
@@ -329,7 +335,7 @@ function versionsOf({ get, main, chat = null, repository = null, branch = 'main'
 // `store` is the copy an older Toolkit kept in the evidence store ({ text, sha }), read only while this
 // computer has no file. `local` is { repositoryId, registryOptions }, or null where this run names no
 // folder for them (a test that brings its own GitHub). A fact the controller acts on, never a hold. The
-// text names no device or folder, so the done line stays safe to post.
+// text names no device or folder. It holds the owner's lane number, so the done line leaves it out.
 function settingsOf(get, binding, local) {
   if (!local) return { state: 'unread', text: 'not read (this run names no folder for them), so starts here use Toolkit\'s default lane number, not one of the owner\'s', store: null };
   const settings = require('../../../repo/scripts/toolkit-controller-settings.cjs');
@@ -1125,13 +1131,14 @@ class TakeoverRun {
     return result;
   }
 
-  // Never "Takeover done": only the last mark of its steps says that (programme-takeover-steps.cjs).
+  // Never "Takeover done": only the last mark of its steps says that (programme-takeover-steps.cjs). It may be posted, so the
+  // owner's lane number is not in it; the report's own settings line has every value.
   doneLine(facts, result) {
     const handover = require('./programme-handover.cjs').handoverUrl(this.binding.store, this.parent);
     return [`Takeover claimed, not done yet: ${this.writer.session} holds #${this.parent} at epoch ${result.parent.epoch} (was ${facts.fence.epoch}${facts.oldName ? `, ${facts.oldName}` : ''})`,
       `record ${result.record.record_id} ${result.record.url}`, `Toolkit main ${short(facts.toolkit.main)}, Controller blob ${short(facts.toolkit.controller_blob)}`,
-      facts.versions.line, `latest sweep run: ${facts.sweep.status}`, `controller settings: ${facts.settings.text}`,
-      takeoverWork.gatesLine(result.work), takeoverWork.slotsLine(result.work), takeoverWork.numbersLine(result.work), `open steps: ${result.steps.open.join(', ')}`, `handover file ${handover}`, `next: ${this.input.next}`].join('; ') + '.';
+      facts.versions.line, `latest sweep run: ${facts.sweep.status}`, `controller settings: ${['unread', 'unreadable'].includes(facts.settings.state) ? facts.settings.text : 'read, kept on this computer only'}`,
+      takeoverWork.gatesLine(result.work), takeoverWork.slotsLine(result.work, { lanes: false }), takeoverWork.numbersLine(result.work), `open steps: ${result.steps.open.join(', ')}`, `handover file ${handover}`, `next: ${this.input.next}`].join('; ') + '.';
   }
 }
 

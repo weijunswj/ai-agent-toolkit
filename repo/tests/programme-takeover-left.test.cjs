@@ -102,17 +102,70 @@ test('red-first: a build with an open pull request is carried on with its slice 
   assert.deepEqual([gateOf(fx, 501).assignment.id, gateOf(fx, 501, 'reader').assignment.id], ['g1-501-e2', 'g1-501-reader-e2']);
 });
 
-test('red-first: a build that saved its state before it named its branch is found by its pull request, else among the branches', () => {
+test('red-first: a build that saved its state before it named its branch is found by the pull request its task tracks, else among the branches', () => {
   const early = { branch: 'app/first-name', head: sha('1') };
   const fx = built(early, { heldCommits: [sha('1')], branches: [branch('toolkit/501-real', sha('3'))] });
   const text = says(fx);
   assert.match(text, /GitHub holds no branch app\/first-name: work pushed under another name is among the branches with no pull request; /);
   assert.match(text, /never ended\): toolkit\/501-real at 3333333/);
-  const opened = withPr(built(early, { heldCommits: [sha('1')] }), 900);
+  const opened = tracks(withPr(built(early, { heldCommits: [sha('1')] }), 900), 501, 900);
   const run = claimed(opened);
   run.run(run.of(501));
   assert.match(run.of(501), /GitHub holds PR #900 .* --for-pr 900 /);
   assert.equal(gateOf(opened, 501).assignment.id, 'g1-501-e2');
+});
+
+test('red-first: a pull request another task\'s build is on is never offered, and each build\'s commands run', () => {
+  const fx = pair();
+  const run = claimed(fx);
+  assert.match(run.of(501), /; PR #902 names this task too and is not offered: #502 is at work with it; /);
+  assert.deepEqual(run.run(run.of(501)).map(words => words.includes('--for-pr')), [false, false]);
+  assert.match(run.of(502), /GitHub holds PR #902 .* --for-pr 902 /);
+  run.run(run.of(502));
+  const fix = issue => fx.aside(() => fx.other().read('child', issue)).doc.private.fix_round?.pr ?? null;
+  assert.deepEqual([fix(501), fix(502)], [null, 902]);
+});
+
+test('red-first: a review whose own pull request has merged is recorded by its verdict, never by another task\'s', () => {
+  const merged = more => { const fx = reviewed(); Object.assign(fx.github.prs.get(900), { state: 'CLOSED', merged: true }); fx.github.addPr(902, { head: sha('9'), branch: 'toolkit/502', body: 'Refs #502\nRefs #501' }); fx.github.addComment(902, { body: `Toolkit-G2: PASS ${sha('9')} tier=RISKY\nroute`, createdAt: '2026-11-02T00:00:00.000Z' }); if (more) verdict(fx, sha('c')); return fx; };
+  const line = fx => { const run = claimed(fx); const at = run.owed.find(entry => entry.includes(' G2 g2-501')); run.run(at); return at; };
+  const posted = merged(true);
+  assert.match(line(posted), /; it reviews PR #900, which is no longer open; .*verdict posted \(PASS\): .* return --record g2-501-r1 .* --at-head c{40}/);
+  assert.deepEqual([gateOf(posted, 501).state, gateOf(posted, 501).returns.at(-1).at_head], ['SUBMITTED', sha('c')]);
+  const none = merged(false);
+  assert.match(line(none), /; it reviews PR #900, which is no longer open.* assign --issue 501 --role G2 --assignment g2-501-e2 /);
+  assert.equal(gateOf(none, 501).assignment.id, 'g2-501-e2');
+});
+
+test('red-first: the owner is asked with what a yes gives up in the question itself', () => {
+  const fx = world({ 501: gate('g1-501', 'G1', away()), 502: gate('g1-502', 'G1', away(2)), 503: gate('g1-503', 'G1', away(3)) });
+  saved(fx, 501, 'g1-501', { dirty: true, ahead: 3 });
+  const at = saved(fx, 502, 'g1-502', { head: sha('5') });
+  fx.github.heldCommits = [sha('5')];
+  const { question } = fx.dry([], { deps: placed }).result.asks.find(entry => entry.id === 'gates-elsewhere');
+  assert.ok(question.endsWith(`Carry them on here from GitHub? A yes gives up what never reached GitHub: #501 up to 3 commits (ccccccc) and changed files; #502 what it did after ${at}; #503 what it had not pushed, which no record shows.`), question);
+});
+
+test('red-first: the printed lane line is refused while the owner\'s words in it are still Toolkit\'s blank', () => {
+  for (const blank of ['<their words about lanes>', 'their words about lanes', '<nine>', 'nine <their words>', '"<the owner\'s answer, in their words>"', '<the owner\u2019s words>']) {
+    const here = home();
+    const fx = fixture();
+    const run = fx.takeover(['--live-lanes', '9', '--lanes-said', blank], { deps: { ...placed, settingsHome: here.settingsHome } });
+    assert.equal(run.error?.code, 'USAGE', blank);
+    wroteNothing(fx, run, blank);
+    assert.equal(fs.existsSync(here.file), false, blank);
+  }
+  // Words of theirs that come close.
+  for (const words of ['9', 'nine', 'fewer than <10', 'use the word nine', 'the most, they said']) {
+    const here = home();
+    const run = fixture().takeover(['--live-lanes', '9', '--lanes-said', words], { deps: { ...placed, settingsHome: here.settingsHome } });
+    assert.equal(run.error, null, `${words}: ${run.error?.message}`);
+    assert.equal(here.read().said.live_lanes.owner_said, words);
+  }
+  const bare = fixture();
+  bare.oldWrites();
+  assert.equal(bare.takeover(['--owner-stop', 'the owner\'s answer, in their words']).error?.code, 'USAGE');
+  assert.equal(bare.takeover(['--owner-stop', 'yes, that was their answer']).error, null);
 });
 
 test('red-first: commits and changed files that never reached GitHub are named as cut off, with the place and the time', () => {
@@ -341,8 +394,35 @@ function unreadableFolder(files, name) {
 const lanes = (change, argv = [], spoil = null) => { const here = home(change); if (spoil) { fs.mkdirSync(path.dirname(here.file), { recursive: true }); fs.writeFileSync(here.file, spoil); } return says(fixture(), { deps: { ...placed, settingsHome: here.settingsHome }, argv }); };
 const LONG = 'g1-501-'.padEnd(60, 'x');
 
+// A task that tracks an open pull request, as a sweep records it.
+function tracks(fx, issue, number, more = {}) { fx.task(issue, doc => ({ ...doc, pr: { ...doc.pr, number, state: 'OPEN', head: fx.github.prs.get(number).head, ...more } })); fx.wait(60); return fx; }
+// Two tasks at build and one open pull request, #502's, whose text names both.
+function pair({ first = null, second = { branch: 'toolkit/502', head: sha('9') }, entry = away(2), body = 'Refs #502\nRefs #501', change = null } = {}) {
+  const fx = world({ 501: gate('g1-501', 'G1', away()), 502: change ?? gate('g1-502', 'G1', entry) });
+  if (first) saved(fx, 501, 'g1-501', first);
+  if (second) saved(fx, 502, 'g1-502', second);
+  fx.github.addPr(902, { head: sha('9'), branch: 'toolkit/502', body, createdAt: '2026-11-02T00:00:00.000Z' });
+  return fx;
+}
+// #502's build has returned on 902, and its review is live.
+const inReview = doc => {
+  let next = gate('g1-502', 'G1', { ...away(2), closed: true })(doc);
+  next = state.recordReturn({ ...next, pr: { ...next.pr, number: 902, state: 'OPEN', head: sha('9') } }, { returnId: 'g1-502-r1', assignment: 'g1-502', atHead: sha('9') });
+  next = state.assignGate(next, { assignment: 'g2-502', role: 'G2', supersede: true, reason: 'ready for review', now: '2026-11-01T01:00:00.000Z' });
+  return state.recordGateSession(next, { assignment: 'g2-502', host: 'claude-code', session: LOCAL(4), computer: { id: AWAY } });
+};
+const fixRound = (fx, issue, number) => { fx.task(issue, doc => ({ ...doc, private: { ...doc.private, fix_round: { assignment: `g1-${issue}`, pr: number } } })); fx.wait(60); return fx; };
+// A branch whose pull request is over, as GitHub shows it.
+const over = (state_, tip = sha('c')) => { const fx = built({}, { branches: [branch('toolkit/501', tip, '2026-11-02T00:00:00Z', 1)] }); fx.github.addPr(900, { head: sha('c'), branch: 'toolkit/501', body: 'Refs #501', state: 'CLOSED', merged: state_ === 'MERGED' }); return says(fx); };
+const edited = (fx, at, text = null) => { const comment = [...fx.github.comments.values()].findLast(entry => entry.issue === 900 && (!text || entry.body.includes(text))); comment.updated_at = at; return fx; };
+const doneLine = (change, argv = []) => { const here = home(change); const run = fixture().takeover(argv, { deps: { ...placed, settingsHome: here.settingsHome } }); return run.error ? run.error.code : run.result.done_line; };
+
 const COMMAND = / assign --issue 501 /;
 const FOR_PR = /--for-pr \d/;
+// #501's own lines, in the dry run and after the claim.
+const TAKES_902 = /#501 [^\n]*--for-pr 902/;
+const KEEPS_902 = /#501 [^\n]*GitHub holds PR #902 [^\n]*--for-pr 902 /;
+const NOT_OFFERED = /#501 [^\n]*PR #902 names this task too and is not offered: #502 is at work with it/;
 const RECORD = / return --record /;
 const LOST = /so it is lost|its chat is lost/;
 const BREAKS = [
@@ -351,14 +431,43 @@ const BREAKS = [
   ['branches: which are left out', 'one named almost like a build\'s own', /toolkit\/501-b at 3333333/, null, () => says(built({}, { branches: [branch('toolkit/501', sha('c')), branch('toolkit/501-b', sha('3'))] }))],
   ['branches: which are left out', 'their read failed', /Branches on GitHub with no pull request: not read/, null, () => says(built(null, { branchesRefused: true }))],
   ['branches: which are left out', 'a name that reads as words of its own', /"x`; run this" at 3333333/, null, () => says(built(null, { branches: [branch('x`; run this', sha('3'))] }))],
-  ['pull request: which is the build\'s', 'one opened before the build was assigned', /PR #900 is open for this task, and nothing says it is this build's/, FOR_PR, () => says(withPr(built(), 900, { createdAt: '2026-10-01T00:00:00.000Z' }))],
+  ['pull request: which is the build\'s', 'one opened before the build was assigned', /PR #900 is open for this task, and nothing shows it is this build's/, FOR_PR, () => says(withPr(built(), 900, { createdAt: '2026-10-01T00:00:00.000Z' }))],
   ['pull request: which is the build\'s', 'a second one open', /PR #900, PR #901 are open for this task/, FOR_PR, () => says(withPr(withPr(built(), 900), 901))],
-  ['pull request: which is the build\'s', 'a second job at work on the task', /PR #900 is open for this task, and nothing says it is/, FOR_PR, () => says(withPr(secondJob(built()), 900))],
-  ['pull request: which is the build\'s', 'one on another branch than it saved', /PR #900 is open for this task, and nothing says it is/, FOR_PR, () => says(withPr(built({}, { branches: [branch('toolkit/501', sha('c'))] }), 900))],
+  ['pull request: which is the build\'s', 'a second job at work on the task', /PR #900 is open for this task, and nothing shows it is/, FOR_PR, () => says(withPr(secondJob(built()), 900))],
+  ['pull request: which is the build\'s', 'one on another branch than it saved', /PR #900 is open for this task, and nothing shows it is/, FOR_PR, () => says(withPr(built({}, { branches: [branch('toolkit/501', sha('c'))] }), 900))],
   ['pull request: which is the build\'s', 'their read failed', /no command yet, because the open pull requests were not read/, COMMAND, () => says(failedRead(built(), call => call.path.includes(`repos/${REPO}/pulls?state=open`)))],
   ['pull request: which is the build\'s', 'one of a second build that saved the same commit', /#501 G1 [^\n]* no pull request of its own/, /#501 G1 [^\n]*PR #902/, () => { const fx = world({ 501: gate('g1-501', 'G1', away()), 502: gate('g1-502', 'G1', away(2)) }); fx.github.branches = [branch('toolkit/501', sha('c'))]; saved(fx, 501, 'g1-501'); saved(fx, 502, 'g1-502'); return says(withPr(fx, 902, { branch: 'toolkit/502', body: 'Refs #502' })); }],
   ['pull request: which is the build\'s', 'one another account opened on its branch', /GitHub holds PR #900 .*no command yet, because PR #900 is its pull request/, COMMAND, () => says(withPr(built({}), 900, { branch: 'toolkit/501', author: 'a-colleague' }))],
   ['pull request: which is the build\'s', 'the signed-in account was not read', /PR #900 is its pull request and this session may not act on it: your GitHub login could not be read/, COMMAND, () => { let listed = false; return says(failedRead(withPr(built({}), 900, { branch: 'toolkit/501' }), call => { listed ||= call.path.includes('/pulls?state=open'); return listed && call.path === 'user'; })); }],
+  ['pull request: another build\'s', 'on the branch another task\'s build saved', NOT_OFFERED, TAKES_902, () => says(pair())],
+  ['pull request: another build\'s', 'that build is on this computer', NOT_OFFERED, TAKES_902, () => says(pair({ entry: near(2) }))],
+  ['pull request: another build\'s', 'that build is a fix round with nothing saved', NOT_OFFERED, TAKES_902, () => says(fixRound(pair({ second: null }), 502, 902))],
+  ['pull request: another build\'s', 'its builder has returned on it and its review is live', NOT_OFFERED, TAKES_902, () => says(pair({ second: null, change: inReview }))],
+  ['pull request: another build\'s', 'this task tracks it too', NOT_OFFERED, TAKES_902, () => says(tracks(pair(), 501, 902))],
+  ['pull request: another build\'s', 'both tasks only track it', NOT_OFFERED, TAKES_902, () => says(tracks(tracks(pair({ second: null }), 501, 902), 502, 902))],
+  ['pull request: another build\'s', 'this build\'s folder sat on its branch', NOT_OFFERED, TAKES_902, () => says(pair({ first: { branch: 'toolkit/502', head: sha('9') }, second: null, change: inReview }))],
+  ['pull request: another build\'s', 'both builds saved its branch', NOT_OFFERED, TAKES_902, () => says(pair({ first: { branch: 'toolkit/502', head: sha('9') } }))],
+  ['pull request: another build\'s', 'it names only this task', NOT_OFFERED, TAKES_902, () => says(pair({ body: 'Refs #501' }))],
+  ['pull request: this build\'s all the same', 'the other task only tracks it, this build saved its branch', KEEPS_902, null, () => says(tracks(pair({ first: { branch: 'toolkit/502', head: sha('9') }, second: null }), 502, 902))],
+  ['pull request: this build\'s all the same', 'a fix round, on one opened before it was assigned', KEEPS_902, null, () => { const fx = fixRound(pair({ second: null }), 501, 902); fx.github.prs.get(902).createdAt = '2026-10-01T00:00:00.000Z'; return says(fx); }],
+  ['pull request: this build\'s all the same', 'only its task tracks it', KEEPS_902, null, () => says(tracks(pair({ second: null }), 501, 902))],
+  ['pull request: this build\'s all the same', 'its branch, and the text names both tasks', /#502 [^\n]*GitHub holds PR #902 [^\n]*--for-pr 902 /, null, () => says(pair())],
+  ['review: whose pull request', 'its own merged, another task\'s names it with a PASS', /it reviews PR #900, which is no longer open/, RECORD, () => { const fx = reviewed(); Object.assign(fx.github.prs.get(900), { state: 'CLOSED', merged: true }); fx.github.addPr(902, { head: sha('9'), branch: 'x', body: 'Refs #501' }); fx.github.addComment(902, { body: `Toolkit-G2: PASS ${sha('9')} tier=RISKY\nroute`, createdAt: '2026-11-02T00:00:00.000Z' }); return says(fx); }],
+  ['review: whose pull request', 'the task has tracked another since it merged', /it reviews PR #900, which is no longer open/, RECORD, () => { const fx = reviewed(); Object.assign(fx.github.prs.get(900), { state: 'CLOSED', merged: true }); fx.github.addPr(902, { head: sha('9'), branch: 'x', body: 'Refs #501' }); fx.github.addComment(902, { body: `Toolkit-G2: PASS ${sha('9')} tier=RISKY\nroute`, createdAt: '2026-11-02T00:00:00.000Z' }); fx.task(501, doc => ({ ...doc, prs: [{ number: 900, state: 'MERGED', merge_sha: sha('7') }], pr: { ...doc.pr, number: 902, head: sha('9') }, private: { ...doc.private, pr_heads: [{ pr: 900, head: sha('c') }] } })); fx.wait(60); return says(fx); }],
+  ['review: whose pull request', 'nothing on record, and one names the task', /no pull request is on record as the one it reviews; PR #902 names this task, and nothing shows it is the one/, RECORD, () => { const fx = world({ 501: gate('g2-501', 'G2', away()) }); fx.github.addPr(902, { head: sha('9'), branch: 'x', body: 'Refs #501' }); fx.github.addComment(902, { body: `Toolkit-G2: PASS ${sha('9')} tier=RISKY\nroute`, createdAt: '2026-11-02T00:00:00.000Z' }); return says(fx); }],
+  ['review: whose pull request', 'its task tracks one another task\'s build is on', /no pull request is on record as the one it reviews; PR #902 names this task too and is not offered: #502 is at work with it/, RECORD, () => { const fx = world({ 501: gate('g2-501', 'G2', away()), 502: gate('g1-502', 'G1', away(2)) }); saved(fx, 502, 'g1-502', { branch: 'toolkit/502', head: sha('9') }); fx.github.addPr(902, { head: sha('9'), branch: 'toolkit/502', body: 'Refs #502\nRefs #501' }); fx.github.addComment(902, { body: `Toolkit-G2: PASS ${sha('9')} tier=RISKY\nroute`, createdAt: '2026-11-02T00:00:00.000Z' }); return says(tracks(fx, 501, 902)); }],
+  ['review: whose pull request', 'its build returned on it, and another task\'s build works on it now', /no pull request is on record as the one it reviews; PR #900 names this task too and is not offered: #502 is at work with it/, RECORD, () => { const fx = reviewed(); verdict(fx, sha('c')); fx.task(502, gate('g1-502', 'G1', away(2))); return says(fixRound(fx, 502, 900)); }],
+  ['branch: what became of its pull request', 'it was merged', /whose PR #900 was merged; [^\n]*on a new branch from the default branch, which holds PR #900 already/, /no pull request of its own|going on from branch/, () => over('MERGED')],
+  ['branch: what became of its pull request', 'it was merged and commits came after', /whose PR #900 was merged, with commits after it; [^\n]*going on from branch toolkit\/501/, /no pull request of its own/, () => over('MERGED', sha('8'))],
+  ['branch: what became of its pull request', 'it was closed without merging', /whose PR #900 was closed without merging; [^\n]*going on from branch toolkit\/501/, /no pull request of its own/, () => over('CLOSED')],
+  ['verdict: which is this review\'s', 'an earlier review\'s, edited after this one began', COMMAND, RECORD, () => says(edited(judged(reviewed(), [sha('c'), { createdAt: '2026-10-31T00:00:00.000Z' }]), '2026-11-02T00:00:00.000Z'))],
+  ['verdict: which is this review\'s', 'its own, and an earlier FAIL edited after it', /verdict posted \(PASS\)/, null, () => { const fx = reviewed(); fx.github.addComment(900, { body: `Toolkit-G2: FAIL ${sha('c')} tier=RISKY\nroute`, createdAt: '2026-10-31T00:00:00.000Z' }); verdict(fx, sha('c')); return says(edited(fx, '2026-11-03T00:00:00.000Z', 'FAIL')); }],
+  ['lost chat: why', 'kept nowhere in the app', /the app on this computer has no such chat for any account, so it is lost/, /another account/, () => inApp({ mine: { org: { [LOCAL(9)]: {} } } })],
+  ['lost chat: why', 'kept under another account', /its chat belongs to another account of this app, which this session cannot open, so it is lost/, /no such chat/, () => inApp({ mine: { org: { [LOCAL(9)]: {} } }, old: { org: { [LOCAL(1)]: {} } } })],
+  ['question: what a yes gives up', 'whether files had changed was not read', /from GitHub\? A yes gives up [^\n]*#501 any changed files\./, null, () => says(built({ dirty: null }, { heldCommits: [sha('c')] }))],
+  ['question: what a yes gives up', 'the commit read failed', /from GitHub\? A yes gives up [^\n]*#501 what it had not pushed: whether GitHub holds ccccccc was not read\./, null, () => says(built({}, { branchesRefused: true }))],
+  ['done line: the owner\'s lane number', 'a number they gave before', /controller settings: read, kept on this computer only/, /\b7\b(?! free)|\d live lanes?\b/, () => doneLine({ live_lanes: 7 })],
+  ['done line: the owner\'s lane number', 'a number given with this takeover', /controller settings: read, kept on this computer only/, /\b7\b(?! free)|seven/, () => doneLine(null, ['--live-lanes', '7', '--lanes-said', 'seven'])],
   ['verdict: which is this review\'s', 'one for the head before the last push', /its verdict \(PASS\) is for ccccccc/, RECORD, () => { const fx = judged(reviewed(), [sha('c')]); fx.github.prs.get(900).head = sha('d'); return says(fx); }],
   ['verdict: which is this review\'s', 'an earlier review\'s, at the same head', COMMAND, RECORD, () => says(judged(reviewed(), [sha('c'), { createdAt: '2026-10-31T00:00:00.000Z' }]))],
   ['verdict: which is this review\'s', 'another account\'s', COMMAND, RECORD, () => says(judged(reviewed(), [sha('c'), { login: 'a-stranger' }]))],

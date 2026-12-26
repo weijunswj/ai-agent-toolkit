@@ -83,8 +83,8 @@ class ClaudeChats {
   }
 
   // Whether this session's app can open chat `session`, by the app's own files, which it keeps in one folder for each account
-  // and organisation: { open: true }; { open: false, folder } for one kept under another account, or nowhere here, with the
-  // folder it worked in where that is still there; null when it cannot tell: no folder shows which account this session
+  // and organisation: { open: true }; { open: false, kept, folder } for one kept under another account (`kept`), or nowhere here,
+  // with the folder it worked in where that is still there; null when it cannot tell: no folder shows which account this session
   // is, some folder could not be read, or the chat is under another organisation of the same account.
   reach(session) {
     try {
@@ -97,7 +97,7 @@ class ClaudeChats {
       if (!own.length) return null;
       if (kept.some(file => own.some(mine => mine.account === owner(file).account && mine.organisation === owner(file).organisation))) return { open: true, folder: null };
       if (failed.length || kept.some(file => own.some(mine => mine.account === owner(file).account))) return null;
-      return { open: false, folder: ClaudeChats.#folder(kept[0]) };
+      return { open: false, kept: kept.length > 0, folder: ClaudeChats.#folder(kept[0]) };
     } catch { return null; }
   }
 

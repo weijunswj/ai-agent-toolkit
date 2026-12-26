@@ -50,7 +50,8 @@
 //                                                      its first number yourself; change one an open task already has,
 //                                                      --shift included, only after the owner agreed, and name that
 //                                                      agreement in --reason
-//   takeover --session <new name> --surface <text> --next <text> [--owner-stop <the owner's words>] [--session-copy <folder>] [--apply]
+//   takeover --session <new name> --surface <text> --next <text> [--owner-stop <the owner's words>] [--live-lanes <1-9> --lanes-said <their words>]
+//            [--session-copy <folder>] [--apply]
 //                                                      without --apply, a dry run anyone may make: the facts, the stop
 //                                                      proof and the record it would post; with it, the record, then the
 //                                                      claim, both read back. Only this moves a parent's epoch
@@ -217,6 +218,7 @@ function parseArgs(argv) {
     throw usage('Only the appointed controller writes programme state. Other sessions run reconcile (a dry run) or show and report to the controller; an executor the controller assigned records its work only in its own checkpoint journal (bind, then its turn-end hook).');
   }
   const needs = (condition, message) => { if (!condition) throw usage(message); };
+  needs(!args.reason || !require('../../../repo/scripts/toolkit-own-words.cjs').isBlank(args.reason), '--reason holds the words Toolkit printed as a blank: put the reason, or the owner\'s answer, in their place.');
   if (command === 'closing-comment') {
     needs(Boolean(args.pr) !== (args.issue !== undefined), 'closing-comment needs exactly one of --pr N or --issue N.');
     needs(args['body-file'], 'closing-comment needs --body-file F.');

@@ -23,7 +23,7 @@ const path = require('node:path');
 const state = require('./programme-state.cjs');
 const attentionCache = require('./programme-attention-cache.cjs');
 const { GATE_COMPUTER_READERS_SINCE, readersReady } = require('./programme-readers.cjs');
-const { MAIN } = require('./programme-jobs.cjs');
+const { MAIN, builtByOthers } = require('./programme-jobs.cjs');
 const { QueueNumberReader } = require('./programme-number.cjs');
 const { dueText, problemText, startPicks } = require('./programme-queue-numbers.cjs');
 
@@ -92,12 +92,13 @@ class OpenGate {
   // `slice` is the task's named job the gate is on, or null for a task with none (programme-jobs.cjs).
   // `fresh` marks a plan or build that goes on with no open pull request of its job. `since` is when it was assigned.
   // `parked`: it was told to wait for its go-ahead and has saved no work since. `chat` is what the app here says of its
-  // chat, { open, folder }, null where nothing can say. The rest is LeftWork's: `next` the unused id that carries it on,
-  // `pr` its open pull request, `first` what that needs before the command takes it, `branch` its branch on GitHub, `left`
-  // what GitHub holds and what was cut off in words, `verdict` the one posted for this review, and `blocked` why no command
+  // chat, { open, kept, folder }, null where nothing can say. The rest is LeftWork's: `next` the unused id that carries it on,
+  // `pr` its open pull request, `first` what that needs before the command takes it, `branch` its branch on GitHub, `ended` the
+  // merged or closed pull request of that branch, `left` what GitHub holds and what was cut off in words, `gives` what the
+  // owner gives up by carrying it on here, `verdict` the one posted for this review, and `blocked` why no command
   // can be named: its pull request or verdict was not read, or another account opened that pull request.
-  constructor({ issue, slice = null, role, assignment, kind, state: gateState, host, session = null, place, computer, seen, fresh = false, since = null, parked = false, chat = null, next = null, pr = null, first = null, branch = null, left = null, verdict = null, blocked = null }) {
-    Object.assign(this, { issue, slice, role, assignment, kind, state: gateState, host, session, place, computer, seen, fresh, since, parked, chat, next, pr, first, branch, left, verdict, blocked });
+  constructor({ issue, slice = null, role, assignment, kind, state: gateState, host, session = null, place, computer, seen, fresh = false, since = null, parked = false, chat = null, next = null, pr = null, first = null, branch = null, ended = null, left = null, gives = null, verdict = null, blocked = null }) {
+    Object.assign(this, { issue, slice, role, assignment, kind, state: gateState, host, session, place, computer, seen, fresh, since, parked, chat, next, pr, first, branch, ended, left, gives, verdict, blocked });
     const foreign = chat?.open === false;
     this.reachable = !foreign && (place === 'here' || place === 'account');
     this.route = ANSWERED.has(gateState) ? 'answer' : kind === 'finished' ? (foreign ? 'close' : this.reachable ? 'archive' : 'leave') : verdict?.current ? 'record' : place === null || place === 'closed' ? 'launch'
@@ -134,14 +135,17 @@ class OpenGate {
       record: () => `its verdict is posted on PR #${this.pr} and not recorded (${this.verdict.verdict} at ${short(this.verdict.head)}, ${this.verdict.at}): run ${commands.write(`return --record ${this.verdict.id} --issue ${this.issue} --assignment ${this.assignment} --at-head ${this.verdict.head}`)}, then act on it as on any review`,
       launch: () => (this.place === 'closed' ? this.carryOn(commands, 'its chat was closed before the takeover')
         : `start it now with this same assignment, then run ${record('--host <host> --host-session <id>')}`),
-      lost: () => (this.chat?.open === false ? `its chat belongs to another account of this app, which this session cannot open, so it is lost: ${this.carryOn(commands)}`
+      lost: () => (this.chat?.open === false ? `${this.gone()}, so it is lost: ${this.carryOn(commands)}`
         : `it was told to wait and never got its go-ahead, so it starts again: ${this.carryOn(commands, 'parked at the takeover')}`),
       message: () => `${message}${this.kind === 'live' && seen ? `; once it answers, run ${record('--seen')}` : ''}; if it cannot be opened or does not answer, it is lost: ${this.carryOn(commands)}`,
       ask: () => `unless the owner said it still runs, ${this.carryOn(commands)}`,
       archive: () => `archive its chat${chat}, then run ${record('--closed')}`,
       leave: () => `archive its chat${chat} where it runs, then run ${record('--closed')}`,
-      close: () => `nothing is left to do in it, and its chat belongs to another account of this app: run ${record('--closed')}` }[this.route]();
+      close: () => `nothing is left to do in it, and ${this.gone()}: run ${record('--closed')}` }[this.route]();
   }
+
+  // Why its chat cannot be opened here: the app keeps it for another account, or has no chat of that id at all.
+  gone() { return this.chat.kept ? 'its chat belongs to another account of this app, which this session cannot open' : 'the app on this computer has no such chat for any account'; }
 
   // The one way a gate whose chat is gone goes on, for every place that prints it: a new assignment on the pull request it
   // had, the old record closed (which frees its branch on this computer), and where the new chat starts. A builder only kept
@@ -152,7 +156,8 @@ class OpenGate {
     if (this.kind === 'kept') return `${close}; its next fix round starts a new builder`;
     if (this.blocked) return `no command yet, because ${this.blocked}`;
     const assign = `assign --issue ${this.issue}${this.slice === null ? '' : ` --slice ${this.slice}`} --role ${this.role} --assignment ${this.next}${this.role === 'G1' && this.pr !== null ? ` --for-pr ${this.pr}` : ''} --supersede --reason "${reason}"`;
-    const from = this.role !== 'G1' ? '' : this.pr !== null ? `, going on in PR #${this.pr}` : this.branch ? `, going on from branch ${branchText(this.branch)}` : '';
+    const merged = this.ended?.state === 'MERGED' && !this.ended.moved;
+    const from = this.role !== 'G1' ? '' : this.pr !== null ? `, going on in PR #${this.pr}` : merged ? `, on a new branch from the default branch, which holds PR #${this.ended.number} already` : this.branch ? `, going on from branch ${branchText(this.branch)}` : '';
     const folder = this.chat?.folder ? ` in its own folder ${JSON.stringify(this.chat.folder)}, where nothing was deleted` : '';
     return [...(this.first ? [this.first] : []), `run ${commands.write(assign)}`, ...(close ? [`${close}, which ${this.role === 'G1' ? 'frees its branch' : 'closes the old record'}`] : []), `start the new chat${folder}${from}`].join('; then ');
   }
@@ -174,7 +179,7 @@ class OpenGate {
 // saved states name, and the newest branches no pull request was ever opened from, which is all that shows of a builder whose
 // first turn never ended. Bounded: GitHub lists LISTED branches a read, and `loose` says when there were more.
 const LISTED = 100;
-const NO_PULL = Object.freeze({ pr: null, first: null, maybe: [], others: [], alien: null });
+const NO_PULL = Object.freeze({ pr: null, gone: false, first: null, maybe: [], others: [], taken: [], alien: null });
 const AFRESH = ': run this takeover\'s dry run line again, which reads it afresh';
 const SHOWN = 10;
 class HeldBranches {
@@ -189,18 +194,20 @@ class HeldBranches {
     asked.forEach((branch, at) => { variables[`b${at}`] = `refs/heads/${branch}`; });
     shas.forEach((sha, at) => { variables[`c${at}`] = sha; });
     const target = 'target{oid ... on Commit{committedDate}}';
-    const wanted = [...asked.map((_, at) => `r${at}:ref(qualifiedName:$b${at}){${target}}`), ...shas.map((_, at) => `k${at}:object(oid:$c${at}){oid}`)].join(' ');
+    const newestPull = 'associatedPullRequests(first:1,orderBy:{field:CREATED_AT,direction:DESC}){nodes{number state headRefOid}}';
+    const wanted = [...asked.map((_, at) => `r${at}:ref(qualifiedName:$b${at}){${target} ${newestPull}}`), ...shas.map((_, at) => `k${at}:object(oid:$c${at}){oid}`)].join(' ');
     const given = [...asked.map((_, at) => `,$b${at}:String!`), ...shas.map((_, at) => `,$c${at}:GitObjectID!`)].join('');
     const response = transport.request('POST', 'graphql', { variables, query: `query takeoverBranches($owner:String!,$name:String!${given}){repository(owner:$owner,name:$name){defaultBranchRef{name} heads:refs(refPrefix:"refs/heads/",first:${LISTED}){totalCount nodes{name ${target} associatedPullRequests(first:1){totalCount}}} ${wanted}}}` });
     const repo = response.json?.data?.repository;
     if (response.status !== 200 || response.json?.errors?.length || !Array.isArray(repo?.heads?.nodes) || !repo.defaultBranchRef?.name) throw new state.ProgrammeError('BRANCHES_UNREAD', `Reading the branches of ${repository} failed (HTTP ${response.status}).`);
-    const tip = ref => (ref?.target?.oid ? { head: ref.target.oid, at: ref.target.committedDate || null } : null);
+    const tip = ref => (ref?.target?.oid ? { head: ref.target.oid, at: ref.target.committedDate || null, pull: ref.associatedPullRequests?.nodes?.[0] ?? null } : null);
     return new HeldBranches({ refs: new Map(asked.map((branch, at) => [branch, tip(repo[`r${at}`])])), commits: new Set(shas.filter((_, at) => repo[`k${at}`]?.oid)),
       heads: { total: repo.heads.totalCount, nodes: repo.heads.nodes.map(node => ({ branch: node.name, ...tip(node), prs: node.associatedPullRequests?.totalCount ?? null })) },
       skip: new Set([repo.defaultBranchRef.name, state.STATE_BRANCH, binding.state?.branch].filter(Boolean)) });
   }
 
-  // The branch as GitHub holds it: { head, at }, or null when it has none of that name.
+  // The branch as GitHub holds it: { head, at, pull }, `pull` the newest pull request opened from it ({ number, state,
+  // headRefOid }) or null; null when it has none of that name.
   at(branch) { return this.#refs.get(branch) ?? null; }
   has(commit) { return this.#commits.has(commit); }
   isBase(branch) { return this.#skip.has(branch); }
@@ -219,9 +226,12 @@ class LeftWork {
   // The ids given out, as <issue>:<id>: two jobs of a task never share one.
   #given = new Set();
   #at;
+  #claims;
   constructor({ docs, repository, pulls, held, saved, times, unread, epoch }) {
     // `naming`: every open pull request that names a task, whoever opened it.
-    this.#at = { docs, repository, pulls, held, saved, times, unread, epoch, open: new Map((pulls?.open || []).map(pr => [pr.number, pr])), naming: state.referencedIssues(pulls?.open || [], { repository }) };
+    this.#at = { docs, repository, pulls, held, saved, times, unread, epoch, open: new Map((pulls?.open || []).map(pr => [pr.number, pr])), naming: state.referencedIssues(pulls?.open || [], { repository }),
+      madeByOthers: builtByOthers(new Map([...docs].filter(([, doc]) => doc).map(([issue, doc]) => [issue, state.jobsOf(doc)]))) };
+    this.#claims = this.#claimed();
     Object.freeze(this);
   }
 
@@ -233,33 +243,83 @@ class LeftWork {
   // The branch its saved state names, never the default branch: a chat's folder may sit on that before its work starts.
   #branchOf(gate) { const name = this.#journal(gate)?.branch; return name && !this.#at.held?.isBase(name) ? name : null; }
 
-  // Its open pull request: { pr } the one `assign --for-pr` takes, `first` what that one needs before (its text must name
-  // the task), `maybe` those open for the task that nothing ties to it, `others` those this account may not act on, and
-  // `alien` the one of them that is this build's, which --for-pr refuses. The surest first: the one its records say it works
-  // on, then the one on its branch. With neither, the task's only one, where no other job of it runs and GitHub
-  // holds no branch of its own: a chat may save its state before it names its branch. Never another job's.
-  pullOf(gate) {
-    const { docs, repository, pulls, open } = this.#at;
-    const doc = docs.get(gate.issue);
-    const jobs = state.jobsOf(doc);
-    const name = gate.slice ?? MAIN;
+  #here(number) { return String(this.#at.open.get(number)?.head_repo || '').toLowerCase() === this.#at.repository.toLowerCase(); }
+
+  // What the records say of job `name`'s build and its pull requests (landing-route.cjs buildOf, the build count's reader).
+  #buildOf(issue, name) {
+    const jobs = state.jobsOf(this.#at.docs.get(issue));
+    return require('./landing-route.cjs').buildOf(issue, jobs.view(name), this.#at.madeByOthers(issue, name), jobs.worked(name).build);
+  }
+
+  // The open pull requests on the branch a builder's saved state names. A saved head counts only where no branch was saved:
+  // two builds that have not committed yet share one.
+  #onBranch(gate) {
     const saved = this.#journal(gate);
-    const here = number => String(open.get(number)?.head_repo || '').toLowerCase() === repository.toLowerCase() && jobs.holderOf(number, name) === null;
-    const usable = number => here(number) && pulls.account.leftAlone(open.get(number)) === null;
+    if (gate.role !== 'G1' || !saved) return [];
     const branch = this.#branchOf(gate);
-    // A saved head counts only where no branch was saved: two builds that have not committed yet share one.
-    const mine = number => Boolean(saved) && (branch === null ? open.get(number).head_sha === saved.head : open.get(number).branch === branch);
-    const all = [...new Set([doc.pr?.number, ...(this.#at.naming.get(gate.issue) || [])])].filter(here);
-    const named = all.filter(usable);
-    const others = all.filter(number => !usable(number));
-    const built = jobs.worked(name).build?.pr;
-    const at = named.filter(mine);
-    const alone = jobs.live().length < 2 && named.length === 1 && (gate.role === 'G2' || ((branch === null || (this.#at.held && !this.#at.held.at(branch))) && Date.parse(open.get(named[0]).created_at) >= Date.parse(gate.since)));
-    const pr = named.includes(built) ? built : at.length === 1 ? at[0] : alone ? named[0] : null;
-    if (pr !== null || gate.role !== 'G1') return { ...NO_PULL, pr, others: pr === null ? others : [] };
-    const own = [...open.keys()].find(number => here(number) && !named.includes(number) && (mine(number) || number === built)) ?? null;
-    if (own !== null && usable(own)) return { ...NO_PULL, pr: own, first: `add "Refs #${gate.issue}" to the text of PR #${own}, which does not name its task` };
-    return { ...NO_PULL, maybe: named, others: others.filter(number => number !== own), alien: own };
+    return [...this.#at.open.values()].filter(pr => this.#here(pr.number) && (branch === null ? Boolean(saved.head) && pr.head_sha === saved.head : pr.branch === branch)).map(pr => pr.number);
+  }
+
+  // What each live gate holds of the open pull requests: [{ issue, name, works, tracks }], `works` those its records or its
+  // saved branch say it builds, `tracks` the one its task tracks.
+  #claimed() {
+    return [...this.#at.docs].filter(([, doc]) => doc).flatMap(([issue, doc]) => state.jobsOf(doc).live().map(({ name, doc: { gate } }) => {
+      const { fix, pr } = this.#buildOf(issue, name);
+      const { id: assignment, role } = gate.assignment || {};
+      return { issue, name, works: new Set([...(role === 'G1' && fix ? [fix] : []), ...this.#onBranch({ issue, assignment, role })]), tracks: pr };
+    }));
+  }
+  #worksOn(number, { issue, name }) { return this.#claims.find(claim => (claim.issue !== issue || claim.name !== name) && claim.works.has(number)) ?? null; }
+  #tracks(number, { issue }) { return this.#claims.find(claim => claim.issue !== issue && claim.tracks === number) ?? null; }
+
+  // The gate's open pull request, only where the records or its saved branch say it is this gate's: one that merely names the
+  // task may be another task's build. From the build count's rule (landing-route.cjs ownPrs), narrowed, the surest first:
+  // the one its records say it works on, the one on its branch, then the one its task tracks, where no other job of the task
+  // runs and no branch of its own is on GitHub. One that another live gate works on or saved the branch of is never
+  // offered, nor one only tracked here that another live gate tracks too. A review takes only the one its task's build
+  // returned on, else the one its task tracks, open or not (`gone`: no longer open).
+  //   first   what `assign --for-pr` needs before (the pull request must name the task)
+  //   maybe   those open for the task that nothing shows are this gate's
+  //   taken   [{ number, by }] those that name the task and are another build's
+  //   others  those this account may not act on, and `alien` the one of them that is this build's
+  pullOf(gate) {
+    const { docs, pulls, open } = this.#at;
+    const jobs = state.jobsOf(docs.get(gate.issue));
+    const self = { issue: gate.issue, name: gate.slice ?? MAIN };
+    const build = this.#buildOf(self.issue, self.name);
+    const free = number => this.#here(number) && jobs.holderOf(number, self.name) === null;
+    const usable = number => pulls.account.leftAlone(open.get(number)) === null;
+    const listed = [...new Set([build.pr, ...(this.#at.naming.get(gate.issue) || [])])].filter(free);
+    const reviewed = gate.role === 'G2' ? this.#reviewed(self, build, jobs) : null;
+    const pick = gate.role !== 'G2' ? this.#ownOf(gate, self, build, jobs, free) : reviewed !== null && this.#worksOn(reviewed, self) ? null : reviewed;
+    if (pick !== null && !open.has(pick)) return { ...NO_PULL, pr: pick, gone: true };
+    const taken = listed.filter(number => number !== pick).map(number => ({ number, by: this.#worksOn(number, self) ?? this.#tracks(number, self) ?? ((build.others || []).includes(number) ? {} : null) })).filter(entry => entry.by);
+    const rest = listed.filter(number => number !== pick && !taken.some(entry => entry.number === number));
+    const others = rest.filter(number => !usable(number));
+    if (pick === null) return { ...NO_PULL, maybe: rest.filter(usable), others, taken };
+    if (!usable(pick)) return gate.role === 'G2' ? { ...NO_PULL, others: [pick, ...others], taken } : { ...NO_PULL, maybe: rest.filter(usable), others, taken, alien: pick };
+    return { ...NO_PULL, pr: pick, first: gate.role === 'G2' || listed.includes(pick) ? null : `add "Refs #${gate.issue}" to the text of PR #${pick}, which does not name its task` };
+  }
+
+  #ownOf(gate, self, build, jobs, free) {
+    const { open, held } = this.#at;
+    // Another builder's pull request (one it returned on) is not this one's because a folder still sat on its branch.
+    const at = this.#onBranch(gate).filter(number => free(number) && !(build.others || []).includes(number));
+    const sure = build.fix !== null && free(build.fix) ? build.fix : at.length === 1 ? at[0] : null;
+    const branch = this.#branchOf(gate);
+    const tracked = jobs.live().length < 2 && (branch === null || (held && !held.at(branch))) && !this.#tracks(build.pr, self) ? build.pr : null;
+    const own = require('./landing-route.cjs').ownPrs({ ...build, fix: sure }, [...new Set([sure, tracked])].filter(number => number !== null && free(number)).map(number => open.get(number)));
+    return [sure, tracked].find(number => own.includes(number) && !this.#worksOn(number, self)) ?? null;
+  }
+
+  #reviewed(self, build, jobs) {
+    if (build.fix !== null) return build.fix;
+    const { built, build: last } = jobs.worked(self.name);
+    const { open } = this.#at;
+    // A return at a head no pull request is on record for: the open one at that head.
+    if (last?.head) { const at = [...open.values()].filter(pr => this.#here(pr.number) && pr.head_sha === last.head); if (at.length === 1) return at[0].number; }
+    if (built.size && !last?.head) return built.has(build.pr) ? build.pr : [...built].at(-1);
+    return build.pr === null || this.#tracks(build.pr, self) || (build.others || []).includes(build.pr) ? null : build.pr;
   }
 
   // An assignment id its task never used, from the old one and the epoch, so the card before the claim and the owed line
@@ -280,48 +340,54 @@ class LeftWork {
     if (gate.kind !== 'live') return gate;
     // Only a branch GitHub holds is one to go on from.
     const own = gate.role === 'G1' ? this.#branchOf(gate) : null;
-    const branch = own !== null && this.#at.held?.at(own) ? own : null;
-    if (!this.#at.pulls && gate.role !== 'G0') return gate.with({ next: this.#nextId(gate), branch, left: this.#words(gate, null), blocked: `the open pull requests were not read (${this.#at.unread.pulls})${AFRESH}` });
+    const tip = own === null ? null : this.#at.held?.at(own) ?? null;
+    const branch = tip ? own : null;
+    const ended = ['MERGED', 'CLOSED'].includes(tip?.pull?.state) ? { number: tip.pull.number, state: tip.pull.state, moved: tip.pull.headRefOid !== tip.head } : null;
+    if (!this.#at.pulls && gate.role !== 'G0') return gate.with({ next: this.#nextId(gate), branch, ended, ...this.#words(gate, null), blocked: `the open pull requests were not read (${this.#at.unread.pulls})${AFRESH}` });
     const found = gate.role === 'G0' ? NO_PULL : this.pullOf(gate);
     const review = gate.role !== 'G2' || found.pr === null ? {} : this.#verdictOf(gate, found.pr, verdicts);
     const alien = found.alien === null ? null : `PR #${found.alien} is its pull request and this session may not act on it: ${this.#leftAlone(found.alien)}`;
-    return gate.with({ next: this.#nextId(gate), branch, pr: found.pr, first: found.first, left: this.#words(gate, found, review), blocked: alien ?? review.unread ?? null, verdict: review.verdict ?? null });
+    return gate.with({ next: this.#nextId(gate), branch, ended, pr: found.pr, first: found.first, ...this.#words(gate, found, review), blocked: alien ?? review.unread ?? null, verdict: review.verdict ?? null });
   }
 
   // Why this session may not act on pull request `number`, in the shared words for it.
   #leftAlone(number) { return this.#at.pulls.account.leftAlone(this.#at.open.get(number)); }
 
-  // The verdict posted for this review: written since it was assigned, by an account whose verdicts count. `current` when
-  // it is for the head the pull request has now; an older one is said, and the review starts again.
+  // The verdict posted for this review: first written since it was assigned, by an account whose verdicts count. An earlier
+  // review's stays that review's however late it was edited. `current` when it is for the head the pull request has now; an
+  // older one is said, and the review starts again.
   #verdictOf(gate, number, verdicts) {
     if (!verdicts) return { unread: `whether its verdict is posted on PR #${number} was not read (${this.#at.unread.verdicts})${AFRESH}` };
     const { verdictFor, newestVerdict } = require('./g2-verdict.cjs');
     const { comments, head } = verdicts.get(number);
-    const since = found => Boolean(found) && Date.parse(found.at) >= Date.parse(gate.since);
-    const now = verdictFor(comments, head);
-    if (since(now)) {
+    const since = comments.filter(comment => Date.parse(comment.created_at) >= Date.parse(gate.since));
+    const now = verdictFor(since, head);
+    if (now) {
       const returns = new Set(state.jobsOf(this.#at.docs.get(gate.issue)).views().flatMap(({ doc }) => doc.gate?.returns || []).map(entry => entry.return_id));
       let turn = 1;
       while (returns.has(`${gate.assignment}-r${turn}`)) turn += 1;
       return { verdict: { verdict: now.verdict, head, at: now.at, current: true, id: `${gate.assignment}-r${turn}` } };
     }
-    const older = newestVerdict(comments);
-    return since(older) ? { verdict: { ...older, current: false } } : {};
+    const older = newestVerdict(since);
+    return older ? { verdict: { ...older, current: false } } : {};
   }
 
   // What GitHub holds and what was cut off, in words. GitHub's own head comes first, and the saved state always with its
   // time, since it is only as new as that. A read that failed is said, and nothing here ever says that all is well.
+  // Returns { left, gives }, the second what a yes to carrying it on here gives up.
   #words(gate, found, { verdict = null } = {}) {
-    const others = (found?.others || []).map(number => `PR #${number} names this task too and may be its: ${this.#leftAlone(number)}`);
+    const others = [...(found?.taken || []).map(({ number, by }) => `PR #${number} names this task too and is not offered: ${by.issue ? `#${by.issue}${by.name === MAIN ? '' : ` (${by.name})`} is at work with it` : 'another build made it'}`),
+      ...(found?.others || []).map(number => `PR #${number} names this task too and may be its: ${this.#leftAlone(number)}`)];
     if (gate.role === 'G2') {
-      if (found === null) return null;
+      if (found === null) return { left: null, gives: null };
       const said = !verdict ? [] : [verdict.current ? `verdict posted (${verdict.verdict})` : `its verdict (${verdict.verdict}) is for ${short(verdict.head)}, and the pull request has moved on since`];
-      return [found.pr === null ? 'no open pull request is on record as the one it reviews' : `it reviews PR #${found.pr}`, ...others, ...said].join('; ');
+      const unsure = found.maybe.length ? [`${found.maybe.map(number => `PR #${number}`).join(', ')} ${found.maybe.length === 1 ? 'names' : 'name'} this task, and nothing shows it is the one`] : [];
+      return { left: [found.pr === null ? 'no pull request is on record as the one it reviews' : `it reviews PR #${found.pr}${found.gone ? ', which is no longer open' : ''}`, ...unsure, ...others, ...said].join('; '), gives: null };
     }
-    const cut = this.#cutOff(gate, found);
-    if (gate.role === 'G0') return cut;
-    const some = [...(found?.maybe.length ? [`${found.maybe.map(number => `PR #${number}`).join(', ')} ${found.maybe.length === 1 ? 'is open for this task, and nothing says it is' : 'are open for this task, and nothing says which is'} this build's: if one is, add --for-pr <its number> to the command`] : []), ...others];
-    return [this.#onGitHub(gate, found), ...some, cut].join('; ');
+    const { said: cut, gives } = this.#cutOff(gate, found);
+    if (gate.role === 'G0') return { left: cut, gives };
+    const some = [...(found?.maybe.length ? [`${found.maybe.map(number => `PR #${number}`).join(', ')} ${found.maybe.length === 1 ? 'is open for this task, and nothing shows it is' : 'are open for this task, and nothing shows which is'} this build's: if one is, add --for-pr <its number> to the command`] : []), ...others];
+    return { left: [this.#onGitHub(gate, found), ...some, cut].join('; '), gives };
   }
 
   #onGitHub(gate, found) {
@@ -332,26 +398,32 @@ class LeftWork {
     if (!branch) return 'no branch of its own is on record: look for it among the branches with no pull request';
     if (!held) return `whether GitHub holds branch ${branchText(branch)} was not read (${unread.branches})`;
     const tip = held.at(branch);
-    return tip ? `GitHub holds branch ${branchText(branch)} at ${short(tip.head)} (${day(tip.at)}), with no pull request of its own` : `GitHub holds no branch ${branchText(branch)}: work pushed under another name is among the branches with no pull request`;
+    const { number, state: now } = tip?.pull ?? {};
+    const own = !number ? 'with no pull request of its own' : now === 'MERGED' ? `whose PR #${number} was merged${tip.pull.headRefOid === tip.head ? '' : ', with commits after it'}` : now === 'CLOSED' ? `whose PR #${number} was closed without merging` : `whose PR #${number} is open`;
+    return tip ? `GitHub holds branch ${branchText(branch)} at ${short(tip.head)} (${day(tip.at)}), ${own}` : `GitHub holds no branch ${branchText(branch)}: work pushed under another name is among the branches with no pull request`;
   }
 
+  // { said, gives }: what was cut off, in words for the report and, for the owner's question, what a yes gives up.
   #cutOff(gate, found) {
     const { held, open, unread } = this.#at;
     const saved = this.#journal(gate);
     const build = gate.role === 'G1';
-    if (!saved) return build ? 'no saved state is on record, so what was cut off is not known' : null;
-    if (!saved.head) return build ? `its last saved state (${saved.at}) names no commit, so what was cut off is not known` : null;
-    if (!held) return `its last saved state (${saved.at}) is at ${short(saved.head)}; whether GitHub holds that was not read (${unread.branches})`;
+    const both = (said, gives) => ({ said, gives });
+    if (!saved) return build ? both('no saved state is on record, so what was cut off is not known', 'what it had not pushed, which no record shows') : both(null, null);
+    if (!saved.head) return build ? both(`its last saved state (${saved.at}) names no commit, so what was cut off is not known`, 'what it had not pushed, which no record shows') : both(null, null);
+    if (!held) return both(`its last saved state (${saved.at}) is at ${short(saved.head)}; whether GitHub holds that was not read (${unread.branches})`, `what it had not pushed: whether GitHub holds ${short(saved.head)} was not read`);
     const lost = what => (gate.place === 'here' ? `Not on GitHub: ${what} only on this computer at ${saved.at}` : `Cut off: ${what} only on ${gate.where() || 'the old side'} at ${saved.at}`);
     // null: the read of its folder failed there, which is never "no changed files".
     const files = typeof saved.dirty === 'boolean' ? null : `whether it had changed files at ${saved.at} was not read`;
     if (!held.has(saved.head)) {
       const commits = Number.isInteger(saved.ahead) && saved.ahead > 0 ? `up to ${plural(saved.ahead, 'commit')}` : 'its newest commits';
-      return [lost(`${commits} (${short(saved.head)})${saved.dirty ? ' and changed files' : ''} ${saved.ahead === 1 && !saved.dirty ? 'was' : 'were'}`), ...(files ? [files] : [])].join('; ');
+      const what = `${commits} (${short(saved.head)})${saved.dirty ? ' and changed files' : ''}`;
+      return both([lost(`${what} ${saved.ahead === 1 && !saved.dirty ? 'was' : 'were'}`), ...(files ? [files] : [])].join('; '), `${what}${files ? ' and any changed files' : ''}`);
     }
     const tip = open.get(found?.pr ?? found?.alien)?.head_sha ?? held.at(saved.branch)?.head;
-    if (saved.dirty) return `${lost('changed files were')}${tip && tip !== saved.head ? ', unless pushed since: its branch has moved on' : ''}`;
-    return files ?? (build ? `its last saved state (${saved.at}) is on GitHub; what it did after that is not on record` : null);
+    if (saved.dirty) return both(`${lost('changed files were')}${tip && tip !== saved.head ? ', unless pushed since: its branch has moved on' : ''}`, 'changed files');
+    if (files) return both(files, 'any changed files');
+    return build ? both(`its last saved state (${saved.at}) is on GitHub; what it did after that is not on record`, `what it did after ${saved.at}`) : both(null, null);
   }
 }
 
@@ -499,13 +571,14 @@ class TakeoverWork {
   }
 }
 
-// The slots in one line for the report and the done line.
-function slotsLine({ slots, unread }) {
+// The slots in one line for the report and the done line. `lanes` false leaves the count of free lanes out: with nothing
+// at work it is the owner's own lane number.
+function slotsLine({ slots, unread }, { lanes = true } = {}) {
   if (!slots) return `build slots: not read (${unread.slots})`;
   const notes = [...(slots.unreadable.length ? [`${refs(slots.unreadable)} not read, counted as in use`] : []), ...(slots.account_unread ? ['your GitHub login was not read, so every open pull request counts'] : [])];
   const used = `build slots: ${slots.in_use} of ${slots.cap} in use${notes.length ? ` (${notes.join('; ')})` : ''}${require('./landing-route.cjs').waitsNote(slots)}`;
   if (!slots.free) return used;
-  const short = slots.lanes_free !== null && slots.lanes_free < slots.free ? ` (${plural(slots.lanes_free, 'live lane')} free)` : '';
+  const short = slots.lanes_free !== null && slots.lanes_free < slots.free ? (lanes ? ` (${plural(slots.lanes_free, 'live lane')} free)` : ' (fewer live lanes are free)') : '';
   return `${used}, ${slots.free} free${short}: ${slots.start.length ? `${fillText(slots)} can start once every step of the takeover is settled` : 'no task with a queue number can start'}`;
 }
 

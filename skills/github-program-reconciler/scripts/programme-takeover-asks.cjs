@@ -66,7 +66,9 @@ function lanesAsk({ holds, input, commands }) {
 function gatesAsk({ gates, input, commands }) {
   const away = gates.filter(gate => gate.route === 'ask');
   if (!away.length) return null;
-  return { id: 'gates-elsewhere', question: `This computer cannot reach ${away.length === 1 ? 'this gate chat' : 'these gate chats'}: ${away.map(gate => `#${gate.issue} ${gate.role} (${gate.where()})`).join(', ')}. Carry ${away.length === 1 ? 'it' : 'them'} on here from GitHub?`,
+  // The owner decides with what it costs before them, not only in the report above the card.
+  const gives = away.filter(gate => gate.gives).map(gate => `#${gate.issue} ${gate.gives}`);
+  return { id: 'gates-elsewhere', question: `This computer cannot reach ${away.length === 1 ? 'this gate chat' : 'these gate chats'}: ${away.map(gate => `#${gate.issue} ${gate.role} (${gate.where()})`).join(', ')}. Carry ${away.length === 1 ? 'it' : 'them'} on here from GitHub?${gives.length ? ` A yes gives up what never reached GitHub: ${gives.join('; ')}.` : ''}`,
     options: [{ label: 'Yes, carry on here', then: `after the claim, for each: ${away.map(gate => `#${gate.issue}: ${gate.carryOn(commands)}`).join('; ')}` },
       { label: 'No, still running there: leave them', then: `leave them: their returns reach ${input.session} through the records` }] };
 }

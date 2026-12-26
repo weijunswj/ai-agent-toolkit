@@ -175,7 +175,7 @@ test('the dry run lists every open gate chat and launch never started, with its 
   wroteNothing(fx, dry, 'the dry run');
   // One card for both gates out of reach; none for what the records settle.
   const away = ask(dry, 'gates-elsewhere');
-  assert.equal(away.question, 'This computer cannot reach these gate chats: #503 G2 (claude-code on the computer desk-two), #504 G1 (claude-code on a computer no record names). Carry them on here from GitHub?');
+  assert.equal(away.question, 'This computer cannot reach these gate chats: #503 G2 (claude-code on the computer desk-two), #504 G1 (claude-code on a computer no record names). Carry them on here from GitHub? A yes gives up what never reached GitHub: #504 what it had not pushed, which no record shows.');
   assert.match(away.options[0].then, /^after the claim, for each: #503: run `node "[^"]+" assign --issue 503 --role G2 --assignment g2-503-e2 --supersede --reason "its chat was lost at the takeover" --repo-root "[^"]+" --controller --session desk-controller-2`; then run `[^`]+ gate-session --issue 503 --assignment g2-503 --closed [^`]+`, which closes the old record; then start the new chat; #504: /);
   const text = fx.run(['takeover', '--session', NEW, '--surface', 'test harness', '--next', 'read the map'], { here: { id: HERE, home: null, environment: {} } }).result;
   assert.match(text, /\nOpen gate chats the old controller leaves: 6\n- #501 G1 g1-501: ASSIGNED, assigned, never started; no branch of its own is on record: [^\n]*\n- #502 G1 g1-502: ACTIVE, claude-code on this computer, last seen 2026-/);
@@ -498,7 +498,9 @@ test('the live-lane setting this computer already holds limits the starts a take
   assert.deepEqual([slots.lanes_free, slots.start], [2, [510, 511]]);
   const done = fx.takeover([], { deps: { settingsHome } });
   assert.equal(done.error, null, done.error?.message);
-  assert.match(done.result.done_line, /9 free \(2 live lanes free\): #510, #511 can start once every step of the takeover is settled/);
+  // The done line may be posted, so it says that lanes limit the starts and never how many the owner allows.
+  assert.match(done.result.done_line, /9 free \(fewer live lanes are free\): #510, #511 can start once every step of the takeover is settled/);
+  assert.doesNotMatch(done.result.done_line, /2 live|two lanes/);
 });
 
 test('gate-session --host records this computer and the owner\'s name for it, once every Toolkit copy reads the key', () => {
