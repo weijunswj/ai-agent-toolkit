@@ -5,8 +5,10 @@
 // request body's route stamp by hand, and the checks refuse each slip (179 refusals on one computer in the
 // week to 15 December 2026), so the chat spends turns on format.
 //
-//   verdict --pr <n> [--repo <owner/name>] --report <saved report> --out <file>
-//       writes a G2 verdict comment from the report's one `## Verdict comment` section;
+//   verdict --pr <n> [--repo <owner/name>] --report <saved report> --out <file> [--always-ask "<entry's words>"]...
+//       writes a G2 verdict comment from the report's one `## Verdict comment` section. --always-ask marks the pull
+//       request as touching an entry of the repository's always-ask list its files do not show (owner-ask.cjs); the
+//       ones its own description names are copied in, so a later edit of the description takes none back;
 //   body --body-file <draft> --title <title> --out <file> [--pr <n>] [--repo <owner/name>]
 //       puts this G1 chat's own route stamp into a pull request body, then runs toolkit-pr-body.cjs on it;
 //       a chat that is no declared gate leaves the body's stamp lines as they are.
@@ -39,6 +41,7 @@ const RECONCILER = path.join(__dirname, '..', '..', 'skills', 'github-program-re
 const g2 = require(path.join(RECONCILER, 'g2-verdict.cjs'));
 const { WRITERS } = require(path.join(RECONCILER, 'writer-standing.cjs'));
 const cap = require(path.join(RECONCILER, 'review-cap.cjs'));
+const { askLine, askedWords, wordsProblem } = require(path.join(RECONCILER, 'owner-ask.cjs'));
 const rows = require(path.join(RECONCILER, 'programme-rows.cjs'));
 const { markdownLines } = require(path.join(RECONCILER, 'programme-page-layout.cjs'));
 const { ProgrammeError, resolveExecutable } = require(path.join(RECONCILER, 'resolve-executable.cjs'));
@@ -87,7 +90,10 @@ class VerdictPost {
     return blank < 0 ? { fields: own.map(line => line.text), below: [] } : { fields: own.slice(0, blank).map(line => line.text), below: own.slice(blank) };
   }
 
-  build(report) {
+  // `asked` are the always-ask words the reviewer and the pull request's description give. Words a header cannot hold
+  // are written as a line that names no entry, which asks too.
+  build(report, { asked = [] } = {}) {
+    const marks = [...new Set(asked.map(words => askLine(wordsProblem(words) ? 'an entry the description names' : words)))];
     const { fields, below } = VerdictPost.section(report);
     const problems = fields.filter(line => !FIELD.test(line)).map(line => `${clip(line)} is not a field`);
     const by = name => fields.filter(line => FIELD.exec(line)?.[1] === name);
@@ -143,7 +149,7 @@ class VerdictPost {
     }
     if (problems.length) throw new Refused(`the report's \`${SECTION}\` section does not hold:\n${problems.map(problem => `- ${problem}`).join('\n')}`);
     const text = below.map(line => line.text).join('\n').trim();
-    const body = [first, this.#stamp, ...by('Rows'), ...[review, carry].filter(Boolean), ...counts, ...findings, ...proofs, ...(accepted.length ? [`Accepted Lows: ${accepted.length}`, ...accepted] : []), '', '---', '', ...(text ? [text, ''] : []), `Report: ${this.#link}`, ''].join('\n');
+    const body = [first, this.#stamp, ...by('Rows'), ...[review, carry].filter(Boolean), ...marks, ...counts, ...findings, ...proofs, ...(accepted.length ? [`Accepted Lows: ${accepted.length}`, ...accepted] : []), '', '---', '', ...(text ? [text, ''] : []), `Report: ${this.#link}`, ''].join('\n');
     this.#readBack(body, { head, findings, proofs, accepted, claims, from, carry: carry && g2.CARRY.exec(carry)[1] });
     return { body, head };
   }
@@ -221,23 +227,26 @@ class StoredReport {
   }
 }
 
-// The pull request's current head, for a note only: a verdict on the reviewed head counts as a round whatever came after.
+// The pull request's current head and its description's always-ask words, read once. The head is for a note only: a
+// verdict on the reviewed head counts as a round whatever came after.
 class PullRequestHead {
   #run; #environment; #cwd;
 
   constructor({ run = spawnSync, environment = process.env, cwd = process.cwd() } = {}) { this.#run = run; this.#environment = environment; this.#cwd = cwd; }
 
-  note(repository, number, head) {
-    let now = null, why;
+  // { note, asked }.
+  read(repository, number, head) {
+    let now = null, why, asked = [];
     try {
       const { GitHubTransport } = require(path.join(RECONCILER, 'programme-state.cjs'));
       const gh = new GitHubTransport({ ghPath: resolveExecutable('gh', { environment: this.#environment, cwd: this.#cwd }), timeoutMs: HEAD_LIMIT_MS, run: this.#run, env: this.#environment });
       const answer = gh.request('GET', `repos/${repository}/pulls/${number}`);
       now = answer.status === 200 ? answer.json?.head?.sha : null;
+      if (now) asked = askedWords(answer.json.body);
       why = `GitHub answered ${answer.status}`;
     } catch (error) { why = error.details?.timed_out ? 'the read ran out of time' : error.message; }
-    if (!now) return `Note: the pull request's head was not read (${why}), so check yourself that it is still ${head}.`;
-    return now === head ? null : `Note: the pull request's head is now ${now}, not the reviewed ${head}. This verdict still counts as a round; the commits after it are not reviewed.`;
+    if (!now) return { asked, note: `Note: the pull request's head was not read (${why}), so check yourself that it is still ${head}, and give any "Always ask:" line of its description with --always-ask.` };
+    return { asked, note: now === head ? null : `Note: the pull request's head is now ${now}, not the reviewed ${head}. This verdict still counts as a round; the commits after it are not reviewed.` };
   }
 }
 
@@ -259,15 +268,17 @@ class HookCheck {
   }
 }
 
-const FLAGS = { verdict: { needs: ['--pr', '--report', '--out'], takes: ['--repo'] }, body: { needs: ['--body-file', '--title', '--out'], takes: ['--pr', '--repo'] } };
-const USAGE = 'Usage: node repo/scripts/toolkit-gate-post.cjs verdict --pr <n> [--repo <owner/name>] --report <saved report> --out <file>\n'
+const FLAGS = { verdict: { needs: ['--pr', '--report', '--out'], takes: ['--repo', '--always-ask'] }, body: { needs: ['--body-file', '--title', '--out'], takes: ['--pr', '--repo'] } };
+const USAGE = 'Usage: node repo/scripts/toolkit-gate-post.cjs verdict --pr <n> [--repo <owner/name>] --report <saved report> --out <file> [--always-ask "<words of the entry>"]...\n'
   + '       node repo/scripts/toolkit-gate-post.cjs body --body-file <draft> --title <title> --out <file> [--pr <n>] [--repo <owner/name>]\n';
 
 function parse([command, ...rest]) {
   const flags = Object.hasOwn(FLAGS, command ?? '') ? FLAGS[command] : null;
   const options = {};
   for (let at = 0; flags && at < rest.length; at += 2) {
-    if (![...flags.needs, ...flags.takes].includes(rest[at]) || rest[at + 1] === undefined || Object.hasOwn(options, rest[at])) return null;
+    if (![...flags.needs, ...flags.takes].includes(rest[at]) || rest[at + 1] === undefined) return null;
+    if (rest[at] === '--always-ask') { (options[rest[at]] ??= []).push(rest[at + 1]); continue; }
+    if (Object.hasOwn(options, rest[at])) return null;
     options[rest[at]] = rest[at + 1];
   }
   const valid = flags && flags.needs.every(name => options[name]) && /^[1-9]\d{0,8}$/.test(options['--pr'] ?? '1') && /^[\w.-]+\/[\w.-]+$/.test(options['--repo'] ?? 'o/r');
@@ -318,10 +329,16 @@ function main(argv = process.argv.slice(2), { cwd = process.cwd(), environment =
       const { text, link } = report.read(options['--report']);
       const slug = repository();
       const post = `gh pr comment ${options['--pr']} --repo ${slug} --body-file "${shown}"`;
-      const built = new VerdictPost({ stamp: decision.stamp, link }).build(text);
+      const named = options['--always-ask'] ?? [];
+      const wrong = named.map(wordsProblem).find(Boolean);
+      if (wrong) throw new Refused(`--always-ask takes an entry's words as the always-ask list has them: ${wrong}.`);
+      // The report's own slips are told before GitHub is read.
+      const verdict = new VerdictPost({ stamp: decision.stamp, link });
+      const pull = head.read(slug, options['--pr'], verdict.build(text).head);
+      const built = verdict.build(text, { asked: [...pull.asked, ...named] });
       fill(built.body);
       checked(post);
-      lines.push(`Verdict written: ${shown}`, head.note(slug, options['--pr'], built.head), 'Run this line alone, as its own call:', post);
+      lines.push(`Verdict written: ${shown}`, pull.note, 'Run this line alone, as its own call:', post);
     } else {
       if (!['G1', null].includes(decision.gate)) throw new Refused(`a ${decision.gate} chat writes no pull request body with its stamp; the G1 chat that builds it does.`);
       const raw = fs.readFileSync(path.resolve(cwd, options['--body-file']));

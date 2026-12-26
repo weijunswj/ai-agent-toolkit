@@ -1765,10 +1765,10 @@ function judge(merge, approvals, standing, evidence, others) {
     // the hook's time still reaches the user (G2 M1).
     if (!scope.eligible && scope.proof_hold) return { refusal: { ...ask(`task auto-merge is on for ${standing.repository}, and ${name} is a Toolkit refresh, but its copy proof is not done here: ${scope.proof}. Until it is proved it changes the merge rules (${rules}), so this merge is refused for now. If that step says the refresh is not proved, or this merge is refused again, the user's approval lands it.`),
       first: `${name} is a Toolkit refresh whose copy proof is not done here (${scope.proof}); do that first. Only if that step says the refresh is not proved, or this merge is refused again:` } };
-    if (!scope.eligible) {
+    const waits = mergeScope.scopeWaits(scope);
+    if (waits) {
       const { text, first } = others(merge);
-      const what = scope.reasons.every(entry => entry.held) ? 'updates a package the programme binding holds for the user\'s merge' : 'changes the merge rules';
-      return { refusal: { ...ask(`${name} ${what} (${rules})${scope.proof ? ` and is not a proved Toolkit refresh (${scope.proof})` : ''}, so it waits for the user's typed merge whatever the task auto-merge answer says.${text}`), first } };
+      return { refusal: { ...ask(`${name} ${waits.why}, so it waits for the user's typed merge whatever the task auto-merge answer says.${text}`), first: waits.first ? `${name}: ${waits.first}. Only if it is refused again:` : first } };
     }
     return { standing: true };
   }
@@ -2470,7 +2470,7 @@ function unreadableMayGuard(call, registryOptions, shell) {
   const { text, tight } = continuedReadings(call.text, shell);
   return mentions(/merge|push|\.ai-agent-toolkit\b/i, text) || [text, tight].some(reading => landingWords(reading) || stateWords(reading) || stateWords(unescaped(reading)) || MOVES_TARGET.test(reading)) || new ToolkitFolders(registryOptions).holds(call.folder);
 }
-function decideCall(input, { registryOptions = {}, now, environment = process.env, host = null, continuation = null, startedBySession = null, consume = true, checked = false, readEvidenceGitHub, refreshEvidenceBinding, evidenceResponses, scopeProofs = new Map(), closureGuard, transport, loneLanding = null, closingReads = null, deadline, timeoutMs = 30000, deadlineMs = 120000, maxRequests = 500 } = {}) {
+function decideCall(input, { registryOptions = {}, now, environment = process.env, host = null, continuation = null, startedBySession = null, consume = true, checked = false, readEvidenceGitHub, refreshEvidenceBinding, evidenceResponses, scopeProofs = new Map(), closureGuard, transport, loneLanding = null, reviews = null, closingReads = null, deadline, timeoutMs = 30000, deadlineMs = 120000, maxRequests = 500 } = {}) {
   deadline ??= globalThis.performance.now() + (host ? HOOK_CALL_MS : deadlineMs);
   const tool = String(input && (input.tool_name || input.toolName) || '');
   let merges;
@@ -2548,7 +2548,7 @@ function decideCall(input, { registryOptions = {}, now, environment = process.en
     return (account = signedInThrough(reader, { timeoutMs: Math.max(1, Math.ceil(deadline - globalThis.performance.now())) }));
   };
   // What the pull request itself makes a merge on the standing answer wait for (toolkit-standing-merge.cjs).
-  const standingMerge = () => new (standingParts().StandingMerge)({ standing, account: ownAccount, transport: github, uatVerdict: mergeScope.uatVerdict, deadline, floorMs: READ_FLOOR_MS });
+  const standingMerge = () => new (standingParts().StandingMerge)({ standing, account: ownAccount, transport: github, rules: mergeScope, reviews, deadline, floorMs: READ_FLOOR_MS });
   for (const merge of merges) {
     // Preserve specific authority refusals; closure safety still precedes approval consumption.
     const { refusal, approval, standing: byStanding, evidence: byEvidence } = judge(merge, approvals, standing, evidence, named => standingMerge().others(named));

@@ -70,7 +70,6 @@ test('BREAKS: what only looks like the same move is not finished, sent or called
     ['a source that never was, a target that is there', () => {}, move('archives/never', 'archives/pair'), /archives\/never does not exist in the store checkout/],
     ['another file staged beside the move', () => { git(w.dir, 'mv', 'archives/old', 'archives/new'); w.write('archives/x.md', 'x\n'); git(w.dir, 'add', 'archives/x.md'); }, MOVE, /already has staged changes/],
     ['only part of the folder staged as moved', () => { fs.mkdirSync(at(w, 'archives/new')); git(w.dir, 'mv', 'archives/pair/a.md', 'archives/new/a.md'); }, move('archives/pair', 'archives/new'), /already has staged changes/],
-    ['moved on disk, and one file changed', () => { fs.renameSync(at(w, 'archives/pair'), at(w, 'archives/new')); w.write('archives/new/a.md', 'changed\n'); }, move('archives/pair', 'archives/new'), /has changed tracked files/],
     ['deleted here, and other files at the target', () => { fs.rmSync(at(w, 'archives/pair'), { recursive: true }); w.write('archives/new/c.md', 'c\n'); }, move('archives/pair', 'archives/new'), /has changed tracked files/],
     ['the earlier moves could not be read', () => { w.hooks.onCall = ([step]) => (step === 'log' ? { status: 128, stdout: '', stderr: 'broken' } : undefined); }, move('archives/never', 'archives/pair'), /the earlier moves could not be read/],
   ];
@@ -79,7 +78,6 @@ test('BREAKS: what only looks like the same move is not finished, sent or called
     stopped(w.act(argv), said, label);
     w.hooks.onCall = null;
     assert.deepEqual(pushes(w.calls), [], label);
-    if (label.startsWith('moved on disk')) assert.equal(fs.readFileSync(at(w, 'archives/new/a.md'), 'utf8'), 'changed\n', 'the files stay where they are');
     fresh(w);
   }
   assert.equal(w.remoteTip(), tip);

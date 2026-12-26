@@ -394,6 +394,7 @@ class ControllerSettings {
     const refused = refusedSession(this.#environment);
     if (refused) throw new SettingsError('SETTINGS_ROLE', `${refused} cannot change controller settings: only the controller does, on the owner's word.`);
     if (!isSaid(ownerSaid)) throw new SettingsError('SETTINGS_ARGUMENTS', 'Pass the owner\'s own words with --owner-said (text, up to 500 characters): settings change only on the owner\'s word.');
+    if (require('./toolkit-own-words.cjs').isBlank(ownerSaid)) throw new SettingsError('SETTINGS_ARGUMENTS', 'Those are the words Toolkit printed as a blank, not the owner\'s: put what they said in their place.');
     if (changes.live_lanes !== undefined && !inRange(changes.live_lanes)) throw new SettingsError('SETTINGS_ARGUMENTS', LANES_REFUSED);
     const app = changes.app || this.app();
     if (changes.stack_profile !== undefined && !APP.test(app)) throw new SettingsError('SETTINGS_ARGUMENTS', 'Toolkit cannot tell which app this session runs in, so name the app the stack profile is for with --app <name>.');

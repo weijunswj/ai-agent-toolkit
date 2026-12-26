@@ -810,6 +810,10 @@ test('an ack needs a next step and a due time within 24 hours; past due it is ne
   assert.equal(state.foldAttention(legacy, { source: 'inventory', complete: true, now: at(23), seen: [] }), legacy, 'not due yet: unchanged');
   assert.equal(state.foldAttention(legacy, { source: 'inventory', complete: true, now: at(24), seen: [] })[0].state, 'new');
   assert.throws(() => cli.parseArgs(['ack', '--finding', id, '--controller', '--session', 's']), /--next/);
+  for (const [command, ...rest] of [['dispose', '--finding', id], ['return', '--issue', '1', '--consume', 'r1', '--verdict', 'ACCEPT'], ['reopen', '--issue', '1']]) {
+    assert.throws(() => cli.parseArgs([command, ...rest, '--reason', '<the answer>', '--controller', '--session', 's']), /--reason holds the words Toolkit printed as a blank/, command);
+    assert.equal(cli.parseArgs([command, ...rest, '--reason', 'the owner said yes, \u{1F44D}', '--controller', '--session', 's']).command, command);
+  }
   assert.throws(() => cli.parseArgs(['dispose', '--finding', id, '--reason', 'r', '--next', 'n', '--controller', '--session', 's']), /--next and --due go with ack/);
 });
 

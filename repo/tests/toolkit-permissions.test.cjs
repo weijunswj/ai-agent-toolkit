@@ -310,6 +310,9 @@ test('script lines allow only what their guard text says; approval-bearing flags
     [`node "C:/tk/skills/github-program-reconciler/scripts/programme.cjs" refresh --scheduled --budget-ms 2880000 --json`, 'allow'],
     [`node "C:/tk/skills/github-program-reconciler/scripts/programme.cjs" claim --takeover`, 'prompt'],
     [`node "C:/tk/skills/github-program-reconciler/scripts/programme.cjs" takeover --session desk-2 --apply --controller`, 'prompt'],
+    // The owner's lane number is saved only with their words, on a line that asks: here, and in the settings command.
+    [`node "C:/tk/skills/github-program-reconciler/scripts/programme.cjs" takeover --session desk-2 --live-lanes 9 --lanes-said "nine" --apply --controller`, 'prompt'],
+    [`${node('toolkit-controller-settings.cjs')} set --here --live-lanes 9 --owner-said "nine"`, 'prompt'],
     // Setup's one create of a parent held by no controller is never pre-allowed: the app asks each time.
     [`node "C:/tk/skills/github-program-reconciler/scripts/programme.cjs" init-parent --catalogue C:/x/catalogue.json --apply --setup`, 'prompt'],
     // show --queue only reads: it explains the queue and writes nothing.
@@ -325,7 +328,7 @@ test('script lines allow only what their guard text says; approval-bearing flags
   ];
   for (const tool of ['Bash', 'PowerShell']) for (const [command, expected] of rows) assert.equal(verdict(blocks, tool, command), expected, `${tool}: ${command}`);
   const programmeFlags = [...source('skills/github-program-reconciler/scripts/programme.cjs').matchAll(/'(--[a-z-]+)'/g)].map(match => match[1]);
-  assert.deepEqual([...new Set(programmeFlags)].sort(), ['--add', '--apply', '--assignment', '--at-head', '--before', '--body-file', '--budget-ms', '--catalogue', '--check', '--child', '--closed', '--confirm', '--consume', '--controller', '--deadline-ms', '--done', '--dry-run', '--due', '--edits', '--effort', '--file', '--finding', '--for-pr', '--force-another', '--full', '--host', '--host-session', '--include-private', '--issue', '--json', '--lane', '--max', '--message-file', '--model', '--move', '--next', '--number', '--open', '--order', '--out', '--owner', '--owner-stop', '--parent', '--parent-file', '--patch', '--plan-digest', '--pr', '--prefix', '--queue', '--queue-full', '--queue-no-chat', '--queue-skip', '--reason', '--rebuild', '--record', '--refresh', '--remove', '--replace', '--repo', '--repo-root', '--reword', '--role', '--route-read-back', '--scheduled', '--seen', '--session', '--session-copy', '--set', '--setup', '--shift', '--show-toplevel', '--skip', '--slice', '--supersede', '--surface', '--takeover', '--tick', '--title', '--to', '--turn-end', '--under', '--untick', '--verdict', '--waits']);
+  assert.deepEqual([...new Set(programmeFlags)].sort(), ['--add', '--apply', '--assignment', '--at-head', '--before', '--body-file', '--budget-ms', '--catalogue', '--check', '--child', '--closed', '--confirm', '--consume', '--controller', '--deadline-ms', '--done', '--dry-run', '--due', '--edits', '--effort', '--file', '--finding', '--for-pr', '--force-another', '--full', '--host', '--host-session', '--include-private', '--issue', '--json', '--lane', '--lanes-said', '--live-lanes', '--max', '--message-file', '--model', '--move', '--next', '--number', '--open', '--order', '--out', '--owner', '--owner-stop', '--parent', '--parent-file', '--patch', '--plan-digest', '--pr', '--prefix', '--queue', '--queue-full', '--queue-no-chat', '--queue-skip', '--reason', '--rebuild', '--record', '--refresh', '--remove', '--replace', '--repo', '--repo-root', '--reword', '--role', '--route-read-back', '--scheduled', '--seen', '--session', '--session-copy', '--set', '--setup', '--shift', '--show-toplevel', '--skip', '--slice', '--supersede', '--surface', '--takeover', '--tick', '--title', '--to', '--turn-end', '--under', '--untick', '--verdict', '--waits']);
   // The refresh line's guard says what its time flags may change, and the script clamps them to that.
   const refreshGuard = permissions.ROWS.find(row => row.id === 'programme-refresh').guard;
   assert.match(refreshGuard, /--scheduled and --budget-ms set only how long one refresh pass may run, 10 to 50 minutes/);
@@ -336,6 +339,22 @@ test('script lines allow only what their guard text says; approval-bearing flags
   assert.throws(() => cli.parseArgs(['refresh', '--scheduled', '--controller']), /refresh takes no options/, 'the time flags open no other refresh option');
   assert.throws(() => cli.parseArgs(['run-order', '--order', 'o.json', '--session', 's', '--takeover']), /run-order takes only/, 'an order line opens no other option');
   assert.match(permissions.ROWS.find(row => row.id === 'programme-run-order').guard, /run-order runs only the writes listed here/);
+  // A line that is allowed without asking never carries the owner's lane number: each such subcommand, given what it needs
+  // to be read at all, refuses the two flags by name.
+  const writer = ['--controller', '--session', 's'];
+  const onTask = [...writer, '--issue', '1', '--reason', 'r'];
+  const needs = {
+    refresh: [], status: [], inventory: [], attention: [], 'run-order': [], file: [], checkpoint: ['--session', 's'],
+    bind: ['--issue', '1', '--assignment', 'a', '--session', 's'], assign: [...writer, '--issue', '1', '--role', 'G1', '--assignment', 'a'],
+    return: [...writer, '--issue', '1', '--record', 'r', '--assignment', 'a'], reopen: onTask, interrupt: onTask,
+    'gate-session': [...writer, '--issue', '1', '--assignment', 'a', '--seen'], ack: [...writer, '--finding', 'f', '--next', 'n'],
+    dispose: [...writer, '--finding', 'f', '--reason', 'r'], 'closing-comment': ['--pr', '1', '--body-file', 'f'],
+  };
+  const lanes = ['--live-lanes', '9', '--lanes-said', 'nine'];
+  const refused = /--live-lanes|refresh takes no options|Unsupported closing-comment option/;
+  for (const sub of permissions.PROGRAMME_ALLOW) assert.throws(() => cli.parseArgs([sub, ...(needs[sub] || writer), ...lanes]), refused, sub);
+  assert.equal(cli.parseArgs(['takeover', '--session', 's', '--surface', 'x', '--next', 'y', ...lanes]).command, 'takeover');
+  assert.match(permissions.PROGRAMME_ASK.takeover, /--live-lanes with --lanes-said/);
   const wild = permissions.ROWS.filter(row => row.kind === 'script' && !row.sub && !row.forms).map(row => row.id);
   assert.deepEqual(wild, ['permissions-print', 'store'], 'only the print-only script and the self-checking store command keep a bare wildcard; the store flag table is pinned in its own test');
   assert.deepEqual([...source('repo/scripts/toolkit-permissions.cjs').matchAll(/'(--[a-z-]+)': \[/g)].map(match => match[1]).sort(), ['--check', '--format', '--host', '--repo-root', '--scope']);

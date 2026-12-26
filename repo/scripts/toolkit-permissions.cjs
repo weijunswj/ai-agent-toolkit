@@ -72,7 +72,7 @@ const GUARDS = Object.freeze({
 const PROGRAMME_ALLOW = Object.freeze(['reconcile', 'refresh', 'show', 'status', 'inventory', 'attention', 'update', 'update-parent', 'number', 'takeover-steps', 'bind', 'checkpoint',
   'assign', 'return', 'reopen', 'interrupt', 'gate-session', 'ack', 'dispose', 'closing-comment', 'run-order', 'file', 'rows']);
 const PROGRAMME_ASK = Object.freeze({
-  takeover: 'Taking over the controller role is an authority change.',
+  takeover: 'Taking over the controller role is an authority change, and its line carries the owner\'s own answers: --owner-stop, and --live-lanes with --lanes-said, which saves their lane number on this computer. No other command takes them.',
   claim: 'A lane controller taking a task it was delegated is an authority change.',
   'init-parent': 'Creating a programme parent is a one-time owner decision.',
   'migrate-state': 'Moving the state documents asks for the owner in that run.',

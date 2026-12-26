@@ -253,10 +253,10 @@ Gate sessions are recorded for the programme sweep with `programme.cjs gate-sess
 
 **Taking over another controller's gate chats** (takeover playbook, step 10). `gate-session --host` also records the computer, by a short id that names no machine, for a host that runs on one. How a new controller reaches each:
 
-- **Claude Code in the desktop app:** `SendMessage` to the recorded `local_` ID. Only the session that started a chat can detach it, so the message asks the gate chat to call `detach_session` with `self`; its returns then go to the records and the new controller, not the old chat.
+- **Claude Code in the desktop app:** `SendMessage` to the recorded `local_` ID. Only the session that started a chat can detach it, so the message asks the gate chat to call `detach_session` with `self`; its returns then go to the records and the new controller, not the old chat. The app keeps each account's chats in a folder of their own, so a chat found only under another account, or nowhere on this computer, cannot be opened: the takeover calls it lost, carries it on from GitHub, frees its branch by closing its record and names the folder it worked in, which it never changes. Where the app's files do not show which account this chat is, or one could not be read, it says to message the chat first.
 - **Claude Code in the cloud:** message the recorded session; it reports by its branch, pull request and records.
 - **Claude Projects:** post in the work thread.
-- **Codex app and CLI runs:** Toolkit knows no message route from another chat, so the records carry the return; ask the owner once when one must be replaced.
+- **Codex app and CLI runs:** Toolkit knows no message route from another chat, so the records carry the return; a gate out of reach is carried on from GitHub unless the owner says it still runs.
 
 ## 11. Controller rules: host mechanics
 

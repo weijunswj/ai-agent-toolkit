@@ -1540,6 +1540,30 @@
       "reason": "Windows-only behaviour; the test runs on the Windows leg"
     },
     {
+      "file": "repo/tests/toolkit-step-words-missing.test.cjs",
+      "test": "the starter | the system itself has no more room for the file",
+      "systems": [
+        "windows"
+      ],
+      "reason": "Linux-only behaviour (Windows has no limit on how large a program may make a file); the test runs on the Linux leg"
+    },
+    {
+      "file": "repo/tests/toolkit-step-words-missing.test.cjs",
+      "test": "git says by its exit code that its answer found no room",
+      "systems": [
+        "windows"
+      ],
+      "reason": "Linux-only behaviour (needs /dev/full); the test runs on the Linux leg"
+    },
+    {
+      "file": "repo/tests/toolkit-store-last-look.test.cjs",
+      "test": "BREAKS: two files of the store that are one on this disk: no step puts one text in place of the other",
+      "systems": [
+        "linux"
+      ],
+      "reason": "Linux keeps capital and small letters apart, so no two files of the store are one there; the test runs on the Windows leg"
+    },
+    {
       "file": "repo/tests/toolkit-update-lock-held.test.cjs",
       "test": "a lock file another process is still removing is waited for, and the lock is taken",
       "systems": [

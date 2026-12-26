@@ -175,10 +175,10 @@ test('the dry run lists every open gate chat and launch never started, with its 
   wroteNothing(fx, dry, 'the dry run');
   // One card for both gates out of reach; none for what the records settle.
   const away = ask(dry, 'gates-elsewhere');
-  assert.equal(away.question, 'This computer cannot reach these gate chats: #503 G2 (claude-code on the computer desk-two), #504 G1 (claude-code on a computer no record names). Still running there?');
-  assert.match(away.options[1].then, /#503: `node "[^"]+" assign --issue 503 --role G2 --assignment <new id> --supersede --reason "lost at the takeover: the owner said <their words>" --repo-root "[^"]+" --controller --session desk-controller-2`, then start it here; #504: /);
+  assert.equal(away.question, 'This computer cannot reach these gate chats: #503 G2 (claude-code on the computer desk-two), #504 G1 (claude-code on a computer no record names). Carry them on here from GitHub? A yes gives up what never reached GitHub: #504 what it had not pushed, which no record shows.');
+  assert.match(away.options[0].then, /^after the claim, for each: #503: run `node "[^"]+" assign --issue 503 --role G2 --assignment g2-503-e2 --supersede --reason "its chat was lost at the takeover" --repo-root "[^"]+" --controller --session desk-controller-2`; then run `[^`]+ gate-session --issue 503 --assignment g2-503 --closed [^`]+`, which closes the old record; then start the new chat; #504: /);
   const text = fx.run(['takeover', '--session', NEW, '--surface', 'test harness', '--next', 'read the map'], { here: { id: HERE, home: null, environment: {} } }).result;
-  assert.match(text, /\nOpen gate chats the old controller leaves: 6\n- #501 G1 g1-501: ASSIGNED, assigned, never started\n- #502 G1 g1-502: ACTIVE, claude-code on this computer, last seen 2026-/);
+  assert.match(text, /\nOpen gate chats the old controller leaves: 6\n- #501 G1 g1-501: ASSIGNED, assigned, never started; no branch of its own is on record: [^\n]*\n- #502 G1 g1-502: ACTIVE, claude-code on this computer, last seen 2026-/);
 });
 
 test('a gate with no computer in its record is here when this computer recorded its launch', () => {
@@ -383,9 +383,10 @@ test('a gate whose return is in, or that waits on the owner, is read, not asked 
   assert.equal(done.error, null, done.error?.message);
   assert.ok(done.result.done_line.includes('; open gate chats: #501 g2-501 (its return is in), #502 g2-502 (its return is in), #503 g1-503 (waits on the owner); '), done.result.done_line);
   const [away, near, waiting] = done.result.owed;
-  for (const [line, issue] of [[away, 501], [near, 502], [waiting, 503]]) {
+  // The one that waits on the owner in a chat out of reach also says how their answer goes on.
+  for (const [line, issue, count] of [[away, 501, 1], [near, 502, 1], [waiting, 503, 4]]) {
     const commands = printed(line);
-    assert.deepEqual([commands.length, commands[0][0], commands[0][2]], [1, 'show', String(issue)], line);
+    assert.deepEqual([commands.length, commands[0][0], commands[0][2]], [count, 'show', String(issue)], line);
     const shown = fx.run(commands[0]);
     assert.equal(shown.error, null, shown.error?.message);
   }
@@ -396,7 +397,8 @@ test('a gate whose return is in, or that waits on the owner, is read, not asked 
 test('marking a gate seen is left out of the owed line while an older Toolkit copy would refuse the record', () => {
   const fx = world({ 501: gate('g1-501', 'G1', { host: 'claude-code', session: LOCAL(1), computer: { id: HERE }, active: true }) });
   const [line] = fx.takeover([], { deps: placed }).result.owed;
-  assert.ok(line.endsWith("it detaches itself from the old controller's chat"), line);
+  assert.match(line, /it detaches itself from the old controller's chat; if it cannot be opened or does not answer, it is lost: run /);
+  assert.doesNotMatch(line, /--seen/);
 });
 
 test('a live gate with no open launch record is listed: asked about, or started again where its chat was closed', () => {
@@ -411,12 +413,12 @@ test('a live gate with no open launch record is listed: asked about, or started 
   assert.equal(done.error, null, done.error?.message);
   assert.ok(done.result.done_line.includes('#502 g1-502 (its chat is closed)'), done.result.done_line);
   const line = done.result.owed.find(entry => entry.startsWith('#502 '));
-  const again = fx.run([...printed(line, { '<new id>': 'g1-502-b' })[0], '--json']);
+  const again = fx.run([...printed(line)[0], '--json']);
   assert.equal(again.error, null, again.error?.message);
-  assert.equal(fx.aside(() => fx.other().read('child', 502)).doc.gate.assignment.id, 'g1-502-b');
+  assert.equal(fx.aside(() => fx.other().read('child', 502)).doc.gate.assignment.id, 'g1-502-e2');
 });
 
-test('a chat kept for fix rounds that nothing here reaches is closed in the records on a no, not assigned again', () => {
+test('a chat kept for fix rounds that nothing here reaches is closed in the records on a yes, not assigned again', () => {
   const chat = { host: 'claude-code', session: LOCAL(1), computer: { id: AWAY }, active: true };
   const fx = world({ 501: gate('g1-501', 'G1', chat) });
   // Its review runs now, so the builder's chat is kept, not finished.
@@ -424,10 +426,10 @@ test('a chat kept for fix rounds that nothing here reaches is closed in the reco
   fx.wait(60);
   const dry = fx.dry([], { deps: placed });
   assert.deepEqual(plain(dry.result.work.gates).filter(entry => entry.assignment === 'g1-501').map(entry => [entry.kind, entry.route]), [['kept', 'ask']]);
-  const no = ask(dry, 'gates-elsewhere').options[1].then;
-  const [words] = printed(no);
+  const yes = ask(dry, 'gates-elsewhere').options[0].then;
+  const [words] = printed(yes);
   assert.deepEqual(words.slice(0, 6), ['gate-session', '--issue', '501', '--assignment', 'g1-501', '--closed']);
-  assert.doesNotMatch(no, / assign /);
+  assert.equal(words.includes('assign'), false);
   assert.equal(fx.takeover([], { deps: placed }).error, null);
   const closed = fx.run([...words, '--json']);
   assert.equal(closed.error, null, closed.error?.message);
@@ -496,7 +498,9 @@ test('the live-lane setting this computer already holds limits the starts a take
   assert.deepEqual([slots.lanes_free, slots.start], [2, [510, 511]]);
   const done = fx.takeover([], { deps: { settingsHome } });
   assert.equal(done.error, null, done.error?.message);
-  assert.match(done.result.done_line, /9 free \(2 live lanes free\): #510, #511 can start once every step of the takeover is settled/);
+  // The done line may be posted, so it says that lanes limit the starts and never how many the owner allows.
+  assert.match(done.result.done_line, /9 free \(fewer live lanes are free\): #510, #511 can start once every step of the takeover is settled/);
+  assert.doesNotMatch(done.result.done_line, /2 live|two lanes/);
 });
 
 test('gate-session --host records this computer and the owner\'s name for it, once every Toolkit copy reads the key', () => {

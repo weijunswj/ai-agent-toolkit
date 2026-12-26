@@ -367,7 +367,7 @@ class GovernanceProposals {
 function switchNote(binding) {
   if (!binding?.task_prs) return '';
   const items = [
-    ...Object.entries(binding.task_prs).map(([name, value]) => `\`task_prs.${name}\` to \`${value}\``),
+    ...Object.entries(binding.task_prs).map(([name, value]) => (Array.isArray(value) ? `\`task_prs.${name}\` to the always-ask list it holds` : `\`task_prs.${name}\` to \`${value}\``)),
     ...(binding.dependency_updates?.auto_merge ? [`\`dependency_updates.auto_merge\` to \`${binding.dependency_updates.auto_merge}\``] : []),
   ];
   const set = items.length > 1 ? `${items.slice(0, -1).join(', ')} and ${items[items.length - 1]}` : items[0];
@@ -618,21 +618,31 @@ class GitHubProposalTransport {
     return { branch, base, current };
   }
   publishSwitch(repository, mergedText, text, changes) {
-    const { branch, base, current } = this.#bindingBase(repository, mergedText);
     const words = switchWords(changes);
-    const head = `toolkit/switches-${words.replace(/[^a-z0-9]+/g, '-')}-${key(text + base.object.sha)}`;
+    const names = switchMembers(changes).map(([name]) => `\`${name}\``);
+    const changed = names.length > 1 ? `${names.slice(0, -1).join(', ')} and ${names[names.length - 1]}` : names[0] || '';
+    const meaning = switchMembers(changes).map(([name, value]) => SWITCH_MEANING[name]?.[value]).filter(Boolean).join('\n\n');
+    const retired = retiredDropped(mergedText, text);
+    return this.#publishBindingChange(repository, mergedText, text, { prefix: `switches-${words.replace(/[^a-z0-9]+/g, '-')}`, title: `Set ${words} for this repository`,
+      body: `This changes only ${changed} in \`${cache.BINDING_PATH}\`${retired ? `, and deletes ${retired}` : ''}. These are this repository's own switches, read the same way by every app and the Projects controller.\n\n${meaning}\n\nIt applies only after the owner merges it. After the merge, \`refresh governance\` reads it back on each computer.\n\n${require('./toolkit-governance-state.cjs').taskSwitchVersionLine()}` });
+  }
+  // One pull request that sets only this repository's always-ask list (toolkit-governance-ask-list.cjs); `words` are
+  // its entries', which the owner confirmed.
+  publishAskList(repository, mergedText, text, words) {
+    return this.#publishBindingChange(repository, mergedText, text, { prefix: 'always-ask', title: 'Set what always asks the owner here',
+      body: `This changes only \`task_prs.ask_owner\` in \`${cache.BINDING_PATH}\`: what always waits for the owner's OK here though task auto-merge is on.\n\n${words.map(entry => `- ${entry}`).join('\n')}\n\nOnce the owner merges it, a reviewed pull request that touches none of these, nor Toolkit's own always-ask paths, lands with no question at any tier, alone and in a merge train alike. One that changes this list always asks, judged by the list on the default branch. After the merge, \`refresh governance\` reads it back on each computer.\n\nUAT: NOT_REQUIRED (settings only; the merge check's own tests cover the list)` });
+  }
+  #publishBindingChange(repository, mergedText, text, { prefix, title, body }) {
+    const { branch, base, current } = this.#bindingBase(repository, mergedText);
+    const head = `toolkit/${prefix}-${key(text + base.object.sha)}`;
     const owner = repository.split('/')[0];
     const open = this.#api(`repos/${repository}/pulls?state=open&head=${encodeURIComponent(`${owner}:${head}`)}`);
     if (Array.isArray(open) && open[0]?.number) return { number: open[0].number, url: open[0].html_url, head: open[0].head?.sha || null };
     if (this.#optional(`repos/${repository}/git/ref/heads/${head}`)) fail('SWITCH_BRANCH_EXISTS');
     this.#api(`repos/${repository}/git/refs`, { ref: `refs/heads/${head}`, sha: base.object.sha });
-    const result = this.#api(`repos/${repository}/contents/${cache.BINDING_PATH}`, { message: `Set ${words} for this repository`, content: Buffer.from(text).toString('base64'), branch: head, sha: current.sha }, 'PUT');
+    const result = this.#api(`repos/${repository}/contents/${cache.BINDING_PATH}`, { message: title, content: Buffer.from(text).toString('base64'), branch: head, sha: current.sha }, 'PUT');
     if (!SHA.test(result.commit?.sha || '')) fail('PROPOSAL_COMMIT_INVALID');
-    const names = switchMembers(changes).map(([name]) => `\`${name}\``);
-    const changed = names.length > 1 ? `${names.slice(0, -1).join(', ')} and ${names[names.length - 1]}` : names[0] || '';
-    const meaning = switchMembers(changes).map(([name, value]) => SWITCH_MEANING[name]?.[value]).filter(Boolean).join('\n\n');
-    const retired = retiredDropped(mergedText, text);
-    const pr = this.#api(`repos/${repository}/pulls`, { title: `Set ${words} for this repository`, head, base: branch, body: `This changes only ${changed} in \`${cache.BINDING_PATH}\`${retired ? `, and deletes ${retired}` : ''}. These are this repository's own switches, read the same way by every app and the Projects controller.\n\n${meaning}\n\nIt applies only after the owner merges it. After the merge, \`refresh governance\` reads it back on each computer.\n\n${require('./toolkit-governance-state.cjs').taskSwitchVersionLine()}` });
+    const pr = this.#api(`repos/${repository}/pulls`, { title, head, base: branch, body });
     return { number: pr.number, url: pr.html_url, head: result.commit.sha };
   }
   // The open programme file update of this repository's own (publishProgrammeUpdate), or null:

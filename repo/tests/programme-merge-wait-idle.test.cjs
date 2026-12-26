@@ -30,14 +30,14 @@ const SETTINGS_PATH = 'state/acme/app/controller-settings.json';
 // queued after #6.
 // `finished`: live-gate tasks whose work is done (closed, DONE) with the gate left behind; `quiet`: live-gate
 // tasks whose session last checkpointed two days ago.
-function fixture({ live = 3, tier = 'RISKY', files = ['skills/example/scripts/a.cjs'], dependentGate = false, reviewed = false, finished = [], quiet = [] } = {}) {
+function fixture({ live = 3, tier = 'RISKY', files = ['skills/example/scripts/a.cjs'], dependentGate = false, reviewed = false, finished = [], quiet = [], asks = undefined, body = 'Change.\n\nRefs #6' } = {}) {
   const repository = 'acme/app';
   const github = new FakeGitHub({ repository, store: 'acme/state-store' });
   github.clock = START;
   const binding = state.validateBinding({
     schema: state.SCHEMA.bindingV2, repository, governance: 'enabled', parents: [{ issue: 421, record_prefix: 'INT-TK421-' }],
     store: { kind: 'github', repository: 'acme/state-store', branch: 'main', path: `state/${repository}/` }, required_checks: ['validate'],
-    task_prs: { auto_merge: 'after-gates' },
+    task_prs: { auto_merge: 'after-gates', ...(asks ? { ask_owner: asks } : {}) },
   });
   const numbers = [...Array.from({ length: live }, (_, i) => i + 1), ...(reviewed ? [7] : []), 6, 9, 10];
   const catalogue = numbers.map((issue, i) => ({ issue, class: 'COMMITTED', parent: 421, order: i + 1, ...(issue === 10 ? { after: [6] } : {}) }));
@@ -67,7 +67,7 @@ function fixture({ live = 3, tier = 'RISKY', files = ['skills/example/scripts/a.
     if (doc.gate.state === 'ACTIVE') store.writeJournal(outcome.issue, `${doc.gate.assignment.id}--${'1'.repeat(16)}.json`, checkpoint.newJournal({ repository, issue: outcome.issue, assignment: doc.gate.assignment.id, hash: '1'.repeat(16) }), {});
   }
   storeNow = START;
-  github.addPr(60, { head: sha('6'), contexts: GREEN, branch: 'toolkit/6-work', body: 'Change.\n\nRefs #6', files, createdAt: iso(START - 3600000) });
+  github.addPr(60, { head: sha('6'), contexts: GREEN, branch: 'toolkit/6-work', body, files, createdAt: iso(START - 3600000) });
   github.addComment(60, { body: `Toolkit-G2: PASS ${sha('6')} tier=${tier}\nRoute: host-verified opus-5.5/xhigh pin=owner-claude/opus\nLows: 0\nMediums: 0`, association: 'OWNER' });
   github.mainContexts = GREEN;
   const fx = { github, store, binding };
@@ -395,5 +395,43 @@ test('red-first (#1467): a failed G2 verdict read never draws Merge due silently
     const page = fx.github.issues.get(421).body;
     assert.match(page, /Merge or fix due: PR #90 \(its G2 verdict could not be read this time\)/);
     assert.doesNotMatch(page, /Merge due: PR #90/);
+  }
+});
+
+// Under an always-ask list the sweep asks the merge check's own rule (owner-ask.cjs). Red before: it said a reviewed
+// RISKY pull request waits for the owner, which the merge check lands, and nothing of one that touches an entry.
+test('under an always-ask list the sweep names a wait only where the merge check asks', () => {
+  const asks = [{ words: 'Who can sign in', paths: ['auth/**'] }];
+  const open = (options, code = 'MERGE_WAIT_IDLE') => { const fx = fixture({ live: 5, asks, ...options }); const report = fx.pass(); return [fx.open(code), fx.detail(report, 10) || '']; };
+  assert.deepEqual(open({}), [[], ''], 'RISKY, reviewed, nothing listed');
+  for (const [options, why] of [[{ files: ['auth/login.ts'], tier: 'NORMAL' }, /touches "Who can sign in" on the always-ask list \(auth\/login\.ts\)/],
+    [{ body: 'Change.\n\nAlways ask: Who can sign in\n\nRefs #6' }, /marks it "Always ask: Who can sign in"/], [{ files: ['.github/workflows/ci.yml'] }, /\.github\/workflows\/ci\.yml/],
+    [{ files: Array.from({ length: 101 }, (_, at) => `skills/example/scripts/${at}.cjs`) }, /changes more than the 100 files this read lists/]]) {
+    const [named, detail] = open(options);
+    assert.deepEqual(named, [10], String(why));
+    assert.match(detail, why);
+  }
+});
+
+// The train that lands is judged itself, as the merge check judges it. Red before: only its members were asked about, so a
+// word in the train's own description or review, or a failed review of the train, was left out of the sweep.
+test('under an always-ask list a train waits for its own words and a failed review of it, beside its members', () => {
+  const train = ({ words = '', said = null, files = ['src/a.js'] }) => {
+    const fx = fixture({ tier: 'NORMAL', files: ['src/a.js'], live: 5, asks: [{ words: 'Who can sign in', paths: ['auth/**'] }] });
+    fx.github.addPr(80, { head: sha('8'), contexts: GREEN, branch: 'toolkit-train/one', files,
+      body: `## Merge train\n\n| Member | Reviewed head | Tier | Review |\n|---|---|---|---|\n| #60 | \`${sha('6')}\` | NORMAL | x |\n\nTier: NORMAL\nUAT: NOT_REQUIRED (internal)\n${words}` });
+    if (said) fx.github.addComment(80, { body: said, association: 'OWNER' });
+    const report = fx.pass();
+    return [fx.open('MERGE_WAIT_IDLE'), fx.detail(report, 10) || ''];
+  };
+  const verdict = (result, head, more = '') => `Toolkit-G2: ${result} ${head} tier=NORMAL\nRoute: x\nLows: 0\nMediums: 0${more}`;
+  const word = '\nAlways ask: Who can sign in\n';
+  for (const [name, facts, why] of [['as built, with no review of its own', {}, null], ['reviewed itself', { said: verdict('PASS', sha('8')) }, null], ['reviewed at an earlier commit', { said: verdict('PASS', sha('5')) }, null],
+    ['more files than one read lists', { files: Array.from({ length: 101 }, (_, at) => `src/${at}.js`) }, null],
+    ['a word in its description', { words: word }, /marks it "Always ask: Who can sign in"/], ['a word in its review', { said: verdict('PASS', sha('8'), word) }, /marks it "Always ask: Who can sign in"/],
+    ['its review failed', { said: verdict('FAIL', sha('8')) }, /no review stands at its head: its newest review failed/], ['its review failed at an earlier commit', { said: verdict('FAIL', sha('5')) }, /its newest review failed/]]) {
+    const [named, detail] = train(facts);
+    assert.deepEqual(named, why ? [10] : [], `${name}: ${detail}`);
+    if (why) assert.match(detail, why, name);
   }
 });

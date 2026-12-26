@@ -603,6 +603,11 @@ test('every row that is not ON names its step, counted in the steps left, or say
     task: { auto_merge: 'after-gates', merge_train: 'on' }, requiredChecks: ['validate'], finish: { on: ['the no-force-push ruleset', 'the free dependency and security settings'], unavailable: [], held: [] }, drift: null,
     files: new Set(ALL), permissions: { checked: true, app: 'Claude Code', missing: 0, stale: 0 }, app: { variable: 'found', secret: 'found' }, appCommand: 'x', copies: null, stale: null, controller: { holder: 'ctl' },
     settings: { ...settingsOf(CONFORMANT_BRANCH), workflows: running(ALL) } };
+  // With auto-merge on the page offers the always-ask list, or says what is on it; with it off it says nothing of one.
+  for (const [task, wanted] of [[{ ask: null }, /No always-ask list yet\./], [{ ask: ['Who can sign in', 'Prices'] }, /Always asks you first: "Who can sign in" and "Prices"\./], [{ ask: ['Prices'], auto_merge: 'off' }, null], [{}, null]]) {
+    const shown = summary.renderSummary({ ...base, task: { ...base.task, ...task } });
+    if (wanted) assert.match(shown, wanted); else assert.doesNotMatch(shown, /[Aa]lways-ask|Always asks/);
+  }
   const SHAPES = [
     ['every part on', {}],
     ['this repository before its copies', { files: OLD_TOOLKIT }],

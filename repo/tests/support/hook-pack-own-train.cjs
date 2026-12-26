@@ -12,13 +12,16 @@
 // the pull request is one plain commit, and GitHub's default branch is at a commit this folder does not have.
 // With `rest` GitHub refuses GraphQL, as in a cloud session, and answers the same reads through REST. With
 // `issue` member #21 is an issue, not a pull request: GraphQL finds no pull request of that number, the open
-// ones do not list it, and REST gives its comments, as it does any issue's.
+// ones do not list it, and REST gives its comments, as it does any issue's. `verdict` is what #22's review says at its
+// head (PASS unless given), and `marked` a line in #21's own description.
 const VERSIONED = 'scripts/setup-fixture.json';
 const version = number => `{\n  "version": "${number}"\n}\n`;
 const KINDS = Object.freeze({
   normal: { risky: false, rows: ['NORMAL', 'NORMAL'] },
   unread: { risky: false, rows: ['NORMAL', 'NORMAL'], silent: true },
   risky: { risky: true, rows: ['NORMAL', 'RISKY'] },
+  marked: { risky: false, rows: ['NORMAL', 'NORMAL'], marked: 'Always ask: Who can sign in' },
+  failed: { risky: false, rows: ['NORMAL', 'NORMAL'], verdict: 'FAIL' },
   'row-lowered': { risky: true, rows: ['NORMAL', 'NORMAL'] },
   'row-dropped': { risky: true, rows: ['NORMAL'] },
   'table-dropped': { risky: true, rows: [] },
@@ -39,7 +42,7 @@ const LOGIN = 'fixture-owner';
 // Boards the members and gives GitHub's answers about the train. `git(args)` runs git in the fixture's
 // folder, `write(files)` writes files there and `branch` is the fixture's branch.
 function boardOwnTrain(kind, { repository, branch, git, write }) {
-  const { risky, rows, silent, byHand, alone, rest, issue, after = {} } = KINDS[kind];
+  const { risky, rows, silent, byHand, alone, rest, issue, verdict = 'PASS', marked = '', after = {} } = KINDS[kind];
   const commit = (files, message) => { write(files); git(['add', '-A']); git(['commit', '--quiet', '-m', message]); };
   const heads = (alone ? [] : [21, 22]).map(number => {
     git(['checkout', '--quiet', '-b', `member-${number}`, 'refs/remotes/origin/main']);
@@ -75,8 +78,11 @@ function boardOwnTrain(kind, { repository, branch, git, write }) {
   const pull = { number: 5, title: alone ? 'A change' : 'Merge train', body: [alone ? 'Refs only' : '## Merge train', '', ...table, '', 'Tier: NORMAL', 'UAT: NOT_REQUIRED (fixture)'].join('\n'), commits: 0,
     head: { sha: git(['rev-parse', 'HEAD']).trim() }, user: { login: LOGIN, type: 'User' } };
   const at = '2026-12-16T10:00:00Z';
-  const member = index => ({ number: 21 + index, comments: { pageInfo: { hasPreviousPage: false },
-    nodes: [{ body: `Toolkit-G2: PASS ${heads[index]} tier=NORMAL`, authorAssociation: 'OWNER', createdAt: at, updatedAt: at }] } });
+  const member = index => ({ number: 21 + index, title: `Change ${21 + index}`, body: `A change.\n\n${index === 0 ? marked : ''}\n\nUAT: NOT_REQUIRED (fixture)\n`, headRefName: `member-${21 + index}`, baseRefName: 'main',
+    headRepository: { nameWithOwner: repository }, author: { login: LOGIN, __typename: 'User' }, comments: { pageInfo: { hasPreviousPage: false },
+    nodes: [{ body: `Toolkit-G2: ${index === 1 ? verdict : 'PASS'} ${heads[index]} tier=NORMAL\nMediums: 0\nLows: 0`, author: { login: LOGIN, __typename: 'User' }, authorAssociation: 'OWNER', createdAt: at, updatedAt: at }] } });
+  // The train itself, which nobody reviewed: an always-ask list is asked of it too.
+  const itself = { number: 5, title: pull.title, body: pull.body, headRefName: branch, baseRefName: 'main', headRepository: { nameWithOwner: repository }, author: { login: LOGIN, __typename: 'User' }, comments: { pageInfo: { hasPreviousPage: false }, nodes: [] } };
   const open = [{ number: 5, headRefOid: pull.head.sha }, ...heads.map((headRefOid, index) => ({ number: 21 + index, headRefOid })).filter(({ number }) => !(issue && number === 21))];
   const answers = { [`repos/${repository}/pulls/5`]: pull, [`repos/${repository}/commits?per_page=1`]: [{ sha: main }] };
   if (rest || issue) {
@@ -86,7 +92,7 @@ function boardOwnTrain(kind, { repository, branch, git, write }) {
       ...Object.fromEntries(heads.map((head, index) => [`repos/${repository}/issues/${21 + index}/comments?per_page=100&page=1`, member(index).comments.nodes.map(node => ({ body: node.body, author_association: node.authorAssociation, created_at: node.createdAt, updated_at: node.updatedAt }))])) };
   }
   return { ...answers,
-    ...(silent ? {} : { graphql: { data: { repository: { defaultBranchRef: { target: { oid: main } }, pullRequests: { pageInfo: { hasNextPage: false, endCursor: null }, nodes: open }, ...(alone ? {} : { p21: member(0), p22: member(1) }) } } } }) };
+    ...(silent ? {} : { graphql: { data: { repository: { defaultBranchRef: { target: { oid: main } }, pullRequests: { pageInfo: { hasNextPage: false, endCursor: null }, nodes: open }, ...(alone ? {} : { p5: itself, p21: member(0), p22: member(1) }) } } } }) };
 }
 
 // GitHub's answers about the account and the default branch, which the merge hold asks before any merge on the

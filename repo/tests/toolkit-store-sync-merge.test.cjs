@@ -52,6 +52,11 @@ test('BREAKS: sync cancels a half-done merge only when nobody\'s work is in it, 
     ['clash', 'a conflict solved and staged', () => stage(w, 'archives/both.md', 'one\nSOLVED\nthree\n'), 'archives/both.md'],
     ['clash', 'a conflict solved and not staged', () => w.write('archives/both.md', 'one\nSOLVED\nthree\n'), 'archives/both.md'],
     ['clash', 'a conflict half solved', () => w.write('archives/both.md', read(w, 'archives/both.md').replace('OURS', 'OURS, and more')), 'archives/both.md'],
+    ['clash', 'a note on the marker line of our side', () => w.write('archives/both.md', read(w, 'archives/both.md').replace(/^<{7} .*$/m, '$& NOTE: keep theirs')), 'archives/both.md'],
+    ['clash', 'a note on the marker line of their side', () => w.write('archives/both.md', read(w, 'archives/both.md').replace(/^>{7} .*$/m, '$& NOTE: keep theirs')), 'archives/both.md'],
+    ['clash', 'one word in place of their name', () => w.write('archives/both.md', read(w, 'archives/both.md').replace(/^>{7} .*$/m, '>>>>>>> keep-theirs')), 'archives/both.md'],
+    ['clash', 'the name of another commit in place of theirs', () => w.write('archives/both.md', read(w, 'archives/both.md').replace(/^>{7} .*$/m, '>>>>>>> HEAD')), 'archives/both.md'],
+    ['clash', 'a line under the last marker', () => w.write('archives/both.md', read(w, 'archives/both.md') + 'NOTE\n'), 'archives/both.md'],
     ['clash', 'a file one side deleted, changed since', () => w.write('archives/gone.md', 'mended\n'), 'archives/gone.md'],
   ];
   for (const [branch, label, write, file] of held) {
@@ -78,6 +83,19 @@ test('BREAKS: sync cancels a half-done merge only when nobody\'s work is in it, 
   assert.match(old.result.next, /2\.38 or newer, then run sync again\.$/);
   w.hooks.onCall = null;
   assert.ok(merging(w));
+  // A merge of a branch by its name, which has moved on since, is still only the merge.
+  for (const style of ['merge', 'diff3']) {
+    fresh(w);
+    commitIn(w.dir, 'archives/both.md', 'one\nOURS\nthree\n', 'ours');
+    git(w.dir, 'fetch', '--quiet', 'origin', '+refs/heads/clash:refs/remotes/origin/clash');
+    fs.writeFileSync(path.join(w.home, '.gitconfig'), '[merge]\n\tconflictStyle = ' + style + '\n');
+    spawnSync('git', ['-C', w.dir, '-c', 'merge.conflictStyle=' + style, 'merge', '--quiet', 'origin/clash']);
+    assert.match(read(w, 'archives/both.md'), /^>{7} origin\/clash$/m, style);
+    git(w.other, 'checkout', '--quiet', 'clash'); commitIn(w.other, 'archives/on.md', style + '\n', 'on'); git(w.other, 'push', '--quiet', 'origin', 'clash'); git(w.other, 'checkout', '--quiet', 'main');
+    git(w.dir, 'fetch', '--quiet', 'origin', '+refs/heads/clash:refs/remotes/origin/clash');
+    assert.equal(done(w.act(['sync']), style).cancelled_merge, true, style);
+    fs.rmSync(path.join(w.home, '.gitconfig'));
+  }
   // A merge with nothing else in it goes, whatever is only beside it, and so does one with its conflicts untouched.
   for (const branch of ['clean', 'clash']) {
     open(branch);

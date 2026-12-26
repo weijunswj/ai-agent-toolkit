@@ -184,6 +184,15 @@ test('row 326: a fact that was not read, or is not so, is never written as one',
   for (const version of ['3.350.2', '3.349.9', '2.999.9']) assert.match(itemWith({ pull: ALONE, head: at(version) }), /^\*\*PR 43, titled "Keep steps whole":\*\*/, `${version}: it changes none`);
 });
 
+test('a merge under an always-ask list has a place for why it asks; every other keeps the layout as it is', () => {
+  const holding = programme => ({ pull: { ...ALONE, baseRef: { target: { ...at('3.350.2'), programme } } } });
+  const programme = text => holding({ object: { text } });
+  assert.match(itemWith(programme('{"task_prs":{"ask_owner":[]}}')), /\*\*Why you are asked:\*\* \[fill in: each reason the merge check gives, in its words\]/);
+  // The merge check asks for each of these too (owner-ask.cjs AskList.read): a list nobody can read.
+  for (const text of ['{"task_prs":{"Ask-Owner":[]}}', '{"task_prs":{"ask\\u005fowner":[]}}', '{"task_prs":{"ask_owner":[', '[{"ask_owner":[]}]', null]) assert.match(itemWith(programme(text)), /\*\*Why you are asked:\*\*/, String(text));
+  for (const none of [programme('{"task_prs":{"auto_merge":"after-gates"}}'), programme('{"labels":["task-owner"]}'), programme('{"task_prs":'), holding(null)]) assert.equal(itemWith(none), itemWith({ pull: ALONE }));
+});
+
 test('row 326: how to approve it fits the app', () => {
   const print = require(path.join(ROOT, 'repo/scripts/toolkit-needs-you-merge-print.cjs'));
   const how = environment => itemWith({ pull: ALONE }, { approve: environment ? wordedIn(environment) : undefined, here: true }).split('\n')[0].replace(/^.*?:\*\* /, '');

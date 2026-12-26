@@ -37,7 +37,7 @@
 const crypto = require('node:crypto');
 const path = require('node:path');
 const { spawnSync } = require('node:child_process');
-const { eligibilityOf, uatVerdict } = require(path.join(__dirname, 'toolkit-auto-merge-eligible.cjs'));
+const { askOf, eligibilityOf, uatVerdict } = require(path.join(__dirname, 'toolkit-auto-merge-eligible.cjs'));
 const requiredChecks = require(path.join(__dirname, '..', '..', 'skills', 'github-program-reconciler', 'scripts', 'required-checks.cjs'));
 
 const SHA = /^[0-9a-f]{40}$/;
@@ -121,7 +121,8 @@ function check({ repository, number, head, expectedBodySha = null }, { github = 
   const read = requiredChecks.evaluate({ head, rollupOid: head, contexts: contexts.contexts, complete: contexts.complete, required: names, producers: bound.producers });
   reasons.push(...checkReasons(read));
   const checks = { state: read.state, required: names, failing: read.failing, pending: read.pending, missing: read.missing, unknown: read.unknown };
-  return { ready: reasons.length === 0, head, body_sha: sha, uat: uat.state, merge_rules: !merge.eligible, checks, reasons };
+  // Under an always-ask list, what of it this pull request touches; the merge check adds what a train's members bring.
+  return { ready: reasons.length === 0, head, body_sha: sha, uat: uat.state, merge_rules: !merge.eligible, ...(merge.ask ? { asked: askOf(merge, body).lines } : {}), checks, reasons };
 }
 
 function main(argv, { stdout = process.stdout, stderr = process.stderr, ...deps } = {}) {
@@ -146,6 +147,7 @@ function main(argv, { stdout = process.stdout, stderr = process.stderr, ...deps 
       ? `Ready to merge on the tap: head ${head} and the body are unchanged since the card, and ${green}.\n`
       : `Ready for the merge card: Merge ${repository}#${number} at ${head}? ${green[0].toUpperCase()}${green.slice(1)} and the UAT line is ${result.uat}.\n`
         + `Body sha256 ${result.body_sha}. From the card until it lands, edit nothing on this pull request (body, title or branch); just before merging on the tap, run this check again with --body-sha ${result.body_sha}.\n`);
+    if (result.asked?.length) stdout.write(`Why you are asked: ${result.asked.join('; ')}.\n`);
   } else stdout.write(`Not ready for ${expectedBodySha ? 'the merge' : 'the merge card'}:\n${result.reasons.map(reason => `- ${reason}`).join('\n')}\n`);
   return result.ready ? 0 : 1;
 }

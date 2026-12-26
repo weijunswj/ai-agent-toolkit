@@ -15,7 +15,17 @@
 // Where a repository keeps its version; the first one there counts.
 const VERSION_FILES = Object.freeze(['repo/contracts/toolkit-local-bridge/version.json', 'package.json']);
 const TIERS = 'RISKY|NORMAL|LIGHT';
-const SECTIONS = Object.freeze(['What it does', 'What lands', 'Checks', 'Known gaps', 'Undo', 'Your testing']);
+const WHY = 'Why you are asked';
+// Whether a programme file, as GitHub gives it, holds an always-ask list, or one nobody can read: the merge check asks
+// then too (owner-ask.cjs AskList.read, which this file does not load).
+function holdsList(file) {
+  if (!file) return false;
+  if (typeof file.text !== 'string') return true;
+  const text = file.text.replace(/^\uFEFF/, '');
+  try { JSON.parse(text); } catch { return /(?<![a-z])(?:always[\s_-]*)?ask[\s_-]*(?:the[\s_-]*)?owner/i.test(text.replace(/\\u([0-9a-f]{4})/gi, (whole, code) => String.fromCharCode(parseInt(code, 16)))); }
+  return [...text.matchAll(/"((?:[^"\\]|\\.)*)"(\s*:)?/g)].some(([, name, colon]) => colon && /^(?:always)?ask(?:the)?owners?(?:list)?$/.test(JSON.parse(`"${name}"`).normalize('NFKC').toLowerCase().replace(/[^a-z]/g, '')));
+}
+const SECTIONS = Object.freeze(['What it does', WHY, 'What lands', 'Checks', 'Known gaps', 'Undo', 'Your testing']);
 
 const blank = what => `[fill in: ${what}]`;
 const BLANK = /\[fill in: ([^\]]+)\]/gi;
@@ -37,7 +47,7 @@ const quoted = text => (text ? `"${text.replace(/[\p{Quotation_Mark}\u02ba\u02ee
 // ---- what GitHub says ----
 
 const FACTS = `query($owner: String!, $name: String!, $pr: Int!, $head: GitObjectID!) { repository(owner: $owner, name: $name) {
-  pullRequest(number: $pr) { title body headRefOid baseRefName baseRef { target { ... on Commit { ${VERSION_FILES.map((file, at) => `v${at}: file(path: "${file}") { object { ... on Blob { text } } }`).join(' ')} } } } }
+  pullRequest(number: $pr) { title body headRefOid baseRefName baseRef { target { ... on Commit { programme: file(path: ".github/toolkit-programme.json") { object { ... on Blob { text } } } ${VERSION_FILES.map((file, at) => `v${at}: file(path: "${file}") { object { ... on Blob { text } } }`).join(' ')} } } } }
   object(oid: $head) { ... on Commit { message ${VERSION_FILES.map((file, at) => `v${at}: file(path: "${file}") { object { ... on Blob { text } } }`).join(' ')}
     statusCheckRollup { contexts(first: 100) { totalCount nodes { __typename ... on CheckRun { name status conclusion startedAt completedAt checkSuite { workflowRun { databaseId event workflow { databaseId name } } } } ... on StatusContext { context state } } } } } }
 } }`;
@@ -122,6 +132,8 @@ function factsOf({ repository, pr, sha }, skipsChecks, query) {
     moved: pull.headRefOid && pull.headRefOid !== sha ? pull.headRefOid : null,
     version: version && before ? { now: version, changed: isLater(version, before) } : null,
     tier: new RegExp(String.raw`^\W*Tier:\W*(${TIERS})\b`, 'm').exec(body)?.[1] ?? null,
+    // The base branch's programme file holds an always-ask list, so the item says which entry this touches.
+    listed: holdsList(pull.baseRef?.target?.programme?.object),
     // Every line on testing has to say so.
     untested: /^UAT:/m.test(body) && [...body.matchAll(/^UAT:(.*)$/gm)].every(([, says]) => /^\s*NOT_REQUIRED\b/.test(says)),
     checks: checksOf(found.object?.statusCheckRollup),
@@ -152,13 +164,14 @@ function layout(merge, { facts = {}, approve = ({ typed }) => `${typed}.`, here 
       : `${checks.passed} of ${checks.all} passed${[['neutral', 'neutral'], ['skipped', 'skipped'], ['waiting', 'still running']].map(([key, said]) => (checks[key] ? `, ${checks[key]} ${said}` : '')).join('')}${checks.failed.length ? `, failed: ${checks.failed.join(', ')}` : ''}`;
   const says = {
     'What it does': blank('what is different for you, before and after, in plain words'),
+    [WHY]: blank('each reason the merge check gives, in its words'),
     'What lands': `${lands} ${blank('what updates on your computers, and what you must do for it')}`,
     Checks: `${ran} on ${sha}.${moved ? ` ${blank(`the head on GitHub is ${moved} now, so read this merge again`)}` : ''}`,
     'Known gaps': blank('each gap and where it is tracked, or none'),
     Undo: `Revert the merge commit of PR ${pr}.`,
     'Your testing': facts.untested ? 'None.' : blank('what you test and when, or none'),
   };
-  return [`**PR ${pr}${facts.title ? `, titled ${facts.title}` : `: ${blank('its plain name')}`}${release}:** ${approve({ typed: typeIt(typedLine(merge, here)), merge })}`, ...SECTIONS.map(name => `   - **${name}:** ${says[name]}`)].join('\n');
+  return [`**PR ${pr}${facts.title ? `, titled ${facts.title}` : `: ${blank('its plain name')}`}${release}:** ${approve({ typed: typeIt(typedLine(merge, here)), merge })}`, ...SECTIONS.filter(name => name !== WHY || facts.listed).map(name => `   - **${name}:** ${says[name]}`)].join('\n');
 }
 
 // ---- reading it back ----
@@ -181,10 +194,10 @@ const CHECKED = new RegExp(String.raw`(?<![\p{L}\p{N}])Checks: .*?(?=\s(?:-\s)?(
 const written = step => (isMerge({ step }) ? step.replace(CHECKED, ' ') : step).replace(BLANK, ' ');
 // What of a step in this layout may ask the owner for more than the merge: how to approve it, its gaps and their testing.
 // The rest tells of the merge.
-const TOLD = new RegExp(String.raw`(?<![\p{L}\p{N}])(?:What it does|What lands|Checks|Undo): .*?(?=\s(?:-\s)?(?:${SECTIONS.join('|')}): |$)`, 'gu');
+const TOLD = new RegExp(String.raw`(?<![\p{L}\p{N}])(?:What it does|Why you are asked|What lands|Checks|Undo): .*?(?=\s(?:-\s)?(?:${SECTIONS.join('|')}): |$)`, 'gu');
 const asksIn = step => step.replace(TOLD, ' ');
 
 // What the merge hold adds where it asks for a typed line, for an app that gives it no sign that the owner is away.
 const HOW_IT_WAITS = `Where the user is away and it waits on a **Needs you:** list, it goes there as one item, as node "${__dirname.replace(/\\/g, '/')}/toolkit-needs-you-merge-print.cjs" <pr> --repo <owner/name> prints it.`;
 
-module.exports = Object.freeze({ HOW_IT_WAITS, SECTIONS, approves, asksIn, blanksIn, factsOf, headIn, isMerge, isShorter, layout, plainLine, written });
+module.exports = Object.freeze({ HOW_IT_WAITS, SECTIONS, approves, asksIn, blanksIn, factsOf, holdsList, headIn, isMerge, isShorter, layout, plainLine, written });

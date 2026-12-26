@@ -1,0 +1,216 @@
+'use strict';
+
+// The facts behind "does this landing ask the owner?" in a repository with an always-ask list. The rule itself is
+// skills/github-program-reconciler/scripts/owner-ask.cjs and nothing here decides anything: GitFacts reads a pull
+// request's own changes from the local commits, and PullAsk gathers what the rule needs of one pull request, alone
+// or boarded on a train: the listed files it changes, the always-ask paths among them, the `Always ask:` words in
+// its description and its review verdicts, and whether a review stands at the head that lands.
+//
+// The review is read by the merge train finder's own reader (toolkit-merge-train-finder.cjs standingProblem), so a
+// pull request `find` calls ready is one the merge hold finds reviewed. Each caller gives it (`reviews`), since the
+// finder reaches the merge check itself; with none given the review counts as not read. The failure it prevents:
+// under a list no tier asks by itself, so RISKY work with no review, a failed one, or commits added after it would
+// land unseen.
+//
+// Whatever cannot be read throws Unread with the reason in words, and the merge then asks. A read is never started
+// without time to finish, and one that ran out of time says so and never blames GitHub.
+
+const { spawnSync } = require('node:child_process');
+
+const riskTier = require('./toolkit-risk-tier.cjs');
+const { askedWords, failedLast, several, shown, verdictWords } = require('../../skills/github-program-reconciler/scripts/owner-ask.cjs');
+
+const SHA = /^[0-9a-f]{40}$/;
+const TIERS_FILE = '.github/toolkit-risk-tiers.json';
+// A read with less than this left of the hook call does not start (the merge hold's own floor).
+const READ_FLOOR_MS = 1000;
+const OUT_OF_TIME = 'Toolkit ran out of its own time before reading all of it';
+
+// What could not be read; the message is said to the agent as it is.
+class Unread extends Error {}
+
+// Gives the milliseconds one more read may take before `deadline` (performance.now), undefined for no limit, or
+// throws Unread.
+const timeLeft = deadline => () => {
+  const left = deadline - globalThis.performance.now();
+  if (left < READ_FLOOR_MS) throw new Unread(OUT_OF_TIME);
+  return left === Infinity ? undefined : Math.ceil(left);
+};
+
+// What git here says of the commits that land: the train check's own reader, kept here so the check of a lone pull request
+// uses the same one. Toolkit's other git helpers do not fit: they have no time limit, or (the push check's) one that is
+// told in words about a push. `deadline` is the call's performance.now() end; `run` starts git, and
+// `listedAt` is the eligibility check's reader of the listed files between two commits (toolkit-auto-merge-eligible.cjs).
+class GitFacts {
+  #cwd; #left; #run; #deadline; #listedAt;
+
+  constructor({ cwd, deadline = Infinity, run = spawnSync, listedAt = null }) {
+    this.#cwd = cwd;
+    this.#listedAt = listedAt;
+    this.#deadline = deadline;
+    this.#left = timeLeft(deadline);
+    this.#run = run;
+  }
+
+  spawn(args) {
+    return this.#run('git', ['--no-replace-objects', ...args], { cwd: this.#cwd, encoding: 'utf8', windowsHide: true, maxBuffer: 64 * 1024 * 1024, timeout: this.#left() });
+  }
+
+  git(args) {
+    const run = this.spawn(args);
+    if (run.error?.code === 'ETIMEDOUT') throw new Unread(OUT_OF_TIME);
+    if (run.error || run.status !== 0) throw new Unread(`git could not read its commits here (${args[0]})`);
+    return run.stdout;
+  }
+
+  // Whether this folder has the commit; git gives no line for one it lacks.
+  isHere(commit) { return this.git(['rev-list', '--ignore-missing', '--max-count=1', commit]).trim() === commit; }
+
+  mergeBases(one, other) { return this.git(['merge-base', '--all', one, other]).split('\n').filter(Boolean); }
+
+  // The paths a pull request changes since it left the default branch, a rename as both of its names, and the commit
+  // (or tree) they are counted from: { from, files }. Where the two parted at two commits (each merged the other's
+  // work), its own change is counted from git's merge of those two, as git itself counts it when it lands, and a path
+  // they conflict on is its own.
+  changes(base, head) {
+    const bases = this.mergeBases(base, head);
+    if (bases.length > 2) throw new Unread(`commit ${head.slice(0, 7)} and the default branch parted at ${bases.length} commits`);
+    const [from, ...conflicts] = bases.length === 1 ? bases : this.#mergedTree(bases);
+    return { from, files: [...new Set([...this.git(['diff-tree', '-r', '-z', '--no-renames', '--name-only', from, head]).split('\0').filter(Boolean), ...conflicts])] };
+  }
+
+  // Git's own merge of two commits, touching no work tree: [its tree, each path they conflict on]. Git ends
+  // with 1 on a conflict, the tree then holding the marked text.
+  #mergedTree(commits) {
+    const run = this.spawn(['merge-tree', '--write-tree', '-z', '--name-only', '--no-messages', ...commits]);
+    if (run.error?.code === 'ETIMEDOUT') throw new Unread(OUT_OF_TIME);
+    const found = String(run.stdout || '').split('\0').filter(Boolean);
+    if (run.error || (run.status !== 0 && run.status !== 1) || !SHA.test(found[0] || '')) throw new Unread('git could not read its commits here (merge-tree)');
+    return found;
+  }
+
+  // A file's text at a commit, or null where the commit has no such file.
+  text(commit, file) {
+    if (!this.git(['ls-tree', '--full-tree', '--name-only', '-z', commit, '--', file])) return null;
+    return this.git(['cat-file', 'blob', `${commit}:${file}`]);
+  }
+
+  // The repository's risk-tier list at a commit, or the built-in one where that commit has none.
+  tierList(commit) {
+    const text = this.text(commit, TIERS_FILE);
+    if (text === null) return riskTier.DEFAULT_CONFIG;
+    try { return riskTier.parseConfig(text, TIERS_FILE); } catch { throw new Unread(`the repository's risk-tier list (${TIERS_FILE}) is not readable`); }
+  }
+
+  // The listed files among `files`, as [{ entry, path }], one where only version stamps changed left out as the
+  // eligibility check leaves it out (its listedAt).
+  listed(list, { from, files }, head) {
+    const covered = files.filter(file => list.covering(file).length);
+    if (!covered.length) return [];
+    this.#left();
+    try { return this.#listedAt(this.#cwd, { from, head, files: covered, list, deadline: this.#deadline }); } catch {
+      this.#left();
+      throw new Unread('git could not read its commits here (cat-file)');
+    }
+  }
+}
+
+// Gathers what the rule needs of one pull request. `list` is the repository's AskList, `account` a function giving
+// the signed-in account (own-account.cjs): as in `find`, only its own verdicts stand as a review, while a word in any
+// writer's counts. `git` is a GitFacts, `transport` a function giving the call's GitHub transport and `always` the
+// always-ask paths the whole landing changes ([{ path, why }], the eligibility check's reasons). `facts`, where given,
+// answers what a moved head needs in place of GitHub (the train tool's --live file: carries, resolution, issueBody).
+// `reviews` is a function giving the merge train finder's readers of a review (verdictFor, standingProblem,
+// carryReader, taskPageText), and `memberTier` the train check's tier rule.
+class PullAsk {
+  #repository; #list; #account; #git; #transport; #left; #always; #facts; #reviews; #memberTier;
+
+  constructor({ repository, list, account, git, transport, facts = null, deadline = Infinity, always = [], reviews = null, memberTier }) {
+    this.#repository = repository;
+    this.#list = list;
+    this.#account = account;
+    this.#git = git;
+    this.#transport = transport;
+    this.#left = timeLeft(deadline);
+    this.#always = always;
+    this.#facts = facts;
+    this.#reviews = reviews;
+    this.#memberTier = memberTier;
+  }
+
+  get list() { return this.#list; }
+
+  // One entry of OwnerAsk.judge's `pulls`. `pull` is GitHub's REST pull request, `head` the commit that lands (where a
+  // member boarded), `changes` its own (GitFacts.changes), `comments` those on it, `lists` the risk-tier lists that
+  // apply and `stated` the tier a train's table gives it (or null). A member's always-ask paths are named under it;
+  // a lone pull request's are the landing's own. `raised` is an approved min_toolkit raise, which needs no review. `train`
+  // is given for a train's own pull request, `changes` then being only what it holds outside its members.
+  of({ member = null, pull, head, base, changes, comments, lists, stated = null, raised = false, train = false }) {
+    const paths = new Set(changes.files);
+    const review = raised ? null : this.#reviewProblem({ pull, head, base, files: changes.files, comments, lists, stated, train });
+    return {
+      member,
+      hits: member === null ? [] : this.#git.listed(this.#list, changes, head),
+      always: member === null ? [] : this.#always.filter(({ path }) => paths.has(path)),
+      words: [...askedWords(pull.body), ...verdictWords(comments)],
+      review: review && { why: review, first: 'get the review it needs, then run this merge again' },
+    };
+  }
+
+  // Why no review stands at `head`, or null: a PASS there, one carried to it, or a scripted carry stands. A LIGHT
+  // change that no verdict or train table calls more needs none, though a failed one there still counts. Nor does a
+  // train that holds nothing of its own beside its members, unless the newest review of it failed.
+  #reviewProblem({ pull, head, base, files, comments, lists, stated, train }) {
+    if (!this.#reviews) throw new Unread('Toolkit was not given its reader of reviews here');
+    const { standingProblem, verdictFor } = this.#reviews();
+    const account = this.#account();
+    // Only the signed-in account's reviews stand, so with no account read nobody can say that none does.
+    if (!account.known) throw new Unread(`Toolkit could not read which GitHub account is signed in here: ${account.reason}`);
+    const own = account.ownComments(comments);
+    const verdict = verdictFor(own, head);
+    const light = riskTier.classify(files.map(path => ({ path })), lists).tier === 'LIGHT';
+    if (light && (train ? !failedLast(own, verdict) : !verdict && ['LIGHT', null].includes(this.#memberTier({ files, comments, head, lists, stated })))) return null;
+    const reads = this.#reads(base);
+    const problem = standingProblem({ ...pull, head: { ...pull.head, sha: head } }, reads, own, files, lists);
+    if (problem) reads.finished();
+    return problem && train && !light ? `${problem}, and it changes ${several(files.map(shown))} outside its members` : problem;
+  }
+
+  // The finder's reader of what a moved head or a scripted carry needs, over this call's git and GitHub. `finished`
+  // throws where a read behind the answer failed, so the merge is told that and not that the review does not count.
+  #reads(base) {
+    const git = {
+      repository: this.#repository,
+      mergeBase: (branch, head) => {
+        const bases = this.#git.mergeBases(base, head);
+        if (bases.length !== 1) throw new Unread(`commit ${head.slice(0, 7)} and the default branch parted at ${bases.length} commits`);
+        return bases[0];
+      },
+      text: (commit, file) => this.#git.text(commit, file),
+    };
+    if (this.#facts) return { ...git, carries: (from, to) => this.#facts.carries(from, to), resolution: (from, to) => this.#facts.resolution(from, to), issueBody: number => this.#facts.issueBody(number), finished: () => {} };
+    let failed = null;
+    const request = (_method, endpoint) => {
+      const unanswered = new Unread('GitHub did not answer the read of what changed since its last review');
+      try {
+        const timeoutMs = this.#left();
+        let response;
+        try { response = this.#transport().request('GET', endpoint, undefined, { timeoutMs }); } catch { this.#left(); throw unanswered; }
+        if (response?.status !== 200 && response?.status !== 404) failed ??= unanswered;
+        return response;
+      } catch (error) { failed ??= error; throw error; }
+    };
+    const { carryReader, taskPageText } = this.#reviews();
+    const carries = carryReader({ repository: this.#repository, transport: { request } });
+    return {
+      ...git,
+      carries, resolution: (from, to) => carries.resolution(from, to),
+      issueBody: number => {
+        try { const response = request('GET', `repos/${this.#repository}/issues/${number}`); return response.status === 200 ? taskPageText(response.json) : null; } catch { return null; }
+      },
+      finished: () => { if (failed) throw failed; },
+    };
+  }
+}
+
+module.exports = Object.freeze({ GitFacts, OUT_OF_TIME, PullAsk, READ_FLOOR_MS, Unread, timeLeft });

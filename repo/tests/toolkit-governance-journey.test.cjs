@@ -127,7 +127,7 @@ test('each card shows "Step N of 7", one short line, its question in the owner\'
   // either way is one short line above the question.
   assert.deepEqual(journey.cardLines(STEP['auto-merge'], facts), [
     '**Step 3 of 7: Auto-merge**',
-    'Setup, hooks and CI changes always wait for you.',
+    'Setup, hooks and CI changes always wait for you, and once setup is done you can name more that should.',
     '1. **Question: Turn on auto-merge for task pull requests, merge trains and Dependabot?**\n'
       + '   - **A. Yes (recommended):** a reviewed task pull request with green checks lands on its own in a merge train, a patch or minor Dependabot update merges once its checks pass, and you get a notice after.\n'
       + '   - **B. No:** each one waits for your approval.',
