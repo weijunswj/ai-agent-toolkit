@@ -18,6 +18,7 @@ const once = (verb, nth = 1) => { let seen = 0; return called => (called === ver
 const first = (verb, act) => { let done = false; return (called) => { if (called === verb && !done) { done = true; act(); } }; };
 const lines = text => text.split(/\r?\n/).filter(Boolean);
 const worktrees = () => lines(git(repository().repo, ['worktree', 'list', '--porcelain'])).filter(line => line.startsWith('worktree ')).map(line => line.slice(9));
+const folders = () => fs.readdirSync(repository().root).filter(name => name.startsWith('shard-timings-wt-'));
 const branches = () => lines(git(repository().repo, ['for-each-ref', '--format=%(refname:short) %(objectname)', `refs/heads/${PREFIX}*`]));
 const commitIn = (tree, message) => { git(tree, ['commit', '--quiet', '--allow-empty', '-m', message]); return git(tree, ['rev-parse', 'HEAD']); };
 // A git hook of this computer that refuses, for the first run.
@@ -27,12 +28,12 @@ const hook = (name) => ({
 });
 
 let cases = 0;
-// What two runs did: their exit codes, the pull requests now open, this run's branches on this computer, how many
-// temporary worktrees stay, and all that was said.
+// What two runs did: their exit codes, the pull requests now open, this run's branches on this computer, the
+// temporary worktrees and their folders that stay, and all that was said.
 function twoRuns({ pulls = [], fail, on, before = () => {}, between = () => {} }) {
   const headSha = (0xdef0000 + (cases += 1)).toString(16).padEnd(40, '0');
   const name = `${PREFIX}${headSha.slice(0, 7)}`;
-  const had = { worktrees: worktrees(), branches: branches() };
+  const had = { worktrees: worktrees(), branches: branches(), folders: folders() };
   const made = {};
   before(name, made);
   const newTree = () => worktrees().find(tree => !had.worktrees.includes(tree) && path.basename(path.dirname(tree)).startsWith('shard-timings-wt-'));
@@ -45,6 +46,7 @@ function twoRuns({ pulls = [], fail, on, before = () => {}, between = () => {} }
     open: github.openTimings().map(pull => pull.headRefName.replace(name, 'RUN')).join(', '),
     branches: branches().filter(line => !had.branches.includes(line)).map(line => line.replace(name, 'RUN')),
     left: worktrees().filter(tree => !had.worktrees.includes(tree)),
+    folders: folders().filter(name => !had.folders.includes(name)),
     said: runs.map(one => one.said + one.errors).join('--\n'),
     made,
   };
@@ -59,7 +61,7 @@ function twoRuns({ pulls = [], fail, on, before = () => {}, between = () => {} }
 }
 
 const clean = (codes = '2,0', open = 'RUN') => (one) => {
-  assert.deepEqual([one.codes, one.open, one.branches, one.left], [codes, open, [], []], one.said);
+  assert.deepEqual([one.codes, one.open, one.branches, one.left, one.folders], [codes, open, [], [], []], one.said);
 };
 // With core.ignoreStat git commits no new times, so no run on such a computer opens a pull request.
 const ends = setting => (setting === 'core.ignoreStat' ? ['2,2', ''] : ['2,0', 'RUN']);

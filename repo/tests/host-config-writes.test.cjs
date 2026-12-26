@@ -13,6 +13,8 @@ const { GlobalRules } = require('../scripts/toolkit-global-rules.cjs');
 const { ClaudeUserSettings } = require('../scripts/toolkit-claude-user-settings.cjs');
 const { ClaudeSubagentDepthSetting } = require('../scripts/toolkit-claude-subagent-depth.cjs');
 const { removeTempFolder } = require('./support/remove-temp-folder.cjs');
+const { appServerCandidates } = require('../scripts/codex-app-server.cjs');
+const { directSpawnParts } = require('../scripts/claude-process-launch.cjs');
 const { canonicalPath } = require('../scripts/toolkit-canonical-path.cjs');
 const { CodexFeeder } = require('../scripts/toolkit-env-feeders.cjs');
 
@@ -220,6 +222,8 @@ readline.createInterface({ input: process.stdin }).on('line', line => {
   if (request.method === 'experimentalFeature/list') process.stdout.write(JSON.stringify({ id: request.id, result: { data: [{ name: 'multi_agent', enabled: true }, { name: 'multi_agent_v2', enabled: false }] } }) + '\\n');
 });
 `);
+  const reached = appServerCandidates('', f.codexHome).filter(one => { try { return fs.existsSync(directSpawnParts(one, [], { searchPastRefused: true }).command); } catch { return false; } });
+  assert.deepEqual(reached, [], 'no Codex of this computer can be started from here');
   const result = await delegation.inspectCodexMultiAgentRuntime({ codexHome: f.codexHome, codexCommand: command });
   assert.equal(result.runtime, 'MultiAgentV1', result.detail);
   assert.match(result.detector, /isolated repair probe/);

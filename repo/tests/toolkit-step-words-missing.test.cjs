@@ -44,6 +44,7 @@ const WORDS = [
   ['it finished', 'only its error output is lost', 20, node(`console.log('done'); console.error('${LONG}')`), [0, 'done\n', ENDED(0)]],
   ['it finished', 'it ends as the updater does', 0, node(`console.log('ACTION'); require(${JSON.stringify(RUN_TO_END)}).exitWhenWritten(0);`), [0, '', ENDED(0)]],
   ['it finished', 'it said nothing, which nobody can tell from lost words', 0, node('1'), [0, '', ENDED(0)]],
+  ['it finished', 'all it said fitted, with little room behind it', 4096, node("console.log('all of it')"), [0, 'all of it\n', ENDED(0)]],
   ['it did not finish', 'it fails, and its reason is lost', 0, node("console.error('why'); process.exitCode = 3;"), [3, '', ENDED(3)]],
   ['it did not finish', 'it is stopped at its limit', 0, node("console.log('partly'); setInterval(() => {}, 1000);", { timeout: 3000 }), [null, '', new RegExp(`^It was stopped, ${MISSING.source}`)]],
   ['nothing is missing', 'a disk with room', 1 << 21, node("console.log('all of it')"), [0, 'all of it\n', /^$/]],
@@ -184,7 +185,7 @@ const CALLERS = [
   ].map(([input, says, room]) => ['setup, the kept Claude plugin', input, (t, f) => {
     const answer = keptPlugin(f, f.step('check.cjs', says));
     assert.deepEqual([answer.status, answer.current], ['invalid', false]);
-    assert.match(`${answer.detail} ${f.told()}`, ENDED(0));
+    assert.match(answer.detail, new RegExp(`^The check of the Claude Code plugin gave no answer that can be read. ${ENDED(0).source}$`));
   }, room]),
   // Only the check's own yes or no is an answer, on a disk with room too.
   ...[['it says nothing', ''], ['it says something else', 'all is well'], ['an answer without a word in it', '{}'],
