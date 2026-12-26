@@ -337,6 +337,13 @@ function failingJobs(contexts, configured = []) {
   return [...checkResults(contexts)].filter(([name, check]) => check.result === 'failed' && (!check.skipped || required.has(name))).map(([name]) => name).sort();
 }
 
+// Whether a commit's message asks GitHub to start no push or pull request run for it, as a builder's save beside an open
+// pull request does (repo/scripts/toolkit-unsaved-work.cjs). A required check then stays missing, which every reader
+// above holds on; a reader that takes whatever checks there are asks this first, since those of other apps alone would
+// read as all passed. The words may stand anywhere in the message, the trailer in its last lines.
+const SKIPS_CHECKS = /\[(?:skip ci|ci skip|no ci|skip actions|actions skip)\]|^skip-checks:[ \t]*true[ \t]*$/im;
+const skipsChecks = message => typeof message === 'string' && SKIPS_CHECKS.test(message);
+
 // Main red at its head, from the boarding read's default-branch facts: { head, failing, jobs } when a
 // required check (every check there when none is required) failed, else null. `failing` names the
 // required checks that failed, `jobs` every failing job (failingJobs: the job that broke, such as `gate`,
@@ -351,4 +358,4 @@ function mainRedOf(main, required) {
 }
 
 module.exports = Object.freeze({ ACTIONS_APP, ROLLUP_CHECK_RUN, RUNS_PERMISSION, RUNS_REFUSED, RUNS_REFUSED_CODE, checkResult, checkResults, contextName, evaluate, failingJobs, fromRest, fromRollup, mainRedOf, rateLimited, readNamed, readRest, REQUIRED_WORKFLOW,
-  runsHidden, runsReadError, runsReadFailure, runsRefused, stopIfRunsHidden });
+  runsHidden, runsReadError, runsReadFailure, runsRefused, skipsChecks, stopIfRunsHidden });

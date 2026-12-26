@@ -33,13 +33,13 @@ const FIX_FILES = [{ filename: 'repo/scripts/toolkit-owed-check-hook.cjs', statu
 const BUMP_FILES = [{ filename: 'repo/contracts/toolkit-local-bridge/version.json', status: 'modified', patch: '@@ -1,3 +1,3 @@\n {\n-  "version": "3.282.0",\n+  "version": "3.282.1",\n   "schema": 1' }];
 // One controller chat with PR #21 (task #11) passed at PASSED_AT 6 hours ago and now at MOVED_TO by one
 // commit changing `files`; `then(fx)` adds launches or records before the transcript is written.
-function movedCase(t, { files = FIX_FILES, then = fx => fx, builders = [], cut = false } = {}) {
+function movedCase(t, { files = FIX_FILES, then = fx => fx, builders = [], cut = false, pr = {} } = {}) {
   const fx = fixture(t).controller();
   then(fx).writeTranscript().desktop();
   fx.builders = builders;
   fx.net([]);
   fx.github.mainContexts = GREEN_RUN;
-  fx.github.addPr(21, { head: MOVED_TO, contexts: GREEN_RUN, createdAt: iso(NOW - 8 * HOUR), body: 'Refs #11' });
+  fx.github.addPr(21, { head: MOVED_TO, contexts: GREEN_RUN, createdAt: iso(NOW - 8 * HOUR), body: 'Refs #11', ...pr });
   fx.github.addComment(21, { body: `Toolkit-G2: PASS ${PASSED_AT} tier=RISKY\n${ROUTE}\nLows: 3\nMediums: 0`, association: 'OWNER', createdAt: iso(NOW - 6 * HOUR) });
   fx.github.intercept(call => {
     if (call.method !== 'GET') return undefined;
@@ -77,6 +77,14 @@ test('red-first (#1808 row 38): a fix-round head with no return and no review is
 test('#1808 row 38: a head moved only by a version-only bump is carried, never named; one GitHub cuts short is named', t => {
   assert.equal(movedOf(movedCase(t, { files: BUMP_FILES })), '', 'a version-only bump: the PASS still stands, as `find` reads it');
   assert.match(movedOf(movedCase(t, { cut: true })), /- PR #21 moved from its G2 PASS at ddddddd to eeeeeee \(the commits since could not be read in full\)/);
+});
+
+test('red-first (#1546): a head that is only a builder\'s save waits for no review, and is named for its builder once it has stood for two hours', t => {
+  const saved = hours => movedOf(movedCase(t, { pr: { message: 'Save the fix so far [skip ci]', committedAt: iso(NOW - hours * HOUR) } }));
+  assert.equal(saved(1), '', 'a save an hour old is work going on');
+  assert.match(saved(3), /- PR #21 moved from its G2 PASS at ddddddd to eeeeeee \(.*\), and no review of that head is assigned or running\. That head is only a save with no checks asked for: ask its builder to finish and hand over before any review\n/);
+  assert.match(movedOf(movedCase(t, { pr: { message: 'Save the fix so far [skip ci]', committedAt: 'not a time' } })), /only a save/, 'a save whose time was not read is not taken as new');
+  assert.doesNotMatch(movedOf(movedCase(t, { pr: { message: 'Fix the finding', committedAt: iso(NOW - HOUR) } })), /only a save with/);
 });
 
 test('#1808 row 38: a ready line for the same pull request and head names it once, as ready', t => {

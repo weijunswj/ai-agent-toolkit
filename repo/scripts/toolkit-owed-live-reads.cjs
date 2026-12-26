@@ -46,6 +46,8 @@ class LiveGate {
   }
   // Whether a read ran out of time here.
   get slow() { return this.#slow; }
+  // How long the check has run, for the reads of this computer's own folders after the live ones.
+  get runningMs() { return this.#clock() - this.#startedAt; }
 }
 
 // The live landing read at a controller's turn end (#1430): a ready pull request left waiting against
@@ -164,7 +166,7 @@ function landingRead({ root, repository, env, deps, gate = new LiveGate() }) {
     const red = due.main_red && !due.main_red.unread && typeof due.main_red.head === 'string' ? due.main_red.head.slice(0, 7) : null;
     // The landing in flight ('train #N', main's required checks or one landing alone), null with none: the
     // wind-down's quiet point waits for none (toolkit-owed-check-wind-down.cjs).
-    return { read: true, notes: [], open, account, inflight: typeof due.inflight === 'string' ? due.inflight : null, verdicts: Array.isArray(due.verdicts) ? due.verdicts : [], posted: due.posted || [], ejected: due.ejected || [], ownerWait: Array.isArray(due.owner_wait) ? due.owner_wait.map(entry => entry.number) : [],
+    return { read: true, notes: [], open, account, inflight: typeof due.inflight === 'string' ? due.inflight : null, verdicts: Array.isArray(due.verdicts) ? due.verdicts : [], posted: due.posted || [], ejected: due.ejected || [], saves: due.saves || [], ownerWait: Array.isArray(due.owner_wait) ? due.owner_wait.map(entry => entry.number) : [],
       moved: (Array.isArray(due.moved) ? due.moved : []).map(entry => (unchecked.has(entry.head) ? { ...entry, unread: unchecked.get(entry.head) } : entry)), items: due.ready.map(entry => ({ key: `landing:${entry.code}:${entry.number}:${entry.head}`, section: 'landing', live: true, fact: `${entry.code}:${entry.number}`,
         restates: `${entry.code}:${entry.number}`, pr: entry.number, head: entry.head, ...(red ? { red } : {}), text: `${entry.code} on PR #${entry.number}: ${oneLine(entry.detail, 200)}` })) };
   } catch (error) {
