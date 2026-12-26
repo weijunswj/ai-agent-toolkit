@@ -11,7 +11,7 @@ const path = require('node:path');
 const test = require('node:test');
 const { spawnSync } = require('node:child_process');
 const {
-  CONTRACT, SCHEMA, Census, GitTree, RatchetCheck, RatchetContract, baseline, cyclesOf, fileMeasures, idHits, main, modelIds,
+  CONTRACT, SCHEMA, Census, GitTree, RatchetCheck, RatchetContract, GrowthCheck, baseline, cyclesOf, descriptionGrowth, fileMeasures, idHits, main, modelIds,
 } = require('../scripts/toolkit-census.cjs');
 
 const ROOT = path.resolve(__dirname, '..', '..');
@@ -229,8 +229,8 @@ test('the dead-code list names code files and exports nobody else names, never a
 function gitRepo(t, files) {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), 'census-'));
   t.after(() => fs.rmSync(root, { recursive: true, force: true }));
-  const git = args => {
-    const result = spawnSync('git', args, { cwd: root, encoding: 'utf8', windowsHide: true });
+  const git = (args, env = {}) => {
+    const result = spawnSync('git', args, { cwd: root, encoding: 'utf8', windowsHide: true, env: { ...process.env, ...env } });
     assert.equal(result.status, 0, result.stderr);
     return result.stdout.trim();
   };
@@ -292,4 +292,383 @@ test('main takes one mode and --root', () => {
   const sink = { write() {} };
   assert.equal(main(['--root'], {}, sink, sink), 2);
   assert.equal(main(['check', 'report'], {}, sink, sink), 2);
+});
+
+// ---------------------------------------------------------------------------------------------
+// The total: what one pull request adds in all, by the real contract's numbers and kinds.
+
+const GROWTH = JSON.parse(fs.readFileSync(path.join(ROOT, CONTRACT), 'utf8')).growth;
+const MOST = GROWTH.max_added_lines;
+const day = n => new Date(Date.UTC(2026, 11, n, 9)).toISOString();
+const LANDED = 10;
+const code = (count, word = 'line') => Array.from({ length: count }, (_, at) => `${word}(${at});\n`).join('');
+const FINDINGS = 'skills/github-program-reconciler/scripts/programme-findings.cjs';
+const kinds = (...names) => `const KINDS = {\n${names.map(name => `  ${name}: { source: 'computer' },\n`).join('')}};\nclass Findings {}\n`;
+const says = (...bullets) => `## WHY\n\nA chat could not look a decision up.\n\n## WHAT\n\n- One command answers.\n${bullets.map(bullet => `- ${bullet}\n`).join('')}\n## CHECKED\n\nTests.\n`;
+const BUILT = '**Built on:** the decision history reader';
+
+const HOST = { 'repo/tests/old.test.cjs': code(1000), 'repo/scripts/host.cjs': code(900, 'host'), [FINDINGS]: kinds('LANE_STUCK') };
+
+// What a pull request that changes `files` (null deletes one, { from } moves one) is told, over a tree held in memory:
+// its first commit is written on day `written`, it opens on day `opened` and `now` are the limits it leaves in the contract.
+function told({ files, body = says(BUILT), written = LANDED + 5, opened = LANDED + 10, now = GROWTH, own = [{ sha: 'c'.repeat(40), parents: ['b'.repeat(40)], subject: 'work', written: Date.parse(day(written)) }] }) {
+  const before = { ...BASE_FILES, ...HOST };
+  const after = { ...before };
+  const moved = new Map();
+  for (const [rel, text] of Object.entries(files)) {
+    if (text === null) delete after[rel];
+    else if (text.from) { after[rel] = before[text.from]; delete after[text.from]; moved.set(rel, text.from); } else after[rel] = text;
+  }
+  const from = new Set(moved.values());
+  const tree = {
+    changes: () => [...new Set([...Object.keys(before), ...Object.keys(after)])].filter(rel => before[rel] !== after[rel] && !from.has(rel)).map(rel => ({ was: moved.get(rel) ?? (rel in before ? rel : null), now: rel in after ? rel : null })),
+    texts: (commit, paths) => paths.map(rel => (rel === null ? '' : (commit ? before : after)[rel])),
+    own: () => own,
+    landed: () => Date.parse(day(LANDED)),
+  };
+  const base = { commit: 'b'.repeat(40), contract: { errors: [], data: { growth: GROWTH } } };
+  const { errors, notes } = GrowthCheck.of({ tree, census: memoryCensus(after), contract: { data: { growth: now } }, base, pull: { created: day(opened), body } }).check();
+  return { code: errors.length ? 1 : 0, text: [...notes.map(note => `Note: ${note}`), ...errors.map(error => `- ${error}`), ...(errors.length ? [] : ['clear'])].join('\n') };
+}
+
+// A repository the limit landed in on 10 December, and what a pull request on it is told: `pull` changes files
+// (null deletes one, { from } moves one) in one commit written on day `written`, and opens on day `opened`.
+function growthRepo(t) {
+  const repo = gitRepo(t, { ...BASE_FILES, ...HOST, [CONTRACT]: JSON.stringify(contractData({ file_size: { max_lines: 5000 } })) });
+  repo.write(CONTRACT, JSON.stringify({ ...contractData({ file_size: { max_lines: 5000 } }), growth: GROWTH }));
+  repo.git(['commit', '-q', '-am', 'the limit lands'], { GIT_COMMITTER_DATE: day(LANDED) });
+  const tip = repo.git(['rev-parse', 'HEAD']);
+  const commit = (message, files, written) => {
+    for (const [rel, text] of Object.entries(files)) {
+      if (text?.from) { fs.mkdirSync(path.dirname(path.join(repo.root, rel)), { recursive: true }); fs.renameSync(path.join(repo.root, text.from), path.join(repo.root, rel)); } else if (text === null) fs.rmSync(path.join(repo.root, rel));
+      else repo.write(rel, text);
+    }
+    repo.git(['add', '-A']);
+    repo.git(['commit', '-q', '--allow-empty', '-m', message], { GIT_AUTHOR_DATE: day(written), GIT_COMMITTER_DATE: day(written) });
+    return repo.git(['rev-parse', 'HEAD']);
+  };
+  const check = ({ body = says(BUILT), opened = LANDED + 10, base = tip, event = 'pull_request', payload } = {}) => {
+    const file = path.join(repo.root, '.git', 'event.json');
+    fs.writeFileSync(file, payload ?? JSON.stringify({ pull_request: { created_at: day(opened), body } }));
+    const [out, err] = [[], []];
+    const code = main(['check', '--root', repo.root], { DIFF_BASE: base, GITHUB_EVENT_NAME: event, GITHUB_EVENT_PATH: file }, { write: text => out.push(text) }, { write: text => err.push(text) });
+    return { code, text: [...out, ...err].join('') };
+  };
+  const branch = (from = tip) => repo.git(['checkout', '-q', '--detach', from]);
+  const pull = ({ files, written = LANDED + 5, ...rest }) => { branch(); commit('work', files, written); return check(rest); };
+  return { ...repo, main: tip, branch, commit, check, pull };
+}
+
+
+// The files of real pull requests of the month the numbers come from, each with the lines it added.
+const LOOKUP = Object.fromEntries(Object.entries({ copy: 137, finder: 229, index: 132, lines: 74, names: 83, 'prompt-hook': 110, records: 137, sources: 212 }).map(([part, count]) => [`repo/scripts/toolkit-lookup-${part}.cjs`, code(count, part.replace('-', ''))]));
+
+// Red on main (7f8ce5d849), where the census held each file and never the total: PR 2157 passed with 1,114 lines in
+// new files, none near the limit of its own.
+test('a pull request over the limit fails, names what grew most, and passes with room or a reason', t => {
+  const repo = growthRepo(t);
+  const over = repo.pull({ files: LOOKUP, body: says(`${BUILT}; ${Object.keys(LOOKUP).map(rel => path.basename(rel)).join(', ')}: it reads one page`) });
+  assert.equal(over.code, 1, over.text);
+  assert.match(over.text, new RegExp(`- size: this pull request adds 1114 code lines, over the ${MOST} one may add; most in repo/scripts/toolkit-lookup-finder\\.cjs \\(\\+229\\), repo/scripts/toolkit-lookup-sources\\.cjs \\(\\+212\\), [^;]*, and it gives no reason\\. Build on what is there or take code out; else say why under WHAT, as "- \\*\\*Over the size limit:\\*\\* <the reason>"`));
+  assert.doesNotMatch(over.text, /built on:|only goes down/, 'nothing else is asked');
+  const cases = [
+    ['exactly the limit', { files: { 'repo/scripts/host.cjs': code(900 + MOST, 'host') } }, 0, /^clear/],
+    ['one more', { files: { 'repo/scripts/host.cjs': code(901 + MOST, 'host') } }, 1, new RegExp(`adds ${MOST + 1} code lines`)],
+    ['code taken out earns room', { files: { 'repo/scripts/host.cjs': code(100, 'host'), 'repo/scripts/a.cjs': code(1100) } }, 0, /clear/],
+    ['a reason its reviewer is asked to confirm', { files: { 'repo/scripts/host.cjs': code(2177, 'host') }, body: says(BUILT, '**Over the size limit:** the finder and its index only work together') }, 0, /Note: size: .* adds 1277 code lines.*Its reason: the finder and its index only work together\. It lands once the verdict says "Over the size limit: confirmed"/],
+    ['a reason that gives none', { files: { 'repo/scripts/host.cjs': code(2177, 'host') }, body: says(BUILT, '**Over the size limit:** none') }, 1, /over the 300 one may add.*`none` says too little/],
+    ['no reason in words', { files: { 'repo/scripts/host.cjs': code(2177, 'host') }, body: says(BUILT, '**Over the size limit:** nothing smaller worked, see above') }, 1, /over the 300 one may add.*opens with `nothing` and does not say why/],
+    ['an empty reason', { files: { 'repo/scripts/host.cjs': code(2177, 'host') }, body: says(BUILT, '**Over the size limit:**') }, 1, /over the 300 one may add/],
+    ['a reason only in a comment', { files: { 'repo/scripts/host.cjs': code(2177, 'host') }, body: `${says(BUILT)}\n<!--\n- **Over the size limit:** the finder and its index only work together\n-->\n` }, 1, /it gives no reason/],
+    ['a reason nobody needs', { files: { 'repo/scripts/host.cjs': code(920, 'host') }, body: says(BUILT, '**Over the size limit:** the finder and its index only work together') }, 0, /adds 20 code lines, inside the 300 one may add, so take its "Over the size limit" bullet out/],
+    ['tests are never held back', { files: { 'repo/tests/lookup.test.cjs': code(2000), 'repo/tests/support/world.cjs': code(500), 'skills/x/scripts/test_guard.py': code(400) }, body: says() }, 0, /clear/],
+    // PR 1740: 2,144 lines on its page, 2,093 of them the installer's copies of a skill's own scripts.
+    ['a copy the installer writes is counted at its source', { files: { '.github/scripts/personal-data-guard.cjs': code(1603), 'repo/scripts/host.cjs': code(951, 'host') } }, 0, /clear/],
+    ['code moved from one file to another adds none', { files: { 'repo/lib/host.cjs': { from: 'repo/scripts/host.cjs' } }, body: says(`${BUILT}; host.cjs: it moved`) }, 0, /clear/],
+    ['code moved under tests earns no room while code still loads it', { files: { 'repo/tests/support/host.cjs': { from: 'repo/scripts/host.cjs' }, 'repo/scripts/a.cjs': `require('../tests/support/host.cjs');\n${code(400)}` } }, 1, /adds 398 code lines/],
+    ['new code under tests that code loads is code', { files: { 'repo/tests/support/engine.cjs': code(400), 'repo/scripts/b.cjs': "require('../tests/support/engine.cjs');\n" }, body: says(`${BUILT}; engine.cjs: it is new`) }, 1, /most in repo\/tests\/support\/engine\.cjs \(\+400\)/],
+    ['a script in capitals', { files: { 'repo/scripts/Install.PS1': code(400) }, body: says(`${BUILT}; Install.PS1: it is new`) }, 1, /adds 400 code lines/],
+  ];
+  for (const [name, change, status, want] of cases) {
+    const got = told(change);
+    assert.equal(got.code, status, `${name}\n${got.text}`);
+    assert.match(got.text, want, name);
+  }
+});
+
+// Red when the description need not name what it grows from, or a new file, class or reminder kind goes unasked.
+test('a description names the shared part it builds on, and why it could not hold each new file, class and reminder kind', () => {
+  const small = { 'repo/scripts/host.cjs': code(910, 'host') };
+  const fresh = { 'repo/scripts/lookup.cjs': 'class Finder {}\nconst Index = class {};\n', [FINDINGS]: kinds('LANE_STUCK', 'WORK_UNSAVED') };
+  const cases = [
+    ['no bullet', { files: small, body: says() }, 1, /- built on: .*does not name the shared part it grows from \(it has no such bullet\)/],
+    ['a bullet that says nothing', { files: small, body: says('**Built on:** n/a') }, 1, /built on: .*`n\/a` says too little/],
+    // The openings of PRs 2404 and 2401, and of the briefs.
+    ['as PR 2404 writes it', { files: small, body: says('**Built on:** the last look at the disk from PR 2393') }, 0, /clear/],
+    ['as PR 2401 writes it', { files: small, body: says('Built on the shared git runner, `ChatMemory`, `ageText` and the local bindings.') }, 0, /clear/],
+    ['each new part named', { files: fresh, body: says(`${BUILT}. \`lookup.cjs\` with \`Finder\` and \`Index\` is new because no part reads two pages; \`WORK_UNSAVED\` because no kind reads git`) }, 0, /clear/],
+    ['none of them named', { files: fresh }, 1, /could not hold the new file lookup\.cjs, the new class Finder, the new class Index, the new reminder kind WORK_UNSAVED: name each/],
+    ['a longer name is another name', { files: fresh, body: says(`${BUILT}; my-lookup.cjs, FinderBase, Index, WORK_UNSAVED: new`) }, 1, /could not hold the new file lookup\.cjs, the new class Finder: name each/],
+    ['a name outside the bullet', { files: fresh, body: `${says(BUILT)}\nlookup.cjs, Finder, Index and WORK_UNSAVED are new.\n` }, 1, /the new file lookup\.cjs/],
+    ['two new files of one name', { files: { 'repo/scripts/x/run.cjs': 'x();\n', 'repo/scripts/y/run.cjs': 'y();\n' }, body: says(`${BUILT}; repo/scripts/x/run.cjs: new`) }, 1, /could not hold the new file y\/run\.cjs: name each/],
+    ['a class that moved is not new', { files: { 'repo/scripts/a.cjs': 'class Findings {}\n', [FINDINGS]: kinds('LANE_STUCK').replace('class Findings {}\n', '') } }, 0, /clear/],
+    ['a change that takes code out is asked nothing', { files: { 'repo/scripts/host.cjs': code(100, 'host') }, body: 'Takes the old host out.' }, 0, /clear/],
+    // The bots of the month (81 pull requests, no code line among them) and a version bump alone.
+    ['shard timings', { files: { '.github/toolkit-tests.json': '{"groups":[1]}\n' }, body: 'Refreshes the test shard timings from the last runs on main.' }, 0, /clear/],
+    ['source watch', { files: { 'repo/source-watch/review-state.json': '{"cursor":"b"}\n' }, body: 'Moves the review cursor.' }, 0, /clear/],
+    ['a programme file update', { files: { '.github/toolkit-programme.json': '{"schema":"v2"}\n' }, body: 'Brings the programme file up to date.' }, 0, /clear/],
+    ['a version bump', { files: { 'repo/scripts/host.cjs': `const BRIDGE_VERSION = '3.355.0';\n${code(899, 'host')}`, 'CHANGELOG.md': '- 3.355.0\n' }, body: 'Version 3.355.0.' }, 0, /clear/],
+  ];
+  for (const [name, change, status, want] of cases) {
+    const got = told(change);
+    assert.equal(got.code, status, `${name}\n${got.text}`);
+    assert.match(got.text, want, name);
+  }
+});
+
+// The break list: each place that lets something through, takes two things as the same or says fine, with inputs that
+// meet its condition as coded and must still be stopped. `first` says what the first build of this check answered;
+// main (7f8ce5d849) let every one of them through, since it held no total.
+test('break list: what the size and "Built on" checks let through is only what they should', () => {
+  const host = extra => ({ 'repo/scripts/host.cjs': code(900 + extra, 'host') });
+  const engine = rel => ({ [rel]: code(MOST + 9) });
+  const named = (...names) => says(`${BUILT}; ${names.join(', ')}: no part reads two pages`);
+  const size = /- size: this pull request adds \d+ code lines/;
+  const loose = change => ({ ...GROWTH, decision: 'INT-TK421-9999', ...change });
+  const table = [
+    // Inside the limit: the lines it counts.
+    ['inside', 'a language the count did not know', { files: engine('repo/scripts/engine.ts'), body: named('engine.ts') }, size, 'clear'],
+    ['inside', 'a second file behind one just inside', { files: { ...host(290), 'repo/scripts/a.cjs': code(20) } }, size],
+    ['inside', 'tests taken out earn no room', { files: { 'repo/tests/old.test.cjs': null, ...host(MOST + 1) } }, size],
+    ['inside', 'a file cut to nothing beside the same lines in a new one', { files: { 'repo/scripts/host.cjs': '', 'repo/scripts/host2.cjs': code(1250) }, body: named('host2.cjs') }, size],
+    // Left out of the count.
+    ['left out', 'a script of its own among the installer\'s copies', { files: engine('.github/scripts/engine.cjs'), body: named('engine.cjs') }, size, 'clear'],
+    ['left out', 'a script under tests that code starts', { files: { ...engine('repo/tests/support/engine.cjs'), 'repo/scripts/a.cjs': "const path = require('node:path');\nrequire('node:child_process').spawnSync(process.execPath, [path.join(__dirname, '..', 'tests', 'support', 'engine.cjs')]);\n" }, body: named('engine.cjs') }, size, 'clear'],
+    ['left out', 'a test file that code loads', { files: { ...engine('repo/scripts/engine.test.cjs'), 'repo/scripts/a.cjs': "require('./engine.test.cjs');\n" }, body: named('engine.test.cjs') }, size],
+    ['left out', 'another\'s code that ours loads', { files: { ...engine('repo/third-party/engine.cjs'), 'repo/scripts/a.cjs': "require('../third-party/engine.cjs');\n" }, body: named('engine.cjs') }, size],
+    ['left out', 'two steps through new files under tests', { files: { ...engine('repo/tests/support/engine.cjs'), 'repo/tests/support/x.cjs': "module.exports = require('./engine.cjs');\n", 'repo/scripts/a.cjs': "require('../tests/support/x.cjs');\n" }, body: named('x.cjs', 'engine.cjs') }, size, 'clear'],
+    ['left out', 'three steps, two of them others\' code, in a loop', { files: { ...engine('repo/third-party/engine.cjs'), 'repo/third-party/y.cjs': "require('./x.cjs');\nrequire('./engine.cjs');\n", 'repo/third-party/x.cjs': "require('./y.cjs');\n", 'repo/scripts/a.cjs': "require('../third-party/x.cjs');\n" }, body: named('x.cjs', 'y.cjs', 'engine.cjs') }, size, 'clear'],
+    ['left out', 'a new test file that code starts loads it', { files: { ...engine('repo/tests/support/engine.cjs'), 'repo/tests/run.test.cjs': "require('./support/engine.cjs');\n", 'repo/scripts/a.cjs': "const path = require('node:path');\nrequire('node:child_process').spawnSync(process.execPath, [path.join(__dirname, '..', 'tests', 'run.test.cjs')]);\n" }, body: named('run.test.cjs', 'engine.cjs') }, size, 'clear'],
+    ['left out', 'a second-step file nobody names', { files: { 'repo/tests/support/engine.cjs': code(9), 'repo/tests/support/x.cjs': "require('./engine.cjs');\n", 'repo/scripts/a.cjs': "require('../tests/support/x.cjs');\n" }, body: named('x.cjs') }, /the new file engine\.cjs/, 'clear'],
+    // Its own limits: the base's hold it.
+    ['its own limits', 'a higher number under a new decision', { files: host(3100), now: loose({ max_added_lines: 4000 }) }, /changes the limit itself[\s\S]*adds 3100 code lines, over the 300/, 'clear'],
+    ['its own limits', 'a higher number, said nowhere', { files: host(9), now: loose({ max_added_lines: 4000 }) }, /changes the limit itself \(max_added_lines rose from 300 to 4000\), which counts from the next one on/, 'clear'],
+    ['its own limits', 'its own file left out', { files: engine('repo/scripts/engine.cjs'), now: loose({ leave_out: [...GROWTH.leave_out, { glob: 'repo/scripts/engine*', reason: 'x' }] }), body: named('engine.cjs') }, /changes the limit itself \(leave_out repo\/scripts\/engine\* is new\)[\s\S]*adds 309 code lines/, 'clear'],
+    ['its own limits', 'one of two changes said', { files: host(9), now: loose({ max_added_lines: 4000, grace_days: 90 }), body: says(BUILT, '**Over the size limit:** `max_added_lines`, which the owner raised') }, /itself \(grace_days rose from 7 to 90\)/, 'clear'],
+    ['its own limits', 'a lower number, said nowhere', { files: host(9), now: loose({ max_added_lines: 100 }) }, /max_added_lines fell from 300 to 100/, 'clear'],
+    ['its own limits', 'a left-out place dropped', { files: host(9), now: loose({ leave_out: GROWTH.leave_out.slice(1) }) }, /leave_out \*\*\/tests\/\*\* was dropped/, 'clear'],
+    ['its own limits', 'the whole limit dropped', { files: host(3100), now: null }, /itself \(was dropped\)[\s\S]*adds 3100 code lines/, 'clear'],
+    ['its own limits', 'a kind dropped, with a class of it', { files: { 'repo/scripts/a.cjs': 'class Reader {}\n' }, now: loose({ kinds: GROWTH.kinds.slice(1) }) }, /itself \(kind class[\s\S]*the new class Reader/, 'clear'],
+    ['its own limits', 'on work older than the limit', { files: host(9), now: loose({ max_added_lines: 4000 }), written: LANDED - 1, opened: LANDED - 1 }, /changes the limit itself/, 'clear'],
+    // A reason is given.
+    ['reason', 'two words', { files: host(MOST + 1), body: says(BUILT, '**Over the size limit:** needed here') }, size],
+    ['reason', 'a second bullet that denies the first', { files: host(MOST + 1), body: says(BUILT, '**Over the size limit:** none, see the next bullet') }, size],
+    ['reason', 'a denial that points elsewhere', { files: host(MOST + 1), body: says(BUILT, '**Over the size limit:** no smaller split works; see the plan on the task page') }, size],
+    ['reason', 'a denial alone', { files: host(MOST + 1), body: says(BUILT, '**Over the size limit:** no reason comes to mind here') }, size],
+    ['reason', 'in a quote', { files: host(MOST + 1), body: `${says(BUILT)}\n> - **Over the size limit:** the finder and its index only work together\n` }, size],
+    ['reason', 'in a code block', { files: host(MOST + 1), body: `${says(BUILT)}\n\`\`\`\n- **Over the size limit:** the finder and its index only work together\n\`\`\`\n` }, size],
+    // Only told: the work is older than the limit.
+    ['older', 'opened the day the limit landed', { files: host(MOST + 1), written: LANDED, opened: LANDED }, size],
+    ['older', 'an old commit in a late pull request', { files: host(MOST + 1), written: LANDED - 9, opened: LANDED + 20 }, size],
+    ['older', 'no commit of its own to date', { files: host(MOST + 1), own: [], opened: LANDED + 1 }, size],
+    ['older', 'only a merge is old', { files: host(MOST + 1), own: [{ sha: 'd'.repeat(40), parents: ['b'.repeat(40), 'e'.repeat(40)], subject: 'Merge main', written: Date.parse(day(LANDED - 5)) }], opened: LANDED + 1 }, size],
+    // Nothing is asked of a pull request that adds nothing.
+    ['adds nothing', 'code out and a new file in', { files: { ...host(-800), 'repo/scripts/index.cjs': code(100) } }, /the new file index\.cjs/],
+    ['adds nothing', 'a moved file with a new class', { files: { ...host(-10), 'repo/scripts/a.cjs': 'class Reader {}\n' } }, /the new class Reader/],
+    ['adds nothing', 'a class exported as it is made', { files: { ...host(-10), 'repo/scripts/a.cjs': 'module.exports.Reader = class Reader {};\n' } }, /the new class Reader/, 'clear'],
+    ['adds nothing', 'a new file under tests that code loads', { files: { ...host(-100), 'repo/tests/support/engine.cjs': code(9), 'repo/scripts/a.cjs': "require('../tests/support/engine.cjs');\n" } }, /the new file engine\.cjs/],
+    // A name is in the bullet.
+    ['named', 'inside a longer path', { files: { 'repo/scripts/index.cjs': code(9) }, body: named('old/index.cjs.bak') }, /the new file index\.cjs/],
+    ['named', 'by another folder\'s path', { files: { 'repo/scripts/index.cjs': code(9) }, body: named('repo/lib/index.cjs') }, /the new file index\.cjs/],
+    ['named', 'by an end two new files share', { files: { 'repo/scripts/x/run.cjs': 'x();\n', 'repo/scripts/y/run.cjs': 'y();\n' }, body: named('run.cjs') }, /the new file x\/run\.cjs, the new file y\/run\.cjs/],
+    ['named', 'in other capitals', { files: { 'repo/scripts/a.cjs': 'class Reader {}\n' }, body: named('reader') }, /the new class Reader/],
+    ['named', 'in a comment', { files: { 'repo/scripts/a.cjs': 'class Reader {}\n' }, body: named('<!-- Reader --> it') }, /the new class Reader/],
+    ['named', 'in the other bullet', { files: { 'repo/scripts/a.cjs': 'class Reader {}\n' }, body: says(BUILT, '**Over the size limit:** Reader is long and cannot be cut') }, /the new class Reader/],
+    // A class or kind is not new.
+    ['not new', 'a second copy of a class in another file', { files: { 'repo/scripts/a.cjs': 'class Findings {}\n', [FINDINGS]: `${kinds('LANE_STUCK')}// more\n` } }, /the new class Findings/, 'clear'],
+    ['not new', 'one class for another', { files: { [FINDINGS]: kinds('LANE_STUCK').replace('Findings', 'Notices') } }, /the new class Notices/],
+    ['not new', 'one reminder kind for another', { files: { [FINDINGS]: kinds('LANE_LOST') } }, /the new reminder kind LANE_LOST/],
+    ['not new', 'a class of a name an untouched file has', { files: { 'repo/scripts/a.cjs': 'class Findings {}\n' } }, /the new class Findings/],
+  ];
+  const wrong = table.map(([place, name, change, want]) => [place, name, told(change), want]).filter(([, , got, want]) => got.code !== 1 || !want.test(got.text)).map(([place, name, got]) => `${place}: ${name}: ${got.text}`);
+  assert.deepEqual(wrong, []);
+  // The other side: a true answer, or a change that is none of these, is not stopped.
+  const index = { 'repo/scripts/index.cjs': code(9) };
+  const honest = '**Built on:** no shared part does this yet';
+  const fine = [
+    ['a new file by its path', { files: index, body: named('`repo/scripts/index.cjs`') }],
+    ['by the end of its path', { files: index, body: named('scripts/index.cjs') }],
+    ['by its path from here', { files: index, body: named('./repo/scripts/index.cjs') }],
+    ['in a link', { files: index, body: named('[index.cjs](https://github.com/o/r/blob/main/repo/scripts/index.cjs)') }],
+    ['two files of one name, each by the end that tells them apart', { files: { 'repo/scripts/x/run.cjs': 'x();\n', 'repo/scripts/y/run.cjs': 'y();\n' }, body: named('x/run.cjs', 'y/run.cjs') }],
+    ['no shared part, and why, after a semicolon', { files: index, body: says(`${honest}; index.cjs: it is the first reader of its kind`) }],
+    ['no shared part, and why, after a full stop', { files: index, body: says(`${honest}. index.cjs is the first reader of its kind`) }],
+    ['no shared part, and why, in brackets', { files: index, body: says(`${honest} (index.cjs is the first reader of its kind)`) }],
+    ['no shared part, because', { files: index, body: says('**Built on:** nothing here because index.cjs is the first reader of its kind') }],
+    ['no smaller split, and why', { files: host(MOST + 1), body: says(BUILT, '**Over the size limit:** no smaller split works: the finder and its index only work together') }],
+    ['tests that load tests', { files: { 'repo/tests/a.test.cjs': "require('./support/a.cjs');\n", 'repo/tests/support/a.cjs': `require('./b.cjs');\n${code(500)}`, 'repo/tests/support/b.cjs': code(500) }, body: says() }],
+    ['a changed limit that is said', { files: host(9), now: loose({ max_added_lines: 4000, leave_out: [...GROWTH.leave_out, { glob: '**/made/**', reason: 'x' }] }), body: says(BUILT, '**Over the size limit:** the owner raised `max_added_lines` and left out `**/made/**`') }],
+    ['other words for why a place is left out', { files: host(9), now: loose({ why: 'x', leave_out: GROWTH.leave_out.map(item => ({ ...item, reason: 'other words' })) }) }],
+  ];
+  assert.deepEqual(fine.map(([name, change]) => [name, told(change)]).filter(([, got]) => got.code !== 0).map(([name, got]) => `${name}: ${got.text}`), []);
+  // Its read failed: never an empty file, so never fewer lines.
+  const tree = new GitTree(ROOT);
+  assert.throws(() => tree.texts(null, ['repo/scripts/none.cjs']), /none\.cjs could not be read here, so its lines are not known/);
+  assert.throws(() => tree.texts(tree.git(['rev-parse', 'HEAD']).stdout.trim(), ['repo/scripts/none.cjs']), /none\.cjs could not be read at/);
+});
+
+// Red when a pull request open as the limit lands is stopped by it (PRs 2401 and 2404), or when one opened long after
+// passes on an old commit.
+test('work open when the limit lands is only told, and the pull requests after it are held', t => {
+  const repo = growthRepo(t);
+  const files = { 'repo/scripts/host.cjs': code(1300, 'host') };
+  const cases = [
+    ['opened before', { written: LANDED - 1, opened: LANDED - 1 }, 0, /Note: size: .*400 code lines.*\[only told: it was opened before the limit landed\]/],
+    ['opened before, pushed to after', { written: LANDED + 3, opened: LANDED - 1 }, 0, /only told: it was opened before/],
+    ['begun before, opened within the grace', { written: LANDED - 1, opened: LANDED + GROWTH.grace_days - 1 }, 0, /only told: its work began before the limit landed/],
+    ['begun before, opened after the grace', { written: LANDED - 1, opened: LANDED + GROWTH.grace_days }, 1, /- size: /],
+    ['begun after', { written: LANDED + 1, opened: LANDED + 1 }, 1, /- size: /],
+  ];
+  const early = repo.pull({ files, body: says(), written: LANDED + 3, opened: LANDED - 1 });
+  assert.equal(early.code, 0, early.text);
+  assert.match(early.text, /only told: it was opened before the limit landed/);
+  for (const [name, change, status, want] of cases) {
+    const got = told({ files, body: says(), ...change });
+    assert.equal(got.code, status, `${name}\n${got.text}`);
+    assert.match(got.text, want, name);
+    assert.match(got.text, /built on: /, `${name}: told of both`);
+  }
+  // Another number later does not start the time again.
+  repo.branch();
+  const lower = repo.commit('a lower limit', { [CONTRACT]: JSON.stringify({ ...contractData({ file_size: { max_lines: 5000 } }), growth: { ...GROWTH, max_added_lines: MOST - 50 } }) }, LANDED + 20);
+  repo.commit('work', files, LANDED + 12);
+  assert.equal(repo.check({ base: lower, opened: LANDED + 21 }).code, 1);
+  // The change that brings the limit is held to it, though nothing at its base says so.
+  repo.branch(repo.base);
+  repo.commit('the limit and its code', { ...files, [CONTRACT]: JSON.stringify({ ...contractData({ file_size: { max_lines: 5000 } }), growth: GROWTH }) }, LANDED);
+  assert.match(repo.check({ base: repo.base, opened: LANDED }).text, /- size: this pull request adds 400 code lines/);
+});
+
+// A train's description as the train writes it (PR 2405's shape), and its boarding merges.
+const trainBody = members => `## Merge train\n\nLands ${members.length} reviewed pull requests in one CI run. Each member boarded at the exact head its review passed.\n\n| Member | Reviewed head | Tier | Review |\n|---|---|---|---|\n${members.map(({ pr, head }) => `| #${pr} | \`${head}\` | RISKY | https://github.com/o/r/pull/${pr}#issuecomment-1 |\n`).join('')}\nTier: RISKY\nUAT: NOT_REQUIRED (no member needs an owner test)\n`;
+
+// Red when a train answers for its members' lines again, or lets code of its own through.
+test('a merge train is judged by its members, once each, and only what it adds beside them is its own', t => {
+  const repo = growthRepo(t);
+  const member = (pr, files, from) => { repo.branch(from); return { pr, head: repo.commit(`work ${pr}`, files, LANDED + 5) }; };
+  const board = ({ pr, head }) => repo.git(['merge', '-q', '--no-ff', '-m', `Merge train: board #${pr} at ${head.slice(0, 12)}`, head]);
+  const one = member(2396, { 'repo/scripts/one.cjs': code(290) });
+  const two = member(2397, { 'repo/scripts/two.cjs': code(1277) });
+  const three = member(2402, { 'repo/scripts/three.cjs': code(100) }, one.head);
+  repo.branch();
+  for (const each of [one, two, three]) board(each);
+  repo.commit('Merge train: bump minor for #2396, #2397, #2402', { 'CHANGELOG.md': '- 3.354.0\n' }, LANDED + 6);
+  const top = repo.git(['rev-parse', 'HEAD']);
+  const clear = repo.check({ body: trainBody([one, two, three]) });
+  assert.equal(clear.code, 0, clear.text);
+  assert.match(clear.text, /judged on their own pull requests: #2402 \(100\), #2397 \(1277\), #2396 \(290\)/, 'a member that stands on another counts its own lines');
+  repo.commit('beside', { 'repo/scripts/extra.cjs': code(MOST + 1) }, LANDED + 6);
+  const beside = repo.check({ body: trainBody([one, two, three]) });
+  assert.equal(beside.code, 1);
+  assert.match(beside.text, /adds 301 code lines beside its members, over the 300/);
+  repo.branch(top);
+  const unlisted = repo.check({ body: trainBody([one, three]) });
+  assert.match(unlisted.text, /- size: this pull request adds 1277 code lines beside its members/, 'one the table does not list is the train\'s own');
+  // The words of a train alone make none.
+  repo.branch();
+  repo.commit(`Merge train: board #${two.pr} at ${two.head.slice(0, 12)}`, { 'repo/scripts/two.cjs': code(1277) }, LANDED + 6);
+  assert.match(repo.check({ body: trainBody([two]) }).text, /- size: this pull request adds 1277 code lines, over[\s\S]*- built on: /);
+});
+
+// Red when a number the check could not read is taken as fine.
+test('what cannot be read stops the check, and a run for no pull request only says the size', t => {
+  const repo = growthRepo(t);
+  repo.branch();
+  repo.commit('work', { 'repo/scripts/host.cjs': code(1300, 'host') }, LANDED + 5);
+  assert.deepEqual(repo.check({ event: 'push' }), { code: 0, text: `Note: this change adds 400 code lines in all, of the ${MOST} one pull request may add; the pull request's own check decides\nCENSUS RATCHETS: clear (base ${repo.main.slice(0, 12)})\n` });
+  for (const payload of ['', '{}', '{"pull_request":{"body":"x"}}']) {
+    const got = repo.check({ payload });
+    assert.equal(got.code, 2, payload);
+    assert.match(got.text, /^CENSUS: .*event file/);
+  }
+  const copy = fs.mkdtempSync(path.join(os.tmpdir(), 'census-cut-'));
+  t.after(() => fs.rmSync(copy, { recursive: true, force: true }));
+  repo.git(['branch', '-f', 'work', 'HEAD']);
+  repo.git(['clone', '-q', '--depth', '2', '--branch', 'work', `file://${repo.root.replace(/\\/g, '/')}`, copy]);
+  const said = [];
+  const event = path.join(copy, '.git', 'event.json');
+  fs.writeFileSync(event, JSON.stringify({ pull_request: { created_at: day(LANDED - 1), body: '' } }));
+  assert.equal(main(['check', '--root', copy], { DIFF_BASE: repo.main, GITHUB_EVENT_NAME: 'pull_request', GITHUB_EVENT_PATH: event }, { write() {} }, { write: text => said.push(text) }), 2);
+  assert.match(said.join(''), /^CENSUS: when the growth limit landed is not in this checkout: fetch full history/);
+});
+
+// Red when a description about to be posted is judged by anything but this branch and these words.
+test('a description is checked before it is posted, and a repository with no limit is asked nothing', t => {
+  const repo = growthRepo(t);
+  repo.branch();
+  repo.commit('work', { 'repo/scripts/host.cjs': code(1300, 'host') }, LANDED + 5);
+  const env = { environment: { DIFF_BASE: repo.main } };
+  const reason = says(BUILT, '**Over the size limit:** the old host leaves in the next one');
+  assert.match(descriptionGrowth(repo.root, says(BUILT), env).errors.join('\n'), /^size: this pull request adds 400 code lines/);
+  assert.deepEqual(descriptionGrowth(repo.root, reason, env).errors, []);
+  // A folder that does not hold the pull request's work says nothing about it.
+  const work = repo.git(['rev-parse', 'HEAD']);
+  repo.git(['update-ref', 'refs/remotes/origin/main', repo.main]);
+  repo.branch();
+  assert.equal(descriptionGrowth(repo.root, reason, { environment: {} }), null, 'on main, with no commit of its own');
+  const lower = repo.commit('lower', { 'repo/scripts/low.cjs': code(290) }, LANDED + 5);
+  const open = (head, base = 'main') => ({ environment: {}, pull: () => ({ head, base }) });
+  assert.equal(descriptionGrowth(repo.root, reason, open(work)), null, 'on the branch of another pull request');
+  assert.throws(() => descriptionGrowth(repo.root, reason, { environment: {}, pull: () => null }), /was not read from GitHub/);
+  // One on another's branch answers for its own lines: read from GitHub once it is open, said how before.
+  repo.git(['update-ref', 'refs/remotes/origin/lower', lower]);
+  const upper = repo.commit('upper', { 'repo/scripts/up.cjs': code(100) }, LANDED + 6);
+  const body = says(`${BUILT}; up.cjs: no part reads two pages`);
+  assert.deepEqual(descriptionGrowth(repo.root, body, open(upper, 'lower')).errors, []);
+  assert.match(descriptionGrowth(repo.root, body, { environment: {} }).errors.join('\n'), /adds 390 code lines[^]*run this with DIFF_BASE=\$\(git merge-base HEAD origin\/<its branch>\)/);
+  assert.deepEqual(descriptionGrowth(repo.root, body, { environment: { DIFF_BASE: lower } }).errors, []);
+  repo.commit('not pushed yet', { 'repo/scripts/up.cjs': code(110) }, LANDED + 7);
+  assert.deepEqual(descriptionGrowth(repo.root, body, open(upper, 'lower')).errors, [], 'a commit GitHub does not have yet is this work too');
+  repo.branch(repo.base);
+  assert.equal(descriptionGrowth(repo.root, '', { environment: {}, pull: () => { throw new Error('nothing is read'); } }), null);
+});
+
+// Red when a contract that sets no limit gets another answer than before the limit existed.
+test('without a limit in the contract the file size reads the files it always read, and no description is asked', t => {
+  const repo = gitRepo(t, { ...BASE_FILES, [CONTRACT]: JSON.stringify(contractData()) });
+  const long = code(contractData().file_size.max_lines + 9);
+  repo.write('repo/scripts/app.ts', long);
+  repo.write('repo/scripts/Big.CJS', long);
+  repo.write('repo/scripts/run.cmd', long);
+  repo.git(['add', '-A']);
+  repo.git(['commit', '-q', '-m', 'work']);
+  const out = [];
+  assert.equal(main(['check', '--root', repo.root], { DIFF_BASE: repo.base }, { write: text => out.push(text) }, { write: text => out.push(text) }), 0, out.join(''));
+  assert.match(out.join(''), /^CENSUS RATCHETS: clear/);
+  assert.equal(descriptionGrowth(repo.root, 'Built on top of #12', { environment: { DIFF_BASE: repo.base } }), null);
+});
+
+// Red when the limit, or what it counts, can be loosened without a decision.
+test('the growth limit only tightens, and a kind that finds nothing is a fault', t => {
+  const with_ = growth => ({ ...contractData(), growth });
+  const against = growth => run(BASE_FILES, growth === undefined ? contractData() : with_(growth), baseOf(with_(GROWTH)));
+  const [skip, kind] = [{ glob: 'repo/scripts/new-*', reason: 'x' }, { ...GROWTH.kinds[0], pattern: '^never$' }];
+  const loosened = [
+    [undefined, /growth was dropped/],
+    [{ ...GROWTH, max_added_lines: MOST + 1 }, /max_added_lines rose from 300 to 301/],
+    [{ ...GROWTH, grace_days: 30 }, /grace_days rose from 7 to 30/],
+    [{ ...GROWTH, leave_out: [...GROWTH.leave_out, skip] }, /leave_out repo\/scripts\/new-\* is new/],
+    [{ ...GROWTH, kinds: GROWTH.kinds.slice(1) }, /kind class \(\*\*\) changed or was dropped/],
+    [{ ...GROWTH, kinds: [kind, GROWTH.kinds[1]] }, /kind class \(\*\*\) changed or was dropped/],
+  ];
+  for (const [growth, want] of loosened) {
+    assert.match(against(growth).errors.join('\n'), want);
+    if (growth) assert.deepEqual(against({ ...growth, decision: 'INT-TK421-9999' }).errors, []);
+  }
+  assert.deepEqual(against({ ...GROWTH, max_added_lines: 200, grace_days: 0 }).errors, [], 'a tighter one needs nothing');
+  const bad = growth => RatchetContract.parse(JSON.stringify(with_(growth))).errors.length;
+  for (const growth of [{}, { ...GROWTH, max_added_lines: '300' }, { ...GROWTH, leave_out: [{ glob: '**' }] }, { ...GROWTH, kinds: [{ what: 'class', glob: '**', pattern: '(' }] }]) assert.ok(bad(growth), JSON.stringify(growth));
+  const gone = told({ files: { [FINDINGS]: 'class Findings {}\n' } });
+  assert.equal(gone.code, 1);
+  assert.match(gone.text, /- size: the growth kind "reminder kind" finds nothing in skills\/github-program-reconciler\/scripts\/\*\*/);
 });

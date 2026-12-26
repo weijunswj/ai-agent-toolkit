@@ -1,6 +1,50 @@
 {
   "schema": "toolkit-census-ratchets/v1",
   "description": "The census ratchets (repo/scripts/toolkit-census.cjs check, in CI). Every number here only goes down: a new entry or a higher number needs an owner decision record named in that entry's decision field, which the reviewer checks. Lower a number or remove an entry freely; `toolkit-census.cjs baseline` prints the lowered numbers.",
+  "growth": {
+    "why": "Stops the code growing by new files where each file has its own limit: tests left out, it went from 96,651 lines to 162,606 between 26 November and 26 December 2026. Of the 507 pull requests that landed in that month (trains and bots apart), 412 added 300 lines or fewer; the other 95 brought 61 per cent of the growth, and each would have needed a reason. A pull request over max_added_lines needs one its reviewer confirms. grace_days is how long after the limit landed a pull request may still open for work begun before it.",
+    "decision": "INT-TK421-1818",
+    "max_added_lines": 300,
+    "grace_days": 7,
+    "leave_out": [
+      {
+        "glob": "**/tests/**",
+        "reason": "tests: more of them is never held back"
+      },
+      {
+        "glob": "**/*.test.cjs",
+        "reason": "tests beside their code"
+      },
+      {
+        "glob": "**/test_*.py",
+        "reason": "tests beside their code"
+      },
+      {
+        "glob": "**/third-party/**",
+        "reason": "other people's code, kept as they wrote it"
+      },
+      {
+        "glob": ".github/scripts/personal-data-guard.cjs",
+        "reason": "the installer's copy of the one in skills/secure-ci-cd/scripts, counted there"
+      },
+      {
+        "glob": ".github/scripts/plain-text-check.cjs",
+        "reason": "the installer's copy of the one in skills/secure-ci-cd/scripts, counted there"
+      }
+    ],
+    "kinds": [
+      {
+        "what": "class",
+        "glob": "**",
+        "pattern": "^\\s*(?:(?:export\\s+(?:default\\s+)?|(?:module\\.)?exports(?:\\.\\w+)?\\s*=\\s*|return\\s+)?class\\s+(?!extends\\b)|(?:export\\s+)?(?:const|let|var)\\s+(?=\\w+\\s*=\\s*class\\b))(\\w+)"
+      },
+      {
+        "what": "reminder kind",
+        "glob": "skills/github-program-reconciler/scripts/**",
+        "pattern": "^ {2}([A-Z][A-Z0-9_]+): \\{ source: '"
+      }
+    ]
+  },
   "file_size": {
     "why": "Stops oversized code files from growing further, or new ones appearing, while the refactor splits them. Ceilings were set 5 per cent above each file's size when the check landed.",
     "max_lines": 1500,
