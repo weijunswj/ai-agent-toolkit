@@ -89,8 +89,8 @@ test('BREAKS: a save is not called done when the push only said so', t => {
       w.hooks.onCall = ([step]) => { if (pushed && step === 'fetch') { pushed = false; git(w.other, 'push', '--quiet', '--force', 'origin', 'HEAD~1:main'); } if (step === 'push') pushed = true; };
       w.raceIn('archives/extra.md')();
     }, /the read-back did not find commit [0-9a-f]{7}/],
-    ['the read-back could not be read', () => { let pushed = false; w.hooks.onCall = ([step]) => { if (step === 'push') pushed = true; return pushed && step === 'fetch' ? { status: 128, stdout: '', stderr: 'offline' } : undefined; }; }, /the store took it; only the check afterwards did not finish: the store could not be fetched\.$/],
-    ['the checkout could not say what the store holds', () => { w.hooks.onCall = ([step]) => (step === 'merge-base' ? { status: null, stdout: '', stderr: '', error: { code: 'ETIMEDOUT' } } : undefined); }, /^git merge-base ran out of time \(a busy computer\), so this step was not finished\.$/],
+    ['the read-back could not be read', () => { let pushed = false; w.hooks.onCall = ([step]) => { if (step === 'push') pushed = true; return pushed && step === 'fetch' ? { status: 128, stdout: '', stderr: 'offline' } : undefined; }; }, /the store took it; only the check afterwards did not finish: the store branch main could not be fetched: Git said: offline\.$/],
+    ['the checkout could not say what the store holds', () => { w.hooks.onCall = ([step]) => (step === 'merge-base' ? { status: null, stdout: '', stderr: '', error: { code: 'ETIMEDOUT' } } : undefined); }, /^the last commit that the checkout and the store share could not be read: Git ran out of time on this computer\.$/],
   ];
   rows.forEach(([label, arrange, said], index) => {
     w.hooks.onCall = null;

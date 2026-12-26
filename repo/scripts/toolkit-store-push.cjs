@@ -37,9 +37,12 @@ const UNREACHABLE = new RegExp([
 const STRAINED = /out of memory|cannot allocate memory|malloc failed|cannot (?:fork|spawn)\b.*(?:temporarily unavailable|not enough|memory)|not enough (?:memory|storage|quota)|insufficient system resources|paging file is too small|could not be run \((?:EAGAIN|ENOMEM)\)/i;
 
 // A web address, a sign-in, and anything with an @ between two parts, whatever letters or digits they hold.
-// `HEAD@{1}` is none, nor is a file in a folder named for a picture size or a version (`a/logo@2x.png`).
+// `HEAD@{1}` is none, nor is a file or folder named for a picture size or a version (`a/logo@2x.png`): behind the
+// size or version comes a slash, or the ending of a file. A mail host can start the same way, so any other ending
+// hides it, and so does one that mail hosts have too behind a plain number.
 const ADDRESS = /[a-z][a-z0-9+.-]*:\/\/\S+|[^\s:]+:\S+@\S+|(?:"[^"]*"|[^\s<>"'(),;:@/\\]+)(?:@|%40)(?!\{)[^\s'"<>]+/gi;
-const SIZE_OR_VERSION = /^[^@]+@(?:[1-4]x|v?\d+(?:\.\d+){0,2})(?:\/|\.[a-z]\w*[,:.]*$)/i;
+const ENDINGS = 'avif|bmp|c?js|css|csv|diff|gif|gz|html?|ico|jpe?g|jsonl?|jsx|log|mjs|patch|pdf|png|svg|tar|tgz|toml|tsv|tsx?|txt|webp|xml|ya?ml';
+const SIZE_OR_VERSION = new RegExp(`^[^@]+@(?:(?:[1-4]x|v?\\d+(?:\\.\\d+){0,2})(?:/|\\.(?:${ENDINGS})[,:.]*$)|(?:[1-4]x|v\\d+(?:\\.\\d+){0,2}|\\d+(?:\\.\\d+){1,2})\\.(?:md|zip)[,:.]*$)`, 'i');
 // The most letters of one reason. A longer one loses its middle, a long path: Git gives the cause first or last.
 const LONGEST = 200;
 
@@ -52,6 +55,11 @@ function plain(text) {
   return shown.length > LONGEST ? `${shown.slice(0, LONGEST / 2)} ... ${shown.slice(-LONGEST / 2)}` : shown;
 }
 
+// The words for a Git that said nothing: how it ended is the one clue then.
+function noReason({ status = null, signal = null } = {}) {
+  return `Git gave no reason${signal ? ` (ended by ${signal})` : Number.isInteger(status) ? ` (exit code ${status})` : ''}`;
+}
+
 // Why Git says a step failed, safe to print, or '' when it gave no reason. `folder`, the checkout's own
 // path, is left out. `most`: how many of its last reasons to give, each told once. The files Git lists under a
 // reason, each on a line of its own behind a tab, belong to it.
@@ -62,7 +70,7 @@ function gitSaid(err, folder = null, most = 1) {
   return (reasons.length ? reasons : [lines.filter(text => text.trim()).pop() || '']).map(line => plain(near(line)).replace(/[.:]$/, '')).join('; ');
 }
 
-// Reads one failed fetch or push ({ out, err, timedOut }) as { kind, reason, doubt }:
+// Reads one failed fetch or push ({ out, err, timedOut, status, signal }) as { kind, reason, doubt }:
 //   moved        another writer got in first;
 //   unreachable  the network, a time-out or a busy server: trying again can fix it;
 //   strained     this computer was out of memory or processes: trying again can fix it;
@@ -70,7 +78,7 @@ function gitSaid(err, folder = null, most = 1) {
 //   refused      trying again cannot fix it;
 //   unsure       anything else, tried again only a few times.
 // `doubt` says a push may have landed all the same, so only a read of the store can tell.
-function readFailure({ out = '', err = '', timedOut = false }) {
+function readFailure({ out = '', err = '', timedOut = false, status = null, signal = null }) {
   if (timedOut) return { kind: 'unreachable', reason: 'it took too long', doubt: true };
   const text = `${out}\n${err}`;
   // The line `git push --porcelain` prints for the branch: `!<tab>from:to<tab>[rejected] (why)`.
@@ -91,7 +99,7 @@ function readFailure({ out = '', err = '', timedOut = false }) {
   if (UNREACHABLE.test(text)) return { kind: 'unreachable', reason: 'the network failed', doubt: true };
   // The line ended before the store said what became of the push.
   if (/^!\t[^\t\n]*\t\[remote failure\]/m.test(out)) return { kind: 'unreachable', reason: 'the store did not say how the push ended', doubt: true };
-  return { kind: 'unsure', reason: gitSaid(err) || 'Git gave no reason', doubt: true };
+  return { kind: 'unsure', reason: gitSaid(err) || noReason({ status, signal }), doubt: true };
 }
 
 // One store command's time. It counts from the command's start on a clock no clock change moves, so
@@ -121,4 +129,4 @@ class StoreBudget {
   }
 }
 
-module.exports = Object.freeze({ StoreBudget, gitSaid, readFailure });
+module.exports = Object.freeze({ StoreBudget, gitSaid, noReason, readFailure });
