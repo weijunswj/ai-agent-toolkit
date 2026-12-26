@@ -6738,7 +6738,7 @@ class ProgrammeGraphReader {
     for (let start = 0; start < unique.length; start += 20) batches.push(unique.slice(start, start + 20));
     if (!batches.length) batches.push([]);
     for (const batch of batches) {
-      const selection = batch.map(number => `p${number}: pullRequest(number:${number}) { number isDraft headRefOid headRefName baseRefName body files(first:100) { pageInfo { hasNextPage } nodes { path } } comments(last:100) { nodes { body author { login __typename } authorAssociation createdAt updatedAt } } commits(last:1) { nodes { commit { oid ${rollup(`isRequired(pullRequestNumber:${number})`)} } } } }`).join('\n');
+      const selection = batch.map(number => `p${number}: pullRequest(number:${number}) { number isDraft headRefOid headRefName baseRefName body files(first:100) { pageInfo { hasNextPage } nodes { path } } comments(last:100) { nodes { body author { login __typename } authorAssociation createdAt updatedAt } } commits(last:1) { nodes { commit { oid message committedDate ${rollup(`isRequired(pullRequestNumber:${number})`)} } } } }`).join('\n');
       const response = this.transport.request('POST', 'graphql', { query: `query($owner:String!,$name:String!){${this.account || this.cloudOwner !== null ? '' : 'viewer{login} '}repository(owner:$owner,name:$name){defaultBranchRef{name target{... on Commit{oid committedDate ${rollup()}}}} toolkitMarker: object(expression:"HEAD:repo/contracts/agent-rules/global-rules.md") { oid } riskTiers: object(expression:"HEAD:.github/toolkit-risk-tiers.json") { ... on Blob { text } } sizeLimit: object(expression:"HEAD:${reviewCap.LIMIT_FILE}") { ... on Blob { text } } ${this.#workflowsField()} ${selection}}}`, variables: { owner, name } });
       if (response.status === 401) throw new ProgrammeError('GH_AUTH', 'GitHub rejected the sign-in.');
       const repo = response.json?.data?.repository;
@@ -6762,6 +6762,8 @@ class ProgrammeGraphReader {
         if (!pr || pr.number !== number || !isSha(pr.headRefOid)) throw new ProgrammeError('PR_DISCOVERY_INCOMPLETE', 'A batched pull request was not returned.');
         const commit = pr.commits?.nodes?.[0]?.commit;
         out.pulls.set(number, { head: pr.headRefOid, branch: typeof pr.headRefName === 'string' ? pr.headRefName : null, base: pr.baseRefName, draft: pr.isDraft === true, rollupOid: commit?.oid || null,
+          // When its head was written, for a head that is a save asking for no checks.
+          ...(requiredChecks().skipsChecks(commit?.message) ? { save: String(commit.committedDate || '') } : {}),
           body: typeof pr.body === 'string' ? pr.body : '', files: (pr.files?.nodes || []).map(node => node?.path).filter(isText), files_whole: pr.files?.pageInfo?.hasNextPage === false,
           ...shortList(commit), workflows,
           comments: this.writers.bind((pr.comments?.nodes || []).map(node => ({ body: node.body, user: userOf(node.author), author_association: node.authorAssociation, created_at: node.createdAt, updated_at: node.updatedAt })), number) });
@@ -7912,13 +7914,16 @@ function boardingOf(read, open, required, now, options = {}) {
   // With `options.carries` (the turn-end owed check's carry reader, programme-owner-steps.cjs carryReader):
   // each open pull request, not a draft or a train, whose head moved past its last passing review and needs
   // a delta review (g2-verdict.cjs movedPast, the merge train finder's judge: the PASS does not carry over
-  // the commits since): { number, head, from, at, carried }, carried false or 'unknown'. Null without it. The
+  // the commits since): { number, head, from, at, carried, save? }, carried false or 'unknown', `save` when a head that is
+  // only a builder's save was written. Null without it. The
   // reader is also given how many review rounds the pull request has had and the default branch's name.
   const moved = typeof options.carries === 'function'
     ? [...pulls].filter(([number, pr]) => !pr.draft && !isTrain(number) && !held.has(number))
-      .map(([number, pr]) => ({ number, head: pr.head, ...movedPast(pr.comments, pr.head, (from, to) => options.carries(from, to, { rounds: reviewCap.roundOf(pr.comments, '') - 1, branch })) }))
+      .map(([number, pr]) => ({ number, head: pr.head, ...(pr.save === undefined ? {} : { save: pr.save }), ...movedPast(pr.comments, pr.head, (from, to) => options.carries(from, to, { rounds: reviewCap.roundOf(pr.comments, '') - 1, branch })) }))
       .filter(entry => entry.from && entry.carried !== true).sort((a, b) => a.number - b.number)
     : null;
+  // The open pull requests whose head is only a builder's save, as `<pr>:<head>`: no checks were asked for there.
+  const saves = [...pulls].filter(([, pr]) => pr.save !== undefined).map(([number, pr]) => `${number}:${pr.head}`);
   const ready = [], ejected = [];
   const lone = [...theirs];
   for (const [number, landing] of read.pulls) {
@@ -7946,7 +7951,7 @@ function boardingOf(read, open, required, now, options = {}) {
     const waiting = lone.length ? Math.min(...lone) : null;
     return { inflight: waiting ? `#${waiting} landing alone` : null, main: waiting ? 'lone' : running ? 'running' : 'free', route: waiting ? 'WAIT_FOR' : ready.length ? 'LAND_ALONE' : 'NONE',
       ready: waiting ? [] : ready.map(({ tier, ...entry }) => ({ ...entry, code: 'LAND_DUE', detail: `ready at ${shortSha(entry.head)} ${basis} with merge trains off here: it merges alone` })),
-      owner_wait: ownerMergeWaits(read, [], ready, required, options), verdicts, reviewed, posted, moved, main_red: requiredChecks().mainRedOf(read.main, required), ...accounts };
+      owner_wait: ownerMergeWaits(read, [], ready, required, options), verdicts, reviewed, posted, moved, saves, main_red: requiredChecks().mainRedOf(read.main, required), ...accounts };
   }
   const trains = trainPrs.map(pr => ({ pr: pr.number, branch: read.pulls.get(pr.number)?.branch || pr.branch || null, base: read.pulls.get(pr.number)?.base || branch,
     head: pr.head, aboard: pr.train.length, closed: failed.get(pr.number).length > 0 }));
@@ -7961,7 +7966,7 @@ function boardingOf(read, open, required, now, options = {}) {
     return { ...entry, code: 'TRAIN_BOARD_DUE', detail: `${at} while ${inflight} ${inflight.startsWith('train') ? 'is open' : 'run'}, and no train holds it` };
   });
   return { inflight, main: plan.main, route: plan.route, ready: due.map(({ tier, ...entry }) => entry), ejected, owner_wait: ownerMergeWaits(read, trainPrs, ready, required, options), verdicts, reviewed, posted,
-    moved, main_red: requiredChecks().mainRedOf(read.main, required), ...accounts };
+    moved, saves, main_red: requiredChecks().mainRedOf(read.main, required), ...accounts };
 }
 
 // Whether a pull request body owes its Agent UAT line before it lands: `UAT: OWNER_TEST_NEEDED` with no

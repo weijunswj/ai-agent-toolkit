@@ -56,10 +56,10 @@
       "harness": "claude",
       "script": "repo/scripts/toolkit-programme-checkpoint-hook.cjs",
       "rules": "harness-only",
-      "reason": "Gate custody journal and programme refresh mark: a records job, not a hard rule.",
+      "reason": "Gate custody journal, programme refresh mark and a builder's reminder to save its work: records and advice, not a hard rule.",
       "events": {
-        "PostToolUse": "Right after a shell or GitHub connector call: marks that this turn wrote to GitHub, from that call's own result.",
-        "Stop": "Turn end: the gate checkpoint journal and the programme refresh start can wait until the agent stops."
+        "PostToolUse": "Right after a shell or GitHub connector call: marks that this turn wrote to GitHub, from that call's own result, and tells a builder in a long turn that its work is only on this computer, since its turn end may be hours away.",
+        "Stop": "Turn end: the gate checkpoint journal and the programme refresh start can wait until the agent stops, and a builder is asked once to save its work before it goes quiet."
       }
     },
     {
@@ -120,10 +120,10 @@
       "harness": "codex",
       "script": "repo/scripts/toolkit-programme-checkpoint-hook.cjs",
       "rules": "harness-only",
-      "reason": "Gate custody journal and programme refresh mark: a records job, not a hard rule.",
+      "reason": "Gate custody journal, programme refresh mark and a builder's reminder to save its work: records and advice, not a hard rule.",
       "events": {
-        "PostToolUse": "Right after a shell or GitHub connector call: marks that this turn wrote to GitHub, from that call's own result.",
-        "Stop": "Turn end: the gate checkpoint journal and the programme refresh start can wait until the agent stops."
+        "PostToolUse": "Right after a shell or GitHub connector call: marks that this turn wrote to GitHub, from that call's own result, and tells a builder in a long turn that its work is only on this computer, since its turn end may be hours away.",
+        "Stop": "Turn end: the gate checkpoint journal and the programme refresh start can wait until the agent stops, and a builder is asked once to save its work before it goes quiet."
       }
     }
   ],
@@ -155,6 +155,7 @@
     { "kind": "library", "reason": "The forms the hook load graph reads in a file: node launches written as text and the names a file gives what it follows; it loads nothing and reads no files.", "path": "repo/scripts/toolkit-hook-graph-forms.cjs" },
     { "kind": "library", "reason": "The hook load graph: reads what each hook entry loads or starts, for this check and for the merge scope check.", "path": "repo/scripts/toolkit-hook-graph.cjs" },
     { "kind": "library", "reason": "The JavaScript tokenizer the hook load graph reads source with; it loads nothing and reads no files.", "path": "repo/scripts/toolkit-js-tokens.cjs" },
+    { "kind": "library", "reason": "Work of a build that is only on this computer and what its builder and the controller are told, with the memory of what a chat was told, the same for every harness; each hook decides how to say it.", "paths": ["repo/scripts/toolkit-unsaved-work.cjs", "repo/scripts/toolkit-owed-turn-end.cjs"] },
     { "kind": "library", "reason": "The daily slow-CI record and its line, the same for every harness; each hook decides where the line goes.", "path": "repo/scripts/toolkit-slow-ci.cjs" },
     { "kind": "library", "reason": "The facts a chat keeps through compaction, read from this computer's records, the same for every harness; each host's session start decides when to add them.", "path": "repo/scripts/toolkit-keep-this.cjs" },
     { "kind": "library", "reason": "Which chat made a controller takeover and which of its steps are open, judged from data it is given: the turn-end owed check and the compaction note decide when to say it.", "path": "repo/scripts/toolkit-owed-check-takeover.cjs" },

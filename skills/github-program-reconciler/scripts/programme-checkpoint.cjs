@@ -400,25 +400,21 @@ function runCheckpoint({ sessionId, message = null }, deps = {}) {
   return { outcome: result.outcome, journal: name, seq: result.doc.seq, replayed: queued.length, error: parsed.error || (held.length ? 'RETURN_BLOCK_INVALID' : null) || lastIdError };
 }
 
-// The sessions bound on this computer in the checkout at `root`: [{ hash, binding, errors, queue }].
-// Reads local files only.
-function localSessionsFor(root, deps = {}) {
-  const dir = sessionsDir(deps);
+// Every session bound on this computer, whatever its checkout. Reads local files only.
+function localBindings(deps = {}) {
   let names = [];
-  try { names = fs.readdirSync(dir); } catch { return []; }
+  try { names = fs.readdirSync(sessionsDir(deps)); } catch { return []; }
+  return names.map(name => /^([0-9a-f]{16})\.json$/.exec(name)).filter(Boolean).map(([, hash]) => readLocalBinding(hash, deps)).filter(binding => binding && binding.repo_root);
+}
+
+// The sessions bound on this computer in the checkout at `root`: [{ hash, binding, errors, queue }].
+function localSessionsFor(root, deps = {}) {
   const same = (a, b) => {
     const norm = value => path.resolve(String(value || ''));
     return process.platform === 'win32' ? norm(a).toLowerCase() === norm(b).toLowerCase() : norm(a) === norm(b);
   };
-  const sessions = [];
-  for (const name of names) {
-    const match = /^([0-9a-f]{16})\.json$/.exec(name);
-    if (!match) continue;
-    const binding = readLocalBinding(match[1], deps);
-    if (!binding || !binding.repo_root || !same(binding.repo_root, root)) continue;
-    sessions.push({ hash: match[1], binding, errors: readErrors(match[1], deps), queue: loadQueue(match[1], deps).entries });
-  }
-  return sessions;
+  return localBindings(deps).filter(binding => same(binding.repo_root, root))
+    .map(binding => ({ hash: binding.session_hash, binding, errors: readErrors(binding.session_hash, deps), queue: loadQueue(binding.session_hash, deps).entries }));
 }
 
 // Turns waiting in this computer's offline queues for the checkout at `root`: { count, oldest }.
@@ -454,5 +450,5 @@ function runHook(input, deps = {}) {
 module.exports = Object.freeze({
   BINDING_SCHEMA, HOOK_DEADLINE_MS, sessionHash, sessionsDir, bindingFile, errorsFile, readLocalBinding, writeLocalBinding,
   readErrors, recordError, collectFacts, parseReturnBlock, newJournal, nextJournal, runCheckpoint, runHook, githubGovernanceOn,
-  queueFile, readQueue, QUEUE_LIMIT, QUEUE_MAX_AGE_MS, localSessionsFor, queueSummary, discardQueuesFor,
+  queueFile, readQueue, QUEUE_LIMIT, QUEUE_MAX_AGE_MS, localBindings, localSessionsFor, queueSummary, discardQueuesFor,
 });

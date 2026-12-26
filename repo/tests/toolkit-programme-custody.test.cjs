@@ -318,6 +318,7 @@ test('W1 G0 to G1 handover: a late turn from the old assignment is reported stal
   const bound = fx.run(['bind', '--issue', '423', '--assignment', 'g0-a1', '--session', 'exec-a', '--model', 'opus', '--effort', 'high', '--route-read-back']);
   assert.equal(bound.error, null, bound.error?.message);
   assert.deepEqual(bound.result.acting, { session_hash: checkpoint.sessionHash('exec-a'), issue: 423, assignment: 'g0-a1' });
+  assert.equal(checkpoint.readLocalBinding(checkpoint.sessionHash('exec-a'), { sessionsDir: fx.sessionsDir }).role, 'G0', 'this computer knows which gate the chat is');
   assert.equal(fx.reconcile().findings.some(entry => entry.code === 'GATE_ACTIVE'), true);
   assert.equal(fx.child().gate.state, 'ACTIVE');
   const turn = fx.turnEnd('exec-a', returnBlock('g0-r1', { next: 'Controller: admit G1' }));
@@ -685,7 +686,9 @@ test('the host contract matches the shipped hooks and the checkpoint limits', ()
   }
   assert.ok(fs.existsSync(path.join(ROOT, 'repo/scripts/toolkit-programme-checkpoint-hook.ps1')));
   const script = fs.readFileSync(path.join(ROOT, hookSpec.script), 'utf8').replace(/^\s*\/\/.*$/gm, '');
-  assert.doesNotMatch(script, /stdout|console\.|"decision"|'block'|return [^0]/, 'the hook never prints or blocks');
+  assert.doesNotMatch(script, /console\.|stderr|process\.exit\(|return [^0]/, 'it always exits 0');
+  assert.equal(script.split('stdout').length - 1, 1, 'it prints in one place, the reminder to save work');
+  assert.match(script, /PostToolUse: text => \(\{ hookSpecificOutput: \{ hookEventName: 'PostToolUse', additionalContext: text \} \}\)/, 'after a tool it only adds a note');
   assert.match(script, /process\.exitCode = main\(\)/);
   const launcher = fs.readFileSync(path.join(ROOT, 'repo/scripts/toolkit-programme-checkpoint-hook.ps1'), 'utf8');
   assert.deepEqual([...launcher.matchAll(/\bexit\s+(\S+)/g)].map(match => match[1]).filter(code => code !== '0'), [], 'the launcher always exits 0');

@@ -124,7 +124,7 @@ CI should catch missed direct-canonical updates with read-only validation, not b
 
 ## Full Validation
 
-CI runs it, for every change. Do not run `npm run validate:all` locally, for a risky change either. When CI fails, read the failing section, run that one test or check locally, fix it and push once.
+CI runs it, for every change. Do not run `npm run validate:all` locally, for a risky change either. When CI fails, read the failing section, run that one test or check locally, fix it, then push. A save in between ends its commit message with `[skip ci]`, so it starts no checks.
 
 ## Reporting
 

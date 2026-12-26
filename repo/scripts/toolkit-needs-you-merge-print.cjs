@@ -9,6 +9,7 @@ const fs = require('node:fs');
 const path = require('node:path');
 const { detectAgentHost } = require('./agent-host-markers.cjs');
 const { factsOf, layout } = require('./toolkit-needs-you-merge.cjs');
+const { skipsChecks } = require('../../skills/github-program-reconciler/scripts/required-checks.cjs');
 
 // How long the reads may take: with the merge hold's own 90 seconds and the 10 for who opened the turn before them, still
 // inside the host's 120.
@@ -42,7 +43,7 @@ function wordingHere(environment) {
 }
 // A merge's item with what GitHub says filled in. What cannot be read in time is a blank.
 function itemFor(merge, { cwd = process.cwd(), environment = process.env, approve = wordingHere(environment), transport = transportIn(cwd, environment), until = Infinity } = {}) {
-  const facts = factsOf(merge, queryOf(transport, Math.min(until, performance.now() + READ_MS)));
+  const facts = factsOf(merge, skipsChecks, queryOf(transport, Math.min(until, performance.now() + READ_MS)));
   return layout(merge, { facts, approve, here: isHere(merge.repository, cwd) });
 }
 const USAGE = 'Usage: toolkit-needs-you-merge-print.cjs <pr> --repo <owner/name> [--head <full SHA>]';
