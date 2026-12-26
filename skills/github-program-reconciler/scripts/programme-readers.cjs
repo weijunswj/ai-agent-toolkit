@@ -73,6 +73,12 @@ const FINDING_FACTS_READERS_SINCE = '3.344.0';
 // stored only once the binding's min_toolkit is at or above it; the merge bump sets it to the release that ships those readers.
 const NOT_COUNTED_READERS_SINCE = '3.346.0';
 
+// The first release whose readers know when each open row was last checked (`row_checks` in the parent's private part) and the
+// finding that lists the ones nobody has (programme-row-checks.cjs, #1808 row 299); an older copy keeps the first as it is and
+// cannot answer the second. Both are written only once the binding's min_toolkit is at or above it; the merge bump sets it to
+// the release that ships those readers.
+const ROW_CHECKS_READERS_SINCE = '3.352.0';
+
 // True when every Toolkit copy the binding lets run here reads what `since` added: the binding's
 // min_toolkit is at or above it.
 function readersReady(binding, since = NEW_READERS_SINCE) {
@@ -80,4 +86,4 @@ function readersReady(binding, since = NEW_READERS_SINCE) {
   return Boolean(since && typeof binding?.min_toolkit === 'string' && /^\d+\.\d+\.\d+$/.test(binding.min_toolkit) && compareVersions(binding.min_toolkit, since) >= 0);
 }
 
-module.exports = Object.freeze({ NEW_READERS_SINCE, FREEZE_REASONS_READERS_SINCE, CHILD_REOPEN_READERS_SINCE, RETURN_VERDICTS_READERS_SINCE, GATE_COMPUTER_READERS_SINCE, ROW_NUMBERS_READERS_SINCE, BLOCKER_PARTS_READERS_SINCE, MOVED_ROWS_READERS_SINCE, PARALLEL_JOBS_READERS_SINCE, QUEUE_ZERO_READERS_SINCE, CHAT_STOP_READERS_SINCE, FINDING_FACTS_READERS_SINCE, NOT_COUNTED_READERS_SINCE, readersReady });
+module.exports = Object.freeze({ NEW_READERS_SINCE, ROW_CHECKS_READERS_SINCE, FREEZE_REASONS_READERS_SINCE, CHILD_REOPEN_READERS_SINCE, RETURN_VERDICTS_READERS_SINCE, GATE_COMPUTER_READERS_SINCE, ROW_NUMBERS_READERS_SINCE, BLOCKER_PARTS_READERS_SINCE, MOVED_ROWS_READERS_SINCE, PARALLEL_JOBS_READERS_SINCE, QUEUE_ZERO_READERS_SINCE, CHAT_STOP_READERS_SINCE, FINDING_FACTS_READERS_SINCE, NOT_COUNTED_READERS_SINCE, readersReady });

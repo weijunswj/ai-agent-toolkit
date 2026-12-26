@@ -95,6 +95,39 @@ const GATE_REASONS = {
   return_waiting: 'a return at a head that is not that pull request\'s still waits for a verdict',
 };
 
+// At most this many runs of row numbers in each part of a ROWS_UNCHECKED: a full page of single rows fits.
+const RUNS_LIMIT = 60;
+// ROWS_UNCHECKED (programme-row-checks.cjs): the open rows with no check on record, as runs of row numbers ([from, to]): `first`
+// those that wait on a person, a reply, a date or a live step, `rest` the others, `more` how many rows past RUNS_LIMIT runs of
+// each, `loose` how many with no number, `gate` when a gate at work names no rows, `unread` what could not be read.
+const UNREAD = {
+  page: 'its page could not be read for certain this time, so there may be others',
+  prs: 'the open pull requests could not all be read this time, so a row one of them covers may be among these',
+};
+const isRuns = value => listOf(value, run => Array.isArray(run) && run.length === 2 && run.every(isNumber) && run[0] <= run[1], RUNS_LIMIT);
+const runsOf = numbers => numbers.reduce((runs, number) => { const run = runs.at(-1); if (run?.[1] === number - 1) run[1] = number; else runs.push([number, number]); return runs; }, []);
+const countOf = runs => (runs || []).reduce((sum, [from, to]) => sum + to - from + 1, 0);
+const runsText = runs => runs.map(([from, to]) => (from === to ? `${from}` : `${from}-${to}`)).join(', ');
+// The facts for row numbers in order (`first`, `rest`) and a count of rows with none, {} with no row.
+function rowRuns({ first, rest, loose, more = 0 }) {
+  const runs = { first: runsOf(first), rest: runsOf(rest) };
+  const over = more + countOf(runs.first.slice(RUNS_LIMIT)) + countOf(runs.rest.slice(RUNS_LIMIT));
+  return { ...Object.fromEntries(Object.entries(runs).filter(([, list]) => list.length).map(([name, list]) => [name, list.slice(0, RUNS_LIMIT)])), ...(over ? { more: over } : {}), ...(loose ? { loose } : {}) };
+}
+// The facts once the rows with these numbers are answered and `loose` with none are still due, null when nothing is left to list.
+function withoutRows(value, rows, loose) {
+  const numbers = runs => (runs || []).flatMap(([from, to]) => Array.from({ length: to - from + 1 }, (_, at) => from + at)).filter(number => !rows.includes(number));
+  const { gate, unread } = value;
+  const left = rowRuns({ first: numbers(value.first), rest: numbers(value.rest), more: value.more, loose });
+  return Object.keys(left).length || unread?.includes('page') ? { ...left, ...(gate ? { gate } : {}), ...(unread ? { unread } : {}) } : null;
+}
+function uncheckedText({ first, rest, more, loose, gate, unread = [] }) {
+  const count = countOf(first) + countOf(rest) + (more || 0) + (loose || 0);
+  const parts = [...(first ? [`look first at ${runsText(first)}, which ${countOf(first) === 1 ? 'seems' : 'seem'} to wait on a person, a reply, a date or a live step`] : []), ...(rest ? [`${first ? 'then ' : ''}${runsText(rest)}`] : []),
+    ...(loose ? [`${loose} with no number of ${loose === 1 ? 'its' : 'their'} own`] : []), ...(more ? [`${more} more on the page`] : [])];
+  return [...(count ? [`${count} open ${count === 1 ? 'row' : 'rows'} with no check on record in the last 7 days: ${parts.join('; ')}`] : []), ...(gate ? ['a gate at work here names no rows, so one it builds may be among these'] : []), ...unread.map(what => UNREAD[what])].join('; ');
+}
+
 const listText = (reasons, value) => [...value.list.map(entry => reasons[entry.why](entry)), ...(value.more ? [`and ${value.more} more`] : [])].join('; ');
 const slice = job => (job ? ` (slice ${job})` : '');
 const KINDS = {
@@ -108,6 +141,8 @@ const KINDS = {
     same: (a, b) => a.set_at === b.set_at },
   GATE_LEFT_OPEN: { valid: value => shaped(value, { pr: isNumber, why: why => Object.hasOwn(GATE_REASONS, why) }, { job: isName }),
     text: value => `PR #${value.pr}${slice(value.job)} merged and the gate's session is closed, but the gate was not retired: ${GATE_REASONS[value.why]}`, same: () => true },
+  ROWS_UNCHECKED: { valid: value => shaped(value, {}, { first: isRuns, rest: isRuns, more: isNumber, loose: isNumber, gate: said => said === true, unread: said => listOf(said, what => Object.hasOwn(UNREAD, what), 2) }) && Object.keys(value).length > 0,
+    text: uncheckedText, same: () => true },
 };
 const FACT_CODES = Object.freeze(Object.keys(KINDS));
 // Whether two details of one finding are about the same thing. Of the codes whose details are kept elsewhere
@@ -176,4 +211,4 @@ const raisedFor = entry => [factsText(entry), historyText(entry)].filter(Boolean
 // The same for a listed finding's JSON: { raised_for?, history? }.
 const listed = entry => ({ ...(raisedFor(entry) ? { raised_for: raisedFor(entry) } : {}), ...(entry.history ? { history: entry.history } : {}) });
 
-module.exports = Object.freeze({ FACT_CODES, ID_REASONS, FACTS_LIMIT, ROWS_LIMIT, RETURN_HOURS, UNREAD_COMMENTS, bounded, factsText, factsValid, historyValid, listed, noteAnswer, noteReopened, noteResolved, raisedFor, withoutNotes });
+module.exports = Object.freeze({ FACT_CODES, ID_REASONS, FACTS_LIMIT, ROWS_LIMIT, RETURN_HOURS, UNREAD_COMMENTS, bounded, factsText, factsValid, historyValid, listed, noteAnswer, noteReopened, noteResolved, raisedFor, rowRuns, withoutNotes, withoutRows });

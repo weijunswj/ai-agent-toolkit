@@ -342,7 +342,11 @@ class RowPainter {
     const shown = new Map(graphRows(lines).map(entry => [entry.issue, entry.status]));
     const finished = new Set((parentDoc.outcomes || []).filter(entry => state.isFinished(entry, entry.issue === issue ? child : null)
       || FINISHED.includes(shown.get(entry.issue)) || !shown.has(entry.issue)).map(entry => entry.issue));
-    const read = { ...state.boardFacts(parentDoc, docs, { now: this.now(), journals }), finished };
+    // Whether a merged pull request owes an owner test is a pass's to find: while the task's document is the one the page was
+    // drawn from, the row's own cell says what the last one found.
+    const said = state.shownRevisions(page.body).parent?.children?.get(issue) === child.revision ? require('./programme-owed-tests.cjs').cellOf(drawn.text.slice(drawn.text.indexOf(`|#${issue}|`)).split('|')[3]) : null;
+    const owedMerged = said && new Map(said.close ? [] : [[issue, said.owed]]);
+    const read = { ...state.boardFacts(parentDoc, docs, { now: this.now(), journals, owedMerged }), finished };
     const taskIssue = { number: issue, title: taskPage.title, closed_at: taskPage.closed_at };
     // The row's update time, from the document alone, as the full pass draws it (lastUpdatedAt).
     const at = state.lastUpdatedAt(outcome, child, taskIssue);
@@ -354,7 +358,7 @@ class RowPainter {
     if (others.some(variant => draw(variant).text !== row.text)) return { decision: 'skip', detail: 'the row rests on other tasks\' PRs, which only a pass reads', mark: true };
     // A cell that rests on what only a pass reads (merged-PR UAT lines, G2 verdicts) stays as drawn;
     // the mark makes the next pass read the task and draw it.
-    const probe = { ...facts, owedMerged: new Map([[issue, 0]]), fixOwed: new Set([`${child.pr?.number}:${child.pr?.head}`]), verdictsUnread: 'probe' };
+    const probe = { ...facts, owedMerged: owedMerged ?? new Map([[issue, 0]]), fixOwed: new Set([`${child.pr?.number}:${child.pr?.head}`]), verdictsUnread: 'probe' };
     if (draw(probe).text !== row.text) return { decision: 'skip', detail: 'the row rests on facts only a pass reads', mark: true };
     const body = redrawRows(block.body, parentDoc, { issue, row, revision: child.revision });
     const next = withBlock(page.body, block, state.BLOCK_NAME, body, this.version);
