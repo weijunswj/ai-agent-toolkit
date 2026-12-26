@@ -85,7 +85,7 @@ test('a loop of the shell reader that stops moving on ends the read, and every c
   const texts = ['echo a; echo b\necho c', '(a;b)|c', 'cat <<E\na\nb\nE\necho b', 'sudo env A=1 nice -n 5 a b', '. { . { gh a }; b }; c; d', '& { gh a }.b; c', "echo {gh a} | b\n{ gh c } | d; (e; { gh f } ) | g", '$(gh a; b) | c', '& { echo { gh a } } | c', '( x { gh a } ; b ) ; c | d'];
   const found = apart(t, `
     const [, , scripts, given] = process.argv; const fs = require('node:fs'); const path = require('node:path'); const Module = require('node:module');
-    const { texts } = JSON.parse(fs.readFileSync(given, 'utf8')); const NAMES = ['toolkit-shell-layout.cjs', 'toolkit-shell-piped.cjs', 'toolkit-shell-call.cjs'];
+    const { texts } = JSON.parse(fs.readFileSync(given, 'utf8')); const NAMES = ['toolkit-shell-layout.cjs', 'toolkit-shell-piped.cjs', 'toolkit-shell-wrappers.cjs', 'toolkit-shell-call.cjs'];
     // The reader's files, with step \`number\` of \`name\` standing still.
     const load = (name, number) => {
       const loaded = {};
@@ -95,7 +95,7 @@ test('a loop of the shell reader that stops moving on ends the read, and every c
         const copy = new Module(file); copy.filename = file; copy.paths = []; copy.require = asked => (asked.startsWith('./') ? loaded[path.basename(asked)] : require(asked));
         copy._compile(source, file); copy.loaded = true; loaded[one] = copy.exports; require.cache[file] = copy;
       }
-      return loaded[NAMES[2]];
+      return loaded[NAMES.at(-1)];
     };
     const out = { steps: [], checks: {} };
     for (const name of NAMES) {
@@ -107,7 +107,7 @@ test('a loop of the shell reader that stops moving on ends the read, and every c
       }
     }
     // The checks that read a command with it, with the main loop of the command reader standing still.
-    load(NAMES[2], 1);
+    load(NAMES.at(-1), 1);
     const command = 'git push origin feature'; const input = { cwd: scripts, tool_name: 'Bash', tool_input: { command } };
     out.checks.hold = require(path.join(scripts, 'toolkit-merge-hold.cjs')).decide(input, { host: 'claude', environment: {} })?.deny;
     const guard = require(path.join(scripts, 'toolkit-attribution-guard.cjs'));

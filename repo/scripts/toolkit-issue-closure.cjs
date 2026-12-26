@@ -330,7 +330,8 @@ function readOperations(input, options, reading) {
     repository ||= process.env.GH_REPO || originRepository(call.folder, options); explicit(repository);
     operations.push({ ...op, repository, number, ...document });
   }
-  return { operations, cwd: call.folder };
+  // A text is read in more than one way, and what two of them find is asked about once: each ask reads GitHub.
+  return { operations: [...new Map(operations.map(op => [JSON.stringify(op), op])).values()], cwd: call.folder };
 }
 
 function connectorOperations(input, options = {}) {
