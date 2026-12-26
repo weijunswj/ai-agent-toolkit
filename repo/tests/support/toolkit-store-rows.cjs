@@ -41,6 +41,17 @@ const heldApart = (w, files) => {
   step(['update-ref', 'refs/heads/main', step(['commit-tree', step(['write-tree']), '-p', 'main', '-m', 'apart'])]);
 };
 
+const apart = (w, files) => { heldApart(w, files); fresh(w); };
+const texts = (w, files) => Object.entries(files).every(([file, text]) => w.remoteFile(file) === text);
+const config = (w, text) => fs.writeFileSync(path.join(w.home, '.gitconfig'), text);
+// The file gets another text of the same length, and its time stays the one Git remembers.
+const quietly = (w, file, text) => {
+  const when = new Date(Date.UTC(2020, 0, 1));
+  git(w.dir, 'config', 'core.trustctime', 'false'); // Linux has one more time, which no program can set
+  fs.utimesSync(at(w, file), when, when); git(w.dir, 'update-index', '--refresh');
+  w.write(file, read(w, file).includes('\r\n') ? text.replace(/\n/g, '\r\n') : text); fs.utimesSync(at(w, file), when, when);
+};
+
 // Asks every row and lists each wrong one, so one run shows them all.
 function ask(t, rows) {
   const w = world(t);
@@ -57,6 +68,7 @@ function ask(t, rows) {
     if (said === 'done' ? run.code !== 0 : run.code !== 1 || !said.test(line)) wrong.push(`${place} | ${input} | ${line}`);
     else if (!holds(w, R, w.remoteTip() === tip, tip, run)) wrong.push(`${place} | ${input} | ${line} | but what it left is wrong`);
     // Nothing of a row stays for the next one: `fresh` takes back files only.
+    fs.rmSync(path.join(w.home, '.gitconfig'), { force: true });
     if (merging(w)) git(w.dir, 'merge', '--abort');
     for (const entry of git(w.dir, 'ls-files', '-v').split('\n')) if (!entry.startsWith('H ')) git(w.dir, 'update-index', '--no-assume-unchanged', '--no-skip-worktree', '--', entry.slice(2));
   }
@@ -70,4 +82,4 @@ function foldsLetters() {
   try { return fs.existsSync(path.join(path.dirname(probe), path.basename(probe).toUpperCase())); } finally { fs.rmdirSync(probe); }
 }
 
-module.exports = { save, move, at, read, staged, DIED, LATE, fails, during, held, heldInGit, heldApart, ask, unsent, foldsLetters };
+module.exports = { save, move, at, read, staged, DIED, LATE, fails, during, held, heldInGit, heldApart, apart, texts, config, quietly, ask, unsent, foldsLetters };

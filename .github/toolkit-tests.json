@@ -769,6 +769,7 @@
             "repo/tests/toolkit-store-last-look.test.cjs",
             "repo/tests/toolkit-store-letters.test.cjs",
             "repo/tests/toolkit-store-long-copy.test.cjs",
+            "repo/tests/toolkit-store-moved-texts.test.cjs",
             "repo/tests/toolkit-store-silent-git.test.cjs",
             "repo/tests/toolkit-task-code-retired.test.cjs",
             "repo/tests/toolkit-train-owner.test.cjs",
