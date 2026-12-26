@@ -245,10 +245,11 @@ class GitHubTrainFacts {
 // each member that changed it is there whole or taken off whole. The failures it prevents: a catch-up that took out what
 // the default branch had just got, or an older text of it, passed as put back since an earlier commit of the train had it
 // so; so did half of a member, taken off or brought back; and so did the train's own work, put back once and then made
-// again. `line` and `held` are TrainOwner's own, the newest commit first.
+// again. `line` and `held` are TrainOwner's own, the newest commit first, and `light` says whether a file is LIGHT, which
+// the train's own bump may take off a member (its changelog note).
 class OwnWork {
-  #git; #base; #line; #held; #changed = new Map(); #parted = new Map(); #gave = new Map();
-  constructor({ git, base, line, held }) { this.#git = git; this.#base = base; this.#line = line; this.#held = held; }
+  #git; #base; #line; #held; #light; #changed = new Map(); #parted = new Map(); #gave = new Map();
+  constructor({ git, base, line, held, light }) { this.#git = git; this.#base = base; this.#line = line; this.#held = held; this.#light = light; }
 
   putBack(at, file) {
     for (let later = at; later >= 0; later -= 1) {
@@ -309,10 +310,10 @@ class OwnWork {
   #membersOff(commit, between, file) { return between.every(merged => this.#brought(merged, file).every(name => this.#off(commit, merged, name))); }
 
   // Whether at place `later` no commit of the train's own has taken off part of a member that gave `file` its text, from
-  // place `from` on.
+  // place `from` on, LIGHT files apart.
   #membersOn(later, from, file) {
     const { id } = this.#line[later];
-    return this.#line.slice(from).every((merged, past) => this.#brought(merged, file).every(name => this.#state(id, name) === this.#state(merged.id, name) || !this.#off(id, merged, name)
+    return this.#line.slice(from).every((merged, past) => this.#brought(merged, file).every(name => this.#light(name) || this.#state(id, name) === this.#state(merged.id, name) || !this.#off(id, merged, name)
       || !this.#line.slice(later, from + past).some(({ files }) => files.includes(name))));
   }
 
@@ -484,7 +485,8 @@ class TrainOwner {
   // a review of the train has to cover, all of them: LIGHT ones, version bumps and files put back (OwnWork) need none.
   #outside({ what, base, members, held }, head, lists, listed, found) {
     const boarded = new Set(members.values()), unreviewed = new Set();
-    const line = this.#line(base, head), work = this.#ask && new OwnWork({ git: this.#git, base, line, held });
+    const tier = file => riskTier.classify([{ path: file }], lists).tier;
+    const line = this.#line(base, head), work = this.#ask && new OwnWork({ git: this.#git, base, line, held, light: file => tier(file) === 'LIGHT' });
     for (const [at, { id, parents, files }] of line.entries()) {
       const name = `commit ${id.slice(0, 7)}`;
       if (parents.length !== 1 && parents.length !== 2) { found.push(`${name} has ${parents.length} parents`); continue; }
@@ -499,7 +501,6 @@ class TrainOwner {
         }
         if (own.length) found.push(`${name} ${parents.length === 2 ? 'is a merge edited in' : 'changes'} ${kind} ${own.slice(0, MOST_NAMED).map(shown).join(', ')}${own.length > MOST_NAMED ? ' and more' : ''}`);
       };
-      const tier = file => riskTier.classify([{ path: file }], lists).tier;
       const risky = file => tier(file) === 'RISKY', entry = file => this.#ask.list.covering(file).length > 0;
       named('RISKY', risky, (from, to, file) => this.#onlyVersion(from, to, file, lists));
       if (!this.#ask) continue;
