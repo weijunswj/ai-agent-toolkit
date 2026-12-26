@@ -834,7 +834,7 @@ function unsavedBuilds({ repository, recorded, cache, deps, gate, unread }) {
 // old), and each time while they are due; not in a turn end whose live reads already fail, which is told as such. `kept` is the
 // last read, in this chat's memory.
 function notesOwed({ root, env, deps, gate, unread, kept, nowMs, repository }) {
-  const { ControllerNotes } = require('./toolkit-controller-notes.cjs');
+  const { ControllerNotes } = require('./toolkit-controller-notes-file.cjs');
   if (!(kept?.repository === repository && kept.read_at <= nowMs && nowMs - kept.read_at < 60 * 60 * 1000 && !ControllerNotes.overdue(kept, nowMs))) {
     const found = unread.liveFailed ? null : notesRead({ root, env, deps, gate });
     if (found?.failed) unread.live(found.failed.what, found.failed);

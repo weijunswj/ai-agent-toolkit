@@ -8,7 +8,8 @@ const fs = require('node:fs');
 const path = require('node:path');
 const test = require('node:test');
 
-const { ControllerNotes, MAX_BYTES, main } = require('../scripts/toolkit-controller-notes.cjs');
+const { ControllerNotes, MAX_BYTES } = require('../scripts/toolkit-controller-notes-file.cjs');
+const { main } = require('../scripts/toolkit-controller-notes.cjs');
 const { OwnerQuestions } = require('../scripts/toolkit-owner-questions.cjs');
 const { OwnerSteps } = require('../scripts/toolkit-owner-steps.cjs');
 const cache = require('../../skills/github-program-reconciler/scripts/programme-attention-cache.cjs');

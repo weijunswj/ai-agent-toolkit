@@ -1036,7 +1036,7 @@ class TakeoverRun {
       schema: SCHEMA, mode, ready: !facts.holds.length, repository: { name: this.repository, default_branch: facts.branch },
       governance: { state: 'ENABLED' }, account: { login: facts.login || null, permission: facts.permission },
       toolkit: { main: facts.toolkit.main, controller_blob: facts.toolkit.controller_blob }, versions: facts.versions, sweep: facts.sweep, settings: facts.settings ? { state: facts.settings.state, text: facts.settings.text } : null, attention: facts.attention,
-      notes: new (require('../../../repo/scripts/toolkit-controller-notes.cjs').ControllerNotes)(this.binding.store).line(this.transport, ms(this.now())),
+      notes: new (require('../../../repo/scripts/toolkit-controller-notes-file.cjs').ControllerNotes)(this.binding.store).line(this.transport, ms(this.now())),
       parent: { issue: this.parent, epoch: fence?.epoch ?? null, held: Boolean(fence?.holder_session), holder_prefix: fence?.holder_prefix ?? null, holder: facts.oldName,
         next_epoch: fence ? fence.epoch + 1 : null },
       stop: !fence || facts.appointment ? null : { proven: Boolean(stop) && !this.stopHold(stop, this.clock()), by: this.input.ownerStop ? 'owner' : 'quiet',

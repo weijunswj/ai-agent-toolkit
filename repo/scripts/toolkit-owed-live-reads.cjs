@@ -286,7 +286,7 @@ function notesRead({ root, env, deps, gate = new LiveGate() }) {
   const unread = failure => ({ failed: { what: 'how old the controller\'s saved notes are (`toolkit-controller-notes.cjs status` shows it)', ...failure } });
   if (gate.shut) return gate.shut.after ? null : unread(gate.shut);
   const state = require(path.join(SCRIPTS, 'programme-state.cjs'));
-  const { ControllerNotes } = require('./toolkit-controller-notes.cjs');
+  const { ControllerNotes } = require('./toolkit-controller-notes-file.cjs');
   const silent = { cause: 'other', why: 'GitHub answered without what was asked' };
   let binding;
   try { binding = validBinding(root, state); } catch { return unread({ cause: 'other', why: 'the programme file could not be read' }); }
