@@ -2,8 +2,8 @@
 # Codex runs this through the turn-end hook's Windows command (commandWindows): a full powershell.exe
 # path and -File, so neither cmd.exe nor PowerShell looks for node or powershell in the opened folder. It
 # starts Node from the absolute path setup recorded and lets Node read the hook input on stdin unchanged.
-# Unlike the other launchers it never fails the hook: a turn-end hook must not block or continue a turn,
-# and it prints nothing because Codex reads turn-end stdout as JSON.
+# Unlike the other launchers it never fails the hook: it always exits 0 and says nothing of its own, since Codex reads
+# turn-end stdout as JSON. What the hook prints (a builder's reminder to save its work) goes through as it is.
 
 $ErrorActionPreference = "Stop"
 
@@ -25,5 +25,5 @@ try {
   exit 0
 }
 
-& $nodePath $hookPath | Out-Null
+& $nodePath $hookPath
 exit 0

@@ -957,13 +957,21 @@ function main(argv, { cwd = process.cwd(), stdout = process.stdout, stderr = pro
   if (body === null) { stderr.write('The pull request body could not be read as text, so its UAT verdict is unknown: the file is missing, too long, or not UTF-8 (UTF-16 is read only with its byte order mark). Pipe the body straight in with --body-file -, or save it as UTF-8, and run the check again.\n'); return 2; }
   const uat = uatVerdict(body);
   const held = setupHeld(cwd);
+  const save = onlySaved(cwd, head);
   const ask = askOf(scope, body);
   const scopeLines = linesFor(ask);
-  const ready = !scopeLines.length && uat.mergeable && !held;
-  if (json) stdout.write(`${JSON.stringify({ ...printed(ask), uat, ...(held ? { governance_held: held } : {}), ready }, null, 2)}\n`);
+  const ready = !scopeLines.length && uat.mergeable && !held && !save;
+  if (json) stdout.write(`${JSON.stringify({ ...printed(ask), uat, ...(held ? { governance_held: held } : {}), ...(save ? { no_checks_asked: true } : {}), ready }, null, 2)}\n`);
   else if (ready) stdout.write(`Auto-merge: yes. Nothing here changes the merge rules and the UAT verdict is ${uat.state} (${uat.detail}), so it merges once the other gate conditions hold.${listed ? LIST_YES : ''}${AFTER_MERGE(uat)}${RAISED_NOTICE(scope)}\n`);
-  else stdout.write(`${[...(held ? [held] : []), ...uatLines(uat), ...scopeLines, ...(scopeLines.length ? [AFTER_MERGE(uat).trim()].filter(Boolean) : [])].join('\n')}\n`);
+  else stdout.write(`${[...(held ? [held] : []), ...(save ? ['Waits: the last commit is a save that asks GitHub for no checks (or its message could not be read). Push an ordinary commit so they run.'] : []), ...uatLines(uat), ...scopeLines, ...(scopeLines.length ? [AFTER_MERGE(uat).trim()].filter(Boolean) : [])].join('\n')}\n`);
   return ready ? 0 : 1;
+}
+
+// Whether the head is only a builder's save, which asks GitHub for no checks (toolkit-unsaved-work.cjs). One whose message
+// git cannot give, or a copy without that reader, waits too.
+function onlySaved(cwd, head) {
+  const message = git(cwd, ['show', '-s', '--no-show-signature', '--format=%B', head]);
+  try { return message === null || require('../../skills/github-program-reconciler/scripts/required-checks.cjs').skipsChecks(message); } catch { return true; }
 }
 
 // The line that keeps standing task auto-merge waiting while the repository's governance setup is not
