@@ -6,6 +6,13 @@
       "check": "hygiene.masked",
       "path": ".github/workflows/toolkit-programme-sweep.yml",
       "reason": "The two App token mint steps may fail so the next step can print the fixed sign-in message naming the App's variable and secret instead of GitHub's own text; that step reads both outcomes and fails the job itself."
+    },
+    {
+      "check": "speed.shards",
+      "path": ".github/workflows/validate.yml",
+      "job": "Validate / tests-clock-ahead",
+      "up_to_seconds": 1080,
+      "reason": "Two shards would land no pull request sooner. In the last 20 full pull request runs (25 December 2026) this job took 7.1 to 17.5 minutes, median 8.6. In the 18 whose Toolkit Tests run finished beside it, the tests check ended later every time, 14.5 to 27.7 minutes after the start (its slowest Windows leg took 18.1 minutes at the median); the other 2 had that run cancelled, so nothing could land on them. A second shard would only take one more runner. Measure again when this job takes over 18 minutes or the Windows legs finish before it."
     }
   ]
 }

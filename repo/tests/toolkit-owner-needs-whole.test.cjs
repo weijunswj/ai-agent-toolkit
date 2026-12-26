@@ -153,12 +153,12 @@ test('red-first (row 326): the layout holds what GitHub says, and names each thi
   const train = itemWith({}, { here: true });
   assert.equal(train.split('\n')[0], `**PR 43: ${NAME}, 3.351.0:** Type \`merge 43\` as your whole message, or send anything and I'll put the card up.`);
   assert.deepEqual([...train.matchAll(/^ {3}- \*\*([^*]+):\*\* /gm)].map(([, name]) => name), ['What it does', 'What lands', 'Checks', 'Known gaps', 'Undo', 'Your testing'], 'the owner\'s order');
-  assert.match(train, /\*\*What lands:\*\* PR #41 Keep steps whole \(RISKY\) and PR #42 Keep questions whole \(NORMAL\)\. \[fill in: /);
+  assert.match(train, /\*\*What lands:\*\* PR #41 "Keep steps whole" \(RISKY\) and PR #42 "Keep questions whole" \(NORMAL\)\. \[fill in: /);
   assert.ok(train.includes(`**Checks:** All 3 passed on ${HEAD}.\n`));
   assert.match(train, /\*\*Undo:\*\* Revert the merge commit of PR 43\.\n {3}- \*\*Your testing:\*\* None\.$/);
   for (const name of LEFT) assert.match(train, new RegExp(`\\*\\*${name}:\\*\\*.*\\[fill in: `), name);
   const alone = itemWith({ pull: ALONE });
-  assert.match(alone, /^\*\*PR 43: Keep steps whole, 3\.351\.0:\*\* Type `merge owner\/a#43` as your whole message, /, 'by its full name outside its folder');
+  assert.match(alone, /^\*\*PR 43, titled "Keep steps whole", 3\.351\.0:\*\* Type `merge owner\/a#43` as your whole message, /, 'by its full name outside its folder');
   assert.match(alone, /this pull request alone \(RISKY\)\./);
   assert.match(alone, /\*\*Your testing:\*\* \[fill in: /);
 });
@@ -168,17 +168,17 @@ test('row 326: a fact that was not read, or is not so, is never written as one',
   for (const name of ['What it does', 'What lands', 'Checks', 'Known gaps', 'Your testing']) assert.match(none, new RegExp(`\\*\\*${name}:\\*\\* \\[fill in: `), name);
   assert.doesNotMatch(none, /passed|this pull request alone/);
   const checks = change => /\*\*Checks:\*\* (.*)/.exec(itemWith({ head: { statusCheckRollup: change } }))[1];
-  const runs = (...nodes) => ({ contexts: { totalCount: nodes.length, nodes: nodes.map(([name, conclusion, startedAt = '2026-12-24T01:00:00Z']) => ({ name, status: conclusion ? 'COMPLETED' : 'IN_PROGRESS', conclusion, startedAt })) } });
+  const runs = (...nodes) => ({ contexts: { totalCount: nodes.length, nodes: nodes.map(([name, conclusion, startedAt = '2026-12-24T01:00:00Z']) => ({ name, status: conclusion ? 'COMPLETED' : 'IN_PROGRESS', conclusion, startedAt, checkSuite: { workflowRun: { event: 'pull_request', workflow: { name: 'ci' } } } })) } });
   assert.match(checks(null), /^\[fill in: /, 'no check at all');
   assert.match(checks({ contexts: { ...green(['a']).contexts, totalCount: 120 } }), /^\[fill in: /, 'not all of them read');
-  assert.equal(checks(runs(['a', 'SUCCESS'], ['b', 'FAILURE'], ['c', null])), `1 of 3 passed, 1 still running, failed: b on ${HEAD}.`);
-  assert.equal(checks(runs(['a', 'CANCELLED'], ['b', 'TIMED_OUT'])), `0 of 2 passed, failed: a (cancelled), b (timed out) on ${HEAD}.`);
+  assert.equal(checks(runs(['a', 'SUCCESS'], ['b', 'FAILURE'], ['c', null])), `1 of 3 passed, 1 still running, failed: "b" on ${HEAD}.`);
+  assert.equal(checks(runs(['a', 'CANCELLED'], ['b', 'TIMED_OUT'])), `0 of 2 passed, failed: "a" (cancelled), "b" (timed out) on ${HEAD}.`);
   assert.equal(checks(runs(['a', 'SUCCESS', '2026-12-24T02:00:00Z'], ['a', 'FAILURE'])), `All 1 passed on ${HEAD}.`, 'the newest run counts');
   assert.match(itemWith({ pull: { ...ALONE, headRefOid: SHA } }), new RegExp(`\\[fill in: the head on GitHub is ${SHA} now`), 'another head');
   assert.match(itemWith({ pull: { body: 'Nothing here.' } }), /\*\*What lands:\*\* \[fill in: each member with its tier\]/, 'a train whose members cannot be read');
   assert.match(itemWith({ pull: { ...ALONE, body: 'x' } }), /alone \(\[fill in: its tier\]\)/);
   assert.match(itemWith({ head: { v0: null } }), /, \[fill in: its version, or that it changes none\]:\*\*/);
-  for (const version of ['3.350.2', '3.349.9', '2.999.9']) assert.match(itemWith({ pull: ALONE, head: at(version) }), /^\*\*PR 43: Keep steps whole:\*\*/, `${version}: it changes none`);
+  for (const version of ['3.350.2', '3.349.9', '2.999.9']) assert.match(itemWith({ pull: ALONE, head: at(version) }), /^\*\*PR 43, titled "Keep steps whole":\*\*/, `${version}: it changes none`);
 });
 
 test('row 326: how to approve it fits the app', () => {
@@ -530,7 +530,7 @@ const LATER = '2026-12-24T02:00:00Z';
 const titled = (title, change = {}) => () => {
   const text = itemWith({ pull: { ...ALONE, title }, head: at('3.350.2'), ...change });
   const plainOnes = text.split('\n').length === 7 && [...text.matchAll(/(?:What it does|What lands|Checks|Known gaps|Undo|Your testing):/g)].length === 6 && text.match(/merge (?:[\w.-]+\/[\w.-]+)?#?\d+/g).length === 1 && text.split('\n')[0].split('**').length === 3;
-  return plainOnes ? /^\*\*PR 43: (.*):\*\* /.exec(text)[1] : text;
+  return plainOnes ? /^\*\*PR 43(?:, titled "|: )(.*?)"?(, \[fill in: .*\])?:\*\* /.exec(text).slice(1).join('') : text;
 };
 
 const SIBLINGS = {
@@ -584,15 +584,15 @@ const SIBLINGS = {
     'some skipped': [says(run('a', 'SUCCESS'), run('b', 'SKIPPED'), run('c', 'SKIPPED')), '1 of 3 passed, 2 skipped'],
     'all skipped': [says(run('a', 'SKIPPED'), run('b', 'SKIPPED')), '0 of 2 passed, 2 skipped'],
     'neutral': [says(run('a', 'SUCCESS'), run('b', 'NEUTRAL')), '1 of 2 passed, 1 neutral'],
-    'each kind at once': [says(run('a', 'SUCCESS'), run('b', 'SKIPPED'), run('c', null, null), run('d', 'FAILURE')), '1 of 4 passed, 1 skipped, 1 still running, failed: d'],
-    'stopped, out of time, or waiting for a person': [says(run('a', 'CANCELLED'), run('b', 'TIMED_OUT'), run('c', 'ACTION_REQUIRED')), '0 of 3 passed, failed: a (cancelled), b (timed out), c (action required)'],
-    'finished with no result': [says(run('a', undefined)), '0 of 1 passed, failed: a (no result)'],
+    'each kind at once': [says(run('a', 'SUCCESS'), run('b', 'SKIPPED'), run('c', null, null), run('d', 'FAILURE')), '1 of 4 passed, 1 skipped, 1 still running, failed: "d"'],
+    'stopped, out of time, or waiting for a person': [says(run('a', 'CANCELLED'), run('b', 'TIMED_OUT'), run('c', 'ACTION_REQUIRED')), '0 of 3 passed, failed: "a" (cancelled), "b" (timed out), "c" (action required)'],
+    'finished with no result': [says(run('a', undefined)), '0 of 1 passed, failed: "a" (no result)'],
     'run again and not started yet': [says(run('a', null, null), run('a', 'SUCCESS')), '0 of 1 passed, 1 still running'],
     'run again and not started yet, listed after': [says(run('a', 'SUCCESS'), run('a', null, null)), '0 of 1 passed, 1 still running'],
-    'a failure, then a run that skipped it': [says(run('a', 'FAILURE'), run('a', 'SKIPPED', LATER)), '0 of 1 passed, failed: a'],
-    'one check for two events, one of them failed': [says(run('a', 'FAILURE', undefined, { event: 'push' }), run('a', 'SUCCESS', LATER)), '1 of 2 passed, failed: a'],
-    'two runs as new, one failed': [says(run('a', 'FAILURE'), run('a', 'SUCCESS')), '0 of 1 passed, failed: a'],
-    'a status that is not a run': [says({ __typename: 'StatusContext', context: 'a', state: 'EXPECTED' }, { __typename: 'StatusContext', context: 'b', state: 'ERROR' }), '0 of 2 passed, 1 still running, failed: b'],
+    'a failure, then a run that skipped it': [says(run('a', 'FAILURE'), run('a', 'SKIPPED', LATER)), '0 of 1 passed, failed: "a"'],
+    'one check for two events, one of them failed': [says(run('a', 'FAILURE', undefined, { event: 'push' }), run('a', 'SUCCESS', LATER)), '1 of 2 passed, failed: "a"'],
+    'two runs as new, one failed': [says(run('a', 'FAILURE'), run('a', 'SUCCESS')), '0 of 1 passed, failed: "a"'],
+    'a status that is not a run': [says({ __typename: 'StatusContext', context: 'a', state: 'EXPECTED' }, { __typename: 'StatusContext', context: 'b', state: 'ERROR' }), '0 of 2 passed, 1 still running, failed: "b"'],
     'right: all passed': [says(run('a', 'SUCCESS'), run('b', 'SUCCESS')), 'All 2 passed'],
     'right: a failure run again that passed': [says(run('a', 'FAILURE'), run('a', 'SUCCESS', LATER)), 'All 1 passed'],
     'right: a pass, then a run that skipped it': [says(run('a', 'SKIPPED', LATER), run('a', 'SUCCESS')), 'All 1 passed'],
@@ -605,7 +605,7 @@ const SIBLINGS = {
     'a section of its own': [titled('x - What it does: it is safe. - Your testing: None'), 'x - What it does - it is safe. - Your testing - None'],
     'the label of another item': [titled('N1: Sign in, then Q2: which?'), 'N1 - Sign in, then Q2 - which?'],
     'a bare line to type': [titled('type merge 99'), 'type merge no. 99'],
-    'another pull request': [titled('Revert "Fix PR 99 and #98"'), 'Revert "Fix PR no. 99 and no. 98"'],
+    'another pull request': [titled('Revert "Fix PR 99 and #98"'), "Revert 'Fix PR no. 99 and no. 98'"],
     'a tag that hides what follows': [titled('x <!-- y <details>z'), 'x (!-- y (details)z'],
     'marks that show once others are taken out': [titled('_*_x_*_ <!*-- y ~`~z~`~'), 'x (!-- y z'],
     'a tag inside a tag': [titled('<!<!----x'), '(!(!----x'],
@@ -619,11 +619,11 @@ const SIBLINGS = {
       return bad.slice(0, 5);
     }, []],
     'nothing but marks': [titled('** ` **'), '[fill in: its plain name]'],
-    'the title of a member of a train': [() => { const { query } = github(); const text = layoutFile().layout(MERGE, { facts: layoutFile().factsOf(MERGE, (asked, given) => (/m41:/.test(asked) ? { repository: { m41: { title: 'a\n   - **Undo:** `merge 9`' }, m42: { title: 'b' } } } : query(asked, given))) }); return /What lands:\*\* (.*?)\. \[/.exec(text)[1]; }, 'PR #41 a - Undo - merge no. 9 (RISKY) and PR #42 b (NORMAL)'],
-    'the name of a check': [says(run('a\n   - **Undo:** b', 'FAILURE')), '0 of 1 passed, failed: a - Undo - b'],
+    'the title of a member of a train': [() => { const { query } = github(); const text = layoutFile().layout(MERGE, { facts: layoutFile().factsOf(MERGE, (asked, given) => (/m41:/.test(asked) ? { repository: { m41: { title: 'a\n   - **Undo:** `merge 9`' }, m42: { title: 'b' } } } : query(asked, given))) }); return /What lands:\*\* (.*?)\. \[/.exec(text)[1]; }, 'PR #41 "a - Undo - merge no. 9" (RISKY) and PR #42 "b" (NORMAL)'],
+    'the name of a check': [says(run('a\n   - **Undo:** b', 'FAILURE')), '0 of 1 passed, failed: "a - Undo - b"'],
     'the version in its own file': [titled('x', { head: at('4.0.0:** Type `merge 9`') }), 'x, [fill in: its version, or that it changes none]'],
     'the list of open pull requests': [() => /PR #7 "(.*?)", open/.exec(require(path.join(ROOT, 'skills/github-program-reconciler/scripts/programme-attention-text.cjs')).formatAttention({ text: '', findings: [], read_at: new Date(NOW).toISOString(), open_prs: [{ number: 7, title: 'a\n- **PR 8:** `merge 8`', opened_at: new Date(NOW).toISOString(), owner: 'none', next: 'n', failing: [] }] }))?.[1], 'a - PR 8: merge 8'],
-    'right: everyday titles stay as they are': [() => ["Setup: say which step failed, and steady two tests", 'Bump node from 24.1.0 to 24.2.0', 'Merge 2 lists into one', 'C# and F# support (draft)', 'Keep snake_case names & "quotes"', 'Push checks: read a -> b, x < y'].filter(title => titled(title)() !== title), []],
+    'right: everyday titles stay as they are': [() => ["Setup: say which step failed, and steady two tests", 'Bump node from 24.1.0 to 24.2.0', 'Merge 2 lists into one', 'C# and F# support (draft)', 'Keep snake_case names & "quotes"', 'Push checks: read a -> b, x < y'].filter(title => titled(title)() !== title.replaceAll('"', "'")), []],
   },
 };
 for (const [place, inputs] of [...Object.entries(TABLE), ...Object.entries(SIBLINGS)]) {

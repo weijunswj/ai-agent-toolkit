@@ -76,7 +76,7 @@ test('BREAKS: a merge beside the checkout that failed names why, and the Git ver
   // The commit of that merge: Git's own reason, not a guess about the name.
   w.hooks.onCall = ([step]) => (step === 'commit-tree' ? { status: 128, stdout: '', stderr: 'error: gpg failed to sign the data\nfatal: failed to write commit object\n' } : undefined);
   w.raceIn('archives/r9.md')();
-  stopped(save(w, 'archives/a.md'), /could not be committed; your commits are kept, nothing was pushed: Git said: fatal: failed to write commit object\.$/, 'signing');
+  stopped(save(w, 'archives/a.md'), /could not be committed; your commits are kept, nothing was pushed: Git said: error: gpg failed to sign the data; fatal: failed to write commit object\.$/, 'signing');
   w.hooks.onCall = null;
   done(save(w, 'archives/a.md'), 'with nothing in the way, the same save lands');
   settled(w);

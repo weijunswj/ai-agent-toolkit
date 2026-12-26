@@ -23,6 +23,7 @@ test('a move run again sends the move it kept, and says already_moved once the s
   w.raceIn('archives/meanwhile.md')();
   const sent = done(w.act(MOVE), 'kept, and the store moved since');
   assert.equal(sent.resumed, 1);
+  assert.deepEqual(sent.left_out, ['archives/old/draft.md']);
   assert.ok(w.remoteHas('archives/new/kept.md') && !w.remoteHas('archives/old/kept.md') && w.remoteHas('archives/meanwhile.md'));
   assert.equal(pushes(w.calls).length, 1);
   w.calls.length = 0;

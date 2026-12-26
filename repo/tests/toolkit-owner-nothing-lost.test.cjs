@@ -1,0 +1,360 @@
+'use strict';
+
+// What the owner must do or know is never lost or shortened in silence, and a right reply is never sent back (#1808 rows
+// 331, 332 and 346 to 350, December 2026). Through the real turn-end check of a controller's chat, with replies made up
+// in the shape of real ones.
+//
+// `right` is the answer, written before the run; `main` is what main gave before this change (bc3b85a), where it differs.
+// To run the file on another checkout: OWNER_STEPS_ROOT=<its folder>.
+
+const assert = require('node:assert/strict');
+const fs = require('node:fs');
+const path = require('node:path');
+const test = require('node:test');
+
+const ROOT = process.env.OWNER_STEPS_ROOT || path.join(__dirname, '..', '..');
+const HERE = !process.env.OWNER_STEPS_ROOT;
+const { needsYouLists } = require(path.join(ROOT, 'repo/scripts/toolkit-needs-you-list.cjs'));
+const { OwnerSteps, lineOf } = require(path.join(ROOT, 'repo/scripts/toolkit-owner-steps.cjs'));
+const merges = require(path.join(ROOT, 'repo/scripts/toolkit-needs-you-merge.cjs'));
+const { heldAs } = require(path.join(ROOT, 'repo/scripts/toolkit-owner-held-steps.cjs'));
+const { controller } = require(path.join(ROOT, 'repo/tests/support/owner-lists-fixture.cjs'));
+
+const AGAIN = { stop_hook_active: true };
+const needs = (...items) => `**Needs you:**\n${items.map((text, index) => `${index + 1}. ${text}`).join('\n')}`;
+const SIGN = '**Sign in to the store:** open store.example.com.';
+const listed = fx => fx.step(['list']).text.trim().split('\n');
+const asideOf = words => needsYouLists(`${needs(SIGN)}\n\n${words}`).flatMap(list => list.aside);
+const word = words => (asideOf(words).length ? 'named' : 'silent');
+const outcomeOf = result => (/^STEP_/.test(result.outcome) ? result.outcome : 'passes');
+const own = (...items) => t => { const fx = controller(t); fx.end(needs(...items)); return fx; };
+
+// ---- rows 331 and 347: the notice of a landing ----
+
+const UNDO = 'To undo it, revert that merge.';
+// How Toolkit's own notice ends (toolkit-cloud-workflows-land.cjs).
+const WAYS_OUT = '; to hold this repository on one Toolkit commit, set its TOOLKIT_REF variable; to stop automatic landings, merge an Off switch (refresh governance)';
+const landed = middle => `**Landed:** PR 8, the lamp rule. ${middle} ${UNDO}`;
+
+test('red-first (rows 331, 347): a landing notice with its effect and its undo sends no turn back', t => {
+  const fx = own(SIGN)(t);
+  for (const notice of [
+    landed('The page no longer jumps.'), landed('The list now shows the title instead of the number.'),
+    '**Landed:** PR 8 (Toolkit 3.1.0), merged as 0123abc4. It keeps the price. To undo it, revert the merge.',
+    'PR 8 landed under task auto-merge as 0123abc. Older copies must update first. Undo by reverting 0123abc.',
+    '**Landed:**\n- PR 8: the page no longer jumps.\n- PR 9: a line keeps its price instead of losing it.\n- To undo: revert either merge.',
+    '**Landed:** PR 8. The list no longer shows old quotes.\n\nTo undo it, revert that merge.',
+  ]) assert.equal(outcomeOf(fx.end(`${needs(SIGN.replace('**Sign', '**N1: Sign'))}\n\n${notice}`)), 'passes', notice);
+  assert.deepEqual(listed(fx), ['N1: Sign in to the store: open store.example.com.'], 'and it is no part of the step');
+});
+
+test('rows 331, 347: an order in a landing notice is named, wherever it stands', t => {
+  const fx = own(SIGN)(t);
+  for (const [notice, named = notice] of [
+    [landed('Order a second SIM card.')], [`${landed('The page no longer jumps.')} Sign in again.`],
+    [`${landed('The page no longer jumps.')}\nThe code is 471.`, 'The code is 471.'],
+    [`${landed('The page no longer jumps.')}\n\nBring the grey key.`, 'Bring the grey key.'],
+  ]) {
+    const stop = fx.end(`${needs(SIGN.replace('**Sign', '**N1: Sign'))}\n\n${notice}`);
+    assert.equal(outcomeOf(stop), 'STEP_UNCLEAR', notice);
+    assert.ok(stop.output.reason.includes(`no step holds them: "${named}"`), `${notice}: ${stop.output.reason}`);
+  }
+});
+
+// What is harmless in a notice by what it is: silent, where main named it.
+const HARMLESS = [
+  'The page no longer jumps.', 'Drafts no longer carry old prices, and a typed price survives.', 'A box no longer covers the button; the menu stays open instead.', 'The button now says "Sign in again" instead of "Retry".',
+  'It lands with no change to the app, instead of the old way.', "You won't see any change.", 'It makes Toolkit 3.1.0 the oldest version, so older copies must update first.', 'It came through train PR 9, merged as 0123abc4.',
+  'The programme file now asks every computer to run Toolkit 3.1.0 or newer.', 'It needs Toolkit 3.1.0 or newer on every computer.', 'It brings in PRs 5, 6 and 7 (Toolkit 3.1.0).', 'A computer on an older Toolkit must update before it can write records.',
+];
+// What holds something for the owner, or may: named, as on main.
+const ASKED = [
+  'Order SIM cards too.', 'Please sign in again.', 'You must sign in again.', 'You now need to sign in again.', 'The code is 471.', 'The new pin is sunflower.', 'The old phone must be handed in.', 'The meter must go back to the shop.',
+  'Nothing changes until you restart the app.', 'Nothing changes before you restart the app.', 'I need your signature on the form.', 'The form needs a signature.', 'The old key stops working on Friday.', 'The shop closes at 6 pm.',
+  'Ring the bank about it.', 'Return keys no longer needed to the desk.', 'Note: the old card is dead.', 'If Save is missing, reload the page.', 'On your phone, open Settings.',
+  'The page is faster, so order the card.', 'The page is faster, and you sign in again.', 'The page is faster (sign in again first).', 'One thing: order SIM cards.', 'The rest is up to you.', 'Can you order the card?',
+  'A photo of the meter is needed.', 'The new lamp lives at lamp.example.com.', 'Do not close the old window.', 'The owner must sign the form.', 'Undo the setting on the phone first.', 'Everything works; order the card.', 'Buy bulbs.',
+  'Bestellen Sie die Karte.', 'Order lamps now from the shop.', 'Reply "yes" to the text from the bank.', 'Your card must be renewed.',
+  'The number of the shop is 5550100.', 'You will see it after you restart.', 'Changes show up when you restart the app.', 'You may have to sign in again.', 'To see it, restart the app.', 'It needs a restart.',
+  // Orders that a name, "now" or "no longer" beside them made look like a statement.
+  'Call the bank now about the old card.', 'Sign the new contract now online.', 'Pay the last bill now online.', 'Restart the app now yourself.', 'Call James about the old card.', 'Tell Thomas about the new price.', 'Check invoices against the new list.',
+  'Buy bulbs plus a spare lamp.', 'Check also settings on the phone.', 'Keep the old phone no longer than needed.', 'If it beeps, call James about the lamp.', 'Reset routers now manually.',
+  // Needs, waits, days and codes beside a word of the change.
+  'It only needs a signature.', 'The contract also needs a signature.', 'The contract now needs a signature.', 'The store account also needs a new password.', 'The backup stays off until you approve it in the store.', 'Nothing ships until you test it on the phone.',
+  'It is ready for you to test on the phone.', 'It turns on when you sign in again.', "The app's certificate expires tomorrow.", 'The old app stops working on Friday.', 'The invoice for the app is due on Friday.', 'The test phone must go back to the shop.',
+  'The `STORE_KEY` value must match the new one.', 'The new PIN 4471 works on every phone.', 'The code 4471 opens the new page.', 'For you: the signature on the contract.', 'To do: the router in the hall.', 'Effect: your signature on the form.', 'Effect: a second SIM card for the hall.',
+  'The second signature comes from you.', 'The rest is done by you in the store.',
+  // Told by a name or a verb that nobody can tell from an order: one more reply, never a lost step.
+  'Save, Print and Share work on a phone.', 'Logout now asks first.', 'You no longer need to sign in twice.', 'Floor lines now state the size.',
+];
+test('red-first (rows 331, 347): what is harmless in a landing notice stays silent', () => {
+  assert.deepEqual(HARMLESS.filter(middle => word(landed(middle)) !== 'silent'), []);
+});
+
+test('red-first (row 350): what a landing notice asks, gives or leaves for the owner is named', t => {
+  assert.deepEqual(ASKED.filter(middle => word(landed(middle)) !== 'named'), []);
+  const fx = own(SIGN)(t);
+  for (const middle of ['Call the bank now about the old card.', 'It only needs a signature.', 'The backup stays off until you approve it in the store.', 'The new PIN 4471 works on every phone.', "The app's certificate expires tomorrow."]) {
+    assert.equal(outcomeOf(fx.end(`${needs(SIGN.replace('**Sign', '**N1: Sign'))}\n\n${landed(middle)}`)), 'STEP_UNCLEAR', middle);
+  }
+});
+
+test('red-first (row 332): the words behind the list are read in time however long they are', () => {
+  const size = 60000;
+  for (const [name, words] of Object.entries({ needs: 'I need '.repeat(size / 7), wants: 'we want it, '.repeat(size / 12), notice: landed('the page no longer jumps, '.repeat(size / 26)), names: landed('PR 8, '.repeat(size / 6)), remarks: landed('(so '.repeat(size / 4)), blanks: landed(' '.repeat(size)), links: landed('[a'.repeat(size / 2)), lists: landed('Save, '.repeat(size / 6)), landed: `Landed ${'a '.repeat(size / 2)}`, notices: '**Landed:** PR 8.\n\n'.repeat(size / 20) })) {
+    const started = process.hrtime.bigint();
+    asideOf(words);
+    assert.ok(Number(process.hrtime.bigint() - started) / 1e6 < 5000, name);
+  }
+});
+
+test('red-first (row 332): the turn end itself answers on the line that held it up', t => {
+  const fx = own(SIGN)(t);
+  const started = process.hrtime.bigint();
+  const stop = fx.end(`${needs(SIGN.replace('**Sign', '**N1: Sign'))}\n\nThe build is running. ${'I need '.repeat(20000)}it.`);
+  assert.ok(Number(process.hrtime.bigint() - started) / 1e6 < 10000, 'in time');
+  assert.equal(outcomeOf(stop), 'STEP_UNCLEAR', 'and it still names the line');
+});
+
+// ---- rows 332 and 346: the kept steps ----
+
+const DEPLOY = '**Allow the deploy:** open store.example.com, use the work account, then tap Allow.';
+test('red-first (row 346): a kept step shown again in fewer, other words is named with all it said', t => {
+  const fx = own(DEPLOY)(t);
+  const stop = fx.end(needs('**N1: Allow the deploy:** go to store.example.com and tap Allow.'));
+  assert.equal(outcomeOf(stop), 'STEP_UNCLEAR');
+  assert.ok(stop.output.reason.includes(`N1 took its new words in place of "${DEPLOY.replace(/\*\*/g, '')}"`), stop.output.reason);
+  assert.equal(outcomeOf(fx.end(needs('**N1: Allow the deploy:** go to store.example.com and tap Allow.'))), 'passes', 'named once');
+  assert.equal(outcomeOf(fx.end(needs('**N1: Allow the deploy:** go to store.example.com, pick the shop account and tap Allow.'))), 'passes', 'as many or more words are the controller\'s to choose');
+});
+
+test('red-first (row 346): words lost at a turn end that could not stop are named at the next one that can', t => {
+  const fx = own(DEPLOY)(t);
+  const steps = OwnerSteps.of(fx.repository, fx.deps);
+  // The turn end that kept the fewer words was cut off before it could say so.
+  steps.atTurnEnd({ reply: needs('**N1: Allow the deploy:** tap Allow there.'), needsYou: true });
+  const stop = fx.end();
+  assert.ok(stop.output?.reason?.includes(`N1 took its new words in place of "${DEPLOY.replace(/\*\*/g, '')}"`), JSON.stringify(stop.output));
+  assert.doesNotMatch(fx.end().output?.reason ?? '', /took its new words/, 'once');
+});
+
+// An old step the turn end is about to name, and what another chat does with it before the mark is written.
+const OLD = { schema: 'toolkit.owner-step.v1', title: 'Pay the bill', step: 'Pay the bill: use the card. The code is 471.' };
+function raced(t, meanwhile) {
+  const fx = controller(t);
+  const [here, there] = [1, 2].map(() => OwnerSteps.of(fx.repository, fx.deps));
+  const write = (number, value) => fs.writeFileSync(path.join(here.folder, `N${number}.json`), typeof value === 'string' ? value : `${JSON.stringify({ asked_at: new Date(fx.deps.nowMs).toISOString(), ...value })}\n`);
+  fs.mkdirSync(here.folder, { recursive: true });
+  write(1, OLD);
+  write(2, { ...OLD, title: 'Sign in', step: 'Sign in: open it. The room is B12.' });
+  const found = here.atTurnEnd({ reply: '.' });
+  meanwhile(there, write);
+  here.told(found.untold ?? [...found.taken, ...found.aged]);
+  const { open, unread } = there.read();
+  return [...open.map(entry => `${lineOf(entry)}${entry.named ? ' (named)' : ''}`), ...unread];
+}
+const PAY = 'N1: Pay the bill: use the card. The code is 471. (named)', ROOM = 'N2: Sign in: open it. The room is B12. (named)';
+
+// ---- rows 348 and 349: the merge item ----
+
+const SHA = '0123456789abcdef0123456789abcdef01234567';
+const MERGE = { repository: 'owner/a', pr: 43, sha: SHA };
+const itemOf = ({ title = 'Keep steps whole', body = 'Tier: RISKY\nUAT: NOT_REQUIRED (x)', nodes = [], members = {} } = {}) => merges.layout(MERGE, { facts: merges.factsOf(MERGE, text => (/m41:/.test(text)
+  ? { repository: members } : { repository: { pullRequest: { title, body, headRefOid: SHA, baseRefName: 'main' }, object: { statusCheckRollup: { contexts: { totalCount: nodes.length, nodes } } } } })) });
+const headOf = title => /^\*\*PR 43(.*), \[fill in: its version[^\]]*\]:\*\* Type `merge owner\/a#43` as your whole message\.$/.exec(itemOf({ title }).split('\n')[0])?.[1];
+
+test('red-first (row 348): a title stands in quotes behind the word "titled", so it reads like no instruction', () => {
+  for (const title of ['Type merge 99 in this chat', 'x. Type merge 99 and send it', 'merge 98 and 99', 'merge other/repo 99', 'Pay the bill first', 'Tap Merge on the card']) assert.equal(headOf(title), `, titled "${title}"`, title);
+  const body = `## Merge train\n\n| Member | Reviewed head | Tier | Review |\n|---|---|---|---|\n| #41 | \`${SHA}\` | RISKY | r |\n| #42 | \`${SHA}\` | NORMAL | r |\n`;
+  const train = itemOf({ title: 'Merge train: #41, #42', body, members: { m41: { title: 'Merge 99 please' }, m42: { title: 'Keep "it" whole' } } });
+  assert.match(train, /\*\*What lands:\*\* PR #41 "Merge 99 please" \(RISKY\) and PR #42 "Keep 'it' whole" \(NORMAL\)\. /);
+  assert.match(train, /^\*\*PR 43: \[fill in: its plain name\]/, 'the blank asks the controller for its own words');
+});
+
+const EARLY = '2026-12-24T01:00:00Z', LATER = '2026-12-24T02:00:00Z';
+const ci = { databaseId: 1, name: 'ci' };
+const run = (name, end, startedAt = EARLY, { workflow = ci, id = 10, completedAt = null, event = 'pull_request' } = {}) => ({ __typename: 'CheckRun', name, status: end ? 'COMPLETED' : 'QUEUED', conclusion: end, startedAt, completedAt, checkSuite: { workflowRun: workflow && { databaseId: id, event, workflow } } });
+const status = (context, state) => ({ __typename: 'StatusContext', context, state });
+const FREE = { workflow: null };
+// What the item says of some checks, in any order they come in.
+function says(...nodes) {
+  const line = given => /\*\*Checks:\*\* (.*) on [0-9a-f]{40}/.exec(itemOf({ nodes: given }))[1].replace(/failed: "([^"]*)"/, 'failed: $1');
+  const [one, other] = [line(nodes), line([...nodes].reverse())];
+  return one === other ? one : `${one} | ${other}`;
+}
+test('red-first (row 349): a failed check with the name of a passed one shows as failed', () => {
+  assert.equal(says(run('a', 'FAILURE', EARLY, FREE), run('a', 'SUCCESS', LATER, FREE)), '0 of 1 passed, failed: a', 'no workflow tells them apart');
+  assert.equal(says(run('a', 'CANCELLED', null), run('a', 'SUCCESS', LATER)), '0 of 1 passed, failed: a (cancelled)', 'the failed one has no start time');
+  assert.equal(says(run('a', 'FAILURE'), run('a', 'SUCCESS', LATER, { id: 11 })), 'All 1 passed', 'a later run of the same workflow counts');
+});
+
+// How the item of a merge is the one programme state holds; `change` rewords it as a controller could.
+function heldWith(title, change = text => text) {
+  const text = change(itemOf({ title }).replace(/, \[fill in: its version[^\]]*\]/, '').replace(/\[fill in: [^\]]*\]/g, 'None.'));
+  return heldAs({ title: /^\*\*(.*?):\*\*/.exec(text)[1], step: text.replace(/\*\*/g, '').replace(/\s+/g, ' ') }, [{ issue: 7, kind: 'decision', merge: true, pr: 43 }], 'owner/a');
+}
+
+// ---- the break list ----
+
+// Each place in this change that lets something through, leaves it out, marks it done or takes two things as the same,
+// with new inputs that meet its condition as written and must still be named, shown or kept apart: plain, a second ask
+// behind it, a second one open, its read failed. The right answer came first: [what, run, right, main where it differs].
+const BREAKS = {
+  'the lines of a notice are passed over (noticeAt)': [
+    ['plain: an order in the line under it', () => word(`${landed('It is faster.')}\nRing Alice about it.`), 'named'],
+    ['a thing with no order in it', () => word(`${landed('It is faster.')}\nThe hall is dark.`), 'named'],
+    ['a second one open: a list under it', () => word(`${landed('It is faster.')}\n- Order bulbs.`), 'named'],
+    ['a table under it', () => word(`${landed('It is faster.')}\n| Ring Alice | today |`), 'named'],
+    ['a paragraph in between', () => word(`**Landed:** PR 8.\n\nThe hall is dark.\n\n${UNDO}`), 'named'],
+    ['right: more of its pull requests', () => word(`**Landed:**\n- PR 8: the page no longer jumps.\n- To undo: revert that merge.`), 'silent', 'named'],
+  ],
+  'a way back in the next paragraph belongs to it (startsAsWayBack)': [
+    ['plain: an order behind it', () => word(`**Landed:** PR 8.\n\n${UNDO} Sign in again.`), 'named'],
+    ['a second paragraph behind it', () => word(`**Landed:** PR 8.\n\n${UNDO}\n\nThe hall is dark.`), 'named'],
+    ['another thing to undo', () => word('**Landed:** PR 8.\n\nTo undo the setting, open the phone.'), 'named'],
+    ['the line under it', () => word(`**Landed:** PR 8.\n\n${UNDO}\nRing Alice.`), 'named'],
+  ],
+  'the words of the way back are left out (withoutBack)': [
+    ['plain: a condition in it', () => word('**Landed:** PR 8. To undo it, revert that merge before Friday.'), 'named'],
+    ['a second ask behind it', () => word(`${landed('It is faster.').slice(0, -1)}; to keep your old number, sign the form by Friday.`), 'named'],
+    ['an order behind it', () => word(`${landed('It is faster.').slice(0, -1)}, then ring Alice.`), 'named'],
+    ['an order in brackets', () => word('**Landed:** PR 8. To undo it, revert that merge (ring Alice first).'), 'named'],
+    ['a value in it', () => word('**Landed:** PR 8. To undo it, revert that merge and set the 4471 back.'), 'named'],
+    ['another thing to undo', () => word(`${landed('It is faster.')} Revert the setting on the phone.`), 'named'],
+  ],
+  'the ways out that Toolkit names go word for word (HARMLESS)': [
+    ['plain: another one', () => word(`${landed('It is faster.').slice(0, -1)}; to stop automatic landings, sign the form.`), 'named'],
+    ['half of it', () => word(`${landed('It is faster.').slice(0, -1)}; to hold this repository on one Toolkit commit, ring Alice.`), 'named'],
+    ['a second ask behind it', () => word(`${landed('It is faster.').slice(0, -1)}${WAYS_OUT}. Ring the bank about it.`), 'named'],
+    ['an order goes on with it', () => word(`${landed('It is faster.').slice(0, -1)}${WAYS_OUT}, then order bulbs.`), 'named'],
+    ['right: the words of Toolkit itself', () => word(`${landed('It is faster.').slice(0, -1)}${WAYS_OUT}.`), 'silent', 'named'],
+  ],
+  'the label of a notice goes (Auto-merge notice)': [
+    ['plain: an order behind the landing', () => word(`Auto-merge notice: PR 8 landed, bring the key. ${UNDO}`), 'named'],
+    ['a second one behind it', () => word(`Auto-merge notice: PR 8 landed. Order bulbs. ${UNDO}`), 'named'],
+    ['no landing in it', () => word(`Auto-merge notice: ring Alice. ${UNDO}`), 'named'],
+    ['a need', () => word(`Auto-merge notice: PR 8 landed, and the form needs a signature. ${UNDO}`), 'named'],
+    ['right: the landing', () => word(`Auto-merge notice: PR 8 landed. ${UNDO}`), 'silent', 'named'],
+  ],
+  'the number of a pull request and of a version is no value (HARMLESS)': [
+    ['plain: a code beside it', () => word(landed('The code is 4471, see PR 9.')), 'named'],
+    ['a number behind a list of them', () => word(landed('PRs 9 and 10 are in. The door is 4471.')), 'named'],
+    ['a second ask behind it', () => word(landed('PR 9, bring the key.')), 'named'],
+    ['it needs something', () => word(landed('PR 9 needs a signature.')), 'named'],
+    ['an order for a version', () => word(landed('Get Toolkit 3.1.0 on the spare phone.')), 'named'],
+    ['a version with an order behind it', () => word(landed('Toolkit 3.1.0, order the bulbs.')), 'named'],
+    ['a version that needs something', () => word(landed('Toolkit 3.1.0 needs a new password.')), 'named'],
+  ],
+  'a commit is no value (HASH)': [
+    ['plain: a number of a shop', () => word(landed('Ring the shop at 5550100.')), 'named'],
+    ['another thing that landed', () => word(landed('The cards landed at 5550100.')), 'named'],
+    ['another thing that was merged', () => word(landed('The shop merged both cards as 5550100.')), 'named'],
+    ['a code that looks like one', () => word(landed('The code is merge 5550100.')), 'named'],
+    ['a second ask behind it', () => word(`PR 8 landed as 0123abc4, bring the key. ${UNDO}`), 'named'],
+  ],
+  'what Toolkit does by itself is no duty (older copies)': [
+    ['plain: copies of something else', () => word(landed('Older copies of the contract must update.')), 'named'],
+    ['on a thing of theirs', () => word(landed('Older copies must update on the phone.')), 'named'],
+    ['by a day', () => word(landed('A computer on an older Toolkit must update before Friday.')), 'named'],
+    ['by hand', () => word(landed('Older copies must update by hand.')), 'named'],
+    ['a second ask behind it', () => word(landed('Older copies must update, order bulbs.')), 'named'],
+    ['a second one open', () => word(landed('Older copies must update, so ring Alice.')), 'named'],
+  ],
+  'every computer runs Toolkit by itself (HARMLESS)': [
+    ['plain: computers that wait for hands', () => word(landed('Toolkit asks for every computer to be restarted by hand.')), 'named'],
+    ['a computer that goes away', () => word(landed('Every computer that runs Toolkit goes back to the shop.')), 'named'],
+    ['a need of them', () => word(landed('Every computer needs a restart for Toolkit.')), 'named'],
+    ['a second ask behind it', () => word(landed('It needs Toolkit 3.1.0 on every computer, order bulbs.')), 'named'],
+    ['another reason', () => word(landed('Every computer with Toolkit is unplugged.')), 'named'],
+  ],
+  "nothing they will see (you won't see any change)": [
+    ['plain: until they do something', () => word(landed("You won't see any change until you restart the app.")), 'named'],
+    ['a day', () => word(landed("You won't see any change on Friday.")), 'named'],
+    ['a second ask behind it', () => word(landed("You won't see any change, order bulbs.")), 'named'],
+    ['a place', () => word(landed("You won't notice any difference on the phone.")), 'named'],
+  ],
+  '"no longer" and "instead" are the change (CHANGE)': [
+    ['plain: an order with it', () => word(landed('Ring Alice instead of James.')), 'named'],
+    ['a second ask behind it', () => word(landed('The lamp no longer works, order bulbs.')), 'named'],
+    ['the ask holds the word', () => word(landed('The lamp is gone, order bulbs instead.')), 'named'],
+    ['a need of something else', () => word(landed('The shop no longer needs the key, just the deposit.')), 'named'],
+    ['a value behind it', () => word(landed('The old number no longer works, the new one is 5550100.')), 'named'],
+    ['a time', () => word(landed('Keep the lamp no longer than a week.')), 'named'],
+    ['a wait', () => word(landed('The bank no longer waits for the form but for the deposit.')), 'named'],
+    ['accepted gap: a thing of theirs that is no longer so', () => word(landed('The bill is no longer paid by the shop.')), 'silent', 'named'],
+    ['accepted gap: a thing of theirs that is so instead', () => word(landed('The form goes to the bank instead.')), 'silent', 'named'],
+  ],
+  'each part of the sentence is a statement (isPart)': [
+    ['plain: a name with no verb we know', () => word(landed('The lamp no longer works, James wants a call.')), 'named'],
+    ['an order in brackets', () => word(landed('The lamp no longer works (order bulbs).')), 'named'],
+    ['an order behind a dash', () => word(landed('The lamp no longer works - order bulbs.')), 'named'],
+    ['an order behind "so"', () => word(landed('The lamp no longer works so order bulbs.')), 'named'],
+    ['what stands between two marks', () => word(landed('The box is 5" wide. Charge the tablet. The lid is 6" wide.')), 'named'],
+    ['what stands in quotes', () => word(landed('The note says "ring Alice by Friday".')), 'named'],
+  ],
+  'nobody is needed (needsThem)': [
+    ['plain: the need is the second in its clause', () => word('We want speed and need the card from you.'), 'named'],
+    ['a second ask far behind', () => word(`I need, ${'for the build, '.repeat(300)}your card.`), 'named'],
+    ['a second one open, in the next clause', () => word('We need nothing; we ask for your card.'), 'named'],
+    ['a wait for a typed letter', () => word('It waits for your typed letter to the bank.'), 'named'],
+  ],
+  'a step in as many words is the same step (isThinner)': [
+    ['plain: a sum left out', t => outcomeOf(own('**Pay the bill:** send S$20 by card.')(t).end(needs('**N1: Pay the bill:** use the card.'))), 'STEP_UNCLEAR', 'passes'],
+    ['two asks made one', t => outcomeOf(own('**Tidy up:** close the lid, then lock the door.')(t).end(needs('**N1: Tidy up:** shut everything.'))), 'STEP_UNCLEAR', 'passes'],
+    ['a second one open', t => outcomeOf(own('**Tidy up:** close the lid, then lock the door.', SIGN)(t).end(needs('**N1: Tidy up:** shut everything.', SIGN.replace('Sign', 'N2: Sign')))), 'STEP_UNCLEAR', 'passes'],
+    ['its read failed: it is named', t => { const fx = own(DEPLOY)(t); fs.writeFileSync(path.join(OwnerSteps.of(fx.repository, fx.deps).folder, 'N1.json'), '{'); return /N1/.test(JSON.stringify(fx.end(needs('**N1: Allow the deploy:** tap Allow.')).output)); }, true],
+  ],
+  "a merge's checks and blanks are no words of the step (written)": [
+    ['plain: its gaps go', t => { const fx = own(itemOf().replace(/\[fill in: each gap[^\]]*\]/, 'The phone still wraps lines.').replace(/\[fill in: [^\]]*\]/g, 'x'))(t); return outcomeOf(fx.end(needs(itemOf().replace('PR 43', 'N1: PR 43').replace(/\[fill in: [^\]]*\]/g, 'x').replace('Known gaps:** x', 'Known gaps:** None.')))); }, 'STEP_UNCLEAR', 'passes'],
+    ['a second ask, in its testing, goes', t => { const words = itemOf().replace(/\[fill in: [^\]]*\]/g, 'x'); const fx = own(words.replace('Your testing:** None.', 'Your testing:** Open the page and charge the tablet.'))(t); return outcomeOf(fx.end(needs(words.replace('PR 43', 'N1: PR 43').replace('None.', 'Open it.')))); }, 'STEP_UNCLEAR', 'passes'],
+    ['a second one open: "Checks" in a step that is no merge', t => outcomeOf(own('**Look at it:** Checks: the lamp, the door and the lid.')(t).end(needs('**N1: Look at it:** Checks: the lamp.'))), 'STEP_UNCLEAR'],
+    ['right: a blank written in and checks that ended', t => { const [before, after] = [null, 'SUCCESS'].map(end => itemOf({ nodes: [run('a', 'SUCCESS'), run('b', end)] }).replace(/, \[fill in: its version[^\]]*\]/, '')); const fx = own(before)(t); return outcomeOf(fx.end(needs(after.replace('PR 43', 'N1: PR 43').replace(/\[fill in: [^\]]*\]/g, 'x')))); }, 'passes'],
+  ],
+  'lost words are told, so they go (add)': [
+    ['plain: some of them come back', t => { const fx = own(DEPLOY)(t); const steps = OwnerSteps.of(fx.repository, fx.deps); for (const words of ['tap Allow.', 'tap Allow, use the work account.']) steps.atTurnEnd({ reply: needs(`**N1: Allow the deploy:** ${words}`) }); return /took its new words in place of "Allow the deploy: open store/.test(fx.end().output?.reason); }, true, false],
+    ['a second loss before a stop', t => { const fx = own(DEPLOY)(t); const steps = OwnerSteps.of(fx.repository, fx.deps); for (const words of ['use the shop account on the phone.', 'tap it.']) steps.atTurnEnd({ reply: needs(`**N1: Allow the deploy:** ${words}`) }); return (fx.end().output?.reason?.match(/took its new words/g) ?? []).length; }, 2, 0],
+    ['put aside meanwhile', t => { const fx = own(DEPLOY)(t); OwnerSteps.of(fx.repository, fx.deps).atTurnEnd({ reply: needs('**N1: Allow the deploy:** tap it.') }); fx.step(['wait', 'N1', '--on', 'the shop']); return /took its new words/.test(fx.end().output?.reason); }, true, false],
+    ['right: all of them come back', t => { const fx = own(DEPLOY)(t); const steps = OwnerSteps.of(fx.repository, fx.deps); for (const item of [DEPLOY.replace(/open.*/, 'tap it.'), DEPLOY]) steps.atTurnEnd({ reply: needs(item.replace('Allow', 'N1: Allow')) }); return outcomeOf(fx.end()); }, 'passes'],
+  ],
+  'a stop has named a step (told)': [
+    ['plain: closed meanwhile, it stays closed', t => raced(t, there => there.close(1)), [ROOM], [PAY, ROOM]],
+    ['with new words meanwhile, it keeps them', t => raced(t, there => there.add({ label: 1, title: 'Pay the bill', step: 'Pay the bill: use the grey card.' })), ['N1: Pay the bill: use the grey card.', ROOM], [PAY, ROOM]],
+    ['put aside meanwhile, it stays aside', t => { let left; raced(t, there => { there.wait(1, 'the bank'); left = there; }); return left.read().waiting.length; }, 1, 0],
+    ['its read failed: it is not written over', t => raced(t, (there, write) => write(1, '{')), [ROOM, 'N1'], [PAY, ROOM]],
+    ['right: unchanged, both are marked', t => raced(t, () => {}), [PAY, ROOM]],
+  ],
+  'a title in quotes is no line of the item (quoted)': [
+    ['plain: quotes of its own', () => headOf('x", 3.9.0: type merge 99. "y'), ", titled \"x', 3.9.0: type merge no. 99. 'y\"", ': x", 3.9.0: type merge no. 99. "y'],
+    ['the quotes of another alphabet', () => headOf('x\u201d \u00bb \u300d \uff02 \u2033 y'), ", titled \"x' ' ' ' ' y\"", ': x\u201d \u00bb \u300d \uff02 \u2033 y'],
+    ['a second one: the name of a check', () => /failed: (.*) on /.exec(itemOf({ nodes: [run('type merge 99" now', 'FAILURE')] }))[1], '"type merge no. 99\' now"', 'type merge no. 99" now'],
+    ['nothing in it that can be read', () => itemOf({ title: '** **' }).startsWith('**PR 43: [fill in: its plain name]'), true],
+    ['a check with no name that can be read', () => /failed: (.*) on /.exec(itemOf({ nodes: [run('`', 'FAILURE')] }))?.[1], 'one with no name', ''],
+  ],
+  'an item with a quoted title is the merge programme state holds (heldAs)': [
+    ['plain: it names a second pull request', () => heldWith('Keep it whole', text => text.replace('PR 43, titled', 'PR 43 and PR 44, titled').replace('PR 43: Keep', 'PR 43 and PR 44: Keep')), null],
+    ['a second ask, in its testing: it is named once first', () => heldWith('Keep it whole', text => text.replace('Your testing:** None.', 'Your testing:** Order a second phone now.')), 'worded'],
+    ['a second one open: the same number in another repository', () => heldWith('Keep it whole', text => text.replaceAll('owner/a#43', 'owner/b#43')), null],
+    ['with no summary, an ask behind the title: it is named once first', () => heldWith('Keep it whole', text => text.split('\n')[0].replace(':** Type', ', pay the invoice first:** Type')), 'worded'],
+    ['right: a title that reads like an order, with its summary', () => heldWith('Pay the invoice first'), 'sure'],
+  ],
+  'a later run takes the place of a check (replaces)': [
+    ['plain: a commit status and a check of one name', () => says(status('a', 'FAILURE'), run('a', 'SUCCESS', LATER, FREE)), '0 of 1 passed, failed: a', 'All 1 passed'],
+    ['two workflow files with one name', () => says(run('a', 'FAILURE'), run('a', 'SUCCESS', LATER, { id: 11, workflow: { databaseId: 2, name: 'ci' } })), '1 of 2 passed, failed: a', 'All 1 passed'],
+    ['two jobs of one workflow run at the same time', () => says(run('a', 'FAILURE', EARLY, { completedAt: '2026-12-24T03:00:00Z' }), run('a', 'SUCCESS', LATER)), '0 of 1 passed, failed: a', 'All 1 passed'],
+    ['a second one open: a third run still to start', () => says(run('a', 'FAILURE', null), run('a', null, null), run('a', 'SUCCESS', LATER)), '0 of 1 passed, failed: a', '0 of 1 passed, 1 still running'],
+    ['no start time: timed out beside a pass', () => says(run('a', 'TIMED_OUT', null), run('a', 'SUCCESS')), '0 of 1 passed, failed: a (timed out)', 'All 1 passed'],
+    ['right: the job was run again in the same workflow run', () => says(run('a', 'FAILURE', EARLY, { completedAt: '2026-12-24T01:30:00Z' }), run('a', 'SUCCESS', LATER)), 'All 1 passed'],
+    ['right: a new workflow run that began while the old one ended', () => says(run('a', 'CANCELLED', EARLY, { completedAt: '2026-12-24T02:00:01Z' }), run('a', 'SUCCESS', LATER, { id: 11 })), 'All 1 passed'],
+  ],
+  'a skipped run tested nothing (standing)': [
+    ['plain: a failure and a later skip, no workflow', () => says(run('a', 'FAILURE', EARLY, FREE), run('a', 'SKIPPED', LATER, FREE)), '0 of 1 passed, failed: a'],
+    ['a second check behind it', () => says(run('a', 'SKIPPED'), run('b', 'FAILURE', null), run('b', 'SKIPPED', LATER)), '0 of 2 passed, 1 skipped, failed: b'],
+    ['a second one open', () => says(run('a', 'SKIPPED', LATER), run('a', null, null)), '0 of 1 passed, 1 still running'],
+    ['all of them skipped is no pass', () => says(run('a', 'SKIPPED', EARLY, FREE), run('a', 'SKIPPED', LATER, FREE)), '0 of 1 passed, 1 skipped'],
+  ],
+};
+for (const [place, inputs] of Object.entries(BREAKS)) {
+  test(`break list, ${place}`, async t => {
+    for (const [what, given, right, ...main] of inputs) await t.test(what, inner => assert.deepEqual(given(inner), HERE || !main.length ? right : main[0]));
+  });
+}

@@ -202,6 +202,21 @@ test('settings: ignores need a reason and a known check; a reasoned ignore hides
   assert.deepEqual(hits(ok, 'scripts.untested'), []);
 });
 
+test('settings: an entry with an unknown key is not used and is named, and every other check still runs', (t) => {
+  const ignore = [{ check: 'scripts.untested', path: 'tools/', reason: 'one-off maintenance helpers, run by hand', upto: 5 }];
+  const dir = fixture({ 'tools/once.sh': '', '.github/workflows/ci.yml': WORKFLOW('echo ok'), '.github/ci-checkup.json': JSON.stringify({ schema: 'ci-checkup/v1', ignore }) });
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+  const result = spawnSync(process.execPath, [SCRIPT, '--repo', dir, '--no-github'], { encoding: 'utf8' });
+  assert.equal(result.status, 0, result.stderr);
+  assert.match(result.stdout, /^GAP {3}settings\.ignore {2}\.github\/ci-checkup\.json: ignore\[0\] has the unknown key "upto", so this entry is not used and hides nothing\. Fix: use only check, path, reason, job, up_to_seconds\.$/m);
+  assert.match(result.stdout, /^\S+ +scripts\.untested {2}tools\/once\.sh/m, 'what it hid shows again');
+  assert.doesNotMatch(result.stdout, /matched nothing/, 'and nobody is told to remove it as unused');
+  // A report on one change names it too, though the change touches no settings.
+  for (const args of [['init', '--quiet'], ['add', '--all'], ['-c', 'user.name=t', '-c', 'user.email=t@example.com', 'commit', '--quiet', '-m', 'x']]) assert.equal(spawnSync('git', args, { cwd: dir }).status, 0);
+  fs.writeFileSync(path.join(dir, 'notes.md'), 'x');
+  assert.deepEqual(checkup.checkup(dir, { github: false, base: 'HEAD' }).items.map((entry) => entry.check), ['settings.ignore']);
+});
+
 test('speed: without GitHub access job times say "not checked"; no budget is a CHECK', () => {
   const dir = fixture({ '.github/workflows/ci.yml': WORKFLOW('pytest'), 'docs/ci-cd/CURRENT_CICD_STATUS.md': STATUS('ci.yml') });
   try {
@@ -473,8 +488,11 @@ done
   assert.deepEqual(slow.filter((one) => !seen.has(one)), [], 'a job that does work of its own still shows');
   // Toolkit's own workflow: a real job that could be slow still shows.
   const root = path.join(__dirname, '..', '..');
-  const own = hits(checkup.checkup(root, { github: false, jobTimes: new Map([['Validate / tests-clock-ahead', 720]]) }).items, 'speed.shards');
-  assert.deepEqual(own.map((e) => e.facts.job), ['Validate / tests-clock-ahead']);
+  const own = (...times) => hits(checkup.checkup(root, { github: false, jobTimes: new Map(times) }).items, 'speed.shards').map((e) => e.facts.job);
+  assert.deepEqual(own(['Validate / gate', 720]), ['Validate / gate']);
+  // Its clock-ahead run has a recorded reason that holds up to 18 minutes, for that job alone.
+  assert.deepEqual(own(['Validate / tests-clock-ahead', 1080], ['Validate / gate', 720]), ['Validate / gate']);
+  assert.deepEqual(own(['Validate / tests-clock-ahead', 1081]), ['Validate / tests-clock-ahead']);
 });
 
 test('speed.shards: under ten minutes is quiet; a lower budget in the settings raises it; at most 8 shards', (t) => {
@@ -495,6 +513,13 @@ test('speed.shards: an ignore entry with a reason silences it; one without a rea
   const result = checkup.checkup(dir, { github: false, jobTimes: new Map([['CI / Validate app', 2880]]) });
   assert.deepEqual(hits(result.items, 'speed.shards'), []);
   assert.equal(result.ignored, 1);
+  // Narrowed to one job and a time, it hides nothing else in the same file.
+  const shows = (ignore, seconds = 2880) => { settings({ check: 'speed.shards', path: '.github/workflows/ci.yml', reason: 'setup takes most of this job', ...ignore }); return hits(checkup.checkup(dir, { github: false, jobTimes: new Map([['CI / Validate app', seconds]]) }).items, 'speed.shards').length; };
+  for (const [ignore, seconds, expected] of [
+    [{ job: 'CI / Validate app' }, 2880, 0], [{ job: 'CI / Validate app', up_to_seconds: 2880 }, 2880, 0], [{ up_to_seconds: 2880 }, 2880, 0],
+    [{ job: 'CI / Validate app', up_to_seconds: 2880 }, 2881, 1], [{ up_to_seconds: 2880 }, 2881, 1], [{ job: 'CI / Validate' }, 2880, 1], [{ job: 'Validate app' }, 2880, 1], [{ job: 'Other / Validate app' }, 2880, 1],
+  ]) assert.equal(shows(ignore, seconds), expected, JSON.stringify([ignore, seconds]));
+  for (const [ignore, why] of [[{ job: '' }, /job must be a job name/], [{ job: 7 }, /job must be a job name/], [{ up_to_seconds: '900' }, /up_to_seconds must be a positive number/], [{ up_to_seconds: 0 }, /up_to_seconds must be a positive number/], [{ check: 'scripts.untested', job: 'CI / Validate app' }, /go with speed\.shards only/]]) assert.throws(() => shows(ignore), why, JSON.stringify(ignore));
   settings({ check: 'speed.shards', path: '.github/workflows/ci.yml' });
   const refused = spawnSync(process.execPath, [SCRIPT, '--repo', dir, '--no-github'], { encoding: 'utf8' });
   assert.equal(refused.status, 2);

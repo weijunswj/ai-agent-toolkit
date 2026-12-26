@@ -2,8 +2,10 @@
 #
 # Once a day (and when started by hand) it reads the per-file test times from the latest green
 # Toolkit Tests run on main and, when the legs have drifted, opens one pull request that updates the
-# test config (.github/toolkit-tests.json). While an earlier refresh pull request is open it opens no second one. It makes no
-# model calls.
+# test config (.github/toolkit-tests.json). While an earlier refresh pull request is open it opens no
+# second one, unless that one is the run's own, unchanged, on no merge train and in conflict with main:
+# then it closes that one with a comment and opens a fresh one from current main. The old branch stays.
+# It makes no model calls.
 #
 # A push to main also starts it, as a catch-all in case the daily schedule stops firing. A push run
 # first checks, in a few seconds and with no checkout, whether a refresh already ran in the last 24
@@ -11,7 +13,8 @@
 #
 # The built-in token only reads: contents, Actions runs and their artifacts, and pull requests. The
 # governance GitHub App's token, minted for this repository with only contents and pull requests
-# write, is used for the push and the pull request alone, so the pull request's own checks start.
+# write, is used for the push, the pull request and closing one it replaces, so the pull request's own
+# checks start.
 # The checkout keeps no credentials and no token or key is printed. With no App configured the run
 # only reports what it would change and stays green, with a warning naming the owner's step when a
 # refresh is due (the App is optional); a configured App that cannot sign in fails the run. A refresh pull request left open over 7 days

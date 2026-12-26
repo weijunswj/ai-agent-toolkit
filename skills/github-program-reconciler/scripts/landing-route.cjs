@@ -68,8 +68,8 @@ const TRAIN_CAP = 9;
 const OPEN_PR_CAP = 9;
 // Branches of automation pull requests, which are never task work. Matched whole, so a task branch that
 // only looks like one still counts: the programme file update (toolkit-governance-proposal.cjs) and the
-// shard timings refresh (refresh-shard-timings.cjs, also a bot's) open from these.
-const AUTOMATION_BRANCHES = Object.freeze([/^toolkit\/programme-update-[0-9a-f]{32}$/, /^toolkit\/shard-timings-[0-9a-f]{7}$/]);
+// shard timings refresh (shard-timing-pulls.cjs REFRESH_BRANCH, also a bot's) open from these.
+const AUTOMATION_BRANCHES = Object.freeze([/^toolkit\/programme-update-[0-9a-f]{32}$/, /^toolkit\/shard-timings-[0-9a-f]{7}(?:-[1-9][0-9]*)?$/]);
 
 // The train new members stack onto: the newest open train no other open train is stacked on, and the
 // other chain ends, if any. { tip: null, others: [] } when no train is open.

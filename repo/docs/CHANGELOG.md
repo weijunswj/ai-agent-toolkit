@@ -1,5 +1,53 @@
 # Toolkit Changelog
 
+## 3.351.4
+
+### Fixed
+
+- **Fewer landing notices are sent back:** how to undo a landing, the numbers of its pull requests, commits and Toolkit versions, and "no longer" or "instead" in what it changed no longer make a notice behind the **Needs you:** list look like something you must do. Everything else in it is judged as before, so an order, a need, a code or a day is still named to the controller, and so is a wording the check does not know. One gap stays: "The bill is no longer paid by the shop." passes as a change.
+- **A step shown again in fewer words is named:** when the controller words a kept step shorter, the next stop gives all of the old words once, even when the turn that shortened it could not stop.
+- **Two chats no longer undo each other's steps:** a step that another chat closed or reworded while a turn end was running stays as that chat left it.
+- **A very long line is read at once:** some lines of 60,000 characters held the turn-end check for more than 40 seconds.
+- **A pull request's title stands in quotes** on the merge item, so it never reads like something you are asked to do.
+- **A failed check always shows on the merge item**, also when a passed one has the same name.
+
+## 3.351.3
+
+### Fixed
+
+- **Setup no longer waits on a Toolkit step that has finished:** now and then the updater printed "sync complete" and never ended, so setup stopped after two minutes and called the step failed. At its end, Node.js can wait for its own background work for ever. The Toolkit programs that setup, the updater and the session-start rules start now run without that work, so they end with their own exit code. A step that really did not finish is still reported as out of time.
+- **A program a step leaves running no longer holds setup up:** a step whose output setup reads, and setup's own work after its questions, are done when they end, also while something they started still holds their output. All they wrote is still read, whatever its size.
+- **A hidden address keeps the quote that closes it:** with a folder address whose token has an "@" in it, one command in setup's plan lost its closing quote and could not be run as printed.
+- **A run that only looks writes nothing at all:** setup's plan, an explained question and setup waiting for answers made short-lived files in the temp folder, and git could save a newer index in the checkout, also in the copy of Toolkit that hands on to the managed one. They no longer do either. Setup that runs in the managed copy still brings that copy up to date before it asks.
+- **The updater's last lines are not lost on Linux:** an audit larger than a pipe takes at once was cut when the updater ended.
+
+## 3.351.2
+
+### Fixed
+
+- **A value the check does not know keeps the refusal:** since 3.350.4, a Bash line that moved to a folder it spells out could run `rm -rf "$X"*` although nobody knew what `$X` held, which could be Toolkit's own folder. It is refused again.
+- **A push written into a file the check cannot name counts again:** text saved to `"$H"`, to a git hook or to a program that git starts may run in the same line, so the gate chat check ties the chat to that branch again. Only a file with a document's ending, such as `notes.txt`, still counts for nothing.
+- **A wildcard in quotes no longer opens Toolkit's saved user files:** PowerShell opens `'../../user*/*'` inside quotes, after `-Path:` and in a comma list, and the folder check let it through from the managed checkout. It is refused now, and a search text with the same characters still runs.
+- **A save names a folder that Git cannot open:** a report in a folder whose path was too long for Git on Windows, or that the account may not read, was left out while the save said done. The save now stops, names the folder and saves nothing.
+- **A store step that fails gives Git's own words:** a commit that could not be signed was blamed on the name and mail settings, and a failed move on an untracked file. Each now says what Git said, with secrets and addresses hidden, and the same command run again lands.
+- **A store merge no longer touches what somebody else is doing in the checkout:** when a merge failed, undoing it deleted a report another chat had staged there meanwhile, and a merge that worked sent that report along. Merges are now made beside the checkout. `sync` cancels a half-done merge only when nobody else's work is in it, and names the files otherwise.
+- **A store step says done only when every text it was given is there:** a save that lost a race could drop its text when the other writer had moved the file, or store conflict marks when a read failed, and still say done. Both texts are now kept and named, and a failed read stops the step. The same rule now covers a file a `move` would leave behind, a path written in other letters, a half-done merge that could not be looked for, a Git LFS pointer, and a step run again after its push had landed. A first look at the checkout that fails or runs out of time says so and no longer blames the folder.
+
+## 3.351.1
+
+### Fixed
+
+- **A stuck shard timing pull request is replaced:** when the Toolkit Shard Timings run finds that its own open pull request conflicts with main, it closes it with a comment and opens a fresh one from current main. Before, it opened nothing until somebody closed the old one by hand.
+  - It replaces only what it opened itself and nobody changed since: no other commit, text, label, review, review request, assignee, milestone or auto-merge. It also leaves one on an open merge train, or beside a train whose member table it cannot read in full. Any such one stays open, and the run names it with the reason.
+  - It looks again right before each close and before the fresh one opens. When something changed in between, it stops there and says what changed; the branch it published stays without a pull request, and a later run uses the next free name.
+  - When GitHub has not worked out yet whether a pull request can merge, the run asks again for up to two minutes, then changes nothing and says so.
+  - A run that fails after publishing its branch no longer blocks the next one: that one opens the missing pull request on the next free branch name.
+
+### Changed
+
+- **CI check-up reasons can name one job:** an `ignore` entry for `speed.shards` may name a `job` and `up_to_seconds`, so a recorded reason hides that job alone and only while it stays that quick. Without them it covers the whole workflow file, as before. An entry with a key the check-up does not know, such as a misspelt one, is no longer used: what it hid shows again, the report names the key, and every other check still runs.
+- **The clock-ahead tests stay one CI job:** the measured reason is in `.github/ci-checkup.json`. The Windows test legs finish later, so shards would land no pull request sooner.
+
 ## 3.351.0
 
 ### Added
