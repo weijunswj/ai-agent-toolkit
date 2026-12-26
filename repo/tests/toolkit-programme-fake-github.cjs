@@ -700,7 +700,7 @@ class FakeGitHub {
       for (const match of body.query.matchAll(/p(\d+): pullRequest/g)) {
         const pr = this.prs.get(Number(match[1]));
         repository[`p${match[1]}`] = pr ? { number: pr.number, isDraft: pr.isDraft, headRefOid: pr.head, headRefName: pr.branch || '', baseRefName: pr.base || 'main', body: pr.body || '',
-          files: { pageInfo: { hasNextPage: false }, nodes: (pr.files || []).map(file => ({ path: file })) },
+          files: { pageInfo: { hasNextPage: (pr.files || []).length > 100 }, nodes: (pr.files || []).slice(0, 100).map(file => ({ path: file })) },
           comments: { nodes: this.commentsOf(pr.number).slice(-100).map(comment => ({ body: comment.body, ...authorOf(comment), authorAssociation: comment.author_association, createdAt: comment.created_at, updatedAt: comment.updated_at })) },
           commits: { nodes: [{ commit: { oid: pr.rollupOid, statusCheckRollup: { contexts: { pageInfo: { hasNextPage: pr.hasNextPage }, nodes: checkFacts.rolled(pr.contexts) } } } }] } } : null;
       }

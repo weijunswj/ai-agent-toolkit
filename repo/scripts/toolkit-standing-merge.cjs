@@ -8,7 +8,9 @@
 //     pull request never lands with no card, nor any while the signed-in login is unread;
 //   - its UAT: line, the half of the eligibility check (toolkit-auto-merge-eligible.cjs) the scope does not
 //     cover: without a valid one that check does not say yes, so the merge does not go through on it either;
-//   - whether it is a merge train that lands RISKY work, or one not read in full (toolkit-train-owner.cjs).
+//   - whether it is a merge train that lands RISKY work, or one not read in full (toolkit-train-owner.cjs). Where the
+//     repository has an always-ask list, its rule asks instead (owner-ask.cjs): a listed path or word in a member, a
+//     word on the pull request itself, or no review standing at a head that lands.
 // Every reason that holds is named together, beside a change to the merge rules too: the owner's one approval
 // lands all of it, so none may be left out.
 
@@ -62,20 +64,24 @@ class LiveMain {
   }
 }
 
-// `standing` is the hold's standing answer (its repository, folder and the default branch's commit), `account`
+// `standing` is the hold's standing answer (its repository, its folder, the default branch's commit and the merge scope,
+// toolkit-auto-merge-eligible.cjs, which holds the always-ask list and what the landing itself touches), `account`
 // a function giving the signed-in account (own-account.cjs), `transport` one giving the hook call's GitHub
-// transport (or `facts` a reader in its place, toolkit-train-owner.cjs GitHubTrainFacts), `uatVerdict` the
-// eligibility check's reader of a UAT: line, `deadline` the call's performance.now() end and `floorMs` the least
-// time a read starts with. The merge train's land asks the same thing for its route.
+// transport (or `facts` a reader in its place, toolkit-train-owner.cjs GitHubTrainFacts), `rules` the
+// eligibility check's readers of a UAT: line and of listed files (uatVerdict, listedAt), `reviews` a function giving
+// the merge train finder's readers of a review (toolkit-owner-ask.cjs PullAsk), `deadline` the call's
+// performance.now() end and `floorMs` the least time a read starts with. The merge train's land asks the same thing
+// for its route.
 class StandingMerge {
-  #standing; #account; #transport; #facts; #uatVerdict; #deadline; #floorMs;
+  #standing; #account; #transport; #facts; #rules; #reviews; #deadline; #floorMs;
 
-  constructor({ standing, account, transport, facts = null, uatVerdict, deadline = Infinity, floorMs = 0 }) {
+  constructor({ standing, account, transport, facts = null, rules, reviews = null, deadline = Infinity, floorMs = 0 }) {
     this.#standing = standing;
     this.#account = account;
     this.#transport = transport;
     this.#facts = facts;
-    this.#uatVerdict = uatVerdict;
+    this.#rules = rules;
+    this.#reviews = reviews;
     this.#deadline = deadline;
     this.#floorMs = floorMs;
   }
@@ -84,7 +90,16 @@ class StandingMerge {
   // step that comes before asking the owner; [] when nothing here makes it wait.
   reasons(merge, pull) {
     const name = `${merge.repository}#${merge.pr}`;
-    return [this.#otherAccount(name, pull), this.#uat(name, pull), this.#train(merge, pull)].filter(Boolean);
+    const ask = this.ask(merge, pull);
+    return [this.#otherAccount(name, pull), this.#uat(name, pull), ask ? this.#listed(name, ask) : this.#train(merge, pull)].filter(Boolean);
+  }
+
+  // What the always-ask list's rule says of `pull` beyond the paths the merge scope names itself, as an OwnerAsk. Null
+  // where no list reads: with none a train's RISKY members wait, and one that does not read already asks by the scope.
+  ask(merge, pull) {
+    const scope = this.#standing.scope(merge.sha);
+    if (scope?.ask?.list.rule !== 'list') return null;
+    return this.#owner({ list: scope.ask.list, account: this.#account, always: scope.reasons, reviews: this.#reviews, listedAt: this.#rules.listedAt }).asks(pull, merge.sha.toLowerCase(), { raised: Boolean(scope.min_toolkit_raised) });
   }
 
   // The same as one refusal, made by `deny` (a sentence to the refusal that asks); null when it does not wait.
@@ -122,15 +137,24 @@ class StandingMerge {
   }
 
   #uat(name, pull) {
-    const uat = this.#uatVerdict(pull?.body);
+    const uat = this.#rules.uatVerdict(pull?.body);
     if (uat.mergeable) return null;
     return { why: `the eligibility check does not pass ${name}: its description has ${uat.state === 'absent' ? 'no UAT: line' : 'a UAT: line that does not count'}${uat.problem ? ` (${uat.problem})` : ''}, so this merge needs the user's typed approval. Once the gate that owns the pull request puts one valid line there, it can land with no approval.` };
   }
 
+  #listed(name, ask) {
+    if (!ask.asks) return null;
+    const first = ask.reasons.map(entry => entry.first).find(Boolean);
+    return { why: `${name} needs the user's typed approval under this repository's always-ask list: ${ask.lines.join('; ')}. Name each of these in the merge summary.`,
+      first: first ? `${name}: ${first}. Only if it is refused again:` : null };
+  }
+
   // A head typed in capitals is the same commit, which git writes in small letters.
-  #train(merge, pull) {
+  #train(merge, pull) { return this.#owner().reason(pull, merge.sha.toLowerCase()); }
+
+  #owner(listed = null) {
     const { root, repository, base } = this.#standing;
-    return new TrainOwner({ cwd: root, base: base(), repository, transport: this.#transport, facts: this.#facts, deadline: this.#deadline }).reason(pull, merge.sha.toLowerCase());
+    return new TrainOwner({ cwd: root, base: base(), repository, transport: this.#transport, facts: this.#facts, listed, deadline: this.#deadline });
   }
 }
 

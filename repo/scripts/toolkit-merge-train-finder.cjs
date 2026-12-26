@@ -63,8 +63,9 @@
 // The manifest takes at most the train's cap (landing-route.cjs TRAIN_CAP), oldest pull request first, with the head from
 // the verdict and the higher of the verdict's tier and the tier the repository's risk-tier list
 // (toolkit-risk-tier.cjs) gives the changed files, so a verdict can never lower a tier; then the
-// UAT line, closing lines and any `Pack changes` lines from the body. It never fills
-// `owner_ok`, so a RISKY member keeps the owner's merge card.
+// UAT line, closing lines and any `Pack changes` lines from the body, and, where the repository has an always-ask
+// list, whether each member asks the owner (`asks`, with `asks_for` saying why). It never fills
+// `owner_ok`, so a member that asks keeps the owner's merge card (with no list, a RISKY one).
 // Trains form a queue under the owner's landing rule, decided in one place
 // (skills/github-program-reconciler/scripts/landing-route.cjs): a pull request that becomes ready while
 // anything is landing (main's required checks still running after a merge, or an open train pull
@@ -139,6 +140,9 @@ const { KeptQuestions, KeptReads, OpenPullsRead } = require('./toolkit-landing-r
 const { OwnAccount, aboardProblems, readSignedIn } = require('../../skills/github-program-reconciler/scripts/own-account.cjs');
 
 const { WriterStanding } = require('../../skills/github-program-reconciler/scripts/writer-standing.cjs');
+const { AskList, LIST_FILE, OwnerAsk } = require('../../skills/github-program-reconciler/scripts/owner-ask.cjs');
+const { StandingMerge } = require('./toolkit-standing-merge.cjs');
+const { factsFrom } = require('./toolkit-train-owner.cjs');
 
 const { VERDICT } = g2;
 // The commands its next steps name, by the managed checkout's absolute path (toolkit-landing-commands.cjs).
@@ -653,6 +657,17 @@ function reviewFor(pull, facts, verdict, files, uatState, byFiles, tiers, commen
   return { verdict: null, tier: byFiles, g2: `scripted carry (${isShard ? 'shard-timings' : 'generated-sync'}), no G2`, route: { scripted: true } };
 }
 
+// Why no review stands at the head of `pull`, or null: the review part of judge, whichever train holds it. `comments` are
+// the ones the signed-in account wrote. The always-ask list's rule asks it too (toolkit-owner-ask.cjs PullAsk).
+function standingProblem(pull, facts, comments, files, tiers) {
+  const { head: { sha: head } } = pull;
+  const verdict = verdictFor(comments, head);
+  if (verdict && verdict.verdict !== 'PASS' && !verdict.carry) return `its newest verdict for ${head.slice(0, 12)} is FAIL`;
+  const tier = riskTier.classify(files.map(file => ({ path: file })), tiers).tier;
+  return (verdict && capProblem(pull, facts, comments, verdict, head))
+    || reviewFor(pull, facts, verdict, files, uatVerdict(String(pull.body || '')).state, tier, tiers, comments).skip || null;
+}
+
 // The open train pull requests: { pr, branch, base, head, aboard, failed, closed }, oldest first, with
 // `aboard` the members its table holds, `failed` the failed boardings in its body or a writer's comment
 // on it, and `closed` whether there is one (landing-route.cjs failedBoardings; `commentsOf(number)` reads a train's comments, none when not
@@ -901,6 +916,7 @@ class LandingSurvey {
   #main = null;
   #running = null;
   #lone = null;
+  #list = null;
 
   constructor(cwd, { facts, maxMembers, registryOptions = {} }) {
     const { repository } = facts;
@@ -909,6 +925,7 @@ class LandingSurvey {
     // Each required check passes only from its own workflow file on the default branch (required-checks.cjs).
     this.producers = this.required.length ? protection.mergedProducers(cwd, this.required, registryOptions) : null;
     this.facts = facts;
+    this.registryOptions = registryOptions;
     this.maxMembers = maxMembers;
     this.branch = defaultBranchOf(facts, repository);
     this.pulls = facts.pulls().slice().sort((a, b) => a.number - b.number);
@@ -945,18 +962,47 @@ class LandingSurvey {
     return this.#judged.get(pull.number);
   }
 
-  // Why no review stands at the head of `pull`, or null: the review part of judge, whichever train holds it.
-  reviewProblem(pull) { return unreadAsSkip(() => this.#reviewProblem(pull), why => why); }
-  #reviewProblem(pull) {
-    const { facts, tiers } = this;
-    const { number, head: { sha: head } } = pull;
-    const comments = this.account.ownComments(facts.comments(number));
-    const verdict = verdictFor(comments, head);
-    if (verdict && verdict.verdict !== 'PASS' && !verdict.carry) return `its newest verdict for ${head.slice(0, 12)} is FAIL`;
-    const files = facts.files(number);
-    const tier = riskTier.classify(files.map(file => ({ path: file })), tiers).tier;
-    return (verdict && capProblem(pull, facts, comments, verdict, head))
-      || reviewFor(pull, facts, verdict, files, uatVerdict(String(pull.body || '')).state, tier, tiers, comments).skip || null;
+  // Why no review stands at the head of `pull`, or null (standingProblem).
+  reviewProblem(pull) {
+    const { facts, tiers, account } = this;
+    return unreadAsSkip(() => standingProblem(pull, facts, account.ownComments(facts.comments(pull.number)), facts.files(pull.number), tiers), why => why);
+  }
+
+  // What a ready member asks the owner for under this repository's always-ask list, as { asks, reasons } in words, or
+  // null where it has none or task auto-merge is off. The merge hold's own check of the pull request answers on this
+  // read's facts (toolkit-standing-merge.cjs), so what it carries by hand is asked about too; a head this folder lacks asks.
+  asks({ pr, head }, cwd) {
+    const { list, base } = (this.#list ??= this.#askList(cwd));
+    if (list.rule === 'none') return null;
+    const rules = require('./toolkit-auto-merge-eligible.cjs');
+    const scope = base ? rules.eligibilityOf(cwd, base, head) : null;
+    if (!scope?.ask) return { asks: true, reasons: [`its changes at ${head.slice(0, 12)} could not be read here: run git fetch origin, then find again`] };
+    const paths = OwnerAsk.judge({ list, always: scope.reasons, pulls: [{ hits: scope.ask.hits }] });
+    const { facts, pulls } = this;
+    const itself = new StandingMerge({ standing: { repository: facts.repository, root: cwd, base: () => base, scope: () => scope }, account: () => this.account, rules, reviews: () => module.exports, facts: factsFrom(facts, { main: base, pulls }) })
+      .ask({ repository: facts.repository, pr, sha: head }, pulls.find(entry => entry.number === pr));
+    const reasons = [...new Set([...paths.lines, ...(itself?.lines || [])])];
+    return { asks: reasons.length > 0, reasons };
+  }
+  // The words of each entry that covers no file on the default branch, or null where this folder cannot say.
+  emptyEntries(cwd) {
+    const { list, base } = (this.#list ??= this.#askList(cwd));
+    if (list.rule !== 'list') return [];
+    if (!base) return null;
+    const run = spawnSync('git', ['ls-tree', '-r', '-z', '--full-tree', '--name-only', base], { cwd, encoding: 'utf8', windowsHide: true, maxBuffer: 64 * 1024 * 1024 });
+    return run.error || run.status !== 0 ? null : list.empty(run.stdout.split('\0').filter(Boolean));
+  }
+  // The list on the default branch as GitHub has it now, and that branch's commit. Where GitHub does not answer, this
+  // folder's copy of that branch says whether there is one to wait for: with none, find answers as it does without a list.
+  #askList(cwd) {
+    if (governance.taskAutoMerge(governance.findGitRoot(cwd), this.registryOptions).auto_merge !== 'after-gates') return { list: AskList.none() };
+    this.#main ??= this.facts.mainChecks(this.branch);
+    const base = this.#main.head;
+    try { return { list: AskList.read(this.facts.text(base || this.branch, LIST_FILE)), base }; } catch {
+      const copy = spawnSync('git', ['show', `refs/remotes/origin/${this.branch}:${LIST_FILE}`], { cwd, encoding: 'utf8', windowsHide: true });
+      const here = AskList.read(copy.error || copy.status !== 0 ? null : copy.stdout);
+      return { list: here.rule === 'none' ? here : AskList.unread('GitHub did not answer the read of it'), base };
+    }
   }
 
   // Why a skip (judged) may not be what GitHub holds, or null: a read went unanswered, so the pull request
@@ -1039,13 +1085,21 @@ class LandingSurvey {
   }
 }
 
-// `maxMembers` is the train's own cap (toolkit-merge-train.cjs).
+// `maxMembers` is the train's own cap (toolkit-merge-train.cjs). Under an always-ask list the answer also says which
+// ready pull requests ask the owner and why (`asks`), and which entries cover no file any more (`list_notes`).
 function find(cwd, options, maxMembers) {
   const repository = governance.remoteSlug(governance.readIdentity(cwd).remote);
   if (!repository) throw new Error('this folder has no github.com repository');
   const survey = new LandingSurvey(cwd, { facts: options.live ? new LiveFacts(options.live, repository) : new GitHubFacts(repository, { batch: true }), maxMembers, registryOptions: options.registryOptions });
-  const { branch, foreign, others, pulls, tip } = survey;
   const ready = [];
+  const answer = planned(cwd, options, { repository, survey, ready });
+  const asks = ready.filter(member => member.asks).map(member => `#${member.pr} asks the owner: ${member.asks_for.join('; ')}`);
+  const empty = survey.emptyEntries(cwd);
+  const notes = empty === null ? ['whether each always-ask entry still covers a file could not be read here: run git fetch origin, then find again'] : empty.map(words => `"${words}" on the always-ask list covers no file on the default branch any more, so only its words still ask: propose the list again with its paths corrected`);
+  return { ...answer, ...(asks.length ? { asks } : {}), ...(notes.length ? { list_notes: notes } : {}) };
+}
+function planned(cwd, options, { repository, survey, ready }) {
+  const { branch, foreign, others, pulls, tip } = survey;
   const skipped = [];
   const named = options.prs ? new Set(options.prs) : null;
   for (const pull of pulls) {
@@ -1058,6 +1112,11 @@ function find(cwd, options, maxMembers) {
   }
   for (const number of named ? [...named].sort((a, b) => a - b) : []) {
     if (!pulls.some(pull => pull.number === number)) skipped.push(`#${number}: not an open pull request here`);
+  }
+  // Under an always-ask list each ready member says whether it asks the owner, and why.
+  for (const [at, member] of ready.entries()) {
+    const ask = survey.asks(member, cwd);
+    if (ask) ready[at] = { ...member, asks: ask.asks, ...(ask.asks ? { asks_for: ask.reasons } : {}) };
   }
   const running = survey.mainRunning;
   if (ready.length && tip && !tip.closed && !options.nextTrain && tip.base === branch) Object.assign(tip, survey.tipLanding());
@@ -1105,4 +1164,4 @@ function find(cwd, options, maxMembers) {
     ...(onto ? { onto } : {}), next };
 }
 
-module.exports = { VERDICT, BoardingFailures, branchTaken, GitHubFacts, LandingSurvey, LiveFacts, find, liveChecks, mainRunning, missingChecks, MERGES, openForBoarding, openTrains, packChanges, plainRef, refProblem, readCommitChecks, readMergeState, readOpenPulls, replaceProblem, trainsBeside, reviewFor, stackTip, stackedOn, verdictFor };
+module.exports = { VERDICT, BoardingFailures, branchTaken, carryReader, GitHubFacts, LandingSurvey, LiveFacts, find, liveChecks, mainRunning, missingChecks, MERGES, openForBoarding, openTrains, packChanges, plainRef, refProblem, readCommitChecks, readMergeState, readOpenPulls, replaceProblem, trainsBeside, reviewFor, stackTip, stackedOn, standingProblem, taskPageText: reviewCap.taskPageText, verdictFor };

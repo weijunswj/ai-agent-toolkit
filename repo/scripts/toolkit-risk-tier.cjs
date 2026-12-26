@@ -54,7 +54,7 @@ const VERSION_LINES = Object.freeze([
 function fail(message) { throw Object.assign(new Error(message), { code: 'RISK_TIER_INPUT' }); }
 
 // gitignore-style globs: `**` spans folders, `*` and `?` stay inside one name, and a pattern
-// without a slash matches the name in any folder.
+// without a slash matches the name in any folder. A name may hold a line break, so `.` matches one too.
 function globToRegExp(glob, { ignoreCase = false } = {}) {
   let source = '';
   for (let index = 0; index < glob.length; index += 1) {
@@ -65,7 +65,7 @@ function globToRegExp(glob, { ignoreCase = false } = {}) {
     else if (char === '?') source += '[^/]';
     else source += char.replace(/[.+^${}()|[\]\\]/g, '\\$&');
   }
-  return new RegExp(glob.includes('/') ? `^${source}$` : `(?:^|/)${source}$`, ignoreCase ? 'i' : '');
+  return new RegExp(glob.includes('/') ? `^${source}$` : `(?:^|/)${source}$`, ignoreCase ? 'is' : 's');
 }
 
 // The path as git would write it: forward slashes, no ./ or .. parts, no leading slash, and no

@@ -107,14 +107,28 @@ test('no script, skill or plugin hook runs a pull request merge', () => {
         // The train check it loads only reads: it starts only git, with read-only subcommands, and its GitHub
         // requests are a GraphQL query, never a mutation, and, where GitHub refuses that, four REST GETs.
         const train = fs.readFileSync(path.join(root, 'repo', 'scripts', 'toolkit-train-owner.cjs'), 'utf8');
-        assert.deepEqual([...train.matchAll(/\brequire\s*\(([^)]*)\)/g)].map((match) => match[1].trim()), ["'node:child_process'", "'./toolkit-risk-tier.cjs'", "'../../skills/github-program-reconciler/scripts/issue-closure.cjs'", "'../../skills/github-program-reconciler/scripts/g2-verdict.cjs'", "'../../skills/github-program-reconciler/scripts/writer-standing.cjs'"]);
-        assert.deepEqual([...train.matchAll(/this\.#run\(([^,]*)/g)].map((match) => match[1].trim()), ["'git'"]);
-        assert.deepEqual([...new Set([...train.matchAll(/this\.#git\(\['([\w-]+)'/g)].map((match) => match[1]))].sort(), ['cat-file', 'diff-tree', 'log', 'ls-tree', 'merge-base', 'rev-list']);
+        assert.deepEqual([...train.matchAll(/\brequire\s*\(([^)]*)\)/g)].map((match) => match[1].trim()), ["'node:child_process'", "'./toolkit-risk-tier.cjs'", "'./toolkit-owner-ask.cjs'", "'../../skills/github-program-reconciler/scripts/owner-ask.cjs'", "'../../skills/github-program-reconciler/scripts/issue-closure.cjs'", "'../../skills/github-program-reconciler/scripts/g2-verdict.cjs'", "'../../skills/github-program-reconciler/scripts/writer-standing.cjs'"]);
+        // Its git calls go through the fact reader (GitFacts), which the always-ask rule's reads share: that file starts
+        // only git, and its GitHub requests are GETs. It is given what judges a review and a listed file.
+        const asked = fs.readFileSync(path.join(root, 'repo', 'scripts', 'toolkit-owner-ask.cjs'), 'utf8');
+        assert.deepEqual([...asked.matchAll(/\brequire\s*\(([^)]*)\)/g)].map((match) => match[1].trim()), ["'node:child_process'", "'./toolkit-risk-tier.cjs'", "'../../skills/github-program-reconciler/scripts/owner-ask.cjs'"]);
+        assert.deepEqual([...asked.matchAll(/const \{ ([^}]*) \} = this\.#reviews\(\)/g)].map((match) => match[1]), ['standingProblem, verdictFor', 'carryReader, taskPageText'], 'the finder only judges reviews here');
+        assert.equal([...asked.matchAll(/this\.#reviews\(\)/g)].length, 2);
+        assert.deepEqual([...asked.matchAll(/this\.#run\(([^,]*)/g)].map((match) => match[1].trim()), ["'git'"]);
+        assert.deepEqual([...asked.matchAll(/\.request\(([^)]*)\)/g)].map((match) => match[1]), ["'GET', endpoint, undefined, { timeoutMs }"]);
+        assert.doesNotMatch(asked, /\bmutation\b|\bimport\s*\(|\bfetch\s*\(|node:https?\b|node:net\b|\bfs\b/);
+        // The rule itself reads nothing: it loads the readers of a verdict, of a page's text, of who wrote it and of a path pattern.
+        const rule = fs.readFileSync(path.join(root, 'skills', 'github-program-reconciler', 'scripts', 'owner-ask.cjs'), 'utf8');
+        assert.deepEqual([...new Set([...rule.matchAll(/\brequire\s*\(([^)]*)\)/g)].map((match) => match[1].trim()))], ["'./g2-verdict.cjs'", "'./github-page.cjs'", "'./writer-standing.cjs'", "'../../../repo/scripts/toolkit-risk-tier.cjs'"]);
+        // The page reader it takes GitHub's character references from is text alone: it loads nothing.
+        assert.doesNotMatch(fs.readFileSync(path.join(root, 'skills', 'github-program-reconciler', 'scripts', 'github-page.cjs'), 'utf8'), /\brequire\s*\(|\bimport\s*\(|\bprocess\.|\bfetch\s*\(/);
+        assert.doesNotMatch(rule, /\bimport\s*\(|child_process|\bprocess\.|\bfetch\s*\(|node:|\.request\(/);
+        const gitCalls = [...train.matchAll(/this\.#git\.git\((.{0,24})/g), ...asked.matchAll(/this\.git\((.{0,24})/g)].map((match) => /^\['([\w-]+)'/.exec(match[1])?.[1]);
+        assert.deepEqual([...new Set(gitCalls)].sort(), ['cat-file', 'diff-tree', 'log', 'ls-tree', 'merge-base', 'rev-list'], 'every git call names its subcommand');
         // git's own merge of two merge bases is read from its output: it moves no branch and touches no file.
-        assert.deepEqual([...train.matchAll(/this\.#spawn\(\[([^\]]*)/g)].map((match) => match[1]), ["'merge-tree', '--write-tree', '-z', '--name-only', '--no-messages', ...commits"]);
+        assert.deepEqual([...asked.matchAll(/this\.spawn\(\[([^\]]*)/g)].map((match) => match[1]), ["'merge-tree', '--write-tree', '-z', '--name-only', '--no-messages', ...commits"]);
         // The tier tool's diff runs through the same git call, whatever program it names.
-        assert.deepEqual([...train.matchAll(/new riskTier\.(\w+)\(([^;]*?)\)\.changes/g)].map((match) => [match[1], match[2]]), [['GitChange', 'this.#cwd, (command, args) => this.#spawn(args)']]);
-        assert.equal([...train.matchAll(/this\.#git\(/g)].length, [...train.matchAll(/this\.#git\(\['[\w-]+'/g)].length, 'every git call names its subcommand');
+        assert.deepEqual([...train.matchAll(/new riskTier\.(\w+)\(([^;]*?)\)\.changes/g)].map((match) => [match[1], match[2]]), [['GitChange', 'this.#cwd, (command, args) => this.#git.spawn(args)']]);
         assert.deepEqual([...train.matchAll(/\.request\(('[A-Z]+', '[^']*'), \{ query: `(\w+)/g)].map((match) => [match[1], match[2]]), [["'POST', 'graphql'", 'query']]);
         assert.deepEqual([...train.matchAll(/\.request\('GET', (\w+), undefined, /g)].map((match) => match[1]), ['endpoint']);
         assert.deepEqual([...train.matchAll(/this\.#get\((`[^`]*`)[,)]/g)].map((match) => match[1]), ['`repos/${this.#repository}/commits?per_page=1`', '`repos/${this.#repository}/pulls?state=open&sort=created&direction=asc&per_page=100&page=${page}`', '`repos/${this.#repository}/pulls/${number}`', '`repos/${this.#repository}/issues/${number}/comments?per_page=100&page=${at}`']);
@@ -133,7 +147,7 @@ test('no script, skill or plugin hook runs a pull request merge', () => {
         // hook load graph through the graph reader, which loads only Node's own modules, starts only git
         // with read-only subcommands, and only reads files.
         const scope = fs.readFileSync(path.join(root, 'repo', 'scripts', 'toolkit-auto-merge-eligible.cjs'), 'utf8');
-        assert.deepEqual([...scope.matchAll(/\brequire\s*\(([^)]*)\)/g)].map((match) => match[1].trim()), ["'node:fs'", "'node:path'", "'node:child_process'", "'../../skills/github-program-reconciler/scripts/github-page.cjs'", "'./toolkit-version.cjs'", "'./toolkit-governance-binding.cjs'", "'./toolkit-user-state.cjs'", "'./toolkit-hook-graph.cjs'", "'./toolkit-governance-ready.cjs'"]);
+        assert.deepEqual([...scope.matchAll(/\brequire\s*\(([^)]*)\)/g)].map((match) => match[1].trim()), ["'node:fs'", "'node:path'", "'node:child_process'", "'../../skills/github-program-reconciler/scripts/github-page.cjs'", "'../../skills/github-program-reconciler/scripts/owner-ask.cjs'", "'./toolkit-version.cjs'", "'./toolkit-governance-binding.cjs'", "'./toolkit-user-state.cjs'", "'./toolkit-hook-graph.cjs'", "'./toolkit-hook-graph.cjs'", "'./toolkit-governance-ready.cjs'"]);
         // The page reader it reads a pull request body with loads nothing, reads no files and starts nothing.
         const pageReader = fs.readFileSync(path.join(root, 'skills', 'github-program-reconciler', 'scripts', 'github-page.cjs'), 'utf8');
         assert.doesNotMatch(pageReader, /\brequire\b|\bimport\b|\bprocess\b|\bfetch\b|\bfs\.|spawn|\bexec(?:Sync|File|FileSync)?\s*\(\s*['"`]/);

@@ -44,7 +44,7 @@
 //                    "uat": "UAT: NOT_REQUIRED (...)", "links": ["Closes #34"],
 //                    "rows": ["Rows #34: 2, 3 (part)"]   (optional: the member's Rows lines for the tasks it links, which find copies),
 //                    "agent_uat": "Agent UAT: PASSED (<evidence>)"   (an OWNER_TEST_NEEDED member's own line, which find copies from its body),
-//                    "owner_ok": "<link to the owner's merge OK, typed or a merge card tap; RISKY members only>",
+//                    "owner_ok": "<link to the owner's merge OK, typed or a merge card tap; members that ask only>",
 //                    "pack_changes": ["<row id>: <why>", ...]   (optional: the member's own "Pack changes" lines),
 //                    "regenerated": ["README.md", ...]   (written by build and join: generated files its boarding rebuilt) } ],
 //     "major": true,   (written by build --major: the owner chose a major release)
@@ -181,7 +181,7 @@
 // every required check the merged binding lists GREEN there (required-checks.cjs, the reader every
 // merge path shares, each check passing only from its own workflow file at the commit the merged
 // binding was read from; --live's "checks", "workflow_runs" and "statuses" for that SHA), and an owner OK
-// for every RISKY member (where one is missing, `next` gives the exact next step). It re-reads each member's live body: a UAT line the auto-merge check calls
+// for every member that asks (toolkit-landing-owner.cjs; where one is missing, `next` gives the exact next step). It re-reads each member's live body: a UAT line the auto-merge check calls
 // missing or invalid refuses, and so does a manifest line weaker than the live one (the manifest says
 // NOT_REQUIRED or PASSED while the body says OWNER_TEST_NEEDED), so a stale or hand-built manifest
 // never drops an owner test; a stricter manifest line only keeps a test owed. An owner-test member also
@@ -194,7 +194,7 @@
 // read again, from --live's "pulls" when given). Then it names the pull
 // request and head to merge, with its route: `auto` when
 // the repository's task auto-merge switch is on, the train's scope and UAT line pass
-// toolkit-auto-merge-eligible.cjs at the train head, no member is RISKY and the merge hold's own check of the
+// toolkit-auto-merge-eligible.cjs at the train head and the merge hold's own check of the
 // pull request (toolkit-standing-merge.cjs) finds nothing that waits; else `owner` (a merge
 // card), with the reasons. --live reads those pull request facts from a JSON file
 // ({"<number>": {"state": "OPEN", "head": "<sha>", "body": "<live body>", "base": "<branch>", "title": "<title, optional>"}}, with "default_branch", "pulls" and "merge_states" in find's format) instead of `gh api`
@@ -217,6 +217,7 @@ const path = require('node:path');
 const { spawnSync } = require('node:child_process');
 const governance = require('./toolkit-governance-state.cjs');
 const autoMerge = require('./toolkit-auto-merge-eligible.cjs');
+const { LandingOwner } = require('./toolkit-landing-owner.cjs');
 const finder = require('./toolkit-merge-train-finder.cjs');
 const requiredChecks = require('../../skills/github-program-reconciler/scripts/required-checks.cjs');
 const protection = require('./toolkit-governance-protection.cjs');
@@ -1455,6 +1456,7 @@ function land(cwd, manifest, options) {
   // A carried pull request is checked as a member is: GitHub marks it
   // merged with the train.
   const words = new ClosingWords(manifest.repository, landing(manifest));
+  const owner = new LandingOwner({ cwd, members: landing(manifest), body: () => body(manifest), main: checked.main, options });
   for (const member of landing(manifest)) {
     const facts = livePr(manifest.repository, member.pr, options.live);
     if (facts.state !== 'OPEN') problems.push(`#${member.pr} is ${facts.state}`);
@@ -1462,7 +1464,7 @@ function land(cwd, manifest, options) {
       problems.push(member.by ? `#${member.pr} (carried by #${member.by}) moved to ${String(facts.head).slice(0, 12)} after boarding: rebuild the train once its review passes the new head`
         : `#${member.pr} moved to ${String(facts.head).slice(0, 12)} after boarding: eject it until its review passes the new head`);
     }
-    if (member.tier === 'RISKY' && !member.owner_ok) problems.push(`#${member.pr} is RISKY and has no owner merge OK recorded`);
+    if (!owner.listed && member.tier === 'RISKY' && !member.owner_ok) problems.push(`#${member.pr} is RISKY and has no owner merge OK recorded`);
     const uat = memberUatProblem(member, facts);
     if (uat) problems.push(uat);
     problems.push(...words.live(member.pr, facts));
@@ -1490,9 +1492,12 @@ function land(cwd, manifest, options) {
     problems.push(...stowaways(cwd, open, checked.main, [...landing(manifest), ...boardedThenEjected(manifest).map(entry => ({ pr: entry.pr, head: entry.head, ejected: true }))],
       { listed: new Set([...aboard, ...boardedThenEjected(manifest).map(entry => entry.pr)]), aboard, ejected: before, rebuild: { manifest: options.manifest, ...rebuildOf({ pr: options.pr, branch }) } }));
   }
-  const route = problems.length ? {} : landRoute(cwd, manifest, checked.main, options, { open, train });
+  // Under an always-ask list (owner-ask.cjs) each member that asks by itself needs the owner's OK, whatever its tier.
+  const asking = !owner.listed ? landing(manifest).filter(member => member.tier === 'RISKY').map(member => member.pr) : problem ? [] : owner.asking({ open, train });
+  const noOk = landing(manifest).filter(member => asking.includes(member.pr) && !member.owner_ok).map(member => member.pr);
+  if (owner.listed) for (const number of noOk) problems.push(`#${number} asks for the owner and has no owner merge OK recorded: ${owner.why(number).join('; ')}`);
+  const route = problems.length ? {} : owner.route({ open, train });
   const merge = problems.length ? null : { repository: manifest.repository || '', pr: options.pr, head: options.head, method: 'merge commit', ...route };
-  const noOk = landing(manifest).filter(member => member.tier === 'RISKY' && !member.owner_ok).map(member => member.pr);
   const card = noOk.length && manifest.repository ? require('./toolkit-merge-hold.cjs').mergeCard(manifest.repository, options.pr, options.head) : null;
   return {
     ok: problems.length === 0,
@@ -1503,13 +1508,13 @@ function land(cwd, manifest, options) {
     problems,
     merge,
     ...(merge ? { merge_step: mergeStep(merge) } : {}),
-    ...(noOk.length ? { next: [ownerOkStep({ card, pr: options.pr, head: options.head, manifest: options.manifest, members: noOk, blocked: problems.length > noOk.length })] } : {}),
+    ...(noOk.length ? { next: [ownerOkStep({ card, pr: options.pr, head: options.head, manifest: options.manifest, members: noOk, risky: !owner.listed, blocked: problems.length > noOk.length })] } : {}),
     steps: problems.length ? [] : afterLanding(cwd, manifest, options),
   };
 }
 
 // The merge itself, said plainly. Route owner: the merge guard's own ask is the one ask, so the agent
-// runs the exact merge and follows the refusal (it asks for a RISKY member's train with task auto-merge on
+// runs the exact merge and follows the refusal (it asks for a train by its members with task auto-merge on
 // too, toolkit-train-owner.cjs). Where no guard is known to run, the agent asks first and runs the merge on
 // the owner's yes. The owner is never sent to click Merge on GitHub,
 // except where the guard cannot record the answer, and then the agent says why.
@@ -1574,40 +1579,6 @@ function worktreeSteps(cwd, heads) {
     if (entry.branch && !['main', 'master'].includes(entry.branch)) lines.push(`branch: git -C "${primary.path}" branch -d ${entry.branch}`);
   }
   return lines;
-}
-
-// How the named head may merge: `auto` on the repository's task auto-merge switch, or `owner` (a
-// merge card), with every reason. RISKY members keep the owner gate even with an OK recorded. With the
-// switch on, the merge hold's own check of the pull request (toolkit-standing-merge.cjs) answers too, on
-// the same facts, so `auto` is never printed where the hold will ask.
-function landRoute(cwd, manifest, main, options, { open, train }) {
-  const { waitsForOwner } = require('../../skills/github-program-reconciler/scripts/landing-route.cjs');
-  const answer = governance.taskAutoMerge(cwd, options.registryOptions || {});
-  const scope = autoMerge.eligibilityOf(cwd, main, options.head);
-  const uat = autoMerge.uatVerdict(body(manifest));
-  const risky = landing(manifest).filter(member => member.tier === 'RISKY').map(member => `#${member.pr}`);
-  // The owner's merge card or the controller's own merge: one rule (landing-route.cjs waitsForOwner),
-  // plus what only a train can lack (a readable scope, a mergeable UAT line).
-  const reasons = [...waitsForOwner({ autoMerge: answer.auto_merge, autoMergeReason: answer.reason, scopeReasons: scope ? scope.reasons : [] }),
-    ...(scope ? [] : ['the train scope could not be read']),
-    ...(uat.mergeable ? [] : [`the train UAT line is ${uat.state}${uat.problem ? ` (${uat.problem})` : ''}`]),
-    ...waitsForOwner({ autoMerge: 'after-gates', risky })];
-  if (answer.auto_merge === 'after-gates') {
-    const { StandingMerge } = require('./toolkit-standing-merge.cjs');
-    const { GitHubTransport } = require('../../skills/github-program-reconciler/scripts/programme-state.cjs');
-    const { resolveExecutable } = require('../../skills/github-program-reconciler/scripts/resolve-executable.cjs');
-    const transport = () => new GitHubTransport({ ghPath: resolveExecutable('gh', { cwd }) });
-    reasons.push(...new StandingMerge({ standing: { repository: open.repository, root: cwd, base: () => main }, account: open.viewer, transport, uatVerdict: autoMerge.uatVerdict, facts: options.live ? liveTrainFacts(options.live, main, open.pulls) : null })
-      .reasons({ repository: open.repository, pr: options.pr, sha: options.head }, { number: options.pr, user: open.pulls.find(pull => pull?.number === options.pr)?.user, body: train.body }).map(entry => entry.why));
-  }
-  return { route: reasons.length ? 'owner' : 'auto', route_reasons: reasons };
-}
-
-// A --live file's answers to what the train check asks GitHub (toolkit-train-owner.cjs GitHubTrainFacts).
-function liveTrainFacts(file, main, pulls) {
-  const live = new finder.LiveFacts(file);
-  const comments = numbers => new Map(numbers.map(number => [number, live.comments(number)]));
-  return { comments, read: numbers => ({ main, open: pulls.map(pull => ({ number: pull.number, head: pull.head?.sha })), comments: comments(numbers) }) };
 }
 
 // Refuses a command that starts, grows or lands a train unless merge trains are on here.

@@ -242,10 +242,11 @@ test('a value added to a programme file key without its entry fails', () => {
 
 test('an owner choice asked at a setup step or bank row that does not exist fails', () => {
   const registry = fresh();
-  entry(registry, 'auto-merge').asked = { journey_step: 'auto-merge-gone' };
+  for (const id of ['auto-merge', 'always-ask-list']) entry(registry, id).asked = { journey_step: 'auto-merge-gone' };
   entry(registry, 'update-source').asked = { setup_bank: 'update-source-gone' };
   delete entry(registry, 'update-reports').asked;
   assert.deepEqual(gaps(registry, sources()).sort(), [
+    'always-ask-list: asked at setup step "auto-merge-gone", which does not exist',
     'auto-merge: asked at setup step "auto-merge-gone", which does not exist',
     'setup step auto-merge has no entry',
     'update-reports: owner choice not asked anywhere',

@@ -70,7 +70,7 @@ function store(dir, text) {
 function call(pc, chat, argv, deps = {}) {
   let out = '';
   const write = { write: text => { out += text; } };
-  const code = post.main(argv, { cwd: pc.dir, environment: pc.env(chat), stdout: write, stderr: write, head: { note: () => null }, ...deps });
+  const code = post.main(argv, { cwd: pc.dir, environment: pc.env(chat), stdout: write, stderr: write, head: { read: () => ({ note: null, asked: [] }) }, ...deps });
   return { code, out };
 }
 const stored = (text, link = 'https://github.com/owner/store/blob/abcdef0/evidence/g2-x/REPORT.md') => ({ report: { read: () => ({ text, link }) } });
@@ -392,7 +392,7 @@ test('a moved or unread head is a note, never a refusal', t => {
   const cases = [
     ['same head', { status: 0, stdout: answer(HEAD) }, /^(?![\s\S]*Note:)/],
     ['moved', { status: 0, stdout: answer('b'.repeat(40)) }, new RegExp(`Note: the pull request's head is now ${'b'.repeat(40)}`)],
-    ['refused', { status: 1, stdout: 'HTTP/2.0 404 Not Found\r\n\r\n{}' }, /Note: the pull request's head was not read \(GitHub answered 404\)/],
+    ['refused', { status: 1, stdout: 'HTTP/2.0 404 Not Found\r\n\r\n{}' }, /Note: the pull request's head was not read \(GitHub answered 404\).* give any "Always ask:" line of its description with --always-ask/],
     ['slow', { error: Object.assign(new Error('late'), { code: 'ETIMEDOUT' }) }, /Note: the pull request's head was not read \(the read ran out of time\)/],
   ];
   for (const [name, result, want] of cases) {
@@ -403,6 +403,26 @@ test('a moved or unread head is a note, never a refusal', t => {
     assert.match(got.out, want, name);
     assert.ok(limits.length === 1 && limits[0] > 0 && limits[0] <= 60000, `${name} has its time limit`);
   }
+});
+
+// Red when the verdict drops a word the description or the reviewer gives, since a word taken out of the description
+// after the review would then no longer ask.
+test('a verdict carries every always-ask word: the reviewer\'s, and the description\'s even when it cannot be written as it stands', t => {
+  const pc = computer(t);
+  const { askedWords } = require('../../skills/github-program-reconciler/scripts/owner-ask.cjs');
+  const words = (asked, extra = []) => {
+    fs.rmSync(path.join(pc.dir, 'words.md'), { force: true });
+    const run = call(pc, 'G2', ['verdict', '--pr', '5', '--repo', 'o/r', '--report', 'REPORT.md', '--out', 'words.md', ...extra], { ...stored(report(GOOD)), head: { read: () => ({ note: null, asked }) } });
+    assert.equal(run.code, 0, run.out);
+    const body = fs.readFileSync(path.join(pc.dir, 'words.md'), 'utf8');
+    assert.equal(g2.verdictFor([comment(body)], HEAD).tier, 'RISKY', 'still the verdict the landing reads');
+    return askedWords(body);
+  };
+  assert.deepEqual(words([]), []);
+  assert.deepEqual(words(['Who can sign in'], ['--always-ask', 'Prices']), ['Who can sign in', 'Prices']);
+  assert.deepEqual(words(['Prices'], ['--always-ask', 'Prices']), ['Prices'], 'said twice, kept once');
+  assert.equal(words(['x'.repeat(500)]).length, 1, 'words nothing can hold still ask');
+  assert.match(call(pc, 'G2', ['verdict', '--pr', '5', '--repo', 'o/r', '--report', 'REPORT.md', '--out', 'none.md', '--always-ask', ''], stored(report(GOOD))).out, /--always-ask takes an entry's words/);
 });
 
 // Red when old stamps are kept, or when a line of words goes with its stamp.
@@ -566,7 +586,7 @@ function bench(t) {
     let text = '';
     const io = { write: more => { text += more; } };
     const argv = command === 'body' ? ['body', '--body-file', 'draft.md', '--title', 'A', '--out', to] : ['verdict', '--pr', '5', '--report', 'R.md', '--out', to];
-    const code = post.main(argv, { cwd: dir, stdout: io, stderr: io, report: saved, head: { note: () => null }, hook: { decision: () => { decision(); return stamp[command]; }, refusal } });
+    const code = post.main(argv, { cwd: dir, stdout: io, stderr: io, report: saved, head: { read: () => ({ note: null, asked: [] }) }, hook: { decision: () => { decision(); return stamp[command]; }, refusal } });
     return { code, text };
   };
   return { out, run };
@@ -748,7 +768,7 @@ for (const command of ['body', 'verdict']) {
     const argv = command === 'body' ? ['body', '--body-file', 'draft.md', '--title', 'A', '--out', 'out.md'] : ['verdict', '--pr', '5', '--report', 'R.md', '--out', 'out.md'];
     const stamp = command === 'body' ? { gate: 'G1', stamp: STAMP.G1 } : { gate: 'G2', stamp: STAMP.G2 };
     const saved = { origin: () => 'o/r', read: () => ({ text: report([`Verdict: PASS ${HEAD} tier=RISKY`, 'Rows: none']), link: 'https://github.com/o/s/blob/abcdef0/R.md' }) };
-    assert.throws(() => post.main(argv, { cwd: path.dirname(out), stdout: io, stderr: io, report: saved, head: { note: () => null },
+    assert.throws(() => post.main(argv, { cwd: path.dirname(out), stdout: io, stderr: io, report: saved, head: { read: () => ({ note: null, asked: [] }) },
       hook: { decision: () => stamp, refusal: () => { throw new TypeError('a bug'); } } }), /a bug/);
     t.mock.restoreAll();
     assert.match(text, /out\.md could not be removed \(EPERM\): delete it before you run this again/);
