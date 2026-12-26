@@ -239,6 +239,62 @@ class GitHubTrainFacts {
   }
 }
 
+// Which files a train's own commits only put back, so that nothing of theirs lands there. A file is put back once this
+// commit, or a later one of the train, has it as the default branch has it now, or as an earlier commit of the train
+// had it while the default branch did not change it in between; and either way only where each member that changed it
+// on the way was taken off whole. The failures it prevents: a catch-up that took out what the default branch had just
+// got, or an older text of it, passed as put back since an earlier commit of the train had it so; and so did half of a
+// member. `line` and `held` are TrainOwner's own, the newest commit first.
+class OwnWork {
+  #git; #base; #line; #held; #changed = new Map(); #parted = new Map();
+  constructor({ git, base, line, held }) { this.#git = git; this.#base = base; this.#line = line; this.#held = held; }
+
+  putBack(at, file) {
+    const start = this.#line.at(-1).parents[0];
+    const earlier = [...this.#line.slice(at + 1).map(({ id }) => id), start];
+    for (let later = at; later >= 0; later -= 1) {
+      const { id } = this.#line[later], now = this.#state(id, file);
+      const since = now === null ? earlier.length : earlier.findIndex(commit => this.#state(commit, file) === now && this.#sameMain(commit, id, file));
+      if (since >= 0 && this.#membersOff(id, this.#line.slice(later + 1, at + 1 + since), file)) return true;
+    }
+    return false;
+  }
+
+  // The files a commit has otherwise than the default branch has them now: Map<path, its mode and blob>.
+  #changes(commit) {
+    if (!this.#changed.has(commit)) {
+      const parts = this.#git.git(['diff-tree', '-r', '-z', '--raw', '--no-abbrev', '--no-renames', this.#base, commit]).split('\0');
+      const files = new Map();
+      for (let i = 0; i + 1 < parts.length; i += 2) { const [, mode, , blob] = parts[i].split(' '); files.set(parts[i + 1], `${mode} ${blob}`); }
+      this.#changed.set(commit, files);
+    }
+    return this.#changed.get(commit);
+  }
+
+  // Null where the commit has the file as the default branch has it now.
+  #state(commit, file) { return this.#changes(commit).get(file) ?? null; }
+
+  // Whether the default branch had the file alike when each of the two last took it in. Where that is not one commit,
+  // nobody can say.
+  #sameMain(one, other, file) {
+    const [first, second] = [one, other].map(commit => {
+      if (!this.#parted.has(commit)) this.#parted.set(commit, this.#git.mergeBases(this.#base, commit));
+      const bases = this.#parted.get(commit);
+      return bases.length === 1 ? { state: this.#state(bases[0], file) } : null;
+    });
+    return Boolean(first && second) && first.state === second.state;
+  }
+
+  // Whether at `commit` nothing is left of each member that changed `file` among `between`.
+  #membersOff(commit, between, file) {
+    return between.filter(({ parents }) => parents.length === 2 && this.#held.has(parents[1])).every(({ id, parents: [before] }) => {
+      if (this.#state(id, file) === this.#state(before, file)) return true;
+      const its = [...new Set([...this.#changes(id).keys(), ...this.#changes(before).keys()])].filter(name => this.#state(id, name) !== this.#state(before, name));
+      return its.every(name => [null, this.#state(before, name)].includes(this.#state(commit, name)));
+    });
+  }
+}
+
 // Reads one pull request as a train. `base` is this folder's copy of the default branch's commit,
 // `transport` a function giving the hook call's GitHub transport (or `facts` a reader like
 // GitHubTrainFacts), and `deadline` the call's performance.now() end. `listed` is given where the repository has an
@@ -394,27 +450,22 @@ class TrainOwner {
   // Adds to `found` a phrase for each commit of the train's own line that lands RISKY work no member's review
   // covers, or work nobody can tier. With the open pull requests not read (`listed` false), which already asks,
   // a merged part is not called one of nobody's. Gives the files a train changes itself in any other way under a list, which
-  // a review of the train has to cover: LIGHT ones, version bumps and files put back, there or by the head, as the default
-  // branch or an earlier commit of the train has them (a member taken off again) need none.
+  // a review of the train has to cover, all of them: LIGHT ones, version bumps and files put back (OwnWork) need none.
   #outside({ what, base, members, held }, head, lists, listed, found) {
     const boarded = new Set(members.values()), unreviewed = new Set();
-    const line = this.#line(base, head);
+    const line = this.#line(base, head), work = this.#ask && new OwnWork({ git: this.#git, base, line, held });
     for (const [at, { id, parents, files }] of line.entries()) {
       const name = `commit ${id.slice(0, 7)}`;
       if (parents.length !== 1 && parents.length !== 2) { found.push(`${name} has ${parents.length} parents`); continue; }
       if (listed && parents.length === 2 && held.has(parents[1]) && !boarded.has(parents[1])) found.push(`${name} merges ${parents[1].slice(0, 7)}, which is no member, no open pull request and not on the default branch`);
       if (what === BUNDLE) continue;
-      const changed = (counts, onlyVersion) => {
+      const bumped = (file, onlyVersion) => (parents.length === 1 ? onlyVersion(parents[0], id, file) : this.#bumpedAgain(parents, id, file, held, onlyVersion));
+      const named = (kind, counts, onlyVersion) => {
         const own = [];
         for (const file of files) {
-          if (!counts(file) || (parents.length === 1 ? onlyVersion(parents[0], id, file) : this.#bumpedAgain(parents, id, file, held, onlyVersion))) continue;
-          own.push(file);
+          if (counts(file) && !bumped(file, onlyVersion)) own.push(file);
           if (own.length > MOST_NAMED) break;
         }
-        return own;
-      };
-      const named = (kind, counts, onlyVersion) => {
-        const own = changed(counts, onlyVersion);
         if (own.length) found.push(`${name} ${parents.length === 2 ? 'is a merge edited in' : 'changes'} ${kind} ${own.slice(0, MOST_NAMED).map(shown).join(', ')}${own.length > MOST_NAMED ? ' and more' : ''}`);
       };
       const tier = file => riskTier.classify([{ path: file }], lists).tier;
@@ -422,9 +473,10 @@ class TrainOwner {
       named('RISKY', risky, (from, to, file) => this.#onlyVersion(from, to, file, lists));
       if (!this.#ask) continue;
       named('always-ask', file => !risky(file) && entry(file), (from, to, file) => !this.#git.listed(this.#ask.list, { from, files: [file] }, to).length);
-      const before = [base, ...line.slice(at + 1).map(commit => commit.id)];
-      for (const file of changed(name => tier(name) === 'NORMAL' && !entry(name), (from, to, name) => this.#onlyVersion(from, to, name, lists, ['LIGHT']))) {
-        if (before.every(commit => this.#differs(commit, id, file) && this.#differs(commit, head, file))) unreviewed.add(file);
+      // Past the ones named, a version bump is not told apart: the train needs its review by then.
+      const bump = (from, to, name) => unreviewed.size <= MOST_NAMED && this.#onlyVersion(from, to, name, lists, ['LIGHT']);
+      for (const file of files) {
+        if (tier(file) === 'NORMAL' && !entry(file) && !work.putBack(at, file) && !bumped(file, bump)) unreviewed.add(file);
       }
     }
     return [...unreviewed];
