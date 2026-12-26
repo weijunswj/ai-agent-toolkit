@@ -36,6 +36,17 @@ function startsLogin(word) {
   const at = valueAt(WRAPPERS.sudo, word);
   return /^-./.test(word) && word.slice(1, at < 0 ? undefined : at).includes('i');
 }
+// The text env splits, as it splits it: `\_` is a space, and a # that starts a word ends it, whatever stands behind (`env -S "sh # it's" -c '...'`).
+function splitText(written) {
+  const text = written?.replace(/\\_/g, ' '); let quote = '';
+  for (let at = 0; at < text?.length; at += 1) {
+    if (text[at] === '\\') at += 1;
+    else if (quote) quote = text[at] === quote ? '' : quote;
+    else if (/['"]/.test(text[at])) quote = text[at];
+    else if (text[at] === '#' && (!at || /\s/.test(text[at - 1]))) return text.slice(0, at);
+  }
+  return text;
+}
 // Strip only the documented wrapper subset, keeping expansion flags aligned with words. wsl alone starts a shell, so it leaves one.
 function unwrap(command, wrappers = WRAPPERS) {
   let at = 0; let tight = null; let movesTarget = false; let hidden = false; let past = false; let linux = false; let script; let scriptExpanding = false;
@@ -64,8 +75,7 @@ function unwrap(command, wrappers = WRAPPERS) {
         if (/^[A-Za-z_]\w*=/.test(word(0))) { if (/^GH_REPO=/.test(word(0))) movesTarget = true; drop(1); continue; }
         if (word(0) === '--') { drop(1); break; }
         const split = name === 'env' && (/^-[iv0]*S=?(.*)$/s.exec(word(0)) || (shortens(word(0), '--split-string') && /^[^=]*=?(.*)$/s.exec(word(0))));
-        // It splits `\_` as a space, and leaves out what stands behind a # that starts a word.
-        if (split) { script = (split[1] || word(1))?.replace(/\\_/g, ' ').replace(/(?:^|\s)#[^'"]*$/, ''); scriptExpanding = Boolean(command.expanding[at + (split[1] ? 0 : 1)]); drop(split[1] ? 1 : 2); break; }
+        if (split) { const written = split[1] || word(1); script = wrappers === WRAPPERS ? written : splitText(written); past ||= script !== written; scriptExpanding = Boolean(command.expanding[at + (split[1] ? 0 : 1)]); drop(split[1] ? 1 : 2); break; }
         // The options that move the folder the program runs in, alone, glued or clustered (`env -iC x`, `sudo -uD x`).
         if (name === 'env' && (/^-[A-Za-z]*C/.test(word(0)) || shortens(word(0), '--chdir'))) movesTarget = true;
         if (name === 'sudo' && (/^-[A-Za-z]*[DR]/.test(word(0)) || shortens(word(0), '--chdir') || shortens(word(0), '--chroot') || startsLogin(word(0)))) movesTarget = true;

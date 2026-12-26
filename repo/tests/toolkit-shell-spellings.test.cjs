@@ -8,6 +8,7 @@ const path = require('node:path');
 const { spawnSync } = require('node:child_process');
 const test = require('node:test');
 const guard = require('../scripts/toolkit-attribution-guard.cjs');
+const closure = require('../scripts/toolkit-issue-closure.cjs');
 const { CLOSE, GUARDS, LAUNCH, PUSH, READERS, closes, context, held } = require('./toolkit-shell-checks-support.cjs');
 
 // The break list: every place of the change that skips something, ends something or takes two things as one, with inputs that meet its
@@ -140,7 +141,7 @@ const PLACES = {
     ['pppp pppp rrrr', 'rrrr rrrr rrrr', "echo 'X' | { env -S 'cat' <<< a; sh; }"],
     ['rrrr rrrr pppp', 'rrrr rrrr rrrr', "echo 'X' | { cat <<< a >/dev/null; . /dev/stdin; }"],
     ['rrrp rrrp rrrr', 'rrrp rrrp rrrr', "echo 'X' | while read -r a <<< b; do sh; break; done"],
-    ['rrrp rrrp pppp', 'rrrp rrrp pppp', "echo 'X' | { cat <<< a; while read -r l; do $l; done; }"],
+    ['rrrp rrrp pppp', 'rrrp rrrp rrrp', "echo 'X' | { cat <<< a; while read -r l; do $l; done; }"],
   ],
   'a redirection stands anywhere among the words of a command': [
     ['pppp pppp rrrr', 'rrrr rrrr rrrr', "env >f sh -c 'X'"],
@@ -154,6 +155,9 @@ const PLACES = {
     ['rrrr rrrr pppp', 'rrrr rrrr rrrr', "timeout 5 <<<'a b' watch 'X'"],
     ['pppp rrrr rrrr', 'rrrr rrrr rrrr', "sh -c >f 'X'"],
     ['pppp pppp pppp', 'rrrr rrrr rrrr', "env -S >f 'sh -c' 'X'"],
+    ['rrrr rrrr rrrr', 'rrrr rrrr rrrr', "<<< a command >f bash -lc 'X'"],
+    ['rrrr rrrr rrrr', 'rrrr rrrr rrrr', "! <f nohup <f sh -c 'X' <f"],
+    ['rrrr rrrr rrrr', 'rrrr rrrr rrrr', "if >f timeout 5 &>f env -S 'sh -c' 'X' <<< a; then :; fi"],
     ['pppp pppp rrrr', 'rrrr rrrr rrrr', "xargs >f sh -c 'X'"],
     ['pppp pppp rrrr', 'rrrr rrrr rrrr', "env <<A sh -c 'X'\nq\nA"],
     ['pppp pppp rrrr', 'rrrr rrrr rrrr', "if env > 'a b' sh -c 'X'; then :; fi"],
@@ -173,6 +177,8 @@ const PLACES = {
   'a comment in what env splits is no program': [
     ['pppp pppp pppp', 'rrrr rrrr rrrr', "env -S '# a' X"],
     ['pppp pppp pppp', 'rrrr rrrr rrrr', "env -S 'sh # a' -c 'X'"],
+    ['pppp pppp pppp', 'rrrr rrrr rrrr', "env -S \"sh # it's\" -c 'X'"],
+    ['pppp pppp pppp', 'pppp pppp pppp', "env -S 'grep \" # \"' 'X'"], // passes
     ['pppp pppp pppp', 'pppp pppp pppp', "env -S 'grep a#b' 'X'"], // passes
   ],
   'a redirection or a document in front of a program is one behind it': [
@@ -267,9 +273,28 @@ test('a commit signed by an agent, in those forms, is refused', t => {
 });
 // A gh write behind a program the closing check does not read stays refused, though a shell behind it is now read.
 test('a close behind such a program is asked about nowhere, and one in a form that is read is', () => {
-  for (const form of ['setsid X', 'stdbuf -oL X', 'ionice -c 2 X', 'busybox X', 'wsl X', "wsl sh -c 'X'", 'setsid grep a X', 'busybox echo a X', 'stdbuf -oL cat a X', 'setsid env -S "grep a" X', 'setsid env -S "gh issue" a X', 'watch X', 'setsid echo X | xargs env', 'setsid echo X > f; sh f', 'nohup setsid >f echo X', "iex *>f 'X'"]) assert.equal(closes(form.replaceAll('X', CLOSE), GUARDS[1]), 'rrrr', form);
+  for (const form of ['setsid X', 'stdbuf -oL X', 'ionice -c 2 X', 'busybox X', 'wsl X', "wsl sh -c 'X'", 'setsid grep a X', 'busybox echo a X', 'stdbuf -oL cat a X', 'setsid env -S "grep a" X', 'setsid env -S "gh issue" a X', 'watch X', 'setsid echo X | xargs env', 'setsid echo X > f; sh f', 'nohup setsid >f echo X']) assert.equal(closes(form.replaceAll('X', CLOSE), GUARDS[1]), 'rrrr', form);
+  // Codex and the terminal tab, where PowerShell may run the text, refused these outright before.
+  for (const form of ["iex *>f 'X'", "<f env -S '# a' X | sh <<< ls"]) assert.match(closes(form.replaceAll('X', CLOSE), GUARDS[1]), /^.rr.$/, form);
   for (const form of ["watch 'X'", "env -S 'echo X' | sh", ">f sh -c 'X'"]) assert.equal(closes(form.replaceAll('X', CLOSE), GUARDS[1]), 'pppp', form);
   for (const form of ['grep a X', 'env -S "grep a" X', "setsid grep 'X' a.md", 'setsid gh issue view 1']) assert.equal(closes(form.replaceAll('X', CLOSE)), 'pppp', form);
+});
+
+// A text that is read in two ways names its close in both, and each ask reads GitHub.
+test('a close that two readings find is asked about once', () => {
+  for (const form of ['X', '>f X', 'X >f --comment done', "watch 'X'", "nohup >f sh -c 'X'"]) {
+    const asked = []; const guard = { assertClosable: number => { asked.push(number); return { status: 'allowed' }; } };
+    assert.equal(closure.issueClosureDecision({ tool_name: 'Bash', tool_input: { command: form.replace('X', CLOSE) } }, { guard }), null, form); assert.deepEqual(asked, [1], form);
+  }
+  const asked = []; const guard = { assertClosable: number => { asked.push(number); return { status: 'allowed' }; } };
+  closure.issueClosureDecision({ tool_name: 'Bash', tool_input: { command: `>f ${CLOSE}; ${CLOSE.replace('1', '2')}` } }, { guard }); assert.deepEqual(asked, [1, 2]);
+});
+
+// The same command in the other reading is not one that wrote its body file before it. README.md is there to read.
+test('a command read in two ways is not taken for one that wrote its own file', () => {
+  const edit = 'gh pr edit 5 -R o/r --body-file README.md';
+  for (const form of [edit, `>f ${edit}`, `nohup >f ${edit}`, 'gh pr edit 5 2>&1 -R o/r --body-file README.md', `x=$(>f ${edit})`, `>f ls; ${edit}; echo a > README.md`]) assert.equal(closes(form, GUARDS[1]), 'pppp', form);
+  for (const form of [`echo a > README.md; ${edit}`, `echo a > README.md; >f ${edit}`, `>f echo a > README.md; ${edit}`]) assert.equal(closes(form, GUARDS[1]), 'rrrr', form);
 });
 
 // Every front before every body, with what was refused before the reader looked past words at all: a launch by the merge hold in bash, a close by

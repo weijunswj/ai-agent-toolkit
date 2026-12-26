@@ -945,7 +945,9 @@ function fileIsGenerated(file, command, commands, index) {
   const basename = String(file).replace(/\\/g, '/').split('/').at(-1);
   if (file === '-' || /^\/dev\/(?:stdin|fd\/)/.test(file)) return 'stdin';
   if (command.movesTarget && !/^(?:\/|[A-Za-z]:[\\/])/.test(file)) return 'moved';
-  return commands.some((earlier, j) => j !== index && (j < index || earlier.nested) && (earlier.allWords || earlier.words).some(word => word.includes(basename))) ? 'named' : false;
+  // Of a text read twice, the same command in the other reading is not one before it.
+  const before = (earlier, j) => (j < index ? !earlier.looksPast || command.looksPast : j > index && earlier.nested && Boolean(earlier.looksPast) === Boolean(command.looksPast));
+  return commands.some((earlier, j) => before(earlier, j) && (earlier.allWords || earlier.words).some(word => word.includes(basename))) ? 'named' : false;
 }
 
 const DATA_COMMAND = /^(?:echo|printf|write-output|write-host|write-warning|write-error|write-verbose|grep|rg|select-string|cat|get-content|git|command)$/i;
@@ -1131,12 +1133,12 @@ function givenTexts({ words, offsets }, raw, powershell) {
   return powershell ? [] : words.flatMap((word, at) => (/^0?<<</.test(word) && /[0<]/.test(raw[offsets[at]]) ? [word.replace(/^0?<<</, '') || words[at + 1] || ''] : []));
 }
 // The commands of a text. Where its reading looked past something that stands before a program (a redirection, a here-string, setsid, watch), the
-// text is read a second time with each word left where it stands, and gives the commands of both. Named failure: a guarded gh write in words that
+// text is read a second time with each word left where it stands, and gives the commands of both, the first marked `looksPast`. Named failure: a guarded gh write in words that
 // the first reading took for plain text (`setsid echo gh issue close 1 | xargs env`) passed, since that reading had taken the other one's place.
 function executableCommands(text, depth = 0, context = {}) {
   if (!context.past && !context.asStands) {
     const past = { looked: false }; const commands = executableCommands(text, depth, { ...context, past });
-    return past.looked ? [...commands, ...executableCommands(text, depth, { ...context, asStands: true })] : commands;
+    return past.looked ? [...commands.map(one => ({ ...one, looksPast: true })), ...executableCommands(text, depth, { ...context, asStands: true })] : commands;
   }
   if (typeof text !== 'string' || text.length > 1024 * 1024 || depth > 4) {
     // A caller that passes an `unread` object learns that part of its text was left unread.
@@ -1339,11 +1341,12 @@ function closureCommands(input, { bashMayBePowershell, closingReferences } = {})
   const commands = executableCommands(text, 0, context);
   if ((context.uncertainShell || context.bashMayBePowershell) && /\\"/.test(text)) {
     const alternate = executableCommands(text, 0, { ...context, powershell: true });
-    const writes = list => list.filter(command => command.unreadableGh || guardedGh(ghCommand(command.words))).map(command => writeKey(command, closingReferences));
-    const judged = new Set(writes(commands)); const other = writes(alternate);
+    const writes = (list, looksPast) => list.filter(command => Boolean(command.looksPast) === looksPast && (command.unreadableGh || guardedGh(ghCommand(command.words)))).map(command => writeKey(command, closingReferences));
+    const judged = writes(commands, false); const other = writes(alternate, false); const known = new Set(judged); const all = new Set([...judged, ...writes(commands, true)]);
     // The judged reading must see every write the other reading runs: as many, and each one by the
     // facts that decide closure (writeFacts). A write only the judged reading sees is judged as usual.
-    if (other.length > writes(commands).length || other.some(key => !judged.has(key))) throw Object.assign(new Error('The shell quoting around this GitHub write can be read two ways, so it was refused. Run the GitHub write as its own command, without backslash-escaped quotes around it.'), { complete: true });
+    // What looking past a word finds stands in for no write of the texts as they stand.
+    if (other.length > judged.length || other.some(key => !known.has(key)) || writes(alternate, true).some(key => !all.has(key))) throw Object.assign(new Error('The shell quoting around this GitHub write can be read two ways, so it was refused. Run the GitHub write as its own command, without backslash-escaped quotes around it.'), { complete: true });
   }
   return commands;
 }
@@ -1358,10 +1361,10 @@ function closureReadings(input, options = {}) {
   if (!mentions(/gh/i, written)) return judged;
   const { powershell, uncertainShell, bashMayBePowershell: unsure } = scriptContext(input, { bashMayBePowershell });
   const shell = uncertainShell || unsure ? null : powershell ? 'powershell' : 'posix';
-  // The guarded writes of a reading, by what tells two of them apart.
-  const writesOf = list => {
+  // The guarded writes of a reading, by what tells two of them apart: those `wanted`.
+  const writesOf = (list, wanted = () => true) => {
     const writes = new Map();
-    for (const [index, command] of list.entries()) if (command.unreadableGh || guardedGh(ghCommand(command.words))) {
+    for (const [index, command] of list.entries()) if (wanted(command) && (command.unreadableGh || guardedGh(ghCommand(command.words)))) {
       const { files = [], fields = [] } = command.unreadableGh ? {} : writeFacts(command, closingReferences);
       const named = [...files, ...fields.flatMap(field => /^(?:input=|[^=]+=@)(.+)$/s.exec(field)?.[1] ?? [])];
       const key = [writeKey(command, closingReferences), ...named.map(file => fileIsGenerated(file, command, list, index))].join(' ');
@@ -1369,14 +1372,13 @@ function closureReadings(input, options = {}) {
     }
     return writes;
   };
-  const known = writesOf(commands);
+  // A write of a text as it stands is known only from the first reading of it as it stands, and one found by looking past a word from either.
+  const asStands = command => !command.looksPast; const kinds = [[asStands, writesOf(commands, asStands)], [command => command.looksPast, writesOf(commands)]];
   const read = (text, how) => (text === written && !how.settled ? commands : executableCommands(text, 0, readingContext(shell, how)));
   for (const { commands: found, outer } of textsRun([written, ...continuedReadings(written, shell).readings], shell, read, { waits: !shell && bashWaits(written), inBash: shell === 'posix' && !written.includes('<<') })) {
     if (found === commands) continue;
-    for (const [key, writes] of writesOf(found)) {
-      if (!outer.length) { if (writes.length > (known.get(key)?.length ?? 0)) judged.push(...writes); continue; }
-      const all = [...outer, ...found]; judged.push(...writes.map(({ command, index }) => ({ command, index: outer.length + index, commands: all })));
-    }
+    if (!outer.length) { for (const [wanted, known] of kinds) for (const [key, writes] of writesOf(found, wanted)) if (writes.length > (known.get(key)?.length ?? 0)) judged.push(...writes); continue; }
+    for (const writes of writesOf(found).values()) { const all = [...outer, ...found]; judged.push(...writes.map(({ command, index }) => ({ command, index: outer.length + index, commands: all }))); }
   }
   return judged;
 }
