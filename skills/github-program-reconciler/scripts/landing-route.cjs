@@ -153,20 +153,6 @@ function landingRoute({ branch, mainRunning = false, lone = [], trains = [], rea
   return out('STACK_ONTO', ready.slice(0, maxMembers), ready.slice(maxMembers), { tip, others });
 }
 
-// Why a ready landing waits for the owner's merge card rather than the controller's own merge, or []
-// when the controller merges it itself (gate rules, task auto-merge): the repository's task auto-merge
-// switch is not on (`after-gates`), its scope hits the merge-authority list (`scopeReasons`, from
-// toolkit-auto-merge-eligible.cjs eligibility), or a member is RISKY (`risky`: the RISKY members, as
-// `#n`). The merge train's land route and attention's idle-lane check both decide "waits for the
-// owner" here.
-function waitsForOwner({ autoMerge, autoMergeReason = null, scopeReasons = [], risky = [] }) {
-  const reasons = [];
-  if (autoMerge !== 'after-gates') reasons.push(`task auto-merge is off here${autoMergeReason ? ` (${autoMergeReason})` : ''}`);
-  for (const hit of scopeReasons) reasons.push(`${hit.path}: ${hit.why}`);
-  if (risky.length) reasons.push(`RISKY members wait for the owner's merge card: ${risky.join(', ')}`);
-  return reasons;
-}
-
 // The open task work the open-PR cap counts: every open task pull request (drafts, ones waiting on the
 // owner's merge and ones held on purpose included, stacked ones too), plus each G1 build that no
 // counted pull request claims yet. Never counted: a merge train (this repository's own pull request with
@@ -356,4 +342,4 @@ function loadReport({ load, ready = [], skipped = [], findStep = null, cap = OPE
   return { count: load.count, cap, prs: [...load.prs], builds: [...load.builds], others: [...(load.others || [])], waits: [...(load.waits || [])], skipped: [...skipped], ready: ready.map(entry => ({ number: entry.number, head: entry.head || null, tasks: [...entry.tasks] })), held, wait: over, line, steps };
 }
 
-module.exports = { ROUTES, TRAIN_CAP, OPEN_PR_CAP, AUTOMATION_BRANCHES, atCap, buildOf, buildRefusal, ejectedAt, ejectedWhy, failedBoardings, fixRound, fixRoundValid, landingRoute, loadReport, openPrLoad, ownPrs, stackTip, theirLandings, waitsForOwner, waitsNote };
+module.exports = { ROUTES, TRAIN_CAP, OPEN_PR_CAP, AUTOMATION_BRANCHES, atCap, buildOf, buildRefusal, ejectedAt, ejectedWhy, failedBoardings, fixRound, fixRoundValid, landingRoute, loadReport, openPrLoad, ownPrs, stackTip, theirLandings, waitsNote };

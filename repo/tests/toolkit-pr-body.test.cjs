@@ -66,6 +66,16 @@ test('a clean body is written back unchanged', () => {
   assert.deepEqual(result.report.removed, []);
 });
 
+test('an "Always ask:" line with no words, or words no entry can have, blocks; one with an entry\'s words passes', () => {
+  assert.equal(run(`${GOOD}Always ask: Who can sign in\n`).code, 0);
+  for (const words of ['', 'x'.repeat(500)]) {
+    const { code, report, out } = run(`${GOOD}Always ask: ${words}\n`);
+    assert.equal(code, 1, words.slice(0, 5));
+    assert.equal(out, null);
+    assert.match(JSON.stringify(report), /line names an entry of the repository's always-ask list by its words/);
+  }
+});
+
 test('a missing UAT line and an invalid one each block', () => {
   const cases = [
     [GOOD.replace(/^UAT:.*\n/m, ''), /no UAT line/],

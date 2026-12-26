@@ -143,13 +143,13 @@ test('a section runs from its heading to the next heading of the same or a highe
 
 test('nothing in the repository still uses the old label, its workflow or its status', () => {
   const source = fs.readFileSync(path.join(__dirname, '..', 'scripts', 'toolkit-auto-merge-eligible.cjs'), 'utf8');
-  // Node's own modules and the one reader of what GitHub draws of a page, which every reader of rows and UAT lines
-  // shares, plus reads inside a try: the readiness hold read by the full check only, the
+  // Node's own modules, the one reader of what GitHub draws of a page, which every reader of rows and UAT lines
+  // shares, and the one rule for when auto-merge asks the owner, plus reads inside a try: the readiness hold read by the full check only, the
   // release and read limit a min_toolkit raise is checked against (the managed checkout's release
   // found through the user-state module), and the hook load graph. A copy without those modules still
   // runs; it holds nothing for readiness, a raise keeps the card, without the user-state module the
   // ceiling is this copy's own release, and without the graph reader a Toolkit pull request waits.
-  assert.deepEqual([...source.matchAll(/\brequire\s*\(([^)]*)\)/g)].map(match => match[1].trim()), ["'node:fs'", "'node:path'", "'node:child_process'", "'../../skills/github-program-reconciler/scripts/github-page.cjs'", "'./toolkit-version.cjs'", "'./toolkit-governance-binding.cjs'", "'./toolkit-user-state.cjs'", "'./toolkit-hook-graph.cjs'", "'./toolkit-governance-ready.cjs'"], 'it needs nothing but Node\'s own modules, the page reader and the optional reads');
+  assert.deepEqual([...source.matchAll(/\brequire\s*\(([^)]*)\)/g)].map(match => match[1].trim()), ["'node:fs'", "'node:path'", "'node:child_process'", "'../../skills/github-program-reconciler/scripts/github-page.cjs'", "'../../skills/github-program-reconciler/scripts/owner-ask.cjs'", "'./toolkit-version.cjs'", "'./toolkit-governance-binding.cjs'", "'./toolkit-user-state.cjs'", "'./toolkit-hook-graph.cjs'", "'./toolkit-governance-ready.cjs'"], 'it needs nothing but Node\'s own modules, the page reader and the optional reads');
   assert.match(source, /try \{ graphs = require\('\.\/toolkit-hook-graph\.cjs'\); \} catch \{ return \{ eligible: false, reasons: \[\{ path: HOOK_GRAPH, why: 'the hook load graph reader could not load' \}\] \}; \}/, 'a missing graph reader makes the pull request wait');
   assert.match(source, /try \{ managed = version\.readToolkitVersion\(require\('\.\/toolkit-user-state\.cjs'\)\.managedToolkitFile\(.*\); \} catch \{ managed = null; \}/, 'the managed checkout read is optional');
   assert.match(source, /try \{ ready = require\('\.\/toolkit-governance-ready\.cjs'\); \} catch \{ return null; \}/, 'the readiness read is optional');
@@ -552,9 +552,9 @@ test('the rules say an eligible pull request lands with no card, with one notice
   const gate = page('repo/contracts/agent-rules/gate-rules.md');
   const on = gate.split('\n').find(line => line.startsWith('- With On, the controller')) || '';
   assert.match(on, /G2 PASS \(or required delta G2, or scripted carry\) is recorded, every required check is green, no other merge is running \(`find`\), no FAIL, disputed verdict or overdue promise is open/);
-  assert.match(on, /It runs `gh pr merge N --merge --match-head-commit <full SHA>` with no card or question at any tier outside a train \(the merge hold checks scope first\), then posts one short notice: what landed, its effect, how to undo it\./);
+  assert.match(on, /It runs `gh pr merge N --merge --match-head-commit <full SHA>` with no card or question unless it asks, then posts one short notice: what landed, its effect, how to undo it\./);
   assert.match(gate, /Those wait for the owner's merge OK \(a proved refresh lands by `--land-refresh`\); no label grants anything\./, 'what the check refuses still waits for the owner');
-  assert.match(gate, /RISKY ones keep the card in a train, else follow Task auto-merge\./);
+  assert.match(gate, /Also asks: with an always-ask list \(`task_prs\.ask_owner`\), an entry hit by path or `Always ask: <words>` line \(body, verdict\), or no standing review; with none, a train's RISKY member; anything unread\./);
   assert.match(page('repo/docs/agent-playbooks/pr-review-and-ci.md'), /- \*\*Task auto-merge:\*\* with the switch On and an eligible pull request, the merge needs no approval, card or question; one short notice follows it \(gate rules, task auto-merge\)\. Run the check before telling the owner a card will open\./);
   assert.match(page('repo/contracts/claude-projects/web-controller-projects/SKILL.md'), /exit 0 merges with no card, the notice after; scope exit 1 asks by merge card/);
   assert.match(page('repo/contracts/agent-rules/global-rules.md'), /Never merge without the owner's OK on a summary of the merge's external effects; a task auto-merge yes counts/);
@@ -802,7 +802,10 @@ test('a hold the base branch added after the pull request started still counts, 
     const broken = repo.commit({ [BINDING]: text }, label);
     const other = repo.commit(npm({ pico: '4.0.3' }), 'bump picomatch');
     const why = 'a dependency file, while the programme binding\'s held-package list (dependency_updates.hold) does not read, so every dependency update waits for the owner\'s merge';
-    assert.deepEqual(eligible.eligibilityOf(repo.root, broken, other), { eligible: false, reasons: ['package-lock.json', 'package.json'].map(path => ({ path, why, held: true })) }, label);
+    const { ask, ...answer } = eligible.eligibilityOf(repo.root, broken, other);
+    // A programme file that is not JSON may hold an always-ask list nobody can read, so that asks too.
+    assert.equal(ask?.list.rule, label === 'not JSON' ? 'unread' : undefined, label);
+    assert.deepEqual(answer, { eligible: false, reasons: ['package-lock.json', 'package.json'].map(path => ({ path, why, held: true })) }, label);
     const docs = repo.commit({ 'README.md': 'docs\n' }, 'docs');
     assert.deepEqual(eligible.eligibilityOf(repo.root, other, docs), { eligible: true, reasons: [] }, `${label}: a change to no dependency file`);
   }

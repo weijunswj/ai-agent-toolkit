@@ -78,6 +78,7 @@ const fs = require('node:fs');
 const path = require('node:path');
 const { spawnSync } = require('node:child_process');
 const { asDrawn, readPage, withoutComments } = require('../../skills/github-program-reconciler/scripts/github-page.cjs');
+const { AskList, LIST_FILE, OwnerAsk, askedWords, repeatsMember } = require('../../skills/github-program-reconciler/scripts/owner-ask.cjs');
 
 // Any repository.
 const GENERAL = Object.freeze([
@@ -118,6 +119,8 @@ const TOOLKIT = Object.freeze([
   [/^repo\/scripts\/toolkit-standing-merge\.cjs$/, 'the merge hold\'s check of the pull request a standing answer merges'],
   [/^repo\/scripts\/toolkit-merge-retry\.cjs$/, 'the one retry after GitHub refuses a merge, which gives its used approval back'],
   [/^repo\/scripts\/toolkit-train-owner\.cjs$/, 'the check that tells the merge hold which merge trains wait for the owner'],
+  [/^skills\/github-program-reconciler\/scripts\/owner-ask\.cjs$/, 'the rule for when auto-merge asks the owner'],
+  [/^repo\/scripts\/toolkit-owner-ask\.cjs$/, 'the rule for when auto-merge asks the owner'],
   [/^repo\/scripts\/toolkit-merge-train-finder\.cjs$/, 'the merge train finder, which sets the member tiers the auto-merge route reads'],
   [/^skills\/github-program-reconciler\/scripts\/own-account\.cjs$/, 'the own-account check, which decides whose pull requests the merge train boards and lands'],
   [/^repo\/scripts\/toolkit-merge-train-regen\.cjs$/, 'the merge train\'s list of generated files it rebuilds instead of ejecting a member'],
@@ -199,32 +202,6 @@ function newestRelease(version, userHome) {
   let managed = null;
   try { managed = version.readToolkitVersion(require('./toolkit-user-state.cjs').managedToolkitFile(version.VERSION_REL_PATH, userHome ? { userHome } : {})); } catch { managed = null; }
   return managed && version.compareVersions(managed, own) === 1 ? managed : own;
-}
-
-// Whether parsed JSON text names a member twice in one object, at any depth. Only called on text that
-// parsed, so every string is closed.
-function repeatsMember(text) {
-  const objects = [];
-  let wantKey = false;
-  for (let index = 0; index < text.length; index += 1) {
-    const char = text[index];
-    if (char === '"') {
-      let end = index + 1;
-      while (end < text.length && text[end] !== '"') end += text[end] === '\\' ? 2 : 1;
-      const keys = objects.at(-1);
-      if (wantKey && keys) {
-        const name = JSON.parse(text.slice(index, end + 1));
-        if (keys.has(name)) return true;
-        keys.add(name);
-        wantKey = false;
-      }
-      index = end;
-    } else if (char === '{') { objects.push(new Set()); wantKey = true; }
-    else if (char === '[') { objects.push(null); wantKey = false; }
-    else if (char === '}' || char === ']') { objects.pop(); wantKey = false; }
-    else if (char === ',') wantKey = Boolean(objects.at(-1));
-  }
-  return false;
 }
 
 // Whether two parsed JSON values read the same, object members in any order.
@@ -402,7 +379,54 @@ function eligibilityOf(cwd, base, head, { userHome, deadline = Infinity } = {}) 
     return raise ? [{ path: file, ...raise }] : [];
   });
   const held = heldUpdates(files, { lists: [...new Set([from, tip, head])].flatMap(commit => BINDING_FILES.map(file => at(commit, file))), ends, changedLines: file => changedLines(cwd, from, head, file) });
-  return eligibility({ files, toolkit, stampOnly, sectionChanged, versions, raised, hookModules, hookData, hookGraph: reach.reached ? null : reach, held });
+  const scope = eligibility({ files, toolkit, stampOnly, sectionChanged, versions, raised, hookModules, hookData, hookGraph: reach.reached ? null : reach, held });
+  // The repository's always-ask list as its default branch has it (owner-ask.cjs): a copy in the pull request decides
+  // nothing. Without one the scope says nothing of it.
+  const list = blobs.entries(tip).has(LIST_FILE) ? AskList.read(at(tip, LIST_FILE) ?? undefined) : AskList.none();
+  if (list.rule === 'none') return scope;
+  const hits = scope.min_toolkit_raised ? [] : listedHits(list, files, ends);
+  return { ...scope, ask: { list, hits: outgrown({ list, hits, there: blobs.entries(head), renames: () => renamed(cwd, from, head) }) } };
+}
+
+// The listed files a pull request changes, as [{ entry, path }], each under every entry that covers it. `ends(file)`
+// gives a file's text before and after; one where only version stamps changed is skipped, as on the merge-authority list.
+function listedHits(list, files, ends) {
+  return files.flatMap(file => {
+    const entries = list.covering(file);
+    if (!entries.length) return [];
+    const [before, after] = ends(file);
+    const stampsOnly = typeof before === 'string' && typeof after === 'string' && before !== after && withoutStamps(before) === withoutStamps(after);
+    return stampsOnly ? [] : entries.map(entry => ({ entry, path: file }));
+  });
+}
+
+// The same hits, a listed file that is gone at the head also saying where it went when no entry covers the new name,
+// and whether its entry covers no file once this lands. The failure this prevents: a listed file is renamed, that merge
+// asks, and every later change to it lands unseen.
+function outgrown({ list, hits, there, renames }) {
+  const gone = hits.filter(hit => !there.has(hit.path));
+  if (!gone.length) return hits;
+  const now = renames();
+  const empty = new Set(list.empty([...there.keys()]));
+  return hits.map(hit => {
+    if (!gone.includes(hit)) return hit;
+    const moved = now.get(hit.path);
+    return { ...hit, ...(moved && !list.covering(moved).length ? { moved } : {}), ...(empty.has(hit.entry) ? { empty: true } : {}) };
+  });
+}
+
+// Each file git reads as renamed between two commits: Map old name -> new name.
+function renamed(cwd, from, head) {
+  const parts = (git(cwd, ['diff', '--name-status', '-z', '--find-renames', '--diff-filter=R', from, head]) || '').split('\0');
+  const found = new Map();
+  for (let at = 0; at + 2 < parts.length; at += 3) found.set(parts[at + 1], parts[at + 2]);
+  return found;
+}
+
+// What a scope's list asks for by path, and by the words in a pull request's description where it is given.
+function askOf(scope, body = '') {
+  if (!scope.ask) return new OwnerAsk('none', []);
+  return OwnerAsk.judge({ list: scope.ask.list, pulls: [{ hits: scope.ask.hits, words: askedWords(body) }] });
 }
 
 // Dependency manifests and lock files, by name, of the ecosystems Dependabot updates in governed
@@ -862,6 +886,8 @@ const USAGE = 'Usage: node repo/scripts/toolkit-auto-merge-eligible.cjs --base <
   + 'With --json, "ready" is the answer; "eligible" is the merge scope alone; "uat.mergeable" says whether the UAT line lets it merge, and "uat.ready" whether the owner owes nothing (false for an owner test after the merge).\n';
 const SCOPE_WAITS = 'Waits for the owner\'s typed merge: this pull request changes the merge rules.';
 const HELD_WAITS = 'Waits for the owner\'s typed merge: this pull request updates a package the programme binding holds.';
+const LIST_WAITS = 'Waits for the owner\'s typed merge: this repository\'s always-ask list asks for it.';
+const LIST_YES = ' This repository has an always-ask list, so the merge also needs a review standing at this head, and none that names an entry: the merge check reads both.';
 
 // The lines for a verdict that cannot merge, or [] when it can.
 function uatLines(uat) {
@@ -890,21 +916,29 @@ function main(argv, { cwd = process.cwd(), stdout = process.stdout, stderr = pro
   const from = commandBase(cwd, base);
   const scope = from.commit ? eligibilityOf(cwd, from.commit, head) : null;
   if (!scope) { stderr.write(`The pull request's changes could not be read from git, so nothing was decided about its merge.\n${from.problem || unreadReason(cwd, from.commit, head)}\nFix that, then run this check again before any merge.\n`); return 2; }
-  const scopeLines = scope.eligible ? [] : [scope.reasons.every(entry => entry.held) ? HELD_WAITS : SCOPE_WAITS, ...scope.reasons.map(entry => `- ${entry.path}: ${entry.why}`)];
+  // The list's answer is printed as `owner_ask`, and only where the repository has one.
+  const { ask: listed, ...plain } = scope;
+  const printed = ask => ({ ...plain, ...(listed ? { owner_ask: ask } : {}) });
+  const linesFor = ask => [...(scope.eligible ? [] : [scope.reasons.every(entry => entry.held) ? HELD_WAITS : SCOPE_WAITS, ...scope.reasons.map(entry => `- ${entry.path}: ${entry.why}`)]),
+    ...(ask.asks ? [LIST_WAITS, ...ask.lines.map(line => `- ${line}`)] : [])];
   if (scopeOnly) {
-    if (json) stdout.write(`${JSON.stringify(scope, null, 2)}\n`);
-    else if (scope.eligible) stdout.write('Scope only: nothing here changes the merge rules. The UAT verdict was not read, so this grants no merge readiness; run the check with --body-file.\n');
+    const ask = askOf(scope);
+    const scopeLines = linesFor(ask);
+    if (json) stdout.write(`${JSON.stringify(printed(ask), null, 2)}\n`);
+    else if (!scopeLines.length) stdout.write('Scope only: nothing here changes the merge rules. The UAT verdict was not read, so this grants no merge readiness; run the check with --body-file.\n');
     else stdout.write(`${scopeLines.join('\n')}\nScope only: the UAT verdict was not read.\n`);
-    return scope.eligible ? 0 : 1;
+    return scopeLines.length ? 1 : 0;
   }
   const body = readBody(bodyFile, cwd, stdin);
   if (body === null) { stderr.write('The pull request body could not be read as text, so its UAT verdict is unknown: the file is missing, too long, or not UTF-8 (UTF-16 is read only with its byte order mark). Pipe the body straight in with --body-file -, or save it as UTF-8, and run the check again.\n'); return 2; }
   const uat = uatVerdict(body);
   const held = setupHeld(cwd);
-  const ready = scope.eligible && uat.mergeable && !held;
-  if (json) stdout.write(`${JSON.stringify({ ...scope, uat, ...(held ? { governance_held: held } : {}), ready }, null, 2)}\n`);
-  else if (ready) stdout.write(`Auto-merge: yes. Nothing here changes the merge rules and the UAT verdict is ${uat.state} (${uat.detail}), so it merges once the other gate conditions hold.${AFTER_MERGE(uat)}${RAISED_NOTICE(scope)}\n`);
-  else stdout.write(`${[...(held ? [held] : []), ...uatLines(uat), ...scopeLines, ...(scope.eligible ? [] : [AFTER_MERGE(uat).trim()].filter(Boolean))].join('\n')}\n`);
+  const ask = askOf(scope, body);
+  const scopeLines = linesFor(ask);
+  const ready = !scopeLines.length && uat.mergeable && !held;
+  if (json) stdout.write(`${JSON.stringify({ ...printed(ask), uat, ...(held ? { governance_held: held } : {}), ready }, null, 2)}\n`);
+  else if (ready) stdout.write(`Auto-merge: yes. Nothing here changes the merge rules and the UAT verdict is ${uat.state} (${uat.detail}), so it merges once the other gate conditions hold.${listed ? LIST_YES : ''}${AFTER_MERGE(uat)}${RAISED_NOTICE(scope)}\n`);
+  else stdout.write(`${[...(held ? [held] : []), ...uatLines(uat), ...scopeLines, ...(scopeLines.length ? [AFTER_MERGE(uat).trim()].filter(Boolean) : [])].join('\n')}\n`);
   return ready ? 0 : 1;
 }
 
@@ -921,6 +955,6 @@ function setupHeld(cwd) {
 }
 
 // Exports first: the readiness read can reach this file again through a require cycle.
-module.exports = Object.freeze({ GENERAL, HELD_NAME, SECTIONS, TOOLKIT, UAT_STATES, agentUatVerdict, commitOf, eligibility, eligibilityOf, heldUpdates, main, minToolkitRaise, sectionOf, uatVerdict, withoutStamps });
+module.exports = Object.freeze({ GENERAL, HELD_NAME, SECTIONS, TOOLKIT, UAT_STATES, agentUatVerdict, askOf, commitOf, eligibility, eligibilityOf, heldUpdates, listedHits, main, minToolkitRaise, sectionOf, uatVerdict, withoutStamps });
 
 if (require.main === module) process.exitCode = main(process.argv.slice(2));

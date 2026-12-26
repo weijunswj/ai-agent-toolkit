@@ -1765,10 +1765,14 @@ function judge(merge, approvals, standing, evidence, others) {
     // the hook's time still reaches the user (G2 M1).
     if (!scope.eligible && scope.proof_hold) return { refusal: { ...ask(`task auto-merge is on for ${standing.repository}, and ${name} is a Toolkit refresh, but its copy proof is not done here: ${scope.proof}. Until it is proved it changes the merge rules (${rules}), so this merge is refused for now. If that step says the refresh is not proved, or this merge is refused again, the user's approval lands it.`),
       first: `${name} is a Toolkit refresh whose copy proof is not done here (${scope.proof}); do that first. Only if that step says the refresh is not proved, or this merge is refused again:` } };
-    if (!scope.eligible) {
+    // What the repository's always-ask list says by path (owner-ask.cjs); nothing where it has none.
+    const listed = mergeScope.askOf(scope);
+    if (!scope.eligible || listed.asks) {
       const { text, first } = others(merge);
       const what = scope.reasons.every(entry => entry.held) ? 'updates a package the programme binding holds for the user\'s merge' : 'changes the merge rules';
-      return { refusal: { ...ask(`${name} ${what} (${rules})${scope.proof ? ` and is not a proved Toolkit refresh (${scope.proof})` : ''}, so it waits for the user's typed merge whatever the task auto-merge answer says.${text}`), first } };
+      const why = [...(scope.eligible ? [] : [`${what} (${rules})${scope.proof ? ` and is not a proved Toolkit refresh (${scope.proof})` : ''}`]), ...(listed.asks ? [`is one this repository's always-ask list asks for (${listed.lines.join('; ')})`] : [])].join(' and ');
+      const step = listed.reasons.map(entry => entry.first).find(Boolean);
+      return { refusal: { ...ask(`${name} ${why}, so it waits for the user's typed merge whatever the task auto-merge answer says.${text}`), first: step ? `${name}: ${step}. Only if it is refused again:` : first } };
     }
     return { standing: true };
   }

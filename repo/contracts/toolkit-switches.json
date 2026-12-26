@@ -33,6 +33,18 @@
       "catch_up": "binding-pr"
     },
     {
+      "id": "always-ask-list",
+      "kind": "owner-choice",
+      "side": "repository",
+      "home": "programme file",
+      "what": "What always asks the owner though auto-merge is on, in the owner's words",
+      "keys": ["binding:task_prs.ask_owner[].words", "binding:task_prs.ask_owner[].paths"],
+      "asked": { "journey_step": "auto-merge" },
+      "shown": { "summary_row": "task-auto-merge" },
+      "default": "none: a RISKY pull request in a merge train asks, as before there was a list",
+      "catch_up": "binding-pr"
+    },
+    {
       "id": "auto-merge",
       "kind": "owner-choice",
       "side": "repository",

@@ -1,0 +1,296 @@
+'use strict';
+
+// When auto-merge asks the owner: the one rule, used by the merge hold, the merge train's land and find, the
+// eligibility check, the merge card and the programme sweep, so none of them says "lands by itself" where another
+// asks. The failures it prevents: a train asked for every RISKY member though its review passed, a RISKY pull
+// request that landed alone was said to wait for a card it never got, and a change the owner always wants to see
+// could land with no question.
+//
+// A repository names what always asks in its programme file, `task_prs.ask_owner`: a list of { words, paths }, the
+// words the owner chose and the path patterns they cover. AskList reads it, in one of three ways:
+//   none    the file has no such key: the rule from before the list (a RISKY member of a train waits);
+//   list    a reviewed pull request asks only when it touches an entry, by path or by word, or an always-ask path
+//           (toolkit-auto-merge-eligible.cjs), whatever its tier, alone and in a train alike;
+//   unread  anything else (an empty list, a wrong shape, a file that cannot be read): everything asks.
+// Under a list no tier asks by itself, so a review must stand at the head that lands: without that, RISKY work
+// nobody reviewed would land unseen, since only its tier asked before.
+//
+// A word is a line `Always ask: <the entry's words>` in the pull request's description or in a review verdict
+// comment. It can only add an ask: words that name no entry ask too, and no line takes an ask away.
+//
+// This file reads nothing: its callers bring the facts (repo/scripts/toolkit-owner-ask.cjs for git and GitHub).
+
+const { VERDICT, carryFloor, movedPast, verdictFor } = require('./g2-verdict.cjs');
+const { counted } = require('./writer-standing.cjs');
+
+const LIST_FILE = '.github/toolkit-programme.json';
+const LIST_KEY = 'task_prs.ask_owner';
+const MAX_ENTRIES = 12;
+const MAX_PATHS = 40;
+const MAX_WORDS = 100;
+const MAX_PATTERN = 200;
+// More wildcards than this in one pattern could take minutes to match a long path.
+const MAX_STARS = 4;
+const MAX_DEEP = 2;
+// Paths and pull requests named in one reason.
+const MOST_NAMED = 5;
+
+const isObject = value => Boolean(value) && typeof value === 'object' && !Array.isArray(value);
+const only = (value, keys) => isObject(value) && Object.keys(value).length === keys.length && keys.every(key => Object.hasOwn(value, key));
+// Words as they are compared: letter case, spacing, markup and an end mark aside.
+const fold = words => String(words).normalize('NFKC').replace(/\p{Cf}/gu, '').replace(/[*_`"]/g, '').replace(/\s+/g, ' ').trim().replace(/[ .;,]+$/, '').toLowerCase();
+// A path as a reason names it: whoever opens a pull request picks its file names, so an odd one is not repeated.
+const shown = file => (/^[\w.@+/-]{1,160}$/.test(file) ? file : 'a file with an unusual name');
+const several = (names, most = MOST_NAMED) => `${names.slice(0, most).join(', ')}${names.length > most ? ` and ${names.length - most} more` : ''}`;
+
+// Whether parsed JSON text names a member twice in one object, at any depth. Only called on text that
+// parsed, so every string is closed.
+function repeatsMember(text) {
+  const objects = [];
+  let wantKey = false;
+  for (let index = 0; index < text.length; index += 1) {
+    const char = text[index];
+    if (char === '"') {
+      let end = index + 1;
+      while (end < text.length && text[end] !== '"') end += text[end] === '\\' ? 2 : 1;
+      const keys = objects.at(-1);
+      if (wantKey && keys) {
+        const name = JSON.parse(text.slice(index, end + 1));
+        if (keys.has(name)) return true;
+        keys.add(name);
+        wantKey = false;
+      }
+      index = end;
+    } else if (char === '{') { objects.push(new Set()); wantKey = true; }
+    else if (char === '[') { objects.push(null); wantKey = false; }
+    else if (char === '}' || char === ']') { objects.pop(); wantKey = false; }
+    else if (char === ',') wantKey = Boolean(objects.at(-1));
+  }
+  return false;
+}
+
+function wordsProblem(words) {
+  if (typeof words !== 'string' || !words || words !== words.trim()) return 'its "words" must be one plain line of text';
+  if (words.length > MAX_WORDS) return `its "words" are ${words.length} characters, over ${MAX_WORDS}`;
+  // The line goes into a review verdict's header, which takes printable ASCII alone, and onto the owner's card.
+  if (!/^[\x20-\x7e]+$/.test(words) || / {2}/.test(words) || /[`*<>[\]|"\\@_#]/.test(words) || !/[A-Za-z]/.test(words)) return 'its "words" must be plain words on one line, with no markup, quotes or @';
+  return /[.;,]$/.test(words) ? 'its "words" must not end in a full stop, comma or semicolon' : null;
+}
+
+function patternProblem(pattern) {
+  if (typeof pattern !== 'string' || !pattern || pattern !== pattern.trim() || /[\p{C}\p{Zl}\p{Zp}]/u.test(pattern)) return 'each path must be a line of text';
+  const name = `path ${JSON.stringify(pattern.slice(0, 80))}`;
+  if (pattern.length > MAX_PATTERN) return `${name} is over ${MAX_PATTERN} characters`;
+  if (pattern.startsWith('!')) return `${name} starts with "!": the list takes no exceptions`;
+  if (/[\\{}]/.test(pattern)) return `${name} holds a backslash or a brace: write each path out with forward slashes`;
+  if (pattern.startsWith('/') || pattern.endsWith('/') || pattern.split('/').some(part => part === '' || part === '.' || part === '..')) return `${name} must be a path inside the repository (a folder's files are folder/**)`;
+  const stars = pattern.match(/\*+/g) || [];
+  if (stars.length > MAX_STARS || stars.filter(run => run.length > 1).length > MAX_DEEP) return `${name} has more than ${MAX_STARS} wildcards, or more than ${MAX_DEEP} "**"`;
+  return null;
+}
+
+// Why `value` is no list, or null. An entry is named by its place and never by its text, which may be anything.
+function listProblem(value) {
+  if (!Array.isArray(value)) return `${LIST_KEY} must be a list`;
+  if (!value.length) return `${LIST_KEY} is empty: name at least one entry, or take the key out`;
+  if (value.length > MAX_ENTRIES) return `${LIST_KEY} has ${value.length} entries, over ${MAX_ENTRIES}`;
+  const seen = new Set();
+  for (const [at, entry] of value.entries()) {
+    const which = `${LIST_KEY} entry ${at + 1}`;
+    if (!only(entry, ['words', 'paths'])) return `${which} must hold "words" and "paths" and nothing else`;
+    const words = wordsProblem(entry.words);
+    if (words) return `${which}: ${words}`;
+    if (seen.has(fold(entry.words))) return `${which}: another entry has the same words`;
+    seen.add(fold(entry.words));
+    if (!Array.isArray(entry.paths) || !entry.paths.length) return `${which} must name at least one path`;
+    if (entry.paths.length > MAX_PATHS) return `${which} names ${entry.paths.length} paths, over ${MAX_PATHS}`;
+    for (const pattern of entry.paths) {
+      const problem = patternProblem(pattern);
+      if (problem) return `${which}: ${problem}`;
+    }
+    if (new Set(entry.paths).size !== entry.paths.length) return `${which} names a path twice`;
+  }
+  return null;
+}
+
+// A repository's always-ask list, as its programme file has it.
+class AskList {
+  #rule; #problem; #entries;
+
+  constructor({ rule, problem = null, entries = [] }) {
+    this.#rule = rule;
+    this.#problem = problem;
+    // The matcher is the risk-tier list's, so one pattern means one thing in both.
+    const matcher = entries.length ? require('../../../repo/scripts/toolkit-risk-tier.cjs') : null;
+    this.#entries = Object.freeze(entries.map(entry => Object.freeze({ words: entry.words, paths: Object.freeze([...entry.paths]), key: fold(entry.words),
+      patterns: Object.freeze(entry.paths.map(pattern => matcher.globToRegExp(pattern, { ignoreCase: true }))) })));
+  }
+
+  static none() { return new AskList({ rule: 'none' }); }
+  static unread(problem) { return new AskList({ rule: 'unread', problem }); }
+
+  // The list a programme file's `task_prs.ask_owner` value makes; undefined is a file without the key.
+  static of(value) {
+    if (value === undefined) return AskList.none();
+    const problem = listProblem(value);
+    if (problem) return AskList.unread(problem);
+    try { return new AskList({ rule: 'list', entries: value }); } catch { return AskList.unread('its path patterns could not be read'); }
+  }
+
+  // The list in the programme file's text; null is a repository with no such file.
+  static read(text) {
+    if (text === null) return AskList.none();
+    if (typeof text !== 'string') return AskList.unread('its text could not be read');
+    const body = text.replace(/^\uFEFF/, '');
+    let file;
+    try { file = JSON.parse(body); } catch { return AskList.unread('it is not valid JSON'); }
+    if (!isObject(file)) return AskList.unread('it is not a JSON object');
+    // Only a file that has something to say about the list is held to its shape. The parsed file is asked, so a name
+    // written with escapes counts, and a list under another name or in another place is one nobody can read, never none.
+    const said = /ask[\s_-]*owner/i;
+    if (!said.test(JSON.stringify(file)) && !said.test(body)) return AskList.none();
+    if (repeatsMember(body)) return AskList.unread('it names one member twice');
+    if (!isObject(file.task_prs) || file.task_prs.ask_owner === undefined) return AskList.unread(`it names an always-ask list somewhere other than ${LIST_KEY}`);
+    return AskList.of(file.task_prs.ask_owner);
+  }
+
+  get rule() { return this.#rule; }
+  get problem() { return this.#problem; }
+  // Each entry's words, in the list's order.
+  get words() { return this.#entries.map(entry => entry.words); }
+
+  // The words of every entry a path is under. A name Windows reads as another one (a dot or space at its end) counts
+  // as both.
+  covering(file) {
+    const clean = this.#entries.length ? require('../../../repo/scripts/toolkit-risk-tier.cjs').normalizePath(file) : file;
+    return this.#entries.filter(({ patterns }) => patterns.some(pattern => pattern.test(file) || pattern.test(clean))).map(entry => entry.words);
+  }
+
+  // The entry an `Always ask:` line names, by its words, or null.
+  named(words) { return this.#entries.find(entry => entry.key === fold(words))?.words ?? null; }
+
+  // The entries under which none of `files` is.
+  empty(files) {
+    const met = new Set();
+    for (const file of files) { if (met.size === this.#entries.length) break; for (const words of this.covering(file)) met.add(words); }
+    return this.words.filter(words => !met.has(words));
+  }
+}
+
+// The words each `Always ask:` line of a text gives, as written. Read wide, since a line can only add an ask: whatever
+// signs, list number, tick box or HTML tags come before it, in any letter case, after any kind of line break, and
+// inside code or a comment.
+const WORD_LINE = /^[^\p{L}\p{N}]*(?:\d{1,9}[.)][^\p{L}\p{N}]*)?(?:x\][^\p{L}\p{N}]*)?always[\s*_-]*ask[\s*_`]*:(.*)$/iu;
+const TAG = /<\/?[a-z][^<>]{0,200}>|&nbsp;/gi;
+function askedWords(text) {
+  const lines = String(text ?? '').normalize('NFKC').replace(/\p{Cf}/gu, '').split(/\r\n|[\n\r\u0085\u2028\u2029\v\f]/);
+  return lines.map(line => WORD_LINE.exec(line.replace(TAG, ' '))).filter(Boolean).map(match => match[1].replace(/-->\s*$/, '').replace(/^[\s*_`]+|[\s*_`]+$/g, ''));
+}
+
+// The words the review verdicts of a pull request's writers name, whichever head they were for and whatever came
+// after: a later verdict or description never takes one back.
+function verdictWords(comments) {
+  const said = comment => (VERDICT.test(String(comment.body || '').split(/\r?\n/)[0]) ? askedWords(comment.body) : []);
+  return counted(comments, comment => said(comment).length > 0).flatMap(said);
+}
+const askLine = words => `Always ask: ${words}`;
+
+// One reason a merge asks: what kind, the entry's words, the path, the member pull request it comes from (null for the
+// pull request itself), why in words, and the step that comes before asking the owner (or null).
+const reason = ({ kind, entry = null, path = null, member = null, why, first = null }) => Object.freeze({ kind, entry, path, member, why, first });
+
+// What the list's paths give for one pull request: `hits` are { entry, path, moved, empty }, `moved` the name a listed
+// file got that no entry covers and `empty` whether the entry covers no file once this lands.
+function pathReasons(hits, member = null) {
+  const entries = [...new Set(hits.map(hit => hit.entry))];
+  return entries.map(entry => {
+    const own = hits.filter(hit => hit.entry === entry);
+    const moved = own.filter(hit => hit.moved).map(hit => `${shown(hit.path)} is now ${shown(hit.moved)}`);
+    const notes = [...(moved.length ? [`${several(moved)}, which no entry covers: update the list next`] : []), ...(own.some(hit => hit.empty) ? ['the entry covers no file any more once this lands: update the list next'] : [])];
+    return reason({ kind: 'list', entry, path: own[0].path, member, why: `it touches "${entry}" on the always-ask list (${several([...new Set(own.map(hit => shown(hit.path)))])})${notes.length ? `; ${notes.join('; ')}` : ''}` });
+  });
+}
+
+function wordReasons(list, words, member = null) {
+  const found = new Map();
+  for (const said of words) {
+    const entry = list.named(said);
+    if (entry) found.set(entry, reason({ kind: 'word', entry, member, why: `its description or a review marks it "Always ask: ${entry}"` }));
+    else if (!found.has(null)) found.set(null, reason({ kind: 'word', member, why: 'its description or a review has an "Always ask:" line that names no entry of the always-ask list' }));
+  }
+  return [...found.values()];
+}
+
+// Whether one landing asks the owner, and every reason why.
+class OwnerAsk {
+  #rule; #reasons;
+
+  constructor(rule, reasons) {
+    this.#rule = rule;
+    this.#reasons = Object.freeze([...reasons]);
+  }
+
+  // The answer for one landing at one head, from facts already read:
+  //   list             its repository's AskList;
+  //   autoMerge        the repository's task auto-merge switch, `autoMergeReason` why it is off;
+  //   always           the always-ask paths it changes, [{ path, why }] (toolkit-auto-merge-eligible.cjs);
+  //   risky            the members the rule without a list waits for;
+  //   pulls            each pull request in it, [{ member, hits, always, words, review }]: `member` its number, null
+  //                    for the landing itself; `review` why no review stands at its head, { why, first }, or null;
+  //                    `unread` what of it could not be read, where that is all there is to say;
+  //   unread           what could not be read, [{ why, first, member }].
+  static judge({ list, autoMerge = 'after-gates', autoMergeReason = null, always = [], risky = [], pulls = [], unread = [] }) {
+    const found = [];
+    if (autoMerge !== 'after-gates') found.push(reason({ kind: 'off', why: `task auto-merge is off here${autoMergeReason ? ` (${autoMergeReason})` : ''}` }));
+    for (const hit of always) found.push(reason({ kind: 'always', path: hit.path, why: `${hit.path}: ${hit.why}` }));
+    if (list.rule === 'none') {
+      if (risky.length) found.push(reason({ kind: 'risky', why: `RISKY members wait for the owner's merge card: ${risky.map(number => `#${number}`).join(', ')}` }));
+      return new OwnerAsk('none', found);
+    }
+    if (list.rule === 'unread') {
+      const members = pulls.map(pull => pull.member).filter(member => member !== null && member !== undefined);
+      const said = { kind: 'unread', why: `the always-ask list (${LIST_FILE} on the default branch) could not be read: ${list.problem}`, first: 'run it again; where the list itself is wrong, correct it in a pull request of its own' };
+      found.push(...(members.length ? members : [null]).map(member => reason({ ...said, member })));
+      return new OwnerAsk('unread', found);
+    }
+    for (const { member = null, hits = [], always: paths = [], words = [], review = null, unread: missing = null } of pulls) {
+      if (missing) found.push(reason({ kind: 'unread', member, why: missing }));
+      found.push(...paths.map(hit => reason({ kind: 'always', path: hit.path, member, why: `it changes ${hit.path}: ${hit.why}` })));
+      found.push(...pathReasons(hits, member), ...wordReasons(list, words, member));
+      if (review) found.push(reason({ kind: 'review', member, why: `no review stands at its head: ${review.why}`, first: review.first || null }));
+    }
+    found.push(...unread.map(entry => reason({ kind: 'unread', ...entry })));
+    return new OwnerAsk('list', found);
+  }
+
+  // One entry of `pulls` for a pull request read from a listing: `pull` is { files, files_whole, comments, body }, `light` whether
+  // files are all LIGHT ones, `account` the signed-in account, whose reviews alone stand (own-account.cjs; none given
+  // counts every writer's), and `carries(from, head)` whether a PASS at an earlier commit stands (g2-verdict.cjs movedPast).
+  static fromListing({ list, member = null, head, pull, light, account = null, carries }) {
+    const entry = { member };
+    if (!pull) return { ...entry, unread: 'the pull request could not be read' };
+    if (pull.files_whole !== true) return { ...entry, unread: `it changes more than the ${pull.files.length} files this read lists` };
+    try {
+      const own = account ? account.ownComments(pull.comments) : pull.comments;
+      const verdict = verdictFor(own, head, { carryFloor });
+      const moved = verdict ? null : movedPast(own, head, carries);
+      const stands = verdict ? verdict.verdict === 'PASS' || verdict.carry !== null : moved ? moved.carried === true : light(pull.files);
+      return { ...entry, hits: pull.files.flatMap(path => list.covering(path).map(words => ({ entry: words, path }))), words: [...askedWords(pull.body), ...verdictWords(pull.comments)],
+        review: stands ? null : { why: verdict ? `its newest review at ${head.slice(0, 7)} failed` : moved ? `its last review was at ${moved.from.slice(0, 7)}` : `no review names ${head.slice(0, 7)}` } };
+    } catch (error) {
+      if (error.code !== 'WRITER_UNREAD') throw error;
+      return { ...entry, unread: error.message };
+    }
+  }
+
+  get rule() { return this.#rule; }
+  get asks() { return this.#reasons.length > 0; }
+  get reasons() { return this.#reasons; }
+  // The member pull requests that ask by themselves, lowest first.
+  get members() { return [...new Set(this.#reasons.map(entry => entry.member).filter(member => member !== null))].sort((a, b) => a - b); }
+  // Each reason in words, a member's under its number.
+  get lines() { return this.#reasons.map(({ member, why }) => (member === null ? why : `#${member}: ${why}`)); }
+  toJSON() { return { rule: this.#rule, asks: this.asks, reasons: this.#reasons }; }
+}
+
+module.exports = Object.freeze({ AskList, LIST_FILE, LIST_KEY, OwnerAsk, askLine, askedWords, listProblem, repeatsMember, several, shown, verdictWords, wordsProblem });
