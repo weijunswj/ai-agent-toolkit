@@ -6,7 +6,6 @@ require('./toolkit-test-temp-guard.cjs'); // private temp; fails if real update 
 const assert = require('node:assert/strict');
 const { spawn, spawnSync } = require('node:child_process');
 const fs = require('node:fs');
-const net = require('node:net');
 const os = require('node:os');
 const path = require('node:path');
 const test = require('node:test');
@@ -212,33 +211,38 @@ test('a program whose reader is gone, or never reads, still ends', async (t) => 
   assert.deepEqual(await end((child) => { child.stdout.once('data', () => { child.stdout.destroy(); child.stderr.destroy(); }); }), [7, null]);
 });
 
-// The pipes of Linux on every system: outputs that take a little, and then lose their reader.
-test('a program whose reader leaves partway ends with its own exit code, and only by the answer to that', async (t) => {
+// The pipes of Linux on every system: outputs that take a little at a time, and a reader that leaves. `leave` gets the
+// two outputs as the test reads them; `last` is what the program does right before it ends.
+const LEAVES = [
+  ['both, after the first data', (out, err) => out.once('data', () => { out.destroy(); err.destroy(); }), '', 1],
+  ['the error output only: the rest of the other still comes', (out, err) => { out.pause(); err.once('data', () => { err.destroy(); setTimeout(() => out.resume(), 500); }); }, '', 1],
+  ['the error output failed before the end, with nothing left to send', () => {}, "outs[1].destroy(new Error('EPIPE'));", 1],
+  ['nobody leaves', () => {}, '', 7],
+];
+for (const [input, leave, last, without] of LEAVES) test(`a program whose reader leaves partway ends with its own exit code, and only by the answer to that | ${input}`, async (t) => {
   const f = world(t);
-  const ANSWER = "    stream.on('error', end); // nobody reads it any more\n";
+  const ANSWER = "  for (const stream of outputs) stream.on('error', () => {});\n";
   const text = fs.readFileSync(RUN_TO_END, 'utf8').replaceAll('\r\n', '\n');
   assert.equal(text.split(ANSWER).length, 2, 'the answer is in the starter, once');
-  const without = f.file('without.cjs', text.replace(ANSWER, ''));
-  const end = async (starter, name) => {
-    const at = ['out', 'err'].map((one) => (process.platform === 'win32' ? `\\\\.\\pipe\\toolkit-${process.pid}-${name}-${one}` : path.join(f.root, `${name}-${one}`)));
+  const end = (starter) => new Promise((resolve, reject) => {
+    const program = f.file('program.cjs', `const outs = [3, 4].map((fd) => new (require('node:net').Socket)({ fd, readable: false }));
+      ['stdout', 'stderr'].forEach((as, one) => Object.defineProperty(process, as, { value: outs[one] }));
+      outs[0].write('0123456789'.repeat(300000)); ${last || "outs[1].write('0123456789'.repeat(300000));"}
+      require(${JSON.stringify(starter)}).exitWhenWritten(7);`);
+    const child = spawn(process.execPath, [program], { stdio: ['ignore', 'ignore', 'ignore', 'overlapped', 'overlapped'], windowsHide: true });
     let read = 0;
-    const servers = await Promise.all(at.map((where) => new Promise((resolve) => {
-      const server = net.createServer((reader) => { reader.on('error', () => {}); reader.once('data', (some) => { read += some.length; reader.destroy(); }); });
-      server.listen(where, () => resolve(server));
-    })));
-    const program = f.file(`${name}.cjs`, `const outs = ${JSON.stringify(at)}.map((where) => require('node:net').connect(where));
-      let open = 0;
-      for (const out of outs) out.on('connect', () => { if (++open < 2) return;
-        ['stdout', 'stderr'].forEach((as, one) => Object.defineProperty(process, as, { value: outs[one] }));
-        for (const each of outs) each.write('0123456789'.repeat(300000));
-        require(${JSON.stringify(starter)}).exitWhenWritten(7); });`);
-    const run = await started([program]);
-    for (const server of servers) server.close();
-    assert.ok(read > 0 && read < 6000000, `it left partway: ${read} characters were read`);
-    return run.status;
-  };
-  assert.equal(await end(RUN_TO_END, 'with'), 7);
-  assert.equal(await end(without, 'none'), 1, 'without the answer it breaks, so this test can see it go');
+    child.stdio[3].on('data', (some) => { read += some.length; });
+    child.stdio[4].on('data', () => {});
+    for (const one of [3, 4]) child.stdio[one].on('error', () => {});
+    leave(child.stdio[3], child.stdio[4]);
+    child.on('error', reject);
+    child.on('close', (status) => resolve({ status, read }));
+  });
+  const { status, read } = await end(RUN_TO_END);
+  assert.equal(status, 7);
+  if (input.startsWith('both')) assert.ok(read > 0 && read < 3000000, `it left partway: ${read} characters were read`);
+  else assert.equal(read, 3000000, 'all that somebody still reads comes');
+  assert.equal((await end(f.file('without.cjs', text.replace(ANSWER, '')))).status, without, 'without the answer');
 });
 
 test('a start keeps what the program was given, and leaves nothing in the temp folder', (t) => {

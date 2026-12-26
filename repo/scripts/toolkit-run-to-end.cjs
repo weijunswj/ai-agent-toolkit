@@ -143,14 +143,14 @@ const LAST_WORDS_MS = 10000;
 // process.exit(), once what was written is sent: on Linux a pipe takes only so much at a time, and process.exit()
 // drops the rest.
 function exitWhenWritten(code) {
-  const left = [process.stdout, process.stderr].filter((stream) => stream.writableLength > 0);
+  const outputs = [process.stdout, process.stderr];
+  // One that nobody reads any more is done: its own last write below says so. The other may still be read.
+  for (const stream of outputs) stream.on('error', () => {});
+  const left = outputs.filter((stream) => stream.writableLength > 0);
   const end = () => process.exit(code);
   if (!left.length) end();
   let open = left.length;
-  for (const stream of left) {
-    stream.on('error', end); // nobody reads it any more
-    stream.write('', () => { open -= 1; if (!open) end(); });
-  }
+  for (const stream of left) stream.write('', () => { open -= 1; if (!open) end(); });
   setTimeout(end, LAST_WORDS_MS);
 }
 
