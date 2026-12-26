@@ -2,10 +2,9 @@
 
 // toolkit store, what a move leaves beside it: a file that is written, changed or staged at the old or the new place as
 // the files move, once they moved, or once the move was stopped. The answer names each, and a move that was stopped,
-// also more than once, lands when it is run again. Every row gives the right answer. `before`
-// says what the store command did with it until these checks came: 'same' answer, 'silent' (said done and named
-// nothing, or lost a text), 'less' (stopped where it had to go on, or with a step that leads nowhere) or 'crash'. Real
-// Git, a local bare repository.
+// also more than once, lands when it is run again. Every row gives the right answer. `before` says what the store
+// command did with it until these checks came: 'same' answer, 'silent' (said done and named nothing) or 'less' (stopped
+// where it had to go on, or with a step that leads nowhere). Real Git, a local bare repository.
 const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const path = require('node:path');

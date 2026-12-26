@@ -1095,7 +1095,7 @@ class EvidenceStore {
     // An ignored file the store already tracks is saved like any other.
     const ignored = this.#untracked(files, ['--ignored', '--exclude-standard']);
     if (ignored.length) throw new StoreError(`Git ignores ${ignored.length} file(s) under the named paths, so they would not be saved: ${firstOf(ignored)}. Nothing was saved.`, 'rename them or change the ignore rule that covers them, or move the ones you do not want out of the named path, then run the same store command again.');
-    const { head, entries, tree, left } = this.#take(files, spelled);
+    const { head, entries, tree, left } = this.#orUnstaged(files, () => this.#take(files, spelled));
     const told = { files: files.length, ...(left.length ? { left_out: left } : {}) };
     // The same save run again: the files are already in the kept commit, or already in the store because
     // that commit landed (another store command in this checkout pushes it too).
@@ -1104,30 +1104,33 @@ class EvidenceStore {
     if (there && ahead === 0 && behind === 0) return { store: this.#store, branch: this.#branch, commit: this.#sha('HEAD'), ...told, already_stored: true, ...this.#places() };
     if (there && ahead > 0) return this.#finish(this.#sha('HEAD'), told);
     if (!entries.length) this.#check(entries); // says that nothing would change
-    return this.#finish(this.#commit(tree, head, message), told);
+    return this.#finish(this.#orUnstaged(files, () => this.#commit(tree, head, message)), told);
   }
 
   // Stages the named files and makes the tree of the commit: { head, entries, tree, left }. A file whose text is not in
   // that tree is taken again. One that Git left as it was stops the save; one another program keeps writing is `left`
-  // for the answer to name, and the tree has it as it was a moment ago. A stop takes back what it staged.
+  // for the answer to name, and the tree has it as it was a moment ago.
   #take(files, spelled) {
     for (let takes = 1, before = new Map(); ; takes += 1) {
-      try {
-        this.#must(['add', '--ignore-removal', '--', ...files], why => `git add refused the paths: ${why}.`, FIX_NAMED);
-        const head = this.#sha('HEAD');
-        const entries = this.#ownChange(files, spelled, head);
-        const { stop } = this.#check(entries, { empty: true });
-        if (stop) throw stop;
-        const lines = [...entries.filter(({ from }) => from).map(({ from }) => goneLine(from, head)), ...entries.map(heldLine)];
-        const tree = entries.length ? this.#treeWith(head, lines, why => `the commit failed, so nothing was pushed: ${why}.`) : head;
-        const out = this.#notIn(tree, files);
-        this.#allTaken([...out].filter(([file, held]) => before.get(file) === held), 'Nothing was saved.');
-        if (!out.size || takes === TAKES) return { head, entries, tree, left: [...out.keys()] };
-        before = out;
-      } catch (error) {
-        this.#unstage([...files, ...this.#strays(files, this.#git(['diff', '--cached', '--name-only', '--no-renames', '-z']).out.split('\0'))]);
-        throw error;
-      }
+      this.#must(['add', '--ignore-removal', '--', ...files], why => `git add refused the paths: ${why}.`, FIX_NAMED);
+      const head = this.#sha('HEAD');
+      const entries = this.#ownChange(files, spelled, head);
+      const { stop } = this.#check(entries, { empty: true });
+      if (stop) throw stop;
+      const lines = [...entries.filter(({ from }) => from).map(({ from }) => goneLine(from, head)), ...entries.map(heldLine)];
+      const tree = entries.length ? this.#treeWith(head, lines, why => `the commit failed, so nothing was pushed: ${why}.`) : head;
+      const out = this.#notIn(tree, files);
+      this.#allTaken([...out].filter(([file, held]) => before.get(file) === held), 'Nothing was saved.');
+      if (!out.size || takes === TAKES) return { head, entries, tree, left: [...out.keys()] };
+      before = out;
+    }
+  }
+
+  // One step of a save of these files. When it stops, nothing they put in Git's index stays staged.
+  #orUnstaged(files, step) {
+    try { return step(); } catch (error) {
+      this.#unstage([...files, ...this.#strays(files, this.#git(['diff', '--cached', '--name-only', '--no-renames', '-z']).out.split('\0'))]);
+      throw error;
     }
   }
 
