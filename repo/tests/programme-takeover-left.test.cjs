@@ -102,6 +102,19 @@ test('red-first: a build with an open pull request is carried on with its slice 
   assert.deepEqual([gateOf(fx, 501).assignment.id, gateOf(fx, 501, 'reader').assignment.id], ['g1-501-e2', 'g1-501-reader-e2']);
 });
 
+test('red-first: a build that saved its state before it named its branch is found by its pull request, else among the branches', () => {
+  const early = { branch: 'app/first-name', head: sha('1') };
+  const fx = built(early, { heldCommits: [sha('1')], branches: [branch('toolkit/501-real', sha('3'))] });
+  const text = says(fx);
+  assert.match(text, /GitHub holds no branch app\/first-name: work pushed under another name is among the branches with no pull request; /);
+  assert.match(text, /never ended\): toolkit\/501-real at 3333333/);
+  const opened = withPr(built(early, { heldCommits: [sha('1')] }), 900);
+  const run = claimed(opened);
+  run.run(run.of(501));
+  assert.match(run.of(501), /GitHub holds PR #900 .* --for-pr 900 /);
+  assert.equal(gateOf(opened, 501).assignment.id, 'g1-501-e2');
+});
+
 test('red-first: commits and changed files that never reached GitHub are named as cut off, with the place and the time', () => {
   const fx = world({ 501: gate('g1-501', 'G1', away()), 502: gate('g1-502', 'G1', away(2)), 503: gate('g1-503', 'G1', near(3)), 504: gate('g1-504', 'G1', away(4)) });
   const at = saved(fx, 501, 'g1-501', { dirty: true, ahead: 3 });
@@ -112,7 +125,7 @@ test('red-first: commits and changed files that never reached GitHub are named a
   assert.ok(row(fx, 501).left.endsWith(`Cut off: up to 3 commits (ccccccc) and changed files were only on claude-code on the computer desk-two at ${at}`), row(fx, 501).left);
   assert.match(row(fx, 502).left, /; Cut off: changed files were only on claude-code on the computer desk-two at [^ ]+$/);
   assert.match(row(fx, 503).left, /; Not on GitHub: up to 1 commit \(ccccccc\) was only on this computer at [^ ]+$/);
-  assert.match(row(fx, 504).left, /^GitHub holds no branch toolkit\/504; whether it had changed files at [^ ]+ was not read$/);
+  assert.match(row(fx, 504).left, /^GitHub holds no branch toolkit\/504: [^;]+; whether it had changed files at [^ ]+ was not read$/);
 });
 
 test('red-first: a parked build out of reach is shown as parked and started again with no question', () => {
@@ -341,7 +354,7 @@ const BREAKS = [
   ['pull request: which is the build\'s', 'one opened before the build was assigned', /PR #900 is open for this task, and nothing says it is this build's/, FOR_PR, () => says(withPr(built(), 900, { createdAt: '2026-10-01T00:00:00.000Z' }))],
   ['pull request: which is the build\'s', 'a second one open', /PR #900, PR #901 are open for this task/, FOR_PR, () => says(withPr(withPr(built(), 900), 901))],
   ['pull request: which is the build\'s', 'a second job at work on the task', /PR #900 is open for this task, and nothing says it is/, FOR_PR, () => says(withPr(secondJob(built()), 900))],
-  ['pull request: which is the build\'s', 'one on another branch than it saved', /PR #900 is open for this task, and nothing says it is/, FOR_PR, () => says(withPr(built({}), 900))],
+  ['pull request: which is the build\'s', 'one on another branch than it saved', /PR #900 is open for this task, and nothing says it is/, FOR_PR, () => says(withPr(built({}, { branches: [branch('toolkit/501', sha('c'))] }), 900))],
   ['pull request: which is the build\'s', 'their read failed', /no command yet, because the open pull requests were not read/, COMMAND, () => says(failedRead(built(), call => call.path.includes(`repos/${REPO}/pulls?state=open`)))],
   ['pull request: which is the build\'s', 'one of a second build that saved the same commit', /#501 G1 [^\n]* no pull request of its own/, /#501 G1 [^\n]*PR #902/, () => { const fx = world({ 501: gate('g1-501', 'G1', away()), 502: gate('g1-502', 'G1', away(2)) }); fx.github.branches = [branch('toolkit/501', sha('c'))]; saved(fx, 501, 'g1-501'); saved(fx, 502, 'g1-502'); return says(withPr(fx, 902, { branch: 'toolkit/502', body: 'Refs #502' })); }],
   ['pull request: which is the build\'s', 'one another account opened on its branch', /GitHub holds PR #900 .*no command yet, because PR #900 is its pull request/, COMMAND, () => says(withPr(built({}), 900, { branch: 'toolkit/501', author: 'a-colleague' }))],
@@ -365,7 +378,7 @@ const BREAKS = [
   ['lane number: no hold', 'their number, and a file that cannot be read', /refused LANES_UNSAVED/, null, () => lanes(null, ['--live-lanes', '3', '--lanes-said', 'three'], '{ not json')],
   ['cut off: said to be on GitHub', 'whether files had changed was not read', /whether it had changed files at \S+ was not read/, /is on GitHub; what/, () => says(built({ dirty: null }, { heldCommits: [sha('c')] }))],
   ['cut off: said to be on GitHub', 'its branch is there and its last commit is not', /Cut off: up to 2 commits \(ccccccc\) were only on/, /is on GitHub; what/, () => says(built({ ahead: 2 }, { branches: [branch('toolkit/501', sha('3'))] }))],
-  ['cut off: said to be on GitHub', 'its branch was never pushed', /GitHub holds no branch toolkit\/501; Cut off: /, /going on from branch/, () => says(built({ ahead: null }))],
+  ['cut off: said to be on GitHub', 'its branch was never pushed', /GitHub holds no branch toolkit\/501: [^;]+; Cut off: /, /going on from branch/, () => says(built({ ahead: null }))],
   ['cut off: said to be on GitHub', 'nothing was ever saved', /no saved state is on record, so what was cut off is not known/, null, () => says(built())],
   ['cut off: said to be on GitHub', 'the commit read failed', /whether GitHub holds that was not read/, /is on GitHub; what/, () => says(built({}, { branchesRefused: true }))],
   ['new id: taken as unused', 'the epoch\'s id was used already', /--assignment g1-501-e2-2 /, null, () => says(world({ 501: doc => { const next = gate('g1-501', 'G1', away())(doc); next.private.gate_history = [{ assignment: 'g1-501-e2', role: 'G1', ended: 'SUPERSEDED' }]; return next; } }))],

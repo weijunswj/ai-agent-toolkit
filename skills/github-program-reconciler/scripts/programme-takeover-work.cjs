@@ -236,8 +236,8 @@ class LeftWork {
   // Its open pull request: { pr } the one `assign --for-pr` takes, `first` what that one needs before (its text must name
   // the task), `maybe` those open for the task that nothing ties to it, `others` those this account may not act on, and
   // `alien` the one of them that is this build's, which --for-pr refuses. The surest first: the one its records say it works
-  // on, then the one on its branch. With neither, the task's only one, where no other job of it runs and no branch
-  // of its own says otherwise. Never another job's.
+  // on, then the one on its branch. With neither, the task's only one, where no other job of it runs and GitHub
+  // holds no branch of its own: a chat may save its state before it names its branch. Never another job's.
   pullOf(gate) {
     const { docs, repository, pulls, open } = this.#at;
     const doc = docs.get(gate.issue);
@@ -254,7 +254,7 @@ class LeftWork {
     const others = all.filter(number => !usable(number));
     const built = jobs.worked(name).build?.pr;
     const at = named.filter(mine);
-    const alone = jobs.live().length < 2 && named.length === 1 && (gate.role === 'G2' || (branch === null && Date.parse(open.get(named[0]).created_at) >= Date.parse(gate.since)));
+    const alone = jobs.live().length < 2 && named.length === 1 && (gate.role === 'G2' || ((branch === null || (this.#at.held && !this.#at.held.at(branch))) && Date.parse(open.get(named[0]).created_at) >= Date.parse(gate.since)));
     const pr = named.includes(built) ? built : at.length === 1 ? at[0] : alone ? named[0] : null;
     if (pr !== null || gate.role !== 'G1') return { ...NO_PULL, pr, others: pr === null ? others : [] };
     const own = [...open.keys()].find(number => here(number) && !named.includes(number) && (mine(number) || number === built)) ?? null;
@@ -332,7 +332,7 @@ class LeftWork {
     if (!branch) return 'no branch of its own is on record: look for it among the branches with no pull request';
     if (!held) return `whether GitHub holds branch ${branchText(branch)} was not read (${unread.branches})`;
     const tip = held.at(branch);
-    return tip ? `GitHub holds branch ${branchText(branch)} at ${short(tip.head)} (${day(tip.at)}), with no pull request of its own` : `GitHub holds no branch ${branchText(branch)}`;
+    return tip ? `GitHub holds branch ${branchText(branch)} at ${short(tip.head)} (${day(tip.at)}), with no pull request of its own` : `GitHub holds no branch ${branchText(branch)}: work pushed under another name is among the branches with no pull request`;
   }
 
   #cutOff(gate, found) {
