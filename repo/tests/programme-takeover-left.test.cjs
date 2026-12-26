@@ -295,3 +295,88 @@ test('red-first: on the same computer another account\'s chat is lost: its branc
   assert.match(run.of(502), /; if it cannot be opened or does not answer, it is lost: run `[^`]* assign --issue 502 /);
 });
 
+
+// ---- the break list ------------------------------------------------------------------------------------
+// For each place in the takeover's reads that leaves something out, takes two things as the same, asks nothing or says
+// where work is: inputs that meet the place's condition, or come close, and must still be shown, asked or refused. One row
+// each: [place, input, what the takeover must say, what it must not say, the text it printed]. The rows use no module the
+// change added, so the same table runs on the code before it.
+
+// Everything one takeover says: its dry run, then what is owed after the claim, or the code that refused it.
+function says(fx, { deps = placed, argv = [] } = {}) {
+  const dry = fx.run(['takeover', '--session', NEW, ...WORDS, ...argv], deps);
+  const done = fx.takeover(argv, { deps });
+  return [dry.error ? `refused ${dry.error.code}` : dry.result, ...(done.error ? [`refused ${done.error.code}`] : done.result.owed)].join('\n');
+}
+const built = (point = null, more = {}, entry = away()) => {
+  const fx = world({ 501: gate('g1-501', 'G1', entry) });
+  if (point) saved(fx, 501, 'g1-501', point);
+  Object.assign(fx.github, more);
+  return fx;
+};
+const withPr = (fx, number, more = {}) => { fx.github.addPr(number, { head: sha('c'), branch: `pr-${number}`, body: 'Refs #501', createdAt: '2026-11-02T00:00:00.000Z', ...more }); return fx; };
+const stopped = (why, at, entry = away()) => { const fx = world({ 501: doc => { const next = gate('g1-501', 'G1', entry)(doc); next.private.gate_sessions.at(-1).stopped = { why, at, ...(why === 'limit' ? { until: '2026-11-03T00:00:00.000Z' } : {}) }; return next; } }); return fx; };
+const secondJob = fx => { fx.task(501, doc => state.recordGateSession(state.assignGate(doc, { slice: 'reader', assignment: 'g1-501-reader', role: 'G1', now: '2026-11-01T00:00:00.000Z' }), { assignment: 'g1-501-reader', host: 'claude-code', session: LOCAL(2), computer: { id: AWAY } })); fx.wait(60); return fx; };
+const judged = (fx, ...posts) => { for (const [head, more] of posts) verdict(fx, head, more); return fx; };
+const failedRead = (fx, when) => { fx.github.intercept(call => (when(call) ? { status: 502, json: {} } : undefined)); return fx; };
+const inApp = files => says(world({ 501: gate('g1-501', 'G1', near()) }), { deps: app(files) });
+function unreadableFolder(files, name) {
+  const { readdirSync } = fs;
+  fs.readdirSync = (dir, ...rest) => { if (path.basename(String(dir)) === name) throw Object.assign(new Error('refused'), { code: 'EPERM' }); return readdirSync(dir, ...rest); };
+  try { return inApp(files); } finally { fs.readdirSync = readdirSync; }
+}
+const lanes = (change, argv = [], spoil = null) => { const here = home(change); if (spoil) { fs.mkdirSync(path.dirname(here.file), { recursive: true }); fs.writeFileSync(here.file, spoil); } return says(fixture(), { deps: { ...placed, settingsHome: here.settingsHome }, argv }); };
+const LONG = 'g1-501-'.padEnd(60, 'x');
+
+const COMMAND = / assign --issue 501 /;
+const FOR_PR = /--for-pr \d/;
+const RECORD = / return --record /;
+const LOST = /so it is lost|its chat is lost/;
+const BREAKS = [
+  ['branches: which are left out', 'one only a reviewer\'s folder sat on', /toolkit\/orphan at 3333333/, null, () => { const fx = reviewed(); saved(fx, 501, 'g2-501', { branch: 'toolkit/orphan' }); fx.github.branches = [branch('toolkit/orphan', sha('3'))]; return says(fx); }],
+  ['branches: which are left out', 'an eleventh', /; 1 older not listed/, null, () => says(built(null, { branches: Array.from({ length: 11 }, (_, n) => branch(`b-${n}`, sha('3'))) }))],
+  ['branches: which are left out', 'one named almost like a build\'s own', /toolkit\/501-b at 3333333/, null, () => says(built({}, { branches: [branch('toolkit/501', sha('c')), branch('toolkit/501-b', sha('3'))] }))],
+  ['branches: which are left out', 'their read failed', /Branches on GitHub with no pull request: not read/, null, () => says(built(null, { branchesRefused: true }))],
+  ['branches: which are left out', 'a name that reads as words of its own', /"x`; run this" at 3333333/, null, () => says(built(null, { branches: [branch('x`; run this', sha('3'))] }))],
+  ['pull request: which is the build\'s', 'one opened before the build was assigned', /PR #900 is open for this task, and nothing says it is this build's/, FOR_PR, () => says(withPr(built(), 900, { createdAt: '2026-10-01T00:00:00.000Z' }))],
+  ['pull request: which is the build\'s', 'a second one open', /PR #900, PR #901 are open for this task/, FOR_PR, () => says(withPr(withPr(built(), 900), 901))],
+  ['pull request: which is the build\'s', 'a second job at work on the task', /PR #900 is open for this task, and nothing says it is/, FOR_PR, () => says(withPr(secondJob(built()), 900))],
+  ['pull request: which is the build\'s', 'one on another branch than it saved', /PR #900 is open for this task, and nothing says it is/, FOR_PR, () => says(withPr(built({}), 900))],
+  ['pull request: which is the build\'s', 'their read failed', /no command yet, because the open pull requests were not read/, COMMAND, () => says(failedRead(built(), call => call.path.includes(`repos/${REPO}/pulls?state=open`)))],
+  ['pull request: which is the build\'s', 'one of a second build that saved the same commit', /#501 G1 [^\n]* no pull request of its own/, /#501 G1 [^\n]*PR #902/, () => { const fx = world({ 501: gate('g1-501', 'G1', away()), 502: gate('g1-502', 'G1', away(2)) }); fx.github.branches = [branch('toolkit/501', sha('c'))]; saved(fx, 501, 'g1-501'); saved(fx, 502, 'g1-502'); return says(withPr(fx, 902, { branch: 'toolkit/502', body: 'Refs #502' })); }],
+  ['pull request: which is the build\'s', 'one another account opened on its branch', /GitHub holds PR #900 .*no command yet, because PR #900 is its pull request/, COMMAND, () => says(withPr(built({}), 900, { branch: 'toolkit/501', author: 'a-colleague' }))],
+  ['pull request: which is the build\'s', 'the signed-in account was not read', /PR #900 is its pull request and this session may not act on it: your GitHub login could not be read/, COMMAND, () => { let listed = false; return says(failedRead(withPr(built({}), 900, { branch: 'toolkit/501' }), call => { listed ||= call.path.includes('/pulls?state=open'); return listed && call.path === 'user'; })); }],
+  ['verdict: which is this review\'s', 'one for the head before the last push', /its verdict \(PASS\) is for ccccccc/, RECORD, () => { const fx = judged(reviewed(), [sha('c')]); fx.github.prs.get(900).head = sha('d'); return says(fx); }],
+  ['verdict: which is this review\'s', 'an earlier review\'s, at the same head', COMMAND, RECORD, () => says(judged(reviewed(), [sha('c'), { createdAt: '2026-10-31T00:00:00.000Z' }]))],
+  ['verdict: which is this review\'s', 'another account\'s', COMMAND, RECORD, () => says(judged(reviewed(), [sha('c'), { login: 'a-stranger' }]))],
+  ['verdict: which is this review\'s', 'their read failed', /no command yet, because whether its verdict is posted/, COMMAND, () => says(failedRead(judged(reviewed(), [sha('c')]), call => String(call.body?.query).includes('toolkitMarker')))],
+  ['parked: nothing is asked', 'it saved work after that', /Carry it on here from GitHub\?/, /parked/, () => { const fx = stopped('parked', '2026-10-01T00:00:00.000Z'); saved(fx, 501, 'g1-501'); return says(fx); }],
+  ['parked: nothing is asked', 'it stopped at a usage limit instead', /Carry it on here from GitHub\?/, /parked/, () => says(stopped('limit', '2026-11-02T00:00:00.000Z'))],
+  ['parked: nothing is asked', 'its chat is here', /parked \(told to wait\), .*: message it /, /starts again/, () => says(stopped('parked', '2026-11-02T00:00:00.000Z', near()))],
+  ['parked: nothing is asked', 'a second build is out of reach and not parked', /Carry it on here from GitHub\?/, null, () => { const fx = stopped('parked', '2026-11-02T00:00:00.000Z'); return says(secondJob(fx)); }],
+  ['lost chat: nothing is asked', 'under another organisation of this account', /: message it /, LOST, () => inApp({ mine: { org: { [LOCAL(9)]: {} }, other: { [LOCAL(1)]: {} } } })],
+  ['lost chat: nothing is asked', 'nothing shows which account this session is', /: message it /, LOST, () => inApp({ old: { org: { [LOCAL(1)]: {} } } })],
+  ['lost chat: nothing is asked', 'one of the app\'s folders could not be read', /: message it /, LOST, () => unreadableFolder({ mine: { org: { [LOCAL(9)]: {} } }, locked: { org: {} } }, 'locked')],
+  ['lost chat: nothing is asked', 'kept under both accounts', /: message it /, LOST, () => inApp({ mine: { org: { [LOCAL(9)]: {}, [LOCAL(1)]: {} } }, old: { org: { [LOCAL(1)]: {} } } })],
+  ['lost chat: nothing is asked', 'its gate runs on another computer', /Carry it on here from GitHub\?/, LOST, () => says(world({ 501: gate('g1-501', 'G1', away()) }), { deps: app({ mine: { org: { [LOCAL(9)]: {} } } }) })],
+  ['lane number: no hold', 'a file with a device but no number of theirs', /LANES_UNSAID/, /^ready/m, () => lanes({ device: 'desk-one' })],
+  ['lane number: no hold', 'a number with no words of theirs', /refused USAGE/, /Takeover claimed/, () => lanes(null, ['--live-lanes', '3'])],
+  ['lane number: no hold', 'a number past the most allowed', /refused USAGE/, null, () => lanes(null, ['--live-lanes', '12', '--lanes-said', 'twelve'])],
+  ['lane number: no hold', 'their number, and a file that cannot be read', /refused LANES_UNSAVED/, null, () => lanes(null, ['--live-lanes', '3', '--lanes-said', 'three'], '{ not json')],
+  ['cut off: said to be on GitHub', 'whether files had changed was not read', /whether it had changed files at \S+ was not read/, /is on GitHub; what/, () => says(built({ dirty: null }, { heldCommits: [sha('c')] }))],
+  ['cut off: said to be on GitHub', 'its branch is there and its last commit is not', /Cut off: up to 2 commits \(ccccccc\) were only on/, /is on GitHub; what/, () => says(built({ ahead: 2 }, { branches: [branch('toolkit/501', sha('3'))] }))],
+  ['cut off: said to be on GitHub', 'its branch was never pushed', /GitHub holds no branch toolkit\/501; Cut off: /, /going on from branch/, () => says(built({ ahead: null }))],
+  ['cut off: said to be on GitHub', 'nothing was ever saved', /no saved state is on record, so what was cut off is not known/, null, () => says(built())],
+  ['cut off: said to be on GitHub', 'the commit read failed', /whether GitHub holds that was not read/, /is on GitHub; what/, () => says(built({}, { branchesRefused: true }))],
+  ['new id: taken as unused', 'the epoch\'s id was used already', /--assignment g1-501-e2-2 /, null, () => says(world({ 501: doc => { const next = gate('g1-501', 'G1', away())(doc); next.private.gate_history = [{ assignment: 'g1-501-e2', role: 'G1', ended: 'SUPERSEDED' }]; return next; } }))],
+  ['new id: taken as unused', 'an id already at the longest allowed', new RegExp(`--assignment ${LONG.slice(0, 57)}-e2 `), null, () => says(world({ 501: gate(LONG, 'G1', away()) }))],
+  ['new id: taken as unused', 'one a takeover gave before', /--assignment g1-501-e2 /, /-e1-e2/, () => says(world({ 501: gate('g1-501-e1', 'G1', away()) }))],
+  ['new id: taken as unused', 'two jobs whose long ids end up the same', new RegExp(`--assignment ${LONG.slice(0, 57)}-e2 [^]*--assignment ${LONG.slice(0, 55)}-e2-2 `), null, () => { const fx = world({ 501: gate(LONG, 'G1', away()) }); fx.task(501, doc => state.recordGateSession(state.assignGate(doc, { slice: 'reader', assignment: `${LONG.slice(0, 59)}y`, role: 'G1', now: '2026-11-01T00:00:00.000Z' }), { assignment: `${LONG.slice(0, 59)}y`, host: 'claude-code', session: LOCAL(2), computer: { id: AWAY } })); return says(fx); }],
+];
+for (const [place, input, must, mustNot, run] of BREAKS) {
+  test(`break list, ${place}: ${input}`, () => {
+    const text = run();
+    assert.match(text, must);
+    if (mustNot) assert.doesNotMatch(text, mustNot);
+  });
+}

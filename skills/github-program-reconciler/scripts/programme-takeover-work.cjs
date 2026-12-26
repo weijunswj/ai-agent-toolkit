@@ -216,7 +216,8 @@ class HeldBranches {
 // HeldBranches or null with `unread.branches`; `saved` the checkpoint each newest journal holds; `epoch` the one the new
 // controller holds, which its ids carry.
 class LeftWork {
-  #used = new Map();
+  // The ids given out, as <issue>:<id>: two jobs of a task never share one.
+  #given = new Set();
   #at;
   constructor({ docs, repository, pulls, held, saved, times, unread, epoch }) {
     // `naming`: every open pull request that names a task, whoever opened it.
@@ -264,16 +265,12 @@ class LeftWork {
   // An assignment id its task never used, from the old one and the epoch, so the card before the claim and the owed line
   // after it name the same.
   #nextId(gate) {
-    if (!this.#used.has(gate.issue)) {
-      const ids = ({ doc }) => [doc.gate?.assignment?.id, ...[...(doc.gate?.returns || []), ...(doc.private?.gate_history || []), ...(doc.private?.gate_sessions || [])].map(entry => entry?.assignment)];
-      this.#used.set(gate.issue, new Set(state.jobsOf(this.#at.docs.get(gate.issue)).views().flatMap(ids)));
-    }
-    const used = this.#used.get(gate.issue);
+    const jobs = state.jobsOf(this.#at.docs.get(gate.issue));
     const base = gate.assignment.replace(/-e\d+(?:-\d+)?$/, '');
     for (let turn = 1; ; turn += 1) {
       const end = `-e${this.#at.epoch}${turn === 1 ? '' : `-${turn}`}`;
       const id = `${base.slice(0, 60 - end.length)}${end}`;
-      if (!used.has(id)) { used.add(id); return id; }
+      if (jobs.ofAssignment(id) === null && !this.#given.has(`${gate.issue}:${id}`)) { this.#given.add(`${gate.issue}:${id}`); return id; }
     }
   }
 
