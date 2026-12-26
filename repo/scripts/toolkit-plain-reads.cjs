@@ -104,6 +104,15 @@ const GIT_STEPS = new Map([
 // line without its quote marks and backslashes, so a name in pieces is still seen.
 const GIT_RUNS_FROM = /hook|husky|\.git(?!hub|ignore|keep)|git\/?config/i;
 const GIT_RUNS_IN = /^(?:\.git|\.?(?:git)?hooks|\.husky)$/i;
+// A saved file that nothing runs or takes settings from by its name: one with a document's ending. A hook, an
+// editor, a pager or any other program git starts has no ending or a program's, and a settings
+// file a dot in front or an ending of its own (`package.json`).
+const NOTE = /^[^.].*\.(?:md|txt|log|csv|tsv|diff|patch)$/i;
+const OWN_OUTPUT = /^\/dev\/(?:null|stdout|stderr|tty)$/;
+// PowerShell's savers: an option whose value is no place, and one that takes no value.
+const POWERSHELL_FILES = /^(?:set-content|add-content|out-file)$/i;
+const TAKES_VALUE = /^-(?:v(?!erb)|enc|wid|inp|filt|inc|exc|cred|del)/i;
+const TAKES_NONE = /^-(?:fo|no|ap|pass|asb|conf|wha|verb|deb)/i;
 
 // Whether a name may match a wildcard. True for every name where it takes a set (`[ab]`) or more stars than can be
 // matched fast against a long name, and for a name with a character beyond plain ASCII, a line break included,
@@ -172,6 +181,43 @@ function filesRead(command) {
   return operands(rest, tool);
 }
 
+// The files a PowerShell saver writes, from its words: what its path options name, else its first plain word.
+// Any other option counts as a path option, since PowerShell takes each by its first letters. The reader knows no
+// word with a list in it.
+function writtenBy(words) {
+  const asked = [];
+  const plain = [];
+  for (let at = 0; at < words.length; at += 1) {
+    const { text } = words[at];
+    if (!text.startsWith('-')) plain.push(text);
+    else if (!TAKES_NONE.test(text)) {
+      const value = text.includes(':') ? text.slice(text.indexOf(':') + 1) : words[at += 1]?.text ?? '';
+      if (!TAKES_VALUE.test(text)) asked.push(value);
+    }
+  }
+  return asked.length ? asked : plain.slice(0, 1);
+}
+
+// The places a command names: the `files` it saves to and the `folders` it moves to or runs git in; and whether
+// it spells each one out (`known`).
+function placesOf(command) {
+  const [head, ...rest] = wordsOf(command);
+  const name = head?.text ?? '';
+  const folders = /^(?:cd|set-location)$/i.test(name) ? rest : name === 'git' && rest[0]?.text === '-C' ? rest.slice(1, 2) : [];
+  const saves = name === 'tee' || POWERSHELL_FILES.test(name) ? rest : [];
+  return {
+    known: [...command.opened, ...folders, ...saves].every(word => word.known),
+    files: [...command.opened.map(word => word.text), ...(name === 'tee' ? rest.map(word => word.text).filter(text => !/^-./.test(text)) : writtenBy(saves))],
+    folders: folders.map(word => word.text),
+  };
+}
+
+// Whether the line says which place this is. It does not for another user's home, the folder before this one
+// (`cd -`) and a Windows short name (`GIT~1`).
+const named = place => !/^(?:-$|~[^\\/])|~\d/.test(place);
+// Windows drops dots and spaces at the end of a name, and a colon ends a disk's name or starts a stream's.
+const isNote = file => OWN_OUTPUT.test(file) || NOTE.test(file.replace(/[. ]+$/, '').split(/[\\/:]/).pop());
+
 // Whether a git or gh command is a listed step (add, commit, push, a new pull request) with listed options.
 function gitStep(name, words) {
   if (name === 'gh') return words[0]?.text === 'pr' && words[1]?.text === 'create';
@@ -231,7 +277,10 @@ class PlainReads {
   static runsNoText(text, cwd, shell) {
     const readings = readCommands(text, { folder: cwd, shell });
     if (!readings) return false;
-    const gitRuns = GIT_RUNS_FROM.test(text.replace(/["'\\`]/g, '')) || String(cwd).split(/[\\/]/).some(part => GIT_RUNS_IN.test(part));
+    const places = readings.flat().flatMap(placesOf);
+    if (!places.every(({ known, files, folders }) => known && [...files, ...folders].every(named) && files.every(isNote))) return false;
+    // A place spelled in pieces (`.g$'i't/config`) shows its name only once it is read.
+    const gitRuns = [text.replace(/["'\\`]/g, ''), ...places.flatMap(({ files, folders }) => [...files, ...folders])].some(words => GIT_RUNS_FROM.test(words)) || String(cwd).split(/[\\/]/).some(part => GIT_RUNS_IN.test(part));
     return readings.every((commands, index) => {
       const powershell = shell === 'powershell' || (shell !== 'posix' && index === 1);
       return commands.every(command => {
@@ -276,13 +325,14 @@ class PlainReads {
   // Whether a word, in a command run from a folder outside Toolkit's, neither leads into Toolkit's folder nor to
   // one that holds it: by its real path, whole and in each piece that may be a path of its own (after a `=` or an
   // option letter, or inside a script's text). A word that is not
-  // certain may only hold a wildcard in its last name, and then no link it matches may lead there.
+  // certain may only hold a wildcard in its last name, and then no link it matches may lead there. One that holds
+  // a value the reader does not know may lead anywhere.
   #away(word, folder) {
     let { text } = word;
     const matches = word.known || matcher(text.replace(/^.*[\\/=,:]/s, ''));
     if (!word.known) {
       const tail = word.source.slice(Math.max(0, word.source.search(/[*?[]/)));
-      if (!/^[*?[]/.test(text.slice(word.sure)) || !LAST_NAME.test(tail)) return false;
+      if (word.open || !/^[*?[]/.test(text.slice(word.sure)) || !LAST_NAME.test(tail)) return false;
       text = text.slice(0, word.sure);
     }
     return [text, ...PIECES.flatMap(pieces => text.split(pieces)), ...(/^-\w./.test(text) ? [text.slice(2), text.slice(text.search(/[A-Za-z]:[\\/]|[.~\\/]|$/))] : [])].every(piece => {

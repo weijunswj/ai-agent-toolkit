@@ -29,10 +29,10 @@ test('no step ever force-pushes, mirrors, rewrites or pushes a branch but the bo
   }
   assert.ok(!w.calls.some(args => /^(?:rebase|filter-branch|update-ref)$/.test(args[0]) || (args[0] === 'commit' && args.includes('--amend'))));
   // The only reset is the one that unstages what this run staged (a refused save, or files that are not the
-  // move an earlier run began): index only, no ref, no mode flag.
+  // move an earlier run began): index only, its own paths only, no ref, no mode flag.
   const source = fs.readFileSync(path.join(ROOT, 'repo', 'scripts', 'toolkit-store.cjs'), 'utf8');
-  assert.deepEqual([...source.matchAll(/\[\s*'reset'[^\]]*\]/g)].map(match => match[0]), Array(3).fill("['reset', '--quiet']"));
-  assert.ok(w.calls.filter(args => args[0] === 'reset').every(args => args.length === 2 && args[1] === '--quiet'));
+  assert.deepEqual([...source.matchAll(/\[\s*'reset'[^\]]*\]/g)].map(match => match[0]), ["['reset', '--quiet', '--', ...files]", "['reset', '--quiet', '--', source, target]"]);
+  assert.ok(w.calls.filter(args => args[0] === 'reset').every(args => args.length > 3 && args[1] === '--quiet' && args[2] === '--'));
 });
 
 // The store's deletion rule has no exception: save, move and merge-branch never delete a file, and a

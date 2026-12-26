@@ -512,7 +512,8 @@ class ToolkitFolders {
     if (texts.some(item => /\buser-state\b/i.test(item))) return true;
     const away = left && outside && !within(this.#home, folder);
     if (part.words.some(word => (word.open || word.vars) && !(away && this.#exit.staysAway(word.text, folder, budget)))) return true;
-    if (inPlaceCode(part, shell)) return true;
+    const deep = texts.some(recursive);
+    if (inPlaceCode(part, shell) || texts.some(item => this.#exit.wildcardLeads(item, folder, budget, deep))) return true;
     // In Toolkit's own folder quotes, escapes and redirections are unreadable too: they can spell a
     // name the words do not show, or write a file. A backslash is an escape only where the shell makes
     // it one (bash; a shell not named, except on Windows, where Codex runs PowerShell).

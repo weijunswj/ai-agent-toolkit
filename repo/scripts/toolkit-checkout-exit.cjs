@@ -43,6 +43,27 @@ function within(folder, base) {
   return relative === '' || !(relative === '..' || relative.startsWith(`..${path.sep}`) || path.isAbsolute(relative));
 }
 
+// Whether a wildcard, as PowerShell reads one inside quotes too, matches a file name: `*`, `?`, a set (taken to
+// match any character) and a backtick in front of a plain character. A wildcard longer than any name counts as
+// matching.
+function globs(wildcard, name) {
+  if (wildcard.length > 255) return true;
+  let ends = new Set([0]);
+  for (const [token, plain] of wildcard.toLowerCase().matchAll(/`([\s\S])|\*+|\?|\[\]?(?:`[\s\S]|[^\]`])*\]|[\s\S]/g)) {
+    const next = new Set();
+    for (const at of ends) {
+      if (token[0] === '*') for (let to = at; to <= name.length; to += 1) next.add(to);
+      else if (at < name.length && (plain ?? token) === name[at].toLowerCase()) next.add(at + 1);
+      else if (at < name.length && !plain && (token === '?' || token.length > 2)) next.add(at + 1);
+    }
+    ends = next;
+  }
+  return ends.has(name.length);
+}
+const HOLDS_WILDCARD = /[*?[`]/;
+// A network path to a disk of a computer, which can be this one.
+const NETWORK_DISK = /^[\\/]{2}(?:[?.][\\/](?:[A-Za-z]:|UNC[\\/])|[^\\/]+[\\/][A-Za-z]\$)/i;
+
 // The one way out of the checkout. `home` is Toolkit's own folder by its real path; `realOf` is the
 // caller's reader of real paths, so one command reads each path once.
 class CheckoutExit {
@@ -92,6 +113,44 @@ class CheckoutExit {
     if (within(folder, this.#home) || within(this.#home, folder)) return null;
     try { if (!fs.statSync(folder).isDirectory()) return null; fs.accessSync(folder, fs.constants.X_OK); } catch { return null; }
     return { folder, rest };
+  }
+
+  // Whether a wildcard in a word may lead to Toolkit's saved user files. Quotes do not stop PowerShell from
+  // opening one, so a quoted word counts too. Followed folder by folder from `folder`, by the names on the way to those
+  // files, so a search text such as `\s*x` leads nowhere. Each part of a list and the value in `-Name:value` or
+  // `name=value` is a path of its own. `deep` says the command walks into folders, and then a folder that holds Toolkit's counts.
+  wildcardLeads(word, folder, budget, deep) {
+    if (!HOLDS_WILDCARD.test(word)) return false;
+    return [word, ...word.split(/[,=]/)].map(part => part.replace(/^-\w+:/, '').replace(/^[\w.\\]*::/, '')).some(value => HOLDS_WILDCARD.test(value) && this.#wildcardReaches(value, folder, budget, deep));
+  }
+
+  #wildcardReaches(value, folder, budget, deep) {
+    if (NETWORK_DISK.test(value)) return true;
+    const state = path.join(this.#home, 'user-state');
+    // A backtick in front of a dot or a slash changes nothing, and `C:name` is a name in the folder it stands in.
+    const names = value.replace(/`([\\/.])/g, '$1').replace(/^([A-Za-z]:)(?![\\/])/, '$1./').split(/[\\/]/);
+    const first = names.findIndex(name => HOLDS_WILDCARD.test(name));
+    // Every place it may stand in: a folder known by name, and how many folders below it that nobody names.
+    let places = [{ at: this.#realOf(shellPath(folder, first ? `${names.slice(0, first).join('/')}/` : '.')), below: 0 }];
+    for (const name of names.slice(first)) {
+      if (!name || name === '.') continue;
+      const next = new Map();
+      for (const { at, below } of places) {
+        budget.paths -= 1;
+        if (budget.paths < 0) return true;
+        const add = (to, steps) => next.set(`${steps}\0${to}`, { at: to, below: steps });
+        if (name === '..') add(below ? at : path.dirname(at), Math.max(0, below - 1));
+        else if (below) add(at, below + 1);
+        else if (!HOLDS_WILDCARD.test(name)) add(this.#realOf(path.join(at, name)), 0);
+        else {
+          add(at, 1);
+          const onward = within(state, at) ? path.relative(at, state).split(path.sep)[0] : '';
+          if (onward && globs(name, onward)) add(path.join(at, onward), 0);
+        }
+      }
+      places = [...next.values()];
+    }
+    return places.some(({ at, below }) => within(at, state) || (!below && within(state, at) && (deep || within(at, this.#home))));
   }
 
   // Whether a word with a wildcard, a variable or a substitution cannot lead to Toolkit's folder by what it

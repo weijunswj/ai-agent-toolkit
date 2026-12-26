@@ -174,4 +174,16 @@ const stopped = (run, said, label) => { assert.equal(run.code, 1, `${label}: ${J
 // Back to the store as it is now, with nothing of the last row left.
 const fresh = w => { git(w.dir, 'fetch', '--quiet', 'origin'); git(w.dir, 'reset', '--quiet', '--hard', 'origin/main'); git(w.dir, 'clean', '-fdq'); w.calls.length = 0; };
 
-module.exports = { ORIGIN, PLANTED, RAW_ADVICE, plainPush, git, commitIn, pushes, world, merging, ahead, settled, keptSave, backToStore, heldBack, done, stopped, fresh };
+// The other writer's clone at the store's tip, changed by `act` with put(file, text) and mv(from, to), and sent.
+function theirs(w, act) {
+  git(w.other, 'fetch', '--quiet', 'origin');
+  git(w.other, 'checkout', '--quiet', '--force', '-B', 'main', 'origin/main');
+  const folderOf = file => fs.mkdirSync(path.dirname(path.join(w.other, file)), { recursive: true });
+  act({
+    put: (file, text) => { folderOf(file); fs.writeFileSync(path.join(w.other, file), text); },
+    mv: (from, to) => { folderOf(to); git(w.other, 'mv', from, to); },
+  });
+  git(w.other, 'add', '-A'); git(w.other, 'commit', '--quiet', '-m', 'theirs'); git(w.other, 'push', '--quiet', 'origin', 'main');
+}
+
+module.exports = { ORIGIN, PLANTED, RAW_ADVICE, plainPush, git, commitIn, pushes, world, merging, ahead, settled, keptSave, backToStore, heldBack, done, stopped, fresh, theirs };

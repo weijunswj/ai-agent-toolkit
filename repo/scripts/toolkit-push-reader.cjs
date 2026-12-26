@@ -523,7 +523,8 @@ class PushReader {
     this.unlisted = false;
   }
 
-  // One word: { text, known, quoted, string, tilde, variable, setting, sure, source, drive }. `known` says
+  // One word: { text, known, quoted, string, tilde, variable, setting, sure, source, drive, open }. `open` marks
+  // one that holds a value the reader does not know, which is not in `text`. `known` says
   // the shell passes exactly `text`, else `source` is the word as written; `sure` is how much of the start of `text` is certain when it does not. `tilde` marks an
   // unquoted `~` the shell may expand, `variable` a word that is only a variable, and `setting` the name
   // of an unquoted NAME=value. `quoted` says part of it is quoted, `string` that it starts with a quote.
@@ -537,7 +538,7 @@ class PushReader {
     const unsure = () => { if (word.known) word.sure = word.text.length; word.known = false; };
     const quote = (text) => { word.text += text; word.quoted = true; };
     const expanded = (part) => {
-      if (!part.known) unsure();
+      if (!part.known) { unsure(); word.open = true; }
       word.text += part.text;
     };
     for (;;) {
