@@ -51,7 +51,7 @@ test('a read that ran out of time is said as that, never as a fault of the files
   let asked = 0;
   late('the commits still to send', args => args[0] === 'rev-list' && args.includes('--left-right') && (asked += 1) === 2, save('archives/b.md'));
   assert.equal(done(w.act(save('archives/b.md')), 'the kept commit').resumed, 1);
-  late('the files already stored', args => args[0] === 'ls-files' && args.includes('-v') && w.calls.some(call => call[0] === 'add'), (w.calls.length = 0, save('archives/b.md')));
+  late('the last look at the files', args => args[0] === 'hash-object', save('archives/b.md'));
   assert.equal(done(w.act(save('archives/b.md')), 'already stored').already_stored, true);
 });
 

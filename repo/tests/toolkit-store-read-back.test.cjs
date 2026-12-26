@@ -18,9 +18,9 @@ test('BREAKS: a change the store took is never reported as not made when only th
   const noCompare = { readGitHub: apiPath => { if (apiPath.includes('/compare/')) throw new Error('offline'); return w.github; } };
   const sent = what => new RegExp(`^commit [0-9a-f]{7} was sent and the store took it; only the check afterwards did not finish: ${what}\\.$`);
   const rows = [
-    ['the fetch ran out of time', afterPush('fetch', late), {}, sent('the store could not be fetched')],
-    ['the branch list failed', afterPush('ls-remote', offline), {}, sent('the store branches could not be listed')],
-    ['GitHub\'s compare failed', null, noCompare, sent('GitHub could not compare the store commits')],
+    ['the fetch ran out of time', afterPush('fetch', late), {}, sent('git fetch ran out of time \\(a slow network or a busy computer\\), so this step was not finished')],
+    ['the branch list failed', afterPush('ls-remote', offline), {}, sent('the store branches could not be listed: Git said: fatal: unable to access \'<address> Could not resolve host: github\\.com')],
+    ['GitHub\'s compare failed', null, noCompare, sent('the store commits could not be compared on GitHub: gh gave no answer')],
   ];
   rows.forEach(([label, onCall, extra, said], index) => {
     const file = `archives/l${index}.md`;
@@ -43,11 +43,11 @@ test('BREAKS: a change the store took is never reported as not made when only th
   let compares = 0;
   const secondCompare = { readGitHub: apiPath => { if (apiPath.includes('/compare/') && (compares += 1) > 1) throw new Error('offline'); return w.deps.readGitHub(apiPath); } };
   w.hooks.onCall = null;
-  stopped(w.act(branch('one'), secondCompare), /^one is deleted from the store; only the check afterwards did not finish: GitHub could not compare the store commits\.$/, 'compare');
+  stopped(w.act(branch('one'), secondCompare), /^one is deleted from the store; only the check afterwards did not finish: the store commits could not be compared on GitHub: gh gave no answer\.$/, 'compare');
   gone('one');
   const two = branch('two');
   w.hooks.onCall = afterPush('ls-remote', offline);
-  stopped(w.act(two), /^the delete of two was sent; only the check afterwards did not finish: the store branches could not be listed, so whether it is gone is not known\.$/, 'list');
+  stopped(w.act(two), /^the delete of two was sent, and whether it is gone is not known; only the check afterwards did not finish: the store branches could not be listed: Git said: fatal: unable to access '<address> Could not resolve host: github\.com\.$/, 'list');
   gone('two');
   // The answer to the delete was lost, and the store had taken it.
   const three = branch('three');

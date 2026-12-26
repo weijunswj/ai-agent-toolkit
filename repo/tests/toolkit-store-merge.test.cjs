@@ -58,7 +58,7 @@ test('BREAKS: a merge beside the checkout that failed names why, and the Git ver
   const failed = /^the store moved and merging it failed; your commits are kept, nothing was pushed: /;
   const rows = [
     ['out of time', { status: null, stdout: '', stderr: '', error: { code: 'ETIMEDOUT' } }, /: Git ran out of time on this computer\.$/, /^run the same store command again; it checks the kept commit again and carries on\.$/],
-    ['a broken object', { status: 128, stdout: '', stderr: `error: something else\nfatal: ${w.dir.replace(/\\/g, '/')}/.git/objects/1a is corrupt\n` }, /: Git said: fatal: <checkout>\/\.git\/objects\/1a is corrupt\.$/, /in a fresh clone of the store/],
+    ['a broken object', { status: 128, stdout: '', stderr: `error: something else\nfatal: ${w.dir.replace(/\\/g, '/')}/.git/objects/1a is corrupt\n` }, /: Git said: error: something else; fatal: <checkout>\/\.git\/objects\/1a is corrupt\.$/, /in a fresh clone of the store/],
     ['Git could not start', { status: null, stdout: '', stderr: '', error: { code: 'ENOMEM' } }, /: Git said: error: Git could not be run \(ENOMEM\)\.$/, /^run the same store command again/],
     ['words about usage that are not Git\'s own usage line', { status: 128, stdout: '', stderr: 'fatal: disk usage: git merge-tree could not write\n' }, /: Git said: fatal: disk usage/, /^run the same store command again/],
   ];
