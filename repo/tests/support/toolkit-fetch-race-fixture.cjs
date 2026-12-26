@@ -28,6 +28,11 @@ function loadWithCommands(script, names, spawnSync, tempRoot) {
   const requireWithCommands = (name) => {
     if (name === 'node:child_process') return { ...childProcess, spawnSync };
     if (name === 'node:os') return { ...require('node:os'), tmpdir: () => tempRoot };
+    // Through pipes: a stand-in gives its output back as text.
+    if (name === './toolkit-run-to-end.cjs') {
+      const { runToEnd } = loadWithCommands('toolkit-run-to-end.cjs', ['runToEnd'], spawnSync, tempRoot);
+      return { ...localRequire(name), runToEnd: (command, args, options) => runToEnd(command, args, options, { files: null }) };
+    }
     return localRequire(name);
   };
   const source = `${fs.readFileSync(filename, 'utf8').replace(/^#![^\n]*\n/, '')}\nmodule.exports = { ${names.join(', ')} };`;

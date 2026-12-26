@@ -22,6 +22,7 @@ const { addSessionRefreshChecks, AntigravitySessionRefresh, copyPortableSkills, 
 const { ClaudePluginRegistry, namedBash } = require('./toolkit-claude-plugin-registry.cjs');
 const { GitBash, MISSING_LINE } = require('./toolkit-git-bash.cjs');
 const { samePath } = require('./toolkit-canonical-path.cjs');
+const { exitWhenWritten, runToEnd } = require('./toolkit-run-to-end.cjs');
 const { accountCopyBehind, claudeAccountPluginFolders, refreshReminder } = require('./toolkit-claude-account-copy.cjs');
 const { whileTreeMoves } = require('./toolkit-update-marker.cjs');
 const { updateNotice } = require('./toolkit-update-notice.cjs');
@@ -381,18 +382,12 @@ function commandProbe(command, commandArgs) {
   }
 }
 
-// Above spawnSync's 1 MiB output default, which `git show` of the CHANGELOG passes (the update
-// notice then left out what changed).
-const COMMAND_OUTPUT_LIMIT = 1 << 28;
-
 function runCommand(command, commandArgs, options = {}) {
   try {
-    const result = spawnSync(command, commandArgs, {
+    const result = runToEnd(command, commandArgs, {
       cwd: options.cwd,
-      encoding: 'utf8',
-      maxBuffer: COMMAND_OUTPUT_LIMIT,
+      readOnly: options.readOnly,
       timeout: options.timeout || 30000,
-      windowsHide: true,
       env: { ...process.env, ...(options.env || {}) }
     });
     return {
@@ -454,7 +449,7 @@ function fetchWithCredentialFallback(repoPath, branch, fetchRef) {
 
 // git comes from PATH by full path: Windows would otherwise run a git.exe in the working folder.
 function gitCommand(repoPath, args, options = {}) {
-  return runCommand(resolvePathExecutable('git'), args, { cwd: repoPath, timeout: options.timeout || 30000 });
+  return runCommand(resolvePathExecutable('git'), args, { cwd: repoPath, timeout: options.timeout || 30000, readOnly: options.readOnly });
 }
 
 // A git step of the update stopped at its limit ran out of time, as on a busy computer or a slow connection: the
@@ -1032,7 +1027,7 @@ function hasGitMetadata(sourceRoot) {
 
 function isTrustedGitWorktree(sourceRoot) {
   if (hasGitMetadata(sourceRoot)) return true;
-  const result = gitCommand(sourceRoot, ['rev-parse', '--is-inside-work-tree'], { timeout: 5000 });
+  const result = gitCommand(sourceRoot, ['rev-parse', '--is-inside-work-tree'], { timeout: 5000, readOnly: true });
   return result.ok && result.stdout.trim() === 'true';
 }
 
@@ -3405,15 +3400,16 @@ if (require.main === module) {
   try {
     const result = run();
     if (process.argv.includes('--hook')) clearHookSkips(process.argv.slice(2));
-    process.exit(result.status || 0);
+    exitWhenWritten(result.status || 0);
   } catch (error) {
     const reconciliationRequested = process.argv.some((arg) => arg === '--reconcile-staging' || arg.startsWith('--reconcile-staging='));
     if (process.argv.includes('--hook') && !reconciliationRequested) {
       console.log(hookSkipLine(error.message, recordHookSkip(process.argv.slice(2))));
-      process.exit(0);
+      exitWhenWritten(0);
+    } else {
+      console.error(`FAIL: ${sanitizeOutputMessage(error.message)}`);
+      exitWhenWritten(1);
     }
-    console.error(`FAIL: ${sanitizeOutputMessage(error.message)}`);
-    process.exit(1);
   }
 }
 

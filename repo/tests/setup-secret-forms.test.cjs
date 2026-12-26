@@ -4,7 +4,7 @@
 // The rows are a break list: per place where the hiding code stops, skips or lets something through, inputs that meet
 // its condition and must still be hidden. place: that rule. main: what the code before it did with the same text,
 // 'shown' (a part of the value stayed), 'too much' (it also hid what is no secret), 'less' (the value alone, without the
-// address round it), or 'right'.
+// address round it), 'no quote' (without the quote that closes it), or 'right'.
 
 const test = require('node:test');
 const assert = require('node:assert/strict');
@@ -304,6 +304,25 @@ const FORMS = {
     ['run:/password="a@b hunter2" and "x@c"', 'run:/<hidden> and "x@c"', 'less'],
     [raw`run:\token='a"@b hunter2' "x"`, raw`run:\<hidden> "x"`, 'less'],
     ['"run:/me:a"password="x@b hunter2"', '"run:/<hidden>', 'less'],
+  ],
+  'the quote that closes an address with an "@" in its token': [
+    [raw`node x --repo-root "C:\a\https:\example.test?access_token=hunter2@swordfish" --yes`, raw`node x --repo-root "C:\a\https:\<hidden>" --yes`, 'no quote'],
+    ["cp 'https:/example.test?token=hunter2@swordfish' 'a b'", "cp 'https:/<hidden>' 'a b'", 'no quote'],
+    ['{"a":"https:/example.test?token=hunter2@swordfish"}', '{"a":"https:/<hidden>"}', 'no quote'],
+    ['"https:/example.test?token=a@hunter2" "https:/example.test?token=b@swordfish", x', '"https:/<hidden>" "https:/<hidden>", x', 'no quote'],
+    ['<https:/example.test?token=hunter2@swordfish> x', '<https:/<hidden>> x', 'no quote'],
+    // One that closes nothing, or that the password goes on after, tells of the value: it goes too.
+    ['https:/example.test?token="hunter2@swordfish"', 'https:/<hidden>', 'right'],
+    ['"https:/example.test?token="hunter2@swordfish" x', '"https:/<hidden> x', 'right'],
+    ['"https:/example.test?token=a@hunter2"swordfish"', '"https:/<hidden>"', 'no quote'],
+    // Behind the quote that is shown, the next secret goes as before.
+    ['"https:/example.test?token=a@hunter2" --password "swordfish x"', '"https:/<hidden>" --password <hidden>', 'no quote'],
+    [`node -e "x('https:/example.test?token=a@hunter2')" password=swordfish`, `node -e "x('https:/<hidden>')" password=<hidden>`, 'no quote'],
+    ['"https:/example.test?token=a@hunter2""swordfish" x', '"https:/<hidden>" x', 'no quote'],
+    [`"https:/example.test?token=a@hunter2'swordfish" x`, '"https:/<hidden>" x', 'no quote'],
+    // The readers behind this one do not see the quote: they would pair the others another way and show the last word.
+    [raw`-apikey "un:\_key=@" hunter2`, '-apikey <hidden>', 'right'],
+    [raw`"Token\\\":\\\"is:/token=@" hunter2`, raw`"Token\\\":<hidden>`, 'right'],
   ],
   'digits that start a password with a "/" in it': [
     ['https://me:80hunter2/x@example.test/y', 'https://<hidden>@example.test/y', 'right'],

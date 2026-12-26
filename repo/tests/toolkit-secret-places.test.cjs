@@ -198,6 +198,10 @@ for (const folder of ['https://example.test?access_token=hunter2@swordfish', 'ht
   const plan = node(script('setup-toolkit.cjs'), ['--plan', '--host', 'codex', '--codex-cli', path.join(root, 'none'), '--repo-root', folder], isolatedHomeEnv(root, NO_APP));
   assert.equal(plan.status, 0, plan.said);
   assert.match(plan.said, /<hidden>/);
+  // Each command it prints can be run: every quote in it closes.
+  const commands = plan.said.split(/\r?\n/).filter((line) => /^ {2}(?:node|git) /.test(line));
+  assert.ok(commands.some((line) => line.includes('<hidden>')), plan.said);
+  assert.deepEqual(commands.filter((line) => line.replaceAll('\\"', '').split('"').length % 2 === 0), []);
   assert.doesNotMatch(refused.stdout + refused.stderr + audit.stdout + audit.stderr + plan.said, SECRET);
 });
 
