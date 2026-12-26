@@ -242,9 +242,9 @@ const PLACES = {
   ],
   "what env splits is read alone too, and what stands behind it": [
     ['rrrr pppp', 'rrrr rrrr', "echo 'X' | env -S \"bash -s\" -x /dev/fd/0 -c :"],
-    ['pppp rrrr', 'pppp pppp', "setsid env -S \"grep a\" X"],
+    ['pppp rrrr', 'pppp rrrr', "setsid env -S \"grep a\" X"],
     ['pppp rrrr', 'pppp rrrr', "find . -exec env -i -S 'echo' X"],
-    ['pppp rrrr', 'pppp pppp', "setsid env --split-string=\"gh issue\" a X"],
+    ['pppp rrrr', 'pppp rrrr', "setsid env --split-string=\"gh issue\" a X"],
     ['rrrr pppp', 'rrrr rrrr', "echo 'X' | env -S sh -S sh"],
   ],
   "a redirection in front is one behind only before a program": [

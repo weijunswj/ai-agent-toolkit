@@ -4,7 +4,7 @@
 // refuses one whose text holds the letters merge. The hold hands in how it reads a command (HostLaunches); the text
 // is only ever read, never run. What it does not read is in the hold's Not covered list.
 
-const { CMD_RUNS, RUNNERS, lastPart, spellingReadings, textsRun, valueFollows } = require('./toolkit-shell-call.cjs');
+const { CMD_RUNS, RUNNERS, commandWord, lastPart, runsProgram, spellingReadings, textsRun, valueFollows } = require('./toolkit-shell-call.cjs');
 
 // A coding-agent host program: a word whose last path part is exactly claude, claude-code or codex,
 // with an optional @<version> and .exe, .cmd or .ps1 (C:/tools/codex.cmd, @openai/codex,
@@ -153,6 +153,13 @@ class HostLaunches {
       if ((commands === null || read.cut.has(one)) && this.spelledOut(one).some(reading => HOST_NAMED.test(reading))) return true;
     }
     return false;
+  }
+
+  // Whether a script the text prints into a shell (`echo '...' | rbash`) holds a git push, or could not be read. The hold refuses it as one
+  // through a shell the text names.
+  printsPush(text, shell, read = this.reader(shell), waits = false) {
+    const pushes = words => { const at = words.findIndex(word => !ASSIGNS.test(word)); return runsProgram(words[at], 'git') && words.slice(at + 1).some(word => commandWord(word) === 'push'); };
+    return [...textsRun([text], shell, read, { waits })].some(({ outer, commands }) => outer.length > 0 && (commands === null || commands.some(command => !command.unreadableGh && pushes(this.segmentOf(command)))));
   }
 }
 

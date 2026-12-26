@@ -209,8 +209,9 @@ test('a commit signed by an agent, in those forms, is refused', t => {
 });
 // A gh write behind a program the closing check does not read stays refused, though a shell behind it is now read.
 test('a close behind such a program is asked about nowhere, and one in a form that is read is', () => {
-  for (const form of ['setsid X', 'stdbuf -oL X', 'ionice -c 2 X', 'busybox X', 'wsl X', "wsl sh -c 'X'"]) assert.equal(closes(form.replaceAll('X', CLOSE), GUARDS[1]), 'rrrr', form);
+  for (const form of ['setsid X', 'stdbuf -oL X', 'ionice -c 2 X', 'busybox X', 'wsl X', "wsl sh -c 'X'", 'setsid grep a X', 'busybox echo a X', 'stdbuf -oL cat a X', 'setsid env -S "grep a" X', 'setsid env -S "gh issue" a X']) assert.equal(closes(form.replaceAll('X', CLOSE), GUARDS[1]), 'rrrr', form);
   for (const form of ["watch 'X'", 'watch X', "env -S 'echo X' | sh", ">f sh -c 'X'"]) assert.equal(closes(form.replaceAll('X', CLOSE), GUARDS[1]), 'pppp', form);
+  for (const form of ['grep a X', 'env -S "grep a" X', "setsid grep 'X' a.md", 'setsid gh issue view 1']) assert.equal(closes(form.replaceAll('X', CLOSE)), 'pppp', form);
 });
 
 // Each check by its own hook, started as the host starts it. Before the change only the push check's refused a push that watch runs.

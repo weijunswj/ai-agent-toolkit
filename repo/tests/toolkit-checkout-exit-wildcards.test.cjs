@@ -66,16 +66,18 @@ test('from the managed checkout, a wildcard in quotes that may open a saved user
 ]));
 
 // A folder with no wildcard gets the answer its spaced form gets, in a list and right behind `-Path:`.
+const BACK = process.platform === 'win32' ? 'x' : '.';
 const PLAIN_FOLDERS = [
   ['xx', 'Get-ChildItem -Path ../..'], ['..', 'Get-ChildItem -Path ../repo'],
   ['.x', 'Get-ChildItem README.md,../..'], ['..', 'Get-ChildItem README.md,../repo'],
-  ['.x', "Get-ChildItem 'README.md','..\\..'"], ['..', "Get-ChildItem 'README.md','..\\repo'"],
+  // A backslash parts folders on Windows alone here, so elsewhere these pass, in the spaced form too.
+  [`${BACK}${BACK}`, "Get-ChildItem '..\\..'"], [`.${BACK}`, "Get-ChildItem 'README.md','..\\..'"], ['..', "Get-ChildItem 'README.md','..\\repo'"],
   ['.x', 'Get-ChildItem -Path:../..'], ['..', 'Get-ChildItem -Path:../repo'],
-  ['.x', "Get-ChildItem -LiteralPath:'..\\..\\'"], ['..', "Get-ChildItem -LiteralPath:'..\\..\\env'"],
+  [`.${BACK}`, "Get-ChildItem -LiteralPath:'..\\..\\'"], ['..', "Get-ChildItem -LiteralPath:'..\\..\\env'"],
   ['.x', 'Get-ChildItem -Path:repo,../..'], ['..', 'Get-ChildItem -Path:repo,../repo'],
   ['.x', 'Get-ChildItem repo,{home}'], ['..', 'Get-ChildItem repo,{work}'],
   ['.x', 'Get-ChildItem -Path:{home}/.ai-agent-toolkit'], ['..', 'Get-ChildItem -Path:{work}'],
-  ['.x', 'Get-ChildItem -Path:FileSystem::../..'], ['.x', 'Get-ChildItem repo,~'],
+  ['.x', 'Get-ChildItem -Path:FileSystem::../..'], ['.x', 'Get-ChildItem repo,{home}/.ai-agent-toolkit'],
   ['.x', 'git status; Get-ChildItem repo,../..'], ['.x', 'Get-ChildItem repo,repo; Copy-Item -Path:../.. {work}'],
   ['..', "Select-String -Pattern:'a,b' README.md"], ['..', 'node x.cjs --only=a,b'],
 ];
