@@ -106,13 +106,16 @@ const GIT_RUNS_FROM = /hook|husky|\.git(?!hub|ignore|keep)|git\/?config/i;
 const GIT_RUNS_IN = /^(?:\.git|\.?(?:git)?hooks|\.husky)$/i;
 // A saved file that nothing runs or takes settings from by its name: one with a document's ending. A hook, an
 // editor, a pager or any other program git starts has no ending or a program's, and a settings
-// file a dot in front or an ending of its own (`package.json`).
-const NOTE = /^[^.].*\.(?:md|txt|log|csv|tsv|diff|patch)$/i;
+// file a dot in front or an ending of its own (`package.json`). cmake runs commands from its own text file.
+const NOTE = /^(?!cmakelists\.txt$)[^.].*\.(?:md|txt|log|csv|tsv|diff|patch)$/i;
 const OWN_OUTPUT = /^\/dev\/(?:null|stdout|stderr|tty)$/;
-// PowerShell's savers: an option whose value is no place, and one that takes no value.
+// PowerShell's savers: an option that names the file, one whose value is no place, and one that takes no value. A `-v` is Value to
+// the two that have one, and Verbose to Out-File.
 const POWERSHELL_FILES = /^(?:set-content|add-content|out-file)$/i;
-const TAKES_VALUE = /^-(?:v(?!erb)|enc|wid|inp|filt|inc|exc|cred|del)/i;
-const TAKES_NONE = /^-(?:fo|no|ap|pass|asb|conf|wha|verb|deb)/i;
+const NAMES_FILE = /^-(?:pat|ps|l|fil(?!t))/i;
+const TAKES_VALUE = /^-(?:v(?!e)|enc|wid|inp|filt|inc|exc|cred|del)/i;
+const TAKES_NONE = /^-(?:fo|no|ap|pass|asb|conf|wha|ve|deb)/i;
+const takesNone = (saver, option) => TAKES_NONE.test(option) || (/^out-file$/i.test(saver) && /^-v/i.test(option));
 
 // Whether a name may match a wildcard. True for every name where it takes a set (`[ab]`) or more stars than can be
 // matched fast against a long name, and for a name with a character beyond plain ASCII, a line break included,
@@ -181,21 +184,22 @@ function filesRead(command) {
   return operands(rest, tool);
 }
 
-// The files a PowerShell saver writes, from its words: what its path options name, else its first plain word.
-// Any other option counts as a path option, since PowerShell takes each by its first letters. The reader knows no
-// word with a list in it.
-function writtenBy(words) {
+// The files a PowerShell saver writes, from its words: what its path options name, else its first plain word and
+// the value of any option not listed, since PowerShell takes each by its first letters and that word may be the file.
+// The reader knows no word with a list in it.
+function writtenBy(saver, words) {
   const asked = [];
   const plain = [];
+  let said = false;
   for (let at = 0; at < words.length; at += 1) {
     const { text } = words[at];
     if (!text.startsWith('-')) plain.push(text);
-    else if (!TAKES_NONE.test(text)) {
+    else if (!takesNone(saver, text)) {
       const value = text.includes(':') ? text.slice(text.indexOf(':') + 1) : words[at += 1]?.text ?? '';
-      if (!TAKES_VALUE.test(text)) asked.push(value);
+      if (!TAKES_VALUE.test(text)) { asked.push(value); said ||= NAMES_FILE.test(text); }
     }
   }
-  return asked.length ? asked : plain.slice(0, 1);
+  return said ? asked : [...asked, ...plain.slice(0, 1)];
 }
 
 // The places a command names: the `files` it saves to and the `folders` it moves to or runs git in; and whether
@@ -204,10 +208,12 @@ function placesOf(command) {
   const [head, ...rest] = wordsOf(command);
   const name = head?.text ?? '';
   const folders = /^(?:cd|set-location)$/i.test(name) ? rest : name === 'git' && rest[0]?.text === '-C' ? rest.slice(1, 2) : [];
-  const saves = name === 'tee' || POWERSHELL_FILES.test(name) ? rest : [];
+  const saver = POWERSHELL_FILES.test(name);
+  const saved = name === 'tee' ? rest.map(word => word.text).filter(text => !/^-./.test(text)) : saver ? writtenBy(name, rest) : [];
   return {
-    known: [...command.opened, ...folders, ...saves].every(word => word.known),
-    files: [...command.opened.map(word => word.text), ...(name === 'tee' ? rest.map(word => word.text).filter(text => !/^-./.test(text)) : writtenBy(saves))],
+    // A saver that names no file here names one in a way that is not read.
+    known: [...command.opened, ...folders, ...(name === 'tee' || saver ? rest : [])].every(word => word.known) && !(saver && !saved.length),
+    files: [...command.opened.map(word => word.text), ...saved],
     folders: folders.map(word => word.text),
   };
 }

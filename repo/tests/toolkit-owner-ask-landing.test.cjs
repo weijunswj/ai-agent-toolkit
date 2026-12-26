@@ -12,6 +12,7 @@ const test = require('node:test');
 const { scene, commit, merge, at, clean, PLAIN } = require('./support/train-owner-scene.cjs');
 const { LOGIN } = require('./support/own-account-github.cjs');
 const { READERS } = require('./support/owner-ask-readers.cjs');
+const { loadRegistry, pinFor } = require('../scripts/toolkit-gate-route.cjs');
 
 test.after(clean);
 
@@ -20,8 +21,9 @@ const MARKED = /marks it "Always ask: Who can sign in"/;
 const UNREVIEWED = /no review stands at its head|no review verdict comment for its head/;
 const FAILED = /its newest verdict for [0-9a-f]{12} is FAIL/;
 // The route stamps find asks of RISKY work.
-const BODY = `${PLAIN}Route: host-verified opus-5.6/high pin=owner-claude/BUILDER\n`;
-const reviewed = (s, edit = body => body, head = s.head) => { const verdict = s.verdict(50, 'NORMAL', head); return { ...verdict, body: edit(verdict.body.replace('Route: x', 'Route: host-verified opus-5.6/xhigh pin=owner-claude/opus')) }; };
+const stamp = member => { const { model, effort } = pinFor(loadRegistry(), 'owner-claude', member); return `Route: host-verified ${model}/${effort} pin=owner-claude/${member}`; };
+const BODY = `${PLAIN}${stamp('BUILDER')}\n`;
+const reviewed = (s, edit = body => body, head = s.head) => { const verdict = s.verdict(50, 'NORMAL', head); return { ...verdict, body: edit(verdict.body.replace('Route: x', stamp('opus'))) }; };
 const failed = body => body.replace('PASS', 'FAIL');
 
 // Each kind: its readers, and #50 at a head with a commit of its own of `files`.

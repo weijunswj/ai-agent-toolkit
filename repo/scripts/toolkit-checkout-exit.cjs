@@ -43,6 +43,9 @@ function within(folder, base) {
   return relative === '' || !(relative === '..' || relative.startsWith(`..${path.sep}`) || path.isAbsolute(relative));
 }
 
+// The paths a word may hold as PowerShell reads it: the word, each part of a list, and the value in `-Name:value` or `name=value`.
+const pathsIn = word => [word, ...word.split(/[,=]/)].map(part => part.replace(/^-\w+:/, '').replace(/^[\w.\\]*::/, ''));
+
 // Whether a wildcard, as PowerShell reads one inside quotes too, matches a file name: `*`, `?`, a set (taken to
 // match any character) and a backtick in front of a plain character. A wildcard longer than any name counts as
 // matching.
@@ -117,11 +120,10 @@ class CheckoutExit {
 
   // Whether a wildcard in a word may lead to Toolkit's saved user files. Quotes do not stop PowerShell from
   // opening one, so a quoted word counts too. Followed folder by folder from `folder`, by the names on the way to those
-  // files, so a search text such as `\s*x` leads nowhere. Each part of a list and the value in `-Name:value` or
-  // `name=value` is a path of its own. `deep` says the command walks into folders, and then a folder that holds Toolkit's counts.
+  // files, so a search text such as `\s*x` leads nowhere. `deep` says the command walks into folders, and then a folder that holds Toolkit's counts.
   wildcardLeads(word, folder, budget, deep) {
     if (!HOLDS_WILDCARD.test(word)) return false;
-    return [word, ...word.split(/[,=]/)].map(part => part.replace(/^-\w+:/, '').replace(/^[\w.\\]*::/, '')).some(value => HOLDS_WILDCARD.test(value) && this.#wildcardReaches(value, folder, budget, deep));
+    return pathsIn(word).some(value => HOLDS_WILDCARD.test(value) && this.#wildcardReaches(value, folder, budget, deep));
   }
 
   #wildcardReaches(value, folder, budget, deep) {
@@ -172,4 +174,4 @@ class CheckoutExit {
   }
 }
 
-module.exports = { CLIMBS, CheckoutExit, realFolder, within };
+module.exports = { CLIMBS, CheckoutExit, pathsIn, realFolder, within };

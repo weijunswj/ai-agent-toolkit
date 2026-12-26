@@ -856,6 +856,21 @@ git commit -q -m x`, 'b', ''],
   ['powershell', `Write-Output ${PUSH}; Set-Content notes.md x; git commit -m x`, '', ''],
   ['powershell', `Write-Output ${PUSH}; Set-Content -Path notes.md -Value x; git commit -m x`, '', ''],
   ['powershell', `Write-Output ${PUSH}; Set-Content -Value x notes.md; git commit -m x`, '', ''],
+  // A short option that takes no value leaves the word behind it as the file, and an option not listed hides no plain word. Each has its twin.
+  ...['-v nano', '-ve nano', '-Verb nano', '-vb nano', '-d nano', '-a nano', '-en utf8 nano', '-w 80 nano']
+    .map(name => ['powershell', `Write-Output ${PUSH} | Out-File ${name}; git commit -m x`, name.startsWith('-v') && !/^-Verb/.test(name) ? '' : 'b', 'b']),
+  ...['-v notes.md', '-ve notes.md', '-Verbose notes.md', '-a notes.md'].map(name => ['powershell', `Write-Output ${PUSH} | Out-File ${name}; git commit -m x`, '', '']),
+  ['powershell', `Write-Output ${PUSH}; Set-Content nano -v x; git commit -m x`, 'b', 'b'],
+  ['powershell', `Write-Output ${PUSH}; Set-Content notes.md -v x; git commit -m x`, '', ''],
+  ['powershell', `Write-Output ${PUSH}; Set-Content -v x nano; git commit -m x`, 'b', 'b'],
+  ['powershell', `Write-Output ${PUSH} | Set-Content -ve nano; git commit -m x`, '', 'b'],
+  ['powershell', `Write-Output ${PUSH} | Set-Content -s a.md nano; git commit -m x`, '', 'b'],
+  ['powershell', `Write-Output ${PUSH} | Out-File -v; git commit -m x`, '', 'b'],
+  // cmake runs commands from its own text file, whatever folder it stands in; a note with the word in its name is a note.
+  ...['CMakeLists.txt', 'sub/CMakeLists.txt', 'cmakelists.TXT'].map(name => ['posix', saved(name, 'git commit -m x'), '', 'b']),
+  ['powershell', `Write-Output ${PUSH} > CMakeLists.txt; git commit -m x`, '', 'b'],
+  ['powershell', `Write-Output ${PUSH} | Out-File -v CMakeLists.txt; git commit -m x`, '', 'b'],
+  ...['CMakeLists.md', 'my-CMakeLists.txt', 'CMakeLists-notes.txt'].map(name => ['posix', saved(name, 'git commit -m x'), '', '']),
 ];
 
 // The other rows stand on one disk, where a path that lost its disk still leads to the right folder.

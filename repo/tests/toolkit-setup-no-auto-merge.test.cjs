@@ -199,8 +199,8 @@ test('no script, skill or plugin hook runs a pull request merge', () => {
         const receipts = fs.readFileSync(path.join(root, 'repo', 'scripts', 'toolkit-copies-receipt.cjs'), 'utf8');
         assert.deepEqual([...new Set([...receipts.matchAll(/\brequire\s*\(([^)]*)\)/g)].map((match) => match[1].trim()))].sort(), ["'./toolkit-user-state.cjs'", "'node:fs'", "'node:path'"]);
         assert.doesNotMatch(receipts, /\bimport\s*\(|child_process|(?<![.\w])(?:spawn|exec|execFile|fork)(?:Sync)?\s*\(|\bfetch\s*\(|node:https?\b|node:net\b|\.request\(/);
-        // The shell-call reader it loads, and the scans of a command's layout and of what it prints into a shell that one loads, only read their input.
-        for (const [file, loads] of [['toolkit-shell-call.cjs', ["'node:os'", "'node:path'", "'./toolkit-shell-layout.cjs'", "'./toolkit-shell-piped.cjs'"]], ['toolkit-shell-layout.cjs', []], ['toolkit-shell-piped.cjs', ["'./toolkit-shell-layout.cjs'"]]]) {
+        // The shell-call reader it loads, and the scans of a command's layout of what it prints into a shell and of the programs in front of it that one loads, only read their input.
+        for (const [file, loads] of [['toolkit-shell-call.cjs', ["'node:os'", "'node:path'", "'./toolkit-shell-layout.cjs'", "'./toolkit-shell-piped.cjs'", "'./toolkit-shell-wrappers.cjs'"]], ['toolkit-shell-layout.cjs', []], ['toolkit-shell-piped.cjs', ["'node:path'", "'./toolkit-shell-layout.cjs'"]], ['toolkit-shell-wrappers.cjs', ["'node:path'", "'./toolkit-shell-layout.cjs'"]]]) {
           const reader = fs.readFileSync(path.join(root, 'repo', 'scripts', file), 'utf8');
           assert.deepEqual([...reader.matchAll(/\brequire\s*\(([^)]*)\)/g)].map((match) => match[1].trim()), loads);
           assert.doesNotMatch(reader, /\bimport\s*\(|child_process|(?<![.\w])(?:spawn|exec|execFile|fork)(?:Sync)?\s*\(|\bfetch\s*\(|node:https?\b|node:net\b/);
