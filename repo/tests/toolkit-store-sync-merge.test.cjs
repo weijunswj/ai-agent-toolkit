@@ -67,7 +67,7 @@ test('BREAKS: sync cancels a half-done merge only when nobody\'s work is in it, 
     stopped(run, new RegExp(`^the half-done merge also holds work that is not the merge's own, so it was left as it is: ${file.replaceAll('.', '\\.')}\\.$`), label);
     assert.ok(merging(w), `${label}: the merge is left`);
     assert.equal(read(w, file), text, label);
-    assert.equal(run.result.next, 'copy the files you still need out of the store checkout, cancel the merge there with git merge --abort, then run sync again.', label);
+    assert.equal(run.result.next, 'copy the files you still need out of the store checkout, cancel the merge there with git merge --abort (or git merge --quit when Git refuses that), then run sync again.', label);
   }
   // The step it names, done.
   const aside = path.join(w.base, 'aside.md');
