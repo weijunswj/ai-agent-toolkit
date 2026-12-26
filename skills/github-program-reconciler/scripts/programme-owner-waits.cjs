@@ -13,7 +13,7 @@ const { unlessUnread } = require('./writer-standing.cjs');
 class OwnerWaits {
   #read; #required; #account; #green; #list; #waits;
 
-  // `read` is the boarding read (boardingFacts), `required` the merged binding's checks, 
+  // `read` is the boarding read (boardingFacts), `required` the merged binding's checks,
   // `green(pr)` whether a pull request of it passed them at its head, and `scripts` Toolkit's { eligible, riskTier, trainOwner },
   // each null where it is not beside this skill.
   constructor(read, required, green, scripts, { autoMerge = null, askOwner = undefined, account = null } = {}) {
