@@ -308,8 +308,8 @@ function openPr(root, run, out, { pulls = timingPulls(root), replaced = [] } = {
   const onGitHub = [];
   // Takes away the temporary worktree, whose folder this run made. One with any other last commit stays, and so
   // does one that is locked or holds any other file or edit than this run's own, one that git ignores included,
-  // whatever this computer's git settings hide (status.showUntrackedFiles, core.ignoreStat). So does one whose look
-  // failed, or where git was told to skip a file: an edit there would not show.
+  // whatever this computer's git settings hide (status.showUntrackedFiles, core.ignoreStat, core.fsmonitor). So does one
+  // whose look failed, or where git was told to skip a file: an edit there would not show.
   const removeTree = () => {
     const at = gitCommand(tree, ['rev-parse', 'HEAD']);
     if (!at.ok || !onGitHub.includes(at.stdout.trim())) {
@@ -319,7 +319,7 @@ function openPr(root, run, out, { pulls = timingPulls(root), replaced = [] } = {
     const manifest = path.join(tree, shards.MANIFEST_REL);
     const own = fs.existsSync(manifest) && fs.readFileSync(manifest, 'utf8') === written;
     const looks = [...(own ? [['checkout', '--quiet', 'HEAD', '--', shards.MANIFEST_REL]] : []), ['update-index', '--really-refresh'], ['ls-files', '-v'],
-      ['status', '--porcelain', '--ignored', '--untracked-files=all']].map(args => gitCommand(tree, args));
+      ['status', '--porcelain', '--ignored', '--untracked-files=all']].map(args => gitCommand(tree, ['-c', 'core.fsmonitor=false', ...args]));
     const [marks, others] = looks.slice(-2);
     const failed = looks.filter(look => !look.ok);
     // A look that failed and gave no reason found an edit.

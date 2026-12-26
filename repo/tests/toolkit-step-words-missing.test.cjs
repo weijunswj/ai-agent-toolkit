@@ -361,7 +361,7 @@ const CALLERS = [
 // ---- the steps of the update itself ------------------------------------------------------------------------------
 
 // The update on a real checkout with real git, whose one `step` ends as git ends when nothing it says can be kept:
-// it did its work, and its exit code is 128 (or `given`).
+// it did its work, and its exit code is 128 (or `given`). With `onwards` every later step ends so too.
 function updateWith(f, step, given = {}, prepare = () => {}) {
   const git = (cwd, ...args) => { const run = spawnSync('git', ['-c', 'user.name=t', '-c', 'user.email=t@example.com', ...args], { cwd, encoding: 'utf8' }); assert.equal(run.status, 0, run.stderr); return run.stdout.trim(); };
   const up = path.join(f.root, 'up'), clone = path.join(f.root, 'clone');
@@ -376,7 +376,7 @@ function updateWith(f, step, given = {}, prepare = () => {}) {
   const { validateAndUpdateRepo } = bridge(['validateAndUpdateRepo'], (name, localRequire) => (name !== './toolkit-run-to-end.cjs' ? localRequire(name) : { ...localRequire(name), runToEnd: (command, args, options) => {
     if (args.some((arg) => /\.cjs$/.test(arg))) return { status: 0, stdout: '', stderr: '', wordsMissing: '' }; // the checks of the updated files
     const result = localRequire(name).runToEnd(command, args, options);
-    if (!args.join(' ').startsWith(step.text) || (seen += 1) !== (step.nth || 1)) return result;
+    if (!(step.onwards && seen) && (!args.join(' ').startsWith(step.text) || (seen += 1) !== (step.nth || 1))) return result;
     const { status = 128 } = given;
     return { ...result, status, stdout: '', stderr: '', wordsMissing: `It ended with exit code ${status}, but some or all of what it said may be missing: the disk with the temp folder could not keep it (ENOSPC).`, ...given };
   } }));
@@ -459,6 +459,13 @@ CALLERS.push(...[
   assert.match(text, /- Not listed: the update stopped right after it moved the folder/);
   assert.doesNotMatch(text, /did not move it to a newer one|No repo commit change/);
 }, null]));
+CALLERS.push(['the updater, its report tells of the move by the branch switch', 'the disk stays full from the switch on: the branch is not known', (t, f) => {
+  const { stopped, details, moved, before } = updateWith(f, { text: 'switch', onwards: true }, {}, onSide);
+  assert.ok(stopped && moved, String(stopped));
+  const text = report(f, { status: stopped.repoUpdateStatus, branch: 'main', folder: path.join(f.root, 'clone'), ...details });
+  assert.match(text, new RegExp(`this start moved it there from \`${before}\`, then stopped`));
+  assert.doesNotMatch(text, /did not move it to a newer one|No repo commit change|the same commit/);
+}, null]);
 CALLERS.push(...[
   ['the switch was refused', { text: 'none' }, {}, ({ clone }) => fs.writeFileSync(path.join(clone, '.git', 'index.lock'), ''), false],
   ['the switch was refused, and its answer is lost', { text: 'switch' }, {}, ({ clone }) => fs.writeFileSync(path.join(clone, '.git', 'index.lock'), ''), false],

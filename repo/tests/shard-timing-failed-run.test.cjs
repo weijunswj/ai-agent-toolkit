@@ -157,6 +157,7 @@ const ROWS = [
     ['an edit of a file git was told to skip', null, tree => mark(tree, tracked(tree), 'skip-worktree'), /git was told to skip a file in it/],
     ['an edit of a file git was told to skip and to take as unchanged', null, tree => mark(tree, tracked(tree), 'skip-worktree', 'assume-unchanged'), /git was told to skip a file in it/],
     ['a skipped file as it was, and an edit of another one', null, (tree) => { mark(tree, tracked(tree), 'skip-worktree'); return tracked(tree, 1); }, /it holds more than this run put there/],
+    ['an edit that the file monitor of this computer does not tell of', ['core.fsmonitor', 'printf "token\\0" #'], (tree) => { git(tree, ['status']); return tracked(tree); }, /it holds more than this run put there/],
     ['an edit with core.ignoreStat=true, while another git holds the list of files', ['core.ignoreStat', 'true'], (tree) => { fs.writeFileSync(path.join(gitDir(tree), 'index.lock'), ''); return tracked(tree); }, /Unable to create .*index\.lock/],
     ['an edit of a file git takes as unchanged, while another git holds the list of files', null, (tree) => { mark(tree, tracked(tree), 'assume-unchanged'); fs.writeFileSync(path.join(gitDir(tree), 'index.lock'), ''); return tracked(tree); }, /Unable to create .*index\.lock/],
   ].map(([input, setting, file, why]) => ['what somebody else put there stays, hidden from the look', input, {
@@ -202,7 +203,7 @@ const ROWS = [
     on: ({ newTree }) => first('pr create', () => git(repository().repo, ['worktree', 'lock', newTree()])),
   }, (one) => {
     assert.deepEqual([one.codes, one.open, one.branches, one.left.length], ['0,0', 'RUN', [], 1], one.said);
-    assert.match(one.said, /Opened [\s\S]*Warning: could not remove the temporary worktree \S+; it may remain/);
+    assert.match(one.said, /Opened [\s\S]*Warning: could not remove the temporary worktree \S+; it may remain[^\n]*locked working tree/);
   }],
   ['a clean-up that did not happen is said', 'the worktree is locked, and the run fails: its own reason still shows', {
     fail: once('pr list', 2), on: ({ newTree }) => first('run download', () => git(repository().repo, ['worktree', 'lock', newTree()])),

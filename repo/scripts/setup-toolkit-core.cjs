@@ -3382,7 +3382,7 @@ function fastForwardLocalClone(args, startFolder = process.env[SETUP_START_FOLDE
 function localCloneSummary(result) {
   if (!result) return '';
   if (result.status === 'fast-forwarded') return `fast-forwarded to ${result.commit.slice(0, 7)}`;
-  if (result.status === 'current') return 'already current';
+  if (result.status === 'current') return 'current';
   return `not updated: ${result.reason}`;
 }
 
