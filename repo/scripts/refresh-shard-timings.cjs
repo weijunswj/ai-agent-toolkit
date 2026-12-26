@@ -175,17 +175,25 @@ function manifestText(manifest) {
 function command(program, args, options = {}) {
   const result = spawnSync(program, args, { encoding: 'utf8', windowsHide: true, ...options });
   if (result.error) throw new Error(`${program} could not start: ${result.error.message}`);
-  if (result.status !== 0) throw new Error(`${program} ${args[0]} failed: ${(result.stderr || result.stdout || '').trim().split('\n').slice(-3).join(' ')}`);
+  if (result.status !== 0) {
+    // A hint or a warning is no reason: it is told only when nothing else was said.
+    const told = [result.stderr, result.stdout].map(said => (said || '').split('\n').map(line => line.trim()).filter(line => line && !/^(?:remote: )?(?:hint|warning):/i.test(line)));
+    const lines = told.find(some => some.length) || [(result.stderr || '').trim()];
+    throw new Error(`${program} ${args[0]} failed: ${lines.slice(-3).join(' ')}`);
+  }
   return result.stdout;
 }
 
-// Cleanup must preserve the primary result even when Git cannot start or delete the ref.
+const NO_REASON = 'git gave no reason';
+
+// Cleanup must preserve the primary result even when Git cannot start or delete the ref. Its reason is the line Git marks
+// as the error: other lines, as a warning, tell of something else.
 function gitCommand(root, args) {
   try {
-    const result = spawnSync('git', args, { cwd: root, encoding: 'utf8', windowsHide: true });
-    return { ok: !result.error && result.status === 0, stdout: result.stdout || '' };
-  } catch {
-    return { ok: false, stdout: '' };
+    const result = spawnSync('git', args, { cwd: root, encoding: 'utf8', windowsHide: true, maxBuffer: 256 * 1024 * 1024 });
+    return { ok: !result.error && result.status === 0, stdout: result.stdout || '', said: result.error?.message || /^(?:error|fatal): .*/m.exec(result.stderr)?.[0] };
+  } catch (error) {
+    return { ok: false, stdout: '', said: error.message };
   }
 }
 
@@ -305,7 +313,8 @@ function openPr(root, run, out, { pulls = timingPulls(root), replaced = [] } = {
   const onGitHub = [];
   // Takes away the temporary worktree, whose folder this run made. One with any other last commit stays, and so
   // does one that is locked or holds any other file or edit than this run's own, one that git ignores included,
-  // whatever this computer's git settings hide (status.showUntrackedFiles, core.ignoreStat).
+  // whatever this computer's git settings hide (status.showUntrackedFiles, core.ignoreStat, core.fsmonitor). So does one
+  // whose look failed, or where git was told to skip a file: an edit there would not show.
   const removeTree = () => {
     const at = gitCommand(tree, ['rev-parse', 'HEAD']);
     if (!at.ok || !onGitHub.includes(at.stdout.trim())) {
@@ -313,10 +322,17 @@ function openPr(root, run, out, { pulls = timingPulls(root), replaced = [] } = {
       return;
     }
     const manifest = path.join(tree, shards.MANIFEST_REL);
-    if (fs.existsSync(manifest) && fs.readFileSync(manifest, 'utf8') === written) gitCommand(tree, ['checkout', '--quiet', 'HEAD', '--', shards.MANIFEST_REL]);
-    gitCommand(tree, ['update-index', '--really-refresh']);
-    const others = gitCommand(tree, ['status', '--porcelain', '--ignored', '--untracked-files=all']);
-    if (!others.ok || others.stdout || !gitCommand(root, ['worktree', 'remove', tree]).ok) throw new Error('it is locked, or holds more than this run put there');
+    const own = fs.existsSync(manifest) && fs.readFileSync(manifest, 'utf8') === written;
+    const looks = [...(own ? [['checkout', '--quiet', 'HEAD', '--', shards.MANIFEST_REL]] : []), ['update-index', '--really-refresh'], ['ls-files', '-v'],
+      ['status', '--porcelain', '--ignored', '--untracked-files=all']].map(args => gitCommand(tree, ['-c', 'core.fsmonitor=false', ...args]));
+    const [marks, others] = looks.slice(-2);
+    const failed = looks.filter(look => !look.ok);
+    // A look that failed and gave no reason found an edit.
+    const why = failed.find(look => look.said)?.said || (others.stdout && 'it holds more than this run put there')
+      || (/^[Ss] /m.test(marks.stdout) && 'git was told to skip a file in it, so an edit there would not show') || (failed.length && NO_REASON);
+    if (why) throw new Error(why);
+    const removed = gitCommand(root, ['worktree', 'remove', tree]);
+    if (!removed.ok) throw new Error(removed.said || NO_REASON);
   };
   const closed = [];
   // Whether the open ones changed since this run read them; it says what changed.

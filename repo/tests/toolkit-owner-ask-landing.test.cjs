@@ -6,6 +6,7 @@
 // request gives one answer (the merge check on both hosts: support/owner-ask-matrix.cjs). The failure this prevents: a hand-merged branch whose own work nobody reviewed, or whose
 // review failed, landing unseen because the pull request merged into it was reviewed.
 
+require('./support/git-answers-kept.cjs'); // before every other: a git start is nearly all of this file's time
 const assert = require('node:assert/strict');
 const test = require('node:test');
 
@@ -26,15 +27,19 @@ const BODY = `${PLAIN}${stamp('BUILDER')}\n`;
 const reviewed = (s, edit = body => body, head = s.head) => { const verdict = s.verdict(50, 'NORMAL', head); return { ...verdict, body: edit(verdict.body.replace('Route: x', stamp('opus'))) }; };
 const failed = body => body.replace('PASS', 'FAIL');
 
+// A commit in a scene's own repository, made once: many rows land the same work.
+const made = new Map();
+const once = (f, make, ...work) => { const key = JSON.stringify([f.repo, work]); if (!made.has(key)) made.set(key, make(f, ...work)); return made.get(key); };
+
 // Each kind: its readers, and #50 at a head with a commit of its own of `files`.
 const KINDS = {
   'a plain pull request': { readers: ['the merge check', 'the eligibility check', 'find'],
-    make: (s, files) => at(s, commit(s.f, 'main', files), [1, 2], BODY) },
+    make: (s, files) => at(s, once(s.f, commit, s.base, files), [1, 2], BODY) },
   'a branch that merged another by hand': { readers: ['the merge check', 'the eligibility check', 'find'], carries: 1,
-    make: (s, files) => at(s, merge(s.f, commit(s.f, 'main', files), s.heads[1]), [1, 2], BODY) },
+    make: (s, files) => at(s, once(s.f, (f, from, work, other) => merge(f, commit(f, from, work), other), s.base, files, s.heads[1]), [1, 2], BODY) },
   // Its own commit, where it has one, is by hand on top of what the train tool built.
   'a merge train': { readers: ['the merge check', 'the eligibility check', 'land'], carries: 1, train: true,
-    make: (s, files, own) => { if (own) s.head = commit(s.f, s.built, files); } },
+    make: (s, files, own) => { if (own) s.head = once(s.f, commit, s.built, files); } },
 };
 
 // Each row: what makes #50 ask, `own` where that takes a commit of a train's own, `carried` where it is said of the pull

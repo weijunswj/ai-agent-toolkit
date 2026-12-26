@@ -211,16 +211,30 @@ test('hook mode auto-switches a clean repo back to main before update and sync',
   ], { env: isolatedHomeEnv(fixture.root, { PATH: process.env.PATH }) });
   assert.equal(result.status, 0, result.stderr);
 
+  // The branch has a commit of its own, so the switch alone moves the folder. The first start then finds no origin.
   git(fixture.repo, ['checkout', '-b', 'feature-work']);
-  assert.equal(currentBranch(fixture.repo), 'feature-work');
-
-  result = run(['--hub', hub, '--hook', '--sync-enabled', '--write'], {
+  git(fixture.repo, ['commit', '--allow-empty', '-m', 'on the branch']);
+  const onBranch = git(fixture.repo, ['rev-parse', 'HEAD']).trim();
+  const start = () => run(['--hub', hub, '--hook', '--sync-enabled', '--write'], {
     env: isolatedHomeEnv(fixture.root, {
       PATH: process.env.PATH,
       TOOLKIT_BRIDGE_TEST_DELEGATE_MARKER: marker
     })
   });
+  fs.renameSync(fixture.origin, `${fixture.origin}-away`);
+  result = start();
+  fs.renameSync(`${fixture.origin}-away`, fixture.origin);
+  assert.equal(result.status, 0, result.stderr);
+  assert.equal(currentBranch(fixture.repo), 'main');
+  const stopped = readLatestReport(hub);
+  assert.match(stopped.text, /Repo: skipped \(fetch failed\)\./);
+  assert.match(stopped.text, new RegExp(`this start moved it there from \`${onBranch}\`, then stopped`));
+  const switched = (from, commit) => `Bridge action: auto-switched clean Toolkit repo from ${from} (commit \`${commit}\`) to \`main\`.`;
+  assert.ok(stopped.text.includes(switched('`feature-work`', onBranch)), stopped.text);
+  assert.doesNotMatch(stopped.text, /did not move it to a newer one|No repo commit change|the same commit/);
 
+  git(fixture.repo, ['checkout', 'feature-work']);
+  result = start();
   assert.equal(result.status, 0, result.stderr);
   assert.equal(currentBranch(fixture.repo), 'main');
   assert.equal(fs.existsSync(marker), true);
@@ -231,7 +245,38 @@ test('hook mode auto-switches a clean repo back to main before update and sync',
   assert.match(result.stdout, /Toolkit local bridge sync complete\./);
   assert.match(report.text, /^What happened: Toolkit put its own folder back on the version it follows\.$/m);
   assert.match(report.text, /Repo: auto-switched to `main`; already up to date\./);
-  assert.match(report.text, /Bridge action: auto-switched clean Toolkit repo from `feature-work` to `main`\./);
+  assert.ok(report.text.includes(switched('`feature-work`', onBranch)), report.text);
+  assert.match(report.text, /None by the update: only the clean branch auto-switch was done\./);
+  assert.doesNotMatch(report.text, /No repo commit change|the same commit/);
+
+  // However a start ends that switched the folder, its report names where the folder was before.
+  const ownCommit = (from) => { git(fixture.repo, ['checkout', ...from]); git(fixture.repo, ['commit', '--allow-empty', '-m', 'on the branch again']); return currentCommit(fixture.repo); };
+  const newer = (label, edit = () => {}) => { edit(); return pushRepoToolkitUpdate(fixture, label); };
+  const bridgeScript = path.join('repo', 'scripts', 'toolkit-local-bridge.cjs');
+  for (const [ends, from, name, publish, env, status] of [
+    ['nothing newer, from another commit of the same branch', ['feature-work'], '`feature-work`', () => {}, {}, 'up-to-date'],
+    ['nothing newer, from no branch', ['--detach'], 'no branch', () => {}, {}, 'up-to-date'],
+    ['moved on', ['feature-work'], '`feature-work`', () => newer('newer'), {}, 'updated'],
+    ['moved on, and the check of the new files fails', ['feature-work'], '`feature-work`', () => newer('fails its check'), { TOOLKIT_BRIDGE_TEST_VALIDATE_FAIL: '1' }, 'validation-failed'],
+    ['moved on, and the sync from the new files fails', ['feature-work'], '`feature-work`', () => {
+      writeRepoToolkitFixture(fixture.upstream, 'fails its sync');
+      writeFile(path.join(fixture.upstream, bridgeScript), 'process.exit(9);\n');
+      commitAll(fixture.upstream, 'fails its sync');
+      git(fixture.upstream, ['push', 'origin', 'main']);
+    }, {}, 'sync-delegation-failed'],
+  ]) {
+    const main = git(fixture.repo, ['rev-parse', 'main']);
+    const away = ownCommit(from);
+    publish();
+    const had = readLatestReport(hub).reportPath;
+    result = run(['--hub', hub, '--hook', '--sync-enabled', '--write'], { env: isolatedHomeEnv(fixture.root, { PATH: process.env.PATH, TOOLKIT_BRIDGE_TEST_DELEGATE_MARKER: marker, ...env }) });
+    assert.equal(result.status, 0, `${ends}: ${result.stderr}`);
+    const now = readLatestReport(hub);
+    assert.notEqual(now.reportPath, had, `${ends}: a report of its own`);
+    assert.match(now.text, new RegExp(`repo update status: \`${status}\``), ends);
+    assert.ok(now.text.includes(switched(name, away)), `${ends}: ${now.text}`);
+    assert.ok(now.text.includes(`- Previous commit of \`main\`: \`${main}\``), `${ends}: ${now.text}`);
+  }
 });
 
 test('hook mode rejects a repo whose origin remote does not match configured remote', () => {

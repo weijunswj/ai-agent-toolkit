@@ -343,7 +343,7 @@ if (args[0] === 'plugin' && args[1] === 'list') {
     fs.writeFileSync(beside(first ? 'list-read' : 'list-read-again'), '');
     if (slow) {
       if (hangAfterInstall) waitFor('add-done');
-      else waitFor('the add to end', addEnded);
+      else { waitFor('the add to end', addEnded); fs.writeFileSync(beside('add-gone'), ''); }
       fs.writeFileSync(beside('limit-passed'), '');
     }
     if (listsFail === 'all' || (listsFail === 'slow' && slow) || (listsFail === 'later' && !first)) fail('plugin list refused by fixture');
