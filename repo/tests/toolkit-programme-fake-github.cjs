@@ -505,6 +505,25 @@ class FakeGitHub {
       const issue = this.issues.get(body.variables.number) || this.prs.get(body.variables.number);
       return ok(200, { data: { repository: { issue: issue ? { state: issue.state.toUpperCase(), body: issue.body, userContentEdits: { nodes: this.pageEdits(issue).slice(0, body.variables.edits).map(edit => ({ ...edit })) } } : null } } });
     }
+    // A takeover's branch read: `branches` ([{ name, head, at, prs }], as a test sets them) and each open pull request's,
+    // the commits GitHub has (`heldCommits`, and every head it shows), `branchTotal` when it holds more than it lists.
+    // branchesRefused refuses it.
+    if (body.query.includes('takeoverBranches')) {
+      if (this.branchesRefused) return ok(502, { message: 'Bad gateway' });
+      const listed = [...(this.branches || []), ...[...this.prs.values()].filter(pr => pr.branch).map(pr => ({ name: pr.branch, head: pr.head, at: pr.createdAt, prs: 1 }))];
+      const target = branch => ({ target: { oid: branch.head, committedDate: branch.at } });
+      const held = new Set([...(this.heldCommits || []), ...listed.map(branch => branch.head)]);
+      const repository = { defaultBranchRef: { name: 'main' }, heads: { totalCount: this.branchTotal ?? listed.length, nodes: listed.map(branch => ({ name: branch.name, ...target(branch), associatedPullRequests: { totalCount: branch.prs || 0 } })) } };
+      for (const [name, value] of Object.entries(body.variables)) {
+        if (/^b\d+$/.test(name)) {
+          const found = listed.find(branch => `refs/heads/${branch.name}` === value);
+          const from = [...this.prs.values()].filter(pr => pr.branch === found?.name).sort((a, b) => Date.parse(b.createdAt) - Date.parse(a.createdAt))[0];
+          repository[`r${name.slice(1)}`] = found ? { ...target(found), associatedPullRequests: { nodes: from ? [{ number: from.number, state: from.merged ? 'MERGED' : from.state, headRefOid: from.head }] : [] } } : null;
+        }
+        if (/^c\d+$/.test(name)) repository[`k${name.slice(1)}`] = held.has(value) ? { oid: value } : null;
+      }
+      return ok(200, { data: { repository } });
+    }
     // The titles of tasks a pass draws without reading (taskTitles): null, with a NOT_FOUND error, for no issue.
     if (body.query.includes('taskTitles')) {
       if (this.taskTitlesRefused) return ok(502, { message: 'Bad gateway' });

@@ -35,6 +35,8 @@ test('red-first (#1808 row 308): a step stays in front of the owner at every tur
   }
   assert.deepEqual(shown(fx.end(needs('**N1: Sign in to the store:** open store.example.com and sign in.'))), [], 'named whole again');
   assert.equal(listed(fx), 'N1: Sign in to the store: open store.example.com and sign in.\n', 'and kept once');
+  // The printed close line run as it stands closes nothing: its blank is Toolkit's words, not the owner's.
+  for (const args of [['--answer', '<the owner\'s words>'], ['--read', '<what you read>'], ['--because', '<why it is not needed>']]) assert.match(fx.step(['close', 'N1', ...args]).text, /^Not closed: those are the words this command prints as a blank/, args.join(' '));
   assert.deepEqual(fx.step(['close', 'N1', '--answer', 'signed in']), { code: 0, text: 'Closed N1.\n' });
   assert.deepEqual(fx.end(), { outcome: 'NOTHING_OWED', output: null });
 });
