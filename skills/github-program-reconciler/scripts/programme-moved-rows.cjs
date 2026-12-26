@@ -169,7 +169,7 @@ class RowCopies {
     for (let page = 1, more = true; more; page += 1) {
       const response = this.transport.request('GET', `repos/${this.repository}/issues/${this.issue}/comments?per_page=100&page=${page}`);
       if (response.status !== 200 || !Array.isArray(response.json) || page > 50) throw new ProgrammeError('GH_FAILED', `The comments of #${this.issue} that hold its finished rows could not be read (GitHub answered ${response.status}). Nothing was written.`);
-      for (const comment of this.writers.bind(response.json)) {
+      for (const comment of this.writers.bind(response.json, this.issue)) {
         const rows = readCopy(comment?.body), name = MARKED.exec(comment?.body || '')?.[1] ?? null;
         if (rows || name) held.push({ url: this.link(comment.id), name, rows, comment });
       }

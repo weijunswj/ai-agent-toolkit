@@ -99,7 +99,7 @@ test('programme-state.cjs keeps exactly these top-level requires, each light eno
     [28, "const queueNumbers = require('./programme-queue-numbers.cjs');"],
     [29, "const { MAIN, TaskJobs, builtByOthers, jobsProblems, sliceText, taskPrHeads, withHeads } = require('./programme-jobs.cjs');"],
     [30, "const quietRule = require('./programme-quiet.cjs');"],
-    [31, "const { WriterStanding, lastCounted, unlessUnread, userOf, writes } = require('./writer-standing.cjs');"],
+    [31, "const { WriterStanding, lastCounted, leftOut, unlessUnread, userOf, writes } = require('./writer-standing.cjs');"],
   ]);
   // The queue numbers load with it because the record shapes name their retired fields; they load nothing in turn.
   const loaded = require('node:child_process').spawnSync(process.execPath, ['-e', `const before = Object.keys(require.cache).length; require(${JSON.stringify(path.join(path.dirname(STATE_FILE), 'programme-queue-numbers.cjs'))}); console.log(Object.keys(require.cache).length - before)`], { encoding: 'utf8' });

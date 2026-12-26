@@ -132,7 +132,7 @@
           "changed_at": { "type": "string", "minLength": 1 },
           "due": { "type": "string", "minLength": 1, "description": "When an acknowledgement's promised next step is due; past it the finding is new again and waiting on the owner." },
           "history": { "$ref": "#/$defs/findingHistory" },
-          "diagnostics": { "anyOf": [{ "$ref": "#/$defs/newerDiagnostics" }, { "$ref": "#/$defs/rowsFacts" }, { "$ref": "#/$defs/boardFacts" }, { "$ref": "#/$defs/stepFacts" }, { "$ref": "#/$defs/gateFacts" }, { "$ref": "#/$defs/bodySizeDiagnostics" }, { "$ref": "#/$defs/passStoppedDiagnostics" }, { "$ref": "#/$defs/archiveTrustDiagnostics" }, { "$ref": "#/$defs/archiveSectionDiagnostics" }, { "$ref": "#/$defs/setupTaskDiagnostics" }, { "$ref": "#/$defs/freezeHeldDiagnostics" }, { "$ref": "#/$defs/queueNumberDiagnostics" }] }
+          "diagnostics": { "anyOf": [{ "$ref": "#/$defs/newerDiagnostics" }, { "$ref": "#/$defs/rowsFacts" }, { "$ref": "#/$defs/uncheckedFacts" }, { "$ref": "#/$defs/boardFacts" }, { "$ref": "#/$defs/stepFacts" }, { "$ref": "#/$defs/gateFacts" }, { "$ref": "#/$defs/bodySizeDiagnostics" }, { "$ref": "#/$defs/passStoppedDiagnostics" }, { "$ref": "#/$defs/archiveTrustDiagnostics" }, { "$ref": "#/$defs/archiveSectionDiagnostics" }, { "$ref": "#/$defs/setupTaskDiagnostics" }, { "$ref": "#/$defs/freezeHeldDiagnostics" }, { "$ref": "#/$defs/queueNumberDiagnostics" }] }
         },
         "allOf": [{"if":{"properties":{"code":{"const":"CLOSING_COMMENT_MISSING"}}},"then":{"required":["kind"],"properties":{"kind":{"enum":["pr","issue"]}}},"else":{"if":{"properties":{"code":{"enum":["CLOSE_DUE","GATE_LEFT_OPEN"]}}},"then":{"required":["kind"]},"else":{"if":{"properties":{"code":{"const":"PR_UNOWNED"}}},"then":{"properties":{"kind":{"const":"store"}}},"else":{"if":{"properties":{"code":{"const":"WAIT_AGED"}}},"then":{"required":["kind"],"properties":{"kind":{"type":"string","pattern":"^[1-9][0-9]{0,3}d$"}}},"else":{"if":{"properties":{"code":{"$ref":"#/$defs/knownFindingCode"}}},"then":{"not":{"required":["kind"]}}}}}}}],
         "if": { "properties": { "code": { "enum": ["BODY_TOO_LARGE", "BODY_NEAR_LIMIT", "BODY_OVER_BUDGET"] } } },
@@ -156,10 +156,11 @@
                     "if": { "properties": { "code": { "const": "QUEUE_NUMBER_DUE" } } },
                     "then": { "required": ["diagnostics"], "properties": { "diagnostics": { "$ref": "#/$defs/queueNumberDiagnostics" } } },
                     "else": {
-                      "if": { "properties": { "code": { "enum": ["ROWS_UNTICKED", "BOARD_ROW_STALE", "NEXT_ACTION_STALE", "GATE_LEFT_OPEN"] } } },
+                      "if": { "properties": { "code": { "enum": ["ROWS_UNTICKED", "ROWS_UNCHECKED", "BOARD_ROW_STALE", "NEXT_ACTION_STALE", "GATE_LEFT_OPEN"] } } },
                       "then": {
                         "allOf": [
                           { "if": { "properties": { "code": { "const": "ROWS_UNTICKED" } } }, "then": { "properties": { "diagnostics": { "$ref": "#/$defs/rowsFacts" } } } },
+                          { "if": { "properties": { "code": { "const": "ROWS_UNCHECKED" } } }, "then": { "properties": { "diagnostics": { "$ref": "#/$defs/uncheckedFacts" } } } },
                           { "if": { "properties": { "code": { "const": "BOARD_ROW_STALE" } } }, "then": { "properties": { "diagnostics": { "$ref": "#/$defs/boardFacts" } } } },
                           { "if": { "properties": { "code": { "const": "NEXT_ACTION_STALE" } } }, "then": { "properties": { "diagnostics": { "$ref": "#/$defs/stepFacts" } } } },
                           { "if": { "properties": { "code": { "const": "GATE_LEFT_OPEN" } } }, "then": { "properties": { "diagnostics": { "$ref": "#/$defs/gateFacts" } } } }
@@ -175,7 +176,7 @@
         }
       }
     },
-    "private": { "type": "object", "description": "Private sidecar facts. detached_children lists every finished task the reconciler detached from its native parent: { issue, parent, at }, newest last. release_updates records each release data update the sweep ran: { [id]: { first, last, count, toolkit } }. queue_numbers records when and why the number command gave each task its queue number: { [issue]: { at, why } }." },
+    "private": { "type": "object", "description": "Private sidecar facts. detached_children lists every finished task the reconciler detached from its native parent: { issue, parent, at }, newest last. release_updates records each release data update the sweep ran: { [id]: { first, last, count, toolkit } }. queue_numbers records when and why the number command gave each task its queue number: { [issue]: { at, why } }. row_checks records when each open row of a task was last checked and what it waits on, never its words: { [issue]: [{ at, waits, note?, rows: [[number, digest]] }] }. accounts_unread lists the accounts a refresh could not ask about, for the next one: { logins, tasks }." },
     "volatile": { "type": "object" },
     "sweep": {
       "type": "object", "additionalProperties": false, "required": ["queue", "failures"],
@@ -187,7 +188,7 @@
     }
   },
   "$defs": {
-    "knownFindingCode": { "enum": ["ISSUE_MISSING", "NATIVE_PARENT_UNEXPECTED", "NATIVE_CHILD_UNKNOWN", "DEPENDENCY_IMPLIES_PARENT", "PR_HEAD_MOVED", "CHECKS_RED", "READY_TO_CLOSE", "CHILD_STATE_CONFLICT", "CLOSED_WITHOUT_ACCEPTANCE", "CHILD_REOPENED", "CHILD_ADDED", "SETUP_TASK_FILED", "PR_WITHOUT_TASK", "PR_SCAN_HELD", "CLOSING_COMMENT_MISSING", "MANAGED_BLOCK_BROKEN", "BODY_TOO_LARGE", "PAGE_LAYOUT_HELD", "BODY_NEAR_LIMIT", "BODY_OVER_BUDGET", "ARCHIVE_COMMENT_UNTRUSTED", "ARCHIVE_SECTION_UNSAFE", "PASS_STOPPED", "TRACE_UNLINKED", "TRACE_SUPERSEDED_UNMARKED", "TASK_IDLE", "TASK_MERGED_OPEN", "PR_UNTRACKED", "COMPLETED_PR_MISSING", "PR_DISCOVERY_INCOMPLETE", "RETURN_CAPTURED", "STALE_ASSIGNMENT", "JOURNAL_ERROR", "JOURNAL_INVALID", "CLASS_LEGACY", "RELEASE_UPDATE_FAILED", "QUEUE_NUMBER_DUE", "DEPENDENCY_CYCLE", "DUPLICATE_HIERARCHY", "NEEDS_PLACEMENT", "CLOSED_PARENT_OPEN_CHILD", "INVENTORY_INCOMPLETE", "ATTENTION_FULL", "SWEEP_TASK_UNREADABLE", "STATE_BRANCH_BUSY", "GRAPHQL_REFUSED", "SWEEP_STUCK", "CLOUD_LAYOUT_STALE", "CHILD_NOT_NATIVE", "BLOCKS_MISSING", "BLOCK_BEHIND", "PR_NAV_MISSING", "NEXT_ACTION_STALE", "UNBLOCKED", "BLOCKER_DEAD", "BLOCKER_LOOP", "BLOCKER_CLOSED", "BLOCKER_WHOLE_TASK", "BLOCKER_CHAIN_STUCK", "WAIT_AGED", "BOARD_ROW_STALE", "BLOCKED_RECHECK", "AGENT_UAT_UNSTARTED", "OWNER_OK_CLOSE", "PAGE_SHAPE", "POLISH_CAP", "ROWS_UNTICKED", "CLOSED_ROWS_UNTICKED", "ROWS_CLAIM", "ROWS_EDITED", "ROWS_LOST", "FREEZE_HELD", "GATE_LEFT_OPEN", "DONE_WHEN_ROWS_MISSING", "LIMIT_NOT_HOLDING", "CLOSE_DUE", "PR_UNOWNED", "PR_RED_UNOWNED", "BOT_PR_OPEN", "DEPENDENCY_PR_OWNER", "TRAIN_BOARD_DUE", "LAND_DUE", "MERGE_WAIT_IDLE", "REVIEW_DUE", "MAIN_RED", "HANDOVER_STALE", "VISIBILITY_CHANGED"] },
+    "knownFindingCode": { "enum": ["ISSUE_MISSING", "NATIVE_PARENT_UNEXPECTED", "NATIVE_CHILD_UNKNOWN", "DEPENDENCY_IMPLIES_PARENT", "PR_HEAD_MOVED", "CHECKS_RED", "READY_TO_CLOSE", "CHILD_STATE_CONFLICT", "CLOSED_WITHOUT_ACCEPTANCE", "CHILD_REOPENED", "CHILD_ADDED", "SETUP_TASK_FILED", "PR_WITHOUT_TASK", "PR_SCAN_HELD", "CLOSING_COMMENT_MISSING", "MANAGED_BLOCK_BROKEN", "BODY_TOO_LARGE", "PAGE_LAYOUT_HELD", "BODY_NEAR_LIMIT", "BODY_OVER_BUDGET", "ARCHIVE_COMMENT_UNTRUSTED", "ARCHIVE_SECTION_UNSAFE", "PASS_STOPPED", "TRACE_UNLINKED", "TRACE_SUPERSEDED_UNMARKED", "TASK_IDLE", "TASK_MERGED_OPEN", "PR_UNTRACKED", "COMPLETED_PR_MISSING", "PR_DISCOVERY_INCOMPLETE", "RETURN_CAPTURED", "STALE_ASSIGNMENT", "JOURNAL_ERROR", "JOURNAL_INVALID", "CLASS_LEGACY", "RELEASE_UPDATE_FAILED", "QUEUE_NUMBER_DUE", "DEPENDENCY_CYCLE", "DUPLICATE_HIERARCHY", "NEEDS_PLACEMENT", "CLOSED_PARENT_OPEN_CHILD", "INVENTORY_INCOMPLETE", "ATTENTION_FULL", "SWEEP_TASK_UNREADABLE", "STATE_BRANCH_BUSY", "GRAPHQL_REFUSED", "SWEEP_STUCK", "CLOUD_LAYOUT_STALE", "CHILD_NOT_NATIVE", "BLOCKS_MISSING", "BLOCK_BEHIND", "PR_NAV_MISSING", "NEXT_ACTION_STALE", "UNBLOCKED", "BLOCKER_DEAD", "BLOCKER_LOOP", "BLOCKER_CLOSED", "BLOCKER_WHOLE_TASK", "BLOCKER_CHAIN_STUCK", "WAIT_AGED", "BOARD_ROW_STALE", "BLOCKED_RECHECK", "AGENT_UAT_UNSTARTED", "OWNER_OK_CLOSE", "PAGE_SHAPE", "POLISH_CAP", "ROWS_UNTICKED", "ROWS_UNCHECKED", "CLOSED_ROWS_UNTICKED", "ROWS_CLAIM", "ROWS_EDITED", "ROWS_LOST", "FREEZE_HELD", "GATE_LEFT_OPEN", "DONE_WHEN_ROWS_MISSING", "LIMIT_NOT_HOLDING", "CLOSE_DUE", "PR_UNOWNED", "PR_RED_UNOWNED", "BOT_PR_OPEN", "DEPENDENCY_PR_OWNER", "TRAIN_BOARD_DUE", "LAND_DUE", "MERGE_WAIT_IDLE", "REVIEW_DUE", "MAIN_RED", "HANDOVER_STALE", "VISIBILITY_CHANGED"] },
     "rowsFacts": {
       "type": "object", "description": "ROWS_UNTICKED: the merged pull requests it was raised for and the rows each settled; more counts what was left out. notes: a comment with a rows line found but not counted, its link and the reason, never its words, with the record ID series that counts (series) where the reason is its ID. comments: the last pass could not read the task's comments.", "additionalProperties": false, "required": ["list"],
       "properties": {
@@ -199,6 +200,14 @@
           "series": { "type": "string", "pattern": "^[A-Za-z0-9._-]{1,40}$" },
           "url": { "type": "string", "pattern": "^https://github\\.com/[A-Za-z0-9_-]{1,39}/[A-Za-z0-9._-]{1,100}/issues/[1-9][0-9]{0,8}#issuecomment-[1-9][0-9]{0,15}$" } } } },
         "comments": { "const": "unread" }
+      }
+    },
+    "rowRuns": { "type": "array", "minItems": 1, "maxItems": 60, "items": { "type": "array", "minItems": 2, "maxItems": 2, "items": { "type": "integer", "minimum": 1 } } },
+    "uncheckedFacts": {
+      "type": "object", "description": "ROWS_UNCHECKED: the open rows with no check on record, as runs of row numbers [from, to]: first, those that wait on a person, a reply, a date or a live step, then the rest; more counts rows left out, loose those with no number, gate a gate at work that names no rows, unread what could not be read.", "additionalProperties": false, "minProperties": 1,
+      "properties": {
+        "first": { "$ref": "#/$defs/rowRuns" }, "rest": { "$ref": "#/$defs/rowRuns" }, "more": { "type": "integer", "minimum": 1 }, "loose": { "type": "integer", "minimum": 1 }, "gate": { "const": true },
+        "unread": { "type": "array", "minItems": 1, "maxItems": 2, "uniqueItems": true, "items": { "enum": ["page", "prs"] } }
       }
     },
     "boardFacts": {

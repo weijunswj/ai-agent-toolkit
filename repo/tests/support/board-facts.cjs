@@ -8,7 +8,7 @@ function boardFactsOf(state, parent, docs, { now = '2026-11-09T00:00:00.000Z', c
   const at = checkpoint === undefined ? now : checkpoint;
   const time = at === null ? null : new Date(Date.parse(at)).toISOString();
   const journals = new Map(parent.outcomes.map(outcome => [outcome.issue, new Map(state.journalsNeeded(outcome, docs.get(outcome.issue)).map(assignment => [assignment, time]))]));
-  return state.boardFacts(parent, docs, { now, journals });
+  return state.boardFacts(parent, docs, { now, journals, owedMerged: new Map() });
 }
 
 module.exports = { boardFactsOf };

@@ -14,7 +14,7 @@
 
 const { ProgrammeError } = require('./resolve-executable.cjs');
 const { MAIN } = require('./programme-jobs.cjs');
-const { standing } = require('./writer-standing.cjs');
+const { leftOut, standing } = require('./writer-standing.cjs');
 const { plainLine: titleLine } = require('../../../repo/scripts/toolkit-needs-you-merge.cjs');
 
 const USAGE = 'Usage: programme.cjs handover --issue <n> [--gate G0|G1|G2|controller] [--plan <https url>] [--evidence <https url>]... [--note <text>] [--apply] [--json] [--repo-root <dir>]';
@@ -87,7 +87,7 @@ function comments(transport, repository, issue) {
 }
 // The same, bound to the command's reader of who can write here (writer-standing.cjs).
 function boundComments({ transport, repository, writers }, state, issue) {
-  return (writers || state.writersThrough(transport, repository)).bind(comments(transport, repository, issue));
+  return (writers || state.writersThrough(transport, repository)).bind(comments(transport, repository, issue), issue);
 }
 
 // The lines of one section of an earlier file, so links an earlier gate recorded are kept. PLAN and
@@ -205,17 +205,19 @@ function writeFile(transport, store, file, text, previous, { checked = false } =
 function recentDecisions(state, history, binding, issue, list) {
   const said = history.decisions(issue, list, { repo: binding.repository, prefix: binding.record_prefix })
     .sort((a, b) => b.entry.created_at.localeCompare(a.entry.created_at) || Number(b.entry.id) - Number(a.entry.id));
-  const settled = new Set(), decided = [], unread = [];
+  const settled = new Set(), decided = [], unread = [], other = [];
   for (const { comment, entry } of said) {
     if (settled.has(entry.tag) || decided.length === DECISIONS) continue;
     const who = standing(comment);
-    if (who === 'writer') { settled.add(entry.tag); decided.push(entry); } else if (who === 'unread') unread.push(entry);
+    if (who === 'writer') { settled.add(entry.tag); decided.push(entry); } else (who === 'unread' ? unread : other).push(entry);
   }
-  const more = unread.length - DECISIONS;
+  // The first few records as links, the rest as a count.
+  const linked = (entries, name) => `${entries.slice(0, DECISIONS).map(entry => `[${name}](${entry.url})`).join(', ')}${entries.length > DECISIONS ? ` and ${entries.length - DECISIONS} more` : ''}`;
   return [
     ...decided.map(entry => `- ${entry.tag} · ${entry.date} · [${unsafe(state, entry.summary) ? 'Summary withheld: open the record' : entry.summary}](${entry.url})`),
-    ...(unread.length ? [`- Not known when this was written, and it may change the list above: whether the author of ${unread.slice(0, DECISIONS).map(entry => `[this record](${entry.url})`).join(', ')}${more > 0 ? ` and ${more} more` : ''} can write here.`] : []),
-    ...(decided.length || unread.length ? [] : ['- None recorded yet.']),
+    ...(unread.length ? [`- Not known when this was written, and it may change the list above: whether the author of ${linked(unread, 'this record')} can write here.`] : []),
+    ...(other.length ? [`- Left out: ${leftOut(other.length)}: ${linked(other, 'left-out record')}. Read them if that person still decided here when they wrote.`] : []),
+    ...(decided.length || unread.length || other.length ? [] : ['- None recorded yet.']),
   ];
 }
 

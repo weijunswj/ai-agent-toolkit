@@ -92,7 +92,7 @@ for (const host of ['codex', 'claude-code']) {
           }
           const spawnSync = cp.spawnSync;
           cp.spawnSync = function(command, args, ...rest) {
-            const audit = command === process.execPath && path.basename(args[0] || '') === 'toolkit-local-bridge.cjs' && args.includes('--audit');
+            const audit = command === process.execPath && path.basename(args.find((arg) => arg !== '--single-threaded') || '') === 'toolkit-local-bridge.cjs' && args.includes('--audit');
             const localGit = /^(git|git.exe)$/i.test(path.basename(command)) && ['rev-parse', 'branch', 'remote', 'status', 'log'].includes(args[0]) && !args.includes('fetch');
             const toml = ['py', 'python3', 'python', process.env.AI_AGENT_TOOLKIT_PYTHON].includes(command)
               && JSON.stringify(args.slice(0, -1)) === JSON.stringify(command === 'py' ? ['-3', '-I', '-c'] : ['-I', '-c'])

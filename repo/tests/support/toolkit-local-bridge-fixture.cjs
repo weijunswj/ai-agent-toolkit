@@ -249,7 +249,8 @@ function writeRepoToolkitFixture(repoPath, label) {
     'toolkit-agent-control.cjs',
     'claude-process-launch.cjs',
     'toolkit-staging-generations.cjs',
-    'toolkit-secret-words.cjs'
+    'toolkit-secret-words.cjs',
+    'toolkit-run-to-end.cjs'
   ]) {
     writeFile(path.join(repoPath, 'repo', 'scripts', name), "'use strict';\n");
   }

@@ -1,5 +1,43 @@
 # Toolkit Changelog
 
+## 3.352.0
+
+### Added
+
+- **Open rows nobody checked are listed:** an open DONE WHEN row that no open pull request or gate at work covers, and that has no check on record in the last 7 days, is now listed for the controller, one entry per task. Until now a row settled by an email, an owner decision or a live step stayed open with no word. Rows that wait on a person, a reply, a date or a live step come first.
+- **`row-write --confirm`:** confirms several rows as still open with one reason. A row that waits to be built is then left out until it is reworded; any other comes back after 7 days. A controller takeover lists every such task once, with the rows waiting to be built as a count. A page or list that could not be read is said as unread, and so is a task no refresh has looked at yet.
+
+### Fixed
+
+- **An owner test nobody could read stays owed:** the programme page no longer says "Controller: close it" while the owner's test, its result or the task's merged pull requests have not been read. A controller command on the task no longer turns an owed test into a close, and the newest merged pull request is the one judged.
+- **Accounts left unread are asked about first:** when a refresh runs out of requests before it knows who may write here, the next refresh starts with those accounts, so running it again helps.
+- **A decision that is left out is said:** a decision by someone who has left, or whose account is gone, is now named as left out on the task page and in the handover file, where it used to drop out with no word.
+
+### Older copies must update
+
+- **Governed repositories raise min_toolkit to this release before open rows are listed:** it adds the finding code `ROWS_UNCHECKED` and the readers gate `ROW_CHECKS_READERS_SINCE`, and the schema fields `uncheckedFacts`, `rowRuns`, `diagnostics`, `first`, `rest`, `more`, `loose`, `gate` (always `true`), `unread`, `page` and `prs` that go with it.
+
+## 3.351.4
+
+### Fixed
+
+- **Fewer landing notices are sent back:** how to undo a landing, the numbers of its pull requests, commits and Toolkit versions, and "no longer" or "instead" in what it changed no longer make a notice behind the **Needs you:** list look like something you must do. Everything else in it is judged as before, so an order, a need, a code or a day is still named to the controller, and so is a wording the check does not know. One gap stays: "The bill is no longer paid by the shop." passes as a change.
+- **A step shown again in fewer words is named:** when the controller words a kept step shorter, the next stop gives all of the old words once, even when the turn that shortened it could not stop.
+- **Two chats no longer undo each other's steps:** a step that another chat closed or reworded while a turn end was running stays as that chat left it.
+- **A very long line is read at once:** some lines of 60,000 characters held the turn-end check for more than 40 seconds.
+- **A pull request's title stands in quotes** on the merge item, so it never reads like something you are asked to do.
+- **A failed check always shows on the merge item**, also when a passed one has the same name.
+
+## 3.351.3
+
+### Fixed
+
+- **Setup no longer waits on a Toolkit step that has finished:** now and then the updater printed "sync complete" and never ended, so setup stopped after two minutes and called the step failed. At its end, Node.js can wait for its own background work for ever. The Toolkit programs that setup, the updater and the session-start rules start now run without that work, so they end with their own exit code. A step that really did not finish is still reported as out of time.
+- **A program a step leaves running no longer holds setup up:** a step whose output setup reads, and setup's own work after its questions, are done when they end, also while something they started still holds their output. All they wrote is still read, whatever its size.
+- **A hidden address keeps the quote that closes it:** with a folder address whose token has an "@" in it, one command in setup's plan lost its closing quote and could not be run as printed.
+- **A run that only looks writes nothing at all:** setup's plan, an explained question and setup waiting for answers made short-lived files in the temp folder, and git could save a newer index in the checkout, also in the copy of Toolkit that hands on to the managed one. They no longer do either. Setup that runs in the managed copy still brings that copy up to date before it asks.
+- **The updater's last lines are not lost on Linux:** an audit larger than a pipe takes at once was cut when the updater ended.
+
 ## 3.351.2
 
 ### Fixed
