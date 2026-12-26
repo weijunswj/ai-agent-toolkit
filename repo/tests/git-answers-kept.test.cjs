@@ -16,7 +16,9 @@ require('./support/git-answers-kept.cjs');
 
 const root = fs.mkdtempSync(path.join(os.tmpdir(), 'toolkit-answers-kept-'));
 test.after(() => fs.rmSync(root, { recursive: true, force: true }));
-const options = { cwd: root, encoding: 'utf8', windowsHide: true, env: { ...process.env, GIT_CONFIG_GLOBAL: '', GIT_CONFIG_NOSYSTEM: '1', GIT_AUTHOR_NAME: 'Test', GIT_AUTHOR_EMAIL: 'test@example.com', GIT_COMMITTER_NAME: 'Test', GIT_COMMITTER_EMAIL: 'test@example.com' } };
+// Else a commit's age is told in seconds, and two honest answers differ on a slow computer.
+const LONG_AGO = '2020-01-01T12:00:00Z';
+const options = { cwd: root, encoding: 'utf8', windowsHide: true, env: { ...process.env, GIT_CONFIG_GLOBAL: '', GIT_CONFIG_NOSYSTEM: '1', GIT_AUTHOR_DATE: LONG_AGO, GIT_COMMITTER_DATE: LONG_AGO, GIT_AUTHOR_NAME: 'Test', GIT_AUTHOR_EMAIL: 'test@example.com', GIT_COMMITTER_NAME: 'Test', GIT_COMMITTER_EMAIL: 'test@example.com' } };
 const git = (...args) => { const result = straight('git', args, options); assert.equal(result.status, 0, result.stderr); return result.stdout.trim(); };
 let count = 0;
 const commit = () => { fs.writeFileSync(path.join(root, 'a.txt'), `${count += 1}\n`); git('add', '.'); git('commit', '-qm', `work ${count}`); return git('rev-parse', 'HEAD'); };
