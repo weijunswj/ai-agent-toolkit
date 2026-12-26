@@ -20,6 +20,9 @@ const lines = text => text.split(/\r?\n/).filter(Boolean);
 const worktrees = () => lines(git(repository().repo, ['worktree', 'list', '--porcelain'])).filter(line => line.startsWith('worktree ')).map(line => line.slice(9));
 const folders = () => fs.readdirSync(repository().root).filter(name => name.startsWith('shard-timings-wt-'));
 const branches = () => lines(git(repository().repo, ['for-each-ref', '--format=%(refname:short) %(objectname)', `refs/heads/${PREFIX}*`]));
+const gitDir = tree => git(tree, ['rev-parse', '--absolute-git-dir']);
+const tracked = (tree, nth = 0) => path.join(tree, lines(git(tree, ['ls-files'])).filter(file => file !== '.github/toolkit-tests.json')[nth]);
+const mark = (tree, file, ...flags) => { for (const flag of flags) git(tree, ['update-index', `--${flag}`, path.relative(tree, file)]); return file; };
 const commitIn = (tree, message) => { git(tree, ['commit', '--quiet', '--allow-empty', '-m', message]); return git(tree, ['rev-parse', 'HEAD']); };
 // A git hook of this computer that refuses, for the first run.
 const hook = (name) => ({
@@ -148,6 +151,23 @@ const ROWS = [
     assert.equal(fs.existsSync(one.made.file) && fs.readFileSync(one.made.file, 'utf8'), 'of a person');
     assert.deepEqual([one.codes, one.open, one.branches, one.left.length], [...ends(name), [], 1], one.said);
     assert.match(one.said, /Warning: could not remove the temporary worktree/);
+  }]),
+  // Nor does a look that failed, or one at a file git was told to skip, say that nothing of anybody is there.
+  ...[
+    ['an edit of a file git was told to skip', null, tree => mark(tree, tracked(tree), 'skip-worktree'), /git was told to skip a file in it/],
+    ['an edit of a file git was told to skip and to take as unchanged', null, tree => mark(tree, tracked(tree), 'skip-worktree', 'assume-unchanged'), /git was told to skip a file in it/],
+    ['a skipped file as it was, and an edit of another one', null, (tree) => { mark(tree, tracked(tree), 'skip-worktree'); return tracked(tree, 1); }, /it holds more than this run put there/],
+    ['an edit with core.ignoreStat=true, while another git holds the list of files', ['core.ignoreStat', 'true'], (tree) => { fs.writeFileSync(path.join(gitDir(tree), 'index.lock'), ''); return tracked(tree); }, /Unable to create .*index\.lock/],
+    ['an edit of a file git takes as unchanged, while another git holds the list of files', null, (tree) => { mark(tree, tracked(tree), 'assume-unchanged'); fs.writeFileSync(path.join(gitDir(tree), 'index.lock'), ''); return tracked(tree); }, /Unable to create .*index\.lock/],
+  ].map(([input, setting, file, why]) => ['what somebody else put there stays, hidden from the look', input, {
+    before: () => { if (setting) git(repository().repo, ['config', ...setting]); },
+    fail: once('pr list', 2), on: ({ newTree, made }) => first('run download', () => { made.file = file(newTree()); fs.writeFileSync(made.file, 'of a person'); }),
+  }, (one) => {
+    if (setting) git(repository().repo, ['config', '--unset', setting[0]]);
+    assert.equal(fs.existsSync(one.made.file) && fs.readFileSync(one.made.file, 'utf8'), 'of a person');
+    fs.rmSync(path.join(gitDir(one.left[0]), 'index.lock'), { force: true });
+    assert.deepEqual([one.branches, one.left.length], [[], 1], one.said);
+    assert.match(one.said, new RegExp(`Warning: could not remove the temporary worktree [^\\n]*${why.source}`));
   }]),
   ...[['status.branch', 'true'], ['status.showStash', 'true'], ['status.showUntrackedFiles', 'no'], ['core.ignoreStat', 'true']].map(([name, value]) => ['a folder with nothing of somebody else goes, whatever their git settings', `${name}=${value}`, {
     before: () => git(repository().repo, ['config', name, value]), fail: once('pr list', 2),

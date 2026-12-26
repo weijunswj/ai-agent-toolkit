@@ -236,21 +236,36 @@ test('git\'s own reason is in the failure when it cannot move or clone the manag
 const REAL = require('../scripts/toolkit-run-to-end.cjs');
 const loses = (name, lost, status = 128) => loadPrivate('setup-toolkit-core.cjs', [name], (wanted, localRequire) => (wanted !== './toolkit-run-to-end.cjs' ? localRequire(wanted) : { ...REAL, runToEnd: (command, args, options) => {
   const result = REAL.runToEnd(command, args, options);
-  return args[0] !== lost ? result : { ...result, status, stdout: '', stderr: '', wordsMissing: `It ended with exit code ${status}, but some or all of what it said may be missing: the disk with the temp folder could not keep it (ENOSPC).` };
+  return ![lost].flat().includes(args[0]) ? result : { ...result, status, stdout: '', stderr: '', wordsMissing: `It ended with exit code ${status}, but some or all of what it said may be missing: the disk with the temp folder could not keep it (ENOSPC).` };
 } }))[name];
 const quiet = (t) => { for (const way of ['log', 'warn']) t.mock.method(console, way, () => {}); };
 const diverge = (f) => git(f.clone, 'commit', '--allow-empty', '-m', 'local only');
+const skipped = (reason) => () => ({ status: 'skipped', reason });
+const OWN_COMMITS = skipped('your local main has commits that are not on origin, so it cannot fast-forward');
+const LOST = (code) => skipped(`git merge did not finish. It ended with exit code ${code}, but some or all of what it said may be missing: the disk with the temp folder could not keep it (ENOSPC).`);
+const lock = (f) => fs.writeFileSync(path.join(f.clone, '.git', 'index.lock'), '');
+// A new file of the user where the update has one, which their own git setting hides from the look for changes.
+const inTheWay = (f) => { git(f.clone, 'config', 'status.showUntrackedFiles', 'no'); fs.writeFileSync(path.join(f.clone, 'two.txt'), 'of a person'); };
 for (const [input, lost, status, prepare, right] of [
-  ['the clone moved on: it is updated', 'merge', 128, () => {}, (head) => ({ status: 'fast-forwarded', commit: head })],
-  ['nobody can tell why the clone did not move', 'merge', 128, diverge, () => ({ status: 'skipped', reason: 'git merge did not finish. It ended with exit code 128, but some or all of what it said may be missing: the disk with the temp folder could not keep it (ENOSPC).' })],
-  ['git gave its reason: the clone has commits of its own', 'nothing', 128, diverge, () => ({ status: 'skipped', reason: 'your local main has commits that are not on origin, so it cannot fast-forward' })],
-  ['the fetch: it is said to have failed, and no more', 'fetch', 128, () => {}, () => ({ status: 'skipped', reason: 'git fetch failed' })],
-]) test(`what git said of the local clone is lost | ${input}`, (t) => {
+  ['lost: the clone moved on: it is updated', 'merge', 128, () => {}, (head) => ({ status: 'fast-forwarded', commit: head })],
+  ['lost: a file of the user is in the way, exit code 1', 'merge', 1, inTheWay, LOST(1)],
+  ['lost, and so is whether it has commits of its own', ['merge', 'merge-base'], 128, diverge, LOST(128)],
+  ['lost: the clone has commits of its own, which it tells itself', 'merge', 128, diverge, OWN_COMMITS],
+  ['lost: the fetch: it is said to have failed, and no more', 'fetch', 128, () => {}, skipped('git fetch failed')],
+  ['heard: the clone has commits of its own', 'nothing', 128, diverge, OWN_COMMITS],
+  ['heard: the clone has commits of its own, and another git holds the lock', 'nothing', 128, (f) => { diverge(f); lock(f); }, OWN_COMMITS],
+  ['heard: another git holds the lock', 'nothing', 128, lock, /^git merge did not finish\. error: Unable to create '.*index\.lock': File exists/],
+  ['heard: a new file of the user is in the way', 'nothing', 128, inTheWay, /^git merge did not finish\. error: The following untracked working tree files would be overwritten by merge:\s+two\.txt/],
+  ['heard: whether it has commits of its own is not known', 'merge-base', 128, diverge, /^git merge did not finish\. (hint: Diverging|fatal: Not possible to fast-forward)/],
+]) test(`why the local clone was not updated | ${input}`, (t) => {
   quiet(t);
   const f = fixture(t);
   const head = f.pushNew('two.txt');
   prepare(f);
-  assert.deepEqual(loses('fastForwardLocalClone', lost, status)(f.args, f.clone), right(head));
+  const answer = loses('fastForwardLocalClone', lost, status)(f.args, f.clone);
+  if (typeof right === 'function') assert.deepEqual(answer, right(head));
+  else { assert.equal(answer.status, 'skipped'); assert.match(answer.reason, right); }
+  if (prepare === inTheWay) assert.equal(fs.readFileSync(path.join(f.clone, 'two.txt'), 'utf8'), 'of a person');
 });
 for (const [input, lost, status, right] of [
   ['whether it can move on is not known', 'merge-base', 128, /^Error: git merge-base --is-ancestor HEAD FETCH_HEAD did not finish\. It ended with exit code 128, .*\(ENOSPC\)\.$/],
@@ -259,4 +274,12 @@ for (const [input, lost, status, right] of [
 ]) test(`what git said of the managed checkout is lost | ${input}`, (t) => {
   quiet(t);
   assert.throws(() => loses('verifyAndUpdateTrustedRepo', lost, status)(managedFixture(t).args, []), right);
+});
+test('a managed checkout whose way on cannot be read is not called one that cannot move on', (t) => {
+  quiet(t);
+  const f = managedFixture(t);
+  const { runToEnd } = REAL;
+  const setup = loadPrivate('setup-toolkit-core.cjs', ['verifyAndUpdateTrustedRepo'], (wanted, localRequire) => (wanted !== './toolkit-run-to-end.cjs' ? localRequire(wanted) : { ...REAL,
+    runToEnd: (command, args, options) => runToEnd(command, args[0] === 'merge-base' ? [...args.slice(0, -1), 'no-such-commit'] : args, options) }));
+  assert.throws(() => setup.verifyAndUpdateTrustedRepo(f.args, []), /^Error: git merge-base --is-ancestor HEAD FETCH_HEAD did not finish\. fatal: Not a valid object name no-such-commit$/);
 });

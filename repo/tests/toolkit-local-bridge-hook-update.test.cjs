@@ -211,16 +211,29 @@ test('hook mode auto-switches a clean repo back to main before update and sync',
   ], { env: isolatedHomeEnv(fixture.root, { PATH: process.env.PATH }) });
   assert.equal(result.status, 0, result.stderr);
 
+  // The branch has a commit of its own, so the switch alone moves the folder. The first start then finds no origin.
   git(fixture.repo, ['checkout', '-b', 'feature-work']);
-  assert.equal(currentBranch(fixture.repo), 'feature-work');
-
-  result = run(['--hub', hub, '--hook', '--sync-enabled', '--write'], {
+  git(fixture.repo, ['commit', '--allow-empty', '-m', 'on the branch']);
+  const onBranch = git(fixture.repo, ['rev-parse', 'HEAD']).trim();
+  const start = () => run(['--hub', hub, '--hook', '--sync-enabled', '--write'], {
     env: isolatedHomeEnv(fixture.root, {
       PATH: process.env.PATH,
       TOOLKIT_BRIDGE_TEST_DELEGATE_MARKER: marker
     })
   });
+  fs.renameSync(fixture.origin, `${fixture.origin}-away`);
+  result = start();
+  fs.renameSync(`${fixture.origin}-away`, fixture.origin);
+  assert.equal(result.status, 0, result.stderr);
+  assert.equal(currentBranch(fixture.repo), 'main');
+  const stopped = readLatestReport(hub);
+  assert.match(stopped.text, /Repo: skipped \(fetch failed\)\./);
+  assert.match(stopped.text, new RegExp(`this start moved it there from \`${onBranch}\`, then stopped`));
+  assert.match(stopped.text, /Bridge action: auto-switched clean Toolkit repo from `feature-work` to `main`\./);
+  assert.doesNotMatch(stopped.text, /did not move it to a newer one|No repo commit change|the same commit/);
 
+  git(fixture.repo, ['checkout', 'feature-work']);
+  result = start();
   assert.equal(result.status, 0, result.stderr);
   assert.equal(currentBranch(fixture.repo), 'main');
   assert.equal(fs.existsSync(marker), true);
@@ -232,6 +245,8 @@ test('hook mode auto-switches a clean repo back to main before update and sync',
   assert.match(report.text, /^What happened: Toolkit put its own folder back on the version it follows\.$/m);
   assert.match(report.text, /Repo: auto-switched to `main`; already up to date\./);
   assert.match(report.text, /Bridge action: auto-switched clean Toolkit repo from `feature-work` to `main`\./);
+  assert.match(report.text, /None newer: only the clean branch auto-switch was done\./);
+  assert.doesNotMatch(report.text, /No repo commit change|the same commit/);
 });
 
 test('hook mode rejects a repo whose origin remote does not match configured remote', () => {

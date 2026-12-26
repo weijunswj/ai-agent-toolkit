@@ -3361,18 +3361,22 @@ function fastForwardLocalClone(args, startFolder = process.env[SETUP_START_FOLDE
   const remote = runGitCapture(clone, ['remote', 'get-url', 'origin'], 'read the local clone remote', true, true);
   if (!remote || normalizeRemote(remote) !== normalizeRemote(args.repoRemote)) return null;
   const branch = runGitCapture(clone, ['branch', '--show-current'], 'read the local clone branch', true, true);
-  if (branch !== args.repoBranch) return { status: 'skipped', reason: `your local clone is on ${branch || 'a detached head'}, not ${args.repoBranch}` };
+  if (branch !== args.repoBranch) return { status: 'skipped', reason: `your local clone is on ${branch || 'no branch that could be read'}, not ${args.repoBranch}` };
   if (runGitCapture(clone, ['status', '--porcelain'], 'read the local clone status', true, true)) return { status: 'skipped', reason: 'your local clone has uncommitted changes' };
   const fetched = runCommand('fetch the local clone', 'git', ['fetch', 'origin', args.repoBranch], { cwd: clone, capture: true, timeout: 120000, allowFailure: true, quiet: true });
   if (fetched.status !== 0) return { status: 'skipped', reason: 'git fetch failed' };
   const before = runGitCapture(clone, ['rev-parse', 'HEAD'], 'read the local clone head', true, true);
-  const merged = runCommand('fast-forward the local clone', 'git', ['merge', '--ff-only', `origin/${args.repoBranch}`], { cwd: clone, capture: true, timeout: 120000, allowFailure: true, quiet: true });
+  const step = (label, ...gitArgs) => runCommand(label, 'git', [...gitArgs, `origin/${args.repoBranch}`], { cwd: clone, capture: true, timeout: 120000, allowFailure: true, quiet: true });
+  const merged = step('fast-forward the local clone', 'merge', '--ff-only');
   const after = runGitCapture(clone, ['rev-parse', 'HEAD'], 'read the local clone head', true, true);
-  // Git that could not say what it did ends as failed, moved or not: then only the clone itself tells.
-  if (merged.status !== 0 && !(merged.wordsMissing && after && after !== before)) {
-    return { status: 'skipped', reason: merged.wordsMissing && merged.status !== 1 ? `git merge did not finish. ${merged.wordsMissing}` : `your local ${args.repoBranch} has commits that are not on origin, so it cannot fast-forward` };
+  const moved = before && after && after !== before;
+  // Git that could not say what it did ends as failed, moved or not: then only the clone itself tells. The merge's own
+  // exit code is no cause: a clone has commits of its own only when Git answers with 1 that origin does not hold them all.
+  if (merged.status !== 0 && !(merged.wordsMissing && moved)) {
+    if (step('look for commits that are not on origin', 'merge-base', '--is-ancestor', 'HEAD').status === 1) return { status: 'skipped', reason: `your local ${args.repoBranch} has commits that are not on origin, so it cannot fast-forward` };
+    return { status: 'skipped', reason: `git merge did not finish. ${merged.wordsMissing || (merged.stderr || merged.stdout).trim() || `It ended with exit code ${merged.status} and gave no reason.`}` };
   }
-  return before === after ? { status: 'current' } : { status: 'fast-forwarded', commit: after };
+  return moved ? { status: 'fast-forwarded', commit: after } : { status: 'current' };
 }
 
 function localCloneSummary(result) {
@@ -3465,7 +3469,7 @@ function verifyAndUpdateTrustedRepo(args, validationResults) {
     capture: true,
     allowFailure: true
   });
-  if (ancestor.wordsMissing && ![0, 1].includes(ancestor.status)) throw new Error(`git merge-base --is-ancestor HEAD FETCH_HEAD did not finish. ${ancestor.wordsMissing}`);
+  if (![0, 1].includes(ancestor.status)) throw new Error(`git merge-base --is-ancestor HEAD FETCH_HEAD did not finish. ${ancestor.wordsMissing || ancestor.stderr.trim()}`);
   if (ancestor.status !== 0) throw new Error(`Managed source checkout cannot fast-forward from ${headBefore} to ${fetchedCommit}`);
   whileManagedTreeMoves(args, () => runCommand('git merge --ff-only FETCH_HEAD', 'git', ['merge', '--ff-only', 'FETCH_HEAD'], { cwd: args.repoRoot, capture: true, timeout: 120000 }));
   runManagedHookLightValidation(args, validationResults);

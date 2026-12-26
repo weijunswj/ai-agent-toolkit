@@ -701,53 +701,52 @@ function validateAndUpdateRepo(state, args = {}) {
       error: REPO_ERRORS.DIRTY
     });
   }
-  let branchSwitchedFrom = '';
+  // Where the folder was before this start moved it: a stopped update tells the move from there, the switch included.
+  const started = { fromCommit: requireGit(repoPath, ['rev-parse', 'HEAD'], 'read current commit'), branchSwitchedFrom: '' };
+  let { fromCommit } = started;
   if (currentBranch !== branch) {
-    const switchResult = throwIfReadersBusy(whileTreeMoves(controlRootOf(args), () => updateGit(repoPath, ['switch', branch], { timeout: 120000 })), {});
-    if (!switchResult.ok) {
+    const switchResult = throwIfReadersBusy(whileTreeMoves(controlRootOf(args), () => gitCommand(repoPath, ['switch', branch], { timeout: 120000 })), started);
+    // A switch can be done and its answer lost, or a hook of the folder can fail after it: then the folder itself tells.
+    if (switchResult.ok || gitCommand(repoPath, ['rev-parse', '--abbrev-ref', 'HEAD']).stdout.trim() === branch) started.branchSwitchedFrom = currentBranch;
+    if (!gitStepAnswered(switchResult, ['switch'], 120000, started).ok) {
       throw repoUpdateError('skipped', `git switch ${branch} failed: ${commandOutput(switchResult)}`, {
+        ...started,
         error: REPO_ERRORS.SWITCH_FAILED,
         reason: saidReason(switchResult)
       });
     }
-    branchSwitchedFrom = currentBranch;
+    fromCommit = requireGit(repoPath, ['rev-parse', 'HEAD'], 'read current commit', started);
   }
-  const fromCommit = requireGit(repoPath, ['rev-parse', 'HEAD'], 'read current commit');
+  const { branchSwitchedFrom } = started;
   // FETCH_HEAD is overwritten by any other fetch in this worktree.
   const fetchRef = `refs/toolkit/fetch/${process.pid}-${crypto.randomBytes(12).toString('hex')}`;
   try {
-    const fetchResult = gitStepAnswered(fetchWithCredentialFallback(repoPath, branch, fetchRef), ['fetch'], FETCH_TIMEOUT_MS, { fromCommit, branchSwitchedFrom });
+    const fetchResult = gitStepAnswered(fetchWithCredentialFallback(repoPath, branch, fetchRef), ['fetch'], FETCH_TIMEOUT_MS, started);
     if (!fetchResult.ok) {
       const fetchError = commandOutput(fetchResult) || 'fetch failed';
       const hint = isCredentialError(fetchError)
         ? `Credential hint: fetch failed in this environment. Run this command from the same shell/profile that already works for git fetch, or run \`gh auth login\` in this context, then rerun setup/refresh.`
         : '';
       throw repoUpdateError('skipped', `git fetch origin ${branch} failed: ${fetchError}${hint && `\n${hint}`}`, {
-        fromCommit,
-        branchSwitchedFrom,
+        ...started,
         error: REPO_ERRORS.FETCH_FAILED,
         reason: saidReason(fetchResult),
         hint
       });
     }
-    const fetchedCommit = requireGit(repoPath, ['rev-parse', `${fetchRef}^{commit}`], 'read fetched commit', { fromCommit, branchSwitchedFrom });
-    const ancestor = updateGit(repoPath, ['merge-base', '--is-ancestor', fromCommit, fetchedCommit], { details: { fromCommit, toCommit: fetchedCommit, branchSwitchedFrom } });
+    const fetchedCommit = requireGit(repoPath, ['rev-parse', `${fetchRef}^{commit}`], 'read fetched commit', started);
+    const fetched = { ...started, toCommit: fetchedCommit };
+    const ancestor = updateGit(repoPath, ['merge-base', '--is-ancestor', fromCommit, fetchedCommit], { details: fetched });
+    // Only exit code 1 says that the folder cannot move on; any other failure is told in Git's own words.
     if (!ancestor.ok) {
-      throw repoUpdateError('skipped', 'fetched update is not a fast-forward from the current repo commit', {
-        fromCommit,
-        toCommit: fetchedCommit,
-        branchSwitchedFrom,
-        error: REPO_ERRORS.NOT_FAST_FORWARD
-      });
+      const message = ancestor.status === 1 ? 'fetched update is not a fast-forward from the current repo commit' : `git merge-base failed: ${commandOutput(ancestor)}`;
+      throw repoUpdateError('skipped', message, { ...fetched, error: ancestor.status === 1 ? REPO_ERRORS.NOT_FAST_FORWARD : message });
     }
     if (fromCommit !== fetchedCommit) {
-      const merged = { fromCommit, toCommit: fetchedCommit, branchSwitchedFrom };
-      const merge = throwIfReadersBusy(whileTreeMoves(controlRootOf(args), () => updateGit(repoPath, ['merge', '--ff-only', fetchedCommit], { timeout: 120000, details: merged })), merged);
+      const merge = throwIfReadersBusy(whileTreeMoves(controlRootOf(args), () => updateGit(repoPath, ['merge', '--ff-only', fetchedCommit], { timeout: 120000, details: fetched })), fetched);
       if (!merge.ok) {
         throw repoUpdateError('skipped', `git merge --ff-only ${fetchedCommit} failed: ${commandOutput(merge)}`, {
-          fromCommit,
-          toCommit: fetchedCommit,
-          branchSwitchedFrom,
+          ...fetched,
           error: REPO_ERRORS.MERGE_FAILED,
           reason: saidReason(merge)
         });
@@ -757,7 +756,7 @@ function validateAndUpdateRepo(state, args = {}) {
     const cleanup = gitCommand(repoPath, ['update-ref', '-d', fetchRef]);
     if (!cleanup.ok) console.warn(`Toolkit warning: could not remove owned fetch ref ${fetchRef}; it may remain.`);
   }
-  const toCommit = requireGit(repoPath, ['rev-parse', 'HEAD'], 'read updated commit', { fromCommit, branchSwitchedFrom });
+  const toCommit = requireGit(repoPath, ['rev-parse', 'HEAD'], 'read updated commit', started);
   const changedFiles = changedFilesBetween(repoPath, fromCommit, toCommit);
   let validation = null;
   try {
@@ -1806,7 +1805,7 @@ function reportCommits(repo, state) {
     return { commit, from, moved: true, known: true, lines: [`- Toolkit updated to commit: ${inlineCode(commit)}`, `- Previous commit: ${inlineCode(from)}`] };
   }
   const commit = (state.repo_path && currentToolkitCommit(state)) || 'unknown';
-  // With no first commit read the update stopped before the only step that moves the folder forward.
+  // With no first commit read the update stopped before the steps that move the folder.
   const moved = Boolean(repo.fromCommit) && commit !== 'unknown' && commit !== repo.fromCommit;
   const known = commit !== 'unknown' || !repo.fromCommit;
   return { commit, from, moved, known, lines: [
@@ -1858,7 +1857,7 @@ function buildUpdateReport({ args, state, checksum, context, problems, reportPat
   } else if (repo.externalAdvanceDetected) {
     lines.push('- Local repo was already advanced before this hook run.');
   } else if (repo.branchSwitchedFrom) {
-    lines.push('- No repo commit change; clean branch auto-switch completed.');
+    lines.push('- None newer: only the clean branch auto-switch was done.');
   } else if (repo.status && repo.status !== 'updated') {
     lines.push('- No repo commit change; repo auto-update skipped safely.');
   } else {
@@ -1880,7 +1879,7 @@ function buildUpdateReport({ args, state, checksum, context, problems, reportPat
     lines.push('- Bridge action: Local repo was already advanced before this hook run.');
     lines.push('- Inference: Likely from a manual pull or another local Git update.');
   } else if (repo.status === 'up-to-date') {
-    lines.push('- Bridge action: local repo stayed on the same commit during this hook run.');
+    lines.push(`- Bridge action: local repo ${repo.branchSwitchedFrom ? 'was then on the newest commit' : 'stayed on the same commit during this hook run'}.`);
   } else if (repo.status) {
     lines.push(`- Bridge action: ${inlineCode(repo.status)}.`);
   } else {
@@ -2918,6 +2917,7 @@ class RepositoryAutoUpdateOperation {
           toCommit: details.toCommit || '',
           changedFiles: details.changedFiles || [],
           validationStatus: details.validationStatus || (error.repoUpdateStatus === 'validation-failed' ? 'failed' : 'not run'),
+          branch: state.repo_branch,
           branchSwitchedFrom: details.branchSwitchedFrom || '',
           error: details.error || error.message,
           message: error.message,
