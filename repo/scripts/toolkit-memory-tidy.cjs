@@ -435,7 +435,7 @@ class MemoryTidy {
       const named = {};
       if (issues.closed.has(row.n)) named['issue-closed'] = issues.closed.get(row.n);
       if (programme.controller) named['controller-superseded'] = noteFacts.controllerNamed(text, programme.record);
-      if (programme.lanes) named['lane-count'] = noteFacts.lanesNamed(text, programme.record.lanes);
+      if (programme.lanes) named['lane-count'] = require('./toolkit-lane-text.cjs').lanesNamed(text, programme.record.lanes).slice(0, noteFacts.NAMED_PER_FLAG);
       named['missing-path'] = noteFacts.missingPaths(text, this.#root, TOOLKIT_PATH).filter(item => !this.#repositoryOwns(item, repository));
       named.repeats = facts.repeated.get(row.n);
       for (const flag of NOTE_FLAGS) if (named[flag] && !named[flag].length) delete named[flag];

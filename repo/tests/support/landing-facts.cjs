@@ -9,6 +9,7 @@ const fs = require('node:fs');
 const path = require('node:path');
 const checkFacts = require('./check-facts.cjs');
 const closingFacts = require('./closing-facts.cjs');
+const notesAnswers = require('./controller-notes-answers.cjs');
 
 const VERSION_FILE = 'repo/contracts/toolkit-local-bridge/version.json';
 const OWNER = require('../../contracts/controller-kernel/stack-registry-v3.json').profiles['owner-claude'];
@@ -208,7 +209,7 @@ function packErrors(fixture, landings) {
 // path has passed there; with `closing_reads` the first ready pull request closes task 1, whose one sub-issue is as
 // `child` says, and each read the merge check makes itself takes `ms`; without `ready_pulls` no pull request is open
 // and only that list is answered.
-function packGh(root, { repo, ready_pulls: ready, misplaced_class: misplaced = [], landing_read_ms: slowMs = 0, main_org_workflow: orgWorkflow = false, closing_reads: closing = null }, { work, home, head, now }) {
+function packGh(root, { repo, ready_pulls: ready, misplaced_class: misplaced = [], landing_read_ms: slowMs = 0, main_org_workflow: orgWorkflow = false, closing_reads: closing = null, controller_notes: given }, { work, home, head, now }) {
   const repository = `toolkit-test-fixture/hook-pack-${repo?.name || 'fixture'}`;
   if (ready) {
     const first = require('node:child_process').execFileSync('git', ['-C', work, 'rev-list', '--max-parents=0', 'HEAD'], { encoding: 'utf8', windowsHide: true }).trim();
@@ -216,13 +217,15 @@ function packGh(root, { repo, ready_pulls: ready, misplaced_class: misplaced = [
   }
   const live = facts({ root }, { repository, ready, main: orgWorkflow ? [...running, { id: 10, rules: 'example/rules' }] : green, heads: ready ? { [ready[0]]: head } : {},
     below: Object.fromEntries(misplaced.map(number => [number, `Review class: merge-resolution from=${sha(1)}`])) });
-  return { support: __filename, live, repository, ready: Boolean(ready), slowMs, closing: closing && { ms: closing.ms, facts: { pull: { number: ready[0], body: 'UAT: NOT_REQUIRED (internal)\n\nCloses #1', head }, commits: ['task change'],
+  return { support: __filename, notes: notesAnswers.packNotes(given, now.getTime()), live, repository, ready: Boolean(ready), slowMs, closing: closing && { ms: closing.ms, facts: { pull: { number: ready[0], body: 'UAT: NOT_REQUIRED (internal)\n\nCloses #1', head }, commits: ['task change'],
     issues: { [`${repository}#1`]: { state: 'open', children: [`${repository}#2`] }, [`${repository}#2`]: { state: closing.child } } } } };
 }
 
 // gh's result for one call under packGh's `landing`, or null for a call those reads do not make. `whole`: every check
 // at each commit the live landing read finds ({ sha: rollup nodes }), or nothing where GitHub gives no whole list.
-function packAnswer({ live, repository, ready, slowMs, closing, whole }, args, options) {
+function packAnswer({ live, repository, ready, slowMs, closing, whole, notes }, args, options) {
+  const kept = args[1] === '-i' && args[4] === 'graphql' && notesAnswers.answer(JSON.parse(options.input).query, notes);
+  if (kept) return { status: 0, stdout: `HTTP/2.0 200 OK\n\n${JSON.stringify(kept)}`, stderr: '' };
   if (whole && args[1] === '-i') {
     const nodesAt = commit => whole[commit] || null;
     const json = args[4] === 'graphql' ? checkFacts.wholeAnswer(JSON.parse(options.input).query, nodesAt, repository) : checkFacts.namedAnswer(args[4], nodesAt);

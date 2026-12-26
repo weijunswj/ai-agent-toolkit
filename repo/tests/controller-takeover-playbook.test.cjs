@@ -307,7 +307,7 @@ const closureRows = [
   ['done-extras', '### 10. Goal and done line', 'New plans and builds start only after both the generic journey and applicable extras are complete. Unknown evidence never becomes done by silence.'],
   ['ending-line', '### The ending', '1. The command\'s own line: "Takeover done", or "Takeover claimed, not done yet" with what is open.'],
   ['ending-steps', '### The ending', '2. Each skipped or open step with its reason.'],
-  ['ending-status', '### The ending', '3. One short status, one line each, "nothing" where there is nothing: **What runs**, **What is next** and **What waits on you**.'],
+  ['ending-status', '### The ending', '3. One short status, one line each, "nothing" where there is nothing: **What runs** and **What is next**. Then a **Needs you:** heading with a numbered list under it, one line for each step only the owner can do, or "Needs you: nothing".'],
   ['ending-pulls', '### The ending', '4. For each Toolkit pull request this takeover opened, holds or landed (a refresh, or any that changes Toolkit\'s own files here), one bold line of its own'],
   ['ending-table', '### The ending', "5. The governance table's text, exactly as printed, when it asks the owner something."],
   ['pack-no-authority', '## Relay packs and results', 'These formats carry prepared steps, not authority.'],
