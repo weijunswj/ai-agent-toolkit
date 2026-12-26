@@ -81,7 +81,7 @@ function ask(t, rows) {
     // Nothing of a row stays for the next one: `fresh` takes back files only.
     fs.rmSync(path.join(w.home, '.gitconfig'), { force: true });
     fs.rmSync(path.join(w.dir, '.git', 'index.lock'), { force: true });
-    if (merging(w)) git(w.dir, 'merge', '--abort');
+    if (merging(w)) git(w.dir, 'merge', '--quit');
     for (const entry of git(w.dir, 'ls-files', '-v').split('\n')) if (!/^[HM] /.test(entry)) git(w.dir, 'update-index', '--no-assume-unchanged', '--no-skip-worktree', '--', entry.slice(2));
   }
   assert.deepEqual(wrong, []);
