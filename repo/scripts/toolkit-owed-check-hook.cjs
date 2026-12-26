@@ -118,10 +118,8 @@
 //   return was recorded; a ready line for the same pull request and head names it instead. The failure it
 //   prevents: on 10 Dec 2026 PR 1977 sat about 30 minutes after a Lows fix round whose report carried no
 //   return block, though the train finder already said it needed a delta review.
-// - a long chat's wind-down (#1808 row 32, INT-TK421-1691; toolkit-owed-check-wind-down.cjs): a transcript
-//   past the read window is read from its newest part; the chat then asks the owner once whether to wind down
-//   (`wind-down yes|no` records the answer), and on yes lists any session started after it, leaves out the
-//   starts this check would name, and asks once for `controller takeover` at the first quiet point.
+// - one line in a long chat: a transcript past the read window is read from its newest part, and the line says so and that
+//   `controller takeover` in a new chat works at any time (#1546 row 258, INT-TK1546-15);
 // - reads that did not finish (#1808, INT-TK421-1733; toolkit-owed-unread.cjs), each with the step that repairs
 //   it or does the same by hand; a gate chat's turn record that could not be saved; and the daily slow-CI result.
 // Apart from those bounded gh reads (the landing read, the parent re-check and the prerequisite read), made
@@ -165,7 +163,7 @@ const BINDING_FILE = path.join('.github', 'toolkit-programme.json');
 const CLAUDE_SESSION = /^local_[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
 const PR_STATES = new Set(['OPEN', 'MERGED', 'CLOSED']);
 // The most of the end of this session's transcript read, so the hook stays inside its timeout; a longer one is read
-// from its newest part, and the chat asks the owner once whether to wind down (scanTranscript, WindDown).
+// from its newest part, and a line says so (scanTranscript).
 const TRANSCRIPT_WINDOW_BYTES = 256 * 1024 * 1024;
 // Desktop session files read per turn end, at most; past it the check says it stopped early.
 const SESSION_FILES_MAX = 5000;
@@ -196,7 +194,6 @@ const { ChatMemory, RESTATED, TurnEnd, hashOf, refOf, waitable } = require('./to
 const { UnreadReads, heldWhy, unsavedWhy } = require('./toolkit-owed-unread.cjs');
 const { WorkingChats } = require('./toolkit-owed-working-chats.cjs');
 const { SideTranscripts, TAIL_BYTES, UUID, onlyAnswers, onlyWaits, pausedNow, sideTurns, toolText } = require('./toolkit-side-turns.cjs');
-const { WindDown } = require('./toolkit-owed-check-wind-down.cjs');
 const { addOwnerLines } = require('./toolkit-claude-hook-route.cjs');
 const sha = text => crypto.createHash('sha256').update(text).digest('hex');
 
@@ -293,7 +290,7 @@ function messageTarget(name, input) {
 //
 // A transcript longer than the window (`windowBytes`, #1808 row 32, INT-TK421-1691) is read from its newest part
 // only, and `window` says its size and how much was read. Older rows do not count: a launch there is read from the
-// gate-session records alone. Accepted gaps until the owner's wind-down: a refused archive older than the window
+// gate-session records alone. Accepted gaps: a refused archive older than the window
 // may be asked for again; a chat whose controller acts all predate it reads as no controller.
 function scanTranscript(file, sessionId, nowMs = Date.now(), { windowBytes = TRANSCRIPT_WINDOW_BYTES } = {}) {
   const out = { file, controller: false, launches: [], claims: [], archived: [], messages: [], records: [], peers: [], refused: new Map(), starts: { calls: [], results: new Map(), errors: new Set() }, turns: [], stops: [], kills: [], acted: 0, window: null };
@@ -818,7 +815,7 @@ function unrecordedTurns(root, nowMs, deps) {
   }));
 }
 
-// The open builds on this computer whose work no remote has for two hours or more, and those not read (#1546,
+// The builds on this computer whose work no remote has for two hours or more, and the open ones not read (#1546,
 // toolkit-unsaved-work.cjs). The pass after a stop reads no folder again.
 function unsavedBuilds({ repository, recorded, cache, deps, gate, unread }) {
   if (recorded === null) { unread.add('unsaved', 'the open builds on this computer could not be listed, so whether their work is on GitHub was not read'); return []; }
@@ -826,7 +823,8 @@ function unsavedBuilds({ repository, recorded, cache, deps, gate, unread }) {
   const builds = new UnsavedBuilds({ repository, records: recorded, working: cache?.lanes?.working ? { sessions: cache.lanes.working.map(chat => chat.session), at: cache.lanes_as_of } : null, elsewhere: host => ['claude-code-cloud', 'claude-projects'].includes(host), deps });
   const found = builds.list(() => (gate.shut?.after ? 0 : FOLDERS_BY_MS - gate.runningMs));
   for (const { key, text } of found.unread) unread.add(`unsaved:${key}`, text);
-  return found.items.map(({ key, text }) => ({ key: `unsaved:${key}`, section: 'unsaved', again: LIST_AFTER_MS, text }));
+  // A closed build has no chat to message, so it is told once a day.
+  return found.items.map(({ key, text, closed }) => ({ key: `unsaved:${key}`, section: 'unsaved', ...(closed ? { daily: true } : { again: LIST_AFTER_MS }), text }));
 }
 
 // The list, local files first: everything this computer holds is worked out before any live read, so a slow
@@ -1031,10 +1029,8 @@ function owedList({ root, repository, transcript, cache, cacheModule, refreshing
   }
   if (working.note) unread.addAll([working.note]);
   if (controller) items.push(...unsavedBuilds({ repository, recorded, cache, deps, gate, unread }));
-  // `read`: what the wind-down reads at this same turn end (the live landing read and the desktop app's sessions).
   return { items, unread, findings, command, landing: new (require('./toolkit-landing-commands.cjs').LandingCommands)(deps.home ? { userHome: deps.home } : {}), waiting: waitingRead.entries, ended: waitingRead.ended,
-    automated: (transcript?.turns || []).at(-1)?.starts === false, turned: Boolean(transcript?.turns?.length),
-    read: { landing, side } };
+    automated: (transcript?.turns || []).at(-1)?.starts === false, turned: Boolean(transcript?.turns?.length) };
 }
 
 // ---- owner steps -----------------------------------------------------------------------------------
@@ -1101,9 +1097,6 @@ const SECTIONS = Object.freeze({
   takesteps: { title: 'This chat\'s controller takeover is not done', step: takeoverChat.step },
   waitmiss: { title: 'Owner turn ended without the waiting session starts', step: () => `Start each first at the owner's next message, before any other tool call, with its same title and brief (${waitingLaunches().listCommand()} prints them); the prompt hook lists them at the top of that turn. Never retry it in this turn: a start after this stop may be refused because of the stop. While starts wait keep chained background work short: an owner message sent into a running turn opens no turn. Drop one no longer wanted (the same list says how). It is not the owner's step: keep it off the Needs you list: the owner owes no go-ahead for it.` },
   declined: { title: 'Work that waits on a start the owner said no to', step: () => waitingLaunches().HELD_STEPS.declined },
-  winddown: { title: 'This chat\'s transcript passed the owed check\'s read window', step: () => `Ask the owner once, in plain words, whether to wind this chat down and hand over to a fresh controller chat; this check never asks again in this chat. Record their answer: \`${windDownCommand('yes')}\` or \`${windDownCommand('no')}\`. On yes this chat starts no new gate or session, lets the ones in flight finish their turns and lands what is ready, and this check asks for the handover at the first quiet point (no landing in flight, no session this chat started still working). On no nothing more is asked.` },
-  windstart: { title: 'Sessions started after the owner chose to wind down', step: () => 'The owner chose to wind this chat down: start no new gate or session here. Let each one listed finish its turn or stop it; new work waits for the next controller chat.' },
-  takeover: { title: 'Wind-down reached a quiet point', step: () => 'Ask the owner, in one plain line, to type `controller takeover` as their whole message in a new chat; that chat takes over as controller. This check asks once.' },
   unblocked: { title: 'Tasks whose prerequisites cleared since the last sweep (read live from GitHub)', step: (command, rows) => unblockedStep(command, rows) },
   landing: { title: 'Ready pull requests left waiting (read live from GitHub)', step: (command, rows, landing) => landing.landingRule(rows.find(row => row.red)?.red) },
   reviewcap: { title: 'G2 findings with no row, or verdicts that cannot land (round cap, read live from GitHub)', step: () => 'For each finding with no row, add the DONE WHEN row on the named task page this turn, its text starting `**PR <n> G2 <id> (` (one row may name several ids, `L1 and L2`; a delta review writes `G2d`), so the pull request lands; for a `then=text` Low, fix the pull request body or wording first and tick its row. Never send these findings back to the builder for a fix round. For a verdict that cannot land, ask its reviewer to post it again with `Lows:`, `Mediums:` and one `Finding:` line per finding, each Low marked `then=row|fix|text`.' },
@@ -1332,6 +1325,8 @@ function check(input, deps = {}) {
   return result;
 }
 
+const sizeText = bytes => (bytes >= 1024 * 1024 ? `${Math.round(bytes / (1024 * 1024))} MB` : `${Math.round(bytes / 1024)} KB`);
+
 // Which chat this turn end is in: { done } (the outcome for a chat this check never stops: an executor, a
 // gate, an ungoverned checkout, a chat that has not acted as the controller) or the controller chat's
 // { root, repository, sessionId, transcript, notes }.
@@ -1358,7 +1353,7 @@ function controllerChat(input, env, deps) {
     } catch { /* an unreadable brief is caught by the scan below */ }
     try { transcript = scanTranscript(transcriptPath, sessionId, deps.nowMs ?? Date.now(), deps.transcriptWindowBytes ? { windowBytes: deps.transcriptWindowBytes } : {}); }
     catch { notes.push({ kind: 'transcript', text: 'this chat\'s transcript could not be read, so nothing owed here was checked' }); }
-    notes.push(...WindDown.windowNotes(transcript));
+    if (transcript?.window) notes.push({ kind: 'transcript', text: `this session's transcript is past the owed check's read window, so only its newest ${sizeText(transcript.window.read)} was read; anything older comes from the gate-session records on this computer` });
   } else {
     notes.push({ kind: 'transcript', text: 'the host gave no transcript of this chat, so nothing owed here was checked' });
   }
@@ -1417,22 +1412,13 @@ function owedCheck(input, deps = {}) {
   owed.items.unshift(...owner.items);
   owed.items.push(...steps.items);
   if (transcript) owed.items.push(...slowCiItems(root, env, deps));
-  // A long chat's wind-down (#1808 row 32, INT-TK421-1691): while it winds down by the owner's choice the starts
-  // this check would name are left out, and its asks join the list.
-  const windDown = new WindDown(previous?.wind_down);
   // While the takeover this chat claimed has open steps they come first, and the starts of new work are left out (`settle`).
   let taken = takeoverChat.owedBy(transcript?.claims || [], cacheModule.readTakeover(repository, deps));
   if (taken.state === 'damaged') unread.add('takeover', 'the open steps of the takeover this chat ran are kept in a file on this computer that cannot be read');
   const settle = list => {
-    const kept = list.filter(item => !windDown.holds(item, { takeover: taken.state === 'open' }));
+    const kept = list.filter(item => !(taken.state === 'open' && takeoverChat.holds(item)));
     return [...takeoverChat.items(taken, list.length - kept.length), ...kept];
   };
-  if (transcript) {
-    owed.items = owed.items.filter(item => !windDown.holds(item));
-    const winding = windDown.items({ transcript, side: owed.read.side, landing: owed.read.landing });
-    owed.items.push(...winding.items);
-    unread.addAll(winding.notes);
-  }
   // The owner's own lines, at every turn end that does not stop, in a chat the owner started only: the steps waiting
   // on them that programme state holds, each other step and question of theirs still open that this reply does not
   // show (#1808), then one line naming the session starts their next message starts (#1467 S1). A line that cannot be
@@ -1442,8 +1428,7 @@ function owedCheck(input, deps = {}) {
   const parks = owed.automated ? owed.items.filter(item => item.section === 'park') : [];
   owed.items = owed.items.filter(item => !parks.includes(item));
   const untried = owed.turned ? turn.open(settle([...owed.items, ...parks])).items.filter(item => item.name) : [];
-  const starts = windDown.startsOf(owed.waiting);
-  if (starts.length + untried.length) lines.push({ step: 'next-message-starts', text: waitingLaunches().line(starts, untried) });
+  if (owed.waiting.length + untried.length) lines.push({ step: 'next-message-starts', text: waitingLaunches().line(owed.waiting, untried) });
   const owners = addOwnerLines(lines);
   if (owners.unbuilt.length && ownerStartedChat(env, deps)) unread.add('owner-line', owners.unbuilt.map(({ text }) => `a line for the owner could not be shown to them: "${oneLine(text, 200)}"`).join('; '));
   const given = { attention: command('attention'), steps: command('takeover-steps'), bind: command('bind --issue <n> --assignment <id> --session <session_id>'), show: args => command(`show ${args}`), record: command('gate-session --issue <n> --assignment <id> --host claude-code --host-session <session_id>'),
@@ -1479,12 +1464,8 @@ function owedCheck(input, deps = {}) {
     unread.info(`The attention cache holds only the ${cacheModule.NET_LIMIT} most actionable open findings (work-queue and new ones first, the newest first), so the least actionable and oldest may be missing here (run ${given.attention} to list them all)`);
   }
   const cutOff = turn.cutOff;
-  // The wind-down's asks are made once each: a stop that lists one remembers it.
-  const remember = () => {
-    const wind = (judged.decision.list ? windDown.after(judged.items, nowMs) : windDown).state;
-    return { ...turn.after(judged.decision, judged.items, { liveFailed: unread.liveFailed, slow: gate.slow || cutOff, finishedAt: clock() }), ...(untried.length ? { starts: untried.map(({ name, id }) => ({ name, ...(id ? { id } : {}) })) } : {}),
-      ...waitingLaunches().toKeep(owed, previous),...(Object.values(wind).some(value => value !== null) ? { wind_down: wind } : {}) };
-  };
+  const remember = () => ({ ...turn.after(judged.decision, judged.items, { liveFailed: unread.liveFailed, slow: gate.slow || cutOff, finishedAt: clock() }), ...(untried.length ? { starts: untried.map(({ name, id }) => ({ name, ...(id ? { id } : {}) })) } : {}),
+    ...waitingLaunches().toKeep(owed, previous) });
   const prepared = memory.prepare(remember());
   if (!prepared && says.saved) {
     says.saved = false;
@@ -1501,7 +1482,7 @@ function owedCheck(input, deps = {}) {
     // Findings read live just now carry no cache age.
     const cacheAge = !rechecked && cacheAgeMs > cacheModule.STALE_MS ? cacheModule.ageText(cacheAgeMs) : null;
     const reason = decision.list
-      ? [reasonText(items, command, { cacheAge, waiting: starts, landing: owed.landing, automated: owed.automated === true, notes: unread.notes, waits: waiting, passed: decision.passed.length, refs: decision.refs, cutOff, kept }), reply?.note]
+      ? [reasonText(items, command, { cacheAge, waiting: owed.waiting, landing: owed.landing, automated: owed.automated === true, notes: unread.notes, waits: waiting, passed: decision.passed.length, refs: decision.refs, cutOff, kept }), reply?.note]
       : [reply.note, ...kept, ...(reads.length ? [`${SECTIONS.reads.title}:\n${reads.map(item => `- ${item.text}`).join('\n')}`] : [])];
     return { outcome: !decision.list ? reply.outcome : afterStop ? 'SENT_BACK' : 'BLOCK', output: { decision: 'block', reason: reason.filter(Boolean).join('\n\n') }, commit };
   }
@@ -1551,23 +1532,19 @@ function main(deps = {}) {
 
 // A command of this script as the controller runs it, in this chat's own shell.
 const hookCommand = args => `node "${__filename}" ${args}`;
-const windDownCommand = answer => hookCommand(`wind-down ${answer}`);
 const CLI_SESSION = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 
-// `wind-down yes|no [--session <id>]` (WindDown.command) and `wait <ref>|all --because "<reason>" [--check <hours>h] [--session <id>]`
-// (TurnEnd.command): the chat is the Claude Code session `CLAUDE_CODE_SESSION_ID` names, as the turn-end hook's
-// session_id does. Each returns the exit code.
-function commandMain(owner, name, args, deps) {
+// `wait <ref>|all --because "<reason>" [--check <hours>h] [--session <id>]` (TurnEnd.command): the chat is the Claude Code
+// session `CLAUDE_CODE_SESSION_ID` names, as the turn-end hook's session_id does. Returns the exit code.
+function waitMain(args, deps = {}) {
   const env = deps.env || process.env;
   const memory = given => {
     const sessionId = given ?? String(env.CLAUDE_CODE_SESSION_ID || '');
     return CLI_SESSION.test(sessionId) ? chatMemory(sessionId, deps) : null;
   };
-  const refusal = `toolkit-owed-check-hook.cjs ${name} needs this chat's session id: run it from this chat's own shell (CLAUDE_CODE_SESSION_ID), or pass --session <session id> (the Claude Code session id, not the desktop app's local_ one).\n`;
-  return owner.command(args, { memory, refusal, leftOut: (kept, given) => waitingLaunches().leftOut(kept, env, { sessionId: given ?? env.CLAUDE_CODE_SESSION_ID, nowMs: deps.nowMs ?? Date.now(), localAppData: deps.localAppData, home: deps.home, cwd: deps.cwd, windowBytes: deps.transcriptWindowBytes }), nowMs: deps.nowMs ?? Date.now(), stdout: deps.stdout || process.stdout, stderr: deps.stderr || process.stderr });
+  const refusal = `toolkit-owed-check-hook.cjs wait needs this chat's session id: run it from this chat's own shell (CLAUDE_CODE_SESSION_ID), or pass --session <session id> (the Claude Code session id, not the desktop app's local_ one).\n`;
+  return TurnEnd.command(args, { memory, refusal, nowMs: deps.nowMs ?? Date.now(), stdout: deps.stdout || process.stdout, stderr: deps.stderr || process.stderr });
 }
-const windDownMain = (args, deps = {}) => commandMain(WindDown, 'wind-down', args, deps);
-const waitMain = (args, deps = {}) => commandMain(TurnEnd, 'wait', args, deps);
 // The question list of the governed repository at `cwd`, or null.
 function questionsHere(cwd, deps = {}) {
   const root = require(path.join(SCRIPTS, 'programme-refresh-trigger.cjs')).governedRoot(cwd);
@@ -1599,8 +1576,15 @@ const pauseMain = name => (args, deps = {}) => {
   const root = require(path.join(SCRIPTS, 'programme-refresh-trigger.cjs')).governedRoot(deps.cwd || process.cwd());
   return PausedLanes.command(name, args, { lanes: PausedLanes.at(root, deps), nowMs: deps.nowMs ?? Date.now(), stdout: deps.stdout || process.stdout, stderr: deps.stderr || process.stderr });
 };
-const COMMANDS = Object.freeze({ 'wind-down': windDownMain, wait: waitMain, question: questionMain, step: stepMain, pause: pauseMain('pause'), resume: pauseMain('resume') });
+const COMMANDS = Object.freeze({ wait: waitMain, question: questionMain, step: stepMain, pause: pauseMain('pause'), resume: pauseMain('resume') });
 
-module.exports = Object.freeze({ PAUSE_MS, boundRepository, chatMemory, check, main, resultsOwed, stateFile, controllersChat, pauseMain, questionMain, questionsHere, stepMain, stepsHere, waitMain, windDownMain, ownerStartedChat, scanTranscript, finishedSideSessions, owedList, reasonText, STATE_SCHEMA });
+module.exports = Object.freeze({ PAUSE_MS, boundRepository, chatMemory, check, main, resultsOwed, stateFile, controllersChat, pauseMain, questionMain, questionsHere, stepMain, stepsHere, waitMain, ownerStartedChat, scanTranscript, finishedSideSessions, owedList, reasonText, STATE_SCHEMA });
 
-if (require.main === module) process.exitCode = Object.hasOwn(COMMANDS, process.argv[2]) ? COMMANDS[process.argv[2]](process.argv.slice(3)) : main();
+// The hook itself runs with no word; one that names no command is refused, never taken for a turn end.
+function run([word, ...args]) {
+  if (word === undefined) return main();
+  if (Object.hasOwn(COMMANDS, word)) return COMMANDS[word](args);
+  process.stderr.write(`Nothing done: "${word}" is no command of toolkit-owed-check-hook.cjs (${Object.keys(COMMANDS).join(', ')}).\n`);
+  return 2;
+}
+if (require.main === module) process.exitCode = run(process.argv.slice(2));

@@ -53,10 +53,10 @@ const CHECK_MAX_HOURS = 24;
 // A session's result or message that arrives while the controller works on a stop waits for the next turn end.
 const ARRIVALS = new Set(['result', 'message', 'ready', 'newhead']);
 // Told once, never sent back.
-const TOLD_ONCE = new Set(['waitmiss', 'windstart', 'declined']);
+const TOLD_ONCE = new Set(['waitmiss', 'declined']);
 // Settled by a numbered Needs-you item in the reply, and leaving the list once told, so never read again.
-const OWNERS = new Set(['owner', 'ownerack', 'refused', 'winddown', 'takeover']);
-const LEAVES_ONCE_TOLD = new Set(['refused', 'winddown', 'takeover']);
+const OWNERS = new Set(['owner', 'ownerack', 'refused']);
+const LEAVES_ONCE_TOLD = new Set(['refused']);
 // Listed in one stop and in none after it.
 const LISTED_ONCE = new Set(['refused', 'declined', 'newhead', 'deadreview', 'spare']);
 // Answered on the parent itself (ack or dispose, or a takeover step marked done or skipped), never by a wait kept here.
@@ -388,7 +388,8 @@ class TurnEnd {
   // builder whose tests or CI run, or one parked on purpose): their later turns stay off the list until that time,
   // unless one reports something. The failure it prevents: a wait on one turn's result ended at the session's next
   // turn, so a working builder came back at every turn end (14 Dec 2026).
-  // `memory(id)` is as in WindDown.command. Returns the exit code: 0 saved, 1 nothing saved.
+  // `memory(id)` gives the memory of the chat an explicit `--session` id names or, given null, the chat's own; null when it knows
+  // no such session (`refusal` then says why). Returns the exit code: 0 saved, 1 nothing saved.
   static command(args, { memory, refusal, nowMs, stdout, stderr }) {
     const flag = name => { const at = args.indexOf(name); return at < 0 ? undefined : args[at + 1] ?? ''; };
     const reason = flag('--because');

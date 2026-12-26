@@ -10,6 +10,7 @@ const test = require('node:test');
 
 const { defaultRunGit } = require('../scripts/toolkit-governance-binding.cjs');
 const { memoryOf } = require('../scripts/toolkit-unsaved-work.cjs');
+const { stateFile } = require('../scripts/toolkit-owed-check-hook.cjs');
 const checkpoint = require('../../skills/github-program-reconciler/scripts/programme-checkpoint.cjs');
 const cache = require('../../skills/github-program-reconciler/scripts/programme-attention-cache.cjs');
 const { CHILD, HOUR, NOW, SESSION, fixture, iso, reads, sectionOf } = require('./support/owed-check-fixture.cjs');
@@ -43,8 +44,10 @@ function controller(t, { working = null } = {}) {
   };
   if (working) fx.lanes = { in_use: 1, picks: [], chores: { items: [], count: 0 }, held: null, builds: null, blocked: null, working: working.map(n => ({ issue: n, session: cache.gateSessionHash(CHILD(n)), queue: null, frees: null })) };
   if (working) fx.net([]);
+  // A chat that has just taken over was told nothing yet.
+  const newChat = () => fs.rmSync(stateFile(SESSION, { home: fx.home }), { force: true });
   const end = (minutes = 0, input = {}) => { fx.deps.nowMs = NOW + minutes * MINUTE; const seen = git.reads.length; const result = fx.run(input); return { result, list: sectionOf(result, TITLE), unread: reads(result), reads: git.reads.slice(seen) }; };
-  return { fx, git, record, bind, build, end, memory: n => memoryOf(checkpoint.sessionHash(session(n)), { home: fx.home }) };
+  return { fx, git, record, bind, build, end, newChat, memory: n => memoryOf(checkpoint.sessionHash(session(n)), { home: fx.home }) };
 }
 
 test('a build unsaved for three hours is listed, one for an hour is not, and the unreadable and the missing folder are named', t => {
@@ -137,6 +140,53 @@ test('a build the programme says is over is named no more once its folder is gon
   assert.match(list, /g1-4-a1 on #4/);
   assert.match(unread, /g1-5-a1 on #5/);
   assert.doesNotMatch(`${list}${unread}`, /g1-3-a1/);
+});
+
+// Row 269 L10: a takeover closes a lost chat's record as a normal step, and the build went off the list with its work still
+// only in its folder. The closes below are the ones `gate-session --closed` writes.
+test('red-first (#1546 row 269 L10): a closed build stays on the list until a finished look finds its work on origin', t => {
+  const { build, record, newChat, git, ...chat } = controller(t);
+  const end = minutes => { newChat(); return chat.end(minutes); };
+  const folder = build(3, { hours: 3 });
+  const other = build(4, { hours: 3 });
+  build(5, { hours: 1 });
+  assert.match(end().list, /g1-3-a1 on #3: 1 commit only on this computer/);
+  for (const n of [3, 4, 5]) record(n, `g1-${n}-a1`, { closed: true, at: NOW });
+  // The new chat goes on in another folder, from main.
+  build(6, { hours: 0, assignment: 'g1-3-a1-e7' });
+  const listed = end(31).list;
+  assert.match(listed, /g1-3-a1 on #3 \(its record is closed; folder work\): 1 commit only on this computer, the oldest for about 4 h/);
+  assert.match(listed, /g1-4-a1 on #4 \(its record is closed/);
+  assert.doesNotMatch(listed, /on #5/, 'not two hours old yet');
+  // A look that fails says so and drops nothing; so does a folder that is gone.
+  git.fail = at => at === folder.work;
+  fs.rmSync(other.work, { recursive: true, force: true, maxRetries: 5 });
+  const failed = end(65).list;
+  assert.match(failed, /g1-3-a1 on #3 .*could not be read since/);
+  assert.match(failed, /g1-4-a1 on #4 .*its folder is gone, so this may be lost/);
+  assert.match(failed, /g1-5-a1 on #5 \(its record is closed/, 'its commit is over two hours old now');
+  // Pushed, and seen there: named no more.
+  git.fail = () => false;
+  folder.push();
+  const saved = end(100);
+  assert.doesNotMatch(saved.list + saved.unread, /g1-3-a1 on #3/);
+  assert.match(saved.list, /g1-4-a1 on #4/);
+});
+
+test('red-first (#1546 row 269 L10): a closed build with nothing known in it is not named, and one whose memory cannot be read is looked at again', t => {
+  const { build, record, end, newChat, memory } = controller(t);
+  const clean = build(3, { hours: 3 });
+  clean.push();
+  build(4, { hours: 3 });
+  build(7, { hours: 3, closed: true });
+  end();
+  for (const n of [3, 4]) record(n, `g1-${n}-a1`, { closed: true, at: NOW });
+  assert.equal(memory(4).kept, true);
+  fs.writeFileSync(path.join(memory(4).folder, fs.readdirSync(memory(4).folder).find(name => name === `${checkpoint.sessionHash('00000000-0000-4000-a000-000000000004')}.unsaved.json`)), '{broken');
+  newChat();
+  const { list, unread } = end(31);
+  assert.match(list, /g1-4-a1 on #4 \(its record is closed/);
+  assert.doesNotMatch(list + unread, /on #3|on #7/);
 });
 
 test('gate records that cannot be read are said, never taken as no builds', t => {

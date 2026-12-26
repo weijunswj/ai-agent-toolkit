@@ -14,7 +14,8 @@
 // - UnsavedWork reads one build's folder and keeps what it found beside the chat's binding, so the builder's own hook and
 //   the controller's list share one clock.
 // - SaveReminder decides what a builder (a chat bound to a G1) is told after a shell call and at turn end.
-// - UnsavedBuilds lists the open builds of this computer for the controller.
+// - UnsavedBuilds lists the open builds of this computer for the controller, and a closed one for as long as work known to be
+//   unsaved in it was not found on `origin`: a takeover closes a lost chat's record while its folder still holds the work.
 //
 // Three rules hold every path here:
 // - After a shell call git is asked at most once in READ_GAP_MS, whatever the last look came to: a computer at full load is
@@ -316,34 +317,38 @@ class UnsavedBuilds {
     const boundTo = ({ issue, assignment }) => bindings.filter(binding => binding.repo_root && binding.issue === issue && binding.assignment === assignment);
     // A chat that went on under a newer build is bound to that one.
     const goneOn = record => records.some(other => other !== record && !other.closed && isBuild(other.assignment) && other.sessions.at(-1) === record.sessions.at(-1) && Date.parse(other.at) > Date.parse(record.at));
-    this.#builds = records.filter(record => !record.closed && record.sessions.length).flatMap(record => {
-      const { issue, assignment, host, sessions } = record;
-      const found = boundTo(record);
+    // A closed build stays only with work the last finished look found unsaved, or with a memory that cannot be read.
+    const mayHold = ({ session_hash: hash }) => { const memory = memoryOf(hash, deps); const kept = memory.read(); return kept ? Number.isFinite(kept.look?.since) : memory.kept; };
+    this.#builds = records.filter(record => record.sessions.length).flatMap(record => {
+      const { issue, assignment, host, sessions, closed } = record;
+      const found = boundTo(record).filter(binding => !closed || mayHold(binding));
       const at = Date.parse(record.at);
-      const build = { name: `${assignment} on #${issue}`, key: `${issue}:${assignment}`, at,
+      const build = { name: `${assignment} on #${issue}`, key: `${issue}:${assignment}`, at, closed,
         // Over by the programme's own word, said after this build was handed out.
         over: working !== null && Date.parse(working.at) >= at && !working.sessions.some(session => sessions.includes(session)) };
-      if (!found.length) return isBuild(assignment) && !goneOn(record) && !elsewhere(host) ? [{ ...build, work: null }] : [];
+      if (!found.length) return !closed && isBuild(assignment) && !goneOn(record) && !elsewhere(host) ? [{ ...build, work: null }] : [];
       return found.filter(({ role }) => isBuild(assignment, role)).map(({ repo_root: folder, session_hash: hash }) => ({ ...build, work: workIn(folder, memoryOf(hash, deps), deps),
-        ...(found.length > 1 ? { name: `${build.name} (folder ${path.basename(folder)})`, key: `${build.key}:${hash}` } : {}) }));
+        ...(found.length > 1 || closed ? { name: `${build.name} (${closed ? 'its record is closed; ' : ''}folder ${path.basename(folder)})` } : {}), ...(found.length > 1 ? { key: `${build.key}:${hash}` } : {}) }));
     });
   }
 
-  // { items: [{ key, text }], unread: [{ key, text }] }. The folders are read when a read is due and `timeLeft()` allows it;
+  // { items: [{ key, text, closed }], unread: [{ key, text }] }. The folders are read when a read is due and `timeLeft()` allows it;
   // between reads, what the last look found stands, the builder's own looks included.
   list(timeLeft) {
     const withWork = this.#builds.filter(build => build.work);
     if (withWork.length && this.#due(timeLeft)) this.#lookAt(withWork, timeLeft);
     const items = [];
     const unread = [];
-    for (const { name, key, work, over, at } of this.#builds) {
+    for (const { name, key, work, over, at, closed } of this.#builds) {
       const [last, missed] = work ? [work.last, work.missed] : [null, null];
       const since = missed && stamp([missed.since, missed.at].find(isTime));
       if (last && last.since !== null && this.#nowMs - last.since >= LIST_AFTER_MS) {
         const failed = !missed ? '' : missed.gone ? `; since ${since} ${missed.why}, so this may be lost: look for the branch in the repository's other folders` : `; could not be read since ${since}: ${missed.why}`;
-        items.push({ key, text: `${name}: ${amount(last)} only on this computer, the oldest for about ${ageText(this.#nowMs - last.since)} (read ${ageText(this.#nowMs - last.at)} ago${failed})` });
+        items.push({ key, closed, text: `${name}: ${amount(last)} only on this computer, the oldest for about ${ageText(this.#nowMs - last.since)} (read ${ageText(this.#nowMs - last.at)} ago${failed})` });
         continue;
       }
+      // A closed one whose last look finished says nothing more: its work was found on `origin`, or is not yet over the limit.
+      if (closed && last) continue;
       // A build that is over leaves nothing to ask about where its folder was cleaned up with nothing known in it, where its
       // last look finished, or where it has no folder on record.
       if (over && (!work || (missed ? missed.gone && last?.since == null : last))) continue;

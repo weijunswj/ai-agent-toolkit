@@ -84,6 +84,14 @@ function claimOf(words, { text, failed, at, orders = [] }) {
   return { session, epoch: said ? Number(said[2] ?? said[4]) : null, at, landed: said ? true : unsure ? null : false };
 }
 
+// What waits while the takeover has open steps: new plans and builds come last (free slots and lanes, freed tasks, assignments with no
+// launch, gates to park, starts the app refused), and governance work and the findings that ask for a new start wait with them.
+// Reviews, fix rounds, landings, moved heads and agent UATs go on, so a ready line stays unless its next gate is a build,
+// and so does an entry its section marks `goesOn`: a review, a fix round, or a task that continues in its own lane.
+const NEW_WORK = new Set(['slots', 'freelane', 'unblocked', 'unlaunched', 'park', 'waitmiss', 'controllerfix', 'govpause']);
+const NEW_WORK_CODES = new Set(['TASK_IDLE', 'MERGE_WAIT_IDLE']);
+const holds = item => !item.goesOn && (NEW_WORK.has(item.section) || (item.section === 'ready' && item.next === 'G1') || (item.section === 'findings' && NEW_WORK_CODES.has(item.code)));
+
 // What a chat that ran `claims` is told, from `stored`: { state, epoch, open }. `state` is 'open' where its own takeover has
 // steps left, 'unknown' where its claim may stand and this computer does not know the steps, 'damaged' where the kept list
 // cannot be read, and 'none' otherwise.
@@ -121,4 +129,4 @@ function keptLine(claims, stored, ownerChat, command) {
   return stored?.open?.length && ownerChat() ? `- The controller takeover at epoch ${stored.epoch} is not done (open: ${stored.open.join(', ')}); the chat that claimed it settles that.` : null;
 }
 
-module.exports = Object.freeze({ ID, claimOf, items, keptLine, owedBy, saidIn, step });
+module.exports = Object.freeze({ ID, claimOf, holds, items, keptLine, owedBy, saidIn, step });
