@@ -67,18 +67,20 @@ class LiveMain {
 // `standing` is the hold's standing answer (its repository, its folder, the default branch's commit and the merge scope,
 // toolkit-auto-merge-eligible.cjs, which holds the always-ask list and what the landing itself touches), `account`
 // a function giving the signed-in account (own-account.cjs), `transport` one giving the hook call's GitHub
-// transport (or `facts` a reader in its place, toolkit-train-owner.cjs GitHubTrainFacts), `uatVerdict` the
-// eligibility check's reader of a UAT: line, `deadline` the call's performance.now() end and `floorMs` the least
+// transport (or `facts` a reader in its place, toolkit-train-owner.cjs GitHubTrainFacts), `rules` the
+// eligibility check's readers of a UAT: line and of listed files (uatVerdict, listedAt), `reviews` a function giving
+// the merge train finder's readers of a review (toolkit-owner-ask.cjs PullAsk), `deadline` the call's performance.now() end and `floorMs` the least
 // time a read starts with. The merge train's land asks the same thing for its route.
 class StandingMerge {
-  #standing; #account; #transport; #facts; #uatVerdict; #deadline; #floorMs;
+  #standing; #account; #transport; #facts; #rules; #reviews; #deadline; #floorMs;
 
-  constructor({ standing, account, transport, facts = null, uatVerdict, deadline = Infinity, floorMs = 0 }) {
+  constructor({ standing, account, transport, facts = null, rules, reviews = null, deadline = Infinity, floorMs = 0 }) {
     this.#standing = standing;
     this.#account = account;
     this.#transport = transport;
     this.#facts = facts;
-    this.#uatVerdict = uatVerdict;
+    this.#rules = rules;
+    this.#reviews = reviews;
     this.#deadline = deadline;
     this.#floorMs = floorMs;
   }
@@ -96,7 +98,7 @@ class StandingMerge {
   ask(merge, pull) {
     const scope = this.#standing.scope(merge.sha);
     if (scope?.ask?.list.rule !== 'list') return null;
-    return this.#owner({ list: scope.ask.list, account: this.#account, always: scope.reasons }).asks(pull, merge.sha.toLowerCase(), { raised: Boolean(scope.min_toolkit_raised) });
+    return this.#owner({ list: scope.ask.list, account: this.#account, always: scope.reasons, reviews: this.#reviews, listedAt: this.#rules.listedAt }).asks(pull, merge.sha.toLowerCase(), { raised: Boolean(scope.min_toolkit_raised) });
   }
 
   // The same as one refusal, made by `deny` (a sentence to the refusal that asks); null when it does not wait.
@@ -134,7 +136,7 @@ class StandingMerge {
   }
 
   #uat(name, pull) {
-    const uat = this.#uatVerdict(pull?.body);
+    const uat = this.#rules.uatVerdict(pull?.body);
     if (uat.mergeable) return null;
     return { why: `the eligibility check does not pass ${name}: its description has ${uat.state === 'absent' ? 'no UAT: line' : 'a UAT: line that does not count'}${uat.problem ? ` (${uat.problem})` : ''}, so this merge needs the user's typed approval. Once the gate that owns the pull request puts one valid line there, it can land with no approval.` };
   }

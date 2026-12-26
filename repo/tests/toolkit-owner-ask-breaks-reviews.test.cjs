@@ -56,6 +56,7 @@ test('a read that fails asks, names what it was and never blames the change', t 
     assert.match(text || 'the merge went through', expected, name);
     assert.match(text, /run this merge again/, name);
   }
+  assert.match(judged(lone({ files: { 'b.js': 'x\n' } }), { options: { reviews: null } }) || 'the merge went through', /Toolkit was not given its reader of reviews here/, 'a caller that gives no reader');
   // The call's own time used up before each read it makes: it says so, and never that GitHub or the change is at fault.
   const start = globalThis.performance.now();
   let now = start;

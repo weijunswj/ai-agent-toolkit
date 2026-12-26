@@ -120,7 +120,7 @@ const TOOLKIT = Object.freeze([
   [/^repo\/scripts\/toolkit-merge-retry\.cjs$/, 'the one retry after GitHub refuses a merge, which gives its used approval back'],
   [/^repo\/scripts\/toolkit-train-owner\.cjs$/, 'the check that tells the merge hold which merge trains wait for the owner'],
   [/^skills\/github-program-reconciler\/scripts\/owner-ask\.cjs$/, 'the rule for when auto-merge asks the owner'],
-  [/^repo\/scripts\/toolkit-owner-ask\.cjs$/, 'the rule for when auto-merge asks the owner'],
+  [/^repo\/scripts\/toolkit-(?:owner-ask|landing-owner)\.cjs$/, 'the rule for when auto-merge asks the owner'],
   [/^repo\/scripts\/toolkit-merge-train-finder\.cjs$/, 'the merge train finder, which sets the member tiers the auto-merge route reads'],
   [/^skills\/github-program-reconciler\/scripts\/own-account\.cjs$/, 'the own-account check, which decides whose pull requests the merge train boards and lands'],
   [/^repo\/scripts\/toolkit-merge-train-regen\.cjs$/, 'the merge train\'s list of generated files it rebuilds instead of ejecting a member'],
@@ -403,6 +403,15 @@ function listedHits(list, files, ends, kept) {
   });
 }
 
+// The same for `files` changed between two commits, their texts read here by `deadline` (performance.now). It is given to
+// the always-ask reader of a pull request's own changes (toolkit-owner-ask.cjs GitFacts).
+function listedAt(cwd, { from, head, files, list, deadline }) {
+  const { GitBlobs } = require('./toolkit-hook-graph.cjs');
+  const blobs = new GitBlobs({ cwd, deadline });
+  const [before, after] = [from, head].map(commit => blobs.textsAt(commit, files));
+  return listedHits(list, files, file => [before.get(file), after.get(file)], sameMode(blobs, from, head));
+}
+
 // The same hits, a listed file that is gone at the head also saying where it went when no entry covers the new name,
 // and whether its entry covers no file once this lands. The failure this prevents: a listed file is renamed, that merge
 // asks, and every later change to it lands unseen.
@@ -430,6 +439,17 @@ function renamed(cwd, from, head) {
 function askOf(scope, body = '') {
   if (!scope.ask) return new OwnerAsk('none', []);
   return OwnerAsk.judge({ list: scope.ask.list, pulls: [{ hits: scope.ask.hits, words: askedWords(body) }] });
+}
+
+// Why a scope waits for the owner, as the merge check says it of a pull request: { why, first }, `first` being a step
+// that comes before asking (or null). Null where nothing in it waits.
+function scopeWaits(scope) {
+  const listed = askOf(scope);
+  if (scope.eligible && !listed.asks) return null;
+  const what = scope.reasons.every(entry => entry.held) ? 'updates a package the programme binding holds for the user\'s merge' : 'changes the merge rules';
+  const rules = scope.reasons.map(entry => `${entry.path}: ${entry.why}`).join('; ');
+  return { why: [...(scope.eligible ? [] : [`${what} (${rules})${scope.proof ? ` and is not a proved Toolkit refresh (${scope.proof})` : ''}`]),
+    ...(listed.asks ? [`is one this repository's always-ask list asks for (${listed.lines.join('; ')})`] : [])].join(' and '), first: listed.reasons.map(entry => entry.first).find(Boolean) ?? null };
 }
 
 // Dependency manifests and lock files, by name, of the ecosystems Dependabot updates in governed
@@ -958,6 +978,6 @@ function setupHeld(cwd) {
 }
 
 // Exports first: the readiness read can reach this file again through a require cycle.
-module.exports = Object.freeze({ GENERAL, HELD_NAME, SECTIONS, TOOLKIT, UAT_STATES, agentUatVerdict, askOf, commitOf, eligibility, eligibilityOf, heldUpdates, listedHits, main, minToolkitRaise, sameMode, sectionOf, uatVerdict, withoutStamps });
+module.exports = Object.freeze({ GENERAL, HELD_NAME, SECTIONS, TOOLKIT, UAT_STATES, agentUatVerdict, askOf, commitOf, eligibility, eligibilityOf, heldUpdates, listedAt, main, minToolkitRaise, scopeWaits, sectionOf, uatVerdict, withoutStamps });
 
 if (require.main === module) process.exitCode = main(process.argv.slice(2));

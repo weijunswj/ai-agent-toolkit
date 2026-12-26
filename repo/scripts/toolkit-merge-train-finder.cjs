@@ -1153,4 +1153,4 @@ function planned(cwd, options, { repository, survey, ready }) {
     ...(onto ? { onto } : {}), next };
 }
 
-module.exports = { VERDICT, BoardingFailures, branchTaken, carryReader, GitHubFacts, LandingSurvey, LiveFacts, find, liveChecks, mainRunning, missingChecks, MERGES, openForBoarding, openTrains, packChanges, plainRef, refProblem, readCommitChecks, readMergeState, readOpenPulls, replaceProblem, trainsBeside, reviewFor, stackTip, stackedOn, standingProblem, verdictFor };
+module.exports = { VERDICT, BoardingFailures, branchTaken, carryReader, GitHubFacts, LandingSurvey, LiveFacts, find, liveChecks, mainRunning, missingChecks, MERGES, openForBoarding, openTrains, packChanges, plainRef, refProblem, readCommitChecks, readMergeState, readOpenPulls, replaceProblem, trainsBeside, reviewFor, stackTip, stackedOn, standingProblem, taskPageText: reviewCap.taskPageText, verdictFor };

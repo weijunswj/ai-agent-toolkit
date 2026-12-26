@@ -11,6 +11,7 @@ const fs = require('node:fs');
 const hold = require('../../scripts/toolkit-merge-hold.cjs');
 const gate = require('../../scripts/toolkit-governance-gate.cjs');
 const train = require('../../scripts/toolkit-merge-train.cjs');
+const finder = require('../../scripts/toolkit-merge-train-finder.cjs');
 const { fixture, built } = require('./merge-train-fixture.cjs');
 const { LOGIN, NEWEST, signedIn } = require('./own-account-github.cjs');
 
@@ -129,11 +130,11 @@ function make({ paths, tiers, asks = undefined, carried = false }) {
 }
 
 // The merge of the train at its head, as the hold's final pass judges it on each host: its refusal text, or
-// null when it goes through.
+// null when it goes through. The finder's readers are passed in as each hook entry does.
 function judged(s, { host = 'claude', session = SESSION, options = {} } = {}) {
   gate.startSession({ session_id: session, source: 'startup', cwd: s.f.repo }, { registryOptions: s.f.opts.registryOptions, environment: {}, host });
   const input = { cwd: s.f.repo, session_id: session, tool_name: 'Bash', tool_input: { command: `gh pr merge 50 --merge --match-head-commit ${s.head}` } };
-  return hold.decide(input, { registryOptions: s.f.opts.registryOptions, environment: {}, host, transport: s.transport, ...options })?.deny || null;
+  return hold.decide(input, { registryOptions: s.f.opts.registryOptions, environment: {}, host, transport: s.transport, reviews: () => finder, ...options })?.deny || null;
 }
 const waits = (s, expected, message) => { for (const host of HOSTS) { const text = judged(s, { host, session: `${SESSION}-${host}` }); assert.ok(text, `${host}: ${message || 'the merge went through'}`); assert.match(text, expected); } };
 const lands = (s, message) => { for (const host of HOSTS) assert.equal(judged(s, { host, session: `${SESSION}-${host}` }), null, `${host}: ${message || 'refused'}`); };

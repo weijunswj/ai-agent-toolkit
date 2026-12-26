@@ -294,7 +294,7 @@
     {
       "file": "repo/CONTROLLER.md",
       "rule": "- [Roles and routes](controller/roles-and-routes.md)",
-      "rule_sha": "53b99fad8b3e",
+      "rule_sha": "9475f2aaab27",
       "covers": "The pages check fails when this page is missing or its hash is stale.",
       "enforced_by": [
         {
@@ -598,8 +598,8 @@
     {
       "file": "repo/controller/roles-and-routes.md",
       "rule": "**Merge-train lanes:**",
-      "rule_sha": "56adba9ef862",
-      "covers": "The merge-train script's verify lists the files two or more members change, so the controller sees when a train needs a delta review; a hand-resolved or edited merge fails verify, so a lane cannot fix a conflict inside the train. Build and join refuse a train of more than nine pull requests, carried ones included. For route owner, land prints the merge step: the agent gives the effects and runs the exact merge, and the merge guard asks; it asks first only where no guard is known to run or task auto-merge would let the merge through unasked. The lane's model tier, skipping G0 and G1, and following that step stay instruction-only.",
+      "rule_sha": "179cac065033",
+      "covers": "The merge-train script's verify lists the files two or more members change, so the controller sees when a train needs a delta review; a hand-resolved or edited merge fails verify, so a lane cannot fix a conflict inside the train. Build and join refuse a train of more than nine pull requests, carried ones included. land gives route auto only where no member asks the owner, by the same rule the merge guard uses. For route owner, land prints the merge step: the agent gives the effects and runs the exact merge, and the merge guard asks; it asks first only where no guard is known to run or task auto-merge would let the merge through unasked. The lane's model tier, skipping G0 and G1, and following that step stay instruction-only.",
       "enforced_by": [
         {
           "kind": "script",
@@ -1293,7 +1293,7 @@
     {
       "file": "repo/contracts/agent-rules/gate-rules.md",
       "rule": "**Scripted carry (owner OK):**",
-      "rule_sha": "5d923ad2f70e",
+      "rule_sha": "cfba54dc5739",
       "covers": "The review carry script accepts a carry only in its exact cases (a body-only FAIL with its Carry line, the shard bot's manifest refresh, sync outputs only), with the same files, green checks and a valid UAT line.",
       "enforced_by": [
         {
@@ -1424,7 +1424,7 @@
     {
       "file": "repo/contracts/agent-rules/gate-rules.md",
       "rule": "`task_prs.auto_merge` is the only switch",
-      "rule_sha": "d564c4d1a91d",
+      "rule_sha": "fc8342e85aef",
       "covers": "The merge hold reads task auto-merge only from a fresh, enabled, merged binding, and honours no label or per-app answer the binding does not hold.",
       "enforced_by": [
         {
@@ -1437,8 +1437,8 @@
     {
       "file": "repo/contracts/agent-rules/gate-rules.md",
       "rule": "With On, the controller, in a session the owner started, merges when",
-      "rule_sha": "f8468f95247b",
-      "covers": "The auto-merge eligibility check exits non-zero for a head whose scope or UAT line does not qualify, and the merge hold checks the scope before a standing merge, and that the signed-in GitHub account (or a bot) opened the pull request (a proved Toolkit refresh, rendered from Toolkit main, is exempt): another account's, or any while the login is unread, waits for the owner's card or typed merge, the refusal naming that account; recording G2 PASS, the other conditions and the notice after it stay the controller's.",
+      "rule_sha": "1dc5751f85e5",
+      "covers": "The auto-merge eligibility check exits non-zero for a head whose scope or UAT line does not qualify, and the merge hold checks the scope before a standing merge, and that the signed-in GitHub account (or a bot) opened the pull request (a proved Toolkit refresh, rendered from Toolkit main, is exempt): another account's, or any while the login is unread, waits for the owner's card or typed merge, the refusal naming that account; with an always-ask list it also refuses a head no review stands at; without one, recording G2 PASS, the other conditions and the notice after it stay the controller's.",
       "enforced_by": [
         {
           "kind": "script",
@@ -1460,9 +1460,14 @@
     {
       "file": "repo/contracts/agent-rules/gate-rules.md",
       "rule": "That check exits 1 for bindings and their schemas/readers",
-      "rule_sha": "a700aba72d6c",
-      "covers": "The auto-merge eligibility check exits 1 for every listed path family, for any script a host hook requires or starts as a node process (through any call) and any JSON file those require, at the merge base, the base tip or the head (its hook load graph; a graph it cannot follow waits too; data files read without a require are not counted), for a dependency file whose changed lines, or the entry a changed line sits in, name a package the binding holds (dependency_updates.hold at the merge base, the base tip or the head; a hold list that does not read holds every dependency file), and for a major bump, so those wait for the owner's merge OK (the merge card, or a typed merge where there is none); a programme file change that only raises min_toolkit (read as JSON, every other member the same) is not counted, so the merge hold lets it land on the standing answer while any other programme file change still waits; the merge hold lifts only CI workflow copies a refresh's copy proof shows are Toolkit main's own render, so an unproved refresh still waits.",
+      "rule_sha": "d60eb379fe9f",
+      "covers": "The auto-merge eligibility check exits 1 for every listed path family, for any script a host hook requires or starts as a node process (through any call) and any JSON file those require, at the merge base, the base tip or the head (its hook load graph; a graph it cannot follow waits too; data files read without a require are not counted), for a dependency file whose changed lines, or the entry a changed line sits in, name a package the binding holds (dependency_updates.hold at the merge base, the base tip or the head; a hold list that does not read holds every dependency file), and for a major bump, so those wait for the owner's merge OK (the merge card, or a typed merge where there is none); a programme file change that only raises min_toolkit (read as JSON, every other member the same) is not counted, so the merge hold lets it land on the standing answer while any other programme file change still waits; the merge hold lifts only CI workflow copies a refresh's copy proof shows are Toolkit main's own render, so an unproved refresh still waits. With an always-ask list on the default branch the merge hold also asks for an entry touched by path or named by an Always ask line in the body or a verdict, and for anything it cannot read, alone and in a train; with none it asks for a train's RISKY member.",
       "enforced_by": [
+        {
+          "kind": "script",
+          "path": "skills/github-program-reconciler/scripts/owner-ask.cjs",
+          "test": "repo/tests/toolkit-owner-ask-list.test.cjs"
+        },
         {
           "kind": "script",
           "path": "repo/scripts/toolkit-auto-merge-eligible.cjs",

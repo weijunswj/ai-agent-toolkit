@@ -217,7 +217,7 @@ const path = require('node:path');
 const { spawnSync } = require('node:child_process');
 const governance = require('./toolkit-governance-state.cjs');
 const autoMerge = require('./toolkit-auto-merge-eligible.cjs');
-const { AskList, OwnerAsk } = require('../../skills/github-program-reconciler/scripts/owner-ask.cjs');
+const { LandingOwner } = require('./toolkit-landing-owner.cjs');
 const finder = require('./toolkit-merge-train-finder.cjs');
 const requiredChecks = require('../../skills/github-program-reconciler/scripts/required-checks.cjs');
 const protection = require('./toolkit-governance-protection.cjs');
@@ -1456,7 +1456,7 @@ function land(cwd, manifest, options) {
   // A carried pull request is checked as a member is: GitHub marks it
   // merged with the train.
   const words = new ClosingWords(manifest.repository, landing(manifest));
-  const owner = new LandingOwner({ cwd, manifest, main: checked.main, options });
+  const owner = new LandingOwner({ cwd, members: landing(manifest), body: () => body(manifest), main: checked.main, options });
   for (const member of landing(manifest)) {
     const facts = livePr(manifest.repository, member.pr, options.live);
     if (facts.state !== 'OPEN') problems.push(`#${member.pr} is ${facts.state}`);
@@ -1579,75 +1579,6 @@ function worktreeSteps(cwd, heads) {
     if (entry.branch && !['main', 'master'].includes(entry.branch)) lines.push(`branch: git -C "${primary.path}" branch -d ${entry.branch}`);
   }
   return lines;
-}
-
-// Who lands this train: `auto` on the repository's task auto-merge switch, or `owner` (a merge card), with every
-// reason, by the one rule for when auto-merge asks the owner (owner-ask.cjs). With the switch on, the merge hold's own
-// check of the pull request (toolkit-standing-merge.cjs) answers on the same facts, so `auto` is never printed where
-// the hold will ask. With no always-ask list on the default branch, RISKY members keep the owner gate even with an OK
-// recorded; with one, a member asks by the list, and so needs its OK, whatever its tier.
-class LandingOwner {
-  #cwd; #manifest; #main; #options; #answer; #scope; #standing = null; #ask = null;
-
-  constructor({ cwd, manifest, main, options }) {
-    this.#cwd = cwd;
-    this.#manifest = manifest;
-    this.#main = main;
-    this.#options = options;
-    this.#answer = governance.taskAutoMerge(cwd, options.registryOptions || {});
-    this.#scope = autoMerge.eligibilityOf(cwd, main, options.head);
-  }
-
-  // Whether the default branch has an always-ask list (one that does not read included) and task auto-merge is on.
-  get listed() { return this.#answer.auto_merge === 'after-gates' && Boolean(this.#scope?.ask); }
-
-  // The members that ask by themselves, and why each does.
-  asking({ open, train }) { return this.#asks({ open, train }).members; }
-  why(number) { return this.#ask.reasons.filter(entry => entry.member === number).map(entry => entry.why); }
-
-  route({ open, train }) {
-    const scope = this.#scope;
-    const uat = autoMerge.uatVerdict(body(this.#manifest));
-    const risky = this.listed ? [] : landing(this.#manifest).filter(member => member.tier === 'RISKY').map(member => member.pr);
-    const rule = facts => OwnerAsk.judge({ list: AskList.none(), ...facts }).lines;
-    // Plus what only a train can lack: a readable scope, a mergeable UAT line.
-    const reasons = [...rule({ autoMerge: this.#answer.auto_merge, autoMergeReason: this.#answer.reason, always: scope ? scope.reasons : [] }),
-      ...(this.listed ? autoMerge.askOf(scope).lines : []),
-      ...(scope ? [] : ['the train scope could not be read']),
-      ...(uat.mergeable ? [] : [`the train UAT line is ${uat.state}${uat.problem ? ` (${uat.problem})` : ''}`]),
-      ...rule({ risky })];
-    if (this.#answer.auto_merge === 'after-gates') reasons.push(...this.#standingMerge(open).reasons(...this.#landing({ open, train })).map(entry => entry.why));
-    return { route: reasons.length ? 'owner' : 'auto', route_reasons: reasons };
-  }
-
-  // A list that does not read asks for every member (owner-ask.cjs).
-  #asks({ open, train }) {
-    return (this.#ask ??= this.#standingMerge(open).ask(...this.#landing({ open, train }))
-      || OwnerAsk.judge({ list: this.#scope.ask.list, pulls: landing(this.#manifest).map(member => ({ member: member.pr })) }));
-  }
-
-  #landing({ open, train }) {
-    const { pr, head } = this.#options;
-    return [{ repository: open.repository, pr, sha: head }, { number: pr, user: open.pulls.find(pull => pull?.number === pr)?.user, body: train.body }];
-  }
-
-  #standingMerge(open) {
-    if (this.#standing) return this.#standing;
-    const { StandingMerge } = require('./toolkit-standing-merge.cjs');
-    const { GitHubTransport } = require('../../skills/github-program-reconciler/scripts/programme-state.cjs');
-    const { resolveExecutable } = require('../../skills/github-program-reconciler/scripts/resolve-executable.cjs');
-    const [cwd, main, { live }] = [this.#cwd, this.#main, this.#options];
-    const transport = () => new GitHubTransport({ ghPath: resolveExecutable('gh', { cwd }) });
-    return (this.#standing = new StandingMerge({ standing: { repository: open.repository, root: cwd, base: () => main, scope: () => this.#scope }, account: open.viewer, transport, uatVerdict: autoMerge.uatVerdict,
-      facts: live ? liveTrainFacts(live, main, open.pulls) : null }));
-  }
-}
-
-// A --live file's answers to what the train check asks GitHub (toolkit-train-owner.cjs GitHubTrainFacts).
-function liveTrainFacts(file, main, pulls) {
-  const live = new finder.LiveFacts(file);
-  const comments = numbers => new Map(numbers.map(number => [number, live.comments(number)]));
-  return { comments, pull: number => pulls.find(pull => pull.number === number) || null, carries: (one, other) => live.carries(one, other), resolution: (one, other) => live.resolution(one, other), issueBody: number => live.issueBody(number), read: numbers => ({ main, open: pulls.map(pull => ({ number: pull.number, head: pull.head?.sha })), comments: comments(numbers) }) };
 }
 
 // Refuses a command that starts, grows or lands a train unless merge trains are on here.

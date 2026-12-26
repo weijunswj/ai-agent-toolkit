@@ -237,7 +237,8 @@ class GitHubTrainFacts {
 // Reads one pull request as a train. `base` is this folder's copy of the default branch's commit,
 // `transport` a function giving the hook call's GitHub transport (or `facts` a reader like
 // GitHubTrainFacts), and `deadline` the call's performance.now() end. `listed` is given where the repository has an
-// always-ask list that reads: { list, account, always } as PullAsk takes them.
+// always-ask list that reads: { list, account, always, reviews } as PullAsk takes them, and
+// `listedAt` as GitFacts takes it.
 class TrainOwner {
   #cwd; #base; #repository; #facts; #git; #ask;
 
@@ -245,9 +246,9 @@ class TrainOwner {
     this.#cwd = cwd;
     this.#base = base;
     this.#repository = repository;
-    this.#git = new GitFacts({ cwd, deadline, run });
+    this.#git = new GitFacts({ cwd, deadline, run, listedAt: listed?.listedAt });
     this.#facts = facts || new GitHubTrainFacts({ repository, transport, left: timeLeft(deadline), described: Boolean(listed) });
-    this.#ask = listed && new PullAsk({ repository, git: this.#git, transport, facts, deadline, ...listed });
+    this.#ask = listed && new PullAsk({ repository, git: this.#git, transport, facts, deadline, memberTier, ...listed });
   }
 
   // null when `pull` (GitHub's REST pull request) at `head` is no train, or a train that lands no RISKY work;

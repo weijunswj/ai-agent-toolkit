@@ -7,7 +7,8 @@
 // its description and its review verdicts, and whether a review stands at the head that lands.
 //
 // The review is read by the merge train finder's own reader (toolkit-merge-train-finder.cjs standingProblem), so a
-// pull request `find` calls ready is one the merge hold finds reviewed. The failure it prevents: under a list no
+// pull request `find` calls ready is one the merge hold finds reviewed. Each caller gives it (`reviews`), since the
+// finder reaches the merge check itself; with none given the review counts as not read. The failure it prevents: under a list no
 // tier asks by itself, so RISKY work with no review, a failed one, or commits added after it would land unseen.
 //
 // Whatever cannot be read throws Unread with the reason in words, and the merge then asks. A read is never started
@@ -35,12 +36,14 @@ const timeLeft = deadline => () => {
   return left === Infinity ? undefined : Math.ceil(left);
 };
 
-// What git here says of the commits that land. `deadline` is the call's performance.now() end; `run` starts git.
+// What git here says of the commits that land. `deadline` is the call's performance.now() end; `run` starts git, and
+// `listedAt` is the eligibility check's reader of the listed files between two commits (toolkit-auto-merge-eligible.cjs).
 class GitFacts {
-  #cwd; #left; #run; #deadline;
+  #cwd; #left; #run; #deadline; #listedAt;
 
-  constructor({ cwd, deadline = Infinity, run = spawnSync }) {
+  constructor({ cwd, deadline = Infinity, run = spawnSync, listedAt = null }) {
     this.#cwd = cwd;
+    this.#listedAt = listedAt;
     this.#deadline = deadline;
     this.#left = timeLeft(deadline);
     this.#run = run;
@@ -97,18 +100,12 @@ class GitFacts {
   }
 
   // The listed files among `files`, as [{ entry, path }], one where only version stamps changed left out as the
-  // eligibility check leaves it out (its listedHits).
+  // eligibility check leaves it out (its listedAt).
   listed(list, { from, files }, head) {
     const covered = files.filter(file => list.covering(file).length);
     if (!covered.length) return [];
-    const { GitBlobs } = require('./toolkit-hook-graph.cjs');
-    const { listedHits, sameMode } = require('./toolkit-auto-merge-eligible.cjs');
     this.#left();
-    const blobs = new GitBlobs({ cwd: this.#cwd, deadline: this.#deadline });
-    try {
-      const [before, after] = [from, head].map(commit => blobs.textsAt(commit, covered));
-      return listedHits(list, covered, file => [before.get(file), after.get(file)], sameMode(blobs, from, head));
-    } catch {
+    try { return this.#listedAt(this.#cwd, { from, head, files: covered, list, deadline: this.#deadline }); } catch {
       this.#left();
       throw new Unread('git could not read its commits here (cat-file)');
     }
@@ -119,11 +116,12 @@ class GitFacts {
 // the signed-in account (own-account.cjs): as in `find`, only its own verdicts stand as a review, while a word in any
 // writer's counts. `git` is a GitFacts, `transport` a function giving the call's GitHub transport and `always` the
 // always-ask paths the whole landing changes ([{ path, why }], the eligibility check's reasons). `facts`, where given,
-// answers what a moved head needs in place of GitHub (the train tool's --live file: carries, resolution, issueBody).
+// answers what a moved head needs in place of GitHub (the train tool's --live file: carries, resolution, issueBody). `reviews` is a function giving the merge train finder's
+// readers of a review (verdictFor, standingProblem, carryReader, taskPageText), and `memberTier` the train check's tier rule.
 class PullAsk {
-  #repository; #list; #account; #git; #transport; #left; #always; #facts;
+  #repository; #list; #account; #git; #transport; #left; #always; #facts; #reviews; #memberTier;
 
-  constructor({ repository, list, account, git, transport, facts = null, deadline = Infinity, always = [] }) {
+  constructor({ repository, list, account, git, transport, facts = null, deadline = Infinity, always = [], reviews = null, memberTier }) {
     this.#repository = repository;
     this.#list = list;
     this.#account = account;
@@ -132,6 +130,8 @@ class PullAsk {
     this.#left = timeLeft(deadline);
     this.#always = always;
     this.#facts = facts;
+    this.#reviews = reviews;
+    this.#memberTier = memberTier;
   }
 
   get list() { return this.#list; }
@@ -155,16 +155,16 @@ class PullAsk {
   // Why no review stands at `head`, or null: a PASS there, one carried to it, or a scripted carry stands. A LIGHT
   // change that no verdict or train table calls more needs none, though a failed one there still counts.
   #reviewProblem({ pull, head, base, files, comments, lists, stated }) {
-    const finder = require('./toolkit-merge-train-finder.cjs');
-    const { memberTier } = require('./toolkit-train-owner.cjs');
+    if (!this.#reviews) throw new Unread('Toolkit was not given its reader of reviews here');
+    const { standingProblem, verdictFor } = this.#reviews();
     const account = this.#account();
     // Only the signed-in account's reviews stand, so with no account read nobody can say that none does.
     if (!account.known) throw new Unread(`Toolkit could not read which GitHub account is signed in here: ${account.reason}`);
     const own = account.ownComments(comments);
-    const light = riskTier.classify(files.map(path => ({ path })), lists).tier === 'LIGHT' && ['LIGHT', null].includes(memberTier({ files, comments, head, lists, stated }));
-    if (light && !finder.verdictFor(own, head)) return null;
+    const light = riskTier.classify(files.map(path => ({ path })), lists).tier === 'LIGHT' && ['LIGHT', null].includes(this.#memberTier({ files, comments, head, lists, stated }));
+    if (light && !verdictFor(own, head)) return null;
     const reads = this.#reads(base);
-    const problem = finder.standingProblem({ ...pull, head: { ...pull.head, sha: head } }, reads, own, files, lists);
+    const problem = standingProblem({ ...pull, head: { ...pull.head, sha: head } }, reads, own, files, lists);
     if (problem) reads.finished();
     return problem;
   }
@@ -193,8 +193,7 @@ class PullAsk {
         return response;
       } catch (error) { failed ??= error; throw error; }
     };
-    const { carryReader } = require('./toolkit-merge-train-finder.cjs');
-    const { taskPageText } = require('../../skills/github-program-reconciler/scripts/review-cap.cjs');
+    const { carryReader, taskPageText } = this.#reviews();
     const carries = carryReader({ repository: this.#repository, transport: { request } });
     return {
       ...git,
