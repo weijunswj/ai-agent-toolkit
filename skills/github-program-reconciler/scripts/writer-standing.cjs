@@ -29,7 +29,8 @@ const OVER_PLAN = 'this pass had no requests or time to spare for it';
 // What to do about a permission that could not be read.
 const TRY = 'run it again, and if it stays, check that the login used can push here, or that the GitHub App used may read the repository\'s metadata';
 
-// Which reader asks for a comment, by its author object: kept beside the comment, never in it, so no cache stores it.
+// Which reader asks for a comment and the issue or pull request it stands on, by its author object: kept beside the comment,
+// never in it, so no cache stores it.
 const readers = new WeakMap();
 
 const same = (a, b) => String(a).toLowerCase() === String(b).toLowerCase();
@@ -56,6 +57,8 @@ class WriterStanding {
   #ask;
   #stops;
   #answers = new Map();
+  // The accounts it had no request for: login -> { login, numbers }, the issues and pull requests that hold their records.
+  #waiting = new Map();
 
   // `ask(login)` answers GET /repos/<repository>/collaborators/<login>/permission as { status, json }, or { why } when
   // it could not be asked. An error it throws reads as unread, unless `stops(error)`: that one ends the whole pass.
@@ -71,14 +74,28 @@ class WriterStanding {
     return new WriterStanding({ ask, stops: error => !error.code || ends.includes(error.code) });
   }
 
-  // The same comments, their authors asked for through this reader from here on.
-  bind(comments) {
+  // The same comments, their authors asked for through this reader from here on. `number`: the issue or pull request they
+  // stand on, where the caller has it.
+  bind(comments, number = null) {
     for (const comment of Array.isArray(comments) ? comments : []) {
       const author = comment && authorOf(comment);
-      if (author && typeof author === 'object') readers.set(author, this);
+      if (author && typeof author === 'object') readers.set(author, { writers: this, number });
     }
     return comments;
   }
+
+  // Asks for these accounts before any other, while there is a request to spare; one there is none for is asked again when a
+  // record needs it (programme-unread-accounts.cjs).
+  first(logins) {
+    for (const login of logins) {
+      const answer = this.#read(login);
+      if (answer.why === OVER_PLAN) return;
+      this.#answers.set(login.toLowerCase(), answer);
+    }
+  }
+
+  // The accounts a record waits on for want of a request: [{ login, numbers }].
+  waiting() { return [...this.#waiting.values()].map(({ login, numbers }) => ({ login, numbers: [...numbers] })); }
 
   // What this reader could not find out, as one line for a report, or null.
   unreadText() {
@@ -86,11 +103,15 @@ class WriterStanding {
     return why.length ? `whether ${why.length} account(s) can write here could not be read (${[...new Set(why)].join('; ')}), so their records were neither counted nor refused: ${TRY}` : null;
   }
 
-  // The answer for one author: { standing: 'writer' | 'other' | 'unread', why? }.
-  of(author) {
+  // The answer for one author of a comment on `number`: { standing: 'writer' | 'other' | 'unread', why? }.
+  of(author, number = null) {
     const key = author.login.toLowerCase();
     if (!this.#answers.has(key)) this.#answers.set(key, this.#read(author.login));
     const { user, ...answer } = this.#answers.get(key);
+    if (answer.why === OVER_PLAN) {
+      if (!this.#waiting.has(key)) this.#waiting.set(key, { login: author.login, numbers: new Set() });
+      if (number !== null) this.#waiting.get(key).numbers.add(number);
+    }
     // A login that changed hands is another account: the id decides where both sides give one.
     const other = user && (author.id && user.id ? author.id !== user.id : !same(user.login, author.login));
     return other ? { standing: 'unread', why: 'GitHub answered for another account' } : answer;
@@ -116,9 +137,9 @@ class WriterStanding {
     const login = author?.login;
     if (author === null || (author && (!login || same(login, 'ghost'))) || NEVER.includes(author?.type || author?.__typename) || /\[bot\]$/i.test(login || '')) return { standing: 'other' };
     if (WRITERS.includes(associationOf(comment))) return { standing: 'writer' };
-    const reader = author && readers.get(author);
-    if (!reader || !LOGIN.test(login)) return { standing: 'unread', why: 'nothing here could ask GitHub for its author\'s permission' };
-    return reader.of(author);
+    const bound = author && readers.get(author);
+    if (!bound || !LOGIN.test(login)) return { standing: 'unread', why: 'nothing here could ask GitHub for its author\'s permission' };
+    return bound.writers.of(author, bound.number);
   }
 }
 
@@ -139,6 +160,10 @@ const counted = (comments, holds) => (Array.isArray(comments) ? comments : []).f
 // needs is not asked for.
 const lastCounted = entries => entries.findLast(({ comment }) => writes(comment)) || null;
 
+// How many decisions a list or a page leaves out because their author cannot write here now, as words, so none goes
+// without one (#1808 row 342). GitHub does not say which of the three it is.
+const leftOut = count => `${count} ${count === 1 ? 'decision by an account that' : 'decisions by accounts that'} cannot write here now (left, gone, or never could)`;
+
 // The first of `comments` whose author can write here, or null. With none that can and one that could not be read, that
 // is thrown, so it is never said that nobody who counts wrote one.
 function firstCounted(comments) {
@@ -155,4 +180,4 @@ function unlessUnread(read, otherwise = null) {
   try { return read(); } catch (error) { if (error.code !== 'WRITER_UNREAD') throw error; return otherwise; }
 }
 
-module.exports = Object.freeze({ WRITERS, WriterStanding, WriterUnread, counted, firstCounted, lastCounted, standing, unlessUnread, userOf, writes });
+module.exports = Object.freeze({ WRITERS, WriterStanding, WriterUnread, counted, firstCounted, lastCounted, leftOut, standing, unlessUnread, userOf, writes });

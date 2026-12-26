@@ -71,7 +71,7 @@ test('on, with a CI weakness: the check files nothing unless the takeover has cl
   const unfiled = await check(ctx);
   assert.match(unfiled.text, /Not filed as a task \(this check files nothing\); your controller files it\./);
   assert.deepEqual(writes, [], 'nothing is written on GitHub');
-  const run = { holds: [{ code: 'ALREADY_HOLDER', detail: 'This session holds the parent.' }], owed: [], work: { gates: [], unreadable: [], slots: null, unread: { slots: 'offline' } }, parent: { issue: 1, epoch: 2 }, table: unfiled };
+  const run = { holds: [{ code: 'ALREADY_HOLDER', detail: 'This session holds the parent.' }], owed: [], work: { gates: [], rows: [], unreadable: [], slots: null, unread: { slots: 'offline' } }, parent: { issue: 1, epoch: 2 }, table: unfiled };
   assert.match(takeoverRun.formatTakeover(run), /Nothing was written\./, 'and that is what the run says');
   const claimed = await check(ctx, '--file-tasks');
   assert.match(claimed.text, /Filed as #42 under #1\./);

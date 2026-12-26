@@ -217,6 +217,14 @@ function doneWhenNumbers(body) {
   rows.forEach((row, index) => { row.id = !numbered ? index + 1 : row.number !== null && held.get(row.number) === 1 ? row.number : null; });
   return { numbered, last: numbered ? Math.max(0, ...marks.map(mark => mark.last), ...[...rows, ...off].map(row => row.number || 0)) : rows.length, marks, heading, rows, off, offLines };
 }
+// Every unticked box of a page's rows, in page order: { id, text, placed }, `id` null for one no Rows line can name (no number,
+// a shared one, a polish row, one inside another row), `placed` when it is the row's place and not a number of its own.
+function openBoxes(body) {
+  const known = new Map(doneWhenNumbers(body).rows.map(row => [row.line, row]));
+  const boxes = [];
+  walkRows(body, (line, index, { row }) => { if (row && !row.ticked) boxes.push({ id: known.get(index)?.id ?? null, text: known.get(index)?.text ?? row.text, placed: !known.get(index)?.number }); });
+  return boxes;
+}
 // Every DONE WHEN row a reader counts: those on the page, then those that moved off it, each ticked, with `copy` the link to its comment.
 const movedOff = body => (anyMoved(body) ? doneWhenNumbers(body).off : []);
 const movedRow = ({ number, url }) => ({ id: number, number, ticked: true, text: `finished, and kept in full at ${url}`, line: null, sure: true, top: true, copy: url });
@@ -398,4 +406,4 @@ function limitsText(open) {
   return `${open.length} accepted known limit${open.length === 1 ? '' : 's'} not holding: ${open.map(entry => `line ${entry.line}: ${entry.problem}`).join('; ')}`;
 }
 
-module.exports = Object.freeze({ POLISH_CAP, DONE_WHEN, MOVED, LIMITS_TITLE, sectionOf, polishRows, uncheckedRows, rowTicks, ROW_NUMBER, ROW_NUMBER_MAX, numbersLine, movedOffLine, doneWhenNumbers, doneWhenChecks, unreadable, doneWhenRows, knownLimits, openLimits, limitsNote, limitsText });
+module.exports = Object.freeze({ POLISH_CAP, DONE_WHEN, MOVED, LIMITS_TITLE, sectionOf, polishRows, uncheckedRows, rowTicks, ROW_NUMBER, ROW_NUMBER_MAX, numbersLine, movedOffLine, doneWhenNumbers, doneWhenChecks, openBoxes, unreadable, doneWhenRows, knownLimits, openLimits, limitsNote, limitsText });

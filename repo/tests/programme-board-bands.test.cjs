@@ -146,6 +146,12 @@ const MATRIX = [
   // e1a1bcf: the cell read `Controller: close it`.
   { name: 'every row ticked, task PR merged, its UAT line still owes the owner test (#1390)', task: () => shape(1390, { pr: { number: 1400, state: 'MERGED', head: SHA }, rows: { ticked: 3, total: 3 } }),
     owedMerged: new Map([[1390, 1400]]), status: 'WORKING · IN PROGRESS', waiting: 'Sign-off due: Owner: UAT on PR #1400 (its UAT line)' },
+  { name: 'red-first (#1808 row 340): the close handed to the owner, and a merged PR since owes the owner test', task: () => shape(9, { pr: { number: 90, state: 'MERGED', head: SHA }, rows: { ticked: 3, total: 3 } }),
+    closeHanded: true, owedMerged: new Map([[9, 91]]), status: 'WORKING · IN PROGRESS', waiting: 'Sign-off due: Owner: UAT on PR #91 (its UAT line)' },
+  { name: 'every row ticked, kept open on purpose, then its close handed to the owner', task: () => { const task = shape(9, { pr: { number: 90, state: 'MERGED', head: SHA }, rows: { ticked: 3, total: 3 } }); task.doc.private = { ...task.doc.private, keep_open: { reason: 'later rows', at: iso(T0 - HOUR), covers: [90] } }; return task; },
+    closeHanded: true, status: 'WORKING · IN PROGRESS', waiting: 'Sign-off due: Owner: OK to close' },
+  { name: 'red-first (#1808 row 340): every row ticked, the merged PRs not read', task: () => shape(9, { pr: { number: 90, state: 'MERGED', head: SHA }, rows: { ticked: 3, total: 3 } }),
+    owedMerged: new Map([[9, null]]), status: 'WORKING · IN PROGRESS', waiting: 'Sign-off due: its merged pull requests are not read yet, the next refresh does' },
   { name: 'every row ticked, the owner owes the UAT', task: () => shape(10, { pr: { number: 100, state: 'MERGED', head: SHA }, rows: { ticked: 4, total: 4 }, uat: { state: 'PENDING', at_head: SHA },
     agent: { state: 'PASSED', at_head: SHA, evidence: 'evidence/g1-10/UAT.md' } }),
     status: 'WORKING · IN PROGRESS', waiting: 'Sign-off due: Owner: UAT on PR #100' },

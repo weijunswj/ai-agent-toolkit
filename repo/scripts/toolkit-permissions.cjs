@@ -78,7 +78,7 @@ const PROGRAMME_ASK = Object.freeze({
   'migrate-state': 'Moving the state documents asks for the owner in that run.',
   'mark-archive': 'It edits a page\'s hand-written text; agents run it through a holder order, which the cloud sweep applies.',
   'done-when-rows': 'With --apply it edits the DONE WHEN rows of many task pages at once; the controller runs it after reading its dry run.',
-  'row-write': 'It edits the DONE WHEN rows of a task page; the controller runs it.',
+  'row-write': 'It edits the DONE WHEN rows of a task page, or records open ones as checked; the controller runs it.',
   shape: 'It rewrites the hand-written text of a task page in the fixed shape; agents run it through a holder order, which the cloud sweep applies.',
 });
 // The programme file that turns governance on for the repository at `root`, read as governance reads

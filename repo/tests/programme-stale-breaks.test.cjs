@@ -192,7 +192,7 @@ const TABLE = {
     ['more merged pull requests than it keeps', () => { const fx = fixture(); for (let pr = 60; pr < 72; pr += 1) { fx.openPr(pr); fx.merge(pr); } fx.raised('ROWS_UNTICKED'); return /and 2 more/.test(fx.prints('attention')) ? 'the rest is counted' : 'cut'; }, 'the rest is counted'],
     ['an acknowledged one at turn end', () => { const fx = fixture(); fx.openPr(60); fx.step('Controller: wait'); fx.verdict(60, 'FAIL'); fx.ok(`ack --finding ${fx.raised('NEXT_ACTION_STALE')?.id}`, '--next', 'soon'); return /^- NEXT_ACTION_STALE #30: the next action was set/m.test(fx.prints('status --turn-end')) ? 'shown' : 'hidden'; }, 'shown'],
     ['a trace whose store read failed', () => { const fx = fixture(); fx.fails = (method, endpoint) => /state-store/.test(endpoint); return /not read \(/.test(fx.prints(`trace ${TASK}`)) ? 'said unread' : 'none'; }, 'said unread'],
-    ['a trace of a task with another\'s finding open beside it', () => { const fx = fixture(); fx.openPr(60); fx.step('Controller: wait'); fx.verdict(60, 'FAIL'); fx.raised('NEXT_ACTION_STALE'); return `${/#31: none/.test(fx.prints('trace 31'))} ${/#30: 1\./.test(fx.prints(`trace ${TASK}`))}`; }, 'true true'],
+    ['a trace of a task with another\'s finding open beside it', () => { const fx = fixture(); fx.openPr(60); fx.step('Controller: wait'); fx.verdict(60, 'FAIL'); fx.raised('NEXT_ACTION_STALE'); const told = issue => /NEXT_ACTION_STALE/.test(fx.prints(`trace ${issue}`)); return `${!told(31)} ${told(TASK)}`; }, 'true true'],
   ],
 };
 
