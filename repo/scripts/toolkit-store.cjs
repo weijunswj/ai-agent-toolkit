@@ -89,6 +89,7 @@ const { scanText } = require('../../skills/secure-ci-cd/scripts/secret-patterns.
 const { resolveGit } = require('../../skills/secure-ci-cd/scripts/local-security-scan.cjs');
 const { takeLock, lockState } = require('../../skills/github-program-reconciler/scripts/programme-lock.cjs');
 const { StoreBudget, gitSaid, noReason, readFailure } = require('./toolkit-store-push.cjs');
+const { removeHeld } = require('./toolkit-held-remove.cjs');
 
 class StoreError extends Error {
   constructor(stopped, next, exitCode = 1) { super(`Stopped: ${stopped} Next: ${next}`); this.exitCode = exitCode; this.stopped = stopped; this.next = next; }
@@ -392,7 +393,7 @@ class EvidenceStore {
     if (this.#lock) this.#lock.release();
     this.#lock = null;
     // Another program can hold a file there open for a moment. What was saved does not hang on it.
-    if (this.#own) { try { this.#fs.rmSync(this.#own, { recursive: true, force: true, maxRetries: 3 }); } catch (error) { this.#say(`Toolkit store: the temp folder ${this.#own} could not be removed (${error?.code || 'unknown'}); it is safe to remove.\n`); } }
+    if (this.#own) { try { removeHeld(this.#own, { fs: this.#fs }); } catch (error) { this.#say(`Toolkit store: the temp folder ${this.#own} could not be removed (${error?.code || 'unknown'}); it is safe to remove.\n`); } }
     this.#own = null;
   }
 
