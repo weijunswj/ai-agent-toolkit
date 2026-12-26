@@ -48,7 +48,7 @@ const quoted = text => (text ? `"${text.replace(/[\p{Quotation_Mark}\u02ba\u02ee
 
 const FACTS = `query($owner: String!, $name: String!, $pr: Int!, $head: GitObjectID!) { repository(owner: $owner, name: $name) {
   pullRequest(number: $pr) { title body headRefOid baseRefName baseRef { target { ... on Commit { programme: file(path: ".github/toolkit-programme.json") { object { ... on Blob { text } } } ${VERSION_FILES.map((file, at) => `v${at}: file(path: "${file}") { object { ... on Blob { text } } }`).join(' ')} } } } }
-  object(oid: $head) { ... on Commit { ${VERSION_FILES.map((file, at) => `v${at}: file(path: "${file}") { object { ... on Blob { text } } }`).join(' ')}
+  object(oid: $head) { ... on Commit { message ${VERSION_FILES.map((file, at) => `v${at}: file(path: "${file}") { object { ... on Blob { text } } }`).join(' ')}
     statusCheckRollup { contexts(first: 100) { totalCount nodes { __typename ... on CheckRun { name status conclusion startedAt completedAt checkSuite { workflowRun { databaseId event workflow { databaseId name } } } } ... on StatusContext { context state } } } } } }
 } }`;
 const versionIn = commit => {
@@ -109,8 +109,8 @@ function membersIn(body) {
 }
 
 // What GitHub says of a merge, each fact null where it was not read: `query(text, variables)` gives a GraphQL answer's
-// data and throws when there is none.
-function factsOf({ repository, pr, sha }, query) {
+// data and throws when there is none; `skipsChecks(message)` says whether a commit asked for no checks.
+function factsOf({ repository, pr, sha }, skipsChecks, query) {
   const [owner, name] = repository.split('/');
   let found;
   try { found = query(FACTS, { owner, name, pr, head: sha })?.repository; } catch { return {}; }
@@ -137,6 +137,8 @@ function factsOf({ repository, pr, sha }, query) {
     // Every line on testing has to say so.
     untested: /^UAT:/m.test(body) && [...body.matchAll(/^UAT:(.*)$/gm)].every(([, says]) => /^\s*NOT_REQUIRED\b/.test(says)),
     checks: checksOf(found.object?.statusCheckRollup),
+    // A builder's save: what other apps checked there is not what the checks say.
+    unasked: skipsChecks(found.object?.message),
   };
 }
 
@@ -157,7 +159,7 @@ function layout(merge, { facts = {}, approve = ({ typed }) => `${typed}.`, here 
   const lands = !facts.read ? blank('that it lands alone with its tier, or each member with its tier') : facts.train
     ? members.length ? `${listOf(members.map(member => `PR #${member.pr}${member.title ? ` ${member.title}` : ''} (${member.tier})`))}.` : blank('each member with its tier')
     : `this pull request alone (${facts.tier ?? blank('its tier')}).`;
-  const ran = !checks ? blank('what its checks say')
+  const ran = facts.unasked ? 'None were asked for at this commit, which is only a save, so it is not ready to land' + (checks?.failed.length ? `; failed all the same: ${checks.failed.join(', ')}` : '') : !checks ? blank('what its checks say')
     : checks.passed === checks.all ? `All ${checks.all} passed`
       : `${checks.passed} of ${checks.all} passed${[['neutral', 'neutral'], ['skipped', 'skipped'], ['waiting', 'still running']].map(([key, said]) => (checks[key] ? `, ${checks[key]} ${said}` : '')).join('')}${checks.failed.length ? `, failed: ${checks.failed.join(', ')}` : ''}`;
   const says = {

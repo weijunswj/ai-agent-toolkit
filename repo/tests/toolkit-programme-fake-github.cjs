@@ -94,8 +94,8 @@ class FakeGitHub {
     this.issues.get(parent).updated_at = this.tick();
   }
 
-  addPr(number, { head, files = [], state = 'OPEN', isDraft = false, merged = false, mergedAt = merged ? this.tick() : null, contexts = [], rollupOid = head, hasNextPage = false, branch = null, body = '', base = 'main', title = undefined, author = undefined, headRepository = undefined, createdAt = new Date(this.clock).toISOString(), autoMerge = undefined } = {}) {
-    this.prs.set(number, { number, head, files, state, isDraft, merged, mergedAt, createdAt, contexts, rollupOid, hasNextPage, branch, body, base, ...(title === undefined ? {} : { title }),
+  addPr(number, { head, files = [], state = 'OPEN', isDraft = false, merged = false, mergedAt = merged ? this.tick() : null, contexts = [], rollupOid = head, hasNextPage = false, branch = null, body = '', base = 'main', title = undefined, author = undefined, headRepository = undefined, createdAt = new Date(this.clock).toISOString(), autoMerge = undefined, message = undefined, committedAt = createdAt } = {}) {
+    this.prs.set(number, { number, head, files, state, isDraft, merged, mergedAt, createdAt, committedAt, message, contexts, rollupOid, hasNextPage, branch, body, base, ...(title === undefined ? {} : { title }),
       ...(author === undefined ? {} : { author }), ...(headRepository === undefined ? {} : { headRepository }), ...(autoMerge === undefined ? {} : { autoMerge }) });
   }
 
@@ -564,7 +564,7 @@ class FakeGitHub {
         const nodes = pr ? checkFacts.rolled(pr.contexts) : [];
         const red = nodes.some(node => ['FAILURE', 'ERROR'].includes(node.conclusion ?? node.state));
         const running = nodes.some(node => (node.__typename === 'CheckRun' ? node.status !== 'COMPLETED' : node.state === 'PENDING'));
-        repository[alias] = pr ? { state: pr.merged ? 'MERGED' : pr.state, headRefOid: pr.head, commits: { nodes: [{ commit: { oid: pr.rollupOid, committedDate: pr.createdAt,
+        repository[alias] = pr ? { state: pr.merged ? 'MERGED' : pr.state, headRefOid: pr.head, commits: { nodes: [{ commit: { oid: pr.rollupOid, committedDate: pr.committedAt, ...(/\bmessage\b/.test(body.query) ? { message: pr.message ?? 'Work' } : {}),
           statusCheckRollup: nodes.length ? { state: red ? 'FAILURE' : running ? 'PENDING' : 'SUCCESS', contexts: { nodes } } : null } }] } } : null;
       }
       return ok(200, { data: { repository } });
@@ -721,7 +721,7 @@ class FakeGitHub {
         repository[`p${match[1]}`] = pr ? { number: pr.number, isDraft: pr.isDraft, headRefOid: pr.head, headRefName: pr.branch || '', baseRefName: pr.base || 'main', body: pr.body || '',
           files: { pageInfo: { hasNextPage: (pr.files || []).length > 100 }, nodes: (pr.files || []).slice(0, 100).map(file => ({ path: file })) },
           comments: { nodes: this.commentsOf(pr.number).slice(-100).map(comment => ({ body: comment.body, ...authorOf(comment), authorAssociation: comment.author_association, createdAt: comment.created_at, updatedAt: comment.updated_at })) },
-          commits: { nodes: [{ commit: { oid: pr.rollupOid, statusCheckRollup: { contexts: { pageInfo: { hasNextPage: pr.hasNextPage }, nodes: checkFacts.rolled(pr.contexts) } } } }] } } : null;
+          commits: { nodes: [{ commit: { oid: pr.rollupOid, committedDate: pr.committedAt, ...(/\bmessage\b/.test(body.query) ? { message: pr.message ?? 'Work' } : {}), statusCheckRollup: { contexts: { pageInfo: { hasNextPage: pr.hasNextPage }, nodes: checkFacts.rolled(pr.contexts) } } } }] } } : null;
       }
       return ok(200, { data: { ...viewer, repository } });
     }

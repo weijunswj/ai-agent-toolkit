@@ -2,7 +2,8 @@
 
 // Under an always-ask list the merge hold, the merge train's land and the eligibility check give one answer about one
 // pull request (I1). The failure this prevents: land printing "with no ask" for a train the hold then asks for, or
-// asking for an OK the hold does not need, as each did when each had its own copy of the rule.
+// asking for an OK the hold does not need, as each did when each had its own copy of the rule. A head that is only a
+// save waits beside whatever the list says.
 
 const assert = require('node:assert/strict');
 const fs = require('node:fs');
@@ -11,9 +12,10 @@ const test = require('node:test');
 
 const { scene, commit, judged, waits, lands, at, clean, PLAIN } = require('./support/train-owner-scene.cjs');
 const { MEMBER_BODY } = require('./support/merge-train-fixture.cjs');
-const { landed } = require('./support/owner-ask-readers.cjs');
+const { READERS, checked, landed } = require('./support/owner-ask-readers.cjs');
 const { LOGIN } = require('./support/own-account-github.cjs');
 const eligible = require('../scripts/toolkit-auto-merge-eligible.cjs');
+const { loadRegistry, pinFor } = require('../scripts/toolkit-gate-route.cjs');
 
 test.after(clean);
 
@@ -44,6 +46,42 @@ test('land and the merge hold ask for the same members, and for the same reasons
     assert.equal(agreed.merge.route, 'owner', name);
     assert.match(agreed.merge.route_reasons.join('\n'), why, name);
   }
+});
+
+// A builder's save asks GitHub for no checks ([skip ci]), so nothing shows that commit is good. The failure this prevents:
+// a reviewed save that touches no entry read as ready, or its wait hid what the list asks.
+test('a head that is only a save is never ready under the list, alone, as a train\'s member or as the train itself', () => {
+  const s = Object.assign(scene('asking'), { reviewer: LOGIN });
+  const NO_CHECKS = /^Waits: the last commit is a save that asks GitHub for no checks/m;
+  const LISTED = /it touches "Who can sign in" on the always-ask list \(auth\/login\.ts\)/;
+  const stamped = (body, member) => { const { model, effort } = pinFor(loadRegistry(), 'owner-claude', member); return `${body}Route: host-verified ${model}/${effort} pin=owner-claude/${member}\n`; };
+  const save = 'Save the work so far [skip ci]';
+  // What a reviewed head of `files` gives: ready to merge alone, and ready to board a train (find).
+  const answers = (message, files) => {
+    at(s, commit(s.f, 'main', files, message), [1, 2], stamped(PLAIN, 'BUILDER'));
+    s.comments[50] = [{ ...s.verdict(50, 'NORMAL', s.head), body: stamped(`Toolkit-G2: PASS ${s.head} tier=NORMAL\n`, 'opus') + 'Mediums: 0\nLows: 0' }];
+    s.unasked = message === save;
+    return { alone: checked(s), json: JSON.parse(checked(s, '--json').text), boards: READERS.find(s) };
+  };
+  try {
+    const plain = answers('work', { 'own.js': 'x\n' });
+    assert.deepEqual([plain.alone.silent, plain.json.ready, plain.json.no_checks_asked, plain.boards.silent], [true, true, undefined, true], plain.boards.text);
+    const saved = answers(save, { 'own.js': 'x\n' });
+    assert.deepEqual([saved.alone.silent, saved.json.ready, saved.json.no_checks_asked, saved.json.owner_ask.asks, saved.boards.silent], [false, false, true, false, false]);
+    assert.match(saved.alone.text, NO_CHECKS);
+    assert.match(saved.boards.text, /required checks not green: validate/);
+    // Both reasons are said, neither in place of the other.
+    const both = answers(save, { 'auth/login.ts': 'x\n' });
+    assert.deepEqual([both.alone.silent, both.json.ready, both.json.no_checks_asked, both.json.owner_ask.asks], [false, false, true, true]);
+    assert.match(both.alone.text, NO_CHECKS);
+    assert.match(both.alone.text, LISTED);
+    // The train's own head.
+    Object.assign(s, { head: commit(s.f, s.built, {}, save), body: s.written, comments: {} });
+    assert.match(checked(s).text, NO_CHECKS);
+    const landing = landed(s);
+    assert.equal(landing.ok, false);
+    assert.match(landing.problems.join('\n'), /required checks are not green/);
+  } finally { s.unasked = false; }
 });
 
 test('the eligibility check says yes to a lone pull request only where the hold asks nothing by path or by word', () => {

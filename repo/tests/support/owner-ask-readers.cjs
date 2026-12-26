@@ -14,7 +14,8 @@ const checkFacts = require('./check-facts.cjs');
 const train = require('../../scripts/toolkit-merge-train.cjs');
 const eligible = require('../../scripts/toolkit-auto-merge-eligible.cjs');
 
-// The scene as a --live file: every pull request open on GitHub, its comments, files and checks.
+// The scene as a --live file: every pull request open on GitHub, its comments, files and checks (none at #50's head with
+// `s.unasked`, as GitHub has it for a commit that asked for none).
 function liveFile(s, name) {
   const { f, heads } = s;
   const facts = routeFacts(s.head, []);
@@ -30,7 +31,7 @@ function liveFile(s, name) {
   const file = path.join(f.root, name);
   fs.writeFileSync(file, JSON.stringify({ default_branch: 'main', main_head: main, contents: { [`${main}:${LIST}`]: f.git('show', `${main}:${LIST}`) }, ...facts, viewer: LOGIN,
     pulls: [...facts.pulls.map(pull => ({ ...pull, title: 'Landing', body: s.body, user: { ...user, login: s.user } })), ...pulls], comments, files,
-    ...checkFacts.live(s.head, checkFacts.GREEN),
+    ...checkFacts.live(s.head, s.unasked ? [] : checkFacts.GREEN),
     50: { state: 'OPEN', base: 'main', head: s.head, body: s.body }, ...Object.fromEntries(members.map(([pr, head]) => [pr, { state: 'OPEN', head, body: body(pr) }])) }));
   return file;
 }
@@ -45,12 +46,12 @@ function landed(s, okFor = []) {
   return train.run(['land', '--manifest', file, '--pr', '50', '--head', s.head, '--main', 'main', '--live', liveFile(s, 'live.json')], f.repo, f.opts);
 }
 
-function checked(s) {
+function checked(s, ...extra) {
   const bodyFile = path.join(s.f.root, 'body.md');
   fs.writeFileSync(bodyFile, s.body);
   let text = '';
   const io = { write: part => { text += part; } };
-  const code = eligible.main(['--base', s.base, '--head', s.head, '--body-file', bodyFile], { cwd: s.f.repo, stdout: io, stderr: io });
+  const code = eligible.main(['--base', s.base, '--head', s.head, '--body-file', bodyFile, ...extra], { cwd: s.f.repo, stdout: io, stderr: io });
   return { silent: code === 0, text };
 }
 
@@ -62,9 +63,9 @@ function found(s) {
 
 const READERS = {
   'the merge check': s => { const text = judged(s); return { silent: text === null, text: text || '' }; },
-  'the eligibility check': checked,
+  'the eligibility check': s => checked(s),
   find: found,
   land: s => { const result = landed(s); return { silent: result.ok && result.merge.route === 'auto', text: [...result.problems, ...(result.merge?.route_reasons || [])].join('\n') }; },
 };
 
-module.exports = { READERS, landed };
+module.exports = { READERS, checked, landed };
