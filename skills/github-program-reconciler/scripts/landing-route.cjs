@@ -52,6 +52,14 @@
 //     tip       the train joined or stacked onto, else null; others: the other chain ends, if any
 //     board     the ready pull requests the route takes now; later: the ones left for the next train
 //     wait_for  the lone landing waited for (WAIT_FOR only), else null
+//
+// In a repository with an always-ask list (owner-ask.cjs) landings that ask the owner and landings that ask nobody are
+// kept apart, so work the owner did not list never waits for a card (landingPlans: the same rule once for each kind). A
+// landing that asks nobody sees only the open trains that ask nobody. One that asks goes with the open trains that ask,
+// or, with none, behind the last one that asks nobody, never the other way round. With no list there is one plan, as above.
+// One bounded exception, or asking work could wait for ever while main keeps moving: once the owner's yes finds main
+// moved, that yes gives its train one landing turn (landingTurn) of at most TURN_MINUTES, in which other merges wait
+// while it catches up, its checks run and the owner is asked again at the new head.
 
 const { counted } = require('./writer-standing.cjs');
 const { OwnAccount } = require('./own-account.cjs');
@@ -151,6 +159,58 @@ function landingRoute({ branch, mainRunning = false, lone = [], trains = [], rea
     return out('JOIN', ready.slice(0, room), ready.slice(room), { tip, others });
   }
   return out('STACK_ONTO', ready.slice(0, maxMembers), ready.slice(maxMembers), { tip, others });
+}
+
+// The open trains a landing of one kind goes with, of `trains`: one that asks nobody (`asks` false) goes only with
+// those that ask nobody, one that asks with those that ask, or with the others where none does. `asking` is the Set of
+// the pull requests, trains included, that ask. find, build and the sweep all read it here.
+function trainsOfKind(trains, asking, asks) {
+  const some = trains.filter(train => asking.has(train.pr) === asks);
+  return asks && !some.length ? trains.filter(train => !asking.has(train.pr)) : some;
+}
+
+// landingRoute for each kind of ready pull request, those that ask nobody first: [{ asks, ...landingRoute's answer }].
+// With `asking` null (no always-ask list) it is landingRoute's one answer, with no `asks`. `turn` is the train whose
+// landing turn runs ({ pr, until }), or null: work that asks nobody waits for it, and it takes no joiners.
+// A plan's `behind` says that its train starts behind one of the other kind, and `turn` that a landing turn decided it.
+function landingPlans({ asking = null, turn = null, ready = [], trains = [], lone = [], nextTrain = false, ...rest }) {
+  if (!asking) return [landingRoute({ ...rest, ready, trains, lone, nextTrain })];
+  const plans = [false, true].map(asks => {
+    const mine = ready.filter(pr => asking.has(pr) === asks);
+    const open = trainsOfKind(trains, asking, asks);
+    if (mine.length && turn && !asks) return { asks, main: 'lone', route: 'WAIT_FOR', tip: null, others: [], board: [], later: mine, wait_for: turn.pr, turn };
+    const behind = asks && open.length > 0 && !asking.has(open[0].pr);
+    const at = turn && open.some(train => train.pr === turn.pr) ? turn : null;
+    const plan = landingRoute({ ...rest, ready: mine, trains: open.map(train => (at?.pr === train.pr ? { ...train, closed: true } : train)),
+      // Work that asks nobody waits for no other landing that asks.
+      lone: asks ? lone : lone.filter(pr => !asking.has(pr)), nextTrain: nextTrain || behind });
+    return { asks, ...plan, ...(behind ? { behind } : {}), ...(at && plan.tip?.pr === at.pr ? { turn: at } : {}) };
+  });
+  const due = plans.filter(plan => plan.route !== 'NONE');
+  return due.length ? due : [plans[0]];
+}
+
+// The landing turn of open train `train`: { until: its end in milliseconds, yes }, or null when none runs at `now`. It is
+// recorded as a comment on the train pull request (turnComment), which the train tool's land words, and it approves
+// nothing. Only `account`'s own comments count (own-account.cjs), so nobody else can hold landings up. A yes gives one
+// turn: its first comment decides, which ends at the time it names and never later than TURN_MINUTES after GitHub
+// says it was posted. The caller ends it at the landing (the train is open no more) and at a failed check.
+const TURN_MINUTES = 60;
+const TURN = /^Landing turn: train #([1-9]\d{0,8}) until (\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d(?:\.\d{3})?Z) \(yes ([0-9a-f]{12})\)/;
+const turnComment = ({ pr, until, yes }) => `Landing turn: train #${pr} until ${new Date(until).toISOString()} (yes ${yes}): the owner said yes and the default branch moved, so other merges wait while this train catches up. It ends when the train lands, when a required check of it fails, or then. It approves nothing.`;
+function landingTurns(comments, account, train) {
+  const turns = new Map();
+  for (const comment of account.ownComments(comments)) {
+    const [, pr, stated, yes] = TURN.exec(String(comment.body || '').split(/\r?\n/)[0].trim()) || [];
+    const at = Date.parse(comment.created_at || comment.createdAt);
+    if (Number(pr) !== train || !Number.isFinite(at) || (turns.has(yes) && turns.get(yes).at <= at)) continue;
+    turns.set(yes, { at, until: Math.min(Date.parse(stated), at + TURN_MINUTES * 60000) });
+  }
+  return turns;
+}
+function landingTurn(comments, account, train, now) {
+  const running = [...landingTurns(comments, account, train)].filter(([, turn]) => turn.until > now).sort(([, a], [, b]) => a.until - b.until);
+  return running.length ? { until: running.at(-1)[1].until, yes: running.at(-1)[0] } : null;
 }
 
 // The open task work the open-PR cap counts: every open task pull request (drafts, ones waiting on the
@@ -342,4 +402,4 @@ function loadReport({ load, ready = [], skipped = [], findStep = null, cap = OPE
   return { count: load.count, cap, prs: [...load.prs], builds: [...load.builds], others: [...(load.others || [])], waits: [...(load.waits || [])], skipped: [...skipped], ready: ready.map(entry => ({ number: entry.number, head: entry.head || null, tasks: [...entry.tasks] })), held, wait: over, line, steps };
 }
 
-module.exports = { ROUTES, TRAIN_CAP, OPEN_PR_CAP, AUTOMATION_BRANCHES, atCap, buildOf, buildRefusal, ejectedAt, ejectedWhy, failedBoardings, fixRound, fixRoundValid, landingRoute, loadReport, openPrLoad, ownPrs, stackTip, theirLandings, waitsNote };
+module.exports = { ROUTES, TRAIN_CAP, OPEN_PR_CAP, AUTOMATION_BRANCHES, atCap, buildOf, buildRefusal, ejectedAt, ejectedWhy, failedBoardings, fixRound, fixRoundValid, landingPlans, landingRoute, landingTurn, landingTurns, loadReport, openPrLoad, ownPrs, stackTip, theirLandings, trainsOfKind, TURN_MINUTES, turnComment, waitsNote };

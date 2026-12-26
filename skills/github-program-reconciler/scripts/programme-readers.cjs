@@ -75,8 +75,9 @@ const NOT_COUNTED_READERS_SINCE = '3.346.0';
 
 // The first release whose readers know a repository's always-ask list (`task_prs.ask_owner`, owner-ask.cjs); an older copy
 // reads the whole programme file as invalid. toolkit-governance-ask-list.cjs proposes one only once the binding's
-// min_toolkit is at or above it; the merge bump sets it to the release that ships those readers.
-const ASK_LIST_READERS_SINCE = '3.353.0';
+// min_toolkit is at or above it, which is the first release that also keeps the trains of the two kinds apart (landing-route.cjs
+// landingPlans); the merge bump sets it to that release.
+const ASK_LIST_READERS_SINCE = '3.354.0';
 
 // The first release whose readers know when each open row was last checked (`row_checks` in the parent's private part) and the
 // finding that lists the ones nobody has (programme-row-checks.cjs, #1808 row 299); an older copy keeps the first as it is and

@@ -26,13 +26,13 @@ const GREEN = [check('validate', 'COMPLETED', 'SUCCESS')];
 const RUNNING = [check('validate', 'IN_PROGRESS', null)];
 const RED = [check('validate', 'COMPLETED', 'FAILURE')];
 
-function fixture({ trainsOff = false, minToolkit = null, required = ['validate'] } = {}) {
+function fixture({ trainsOff = false, minToolkit = null, required = ['validate'], list = null } = {}) {
   const repository = 'acme/app';
   const github = new FakeGitHub({ repository, store: 'acme/state-store' });
   github.clock = START;
   const binding = state.validateBinding({
     schema: state.SCHEMA.bindingV2, repository, governance: 'enabled', parents: [{ issue: 421, record_prefix: 'INT-TK421-' }],
-    store: { kind: 'github', repository: 'acme/state-store', branch: 'main', path: `state/${repository}/` }, required_checks: required, ...(trainsOff ? { task_prs: { merge_train: 'off' } } : {}), ...(minToolkit ? { min_toolkit: minToolkit } : {}),
+    store: { kind: 'github', repository: 'acme/state-store', branch: 'main', path: `state/${repository}/` }, required_checks: required, ...(trainsOff ? { task_prs: { merge_train: 'off' } } : {}), ...(list ? { task_prs: { auto_merge: 'after-gates', ask_owner: list } } : {}), ...(minToolkit ? { min_toolkit: minToolkit } : {}),
   });
   github.addIssue(421, { body: '## CURRENT\n' });
   const fx = { github, binding, now: START };
@@ -41,7 +41,7 @@ function fixture({ trainsOff = false, minToolkit = null, required = ['validate']
   fx.parent = () => store.read('parent', 421).doc;
   fx.pr = (number, { head = sha('a'), checks = GREEN, ...options } = {}) => github.addPr(number, { head, contexts: checks, createdAt: iso(START - HOUR), ...options });
   fx.pass_ = (number, head) => github.addComment(number, { body: `Toolkit-G2: PASS ${head} tier=NORMAL\nRoute: host-verified opus-5.6/xhigh pin=owner-claude/opus\nLows: 0\nMediums: 0`, association:'OWNER' });
-  fx.train = (number, members) => fx.pr(number, { head: sha('e'), branch: 'toolkit-train/one',
+  fx.train = (number, members, { head = sha('e'), branch = 'toolkit-train/one', ...options } = {}) => fx.pr(number, { head, branch, ...options,
     body: `## Merge train\n\n| Member | Reviewed head | Tier | Bump | Review |\n|---|---|---|---|---|\n${members.map(([pr, head]) => `| #${pr} | \`${head}\` | NORMAL | patch | x |`).join('\n')}\n` });
   fx.pass = () => new state.Reconciler({ store, reader: new state.ProgrammeGraphReader({ transport: github, repository }), mutator: new state.GitHubMutator({ transport: github, repository }),
     binding, writer: state.refreshWriter(fx.parent()), toolkitVersion: '3.9.0', refreshFacts: true, now: () => iso(fx.now) }).run({ apply: true });
@@ -106,6 +106,48 @@ test('S2.2 main free and two ready pull requests: LAND_DUE for both, saying they
   const detail = number => report.findings.find(row => row.code === 'LAND_DUE' && row.issue === number).detail;
   assert.match(detail(2), /it and #4 go as one train$/);
   assert.match(detail(4), /it and #2 go as one train$/);
+});
+
+// Under an always-ask list the sweep keeps work that asks the owner and work that asks nobody apart, as find does
+// (landing-route.cjs landingPlans). Red before: both went as one train, and a ready pull request that asks nobody was
+// told to board behind a train that waits for the owner.
+const LIST = [{ words: 'Who can sign in', paths: ['auth/**'] }];
+test('S2.5 with an always-ask list each kind of ready pull request has its own step, and with none all is as before', () => {
+  const said = (list, build = () => {}) => {
+    const fx = fixture({ list });
+    fx.pr(2, { head: sha('2'), files: ['b.txt'] }); fx.pass_(2, sha('2'));
+    fx.pr(3, { head: sha('3'), files: ['auth/login.ts'] }); fx.pass_(3, sha('3'));
+    fx.pr(4, { head: sha('4'), files: ['c.txt'] }); fx.pass_(4, sha('4'));
+    fx.github.mainContexts = GREEN;
+    build(fx);
+    return Object.fromEntries(fx.pass().findings.filter(row => /^(LAND|TRAIN_BOARD)_DUE$/.test(row.code)).map(row => [row.issue, `${row.code} ${row.detail.replace(/^.*?required checks green\) /, '')}`]));
+  };
+  const apart = kind => `; it asks ${kind}, and the two kinds land apart`;
+  assert.deepEqual(said(LIST), {
+    2: `LAND_DUE with main free and nothing landing: it and #4 go as one train${apart('nobody')}`,
+    3: `LAND_DUE with main free and nothing landing: it merges alone${apart('the owner')}`,
+    4: `LAND_DUE with main free and nothing landing: it and #2 go as one train${apart('nobody')}`,
+  });
+  assert.deepEqual(Object.values(said(null)).map(line => line.replace(/#\d/g, '#n')), Array(3).fill('LAND_DUE with main free and nothing landing: it and #n, #n go as one train'));
+  // A train that asks is open: the ones that ask nobody land beside it, and the one that asks boards.
+  const asking = (fx, comment) => {
+    fx.pr(9, { head: sha('9'), files: ['auth/roles.ts'] }); fx.pass_(9, sha('9'));
+    fx.train(50, [[9, sha('9')]], { files: ['auth/roles.ts'] });
+    if (comment) fx.github.addComment(50, comment);
+  };
+  const beside = said(LIST, fx => asking(fx));
+  assert.match(beside[2], /^LAND_DUE with main free and nothing landing: it and #4 go as one train;/);
+  assert.match(beside[3], /^TRAIN_BOARD_DUE while train #50 is open, and no train holds it;/);
+  assert.match(said(null, fx => asking(fx))[2], /^TRAIN_BOARD_DUE while train #50 is open, and no train holds it$/);
+  // In that train's landing turn the ones that ask nobody are owed nothing, for our own account's comment alone.
+  const { turnComment } = require(path.join(ROOT, 'skills/github-program-reconciler/scripts/landing-route.cjs'));
+  const turn = { body: turnComment({ pr: 50, until: START + 50 * 60000, yes: 'a'.repeat(12) }), createdAt: iso(START - 60000) };
+  assert.deepEqual(Object.keys(said(LIST, fx => asking(fx, turn))), ['3']);
+  assert.deepEqual(said(LIST, fx => asking(fx, { ...turn, login: 'someone-else' })), beside);
+  assert.deepEqual(said(LIST, fx => asking(fx, { ...turn, createdAt: iso(START - 61 * 60000) })), beside);
+  assert.deepEqual(said(null, fx => asking(fx, turn)), said(null, fx => asking(fx)));
+  // A list nobody can read makes everything ask, so nothing is told to land without the owner's train.
+  assert.deepEqual(Object.values(said(LIST, fx => { fx.binding.task_prs.ask_owner = [{ words: 'x' }]; })).map(line => line.replace(/#\d/g, '#n')), Array(3).fill('LAND_DUE with main free and nothing landing: it and #n, #n go as one train'));
 });
 
 // #1467 S2 (INT-TK421-1525 3A): on 2-3 Dec 2026, 8 owed-check stops told the controller to land pull
