@@ -1,5 +1,40 @@
 # Toolkit Changelog
 
+## 3.353.0
+
+### Added
+
+- **A takeover carries every build on from GitHub:** for each build the old controller left, `controller takeover` now says what GitHub holds (its own pull request or branch, never one another build is on), what was cut off because it never reached GitHub and when that was last known, and the commands that carry it on, with the slice, the open pull request and a new assignment id filled in. It works the same on another computer and in another account on the same one.
+- **Work nobody recorded is shown:** the takeover lists the newest branches on GitHub that never had a pull request, says when it did not list them all, and says "not read" when a read failed.
+- **One question about lanes:** where you never told a computer how many lanes may run at once, the takeover asks once before it starts. Your answer stays on that computer, and the takeover's done line leaves the number out.
+- **Chats of another account on the same computer count as lost:** their branch is freed, their folder is named and nothing in it is deleted.
+- **Reviews and parked chats need no question:** a review whose verdict is posted but not recorded is recorded, and a build that was still waiting for its go-ahead starts again.
+- **You choose what always asks you:** a repository can keep a short list, in your own words, of the things that must always wait for your OK though auto-merge is on. With a list, a reviewed pull request with green checks asks you only when it touches one of them, or Toolkit's own setup, hooks and CI files. It gives the same answer whether it lands alone or in a merge train, and whatever its risk tier. With no list, nothing changes.
+- **A builder or a reviewer can mark a change for you:** the line `Always ask: <the entry's words>` in the pull request or in its review asks you too, for a change the list's paths do not show. A line can only add a question, never take one away.
+- **You are told why:** the merge check, the merge train, the merge card's check and the Needs you list name the entry that made a pull request ask.
+- **A guided offer:** the `toolkit governance` summary offers the list where there is none, and `toolkit-governance-ask-list.cjs` prepares the one pull request that sets it. Only you merge that one.
+
+### Changed
+
+- **A blank is never your answer:** commands that record your words refuse the blank Toolkit prints for them, such as `<the owner's words>`: the takeover, controller settings, closing one of your questions or steps, and programme reasons.
+- **Merge OKs do not carry over:** the takeover says in one line that an OK to merge given in the old chat must be asked again.
+- **Nothing unread slips through:** with a list, a pull request lands with no question only when a review stands at the exact commit that lands (a wording-only change needs none). That goes for the pull request itself and for each one merged into it, so a branch somebody merged by hand is not covered by the review of what it carries. Where the list, a member or its review cannot be read, it asks and says what to do.
+
+### Older copies must update
+
+- **Governed repositories raise min_toolkit to this release:** it adds the programme file key `ask_owner` under `task_prs`, whose entries hold `words` and `paths`, and the readers gate `ASK_LIST_READERS_SINCE`, which older copies refuse. The list is proposed only once a repository's `min_toolkit` is at or above it.
+
+### Fixed
+
+- **A full disk no longer hides what a setup or update step said:** when the disk with the temp folder has no room, a step could finish well while its words were lost, and nothing said so. Setup and the updater now say which step it was, its exit code, and that some of its words may be missing. A finished step stays finished and is not run again.
+- **A lost answer is no longer given another cause:** when git could not say what it did, an update report could name a missing folder or a failed update, although git had done its work, and setup could say that your own clone has commits of its own. Both now say that the git step did not finish and that its words may be missing, and a report no longer says that nothing changed when Toolkit's folder did move. Setup calls the Claude Code plugin it keeps up to date only when the check says so.
+- **A failed shard timing run no longer stops the next one:** on a person's own computer it left a local branch behind, and the next run stopped on it. The run now makes no local branch at all. It takes its own temporary folder away, also after a failure, and says so when it cannot or when that folder holds a commit that is not on GitHub. Somebody's own file or edit in there stays, also when their git settings hide it.
+- **The updater ends with its own exit code when its reader leaves partway:** on Linux it could end with 1 instead. When only one of its two outputs loses its reader, the other one is still sent in full.
+
+### Docs
+
+- **The guide no longer repeats when a stuck shard timing pull request is replaced:** it points at the one place that lists it.
+
 ## 3.352.2
 
 ### Fixed
