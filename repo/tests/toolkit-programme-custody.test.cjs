@@ -318,6 +318,7 @@ test('W1 G0 to G1 handover: a late turn from the old assignment is reported stal
   const bound = fx.run(['bind', '--issue', '423', '--assignment', 'g0-a1', '--session', 'exec-a', '--model', 'opus', '--effort', 'high', '--route-read-back']);
   assert.equal(bound.error, null, bound.error?.message);
   assert.deepEqual(bound.result.acting, { session_hash: checkpoint.sessionHash('exec-a'), issue: 423, assignment: 'g0-a1' });
+  assert.equal(checkpoint.readLocalBinding(checkpoint.sessionHash('exec-a'), { sessionsDir: fx.sessionsDir }).role, 'G0', 'this computer knows which gate the chat is');
   assert.equal(fx.reconcile().findings.some(entry => entry.code === 'GATE_ACTIVE'), true);
   assert.equal(fx.child().gate.state, 'ACTIVE');
   const turn = fx.turnEnd('exec-a', returnBlock('g0-r1', { next: 'Controller: admit G1' }));
