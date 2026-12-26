@@ -240,24 +240,44 @@ class GitHubTrainFacts {
 }
 
 // Which files a train's own commits only put back, so that nothing of theirs lands there. A file is put back once this
-// commit, or a later one of the train, has it as the default branch has it now, or as an earlier commit of the train
-// had it while the default branch did not change it in between; and either way only where each member that changed it
-// on the way was taken off whole. The failures it prevents: a catch-up that took out what the default branch had just
-// got, or an older text of it, passed as put back since an earlier commit of the train had it so; and so did half of a
-// member. `line` and `held` are TrainOwner's own, the newest commit first.
+// commit, or a later one of the train, has it as the default branch has it now, or with a text a member or the default
+// branch gave it earlier in the train, while the default branch did not change it in between; and either way only where
+// each member that changed it is there whole or taken off whole. The failures it prevents: a catch-up that took out what
+// the default branch had just got, or an older text of it, passed as put back since an earlier commit of the train had it
+// so; so did half of a member, taken off or brought back; and so did the train's own work, put back once and then made
+// again. `line` and `held` are TrainOwner's own, the newest commit first.
 class OwnWork {
-  #git; #base; #line; #held; #changed = new Map(); #parted = new Map();
+  #git; #base; #line; #held; #changed = new Map(); #parted = new Map(); #gave = new Map();
   constructor({ git, base, line, held }) { this.#git = git; this.#base = base; this.#line = line; this.#held = held; }
 
   putBack(at, file) {
-    const start = this.#line.at(-1).parents[0];
-    const earlier = [...this.#line.slice(at + 1).map(({ id }) => id), start];
     for (let later = at; later >= 0; later -= 1) {
-      const { id } = this.#line[later], now = this.#state(id, file);
-      const since = now === null ? earlier.length : earlier.findIndex(commit => this.#state(commit, file) === now && this.#sameMain(commit, id, file));
-      if (since >= 0 && this.#membersOff(id, this.#line.slice(later + 1, at + 1 + since), file)) return true;
+      const from = this.#giver(later, at + 1, file);
+      if (from >= 0 && this.#membersOff(this.#line[later].id, this.#line.slice(later + 1, from), file) && this.#membersOn(later, from, file)) return true;
     }
     return false;
+  }
+
+  // The place in the line, from `after` on, of the newest commit that has `file` as commit `at` has it, with a text no
+  // commit of the train's own made: past the line's end where that is the default branch's text now, and -1 for none.
+  #giver(at, after, file) {
+    const { id } = this.#line[at], now = this.#state(id, file), end = this.#line.length;
+    if (now === null) return end + 1;
+    for (let from = after; from <= end; from += 1) {
+      const commit = this.#line[from]?.id ?? this.#line.at(-1).parents[0];
+      if (this.#state(commit, file) === now && this.#sameMain(commit, id, file) && this.#given(from, file)) return from;
+    }
+    return -1;
+  }
+
+  // Whether the text `file` has at place `from` came with a member or the default branch: the last commit of the train's
+  // own that changed it, if any, only put back such a text.
+  #given(from, file) {
+    const own = this.#line.findIndex(({ files }, at) => at >= from && files.includes(file));
+    if (own < 0) return true;
+    const key = `${own} ${file}`;
+    if (!this.#gave.has(key)) this.#gave.set(key, this.#giver(own, own + 1, file) >= 0);
+    return this.#gave.get(key);
   }
 
   // The files a commit has otherwise than the default branch has them now: Map<path, its mode and blob>.
@@ -286,12 +306,23 @@ class OwnWork {
   }
 
   // Whether at `commit` nothing is left of each member that changed `file` among `between`.
-  #membersOff(commit, between, file) {
-    return between.filter(({ parents }) => parents.length === 2 && this.#held.has(parents[1])).every(({ id, parents: [before] }) => {
-      if (this.#state(id, file) === this.#state(before, file)) return true;
-      const its = [...new Set([...this.#changes(id).keys(), ...this.#changes(before).keys()])].filter(name => this.#state(id, name) !== this.#state(before, name));
-      return its.every(name => [null, this.#state(before, name)].includes(this.#state(commit, name)));
-    });
+  #membersOff(commit, between, file) { return between.every(merged => this.#brought(merged, file).every(name => this.#off(commit, merged, name))); }
+
+  // Whether at place `later` no commit of the train's own has taken off part of a member that gave `file` its text, from
+  // place `from` on.
+  #membersOn(later, from, file) {
+    const { id } = this.#line[later];
+    return this.#line.slice(from).every((merged, past) => this.#brought(merged, file).every(name => this.#state(id, name) === this.#state(merged.id, name) || !this.#off(id, merged, name)
+      || !this.#line.slice(later, from + past).some(({ files }) => files.includes(name))));
+  }
+
+  #off(commit, { parents: [before] }, name) { return [null, this.#state(before, name)].includes(this.#state(commit, name)); }
+
+  // Every file the merge of a member changed, where `file` is one of them; none for any other commit.
+  #brought({ id, parents }, file) {
+    const [before, member] = parents;
+    if (parents.length !== 2 || !this.#held.has(member) || this.#state(id, file) === this.#state(before, file)) return [];
+    return [...new Set([...this.#changes(id).keys(), ...this.#changes(before).keys()])].filter(name => this.#state(id, name) !== this.#state(before, name));
   }
 }
 

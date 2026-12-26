@@ -8,6 +8,8 @@
 // class the train tool, the lone landing check and find all ask (toolkit-landing-kinds.cjs), so many inputs fit one file.
 
 const assert = require('node:assert/strict');
+const fs = require('node:fs');
+const path = require('node:path');
 const test = require('node:test');
 
 const finder = require('../scripts/toolkit-merge-train-finder.cjs');
@@ -138,10 +140,76 @@ test('a landing turn is ended, or taken for none: what must still hold other mer
   assert.equal(kinds().turn([s]), null, 'a train that asks nobody has none, whatever is posted on it');
   assert.equal(kinds().turn([forged]), null, 'another account\'s comment holds nothing up');
   assert.equal(kinds({ failed }).turn([a]), null);
-  // One turn for one yes: asked again with the same words it gives no other, and other words give one.
-  const yes = kinds().grant({ pr: 60, head: a.head }, [[5, 'yes, land it']]);
-  const [, hash] = /\(yes ([0-9a-f]{12})\)/.exec(yes.comment);
-  const had = minutes => kinds({ edit: value => value.comments[60].push(turn(60, minutes, { yes: hash })) }).grant({ pr: 60, head: a.head }, [[5, 'yes, land it']]);
-  assert.deepEqual([had(-5).comment, had(-5).runs, had(-90).comment, had(-90).runs], [undefined, true, undefined, false]);
-  assert.match(kinds({ edit: value => value.comments[60].push(turn(60, -90, { yes: hash })) }).grant({ pr: 60, head: a.head }, [[5, 'yes, again']]).comment, /^Landing turn: train #60 until /);
+});
+
+test('a yes is taken for a new one: what must give no other turn, and what must', t => {
+  const { w, add, kinds } = open(t);
+  const a = add(60, w.heads[5], ['auth/roles.ts'], { branch: 'toolkit-train/a' });
+  const again = add(70, w.heads[5], ['auth/roles.ts'], { branch: 'toolkit-train/a-r2' });
+  const LINK = 'https://github.com/example/repo/pull/60#issuecomment-1';
+  // What land says of train `of` for answers `oks`, each of `had` ([answers, minutes ago, on which train]) having given a turn.
+  const grant = (oks, had = [], { of = 60, replaced = null } = {}) => {
+    const marks = answers => /\(yes ([0-9a-f ]+)\)/.exec(kinds().grant({ pr: 60, head: a.head }, answers).comment)[1].split(' ');
+    const posted = had.map(([answers, minutes, on = 60]) => [on, { body: turnComment({ pr: on, until: Date.now() + (TURN_MINUTES - minutes) * MINUTE, yes: marks(answers) }), user: { login: VIEWER, type: 'User' }, author_association: 'OWNER', created_at: new Date(Date.now() - minutes * MINUTE).toISOString() }]);
+    const said = kinds({ edit: value => { for (const [on, comment] of posted) value.comments[on].push(comment); } }).grant({ pr: of, head: of === 60 ? a.head : again.head }, oks, replaced);
+    return said.comment ? `a turn of ${Math.round((Date.parse(/until (\S+) /.exec(said.comment)[1]) - Date.now()) / MINUTE)} minutes` : said.runs ? 'runs' : 'over';
+  };
+  const rows = {
+    'the same yes, its turn running': [grant(['yes, land it'], [[['yes, land it'], 5]]), 'runs'],
+    'the same yes, its turn over': [grant(['yes, land it'], [[['yes, land it'], 90]]), 'over'],
+    'one member taken off, a yes for each': [grant(['yes to 3'], [[['yes to 3', 'yes to 5'], 90]]), 'over'],
+    'one member taken off, one yes for both': [grant([LINK], [[[LINK, LINK], 90]]), 'over'],
+    'the members in another order': [grant(['b', 'a'], [[['a', 'b'], 90]]), 'over'],
+    'the same words in other letters and spaces': [grant([' Yes,  land it '], [[['yes, land it'], 90]]), 'over'],
+    'the same link in other words': [grant([`the owner's OK: <${LINK}>.`], [[[LINK], 90]]), 'over'],
+    'two yeses had a turn each': [grant(['a', 'b'], [[['a'], 200], [['b'], 90]]), 'over'],
+    'the train rebuilt under another number': [grant([LINK], [[[LINK], 90]], { of: 70, replaced: 60 }), 'over'],
+    // Correct ones a wider rule could stop.
+    'the train rebuilt while its turn runs: what is left goes on there': [grant([LINK], [[[LINK], 20]], { of: 70, replaced: 60 }), 'a turn of 40 minutes'],
+    'the first yes': [grant(['yes, land it']), 'a turn of 60 minutes'],
+    'a new yes after that turn': [grant(['yes, again'], [[['yes, land it'], 90]]), 'a turn of 60 minutes'],
+    'a member with a yes of its own came aboard': [grant(['a', 'b'], [[['a'], 90]]), 'a turn of 60 minutes'],
+    'another comment of the owner on the same page': [grant([`${LINK}2`], [[[LINK], 90]]), 'a turn of 60 minutes'],
+  };
+  for (const [name, [said, expected]] of Object.entries(rows)) assert.equal(said, expected, name);
+  // A comment whose end is no time gives none, and stops nothing.
+  const broken = { body: turnComment({ pr: 60, until: 0, yes: 'c'.repeat(12) }).replace(/until \S+/, 'until 2030-99-99T99:99:99Z'), user: { login: VIEWER, type: 'User' }, author_association: 'OWNER', created_at: new Date().toISOString() };
+  assert.equal(kinds({ edit: value => value.comments[60].push(broken) }).turn([a]), null);
+});
+
+test('a train command reads the programme file from this folder: a read that fails is never no list', t => {
+  const { w, f, row } = open(t);
+  const PROGRAMME = '.github/toolkit-programme.json';
+  const facts = new finder.LiveFacts(w.live({ ready: [2, 3, 4, 5], comments: { 3: [{ body: turnComment({ pr: 3, until: Date.now() + 50 * MINUTE, yes: 'a'.repeat(12) }), user: { login: VIEWER, type: 'User' }, author_association: 'OWNER', created_at: new Date(Date.now() - MINUTE).toISOString() }] } }), 'example/repo');
+  const over = (main, cwd = f.repo) => LandingKinds.over(cwd, { facts, pulls: facts.pulls(), viewer: () => facts.viewer(), defaultBranch: 'main' }, main, { registryOptions: f.opts.registryOptions }, finder);
+  const main = f.git('rev-parse', 'main');
+  const inside = path.join(f.repo, 'inside');
+  fs.mkdirSync(inside);
+  // The same commit without the file, and one whose file git can name and not read, as a damaged copy leaves it.
+  f.git('switch', '--quiet', '--detach', main);
+  f.git('rm', '--quiet', PROGRAMME);
+  f.git('commit', '--quiet', '-m', 'no programme file');
+  const bare = f.git('rev-parse', 'HEAD');
+  f.git('switch', '--quiet', '--detach', main);
+  f.write(PROGRAMME, `${f.git('show', `main:${PROGRAMME}`)}\n\n`);
+  f.git('commit', '--quiet', '--all', '-m', 'the same list');
+  const damaged = f.git('rev-parse', 'HEAD'), blob = f.git('rev-parse', `HEAD:${PROGRAMME}`);
+  f.git('switch', '--quiet', 'main');
+  fs.rmSync(path.join(f.repo, '.git', 'objects', blob.slice(0, 2), blob.slice(2)), { force: true });
+  const rows = {
+    'the list': [over(main), true], 'the list, asked from a folder inside': [over(main, inside), true],
+    'its text cannot be read': [over(damaged), true], 'the same, asked from a folder inside': [over(damaged, inside), true],
+    'a commit this folder does not hold': [over(sha(99)), true], 'no commit at all': [over(''), true],
+    'control: the file is not there': [over(bare), false], 'control: the same, asked from a folder inside': [over(bare, inside), false],
+  };
+  for (const [name, [kinds, listed]] of Object.entries(rows)) assert.equal(kinds.listed, listed, name);
+  assert.equal(over(damaged).of(row(2)).asks, true, 'and with a list nobody can read everything asks');
+  for (const at of [main, damaged]) assert.match(over(at).joinProblem([row(5)], { ...row(3), branch: 'pr-3' }) || 'joined', /landing turn .*, so it takes no joiners/, 'nor does a train in its landing turn take a joiner');
+  // This folder's copy of the default branch, asked where GitHub does not answer: the same rule.
+  const copy = at => { f.git('update-ref', 'refs/remotes/origin/main', at); return new LandingKinds({ cwd: f.repo, facts, pulls: facts.pulls(), account: facts.viewer(), branch: 'main', registryOptions: f.opts.registryOptions, finder, main: () => ({ head: main }), failed: () => false, text: () => { throw new Error('GitHub did not answer'); } }); };
+  assert.deepEqual([copy(damaged).listed, copy(bare).listed], [true, false]);
+  // GitHub's own answer: a file that is not there, and a commit it does not know.
+  const asked = stderr => new finder.GitHubFacts('example/repo', { spawn: () => ({ status: 1, stdout: '', stderr }) });
+  assert.equal(asked('gh: Not Found (HTTP 404)').text(main, PROGRAMME), null);
+  assert.throws(() => asked(`gh: No commit found for the ref ${main} (HTTP 404)`).text(main, PROGRAMME), /could not read/);
 });

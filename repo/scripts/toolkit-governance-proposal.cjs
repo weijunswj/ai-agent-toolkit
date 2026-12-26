@@ -626,11 +626,31 @@ class GitHubProposalTransport {
     return this.#publishBindingChange(repository, mergedText, text, { prefix: `switches-${words.replace(/[^a-z0-9]+/g, '-')}`, title: `Set ${words} for this repository`,
       body: `This changes only ${changed} in \`${cache.BINDING_PATH}\`${retired ? `, and deletes ${retired}` : ''}. These are this repository's own switches, read the same way by every app and the Projects controller.\n\n${meaning}\n\nIt applies only after the owner merges it. After the merge, \`refresh governance\` reads it back on each computer.\n\n${require('./toolkit-governance-state.cjs').taskSwitchVersionLine()}` });
   }
+  // What GitHub merges here with no agent, read from GitHub now: `workflow`, the default branch's Dependabot auto-merge
+  // workflow (toolkit-governance-security.cjs workflowState, or `unread`), and `armed`, the numbers of the open pull
+  // requests with auto-merge on, whoever opened them. A read that fails throws, so nothing is prepared on half an answer.
+  selfMerges(repository) {
+    this.#auth();
+    const { WORKFLOW_REL, workflowState } = require('./toolkit-governance-security.cjs');
+    const branch = this.#api(`repos/${repository}`).default_branch;
+    if (!cache.parseSymref(`ref: refs/heads/${branch}\tHEAD`)) fail('PROPOSAL_BASE_INVALID');
+    const text = this.#held(repository, WORKFLOW_REL, encodeURIComponent(branch));
+    const armed = [];
+    for (let page = 1; ; page += 1) {
+      const pulls = this.#api(`repos/${repository}/pulls?state=open&sort=created&direction=asc&per_page=100&page=${page}`, undefined, null, 'map({number, armed: (.auto_merge != null)})');
+      if (!Array.isArray(pulls) || pulls.some(pull => !Number.isSafeInteger(pull?.number) || typeof pull.armed !== 'boolean')) fail('PROPOSAL_LIST_INCOMPLETE');
+      armed.push(...pulls.filter(pull => pull.armed).map(pull => pull.number));
+      if (pulls.length < 100) return { workflow: text === ownerFiles().UNREADABLE ? 'unread' : workflowState({ read: () => text }), armed };
+    }
+  }
   // One pull request that sets only this repository's always-ask list (toolkit-governance-ask-list.cjs); `words` are
-  // its entries', which the owner confirmed.
-  publishAskList(repository, mergedText, text, words) {
+  // its entries', which the owner confirmed. `dependabot` is whether GitHub merges Dependabot updates by itself here, and
+  // `armed` what it already merges so (selfMerges), which no list holds.
+  publishAskList(repository, mergedText, text, words, { dependabot = false, armed = [] } = {}) {
+    const past = [...(armed.length ? [`GitHub already merges ${armed.map(number => `#${number}`).join(', ')} by itself once the checks pass, and this list does not hold ${armed.length === 1 ? 'it' : 'them'}.`] : []),
+      ...(dependabot ? ['A Dependabot update that GitHub is set to merge by itself before this list lands is not held by it either; every later one that touches the list waits for the owner.'] : [])].join(' ');
     return this.#publishBindingChange(repository, mergedText, text, { prefix: 'always-ask', title: 'Set what always asks the owner here',
-      body: `This changes only \`task_prs.ask_owner\` in \`${cache.BINDING_PATH}\`: what always waits for the owner's OK here though task auto-merge is on.\n\n${words.map(entry => `- ${entry}`).join('\n')}\n\nOnce the owner merges it, a reviewed pull request that touches none of these, nor Toolkit's own always-ask paths, lands with no question at any tier, alone and in a merge train alike. One that changes this list always asks, judged by the list on the default branch. After the merge, \`refresh governance\` reads it back on each computer.\n\nUAT: NOT_REQUIRED (settings only; the merge check's own tests cover the list)` });
+      body: `This changes only \`task_prs.ask_owner\` in \`${cache.BINDING_PATH}\`: what always waits for the owner's OK here though task auto-merge is on.\n\n${words.map(entry => `- ${entry}`).join('\n')}\n\nOnce the owner merges it, a reviewed pull request that touches none of these, nor Toolkit's own always-ask paths, lands with no question at any tier, alone and in a merge train alike. One that changes this list always asks, judged by the list on the default branch.${past ? `\n\n${past}` : ''}\n\nAfter the merge, \`refresh governance\` reads it back on each computer.\n\nUAT: NOT_REQUIRED (settings only; the merge check's own tests cover the list)` });
   }
   #publishBindingChange(repository, mergedText, text, { prefix, title, body }) {
     const { branch, base, current } = this.#bindingBase(repository, mergedText);

@@ -19,10 +19,20 @@ const { AskList, LIST_FILE, OwnerAsk } = require('../../skills/github-program-re
 const { TURN_MINUTES, landingTurn, landingTurns, trainsOfKind, turnComment } = require('../../skills/github-program-reconciler/scripts/landing-route.cjs');
 
 const git = (cwd, ...args) => spawnSync('git', args, { cwd, encoding: 'utf8', windowsHide: true, maxBuffer: 64 * 1024 * 1024 });
+// The programme file's text at `ref` in this folder: null only where git reads that commit and it holds no such file, and
+// undefined for every read that failed, since one git run that did not start is no repository without a list.
+const programmeAt = (cwd, ref) => {
+  const shown = git(cwd, 'show', `${ref}:${LIST_FILE}`);
+  if (shown.status === 0) return shown.stdout;
+  const held = git(cwd, 'ls-tree', '--full-tree', '--name-only', `${ref}^{commit}`, '--', LIST_FILE);
+  return held.status === 0 && !held.stdout.trim() ? null : undefined;
+};
 const named = prs => prs.map(pr => `#${pr}`).join(', ');
 const verb = (prs, one, many) => (prs.length === 1 ? one : many);
 // A time as the owner and an agent both read it, to the minute.
 const clock = until => `${new Date(until).toISOString().slice(0, 16).replace('T', ' ')} UTC`;
+// What tells one answer of the owner from another: the link a recorded OK gives, else its words.
+const answerMark = ok => createHash('sha256').update(/https?:\/\/[^\s<>()[\]"'`]+/.exec(ok)?.[0].replace(/[.,;:!?]+$/, '') ?? ok.trim().replace(/\s+/g, ' ').toLowerCase()).digest('hex').slice(0, 12);
 // Why everything else waits for a train in its landing turn, as part of a sentence.
 const inTurn = ({ pr, until }) => `train #${pr} has its landing turn (the owner said yes and the default branch moved, so it catches up and asks once more), until it lands, a required check of it fails or ${clock(until)}`;
 
@@ -52,9 +62,8 @@ class LandingKinds {
   // For a train command, over the open pull requests it read (toolkit-merge-train-finder.cjs openForBoarding), with the
   // default branch's commit `main` as this folder has it, the one it builds and lands on.
   static over(cwd, open, main, options, finder) {
-    const text = ref => { const run = git(cwd, 'show', `${ref}:${LIST_FILE}`); return run.status === 0 ? run.stdout : null; };
     return new LandingKinds({ cwd, facts: open.facts, pulls: open.pulls, account: open.viewer(), branch: open.defaultBranch, registryOptions: options.registryOptions, finder,
-      main: () => ({ head: main }), text, failed: head => finder.listedFailed(cwd, open.facts, head, options.registryOptions) });
+      main: () => ({ head: main }), text: ref => programmeAt(cwd, ref), failed: head => finder.listedFailed(cwd, open.facts, head, options.registryOptions) });
   }
 
   // Whether an always-ask list applies here, one that does not read included.
@@ -136,14 +145,18 @@ class LandingKinds {
   }
 
   // The turn an owner's yes gives open train `train` ({ pr, head }) once the default branch moved, as { comment, yes }: the
-  // comment to post on it. `oks` are the [pull request, its recorded OK] pairs of the members that ask. A yes that had its
-  // turn gives no other: { until } says when that one ends or ended.
-  grant(train, oks) {
-    const yes = createHash('sha256').update(JSON.stringify([...oks].sort(([a], [b]) => a - b))).digest('hex').slice(0, 12);
-    const had = landingTurns(this.#facts.comments(train.pr), this.#account, train.pr).get(yes);
+  // comment to post on it. `oks` are the recorded OKs of the members that ask. Each answer of the owner gives one turn,
+  // whichever members it stands on: where every one had its turn, here or on `replaced`, the train this one was rebuilt
+  // from, there is no other, and { until } says when the last ends or ended. One still running there goes on here.
+  grant(train, oks, replaced = null) {
+    const yes = [...new Set(oks.map(answerMark))].sort();
+    const [here, there] = [train.pr, replaced].map(pr => (pr ? landingTurns(this.#facts.comments(pr), this.#account, pr) : new Map()));
+    const turns = yes.map(mark => here.get(mark) ?? there.get(mark));
     const now = Date.now();
-    if (had) return { until: had.until, runs: had.until > now && !this.#failed(train.head) };
-    return { comment: turnComment({ pr: train.pr, until: now + TURN_MINUTES * 60000, yes }) };
+    if (!turns.every(Boolean)) return { comment: turnComment({ pr: train.pr, until: now + TURN_MINUTES * 60000, yes }) };
+    const until = Math.max(...turns.map(turn => turn.until));
+    const runs = until > now && !this.#failed(train.head);
+    return runs && !yes.some(mark => here.get(mark)?.until === until) ? { comment: turnComment({ pr: train.pr, until, yes }) } : { until, runs };
   }
 
   // The words of each entry that covers no file on the default branch, or null where this folder cannot say.
@@ -163,9 +176,7 @@ class LandingKinds {
     if (governance.taskAutoMerge(governance.findGitRoot(this.#cwd), this.#registryOptions).auto_merge !== 'after-gates') return { list: AskList.none() };
     const base = this.#main().head;
     try { return { list: AskList.read(this.#text(base || this.#branch)), base }; } catch {
-      const ref = `refs/remotes/origin/${this.#branch}`;
-      const copy = git(this.#cwd, 'show', `${ref}:${LIST_FILE}`);
-      const here = AskList.read(copy.status === 0 ? copy.stdout : git(this.#cwd, 'cat-file', '-e', `${ref}^{commit}`).status === 0 ? null : undefined);
+      const here = AskList.read(programmeAt(this.#cwd, `refs/remotes/origin/${this.#branch}`));
       return { list: here.rule === 'none' ? here : AskList.unread('GitHub did not answer the read of it'), base };
     }
   }

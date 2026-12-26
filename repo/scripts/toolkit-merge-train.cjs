@@ -1467,7 +1467,7 @@ function land(cwd, manifest, options) {
   // A carried pull request is checked as a member is: GitHub marks it
   // merged with the train.
   const words = new ClosingWords(manifest.repository, landing(manifest));
-  const owner = new LandingOwner({ cwd, members: landing(manifest), body: () => body(manifest), main: checked.main, options });
+  const owner = new LandingOwner({ cwd, members: landing(manifest), replaced: manifest.replaces?.pr, body: () => body(manifest), main: checked.main, options });
   for (const member of landing(manifest)) {
     const facts = livePr(manifest.repository, member.pr, options.live);
     if (facts.state !== 'OPEN') problems.push(`#${member.pr} is ${facts.state}`);

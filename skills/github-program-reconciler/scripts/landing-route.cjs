@@ -192,19 +192,19 @@ function landingPlans({ asking = null, turn = null, ready = [], trains = [], lon
 
 // The landing turn of open train `train`: { until: its end in milliseconds, yes }, or null when none runs at `now`. It is
 // recorded as a comment on the train pull request (turnComment), which the train tool's land words, and it approves
-// nothing. Only `account`'s own comments count (own-account.cjs), so nobody else can hold landings up. A yes gives one
-// turn: its first comment decides, which ends at the time it names and never later than TURN_MINUTES after GitHub
-// says it was posted. The caller ends it at the landing (the train is open no more) and at a failed check.
+// nothing. Only `account`'s own comments count (own-account.cjs), so nobody else can hold landings up. A comment names
+// each answer of the owner it is for, and an answer gives one turn: its first comment decides, which ends at the time it
+// names and never later than TURN_MINUTES after GitHub says it was posted. The caller ends it at the landing (the train is open no more) and at a failed check.
 const TURN_MINUTES = 60;
-const TURN = /^Landing turn: train #([1-9]\d{0,8}) until (\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d(?:\.\d{3})?Z) \(yes ([0-9a-f]{12})\)/;
-const turnComment = ({ pr, until, yes }) => `Landing turn: train #${pr} until ${new Date(until).toISOString()} (yes ${yes}): the owner said yes and the default branch moved, so other merges wait while this train catches up. It ends when the train lands, when a required check of it fails, or then. It approves nothing.`;
+const TURN = /^Landing turn: train #([1-9]\d{0,8}) until (\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d(?:\.\d{3})?Z) \(yes ([0-9a-f]{12}(?: [0-9a-f]{12})*)\)/;
+const turnComment = ({ pr, until, yes }) => `Landing turn: train #${pr} until ${new Date(until).toISOString()} (yes ${[yes].flat().join(' ')}): the owner said yes and the default branch moved, so other merges wait while this train catches up. It ends when the train lands, when a required check of it fails, or then. It approves nothing.`;
 function landingTurns(comments, account, train) {
   const turns = new Map();
   for (const comment of account.ownComments(comments)) {
     const [, pr, stated, yes] = TURN.exec(String(comment.body || '').split(/\r?\n/)[0].trim()) || [];
     const at = Date.parse(comment.created_at || comment.createdAt);
-    if (Number(pr) !== train || !Number.isFinite(at) || (turns.has(yes) && turns.get(yes).at <= at)) continue;
-    turns.set(yes, { at, until: Math.min(Date.parse(stated), at + TURN_MINUTES * 60000) });
+    if (Number(pr) !== train || !Number.isFinite(at)) continue;
+    for (const mark of yes.split(' ')) if (!(turns.get(mark)?.at <= at)) turns.set(mark, { at, until: Math.min(Date.parse(stated) || at, at + TURN_MINUTES * 60000) });
   }
   return turns;
 }

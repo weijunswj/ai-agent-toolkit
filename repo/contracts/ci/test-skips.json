@@ -1444,6 +1444,14 @@
       "reason": "Linux-only behaviour (needs bash, jq and base64 (not on Windows)); the test runs on the Linux leg"
     },
     {
+      "file": "repo/tests/toolkit-governance-security.test.cjs",
+      "test": "SE-12c (ASKED): an update that changes a file on the always-ask list never auto-merges",
+      "systems": [
+        "windows"
+      ],
+      "reason": "Linux-only behaviour (needs bash, jq and base64 (not on Windows)); the test runs on the Linux leg"
+    },
+    {
       "file": "repo/tests/toolkit-leftover-files.test.cjs",
       "test": "a symbolic link is never followed",
       "systems": [

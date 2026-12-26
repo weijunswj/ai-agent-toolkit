@@ -309,7 +309,7 @@ class GitHubFacts {
     const result = this.#spawn('gh', ['api', '-H', 'Accept: application/vnd.github.raw+json', `repos/${this.repository}/contents/${file.split('/').map(encodeURIComponent).join('/')}?ref=${ref}`], { encoding: 'utf8', windowsHide: true, maxBuffer: 64 * 1024 * 1024 });
     if (result.error) throw new Error(`could not read ${file} at ${ref}: ${result.error.message}`);
     if (result.status !== 0) {
-      if (/HTTP 404/.test(result.stderr || '')) return null;
+      if (/HTTP 404/.test(result.stderr || '') && !/No commit found/i.test(result.stderr)) return null;
       throw new Error(`could not read ${file} at ${ref}: ${(result.stderr || '').trim()}`);
     }
     return result.stdout;
