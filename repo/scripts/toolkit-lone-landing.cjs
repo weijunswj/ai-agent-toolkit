@@ -13,6 +13,9 @@
 // It acts only where governance is on here with merge trains on, and only on pull requests that could
 // board: a merge train, one that already carries its own bump, a dependency update, another account's and
 // a LIGHT change with no review land by their own routes as before.
+// Where the repository has an always-ask list, only landings of the same kind count: work that asks the owner never
+// holds back work that asks nobody (landing-route.cjs landingPlans). The one exception is a train's landing turn, in
+// which every other merge waits, a train's too.
 // It changes nothing on GitHub. A read that fails or comes late refuses, with the reason and a retry,
 // and never reads as "not ready" (LandingSurvey.unread). One call reads what judging every open pull request
 // takes (toolkit-landing-reads.cjs), the answers about exact commits are kept for a retry, and in the merge
@@ -25,6 +28,7 @@ const { mergeTrainMembers } = require('../../skills/github-program-reconciler/sc
 const { resolveExecutable } = require('../../skills/github-program-reconciler/scripts/resolve-executable.cjs');
 const { TRAIN_CAP } = require('../../skills/github-program-reconciler/scripts/landing-route.cjs');
 
+const { inTurn } = require('./toolkit-landing-kinds.cjs');
 const { QUESTIONS_MINUTES } = require('./toolkit-landing-reads.cjs');
 
 const OUT_OF_TIME = 'Toolkit ran out of its own time for reading GitHub';
@@ -43,14 +47,16 @@ class LoneLanding {
   #cwd;
   #registryOptions;
   #readFacts;
+  #deadline;
   #facts = null;
   #survey = null;
 
   // `facts` (tests, or the merge hold's bounded reader) is a function from the repository's name to the
-  // finder's GitHub facts; without it they are read through gh.
-  constructor({ cwd, registryOptions = {}, facts = null }) {
+  // finder's GitHub facts; without it they are read through gh. `deadline` is a hook call's end (performance.now()).
+  constructor({ cwd, registryOptions = {}, facts = null, deadline }) {
     this.#cwd = cwd;
     this.#registryOptions = registryOptions;
+    this.#deadline = deadline;
     this.#readFacts = facts || (repository => new (this.#finder().GitHubFacts)(repository, { batch: true, keepIn: this.#registryOptions }));
   }
 
@@ -65,10 +71,19 @@ class LoneLanding {
 
   #open(repository) { return (this.#facts ??= this.#readFacts(repository)).pulls(); }
 
-  #landing() { return (this.#survey ??= new (this.#finder().LandingSurvey)(this.#cwd, { facts: this.#facts, maxMembers: TRAIN_CAP, registryOptions: this.#registryOptions })); }
+  #landing() { return (this.#survey ??= new (this.#finder().LandingSurvey)(this.#cwd, { facts: this.#facts, maxMembers: TRAIN_CAP, registryOptions: this.#registryOptions, deadline: this.#deadline })); }
 
   // The find step for `number` alone: a plain find would also board a ready pull request held back on purpose.
   #find(number) { return new (require('./toolkit-landing-commands.cjs').LandingCommands)().train('find', `--pr ${number}`); }
+
+  // Why a merge of `number` waits for another train's landing turn, or null. It is read only where the merged binding
+  // holds an always-ask list and another train is open, so no other merge pays for it.
+  #turn(repository, number) {
+    const { auto_merge: auto, ask_owner: list } = governance.mergedBinding(this.#cwd, this.#registryOptions).task_prs || {};
+    if (auto !== 'after-gates' || list === undefined || !this.#finder().openTrains(this.#open(repository), repository).some(train => train.pr !== number)) return null;
+    const turn = this.#landing().kinds.turn(this.#landing().trains);
+    return turn && turn.pr !== number ? `${inTurn(turn)}, so #${number} waits. Retry it after that.` : null;
+  }
 
   // Why the check could not be made and what to do about it, from `error`: a read stopped at its time limit is
   // this computer's, so it names no GitHub fault and no sign-in check. A read about another open pull request
@@ -105,16 +120,25 @@ class LoneLanding {
     const survey = this.#landing();
     const ejected = survey.ejection(this.#facts.pulls().find(pull => pull.number === number));
     if (ejected) return `#${number} does not land alone while that train is open: ${ejected}.`;
-    let plan = survey.route([number]);
-    const other = plan.route === 'LAND_ALONE' ? survey.otherReady(number) : null;
-    if (other) plan = survey.route([number, other].sort((a, b) => a - b));
+    const routed = byKind => {
+      const at = ready => (byKind ? survey.plans(ready) : [survey.route(ready)])[0];
+      const plan = at([number]);
+      const other = plan.route === 'LAND_ALONE' ? survey.otherReady(number, byKind ? plan.asks : null) : null;
+      return { plan: other ? at([number, other].sort((a, b) => a - b)) : plan, other };
+    };
+    let { plan, other } = routed(false);
     if (plan.route === 'LAND_ALONE') return null;
+    // Which kind each is matters only where something is in the way.
+    if (survey.kinds.listed) ({ plan, other } = routed(true));
+    if (plan.route === 'LAND_ALONE') return null;
+    if (plan.turn && plan.route === 'WAIT_FOR') return `${inTurn(plan.turn)}, so #${number} waits for it (WAIT_FOR).`;
     // Another account's train is waited for whatever its checks say (landing-route.cjs theirLandings).
     if (plan.route === 'WAIT_FOR') return `#${plan.wait_for} is landing now, so #${number} waits for it (WAIT_FOR). Once #${plan.wait_for} lands or closes${survey.foreign.has(plan.wait_for) ? '' : ', or its checks finish'}, run ${this.#find(number)}, alone, and follow its next step.`;
     const why = plan.tip ? `train #${plan.tip.pr} is open` : other ? `#${other} is ready too` : 'main\'s required checks are still running after a merge';
     const step = other ? `Run ${new (require('./toolkit-landing-commands.cjs').LandingCommands)().train('find')}, alone, and follow its next step. If #${other} is being held back, run ${this.#find(number)} instead: it writes a train of only the pull requests it names.`
       : `Run ${this.#find(number)}, alone, and follow its next step. It boards only the pull requests it names, so for each other ready one that lands now add its number (--pr ${number},<n>).`;
-    return `${why}, so #${number} lands with a merge train, not alone (${plan.route}). ${step}`;
+    const asks = plan.asks ? ` It asks the owner: ${survey.kinds.of({ pr: number, head: this.#facts.pulls().find(pull => pull.number === number).head.sha }).reasons.join('; ')}.` : '';
+    return `${why}, so #${number} lands with a merge train, not alone (${plan.route}).${asks} ${step}`;
   }
 
   // The merge step: the refusal for merging pull request `number` of `repository` by itself, or null. One
@@ -124,6 +148,8 @@ class LoneLanding {
     if (!here || String(repository).toLowerCase() !== here.toLowerCase()) return null;
     try {
       const pull = this.#open(here).find(entry => entry.number === number);
+      const turn = this.#turn(here, number);
+      if (turn) return `${turn} An approval does not change this, and none is used up. If the owner wants #${number} in now, they merge it with GitHub's own Merge button.`;
       if (!pull || mergeTrainMembers(pull.body)) return null;
       const aboard = this.#aboard(number);
       if (aboard) return `${aboard} An approval does not change this, and none is used up.`;
@@ -189,7 +215,7 @@ class LoneLanding {
 function hookCheck(merge, { cwd, registryOptions = {}, environment = process.env, deadline }) {
   const facts = repository => new (require('./toolkit-merge-train-finder.cjs').GitHubFacts)(repository, { batch: true, keepIn: registryOptions, landing: { pr: merge.pr, head: String(merge.sha || '').toLowerCase() },
     spawn: boundedGh({ ghPath: resolveExecutable('gh', { cwd, environment }), timeLeft: () => deadline - globalThis.performance.now() }) });
-  return new LoneLanding({ cwd, registryOptions, facts }).merge(merge.repository, merge.pr);
+  return new LoneLanding({ cwd, registryOptions, facts, deadline }).merge(merge.repository, merge.pr);
 }
 
 module.exports = Object.freeze({ LoneLanding, boundedGh, hookCheck });

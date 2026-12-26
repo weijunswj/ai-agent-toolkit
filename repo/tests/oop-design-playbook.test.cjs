@@ -59,7 +59,12 @@ test('it holds the full design policy', () => {
     'Never refactor generated or third-party code as canonical source; keep its licences and provenance.',
   ]) assert.ok(policy.includes(rule), `design policy keeps: ${rule}`);
   for (const rule of [
-    // The owner's OOP-by-default rules.
+    // The owner's OOP x DRY rules.
+    /^OOP x DRY by default\.$/m,
+    /\*\*Shared part first:\*\*[^\n]*build on it/,
+    /\*\*Plug in, never inherit:\*\*/,
+    /\*\*No second copy:\*\*[^\n]*written once as a named constant/,
+    /\*\*The same rule, not a lookalike:\*\*/,
     /domain objects that own their state and rules/,
     /an interface for each kind of plug-in the code supports \(in Toolkit: host, store, GitHub transport and model route\)/,
     /constructor/,
@@ -72,14 +77,27 @@ test('it holds the full design policy', () => {
   ]) assert.match(policy, rule);
 });
 
+// Red when a check stops asking for the shared part, or the example names a part the code no longer has.
+test('planning, building and review each ask for the shared part, and the worked example is real', () => {
+  const checks = section(read(PLAYBOOK), 'Checks');
+  for (const step of ['Planning', 'Building', 'Review']) assert.match(checks, new RegExp(`^- \\*\\*${step}:\\*\\* [^\\n]*the shared part`, 'm'), step);
+  const example = section(read(PLAYBOOK), 'Worked example');
+  const { GrowthCheck } = require('../scripts/toolkit-census.cjs');
+  const { CONFIRMS } = require('../../skills/github-program-reconciler/scripts/review-cap.cjs');
+  for (const name of [GrowthCheck.name, ...Object.values(CONFIRMS), `${JSON.parse(read('repo/contracts/census-ratchets.json')).growth.max_added_lines} lines`]) assert.ok(example.includes(name), name);
+});
+
 test('the global principle line and the gate rules point to it, and only the playbook holds the policy', () => {
   // One home for the policy (INT-TK421-1633): the global rules carry one principle line, the gate rules
   // one pointer that keeps the review duty, and the playbook says both point to it.
   const principles = section(read('repo/contracts/agent-rules/global-rules.md'), 'Development Principles');
-  const oop = principles.split('\n').filter(line => line.startsWith('- **OOP by default:**'));
-  assert.equal(oop.length, 1, 'one "OOP by default" principle line');
+  const oop = principles.split('\n').filter(line => line.startsWith('- **OOP x DRY by default:**'));
+  assert.equal(oop.length, 1, 'one "OOP x DRY by default" principle line');
   assert.match(oop[0], /owner objects behind interfaces, with dependencies passed in/);
-  assert.match(oop[0], /plug-ins \(hosts, stores, transports\) are adapters, never branches in shared code/);
+  assert.match(oop[0], /plug-ins are adapters, never branches in shared code/);
+  // The rest of the rule: the shared part first, joined and never inherited, with no copy of code or of a value.
+  for (const part of [/find the shared part first and build on it: plug in, never inherit;/, /no second copy of code or a value \(a fixed one is a named constant\);/, /share the same rule, not lookalikes\./]) assert.match(oop[0], part);
+  assert.doesNotMatch(principles, /\*\*OOP by default/);
   assert.match(oop[0], /\(OOP design playbook\)\.$/);
   const gate = read('repo/contracts/agent-rules/gate-rules.md');
   const pointer = gate.split('\n').filter(line => line.startsWith('- **Design policy:**'));
@@ -89,7 +107,7 @@ test('the global principle line and the gate rules point to it, and only the pla
   for (const copy of ['cohesive owner object', 'classes that only forward', 'Refactors keep public behaviour', 'canonical source']) {
     assert.ok(!gate.includes(copy), `the gate rules no longer repeat the policy: ${copy}`);
   }
-  assert.match(read(PLAYBOOK), /^# OOP Design\n\n[^\n]*The global rules' OOP principle and the gate rules' design policy point here\.\n/);
+  assert.match(read(PLAYBOOK), /^# OOP Design\n\n[^\n]*The global rules' OOP x DRY principle and the gate rules' design policy point here\.\n/);
 });
 
 test('both playbook indexes route every code change to it', () => {
