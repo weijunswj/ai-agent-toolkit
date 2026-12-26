@@ -303,6 +303,8 @@ class GitHubFacts {
       return newest ? reviewCap.tasksToRead({ comments, verdict: verdictFor(comments, newest.head), body: pull.body, repository: this.repository }) : [];
     });
   }
+  // A file's text on the default branch, or null when it is not there, read once a run.
+  mainText(file) { return this.#once(`main:${file}`, () => this.text(this.defaultBranch(), file)); }
   // A file's text at a commit, or null when it is not there.
   text(ref, file) {
     const result = this.#spawn('gh', ['api', '-H', 'Accept: application/vnd.github.raw+json', `repos/${this.repository}/contents/${file.split('/').map(encodeURIComponent).join('/')}?ref=${ref}`], { encoding: 'utf8', windowsHide: true, maxBuffer: 64 * 1024 * 1024 });
@@ -355,6 +357,7 @@ class LiveFacts {
   files(number) { return (this.facts.files || {})[String(number)] || []; }
   mergeBase(base, head) { return (this.facts.merge_bases || {})[`${base}...${head}`] || base; }
   text(ref, file) { const value = (this.facts.contents || {})[`${ref}:${file}`]; return typeof value === 'string' ? value : null; }
+  mainText(file) { return this.text(this.defaultBranch(), file); }
   issueBody(number) { return reviewCap.taskPageText((this.facts.issues || {})[String(number)]); }
   carries(from, to) { return this.#reader()(from, to); }
   resolution(from, to) { return this.#reader().resolution(from, to); }
@@ -549,7 +552,7 @@ function rowsOf(body, links, repository) {
 // count lines or findings block does not read, or a named task page that could not be read. Task pages are
 // read only for a verdict whose findings land as rows.
 function capProblem(pull, facts, comments, verdict, head) {
-  const review = reviewCap.landingReview({ comments, verdict, number: pull.number, body: String(pull.body || ''), repository: facts.repository, issueBody: number => facts.issueBody(number) });
+  const review = reviewCap.landingReview({ comments, verdict, number: pull.number, body: String(pull.body || ''), repository: facts.repository, issueBody: number => facts.issueBody(number), limited: () => reviewCap.setsLimit(file => facts.mainText(file)) });
   return review.state === 'ready' ? null : reviewCap.skipText(review, { number: pull.number, head, verdict: verdict.verdict });
 }
 

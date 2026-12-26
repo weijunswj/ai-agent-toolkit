@@ -36,6 +36,7 @@ const { isDeepStrictEqual } = require('node:util');
 const { spawnSync } = require('node:child_process');
 const route = require('./toolkit-gate-route.cjs');
 const prBody = require('./toolkit-pr-body.cjs');
+const { descriptionGrowth } = require('./toolkit-census.cjs');
 const { githubSlug } = require('./toolkit-permissions.cjs');
 const { cloudSession } = require('./toolkit-governance-binding.cjs');
 const RECONCILER = path.join(__dirname, '..', '..', 'skills', 'github-program-reconciler', 'scripts');
@@ -63,10 +64,13 @@ Accepted: <id> kind=rare-untested family=<family> file=<path> not=guard,data,sec
 
 <the comment's text, up to the next heading>
 `;
-const FORM_HELP = `Put this section in the report, save the report, then run the command. Write ${cap.FINDING_FORMAT}. A rare-untested Low is a row only with proof: ${cap.PROOF_FORMAT}. Without it, write ${cap.ACCEPTED_FORMAT}: it stays here, needs no row and holds nothing. Look first with \`toolkit-lookup.cjs --accepted <file or family>\`: leave out one already accepted, unless you saw it happen. A PASS confirms each of the description's two bullets once you checked it: \`Built on: confirmed\`, \`Over the size limit: confirmed\`. Optional fields: \`Review class: merge-resolution from=<PASS head>\` and \`Carry: body-only uat=<state>\`. The stamp, the counts and the report link are written for you.\n\n${FORM}`;
+const FORM_HELP = `Put this section in the report, save the report, then run the command. Write ${cap.FINDING_FORMAT}. A rare-untested Low is a row only with proof: ${cap.PROOF_FORMAT}. Without it, write ${cap.ACCEPTED_FORMAT}: it stays here, needs no row and holds nothing. Look first with \`toolkit-lookup.cjs --accepted <file or family>\`: leave out one already accepted, unless you saw it happen. Where the repository limits what one pull request may add, a PASS confirms each of the description's two bullets once you checked it: \`Built on: confirmed\`, \`Over the size limit: confirmed\`. Optional fields: \`Review class: merge-resolution from=<PASS head>\` and \`Carry: body-only uat=<state>\`. The stamp, the counts and the report link are written for you.\n\n${FORM}`;
 const FIELD = /^(Verdict|Rows|Lows|Mediums|Finding|Proof|Accepted Lows|Accepted|Review class|Carry|Built on|Over the size limit)\b/;
 // A field written below the fields, where no reader would count it.
-const STRAY = /^(?:\s*(?:Verdict|Toolkit-G2|Rows(?: #\d+)?|Lows|Mediums|Accepted Lows|Review class|Carry|Built on|Over the size limit)|[\s>*_`-]*Finding|[^A-Za-z]*(?:Finding|Accepted|Proof)(?=:[\s*_`]*[LM]\d)):/i;
+const STRAY = /^(?:\s*(?:Verdict|Toolkit-G2|Rows(?: #\d+)?|Lows|Mediums|Accepted Lows|Review class|Carry)|[\s>*_`-]*Finding|[^A-Za-z]*(?:Finding|Accepted|Proof)(?=:[\s*_`]*[LM]\d)):/i;
+// The two that confirm a bullet, which are fields only where the repository limits what one pull request may add.
+const CONFIRM = /^(?:Built on|Over the size limit)\b/;
+const CONFIRM_STRAY = /^\s*(?:Built on|Over the size limit):/i;
 // Characters a double-quoted path cannot hold in every shell.
 const UNSAFE_PATH = /[\p{Quotation_Mark}\p{C}`$\\]/u;
 const clip = line => `"${line.slice(0, 80)}"`;
@@ -92,11 +96,12 @@ class VerdictPost {
   }
 
   // `asked` are the always-ask words the reviewer and the pull request's description give. Words a header cannot hold
-  // are written as a line that names no entry, which asks too. `said` is what its two bullets say (review-cap.cjs bodyClaims).
-  build(report, { asked = [], said = { built: null, over: null } } = {}) {
+  // are written as a line that names no entry, which asks too. `limited` is whether the repository sets a size limit (null:
+  // not known here) and `said` what its two bullets say there (review-cap.cjs setsLimit, bodyClaims).
+  build(report, { asked = [], limited = null, said = { built: null, over: null } } = {}) {
     const marks = [...new Set(asked.map(words => askLine(wordsProblem(words) ? 'an entry the description names' : words)))];
     const { fields, below } = VerdictPost.section(report);
-    const problems = fields.filter(line => !FIELD.test(line)).map(line => `${clip(line)} is not a field`);
+    const problems = fields.filter(line => !FIELD.test(line) || (limited === false && CONFIRM.test(line))).map(line => `${clip(line)} is not a field`);
     const by = name => fields.filter(line => FIELD.exec(line)?.[1] === name);
     const one = name => { const found = by(name); if (found.length > 1) problems.push(`the section has ${found.length} "${name}" lines`); return found[0] ?? null; };
     const first = (one('Verdict') || '').replace(/^Verdict: /, 'Toolkit-G2: ');
@@ -144,11 +149,14 @@ class VerdictPost {
     if (review && !/^[0-9a-f]{40}$/.test(from)) problems.push(`${clip(review)} does not read as \`Review class: merge-resolution from=<full PASS head>\``);
     const carry = one('Carry');
     if (carry && !g2.CARRY.test(carry)) problems.push(`${clip(carry)} does not read as \`Carry: body-only uat=<state>\``);
-    const confirms = Object.values(cap.CONFIRMS).map(one).filter(Boolean);
+    const confirms = limited === false ? [] : Object.values(cap.CONFIRMS).map(one).filter(Boolean);
     for (const line of confirms) if (!Object.values(cap.CONFIRMS).map(cap.confirmLine).includes(line.trimEnd())) problems.push(`${clip(line)} does not read: a bullet that holds is confirmed as \`${cap.confirmLine('<Built on or Over the size limit>')}\`, and one that does not is a finding`);
-    if (first.startsWith('Toolkit-G2: PASS')) for (const line of cap.unconfirmed(confirms, said)) problems.push(`the pull request's description holds a bullet a PASS confirms: check that it is true, then add \`${line}\` (one that is not is a finding, and no PASS)`);
+    // A FAIL whose Carry line says only the description failed lands once that is fixed, so it owes the line the landing asks.
+    const passes = first.startsWith('Toolkit-G2: PASS');
+    const owes = passes ? cap.unconfirmed(confirms, said) : carry ? cap.unconfirmed(confirms, { ...said, built: null }) : [];
+    for (const line of owes) problems.push(`the pull request's description holds a bullet ${passes ? 'a PASS' : 'a FAIL with a Carry line, which can land,'} confirms: check that it is true, then add \`${line}\` (one that is not is a finding, and no ${passes ? 'PASS' : 'Carry line'})`);
     for (const { text, top } of below) {
-      if (top && STRAY.test(text)) problems.push(`${clip(text)} stands below the fields' first blank line, where it would not count: move it up, or reword it`);
+      if (top && (STRAY.test(text) || (limited && CONFIRM_STRAY.test(text)))) problems.push(`${clip(text)} stands below the fields' first blank line, where it would not count: move it up, or reword it`);
       else if (g2.resolutionFrom([text]) !== null) problems.push(`${clip(text)} names a merge-resolution review or a \`from=<commit>\` in the text, which makes the verdict unusable at landing: reword it`);
     }
     if (problems.length) throw new Refused(`the report's \`${SECTION}\` section does not hold:\n${problems.map(problem => `- ${problem}`).join('\n')}`);
@@ -238,19 +246,41 @@ class PullRequestHead {
 
   constructor({ run = spawnSync, environment = process.env, cwd = process.cwd() } = {}) { this.#run = run; this.#environment = environment; this.#cwd = cwd; }
 
-  // { note, asked, claims }.
-  read(repository, number, head) {
-    let now = null, why, asked = [], claims;
+  #get(endpoint) {
+    const { GitHubTransport } = require(path.join(RECONCILER, 'programme-state.cjs'));
+    return new GitHubTransport({ ghPath: resolveExecutable('gh', { environment: this.#environment, cwd: this.#cwd }), timeoutMs: HEAD_LIMIT_MS, run: this.#run, env: this.#environment }).request('GET', endpoint);
+  }
+
+  // Whether the repository sets a size limit on its default branch (review-cap.cjs setsLimit).
+  #limited(repository) {
+    return cap.setsLimit(file => {
+      const { status, json } = this.#get(`repos/${repository}/contents/${file}`);
+      if (status !== 200 && status !== 404) throw new Error(`GitHub answered ${status}`);
+      return status === 404 ? null : Buffer.from(String(json?.content ?? ''), 'base64').toString('utf8');
+    });
+  }
+
+  // Where the open pull request stands on GitHub, as { head, base }, or null when that was not read.
+  at(repository, number) {
     try {
-      const { GitHubTransport } = require(path.join(RECONCILER, 'programme-state.cjs'));
-      const gh = new GitHubTransport({ ghPath: resolveExecutable('gh', { environment: this.#environment, cwd: this.#cwd }), timeoutMs: HEAD_LIMIT_MS, run: this.#run, env: this.#environment });
-      const answer = gh.request('GET', `repos/${repository}/pulls/${number}`);
+      const { status, json } = this.#get(`repos/${repository}/pulls/${number}`);
+      return status === 200 && json?.head?.sha && json.base?.ref ? { head: json.head.sha, base: json.base.ref } : null;
+    } catch { return null; }
+  }
+
+  // { note, asked, limited, claims }, the claims only where a size limit asks for them.
+  read(repository, number, head) {
+    let now = null, why, asked = [], claims, limited = null;
+    try {
+      const answer = this.#get(`repos/${repository}/pulls/${number}`);
       now = answer.status === 200 ? answer.json?.head?.sha : null;
-      if (now) [asked, claims] = [askedWords(answer.json.body), cap.bodyClaims(answer.json.body)];
+      if (now) [asked, claims, limited] = [askedWords(answer.json.body), cap.bodyClaims(answer.json.body), this.#limited(repository)];
       why = `GitHub answered ${answer.status}`;
     } catch (error) { why = error.details?.timed_out ? 'the read ran out of time' : error.message; }
-    if (!now) return { asked, note: `Note: the pull request's head was not read (${why}), so check yourself that it is still ${head}, give any "Always ask:" line of its description with --always-ask, and confirm its "${Object.values(cap.CONFIRMS).join('" and "')}" bullets.` };
-    return { asked, claims, note: now === head ? null : `Note: the pull request's head is now ${now}, not the reviewed ${head}. This verdict still counts as a round; the commits after it are not reviewed.` };
+    if (!now) return { asked, note: `Note: the pull request's head was not read (${why}), so check yourself that it is still ${head}, give any "Always ask:" line of its description with --always-ask, and confirm its "${Object.values(cap.CONFIRMS).join('" and "')}" bullets where the repository limits what one pull request may add.` };
+    const unsure = limited === null && Object.values(claims).some(text => text !== null) ? `Note: whether this repository limits what one pull request may add was not read, so confirm the description's "${Object.values(cap.CONFIRMS).join('" and "')}" bullets yourself if it does.` : null;
+    const moved = now === head ? null : `Note: the pull request's head is now ${now}, not the reviewed ${head}. This verdict still counts as a round; the commits after it are not reviewed.`;
+    return { asked, limited, claims: limited ? claims : undefined, note: [moved, unsure].filter(Boolean).join('\n') || null };
   }
 }
 
@@ -339,7 +369,7 @@ function main(argv = process.argv.slice(2), { cwd = process.cwd(), environment =
       // The report's own slips are told before GitHub is read.
       const verdict = new VerdictPost({ stamp: decision.stamp, link });
       const pull = head.read(slug, options['--pr'], verdict.build(text).head);
-      const built = verdict.build(text, { asked: [...pull.asked, ...named], said: pull.claims });
+      const built = verdict.build(text, { asked: [...pull.asked, ...named], limited: pull.limited, said: pull.claims });
       fill(built.body);
       checked(post);
       lines.push(`Verdict written: ${shown}`, pull.note, 'Run this line alone, as its own call:', post);
@@ -352,7 +382,8 @@ function main(argv = process.argv.slice(2), { cwd = process.cwd(), environment =
       const stamped = decision.gate ? new BodyPost({ stamp: decision.stamp }).build(draft) : draft;
       const post = options['--pr'] ? `gh pr edit ${options['--pr']} --repo ${repository()} --body-file "${shown}"` : `gh pr create --body-file "${shown}"`;
       // The pre-flight makes the file only once the body passes; a refused body (1) leaves none, a failed write (2) its part.
-      const code = prBody.main(['--body-file', '-', '--title', options['--title'], '--out', full], { cwd, stdout, stderr, stdin: stamped, write: (_, text) => fill(text) });
+      const code = prBody.main(['--body-file', '-', '--title', options['--title'], '--out', full], { cwd, stdout, stderr, stdin: stamped, write: (_, text) => fill(text),
+        growth: (root, text) => descriptionGrowth(root, text, { environment, pull: options['--pr'] ? () => head.at(repository(), options['--pr']) : null }) });
       if (code !== 0) { const left = wrote ? removed() : ''; if (left) stderr.write(`${left}\n`); return code; }
       checked(post);
       lines.push(...(options['--pr'] ? ['Run this line alone, as its own call:', post] : ['Give this part to `gh pr create`, in a call of its own:', `--body-file "${shown}"`]));

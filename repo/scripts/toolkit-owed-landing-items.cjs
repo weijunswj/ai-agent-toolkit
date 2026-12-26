@@ -71,7 +71,7 @@ function reviewCapItems(landing) {
     } else if (entry.state === 'invalid') {
       out.items.push({ key: `reviewcap:${entry.number}:${entry.head}:invalid`, section: 'reviewcap', live: true, text: `${at}: its G2 PASS cannot land: ${oneLine(entry.reason, 200)}` });
     } else if (entry.state === 'unread') {
-      out.notes.push({ kind: 'task-page', text: `${at}: ${oneLine(entry.reason, 200)}, so whether its G2 findings have rows was not checked` });
+      out.notes.push({ kind: 'task-page', text: `${at}: ${oneLine(entry.reason, 200)}, so whether ${entry.unrowed.length ? 'its G2 findings have rows' : 'its G2 PASS can land'} was not checked` });
     }
   }
   return out;

@@ -310,8 +310,8 @@ const BUILT = '**Built on:** the decision history reader';
 const HOST = { 'repo/tests/old.test.cjs': code(1000), 'repo/scripts/host.cjs': code(900, 'host'), [FINDINGS]: kinds('LANE_STUCK') };
 
 // What a pull request that changes `files` (null deletes one, { from } moves one) is told, over a tree held in memory:
-// its first commit is written on day `written` and it opens on day `opened`.
-function told({ files, body = says(BUILT), written = LANDED + 5, opened = LANDED + 10, limits = GROWTH, own = [{ sha: 'c'.repeat(40), parents: ['b'.repeat(40)], subject: 'work', written: Date.parse(day(written)) }] }) {
+// its first commit is written on day `written`, it opens on day `opened` and `now` are the limits it leaves in the contract.
+function told({ files, body = says(BUILT), written = LANDED + 5, opened = LANDED + 10, now = GROWTH, own = [{ sha: 'c'.repeat(40), parents: ['b'.repeat(40)], subject: 'work', written: Date.parse(day(written)) }] }) {
   const before = { ...BASE_FILES, ...HOST };
   const after = { ...before };
   const moved = new Map();
@@ -326,8 +326,8 @@ function told({ files, body = says(BUILT), written = LANDED + 5, opened = LANDED
     own: () => own,
     landed: () => Date.parse(day(LANDED)),
   };
-  const base = { commit: 'b'.repeat(40), contract: { errors: [], data: { growth: limits } } };
-  const { errors, notes } = new GrowthCheck({ tree, census: memoryCensus(after), limits, base, pull: { created: day(opened), body } }).check();
+  const base = { commit: 'b'.repeat(40), contract: { errors: [], data: { growth: GROWTH } } };
+  const { errors, notes } = GrowthCheck.of({ tree, census: memoryCensus(after), contract: { data: { growth: now } }, base, pull: { created: day(opened), body } }).check();
   return { code: errors.length ? 1 : 0, text: [...notes.map(note => `Note: ${note}`), ...errors.map(error => `- ${error}`), ...(errors.length ? [] : ['clear'])].join('\n') };
 }
 
@@ -377,7 +377,7 @@ test('a pull request over the limit fails, names what grew most, and passes with
     ['code taken out earns room', { files: { 'repo/scripts/host.cjs': code(100, 'host'), 'repo/scripts/a.cjs': code(1100) } }, 0, /clear/],
     ['a reason its reviewer is asked to confirm', { files: { 'repo/scripts/host.cjs': code(2177, 'host') }, body: says(BUILT, '**Over the size limit:** the finder and its index only work together') }, 0, /Note: size: .* adds 1277 code lines.*Its reason: the finder and its index only work together\. It lands once the verdict says "Over the size limit: confirmed"/],
     ['a reason that gives none', { files: { 'repo/scripts/host.cjs': code(2177, 'host') }, body: says(BUILT, '**Over the size limit:** none') }, 1, /over the 300 one may add.*`none` says too little/],
-    ['no reason in words', { files: { 'repo/scripts/host.cjs': code(2177, 'host') }, body: says(BUILT, '**Over the size limit:** nothing smaller worked, see above') }, 1, /over the 300 one may add.*reads as there being none/],
+    ['no reason in words', { files: { 'repo/scripts/host.cjs': code(2177, 'host') }, body: says(BUILT, '**Over the size limit:** nothing smaller worked, see above') }, 1, /over the 300 one may add.*opens with `nothing` and does not say why/],
     ['an empty reason', { files: { 'repo/scripts/host.cjs': code(2177, 'host') }, body: says(BUILT, '**Over the size limit:**') }, 1, /over the 300 one may add/],
     ['a reason only in a comment', { files: { 'repo/scripts/host.cjs': code(2177, 'host') }, body: `${says(BUILT)}\n<!--\n- **Over the size limit:** the finder and its index only work together\n-->\n` }, 1, /it gives no reason/],
     ['a reason nobody needs', { files: { 'repo/scripts/host.cjs': code(920, 'host') }, body: says(BUILT, '**Over the size limit:** the finder and its index only work together') }, 0, /adds 20 code lines, inside the 300 one may add, so take its "Over the size limit" bullet out/],
@@ -410,7 +410,7 @@ test('a description names the shared part it builds on, and why it could not hol
     ['none of them named', { files: fresh }, 1, /could not hold the new file lookup\.cjs, the new class Finder, the new class Index, the new reminder kind WORK_UNSAVED: name each/],
     ['a longer name is another name', { files: fresh, body: says(`${BUILT}; my-lookup.cjs, FinderBase, Index, WORK_UNSAVED: new`) }, 1, /could not hold the new file lookup\.cjs, the new class Finder: name each/],
     ['a name outside the bullet', { files: fresh, body: `${says(BUILT)}\nlookup.cjs, Finder, Index and WORK_UNSAVED are new.\n` }, 1, /the new file lookup\.cjs/],
-    ['two new files of one name', { files: { 'repo/scripts/x/run.cjs': 'x();\n', 'repo/scripts/y/run.cjs': 'y();\n' }, body: says(`${BUILT}; repo/scripts/x/run.cjs: new`) }, 1, /could not hold the new file repo\/scripts\/y\/run\.cjs: name each/],
+    ['two new files of one name', { files: { 'repo/scripts/x/run.cjs': 'x();\n', 'repo/scripts/y/run.cjs': 'y();\n' }, body: says(`${BUILT}; repo/scripts/x/run.cjs: new`) }, 1, /could not hold the new file y\/run\.cjs: name each/],
     ['a class that moved is not new', { files: { 'repo/scripts/a.cjs': 'class Findings {}\n', [FINDINGS]: kinds('LANE_STUCK').replace('class Findings {}\n', '') } }, 0, /clear/],
     ['a change that takes code out is asked nothing', { files: { 'repo/scripts/host.cjs': code(100, 'host') }, body: 'Takes the old host out.' }, 0, /clear/],
     // The bots of the month (81 pull requests, no code line among them) and a version bump alone.
@@ -434,6 +434,7 @@ test('break list: what the size and "Built on" checks let through is only what t
   const engine = rel => ({ [rel]: code(MOST + 9) });
   const named = (...names) => says(`${BUILT}; ${names.join(', ')}: no part reads two pages`);
   const size = /- size: this pull request adds \d+ code lines/;
+  const loose = change => ({ ...GROWTH, decision: 'INT-TK421-9999', ...change });
   const table = [
     // Inside the limit: the lines it counts.
     ['inside', 'a language the count did not know', { files: engine('repo/scripts/engine.ts'), body: named('engine.ts') }, size, 'clear'],
@@ -445,9 +446,25 @@ test('break list: what the size and "Built on" checks let through is only what t
     ['left out', 'a script under tests that code starts', { files: { ...engine('repo/tests/support/engine.cjs'), 'repo/scripts/a.cjs': "const path = require('node:path');\nrequire('node:child_process').spawnSync(process.execPath, [path.join(__dirname, '..', 'tests', 'support', 'engine.cjs')]);\n" }, body: named('engine.cjs') }, size, 'clear'],
     ['left out', 'a test file that code loads', { files: { ...engine('repo/scripts/engine.test.cjs'), 'repo/scripts/a.cjs': "require('./engine.test.cjs');\n" }, body: named('engine.test.cjs') }, size],
     ['left out', 'another\'s code that ours loads', { files: { ...engine('repo/third-party/engine.cjs'), 'repo/scripts/a.cjs': "require('../third-party/engine.cjs');\n" }, body: named('engine.cjs') }, size],
+    ['left out', 'two steps through new files under tests', { files: { ...engine('repo/tests/support/engine.cjs'), 'repo/tests/support/x.cjs': "module.exports = require('./engine.cjs');\n", 'repo/scripts/a.cjs': "require('../tests/support/x.cjs');\n" }, body: named('x.cjs', 'engine.cjs') }, size, 'clear'],
+    ['left out', 'three steps, two of them others\' code, in a loop', { files: { ...engine('repo/third-party/engine.cjs'), 'repo/third-party/y.cjs': "require('./x.cjs');\nrequire('./engine.cjs');\n", 'repo/third-party/x.cjs': "require('./y.cjs');\n", 'repo/scripts/a.cjs': "require('../third-party/x.cjs');\n" }, body: named('x.cjs', 'y.cjs', 'engine.cjs') }, size, 'clear'],
+    ['left out', 'a new test file that code starts loads it', { files: { ...engine('repo/tests/support/engine.cjs'), 'repo/tests/run.test.cjs': "require('./support/engine.cjs');\n", 'repo/scripts/a.cjs': "const path = require('node:path');\nrequire('node:child_process').spawnSync(process.execPath, [path.join(__dirname, '..', 'tests', 'run.test.cjs')]);\n" }, body: named('run.test.cjs', 'engine.cjs') }, size, 'clear'],
+    ['left out', 'a second-step file nobody names', { files: { 'repo/tests/support/engine.cjs': code(9), 'repo/tests/support/x.cjs': "require('./engine.cjs');\n", 'repo/scripts/a.cjs': "require('../tests/support/x.cjs');\n" }, body: named('x.cjs') }, /the new file engine\.cjs/, 'clear'],
+    // Its own limits: the base's hold it.
+    ['its own limits', 'a higher number under a new decision', { files: host(3100), now: loose({ max_added_lines: 4000 }) }, /changes the limit itself[\s\S]*adds 3100 code lines, over the 300/, 'clear'],
+    ['its own limits', 'a higher number, said nowhere', { files: host(9), now: loose({ max_added_lines: 4000 }) }, /changes the limit itself \(max_added_lines rose from 300 to 4000\), which counts from the next one on/, 'clear'],
+    ['its own limits', 'its own file left out', { files: engine('repo/scripts/engine.cjs'), now: loose({ leave_out: [...GROWTH.leave_out, { glob: 'repo/scripts/engine*', reason: 'x' }] }), body: named('engine.cjs') }, /changes the limit itself \(leave_out repo\/scripts\/engine\* is new\)[\s\S]*adds 309 code lines/, 'clear'],
+    ['its own limits', 'one of two changes said', { files: host(9), now: loose({ max_added_lines: 4000, grace_days: 90 }), body: says(BUILT, '**Over the size limit:** `max_added_lines`, which the owner raised') }, /itself \(grace_days rose from 7 to 90\)/, 'clear'],
+    ['its own limits', 'a lower number, said nowhere', { files: host(9), now: loose({ max_added_lines: 100 }) }, /max_added_lines fell from 300 to 100/, 'clear'],
+    ['its own limits', 'a left-out place dropped', { files: host(9), now: loose({ leave_out: GROWTH.leave_out.slice(1) }) }, /leave_out \*\*\/tests\/\*\* was dropped/, 'clear'],
+    ['its own limits', 'the whole limit dropped', { files: host(3100), now: null }, /itself \(was dropped\)[\s\S]*adds 3100 code lines/, 'clear'],
+    ['its own limits', 'a kind dropped, with a class of it', { files: { 'repo/scripts/a.cjs': 'class Reader {}\n' }, now: loose({ kinds: GROWTH.kinds.slice(1) }) }, /itself \(kind class[\s\S]*the new class Reader/, 'clear'],
+    ['its own limits', 'on work older than the limit', { files: host(9), now: loose({ max_added_lines: 4000 }), written: LANDED - 1, opened: LANDED - 1 }, /changes the limit itself/, 'clear'],
     // A reason is given.
     ['reason', 'two words', { files: host(MOST + 1), body: says(BUILT, '**Over the size limit:** needed here') }, size],
     ['reason', 'a second bullet that denies the first', { files: host(MOST + 1), body: says(BUILT, '**Over the size limit:** none, see the next bullet') }, size],
+    ['reason', 'a denial that points elsewhere', { files: host(MOST + 1), body: says(BUILT, '**Over the size limit:** no smaller split works; see the plan on the task page') }, size],
+    ['reason', 'a denial alone', { files: host(MOST + 1), body: says(BUILT, '**Over the size limit:** no reason comes to mind here') }, size],
     ['reason', 'in a quote', { files: host(MOST + 1), body: `${says(BUILT)}\n> - **Over the size limit:** the finder and its index only work together\n` }, size],
     ['reason', 'in a code block', { files: host(MOST + 1), body: `${says(BUILT)}\n\`\`\`\n- **Over the size limit:** the finder and its index only work together\n\`\`\`\n` }, size],
     // Only told: the work is older than the limit.
@@ -462,6 +479,8 @@ test('break list: what the size and "Built on" checks let through is only what t
     ['adds nothing', 'a new file under tests that code loads', { files: { ...host(-100), 'repo/tests/support/engine.cjs': code(9), 'repo/scripts/a.cjs': "require('../tests/support/engine.cjs');\n" } }, /the new file engine\.cjs/],
     // A name is in the bullet.
     ['named', 'inside a longer path', { files: { 'repo/scripts/index.cjs': code(9) }, body: named('old/index.cjs.bak') }, /the new file index\.cjs/],
+    ['named', 'by another folder\'s path', { files: { 'repo/scripts/index.cjs': code(9) }, body: named('repo/lib/index.cjs') }, /the new file index\.cjs/],
+    ['named', 'by an end two new files share', { files: { 'repo/scripts/x/run.cjs': 'x();\n', 'repo/scripts/y/run.cjs': 'y();\n' }, body: named('run.cjs') }, /the new file x\/run\.cjs, the new file y\/run\.cjs/],
     ['named', 'in other capitals', { files: { 'repo/scripts/a.cjs': 'class Reader {}\n' }, body: named('reader') }, /the new class Reader/],
     ['named', 'in a comment', { files: { 'repo/scripts/a.cjs': 'class Reader {}\n' }, body: named('<!-- Reader --> it') }, /the new class Reader/],
     ['named', 'in the other bullet', { files: { 'repo/scripts/a.cjs': 'class Reader {}\n' }, body: says(BUILT, '**Over the size limit:** Reader is long and cannot be cut') }, /the new class Reader/],
@@ -473,6 +492,25 @@ test('break list: what the size and "Built on" checks let through is only what t
   ];
   const wrong = table.map(([place, name, change, want]) => [place, name, told(change), want]).filter(([, , got, want]) => got.code !== 1 || !want.test(got.text)).map(([place, name, got]) => `${place}: ${name}: ${got.text}`);
   assert.deepEqual(wrong, []);
+  // The other side: a true answer, or a change that is none of these, is not stopped.
+  const index = { 'repo/scripts/index.cjs': code(9) };
+  const honest = '**Built on:** no shared part does this yet';
+  const fine = [
+    ['a new file by its path', { files: index, body: named('`repo/scripts/index.cjs`') }],
+    ['by the end of its path', { files: index, body: named('scripts/index.cjs') }],
+    ['by its path from here', { files: index, body: named('./repo/scripts/index.cjs') }],
+    ['in a link', { files: index, body: named('[index.cjs](https://github.com/o/r/blob/main/repo/scripts/index.cjs)') }],
+    ['two files of one name, each by the end that tells them apart', { files: { 'repo/scripts/x/run.cjs': 'x();\n', 'repo/scripts/y/run.cjs': 'y();\n' }, body: named('x/run.cjs', 'y/run.cjs') }],
+    ['no shared part, and why, after a semicolon', { files: index, body: says(`${honest}; index.cjs: it is the first reader of its kind`) }],
+    ['no shared part, and why, after a full stop', { files: index, body: says(`${honest}. index.cjs is the first reader of its kind`) }],
+    ['no shared part, and why, in brackets', { files: index, body: says(`${honest} (index.cjs is the first reader of its kind)`) }],
+    ['no shared part, because', { files: index, body: says('**Built on:** nothing here because index.cjs is the first reader of its kind') }],
+    ['no smaller split, and why', { files: host(MOST + 1), body: says(BUILT, '**Over the size limit:** no smaller split works: the finder and its index only work together') }],
+    ['tests that load tests', { files: { 'repo/tests/a.test.cjs': "require('./support/a.cjs');\n", 'repo/tests/support/a.cjs': `require('./b.cjs');\n${code(500)}`, 'repo/tests/support/b.cjs': code(500) }, body: says() }],
+    ['a changed limit that is said', { files: host(9), now: loose({ max_added_lines: 4000, leave_out: [...GROWTH.leave_out, { glob: '**/made/**', reason: 'x' }] }), body: says(BUILT, '**Over the size limit:** the owner raised `max_added_lines` and left out `**/made/**`') }],
+    ['other words for why a place is left out', { files: host(9), now: loose({ why: 'x', leave_out: GROWTH.leave_out.map(item => ({ ...item, reason: 'other words' })) }) }],
+  ];
+  assert.deepEqual(fine.map(([name, change]) => [name, told(change)]).filter(([, got]) => got.code !== 0).map(([name, got]) => `${name}: ${got.text}`), []);
   // Its read failed: never an empty file, so never fewer lines.
   const tree = new GitTree(ROOT);
   assert.throws(() => tree.texts(null, ['repo/scripts/none.cjs']), /none\.cjs could not be read here, so its lines are not known/);
@@ -569,11 +607,45 @@ test('a description is checked before it is posted, and a repository with no lim
   const repo = growthRepo(t);
   repo.branch();
   repo.commit('work', { 'repo/scripts/host.cjs': code(1300, 'host') }, LANDED + 5);
-  const env = { DIFF_BASE: repo.main };
+  const env = { environment: { DIFF_BASE: repo.main } };
+  const reason = says(BUILT, '**Over the size limit:** the old host leaves in the next one');
   assert.match(descriptionGrowth(repo.root, says(BUILT), env).errors.join('\n'), /^size: this pull request adds 400 code lines/);
-  assert.deepEqual(descriptionGrowth(repo.root, says(BUILT, '**Over the size limit:** the old host leaves in the next one'), env).errors, []);
+  assert.deepEqual(descriptionGrowth(repo.root, reason, env).errors, []);
+  // A folder that does not hold the pull request's work says nothing about it.
+  const work = repo.git(['rev-parse', 'HEAD']);
+  repo.git(['update-ref', 'refs/remotes/origin/main', repo.main]);
+  repo.branch();
+  assert.equal(descriptionGrowth(repo.root, reason, { environment: {} }), null, 'on main, with no commit of its own');
+  const lower = repo.commit('lower', { 'repo/scripts/low.cjs': code(290) }, LANDED + 5);
+  const open = (head, base = 'main') => ({ environment: {}, pull: () => ({ head, base }) });
+  assert.equal(descriptionGrowth(repo.root, reason, open(work)), null, 'on the branch of another pull request');
+  assert.throws(() => descriptionGrowth(repo.root, reason, { environment: {}, pull: () => null }), /was not read from GitHub/);
+  // One on another's branch answers for its own lines: read from GitHub once it is open, said how before.
+  repo.git(['update-ref', 'refs/remotes/origin/lower', lower]);
+  const upper = repo.commit('upper', { 'repo/scripts/up.cjs': code(100) }, LANDED + 6);
+  const body = says(`${BUILT}; up.cjs: no part reads two pages`);
+  assert.deepEqual(descriptionGrowth(repo.root, body, open(upper, 'lower')).errors, []);
+  assert.match(descriptionGrowth(repo.root, body, { environment: {} }).errors.join('\n'), /adds 390 code lines[^]*run this with DIFF_BASE=\$\(git merge-base HEAD origin\/<its branch>\)/);
+  assert.deepEqual(descriptionGrowth(repo.root, body, { environment: { DIFF_BASE: lower } }).errors, []);
+  repo.commit('not pushed yet', { 'repo/scripts/up.cjs': code(110) }, LANDED + 7);
+  assert.deepEqual(descriptionGrowth(repo.root, body, open(upper, 'lower')).errors, [], 'a commit GitHub does not have yet is this work too');
   repo.branch(repo.base);
-  assert.equal(descriptionGrowth(repo.root, '', env), null);
+  assert.equal(descriptionGrowth(repo.root, '', { environment: {}, pull: () => { throw new Error('nothing is read'); } }), null);
+});
+
+// Red when a contract that sets no limit gets another answer than before the limit existed.
+test('without a limit in the contract the file size reads the files it always read, and no description is asked', t => {
+  const repo = gitRepo(t, { ...BASE_FILES, [CONTRACT]: JSON.stringify(contractData()) });
+  const long = code(contractData().file_size.max_lines + 9);
+  repo.write('repo/scripts/app.ts', long);
+  repo.write('repo/scripts/Big.CJS', long);
+  repo.write('repo/scripts/run.cmd', long);
+  repo.git(['add', '-A']);
+  repo.git(['commit', '-q', '-m', 'work']);
+  const out = [];
+  assert.equal(main(['check', '--root', repo.root], { DIFF_BASE: repo.base }, { write: text => out.push(text) }, { write: text => out.push(text) }), 0, out.join(''));
+  assert.match(out.join(''), /^CENSUS RATCHETS: clear/);
+  assert.equal(descriptionGrowth(repo.root, 'Built on top of #12', { environment: { DIFF_BASE: repo.base } }), null);
 });
 
 // Red when the limit, or what it counts, can be loosened without a decision.

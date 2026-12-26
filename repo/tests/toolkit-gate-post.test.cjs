@@ -388,7 +388,7 @@ test('only a report saved, unchanged and on the store\'s remote branch is used',
 test('a PASS confirms what the description builds on and why it is over the size limit, and a FAIL need not', t => {
   const pc = computer(t);
   const [built, over] = ['Built on: confirmed', 'Over the size limit: confirmed'];
-  const says = (...bullets) => ({ note: null, asked: [], claims: cap.bodyClaims(`## WHAT\n\n${bullets.map(bullet => `- ${bullet}\n`).join('')}`) });
+  const says = (...bullets) => ({ note: null, asked: [], limited: true, claims: cap.bodyClaims(`## WHAT\n\n${bullets.map(bullet => `- ${bullet}\n`).join('')}`) });
   const both = says('**Built on:** the page reader', '**Over the size limit:** the finder and its index only work together');
   const pass = (...lines) => report([`Verdict: PASS ${HEAD} tier=RISKY`, 'Rows: 54', ...lines], '**Why PASS:** it holds.');
   const write = (text, claims) => verdict(pc, text, { deps: { head: { read: () => claims } } });
@@ -410,7 +410,46 @@ test('a PASS confirms what the description builds on and why it is over the size
   assert.deepEqual(cap.unconfirmed(read.header, both.claims), [], 'the landing reads both');
   assert.equal(write(pass(), says()).code, 0, 'a description with neither bullet is asked nothing');
   assert.equal(write(report(GOOD), both).code, 0, 'a FAIL confirms nothing');
+  // One that can land once its description is fixed owes the line the landing asks.
+  const fail = (...lines) => report([`Verdict: FAIL ${HEAD} tier=RISKY`, 'Rows: 54', 'Carry: body-only uat=NOT_REQUIRED', ...lines], '**Why FAIL:** the description.');
+  const stuck = write(fail(), both);
+  assert.match(stuck.out, /a bullet a FAIL with a Carry line, which can land, confirms: check that it is true, then add `Over the size limit: confirmed` \(one that is not is a finding, and no Carry line\)/);
+  assert.doesNotMatch(stuck.out, /add `Built on/);
+  const carried = write(fail(over), both);
+  assert.equal(carried.code, 0, carried.out);
+  assert.equal(write(fail(), says('**Built on:** the page reader')).code, 0, 'the landing asks no other line');
+  const comments = [comment(carried.body)];
+  const body = '- **Over the size limit:** the finder and its index only work together\n\nRefs #5';
+  assert.equal(cap.landingReview({ comments, verdict: g2.verdictFor(comments, HEAD), number: 5, body, limited: () => true }).state, 'ready');
   assert.equal(write(pass(), { note: 'Note: not read', asked: [] }).code, 0, 'an unread description is the note\'s to tell');
+});
+
+// Red when a repository with no size limit gets another answer than before the limit existed (PR 2406 G2 M1).
+test('where no size limit is set the two bullets and their lines are ordinary words', t => {
+  const pc = computer(t);
+  fs.writeFileSync(path.join(pc.dir, process.platform === 'win32' ? 'gh.exe' : 'gh'), '');
+  const contract = text => ({ status: 0, stdout: `HTTP/2.0 200 OK\r\n\r\n${JSON.stringify({ encoding: 'base64', content: Buffer.from(text).toString('base64') })}` });
+  const none = { status: 1, stdout: 'HTTP/2.0 404 Not Found\r\n\r\n{}' };
+  const limit = contract('{"growth":{"max_added_lines":300}}');
+  // The opening line of a merged pull request of another repository, and a line about a product.
+  const [real, product] = ['Built on the S2 pull request, which has merged; its reader is reused.', '- **Over the size limit:** an upload now gets a clear message'];
+  const pass = (...lines) => [`Verdict: PASS ${HEAD} tier=RISKY`, 'Rows: 54', ...lines];
+  const cases = [
+    ['no contract', none, real, report(pass()), 0, /Verdict written/],
+    ['a contract with no limit', contract('{"file_size":{}}'), product, report(pass()), 0, /Verdict written/],
+    ['the words below the fields', none, 'x', report(pass(), 'Built on: the S2 pull request\n\nOver the size limit: an upload gets a message'), 0, /Verdict written/],
+    ['the line as a field', none, 'x', report(pass('Built on: confirmed')), 1, /"Built on: confirmed" is not a field/],
+    ['a limit', limit, real, report(pass()), 1, /add `Built on: confirmed`/],
+    ['a limit, the words below the fields', limit, 'x', report(pass(), 'Built on: confirmed'), 1, /stands below the fields' first blank line/],
+    ['not read, with a bullet', { status: 1, stdout: 'HTTP/2.0 502 Bad Gateway\r\n\r\n{}' }, product, report(pass()), 0, /Note: whether this repository limits what one pull request may add was not read, so confirm/],
+    ['not read, with none', { status: 1, stdout: 'HTTP/2.0 502 Bad Gateway\r\n\r\n{}' }, 'x', report(pass()), 0, /^(?![^]*Note:)/],
+  ];
+  for (const [name, file, body, text, code, want] of cases) {
+    const run = (program, args) => (args.some(arg => String(arg).includes('/contents/repo/contracts/census-ratchets.json')) ? file : { status: 0, stdout: `HTTP/2.0 200 OK\r\n\r\n${JSON.stringify({ head: { sha: HEAD }, body })}` });
+    const got = verdict(pc, text, { deps: { head: new post.PullRequestHead({ environment: { PATH: pc.dir }, cwd: os.tmpdir(), run }) } });
+    assert.equal(got.code, code, `${name}: ${got.out}`);
+    assert.match(got.out, want, name);
+  }
 });
 
 // Red when the head read loses its time limit or its note.
@@ -430,7 +469,7 @@ test('a moved or unread head is a note, never a refusal', t => {
     const got = verdict(pc, report(GOOD), { deps: { head } });
     assert.equal(got.code, 0, name);
     assert.match(got.out, want, name);
-    assert.ok(limits.length === 1 && limits[0] > 0 && limits[0] <= 60000, `${name} has its time limit`);
+    assert.ok(limits.length >= 1 && limits.every(limit => limit > 0 && limit <= 60000), `${name} has its time limit`);
   }
 });
 

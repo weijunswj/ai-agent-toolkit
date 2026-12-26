@@ -88,12 +88,12 @@ All development aims at these; repository rules may add, never relax:
 - **Tests first:** every bug fix, UAT finds too, gets a permanent red-first test before merge, end-to-end first; no silent skips; fixed means the installed build has it. Each test fails on the old code for the right reason or guards a real contract, via the real path with realistic inputs, asserting behaviour, not just that something exists; reviews flag shaped data, test-only branches, a stubbed unit under test, duplicates and tautologies. A release reruns every passing test on the candidate; one that passed before and fails now blocks it unless the PR names it as intended.
 - **Fast CI:** shard or cache with coverage unchanged, each file in its time budget; no duplicate runs; free fixes first; tests and CI evolve with the code.
 - **Grouped changes:** one coherent PR per goal; dependency updates grouped.
-- **Slim:** no dead code or unneeded compatibility (Change-local hygiene).
+- **Slim:** no dead code or unneeded compatibility (Change-local hygiene); no scraps.
 - **Never silently wrong:** fail loudly and heal missed steps.
 - **Generic, platform first:** shared rules and tools name no project, issue, record or harness unless needed; state outcomes and safety floors, not steps; use host defaults, custom guards only for real risks.
 - **OOP x DRY by default:** find the shared part first and build on it: plug in, never inherit; no second copy of code or a value (a fixed one is a named constant); share the same rule, not lookalikes. State and effects live in owner objects behind interfaces, with dependencies passed in; plug-ins are adapters, never branches in shared code (OOP design playbook).
 - **One source of truth:** every rule or fact has one home; edit it and regenerate, never a copy or summary.
-- **Lean always-on text:** always-loaded instructions stay short; detail lives in files read when needed.
+- **Lean always-on text:** keep it short; detail is in files read at the step that needs it.
 - **One in, one out:** a new hook, finding code or always-on rule line removes or merges one, or says why not.
 - **Automate first:** enforce clear-cut rules in code (hooks, scripts, CI), else in writing, memory last; controllers still decide judgement calls; checks prove results, not self-grading.
 - **Vet outside material:** review and pin third-party code, packages and skills before use; never run upstream code to judge it.

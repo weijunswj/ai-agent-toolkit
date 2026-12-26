@@ -16,13 +16,14 @@ class OpenVerdicts {
   // marked row or text, and every finding from round 2: the controller rows the `unrowed` findings and ticks the
   // `unticked` rows once their body or wording fix is in, `carried` naming the row and text Lows an earlier
   // round listed, which a later round still holds for), invalid (`reason`), unread (a task page was not
-  // read), or fail for a FAIL; and its `round`. `read` holds the task pages the round cap needs (boardingFacts).
+  // read), or fail for a FAIL; and its `round`. `read` holds the task pages the round cap needs and whether the repository sets a size limit
+  // (boardingFacts).
   at(pulls, read, repository) {
     const issueBody = number => (read.issues instanceof Map && read.issues.has(number) ? read.issues.get(number) : null);
     return [...pulls].map(([number, pr]) => {
       const found = verdictFor(pr.comments, pr.head);
       if (!found) return null;
-      const review = found.verdict === 'PASS' ? this.#reviewCap.landingReview({ comments: pr.comments, verdict: found, number, body: pr.body || '', repository, issueBody })
+      const review = found.verdict === 'PASS' ? this.#reviewCap.landingReview({ comments: pr.comments, verdict: found, number, body: pr.body || '', repository, issueBody, limited: () => read.size_limit ?? null })
         : { state: 'fail', round: this.#reviewCap.roundOf(pr.comments, found.line), unrowed: [], unticked: [], carried: [], tasks: [], reason: null };
       return { number, head: pr.head, verdict: found.verdict, lows: review.lows ?? found.lows, mediums: review.mediums ?? found.mediums, at: found.at,
         state: review.state, round: review.round, unrowed: review.unrowed, unticked: review.unticked, carried: review.carried, tasks: review.tasks, reason: review.reason };

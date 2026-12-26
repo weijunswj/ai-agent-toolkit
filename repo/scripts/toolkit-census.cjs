@@ -27,7 +27,9 @@
 //   - Lines are counted as the file size is, tests, copies and other people's code (`leave_out`) apart, as the sum of what each changed file
 //     gained or lost since the base: in CI the default branch the pull request is merged into, so it answers only for its
 //     own lines. Code it takes out earns room; code moved to a place the count leaves out earns none, and a new left-out
-//     file that counted code loads or starts is counted.
+//     file that counted code loads or starts is counted, through other new files too.
+//   - The base's limits hold it, so a pull request that changes them is not judged by its own numbers, and it names the
+//     change in the bullet its reviewer confirms.
 //   - Over `max_added_lines` fails, naming the files that grew most, unless its description says why in an `Over the size
 //     limit` bullet. The reviewer confirms that reason in the verdict, and until then it is not ready to land (review-cap.cjs).
 //   - A pull request that adds code, or a new code file or `kinds` name (a class, a reminder kind), says under `Built on`
@@ -57,11 +59,12 @@ const path = require('node:path');
 const { spawnSync } = require('node:child_process');
 const { TreeReader, edgesOf, tokenize } = require('./toolkit-hook-graph.cjs');
 const { BOARDED, mergeTrainRows } = require('../../skills/github-program-reconciler/scripts/issue-closure.cjs');
-const { CONFIRMS, bodyClaims, claimFault, confirmLine } = require('../../skills/github-program-reconciler/scripts/review-cap.cjs');
+const { CONFIRMS, LIMIT_FILE: CONTRACT, bodyClaims, claimFault, confirmLine } = require('../../skills/github-program-reconciler/scripts/review-cap.cjs');
 
-const CONTRACT = 'repo/contracts/census-ratchets.json';
 const SCHEMA = 'toolkit-census-ratchets/v1';
-const CODE_EXTENSIONS = Object.freeze(['.cjs', '.js', '.mjs', '.ts', '.cts', '.mts', '.ps1', '.psm1', '.sh', '.py', '.cmd', '.bat']);
+const CODE_EXTENSIONS = Object.freeze(['.cjs', '.js', '.mjs', '.ps1', '.sh', '.py']);
+// The growth limit counts these too, in capitals as well; the limit per file keeps to the ones above.
+const GROWTH_EXTENSIONS = Object.freeze([...CODE_EXTENSIONS, '.ts', '.cts', '.mts', '.psm1', '.cmd', '.bat']);
 const SCRIPT_EXTENSIONS = Object.freeze(['.cjs', '.js', '.mjs']);
 const DECISION = /^[A-Z][A-Z0-9]*(?:-[A-Z0-9]+)*-\d+$/;
 const TEXT_LIMIT = 4 * 1024 * 1024;
@@ -70,7 +73,7 @@ const isRecord = value => value !== null && typeof value === 'object' && !Array.
 const isText = value => typeof value === 'string' && value.trim() !== '';
 const isCount = value => Number.isInteger(value) && value >= 0;
 const lineCount = text => (text === '' ? 0 : text.replace(/\r?\n$/, '').split(/\r?\n/).length);
-const isCode = rel => CODE_EXTENSIONS.includes(path.extname(rel).toLowerCase());
+const grows = rel => GROWTH_EXTENSIONS.includes(path.extname(rel).toLowerCase());
 const sum = numbers => numbers.reduce((total, number) => total + number, 0);
 const byKey = (list, key) => new Map(list.map(item => [item[key], item]));
 const cycleKey = files => [...files].sort().join(' | ');
@@ -255,7 +258,7 @@ class Census {
     return this.#texts.get(rel);
   }
 
-  codeFiles() { return this.#files.filter(isCode); }
+  codeFiles() { return this.#files.filter(rel => CODE_EXTENSIONS.includes(path.extname(rel))); }
 
   files() { return this.#files; }
 
@@ -445,18 +448,9 @@ class RatchetCheck {
       if (!old) added(`copied model id allowlist ${entry.path}`, entry);
       else if (entry.count > old.count) rise(`copied model id allowlist ${entry.path}`, entry, old, old.count, entry.count);
     }
-    if (was.growth) {
-      const [old, limit] = [was.growth, now.growth || {}];
-      const same = (a, b) => ['what', 'glob', 'pattern'].every(key => a[key] === b[key]);
-      const looser = !now.growth ? ['was dropped'] : [
-        ...['max_added_lines', 'grace_days'].filter(key => limit[key] > old[key]).map(key => `${key} rose from ${old[key]} to ${limit[key]}`),
-        ...limit.leave_out.filter(item => !old.leave_out.some(({ glob }) => glob === item.glob)).map(item => `leave_out ${item.glob} is new`),
-        ...old.kinds.filter(item => !limit.kinds.some(kind => same(kind, item))).map(item => `kind ${item.what} (${item.glob}) changed or was dropped`),
-      ];
-      for (const change of looser) {
-        if (!decided(limit, old)) errors.push(`only tightens: growth ${change} since the base; it needs a decision record it did not have there`);
-        else notes.push(`growth ${change} under ${limit.decision}: the reviewer checks the record`);
-      }
+    for (const { change } of was.growth ? growthChanges(was.growth, now.growth).filter(({ looser }) => looser) : []) {
+      if (!decided(now.growth || {}, was.growth)) errors.push(`only tightens: growth ${change} since the base; it needs a decision record it did not have there`);
+      else notes.push(`growth ${change} under ${now.growth.decision}: the reviewer checks the record`);
     }
     const cyclesWas = was.require_cycles.known.map(entry => entry.files);
     for (const entry of now.require_cycles.known) {
@@ -466,22 +460,52 @@ class RatchetCheck {
   }
 }
 
+// What a change does to the growth limits, as [{ name, change, looser }]; `now` is undefined where it drops them.
+function growthChanges(was, now) {
+  if (!now) return [{ name: 'growth', change: 'was dropped', looser: true }];
+  const missing = (from, to, keys) => from.filter(item => !to.some(other => keys.every(key => other[key] === item[key])));
+  return [
+    ...['max_added_lines', 'grace_days'].filter(key => now[key] !== was[key]).map(key => ({ name: key, change: `${key} ${now[key] > was[key] ? 'rose' : 'fell'} from ${was[key]} to ${now[key]}`, looser: now[key] > was[key] })),
+    ...missing(now.leave_out, was.leave_out, ['glob']).map(({ glob }) => ({ name: glob, change: `leave_out ${glob} is new`, looser: true })),
+    ...missing(was.leave_out, now.leave_out, ['glob']).map(({ glob }) => ({ name: glob, change: `leave_out ${glob} was dropped`, looser: false })),
+    ...missing(was.kinds, now.kinds, ['what', 'glob', 'pattern']).map(({ what, glob }) => ({ name: what, change: `kind ${what} (${glob}) changed or was dropped`, looser: true })),
+  ];
+}
+
 // What one pull request adds to the code in all, against the contract's `growth` section. `pull` is { created, body }
-// (`created` null when it is not known), or null with no pull request to judge.
+// (`created` null when it is not known), or null with no pull request to judge. `limits` are the ones it is held to
+// and `now` those of its own tree.
 class GrowthCheck {
-  #tree; #census; #limits; #base; #pull; #leftOut;
-  constructor({ tree, census, limits, base, pull = null }) {
-    [this.#tree, this.#census, this.#limits, this.#base, this.#pull] = [tree, census, limits, base, pull];
+  #tree; #census; #limits; #now; #base; #pull; #leftOut;
+  constructor({ tree, census, limits, now, base, pull = null }) {
+    [this.#tree, this.#census, this.#limits, this.#now, this.#base, this.#pull] = [tree, census, limits, now, base, pull];
     this.#leftOut = limits.leave_out.map(item => globPattern(item.glob));
   }
 
-  #counts(rel) { return isCode(rel) && !this.#leftOut.some(glob => glob.test(rel)); }
+  // The check of a change, or null where no limit is set. The base's limits hold it where the base has them, so a
+  // change of them counts from the next pull request on.
+  static of({ tree, census, contract, base, pull }) {
+    const { growth: now } = contract.data;
+    const limits = base.contract?.data?.growth ?? now;
+    return limits ? new GrowthCheck({ tree, census, limits, now, base, pull }) : null;
+  }
+
+  #counts(rel) { return grows(rel) && !this.#leftOut.some(glob => glob.test(rel)); }
+
+  // Whether counted code loads or starts `rel`, itself or through other files `made` by the same change.
+  #reached(rel, made, seen = new Set()) {
+    if (seen.has(rel)) return false;
+    seen.add(rel);
+    return this.#census.loaders(rel).some(by => this.#counts(by) || (made.has(by) && this.#reached(by, made, seen)));
+  }
 
   // What each counted file gained or lost between two commits (`to` null: the files as they stand).
   #step(from, to = null) {
-    const pairs = this.#tree.changes(from, to).flatMap(({ was, now }) => {
+    const changes = this.#tree.changes(from, to);
+    const made = new Set(changes.filter(({ was, now }) => !was && grows(now)).map(({ now }) => now));
+    const pairs = changes.flatMap(({ was, now }) => {
       const had = Boolean(was) && this.#counts(was);
-      const has = Boolean(now) && (had || this.#counts(now) || (!was && isCode(now) && this.#census.loaders(now).some(rel => this.#counts(rel))));
+      const has = Boolean(now) && (had || this.#counts(now) || (made.has(now) && this.#reached(now, made)));
       return had || has ? [{ path: now || was, was: had ? was : null, now: has ? now : null }] : [];
     });
     const before = this.#tree.texts(from, pairs.map(pair => pair.was));
@@ -489,17 +513,18 @@ class GrowthCheck {
     return pairs.map((pair, at) => ({ ...pair, old: before[at], text: after[at], net: lineCount(after[at]) - lineCount(before[at]) }));
   }
 
-  // Each new counted file and each new name of a listed kind, as { what, name }.
+  // Each new counted file and each new name of a listed kind, as { what, names }: a file goes by its path or any end of
+  // it no other new file shares, the shortest first.
   #fresh(rows) {
     const added = rows.filter(row => row.now && !row.was).map(row => row.now);
-    const twice = rel => added.filter(other => path.basename(other) === path.basename(rel)).length > 1;
-    const files = added.map(rel => ({ what: 'file', name: twice(rel) ? rel : path.basename(rel) }));
+    const ends = rel => rel.split('/').map((_, at, parts) => parts.slice(at).join('/')).reverse();
+    const files = added.map(rel => ({ what: 'file', names: ends(rel).filter(end => end === rel || !added.some(other => other !== rel && ends(other).includes(end))) }));
     const kinds = this.#limits.kinds.flatMap(({ what, glob, pattern }) => {
       const names = (rel, text) => (rel && globPattern(glob).test(rel) ? [...text.matchAll(new RegExp(pattern, 'gm'))].map(match => match[1] ?? match[0]) : []);
       // One old name answers for one new one, so a second copy of a class is new.
       const old = rows.flatMap(row => names(row.was, row.old));
       const more = rows.flatMap(row => names(row.now, row.text)).filter(name => !old.includes(name) || !old.splice(old.indexOf(name), 1));
-      return [...new Set(more)].map(name => ({ what, name }));
+      return [...new Set(more)].map(name => ({ what, names: [name] }));
     });
     return [...files, ...kinds];
   }
@@ -517,7 +542,7 @@ class GrowthCheck {
   // The kinds whose pattern finds nothing in this tree: such a kind would never ask for anything.
   #blind() {
     const finds = ({ glob, pattern }) => this.#census.codeFiles().some(rel => globPattern(glob).test(rel) && new RegExp(pattern, 'm').test(this.#census.text(rel) ?? ''));
-    return this.#limits.kinds.filter(kind => !finds(kind)).map(({ what, glob }) => `size: the growth kind "${what}" finds nothing in ${glob}: point it at where they are now`);
+    return (this.#now?.kinds ?? []).filter(kind => !finds(kind)).map(({ what, glob }) => `size: the growth kind "${what}" finds nothing in ${glob}: point it at where they are now`);
   }
 
   check() {
@@ -536,21 +561,29 @@ class GrowthCheck {
     const notes = train ? [`size: judged on their own pull requests: ${members.map(({ pr, net }) => `#${pr} (${net})`).join(', ')}`] : [];
     const size = this.#size(rows, total - sum(members.map(member => member.net)), claims.over, train);
     const errors = [...size.errors, ...(train ? [] : this.#builtOn(rows, total, claims.built))];
+    const always = [...blind, ...(train ? [] : this.#limitChange(claims.over))];
     const older = errors.length ? this.#older(commits) : null;
-    if (older) return { errors: blind, notes: [...notes, ...size.notes, ...errors.map(error => `${error} [only told: ${older}]`)] };
-    return { errors: [...blind, ...errors], notes: [...notes, ...size.notes] };
+    if (older) return { errors: always, notes: [...notes, ...size.notes, ...errors.map(error => `${error} [only told: ${older}]`)] };
+    return { errors: [...always, ...errors], notes: [...notes, ...size.notes] };
+  }
+
+  // A change of the limits themselves is one for the reviewer to see, so it is named where they confirm the reason.
+  #limitChange(reason) {
+    const changes = growthChanges(this.#limits, this.#now);
+    const unsaid = reason === null || claimFault(reason) ? changes : changes.filter(({ name }) => !reason.includes(name));
+    return unsaid.length ? [`size: this pull request changes the limit itself (${unsaid.map(({ change }) => change).join('; ')}), which counts from the next one on: say so under WHAT, as "- **${CONFIRMS.over}:** ${unsaid.map(({ name }) => `\`${name}\``).join(', ')}: <why>", which the reviewer confirms`] : [];
   }
 
   #size(rows, added, reason, train) {
     const most = this.#limits.max_added_lines;
     if (added <= most) {
-      return { errors: [], notes: reason === null ? [] : [`size: this pull request adds ${added} code lines, inside the ${most} one may add, so take its "${CONFIRMS.over}" bullet out: the landing waits for a reviewer to confirm it`] };
+      return { errors: [], notes: reason === null || growthChanges(this.#limits, this.#now).length ? [] : [`size: this pull request adds ${added} code lines, inside the ${most} one may add, so take its "${CONFIRMS.over}" bullet out: the landing waits for a reviewer to confirm it`] };
     }
     const grew = rows.filter(row => row.net > 0).sort((a, b) => b.net - a.net).slice(0, 5).map(row => `${row.path} (+${row.net})`).join(', ');
     const over = `size: this pull request adds ${added} code lines${train ? ' beside its members' : ''}, over the ${most} one may add; most in ${grew}`;
     const fault = reason === null ? 'it gives no reason' : claimFault(reason);
     if (!fault) return { errors: [], notes: [`${over}. Its reason: ${reason}. It lands once the verdict says "${confirmLine(CONFIRMS.over)}"`] };
-    return { errors: [`${over}, and ${fault}. Build on what is there or take code out; else say why under WHAT, as "- **${CONFIRMS.over}:** <the reason>", which the reviewer confirms. Lines of another open pull request below this one stop counting once this one is based on its branch`], notes: [] };
+    return { errors: [`${over}, and ${fault}. Build on what is there or take code out; else say why under WHAT, as "- **${CONFIRMS.over}:** <the reason>", which the reviewer confirms. Lines of another open pull request below this one stop counting once this one is based on its branch; to check that here first, run this with DIFF_BASE=$(git merge-base HEAD origin/<its branch>)`], notes: [] };
   }
 
   #builtOn(rows, added, claim) {
@@ -558,10 +591,10 @@ class GrowthCheck {
     if (added <= 0 && !fresh.length) return [];
     const form = `"- **${CONFIRMS.built}:** <the shared part>; <each new one>: <why that part could not hold it>"`;
     const fault = claim === null ? 'it has no such bullet' : claimFault(claim);
-    const unnamed = fresh.filter(({ name }) => !new RegExp(`(?<![\\w/.-])${escape(name)}(?![\\w/-]|\\.\\w)`).test(claim ?? ''));
+    const unnamed = fresh.filter(({ names }) => !new RegExp(`(?<![\\w/.-])(?:\\./)?(?:${names.map(escape).join('|')})(?![\\w/-]|\\.\\w)`).test(claim ?? ''));
     return [
       ...(fault ? [`built on: this pull request adds code, and its description does not name the shared part it grows from (${fault}): say it under WHAT, as ${form}`] : []),
-      ...(unnamed.length ? [`built on: the description does not say why the shared part could not hold ${unnamed.map(({ what, name }) => `the new ${what} ${name}`).join(', ')}: name each under WHAT, as ${form}`] : []),
+      ...(unnamed.length ? [`built on: the description does not say why the shared part could not hold ${unnamed.map(({ what, names: [name] }) => `the new ${what} ${name}`).join(', ')}: name each under WHAT, as ${form}`] : []),
     ];
   }
 }
@@ -659,9 +692,9 @@ class GitTree {
     return Date.parse(at.at(-1));
   }
 
-  // The base commit (DIFF_BASE when set, else where HEAD left origin/main) and its contract, read
+  // The base commit (DIFF_BASE when set, else where HEAD left `branch` on origin) and its contract, read
   // through git.
-  base(environment = process.env) {
+  base(environment = process.env, branch = 'main') {
     const requested = String(environment.DIFF_BASE || '').trim();
     let commit;
     if (requested) {
@@ -669,8 +702,8 @@ class GitTree {
       if (verified.status !== 0) throw new Error(`the base ${requested} is not a commit in this checkout; fetch full history, or set DIFF_BASE to a commit`);
       commit = verified.stdout.trim();
     } else {
-      const mergeBase = this.git(['merge-base', 'HEAD', 'origin/main']);
-      if (mergeBase.status !== 0) throw new Error('could not find where HEAD left origin/main; fetch origin/main, or set DIFF_BASE to the commit to compare with');
+      const mergeBase = this.git(['merge-base', 'HEAD', `origin/${branch}`]);
+      if (mergeBase.status !== 0) throw new Error(`could not find where HEAD left origin/${branch}; fetch origin/${branch}, or set DIFF_BASE to the commit to compare with`);
       commit = mergeBase.stdout.trim();
     }
     const shown = this.git(['show', `${commit}:${CONTRACT}`]);
@@ -688,14 +721,21 @@ function pullOf(environment) {
   return { created: pull.created_at, body: pull.body ?? '' };
 }
 
-// The growth check's answer for a description about to be posted from `root`, or null where the contract sets no limit.
-function descriptionGrowth(root, body, environment = process.env) {
+// The growth check's answer for a description about to be posted from `root`, or null where the contract sets no limit or
+// the folder does not hold the pull request's work. `pull` is given for one that is open: it returns { head, base }, the
+// commit and the branch GitHub has for it, or null when they were not read.
+function descriptionGrowth(root, body, { environment = process.env, pull = null } = {}) {
   const tree = new GitTree(root);
   const text = tree.read(CONTRACT);
   const contract = text === null ? null : RatchetContract.parse(text);
   if (contract?.errors.length) throw new Error(contract.errors[0]);
   if (!contract?.data.growth) return null;
-  return new GrowthCheck({ tree, census: tree.census(), limits: contract.data.growth, base: tree.base(environment), pull: { created: null, body } }).check();
+  const open = pull && pull();
+  if (pull && !open) throw new Error('the pull request was not read from GitHub, so whether this folder holds it is not known');
+  if (open && tree.git(['merge-base', '--is-ancestor', open.head, 'HEAD']).status !== 0) return null;
+  const base = tree.base(environment, open?.base);
+  if (!tree.own(base.commit).length) return null;
+  return GrowthCheck.of({ tree, census: tree.census(), contract, base, pull: { created: null, body } }).check();
 }
 
 const USAGE = 'Usage: toolkit-census.cjs <check|report|baseline> [--root <dir>]';
@@ -745,9 +785,7 @@ function main(argv = process.argv.slice(2), environment = process.env, out = pro
   try { base = tree.base(environment); } catch (error) { err.write(`CENSUS: ${error.message}\n`); return 2; }
   let result;
   try {
-    const { growth: limits } = contract.data;
-    const growth = limits ? new GrowthCheck({ tree, census, limits, base, pull: pullOf(environment) }) : null;
-    result = new RatchetCheck({ census, contract: contract.data, base, growth }).check();
+    result = new RatchetCheck({ census, contract: contract.data, base, growth: GrowthCheck.of({ tree, census, contract, base, pull: pullOf(environment) }) }).check();
   } catch (error) { err.write(`CENSUS: ${error.message}\n`); return 2; }
   for (const note of result.notes) out.write(`Note: ${note}\n`);
   const where = `base ${base.commit.slice(0, 12)}`;

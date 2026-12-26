@@ -10,6 +10,7 @@ const path = require('node:path');
 const checkFacts = require('./check-facts.cjs');
 const closingFacts = require('./closing-facts.cjs');
 
+const { LIMIT_FILE } = require('../../../skills/github-program-reconciler/scripts/review-cap.cjs');
 const VERSION_FILE = 'repo/contracts/toolkit-local-bridge/version.json';
 const OWNER = require('../../contracts/controller-kernel/stack-registry-v3.json').profiles['owner-claude'];
 const stamp = ({ model, reasoning }, member) => `Route: host-verified ${model}/${reasoning} pin=owner-claude/${member}`;
@@ -22,8 +23,8 @@ let files = 0;
 
 // `heads` gives a pull request a real commit as its head, `waiting` names ready ones with no verdict yet,
 // `changed` the files a pull request changes where the default one will not do, and `below` the text under
-// a ready one's verdict header and `says` a bullet of its description.
-function facts(f, { repository = 'example/repo', ready = [], lone = [], trains = [], main = green, heads = {}, waiting = [], changed = {}, below = {}, says = {} }) {
+// a ready one's verdict header and `says` a bullet of its description, and `contract` the census contract on main.
+function facts(f, { repository = 'example/repo', ready = [], lone = [], trains = [], main = green, heads = {}, waiting = [], changed = {}, below = {}, says = {}, contract = null }) {
   const headOf = number => heads[number] || sha(number);
   const pull = (number, body, base = 'main', branch = `pr-${number}`) => ({ number, draft: false, user: { login: 'example-builder' }, base: { ref: base },
     head: { ref: branch, sha: headOf(number), repo: { full_name: repository } }, body });
@@ -34,7 +35,7 @@ function facts(f, { repository = 'example/repo', ready = [], lone = [], trains =
   ];
   const file = path.join(f.root, `facts-${files += 1}.json`);
   fs.writeFileSync(file, JSON.stringify({
-    default_branch: 'main', viewer: 'example-builder', pulls, ...checkFacts.live(null, main),
+    default_branch: 'main', viewer: 'example-builder', pulls, contents: { [`main:${LIMIT_FILE}`]: contract }, ...checkFacts.live(null, main),
     comments: Object.fromEntries(ready.map(number => [number, [{ body: `Toolkit-G2: PASS ${headOf(number)} tier=NORMAL\n${G2_STAMP}\nLows: 0\nMediums: 0${below[number] ? `\n\n${below[number]}` : ''}`, user: { login: 'example-builder' }, author_association: 'OWNER', created_at: '2026-11-30T00:01:00Z' }]])),
     ...checkFacts.liveAll([...[...ready, ...waiting].map(number => [headOf(number), green]), ...lone.map(([number, checks]) => [headOf(number), checks])]),
     files: { ...Object.fromEntries([...[...ready, ...waiting].map(number => [number, [`f${number}.txt`]]), ...lone.map(([number]) => [number, [VERSION_FILE, `f${number}.txt`]])]), ...changed },
@@ -111,6 +112,7 @@ function pagedGh(live, repository = 'example/repo') {
     [/^issues\/(\d+)\/comments/, number => (given.comments || {})[number] || []],
     [/^issues\/(\d+)$/, number => ((given.issues || {})[number] ? [given.issues[number]] : null)],
     [/^pulls\/(\d+)\/files/, number => ((given.files || {})[number] || []).map(filename => ({ filename }))],
+    [/^contents\/(.+)\?ref=main$/, file => (typeof given.contents?.[`main:${file}`] === 'string' ? [given.contents[`main:${file}`]] : null)],
     [/^commits\/main$/, () => [`${main}\t2026-11-30T00:00:00Z`]],
     [/^commits\/([0-9a-f]{40})\/check-runs/, commit => at('checks', commit)],
     [/^actions\/runs\?head_sha=([0-9a-f]{40})/, commit => at('workflow_runs', commit)],
@@ -138,6 +140,9 @@ function pagedGh(live, repository = 'example/repo') {
   };
 }
 
+// gh's result for a file main does not have, or null for a call that asks for none.
+const noFile = args => (args.some(arg => /\/contents\/.+\?ref=main$/.test(arg)) ? { status: 1, stdout: '', stderr: 'gh: Not Found (HTTP 404)' } : null);
+
 // Stops this process's own clock (performance.now, which the hooks' deadlines read), so only slowRead moves it: the
 // time the test computer itself takes is never added, and a row's reads fit or not alike on a full computer.
 let spent = null;
@@ -158,7 +163,7 @@ function slowRead(ms, options) {
 }
 
 // NODE_OPTIONS for a child process in which `gh api` answers from the facts file `live` as GitHub would,
-// and every other gh call fails as a signed-out one does. Nothing reaches the network. With `slowMs`, each
+// and every other gh call fails as a signed-out one does, a file main does not have as GitHub's 404. Nothing reaches the network. With `slowMs`, each
 // call takes that long (slowRead); `log` gets each call's arguments, one line a call.
 function ghPreload(f, live, { slowMs = 0, log = null } = {}) {
   const file = path.join(f.root, `gh-${files += 1}.cjs`);
@@ -175,7 +180,7 @@ cp.spawnSync = (file, args, options) => {
   if (late) return late;
   const stdout = gh(args);
   // gh prints an answer GitHub added errors to, and ends with 1.
-  return stdout === null ? { status: 4, stdout: '', stderr: 'gh is signed out in this test' } : { status: stdout.includes('"errors":[') ? 1 : 0, stdout, stderr: '' };
+  return stdout === null ? support.noFile(args) || { status: 4, stdout: '', stderr: 'gh is signed out in this test' } : { status: stdout.includes('"errors":[') ? 1 : 0, stdout, stderr: '' };
 };
 `);
   return `--require "${file.replace(/\\/g, '/')}"`;
@@ -184,7 +189,7 @@ cp.spawnSync = (file, args, options) => {
 // What is wrong with a pack row's landing keys: `landing` (one of `landings`, what the live landing read
 // finds), `ready_pulls` (the open, ready pull requests packGh answers with), `misplaced_class` (those of them
 // whose PASS has its merge-resolution class line below the header), `over_size` (those whose description gives a reason
-// for more code than one may add, which their PASS does not confirm), `landing_read_ms`, `main_org_workflow` and `closing_reads` (packGh).
+// for more code than one may add, which their PASS does not confirm; the row's repository sets the limit in its census contract), `landing_read_ms`, `main_org_workflow` and `closing_reads` (packGh).
 function packErrors(fixture, landings) {
   const enabled = fixture.repo?.governance === 'enabled';
   const errors = [];
@@ -217,7 +222,8 @@ function packGh(root, { repo, ready_pulls: ready, misplaced_class: misplaced = [
     const first = require('node:child_process').execFileSync('git', ['-C', work, 'rev-list', '--max-parents=0', 'HEAD'], { encoding: 'utf8', windowsHide: true }).trim();
     require('../toolkit-governed-fixture-support.cjs').recordMerged(work, { home, commit: first, now });
   }
-  const live = facts({ root }, { repository, ready, main: orgWorkflow ? [...running, { id: 10, rules: 'example/rules' }] : green, heads: ready ? { [ready[0]]: head } : {},
+  const contract = ready ? require('node:child_process').spawnSync('git', ['-C', work, 'show', `HEAD:${LIMIT_FILE}`], { encoding: 'utf8', windowsHide: true }) : null;
+  const live = facts({ root }, { repository, ready, contract: contract?.status === 0 ? contract.stdout : null, main: orgWorkflow ? [...running, { id: 10, rules: 'example/rules' }] : green, heads: ready ? { [ready[0]]: head } : {},
     says: Object.fromEntries(over.map(number => [number, '**Over the size limit:** the finder and its index only work together'])),
     below: Object.fromEntries(misplaced.map(number => [number, `Review class: merge-resolution from=${sha(1)}`])) });
   return { support: __filename, live, repository, ready: Boolean(ready), slowMs, closing: closing && { ms: closing.ms, facts: { pull: { number: ready[0], body: 'UAT: NOT_REQUIRED (internal)\n\nCloses #1', head }, commits: ['task change'],
@@ -239,7 +245,7 @@ function packAnswer({ live, repository, ready, slowMs, closing, whole }, args, o
   }
   if (ready ? args[1] === '-i' : !['--paginate', 'graphql'].includes(args[1])) return null;
   const stdout = pagedGh(live, repository)(args);
-  return stdout === null ? null : slowRead(slowMs, options) || { status: 0, stdout, stderr: '' };
+  return stdout === null ? noFile(args) : slowRead(slowMs, options) || { status: 0, stdout, stderr: '' };
 }
 
-module.exports = Object.freeze({ G1_STAMP, G2_STAMP, facts, pagedGh, packAnswer, packErrors, packGh, ghPreload, holdClock, slowRead, green, running, sha, VERSION_FILE });
+module.exports = Object.freeze({ G1_STAMP, G2_STAMP, facts, pagedGh, packAnswer, packErrors, packGh, ghPreload, holdClock, noFile, slowRead, green, running, sha, VERSION_FILE });

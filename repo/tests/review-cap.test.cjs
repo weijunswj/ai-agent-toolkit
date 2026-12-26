@@ -57,7 +57,9 @@ const HOSTILE_PAGE = pr => [
 
 const OVER = '- **Over the size limit:** the finder and its index only work together';
 const CONFIRMED = 'Over the size limit: confirmed';
-const UNCONFIRMED = /cannot land: the description gives a reason for more code than one pull request may add, and no reviewer confirmed it: once it holds, the verdict's header says `Over the size limit: confirmed`/;
+const UNCONFIRMED = /cannot land: no reviewer confirmed its reason for going over the size limit: the verdict lacks the line `Over the size limit: confirmed`, which Toolkit \d+\.\d+\.\d+ or later can write; once the reason holds, the reviewer posts the verdict again with it$/;
+// The census contract on the default branch, of a repository that sets a limit.
+const LIMIT = JSON.stringify({ growth: { max_added_lines: 300 } });
 
 // M1: the landing table (G0 plan, closure matrix M1), one pull request per row (number 100 + row).
 // comments: verdicts oldest first, each { k (older head 1-9, 0 the head), result, counts, findings, who,
@@ -135,7 +137,8 @@ const ROWS = [
   // unmarked one is still a fix owed.
   { row: 57, comments: [{ counts: [1, 0], findings: [F('L1', 'rare-untested', ' then=row')] }], tasks: () => ({ 1: page([]) }), find: /round-1 PASS lists L1 with no row on #\d+:/, board: 'rows', unrowed: ['L1'] },
   { row: 58, comments: [{ counts: [1, 0], findings: [F('L1', 'rare-untested')] }], find: /a fix is owed before it lands \(L1\)/, board: 'fix' },
-  // More code than one pull request may add lands on a reason its reviewer confirmed (#2068 row 54). Rows 60, 63, 64 and
+  // More code than one pull request may add lands on a reason its reviewer confirmed (#2068 row 54), where the
+  // repository sets a limit. Rows 60, 63, 64 and
   // 65 read ready on main (7f8ce5d849). One that only names what it builds on lands as it did, so a review from before counts.
   { row: 60, says: [OVER], comments: [{}], find: UNCONFIRMED, board: 'invalid' },
   { row: 61, says: [OVER], comments: [{ findings: [CONFIRMED] }], find: 'ready', board: 'ready' },
@@ -161,7 +164,7 @@ const isPull = (spec, task) => Boolean(spec.pullTask) && task === taskOf(spec, s
 const pagesOf = spec => (spec.tasks ? Object.entries(spec.tasks(prOf(spec))).map(([index, text]) => [taskOf(spec, Number(index)), text]) : (spec.noTask ? [] : [[taskOf(spec, 1), page([])]]));
 
 // The table through `find --live`: one run judges every row (a pull request is ready when it is not skipped).
-function runFind(t) {
+function runFind(t, contract = LIMIT) {
   const f = trainFixture(t);
   t.mock.method(finder.LiveFacts.prototype, 'carries', () => true);
   const pulls = [];
@@ -179,7 +182,7 @@ function runFind(t) {
     for (const [task, text] of pagesOf(spec)) if (typeof text === 'string') issues[task] = { number: task, body: text, ...(isPull(spec, task) ? { pull_request: { url: `https://example.test/pulls/${task}` } } : {}) };
   }
   const live = path.join(f.root, 'facts.json');
-  fs.writeFileSync(live, JSON.stringify({ default_branch: 'main', viewer: 'example-builder', permissions: { 'example-builder': 'read' }, pulls, comments, ...checkFacts.liveAll(heads), files: Object.fromEntries(pulls.map(pull => [pull.number, ['b.txt']])), issues }));
+  fs.writeFileSync(live, JSON.stringify({ default_branch: 'main', viewer: 'example-builder', permissions: { 'example-builder': 'read' }, pulls, comments, ...checkFacts.liveAll(heads), files: Object.fromEntries(pulls.map(pull => [pull.number, ['b.txt']])), issues, contents: { 'main:repo/contracts/census-ratchets.json': contract } }));
   const result = train.run(['find', '--out', path.join(f.root, 'found.json'), '--live', live, '--pr', pulls.map(pull => pull.number).join(',')], f.repo, f.opts);
   const skips = new Map(result.skipped.map(line => [Number(/^#(\d+): /.exec(line)[1]), line.replace(/^#\d+: /, '')]));
   return { result, skips };
@@ -187,11 +190,12 @@ function runFind(t) {
 
 // The table through the sweep's live landing read (programme-state.cjs landingDue: boardingFacts, then
 // boardingOf) against the fake GitHub. `refuseTasks` makes the task-page read fail.
-function runBoard({ refuseTasks = false } = {}) {
+function runBoard({ refuseTasks = false, contract = LIMIT } = {}) {
   const repository = 'acme/app';
   const github = new FakeGitHub({ repository, store: 'acme/state-store' });
   github.clock = START;
   github.boardingTasksRefused = refuseTasks;
+  github.sizeLimitText = contract;
   const binding = state.validateBinding({ schema: state.SCHEMA.bindingV2, repository, governance: 'enabled', parents: [{ issue: 421, record_prefix: 'INT-TK421-' }],
     store: { kind: 'github', repository: 'acme/state-store', branch: 'main', path: `state/${repository}/` }, required_checks: ['validate'] });
   const green = [{ __typename: 'CheckRun', name: 'validate', status: 'COMPLETED', conclusion: 'SUCCESS', completedAt: iso(START), databaseId: 1, checkSuite: { app: { databaseId: 15368 }, workflowRun: { event: 'pull_request', file: { path: '.github/workflows/validate.yml' } } }, isRequired: false }];
@@ -237,6 +241,31 @@ test('M1 landing table through the sweep\'s boarding read: the same answer as fi
     if (spec.round && entry?.round !== spec.round) wrong.push(`row ${spec.row}: round ${entry?.round}, expected ${spec.round}`);
   }
   assert.deepEqual(wrong, []);
+});
+
+// Red when another repository's description is read for the two bullets (PR 2406 G2 M1).
+test('a repository that sets no size limit lands a description with those words as it always did', t => {
+  const rows = ROWS.filter(spec => spec.says).map(prOf);
+  const asked = ROWS.filter(spec => spec.find === UNCONFIRMED).map(prOf);
+  for (const [name, contract] of [['no contract', null], ['a contract with no limit', '{"schema":"toolkit-census-ratchets/v1"}']]) {
+    const [found, board] = [runFind(t, contract), runBoard({ contract })];
+    const held = asked.filter(n => found.skips.has(n) || !board.ready.has(n));
+    assert.deepEqual(held, [], name);
+    assert.ok(rows.length > held.length);
+  }
+  for (const contract of ['{"growth":{}}', 'not json']) assert.deepEqual(asked.filter(n => !runBoard({ contract }).ready.has(n)), asked, contract);
+  // Not read is said as that, and is no landing.
+  const cap = reviewCap();
+  const comments = [{ body: verdictBody({ n: 160 }), author_association: 'OWNER', created_at: iso(START) }];
+  const land = limited => cap.landingReview({ comments, verdict: finder.verdictFor(comments, hx(160)), number: 160, body: OVER, limited });
+  const unread = land(() => cap.setsLimit(() => { throw new Error('GitHub did not answer'); }));
+  assert.equal(unread.state, 'unread');
+  assert.match(cap.skipText(unread, { number: 160, head: hx(160) }), /needs one more read and whether this repository limits what one pull request may add could not be read: run it again$/);
+  assert.equal(land(() => false).state, 'ready');
+  const { reviewCapItems } = require(path.join(ROOT, 'repo/scripts/toolkit-owed-landing-items.cjs'));
+  const note = unrowed => reviewCapItems({ verdicts: [{ ...unread, unrowed, number: 160, head: hx(160), verdict: 'PASS' }] }).notes[0].text;
+  assert.match(note([]), /so whether its G2 PASS can land was not checked$/);
+  assert.match(note(['L1']), /so whether its G2 findings have rows was not checked$/);
 });
 
 test('M1 row 17: a task-page read that fails leaves a round-2 PASS with findings unread, never ready, and the rest decided', () => {

@@ -6732,13 +6732,14 @@ class ProgrammeGraphReader {
     if (!unique.every(number => Number.isSafeInteger(number) && number > 0)) throw new ProgrammeError('USAGE', 'Pull request numbers must be positive integers.');
     const [owner, name] = this.repository.split('/');
     const { rollup, shortList } = commitChecks();
+    const reviewCap = require('./review-cap.cjs');
     const out = { main: null, toolkit: false, pulls: new Map() };
     const batches = [];
     for (let start = 0; start < unique.length; start += 20) batches.push(unique.slice(start, start + 20));
     if (!batches.length) batches.push([]);
     for (const batch of batches) {
       const selection = batch.map(number => `p${number}: pullRequest(number:${number}) { number isDraft headRefOid headRefName baseRefName body files(first:100) { pageInfo { hasNextPage } nodes { path } } comments(last:100) { nodes { body author { login __typename } authorAssociation createdAt updatedAt } } commits(last:1) { nodes { commit { oid ${rollup(`isRequired(pullRequestNumber:${number})`)} } } } }`).join('\n');
-      const response = this.transport.request('POST', 'graphql', { query: `query($owner:String!,$name:String!){${this.account || this.cloudOwner !== null ? '' : 'viewer{login} '}repository(owner:$owner,name:$name){defaultBranchRef{name target{... on Commit{oid committedDate ${rollup()}}}} toolkitMarker: object(expression:"HEAD:repo/contracts/agent-rules/global-rules.md") { oid } riskTiers: object(expression:"HEAD:.github/toolkit-risk-tiers.json") { ... on Blob { text } } ${this.#workflowsField()} ${selection}}}`, variables: { owner, name } });
+      const response = this.transport.request('POST', 'graphql', { query: `query($owner:String!,$name:String!){${this.account || this.cloudOwner !== null ? '' : 'viewer{login} '}repository(owner:$owner,name:$name){defaultBranchRef{name target{... on Commit{oid committedDate ${rollup()}}}} toolkitMarker: object(expression:"HEAD:repo/contracts/agent-rules/global-rules.md") { oid } riskTiers: object(expression:"HEAD:.github/toolkit-risk-tiers.json") { ... on Blob { text } } sizeLimit: object(expression:"HEAD:${reviewCap.LIMIT_FILE}") { ... on Blob { text } } ${this.#workflowsField()} ${selection}}}`, variables: { owner, name } });
       if (response.status === 401) throw new ProgrammeError('GH_AUTH', 'GitHub rejected the sign-in.');
       const repo = response.json?.data?.repository;
       stopIfRunsRefused(response);
@@ -6751,6 +6752,7 @@ class ProgrammeGraphReader {
       out.toolkit = Boolean(repo.toolkitMarker?.oid);
       // The repository's risk-tier list (toolkit-risk-tier.cjs), or null for none (the default list).
       out.risk_tiers = typeof repo.riskTiers?.text === 'string' ? repo.riskTiers.text : null;
+      out.size_limit = reviewCap.setsLimit(() => (repo.sizeLimit ? repo.sizeLimit.text ?? '' : null));
       // The default branch's workflows (evaluateChecks): main's and each pull request's checks pass only
       // from the workflow file the default branch places for them.
       const workflows = this.#keepWorkflows(repo);
