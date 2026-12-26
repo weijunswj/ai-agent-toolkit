@@ -154,6 +154,8 @@ function lanesGiven(args) {
   const [count, said] = [args['live-lanes'], args['lanes-said']];
   if (count === undefined && said === undefined) return null;
   if (!/^[1-9]$/.test(String(count)) || typeof said !== 'string' || !said.trim()) throw usage('--live-lanes takes the owner\'s number, 1 to 9, and goes with --lanes-said "<their words>".');
+  // A bare number is an answer. A bracket is what is left of a printed blank, and marks alone are no words.
+  if (/[<>]/.test(said) || !/[\p{L}\p{N}]/u.test(said)) throw usage('--lanes-said takes what the owner said about lanes, with no < or > in it: put their words in place of the blank Toolkit printed. Nothing was read or written.');
   return { count: Number(count), said: ownerWords('--lanes-said', said.trim()) };
 }
 

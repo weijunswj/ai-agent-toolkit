@@ -147,7 +147,19 @@ test('red-first: the owner is asked with what a yes gives up in the question its
 });
 
 test('red-first: the printed lane line is refused while the owner\'s words in it are still Toolkit\'s blank', () => {
-  for (const blank of ['<their words about lanes>', 'their words about lanes', '<nine>', 'nine <their words>', '"<the owner\'s answer, in their words>"', '<the owner\u2019s words>']) {
+  // Each line the question prints, run with a blank not filled in; the last with only its number filled in.
+  const asked = fixture().dry([], { deps: { ...placed, settingsHome: home().settingsHome } }).result.asks.find(entry => entry.id === 'live-lanes');
+  const lines = asked.options.map(option => /`node "[^"]*programme\.cjs" ([^`]+)`/.exec(option.then)[1]);
+  assert.equal(lines.length, 2);
+  for (const line of [...lines, lines[1].replace('<number>', '5')]) {
+    const here = home();
+    const fx = fixture();
+    const run = fx.run([...[...line.matchAll(/"([^"]*)"|([^\s"]+)/g)].map(([, quoted, bare]) => quoted ?? bare), '--json'], { ...placed, settingsHome: here.settingsHome });
+    assert.equal(run.error?.code, 'USAGE', line);
+    wroteNothing(fx, run, line);
+    assert.equal(fs.existsSync(here.file), false, line);
+  }
+  for (const blank of ['nine >', 'fewer than <10', '\u{1F44D}', '...', '<their words about lanes>', 'their words about lanes', '<nine>', 'nine <their words>', '"<the owner\'s answer, in their words>"', '<the owner\u2019s words>']) {
     const here = home();
     const fx = fixture();
     const run = fx.takeover(['--live-lanes', '9', '--lanes-said', blank], { deps: { ...placed, settingsHome: here.settingsHome } });
@@ -156,7 +168,7 @@ test('red-first: the printed lane line is refused while the owner\'s words in it
     assert.equal(fs.existsSync(here.file), false, blank);
   }
   // Words of theirs that come close.
-  for (const words of ['9', 'nine', 'fewer than <10', 'use the word nine', 'the most, they said']) {
+  for (const words of ['5', '9', 'five', 'nine', 'nine please', 'use the word nine', 'the most, they said']) {
     const here = home();
     const run = fixture().takeover(['--live-lanes', '9', '--lanes-said', words], { deps: { ...placed, settingsHome: here.settingsHome } });
     assert.equal(run.error, null, `${words}: ${run.error?.message}`);
