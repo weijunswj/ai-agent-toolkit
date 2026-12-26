@@ -70,8 +70,8 @@ function endsOf(words, from, pieces) {
 // Whether a command's words start a host: the program they run is one, past NAME=value assignments and the wrappers.
 // What start takes before its program can be a guess (a title has no mark of its own), so every place the program may
 // stand is looked at, each once; a host's own name is never stepped over, since PowerShell's start takes no title and
-// bash hands start its words without their quotes.
-function startsHost(words, { titles, hosts, folders }) {
+// bash hands start its words without their quotes. `scripts` gets each text watch hands to a shell.
+function startsHost(words, { titles, hosts, folders }, scripts) {
   const places = [0]; const seen = new Set(); let found = false;
   while (places.length) {
     const at = places.pop(); const word = words[at];
@@ -95,6 +95,7 @@ function startsHost(words, { titles, hosts, folders }) {
       // timeout's first word is how long it waits; `command -v claude` only says where claude is.
       const next = past(at + 1, RUNNERS[name]) + (name === 'timeout' ? 1 : 0);
       places.push(next);
+      if (name === 'watch' && /\s/.test(words[next] || '')) scripts.add(words[next]);
     }
     if (!wraps) continue;
     places.push(at + 1);
@@ -148,7 +149,7 @@ class HostLaunches {
       const quoted = pieces.get(one);
       // A $ before a quote is bash's alone, so a text with one is read without it too.
       if (/\$['"]/.test(one)) scripts.add(one.replace(/\$(?=['"])/g, ''));
-      const started = (commands || []).find(command => startsHost(this.segmentOf(command), quoted) || startsHost(command.words, quoted));
+      const started = (commands || []).find(command => startsHost(this.segmentOf(command), quoted, scripts) || startsHost(command.words, quoted, scripts));
       if (started) return started.document ? 'document' : true;
       if ((commands === null || read.cut.has(one)) && this.spelledOut(one).some(reading => HOST_NAMED.test(reading))) return true;
     }

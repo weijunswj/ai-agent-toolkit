@@ -13,12 +13,11 @@ function programName(word) {
 
 // The programs unwrap() reads through, with the options of each whose value is the next word, as each program's own help gives
 // them (GNU's, and macOS's and FreeBSD's where they have more). One with a ? takes its value glued on alone (`xargs -iR`, `--replace=R`), so the next word is the program or its option.
-const WRAPPERS = { nohup: [], builtin: [], call: [], winpty: [], command: [], time: ['-f','-o','--format','--output'], sudo: ['-a','-u','-g','-h','-p','-C','-T','-D','-R','-U','-r','-t','-c','--user','--group','--host','--prompt','--close-from','--command-timeout','--chdir','--chroot','--other-user','--role','--type','--login-class','--auth-type'], doas: ['-u','-a'], nice: ['-n','--adjustment'], timeout: ['-k','-s','--kill-after','--signal'], env: ['-u','--unset','-C','--chdir','-a','--argv0','--env0-from','-P','-L','-U'], xargs: ['-I','-J','-R','-S','-L','-n','-P','-d','-E','-s','-a','-i?','-l?','-e?','--max-args','--max-procs','--delimiter','--process-slot-var','--max-chars','--arg-file'], exec: ['-a'], setsid: [], stdbuf: ['-i','-o','-e','--input','--output','--error'], ionice: ['-c','-n','--class','--classdata'], busybox: [], wsl: ['-d','-u','--distribution','--user','--cd','--shell-type'] }; const ENV_SPLITS = /^-(?:[iv0]*S|-s)/;
-// Those that only a shell is looked for behind (`hides`): a guarded gh write behind one stays hidden, so it is refused and asked about nowhere, and
-// one named by the words of any other program there (`setsid grep a gh issue close 1`) is refused as well.
-const HIDES = /^(?:setsid|stdbuf|ionice|busybox|wsl)$/;
-// One more, whose words are a script (watchedScript), so only a document's reading and the launch check read through it (toolkit-host-launch.cjs).
-const RUNNERS = Object.freeze({ ...WRAPPERS, watch: ['-n', '-q', '-s', '--interval', '--equexit', '--shotsdir'] });
+const WRAPPERS = { nohup: [], builtin: [], call: [], winpty: [], command: [], time: ['-f','-o','--format','--output'], sudo: ['-a','-u','-g','-h','-p','-C','-T','-D','-R','-U','-r','-t','-c','--user','--group','--host','--prompt','--close-from','--command-timeout','--chdir','--chroot','--other-user','--role','--type','--login-class','--auth-type'], doas: ['-u','-a'], nice: ['-n','--adjustment'], timeout: ['-k','-s','--kill-after','--signal'], env: ['-u','--unset','-C','--chdir','-a','--argv0','--env0-from','-P','-L','-U'], xargs: ['-I','-J','-R','-S','-L','-n','-P','-d','-E','-s','-a','-i?','-l?','-e?','--max-args','--max-procs','--delimiter','--process-slot-var','--max-chars','--arg-file'], exec: ['-a'] }; const ENV_SPLITS = /^-(?:[iv0]*S|-s)/;
+// More of them, which a text is read both past and not past (`past`): a guarded gh write anywhere in the words of one is refused, whatever it starts.
+const MORE_WRAPPERS = Object.freeze({ ...WRAPPERS, setsid: [], stdbuf: ['-i', '-o', '-e', '--input', '--output', '--error'], ionice: ['-c', '-n', '--class', '--classdata'], busybox: [] });
+// And those whose words are a script (handedScript), so only a document's reading and the launch check read through them (toolkit-host-launch.cjs).
+const RUNNERS = Object.freeze({ ...MORE_WRAPPERS, wsl: ['-d', '-u', '--distribution', '--user', '--cd', '--shell-type'], watch: ['-n', '-q', '-s', '--interval', '--equexit', '--shotsdir'] });
 // Whether `word` is `long`, written out or shortened as GNU programs take it (`--sig` is --signal), its value glued on or not.
 const shortens = (word, long) => { const name = word.split('=', 1)[0]; return name.length > 2 && long.startsWith(name); };
 // Whether a wrapper's option takes the next word as its value: one of `options`, a long one shortened, or a group of short ones
@@ -37,9 +36,9 @@ function startsLogin(word) {
   const at = valueAt(WRAPPERS.sudo, word);
   return /^-./.test(word) && word.slice(1, at < 0 ? undefined : at).includes('i');
 }
-// Strip only the documented wrapper subset, keeping expansion flags aligned with words.
+// Strip only the documented wrapper subset, keeping expansion flags aligned with words. wsl alone starts a shell, so it leaves one.
 function unwrap(command, wrappers = WRAPPERS) {
-  let at = 0; let tight = null; let movesTarget = false; let hidden = false; let hides = false; let script; let scriptExpanding = false;
+  let at = 0; let tight = null; let movesTarget = false; let hidden = false; let past = false; let linux = false; let script; let scriptExpanding = false;
   const word = i => tight !== null && i === 0 ? tight : command.words[at + i];
   const drop = n => { at = Math.min(command.words.length, at + n); tight = null; };
   let tightReads = 0; const onward = new Onward(-1);
@@ -60,12 +59,13 @@ function unwrap(command, wrappers = WRAPPERS) {
     const name = programName(word(0) || '');
     if (name === 'command') { let i = 1; while (word(i)?.startsWith('-')) { if (word(i) === '-v' || word(i) === '-V') break; i++; } if (word(i) === '-v' || word(i) === '-V') break; }
     if (Object.hasOwn(wrappers, name)) {
-      drop(1); if (HIDES.test(name)) hidden = hides = true;
+      drop(1); past ||= !Object.hasOwn(WRAPPERS, name); linux = name === 'wsl';
       while ((command.words.length - at)) {
         if (/^[A-Za-z_]\w*=/.test(word(0))) { if (/^GH_REPO=/.test(word(0))) movesTarget = true; drop(1); continue; }
         if (word(0) === '--') { drop(1); break; }
         const split = name === 'env' && (/^-[iv0]*S=?(.*)$/s.exec(word(0)) || (shortens(word(0), '--split-string') && /^[^=]*=?(.*)$/s.exec(word(0))));
-        if (split) { script = (split[1] || word(1))?.replace(/\\_/g, ' '); scriptExpanding = Boolean(command.expanding[at + (split[1] ? 0 : 1)]); drop(split[1] ? 1 : 2); break; }
+        // It splits `\_` as a space, and leaves out what stands behind a # that starts a word.
+        if (split) { script = (split[1] || word(1))?.replace(/\\_/g, ' ').replace(/(?:^|\s)#[^'"]*$/, ''); scriptExpanding = Boolean(command.expanding[at + (split[1] ? 0 : 1)]); drop(split[1] ? 1 : 2); break; }
         // The options that move the folder the program runs in, alone, glued or clustered (`env -iC x`, `sudo -uD x`).
         if (name === 'env' && (/^-[A-Za-z]*C/.test(word(0)) || shortens(word(0), '--chdir'))) movesTarget = true;
         if (name === 'sudo' && (/^-[A-Za-z]*[DR]/.test(word(0)) || shortens(word(0), '--chdir') || shortens(word(0), '--chroot') || startsLogin(word(0)))) movesTarget = true;
@@ -78,7 +78,8 @@ function unwrap(command, wrappers = WRAPPERS) {
     if (before === (command.words.length - at)) break;
   }
   const rest = command.words.slice(at); if (tight !== null) rest[0] = tight;
-  return { words: rest, expanding: command.expanding.slice(at), movesTarget, hidden, hides, script, scriptExpanding };
+  if (!rest.length && linux) rest.push('sh');
+  return { words: rest, expanding: command.expanding.slice(at), movesTarget, hidden, past, script, scriptExpanding };
 }
 
-module.exports = Object.freeze({ ENV_SPLITS, RUNNERS, programName, shortens, unwrap, valueFollows });
+module.exports = Object.freeze({ ENV_SPLITS, MORE_WRAPPERS, RUNNERS, programName, shortens, unwrap, valueFollows });

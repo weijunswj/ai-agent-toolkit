@@ -4,6 +4,7 @@
 // (toolkit-shell-call.cjs, which loads this and hands it on), and every reading of a call that the launch check and the closing
 // check go through (textsRun). It only reads the words it is given, and never runs them.
 
+const path = require('node:path');
 const { settledReadings } = require('./toolkit-shell-layout.cjs');
 
 // The last part of a program's path, in lower case.
@@ -15,11 +16,12 @@ const SHELLS = /(?:^|[\\/])(?:r?bash|sh|zsh|d?ash|ksh|fish|pwsh|powershell|cmd|e
 // `-Command -` leaves the `-` alone, and Windows PowerShell's other options stand without its name.
 // cmd and PowerShell told to read their input by its name read it too.
 // The file of an input may be spelled in many ways (`/dev/fd//0`, `/proc/self/root/dev/stdin`, `/dev/std?n`, `../dev/stdin`), so what it starts
-// with, or its last name, tells it.
-const INPUT_FILE = /^\/+(?:dev\/+(?:\.\/+)*(?:stdin|fd\/|.*[?*[])|proc\/)|(?:^|\/)stdin$/;
-const READS_STDIN = new RegExp(`^(?:-.*|\\+[A-Za-z]+)$|${INPUT_FILE.source}`);
+// with, or its last name, tells it, as written and with its path tidied once (`/dev/../dev/fd/0`).
+const INPUT_FILE = /^\/(?:dev\/(?:stdin|fd\/|.*[?*[])|proc\/)|(?:^|\/)stdin$/;
+const inputFile = word => INPUT_FILE.test(word) || (word.includes('/') && INPUT_FILE.test(path.posix.normalize(word)));
+const readsInput = word => /^(?:-.*|\+[A-Za-z]+)$/.test(word) || inputFile(word);
 // What names it to bash, after which every word is an argument of the script: -s, or the file of an input.
-const SAYS_STDIN = new RegExp(`^-[A-Za-z]*s[A-Za-z]*$|${INPUT_FILE.source}`);
+const saysInput = word => /^-[A-Za-z]*s[A-Za-z]*$/.test(word) || inputFile(word);
 const POSIX_NAME = /^(?:r?bash|sh|zsh|d?ash|ksh|fish)$/;
 // The options of bash, and of PowerShell, whose value is the next word.
 const POSIX_VALUE = /^(?:[-+][A-Za-z]*[oO]|--rcfile|--init-file)$/;
@@ -30,13 +32,21 @@ const CMD_OPTION = /^(?:\/{1,2}[a-z](?::[^\s/]*)?)+$/i;
 const CMD_RUNS_SCRIPT = /^(?:\/{1,2}[a-z](?::[^\s/]*)?)*\/{1,2}[ckr]/i;
 // What opens a redirection, and one whose file is the next word.
 const REDIRECTION = /^(?:\d*|\*|\{\w+\})(?:&?>|<)/; const TAKES_FILE = /^(?:\d*|\*|\{\w+\})&?[<>]+&?$/;
-// A redirection before a program is the same behind it (`>f sh -c "..."`, `! <<A sh -c "..."`), where every reader of its words looks past it.
-// Says whether it moved one: a document's place counts as one, and a < PowerShell reads as no redirection stays.
-const LEADS = /^(?:[A-Za-z_]\w*=.*|do|then|else|elif|if|while|until|!)$/s; const HEREDOC = /^__heredoc_\d+__$/;
-function redirectsLast(command, raw, powershell) {
-  const { words, offsets } = command; const from = words.findIndex(word => !LEADS.test(word)); let to = from;
-  while (to >= 0 && to < words.length && (HEREDOC.test(words[to]) || REDIRECTION.test(words[to]) && !(powershell && /^<+[^<'"\s]/.test(raw.slice(offsets[to], offsets[to] + 8))) && /[\d*<>&{]/.test(raw[offsets[to]]))) to += TAKES_FILE.test(words[to]) ? 2 : 1;
-  const moved = to > from && to < words.length; if (moved) for (const key of ['words', 'offsets', 'expanding']) command[key] = [...command[key].slice(0, from), ...command[key].slice(to), ...command[key].slice(from, to)];
+// A redirection is the same wherever it stands among a command's words (`>f sh -c "..."`, `! <<A sh -c "..."`, `nohup >f sh -c "..."`), so all
+// of them are put last, where every reader of the words looks past them. Says whether that moved one: a document's place counts as one, and a <
+// PowerShell reads as no redirection stays. A > with nothing behind it, which opens a group (`tee >(sh)`), is still the last word. In a text read
+// as it stands (`asStands`), only those before the program are, but for a document, a here-string of one plain word, which is no script, and a *>.
+const HEREDOC = /^__heredoc_\d+__$/;
+function redirectsLast(command, raw, powershell, asStands) {
+  const { words, offsets } = command; const own = []; const redirects = []; let leads = true;
+  for (let at = 0; at < words.length; at += 1) {
+    const place = HEREDOC.test(words[at]);
+    leads &&= !asStands || !(place || /^(?:\*|\d*<<(?!<))/.test(words[at]) || (words[at] === '<<<' && /^\w+$/.test(words[at + 1])) || !(REDIRECTION.test(words[at]) || /^[A-Za-z_]\w*=/.test(words[at])));
+    if (!leads || !place && !(REDIRECTION.test(words[at]) && !(powershell && /^<+[^<'"\s]/.test(raw.slice(offsets[at], offsets[at] + 8))) && /[\d*<>&{]/.test(raw[offsets[at]]))) { own.push(at); continue; }
+    redirects.push(at); if (!place && TAKES_FILE.test(words[at]) && at + 1 < words.length) redirects.push(at += 1);
+  }
+  const order = [...own, ...redirects]; const moved = own.length > 0 && order.some((from, at) => from !== at);
+  if (moved) for (const key of ['words', 'offsets', 'expanding']) { const all = command[key]; command[key] = order.map(at => all[at]); }
   return moved;
 }
 // PowerShell's own command for running a text, which bash has none of (`inBash`, below), and its options: a value is glued on behind a
@@ -61,16 +71,16 @@ function readsStdin([given = '', ...rest]) {
   const dropped = given.replace(/\\/g, ''); const shell = /^(?:\.|source)$/.test(dropped) ? dropped : given; const words = [shell, ...rest];
   if (shell === '-' && words.length === 1) return true;
   // A dot or source given the input's name runs it, whatever stands before it (`. /dev/stdin`, `source -- /dev/stdin`).
-  if (/^(?:\.|source)$/.test(shell)) return words.some(word => INPUT_FILE.test(word));
+  if (/^(?:\.|source)$/.test(shell)) return words.some(inputFile);
   if (!SHELLS.test(shell) && !shell.startsWith('-')) return false;
   const name = lastPart(shell).replace(/\.exe$/, '');
-  if (ONLY_POWERSHELL.test(name)) return [words.slice(1), expressionWords(words)].some(said => said.every(word => READS_STDIN.test(word)));
+  if (ONLY_POWERSHELL.test(name)) return [words.slice(1), expressionWords(words)].some(said => said.every(readsInput));
   if (name === 'cmd' && !words.slice(1).some(word => CMD_RUNS_SCRIPT.test(word))) return true;
   const posix = POSIX_NAME.test(name);
   for (let at = shell.startsWith('-') ? 0 : 1; at < words.length; at += 1) {
-    if (posix && SAYS_STDIN.test(words[at])) return true;
+    if (posix && saysInput(words[at])) return true;
     if ((posix ? POSIX_VALUE : POWERSHELL_VALUE).test(words[at])) at += 1;
-    else if (!READS_STDIN.test(words[at]) && !(name === 'cmd' && CMD_OPTION.test(words[at]))) return false;
+    else if (!readsInput(words[at]) && !(name === 'cmd' && CMD_OPTION.test(words[at]))) return false;
   }
   return true;
 }
@@ -113,6 +123,9 @@ function pipedScripts(commands, inBash = false) {
   return scripts;
 }
 
+// The text watch hands to a shell again and again (`watch -n 5 'gh pr view 7'`): the launch check adds one that stands behind other programs.
+const watched = commands => commands.filter(({ words }) => lastPart(words[0]) === 'watch').flatMap(({ words }) => words.slice(1).filter(word => /\s/.test(word)).slice(0, 1));
+
 // Every text a shell runs of `texts`, each as written and as settledReadings settles it: those texts, and each script printed into a shell in
 // them, read the same way again. The launch check and the closing check both take their readings from here, so neither passes a text
 // for a reading the other one makes. Named failure: a close piped to a shell, or behind a quote only one shell sees, passed the
@@ -133,7 +146,7 @@ function* textsRun(texts, shell, read, { waits = false, inBash = false } = {}) {
       // Built once for all the scripts of a reading, and for none where there is none, so many scripts cost no more than their length.
       let around = null;
       const moved = moves || (commands || []).some(command => command.movesTarget);
-      for (const script of [...scripts, ...pipedScripts(commands || [], inBash && depth === 0)]) {
+      for (const script of [...scripts, ...pipedScripts(commands || [], inBash && depth === 0), ...watched(commands || [])]) {
         const key = `${moved} ${script}`; if (seen.has(key)) continue;
         around ??= [...outer, ...(commands || [])];
         seen.add(key); queue.push({ text: script, depth: depth + 1, outer: around, moves: moved });

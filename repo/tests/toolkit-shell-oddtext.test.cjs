@@ -43,7 +43,7 @@ const PLACES = {
     ['rrrr pppp', 'rrrr rrrr', "echo \"echo 'ls' | sh\" | sh; (echo \"echo 'X' | sh\" | sh"],
     ['rrrr pppp', 'rrrr rrrr', "echo 'cat b | sh; X' | sh"],
   ],
-  "what watch is given is a script": [
+  "only the first text watch is given is a script": [
     ['rrrr pppp', 'rrrr rrrr', "watch 'X'"],
     ['rrrr pppp', 'rrrr rrrr', "watch 'ls -l'; watch -n 5 'X'"],
     ['rrrr pppp', 'rrrr rrrr', "watch -n 5 --title 'X' ; (true"],
@@ -250,7 +250,7 @@ const PLACES = {
   "a redirection in front is one behind only before a program": [
     ['rrrr rrrr', 'rrrr rrrr', ">f sh -c sh -c 'X'"],
     ['rrrr rrrr', 'rrrr rrrr', "<f sh -c sh -c 'X'"],
-    ['rrrr rrrr', 'pppp pppp', "true; <<< X"],
+    ['rrrr rrrr', 'rrrr rrrr', "true; <<< X"],
     ['rrrr rrrr', 'rrrr rrrr', "2>&1 sh -c sh -c 'X'"],
   ],
   "the options of iex are read as text too": [
