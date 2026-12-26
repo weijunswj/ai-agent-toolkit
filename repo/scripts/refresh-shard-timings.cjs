@@ -175,18 +175,23 @@ function manifestText(manifest) {
 function command(program, args, options = {}) {
   const result = spawnSync(program, args, { encoding: 'utf8', windowsHide: true, ...options });
   if (result.error) throw new Error(`${program} could not start: ${result.error.message}`);
-  if (result.status !== 0) throw new Error(`${program} ${args[0]} failed: ${(result.stderr || result.stdout || '').trim().split('\n').slice(-3).join(' ')}`);
+  if (result.status !== 0) {
+    // A hint or a warning is no reason: it is told only when nothing else was said.
+    const told = [result.stderr, result.stdout].map(said => (said || '').split('\n').map(line => line.trim()).filter(line => line && !/^(?:remote: )?(?:hint|warning):/i.test(line)));
+    const lines = told.find(some => some.length) || [(result.stderr || '').trim()];
+    throw new Error(`${program} ${args[0]} failed: ${lines.slice(-3).join(' ')}`);
+  }
   return result.stdout;
 }
 
 const NO_REASON = 'git gave no reason';
-const firstLine = text => (text || '').trim().split(/\r?\n/)[0];
 
-// Cleanup must preserve the primary result even when Git cannot start or delete the ref.
+// Cleanup must preserve the primary result even when Git cannot start or delete the ref. Its reason is the line Git marks
+// as the error: other lines, as a warning, tell of something else.
 function gitCommand(root, args) {
   try {
     const result = spawnSync('git', args, { cwd: root, encoding: 'utf8', windowsHide: true, maxBuffer: 256 * 1024 * 1024 });
-    return { ok: !result.error && result.status === 0, stdout: result.stdout || '', said: result.error?.message || firstLine(result.stderr) };
+    return { ok: !result.error && result.status === 0, stdout: result.stdout || '', said: result.error?.message || /^(?:error|fatal): .*/m.exec(result.stderr)?.[0] };
   } catch (error) {
     return { ok: false, stdout: '', said: error.message };
   }

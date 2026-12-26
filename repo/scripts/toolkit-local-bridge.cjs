@@ -659,6 +659,9 @@ function checkoutAlreadyCurrent(args, state, { now = Date.now() } = {}) {
   return true;
 }
 
+// The branch and the commit a start switched the folder away from, as every report of that start names them.
+const switchOf = ({ branchSwitchedFrom = '', switchedFromCommit = '' }) => ({ branchSwitchedFrom, switchedFromCommit });
+
 function validateAndUpdateRepo(state, args = {}) {
   const repoPath = path.resolve(state.repo_path || '');
   const branch = state.repo_branch || DEFAULT_REPO_BRANCH;
@@ -702,12 +705,12 @@ function validateAndUpdateRepo(state, args = {}) {
     });
   }
   // Where the folder was before this start moved it: a stopped update tells the move from there, the switch included.
-  const started = { fromCommit: requireGit(repoPath, ['rev-parse', 'HEAD'], 'read current commit'), branchSwitchedFrom: '' };
+  const started = { fromCommit: requireGit(repoPath, ['rev-parse', 'HEAD'], 'read current commit') };
   let { fromCommit } = started;
   if (currentBranch !== branch) {
     const switchResult = throwIfReadersBusy(whileTreeMoves(controlRootOf(args), () => gitCommand(repoPath, ['switch', branch], { timeout: 120000 })), started);
     // A switch can be done and its answer lost, or a hook of the folder can fail after it: then the folder itself tells.
-    if (switchResult.ok || gitCommand(repoPath, ['rev-parse', '--abbrev-ref', 'HEAD']).stdout.trim() === branch) started.branchSwitchedFrom = currentBranch;
+    if (switchResult.ok || gitCommand(repoPath, ['rev-parse', '--abbrev-ref', 'HEAD']).stdout.trim() === branch) Object.assign(started, { branchSwitchedFrom: currentBranch, switchedFromCommit: started.fromCommit });
     if (!gitStepAnswered(switchResult, ['switch'], 120000, started).ok) {
       throw repoUpdateError('skipped', `git switch ${branch} failed: ${commandOutput(switchResult)}`, {
         ...started,
@@ -717,7 +720,6 @@ function validateAndUpdateRepo(state, args = {}) {
     }
     fromCommit = requireGit(repoPath, ['rev-parse', 'HEAD'], 'read current commit', started);
   }
-  const { branchSwitchedFrom } = started;
   // FETCH_HEAD is overwritten by any other fetch in this worktree.
   const fetchRef = `refs/toolkit/fetch/${process.pid}-${crypto.randomBytes(12).toString('hex')}`;
   try {
@@ -767,7 +769,7 @@ function validateAndUpdateRepo(state, args = {}) {
       fromCommit,
       toCommit,
       changedFiles,
-      branchSwitchedFrom,
+      ...switchOf(started),
       error: error.repoUpdateDetails?.error || error.message,
       kind: error.repoUpdateDetails?.kind || '',
       validationStatus: error.repoUpdateDetails?.validationStatus || 'failed',
@@ -779,7 +781,7 @@ function validateAndUpdateRepo(state, args = {}) {
     fromCommit,
     toCommit,
     changedFiles,
-    branchSwitchedFrom,
+    ...switchOf(started),
     validation,
     status: fromCommit === toCommit ? 'up-to-date' : 'updated'
   };
@@ -1716,7 +1718,7 @@ function repoReportContextFromUpdate(state, updateResult, previousObservedCommit
     changedFiles: externalAdvanceDetected ? externalChangedFiles : (updateResult.changedFiles || []),
     validationStatus: updateResult.validation?.status || 'passed',
     branch,
-    branchSwitchedFrom: updateResult.branchSwitchedFrom || '',
+    ...switchOf(updateResult),
     remote,
     externalAdvanceDetected,
     externalAdvanceFromCommit: externalAdvanceDetected ? previousObservedCommit : '',
@@ -1800,15 +1802,17 @@ function pluginVersionRow(syncSource, state) {
 // folder at all, so that report says what the folder is on, read from the folder itself, and never calls the
 // published commit the one it was updated to.
 function reportCommits(repo, state) {
-  const from = repo.externalAdvanceFromCommit || repo.fromCommit || 'none';
-  if (!['skipped', 'git-out-of-time'].includes(repo.status)) {
+  const stopped = ['skipped', 'git-out-of-time'].includes(repo.status);
+  const before = (stopped && repo.switchedFromCommit) || repo.fromCommit;
+  const from = repo.externalAdvanceFromCommit || before || 'none';
+  if (!stopped) {
     const commit = repo.externalAdvanceToCommit || repo.toCommit || currentToolkitCommit(state);
-    return { commit, from, moved: true, known: true, lines: [`- Toolkit updated to commit: ${inlineCode(commit)}`, `- Previous commit: ${inlineCode(from)}`] };
+    return { commit, from, moved: true, known: true, lines: [`- Toolkit updated to commit: ${inlineCode(commit)}`, `- Previous commit${repo.branchSwitchedFrom ? ` of ${inlineCode(repo.branch)}` : ''}: ${inlineCode(from)}`] };
   }
   const commit = (state.repo_path && currentToolkitCommit(state)) || 'unknown';
   // With no first commit read the update stopped before the steps that move the folder.
-  const moved = Boolean(repo.fromCommit) && commit !== 'unknown' && commit !== repo.fromCommit;
-  const known = commit !== 'unknown' || !repo.fromCommit;
+  const moved = Boolean(before) && commit !== 'unknown' && commit !== before;
+  const known = commit !== 'unknown' || !before;
   return { commit, from, moved, known, lines: [
     `- Toolkit's own folder is on commit: ${inlineCode(commit)}${moved ? `; this start moved it there from ${inlineCode(from)}, then stopped` : known ? '; this start did not move it to a newer one' : ', as it could not be read'}`,
     ...(repo.toCommit && repo.toCommit !== commit ? [`- Published commit, not applied: ${inlineCode(repo.toCommit)}`] : [])] };
@@ -1872,7 +1876,7 @@ function buildUpdateReport({ args, state, checksum, context, problems, reportPat
   lines.push(`- Previous observed commit: ${inlineCode(previousCommit)}`);
   lines.push(`- Current commit: ${inlineCode(commit)}`);
   if (repo.branchSwitchedFrom) {
-    lines.push(`- Bridge action: auto-switched clean Toolkit repo from ${inlineCode(repo.branchSwitchedFrom)} to ${inlineCode(repo.branch || 'configured branch')}.`);
+    lines.push(`- Bridge action: auto-switched clean Toolkit repo from ${repo.branchSwitchedFrom === 'HEAD' ? 'no branch' : inlineCode(repo.branchSwitchedFrom)} (commit ${inlineCode(repo.switchedFromCommit)}) to ${inlineCode(repo.branch || 'configured branch')}.`);
   }
   if (repo.status === 'updated') {
     lines.push('- Bridge action: fast-forwarded the configured local repo during this hook run.');
@@ -1957,7 +1961,7 @@ function updateReportSignature({ args, checksum, context }) {
       status: repo.status || '',
       error: repo.error || '',
       branch: repo.branch || '',
-      branchSwitchedFrom: repo.branchSwitchedFrom || '',
+      ...switchOf(repo),
       remote: repo.remote || '',
       fromCommit: repo.fromCommit || '',
       toCommit: repo.toCommit || '',
@@ -2903,7 +2907,7 @@ class RepositoryAutoUpdateOperation {
   #recordUpdateFailure(error, state) {
     const args = this.#args, done = this.#updateResult;
     const details = error.repoUpdateDetails || (done ? { fromCommit: done.fromCommit, toCommit: done.toCommit, changedFiles: done.changedFiles,
-      branchSwitchedFrom: done.branchSwitchedFrom, validationStatus: done.validation?.status } : {});
+      ...switchOf(done), validationStatus: done.validation?.status } : {});
     let statusState = applyRepoUpdateStatus(state, error.repoUpdateStatus || 'skipped', {
       fromCommit: details.fromCommit || '', toCommit: details.toCommit || '', error: details.error || error.message });
     let snapshot = this.#snapshotFor(statusState);
@@ -2919,7 +2923,7 @@ class RepositoryAutoUpdateOperation {
           changedFiles: details.changedFiles || [],
           validationStatus: details.validationStatus || (error.repoUpdateStatus === 'validation-failed' ? 'failed' : 'not run'),
           branch: state.repo_branch,
-          branchSwitchedFrom: details.branchSwitchedFrom || '',
+          ...switchOf(details),
           error: details.error || error.message,
           message: error.message,
           kind: details.kind || '',
@@ -2977,6 +2981,8 @@ class RepositoryAutoUpdateOperation {
                 toCommit: updateResult.toCommit,
                 changedFiles: updateResult.changedFiles || [],
                 validationStatus: updateResult.validation?.status || 'passed',
+                branch: this.#state.repo_branch,
+                ...switchOf(updateResult),
                 error: error.message
               },
               nativePluginCache: this.#nativePluginCache

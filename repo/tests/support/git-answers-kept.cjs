@@ -1,39 +1,42 @@
 'use strict';
 
 // Loaded first by a test file that asks git about the same few commits many times over: on Windows starting git is nearly
-// all of such a file's time. What git says of a commit named by its whole id never changes, so each such question goes to
-// git once, and the same question gets that answer again. Everything else runs each time: a question that names a branch,
-// reads the folder or shows the names or notes of a commit, a command that writes, and one whose answer was a failure or that found nothing.
+// all of such a file's time. A question that nothing done later in the repository can answer otherwise goes to git once,
+// and the same question gets that answer again. Only the known shapes below count as that: files, messages, parents and
+// ranges of commits named by their whole id. Everything else runs each time, and so does a question that failed, found
+// nothing or named something missing.
+// Not covered: a git setting, an attributes file, `git replace`, and a commit taken out of its repository can change a
+// kept answer. A test file that does one of these between two questions does not load this.
 const children = require('node:child_process');
 const path = require('node:path');
 
 const READS = new Set(['cat-file', 'diff', 'diff-tree', 'log', 'ls-tree', 'merge-base', 'rev-list', 'rev-parse', 'show']);
-const ID = /^[0-9a-f]{40}(?:$|[\^:]|\.{2,3}[0-9a-f]{40}$)/;
-const OTHER_REFS = /^--(?:all|batch-all-objects|branches|decorate|exclude|glob|not|notes|reflog|remotes|tags)\b/;
-// A date counted from now, and the names and notes of a commit, in a format or without one.
-const CHANGING = /^--(?:after|before|since|until)\b|%[dDNSg(]/;
-const FORMAT = /^--(?:format|pretty)=.*%/;
+// A whole id, its parents, its commit or tree, a file in it, or a range that ends at another whole id.
+const ID = /^[0-9a-f]{40}(?:(?:\^(?:\d+|\{(?:commit|tree)?\})?)*(?::[^\0]*)?|\.{2,3}[0-9a-f]{40})$/;
+const FLAG = /^(?:-\d+|-[rz]|--(?:batch|batch-check|first-parent|full-tree|ignore-submodules=none|is-ancestor|name-only|no-relative|no-renames|no-show-signature|parents|quiet|remerge-diff|reverse|verify))$/;
+// Ids, parents and the message only: names, notes, dates counted from now and shortened ids change.
+const FORMAT = /^--format=(?=.*%)(?:[^%]|%(?:[BHPTbs]|x[0-9a-f]{2}))+$/;
 
-// Whether these arguments of git, and the lines it is given to read, ask only about commits and files named by whole id.
+// Whether these arguments of git, and the lines it is given to read, ask only for what stays as it is.
 function lasting(args, input = '') {
   const [command, ...rest] = args[0] === '--no-replace-objects' ? args.slice(1) : args;
   const words = rest.includes('--') ? rest.slice(0, rest.indexOf('--')) : rest;
   const flags = words.filter(word => word.startsWith('-'));
-  const names = [...words.filter(word => !word.startsWith('-') && !(command === 'cat-file' && /^(?:blob|commit|tree)$/.test(word))), ...String(input).split('\n').filter(Boolean)];
-  if (!READS.has(command) || !names.length || !names.every(name => ID.test(name))) return false;
-  if (command === 'diff' && names.length < 2 && !names[0].includes('..')) return false; // one commit against the folder
-  if (['log', 'show'].includes(command) && !names.every(name => name.includes(':')) && !flags.some(flag => FORMAT.test(flag))) return false; // its notes show too
-  return !flags.some(flag => OTHER_REFS.test(flag) || CHANGING.test(flag));
+  const reads = command === 'cat-file' && flags.some(flag => flag.startsWith('--batch'));
+  const names = [...words.filter(word => !word.startsWith('-') && !(command === 'cat-file' && /^(?:blob|commit|tree)$/.test(word))), ...(reads ? String(input).split('\n').filter(Boolean) : [])];
+  if (!READS.has(command) || !names.length || !names.every(name => ID.test(name)) || !flags.every(flag => FLAG.test(flag) || FORMAT.test(flag))) return false;
+  if (command === 'diff' && (!flags.includes('--name-only') || (names.length < 2 && !names[0].includes('..')))) return false; // one commit is against the folder
+  return !['log', 'show'].includes(command) || names.every(name => name.includes(':')) || flags.some(flag => FORMAT.test(flag)); // else its notes show too
 }
 
 const kept = new Map();
 const { spawnSync } = children;
 children.spawnSync = (program, args, options = {}) => {
   if (!/^git(?:\.exe)?$/i.test(path.basename(String(program))) || !Array.isArray(args) || !lasting(args, options.input)) return spawnSync(program, args, options);
-  const question = JSON.stringify([args, { ...options, timeout: 0, input: String(options.input ?? '') }]);
+  const question = JSON.stringify([args, { ...options, cwd: path.resolve(String(options.cwd ?? '')), env: options.env ?? process.env, timeout: 0, input: String(options.input ?? '') }]);
   if (kept.has(question)) return { ...kept.get(question) };
   const answer = spawnSync(program, args, options);
-  if (answer.status === 0 && answer.stdout?.length) kept.set(question, { ...answer });
+  if (answer.status === 0 && answer.stdout?.length && !/ missing$/m.test(String(answer.stdout))) kept.set(question, { ...answer });
   return answer;
 };
 

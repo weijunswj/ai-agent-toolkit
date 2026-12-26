@@ -3360,8 +3360,11 @@ function fastForwardLocalClone(args, startFolder = process.env[SETUP_START_FOLDE
   if (!fs.existsSync(path.join(clone, 'repo', 'scripts', 'setup-toolkit.cjs'))) return null;
   const remote = runGitCapture(clone, ['remote', 'get-url', 'origin'], 'read the local clone remote', true, true);
   if (!remote || normalizeRemote(remote) !== normalizeRemote(args.repoRemote)) return null;
-  const branch = runGitCapture(clone, ['branch', '--show-current'], 'read the local clone branch', true, true);
-  if (branch !== args.repoBranch) return { status: 'skipped', reason: `your local clone is on ${branch || 'no branch that could be read'}, not ${args.repoBranch}` };
+  // The first look says nothing of a clone on no branch, as when it failed; the second one calls that HEAD.
+  const branch = runGitCapture(clone, ['branch', '--show-current'], 'read the local clone branch', true, true)
+    || runGitCapture(clone, ['rev-parse', '--abbrev-ref', 'HEAD'], 'read the local clone branch', true, true);
+  if (!branch) return { status: 'skipped', reason: 'the branch of your local clone could not be read' };
+  if (branch !== args.repoBranch) return { status: 'skipped', reason: `your local clone is on ${branch === 'HEAD' ? 'no branch' : branch}, not ${args.repoBranch}` };
   if (runGitCapture(clone, ['status', '--porcelain'], 'read the local clone status', true, true)) return { status: 'skipped', reason: 'your local clone has uncommitted changes' };
   const fetched = runCommand('fetch the local clone', 'git', ['fetch', 'origin', args.repoBranch], { cwd: clone, capture: true, timeout: 120000, allowFailure: true, quiet: true });
   if (fetched.status !== 0) return { status: 'skipped', reason: 'git fetch failed' };

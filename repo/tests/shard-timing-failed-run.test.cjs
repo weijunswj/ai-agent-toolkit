@@ -174,6 +174,35 @@ const ROWS = [
     before: () => git(repository().repo, ['config', name, value]), fail: once('pr list', 2),
   }, (one) => { git(repository().repo, ['config', '--unset', name]); clean(...ends(name))(one); }]),
 
+  // Git can say more than its reason: a warning about a setting it does not know, or its own trace.
+  ...[
+    ['an edit, and a setting that git does not know', ['core.fsyncMethod', 'none-such'], {}, tree => fs.writeFileSync(tracked(tree), 'of a person'), /it holds more than this run put there/],
+    ['a locked folder, and a setting that git does not know', ['core.fsyncMethod', 'none-such'], {}, tree => git(repository().repo, ['worktree', 'lock', tree]), /fatal: [^\n]*locked working tree/],
+    ['an edit git takes as unchanged, another git at work, and a setting that git does not know', ['core.fsyncMethod', 'none-such'], {}, (tree) => { fs.writeFileSync(mark(tree, tracked(tree), 'assume-unchanged'), 'of a person'); fs.writeFileSync(path.join(gitDir(tree), 'index.lock'), ''); }, /fatal: Unable to create [^\n]*index\.lock/],
+    ['an edit, while git traces what it does', null, { GIT_TRACE: '1' }, tree => fs.writeFileSync(tracked(tree), 'of a person'), /it holds more than this run put there/],
+    ['a locked folder, while git traces what it does', null, { GIT_TRACE: '1' }, tree => git(repository().repo, ['worktree', 'lock', tree]), /fatal: [^\n]*locked working tree/],
+  ].map(([input, setting, env, act, why]) => ['why the folder stays is git\'s own reason', input, {
+    before: () => { if (setting) git(repository().repo, ['config', ...setting]); Object.assign(process.env, env); },
+    between: () => { if (setting) git(repository().repo, ['config', '--unset', setting[0]]); for (const name of Object.keys(env)) delete process.env[name]; },
+    fail: once('pr list', 2), on: ({ newTree }) => first('run download', () => act(newTree())),
+  }, (one) => {
+    fs.rmSync(path.join(gitDir(one.left[0]), 'index.lock'), { force: true });
+    assert.equal(one.left.length, 1, one.said);
+    assert.match(one.said, new RegExp(`could not remove the temporary worktree \\S+; it may remain \\(${why.source}`));
+  }]),
+  ...[
+    ['a refused publish that ends in hints', 'error: failed to push some refs\nhint: one\nhint: two\nhint: three', /git push failed: error: failed to push some refs$/m],
+    ['a refused publish that ends in what the server warns of', 'error: failed to push some refs\nremote: warning: one\nremote: warning: two\nremote: warning: three', /git push failed: error: failed to push some refs$/m],
+    ['a refused publish with a warning only: that is all there is', 'warning: the only words', /git push failed: warning: the only words$/m],
+  ].map(([input, words, right]) => ['why the run failed is the reason, not what comes after it', input, { fail: (refused => called => refused(called) && words)(once('push')) }, one => assert.match(one.said, right)]),
+  ['why the run failed is the reason, not what comes after it', 'git tells it as an answer, beside a warning', {
+    before: () => { const { repo } = repository(); git(repo, ['config', 'core.ignoreStat', 'true']); git(repo, ['config', 'core.fsyncMethod', 'none-such']); },
+  }, (one) => {
+    for (const name of ['core.ignoreStat', 'core.fsyncMethod']) git(repository().repo, ['config', '--unset', name]);
+    assert.match(one.said, /git commit failed: [^\n]*(?:nothing|no changes)/);
+    assert.doesNotMatch(one.said, /git commit failed: [^\n]*warning:/);
+  }],
+
   // The pull request is open by then: the run did its work, and says only what stays.
   ...[
     ['the file it wrote is a folder now', file => { fs.rmSync(file); fs.mkdirSync(file); }],

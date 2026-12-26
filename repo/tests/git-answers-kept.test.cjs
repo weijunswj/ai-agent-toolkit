@@ -32,6 +32,9 @@ const LASTS = [
   ['objects by id, read as input', ['cat-file', '--batch'], { input: `${one}\n${two}\n` }],
   ['the message of a commit', ['log', '-1', '--format=%B', two]],
   ['the kind of an object', ['cat-file', 'commit', one]],
+  ['the files of the tree of a parent', ['ls-tree', '-r', '--name-only', `${two}^1^{tree}`]],
+  ['what changed since two commits parted', ['diff', '--name-only', `${one}...${two}`]],
+  ['ids, parents and messages of a range', ['log', '--first-parent', '--format=%x01%H %P%x09%s', `${one}..${two}`]],
 ];
 for (const [name, args, more] of LASTS) {
   test(`git is asked once: ${name}`, () => {
@@ -51,6 +54,10 @@ test('the same words in another folder, with other options or other input are an
   ask(['cat-file', '--batch-check'], { input: `${one}\n` });
   assert.equal(ask(['cat-file', '--batch-check'], { input: `${two}\n` }).starts, 1);
 });
+
+// The id a file of these words has, before and after git holds it.
+const idOf = words => straight('git', ['hash-object', '--stdin'], { ...options, input: words }).stdout.trim();
+const made = words => straight('git', ['hash-object', '-w', '--stdin'], { ...options, input: words });
 
 // Each: a question whose answer the next commit, edit or branch changes. It is asked, that happens, and it is asked again.
 const CHANGES = [
@@ -73,6 +80,24 @@ const CHANGES = [
   ['notes on a commit', () => ['log', '-1', '--format=%N', two], () => git('notes', 'add', '-f', '-m', 'a note', two)],
   ['notes on a commit, shown without a format', () => ['show', '-s', two], () => git('notes', 'add', '-f', '-m', 'shown note', two)],
   ['notes on a commit, in a named format', () => ['log', '-1', '--format=medium', two], () => git('notes', 'add', '-f', '-m', 'medium note', two)],
+  ['a range from the parent of a commit to a branch', () => ['rev-list', `${two}^..main`], commit],
+  ['what changed from the parent of a commit to the checked-out one', () => ['diff', '--name-only', `${two}^...HEAD`], () => { fs.writeFileSync(path.join(root, 'b.txt'), 'b'); commit(); }],
+  ['a commit and all its parents but one, with a branch behind it', () => ['rev-list', `${two}^{}..main`], commit],
+  ['an object that is not there yet', () => ['cat-file', '--batch-check'], () => made('one'), { input: `${idOf('one')}\n` }],
+  ['an object that is not there yet, beside one that is, read as bytes', () => ['cat-file', '--batch'], () => made('two'), { input: `${one}\n${idOf('two')}\n`, encoding: undefined }],
+  ['how long ago a commit was made', () => ['log', '-1', '--format=%cr', two], () => {}],
+  ['how long ago a commit was written', () => ['log', '-1', '--format=%H %ar', two], () => {}],
+  ['a date that says today', () => ['log', '-1', '--format=%ch', two], () => {}],
+  ['a date by a flag that counts from now', () => ['log', '-1', '--date=relative', '--format=%cd', two], () => {}],
+  ['the names of a commit, on a line of their own', () => ['log', '-1', '--format=%+d', two], () => git('branch', 'own-line', two)],
+  ['the name of who made it, as a file of the folder has it', () => ['log', '-1', '--format=%aN', two], () => fs.writeFileSync(path.join(root, '.mailmap'), 'Other <test@example.com>\n')],
+  ['a shortened id', () => ['log', '-1', '--format=%h', two], () => git('config', 'core.abbrev', '12')],
+  ['a shortened id, by a flag', () => ['rev-parse', '--short', two], () => git('config', 'core.abbrev', '14')],
+  ['only the commits that have a name', () => ['rev-list', '--simplify-by-decoration', git('rev-parse', 'HEAD')], () => { git('branch', 'named-later', two); }],
+  ['where the repository is, beside a commit', () => ['rev-parse', '--is-inside-work-tree', two], () => {}],
+  ['the text of a change, which an attributes file rules', () => ['diff', one, two], () => fs.writeFileSync(path.join(root, '.gitattributes'), '*.txt binary\n')],
+  ['the checked-out commit, while a commit is on standard input', () => ['log', '--format=%H'], commit, { input: `${two}\n` }],
+  ['a commit against the folder, while a commit is on standard input', () => { const now = commit(); fs.writeFileSync(path.join(root, 'a.txt'), 'edited again\n'); return ['diff', '--name-only', now]; }, () => git('checkout', '--', 'a.txt'), { input: `${two}\n` }],
   ['the folder a question is asked from', () => ['rev-parse', '--abbrev-ref', '--show-toplevel', 'HEAD'], () => git('checkout', '-qb', 'moved')],
 ];
 for (const [name, args, change, more] of CHANGES) {
@@ -83,6 +108,21 @@ for (const [name, args, change, more] of CHANGES) {
     const now = straight('git', words, { ...options, ...more });
     const again = ask(words, more);
     assert.deepEqual([again.status, again.stdout, again.starts], [now.status, now.stdout, 1], words.join(' '));
+  });
+}
+
+for (const [name, here, gone] of [
+  ['folder', () => process.chdir(root), () => process.chdir(os.tmpdir())],
+  ['settings', () => { process.env.GIT_DIR = path.join(root, '.git'); }, () => { process.env.GIT_DIR = path.join(root, 'none'); }],
+]) {
+  test(`a question that names no ${name} is another one once this program changed its own`, (t) => {
+    const from = process.cwd();
+    t.after(() => { process.chdir(from); delete process.env.GIT_DIR; });
+    const bare = () => ask(['show', `${one}:a.txt`], { cwd: undefined, env: undefined }).status;
+    here();
+    assert.equal(bare(), 0);
+    gone();
+    assert.equal(bare(), 128);
   });
 }
 
