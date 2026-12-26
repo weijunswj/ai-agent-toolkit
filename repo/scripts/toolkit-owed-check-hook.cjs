@@ -215,7 +215,7 @@ function controllerRuns(name, command) {
   if (!/programme\.cjs/.test(command) || !/--controller\b/.test(command)) return [];
   const { scriptCommands, scriptContext } = require('./toolkit-shell-call.cjs');
   let commands;
-  try { commands = scriptCommands(command, scriptContext({ tool_name: name, tool_input: { command } })); } catch { return []; }
+  try { commands = scriptCommands(command, scriptContext({ tool_name: name, tool_input: { command } })).filter(one => !one.looksPast); } catch { return []; }
   const found = [];
   const variables = new Map();
   const split = words => words.join(' ').split(/\s+/).map(word => word.replace(/^["']+|["']+$/g, '')).filter(Boolean);

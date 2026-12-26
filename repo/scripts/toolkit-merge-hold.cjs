@@ -1401,7 +1401,7 @@ function commandsWithMerges(input, text, merges) {
     return index === undefined ? word : `${word}${MERGE_MARK}${index}${MERGE_MARK}`;
   });
   const found = new Set();
-  const commands = scriptCommands(marked, scriptContext(input)).map(command => {
+  const commands = scriptCommands(marked, scriptContext(input)).filter(command => !command.looksPast).map(command => { // A merge found only past other words stays unread.
     const words = command.words.map(word => word.replace(MERGE_MARKS, ''));
     const gh = command.hidden ? null : ghCommand(words);
     const merge = gh?.noun === 'pr' && gh.verb === 'merge' ? gh.start - 1 : gh?.noun === 'api' ? words.findIndex(word => PULL_MERGE_PATH.test(word)) : -1;
