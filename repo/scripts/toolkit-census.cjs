@@ -24,12 +24,12 @@
 // Growth (`check`, the contract's `growth` section, #2068 row 54): what one pull request adds to the code in all, so work
 // that may not grow a file does not grow the number of files instead. The failure it prevents: 66,000 lines in a month
 // with every file inside its own limit.
-//   - Lines are counted as the file size is, tests and copies (`leave_out`) apart, as the sum of what each changed file
+//   - Lines are counted as the file size is, tests, copies and other people's code (`leave_out`) apart, as the sum of what each changed file
 //     gained or lost since the base: in CI the default branch the pull request is merged into, so it answers only for its
 //     own lines. Code it takes out earns room; code moved to a place the count leaves out earns none, and a new left-out
-//     file that counted code loads is counted.
+//     file that counted code loads or starts is counted.
 //   - Over `max_added_lines` fails, naming the files that grew most, unless its description says why in an `Over the size
-//     limit` bullet. The reviewer confirms that reason in the verdict, and nothing lands without it (review-cap.cjs).
+//     limit` bullet. The reviewer confirms that reason in the verdict, and until then it is not ready to land (review-cap.cjs).
 //   - A pull request that adds code, or a new code file or `kinds` name (a class, a reminder kind), says under `Built on`
 //     which shared part it grows from, and names each new one there with why that part could not hold it.
 //   - A merge train answers only for what it adds beside its members: each was judged on its own pull request.
