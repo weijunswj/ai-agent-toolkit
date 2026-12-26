@@ -14,11 +14,14 @@ const train = require('../../scripts/toolkit-merge-train.cjs');
 const finder = require('../../scripts/toolkit-merge-train-finder.cjs');
 const { fixture, built } = require('./merge-train-fixture.cjs');
 const { LOGIN, NEWEST, signedIn } = require('./own-account-github.cjs');
+const { DEFAULT_CONFIG } = require('../../scripts/toolkit-risk-tier.cjs');
 
 const HOSTS = ['codex', 'claude'];
 const SESSION = 'owner-session';
 const TIERS = '.github/toolkit-risk-tiers.json';
 const list = risky => JSON.stringify({ schema: 'toolkit-risk-tiers/v1', risky, normal: [], light: [] });
+// The default list, with the files the fixture's own bump writes called LIGHT, as a repository with version files of its own does.
+const BUMPED_LIGHT = JSON.stringify({ ...DEFAULT_CONFIG, schema: 'toolkit-risk-tiers/v1', light: [...DEFAULT_CONFIG.light, 'VERSION', 'BUMP-BASE'] });
 const found = extra => ({ what: 'a merge train', risky: [], outside: [], unread: null, behind: false, ...extra });
 const read = file => JSON.parse(fs.readFileSync(file, 'utf8'));
 
@@ -30,7 +33,9 @@ const KINDS = {
   code: { paths: { 1: 'b.js', 2: 'c.txt' }, tiers: { 1: 'NORMAL', 2: 'NORMAL' } },
   workflow: { paths: { 1: 'b.txt', 2: '.github/workflows/ci.yml' }, tiers: { 1: 'NORMAL', 2: 'RISKY' } },
   // On a default branch whose programme file already holds this always-ask list.
-  asking: { paths: { 1: 'b.txt', 2: 'setup-tool.txt' }, tiers: { 1: 'NORMAL', 2: 'RISKY' }, asks: [{ words: 'Who can sign in', paths: ['auth/**'] }] },
+  asking: { paths: { 1: 'b.js', 2: 'setup-tool.txt' }, tiers: { 1: 'NORMAL', 2: 'RISKY' }, asks: [{ words: 'Who can sign in', paths: ['auth/**'] }] },
+  // The same, its bump's files on no list.
+  unlisted: { paths: { 1: 'b.txt', 2: 'c.txt' }, tiers: { 1: 'NORMAL', 2: 'NORMAL' }, asks: [{ words: 'Who can sign in', paths: ['auth/**'] }], tierList: null },
   carried: { paths: { 1: 'b.txt', 2: 'c.txt' }, tiers: { 1: 'RISKY', 2: 'NORMAL', 3: 'NORMAL' }, carried: true },
 };
 const cleanups = [];
@@ -68,11 +73,11 @@ function merge(f, from, other, files = {}, message = 'Merge by hand') {
 }
 
 // A train of #1 and #2, open as #50, built by the train tool.
-function make({ paths, tiers, asks = undefined, carried = false }) {
+function make({ paths, tiers, asks = undefined, carried = false, tierList = BUMPED_LIGHT }) {
   const f = fixture({ after: clean => cleanups.push(clean) });
   f.governed({ auto_merge: 'after-gates' });
   // A RISKY file on the default branch from the start, with a version number a bump may move.
-  const start = commit(f, f.main, { [STAMPED]: stamped('1.0.0'), ...(asks ? { [PROGRAMME]: programme(asks) } : {}) });
+  const start = commit(f, f.main, { [STAMPED]: stamped('1.0.0'), ...(asks ? { [PROGRAMME]: programme(asks) } : {}), ...(tierList ? { [TIERS]: tierList } : {}) });
   f.git('merge', '--quiet', '--ff-only', start);
   f.git('update-ref', 'refs/remotes/origin/main', start);
   f.git('symbolic-ref', 'refs/remotes/origin/HEAD', 'refs/remotes/origin/main');

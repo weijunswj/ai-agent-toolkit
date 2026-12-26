@@ -11,7 +11,8 @@
 //     merges on the head's first-parent line) or by the member table in its body, either one.
 //   - A branch with neither, whose own line merges work that is not on the default branch (pull requests merged
 //     by hand, a train wrapped in one more merge), is read as a train too. Its own commits and the edits in its
-//     own merges are what its own review covers, as for any lone pull request, so only what it merged counts.
+//     own merges are what its own review covers, as for any lone pull request, so only what it merged counts here
+//     (under an always-ask list that review must stand: see the end).
 //   - Its members are every boarded pull request, every row of that table and every other open pull request
 //     whose head the train holds (a carried one has no boarding commit of its own). A member ejected after
 //     boarding still counts: its commits and their revert both land.
@@ -36,9 +37,13 @@
 // on paths that are not RISKY passes (land refuses it); and a member's verdict is as good as its comment, so
 // where its files are not RISKY, a RISKY verdict someone deleted or rewrote no longer counts.
 //
-// In a repository with an always-ask list (owner-ask.cjs) no tier asks: each member, or the pull request itself when
-// it is no train, gives what the list's rule needs of it instead (toolkit-owner-ask.cjs PullAsk), and what the train
-// holds outside its members is read for listed paths too.
+// In a repository with an always-ask list (owner-ask.cjs) no tier asks. The pull request that lands always gives what the
+// list's rule needs of it instead (toolkit-owner-ask.cjs PullAsk), and so does each member it carries: the words in its
+// own description and reviews, and its own review at the head that lands. A branch with work merged into it by hand is
+// reviewed as a whole, as any pull request is. A train needs no review for what its members' reviews cover, so its own
+// has to stand only for what it holds beside them, but one that failed asks. What the train holds outside its members is
+// read for listed paths too. The failure it prevents: a branch whose own work nobody reviewed, or whose review failed,
+// landing unseen because the pull request merged into it was reviewed.
 
 const { spawnSync } = require('node:child_process');
 
@@ -290,7 +295,7 @@ class TrainOwner {
     if (train === null) return alone(this.#base);
     if (!train) return found;
     found.what = train.what;
-    const facts = attempt(() => this.#facts.read([...train.members.keys()]));
+    const facts = attempt(() => this.#facts.read([...new Set([...train.members.keys(), ...(this.#ask ? [pull.number] : [])])]));
     if (facts && facts.main !== this.#base) {
       const here = attempt(() => this.#git.isHere(facts.main));
       if (here === undefined) return found;
@@ -319,7 +324,12 @@ class TrainOwner {
       if (tier === null) untiered.push(`#${number}`);
     }
     if (untiered.length) found.unread ??= `no review verdict names the tier of ${untiered.join(', ')}`;
-    attempt(() => this.#outside(train, head, lists, Boolean(facts), found.outside));
+    const own = attempt(() => this.#outside(train, head, lists, Boolean(facts), found.outside));
+    if (!this.#ask || !facts || !own) return found;
+    attempt(() => {
+      const whole = found.what === BUNDLE;
+      found.pulls.unshift(this.#ask.of({ pull, head, base, changes: whole ? this.#git.changes(base, head) : { from: base, files: own }, comments: comments.get(pull.number), lists, train: !whole }));
+    });
     return found;
   }
 
@@ -383,27 +393,41 @@ class TrainOwner {
 
   // Adds to `found` a phrase for each commit of the train's own line that lands RISKY work no member's review
   // covers, or work nobody can tier. With the open pull requests not read (`listed` false), which already asks,
-  // a merged part is not called one of nobody's.
+  // a merged part is not called one of nobody's. Gives the files a train changes itself in any other way under a list, which
+  // a review of the train has to cover: LIGHT ones, version bumps and files put back, there or by the head, as the default
+  // branch or an earlier commit of the train has them (a member taken off again) need none.
   #outside({ what, base, members, held }, head, lists, listed, found) {
-    const boarded = new Set(members.values());
-    for (const { id, parents, files } of this.#line(base, head)) {
+    const boarded = new Set(members.values()), unreviewed = new Set();
+    const line = this.#line(base, head);
+    for (const [at, { id, parents, files }] of line.entries()) {
       const name = `commit ${id.slice(0, 7)}`;
       if (parents.length !== 1 && parents.length !== 2) { found.push(`${name} has ${parents.length} parents`); continue; }
       if (listed && parents.length === 2 && held.has(parents[1]) && !boarded.has(parents[1])) found.push(`${name} merges ${parents[1].slice(0, 7)}, which is no member, no open pull request and not on the default branch`);
       if (what === BUNDLE) continue;
-      const named = (kind, counts, onlyVersion) => {
+      const changed = (counts, onlyVersion) => {
         const own = [];
         for (const file of files) {
           if (!counts(file) || (parents.length === 1 ? onlyVersion(parents[0], id, file) : this.#bumpedAgain(parents, id, file, held, onlyVersion))) continue;
           own.push(file);
           if (own.length > MOST_NAMED) break;
         }
+        return own;
+      };
+      const named = (kind, counts, onlyVersion) => {
+        const own = changed(counts, onlyVersion);
         if (own.length) found.push(`${name} ${parents.length === 2 ? 'is a merge edited in' : 'changes'} ${kind} ${own.slice(0, MOST_NAMED).map(shown).join(', ')}${own.length > MOST_NAMED ? ' and more' : ''}`);
       };
-      const risky = file => riskTier.classify([{ path: file }], lists).tier === 'RISKY';
+      const tier = file => riskTier.classify([{ path: file }], lists).tier;
+      const risky = file => tier(file) === 'RISKY', entry = file => this.#ask.list.covering(file).length > 0;
       named('RISKY', risky, (from, to, file) => this.#onlyVersion(from, to, file, lists));
-      if (this.#ask) named('always-ask', file => !risky(file) && this.#ask.list.covering(file).length > 0, (from, to, file) => !this.#git.listed(this.#ask.list, { from, files: [file] }, to).length);
+      if (!this.#ask) continue;
+      named('always-ask', file => !risky(file) && entry(file), (from, to, file) => !this.#git.listed(this.#ask.list, { from, files: [file] }, to).length);
+      const before = [base, ...line.slice(at + 1).map(commit => commit.id)];
+      for (const file of changed(name => tier(name) === 'NORMAL' && !entry(name), (from, to, name) => this.#onlyVersion(from, to, name, lists, ['LIGHT']))) {
+        if (before.every(commit => this.#differs(commit, id, file) && this.#differs(commit, head, file))) unreviewed.add(file);
+      }
     }
+    return [...unreviewed];
   }
 
   // The train's first-parent commits, newest first: { id, parents, files }, the files being what the commit
@@ -426,10 +450,11 @@ class TrainOwner {
     return line;
   }
 
-  // Whether a commit changes a file only in its version numbers, as the train's bump does (the tier tool's rule).
-  #onlyVersion(parent, id, file, lists) {
+  // Whether a commit changes a file only in its version numbers, as the train's bump does (the tier tool's rule): the
+  // change is then of one of the tiers in `leaves`.
+  #onlyVersion(parent, id, file, lists, leaves = ['LIGHT', 'NORMAL']) {
     const changes = new riskTier.GitChange(this.#cwd, (command, args) => this.#git.spawn(args)).changes(`${parent}..${id}`, file);
-    return changes !== null && riskTier.classify([{ path: file, ...changes }], lists).tier !== 'RISKY';
+    return changes !== null && leaves.includes(riskTier.classify([{ path: file, ...changes }], lists).tier);
   }
 
   // Whether a merge of the default branch into the train edits a file only to number the version again. The
@@ -444,7 +469,15 @@ class TrainOwner {
   #differs(from, to, file) { return this.#git.git(['diff-tree', '-r', '--no-renames', '--name-only', from, to, '--', `:(top,literal)${file}`]).trim() !== ''; }
 }
 
+// The same facts from a reader that has the open pull requests already (the merge train finder's, live or from a file):
+// `main` is the default branch's commit and `pulls` those pull requests as REST gives them.
+function factsFrom(reader, { main, pulls }) {
+  const comments = numbers => new Map(numbers.map(number => [number, reader.comments(number)]));
+  return { comments, pull: number => pulls.find(pull => pull.number === number) || null, carries: (from, to) => reader.carries(from, to), resolution: (from, to) => reader.resolution(from, to), issueBody: number => reader.issueBody(number),
+    read: numbers => ({ main, open: pulls.map(pull => ({ number: pull.number, head: pull.head?.sha })), comments: comments(numbers) }) };
+}
+
 // What a train holds outside its members, as part of a sentence about the train.
 const outsideText = outside => `holds changes no member's review covers (${outside.slice(0, MOST_NAMED).join('; ')}${outside.length > MOST_NAMED ? `; and ${outside.length - MOST_NAMED} more` : ''})`;
 
-module.exports = Object.freeze({ TrainOwner, memberTier, riskyRows });
+module.exports = Object.freeze({ TrainOwner, factsFrom, memberTier, riskyRows });

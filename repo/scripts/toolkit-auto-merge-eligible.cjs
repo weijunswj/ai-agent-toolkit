@@ -910,7 +910,8 @@ const USAGE = 'Usage: node repo/scripts/toolkit-auto-merge-eligible.cjs --base <
 const SCOPE_WAITS = 'Waits for the owner\'s typed merge: this pull request changes the merge rules.';
 const HELD_WAITS = 'Waits for the owner\'s typed merge: this pull request updates a package the programme binding holds.';
 const LIST_WAITS = 'Waits for the owner\'s typed merge: this repository\'s always-ask list asks for it.';
-const LIST_YES = ' This repository has an always-ask list, so the merge also needs a review standing at this head, and none that names an entry: the merge check reads both.';
+// This check is given the commits and the description alone, so its yes says what it did not read.
+const LIST_YES = ' This repository has an always-ask list, so the merge check still reads on GitHub the pull request\'s own reviews, and the description and reviews of any pull request merged into it: a review must stand at this head, and none of them may name an entry.';
 
 // The lines for a verdict that cannot merge, or [] when it can.
 function uatLines(uat) {

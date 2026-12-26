@@ -10,32 +10,14 @@ const path = require('node:path');
 const test = require('node:test');
 
 const { scene, commit, judged, waits, lands, at, clean, PLAIN } = require('./support/train-owner-scene.cjs');
-const { MEMBER_BODY, routeFacts } = require('./support/merge-train-fixture.cjs');
+const { MEMBER_BODY } = require('./support/merge-train-fixture.cjs');
+const { landed } = require('./support/owner-ask-readers.cjs');
 const { LOGIN } = require('./support/own-account-github.cjs');
-const checkFacts = require('./support/check-facts.cjs');
-const train = require('../scripts/toolkit-merge-train.cjs');
 const eligible = require('../scripts/toolkit-auto-merge-eligible.cjs');
 
 test.after(clean);
 
 const LIST_WORD = 'Always ask: Who can sign in';
-
-// What land says of the scene's train, from GitHub facts that say what the hold's own transport says.
-function landed(s, okFor = []) {
-  const { f, heads } = s;
-  const facts = routeFacts(s.head, []);
-  const body = pr => s.bodies[pr] ?? MEMBER_BODY;
-  const pulls = Object.entries(heads).map(([pr, sha]) => ({ number: Number(pr), title: `Change ${pr}`, draft: false, body: body(pr), user: { login: LOGIN, type: 'User' }, base: { ref: 'main' }, head: { sha, ref: `work-${pr}` } }));
-  const comments = Object.fromEntries(Object.keys(heads).map(pr => [pr, (s.comments[pr] || [s.verdict(pr, s.tiers[pr])]).map(node => ({ body: node.body, user: { login: node.author.login }, author_association: node.authorAssociation, created_at: node.createdAt }))]));
-  const live = path.join(f.root, 'live.json');
-  fs.writeFileSync(live, JSON.stringify({ default_branch: 'main', ...facts, viewer: LOGIN, pulls: [...facts.pulls.map(pull => ({ ...pull, user: { login: LOGIN, type: 'User' } })), ...pulls], comments, ...checkFacts.live(s.head, checkFacts.GREEN),
-    50: { state: 'OPEN', base: 'main', head: s.head, body: s.body }, ...Object.fromEntries(Object.entries(heads).map(([pr, head]) => [pr, { state: 'OPEN', head, body: body(pr) }])) }));
-  const manifest = JSON.parse(fs.readFileSync(s.out, 'utf8'));
-  for (const member of manifest.members) if (okFor.includes(member.pr)) member.owner_ok = `owner typed merge ${member.pr}`;
-  const file = path.join(f.root, 'agree.json');
-  fs.writeFileSync(file, JSON.stringify(manifest));
-  return train.run(['land', '--manifest', file, '--pr', '50', '--head', s.head, '--main', 'main', '--live', live], f.repo, f.opts);
-}
 
 test('land and the merge hold ask for the same members, and for the same reasons', () => {
   const s = Object.assign(scene('asking'), { reviewer: LOGIN });

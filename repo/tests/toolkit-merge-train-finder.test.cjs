@@ -479,6 +479,17 @@ test('under an always-ask list find says which ready members ask and why, and wh
   assert.match(unread.asks[0], /could not be read: task_prs\.ask_owner is empty/);
   const none = found(null);
   assert.deepEqual([none.asks, none.list_notes], [undefined, undefined], 'no list, nothing said');
+  // GitHub not answering the read of the list says nothing new where this folder's copy of the default branch has none, and
+  // every one asks where it has one.
+  const unanswered = ask_owner => {
+    const { text } = finder.LiveFacts.prototype;
+    f.git('update-ref', 'refs/remotes/origin/main', tip(ask_owner)[0]);
+    finder.LiveFacts.prototype.text = () => { throw new Error('GitHub did not answer'); };
+    try { return found(ask_owner); } finally { finder.LiveFacts.prototype.text = text; f.git('update-ref', 'refs/remotes/origin/main', main); }
+  };
+  assert.deepEqual([unanswered(null).asks, unanswered(null).list_notes], [undefined, undefined], 'no list, and GitHub did not answer');
+  assert.equal(unanswered(LIST).asks.length, 3);
+  assert.match(unanswered(LIST).asks[0], /could not be read: GitHub did not answer the read of it/);
   f.governed({ auto_merge: 'off' });
   assert.equal(found(LIST).asks, undefined, 'task auto-merge off: every merge waits as before');
 });

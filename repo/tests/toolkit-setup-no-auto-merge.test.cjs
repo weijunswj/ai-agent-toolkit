@@ -117,9 +117,11 @@ test('no script, skill or plugin hook runs a pull request merge', () => {
         assert.deepEqual([...asked.matchAll(/this\.#run\(([^,]*)/g)].map((match) => match[1].trim()), ["'git'"]);
         assert.deepEqual([...asked.matchAll(/\.request\(([^)]*)\)/g)].map((match) => match[1]), ["'GET', endpoint, undefined, { timeoutMs }"]);
         assert.doesNotMatch(asked, /\bmutation\b|\bimport\s*\(|\bfetch\s*\(|node:https?\b|node:net\b|\bfs\b/);
-        // The rule itself reads nothing: it loads the readers of a verdict, of who wrote it and of a path pattern.
+        // The rule itself reads nothing: it loads the readers of a verdict, of a page's text, of who wrote it and of a path pattern.
         const rule = fs.readFileSync(path.join(root, 'skills', 'github-program-reconciler', 'scripts', 'owner-ask.cjs'), 'utf8');
-        assert.deepEqual([...new Set([...rule.matchAll(/\brequire\s*\(([^)]*)\)/g)].map((match) => match[1].trim()))], ["'./g2-verdict.cjs'", "'./writer-standing.cjs'", "'../../../repo/scripts/toolkit-risk-tier.cjs'"]);
+        assert.deepEqual([...new Set([...rule.matchAll(/\brequire\s*\(([^)]*)\)/g)].map((match) => match[1].trim()))], ["'./g2-verdict.cjs'", "'./github-page.cjs'", "'./writer-standing.cjs'", "'../../../repo/scripts/toolkit-risk-tier.cjs'"]);
+        // The page reader it takes GitHub's character references from is text alone: it loads nothing.
+        assert.doesNotMatch(fs.readFileSync(path.join(root, 'skills', 'github-program-reconciler', 'scripts', 'github-page.cjs'), 'utf8'), /\brequire\s*\(|\bimport\s*\(|\bprocess\.|\bfetch\s*\(/);
         assert.doesNotMatch(rule, /\bimport\s*\(|child_process|\bprocess\.|\bfetch\s*\(|node:|\.request\(/);
         const gitCalls = [...train.matchAll(/this\.#git\.git\((.{0,24})/g), ...asked.matchAll(/this\.git\((.{0,24})/g)].map((match) => /^\['([\w-]+)'/.exec(match[1])?.[1]);
         assert.deepEqual([...new Set(gitCalls)].sort(), ['cat-file', 'diff-tree', 'log', 'ls-tree', 'merge-base', 'rev-list'], 'every git call names its subcommand');

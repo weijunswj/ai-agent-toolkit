@@ -16,6 +16,7 @@ const { ASK_LIST_READERS_SINCE } = require('../../skills/github-program-reconcil
 const { validateBinding } = require('../../skills/github-program-reconciler/scripts/programme-state.cjs');
 const { AskListProposal, main, withList } = require('../scripts/toolkit-governance-ask-list.cjs');
 const { GitHubProposalTransport, switchNote } = require('../scripts/toolkit-governance-proposal.cjs');
+const { holdsList } = require('../scripts/toolkit-needs-you-merge.cjs');
 const hostile = require('./support/hostile-inputs.cjs');
 const { makeGoverned, recordMerged } = require('./toolkit-governed-fixture-support.cjs');
 
@@ -24,19 +25,27 @@ const file = value => JSON.stringify({ task_prs: { auto_merge: 'after-gates', as
 const entry = extra => [{ ...LIST[0], ...extra }];
 
 test('a programme file reads as no list, a list, or one that cannot be read, and never as a shorter one', () => {
-  const none = { 'no file': null, 'no task_prs': '{}', 'no key': '{"task_prs":{"auto_merge":"after-gates"}}', 'a byte order mark': '\uFEFF{}' };
+  const none = { 'no file': null, 'no task_prs': '{}', 'no key': '{"task_prs":{"auto_merge":"after-gates"}}', 'a byte order mark': '\uFEFF{}',
+    // Text that names no list, wherever it stands: a label, a note, a name that only holds the letters.
+    'a label that ends in ask-owner': '{"labels":["task-owner"]}', 'a note on the task owner': '{"note":"the task owner decides"}', 'a member of another name': '{"task_owner":"x","mask_owner":1}', 'the name as a value': '{"task_prs":["ask_owner"],"note":"ask_owner"}',
+    'a value that looks like a member': JSON.stringify({ note: '"ask_owner": []' }), 'not JSON': '{', 'not JSON, with a task-owner label': '{"labels":["task-owner"', 'an array': '[]', 'text alone': '"ask_owner"' };
   for (const [name, text] of Object.entries(none)) assert.equal(AskList.read(text).rule, 'none', name);
   assert.deepEqual([AskList.read(file(LIST)).rule, AskList.read(file(LIST)).words], ['list', ['Who can sign in']]);
   const unread = {
-    'no text': undefined, 'not JSON': '{', 'an array': '[]', 'null as the list': file(null), 'an empty list': file([]), 'an object': file({}), 'a word': file('auth/**'),
+    'no text': undefined, 'a list in what is not JSON': '{"task_prs":{"ask_owner":[', 'the same with an escape': '{"task_prs":{"ask\\u005fowner":[', 'a list in an array': '[{"ask_owner":[]}]', 'null as the list': file(null), 'an empty list': file([]), 'an object': file({}), 'a word': file('auth/**'),
     'an entry that is a path': file(['auth/**']), 'an entry with no paths': file([{ words: 'x' }]), 'a third key': file(entry({ why: 'x' })), 'no path': file(entry({ paths: [] })),
     'words not text': file(entry({ words: 1 })), 'empty words': file(entry({ words: '' })), 'over 100 characters': file(entry({ words: 'x'.repeat(101) })),
     'the same words twice': file([LIST[0], { words: 'who can sign in', paths: ['b'] }]), 'the same path twice': file(entry({ paths: ['a', 'a'] })),
     'over 12 entries': file(Array.from({ length: 13 }, (_, at) => ({ words: `Part ${'abcdefghijklm'[at]}`, paths: ['a'] }))), 'over 40 paths': file(entry({ paths: Array.from({ length: 41 }, (_, at) => `a${at}`) })),
     'the key twice': `{"task_prs":{"ask_owner":[],"ask_owner":${JSON.stringify(LIST)}}}`, 'task_prs twice': `{"task_prs":{"ask_owner":${JSON.stringify(LIST)}},"task_prs":{}}`,
-    'the key spelt with an escape, twice': `{"task_prs":{"ask_owner":${JSON.stringify(LIST)}},"task_\\u0070rs":{}}`, 'task_prs a list': '{"task_prs":["ask_owner"]}',
+    'the key spelt with an escape, twice': `{"task_prs":{"ask_owner":${JSON.stringify(LIST)}},"task_\\u0070rs":{}}`,
+    'at the top': JSON.stringify({ ask_owner: LIST }), 'spelt another way': JSON.stringify({ task_prs: { askOwner: LIST } }), 'spelt with a dash and capitals': JSON.stringify({ task_prs: { 'ASK-Owner': LIST } }), 'inside a list': JSON.stringify({ parents: [{ ask_owner: LIST }] }),
+    'the key spelt with an escape': `{"task_prs":{"ask\\u005fowner":[]}}`, 'another name for it': JSON.stringify({ task_prs: { always_ask_owner: LIST } }),
   };
   for (const [name, text] of Object.entries(unread)) assert.equal(AskList.read(text).rule, 'unread', name);
+  // The Needs you list says of the same file whether it holds a list, one nobody can read included.
+  for (const [texts, holds] of [[Object.values(none).filter(text => text !== null), false], [[file(LIST), ...Object.values(unread).filter(Boolean)], true]]) for (const text of texts) assert.equal(holdsList({ text }), holds, text);
+  assert.equal(holdsList(null), false, 'no file');
   for (const pattern of ['', ' a', 'a ', '!a', 'a\\b', '{a,b}', '/a', 'a/', 'a//b', './a', '../a', 'a/../b', 'a\nb', '**/**/**', '*a*b*c*d*', 'x'.repeat(201), 7, null]) {
     assert.equal(AskList.read(file(entry({ paths: [pattern] }))).rule, 'unread', JSON.stringify(pattern));
   }
@@ -62,13 +71,33 @@ test('an Always ask: line is read however it is written, and can only add an ask
   const list = AskList.of(LIST);
   const judge = body => OwnerAsk.judge({ list, pulls: [{ words: askedWords(body) }] });
   const line = askLine('Who can sign in');
-  for (const text of [line, `x\r\n${line}\r\n`, `- ${line}`, `> ${line}`, `**Always ask:** who can sign in.`, `ALWAYS ASK: Who  can sign in`, `1. ${line}`, `### ${line}`, `- [x] ${line}`, `\`${line}\``, `<!-- ${line} -->`, `<!-- ${line} --!>`, `| ${line}`, `a\u2028${line}`, `Always\u200b ask: Who can sign in`, 'Always-ask: Who can sign in', '__Always ask__: Who can sign in']) {
+  for (const text of [line, `x\r\n${line}\r\n`, `- ${line}`, `> ${line}`, `**Always ask:** who can sign in.`, `ALWAYS ASK: Who  can sign in`, `1. ${line}`, `### ${line}`, `- [x] ${line}`, `\`${line}\``, `<!-- ${line} -->`, `<!-- ${line} --!>`, `| ${line}`, `a\u2028${line}`, `Always\u200b ask: Who can sign in`, 'Always-ask: Who can sign in', '__Always ask__: Who can sign in',
+    // As a person writes it, and as GitHub shows it: a label or a cell before it, comments and tags in the line.
+    'Always ask me: Who can sign in', 'Always ask the owner: Who can sign in', 'always ask me about: Who can sign in', 'Always ask (the owner): Who can sign in', `Note: ${line}`, `This is ready. ${line}`, `Reviewer note - ${line}`, `| Note | ${line} | x |`, `${line} | x`,
+    `<!-- note --> ${line}`, `<!-- note --!> ${line}`, `<!----> ${line}`, 'Always <!-- x -->ask: Who can sign in', 'Always ask<!-- x -->: Who can sign in', 'Always ask: Who can <!-- x -->sign in', `<!-- two\nlines --> ${line}`, `<!-- ${line}`, `<!-- a --> x: <!-- ${line} -->`, 'Always <b>ask</b>: Who can <i>sign</i> in', `<details><summary>x</summary>${line}</details>`, `Ready to land<br>${line}`, `<p class="x">Ready</p>${line}`, 'Always ask&#58; Who can sign in', 'Always ask\\: Who&nbsp;can sign in']) {
     assert.equal(judge(text).reasons[0]?.entry, 'Who can sign in', JSON.stringify(text));
   }
   for (const text of ['Always ask:', 'Always ask: none', 'Always ask: nothing here', 'Always ask: no', 'Always ask: who can sign out']) {
     assert.match(judge(text).lines.join(), /names no entry of the always-ask list/, text);
   }
-  for (const text of ['', 'We always ask: is it safe?', 'Always asks the owner', 'always ask the owner: yes']) assert.equal(judge(text).asks, false, text);
+  assert.match(judge('always ask the owner: yes').lines.join(), /names no entry/, 'read wide: a line can only add an ask');
+  for (const text of ['', 'We always ask: is it safe?', 'Always asks the owner', 'We always ask the owner: that is the rule', 'It will always, ask: x', 'Always asking: x', 'Always. Ask: x', '<!-- we --> We always ask: is it safe?', 'We <b>always ask</b>: is it safe?']) assert.equal(judge(text).asks, false, text);
+  // One line is one reason, however many ways it is read.
+  for (const text of [`<!-- note --> ${line}`, `<!-- ${line} -->`, 'Always ask: Who can <!-- x --> sign <b>in</b>']) assert.deepEqual(judge(text).reasons.map(entry => entry.entry), ['Who can sign in'], text);
+  assert.deepEqual(askedWords(`${line}. Always ask: Prices`).map(words => list.named(words)), ['Who can sign in', null], 'two on one line');
+});
+
+// Anybody who can comment can write such a line, so the time to read it may not grow faster than the line does. Red
+// before: 32,000 spaces took 2.7 seconds, and 65,000, which a comment may hold, four times as long.
+test('a line of any length GitHub takes is read in time', () => {
+  const most = 65000;
+  for (const [name, text] of Object.entries({ spaces: `Always ask: a${' '.repeat(most)}x`, dots: `Always ask: ${'.'.repeat(most)}x`, stars: `Always ask: ${'* '.repeat(most / 2)}x`, 'signs before it': `${':'.repeat(most)}Always ask: x`, 'the first words again': 'always '.repeat(most / 7),
+    'the gap before the colon': `Always ask${' '.repeat(most)}`, 'comments never ended': '<!--'.repeat(most / 4), 'comments ended': '-->'.repeat(most / 3), tags: '<a'.repeat(most / 2), 'many lines': 'Always ask: x\n'.repeat(most / 14) })) {
+    const from = performance.now();
+    askedWords(text).forEach(words => AskList.of(LIST).named(words));
+    const took = performance.now() - from;
+    assert.ok(took < 1500, `${name}: ${Math.round(took)} ms`);
+  }
 });
 
 test('the binding check and the schema take a list the reader takes, and refuse the rest', () => {

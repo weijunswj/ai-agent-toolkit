@@ -412,3 +412,26 @@ test('under an always-ask list the sweep names a wait only where the merge check
     assert.match(detail, why);
   }
 });
+
+// The train that lands is judged itself, as the merge check judges it. Red before: only its members were asked about, so a
+// word in the train's own description or review, or a failed review of the train, was left out of the sweep.
+test('under an always-ask list a train waits for its own words and a failed review of it, beside its members', () => {
+  const train = ({ words = '', said = null, files = ['src/a.js'] }) => {
+    const fx = fixture({ tier: 'NORMAL', files: ['src/a.js'], live: 5, asks: [{ words: 'Who can sign in', paths: ['auth/**'] }] });
+    fx.github.addPr(80, { head: sha('8'), contexts: GREEN, branch: 'toolkit-train/one', files,
+      body: `## Merge train\n\n| Member | Reviewed head | Tier | Review |\n|---|---|---|---|\n| #60 | \`${sha('6')}\` | NORMAL | x |\n\nTier: NORMAL\nUAT: NOT_REQUIRED (internal)\n${words}` });
+    if (said) fx.github.addComment(80, { body: said, association: 'OWNER' });
+    const report = fx.pass();
+    return [fx.open('MERGE_WAIT_IDLE'), fx.detail(report, 10) || ''];
+  };
+  const verdict = (result, head, more = '') => `Toolkit-G2: ${result} ${head} tier=NORMAL\nRoute: x\nLows: 0\nMediums: 0${more}`;
+  const word = '\nAlways ask: Who can sign in\n';
+  for (const [name, facts, why] of [['as built, with no review of its own', {}, null], ['reviewed itself', { said: verdict('PASS', sha('8')) }, null], ['reviewed at an earlier commit', { said: verdict('PASS', sha('5')) }, null],
+    ['more files than one read lists', { files: Array.from({ length: 101 }, (_, at) => `src/${at}.js`) }, null],
+    ['a word in its description', { words: word }, /marks it "Always ask: Who can sign in"/], ['a word in its review', { said: verdict('PASS', sha('8'), word) }, /marks it "Always ask: Who can sign in"/],
+    ['its review failed', { said: verdict('FAIL', sha('8')) }, /no review stands at its head: its newest review failed/], ['its review failed at an earlier commit', { said: verdict('FAIL', sha('5')) }, /its newest review failed/]]) {
+    const [named, detail] = train(facts);
+    assert.deepEqual(named, why ? [10] : [], `${name}: ${detail}`);
+    if (why) assert.match(detail, why, name);
+  }
+});

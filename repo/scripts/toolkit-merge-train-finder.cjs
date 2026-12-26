@@ -140,7 +140,9 @@ const { KeptQuestions, KeptReads, OpenPullsRead } = require('./toolkit-landing-r
 const { OwnAccount, aboardProblems, readSignedIn } = require('../../skills/github-program-reconciler/scripts/own-account.cjs');
 
 const { WriterStanding } = require('../../skills/github-program-reconciler/scripts/writer-standing.cjs');
-const { AskList, LIST_FILE, OwnerAsk, askedWords, verdictWords } = require('../../skills/github-program-reconciler/scripts/owner-ask.cjs');
+const { AskList, LIST_FILE, OwnerAsk } = require('../../skills/github-program-reconciler/scripts/owner-ask.cjs');
+const { StandingMerge } = require('./toolkit-standing-merge.cjs');
+const { factsFrom } = require('./toolkit-train-owner.cjs');
 
 const { VERDICT } = g2;
 // The commands its next steps name, by the managed checkout's absolute path (toolkit-landing-commands.cjs).
@@ -967,16 +969,20 @@ class LandingSurvey {
   }
 
   // What a ready member asks the owner for under this repository's always-ask list, as { asks, reasons } in words, or
-  // null where it has none or task auto-merge is off. Its review stands (judged), so only the list, the always-ask
-  // paths and a word are left to say; a head this folder lacks asks.
+  // null where it has none or task auto-merge is off. The merge hold's own check of the pull request answers on this
+  // read's facts (toolkit-standing-merge.cjs), so what it carries by hand is asked about too; a head this folder lacks asks.
   asks({ pr, head }, cwd) {
     const { list, base } = (this.#list ??= this.#askList(cwd));
     if (list.rule === 'none') return null;
-    const scope = require('./toolkit-auto-merge-eligible.cjs').eligibilityOf(cwd, base, head);
+    const rules = require('./toolkit-auto-merge-eligible.cjs');
+    const scope = base ? rules.eligibilityOf(cwd, base, head) : null;
     if (!scope?.ask) return { asks: true, reasons: [`its changes at ${head.slice(0, 12)} could not be read here: run git fetch origin, then find again`] };
-    const pull = this.pulls.find(entry => entry.number === pr);
-    const ask = OwnerAsk.judge({ list, always: scope.reasons, pulls: [{ hits: scope.ask.hits, words: [...askedWords(pull.body), ...verdictWords(this.facts.comments(pr))] }] });
-    return { asks: ask.asks, reasons: ask.lines };
+    const paths = OwnerAsk.judge({ list, always: scope.reasons, pulls: [{ hits: scope.ask.hits }] });
+    const { facts, pulls } = this;
+    const itself = new StandingMerge({ standing: { repository: facts.repository, root: cwd, base: () => base, scope: () => scope }, account: () => this.account, rules, reviews: () => module.exports, facts: factsFrom(facts, { main: base, pulls }) })
+      .ask({ repository: facts.repository, pr, sha: head }, pulls.find(entry => entry.number === pr));
+    const reasons = [...new Set([...paths.lines, ...(itself?.lines || [])])];
+    return { asks: reasons.length > 0, reasons };
   }
   // The words of each entry that covers no file on the default branch, or null where this folder cannot say.
   emptyEntries(cwd) {
@@ -986,12 +992,17 @@ class LandingSurvey {
     const run = spawnSync('git', ['ls-tree', '-r', '-z', '--full-tree', '--name-only', base], { cwd, encoding: 'utf8', windowsHide: true, maxBuffer: 64 * 1024 * 1024 });
     return run.error || run.status !== 0 ? null : list.empty(run.stdout.split('\0').filter(Boolean));
   }
-  // The list on the default branch as GitHub has it now, and that branch's commit.
+  // The list on the default branch as GitHub has it now, and that branch's commit. Where GitHub does not answer, this
+  // folder's copy of that branch says whether there is one to wait for: with none, find answers as it does without a list.
   #askList(cwd) {
     if (governance.taskAutoMerge(governance.findGitRoot(cwd), this.registryOptions).auto_merge !== 'after-gates') return { list: AskList.none() };
     this.#main ??= this.facts.mainChecks(this.branch);
     const base = this.#main.head;
-    try { return { list: AskList.read(this.facts.text(base || this.branch, LIST_FILE)), base }; } catch { return { list: AskList.unread('GitHub did not answer the read of it'), base }; }
+    try { return { list: AskList.read(this.facts.text(base || this.branch, LIST_FILE)), base }; } catch {
+      const copy = spawnSync('git', ['show', `refs/remotes/origin/${this.branch}:${LIST_FILE}`], { cwd, encoding: 'utf8', windowsHide: true });
+      const here = AskList.read(copy.error || copy.status !== 0 ? null : copy.stdout);
+      return { list: here.rule === 'none' ? here : AskList.unread('GitHub did not answer the read of it'), base };
+    }
   }
 
   // Why a skip (judged) may not be what GitHub holds, or null: a read went unanswered, so the pull request

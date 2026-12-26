@@ -44,7 +44,7 @@
 //                    "uat": "UAT: NOT_REQUIRED (...)", "links": ["Closes #34"],
 //                    "rows": ["Rows #34: 2, 3 (part)"]   (optional: the member's Rows lines for the tasks it links, which find copies),
 //                    "agent_uat": "Agent UAT: PASSED (<evidence>)"   (an OWNER_TEST_NEEDED member's own line, which find copies from its body),
-//                    "owner_ok": "<link to the owner's merge OK, typed or a merge card tap; RISKY members only>",
+//                    "owner_ok": "<link to the owner's merge OK, typed or a merge card tap; members that ask only>",
 //                    "pack_changes": ["<row id>: <why>", ...]   (optional: the member's own "Pack changes" lines),
 //                    "regenerated": ["README.md", ...]   (written by build and join: generated files its boarding rebuilt) } ],
 //     "major": true,   (written by build --major: the owner chose a major release)
@@ -181,7 +181,7 @@
 // every required check the merged binding lists GREEN there (required-checks.cjs, the reader every
 // merge path shares, each check passing only from its own workflow file at the commit the merged
 // binding was read from; --live's "checks", "workflow_runs" and "statuses" for that SHA), and an owner OK
-// for every RISKY member (where one is missing, `next` gives the exact next step). It re-reads each member's live body: a UAT line the auto-merge check calls
+// for every member that asks (toolkit-landing-owner.cjs; where one is missing, `next` gives the exact next step). It re-reads each member's live body: a UAT line the auto-merge check calls
 // missing or invalid refuses, and so does a manifest line weaker than the live one (the manifest says
 // NOT_REQUIRED or PASSED while the body says OWNER_TEST_NEEDED), so a stale or hand-built manifest
 // never drops an owner test; a stricter manifest line only keeps a test owed. An owner-test member also
@@ -194,7 +194,7 @@
 // read again, from --live's "pulls" when given). Then it names the pull
 // request and head to merge, with its route: `auto` when
 // the repository's task auto-merge switch is on, the train's scope and UAT line pass
-// toolkit-auto-merge-eligible.cjs at the train head, no member is RISKY and the merge hold's own check of the
+// toolkit-auto-merge-eligible.cjs at the train head and the merge hold's own check of the
 // pull request (toolkit-standing-merge.cjs) finds nothing that waits; else `owner` (a merge
 // card), with the reasons. --live reads those pull request facts from a JSON file
 // ({"<number>": {"state": "OPEN", "head": "<sha>", "body": "<live body>", "base": "<branch>", "title": "<title, optional>"}}, with "default_branch", "pulls" and "merge_states" in find's format) instead of `gh api`

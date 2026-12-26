@@ -8,6 +8,7 @@ const governance = require('./toolkit-governance-state.cjs');
 const autoMerge = require('./toolkit-auto-merge-eligible.cjs');
 const finder = require('./toolkit-merge-train-finder.cjs');
 const { StandingMerge } = require('./toolkit-standing-merge.cjs');
+const { factsFrom } = require('./toolkit-train-owner.cjs');
 const { AskList, OwnerAsk } = require('../../skills/github-program-reconciler/scripts/owner-ask.cjs');
 
 // Who lands this train: `auto` on the repository's task auto-merge switch, or `owner` (a merge card), with every
@@ -60,7 +61,7 @@ class LandingOwner {
 
   #landing({ open, train }) {
     const { pr, head } = this.#options;
-    return [{ repository: open.repository, pr, sha: head }, { number: pr, user: open.pulls.find(pull => pull?.number === pr)?.user, body: train.body }];
+    return [{ repository: open.repository, pr, sha: head }, { ...open.pulls.find(pull => pull?.number === pr), number: pr, body: train.body }];
   }
 
   #standingMerge(open) {
@@ -70,15 +71,8 @@ class LandingOwner {
     const [cwd, main, { live }] = [this.#cwd, this.#main, this.#options];
     const transport = () => new GitHubTransport({ ghPath: resolveExecutable('gh', { cwd }) });
     return (this.#standing = new StandingMerge({ standing: { repository: open.repository, root: cwd, base: () => main, scope: () => this.#scope }, account: open.viewer, transport, rules: autoMerge, reviews: () => finder,
-      facts: live ? liveTrainFacts(live, main, open.pulls) : null }));
+      facts: live ? factsFrom(new finder.LiveFacts(live, open.repository), { main, pulls: open.pulls }) : null }));
   }
-}
-
-// A --live file's answers to what the train check asks GitHub (toolkit-train-owner.cjs GitHubTrainFacts).
-function liveTrainFacts(file, main, pulls) {
-  const live = new finder.LiveFacts(file);
-  const comments = numbers => new Map(numbers.map(number => [number, live.comments(number)]));
-  return { comments, pull: number => pulls.find(pull => pull.number === number) || null, carries: (one, other) => live.carries(one, other), resolution: (one, other) => live.resolution(one, other), issueBody: number => live.issueBody(number), read: numbers => ({ main, open: pulls.map(pull => ({ number: pull.number, head: pull.head?.sha })), comments: comments(numbers) }) };
 }
 
 module.exports = Object.freeze({ LandingOwner });

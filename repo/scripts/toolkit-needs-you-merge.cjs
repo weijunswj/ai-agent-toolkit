@@ -20,11 +20,10 @@ const WHY = 'Why you are asked';
 // then too (owner-ask.cjs AskList.read, which this file does not load).
 function holdsList(file) {
   if (!file) return false;
-  const said = /ask[\s_-]*owner/i;
-  try {
-    const held = JSON.parse(file.text.replace(/^\uFEFF/, ''));
-    return !held || typeof held !== 'object' || Array.isArray(held) || said.test(JSON.stringify(held)) || said.test(file.text);
-  } catch { return true; }
+  if (typeof file.text !== 'string') return true;
+  const text = file.text.replace(/^\uFEFF/, '');
+  try { JSON.parse(text); } catch { return /(?<![a-z])(?:always[\s_-]*)?ask[\s_-]*(?:the[\s_-]*)?owner/i.test(text.replace(/\\u([0-9a-f]{4})/gi, (whole, code) => String.fromCharCode(parseInt(code, 16)))); }
+  return [...text.matchAll(/"((?:[^"\\]|\\.)*)"(\s*:)?/g)].some(([, name, colon]) => colon && /^(?:always)?ask(?:the)?owners?(?:list)?$/.test(JSON.parse(`"${name}"`).normalize('NFKC').toLowerCase().replace(/[^a-z]/g, '')));
 }
 const SECTIONS = Object.freeze(['What it does', WHY, 'What lands', 'Checks', 'Known gaps', 'Undo', 'Your testing']);
 
@@ -199,4 +198,4 @@ const asksIn = step => step.replace(TOLD, ' ');
 // What the merge hold adds where it asks for a typed line, for an app that gives it no sign that the owner is away.
 const HOW_IT_WAITS = `Where the user is away and it waits on a **Needs you:** list, it goes there as one item, as node "${__dirname.replace(/\\/g, '/')}/toolkit-needs-you-merge-print.cjs" <pr> --repo <owner/name> prints it.`;
 
-module.exports = Object.freeze({ HOW_IT_WAITS, SECTIONS, approves, asksIn, blanksIn, factsOf, headIn, isMerge, isShorter, layout, plainLine, written });
+module.exports = Object.freeze({ HOW_IT_WAITS, SECTIONS, approves, asksIn, blanksIn, factsOf, holdsList, headIn, isMerge, isShorter, layout, plainLine, written });

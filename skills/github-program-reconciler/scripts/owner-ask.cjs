@@ -20,7 +20,8 @@
 //
 // This file reads nothing: its callers bring the facts (repo/scripts/toolkit-owner-ask.cjs for git and GitHub).
 
-const { VERDICT, carryFloor, movedPast, verdictFor } = require('./g2-verdict.cjs');
+const { VERDICT, carryFloor, movedPast, newestVerdict, verdictFor } = require('./g2-verdict.cjs');
+const { asDrawn } = require('./github-page.cjs');
 const { counted } = require('./writer-standing.cjs');
 
 const LIST_FILE = '.github/toolkit-programme.json';
@@ -37,8 +38,16 @@ const MOST_NAMED = 5;
 
 const isObject = value => Boolean(value) && typeof value === 'object' && !Array.isArray(value);
 const only = (value, keys) => isObject(value) && Object.keys(value).length === keys.length && keys.every(key => Object.hasOwn(value, key));
+// `text` without the characters of `marks` at its end, or at both. A pattern that ends in `+$` takes four times as long
+// each time a long run in the middle doubles, and anybody can write a comment that holds one.
+function trimmed(text, marks, { start = false } = {}) {
+  let from = 0, to = text.length;
+  while (to > from && marks.includes(text[to - 1])) to -= 1;
+  while (start && from < to && marks.includes(text[from])) from += 1;
+  return text.slice(from, to);
+}
 // Words as they are compared: letter case, spacing, markup and an end mark aside.
-const fold = words => String(words).normalize('NFKC').replace(/\p{Cf}/gu, '').replace(/[*_`"]/g, '').replace(/\s+/g, ' ').trim().replace(/[ .;,]+$/, '').toLowerCase();
+const fold = words => trimmed(String(words).normalize('NFKC').replace(/\p{Cf}/gu, '').replace(/[*_`"]/g, '').replace(/\s+/g, ' ').trim(), ' .;,').toLowerCase();
 // A path as a reason names it: whoever opens a pull request picks its file names, so an odd one is not repeated.
 const shown = file => (/^[\w.@+/-]{1,160}$/.test(file) ? file : 'a file with an unusual name');
 const several = (names, most = MOST_NAMED) => `${names.slice(0, most).join(', ')}${names.length > most ? ` and ${names.length - most} more` : ''}`;
@@ -68,6 +77,13 @@ function repeatsMember(text) {
   }
   return false;
 }
+
+// Whether JSON text that parsed names a member like `ask_owner`, at any depth, however it is spelt. Names alone are read,
+// so a note or a label that holds those words says nothing of a list; a member JSON.parse drops as a repeat counts.
+const LIST_NAME = /^(?:always)?ask(?:the)?owners?(?:list)?$/;
+const namesList = text => [...text.matchAll(/"((?:[^"\\]|\\.)*)"(\s*:)?/g)].some(([, name, colon]) => colon && LIST_NAME.test(JSON.parse(`"${name}"`).normalize('NFKC').toLowerCase().replace(/[^a-z]/g, '')));
+// The same of text that is no JSON, where names and values cannot be told apart, so any mention of it counts.
+const mentionsList = text => /(?<![a-z])(?:always[\s_-]*)?ask[\s_-]*(?:the[\s_-]*)?owner/i.test(text.replace(/\\u([0-9a-f]{4})/gi, (whole, code) => String.fromCharCode(parseInt(code, 16))));
 
 function wordsProblem(words) {
   if (typeof words !== 'string' || !words || words !== words.trim()) return 'its "words" must be one plain line of text';
@@ -143,12 +159,11 @@ class AskList {
     if (typeof text !== 'string') return AskList.unread('its text could not be read');
     const body = text.replace(/^\uFEFF/, '');
     let file;
-    try { file = JSON.parse(body); } catch { return AskList.unread('it is not valid JSON'); }
+    try { file = JSON.parse(body); } catch { return mentionsList(body) ? AskList.unread('it is not valid JSON') : AskList.none(); }
+    // Only a file that names a list is held to its shape: every other answers as it did before there were lists. One under a name spelt another way or in another place is a list
+    // nobody can read, never none.
+    if (!namesList(body)) return AskList.none();
     if (!isObject(file)) return AskList.unread('it is not a JSON object');
-    // Only a file that has something to say about the list is held to its shape. The parsed file is asked, so a name
-    // written with escapes counts, and a list under another name or in another place is one nobody can read, never none.
-    const said = /ask[\s_-]*owner/i;
-    if (!said.test(JSON.stringify(file)) && !said.test(body)) return AskList.none();
     if (repeatsMember(body)) return AskList.unread('it names one member twice');
     if (!isObject(file.task_prs) || file.task_prs.ask_owner === undefined) return AskList.unread(`it names an always-ask list somewhere other than ${LIST_KEY}`);
     return AskList.of(file.task_prs.ask_owner);
@@ -177,14 +192,55 @@ class AskList {
   }
 }
 
-// The words each `Always ask:` line of a text gives, as written. Read wide, since a line can only add an ask: whatever
-// signs, list number, tick box or HTML tags come before it, in any letter case, after any kind of line break, and
-// inside code or a comment.
-const WORD_LINE = /^[^\p{L}\p{N}]*(?:\d{1,9}[.)][^\p{L}\p{N}]*)?(?:x\][^\p{L}\p{N}]*)?always[\s*_-]*ask[\s*_`]*:(.*)$/iu;
-const TAG = /<\/?[a-z][^<>]{0,200}>|&nbsp;/gi;
+// The words each `Always ask:` line of a text gives. Read wide, since a line can only add an ask: `Always ask me:` and
+// `Always ask the owner:` too, in any letter case, after any kind of line break, inside code or a comment, and after
+// whatever signs, list number, tick box, HTML or label (`Note:`) come before it. In a sentence of its own ("We always
+// ask: is it safe?") the words follow another word, and that is no such line.
+//
+// The text is read as GitHub draws it, without its comments and tags, and once more with the comments in it, so a line
+// counts whether a reader sees it or not. Every step takes time in step with the text's length.
+const TAG = /<(?:[/?]?|!(?!--))[a-z[][^<>]{0,200}>/gi;
+// The tags that start a new line on the page.
+const BREAK = /<[/]?(?:br|hr|p|div|details|summary|blockquote|pre|[uod]l|li|d[td]|table|t(?:head|body|foot|r|d|h)|h[1-6])(?![a-z0-9])[^<>]{0,200}>/gi;
+const COMMENT_END = /--!?>/g;
+const LETTER = /[\p{L}\p{N}]/u;
+const ASKS = /always[\s*_-]*asks?(?:[\s*_()-]+(?:me|us|the|owner|user|for|about|first))*[\s*_`()]*:/giu;
+function withoutComments(text) {
+  let out = '', from = 0;
+  for (let at = text.indexOf('<!--'); at >= 0; at = text.indexOf('<!--', from)) {
+    COMMENT_END.lastIndex = at + 2;
+    if (!COMMENT_END.test(text)) break;
+    out += text.slice(from, at);
+    from = COMMENT_END.lastIndex;
+  }
+  return out + text.slice(from);
+}
+// Whether what stands before `at` in a line is no word of the same sentence.
+function startsThere(line, at) {
+  for (let index = at - 1; index >= 0; index -= 1) {
+    if (':;.!?|)]>-\u2013\u2014'.includes(line[index])) return true;
+    if (LETTER.test(line[index])) return false;
+  }
+  return true;
+}
+function wordsIn(text) {
+  const plain = asDrawn(text).normalize('NFKC').replace(/\p{Cf}/gu, '');
+  return plain.split(/\r\n|[\n\r\u0085\u2028\u2029\v\f]/).flatMap(line => {
+    const asks = [...line.matchAll(ASKS)].filter(match => startsThere(line, match.index));
+    // An entry's words hold no "|", which ends a table's cell.
+    return asks.map((match, at) => line.slice(match.index + match[0].length, asks[at + 1]?.index).split('|', 1)[0]);
+  });
+}
 function askedWords(text) {
-  const lines = String(text ?? '').normalize('NFKC').replace(/\p{Cf}/gu, '').split(/\r\n|[\n\r\u0085\u2028\u2029\v\f]/);
-  return lines.map(line => WORD_LINE.exec(line.replace(TAG, ' '))).filter(Boolean).map(match => match[1].replace(/--!?>\s*$/, '').replace(/^[\s*_`]+|[\s*_`]+$/g, ''));
+  const written = String(text ?? '').replace(BREAK, '\n'), seen = withoutComments(written);
+  const found = new Map();
+  for (const words of [...wordsIn(seen.replace(TAG, ' ')), ...wordsIn(seen.replace(TAG, '')), ...wordsIn(written.replace(TAG, ' ')).map(words => withoutComments(words).split(/--!?>/, 1)[0])]) {
+    const said = trimmed(words.replace(/\s+/g, ' '), ' *_`', { start: true });
+    // One line read two ways is one line.
+    const key = fold(said).replace(/ /g, '');
+    if (!found.has(key)) found.set(key, said);
+  }
+  return [...found.values()];
 }
 
 // The words the review verdicts of a pull request's writers name, whichever head they were for and whatever came
@@ -193,6 +249,8 @@ function verdictWords(comments) {
   const said = comment => (VERDICT.test(String(comment.body || '').split(/\r?\n/)[0]) ? askedWords(comment.body) : []);
   return counted(comments, comment => said(comment).length > 0).flatMap(said);
 }
+// Whether the newest verdict of `comments` is a FAIL that still counts, `verdict` being the one at the head (verdictFor), or null.
+const failedLast = (comments, verdict) => (verdict ? verdict.verdict !== 'PASS' && !verdict.carry : newestVerdict(comments)?.verdict === 'FAIL');
 const askLine = words => `Always ask: ${words}`;
 
 // One reason a merge asks: what kind, the entry's words, the path, the member pull request it comes from (null for the
@@ -266,16 +324,20 @@ class OwnerAsk {
   // One entry of `pulls` for a pull request read from a listing: `pull` is { files, files_whole, comments, body }, `light` whether
   // files are all LIGHT ones, `account` the signed-in account, whose reviews alone stand (own-account.cjs; none given
   // counts every writer's), and `carries(from, head)` whether a PASS at an earlier commit stands (g2-verdict.cjs movedPast).
-  static fromListing({ list, member = null, head, pull, light, account = null, carries }) {
+  // `train` is given for a train's own pull request: its members' reviews cover its files, so only its words and a failed
+  // review of it are left to say.
+  static fromListing({ list, member = null, head, pull, light, account = null, carries, train = false }) {
     const entry = { member };
     if (!pull) return { ...entry, unread: 'the pull request could not be read' };
-    if (pull.files_whole !== true) return { ...entry, unread: `it changes more than the ${pull.files.length} files this read lists` };
+    if (!train && pull.files_whole !== true) return { ...entry, unread: `it changes more than the ${pull.files.length} files this read lists` };
     try {
       const own = account ? account.ownComments(pull.comments) : pull.comments;
       const verdict = verdictFor(own, head, { carryFloor });
+      const words = [...askedWords(pull.body), ...verdictWords(pull.comments)];
+      if (train) return { ...entry, words, review: failedLast(own, verdict) ? { why: 'its newest review failed' } : null };
       const moved = verdict ? null : movedPast(own, head, carries);
       const stands = verdict ? verdict.verdict === 'PASS' || verdict.carry !== null : moved ? moved.carried === true : light(pull.files);
-      return { ...entry, hits: pull.files.flatMap(path => list.covering(path).map(words => ({ entry: words, path }))), words: [...askedWords(pull.body), ...verdictWords(pull.comments)],
+      return { ...entry, hits: pull.files.flatMap(path => list.covering(path).map(words => ({ entry: words, path }))), words,
         review: stands ? null : { why: verdict ? `its newest review at ${head.slice(0, 7)} failed` : moved ? `its last review was at ${moved.from.slice(0, 7)}` : `no review names ${head.slice(0, 7)}` } };
     } catch (error) {
       if (error.code !== 'WRITER_UNREAD') throw error;
@@ -293,4 +355,4 @@ class OwnerAsk {
   toJSON() { return { rule: this.#rule, asks: this.asks, reasons: this.#reasons }; }
 }
 
-module.exports = Object.freeze({ AskList, LIST_FILE, LIST_KEY, OwnerAsk, askLine, askedWords, listProblem, repeatsMember, several, shown, verdictWords, wordsProblem });
+module.exports = Object.freeze({ AskList, LIST_FILE, LIST_KEY, OwnerAsk, askLine, askedWords, failedLast, listProblem, repeatsMember, several, shown, verdictWords, wordsProblem });

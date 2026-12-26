@@ -186,8 +186,8 @@ test('a merge under an always-ask list has a place for why it asks; every other 
   const programme = text => holding({ object: { text } });
   assert.match(itemWith(programme('{"task_prs":{"ask_owner":[]}}')), /\*\*Why you are asked:\*\* \[fill in: each reason the merge check gives, in its words\]/);
   // The merge check asks for each of these too (owner-ask.cjs AskList.read): a list nobody can read.
-  for (const text of ['{"task_prs":{"Ask-Owner":[]}}', '{"task_prs":{"ask\\u005fowner":[]}}', '{"task_prs":', '[]', null]) assert.match(itemWith(programme(text)), /\*\*Why you are asked:\*\*/, String(text));
-  for (const none of [programme('{"task_prs":{"auto_merge":"after-gates"}}'), holding(null)]) assert.equal(itemWith(none), itemWith({ pull: ALONE }));
+  for (const text of ['{"task_prs":{"Ask-Owner":[]}}', '{"task_prs":{"ask\\u005fowner":[]}}', '{"task_prs":{"ask_owner":[', '[{"ask_owner":[]}]', null]) assert.match(itemWith(programme(text)), /\*\*Why you are asked:\*\*/, String(text));
+  for (const none of [programme('{"task_prs":{"auto_merge":"after-gates"}}'), programme('{"labels":["task-owner"]}'), programme('{"task_prs":'), holding(null)]) assert.equal(itemWith(none), itemWith({ pull: ALONE }));
 });
 
 test('row 326: how to approve it fits the app', () => {

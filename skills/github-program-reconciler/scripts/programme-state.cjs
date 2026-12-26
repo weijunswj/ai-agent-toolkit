@@ -8115,13 +8115,15 @@ function ownerMergeWaits(read, trainPrs, ready, required, { autoMerge = null, as
   };
   // Under an always-ask list: what the list says of one pull request, read from this listing. A member boarded only
   // after `find` proved its review, so a PASS at an earlier commit counts for it. The listing names a renamed file by its
-  // new name alone, so a file renamed out of an entry is seen only by the merge check, which asks.
+  // new name alone and no commits, so a file renamed out of an entry, and work merged into a pull request by hand, are seen
+  // only by the merge check, which asks. A train's own words and a failed review of it count beside its members'.
   const listed = ({ pr, head }, aboard) => OwnerAsk.fromListing({ list, member: aboard ? pr : null, head, pull: read.pulls.get(pr), light: files => fileTier(files) === 'LIGHT', account, carries: () => aboard || 'unknown' });
   const waits = (number, head, risky, members = []) => {
     const pr = read.pulls.get(number);
     const files = pr?.files || [];
     const landed = members.length ? members : [{ pr: number, head }];
     const pulls = list.rule === 'none' ? [] : landed.map(row => listed(row, members.length > 0));
+    if (pulls.length && members.length) pulls.unshift(OwnerAsk.fromListing({ list, head, pull: pr, account, train: true }));
     const ask = OwnerAsk.judge({ list, autoMerge, always: eligible.eligibility({ files, toolkit: read.toolkit === true }).reasons, risky, pulls });
     return ask.asks ? { number, head, branch: pr?.branch || null, members: members.map(row => row.pr), reasons: ask.lines } : null;
   };

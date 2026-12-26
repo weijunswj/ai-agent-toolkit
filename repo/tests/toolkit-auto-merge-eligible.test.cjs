@@ -803,14 +803,9 @@ test('a hold the base branch added after the pull request started still counts, 
     const broken = repo.commit({ [BINDING]: text }, label);
     const other = repo.commit(npm({ pico: '4.0.3' }), 'bump picomatch');
     const why = 'a dependency file, while the programme binding\'s held-package list (dependency_updates.hold) does not read, so every dependency update waits for the owner\'s merge';
-    const { ask, ...answer } = eligible.eligibilityOf(repo.root, broken, other);
-    // A programme file that is not JSON may hold an always-ask list nobody can read, so that asks too.
-    assert.equal(ask?.list.rule, label === 'not JSON' ? 'unread' : undefined, label);
-    assert.deepEqual(answer, { eligible: false, reasons: ['package-lock.json', 'package.json'].map(path => ({ path, why, held: true })) }, label);
+    assert.deepEqual(eligible.eligibilityOf(repo.root, broken, other), { eligible: false, reasons: ['package-lock.json', 'package.json'].map(path => ({ path, why, held: true })) }, label);
     const docs = repo.commit({ 'README.md': 'docs\n' }, 'docs');
-    const { ask: asked, ...plain } = eligible.eligibilityOf(repo.root, other, docs);
-    assert.equal(asked?.list.rule, label === 'not JSON' ? 'unread' : undefined, `${label}: a change to no dependency file`);
-    assert.deepEqual(plain, { eligible: true, reasons: [] }, `${label}: a change to no dependency file`);
+    assert.deepEqual(eligible.eligibilityOf(repo.root, other, docs), { eligible: true, reasons: [] }, `${label}: a change to no dependency file`);
   }
 });
 

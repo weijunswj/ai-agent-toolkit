@@ -18,7 +18,7 @@
 const { spawnSync } = require('node:child_process');
 
 const riskTier = require('./toolkit-risk-tier.cjs');
-const { askedWords, verdictWords } = require('../../skills/github-program-reconciler/scripts/owner-ask.cjs');
+const { askedWords, failedLast, several, shown, verdictWords } = require('../../skills/github-program-reconciler/scripts/owner-ask.cjs');
 
 const SHA = /^[0-9a-f]{40}$/;
 const TIERS_FILE = '.github/toolkit-risk-tiers.json';
@@ -141,10 +141,11 @@ class PullAsk {
   // One entry of OwnerAsk.judge's `pulls`. `pull` is GitHub's REST pull request, `head` the commit that lands (where a
   // member boarded), `changes` its own (GitFacts.changes), `comments` those on it, `lists` the risk-tier lists that
   // apply and `stated` the tier a train's table gives it (or null). A member's always-ask paths are named under it;
-  // a lone pull request's are the landing's own. `raised` is an approved min_toolkit raise, which needs no review.
-  of({ member = null, pull, head, base, changes, comments, lists, stated = null, raised = false }) {
+  // a lone pull request's are the landing's own. `raised` is an approved min_toolkit raise, which needs no review. `train`
+  // is given for a train's own pull request, `changes` then being only what it holds outside its members.
+  of({ member = null, pull, head, base, changes, comments, lists, stated = null, raised = false, train = false }) {
     const paths = new Set(changes.files);
-    const review = raised ? null : this.#reviewProblem({ pull, head, base, files: changes.files, comments, lists, stated });
+    const review = raised ? null : this.#reviewProblem({ pull, head, base, files: changes.files, comments, lists, stated, train });
     return {
       member,
       hits: member === null ? [] : this.#git.listed(this.#list, changes, head),
@@ -155,20 +156,22 @@ class PullAsk {
   }
 
   // Why no review stands at `head`, or null: a PASS there, one carried to it, or a scripted carry stands. A LIGHT
-  // change that no verdict or train table calls more needs none, though a failed one there still counts.
-  #reviewProblem({ pull, head, base, files, comments, lists, stated }) {
+  // change that no verdict or train table calls more needs none, though a failed one there still counts. Nor does a
+  // train that holds nothing of its own beside its members, unless the newest review of it failed.
+  #reviewProblem({ pull, head, base, files, comments, lists, stated, train }) {
     if (!this.#reviews) throw new Unread('Toolkit was not given its reader of reviews here');
     const { standingProblem, verdictFor } = this.#reviews();
     const account = this.#account();
     // Only the signed-in account's reviews stand, so with no account read nobody can say that none does.
     if (!account.known) throw new Unread(`Toolkit could not read which GitHub account is signed in here: ${account.reason}`);
     const own = account.ownComments(comments);
-    const light = riskTier.classify(files.map(path => ({ path })), lists).tier === 'LIGHT' && ['LIGHT', null].includes(this.#memberTier({ files, comments, head, lists, stated }));
-    if (light && !verdictFor(own, head)) return null;
+    const verdict = verdictFor(own, head);
+    const light = riskTier.classify(files.map(path => ({ path })), lists).tier === 'LIGHT';
+    if (light && (train ? !failedLast(own, verdict) : !verdict && ['LIGHT', null].includes(this.#memberTier({ files, comments, head, lists, stated })))) return null;
     const reads = this.#reads(base);
     const problem = standingProblem({ ...pull, head: { ...pull.head, sha: head } }, reads, own, files, lists);
     if (problem) reads.finished();
-    return problem;
+    return problem && train && !light ? `${problem}, and it changes ${several(files.map(shown))} outside its members` : problem;
   }
 
   // The finder's reader of what a moved head or a scripted carry needs, over this call's git and GitHub. `finished`
