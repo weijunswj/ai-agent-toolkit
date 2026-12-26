@@ -25,7 +25,9 @@
 //     reaches before the owner is asked; the merge check does not read this line), and, where the repository is governed (its .github/toolkit-programme.json turns governance
 //     on, read as the programme sweep reads it), a body under the programme board's pull request page
 //     budget (PR_PAGE_BUDGET characters; the board raises BODY_OVER_BUDGET on a page at or over it,
-//     after adding its own blocks). The success line names only the checks that ran.
+//     after adding its own blocks). Where the census contract sets a growth limit, its check of this branch and body
+//     too (toolkit-census.cjs: the `Built on` and `Over the size limit` bullets); one that cannot run here is a note,
+//     since CI runs it. The success line names only the checks that ran.
 // In the Toolkit repository it also prints a note, never a problem, when the branch holds no changelog
 // fragment: the release level comes from the fragments, so a forgotten one lands the change with no new
 // version, and installed copies never get it.
@@ -49,6 +51,7 @@ const { validateBinding, bindingEnabled, renderBlock, renderPrNavBlockBody, oldP
 const { askedWords, wordsProblem } = require('../../skills/github-program-reconciler/scripts/owner-ask.cjs');
 const { prClaims, namedTasks } = require('../../skills/github-program-reconciler/scripts/programme-rows.cjs');
 const { fragmentFiles } = require('./toolkit-version-at-merge.cjs');
+const { descriptionGrowth } = require('./toolkit-census.cjs');
 const { withoutBlocks } = require('../../skills/github-program-reconciler/scripts/programme-page-layout.cjs');
 
 const GUARD = path.join(__dirname, '..', '..', 'skills', 'secure-ci-cd', 'scripts', 'personal-data-guard.cjs');
@@ -212,7 +215,7 @@ const USAGE = 'Usage: node repo/scripts/toolkit-pr-body.cjs --body-file <file|->
 
 // `write` puts the passing body at --out; a caller that must own the file makes it there, so the file exists only once
 // the checks pass. Its errors that are not the file system's (a caller's refusal, a bug) go on to the caller.
-function main(argv, { cwd = process.cwd(), stdout = process.stdout, stderr = process.stderr, stdin, guard: guardScript = GUARD, write = fs.writeFileSync } = {}) {
+function main(argv, { cwd = process.cwd(), stdout = process.stdout, stderr = process.stderr, stdin, guard: guardScript = GUARD, write = fs.writeFileSync, growth = descriptionGrowth } = {}) {
   const value = (name) => { const at = argv.indexOf(name); return at >= 0 && at + 1 < argv.length ? argv[at + 1] : undefined; };
   const bodyFile = value('--body-file');
   const title = value('--title');
@@ -228,15 +231,18 @@ function main(argv, { cwd = process.cwd(), stdout = process.stdout, stderr = pro
   if (guard.code === 2) { stderr.write('The personal-data guard could not scan the title and body, so the body is not known to pass. Run it from the repository folder with a readable guard config.\n'); return 2; }
   const toolkit = fs.existsSync(path.join(root, TOOLKIT_MARKER));
   const { governed, parent, repository } = programmeGoverned(root);
+  let size;
+  try { size = growth(root, body); } catch (error) { size = { unread: true, errors: [], notes: [`the size and "Built on" check could not run here (${error.message}); CI runs it`] }; }
   const problems = [
     ...lineProblems(body, { governed, parent, repository }),
+    ...(size?.errors ?? []),
     ...guard.findings.map(finding => `the personal-data guard blocks ${finding} (place, class, rule): edit that line`),
     ...(guard.unread ? ['the personal-data guard blocked the title or body, but its report could not be read: run its pr mode directly to see why'] : []),
   ];
   const ok = problems.length === 0;
   if (ok) { try { write(path.resolve(cwd, out), body); } catch (error) { if (!error.syscall) throw error; stderr.write(`The cleaned body could not be written to ${out}: ${error.code || error.message}\n`); return 2; } }
-  const notes = toolkit && !fragmentFiles(root).length ? [NO_FRAGMENT] : [];
-  const checked = ['the personal-data guard', 'the UAT line rule', ...(governed ? ['the page budget', 'the rows lines'] : [])];
+  const notes = [...(toolkit && !fragmentFiles(root).length ? [NO_FRAGMENT] : []), ...(size?.notes ?? [])];
+  const checked = ['the personal-data guard', 'the UAT line rule', ...(governed ? ['the page budget', 'the rows lines'] : []), ...(size && !size.unread ? ['the size limit'] : [])];
   if (json) {
     stdout.write(`${JSON.stringify({ ok, out: ok ? out : null, removed, problems, notes, guard_config: guard.config }, null, 2)}\n`);
   } else {

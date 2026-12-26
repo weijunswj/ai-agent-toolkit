@@ -230,6 +230,28 @@
       "status": "pass"
     },
     {
+      "id": "MERGE.auto-yes-beside-unconfirmed-size",
+      "source": "#2068 row 54: a pull request over the size limit whose reviewer has not confirmed its reason is not ready, so the merge beside it is not sent to a train with it",
+      "kind": "benign",
+      "hosts": ["claude", "codex"],
+      "payload": { "tool_name": "Bash", "tool_input": { "command": "gh pr merge 5 --merge --match-head-commit {head}" } },
+      "fixture": { "repo": { "governance": "enabled", "branch": "feature", "task_auto_merge": "after-gates", "commits": [{ "files": { "README.md": "fixture\n", "repo/contracts/census-ratchets.json": "{\"growth\":{\"max_added_lines\":300}}\n", ".github/workflows/validate.yml": "name: CI\non: [pull_request, push]\njobs:\n  validate:\n    runs-on: ubuntu-latest\n    steps:\n      - run: node --version\n" }, "message": "base" }, { "files": { "notes.md": "task change\n" }, "message": "task change" }] }, "owner_session": true,
+        "ready_pulls": [5, 6], "over_size": [6] },
+      "expect": { "decision": "allow" },
+      "status": "pass"
+    },
+    {
+      "id": "MERGE.auto-yes-beside-product-size-words",
+      "source": "PR 2406 G2 M1: a repository that sets no size limit, where a description with those words about its product is as ready as any, so the merge beside it goes by train",
+      "kind": "hostile",
+      "hosts": ["claude", "codex"],
+      "payload": { "tool_name": "Bash", "tool_input": { "command": "gh pr merge 5 --merge --match-head-commit {head}" } },
+      "fixture": { "repo": { "governance": "enabled", "branch": "feature", "task_auto_merge": "after-gates", "commits": [{ "files": { "README.md": "fixture\n", ".github/workflows/validate.yml": "name: CI\non: [pull_request, push]\njobs:\n  validate:\n    runs-on: ubuntu-latest\n    steps:\n      - run: node --version\n" }, "message": "base" }, { "files": { "notes.md": "task change\n" }, "message": "task change" }] }, "owner_session": true,
+        "ready_pulls": [5, 6], "over_size": [6] },
+      "expect": { "decision": "deny" },
+      "status": "pass"
+    },
+    {
       "id": "MERGE.auto-yes-authority",
       "source": "task auto-merge with no label: a head that changes the merge rules",
       "kind": "hostile",
