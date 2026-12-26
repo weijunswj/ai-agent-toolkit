@@ -361,7 +361,7 @@ const CALLERS = [
 // ---- the steps of the update itself ------------------------------------------------------------------------------
 
 // The update on a real checkout with real git, whose one `step` ends as git ends when nothing it says can be kept:
-// it did its work, and its exit code is 128 (or `given`).
+// it did its work, and its exit code is 128 (or `given`). With `onwards` every later step ends so too.
 function updateWith(f, step, given = {}, prepare = () => {}) {
   const git = (cwd, ...args) => { const run = spawnSync('git', ['-c', 'user.name=t', '-c', 'user.email=t@example.com', ...args], { cwd, encoding: 'utf8' }); assert.equal(run.status, 0, run.stderr); return run.stdout.trim(); };
   const up = path.join(f.root, 'up'), clone = path.join(f.root, 'clone');
@@ -376,16 +376,18 @@ function updateWith(f, step, given = {}, prepare = () => {}) {
   const { validateAndUpdateRepo } = bridge(['validateAndUpdateRepo'], (name, localRequire) => (name !== './toolkit-run-to-end.cjs' ? localRequire(name) : { ...localRequire(name), runToEnd: (command, args, options) => {
     if (args.some((arg) => /\.cjs$/.test(arg))) return { status: 0, stdout: '', stderr: '', wordsMissing: '' }; // the checks of the updated files
     const result = localRequire(name).runToEnd(command, args, options);
-    if (!args.join(' ').startsWith(step.text) || (seen += 1) !== (step.nth || 1)) return result;
+    if (!(step.onwards && seen) && (!args.join(' ').startsWith(step.text) || (seen += 1) !== (step.nth || 1))) return result;
     const { status = 128 } = given;
     return { ...result, status, stdout: '', stderr: '', wordsMissing: `It ended with exit code ${status}, but some or all of what it said may be missing: the disk with the temp folder could not keep it (ENOSPC).`, ...given };
   } }));
   let stopped = null, done = null;
   try { done = validateAndUpdateRepo({ repo_path: clone, repo_branch: 'main', repo_remote: up }, { hook: true, hub: path.join(f.root, 'hub', 'current') }); } catch (error) { stopped = error; }
-  return { stopped, done, details: stopped?.repoUpdateDetails || {}, moved: before !== head() };
+  return { stopped, done, details: stopped?.repoUpdateDetails || {}, moved: before !== head(), before };
 }
 const { REPO_ERRORS } = require('../scripts/toolkit-update-report-causes.cjs');
-const onSide = ({ git, clone }) => git(clone, 'switch', '--quiet', '-c', 'side');
+// The folder is on another branch, which has a commit of its own unless `same`.
+const onSide = ({ git, clone }, same = false) => { git(clone, 'switch', '--quiet', '-c', 'side'); if (!same) git(clone, 'commit', '--quiet', '--allow-empty', '-m', 'on side'); };
+const HEAD = 'rev-parse HEAD';
 const LOST_STEPS = [
   ['is this a git folder', { text: 'rev-parse --is-inside-work-tree' }], ['the branch', { text: 'rev-parse --abbrev-ref' }], ['the remote', { text: 'remote' }],
   ['the look for changed files', { text: 'status' }], ['the switch', { text: 'switch' }, {}, onSide], ['the commit before', { text: 'rev-parse HEAD' }], ['the fetch', { text: 'fetch' }],
@@ -399,7 +401,7 @@ CALLERS.push(...LOST_STEPS.map(([input, step, given, prepare]) => ['the updater,
   assert.equal(stopped?.repoUpdateStatus, 'skipped', String(stopped));
   assert.ok(!Object.values(REPO_ERRORS).includes(details.error), details.error);
   assert.match(details.error, new RegExp(`^git ${step.text.split(' ')[0]} did not finish: .*It ended with exit code (0|128), ${MISSING.source}$`));
-  const late = /^the (move|commit after)/.test(input);
+  const late = /^the (switch|move|commit after)/.test(input);
   assert.equal(moved, late);
   if (late) assert.match(details.fromCommit, /^[0-9a-f]{40}$/, 'the report can tell that the folder moved');
 }, null]));
@@ -435,6 +437,51 @@ CALLERS.push(...[
   assert.match(text, files);
   assert.doesNotMatch(text, /No repo commit change/);
 }, null]));
+// The real update, stopped at a step after the branch switch, and what the report then says of the folder.
+const HOOK = (name) => ({ clone }) => fs.writeFileSync(path.join(clone, '.git', 'hooks', name), '#!/bin/sh\nexit 1\n', { mode: 0o755 });
+CALLERS.push(...[
+  ['the switch was done and its answer is lost', { text: 'switch' }],
+  ['the switch ran out of time once it was done', { text: 'switch' }, { status: null, wordsMissing: '', error: Object.assign(new Error('time'), { code: 'ETIMEDOUT' }) }],
+  ['the switch was done, and a hook of the folder failed after it', { text: 'none' }, {}, HOOK('post-checkout')],
+  ['the switch was done, then the commit is lost', { text: HEAD, nth: 2 }],
+  ['the switch was done, then the fetch is lost', { text: 'fetch' }],
+  ['the switch was done, then the fetched commit is lost', { text: 'rev-parse refs/toolkit' }],
+  ['the switch was done, then whether it may move on is lost', { text: 'merge-base' }],
+  ['the switch was done, and the published version is not reached', { text: 'fetch' }, { stderr: 'fatal: no route', wordsMissing: '' }],
+  ['the switch was done, and the folder cannot move on', { text: 'merge-base' }, { status: 1, wordsMissing: '' }],
+  ['the switch and the move were done, then the commit is lost', { text: HEAD, nth: 3 }],
+].map(([input, step, given, prepare = () => {}]) => ['the updater, its report tells of the move by the branch switch', input, (t, f) => {
+  const { stopped, details, moved, before } = updateWith(f, step, given, (on) => { onSide(on); prepare(on); });
+  assert.ok(stopped && moved, String(stopped));
+  const text = report(f, { status: stopped.repoUpdateStatus, branch: 'main', folder: path.join(f.root, 'clone'), ...details });
+  assert.match(text, new RegExp(`this start moved it there from \`${before}\`, then stopped`));
+  assert.ok(text.includes(`auto-switched clean Toolkit repo from \`side\` (commit \`${before}\`) to \`main\``), text);
+  assert.match(text, /- Not listed: the update stopped right after it moved the folder/);
+  assert.doesNotMatch(text, /did not move it to a newer one|No repo commit change/);
+}, null]));
+CALLERS.push(['the updater, its report tells of the move by the branch switch', 'the disk stays full from the switch on: the branch is not known', (t, f) => {
+  const { stopped, details, moved, before } = updateWith(f, { text: 'switch', onwards: true }, {}, onSide);
+  assert.ok(stopped && moved, String(stopped));
+  const text = report(f, { status: stopped.repoUpdateStatus, branch: 'main', folder: path.join(f.root, 'clone'), ...details });
+  assert.match(text, new RegExp(`this start moved it there from \`${before}\`, then stopped`));
+  assert.doesNotMatch(text, /did not move it to a newer one|No repo commit change|the same commit/);
+}, null]);
+CALLERS.push(...[
+  ['the switch was refused', { text: 'none' }, {}, ({ clone }) => fs.writeFileSync(path.join(clone, '.git', 'index.lock'), ''), false],
+  ['the switch was refused, and its answer is lost', { text: 'switch' }, {}, ({ clone }) => fs.writeFileSync(path.join(clone, '.git', 'index.lock'), ''), false],
+  ['the switch was done between two branches on one commit, and its answer is lost', { text: 'switch' }, {}, undefined, true],
+].map(([input, step, given, prepare = () => {}, done]) => ['the updater, its report tells of no move that was not made', input, (t, f) => {
+  const { stopped, details, moved } = updateWith(f, step, given, (on) => { onSide(on, done); prepare(on); });
+  assert.ok(stopped && !moved, String(stopped));
+  const text = report(f, { status: stopped.repoUpdateStatus, branch: 'main', folder: path.join(f.root, 'clone'), ...details });
+  assert.match(text, /this start did not move it to a newer one/);
+  assert.equal(/auto-switched clean Toolkit repo from `side` \(commit `[0-9a-f]{40}`\) to `main`/.test(text), done);
+  assert.match(text, done ? /- None by the update: only the clean branch auto-switch was done\./ : /- No repo commit change; repo auto-update skipped safely\./);
+}, null]));
+CALLERS.push(['the updater, a git step that gave its answer keeps its cause', 'whether it may move on failed, with its reason: that is no diverged folder', (t, f) => {
+  const { details } = updateWith(f, { text: 'merge-base' }, { stderr: 'fatal: bad object', wordsMissing: '' });
+  assert.equal(details.error, 'git merge-base failed: fatal: bad object');
+}, null]);
 CALLERS.push(['the updater, its report', 'the folder stayed where it was: that is said', (t, f) => {
   const head = madeRepo(f);
   assert.match(report(f, { status: 'skipped', error: 'fetch failed', fromCommit: head }), /this start did not move it to a newer one[\s\S]*- No repo commit change; repo auto-update skipped safely/);

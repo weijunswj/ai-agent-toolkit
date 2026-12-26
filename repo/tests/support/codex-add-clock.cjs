@@ -1,10 +1,12 @@
 'use strict';
 
 // Loaded into Codex plugin setup (--require) by the slow-list tests, so that neither a slow program start nor a busy
-// computer can change what they test. Three things come from the stand-in Codex (fake-codex-cli.cjs), not from a clock:
+// computer can change what they test. Four things come from the stand-in Codex (fake-codex-cli.cjs), not from a clock:
 // - setup, once it has started `plugin add`, goes on only when that add says it is at work (`add-started`);
 // - the add's time limit passes when the slow list says so (`limit-passed`), and not before;
-// - `add-end-seen` tells the stand-in that setup has been told the add ended.
+// - `add-end-seen` tells the stand-in that setup has been told the add ended;
+// - a turn setup takes to be told so is over only once it was told, where the stand-in saw the add end (`add-gone`): a
+//   busy computer can pass that on some turns later. `end-told-late` makes it do so.
 const fs = require('node:fs');
 const path = require('node:path');
 const children = require('node:child_process');
@@ -23,9 +25,19 @@ globalThis.setTimeout = (run, ms, ...rest) => {
   return timer;
 };
 
+const nextTurn = globalThis.setImmediate;
+globalThis.setImmediate = (run, ...rest) => nextTurn(function turn() {
+  if (fs.existsSync(beside('add-gone')) && !fs.existsSync(beside('add-end-seen'))) nextTurn(turn);
+  else run(...rest);
+});
+
 children.spawn = (program, args, options) => {
   const child = spawn(program, args, options);
   if (!args.join(' ').includes('plugin add ')) return child;
+  if (fs.existsSync(beside('end-told-late'))) {
+    const tell = child.emit.bind(child);
+    child.emit = (what, ...rest) => (what === 'exit' ? Boolean(startTimer(tell, 500, what, ...rest)) : tell(what, ...rest));
+  }
   child.on('exit', () => fs.writeFileSync(beside('add-end-seen'), ''));
   const until = now() + 25000;
   while (!fs.existsSync(beside('add-started'))) {

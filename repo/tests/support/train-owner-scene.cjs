@@ -43,7 +43,7 @@ const scenes = new Map();
 function scene(kind) {
   if (!scenes.has(kind)) scenes.set(kind, make(KINDS[kind]));
   const s = scenes.get(kind);
-  return Object.assign(s, { body: s.written, head: s.built, main: s.f.git('rev-parse', 'main'), user: LOGIN, tiers: { ...KINDS[kind].tiers }, reads: 0, open: null, comments: {}, mainAfter: null, github: 200, rest: false, issues: [], cut: 0, more: false, bodies: {}, refs: {}, opener: {}, reviewer: 'example-builder' });
+  return Object.assign(s, { body: s.written, head: s.built, main: s.base, user: LOGIN, tiers: { ...KINDS[kind].tiers }, reads: 0, open: null, comments: {}, mainAfter: null, github: 200, rest: false, issues: [], cut: 0, more: false, bodies: {}, refs: {}, opener: {}, reviewer: 'example-builder' });
 }
 
 const STAMPED = 'setup.json';
@@ -91,7 +91,8 @@ function make({ paths, tiers, asks = undefined, carried = false, tierList = BUMP
   const member = pr => f.member(pr, heads[pr], { tier: tiers[pr] || 'NORMAL' });
   const made = built(f, boards.map(member), carried ? { carried: [{ ...member(1), by: 3 }] } : {});
   assert.equal(made.result.ok, true, JSON.stringify(made.result.problems));
-  const s = { f, heads, out: made.out, built: made.result.head, written: train.body(train.checkManifest(read(made.out))) };
+  // `base` is the scratch repository's own default branch, which nothing here moves again.
+  const s = { f, heads, base: start, out: made.out, built: made.result.head, written: train.body(train.checkManifest(read(made.out))) };
   s.verdict = (pr, tier, at = heads[pr]) => ({ body: `Toolkit-G2: PASS ${at} tier=${tier}\nRoute: x\nMediums: 0\nLows: 0`, author: { login: s.reviewer, __typename: 'User' }, authorAssociation: 'OWNER', createdAt: '2026-12-16T00:00:00Z', updatedAt: '2026-12-16T00:00:00Z' });
   // GitHub as the hold reads it: the train pull request (its body as `s.body` says now), the signed-in
   // account, the open pull requests and each member's comments, through GraphQL, and through REST too with
@@ -152,7 +153,7 @@ const PROGRAMME = '.github/toolkit-programme.json';
 const programme = (value, extra = {}) => `${JSON.stringify({ ...extra, task_prs: { auto_merge: 'after-gates', ...(value === undefined ? {} : { ask_owner: value }) } }, null, 2)}\n`;
 function listed(s, value) {
   s.reviewer = LOGIN;
-  s.main = value === null ? s.f.git('rev-parse', 'main') : commit(s.f, s.f.git('rev-parse', 'main'), { [PROGRAMME]: typeof value === 'string' ? value : programme(value) }, 'list');
+  s.main = value === null ? s.base : commit(s.f, s.base, { [PROGRAMME]: typeof value === 'string' ? value : programme(value) }, 'list');
   return s;
 }
 

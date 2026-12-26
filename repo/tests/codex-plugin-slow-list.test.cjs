@@ -4,7 +4,7 @@ require('./toolkit-test-temp-guard.cjs'); // private temp; fails if real update 
 // Setup's time limit for `codex plugin add` can run out while a slow `codex plugin list` is still answering. That read
 // began before the add ended, so setup reads the list once more before it calls the install failed. The stand-in's slow
 // list and its add wait for each other, setup waits for the add to be at work, and the slow list says when the limit
-// passes (support/codex-add-clock.cjs), so the order is the same however slowly a program starts.
+// passes (support/codex-add-clock.cjs), so the order is the same however slowly a program starts, or its end is told.
 const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const path = require('node:path');
@@ -25,6 +25,7 @@ function write(t, options) {
     const cache = writeInstalledCache(codexHome);
     fs.appendFileSync(path.join(cache, 'repo', 'scripts', 'toolkit-agent-control.cjs'), '\n// stale cache\n');
   }
+  if (options.endToldLate) fs.writeFileSync(path.join(codexHome, 'end-told-late'), '');
   const result = runSetupWrite(codexHome, writeFakeCodex(codexHome, { listOutlastsLimit: 'once', ...options }), { addDeadlineMs: LIMIT_MS, preload: 'codex-add-clock.cjs', timeout: 180000 });
   return {
     result,
@@ -44,6 +45,7 @@ for (const [input, options, lists] of [
   ['the add never ends', { hangAfterInstall: true }, ['before']],
   // Called failed before the one more read.
   ['the slow list fails in the end', { listsFail: 'slow' }, ['before', 'seen']],
+  ['the slow list fails in the end, and a busy computer tells setup late that the add ended', { listsFail: 'slow', endToldLate: true }, ['before', 'seen']],
   ['the slow list fails in the end, and the add never ends', { listsFail: 'slow', hangAfterInstall: true }, ['before', 'after']],
   // An add that landed its install and did not end well is still said, however it is found out.
   ['the add ends with an error after its install', { exitCodeAfterInstall: 1 }, ['before']],
@@ -74,6 +76,7 @@ for (const [place, input, options, failure] of [
   ['READ MORE', 'the add installed an old version', { addedVersion: '2.4.0', omitSessionStart: true }, LIMIT],
   ['READ MORE', 'the one more read fails', { listsFail: 'all' }, /plugin list --json --available failed: Error: plugin list refused by fixture/],
   ['READ MORE', 'the add ended with an error', { behaviour: { pluginAddFails: true } }, /plugin add .* exited with 1; installed-state verification failed: /],
+  ['READ MORE', 'the add ended with an error, and a busy computer tells setup so late', { behaviour: { pluginAddFails: true }, endToldLate: true }, /plugin add .* exited with 1; installed-state verification failed: /],
   ['NO MORE', 'plain: the add ended and installed nothing', { addLandsNothing: true, listOutlastsLimit: 'seen' }, LIMIT],
   ['NO MORE', 'the add installed an old version', { addedVersion: '2.4.0', omitSessionStart: true, listOutlastsLimit: 'seen' }, LIMIT],
   ['NO MORE', 'the reads after the add fail', { listsFail: 'all', listOutlastsLimit: 'seen' }, /plugin list refused by fixture/],
