@@ -76,5 +76,8 @@ test('red-first WD-2 (#1546 row 258): a chat past the window gets the one line, 
 test('red-first WD-3 (#1546 row 258): the hook file refuses a word it has no command for, and never takes it for a turn end', () => {
   const run = require('node:child_process').spawnSync(process.execPath, [path.join(ROOT, 'repo', 'scripts', 'toolkit-owed-check-hook.cjs'), 'wind-down', 'yes'], { input: '', encoding: 'utf8' });
   assert.deepEqual([run.status, run.stdout], [2, '']);
-  assert.match(run.stderr, /^Nothing done: "wind-down" is no command of toolkit-owed-check-hook\.cjs \(wait, question, step, pause, resume\)\.\n$/);
+  assert.match(run.stderr, /^Nothing done: "wind-down" is no command of toolkit-owed-check-hook\.cjs \(gone, wait, question, step, pause, resume\)\.\n$/);
+  const gone = require('node:child_process').spawnSync(process.execPath, [path.join(ROOT, 'repo', 'scripts', 'toolkit-owed-check-hook.cjs'), 'gone'], { input: '', encoding: 'utf8' });
+  assert.deepEqual([gone.status, gone.stdout], [1, '']);
+  assert.match(gone.stderr, /^Nothing ended: give one assignment id/);
 });
