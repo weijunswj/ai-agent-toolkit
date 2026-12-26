@@ -664,7 +664,7 @@ test('SE-09b: no run ever writes GitHub Secret Protection or Code Security (I2)'
 const TEMPLATE = fs.readFileSync(path.join(ROOT, ...security.WORKFLOW_TEMPLATE_REL.split('/')), 'utf8').replace(/\r\n/g, '\n');
 
 test('SE-10: the auto-merge workflow stays guarded, and this repository carries the current copy', () => {
-  assert.ok(TEMPLATE.startsWith('# Toolkit dependency auto-merge v5.'));
+  assert.ok(TEMPLATE.startsWith('# Toolkit dependency auto-merge v6.'));
   assert.match(TEMPLATE, /^on:\n {2}pull_request:\n {4}types: \[opened, reopened, synchronize, edited\]\n/m, 'never pull_request_target');
   assert.doesNotMatch(TEMPLATE, /pull_request_target|actions\/checkout|secrets\./, 'no PR code checkout and no secrets');
   assert.doesNotMatch(TEMPLATE.split('\njobs:\n')[0], /^permissions:/m, 'no workflow-wide permissions');
@@ -782,6 +782,8 @@ function runJob(t, job, env) {
     '  case "$2" in',
     '    */contents/*) if [ -n "${FAKE_BINDING_FAIL:-}" ]; then exit 1; fi; printf "%s" "$FAKE_BINDING" | base64; exit 0 ;;',
     '    */rules/branches/*) if [ -n "${FAKE_RULES_FAIL:-}" ]; then exit 1; fi; echo "$FAKE_REQUIRED"; exit 0 ;;',
+    // The files read asks for every page, so its address is not the second word.
+    '    --paginate) if [ -n "${FAKE_FILES_FAIL:-}" ]; then exit 1; fi; printf "%s\\n" "${FAKE_FILES:-}"; exit 0 ;;',
     '    */pulls/*/commits*) if [ -n "${FAKE_COMMITS_FAIL:-}" ]; then exit 1; fi; echo "$FAKE_FOREIGN"; exit 0 ;;',
     '  esac',
     'fi',
@@ -889,6 +891,53 @@ const HOLD = [
   { id: 'H10 a list, but an update has no name: flagged', env: { FAKE_BINDING: holding(['acorn']), UPDATED_DEPENDENCIES: JSON.stringify([{ prevVersion: '1.2.3' }]) }, expect: { armed: false, commented: true, said: /could not be checked/ } },
   { id: 'H11 no dependency_updates at all: the policy-off flag, not the list', env: { FAKE_BINDING: binding() }, expect: { armed: false, commented: true, said: /auto-merge is off in the programme binding/ } },
 ];
+// The always-ask list (task_prs.ask_owner, owner-ask.cjs): GitHub merges a Dependabot update by itself, so this is the one
+// place that can hold one that changes a listed file. The list's own matcher says which files each pattern covers, and
+// the shell must agree with it on every pair. Red on the base: each of these was armed.
+const { AskList } = require('../../skills/github-program-reconciler/scripts/owner-ask.cjs');
+const listing = (value, extra = {}) => JSON.stringify({ ...JSON.parse(binding(PATCH_MINOR)), task_prs: { auto_merge: 'after-gates', ask_owner: value }, ...extra });
+const entry = (...paths) => [{ words: 'What it costs', paths }];
+const LISTED = /^Flagged for the owner: it changes a file under "What it costs" on the always-ask list$/m;
+const LIST_UNREAD = /^Flagged for the owner: the always-ask list in the programme binding could not be read$/m;
+const FILES_UNREAD = /could not be read in full, so the always-ask list could not be checked/;
+const changed = (...names) => names.map(name => JSON.stringify([name].flat())).join('\n');
+const PATTERNS = ['package.json', 'package*.json', 'apps/**', 'apps/**/package.json', '**/lock.yaml', 'apps/*/package.json', 'a?c.txt', 'x/***/y', 'a+b (1).txt', 'apps/[web]/package.json', '$price|^cost.txt', 'x/**y', '***'];
+const PATHS = ['package.json', 'apps/web/package.json', 'apps/web/deep/package.json', 'Apps/Web/PACKAGE.json', 'package-lock.json', 'lock.yaml', 'a/b/lock.yaml', 'abc.txt', 'a/abc.txt', 'a/c.txt', 'x/y', 'x/q/y', 'x/q/z/y', 'x/ay', 'a+b (1).txt', 'aab (1).txt',
+  'apps/[web]/package.json', 'apps/w/package.json', '$price|^cost.txt', 'price', 'package.json.', 'apps /web/package.json', 'package.json.bak', 'line\nbreak/package.json', 'xpackage.json'];
+const ASKED = [
+  { id: 'A01 no list: the files are never read', env: { FAKE_FILES: changed('package.json') }, expect: { armed: true, commented: false, never: /pulls\/1\/files/ } },
+  { id: 'A02 a listed file: flagged, and turned off where it was on', env: { FAKE_BINDING: listing(entry('package.json')), FAKE_FILES: changed('README.md', 'package.json'), FAKE_ARMED: 'true' }, expect: { armed: false, commented: true, armedAfter: false, said: LISTED } },
+  { id: 'A03 a file on no entry: auto-merge on', env: { FAKE_BINDING: listing(entry('src/**')), FAKE_FILES: changed('package.json') }, expect: { armed: true, commented: false } },
+  { id: 'A04 a listed file renamed away', env: { FAKE_BINDING: listing(entry('prices/**')), FAKE_FILES: changed(['other/a.json', 'prices/a.json']) }, expect: { armed: false, said: LISTED } },
+  { id: 'A05 the files cannot be read', env: { FAKE_BINDING: listing(entry('src/**')), FAKE_FILES_FAIL: '1' }, expect: { armed: false, commented: true, said: FILES_UNREAD } },
+  { id: 'A06 no file listed', env: { FAKE_BINDING: listing(entry('src/**')), FAKE_FILES: '' }, expect: { armed: false, said: FILES_UNREAD } },
+  { id: 'A07 as many files as GitHub lists at most', env: { FAKE_BINDING: listing(entry('src/**')), FAKE_FILES: changed(...Array.from({ length: 3000 }, (_, at) => `f${at}`)) }, expect: { armed: false, said: FILES_UNREAD } },
+  ...[['empty', []], ['a string', 'package.json'], ['null', null], ['an entry with no paths', [{ words: 'X' }]], ['an entry with an empty path', entry('')], ['an entry that is no object', ['package.json']]]
+    .map(([label, value]) => ({ id: `A-unreadable ${label}`, env: { FAKE_BINDING: listing(value), FAKE_FILES: changed('README.md') }, expect: { armed: false, commented: true, said: LIST_UNREAD } })),
+  { id: 'A-unreadable at the top of the file', env: { FAKE_BINDING: JSON.stringify({ ...JSON.parse(binding(PATCH_MINOR)), ask_owner: entry('src/**') }), FAKE_FILES: changed('README.md') }, expect: { armed: false, said: LIST_UNREAD } },
+  { id: 'A-unreadable spelt another way', env: { FAKE_BINDING: JSON.stringify({ ...JSON.parse(binding(PATCH_MINOR)), task_prs: { askOwner: entry('src/**') } }), FAKE_FILES: changed('README.md') }, expect: { armed: false, said: LIST_UNREAD } },
+  { id: 'A-unreadable given twice', env: { FAKE_BINDING: listing(entry('src/**')).replace(/\}$/, ',"task_prs":{}}'), FAKE_FILES: changed('README.md') }, expect: { armed: false, said: LIST_UNREAD } },
+];
+test('SE-12c (ASKED): an update that changes a file on the always-ask list never auto-merges', { skip: HAS_SHELL ? false : 'needs bash, jq and base64 (not on Windows)' }, async (t) => {
+  for (const row of ASKED) {
+    await t.test(row.id, (st) => {
+      const result = runJob(st, 'auto-merge', { ...BASE_ENV, ...row.env });
+      assert.equal(result.code, 0, `${result.stdout}\n${result.calls}`);
+      for (const key of ['armed', 'commented', 'armedAfter']) if (key in row.expect) assert.equal(result[key], row.expect[key], `${key}\n${result.stdout}\n${result.calls}`);
+      if (row.expect.said) assert.match(result.stdout, row.expect.said);
+      if (row.expect.never) assert.doesNotMatch(result.calls, row.expect.never);
+    });
+  }
+  for (const pattern of PATTERNS) {
+    await t.test(`the pattern ${pattern} covers what the list says it covers`, (st) => {
+      const list = AskList.of(entry(pattern));
+      assert.equal(list.rule, 'list', `${pattern}: ${list.problem}`);
+      const wrong = PATHS.filter(file => runJob(st, 'auto-merge', { ...BASE_ENV, FAKE_BINDING: listing(entry(pattern)), FAKE_FILES: changed(file) }).armed !== (list.covering(file).length === 0));
+      assert.deepEqual(wrong, []);
+    });
+  }
+});
+
 // Hostile hold values: the wrong types, empty or overlong names, shell characters and spaces, and the
 // shared invisible-character and continued-line shapes (repo/tests/support/hostile-inputs.cjs).
 const UNREADABLE_HOLDS = [

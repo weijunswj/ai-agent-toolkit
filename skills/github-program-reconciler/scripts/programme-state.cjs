@@ -7858,14 +7858,15 @@ const VERSION_FILE = 'repo/contracts/toolkit-local-bridge/version.json';
 // One controller per GitHub account (#1934): only pull requests `options.account` (own-account.cjs) opened
 // (or a bot opened, as before) are judged ready, reviewed, moved or held on a train, from only that account's comments; another
 // account's are counted in `others`, read-only, and with the account unknown none is ready (`unread` says
-// why). Pure.
+// why). Under an always-ask list the work that asks nobody and the work that asks the owner are each judged by themselves,
+// so one never waits for the other's train; `route` and `main` are then the first plan's. Pure.
 function boardingOf(read, open, required, now, options = {}) {
   const { repository = null, trainsOff = false, account } = options;
   const { OwnAccount } = require('./own-account.cjs');
   if (!(account instanceof OwnAccount)) throw new TypeError('boardingOf needs the controller\'s own account (own-account.cjs)');
   const { movedPast, postedVerdicts, verdictFor, verdictHeads } = require('./g2-verdict.cjs');
   const { mainCheckMayStart } = require('./issue-closure.cjs');
-  const { TRAIN_CAP, ejectedAt, failedBoardings, landingRoute, theirLandings } = require('./landing-route.cjs');
+  const { TRAIN_CAP, ejectedAt, failedBoardings, landingPlans, theirLandings } = require('./landing-route.cjs');
   const branch = read.main.branch;
   // Our own pull requests (and bots', handled as before: own-account.cjs actsOn), each with only the comments
   // our account wrote; every other account's is named only.
@@ -7945,27 +7946,36 @@ function boardingOf(read, open, required, now, options = {}) {
     (left ? ejected : ready).push({ number, head: pr.head, ...(left ? { ejected: { train: left.train, reason: left.reason } } : { tier: verdict.tier }) });
   }
   ready.sort((a, b) => a.number - b.number);
+  const owner = new (require('./programme-owner-waits.cjs').OwnerWaits)(read, required, pr => evaluateChecks({ head: pr.head, rollupOid: pr.rollupOid, contexts: pr.contexts, complete: pr.complete, workflows: pr.workflows, configured: required }).state === 'GREEN', ownerScripts(), options);
   const basis = '(a G2 PASS for its head, required checks green)';
   if (trainsOff) {
     // Merge trains off here: every ready pull request merges alone, after any lone landing in flight.
     const waiting = lone.length ? Math.min(...lone) : null;
     return { inflight: waiting ? `#${waiting} landing alone` : null, main: waiting ? 'lone' : running ? 'running' : 'free', route: waiting ? 'WAIT_FOR' : ready.length ? 'LAND_ALONE' : 'NONE',
       ready: waiting ? [] : ready.map(({ tier, ...entry }) => ({ ...entry, code: 'LAND_DUE', detail: `ready at ${shortSha(entry.head)} ${basis} with merge trains off here: it merges alone` })),
-      owner_wait: ownerMergeWaits(read, [], ready, required, options), verdicts, reviewed, posted, moved, saves, main_red: requiredChecks().mainRedOf(read.main, required), ...accounts };
+      owner_wait: owner.waits([], ready), verdicts, reviewed, posted, moved, saves, main_red: requiredChecks().mainRedOf(read.main, required), ...accounts };
   }
   const trains = trainPrs.map(pr => ({ pr: pr.number, branch: read.pulls.get(pr.number)?.branch || pr.branch || null, base: read.pulls.get(pr.number)?.base || branch,
     head: pr.head, aboard: pr.train.length, closed: failed.get(pr.number).length > 0 }));
-  const plan = landingRoute({ branch, mainRunning: running, lone, trains, ready: ready.map(entry => entry.number), maxMembers: TRAIN_CAP });
+  // Under an always-ask list a plan for each kind (landing-route.cjs landingPlans); a landing another account made in flight
+  // holds both back, whatever our list says of it.
+  const asking = owner.asking(trainPrs, [...ready, ...lone.filter(ours).map(number => ({ number, head: read.pulls.get(number).head }))]);
+  const plans = landingPlans({ branch, mainRunning: running, lone, trains, ready: ready.map(entry => entry.number), maxMembers: TRAIN_CAP, asking, turn: owner.turn(trainPrs, asking, now) });
+  const [plan] = plans;
   const inflight = trainPrs.length ? `train #${trainPrs[trainPrs.length - 1].number}` : plan.main === 'lone' ? `#${plan.wait_for} landing alone` : running ? 'main\'s required checks' : null;
-  const due = plan.route === 'NONE' || plan.route === 'WAIT_FOR' ? [] : ready.map(entry => {
+  const dueOf = (plan, ready, inflight) => (plan.route === 'NONE' || plan.route === 'WAIT_FOR' ? [] : ready.map(entry => {
     const at = `ready at ${shortSha(entry.head)} ${basis}`;
     if (plan.main === 'free' && !plan.tip) {
       const others = ready.filter(other => other.number !== entry.number).map(other => `#${other.number}`);
       return { ...entry, code: 'LAND_DUE', detail: `${at} with main free and nothing landing: ${others.length ? `it and ${others.join(', ')} go as one train` : 'it merges alone'}` };
     }
     return { ...entry, code: 'TRAIN_BOARD_DUE', detail: `${at} while ${inflight} ${inflight.startsWith('train') ? 'is open' : 'run'}, and no train holds it` };
-  });
-  return { inflight, main: plan.main, route: plan.route, ready: due.map(({ tier, ...entry }) => entry), ejected, owner_wait: ownerMergeWaits(read, trainPrs, ready, required, options), verdicts, reviewed, posted,
+  }));
+  // With both kinds ready each finding says which kind it is, so nobody boards the two together.
+  const apart = asking && new Set(ready.map(entry => asking.has(entry.number))).size > 1;
+  const due = !asking ? dueOf(plan, ready, inflight) : plans.flatMap(each => dueOf(each, ready.filter(entry => asking.has(entry.number) === each.asks), each.tip ? `train #${each.tip.pr}` : 'main\'s required checks')
+    .map(entry => (apart ? { ...entry, apart, detail: `${entry.detail}; it asks ${each.asks ? 'the owner' : 'nobody'}, and the two kinds land apart` } : entry)));
+  return { inflight, main: plan.main, route: plan.route, ready: due.map(({ tier, ...entry }) => entry), ejected, owner_wait: owner.waits(trainPrs, ready), verdicts, reviewed, posted,
     moved, saves, main_red: requiredChecks().mainRedOf(read.main, required), ...accounts };
 }
 
@@ -8084,62 +8094,18 @@ function fixDueOf(task, verdicts = []) {
     builder: builder ? { assignment: builder.assignment, host: builder.host, session: builder.session } : null };
 }
 
-// The landings ready now that wait only for the owner's merge card (owner-ask.cjs OwnerAsk):
-// a ready pull request on no train, and an open train pull request whose required checks are green, each
-// { number, head, branch, members, reasons }. The scope is read from each one's first hundred changed
-// files; a pull request's tier is the higher of its G2 verdict's and the tier the repository's risk-tier
-// list gives those files (as find reads it). A train waits for its RISKY members, each read as the merge
-// check reads it (toolkit-train-owner.cjs memberTier), never from the train's own tier line or files (its
-// version bump touches RISKY paths); a member whose tier cannot be read waits too. A train names its
-// members, so a task waiting on a member's task is found too. Task auto-merge is the merged binding's switch; the
-// merge train's land route reads the same switch through governance, which may also hold it off for a
-// missing setup part on that computer (then this names fewer owner waits, never more). Null only when
-// Toolkit's scripts are not beside this skill (a portable copy); any other load failure throws.
-function ownerMergeWaits(read, trainPrs, ready, required, { autoMerge = null, askOwner = undefined, account = null } = {}) {
-  const scripts = (name, load) => {
+// Toolkit's scripts that say what asks the owner (programme-owner-waits.cjs), each null only when it is not beside this
+// skill (a portable copy); any other load failure throws.
+function ownerScripts() {
+  const beside = (name, load) => {
     try { return load(); }
     catch (error) { if (error.code === 'MODULE_NOT_FOUND' && String(error.message).includes(name)) return null; throw error; }
   };
-  const eligible = scripts('toolkit-auto-merge-eligible.cjs', () => require('../../../repo/scripts/toolkit-auto-merge-eligible.cjs'));
-  const riskTier = scripts('toolkit-risk-tier.cjs', () => require('../../../repo/scripts/toolkit-risk-tier.cjs'));
-  const trainOwner = scripts('toolkit-train-owner.cjs', () => require('../../../repo/scripts/toolkit-train-owner.cjs'));
-  if (!eligible || !riskTier || !trainOwner) return null;
-  const { AskList, OwnerAsk } = require('./owner-ask.cjs');
-  const list = autoMerge === 'after-gates' ? AskList.of(askOwner) : AskList.none();
-  let tiers = riskTier.DEFAULT_CONFIG;
-  try { if (read.risk_tiers) tiers = riskTier.parseConfig(read.risk_tiers, '.github/toolkit-risk-tiers.json'); } catch { tiers = null; }
-  const ORDER = ['LIGHT', 'NORMAL', 'RISKY'];
-  // An unreadable risk-tier list reads every file as RISKY, so the owner's card is never skipped.
-  const fileTier = files => (tiers ? riskTier.classify(files.map(path => ({ path })), tiers).tier : 'RISKY');
-  const higher = (...tiers) => tiers.sort((a, b) => ORDER.indexOf(b) - ORDER.indexOf(a))[0];
-  const aloneRisky = entry => (higher(entry.tier, fileTier(read.pulls.get(entry.number)?.files || [])) === 'RISKY' ? [entry.number] : []);
-  const trainRisky = train => {
-    const stated = trainOwner.riskyRows(train.body);
-    return train.train.filter(({ pr, head }) => {
-      const member = read.pulls.get(pr);
-      const tier = tiers && member ? unlessUnread(() => trainOwner.memberTier({ files: member.files, comments: member.comments, head, lists: [tiers], stated: stated.has(pr) ? 'RISKY' : null })) : null;
-      return tier === null || tier === 'RISKY';
-    }).map(row => row.pr);
+  return {
+    eligible: beside('toolkit-auto-merge-eligible.cjs', () => require('../../../repo/scripts/toolkit-auto-merge-eligible.cjs')),
+    riskTier: beside('toolkit-risk-tier.cjs', () => require('../../../repo/scripts/toolkit-risk-tier.cjs')),
+    trainOwner: beside('toolkit-train-owner.cjs', () => require('../../../repo/scripts/toolkit-train-owner.cjs')),
   };
-  // Under an always-ask list: what the list says of one pull request, read from this listing. A member boarded only
-  // after `find` proved its review, so a PASS at an earlier commit counts for it. The listing names a renamed file by its
-  // new name alone and no commits, so a file renamed out of an entry, and work merged into a pull request by hand, are seen
-  // only by the merge check, which asks. A train's own words and a failed review of it count beside its members'.
-  const listed = ({ pr, head }, aboard) => OwnerAsk.fromListing({ list, member: aboard ? pr : null, head, pull: read.pulls.get(pr), light: files => fileTier(files) === 'LIGHT', account, carries: () => aboard || 'unknown' });
-  const waits = (number, head, risky, members = []) => {
-    const pr = read.pulls.get(number);
-    const files = pr?.files || [];
-    const landed = members.length ? members : [{ pr: number, head }];
-    const pulls = list.rule === 'none' ? [] : landed.map(row => listed(row, members.length > 0));
-    if (pulls.length && members.length) pulls.unshift(OwnerAsk.fromListing({ list, head, pull: pr, account, train: true }));
-    const ask = OwnerAsk.judge({ list, autoMerge, always: eligible.eligibility({ files, toolkit: read.toolkit === true }).reasons, risky, pulls });
-    return ask.asks ? { number, head, branch: pr?.branch || null, members: members.map(row => row.pr), reasons: ask.lines } : null;
-  };
-  const trains = trainPrs.filter(train => {
-    const pr = read.pulls.get(train.number);
-    return pr && !pr.draft && evaluateChecks({ head: pr.head, rollupOid: pr.rollupOid, contexts: pr.contexts, complete: pr.complete, workflows: pr.workflows, configured: required }).state === 'GREEN';
-  }).map(train => waits(train.number, train.head, list.rule === 'none' ? trainRisky(train) : [], train.train));
-  return [...ready.map(entry => waits(entry.number, entry.head, list.rule === 'none' ? aloneRisky(entry) : [])), ...trains].filter(Boolean).sort((a, b) => a.number - b.number);
 }
 
 // The landing findings due now, read live from GitHub: the open pull requests, then the boarding read
