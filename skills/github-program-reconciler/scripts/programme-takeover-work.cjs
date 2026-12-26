@@ -136,7 +136,9 @@ class TakeoverWork {
   read(parent, { lanes = null } = {}) {
     // `numbers`: the live open tasks with no queue number or a shared one (numberProblems), null when there are none.
     // `merges`: the tasks whose merge is due ({ issue, pr }), which no build slot names; null when they were not read.
-    const work = { unread: { gates: null, slots: null, numbers: null }, unreadable: [], gates: [], slots: null, numbers: null, merges: null };
+    // `rows`: the open rows with no check on record, as lines, from the parent document alone (programme-row-checks.cjs).
+    const work = { unread: { gates: null, slots: null, numbers: null }, unreadable: [], gates: [], slots: null, numbers: null, merges: null,
+      rows: require('./programme-row-checks.cjs').takeoverLines(parent, this.binding, require('../../../repo/scripts/toolkit-user-state.cjs').programmeCommand('row-write')) };
     try { work.numbers = new QueueNumberReader(this).read(parent).problems; }
     catch (error) { if (!error.code) throw error; work.unread.numbers = error.code; }
     const reader = new state.BoardFactsReader({ store: this.store, now: this.now });

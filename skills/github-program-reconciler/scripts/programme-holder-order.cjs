@@ -42,8 +42,8 @@ const OPS = Object.freeze({
   // The shaped hand-written text inline, as `page`.
   shape: { required: ['issue', 'page'], optional: [] },
   // One row change: `add` (a list of rows), `tick` or `untick` (a list of words, each naming one row), `reword`
-  // (words) with `text`, `move` (words) with `to`, or `number` (true).
-  'row-write': { required: ['issue'], optional: ['add', 'tick', 'untick', 'reword', 'text', 'move', 'to', 'number'] },
+  // (words) with `text`, `move` (words) with `to`, `number` (true), or `confirm` (row numbers) with `waits` and `reason`.
+  'row-write': { required: ['issue'], optional: ['add', 'tick', 'untick', 'reword', 'text', 'move', 'to', 'number', 'confirm', 'waits', 'reason'] },
 });
 // A `mark-archive` write names whole lines of the page: the line to put `## Archive` above, or the
 // link lines to remove.
@@ -108,11 +108,13 @@ function checkOp(op, at) {
   if (op.command === 'row-write') {
     const line = value => typeof value === 'string' && value.trim() !== '' && value.length <= LINE_LIMIT && !/[\r\n]/.test(value);
     const lines = value => Array.isArray(value) && value.length > 0 && value.length <= REMOVE_LIMIT && value.every(line);
-    if (['add', 'tick', 'untick', 'reword', 'move', 'number'].filter(key => op[key] !== undefined).length !== 1) throw refuse(`write ${at + 1} (row-write) needs exactly one of add, tick, untick, reword, move or number`);
+    if (['add', 'tick', 'untick', 'reword', 'move', 'number', 'confirm'].filter(key => op[key] !== undefined).length !== 1) throw refuse(`write ${at + 1} (row-write) needs exactly one of add, tick, untick, reword, move, number or confirm`);
     if (op.number !== undefined && op.number !== true) throw refuse(`write ${at + 1} (row-write) takes number only as true`);
     for (const key of ['add', 'tick', 'untick']) if (op[key] !== undefined && !lines(op[key])) throw refuse(`write ${at + 1} (row-write) needs ${key} as a list of 1 to ${REMOVE_LIMIT} lines`);
     for (const [key, other] of [['reword', 'text'], ['move', 'to']]) if ((op[key] === undefined) !== (op[other] === undefined)) throw refuse(`write ${at + 1} (row-write) takes ${key} and ${other} together`);
-    for (const key of ['reword', 'text', 'move']) if (op[key] !== undefined && !line(op[key])) throw refuse(`write ${at + 1} (row-write) needs ${key} as one line of at most ${LINE_LIMIT} characters`);
+    const unchecked = require('./programme-row-checks.cjs').argsProblem(op);
+    if (unchecked) throw refuse(`write ${at + 1}: ${unchecked.replace(/\.$/, '')}`);
+    for (const key of ['reword', 'text', 'move', 'confirm']) if (op[key] !== undefined && !line(op[key])) throw refuse(`write ${at + 1} (row-write) needs ${key} as one line of at most ${LINE_LIMIT} characters`);
     if (op.to !== undefined && !(Number.isSafeInteger(op.to) && op.to > 0 && op.to !== op.issue)) throw refuse(`write ${at + 1} (row-write) needs to as another task's issue number`);
   }
   if (op.command === 'gate-session' && [Boolean(op.host), Boolean(op.closed), Boolean(op.seen)].filter(Boolean).length !== 1) throw refuse(`write ${at + 1} (gate-session) needs exactly one of host, seen or closed`);
